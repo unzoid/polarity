@@ -555,10 +555,9 @@ test("with an AirPlay receiver around, the player sends the video to it and back
   await app.getByRole("button", { name: "Play", exact: true }).click();
   await expect(app.locator(".player")).toHaveAttribute("data-started", "true");
 
-  await app.mouse.move(300, 300);
-  await app.mouse.move(310, 310);
   const airplay = app.locator(".player-dock").getByRole("button", { name: "AirPlay" });
   await expect(airplay).toBeVisible();
+  await wakeControls(app);
   await airplay.click();
   await expect(app.getByText("Playing on AirPlay")).toBeVisible();
   await expect(airplay).toHaveAttribute("aria-pressed", "true");
