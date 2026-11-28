@@ -599,7 +599,7 @@ function DeskBrightnessBar({
     onChange(next);
   };
   const onPointerDown = (e: PointerEvent<HTMLDivElement>) => {
-    if (e.button !== 0) return;
+    if (e.button !== 0 || (e.pointerType === "touch" && !e.isPrimary)) return;
     e.stopPropagation();
     e.currentTarget.setPointerCapture(e.pointerId);
     pick(e.clientY);

@@ -274,6 +274,9 @@
   --r-panel: 22px;
   --r-pill: 999px;
   --r-round: 50%;
+  /* Fraction of a rounded corner's square cut away by the arc (1 - pi/4 ≈ 0.2146):
+     added to a pill's text-edge padding so optical space matches flat controls. */
+  --pill-curve: calc(1 - pi / 4);
 
   /* Black scrims over artwork and behind overlays. */
   --scrim-1: rgb(0 0 0 / 0.35);
@@ -423,7 +426,7 @@
    fade (no movement), and stopped after one turn they read as stuck. */
 :root[data-reduce-motion="on"] .spinner-bar,
 :root[data-reduce-motion="on"] .navbar-update[data-busy] .navbar-update-dot {
-  animation-duration: 1.2s !important;
+  animation-duration: 0.9s !important;
   animation-iteration-count: infinite !important;
 }
 :root[data-reduce-motion="on"] .hero-dot-fill {

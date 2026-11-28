@@ -580,7 +580,7 @@
    when the page leaves its hero: the content gets the attention, the chrome steps back.
    Back keeps its size: it has its own press and slide (below). */
 :root[data-form="phone"] :is(.navbar-brand, .navbar-title, .navbar-actions) {
-  transition: transform 420ms var(--ease-out);
+  transition: transform 260ms var(--ease-out);
 }
 :root[data-form="phone"] :is(.navbar-brand, .navbar-title) {
   transform-origin: left center;
@@ -678,6 +678,9 @@
    hovering any other link previews a fainter one. [data-label]::after reserves
    650-weight metrics invisibly so switching tabs never shifts neighbour widths. */
 .navbar-link {
+  --pill-h: 40px;
+  --pill-px: 0.875rem;
+  --pill: calc(var(--pill-h) / 2);
   position: relative;
   z-index: 1;
   flex: none;
@@ -685,11 +688,11 @@
   flex-direction: column;
   align-items: center;
   justify-content: center;
-  height: 40px;
-  padding: 0 1.125rem;
+  height: var(--pill-h);
+  padding: 0 calc(var(--pill-px) + var(--pill) * var(--pill-curve));
   white-space: nowrap;
   touch-action: manipulation;
-  border-radius: var(--r-pill);
+  border-radius: var(--pill);
   font-size: var(--fs-lg);
   font-weight: 500;
   letter-spacing: -0.003em;
@@ -1226,9 +1229,11 @@ html[data-os="mac"] {
     background-color 80ms var(--ease-std),
     color 80ms var(--ease-std);
 }
-.window-controls button:hover:not(:disabled) {
-  background: var(--fill-3);
-  color: var(--text);
+@media (hover: hover) and (pointer: fine) {
+  .window-controls button:hover:not(:disabled) {
+    background: var(--fill-3);
+    color: var(--text);
+  }
 }
 .window-controls button:active:not(:disabled) {
   background: var(--fill-4);
@@ -1239,9 +1244,11 @@ html[data-os="mac"] {
   color: var(--text-3);
   opacity: 0.5;
 }
-.window-controls .close:hover {
-  background: #c42b1c;
-  color: white;
+@media (hover: hover) and (pointer: fine) {
+  .window-controls .close:hover {
+    background: #c42b1c;
+    color: white;
+  }
 }
 .window-controls .close:active {
   background: #a82315;
@@ -1271,11 +1278,14 @@ html[data-os="mac"] {
   flex: none;
 }
 .segmented-item {
+  --pill-h: 1.75rem;
+  --pill-px: 0.6875rem;
+  --pill: calc(var(--pill-h) / 2);
   position: relative;
   min-width: 2.5rem;
-  height: 1.75rem;
-  padding: 0 0.875rem;
-  border-radius: var(--r-pill);
+  height: var(--pill-h);
+  padding: 0 calc(var(--pill-px) + var(--pill) * var(--pill-curve));
+  border-radius: var(--pill);
   font-size: 13px;
   font-weight: 500;
   letter-spacing: -0.008em;
@@ -1370,6 +1380,7 @@ html[data-os="mac"] {
 /* Under the empty search field: native macOS Tahoe floating panel — 3-layer AppKit rim,
    20px continuous squircle corners, quiet Title Case headings, and full-pill 28px recent rows. */
 .search-suggest {
+  --outer-r: 18px;
   position: fixed;
   z-index: var(--z-popover);
   width: min(420px, calc(100vw - 2rem));
@@ -1377,7 +1388,7 @@ html[data-os="mac"] {
   display: grid;
   gap: 8px;
   border: 0;
-  border-radius: 18px;
+  border-radius: var(--outer-r);
   corner-shape: superellipse(1.45);
   background: var(--surface-menu);
   box-shadow: var(--shadow-menu);
@@ -1442,7 +1453,8 @@ html[data-os="mac"] {
 .search-recent {
   display: grid;
   gap: 1px;
-  margin: -2px -5px 2px;
+  /* 12px outer padding minus 4px pull = 8px inset, concentric with 18px panel (18 - 8 = 10px). */
+  margin: -2px -4px 2px;
 }
 .search-recent-item {
   display: flex;
@@ -1450,7 +1462,7 @@ html[data-os="mac"] {
   gap: 8px;
   height: 28px;
   padding: 0 10px;
-  border-radius: 10px;
+  border-radius: calc(var(--outer-r) - 8px);
   corner-shape: superellipse(1.45);
   color: var(--text);
   font-size: 13px;
@@ -1533,12 +1545,16 @@ html[data-os="mac"] {
 .library-filters .select-trigger,
 .downloads-toolbar .select-trigger,
 .seasons-picker .select-trigger:not([data-size="large"]) {
+  --pill-h: 32px;
+  --pill-px: 0.6875rem;
+  --pill-icon: 15px;
+  --pill: calc(var(--pill-h) / 2);
   width: auto;
   min-width: 8.5rem;
-  min-height: 32px;
-  padding: 0 0.625rem 0 0.875rem;
+  min-height: var(--pill-h);
+  padding: 0 calc((var(--pill-h) - var(--pill-icon)) / 2) 0 calc(var(--pill-px) + var(--pill) * var(--pill-curve));
   border: 0;
-  border-radius: var(--r-pill);
+  border-radius: var(--pill);
   background: var(--bezel-bg);
   box-shadow: var(--bezel-shadow);
   font-size: 13px;

@@ -23,6 +23,15 @@ body:has(.downloads-selectbar) .toast-stack {
   translate: none;
   pointer-events: auto;
 }
+/* Invisible hit bridge spanning the 0.5rem stack gap so moving between stacked toasts never unpauses hover timers. */
+.toast-stack > .toast + .toast::after {
+  content: "";
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: -0.5rem;
+  height: 0.5rem;
+}
 
 .toast {
   position: absolute;
@@ -64,16 +73,18 @@ body:has(.downloads-selectbar) .toast-stack {
   z-index: var(--z-notice);
 }
 .toast .toast-action {
-  height: 36px;
-  padding: 0 1rem;
+  --pill-h: 36px;
+  --pill-px: 0.75rem;
+  --pill-icon: 16px;
   font-size: var(--fs-md);
 }
 .toast .btn-icon {
+  --pill-h: 36px;
   width: 36px;
   height: 36px;
 }
 .toast:not(:has(.btn)) {
-  padding-right: 1.25rem;
+  padding-right: calc(1rem + 24px * var(--pill-curve));
 }
 .toast-icon {
   flex: none;

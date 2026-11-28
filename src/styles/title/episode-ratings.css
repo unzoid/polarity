@@ -343,10 +343,18 @@ button.episode-ratings-cell:focus-visible {
   background: none;
   color: var(--text-3);
   cursor: pointer;
-  transition: background-color 140ms ease, color 140ms ease;
+  transition:
+    background-color 140ms var(--ease-out),
+    color 140ms var(--ease-out),
+    transform var(--dur-press) var(--ease-out);
 }
-.ratings-axis button:hover {
-  color: var(--text);
+@media (hover: hover) and (pointer: fine) {
+  .ratings-axis button:hover {
+    color: var(--text);
+  }
+}
+.ratings-axis button:active {
+  transform: scale(0.97);
 }
 .ratings-axis button[aria-checked="true"] {
   background: var(--fill-3, rgb(255 255 255 / 0.16));

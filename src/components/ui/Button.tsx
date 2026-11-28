@@ -1,5 +1,6 @@
 import type { ButtonHTMLAttributes, ReactNode, Ref } from "react";
 import { BusyLabel } from "../BusyLabel";
+import { pillEdgeAttrs } from "./pillEdge";
 
 /**
  * The app's buttons (docs/ui-components.md U12, U13). Styling in styles/ui/button.css.
@@ -48,7 +49,7 @@ export type ButtonProps = Native & {
 /** A text button, with an optional leading glyph as its first child. */
 export function Button({ variant = "plain", size, busy, className, children, ...rest }: ButtonProps) {
   return (
-    <button className={buttonClass(variant, false, className, size)} aria-busy={busy || undefined} {...rest}>
+    <button className={buttonClass(variant, false, className, size)} aria-busy={busy || undefined} {...pillEdgeAttrs(children)} {...rest}>
       {busy === undefined ? children : <BusyLabel busy={busy}>{children}</BusyLabel>}
     </button>
   );

@@ -45,7 +45,7 @@ export function NavBar({ root, pages, homeView, onHomeView, z }: { root: Entry; 
       ? pushedRoute.type
       : pushedRoute.name === "anime-browse" || pushedRoute.name === "anime-schedule"
         ? "anime"
-        : pushedRoute.name === "library-collection" || pushedRoute.name === "playlist"
+        : (pushedRoute.name === "library-collection" && pushedRoute.view !== "downloads") || pushedRoute.name === "playlist"
           ? "library"
           : null
     : at === "home"

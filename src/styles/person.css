@@ -96,8 +96,10 @@
   font-size: calc(14 * var(--u));
   font-weight: 650;
 }
-.pp-more:hover {
-  text-decoration: underline;
+@media (hover: hover) and (pointer: fine) {
+  .pp-more:hover {
+    text-decoration: underline;
+  }
 }
 .pp-bio-skeleton {
   display: grid;
@@ -168,14 +170,17 @@
   min-width: 0;
 }
 .pp-chip {
+  --pill-h: calc(34 * var(--u));
+  --pill-px: calc(13 * var(--u));
+  --pill: calc(var(--pill-h) / 2);
   display: inline-flex;
   align-items: center;
   justify-content: center;
   gap: calc(6 * var(--u));
-  height: calc(34 * var(--u));
-  padding: 0 calc(16 * var(--u));
+  height: var(--pill-h);
+  padding: 0 calc(var(--pill-px) + var(--pill) * var(--pill-curve));
   border: 0;
-  border-radius: 999px;
+  border-radius: var(--pill);
   background: var(--pp-chip);
   color: rgb(var(--ink) / 0.76) !important;
   font-size: calc(14 * var(--u));

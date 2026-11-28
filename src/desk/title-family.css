@@ -73,8 +73,10 @@
   width: calc(20 * var(--pt));
   height: calc(20 * var(--pt));
 }
-.dk-dlg .dk-dlg-buttons .dk-round:hover {
-  background: rgb(58 58 64 / 0.85);
+@media (hover: hover) and (pointer: fine) {
+  .dk-dlg .dk-dlg-buttons .dk-round:hover {
+    background: rgb(58 58 64 / 0.85);
+  }
 }
 .dk-dlg .dk-dlg-buttons .dk-round:active {
   scale: 0.92;
@@ -83,8 +85,10 @@
   background: rgb(236 236 240 / 0.82);
   color: #000;
 }
-:root[data-scheme="light"] .dk-dlg .dk-dlg-buttons .dk-round:hover {
-  background: rgb(222 222 228 / 0.92);
+@media (hover: hover) and (pointer: fine) {
+  :root[data-scheme="light"] .dk-dlg .dk-dlg-buttons .dk-round:hover {
+    background: rgb(222 222 228 / 0.92);
+  }
 }
 
 .dk-dlg .dk-t {
@@ -165,8 +169,10 @@
   background: rgb(236 236 240 / 0.82);
   color: #000;
 }
-:root[data-scheme="light"] .dk-dlg .dk-t-mute:hover {
-  background: rgb(222 222 228 / 0.92);
+@media (hover: hover) and (pointer: fine) {
+  :root[data-scheme="light"] .dk-dlg .dk-t-mute:hover {
+    background: rgb(222 222 228 / 0.92);
+  }
 }
 
 .dk-dlg .dk-t-info {
@@ -228,17 +234,23 @@
   transform: none;
   scale: 0.97;
 }
-.dk-dlg .dk-t-btn-white:hover:not(:disabled) {
-  background: #e6e6ea;
+@media (hover: hover) and (pointer: fine) {
+  .dk-dlg .dk-t-btn-white:hover:not(:disabled) {
+    background: #e6e6ea;
+  }
 }
-:root[data-scheme="light"] .dk-dlg .dk-t-btn-white:hover:not(:disabled) {
-  background: #222;
+@media (hover: hover) and (pointer: fine) {
+  :root[data-scheme="light"] .dk-dlg .dk-t-btn-white:hover:not(:disabled) {
+    background: #222;
+  }
 }
 .dk-dlg .dk-t-btn-grey {
   background: var(--fam-fill);
 }
-.dk-dlg .dk-t-btn-grey:hover:not(:disabled) {
-  background: var(--fam-fill-hover);
+@media (hover: hover) and (pointer: fine) {
+  .dk-dlg .dk-t-btn-grey:hover:not(:disabled) {
+    background: var(--fam-fill-hover);
+  }
 }
 
 /* Waiting on the title's details (TitleView's data-wait): in place and at full strength, just not live yet. Greying
@@ -266,8 +278,10 @@
   background: var(--fam-fill);
   transition: background-color 150ms ease, scale 160ms cubic-bezier(0.22, 1, 0.36, 1);
 }
-.dk-dlg .dk-t-action:hover:not(:disabled) {
-  background: var(--fam-fill-hover);
+@media (hover: hover) and (pointer: fine) {
+  .dk-dlg .dk-t-action:hover:not(:disabled) {
+    background: var(--fam-fill-hover);
+  }
 }
 .dk-dlg .dk-t-action:active:not(:disabled) {
   scale: 0.96;
@@ -284,12 +298,13 @@
 /* Added to My List: the plus turns into the check on the same tile, in the accent. */
 .dk-dlg .dk-t-action[aria-pressed="true"] .dk-t-action-glyph {
   color: var(--dk-accent);
-  animation: fam-pop 420ms cubic-bezier(0.34, 1.56, 0.64, 1);
+  animation: fam-pop 240ms var(--ease-out);
 }
 @keyframes fam-pop {
   from {
-    scale: 0.4;
+    scale: 0.85;
     opacity: 0;
+    filter: blur(2px);
   }
 }
 .dk-dlg .dk-t-action-label {
@@ -378,8 +393,10 @@
   letter-spacing: -0.015em;
   color: var(--fam-text-3) !important;
 }
-.dk-dlg .dk-t-tab:hover {
-  color: var(--fam-text-2) !important;
+@media (hover: hover) and (pointer: fine) {
+  .dk-dlg .dk-t-tab:hover {
+    color: var(--fam-text-2) !important;
+  }
 }
 .dk-dlg .dk-t-tab[data-selected] {
   color: var(--text) !important;
@@ -402,9 +419,11 @@
   padding: 0 calc(14 * var(--pt)) 0 calc(16 * var(--pt));
   font-weight: 600;
 }
-.dk-dlg .dk-season:hover,
-.dk-dlg .dk-eps-ratings-btn:hover {
-  background: var(--fam-fill-hover);
+@media (hover: hover) and (pointer: fine) {
+  .dk-dlg .dk-season:hover,
+  .dk-dlg .dk-eps-ratings-btn:hover {
+    background: var(--fam-fill-hover);
+  }
 }
 .dk-dlg .dk-eps-ratings-btn {
   padding: 0 calc(14 * var(--pt));
@@ -496,10 +515,18 @@
     gap: calc(10 * var(--pt));
   }
   .dk-dlg .dk-t-buttons .dk-t-btn {
+    --pill-h: calc(46 * var(--pt));
+    --pill-px: calc(19 * var(--pt));
+    --pill-icon: calc(21 * var(--pt));
+    --pill: calc(var(--pill-h) / 2);
     width: auto;
     min-width: calc(148 * var(--pt));
-    height: calc(46 * var(--pt));
-    padding: 0 calc(24 * var(--pt));
+    height: var(--pill-h);
+    padding: 0 calc(var(--pill-px) + var(--pill) * var(--pill-curve));
+    border-radius: var(--pill);
+  }
+  .dk-dlg .dk-t-buttons .dk-t-btn:has(> svg:first-child) {
+    padding-inline-start: calc((var(--pill-h) - var(--pill-icon)) / 2);
   }
   .dk-dlg .dk-t-actions {
     grid-auto-columns: minmax(0, 1fr);
@@ -554,11 +581,14 @@
   gap: calc(8 * var(--pt));
 }
 .dk-ad-rank {
+  --pill-py: calc(6 * var(--pt));
+  --pill-px: calc(10 * var(--pt));
+  --pill: calc(var(--pill-py) + 0.5lh);
   display: inline-flex;
   align-items: center;
   gap: calc(5 * var(--pt));
-  padding: calc(6 * var(--pt)) calc(12 * var(--pt));
-  border-radius: 999px;
+  padding: var(--pill-py) calc(var(--pill-px) + var(--pill) * var(--pill-curve));
+  border-radius: var(--pill);
   background: var(--fam-fill);
   font-size: calc(12.5 * var(--pt));
   color: var(--fam-text-2);
@@ -593,9 +623,12 @@
   background: var(--fam-fill);
 }
 .dk-ad-seg button {
-  padding: calc(4 * var(--pt)) calc(11 * var(--pt));
+  --pill-py: calc(4 * var(--pt));
+  --pill-px: calc(9 * var(--pt));
+  --pill: calc(var(--pill-py) + 0.5lh);
+  padding: var(--pill-py) calc(var(--pill-px) + var(--pill) * var(--pill-curve));
   border: 0;
-  border-radius: 999px;
+  border-radius: var(--pill);
   background: transparent;
   color: var(--fam-text-2);
   font-size: calc(12 * var(--pt));
@@ -617,14 +650,17 @@
   gap: calc(10 * var(--pt));
 }
 .dk-ad-pair {
+  --outer-r: calc(16 * var(--pt));
+  --outer-b: 1px;
+  --outer-p: calc(8 * var(--pt));
   display: grid;
   grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
   align-items: center;
   gap: calc(8 * var(--pt));
-  padding: calc(8 * var(--pt));
-  border-radius: calc(16 * var(--pt));
+  padding: var(--outer-p);
+  border-radius: var(--outer-r);
   background: var(--fam-card);
-  border: 1px solid var(--fam-line);
+  border: var(--outer-b) solid var(--fam-line);
 }
 .dk-ad-side {
   display: flex;
@@ -641,7 +677,7 @@
   display: block;
   width: calc(44 * var(--pt));
   height: calc(58 * var(--pt));
-  border-radius: calc(10 * var(--pt));
+  border-radius: calc(var(--outer-r) - var(--outer-b) - var(--outer-p));
   object-fit: cover;
   object-position: center top;
   background: var(--fam-fill);
@@ -671,10 +707,13 @@
   text-overflow: ellipsis;
 }
 .dk-ad-more {
+  --pill-py: calc(7 * var(--pt));
+  --pill-px: calc(11 * var(--pt));
+  --pill: calc(var(--pill-py) + 0.5lh);
   align-self: flex-start;
-  padding: calc(7 * var(--pt)) calc(14 * var(--pt));
+  padding: var(--pill-py) calc(var(--pill-px) + var(--pill) * var(--pill-curve));
   border: 0;
-  border-radius: 999px;
+  border-radius: var(--pill);
   background: var(--fam-fill);
   color: var(--text);
   font-size: calc(12.5 * var(--pt));
@@ -682,8 +721,10 @@
   cursor: pointer;
   transition: background-color 140ms ease;
 }
-.dk-ad-more:hover {
-  background: var(--fam-fill-hover);
+@media (hover: hover) and (pointer: fine) {
+  .dk-ad-more:hover {
+    background: var(--fam-fill-hover);
+  }
 }
 .dk-ad-facts {
   display: grid;
@@ -720,11 +761,14 @@
   gap: calc(7 * var(--pt));
 }
 .dk-ad-tag {
+  --pill-py: calc(6 * var(--pt));
+  --pill-px: calc(9 * var(--pt));
+  --pill: calc(var(--pill-py) + 0.5lh);
   display: inline-flex;
   align-items: center;
   gap: calc(6 * var(--pt));
-  padding: calc(6 * var(--pt)) calc(11 * var(--pt));
-  border-radius: 999px;
+  padding: var(--pill-py) calc(var(--pill-px) + var(--pill) * var(--pill-curve));
+  border-radius: var(--pill);
   background: var(--fam-fill);
   font-size: calc(12.5 * var(--pt));
   font-weight: 500;
@@ -744,9 +788,11 @@
   font-weight: 600;
   transition: background-color 140ms ease, color 140ms ease;
 }
-.dk-ad-tag-btn:hover {
-  background: var(--fam-fill-hover);
-  color: var(--text);
+@media (hover: hover) and (pointer: fine) {
+  .dk-ad-tag-btn:hover {
+    background: var(--fam-fill-hover);
+    color: var(--text);
+  }
 }
 .dk-ad-text-btn {
   padding: 0;
@@ -757,8 +803,10 @@
   font-weight: 600;
   cursor: pointer;
 }
-.dk-ad-text-btn:hover {
-  color: var(--text);
+@media (hover: hover) and (pointer: fine) {
+  .dk-ad-text-btn:hover {
+    color: var(--text);
+  }
 }
 .dk-ad-links-row {
   display: flex;
@@ -771,12 +819,16 @@
   gap: calc(8 * var(--pt));
 }
 .dk-ad-link {
+  --pill-py: calc(8 * var(--pt));
+  --pill-px: calc(10 * var(--pt));
+  --pill-b: 1px;
+  --pill: calc(var(--pill-py) + var(--pill-b) + 0.5lh);
   display: inline-flex;
   align-items: center;
   gap: calc(7 * var(--pt));
-  padding: calc(8 * var(--pt)) calc(13 * var(--pt));
-  border: 1px solid var(--fam-line);
-  border-radius: 999px;
+  padding: var(--pill-py) calc(var(--pill-px) + var(--pill) * var(--pill-curve));
+  border: var(--pill-b) solid var(--fam-line);
+  border-radius: var(--pill);
   background: var(--fam-card);
   color: var(--text);
   font-size: calc(13 * var(--pt));
@@ -784,8 +836,16 @@
   cursor: pointer;
   transition: background-color 140ms ease;
 }
-.dk-ad-link:hover {
-  background: var(--fam-fill-hover);
+.dk-ad-link:has(> .dk-ad-link-ico:first-child) {
+  padding-inline-start: var(--pill-py);
+}
+.dk-ad-link:has(> svg:last-child) {
+  padding-inline-end: var(--pill-py);
+}
+@media (hover: hover) and (pointer: fine) {
+  .dk-ad-link:hover {
+    background: var(--fam-fill-hover);
+  }
 }
 .dk-ad-link-ico {
   width: calc(15 * var(--pt));
@@ -855,13 +915,17 @@
   transition: width 240ms cubic-bezier(0.22, 1, 0.36, 1);
 }
 .dk-epg-jump {
+  --pill-h: calc(28 * var(--pt));
+  --pill-px: calc(9 * var(--pt));
+  --pill-icon: calc(13 * var(--pt));
+  --pill: calc(var(--pill-h) / 2);
   display: inline-flex;
   align-items: center;
   gap: calc(6 * var(--pt));
-  height: calc(28 * var(--pt));
-  padding: 0 calc(11 * var(--pt));
+  height: var(--pill-h);
+  padding: 0 calc(var(--pill-px) + var(--pill) * var(--pill-curve));
   border: 0;
-  border-radius: 999px;
+  border-radius: var(--pill);
   background: var(--fam-fill, rgb(var(--ink) / 0.1));
   color: var(--text);
   font-size: calc(12 * var(--pt));
@@ -869,8 +933,13 @@
   cursor: pointer;
   transition: background-color 140ms ease, scale 160ms cubic-bezier(0.22, 1, 0.36, 1);
 }
-.dk-epg-jump:hover {
-  background: var(--fam-fill-hover, rgb(var(--ink) / 0.16));
+.dk-epg-jump:has(> svg:first-child) {
+  padding-inline-start: calc((var(--pill-h) - var(--pill-icon)) / 2);
+}
+@media (hover: hover) and (pointer: fine) {
+  .dk-epg-jump:hover {
+    background: var(--fam-fill-hover, rgb(var(--ink) / 0.16));
+  }
 }
 .dk-epg-jump:active {
   scale: 0.96;
@@ -882,14 +951,18 @@
   gap: calc(6 * var(--pt));
 }
 .dk-epg-toggle {
+  --pill-h: calc(30 * var(--pt));
+  --pill-px: calc(9 * var(--pt));
+  --pill-icon: calc(13 * var(--pt));
+  --pill: calc(var(--pill-h) / 2);
   display: inline-flex;
   align-items: center;
   justify-content: center;
   gap: calc(6 * var(--pt));
-  height: calc(30 * var(--pt));
-  padding: 0 calc(11 * var(--pt));
+  height: var(--pill-h);
+  padding: 0 calc(var(--pill-px) + var(--pill) * var(--pill-curve));
   border: 0;
-  border-radius: 999px;
+  border-radius: var(--pill);
   background: var(--fam-fill, rgb(var(--ink) / 0.1));
   color: var(--fam-text-2, var(--text-2));
   font-size: calc(12 * var(--pt));
@@ -897,9 +970,14 @@
   cursor: pointer;
   transition: background-color 140ms ease, color 140ms ease, box-shadow 140ms ease, scale 160ms cubic-bezier(0.22, 1, 0.36, 1);
 }
-.dk-epg-toggle:hover {
-  background: var(--fam-fill-hover, rgb(var(--ink) / 0.16));
-  color: var(--text);
+.dk-epg-toggle:has(> svg:first-child) {
+  padding-inline-start: calc((var(--pill-h) - var(--pill-icon)) / 2);
+}
+@media (hover: hover) and (pointer: fine) {
+  .dk-epg-toggle:hover {
+    background: var(--fam-fill-hover, rgb(var(--ink) / 0.16));
+    color: var(--text);
+  }
 }
 .dk-epg-toggle:active {
   scale: 0.96;
@@ -1166,7 +1244,10 @@
   overflow: hidden;
   pointer-events: none;
   transform-origin: var(--transform-origin);
-  transition: opacity 130ms ease, scale 160ms cubic-bezier(0.22, 1, 0.36, 1);
+  transition: opacity 130ms var(--ease-out), scale 160ms var(--ease-out);
+}
+.dk-epg-tip[data-instant] {
+  transition-duration: 0ms;
 }
 .dk-epg-tip:is([data-starting-style], [data-ending-style]) {
   opacity: 0;
@@ -1251,5 +1332,16 @@
 @container dk-title (max-width: 400px) {
   .dk-epg-grid {
     grid-template-columns: repeat(5, minmax(0, 1fr));
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  :root:not([data-reduce-motion="off"]) .dk-dlg .dk-t-action[aria-pressed="true"] .dk-t-action-glyph {
+    animation-name: fade-in;
+  }
+  :root:not([data-reduce-motion="off"]) .dk-epg-tip:is([data-starting-style], [data-ending-style]) {
+    scale: none;
+  }
+  :root:not([data-reduce-motion="off"]) .dk-dlg .dk-t-action:active:not(:disabled) {
+    scale: none;
   }
 }

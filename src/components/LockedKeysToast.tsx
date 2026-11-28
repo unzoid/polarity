@@ -1,7 +1,7 @@
-import { useEffect, useState } from "react";
+import { useState } from "react";
 import { useAccount, useSecretsLocked } from "../lib/account";
 import { usePartySurface } from "../lib/party";
-import { usePresence } from "../lib/ui";
+import { usePresence, useVisibleTimeout } from "../lib/ui";
 import { Close } from "./icons";
 import { showWhereStored } from "./settings/secretsNote";
 import { SAVE_FAILURE_MS, TOAST_OUT_MS } from "./StoreProblemToast";
@@ -29,12 +29,7 @@ export function LockedKeysToast({ tv }: { tv: boolean }) {
   };
   const due = locked && !!space && !dismissed.has(space);
   const waiting = !!usePartySurface();
-  useEffect(() => {
-    if (!due || !tv || waiting) return;
-    const t = setTimeout(dismiss, SAVE_FAILURE_MS);
-    return () => clearTimeout(t);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [due, tv, waiting]);
+  useVisibleTimeout(due && tv && !waiting, SAVE_FAILURE_MS, dismiss, { resetKey: space });
   const { shown, leaving } = usePresence(due && !waiting ? space : null, TOAST_OUT_MS);
   if (!shown) return null;
   const actions = (

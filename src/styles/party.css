@@ -242,6 +242,9 @@
 
 /* --- "Waiting for Sam…" — appears only if the hold lasts */
 .party-hold {
+  --pill-py: 0.5rem;
+  --pill-px: 0.875rem;
+  --pill: calc(var(--pill-py) + 0.5lh);
   position: absolute;
   top: calc(4.5rem + var(--safe-top));
   left: 50%;
@@ -251,8 +254,8 @@
   align-items: center;
   gap: 0.5rem;
   max-width: calc(100% - 2rem - var(--safe-left) - var(--safe-right));
-  padding: 0.5rem 1rem 0.5rem 0.875rem;
-  border-radius: var(--r-pill);
+  padding: var(--pill-py) calc(var(--pill-px) + var(--pill) * var(--pill-curve)) var(--pill-py) var(--pill-py);
+  border-radius: var(--pill);
   background: var(--surface-float);
   box-shadow:
     inset 0 1px 0 rgb(255 255 255 / 0.14),
@@ -301,11 +304,14 @@
   opacity: 0;
 }
 .party-note {
+  --pill-py: 0.375rem;
+  --pill-px: 0.75rem;
+  --pill: calc(var(--pill-py) + 0.8125rem);
   display: flex;
   align-items: center;
   gap: 0.625rem;
-  padding: 0.375rem 0.875rem 0.375rem 0.375rem;
-  border-radius: var(--r-pill);
+  padding: var(--pill-py) calc(var(--pill-px) + var(--pill) * var(--pill-curve)) var(--pill-py) var(--pill-py);
+  border-radius: var(--pill);
   background: var(--surface-float);
   box-shadow: 0 0.75rem 2rem -0.75rem rgb(0 0 0 / 0.6);
   font-size: var(--fs-md);
@@ -620,13 +626,15 @@
   font-size: var(--fs-sm);
 }
 .party-code-chip {
+  --outer-r: var(--r-card);
+  --outer-p: 0.5rem;
   display: flex;
   align-items: center;
   align-self: stretch;
   gap: 0.5rem;
   height: 3rem;
-  padding: 0 0.5rem 0 1rem;
-  border-radius: var(--r-md);
+  padding: 0 var(--outer-p) 0 1rem;
+  border-radius: var(--outer-r);
   background: var(--fill-2);
   box-shadow: inset 0 0 0 1px var(--hairline);
 }
@@ -654,7 +662,7 @@
   place-items: center;
   width: 2rem;
   height: 2rem;
-  border-radius: var(--r-sm);
+  border-radius: calc(var(--outer-r) - var(--outer-p));
   color: var(--text-2);
   transition:
     background-color var(--dur-fast) var(--ease-out),
@@ -725,13 +733,16 @@
   color: var(--danger);
 }
 .party-menu-back {
+  --pill-py: 0.375rem;
+  --pill-px: 0.625rem;
+  --pill: calc(var(--pill-py) + 0.5lh);
   align-self: flex-start;
   display: inline-flex;
   align-items: center;
   gap: 0.25rem;
   margin: -0.375rem 0 0.25rem -0.5rem;
-  padding: 0.375rem 0.75rem 0.375rem 0.5rem;
-  border-radius: var(--r-pill);
+  padding: var(--pill-py) calc(var(--pill-px) + var(--pill) * var(--pill-curve)) var(--pill-py) var(--pill-py);
+  border-radius: var(--pill);
   font-weight: 600;
   color: var(--text-2);
   transition: background-color var(--dur-fast) var(--ease-out);

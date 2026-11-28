@@ -240,7 +240,7 @@ function DeskSpeedSheet({
   };
 
   const onPointerDown = (e: PointerEvent<HTMLDivElement>) => {
-    if (e.button !== 0) return;
+    if (e.button !== 0 || (e.pointerType === "touch" && !e.isPrimary)) return;
     e.currentTarget.setPointerCapture(e.pointerId);
     e.currentTarget.dataset.drag = "";
     pick(e.clientX);
@@ -249,7 +249,9 @@ function DeskSpeedSheet({
     if (e.currentTarget.hasPointerCapture(e.pointerId)) pick(e.clientX);
   };
   const onPointerUp = (e: PointerEvent<HTMLDivElement>) => {
-    delete e.currentTarget.dataset.drag;
+    if (e.currentTarget.hasPointerCapture(e.pointerId)) {
+      delete e.currentTarget.dataset.drag;
+    }
   };
   const onKeyDown = (e: KeyboardEvent<HTMLDivElement>) => {
     const to =

@@ -622,21 +622,29 @@
 }
 /* Pill-shaped and as tall as Filters beside it. */
 .srcf-addon .select-trigger {
+  --pill-h: 36px;
+  --pill-px: 0.75rem;
+  --pill-icon: 15px;
+  --pill: calc(var(--pill-h) / 2);
   width: 100%;
-  height: 36px;
+  height: var(--pill-h);
   border: 0;
   box-shadow: inset 0 0 0 1px var(--hairline-strong);
-  padding: 0 0.625rem 0 0.875rem;
-  border-radius: var(--r-pill);
+  padding: 0 calc((var(--pill-h) - var(--pill-icon)) / 2) 0 calc(var(--pill-px) + var(--pill) * var(--pill-curve));
+  border-radius: var(--pill);
 }
 .srcf-filters {
+  --pill-h: 36px;
+  --pill-px: 0.75rem;
+  --pill-icon: 16px;
+  --pill: calc(var(--pill-h) / 2);
   display: inline-flex;
   align-items: center;
   gap: 0.4375rem;
   flex: none;
-  height: 36px;
-  padding: 0 0.875rem 0 0.75rem;
-  border-radius: var(--r-pill);
+  height: var(--pill-h);
+  padding: 0 calc(var(--pill-px) + var(--pill) * var(--pill-curve)) 0 calc((var(--pill-h) - var(--pill-icon)) / 2);
+  border-radius: var(--pill);
   background: rgb(var(--ink) / 0.08);
   box-shadow: inset 0 0 0 1px var(--hairline-strong);
   color: var(--text);

@@ -91,7 +91,8 @@
   min-width: 18px;
   height: 18px;
   padding: 0 5px;
-  border-radius: 5px;
+  /* Concentric with .ui-tip (9px radius minus ~5px inset around the 18px keycap). */
+  border-radius: 4px;
   background: rgb(255 255 255 / 0.14);
   color: rgb(255 255 255 / 0.82);
   font-family: var(--font);

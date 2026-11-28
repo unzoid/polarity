@@ -1,14 +1,24 @@
-/* Button and IconButton (components/ui/Button.tsx). Screens add layout through
-   their own class; the settings pages and the settings overlay restyle .btn by
-   scope (screens.css, settings-overlay.css) until the settings step of T-019. */
+/* Button and IconButton (components/ui/Button.tsx). Pill geometry gives text ends
+   π-compensated optical padding and centers leading/trailing icons concentrically
+   inside the semicircular caps. Screens add layout through their own class; the
+   settings pages and the settings overlay restyle .btn by scope. */
 .btn {
+  --pill-h: 46px;
+  --pill-px: 1.125rem;
+  --pill-b: 0px;
+  --pill-icon: 18px;
+  --pill: calc(var(--pill-h) / 2);
+  --r: var(--pill);
+  --pill-opt: calc(var(--pill) * var(--pill-curve));
+  --pill-text-pad: calc(var(--pill-px) + var(--pill-opt));
+  --pill-icon-pad: calc((var(--pill-h) - var(--pill-icon)) / 2 - var(--pill-b));
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  gap: 0.5rem;
-  height: 46px;
-  padding: 0 1.5rem;
-  border-radius: var(--r-pill);
+  gap: max(0.5rem, calc(var(--pill-px) - (1lh - 1cap) / 2));
+  height: var(--pill-h);
+  padding: 0 var(--pill-text-pad);
+  border-radius: var(--r);
   font-weight: 600;
   font-size: var(--fs-lg);
   letter-spacing: -0.008em;
@@ -17,6 +27,17 @@
   transition:
     transform var(--dur-press) var(--ease-out),
     background-color var(--dur-fast) var(--ease-std);
+}
+@supports (padding-inline: calc(1px * 1px / 1px)) {
+  .btn {
+    --pill-opt: calc(var(--r) * var(--pill-curve) * var(--r) / var(--pill));
+  }
+}
+.btn:not(.btn-block, .btn-icon)[data-edge-start="icon"] {
+  padding-inline-start: var(--pill-icon-pad);
+}
+.btn:not(.btn-block, .btn-icon)[data-edge-end="icon"] {
+  padding-inline-end: var(--pill-icon-pad);
 }
 .btn:active {
   transform: scale(0.97);
@@ -31,7 +52,6 @@
 .btn-primary {
   background: var(--pill-light);
   color: var(--text-on-light);
-  padding-left: 1.25rem;
   box-shadow: 0 2px 10px -2px rgb(0 0 0 / 0.28);
   transition:
     transform var(--dur-press) var(--ease-out),
@@ -44,7 +64,7 @@
 }
 /* Icon-only buttons: clean glyph at rest, crisp circle on hover/press. */
 .btn.btn-icon {
-  width: 46px;
+  width: var(--pill-h);
   padding: 0;
   background: transparent;
   box-shadow: none;
@@ -77,11 +97,13 @@
 }
 /* Outline: a hairline ring, quieter than glass, for the side actions next to a primary (Manage, Cancel). */
 .btn-outline {
+  --pill-b: 1px;
   border: 1px solid var(--hairline-strong);
   color: var(--text-2);
 }
 /* Danger: destructive step at default md size (and refined by sm / block / settings scopes). */
 .btn-danger {
+  --pill-b: 1px;
   border: 1px solid color-mix(in srgb, var(--danger) 45%, transparent);
   background: color-mix(in srgb, var(--danger) 10%, transparent);
   color: var(--danger);
@@ -108,9 +130,10 @@
 /* Sizes. Doubled selectors so a size beats a variant's padding whatever the order.
    sm: the profile screens' row of actions (44px, at least 7rem wide). */
 .btn.btn-sm {
+  --pill-h: 2.75rem;
+  --pill-px: 1.0625rem;
+  --pill-icon: 16px;
   min-width: 7rem;
-  height: 2.75rem;
-  padding: 0 1.375rem;
   font-size: var(--fs-base);
   letter-spacing: normal;
   transition:
@@ -125,17 +148,19 @@
   cursor: progress;
 }
 .btn-sm.btn-danger {
+  --pill-b: 1px;
   background: none;
   border: 1px solid rgb(255 107 94 / 0.5);
   color: var(--danger);
 }
 /* block: full width, a soft fill unless accent; the account screens' single column (after Linear's). */
 .btn.btn-block {
+  --pill-h: 2.75rem;
+  --pill-px: 1rem;
+  --pill-b: 0px;
   display: grid;
   place-items: center;
   width: 100%;
-  height: 2.75rem;
-  padding: 0 1.25rem;
   border: 0;
   background: var(--fill-2);
   box-shadow: inset 0 0 0 1px var(--fill-1);
