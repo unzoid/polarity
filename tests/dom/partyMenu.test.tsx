@@ -7,7 +7,7 @@ import { DEFAULT_RULES } from "../../src/lib/party/messages";
 import { queryClient } from "../../src/lib/net";
 import { RouterProvider, useRouter, type Route } from "../../src/lib/router";
 import { linkMedia } from "../../src/lib/party/links";
-import { byText, click, press, render } from "./render";
+import { byText, click, press, render, unmountRendered } from "./render";
 
 // The party menu (#156) on the app's own room, opened by this member (so it hosts). No account backend
 // here, so nothing leaves the room: what's checked is what the menu shows and what its controls change.
@@ -30,7 +30,8 @@ const settingsPage = (root: ParentNode) => click(root.querySelector(".party-menu
 
 const switchFor = (root: ParentNode, label: string) => byText(root, ".party-switch-text > span:first-child", label).closest("label")!.querySelector("input")!;
 
-afterEach(() => {
+afterEach(async () => {
+  await unmountRendered();
   leaveParty();
   document.body.innerHTML = "";
 });

@@ -1,0 +1,143 @@
+/* --- Tooltip (components/ui/Tooltip.tsx): Polarity in-app tooltip built on @ui-sdk/react/tooltip.
+   Renders in the browser top layer so dialogs, players, and scroll areas never clip it. --- */
+
+.ui-tip {
+  --tip-bg: #000;
+
+  margin: 0;
+  border: 0;
+  outline: none;
+  padding: 6px 10px;
+  border-radius: 9px;
+  corner-shape: superellipse(1.4);
+  background: var(--tip-bg);
+  color: #fff;
+  box-shadow: 0 8px 24px rgb(0 0 0 / 0.45);
+  font-family: var(--font);
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 1.35;
+  letter-spacing: -0.006em;
+  -webkit-font-smoothing: antialiased;
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  max-width: 240px;
+  width: max-content;
+  overflow: visible;
+  user-select: none;
+  pointer-events: auto;
+  transform-origin: var(--transform-origin, center bottom);
+  transition:
+    opacity 130ms var(--ease-out, cubic-bezier(0.23, 1, 0.32, 1)),
+    transform 140ms var(--ease-out, cubic-bezier(0.23, 1, 0.32, 1));
+}
+
+.ui-tip-multi {
+  max-width: 290px;
+  padding: 7px 11px;
+  align-items: flex-start;
+}
+
+.ui-tip-text {
+  white-space: nowrap;
+}
+
+.ui-tip-multi .ui-tip-text {
+  white-space: normal;
+}
+
+/* Origin-aware enter/exit with subtle directional nudge per landing side. */
+.ui-tip[data-starting-style],
+.ui-tip[data-ending-style] {
+  opacity: 0;
+  transform: scale(0.96);
+}
+.ui-tip[data-side="top"]:is([data-starting-style], [data-ending-style]) {
+  transform: scale(0.96) translateY(3px);
+}
+.ui-tip[data-side="bottom"]:is([data-starting-style], [data-ending-style]) {
+  transform: scale(0.96) translateY(-3px);
+}
+.ui-tip[data-side="left"]:is([data-starting-style], [data-ending-style]) {
+  transform: scale(0.96) translateX(3px);
+}
+.ui-tip[data-side="right"]:is([data-starting-style], [data-ending-style]) {
+  transform: scale(0.96) translateX(-3px);
+}
+
+/* Faster exit than enter for crisp responsiveness. */
+.ui-tip[data-ending-style] {
+  transition-duration: 90ms;
+}
+
+/* Instant swap when moving across adjacent tooltips in a toolbar (no animation lag). */
+.ui-tip[data-instant] {
+  transition-duration: 0ms;
+}
+
+/* Inline keyboard shortcut keycaps inside tooltips (e.g. "Mute  M", "Search  Ctrl K"). */
+.ui-tip-keys {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  flex: none;
+}
+
+.ui-tip-key {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 18px;
+  height: 18px;
+  padding: 0 5px;
+  border-radius: 5px;
+  background: rgb(255 255 255 / 0.14);
+  color: rgb(255 255 255 / 0.82);
+  font-family: var(--font);
+  font-size: 10.5px;
+  font-weight: 600;
+  line-height: 1;
+  letter-spacing: 0.01em;
+}
+
+/* Directional pointer matching the solid black fill, with no outline. */
+.ui-tip-arrow {
+  width: 8px;
+  height: 8px;
+  background: var(--tip-bg);
+  transform: rotate(45deg);
+  pointer-events: none;
+}
+
+.ui-tip-arrow[data-side="top"] {
+  bottom: -4px;
+  clip-path: polygon(100% 0, 100% 100%, 0 100%);
+}
+
+.ui-tip-arrow[data-side="bottom"] {
+  top: -4px;
+  clip-path: polygon(0 0, 100% 0, 0 100%);
+}
+
+.ui-tip-arrow[data-side="left"] {
+  right: -4px;
+  clip-path: polygon(0 0, 100% 0, 100% 100%);
+}
+
+.ui-tip-arrow[data-side="right"] {
+  left: -4px;
+  clip-path: polygon(0 0, 0 100%, 100% 100%);
+}
+
+/* Reduced motion: keep opacity fade, remove scale/translation movement. */
+@media (prefers-reduced-motion: reduce) {
+  :root:not([data-reduce-motion="off"]) .ui-tip {
+    transform: none !important;
+  }
+}
+
+/* Never show pointer tooltips in 10-foot TV mode. */
+:root[data-tv="true"] .ui-tip {
+  display: none !important;
+}

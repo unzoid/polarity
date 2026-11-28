@@ -1,5 +1,6 @@
 import { useEffect, useState, type ButtonHTMLAttributes } from "react";
 import { IconButton } from "./ui/Button";
+import { Tip } from "./ui/Tooltip";
 import { anchorOf, nativeDialogsAvailable, showNativeDialog } from "../lib/platform";
 import { warnFailed } from "../lib/errors";
 import { iconLength } from "./icons";
@@ -61,14 +62,15 @@ export function ConfirmDeleteButton({
 }) {
   const { armed, props } = useConfirmDelete(onConfirm, `Delete ${label[0].toUpperCase()}${label.slice(1)}`);
   return (
-    <IconButton
-      className={className ? `confirm-delete quiet-btn ${className}` : "confirm-delete quiet-btn"}
-      label={armed ? `Click again to delete ${label}` : `Delete ${label}`}
-      title={armed ? "Click again to delete" : `Delete ${label}`}
-      {...props}
-    >
-      <TrashLid />
-    </IconButton>
+    <Tip content={armed ? "Click again to delete" : `Delete ${label}`} closeOnPress={false} side="top">
+      <IconButton
+        className={className ? `confirm-delete quiet-btn ${className}` : "confirm-delete quiet-btn"}
+        label={armed ? `Click again to delete ${label}` : `Delete ${label}`}
+        {...props}
+      >
+        <TrashLid />
+      </IconButton>
+    </Tip>
   );
 }
 

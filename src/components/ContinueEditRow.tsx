@@ -6,6 +6,7 @@ import { Check, CheckAll, Close, Edit } from "./icons";
 import { useFormFactor } from "../lib/ui";
 import { Row } from "./Row";
 import { Button, buttonClass } from "./ui/Button";
+import { Tip } from "./ui/Tooltip";
 
 /**
  * Home's Continue Watching row, with a way to remove several at once: the cards become checkboxes (the card
@@ -90,38 +91,41 @@ export function ContinueEditRow({
         <span className="cw-edit-count t-callout faint tabular" role="status">
           {n ? `${n} selected` : "Select titles to remove"}
         </span>
-        <button
-          type="button"
-          className={buttonClass("glass", true, "cw-edit-btn pressable")}
-          style={{ "--i": 0 } as CSSProperties}
-          aria-label={all ? "Deselect All" : "Select All"}
-          title={all ? "Deselect all" : "Select all"}
-          aria-pressed={all}
-          onClick={() => setPicked(all ? new Set() : new Set(items.map((p) => p.videoId)))}
-        >
-          <CheckAll size={18} />
-        </button>
-        <button
-          type="button"
-          className={buttonClass("glass", true, "cw-edit-btn confirm-delete pressable")}
-          style={{ "--i": 1 } as CSSProperties}
-          disabled={!n}
-          aria-label={armed ? "Click again to remove" : `Remove ${n} from Continue Watching`}
-          title={armed ? "Click again to remove" : n ? `Remove ${n} from Continue Watching` : "Nothing selected"}
-          {...confirm}
-        >
-          <TrashLid size={18} />
-        </button>
-        <button
-          type="button"
-          className={buttonClass("glass", true, "cw-edit-btn pressable")}
-          style={{ "--i": 2 } as CSSProperties}
-          aria-label="Done"
-          title="Done"
-          onClick={done}
-        >
-          <Close size={18} />
-        </button>
+        <Tip content={all ? "Deselect all" : "Select all"} side="top">
+          <button
+            type="button"
+            className={buttonClass("glass", true, "cw-edit-btn pressable")}
+            style={{ "--i": 0 } as CSSProperties}
+            aria-label={all ? "Deselect All" : "Select All"}
+            aria-pressed={all}
+            onClick={() => setPicked(all ? new Set() : new Set(items.map((p) => p.videoId)))}
+          >
+            <CheckAll size={18} />
+          </button>
+        </Tip>
+        <Tip content={armed ? "Click again to remove" : n ? `Remove ${n} from Continue Watching` : "Nothing selected"} closeOnPress={false} side="top" disabled={!n}>
+          <button
+            type="button"
+            className={buttonClass("glass", true, "cw-edit-btn confirm-delete pressable")}
+            style={{ "--i": 1 } as CSSProperties}
+            disabled={!n}
+            aria-label={armed ? "Click again to remove" : `Remove ${n} from Continue Watching`}
+            {...confirm}
+          >
+            <TrashLid size={18} />
+          </button>
+        </Tip>
+        <Tip content="Done" shortcut="Esc" side="top">
+          <button
+            type="button"
+            className={buttonClass("glass", true, "cw-edit-btn pressable")}
+            style={{ "--i": 2 } as CSSProperties}
+            aria-label="Done"
+            onClick={done}
+          >
+            <Close size={18} />
+          </button>
+        </Tip>
       </div>
     </div>
   );

@@ -9,6 +9,7 @@ import { DownloadButton } from "../DownloadButton";
 import { Close, More, Play, Reset, Sources, Trailer, WatchParty } from "../icons";
 import { PlaylistButton } from "../Playlists";
 import { Button, IconButton } from "../ui/Button";
+import { Tip } from "../ui/Tooltip";
 import { LibraryButton } from "./LibraryButton";
 import type { SourcePickerState } from "./SourcePicker";
 import { TraktRating } from "./TraktRating";
@@ -74,20 +75,22 @@ export function TitleActions({
 
   const lesser = [
     canStartParty && (
-      <IconButton
-        key="watch-party"
-        variant="glass"
-        onClick={() => picker.play({ ...request, startParty: true })}
-        label="Watch Together"
-        title="Watch Together"
-      >
-        <WatchParty size={19} />
-      </IconButton>
+      <Tip key="watch-party" content="Watch Together" side="top">
+        <IconButton
+          variant="glass"
+          onClick={() => picker.play({ ...request, startParty: true })}
+          label="Watch Together"
+        >
+          <WatchParty size={19} />
+        </IconButton>
+      </Tip>
     ),
     item && playlist && <PlaylistButton key="playlist" item={item} />,
-    <IconButton key="sources" variant="glass" disabled={!request} onClick={() => request && picker.choose(request)} label="Choose source" title="Choose source">
-      <Sources size={19} />
-    </IconButton>,
+    <Tip key="sources" content="Choose source" side="top" disabled={!request}>
+      <IconButton variant="glass" disabled={!request} onClick={() => request && picker.choose(request)} label="Choose source">
+        <Sources size={19} />
+      </IconButton>
+    </Tip>,
     !downloadBusy && downloadButton && <Fragment key="download">{downloadButton}</Fragment>,
     item && <TraktRating key="trakt" item={item} />,
     more && <Fragment key="more">{more}</Fragment>,
@@ -110,9 +113,11 @@ export function TitleActions({
       <div className="detail-actions-row">
         {onTrailer &&
           (phone ? (
-            <IconButton variant="glass" onClick={onTrailer} label="Trailer" title="Trailer">
-              <Trailer size={20} />
-            </IconButton>
+            <Tip content="Trailer" side="top">
+              <IconButton variant="glass" onClick={onTrailer} label="Trailer">
+                <Trailer size={20} />
+              </IconButton>
+            </Tip>
           ) : (
             <Button variant="glass" className="detail-trailer-btn" onClick={onTrailer}>
               <Trailer size={18} />
@@ -148,18 +153,19 @@ function MoreActions({ children }: { children: ReactNode[] }) {
         }
       }}
     >
-      <IconButton
-        variant="glass"
-        className="detail-more-toggle"
-        label={open ? "Fewer actions" : "More actions"}
-        title={open ? "Fewer actions" : "More actions"}
-        aria-expanded={open}
-        aria-controls={id}
-        onClick={() => setOpen((o) => !o)}
-      >
-        <More size={20} className="detail-more-dots" />
-        <Close size={18} className="detail-more-close" />
-      </IconButton>
+      <Tip content={open ? "Fewer actions" : "More actions"} side="top">
+        <IconButton
+          variant="glass"
+          className="detail-more-toggle"
+          label={open ? "Fewer actions" : "More actions"}
+          aria-expanded={open}
+          aria-controls={id}
+          onClick={() => setOpen((o) => !o)}
+        >
+          <More size={20} className="detail-more-dots" />
+          <Close size={18} className="detail-more-close" />
+        </IconButton>
+      </Tip>
       <div className="detail-more-tray" id={id} inert={!open}>
         <div className="detail-more-items">
           {items.map((node, i) => (

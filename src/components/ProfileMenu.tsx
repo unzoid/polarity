@@ -28,6 +28,7 @@ import { canPreloadChunks, lazyNamed, prefersReducedMotion, useDismiss, useFormF
 import { maskStyle, useAppleCorners } from "../lib/ui/cornerSmoothing";
 import type { SettingsHead } from "./SettingsOverlay";
 import { Spinner } from "./Spinner";
+import { Tip } from "./ui/Tooltip";
 import { useGuard } from "./profileLock/useGuard";
 import { Avatar } from "./Avatar";
 import { PopoverPopup, PopoverRoot, PopoverTrigger } from "./ui/Popover";
@@ -251,14 +252,15 @@ function ProfilePopover({ name, avatar, me, meLocked, badgeCount = 0, status, pr
   }, [open, view]);
   return (
     <PopoverRoot open={open} onOpenChange={(o) => (o ? list(true) : close())}>
-      <PopoverTrigger
-        className="navbar-profile pressable"
-        aria-label={badgeCount ? `Profile: ${name} (${badgeCount} pending)` : `Profile: ${name}`}
-        title={badgeCount ? `${name} · ${badgeCount} pending` : name}
-      >
-        <Avatar id={avatar} />
-        {badgeCount > 0 && <span className="navbar-profile-badge" aria-hidden />}
-      </PopoverTrigger>
+      <Tip content={badgeCount ? `${name} · ${badgeCount} pending` : name} side="bottom" align="end" disabled={open}>
+        <PopoverTrigger
+          className="navbar-profile pressable"
+          aria-label={badgeCount ? `Profile: ${name} (${badgeCount} pending)` : `Profile: ${name}`}
+        >
+          <Avatar id={avatar} />
+          {badgeCount > 0 && <span className="navbar-profile-badge" aria-hidden />}
+        </PopoverTrigger>
+      </Tip>
       <PopoverPopup sideOffset={10} align="end" collisionPadding={12} className="profile-pop" aria-label={view === "list" ? `Profile: ${name}` : VIEW_TITLES[view]}>
         <FitHeight>
           <div

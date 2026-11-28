@@ -1,6 +1,7 @@
 import { useQuery } from "@tanstack/react-query";
 import { useDeferredValue, useEffect, useMemo, useRef, useState } from "react";
 import { Img } from "../components/Img";
+import { Tip } from "../components/ui/Tooltip";
 import { animeItemName, animeItemToPreview, useAnimeSearchCatalog, withoutAnimeItems } from "../lib/anime";
 import { api } from "../lib/api";
 import {
@@ -89,9 +90,11 @@ export function DeskSearch({ active, chrome }: { active: boolean; chrome: Chrome
       )}
       <div className="dk-scroll">
         {query.length >= searchMinLength(query) ? (
-          <Results text={query} />
+          <div key="results" className="dk-search-view">
+            <Results text={query} />
+          </div>
         ) : (
-          <div className="dk-search-discover">
+          <div key="discover" className="dk-search-discover dk-search-view">
             <Recent />
             <Popular />
           </div>
@@ -276,16 +279,16 @@ function Results({ text }: { text: string }) {
   const chipsBar = activeChips.length > 0 && (
     <div className="dk-search-scopes" role="group" aria-label="Smart search filters">
       {activeChips.map((chip) => (
-        <button
-          key={chip.id}
-          type="button"
-          className="dk-search-pill"
-          onClick={() => setDismissedChips((prev) => new Set(prev).add(chip.id))}
-          title={`Remove "${chip.label}" filter`}
-        >
-          <span>{chip.label}</span>
-          <span aria-hidden>×</span>
-        </button>
+        <Tip key={chip.id} content={`Remove “${chip.label}” filter`} side="top">
+          <button
+            type="button"
+            className="dk-search-pill"
+            onClick={() => setDismissedChips((prev) => new Set(prev).add(chip.id))}
+          >
+            <span>{chip.label}</span>
+            <span aria-hidden>×</span>
+          </button>
+        </Tip>
       ))}
     </div>
   );
@@ -359,28 +362,30 @@ function Results({ text }: { text: string }) {
           ))}
         </div>
       )}
-      {shownTitles.length > 0 && (
-        <div className="dk-grid-block">
-          <h2 className="dk-row-title">
-            <span className="dk-row-name">{activeScope === "series" ? "Shows" : activeScope === "movie" ? "Movies" : "Top Results"}</span>
-          </h2>
-          <div className="dk-grid">
-            {shownTitles.map((m) => (
-              <Poster key={`${m.type}:${m.id}`} item={m} />
-            ))}
+      <div key={activeScope} className="dk-search-view">
+        {shownTitles.length > 0 && (
+          <div className="dk-grid-block">
+            <h2 className="dk-row-title">
+              <span className="dk-row-name">{activeScope === "series" ? "Shows" : activeScope === "movie" ? "Movies" : "Top Results"}</span>
+            </h2>
+            <div className="dk-grid">
+              {shownTitles.map((m) => (
+                <Poster key={`${m.type}:${m.id}`} item={m} />
+              ))}
+            </div>
           </div>
-        </div>
-      )}
-      {showAnime && (
-        <div className="dk-grid-block">
-          <h2 className="dk-row-title">
-            <span className="dk-row-name">Anime</span>
-          </h2>
-          <div className="dk-grid">
-            {animeItems.length ? animeItems.map((a) => <AnimePoster key={a.id} anime={a} />) : <PosterSkeletons count={7} />}
+        )}
+        {showAnime && (
+          <div className="dk-grid-block">
+            <h2 className="dk-row-title">
+              <span className="dk-row-name">Anime</span>
+            </h2>
+            <div className="dk-grid">
+              {animeItems.length ? animeItems.map((a) => <AnimePoster key={a.id} anime={a} />) : <PosterSkeletons count={7} />}
+            </div>
           </div>
-        </div>
-      )}
+        )}
+      </div>
     </div>
   );
 }

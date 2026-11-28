@@ -6,7 +6,7 @@ import { queryClient } from "../net/queries";
 import { errorMessage } from "../errors";
 import type { ContentType, MetaPreview, RankedStream, Stream, Video } from "../types";
 import { api } from "../api";
-import { runBatch, type BatchDeps } from "./batchDownloads";
+import { isDirectDownloadUrl, runBatch, type BatchDeps } from "./batchDownloads";
 
 /**
  * Downloads (src-tauri/src/downloads.rs): a movie or an episode saved to this
@@ -96,6 +96,9 @@ export async function startDownload(item: MetaPreview, video: Video | undefined,
   setPending(videoId, { kind: "finding" });
   try {
     if (!downloadable(pick.stream)) throw new Error("This source plays in a browser and can't be downloaded.");
+    if (!isDirectDownloadUrl(pick.stream.url)) {
+      throw new Error("This source is a segmented stream (HLS/DASH) and can't be saved as a single file. Choose a direct video source.");
+    }
     await call("download_start", {
       req: {
         metaId: item.id,
@@ -136,7 +139,7 @@ export function batchDeps(item: MetaPreview): BatchDeps {
     start: startDownload,
     status: async (id) => {
       const d = (await call<Download[]>("downloads_list")).find((x) => x.id === id);
-      return d && { state: d.state, fraction: downloadFraction(d) };
+      return d && { state: d.state, fraction: downloadFraction(d), error: d.error };
     },
     pause: pauseDownload,
     resume: resumeDownload,

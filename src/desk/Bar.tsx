@@ -3,12 +3,13 @@ import { useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNod
 import wordmark from "../assets/polarity-white.png";
 import { Avatar } from "../components/Avatar";
 import { Img } from "../components/Img";
+import { Tip } from "../components/ui/Tooltip";
 import { WindowControls } from "../components/WindowControls";
 import { useAccount } from "../lib/account";
 import { useCalendar } from "../lib/catalog";
 import { useDownloads } from "../lib/library";
 import { useNavigation, useRouter, type Entry } from "../lib/router";
-import { usePrefs } from "../lib/settings";
+import { shortcutText, usePrefs } from "../lib/settings";
 import { cardArtUrl } from "../lib/ui";
 import { useCollapse } from "../phone/Header";
 import { setTvMode, tvModeAvailable } from "../tv/tvMode";
@@ -62,19 +63,20 @@ export function TvModeButton() {
   const { showTvButton } = usePrefs();
   if (!tvModeAvailable || !showTvButton) return null;
   return (
-    <button
-      type="button"
-      className="dk-icon-btn"
-      aria-label="TV Mode"
-      title="Switch to TV Mode"
-      onClick={() => setTvMode(true)}
-    >
-      <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.85" strokeLinecap="round" strokeLinejoin="round" aria-hidden>
-        <rect x="2.5" y="4.5" width="19" height="12.5" rx="2.5" />
-        <path d="M8.5 20h7M12 17v3" />
-        <path d="M10.4 8.7l3.8 2.05-3.8 2.05V8.7z" fill="currentColor" stroke="none" />
-      </svg>
-    </button>
+    <Tip content="TV Mode" shortcut={shortcutText("toggleTv")} side="bottom">
+      <button
+        type="button"
+        className="dk-icon-btn"
+        aria-label="TV Mode"
+        onClick={() => setTvMode(true)}
+      >
+        <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.85" strokeLinecap="round" strokeLinejoin="round" aria-hidden>
+          <rect x="2.5" y="4.5" width="19" height="12.5" rx="2.5" />
+          <path d="M8.5 20h7M12 17v3" />
+          <path d="M10.4 8.7l3.8 2.05-3.8 2.05V8.7z" fill="currentColor" stroke="none" />
+        </svg>
+      </button>
+    </Tip>
   );
 }
 
@@ -83,9 +85,11 @@ export function DownloadsButton() {
   const { data: downloads } = useDownloads();
   const active = (downloads ?? []).some((d) => d.state === "downloading");
   return (
-    <button type="button" className="dk-icon-btn" aria-label="Downloads" data-busy={active || undefined} onClick={() => navigate({ name: "library-collection", view: "downloads" })}>
-      <IconDownload size={26} />
-    </button>
+    <Tip content={active ? "Downloads · In progress" : "Downloads"} side="bottom">
+      <button type="button" className="dk-icon-btn" aria-label="Downloads" data-busy={active || undefined} onClick={() => navigate({ name: "library-collection", view: "downloads" })}>
+        <IconDownload size={26} />
+      </button>
+    </Tip>
   );
 }
 
@@ -96,9 +100,11 @@ export function Notifications() {
   const [open, setOpen] = useState(false);
   return (
     <Popover open={open} onOpenChange={setOpen}>
-      <PopoverTrigger className="dk-icon-btn" aria-label="Notifications">
-        <IconBell size={26} />
-      </PopoverTrigger>
+      <Tip content="Notifications" side="bottom" disabled={open}>
+        <PopoverTrigger className="dk-icon-btn" aria-label="Notifications">
+          <IconBell size={26} />
+        </PopoverTrigger>
+      </Tip>
       <PopoverContent className="dk-notes" side="bottom" align="end" sideOffset={10} collisionPadding={12}>
         <PopoverTitle className="dk-notes-title">Notifications</PopoverTitle>
         {open && <NoteList onPick={() => setOpen(false)} />}

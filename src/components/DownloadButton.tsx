@@ -20,6 +20,7 @@ import { Spinner } from "./Spinner";
 import { StreamList } from "./StreamList";
 import { buttonClass } from "./ui/Button";
 import { MenuHeader, MenuItem, MenuPopup, MenuRoot, MenuSeparator, MenuTrigger } from "./ui/Menu";
+import { Tip } from "./ui/Tooltip";
 import { lazyNamed, useFormFactor } from "../lib/ui";
 import { useDeskUi } from "../desk/mode";
 import { isTvMode } from "../tv/tvMode";
@@ -116,18 +117,26 @@ export function DownloadButton({
     );
   } else if (!d) {
     const failed = pending?.kind === "error" ? pending.message : undefined;
+    const tipText = failed
+      ? `${failed} Click to choose another source.`
+      : labelled && video
+        ? `Download ${what} · ${video.title}`
+        : text
+          ? undefined
+          : `Download ${what}`;
     control = (
-      <button
-        className={labelled ? buttonClass("glass", false, "download-labelled") : className}
-        data-download={failed ? "failed" : "none"}
-        onClick={() => setChoosing(true)}
-        aria-label={failed ? `Download failed: ${failed}. Choose another source` : `Download ${what}`}
-        title={failed ? `${failed} Click to choose another source.` : labelled && video ? `Download ${what} · ${video.title}` : `Download ${what}`}
-      >
-        {glyph(failed ? <AlertCircle size={labelled ? 18 : size} /> : <Download size={labelled ? 18 : size} />)}
-        {labelled && `Download ${what}`}
-        {!labelled && text}
-      </button>
+      <Tip content={tipText} multiline={!!failed} side="top">
+        <button
+          className={labelled ? buttonClass("glass", false, "download-labelled") : className}
+          data-download={failed ? "failed" : "none"}
+          onClick={() => setChoosing(true)}
+          aria-label={failed ? `Download failed: ${failed}. Choose another source` : `Download ${what}`}
+        >
+          {glyph(failed ? <AlertCircle size={labelled ? 18 : size} /> : <Download size={labelled ? 18 : size} />)}
+          {labelled && `Download ${what}`}
+          {!labelled && text}
+        </button>
+      </Tip>
     );
   } else if (d.state === "done") {
     control = <DownloadedActions d={d} className={className} size={size} what={what} />;
@@ -151,30 +160,33 @@ function DownloadedActions({ d, className, size, what }: { d: DownloadRecord; cl
   return (
     <>
       {canRevealDownloads && (
-        <button
-          className={`${className} download-reveal`}
-          data-download="done"
-          onClick={() => void revealDownload(d.id)}
-          aria-label={`Show Downloaded ${what} in Folder`}
-          title="Show in Folder"
-        >
-          <Folder size={size} />
-        </button>
+        <Tip content="Show in Folder" side="top">
+          <button
+            className={`${className} download-reveal`}
+            data-download="done"
+            onClick={() => void revealDownload(d.id)}
+            aria-label={`Show Downloaded ${what} in Folder`}
+          >
+            <Folder size={size} />
+          </button>
+        </Tip>
       )}
-      <button
-        className={`${className} confirm-delete`}
-        data-download="done"
-        aria-label={armed ? `Click again to delete the downloaded ${/^S\d/.test(what) ? what : what.toLowerCase()}` : `Delete Downloaded ${what}`}
-        title={armed ? "Click again to delete" : `Delete Download${d.quality ? ` (${d.quality})` : ""}`}
-        {...props}
-      >
-        <TrashLid size={size} />
-      </button>
+      <Tip content={armed ? "Click again to delete" : `Delete Download${d.quality ? ` (${d.quality})` : ""}`} closeOnPress={false} side="top">
+        <button
+          className={`${className} confirm-delete`}
+          data-download="done"
+          aria-label={armed ? `Click again to delete the downloaded ${/^S\d/.test(what) ? what : what.toLowerCase()}` : `Delete Downloaded ${what}`}
+          {...props}
+        >
+          <TrashLid size={size} />
+        </button>
+      </Tip>
     </>
   );
 }
 
 function DownloadMenu({ d, className, glyph, onRetry, what }: { d: DownloadRecord; className: string; glyph: ReactNode; onRetry: () => void; what?: string }) {
+  const [open, setOpen] = useState(false);
   const fraction = downloadFraction(d);
   const of = what ? ` ${what}` : "";
   const label =
@@ -185,21 +197,25 @@ function DownloadMenu({ d, className, glyph, onRetry, what }: { d: DownloadRecor
         : `Downloading${of}${fraction != null ? `, ${Math.round(fraction * 100)}%` : ""}`;
 
   return (
-    <MenuRoot modal={false}>
-      <MenuTrigger
-        className={className}
-        data-download={d.state}
-        aria-label={label}
-        title={label}
-        // In TV mode up and down move on to the next control (the Downloads page's rows, #15); A opens the menu.
-        onKeyDown={(e) => {
-          if (isTvMode() && (e.key === "ArrowDown" || e.key === "ArrowUp")) e.preventBaseUIHandler();
-        }}
-      >
-        {glyph}
-      </MenuTrigger>
+    <MenuRoot modal={false} open={open} onOpenChange={setOpen}>
+      <Tip content={label} multiline={d.state === "failed"} side="top" disabled={open}>
+        <MenuTrigger
+          className={className}
+          data-download={d.state}
+          aria-label={label}
+          // In TV mode up and down move on to the next control (the Downloads page's rows, #15); A opens the menu.
+          onKeyDown={(e) => {
+            if (isTvMode() && (e.key === "ArrowDown" || e.key === "ArrowUp")) e.preventBaseUIHandler();
+          }}
+        >
+          {glyph}
+        </MenuTrigger>
+      </Tip>
       <MenuPopup side="bottom" align="center" sideOffset={8} collisionPadding={12} aria-label="Download">
-        <MenuHeader title={label.split(":")[0]} detail={d.quality} />
+        <MenuHeader
+          title={label.split(":")[0]}
+          detail={d.state === "failed" && d.error ? <span className="menu-error">{d.error}</span> : d.quality}
+        />
         {d.state === "downloading" && (
           <MenuItem icon={<Pause fill="currentColor" />} onClick={() => void pauseDownload(d.id)}>
             Pause Download
@@ -211,9 +227,14 @@ function DownloadMenu({ d, className, glyph, onRetry, what }: { d: DownloadRecor
           </MenuItem>
         )}
         {d.state === "failed" && (
-          <MenuItem icon={<Reset />} onClick={onRetry}>
-            Choose Another Source
-          </MenuItem>
+          <>
+            <MenuItem icon={<Download />} onClick={() => void resumeDownload(d.id)}>
+              Try Again
+            </MenuItem>
+            <MenuItem icon={<Reset />} onClick={onRetry}>
+              Choose Another Source
+            </MenuItem>
+          </>
         )}
         {canRevealDownloads && d.received > 0 && (
           <MenuItem icon={<Folder />} onClick={() => void revealDownload(d.id)}>
@@ -222,7 +243,7 @@ function DownloadMenu({ d, className, glyph, onRetry, what }: { d: DownloadRecor
         )}
         <MenuSeparator />
         <MenuItem icon={<Trash />} onClick={() => void removeDownload(d.id)}>
-          Cancel Download
+          {d.state === "failed" ? "Remove Failed Download" : "Cancel Download"}
         </MenuItem>
       </MenuPopup>
     </MenuRoot>

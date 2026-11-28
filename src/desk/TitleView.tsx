@@ -7,6 +7,7 @@ import { useBackdropTrailer } from "../components/BackdropTrailer";
 import { BrandIcon } from "../components/BrandIcon";
 import { cardMenu } from "../components/CardMenu";
 import { DownloadButton } from "../components/DownloadButton";
+import { EdgeBlur } from "../components/EdgeBlur";
 import { Download } from "../components/icons";
 import { Img } from "../components/Img";
 import { preloadPlayerNow } from "../components/PlayerLayer";
@@ -17,11 +18,13 @@ import { playExtra } from "../components/title/ExtrasShelf";
 import { SourcePicker, useSourcePicker } from "../components/title/SourcePicker";
 import { ScoreRow } from "../components/title/TitleDetails";
 import { openTrailer, useTrailerOpen } from "../components/Trailer";
+import { createTooltipController, Tip, Tooltip, TooltipArrow, TooltipContent, TooltipTrigger } from "../components/ui/Tooltip";
 import {
   FORMAT_LABEL,
   SEASON_LABEL,
   SOURCE_LABEL,
   STATUS_LABEL,
+  episodeFlagsSource,
   playContext,
   useAnimeDetails,
   useAnimeShowInfo,
@@ -34,18 +37,34 @@ import {
 } from "../lib/anime";
 import { call } from "../lib/platform/bridge";
 import { setPrefs, useEpisodeLayout, usePrefs } from "../lib/settings";
-import type { AnimeSeasonMapping, ContentType, ExternalRatings, Extra, Meta, MetaPreview, Progress, Video } from "../lib/types";
+import type { AnimeSeasonMapping, ContentType, EpisodeLayout, ExternalRatings, Extra, Meta, MetaPreview, Progress, Video } from "../lib/types";
 import { api } from "../lib/api";
 import { extraKind, extraStills, LIMIT_NOTICE, useBrowseVisible, useListable, useTitleVerdict } from "../lib/catalog";
 import { errorMessage } from "../lib/errors";
 import { episodeCode, formatRemaining, formatRuntime, isOpenable, isReleased } from "../lib/format";
-import { downloadableEpisodes, episodeEntry, progressMap, seasonsOf, shelfGroupOf, shelfGroups, upNext, useEpisodeOrders, watchedFraction } from "../lib/library";
+import {
+  LONG_ANIME_EPISODE_THRESHOLD,
+  absoluteEpisodeNumbers,
+  animeChunkGroups,
+  downloadableEpisodes,
+  episodeEntry,
+  isContinuousLongAnime,
+  progressMap,
+  resolveAnimeSeasonContext,
+  seasonsOf,
+  shelfGroupOf,
+  shelfGroups,
+  upNext,
+  useEpisodeOrders,
+  watchedFraction,
+} from "../lib/library";
 import { useCollection, useMeta, useProgress, useRatings, useRecommend, useStreams } from "../lib/net";
 import { trailerFor, useFileTrailer, usePlayTarget, type PlayRequest } from "../lib/playback";
 import { useNavigation } from "../lib/router";
 import { cardArtUrl, detailBackdropUrl, lazyNamed, sizedArt } from "../lib/ui";
 import { useHorizontalWindow, useVerticalWindow } from "../lib/ui/windowing";
 import { IconCheck, IconChevronRight, IconMuted, IconPlay, IconPlayRing, IconPlus, IconSound, IconSources, IconTrailer } from "../phone/icons";
+import { EpisodeGrid, EpisodeLayoutSwitch } from "./EpisodeGrid";
 import { AnimatedSwap, EpisodeSearch, filterEpisodes } from "./EpisodeTools";
 import { DeskRatingsOverlay } from "./RatingsOverlay";
 import { Poster, ProgressLine as ProgressBar } from "./Rows";
@@ -113,7 +132,10 @@ function Outline({ preview, art: directArt }: { preview?: MetaPreview; art?: str
   if (preview) return <PreviewOutline preview={preview} art={art} />;
   return (
     <div className="dk-t" aria-busy>
-      <div className="dk-t-media scheme-dark">{art && <Img className="dk-t-art" src={art} alt="" loading="eager" />}</div>
+      <div className="dk-t-media scheme-dark">
+        {art && <Img className="dk-t-art" src={art} alt="" loading="eager" />}
+        <EdgeBlur className="dk-t-media-blur" edge="bottom" layers={5} step={1.2} curve={1.65} />
+      </div>
       <div className="dk-t-info">
         <span className="dk-sk dk-sk-title" />
         <span className="dk-sk dk-sk-line" />
@@ -137,6 +159,7 @@ function PreviewOutline({ preview, art }: { preview: MetaPreview; art?: string }
     <div className="dk-t" aria-busy>
       <div className="dk-t-media scheme-dark">
         {art && <Img className="dk-t-art" src={art} fallbacks={[sizedArt(preview.poster, "w780")]} alt="" loading="eager" fetchPriority="high" />}
+        <EdgeBlur className="dk-t-media-blur" edge="bottom" layers={5} step={1.2} curve={1.65} />
         {logo && (
           <TitleLogo
             key={logo}
@@ -313,6 +336,7 @@ function NetflixTitle({ type, id, preview, episode, season, top }: Props) {
       <div className="dk-t-media scheme-dark">
         {art && <Img className="dk-t-art" src={art} fallbacks={[sizedArt(item.poster, "w780")]} alt="" loading="eager" fetchPriority="high" />}
         {trailer.node}
+        <EdgeBlur className="dk-t-media-blur" edge="bottom" layers={5} step={1.2} curve={1.65} />
         {logoShown && (
           <TitleLogo
             key={logoSrc}
@@ -327,20 +351,22 @@ function NetflixTitle({ type, id, preview, episode, season, top }: Props) {
           />
         )}
         {trailer.state !== "idle" && (
-          <button
-            type="button"
-            className="dk-round dk-t-mute"
-            aria-label={trailer.state === "ended" ? "Replay trailer" : trailer.muted ? "Turn trailer sound on" : "Mute trailer"}
-            onClick={trailer.state === "ended" ? trailer.replay : trailer.toggleMute}
-          >
-            {trailer.muted || trailer.state === "ended" ? <IconMuted size={18} /> : <IconSound size={18} />}
-          </button>
+          <Tip content={trailer.state === "ended" ? "Replay trailer" : trailer.muted ? "Turn trailer sound on" : "Mute trailer"} side="left">
+            <button
+              type="button"
+              className="dk-round dk-t-mute"
+              aria-label={trailer.state === "ended" ? "Replay trailer" : trailer.muted ? "Turn trailer sound on" : "Mute trailer"}
+              onClick={trailer.state === "ended" ? trailer.replay : trailer.toggleMute}
+            >
+              {trailer.muted || trailer.state === "ended" ? <IconMuted size={18} /> : <IconSound size={18} />}
+            </button>
+          </Tip>
         )}
       </div>
       <div className="dk-t-info">
         {/* The logo names the title on the art; the heading stays for screen readers. */}
         <h1 className={logoShown ? "dk-sr" : "dk-t-name"}>{item.name}</h1>
-        <Facts item={item} meta={meta} />
+        <Facts item={item} meta={meta} continuousAnime={!!meta && isContinuousLongAnime(meta.videos, !!animeInfo?.isAnime, animeInfo?.seasons)} />
         <TitleScores item={item} ratings={ratings} loading={ratingsLoading} />
         <div className="dk-t-action-row" ref={actionRow}>
           <div className="dk-t-buttons">
@@ -413,6 +439,7 @@ function NetflixTitle({ type, id, preview, episode, season, top }: Props) {
                 progress={progress}
                 episode={episode}
                 initialSeason={season}
+                isAnime={!!animeInfo?.isAnime}
                 animeSeasons={animeInfo?.isAnime ? animeInfo.seasons : undefined}
                 animeMalId={animeInfo?.isAnime ? animeInfo.malId : undefined}
                 onSheet={onSheet}
@@ -446,15 +473,15 @@ function defaultShelf(meta: Meta, video?: Video): Shelf | undefined {
 }
 
 /** Year, age rating, and runtime / season count. */
-function Facts({ item, meta }: { item: MetaPreview; meta?: Meta }) {
+function Facts({ item, meta, continuousAnime = false }: { item: MetaPreview; meta?: Meta; continuousAnime?: boolean }) {
   const year = item.releaseInfo?.match(/\d{4}/)?.[0];
   let size: string | undefined;
   if (item.type === "series" && meta) {
     const seasons = seasonsOf(meta).filter((s) => s > 0);
-    if (seasons.length > 1) size = `${seasons.length} Seasons`;
+    if (!continuousAnime && seasons.length > 1) size = `${seasons.length} Seasons`;
     else {
       const eps = meta.videos.filter((v) => v.season > 0).length;
-      size = eps ? `${eps} Episode${eps === 1 ? "" : "s"}` : undefined;
+      size = eps ? `${eps.toLocaleString()} Episode${eps === 1 ? "" : "s"}` : undefined;
     }
   } else if (item.type === "movie") size = formatRuntime(meta?.runtime);
   const cert = meta?.certification ?? item.certification;
@@ -519,13 +546,17 @@ function TitleScores({ item, ratings, loading = false }: { item: MetaPreview; ra
   return (
     <div className="dk-t-scores">
       <ul className="score-row t-callout tabular" aria-label="Scores">
-        <li className="score-row-item" data-site="imdb" title={href ? "IMDb: open the page" : "IMDb"}>
+        <li className="score-row-item" data-site="imdb">
           {href ? (
-            <button type="button" className="score-row-link" onClick={() => void api.openExternal(href)} aria-label={`IMDb ${imdb}, open on the site`}>
-              {body}
-            </button>
+            <Tip content="Open on IMDb" side="top">
+              <button type="button" className="score-row-link" onClick={() => void api.openExternal(href)} aria-label={`IMDb ${imdb}, open on the site`}>
+                {body}
+              </button>
+            </Tip>
           ) : (
-            <span aria-label={`IMDb ${imdb}`}>{body}</span>
+            <Tip content="IMDb rating" side="top">
+              <span aria-label={`IMDb ${imdb}`}>{body}</span>
+            </Tip>
           )}
         </li>
       </ul>
@@ -643,6 +674,7 @@ function Action({
   pressed,
   disabled,
   wait,
+  title,
   children,
 }: {
   label: ReactNode;
@@ -650,25 +682,42 @@ function Action({
   pressed?: boolean;
   disabled?: boolean;
   wait?: boolean;
+  title?: string;
   children: ReactNode;
 }) {
   return (
-    <button type="button" className="dk-t-action" aria-pressed={pressed} disabled={disabled} data-wait={wait || undefined} onClick={onClick}>
-      <span className="dk-t-action-glyph">{children}</span>
-      <span className="dk-t-action-label">{label}</span>
-    </button>
+    <Tip content={title} multiline side="top" disabled={disabled}>
+      <button type="button" className="dk-t-action" aria-pressed={pressed} disabled={disabled} data-wait={wait || undefined} onClick={onClick}>
+        <span className="dk-t-action-glyph">{children}</span>
+        <span className="dk-t-action-label">{label}</span>
+      </button>
+    </Tip>
   );
 }
 
-/** Download Season: the season the Episodes tab is on (or Play's, before it has shown one). */
+/** Download Season: downloads the open season/range, and turns into a live Stop button while any episode in it is downloading. */
 function SeasonDownload({ item, shelf }: { item: MetaPreview; shelf: Shelf }) {
   const videos = useMemo(() => downloadableEpisodes(shelf.videos), [shelf.videos]);
   const d = useBatchDownload({ item, videos, season: shelf.id });
+  const r = 9;
+  const c = 2 * Math.PI * r;
   return (
     <Action
       label={
-        d.running ? (
-          "Downloading"
+        d.active ? (
+          <>
+            Stop
+            <br />
+            <span className="tabular">{d.have}/{d.total}</span>
+          </>
+        ) : d.all ? (
+          "Downloaded"
+        ) : d.failed > 0 ? (
+          <>
+            Retry
+            <br />
+            <span className="tabular">{d.failed} failed</span>
+          </>
         ) : (
           <>
             Download
@@ -677,10 +726,34 @@ function SeasonDownload({ item, shelf }: { item: MetaPreview; shelf: Shelf }) {
           </>
         )
       }
-      disabled={d.disabled && !d.running}
-      onClick={d.start}
+      pressed={d.active || d.all}
+      disabled={d.disabled && !d.active}
+      title={d.title}
+      onClick={d.toggle}
     >
-      <SeasonGlyph />
+      {d.active ? (
+        <svg className="download-ring" data-state="downloading" width="24" height="24" viewBox="0 0 24 24" aria-hidden>
+          <circle cx="12" cy="12" r={r} fill="none" stroke="currentColor" strokeOpacity="0.25" strokeWidth="2" />
+          <circle
+            className="download-ring-fill"
+            cx="12"
+            cy="12"
+            r={r}
+            fill="none"
+            stroke="currentColor"
+            strokeWidth="2"
+            strokeLinecap="round"
+            strokeDasharray={c}
+            strokeDashoffset={c * (1 - d.fraction)}
+            transform="rotate(-90 12 12)"
+          />
+          <rect x="9.25" y="9.25" width="5.5" height="5.5" rx="1" fill="currentColor" />
+        </svg>
+      ) : d.all ? (
+        <IconCheck size={24} stroke={2.2} />
+      ) : (
+        <SeasonGlyph />
+      )}
     </Action>
   );
 }
@@ -691,6 +764,7 @@ function Episodes({
   progress,
   episode,
   initialSeason,
+  isAnime = false,
   animeSeasons,
   animeMalId,
   onSheet,
@@ -700,6 +774,7 @@ function Episodes({
   progress?: Progress[];
   episode?: string;
   initialSeason?: number;
+  isAnime?: boolean;
   animeSeasons?: AnimeSeasonMapping[];
   animeMalId?: number;
   onSheet: (open: boolean) => void;
@@ -709,84 +784,125 @@ function Episodes({
   const orders = useEpisodeOrders(meta);
   const view = orders.view;
   const seasons = useMemo(() => seasonsOf(meta), [meta]);
-  const groups = useMemo(() => shelfGroups(meta.videos, seasons, view), [meta.videos, seasons, view]);
+  const regularEpisodes = useMemo(() => meta.videos.filter((v) => v.season > 0), [meta.videos]);
+  const allowGrid = isAnime && regularEpisodes.length > LONG_ANIME_EPISODE_THRESHOLD;
+  const continuous = !view && isContinuousLongAnime(meta.videos, isAnime, animeSeasons);
+  const absNumbers = useMemo(() => absoluteEpisodeNumbers(meta.videos), [meta.videos]);
+  const chunked = useMemo(() => (continuous ? animeChunkGroups(meta.videos) : undefined), [continuous, meta.videos]);
+  const groups = useMemo(() => (view ? view.groups : chunked ? chunked.groups : shelfGroups(meta.videos, seasons)), [meta.videos, seasons, view, chunked]);
+  const displayNumbers = view?.number ?? chunked?.number;
+  const groupIdOf = useCallback(
+    (v: Video) => (view ? view.groupOf.get(v.id) : chunked ? chunked.groupOf.get(v.id) : shelfGroupOf(v)),
+    [view, chunked],
+  );
   const next = useMemo(() => upNext(meta, progress ?? [], view), [meta, progress, view]);
   const linked = episode ? meta.videos.find((v) => v.id === episode) : undefined;
-  const [season, setSeason] = useState<number | undefined>(() => (linked ? shelfGroupOf(linked, view) : initialSeason));
+  const [season, setSeason] = useState<number | undefined>(() => {
+    if (linked) return groupIdOf(linked);
+    if (initialSeason !== undefined && !continuous) return initialSeason;
+    return undefined;
+  });
   const [query, setQuery] = useState("");
   const [ratingsOpen, setRatingsOpen] = useState(false);
   const [layout, setLayout] = useEpisodeLayout();
+  const effectiveLayout: EpisodeLayout = layout === "grid" && !allowGrid ? "row" : layout;
   const [epDir, setEpDir] = useState(1);
   const ratingsGrid = useEpisodeRatings(meta.videos);
   const picker = useSourcePicker(onSheet);
   useEffect(() => {
-    if (season === undefined && initialSeason === undefined && progress !== undefined && next.video) setSeason(shelfGroupOf(next.video, view));
-  }, [next.video, season, initialSeason, progress, view]);
+    if (season === undefined && (initialSeason === undefined || continuous) && progress !== undefined && next.video) {
+      setSeason(groupIdOf(next.video));
+    }
+  }, [next.video, season, initialSeason, continuous, progress, groupIdOf]);
   const current = groups.some((g) => g.id === season) ? season! : (groups[0]?.id ?? seasons[0]);
   const group = groups.find((g) => g.id === current);
   const episodes = group?.videos ?? [];
 
-  // Non-blocking anime enrichment for the active season: filler/recap badges + AniSkip/Kitsu playback context.
-  const seasonMapping = useMemo(() => {
-    if (!animeSeasons?.length) return undefined;
-    return animeSeasons.find((m) => (m.season?.tmdb ?? m.season?.tvdb) === current) ?? (current === 1 ? animeSeasons[0] : undefined);
-  }, [animeSeasons, current]);
-  const activeMalId = seasonMapping?.mal_id ?? (current === 1 ? animeMalId : undefined);
+  // Non-blocking anime enrichment for the active season/chunk: filler/recap badges + AniSkip/Kitsu playback context.
+  const { mapping: seasonMapping, malId: activeMalId, useAbsolute: useAbsoluteFlags } = useMemo(
+    () => resolveAnimeSeasonContext(animeSeasons, animeMalId, current, continuous),
+    [animeSeasons, animeMalId, current, continuous],
+  );
   const { data: flags } = useEpisodeFlags(activeMalId, activeMalId ? [meta.name] : []);
-  const hasFiller = !!flags && [...flags.values()].some((f) => f.filler || f.recap);
+  const flagsUseAbsolute = useAbsoluteFlags || episodeFlagsSource(flags) === "animefillerlist";
+
+  const flagFor = useCallback(
+    (v: Video): EpisodeFlags | undefined => {
+      if (!flags || v.season === 0) return undefined;
+      if (flagsUseAbsolute) {
+        const abs = absNumbers.get(v.id);
+        return abs !== undefined ? flags.get(abs) : undefined;
+      }
+      const offset = seasonMapping?.episode_offset?.tmdb ?? seasonMapping?.episode_offset?.tvdb ?? 0;
+      return flags.get(Math.max(1, v.episode - offset));
+    },
+    [flags, flagsUseAbsolute, absNumbers, seasonMapping],
+  );
+  const hasRecaps = useMemo(() => !!flags && [...flags.values()].some((f) => f.recap), [flags]);
 
   // Record AniSkip (MAL id), Kitsu alt-ids, and filler episodes for the player without blocking UI.
   useEffect(() => {
     if (!seasonMapping && !activeMalId) return;
     const offset = seasonMapping?.episode_offset?.tmdb ?? seasonMapping?.episode_offset?.tvdb ?? 0;
-    const lined = episodes.map((v): [string, number] => [v.id, Math.max(1, v.episode - offset)]);
+    const scope = flagsUseAbsolute ? regularEpisodes : episodes;
+    const lined = scope.map((v): [string, number] => [
+      v.id,
+      flagsUseAbsolute ? (absNumbers.get(v.id) ?? v.episode) : Math.max(1, v.episode - offset),
+    ]);
     playContext.remember(
       meta.id,
       {
         mal: activeMalId,
         kitsu: seasonMapping?.kitsu_id,
         anilist: seasonMapping?.anilist_id,
-        count: episodes.length || undefined,
+        count: scope.length || undefined,
       },
       lined,
     );
     if (flags) {
       playContext.filler(
         meta.id,
-        episodes.map((v) => v.id),
-        episodes.filter((v) => flags.get(Math.max(1, v.episode - offset))?.filler).map((v) => v.id),
+        scope.map((v) => v.id),
+        scope.filter((v) => flagFor(v)?.filler).map((v) => v.id),
       );
     }
-  }, [meta.id, seasonMapping, activeMalId, episodes, flags]);
+  }, [meta.id, seasonMapping, activeMalId, episodes, regularEpisodes, flags, flagsUseAbsolute, absNumbers, flagFor]);
 
+  const searching = query.trim().length > 0;
+  // On continuous long anime, searching scans across all regular episodes (e.g. "1015") rather than only the current 100-ep slice.
+  const searchPool = searching && continuous && current !== 0 ? regularEpisodes : episodes;
   const filteredByRecap = useMemo(() => {
-    if (!flags || !prefs.animeHideRecaps) return episodes;
-    const offset = seasonMapping?.episode_offset?.tmdb ?? seasonMapping?.episode_offset?.tvdb ?? 0;
-    return episodes.filter((v) => !flags.get(Math.max(1, v.episode - offset))?.recap);
-  }, [episodes, flags, prefs.animeHideRecaps, seasonMapping]);
+    if (!flags || !prefs.animeHideRecaps) return searchPool;
+    return searchPool.filter((v) => !flagFor(v)?.recap);
+  }, [searchPool, flags, prefs.animeHideRecaps, flagFor]);
   const shownEpisodes = useMemo(
-    () => (query.trim() ? filterEpisodes(filteredByRecap, query, (v) => view?.number?.get(v.id) ?? v.episode) : filteredByRecap),
-    [filteredByRecap, query, view],
-  );
-  const flagFor = useCallback(
-    (v: Video): EpisodeFlags | undefined => {
-      if (!flags) return undefined;
-      const offset = seasonMapping?.episode_offset?.tmdb ?? seasonMapping?.episode_offset?.tvdb ?? 0;
-      return flags.get(Math.max(1, v.episode - offset));
-    },
-    [flags, seasonMapping],
+    () => (searching ? filterEpisodes(filteredByRecap, query, (v) => displayNumbers?.get(v.id) ?? v.episode) : filteredByRecap),
+    [filteredByRecap, searching, query, displayNumbers],
   );
   const map = useMemo(() => progressMap(progress), [progress]);
+  const watchedTotal = useMemo(() => {
+    const threshold = watchedFraction();
+    let count = 0;
+    for (const v of regularEpisodes) {
+      const p = map.get(v.id);
+      if (p && p.duration > 0 && p.position / p.duration >= threshold) count++;
+    }
+    return count;
+  }, [regularEpisodes, map]);
   useEffect(() => {
     if (group) onShelf({ id: group.id, label: group.label, videos: group.videos });
   }, [group, onShelf]);
-  const request = (v: Video): PlayRequest => ({
-    type: "series",
-    metaId: meta.id,
-    videoId: v.id,
-    resumable: map.has(v.id),
-    subtitle: v.title?.trim() ? `${episodeCode(v.season, v.episode)} · ${v.title.trim()}` : episodeCode(v.season, v.episode),
-  });
+  const request = (v: Video): PlayRequest => {
+    const num = displayNumbers?.get(v.id);
+    const code = continuous && num !== undefined && v.season > 0 ? `Episode ${num}` : episodeCode(v.season, v.episode);
+    return {
+      type: "series",
+      metaId: meta.id,
+      videoId: v.id,
+      resumable: map.has(v.id),
+      subtitle: v.title?.trim() ? `${code} · ${v.title.trim()}` : code,
+    };
+  };
   const offered = useRef(false);
   useEffect(() => {
     if (!linked || offered.current || progress === undefined) return;
@@ -795,7 +911,10 @@ function Episodes({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [linked, progress]);
 
-  const upNextId = next.kind !== "start" ? next.video?.id : undefined;
+  const upNextVideo = next.kind !== "start" ? next.video : undefined;
+  const upNextId = upNextVideo?.id;
+  const upNextNumber = upNextVideo ? (displayNumbers?.get(upNextVideo.id) ?? upNextVideo.episode) : undefined;
+  const upNextGroupId = upNextVideo ? groupIdOf(upNextVideo) : undefined;
   const seasonOptions = useMemo(() => groups.map((g) => ({ id: g.id, label: g.label, count: g.videos.length })), [groups]);
   const pickSeason = (nextSeason: number) => {
     const prevIdx = groups.findIndex((g) => g.id === current);
@@ -803,16 +922,19 @@ function Episodes({
     setEpDir(nextIdx >= prevIdx ? 1 : -1);
     setSeason(nextSeason);
   };
-  const pickLayout = (nextLayout: "row" | "list") => {
-    if (nextLayout === layout) return;
-    setEpDir(nextLayout === "list" ? 1 : -1);
+  const layoutOrder: EpisodeLayout[] = allowGrid ? ["row", "list", "grid"] : ["row", "list"];
+  const pickLayout = (nextLayout: EpisodeLayout) => {
+    if (nextLayout === effectiveLayout) return;
+    setEpDir(layoutOrder.indexOf(nextLayout) >= layoutOrder.indexOf(effectiveLayout) ? 1 : -1);
     setLayout(nextLayout);
   };
+  const runtime = compactRuntime(formatRuntime(meta.runtime));
   return (
-    <section className="dk-eps" data-layout={layout}>
+    <section className="dk-eps" data-layout={effectiveLayout}>
       <div className="dk-eps-bar">
         {groups.length > 1 ? (
           <SeasonChooser
+            label={continuous ? "Episode range" : "Seasons"}
             options={seasonOptions}
             value={current}
             currentLabel={group?.label ?? `Season ${current}`}
@@ -825,7 +947,7 @@ function Episodes({
             {episodes.length > 0 && <span className="dk-season-inline-count tabular"> ({episodes.length} {episodes.length === 1 ? "Episode" : "Episodes"})</span>}
           </span>
         )}
-        {hasFiller && (
+        {hasRecaps && (
           <button
             type="button"
             className="dk-season dk-season-range"
@@ -843,33 +965,36 @@ function Episodes({
           </button>
         )}
         <div className="dk-eps-layout" role="group" aria-label="Episode tools">
-          <EpisodeSearch value={query} onChange={setQuery} resetKey={`${meta.id}:${current}`} />
+          <EpisodeSearch value={query} onChange={setQuery} resetKey={continuous ? meta.id : `${meta.id}:${current}`} />
           <span className="dk-eps-layout-sep" aria-hidden />
-          <div className="dk-eps-radios" role="radiogroup" aria-label="Episode layout">
-            <button type="button" role="radio" aria-checked={layout === "row"} aria-label="Side by side" onClick={() => pickLayout("row")}>
-              <svg width="20" height="20" viewBox="0 0 20 20" aria-hidden>
-                <rect x="2" y="5" width="7" height="10" rx="2" fill="currentColor" />
-                <rect x="11" y="5" width="7" height="10" rx="2" fill="currentColor" opacity="0.55" />
-              </svg>
-            </button>
-            <button type="button" role="radio" aria-checked={layout === "list"} aria-label="Listed" onClick={() => pickLayout("list")}>
-              <svg width="20" height="20" viewBox="0 0 20 20" aria-hidden>
-                <rect x="2" y="3.5" width="16" height="5.5" rx="1.8" fill="currentColor" />
-                <rect x="2" y="11" width="16" height="5.5" rx="1.8" fill="currentColor" opacity="0.55" />
-              </svg>
-            </button>
-          </div>
+          <EpisodeLayoutSwitch value={effectiveLayout} allowGrid={allowGrid} onChange={pickLayout} />
         </div>
       </div>
-      <AnimatedSwap activeKey={`${current}:${layout}`} dir={epDir} slide={44}>
-        {query.trim() && !shownEpisodes.length ? (
+      <AnimatedSwap activeKey={`${current}:${effectiveLayout}`} dir={epDir} slide={44}>
+        {searching && !shownEpisodes.length ? (
           <p className="dk-t-empty">No episodes match “{query.trim()}”.</p>
-        ) : layout === "row" ? (
+        ) : effectiveLayout === "grid" ? (
+          <EpisodeGrid
+            key={current}
+            meta={meta}
+            episodes={shownEpisodes}
+            totalCount={current === 0 ? episodes.length : regularEpisodes.length}
+            watchedTotal={watchedTotal}
+            numbers={displayNumbers}
+            progress={map}
+            upNextId={upNextId}
+            upNextNumber={upNextNumber}
+            onJumpUpNext={upNextGroupId !== undefined && upNextGroupId !== current ? () => pickSeason(upNextGroupId) : undefined}
+            flagFor={flagFor}
+            runtime={runtime}
+            onPlay={(v) => picker.play(request(v))}
+          />
+        ) : effectiveLayout === "row" ? (
           <EpisodeStrip
             key={current}
             meta={meta}
             episodes={shownEpisodes}
-            numbers={view?.number}
+            numbers={displayNumbers}
             progress={map}
             upNextId={upNextId}
             flagFor={flagFor}
@@ -881,7 +1006,7 @@ function Episodes({
             key={current}
             meta={meta}
             episodes={shownEpisodes}
-            numbers={view?.number}
+            numbers={displayNumbers}
             progress={map}
             upNextId={upNextId}
             flagFor={flagFor}
@@ -1125,16 +1250,18 @@ const EpisodeCard = memo(function EpisodeCard({
       {on && (
         <span className="dk-ep-dl-slot dk-ep-card-tools">
           <DownloadButton item={meta} video={v} className="dk-ep-dl" size={16} />
-          <button type="button" className="dk-ep-src" aria-label={`Sources for episode ${number}`} title="Choose source" onClick={() => onSources(v)}>
-            <IconSources size={16} />
-          </button>
+          <Tip content="Choose source" side="top">
+            <button type="button" className="dk-ep-src" aria-label={`Sources for episode ${number}`} onClick={() => onSources(v)}>
+              <IconSources size={16} />
+            </button>
+          </Tip>
         </span>
       )}
       <span className="dk-ep-kicker tabular">EPISODE {number}</span>
       <strong className="dk-ep-card-title">
-        {v.title?.trim() || `Episode ${v.episode}`}
-        {flag?.filler && <span className="dk-ep-badge">Filler</span>}
-        {flag?.recap && <span className="dk-ep-badge">Recap</span>}
+        {v.title?.trim() || `Episode ${number}`}
+        {flag?.filler && <span className="dk-ep-badge" data-kind="filler">Filler</span>}
+        {flag?.recap && <span className="dk-ep-badge" data-kind="recap">Recap</span>}
       </strong>
       {v.overview && <p className="dk-ep-text">{v.overview}</p>}
       <span className="dk-ep-date tabular">
@@ -1205,10 +1332,10 @@ const EpisodeRow = memo(function EpisodeRow({
         <span className="dk-ep-body">
           <span className="dk-ep-name">
             <strong>
-              {v.title?.trim() || `Episode ${v.episode}`}
+              {v.title?.trim() || `Episode ${number}`}
               {!on && <span className="dk-ep-upcoming-pill">Upcoming</span>}
-              {flag?.filler && <span className="dk-ep-badge">Filler</span>}
-              {flag?.recap && <span className="dk-ep-badge">Recap</span>}
+              {flag?.filler && <span className="dk-ep-badge" data-kind="filler">Filler</span>}
+              {flag?.recap && <span className="dk-ep-badge" data-kind="recap">Recap</span>}
             </strong>
           </span>
           {v.overview && <span className="dk-ep-text">{v.overview}</span>}
@@ -1220,9 +1347,11 @@ const EpisodeRow = memo(function EpisodeRow({
       {on && (
         <span className="dk-ep-dl-slot">
           <DownloadButton item={meta} video={v} className="dk-ep-dl" size={18} />
-          <button type="button" className="dk-ep-src" aria-label={`Sources for episode ${number}`} title="Choose source" onClick={() => onSources(v)}>
-            <IconSources size={18} />
-          </button>
+          <Tip content="Choose source" side="top">
+            <button type="button" className="dk-ep-src" aria-label={`Sources for episode ${number}`} onClick={() => onSources(v)}>
+              <IconSources size={18} />
+            </button>
+          </Tip>
         </span>
       )}
     </li>
@@ -1476,24 +1605,14 @@ function AnimeDetailsTab({ anilistId, malId, titleName }: { anilistId?: number; 
               </button>
             )}
           </div>
-          <div className="dk-ad-tags">
-            {shownTags.map((t) => (
-              <span key={t.name} className="dk-ad-tag" data-spoiler={t.spoiler || undefined} title={t.description}>
-                <span>{t.name}</span>
-                <span className="dk-ad-tag-pct tabular">{t.rank}%</span>
-              </span>
-            ))}
-            {hiddenTagCount > 0 && (
-              <button type="button" className="dk-ad-tag dk-ad-tag-btn" onClick={() => setShowAllTags(true)}>
-                +{hiddenTagCount} more
-              </button>
-            )}
-            {showAllTags && eligibleTags.length > INITIAL_TAGS && (
-              <button type="button" className="dk-ad-tag dk-ad-tag-btn" onClick={() => setShowAllTags(false)}>
-                Show less
-              </button>
-            )}
-          </div>
+          <AnimeTagList
+            tags={shownTags}
+            hiddenTagCount={hiddenTagCount}
+            showAllTags={showAllTags}
+            canCollapse={eligibleTags.length > INITIAL_TAGS}
+            onShowAll={() => setShowAllTags(true)}
+            onShowLess={() => setShowAllTags(false)}
+          />
         </section>
       )}
 
@@ -1542,6 +1661,69 @@ function AnimeDetailsTab({ anilistId, malId, titleName }: { anilistId?: number; 
           </div>
         </section>
       </div>
+    </div>
+  );
+}
+
+/** Shared single-controller tooltip for anime tag descriptions so sweeping across tags feels instant. */
+function AnimeTagList({
+  tags,
+  hiddenTagCount,
+  showAllTags,
+  canCollapse,
+  onShowAll,
+  onShowLess,
+}: {
+  tags: { name: string; rank: number; description?: string; spoiler?: boolean }[];
+  hiddenTagCount: number;
+  showAllTags: boolean;
+  canCollapse: boolean;
+  onShowAll: () => void;
+  onShowLess: () => void;
+}) {
+  const [tip] = useState(() => createTooltipController<string>());
+  return (
+    <div className="dk-ad-tags">
+      {tags.map((t) =>
+        t.description ? (
+          <TooltipTrigger
+            key={t.name}
+            controller={tip}
+            payload={t.description}
+            render={<span className="dk-ad-tag" data-spoiler={t.spoiler || undefined} tabIndex={0} />}
+          >
+            <span>{t.name}</span>
+            <span className="dk-ad-tag-pct tabular">{t.rank}%</span>
+          </TooltipTrigger>
+        ) : (
+          <span key={t.name} className="dk-ad-tag" data-spoiler={t.spoiler || undefined}>
+            <span>{t.name}</span>
+            <span className="dk-ad-tag-pct tabular">{t.rank}%</span>
+          </span>
+        ),
+      )}
+      <Tooltip controller={tip} delay={350} type="description">
+        <TooltipContent<string> className="ui-tip ui-tip-multi" side="top" sideOffset={7} collisionPadding={10} arrowPadding={8}>
+          {({ payload }) =>
+            payload ? (
+              <>
+                <TooltipArrow className="ui-tip-arrow" />
+                <span className="ui-tip-text">{payload}</span>
+              </>
+            ) : null
+          }
+        </TooltipContent>
+      </Tooltip>
+      {hiddenTagCount > 0 && (
+        <button type="button" className="dk-ad-tag dk-ad-tag-btn" onClick={onShowAll}>
+          +{hiddenTagCount} more
+        </button>
+      )}
+      {showAllTags && canCollapse && (
+        <button type="button" className="dk-ad-tag dk-ad-tag-btn" onClick={onShowLess}>
+          Show less
+        </button>
+      )}
     </div>
   );
 }

@@ -3,6 +3,7 @@ import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState, type 
 import { createPortal } from "react-dom";
 import { prefersReducedMotion } from "../../lib/ui";
 import { ArrowLeft, Check, CheckAll, Trash } from "../icons";
+import { Tip } from "../ui/Tooltip";
 
 /**
  * Select and delete, in the manner of Family's collectibles: a Select button (or a tap of Shift, or Shift-clicking a
@@ -120,16 +121,17 @@ export function Selectable({
 /** "Select", or "Done" while selecting: the way into selection, for a page's header. */
 export function SelectButton({ selection, className, disabled }: { selection: Selection; className: string; disabled?: boolean }) {
   return (
-    <button
-      type="button"
-      className={className}
-      disabled={disabled}
-      title={selection.selecting ? "Done (Shift)" : "Select (Shift)"}
-      aria-keyshortcuts="Shift"
-      onClick={() => (selection.selecting ? selection.stop() : selection.start())}
-    >
-      {selection.selecting ? "Done" : "Select"}
-    </button>
+    <Tip content={selection.selecting ? "Done" : "Select"} shortcut="Shift" side="bottom" disabled={disabled}>
+      <button
+        type="button"
+        className={className}
+        disabled={disabled}
+        aria-keyshortcuts="Shift"
+        onClick={() => (selection.selecting ? selection.stop() : selection.start())}
+      >
+        {selection.selecting ? "Done" : "Select"}
+      </button>
+    </Tip>
   );
 }
 

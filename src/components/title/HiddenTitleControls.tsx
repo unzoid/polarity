@@ -2,15 +2,18 @@ import { hideTitle, unhideTitle, useIsHidden } from "../../lib/library/hiddenTit
 import type { MetaPreview } from "../../lib/types";
 import { Hidden } from "../icons";
 import { Button, IconButton } from "../ui/Button";
+import { Tip } from "../ui/Tooltip";
 
 /** The title page's "Hide This Title" (lib/library/hiddenTitles.ts): a glyph button in its action row. */
 export function HideTitleButton({ item }: { item: MetaPreview }) {
   const hidden = useIsHidden(item.id);
   const label = hidden ? "Unhide This Title" : "Hide This Title";
   return (
-    <IconButton variant="glass" label={label} title={label} aria-pressed={hidden} onClick={() => (hidden ? unhideTitle(item.id) : hideTitle(item))}>
-      <Hidden size={20} />
-    </IconButton>
+    <Tip content={label} side="top">
+      <IconButton variant="glass" label={label} aria-pressed={hidden} onClick={() => (hidden ? unhideTitle(item.id) : hideTitle(item))}>
+        <Hidden size={20} />
+      </IconButton>
+    </Tip>
   );
 }
 

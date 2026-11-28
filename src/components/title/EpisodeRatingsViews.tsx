@@ -6,6 +6,7 @@ import type { Video } from "../../lib/types";
 import { prefersReducedMotion, springs } from "../../lib/ui";
 import { Dropdown } from "../Dropdown";
 import { Segmented } from "../Segmented";
+import { Tip } from "../ui/Tooltip";
 import { Switch } from "../ui/Switch";
 import { RatingsLegend, RatingsTable } from "./EpisodeRatings";
 
@@ -107,34 +108,36 @@ export function EpisodeRatingsViews({ grid, onOpen }: { grid: RatingGrid; onOpen
         <Segmented label="Chart" value={view} onChange={pick} options={VIEWS} />
         {view === "grid" && (
           <div className="ratings-axis" role="radiogroup" aria-label="Grid orientation">
-            <button
-              type="button"
-              role="radio"
-              aria-checked={axis === "vertical"}
-              aria-label="Vertical (seasons as columns)"
-              title="Seasons as columns"
-              onClick={() => pickAxis("vertical")}
-            >
-              <svg width="16" height="16" viewBox="0 0 16 16" aria-hidden>
-                <rect x="2" y="2.5" width="3.2" height="11" rx="1" fill="currentColor" />
-                <rect x="6.4" y="2.5" width="3.2" height="11" rx="1" fill="currentColor" opacity="0.72" />
-                <rect x="10.8" y="2.5" width="3.2" height="11" rx="1" fill="currentColor" opacity="0.45" />
-              </svg>
-            </button>
-            <button
-              type="button"
-              role="radio"
-              aria-checked={axis === "horizontal"}
-              aria-label="Horizontal (seasons as rows)"
-              title="Seasons as rows"
-              onClick={() => pickAxis("horizontal")}
-            >
-              <svg width="16" height="16" viewBox="0 0 16 16" aria-hidden>
-                <rect x="2.5" y="2" width="11" height="3.2" rx="1" fill="currentColor" />
-                <rect x="2.5" y="6.4" width="11" height="3.2" rx="1" fill="currentColor" opacity="0.72" />
-                <rect x="2.5" y="10.8" width="11" height="3.2" rx="1" fill="currentColor" opacity="0.45" />
-              </svg>
-            </button>
+            <Tip content="Seasons as columns" side="top">
+              <button
+                type="button"
+                role="radio"
+                aria-checked={axis === "vertical"}
+                aria-label="Vertical (seasons as columns)"
+                onClick={() => pickAxis("vertical")}
+              >
+                <svg width="16" height="16" viewBox="0 0 16 16" aria-hidden>
+                  <rect x="2" y="2.5" width="3.2" height="11" rx="1" fill="currentColor" />
+                  <rect x="6.4" y="2.5" width="3.2" height="11" rx="1" fill="currentColor" opacity="0.72" />
+                  <rect x="10.8" y="2.5" width="3.2" height="11" rx="1" fill="currentColor" opacity="0.45" />
+                </svg>
+              </button>
+            </Tip>
+            <Tip content="Seasons as rows" side="top">
+              <button
+                type="button"
+                role="radio"
+                aria-checked={axis === "horizontal"}
+                aria-label="Horizontal (seasons as rows)"
+                onClick={() => pickAxis("horizontal")}
+              >
+                <svg width="16" height="16" viewBox="0 0 16 16" aria-hidden>
+                  <rect x="2.5" y="2" width="11" height="3.2" rx="1" fill="currentColor" />
+                  <rect x="2.5" y="6.4" width="11" height="3.2" rx="1" fill="currentColor" opacity="0.72" />
+                  <rect x="2.5" y="10.8" width="11" height="3.2" rx="1" fill="currentColor" opacity="0.45" />
+                </svg>
+              </button>
+            </Tip>
           </div>
         )}
       </div>

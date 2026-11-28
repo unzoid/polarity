@@ -17,6 +17,9 @@ use crate::Video;
 /// How far apart the same season and episode may be dated and still match;
 /// under half a week, so a weekly show's neighbours never do.
 const EARLY_DAYS: i64 = 3;
+/// Maximum air-date difference when pairing leftover episodes by exact normalized title.
+/// Cinemeta/IMDb dates on long-running anime are occasionally a few weeks off TMDB's.
+const TITLE_MATCH_MAX_DAYS: i64 = 45;
 
 /// TMDB's `videos` renumbered onto IMDb's (`imdb`, from Cinemeta).
 ///
@@ -26,17 +29,22 @@ const EARLY_DAYS: i64 = 3;
 ///   match: one side often has the streaming release, the other the later TV
 ///   date. The merged episode carries the earlier of the two dates.
 /// * Without a usable date on either side, the same season and episode match.
+/// * Any remaining TMDB episode is paired with an unused IMDb episode that has
+///   the same normalized title (within [`TITLE_MATCH_MAX_DAYS`] when both are
+///   dated), catching shows whose Cinemeta dates drifted by more than a day.
 /// * IMDb episodes nothing matched are added as Cinemeta has them, so every
 ///   episode an addon can resolve is listed.
-/// * A TMDB episode nothing matched stays under its own numbers, unless IMDb
-///   uses that id for another episode: then it is left out rather than shown
-///   under an id that plays something else.
+/// * A TMDB episode nothing matched stays under its own numbers only when its
+///   TMDB season aligns with IMDb's numbering and IMDb doesn't use that id for
+///   another episode: otherwise it is left out rather than dumped into the
+///   wrong IMDb season (e.g. TMDB S4 absolute ep 100 landing inside IMDb S4).
 ///
 /// The result is ordered by season and episode.
 struct ImdbIndex {
     days: Vec<Option<i64>>,
     by_day: HashMap<i64, Vec<usize>>,
     by_num: HashMap<(u32, u32), Vec<usize>>,
+    by_title: HashMap<String, Vec<usize>>,
 }
 
 impl ImdbIndex {
@@ -44,6 +52,7 @@ impl ImdbIndex {
         let mut days = Vec::with_capacity(imdb.len());
         let mut by_day: HashMap<i64, Vec<usize>> = HashMap::with_capacity(imdb.len());
         let mut by_num: HashMap<(u32, u32), Vec<usize>> = HashMap::with_capacity(imdb.len());
+        let mut by_title: HashMap<String, Vec<usize>> = HashMap::with_capacity(imdb.len());
         for (i, r) in imdb.iter().enumerate() {
             let d = r.released.as_deref().and_then(day_number);
             days.push(d);
@@ -51,8 +60,11 @@ impl ImdbIndex {
                 by_day.entry(day).or_default().push(i);
             }
             by_num.entry((r.season, r.episode)).or_default().push(i);
+            if let Some(norm) = normalized_title(&r.title) {
+                by_title.entry(norm).or_default().push(i);
+            }
         }
-        Self { days, by_day, by_num }
+        Self { days, by_day, by_num, by_title }
     }
 }
 
@@ -63,7 +75,9 @@ pub fn renumber(videos: Vec<Video>, imdb: &[Video]) -> Vec<Video> {
     let idx = ImdbIndex::new(imdb);
     let mut used = vec![false; imdb.len()];
     let mut out = Vec::with_capacity(imdb.len().max(videos.len()));
-    let mut unmatched = Vec::new();
+    let mut unmatched: Vec<(Video, Option<i64>)> = Vec::new();
+    // TMDB seasons whose matched episodes mapped onto a different IMDb season or episode number.
+    let mut misaligned_seasons: HashSet<u32> = HashSet::new();
 
     for v in videos {
         let v_day = v.released.as_deref().and_then(day_number);
@@ -71,28 +85,55 @@ pub fn renumber(videos: Vec<Video>, imdb: &[Video]) -> Vec<Video> {
             Some(i) => {
                 used[i] = true;
                 let r = &imdb[i];
-                out.push(Video {
-                    id: r.id.clone(),
-                    season: r.season,
-                    episode: r.episode,
-                    released: earliest_with_days(v.released, v_day, r.released.clone(), idx.days[i]),
-                    thumbnail: v.thumbnail.or_else(|| r.thumbnail.clone()),
-                    overview: v.overview.or_else(|| r.overview.clone()),
-                    rating: v.rating.or_else(|| r.rating.clone()),
-                    title: v.title,
-                });
+                if r.season != v.season || r.episode != v.episode {
+                    misaligned_seasons.insert(v.season);
+                }
+                out.push(merge_video(v, v_day, r, idx.days[i]));
             }
-            None => unmatched.push(v),
+            None => unmatched.push((v, v_day)),
+        }
+    }
+
+    // Pass 2: pair leftover TMDB episodes against unused IMDb episodes by normalized title.
+    let mut still_unmatched: Vec<Video> = Vec::new();
+    for (v, v_day) in unmatched {
+        match pick_by_title(&v, v_day, imdb, &idx, &used) {
+            Some(i) => {
+                used[i] = true;
+                let r = &imdb[i];
+                if r.season != v.season || r.episode != v.episode {
+                    misaligned_seasons.insert(v.season);
+                }
+                out.push(merge_video(v, v_day, r, idx.days[i]));
+            }
+            None => still_unmatched.push(v),
         }
     }
 
     out.extend(imdb.iter().zip(&used).filter(|(_, u)| !**u).map(|(r, _)| r.clone()));
-    if !unmatched.is_empty() {
+    if !still_unmatched.is_empty() {
         let taken: HashSet<&str> = imdb.iter().map(|r| r.id.as_str()).collect();
-        out.extend(unmatched.into_iter().filter(|v| !taken.contains(v.id.as_str())));
+        out.extend(
+            still_unmatched
+                .into_iter()
+                .filter(|v| !taken.contains(v.id.as_str()) && !misaligned_seasons.contains(&v.season)),
+        );
     }
     out.sort_by_key(|v| (v.season, v.episode));
     out
+}
+
+fn merge_video(v: Video, v_day: Option<i64>, r: &Video, r_day: Option<i64>) -> Video {
+    Video {
+        id: r.id.clone(),
+        season: r.season,
+        episode: r.episode,
+        released: earliest_with_days(v.released, v_day, r.released.clone(), r_day),
+        thumbnail: v.thumbnail.or_else(|| r.thumbnail.clone()),
+        overview: v.overview.or_else(|| r.overview.clone()),
+        rating: v.rating.or_else(|| r.rating.clone()),
+        title: v.title,
+    }
 }
 
 /// Which of `imdb` each of `videos` is, by the rules [`renumber`] matches by; `None` where nothing
@@ -104,17 +145,74 @@ pub fn matches(videos: &[Video], imdb: &[Video]) -> Vec<Option<usize>> {
     }
     let idx = ImdbIndex::new(imdb);
     let mut used = vec![false; imdb.len()];
-    videos
-        .iter()
-        .map(|v| {
-            let v_day = v.released.as_deref().and_then(day_number);
-            let found = pick(v, v_day, imdb, &idx, &used);
-            if let Some(i) = found {
-                used[i] = true;
+    let mut result: Vec<Option<usize>> = Vec::with_capacity(videos.len());
+    let mut days: Vec<Option<i64>> = Vec::with_capacity(videos.len());
+    for v in videos {
+        let v_day = v.released.as_deref().and_then(day_number);
+        days.push(v_day);
+        let found = pick(v, v_day, imdb, &idx, &used);
+        if let Some(i) = found {
+            used[i] = true;
+        }
+        result.push(found);
+    }
+    for (slot, (v, &v_day)) in result.iter_mut().zip(videos.iter().zip(&days)) {
+        if slot.is_some() {
+            continue;
+        }
+        if let Some(i) = pick_by_title(v, v_day, imdb, &idx, &used) {
+            used[i] = true;
+            *slot = Some(i);
+        }
+    }
+    result
+}
+
+/// Normalized alphanumeric title for fallback pairing; `None` for blank, very short, or generic
+/// placeholder titles (`"Episode 1"`, `"TBA"`…) that would falsely pair unrelated episodes.
+fn normalized_title(title: &str) -> Option<String> {
+    let mut out = String::with_capacity(title.len());
+    for ch in title.chars() {
+        if ch.is_alphanumeric() {
+            for lc in ch.to_lowercase() {
+                out.push(lc);
             }
-            found
+        }
+    }
+    if out.len() < 4 || out == "tba" || out == "tbd" || out == "tobeannounced" {
+        return None;
+    }
+    if let Some(rest) = out.strip_prefix("episode") {
+        if rest.is_empty() || rest.chars().all(|c| c.is_ascii_digit()) {
+            return None;
+        }
+    }
+    Some(out)
+}
+
+/// Fallback match against unused IMDb episodes with the same normalized title.
+fn pick_by_title(v: &Video, v_day: Option<i64>, imdb: &[Video], idx: &ImdbIndex, used: &[bool]) -> Option<usize> {
+    let norm = normalized_title(&v.title)?;
+    let candidates = idx.by_title.get(&norm)?;
+    candidates
+        .iter()
+        .copied()
+        .filter(|&i| {
+            if used[i] {
+                return false;
+            }
+            match (v_day, idx.days[i]) {
+                (Some(a), Some(b)) => (a - b).abs() <= TITLE_MATCH_MAX_DAYS,
+                _ => true,
+            }
         })
-        .collect()
+        .min_by_key(|&i| {
+            let gap = match (v_day, idx.days[i]) {
+                (Some(a), Some(b)) => (a - b).abs(),
+                _ => i64::MAX,
+            };
+            (gap, imdb[i].season, imdb[i].episode)
+        })
 }
 
 /// Which unused IMDb episode is `v`?
@@ -316,5 +414,49 @@ mod tests {
     fn nothing_from_imdb_keeps_tmdb() {
         let tmdb = vec![ep(2, 1, Some("2020-01-01"), "A")];
         assert_eq!(ids(&renumber(tmdb, &[])), [("tt1:2:1", "A")]);
+    }
+
+    #[test]
+    fn drifted_dates_pair_by_title_and_misaligned_seasons_never_leak() {
+        // Long-running anime pattern: IMDb S4 has eps 1..13 and S7 starts a later arc,
+        // while TMDB S4 holds that later arc under absolute episode numbers (99, 100, 101, 126)
+        // with IMDb air dates off by 3..28 days on a few episodes.
+        let tmdb = vec![
+            ep(1, 59, Some("2001-02-21"), "Harbor Ambush! The Secret Strategy!"),
+            ep(1, 60, Some("2001-02-28"), "Through the Sky! The Ancient Legend!"),
+            ep(4, 99, Some("2002-02-03"), "Desert Outpost! False Courage!"),
+            ep(4, 100, Some("2002-02-10"), "Sands of Promise! The Vow!"),
+            ep(4, 101, Some("2002-02-17"), "Showdown in a Heat Haze!"),
+            ep(4, 126, Some("2002-09-15"), "Rain Falls on the Dunes!"),
+            // Even an episode with both a different title and a drifted date must never leak into IMDb S4.
+            ep(4, 127, Some("2002-09-22"), "Completely Unrelated Translation"),
+        ];
+        let imdb = vec![
+            ep(4, 12, Some("2001-02-21"), "Harbor Ambush! The Secret Strategy!"),
+            ep(4, 13, Some("2001-02-28"), "Through the Sky! The Ancient Legend!"),
+            ep(7, 8, Some("2002-02-03"), "Desert Outpost! False Courage!"),
+            ep(7, 9, Some("2002-02-19"), "Sands of Promise! The Vow!"), // 9 days off
+            ep(7, 10, Some("2002-03-17"), "Showdown in a Heat Haze!"),  // 28 days off
+            ep(7, 35, Some("2002-09-18"), "Rain Falls on the Dunes!"),  // 3 days off
+            ep(7, 36, Some("2002-10-06"), "Parting Ways at Dawn!"),
+        ];
+
+        let out = renumber(tmdb, &imdb);
+        assert_eq!(
+            ids(&out),
+            [
+                ("tt1:4:12", "Harbor Ambush! The Secret Strategy!"),
+                ("tt1:4:13", "Through the Sky! The Ancient Legend!"),
+                ("tt1:7:8", "Desert Outpost! False Courage!"),
+                ("tt1:7:9", "Sands of Promise! The Vow!"),
+                ("tt1:7:10", "Showdown in a Heat Haze!"),
+                ("tt1:7:35", "Rain Falls on the Dunes!"),
+                ("tt1:7:36", "Parting Ways at Dawn!"),
+            ]
+        );
+        // Earlier TMDB dates win on the title-matched episodes.
+        assert_eq!(out[3].released.as_deref(), Some("2002-02-10"));
+        assert_eq!(out[4].released.as_deref(), Some("2002-02-17"));
+        assert_eq!(out[5].released.as_deref(), Some("2002-09-15"));
     }
 }

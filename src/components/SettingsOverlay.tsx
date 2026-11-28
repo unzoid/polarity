@@ -19,6 +19,7 @@ import {
 import { Avatar } from "./Avatar";
 import { ChevronLeft, ChevronRight, Close, Reset, SignOut } from "./icons";
 import { iconButtonClass } from "./ui/Button";
+import { Tip } from "./ui/Tooltip";
 import { useNativeBack } from "./NativeBack";
 import { dismissDepth, isTextField, onDismissDepth, prefersReducedMotion, project, rubberband, springs, useFormFactor } from "../lib/ui";
 import { useAppleCorners, useSmoothCorners } from "../lib/ui/cornerSmoothing";
@@ -501,9 +502,11 @@ function DesktopSettingsOverlay({
             )}
             {/* A computer: the view's name large, where it sits above it small; in a section, a round Back to its page. */}
             {!phone && section && (
-              <button className="t3s-round t3s-section-back" aria-label={`Back to ${current.label}`} title={current.label} onClick={closeSection}>
-                <ChevronLeft size={17} strokeWidth={2.4} />
-              </button>
+              <Tip content={`Back to ${current.label}`} side="bottom">
+                <button className="t3s-round t3s-section-back" aria-label={`Back to ${current.label}`} onClick={closeSection}>
+                  <ChevronLeft size={17} strokeWidth={2.4} />
+                </button>
+              </Tip>
             )}
             <Dialog.Title className="t3s-crumbs">
               {/* Always "Settings" first, so the window keeps its name; in a section a computer shows its page instead. */}
@@ -539,20 +542,28 @@ function DesktopSettingsOverlay({
               {/* On a phone its label doesn't fit here, and its arrow alone read as a Back that did nothing (#455):
                       it's at the foot of the list of sections there. */}
               {!phone && (
-                <button
-                  className="t3s-ghost"
+                <Tip
+                  content="Resets all preferences saved on this device (playback, layout, downloads, sounds)"
+                  multiline
+                  side="bottom"
                   disabled={!prefsCustomized(prefs)}
-                  onClick={() => setResetTray(true)}
-                  aria-haspopup="dialog"
-                  title="Resets all preferences saved on this device (playback, layout, downloads, sounds)"
                 >
-                  <Reset size={14} strokeWidth={2.2} />
-                  <span className="t3s-ghost-label">Restore device defaults</span>
-                </button>
+                  <button
+                    className="t3s-ghost"
+                    disabled={!prefsCustomized(prefs)}
+                    onClick={() => setResetTray(true)}
+                    aria-haspopup="dialog"
+                  >
+                    <Reset size={14} strokeWidth={2.2} />
+                    <span className="t3s-ghost-label">Restore device defaults</span>
+                  </button>
+                </Tip>
               )}
-              <Dialog.Close className={phone ? iconButtonClass("settings") : "t3s-round"} aria-label="Close settings">
-                <Close size={phone ? 16 : 15} strokeWidth={2.4} />
-              </Dialog.Close>
+              <Tip content="Close" shortcut="Esc" side="bottom">
+                <Dialog.Close className={phone ? iconButtonClass("settings") : "t3s-round"} aria-label="Close settings">
+                  <Close size={phone ? 16 : 15} strokeWidth={2.4} />
+                </Dialog.Close>
+              </Tip>
             </div>
           </header>
         )}

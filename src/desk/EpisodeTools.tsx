@@ -1,5 +1,6 @@
 import { AnimatePresence, motion, type Variants } from "motion/react";
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { Tip } from "../components/ui/Tooltip";
 import type { Video } from "../lib/types";
 import { prefersReducedMotion, springs } from "../lib/ui";
 import { IconSearch } from "../phone/icons";
@@ -137,18 +138,20 @@ export function EpisodeSearch({
 
   return (
     <div ref={wrapRef} className="dk-eps-search" data-open={expanded || undefined}>
-      <button
-        type="button"
-        className="dk-eps-search-btn"
-        aria-label={expanded ? "Focus episode search" : "Search episodes"}
-        aria-expanded={expanded}
-        onClick={() => {
-          setOpen(true);
-          inputRef.current?.focus();
-        }}
-      >
-        <IconSearch size={15} stroke={2.1} />
-      </button>
+      <Tip content="Search episodes" side="top" disabled={expanded}>
+        <button
+          type="button"
+          className="dk-eps-search-btn"
+          aria-label={expanded ? "Focus episode search" : "Search episodes"}
+          aria-expanded={expanded}
+          onClick={() => {
+            setOpen(true);
+            inputRef.current?.focus();
+          }}
+        >
+          <IconSearch size={15} stroke={2.1} />
+        </button>
+      </Tip>
       <input
         ref={inputRef}
         type="search"
@@ -176,20 +179,22 @@ export function EpisodeSearch({
         }}
       />
       {value && (
-        <button
-          type="button"
-          className="dk-eps-search-clear"
-          aria-label="Clear episode search"
-          onPointerDown={(e) => e.preventDefault()}
-          onClick={() => {
-            onChange("");
-            inputRef.current?.focus();
-          }}
-        >
-          <svg width="11" height="11" viewBox="0 0 12 12" aria-hidden>
-            <path d="M2.5 2.5l7 7M9.5 2.5l-7 7" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" />
-          </svg>
-        </button>
+        <Tip content="Clear search" shortcut="Esc" side="top">
+          <button
+            type="button"
+            className="dk-eps-search-clear"
+            aria-label="Clear episode search"
+            onPointerDown={(e) => e.preventDefault()}
+            onClick={() => {
+              onChange("");
+              inputRef.current?.focus();
+            }}
+          >
+            <svg width="11" height="11" viewBox="0 0 12 12" aria-hidden>
+              <path d="M2.5 2.5l7 7M9.5 2.5l-7 7" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" />
+            </svg>
+          </button>
+        </Tip>
       )}
     </div>
   );

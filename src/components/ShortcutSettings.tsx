@@ -16,6 +16,7 @@ import {
 import { Close, Plus, Reset } from "./icons";
 import { SearchField } from "./ui/SearchField";
 import { Button } from "./ui/Button";
+import { Tip } from "./ui/Tooltip";
 
 /**
  * Settings → Controls & TV → Keyboard Shortcuts, laid out like an editor's
@@ -165,7 +166,11 @@ function ShortcutRow({ action, label }: { action: Action; label: string }) {
       <span className="shortcut-text">
         <span className="shortcut-label">
           {label}
-          {changed && <span className="shortcut-modified" title="Changed from the default" />}
+          {changed && (
+            <Tip content="Changed from the default" side="top">
+              <span className="shortcut-modified" tabIndex={0} aria-label="Changed from the default" />
+            </Tip>
+          )}
         </span>
         {note && (
           <span className="shortcut-when" data-note="">
@@ -177,28 +182,30 @@ function ShortcutRow({ action, label }: { action: Action; label: string }) {
       <span className="shortcut-keys">
         {/* Row tools sit left of the keys and show on hover, like an editor's. */}
         {changed && capturing == null && (
-          <button
-            className="shortcut-tool"
-            title="Reset to default"
-            aria-label={`Reset ${label} to default`}
-            onClick={() => {
-              setNote(null);
-              resetBindings(action);
-            }}
-          >
-            <Reset size={14} />
-          </button>
+          <Tip content="Reset to default" side="top">
+            <button
+              className="shortcut-tool"
+              aria-label={`Reset ${label} to default`}
+              onClick={() => {
+                setNote(null);
+                resetBindings(action);
+              }}
+            >
+              <Reset size={14} />
+            </button>
+          </Tip>
         )}
         {combos.length < MAX_BINDINGS && capturing == null && (
-          <button
-            data-add=""
-            className="shortcut-tool"
-            title="Add another shortcut"
-            aria-label={`Add a shortcut for ${label}`}
-            onClick={() => start(combos.length)}
-          >
-            <Plus size={14} />
-          </button>
+          <Tip content="Add another shortcut" side="top">
+            <button
+              data-add=""
+              className="shortcut-tool"
+              aria-label={`Add a shortcut for ${label}`}
+              onClick={() => start(combos.length)}
+            >
+              <Plus size={14} />
+            </button>
+          </Tip>
         )}
 
         {combos.length === 0 && !adding && (
@@ -212,15 +219,16 @@ function ShortcutRow({ action, label }: { action: Action; label: string }) {
             {capturing === i ? (
               <Capture held={held} onCancel={() => cancelCapture(i)} />
             ) : (
-              <button
-                className="shortcut-combo"
-                data-slot={i}
-                aria-label={`${label}: ${comboLabel(combo).join(" ")}. Change`}
-                title="Click to change"
-                onClick={() => start(i)}
-              >
-                <Keycaps combo={combo} />
-              </button>
+              <Tip content="Click to change" side="top">
+                <button
+                  className="shortcut-combo"
+                  data-slot={i}
+                  aria-label={`${label}: ${comboLabel(combo).join(" ")}. Change`}
+                  onClick={() => start(i)}
+                >
+                  <Keycaps combo={combo} />
+                </button>
+              </Tip>
             )}
           </span>
         ))}

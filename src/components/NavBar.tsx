@@ -15,7 +15,7 @@ import { setTvMode, tvModeAvailable } from "../tv/tvMode";
 import { Suspense, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { createPortal } from "react-dom";
 import { rootTab, useRouter, type TabRoute } from "../lib/router";
-import { usePrefs, useSettingsOverlay } from "../lib/settings";
+import { usePrefs, useSettingsOverlay, shortcutText } from "../lib/settings";
 import { dismissDepth, lazyNamed, onDismissDepth, useFormFactor, useHandFocus, usePresence } from "../lib/ui";
 import { MOD_LABEL, nativeTabsAvailable } from "../lib/platform";
 import { useSettings } from "../lib/net";
@@ -25,6 +25,7 @@ import { UpdatePill } from "./Updates";
 import { setPartyMenuOpen, useParty, usePartyMenuOpen } from "../lib/party";
 import { PartyFaces, partyBadgeLabel } from "./party/PartyUI";
 import { PopoverPopup, PopoverRoot, PopoverTrigger } from "./ui/Popover";
+import { Tip } from "./ui/Tooltip";
 
 const PartyMenu = lazyNamed(() => import("./party/PartyMenu"), "PartyMenu");
 import { Chip } from "./ui/Chip";
@@ -124,31 +125,35 @@ export function NavBar() {
         <NavParty />
         {!phone && <SearchBox />}
         {catalogs.map((l) => (
-          <button
-            key={l.label}
-            className="navbar-icon navbar-catalog pressable"
-            aria-label={l.label}
-            title={l.label}
-            aria-current={active.name === "discover" && l.route.name === "discover" && active.type === l.route.type ? "page" : undefined}
-            onClick={() => tab(l.route)}
-          >
-            {l.route.name === "discover" && l.route.type === "movie" ? <Trailer size={23} /> : <Tv size={23} />}
-          </button>
+          <Tip key={l.label} content={l.label} side="bottom">
+            <button
+              className="navbar-icon navbar-catalog pressable"
+              aria-label={l.label}
+              aria-current={active.name === "discover" && l.route.name === "discover" && active.type === l.route.type ? "page" : undefined}
+              onClick={() => tab(l.route)}
+            >
+              {l.route.name === "discover" && l.route.type === "movie" ? <Trailer size={23} /> : <Tv size={23} />}
+            </button>
+          </Tip>
         ))}
         {calendarButton && (
-          <button
-            className="navbar-icon pressable"
-            aria-label="Calendar"
-            aria-current={active.name === "calendar" ? "page" : undefined}
-            onClick={() => tab(CALENDAR.route)}
-          >
-            <Calendar size={23} />
-          </button>
+          <Tip content="Calendar" side="bottom">
+            <button
+              className="navbar-icon pressable"
+              aria-label="Calendar"
+              aria-current={active.name === "calendar" ? "page" : undefined}
+              onClick={() => tab(CALENDAR.route)}
+            >
+              <Calendar size={23} />
+            </button>
+          </Tip>
         )}
         {showTvButton && tvModeAvailable && (
-          <button className="navbar-icon pressable" aria-label="TV mode" title="TV mode" onClick={() => setTvMode(true)}>
-            <Tv size={23} />
-          </button>
+          <Tip content="TV Mode" shortcut={shortcutText("toggleTv")} side="bottom">
+            <button className="navbar-icon pressable" aria-label="TV mode" onClick={() => setTvMode(true)}>
+              <Tv size={23} />
+            </button>
+          </Tip>
         )}
         {/* Settings lives in the profile menu, for guests too. */}
         <ProfileMenu />
@@ -170,9 +175,11 @@ function NavParty() {
   if (!party || !shown) return null;
   return (
     <PopoverRoot open={open} onOpenChange={setPartyMenuOpen}>
-      <PopoverTrigger className="party-badge pressable" aria-label={partyBadgeLabel(party)} title="Watch party" data-status={party.status}>
-        <PartyFaces party={party} />
-      </PopoverTrigger>
+      <Tip content="Watch party" side="bottom" disabled={open}>
+        <PopoverTrigger className="party-badge pressable" aria-label={partyBadgeLabel(party)} data-status={party.status}>
+          <PartyFaces party={party} />
+        </PopoverTrigger>
+      </Tip>
       <PopoverPopup sideOffset={8} align="end" collisionPadding={12} className="party-popover" aria-label="Watch party">
         <Suspense fallback={null}>
           <PartyMenu party={party} onClose={() => setPartyMenuOpen(false)} />
@@ -432,15 +439,16 @@ function SearchBox() {
 
   return (
     <div ref={box} className="navbar-search" data-open={open} data-instant={instant}>
-      <button
-        className="navbar-search-icon"
-        aria-label="Search"
-        title={`Search (${MOD_LABEL} K)`}
-        tabIndex={open ? -1 : 0}
-        onClick={expand}
-      >
-        <Search size={23} strokeWidth={2} />
-      </button>
+      <Tip content="Search" shortcut={shortcutText("search") ?? [MOD_LABEL, "K"]} side="bottom" disabled={open}>
+        <button
+          className="navbar-search-icon"
+          aria-label="Search"
+          tabIndex={open ? -1 : 0}
+          onClick={expand}
+        >
+          <Search size={23} strokeWidth={2} />
+        </button>
+      </Tip>
       <input
         ref={input}
         value={text}

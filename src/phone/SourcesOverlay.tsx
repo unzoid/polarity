@@ -301,82 +301,86 @@ function SourcesOverlayBody({
         <h2 className="ph-src-title">{title}</h2>
         {subtitle && <p className="ph-src-sub">{subtitle}</p>}
 
-        {f.total > 0 && (
-          <div className="ph-src-controls">
-            {showQualities && (
-              <div className="ph-src-qualities" role="radiogroup" aria-label="Picture quality">
-                {[
-                  { id: "all", label: "All" },
-                  ...f.facets.res.map((r) => ({ id: r.key as string, label: r.key === "other" ? "SD" : r.label })),
-                ].map((opt) => {
-                  const selected = (f.filter.res ?? "all") === opt.id;
-                  return (
+        <div className="ph-src-controls-slot" data-shown={f.total > 0 || undefined} aria-hidden={f.total === 0 || undefined}>
+          <div className="ph-src-controls-inner">
+            {f.total > 0 && (
+              <div className="ph-src-controls">
+                {showQualities && (
+                  <div className="ph-src-qualities" role="radiogroup" aria-label="Picture quality">
+                    {[
+                      { id: "all", label: "All" },
+                      ...f.facets.res.map((r) => ({ id: r.key as string, label: r.key === "other" ? "SD" : r.label })),
+                    ].map((opt) => {
+                      const selected = (f.filter.res ?? "all") === opt.id;
+                      return (
+                        <button
+                          key={opt.id}
+                          type="button"
+                          role="radio"
+                          aria-checked={selected}
+                          className="ph-src-quality"
+                          onClick={() => f.set({ res: opt.id === "all" ? null : (opt.id as typeof f.filter.res) })}
+                        >
+                          <span>{opt.label}</span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
+
+                <div className="ph-src-bar" data-single={!showAddon || undefined}>
+                  {showAddon && (
                     <button
-                      key={opt.id}
                       type="button"
-                      role="radio"
-                      aria-checked={selected}
-                      className="ph-src-quality"
-                      onClick={() => f.set({ res: opt.id === "all" ? null : (opt.id as typeof f.filter.res) })}
+                      className="ph-src-pill ph-src-addon-btn"
+                      aria-label="Add-on"
+                      data-active={!!selectedAddon || undefined}
+                      onClick={() => setView("addon")}
                     >
-                      <span>{opt.label}</span>
+                      <span className="ph-src-pill-text">{selectedAddon ?? "All add-ons"}</span>
+                      <IconChevronDown size={13} stroke={2.2} />
                     </button>
-                  );
-                })}
-              </div>
-            )}
-
-            <div className="ph-src-bar" data-single={!showAddon || undefined}>
-              {showAddon && (
-                <button
-                  type="button"
-                  className="ph-src-pill ph-src-addon-btn"
-                  aria-label="Add-on"
-                  data-active={!!selectedAddon || undefined}
-                  onClick={() => setView("addon")}
-                >
-                  <span className="ph-src-pill-text">{selectedAddon ?? "All add-ons"}</span>
-                  <IconChevronDown size={13} stroke={2.2} />
-                </button>
-              )}
-              <button
-                type="button"
-                className="ph-src-pill ph-src-filters-btn"
-                aria-label={active.length ? `Filters, ${active.length} on` : "Filters"}
-                data-active={hasSecondaryFilters || undefined}
-                onClick={() => setView("filters")}
-              >
-                <Filters size={14} strokeWidth={2} />
-                <span>Filters</span>
-                {active.length > 0 && <span className="ph-src-pill-count tabular">{active.length}</span>}
-              </button>
-            </div>
-
-            {active.length > 0 && (
-              <div className="ph-src-active" role="group" aria-label="Filters on">
-                {active.map((a) => (
+                  )}
                   <button
-                    key={a.key}
                     type="button"
-                    className="ph-src-active-item"
-                    onClick={a.clear}
-                    aria-label={`Remove ${a.label}`}
+                    className="ph-src-pill ph-src-filters-btn"
+                    aria-label={active.length ? `Filters, ${active.length} on` : "Filters"}
+                    data-active={hasSecondaryFilters || undefined}
+                    onClick={() => setView("filters")}
                   >
-                    <span>{a.label}</span>
-                    <IconClose size={12} stroke={2.4} />
+                    <Filters size={14} strokeWidth={2} />
+                    <span>Filters</span>
+                    {active.length > 0 && <span className="ph-src-pill-count tabular">{active.length}</span>}
                   </button>
-                ))}
-                <button
-                  type="button"
-                  className="ph-src-active-clear"
-                  onClick={() => f.set({ lang: null, size: null, source: null, tags: [] })}
-                >
-                  Clear
-                </button>
+                </div>
+
+                {active.length > 0 && (
+                  <div className="ph-src-active" role="group" aria-label="Filters on">
+                    {active.map((a) => (
+                      <button
+                        key={a.key}
+                        type="button"
+                        className="ph-src-active-item"
+                        onClick={a.clear}
+                        aria-label={`Remove ${a.label}`}
+                      >
+                        <span>{a.label}</span>
+                        <IconClose size={12} stroke={2.4} />
+                      </button>
+                    ))}
+                    <button
+                      type="button"
+                      className="ph-src-active-clear"
+                      onClick={() => f.set({ lang: null, size: null, source: null, tags: [] })}
+                    >
+                      Clear
+                    </button>
+                  </div>
+                )}
               </div>
             )}
           </div>
-        )}
+        </div>
       </header>
 
       <div className="ph-src-scroll" ref={scrollRef} key="list-body">

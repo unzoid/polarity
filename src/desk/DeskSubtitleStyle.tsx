@@ -17,6 +17,7 @@ import {
   TEXT_COLORS,
 } from "../components/player/SubtitleSettings";
 import { Switch } from "../components/ui/Switch";
+import { Tip } from "../components/ui/Tooltip";
 import { setPrefs, usePrefs, type DrcProfile } from "../lib/settings";
 import type { SubtitleStyle } from "../lib/types";
 import { IconCheck } from "./DeskPlayerIcons";
@@ -70,12 +71,16 @@ export function DeskSubtitleStyle({
             {onStepLine && (
               <Row label="Match a line">
                 <div className="dk-pl-style-pair" role="group" aria-label="Match a line">
-                  <button type="button" aria-label="Previous line" title="Previous line" onClick={() => onStepLine(-1)}>
-                    <ChevronLeft size={16} strokeWidth={2.4} />
-                  </button>
-                  <button type="button" aria-label="Next line" title="Next line" onClick={() => onStepLine(1)}>
-                    <ChevronRight size={16} strokeWidth={2.4} />
-                  </button>
+                  <Tip content="Previous line" side="top">
+                    <button type="button" aria-label="Previous line" onClick={() => onStepLine(-1)}>
+                      <ChevronLeft size={16} strokeWidth={2.4} />
+                    </button>
+                  </Tip>
+                  <Tip content="Next line" side="top">
+                    <button type="button" aria-label="Next line" onClick={() => onStepLine(1)}>
+                      <ChevronRight size={16} strokeWidth={2.4} />
+                    </button>
+                  </Tip>
                 </div>
               </Row>
             )}

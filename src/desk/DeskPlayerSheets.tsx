@@ -8,6 +8,7 @@ import { VideoBackdrop } from "../components/player/VideoBackdrop";
 import { SourceFilterBar } from "../components/SourceFilters";
 import { useSourceRowPress } from "../components/SourceInfo";
 import { StillPlaceholder } from "../components/StillPlaceholder";
+import { Tip } from "../components/ui/Tooltip";
 import { airLabel, formatRemaining, shortRuntime } from "../lib/format";
 import { episodeState, watchedFraction } from "../lib/library";
 import { os } from "../lib/platform";
@@ -192,9 +193,11 @@ function DeskSheet({
             cropFilter="blur(14px) saturate(92%)"
           />
         )}
-        <button type="button" className="dk-pl-sheet-close" onClick={onClose} aria-label="Close" title="Close (Esc)">
-          <IconPlayerClose size={side === "bottom" ? 19 : 21} stroke={1.75} />
-        </button>
+        <Tip content="Close" shortcut="Esc" side="bottom">
+          <button type="button" className="dk-pl-sheet-close" onClick={onClose} aria-label="Close">
+            <IconPlayerClose size={side === "bottom" ? 19 : 21} stroke={1.75} />
+          </button>
+        </Tip>
         {children}
       </div>
     </div>
@@ -443,17 +446,18 @@ function DeskTracksSheet({
             <div className="dk-pl-tracks-head">
               <h2 className="dk-pl-tracks-title">Audio</h2>
               {canAudioSettings && (
-                <button
-                  type="button"
-                  className="dk-pl-tune-btn"
-                  aria-pressed={audioSettingsOpen}
-                  aria-label="Audio settings"
-                  title={audioSettingsOpen ? "Back to audio tracks" : "Audio settings"}
-                  onClick={onToggleAudioSettings}
-                >
-                  <IconTune size={16} />
-                  <span>{audioSettingsOpen ? "Tracks" : "Sound"}</span>
-                </button>
+                <Tip content={audioSettingsOpen ? "Back to audio tracks" : "Audio settings"} side="top">
+                  <button
+                    type="button"
+                    className="dk-pl-tune-btn"
+                    aria-pressed={audioSettingsOpen}
+                    aria-label="Audio settings"
+                    onClick={onToggleAudioSettings}
+                  >
+                    <IconTune size={16} />
+                    <span>{audioSettingsOpen ? "Tracks" : "Sound"}</span>
+                  </button>
+                </Tip>
               )}
             </div>
             {audioSettingsOpen ? (
@@ -492,17 +496,18 @@ function DeskTracksSheet({
         <section className="dk-pl-tracks-col" data-wide={subSettingsOpen || undefined}>
           <div className="dk-pl-tracks-head">
             <h2 className="dk-pl-tracks-title">{subSettingsOpen ? "Subtitle Style" : "Subtitles"}</h2>
-            <button
-              type="button"
-              className="dk-pl-tune-btn"
-              aria-pressed={subSettingsOpen}
-              aria-label="Subtitle settings"
-              title={subSettingsOpen ? "Back to subtitles" : "Subtitle style & delay"}
-              onClick={onToggleSubSettings}
-            >
-              <IconTune size={16} />
-              <span>{subSettingsOpen ? "Tracks" : "Style"}</span>
-            </button>
+            <Tip content={subSettingsOpen ? "Back to subtitles" : "Subtitle style & delay"} side="top">
+              <button
+                type="button"
+                className="dk-pl-tune-btn"
+                aria-pressed={subSettingsOpen}
+                aria-label="Subtitle settings"
+                onClick={onToggleSubSettings}
+              >
+                <IconTune size={16} />
+                <span>{subSettingsOpen ? "Tracks" : "Style"}</span>
+              </button>
+            </Tip>
           </div>
           {subSettingsOpen ? (
             <div className="dk-pl-tracks-scroll dk-pl-settings-body">
@@ -662,16 +667,17 @@ function DeskEpisodesSheet({
           <span className="dk-pl-season-pill dk-pl-season-static">{seasonLabel}</span>
         )}
           {!local && (
-            <button
-              type="button"
-              className="dk-pl-head-icon"
-              aria-pressed={shuffling}
-              aria-label="Shuffle"
-              title={shuffling ? "Shuffle is on" : "Shuffle episodes"}
-              onClick={onToggleShuffle}
-            >
-              <IconShuffle size={18} />
-            </button>
+            <Tip content={shuffling ? "Shuffle is on" : "Shuffle episodes"} side="top">
+              <button
+                type="button"
+                className="dk-pl-head-icon"
+                aria-pressed={shuffling}
+                aria-label="Shuffle"
+                onClick={onToggleShuffle}
+              >
+                <IconShuffle size={18} />
+              </button>
+            </Tip>
           )}
         </div>
 
@@ -880,20 +886,21 @@ function DeskSourceRow({ item: o, selected, onSelect }: { item: OptionItem; sele
         )}
       </button>
       {o.onInfo && (
-        <button
-          type="button"
-          className="dk-pl-src-info"
-          aria-label="Source info"
-          title="Source info"
-          onPointerDown={(e) => e.stopPropagation()}
-          onClick={(e) => {
-            e.stopPropagation();
-            const row = e.currentTarget.previousElementSibling as HTMLElement;
-            o.onInfo?.(row);
-          }}
-        >
-          <Info size={18} />
-        </button>
+        <Tip content="Source info" side="left">
+          <button
+            type="button"
+            className="dk-pl-src-info"
+            aria-label="Source info"
+            onPointerDown={(e) => e.stopPropagation()}
+            onClick={(e) => {
+              e.stopPropagation();
+              const row = e.currentTarget.previousElementSibling as HTMLElement;
+              o.onInfo?.(row);
+            }}
+          >
+            <Info size={18} />
+          </button>
+        </Tip>
       )}
     </div>
   );

@@ -6,6 +6,7 @@ import { Img } from "./Img";
 import { PlaylistChecklist, usePlaylistChecklist } from "./title/PlaylistChecklist";
 import { buttonClass } from "./ui/Button";
 import { PopoverPopup, PopoverRoot, PopoverTrigger } from "./ui/Popover";
+import { Tip } from "./ui/Tooltip";
 
 /**
  * A playlist title as something a card can draw. Titles added here carry
@@ -24,14 +25,15 @@ export function PlaylistButton({ item }: { item: MetaPreview }) {
   const { inAny } = usePlaylistChecklist(item);
   return (
     <PopoverRoot>
-      <PopoverTrigger
-        className={buttonClass("glass", true)}
-        aria-label="Add to playlist"
-        title="Add to playlist"
-        data-active={inAny || undefined}
-      >
-        <PlaylistIcon size={20} />
-      </PopoverTrigger>
+      <Tip content="Add to playlist" side="top">
+        <PopoverTrigger
+          className={buttonClass("glass", true)}
+          aria-label="Add to playlist"
+          data-active={inAny || undefined}
+        >
+          <PlaylistIcon size={20} />
+        </PopoverTrigger>
+      </Tip>
       {/* Centred under its round button, as the download menu beside it is; kept off the screen's edges. */}
       <PopoverPopup sideOffset={8} align="center" collisionPadding={12} className="playlist-menu">
         <p className="playlist-menu-title">Save to playlist</p>
