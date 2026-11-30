@@ -51,7 +51,7 @@ impl ThumbEngine {
 
 #[cfg(not(desktop))]
 mod imp {
-    use polar_player::thumbs::ThumbResponse;
+    use polar_player::thumbs::{ThumbResponse, ThumbUnavailable};
 
     use crate::player::SourceInfo;
 
@@ -216,7 +216,7 @@ mod imp {
 
         loop {
             if inner.stop_requested.load(Ordering::SeqCst) {
-                drop(opened.take());
+                opened = None;
                 drop(worker.take());
                 // Disarm before releasing the flag so a newly spawned worker can't be clobbered.
                 guard.armed = false;
@@ -244,7 +244,7 @@ mod imp {
                 }
                 if tokio::time::timeout(IDLE_TIMEOUT, inner.notify.notified()).await.is_err() {
                     // Idle timeout: tear down worker to release RAM and any open connection.
-                    drop(opened.take());
+                    opened = None;
                     drop(worker.take());
                     // Race-free exit: disarm, release flag, and re-check pending.
                     guard.armed = false;
@@ -340,7 +340,7 @@ mod imp {
                 Ok(true) => {}
                 Ok(false) => {
                     if let Some(reason) = inner.breaker.locked().note_refusal(job.source.load) {
-                        drop(opened.take());
+                        opened = None;
                         drop(worker.take());
                         let _ = job.reply.send(ThumbResponse::Unavailable { reason });
                     } else {
@@ -350,7 +350,7 @@ mod imp {
                 }
                 Err(()) => {
                     // EOF or broken pipe: drop worker and let circuit breaker decide whether to retry.
-                    drop(opened.take());
+                    opened = None;
                     drop(worker.take());
                     if let Some(reason) = inner.breaker.locked().note_reopen(job.source.load) {
                         let _ = job.reply.send(ThumbResponse::Unavailable { reason });
@@ -371,7 +371,7 @@ mod imp {
             let shot = tokio::time::timeout(SHOT_TIMEOUT, w.capture_jpeg()).await.ok().flatten();
             let Some(bytes) = shot else {
                 if let Some(reason) = inner.breaker.locked().note_refusal(job.source.load) {
-                    drop(opened.take());
+                    opened = None;
                     drop(worker.take());
                     let _ = job.reply.send(ThumbResponse::Unavailable { reason });
                 } else {

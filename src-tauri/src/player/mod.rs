@@ -190,6 +190,7 @@ pub(super) struct SourceInfo {
     pub load: u64,
     pub url: String,
     pub fields: Vec<String>,
+    #[cfg_attr(not(desktop), allow(dead_code))]
     pub torrent: bool,
 }
 
