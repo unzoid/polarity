@@ -4,7 +4,7 @@ import { api } from "../api";
 import { useHiddenIds } from "../library/hiddenTitles";
 import { isWatched, showEntries } from "../library/watched";
 import { keys, metaQuery, useCatalog } from "../net/queries";
-import { usePrefs } from "../settings/prefs";
+import { usePref } from "../settings/prefs";
 import { catalogBound, keepWithinLimit, useViewingLimit } from "./viewingLimit";
 import type { ContentType, Meta, MetaPreview, Progress } from "../types";
 
@@ -93,7 +93,7 @@ export function useWatchedIds(enabled: boolean): ReadonlySet<string> {
 
 /** The profile's rules for what browsing shows. */
 export function useBrowseRules(): BrowseRules {
-  const { hideWatched } = usePrefs();
+  const hideWatched = usePref("hideWatched");
   const hidden = useHiddenIds();
   const watched = useWatchedIds(hideWatched);
   return useMemo(() => (hidden.size || watched.size ? { hidden, watched } : NO_RULES), [hidden, watched]);

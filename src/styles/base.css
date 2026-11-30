@@ -594,6 +594,14 @@ img[data-logo-look="halo-dark"] {
   z-index: var(--z-dropdown);
   user-select: none;
 }
+/* Base UI gives the room left on screen to the positioner as --available-height and --available-width. Once a
+   ui-sdk popover has opened (src/desk), ui-sdk registers both as not inherited (position.js `roomVariables`), so the
+   popup and its list would see neither, lose their max-height and run off the screen unscrollable. Inherit them. */
+.select-popup,
+.select-list {
+  --available-height: inherit;
+  --available-width: inherit;
+}
 /* Native macOS Tahoe dropdown popover: 3-layer AppKit rim, concentric squircle corners, 13px rows. */
 .select-popup {
   --select-r: 15px;

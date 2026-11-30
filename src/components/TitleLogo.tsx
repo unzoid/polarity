@@ -1,6 +1,7 @@
 import { useEffect, useState, useSyncExternalStore } from "react";
 import { Img, type ImgProps } from "./Img";
 import { api } from "../lib/api";
+import { LruMap, LruSet } from "../lib/lru";
 import {
   backdropLuminance,
   chooseLogo,
@@ -69,11 +70,25 @@ export function TitleLogo({ logos, backdrop, spot, onReady, ...props }: TitleLog
   );
 }
 
+const schemeListeners = new Set<() => void>();
+let schemeObserver: MutationObserver | null = null;
+
 function subscribeScheme(onChange: () => void) {
   if (typeof MutationObserver === "undefined" || typeof document === "undefined") return () => {};
-  const mo = new MutationObserver(onChange);
-  mo.observe(document.documentElement, { attributes: true, attributeFilter: ["data-scheme"] });
-  return () => mo.disconnect();
+  schemeListeners.add(onChange);
+  if (!schemeObserver) {
+    schemeObserver = new MutationObserver(() => {
+      for (const listener of schemeListeners) listener();
+    });
+    schemeObserver.observe(document.documentElement, { attributes: true, attributeFilter: ["data-scheme"] });
+  }
+  return () => {
+    schemeListeners.delete(onChange);
+    if (schemeListeners.size === 0 && schemeObserver) {
+      schemeObserver.disconnect();
+      schemeObserver = null;
+    }
+  };
 }
 
 function useLogoScheme(): LogoScheme {
@@ -94,7 +109,7 @@ function choiceId(src: string, logos?: string[], backdrop?: string, spot?: LogoS
  * failed), or no logo will show (the name does). Synchronous, so a page whose logo is in already shows at once.
  */
 export function logoReady(src: string, logos?: string[], backdrop?: string, spot?: LogoSpot) {
-  const choice = lruGet(choices, choiceId(src, logos, backdrop, spot).id);
+  const choice = choices.get(choiceId(src, logos, backdrop, spot).id);
   if (choice === undefined) return false;
   if (typeof choice === "string") return true;
   return imageLoaded(choice.src) || imageBroken(choice.src);
@@ -108,7 +123,7 @@ export function useLogoChoice(src: string | undefined, logos?: string[], backdro
   const scheme = useLogoScheme();
   const { candidates, lightPage, id } = src ? choiceId(src, logos, backdrop, spot, scheme) : { candidates: [] as string[], lightPage: false, id: "" };
   // The choice lives in the module's cache, so a new title never shows the last one's for a frame.
-  const choice = id ? lruGet(choices, id) : undefined;
+  const choice = id ? choices.get(id) : undefined;
   const [, setMeasured] = useState(0);
   useEffect(() => {
     if (!candidates.length || choices.has(id)) return;
@@ -132,13 +147,13 @@ export function useLogoChoice(src: string | undefined, logos?: string[], backdro
 export function warmLogo(src: string | undefined, logos?: string[]) {
   if (!src) return;
   const { candidates, lightPage, id } = choiceId(src, logos);
-  const done = lruGet(choices, id);
+  const done = choices.get(id);
   void (done !== undefined ? Promise.resolve(done) : measureChoice(id, candidates, lightPage)).then((c) => {
     if (typeof c === "object") preloadChosen(c.src);
   });
 }
 
-const preloadedChosen = new Set<string>();
+const preloadedChosen = new LruSet<string>(300);
 function preloadChosen(src: string) {
   if (preloadedChosen.has(src) || imageLoaded(src)) return;
   preloadedChosen.add(src);
@@ -177,7 +192,7 @@ function measureChoice(id: string, candidates: string[], lightPage: boolean, bac
     .catch((): Choice => "unsure")
     .then((c) => {
       if (gen === generation) {
-        lruSet(choices, id, c);
+        choices.set(id, c);
         measuring.delete(id);
       }
       return c;
@@ -193,11 +208,11 @@ export type Choice = { src: string; look: LogoLook } | "unsure" | "none";
 const MAX_CANDIDATES = 6;
 
 const MAX = 300;
-const choices = new Map<string, Choice>();
+const choices = new LruMap<string, Choice>(MAX);
 const measuring = new Map<string, Promise<Choice>>();
-const logos = new Map<string, Promise<MeasuredLogo>>();
-const behinds = new Map<string, Promise<number | null>>();
-const readables = new Map<string, Promise<HTMLImageElement | null>>();
+const logos = new LruMap<string, Promise<MeasuredLogo>>(MAX);
+const behinds = new LruMap<string, Promise<number | null>>(MAX);
+const readables = new LruMap<string, Promise<HTMLImageElement | null>>(MAX);
 const pendingLoads = new Set<() => void>();
 let generation = 0;
 
@@ -212,23 +227,8 @@ export function resetTitleLogoForTests() {
   behinds.clear();
   readables.clear();
   preloadedChosen.clear();
-}
-
-function lruGet<K, V>(map: Map<K, V>, key: K): V | undefined {
-  if (!map.has(key)) return undefined;
-  const value = map.get(key)!;
-  map.delete(key);
-  map.set(key, value);
-  return value;
-}
-
-function lruSet<K, V>(map: Map<K, V>, key: K, value: V, limit = MAX): void {
-  if (map.has(key)) map.delete(key);
-  else if (map.size >= limit) {
-    const oldest = map.keys().next().value;
-    if (oldest !== undefined) map.delete(oldest);
-  }
-  map.set(key, value);
+  pixelCanvas = null;
+  pixelCtx = null;
 }
 
 /** How long a picture may take to load for measuring before it counts as not loading. */
@@ -241,7 +241,7 @@ const LOAD_TIMEOUT = 8000;
  */
 export function loadReadable(src: string): Promise<HTMLImageElement | null> {
   const key = toneUrl(src);
-  let pending = lruGet(readables, key);
+  let pending = readables.get(key);
   if (!pending) {
     const gen = generation;
     pending = (async () => {
@@ -252,7 +252,7 @@ export function loadReadable(src: string): Promise<HTMLImageElement | null> {
       if (gen === generation && !img) readables.delete(key);
       return img;
     });
-    lruSet(readables, key, pending);
+    readables.set(key, pending);
   }
   return pending;
 }
@@ -315,6 +315,9 @@ function load(src: string, plain = false): Promise<HTMLImageElement | null> {
   });
 }
 
+let pixelCanvas: HTMLCanvasElement | null = null;
+let pixelCtx: CanvasRenderingContext2D | null = null;
+
 /** Draws `img` (or the part of it in `spot`) `w` px wide and reads its pixels; null when the canvas is tainted. */
 export function pixelsOf(img: HTMLImageElement, w: number, spot?: LogoSpot) {
   try {
@@ -323,14 +326,23 @@ export function pixelsOf(img: HTMLImageElement, w: number, spot?: LogoSpot) {
     const sw = spot ? (spot.x1 - spot.x0) * img.naturalWidth : img.naturalWidth;
     const sh = spot ? (spot.y1 - spot.y0) * img.naturalHeight : img.naturalHeight;
     const h = Math.max(1, Math.round((sh / sw) * w)) || 32;
-    const canvas = document.createElement("canvas");
-    canvas.width = w;
-    canvas.height = h;
-    const ctx = canvas.getContext("2d", { willReadFrequently: true });
-    if (!ctx) return null;
-    ctx.drawImage(img, sx, sy, sw, sh, 0, 0, w, h);
-    return ctx.getImageData(0, 0, w, h).data;
+    if (!pixelCanvas) {
+      pixelCanvas = document.createElement("canvas");
+      pixelCtx = pixelCanvas.getContext("2d", { willReadFrequently: true });
+    }
+    if (!pixelCtx) return null;
+    if (pixelCanvas.width !== w || pixelCanvas.height !== h) {
+      pixelCanvas.width = w;
+      pixelCanvas.height = h;
+    } else {
+      pixelCtx.clearRect?.(0, 0, w, h);
+    }
+    pixelCtx.drawImage(img, sx, sy, sw, sh, 0, 0, w, h);
+    return pixelCtx.getImageData(0, 0, w, h).data;
   } catch {
+    // A tainted canvas stays permanently unreadable: drop it so later clean pictures start fresh.
+    pixelCanvas = null;
+    pixelCtx = null;
     return null;
   }
 }
@@ -346,7 +358,7 @@ interface MeasuredLogo {
  * even the app can't read it, the picture is loaded as shown, for its size alone.
  */
 function measureLogo(src: string) {
-  let measured = lruGet(logos, src);
+  let measured = logos.get(src);
   // Wide enough that thin bright detail (a ring, small letters, an outline) survives the downscale (#11).
   if (!measured) {
     const gen = generation;
@@ -359,7 +371,7 @@ function measureLogo(src: string) {
       const shape = sized && sized.naturalWidth ? { width: sized.naturalWidth, height: sized.naturalHeight, clear: px ? clearShare(px) : null } : null;
       return { ink: px ? measureInk(px) : null, shape };
     }).catch(() => ({ ink: null, shape: null }));
-    lruSet(logos, src, measured);
+    logos.set(src, measured);
   }
   return measured;
 }
@@ -368,7 +380,7 @@ function measureLogo(src: string) {
 function measureBackdrop(src: string, spot: LogoSpot, scheme: LogoScheme = currentLogoScheme()) {
   const level = scrimLevel(spot, scheme);
   const key = `${src} ${spot.x0} ${spot.y0} ${spot.x1} ${spot.y1} ${spot.scrim} ${level}`;
-  let lum = lruGet(behinds, key);
+  let lum = behinds.get(key);
   if (!lum) {
     const gen = generation;
     lum = loadReadable(src).then((img) => {
@@ -377,7 +389,7 @@ function measureBackdrop(src: string, spot: LogoSpot, scheme: LogoScheme = curre
       if (!px) noteUnmeasured("backdrop", src);
       return px ? backdropLuminance(px, spot.scrim, level) : null;
     }).catch(() => null);
-    lruSet(behinds, key, lum);
+    behinds.set(key, lum);
   }
   return lum;
 }

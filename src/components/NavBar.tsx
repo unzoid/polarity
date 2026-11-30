@@ -15,7 +15,7 @@ import { setTvMode, tvModeAvailable } from "../tv/tvMode";
 import { Suspense, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { createPortal } from "react-dom";
 import { rootTab, useRouter, type TabRoute } from "../lib/router";
-import { usePrefs, useSettingsOverlay, shortcutText } from "../lib/settings";
+import { usePref, useSettingsOverlay, shortcutText } from "../lib/settings";
 import { dismissDepth, lazyNamed, onDismissDepth, useFormFactor, useHandFocus, usePresence } from "../lib/ui";
 import { MOD_LABEL, nativeTabsAvailable } from "../lib/platform";
 import { useSettings } from "../lib/net";
@@ -83,7 +83,8 @@ export function NavBar() {
   // Over a title page's dark hero the bar is dark too, in either scheme, until the hero has scrolled out from under it.
   const onDarkHero = useUnderDarkHero();
   const { data: settings } = useSettings();
-  const { animeEnabled, showTvButton } = usePrefs();
+  const animeEnabled = usePref("animeEnabled");
+  const showTvButton = usePref("showTvButton");
   const showCalendar = !!settings?.showCalendar;
   const sections = useMemo(() => (animeEnabled ? LINKS : LINKS.filter((l) => l.route.name !== "anime")), [animeEnabled]);
   // A phone's tab bar (iOS's own or ours) holds the five sections; the Calendar is a button in the top bar there,
@@ -345,7 +346,8 @@ function useSearchTab(phone: boolean) {
 function SearchBox() {
   const { stack, current, navigate, back, tab } = useRouter();
   const text = useSearchText();
-  const { animeEnabled, searchSuggestions } = usePrefs();
+  const animeEnabled = usePref("animeEnabled");
+  const searchSuggestions = usePref("searchSuggestions");
   const recent = useRecentSearches().slice(0, RECENT_SHOWN);
   const input = useRef<HTMLInputElement>(null);
   const box = useRef<HTMLDivElement>(null);

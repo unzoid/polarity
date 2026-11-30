@@ -276,7 +276,7 @@ export function PosterSkeletons({ count = 8 }: { count?: number }) {
  * compact inline progress bar + episode/time remaining over a soft bottom scrim, hover play button,
  * and subtle hover top-right info/menu controls (no grey footer bar).
  */
-export function ContinueRow() {
+export const ContinueRow = memo(function ContinueRow() {
   const entries = useUpNextContinueWatching();
   if (!entries.length) return null;
   return (
@@ -291,14 +291,14 @@ export function ContinueRow() {
       </Strip>
     </section>
   );
-}
+});
 
 function shortLeft(position: number, duration: number): string {
   const raw = formatRemaining(position, duration);
   return raw ? raw.replace(/\s+left$/i, "") : "";
 }
 
-function ContinueCard({ entry: cw }: { entry: ContinueEntry }) {
+const ContinueCard = memo(function ContinueCard({ entry: cw }: { entry: ContinueEntry }) {
   const { progress: p, upNext } = cw;
   const { navigate } = useNavigation();
   const stored = useMemo(() => progressItem(p), [p]);
@@ -400,4 +400,4 @@ function ContinueCard({ entry: cw }: { entry: ContinueEntry }) {
       </div>
     </div>
   );
-}
+});

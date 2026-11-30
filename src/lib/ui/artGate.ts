@@ -1,14 +1,15 @@
 import { useCallback, useEffect, useRef, useSyncExternalStore } from "react";
+import { LruSet } from "../lru";
 
 /**
  * Which pictures have loaded or failed this session, so a card can hold its title logo back until the art behind
  * it is in (#173), and a card drawn again shows both at once. `Img` and the TV backdrop report here.
  */
-const loaded = new Set<string>();
-const broken = new Set<string>();
+const loaded = new LruSet<string>(2000);
+const broken = new LruSet<string>(500);
 const listeners = new Map<string, Set<() => void>>();
 
-function settle(set: Set<string>, url: string) {
+function settle(set: LruSet<string>, url: string) {
   if (set.has(url)) return;
   set.add(url);
   listeners.get(url)?.forEach((fn) => fn());

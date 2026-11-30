@@ -1,3 +1,4 @@
+import { memo } from "react";
 import { detailBackdropUrl, sizedArt, useCardIntent } from "../lib/ui";
 import { warmLogo } from "./TitleLogo";
 import { prefetchMeta, preloadImage } from "../lib/net";
@@ -36,7 +37,7 @@ function useOpen(item: MetaPreview, id = item.id) {
  * backdrop, and when neither does, the name (lists drop such a title when it can't play either: useListable).
  * `watching`: the episode being watched (`entry`'s by default); with seasons as separate shows, an anime shows its entry (#22).
  */
-export function PosterCard({ item: stored, progress, entry, watching }: { item: MetaPreview; progress?: number; entry?: Progress; watching?: string }) {
+export const PosterCard = memo(function PosterCard({ item: stored, progress, entry, watching }: { item: MetaPreview; progress?: number; entry?: Progress; watching?: string }) {
   const { item, opens } = useEntryShown(stored, watching ?? entry?.videoId);
   const open = useOpen(item, opens);
   const intent = useIntent(opens === item.id ? item : { ...item, id: opens });
@@ -57,14 +58,14 @@ export function PosterCard({ item: stored, progress, entry, watching }: { item: 
       <CardRating rating={item.imdbRating} placement="poster" />
     </Card>
   );
-}
+});
 
 /**
  * Landscape 16:9 lockup in the tvOS style: backdrop art with the title
  * treatment (logo) set on it, caption underneath. Falls back to the poster
  * when an item has no backdrop.
  */
-export function LandscapeCard({ item }: { item: MetaPreview }) {
+export const LandscapeCard = memo(function LandscapeCard({ item }: { item: MetaPreview }) {
   const open = useOpen(item);
   const intent = useIntent(item);
   return (
@@ -82,4 +83,4 @@ export function LandscapeCard({ item }: { item: MetaPreview }) {
       <ArtTitle name={item.name} logo={item.logo} decorative />
     </Card>
   );
-}
+});

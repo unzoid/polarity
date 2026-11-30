@@ -39,13 +39,14 @@ pub mod background;
 mod commands;
 mod ipc;
 mod preroll;
+mod thumbs;
 
 pub use commands::*;
 
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::process::Child;
-#[cfg(not(mpv_in_app))]
+#[cfg(desktop)]
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex as StdMutex, OnceLock};
@@ -182,6 +183,16 @@ struct Conn {
 /// An autocrop run's number and the channel its observed properties go to.
 type CropSink = (u64, mpsc::UnboundedSender<(u64, Value)>);
 
+/// Active playback source details shared with autocrop's lookahead and the
+/// keyless native thumbnail worker.
+#[derive(Debug, Clone)]
+pub(super) struct SourceInfo {
+    pub load: u64,
+    pub url: String,
+    pub fields: Vec<String>,
+    pub torrent: bool,
+}
+
 #[derive(Default)]
 pub struct Mpv {
     conn: Mutex<Option<Conn>>,
@@ -206,8 +217,10 @@ pub struct Mpv {
     /// The current load's opening crop from the pre-roll probe, for the
     /// autocrop loop to start its tracker with.
     opening: StdMutex<Option<preroll::Opening>>,
-    /// The current load's link and header fields, for the lookahead's probe.
-    source: StdMutex<Option<(u64, String, Vec<String>)>>,
+    /// The current load's link and header fields, for lookahead and native scrub thumbnails.
+    source: StdMutex<Option<SourceInfo>>,
+    /// Keyless native scrub thumbnail engine (fallback when Seekr has no sprite track).
+    thumbs: thumbs::ThumbEngine,
     /// The lookahead's bar changes ahead of the playhead (docs/autocrop.md §4).
     ahead: StdMutex<Option<Schedule>>,
     /// Whether the lookahead reads ahead in this load, or why not, by load.
@@ -251,8 +264,15 @@ fn kill_process(child: &Process) {
 const MPV_EXE: &str = if cfg!(windows) { "mpv.exe" } else { "mpv" };
 
 /// mpv: next to our binary (bundled), on PATH, or a standard install.
+/// Cached once found (verified still on disk) so repeated availability checks don't re-stat every PATH entry.
 #[cfg_attr(mpv_in_app, allow(dead_code))]
 pub fn mpv_binary() -> Option<PathBuf> {
+    static CACHED: StdMutex<Option<PathBuf>> = StdMutex::new(None);
+    if let Some(found) = CACHED.locked().clone() {
+        if found.is_file() {
+            return Some(found);
+        }
+    }
     let mut candidates: Vec<PathBuf> = Vec::new();
     if let Ok(exe) = std::env::current_exe() {
         if let Some(dir) = exe.parent() {
@@ -287,7 +307,11 @@ pub fn mpv_binary() -> Option<PathBuf> {
             candidates.push(home.join("Applications/mpv.app/Contents/MacOS/mpv"));
         }
     }
-    candidates.into_iter().find(|p| p.is_file())
+    let found = candidates.into_iter().find(|p| p.is_file());
+    if let Some(path) = &found {
+        *CACHED.locked() = Some(path.clone());
+    }
+    found
 }
 
 /// The fonts bundled for subtitles (tauri.conf.json `bundle.resources`):
@@ -494,9 +518,14 @@ impl Mpv {
         drop(guard);
 
         let watched = if WATCH_LOG { WATCHED } else { &[] };
-        for (i, name) in OBSERVED.iter().chain(watched).enumerate() {
-            self.request(json!(["observe_property", i + 1, name])).await?;
-        }
+        futures::future::try_join_all(
+            OBSERVED
+                .iter()
+                .chain(watched)
+                .enumerate()
+                .map(|(i, name)| self.request(json!(["observe_property", i + 1, name]))),
+        )
+        .await?;
         Ok(())
     }
 
@@ -543,6 +572,7 @@ impl Mpv {
             }
         }
         preroll::kill_all();
+        thumbs::kill_all();
         let _ = std::fs::remove_dir_all(shots_dir());
     }
 
@@ -749,7 +779,7 @@ async fn connect_in_app(pipe: &str) -> Result<IpcStream, String> {
 /// Spawn mpv and connect to its IPC pipe. `Ok(None)` means mpv exited before
 /// the pipe appeared (only reported when `modern` is set, so the caller can
 /// retry without the newer options).
-#[cfg(not(mpv_in_app))]
+#[cfg(desktop)]
 async fn launch(
     bin: &PathBuf,
     base: &[String],

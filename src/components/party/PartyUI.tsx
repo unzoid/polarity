@@ -224,7 +224,7 @@ function PartyCode({ party }: { party: PartyState }) {
 }
 
 /** What's wrong with the room right now, if anything. */
-function roomTrouble(party: PartyState) {
+export function roomTrouble(party: PartyState) {
   if (party.error) return party.error;
   if (party.status === "error") return "Connection lost. Reconnecting…";
   if (party.status === "connecting") return "Opening the room…";
@@ -232,7 +232,7 @@ function roomTrouble(party: PartyState) {
 }
 
 /** The invite to share, and copying it ("Copied" for a moment). Includes a clickable deep link and what's playing. */
-function useInviteCopy(party: PartyState) {
+export function useInviteCopy(party: PartyState) {
   const [copied, setCopied] = useState(false);
   const timer = useRef<number>(undefined);
   useEffect(() => () => window.clearTimeout(timer.current), []);

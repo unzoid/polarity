@@ -173,7 +173,7 @@ export function PartyRoomPane({ party, onGo, now, autoFocus }: { party: PartySta
 }
 
 /** One-click in-player friend invite picker: shows online friends not already in this room. */
-function PartyInviteFriends({ party }: { party: PartyState }) {
+export function PartyInviteFriends({ party }: { party: PartyState }) {
   const { entries, presence } = useFriends();
   const [sent, setSent] = useState<Record<string, "busy" | "sent">>({});
   const [error, setError] = useState<string | null>(null);
@@ -472,7 +472,7 @@ export function PartyRules({ party }: { party: PartyState }) {
 }
 
 /** The host's rules as switches, also counted on the menu's Party Settings row. */
-function ruleRows(rules: RoomRules): { label: string; caption: string; checked: boolean; set: (on: boolean) => void }[] {
+export function ruleRows(rules: RoomRules): { label: string; caption: string; checked: boolean; set: (on: boolean) => void }[] {
   return [
     {
       label: "Lock party",

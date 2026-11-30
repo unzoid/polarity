@@ -3,7 +3,7 @@ import { DownloadButton } from "../components/DownloadButton";
 import { Info, Instant } from "../components/icons";
 import { Img } from "../components/Img";
 import { isMpv, type MediaLike } from "../components/player/mpvMedia";
-import type { OptionColumn, OptionItem } from "../components/player/OptionsOverlay";
+import type { OptionItem } from "../components/player/OptionsOverlay";
 import { VideoBackdrop } from "../components/player/VideoBackdrop";
 import { SourceFilterBar } from "../components/SourceFilters";
 import { useSourceRowPress } from "../components/SourceInfo";
@@ -963,33 +963,26 @@ function DeskSleepSheet({
   );
 }
 
-/** Watch Party right drawer: hosts existing PartyStart / PartyRoomPane / PartySettingsPane in Netflix dark sheet. */
+/** Watch Party right drawer: the desk's own panel (DeskParty.tsx) under the drawer's title. */
 function DeskPartySheet({
   open,
   instant,
   media,
   onClose,
-  columns,
+  panel,
 }: {
   open: boolean;
   instant: boolean;
   media: MediaLike | null;
   onClose: () => void;
-  columns: OptionColumn[];
+  panel: ReactNode;
 }) {
   return (
     <DeskSheet open={open} side="right" kind="party" label="Watch Party" media={media} instant={instant} onClose={onClose}>
       <div className="dk-pl-drawer-head">
         <h2 className="dk-pl-drawer-title">Watch Party</h2>
       </div>
-      <div className="dk-pl-ep-scroll dk-pl-party-body">
-        {columns.map((col) => (
-          <section key={col.title} className="dk-pl-party-sec">
-            {!col.titleHidden && <h3 className="dk-pl-party-heading">{col.title}</h3>}
-            {col.content}
-          </section>
-        ))}
-      </div>
+      <div className="dk-pl-ep-scroll">{panel}</div>
     </DeskSheet>
   );
 }
@@ -1057,7 +1050,8 @@ export interface DeskPlayerSheetsProps {
   onSelectSource: (id: string) => void;
   // Watch Party
   canParty: boolean;
-  partyColumns: OptionColumn[];
+  /** The Watch Party drawer's content (DeskPartyPanel). */
+  partyPanel: ReactNode;
 }
 
 export function DeskPlayerSheets(props: DeskPlayerSheetsProps) {
@@ -1151,7 +1145,7 @@ export function DeskPlayerSheets(props: DeskPlayerSheetsProps) {
           instant={instant}
           media={media}
           onClose={onClose}
-          columns={props.partyColumns}
+          panel={props.partyPanel}
         />
       )}
     </>

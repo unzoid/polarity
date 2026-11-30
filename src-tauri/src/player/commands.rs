@@ -7,6 +7,7 @@ use std::sync::Arc;
 
 use polar_player::allow::{check_command, check_property, is_web_url};
 use polar_player::crop::{zoom_for, CROPDETECT};
+use polar_player::thumbs::{ThumbResponse, ThumbUnavailable};
 use polar_player::tune::Tune;
 use serde_json::{json, Value};
 use tauri::{AppHandle, Manager, State, WebviewWindow};
@@ -17,6 +18,7 @@ use super::mpv_binary;
 #[cfg(mpv_apple)]
 use super::mpv_library;
 use super::preroll::{opening, Lookahead, Opening};
+use super::{thumbs, SourceInfo};
 use crate::commands::CmdError;
 use crate::locks::Locked;
 use crate::AppState;
@@ -25,7 +27,7 @@ use crate::AppState;
 /// into our window, which only Windows (`--wid`), macOS, iOS and Android (libmpv
 /// in the app) can do so far (see [`window_id`]). Elsewhere the player uses the
 /// webview's `<video>`.
-#[tauri::command]
+#[tauri::command(async)]
 pub fn mpv_available() -> bool {
     #[cfg(mpv_apple)]
     return mpv_library().is_some();
@@ -35,6 +37,24 @@ pub fn mpv_available() -> bool {
     return super::android::available();
     #[cfg(not(any(windows, mpv_in_app)))]
     false
+}
+
+/// Whether keyless native scrub thumbnails can run on this device (an `mpv` executable is available).
+#[tauri::command(async)]
+pub fn mpv_thumbs_available() -> bool {
+    thumbs::available()
+}
+
+/// Grab (or return from cache) a keyless scrub thumbnail near `time_s` for the video playing in mpv.
+/// The page passes only timestamps: the active stream URL and headers come from [`Mpv::source`].
+#[tauri::command]
+pub async fn mpv_thumb(state: State<'_, AppState>, time_s: f64, duration_s: f64) -> Result<ThumbResponse, String> {
+    let load = state.mpv.loads.load(Ordering::SeqCst);
+    let source = state.mpv.source.locked().clone().filter(|s| s.load == load);
+    let Some(source) = source else {
+        return Ok(ThumbResponse::Unavailable { reason: ThumbUnavailable::NoSource });
+    };
+    Ok(state.mpv.thumbs.grab(source, time_s, duration_s).await)
 }
 
 /// Whether autocrop's lookahead reads ahead in the video playing now, or
@@ -151,7 +171,8 @@ pub async fn mpv_load(
         return Err(CmdError::Unsupported("only http(s) streams, downloads and files you opened can be played".into()));
     }
     // Ours as they are: a download, a file the user opened, or the torrent engine's loopback link.
-    let local = downloaded || opened || crate::torrent::owns(&app, &url);
+    let torrent = crate::torrent::owns(&app, &url);
+    let local = downloaded || opened || torrent;
     // A link that's not ready yet, or a placeholder clip in place of the video.
     let headers =
         if local { Vec::new() } else { polar_player::headers::playback_headers(&headers.unwrap_or_default()) };
@@ -188,7 +209,8 @@ pub async fn mpv_load(
     state.mpv.request(json!(["set_property", "video-zoom", 0])).await.ok();
     // The add-on's headers for this source, or none left over from the last one.
     let fields = polar_player::headers::mpv_fields(&headers);
-    *state.mpv.source.locked() = Some((load, url.clone(), fields.clone()));
+    *state.mpv.source.locked() = Some(SourceInfo { load, url: url.clone(), fields: fields.clone(), torrent });
+    state.mpv.thumbs.reset(load);
     // Autocrop: probe the opening while this load buffers, and start paused
     // until the probe is done or out of time (docs/autocrop.md §3).
     let probe = state.mpv.tuned.locked().autocrop.then(|| {
@@ -380,6 +402,7 @@ pub async fn mpv_stop(app: AppHandle, state: State<'_, AppState>, owner: Option<
         return Ok(());
     }
     state.mpv.turns.stopped_by(owner);
+    state.mpv.thumbs.stop();
     if state.mpv.conn.lock().await.is_none() {
         return Ok(());
     }

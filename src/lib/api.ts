@@ -34,6 +34,7 @@ import type {
   VideoFile,
   SeekTrack,
   SkipSegments,
+  ThumbResponse,
   LocalChanges,
   Pushed,
   SyncLibraryItem,
@@ -220,6 +221,11 @@ export const api = {
   resetSettings: () => call<Settings>("settings_reset").then(changed),
 
   mpvAvailable: () => call<boolean>("mpv_available"),
+  /** Whether keyless native scrub thumbnails can run on this device (an `mpv` executable is available). */
+  mpvThumbsAvailable: () => call<boolean>("mpv_thumbs_available").catch(() => false),
+  /** Grab (or fetch from cache) a keyless scrub thumbnail near `timeS` for the currently playing mpv video. */
+  mpvThumb: (timeS: number, durationS: number) =>
+    call<ThumbResponse>("mpv_thumb", { timeS, durationS }).catch((): ThumbResponse => ({ status: "unavailable", reason: "no-reader" })),
   /** Save the picture on screen, with subtitles, to Pictures/Polarity; resolves to the file's name. */
   screenshot: (title: string, at: number) => call<string>("mpv_screenshot", { title, at }),
   /** Show the last screenshot in the file manager. */

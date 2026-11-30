@@ -716,6 +716,15 @@ export interface SeekTrack {
   sourceDurationMs: number;
 }
 
+/** Why keyless native scrub thumbnails (`polar_player::thumbs::ThumbUnavailable`) cannot run on this load. */
+export type ThumbUnavailable = "this-device" | "no-reader" | "no-source" | "torrent" | "live" | "not-opened" | "no-seeking" | "stopped";
+
+/** Wire response from `mpv_thumb` (`polar_player::thumbs::ThumbResponse`). */
+export type ThumbResponse =
+  | { status: "ready"; dataUrl: string; width: number; height: number; pts: number; bucket: number }
+  | { status: "superseded" }
+  | { status: "unavailable"; reason: ThumbUnavailable };
+
 /** A timed segment, in seconds. */
 export interface Span {
   start: number;

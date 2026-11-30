@@ -1,12 +1,13 @@
 import { useEffect, useState, type CSSProperties, type ReactNode } from "react";
 import { EdgeBlur } from "./EdgeBlur";
+import { LruMap } from "../lib/lru";
 import { useFormFactor } from "../lib/ui";
 import { artFocusX, focusPosition } from "../lib/ui";
 import { loadReadable, pixelsOf } from "./TitleLogo";
 import { nativeArtFocus, nativeArtFocusAvailable } from "../lib/platform";
 
 /** Each picture's subject (artFocusX) and shape, measured once: null when it can't be read. */
-const found = new Map<string, Promise<{ focus: number; aspect: number } | null>>();
+const found = new LruMap<string, Promise<{ focus: number; aspect: number } | null>>(256);
 
 const SAMPLE_W = 48;
 /** The picture the system is asked about: wide enough for a face in a crowd to be found. */

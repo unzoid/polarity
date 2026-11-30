@@ -1,4 +1,5 @@
 import { useLayoutEffect, useState, type CSSProperties, type RefObject } from "react";
+import { LruMap } from "../lru";
 
 const clamp = (v: number, min: number, max: number) => Math.min(max, Math.max(min, v));
 const rad = (deg: number) => (deg * Math.PI) / 180;
@@ -198,6 +199,19 @@ function setMask(el: HTMLElement, mask: string) {
   }
 }
 
+const maskCache = new LruMap<string, string>(256);
+
+/** Cached continuous-corner SVG mask: identical-size cards share one computed path and encoded data URI. */
+function cachedCornerMask(width: number, height: number, radius: number, smoothing: number): string {
+  const key = `${width}x${height}:${radius}:${smoothing}`;
+  let mask = maskCache.get(key);
+  if (mask === undefined) {
+    mask = pathMask(appleCornerPath({ width, height, radius, smoothing }), width, height);
+    maskCache.set(key, mask);
+  }
+  return mask;
+}
+
 /**
  * Gives every element under `ref` that matches `selector` Apple's continuous corners (a mask drawn to its size), kept
  * to size as each resizes, and picks up matches added later (a pushed page's cards). Elements keep their CSS
@@ -209,30 +223,59 @@ export function useSmoothCorners(ref: RefObject<HTMLElement | null>, selector: s
     const root = ref.current;
     if (!active || !root || typeof ResizeObserver === "undefined" || typeof MutationObserver === "undefined") return;
     const seen = new Set<HTMLElement>();
-    const apply = (el: HTMLElement) => {
-      const w = el.offsetWidth;
-      const h = el.offsetHeight;
-      if (!w || !h) return;
-      setMask(el, pathMask(appleCornerPath({ width: w, height: h, radius, smoothing }), w, h));
+    const applied = new WeakMap<HTMLElement, string>();
+    let scanRaf = 0;
+
+    // Batch DOM reads before DOM writes so applying masks to a list of cards never triggers interleaved layout thrash.
+    const applyBatch = (els: Iterable<HTMLElement>) => {
+      const updates: [HTMLElement, string][] = [];
+      for (const el of els) {
+        const w = el.offsetWidth;
+        const h = el.offsetHeight;
+        if (!w || !h) continue;
+        const sizeKey = `${w}x${h}`;
+        if (applied.get(el) === sizeKey) continue;
+        applied.set(el, sizeKey);
+        updates.push([el, cachedCornerMask(w, h, radius, smoothing)]);
+      }
+      for (const [el, mask] of updates) setMask(el, mask);
     };
-    const ro = new ResizeObserver((entries) => entries.forEach((e) => apply(e.target as HTMLElement)));
+
+    const ro = new ResizeObserver((entries) => {
+      applyBatch(entries.map((e) => e.target as HTMLElement));
+    });
+
     const scan = () => {
-      for (const el of seen)
+      for (const el of seen) {
         if (!el.isConnected) {
           ro.unobserve(el);
           seen.delete(el);
+          applied.delete(el);
         }
+      }
+      const added: HTMLElement[] = [];
       root.querySelectorAll<HTMLElement>(selector).forEach((el) => {
         if (seen.has(el)) return;
         seen.add(el);
         ro.observe(el);
-        apply(el);
+        added.push(el);
+      });
+      if (added.length) applyBatch(added);
+    };
+
+    const scheduleScan = () => {
+      if (scanRaf) return;
+      scanRaf = requestAnimationFrame(() => {
+        scanRaf = 0;
+        scan();
       });
     };
+
     scan();
-    const mo = new MutationObserver(scan);
+    const mo = new MutationObserver(scheduleScan);
     mo.observe(root, { childList: true, subtree: true });
     return () => {
+      cancelAnimationFrame(scanRaf);
       mo.disconnect();
       ro.disconnect();
       seen.forEach((el) => setMask(el, ""));
@@ -290,7 +333,7 @@ export function useAppleCorners(
     height: size.h,
     clipPath: d ? `path("${d}")` : undefined,
     /** The same outline as an anti-aliased mask (`mask-image`), for a shape whose edge should be soft at any scale. */
-    mask: d ? pathMask(d, size.w, size.h) : undefined,
+    mask: active ? cachedCornerMask(size.w, size.h, radius, smoothing) : undefined,
     strokePath: (inset: number) => (active ? appleCornerPath({ width: size.w, height: size.h, radius, smoothing, inset }) : ""),
   };
 }

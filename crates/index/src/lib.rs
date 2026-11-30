@@ -24,7 +24,8 @@ pub mod similar;
 pub use person::{PersonHit, PersonPage, Role};
 pub use tmdb::TmdbArt;
 
-use std::sync::Arc;
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex, PoisonError, Weak};
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
@@ -32,7 +33,6 @@ use tokio::sync::OnceCell;
 
 use polar_addon::{CatalogExtra, Manifest, ManifestCatalog, ManifestResource, Meta, MetaPreview};
 
-pub use cache::scale_capacity;
 use cache::TtlCache;
 
 /// Titles per page of a TMDB catalog (`skip` counts titles, not pages).
@@ -146,6 +146,9 @@ pub struct Indexer {
     metas: TtlCache<String, Meta>,
     /// Lightweight `MetaMask::Display` / `Overview` cache so `fillUntitled` never pollutes full `metas`.
     display_metas: TtlCache<String, Meta>,
+    /// Single-flight deduplication for in-flight `meta_with` fetches so concurrent hover-prefetch + click
+    /// or simultaneous component mounts share one upstream TMDB/Cinemeta fan-out instead of duplicating it.
+    inflight_metas: Mutex<HashMap<String, Weak<OnceCell<Meta>>>>,
     /// Candidate pools (several upstream pages each), shared by curated shelves.
     /// One fetch per pool however many shelves ask for it at once.
     pools: TtlCache<String, Arc<OnceCell<Vec<MetaPreview>>>>,
@@ -175,6 +178,7 @@ impl Indexer {
             catalogs: TtlCache::new(Duration::from_secs(60 * 60), 256),
             metas: TtlCache::new(Duration::from_secs(6 * 60 * 60), 2048),
             display_metas: TtlCache::new(Duration::from_secs(12 * 60 * 60), 2048),
+            inflight_metas: Mutex::new(HashMap::new()),
             pools: TtlCache::new(Duration::from_secs(3 * 60 * 60), 64),
             numbering: cinemeta::Cinemeta::with_client(http),
             orders: episode_order::Cache::new(),
@@ -221,41 +225,6 @@ impl Indexer {
         }
         let Backend::Tmdb(t) = &self.backend else { return None };
         t.art_for(ty, tmdb_id, imdb_id).await
-    }
-
-    /// 3-level OOM governor hook: sheds cached metadata proportionally to OS/device memory pressure.
-    /// - Level 1 (moderate): drop expired entries + oldest 25% of secondary caches.
-    /// - Level 2 (high): evict 50% of all caches and clear candidate pools.
-    /// - Level 3 (critical): clear pools/people/search caches and evict 75% of metadata caches.
-    pub fn trim_memory(&self, level: u8) -> usize {
-        match level {
-            0 => 0,
-            1 => {
-                self.pools.evict_fraction(0.25)
-                    + self.people.evict_fraction(0.25)
-                    + self.people_search.evict_fraction(0.25)
-                    + self.catalogs.evict_fraction(0.25)
-                    + self.display_metas.evict_fraction(0.15)
-            }
-            2 => {
-                let mut n = self.pools.clear();
-                n += self.people.evict_fraction(0.5);
-                n += self.people_search.evict_fraction(0.5);
-                n += self.catalogs.evict_fraction(0.5);
-                n += self.display_metas.evict_fraction(0.5);
-                n += self.metas.evict_fraction(0.5);
-                n
-            }
-            _ => {
-                let mut n = self.pools.clear();
-                n += self.people.clear();
-                n += self.people_search.clear();
-                n += self.catalogs.evict_fraction(0.75);
-                n += self.display_metas.evict_fraction(0.75);
-                n += self.metas.evict_fraction(0.75);
-                n
-            }
-        }
     }
 
     /// `genre` narrows a catalog to one genre ("Action", "Sci-Fi", …).
@@ -419,7 +388,8 @@ impl Indexer {
     }
 
     /// Fetch title metadata projected to `mask` ([`MetaMask::Display`] skips Cinemeta episode
-    /// renumbering and per-season TMDB fan-out). Always serves from the full cache when warm.
+    /// renumbering and per-season TMDB fan-out). Always serves from the full cache when warm,
+    /// and coalesces concurrent misses for the same `(ty, id, mask)` into one upstream fetch.
     pub async fn meta_with(&self, ty: &str, id: &str, mask: MetaMask) -> Result<Meta> {
         check_type(ty)?;
         if !id.starts_with("tt") {
@@ -434,36 +404,64 @@ impl Indexer {
             if let Some(hit) = self.display_metas.get(&proj_key) {
                 return Ok(hit);
             }
+            return self
+                .singleflight_meta(proj_key.clone(), || async {
+                    let meta = match &self.backend {
+                        Backend::Tmdb(t) => t.meta_projection(ty, id, mask == MetaMask::Overview).await?,
+                        Backend::Cinemeta(c) => c.meta(ty, id).await?,
+                    };
+                    let ttl = meta_ttl(&meta, curate::today());
+                    Ok(self.display_metas.insert_if_valid(proj_key, meta, ttl, meta_valid))
+                })
+                .await;
+        }
+        self.singleflight_meta(format!("f/{key}"), || async {
             let meta = match &self.backend {
-                Backend::Tmdb(t) => t.meta_projection(ty, id, mask == MetaMask::Overview).await?,
+                Backend::Tmdb(t) => {
+                    let need_fallback = ty == "series"
+                        || !self.modules.artwork
+                        || !self.modules.basic_info
+                        || !self.modules.credits
+                        || !self.modules.details;
+                    let fetch_tmdb_eps = ty == "series" && self.modules.episodes;
+                    let (meta, imdb) = if need_fallback {
+                        let (m, c) =
+                            futures::join!(t.meta_with_episodes(ty, id, fetch_tmdb_eps), self.numbering.meta(ty, id));
+                        (m?, c.ok())
+                    } else {
+                        (t.meta_with_episodes(ty, id, fetch_tmdb_eps).await?, None)
+                    };
+                    apply_tmdb_modules(meta, imdb, &self.modules)
+                }
                 Backend::Cinemeta(c) => c.meta(ty, id).await?,
             };
             let ttl = meta_ttl(&meta, curate::today());
-            let meta = self.display_metas.insert_if_valid(proj_key, meta, ttl, meta_valid);
-            return Ok(meta);
-        }
-        let meta = match &self.backend {
-            Backend::Tmdb(t) => {
-                let need_fallback = ty == "series"
-                    || !self.modules.artwork
-                    || !self.modules.basic_info
-                    || !self.modules.credits
-                    || !self.modules.details;
-                let fetch_tmdb_eps = ty == "series" && self.modules.episodes;
-                let (meta, imdb) = if need_fallback {
-                    let (m, c) =
-                        futures::join!(t.meta_with_episodes(ty, id, fetch_tmdb_eps), self.numbering.meta(ty, id));
-                    (m?, c.ok())
-                } else {
-                    (t.meta_with_episodes(ty, id, fetch_tmdb_eps).await?, None)
-                };
-                apply_tmdb_modules(meta, imdb, &self.modules)
+            Ok(self.metas.insert_if_valid(key, meta, ttl, meta_valid))
+        })
+        .await
+    }
+
+    async fn singleflight_meta<F, Fut>(&self, inflight_key: String, fetch: F) -> Result<Meta>
+    where
+        F: FnOnce() -> Fut,
+        Fut: std::future::Future<Output = Result<Meta>>,
+    {
+        let cell = {
+            let mut map = self.inflight_metas.lock().unwrap_or_else(PoisonError::into_inner);
+            if let Some(existing) = map.get(&inflight_key).and_then(Weak::upgrade) {
+                existing
+            } else {
+                let fresh = Arc::new(OnceCell::new());
+                map.insert(inflight_key.clone(), Arc::downgrade(&fresh));
+                fresh
             }
-            Backend::Cinemeta(c) => c.meta(ty, id).await?,
         };
-        let ttl = meta_ttl(&meta, curate::today());
-        let meta = self.metas.insert_if_valid(key, meta, ttl, meta_valid);
-        Ok(meta)
+        let result = cell.get_or_try_init(fetch).await.cloned();
+        let mut map = self.inflight_metas.lock().unwrap_or_else(PoisonError::into_inner);
+        if map.get(&inflight_key).is_some_and(|w| w.strong_count() <= 1) {
+            map.remove(&inflight_key);
+        }
+        result
     }
 
     /// A person's page by their TMDB id: who they are and the titles they act in or directed. Only
@@ -771,22 +769,6 @@ mod tests {
         assert!(!catalog_valid(&populated, &[]));
         assert!(!catalog_valid(&populated, &[preview("movie")]));
         assert!(catalog_valid(&populated, &populated[..5]));
-    }
-
-    #[test]
-    fn trim_memory_evicts_proportionally_across_levels() {
-        let ix = Indexer::new(IndexConfig::default());
-        for i in 0..8 {
-            ix.metas.insert(format!("tt000000{i}"), test_meta("movie", MetaDetails::default(), vec![]));
-            ix.catalogs.insert(format!("movie/trending/{i}"), vec![preview("movie")]);
-        }
-        assert_eq!(ix.trim_memory(0), 0);
-        let l1 = ix.trim_memory(1);
-        assert!(l1 >= 2, "level 1 should trim secondary caches, trimmed {l1}");
-        let l2 = ix.trim_memory(2);
-        assert!(l2 >= 4, "level 2 should evict half of caches, trimmed {l2}");
-        let l3 = ix.trim_memory(3);
-        assert!(l3 >= 2, "level 3 should aggressively evict remaining entries, trimmed {l3}");
     }
 
     /// Prints the keyless (Cinemeta) row for each seed, for tuning by eye:

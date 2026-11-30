@@ -1,7 +1,6 @@
 import "./storageStub";
 import { beforeEach, describe, expect, test } from "bun:test";
 import { applySmartFilters, parseSmartQuery } from "../src/lib/catalog/smartSearch";
-import { clearNotInterested, loadNotInterested, markNotInterested, steerDiscover } from "../src/lib/catalog/discover";
 import {
   buildTasteProfile,
   impressionPenalty,
@@ -49,33 +48,6 @@ describe("Zero-LLM Smart Search AST & Chips (#618)", () => {
     expect(applySmartFilters(items, parsed)?.map((m) => m.id)).toEqual(["tt0000001"]);
     // Dismissing the 90s decade chip immediately lets 2022 back in.
     expect(applySmartFilters(items, parsed, new Set(["decade:1990"]))?.map((m) => m.id)).toEqual(["tt0000001", "tt0000002"]);
-  });
-});
-
-describe("Zero-LLM Steerable TV Discover (#671)", () => {
-  beforeEach(() => clearNotInterested());
-
-  test("filters by mood + drill-down, emits deterministic rationale, and honors not-interested memory", () => {
-    const taste = buildTasteProfile({
-      history: [{ metaId: "tt0000010", videoId: "tt0000010", type: "movie", name: "Seed", position: 5000, duration: 5400, updatedAt: NOW - DAY }],
-      library: [],
-      genresOf: () => ["Sci-Fi", "Thriller"],
-      now: NOW,
-    });
-    const candidates = [
-      { item: preview({ id: "tt0000101", genres: ["Sci-Fi", "Thriller"], releaseInfo: "1998", imdbRating: "8.1" }), runtimeMins: 92 },
-      { item: preview({ id: "tt0000102", genres: ["Thriller"], releaseInfo: "2021", imdbRating: "7.6" }), runtimeMins: 140 },
-    ];
-
-    const quick = steerDiscover(candidates, "quick", ["90s", "scifi"], { taste });
-    expect(quick.map((p) => p.item.id)).toEqual(["tt0000101"]);
-    expect(quick[0]?.rationale).toContain("92 min");
-    expect(quick[0]?.rationale).toContain("8.1");
-
-    markNotInterested("tt0000101");
-    expect(loadNotInterested()).toEqual(["tt0000101"]);
-    const afterBlock = steerDiscover(candidates, "quick", ["90s"], { taste, notInterestedIds: new Set(loadNotInterested()) });
-    expect(afterBlock).toHaveLength(0);
   });
 });
 

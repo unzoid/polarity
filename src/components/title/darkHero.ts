@@ -1,5 +1,5 @@
 import { useEffect, useState, useSyncExternalStore, type RefObject } from "react";
-import { usePrefs } from "../../lib/settings";
+import { usePref } from "../../lib/settings";
 import { useFormFactor } from "../../lib/ui";
 
 /**
@@ -10,7 +10,8 @@ import { useFormFactor } from "../../lib/ui";
  */
 export function useDarkHero(): boolean {
   const phone = useFormFactor().form === "phone";
-  return !phone && !usePrefs().pageBackdrop;
+  const pageBackdrop = usePref("pageBackdrop");
+  return !phone && !pageBackdrop;
 }
 
 let shown = 0;

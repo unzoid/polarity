@@ -1598,22 +1598,11 @@ button.dk-pl-season-pill:has(> svg:last-child) {
   }
 }
 
-/* --- 5. Simple list & Watch Party inside right drawer --- */
+/* --- 5. Simple list inside right drawer (Watch Party's is deskParty.css) --- */
 .dk-pl-simple-list {
   display: flex;
   flex-direction: column;
   gap: calc(2 * var(--pl-pt));
-}
-.dk-pl-party-body {
-  display: flex;
-  flex-direction: column;
-  gap: calc(20 * var(--pl-pt));
-}
-.dk-pl-party-heading {
-  margin: 0 0 calc(10 * var(--pl-pt));
-  font-size: calc(15 * var(--pl-pt));
-  font-weight: 700;
-  color: rgb(255 255 255 / 0.85);
 }
 
 /* Zero-blur live video invariant for Season ListDialog opened over mpv playback */

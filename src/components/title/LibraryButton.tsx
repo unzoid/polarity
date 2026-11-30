@@ -1,4 +1,4 @@
-import { useLibrary, useToggleLibrary } from "../../lib/net";
+import { useInLibrary, useToggleLibrary } from "../../lib/net";
 import type { MetaPreview } from "../../lib/types";
 import { Check, Plus } from "../icons";
 import { SwapIcon } from "../SwapIcon";
@@ -7,9 +7,8 @@ import { Tip } from "../ui/Tooltip";
 
 /** Whether `item` is in the Library (undefined until that's known), what toggling it says, and toggling it. */
 export function useLibraryToggle(item: MetaPreview) {
-  const { data: library } = useLibrary();
+  const inLibrary = useInLibrary(item.id);
   const toggle = useToggleLibrary();
-  const inLibrary = library && library.some((l) => l.id === item.id);
   return { inLibrary, label: inLibrary ? "Remove from Library" : "Add to Library", toggle: () => toggle.mutate(item) };
 }
 

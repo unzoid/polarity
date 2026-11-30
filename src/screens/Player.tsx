@@ -29,6 +29,7 @@ import { ease, lazyNamed, useDismiss, useFormFactor, useLayer } from "../lib/ui"
 import { useDeskUi } from "../desk/mode";
 import { DeskPlayerChrome } from "../desk/DeskPlayerChrome";
 import { DeskPlayerSheets } from "../desk/DeskPlayerSheets";
+import { DeskPartyPanel } from "../desk/DeskParty";
 import { anchorOf, appWindow, canEmbedOtherSites, isDesktop, isMac, isTvDevice, keepScreenOn, nativeDialogsAvailable, os, setImmersive, showNativeDialog } from "../lib/platform";
 import { Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { BackButton } from "../components/BackButton";
@@ -79,6 +80,7 @@ import { downloadedStream, episodeState, isLocalFile, nextVideo, previousVideo, 
 import { nextInOrder, previousInOrder, shelfGroupOf, shelfGroups, useEpisodeOrders } from "../lib/library";
 import { WindowControls } from "../components/WindowControls";
 import { Scrubber } from "../components/player/Scrubber";
+import { useLiveThumbs } from "../components/player/useLiveThumbs";
 import { VideoBackdrop } from "../components/player/VideoBackdrop";
 import { useSource } from "../components/player/useSource";
 import { useSourceRecord, useThroughput } from "../components/player/useSourceRecord";
@@ -503,12 +505,21 @@ export function Player({
   // Optional seek-bar thumbnails (Seekr). Keyed to whole seconds of duration:
   // the API aligns cues to the length of the release being played.
   const durationS = useMediaTime(media, (t) => Math.round(t.duration));
-  const { data: seekTrack } = useQuery({
+  const seekrEnabled = !!settings?.seekPreviews && !!settings?.seekrKey && durationS > 0 && !link && !local;
+  const { data: seekTrack, isFetching: seekrFetching } = useQuery({
     queryKey: keys.seekr(videoId, durationS),
     queryFn: () => api.seekPreviews(videoId, durationS * 1000),
-    enabled: !!settings?.seekPreviews && !!settings?.seekrKey && durationS > 0 && !link && !local,
+    enabled: seekrEnabled,
     staleTime: Infinity,
     retry: false,
+  });
+  // Keyless native fallback (`thumbfast`-style): active whenever timeline previews are on,
+  // mpv is playing a finite non-YouTube video, and Seekr hasn't provided a sprite track.
+  const activeSourceUrl = source.state.status === "ready" ? source.state.url : "";
+  const livePreview = useLiveThumbs({
+    enabled: !!settings?.seekPreviews && engine === "mpv" && started && !ytFramed && !seekTrack && !(seekrEnabled && seekrFetching),
+    durationS,
+    sessionKey: `${videoId}:${activeSourceUrl}`,
   });
 
   // --- Chrome visibility --------------------------------------------------
@@ -2271,6 +2282,7 @@ export function Player({
           onSeekForward={() => (seekBy(seekStep), kick("forward"))}
           media={media}
           seekTrack={seekTrack}
+          livePreview={livePreview}
           segments={skip.segments}
           onSeekTo={seekTo}
           onScrubChange={onScrubChange}
@@ -2496,6 +2508,7 @@ export function Player({
           <Scrubber
             media={media}
             previews={seekTrack}
+            livePreview={livePreview}
             span={skip.segments?.intro}
             segments={skip.segments}
             active={chromeVisible && (!options || dock)}
@@ -2718,7 +2731,11 @@ export function Player({
             if (pick) playVideo(videoId, pick.stream);
           }}
           canParty={canParty}
-          partyColumns={partyColumns}
+          partyPanel={
+            canParty && (
+              <DeskPartyPanel party={party} me={profile!} onStart={local ? undefined : startHere} link={!tv} onClose={() => setOptions(null)} />
+            )
+          }
         />
       ) : (
         <>

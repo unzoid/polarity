@@ -24,26 +24,6 @@ export interface StartStep {
   stage?: StartStage;
 }
 
-/** Structured playback start span for correlated waterfall diagnostics (Netflix #441/#669). */
-export interface StartSpan {
-  id: string;
-  attemptId: string;
-  parentId?: string;
-  stage: StartStage;
-  label: string;
-  startMs: number;
-  endMs?: number;
-  outcome?: "ok" | "warn" | "fail";
-}
-
-let attemptCounter = 0;
-
-/** Short monotonic zero-PII attempt identifier (`p-0001`, `p-0002`, ...) for correlated logs. */
-export function nextAttemptId(): string {
-  attemptCounter = (attemptCounter + 1) % 100_000;
-  return `p-${String(attemptCounter).padStart(4, "0")}`;
-}
-
 /**
  * Collapse repetitive boilerplate steps (e.g. repeated "Buffering" / identical retry lines)
  * when they exceed 30% of the log, keeping the first & last occurrence plus a summary line.
@@ -233,25 +213,14 @@ export function formatReport(
     backend: string;
     outcome: string;
     stage?: StartStage;
-    attemptId?: string;
-    spans?: readonly StartSpan[];
   },
 ): string {
   const filtered = filterBoilerplateSteps(steps);
   const lines = [
-    `Polarity ${info.app} · ${info.platform} · player: ${info.backend}${info.attemptId ? ` · attempt: ${info.attemptId}` : ""}`,
+    `Polarity ${info.app} · ${info.platform} · player: ${info.backend}`,
     `Result: ${info.outcome}${info.stage ? ` (at ${STAGE_LABEL[info.stage]})` : ""}`,
     ...(isSplitBrainTls(steps, info.outcome)
       ? ["Diagnosis: split-brain TLS (rustls link check succeeded, player TLS verification failed)"]
-      : []),
-    ...(info.spans?.length
-      ? [
-          "Spans:",
-          ...info.spans.map((sp) => {
-            const dur = sp.endMs != null ? `${Math.max(0, Math.round(sp.endMs - sp.startMs))}ms` : "open";
-            return `  [${sp.attemptId}/${sp.id}${sp.parentId ? `<${sp.parentId}` : ""}] ${sp.stage}: ${sp.label} (${dur}${sp.outcome ? `, ${sp.outcome}` : ""})`;
-          }),
-        ]
       : []),
     "",
     ...filtered.map(

@@ -392,6 +392,8 @@ pub fn run() {
             sync::space_untitled,
             sync::space_fill_display,
             player::mpv_available,
+            player::mpv_thumbs_available,
+            player::mpv_thumb,
             player::mpv_load,
             player::mpv_lookahead,
             local_files::local_pick,

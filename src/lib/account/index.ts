@@ -50,7 +50,6 @@ export * from "./avatars";
 export * from "./AccountProvider";
 export * from "./sync";
 export * from "./settingsSync";
-export * from "./fieldMask";
 export { SECRET_KEYS } from "./settingsDoc";
 export { databaseHost, devDatabase, removeDevDatabase, saveDevDatabase } from "./devDatabase";
 export * from "./spacePush";

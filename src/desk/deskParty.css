@@ -1,0 +1,562 @@
+/*
+ * The desk player's Watch Party drawer (DeskParty.tsx). The other sheets' language (deskPlayer.css): white type in
+ * set strengths on the dark sheet, plain rows that light on hover, bold headings, hairlines between sections, one
+ * white pill for the main action. Sizes in the player's points (--pl-pt), as every sheet's are.
+ */
+.dk-pp {
+  --dk-pp-gutter: calc(20 * var(--pl-pt));
+  --dk-pp-line: rgb(255 255 255 / 0.08);
+  --dk-pp-fill: rgb(255 255 255 / 0.08);
+  --dk-pp-fill-hover: rgb(255 255 255 / 0.14);
+  display: flex;
+  flex-direction: column;
+  color: #fff;
+}
+
+.dk-pp-sec {
+  display: flex;
+  flex-direction: column;
+  gap: calc(10 * var(--pl-pt));
+  padding: calc(22 * var(--pl-pt)) 0;
+  border-top: 1px solid var(--dk-pp-line);
+}
+.dk-pp-sec:first-child {
+  padding-top: calc(4 * var(--pl-pt));
+  border-top: 0;
+}
+.dk-pp-heading {
+  display: flex;
+  align-items: baseline;
+  gap: calc(8 * var(--pl-pt));
+  margin: 0 0 calc(2 * var(--pl-pt));
+  font-size: calc(15.5 * var(--pl-pt));
+  font-weight: 700;
+  letter-spacing: -0.01em;
+  color: #fff;
+}
+.dk-pp-count {
+  font-weight: 600;
+  color: rgb(255 255 255 / 0.42);
+}
+.dk-pp-label {
+  font-size: calc(11 * var(--pl-pt));
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: rgb(255 255 255 / 0.42);
+}
+
+/* --- Not in a party */
+.dk-pp-intro {
+  gap: calc(18 * var(--pl-pt));
+}
+.dk-pp-lede {
+  max-width: 34em;
+  margin: 0;
+  font-size: calc(15 * var(--pl-pt));
+  line-height: 1.45;
+  color: rgb(255 255 255 / 0.68);
+  text-wrap: pretty;
+}
+/* The one white pill, as Play is on a title. */
+.dk-pp-primary {
+  --pill-h: calc(46 * var(--pl-pt));
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: calc(8 * var(--pl-pt));
+  height: var(--pill-h);
+  padding: 0 calc(24 * var(--pl-pt));
+  border: 0;
+  border-radius: calc(var(--pill-h) / 2);
+  background: #fff;
+  color: #000;
+  font-size: calc(15.5 * var(--pl-pt));
+  font-weight: 700;
+  letter-spacing: -0.01em;
+  transition: background-color 140ms ease, transform 120ms var(--ease-out);
+}
+@media (hover: hover) and (pointer: fine) {
+  .dk-pp-primary:hover {
+    background: rgb(255 255 255 / 0.86);
+  }
+}
+.dk-pp-primary:active {
+  transform: scale(0.98);
+}
+
+/* A quiet pill: Join, Copy invite. */
+.dk-pp-pill {
+  --pill-h: calc(38 * var(--pl-pt));
+  flex: none;
+  display: inline-grid;
+  place-items: center;
+  height: var(--pill-h);
+  padding: 0 calc(16 * var(--pl-pt));
+  border: 0;
+  border-radius: calc(var(--pill-h) / 2);
+  background: var(--dk-pp-fill-hover);
+  color: #fff;
+  font-size: calc(14 * var(--pl-pt));
+  font-weight: 600;
+  white-space: nowrap;
+  transition: background-color 140ms ease, opacity 140ms ease;
+}
+.dk-pp-pill svg {
+  width: calc(15 * var(--pl-pt));
+  height: calc(15 * var(--pl-pt));
+  stroke-width: 2;
+}
+@media (hover: hover) and (pointer: fine) {
+  .dk-pp-pill:not(:disabled):hover {
+    background: rgb(255 255 255 / 0.22);
+  }
+}
+.dk-pp-pill:disabled {
+  opacity: 0.4;
+}
+/* Copy invite and Copied share the pill's one cell, so it never changes width. */
+.dk-pp-swap {
+  grid-area: 1 / 1;
+  display: inline-flex;
+  align-items: center;
+  gap: calc(7 * var(--pl-pt));
+  transition: opacity 160ms var(--ease-out), filter 160ms var(--ease-out);
+}
+.dk-pp-swap[data-shown="false"] {
+  opacity: 0;
+  filter: blur(2px);
+}
+
+/* The code field: six cells over one input. */
+.dk-pp-join {
+  display: flex;
+  flex-direction: column;
+}
+.dk-pp-join-row {
+  display: flex;
+  align-items: center;
+  gap: calc(10 * var(--pl-pt));
+}
+.dk-pp-cells {
+  position: relative;
+  flex: 1;
+  min-width: 0;
+  cursor: text;
+}
+.dk-pp-cells-input {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  opacity: 0;
+  border: 0;
+  font-size: 16px;
+  caret-color: transparent;
+}
+.dk-pp-cells-row {
+  display: grid;
+  grid-template-columns: repeat(6, minmax(0, 1fr));
+  gap: calc(6 * var(--pl-pt));
+}
+.dk-pp-cells-row > span {
+  display: grid;
+  place-items: center;
+  height: calc(46 * var(--pl-pt));
+  border-radius: calc(10 * var(--pl-pt));
+  background: var(--dk-pp-fill);
+  font-size: calc(19 * var(--pl-pt));
+  font-weight: 700;
+  color: #fff;
+  transition: box-shadow 140ms ease, background-color 140ms ease;
+}
+.dk-pp-cells-row > span[data-filled] {
+  background: var(--dk-pp-fill-hover);
+}
+/* Where the next letter goes, while the field has focus. */
+.dk-pp-cells:focus-within .dk-pp-cells-row > span[data-next] {
+  box-shadow: inset 0 0 0 1.5px rgb(255 255 255 / 0.85);
+}
+.dk-pp-cells[data-invalid] .dk-pp-cells-row > span {
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--danger) 70%, transparent);
+}
+
+/* One field with its button inside the end: a link, a chat message. */
+.dk-pp-field {
+  --field-h: calc(44 * var(--pl-pt));
+  position: relative;
+  display: flex;
+  align-items: center;
+  height: var(--field-h);
+  border-radius: calc(var(--field-h) / 2);
+  background: var(--dk-pp-fill);
+  transition: box-shadow 140ms ease, background-color 140ms ease;
+}
+.dk-pp-field:focus-within {
+  background: rgb(255 255 255 / 0.1);
+  box-shadow: inset 0 0 0 1px rgb(255 255 255 / 0.32);
+}
+.dk-pp-field[data-invalid] {
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--danger) 70%, transparent);
+}
+.dk-pp-field input {
+  flex: 1;
+  min-width: 0;
+  height: 100%;
+  padding: 0 calc(8 * var(--pl-pt)) 0 calc(18 * var(--pl-pt));
+  border: 0;
+  outline: 0;
+  background: transparent;
+  color: #fff;
+  font: inherit;
+  font-size: calc(14.5 * var(--pl-pt));
+}
+.dk-pp-field input::placeholder {
+  color: rgb(255 255 255 / 0.4);
+}
+.dk-pp-field-btn {
+  --pill-h: calc(34 * var(--pl-pt));
+  flex: none;
+  height: var(--pill-h);
+  margin-right: calc(5 * var(--pl-pt));
+  padding: 0 calc(14 * var(--pl-pt));
+  border: 0;
+  border-radius: calc(var(--pill-h) / 2);
+  background: #fff;
+  color: #000;
+  font-size: calc(13.5 * var(--pl-pt));
+  font-weight: 700;
+  transition: opacity 140ms ease, background-color 140ms ease;
+}
+.dk-pp-field-btn:disabled {
+  background: var(--dk-pp-fill-hover);
+  color: rgb(255 255 255 / 0.4);
+}
+.dk-pp-send {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: calc(34 * var(--pl-pt));
+  height: calc(34 * var(--pl-pt));
+  margin-right: calc(5 * var(--pl-pt));
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: #fff;
+  color: #000;
+  transition: background-color 140ms ease, color 140ms ease, transform 120ms var(--ease-out);
+}
+.dk-pp-send svg {
+  width: calc(17 * var(--pl-pt));
+  height: calc(17 * var(--pl-pt));
+  stroke-width: 2.4;
+}
+.dk-pp-send:disabled {
+  background: transparent;
+  color: rgb(255 255 255 / 0.3);
+}
+.dk-pp-send:not(:disabled):active {
+  transform: scale(0.92);
+}
+
+.dk-pp-error,
+.dk-pp-join .party-join-note {
+  margin: calc(8 * var(--pl-pt)) 0 0 calc(4 * var(--pl-pt));
+  font-size: calc(12.5 * var(--pl-pt));
+  line-height: 1.35;
+}
+.dk-pp-error {
+  color: var(--danger);
+}
+.dk-pp-error[data-shown="false"] {
+  display: none;
+}
+.dk-pp-join .party-join-note {
+  color: rgb(255 255 255 / 0.55);
+}
+
+/* --- The room: its code */
+.dk-pp-invite {
+  gap: calc(6 * var(--pl-pt));
+}
+.dk-pp-code-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: calc(16 * var(--pl-pt));
+}
+.dk-pp-code {
+  font-size: calc(36 * var(--pl-pt));
+  font-weight: 700;
+  line-height: 1.1;
+  letter-spacing: 0.08em;
+  color: #fff;
+  user-select: all;
+}
+.dk-pp-note {
+  margin: 0;
+  font-size: calc(13 * var(--pl-pt));
+  color: rgb(255 255 255 / 0.5);
+}
+.dk-pp-note[data-trouble] {
+  color: rgb(255 255 255 / 0.8);
+}
+
+/* Online friends to invite (PartyInviteFriends), as rows. */
+.dk-pp-friends:empty {
+  display: none;
+}
+.dk-pp-friends .party-invite-friends {
+  margin-top: calc(10 * var(--pl-pt));
+  gap: calc(4 * var(--pl-pt));
+}
+.dk-pp-friends .party-kicker {
+  margin: 0 0 calc(2 * var(--pl-pt));
+  font-size: calc(11 * var(--pl-pt));
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: rgb(255 255 255 / 0.42);
+}
+.dk-pp-friends .party-invite-avatar {
+  width: calc(30 * var(--pl-pt));
+  height: calc(30 * var(--pl-pt));
+  border-radius: 28%;
+}
+.dk-pp-friends .party-invite-name {
+  font-size: calc(14.5 * var(--pl-pt));
+}
+.dk-pp-friends .btn {
+  height: calc(32 * var(--pl-pt));
+  min-width: 0;
+  padding: 0 calc(14 * var(--pl-pt));
+  border: 0;
+  background: var(--dk-pp-fill-hover);
+  box-shadow: none;
+  color: #fff;
+  font-size: calc(13 * var(--pl-pt));
+}
+
+/* --- Who's here (PartyMembers), as the sheets' rows */
+.dk-pp-members .party-members {
+  gap: 0;
+}
+.dk-pp-members .party-member {
+  gap: calc(14 * var(--pl-pt));
+  margin: 0 calc(-1 * var(--dk-pp-gutter));
+  padding: calc(8 * var(--pl-pt)) var(--dk-pp-gutter);
+}
+.dk-pp-members .party-member .avatar {
+  width: calc(40 * var(--pl-pt));
+  height: calc(40 * var(--pl-pt));
+  border-radius: 28%;
+}
+.dk-pp-members .party-member-name {
+  font-size: calc(15.5 * var(--pl-pt));
+  font-weight: 600;
+  color: #fff;
+}
+.dk-pp-members .party-member-name .muted {
+  font-weight: 400;
+  color: rgb(255 255 255 / 0.42);
+}
+.dk-pp-members .party-member-detail {
+  margin-top: calc(1 * var(--pl-pt));
+  font-size: calc(12.5 * var(--pl-pt));
+  color: rgb(255 255 255 / 0.5);
+}
+.dk-pp-members .party-member-detail[data-lost] {
+  color: rgb(255 255 255 / 0.32);
+}
+.dk-pp-members .party-member .spinner,
+.dk-pp-members .party-member-more {
+  color: rgb(255 255 255 / 0.6);
+}
+.dk-pp-members .party-knockers {
+  margin-bottom: calc(6 * var(--pl-pt));
+  padding-bottom: calc(6 * var(--pl-pt));
+  border-bottom: 1px solid var(--dk-pp-line);
+}
+/* Let In is the white pill, Decline the quiet one. */
+.dk-pp-members .btn.party-mini {
+  height: calc(32 * var(--pl-pt));
+  padding: 0 calc(14 * var(--pl-pt));
+  border: 0;
+  box-shadow: none;
+  font-size: calc(13 * var(--pl-pt));
+  font-weight: 600;
+}
+.dk-pp-members .btn.party-mini.btn-primary {
+  background: #fff;
+  color: #000;
+}
+.dk-pp-members .btn.party-mini.btn-glass {
+  background: var(--dk-pp-fill-hover);
+  color: #fff;
+}
+
+/* --- Chat */
+.dk-pp-chat {
+  display: flex;
+  flex-direction: column;
+  gap: calc(10 * var(--pl-pt));
+}
+.dk-pp-chat-log {
+  display: flex;
+  flex-direction: column;
+  gap: calc(6 * var(--pl-pt));
+  max-height: calc(168 * var(--pl-pt));
+  margin: 0 0 calc(2 * var(--pl-pt));
+  padding: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  list-style: none;
+  scrollbar-width: none;
+  font-size: calc(14 * var(--pl-pt));
+  line-height: 1.4;
+  color: rgb(255 255 255 / 0.82);
+  overflow-wrap: anywhere;
+}
+.dk-pp-chat-log strong {
+  font-weight: 700;
+  color: #fff;
+}
+.dk-pp-reacts {
+  display: flex;
+  gap: calc(2 * var(--pl-pt));
+  margin-left: calc(-6 * var(--pl-pt));
+}
+.dk-pp-reacts button {
+  display: grid;
+  place-items: center;
+  width: calc(40 * var(--pl-pt));
+  height: calc(40 * var(--pl-pt));
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: transparent;
+  font-size: calc(20 * var(--pl-pt));
+  line-height: 1;
+  transition: background-color 120ms ease, transform 160ms var(--ease-out);
+}
+@media (hover: hover) and (pointer: fine) {
+  .dk-pp-reacts button:hover {
+    background: var(--dk-pp-fill);
+    transform: scale(1.12);
+  }
+}
+.dk-pp-reacts button:active {
+  transform: scale(0.9);
+}
+
+/* --- Action rows: full bleed to the drawer's edges, as Sources' and Sleep's are */
+.dk-pp-rows {
+  gap: 0;
+  padding-top: calc(10 * var(--pl-pt));
+  padding-bottom: calc(10 * var(--pl-pt));
+}
+.dk-pp-row {
+  display: flex;
+  align-items: center;
+  gap: calc(14 * var(--pl-pt));
+  width: calc(100% + 2 * var(--dk-pp-gutter));
+  margin: 0 calc(-1 * var(--dk-pp-gutter));
+  padding: calc(11 * var(--pl-pt)) var(--dk-pp-gutter);
+  border: 0;
+  background: transparent;
+  color: rgb(255 255 255 / 0.86);
+  text-align: left;
+  transition: color 120ms ease, background-color 120ms ease;
+}
+@media (hover: hover) and (pointer: fine) {
+  .dk-pp-row:hover {
+    background: var(--dk-pp-fill);
+    color: #fff;
+  }
+}
+.dk-pp-row[data-tone="danger"] {
+  color: var(--danger);
+}
+.dk-pp-row-icon {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: calc(22 * var(--pl-pt));
+  height: calc(22 * var(--pl-pt));
+}
+.dk-pp-row-icon svg {
+  width: calc(19 * var(--pl-pt));
+  height: calc(19 * var(--pl-pt));
+  stroke-width: 1.75;
+}
+.dk-pp-row-text {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  flex: 1;
+}
+.dk-pp-row-label {
+  font-size: calc(15.5 * var(--pl-pt));
+  line-height: 1.3;
+}
+.dk-pp-row-detail {
+  margin-top: calc(2 * var(--pl-pt));
+  font-size: calc(12.5 * var(--pl-pt));
+  line-height: 1.35;
+  color: rgb(255 255 255 / 0.45);
+}
+.dk-pp-row[data-tone="danger"] .dk-pp-row-detail {
+  color: color-mix(in srgb, var(--danger) 70%, transparent);
+}
+.dk-pp-quiet .dk-pp-row {
+  color: rgb(255 255 255 / 0.62);
+}
+.dk-pp-quiet .dk-pp-row[data-tone="danger"] {
+  color: var(--danger);
+}
+
+/* --- Switch rows, the switch at the sheets' smaller size */
+.dk-pp-switch {
+  display: flex;
+  align-items: center;
+  gap: calc(16 * var(--pl-pt));
+  padding: calc(5 * var(--pl-pt)) 0;
+  cursor: pointer;
+}
+.dk-pp-switch .dk-pp-row-label {
+  color: rgb(255 255 255 / 0.92);
+}
+.dk-pp .switch {
+  width: calc(40 * var(--pl-pt));
+  height: calc(24 * var(--pl-pt));
+}
+.dk-pp .switch::after {
+  width: calc(20 * var(--pl-pt));
+  height: calc(20 * var(--pl-pt));
+}
+.dk-pp .switch:checked::after {
+  transform: translateX(calc(16 * var(--pl-pt)));
+}
+.dk-pp .switch:active::after {
+  width: calc(24 * var(--pl-pt));
+}
+.dk-pp .switch:active:checked::after {
+  transform: translateX(calc(12 * var(--pl-pt)));
+}
+
+/* Keyboard focus, as the other sheets draw it */
+.player[data-desk-player][data-key-focus] :is(.dk-pp-primary, .dk-pp-pill, .dk-pp-row, .dk-pp-send, .dk-pp-field-btn, .dk-pp-reacts button):focus-visible {
+  outline: 2px solid var(--dk-pl-accent);
+  outline-offset: 2px;
+}
+.player[data-desk-player][data-key-focus] .dk-pp-row:focus-visible {
+  outline-offset: -2px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .dk-pp-swap,
+  .dk-pp-reacts button,
+  .dk-pp-send,
+  .dk-pp-primary {
+    transition: none;
+  }
+}

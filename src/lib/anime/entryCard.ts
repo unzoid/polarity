@@ -1,5 +1,5 @@
 import { useMemo } from "react";
-import { usePrefs } from "../settings/prefs";
+import { usePref } from "../settings/prefs";
 import type { MetaPreview } from "../types";
 import { animeEntries, type EntryAt } from "./entries";
 import { pickTitle } from "./format";
@@ -12,7 +12,9 @@ import { pickTitle } from "./format";
  * still acts on the stored title.
  */
 export function useEntryShown(item: MetaPreview, videoId: string | undefined): { item: MetaPreview; entry?: EntryAt; opens: string } {
-  const { animeEnabled, animeSeparateEntries, animeTitles } = usePrefs();
+  const animeEnabled = usePref("animeEnabled");
+  const animeSeparateEntries = usePref("animeSeparateEntries");
+  const animeTitles = usePref("animeTitles");
   return useMemo(() => {
     const entry = animeEnabled && animeSeparateEntries && videoId ? animeEntries.entryAt(videoId) : undefined;
     if (!entry) return { item, opens: item.id };

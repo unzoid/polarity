@@ -24,7 +24,7 @@ const GATES = [
 const HOME = "lib/format.ts";
 
 test("no episode list disables, hides Download or dates by the listed date alone", () => {
-  const found = files(SRC).filter((f) => !f.endsWith(HOME)).flatMap((f) => {
+  const found = files(SRC).filter((f) => !f.replaceAll("\\", "/").endsWith(HOME)).flatMap((f) => {
     const lines = readFileSync(f, "utf8").split("\n");
     return lines.flatMap((l, i) => (GATES.some((g) => g.test(l)) ? [`${f.slice(SRC.length + 1)}:${i + 1}: ${l.trim()}`] : []));
   });

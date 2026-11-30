@@ -28,6 +28,31 @@ function preloadPrimaryFont(): Plugin {
   };
 }
 
+/** Build a normalized path matcher for Rolldown's codeSplitting groups without giant one-line regexes. */
+function matchSrc(patterns: readonly string[]): RegExp {
+  return new RegExp(`(?:^|[\\\\/])src[\\\\/](?:${patterns.join("|").replaceAll("/", "[\\\\/]")})$`);
+}
+
+const APP_LIB_PATTERNS = [
+  "lib/(api|contract|errors|feedback|format|lru|navTabs|parse|router|types|updateFeed|updater)\\.tsx?",
+  "lib/(net|theme|ui|localFiles|deepLink|notifications)/.+",
+  "lib/platform/[^/]+\\.ts",
+  "lib/settings/(index|prefs|overlay|keybinds|fonts|episodeLayout|cropMode|pages|changes)\\.ts",
+  "lib/account/(index|AccountProvider|avatars|backend|accountFull|keyedLink|localSecrets|pin|pinTries|profileGuard|profileLock|profileRules|secrets|secretsNotice|settingsDoc|settingsSync|spacePush|sync|titleDisplay|tvSignIn|tvSignInLink|twoStep|unlock)\\.tsx?",
+  "lib/catalog/(index|shelves|browseFilter|listable|viewingLimit|ageRating|addonCatalogs|addonRows|genres|searchQuery)\\.ts",
+  "lib/library/(index|hiddenTitles|watched|identity|libraryEvents|playlists|playlistCodec|playlistChecklist|downloads|autoDownloads|keepDownloaded|episodes|episodeState)\\.ts",
+];
+
+const APP_UI_PATTERNS = [
+  "components/ui/(Button|Chip|EmptyState|ErrorBoundary|Menu|Popover|Skeleton|Switch|TextField|Toast)\\.tsx",
+  "components/title/(Card|LibraryButton|PlaylistChecklist)\\.tsx",
+  "components/anime/SeriesPickToast\\.tsx",
+  "components/profileLock/(PinHost\\.tsx|useGuard\\.ts)",
+  "components/(AccountFullToast|Avatar|BusyLabel|CardMenu|ConfirmDeleteButton|DeepLinks|HiddenTitleToast|ImdbBadge|Img|LockedKeysToast|NativeBack|OpenFiles|PlayerLayer|PosterCard|ProfileMenu|SecretsSyncToast|Sheet|SignOutDialog|Spinner|StoreProblemToast|SwapIcon|TitleLogo|Trailer|Updates|ViewStack|icons|profileSheetHost)\\.tsx?",
+  "tv/(tvMode|gamepad)\\.tsx?",
+  "screens/(lazyScreens\\.ts|homeFeed\\.ts|account/profileHandoff\\.ts)",
+];
+
 // Tauri expects a fixed dev port and must see Rust compile errors in the terminal.
 export default defineConfig({
   plugins: [react(), preloadPrimaryFont()],
@@ -54,14 +79,8 @@ export default defineConfig({
               name: "vendor-ui",
               test: /[\\/]node_modules[\\/](motion|framer-motion|@base-ui|lucide-react|@tauri-apps|country-flag-emoji-polyfill)[\\/]/,
             },
-            {
-              name: "app-lib",
-              test: /[\\/]src[\\/]lib[\\/]((api|contract|errors|feedback|format|navTabs|parse|router|types|updateFeed|updater)\.tsx?$|net[\\/]|platform[\\/][^\\/]+\.ts$|theme[\\/]|ui[\\/]|settings[\\/](index|prefs|overlay|keybinds|fonts|episodeLayout|cropMode|pages|changes)\.ts$|account[\\/](index|AccountProvider|avatars|backend|accountFull|keyedLink|localSecrets|pin|pinTries|profileGuard|profileLock|profileRules|secrets|secretsNotice|settingsDoc|settingsSync|spacePush|sync|titleDisplay|tvSignIn|tvSignInLink|twoStep|unlock)\.tsx?$|catalog[\\/](index|shelves|browseFilter|listable|viewingLimit|ageRating|addonCatalogs|addonRows|genres|searchQuery)\.ts$|library[\\/](index|hiddenTitles|watched|identity|libraryEvents|playlists|playlistCodec|playlistChecklist|downloads|autoDownloads|keepDownloaded|episodes|episodeState)\.ts$|localFiles[\\/]|deepLink[\\/]|notifications[\\/])/,
-            },
-            {
-              name: "app-ui",
-              test: /[\\/]src[\\/](components[\\/](ui[\\/](Button|Chip|EmptyState|ErrorBoundary|Menu|Popover|Skeleton|Switch|TextField|Toast)\.tsx$|title[\\/](Card|LibraryButton|PlaylistChecklist)\.tsx$|anime[\\/]SeriesPickToast\.tsx$|profileLock[\\/](PinHost\.tsx|useGuard\.ts)$|(AccountFullToast|Avatar|BusyLabel|CardMenu|ConfirmDeleteButton|DeepLinks|HiddenTitleToast|ImdbBadge|Img|LockedKeysToast|NativeBack|OpenFiles|PlayerLayer|PosterCard|ProfileMenu|SecretsSyncToast|Sheet|SignOutDialog|Spinner|StoreProblemToast|SwapIcon|TitleLogo|Trailer|Updates|ViewStack|icons|profileSheetHost)\.tsx?$)|tv[\\/](tvMode|gamepad)\.tsx?$|screens[\\/](lazyScreens\.ts|homeFeed\.ts|account[\\/]profileHandoff\.ts)$)/,
-            },
+            { name: "app-lib", test: matchSrc(APP_LIB_PATTERNS) },
+            { name: "app-ui", test: matchSrc(APP_UI_PATTERNS) },
           ],
         },
       },

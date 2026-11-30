@@ -241,6 +241,8 @@ const commands: Record<string, (a: Args) => unknown> = {
   downloads_set_folder: () => ({ dir: "~/Videos/Polarity", free: null, custom: false }),
   controllers_list: () => [],
   mpv_available: () => false,
+  mpv_thumbs_available: () => false,
+  mpv_thumb: () => ({ status: "unavailable", reason: "no-reader" }),
   // The screen's brightness (the player's swipe, iOS): what the screen was told is kept for browser tests to read.
   player_brightness: () => (window as { __brightness?: number }).__brightness ?? 0.5,
   player_set_brightness: (a) => void ((window as { __brightness?: number | null }).__brightness = a.level as number | null),

@@ -9,7 +9,7 @@ import { useAccount } from "../lib/account";
 import { useCalendar } from "../lib/catalog";
 import { useDownloads } from "../lib/library";
 import { useNavigation, useRouter, type Entry } from "../lib/router";
-import { shortcutText, usePrefs } from "../lib/settings";
+import { shortcutText, usePref } from "../lib/settings";
 import { cardArtUrl } from "../lib/ui";
 import { useCollapse } from "../phone/Header";
 import { setTvMode, tvModeAvailable } from "../tv/tvMode";
@@ -60,7 +60,7 @@ export function BarActions({ profile = true }: { profile?: boolean }) {
 
 /** Sleek widescreen display button to switch into 10-foot TV mode (hidden if disabled in Settings). */
 export function TvModeButton() {
-  const { showTvButton } = usePrefs();
+  const showTvButton = usePref("showTvButton");
   if (!tvModeAvailable || !showTvButton) return null;
   return (
     <Tip content="TV Mode" shortcut={shortcutText("toggleTv")} side="bottom">
@@ -163,7 +163,7 @@ export function TabBar({ root, hidden, onTop }: { root: Entry; hidden: boolean; 
   const account = useAccount();
   const me = account.status !== "guest" ? account.profile : null;
   const at = root.route.name;
-  const { animeEnabled } = usePrefs();
+  const animeEnabled = usePref("animeEnabled");
   const items: { id: TabId; label: string; glyph: ReactNode }[] = [
     { id: "home", label: "Home", glyph: <IconHome size={24} /> },
     ...(animeEnabled ? [{ id: "anime" as const, label: "Anime", glyph: <IconAnime size={24} /> }] : []),

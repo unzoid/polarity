@@ -7,7 +7,6 @@ export * from "./viewingLimit";
 export * from "./addonRows";
 export * from "./browseFilter";
 export * from "./calendar";
-export * from "./discover";
 export * from "./genres";
 export * from "./listable";
 export * from "./marketplace";

@@ -11,6 +11,7 @@ import { Tip } from "../components/ui/Tooltip";
 import { WindowControls } from "../components/WindowControls";
 import { WATCH_LOG } from "../lib/playback/watchLog";
 import { sleepLabel } from "../lib/playback/sleepTimer";
+import type { LivePreviewProvider } from "../lib/playback";
 import { cropModeLabel, shortcutText, type CropMode } from "../lib/settings";
 import { useSimklTitle } from "../lib/simkl";
 import { useTraktRating } from "../lib/trakt";
@@ -72,6 +73,7 @@ export interface DeskPlayerChromeProps {
   // Scrubber & clock
   media: MediaLike | null;
   seekTrack?: SeekTrack | null;
+  livePreview?: LivePreviewProvider | null;
   segments?: SkipSegments | null;
   onSeekTo: (t: number) => void;
   onScrubChange: (scrubbing: boolean) => void;
@@ -407,6 +409,7 @@ export function DeskPlayerChrome(p: DeskPlayerChromeProps) {
           <Scrubber
             media={p.media}
             previews={p.seekTrack}
+            livePreview={p.livePreview}
             span={p.segments?.intro}
             segments={p.segments}
             active={activeScrubber}

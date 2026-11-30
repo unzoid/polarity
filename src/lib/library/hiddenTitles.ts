@@ -1,5 +1,5 @@
 import { useMemo } from "react";
-import { getPrefs, setPrefs, usePrefs } from "../settings/prefs";
+import { getPrefs, setPrefs, usePref } from "../settings/prefs";
 import type { ContentType, MetaPreview } from "../types";
 
 /**
@@ -78,7 +78,7 @@ export function onTitleHidden(listener: (item: MetaPreview) => void) {
 
 /** The hidden titles, newest first. */
 export function useHiddenTitles(): HiddenTitle[] {
-  const { hiddenTitles } = usePrefs();
+  const hiddenTitles = usePref("hiddenTitles");
   return useMemo(() => readHiddenTitles(hiddenTitles), [hiddenTitles]);
 }
 
