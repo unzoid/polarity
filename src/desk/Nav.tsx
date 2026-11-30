@@ -1,10 +1,11 @@
 import { useEffect, useRef, useState, type CSSProperties } from "react";
 import logo from "../assets/polarity-white.png";
 import { EdgeBlur } from "../components/EdgeBlur";
+import { Tip } from "../components/ui/Tooltip";
 import { WindowControls } from "../components/WindowControls";
 import { setSearchText, useSearchText } from "../lib/catalog";
 import { useRouter, type Entry } from "../lib/router";
-import { usePrefs } from "../lib/settings";
+import { shortcutText, usePrefs } from "../lib/settings";
 import { useFormFactor } from "../lib/ui";
 import { IconSearch } from "../phone/icons";
 import { DownloadsButton, Notifications, TvModeButton } from "./Bar";
@@ -38,14 +39,26 @@ export function NavBar({ root, pages, homeView, onHomeView, z }: { root: Entry; 
   };
   const section = (name: "anime" | "library") => (at === name ? toRoot() : tab({ name }));
   const topPage = pages[pages.length - 1];
-  const onPushed = pages.length > 1 && topPage.route.name !== "detail" && topPage.route.name !== "anime-detail";
-  const homeType = !onPushed && at === "home" ? (homeView.kind === "all" ? "all" : (homeView.type ?? "all")) : null;
+  const pushedRoute = pages.length > 1 && topPage.route.name !== "detail" && topPage.route.name !== "anime-detail" ? topPage.route : null;
+  const activeTab = pushedRoute
+    ? pushedRoute.name === "discover"
+      ? pushedRoute.type
+      : pushedRoute.name === "anime-browse" || pushedRoute.name === "anime-schedule"
+        ? "anime"
+        : (pushedRoute.name === "library-collection" && pushedRoute.view !== "downloads") || pushedRoute.name === "playlist"
+          ? "library"
+          : null
+    : at === "home"
+      ? homeView.kind === "all"
+        ? "all"
+        : (homeView.type ?? "all")
+      : at;
   const links: Link[] = [
-    { id: "home", label: "Home", current: homeType === "all", go: () => home({ kind: "all" }) },
-    { id: "series", label: "Shows", current: homeType === "series", go: () => home({ kind: "type", type: "series" }) },
-    { id: "movie", label: "Movies", current: homeType === "movie", go: () => home({ kind: "type", type: "movie" }) },
-    ...(animeEnabled ? [{ id: "anime", label: "Anime", current: !onPushed && at === "anime", go: () => section("anime") }] : []),
-    { id: "library", label: "Library", current: !onPushed && at === "library", go: () => section("library") },
+    { id: "home", label: "Home", current: activeTab === "all", go: () => home({ kind: "all" }) },
+    { id: "series", label: "Shows", current: activeTab === "series", go: () => home({ kind: "type", type: "series" }) },
+    { id: "movie", label: "Movies", current: activeTab === "movie", go: () => home({ kind: "type", type: "movie" }) },
+    ...(animeEnabled ? [{ id: "anime", label: "Anime", current: activeTab === "anime", go: () => section("anime") }] : []),
+    { id: "library", label: "Library", current: activeTab === "library", go: () => section("library") },
   ];
   return (
     <header className="dk-nav" style={{ zIndex: z } as CSSProperties} data-tauri-drag-region>
@@ -82,6 +95,7 @@ function NavSearch({ onSearch }: { onSearch: boolean }) {
   const text = useSearchText();
   const { tab } = useRouter();
   const input = useRef<HTMLInputElement>(null);
+  const wrap = useRef<HTMLDivElement>(null);
   const [open, setOpen] = useState(onSearch || !!text);
   const shown = open || onSearch || !!text;
   useEffect(() => {
@@ -93,23 +107,40 @@ function NavSearch({ onSearch }: { onSearch: boolean }) {
     return () => window.removeEventListener("dk-search", focus);
   }, []);
   useEffect(() => {
-    if (onSearch) input.current?.focus({ preventScroll: true });
-  }, [onSearch]);
+    if (onSearch) {
+      setOpen(true);
+      input.current?.focus({ preventScroll: true });
+    } else if (!text) {
+      setOpen(false);
+    }
+  }, [onSearch, text]);
   const leave = () => {
     setSearchText("");
     setOpen(false);
     input.current?.blur();
     if (onSearch) tab({ name: "home" });
   };
-  if (!shown)
-    return (
-      <button type="button" className="dk-icon-btn" aria-label="Search" onClick={() => tab({ name: "search" })}>
-        <IconSearch size={24} stroke={2} />
-      </button>
-    );
   return (
-    <label className="dk-nav-search">
-      <IconSearch size={20} stroke={2} />
+    <div ref={wrap} className="dk-nav-search" data-open={shown || undefined}>
+      <Tip content="Search" shortcut={shortcutText("search")} side="bottom" disabled={shown}>
+        <button
+          type="button"
+          className="dk-nav-search-btn"
+          aria-label={shown ? "Focus search" : "Search"}
+          aria-expanded={shown}
+          onClick={() => {
+            if (!shown) {
+              setOpen(true);
+              tab({ name: "search" });
+              requestAnimationFrame(() => input.current?.focus());
+            } else {
+              input.current?.focus();
+            }
+          }}
+        >
+          <IconSearch size={22} stroke={2} />
+        </button>
+      </Tip>
       <input
         ref={input}
         type="search"
@@ -117,12 +148,15 @@ function NavSearch({ onSearch }: { onSearch: boolean }) {
         autoComplete="off"
         spellCheck={false}
         placeholder="Titles, people, genres"
+        tabIndex={shown ? 0 : -1}
         value={text}
         onChange={(e) => {
           setSearchText(e.target.value);
           if (e.target.value.trim() && !onSearch) tab({ name: "search" });
         }}
-        onBlur={() => !text && !onSearch && setOpen(false)}
+        onBlur={(e) => {
+          if (!text && !onSearch && !wrap.current?.contains(e.relatedTarget as Node | null)) setOpen(false);
+        }}
         onKeyDown={(e) => {
           if (e.key !== "Escape") return;
           e.preventDefault();
@@ -130,13 +164,21 @@ function NavSearch({ onSearch }: { onSearch: boolean }) {
           else leave();
         }}
       />
-      {(text || onSearch) && (
-        <button type="button" className="dk-nav-search-clear" aria-label="Close search" onPointerDown={(e) => e.preventDefault()} onClick={leave}>
+      <Tip content="Close search" shortcut="Esc" side="bottom" disabled={!(shown && (!!text || onSearch))}>
+        <button
+          type="button"
+          className="dk-nav-search-clear"
+          aria-label="Close search"
+          tabIndex={shown && (text || onSearch) ? 0 : -1}
+          data-visible={shown && (!!text || onSearch) ? "" : undefined}
+          onPointerDown={(e) => e.preventDefault()}
+          onClick={leave}
+        >
           <svg width="14" height="14" viewBox="0 0 14 14" aria-hidden>
             <path d="M2 2l10 10M12 2L2 12" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" />
           </svg>
         </button>
-      )}
-    </label>
+      </Tip>
+    </div>
   );
 }

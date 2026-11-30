@@ -404,9 +404,12 @@
   margin-top: 1rem;
 }
 .si-wrong {
+  --pill-py: 0.4375rem;
+  --pill-px: 0.75rem;
+  --pill: calc(var(--pill-py) + 0.5lh);
   margin: 0;
-  padding: 0.4375rem 0.9375rem;
-  border-radius: 999px;
+  padding: var(--pill-py) calc(var(--pill-px) + var(--pill) * var(--pill-curve));
+  border-radius: var(--pill);
   background: color-mix(in srgb, var(--si-wrong) 16%, transparent);
   color: var(--si-wrong);
   font-size: 0.875rem;
@@ -605,11 +608,14 @@
   gap: 0.25rem 0.5rem;
 }
 .si-alt-btn {
+  --pill-py: 0.4375rem;
+  --pill-px: 0.6875rem;
+  --pill: calc(var(--pill-py) + 0.5lh);
   display: inline-flex;
   align-items: center;
   gap: 0.4375rem;
-  padding: 0.4375rem 0.875rem;
-  border-radius: 999px;
+  padding: var(--pill-py) calc(var(--pill-px) + var(--pill) * var(--pill-curve));
+  border-radius: var(--pill);
   color: rgb(var(--ink-text) / 0.6);
   font-size: 0.8125rem;
   font-weight: 500;
@@ -617,6 +623,9 @@
     color 140ms var(--ease-out),
     background-color 140ms var(--ease-out),
     scale 140ms var(--ease-out);
+}
+.si-alt-btn:has(> svg:first-child) {
+  padding-inline-start: var(--pill-py);
 }
 @media (hover: hover) and (pointer: fine) {
   .si-alt-btn:hover {

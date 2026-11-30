@@ -15,6 +15,7 @@ import {
 import { usePresence } from "../lib/ui";
 import { Button, IconButton } from "./ui/Button";
 import { TOAST_OUT_MS, Toast } from "./ui/Toast";
+import { Tip } from "./ui/Tooltip";
 
 /**
  * The bottom-centre notice for a new version. It steps through the whole flow
@@ -62,13 +63,14 @@ export function UpdateToast({ hidden }: { hidden: boolean }) {
                 </Button>
               )}
               {shown.phase !== "installing" && (
-                <IconButton
-                  label={shown.phase === "ready" ? "Later" : "Dismiss"}
-                  title={shown.phase === "ready" ? "Later: it waits in the top bar" : "Dismiss"}
-                  onClick={dismissUpdate}
-                >
-                  <Close size={18} />
-                </IconButton>
+                <Tip content={shown.phase === "ready" ? "Later: it waits in the top bar" : "Dismiss"} side="top">
+                  <IconButton
+                    label={shown.phase === "ready" ? "Later" : "Dismiss"}
+                    onClick={dismissUpdate}
+                  >
+                    <Close size={18} />
+                  </IconButton>
+                </Tip>
               )}
             </>
           }
@@ -127,24 +129,30 @@ export function UpdatePill() {
   if (!("version" in s) || dismissed !== s.version) return null;
   if (s.phase === "available")
     return (
-      <button className="navbar-update pressable" onClick={() => void downloadUpdate()} title={`Download ${s.name}`}>
-        <span className="navbar-update-dot" aria-hidden />
-        Update
-      </button>
+      <Tip content={`Download ${s.name}`} side="bottom">
+        <button className="navbar-update pressable" onClick={() => void downloadUpdate()}>
+          <span className="navbar-update-dot" aria-hidden />
+          Update
+        </button>
+      </Tip>
     );
   if (s.phase === "downloading")
     return (
-      <span className="navbar-update" data-busy title={`Downloading ${s.name}`}>
-        <span className="navbar-update-dot" aria-hidden />
-        {s.progress == null ? "Updating…" : `${Math.round(s.progress * 100)}%`}
-      </span>
+      <Tip content={`Downloading ${s.name}`} side="bottom">
+        <span className="navbar-update" data-busy tabIndex={0}>
+          <span className="navbar-update-dot" aria-hidden />
+          {s.progress == null ? "Updating…" : `${Math.round(s.progress * 100)}%`}
+        </span>
+      </Tip>
     );
   if (s.phase === "ready")
     return (
-      <button className="navbar-update pressable" onClick={() => void installUpdate()} title={`Install ${s.name} and restart`}>
-        <span className="navbar-update-dot" aria-hidden />
-        Restart to update
-      </button>
+      <Tip content={`Install ${s.name} and restart`} side="bottom">
+        <button className="navbar-update pressable" onClick={() => void installUpdate()}>
+          <span className="navbar-update-dot" aria-hidden />
+          Restart to update
+        </button>
+      </Tip>
     );
   return null;
 }

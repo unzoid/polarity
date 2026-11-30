@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { onFirstPlainSync } from "../lib/account";
 import { usePartySurface } from "../lib/party";
-import { usePresence } from "../lib/ui";
+import { usePresence, useVisibleTimeout } from "../lib/ui";
 import { Close } from "./icons";
 import { showWhereStored } from "./settings/secretsNote";
 import { SAVE_FAILURE_MS, TOAST_OUT_MS } from "./StoreProblemToast";
@@ -18,11 +18,7 @@ export function SecretsSyncToast({ tv }: { tv: boolean }) {
   const [space, setSpace] = useState<string | null>(null);
   useEffect(() => onFirstPlainSync(setSpace), []);
   const waiting = !!usePartySurface();
-  useEffect(() => {
-    if (!space || !tv || waiting) return;
-    const t = setTimeout(() => setSpace(null), SAVE_FAILURE_MS);
-    return () => clearTimeout(t);
-  }, [space, tv, waiting]);
+  useVisibleTimeout(!!space && tv && !waiting, SAVE_FAILURE_MS, () => setSpace(null), { resetKey: space });
   const { shown, leaving } = usePresence(waiting ? null : space, TOAST_OUT_MS);
   if (!shown) return null;
   const actions = (

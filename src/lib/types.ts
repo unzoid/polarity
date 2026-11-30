@@ -549,7 +549,7 @@ export interface InstalledAddon {
   disabled?: boolean;
 }
 
-export type EpisodeLayout = "row" | "list";
+export type EpisodeLayout = "row" | "list" | "grid";
 
 /** Per-feature toggles for TMDB metadata when a TMDB API key is set. */
 export interface TmdbModules {

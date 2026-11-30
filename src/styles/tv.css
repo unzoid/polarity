@@ -134,9 +134,12 @@
   gap: 0.35rem;
 }
 .tv-nav-tab {
-  height: 2.35rem;
-  padding: 0 1.15rem;
-  border-radius: var(--r-pill);
+  --pill-h: 2.35rem;
+  --pill-px: 0.9rem;
+  --pill: calc(var(--pill-h) / 2);
+  height: var(--pill-h);
+  padding: 0 calc(var(--pill-px) + var(--pill) * var(--pill-curve));
+  border-radius: var(--pill);
   font-size: var(--fs-lg);
   font-weight: 600;
   letter-spacing: -0.005em;
@@ -1124,13 +1127,17 @@
 }
 /* An action: a quiet row at rest, a light pill when focused. */
 .tv-pill {
+  --pill-h: 2.75rem;
+  --pill-px: 1rem;
+  --pill-icon: 1.25rem;
+  --pill: calc(var(--pill-h) / 2);
   display: inline-flex;
   align-items: center;
   gap: 0.75rem;
   min-width: 18rem;
-  height: 2.75rem;
-  padding: 0 1.25rem;
-  border-radius: var(--r-pill);
+  height: var(--pill-h);
+  padding: 0 calc(var(--pill-px) + var(--pill) * var(--pill-curve));
+  border-radius: var(--pill);
   font-size: 1.05rem;
   font-weight: 600;
   color: var(--text-2);
@@ -1139,6 +1146,9 @@
     background-color var(--dur-fast) var(--ease-std),
     color var(--dur-fast) var(--ease-std),
     transform var(--dur-base) var(--ease-out);
+}
+.tv-pill:has(> svg:first-child) {
+  padding-inline-start: calc((var(--pill-h) - var(--pill-icon)) / 2);
 }
 .tv-pill svg {
   flex: none;
@@ -1164,7 +1174,8 @@
   display: flex;
   align-items: center;
   gap: 0.25rem;
-  margin: 0 0 1rem 0.5rem;
+  /* Both .tv-quick (2.75rem circle) and .tv-pill (2.75rem concentric cap) center their 1.25rem icon at 0.75rem. */
+  margin: 0 0 1rem 0;
 }
 .tv-quick {
   display: grid;
@@ -1379,7 +1390,7 @@
 }
 .tv-panel-slot[data-leaving] .tv-panel {
   pointer-events: none;
-  animation: tv-panel-out 160ms var(--ease-in, ease-in) forwards;
+  animation: tv-panel-out 160ms var(--ease-out) forwards;
 }
 @keyframes tv-panel-in {
   from {
@@ -1433,14 +1444,17 @@
   mask-image: linear-gradient(to bottom, transparent, #000 1.25rem, #000 calc(100% - 1.25rem), transparent);
 }
 .tv-season {
+  --pill-h: 2.65rem;
+  --pill-px: 0.9rem;
+  --pill: calc(var(--pill-h) / 2);
   flex: none;
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 1rem;
-  height: 2.65rem;
-  padding: 0 1.15rem;
-  border-radius: var(--r-pill);
+  height: var(--pill-h);
+  padding: 0 calc(var(--pill-px) + var(--pill) * var(--pill-curve));
+  border-radius: var(--pill);
   font-size: 1.02rem;
   font-weight: 600;
   color: var(--text-2);
@@ -1487,13 +1501,15 @@
   gap: 0.75rem;
 }
 .tv-episode-main {
+  --outer-r: 1.25rem;
+  --outer-p: 0.7rem;
   flex: 1;
   min-width: 0;
   display: flex;
   align-items: center;
   gap: 1.4rem;
-  padding: 0.7rem;
-  border-radius: 1rem;
+  padding: var(--outer-p);
+  border-radius: var(--outer-r);
   text-align: left;
   transition: background-color var(--dur-fast) var(--ease-std);
 }
@@ -1510,7 +1526,7 @@
   flex: none;
   width: min(17rem, 22vw);
   aspect-ratio: 16 / 9;
-  border-radius: 0.6rem;
+  border-radius: calc(var(--outer-r) - var(--outer-p));
   overflow: hidden;
   background: var(--surface-2);
 }
@@ -1722,13 +1738,17 @@
   width: min(40rem, 100%);
 }
 .tv-playlist-row {
+  --pill-h: 3.25rem;
+  --pill-px: 1rem;
+  --pill-icon: 1.85rem;
+  --pill: calc(var(--pill-h) / 2);
   flex: none;
   display: flex;
   align-items: center;
   gap: 1rem;
-  height: 3.25rem;
-  padding: 0 1.25rem 0 0.9rem;
-  border-radius: var(--r-pill);
+  height: var(--pill-h);
+  padding: 0 calc(var(--pill-px) + var(--pill) * var(--pill-curve)) 0 calc((var(--pill-h) - var(--pill-icon)) / 2);
+  border-radius: var(--pill);
   font-size: 1.1rem;
   font-weight: 600;
   color: var(--text-2);
@@ -2237,7 +2257,7 @@
 }
 .tv-menu-layer[data-leaving] {
   pointer-events: none;
-  animation: tv-fade-out 160ms var(--ease-in, ease-in) forwards;
+  animation: tv-fade-out 160ms var(--ease-out) forwards;
 }
 .tv-menu {
   position: absolute;
@@ -2254,7 +2274,7 @@
   animation: tv-menu-in 240ms var(--ease-drawer);
 }
 .tv-menu-layer[data-leaving] .tv-menu {
-  animation: tv-menu-out 160ms var(--ease-in, ease-in) forwards;
+  animation: tv-menu-out 160ms var(--ease-out) forwards;
 }
 @keyframes tv-menu-in {
   from {
@@ -2384,13 +2404,13 @@
   pointer-events: none;
 }
 .tv-card-menu-layer[data-dim][data-leaving] {
-  animation: tv-fade-out 160ms var(--ease-in, ease-in) forwards;
+  animation: tv-fade-out 160ms var(--ease-out) forwards;
 }
 .tv-card-menu-layer[data-leaving] .tv-card-menu {
-  animation: tv-card-menu-out 160ms var(--ease-in, ease-in) forwards;
+  animation: tv-card-menu-out 160ms var(--ease-out) forwards;
 }
 .tv-card-menu-layer[data-leaving] .tv-panel {
-  animation: tv-panel-out 160ms var(--ease-in, ease-in) forwards;
+  animation: tv-panel-out 160ms var(--ease-out) forwards;
 }
 @keyframes tv-card-menu-out {
   to {
@@ -2598,14 +2618,18 @@
 /* Mouse users get a way out (and back from pushed pages): shown only while the pointer is in use. */
 .tv-exit,
 .tv-back {
+  --pill-h: 2.5rem;
+  --pill-px: 0.85rem;
+  --pill-icon: 1.2rem;
+  --pill: calc(var(--pill-h) / 2);
   position: absolute;
   z-index: var(--z-sheet);
   display: inline-flex;
   align-items: center;
   gap: 0.5rem;
-  height: 2.5rem;
-  padding: 0 1rem;
-  border-radius: var(--r-pill);
+  height: var(--pill-h);
+  padding: 0 calc(var(--pill-px) + var(--pill) * var(--pill-curve)) 0 calc((var(--pill-h) - var(--pill-icon)) / 2);
+  border-radius: var(--pill);
   background: rgb(0 0 0 / 0.55);
   -webkit-backdrop-filter: blur(16px);
   backdrop-filter: blur(16px);
@@ -2644,9 +2668,15 @@
 .app.tv[data-cursor="shown"] .tv-hints {
   opacity: 0;
 }
-.tv-exit:hover,
-.tv-back:hover {
-  background: rgb(255 255 255 / 0.16);
+@media (hover: hover) and (pointer: fine) {
+  .tv-exit:hover,
+  .tv-back:hover {
+    background: rgb(255 255 255 / 0.16);
+  }
+}
+.tv-exit:active,
+.tv-back:active {
+  transform: scale(0.97);
 }
 
 @media (prefers-reduced-motion: reduce) {
@@ -2802,9 +2832,12 @@
   gap: 0.75rem;
 }
 .tv-cal-page {
-  height: 2.75rem;
-  padding: 0 1.25rem;
-  border-radius: var(--r-pill);
+  --pill-h: 2.75rem;
+  --pill-px: 1rem;
+  --pill: calc(var(--pill-h) / 2);
+  height: var(--pill-h);
+  padding: 0 calc(var(--pill-px) + var(--pill) * var(--pill-curve));
+  border-radius: var(--pill);
   background: rgb(255 255 255 / 0.08);
   font-size: 1.05rem;
   font-weight: 600;

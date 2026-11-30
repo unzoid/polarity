@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { onTitleHidden, unhideTitle } from "../lib/library/hiddenTitles";
 import type { MetaPreview } from "../lib/types";
-import { usePresence } from "../lib/ui";
+import { usePresence, useVisibleTimeout } from "../lib/ui";
 import { Close, Hidden } from "./icons";
 import { Button, IconButton } from "./ui/Button";
 import { TOAST_OUT_MS, Toast } from "./ui/Toast";
@@ -23,11 +23,7 @@ export function HiddenTitleToast({ tv }: { tv: boolean }) {
   }
   const paused = hovered || focused;
   useEffect(() => onTitleHidden((it) => setItem({ ...it, key: Date.now() })), []);
-  useEffect(() => {
-    if (!item || paused) return;
-    const t = setTimeout(() => setItem(null), HIDDEN_TOAST_MS);
-    return () => clearTimeout(t);
-  }, [item, paused]);
+  useVisibleTimeout(!!item, HIDDEN_TOAST_MS, () => setItem(null), { paused, resetKey: item?.key });
   const { shown, leaving } = usePresence(item, TOAST_OUT_MS);
   if (!shown) return null;
   const undo = () => {

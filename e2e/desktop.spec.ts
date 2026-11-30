@@ -341,7 +341,12 @@ test("Back is the same button in the same spot on a title page and in the player
     await expect(player).toHaveAttribute("data-started", "true");
     await player.hover();
     expect(await backPlace(app, "player"), `at ${width}px`).toBe(onPage);
-    await expect(player.getByRole("button", { name: "Back", exact: true })).toHaveAttribute("title", "Back (Esc)");
+    const back = player.getByRole("button", { name: "Back", exact: true });
+    const tipId = await back.getAttribute("aria-describedby");
+    expect(tipId).toBeTruthy();
+    const tip = app.locator(`[id="${tipId}"]`);
+    await expect(tip.locator(".ui-tip-text")).toHaveText("Back");
+    await expect(tip.locator(".ui-tip-key")).toHaveText("Esc");
     await app.keyboard.press("Escape");
     await expect(player).toHaveCount(0);
     expect(await backPlace(app, "navbar"), `back on the page at ${width}px`).toBe(onPage);
@@ -550,10 +555,9 @@ test("with an AirPlay receiver around, the player sends the video to it and back
   await app.getByRole("button", { name: "Play", exact: true }).click();
   await expect(app.locator(".player")).toHaveAttribute("data-started", "true");
 
-  await app.mouse.move(300, 300);
-  await app.mouse.move(310, 310);
   const airplay = app.locator(".player-dock").getByRole("button", { name: "AirPlay" });
   await expect(airplay).toBeVisible();
+  await wakeControls(app);
   await airplay.click();
   await expect(app.getByText("Playing on AirPlay")).toBeVisible();
   await expect(airplay).toHaveAttribute("aria-pressed", "true");

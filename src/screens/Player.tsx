@@ -38,6 +38,7 @@ import { SwapIcon } from "../components/SwapIcon";
 import { streamKey } from "../components/StreamList";
 import { SourceFilterBar } from "../components/SourceFilters";
 import { TvSourceMenu, useSourceInfo } from "../components/SourceInfo";
+import { Tip } from "../components/ui/Tooltip";
 import { playingReport } from "../components/player/playingReport";
 import {
   airedAt,
@@ -1219,7 +1220,7 @@ export function Player({
   const layoutSwitch = (
     <Segmented
       label="Episode layout"
-      value={episodeLayout}
+      value={episodeLayout === "list" ? "list" : "row"}
       onChange={setEpisodeLayout}
       options={[
         { id: "row", label: "Row", icon: <LayoutRow size={18} /> },
@@ -1845,15 +1846,16 @@ export function Player({
   // The window-level controls: in the top bar, or in the desktop dock under the timeline.
   const volumeControl = !systemVolume && (
     <div className="player-volume" data-folded={sliderFolded || undefined} data-open={volumeOpen || undefined}>
-      <IconButton
-        variant="player"
-        onClick={() => (sliderFolded && touch ? setVolumeOpen((o) => !o) : setMuted((m) => !m))}
-        label={sliderFolded && touch ? "Volume" : muted ? "Unmute" : "Mute"}
-        aria-expanded={sliderFolded && touch ? volumeOpen : undefined}
-        title={withShortcut("Mute", "mute")}
-      >
-        <VolumeIcon size={22} />
-      </IconButton>
+      <Tip content={muted ? "Unmute" : "Mute"} shortcut={shortcutText("mute")} side={dock ? "top" : "bottom"}>
+        <IconButton
+          variant="player"
+          onClick={() => (sliderFolded && touch ? setVolumeOpen((o) => !o) : setMuted((m) => !m))}
+          label={sliderFolded && touch ? "Volume" : muted ? "Unmute" : "Mute"}
+          aria-expanded={sliderFolded && touch ? volumeOpen : undefined}
+        >
+          <VolumeIcon size={22} />
+        </IconButton>
+      </Tip>
       <span className="player-volume-slider">
         <input
           type="range"
@@ -1881,9 +1883,11 @@ export function Player({
   const castControls = (
     <>
       {airplay.available && (
-        <IconButton variant="player" onClick={airplay.pick} label="AirPlay" title="AirPlay" aria-pressed={airplay.casting}>
-          <Tv size={22} />
-        </IconButton>
+        <Tip content="AirPlay" side={dock ? "top" : "bottom"}>
+          <IconButton variant="player" onClick={airplay.pick} label="AirPlay" aria-pressed={airplay.casting}>
+            <Tv size={22} />
+          </IconButton>
+        </Tip>
       )}
       {/* Chromecast (#443): the TVs on the network, and back to this computer. */}
       {chromecast.available && (
@@ -1894,14 +1898,15 @@ export function Player({
             if (next) setOptions(null);
           }}
         >
-          <MenuTrigger
-            className={iconButtonClass("player")}
-            aria-label="Cast to a TV"
-            title="Cast to a TV"
-            aria-pressed={!!chromecast.casting}
-          >
-            <Cast size={22} />
-          </MenuTrigger>
+          <Tip content="Cast to a TV" side={dock ? "top" : "bottom"} disabled={moreOpen}>
+            <MenuTrigger
+              className={iconButtonClass("player")}
+              aria-label="Cast to a TV"
+              aria-pressed={!!chromecast.casting}
+            >
+              <Cast size={22} />
+            </MenuTrigger>
+          </Tip>
           <MenuPopup sideOffset={dock ? 12 : 6} align="end" collisionPadding={12} aria-label="Cast to a TV" {...dockMenu}>
             {chromecast.devices.map((d) => (
               <MenuCheckItem
@@ -1926,9 +1931,11 @@ export function Player({
         if (next) setOptions(null);
       }}
     >
-      <MenuTrigger className={iconButtonClass("player", "player-more")} aria-label="More" title="More" data-panel="more">
-        <More size={22} />
-      </MenuTrigger>
+      <Tip content="More" side={dock ? "top" : "bottom"} disabled={moreOpen}>
+        <MenuTrigger className={iconButtonClass("player", "player-more")} aria-label="More" data-panel="more">
+          <More size={22} />
+        </MenuTrigger>
+      </Tip>
       <MenuPopup
         sideOffset={dock ? 12 : 6}
         align="end"
@@ -1995,9 +2002,11 @@ export function Player({
     </MenuRoot>
   );
   const fullscreenButton = !tv && isDesktop && (
-    <IconButton variant="player" onClick={() => void toggleFullscreen()} label="Fullscreen" title={withShortcut("Fullscreen", "fullscreen")}>
-      {fullscreen ? <ExitFullscreen size={22} /> : <Fullscreen size={22} />}
-    </IconButton>
+    <Tip content={fullscreen ? "Exit Full Screen" : "Full Screen"} shortcut={shortcutText("fullscreen")} side={dock ? "top" : "bottom"}>
+      <IconButton variant="player" onClick={() => void toggleFullscreen()} label="Fullscreen">
+        {fullscreen ? <ExitFullscreen size={22} /> : <Fullscreen size={22} />}
+      </IconButton>
+    </Tip>
   );
 
   return (
@@ -2349,33 +2358,37 @@ export function Player({
             {!dock && volumeControl}
             {!dock && castControls}
             {showPin && !more && !dock && (
-              <IconButton
-                variant="player"
-                onClick={togglePin}
-                label="Pin window"
-                aria-pressed={pinned}
-                title={withShortcut(pinned ? "Unpin window" : "Pin window on top", "pinWindow")}
-              >
-                {pinned ? <Pinned size={22} /> : <Pin size={22} />}
-              </IconButton>
+              <Tip content={pinned ? "Unpin window" : "Pin window on top"} shortcut={shortcutText("pinWindow")} side="bottom">
+                <IconButton
+                  variant="player"
+                  onClick={togglePin}
+                  label="Pin window"
+                  aria-pressed={pinned}
+                >
+                  {pinned ? <Pinned size={22} /> : <Pin size={22} />}
+                </IconButton>
+              </Tip>
             )}
             {showFill && !more && !dock && (
-              <IconButton
-                variant="player"
-                onClick={cycleCrop}
-                label={`Crop: ${cropModeLabel(crop)}`}
-                data-crop={crop}
-                title={withShortcut(`${cropModeLabel(crop)} (next: ${cropModeLabel(nextCrop)})`, "fill")}
-              >
-                {crop === "fit" ? <CropFit size={22} /> : crop === "bars" ? <CropBars size={22} /> : <CropFill size={22} />}
-              </IconButton>
+              <Tip content={`${cropModeLabel(crop)} (next: ${cropModeLabel(nextCrop)})`} shortcut={shortcutText("fill")} side="bottom">
+                <IconButton
+                  variant="player"
+                  onClick={cycleCrop}
+                  label={`Crop: ${cropModeLabel(crop)}`}
+                  data-crop={crop}
+                >
+                  {crop === "fit" ? <CropFit size={22} /> : crop === "bars" ? <CropBars size={22} /> : <CropFill size={22} />}
+                </IconButton>
+              </Tip>
             )}
             {!dock && moreMenu}
             {!dock && fullscreenButton}
             {touchLock.available && (
-              <IconButton variant="player" onClick={touchLock.lock} label="Lock screen" title="Lock screen">
-                <Lock size={22} />
-              </IconButton>
+              <Tip content="Lock screen" side="bottom">
+                <IconButton variant="player" onClick={touchLock.lock} label="Lock screen">
+                  <Lock size={22} />
+                </IconButton>
+              </Tip>
             )}
             {!tv && !isDesktop && (
               <IconButton
@@ -2404,7 +2417,8 @@ export function Player({
             kick={kicks.back}
             onSkip={() => (seekBy(-seekStep), kick("back"))}
             label={`Back ${seekStep} seconds`}
-            title={withShortcut(`Back ${seekStep}s`, "seekBack")}
+            title={`Back ${seekStep}s`}
+            shortcut={shortcutText("seekBack")}
           />
           <span className="player-center-gap">{frameSteps.spinner && <Spinner className="player-spinner" size="52px" label="Buffering" />}</span>
           <SkipTransport
@@ -2413,7 +2427,8 @@ export function Player({
             kick={kicks.forward}
             onSkip={() => (seekBy(seekStep), kick("forward"))}
             label={`Forward ${seekStep} seconds`}
-            title={withShortcut(`Forward ${seekStep}s`, "seekForward")}
+            title={`Forward ${seekStep}s`}
+            shortcut={shortcutText("seekForward")}
           />
         </div>
       )}
@@ -2425,37 +2440,40 @@ export function Player({
             kick={kicks.back}
             onSkip={() => (seekBy(-seekStep), kick("back"))}
             label={`Back ${seekStep} seconds`}
-            title={withShortcut(`Back ${seekStep}s`, "seekBack")}
+            title={`Back ${seekStep}s`}
+            shortcut={shortcutText("seekBack")}
             {...controlHover}
           />
-          <IconButton
-            variant="transport"
-            className="player-transport-main"
-            onClick={togglePlay}
-            label={paused ? "Play" : "Pause"}
-            title={withShortcut("Play/Pause", "playPause")}
-            {...controlHover}
-          >
-            {/* In px like the circle (player.css), not the rem a number gives. */}
-            {frameSteps.spinner ? (
-              <Spinner className="player-spinner" size="52px" label="Buffering" />
-            ) : (
-              <SwapIcon state={paused ? "play" : "pause"}>
-                {paused ? (
-                  <Play className="player-play-glyph" size="64px" fill="currentColor" strokeWidth={0} />
-                ) : (
-                  <Pause size="64px" fill="currentColor" strokeWidth={0} />
-                )}
-              </SwapIcon>
-            )}
-          </IconButton>
+          <Tip content={paused ? "Play" : "Pause"} shortcut={shortcutText("playPause")} side="top" sideOffset={10}>
+            <IconButton
+              variant="transport"
+              className="player-transport-main"
+              onClick={togglePlay}
+              label={paused ? "Play" : "Pause"}
+              {...controlHover}
+            >
+              {/* In px like the circle (player.css), not the rem a number gives. */}
+              {frameSteps.spinner ? (
+                <Spinner className="player-spinner" size="52px" label="Buffering" />
+              ) : (
+                <SwapIcon state={paused ? "play" : "pause"}>
+                  {paused ? (
+                    <Play className="player-play-glyph" size="64px" fill="currentColor" strokeWidth={0} />
+                  ) : (
+                    <Pause size="64px" fill="currentColor" strokeWidth={0} />
+                  )}
+                </SwapIcon>
+              )}
+            </IconButton>
+          </Tip>
           <SkipTransport
             direction="forward"
             seconds={seekStep}
             kick={kicks.forward}
             onSkip={() => (seekBy(seekStep), kick("forward"))}
             label={`Forward ${seekStep} seconds`}
-            title={withShortcut(`Forward ${seekStep}s`, "seekForward")}
+            title={`Forward ${seekStep}s`}
+            shortcut={shortcutText("seekForward")}
             {...controlHover}
           />
         </div>
@@ -2495,41 +2513,44 @@ export function Player({
         {dock ? (
           <div ref={actionRow} className="player-dock">
             <div className="player-dock-group">
-              <IconButton variant="player" onClick={togglePlay} label={paused ? "Play" : "Pause"} title={withShortcut(paused ? "Play" : "Pause", "playPause")}>
-                <SwapIcon state={paused ? "play" : "pause"}>
-                  {paused ? <Play size={24} fill="currentColor" strokeWidth={0} /> : <Pause size={24} fill="currentColor" strokeWidth={0} />}
-                </SwapIcon>
-              </IconButton>
+              <Tip content={paused ? "Play" : "Pause"} shortcut={shortcutText("playPause")} side="top">
+                <IconButton variant="player" onClick={togglePlay} label={paused ? "Play" : "Pause"}>
+                  <SwapIcon state={paused ? "play" : "pause"}>
+                    {paused ? <Play size={24} fill="currentColor" strokeWidth={0} /> : <Pause size={24} fill="currentColor" strokeWidth={0} />}
+                  </SwapIcon>
+                </IconButton>
+              </Tip>
               {volumeControl}
             </div>
             <div className="player-dock-group">
               {next && (
-                <IconButton
-                  variant="player"
-                  onClick={() => playVideo(next.id)}
-                  label={local ? "Next video" : "Next Episode"}
-                  title={withShortcut(local ? "Next video" : "Next episode", "nextEpisode")}
-                >
-                  <SkipForward size={22} fill="currentColor" />
-                </IconButton>
+                <Tip content={local ? "Next video" : "Next episode"} shortcut={shortcutText("nextEpisode")} side="top">
+                  <IconButton
+                    variant="player"
+                    onClick={() => playVideo(next.id)}
+                    label={local ? "Next video" : "Next Episode"}
+                  >
+                    <SkipForward size={22} fill="currentColor" />
+                  </IconButton>
+                </Tip>
               )}
               {type === "series" && (
-                <DockPanelButton panel="episodes" open={options} label={local ? "In this folder" : "Episodes"} title={withShortcut(local ? "In this folder" : "Episodes", "episodes")} onOpen={() => setOptions("episodes")} onClose={() => setOptions(null)}>
+                <DockPanelButton panel="episodes" open={options} label={local ? "In this folder" : "Episodes"} title={local ? "In this folder" : "Episodes"} shortcut={shortcutText("episodes")} onOpen={() => setOptions("episodes")} onClose={() => setOptions(null)}>
                   <Episodes size={22} />
                 </DockPanelButton>
               )}
               {!ytId && (
-                <DockPanelButton panel="tracks" open={options} label="Subtitles & Audio" title={withShortcut("Subtitles & audio", "tracks")} onOpen={(el) => openOptions("tracks", el)} onClose={() => setOptions(null)}>
+                <DockPanelButton panel="tracks" open={options} label="Subtitles & Audio" title="Subtitles & audio" shortcut={shortcutText("tracks")} onOpen={(el) => openOptions("tracks", el)} onClose={() => setOptions(null)}>
                   <Captions size={22} />
                 </DockPanelButton>
               )}
               {!party && (
-                <DockPanelButton panel="speed" open={options} label={`Speed (${rate}x)`} title={withShortcut(`Speed (${rate}x)`, "speed")} onOpen={(el) => openOptions("speed", el)} onClose={() => setOptions(null)}>
+                <DockPanelButton panel="speed" open={options} label={`Speed (${rate}x)`} title={`Speed (${rate}x)`} shortcut={shortcutText("speed")} onOpen={(el) => openOptions("speed", el)} onClose={() => setOptions(null)}>
                   <Speed size={22} />
                 </DockPanelButton>
               )}
               {!link && !local && (
-                <DockPanelButton panel="sources" open={options} label="Sources" title={withShortcut("Sources", "sources")} onOpen={() => setOptions("sources")} onClose={() => setOptions(null)}>
+                <DockPanelButton panel="sources" open={options} label="Sources" title="Sources" shortcut={shortcutText("sources")} onOpen={() => setOptions("sources")} onClose={() => setOptions(null)}>
                   <Sources size={22} />
                 </DockPanelButton>
               )}
@@ -2789,9 +2810,11 @@ export function Player({
                     ]}
                   />
                 ) : (
-                  <IconButton variant="panel" aria-pressed={audioSettingsOpen} label="Audio settings" title="Audio settings" onClick={() => setAudioSettingsOpen((v) => !v)}>
-                    <Cog size={19} strokeWidth={2.1} />
-                  </IconButton>
+                  <Tip content="Audio settings" side="top">
+                    <IconButton variant="panel" aria-pressed={audioSettingsOpen} label="Audio settings" onClick={() => setAudioSettingsOpen((v) => !v)}>
+                      <Cog size={19} strokeWidth={2.1} />
+                    </IconButton>
+                  </Tip>
                 )
               ) : undefined,
             content: audioSettingsOpen ? <AudioSettings delay={audioDelay} onDelay={changeAudioDelay} /> : undefined,
@@ -2813,9 +2836,11 @@ export function Player({
                 ]}
               />
             ) : (
-              <IconButton variant="panel" aria-pressed={subSettingsOpen} label="Subtitle settings" title="Subtitle settings" onClick={() => setSubSettingsOpen((v) => !v)}>
-                <Cog size={19} strokeWidth={2.1} />
-              </IconButton>
+              <Tip content="Subtitle settings" side="top">
+                <IconButton variant="panel" aria-pressed={subSettingsOpen} label="Subtitle settings" onClick={() => setSubSettingsOpen((v) => !v)}>
+                  <Cog size={19} strokeWidth={2.1} />
+                </IconButton>
+              </Tip>
             ),
             content: subSettingsOpen ? (
               <SubtitleSettings
@@ -3243,6 +3268,7 @@ function DockPanelButton({
   open,
   label,
   title,
+  shortcut,
   onOpen,
   onClose,
   children,
@@ -3252,23 +3278,25 @@ function DockPanelButton({
   open: string | null;
   label: string;
   title: string;
+  shortcut?: string | null;
   onOpen: (el: HTMLButtonElement) => void;
   onClose: () => void;
   children: React.ReactNode;
 }) {
   const isOpen = open === panel;
   return (
-    <IconButton
-      variant="player"
-      data-panel={panel}
-      aria-haspopup="dialog"
-      aria-expanded={isOpen}
-      label={label}
-      title={title}
-      onClick={(e) => (isOpen ? onClose() : onOpen(e.currentTarget))}
-    >
-      {children}
-    </IconButton>
+    <Tip content={title} shortcut={shortcut} side="top" disabled={isOpen}>
+      <IconButton
+        variant="player"
+        data-panel={panel}
+        aria-haspopup="dialog"
+        aria-expanded={isOpen}
+        label={label}
+        onClick={(e) => (isOpen ? onClose() : onOpen(e.currentTarget))}
+      >
+        {children}
+      </IconButton>
+    </Tip>
   );
 }
 

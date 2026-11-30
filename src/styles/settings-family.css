@@ -66,9 +66,9 @@
 /* Opening: the window settles up out of a slight blur, as Family's trays arrive. */
 :root:not([data-form="phone"]) .t3s[data-family] {
   transition:
-    opacity 220ms var(--fd-ease),
-    transform 320ms var(--fd-ease),
-    filter 220ms var(--fd-ease);
+    opacity 200ms var(--fd-ease),
+    transform 260ms var(--fd-ease),
+    filter 200ms var(--fd-ease);
 }
 :root:not([data-form="phone"]) .t3s[data-family][data-starting-style] {
   opacity: 0;
@@ -278,9 +278,9 @@
    section and from the left back out of one. The words above it follow a beat later. */
 :root:not([data-form="phone"]) .t3s[data-family] :is(.t3s-crumb-page, .t3s-crumb-parent, .t3s-crumb-root:not([data-hidden])) {
   transition:
-    opacity 260ms var(--fd-ease),
-    transform 360ms var(--fd-ease),
-    filter 260ms var(--fd-ease);
+    opacity 200ms var(--fd-ease),
+    transform 260ms var(--fd-ease),
+    filter 200ms var(--fd-ease);
 }
 @starting-style {
   :root:not([data-form="phone"]) .t3s[data-family] .t3s-header[data-move] :is(.t3s-crumb-page, .t3s-crumb-parent, .t3s-crumb-root:not([data-hidden])) {
@@ -348,10 +348,14 @@
   }
 }
 :root:not([data-form="phone"]) .t3s[data-family] .t3s-ghost {
-  height: 34px;
-  padding: 0 14px 0 12px;
+  --pill-h: 34px;
+  --pill-px: 11px;
+  --pill-icon: 15px;
+  --pill: calc(var(--pill-h) / 2);
+  height: var(--pill-h);
+  padding: 0 calc(var(--pill-px) + var(--pill) * var(--pill-curve));
   gap: 7px;
-  border-radius: 999px;
+  border-radius: var(--pill);
   background: var(--fd-fill);
   color: var(--fd-fg);
   font-size: 13px;
@@ -361,6 +365,9 @@
     background-color 140ms var(--fd-ease),
     scale 160ms var(--fd-ease),
     opacity 140ms var(--fd-ease);
+}
+:root:not([data-form="phone"]) .t3s[data-family] .t3s-ghost:has(> svg:first-child) {
+  padding-inline-start: calc((var(--pill-h) - var(--pill-icon)) / 2);
 }
 :root:not([data-form="phone"]) .t3s[data-family] .t3s-ghost svg {
   color: var(--fd-muted);
@@ -394,9 +401,9 @@
 }
 :root:not([data-form="phone"]) .t3s[data-family] .t3s-page[data-move] {
   transition:
-    opacity 260ms var(--fd-ease),
-    transform 380ms var(--fd-ease),
-    filter 260ms var(--fd-ease);
+    opacity 200ms var(--fd-ease),
+    transform 260ms var(--fd-ease),
+    filter 200ms var(--fd-ease);
 }
 @starting-style {
   :root:not([data-form="phone"]) .t3s[data-family] .t3s-page[data-move] {
@@ -517,7 +524,7 @@
 :root:not([data-form="phone"]) .t3s[data-family] .settings-expand .settings-chevron {
   transition:
     color 140ms var(--fd-ease),
-    rotate 320ms var(--fd-ease);
+    rotate 220ms var(--fd-ease);
 }
 :root:not([data-form="phone"]) .t3s[data-family] .settings-expand[data-open="true"] .settings-chevron {
   rotate: 90deg;
@@ -568,10 +575,11 @@
 /* --- Controls -------------------------------------------------------------------------------------------- */
 /* Buttons: pills. The one to press is the bright one (Family's CTA), the rest a soft fill. */
 :root:not([data-form="phone"]) .t3s[data-family] .btn {
-  height: 34px;
-  padding: 0 15px;
+  --pill-h: 34px;
+  --pill-px: 12px;
+  --pill-icon: 15px;
+  --r: var(--pill);
   gap: 7px;
-  border-radius: 999px;
   corner-shape: round;
   background: var(--fd-fill);
   box-shadow: none;
@@ -676,13 +684,17 @@
 
 /* A choice: the value and its chevrons as a quiet pill, the menu growing out of it (below). */
 :root:not([data-form="phone"]) .t3s[data-family] .select-trigger[data-look="family"] {
+  --pill-h: 34px;
+  --pill-px: 11px;
+  --pill-icon: 14px;
+  --pill: calc(var(--pill-h) / 2);
   width: auto;
   max-width: 18rem;
-  height: 34px;
-  min-height: 34px;
+  height: var(--pill-h);
+  min-height: var(--pill-h);
   gap: 8px;
-  padding: 0 11px 0 14px;
-  border-radius: 999px;
+  padding: 0 calc((var(--pill-h) - var(--pill-icon)) / 2) 0 calc(var(--pill-px) + var(--pill) * var(--pill-curve));
+  border-radius: var(--pill);
   corner-shape: round;
   background: var(--fd-fill);
   box-shadow: none;
@@ -784,10 +796,10 @@
   background: var(--accent);
   color: var(--accent-fg, #fff);
   opacity: 0;
-  transform: scale(0.4);
+  transform: scale(0.8);
   transition:
-    opacity 140ms ease,
-    transform 300ms cubic-bezier(0.34, 1.45, 0.64, 1);
+    opacity 140ms var(--ease-out),
+    transform 220ms var(--ease-out);
 }
 .select-popup[data-look="family"] .select-item[data-selected] .select-item-check {
   opacity: 1;
@@ -869,8 +881,8 @@
   stroke-width: 1.5;
   filter: drop-shadow(0 40px 60px rgb(0 0 0 / 0.55));
   transition:
-    opacity 220ms cubic-bezier(0.23, 1, 0.32, 1),
-    transform 320ms cubic-bezier(0.23, 1, 0.32, 1);
+    opacity 200ms var(--ease-out),
+    transform 260ms var(--ease-out);
 }
 :root[data-scheme="light"] .t3s-shadow {
   fill: #ebebf0;

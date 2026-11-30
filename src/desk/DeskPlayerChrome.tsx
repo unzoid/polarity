@@ -1,4 +1,4 @@
-import { useRef, type CSSProperties, type PointerEvent, type ReactNode } from "react";
+import { useRef, useState, type CSSProperties, type PointerEvent, type ReactNode } from "react";
 import { PlayerClock, type TimeDisplay } from "../components/player/PlayerClock";
 import { Scrubber } from "../components/player/Scrubber";
 import { SkipTransport } from "../components/player/SkipTransport";
@@ -7,10 +7,11 @@ import type { MediaLike } from "../components/player/mpvMedia";
 import { Spinner } from "../components/Spinner";
 import { SwapIcon } from "../components/SwapIcon";
 import { MenuCheckItem, MenuItem, MenuPopup, MenuRoot, MenuTrigger } from "../components/ui/Menu";
+import { Tip } from "../components/ui/Tooltip";
 import { WindowControls } from "../components/WindowControls";
 import { WATCH_LOG } from "../lib/playback/watchLog";
 import { sleepLabel } from "../lib/playback/sleepTimer";
-import { cropModeLabel, shortcutText, withShortcut, type CropMode } from "../lib/settings";
+import { cropModeLabel, shortcutText, type CropMode } from "../lib/settings";
 import { useSimklTitle } from "../lib/simkl";
 import { useTraktRating } from "../lib/trakt";
 import type { ContentType, SeekTrack, SkipSegments, Video } from "../lib/types";
@@ -137,6 +138,8 @@ export interface DeskPlayerChromeProps {
  * - Bottom: thin accent scrubber with permanent dot + remaining time, and centered outline icon+label actions
  */
 export function DeskPlayerChrome(p: DeskPlayerChromeProps) {
+  const [castOpen, setCastOpen] = useState(false);
+  const [moreOpen, setMoreOpen] = useState(false);
   const episodeHeading =
     !p.local && p.current
       ? `S${p.current.season}:E${p.current.episode}${p.current.title?.trim() ? ` “${p.current.title.trim()}”` : ""}`
@@ -151,15 +154,16 @@ export function DeskPlayerChrome(p: DeskPlayerChromeProps) {
       {/* Top bar: ✕ + single-line title left, optional ratings center, crisp outline actions right */}
       <div className="dk-pl-top" data-tauri-drag-region={p.pinned ? undefined : true} {...p.controlHover}>
         <div className="dk-pl-top-start" data-tauri-drag-region={p.pinned ? undefined : true}>
-          <button
-            type="button"
-            className="dk-pl-icon dk-pl-close"
-            onClick={p.onExit}
-            aria-label="Back"
-            title="Back (Esc)"
-          >
-            <IconPlayerClose size={24} stroke={1.85} />
-          </button>
+          <Tip content="Back" shortcut="Esc" side="bottom">
+            <button
+              type="button"
+              className="dk-pl-icon dk-pl-close"
+              onClick={p.onExit}
+              aria-label="Back"
+            >
+              <IconPlayerClose size={24} stroke={1.85} />
+            </button>
+          </Tip>
           <span className="dk-pl-title" data-tauri-drag-region={p.pinned ? undefined : true}>
             {episodeHeading}
           </span>
@@ -174,15 +178,16 @@ export function DeskPlayerChrome(p: DeskPlayerChromeProps) {
 
           {!p.systemVolume && (
             <div className="dk-pl-vol">
-              <button
-                type="button"
-                className="dk-pl-icon"
-                onClick={p.onToggleMute}
-                aria-label={p.muted ? "Unmute" : "Mute"}
-                title={withShortcut(p.muted ? "Unmute" : "Mute", "mute")}
-              >
-                {p.muted || p.volume === 0 ? <IconVolumeMuted size={22} /> : <IconVolume size={22} />}
-              </button>
+              <Tip content={p.muted ? "Unmute" : "Mute"} shortcut={shortcutText("mute")} side="bottom">
+                <button
+                  type="button"
+                  className="dk-pl-icon"
+                  onClick={p.onToggleMute}
+                  aria-label={p.muted ? "Unmute" : "Mute"}
+                >
+                  {p.muted || p.volume === 0 ? <IconVolumeMuted size={22} /> : <IconVolume size={22} />}
+                </button>
+              </Tip>
               <span className="dk-pl-vol-pop">
                 <input
                   type="range"
@@ -199,48 +204,60 @@ export function DeskPlayerChrome(p: DeskPlayerChromeProps) {
             </div>
           )}
 
-          <button
-            type="button"
-            className="dk-pl-icon"
-            data-active={p.sleepLeft != null || undefined}
-            onClick={() => p.onOpenSheet("sleep")}
-            aria-label="Sleep Timer"
-            title={p.sleepLeft != null ? `Sleep Timer (${sleepLabel(p.sleepLeft)})` : "Sleep Timer"}
-          >
-            <IconMoon size={20} />
-          </button>
-
-          {p.canParty && !p.castingAway && (
+          <Tip content={p.sleepLeft != null ? `Sleep Timer (${sleepLabel(p.sleepLeft)})` : "Sleep Timer"} side="bottom">
             <button
               type="button"
               className="dk-pl-icon"
-              data-active={p.inParty || undefined}
-              onClick={() => p.onOpenSheet("party")}
-              aria-label={p.inParty ? `Watch Party (${p.partyMembers})` : "Watch Party"}
-              title={p.inParty ? `Watch Party (${p.partyMembers})` : "Watch Party"}
+              data-active={p.sleepLeft != null || undefined}
+              onClick={() => p.onOpenSheet("sleep")}
+              aria-label="Sleep Timer"
             >
-              <IconParty size={21} />
+              <IconMoon size={20} />
             </button>
+          </Tip>
+
+          {p.canParty && !p.castingAway && (
+            <Tip content={p.inParty ? `Watch Party (${p.partyMembers})` : "Watch Party"} side="bottom">
+              <button
+                type="button"
+                className="dk-pl-icon"
+                data-active={p.inParty || undefined}
+                onClick={() => p.onOpenSheet("party")}
+                aria-label={p.inParty ? `Watch Party (${p.partyMembers})` : "Watch Party"}
+              >
+                <IconParty size={21} />
+              </button>
+            </Tip>
           )}
 
           {p.airplay.available && (
-            <button
-              type="button"
-              className="dk-pl-icon"
-              aria-pressed={p.airplay.casting}
-              onClick={p.airplay.pick}
-              aria-label="AirPlay"
-              title="AirPlay"
-            >
-              <IconAirPlay size={22} />
-            </button>
+            <Tip content="AirPlay" side="bottom">
+              <button
+                type="button"
+                className="dk-pl-icon"
+                aria-pressed={p.airplay.casting}
+                onClick={p.airplay.pick}
+                aria-label="AirPlay"
+              >
+                <IconAirPlay size={22} />
+              </button>
+            </Tip>
           )}
 
           {p.chromecast.available && (
-            <MenuRoot modal={false} onOpenChange={p.onMoreOpenChange}>
-              <MenuTrigger className="dk-pl-icon" aria-label="Cast to a TV" title="Cast to a TV" aria-pressed={!!p.chromecast.casting}>
-                <IconCast size={22} />
-              </MenuTrigger>
+            <MenuRoot
+              modal={false}
+              open={castOpen}
+              onOpenChange={(o) => {
+                setCastOpen(o);
+                p.onMoreOpenChange(o);
+              }}
+            >
+              <Tip content="Cast to a TV" side="bottom" disabled={castOpen}>
+                <MenuTrigger className="dk-pl-icon" aria-label="Cast to a TV" aria-pressed={!!p.chromecast.casting}>
+                  <IconCast size={22} />
+                </MenuTrigger>
+              </Tip>
               <MenuPopup sideOffset={8} align="end" collisionPadding={12} aria-label="Cast to a TV" className="scheme-dark dk-pl-menu">
                 {p.chromecast.devices.map((d) => (
                   <MenuCheckItem
@@ -257,42 +274,55 @@ export function DeskPlayerChrome(p: DeskPlayerChromeProps) {
           )}
 
           {p.canMini && (
-            <button
-              type="button"
-              className="dk-pl-icon"
-              aria-pressed={p.mini}
-              onClick={p.onToggleMini}
-              aria-label="Picture in Picture"
-              title={withShortcut("Picture in Picture", "miniPlayer")}
-            >
-              <IconPip size={22} />
-            </button>
+            <Tip content="Picture in Picture" shortcut={shortcutText("miniPlayer")} side="bottom">
+              <button
+                type="button"
+                className="dk-pl-icon"
+                aria-pressed={p.mini}
+                onClick={p.onToggleMini}
+                aria-label="Picture in Picture"
+              >
+                <IconPip size={22} />
+              </button>
+            </Tip>
           )}
 
           {p.touchLockAvailable && (
-            <button type="button" className="dk-pl-icon" onClick={p.onTouchLock} aria-label="Lock screen" title="Lock screen">
-              <IconLock size={21} />
-            </button>
+            <Tip content="Lock screen" side="bottom">
+              <button type="button" className="dk-pl-icon" onClick={p.onTouchLock} aria-label="Lock screen">
+                <IconLock size={21} />
+              </button>
+            </Tip>
           )}
 
           {p.isDesktop && (
-            <button
-              type="button"
-              className="dk-pl-icon"
-              aria-pressed={p.fullscreen || undefined}
-              onClick={p.onToggleFullscreen}
-              aria-label={p.fullscreen ? "Exit Full Screen" : "Full Screen"}
-              title={withShortcut(p.fullscreen ? "Exit Full Screen" : "Full Screen", "fullscreen")}
-            >
-              {p.fullscreen ? <IconWindowExitFullscreen size={21} /> : <IconWindowFullscreen size={21} />}
-            </button>
+            <Tip content={p.fullscreen ? "Exit Full Screen" : "Full Screen"} shortcut={shortcutText("fullscreen")} side="bottom">
+              <button
+                type="button"
+                className="dk-pl-icon"
+                aria-pressed={p.fullscreen || undefined}
+                onClick={p.onToggleFullscreen}
+                aria-label={p.fullscreen ? "Exit Full Screen" : "Full Screen"}
+              >
+                {p.fullscreen ? <IconWindowExitFullscreen size={21} /> : <IconWindowFullscreen size={21} />}
+              </button>
+            </Tip>
           )}
 
           {hasMoreItems && (
-            <MenuRoot modal={false} onOpenChange={p.onMoreOpenChange}>
-              <MenuTrigger className="dk-pl-icon" aria-label="More" title="More">
-                <IconMore size={22} />
-              </MenuTrigger>
+            <MenuRoot
+              modal={false}
+              open={moreOpen}
+              onOpenChange={(o) => {
+                setMoreOpen(o);
+                p.onMoreOpenChange(o);
+              }}
+            >
+              <Tip content="More" side="bottom" disabled={moreOpen}>
+                <MenuTrigger className="dk-pl-icon" aria-label="More">
+                  <IconMore size={22} />
+                </MenuTrigger>
+              </Tip>
               <MenuPopup sideOffset={8} align="end" collisionPadding={12} aria-label="More" className="scheme-dark dk-pl-menu">
                 {p.canPin && !p.fullscreen && (
                   <MenuCheckItem checked={p.pinned} onCheckedChange={p.onTogglePin} meta={shortcutText("pinWindow")}>
@@ -337,32 +367,35 @@ export function DeskPlayerChrome(p: DeskPlayerChromeProps) {
             kick={p.kicks.back}
             onSkip={p.onSeekBack}
             label={`Back ${p.seekStep} seconds`}
-            title={withShortcut(`Back ${p.seekStep}s`, "seekBack")}
+            title={`Back ${p.seekStep}s`}
+            shortcut={shortcutText("seekBack")}
             {...p.controlHover}
           />
-          <button
-            type="button"
-            className="dk-pl-play"
-            onClick={p.onTogglePlay}
-            aria-label={p.paused ? "Play" : "Pause"}
-            title={withShortcut("Play/Pause", "playPause")}
-            {...p.controlHover}
-          >
-            {p.spinner ? (
-              <Spinner className="player-spinner" size="calc(48 * var(--pl-pt, 1px))" label="Buffering" />
-            ) : (
-              <SwapIcon state={p.paused ? "play" : "pause"}>
-                {p.paused ? <IconPlaySolid size={52} className="dk-pl-play-tri" /> : <IconPauseSolid size={50} />}
-              </SwapIcon>
-            )}
-          </button>
+          <Tip content={p.paused ? "Play" : "Pause"} shortcut={shortcutText("playPause")} side="top" sideOffset={10}>
+            <button
+              type="button"
+              className="dk-pl-play"
+              onClick={p.onTogglePlay}
+              aria-label={p.paused ? "Play" : "Pause"}
+              {...p.controlHover}
+            >
+              {p.spinner ? (
+                <Spinner className="player-spinner" size="calc(48 * var(--pl-pt, 1px))" label="Buffering" />
+              ) : (
+                <SwapIcon state={p.paused ? "play" : "pause"}>
+                  {p.paused ? <IconPlaySolid size={52} className="dk-pl-play-tri" /> : <IconPauseSolid size={50} />}
+                </SwapIcon>
+              )}
+            </button>
+          </Tip>
           <SkipTransport
             direction="forward"
             seconds={p.seekStep}
             kick={p.kicks.forward}
             onSkip={p.onSeekForward}
             label={`Forward ${p.seekStep} seconds`}
-            title={withShortcut(`Forward ${p.seekStep}s`, "seekForward")}
+            title={`Forward ${p.seekStep}s`}
+            shortcut={shortcutText("seekForward")}
             {...p.controlHover}
           />
         </div>
@@ -408,7 +441,7 @@ export function DeskPlayerChrome(p: DeskPlayerChromeProps) {
               icon={<IconSpeed size={20} />}
               label={`Speed (${p.rate}x)`}
               active={p.options === "speed"}
-              title={withShortcut(`Speed (${p.rate}x)`, "speed")}
+              shortcut={shortcutText("speed")}
               onClick={() => p.onOpenSheet("speed")}
             />
           )}
@@ -417,7 +450,7 @@ export function DeskPlayerChrome(p: DeskPlayerChromeProps) {
               icon={<IconEpisodes size={20} />}
               label={p.local ? "In this folder" : "Episodes"}
               active={p.options === "episodes"}
-              title={withShortcut(p.local ? "In this folder" : "Episodes", "episodes")}
+              shortcut={shortcutText("episodes")}
               onClick={() => p.onOpenSheet("episodes")}
             />
           )}
@@ -426,7 +459,7 @@ export function DeskPlayerChrome(p: DeskPlayerChromeProps) {
               icon={<IconAudioSubs size={20} />}
               label="Audio & Subtitles"
               active={p.options === "tracks"}
-              title={withShortcut("Audio & Subtitles", "tracks")}
+              shortcut={shortcutText("tracks")}
               onClick={() => p.onOpenSheet("tracks")}
             />
           )}
@@ -435,7 +468,7 @@ export function DeskPlayerChrome(p: DeskPlayerChromeProps) {
               icon={<IconSources size={20} />}
               label="Sources"
               active={p.options === "sources"}
-              title={withShortcut("Sources", "sources")}
+              shortcut={shortcutText("sources")}
               onClick={() => p.onOpenSheet("sources")}
             />
           )}
@@ -443,7 +476,7 @@ export function DeskPlayerChrome(p: DeskPlayerChromeProps) {
             <DeskAction
               icon={<IconNextEpisode size={20} />}
               label={p.local ? "Next video" : "Next Episode"}
-              title={withShortcut(p.local ? "Next video" : "Next Episode", "nextEpisode")}
+              shortcut={shortcutText("nextEpisode")}
               onClick={p.onPlayNext}
             />
           )}
@@ -452,7 +485,8 @@ export function DeskPlayerChrome(p: DeskPlayerChromeProps) {
               icon={p.crop !== "fit" ? <IconExitFullscreen size={20} /> : <IconFullscreen size={20} />}
               label={cropActionLabel}
               active={p.crop !== "fit"}
-              title={withShortcut(`Crop: ${cropModeLabel(p.crop)}`, "fill")}
+              tip={`Crop: ${cropModeLabel(p.crop)}`}
+              shortcut={shortcutText("fill")}
               onClick={p.onCycleCrop}
             />
           )}
@@ -466,26 +500,29 @@ function DeskAction({
   icon,
   label,
   active,
-  title,
+  tip,
+  shortcut,
   onClick,
 }: {
   icon: ReactNode;
   label: string;
   active?: boolean;
-  title?: string;
+  tip?: string;
+  shortcut?: string | null;
   onClick: () => void;
 }) {
   return (
-    <button
-      type="button"
-      className="dk-pl-action"
-      aria-pressed={active || undefined}
-      title={title ?? label}
-      onClick={onClick}
-    >
-      {icon}
-      <span>{label}</span>
-    </button>
+    <Tip content={tip ?? (shortcut ? label : undefined)} shortcut={shortcut} side="top">
+      <button
+        type="button"
+        className="dk-pl-action"
+        aria-pressed={active || undefined}
+        onClick={onClick}
+      >
+        {icon}
+        <span>{label}</span>
+      </button>
+    </Tip>
   );
 }
 
@@ -505,33 +542,39 @@ function DeskRatingPills({ type, metaId }: { type: ContentType; metaId: string }
 
   return (
     <div className="dk-pl-ratings" role="group" aria-label="Rate this title">
-      <button
-        type="button"
-        className="dk-pl-rate"
-        aria-label="Not for me"
-        aria-pressed={current !== null && current <= 4}
-        onClick={() => pick(3)}
-      >
-        <IconThumbDown size={18} />
-      </button>
-      <button
-        type="button"
-        className="dk-pl-rate"
-        aria-label="I like this"
-        aria-pressed={current !== null && current >= 5 && current <= 8}
-        onClick={() => pick(8)}
-      >
-        <IconThumbUp size={18} />
-      </button>
-      <button
-        type="button"
-        className="dk-pl-rate"
-        aria-label="Love this!"
-        aria-pressed={current !== null && current >= 9}
-        onClick={() => pick(10)}
-      >
-        <IconThumbLove size={19} />
-      </button>
+      <Tip content="Not for me" side="bottom">
+        <button
+          type="button"
+          className="dk-pl-rate"
+          aria-label="Not for me"
+          aria-pressed={current !== null && current <= 4}
+          onClick={() => pick(3)}
+        >
+          <IconThumbDown size={18} />
+        </button>
+      </Tip>
+      <Tip content="I like this" side="bottom">
+        <button
+          type="button"
+          className="dk-pl-rate"
+          aria-label="I like this"
+          aria-pressed={current !== null && current >= 5 && current <= 8}
+          onClick={() => pick(8)}
+        >
+          <IconThumbUp size={18} />
+        </button>
+      </Tip>
+      <Tip content="Love this!" side="bottom">
+        <button
+          type="button"
+          className="dk-pl-rate"
+          aria-label="Love this!"
+          aria-pressed={current !== null && current >= 9}
+          onClick={() => pick(10)}
+        >
+          <IconThumbLove size={19} />
+        </button>
+      </Tip>
     </div>
   );
 }
@@ -556,7 +599,7 @@ function DeskBrightnessBar({
     onChange(next);
   };
   const onPointerDown = (e: PointerEvent<HTMLDivElement>) => {
-    if (e.button !== 0) return;
+    if (e.button !== 0 || (e.pointerType === "touch" && !e.isPrimary)) return;
     e.stopPropagation();
     e.currentTarget.setPointerCapture(e.pointerId);
     pick(e.clientY);

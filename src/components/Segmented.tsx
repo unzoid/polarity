@@ -1,4 +1,5 @@
 import { type ReactNode, useLayoutEffect, useRef } from "react";
+import { Tip } from "./ui/Tooltip";
 
 interface Option<T extends string | number> {
   id: T;
@@ -70,22 +71,30 @@ export function Segmented<T extends string | number>({
 
   return (
     <div className="segmented" data-variant={variant} role="radiogroup" aria-label={label} ref={list} onKeyDown={onKeyDown}>
-      {options.map((o) => (
-        <button
-          key={o.id}
-          role="radio"
-          data-id={o.id}
-          aria-checked={o.id === value}
-          tabIndex={o.id === value ? 0 : -1}
-          className="segmented-item t-callout"
-          onPointerDown={() => select(o.id)} // respond on press
-          onClick={(e) => select(o.id, e.detail === 0)} // detail 0 = keyboard activation
-          aria-label={o.icon ? o.label : undefined}
-          title={o.icon ? o.label : undefined}
-        >
-          {o.icon ?? o.label}
-        </button>
-      ))}
+      {options.map((o) => {
+        const btn = (
+          <button
+            key={o.id}
+            role="radio"
+            data-id={o.id}
+            aria-checked={o.id === value}
+            tabIndex={o.id === value ? 0 : -1}
+            className="segmented-item t-callout"
+            onPointerDown={() => select(o.id)} // respond on press
+            onClick={(e) => select(o.id, e.detail === 0)} // detail 0 = keyboard activation
+            aria-label={o.icon ? o.label : undefined}
+          >
+            {o.icon ?? o.label}
+          </button>
+        );
+        return o.icon ? (
+          <Tip key={o.id} content={o.label} side="top">
+            {btn}
+          </Tip>
+        ) : (
+          btn
+        );
+      })}
       <div className="segmented-active" ref={active} aria-hidden>
         {options.map((o) => (
           <span key={o.id} className="segmented-item t-callout">

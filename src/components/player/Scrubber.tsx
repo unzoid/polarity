@@ -64,6 +64,7 @@ export function Scrubber({
   const preview = useRef<HTMLDivElement>(null);
   const tile = useRef<HTMLDivElement>(null);
   const scrubbing = useRef<number | null>(null); // fraction while dragging
+  const dragPointer = useRef<number | null>(null);
   const hoverFrac = useRef<number | null>(null);
   const scrubChangeRef = useRef(onScrubChange);
   scrubChangeRef.current = onScrubChange;
@@ -245,7 +246,8 @@ export function Scrubber({
       aria-valuenow={Math.round(video?.currentTime || 0)}
       tabIndex={-1}
       onPointerDown={(e) => {
-        if (e.button !== 0) return;
+        if (e.button !== 0 || dragPointer.current !== null || (e.pointerType === "touch" && !e.isPrimary)) return;
+        dragPointer.current = e.pointerId;
         e.currentTarget.setPointerCapture(e.pointerId);
         const f = fractionAt(e.clientX);
         scrubbing.current = f; // jump to the press point immediately
@@ -255,15 +257,19 @@ export function Scrubber({
         showTip(e.clientX);
       }}
       onPointerMove={(e) => {
-        showTip(e.clientX);
         if (scrubbing.current != null) {
+          if (dragPointer.current !== null && dragPointer.current !== e.pointerId) return;
+          showTip(e.clientX);
           const f = fractionAt(e.clientX);
           scrubbing.current = f;
           syncPlayhead(f);
+          return;
         }
+        showTip(e.clientX);
       }}
       onPointerUp={(e) => {
-        if (scrubbing.current == null) return;
+        if (scrubbing.current == null || (dragPointer.current !== null && dragPointer.current !== e.pointerId)) return;
+        dragPointer.current = null;
         const f = fractionAt(e.clientX);
         e.currentTarget.dataset.scrubbing = "false";
         scrubChangeRef.current?.(false);
@@ -272,6 +278,8 @@ export function Scrubber({
         requestAnimationFrame(() => (scrubbing.current = null));
       }}
       onPointerCancel={(e) => {
+        if (dragPointer.current !== null && dragPointer.current !== e.pointerId) return;
+        dragPointer.current = null;
         const was = scrubbing.current != null;
         scrubbing.current = null;
         e.currentTarget.dataset.scrubbing = "false";

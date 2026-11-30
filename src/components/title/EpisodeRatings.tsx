@@ -18,6 +18,7 @@ import type { Video } from "../../lib/types";
 import { EdgeBlur } from "../EdgeBlur";
 import { Close } from "../icons";
 import { iconButtonClass } from "../ui/Button";
+import { createTooltipController, Tooltip, TooltipArrow, TooltipContent, TooltipTrigger } from "../ui/Tooltip";
 import { EpisodeRatingsViews } from "./EpisodeRatingsViews";
 
 /**
@@ -118,6 +119,7 @@ export function RatingsTable({
     el.scrollIntoView?.({ block: "nearest", inline: "nearest" });
   };
 
+  const [cellTip] = useState(() => createTooltipController<string>());
   const shownCols = horizontal ? grid.columns + 1 : grid.rows.length;
   const shownRows = horizontal ? grid.rows.length : grid.columns;
   const density = shownCols <= 8 && shownRows <= 14 ? "large" : shownCols <= 14 ? "medium" : "compact";
@@ -130,27 +132,37 @@ export function RatingsTable({
     const said = cell.rating === undefined ? "no rating" : `rated ${shown}`;
     const title = `Season ${v.season}, episode ${v.episode}${v.title ? `, ${v.title}` : ""}`;
     const code = `S${v.season} E${v.episode}${v.title ? ` · ${v.title}` : ""}`;
+    const tipText = cell.released ? `${code} · ${cell.rating === undefined ? "No rating" : `★ ${shown}`}` : `${code} · Not out yet`;
     return (
       <td key={key} data-step={cell.step}>
         {cell.released ? (
-          <button
-            type="button"
-            className="episode-ratings-cell"
-            data-r={r}
-            data-c={c}
-            tabIndex={tv || (r === atRow && c === atCol) ? 0 : -1}
-            data-nav-default={(tv && r === first?.[0] && c === first?.[1]) || undefined}
-            aria-label={`${title}, ${said}`}
-            title={`${code} · ${cell.rating === undefined ? "No rating" : `★ ${shown}`}`}
-            onClick={() => onOpen(v)}
+          <TooltipTrigger
+            controller={cellTip}
+            payload={tipText}
+            render={
+              <button
+                type="button"
+                className="episode-ratings-cell"
+                data-r={r}
+                data-c={c}
+                tabIndex={tv || (r === atRow && c === atCol) ? 0 : -1}
+                data-nav-default={(tv && r === first?.[0] && c === first?.[1]) || undefined}
+                aria-label={`${title}, ${said}`}
+                onClick={() => onOpen(v)}
+              />
+            }
           >
             {shown}
-          </button>
+          </TooltipTrigger>
         ) : (
-          <span className="episode-ratings-cell" data-upcoming title={`${code} · Not out yet`}>
+          <TooltipTrigger
+            controller={cellTip}
+            payload={tipText}
+            render={<span className="episode-ratings-cell" data-upcoming />}
+          >
             <span aria-hidden>·</span>
             <span className="episode-ratings-sr">{title}, not out yet</span>
-          </span>
+          </TooltipTrigger>
         )}
       </td>
     );
@@ -172,6 +184,20 @@ export function RatingsTable({
       )}
       {legend && <RatingsLegend />}
       <div className="episode-ratings-box" ref={box} onKeyDown={onKeyDown} onFocus={onFocus}>
+        {!tv && (
+          <Tooltip controller={cellTip} delay={220} type="description">
+            <TooltipContent<string> className="ui-tip ui-tip-multi" side="top" sideOffset={7} collisionPadding={10} arrowPadding={8}>
+              {({ payload }) =>
+                payload ? (
+                  <>
+                    <TooltipArrow className="ui-tip-arrow" />
+                    <span className="ui-tip-text">{payload}</span>
+                  </>
+                ) : null
+              }
+            </TooltipContent>
+          </Tooltip>
+        )}
         <table className="episode-ratings-table tabular">
           {horizontal ? (
             <>

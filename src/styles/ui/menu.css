@@ -2,9 +2,11 @@
    surface, 3-layer AppKit outline (inner specular rim + 1px keyline + diffused shadow), continuous
    squircle corners concentric with full-pill 27px rows, and Apple HIG 13px desktop typography. */
 .menu {
-  padding: 5px;
+  --menu-r: 15px;
+  --menu-pad: 5px;
+  padding: var(--menu-pad);
   border: 0;
-  border-radius: 15px;
+  border-radius: var(--menu-r);
   corner-shape: superellipse(1.45);
   background: var(--surface-menu);
   box-shadow: var(--shadow-menu);
@@ -72,6 +74,15 @@
   line-height: 15px;
   color: var(--text-3);
 }
+.menu-head .menu-error {
+  white-space: normal;
+  overflow: visible;
+  text-overflow: clip;
+  color: var(--danger, #ff6b5e);
+  font-size: 11.5px;
+  line-height: 1.38;
+  margin-top: 2px;
+}
 .menu-item {
   display: flex;
   align-items: center;
@@ -79,7 +90,7 @@
   width: 100%;
   height: 28px;
   padding: 0 10px;
-  border-radius: 10px;
+  border-radius: calc(var(--menu-r, 15px) - var(--menu-pad, 5px));
   corner-shape: superellipse(1.45);
   font-size: 13px;
   font-weight: 450;
@@ -221,7 +232,7 @@
   width: 100%;
   height: 32px;
   padding: 0 10px;
-  border-radius: 10px;
+  border-radius: calc(var(--menu-r, 15px) - var(--menu-pad, 5px));
   corner-shape: superellipse(1.45);
   font-size: 13px;
   font-weight: 450;
@@ -252,8 +263,8 @@
 /* Touch: a menu's rows are sized for a mouse (24-34px, 13px type); a finger needs the full
    --hit and type it can read at arm's length. Dropdown lists (Dropdown.tsx) likewise. */
 :root[data-touch="true"] .menu {
+  --menu-pad: 6px;
   min-width: 15rem;
-  padding: 6px;
 }
 :root[data-touch="true"] :is(.menu-item, .menu-roomy-item) {
   height: auto;

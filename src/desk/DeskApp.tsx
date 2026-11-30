@@ -10,6 +10,7 @@ import { SecretsSyncToast } from "../components/SecretsSyncToast";
 import { StoreProblemToast } from "../components/StoreProblemToast";
 import { TrailerHost } from "../components/Trailer";
 import { ErrorBoundary } from "../components/ui/ErrorBoundary";
+import { Tip } from "../components/ui/Tooltip";
 import { UpdateToast, WhatsNewSheet } from "../components/Updates";
 import { SeriesPickToast } from "../components/anime/SeriesPickToast";
 import { animeLinks } from "../lib/anime";
@@ -21,6 +22,7 @@ import { canPreloadChunks, dismissDepth, lazyNamed, onDismissDepth, pressEscape,
 import { IconBack } from "../phone/icons";
 import { OPEN_MS, OPEN_OMEGA, reduced, samples } from "../phone/motion";
 import { takeOrigin, watchOrigins, type Origin } from "../phone/origin";
+import { preloadSourcesOverlay } from "../components/title/SourcePicker";
 import { BarActions, TabBar, TopBar } from "./Bar";
 import { DeskHome, type HomeView } from "./DeskHome";
 import { focusNavSearch, NavBar, useChrome, type Chrome } from "./Nav";
@@ -28,6 +30,8 @@ import { Profiles } from "./Profiles";
 import "./desk.css";
 
 const DeskAnime = lazyNamed(() => import("./DeskAnime"), "DeskAnime");
+const DeskAnimeBrowse = lazyNamed(() => import("./DeskAnimeSection"), "DeskAnimeBrowse");
+const DeskAnimeSchedule = lazyNamed(() => import("./DeskAnimeSection"), "DeskAnimeSchedule");
 const DeskDownloads = lazyNamed(() => import("./DeskDownloads"), "DeskDownloads");
 const DeskMy = lazyNamed(() => import("./DeskMy"), "DeskMy");
 const DeskSearch = lazyNamed(() => import("./DeskSearch"), "DeskSearch");
@@ -87,9 +91,12 @@ export function DeskApp({ Screen, Settings }: { Screen: ComponentType<{ route: R
         void TitleDialog.preload()
           .then(() => import("./TitleView").then((m) => m.preloadAnimeTitleView()))
           .catch(() => {});
+        preloadSourcesOverlay();
         void DeskSearch.preload().catch(() => {});
         void DeskMy.preload().catch(() => {});
         void DeskAnime.preload().catch(() => {});
+        void DeskSection.preload().catch(() => {});
+        void DeskAnimeBrowse.preload().catch(() => {});
       });
     });
     return () => {
@@ -101,19 +108,23 @@ export function DeskApp({ Screen, Settings }: { Screen: ComponentType<{ route: R
   const origins = useRef(new Map<number, Origin | undefined>());
   for (const r of runs) if (r.kind === "dialog" && !origins.current.has(r.key)) origins.current.set(r.key, takeOrigin());
 
-  // Runs that went (Back, Close) stay drawn while they leave; a tab switch takes them away at once.
+  // Runs that went (Back, Close) stay drawn on the very same render so they animate out without unmounting first.
   const [gone, setGone] = useState<{ root: number; runs: Shown[] }>({ root: root.key, runs: [] });
   const prevRuns = useRef<Run[]>(runs);
   const prevRoot = useRef(root.key);
+  let nextGone = gone;
   if (prevRuns.current !== runs || prevRoot.current !== root.key) {
     const now = new Set(runs.map((r) => r.key));
     const sameRoot = prevRoot.current === root.key;
     const left = sameRoot ? prevRuns.current.filter((r) => !now.has(r.key)).map((r) => ({ ...r, leaving: true })) : [];
     prevRuns.current = runs;
     prevRoot.current = root.key;
-    if (left.length || !sameRoot) setGone((g) => ({ root: root.key, runs: [...(sameRoot ? g.runs : []), ...left] }));
+    if (left.length || !sameRoot) {
+      nextGone = { root: root.key, runs: [...(sameRoot ? gone.runs : []), ...left] };
+      setGone(nextGone);
+    }
   }
-  const leavingRuns = gone.root === root.key ? gone.runs.filter((g) => !runs.some((r) => r.key === g.key)) : [];
+  const leavingRuns = nextGone.root === root.key ? nextGone.runs.filter((g) => !runs.some((r) => r.key === g.key)) : [];
   const shown: Shown[] = [...runs, ...leavingRuns].sort((a, b) => a.key - b.key);
   const finish = (key: number) => {
     origins.current.delete(key);
@@ -235,28 +246,25 @@ export function DeskApp({ Screen, Settings }: { Screen: ComponentType<{ route: R
           if (target?.closest?.("[data-origin]")) {
             void TitleDialog.preload().catch(() => {});
             void import("./TitleView").then((m) => m.preloadAnimeTitleView()).catch(() => {});
+            preloadSourcesOverlay();
+          }
+        }}
+        // Under the computer's top bar, the bar takes its progressive blur as either the active tab or an open section scrolls under it.
+        onScrollCapture={(e) => {
+          if (chrome !== "nav") return;
+          const t = e.target as HTMLElement;
+          if (!t.classList?.contains("dk-scroll") && !t.classList?.contains("scroll")) return;
+          if (!t.closest?.(".dk-tab-page[data-active='true'], .dk-pushed[data-active='true']:not(.dk-overlay)")) return;
+          navTarget.current = t;
+          if (!navRaf.current) {
+            navRaf.current = requestAnimationFrame(() => {
+              navRaf.current = 0;
+              if (navTarget.current) syncNavScroll(navTarget.current.scrollTop);
+            });
           }
         }}
       >
-        <div
-          className="dk-stage"
-          ref={stage}
-          // Under the computer's top bar, the bar takes its progressive blur as the page on show scrolls under it.
-          onScrollCapture={(e) => {
-            if (chrome !== "nav") return;
-            const t = e.target as HTMLElement;
-            // Ignore horizontal shelf strips and anything other than the active page's vertical scroller.
-            if (!t.classList?.contains("dk-scroll") && !t.classList?.contains("scroll")) return;
-            if (!t.closest?.(".dk-tab-page[data-active='true']")) return;
-            navTarget.current = t;
-            if (!navRaf.current) {
-              navRaf.current = requestAnimationFrame(() => {
-                navRaf.current = 0;
-                if (navTarget.current) syncNavScroll(navTarget.current.scrollTop);
-              });
-            }
-          }}
-        >
+        <div className="dk-stage" ref={stage}>
           {tabs.map((e) => (
             <section key={e.key} className="dk-tab-page" data-tab-key={e.key} data-active={e === root && !runs.length} data-shown={e === root} inert={e !== root || runs.length > 0 || undefined}>
               <ErrorBoundary where={`tab ${e.route.name}`}>
@@ -380,11 +388,29 @@ function PushedPage({ entry, leaving, z, top, onGone, onBack, Screen, chrome }: 
     while (below && (below.classList.contains("dk-tabs-layer") || below.classList.contains("dk-nav"))) below = below.previousElementSibling as HTMLElement | null;
     under.current = below;
     const clearUnder = () => below?.getAnimations().forEach((a) => a.id === "under" && a.cancel());
-    if (reduced()) return clearUnder;
-    // On a computer it's a page like any website's: it takes the window's place under the bar, the page it left
-    // staying put underneath (no slide, no shove), with only a quick fade so the swap doesn't flash.
-    if (chrome === "nav" || overlay) {
-      el.current?.animate([{ opacity: 0 }, { opacity: 1 }], { duration: overlay ? 200 : 160, easing: "cubic-bezier(0.2, 0.8, 0.2, 1)" });
+    if (reduced()) {
+      el.current?.animate([{ opacity: 0 }, { opacity: 1 }], { duration: 140, easing: "ease-out" });
+      return clearUnder;
+    }
+    const easeOut = "cubic-bezier(0.23, 1, 0.32, 1)";
+    if (overlay) {
+      el.current?.animate(
+        [
+          { opacity: 0, transform: "translateY(14px) scale(0.985)" },
+          { opacity: 1, transform: "translateY(0px) scale(1)" },
+        ],
+        { duration: 240, easing: easeOut },
+      );
+      return clearUnder;
+    }
+    if (chrome === "nav") {
+      el.current?.animate(
+        [
+          { opacity: 0, transform: "translateX(28px)" },
+          { opacity: 1, transform: "translateX(0px)" },
+        ],
+        { duration: 250, easing: easeOut },
+      );
       return clearUnder;
     }
     const frames = samples(OPEN_OMEGA, OPEN_MS);
@@ -405,9 +431,34 @@ function PushedPage({ entry, leaving, z, top, onGone, onBack, Screen, chrome }: 
       below?.getAnimations().forEach((a) => a.id === "under" && a.cancel());
       onGone();
     };
-    if (reduced() || !el.current) return settle();
-    if (chrome === "nav" || overlay) {
-      void el.current.animate([{ opacity: 1 }, { opacity: 0 }], { duration: overlay ? 160 : 120, easing: "ease-out", fill: "forwards" }).finished.finally(settle);
+    if (!el.current) return settle();
+    if (reduced()) {
+      void el.current.animate([{ opacity: 1 }, { opacity: 0 }], { duration: 140, easing: "ease-out", fill: "forwards" }).finished.finally(settle);
+      return;
+    }
+    const easeOut = "cubic-bezier(0.23, 1, 0.32, 1)";
+    if (overlay) {
+      void el.current
+        .animate(
+          [
+            { opacity: 1, transform: "translateY(0px) scale(1)" },
+            { opacity: 0, transform: "translateY(12px) scale(0.985)" },
+          ],
+          { duration: 200, easing: easeOut, fill: "forwards" },
+        )
+        .finished.finally(settle);
+      return;
+    }
+    if (chrome === "nav") {
+      void el.current
+        .animate(
+          [
+            { opacity: 1, transform: "translateX(0px)" },
+            { opacity: 0, transform: "translateX(28px)" },
+          ],
+          { duration: 200, easing: easeOut, fill: "forwards" },
+        )
+        .finished.finally(settle);
       return;
     }
     const ease = { duration: 320, easing: "cubic-bezier(0.32, 0.72, 0, 1)", fill: "forwards" } as const;
@@ -420,6 +471,8 @@ function PushedPage({ entry, leaving, z, top, onGone, onBack, Screen, chrome }: 
   // Library's own pages (Playlists, a playlist, My List, Watched) head themselves: their back link over the page's
   // big title. On a computer that's the only heading, as on a website, rather than a second bar above it.
   const ownHead = chrome === "nav" && (entry.route.name === "playlist" || (entry.route.name === "library-collection" && entry.route.view !== "downloads"));
+  // Native Desk sections flow cleanly under the desktop top NavBar (ambient tint + progressive blur).
+  const underNav = chrome === "nav" && (entry.route.name === "discover" || entry.route.name === "anime-browse" || entry.route.name === "anime-schedule");
   return (
     <section
       ref={el}
@@ -428,6 +481,7 @@ function PushedPage({ entry, leaving, z, top, onGone, onBack, Screen, chrome }: 
       data-active={top && !leaving}
       data-page-key={entry.key}
       data-own-head={ownHead || undefined}
+      data-under-nav={underNav || undefined}
       data-route={entry.route.name}
       inert={!top || leaving || undefined}
       // A person's page heads itself with their name: the bar takes it once that has scrolled away.
@@ -444,6 +498,30 @@ function PushedPage({ entry, leaving, z, top, onGone, onBack, Screen, chrome }: 
               <DeskSection type={entry.route.type} catalog={entry.route.catalog} genre={entry.route.genre} addon={entry.route.addon} onBack={onBack} chrome={chrome} />
             </Suspense>
           </ErrorBoundary>
+        ) : entry.route.name === "anime-browse" ? (
+          <ErrorBoundary where="anime section">
+            <Suspense fallback={null}>
+              <DeskAnimeBrowse
+                title={entry.route.title}
+                from={{
+                  genre: entry.route.genre,
+                  tag: entry.route.tag,
+                  year: entry.route.year,
+                  season: entry.route.season,
+                  format: entry.route.format,
+                  sort: entry.route.sort,
+                }}
+                onBack={onBack}
+                chrome={chrome}
+              />
+            </Suspense>
+          </ErrorBoundary>
+        ) : entry.route.name === "anime-schedule" ? (
+          <ErrorBoundary where="anime schedule">
+            <Suspense fallback={null}>
+              <DeskAnimeSchedule onBack={onBack} chrome={chrome} />
+            </Suspense>
+          </ErrorBoundary>
         ) : entry.route.name === "library-collection" && entry.route.view === "downloads" ? (
           <ErrorBoundary where="downloads">
             <Suspense fallback={null}>
@@ -455,9 +533,11 @@ function PushedPage({ entry, leaving, z, top, onGone, onBack, Screen, chrome }: 
             {!ownHead && (
               <header className="dk-bar dk-pagebar" data-tauri-drag-region>
                 <div className="dk-bar-lead" data-tauri-drag-region>
-                  <button type="button" className="dk-round dk-back" aria-label="Back" onClick={onBack}>
-                    <IconBack size={22} stroke={2.2} />
-                  </button>
+                  <Tip content="Back" shortcut="Esc" side="bottom">
+                    <button type="button" className="dk-round dk-back" aria-label="Back" onClick={onBack}>
+                      <IconBack size={22} stroke={2.2} />
+                    </button>
+                  </Tip>
                   <h1 className="dk-bar-title">{titleOf(entry.route)}</h1>
                 </div>
                 {chrome === "tabs" && <BarActions />}

@@ -3,6 +3,7 @@ import type { MetaPreview } from "../../lib/types";
 import { Check, Plus } from "../icons";
 import { SwapIcon } from "../SwapIcon";
 import { Button, IconButton } from "../ui/Button";
+import { Tip } from "../ui/Tooltip";
 
 /** Whether `item` is in the Library (undefined until that's known), what toggling it says, and toggling it. */
 export function useLibraryToggle(item: MetaPreview) {
@@ -28,8 +29,10 @@ export function LibraryButton({ item, labelled = false }: { item: MetaPreview; l
     );
   }
   return (
-    <IconButton variant="glass" onClick={toggle} label={label} title={label} aria-pressed={inLibrary}>
-      {glyph}
-    </IconButton>
+    <Tip content={label} side="top">
+      <IconButton variant="glass" onClick={toggle} label={label} aria-pressed={inLibrary}>
+        {glyph}
+      </IconButton>
+    </Tip>
   );
 }

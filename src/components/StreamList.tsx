@@ -12,6 +12,7 @@ import { SourceFilterBar } from "./SourceFilters";
 import { Button } from "./ui/Button";
 import { errorMessage } from "../lib/errors";
 import { Skeleton } from "./ui/Skeleton";
+import { Tip } from "./ui/Tooltip";
 import { TvSourceMenu, useSourceInfo, useSourceRowPress } from "./SourceInfo";
 
 /**
@@ -369,9 +370,11 @@ const StreamRow = memo(function StreamRow({
   return (
     <div className="stream-row-wrap">
       {button}
-      <button className="stream-info" aria-label="Source info" title="Source info" onClick={() => onInfo(s, ref.current ?? document.body)}>
-        <Info size={18} />
-      </button>
+      <Tip content="Source info" side="left">
+        <button className="stream-info" aria-label="Source info" onClick={() => onInfo(s, ref.current ?? document.body)}>
+          <Info size={18} />
+        </button>
+      </Tip>
     </div>
   );
 });

@@ -182,7 +182,7 @@ export function TitleSheet({
     if (shownKey.current === top.key) return;
     shownKey.current = top.key;
     const page = content.current?.querySelector<HTMLElement>(`[data-entry="${top.key}"]`);
-    page?.animate([{ opacity: 0 }, { opacity: 0, offset: 0.3 }, { opacity: 1 }], { duration: reduced() ? 1 : 380, easing: "ease-out" });
+    page?.animate([{ opacity: 0 }, { opacity: 0, offset: 0.3 }, { opacity: 1 }], { duration: reduced() ? 1 : 280, easing: "cubic-bezier(0.23, 1, 0.32, 1)" });
     page?.querySelector<HTMLElement>(".ps-scroll")?.scrollTo({ top: 0 });
   }, [top.key]);
 
@@ -190,6 +190,7 @@ export function TitleSheet({
   useEffect(() => {
     const el = sheet.current;
     if (!el || leaving) return;
+    let touchId: number | null = null;
     let y0 = 0;
     let x0 = 0;
     let dy = 0;
@@ -199,6 +200,13 @@ export function TitleSheet({
     let state: "idle" | "maybe" | "drag" = "idle";
     const stage = document.querySelector<HTMLElement>(".ph-stage");
     let moveBound = false;
+    const findTouch = (list: TouchList) => {
+      if (touchId === null) return null;
+      for (let i = 0; i < list.length; i++) {
+        if (list[i].identifier === touchId) return list[i];
+      }
+      return null;
+    };
     const bindMove = () => {
       if (moveBound) return;
       moveBound = true;
@@ -210,14 +218,23 @@ export function TitleSheet({
       el.removeEventListener("touchmove", onMove);
     };
     const onStart = (e: TouchEvent) => {
+      if (e.touches.length !== 1 || !(e.target instanceof Element)) {
+        // Ignore extra touch points so a second finger never jumps the sheet mid-drag.
+        if (state === "maybe") {
+          state = "idle";
+          touchId = null;
+          unbindMove();
+        }
+        return;
+      }
       state = "idle";
       unbindMove();
-      if (e.touches.length !== 1 || !(e.target instanceof Element)) return;
       const page = e.target.closest<HTMLElement>(".ps-scroll");
       // The page scrolled down scrolls; only at its top (or on the picture) does a pull take the sheet.
       // Attach the non-passive touchmove only while a pull is possible so normal scrolling stays off the main thread.
       if (!e.target.closest(".ps-media") && page && page.scrollTop > 0) return;
       const t = e.touches[0];
+      touchId = t.identifier;
       y0 = t.clientY;
       x0 = t.clientX;
       prev = last = { y: t.clientY, t: performance.now() };
@@ -233,14 +250,16 @@ export function TitleSheet({
       if (stage) stage.style.transform = `scale(${lerp(RECEDE, 1, away).toFixed(4)})`;
     };
     const onMove = (e: TouchEvent) => {
-      if (state === "idle") return;
-      const t = e.touches[0];
+      if (state === "idle" || e.touches.length !== 1) return;
+      const t = findTouch(e.touches);
+      if (!t) return;
       if (state === "maybe") {
         const ddy = t.clientY - y0;
         const ddx = t.clientX - x0;
         // Sideways (a row, the tabs) or upward (scrolling the page): not a pull.
         if ((Math.abs(ddx) > 10 && Math.abs(ddx) > Math.abs(ddy)) || ddy < -6) {
           state = "idle";
+          touchId = null;
           unbindMove();
           return;
         }
@@ -256,8 +275,10 @@ export function TitleSheet({
       last = { y: t.clientY, t: performance.now() };
       apply();
     };
-    const onEnd = () => {
+    const onEnd = (e: TouchEvent) => {
+      if (touchId !== null && findTouch(e.touches)) return;
       unbindMove();
+      touchId = null;
       if (state !== "drag") {
         state = "idle";
         return;
@@ -265,7 +286,7 @@ export function TitleSheet({
       state = "idle";
       const stale = performance.now() - last.t > 90;
       const v = stale ? 0 : (last.y - prev.y) / Math.max(1, last.t - prev.t);
-      if (dy > 120 || (v > 0.55 && dy > 24)) {
+      if (dy > 120 || (v > 0.35 && dy > 24)) {
         const r = el.getBoundingClientRect();
         dragged.current = { x: r.left, y: r.top, w: r.width, h: r.height };
         onClose();
@@ -274,16 +295,16 @@ export function TitleSheet({
       // Not far enough: back up.
       const now = el.style.transform;
       el.style.transform = "";
-      el.animate([{ transform: now }, { transform: "none" }], { duration: 320, easing: "cubic-bezier(0.22, 1, 0.36, 1)" });
+      el.animate([{ transform: now }, { transform: "none" }], { duration: 280, easing: "cubic-bezier(0.23, 1, 0.32, 1)" });
       if (scrim.current) {
         const o = scrim.current.style.opacity;
         scrim.current.style.opacity = "";
-        scrim.current.animate([{ opacity: o }, { opacity: DIM }], { duration: 320, easing: "ease-out" });
+        scrim.current.animate([{ opacity: o }, { opacity: DIM }], { duration: 280, easing: "cubic-bezier(0.23, 1, 0.32, 1)" });
       }
       if (stage) {
         const from = stage.style.transform;
         stage.style.transform = "";
-        stage.animate([{ transform: from }, { transform: `scale(${RECEDE})` }], { duration: 320, easing: "cubic-bezier(0.22, 1, 0.36, 1)", fill: "forwards", id: "recede" });
+        stage.animate([{ transform: from }, { transform: `scale(${RECEDE})` }], { duration: 280, easing: "cubic-bezier(0.23, 1, 0.32, 1)", fill: "forwards", id: "recede" });
       }
       dy = 0;
     };

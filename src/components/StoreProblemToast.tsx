@@ -3,7 +3,7 @@ import { useEffect, useState } from "react";
 import { api } from "../lib/api";
 import { onSaveFailure } from "../lib/errors";
 import { keys } from "../lib/net";
-import { usePresence } from "../lib/ui";
+import { usePresence, useVisibleTimeout } from "../lib/ui";
 import { Close } from "./icons";
 import { IconButton } from "./ui/Button";
 import { TOAST_OUT_MS, Toast } from "./ui/Toast";
@@ -33,11 +33,7 @@ export function StoreProblemToast({ tv }: { tv: boolean }) {
   }
   const paused = hovered || focused;
   useEffect(() => onSaveFailure((message) => setFailure({ message })), []);
-  useEffect(() => {
-    if (!failure || paused) return;
-    const t = setTimeout(() => setFailure(null), SAVE_FAILURE_MS);
-    return () => clearTimeout(t);
-  }, [failure, paused]);
+  useVisibleTimeout(!!failure, SAVE_FAILURE_MS, () => setFailure(null), { paused, resetKey: failure });
 
   const now: Shown | null = failure ? { kind: "failure", message: failure.message } : problem && !dismissed ? { kind: "problem", message: problem } : null;
   const { shown, leaving } = usePresence(now, TOAST_OUT_MS);

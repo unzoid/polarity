@@ -1,5 +1,6 @@
 import type { ButtonHTMLAttributes, HTMLAttributes, ReactNode, Ref } from "react";
 import { Check } from "../icons";
+import { pillEdgeAttrs } from "./pillEdge";
 
 /**
  * The app's chips and badges (docs/ui-components.md U15). Styling in styles/ui/chip.css.
@@ -43,7 +44,7 @@ export type ChipProps = Native & {
  */
 export function Chip({ variant = "filter", pressed, className, children, ...rest }: ChipProps) {
   return (
-    <button className={chipClass(variant, className)} aria-pressed={pressed} {...rest}>
+    <button className={chipClass(variant, className)} aria-pressed={pressed} {...pillEdgeAttrs(children)} {...rest}>
       {children}
     </button>
   );

@@ -23,6 +23,7 @@ import {
 import { Avatar } from "../Avatar";
 import { BusyLabel } from "../BusyLabel";
 import { Spinner } from "../Spinner";
+import { Tip } from "../ui/Tooltip";
 import { SwapIcon } from "../SwapIcon";
 import { Check, Copy, Minus, More, Share, Star, WatchParty } from "../icons";
 import { Button, iconButtonClass } from "../ui/Button";
@@ -189,19 +190,22 @@ export function PartyCodeChip({ party }: { party: PartyState }) {
       <div className="party-code-chip">
         <PartyCode party={party} />
         {nativeDialogsAvailable ? (
-          <button
-            type="button"
-            className="party-code-copy"
-            aria-label="Share invite"
-            title="Share invite"
-            onClick={(e) => void shareNatively({ text: invite, anchor: anchorOf(e.currentTarget) }).catch(warnFailed("share sheet"))}
-          >
-            <Share size={16} />
-          </button>
+          <Tip content="Share invite" side="top">
+            <button
+              type="button"
+              className="party-code-copy"
+              aria-label="Share invite"
+              onClick={(e) => void shareNatively({ text: invite, anchor: anchorOf(e.currentTarget) }).catch(warnFailed("share sheet"))}
+            >
+              <Share size={16} />
+            </button>
+          </Tip>
         ) : (
-          <button type="button" className="party-code-copy" aria-label={copied ? "Copied" : "Copy invite"} title={copied ? "Copied" : "Copy invite"} onClick={copy}>
-            <SwapIcon state={copied ? "copied" : "copy"}>{copied ? <Check size={16} /> : <Copy size={16} />}</SwapIcon>
-          </button>
+          <Tip content={copied ? "Copied" : "Copy invite"} closeOnPress={false} side="top">
+            <button type="button" className="party-code-copy" aria-label={copied ? "Copied" : "Copy invite"} onClick={copy}>
+              <SwapIcon state={copied ? "copied" : "copy"}>{copied ? <Check size={16} /> : <Copy size={16} />}</SwapIcon>
+            </button>
+          </Tip>
         )}
       </div>
       {trouble && <p className="party-lede">{trouble}</p>}
@@ -475,9 +479,11 @@ export function partyBadgeLabel(party: PartyState) {
 /** Player top bar: who's watching. Opens the party panel. */
 export function PartyBadge({ party, onOpen }: { party: PartyState; onOpen: () => void }) {
   return (
-    <button className="party-badge pressable" onClick={onOpen} aria-label={partyBadgeLabel(party)} title="Watch party" data-status={party.status}>
-      <PartyFaces party={party} />
-    </button>
+    <Tip content="Watch party" side="bottom">
+      <button className="party-badge pressable" onClick={onOpen} aria-label={partyBadgeLabel(party)} data-status={party.status}>
+        <PartyFaces party={party} />
+      </button>
+    </Tip>
   );
 }
 
