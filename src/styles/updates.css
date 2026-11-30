@@ -38,12 +38,16 @@
 
 /* Navbar: a small accent pill that keeps an update in reach after the toast is closed. */
 .navbar-update {
+  --pill-h: 32px;
+  --pill-px: 0.6875rem;
+  --pill-icon: 7px;
+  --pill: calc(var(--pill-h) / 2);
   display: inline-flex;
   align-items: center;
   gap: 0.5rem;
-  height: 32px;
-  padding: 0 0.875rem;
-  border-radius: var(--r-pill);
+  height: var(--pill-h);
+  padding: 0 calc(var(--pill-px) + var(--pill) * var(--pill-curve)) 0 calc((var(--pill-h) - var(--pill-icon)) / 2);
+  border-radius: var(--pill);
   background: color-mix(in srgb, var(--accent) 22%, transparent);
   box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 45%, transparent);
   color: var(--text);

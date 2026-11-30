@@ -11,14 +11,15 @@ import { useBackdropTrailer } from "../components/BackdropTrailer";
 import { useBatchDownload } from "../components/BatchDownload";
 import { cardMenu } from "../components/CardMenu";
 import { DownloadButton } from "../components/DownloadButton";
+import { EdgeBlur } from "../components/EdgeBlur";
 import { Img } from "../components/Img";
 import { preloadPlayerNow } from "../components/PlayerLayer";
 import { TitleLogo } from "../components/TitleLogo";
 import { useEpisodeRatings } from "../components/title/EpisodeRatings";
-import { useLibraryToggle } from "../components/title/LibraryButton";
 import { SourcePicker, useSourcePicker } from "../components/title/SourcePicker";
 import { ScoreRow } from "../components/title/TitleDetails";
 import { openTrailer, useTrailerOpen } from "../components/Trailer";
+import { Tip } from "../components/ui/Tooltip";
 import {
   type Anime,
   type AnimeCard,
@@ -61,21 +62,22 @@ import {
   type HeroImdb,
 } from "../lib/anime";
 import { LIMIT_NOTICE, useTitleVerdict } from "../lib/catalog";
-import { formatRemaining } from "../lib/format";
-import { episodeEntry, watchedFraction } from "../lib/library";
+import { formatRemaining, isOpenable, isReleased } from "../lib/format";
+import { LONG_ANIME_EPISODE_THRESHOLD, episodeEntry, watchedFraction } from "../lib/library";
 import { useMeta, useProgressOf, useRatings } from "../lib/net";
 import type { PlayRequest } from "../lib/playback";
 import { useNavigation } from "../lib/router";
 import { setPrefs, useEpisodeLayout, usePrefs } from "../lib/settings";
-import type { Meta, Progress, Video } from "../lib/types";
+import type { EpisodeLayout, Meta, Progress, Video } from "../lib/types";
 import { cardArtUrl, detailBackdropUrl, sizedArt } from "../lib/ui";
-import { IconCheck, IconChevronRight, IconMuted, IconPlay, IconPlayRing, IconPlus, IconSound, IconSources, IconTrailer } from "../phone/icons";
+import { IconCheck, IconChevronRight, IconMuted, IconPlay, IconPlayRing, IconSound, IconSources, IconTrailer } from "../phone/icons";
+import { EpisodeGrid, EpisodeLayoutSwitch } from "./EpisodeGrid";
 import { AnimatedSwap, EpisodeSearch, filterEpisodes } from "./EpisodeTools";
 import { ListDialog } from "./ListDialog";
 import { DeskRatingsOverlay } from "./RatingsOverlay";
 import { ProgressLine as ProgressBar } from "./Rows";
 import { SeasonChooser, type SeasonOption } from "./SeasonChooser";
-import { CompactPlay, IconRatingsGrid, NextUp, PinnedBar, useCardStrip } from "./TitleParts";
+import { CompactPlay, IconRatingsGrid, ListAction, NextUp, PinnedBar, useCardStrip } from "./TitleParts";
 
 type AnimeTab = "episodes" | "more" | "details" | "trailers";
 
@@ -228,7 +230,10 @@ export function AnimeTitleView({
     const skArt = preview?.bannerImage ?? preview?.coverImage.extraLarge ?? preview?.coverImage.large ?? fallbackArt;
     return (
       <div className="dk-t" aria-busy>
-        <div className="dk-t-media scheme-dark">{skArt && <Img className="dk-t-art" src={skArt} alt="" loading="eager" />}</div>
+        <div className="dk-t-media scheme-dark">
+          {skArt && <Img className="dk-t-art" src={skArt} alt="" loading="eager" />}
+          <EdgeBlur className="dk-t-media-blur" edge="bottom" layers={5} step={1.2} curve={1.65} />
+        </div>
         <div className="dk-t-info">
           <span className="dk-sk dk-sk-title" />
           <span className="dk-sk dk-sk-line" />
@@ -326,6 +331,7 @@ export function AnimeTitleView({
           <Img className="dk-t-art" src={artBg ?? coverFallbacks[0]} fallbacks={coverFallbacks} alt="" loading="eager" fetchPriority="high" />
         )}
         {trailer.node}
+        <EdgeBlur className="dk-t-media-blur" edge="bottom" layers={5} step={1.2} curve={1.65} />
         {logoShown && (
           <TitleLogo
             key={logoSrc}
@@ -340,14 +346,16 @@ export function AnimeTitleView({
           />
         )}
         {trailer.state !== "idle" && (
-          <button
-            type="button"
-            className="dk-round dk-t-mute"
-            aria-label={trailer.state === "ended" ? "Replay trailer" : trailer.muted ? "Turn trailer sound on" : "Mute trailer"}
-            onClick={trailer.state === "ended" ? trailer.replay : trailer.toggleMute}
-          >
-            {trailer.muted || trailer.state === "ended" ? <IconMuted size={18} /> : <IconSound size={18} />}
-          </button>
+          <Tip content={trailer.state === "ended" ? "Replay trailer" : trailer.muted ? "Turn trailer sound on" : "Mute trailer"} side="left">
+            <button
+              type="button"
+              className="dk-round dk-t-mute"
+              aria-label={trailer.state === "ended" ? "Replay trailer" : trailer.muted ? "Turn trailer sound on" : "Mute trailer"}
+              onClick={trailer.state === "ended" ? trailer.replay : trailer.toggleMute}
+            >
+              {trailer.muted || trailer.state === "ended" ? <IconMuted size={18} /> : <IconSound size={18} />}
+            </button>
+          </Tip>
         )}
       </div>
 
@@ -366,12 +374,14 @@ export function AnimeTitleView({
           </div>
         )}
         {nextAiring && (
-          <p className="dk-t-airing tabular" title={new Date(nextAiring.airingAt * 1000).toLocaleString()}>
-            <strong>{summary?.airing ? `${summary.airing.label} · ` : ""}Episode {nextAiring.episode}</strong>{" "}
-            {new Date(nextAiring.airingAt * 1000).toLocaleDateString(undefined, { weekday: "long", hour: "numeric", minute: "2-digit" })}
-            {" · in "}
-            {countdown(untilAiring(nextAiring.airingAt))}
-          </p>
+          <Tip content={new Date(nextAiring.airingAt * 1000).toLocaleString()} side="top" align="start">
+            <p className="dk-t-airing tabular">
+              <strong>{summary?.airing ? `${summary.airing.label} · ` : ""}Episode {nextAiring.episode}</strong>{" "}
+              {new Date(nextAiring.airingAt * 1000).toLocaleDateString(undefined, { weekday: "long", hour: "numeric", minute: "2-digit" })}
+              {" · in "}
+              {countdown(untilAiring(nextAiring.airingAt))}
+            </p>
+          </Tip>
         )}
 
         <div className="dk-t-action-row" ref={actionRow}>
@@ -548,7 +558,7 @@ function AnimeActionBar({
 
   return (
     <div className="dk-t-actions">
-      {meta && <AnimeLibraryAction item={meta} />}
+      {meta && <ListAction item={meta} />}
       {ytTrailerId && (
         <DeskActionBtn label="Trailer" onClick={() => openTrailer({ name, imdbId, ytId: ytTrailerId, ytFrom: "AniList" })}>
           <IconTrailer size={27} />
@@ -562,23 +572,28 @@ function AnimeActionBar({
   );
 }
 
-function AnimeLibraryAction({ item }: { item: Meta }) {
-  const { inLibrary, toggle } = useLibraryToggle(item);
-  return (
-    <DeskActionBtn label="My List" pressed={inLibrary} onClick={toggle}>
-      {inLibrary ? <IconCheck size={28} stroke={1.6} /> : <IconPlus size={28} stroke={1.5} />}
-    </DeskActionBtn>
-  );
-}
-
-/** Download Season: the season tab that's open (each tab its own batch). */
+/** Download Season: downloads the open season tab, and turns into a live Stop button while any episode in it is downloading. */
 function AnimeSeasonDownload({ item, videos, part }: { item: Meta; videos: Video[]; part: number }) {
   const d = useBatchDownload({ item, videos, part });
+  const r = 9;
+  const c = 2 * Math.PI * r;
   return (
     <DeskActionBtn
       label={
-        d.running ? (
-          "Downloading"
+        d.active ? (
+          <>
+            Stop
+            <br />
+            <span className="tabular">{d.have}/{d.total}</span>
+          </>
+        ) : d.all ? (
+          "Downloaded"
+        ) : d.failed > 0 ? (
+          <>
+            Retry
+            <br />
+            <span className="tabular">{d.failed} failed</span>
+          </>
         ) : (
           <>
             Download
@@ -587,22 +602,48 @@ function AnimeSeasonDownload({ item, videos, part }: { item: Meta; videos: Video
           </>
         )
       }
-      disabled={d.disabled && !d.running}
-      onClick={d.start}
+      pressed={d.active || d.all}
+      disabled={d.disabled && !d.active}
+      title={d.title}
+      onClick={d.toggle}
     >
-      <svg width="27" height="27" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden>
-        <path d="M12 3.5v10.5M7.5 9.5l4.5 4.5 4.5-4.5M4 17.5h16M6.5 20.5h11" />
-      </svg>
+      {d.active ? (
+        <svg className="download-ring" data-state="downloading" width="24" height="24" viewBox="0 0 24 24" aria-hidden>
+          <circle cx="12" cy="12" r={r} fill="none" stroke="currentColor" strokeOpacity="0.25" strokeWidth="2" />
+          <circle
+            className="download-ring-fill"
+            cx="12"
+            cy="12"
+            r={r}
+            fill="none"
+            stroke="currentColor"
+            strokeWidth="2"
+            strokeLinecap="round"
+            strokeDasharray={c}
+            strokeDashoffset={c * (1 - d.fraction)}
+            transform="rotate(-90 12 12)"
+          />
+          <rect x="9.25" y="9.25" width="5.5" height="5.5" rx="1" fill="currentColor" />
+        </svg>
+      ) : d.all ? (
+        <IconCheck size={24} stroke={2.2} />
+      ) : (
+        <svg width="27" height="27" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden>
+          <path d="M12 3.5v10.5M7.5 9.5l4.5 4.5 4.5-4.5M4 17.5h16M6.5 20.5h11" />
+        </svg>
+      )}
     </DeskActionBtn>
   );
 }
 
-function DeskActionBtn({ label, onClick, pressed, disabled, children }: { label: ReactNode; onClick: () => void; pressed?: boolean; disabled?: boolean; children: ReactNode }) {
+function DeskActionBtn({ label, onClick, pressed, disabled, title, children }: { label: ReactNode; onClick: () => void; pressed?: boolean; disabled?: boolean; title?: string; children: ReactNode }) {
   return (
-    <button type="button" className="dk-t-action" aria-pressed={pressed} disabled={disabled} onClick={onClick}>
-      <span className="dk-t-action-glyph">{children}</span>
-      <span className="dk-t-action-label">{label}</span>
-    </button>
+    <Tip content={title} multiline side="top" disabled={disabled}>
+      <button type="button" className="dk-t-action" aria-pressed={pressed} disabled={disabled} onClick={onClick}>
+        <span className="dk-t-action-glyph">{children}</span>
+        <span className="dk-t-action-label">{label}</span>
+      </button>
+    </Tip>
   );
 }
 
@@ -692,10 +733,24 @@ function DeskAnimeEpisodes({
   }));
 
   const isMoviePart = anime.format === "MOVIE";
+  const allowGrid = !isMoviePart && list.length > LONG_ANIME_EPISODE_THRESHOLD;
+  const effectiveLayout: EpisodeLayout = layout === "grid" && !allowGrid ? "row" : layout;
   const movieReq: PlayRequest | undefined =
     isMoviePart && pb.metaId
       ? { type: "movie", metaId: pb.metaId, videoId: pb.metaId, resumable: !!pb.next.resumeAt, subtitle: currentSeasonLabel }
       : undefined;
+
+  const watchedTotal = useMemo(() => {
+    const threshold = watchedFraction();
+    let count = 0;
+    for (const v of list) {
+      const p = pb.byVideo.get(v.id);
+      if (p && p.duration > 0 && p.position / p.duration >= threshold) count++;
+    }
+    return count;
+  }, [list, pb.byVideo]);
+  const upNextEp = upNextId ? list.find((v) => v.id === upNextId) : undefined;
+  const upNextPage = upNextId ? Math.floor(upTo / PAGE) : undefined;
 
   const pickSeason = (nextId: number) => {
     const prevIdx = seasonChoices.findIndex((s) => s.id === activeSeasonId);
@@ -703,14 +758,15 @@ function DeskAnimeEpisodes({
     setEpDir(nextIdx >= prevIdx ? 1 : -1);
     onSelectSeason(nextId);
   };
-  const pickLayout = (nextLayout: "row" | "list") => {
-    if (nextLayout === layout) return;
-    setEpDir(nextLayout === "list" ? 1 : -1);
+  const pickLayout = (nextLayout: EpisodeLayout) => {
+    if (nextLayout === effectiveLayout) return;
+    const rank = { row: 0, list: 1, grid: 2 } as const;
+    setEpDir(rank[nextLayout] >= rank[effectiveLayout] ? 1 : -1);
     setLayout(nextLayout);
   };
 
   return (
-    <section className="dk-eps" data-layout={layout}>
+    <section className="dk-eps" data-layout={effectiveLayout}>
       <div className="dk-eps-bar">
         {seasonChoices.length > 1 ? (
           <SeasonChooser
@@ -725,7 +781,8 @@ function DeskAnimeEpisodes({
             {seasonsLoading ? `${currentSeasonLabel}…` : currentSeasonLabel}
             {!seasonsLoading && list.length > 0 && <span className="dk-season-inline-count tabular"> ({list.length} {list.length === 1 ? "Episode" : "Episodes"})</span>}
           </span>
-        )}        {pages > 1 && !searching && (
+        )}
+        {pages > 1 && !searching && (
           <button type="button" className="dk-season dk-season-range" onClick={() => setChoosingRange(true)}>
             {rangeOptions[currentPage]?.label}
             <svg width="14" height="14" viewBox="0 0 14 14" aria-hidden>
@@ -754,25 +811,12 @@ function DeskAnimeEpisodes({
           <div className="dk-eps-layout" role="group" aria-label="Episode tools">
             <EpisodeSearch value={query} onChange={setQuery} resetKey={anime.id} />
             <span className="dk-eps-layout-sep" aria-hidden />
-            <div className="dk-eps-radios" role="radiogroup" aria-label="Episode layout">
-              <button type="button" role="radio" aria-checked={layout === "row"} aria-label="Side by side" onClick={() => pickLayout("row")}>
-                <svg width="20" height="20" viewBox="0 0 20 20" aria-hidden>
-                  <rect x="2" y="5" width="7" height="10" rx="2" fill="currentColor" />
-                  <rect x="11" y="5" width="7" height="10" rx="2" fill="currentColor" opacity="0.55" />
-                </svg>
-              </button>
-              <button type="button" role="radio" aria-checked={layout === "list"} aria-label="Listed" onClick={() => pickLayout("list")}>
-                <svg width="20" height="20" viewBox="0 0 20 20" aria-hidden>
-                  <rect x="2" y="3.5" width="16" height="5.5" rx="1.8" fill="currentColor" />
-                  <rect x="2" y="11" width="16" height="5.5" rx="1.8" fill="currentColor" opacity="0.55" />
-                </svg>
-              </button>
-            </div>
+            <EpisodeLayoutSwitch value={effectiveLayout} allowGrid={allowGrid} onChange={pickLayout} />
           </div>
         )}
       </div>
 
-      <AnimatedSwap activeKey={`${anime.id}:${isMoviePart ? "movie" : layout}:${currentPage}`} dir={epDir} slide={44}>
+      <AnimatedSwap activeKey={`${anime.id}:${isMoviePart ? "movie" : effectiveLayout}:${currentPage}`} dir={epDir} slide={44}>
         {isMoviePart ? (
           <ol className="dk-ep-list">
             <li className="dk-ep">
@@ -811,9 +855,11 @@ function DeskAnimeEpisodes({
               {movieReq && pb.meta && (
                 <span className="dk-ep-dl-slot">
                   <DownloadButton item={pb.meta} className="dk-ep-dl" size={18} />
-                  <button type="button" className="dk-ep-src" aria-label={`Sources for ${currentSeasonLabel}`} title="Choose source" onClick={() => picker.choose(movieReq)}>
-                    <IconSources size={18} />
-                  </button>
+                  <Tip content="Choose source" side="top">
+                    <button type="button" className="dk-ep-src" aria-label={`Sources for ${currentSeasonLabel}`} onClick={() => picker.choose(movieReq)}>
+                      <IconSources size={18} />
+                    </button>
+                  </Tip>
                 </span>
               )}
             </li>
@@ -824,7 +870,33 @@ function DeskAnimeEpisodes({
           <p className="dk-t-empty">No episodes match “{query.trim()}”.</p>
         ) : !visible.length ? (
           <p className="dk-t-empty">{comesOut(anime) ? `${comesOut(anime)}.` : pb.metaLoading ? "Loading episodes…" : "No episodes to play yet."}</p>
-        ) : layout === "row" ? (
+        ) : effectiveLayout === "grid" ? (
+          <EpisodeGrid
+            meta={pb.meta}
+            episodes={visible}
+            totalCount={list.length}
+            watchedTotal={watchedTotal}
+            progress={pb.byVideo}
+            upNextId={upNextId}
+            upNextNumber={upNextEp?.episode}
+            onJumpUpNext={
+              upNextPage != null && upNextPage !== currentPage && !searching
+                ? () => {
+                    setEpDir(upNextPage >= currentPage ? 1 : -1);
+                    setPage(upNextPage);
+                  }
+                : undefined
+            }
+            flagFor={(v) => flags?.get(v.episode)}
+            fallbackBg={fallbackBg}
+            runtime={anime.duration ? `${anime.duration}m` : undefined}
+            isPlayable={(v) => !v.id.startsWith(PENDING_EPISODE) && isOpenable(v) && !!pb.metaId}
+            onPlay={(v) => {
+              const req = request(v);
+              if (req) picker.play(req);
+            }}
+          />
+        ) : effectiveLayout === "row" ? (
           <AnimeEpStrip
             meta={pb.meta}
             episodes={visible}
@@ -849,8 +921,9 @@ function DeskAnimeEpisodes({
               const p = pb.byVideo.get(v.id);
               const flag = flags?.get(v.episode);
               const pending = v.id.startsWith(PENDING_EPISODE);
-              const future = !!v.released && new Date(v.released).getTime() > Date.now();
-              const unreleased = pending || future;
+              // Listed for the coming week: it may be out already (#143), so it plays; "Airs …" says when it's listed.
+              const unreleased = pending || !isOpenable(v);
+              const soon = !unreleased && !isReleased(v);
               const playable = !!req && !unreleased;
               const fraction = p && p.duration > 0 ? p.position / p.duration : 0;
               const watched = fraction >= watchedFraction();
@@ -881,7 +954,9 @@ function DeskAnimeEpisodes({
                           <span className="dk-ep-play dk-ep-play-hover" aria-hidden>
                             <IconPlayRing size={34} />
                           </span>
-                          {timeLabel && (
+                          {soon && shortDate ? (
+                            <span className="dk-ep-soon">{shortDate}</span>
+                          ) : timeLabel && (
                             <span className="dk-ep-runtime tabular" aria-hidden>
                               <IconPlay size={9} />
                               {timeLabel}
@@ -903,22 +978,24 @@ function DeskAnimeEpisodes({
                         <strong>
                           {v.title?.trim() || `Episode ${v.episode}`}
                           {unreleased && <span className="dk-ep-upcoming-pill">Upcoming</span>}
-                          {flag?.filler && <span className="dk-ep-badge">Filler</span>}
-                          {flag?.recap && <span className="dk-ep-badge">Recap</span>}
+                          {flag?.filler && <span className="dk-ep-badge" data-kind="filler">Filler</span>}
+                          {flag?.recap && <span className="dk-ep-badge" data-kind="recap">Recap</span>}
                         </strong>
                       </span>
                       {v.overview && <span className="dk-ep-text">{v.overview}</span>}
                       <span className="dk-ep-date tabular">
-                        {unreleased ? (shortDate ? `Coming ${shortDate}` : "Not yet released") : fullDate}
+                        {unreleased ? (shortDate ? `Coming ${shortDate}` : "Not yet released") : soon && fullDate ? `Airs ${fullDate}` : fullDate}
                       </span>
                     </span>
                   </button>
                   {playable && req && pb.meta && (
                     <span className="dk-ep-dl-slot">
                       <DownloadButton item={pb.meta} video={v} className="dk-ep-dl" size={18} />
-                      <button type="button" className="dk-ep-src" aria-label={`Sources for episode ${v.episode}`} title="Choose source" onClick={() => picker.choose(req)}>
-                        <IconSources size={18} />
-                      </button>
+                      <Tip content="Choose source" side="top">
+                        <button type="button" className="dk-ep-src" aria-label={`Sources for episode ${v.episode}`} onClick={() => picker.choose(req)}>
+                          <IconSources size={18} />
+                        </button>
+                      </Tip>
                     </span>
                   )}
                 </li>
@@ -1010,8 +1087,9 @@ function AnimeEpStrip({
         {episodes.map((v) => {
           const p = progress.get(v.id);
           const pending = v.id.startsWith(PENDING_EPISODE);
-          const future = !!v.released && new Date(v.released).getTime() > Date.now();
-          const unreleased = pending || future;
+          // Listed for the coming week: it may be out already (#143), so it plays; "Airs …" says when it's listed.
+          const unreleased = pending || !isOpenable(v);
+          const soon = !unreleased && !isReleased(v);
           const on = !unreleased && !!meta;
           const fraction = p && p.duration > 0 ? p.position / p.duration : 0;
           const watched = fraction >= watchedFraction();
@@ -1035,7 +1113,9 @@ function AnimeEpStrip({
                     <span className="dk-ep-play dk-ep-play-hover" aria-hidden>
                       <IconPlayRing size={40} />
                     </span>
-                    {timeLabel && (
+                    {soon && shortDate ? (
+                      <span className="dk-ep-soon">Airs {shortDate}</span>
+                    ) : timeLabel && (
                       <span className="dk-ep-runtime tabular" aria-hidden>
                         <IconPlay size={10} />
                         {timeLabel}
@@ -1055,20 +1135,22 @@ function AnimeEpStrip({
               {on && meta && (
                 <span className="dk-ep-dl-slot dk-ep-card-tools">
                   <DownloadButton item={meta} video={v} className="dk-ep-dl" size={16} />
-                  <button type="button" className="dk-ep-src" aria-label={`Sources for episode ${v.episode}`} title="Choose source" onClick={() => onSources(v)}>
-                    <IconSources size={16} />
-                  </button>
+                  <Tip content="Choose source" side="top">
+                    <button type="button" className="dk-ep-src" aria-label={`Sources for episode ${v.episode}`} onClick={() => onSources(v)}>
+                      <IconSources size={16} />
+                    </button>
+                  </Tip>
                 </span>
               )}
               <span className="dk-ep-kicker tabular">EPISODE {v.episode}</span>
               <strong className="dk-ep-card-title">
                 {v.title?.trim() || `Episode ${v.episode}`}
-                {flag?.filler && <span className="dk-ep-badge">Filler</span>}
-                {flag?.recap && <span className="dk-ep-badge">Recap</span>}
+                {flag?.filler && <span className="dk-ep-badge" data-kind="filler">Filler</span>}
+                {flag?.recap && <span className="dk-ep-badge" data-kind="recap">Recap</span>}
               </strong>
               {v.overview && <p className="dk-ep-text">{v.overview}</p>}
               <span className="dk-ep-date tabular">
-                {unreleased ? (shortDate ? `Coming ${shortDate}` : "Not yet released") : fullDate}
+                {unreleased ? (shortDate ? `Coming ${shortDate}` : "Not yet released") : soon && fullDate ? `Airs ${fullDate}` : fullDate}
               </span>
             </li>
           );

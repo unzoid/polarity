@@ -1,6 +1,7 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { formatTime } from "../../lib/format";
 import { preloadImage } from "../../lib/net";
+import type { LivePreviewProvider, LivePreviewState } from "../../lib/playback";
 import type { SeekCue, SeekTrack, SkipSegments, Span } from "../../lib/types";
 import { isMpv, type MediaLike, type MpvChapter } from "./mpvMedia";
 
@@ -33,6 +34,7 @@ const SEGMENT_LABEL: Record<SegmentKind, string> = {
 export function Scrubber({
   media: video,
   previews,
+  livePreview,
   span,
   segments,
   active = true,
@@ -47,6 +49,8 @@ export function Scrubber({
   media: MediaLike | null;
   /** Seekr thumbnail track, when the feature is on and the title has one. */
   previews?: SeekTrack | null;
+  /** Keyless native thumbnail fallback (`useLiveThumbs`), used whenever `previews` is absent. */
+  livePreview?: LivePreviewProvider | null;
   /** Whether the timeline is visible on screen; when hidden, the 60fps paint loop sleeps. */
   active?: boolean;
   onSeek: (t: number) => void;
@@ -63,13 +67,19 @@ export function Scrubber({
   const tipWidth = useRef(0);
   const preview = useRef<HTMLDivElement>(null);
   const tile = useRef<HTMLDivElement>(null);
+  const liveImg = useRef<HTMLImageElement>(null);
   const scrubbing = useRef<number | null>(null); // fraction while dragging
+  const dragPointer = useRef<number | null>(null);
   const hoverFrac = useRef<number | null>(null);
   const scrubChangeRef = useRef(onScrubChange);
   scrubChangeRef.current = onScrubChange;
   const [tipText, setTipText] = useState("0:00");
   const [chapters, setChapters] = useState<MpvChapter[]>([]);
   const [dur, setDur] = useState(0);
+  const [liveUnavailable, setLiveUnavailable] = useState(false);
+
+  const usingLive = !previews && !!livePreview && !liveUnavailable;
+  const hasPreview = !!previews || usingLive;
 
   const resolvedSegments = useMemo<SkipSegments | undefined>(() => {
     if (segments) return { ...segments, intro: segments.intro ?? span ?? null };
@@ -130,6 +140,35 @@ export function Scrubber({
     const sheets = [...new Set(previews?.cues.map((c) => c.sheet))];
     sheets.slice(0, 2).forEach(preloadImage);
   }, [previews]);
+
+  // Live keyless thumbnails: write image updates straight to the DOM refs so scrubbing stays zero-render.
+  useEffect(() => {
+    if (previews || !livePreview) {
+      setLiveUnavailable(false);
+      return;
+    }
+    const apply = (s: LivePreviewState) => {
+      if (s.unavailable) {
+        setLiveUnavailable(true);
+        return;
+      }
+      setLiveUnavailable(false);
+      const box = preview.current;
+      const img = liveImg.current;
+      if (box) {
+        box.dataset.loading = s.loading ? "true" : "false";
+        box.dataset.hasFrame = s.frame ? "true" : "false";
+        if (s.frame && s.frame.width > 0 && s.frame.height > 0) {
+          box.style.height = `${Math.round((PREVIEW_W * s.frame.height) / s.frame.width)}px`;
+        }
+      }
+      if (img && s.frame && img.src !== s.frame.dataUrl) {
+        img.src = s.frame.dataUrl;
+      }
+    };
+    apply(livePreview.getState());
+    return livePreview.subscribe(apply);
+  }, [previews, livePreview]);
 
   // Paint loop: runs only while the controls are visible (`active`) and playing (or scrubbing);
   // syncs before paint whenever controls reappear so the playhead is already in place on frame 1.
@@ -222,7 +261,8 @@ export function Scrubber({
     const label = segmentLabelAt(resolvedSegments, t) ?? chapterTitleAt(chapters, t);
     const nextText = label ? `${formatTime(t)} · ${label}` : formatTime(t);
     setTipText((prev) => (prev === nextText ? prev : nextText));
-    showTile(t);
+    if (previews) showTile(t);
+    else if (usingLive) livePreview?.request(t, scrubbing.current != null);
   };
 
   const syncPlayhead = (f: number) => {
@@ -245,7 +285,8 @@ export function Scrubber({
       aria-valuenow={Math.round(video?.currentTime || 0)}
       tabIndex={-1}
       onPointerDown={(e) => {
-        if (e.button !== 0) return;
+        if (e.button !== 0 || dragPointer.current !== null || (e.pointerType === "touch" && !e.isPrimary)) return;
+        dragPointer.current = e.pointerId;
         e.currentTarget.setPointerCapture(e.pointerId);
         const f = fractionAt(e.clientX);
         scrubbing.current = f; // jump to the press point immediately
@@ -255,15 +296,19 @@ export function Scrubber({
         showTip(e.clientX);
       }}
       onPointerMove={(e) => {
-        showTip(e.clientX);
         if (scrubbing.current != null) {
+          if (dragPointer.current !== null && dragPointer.current !== e.pointerId) return;
+          showTip(e.clientX);
           const f = fractionAt(e.clientX);
           scrubbing.current = f;
           syncPlayhead(f);
+          return;
         }
+        showTip(e.clientX);
       }}
       onPointerUp={(e) => {
-        if (scrubbing.current == null) return;
+        if (scrubbing.current == null || (dragPointer.current !== null && dragPointer.current !== e.pointerId)) return;
+        dragPointer.current = null;
         const f = fractionAt(e.clientX);
         e.currentTarget.dataset.scrubbing = "false";
         scrubChangeRef.current?.(false);
@@ -272,13 +317,18 @@ export function Scrubber({
         requestAnimationFrame(() => (scrubbing.current = null));
       }}
       onPointerCancel={(e) => {
+        if (dragPointer.current !== null && dragPointer.current !== e.pointerId) return;
+        dragPointer.current = null;
         const was = scrubbing.current != null;
         scrubbing.current = null;
         e.currentTarget.dataset.scrubbing = "false";
         if (was) scrubChangeRef.current?.(false);
       }}
       onPointerLeave={() => {
-        if (scrubbing.current == null) hoverFrac.current = null;
+        if (scrubbing.current == null) {
+          hoverFrac.current = null;
+          livePreview?.cancel();
+        }
       }}
     >
       <div className="scrubber-track">
@@ -310,10 +360,17 @@ export function Scrubber({
           )}
       </div>
       <div className="scrubber-knob" ref={knob} />
-      <div className="scrubber-tip" data-preview={!!previews} ref={tip}>
-        {previews && (
-          <div className="scrubber-preview" ref={preview} style={{ width: PREVIEW_W, height: initialPreviewH }}>
-            <div className="scrubber-tile" ref={tile} />
+      <div className="scrubber-tip" data-preview={hasPreview} ref={tip}>
+        {hasPreview && (
+          <div
+            className="scrubber-preview"
+            ref={preview}
+            data-live={usingLive || undefined}
+            data-loading={usingLive ? "false" : undefined}
+            data-has-frame={usingLive ? "false" : undefined}
+            style={{ width: PREVIEW_W, height: initialPreviewH }}
+          >
+            {previews ? <div className="scrubber-tile" ref={tile} /> : <img className="scrubber-live-img" ref={liveImg} alt="" draggable={false} />}
           </div>
         )}
         <span className="scrubber-time t-caption tabular">{tipText}</span>

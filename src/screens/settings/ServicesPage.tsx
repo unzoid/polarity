@@ -17,6 +17,7 @@ import { TraktSignIn } from "../../components/settings/TraktSignIn";
 import { SimklImport } from "../../components/settings/SimklImport";
 import { SimklSignIn } from "../../components/settings/SimklSignIn";
 import { SettingRow } from "../../components/settings/SettingRow";
+import { useThumbsAvailable } from "../../components/player/useLiveThumbs";
 import { useFormFactor } from "../../lib/ui";
 import {
   anilistAuthorizeUrl,
@@ -581,11 +582,12 @@ function ArtworkRow(props: Expandable) {
   );
 }
 
-/** Seek-bar thumbnails from Seekr. */
+/** Seek-bar thumbnails: built-in keyless mpv generator with optional Seekr cloud sprites. */
 function PreviewsRow(props: Expandable) {
   const qc = useQueryClient();
   const phone = useFormFactor().form === "phone";
   const { data } = useSettings();
+  const builtIn = useThumbsAvailable();
   const [key, setKey] = useState("");
   useEffect(() => setKey(data?.seekrKey ?? ""), [data?.seekrKey]);
   const verify = useMutation({ mutationFn: (k: string) => api.seekrValidate(k) });
@@ -594,6 +596,7 @@ function PreviewsRow(props: Expandable) {
   if (!data) return null;
 
   const hasKey = !!data.seekrKey;
+  const canShow = hasKey || builtIn;
   const saved = (data.seekrKey ?? "") === key.trim();
   const status = verify.isPending
     ? "Checking…"
@@ -605,10 +608,12 @@ function PreviewsRow(props: Expandable) {
           ? "Couldn't reach Seekr. Check your connection."
           : null;
 
+  const caption = hasKey ? (builtIn ? "Seekr · built-in fallback" : "Seekr") : builtIn ? "Built-in (mpv)" : "Seekr";
+
   const toggle = (
     <label className="settings-expand-toggle">
       <span>Show previews</span>
-      <Switch checked={hasKey && data.seekPreviews} disabled={!hasKey} onChange={(on) => save.mutate({ seekPreviews: on })} />
+      <Switch checked={canShow && data.seekPreviews} disabled={!canShow} onChange={(on) => save.mutate({ seekPreviews: on })} />
     </label>
   );
 
@@ -616,12 +621,16 @@ function PreviewsRow(props: Expandable) {
     <ExpandRow
       icon={Grid}
       title="Timeline previews"
-      caption="Seekr"
-      value={hasKey && data.seekPreviews ? "On" : "Off"}
+      caption={caption}
+      value={canShow && data.seekPreviews ? "On" : "Off"}
       {...props}
     >
-      <p className="settings-expand-text">Key from seekr.tv.</p>
-      {phone && hasKey && toggle}
+      <p className="settings-expand-text">
+        {builtIn
+          ? "Generated locally from the video. Add an optional key from seekr.tv for instant sprite sheets."
+          : "Key from seekr.tv."}
+      </p>
+      {phone && canShow && toggle}
       <form
         className="settings-expand-form"
         onSubmit={(e) => {

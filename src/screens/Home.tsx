@@ -430,7 +430,7 @@ function useHeroSwipe(enabled: boolean, step: (dir: 1 | -1) => void, swiped: Rea
   const reset = (el: HTMLElement | null) => {
     if (!el) return;
     delete el.dataset.dragging;
-    el.style.removeProperty("--hero-drag-x");
+    el.style.removeProperty("transform");
   };
   return {
     onPointerDown: (e: React.PointerEvent<HTMLElement>) => {
@@ -451,6 +451,9 @@ function useHeroSwipe(enabled: boolean, step: (dir: 1 | -1) => void, swiped: Rea
         }
         s.tracking = true;
         swiped.current = true;
+        try {
+          e.currentTarget.setPointerCapture(e.pointerId);
+        } catch {}
         if (!prefersReducedMotion()) e.currentTarget.dataset.dragging = "";
       }
       const dt = e.timeStamp - s.lastT;
@@ -463,7 +466,7 @@ function useHeroSwipe(enabled: boolean, step: (dir: 1 | -1) => void, swiped: Rea
       if (!prefersReducedMotion()) {
         const w = e.currentTarget.offsetWidth || 360;
         const follow = rubberband(dx, w, 0.28);
-        e.currentTarget.style.setProperty("--hero-drag-x", `${follow.toFixed(1)}px`);
+        e.currentTarget.style.transform = `translate3d(${follow.toFixed(1)}px, 0, 0)`;
       }
     },
     onPointerUp: (e: React.PointerEvent<HTMLElement>) => {

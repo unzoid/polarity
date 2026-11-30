@@ -3,11 +3,12 @@ import { DownloadButton } from "../components/DownloadButton";
 import { Info, Instant } from "../components/icons";
 import { Img } from "../components/Img";
 import { isMpv, type MediaLike } from "../components/player/mpvMedia";
-import type { OptionColumn, OptionItem } from "../components/player/OptionsOverlay";
+import type { OptionItem } from "../components/player/OptionsOverlay";
 import { VideoBackdrop } from "../components/player/VideoBackdrop";
 import { SourceFilterBar } from "../components/SourceFilters";
 import { useSourceRowPress } from "../components/SourceInfo";
 import { StillPlaceholder } from "../components/StillPlaceholder";
+import { Tip } from "../components/ui/Tooltip";
 import { airLabel, formatRemaining, shortRuntime } from "../lib/format";
 import { episodeState, watchedFraction } from "../lib/library";
 import { os } from "../lib/platform";
@@ -192,9 +193,11 @@ function DeskSheet({
             cropFilter="blur(14px) saturate(92%)"
           />
         )}
-        <button type="button" className="dk-pl-sheet-close" onClick={onClose} aria-label="Close" title="Close (Esc)">
-          <IconPlayerClose size={side === "bottom" ? 19 : 21} stroke={1.75} />
-        </button>
+        <Tip content="Close" shortcut="Esc" side="bottom">
+          <button type="button" className="dk-pl-sheet-close" onClick={onClose} aria-label="Close">
+            <IconPlayerClose size={side === "bottom" ? 19 : 21} stroke={1.75} />
+          </button>
+        </Tip>
         {children}
       </div>
     </div>
@@ -237,7 +240,7 @@ function DeskSpeedSheet({
   };
 
   const onPointerDown = (e: PointerEvent<HTMLDivElement>) => {
-    if (e.button !== 0) return;
+    if (e.button !== 0 || (e.pointerType === "touch" && !e.isPrimary)) return;
     e.currentTarget.setPointerCapture(e.pointerId);
     e.currentTarget.dataset.drag = "";
     pick(e.clientX);
@@ -246,7 +249,9 @@ function DeskSpeedSheet({
     if (e.currentTarget.hasPointerCapture(e.pointerId)) pick(e.clientX);
   };
   const onPointerUp = (e: PointerEvent<HTMLDivElement>) => {
-    delete e.currentTarget.dataset.drag;
+    if (e.currentTarget.hasPointerCapture(e.pointerId)) {
+      delete e.currentTarget.dataset.drag;
+    }
   };
   const onKeyDown = (e: KeyboardEvent<HTMLDivElement>) => {
     const to =
@@ -443,17 +448,18 @@ function DeskTracksSheet({
             <div className="dk-pl-tracks-head">
               <h2 className="dk-pl-tracks-title">Audio</h2>
               {canAudioSettings && (
-                <button
-                  type="button"
-                  className="dk-pl-tune-btn"
-                  aria-pressed={audioSettingsOpen}
-                  aria-label="Audio settings"
-                  title={audioSettingsOpen ? "Back to audio tracks" : "Audio settings"}
-                  onClick={onToggleAudioSettings}
-                >
-                  <IconTune size={16} />
-                  <span>{audioSettingsOpen ? "Tracks" : "Sound"}</span>
-                </button>
+                <Tip content={audioSettingsOpen ? "Back to audio tracks" : "Audio settings"} side="top">
+                  <button
+                    type="button"
+                    className="dk-pl-tune-btn"
+                    aria-pressed={audioSettingsOpen}
+                    aria-label="Audio settings"
+                    onClick={onToggleAudioSettings}
+                  >
+                    <IconTune size={16} />
+                    <span>{audioSettingsOpen ? "Tracks" : "Sound"}</span>
+                  </button>
+                </Tip>
               )}
             </div>
             {audioSettingsOpen ? (
@@ -492,17 +498,18 @@ function DeskTracksSheet({
         <section className="dk-pl-tracks-col" data-wide={subSettingsOpen || undefined}>
           <div className="dk-pl-tracks-head">
             <h2 className="dk-pl-tracks-title">{subSettingsOpen ? "Subtitle Style" : "Subtitles"}</h2>
-            <button
-              type="button"
-              className="dk-pl-tune-btn"
-              aria-pressed={subSettingsOpen}
-              aria-label="Subtitle settings"
-              title={subSettingsOpen ? "Back to subtitles" : "Subtitle style & delay"}
-              onClick={onToggleSubSettings}
-            >
-              <IconTune size={16} />
-              <span>{subSettingsOpen ? "Tracks" : "Style"}</span>
-            </button>
+            <Tip content={subSettingsOpen ? "Back to subtitles" : "Subtitle style & delay"} side="top">
+              <button
+                type="button"
+                className="dk-pl-tune-btn"
+                aria-pressed={subSettingsOpen}
+                aria-label="Subtitle settings"
+                onClick={onToggleSubSettings}
+              >
+                <IconTune size={16} />
+                <span>{subSettingsOpen ? "Tracks" : "Style"}</span>
+              </button>
+            </Tip>
           </div>
           {subSettingsOpen ? (
             <div className="dk-pl-tracks-scroll dk-pl-settings-body">
@@ -662,16 +669,17 @@ function DeskEpisodesSheet({
           <span className="dk-pl-season-pill dk-pl-season-static">{seasonLabel}</span>
         )}
           {!local && (
-            <button
-              type="button"
-              className="dk-pl-head-icon"
-              aria-pressed={shuffling}
-              aria-label="Shuffle"
-              title={shuffling ? "Shuffle is on" : "Shuffle episodes"}
-              onClick={onToggleShuffle}
-            >
-              <IconShuffle size={18} />
-            </button>
+            <Tip content={shuffling ? "Shuffle is on" : "Shuffle episodes"} side="top">
+              <button
+                type="button"
+                className="dk-pl-head-icon"
+                aria-pressed={shuffling}
+                aria-label="Shuffle"
+                onClick={onToggleShuffle}
+              >
+                <IconShuffle size={18} />
+              </button>
+            </Tip>
           )}
         </div>
 
@@ -880,20 +888,21 @@ function DeskSourceRow({ item: o, selected, onSelect }: { item: OptionItem; sele
         )}
       </button>
       {o.onInfo && (
-        <button
-          type="button"
-          className="dk-pl-src-info"
-          aria-label="Source info"
-          title="Source info"
-          onPointerDown={(e) => e.stopPropagation()}
-          onClick={(e) => {
-            e.stopPropagation();
-            const row = e.currentTarget.previousElementSibling as HTMLElement;
-            o.onInfo?.(row);
-          }}
-        >
-          <Info size={18} />
-        </button>
+        <Tip content="Source info" side="left">
+          <button
+            type="button"
+            className="dk-pl-src-info"
+            aria-label="Source info"
+            onPointerDown={(e) => e.stopPropagation()}
+            onClick={(e) => {
+              e.stopPropagation();
+              const row = e.currentTarget.previousElementSibling as HTMLElement;
+              o.onInfo?.(row);
+            }}
+          >
+            <Info size={18} />
+          </button>
+        </Tip>
       )}
     </div>
   );
@@ -954,33 +963,26 @@ function DeskSleepSheet({
   );
 }
 
-/** Watch Party right drawer: hosts existing PartyStart / PartyRoomPane / PartySettingsPane in Netflix dark sheet. */
+/** Watch Party right drawer: the desk's own panel (DeskParty.tsx) under the drawer's title. */
 function DeskPartySheet({
   open,
   instant,
   media,
   onClose,
-  columns,
+  panel,
 }: {
   open: boolean;
   instant: boolean;
   media: MediaLike | null;
   onClose: () => void;
-  columns: OptionColumn[];
+  panel: ReactNode;
 }) {
   return (
     <DeskSheet open={open} side="right" kind="party" label="Watch Party" media={media} instant={instant} onClose={onClose}>
       <div className="dk-pl-drawer-head">
         <h2 className="dk-pl-drawer-title">Watch Party</h2>
       </div>
-      <div className="dk-pl-ep-scroll dk-pl-party-body">
-        {columns.map((col) => (
-          <section key={col.title} className="dk-pl-party-sec">
-            {!col.titleHidden && <h3 className="dk-pl-party-heading">{col.title}</h3>}
-            {col.content}
-          </section>
-        ))}
-      </div>
+      <div className="dk-pl-ep-scroll">{panel}</div>
     </DeskSheet>
   );
 }
@@ -1048,7 +1050,8 @@ export interface DeskPlayerSheetsProps {
   onSelectSource: (id: string) => void;
   // Watch Party
   canParty: boolean;
-  partyColumns: OptionColumn[];
+  /** The Watch Party drawer's content (DeskPartyPanel). */
+  partyPanel: ReactNode;
 }
 
 export function DeskPlayerSheets(props: DeskPlayerSheetsProps) {
@@ -1142,7 +1145,7 @@ export function DeskPlayerSheets(props: DeskPlayerSheetsProps) {
           instant={instant}
           media={media}
           onClose={onClose}
-          columns={props.partyColumns}
+          panel={props.partyPanel}
         />
       )}
     </>

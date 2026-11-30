@@ -1,8 +1,10 @@
+import { useState } from "react";
 import type { MetaPreview } from "../../lib/types";
 import { useTraktNotSent, useTraktRating } from "../../lib/trakt";
 import { Check, Star, Trash } from "../icons";
 import { buttonClass } from "../ui/Button";
 import { MenuHeader, MenuItem, MenuPopup, MenuRoot, MenuSeparator, MenuTrigger } from "../ui/Menu";
+import { Tip } from "../ui/Tooltip";
 
 const SCALE = [10, 9, 8, 7, 6, 5, 4, 3, 2, 1];
 
@@ -13,14 +15,17 @@ const SCALE = [10, 9, 8, 7, 6, 5, 4, 3, 2, 1];
  */
 export function TraktRating({ item }: { item: MetaPreview }) {
   const r = useTraktRating(item);
+  const [open, setOpen] = useState(false);
   if (!r) return null;
   const label = r.rating ? `Your Trakt rating: ${r.rating} of 10` : "Rate on Trakt";
   return (
-    <MenuRoot modal={false}>
-      <MenuTrigger className={buttonClass("glass", !r.rating, "trakt-rating")} aria-label={label} title={label}>
-        <Star size={r.rating ? 18 : 20} />
-        {r.rating ? <span className="tabular">{r.rating}</span> : null}
-      </MenuTrigger>
+    <MenuRoot modal={false} open={open} onOpenChange={setOpen}>
+      <Tip content={label} side="top" disabled={open}>
+        <MenuTrigger className={buttonClass("glass", !r.rating, "trakt-rating")} aria-label={label}>
+          <Star size={r.rating ? 18 : 20} />
+          {r.rating ? <span className="tabular">{r.rating}</span> : null}
+        </MenuTrigger>
+      </Tip>
       <MenuPopup side="bottom" align="center" sideOffset={8} collisionPadding={12} aria-label="Rate on Trakt">
         <MenuHeader title="Rate on Trakt" detail="1 to 10" />
         {SCALE.map((n) => (

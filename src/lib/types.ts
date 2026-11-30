@@ -549,7 +549,7 @@ export interface InstalledAddon {
   disabled?: boolean;
 }
 
-export type EpisodeLayout = "row" | "list";
+export type EpisodeLayout = "row" | "list" | "grid";
 
 /** Per-feature toggles for TMDB metadata when a TMDB API key is set. */
 export interface TmdbModules {
@@ -715,6 +715,15 @@ export interface SeekTrack {
   cues: SeekCue[];
   sourceDurationMs: number;
 }
+
+/** Why keyless native scrub thumbnails (`polar_player::thumbs::ThumbUnavailable`) cannot run on this load. */
+export type ThumbUnavailable = "this-device" | "no-reader" | "no-source" | "torrent" | "live" | "not-opened" | "no-seeking" | "stopped";
+
+/** Wire response from `mpv_thumb` (`polar_player::thumbs::ThumbResponse`). */
+export type ThumbResponse =
+  | { status: "ready"; dataUrl: string; width: number; height: number; pts: number; bucket: number }
+  | { status: "superseded" }
+  | { status: "unavailable"; reason: ThumbUnavailable };
 
 /** A timed segment, in seconds. */
 export interface Span {

@@ -34,7 +34,7 @@ export function DeskSection({ type, catalog, genre, addon, onBack, chrome }: { t
 
   const listName = d.own ? catalogTitle(d.own) : d.catalogLabel;
   const kind = type === "movie" ? "Movies" : "Shows";
-  const title = d.genre ? `${d.genre} ${kind}` : kind;
+  const title = d.genre ? `${d.genre} ${kind}` : listName !== kind && !listName.includes(kind) ? `${listName} ${kind}` : listName;
   const listOptions = [...CATALOGS.map((c) => ({ id: `polarity:${c.id}`, label: c.label })), ...d.lists.map((c) => ({ id: `addon:${catalogKey(c)}`, label: catalogTitle(c) }))];
 
   const end = useRef<HTMLDivElement>(null);
@@ -52,31 +52,48 @@ export function DeskSection({ type, catalog, genre, addon, onBack, chrome }: { t
       <path d="M2 4.2h8L6 8.6z" fill="currentColor" />
     </svg>
   );
+  const chips = (
+    <>
+      <button type="button" className="dk-chip" aria-pressed={!!d.own || d.catalog !== "trending" || undefined} onClick={() => setChoosing("list")}>
+        {listName}
+        {caret}
+      </button>
+      {d.genres.length > 0 && (
+        <button type="button" className="dk-chip" aria-pressed={!!d.genre || undefined} onClick={() => setChoosing("genre")}>
+          {d.genre ?? "All Genres"}
+          {caret}
+        </button>
+      )}
+    </>
+  );
   const tintStyle = tint ? ({ "--tint-dark": tint.dark, "--tint-light": tint.light } as CSSProperties) : undefined;
   return (
     <div className="dk-page dk-section">
-      <header className="dk-bar dk-center-bar" ref={bar} data-tauri-drag-region>
-        <div className="dk-bar-bg" style={tintStyle} aria-hidden />
-        <button type="button" className="dk-round dk-back" aria-label="Back" onClick={onBack}>
-          <IconBack size={22} stroke={2.2} />
-        </button>
-        <h1 className="dk-bar-title dk-center-title">{title}</h1>
-        {chrome === "tabs" ? <BarActions /> : <span className="dk-round-spacer" aria-hidden />}
-      </header>
+      {chrome === "tabs" && (
+        <header className="dk-bar dk-center-bar" ref={bar} data-tauri-drag-region>
+          <div className="dk-bar-bg" style={tintStyle} aria-hidden />
+          <button type="button" className="dk-round dk-back" aria-label="Back" onClick={onBack}>
+            <IconBack size={22} stroke={2.2} />
+          </button>
+          <h1 className="dk-bar-title dk-center-title">{title}</h1>
+          <BarActions />
+        </header>
+      )}
       <div className="dk-scroll" ref={scroller}>
         <div className="dk-tint" style={tintStyle} aria-hidden />
-        <nav className="dk-chips" aria-label="Filter">
-          <button type="button" className="dk-chip" aria-pressed={!!d.own || d.catalog !== "trending" || undefined} onClick={() => setChoosing("list")}>
-            {listName}
-            {caret}
-          </button>
-          {d.genres.length > 0 && (
-            <button type="button" className="dk-chip" aria-pressed={!!d.genre || undefined} onClick={() => setChoosing("genre")}>
-              {d.genre ?? "All Genres"}
-              {caret}
+        {chrome === "nav" ? (
+          <div className="dk-head dk-sec-head">
+            <button type="button" className="dk-round dk-head-back" aria-label="Back" onClick={onBack}>
+              <IconBack size={20} stroke={2.2} />
             </button>
-          )}
-        </nav>
+            <h1 className="dk-head-name">{title}</h1>
+            <div className="dk-sec-controls">{chips}</div>
+          </div>
+        ) : (
+          <nav className="dk-chips" aria-label="Filter">
+            {chips}
+          </nav>
+        )}
         {featured.length > 0 ? (
           <Billboard key={`${d.own ? catalogKey(d.own) : d.catalog}:${d.genre ?? ""}`} items={featured} onShown={setShown} kicker={(i) => `#${i + 1} in ${d.genre ?? listName}`} />
         ) : (

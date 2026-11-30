@@ -204,16 +204,32 @@ export function Carousel({
     return () => window.clearTimeout(t);
   }, [index, tick, items.length, go]);
 
-  // A sideways swipe turns it; the art follows the finger at a third of its speed until it's let go.
+  // A sideways swipe turns it; the art follows the finger directly (leaf elements, never a parent CSS variable)
+  // with rubberband resistance, multi-touch filtering, and flick-velocity dismissal.
   useEffect(() => {
     const el = card.current;
     if (!el || items.length < 2) return;
+    let touchId: number | null = null;
     let x0 = 0;
     let y0 = 0;
     let dx = 0;
+    let lastX = 0;
+    let lastT = 0;
+    let vx = 0;
     let state: "idle" | "maybe" | "drag" = "idle";
     let moveBound = false;
-    const set = (v: number) => el.style.setProperty("--drag", `${v.toFixed(1)}px`);
+    const setArtShift = (v: number | null) => {
+      const arts = el.querySelectorAll<HTMLElement>(".ph-hero-art");
+      const val = v === null ? "" : `${v.toFixed(1)}px 0`;
+      for (const art of arts) art.style.translate = val;
+    };
+    const findTouch = (list: TouchList) => {
+      if (touchId === null) return null;
+      for (let i = 0; i < list.length; i++) {
+        if (list[i].identifier === touchId) return list[i];
+      }
+      return null;
+    };
     const bindMove = () => {
       if (moveBound) return;
       moveBound = true;
@@ -226,22 +242,37 @@ export function Carousel({
     };
     const start = (e: TouchEvent) => {
       touching.current = true;
+      if (e.touches.length !== 1) {
+        if (state === "drag") {
+          delete el.dataset.dragging;
+          setArtShift(null);
+        }
+        touchId = null;
+        state = "idle";
+        unbindMove();
+        return;
+      }
       unbindMove();
-      if (e.touches.length !== 1) return;
-      x0 = e.touches[0].clientX;
-      y0 = e.touches[0].clientY;
+      const t = e.touches[0];
+      touchId = t.identifier;
+      x0 = lastX = t.clientX;
+      y0 = t.clientY;
+      lastT = performance.now();
       dx = 0;
+      vx = 0;
       state = "maybe";
       bindMove();
     };
     const move = (e: TouchEvent) => {
-      if (state === "idle") return;
-      const t = e.touches[0];
+      if (state === "idle" || e.touches.length !== 1) return;
+      const t = findTouch(e.touches);
+      if (!t) return;
       const mx = t.clientX - x0;
       const my = t.clientY - y0;
       if (state === "maybe") {
         if (Math.abs(my) > 10 && Math.abs(my) > Math.abs(mx)) {
           state = "idle";
+          touchId = null;
           unbindMove();
           return;
         }
@@ -250,17 +281,32 @@ export function Carousel({
         el.dataset.dragging = "";
       }
       e.preventDefault();
+      const now = performance.now();
+      const dt = now - lastT;
+      if (dt > 0) {
+        const inst = (t.clientX - lastX) / dt;
+        vx = vx === 0 ? inst : inst * 0.65 + vx * 0.35;
+        lastX = t.clientX;
+        lastT = now;
+      }
       dx = mx;
-      set(mx * 0.35);
+      const w = el.offsetWidth || 360;
+      const damp = (mx * w * 0.35) / (w + 0.35 * Math.abs(mx));
+      setArtShift(damp);
     };
-    const end = () => {
+    const end = (e: TouchEvent) => {
+      if (touchId !== null && findTouch(e.touches)) return;
       unbindMove();
       touching.current = false;
+      touchId = null;
       setTick((n) => n + 1);
       if (state === "drag") {
         delete el.dataset.dragging;
-        set(0);
-        if (Math.abs(dx) > 48) go(dx < 0 ? 1 : -1);
+        setArtShift(null);
+        const stale = performance.now() - lastT > 80;
+        const speed = stale ? 0 : Math.abs(vx);
+        const reversed = !stale && vx !== 0 && Math.sign(vx) !== Math.sign(dx) && speed > 0.11;
+        if (!reversed && (Math.abs(dx) > 48 || (Math.abs(dx) > 16 && speed > 0.11))) go(dx < 0 ? 1 : -1);
       }
       state = "idle";
     };

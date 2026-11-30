@@ -16,6 +16,7 @@
 //!   * [`now_playing`]: when the system's Now Playing controls hear where playback is (#461).
 //!   * [`video_path`]: one log line on how mpv decodes and draws the video (#416).
 //!   * [`shots`]: the file names of screenshots the viewer saves.
+//!   * [`thumbs`]: keyless native scrub thumbnail quantization, LRU cache and circuit breaker.
 //!   * [`external`]: other players a video can be handed to, and their command lines.
 
 pub mod allow;
@@ -30,6 +31,7 @@ pub mod now_playing;
 pub mod png;
 pub mod sampler;
 pub mod shots;
+pub mod thumbs;
 pub mod tune;
 pub mod turns;
 pub mod video_path;

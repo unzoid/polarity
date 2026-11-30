@@ -232,8 +232,8 @@ export function Sheet({
               className="sheet-body"
               // Scrolling the list at half height, or pushing it up, brings the rest of it up first, as iOS's sheets do.
               onScroll={medium ? (e) => e.currentTarget.scrollTop > 0 && rest("large") : undefined}
-              onTouchStart={medium ? (e) => (touchY.current = e.touches[0].clientY) : undefined}
-              onTouchMove={medium ? (e) => touchY.current - e.touches[0].clientY > 10 && rest("large") : undefined}
+              onTouchStart={medium ? (e) => { if (e.touches.length === 1) touchY.current = e.touches[0].clientY; } : undefined}
+              onTouchMove={medium ? (e) => e.touches.length === 1 && touchY.current - e.touches[0].clientY > 10 && rest("large") : undefined}
             >
               {children}
             </div>

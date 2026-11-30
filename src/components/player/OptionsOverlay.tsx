@@ -6,6 +6,7 @@ import { Still } from "../StillPlaceholder";
 import { VideoBackdrop } from "./VideoBackdrop";
 import { railInset } from "./EpisodeRail";
 import { IconButton } from "../ui/Button";
+import { Tip } from "../ui/Tooltip";
 import { isMpv, type MediaLike } from "./mpvMedia";
 import { os } from "../../lib/platform";
 import { missMargin, prefersReducedMotion, useFormFactor, useLayer } from "../../lib/ui";
@@ -303,9 +304,11 @@ export function OptionsOverlay({
       {!beside && !docked && !live && !(os === "android" && isMpv(media)) && <VideoBackdrop media={media} />}
       {!beside && !docked && !live && <div className="options-shade" aria-hidden />}
       {!docked && (
-        <IconButton variant="player" className="options-close" onClick={onClose} label="Close" title="Close (Esc)">
-          <Close size={26} />
-        </IconButton>
+        <Tip content="Close" shortcut="Esc" side="bottom">
+          <IconButton variant="player" className="options-close" onClick={onClose} label="Close">
+            <Close size={26} />
+          </IconButton>
+        </Tip>
       )}
       <div className="options-columns" data-count={visibleColumns.length}>
         {/* Docked: the menu is a pane of frosted glass over the picture: a blurred copy of just the part of the frame
@@ -492,18 +495,19 @@ function Row({ item: o, selected, onSelect }: { item: OptionItem; selected: bool
   return (
     <div className="options-item-wrap">
       {row}
-      <button
-        className="options-info"
-        aria-label="Source info"
-        title="Source info"
-        onPointerDown={(e) => e.stopPropagation()}
-        onClick={(e) => {
-          e.stopPropagation();
-          o.onInfo?.(e.currentTarget.previousElementSibling as HTMLElement);
-        }}
-      >
-        <Info size={20} />
-      </button>
+      <Tip content="Source info" side="left">
+        <button
+          className="options-info"
+          aria-label="Source info"
+          onPointerDown={(e) => e.stopPropagation()}
+          onClick={(e) => {
+            e.stopPropagation();
+            o.onInfo?.(e.currentTarget.previousElementSibling as HTMLElement);
+          }}
+        >
+          <Info size={20} />
+        </button>
+      </Tip>
     </div>
   );
 }

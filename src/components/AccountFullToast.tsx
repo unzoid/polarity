@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { onAccountFull } from "../lib/account/accountFull";
 import type { AccountError } from "../lib/account/backend";
-import { usePresence } from "../lib/ui";
+import { usePresence, useVisibleTimeout } from "../lib/ui";
 import { Close } from "./icons";
 import { SAVE_FAILURE_MS, TOAST_OUT_MS } from "./StoreProblemToast";
 import { IconButton } from "./ui/Button";
@@ -22,11 +22,7 @@ export function AccountFullToast({ tv }: { tv: boolean }) {
   }
   const paused = hovered || focused;
   useEffect(() => onAccountFull(setFull), []);
-  useEffect(() => {
-    if (!full || paused) return;
-    const t = setTimeout(() => setFull(null), SAVE_FAILURE_MS);
-    return () => clearTimeout(t);
-  }, [full, paused]);
+  useVisibleTimeout(!!full, SAVE_FAILURE_MS, () => setFull(null), { paused, resetKey: full });
   const { shown, leaving } = usePresence(full, TOAST_OUT_MS);
   if (!shown) return null;
   const dismiss = (

@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { Close, Search } from "../icons";
+import { Tip } from "./Tooltip";
 
 /**
  * A search that waits as a round glass button among a toolbar's pills and opens
@@ -39,19 +40,20 @@ export function ExpandingSearch({
 
   return (
     <div ref={box} className={className ? `expanding-search ${className}` : "expanding-search"} data-open={open}>
-      <button
-        type="button"
-        className="expanding-search-icon"
-        aria-label={label}
-        title={label}
-        tabIndex={open ? -1 : 0}
-        onClick={() => {
-          setOpen(true);
-          input.current?.focus();
-        }}
-      >
-        <Search size={16} />
-      </button>
+      <Tip content={label} side="top" disabled={open}>
+        <button
+          type="button"
+          className="expanding-search-icon"
+          aria-label={label}
+          tabIndex={open ? -1 : 0}
+          onClick={() => {
+            setOpen(true);
+            input.current?.focus();
+          }}
+        >
+          <Search size={16} />
+        </button>
+      </Tip>
       <input
         ref={input}
         value={value}
@@ -69,18 +71,20 @@ export function ExpandingSearch({
         tabIndex={open ? 0 : -1}
       />
       {open && value && (
-        <button
-          type="button"
-          className="expanding-search-clear"
-          aria-label="Clear search"
-          onMouseDown={(e) => e.preventDefault()}
-          onClick={() => {
-            onChange("");
-            input.current?.focus();
-          }}
-        >
-          <Close size={14} />
-        </button>
+        <Tip content="Clear search" shortcut="Esc" side="top">
+          <button
+            type="button"
+            className="expanding-search-clear"
+            aria-label="Clear search"
+            onMouseDown={(e) => e.preventDefault()}
+            onClick={() => {
+              onChange("");
+              input.current?.focus();
+            }}
+          >
+            <Close size={14} />
+          </button>
+        </Tip>
       )}
     </div>
   );

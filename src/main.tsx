@@ -23,6 +23,7 @@ import "./styles/ui/empty-state.css";
 import "./styles/ui/skeleton.css";
 import "./styles/ui/toast.css";
 import "./styles/ui/menu.css";
+import "./styles/ui/tooltip.css";
 import "./styles/ui/layer.css";
 import "./styles/title/poster-grid.css";
 import "./styles/title/playlist-checklist.css";

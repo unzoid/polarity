@@ -107,13 +107,13 @@ export function DeskHome({ view, onView, chrome }: { view: HomeView; onView: (v:
           ) : items === undefined ? (
             <div className="dk-billboard dk-skeleton" aria-hidden />
           ) : null}
-          <div className="dk-rows">
-            {view.kind === "all" && (settings?.showContinueWatching ?? true) && <ContinueRow />}
-            {view.kind !== "genre" && addonRows.filter((c) => !typed || c.type === typed).map((c) => <AddonRow key={catalogKey(c)} catalog={c} />)}
-            {rows.map(({ shelf, exclude }, i) => (
-              <ShelfRow key={shelfKey(shelf).join("/")} shelf={shelf} shape={i % 2 === 1 ? "landscape" : "poster"} eager={i < EAGER} exclude={exclude} />
-            ))}
-          </div>
+          <HomeShelves
+            showContinue={view.kind === "all" && (settings?.showContinueWatching ?? true)}
+            showAddons={view.kind !== "genre"}
+            typed={typed}
+            addonRows={addonRows}
+            rows={rows}
+          />
         </div>
       </div>
       {everChose && (
@@ -377,15 +377,43 @@ function BillboardBody({ item, kicker }: { item: MetaPreview; kicker?: string })
   );
 }
 
+/** Memoized shelf stack so hero slide & tint changes never diff or re-render rows below. */
+const HomeShelves = memo(function HomeShelves({
+  showContinue,
+  showAddons,
+  typed,
+  addonRows,
+  rows,
+}: {
+  showContinue: boolean;
+  showAddons: boolean;
+  typed?: ContentType;
+  addonRows: AddonCatalog[];
+  rows: { shelf: Shelf; exclude: Set<string> }[];
+}) {
+  return (
+    <div className="dk-rows">
+      {showContinue && <ContinueRow />}
+      {showAddons && addonRows.filter((c) => !typed || c.type === typed).map((c) => <AddonRow key={catalogKey(c)} catalog={c} />)}
+      {rows.map(({ shelf, exclude }, i) => (
+        <ShelfRow key={shelfKey(shelf).join("/")} shelf={shelf} shape={i % 2 === 1 ? "landscape" : "poster"} eager={i < EAGER} exclude={exclude} />
+      ))}
+    </div>
+  );
+});
+
 const ShelfRow = memo(function ShelfRow({ shelf, shape, eager, exclude }: { shelf: Shelf; shape: "poster" | "landscape"; eager: boolean; exclude: Set<string> }) {
   const [ref, near] = useNearViewport<HTMLDivElement>(eager);
   const { items, skip } = useShelfItems(shelf, near, exclude);
   useOffscreenMark(ref, !items && !skip);
   const { navigate } = useNavigation();
   const to = shelfRoute(shelf);
+  const onMore = useCallback(() => {
+    if (to) navigate(to);
+  }, [navigate, to]);
   return (
     <div ref={ref} className="dk-row-slot" data-shape={shape}>
-      {!skip && <Row title={shelf.title} items={items} shape={shape} onMore={to && (() => navigate(to))} />}
+      {!skip && <Row title={shelf.title} items={items} shape={shape} onMore={to ? onMore : undefined} />}
     </div>
   );
 });
@@ -396,11 +424,13 @@ const AddonRow = memo(function AddonRow({ catalog }: { catalog: AddonCatalog }) 
   const data = useBrowseVisible(useListable(found));
   useOffscreenMark(ref, !data && !isError);
   const { navigate } = useNavigation();
+  const onMore = useCallback(
+    () => navigate({ name: "discover", type: catalog.type, catalog: catalog.id, addon: catalog.addon }),
+    [navigate, catalog.type, catalog.id, catalog.addon],
+  );
   return (
     <div ref={ref} className="dk-row-slot" data-addon-row={catalog.id}>
-      {!isError && !(data && !data.length) && (
-        <Row title={catalogTitle(catalog)} items={data} onMore={() => navigate({ name: "discover", type: catalog.type, catalog: catalog.id, addon: catalog.addon })} />
-      )}
+      {!isError && !(data && !data.length) && <Row title={catalogTitle(catalog)} items={data} onMore={onMore} />}
     </div>
   );
 });

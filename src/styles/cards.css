@@ -31,8 +31,7 @@
   cursor: pointer;
   /* Up and down still scroll the page; sideways is the card's swipe. */
   touch-action: pan-y;
-  /* Continuous touch drag follow (useHeroSwipe) with smooth spring-like settle back to center. */
-  transform: translate3d(var(--hero-drag-x, 0px), 0, 0);
+  /* Continuous touch drag follow (useHeroSwipe) with smooth settle back to center. */
   transition: transform 280ms var(--ease-out);
   /* A fine light outline, as Netflix's card has; no drop shadow in dark mode, which read as a vignette on the coloured page. */
   box-shadow: 0 0 0 1px rgb(var(--ink) / 0.16);
@@ -1635,8 +1634,10 @@ video.trailer-video {
   opacity: 0;
   white-space: nowrap;
 }
-.cw-edit:hover .cw-edit-actions:not([data-editing]) .cw-edit-hint {
-  opacity: 1;
+@media (hover: hover) and (pointer: fine) {
+  .cw-edit:hover .cw-edit-actions:not([data-editing]) .cw-edit-hint {
+    opacity: 1;
+  }
 }
 .cw-edit-hint kbd {
   padding: 0.05rem 0.375rem;

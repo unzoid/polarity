@@ -3,6 +3,7 @@ import { useEffect, useState, useSyncExternalStore, type ReactNode } from "react
 import { Avatar } from "../components/Avatar";
 import { Calendar, OpenFile, Users, WatchParty } from "../components/icons";
 import { ProfileMenu, reportProblem } from "../components/ProfileMenu";
+import { Tip } from "../components/ui/Tooltip";
 import { useAccount } from "../lib/account";
 import { hasPin } from "../lib/account/profileRules";
 import { friendsAvailable, setFriendsOpen, useFriends } from "../lib/friends";
@@ -56,21 +57,28 @@ export function ProfileButton() {
       <span className="dk-profile-legacy" aria-hidden inert>
         <ProfileMenu />
       </span>
-      <button
-        type="button"
-        className="dk-profile-btn"
-        aria-label={waiting ? `Profiles (${waiting} waiting)` : "Profiles"}
-        aria-haspopup="dialog"
-        aria-expanded={open}
-        // A click that closed it (outside press) mustn't open it again at once.
-        onClick={() => performance.now() - closedAt > 250 && setOpen(!opened)}
+      <Tip
+        content={waiting ? `${me?.name ?? "Profiles"} · ${waiting} waiting` : (me?.name ?? "Profiles")}
+        side="bottom"
+        align="end"
+        disabled={open}
       >
-        <Avatar id={me?.avatar ?? "guest"} />
-        {waiting > 0 && <span className="dk-profile-badge" aria-hidden />}
-        <svg className="dk-profile-caret" width="10" height="10" viewBox="0 0 10 10" aria-hidden>
-          <path d="M1.5 3.2h7L5 7.2z" fill="currentColor" />
-        </svg>
-      </button>
+        <button
+          type="button"
+          className="dk-profile-btn"
+          aria-label={waiting ? `Profiles (${waiting} waiting)` : "Profiles"}
+          aria-haspopup="dialog"
+          aria-expanded={open}
+          // A click that closed it (outside press) mustn't open it again at once.
+          onClick={() => performance.now() - closedAt > 250 && setOpen(!opened)}
+        >
+          <Avatar id={me?.avatar ?? "guest"} />
+          {waiting > 0 && <span className="dk-profile-badge" aria-hidden />}
+          <svg className="dk-profile-caret" width="10" height="10" viewBox="0 0 10 10" aria-hidden>
+            <path d="M1.5 3.2h7L5 7.2z" fill="currentColor" />
+          </svg>
+        </button>
+      </Tip>
     </span>
   );
 }
@@ -107,9 +115,11 @@ export function Profiles() {
             {!me && <span>Not signed in</span>}
           </div>
           {me && (
-            <button type="button" className="dk-profiles-edit" aria-label="Edit profile" onClick={run(() => account.switchProfile("manage"))}>
-              <IconPencil size={18} />
-            </button>
+            <Tip content="Edit profile" side="top">
+              <button type="button" className="dk-profiles-edit" aria-label="Edit profile" onClick={run(() => account.switchProfile("manage"))}>
+                <IconPencil size={18} />
+              </button>
+            </Tip>
           )}
         </div>
         {me && (

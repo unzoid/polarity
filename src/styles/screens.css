@@ -716,10 +716,14 @@
   opacity: 0;
   transition: opacity var(--dur-fast) var(--ease-std);
 }
-.addon-item:hover .addon-grip,
 .addon-grip:focus-visible,
 .addon-item[data-lifted] .addon-grip {
   opacity: 1;
+}
+@media (hover: hover) and (pointer: fine) {
+  .addon-item:hover .addon-grip {
+    opacity: 1;
+  }
 }
 @media (hover: none) {
   .addon-grip {
@@ -1153,12 +1157,14 @@
 }
 /* The clickable shortcut: keycaps on a frame that only shows on hover. */
 .shortcut-combo {
+  --outer-r: 8px;
+  --outer-p: 3px;
   display: inline-flex;
   align-items: center;
   gap: 0.375rem;
   min-height: 30px;
-  padding: 3px;
-  border-radius: 7px;
+  padding: var(--outer-p);
+  border-radius: var(--outer-r);
   font-size: var(--fs-xs);
   color: var(--text-3);
   transition:
@@ -1443,10 +1449,14 @@
   opacity: 0;
   transition: opacity var(--dur-fast) var(--ease-out);
 }
-.recent-file-card:hover .recent-file-forget,
 .recent-file-card:focus-within .recent-file-forget,
 .recent-file-forget:focus-visible {
   opacity: 1;
+}
+@media (hover: hover) and (pointer: fine) {
+  .recent-file-card:hover .recent-file-forget {
+    opacity: 1;
+  }
 }
 @media (hover: none) {
   .recent-file-forget {
@@ -2128,11 +2138,13 @@
   gap: 0.75rem;
 }
 .calendar-item {
+  --outer-r: var(--r-card);
+  --outer-p: 0.5rem;
   display: flex;
   align-items: center;
   gap: 0.875rem;
-  padding: 0.5rem;
-  border-radius: var(--r-md);
+  padding: var(--outer-p);
+  border-radius: var(--outer-r);
   text-align: left;
   background: var(--fill-1);
   transition: background-color var(--dur-fast) var(--ease-std);
@@ -2147,7 +2159,7 @@
   width: 8.5rem;
   aspect-ratio: 16 / 9;
   overflow: hidden;
-  border-radius: calc(var(--r-md) - 4px);
+  border-radius: calc(var(--outer-r) - var(--outer-p));
   background: var(--surface-1);
 }
 .calendar-art img {
@@ -2662,13 +2674,17 @@ span.settings-credit-name {
 }
 /* Unified bezel toolbar pills matching .segmented and .select-trigger height, surface and typography. */
 .discover-tool-btn {
+  --pill-h: 32px;
+  --pill-px: 0.625rem;
+  --pill-icon: 15px;
+  --pill: calc(var(--pill-h) / 2);
   display: inline-flex;
   align-items: center;
   gap: 0.4rem;
-  height: 32px;
-  padding: 0 0.8rem;
+  height: var(--pill-h);
+  padding: 0 calc(var(--pill-px) + var(--pill) * var(--pill-curve));
   border: 0;
-  border-radius: var(--r-pill);
+  border-radius: var(--pill);
   background: var(--bezel-bg);
   box-shadow: var(--bezel-shadow);
   color: var(--text-2);
@@ -2681,6 +2697,9 @@ span.settings-credit-name {
     background-color var(--dur-fast) var(--ease-std),
     color var(--dur-fast) var(--ease-std),
     transform var(--dur-press) var(--ease-out);
+}
+.discover-tool-btn:has(> svg:first-child) {
+  padding-inline-start: calc((var(--pill-h) - var(--pill-icon)) / 2);
 }
 @media (hover: hover) and (pointer: fine) {
   .discover-tool-btn:hover {
@@ -2706,8 +2725,8 @@ span.settings-credit-name {
   line-height: 1;
 }
 :root[data-touch="true"] .discover-tool-btn {
-  height: var(--hit);
-  padding: 0 0.95rem;
+  --pill-h: var(--hit);
+  --pill-px: 0.75rem;
   font-size: 14px;
 }
 
@@ -2727,11 +2746,14 @@ span.settings-credit-name {
   display: none;
 }
 .discover-genre-pill {
+  --pill-h: 30px;
+  --pill-px: 0.65rem;
+  --pill: calc(var(--pill-h) / 2);
   flex: none;
-  height: 30px;
-  padding: 0 0.85rem;
+  height: var(--pill-h);
+  padding: 0 calc(var(--pill-px) + var(--pill) * var(--pill-curve));
   border: 0;
-  border-radius: var(--r-pill);
+  border-radius: var(--pill);
   background: var(--fill-1);
   box-shadow: inset 0 0 0 1px var(--hairline);
   color: var(--text-2);
@@ -2758,8 +2780,8 @@ span.settings-credit-name {
   font-weight: 600;
 }
 :root[data-touch="true"] .discover-genre-pill {
-  height: 36px;
-  padding: 0 1rem;
+  --pill-h: 36px;
+  --pill-px: 0.8rem;
   font-size: 14px;
 }
 
@@ -2794,10 +2816,13 @@ span.settings-credit-name {
   gap: 0.35rem;
 }
 .discover-filter-pill {
-  height: 28px;
-  padding: 0 0.7rem;
+  --pill-h: 28px;
+  --pill-px: 0.55rem;
+  --pill: calc(var(--pill-h) / 2);
+  height: var(--pill-h);
+  padding: 0 calc(var(--pill-px) + var(--pill) * var(--pill-curve));
   border: 0;
-  border-radius: var(--r-pill);
+  border-radius: var(--pill);
   background: var(--fill-1);
   color: var(--text-2);
   font-size: 12.5px;
@@ -2841,13 +2866,17 @@ span.settings-credit-name {
   gap: 0.45rem;
 }
 .discover-active-chip {
+  --pill-h: 26px;
+  --pill-px: 0.5rem;
+  --pill-icon: 12px;
+  --pill: calc(var(--pill-h) / 2);
   display: inline-flex;
   align-items: center;
   gap: 0.35rem;
-  height: 26px;
-  padding: 0 0.65rem;
+  height: var(--pill-h);
+  padding: 0 calc((var(--pill-h) - var(--pill-icon)) / 2) 0 calc(var(--pill-px) + var(--pill) * var(--pill-curve));
   border: 0;
-  border-radius: var(--r-pill);
+  border-radius: var(--pill);
   background: var(--fill-2);
   color: var(--text);
   font-size: 12px;

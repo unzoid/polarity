@@ -2,7 +2,7 @@ import { useQueries, useQuery } from "@tanstack/react-query";
 import { useCallback, useMemo } from "react";
 import { api } from "../api";
 import { keys, useAddons } from "../net/queries";
-import { setPrefs, usePrefs } from "../settings/prefs";
+import { setPrefs, usePref } from "../settings/prefs";
 import type { MetaPreview } from "../types";
 import { keepWithinLimit, useViewingLimit } from "./viewingLimit";
 import {
@@ -24,7 +24,7 @@ export function useAddonCatalogs(): AddonCatalog[] {
 
 /** Which add-ons' catalogs are on Home and in what order, and a way to change it (Settings → Add-ons). */
 export function useHomeCatalogSetting(): [HomeCatalogs, (next: HomeCatalogs) => void] {
-  const { addonCatalogsHome } = usePrefs();
+  const addonCatalogsHome = usePref("addonCatalogsHome");
   const setting = useMemo(() => readHomeCatalogs(addonCatalogsHome), [addonCatalogsHome]);
   const set = useCallback((next: HomeCatalogs) => setPrefs({ addonCatalogsHome: writeHomeCatalogs(next) }), []);
   return [setting, set];

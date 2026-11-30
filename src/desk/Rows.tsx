@@ -2,6 +2,7 @@ import { useQuery } from "@tanstack/react-query";
 import { memo, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { cardMenu } from "../components/CardMenu";
 import { Img } from "../components/Img";
+import { Tip } from "../components/ui/Tooltip";
 import { useIntent } from "../components/PosterCard";
 import { ArtTitle } from "../components/title/Card";
 import { prefetchTitlePage, useEntryShown } from "../lib/anime";
@@ -275,7 +276,7 @@ export function PosterSkeletons({ count = 8 }: { count?: number }) {
  * compact inline progress bar + episode/time remaining over a soft bottom scrim, hover play button,
  * and subtle hover top-right info/menu controls (no grey footer bar).
  */
-export function ContinueRow() {
+export const ContinueRow = memo(function ContinueRow() {
   const entries = useUpNextContinueWatching();
   if (!entries.length) return null;
   return (
@@ -290,14 +291,14 @@ export function ContinueRow() {
       </Strip>
     </section>
   );
-}
+});
 
 function shortLeft(position: number, duration: number): string {
   const raw = formatRemaining(position, duration);
   return raw ? raw.replace(/\s+left$/i, "") : "";
 }
 
-function ContinueCard({ entry: cw }: { entry: ContinueEntry }) {
+const ContinueCard = memo(function ContinueCard({ entry: cw }: { entry: ContinueEntry }) {
   const { progress: p, upNext } = cw;
   const { navigate } = useNavigation();
   const stored = useMemo(() => progressItem(p), [p]);
@@ -366,35 +367,37 @@ function ContinueCard({ entry: cw }: { entry: ContinueEntry }) {
       </button>
       {/* The card opens the title; only the play button in its middle plays. */}
       <span className="dk-cw-play">
-        <button
-          type="button"
-          className="dk-cw-play-btn"
-          aria-label={upNext ? `Play next episode of ${item.name}` : `Resume ${item.name}`}
-          title={upNext ? "Play next episode" : "Resume"}
-          onClick={resume}
-        >
-          <IconPlay size={22} />
-        </button>
+        <Tip content={upNext ? "Play next episode" : "Resume"} side="top">
+          <button
+            type="button"
+            className="dk-cw-play-btn"
+            aria-label={upNext ? `Play next episode of ${item.name}` : `Resume ${item.name}`}
+            onClick={resume}
+          >
+            <IconPlay size={22} />
+          </button>
+        </Tip>
       </span>
       <div className="dk-cw-tools">
-        <button
-          type="button"
-          className="dk-cw-tool"
-          aria-label={`More for ${item.name}`}
-          title="More"
-          onClick={(e) => {
-            e.stopPropagation();
-            const r = e.currentTarget.getBoundingClientRect();
-            e.currentTarget.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: r.left, clientY: r.bottom + 4 }));
-          }}
-        >
-          <svg width="16" height="16" viewBox="0 0 24 24" aria-hidden>
-            <circle cx="5" cy="12" r="2" fill="currentColor" />
-            <circle cx="12" cy="12" r="2" fill="currentColor" />
-            <circle cx="19" cy="12" r="2" fill="currentColor" />
-          </svg>
-        </button>
+        <Tip content="More" side="top">
+          <button
+            type="button"
+            className="dk-cw-tool"
+            aria-label={`More for ${item.name}`}
+            onClick={(e) => {
+              e.stopPropagation();
+              const r = e.currentTarget.getBoundingClientRect();
+              e.currentTarget.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: r.left, clientY: r.bottom + 4 }));
+            }}
+          >
+            <svg width="16" height="16" viewBox="0 0 24 24" aria-hidden>
+              <circle cx="5" cy="12" r="2" fill="currentColor" />
+              <circle cx="12" cy="12" r="2" fill="currentColor" />
+              <circle cx="19" cy="12" r="2" fill="currentColor" />
+            </svg>
+          </button>
+        </Tip>
       </div>
     </div>
   );
-}
+});

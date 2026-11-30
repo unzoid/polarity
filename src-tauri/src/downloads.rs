@@ -24,12 +24,15 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use polar_addon::probe::{self, SniffedContainer};
 use polar_addon::Stream;
 use polar_library::filenames;
 use polar_library::opened::{self, Opened};
+use reqwest::{header, StatusCode, Url};
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Manager, State};
 use tokio::io::AsyncWriteExt;
+use tokio::sync::Notify;
 
 use crate::commands::{resolve, CmdError, Playable, Result};
 use crate::locks::Locked;
@@ -108,17 +111,111 @@ fn proxy_headers(stream: &Stream) -> HashMap<String, String> {
         .unwrap_or_default()
 }
 
+/// Signal for stopping an active transfer immediately (even mid-request or mid-backoff).
+struct StopSignal {
+    stopped: AtomicBool,
+    notify: Notify,
+}
+
+impl StopSignal {
+    fn new() -> Self {
+        Self { stopped: AtomicBool::new(false), notify: Notify::new() }
+    }
+
+    fn trigger(&self) {
+        self.stopped.store(true, Ordering::Relaxed);
+        self.notify.notify_waiters();
+    }
+
+    fn is_stopped(&self) -> bool {
+        self.stopped.load(Ordering::Relaxed)
+    }
+
+    async fn cancelled(&self) {
+        if self.is_stopped() {
+            return;
+        }
+        let notified = self.notify.notified();
+        if self.is_stopped() {
+            return;
+        }
+        notified.await;
+    }
+}
+
 #[derive(Default)]
 struct Inner {
     items: Vec<Download>,
-    /// Running transfers, by id; setting the flag stops one.
-    running: HashMap<String, Arc<AtomicBool>>,
+    /// Running transfers, by id; triggering the signal stops one immediately.
+    running: HashMap<String, Arc<StopSignal>>,
     /// Held by the transfer writing each file, for as long as it runs.
     writers: HashMap<String, Arc<tokio::sync::Mutex<()>>>,
 }
 
 /// A source that sends nothing for this long has stalled.
 const IDLE: Duration = Duration::from_secs(30);
+const MAX_REDIRECTS: usize = 10;
+/// Maximum automatic retries for transient HTTP errors or mid-transfer network drops.
+const MAX_RETRIES: usize = 3;
+/// Receiving at least this many bytes resets the mid-transfer retry budget.
+const PROGRESS_RESET_BYTES: u64 = 1024 * 1024;
+/// Smaller than any real episode/film when advertised as `video/*` (catches ~100 KB status clips).
+const PLACEHOLDER_MAX_BYTES: u64 = 2 * 1024 * 1024;
+
+fn retry_delay(attempt: usize) -> Duration {
+    if cfg!(test) {
+        return Duration::from_millis(10);
+    }
+    match attempt {
+        0 => Duration::from_millis(800),
+        1 => Duration::from_secs(2),
+        _ => Duration::from_secs(4),
+    }
+}
+
+fn is_retryable_status(status: StatusCode) -> bool {
+    matches!(
+        status,
+        StatusCode::BAD_REQUEST
+            | StatusCode::REQUEST_TIMEOUT
+            | StatusCode::TOO_EARLY
+            | StatusCode::TOO_MANY_REQUESTS
+            | StatusCode::INTERNAL_SERVER_ERROR
+            | StatusCode::BAD_GATEWAY
+            | StatusCode::SERVICE_UNAVAILABLE
+            | StatusCode::GATEWAY_TIMEOUT
+    ) || status.is_server_error()
+}
+
+fn describe_http_error(e: &reqwest::Error) -> String {
+    let kind = if e.is_timeout() {
+        "timed out"
+    } else if e.is_connect() {
+        "couldn't connect"
+    } else {
+        "connection dropped"
+    };
+    let mut inner = None;
+    let mut cause = std::error::Error::source(e);
+    while let Some(c) = cause {
+        inner = Some(c);
+        cause = c.source();
+    }
+    match inner.map(|c| c.to_string()).filter(|d| !d.contains("://")) {
+        Some(detail) => format!("{kind}: {detail}"),
+        None => kind.to_owned(),
+    }
+}
+
+fn is_manifest_type(content_type: &str) -> bool {
+    let t = content_type.to_ascii_lowercase();
+    t.contains("mpegurl") || t.contains("dash+xml")
+}
+
+fn is_error_page_type(content_type: &str) -> bool {
+    let t = content_type.to_ascii_lowercase();
+    !is_manifest_type(&t) && (t.starts_with("text/") || t.contains("json") || t.contains("xml"))
+}
 
 /// Where an unfinished download is written; renamed to `file` once complete.
 fn part(file: &str) -> PathBuf {
@@ -241,8 +338,13 @@ impl Downloads {
             state: state.to_owned(),
             inner: Mutex::new(Inner { items, ..Inner::default() }),
             http: reqwest::Client::builder()
-                .user_agent(concat!("polarity/", env!("CARGO_PKG_VERSION")))
+                // Match `polar_addon::probe` so CDNs that allow mpv / reject unknown UAs serve downloads too.
+                .user_agent("mpv")
                 .connect_timeout(Duration::from_secs(15))
+                .http2_adaptive_window(true)
+                .tcp_keepalive(Duration::from_secs(30))
+                // Followed by hand so add-on headers (User-Agent, Referer, Origin) carry cleanly across CDN hops.
+                .redirect(reqwest::redirect::Policy::none())
                 .build()
                 .unwrap_or_default(),
             problem,
@@ -317,14 +419,14 @@ impl Downloads {
     }
 
     fn stop(&self, id: &str) {
-        if let Some(flag) = self.inner.locked().running.remove(id) {
-            flag.store(true, Ordering::Relaxed);
+        if let Some(signal) = self.inner.locked().running.remove(id) {
+            signal.trigger();
         }
     }
 
     /// Start (or continue) the transfer for `id` in the background.
     fn spawn(self: &Arc<Self>, id: String) {
-        let flag = Arc::new(AtomicBool::new(false));
+        let signal = Arc::new(StopSignal::new());
         let file = {
             let mut inner = self.inner.locked();
             if inner.running.contains_key(&id) {
@@ -334,21 +436,21 @@ impl Downloads {
             d.state = DownloadState::Downloading;
             d.error = None;
             let file = d.file.clone();
-            inner.running.insert(id.clone(), flag.clone());
+            inner.running.insert(id.clone(), signal.clone());
             self.save(&inner.items);
             file
         };
         let writer = self.inner.locked().writers.entry(file.clone()).or_default().clone();
         let me = self.clone();
         tauri::async_runtime::spawn(async move {
-            // A paused transfer may still be inside a chunk; it lets go at the
-            // next one (or after IDLE), and only then does this one append.
+            // A paused transfer may still be inside a chunk; it lets go immediately on cancel,
+            // and only then does this one append.
             let _writing = writer.lock().await;
-            let outcome = if flag.load(Ordering::Relaxed) { Ok(false) } else { me.transfer(&file, &flag).await };
+            let outcome = if signal.is_stopped() { Ok(false) } else { me.transfer(&file, &signal).await };
             let mut inner = me.inner.locked();
             // Only the transfer still registered may clear itself or set the
             // state: a paused or restarted one has no say any more.
-            let current = inner.running.get(&id).is_some_and(|f| Arc::ptr_eq(f, &flag));
+            let current = inner.running.get(&id).is_some_and(|f| Arc::ptr_eq(f, &signal));
             if current {
                 inner.running.remove(&id);
             }
@@ -376,8 +478,68 @@ impl Downloads {
         });
     }
 
-    /// Copy the file down. Ok(true) when finished, Ok(false) when stopped.
-    async fn transfer(&self, file: &str, stop: &AtomicBool) -> std::result::Result<bool, String> {
+    /// Follow HTTP/HTTPS redirects by hand (carrying playback headers across CDN hops, like `probe.rs`).
+    async fn send_with_redirects(
+        &self,
+        start_url: &str,
+        headers: &[(String, String)],
+        range: Option<u64>,
+        stop: &StopSignal,
+    ) -> std::result::Result<Option<reqwest::Response>, String> {
+        let mut url = Url::parse(start_url).map_err(|_| "The source link isn't valid.".to_string())?;
+        let mut hops = 0usize;
+        loop {
+            if stop.is_stopped() {
+                return Ok(None);
+            }
+            let mut req = self.http.get(url.clone());
+            if let Some(from) = range {
+                req = req.header(header::RANGE, format!("bytes={from}-"));
+            }
+            for (k, v) in headers {
+                req = req.header(k.as_str(), v.as_str());
+            }
+            let sent = tokio::select! {
+                biased;
+                _ = stop.cancelled() => return Ok(None),
+                res = tokio::time::timeout(IDLE, req.send()) => res,
+            };
+            let res = match sent {
+                Ok(Ok(r)) => r,
+                Ok(Err(e)) => return Err(format!("Couldn't reach the source ({}).", describe_http_error(&e))),
+                Err(_) => return Err("The source didn't answer in time.".into()),
+            };
+            let status = res.status();
+            let next = status
+                .is_redirection()
+                .then(|| res.headers().get(header::LOCATION)?.to_str().ok().and_then(|l| url.join(l).ok()))
+                .flatten();
+            let Some(next) = next else {
+                return Ok(Some(res));
+            };
+            if !matches!(next.scheme(), "http" | "https") {
+                return Err("The source redirected to an unsupported link. Choose another source.".into());
+            }
+            hops += 1;
+            if hops > MAX_REDIRECTS {
+                return Err("The source redirected too many times. Choose another source.".into());
+            }
+            url = next;
+        }
+    }
+
+    /// Sleep for `delay` unless `stop` is triggered first; returns `false` if stopped.
+    async fn wait_or_stop(delay: Duration, stop: &StopSignal) -> bool {
+        tokio::select! {
+            biased;
+            _ = stop.cancelled() => false,
+            _ = tokio::time::sleep(delay) => !stop.is_stopped(),
+        }
+    }
+
+    /// Copy the file down, automatically retrying transient CDN errors and mid-transfer network drops
+    /// with Range resume. Ok(true) when finished, Ok(false) when stopped.
+    async fn transfer(&self, file: &str, stop: &StopSignal) -> std::result::Result<bool, String> {
         let Some(d) = self.inner.locked().items.iter().find(|d| d.file == file).cloned() else {
             return Ok(false);
         };
@@ -390,120 +552,261 @@ impl Downloads {
         if !path.exists() && Path::new(file).exists() {
             tokio::fs::rename(file, &path).await.map_err(|e| format!("Couldn't write the file: {e}"))?;
         }
-        // Each start writes a new file, so whatever is on disk is this download's own.
-        let have = tokio::fs::metadata(&path).await.map(|m| m.len()).unwrap_or(0);
 
-        // Always ask for a range, as a video player does: some file hosts
-        // refuse a plain GET with 400.
-        let mut req = self.http.get(&d.url).header(reqwest::header::RANGE, format!("bytes={have}-"));
-        // The same few the player sends (`polar_player::headers`), never one that would change the request itself.
-        for (k, v) in polar_player::headers::playback_headers(&d.headers) {
-            req = req.header(k, v);
-        }
-        let mut res = match tokio::time::timeout(IDLE, req.send()).await {
-            Ok(sent) => sent.map_err(|e| format!("Couldn't reach the source: {e}"))?,
-            Err(_) => return Err("The source didn't answer.".into()),
-        };
-        let status = res.status();
-        // Everything was already here (it finished as it was paused).
-        if status == reqwest::StatusCode::RANGE_NOT_SATISFIABLE && have > 0 && d.total == Some(have) {
-            return finish(&path, file).await;
-        }
-        if !status.is_success() {
-            if status.as_u16() == 403 || status.as_u16() == 410 {
-                return Err("The source link expired. Choose another source.".into());
-            }
-            // What the server said, briefly: the status alone rarely explains it.
-            let body = res.text().await.unwrap_or_default();
-            let said: String = body.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(140).collect();
-            return Err(if said.is_empty() {
-                format!("The source answered {status}.")
-            } else {
-                format!("The source answered {status}: {said}")
-            });
-        }
-        // 206: the part asked for, which must start where the file ends.
-        // 200: the whole file again (no range support).
-        let range = res.headers().get(reqwest::header::CONTENT_RANGE).and_then(|v| v.to_str().ok());
-        let range = range.and_then(polar_addon::probe::content_range);
-        let start = match (status, range) {
-            (reqwest::StatusCode::PARTIAL_CONTENT, Some((start, _))) if start == have || start == 0 => start,
-            (reqwest::StatusCode::PARTIAL_CONTENT, _) => {
-                return Err("The source sent the wrong part of the file. Start the download again.".into())
-            }
-            _ => 0,
-        };
-        let resumed = start > 0;
-        let total = range.and_then(|(_, total)| total).or_else(|| res.content_length().map(|n| n + start));
-        self.update_file(
-            file,
-            |d| {
-                d.received = start;
-                d.total = total;
-            },
-            true,
-        );
+        let headers = polar_player::headers::playback_headers(&d.headers);
+        let mut retries = 0usize;
+        let mut skip_range_at_zero = false;
+        let mut known_total = d.total;
 
-        let mut out = tokio::fs::OpenOptions::new()
-            .create(true)
-            .write(true)
-            .append(resumed)
-            .truncate(!resumed)
-            .open(&path)
-            .await
-            .map_err(|e| format!("Couldn't write the file: {e}"))?;
-
-        let mut received = start;
-        let mut last_save = Instant::now();
         loop {
-            if stop.load(Ordering::Relaxed) {
-                let _ = out.flush().await;
+            if stop.is_stopped() {
                 return Ok(false);
             }
-            let Ok(chunk) = tokio::time::timeout(IDLE, res.chunk()).await else {
-                let _ = out.flush().await;
-                return Err("The source stopped sending.".into());
+            let have = tokio::fs::metadata(&path).await.map(|m| m.len()).unwrap_or(0);
+            let ask_range = if have == 0 && skip_range_at_zero { None } else { Some(have) };
+
+            let res = match self.send_with_redirects(&d.url, &headers, ask_range, stop).await {
+                Ok(Some(r)) => r,
+                Ok(None) => return Ok(false),
+                Err(e) => {
+                    if retries < MAX_RETRIES && Self::wait_or_stop(retry_delay(retries), stop).await {
+                        retries += 1;
+                        continue;
+                    }
+                    return Err(e);
+                }
             };
-            match chunk {
-                // Paused while this chunk was on its way: it belongs to no one now.
-                Ok(Some(_)) if stop.load(Ordering::Relaxed) => {
+
+            let status = res.status();
+            // Everything was already here (it finished as it was paused).
+            if status == StatusCode::RANGE_NOT_SATISFIABLE && have > 0 && known_total == Some(have) {
+                return finish(&path, file).await;
+            }
+            // Some hosts reject `Range: bytes=0-` with 400/416/501 even though a plain GET succeeds.
+            if have == 0
+                && !skip_range_at_zero
+                && matches!(
+                    status,
+                    StatusCode::BAD_REQUEST | StatusCode::RANGE_NOT_SATISFIABLE | StatusCode::NOT_IMPLEMENTED
+                )
+            {
+                skip_range_at_zero = true;
+                continue;
+            }
+            if !status.is_success() {
+                if status == StatusCode::FORBIDDEN || status == StatusCode::GONE {
+                    return Err("The source link expired. Choose another source.".into());
+                }
+                if status == StatusCode::UNAUTHORIZED {
+                    return Err(
+                        "The source rejected authorization (401). Check your add-on settings or choose another source."
+                            .into(),
+                    );
+                }
+                if status == StatusCode::NOT_FOUND {
+                    return Err("This file is no longer available at the source (404). Choose another source.".into());
+                }
+                let body = res.text().await.unwrap_or_default();
+                let said: String = body.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(140).collect();
+                if is_retryable_status(status)
+                    && retries < MAX_RETRIES
+                    && Self::wait_or_stop(retry_delay(retries), stop).await
+                {
+                    retries += 1;
+                    continue;
+                }
+                if status == StatusCode::TOO_MANY_REQUESTS {
+                    return Err("The source is rate-limiting downloads (429). Wait a moment and try again.".into());
+                }
+                return Err(if said.is_empty() {
+                    format!("The source answered {status}.")
+                } else {
+                    format!("The source answered {status}: {said}")
+                });
+            }
+
+            let ctype = res
+                .headers()
+                .get(header::CONTENT_TYPE)
+                .and_then(|v| v.to_str().ok())
+                .and_then(|t| t.split(';').next())
+                .map(|t| t.trim().to_ascii_lowercase())
+                .unwrap_or_default();
+            if is_manifest_type(&ctype) {
+                return Err(
+                    "This source is a segmented stream (HLS/DASH) and can't be saved as a single file. Choose a direct video source."
+                        .into(),
+                );
+            }
+            if is_error_page_type(&ctype) {
+                return Err("The source returned a web page instead of a video file. Choose another source.".into());
+            }
+
+            // 206: the part asked for, which must start where the file ends.
+            // 200: the whole file again (no range support).
+            let range = res.headers().get(header::CONTENT_RANGE).and_then(|v| v.to_str().ok());
+            let range = range.and_then(probe::content_range);
+            let start = match (status, range) {
+                (StatusCode::PARTIAL_CONTENT, Some((start, _))) if start == have || start == 0 => start,
+                (StatusCode::PARTIAL_CONTENT, _) => {
+                    return Err("The source sent the wrong part of the file. Start the download again.".into())
+                }
+                _ => 0,
+            };
+            let resumed = start > 0;
+            let total = range.and_then(|(_, total)| total).or_else(|| res.content_length().map(|n| n + start));
+            if total.is_some() {
+                known_total = total;
+            }
+            // Catch ~100 KB "not ready / downloading" placeholder video clips from add-ons before saving garbage.
+            if ctype.starts_with("video/") && total.is_some_and(|t| t < PLACEHOLDER_MAX_BYTES) {
+                return Err("This source isn't ready yet (it sent a placeholder clip). Choose another source.".into());
+            }
+
+            self.update_file(
+                file,
+                |d| {
+                    d.received = start;
+                    d.total = total;
+                },
+                true,
+            );
+
+            let mut out = tokio::fs::OpenOptions::new()
+                .create(true)
+                .write(true)
+                .append(resumed)
+                .truncate(!resumed)
+                .open(&path)
+                .await
+                .map_err(|e| format!("Couldn't write the file: {e}"))?;
+
+            let mut res = res;
+            let mut received = start;
+            let mut bytes_this_attempt = 0u64;
+            let mut sniff_buf: Vec<u8> = if start == 0 { Vec::with_capacity(256) } else { Vec::new() };
+            let mut sniffed_ok = start > 0;
+            let mut last_save = Instant::now();
+            let mut drop_error: Option<String> = None;
+
+            loop {
+                if stop.is_stopped() {
                     let _ = out.flush().await;
                     return Ok(false);
                 }
-                Ok(Some(bytes)) => {
-                    out.write_all(&bytes).await.map_err(|e| format!("Couldn't write the file: {e}"))?;
-                    received += bytes.len() as u64;
-                    let persist = last_save.elapsed() > Duration::from_secs(5);
-                    if persist {
-                        last_save = Instant::now();
-                        if !cfg!(test) && path.parent().is_some_and(crate::disk::is_disk_full) {
-                            let _ = out.flush().await;
-                            self.update_file(file, |d| d.received = received, true);
-                            return Err("Low disk space (over 95% full). Free up space to continue downloading.".into());
-                        }
+                let next_chunk = tokio::select! {
+                    biased;
+                    _ = stop.cancelled() => {
+                        let _ = out.flush().await;
+                        return Ok(false);
                     }
-                    self.update_file(file, |d| d.received = received, persist);
-                }
-                Ok(None) => break,
-                Err(e) => {
+                    chunk = tokio::time::timeout(IDLE, res.chunk()) => chunk,
+                };
+                let Ok(chunk) = next_chunk else {
                     let _ = out.flush().await;
-                    return Err(format!("The download was interrupted: {e}"));
+                    drop_error = Some("The source stopped sending.".into());
+                    break;
+                };
+                match chunk {
+                    // Paused while this chunk was on its way: it belongs to no one now.
+                    Ok(Some(_)) if stop.is_stopped() => {
+                        let _ = out.flush().await;
+                        return Ok(false);
+                    }
+                    Ok(Some(bytes)) => {
+                        // Sniff magic bytes at the start of the file to catch HLS manifests or HTML/JSON error pages
+                        // sent under a misleading `application/octet-stream` or `video/*` header.
+                        if !sniffed_ok {
+                            let take = (256 - sniff_buf.len()).min(bytes.len());
+                            sniff_buf.extend_from_slice(&bytes[..take]);
+                            if sniff_buf.len() >= 64 || total.is_some_and(|t| (sniff_buf.len() as u64) >= t) {
+                                sniffed_ok = true;
+                                match probe::sniff_container(&sniff_buf) {
+                                    Some(SniffedContainer::Hls | SniffedContainer::Dash) => {
+                                        drop(out);
+                                        let _ = std::fs::remove_file(&path);
+                                        return Err(
+                                            "This source is a segmented stream (HLS/DASH) and can't be saved as a single file. Choose a direct video source."
+                                                .into(),
+                                        );
+                                    }
+                                    Some(SniffedContainer::ErrorPage(_)) => {
+                                        drop(out);
+                                        let _ = std::fs::remove_file(&path);
+                                        return Err(
+                                            "The source returned a web page instead of a video file. Choose another source."
+                                                .into(),
+                                        );
+                                    }
+                                    _ => {}
+                                }
+                            }
+                        }
+                        out.write_all(&bytes).await.map_err(|e| format!("Couldn't write the file: {e}"))?;
+                        received += bytes.len() as u64;
+                        bytes_this_attempt += bytes.len() as u64;
+                        if bytes_this_attempt >= PROGRESS_RESET_BYTES {
+                            retries = 0;
+                        }
+                        let persist = last_save.elapsed() > Duration::from_secs(5);
+                        if persist {
+                            last_save = Instant::now();
+                            if !cfg!(test) && path.parent().is_some_and(crate::disk::is_disk_full) {
+                                let _ = out.flush().await;
+                                self.update_file(file, |d| d.received = received, true);
+                                return Err(
+                                    "Low disk space (over 95% full). Free up space to continue downloading.".into()
+                                );
+                            }
+                        }
+                        self.update_file(file, |d| d.received = received, persist);
+                    }
+                    Ok(None) => break,
+                    Err(e) => {
+                        let _ = out.flush().await;
+                        drop_error = Some(format!("The download was interrupted ({}).", describe_http_error(&e)));
+                        break;
+                    }
                 }
             }
+
+            out.flush().await.map_err(|e| format!("Couldn't write the file: {e}"))?;
+            drop(out);
+            self.update_file(file, |d| d.received = received, true);
+
+            if let Some(err) = drop_error {
+                if retries < MAX_RETRIES && Self::wait_or_stop(retry_delay(retries), stop).await {
+                    retries += 1;
+                    continue;
+                }
+                return Err(err);
+            }
+            if total.is_some_and(|t| received < t) {
+                if retries < MAX_RETRIES && Self::wait_or_stop(retry_delay(retries), stop).await {
+                    retries += 1;
+                    continue;
+                }
+                return Err("The download ended early.".into());
+            }
+            return finish(&path, file).await;
         }
-        out.flush().await.map_err(|e| format!("Couldn't write the file: {e}"))?;
-        if total.is_some_and(|t| received < t) {
-            return Err("The download ended early.".into());
-        }
-        drop(out);
-        finish(&path, file).await
     }
 }
 
-/// The whole file is in `part`: give it its final name.
+/// The whole file is in `part`: give it its final name (retrying briefly for transient antivirus locks on Windows).
 async fn finish(part: &Path, file: &str) -> std::result::Result<bool, String> {
-    tokio::fs::rename(part, file).await.map_err(|e| format!("Couldn't write the file: {e}"))?;
-    Ok(true)
+    let waits = [Duration::from_millis(120), Duration::from_millis(300), Duration::from_millis(600)];
+    let mut last_err = None;
+    for (attempt, wait) in std::iter::once(Duration::ZERO).chain(waits).enumerate() {
+        if attempt > 0 {
+            tokio::time::sleep(wait).await;
+        }
+        match tokio::fs::rename(part, file).await {
+            Ok(()) => return Ok(true),
+            Err(e) => last_err = Some(e),
+        }
+    }
+    Err(format!("Couldn't write the file: {}", last_err.unwrap()))
 }
 
 /// A file extension for what the source serves; mpv sniffs the real format anyway.
@@ -791,35 +1094,80 @@ mod tests {
         /// 416: N is past the end.
         PastEnd,
         Status(u16),
+        /// Drops the connection mid-file on hit 1, serves the rest on hit 2.
+        DropOnceThenResume,
+        /// Refuses `Range: bytes=0-` with 400, answers 200 to plain GET.
+        RefuseRangeZero,
+        /// Answers 503 on hit 1, 206 on hit 2.
+        RetryThenRanges,
+        /// Returns an HLS playlist under a misleading 200 OK.
+        HlsManifest,
+        /// Returns an HTML error page under 200 OK.
+        HtmlErrorPage,
     }
 
     async fn serve(answer: Answer) -> String {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let base = format!("http://{}", listener.local_addr().unwrap());
+        let hits = Arc::new(std::sync::atomic::AtomicUsize::new(0));
         tokio::spawn(async move {
             while let Ok((mut sock, _)) = listener.accept().await {
+                let hit = hits.fetch_add(1, Ordering::Relaxed);
                 let mut buf = vec![0u8; 4096];
                 let n = sock.read(&mut buf).await.unwrap_or(0);
                 let request = String::from_utf8_lossy(&buf[..n]).to_ascii_lowercase();
+                let has_range = request.lines().any(|l| l.starts_with("range: bytes="));
                 let from: usize = request
                     .lines()
                     .find_map(|l| l.strip_prefix("range: bytes="))
                     .and_then(|r| r.trim_end_matches('-').parse().ok())
                     .unwrap_or(0);
                 let len = FILE.len();
-                let (head, body): (String, &[u8]) = match answer {
-                    Answer::Ranges => {
-                        (format!("206 Partial Content\r\nContent-Range: bytes {from}-{}/{len}", len - 1), &FILE[from..])
-                    }
-                    Answer::Whole => ("200 OK".into(), FILE),
+                let (head, body, advertised_len): (String, &[u8], Option<usize>) = match answer {
+                    Answer::Ranges => (
+                        format!("206 Partial Content\r\nContent-Range: bytes {from}-{}/{len}", len - 1),
+                        &FILE[from..],
+                        None,
+                    ),
+                    Answer::Whole => ("200 OK".into(), FILE, None),
                     Answer::WrongPart => {
-                        (format!("206 Partial Content\r\nContent-Range: bytes 3-{}/{len}", len - 1), &FILE[3..])
+                        (format!("206 Partial Content\r\nContent-Range: bytes 3-{}/{len}", len - 1), &FILE[3..], None)
                     }
-                    Answer::PastEnd => (format!("416 Range Not Satisfiable\r\nContent-Range: bytes */{len}"), b""),
-                    Answer::Status(code) => (format!("{code} X"), b"link gone"),
+                    Answer::PastEnd => {
+                        (format!("416 Range Not Satisfiable\r\nContent-Range: bytes */{len}"), b"", None)
+                    }
+                    Answer::Status(code) => (format!("{code} X"), b"link gone", None),
+                    Answer::DropOnceThenResume if hit == 0 => (
+                        format!("206 Partial Content\r\nContent-Range: bytes 0-{}/{len}", len - 1),
+                        &FILE[..12],
+                        Some(len),
+                    ),
+                    Answer::DropOnceThenResume => (
+                        format!("206 Partial Content\r\nContent-Range: bytes {from}-{}/{len}", len - 1),
+                        &FILE[from..],
+                        None,
+                    ),
+                    Answer::RefuseRangeZero if has_range => ("400 Bad Request".into(), b"no range", None),
+                    Answer::RefuseRangeZero => ("200 OK".into(), FILE, None),
+                    Answer::RetryThenRanges if hit == 0 => ("503 Busy".into(), b"warming", None),
+                    Answer::RetryThenRanges => (
+                        format!("206 Partial Content\r\nContent-Range: bytes {from}-{}/{len}", len - 1),
+                        &FILE[from..],
+                        None,
+                    ),
+                    Answer::HlsManifest => (
+                        "200 OK\r\nContent-Type: application/octet-stream".into(),
+                        b"#EXTM3U\n#EXT-X-VERSION:3\n#EXTINF:6.0,\nseg0.ts\n",
+                        None,
+                    ),
+                    Answer::HtmlErrorPage => (
+                        "200 OK\r\nContent-Type: application/octet-stream".into(),
+                        b"<!doctype html><html><body>Access denied</body></html>",
+                        None,
+                    ),
                 };
-                let response =
-                    format!("HTTP/1.1 {head}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len());
+                let content_len = advertised_len.unwrap_or(body.len());
+                let response = format!("HTTP/1.1 {head}\r\nContent-Length: {content_len}\r\nConnection: close\r\n\r\n");
                 let _ = sock.write_all(response.as_bytes()).await;
                 let _ = sock.write_all(body).await;
                 let _ = sock.shutdown().await;
@@ -872,7 +1220,7 @@ mod tests {
     ) -> (std::result::Result<bool, String>, Downloads, String) {
         let url = format!("{}/film.mp4", serve(answer).await);
         let (downloads, file) = setup(name, url, have, total);
-        let outcome = downloads.transfer(&file, &AtomicBool::new(false)).await;
+        let outcome = downloads.transfer(&file, &StopSignal::new()).await;
         (outcome, downloads, file)
     }
 
@@ -1027,5 +1375,34 @@ mod tests {
         let (outcome, _, _) = run("busy", Answer::Status(503), 0, None).await;
         let message = outcome.unwrap_err();
         assert!(message.contains("503") && message.contains("link gone"), "{message}");
+    }
+
+    #[tokio::test]
+    async fn mid_transfer_drop_auto_resumes_and_completes() {
+        let (outcome, _, file) = run("drop-resume", Answer::DropOnceThenResume, 0, None).await;
+        assert_eq!(outcome, Ok(true));
+        assert_eq!(std::fs::read(&file).unwrap(), FILE);
+    }
+
+    #[tokio::test]
+    async fn transient_503_and_range_zero_refusal_recover_automatically() {
+        let (outcome, _, file) = run("retry-503", Answer::RetryThenRanges, 0, None).await;
+        assert_eq!(outcome, Ok(true));
+        assert_eq!(std::fs::read(&file).unwrap(), FILE);
+
+        let (outcome, _, file) = run("no-range-0", Answer::RefuseRangeZero, 0, None).await;
+        assert_eq!(outcome, Ok(true));
+        assert_eq!(std::fs::read(&file).unwrap(), FILE);
+    }
+
+    #[tokio::test]
+    async fn hls_manifests_and_html_pages_are_rejected_with_clear_errors() {
+        let (outcome, _, file) = run("hls", Answer::HlsManifest, 0, None).await;
+        assert!(outcome.unwrap_err().contains("HLS/DASH"));
+        assert!(!Path::new(&file).exists() && !part(&file).exists());
+
+        let (outcome, _, file) = run("html", Answer::HtmlErrorPage, 0, None).await;
+        assert!(outcome.unwrap_err().contains("web page"));
+        assert!(!Path::new(&file).exists() && !part(&file).exists());
     }
 }

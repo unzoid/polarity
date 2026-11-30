@@ -326,7 +326,7 @@ html[data-player="mpv"] .ph[data-player-leaving="true"] .ph-main {
   touch-action: pan-y;
 }
 /* The pictures: the one coming in eases over the one it replaces, drifting in from the side it was swiped from;
-   under a finger they follow it (`--drag`) and spring back when let go. */
+   under a finger they follow it directly and spring back when let go. */
 .ph-hero-window {
   position: absolute;
   z-index: 0;
@@ -339,8 +339,8 @@ html[data-player="mpv"] .ph[data-player-leaving="true"] .ph-main {
   inset: 0 -6%;
   width: 112%;
   max-width: none;
-  translate: var(--drag, 0px) 0;
-  transition: translate 0.45s cubic-bezier(0.22, 1, 0.36, 1);
+  translate: 0px 0;
+  transition: translate 280ms var(--ease-out);
 }
 .ph-hero[data-dragging] .ph-hero-art {
   transition: none;
@@ -364,7 +364,7 @@ html[data-player="mpv"] .ph[data-player-leaving="true"] .ph-main {
   to {
     opacity: 1;
     scale: 1;
-    translate: var(--drag, 0px) 0;
+    translate: 0px 0;
   }
 }
 /* The title's logo, genres and buttons come up after its picture. */
@@ -701,7 +701,7 @@ html[data-player="mpv"] .ph[data-player-leaving="true"] .ph-main {
   background: rgb(var(--ink) / 0.13);
   box-shadow: inset 0 1px 0 rgb(var(--ink) / 0.1);
   transform: translateX(calc(var(--at) * 80px));
-  transition: transform 0.42s cubic-bezier(0.32, 0.72, 0, 1), opacity 0.2s;
+  transition: transform 280ms var(--ease-drawer), opacity 180ms var(--ease-out);
 }
 .ph-bar-lens[data-hidden] {
   opacity: 0;
@@ -985,14 +985,16 @@ html[data-player="mpv"] .ph[data-player-leaving="true"] .ph-main {
 }
 /* Something downloading: one card with its progress, into Downloads. */
 .ph-my-dl {
+  --outer-r: 14px;
+  --outer-p: 10px;
   display: flex;
   align-items: center;
   gap: 12px;
   width: calc(100% - 24px);
   margin: 8px 12px 4px;
-  padding: 10px 12px 10px 10px;
+  padding: var(--outer-p) 12px var(--outer-p) var(--outer-p);
   border: 0;
-  border-radius: 14px;
+  border-radius: var(--outer-r);
   background: rgb(var(--ink) / 0.06);
   box-shadow: inset 0 0 0 1px rgb(var(--ink) / 0.07);
   text-align: left;
@@ -1009,7 +1011,7 @@ html[data-player="mpv"] .ph[data-player-leaving="true"] .ph-main {
   width: 40px;
   height: 56px;
   overflow: hidden;
-  border-radius: 5px;
+  border-radius: calc(var(--outer-r) - var(--outer-p));
   background: rgb(var(--ink) / 0.08);
 }
 .ph-my-dl-art img {
@@ -1746,11 +1748,14 @@ html[data-player="mpv"] .ph[data-player-leaving="true"] .ph-main {
   display: none;
 }
 .ps-seasons button {
+  --pill-h: 34px;
+  --pill-px: 11px;
+  --pill: calc(var(--pill-h) / 2);
   flex: none;
-  height: 34px;
-  padding: 0 14px;
+  height: var(--pill-h);
+  padding: 0 calc(var(--pill-px) + var(--pill) * var(--pill-curve));
   border: 0;
-  border-radius: 17px;
+  border-radius: var(--pill);
   background: rgb(var(--ink) / 0.07);
   color: rgb(var(--ink) / 0.72) !important;
   font-size: 14px;
@@ -1771,13 +1776,17 @@ html[data-player="mpv"] .ph[data-player-leaving="true"] .ph-main {
   text-overflow: ellipsis;
 }
 .ps-season-pick {
+  --pill-h: 34px;
+  --pill-px: 11px;
+  --pill-icon: 14px;
+  --pill: calc(var(--pill-h) / 2);
   display: inline-flex;
   align-items: center;
   gap: 9px;
-  height: 34px;
-  padding: 0 14px;
+  height: var(--pill-h);
+  padding: 0 calc((var(--pill-h) - var(--pill-icon)) / 2) 0 calc(var(--pill-px) + var(--pill) * var(--pill-curve));
   border: 0;
-  border-radius: 17px;
+  border-radius: var(--pill);
   background: rgb(var(--ink) / 0.08);
   font-size: 14px;
   font-weight: 600;
@@ -2116,15 +2125,19 @@ html[data-player="mpv"] .ph[data-player-leaving="true"] .ph-main {
 }
 /* The season of a franchise: its name as a button that opens the chooser. */
 .ps-season-btn {
+  --pill-h: 38px;
+  --pill-px: 12px;
+  --pill-icon: 16px;
+  --pill: calc(var(--pill-h) / 2);
   display: inline-flex;
   align-items: center;
   gap: 6px;
   min-width: 0;
   max-width: 100%;
-  height: 38px;
-  padding: 0 14px;
+  height: var(--pill-h);
+  padding: 0 calc((var(--pill-h) - var(--pill-icon)) / 2) 0 calc(var(--pill-px) + var(--pill) * var(--pill-curve));
   border: 0;
-  border-radius: 19px;
+  border-radius: var(--pill);
   background: rgb(var(--ink) / 0.1);
   color: var(--ph-fg);
   font: inherit;
@@ -2152,18 +2165,25 @@ html[data-player="mpv"] .ph[data-player-leaving="true"] .ph-main {
   padding: 0 12px 14px;
 }
 .ps-chip {
+  --pill-h: 32px;
+  --pill-px: 10px;
+  --pill-icon: 14px;
+  --pill: calc(var(--pill-h) / 2);
   display: inline-flex;
   align-items: center;
   gap: 5px;
-  height: 32px;
-  padding: 0 12px;
+  height: var(--pill-h);
+  padding: 0 calc(var(--pill-px) + var(--pill) * var(--pill-curve));
   border: 0;
-  border-radius: 16px;
+  border-radius: var(--pill);
   background: rgb(var(--ink) / 0.08);
   color: var(--ph-text-2);
   font: inherit;
   font-size: 14px;
   font-weight: 600;
+}
+.ps-chip:has(> svg:first-child) {
+  padding-inline-start: calc((var(--pill-h) - var(--pill-icon)) / 2);
 }
 .ps-chip[aria-pressed="true"] {
   background: rgb(var(--ink) / 0.16);
@@ -2206,10 +2226,10 @@ html[data-player="mpv"] .ph[data-player-leaving="true"] .ph-main {
   background: rgb(0 0 0 / 0.74);
   -webkit-backdrop-filter: blur(20px);
   backdrop-filter: blur(20px);
-  animation: ph-fade-in 0.18s ease-out both;
+  animation: ph-fade-in 180ms var(--ease-out) both;
 }
 .ph-list-overlay[data-leaving] {
-  animation: ph-fade-out 0.18s ease-in both;
+  animation: ph-fade-out 140ms var(--ease-out) both;
 }
 .ph-list-scroll {
   flex: 1;
@@ -2480,12 +2500,15 @@ html[data-player="mpv"] .ph[data-player-leaving="true"] .ph-main {
   opacity: 0.35;
 }
 .nfp-manage {
+  --pill-h: 36px;
+  --pill-px: 14px;
+  --pill: calc(var(--pill-h) / 2);
   align-self: center;
-  height: 36px;
+  height: var(--pill-h);
   margin-top: 22px;
-  padding: 0 18px;
+  padding: 0 calc(var(--pill-px) + var(--pill) * var(--pill-curve));
   border: 0;
-  border-radius: 18px;
+  border-radius: var(--pill);
   background: rgb(var(--ink) / 0.1);
   box-shadow: inset 0 0 0 1px rgb(var(--ink) / 0.08);
   font-size: 14px !important;
@@ -2610,9 +2633,11 @@ html[data-player="mpv"] .ph[data-player-leaving="true"] .ph-main {
   display: none;
 }
 :root[data-phone-ui] .sheet .srcf .segmented-item {
-  height: 34px;
-  padding: 0 13px;
-  border-radius: 17px;
+  --pill-h: 34px;
+  --pill-px: 10px;
+  height: var(--pill-h);
+  padding: 0 calc(var(--pill-px) + var(--pill) * var(--pill-curve));
+  border-radius: var(--pill);
   background: rgb(var(--ink) / 0.07);
   color: rgb(var(--ink) / 0.72);
   font-size: 14px;
@@ -2764,10 +2789,14 @@ html[data-player="mpv"] .ph[data-player-leaving="true"] .ph-main {
 
 /* A show's season dropdown (SeasonPicker): the row's size, not the big screens' large one. */
 .ps-season-dropdown .select-trigger[data-size="large"] {
-  height: 36px;
-  min-height: 36px;
-  padding: 0 12px 0 14px;
-  border-radius: 18px;
+  --pill-h: 36px;
+  --pill-px: 11px;
+  --pill-icon: 16px;
+  --pill: calc(var(--pill-h) / 2);
+  height: var(--pill-h);
+  min-height: var(--pill-h);
+  padding: 0 calc((var(--pill-h) - var(--pill-icon)) / 2) 0 calc(var(--pill-px) + var(--pill) * var(--pill-curve));
+  border-radius: var(--pill);
   font-size: 15px;
   font-weight: 650;
 }

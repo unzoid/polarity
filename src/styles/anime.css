@@ -565,10 +565,13 @@
   scrollbar-width: none;
 }
 .anime-range {
+  --pill-h: 2rem;
+  --pill-px: 0.625rem;
+  --pill: calc(var(--pill-h) / 2);
   flex: none;
-  height: 2rem;
-  padding: 0 0.75rem;
-  border-radius: var(--r-pill);
+  height: var(--pill-h);
+  padding: 0 calc(var(--pill-px) + var(--pill) * var(--pill-curve));
+  border-radius: var(--pill);
   background: var(--fill-2);
   font-size: var(--fs-sm);
   font-weight: 600;

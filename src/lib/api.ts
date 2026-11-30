@@ -34,6 +34,7 @@ import type {
   VideoFile,
   SeekTrack,
   SkipSegments,
+  ThumbResponse,
   LocalChanges,
   Pushed,
   SyncLibraryItem,
@@ -66,6 +67,11 @@ function changed<T>(value: T): T {
 export const api = {
   /** Opens an https page in the default browser. */
   openExternal: (url: string) => call<void>("open_external", { url }),
+  /** Runs a WebAuthn passkey ceremony in the system browser and returns the serialized credential JSON. */
+  passkeyHandoff: (baseUrl: string, mode: "register" | "authenticate", optionsJson: string) =>
+    call<string>("passkey_handoff", { baseUrl, mode, optionsJson }),
+  /** Cancels an in-flight system-browser passkey handoff listener, if any. */
+  passkeyHandoffCancel: () => call<void>("passkey_handoff_cancel"),
   /** The anime cache folder (fillers.json, anime-list-mini.json, anime-catalog) and their size. */
   animeCache: () => call<CacheInfo>("anime_cache"),
   animeCacheClear: () => call<void>("anime_cache_clear"),
@@ -215,6 +221,11 @@ export const api = {
   resetSettings: () => call<Settings>("settings_reset").then(changed),
 
   mpvAvailable: () => call<boolean>("mpv_available"),
+  /** Whether keyless native scrub thumbnails can run on this device (an `mpv` executable is available). */
+  mpvThumbsAvailable: () => call<boolean>("mpv_thumbs_available").catch(() => false),
+  /** Grab (or fetch from cache) a keyless scrub thumbnail near `timeS` for the currently playing mpv video. */
+  mpvThumb: (timeS: number, durationS: number) =>
+    call<ThumbResponse>("mpv_thumb", { timeS, durationS }).catch((): ThumbResponse => ({ status: "unavailable", reason: "no-reader" })),
   /** Save the picture on screen, with subtitles, to Pictures/Polarity; resolves to the file's name. */
   screenshot: (title: string, at: number) => call<string>("mpv_screenshot", { title, at }),
   /** Show the last screenshot in the file manager. */

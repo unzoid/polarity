@@ -1,7 +1,6 @@
 import "../styles/anime.css";
 import { useQueryClient } from "@tanstack/react-query";
-import { createContext, memo, Suspense, useCallback, useContext, useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from "react";
-import { createPortal } from "react-dom";
+import { memo, Suspense, useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
 import { openCardMenu, menuPoint } from "../components/CardMenu";
 import { useArtFocus } from "../components/DetailArt";
 import { Star, Warning } from "../components/icons";
@@ -11,10 +10,8 @@ import {
   ANIME_GENRES,
   FORMAT_LABEL,
   SEASON_LABEL,
-  STATUS_LABEL,
   animeItemName,
   animeItemToPreview,
-  countdown,
   formatAnimeItemScore,
   nextSeason,
   seasonOf,
@@ -26,7 +23,6 @@ import {
   type AnimeShelfId,
   type BrowseFilters,
   type MediaFormat,
-  type MediaStatus,
 } from "../lib/anime";
 import { useMatureContent } from "../lib/catalog";
 import { joinFacts } from "../lib/format";
@@ -47,7 +43,6 @@ type Shape = "poster" | "landscape";
 
 const HERO_COUNT = 6;
 const ADVANCE_MS = 9000;
-const PEEK_DELAY_MS = 360;
 const INTENT_DELAY = 150;
 
 /** Compact single-unit countdown ("4d", "6h", "18m") so card subtitles stay calm and readable. */
@@ -67,7 +62,7 @@ function itemFacts(item: AnimeItem): string {
 }
 
 /** Click, right-click, and hover prefetch for a show-first `AnimeItem` (zero AniList calls). */
-function useOpenAnimeItem(item: AnimeItem) {
+export function useOpenAnimeItem(item: AnimeItem) {
   const { navigate } = useNavigation();
   const { animeTitles } = usePrefs();
   const qc = useQueryClient();
@@ -87,163 +82,6 @@ function useOpenAnimeItem(item: AnimeItem) {
   return { onClick: openPage, onContextMenu, ...intent };
 }
 
-// --- Shared Hover Quick-Peek -----------------------------------------------
-
-interface PeekTarget {
-  item: AnimeItem;
-  rect: DOMRect;
-  kicker?: string;
-}
-
-interface PeekActions {
-  enter: (item: AnimeItem, el: HTMLElement, kicker?: string) => void;
-  leave: (itemId: string) => void;
-  hide: () => void;
-}
-
-const NOOP_PEEK: PeekActions = { enter: () => {}, leave: () => {}, hide: () => {} };
-const PeekContext = createContext<PeekActions>(NOOP_PEEK);
-
-function useFineHover() {
-  return typeof window !== "undefined" && window.matchMedia?.("(hover: hover) and (pointer: fine)").matches;
-}
-
-function AnimePeekProvider({ enabled, scroller, children }: { enabled: boolean; scroller: React.RefObject<HTMLDivElement | null>; children: ReactNode }) {
-  const [peek, setPeek] = useState<PeekTarget | null>(null);
-  const timer = useRef<number | undefined>(undefined);
-  const pendingId = useRef<string | null>(null);
-
-  const hide = useCallback(() => {
-    window.clearTimeout(timer.current);
-    timer.current = undefined;
-    pendingId.current = null;
-    setPeek((p) => (p ? null : p));
-  }, []);
-
-  const enter = useCallback(
-    (item: AnimeItem, el: HTMLElement, kicker?: string) => {
-      if (!enabled || !useFineHover()) return;
-      window.clearTimeout(timer.current);
-      pendingId.current = item.id;
-      timer.current = window.setTimeout(() => {
-        if (pendingId.current !== item.id || !el.isConnected) return;
-        const rect = el.getBoundingClientRect();
-        if (rect.width <= 0 || rect.bottom < 0 || rect.top > window.innerHeight) return;
-        setPeek({ item, rect, kicker });
-      }, PEEK_DELAY_MS);
-    },
-    [enabled],
-  );
-
-  const leave = useCallback((itemId: string) => {
-    if (pendingId.current === itemId) {
-      window.clearTimeout(timer.current);
-      timer.current = undefined;
-      pendingId.current = null;
-    }
-    setPeek((p) => (p?.item.id === itemId ? null : p));
-  }, []);
-
-  useEffect(() => {
-    if (!enabled) hide();
-  }, [enabled, hide]);
-
-  useEffect(() => {
-    const el = scroller.current;
-    const onKey = (e: KeyboardEvent) => e.key === "Escape" && hide();
-    el?.addEventListener("scroll", hide, { capture: true, passive: true });
-    window.addEventListener("keydown", onKey);
-    window.addEventListener("blur", hide);
-    return () => {
-      window.clearTimeout(timer.current);
-      el?.removeEventListener("scroll", hide, true);
-      window.removeEventListener("keydown", onKey);
-      window.removeEventListener("blur", hide);
-    };
-  }, [scroller, hide]);
-
-  const actions = useMemo(() => ({ enter, leave, hide }), [enter, leave, hide]);
-
-  return (
-    <PeekContext.Provider value={actions}>
-      {children}
-      {peek && createPortal(<AnimeHoverPeek target={peek} />, document.body)}
-    </PeekContext.Provider>
-  );
-}
-
-function AnimeHoverPeek({ target }: { target: PeekTarget }) {
-  const { item, rect, kicker } = target;
-  const { animeTitles, animeCardScores, animeScoreFormat, animeCardCountdown } = usePrefs();
-  const name = animeItemName(item, animeTitles);
-  const score = animeCardScores ? formatAnimeItemScore(item.score, animeScoreFormat) : undefined;
-  const airing = animeCardCountdown ? item.airing : undefined;
-  const synopsis = item.description;
-  const facts = itemFacts(item);
-  const statusPill =
-    kicker ??
-    item.seasonLabel ??
-    (airing
-      ? `${airing.episode ? `Ep ${airing.episode} ` : ""}in ${countdown(untilAiring(airing.airingAt))}`
-      : item.status === "RELEASING"
-        ? "Airing"
-        : item.status === "NOT_YET_RELEASED"
-          ? "Upcoming"
-          : item.status
-            ? STATUS_LABEL[item.status as MediaStatus]
-            : undefined);
-
-  const width = 304;
-  const estHeight = synopsis ? 216 : 124;
-  const gap = 12;
-  const margin = 14;
-  const vw = window.innerWidth;
-  const vh = window.innerHeight;
-  const fitsRight = rect.right + gap + width + margin <= vw;
-  const fitsLeft = rect.left - gap - width >= margin;
-  const left = fitsRight
-    ? rect.right + gap
-    : fitsLeft
-      ? rect.left - gap - width
-      : Math.max(margin, Math.min(vw - width - margin, rect.left + (rect.width - width) / 2));
-  const top = Math.max(margin + 56, Math.min(vh - estHeight - margin, rect.top));
-  const side = fitsRight ? "right" : "left";
-
-  return (
-    <aside className="dk-apeek" data-side={side} style={{ left, top, width }} aria-hidden>
-      <div className="dk-apeek-head">
-        <h3 className="dk-apeek-title">{name}</h3>
-        {score && (
-          <span className="dk-apeek-score tabular">
-            <Star size={11} />
-            {score}
-          </span>
-        )}
-      </div>
-      {(facts || statusPill) && (
-        <div className="dk-apeek-meta tabular">
-          {statusPill && (
-            <span className="dk-apeek-status" data-airing={item.status === "RELEASING" || !!airing || undefined}>
-              {statusPill}
-            </span>
-          )}
-          {facts && <span className="dk-apeek-facts">{facts}</span>}
-        </div>
-      )}
-      {synopsis && <p className="dk-apeek-desc">{synopsis}</p>}
-      {item.genres && item.genres.length > 0 && (
-        <div className="dk-apeek-genres">
-          {item.genres.slice(0, 3).map((g) => (
-            <span key={g} className="dk-apeek-genre">
-              {g}
-            </span>
-          ))}
-        </div>
-      )}
-    </aside>
-  );
-}
-
 // --- Desk Anime Screen -----------------------------------------------------
 
 /**
@@ -254,7 +92,7 @@ function AnimeHoverPeek({ target }: { target: PeekTarget }) {
 export function DeskAnime({ chrome }: { chrome: Chrome }) {
   const scroller = useRef<HTMLDivElement>(null);
   const { data, isError, refetch } = useAnimeHomeCatalog();
-  const { animeCardPeek, animeTitles } = usePrefs();
+  const { animeTitles } = usePrefs();
   const visible = useShelfVisible();
   const hasHero = visible("hero");
   const today = useAnimeToday(visible("today"));
@@ -352,72 +190,70 @@ export function DeskAnime({ chrome }: { chrome: Chrome }) {
   );
 
   return (
-    <AnimePeekProvider enabled={animeCardPeek} scroller={scroller}>
-      <div className="dk-page dk-home dk-anime">
-        {chrome === "tabs" && <TopBar logo title="Anime" scroller={scroller} tint={tintStyle} />}
-        <div className="dk-scroll" ref={scroller}>
-          <div className="dk-tint" style={tintStyle} aria-hidden />
-          {chrome === "nav" ? (
-            <div className="dk-head">
-              <h1 className="dk-head-name">Anime</h1>
-              <button type="button" className="dk-chip dk-head-genres" onClick={() => setChoosingGenre(true)}>
-                Genres
-                {caret}
-              </button>
-              <button type="button" className="dk-chip" onClick={() => navigate({ name: "anime-schedule" })}>
-                Schedule
-              </button>
-              <button type="button" className="dk-chip" onClick={() => navigate({ name: "anime-browse" })}>
-                Browse All
-              </button>
-            </div>
-          ) : (
-            <nav className="dk-chips" aria-label="Browse anime">
-              <button type="button" className="dk-chip" onClick={() => setChoosingGenre(true)}>
-                Genres
-                {caret}
-              </button>
-              <button type="button" className="dk-chip" onClick={() => navigate({ name: "anime-schedule" })}>
-                Schedule
-              </button>
-              <button type="button" className="dk-chip" onClick={() => navigate({ name: "anime-browse" })}>
-                Browse All
-              </button>
-            </nav>
-          )}
-          {hasHero &&
-            (heroSlides.length ? (
-              <AnimeBillboard slides={heroSlides} titlePref={animeTitles} onShown={setShown} />
-            ) : !data ? (
-              <div className="dk-billboard dk-skeleton" aria-hidden />
-            ) : null)}
-
-          <div className="dk-rows">
-            {on.map((s, i) => [
-              i === todayAt && todayRow,
-              <DeskAnimeShelf key={s.id} title={s.title} shape={s.shape} items={s.items} label={s.label} onMore={() => navigate(s.to)} />,
-            ])}
-            {todayAt === on.length && todayRow}
-            {showGenres &&
-              ANIME_GENRES.slice(0, 8).map((g, i) => <DeskAnimeGenreShelf key={g} genre={g} shape={i % 2 === 0 ? "landscape" : "poster"} />)}
+    <div className="dk-page dk-home dk-anime">
+      {chrome === "tabs" && <TopBar logo title="Anime" scroller={scroller} tint={tintStyle} />}
+      <div className="dk-scroll" ref={scroller}>
+        <div className="dk-tint" style={tintStyle} aria-hidden />
+        {chrome === "nav" ? (
+          <div className="dk-head">
+            <h1 className="dk-head-name">Anime</h1>
+            <button type="button" className="dk-chip dk-head-genres" onClick={() => setChoosingGenre(true)}>
+              Genres
+              {caret}
+            </button>
+            <button type="button" className="dk-chip" onClick={() => navigate({ name: "anime-schedule" })}>
+              Schedule
+            </button>
+            <button type="button" className="dk-chip" onClick={() => navigate({ name: "anime-browse" })}>
+              Browse All
+            </button>
           </div>
-        </div>
-        {everChoseGenre && (
-          <Suspense fallback={null}>
-            <ListDialog
-              open={choosingGenre}
-              label="Genres"
-              options={ANIME_GENRES.map((g) => ({ id: g, label: g }))}
-              onPick={(genre) => {
-                setChoosingGenre(false);
-                navigate({ name: "anime-browse", genre: String(genre) });
-              }}
-              onClose={() => setChoosingGenre(false)}
-            />
-          </Suspense>
+        ) : (
+          <nav className="dk-chips" aria-label="Browse anime">
+            <button type="button" className="dk-chip" onClick={() => setChoosingGenre(true)}>
+              Genres
+              {caret}
+            </button>
+            <button type="button" className="dk-chip" onClick={() => navigate({ name: "anime-schedule" })}>
+              Schedule
+            </button>
+            <button type="button" className="dk-chip" onClick={() => navigate({ name: "anime-browse" })}>
+              Browse All
+            </button>
+          </nav>
         )}
+        {hasHero &&
+          (heroSlides.length ? (
+            <AnimeBillboard slides={heroSlides} titlePref={animeTitles} onShown={setShown} />
+          ) : !data ? (
+            <div className="dk-billboard dk-skeleton" aria-hidden />
+          ) : null)}
+
+        <div className="dk-rows">
+          {on.map((s, i) => [
+            i === todayAt && todayRow,
+            <DeskAnimeShelf key={s.id} title={s.title} shape={s.shape} items={s.items} label={s.label} onMore={() => navigate(s.to)} />,
+          ])}
+          {todayAt === on.length && todayRow}
+          {showGenres &&
+            ANIME_GENRES.slice(0, 8).map((g, i) => <DeskAnimeGenreShelf key={g} genre={g} shape={i % 2 === 0 ? "landscape" : "poster"} />)}
+        </div>
       </div>
-    </AnimePeekProvider>
+      {everChoseGenre && (
+        <Suspense fallback={null}>
+          <ListDialog
+            open={choosingGenre}
+            label="Genres"
+            options={ANIME_GENRES.map((g) => ({ id: g, label: g }))}
+            onPick={(genre) => {
+              setChoosingGenre(false);
+              navigate({ name: "anime-browse", genre: String(genre) });
+            }}
+            onClose={() => setChoosingGenre(false)}
+          />
+        </Suspense>
+      )}
+    </div>
   );
 }
 
@@ -591,11 +427,10 @@ function MatureCover() {
   );
 }
 
-const DeskAnimePosterCard = memo(function DeskAnimePosterCard({ item, kicker }: { item: AnimeItem; kicker?: string }) {
+export const DeskAnimePosterCard = memo(function DeskAnimePosterCard({ item, kicker }: { item: AnimeItem; kicker?: string }) {
   const { animeTitles, animeCardTitles, animeCardScores, animeScoreFormat, animeCardCountdown } = usePrefs();
   const name = animeItemName(item, animeTitles);
   const open = useOpenAnimeItem(item);
-  const peek = useContext(PeekContext);
   const matureContent = useMatureContent();
   const score = animeCardScores ? formatAnimeItemScore(item.score, animeScoreFormat) : undefined;
   const [failed, setFailed] = useState(false);
@@ -615,22 +450,12 @@ const DeskAnimePosterCard = memo(function DeskAnimePosterCard({ item, kicker }: 
       type="button"
       className="dk-acard"
       aria-label={name}
-      onClick={() => {
-        peek.hide();
-        open.onClick();
-      }}
+      onClick={open.onClick}
       onContextMenu={open.onContextMenu}
       onFocus={open.onFocus}
       onBlur={open.onBlur}
-      onPointerDown={() => peek.hide()}
-      onPointerEnter={(e) => {
-        open.onPointerEnter();
-        peek.enter(item, e.currentTarget, kicker);
-      }}
-      onPointerLeave={() => {
-        open.onPointerLeave();
-        peek.leave(item.id);
-      }}
+      onPointerEnter={open.onPointerEnter}
+      onPointerLeave={open.onPointerLeave}
     >
       <span className="dk-poster dk-acard-art scheme-dark" data-origin="4">
         {!failed && item.poster ? (
@@ -675,7 +500,6 @@ const DeskAnimeLandscapeCard = memo(function DeskAnimeLandscapeCard({ item, kick
   const { animeTitles, animeCardScores, animeScoreFormat, animeCardCountdown } = usePrefs();
   const name = animeItemName(item, animeTitles);
   const open = useOpenAnimeItem(item);
-  const peek = useContext(PeekContext);
   const matureContent = useMatureContent();
   const score = animeCardScores ? formatAnimeItemScore(item.score, animeScoreFormat) : undefined;
   const [failed, setFailed] = useState(false);
@@ -699,22 +523,12 @@ const DeskAnimeLandscapeCard = memo(function DeskAnimeLandscapeCard({ item, kick
       className="dk-lc scheme-dark"
       data-origin="10"
       aria-label={name}
-      onClick={() => {
-        peek.hide();
-        open.onClick();
-      }}
+      onClick={open.onClick}
       onContextMenu={open.onContextMenu}
       onFocus={open.onFocus}
       onBlur={open.onBlur}
-      onPointerDown={() => peek.hide()}
-      onPointerEnter={(e) => {
-        open.onPointerEnter();
-        peek.enter(item, e.currentTarget, kicker);
-      }}
-      onPointerLeave={() => {
-        open.onPointerLeave();
-        peek.leave(item.id);
-      }}
+      onPointerEnter={open.onPointerEnter}
+      onPointerLeave={open.onPointerLeave}
     >
       {!failed && bg ? (
         <Img
@@ -750,7 +564,6 @@ const DeskAiringCard = memo(function DeskAiringCard({ item }: { item: AnimeItem 
   const { animeTitles, animeCardScores, animeScoreFormat } = usePrefs();
   const name = animeItemName(item, animeTitles);
   const open = useOpenAnimeItem(item);
-  const peek = useContext(PeekContext);
   const matureContent = useMatureContent();
   const score = animeCardScores ? formatAnimeItemScore(item.score, animeScoreFormat) : undefined;
   const [failed, setFailed] = useState(false);
@@ -770,22 +583,12 @@ const DeskAiringCard = memo(function DeskAiringCard({ item }: { item: AnimeItem 
       type="button"
       className="dk-air"
       aria-label={`${name} — ${badge}`}
-      onClick={() => {
-        peek.hide();
-        open.onClick();
-      }}
+      onClick={open.onClick}
       onContextMenu={open.onContextMenu}
       onFocus={open.onFocus}
       onBlur={open.onBlur}
-      onPointerDown={() => peek.hide()}
-      onPointerEnter={(e) => {
-        open.onPointerEnter();
-        peek.enter(item, e.currentTarget, badge);
-      }}
-      onPointerLeave={() => {
-        open.onPointerLeave();
-        peek.leave(item.id);
-      }}
+      onPointerEnter={open.onPointerEnter}
+      onPointerLeave={open.onPointerLeave}
     >
       <span className="dk-air-thumb scheme-dark" data-origin="7">
         {!failed && item.poster ? (

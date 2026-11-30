@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { prefersReducedMotion } from "../../lib/ui";
 import { iconButtonClass } from "../ui/Button";
+import { Tip } from "../ui/Tooltip";
 
 /** How long after the last press the count folds back into the circle. */
 const HOLD_MS = 900;
@@ -19,6 +20,7 @@ export function SkipTransport({
   onSkip,
   label,
   title,
+  shortcut,
   onPointerEnter,
   onPointerLeave,
 }: {
@@ -29,6 +31,7 @@ export function SkipTransport({
   onSkip: () => void;
   label: string;
   title?: string;
+  shortcut?: string | null;
   onPointerEnter?: React.PointerEventHandler<HTMLButtonElement>;
   onPointerLeave?: React.PointerEventHandler<HTMLButtonElement>;
 }) {
@@ -70,29 +73,30 @@ export function SkipTransport({
   }, [kick, seconds, flip]);
 
   return (
-    <button
-      className={iconButtonClass("transport", "skip-transport")}
-      data-dir={direction}
-      data-out={out}
-      onClick={onSkip}
-      onPointerEnter={onPointerEnter}
-      onPointerLeave={onPointerLeave}
-      aria-label={label}
-      title={title}
-    >
-      <svg ref={arrowRef} className="skip-arrow" width={56} height={56} viewBox="0 0 24 24" fill="none" aria-hidden>
-        <g transform={flip ? "translate(24 0) scale(-1 1)" : undefined} stroke="currentColor" strokeWidth={1.2} strokeLinecap="round" strokeLinejoin="round">
-          <path d="M21 12a9 9 0 1 1-9-9c2.52 0 4.93 1 6.74 2.74L21 8" />
-          <path d="M21 3v5h-5" />
-        </g>
-      </svg>
-      <span className="skip-num tabular" aria-hidden>
-        {seconds}
-      </span>
-      <span ref={totalRef} className="skip-total tabular" aria-hidden>
-        {flip ? "−" : "+"}
-        {count}
-      </span>
-    </button>
+    <Tip content={title} shortcut={shortcut} side="top" sideOffset={10}>
+      <button
+        className={iconButtonClass("transport", "skip-transport")}
+        data-dir={direction}
+        data-out={out}
+        onClick={onSkip}
+        onPointerEnter={onPointerEnter}
+        onPointerLeave={onPointerLeave}
+        aria-label={label}
+      >
+        <svg ref={arrowRef} className="skip-arrow" width={56} height={56} viewBox="0 0 24 24" fill="none" aria-hidden>
+          <g transform={flip ? "translate(24 0) scale(-1 1)" : undefined} stroke="currentColor" strokeWidth={1.2} strokeLinecap="round" strokeLinejoin="round">
+            <path d="M21 12a9 9 0 1 1-9-9c2.52 0 4.93 1 6.74 2.74L21 8" />
+            <path d="M21 3v5h-5" />
+          </g>
+        </svg>
+        <span className="skip-num tabular" aria-hidden>
+          {seconds}
+        </span>
+        <span ref={totalRef} className="skip-total tabular" aria-hidden>
+          {flip ? "−" : "+"}
+          {count}
+        </span>
+      </button>
+    </Tip>
   );
 }

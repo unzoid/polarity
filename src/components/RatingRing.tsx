@@ -1,5 +1,6 @@
 import { api } from "../lib/api";
 import { scoreTone } from "../lib/ui";
+import { Tip } from "./ui/Tooltip";
 
 /** The title's IMDb page, for IMDb ids (`tt…`); undefined for anything else. */
 export const imdbUrl = (id: string) => (/^tt\d+$/.test(id) ? `https://www.imdb.com/title/${id}/` : undefined);
@@ -43,8 +44,10 @@ export function RatingRing({ value, size = 40, imdbId }: { value: string | numbe
   );
   if (!href) return ring;
   return (
-    <button className="rating-link" onClick={() => void api.openExternal(href)} title="Open on IMDb">
-      {ring}
-    </button>
+    <Tip content="Open on IMDb" side="top">
+      <button className="rating-link" onClick={() => void api.openExternal(href)}>
+        {ring}
+      </button>
+    </Tip>
   );
 }

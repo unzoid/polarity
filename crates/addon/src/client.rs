@@ -132,10 +132,12 @@ impl AddonClient {
 /// The body, refused once it passes `max` bytes (whatever `Content-Length` says).
 pub async fn read_capped(mut res: reqwest::Response, max: usize) -> Result<Vec<u8>, AddonError> {
     let too_big = || AddonError::Decode(format!("answer larger than {} MB", max >> 20));
-    if res.content_length().is_some_and(|n| n > max as u64) {
-        return Err(too_big());
-    }
-    let mut body = Vec::new();
+    let cap = match res.content_length() {
+        Some(n) if n > max as u64 => return Err(too_big()),
+        Some(n) => (n as usize).min(max),
+        None => 0,
+    };
+    let mut body = Vec::with_capacity(cap);
     while let Some(chunk) = res.chunk().await? {
         if body.len() + chunk.len() > max {
             return Err(too_big());

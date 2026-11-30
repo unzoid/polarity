@@ -121,4 +121,83 @@ describe("holds and runs side by side", () => {
     expect(f.log.filter((l) => l.startsWith("start"))).toEqual(["start 1 https://media.example.com/1.mkv"]);
     expect([a.done, b.done]).toEqual([1, 1]);
   });
+
+  test("skips HLS/DASH manifests and falls back to the next direct source if the first source fails", async () => {
+    const state = new Map<string, { state: DownloadState; error?: string }>();
+    const started: string[] = [];
+    const deps: BatchDeps = {
+      sources: async () => [
+        source("https://media.example.com/live.m3u8"),
+        source("https://media.example.com/broken.mkv"),
+        source("https://media.example.com/working.mkv"),
+      ],
+      start: async (_, v, pick) => {
+        started.push(pick.stream.url!);
+        if (pick.stream.url!.includes("broken")) {
+          state.set(v.id, { state: "failed", error: "The source link expired." });
+        } else {
+          state.set(v.id, { state: "done" });
+        }
+        return null;
+      },
+      status: async (id) => state.get(id),
+      pause: async () => {},
+      resume: async () => {},
+      remove: async (id) => void state.delete(id),
+      sleep: async () => {},
+    };
+    const b = await runBatch("fallback", show, [ep(1)], deps);
+    expect(started).toEqual(["https://media.example.com/broken.mkv", "https://media.example.com/working.mkv"]);
+    expect(b).toMatchObject({ state: "finished", done: 1, failed: 0 });
+  });
+
+  test("cancelling while finding sources never starts a stray download", async () => {
+    let release!: () => void;
+    const gate = new Promise<void>((r) => (release = r));
+    const started: string[] = [];
+    const deps: BatchDeps = {
+      sources: async () => {
+        await gate;
+        return [source("https://media.example.com/1.mkv")];
+      },
+      start: async (_, __, pick) => {
+        started.push(pick.stream.url!);
+        return null;
+      },
+      status: async () => undefined,
+      pause: async () => {},
+      resume: async () => {},
+      remove: async () => {},
+      sleep: async () => {},
+    };
+    const run = runBatch("cancel-early", show, [ep(1), ep(2)], deps);
+    cancelBatch("cancel-early");
+    release();
+    const b = await run;
+    expect(started).toEqual([]);
+    expect(b.state).toBe("cancelled");
+  });
+
+  test("stops the whole batch immediately on a low disk space failure and records lastError", async () => {
+    const state = new Map<string, { state: DownloadState; error?: string }>();
+    const started: number[] = [];
+    const deps: BatchDeps = {
+      sources: async (v) => [source(`https://media.example.com/${v.episode}.mkv`)],
+      start: async (_, v) => {
+        started.push(v.episode);
+        state.set(v.id, { state: "failed", error: "Low disk space (over 95% full)." });
+        return null;
+      },
+      status: async (id) => state.get(id),
+      pause: async () => {},
+      resume: async () => {},
+      remove: async () => {},
+      sleep: async () => {},
+    };
+    const b = await runBatch("disk-full", show, [ep(1), ep(2), ep(3)], deps);
+    expect(started).toEqual([1]);
+    expect(b.failed).toBe(1);
+    expect(b.lastError).toContain("Low disk space");
+    expect(b.held).toEqual({ kind: "stop", reason: "Low disk space (over 95% full)." });
+  });
 });

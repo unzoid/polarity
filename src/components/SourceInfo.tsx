@@ -2,6 +2,7 @@ import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent, type 
 import { createPortal } from "react-dom";
 import { Check, Close, Copy, Info, Play } from "./icons";
 import { Button, IconButton } from "./ui/Button";
+import { Tip } from "./ui/Tooltip";
 import { useLayer } from "../lib/ui";
 import { sourceInfo, sourceInfoText, type InfoSection, type SourceInfoContext } from "../lib/playback";
 import type { RankedStream } from "../lib/types";
@@ -54,9 +55,11 @@ function CopyButton({ text, tv }: { text: string; tv?: boolean }) {
   const label = copied ? "Copied" : "Copy";
   if (!tv) {
     return (
-      <IconButton label={label} title={label} onClick={copy}>
-        {copied ? <Check size={20} /> : <Copy size={20} />}
-      </IconButton>
+      <Tip content={label} closeOnPress={false} side="bottom">
+        <IconButton label={label} onClick={copy}>
+          {copied ? <Check size={20} /> : <Copy size={20} />}
+        </IconButton>
+      </Tip>
     );
   }
   return (
@@ -149,9 +152,11 @@ function DesktopPanel({ request, onClose }: { request: SourceInfoRequest; onClos
           </div>
           <div className="source-info-tools">
             {canCopy() && <CopyButton text={sourceInfoText(request.sections)} />}
-            <IconButton label="Close" title="Close (Esc)" onClick={onClose} autoFocus>
-              <Close size={20} />
-            </IconButton>
+            <Tip content="Close" shortcut="Esc" side="bottom">
+              <IconButton label="Close" onClick={onClose} autoFocus>
+                <Close size={20} />
+              </IconButton>
+            </Tip>
           </div>
         </header>
         <div className="source-info-body" data-testid="source-info-body">

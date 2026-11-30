@@ -1823,11 +1823,16 @@
   gap: 0.25rem;
 }
 :root[data-form="phone"] .episode-card[data-layout="list"] {
+  --outer-r: var(--r-lg);
+  --outer-p: 0.625rem;
   border-bottom: none;
   margin-inline: -0.5rem;
-  padding: 0.75rem 0.625rem;
-  border-radius: var(--r-lg);
+  padding: 0.75rem var(--outer-p);
+  border-radius: var(--outer-r);
   transition: background-color var(--dur-fast) var(--ease-std);
+}
+:root[data-form="phone"] .episode-card[data-layout="list"] .card-frame {
+  border-radius: calc(var(--outer-r) - var(--outer-p));
 }
 :root[data-form="phone"] .episode-card[data-layout="list"][data-up-next="true"] {
   background: var(--fill-2);

@@ -21,10 +21,11 @@ export const startsInTvMode = (stored: string | null, tvDevice: boolean) => tvDe
  */
 export const tvModeAvailable = isDesktop || isTvDevice;
 
-let on = tvModeAvailable && startsInTvMode(localStorage.getItem(KEY), isTvDevice);
+let on = tvModeAvailable && startsInTvMode(typeof localStorage !== "undefined" ? localStorage.getItem(KEY) : null, isTvDevice);
 const listeners = new Set<() => void>();
 
 function apply() {
+  if (typeof document === "undefined") return;
   // Root attribute: TV type scale and cursor rules reach portalled UI too.
   if (on) document.documentElement.dataset.tv = "true";
   else delete document.documentElement.dataset.tv;
@@ -36,7 +37,7 @@ if (on && inShell) void appWindow.setFullscreen(true);
  * Something inside the page going fullscreen and back takes the window out of
  * fullscreen with it. TV mode is always fullscreen, so put it back.
  */
-if (inShell) {
+if (inShell && typeof document !== "undefined") {
   const reassert = async () => {
     if (!on) return;
     if ((await appWindow.isMinimized()) || (await appWindow.isFullscreen())) return;

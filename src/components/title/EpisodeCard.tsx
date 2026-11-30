@@ -8,6 +8,7 @@ import { DownloadButton } from "../DownloadButton";
 import { Check, Play, Sources } from "../icons";
 import { StillPlaceholder } from "../StillPlaceholder";
 import { IconButton, buttonClass } from "../ui/Button";
+import { Tip } from "../ui/Tooltip";
 import { CardArt, ProgressBar } from "./Card";
 import { OverviewMore } from "./OverviewMore";
 
@@ -126,15 +127,16 @@ export function EpisodeCard({
       </button>
       {v.overview && <OverviewMore video={v} />}
       {openable && (
-        <IconButton
-          variant="glass"
-          className="episode-sources pressable"
-          onClick={() => onSources(v)}
-          label={`Sources for episode ${number}`}
-          title="Choose source"
-        >
-          <Sources size={15} />
-        </IconButton>
+        <Tip content="Choose source" side="top">
+          <IconButton
+            variant="glass"
+            className="episode-sources pressable"
+            onClick={() => onSources(v)}
+            label={`Sources for episode ${number}`}
+          >
+            <Sources size={15} />
+          </IconButton>
+        </Tip>
       )}
       {openable && item && <DownloadButton item={item} video={v} className={buttonClass("glass", true, "episode-download pressable")} size={16} />}
     </div>

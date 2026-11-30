@@ -2,9 +2,35 @@ import "../styles/screens.css";
 import "../styles/settings-overlay.css";
 import "../styles/family-settings-phone.css";
 import "../styles/marketplace.css";
+import "../styles/settings-family.css";
+import "../styles/settings-t3.css";
+import { AlertDialog } from "@base-ui/react/alert-dialog";
 import { Dialog } from "@base-ui/react/dialog";
-import { animate } from "motion/react";
+import { AnimatePresence, animate, motion } from "motion/react";
 import {
+  Bell,
+  Captions,
+  Cloud,
+  Flame,
+  Gamepad2,
+  Info,
+  Keyboard,
+  Layers,
+  LayoutGrid,
+  Palette,
+  Play,
+  Puzzle,
+  RotateCcw,
+  Search as SearchIcon,
+  Settings2,
+  Store,
+  UserRound,
+  X,
+  type LucideIcon,
+} from "lucide-react";
+import {
+  Fragment,
+  type CSSProperties,
   useEffect,
   useMemo,
   useRef,
@@ -13,14 +39,15 @@ import {
   type KeyboardEvent as ReactKeyboardEvent,
   type PointerEvent,
   type ReactNode,
+  type RefObject,
 } from "react";
 import { Avatar } from "./Avatar";
 import { ChevronLeft, ChevronRight, Close, Reset, SignOut } from "./icons";
 import { iconButtonClass } from "./ui/Button";
+import { Tip } from "./ui/Tooltip";
 import { useNativeBack } from "./NativeBack";
 import { dismissDepth, isTextField, onDismissDepth, prefersReducedMotion, project, rubberband, springs, useFormFactor } from "../lib/ui";
 import { tvModeAvailable } from "../tv/tvMode";
-import { SearchField } from "./ui/SearchField";
 import { useAccount } from "../lib/account";
 import { buildChannel } from "../lib/platform";
 import {
@@ -36,9 +63,12 @@ import {
 import { searchSettings, type SettingEntry } from "../lib/settings/catalog";
 import { SettingsPageBody } from "../screens/settings/SettingsPageBody";
 import { PhoneFamilySettings } from "./settings/PhoneFamilySettings";
+import { DropdownLook } from "./Dropdown";
 import { PAGES } from "./settings/pages";
 import { GlassScene } from "@glass-sdk/liquid-glass/react";
 import { SettingsGlassSwitch } from "./settings/GlassSwitch";
+import { SettingsGlassSlider } from "./settings/GlassSlider";
+import { SliderProvider } from "./SliderField";
 import { SwitchProvider } from "./ui/Switch";
 
 /** The app's colour scheme (`data-scheme`, lib/theme/apply.ts), which the glass is drawn for. */
@@ -55,15 +85,42 @@ const scheme = () => (document.documentElement.dataset.scheme === "light" ? "lig
  */
 const glassAvailable = typeof WebGL2RenderingContext !== "undefined";
 
-/** The page pane: a Liquid Glass scene, what its switches' lenses refract (settings/GlassSwitch.tsx). */
+/**
+ * The page pane: a Liquid Glass scene, what its switches' and sliders' lenses refract (settings/GlassSwitch.tsx,
+ * GlassSlider.tsx), drawn at T3 Code's switch and slider sizes (settings-t3.css `--lg-*`).
+ */
 function Pane({ appearance, children }: { appearance: "light" | "dark"; children: ReactNode }) {
   if (!glassAvailable) return <div className="t3s-main">{children}</div>;
   return (
     <GlassScene className="t3s-main" appearance={appearance}>
-      <SwitchProvider value={SettingsGlassSwitch}>{children}</SwitchProvider>
+      <SwitchProvider value={SettingsGlassSwitch}>
+        <SliderProvider value={SettingsGlassSlider}>{children}</SliderProvider>
+      </SwitchProvider>
     </GlassScene>
   );
 }
+
+/**
+ * The sidebar's icons, as T3 Code's settings draws its own: Lucide's outline set at 16px (settings-t3.css). The
+ * phone's list keeps the app's icons (pages.ts).
+ */
+const NAV_ICONS: Record<PageId, LucideIcon> = {
+  account: UserRound,
+  playback: Play,
+  sources: Layers,
+  subtitles: Captions,
+  appearance: Palette,
+  browsing: LayoutGrid,
+  anime: Flame,
+  notifications: Bell,
+  controls: Keyboard,
+  controller: Gamepad2,
+  marketplace: Store,
+  addons: Puzzle,
+  services: Cloud,
+  advanced: Settings2,
+  about: Info,
+};
 
 /**
  * Sidebar groups, T3 Code style: an unlabelled first group, then headed ones. Account isn't listed: the profile
@@ -157,17 +214,44 @@ function DesktopSettingsOverlay({
   const [sectionId, setSection] = useState<string | null>(null);
   // Which way the last move between a page and its sections went, for the page's slide in (settings-overlay.css);
   // null for any other change (another page, a search result), which shows at once.
-  const [move, setMove] = useState<"in" | "out" | null>(null);
+  // On a computer, moving between pages comes from the side the new one lies on in the sidebar: "next" from below,
+  // "prev" from above (Family: views fly in from where they are rather than teleport).
+  const [move, setMove] = useState<"in" | "out" | "next" | "prev" | null>(null);
   const openSection = (id: string) => (setMove("in"), setSection(id));
   const closeSection = () => (setMove("out"), setSection(null));
   const section = PAGE_SECTIONS[page]?.find((s) => s.id === sectionId) ?? null;
   const [query, setQuery] = useState("");
   const scroller = useRef<HTMLDivElement>(null);
+  // A computer focuses the window itself when it opens, as T3 Code's does: no stray ring, no search grabbing keys.
+  const popup = useRef<HTMLDivElement>(null);
   const searchInput = useRef<HTMLInputElement>(null);
   // A phone has no room for the sidebar beside a page: it shows one or the other, the list of
   // sections first, as a phone's own Settings app does. Back (or Escape) goes from a page to the list.
   const { form, touch } = useFormFactor();
   const phone = form === "phone";
+  // Under the open page in a computer's sidebar, its parts (Discord's settings): a long page's sections
+  // (PAGE_SECTIONS), which open as they do from its list; any other page's card headings, which scroll to theirs.
+  const outline = usePageOutline(scroller, !phone && !PAGE_SECTIONS[page], page);
+  const pageSections = PAGE_SECTIONS[page];
+  const subnav: SubNavItem[] = phone
+    ? []
+    : pageSections
+      ? pageSections.map((s) => ({
+          key: s.id,
+          label: s.label,
+          active: s.id === sectionId,
+          onClick: () => {
+            if (s.id !== sectionId) openSection(s.id);
+          },
+        }))
+      : outline.labels.length > 1
+        ? outline.labels.map((label, i) => ({
+            key: `${i}:${label}`,
+            label,
+            active: i === outline.active,
+            onClick: () => outline.jump(i),
+          }))
+        : [];
   const [view, setView] = useState<"list" | "page">("list");
   // Which way the phone last went between the list and a page, for the one coming in to push in from that side
   // (settings-overlay.css `data-push`); null when Settings opens, which its sheet's own entrance covers.
@@ -273,6 +357,7 @@ function DesktopSettingsOverlay({
     return () => cancelAnimationFrame(frame);
   }, [target, page, sectionId]);
 
+  // A page switch shows at once, as T3 Code's settings does; a long page opens on its list of sections.
   const go = (id: PageId, inSection: string | null = null) => {
     setPage(id);
     setSection(inSection);
@@ -322,6 +407,8 @@ function DesktopSettingsOverlay({
   };
 
   const [resetArmed, setResetArmed] = useState(false);
+  // A computer asks in T3 Code's alert dialog (ResetDialog); a phone in its Family tray (PhoneFamilySettings).
+  const [resetTray, setResetTray] = useState(false);
   useEffect(() => {
     if (!resetArmed) return;
     const t = window.setTimeout(() => setResetArmed(false), 4000);
@@ -348,75 +435,121 @@ function DesktopSettingsOverlay({
             </Dialog.Close>
           </div>
         )}
-        <SearchField
-          ref={searchInput}
-          look="plain"
-          className="t3s-search"
-          value={query}
-          onChange={setQuery}
-          label="Search settings"
-          placeholder="Search"
-          kbd="/"
-          role="combobox"
-          aria-expanded={searching}
-          aria-controls="t3s-results"
-          aria-activedescendant={searching && results.length ? `t3s-result-${selected}` : undefined}
-          onKeyDown={(e) => {
-            if (e.key === "ArrowDown" || e.key === "ArrowUp") {
-              if (!results.length) return;
-              e.preventDefault();
-              const step = e.key === "ArrowDown" ? 1 : -1;
-              setSelected((i) => (i + step + results.length) % results.length);
-            }
-            if (e.key === "Enter" && results[selected]) pick(results[selected]);
-          }}
-        />
-
-        <div className="t3s-groups">
-          {searching ? (
-            results.length ? (
-              <div className="t3s-results" id="t3s-results" role="listbox" aria-label="Matching settings" ref={resultsList}>
-                {results.map((entry, i) => {
-                  const p = pageOf(entry.page);
-                  const s = sectionOf(entry.page, entry.id);
-                  return (
-                    <div
-                      key={entry.id}
-                      id={`t3s-result-${i}`}
-                      data-index={i}
-                      className="t3s-result"
-                      role="option"
-                      aria-selected={i === selected}
-                      onMouseMove={() => i !== selected && setSelected(i)}
-                      onMouseDown={(e) => e.preventDefault()} // keep focus in the search field
-                      onClick={() => pick(entry)}
-                    >
-                      <p.icon size={16} strokeWidth={2} />
-                      <span className="t3s-result-text">
-                        <span className="t3s-result-title">{entry.title}</span>
-                        <span className="t3s-result-page">{s ? `${p.label} › ${s.label}` : p.label}</span>
-                      </span>
-                    </div>
-                  );
-                })}
-              </div>
+        <div className="t3s-nav-scroll">
+          {/* T3 Code's settings search: a quiet row with its "/" key, the matches in place of the sections. */}
+          <div className="t3s-search">
+            <SearchIcon size={16} aria-hidden />
+            <input
+              ref={searchInput}
+              className="t3s-search-input"
+              type="text"
+              value={query}
+              onChange={(e) => setQuery(e.target.value)}
+              placeholder="Search"
+              aria-label="Search settings"
+              role="combobox"
+              aria-autocomplete="list"
+              aria-expanded={searching && results.length > 0}
+              aria-controls={searching && results.length ? "t3s-results" : undefined}
+              aria-activedescendant={searching && results.length ? `t3s-result-${selected}` : undefined}
+              onKeyDown={(e) => {
+                if (e.nativeEvent.isComposing) return;
+                if (e.key === "Escape" && query) {
+                  e.preventDefault();
+                  e.stopPropagation();
+                  setQuery("");
+                  return;
+                }
+                if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+                  if (!results.length) return;
+                  e.preventDefault();
+                  const step = e.key === "ArrowDown" ? 1 : -1;
+                  setSelected((i) => (i + step + results.length) % results.length);
+                }
+                if (e.key === "Enter" && results[selected]) pick(results[selected]);
+              }}
+            />
+            {searching ? (
+              <button
+                type="button"
+                className="t3s-search-clear"
+                aria-label="Clear settings search"
+                onClick={() => {
+                  setQuery("");
+                  searchInput.current?.focus();
+                }}
+              >
+                <X size={12} aria-hidden />
+              </button>
             ) : (
-              <p className="t3s-empty">No settings match “{query.trim()}”.</p>
-            )
-          ) : (
-            GROUPS.map((g, i) => {
-              const items = pages.filter((p) => g.pages.includes(p.id));
-              if (!items.length) return null;
-              return (
-                <div className="t3s-group" role="group" aria-label={g.heading} key={g.heading ?? i}>
-                  {g.heading && <h3 className="t3s-group-heading">{g.heading}</h3>}
-                  {items.map((p) => (
-                    <NavItem key={p.id} page={p} active={!phone && p.id === page} chevron={phone} onClick={() => go(p.id)} />
-                  ))}
+              <kbd className="t3s-kbd">/</kbd>
+            )}
+          </div>
+
+          <div className="t3s-groups">
+            {searching ? (
+              results.length ? (
+                <div className="t3s-results" id="t3s-results" role="listbox" aria-label="Settings search results" ref={resultsList}>
+                  {results.map((entry, i) => {
+                    const p = pageOf(entry.page);
+                    const s = sectionOf(entry.page, entry.id);
+                    const Icon = NAV_ICONS[entry.page];
+                    return (
+                      <div
+                        key={entry.id}
+                        id={`t3s-result-${i}`}
+                        data-index={i}
+                        className="t3s-result"
+                        role="option"
+                        aria-selected={i === selected}
+                        onMouseMove={() => i !== selected && setSelected(i)}
+                        onMouseDown={(e) => e.preventDefault()} // keep focus in the search field
+                        onClick={() => pick(entry)}
+                      >
+                        <Icon size={16} aria-hidden />
+                        <span className="t3s-result-text">
+                          <span className="t3s-result-title">{entry.title}</span>
+                          <span className="t3s-result-page">{s ? `${p.label} › ${s.label}` : p.label}</span>
+                        </span>
+                      </div>
+                    );
+                  })}
                 </div>
-              );
-            })
-          )}
+              ) : (
+                <p className="t3s-empty" role="status">
+                  No settings found
+                </p>
+              )
+            ) : (
+              GROUPS.map((g, i) => {
+                const items = pages.filter((p) => g.pages.includes(p.id));
+                if (!items.length) return null;
+                return (
+                  <div className="t3s-group" key={g.heading ?? i}>
+                    {/* The heading stays outside the group it names, so a screen reader doesn't read the name twice. */}
+                    {g.heading && (
+                      <h3 className="t3s-group-heading" id={`t3s-group-${i}`}>
+                        {g.heading}
+                      </h3>
+                    )}
+                    <div className="t3s-group-items" role="group" aria-labelledby={g.heading ? `t3s-group-${i}` : undefined}>
+                      {items.map((p) => {
+                        const on = !phone && p.id === page;
+                        return (
+                          <Fragment key={p.id}>
+                            <NavItem page={p} active={on} chevron={phone} onClick={() => go(p.id)} />
+                            <AnimatePresence initial={false}>
+                              {on && subnav.length > 0 && <SubNav key="subnav" label={p.label} items={subnav} />}
+                            </AnimatePresence>
+                          </Fragment>
+                        );
+                      })}
+                    </div>
+                  </div>
+                );
+              })
+            )}
+          </div>
         </div>
 
         {/* A phone's list of sections: the device's defaults back, once there's something to restore (#455). */}
@@ -449,15 +582,15 @@ function DesktopSettingsOverlay({
                 <span>Sign in to sync</span>
               </button>
             ) : account.profile ? (
+              // A row like the sections': the profile's avatar and name, opening Account.
               <button
-                className="t3s-nav-item"
+                className="t3s-nav-item t3s-profile-item"
                 data-active={!phone && page === "account"}
                 aria-current={!phone && page === "account" ? "page" : undefined}
-                aria-label={account.profile.name}
                 title={account.profile.name}
                 onClick={() => go("account")}
               >
-                <Avatar id={account.profile.avatar} style={{ width: 18, borderRadius: 5 }} />
+                <Avatar id={account.profile.avatar} />
                 <span>{account.profile.name}</span>
               </button>
             ) : null}
@@ -479,6 +612,7 @@ function DesktopSettingsOverlay({
                 <ChevronLeft size={20} strokeWidth={2.2} />
               </button>
             )}
+            {/* T3 Code's breadcrumb: Settings / the page, and in one of its sections, the page as a link back. */}
             <Dialog.Title className="t3s-crumbs">
               <span className="t3s-crumb-root">Settings</span>
               <span className="t3s-crumb-sep" aria-hidden>
@@ -496,7 +630,9 @@ function DesktopSettingsOverlay({
                   <span className="t3s-crumb-page">{section.label}</span>
                 </>
               ) : (
-                <span className="t3s-crumb-page">{current.label}</span>
+                <span className="t3s-crumb-page" key={page}>
+                  {current.label}
+                </span>
               )}
             </Dialog.Title>
             <div className="t3s-header-actions">
@@ -504,25 +640,25 @@ function DesktopSettingsOverlay({
                       it's at the foot of the list of sections there. */}
               {!phone && (
                 <button
-                  className={resetArmed ? "t3s-ghost btn-danger" : "t3s-ghost"}
+                  className="t3s-ghost"
                   disabled={!prefsCustomized(prefs)}
-                  onClick={triggerReset}
-                  onBlur={() => setResetArmed(false)}
-                  data-armed={resetArmed || undefined}
-                  title="Resets all preferences saved on this device (playback, layout, downloads, sounds)"
+                  onClick={() => setResetTray(true)}
+                  aria-haspopup="dialog"
                 >
-                  <Reset size={14} strokeWidth={2.2} />
-                  <span className="t3s-ghost-label">{resetArmed ? "Confirm reset?" : "Restore device defaults"}</span>
+                  <RotateCcw size={14} aria-hidden />
+                  <span className="t3s-ghost-label">Restore device defaults</span>
                 </button>
               )}
-              <Dialog.Close className={iconButtonClass("settings")} aria-label="Close settings">
-                <Close size={16} strokeWidth={2.2} />
-              </Dialog.Close>
+              <Tip content="Close" shortcut="Esc" side="bottom">
+                <Dialog.Close className={phone ? iconButtonClass("settings") : "t3s-round"} aria-label="Close settings">
+                  {phone ? <Close size={16} strokeWidth={2.4} /> : <X size={16} aria-hidden />}
+                </Dialog.Close>
+              </Tip>
             </div>
           </header>
         )}
 
-        <div className="t3s-scroll" ref={scroller}>
+        <div className="t3s-scroll" ref={scroller} data-settings-page-scroll>
           {(!phone || view === "page") && (
             <div className="t3s-page" key={`${page}/${sectionId ?? ""}`} data-move={move ?? undefined}>
               <SettingsPageBody page={page} section={section?.id ?? null} openSection={openSection} />
@@ -554,14 +690,27 @@ function DesktopSettingsOverlay({
       // Drawn closed first: a dialog that's open from its first render (the first time Settings is asked for,
       // before App.tsx has it loaded) shows without its opening motion.
       open={open && mounted}
-      onOpenChange={(o) => {
-        if (!o) closeSettings();
+      onOpenChange={(o, details) => {
+        if (o) return;
+        // A Family tray (a row's) sits outside the window in the page: a press in it isn't a press
+        // outside, and Escape with one open closes the tray (useDismiss) and leaves Settings open.
+        const target = details?.event?.target;
+        const inTray = target instanceof Element && !!target.closest(".ft-backdrop");
+        if ((details?.reason === "outside-press" && inTray) || (details?.reason === "escape-key" && document.querySelector(".ft-backdrop"))) {
+          details.cancel?.();
+          return;
+        }
+        closeSettings();
       }}
     >
       <Dialog.Portal>
-        <Dialog.Backdrop className="t3s-backdrop" />
+        <Dialog.Backdrop className="t3s-backdrop" data-t3={phone ? undefined : ""} />
         <Dialog.Popup
+          ref={popup}
+          initialFocus={phone ? undefined : popup}
+          tabIndex={phone ? undefined : -1}
           className="t3s"
+          data-t3={phone ? undefined : ""}
           data-view={phone ? view : undefined}
           data-push={phone ? (push ?? undefined) : undefined}
           aria-label="Settings"
@@ -573,11 +722,178 @@ function DesktopSettingsOverlay({
               <div className="t3s-grabber" />
             </div>
           )}
-          {body}
+          <DropdownLook.Provider value={phone ? "default" : "t3"}>{body}</DropdownLook.Provider>
+          {!phone && <ResetDialog open={resetTray} onOpenChange={setResetTray} />}
         </Dialog.Popup>
       </Dialog.Portal>
     </Dialog.Root>
   );
+}
+
+/**
+ * "Restore device defaults" on a computer, as T3 Code's AlertDialog draws a confirmation: a title and what it
+ * does, then a muted footer with Cancel and the destructive action at its end. Nested in the Settings window's
+ * dialog, so Escape or Cancel closes only this. Cancel takes the first focus.
+ */
+function ResetDialog({ open, onOpenChange }: { open: boolean; onOpenChange: (open: boolean) => void }) {
+  return (
+    <AlertDialog.Root open={open} onOpenChange={(o) => onOpenChange(o)}>
+      <AlertDialog.Portal>
+        {/* Nested in Settings' dialog: Base UI draws a nested backdrop only when forced to. */}
+        <AlertDialog.Backdrop className="t3s-alert-backdrop" forceRender />
+        <AlertDialog.Popup className="t3s-alert" data-t3="">
+          <div className="t3s-alert-head">
+            <AlertDialog.Title className="t3s-alert-title">Restore device defaults?</AlertDialog.Title>
+            <AlertDialog.Description className="t3s-alert-desc">
+              Resets playback, layout, downloads and sounds saved on this device. Your library and add-ons stay as
+              they are.
+            </AlertDialog.Description>
+          </div>
+          <div className="t3s-alert-foot">
+            <AlertDialog.Close className="btn">Cancel</AlertDialog.Close>
+            <button
+              type="button"
+              className="btn btn-destructive"
+              onClick={() => {
+                resetPrefs();
+                onOpenChange(false);
+              }}
+            >
+              Restore defaults
+            </button>
+          </div>
+        </AlertDialog.Popup>
+      </AlertDialog.Portal>
+    </AlertDialog.Root>
+  );
+}
+
+type SubNavItem = { key: string; label: string; active: boolean; onClick: () => void };
+
+/**
+ * The open page's parts, indented under it on a line, the one shown marked on that line. It unfolds by height as
+ * its page opens while the last page's folds away (no fade), and one mark slides along the line between parts.
+ */
+function SubNav({ label, items }: { label: string; items: SubNavItem[] }) {
+  const reduced = prefersReducedMotion();
+  const at = items.findIndex((item) => item.active);
+  return (
+    <motion.div
+      className="t3s-subnav-clip"
+      initial={{ height: 0 }}
+      animate={{ height: "auto" }}
+      exit={{ height: 0 }}
+      transition={reduced ? { duration: 0 } : springs.tabs}
+    >
+      <div className="t3s-subnav" role="group" aria-label={`${label}: sections`}>
+        <span className="t3s-subnav-mark" data-on={at >= 0} style={{ "--i": Math.max(at, 0) } as CSSProperties} aria-hidden />
+        {items.map((item) => (
+          <button
+            key={item.key}
+            type="button"
+            className="t3s-subnav-item"
+            data-active={item.active}
+            aria-current={item.active ? "true" : undefined}
+            onClick={item.onClick}
+          >
+            <span>{item.label}</span>
+          </button>
+        ))}
+      </div>
+    </motion.div>
+  );
+}
+
+const OUTLINE_HEADINGS = ".t3s-page .settings-group-title";
+
+/**
+ * The card headings of the page shown, the one scrolled to (the last whose top has passed the top of the
+ * scroller, or the last of all at the bottom), and a way to scroll to one. Read again as the page changes.
+ */
+function usePageOutline(scroller: RefObject<HTMLDivElement | null>, enabled: boolean, key: string) {
+  // Tagged with the page they were read from, so a page just opened never shows the last one's for a frame.
+  const [read, setRead] = useState<{ key: string; labels: string[] }>({ key, labels: [] });
+  const labels = read.key === key ? read.labels : [];
+  const [active, setActive] = useState(0);
+  // While a jump scrolls, the one jumped to stays marked rather than each passed on the way.
+  const lock = useRef<number | null>(null);
+  const release = useRef<number | undefined>(undefined);
+
+  const headings = () => Array.from(scroller.current?.querySelectorAll<HTMLElement>(OUTLINE_HEADINGS) ?? []);
+  const atBottom = (root: HTMLElement) =>
+    root.scrollHeight > root.clientHeight + 2 && root.scrollTop > 0 && root.scrollTop + root.clientHeight >= root.scrollHeight - 2;
+
+  const spy = () => {
+    const root = scroller.current;
+    if (!root || lock.current !== null) return;
+    const list = headings();
+    if (!list.length) return;
+    const line = root.getBoundingClientRect().top + 72;
+    let at = 0;
+    list.forEach((h, i) => {
+      if (h.getBoundingClientRect().top <= line) at = i;
+    });
+    if (atBottom(root)) at = list.length - 1;
+    setActive(at);
+  };
+
+  const unlockSoon = (ms: number) => {
+    window.clearTimeout(release.current);
+    release.current = window.setTimeout(() => {
+      lock.current = null;
+      // A heading near the end can't reach the top: the one jumped to stays marked at the bottom.
+      const root = scroller.current;
+      if (root && !atBottom(root)) spy();
+    }, ms);
+  };
+
+  useEffect(() => {
+    const root = scroller.current;
+    setActive(0);
+    lock.current = null;
+    if (!enabled || !root) {
+      setRead({ key, labels: [] });
+      return;
+    }
+    let frame = 0;
+    const read = () => {
+      cancelAnimationFrame(frame);
+      frame = requestAnimationFrame(() => {
+        const next = headings().map((h) => h.textContent?.trim() ?? "");
+        setRead((prev) =>
+          prev.key === key && prev.labels.length === next.length && prev.labels.every((l, i) => l === next[i])
+            ? prev
+            : { key, labels: next },
+        );
+        spy();
+      });
+    };
+    read();
+    const onScroll = () => (lock.current !== null ? unlockSoon(120) : spy());
+    root.addEventListener("scroll", onScroll, { passive: true });
+    const mo = new MutationObserver(read);
+    mo.observe(root, { childList: true, subtree: true, characterData: true });
+    return () => {
+      cancelAnimationFrame(frame);
+      window.clearTimeout(release.current);
+      root.removeEventListener("scroll", onScroll);
+      mo.disconnect();
+    };
+  }, [enabled, key]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  const jump = (i: number) => {
+    const root = scroller.current;
+    const h = headings()[i];
+    if (!root || !h) return;
+    const top = h.getBoundingClientRect().top - root.getBoundingClientRect().top + root.scrollTop - 16;
+    lock.current = i;
+    setActive(i);
+    root.scrollTo({ top: Math.max(0, top), behavior: prefersReducedMotion() ? "auto" : "smooth" });
+    // Released when the scroll settles, or at once if there was nowhere to go.
+    unlockSoon(700);
+  };
+
+  return { labels, active, jump };
 }
 
 function NavItem({
@@ -592,6 +908,8 @@ function NavItem({
   chevron?: boolean;
   onClick: () => void;
 }) {
+  // A computer's sidebar draws Lucide's outline icons, as T3 Code's does; a phone's list keeps the app's own.
+  const Icon = chevron ? page.icon : NAV_ICONS[page.id];
   return (
     <button
       className="t3s-nav-item"
@@ -602,7 +920,7 @@ function NavItem({
       title={page.label}
       onClick={onClick}
     >
-      <page.icon size={16} strokeWidth={2} />
+      <Icon size={16} strokeWidth={2} aria-hidden />
       <span>{page.label}</span>
       {chevron && <ChevronRight size={18} className="t3s-nav-chevron" aria-hidden />}
     </button>
@@ -657,7 +975,7 @@ function useDragDown(close: () => void) {
   return {
     onPointerDown: (e: PointerEvent<HTMLElement>) => {
       const t = e.target as HTMLElement;
-      if (drag.current || e.button !== 0) return;
+      if (drag.current || e.button !== 0 || (e.pointerType === "touch" && !e.isPrimary)) return;
       if (!t.closest(".t3s-grab, .t3s-list-head, .t3s-header") || t.closest("button, input, a")) return;
       const el = e.currentTarget;
       anim.current?.stop();

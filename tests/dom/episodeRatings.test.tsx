@@ -1,4 +1,4 @@
-import { afterEach, expect, test } from "bun:test";
+import { expect, test } from "bun:test";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, type ReactNode } from "react";
 import { EpisodeRatings } from "../../src/components/title/EpisodeRatings";
@@ -9,7 +9,6 @@ import { TvDescription } from "../../src/tv/TvMore";
 import { click, press, render } from "./render";
 
 // The series page's Episode Ratings table, and TV's "More" under a cut-off description.
-afterEach(() => (document.body.innerHTML = ""));
 
 /** The chart asks for IMDb's ratings; here none come, so the episodes' own show. */
 const queried = (node: ReactNode) => (

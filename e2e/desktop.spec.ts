@@ -64,7 +64,7 @@ test("the Calendar is in the profile menu only while it isn't a navbar tab (#92)
   await app.locator(".profile-pop").getByRole("button", { name: "Settings", exact: true }).click();
   const settings = app.getByRole("dialog", { name: /^Settings/ });
   await settings.getByRole("button", { name: "Browsing", exact: true }).click();
-  await settings.getByRole("button", { name: /^Home & Title Pages/ }).click();
+  await settings.getByRole("button", { name: "Home & Title Pages", exact: true }).click();
   await settings.getByRole("switch", { name: /^Show the Calendar/ }).click();
   await settings.getByRole("button", { name: "Close settings" }).click();
   await expect(settings).toHaveCount(0);
@@ -341,7 +341,12 @@ test("Back is the same button in the same spot on a title page and in the player
     await expect(player).toHaveAttribute("data-started", "true");
     await player.hover();
     expect(await backPlace(app, "player"), `at ${width}px`).toBe(onPage);
-    await expect(player.getByRole("button", { name: "Back", exact: true })).toHaveAttribute("title", "Back (Esc)");
+    const back = player.getByRole("button", { name: "Back", exact: true });
+    const tipId = await back.getAttribute("aria-describedby");
+    expect(tipId).toBeTruthy();
+    const tip = app.locator(`[id="${tipId}"]`);
+    await expect(tip.locator(".ui-tip-text")).toHaveText("Back");
+    await expect(tip.locator(".ui-tip-key")).toHaveText("Esc");
     await app.keyboard.press("Escape");
     await expect(player).toHaveCount(0);
     expect(await backPlace(app, "navbar"), `back on the page at ${width}px`).toBe(onPage);
@@ -550,10 +555,9 @@ test("with an AirPlay receiver around, the player sends the video to it and back
   await app.getByRole("button", { name: "Play", exact: true }).click();
   await expect(app.locator(".player")).toHaveAttribute("data-started", "true");
 
-  await app.mouse.move(300, 300);
-  await app.mouse.move(310, 310);
   const airplay = app.locator(".player-dock").getByRole("button", { name: "AirPlay" });
   await expect(airplay).toBeVisible();
+  await wakeControls(app);
   await airplay.click();
   await expect(app.getByText("Playing on AirPlay")).toBeVisible();
   await expect(airplay).toHaveAttribute("aria-pressed", "true");
@@ -575,7 +579,7 @@ test("settings change and stay changed", async ({ app }) => {
   };
   let settings = await open();
   // Playback opens on its list of sections; Skip intros is under Skipping.
-  await settings.getByRole("button", { name: /^Skipping/ }).click();
+  await settings.getByRole("button", { name: "Skipping", exact: true }).click();
   const skip = settings.getByRole("switch", { name: /^Skip intros/ });
   await expect(skip).not.toBeChecked();
   await skip.click();
@@ -584,7 +588,7 @@ test("settings change and stay changed", async ({ app }) => {
   await expect(settings).toHaveCount(0);
 
   settings = await open();
-  await settings.getByRole("button", { name: /^Skipping/ }).click();
+  await settings.getByRole("button", { name: "Skipping", exact: true }).click();
   await expect(settings.getByRole("switch", { name: /^Skip intros/ })).toBeChecked();
   await settings.getByRole("button", { name: "Appearance", exact: true }).click();
   await expect(settings.getByRole("heading", { level: 2, name: /Appearance/ }).first()).toBeVisible();
@@ -627,14 +631,14 @@ test("a settings search result is highlighted once, not again when its page or S
   let before = await find();
   await settings.getByRole("button", { name: "Appearance", exact: true }).click();
   await settings.getByRole("button", { name: "Playback", exact: true }).click();
-  await settings.getByRole("button", { name: /^Skipping/ }).click();
+  await settings.getByRole("button", { name: "Skipping", exact: true }).click();
   await noNewMark(before);
   // Closed before it ends, then opened again.
   before = await find();
   await settings.getByRole("button", { name: "Close settings" }).click();
   await expect(settings).toHaveCount(0);
   await open();
-  await settings.getByRole("button", { name: /^Skipping/ }).click();
+  await settings.getByRole("button", { name: "Skipping", exact: true }).click();
   await noNewMark(before);
   // Played through: the mark goes with it.
   await find();
@@ -1175,7 +1179,7 @@ test("with Show on Discord set to the title, the player sends what plays, its pa
   await app.getByRole("button", { name: /^Profile/ }).click();
   await app.locator(".profile-pop").getByRole("button", { name: "Settings", exact: true }).click();
   const settings = app.getByRole("dialog", { name: /^Settings/ });
-  await settings.getByRole("button", { name: /^Player/ }).click();
+  await settings.getByRole("button", { name: "Player", exact: true }).click();
   await settings.getByRole("combobox", { name: "Show on Discord" }).click();
   await app.getByRole("option", { name: "What you're watching" }).click();
   await settings.getByRole("button", { name: "Close settings" }).click();
@@ -1415,7 +1419,7 @@ test.describe("signed in, on a fresh profile", () => {
     await page.getByRole("button", { name: /^Profile/ }).click();
     await page.locator(".profile-pop").getByRole("button", { name: "Settings", exact: true }).click();
     const settings = page.getByRole("dialog", { name: /^Settings/ });
-    await settings.getByRole("button", { name: /^Player/ }).click();
+    await settings.getByRole("button", { name: "Player", exact: true }).click();
     await settings.getByRole("combobox", { name: "Show on Discord" }).click();
     await page.getByRole("option", { name: mode }).click();
     await expect(settings.getByRole("combobox", { name: "Who can join from Discord" })).toHaveText(/Ask me/);
@@ -2060,7 +2064,6 @@ test("notifications: New episodes switched on, a new episode is one note, and it
 
 test("a refused sign-in code empties the cells and says so until the next one is typed", async ({ app }) => {
   await app.goto("/fake.html?account=signed-out");
-  await app.getByRole("button", { name: "Continue with Email" }).click();
   await app.getByRole("textbox", { name: "Email address" }).fill("someone@example.com");
   await app.getByRole("button", { name: "Continue", exact: true }).click();
   const code = app.getByRole("textbox", { name: "Verification code" });
@@ -2366,7 +2369,7 @@ test("subtitle Font starts at From the subtitles; a picked font is kept (#347)",
     await app.locator(".profile-pop").getByRole("button", { name: "Settings", exact: true }).click();
     const settings = app.getByRole("dialog", { name: /^Settings/ });
     await settings.getByRole("button", { name: "Subtitles & Audio", exact: true }).click();
-    await settings.getByRole("button", { name: /^Subtitle Style/ }).click();
+    await settings.getByRole("button", { name: "Subtitle Style", exact: true }).click();
     return settings;
   };
   let settings = await open();

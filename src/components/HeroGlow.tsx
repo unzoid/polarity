@@ -1,10 +1,11 @@
 import { useEffect, useRef, useState, type CSSProperties } from "react";
+import { LruMap } from "../lib/lru";
 import { glowColor, glowScrim, glowSpotlight, type Rgb } from "../lib/ui";
 import { usePageOnTop } from "./BackdropTrailer";
 import { loadReadable, pixelsOf } from "./TitleLogo";
 
 /** Each picture's colour, measured once: null when it can't be read. */
-const colours = new Map<string, Promise<Rgb | null>>();
+const colours = new LruMap<string, Promise<Rgb | null>>(256);
 /** Glows showing on the page on top (Home's and the Anime tab's can both be mounted). */
 let lighting = 0;
 

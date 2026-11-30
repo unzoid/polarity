@@ -170,11 +170,13 @@
   background: transparent;
   color: rgb(255 255 255 / 0.92);
   filter: drop-shadow(0 1px 6px rgb(0 0 0 / 0.5));
-  transition: background-color 140ms ease, color 140ms ease, transform 120ms ease;
+  transition: background-color 140ms ease, color 140ms ease, transform 120ms var(--ease-out);
 }
-.dk-pl-icon:hover {
-  background: rgb(255 255 255 / 0.14);
-  color: #fff;
+@media (hover: hover) and (pointer: fine) {
+  .dk-pl-icon:hover {
+    background: rgb(255 255 255 / 0.14);
+    color: #fff;
+  }
 }
 .dk-pl-icon:active {
   transform: scale(0.92);
@@ -213,10 +215,12 @@ html[data-os="mac"]:not([data-fullscreen]) .dk-pl-sheet[data-side="top"] {
   border-radius: 50%;
   background: rgb(255 255 255 / 0.16);
   color: #fff;
-  transition: background-color 140ms ease, transform 120ms ease, color 140ms ease;
+  transition: background-color 140ms ease, transform 120ms var(--ease-out), color 140ms ease;
 }
-.dk-pl-rate:hover {
-  background: rgb(255 255 255 / 0.26);
+@media (hover: hover) and (pointer: fine) {
+  .dk-pl-rate:hover {
+    background: rgb(255 255 255 / 0.26);
+  }
 }
 .dk-pl-rate:active {
   transform: scale(0.92);
@@ -239,12 +243,19 @@ html[data-os="mac"]:not([data-fullscreen]) .dk-pl-sheet[data-side="top"] {
   overflow: hidden;
   opacity: 0;
   padding: 0;
-  transition: width 200ms cubic-bezier(0.22, 1, 0.36, 1), opacity 160ms ease, padding 200ms ease;
+  transition: width 200ms cubic-bezier(0.22, 1, 0.36, 1), opacity 160ms var(--ease-out), padding 200ms ease;
 }
-.dk-pl-vol:is(:hover, :focus-within) .dk-pl-vol-pop {
+.dk-pl-vol:focus-within .dk-pl-vol-pop {
   width: calc(92 * var(--pl-pt));
   opacity: 1;
   padding: 0 calc(8 * var(--pl-pt)) 0 calc(4 * var(--pl-pt));
+}
+@media (hover: hover) and (pointer: fine) {
+  .dk-pl-vol:hover .dk-pl-vol-pop {
+    width: calc(92 * var(--pl-pt));
+    opacity: 1;
+    padding: 0 calc(8 * var(--pl-pt)) 0 calc(4 * var(--pl-pt));
+  }
 }
 .dk-pl-vol-pop input[type="range"] {
   -webkit-appearance: none;
@@ -346,7 +357,7 @@ html[data-os="mac"]:not([data-fullscreen]) .dk-pl-sheet[data-side="top"] {
   background: transparent;
   color: #fff;
   filter: drop-shadow(0 2px 10px rgb(0 0 0 / 0.45));
-  transition: transform 120ms ease, opacity var(--dur-base) var(--ease-std);
+  transition: transform 120ms var(--ease-out), opacity var(--dur-base) var(--ease-out);
 }
 .dk-pl-play:active {
   transform: scale(0.9);
@@ -414,20 +425,26 @@ html[data-os="mac"]:not([data-fullscreen]) .dk-pl-sheet[data-side="top"] {
   min-width: 4.2ch;
 }
 .dk-pl-sleep-pill {
+  --pill-h: calc(26 * var(--pl-pt));
+  --pill-px: calc(8 * var(--pl-pt));
+  --pill-icon: calc(13 * var(--pl-pt));
+  --pill: calc(var(--pill-h) / 2);
   display: inline-flex;
   align-items: center;
   gap: calc(5 * var(--pl-pt));
-  height: calc(26 * var(--pl-pt));
-  padding: 0 calc(10 * var(--pl-pt));
+  height: var(--pill-h);
+  padding: 0 calc(var(--pill-px) + var(--pill) * var(--pill-curve)) 0 calc((var(--pill-h) - var(--pill-icon)) / 2);
   border: 0;
-  border-radius: 999px;
+  border-radius: var(--pill);
   background: rgb(255 255 255 / 0.14);
   color: #fff;
   font-size: calc(12.5 * var(--pl-pt));
   font-weight: 600;
 }
-.dk-pl-sleep-pill:hover {
-  background: rgb(255 255 255 / 0.22);
+@media (hover: hover) and (pointer: fine) {
+  .dk-pl-sleep-pill:hover {
+    background: rgb(255 255 255 / 0.22);
+  }
 }
 
 /* Bottom centered action row (IMG_3251) */
@@ -460,11 +477,13 @@ html[data-os="mac"]:not([data-fullscreen]) .dk-pl-sheet[data-side="top"] {
   letter-spacing: -0.005em;
   white-space: nowrap;
   filter: drop-shadow(0 1px 6px rgb(0 0 0 / 0.45));
-  transition: background-color 140ms ease, color 140ms ease, transform 120ms ease;
+  transition: background-color 140ms ease, color 140ms ease, transform 120ms var(--ease-out);
 }
-.dk-pl-action:hover {
-  background: rgb(255 255 255 / 0.1);
-  color: #fff;
+@media (hover: hover) and (pointer: fine) {
+  .dk-pl-action:hover {
+    background: rgb(255 255 255 / 0.1);
+    color: #fff;
+  }
 }
 .dk-pl-action:active {
   transform: scale(0.95);
@@ -528,7 +547,7 @@ html[data-os="mac"]:not([data-fullscreen]) .dk-pl-sheet[data-side="top"] {
   backdrop-filter: blur(24px);
   color: #fff;
   overflow: hidden;
-  transition: transform 260ms cubic-bezier(0.22, 1, 0.36, 1), opacity 200ms ease;
+  transition: transform 260ms cubic-bezier(0.22, 1, 0.36, 1), opacity 200ms var(--ease-out);
 }
 /* Smooth neutral frosted video copy (VideoBackdrop): keep full 8-bit tonal range on the canvas
    so darkening via ::before + subtle dither grain avoids dark-grey color banding. */
@@ -596,9 +615,11 @@ html[data-os="mac"]:not([data-fullscreen]) .dk-pl-sheet[data-side="top"] {
   color: rgb(255 255 255 / 0.85);
   transition: background-color 140ms ease, color 140ms ease;
 }
-.dk-pl-sheet-close:hover {
-  background: rgb(255 255 255 / 0.12);
-  color: #fff;
+@media (hover: hover) and (pointer: fine) {
+  .dk-pl-sheet-close:hover {
+    background: rgb(255 255 255 / 0.12);
+    color: #fff;
+  }
 }
 
 /* --- 1. Speed Bottom Sheet (IMG_3254) --- */
@@ -670,7 +691,7 @@ html[data-os="mac"]:not([data-fullscreen]) .dk-pl-sheet[data-side="top"] {
   height: calc(19 * var(--pl-pt));
   overflow: visible;
   filter: drop-shadow(0 2px 4px rgb(0 0 0 / 0.45));
-  transition: transform 120ms ease;
+  transition: transform 120ms var(--ease-out);
 }
 .dk-pl-speed-thumb-fill {
   fill: #fff;
@@ -708,8 +729,10 @@ html[data-os="mac"]:not([data-fullscreen]) .dk-pl-sheet[data-side="top"] {
   color: rgb(255 255 255 / 0.52);
   transition: color 140ms ease;
 }
-.dk-pl-speed-stop:hover {
-  color: rgb(255 255 255 / 0.9);
+@media (hover: hover) and (pointer: fine) {
+  .dk-pl-speed-stop:hover {
+    color: rgb(255 255 255 / 0.9);
+  }
 }
 .dk-pl-speed-val {
   font-size: calc(14 * var(--pl-pt));
@@ -740,7 +763,7 @@ html[data-os="mac"]:not([data-fullscreen]) .dk-pl-sheet[data-side="top"] {
   --dk-pl-veil: rgb(22 22 22 / 0.91);
   background: rgb(20 20 20 / 0.96);
   box-shadow: 0 20px 54px rgb(0 0 0 / 0.45);
-  transition: transform 240ms cubic-bezier(0.22, 1, 0.36, 1), height 240ms cubic-bezier(0.22, 1, 0.36, 1), opacity 180ms ease;
+  transition: transform 240ms cubic-bezier(0.22, 1, 0.36, 1), height 240ms cubic-bezier(0.22, 1, 0.36, 1), opacity 180ms var(--ease-out);
   @starting-style {
     transform: translateY(-28px);
     opacity: 0;
@@ -823,22 +846,31 @@ html[data-os="mac"]:not([data-fullscreen]) .dk-pl-sheet[data-side="top"] {
   color: #fff;
 }
 .dk-pl-tune-btn {
+  --pill-h: calc(28 * var(--pl-pt));
+  --pill-px: calc(8 * var(--pl-pt));
+  --pill-icon: calc(14 * var(--pl-pt));
+  --pill: calc(var(--pill-h) / 2);
   display: inline-flex;
   align-items: center;
   gap: calc(6 * var(--pl-pt));
-  height: calc(28 * var(--pl-pt));
-  padding: 0 calc(10 * var(--pl-pt));
+  height: var(--pill-h);
+  padding: 0 calc(var(--pill-px) + var(--pill) * var(--pill-curve));
   border: 0;
-  border-radius: 999px;
+  border-radius: var(--pill);
   background: rgb(255 255 255 / 0.08);
   color: rgb(255 255 255 / 0.68);
   font-size: calc(12.5 * var(--pl-pt));
   font-weight: 600;
   transition: background-color 140ms ease, color 140ms ease;
 }
-.dk-pl-tune-btn:hover {
-  background: rgb(255 255 255 / 0.16);
-  color: #fff;
+.dk-pl-tune-btn:has(> svg:first-child) {
+  padding-inline-start: calc((var(--pill-h) - var(--pill-icon)) / 2);
+}
+@media (hover: hover) and (pointer: fine) {
+  .dk-pl-tune-btn:hover {
+    background: rgb(255 255 255 / 0.16);
+    color: #fff;
+  }
 }
 .dk-pl-tune-btn[aria-pressed="true"] {
   background: #fff;
@@ -875,9 +907,11 @@ html[data-os="mac"]:not([data-fullscreen]) .dk-pl-sheet[data-side="top"] {
   text-align: left;
   transition: color 120ms ease, background-color 120ms ease;
 }
-.dk-pl-track-row:hover {
-  color: #fff;
-  background: rgb(255 255 255 / 0.08);
+@media (hover: hover) and (pointer: fine) {
+  .dk-pl-track-row:hover {
+    color: #fff;
+    background: rgb(255 255 255 / 0.08);
+  }
 }
 .dk-pl-track-row[aria-checked="true"] {
   color: #fff;
@@ -1008,14 +1042,16 @@ html[data-os="mac"]:not([data-fullscreen]) .dk-pl-sheet[data-side="top"] {
   border-radius: 50%;
   background: rgb(255 255 255 / 0.1);
   color: #fff;
-  transition: background-color 140ms ease, transform 120ms ease;
+  transition: background-color 140ms ease, transform 120ms var(--ease-out);
 }
 .dk-pl-style :is(.sub-stepper button, .dk-pl-style-pair button, .dk-pl-style-reset) svg {
   width: calc(16 * var(--pl-pt));
   height: calc(16 * var(--pl-pt));
 }
-.dk-pl-style :is(.sub-stepper button, .dk-pl-style-pair button):not(:disabled):hover {
-  background: rgb(255 255 255 / 0.2);
+@media (hover: hover) and (pointer: fine) {
+  .dk-pl-style :is(.sub-stepper button, .dk-pl-style-pair button):not(:disabled):hover {
+    background: rgb(255 255 255 / 0.2);
+  }
 }
 .dk-pl-style :is(.sub-stepper button, .dk-pl-style-pair button):not(:disabled):active {
   transform: scale(0.92);
@@ -1035,14 +1071,18 @@ html[data-os="mac"]:not([data-fullscreen]) .dk-pl-sheet[data-side="top"] {
   gap: calc(8 * var(--pl-pt));
 }
 .dk-pl-style .select-trigger {
+  --pill-h: calc(32 * var(--pl-pt));
+  --pill-px: calc(11 * var(--pl-pt));
+  --pill-icon: calc(15 * var(--pl-pt));
+  --pill: calc(var(--pill-h) / 2);
   flex: 0 1 auto;
   width: auto;
   min-width: 0;
   max-width: 62%;
-  min-height: calc(32 * var(--pl-pt));
-  padding: 0 calc(10 * var(--pl-pt)) 0 calc(14 * var(--pl-pt));
+  min-height: var(--pill-h);
+  padding: 0 calc((var(--pill-h) - var(--pill-icon)) / 2) 0 calc(var(--pill-px) + var(--pill) * var(--pill-curve));
   border: 0;
-  border-radius: 999px;
+  border-radius: var(--pill);
   background: rgb(255 255 255 / 0.1);
   box-shadow: none;
   color: #fff;
@@ -1050,8 +1090,10 @@ html[data-os="mac"]:not([data-fullscreen]) .dk-pl-sheet[data-side="top"] {
   font-weight: 600;
   transition: background-color 140ms ease;
 }
-.dk-pl-style .select-trigger:hover {
-  background: rgb(255 255 255 / 0.2);
+@media (hover: hover) and (pointer: fine) {
+  .dk-pl-style .select-trigger:hover {
+    background: rgb(255 255 255 / 0.2);
+  }
 }
 .dk-pl-style .select-value {
   overflow: hidden;
@@ -1073,24 +1115,30 @@ html[data-os="mac"]:not([data-fullscreen]) .dk-pl-sheet[data-side="top"] {
     0 0 0 4px #fff;
 }
 .dk-pl-style-reset {
+  --pill-h: calc(32 * var(--pl-pt));
+  --pill-px: calc(10 * var(--pl-pt));
+  --pill-icon: calc(15 * var(--pl-pt));
+  --pill: calc(var(--pill-h) / 2);
   align-self: flex-start;
   display: inline-flex;
   align-items: center;
   gap: calc(6 * var(--pl-pt));
-  height: calc(32 * var(--pl-pt));
-  margin-left: calc(-12 * var(--pl-pt));
-  padding: 0 calc(12 * var(--pl-pt));
+  height: var(--pill-h);
+  margin-left: calc(-1 * (var(--pill-h) - var(--pill-icon)) / 2);
+  padding: 0 calc(var(--pill-px) + var(--pill) * var(--pill-curve)) 0 calc((var(--pill-h) - var(--pill-icon)) / 2);
   border: 0;
-  border-radius: 999px;
+  border-radius: var(--pill);
   background: transparent;
   color: rgb(255 255 255 / 0.6);
   font-size: calc(13.5 * var(--pl-pt));
   font-weight: 600;
   transition: background-color 140ms ease, color 140ms ease;
 }
-.dk-pl-style-reset:not(:disabled):hover {
-  background: rgb(255 255 255 / 0.1);
-  color: #fff;
+@media (hover: hover) and (pointer: fine) {
+  .dk-pl-style-reset:not(:disabled):hover {
+    background: rgb(255 255 255 / 0.1);
+    color: #fff;
+  }
 }
 .dk-pl-style-reset:disabled {
   opacity: 0.35;
@@ -1146,13 +1194,17 @@ html[data-os="mac"]:not([data-fullscreen]) .dk-pl-sheet[data-side="top"] {
 
 /* Netflix iPad Episodes season pill (IMG_3252) */
 .dk-pl-season-pill {
+  --pill-h: calc(44 * var(--pl-pt));
+  --pill-px: calc(14 * var(--pl-pt));
+  --pill-icon: calc(18 * var(--pl-pt));
+  --pill: calc(var(--pill-h) / 2);
   display: inline-flex;
   align-items: center;
   gap: calc(8 * var(--pl-pt));
-  height: calc(44 * var(--pl-pt));
-  padding: 0 calc(18 * var(--pl-pt));
+  height: var(--pill-h);
+  padding: 0 calc(var(--pill-px) + var(--pill) * var(--pill-curve));
   border: 0;
-  border-radius: 999px;
+  border-radius: var(--pill);
   background: rgb(255 255 255 / 0.14);
   color: #fff;
   font-size: calc(16 * var(--pl-pt));
@@ -1160,8 +1212,13 @@ html[data-os="mac"]:not([data-fullscreen]) .dk-pl-sheet[data-side="top"] {
   letter-spacing: -0.01em;
   transition: background-color 140ms ease;
 }
-button.dk-pl-season-pill:hover {
-  background: rgb(255 255 255 / 0.22);
+button.dk-pl-season-pill:has(> svg:last-child) {
+  padding-inline-end: calc((var(--pill-h) - var(--pill-icon)) / 2);
+}
+@media (hover: hover) and (pointer: fine) {
+  button.dk-pl-season-pill:hover {
+    background: rgb(255 255 255 / 0.22);
+  }
 }
 .dk-pl-season-static {
   background: transparent;
@@ -1180,9 +1237,11 @@ button.dk-pl-season-pill:hover {
   color: rgb(255 255 255 / 0.68);
   transition: background-color 140ms ease, color 140ms ease;
 }
-.dk-pl-head-icon:hover {
-  background: rgb(255 255 255 / 0.12);
-  color: #fff;
+@media (hover: hover) and (pointer: fine) {
+  .dk-pl-head-icon:hover {
+    background: rgb(255 255 255 / 0.12);
+    color: #fff;
+  }
 }
 .dk-pl-head-icon[aria-pressed="true"] {
   color: var(--dk-pl-accent);
@@ -1247,8 +1306,10 @@ button.dk-pl-season-pill:hover {
   object-fit: cover;
   transition: transform 240ms cubic-bezier(0.22, 1, 0.36, 1);
 }
-.dk-pl-ep-btn:not(:disabled):hover .dk-pl-ep-thumb img {
-  transform: scale(1.04);
+@media (hover: hover) and (pointer: fine) {
+  .dk-pl-ep-btn:not(:disabled):hover .dk-pl-ep-thumb img {
+    transform: scale(1.04);
+  }
 }
 .dk-pl-ep-play {
   position: absolute;
@@ -1259,15 +1320,21 @@ button.dk-pl-season-pill:hover {
   color: #fff;
   opacity: 0;
   transform: scale(0.9);
-  transition: opacity 160ms ease, transform 200ms cubic-bezier(0.22, 1, 0.36, 1);
+  transition: opacity 160ms var(--ease-out), transform 200ms cubic-bezier(0.22, 1, 0.36, 1);
 }
 .dk-pl-ep-play svg {
   width: calc(34 * var(--pl-pt));
   height: calc(34 * var(--pl-pt));
 }
-.dk-pl-ep-btn:not(:disabled):is(:hover, :focus-visible) .dk-pl-ep-play {
+.dk-pl-ep-btn:not(:disabled):focus-visible .dk-pl-ep-play {
   opacity: 1;
   transform: scale(1);
+}
+@media (hover: hover) and (pointer: fine) {
+  .dk-pl-ep-btn:not(:disabled):hover .dk-pl-ep-play {
+    opacity: 1;
+    transform: scale(1);
+  }
 }
 .dk-pl-ep-bar {
   position: absolute;
@@ -1326,9 +1393,11 @@ button.dk-pl-season-pill:hover {
   width: calc(20 * var(--pl-pt));
   height: calc(20 * var(--pl-pt));
 }
-.dk-pl-ep-dl:hover {
-  background: rgb(255 255 255 / 0.12);
-  color: #fff;
+@media (hover: hover) and (pointer: fine) {
+  .dk-pl-ep-dl:hover {
+    background: rgb(255 255 255 / 0.12);
+    color: #fff;
+  }
 }
 .dk-pl-ep-overview {
   margin: calc(10 * var(--pl-pt)) 0 0;
@@ -1388,8 +1457,10 @@ button.dk-pl-season-pill:hover {
   margin-bottom: calc(2 * var(--pl-pt));
   transition: background-color 130ms ease;
 }
-.dk-pl-src-wrap:hover {
-  background: rgb(255 255 255 / 0.06);
+@media (hover: hover) and (pointer: fine) {
+  .dk-pl-src-wrap:hover {
+    background: rgb(255 255 255 / 0.06);
+  }
 }
 .dk-pl-src-wrap[data-selected] {
   background: rgb(255 255 255 / 0.11);
@@ -1483,18 +1554,25 @@ button.dk-pl-season-pill:hover {
   background: transparent;
   color: rgb(255 255 255 / 0.55);
   opacity: 0;
-  transition: opacity 130ms ease, background-color 130ms ease, color 130ms ease;
+  transition: opacity 130ms var(--ease-out), background-color 130ms ease, color 130ms ease;
 }
 .dk-pl-src-info svg {
   width: calc(18 * var(--pl-pt));
   height: calc(18 * var(--pl-pt));
 }
-.dk-pl-src-wrap:is(:hover, :focus-within) .dk-pl-src-info {
+.dk-pl-src-wrap:focus-within .dk-pl-src-info {
   opacity: 1;
 }
-.dk-pl-src-info:hover {
-  background: rgb(255 255 255 / 0.14);
-  color: #fff;
+@media (hover: hover) and (pointer: fine) {
+  .dk-pl-src-wrap:hover .dk-pl-src-info {
+    opacity: 1;
+  }
+}
+@media (hover: hover) and (pointer: fine) {
+  .dk-pl-src-info:hover {
+    background: rgb(255 255 255 / 0.14);
+    color: #fff;
+  }
 }
 .dk-pl-show-more {
   display: flex;
@@ -1502,35 +1580,29 @@ button.dk-pl-season-pill:hover {
   padding: calc(12 * var(--pl-pt)) 0;
 }
 .dk-pl-show-more button {
-  height: calc(36 * var(--pl-pt));
-  padding: 0 calc(16 * var(--pl-pt));
+  --pill-h: calc(36 * var(--pl-pt));
+  --pill-px: calc(13 * var(--pl-pt));
+  --pill: calc(var(--pill-h) / 2);
+  height: var(--pill-h);
+  padding: 0 calc(var(--pill-px) + var(--pill) * var(--pill-curve));
   border: 0;
-  border-radius: 999px;
+  border-radius: var(--pill);
   background: rgb(255 255 255 / 0.1);
   color: #fff;
   font-size: calc(13 * var(--pl-pt));
   font-weight: 600;
 }
-.dk-pl-show-more button:hover {
-  background: rgb(255 255 255 / 0.18);
+@media (hover: hover) and (pointer: fine) {
+  .dk-pl-show-more button:hover {
+    background: rgb(255 255 255 / 0.18);
+  }
 }
 
-/* --- 5. Simple list & Watch Party inside right drawer --- */
+/* --- 5. Simple list inside right drawer (Watch Party's is deskParty.css) --- */
 .dk-pl-simple-list {
   display: flex;
   flex-direction: column;
   gap: calc(2 * var(--pl-pt));
-}
-.dk-pl-party-body {
-  display: flex;
-  flex-direction: column;
-  gap: calc(20 * var(--pl-pt));
-}
-.dk-pl-party-heading {
-  margin: 0 0 calc(10 * var(--pl-pt));
-  font-size: calc(15 * var(--pl-pt));
-  font-weight: 700;
-  color: rgb(255 255 255 / 0.85);
 }
 
 /* Zero-blur live video invariant for Season ListDialog opened over mpv playback */

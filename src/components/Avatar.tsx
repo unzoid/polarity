@@ -1,10 +1,11 @@
 import { useEffect, useState, type CSSProperties } from "react";
 import { avatarDef } from "../lib/account";
+import { LruMap } from "../lib/lru";
 import { GLASS_AVATARS } from "./glassAvatars";
 
 /** Rendered SVGs by avatar id: cached in memory and localStorage so repeat launches skip DiceBear altogether. */
 const STORAGE_PREFIX = "polar.avatar:v1:";
-const cache = new Map<string, string>();
+const cache = new LruMap<string, string>(128);
 const inFlight = new Map<string, Promise<string>>();
 let art: Promise<typeof import("./avatarArt")> | undefined;
 

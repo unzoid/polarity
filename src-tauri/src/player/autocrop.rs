@@ -393,9 +393,9 @@ pub(super) async fn autocrop(app: AppHandle, run: u64) {
         } else if reading_ahead != Some(load) {
             reading_ahead = Some(load);
             let bars = frames.tracker.bars(load);
-            let source = mpv.source.locked().clone().filter(|(l, ..)| *l == load);
-            if let Some((_, url, fields)) = source {
-                tauri::async_runtime::spawn(ahead(app.clone(), run, load, url, fields, bars));
+            let source = mpv.source.locked().clone().filter(|s| s.load == load);
+            if let Some(s) = source {
+                tauri::async_runtime::spawn(ahead(app.clone(), run, load, s.url, s.fields, bars));
             }
         }
         // A screenshot held playback for too long: play on without it.

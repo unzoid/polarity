@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 use std::hash::Hash;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Mutex, PoisonError};
+use std::sync::{PoisonError, RwLock};
 use std::time::{Duration, Instant};
 
 /// Retry window when a Data Canary guard keeps a Last-Known-Good (LKG) entry instead of
@@ -15,11 +15,12 @@ struct Entry<V> {
 }
 
 /// Small TTL cache with ±15% jitter (to avoid synchronized shelf expiry bursts),
-/// per-entry TTLs (volatility-matched expiration), and Last-Known-Good (LKG) guards.
+/// per-entry TTLs (volatility-matched expiration), Last-Known-Good (LKG) guards,
+/// and RwLock-backed concurrent reads.
 pub struct TtlCache<K, V> {
     ttl: Duration,
     capacity: usize,
-    entries: Mutex<HashMap<K, Entry<V>>>,
+    entries: RwLock<HashMap<K, Entry<V>>>,
 }
 
 /// Fast, zero-dependency ±15% jitter factor using splitmix64 over an atomic counter.
@@ -38,59 +39,13 @@ fn jittered(ttl: Duration) -> Duration {
     Duration::from_nanos(nanos.min(u64::MAX as u128) as u64).max(Duration::from_nanos(1))
 }
 
-/// Scale a desktop cache capacity down for memory-constrained devices (e.g. 2–4 GB TV sticks/phones).
-pub fn scale_capacity(base: usize, ram_mb: u64) -> usize {
-    let factor_pct = match ram_mb {
-        0..=2048 => 25,
-        2049..=4096 => 50,
-        4097..=8192 => 75,
-        _ => 100,
-    };
-    ((base * factor_pct) / 100).max(16).min(base)
-}
-
 impl<K: Eq + Hash + Clone, V: Clone> TtlCache<K, V> {
     pub fn new(ttl: Duration, capacity: usize) -> Self {
-        Self { ttl, capacity, entries: Mutex::new(HashMap::new()) }
-    }
-
-    /// Number of entries currently stored (including expired LKG entries awaiting cleanup).
-    #[allow(dead_code)]
-    pub fn len(&self) -> usize {
-        self.entries.lock().unwrap_or_else(PoisonError::into_inner).len()
-    }
-
-    /// Drop expired entries first, then evict the oldest `fraction` (0.0..=1.0) of remaining entries.
-    /// Used by the 3-level memory pressure governor (`Indexer::trim_memory`).
-    pub fn evict_fraction(&self, fraction: f32) -> usize {
-        let mut entries = self.entries.lock().unwrap_or_else(PoisonError::into_inner);
-        let before = entries.len();
-        let now = Instant::now();
-        entries.retain(|_, e| now < e.expires_at);
-        let f = fraction.clamp(0.0, 1.0);
-        if f >= 1.0 {
-            entries.clear();
-        } else if f > 0.0 && !entries.is_empty() {
-            let to_drop = ((entries.len() as f32) * f).ceil() as usize;
-            let mut by_age: Vec<(K, Instant)> = entries.iter().map(|(k, e)| (k.clone(), e.inserted_at)).collect();
-            by_age.sort_by_key(|(_, ts)| *ts);
-            for (k, _) in by_age.into_iter().take(to_drop) {
-                entries.remove(&k);
-            }
-        }
-        before.saturating_sub(entries.len())
-    }
-
-    /// Remove every entry from the cache, returning how many entries were cleared.
-    pub fn clear(&self) -> usize {
-        let mut entries = self.entries.lock().unwrap_or_else(PoisonError::into_inner);
-        let n = entries.len();
-        entries.clear();
-        n
+        Self { ttl, capacity, entries: RwLock::new(HashMap::new()) }
     }
 
     pub fn get(&self, key: &K) -> Option<V> {
-        let entries = self.entries.lock().unwrap_or_else(PoisonError::into_inner);
+        let entries = self.entries.read().unwrap_or_else(PoisonError::into_inner);
         let entry = entries.get(key)?;
         (Instant::now() < entry.expires_at).then(|| entry.value.clone())
     }
@@ -98,15 +53,24 @@ impl<K: Eq + Hash + Clone, V: Clone> TtlCache<K, V> {
     /// Returns the stored entry even if expired (for LKG fallback on upstream failure).
     #[allow(dead_code)]
     pub fn get_stale(&self, key: &K) -> Option<V> {
-        let entries = self.entries.lock().unwrap_or_else(PoisonError::into_inner);
+        let entries = self.entries.read().unwrap_or_else(PoisonError::into_inner);
         entries.get(key).map(|e| e.value.clone())
     }
 
-    /// The live entry for `key`, or `make()` stored as it. One lock for both,
-    /// so callers racing on a miss share the value one of them made.
+    /// The live entry for `key`, or `make()` stored as it. Checks under a shared
+    /// read lock first so hot hits don't block other readers; on a miss, acquires
+    /// the write lock and re-checks so racing callers share the value one made.
     pub fn get_or_insert_with(&self, key: K, make: impl FnOnce() -> V) -> V {
-        let mut entries = self.entries.lock().unwrap_or_else(PoisonError::into_inner);
         let now = Instant::now();
+        {
+            let entries = self.entries.read().unwrap_or_else(PoisonError::into_inner);
+            if let Some(entry) = entries.get(&key) {
+                if now < entry.expires_at {
+                    return entry.value.clone();
+                }
+            }
+        }
+        let mut entries = self.entries.write().unwrap_or_else(PoisonError::into_inner);
         if let Some(entry) = entries.get(&key) {
             if now < entry.expires_at {
                 return entry.value.clone();
@@ -124,7 +88,7 @@ impl<K: Eq + Hash + Clone, V: Clone> TtlCache<K, V> {
 
     /// Insert with an explicit base TTL (jittered ±15%).
     pub fn insert_with_ttl(&self, key: K, value: V, ttl: Duration) {
-        let mut entries = self.entries.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut entries = self.entries.write().unwrap_or_else(PoisonError::into_inner);
         let now = Instant::now();
         self.make_room(&mut entries, now);
         entries.insert(key, Entry { value, inserted_at: now, expires_at: now + jittered(ttl) });
@@ -134,7 +98,7 @@ impl<K: Eq + Hash + Clone, V: Clone> TtlCache<K, V> {
     /// returns `false` (e.g., an HTTP-200-empty payload trying to overwrite populated data), keeps
     /// the previous LKG value with a short retry TTL and returns the value that was kept.
     pub fn insert_if_valid(&self, key: K, value: V, ttl: Duration, accept: impl FnOnce(&V, &V) -> bool) -> V {
-        let mut entries = self.entries.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut entries = self.entries.write().unwrap_or_else(PoisonError::into_inner);
         let now = Instant::now();
         if let Some(existing) = entries.get_mut(&key) {
             if !accept(&existing.value, &value) {
@@ -205,24 +169,5 @@ mod tests {
                 !(!old.is_empty() && new.is_empty())
             });
         assert_eq!(updated.len(), 4);
-    }
-
-    #[test]
-    fn scale_capacity_and_evict_fraction_bound_memory() {
-        assert_eq!(scale_capacity(2048, 2048), 512);
-        assert_eq!(scale_capacity(2048, 4096), 1024);
-        assert_eq!(scale_capacity(2048, 16384), 2048);
-        assert_eq!(scale_capacity(32, 1024), 16);
-
-        let cache = TtlCache::new(Duration::from_secs(60), 16);
-        for i in 0..10 {
-            cache.insert(i, i * 10);
-        }
-        assert_eq!(cache.len(), 10);
-        let evicted = cache.evict_fraction(0.5);
-        assert_eq!(evicted, 5);
-        assert_eq!(cache.len(), 5);
-        cache.clear();
-        assert_eq!(cache.len(), 0);
     }
 }

@@ -3,7 +3,8 @@ import { Close, SkipForward } from "../icons";
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { api } from "../../lib/api";
 import { aniSkipSegments } from "../../lib/anime";
-import { withShortcut } from "../../lib/settings";
+import { shortcutText } from "../../lib/settings";
+import { Tip } from "../ui/Tooltip";
 import { useHandFocus } from "../../lib/ui";
 import type { SkipSegments, Span } from "../../lib/types";
 import { isMpv, type MediaLike, type MpvChapter } from "./mpvMedia";
@@ -245,32 +246,33 @@ export function SkipButton({
   return (
     <div className="skip-controls" data-visible={visible}>
       {canCancel && (
+        <Tip content="Watch without skipping" side="top">
+          <button
+            type="button"
+            className="skip-cancel"
+            aria-label="Cancel auto-skip"
+            onClick={(e) => {
+              e.stopPropagation();
+              onCancel();
+            }}
+          >
+            <Close size={16} />
+          </button>
+        </Tip>
+      )}
+      <Tip content="Skip" shortcut={shortcutText("skip")} side="top" disabled={!visible}>
         <button
-          type="button"
-          className="skip-cancel"
-          aria-label="Cancel auto-skip"
-          title="Watch without skipping"
+          ref={button}
+          className="skip-button"
+          data-visible={visible}
+          data-segment={!!active}
+          tabIndex={visible ? 0 : -1}
+          inert={!visible}
           onClick={(e) => {
             e.stopPropagation();
-            onCancel();
+            onSkip();
           }}
         >
-          <Close size={16} />
-        </button>
-      )}
-      <button
-        ref={button}
-        className="skip-button"
-        data-visible={visible}
-        data-segment={!!active}
-        tabIndex={visible ? 0 : -1}
-        inert={!visible}
-        onClick={(e) => {
-          e.stopPropagation();
-          onSkip();
-        }}
-        title={withShortcut("Skip", "skip")}
-      >
         {countdown > 0 && (
           // CSS times it (linear, holds while paused); its end is the skip. Keyed per
           // segment so a new countdown starts from empty.
@@ -286,6 +288,7 @@ export function SkipButton({
         {shown?.label ?? "Skip"}
         {glyph ?? <SkipForward size={18} fill="currentColor" strokeWidth={2.25} />}
       </button>
+      </Tip>
     </div>
   );
 }

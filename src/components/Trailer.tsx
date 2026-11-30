@@ -5,6 +5,7 @@ import { useLayer } from "../lib/ui";
 import { trailerSourceLabel, useFileTrailer, type TrailerRequest as Open } from "../lib/playback";
 import { Close, Trailer as TrailerIcon } from "./icons";
 import { Button, IconButton } from "./ui/Button";
+import { Tip } from "./ui/Tooltip";
 
 /**
  * YouTube's privacy-enhanced player for a trailer, with YouTube's clutter turned down.
@@ -102,9 +103,11 @@ export function TrailerHost() {
               <TrailerIcon size={16} /> <span className="trailer-yt-label">Open in YouTube</span>
             </Button>
           )}
-          <IconButton variant="glass" className="trailer-close" onClick={closeTrailer} label="Close trailer" title="Close (Esc)">
-            <Close size={18} />
-          </IconButton>
+          <Tip content="Close trailer" shortcut="Esc" side="bottom">
+            <IconButton variant="glass" className="trailer-close" onClick={closeTrailer} label="Close trailer">
+              <Close size={18} />
+            </IconButton>
+          </Tip>
         </div>
       </div>
     </div>

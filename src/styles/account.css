@@ -84,9 +84,12 @@
   letter-spacing: -0.02em;
 }
 .account-bar-link {
+  --pill-py: 0.5rem;
+  --pill-px: 0.7rem;
+  --pill: calc(var(--pill-py) + 0.5lh);
   margin-left: auto;
-  padding: 0.5rem 0.875rem;
-  border-radius: var(--r-pill);
+  padding: var(--pill-py) calc(var(--pill-px) + var(--pill) * var(--pill-curve));
+  border-radius: var(--pill);
   font-size: var(--fs-md);
   font-weight: 600;
   color: var(--text-2);
@@ -112,6 +115,7 @@
 }
 .account-main {
   position: relative;
+  z-index: 1;
   flex: 1;
   overflow-y: auto;
   display: grid;
@@ -281,12 +285,15 @@
   font-weight: 600;
 }
 .auth-back {
+  --pill-py: 0.375rem;
+  --pill-px: 0.625rem;
+  --pill: calc(var(--pill-py) + 0.5lh);
   display: inline-flex;
   align-items: center;
   gap: 0.375rem;
   margin: 0 0 1.25rem -0.625rem;
-  padding: 0.375rem 0.75rem 0.375rem 0.5rem;
-  border-radius: var(--r-pill);
+  padding: var(--pill-py) calc(var(--pill-px) + var(--pill) * var(--pill-curve)) var(--pill-py) var(--pill-py);
+  border-radius: var(--pill);
   font-size: var(--fs-md);
   font-weight: 600;
   color: var(--text-2);
@@ -429,7 +436,7 @@
   width: min(100%, 520px);
   align-self: start;
   margin-top: clamp(0.5rem, 5vh, 4rem);
-  animation: auth-form-in 320ms var(--ease-out);
+  animation: auth-form-in 260ms var(--ease-out);
 }
 .onboard-head {
   display: flex;
@@ -461,7 +468,7 @@
   gap: 1rem;
 }
 .onboard-group {
-  animation: auth-form-in 320ms var(--ease-out) backwards;
+  animation: auth-form-in 260ms var(--ease-out) backwards;
   animation-delay: calc(80ms + var(--i, 0) * var(--stagger));
 }
 .onboard-group h2 {
@@ -931,14 +938,16 @@
 /* --- The profile menu on a desktop or tablet (ProfileMenu.tsx ProfilePopover): native macOS Tahoe
        floating popover — crisp solid surface, 20px corners, hairline border, and full-pill action rows. */
 .profile-pop {
+  --outer-r: 16px;
+  --outer-p: 6px;
   --fit-dur: var(--dur-base);
   width: min(19.5rem, calc(100vw - 1.5rem));
   max-height: min(42rem, calc(100dvh - 5rem));
   overflow-y: auto;
   overscroll-behavior: contain;
-  padding: 6px;
+  padding: var(--outer-p);
   border: 0;
-  border-radius: 16px;
+  border-radius: var(--outer-r);
   corner-shape: superellipse(1.45);
   background: var(--surface-menu);
   box-shadow: var(--shadow-menu);
@@ -975,7 +984,7 @@
   gap: 0.375rem;
   width: 3.75rem;
   padding: 0.4375rem 0 0.375rem;
-  border-radius: 14px;
+  border-radius: calc(var(--outer-r) - var(--outer-p));
   font-size: var(--fs-xs);
   font-weight: 600;
   color: var(--text-2);
@@ -1071,7 +1080,7 @@ button.profile-pop-profile:active {
   width: 100%;
   min-height: 30px;
   padding: 0 10px;
-  border-radius: 10px;
+  border-radius: calc(var(--outer-r) - var(--outer-p));
   corner-shape: superellipse(1.45);
   font-size: 13px;
   font-weight: 450;

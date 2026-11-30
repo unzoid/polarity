@@ -1,4 +1,4 @@
-import { afterEach, expect, spyOn, test } from "bun:test";
+import { expect, spyOn, test } from "bun:test";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { ScoreRow } from "../../src/components/title/TitleDetails";
 import { api } from "../../src/lib/api";
@@ -6,7 +6,6 @@ import type { ExternalRatings } from "../../src/lib/types";
 import { click, render } from "./render";
 
 // The title page's row of scores from the user's MDBList/OMDb key.
-afterEach(() => (document.body.innerHTML = ""));
 
 function renderRow(ratings: ExternalRatings) {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });

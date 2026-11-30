@@ -8,6 +8,7 @@ export * from "./diagnose";
 export * from "./discordPresence";
 export * from "./headers";
 export * from "./languages";
+export * from "./liveThumbs";
 export * from "./loadingArt";
 export * from "./lookahead";
 export * from "./nowPlaying";

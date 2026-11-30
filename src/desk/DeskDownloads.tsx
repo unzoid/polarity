@@ -5,12 +5,14 @@ import { TrashLid, useConfirmDelete } from "../components/ConfirmDeleteButton";
 import { ChevronDown, Download, Watched } from "../components/icons";
 import { Img } from "../components/Img";
 import { StillPlaceholder } from "../components/StillPlaceholder";
+import { Tip } from "../components/ui/Tooltip";
 import { errorMessage } from "../lib/errors";
 import { episodeCode, formatBytes } from "../lib/format";
 import {
   DOWNLOAD_FILTERS,
   activeProgress,
   bytesOnDisk,
+  cancelAllBatches,
   downloadFraction,
   downloadsSummary,
   filterTitles,
@@ -22,6 +24,7 @@ import {
   pickDownloadFolder,
   readDownloadsView,
   removeDownloads,
+  resumeDownload,
   saveDownloadsView,
   setDownloadFolder,
   sortTitles,
@@ -168,9 +171,11 @@ export function DeskDownloads({ onBack, chrome }: { onBack: () => void; chrome: 
     <div className="dk-page dk-dl-page" data-selecting={selected ? "" : undefined}>
       <header className="dk-bar dk-pagebar" data-tauri-drag-region>
         <div className="dk-bar-lead" data-tauri-drag-region>
-          <button type="button" className="dk-round dk-back" aria-label="Back" onClick={onBack}>
-            <IconBack size={22} stroke={2.2} />
-          </button>
+          <Tip content="Back" shortcut="Esc" side="bottom">
+            <button type="button" className="dk-round dk-back" aria-label="Back" onClick={onBack}>
+              <IconBack size={22} stroke={2.2} />
+            </button>
+          </Tip>
           <h1 className="dk-bar-title">Downloads</h1>
         </div>
         {chrome === "tabs" && <BarActions />}
@@ -293,6 +298,10 @@ export function DeskDownloads({ onBack, chrome }: { onBack: () => void; chrome: 
 function ActiveBlock({ list, selection }: { list: DownloadRecord[]; selection: Selection }) {
   const f = activeProgress(list);
   const moving = list.filter((d) => d.state === "downloading").length;
+  const stopAll = () => {
+    cancelAllBatches();
+    void removeDownloads(list.map((d) => d.id));
+  };
   return (
     <section className="dk-dl-section" aria-label="In progress">
       <div className="dk-dl-section-head">
@@ -308,6 +317,11 @@ function ActiveBlock({ list, selection }: { list: DownloadRecord[]; selection: S
           >
             <i style={{ transform: `scaleX(${f})` }} />
           </span>
+        )}
+        {!selection && (
+          <button type="button" className="dk-dl-link dk-dl-stop-all" onClick={stopAll}>
+            Stop all
+          </button>
         )}
       </div>
       <ul className="dk-dl-rows">
@@ -368,8 +382,8 @@ function DeskTitleGroup({
         {!selection && <QuietBulkDelete ids={ids} label={`Delete ${title.name}`} iconOnly />}
       </div>
 
-      {isOpen && (
-        <div id={bodyId} className="dk-dl-show-body">
+      <div id={bodyId} className="dk-dl-show-body" data-open={isOpen || undefined} inert={!isOpen || undefined}>
+        <div className="dk-dl-show-inner">
           {multiSeason ? (
             title.seasons.map((s) => (
               <div key={s.key} className="dk-dl-season">
@@ -391,7 +405,7 @@ function DeskTitleGroup({
             </ul>
           )}
         </div>
-      )}
+      </div>
     </section>
   );
 }
@@ -457,9 +471,18 @@ function DeskDownloadRow({
             {auto && "Auto · "}
             {formatLine(d, movie)}
           </span>
-          {d.state === "failed" && d.error && <span className="dk-dl-error">{d.error}</span>}
+          {d.state === "failed" && (
+            <span className="dk-dl-error">
+              {d.error ?? "Download failed."}
+            </span>
+          )}
         </span>
       </button>
+      {d.state === "failed" && !selecting && (
+        <button type="button" className="dk-dl-pill" onClick={() => void resumeDownload(d.id)}>
+          Retry
+        </button>
+      )}
       <DownloadButton
         item={{ id: d.metaId, type: d.type, name: d.name, poster: d.poster, background: d.background, logo: d.logo }}
         video={series ? { id: d.id, title: d.episodeTitle ?? "", season: d.season ?? 0, episode: d.episode ?? 0, thumbnail: d.thumbnail } : undefined}
@@ -503,16 +526,17 @@ function QuietBulkDelete({
     void removeDownloads(ids).then(onDone);
   }, label);
   return (
-    <button
-      type="button"
-      className={iconOnly ? "dk-dl-action dk-dl-trash" : "dk-dl-pill dk-dl-danger"}
-      disabled={disabled}
-      {...props}
-      aria-label={armed ? `Click again: ${label}` : label}
-      title={armed ? "Click again to delete" : label}
-    >
-      <TrashLid size={16} />
-      {!iconOnly && <span>{armed ? "Confirm delete" : label}</span>}
-    </button>
+    <Tip content={armed ? "Click again to delete" : iconOnly ? label : undefined} closeOnPress={false} side="top" disabled={disabled}>
+      <button
+        type="button"
+        className={iconOnly ? "dk-dl-action dk-dl-trash" : "dk-dl-pill dk-dl-danger"}
+        disabled={disabled}
+        {...props}
+        aria-label={armed ? `Click again: ${label}` : label}
+      >
+        <TrashLid size={16} />
+        {!iconOnly && <span>{armed ? "Confirm delete" : label}</span>}
+      </button>
+    </Tip>
   );
 }

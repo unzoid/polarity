@@ -1,6 +1,6 @@
 import { memo, startTransition, Suspense, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { MotionConfig } from "motion/react";
-import { actionFor, getPrefs, openSettings, uiFontOf, usePrefs, useSettingsOverlay } from "./lib/settings";
+import { actionFor, getPrefs, openSettings, uiFontOf, usePref, useSettingsOverlay } from "./lib/settings";
 import type { Settings as SettingsT } from "./lib/types";
 import { preloadPlayer } from "./components/PlayerLayer";
 import { preloadImage, useSettings } from "./lib/net";
@@ -351,7 +351,8 @@ function MainApp() {
   const desk = useDeskUi();
 
   // Interface size is this screen's, so it's a device pref.
-  const { uiScale, animeEnabled } = usePrefs();
+  const uiScale = usePref("uiScale");
+  const animeEnabled = usePref("animeEnabled");
 
   // Anime turned off (here or on another device) while you're in it: nothing to stay on.
   const { stack, tab } = useRouter();

@@ -1,17 +1,18 @@
 import { keepPreviousData, type QueryClient, useQueries, useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { libraryToggled } from "../library/libraryEvents";
-import { useCallback } from "react";
+import { useCallback, useMemo } from "react";
 import { api } from "../api";
 import { errorCode } from "../errors";
+import { LruSet } from "../lru";
 import { sync } from "../account/sync";
 import { aniZipLookup } from "../anime/anizip";
 import { isKitsuId } from "../anime/kitsu";
-import { usePrefs } from "../settings/prefs";
+import { usePref } from "../settings/prefs";
 import { keys } from "./queryKeys";
 import { searchMinLength } from "../catalog/searchQuery";
 import { queryClient } from "./queryClient";
 import { catalogBound, keepWithinLimit, useViewingLimit } from "../catalog/viewingLimit";
-import type { ContentType, MetaPreview, Progress, SearchResults, Settings, StreamsResult } from "../types";
+import type { ContentType, LibraryItem, MetaPreview, Progress, SearchResults, Settings, StreamsResult } from "../types";
 
 export { keys };
 export { queryClient };
@@ -110,7 +111,7 @@ export function usePartialStreams(type: ContentType, videoId: string | undefined
 /** What an anime's sources go through before they're shown (Settings → Anime); undefined for other titles. */
 function useStreamsSelect(videoId: string | undefined) {
   const anime = useIsAnime(videoId);
-  const { animeNo4k } = usePrefs();
+  const animeNo4k = usePref("animeNo4k");
   const no4k = anime && animeNo4k;
   const select = useCallback(
     (d: StreamsResult): StreamsResult => {
@@ -189,7 +190,9 @@ export const useProgress = (metaId: string) =>
 
 /** Several titles' progress at once, flattened (the Downloads page's watched marks, #15); the same cache as useProgress. */
 export const useProgressOf = (metaIds: string[]) => {
-  const unique = [...new Set(metaIds)];
+  const idKey = metaIds.join("\0");
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  const unique = useMemo(() => [...new Set(metaIds)], [idKey]);
   return useQueries({
     queries: unique.map((metaId) => ({ queryKey: keys.progress(metaId), queryFn: () => api.progressFor(metaId), staleTime: 0 })),
     combine: flatProgress,
@@ -206,6 +209,16 @@ export const useWatchHistory = () =>
   useQuery({ queryKey: keys.history, queryFn: api.watchHistory, staleTime: 0 });
 
 export const useLibrary = () => useQuery({ queryKey: keys.library, queryFn: api.library, staleTime: 0 });
+
+/** Whether one title is in the Library; only re-renders when that title's membership flips. */
+export function useInLibrary(id: string) {
+  return useQuery({
+    queryKey: keys.library,
+    queryFn: api.library,
+    staleTime: 0,
+    select: useCallback((list: LibraryItem[]) => list.some((l) => l.id === id), [id]),
+  }).data;
+}
 
 export const useAddons = () => useQuery({ queryKey: keys.addons, queryFn: api.addons, staleTime: Infinity });
 
@@ -226,6 +239,21 @@ export function useToggleLibrary() {
   const qc = useQueryClient();
   return useMutation({
     mutationFn: (item: MetaPreview) => api.toggleLibrary(item),
+    onMutate: async (item: MetaPreview) => {
+      await qc.cancelQueries({ queryKey: keys.library });
+      const previous = qc.getQueryData<LibraryItem[]>(keys.library);
+      if (previous) {
+        const exists = previous.some((l) => l.id === item.id);
+        const next: LibraryItem[] = exists
+          ? previous.filter((l) => l.id !== item.id)
+          : [{ id: item.id, type: item.type, name: item.name, poster: item.poster, addedAt: Date.now() }, ...previous];
+        qc.setQueryData(keys.library, next);
+      }
+      return { previous };
+    },
+    onError: (e: unknown, _item: MetaPreview, ctx: { previous?: LibraryItem[] } | undefined) => {
+      if (errorCode(e) !== "save_failed" && ctx?.previous) qc.setQueryData(keys.library, ctx.previous);
+    },
     onSuccess: (inLibrary, item) => {
       qc.invalidateQueries({ queryKey: keys.library });
       libraryToggled(item, inLibrary);
@@ -263,7 +291,7 @@ export const prefetchStreams = (type: ContentType, videoId: string) => queryClie
 export const cachedStreams = (type: ContentType, videoId: string) =>
   queryClient.getQueryData<StreamsResult>(streamsQuery(type, videoId).queryKey)?.streams;
 
-const preloaded = new Set<string>();
+const preloaded = new LruSet<string>(1000);
 export function preloadImage(src?: string) {
   if (!src || preloaded.has(src)) return;
   preloaded.add(src);

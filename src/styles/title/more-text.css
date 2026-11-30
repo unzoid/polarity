@@ -12,8 +12,10 @@
 .overview-more[hidden] {
   display: none;
 }
-.overview-more:hover {
-  color: var(--text);
+@media (hover: hover) and (pointer: fine) {
+  .overview-more:hover {
+    color: var(--text);
+  }
 }
 .overview-more:focus-visible {
   outline: 2px solid var(--focus);
@@ -53,10 +55,13 @@
 /* TV */
 .tv-more,
 .tv-episode-more {
+  --pill-py: 0.35rem;
+  --pill-px: 0.8rem;
+  --pill: calc(var(--pill-py) + 0.5lh);
   flex: none;
   align-self: flex-start;
-  padding: 0.35rem 1rem;
-  border-radius: var(--r-pill);
+  padding: var(--pill-py) calc(var(--pill-px) + var(--pill) * var(--pill-curve));
+  border-radius: var(--pill);
   font-size: 0.9rem;
   font-weight: 650;
   color: var(--text-2);

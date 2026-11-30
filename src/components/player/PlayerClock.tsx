@@ -1,4 +1,5 @@
 import { formatTime } from "../../lib/format";
+import { Tip } from "../ui/Tooltip";
 import { frameAt } from "./frameStep";
 import type { MediaLike } from "./mpvMedia";
 import { useMediaTime } from "./useMediaTime";
@@ -41,9 +42,11 @@ export function PlayerClock({
   // A live stream has no end (and an Infinity date would throw).
   const text = typeof shown !== "number" ? shown : Number.isFinite(shown) ? `Ends at ${clock.format(Date.now() + shown * 1000)}` : "Live";
   return (
-    <button className="player-remaining tabular" onClick={onCycle} title="Change what the clock shows" aria-label={`${text}. Change what the clock shows`}>
-      {text}
-    </button>
+    <Tip content="Change what the clock shows" side="top">
+      <button className="player-remaining tabular" onClick={onCycle} aria-label={`${text}. Change what the clock shows`}>
+        {text}
+      </button>
+    </Tip>
   );
 }
 

@@ -516,7 +516,7 @@ function useTrayDragDown(close: () => void) {
   return {
     onPointerDown: (e: PointerEvent<HTMLElement>) => {
       const t = e.target as HTMLElement;
-      if (drag.current || e.button !== 0) return;
+      if (drag.current || e.button !== 0 || (e.pointerType === "touch" && !e.isPrimary)) return;
       if (!t.closest("[data-ft-drag]") || t.closest("button, input, a")) return;
       const el = e.currentTarget;
       anim.current?.stop();

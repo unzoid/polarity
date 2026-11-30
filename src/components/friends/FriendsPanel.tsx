@@ -23,6 +23,7 @@ import { Spinner } from "../Spinner";
 import { Check, Close, Copy, More, Users } from "../icons";
 import { SwapIcon } from "../SwapIcon";
 import { Button, iconButtonClass } from "../ui/Button";
+import { Tip } from "../ui/Tooltip";
 import { MenuItem, MenuPopup, MenuRoot, MenuTrigger } from "../ui/Menu";
 
 /**
@@ -210,19 +211,22 @@ function OwnCode({ code }: { code: string }) {
         </div>
         <div className="friends-code-actions">
           {/* The code is the lead here: copying it is a quiet icon beside it, a check for a moment once done. */}
-          <button
-            type="button"
-            className={iconButtonClass("plain")}
-            aria-label={copied ? "Copied" : "Copy friend code"}
-            title={copied ? "Copied" : "Copy friend code"}
-            onClick={copy}
-          >
-            <SwapIcon state={copied ? "copied" : "copy"}>{copied ? <Check size={18} /> : <Copy size={18} />}</SwapIcon>
-          </button>
+          <Tip content={copied ? "Copied" : "Copy friend code"} closeOnPress={false} side="top">
+            <button
+              type="button"
+              className={iconButtonClass("plain")}
+              aria-label={copied ? "Copied" : "Copy friend code"}
+              onClick={copy}
+            >
+              <SwapIcon state={copied ? "copied" : "copy"}>{copied ? <Check size={18} /> : <Copy size={18} />}</SwapIcon>
+            </button>
+          </Tip>
           <MenuRoot>
-            <MenuTrigger className={iconButtonClass("plain")} aria-label="Friend code options">
-              <More size={18} />
-            </MenuTrigger>
+            <Tip content="Friend code options" side="top">
+              <MenuTrigger className={iconButtonClass("plain")} aria-label="Friend code options">
+                <More size={18} />
+              </MenuTrigger>
+            </Tip>
             <MenuPopup align="end">
               <MenuItem
                 onClick={() => {

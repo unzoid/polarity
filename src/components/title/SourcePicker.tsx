@@ -7,6 +7,8 @@ import { StreamList } from "../StreamList";
 
 const SourcesOverlay = lazyNamed(() => import("../../phone/SourcesOverlay"), "SourcesOverlay");
 
+export const preloadSourcesOverlay = () => void SourcesOverlay.preload().catch(() => {});
+
 /**
  * Play, and the source sheet it may need (docs/ui-components.md U5, U6). `play(req)` opens the player or, when
  * a source has to be chosen first, the sheet; `choose(req)` always opens the sheet (the "Choose source"

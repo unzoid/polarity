@@ -10,7 +10,6 @@ export * from "./pageArt";
 export * from "./episodeFlags";
 export * from "./entries";
 export * from "./entryCard";
-export * from "./entryLineUp";
 export * from "./episodes";
 export * from "./format";
 export * from "./franchiseEntry";

@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { loadReadable, pixelsOf } from "../components/TitleLogo";
+import { LruMap } from "../lib/lru";
 
 /**
  * A picture's colour as a page takes it: `dark` for the page in dark mode, `light` in light mode. The page fades
@@ -7,7 +8,7 @@ import { loadReadable, pixelsOf } from "../components/TitleLogo";
  */
 export type Tint = { dark: string; light: string };
 
-const tints = new Map<string, Tint | null>();
+const tints = new LruMap<string, Tint | null>(256);
 
 /**
  * The colour Home's page takes from its featured title, as Netflix's does: not the picture's average (which lands

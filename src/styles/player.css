@@ -271,7 +271,7 @@
   --skip-out: 12px;
 }
 .skip-arrow {
-  transition: transform 380ms var(--ease-out);
+  transition: transform 240ms var(--ease-out);
 }
 .skip-num,
 .skip-total {
@@ -280,8 +280,8 @@
   text-shadow: 0 1px 3px rgb(0 0 0 / 0.4);
   pointer-events: none;
   transition:
-    transform 340ms var(--ease-out),
-    opacity 220ms var(--ease-out);
+    transform 240ms var(--ease-out),
+    opacity 200ms var(--ease-out);
 }
 .skip-num {
   /* The 8-unit figure of the old 24-unit glyph, at 56px. In px like the circle: in rem it outgrew
@@ -667,10 +667,17 @@
     opacity var(--dur-fast) var(--ease-std),
     visibility 0s linear var(--dur-fast);
 }
-.player-volume[data-folded]:is(:hover, :focus-within, [data-open]) .player-volume-slider {
+.player-volume[data-folded]:is(:focus-within, [data-open]) .player-volume-slider {
   visibility: visible;
   opacity: 1;
-  transition: opacity var(--dur-fast) var(--ease-std);
+  transition: opacity var(--dur-fast) var(--ease-out);
+}
+@media (hover: hover) and (pointer: fine) {
+  .player-volume[data-folded]:hover .player-volume-slider {
+    visibility: visible;
+    opacity: 1;
+    transition: opacity var(--dur-fast) var(--ease-out);
+  }
 }
 .player-volume input[type="range"] {
   -webkit-appearance: none;
@@ -1283,8 +1290,9 @@ html[data-os="android"] .options-columns {
   text-overflow: ellipsis;
 }
 /* Hover thumbnail: a tile cut from a Seekr sprite sheet (background-position),
-   scaled to cue.w / cue.h in Scrubber.tsx — no decoding, no canvas. */
+   or a live keyless keyframe JPEG from the headless mpv worker. */
 .scrubber-preview {
+  position: relative;
   border-radius: var(--r-md);
   overflow: hidden;
   background: color-mix(in srgb, var(--tone-3) 90%, transparent);
@@ -1295,6 +1303,35 @@ html[data-os="android"] .options-columns {
 .scrubber-tile {
   transform-origin: 0 0;
   background-repeat: no-repeat;
+}
+.scrubber-live-img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  opacity: 0;
+  transition: opacity 120ms var(--ease-std);
+}
+.scrubber-preview[data-has-frame="true"] .scrubber-live-img {
+  opacity: 1;
+}
+.scrubber-preview[data-live="true"][data-loading="true"]:not([data-has-frame="true"])::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(90deg, transparent 0%, rgb(255 255 255 / 0.08) 50%, transparent 100%);
+  transform: translateX(-100%);
+  animation: scrubber-thumb-shimmer 1.1s var(--ease-std) infinite;
+}
+@keyframes scrubber-thumb-shimmer {
+  to {
+    transform: translateX(100%);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .scrubber-preview[data-live="true"][data-loading="true"]:not([data-has-frame="true"])::after {
+    animation: none;
+  }
 }
 /* Hover only where there's a real pointer: a tap would otherwise leave the
    bar grown with a stale time bubble. Touch still gets it while dragging. */
@@ -1455,6 +1492,9 @@ html[data-os="android"] .options-columns {
   top: 0;
 }
 .player-notice {
+  --pill-py: 0.5rem;
+  --pill-px: 0.875rem;
+  --pill: calc(var(--pill-py) + 0.5lh);
   position: absolute;
   top: calc(4.5rem + var(--safe-top));
   left: 50%;
@@ -1465,8 +1505,8 @@ html[data-os="android"] .options-columns {
   width: max-content;
   max-width: calc(100% - 2rem);
   text-align: center;
-  padding: 0.5rem 1rem;
-  border-radius: var(--r-pill);
+  padding: var(--pill-py) calc(var(--pill-px) + var(--pill) * var(--pill-curve));
+  border-radius: var(--pill);
   background: var(--dock-surface);
   box-shadow:
     0 0 0 1px rgb(255 255 255 / 0.11),
@@ -1475,6 +1515,9 @@ html[data-os="android"] .options-columns {
 }
 /* Mid-playback stall recovery prompt (Player.tsx): top-center pill with one-click source switch. */
 .stall-prompt {
+  --pill-py: 0.375rem;
+  --pill-px: 0.875rem;
+  --pill: calc(var(--pill-py) + 1rem);
   position: absolute;
   top: calc(4.5rem + var(--safe-top));
   left: 50%;
@@ -1484,8 +1527,8 @@ html[data-os="android"] .options-columns {
   align-items: center;
   gap: 0.5rem;
   max-width: calc(100% - 2rem);
-  padding: 0.375rem 0.5rem 0.375rem 1rem;
-  border-radius: var(--r-pill);
+  padding: var(--pill-py) 0.5rem var(--pill-py) calc(var(--pill-px) + var(--pill) * var(--pill-curve));
+  border-radius: var(--pill);
   background: var(--surface-float);
   box-shadow: 0 1.25rem 2.5rem -0.75rem rgb(0 0 0 / 0.65);
   animation: fade-in var(--dur-base) var(--ease-out);
@@ -1540,6 +1583,9 @@ html[data-os="android"] .options-columns {
 
 /* Press and hold on the picture (useHoldSpeed): how fast it plays while held, where notices sit. */
 .player-hold-speed {
+  --pill-py: 0.375rem;
+  --pill-px: 0.75rem;
+  --pill: calc(var(--pill-py) + 0.5lh);
   position: absolute;
   top: calc(4.5rem + var(--safe-top));
   left: 50%;
@@ -1548,8 +1594,8 @@ html[data-os="android"] .options-columns {
   display: inline-flex;
   align-items: center;
   gap: 0.375rem;
-  padding: 0.375rem 0.875rem 0.375rem 0.75rem;
-  border-radius: var(--r-pill);
+  padding: var(--pill-py) calc(var(--pill-px) + var(--pill) * var(--pill-curve)) var(--pill-py) var(--pill-py);
+  border-radius: var(--pill);
   background: var(--dock-surface);
   box-shadow:
     0 0 0 1px rgb(255 255 255 / 0.11),
@@ -1643,6 +1689,8 @@ html[data-os="android"] .options-columns {
 
 /* --- Up next card: enters from the right, leaves the same way. */
 .next-up {
+  --outer-r: 20px;
+  --outer-p: 0.625rem;
   position: absolute;
   right: max(3rem, var(--safe-right));
   bottom: calc(10rem + var(--safe-bottom));
@@ -1651,11 +1699,11 @@ html[data-os="android"] .options-columns {
   align-items: stretch;
   gap: 1.125rem;
   width: min(30rem, 60vw);
-  padding: 0.625rem;
+  padding: var(--outer-p);
   /* The same dark as the rest of the player's floating UI, with a 1px specular rim and
      soft shadow to lift it off the picture. Opaque enough to need no blur,
      which would re-filter every video frame (see the chrome's note). */
-  border-radius: 20px;
+  border-radius: var(--outer-r);
   background: var(--dock-surface);
   box-shadow: var(--dock-shadow);
 }
@@ -1663,7 +1711,7 @@ html[data-os="android"] .options-columns {
   flex: none;
   width: 42%;
   aspect-ratio: 16 / 9;
-  border-radius: 0.75rem; /* concentric with the card */
+  border-radius: calc(var(--outer-r) - var(--outer-p)); /* concentric with the card (20px - 10px) */
   overflow: hidden;
   background: var(--surface-2);
 }
@@ -2247,13 +2295,17 @@ img.load-mark-base[data-logo-look^="halo"] {
   }
 }
 .skip-button {
+  --pill-h: 3rem;
+  --pill-px: 1.125rem;
+  --pill-icon: 18px;
+  --pill: calc(var(--pill-h) / 2);
   position: relative;
   display: inline-flex;
   align-items: center;
   gap: 0.625rem;
-  height: 3rem;
-  padding: 0 1.25rem 0 1.5rem;
-  border-radius: var(--r-pill);
+  height: var(--pill-h);
+  padding: 0 calc((var(--pill-h) - var(--pill-icon)) / 2) 0 calc(var(--pill-px) + var(--pill) * var(--pill-curve));
+  border-radius: var(--pill);
   font-size: var(--fs-lg);
   font-weight: 650;
   letter-spacing: -0.005em;
@@ -2439,9 +2491,12 @@ img.load-mark-base[data-logo-look^="halo"] {
   gap: 0.5rem;
 }
 .sub-delay-zero {
-  height: 30px;
-  padding: 0 0.625rem;
-  border-radius: var(--r-pill);
+  --pill-h: 30px;
+  --pill-px: 0.5rem;
+  --pill: calc(var(--pill-h) / 2);
+  height: var(--pill-h);
+  padding: 0 calc(var(--pill-px) + var(--pill) * var(--pill-curve));
+  border-radius: var(--pill);
   background: rgb(255 255 255 / 0.08);
   color: var(--text-2);
   font-size: var(--fs-xs);
@@ -2508,14 +2563,18 @@ img.load-mark-base[data-logo-look^="halo"] {
   padding: 0 0.625rem;
 }
 .sub-reset {
+  --pill-h: 32px;
+  --pill-px: 0.625rem;
+  --pill-icon: 14px;
+  --pill: calc(var(--pill-h) / 2);
   display: flex;
   justify-content: center;
   align-items: center;
   gap: 0.375rem;
   margin-top: 0.875rem;
-  height: 32px;
-  padding: 0 0.75rem;
-  border-radius: var(--r-pill);
+  height: var(--pill-h);
+  padding: 0 calc(var(--pill-px) + var(--pill) * var(--pill-curve));
+  border-radius: var(--pill);
   font-size: var(--fs-sm);
   font-weight: 600;
   color: var(--text-2);
@@ -2524,6 +2583,9 @@ img.load-mark-base[data-logo-look^="halo"] {
     background-color var(--dur-fast) var(--ease-std),
     color var(--dur-fast) var(--ease-std),
     transform var(--dur-press) var(--ease-out);
+}
+.sub-reset:has(> svg:first-child) {
+  padding-inline-start: calc((var(--pill-h) - var(--pill-icon)) / 2);
 }
 .sub-reset:active:not(:disabled) {
   transform: scale(0.98);
@@ -3180,6 +3242,9 @@ img.load-mark-base[data-logo-look^="halo"] {
   white-space: nowrap;
 }
 .sleep-prompt {
+  --pill-py: 0.5rem;
+  --pill-px: 0.875rem;
+  --pill: calc(var(--pill-py) + 1rem);
   position: absolute;
   left: max(2.5rem, var(--safe-left));
   bottom: calc(10.5rem + var(--safe-bottom));
@@ -3187,8 +3252,8 @@ img.load-mark-base[data-logo-look^="halo"] {
   display: flex;
   align-items: center;
   gap: 0.625rem;
-  padding: 0.5rem 0.5rem 0.5rem 1rem;
-  border-radius: var(--r-pill);
+  padding: var(--pill-py) var(--pill-py) var(--pill-py) calc(var(--pill-px) + var(--pill) * var(--pill-curve));
+  border-radius: var(--pill);
   background: var(--surface-float);
   box-shadow:
     inset 0 1px 0 rgb(255 255 255 / 0.14),
@@ -3324,12 +3389,15 @@ img.load-mark-base[data-logo-look^="halo"] {
   list-style: none;
 }
 .pause-screen-person {
+  --pill-py: 0.3125rem;
+  --pill-px: 0.75rem;
+  --pill: calc(var(--pill-py) + 1.1875rem);
   display: inline-flex;
   align-items: center;
   gap: 0.625rem;
   max-width: 15.5rem;
-  padding: 0.3125rem 0.875rem 0.3125rem 0.3125rem;
-  border-radius: var(--r-pill);
+  padding: var(--pill-py) calc(var(--pill-px) + var(--pill) * var(--pill-curve)) var(--pill-py) var(--pill-py);
+  border-radius: var(--pill);
   background: color-mix(in srgb, var(--tone-3) 84%, transparent);
   box-shadow:
     inset 0 1px 0 rgb(255 255 255 / 0.13),
@@ -3372,7 +3440,7 @@ img.load-mark-base[data-logo-look^="halo"] {
   align-items: center;
   gap: 0.625rem;
   max-width: 100%;
-  padding: 0.3125rem 0.875rem 0.3125rem 0.3125rem;
+  padding: var(--pill-py) calc(var(--pill-px) + var(--pill) * var(--pill-curve)) var(--pill-py) var(--pill-py);
   border: 0;
   border-radius: inherit;
   background: transparent;
@@ -3770,6 +3838,8 @@ body:has(.player[data-started="true"]) .menu {
   overflow: visible;
 }
 .options-overlay[data-place="dock"] .options-columns {
+  --dock-r: 24px;
+  --dock-pad: 10px;
   position: absolute;
   /* Scaled with the dock when the window is big (--pz, data-zoomed above); the placement Player measured is in
      window pixels, so it's divided back out of the zoom. */
@@ -3780,8 +3850,8 @@ body:has(.player[data-started="true"]) .menu {
   gap: 0;
   max-width: calc(100% - (var(--dock-right, 40px) + 16px) / var(--pz, 1));
   max-height: min(640px, calc(100% - (var(--dock-bottom, 160px) + 80px) / var(--pz, 1)));
-  padding: 10px;
-  border-radius: 24px;
+  padding: var(--dock-pad);
+  border-radius: var(--dock-r);
   corner-shape: superellipse(1.45);
   overflow: clip;
   isolation: isolate;
@@ -3892,7 +3962,7 @@ body:has(.player[data-started="true"]) .menu {
   margin-left: 8px;
   padding-left: 4px;
   padding-bottom: 6px;
-  border-radius: 16px;
+  border-radius: calc(var(--dock-r) - var(--dock-pad));
   corner-shape: superellipse(1.45);
   overflow: clip;
   background: rgb(0 0 0 / 0.16);
@@ -3975,7 +4045,7 @@ body:has(.player[data-started="true"]) .menu {
   cursor: default;
 }
 .options-overlay[data-place="dock"] .options-item[data-rich="true"] {
-  border-radius: 11px;
+  border-radius: calc(var(--dock-r) - var(--dock-pad) - 4px);
   corner-shape: superellipse(1.45);
   padding-block: 7px;
 }
@@ -4195,7 +4265,7 @@ body:has(.player[data-started="true"]) .menu {
 .ep-menu-more {
   display: grid;
   grid-template-rows: 0fr;
-  transition: grid-template-rows 320ms var(--ease-out);
+  transition: grid-template-rows 240ms var(--ease-out);
 }
 .ep-menu-more > div {
   overflow: hidden;
@@ -4449,10 +4519,10 @@ body:has(.player[data-started="true"]) .menu {
 /* Turning between a list and its settings (OptionsOverlay data-turn): the page comes in from the right, the list
    back from the left, each coming into focus as it settles, so the two read as sides of one surface. */
 .options-overlay[data-place="dock"] .options-column[data-turn="in"] > .options-custom {
-  animation: dock-page-in 320ms var(--ease-out);
+  animation: dock-page-in 240ms var(--ease-out);
 }
 .options-overlay[data-place="dock"] .options-column[data-turn="back"] > .options-list:not(.options-custom) {
-  animation: dock-page-back 320ms var(--ease-out);
+  animation: dock-page-back 240ms var(--ease-out);
 }
 @keyframes dock-page-in {
   from {
@@ -4541,10 +4611,13 @@ body:has(.player[data-started="true"]) .menu {
   background: rgb(0 0 0 / 0.22);
 }
 .options-overlay[data-place="dock"] .sub-settings .source-chip {
-  height: 26px;
-  padding: 0 10px;
+  --pill-h: 26px;
+  --pill-px: 8px;
+  --pill: calc(var(--pill-h) / 2);
+  height: var(--pill-h);
+  padding: 0 calc(var(--pill-px) + var(--pill) * var(--pill-curve));
   border: 0;
-  border-radius: 999px;
+  border-radius: var(--pill);
   font-size: 13px;
   font-weight: 600;
   color: rgb(235 235 245 / 0.72);
@@ -4569,12 +4642,16 @@ body:has(.player[data-started="true"]) .menu {
   height: 20px;
 }
 .options-overlay[data-place="dock"] .sub-setting .select-trigger {
-  height: 30px;
+  --pill-h: 30px;
+  --pill-px: 9px;
+  --pill-icon: 15px;
+  --pill: calc(var(--pill-h) / 2);
+  height: var(--pill-h);
   min-width: 0;
   max-width: 168px;
-  padding: 0 8px 0 12px;
+  padding: 0 calc((var(--pill-h) - var(--pill-icon)) / 2) 0 calc(var(--pill-px) + var(--pill) * var(--pill-curve));
   border: 0;
-  border-radius: 999px;
+  border-radius: var(--pill);
   font-size: 13px;
   background: rgb(255 255 255 / 0.12);
 }
@@ -4600,11 +4677,13 @@ body:has(.player[data-started="true"]) .menu {
   padding: 2px 2px 6px;
 }
 .sub-group {
+  --sub-group-r: 18px;
+  --sub-group-p: 10px;
   display: flex;
   flex-direction: column;
   gap: 8px;
-  padding: 10px 12px 12px;
-  border-radius: 16px;
+  padding: var(--sub-group-p);
+  border-radius: var(--sub-group-r);
   corner-shape: superellipse(1.45);
   background: rgb(255 255 255 / 0.05);
   box-shadow: inset 0 0 0 1px rgb(255 255 255 / 0.06);
@@ -4675,12 +4754,16 @@ body:has(.player[data-started="true"]) .menu {
   }
 }
 .sub-studio .select-trigger {
-  height: 30px;
+  --pill-h: 30px;
+  --pill-px: 9px;
+  --pill-icon: 15px;
+  --pill: calc(var(--pill-h) / 2);
+  height: var(--pill-h);
   min-width: 0;
   max-width: 172px;
-  padding: 0 8px 0 12px;
+  padding: 0 calc((var(--pill-h) - var(--pill-icon)) / 2) 0 calc(var(--pill-px) + var(--pill) * var(--pill-curve));
   border: 0;
-  border-radius: 999px;
+  border-radius: var(--pill);
   font-size: 13px;
   background: rgb(0 0 0 / 0.24);
 }
@@ -4730,7 +4813,7 @@ body:has(.player[data-started="true"]) .menu {
   align-items: center;
   gap: 6px;
   padding: 8px 4px 6px;
-  border-radius: 14px;
+  border-radius: calc(var(--sub-group-r) - var(--sub-group-p));
   background: rgb(0 0 0 / 0.2);
 }
 .sub-dial-label {
@@ -4778,12 +4861,14 @@ body:has(.player[data-started="true"]) .menu {
   gap: 6px;
 }
 .sub-tile {
+  --sub-tile-r: calc(var(--sub-group-r) - var(--sub-group-p));
+  --sub-tile-p: 3px;
   display: flex;
   flex-direction: column;
   align-items: stretch;
   gap: 5px;
-  padding: 3px 3px 6px;
-  border-radius: 13px;
+  padding: var(--sub-tile-p) var(--sub-tile-p) 6px;
+  border-radius: var(--sub-tile-r);
   corner-shape: superellipse(1.45);
   background: rgb(0 0 0 / 0.2);
   box-shadow: inset 0 0 0 1px transparent;
@@ -4812,7 +4897,7 @@ body:has(.player[data-started="true"]) .menu {
   display: grid;
   place-items: center;
   height: 40px;
-  border-radius: 10px;
+  border-radius: calc(var(--sub-tile-r) - var(--sub-tile-p));
   overflow: hidden;
   background:
     radial-gradient(120% 90% at 30% 20%, rgb(214 196 160 / 0.9), transparent 60%),
@@ -4842,12 +4927,12 @@ body:has(.player[data-started="true"]) .menu {
   color: #fff;
 }
 .options-overlay[data-place="dock"] .sub-studio .sub-reset {
+  --pill-h: 32px;
+  --pill-px: 10px;
+  --pill-icon: 14px;
   align-self: center;
   justify-content: center;
-  height: 32px;
   margin: 0;
-  padding: 0 12px;
-  border-radius: 999px;
   font-size: 13px;
 }
 @media (hover: hover) and (pointer: fine) {
@@ -4911,14 +4996,16 @@ body:has(.player[data-started="true"]) .menu {
   zoom: var(--pz, 1);
 }
 .menu.menu-dock {
+  --menu-r: 20px;
+  --menu-pad: 6px;
   position: relative;
   isolation: isolate;
   overflow: clip;
   min-width: 232px;
   max-width: 340px;
-  padding: 6px;
+  padding: var(--menu-pad);
   border: 0;
-  border-radius: 20px;
+  border-radius: var(--menu-r);
   corner-shape: superellipse(1.45);
   background: var(--dock-surface);
   box-shadow:
@@ -4964,7 +5051,7 @@ body:has(.player[data-started="true"]) .menu {
   height: 32px;
   gap: 8px;
   padding: 0 10px;
-  border-radius: 10px;
+  border-radius: calc(var(--menu-r) - var(--menu-pad));
   corner-shape: superellipse(1.45);
   font-size: 13.5px;
   font-weight: 450;

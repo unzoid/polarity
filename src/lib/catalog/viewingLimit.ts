@@ -1,5 +1,5 @@
 import { useMemo } from "react";
-import { getPrefs, usePrefs, type Prefs } from "../settings/prefs";
+import { getPrefs, usePref, type Prefs } from "../settings/prefs";
 import { queryClient } from "../net/queryClient";
 import { keys } from "../net/queryKeys";
 import type { ContentType, Settings } from "../types";
@@ -30,7 +30,8 @@ export const limitOf = (p: Pick<Prefs, "viewingLimit" | "viewingHideUnrated">, l
 
 /** The viewing limit, for components; the same object until it changes. */
 export function useViewingLimit(): ViewingLimit {
-  const { viewingLimit, viewingHideUnrated } = usePrefs();
+  const viewingLimit = usePref("viewingLimit");
+  const viewingHideUnrated = usePref("viewingHideUnrated");
   const lock = useActiveLock();
   return useMemo(() => limitOf({ viewingLimit, viewingHideUnrated }, lock), [viewingLimit, viewingHideUnrated, lock]);
 }
@@ -75,7 +76,7 @@ export function useTitleVerdict(item: { certification?: string } | undefined, se
  * limit offered is under 18). AniList's adult titles never show either way: its queries leave them out.
  */
 export function useMatureContent(): Prefs["matureContent"] {
-  const { matureContent } = usePrefs();
+  const matureContent = usePref("matureContent");
   return useViewingLimit().limit === null ? matureContent : "hide";
 }
 

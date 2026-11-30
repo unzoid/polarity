@@ -1,6 +1,7 @@
 import "../styles/detail.css";
 import "./title-family.css";
 import { Dialog, DialogClose, DialogContent, DialogTitle } from "@ui-sdk/react/dialog";
+import { Tip } from "../components/ui/Tooltip";
 import { useLayoutEffect, useRef } from "react";
 import { ErrorBoundary } from "../components/ui/ErrorBoundary";
 import type { Entry } from "../lib/router";
@@ -251,11 +252,11 @@ export function TitleDialog({
         el.animate(
           [
             { opacity: 1, transform: "translateY(0px) scale(1)" },
-            { opacity: 0, transform: "translateY(24px) scale(0.97)" },
+            { opacity: 0, transform: "translateY(16px) scale(0.97)" },
           ],
-          { duration: 240, easing: "ease-in", fill: "forwards" },
+          { duration: 220, easing: "cubic-bezier(0.23, 1, 0.32, 1)", fill: "forwards" },
         ),
-        scrim.current?.animate([{ opacity: currentOpacity }, { opacity: 0 }], { duration: 240, easing: "ease-out", fill: "forwards" }),
+        scrim.current?.animate([{ opacity: currentOpacity }, { opacity: 0 }], { duration: 220, easing: "cubic-bezier(0.23, 1, 0.32, 1)", fill: "forwards" }),
       );
     }
 
@@ -301,9 +302,11 @@ export function TitleDialog({
   const name = (top.route.name === "detail" && top.route.preview?.name) || "Title";
   const stacked = entries.length > 1;
   const close = (
-    <DialogClose className="dk-round" aria-label="Close">
-      <IconClose size={20} stroke={2.2} />
-    </DialogClose>
+    <Tip content="Close" shortcut="Esc" side="bottom">
+      <DialogClose className="dk-round" aria-label="Close">
+        <IconClose size={20} stroke={2.2} />
+      </DialogClose>
+    </Tip>
   );
   return (
     <div className="dk-layer" ref={layer} style={{ zIndex: z }} data-leaving={leaving || undefined}>
@@ -332,9 +335,11 @@ export function TitleDialog({
             <div className="dk-dlg-buttons scheme-dark" ref={buttons}>
               {stacked ? (
                 <>
-                  <button type="button" className="dk-round" aria-label="Back" onClick={onBack}>
-                    <IconBack size={20} stroke={2.2} />
-                  </button>
+                  <Tip content="Back" shortcut="Esc" side="bottom">
+                    <button type="button" className="dk-round" aria-label="Back" onClick={onBack}>
+                      <IconBack size={20} stroke={2.2} />
+                    </button>
+                  </Tip>
                   <span className="dk-flex" />
                   {close}
                 </>

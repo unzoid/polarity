@@ -29,12 +29,21 @@ export const slug = (t: string) =>
     .replace(/[^a-z0-9]+/g, "-")
     .replace(/^-|-$/g, "");
 
+/** Tracks which upstream produced a flag map so callers know whether numbers are absolute (animefillerlist) or per-MAL-entry (jikan). */
+const flagSources = new WeakMap<Map<number, EpisodeFlags>, "jikan" | "animefillerlist">();
+
+/** Upstream source of a `flagMap`, when known (`"animefillerlist"` always uses absolute episode numbers across the series). */
+export function episodeFlagsSource(flags: Map<number, EpisodeFlags> | undefined): "jikan" | "animefillerlist" | undefined {
+  return flags ? flagSources.get(flags) : undefined;
+}
+
 /** Episode number → its flags, for the episodes that have any. */
-export function flagMap({ filler, recap }: FlagLists): Map<number, EpisodeFlags> {
+export function flagMap({ filler, recap, source }: FlagLists): Map<number, EpisodeFlags> {
   const out = new Map<number, EpisodeFlags>();
   const at = (n: number) => out.get(n) ?? out.set(n, { filler: false, recap: false }).get(n)!;
   for (const n of filler) at(n).filler = true;
   for (const n of recap) at(n).recap = true;
+  if (source) flagSources.set(out, source);
   return out;
 }
 

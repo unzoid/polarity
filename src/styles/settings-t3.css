@@ -1,0 +1,1382 @@
+/*
+ * The desktop Settings window, after T3 Code's settings (github.com/pingdotgg/t3code, MIT, licence in
+ * settings-t3.LICENSE-t3code.txt): AppRouteModal, SettingsSidebarNav, SettingsBreadcrumb, settingsLayout
+ * (SettingsSection, SettingsRow), SettingsGroup and its ui/ switch, select, button and input. Their Tailwind
+ * classes are written out here as plain CSS, with their theme's values (apps/web/src/index.css): a black page,
+ * neutral-950 + 3% white for the sidebar, cards at 40% of that, 8% white borders, neutral-400 secondary text.
+ * The one change: the colour of switches, sliders and focus rings is the user's accent (Appearance), not
+ * T3 Code's fixed blue.
+ *
+ * Only the computer's window (`data-t3`, SettingsOverlay.tsx); a phone keeps its own (PhoneFamilySettings).
+ * Sizes are px so the window scales with the rest of the app (vite.config's pointScale).
+ */
+
+:root .t3s[data-t3][data-t3],
+:root .t3s-alert[data-t3][data-t3],
+.select-popup[data-look="t3"] {
+  --t3-background: #000;
+  --t3-foreground: #f5f5f5;
+  --t3-card: #111;
+  --t3-popover: #111;
+  --t3-muted: rgb(255 255 255 / 0.03);
+  --t3-muted-fg: #a1a1a1;
+  --t3-accent: rgb(255 255 255 / 0.04);
+  --t3-border: rgb(255 255 255 / 0.08);
+  --t3-input: rgb(255 255 255 / 0.11);
+  --t3-primary: var(--accent);
+  --t3-primary-fg: var(--accent-fg, #fff);
+  --t3-ring: var(--t3-primary);
+  --t3-destructive: color-mix(in srgb, #fb2c36 90%, #fff);
+  --t3-destructive-fg: #ff6467;
+  --t3-sidebar: var(--t3-card);
+  --t3-row-hover: var(--t3-accent);
+  --t3-row-active: var(--t3-accent);
+  --t3-row-selected: var(--t3-muted);
+  --t3-icon: color-mix(in srgb, var(--t3-muted-fg) 85%, var(--t3-sidebar));
+  --t3-glass-blur: 16px;
+  --t3-glass-saturation: 1.08;
+  --t3-control-surface: color-mix(in srgb, var(--t3-input) 32%, transparent);
+  --t3-control-hover: color-mix(in srgb, var(--t3-input) 64%, transparent);
+  --t3-control-edge: 0 -1px rgb(255 255 255 / 0.06);
+}
+:root[data-scheme="light"] .t3s[data-t3][data-t3],
+:root[data-scheme="light"] .t3s-alert[data-t3][data-t3],
+:root[data-scheme="light"] .select-popup[data-look="t3"] {
+  --t3-background: #fcfcfc;
+  --t3-foreground: #18181b;
+  --t3-card: #fff;
+  --t3-popover: #fff;
+  --t3-muted: #fafafa;
+  --t3-muted-fg: #71717b;
+  --t3-accent: #f4f4f5;
+  --t3-border: #e4e4e7;
+  --t3-input: #d4d4d8;
+  --t3-destructive: #fb2c36;
+  --t3-destructive-fg: #c10007;
+  --t3-sidebar: #fafafa;
+  --t3-row-hover: #fcfcfc;
+  --t3-row-active: #fff;
+  --t3-row-selected: #fff;
+  --t3-glass-blur: 12px;
+  --t3-glass-saturation: 1.14;
+  --t3-control-surface: var(--t3-background);
+  --t3-control-hover: color-mix(in srgb, var(--t3-accent) 50%, var(--t3-background));
+  --t3-control-edge: 0 1px rgb(0 0 0 / 0.04);
+}
+
+/* --- The window (AppRouteModal) --------------------------------------------------------------------------------- */
+:root .t3s[data-t3][data-t3] {
+  position: fixed;
+  z-index: var(--z-modal);
+  inset: 0;
+  margin: auto;
+  width: min(1280px, calc(100vw - 48px));
+  height: min(960px, calc(100dvh - 48px));
+  display: grid;
+  grid-template-columns: 240px minmax(0, 1fr);
+  overflow: hidden;
+  border: 1px solid var(--t3-border);
+  border-radius: 16px;
+  corner-shape: round;
+  background: var(--t3-background);
+  color: var(--t3-foreground);
+  font-size: 14px;
+  letter-spacing: normal;
+  box-shadow: 0 25px 50px -12px rgb(0 0 0 / 0.4);
+  -webkit-mask-image: none;
+  mask-image: none;
+  outline: none;
+  transition:
+    opacity 150ms ease-out,
+    transform 150ms ease-out;
+}
+@media (min-width: 1024px) {
+  :root .t3s[data-t3][data-t3] {
+    width: min(1280px, calc(100vw - 80px));
+    height: min(960px, calc(100dvh - 80px));
+  }
+}
+/* A Mac's window, not full screen: clear of its traffic lights, as T3 Code clears the native title bar. */
+html[data-os="mac"]:not([data-fullscreen]) .t3s[data-t3][data-t3] {
+  top: var(--mac-row, 0px);
+  height: min(960px, calc(100dvh - var(--mac-row, 0px) - 48px));
+}
+:root .t3s[data-t3][data-t3][data-starting-style],
+:root .t3s[data-t3][data-t3][data-ending-style] {
+  opacity: 0;
+  transform: scale(0.985);
+}
+@media (prefers-reduced-motion: reduce) {
+  :root .t3s[data-t3][data-t3][data-starting-style],
+  :root .t3s[data-t3][data-t3][data-ending-style] {
+    transform: none;
+  }
+}
+/* The page behind, dimmed to the window's colour and softly blurred (dialog-backdrop). */
+:root .t3s-backdrop[data-t3][data-t3] {
+  background: rgb(0 0 0 / 0.64);
+  -webkit-backdrop-filter: blur(4px);
+  backdrop-filter: blur(4px);
+  transition: opacity 200ms;
+}
+:root[data-scheme="light"] .t3s-backdrop[data-t3][data-t3] {
+  background: rgb(252 252 252 / 0.6);
+}
+
+/* --- Sidebar (SettingsSidebarNav) ------------------------------------------------------------------------------- */
+:root .t3s[data-t3][data-t3] .t3s-sidebar {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  margin: 0;
+  padding: 0;
+  overflow: hidden;
+  border: 0;
+  border-right: 1px solid var(--t3-border);
+  border-radius: 0;
+  background: var(--t3-sidebar);
+  color: var(--t3-foreground);
+}
+:root .t3s[data-t3][data-t3] .t3s-nav-scroll {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 8px;
+  overflow-x: hidden;
+  overflow-y: auto;
+  overflow-anchor: none;
+  scrollbar-width: none;
+}
+:root .t3s[data-t3][data-t3] .t3s-nav-scroll::-webkit-scrollbar {
+  display: none;
+}
+
+/* Search: a quiet row, its "/" key at the end. */
+:root .t3s[data-t3][data-t3] .t3s-search {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  height: 32px;
+  margin: 0;
+  padding: 6px 8px;
+  border: 0;
+  border-radius: 6px;
+  background: none;
+  box-shadow: none;
+  -webkit-mask-image: none;
+  mask-image: none;
+  color: var(--t3-muted-fg);
+  font-size: 14px;
+  font-weight: 500;
+}
+:root .t3s[data-t3][data-t3] .t3s-search:hover {
+  background: var(--t3-row-hover);
+  color: var(--t3-foreground);
+}
+:root .t3s[data-t3][data-t3] .t3s-search > svg {
+  flex: none;
+  width: 16px;
+  height: 16px;
+  color: color-mix(in srgb, var(--t3-muted-fg) 80%, transparent);
+}
+:root .t3s[data-t3][data-t3] .t3s-search-input {
+  flex: 1;
+  min-width: 0;
+  height: auto;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  background: none;
+  outline: none;
+  font: inherit;
+  font-size: 14px;
+  font-weight: 500;
+  line-height: 1.5;
+  color: var(--t3-foreground);
+}
+:root .t3s[data-t3][data-t3] .t3s-search-input::placeholder {
+  color: var(--t3-muted-fg);
+  opacity: 1;
+}
+:root .t3s[data-t3][data-t3] .t3s-kbd {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 20px;
+  min-width: 20px;
+  padding: 0 4px;
+  border-radius: 4px;
+  background: color-mix(in srgb, var(--t3-foreground) 7%, transparent);
+  color: var(--t3-muted-fg);
+  font: inherit;
+  font-size: 12px;
+  font-weight: 500;
+  pointer-events: none;
+  user-select: none;
+}
+/* Clear: Button size icon-micro, variant ghost-muted. */
+:root .t3s[data-t3][data-t3] .t3s-search-clear {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 20px;
+  height: 20px;
+  padding: 0;
+  border: 1px solid transparent;
+  border-radius: 4px;
+  background: none;
+  color: var(--t3-muted-fg);
+  cursor: pointer;
+}
+:root .t3s[data-t3][data-t3] .t3s-search-clear:hover {
+  background: var(--t3-accent);
+  color: var(--t3-foreground);
+}
+:root .t3s[data-t3][data-t3] .t3s-search-clear svg {
+  width: 12px;
+  height: 12px;
+}
+
+:root .t3s[data-t3][data-t3] .t3s-groups {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  margin: 0;
+  padding: 0;
+}
+:root .t3s[data-t3][data-t3] .t3s-group {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin: 0;
+  padding: 0;
+}
+:root .t3s[data-t3][data-t3] .t3s-group-heading {
+  margin: 0;
+  padding: 0 8px;
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 16px;
+  letter-spacing: normal;
+  text-transform: none;
+  color: color-mix(in srgb, var(--t3-muted-fg) 80%, transparent);
+}
+:root .t3s[data-t3][data-t3] .t3s-group-items,
+:root .t3s[data-t3][data-t3] .t3s-results {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin: 0;
+}
+
+/* A section: SidebarMenuButton. */
+:root .t3s[data-t3][data-t3] .t3s-nav-item {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  height: 32px;
+  margin: 0;
+  padding: 6px 10px;
+  overflow: hidden;
+  border: 0;
+  border-radius: 8px;
+  corner-shape: round;
+  -webkit-mask-image: none;
+  mask-image: none;
+  background: none;
+  color: color-mix(in srgb, var(--t3-muted-fg) 80%, transparent);
+  font-size: 14px;
+  font-weight: 500;
+  line-height: 20px;
+  letter-spacing: normal;
+  text-align: left;
+  cursor: pointer;
+  outline: none;
+}
+:root .t3s[data-t3][data-t3] .t3s-nav-item > svg {
+  flex: none;
+  width: 16px;
+  height: 16px;
+  color: var(--t3-icon);
+}
+:root .t3s[data-t3][data-t3] .t3s-nav-item > span {
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+:root .t3s[data-t3][data-t3] .t3s-nav-item:hover {
+  background: var(--t3-row-hover);
+  color: var(--t3-foreground);
+}
+:root .t3s[data-t3][data-t3] .t3s-nav-item:active {
+  background: var(--t3-row-active);
+  color: var(--t3-foreground);
+}
+:root .t3s[data-t3][data-t3] .t3s-nav-item[data-active="true"] {
+  background: var(--t3-row-selected);
+  color: var(--t3-foreground);
+  font-weight: 500;
+}
+:root .t3s[data-t3][data-t3] .t3s-nav-item:is(:hover, :active, [data-active="true"]) > svg {
+  color: var(--t3-foreground);
+}
+:root .t3s[data-t3][data-t3] .t3s-nav-item:focus-visible {
+  outline: none;
+  box-shadow: inset 0 0 0 2px var(--t3-ring);
+}
+
+/* Search results: SidebarMenuButton size sm, two lines. */
+:root .t3s[data-t3][data-t3] .t3s-result {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  min-height: 40px;
+  padding: 8px 10px;
+  border-radius: 8px;
+  corner-shape: round;
+  -webkit-mask-image: none;
+  mask-image: none;
+  background: none;
+  color: color-mix(in srgb, var(--t3-muted-fg) 80%, transparent);
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+}
+:root .t3s[data-t3][data-t3] .t3s-result > svg {
+  flex: none;
+  width: 16px;
+  height: 20px;
+  color: var(--t3-icon);
+}
+:root .t3s[data-t3][data-t3] .t3s-result[aria-selected="true"] {
+  background: var(--t3-row-selected);
+  color: var(--t3-foreground);
+}
+:root .t3s[data-t3][data-t3] .t3s-result[aria-selected="true"] > svg {
+  color: var(--t3-foreground);
+}
+:root .t3s[data-t3][data-t3] .t3s-result-text {
+  flex: 1;
+  min-width: 0;
+  display: block;
+}
+:root .t3s[data-t3][data-t3] .t3s-result-title,
+:root .t3s[data-t3][data-t3] .t3s-result-page {
+  display: block;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+:root .t3s[data-t3][data-t3] .t3s-result-title {
+  font-size: 14px;
+  font-weight: 500;
+  line-height: 20px;
+  color: var(--t3-foreground);
+}
+:root .t3s[data-t3][data-t3] .t3s-result-page {
+  font-size: 11px;
+  line-height: 16px;
+  font-weight: 500;
+  color: color-mix(in srgb, var(--t3-muted-fg) 75%, transparent);
+}
+:root .t3s[data-t3][data-t3] .t3s-empty {
+  margin: 0;
+  padding: 24px 8px;
+  text-align: center;
+  font-size: 12px;
+  color: var(--t3-muted-fg);
+}
+/* The open page's parts, under it on a line from its icon (Discord's settings); the one shown marked on the line.
+   The clip unfolds by height (SubNav); its -4px cancels the list's gap so a folded one takes no room at all. */
+:root .t3s[data-t3][data-t3] .t3s-subnav-clip {
+  flex: none;
+  margin-top: -4px;
+  overflow: hidden;
+}
+:root .t3s[data-t3][data-t3] .t3s-subnav {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  margin: 4px 0 4px 18px;
+  padding: 2px 0;
+  border-left: 1px solid var(--t3-border);
+}
+/* One mark for the list, sliding along the line to the part shown (items are 30 high, from 2px down). */
+:root .t3s[data-t3][data-t3] .t3s-subnav-mark {
+  position: absolute;
+  top: 10px;
+  left: -1.5px;
+  width: 2px;
+  height: 14px;
+  border-radius: 1px;
+  background: var(--t3-foreground);
+  transform: translateY(calc(var(--i, 0) * 30px));
+  transition: transform 260ms cubic-bezier(0.2, 0, 0, 1);
+  pointer-events: none;
+}
+:root .t3s[data-t3][data-t3] .t3s-subnav-mark[data-on="false"] {
+  transform: translateY(calc(var(--i, 0) * 30px)) scaleY(0);
+}
+@media (prefers-reduced-motion: reduce) {
+  :root .t3s[data-t3][data-t3] .t3s-subnav-mark {
+    transition: none;
+  }
+}
+:root .t3s[data-t3][data-t3] .t3s-subnav-item {
+  position: relative;
+  display: flex;
+  align-items: center;
+  width: calc(100% - 4px);
+  height: 30px;
+  margin: 0 0 0 4px;
+  padding: 0 10px;
+  border: 0;
+  border-radius: 6px;
+  background: none;
+  color: color-mix(in srgb, var(--t3-muted-fg) 80%, transparent);
+  font-size: 13px;
+  font-weight: 500;
+  line-height: 18px;
+  letter-spacing: normal;
+  text-align: left;
+  cursor: pointer;
+  outline: none;
+}
+:root .t3s[data-t3][data-t3] .t3s-subnav-item > span {
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+:root .t3s[data-t3][data-t3] .t3s-subnav-item:hover {
+  background: var(--t3-row-hover);
+  color: var(--t3-foreground);
+}
+:root .t3s[data-t3][data-t3] .t3s-subnav-item[data-active="true"] {
+  color: var(--t3-foreground);
+}
+:root .t3s[data-t3][data-t3] .t3s-subnav-item:focus-visible {
+  box-shadow: inset 0 0 0 2px var(--t3-ring);
+}
+
+/* Foot (SidebarFooter): the signed-in profile's row, or a row to sign in. */
+:root .t3s[data-t3][data-t3] .t3s-sidebar-foot {
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 8px;
+  margin: 0;
+  padding: 4px 8px 8px;
+}
+/* The signed-in profile: a section row, with the avatar where the icon is and the name as its label. */
+:root .t3s[data-t3][data-t3] .t3s-profile-item {
+  height: 40px;
+  padding: 6px 8px;
+  gap: 10px;
+  color: var(--t3-foreground);
+}
+:root .t3s[data-t3][data-t3] .t3s-profile-item .avatar {
+  flex: none;
+  width: 24px;
+  height: 24px;
+  border-radius: 999px;
+}
+:root .t3s[data-t3][data-t3] .t3s-sr {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+/* --- Header: breadcrumb, Restore and Close -------------------------------------------------------------------------- */
+:root .t3s[data-t3][data-t3] .t3s-main {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  margin: 0;
+  border: 0;
+  border-radius: 0;
+  background: var(--t3-background);
+  box-shadow: none;
+  -webkit-mask-image: none;
+  mask-image: none;
+  overflow: hidden;
+}
+:root .t3s[data-t3][data-t3] .t3s-header {
+  flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: flex-start;
+  gap: 12px;
+  height: 48px;
+  margin: 0;
+  padding: 0 8px 0 20px;
+  border-bottom: 1px solid var(--t3-border);
+  background: none;
+}
+:root .t3s[data-t3][data-t3] .t3s-crumbs {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-width: 0;
+  margin: 0;
+  font-size: 14px;
+  font-weight: 500;
+  line-height: 20px;
+  letter-spacing: normal;
+  white-space: nowrap;
+}
+:root .t3s[data-t3][data-t3] .t3s-crumb-root,
+:root .t3s[data-t3][data-t3] .t3s-crumb-sep {
+  flex: none;
+  color: var(--t3-muted-fg);
+  font-weight: 500;
+}
+/* In a section of a long page: the page, back to its list of sections. */
+:root .t3s[data-t3][data-t3] .t3s-crumb-link {
+  flex: none;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  background: none;
+  font: inherit;
+  font-weight: 500;
+  color: var(--t3-muted-fg);
+  cursor: pointer;
+}
+:root .t3s[data-t3][data-t3] .t3s-crumb-link:hover {
+  color: var(--t3-foreground);
+}
+:root .t3s[data-t3][data-t3] .t3s-crumb-link:focus-visible {
+  outline: none;
+  border-radius: 4px;
+  box-shadow: 0 0 0 2px var(--t3-ring);
+}
+:root .t3s[data-t3][data-t3] .t3s-crumb-page {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  color: var(--t3-foreground);
+  animation: none;
+}
+:root .t3s[data-t3][data-t3] .t3s-header-actions {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  margin-left: auto;
+}
+/* Restore device defaults: Button size xs, variant ghost. */
+:root .t3s[data-t3][data-t3] .t3s-ghost {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 24px;
+  padding: 0 7px;
+  border: 1px solid transparent;
+  border-radius: 8px;
+  corner-shape: round;
+  background: none;
+  color: var(--t3-foreground);
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 16px;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: scale 150ms;
+}
+:root .t3s[data-t3][data-t3] .t3s-ghost svg {
+  flex: none;
+  width: 14px;
+  height: 14px;
+  margin: 0 -2px;
+  color: var(--t3-muted-fg);
+}
+:root .t3s[data-t3][data-t3] .t3s-ghost:not(:disabled):hover {
+  background: var(--t3-accent);
+  color: var(--t3-foreground);
+}
+:root .t3s[data-t3][data-t3] .t3s-ghost:not(:disabled):active {
+  background: var(--t3-accent);
+  scale: 0.97;
+}
+:root .t3s[data-t3][data-t3] .t3s-ghost:disabled {
+  opacity: 0.64;
+  cursor: default;
+}
+/* Close: Button size icon-sm, variant ghost. */
+:root .t3s[data-t3][data-t3] .t3s-round {
+  display: grid;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  border: 1px solid transparent;
+  border-radius: 8px;
+  corner-shape: round;
+  background: none;
+  box-shadow: none;
+  color: var(--t3-foreground);
+  cursor: pointer;
+  transition: scale 150ms;
+}
+:root .t3s[data-t3][data-t3] .t3s-round svg {
+  width: 16px;
+  height: 16px;
+  color: var(--t3-muted-fg);
+}
+:root .t3s[data-t3][data-t3] .t3s-round:hover {
+  background: var(--t3-accent);
+}
+:root .t3s[data-t3][data-t3] .t3s-round:active {
+  scale: 0.97;
+}
+:root .t3s[data-t3][data-t3] :is(.t3s-ghost, .t3s-round):focus-visible {
+  outline: none;
+  box-shadow:
+    inset 0 0 0 2px var(--t3-ring),
+    0 0 0 1px var(--t3-background);
+}
+
+/* --- Page (SettingsPageContainer, WorkspacePageContainer readable) ----------------------------------------------- */
+:root .t3s[data-t3][data-t3] .t3s-scroll {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  scrollbar-gutter: stable both-edges;
+  /* topbar-scroll-fade: rows fade out under the header as they scroll up; the scrollbar stays whole. */
+  -webkit-mask-image:
+    linear-gradient(
+      to bottom,
+      transparent 0,
+      rgb(0 0 0 / 10%) 2.5px,
+      rgb(0 0 0 / 30%) 6px,
+      rgb(0 0 0 / 58%) 10.5px,
+      rgb(0 0 0 / 82%) 15.5px,
+      rgb(0 0 0 / 96%) 20.5px,
+      #000 25px
+    ),
+    linear-gradient(#000, #000);
+  -webkit-mask-position:
+    top left,
+    top right;
+  -webkit-mask-size:
+    calc(100% - 6px) 100%,
+    6px 100%;
+  -webkit-mask-repeat: no-repeat;
+  mask-image:
+    linear-gradient(
+      to bottom,
+      transparent 0,
+      rgb(0 0 0 / 10%) 2.5px,
+      rgb(0 0 0 / 30%) 6px,
+      rgb(0 0 0 / 58%) 10.5px,
+      rgb(0 0 0 / 82%) 15.5px,
+      rgb(0 0 0 / 96%) 20.5px,
+      #000 25px
+    ),
+    linear-gradient(#000, #000);
+  mask-position:
+    top left,
+    top right;
+  mask-size:
+    calc(100% - 6px) 100%,
+    6px 100%;
+  mask-repeat: no-repeat;
+}
+:root .t3s[data-t3][data-t3] .t3s-page {
+  display: flex;
+  flex-direction: column;
+  gap: 32px;
+  width: 100%;
+  max-width: 896px;
+  margin: 0 auto;
+  padding: 24px 24px 48px;
+  animation: none;
+  transform: none;
+  transition: none;
+}
+
+/* A section: its heading, then its card (SettingsSection). */
+:root .t3s[data-t3][data-t3] .settings-group {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin: 0;
+}
+:root .t3s[data-t3][data-t3] .settings-group-title {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 28px;
+  margin: 0;
+  padding: 0 16px;
+  font-size: 16px;
+  font-weight: 600;
+  line-height: 24px;
+  letter-spacing: normal;
+  text-transform: none;
+  color: var(--t3-foreground);
+}
+:root .t3s[data-t3][data-t3] .settings-footer {
+  margin: 0;
+  padding: 0 16px;
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--t3-muted-fg);
+}
+:root .t3s[data-t3][data-t3] .settings-error {
+  padding: 0 16px;
+  font-size: 12px;
+  color: var(--t3-destructive-fg);
+}
+
+/* The card (SettingsGroup grouped, divided). */
+:root .t3s[data-t3][data-t3] .settings-card {
+  position: relative;
+  overflow: visible;
+  padding: 0;
+  border: 1px solid color-mix(in srgb, var(--t3-border) 60%, transparent);
+  border-radius: 12px;
+  corner-shape: round;
+  -webkit-mask-image: none;
+  mask-image: none;
+  background: color-mix(in srgb, var(--t3-card) 40%, transparent);
+  box-shadow: 0 1px 2px rgb(0 0 0 / 0.05);
+  color: var(--t3-foreground);
+}
+:root .t3s[data-t3][data-t3] .settings-card > * + * {
+  border-top: 1px solid color-mix(in srgb, var(--t3-border) 50%, transparent);
+  box-shadow: none;
+}
+:root .t3s[data-t3][data-t3] .settings-card > * {
+  border-radius: 0;
+}
+:root .t3s[data-t3][data-t3] .settings-card > :first-child {
+  border-top-left-radius: 11px;
+  border-top-right-radius: 11px;
+}
+:root .t3s[data-t3][data-t3] .settings-card > :last-child {
+  border-bottom-left-radius: 11px;
+  border-bottom-right-radius: 11px;
+}
+:root .t3s[data-t3][data-t3] .settings-card-pad {
+  padding: 12px 16px;
+}
+
+/* A row (SettingsRow): title and description, the control at the end. */
+:root .t3s[data-t3][data-t3] .settings-row {
+  gap: 32px;
+  min-height: 0;
+  padding: 12px 16px;
+}
+:root .t3s[data-t3][data-t3] .settings-row-text {
+  gap: 4px;
+}
+:root .t3s[data-t3][data-t3] .settings-row-title {
+  font-size: 14px;
+  font-weight: 500;
+  line-height: 20px;
+  letter-spacing: normal;
+  color: var(--t3-foreground);
+}
+:root .t3s[data-t3][data-t3] .settings-row-caption {
+  max-width: 672px;
+  font-size: 12px;
+  line-height: 1.5;
+  letter-spacing: normal;
+  color: var(--t3-muted-fg);
+  white-space: normal;
+  text-wrap: pretty;
+}
+:root .t3s[data-t3][data-t3] .settings-row-status {
+  display: block;
+  padding-top: 2px;
+  font-size: 12px;
+  color: var(--t3-muted-fg);
+}
+:root .t3s[data-t3][data-t3] .settings-row-icon {
+  width: 16px;
+  height: 16px;
+  color: var(--t3-muted-fg);
+}
+:root .t3s[data-t3][data-t3] .settings-row-value {
+  font-size: 14px;
+  color: var(--t3-muted-fg);
+}
+:root .t3s[data-t3][data-t3] .settings-chevron {
+  width: 16px;
+  height: 16px;
+  color: var(--t3-muted-fg);
+}
+/* A row that opens something (a link, a fold): the row lights up as a ghost button does. */
+:root .t3s[data-t3][data-t3] .settings-row-button {
+  gap: 12px;
+  cursor: pointer;
+  transition: none;
+}
+:root .t3s[data-t3][data-t3] .settings-row-button:hover {
+  background: var(--t3-accent);
+}
+:root .t3s[data-t3][data-t3] .settings-row-button:hover :is(.settings-row-icon, .settings-chevron) {
+  color: var(--t3-foreground);
+  transform: none;
+}
+:root .t3s[data-t3][data-t3] .settings-expand-body {
+  gap: 12px;
+  padding: 0 16px 12px;
+}
+:root .t3s[data-t3][data-t3] .settings-expand-text {
+  font-size: 12px;
+  color: var(--t3-muted-fg);
+}
+:root .t3s[data-t3][data-t3] .settings-subhead {
+  font-size: 12px;
+  font-weight: 500;
+  color: color-mix(in srgb, var(--t3-muted-fg) 80%, transparent);
+  text-transform: none;
+  letter-spacing: normal;
+}
+:root .t3s[data-t3][data-t3] .settings-subcard {
+  border: 1px solid color-mix(in srgb, var(--t3-border) 60%, transparent);
+  border-radius: 8px;
+  corner-shape: round;
+  -webkit-mask-image: none;
+  mask-image: none;
+  background: var(--t3-muted);
+}
+:root .t3s[data-t3][data-t3] .settings-subrow + .settings-subrow {
+  border-top-color: color-mix(in srgb, var(--t3-border) 50%, transparent);
+}
+:root .t3s[data-t3][data-t3] .settings-subrow-title {
+  font-size: 14px;
+  font-weight: 500;
+}
+:root .t3s[data-t3][data-t3] .settings-subrow-caption {
+  font-size: 12px;
+  color: var(--t3-muted-fg);
+}
+
+/* --- Controls -------------------------------------------------------------------------------------------------------- */
+
+/* The Liquid Glass switch and slider (settings/GlassSwitch.tsx, GlassSlider.tsx), at T3 Code's sizes: an 18px high
+   switch as wide as a Mac's (40px), a 6px slider track with a 16px high thumb. Their lens and spring are Liquid Glass's own. */
+:root .t3s[data-t3][data-t3] {
+  /* A Mac's proportions at T3 Code's height: the track 2.25 times as wide as it's high, the thumb a pill. */
+  --lg-switch-width: 40px;
+  --lg-switch-height: 18px;
+  --lg-switch-thumb-width: 24px;
+  --lg-switch-inset: 2px;
+  --lg-switch-off: var(--t3-input);
+  --lg-slider-height: 24px;
+  --lg-slider-track-height: 6px;
+  --lg-slider-thumb-width: 22px;
+  --lg-slider-thumb-height: 16px;
+  --lg-slider-track: color-mix(in srgb, var(--t3-muted-fg) 22%, transparent);
+}
+
+/* Without WebGL2 (an old webview, the tests' DOM) the checkbox switch stands in, drawn as T3 Code's (ui/switch):
+   30×18, a 14px thumb that slides 12px; grey thumb off, the page's colour on. */
+:root .t3s[data-t3][data-t3] .switch {
+  -webkit-appearance: none;
+  appearance: none;
+  position: relative;
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  width: 30px;
+  height: 18px;
+  margin: 0;
+  padding: 2px;
+  border: 0;
+  border-radius: 999px;
+  background: var(--t3-input);
+  box-shadow: none;
+  cursor: pointer;
+  outline: none;
+  transition:
+    background-color 200ms,
+    box-shadow 200ms;
+}
+:root .t3s[data-t3][data-t3] .switch::before {
+  content: none;
+}
+:root .t3s[data-t3][data-t3] .switch:checked {
+  background: var(--t3-primary);
+  box-shadow: none;
+}
+:root .t3s[data-t3][data-t3] .switch::after {
+  content: "";
+  position: static;
+  display: block;
+  flex: none;
+  width: 14px;
+  height: 14px;
+  border-radius: 16px;
+  background: var(--t3-muted-fg);
+  box-shadow:
+    0 1px 3px rgb(0 0 0 / 0.05),
+    0 1px 2px -1px rgb(0 0 0 / 0.05);
+  transform: none;
+  transform-origin: left;
+  pointer-events: none;
+  transition:
+    translate 0.15s,
+    border-radius 0.15s,
+    scale 0.1s 0.1s,
+    transform-origin 0.15s;
+}
+:root[data-scheme="light"] .t3s[data-t3][data-t3] .switch::after,
+:root .t3s[data-t3][data-t3] .switch:checked::after {
+  background: var(--t3-background);
+}
+:root .t3s[data-t3][data-t3] .switch:checked::after {
+  translate: 12px 0;
+  transform: none;
+  transform-origin: right;
+}
+:root .t3s[data-t3][data-t3] .switch:not(:disabled):active::after {
+  width: 14px;
+  scale: 1.1 1;
+  border-radius: 16px / 17.6px;
+}
+:root .t3s[data-t3][data-t3] .switch:focus-visible {
+  outline: none;
+  box-shadow:
+    inset 0 0 0 2px var(--t3-ring),
+    0 0 0 1px var(--t3-background);
+}
+:root .t3s[data-t3][data-t3] .switch:disabled {
+  opacity: 0.64;
+  cursor: not-allowed;
+}
+
+/* Select trigger (ui/select, size sm): a bordered box, the value, a small chevron. */
+:root .t3s[data-t3][data-t3] .select-trigger {
+  position: relative;
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  width: auto;
+  min-width: 160px;
+  max-width: 280px;
+  height: auto;
+  min-height: 28px;
+  padding: 0 9px;
+  border: 1px solid var(--t3-input);
+  border-radius: 8px;
+  corner-shape: round;
+  -webkit-mask-image: none;
+  mask-image: none;
+  background: var(--t3-control-surface);
+  box-shadow:
+    inset var(--t3-control-edge),
+    0 1px 2px rgb(0 0 0 / 0.05);
+  color: var(--t3-foreground);
+  font-size: 14px;
+  font-weight: 400;
+  line-height: 20px;
+  letter-spacing: normal;
+  text-align: left;
+  cursor: pointer;
+  outline: none;
+  transition:
+    color 150ms,
+    box-shadow 150ms,
+    background-color 150ms;
+}
+:root .t3s[data-t3][data-t3] .select-trigger:hover {
+  background: var(--t3-control-surface);
+}
+:root .t3s[data-t3][data-t3] .select-trigger .select-value {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+:root .t3s[data-t3][data-t3] .select-trigger .select-icon {
+  display: grid;
+  place-items: center;
+  margin-right: -4px;
+  color: var(--t3-muted-fg);
+  opacity: 0.7;
+}
+:root .t3s[data-t3][data-t3] .select-trigger .select-icon svg {
+  width: 14px;
+  height: 14px;
+}
+:root .t3s[data-t3][data-t3] .select-trigger[data-popup-open] {
+  box-shadow: none;
+}
+:root .t3s[data-t3][data-t3] .select-trigger:focus-visible {
+  border-color: var(--t3-ring);
+  box-shadow: inset 0 0 0 3px color-mix(in srgb, var(--t3-ring) 24%, transparent);
+}
+:root .t3s[data-t3][data-t3] .select-trigger:disabled,
+:root .t3s[data-t3][data-t3] .select-trigger[data-disabled] {
+  opacity: 0.64;
+  pointer-events: none;
+}
+
+/* Its list (SelectPopup, dropdown-glass): under the trigger's end, the chosen one shaded, no tick, no motion. */
+:root .select-popup[data-look="t3"][data-look="t3"] {
+  min-width: var(--anchor-width);
+  max-height: var(--available-height);
+  padding: 0;
+  overflow: hidden;
+  border: 1px solid color-mix(in srgb, var(--t3-foreground) 10%, transparent);
+  border-radius: 8px;
+  corner-shape: round;
+  background: color-mix(in srgb, var(--t3-popover) 18%, color-mix(in srgb, var(--t3-popover) 80%, transparent));
+  -webkit-backdrop-filter: blur(var(--t3-glass-blur)) saturate(var(--t3-glass-saturation));
+  backdrop-filter: blur(var(--t3-glass-blur)) saturate(var(--t3-glass-saturation));
+  box-shadow: 0 18px 44px -18px rgb(0 0 0 / 0.8);
+  color: var(--t3-foreground);
+  outline: none;
+  transform: none;
+  opacity: 1;
+  animation: none;
+  transition: none;
+}
+:root[data-scheme="light"] .select-popup[data-look="t3"][data-look="t3"] {
+  box-shadow: 0 16px 40px -18px rgb(0 0 0 / 0.55);
+}
+:root .select-popup[data-look="t3"][data-look="t3"] .select-list {
+  /* The room on screen, less the popup's border. */
+  max-height: calc(var(--available-height) - 2px);
+  padding: 4px;
+  overflow-y: auto;
+}
+:root .select-popup[data-look="t3"][data-look="t3"] .select-item {
+  display: flex;
+  align-items: center;
+  min-height: 28px;
+  margin: 0;
+  padding: 4px 8px;
+  border-radius: 4px;
+  corner-shape: round;
+  background: none;
+  color: var(--t3-foreground);
+  font-size: 14px;
+  font-weight: 400;
+  line-height: 20px;
+  letter-spacing: normal;
+  cursor: pointer;
+  outline: none;
+}
+:root .select-popup[data-look="t3"][data-look="t3"] .select-item-text {
+  flex: 1;
+  min-width: 0;
+}
+:root .select-popup[data-look="t3"][data-look="t3"] .select-item[data-selected] {
+  background: color-mix(in srgb, var(--t3-foreground) 8%, transparent);
+}
+:root .select-popup[data-look="t3"][data-look="t3"] .select-item[data-highlighted] {
+  background: var(--t3-accent);
+  color: var(--t3-foreground);
+}
+:root .select-popup[data-look="t3"][data-look="t3"] .select-item[data-disabled] {
+  opacity: 0.64;
+  pointer-events: none;
+}
+
+/* Buttons (Button size sm, variant outline; primary is variant default, danger destructive-outline). */
+:root :is(.t3s, .t3s-alert)[data-t3][data-t3] .btn {
+  position: relative;
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  height: 28px;
+  min-height: 28px;
+  padding: 0 9px;
+  border: 1px solid var(--t3-input);
+  border-radius: 8px;
+  corner-shape: round;
+  -webkit-mask-image: none;
+  mask-image: none;
+  background: var(--t3-control-surface);
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+  box-shadow:
+    inset var(--t3-control-edge),
+    0 1px 2px rgb(0 0 0 / 0.05);
+  color: var(--t3-foreground);
+  font-size: 14px;
+  font-weight: 500;
+  line-height: 20px;
+  letter-spacing: normal;
+  white-space: nowrap;
+  cursor: pointer;
+  transform: none;
+  transition:
+    box-shadow 150ms,
+    scale 150ms;
+}
+:root :is(.t3s, .t3s-alert)[data-t3][data-t3] .btn svg {
+  flex: none;
+  width: 16px;
+  height: 16px;
+  margin: 0 -2px;
+  opacity: 1;
+  color: var(--t3-muted-fg);
+}
+:root :is(.t3s, .t3s-alert)[data-t3][data-t3] .btn:not(:disabled):hover {
+  background: var(--t3-control-hover);
+}
+:root :is(.t3s, .t3s-alert)[data-t3][data-t3] .btn:not(:disabled):active {
+  scale: 0.97;
+  box-shadow: none;
+}
+:root :is(.t3s, .t3s-alert)[data-t3][data-t3] .btn:focus-visible {
+  outline: none;
+  box-shadow:
+    inset 0 0 0 2px var(--t3-ring),
+    0 0 0 1px var(--t3-background);
+}
+:root :is(.t3s, .t3s-alert)[data-t3][data-t3] .btn:disabled {
+  opacity: 0.64;
+  cursor: default;
+}
+:root .t3s[data-t3][data-t3] :is(.btn-primary, .btn-accent) {
+  border-color: var(--t3-primary);
+  background: var(--t3-primary);
+  box-shadow:
+    inset 0 1px rgb(255 255 255 / 0.16),
+    0 1px 2px color-mix(in srgb, var(--t3-primary) 24%, transparent);
+  color: var(--t3-primary-fg);
+}
+:root .t3s[data-t3][data-t3] :is(.btn-primary, .btn-accent) svg {
+  color: currentColor;
+}
+:root .t3s[data-t3][data-t3] :is(.btn-primary, .btn-accent):not(:disabled):hover {
+  background: color-mix(in srgb, var(--t3-primary) 90%, transparent);
+}
+:root .t3s[data-t3][data-t3] .btn-danger {
+  color: var(--t3-destructive-fg);
+}
+:root .t3s[data-t3][data-t3] .btn-danger svg {
+  color: currentColor;
+}
+:root .t3s[data-t3][data-t3] .btn-danger:not(:disabled):hover {
+  border-color: color-mix(in srgb, var(--t3-destructive) 32%, transparent);
+  background: color-mix(in srgb, var(--t3-destructive) 4%, transparent);
+}
+
+/* --- Confirmation (ui/alert-dialog): Restore device defaults ------------------------------------------------------ */
+/* Portalled outside the window, so it carries the window's tokens itself (data-t3 on the popup). */
+:root .t3s-alert-backdrop {
+  position: fixed;
+  z-index: calc(var(--z-modal) + 1);
+  inset: 0;
+  background: rgb(0 0 0 / 0.6);
+  -webkit-backdrop-filter: blur(4px);
+  backdrop-filter: blur(4px);
+  transition: opacity 200ms ease-in-out;
+}
+:root[data-scheme="light"] .t3s-alert-backdrop {
+  background: rgb(0 0 0 / 0.32);
+}
+:root .t3s-alert-backdrop:is([data-starting-style], [data-ending-style]) {
+  opacity: 0;
+}
+:root .t3s-alert[data-t3][data-t3] {
+  position: fixed;
+  z-index: calc(var(--z-modal) + 1);
+  inset: 0;
+  margin: auto;
+  width: min(512px, calc(100vw - 32px));
+  height: fit-content;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  border: 1px solid var(--t3-border);
+  border-radius: 16px;
+  corner-shape: round;
+  background: var(--t3-popover);
+  color: var(--t3-foreground);
+  font-size: 14px;
+  letter-spacing: normal;
+  box-shadow:
+    inset 0 1px rgb(255 255 255 / 0.04),
+    0 10px 15px -3px rgb(0 0 0 / 0.05),
+    0 4px 6px -4px rgb(0 0 0 / 0.05);
+  outline: none;
+  transition:
+    opacity 200ms ease-in-out,
+    scale 200ms ease-in-out;
+}
+:root[data-scheme="light"] .t3s-alert[data-t3][data-t3] {
+  box-shadow:
+    inset 0 1px rgb(0 0 0 / 0.04),
+    0 10px 15px -3px rgb(0 0 0 / 0.05),
+    0 4px 6px -4px rgb(0 0 0 / 0.05);
+}
+:root .t3s-alert[data-t3][data-t3]:is([data-starting-style], [data-ending-style]) {
+  opacity: 0;
+  scale: 0.98;
+}
+@media (prefers-reduced-motion: reduce) {
+  :root .t3s-alert[data-t3][data-t3]:is([data-starting-style], [data-ending-style]) {
+    scale: none;
+  }
+}
+:root .t3s-alert[data-t3][data-t3] .t3s-alert-head {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 24px;
+}
+:root .t3s-alert[data-t3][data-t3] .t3s-alert-title {
+  margin: 0;
+  font-size: 20px;
+  font-weight: 600;
+  line-height: 1.2;
+  letter-spacing: normal;
+}
+:root .t3s-alert[data-t3][data-t3] .t3s-alert-desc {
+  margin: 0;
+  color: var(--t3-muted-fg);
+  font-size: 14px;
+  line-height: 20px;
+}
+:root .t3s-alert[data-t3][data-t3] .t3s-alert-foot {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  padding: 16px 24px;
+  border-top: 1px solid var(--t3-border);
+  background: color-mix(in srgb, var(--t3-muted) 72%, transparent);
+}
+/* Button at its default size (32 high on a computer), not the rows' sm. */
+:root .t3s-alert[data-t3][data-t3] .t3s-alert-foot .btn {
+  height: 32px;
+  min-height: 32px;
+  padding: 0 11px;
+}
+/* variant destructive: solid red, white label. */
+:root .t3s-alert[data-t3][data-t3] .btn-destructive {
+  border-color: var(--t3-destructive);
+  background: var(--t3-destructive);
+  box-shadow:
+    inset 0 1px rgb(255 255 255 / 0.16),
+    0 1px 2px color-mix(in srgb, var(--t3-destructive) 24%, transparent);
+  color: #fff;
+}
+:root .t3s-alert[data-t3][data-t3] .btn-destructive:not(:disabled):hover {
+  background: color-mix(in srgb, var(--t3-destructive) 90%, transparent);
+}
+
+/* Text fields (ui/input, sm screens): 30 high, bordered, a 3px ring inside when focused. */
+:root .t3s[data-t3][data-t3] .text-field {
+  height: 30px;
+  padding: 0 11px;
+  border: 1px solid var(--t3-input);
+  border-radius: 8px;
+  corner-shape: round;
+  -webkit-mask-image: none;
+  mask-image: none;
+  background: var(--t3-control-surface);
+  box-shadow: 0 1px 2px rgb(0 0 0 / 0.05);
+  color: var(--t3-foreground);
+  font-size: 14px;
+  line-height: 28px;
+  letter-spacing: normal;
+  outline: none;
+}
+:root .t3s[data-t3][data-t3] .text-field::placeholder {
+  color: var(--t3-muted-fg);
+}
+:root .t3s[data-t3][data-t3] .text-field:focus {
+  border-color: var(--t3-ring);
+  box-shadow: inset 0 0 0 3px color-mix(in srgb, var(--t3-ring) 24%, transparent);
+}
+
+/* Sliders (index.css .settings-slider): a 6px track, filled in the page's colour, a ringed 16px thumb. */
+:root .t3s[data-t3][data-t3] .slider-field .srcf-slider-control {
+  height: 24px;
+}
+:root .t3s[data-t3][data-t3] .slider-field .srcf-slider-track {
+  height: 6px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--t3-muted-fg) 22%, transparent);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--t3-border) 55%, transparent);
+}
+:root .t3s[data-t3][data-t3] .slider-field .srcf-slider-fill {
+  border-radius: 999px;
+  background: var(--t3-primary);
+}
+:root .t3s[data-t3][data-t3] .slider-field .srcf-slider-thumb {
+  width: 16px;
+  height: 16px;
+  border: 2px solid var(--t3-primary);
+  border-radius: 999px;
+  background: var(--t3-background);
+  box-shadow: 0 1px 2px color-mix(in srgb, var(--t3-foreground) 12%, transparent);
+  transition:
+    transform 120ms ease,
+    box-shadow 120ms ease;
+}
+:root .t3s[data-t3][data-t3] .slider-field .srcf-slider-thumb:hover {
+  box-shadow: 0 1px 3px color-mix(in srgb, var(--t3-foreground) 20%, transparent);
+}
+:root .t3s[data-t3][data-t3] .slider-field .srcf-slider-thumb:has(:focus-visible) {
+  box-shadow:
+    inset 0 0 0 1px var(--t3-background),
+    inset 0 0 0 3px var(--t3-ring);
+}
+:root .t3s[data-t3][data-t3] .slider-field-box {
+  height: 30px;
+  border: 1px solid var(--t3-input);
+  border-radius: 8px;
+  corner-shape: round;
+  -webkit-mask-image: none;
+  mask-image: none;
+  background: var(--t3-control-surface);
+  box-shadow: 0 1px 2px rgb(0 0 0 / 0.05);
+  font-size: 14px;
+  font-weight: 400;
+}
+:root .t3s[data-t3][data-t3] .slider-field-box :is(input, span) {
+  font-size: 14px;
+  font-weight: 400;
+}
+:root .t3s[data-t3][data-t3] .slider-field-box:focus-within {
+  border-color: var(--t3-ring);
+  box-shadow: inset 0 0 0 3px color-mix(in srgb, var(--t3-ring) 24%, transparent);
+}
+
+/* A search target's row, as T3 Code marks one: two soft pulses of a ring inside it. */
+:root .t3s[data-t3][data-t3] [data-search-hit] {
+  animation: t3s-target-pulse 650ms ease-in-out 2;
+}
+@keyframes t3s-target-pulse {
+  0%,
+  100% {
+    box-shadow: inset 0 0 0 0 transparent;
+  }
+  50% {
+    box-shadow: inset 0 0 0 2px color-mix(in oklab, var(--t3-primary) 70%, transparent);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  :root .t3s[data-t3][data-t3] [data-search-hit] {
+    animation: none;
+  }
+}

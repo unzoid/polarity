@@ -585,7 +585,7 @@ function useEdgeSwipeBack({
 
   return {
     onPointerDownCapture: (e: PointerEvent<HTMLElement>) => {
-      if (!enabled || drag.current || e.button !== 0) return;
+      if (!enabled || drag.current || e.button !== 0 || (e.pointerType === "touch" && !e.isPrimary)) return;
       if (e.clientX > 34) return;
       const now = performance.now();
       drag.current = { id: e.pointerId, startX: e.clientX, startY: e.clientY, lastX: e.clientX, lastT: now, vx: 0, dx: 0, locked: false };

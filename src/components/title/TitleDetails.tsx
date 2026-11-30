@@ -12,6 +12,7 @@ import { ArrowUpRight } from "../icons";
 import { Img } from "../Img";
 import { imdbUrl } from "../RatingRing";
 import { Chip } from "../ui/Chip";
+import { Tip } from "../ui/Tooltip";
 import { NameList } from "./NameList";
 import { useNavigation } from "../../lib/router";
 
@@ -267,20 +268,24 @@ export function ScoreRow({ ratings: r }: { ratings?: ExternalRatings }) {
           </>
         );
         return (
-          <li key={s.key} className="score-row-item" data-site={s.key} data-tone={s.tone} title={href ? `${s.site}: open the page` : s.site}>
+          <li key={s.key} className="score-row-item" data-site={s.key} data-tone={s.tone}>
             {href ? (
-              <button
-                className="score-row-link"
-                onClick={(e) => {
-                  e.stopPropagation();
-                  void api.openExternal(href);
-                }}
-                aria-label={`${s.site} ${s.value}, open on the site`}
-              >
-                {body}
-              </button>
+              <Tip content={`${s.site}: open the page`} side="top">
+                <button
+                  className="score-row-link"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    void api.openExternal(href);
+                  }}
+                  aria-label={`${s.site} ${s.value}, open on the site`}
+                >
+                  {body}
+                </button>
+              </Tip>
             ) : (
-              <span aria-label={`${s.site} ${s.value}`}>{body}</span>
+              <Tip content={s.site} side="top">
+                <span aria-label={`${s.site} ${s.value}`}>{body}</span>
+              </Tip>
             )}
           </li>
         );
@@ -337,9 +342,11 @@ const Splat = () => (
 export function AgeRatingBadge({ certification }: { certification?: string }) {
   if (!certification) return null;
   return (
-    <span className="format-badge" role="img" aria-label={`Rated ${certification}`} title="Age rating">
-      {certification}
-    </span>
+    <Tip content="Age rating" side="top">
+      <span className="format-badge" role="img" aria-label={`Rated ${certification}`}>
+        {certification}
+      </span>
+    </Tip>
   );
 }
 

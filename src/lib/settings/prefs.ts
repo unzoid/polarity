@@ -406,6 +406,8 @@ export const SYNCED_PREFS = [
 ] as const satisfies readonly (keyof Prefs)[];
 
 export function setPrefs(patch: Partial<Prefs>, { quiet = false } = {}) {
+  const keys = Object.keys(patch) as (keyof Prefs)[];
+  if (!keys.some((k) => prefs[k] !== patch[k])) return;
   prefs = { ...prefs, ...patch };
   storeLocal(STORAGE, JSON.stringify(prefs));
   listeners.forEach((l) => l());
@@ -420,12 +422,18 @@ export const PREF_DEFAULTS: Readonly<Prefs> = DEFAULTS;
 /** True once anything differs from the defaults. */
 export const prefsCustomized = (p: Prefs) => (Object.keys(DEFAULTS) as (keyof Prefs)[]).some((k) => p[k] !== DEFAULTS[k]);
 
+function subscribePrefs(listener: () => void) {
+  listeners.add(listener);
+  return () => {
+    listeners.delete(listener);
+  };
+}
+
 export function usePrefs() {
-  return useSyncExternalStore(
-    (l) => {
-      listeners.add(l);
-      return () => listeners.delete(l);
-    },
-    () => prefs,
-  );
+  return useSyncExternalStore(subscribePrefs, () => prefs);
+}
+
+/** Subscribe to a single pref key so unrelated preference changes never re-render this component. */
+export function usePref<K extends keyof Prefs>(key: K): Prefs[K] {
+  return useSyncExternalStore(subscribePrefs, () => prefs[key]);
 }

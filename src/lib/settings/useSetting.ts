@@ -34,6 +34,6 @@ export function useSetting(id: string): { def: SettingDef; value: Value | undefi
 export function useEpisodeLayout(): [EpisodeLayout, (layout: EpisodeLayout) => void] {
   const { data } = useSettings();
   const update = useUpdateSettings();
-  const value = data?.episodeLayout === "list" ? "list" : "row";
+  const value: EpisodeLayout = data?.episodeLayout === "list" ? "list" : data?.episodeLayout === "grid" ? "grid" : "row";
   return [value, (episodeLayout: EpisodeLayout) => update.mutate({ episodeLayout })];
 }
