@@ -16,12 +16,16 @@ use std::time::{Duration, SystemTime};
 use flate2::read::ZlibDecoder;
 use polar_addon::MetaPreview;
 use serde::{Deserialize, Serialize};
-use tokio::sync::RwLock;
+use tokio::sync::{Mutex, RwLock};
 
 const MAGIC: &[u8; 4] = b"PSRC";
 const VERSION: u32 = 1;
 const HEADER_LEN: usize = 36;
 const FILE: &str = "polar-search-v1.bin";
+/// Default hosted index bundle on GitHub Releases (`smart-search-v1` data release).
+/// Override with `POLAR_SMART_SEARCH_URL` or disable remote fetches with `POLAR_SMART_SEARCH_URL=off`.
+pub const DEFAULT_URL: &str =
+    "https://github.com/unzoid/polarity/releases/download/smart-search-v1/polar-search-v1.bin";
 /// How long a downloaded bundle is kept before checking for a newer one.
 pub const TTL: Duration = Duration::from_secs(7 * 24 * 60 * 60);
 const RETRY: Duration = Duration::from_secs(60 * 60);
@@ -1483,6 +1487,14 @@ struct State {
     failed_at: Option<SystemTime>,
 }
 
+fn resolve_remote_url(override_env: Option<&str>) -> Option<String> {
+    match override_env.map(str::trim) {
+        Some("") | None => Some(DEFAULT_URL.to_string()),
+        Some(v) if matches!(v.to_ascii_lowercase().as_str(), "off" | "none" | "false" | "0") => None,
+        Some(v) => Some(v.to_string()),
+    }
+}
+
 /// Async handle to the cached local `polar-search-v1.bin` index.
 #[derive(Clone)]
 pub struct SmartSearch {
@@ -1490,16 +1502,19 @@ pub struct SmartSearch {
     http: reqwest::Client,
     remote_url: Option<String>,
     state: Arc<RwLock<State>>,
+    download_lock: Arc<Mutex<()>>,
 }
 
 impl SmartSearch {
     pub fn with_client(cache_dir: PathBuf, http: reqwest::Client) -> Self {
-        let remote_url = std::env::var("POLAR_SMART_SEARCH_URL").ok().filter(|s| !s.trim().is_empty());
+        let env_url = std::env::var("POLAR_SMART_SEARCH_URL").ok();
+        let remote_url = resolve_remote_url(env_url.as_deref());
         Self {
             cache_dir,
             http,
             remote_url,
             state: Arc::new(RwLock::new(State { index: None, loaded_from: None, failed_at: None })),
+            download_lock: Arc::new(Mutex::new(())),
         }
     }
 
@@ -1513,22 +1528,32 @@ impl SmartSearch {
         self.cache_dir.join(FILE)
     }
 
-    /// Loads the cached index into memory if present (or fetches it if a remote URL is configured).
+    /// Loads the cached index into memory if present, downloads it if missing, and refreshes it
+    /// once the cached copy is older than [`TTL`].
     pub async fn warm(&self) {
-        let _ = self.ensure_loaded().await;
+        let loaded = self.ensure_loaded(true).await;
+        if loaded.is_some() {
+            let stale =
+                self.state.read().await.loaded_from.and_then(|t| t.elapsed().ok()).is_some_and(|age| age >= TTL);
+            if stale && self.path().starts_with(&self.cache_dir) {
+                self.refresh_from_remote().await;
+            }
+        }
     }
 
     /// Searches the local index if loaded, returning up to `top_k` hits in < 2 ms.
+    /// Never blocks on a network download; triggers a background download if the bundle isn't cached yet.
     pub async fn search(&self, query: &str, top_k: usize) -> Vec<SmartHit> {
-        let Some(idx) = self.ensure_loaded().await else {
+        let Some(idx) = self.ensure_loaded(false).await else {
             return Vec::new();
         };
         idx.search(query, top_k)
     }
 
     /// Searches the local index if loaded, returning hits + structured intent signals & typo correction.
+    /// Never blocks on a network download; triggers a background download if the bundle isn't cached yet.
     pub async fn search_detailed(&self, query: &str, top_k: usize) -> SmartSearchOutput {
-        let Some(idx) = self.ensure_loaded().await else {
+        let Some(idx) = self.ensure_loaded(false).await else {
             return SmartSearchOutput {
                 hits: Vec::new(),
                 mode: "semantic".into(),
@@ -1563,7 +1588,7 @@ impl SmartSearch {
         st.failed_at = None;
     }
 
-    async fn ensure_loaded(&self) -> Option<Arc<SmartSearchIndex>> {
+    async fn ensure_loaded(&self, await_download: bool) -> Option<Arc<SmartSearchIndex>> {
         let path = self.path();
         let disk_mtime = tokio::fs::metadata(&path).await.ok().and_then(|m| m.modified().ok());
 
@@ -1602,16 +1627,45 @@ impl SmartSearch {
             }
         }
 
-        // Optional remote fetch if POLAR_SMART_SEARCH_URL is configured
-        let Some(url) = self.remote_url.clone() else {
+        if self.remote_url.is_none() {
             let mut st = self.state.write().await;
             st.failed_at = Some(SystemTime::now());
             return None;
-        };
+        }
 
-        match self.download_bundle(&url, &path).await {
+        if await_download {
+            self.refresh_from_remote().await
+        } else {
+            // Spawn a single background download so interactive queries never stall on HTTP.
+            if self.download_lock.try_lock().is_ok() {
+                let me = self.clone();
+                tokio::spawn(async move {
+                    let _ = me.refresh_from_remote().await;
+                });
+            }
+            None
+        }
+    }
+
+    async fn refresh_from_remote(&self) -> Option<Arc<SmartSearchIndex>> {
+        let url = self.remote_url.as_deref()?;
+        let _guard = self.download_lock.lock().await;
+        let path = self.path();
+
+        // Re-check retry window under the lock so concurrent callers don't hammer the endpoint.
+        {
+            let st = self.state.read().await;
+            if let Some(failed) = st.failed_at {
+                if failed.elapsed().unwrap_or_default() < RETRY {
+                    return st.index.as_ref().map(Arc::clone);
+                }
+            }
+        }
+
+        match self.download_bundle(url, &path).await {
             Ok(idx) => {
                 let arc = Arc::new(idx);
+                tracing::info!("smart search index downloaded ({} titles) to {}", arc.len(), path.display());
                 let mtime = tokio::fs::metadata(&path).await.ok().and_then(|m| m.modified().ok());
                 let mut st = self.state.write().await;
                 st.index = Some(Arc::clone(&arc));
@@ -1623,7 +1677,7 @@ impl SmartSearch {
                 tracing::warn!("smart search bundle download failed: {e}");
                 let mut st = self.state.write().await;
                 st.failed_at = Some(SystemTime::now());
-                None
+                st.index.as_ref().map(Arc::clone)
             }
         }
     }
@@ -1899,6 +1953,19 @@ mod tests {
         assert_eq!(prefix.mode, "exact");
         assert!(prefix.signals.is_empty());
         assert_eq!(prefix.hits[0].id, "tt0000004");
+    }
+
+    #[test]
+    fn resolve_remote_url_defaults_overrides_and_disables() {
+        assert_eq!(resolve_remote_url(None).as_deref(), Some(DEFAULT_URL));
+        assert_eq!(resolve_remote_url(Some("   ")).as_deref(), Some(DEFAULT_URL));
+        assert_eq!(
+            resolve_remote_url(Some("https://cdn.example.com/polar-search-v1.bin")).as_deref(),
+            Some("https://cdn.example.com/polar-search-v1.bin")
+        );
+        for off in ["off", "OFF", "none", "false", "0"] {
+            assert_eq!(resolve_remote_url(Some(off)), None);
+        }
     }
 
     #[test]
