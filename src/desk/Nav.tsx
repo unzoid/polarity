@@ -3,9 +3,11 @@ import logo from "../assets/polarity-white.png";
 import { EdgeBlur } from "../components/EdgeBlur";
 import { Tip } from "../components/ui/Tooltip";
 import { WindowControls } from "../components/WindowControls";
-import { setSearchText, useSearchText } from "../lib/catalog";
+import { setSearchText, useSearchActivity, useSearchText } from "../lib/catalog";
+import { useSettings } from "../lib/net";
 import { useRouter, type Entry } from "../lib/router";
 import { shortcutText, usePrefs } from "../lib/settings";
+import { accentSpectrum, resolveAccent } from "../lib/theme";
 import { useFormFactor } from "../lib/ui";
 import { IconSearch } from "../phone/icons";
 import { DownloadsButton, Notifications, TvModeButton } from "./Bar";
@@ -93,11 +95,17 @@ export function NavBar({ root, pages, homeView, onHomeView, z }: { root: Entry; 
  */
 function NavSearch({ onSearch }: { onSearch: boolean }) {
   const text = useSearchText();
+  const activity = useSearchActivity();
+  const { data: settings } = useSettings();
+  const [sp1, sp2, sp3] = accentSpectrum(settings ? resolveAccent(settings) : "#5E5CE6");
   const { tab } = useRouter();
   const input = useRef<HTMLInputElement>(null);
   const wrap = useRef<HTMLDivElement>(null);
   const [open, setOpen] = useState(onSearch || !!text);
   const shown = open || onSearch || !!text;
+  const hasQuery = shown && !!text.trim();
+  const phase = hasQuery ? activity.phase : "idle";
+  const showDoneRing = phase === "settled" && activity.doneSeq > 0;
   useEffect(() => {
     const focus = () => {
       setOpen(true);
@@ -121,7 +129,17 @@ function NavSearch({ onSearch }: { onSearch: boolean }) {
     if (onSearch) tab({ name: "home" });
   };
   return (
-    <div ref={wrap} className="dk-nav-search" data-open={shown || undefined}>
+    <div
+      ref={wrap}
+      className="dk-nav-search"
+      data-open={shown || undefined}
+      data-phase={phase !== "idle" ? phase : undefined}
+      style={{ "--sp-1": sp1, "--sp-2": sp2, "--sp-3": sp3 } as CSSProperties}
+    >
+      <span className="dk-search-beam" aria-hidden />
+      {showDoneRing && (
+        <span key={activity.doneSeq} className="dk-search-done-ring" aria-hidden />
+      )}
       <Tip content="Search" shortcut={shortcutText("search")} side="bottom" disabled={shown}>
         <button
           type="button"
@@ -147,7 +165,7 @@ function NavSearch({ onSearch }: { onSearch: boolean }) {
         aria-label="Search"
         autoComplete="off"
         spellCheck={false}
-        placeholder="Titles, people, genres"
+        placeholder="Titles, vibes, or describe a plot…"
         tabIndex={shown ? 0 : -1}
         value={text}
         onChange={(e) => {

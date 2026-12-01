@@ -4286,6 +4286,7 @@ name = "polar-index"
 version = "0.22.0"
 dependencies = [
  "axum",
+ "flate2",
  "futures",
  "polar-addon",
  "reqwest 0.12.28",

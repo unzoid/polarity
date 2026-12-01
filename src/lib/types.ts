@@ -271,6 +271,26 @@ export interface SearchResults {
   people?: PersonHit[];
 }
 
+export interface SmartSignal {
+  kind: "tone" | "exclude" | "era" | "country" | "quality" | "media" | "runtime" | "genre" | string;
+  label: string;
+}
+
+export interface SmartSearchItem {
+  preview: MetaPreview;
+  mediaType: "movie" | "series" | "anime" | string;
+  score: number;
+  exactTitle: boolean;
+}
+
+export interface SmartSearchResponse {
+  hits: SmartSearchItem[];
+  mode: "exact" | "fuzzy" | "semantic" | string;
+  correctedTitle?: string | null;
+  signals: SmartSignal[];
+  elapsedMs: number;
+}
+
 /** The anime cache folder (fillers.json, anime-list-mini.json) and the size of its files. */
 /** What `library_import` added: library items and progress entries. */
 export interface Imported {

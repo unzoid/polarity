@@ -27,7 +27,7 @@ pub struct TorrentLimits {
     pub cache_gb: f64,
     /// Download cap in megabits per second; 0 = no limit.
     pub download_mbps: f64,
-    /// Upload cap in megabits per second; 0 = no limit.
+    /// Upload cap in megabits per second; 0 = disable uploading.
     pub upload_mbps: f64,
     pub keep_sharing: bool,
 }
@@ -76,14 +76,21 @@ mod engine {
         let _ = super::android::APP.set(app.clone());
     }
 
-    /// The running engine, started if it isn't.
-    pub async fn engine(app: &AppHandle) -> Result<Arc<Engine>, String> {
+    /// The running engine, started if it isn't (or restarted when `disable_upload` changed).
+    pub async fn engine(app: &AppHandle, disable_upload: bool) -> Result<Arc<Engine>, String> {
         let torrents = app.state::<Torrents>();
         let _turn = torrents.turn.lock().await;
-        if let Some(engine) = started(app) {
-            return Ok(engine);
+        if let Some(existing) = started(app) {
+            if existing.upload_disabled() == disable_upload {
+                return Ok(existing);
+            }
+            let old = torrents.engine.locked().take();
+            if let Some(old) = old {
+                old.shutdown().await;
+            }
         }
-        let engine = Engine::start(torrents.dir.clone())
+        let opts = polar_torrent::Options { disable_upload, ..polar_torrent::Options::default() };
+        let engine = Engine::start_with(torrents.dir.clone(), opts)
             .await
             .map(Arc::new)
             .map_err(|e| format!("The torrent engine didn't start: {e}"))?;
@@ -114,11 +121,13 @@ mod engine {
     pub fn limits(l: TorrentLimits) -> Limits {
         let cache_bytes = if l.cache_gb > 0.0 { (l.cache_gb * 1e9) as u64 } else { 0 };
         let bps = |mbps: f64| NonZeroU32::new((mbps * 125_000.0).min(f64::from(u32::MAX)) as u32);
+        let disable_upload = l.upload_mbps <= 0.0;
         Limits {
             cache_bytes,
             download_bps: bps(l.download_mbps),
-            upload_bps: bps(l.upload_mbps),
-            keep_sharing: l.keep_sharing,
+            upload_bps: if disable_upload { None } else { bps(l.upload_mbps) },
+            disable_upload,
+            keep_sharing: l.keep_sharing && !disable_upload,
         }
     }
 }
@@ -176,12 +185,13 @@ pub async fn torrent_open(
             file_idx: stream.file_idx.map(|i| i as usize),
             sources: stream.sources.unwrap_or_default(),
         };
-        let engine = engine::engine(&app).await.map_err(CmdError::Source)?;
+        let parsed_limits = engine::limits(limits);
+        let engine = engine::engine(&app, parsed_limits.disable_upload).await.map_err(CmdError::Source)?;
         let emitter = app.clone();
         let on_step: polar_torrent::OnStep = Arc::new(move |step| {
             let _ = emitter.emit("player://torrent", engine::StepEvent { id: step_id, step });
         });
-        let opened = engine.open(&request, engine::limits(limits), on_step).await.map_err(CmdError::Source)?;
+        let opened = engine.open(&request, parsed_limits, on_step).await.map_err(CmdError::Source)?;
         Ok(TorrentLink { url: opened.url, size: opened.size })
     }
     #[cfg(target_os = "ios")]
@@ -244,8 +254,18 @@ mod tests {
         assert_eq!(l.cache_bytes, 2_500_000_000);
         assert_eq!(l.download_bps.map(|r| r.get()), Some(1_000_000));
         assert_eq!(l.upload_bps.map(|r| r.get()), Some(500_000));
+        assert!(!l.disable_upload);
         assert!(l.keep_sharing);
-        let none = engine::limits(TorrentLimits::default());
-        assert_eq!((none.cache_bytes, none.download_bps, none.upload_bps, none.keep_sharing), (0, None, None, false));
+        let zero_upload = engine::limits(TorrentLimits { keep_sharing: true, ..TorrentLimits::default() });
+        assert_eq!(
+            (
+                zero_upload.cache_bytes,
+                zero_upload.download_bps,
+                zero_upload.upload_bps,
+                zero_upload.disable_upload,
+                zero_upload.keep_sharing,
+            ),
+            (0, None, None, true, false)
+        );
     }
 }

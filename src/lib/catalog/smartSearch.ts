@@ -54,7 +54,8 @@ const GENRE_AKAS: readonly [RegExp, readonly string[]][] = [
   [/\bwesterns?\b/i, ["Western"]],
 ];
 
-const DECADE_RE = /\b(19[5-9]0|20[0-2]0)s\b|\b([5-9]0)s\b/i;
+// "90s", "90's", "'90s", "’90s", "1990s", "1990's".
+const DECADE_RE = /\b(19[5-9]0|20[0-2]0)['’]?s\b|(?:['’]|\b)([5-9]0)['’]?s\b/i;
 const RATING_RE = /\b([5-9](?:\.\d)?)\s*\+|\b(?:rated|rating)\s*(?:>=?|above|over)?\s*([5-9](?:\.\d)?)\b|\bhigh(?:ly)?[\s-]rated\b/i;
 const RUNTIME_RE = /\b(?:under|<|<=|max|less\s+than)\s*(\d{2,3})\s*(?:m|min|mins|minutes)\b|\b(quick|short)\s+(?:watch|watches|movie|movies|film|films)\b/i;
 const TYPE_MOVIE_RE = /\b(movies?|films?)\b/i;
@@ -130,14 +131,15 @@ export function parseSmartQuery(raw: string): ParsedSmartQuery {
     }
   }
 
-  // 5. Controlled-vocabulary genres ("romcom", "scifi", "thrillers", ...)
-  // Extract when query has >= 2 words OR matches an AKA shorthand (like "romcom" or "scifi").
+  // 5. Controlled-vocabulary genres ("romcom", "scifi", "thrillers", "crime" on its own, ...). A title that has a
+  // genre word in it ("Crime Scene") is caught by `looksLikeTitle`; the chip's × also goes back to a title search.
+  // Never extract a genre preceded by a negation ("not scary", "without action", "no romance").
+  const NEG_BEFORE_RE = /\b(?:not|no|without|avoid|avoiding|non)\s+$/i;
   for (const [re, mapped] of GENRE_AKAS) {
     const m = working.match(re);
     if (!m) continue;
-    const isExactSingleCanonical =
-      !hasMultipleWords && mapped.length === 1 && m[0].toLowerCase() === mapped[0].toLowerCase();
-    if (isExactSingleCanonical) continue;
+    const before = working.slice(0, m.index ?? 0);
+    if (NEG_BEFORE_RE.test(before)) continue;
     for (const g of mapped) {
       if (!genres.includes(g)) {
         genres.push(g);
@@ -161,6 +163,31 @@ function ratingOf(item: MetaPreview): number | undefined {
   return Number.isFinite(n) && n > 0 ? n : undefined;
 }
 
+/**
+ * TMDB files shows under paired genres ("Sci-Fi & Fantasy", "Action & Adventure"), which the backend names by the
+ * first of the pair: a show's "Fantasy" stands for Sci-Fi too, its "Action" for Adventure.
+ */
+const SERIES_GENRE_TWINS: Record<string, string> = { "sci-fi": "fantasy", fantasy: "sci-fi", action: "adventure", adventure: "action" };
+
+/** Ignores case and accents. */
+const fold = (s: string) => s.normalize("NFD").replace(/\p{M}/gu, "").toLocaleLowerCase();
+
+/**
+ * Whether the query is a title rather than filters: one of the first few literal results has every word typed in its
+ * name ("Scary Movie", "American Horror Story", "Fantasy Island"). Then the chips would only get in the way.
+ */
+export function looksLikeTitle(raw: string, items: readonly MetaPreview[] | undefined): boolean {
+  // Only genre and type words are also everyday title words; a decade or a rating ("90s", "8+") is always a filter.
+  if (!parseSmartQuery(raw).chips.some((c) => c.kind === "genre" || c.kind === "type")) return false;
+  // One word is the genre ("crime", "western"): some title always has that word in it, and it isn't what's asked for.
+  const words = fold(raw).split(/\s+/).filter((w) => w.length > 1);
+  if (words.length < 2 || !items?.length) return false;
+  return items.slice(0, 5).some((item) => {
+    const name = fold(item.name);
+    return words.every((w) => name.includes(w));
+  });
+}
+
 /** Check whether a candidate `MetaPreview` satisfies a single active smart-search chip. */
 export function chipMatchesItem(item: MetaPreview, chip: SearchFilterChip): boolean {
   switch (chip.kind) {
@@ -168,7 +195,11 @@ export function chipMatchesItem(item: MetaPreview, chip: SearchFilterChip): bool
       return chip.mediaType === "anime" ? true : item.type === chip.mediaType;
     case "genre":
       if (!item.genres?.length) return true; // Keep items whose preview lacks genres rather than hiding valid hits.
-      return item.genres.some((g) => g.toLowerCase() === chip.genre?.toLowerCase());
+      {
+        const want = chip.genre?.toLowerCase() ?? "";
+        const twin = item.type === "series" ? SERIES_GENRE_TWINS[want] : undefined;
+        return item.genres.some((g) => g.toLowerCase() === want || g.toLowerCase() === twin);
+      }
     case "decade": {
       if (!chip.yearRange) return true;
       const y = yearOf(item);

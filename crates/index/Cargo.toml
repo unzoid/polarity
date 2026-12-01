@@ -20,6 +20,7 @@ futures.workspace = true
 thiserror.workspace = true
 tracing.workspace = true
 urlencoding.workspace = true
+flate2 = "1"
 
 axum = { version = "0.8", optional = true }
 tower-http = { version = "0.6", features = ["cors"], optional = true }

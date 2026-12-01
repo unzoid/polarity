@@ -36,7 +36,7 @@ import {
 import { usePrefs } from "../lib/settings";
 import { useRouter, useNavigation } from "../lib/router";
 import { useFormFactor, useTogether } from "../lib/ui";
-import { keys, useSearch } from "../lib/net";
+import { keys, useSearch, useSmartSearch } from "../lib/net";
 import type { AnimeItem, ContentType, MetaPreview, PersonHit } from "../lib/types";
 import { EmptyState } from "../components/ui/EmptyState";
 import { SearchField } from "../components/ui/SearchField";
@@ -270,16 +270,18 @@ const ResultsBody = memo(function ResultsBody({ query: deferred, typing }: { que
     () => parsed.chips.filter((c) => !dismissedChips.has(c.id)),
     [parsed.chips, dismissedChips],
   );
-  // When smart chips are active and literal text remains, search the cleaned text; otherwise search the raw query.
-  const effectiveQuery = activeChips.length > 0 && parsed.textQuery.length >= searchMinLength(parsed.textQuery) ? parsed.textQuery : deferred;
+  // Keep the full natural-language query for Rust's smart search so genre/type context isn't lost before ranking.
+  const effectiveQuery = deferred;
   const activeTypeChip = activeChips.find((c) => c.kind === "type")?.mediaType;
   const activeGenreChip = activeChips.find((c) => c.kind === "genre")?.genre;
 
   const { data, isPlaceholderData, isError, refetch } = useSearch(effectiveQuery);
   const hasQuery = deferred.length >= searchMinLength(deferred);
+  const smartInstant = useSmartSearch(hasQuery ? effectiveQuery : "");
   const genre = hasQuery ? (genreOf(deferred) ?? activeGenreChip) : undefined;
   // Show-first anime search backed by Rust/Jikan (zero AniList calls).
   const anime = useAnimeSearchCatalog(animeEnabled && hasQuery ? effectiveQuery : "");
+  const animeLeads = animeEnabled && smartInstant.data?.hits[0]?.mediaType === "anime";
   const fromAddons = useAddonSearches(hasQuery ? effectiveQuery : "");
   const viewing = useViewingLimit();
 
@@ -402,7 +404,7 @@ const ResultsBody = memo(function ResultsBody({ query: deferred, typing }: { que
         data-stale={stale || undefined}
         onClickCapture={(e) => (e.target as HTMLElement).closest(".card, .search-person-card") && addRecentSearch(deferred)}
       >
-        {searchRows(genre, !!anime.genre)
+        {searchRows(genre, !!anime.genre || animeLeads)
           .filter(showRow)
           .map((row) => rows[row])}
         {!isError && people.length > 0 && (filter === "all" || filter === "people") && <PeopleRow people={people} />}

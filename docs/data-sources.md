@@ -26,6 +26,7 @@ first (see `AGENTS.md`).
 | animefillerlist.com | Filler episodes for anime shows (the public Jikan API shut down in Oct 2026) | `crates/anime/src/fillers.rs` | None | One page per show, cached 24 h |
 | ani.zip | Legacy/narrow fallback ids & episode data for unmapped entries | `src/lib/anime/anizip.ts` | None | None published |
 | Fribb/anime-lists | Primary local O(1) cross-id and 1-to-many franchise/season index (`anilist` ↔ `mal` ↔ `kitsu` ↔ `tmdb` ↔ `imdb` ↔ `tvdb`) | `crates/anime/src/anime_lists.rs` | None | One file from GitHub, warmed in background, refreshed weekly |
+| Smart Search index (`polar-search-v1.bin`) | Local <2 ms natural-language movie, series and anime retrieval (256-dim int4 `static-retrieval-mrl-en-v1` vectors, BM25, 32-axis tone vectors, keyed by IMDb/TMDB/AniList ids from Wikidata CC0 + Fribb/anime-lists) | `crates/index/src/smart_search.rs`, `scripts/smart-search/` | None | Cached locally in `app_cache_dir` (refreshed weekly when `POLAR_SMART_SEARCH_URL` is configured; zero per-query network calls; no TMDB data used offline) |
 | AniSkip | Opening, ending and recap times for anime | `src/lib/anime/aniskip.ts` | None | None published |
 | IntroDB | Intro, recap and credits times by IMDb id | `src-tauri/src/introdb.rs` | None for reads | Rate limited, numbers not published |
 | Seekr | Seek-bar thumbnails | `src-tauri/src/seekr.rs` | The user's own | Per key |
@@ -107,4 +108,5 @@ Filler answers and the anime id list are in the app's cache folder:
 - `fillers.json`: per MyAnimeList id, when it was fetched, filler and recap episode numbers and which site answered.
   Used for 24 h, kept up to 30 days as a fallback, at most 500 shows. Nothing about the user.
 - `anime-list-mini.json`: the Fribb/anime-lists file (about 6 MB).
-- Settings → About → Cache shows the folder and clears both files.
+- `polar-search-v1.bin`: local natural-language smart-search index (quantized vectors, BM25 and tone facets built offline from Wikidata CC0 + Fribb/anime-lists).
+- Settings → About → Cache shows the folder and clears these files.

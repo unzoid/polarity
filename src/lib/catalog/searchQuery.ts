@@ -23,6 +23,35 @@ export function useSearchText() {
   );
 }
 
+/** Live smart-search indicator shared between the results page and the navbar search pill. */
+export type SearchPhase = "idle" | "searching" | "settled";
+
+export interface SearchActivity {
+  phase: SearchPhase;
+  /** Increments once when a semantic/fuzzy query settles after typing & fetches finish. */
+  doneSeq: number;
+}
+
+let activity: SearchActivity = { phase: "idle", doneSeq: 0 };
+const activityListeners = new Set<() => void>();
+
+export function setSearchPhase(phase: SearchPhase, triggerDone = false) {
+  const doneSeq = triggerDone ? activity.doneSeq + 1 : activity.doneSeq;
+  if (activity.phase === phase && activity.doneSeq === doneSeq) return;
+  activity = { phase, doneSeq };
+  activityListeners.forEach((l) => l());
+}
+
+export function useSearchActivity(): SearchActivity {
+  return useSyncExternalStore(
+    (l) => {
+      activityListeners.add(l);
+      return () => activityListeners.delete(l);
+    },
+    () => activity,
+  );
+}
+
 /** Asks the navbar to open and focus its search field (Ctrl K, "/"). */
 export const FOCUS_SEARCH_EVENT = "polar:focus-search";
 export const focusSearch = () => window.dispatchEvent(new Event(FOCUS_SEARCH_EVENT));

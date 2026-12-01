@@ -47,4 +47,14 @@ export const CREDITS: Credit[] = [
     url: "https://github.com/twitter/twemoji",
     use: "Flag emoji on Windows, in the Twemoji Country Flags font (talkjs/country-flag-emoji-polyfill), licensed CC BY 4.0",
   },
+  {
+    name: "Wikidata",
+    url: "https://www.wikidata.org",
+    use: "CC0 title metadata, release years and cross-ids for the offline smart-search index",
+  },
+  {
+    name: "static-retrieval-mrl-en-v1 (Sentence Transformers)",
+    url: "https://huggingface.co/sentence-transformers/static-retrieval-mrl-en-v1",
+    use: "Apache-2.0 static retrieval embeddings powering local natural-language search",
+  },
 ];

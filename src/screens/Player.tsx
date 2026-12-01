@@ -122,7 +122,7 @@ import { Lock } from "../components/icons";
 import { usePlayingFormat } from "../components/player/usePlayingFormat";
 import { useMediaSession } from "../components/player/useMediaSession";
 import { useChromecast } from "../components/player/useChromecast";
-import { youtubeEmbed, youtubeUrl } from "../components/Trailer";
+import { useYouTubeEmbedBridge, youtubeEmbed, youtubeUrl } from "../components/Trailer";
 import { listenProbe, nextProbeId, probeStep, useStartLog } from "../components/player/useStartLog";
 import {
   cropModeLabel,
@@ -286,6 +286,7 @@ export function Player({
         : null;
   const mpv = useMemo(() => new MpvMedia(), []);
   const yt = useMemo(() => new YouTubeMedia(), []);
+  const ytBridge = useYouTubeEmbedBridge(engine === "youtube");
   const [ytFrame, setYtFrame] = useState<HTMLIFrameElement | null>(null);
   useEffect(() => (ytFrame ? yt.attach(ytFrame) : undefined), [yt, ytFrame]);
   // TV's Captions menu (#434): the language YouTube's embed loads with captions on (null for its own default),
@@ -1817,18 +1818,20 @@ export function Player({
             {party && <PartyBadge party={party} onOpen={() => setOptions((o) => (o === "party" ? null : "party"))} />}
             {!fullscreen && !tv && <WindowControls pinned={pinned} />}
           </div>
-          <iframe
-            ref={setYtFrame}
-            className="player-youtube"
-            data-hidden={failed || undefined}
-            src={youtubeEmbed(ytId, { api: true, ...ytEmbed })}
-            title={title}
-            allow="autoplay; encrypted-media; picture-in-picture; fullscreen"
-            allowFullScreen
-            // It runs its own page and nothing more: no popups, no taking the app's window elsewhere.
-            sandbox="allow-scripts allow-same-origin allow-presentation"
-            referrerPolicy="strict-origin-when-cross-origin"
-          />
+          {ytBridge.ready && (
+            <iframe
+              ref={setYtFrame}
+              className="player-youtube"
+              data-hidden={failed || undefined}
+              src={youtubeEmbed(ytId, { api: true, ...ytEmbed, bridgeOrigin: ytBridge.origin })}
+              title={title}
+              allow="autoplay; encrypted-media; picture-in-picture; fullscreen"
+              allowFullScreen
+              // It runs its own page and nothing more: no popups, no taking the app's window elsewhere.
+              sandbox="allow-scripts allow-same-origin allow-presentation"
+              referrerPolicy="strict-origin-when-cross-origin"
+            />
+          )}
           <AnimatePresence>
             {!(ready && (started || ytShown)) && (
               <PlayerStatus

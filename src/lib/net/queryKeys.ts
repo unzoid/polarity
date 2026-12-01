@@ -35,6 +35,7 @@ export const keys = {
   addons: ["addons"] as const,
   settings: ["settings"] as const,
   search: (q: string) => ["search", q] as const,
+  smartSearch: (q: string) => ["smart-search", q] as const,
   recommend: (type: ContentType, id: string) => ["recommend", type, id] as const,
   /** Films in a TMDB collection / franchise, by collection id. */
   collection: (id: number) => ["collection", id] as const,
