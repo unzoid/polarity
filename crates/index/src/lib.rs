@@ -20,8 +20,12 @@ mod tmdb;
 pub use episode_order::{EpisodeOrder, EpisodeOrderGroup, EpisodeOrderInfo};
 mod person;
 pub mod similar;
+pub mod smart_search;
 
 pub use person::{PersonHit, PersonPage, Role};
+pub use smart_search::{
+    should_lead_with_smart, SmartHit, SmartSearch, SmartSearchIndex, SmartSearchOutput, SmartSignal,
+};
 pub use tmdb::TmdbArt;
 
 use std::collections::HashMap;

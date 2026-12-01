@@ -12,7 +12,7 @@ import { keys } from "./queryKeys";
 import { searchMinLength } from "../catalog/searchQuery";
 import { queryClient } from "./queryClient";
 import { catalogBound, keepWithinLimit, useViewingLimit } from "../catalog/viewingLimit";
-import type { ContentType, LibraryItem, MetaPreview, Progress, SearchResults, Settings, StreamsResult } from "../types";
+import type { ContentType, LibraryItem, MetaPreview, Progress, SearchResults, Settings, SmartSearchResponse, StreamsResult } from "../types";
 
 export { keys };
 export { queryClient };
@@ -231,6 +231,23 @@ export const useSearch = (query: string) => {
     queryFn: () => api.search(query),
     enabled: query.trim().length >= searchMinLength(query.trim()),
     placeholderData: keepPreviousData,
+    select,
+  });
+};
+
+/** Instant (< 3 ms) local semantic & typo-tolerant search for zero-skeleton progressive results. */
+export const useSmartSearch = (query: string) => {
+  const select = useWithinLimit((r: SmartSearchResponse, keep) => {
+    const allowed = new Set(keep(r.hits.map((h) => h.preview)).map((m) => m.id));
+    return { ...r, hits: r.hits.filter((h) => allowed.has(h.preview.id)) };
+  });
+  return useQuery({
+    queryKey: keys.smartSearch(query),
+    queryFn: () => api.smartSearch(query, 36),
+    enabled: query.trim().length >= searchMinLength(query.trim()),
+    placeholderData: keepPreviousData,
+    staleTime: 10 * 60_000,
+    retry: false,
     select,
   });
 };

@@ -1,5 +1,5 @@
 import { useSyncExternalStore } from "react";
-import { accentForeground, baseFor, DARK_BASE, type ColorScheme } from "./themes";
+import { accentForeground, accentSpectrum, baseFor, DARK_BASE, type ColorScheme } from "./themes";
 
 /**
  * Puts the accent and scheme on the page: the values styles/tokens.css builds every surface from, the
@@ -8,9 +8,13 @@ import { accentForeground, baseFor, DARK_BASE, type ColorScheme } from "./themes
  * light mode (the player, TV mode).
  */
 export function applyAccent(accent: string, scheme: ColorScheme, root: HTMLElement = document.documentElement): void {
+  const [sp1, sp2, sp3] = accentSpectrum(accent);
   const apply = () => {
     root.style.setProperty("--accent", accent);
     root.style.setProperty("--accent-fg", accentForeground(accent));
+    root.style.setProperty("--accent-sp-1", sp1);
+    root.style.setProperty("--accent-sp-2", sp2);
+    root.style.setProperty("--accent-sp-3", sp3);
     root.style.setProperty("--theme-base", baseFor(scheme));
     root.style.setProperty("--theme-base-dark", DARK_BASE);
     root.style.setProperty("--theme-tint", "0%");

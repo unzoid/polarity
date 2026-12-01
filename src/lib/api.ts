@@ -30,6 +30,7 @@ import type {
   Stream,
   StreamsResult,
   SearchResults,
+  SmartSearchResponse,
   SubtitleOption,
   VideoFile,
   SeekTrack,
@@ -98,6 +99,10 @@ export const api = {
   /** Films in a TMDB collection / franchise (`/collection/{id}`); empty without a TMDB key. */
   collection: (id: number) => call<MetaPreview[]>("collection", { id }),
   search: (query: string) => call<SearchResults>("search", { query }),
+  /** Instant (< 3 ms, zero network) local semantic & typo-tolerant search across movies, shows, and anime. */
+  smartSearch: (query: string, limit = 36) => call<SmartSearchResponse>("smart_search", { query, limit }),
+  /** Local HTTP loopback origin for YouTube embeds on non-HTTP(S) webview schemes (fixes Error 153 on macOS). */
+  youtubeEmbedOrigin: () => call<string>("youtube_embed_origin"),
   /** Films only, released in `year` where the catalog can narrow it (TMDB); Cinemeta answers the plain search. */
   searchMovies: (query: string, year?: number) => call<MetaPreview[]>("search_movies", { query, year: year ?? null }),
   // Rust resolves tt, kitsu:, and mal: directly (Fribb -> TMDB/Cinemeta, else Jikan); kitsuMeta stays as web fallback.

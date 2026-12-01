@@ -73,9 +73,10 @@ export class YouTubeMedia extends EventTarget implements MediaLike {
    * `win` is the window the messages arrive on (the app's own).
    */
   attach(frame: HTMLIFrameElement, win: Window = window): () => void {
-    this.post = (message) => frame.contentWindow?.postMessage(message, new URL(frame.src).origin);
+    const frameOrigin = new URL(frame.src).origin;
+    this.post = (message) => frame.contentWindow?.postMessage(message, frameOrigin);
     const onMessage = (e: MessageEvent) => {
-      if (e.source !== frame.contentWindow || !YOUTUBE_ORIGINS.includes(e.origin)) return;
+      if (e.source !== frame.contentWindow || (e.origin !== frameOrigin && !YOUTUBE_ORIGINS.includes(e.origin))) return;
       this.receive(e.data);
     };
     win.addEventListener("message", onMessage);

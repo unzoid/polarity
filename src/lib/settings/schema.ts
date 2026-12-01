@@ -542,7 +542,7 @@ export const SETTINGS: SettingDef[] = [
     title: "Torrent upload limit",
     keywords: "torrent bandwidth speed limit upload share mbps",
     bind: p("torrentUploadMbps"),
-    control: { kind: "number", min: 0, max: 100, step: 1, unit: "Mbit/s", zero: "No limit", tvStep: 2 },
+    control: { kind: "number", min: 0, max: 100, step: 1, unit: "Mbit/s", tvStep: 2 },
     tv: "Torrent Upload Limit",
   },
   {
