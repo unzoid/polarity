@@ -1,8 +1,8 @@
 //! Local < 2 ms zero-destructive-regex hybrid smart search (`polar-search-v1.bin`).
 //!
-//! Reads the compact `PSRC` v1 binary built offline from Wikidata (CC0) + Fribb/anime-lists
-//! + Gemini-generated Premise & Positive-Only Vibe Cards + 32-axis Tone Vectors + int4
-//! 256-dim `static-retrieval-mrl-en-v1` vectors + BM25 postings.
+//! Reads the compact `PSRC` v1 binary built offline from Wikidata (CC0), Fribb/anime-lists,
+//! Gemini-generated Premise & Positive-Only Vibe Cards, 32-axis Tone Vectors, and int4
+//! 256-dim `static-retrieval-mrl-en-v1` vectors with BM25 postings.
 //!
 //! Pure Rust with zero platform or ONNX dependencies: runs identically across desktop,
 //! mobile, 32-bit Android TV, and native SwiftUI Apple TV (`crates/ffi`).
@@ -85,10 +85,54 @@ pub const TONE_AXES: [&str; 32] = [
 ];
 
 const STOPWORDS: &[&str] = &[
-    "a", "an", "the", "and", "or", "but", "of", "in", "on", "at", "to", "for", "with", "about",
-    "by", "from", "as", "is", "are", "was", "were", "be", "been", "it", "its", "this", "that",
-    "these", "those", "i", "me", "my", "you", "your", "we", "they", "them", "something", "some",
-    "any", "really", "very", "just", "want", "watch", "looking", "find", "give",
+    "a",
+    "an",
+    "the",
+    "and",
+    "or",
+    "but",
+    "of",
+    "in",
+    "on",
+    "at",
+    "to",
+    "for",
+    "with",
+    "about",
+    "by",
+    "from",
+    "as",
+    "is",
+    "are",
+    "was",
+    "were",
+    "be",
+    "been",
+    "it",
+    "its",
+    "this",
+    "that",
+    "these",
+    "those",
+    "i",
+    "me",
+    "my",
+    "you",
+    "your",
+    "we",
+    "they",
+    "them",
+    "something",
+    "some",
+    "any",
+    "really",
+    "very",
+    "just",
+    "want",
+    "watch",
+    "looking",
+    "find",
+    "give",
 ];
 
 /// One ranked hit returned by the local smart-search engine.
@@ -447,12 +491,7 @@ fn country_cue(word: &str) -> Option<&'static str> {
 }
 
 fn genre_cue_mask(word: &str) -> u32 {
-    let bit = |name: &str| -> u32 {
-        CANONICAL_GENRES
-            .iter()
-            .position(|&g| g == name)
-            .map_or(0, |i| 1u32 << i)
-    };
+    let bit = |name: &str| -> u32 { CANONICAL_GENRES.iter().position(|&g| g == name).map_or(0, |i| 1u32 << i) };
     match word {
         "action" => bit("Action"),
         "adventure" => bit("Adventure"),
@@ -482,12 +521,12 @@ fn parse_decade(tok: &str) -> Option<(u16, u16)> {
     let body = clean.strip_suffix('s').or_else(|| clean.strip_suffix("'s")).or_else(|| clean.strip_suffix("’s"))?;
     if body.len() == 4 {
         let y: u16 = body.parse().ok()?;
-        if (1940..=2020).contains(&y) && y % 10 == 0 {
+        if (1940..=2020).contains(&y) && y.is_multiple_of(10) {
             return Some((y, y + 9));
         }
     } else if body.len() == 2 {
         let d: u16 = body.parse().ok()?;
-        if (50..=90).contains(&d) && d % 10 == 0 {
+        if (50..=90).contains(&d) && d.is_multiple_of(10) {
             return Some((1900 + d, 1900 + d + 9));
         }
     }
@@ -507,20 +546,22 @@ fn parse_year(tok: &str) -> Option<u16> {
 fn parse_max_runtime(tokens: &[&str]) -> Option<u16> {
     for i in 0..tokens.len() {
         let t = tokens[i];
-        let is_lt = matches!(t, "under" | "<" | "<=" | "max")
-            || (t == "less" && tokens.get(i + 1) == Some(&"than"));
+        let is_lt = matches!(t, "under" | "<" | "<=" | "max") || (t == "less" && tokens.get(i + 1) == Some(&"than"));
         if !is_lt {
             continue;
         }
         let num_idx = if t == "less" { i + 2 } else { i + 1 };
         let Some(&tok) = tokens.get(num_idx) else { continue };
-        if let Some(m) = tok.strip_suffix("mins").or_else(|| tok.strip_suffix("min")).or_else(|| tok.strip_suffix('m')) {
+        if let Some(m) = tok.strip_suffix("mins").or_else(|| tok.strip_suffix("min")).or_else(|| tok.strip_suffix('m'))
+        {
             if let Ok(mins) = m.parse::<u16>() {
                 if (20..=300).contains(&mins) {
                     return Some(mins);
                 }
             }
-        } else if let Some(h) = tok.strip_suffix("hrs").or_else(|| tok.strip_suffix("hr")).or_else(|| tok.strip_suffix('h')) {
+        } else if let Some(h) =
+            tok.strip_suffix("hrs").or_else(|| tok.strip_suffix("hr")).or_else(|| tok.strip_suffix('h'))
+        {
             if let Ok(hrs) = h.parse::<u16>() {
                 if (1..=5).contains(&hrs) {
                     return Some(hrs * 60);
@@ -836,7 +877,7 @@ impl SmartSearchIndex {
         }
         let max_runtime = parse_max_runtime(&tokens);
         let media_filter: Option<&str> = if tokens.len() >= 2 {
-            if tokens.iter().any(|&t| t == "anime") {
+            if tokens.contains(&"anime") {
                 Some("anime")
             } else if tokens.iter().any(|&t| matches!(t, "movie" | "movies" | "film" | "films")) {
                 Some("movie")
@@ -930,13 +971,8 @@ impl SmartSearchIndex {
                 }
             }
         }
-        let pos_query: String = tokens
-            .iter()
-            .enumerate()
-            .filter(|(i, _)| !skip_token[*i])
-            .map(|(_, t)| *t)
-            .collect::<Vec<_>>()
-            .join(" ");
+        let pos_query: String =
+            tokens.iter().enumerate().filter(|(i, _)| !skip_token[*i]).map(|(_, t)| *t).collect::<Vec<_>>().join(" ");
 
         // 4. Dense + BM25 on full positive raw query
         let qv = self.encode_query(&pos_query);
@@ -1124,11 +1160,7 @@ impl SmartSearchIndex {
         }
 
         scored.sort_by(|a, b| b.1.total_cmp(&a.1));
-        let hits = scored
-            .into_iter()
-            .take(top_k)
-            .map(|(i, s)| self.make_hit(i, s, false))
-            .collect();
+        let hits = scored.into_iter().take(top_k).map(|(i, s)| self.make_hit(i, s, false)).collect();
         SmartSearchOutput {
             hits,
             mode: "semantic".into(),
@@ -1157,11 +1189,7 @@ impl SmartSearchIndex {
             })
             .collect();
         scored.sort_by(|a, b| b.1.total_cmp(&a.1));
-        scored
-            .into_iter()
-            .take(top_k)
-            .map(|(i, s)| self.make_hit(i, s, i == anchor_idx))
-            .collect()
+        scored.into_iter().take(top_k).map(|(i, s)| self.make_hit(i, s, i == anchor_idx)).collect()
     }
 
     /// Fast (< 0.15 ms) title-prefix guard for mid-typing titles ("the dark kni", "lord of the rings").
@@ -1187,8 +1215,8 @@ impl SmartSearchIndex {
             if nt.len() < q_len {
                 continue;
             }
-            let matched = nt.starts_with(norm_q)
-                || nt.strip_prefix("the ").is_some_and(|rest| rest.starts_with(norm_q));
+            let matched =
+                nt.starts_with(norm_q) || nt.strip_prefix("the ").is_some_and(|rest| rest.starts_with(norm_q));
             if !matched {
                 continue;
             }
@@ -1210,7 +1238,7 @@ impl SmartSearchIndex {
     fn find_fuzzy_title(&self, norm_q: &str, has_descriptor: bool) -> Option<usize> {
         let q_bytes = norm_q.as_bytes();
         let q_len = q_bytes.len();
-        if q_len < 4 || q_len > 48 {
+        if !(4..=48).contains(&q_len) {
             return None;
         }
         let q_words = norm_q.split_whitespace().count();
@@ -1227,7 +1255,11 @@ impl SmartSearchIndex {
             }
         }
         let max_dist = if has_descriptor {
-            if q_len >= 8 { 1 } else { return None; }
+            if q_len >= 8 {
+                1
+            } else {
+                return None;
+            }
         } else {
             (q_len / 4).clamp(1, 3)
         };
@@ -1412,14 +1444,10 @@ pub fn should_lead_with_smart(query: &str, live_movies: &[MetaPreview], live_ser
 
     // If any of the top 3 live movie/series hits has an exact or full-word title match
     // (e.g. "The Godfather", "Scary Movie", "No Country for Old Men"), literal search leads!
-    let live_has_strong_title = live_movies
-        .iter()
-        .take(3)
-        .chain(live_series.iter().take(3))
-        .any(|m| {
-            let nt = norm_title(&m.name);
-            nt == norm_q || (!words.is_empty() && words.iter().all(|w| nt.contains(w)))
-        });
+    let live_has_strong_title = live_movies.iter().take(3).chain(live_series.iter().take(3)).any(|m| {
+        let nt = norm_title(&m.name);
+        nt == norm_q || (!words.is_empty() && words.iter().all(|w| nt.contains(w)))
+    });
 
     if live_has_strong_title {
         return false;
@@ -1466,18 +1494,12 @@ pub struct SmartSearch {
 
 impl SmartSearch {
     pub fn with_client(cache_dir: PathBuf, http: reqwest::Client) -> Self {
-        let remote_url = std::env::var("POLAR_SMART_SEARCH_URL")
-            .ok()
-            .filter(|s| !s.trim().is_empty());
+        let remote_url = std::env::var("POLAR_SMART_SEARCH_URL").ok().filter(|s| !s.trim().is_empty());
         Self {
             cache_dir,
             http,
             remote_url,
-            state: Arc::new(RwLock::new(State {
-                index: None,
-                loaded_from: None,
-                failed_at: None,
-            })),
+            state: Arc::new(RwLock::new(State { index: None, loaded_from: None, failed_at: None })),
         }
     }
 
@@ -1607,12 +1629,7 @@ impl SmartSearch {
     }
 
     async fn download_bundle(&self, url: &str, dest: &Path) -> Result<SmartSearchIndex, String> {
-        let resp = self
-            .http
-            .get(url)
-            .send()
-            .await
-            .map_err(|e| e.without_url().to_string())?;
+        let resp = self.http.get(url).send().await.map_err(|e| e.without_url().to_string())?;
         if !resp.status().is_success() {
             return Err(format!("HTTP {}", resp.status()));
         }
@@ -1719,9 +1736,9 @@ mod tests {
         // 32-axis tone table
         let mut tone_blob = vec![0u8; 6 * n_tones];
         // Holiday Hearth: comforting=250, cozy=245, christmas_holiday=250
-        tone_blob[1 * n_tones + axis_index("comforting").unwrap()] = 250;
-        tone_blob[1 * n_tones + axis_index("cozy").unwrap()] = 245;
-        tone_blob[1 * n_tones + axis_index("christmas_holiday").unwrap()] = 250;
+        tone_blob[n_tones + axis_index("comforting").unwrap()] = 250;
+        tone_blob[n_tones + axis_index("cozy").unwrap()] = 245;
+        tone_blob[n_tones + axis_index("christmas_holiday").unwrap()] = 250;
         // Holiday Slasher: scary=250, gory=245, christmas_holiday=250
         tone_blob[2 * n_tones + axis_index("scary").unwrap()] = 250;
         tone_blob[2 * n_tones + axis_index("gory").unwrap()] = 245;
@@ -1858,8 +1875,8 @@ mod tests {
             genres: Vec::new(),
             certification: None,
         };
-        assert!(!should_lead_with_smart("The Godfather", &[godfather.clone()], &[]));
-        assert!(should_lead_with_smart("comforting christmas movie", &[godfather.clone()], &[]));
+        assert!(!should_lead_with_smart("The Godfather", std::slice::from_ref(&godfather), &[]));
+        assert!(should_lead_with_smart("comforting christmas movie", std::slice::from_ref(&godfather), &[]));
         assert!(should_lead_with_smart("new jersey mob boss", &[], &[]));
     }
 
@@ -1909,7 +1926,8 @@ mod tests {
             "no country for old men",
         ] {
             let out = idx.search_detailed(q, 5);
-            let list: Vec<String> = out.hits.iter().map(|h| format!("{} [{}] ({})", h.title, h.media_type, h.year)).collect();
+            let list: Vec<String> =
+                out.hits.iter().map(|h| format!("{} [{}] ({})", h.title, h.media_type, h.year)).collect();
             let sigs: Vec<String> = out.signals.iter().map(|s| format!("{}:{}", s.kind, s.label)).collect();
             let extra = match &out.corrected_title {
                 Some(c) => format!(" [fuzzy->{c}]"),

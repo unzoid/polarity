@@ -17,13 +17,9 @@ static ORIGIN: OnceCell<String> = OnceCell::const_new();
 pub async fn origin() -> Result<String, String> {
     ORIGIN
         .get_or_try_init(|| async {
-            let listener = TcpListener::bind("127.0.0.1:0")
-                .await
-                .map_err(|e| format!("youtube embed bridge bind failed: {e}"))?;
-            let port = listener
-                .local_addr()
-                .map_err(|e| format!("youtube embed bridge addr failed: {e}"))?
-                .port();
+            let listener =
+                TcpListener::bind("127.0.0.1:0").await.map_err(|e| format!("youtube embed bridge bind failed: {e}"))?;
+            let port = listener.local_addr().map_err(|e| format!("youtube embed bridge addr failed: {e}"))?.port();
             let base = format!("http://127.0.0.1:{port}");
             let base_clone = base.clone();
             tokio::spawn(async move {
@@ -72,12 +68,7 @@ async fn handle(mut stream: TcpStream, origin: &str) -> std::io::Result<()> {
     write_response(&mut stream, "200 OK", "text/html; charset=utf-8", &html).await
 }
 
-async fn write_response(
-    stream: &mut TcpStream,
-    status: &str,
-    content_type: &str,
-    body: &str,
-) -> std::io::Result<()> {
+async fn write_response(stream: &mut TcpStream, status: &str, content_type: &str, body: &str) -> std::io::Result<()> {
     let headers = format!(
         "HTTP/1.1 {status}\r\n\
          Content-Type: {content_type}\r\n\

@@ -85,6 +85,8 @@ const commands: Record<string, (a: Args) => unknown> = {
     const q = String(a.query).toLowerCase();
     return fx.movies.filter((m) => m.name.toLowerCase().includes(q) && (a.year == null || m.releaseInfo === String(a.year)));
   },
+  smart_search: () => ({ hits: [], ready: false, mode: "none", leadWithSmart: false, signals: [] }),
+  youtube_embed_origin: () => Promise.reject({ code: "unsupported", message: "not in the fake shell" }),
   meta: (a) => fx.meta(String(a.id)) ?? Promise.reject({ code: "not_found", message: "not found" }),
   meta_display: (a) => fx.meta(String(a.id)) ?? Promise.reject({ code: "not_found", message: "not found" }),
   // TMDB title N is the fixtures' Nth movie or show here (tt9100000 + N, tt9200000 + N); from 900000 on there's no IMDb id (#208).

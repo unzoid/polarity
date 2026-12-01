@@ -172,12 +172,7 @@ pub async fn smart_search(
         .into_iter()
         .map(|h| {
             let preview = h.to_meta_preview();
-            SmartSearchItem {
-                preview,
-                media_type: h.media_type,
-                score: h.score,
-                exact_title: h.exact_title,
-            }
+            SmartSearchItem { preview, media_type: h.media_type, score: h.score, exact_title: h.exact_title }
         })
         .collect();
     Ok(SmartSearchResponse {
@@ -189,17 +184,12 @@ pub async fn smart_search(
     })
 }
 
-fn merge_smart_and_live(
-    smart: Vec<MetaPreview>,
-    live: Vec<MetaPreview>,
-    smart_first: bool,
-) -> Vec<MetaPreview> {
+fn merge_smart_and_live(smart: Vec<MetaPreview>, live: Vec<MetaPreview>, smart_first: bool) -> Vec<MetaPreview> {
     use std::collections::{HashMap, HashSet};
     if smart.is_empty() {
         return live;
     }
-    let live_by_id: HashMap<String, MetaPreview> =
-        live.iter().cloned().map(|m| (m.id.clone(), m)).collect();
+    let live_by_id: HashMap<String, MetaPreview> = live.iter().cloned().map(|m| (m.id.clone(), m)).collect();
     let mut seen = HashSet::new();
     let mut out = Vec::with_capacity(live.len() + smart.len());
 
@@ -1382,8 +1372,7 @@ pub async fn anime_browse(
         // before falling back to an anime-scoped semantic search.
         let direct = state.smart_search.search_detailed(q, 24).await;
         let smart_future = async {
-            if (direct.mode == "fuzzy" || direct.mode == "exact")
-                && direct.hits.iter().any(|h| h.media_type == "anime")
+            if (direct.mode == "fuzzy" || direct.mode == "exact") && direct.hits.iter().any(|h| h.media_type == "anime")
             {
                 direct.hits
             } else {
@@ -1391,15 +1380,10 @@ pub async fn anime_browse(
                 state.smart_search.search(&anime_q, 24).await
             }
         };
-        let (live_res, smart_hits) = tokio::join!(
-            state.anime_catalog.browse(&query, &state.anime_lists),
-            smart_future,
-        );
-        let smart_previews: Vec<MetaPreview> = smart_hits
-            .into_iter()
-            .filter(|h| h.media_type == "anime")
-            .map(|h| h.to_meta_preview())
-            .collect();
+        let (live_res, smart_hits) =
+            tokio::join!(state.anime_catalog.browse(&query, &state.anime_lists), smart_future,);
+        let smart_previews: Vec<MetaPreview> =
+            smart_hits.into_iter().filter(|h| h.media_type == "anime").map(|h| h.to_meta_preview()).collect();
 
         let (live_items, has_next_page) = match live_res {
             Ok(page) => (hydrate_anime_items(&indexer, page.items).await, page.has_next_page),
