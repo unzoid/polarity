@@ -848,13 +848,38 @@ async fn read_loop(
     quiet: Arc<AtomicBool>,
     closed: Arc<AtomicBool>,
 ) {
-    let mut last_emit: HashMap<String, Instant> = HashMap::new();
+    let mut last_emit: HashMap<&'static str, Instant> = HashMap::new();
     let mut line = String::new();
     loop {
         line.clear();
         match reader.read_line(&mut line).await {
             Ok(0) | Err(_) => break,
             Ok(_) => {}
+        }
+        // Fast path: drop throttled high-frequency property updates (e.g. 60 fps time-pos) before parsing JSON.
+        if line.contains("\"event\":\"property-change\"") && !line.contains("\"request_id\"") {
+            let mut skip = false;
+            for &(prop, every) in THROTTLED {
+                // Match `"name":"<prop>"` directly without heap allocation.
+                if line.contains(prop)
+                    && last_emit.get(prop).is_some_and(|t| t.elapsed() < Duration::from_millis(every))
+                {
+                    let needle_idx = line.find("\"name\":");
+                    if let Some(i) = needle_idx {
+                        let tail = line[i + 7..].trim_start();
+                        if tail.starts_with('"')
+                            && tail[1..].starts_with(prop)
+                            && tail.as_bytes().get(1 + prop.len()) == Some(&b'"')
+                        {
+                            skip = true;
+                            break;
+                        }
+                    }
+                }
+            }
+            if skip {
+                continue;
+            }
         }
         let Ok(msg) = serde_json::from_str::<Value>(&line) else { continue };
 
@@ -879,13 +904,13 @@ async fn read_loop(
                     }
                     continue;
                 }
-                let name = msg.get("name").and_then(Value::as_str).unwrap_or_default().to_owned();
-                if let Some((_, every)) = THROTTLED.iter().find(|(n, _)| *n == name) {
+                let name = msg.get("name").and_then(Value::as_str).unwrap_or_default();
+                if let Some(&(prop, every)) = THROTTLED.iter().find(|(n, _)| *n == name) {
                     let now = Instant::now();
-                    if last_emit.get(&name).is_some_and(|t| now.duration_since(*t) < Duration::from_millis(*every)) {
+                    if last_emit.get(prop).is_some_and(|t| now.duration_since(*t) < Duration::from_millis(every)) {
                         continue;
                     }
-                    last_emit.insert(name.clone(), now);
+                    last_emit.insert(prop, now);
                 }
                 let data = msg.get("data");
                 if name == "pause" && app.state::<AppState>().mpv.held.load(Ordering::SeqCst) {
@@ -897,7 +922,7 @@ async fn read_loop(
                     continue;
                 }
                 if let Some(data) = data {
-                    background::observe(&name, data);
+                    background::observe(name, data);
                 }
                 let _ = app.emit("mpv://property", json!({ "name": name, "data": data }));
             }

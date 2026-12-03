@@ -137,7 +137,9 @@ impl Space {
     /// Adds the item, or removes it if it is there. Returns whether it is in
     /// the library afterwards.
     pub fn library_toggle(&mut self, mut item: LibraryItem, at: u64) -> bool {
-        item.id = self.aliases().canonical(&item.id).to_owned();
+        if !self.links.is_empty() && !is_imdb(&item.id) {
+            item.id = self.aliases().canonical(&item.id).to_owned();
+        }
         self.dirty_mut().library.insert(item.id.clone());
         if self.library.remove(&item.id).is_some() {
             self.removed.insert(item.id, at);
@@ -166,9 +168,12 @@ impl Space {
 
     /// Saves entries in order, the last one counting as the title's latest.
     pub fn progress_save(&mut self, entries: Vec<Progress>, at: u64) {
-        let aliases = self.aliases();
+        let aliases =
+            if !self.links.is_empty() && entries.iter().any(|p| !is_imdb(&p.meta_id)) { Some(self.aliases()) } else { None };
         for (i, mut p) in entries.into_iter().enumerate() {
-            p.meta_id = aliases.canonical(&p.meta_id).to_owned();
+            if let Some(aliases) = &aliases {
+                p.meta_id = aliases.canonical(&p.meta_id).to_owned();
+            }
             p.updated_at = at + i as u64;
             self.dirty_mut().progress.insert(p.video_id.clone());
             self.progress.insert(p.video_id.clone(), p);
@@ -332,10 +337,10 @@ impl Space {
         }
         let ids: Vec<String> =
             std::iter::once(link.canonical.clone()).chain(link.aliases().into_iter().map(|(alias, _)| alias)).collect();
-        let used = |id: &str| ids.iter().any(|i| i == id);
-        self.library.keys().any(|k| used(k))
-            || self.removed.keys().any(|k| used(k))
-            || self.progress.values().any(|p| used(&p.meta_id))
+        if ids.iter().any(|id| self.library.contains_key(id) || self.removed.contains_key(id)) {
+            return true;
+        }
+        self.progress.values().any(|p| ids.iter().any(|i| i == &p.meta_id))
     }
 
     /// Moves every library item and progress row kept under an alias onto

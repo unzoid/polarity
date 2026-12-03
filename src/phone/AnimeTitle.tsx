@@ -67,6 +67,7 @@ import type { Meta, Progress, Video } from "../lib/types";
 import { cardArtUrl, detailBackdropUrl, sizedArt } from "../lib/ui";
 import { IconMuted, IconPlay, IconPlayRing, IconSound, IconSources, IconTrailer } from "./icons";
 import { ListOverlay } from "./ListOverlay";
+import { useSheetSettled } from "./sheetSettled";
 import { Action, ListAction, MediaButtons, SeasonDownloadGlyph, Synopsis } from "./titleParts";
 
 type Tab = "episodes" | "more" | "details" | "trailers";
@@ -201,6 +202,7 @@ export function AnimeTitle({
     return list;
   }, [isMovieOnly, ytTrailerId]);
   const [tab, setTab] = useState<Tab>(isMovieOnly ? "more" : "episodes");
+  const settled = useSheetSettled();
   const shownTab = tabs.some((t) => t.id === tab) ? tab : tabs[0].id;
 
   if (verdict === "hide")
@@ -397,7 +399,7 @@ export function AnimeTitle({
           ))}
         </nav>
         <div className="ps-tab-body">
-          {shownTab === "episodes" && loaded && (
+          {settled && shownTab === "episodes" && loaded && (
             <AnimeEpisodes
               anime={loaded}
               pb={activePb}
@@ -410,14 +412,14 @@ export function AnimeTitle({
               fallbackBg={fallbackBg}
             />
           )}
-          {shownTab === "more" && loaded && <AnimeMore anime={loaded} franchiseCards={seasons?.map((s) => s.card)} />}
-          {shownTab === "details" && loaded && (
+          {settled && shownTab === "more" && loaded && <AnimeMore anime={loaded} franchiseCards={seasons?.map((s) => s.card)} />}
+          {settled && shownTab === "details" && loaded && (
             <div className="ps-anime-details">
               {(loaded.characters.edges.length > 0 || loaded.staff.edges.length > 0) && <AnimeCharacters anime={loaded} />}
               <AnimeDetails anime={loaded} />
             </div>
           )}
-          {shownTab === "trailers" && ytTrailerId && (
+          {settled && shownTab === "trailers" && ytTrailerId && (
             <div className="ps-trailers">
               <button
                 type="button"

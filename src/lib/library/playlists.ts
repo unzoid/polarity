@@ -81,16 +81,15 @@ function readItem(v: unknown): PlaylistItem | undefined {
 
 let spaceId = LOCAL;
 let state = load(spaceId);
-let visible: Playlist[] = [];
+let visible: Playlist[] = state.playlists.filter((p) => !p.deleted).sort((a, b) => b.updatedAt - a.updatedAt);
 const listeners = new Set<() => void>();
 
-function publish(next: Space) {
+function publish(next: Space, persist = true) {
   state = next;
   visible = next.playlists.filter((p) => !p.deleted).sort((a, b) => b.updatedAt - a.updatedAt);
-  storeLocal(storageKey(spaceId), JSON.stringify(next));
+  if (persist) storeLocal(storageKey(spaceId), JSON.stringify(next));
   listeners.forEach((l) => l());
 }
-publish(state);
 
 /** Called by sync when a profile is chosen (or left: back to the device's own). */
 export function setPlaylistSpace(space: string | null) {
@@ -152,14 +151,19 @@ function change(id: string, update: (p: Playlist) => Playlist | null) {
   onChange?.();
 }
 
+function subscribePlaylists(l: () => void) {
+  listeners.add(l);
+  return () => {
+    listeners.delete(l);
+  };
+}
+
+function getVisiblePlaylists() {
+  return visible;
+}
+
 export function usePlaylists() {
-  return useSyncExternalStore(
-    (l) => {
-      listeners.add(l);
-      return () => listeners.delete(l);
-    },
-    () => visible,
-  );
+  return useSyncExternalStore(subscribePlaylists, getVisiblePlaylists);
 }
 
 const toItem = (m: MetaPreview): PlaylistItem => ({ id: m.id, type: m.type, name: m.name, poster: m.poster });
@@ -212,9 +216,23 @@ export const removeManyFromPlaylist = (id: string, itemIds: readonly string[]) =
     return items.length === p.items.length ? null : { ...p, items };
   });
 
-/** Several playlists deleted at once (each kept as a tombstone, as deletePlaylist does). */
+/** Several playlists deleted at once (each kept as a tombstone, as deletePlaylist does) in a single write. */
 export function deletePlaylists(ids: readonly string[]) {
-  for (const id of ids) deletePlaylist(id);
+  if (!ids.length) return;
+  const gone = new Set(ids);
+  const now = Date.now();
+  let changed = false;
+  const dirtySet = new Set(state.dirty);
+  const playlists = state.playlists.map((p) => {
+    if (!gone.has(p.id)) return p;
+    changed = true;
+    dirtySet.add(p.id);
+    const { packed: _, ...rest } = p;
+    return { ...rest, items: [], deleted: true, updatedAt: now };
+  });
+  if (!changed) return;
+  publish({ ...state, playlists, dirty: [...dirtySet] });
+  onChange?.();
 }
 
 /** Move a title within its playlist (drag or keyboard reorder). */

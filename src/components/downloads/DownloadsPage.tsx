@@ -8,6 +8,7 @@ import { StillPlaceholder } from "../StillPlaceholder";
 import { Img } from "../Img";
 import { ChevronDown, Download, Play, Watched } from "../icons";
 import { Button, buttonClass } from "../ui/Button";
+import { EmptyScene } from "../ui/EmptyScene";
 import { EmptyState } from "../ui/EmptyState";
 import { SearchField } from "../ui/SearchField";
 import {
@@ -56,6 +57,7 @@ const seasonName = (s: number) => (s === 0 ? "Specials" : `Season ${s}`);
  * selection deleted at once. Which titles are open, the sort and the filter are kept on this device.
  */
 export function DownloadsPage() {
+  const { tab } = useNavigation();
   const { data } = useDownloads();
   const all = useMemo(() => data ?? [], [data]);
   const metaIds = useMemo(() => [...new Set(all.map((d) => d.metaId))], [all]);
@@ -137,9 +139,9 @@ export function DownloadsPage() {
 
   if (data?.length === 0) {
     return (
-      <EmptyState>
+      <EmptyScene art="box" title="No downloads yet" action={{ label: "Find Something to Watch", onClick: () => tab({ name: "home" }) }}>
         Download a movie or an episode with <Download size={15} className="inline-icon" /> on its page to watch it without a connection.
-      </EmptyState>
+      </EmptyScene>
     );
   }
   if (!data) return null;

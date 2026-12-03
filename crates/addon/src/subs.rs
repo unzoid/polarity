@@ -1,22 +1,46 @@
 //! Subtitle conversion. Addons mostly serve SRT; `<track>` only plays WebVTT.
 
-/// Convert subtitle bytes (SRT or VTT, any line endings, optional BOM) to WebVTT.
+/// Convert subtitle bytes (SRT or VTT, any line endings, optional BOM) to WebVTT in a single pass.
 pub fn to_vtt(bytes: &[u8]) -> String {
-    let text = decode(bytes);
-    let text = text.trim_start_matches('\u{feff}').replace("\r\n", "\n").replace('\r', "\n");
-    if text.trim_start().starts_with("WEBVTT") {
-        return text;
+    let decoded = decode(bytes);
+    let stripped = decoded.trim_start_matches('\u{feff}');
+    let is_vtt = stripped.trim_start().starts_with("WEBVTT");
+    if is_vtt && !stripped.contains('\r') {
+        return if stripped.len() == decoded.len() { decoded } else { stripped.to_owned() };
     }
-    let mut out = String::with_capacity(text.len() + 16);
-    out.push_str("WEBVTT\n\n");
-    for line in text.lines() {
-        if line.contains("-->") {
+    let mut out = String::with_capacity(stripped.len() + if is_vtt { 0 } else { 16 });
+    if !is_vtt {
+        out.push_str("WEBVTT\n\n");
+    }
+    let bytes_s = stripped.as_bytes();
+    let mut start = 0;
+    while start <= bytes_s.len() {
+        let mut end = start;
+        while end < bytes_s.len() && bytes_s[end] != b'\n' && bytes_s[end] != b'\r' {
+            end += 1;
+        }
+        let line = &stripped[start..end];
+        let at_eof = end == bytes_s.len();
+        if at_eof && line.is_empty() && !is_vtt {
+            break;
+        }
+        if !is_vtt && line.contains("-->") {
             // 00:00:01,000 --> 00:00:02,500  →  00:00:01.000 --> 00:00:02.500
-            out.push_str(&line.replace(',', "."));
+            for ch in line.chars() {
+                out.push(if ch == ',' { '.' } else { ch });
+            }
         } else {
             out.push_str(line);
         }
-        out.push('\n');
+        if !at_eof {
+            out.push('\n');
+            start = end + if bytes_s[end] == b'\r' && bytes_s.get(end + 1) == Some(&b'\n') { 2 } else { 1 };
+        } else {
+            if !is_vtt {
+                out.push('\n');
+            }
+            break;
+        }
     }
     out
 }

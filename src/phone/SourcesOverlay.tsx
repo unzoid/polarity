@@ -1,4 +1,4 @@
-import { memo, useCallback, useEffect, useRef, useState } from "react";
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import "../styles/sources-overlay.css";
 import { AlertCircle, Check, Filters, Instant, Puzzle, Reset } from "../components/icons";
@@ -8,7 +8,7 @@ import { streamKey } from "../components/StreamList";
 import { errorMessage } from "../lib/errors";
 import { runtimeSeconds } from "../lib/format";
 import { useMeta, usePartialStreams, useStreams } from "../lib/net";
-import { airedAt, NO_TORRENT_ENGINE, READY_CHECKS, readinessNote, sourceRow, useReadiness, useSourceFilters, useTitleSettings } from "../lib/playback";
+import { airedAt, NO_TORRENT_ENGINE, READY_CHECKS, readinessNote, sourceRow, useReadiness, useSourceFilters, useTitleSettings, wantedTitleOf } from "../lib/playback";
 import { featuredMatchSummary, sourceBadges } from "../lib/playback/sources";
 import { torrentsPlayHere } from "../lib/platform";
 import { openSettings, type PageId } from "../lib/settings";
@@ -136,7 +136,8 @@ function SourcesOverlayBody({
 
   const { settings } = useTitleSettings(type, videoId);
   const { data: meta } = useMeta(type, videoId.replace(/:\d+:\d+$/, ""));
-  const f = useSourceFilters(data?.streams, settings, undefined, runtimeSeconds(meta?.runtime), airedAt(meta, videoId), meta?.details?.originalLanguage);
+  const wantedTitle = useMemo(() => wantedTitleOf(meta, videoId), [meta, videoId]);
+  const f = useSourceFilters(data?.streams, settings, undefined, runtimeSeconds(meta?.runtime), airedAt(meta, videoId), meta?.details?.originalLanguage, wantedTitle);
   const ready = useReadiness(f.view.slice(0, Math.min(f.matched, READY_CHECKS)).map(({ r }) => r));
   const info = useSourceInfo(false);
 
@@ -147,7 +148,17 @@ function SourcesOverlayBody({
   infoRef.current = { info, f };
   const showInfo = useCallback(
     (s: RankedStream, anchor: HTMLElement) =>
-      infoRef.current.info.show(s, sourceRow(s).title, { filter: infoRef.current.f.filter, sort: infoRef.current.f.sort, match: infoRef.current.f.match(s) }, anchor),
+      infoRef.current.info.show(
+        s,
+        sourceRow(s).title,
+        {
+          filter: infoRef.current.f.filter,
+          sort: infoRef.current.f.sort,
+          match: infoRef.current.f.match(s),
+          wrongTitle: infoRef.current.f.wrongTitle(s),
+        },
+        anchor,
+      ),
     [],
   );
 
@@ -506,7 +517,13 @@ function SourcesOverlayBody({
 
             {visibleOtherEpisodes.length > 0 && (
               <>
-                <div className="ph-src-kicker">Other Episodes</div>
+                <div className="ph-src-kicker">
+                  {otherEpisodes.some((s) => s.otherEpisode) && otherEpisodes.some((s) => !!f.wrongTitle(s))
+                    ? "Other Episodes & Titles"
+                    : otherEpisodes.some((s) => !!f.wrongTitle(s))
+                      ? "Other Titles"
+                      : "Other Episodes"}
+                </div>
                 {visibleOtherEpisodes.map((s) => (
                   <OverlayStreamRow
                     key={streamKey(s)}

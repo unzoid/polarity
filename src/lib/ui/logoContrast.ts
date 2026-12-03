@@ -24,15 +24,15 @@ const SINGLE_SHARE = 0.85;
 const BAND = 0.15;
 const COLOURFUL = 0.1;
 
-/** Linear-light value of an sRGB channel (0-255). */
-function linear(c: number) {
+/** Precomputed linear-light LUT for 8-bit sRGB channels (0-255), avoiding Math.pow per pixel. */
+const SRGB_LINEAR = Float64Array.from({ length: 256 }, (_, c) => {
   const v = c / 255;
   return v <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4;
-}
+});
 
 /** WCAG relative luminance of an sRGB colour. */
 export function luminance(r: number, g: number, b: number) {
-  return 0.2126 * linear(r) + 0.7152 * linear(g) + 0.0722 * linear(b);
+  return 0.2126 * SRGB_LINEAR[r & 255] + 0.7152 * SRGB_LINEAR[g & 255] + 0.0722 * SRGB_LINEAR[b & 255];
 }
 
 /** WCAG contrast ratio between two relative luminances (1-21). */
@@ -44,35 +44,46 @@ export function contrast(a: number, b: number) {
 export function measureInk(px: ArrayLike<number>): Ink | null {
   const lum: number[] = [];
   const weight: number[] = [];
-  const light: number[] = [];
+  const lumHist = new Float64Array(256);
+  const lightHist = new Float64Array(256);
   let total = 0;
   let colourful = 0;
   for (let i = 0; i < px.length; i += 4) {
-    const a = px[i + 3] / 255;
-    if (a < 0.5) continue;
-    const [r, g, b] = [px[i], px[i + 1], px[i + 2]];
-    lum.push(luminance(r, g, b));
-    light.push((0.2126 * r + 0.7152 * g + 0.0722 * b) / 255);
+    const rawA = px[i + 3];
+    if (rawA < 128) continue;
+    const a = rawA / 255;
+    const r = px[i];
+    const g = px[i + 1];
+    const b = px[i + 2];
+    const l = 0.2126 * SRGB_LINEAR[r] + 0.7152 * SRGB_LINEAR[g] + 0.0722 * SRGB_LINEAR[b];
+    const li = (0.2126 * r + 0.7152 * g + 0.0722 * b) / 255;
+    lum.push(l);
     weight.push(a);
+    lumHist[Math.min(255, (l * 255 + 0.5) | 0)] += a;
+    lightHist[Math.min(255, (li * 255 + 0.5) | 0)] += a;
     total += a;
-    if ((Math.max(r, g, b) - Math.min(r, g, b)) / 255 > 0.25) colourful += a;
+    const hi = r > g ? (r > b ? r : b) : g > b ? g : b;
+    const lo = r < g ? (r < b ? r : b) : g < b ? g : b;
+    if (hi - lo > 63.75) colourful += a;
   }
   if (total === 0) return null;
-  const median = weightedMedian(lum, weight, total);
-  const mid = weightedMedian(light, weight, total);
+  const median = histMedian(lumHist, total);
+  const mid = histMedian(lightHist, total);
+  const loBin = Math.max(0, Math.floor((mid - BAND) * 255));
+  const hiBin = Math.min(255, Math.ceil((mid + BAND) * 255));
   let near = 0;
-  for (let i = 0; i < light.length; i++) if (Math.abs(light[i] - mid) <= BAND) near += weight[i];
+  for (let bin = loBin; bin <= hiBin; bin++) near += lightHist[bin];
   return { lum, weight, median, single: near / total >= SINGLE_SHARE && colourful / total <= COLOURFUL };
 }
 
-function weightedMedian(values: number[], weight: number[], total: number) {
-  const order = values.map((_, i) => i).sort((a, b) => values[a] - values[b]);
+function histMedian(hist: Float64Array, total: number) {
+  const half = total / 2;
   let seen = 0;
-  for (const i of order) {
-    seen += weight[i];
-    if (seen >= total / 2) return values[i];
+  for (let i = 0; i < 256; i++) {
+    seen += hist[i];
+    if (seen >= half) return i / 255;
   }
-  return values[order[order.length - 1]];
+  return 1;
 }
 
 /**

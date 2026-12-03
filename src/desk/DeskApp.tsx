@@ -1,5 +1,6 @@
-import { Suspense, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ComponentType } from "react";
+import { memo, Suspense, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ComponentType } from "react";
 import { AccountFullToast } from "../components/AccountFullToast";
+import { ControllerHud } from "../components/ControllerHud";
 import { CardMenuHost } from "../components/CardMenu";
 import { useNativeSwipe } from "../components/NativeBack";
 import { OpenFilesHost } from "../components/OpenFiles";
@@ -17,8 +18,8 @@ import { animeLinks } from "../lib/anime";
 import { keys, queryClient, useSettings } from "../lib/net";
 import { leaveApp, systemBack } from "../lib/platform";
 import { rootTab, useRouter, type Entry, type Route } from "../lib/router";
-import { actionFor, isSettingsOpen } from "../lib/settings";
-import { canPreloadChunks, dismissDepth, lazyNamed, onDismissDepth, pressEscape, systemBackAction, useSystemBack, watchInputModality } from "../lib/ui";
+import { actionFor, getPrefs, isSettingsOpen } from "../lib/settings";
+import { canPreloadChunks, dismissDepth, lazyNamed, onDismissDepth, pressEscape, systemBackAction, useSystemBack, watchInputModality, whenIdle } from "../lib/ui";
 import { IconBack } from "../phone/icons";
 import { OPEN_MS, OPEN_OMEGA, reduced, samples } from "../phone/motion";
 import { takeOrigin, watchOrigins, type Origin } from "../phone/origin";
@@ -81,28 +82,26 @@ export function DeskApp({ Screen, Settings }: { Screen: ComponentType<{ route: R
   }, [chrome]);
   useEffect(() => watchOrigins(), []);
   useEffect(watchInputModality, []);
-  // Warm primary overlay & tab chunks right after Home's first paint so the first click never suspends.
+  // Warm primary overlay & tab chunks once the main thread goes idle after Home's first paint,
+  // avoiding a simultaneous JS/CSS parse storm during boot and first interaction.
   useEffect(() => {
-    void queryClient.prefetchQuery({ queryKey: keys.animeLinks, queryFn: animeLinks, staleTime: Infinity });
+    if (getPrefs().animeEnabled) {
+      void queryClient.prefetchQuery({ queryKey: keys.animeLinks, queryFn: animeLinks, staleTime: Infinity });
+    }
     if (!canPreloadChunks()) return;
-    let raf2 = 0;
-    const raf1 = requestAnimationFrame(() => {
-      raf2 = requestAnimationFrame(() => {
-        void TitleDialog.preload()
-          .then(() => import("./TitleView").then((m) => m.preloadAnimeTitleView()))
-          .catch(() => {});
-        preloadSourcesOverlay();
-        void DeskSearch.preload().catch(() => {});
-        void DeskMy.preload().catch(() => {});
+    return whenIdle(() => {
+      void TitleDialog.preload()
+        .then(() => import("./TitleView").then((m) => m.preloadAnimeTitleView()))
+        .catch(() => {});
+      preloadSourcesOverlay();
+      void DeskSearch.preload().catch(() => {});
+      void DeskMy.preload().catch(() => {});
+      if (getPrefs().animeEnabled) {
         void DeskAnime.preload().catch(() => {});
-        void DeskSection.preload().catch(() => {});
         void DeskAnimeBrowse.preload().catch(() => {});
-      });
-    });
-    return () => {
-      cancelAnimationFrame(raf1);
-      cancelAnimationFrame(raf2);
-    };
+      }
+      void DeskSection.preload().catch(() => {});
+    }, 1500);
   }, []);
 
   const origins = useRef(new Map<number, Origin | undefined>());
@@ -141,7 +140,10 @@ export function DeskApp({ Screen, Settings }: { Screen: ComponentType<{ route: R
       if (actionFor(e, "app") === "search" && (!typing || e.ctrlKey || e.metaKey || e.altKey)) {
         e.preventDefault();
         if (chrome === "nav") focusNavSearch();
-        else if (rootTab(stack).name !== "search") tab({ name: "search" });
+        else if (rootTab(stack).name !== "search") {
+          keyedTab.current = true;
+          tab({ name: "search" });
+        }
         else document.querySelector<HTMLInputElement>(".dk-search .dk-field input")?.focus();
       }
     };
@@ -158,8 +160,6 @@ export function DeskApp({ Screen, Settings }: { Screen: ComponentType<{ route: R
     },
     () => undefined,
   );
-  const layers = useSyncExternalStore(onDismissDepth, dismissDepth);
-  useNativeSwipe(!!playing || layers > 0 || stack.length > 1);
 
   const tabs = useMemo(() => [...new Map([...kept, root].map((e) => [e.key, e])).values()].sort((a, b) => a.key - b.key), [kept, root]);
   const stage = useRef<HTMLDivElement>(null);
@@ -185,6 +185,7 @@ export function DeskApp({ Screen, Settings }: { Screen: ComponentType<{ route: R
   };
   useEffect(() => () => cancelAnimationFrame(navRaf.current), []);
   const fadeFrom = useRef(root);
+  const keyedTab = useRef(false);
   useLayoutEffect(() => {
     // Switching tabs can unmount a PushedPage or TitleDialog without a leaving transition: clear any
     // fill-forwards stage animations ("under" slide or "recede" scale) so the stage always lands at 0.
@@ -201,17 +202,15 @@ export function DeskApp({ Screen, Settings }: { Screen: ComponentType<{ route: R
     fadeFrom.current = root;
     const el = stage.current?.querySelector<HTMLElement>(`:scope > [data-tab-key="${root.key}"]`);
     const old = stage.current?.querySelector<HTMLElement>(`:scope > [data-tab-key="${from.key}"]`);
-    if (!el || reduced()) return;
-    // A cross-fade with a short slide toward the tab's side of the bar; the old page stays drawn under the new one.
-    const dir = Math.sign(tabIndex(root.route) - tabIndex(from.route)) || 1;
-    const ease = "cubic-bezier(0.2, 0.8, 0.2, 1)";
+    // Asked for from the keyboard (the search shortcut): it's there at once, as a key press expects.
+    const keyed = keyedTab.current;
+    keyedTab.current = false;
+    if (!el || keyed || reduced()) return;
+    // Switching tabs is the app's most frequent move: a quick cross-fade, no slide. The new page (opaque, on top)
+    // fades in over the old one held still under it, so nothing dims through to the window between them.
     old?.setAttribute("data-fading", "");
-    const out = old?.animate([{ opacity: 1, translate: "0 0" }, { opacity: 0, translate: `${-dir * 40}px 0` }], { duration: 220, easing: ease, fill: "forwards" });
-    const a = el.animate([{ opacity: 0, translate: `${dir * 56}px 0` }, { opacity: 1, translate: "0 0" }], { duration: 340, easing: ease });
-    void a.finished.finally(() => {
-      out?.cancel();
-      old?.removeAttribute("data-fading");
-    });
+    const a = el.animate([{ opacity: 0 }, { opacity: 1 }], { duration: 150, easing: "cubic-bezier(0.23, 1, 0.32, 1)" });
+    void a.finished.finally(() => old?.removeAttribute("data-fading"));
   }, [root]);
 
   const hasPushed = runs.some((r) => r.kind === "page");
@@ -266,7 +265,7 @@ export function DeskApp({ Screen, Settings }: { Screen: ComponentType<{ route: R
       >
         <div className="dk-stage" ref={stage}>
           {tabs.map((e) => (
-            <section key={e.key} className="dk-tab-page" data-tab-key={e.key} data-active={e === root && !runs.length} data-shown={e === root} inert={e !== root || runs.length > 0 || undefined}>
+            <section key={e.key} className="dk-tab-page" data-tab-key={e.key} data-active={e === root && !runs.length && !playing} data-shown={e === root} inert={e !== root || runs.length > 0 || undefined}>
               <ErrorBoundary where={`tab ${e.route.name}`}>
                 <TabPage route={e.route} active={e === root && !runs.length && !playing} homeView={homeView} onHomeView={setHomeView} Screen={Screen} chrome={chrome} />
               </ErrorBoundary>
@@ -294,12 +293,18 @@ export function DeskApp({ Screen, Settings }: { Screen: ComponentType<{ route: R
                 </Suspense>
               </ErrorBoundary>
             );
-          return <PushedPage key={r.key} entry={r.entries[0]} leaving={!!r.leaving} z={z} top={i === shown.length - 1} onGone={() => finish(r.key)} onBack={back} Screen={Screen} chrome={chrome} />;
+          // A title dialog (or a person's page) blurs the page under it rather than covering it: that page stays drawn.
+          const above = shown[i + 1];
+          const seenThrough = !!above && (above.kind === "dialog" || above.entries[0]?.route.name === "person");
+          return <PushedPage key={r.key} entry={r.entries[0]} leaving={!!r.leaving} z={z} top={i === shown.length - 1} seenThrough={seenThrough} onGone={() => finish(r.key)} onBack={back} Screen={Screen} chrome={chrome} />;
         })}
       </div>
+      <DeskNativeSwipe active={!!playing || stack.length > 1} />
       <div className="sheet-host" />
       <Profiles />
       <ErrorBoundary where="toasts" quiet>
+        {/* At the top of the window, over everything (portalled): a controller coming or going. */}
+        <ControllerHud />
         <div className="toast-stack">
           <SeriesPickToast />
           <HiddenTitleToast tv={false} />
@@ -332,7 +337,14 @@ export function DeskApp({ Screen, Settings }: { Screen: ComponentType<{ route: R
   );
 }
 
-function TabPage({ route, active, homeView, onHomeView, Screen, chrome }: { route: Route; active: boolean; homeView: HomeView; onHomeView: (v: HomeView) => void; Screen: ComponentType<{ route: Route }>; chrome: Chrome }) {
+/** Isolated leaf so dismissDepth changes (opening/closing menus/tooltips/popovers) never re-render DeskApp or kept tabs. */
+function DeskNativeSwipe({ active }: { active: boolean }) {
+  const layers = useSyncExternalStore(onDismissDepth, dismissDepth);
+  useNativeSwipe(active || layers > 0);
+  return null;
+}
+
+const TabPage = memo(function TabPage({ route, active, homeView, onHomeView, Screen, chrome }: { route: Route; active: boolean; homeView: HomeView; onHomeView: (v: HomeView) => void; Screen: ComponentType<{ route: Route }>; chrome: Chrome }) {
   if (route.name === "home") return <DeskHome view={homeView} onView={onHomeView} chrome={chrome} />;
   if (route.name === "anime")
     return (
@@ -353,7 +365,7 @@ function TabPage({ route, active, homeView, onHomeView, Screen, chrome }: { rout
       </Suspense>
     );
   return <ScreenTab route={route} Screen={Screen} chrome={chrome} />;
-}
+});
 
 /** A tab that's one of the app's own screens (Anime, the start page, a link): under the tab's bar, which takes its backing as the screen scrolls. */
 function ScreenTab({ route, Screen, chrome }: { route: Route; Screen: ComponentType<{ route: Route }>; chrome: Chrome }) {
@@ -377,7 +389,7 @@ function ScreenTab({ route, Screen, chrome }: { route: Route; Screen: ComponentT
 }
 
 /** A page pushed over the tabs (a person, a genre, Downloads…): in from the right on the open spring, out to it. */
-function PushedPage({ entry, leaving, z, top, onGone, onBack, Screen, chrome }: { entry: Entry; leaving: boolean; z: number; top: boolean; onGone: () => void; onBack: () => void; Screen: ComponentType<{ route: Route }>; chrome: Chrome }) {
+function PushedPage({ entry, leaving, z, top, seenThrough, onGone, onBack, Screen, chrome }: { entry: Entry; leaving: boolean; z: number; top: boolean; seenThrough: boolean; onGone: () => void; onBack: () => void; Screen: ComponentType<{ route: Route }>; chrome: Chrome }) {
   const el = useRef<HTMLElement>(null);
   const under = useRef<HTMLElement | null>(null);
   // A person's page lies over the one it came from, dark and blurred, as Sources does: it fades in and out on the
@@ -479,6 +491,7 @@ function PushedPage({ entry, leaving, z, top, onGone, onBack, Screen, chrome }: 
       className={overlay ? "page dk-pushed dk-overlay scheme-dark" : "page dk-pushed"}
       style={{ zIndex: z }}
       data-active={top && !leaving}
+      data-seen-through={seenThrough || undefined}
       data-page-key={entry.key}
       data-own-head={ownHead || undefined}
       data-under-nav={underNav || undefined}
@@ -554,12 +567,6 @@ function PushedPage({ entry, leaving, z, top, onGone, onBack, Screen, chrome }: 
 }
 
 const UNDER_SHIFT = 12;
-
-const TAB_ORDER = ["home", "anime", "search", "library"];
-const tabIndex = (r: Route) => {
-  const i = TAB_ORDER.indexOf(r.name);
-  return i < 0 ? TAB_ORDER.length : i;
-};
 
 function titleOf(route: Route): string {
   switch (route.name) {

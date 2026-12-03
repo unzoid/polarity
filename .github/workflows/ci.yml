@@ -525,6 +525,52 @@ jobs:
           compression-level: 0
           retention-days: 14
 
+  # Native SwiftUI iOS/iPadOS app (apple/, docs/plan-ios-swift.md): builds crates/ffi for iOS
+  # Simulator via UniFFI, generates Polarity.xcodeproj with XcodeGen, and runs build-for-testing.
+  ios-swift:
+    name: iOS SwiftUI build (simulator, build-for-testing)
+    if: github.ref != 'refs/heads/ui/mobile-polish'
+    runs-on: macos-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Use Xcode 26 or later
+        run: |
+          xcode=$(ls -d /Applications/Xcode_[0-9]*.app | grep -iv beta | sort -V | tail -1)
+          case "$(basename "$xcode")" in Xcode_2[6-9]*|Xcode_[3-9][0-9]*) ;; *) echo "::error::no Xcode 26 or later here"; ls -d /Applications/Xcode*.app; exit 1 ;; esac
+          sudo xcode-select -s "$xcode"
+          echo "$xcode: iOS Simulator SDK $(xcrun --sdk iphonesimulator --show-sdk-version)"
+      - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable branch
+        with:
+          toolchain: stable
+          targets: aarch64-apple-ios-sim
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          key: ios-swift
+          save-if: ${{ github.ref == 'refs/heads/master' }}
+      - name: Install build tools
+        run: brew install xcodegen
+      - name: Build the iOS core (UniFFI)
+        run: scripts/ios-core.sh sim
+      - name: Generate the Xcode project
+        working-directory: apple
+        run: xcodegen generate
+      - name: Build for testing (iOS Simulator)
+        working-directory: apple
+        run: |
+          xcodebuild -project Polarity.xcodeproj -scheme Polarity -configuration Debug \
+            -destination 'generic/platform=iOS Simulator' -derivedDataPath build/DerivedData \
+            ARCHS=arm64 ONLY_ACTIVE_ARCH=NO CODE_SIGNING_ALLOWED=NO build-for-testing
+      - name: Check the simulator app binary
+        working-directory: apple
+        run: |
+          set -euo pipefail
+          app=build/DerivedData/Build/Products/Debug-iphonesimulator/Polarity.app
+          test -f "$app/Polarity"
+          xcrun vtool -show-build "$app/Polarity" | grep -q 'platform IOSSIMULATOR'
+
 
   fmt:
     name: Rust formatting

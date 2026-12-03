@@ -123,7 +123,6 @@ export function ControllerPage() {
         {prefs.padStick && (
           <SettingRow id="padStickSensitivity" />
         )}
-        <SettingRow id="padPlayerVolume" />
       </Card>
 
       <PadBindingsCard layout="nav" title="Buttons while browsing" />

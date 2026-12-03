@@ -253,3 +253,43 @@ pub struct PlayerOption {
     pub name: String,
     pub value: String,
 }
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum PlayerDrcProfile {
+    Pure,
+    LivingRoom,
+    LateNight,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum PlayerDebandMode {
+    Off,
+    Auto,
+    On,
+}
+
+/// Picture and sound tuning presets forwarded to `polar_player::tune::Tune`.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct PlayerTune {
+    pub dialogue_boost: bool,
+    pub volume_leveling: bool,
+    pub drc_profile: PlayerDrcProfile,
+    pub deband: PlayerDebandMode,
+    pub hwdec: bool,
+    pub audio_channels: u8,
+}
+
+/// Build and runtime metadata reported by `polar-app`, used for smoke checks and diagnostics.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct CoreInfo {
+    pub version: String,
+    pub target_os: String,
+    pub target_arch: String,
+    pub crates: Vec<String>,
+}
+
+impl From<polar_app::CoreInfo> for CoreInfo {
+    fn from(info: polar_app::CoreInfo) -> Self {
+        Self { version: info.version, target_os: info.target_os, target_arch: info.target_arch, crates: info.crates }
+    }
+}

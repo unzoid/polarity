@@ -1,6 +1,6 @@
 [package]
 name = "polar-ffi"
-description = "The core crates for the native apps (Apple TV), through UniFFI"
+description = "The core crates for the native Apple apps (iOS, iPadOS, Apple TV), through UniFFI"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -17,9 +17,13 @@ crate-type = ["lib", "staticlib", "cdylib"]
 bindgen = ["uniffi/cli"]
 
 [dependencies]
+polar-account.workspace = true
 polar-addon.workspace = true
+polar-anime.workspace = true
+polar-app.workspace = true
 polar-index.workspace = true
 polar-library.workspace = true
+polar-party.workspace = true
 polar-player.workspace = true
 serde_json.workspace = true
 tokio.workspace = true

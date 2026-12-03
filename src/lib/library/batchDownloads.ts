@@ -1,4 +1,5 @@
 import { useSyncExternalStore } from "react";
+import { findWrongTitles } from "../playback/titleMatch";
 import type { MetaPreview, RankedStream, Video } from "../types";
 import type { DownloadState } from "./downloads";
 import { isReleased } from "../format";
@@ -240,7 +241,13 @@ export async function runBatch(key: string, item: MetaPreview, videos: Video[], 
       existingAfterWait = await deps.status(video.id);
       if (!existingAfterWait || existingAfterWait.state === "failed") {
         const all = await deps.sources(video).catch(() => []);
-        candidates = all.filter((s) => isDirectDownloadUrl(s.stream.url) && !s.otherEpisode).slice(0, MAX_CANDIDATES);
+        const wrongTitles = findWrongTitles(
+          all,
+          item.name ? { names: [item.name], episodeTitle: video.title || null, isSeries: item.type === "series" } : undefined,
+        );
+        candidates = all
+          .filter((s) => isDirectDownloadUrl(s.stream.url) && !s.otherEpisode && !wrongTitles.has(s))
+          .slice(0, MAX_CANDIDATES);
         // Start the first viable candidate while holding the claim so another concurrent run sees it.
         if (now().state !== "cancelled" && candidates.length > 0) {
           let lastErr: string | undefined;

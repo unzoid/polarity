@@ -102,6 +102,7 @@ fn field_names_match_contract() {
         countries: vec!["US".into()],
         languages: vec!["en".into()],
         original_language: s("en"),
+        original_title: s("Made Up Title"),
         studios: vec!["S".into()],
         writers: vec!["W".into()],
         awards: s("a"),

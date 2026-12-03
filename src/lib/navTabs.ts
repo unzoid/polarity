@@ -30,11 +30,12 @@ export function tabId(route: TabRoute): string {
  * (a shelf's heading opens Movies at a catalog, still Movies), none when the root is no tab (Search, the Calendar);
  * hidden over the player and over anything that covers the screen (`covered`).
  */
-export function nativeTabsState(links: NavLink[], stack: Entry[], covered: boolean): NativeTabsState {
+export function nativeTabsState(links: NavLink[], stack: Entry[], covered: boolean, fade = false): NativeTabsState {
   const tabs = links.slice(0, MAX_NATIVE_TABS).map((l) => ({ id: tabId(l.route), title: l.label, icon: l.icon ?? ICONS[tabId(l.route)] ?? "square" }));
   const root = tabId(rootTab(stack));
   const playing = stack[stack.length - 1].route.name === "player";
-  return { tabs, selected: tabs.some((t) => t.id === root) ? root : null, hidden: playing || covered };
+  const faded = covered && fade && !playing;
+  return { tabs, selected: tabs.some((t) => t.id === root) ? root : null, hidden: playing || (covered && !faded), ...(faded ? { covered: true } : {}) };
 }
 
 /** The section a picked tab opens. */

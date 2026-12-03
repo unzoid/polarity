@@ -27,6 +27,7 @@ import { Row } from "./Rows";
 import { ContinueRow } from "../components/ContinueRow";
 import { categories } from "./store";
 import { useArtTint } from "./tint";
+import { TintLayers } from "./TintLayers";
 
 const PlayNow = lazyNamed(() => import("./PlayNow"), "PlayNow");
 
@@ -75,7 +76,7 @@ export const PhoneHome = memo(function PhoneHome({ view, onView }: { view: HomeV
         {view.kind !== "all" && <span className="ph-head-sub">{view.kind === "type" ? (view.type === "movie" ? "Movies" : "Shows") : view.genre}</span>}
       </TabHeader>
       <div className="ph-scroll" ref={scroller}>
-        <div className="ph-tint" style={tintStyle} aria-hidden />
+        <TintLayers tint={tint} />
         <Chips view={view} onView={onView} />
         {featured.length ? (
           <Carousel key={`${view.kind}:${typed ?? ""}:${view.kind === "genre" ? view.genre : ""}`} items={featured} onShown={setShown} />
@@ -189,20 +190,17 @@ export function Carousel({
     if (url) new Image().src = url;
   }, [index, items]);
 
-  // Turning by itself: only while Home is the page in view, nothing's over it, and no finger is on the card. A turn
-  // that can't happen now waits a whole turn again (`tick`); so does the title a finger just chose.
+  // Turning by itself: only while Home is the page in view, nothing's over it, and no finger is on the card.
   const touching = useRef(false);
-  const [tick, setTick] = useState(0);
   useEffect(() => {
     if (items.length < 2 || prefersReducedMotion()) return;
-    const t = window.setTimeout(() => {
+    const t = window.setInterval(() => {
       const page = card.current?.closest<HTMLElement>(".ph-tab");
-      const free = !touching.current && !document.hidden && page?.dataset.active === "true" && !document.querySelector(".ps-layer, .sheet, .ph-pushed, .ph-list-overlay, .ph-sources-overlay");
+      const free = !touching.current && !document.hidden && page?.dataset.active === "true" && !document.querySelector(".ps-layer, .sheet, .ph-pushed, .ph-list-overlay, .ph-sources-overlay, .player-layer");
       if (free) go(1);
-      else setTick((n) => n + 1);
     }, ADVANCE_MS);
-    return () => window.clearTimeout(t);
-  }, [index, tick, items.length, go]);
+    return () => window.clearInterval(t);
+  }, [items.length, go]);
 
   // A sideways swipe turns it; the art follows the finger directly (leaf elements, never a parent CSS variable)
   // with rubberband resistance, multi-touch filtering, and flick-velocity dismissal.
@@ -218,8 +216,10 @@ export function Carousel({
     let vx = 0;
     let state: "idle" | "maybe" | "drag" = "idle";
     let moveBound = false;
+    let dragWidth = 360;
+    let dragArts: NodeListOf<HTMLElement> | null = null;
     const setArtShift = (v: number | null) => {
-      const arts = el.querySelectorAll<HTMLElement>(".ph-hero-art");
+      const arts = dragArts ?? el.querySelectorAll<HTMLElement>(".ph-hero-art");
       const val = v === null ? "" : `${v.toFixed(1)}px 0`;
       for (const art of arts) art.style.translate = val;
     };
@@ -278,6 +278,8 @@ export function Carousel({
         }
         if (Math.abs(mx) < 10) return;
         state = "drag";
+        dragWidth = el.offsetWidth || 360;
+        dragArts = el.querySelectorAll<HTMLElement>(".ph-hero-art");
         el.dataset.dragging = "";
       }
       e.preventDefault();
@@ -290,7 +292,7 @@ export function Carousel({
         lastT = now;
       }
       dx = mx;
-      const w = el.offsetWidth || 360;
+      const w = dragWidth;
       const damp = (mx * w * 0.35) / (w + 0.35 * Math.abs(mx));
       setArtShift(damp);
     };
@@ -299,10 +301,10 @@ export function Carousel({
       unbindMove();
       touching.current = false;
       touchId = null;
-      setTick((n) => n + 1);
       if (state === "drag") {
         delete el.dataset.dragging;
         setArtShift(null);
+        dragArts = null;
         const stale = performance.now() - lastT > 80;
         const speed = stale ? 0 : Math.abs(vx);
         const reversed = !stale && vx !== 0 && Math.sign(vx) !== Math.sign(dx) && speed > 0.11;

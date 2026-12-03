@@ -25,6 +25,7 @@ import { cardArtUrl, detailBackdropUrl, sizedArt } from "../lib/ui";
 import { useHorizontalWindow, useVerticalWindow } from "../lib/ui/windowing";
 import type { AnimeCard } from "../lib/anime";
 import { AnimeTitle } from "./AnimeTitle";
+import { useSheetSettled } from "./sheetSettled";
 import { IconMuted, IconPlay, IconPlayRing, IconSound, IconSources, IconTrailer } from "./icons";
 import { ListOverlay } from "./ListOverlay";
 import { Action, ListAction, MediaButtons, SeasonDownloadGlyph, Synopsis } from "./titleParts";
@@ -105,6 +106,7 @@ function NetflixTitle({ type, id, preview, episode, season, top, onClose, onBack
   const { data: progress } = useProgress(id);
   const { data: fileTrailer } = useFileTrailer(id);
   const { data: ratings } = useRatings(type, id);
+  const settled = useSheetSettled();
 
   const tabs = useMemo((): { id: Tab; label: string }[] => {
     const list: { id: Tab; label: string }[] = [];
@@ -220,10 +222,10 @@ function NetflixTitle({ type, id, preview, episode, season, top, onClose, onBack
           ))}
         </nav>
         <div className="ps-tab-body">
-          {shownTab === "episodes" && meta && <Episodes meta={meta} progress={progress} episode={episode} initialSeason={season} onSheet={onSheet} />}
-          {shownTab === "collection" && meta?.details?.collection && <CollectionGrid id={meta.details.collection.id} current={meta.id} />}
-          {shownTab === "more" && <MoreLikeThis type={type} id={id} />}
-          {shownTab === "trailers" && <Trailers item={item} meta={meta} />}
+          {settled && shownTab === "episodes" && meta && <Episodes meta={meta} progress={progress} episode={episode} initialSeason={season} onSheet={onSheet} />}
+          {settled && shownTab === "collection" && meta?.details?.collection && <CollectionGrid id={meta.details.collection.id} current={meta.id} />}
+          {settled && shownTab === "more" && <MoreLikeThis type={type} id={id} />}
+          {settled && shownTab === "trailers" && <Trailers item={item} meta={meta} />}
         </div>
       </div>
       <SourcePicker picker={picker} />

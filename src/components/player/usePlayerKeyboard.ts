@@ -21,7 +21,7 @@ function isBack(e: KeyboardEvent): boolean {
 }
 
 const PROMPT_ZONES = ".next-up, .skip-button, .rating-prompt, .player-status, .sleep-prompt, .sleep-ended";
-const CHROME_ZONES = ".player-bottom, .player-top, .player-center, .player-yt-bar";
+const CHROME_ZONES = ".player-bottom, .player-top, .player-center, .player-yt-bar, .dk-pl-top, .dk-pl-bottom, .dk-pl-center";
 
 /**
  * The player's keyboard: shortcuts as bound in Settings → Controls, and Esc
@@ -47,6 +47,8 @@ export function usePlayerKeyboard(
       if (target?.closest?.("[aria-haspopup=listbox], [role=listbox], .srcf-popover")) return;
       // So does an open menu (the top bar's "More", #396).
       if (target?.closest?.("[role=menu]")) return;
+      // Space and Enter in one of the desk player's sheets press its rows, never play/pause under it.
+      if ((e.key === " " || e.key === "Enter") && target?.closest?.(".dk-pl-sheet-layer")) return;
       // A watch party's link question (PartyHost) is over the player and holds focus: its keys are its own.
       if (target?.closest?.(".party-link-confirm")) return;
       // A source's info panel (#229) and a TV source row's menu hold focus over the player the same way.
@@ -82,8 +84,8 @@ export function usePlayerKeyboard(
         // 5-button TV remote: when chrome is visible and nothing is focused, ArrowDown enters the bottom controls.
         if (tv && bareFocus && dir === "down") {
           const player = document.querySelector<HTMLElement>('.player[data-chrome="true"]');
-          const bottom = player?.querySelector<HTMLElement>(".player-bottom");
-          const first = bottom ? (navigables(bottom.querySelector(".player-actions") ?? bottom)[0] ?? navigables(bottom)[0]) : null;
+          const bottom = player?.querySelector<HTMLElement>(".player-bottom, .dk-pl-bottom");
+          const first = bottom ? (navigables(bottom.querySelector(".player-actions, .dk-pl-actions") ?? bottom)[0] ?? navigables(bottom)[0]) : null;
           if (first) {
             e.preventDefault();
             focusEl(first);

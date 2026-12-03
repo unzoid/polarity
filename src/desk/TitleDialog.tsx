@@ -7,7 +7,7 @@ import { ErrorBoundary } from "../components/ui/ErrorBoundary";
 import type { Entry } from "../lib/router";
 import { IconBack, IconClose } from "../phone/icons";
 import { liveOrigin, type Origin } from "../phone/origin";
-import { boxFrame, contentScale, easeOutSamples, ghostFrame, lerp, lerpRect, OPEN_MS, OPEN_OMEGA, play, ramp, reduced, samples, type Rect } from "./motion";
+import { boxFrame, contentScale, easeOutSamples, ghostFrame, lerp, lerpRect, OPEN_MS, OPEN_OMEGA, play, playSplit, ramp, reduced, samples, type Rect } from "./motion";
 import { AnimeView, TitleView } from "./TitleView";
 
 /** Snappy ease-out for closing the dialog back into its card slot on desktop. */
@@ -87,7 +87,7 @@ export function TitleDialog({
       const frames = samples(OPEN_OMEGA, OPEN_MS);
       const P: Rect = { x: from.x, y: from.y, w: from.w, h: from.h };
       track(
-        play(
+        ...playSplit(
           el,
           frames.map(({ offset, p }) => {
             const rad = lerp(from.radius, dlgRadius, p);
@@ -198,7 +198,7 @@ export function TitleDialog({
       const fromRadius = lerp(to.radius, dlgRadius, startFrac);
       const P: Rect = { x: to.x, y: to.y, w: to.w, h: to.h };
       anims.push(
-        play(
+        ...playSplit(
           el,
           frames.map(({ offset, p }) => {
             const rad = lerp(fromRadius, to.radius, p);

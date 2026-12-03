@@ -69,7 +69,7 @@ export function BrowsingPage({ section, openSection }: SectionProps) {
                 />
               </PickRow>
             )}
-            <SettingRow id="language" caption={data.tmdbKey ? undefined : "Needs a TMDB key (Services → Artwork and episode info)"} />
+            <SettingRow id="language" caption={!data.tmdbKey ? "Needs a TMDB key (Services → Artwork and episode info)" : data.tmdbEnabled === false ? "TMDB is turned off (Services → Artwork and episode info)" : undefined} />
           </Card>
           <Card title="Family">
             {/* A restricted profile's limit is its own, set in its edit sheet behind a PIN. */}

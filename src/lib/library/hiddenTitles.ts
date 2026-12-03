@@ -1,4 +1,3 @@
-import { useMemo } from "react";
 import { getPrefs, setPrefs, usePref } from "../settings/prefs";
 import type { ContentType, MetaPreview } from "../types";
 
@@ -76,16 +75,30 @@ export function onTitleHidden(listener: (item: MetaPreview) => void) {
   return () => void hiddenListeners.delete(listener);
 }
 
+// Module-level cache keyed by raw pref string so 20+ mounted shelves share one parse + Set instead of repeating JSON.parse + sort per shelf.
+let cachedRaw: string | undefined;
+let cachedList: HiddenTitle[] = [];
+let cachedIdSet: ReadonlySet<string> = new Set();
+
+function parsedHidden(raw: string): { list: HiddenTitle[]; ids: ReadonlySet<string> } {
+  if (raw !== cachedRaw) {
+    cachedRaw = raw;
+    cachedList = readHiddenTitles(raw);
+    cachedIdSet = new Set(cachedList.map((h) => h.id));
+  }
+  return { list: cachedList, ids: cachedIdSet };
+}
+
 /** The hidden titles, newest first. */
 export function useHiddenTitles(): HiddenTitle[] {
   const hiddenTitles = usePref("hiddenTitles");
-  return useMemo(() => readHiddenTitles(hiddenTitles), [hiddenTitles]);
+  return parsedHidden(hiddenTitles).list;
 }
 
 /** The hidden titles' ids. */
 export function useHiddenIds(): ReadonlySet<string> {
-  const list = useHiddenTitles();
-  return useMemo(() => new Set(list.map((h) => h.id)), [list]);
+  const hiddenTitles = usePref("hiddenTitles");
+  return parsedHidden(hiddenTitles).ids;
 }
 
 export const useIsHidden = (id: string) => useHiddenIds().has(id);

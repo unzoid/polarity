@@ -167,6 +167,7 @@ pub fn similar(seed: &MetaPreview, lists: &[Vec<MetaPreview>], day: u64) -> Vec<
     let words = SummaryWords::new(lists.iter().flatten().chain([seed]));
     let seed_words = words.vector(seed);
     let seed_year = year(seed);
+    let seed_norm = seed_words.values().map(|x| x * x).sum::<f64>().sqrt();
     let mut best: std::collections::HashMap<&str, (f64, &MetaPreview)> = std::collections::HashMap::new();
     for list in lists {
         let n = list.len().max(1) as f64;
@@ -175,14 +176,24 @@ pub fn similar(seed: &MetaPreview, lists: &[Vec<MetaPreview>], day: u64) -> Vec<
                 continue;
             }
             let shared = m.genres.iter().filter(|g| want.iter().any(|w| w.eq_ignore_ascii_case(g))).count();
-            let summary = words.cosine(&seed_words, &words.vector(m));
+            // Both franchise and non-franchise matches require at least one shared genre (and non-empty want for non-franchise).
+            if shared == 0 {
+                continue;
+            }
+            let same_root = crate::similar::same_root(&root, &m.name);
+            let passes_genres = !want.is_empty()
+                && !(want.len() >= 2 && shared < 2 && want[0] != m.genres.first().map_or("", String::as_str));
+            if !same_root && !passes_genres {
+                continue;
+            }
+            let summary = if seed_norm == 0.0 {
+                0.0
+            } else {
+                words.cosine_with_norm(&seed_words, seed_norm, &words.vector(m))
+            };
             // Named after the seed and about the same things, so not a namesake.
-            let franchise = crate::similar::same_root(&root, &m.name) && shared > 0 && summary >= 0.08;
-            if !franchise
-                && (want.is_empty()
-                    || shared == 0
-                    || (want.len() >= 2 && shared < 2 && want[0] != m.genres.first().map_or("", String::as_str)))
-            {
+            let franchise = same_root && summary >= 0.08;
+            if !franchise && !passes_genres {
                 continue;
             }
             let overlap = if want.is_empty() { 0.0 } else { shared as f64 / want.len() as f64 };
@@ -251,9 +262,13 @@ impl SummaryWords {
         v
     }
 
-    fn cosine(&self, a: &std::collections::HashMap<String, f64>, b: &std::collections::HashMap<String, f64>) -> f64 {
-        let norm = |v: &std::collections::HashMap<String, f64>| v.values().map(|x| x * x).sum::<f64>().sqrt();
-        let (na, nb) = (norm(a), norm(b));
+    fn cosine_with_norm(
+        &self,
+        a: &std::collections::HashMap<String, f64>,
+        na: f64,
+        b: &std::collections::HashMap<String, f64>,
+    ) -> f64 {
+        let nb = b.values().map(|x| x * x).sum::<f64>().sqrt();
         if na == 0.0 || nb == 0.0 {
             return 0.0;
         }

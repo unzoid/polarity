@@ -11,7 +11,6 @@ mod disk;
 mod downloads;
 mod episode_ratings;
 mod external_player;
-mod imdb;
 mod introdb;
 mod keychain;
 mod letterboxd;
@@ -35,6 +34,7 @@ mod stremio_links;
 mod sync;
 mod torrent;
 mod trailers;
+mod yt_embed;
 
 use std::sync::{Arc, Mutex, RwLock};
 
@@ -69,6 +69,8 @@ pub struct AppState {
     pub anime_lists: polar_anime::AnimeLists,
     /// Show-first anime catalog, seasonal feeds, schedules and characters (Jikan + disk cache).
     pub anime_catalog: polar_anime::AnimeCatalog,
+    /// Local <2 ms hybrid natural-language search index (`polar-search-v1.bin` in cache).
+    pub smart_search: polar_index::SmartSearch,
     /// Logos and backdrops fetched for measuring where CORS refuses them (#354).
     pub pictures: polar_addon::pictures::Pictures,
 }
@@ -138,7 +140,8 @@ fn store_saver(store: Arc<Mutex<store::Store>>, vault: Arc<Mutex<keychain::Vault
 
 pub fn index_config(settings: &store::Settings) -> IndexConfig {
     IndexConfig {
-        tmdb_key: settings.tmdb_key.clone().or_else(|| std::env::var("TMDB_API_KEY").ok()),
+        // Turned off in Settings → Services: no TMDB at all, its key (or the environment's) left unused.
+        tmdb_key: settings.tmdb_enabled.then(|| settings.tmdb_key.clone().or_else(|| std::env::var("TMDB_API_KEY").ok())).flatten(),
         language: Some(settings.language.clone()),
         tmdb_modules: settings.tmdb_modules.clone(),
     }
@@ -271,13 +274,15 @@ pub fn run() {
                 ratings: ratings::RatingsClient::with_client(http.clone()),
                 fillers: polar_anime::Fillers::with_client(cache.clone(), http.clone()),
                 anime_lists: polar_anime::AnimeLists::with_client(cache.clone(), http.clone()),
-                anime_catalog: polar_anime::AnimeCatalog::with_client(cache.clone(), http),
+                anime_catalog: polar_anime::AnimeCatalog::with_client(cache.clone(), http.clone()),
+                smart_search: polar_index::SmartSearch::with_client(cache.clone(), http),
                 pictures: polar_addon::pictures::Pictures::default(),
             });
-            // Warm the local anime id/franchise index off the UI thread so the first Anime visit is instant.
+            // Warm the local anime id/franchise index and smart search index off the UI thread.
             let warm_handle = app.handle().clone();
             tauri::async_runtime::spawn(async move {
-                warm_handle.state::<AppState>().anime_lists.warm().await;
+                let st = warm_handle.state::<AppState>();
+                tokio::join!(st.anime_lists.warm(), st.smart_search.warm());
             });
             #[cfg(not(target_os = "ios"))]
             torrent::manage(app.handle(), cache);
@@ -304,6 +309,7 @@ pub fn run() {
             commands::recommend,
             commands::collection,
             commands::search,
+            commands::smart_search,
             commands::search_movies,
             commands::meta,
             commands::meta_display,
@@ -367,6 +373,7 @@ pub fn run() {
             commands::anime_cache,
             commands::anime_cache_clear,
             commands::trailer,
+            commands::youtube_embed_origin,
             dev_channel::dev_build_feed,
             keychain::keychain_get,
             keychain::keychain_set,

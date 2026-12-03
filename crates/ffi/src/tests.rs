@@ -253,3 +253,118 @@ fn player_options_are_the_iphones_and_fetch_nothing_by_themselves() {
     assert_eq!(get("cache"), Some("yes"));
     assert!(opts.iter().all(|o| !o.name.starts_with('-') && !o.value.is_empty()));
 }
+
+#[test]
+fn core_info_exposes_version_and_linked_crates() {
+    let info = core_info();
+    assert_eq!(info.version, env!("CARGO_PKG_VERSION"));
+    assert!(!info.target_os.is_empty());
+    assert!(!info.target_arch.is_empty());
+    assert!(info.crates.iter().any(|c| c == "polar-app"));
+    assert!(info.crates.iter().any(|c| c == "polar-player"));
+}
+
+#[test]
+fn polar_client_roundtrips_library_progress_vault_and_events() {
+    use std::collections::HashMap;
+    use std::sync::Mutex;
+
+    #[derive(Default)]
+    struct MemKeychain(Mutex<HashMap<String, Vec<u8>>>);
+    impl KeychainStore for MemKeychain {
+        fn get(&self, name: String) -> Result<Option<Vec<u8>>, KeychainError> {
+            Ok(self.0.lock().unwrap().get(&name).cloned())
+        }
+        fn set(&self, name: String, value: Vec<u8>) -> Result<(), KeychainError> {
+            self.0.lock().unwrap().insert(name, value);
+            Ok(())
+        }
+        fn delete(&self, name: String) -> Result<(), KeychainError> {
+            self.0.lock().unwrap().remove(&name);
+            Ok(())
+        }
+    }
+
+    #[derive(Default)]
+    struct Sink(Mutex<Vec<ClientEvent>>);
+    impl ClientEventSink for Sink {
+        fn on_event(&self, event: ClientEvent) {
+            self.0.lock().unwrap().push(event);
+        }
+    }
+
+    let root = dir("polar-client");
+    let paths = ClientPaths {
+        data_dir: root.join("data").to_string_lossy().into_owned(),
+        cache_dir: root.join("cache").to_string_lossy().into_owned(),
+        downloads_dir: root.join("downloads").to_string_lossy().into_owned(),
+    };
+    let keychain = Arc::new(MemKeychain::default());
+    let sink = Arc::new(Sink::default());
+
+    let client = PolarClient::new(paths.clone(), Some(keychain.clone()), Some(sink.clone())).unwrap();
+    assert!(!client.home_shelves().is_empty());
+    assert!(!client.browse_genres("movie".into()).is_empty());
+    assert_eq!(client.genre_of("sci fi".into()).as_deref(), Some("Sci-Fi"));
+
+    let saved = SavedTitle {
+        id: "tt0000001".into(),
+        kind: "movie".into(),
+        name: "Big Buck Bunny".into(),
+        poster: None,
+        added_at: 1000,
+    };
+    assert!(client.toggle_library(saved).unwrap());
+    assert!(client.in_library("tt0000001".into()));
+
+    let movie_resume = Resume {
+        meta_id: "tt0000001".into(),
+        video_id: "tt0000001".into(),
+        kind: "movie".into(),
+        name: "Big Buck Bunny".into(),
+        poster: None,
+        background: None,
+        season: None,
+        episode: None,
+        episode_title: None,
+        position: 240.0,
+        duration: 1500.0,
+        stream_json: String::new(),
+        updated_at: 0,
+    };
+    client.save_progress(movie_resume).unwrap();
+    client.set_tmdb(Some("TOKEN".into()), Some("en-US".into())).unwrap();
+    client.flush().unwrap();
+
+    assert_eq!(client.secrets_place(), SecretsPlace::Keychain);
+    let target = client.play_target_for_movie("tt0000001".into());
+    assert_eq!(target.kind, UpNextKind::Resume);
+    assert_eq!(target.resume_at, Some(240.0));
+
+    let events = sink.0.lock().unwrap().clone();
+    assert!(events.contains(&ClientEvent::LibraryChanged));
+    assert!(events.contains(&ClientEvent::SettingsChanged));
+
+    let reopened = PolarClient::new(paths, Some(keychain), None).unwrap();
+    assert!(reopened.in_library("tt0000001".into()));
+    assert_eq!(reopened.continue_watching().len(), 1);
+    assert_eq!(reopened.index_source(), "TMDB");
+}
+
+#[test]
+fn tune_options_maps_crates_player_presets() {
+    let opts = tune_options(PlayerTune {
+        dialogue_boost: true,
+        volume_leveling: true,
+        drc_profile: PlayerDrcProfile::LateNight,
+        deband: PlayerDebandMode::On,
+        hwdec: true,
+        audio_channels: 2,
+    });
+    let get = |k: &str| opts.iter().find(|o| o.name == k).map(|o| o.value.as_str());
+    assert!(get("af").unwrap_or("").contains("equalizer"));
+    assert!(get("af").unwrap_or("").contains("dynaudnorm"));
+    assert_eq!(get("ad-lavc-o"), Some("drc_scale=1"));
+    assert_eq!(get("deband"), Some("yes"));
+    assert_eq!(get("hwdec"), Some("videotoolbox-copy"));
+}

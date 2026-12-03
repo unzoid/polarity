@@ -542,7 +542,7 @@ export const SETTINGS: SettingDef[] = [
     title: "Torrent upload limit",
     keywords: "torrent bandwidth speed limit upload share mbps",
     bind: p("torrentUploadMbps"),
-    control: { kind: "number", min: 0, max: 100, step: 1, unit: "Mbit/s", zero: "No limit", tvStep: 2 },
+    control: { kind: "number", min: 0, max: 100, step: 1, unit: "Mbit/s", tvStep: 2 },
     tv: "Torrent Upload Limit",
   },
   {
@@ -1244,15 +1244,6 @@ export const SETTINGS: SettingDef[] = [
   },
   { id: "padNav", page: "controller", title: "Buttons while browsing", keywords: "controller gamepad buttons remap bindings dpad d-pad" },
   { id: "padPlayer", page: "controller", title: "Buttons in the player", keywords: "controller gamepad buttons remap bindings" },
-  {
-    id: "padPlayerVolume",
-    page: "controller",
-    title: "Up and down change the volume",
-    keywords: "controller gamepad dpad d-pad player",
-    bind: p("padPlayerVolume"),
-    control: toggle,
-    tv: "Up and Down Change Volume in the Player",
-  },
 
   // Add-ons
   { id: "addonsInstalled", page: "addons", title: "Installed", keywords: "add-ons addons remove" },

@@ -9,7 +9,7 @@ const CROP_W = 64;
 const CROP_H = 256;
 const FPS = 12;
 /** A faded copy (`fade`): new frames this often, each blended in over the last. */
-const FADE_FPS = 24;
+const FADE_FPS = 12;
 /** mpv frames come from snapshots; refresh slowly — it's out of focus anyway. */
 const SNAPSHOT_EVERY = 1500;
 
@@ -66,13 +66,28 @@ export function VideoBackdrop({
     const every = isMpv(media) ? SNAPSHOT_EVERY : 1000 / fps;
     let front = 0;
     let painted = 0;
+    // Cache crop geometry across video frames and refresh only on resize so 12fps paints don't trigger forced layouts.
+    let cachedCrop: CropBox | null = null;
+    const invalidateCrop = () => {
+      cachedCrop = null;
+    };
+    const ro = typeof ResizeObserver !== "undefined" ? new ResizeObserver(invalidateCrop) : null;
+    if (crop && ro) {
+      ro.observe(mark);
+      const playerEl = el.closest<HTMLElement>(".player") ?? document.querySelector<HTMLElement>(".player");
+      if (playerEl) ro.observe(playerEl);
+    }
+
     // The first frame marks the canvas ready: the CSS fades it in over the live
     // video only then, so opening never shows an empty (black) backdrop.
     const paint = (src: CanvasImageSource, srcW: number, srcH: number) => {
       const i = layers.length > 1 && painted > 0 ? 1 - front : front;
       const target = layers[i]!;
       const ctx = ctxs[i]!;
-      if (crop) paintCrop(target, ctx, src, srcW, srcH);
+      if (crop) {
+        if (!cachedCrop) cachedCrop = measureCrop(target);
+        if (cachedCrop) drawCrop(target, ctx, src, srcW, srcH, cachedCrop);
+      }
       // Overdraw by the blur radius so edges don't fade to transparent.
       else ctx.drawImage(src, -6, -6, W + 12, H + 12);
       if (layers.length > 1) {
@@ -102,6 +117,7 @@ export function VideoBackdrop({
       const t = window.setInterval(snap, SNAPSHOT_EVERY);
       return () => {
         stopped = true;
+        ro?.disconnect();
         window.clearInterval(t);
         delete mark.dataset.ready;
       };
@@ -142,6 +158,7 @@ export function VideoBackdrop({
     handle = requestAnimationFrame(loop);
     return () => {
       stopped = true;
+      ro?.disconnect();
       events.forEach((e) => video.removeEventListener(e, draw));
       if (rafMode) cancelAnimationFrame(handle);
       else video.cancelVideoFrameCallback(handle);
@@ -169,11 +186,21 @@ export function VideoBackdrop({
  * position there picks the crop. Layout offsets, not bounding rects: they ignore
  * the panel's slide-in transform and any interface zoom.
  */
-function paintCrop(el: HTMLCanvasElement, ctx: CanvasRenderingContext2D, src: CanvasImageSource, srcW: number, srcH: number) {
+interface CropBox {
+  player: HTMLElement;
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+  pw: number;
+  ph: number;
+}
+
+function measureCrop(el: HTMLCanvasElement): CropBox | null {
   // A menu in a portal (the dock's More and Cast) isn't inside the player: placed by where both are on screen.
   const host = el.closest<HTMLElement>(".player");
   const player = host ?? document.querySelector<HTMLElement>(".player");
-  if (!player || !srcW || !srcH) return;
+  if (!player) return null;
   let x = 0;
   let y = 0;
   let w = el.offsetWidth;
@@ -191,11 +218,17 @@ function paintCrop(el: HTMLCanvasElement, ctx: CanvasRenderingContext2D, src: Ca
     w = r.width;
     h = r.height;
   }
-  if (!w || !h) return;
+  if (!w || !h) return null;
+  return { player, x, y, w, h, pw: player.offsetWidth, ph: player.offsetHeight };
+}
+
+function drawCrop(el: HTMLCanvasElement, ctx: CanvasRenderingContext2D, src: CanvasImageSource, srcW: number, srcH: number, box: CropBox) {
+  if (!srcW || !srcH) return;
+  const { player, x, y, w, h, pw, ph } = box;
   const fill = player.dataset.fill === "true";
-  const scale = (fill ? Math.max : Math.min)(player.offsetWidth / srcW, player.offsetHeight / srcH);
-  const ox = (player.offsetWidth - srcW * scale) / 2;
-  const oy = (player.offsetHeight - srcH * scale) / 2;
+  const scale = (fill ? Math.max : Math.min)(pw / srcW, ph / srcH);
+  const ox = (pw - srcW * scale) / 2;
+  const oy = (ph - srcH * scale) / 2;
   // Overdraw by a few blur radii (in the panel's own px) so the edges stay opaque.
   const k = el.width / w;
   const m = 28 / k;

@@ -10,12 +10,16 @@
 //!   and lazy character details powered by Jikan v4 with persistent disk cache.
 
 pub mod anime_lists;
+pub mod aniskip;
 pub mod catalog;
 pub mod fillers;
+pub mod season_labels;
 
 pub use anime_lists::{AnimeKey, AnimeLists, AnimeMapping};
+pub use aniskip::{AniSkip, AniSkipSegments, SkipInterval};
 pub use catalog::{
     AnimeAiring, AnimeBrowsePage, AnimeBrowseQuery, AnimeCatalog, AnimeCharacter, AnimeExternalLink, AnimeHome,
     AnimeItem, AnimeRanking, AnimeRichDetails, AnimeShowInfo, AnimeTag, AnimeTitle, AnimeVoiceActor, JikanEpisode,
 };
 pub use fillers::{EpisodeFlags, Fillers, Source};
+pub use season_labels::{distinct_labels, filler_slug};

@@ -336,10 +336,23 @@ export function episodeMatcher(zip: AniZip | null | undefined, videos: Video[], 
 const airTime = (e: AniZipEpisode) => time(e.airDateUtc ?? e.airDate ?? e.airdate);
 const nearest = <T extends { n: number }>(anchors: T[], n: number) => anchors.reduce((best, a) => (Math.abs(a.n - n) < Math.abs(best.n - n) ? a : best));
 
+const orderedCache = new WeakMap<Video[], { ordered: Video[]; index: Map<string, number> }>();
+
+function orderedVideos(videos: Video[]) {
+  let hit = orderedCache.get(videos);
+  if (!hit) {
+    const ordered = videos.filter((v) => v.season > 0).sort((a, b) => a.season - b.season || a.episode - b.episode);
+    const index = new Map<string, number>();
+    for (let i = 0; i < ordered.length; i++) index.set(ordered[i].id, i);
+    hit = { ordered, index };
+    orderedCache.set(videos, hit);
+  }
+  return hit;
+}
+
 /** What {@link alignByAirDate} and {@link episodeMatcher} share: the episodes' offsets into the show, by air date. */
 function lineUp(eps: AniZipEpisode[], videos: Video[], now: number) {
-  const ordered = videos.filter((v) => v.season > 0).sort((a, b) => a.season - b.season || a.episode - b.episode);
-  const index = new Map(ordered.map((v, i) => [v.id, i]));
+  const { ordered, index } = orderedVideos(videos);
   // How far into the show an episode sits relative to its own number.
   const offsetOf = (ep: AniZipEpisode) => {
     const v = videoAiredWith(ep, ordered);

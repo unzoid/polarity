@@ -1,10 +1,10 @@
-import { memo, useCallback, useEffect, useRef, useState } from "react";
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { AlertCircle, Check, Filters, Info, Instant, Puzzle, Reset } from "./icons";
 import { useNavigation } from "../lib/router";
 import { openSettings, type PageId } from "../lib/settings";
 import { useMeta, usePartialStreams, useStreams } from "../lib/net";
 import { runtimeSeconds } from "../lib/format";
-import { airedAt, NO_TORRENT_ENGINE, READY_CHECKS, readinessNote, sourceKey, sourceRow, useReadiness, useSourceFilters, useTitleSettings } from "../lib/playback";
+import { airedAt, NO_TORRENT_ENGINE, READY_CHECKS, readinessNote, sourceKey, sourceRow, useReadiness, useSourceFilters, useTitleSettings, wantedTitleOf } from "../lib/playback";
 import { featuredMatchSummary, sourceBadges } from "../lib/playback/sources";
 import { torrentsPlayHere } from "../lib/platform";
 import type { ContentType, RankedStream, Readiness } from "../lib/types";
@@ -51,7 +51,8 @@ export function StreamList({
   const { settings } = useTitleSettings(type, videoId);
   // The title's length, for Best Match's bitrates: its meta is usually already loaded (the page behind this list).
   const { data: meta } = useMeta(type, videoId.replace(/:\d+:\d+$/, ""));
-  const f = useSourceFilters(data?.streams, settings, undefined, runtimeSeconds(meta?.runtime), airedAt(meta, videoId), meta?.details?.originalLanguage);
+  const wantedTitle = useMemo(() => wantedTitleOf(meta, videoId), [meta, videoId]);
+  const f = useSourceFilters(data?.streams, settings, undefined, runtimeSeconds(meta?.runtime), airedAt(meta, videoId), meta?.details?.originalLanguage, wantedTitle);
   // The first few sources in view get a look ahead of time (#21).
   const ready = useReadiness(f.view.slice(0, Math.min(f.matched, READY_CHECKS)).map(({ r }) => r));
   // A source's "i" panel (#229); on TV, the row's menu that leads to it.
@@ -67,7 +68,13 @@ export function StreamList({
       infoRef.current.info.show(
         s,
         sourceRow(s).title,
-        { filter: infoRef.current.f.filter, sort: infoRef.current.f.sort, match: infoRef.current.f.match(s), best: infoRef.current.f.bestMatch },
+        {
+          filter: infoRef.current.f.filter,
+          sort: infoRef.current.f.sort,
+          match: infoRef.current.f.match(s),
+          wrongTitle: infoRef.current.f.wrongTitle(s),
+          best: infoRef.current.f.bestMatch,
+        },
         anchor,
       ),
     [],
@@ -248,7 +255,13 @@ export function StreamList({
 
       {visibleOtherEpisodes.length > 0 && (
         <>
-          <div className="stream-group-label t-micro faint">Other Episodes</div>
+          <div className="stream-group-label t-micro faint">
+            {otherEpisodes.some((s) => s.otherEpisode) && otherEpisodes.some((s) => !!f.wrongTitle(s))
+              ? "Other Episodes & Titles"
+              : otherEpisodes.some((s) => !!f.wrongTitle(s))
+                ? "Other Titles"
+                : "Other Episodes"}
+          </div>
           {visibleOtherEpisodes.map((s) => (
             <StreamRow key={streamKey(s)} s={s} current={currentKey === streamKey(s)} readiness={ready.get(streamKey(s))} onPick={handlePick} onInfo={showInfo} onMenu={tv ? openMenu : undefined} />
           ))}

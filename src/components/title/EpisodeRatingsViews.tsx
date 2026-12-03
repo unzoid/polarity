@@ -71,7 +71,7 @@ function useHeight(ref: RefObject<HTMLElement | null>) {
  * one season at a time with its titles, votes and dates. One legend serves them all; any episode opens through
  * `onOpen`.
  */
-export function EpisodeRatingsViews({ grid, onOpen }: { grid: RatingGrid; onOpen: (v: Video) => void }) {
+export function EpisodeRatingsViews({ grid, onOpen, tv = false }: { grid: RatingGrid; onOpen: (v: Video) => void; tv?: boolean }) {
   const [view, setView] = useState<View>(savedView);
   const [axis, setAxis] = useState<Axis>(savedAxis);
   const [dir, setDir] = useState(1);
@@ -155,13 +155,13 @@ export function EpisodeRatingsViews({ grid, onOpen }: { grid: RatingGrid; onOpen
               transition={transition}
             >
               {view === "grid" ? (
-                <RatingsTable grid={grid} dialog legend={false} horizontal={axis === "horizontal"} onOpen={onOpen} />
+                <RatingsTable grid={grid} dialog legend={false} horizontal={axis === "horizontal"} onOpen={onOpen} tv={tv} />
               ) : view === "wrapped" ? (
-                <Wrapped grid={grid} onOpen={onOpen} />
+                <Wrapped grid={grid} onOpen={onOpen} tv={tv} />
               ) : view === "timeline" ? (
-                <Timeline grid={grid} onOpen={onOpen} />
+                <Timeline grid={grid} onOpen={onOpen} tv={tv} />
               ) : (
-                <EpisodeList grid={grid} onOpen={onOpen} />
+                <EpisodeList grid={grid} onOpen={onOpen} tv={tv} />
               )}
             </motion.div>
           </AnimatePresence>
@@ -178,9 +178,9 @@ const episodeName = (c: RatingCell) => `Season ${c.video.season}, episode ${c.vi
 const compact = new Intl.NumberFormat(undefined, { notation: "compact", maximumFractionDigits: 1 });
 
 /** Each season's episodes as tiles that wrap: the number and title on top, the rating large beneath. */
-function Wrapped({ grid, onOpen }: { grid: RatingGrid; onOpen: (v: Video) => void }) {
+function Wrapped({ grid, onOpen, tv }: { grid: RatingGrid; onOpen: (v: Video) => void; tv: boolean }) {
   return (
-    <div className="ratings-wrapped ratings-scroll">
+    <div className="ratings-wrapped ratings-scroll" data-nav-scroll={tv ? "center" : undefined}>
       {grid.rows.map((row) => (
         <section key={row.season} aria-label={`Season ${row.season}`}>
           <h3 className="ratings-season-head">
@@ -222,7 +222,7 @@ function Wrapped({ grid, onOpen }: { grid: RatingGrid; onOpen: (v: Video) => voi
 }
 
 /** One season at a time, picked from a menu: its episodes as rows with their rating, title, number, air date and votes. */
-function EpisodeList({ grid, onOpen }: { grid: RatingGrid; onOpen: (v: Video) => void }) {
+function EpisodeList({ grid, onOpen, tv }: { grid: RatingGrid; onOpen: (v: Video) => void; tv: boolean }) {
   const [season, setSeason] = useState(grid.rows[0]?.season ?? 1);
   const row = grid.rows.find((r) => r.season === season) ?? grid.rows[0];
   return (
@@ -230,6 +230,8 @@ function EpisodeList({ grid, onOpen }: { grid: RatingGrid; onOpen: (v: Video) =>
       <div className="ratings-list-head">
         <Dropdown
           label="Season"
+          // TV's own select, as the player's season picker there (the default one is drawn for a pointer).
+          size={tv ? "large" : "default"}
           value={String(row.season)}
           onChange={(v) => setSeason(Number(v))}
           options={grid.rows.map((r) => ({ value: String(r.season), label: `Season ${r.season}` }))}
@@ -243,7 +245,7 @@ function EpisodeList({ grid, onOpen }: { grid: RatingGrid; onOpen: (v: Video) =>
           </span>
         )}
       </div>
-      <ol className="ratings-list-rows ratings-scroll">
+      <ol className="ratings-list-rows ratings-scroll" data-nav-scroll={tv ? "center" : undefined}>
         {row.cells.map((cell, i) => (
           <li key={i}>
             <button type="button" className="ratings-list-row" disabled={!cell.released} onClick={() => onOpen(cell.video)}>
@@ -323,7 +325,7 @@ export function spacedLabels(centres: readonly number[], gap = LABEL_GAP): boole
  * room. The trendline (episodes only) is a moving average in the accent colour over a faint fill. Hovering a dot
  * names it; a dot opens its episode.
  */
-function Timeline({ grid, onOpen }: { grid: RatingGrid; onOpen: (v: Video) => void }) {
+function Timeline({ grid, onOpen, tv }: { grid: RatingGrid; onOpen: (v: Video) => void; tv: boolean }) {
   const [by, setBy] = useState<"episodes" | "seasons">("episodes");
   const [showTrend, setShowTrend] = useState(true);
   const [hover, setHover] = useState<number | null>(null);
@@ -385,7 +387,33 @@ function Timeline({ grid, onOpen }: { grid: RatingGrid; onOpen: (v: Video) => vo
           </label>
         )}
       </div>
-      <div className="ratings-timeline-plot">
+      <div
+        className="ratings-timeline-plot"
+        // On a TV the chart is one stop: left and right walk its points (each named as the pointer's are), OK opens one.
+        tabIndex={tv ? 0 : undefined}
+        role={tv ? "slider" : undefined}
+        aria-label={tv ? "Episode" : undefined}
+        aria-valuemin={tv ? 1 : undefined}
+        aria-valuemax={tv ? points.length : undefined}
+        aria-valuenow={tv ? (hover ?? 0) + 1 : undefined}
+        aria-valuetext={tv && hovered ? hovered.label : undefined}
+        onFocus={tv ? () => setHover((h) => h ?? 0) : undefined}
+        onBlur={tv ? () => setHover(null) : undefined}
+        onKeyDown={
+          tv
+            ? (e) => {
+                const step = e.key === "ArrowRight" ? 1 : e.key === "ArrowLeft" ? -1 : 0;
+                if (step) {
+                  e.preventDefault();
+                  setHover((h) => Math.max(0, Math.min(points.length - 1, (h ?? 0) + step)));
+                } else if ((e.key === "Enter" || e.key === " ") && hovered?.video) {
+                  e.preventDefault();
+                  onOpen(hovered.video);
+                }
+              }
+            : undefined
+        }
+      >
         <svg
           viewBox={`0 0 ${W} ${H}`}
           role="img"

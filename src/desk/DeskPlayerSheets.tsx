@@ -1,4 +1,4 @@
-import { Fragment, useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent, type PointerEvent, type ReactNode } from "react";
+import { Fragment, memo, useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent, type PointerEvent, type ReactNode } from "react";
 import { DownloadButton } from "../components/DownloadButton";
 import { Info, Instant } from "../components/icons";
 import { Img } from "../components/Img";
@@ -16,6 +16,9 @@ import type { useSourceFilters } from "../lib/playback";
 import { SLEEP_CHOICES, type SleepChoice } from "../lib/playback/sleepTimer";
 import type { ContentType, Meta, Progress, SubtitleStyle, Video } from "../lib/types";
 import { useLayer } from "../lib/ui";
+import { playSound } from "../tv/sounds";
+import { focusEl, KEY_DIRS, move, navigables, nearest } from "../tv/spatial";
+import { useTvMode } from "../tv/tvMode";
 import { IconPlayRing } from "../phone/icons";
 import {
   IconCheck,
@@ -128,7 +131,7 @@ function DeskSheet({
   onClose: () => void;
   instant?: boolean;
   expanded?: boolean;
-  children: ReactNode;
+  children: ReactNode | (() => ReactNode);
 }) {
   const root = useRef<HTMLDivElement>(null);
   const [mounted, setMounted] = useState(open);
@@ -144,19 +147,50 @@ function DeskSheet({
   }, [open, instant]);
 
   useLayer(root, open, onClose, { modal: true });
+  const tv = useTvMode();
 
-  // Swallow Space/Enter inside sheets so the player underneath never toggles playback on sheet keypresses.
+  // TV: the remote moves through the sheet as through any TV screen (spatial focus, held in the sheet), and it
+  // opens on what's chosen now (the episode playing, the subtitle on, the speed) rather than its Close.
   useEffect(() => {
-    if (!open || !shown) return;
+    if (!tv || !open) return;
+    const frame = requestAnimationFrame(() => {
+      const el = root.current;
+      if (!el) return;
+      const active = document.activeElement;
+      if (active instanceof HTMLElement && active !== el && el.contains(active)) return;
+      const chosen = el.querySelector<HTMLElement>('[role="slider"], [aria-checked="true"], [aria-current="true"]');
+      const target =
+        (chosen && (chosen.matches("button, [tabindex]") ? chosen : chosen.querySelector<HTMLElement>("button, [tabindex]"))) ??
+        navigables(el).find((n) => !n.classList.contains("dk-pl-sheet-close"));
+      if (target) focusEl(target, false);
+    });
     const onKey = (e: globalThis.KeyboardEvent) => {
-      if (e.key === " " || e.key === "Enter") {
-        const t = e.target as HTMLElement | null;
-        if (root.current?.contains(t)) e.stopPropagation();
+      const dir = KEY_DIRS[e.key];
+      const t = e.target as HTMLElement | null;
+      if (!dir || !root.current || !t) return;
+      // The season chooser's list opens beside the sheet (portalled): the arrows walk its seasons.
+      const list = t.closest<HTMLElement>('[role="listbox"]');
+      if (!list && !root.current.contains(t)) return;
+      // Sliders keep their arrows.
+      if (t.closest('[role="slider"], input[type="range"]')) return;
+      e.preventDefault();
+      e.stopPropagation();
+      if (list) {
+        const next = nearest(t, navigables(list), dir);
+        if (next) focusEl(next);
+        return playSound(next ? "move" : "edge");
       }
+      playSound(move(dir) ? "move" : "edge");
     };
     window.addEventListener("keydown", onKey, true);
-    return () => window.removeEventListener("keydown", onKey, true);
-  }, [open, shown]);
+    return () => {
+      cancelAnimationFrame(frame);
+      window.removeEventListener("keydown", onKey, true);
+    };
+  }, [tv, open]);
+
+  // Space and Enter inside a sheet are its rows' own: the player's keyboard leaves them be (usePlayerKeyboard), so
+  // they never toggle playback underneath, while the rows still hear them (a TV source row's held OK opens its menu).
 
   if (!shown) return null;
 
@@ -174,6 +208,7 @@ function DeskSheet({
       aria-label={label}
       tabIndex={-1}
       data-layer=""
+      data-nav-scope={tv ? "" : undefined}
       onPointerDown={(e) => {
         if (e.target === e.currentTarget && e.button === 0) {
           e.stopPropagation();
@@ -198,7 +233,7 @@ function DeskSheet({
             <IconPlayerClose size={side === "bottom" ? 19 : 21} stroke={1.75} />
           </button>
         </Tip>
-        {children}
+        {typeof children === "function" ? children() : children}
       </div>
     </div>
   );
@@ -271,8 +306,11 @@ function DeskSpeedSheet({
     if (i !== at) onChange(speeds[i]);
   };
 
-  useLayoutEffect(() => {
-    if (open) track.current?.focus({ preventScroll: true });
+  // A frame later: the sheet (useLayer) notes where focus was first, so closing it gives focus back to Speed.
+  useEffect(() => {
+    if (!open) return;
+    const frame = requestAnimationFrame(() => track.current?.focus({ preventScroll: true }));
+    return () => cancelAnimationFrame(frame);
   }, [open]);
 
   return (
@@ -436,6 +474,7 @@ function DeskTracksSheet({
       expanded={subSettingsOpen}
       onClose={onClose}
     >
+      {() => (
       <div
         key={subSettingsOpen ? "sub-style" : "tracks"}
         className="dk-pl-tracks"
@@ -524,7 +563,7 @@ function DeskTracksSheet({
               />
             </div>
           ) : (
-            <div ref={subListRef} className="dk-pl-tracks-scroll" role="radiogroup" aria-label="Subtitles">
+            <div ref={subListRef} className="dk-pl-tracks-scroll" data-nav-scroll="center" data-nav-group role="radiogroup" aria-label="Subtitles">
               {subOptions.length === 0 && subsLoading && <p className="dk-pl-empty">Loading…</p>}
               {subOptions.map((o) => {
                 const selected = o.id === subValue;
@@ -559,7 +598,7 @@ function DeskTracksSheet({
             <div className="dk-pl-tracks-head">
               <h2 className="dk-pl-tracks-title">Second Subtitles</h2>
             </div>
-            <div ref={secondListRef} className="dk-pl-tracks-scroll" role="radiogroup" aria-label="Second Subtitles">
+            <div ref={secondListRef} className="dk-pl-tracks-scroll" data-nav-scroll="center" data-nav-group role="radiogroup" aria-label="Second Subtitles">
               {subOptions.map((o) => {
                 const selected = o.id === secondSubValue;
                 return (
@@ -586,6 +625,7 @@ function DeskTracksSheet({
           </section>
         )}
       </div>
+      )}
     </DeskSheet>
   );
 }
@@ -652,6 +692,8 @@ function DeskEpisodesSheet({
 
   return (
     <DeskSheet open={open} side="right" kind="episodes" label={local ? "In this folder" : "Episodes"} media={media} instant={instant} onClose={onClose}>
+      {() => (
+      <>
       <div className="dk-pl-drawer-head">
         {local ? (
           <h2 className="dk-pl-drawer-title">In this folder</h2>
@@ -683,7 +725,7 @@ function DeskEpisodesSheet({
           )}
         </div>
 
-        <div ref={listRef} className="dk-pl-ep-scroll">
+        <div ref={listRef} className="dk-pl-ep-scroll" data-nav-scroll="center" data-nav-group>
           {local ? (
             <div className="dk-pl-simple-list" role="radiogroup" aria-label="In this folder">
               {folderItems.map((o) => {
@@ -770,6 +812,8 @@ function DeskEpisodesSheet({
             </ol>
           )}
         </div>
+      </>
+      )}
       </DeskSheet>
   );
 }
@@ -806,6 +850,8 @@ function DeskSourcesSheet({
   const [limit, setLimit] = useState(minVisible);
   const listRef = useRef<HTMLDivElement>(null);
   const sentinelRef = useRef<HTMLDivElement>(null);
+  // TV: the filters as rows of chips the remote can walk (as TV's own Sources), not a popover.
+  const tv = useTvMode();
 
   useEffect(() => {
     setLimit((prev) => (prev < minVisible ? minVisible : options.length <= INITIAL_SOURCES ? minVisible : prev));
@@ -829,18 +875,20 @@ function DeskSourcesSheet({
 
   return (
     <DeskSheet open={open} side="right" kind="sources" label="Sources" media={media} instant={instant} onClose={onClose}>
+      {() => (
+      <>
       <div className="dk-pl-drawer-head dk-pl-sources-head">
         <h2 className="dk-pl-drawer-title">Sources</h2>
         <div className="dk-pl-sources-filters">
           <SourceFilterBar
             f={sourceFilters}
-            tv={false}
+            tv={tv}
             note={hiddenSources > 0 ? `${hiddenSources} more hidden by Settings → Sources` : undefined}
           />
         </div>
       </div>
 
-      <div ref={listRef} className="dk-pl-ep-scroll dk-pl-sources-scroll" role="radiogroup" aria-label="Sources">
+      <div ref={listRef} className="dk-pl-ep-scroll dk-pl-sources-scroll" data-nav-scroll="center" data-nav-group role="radiogroup" aria-label="Sources">
         {options.length === 0 && empty && <p className="dk-pl-empty">{empty}</p>}
         {shown.map((o) => (
           <Fragment key={o.id}>
@@ -856,6 +904,8 @@ function DeskSourcesSheet({
           </div>
         )}
       </div>
+      </>
+      )}
     </DeskSheet>
   );
 }
@@ -932,7 +982,7 @@ function DeskSleepSheet({
       <div className="dk-pl-drawer-head">
         <h2 className="dk-pl-drawer-title">Sleep Timer</h2>
       </div>
-      <div className="dk-pl-ep-scroll">
+      <div className="dk-pl-ep-scroll" data-nav-scroll="center" data-nav-group>
         <div className="dk-pl-simple-list" role="radiogroup" aria-label="Sleep Timer">
           {choices.map((c) => {
             const selected = c.id === choice;
@@ -982,7 +1032,7 @@ function DeskPartySheet({
       <div className="dk-pl-drawer-head">
         <h2 className="dk-pl-drawer-title">Watch Party</h2>
       </div>
-      <div className="dk-pl-ep-scroll">{panel}</div>
+      <div className="dk-pl-ep-scroll" data-nav-scroll="center" data-nav-group>{panel}</div>
     </DeskSheet>
   );
 }
@@ -1054,7 +1104,7 @@ export interface DeskPlayerSheetsProps {
   partyPanel: ReactNode;
 }
 
-export function DeskPlayerSheets(props: DeskPlayerSheetsProps) {
+export const DeskPlayerSheets = memo(function DeskPlayerSheets(props: DeskPlayerSheetsProps) {
   const { media, options, instant, onClose } = props;
   return (
     <>
@@ -1150,4 +1200,4 @@ export function DeskPlayerSheets(props: DeskPlayerSheetsProps) {
       )}
     </>
   );
-}
+});

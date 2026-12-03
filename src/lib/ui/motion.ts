@@ -48,3 +48,18 @@ export function project(velocity: number, decelerationRate = 0.998) {
 export function rubberband(overshoot: number, dimension: number, constant = 0.55) {
   return (overshoot * dimension * constant) / (dimension + constant * Math.abs(overshoot));
 }
+
+/** The properties a browser can run on the compositor, off the main thread. */
+const COMPOSITED = new Set(["offset", "transform", "opacity", "filter"]);
+
+/**
+ * `frames` as one animation of what the compositor can run (transform, opacity, filter) and, when there's anything
+ * else (a morph's border-radius or clip-path), a second one of that. One property the compositor can't run keeps
+ * the whole of an animation on the main thread, where the page mounting under a morph drops its frames; split, only
+ * the corners wait on the main thread and the movement stays smooth.
+ */
+export function splitComposited(frames: Keyframe[]): Keyframe[][] {
+  const pick = (keep: (k: string) => boolean) => frames.map((f) => Object.fromEntries(Object.entries(f).filter(([k]) => keep(k))) as Keyframe);
+  const rest = pick((k) => k === "offset" || !COMPOSITED.has(k));
+  return rest.some((f) => Object.keys(f).length > 1) ? [pick((k) => COMPOSITED.has(k)), rest] : [frames];
+}

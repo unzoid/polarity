@@ -25,16 +25,23 @@ export function pendingImages(root: Element): HTMLImageElement[] {
  */
 export function imagesSettled(root: Element, cap: number): Promise<void> {
   return new Promise((resolve) => {
-    if (!pendingImages(root).length) return resolve();
+    const waiting = new Set(pendingImages(root));
+    if (!waiting.size) return resolve();
+    let settled = false;
     const done = () => {
+      if (settled) return;
+      settled = true;
       root.removeEventListener("load", check, true);
       root.removeEventListener("error", check, true);
       window.clearTimeout(timer);
       resolve();
     };
-    const check = () => {
-      // The picture that just settled still reads as loading inside its own event.
-      queueMicrotask(() => !pendingImages(root).length && done());
+    const check = (e: Event) => {
+      const target = e.target;
+      if (target instanceof HTMLImageElement) waiting.delete(target);
+      // Fast path: prune any images that already finished without triggering getBoundingClientRect().
+      for (const img of waiting) if (img.complete) waiting.delete(img);
+      if (!waiting.size) queueMicrotask(done);
     };
     const timer = window.setTimeout(done, cap);
     root.addEventListener("load", check, true);

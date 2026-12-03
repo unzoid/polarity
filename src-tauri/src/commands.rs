@@ -137,13 +137,122 @@ pub struct SearchResults {
     people: Vec<polar_index::PersonHit>,
 }
 
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SmartSearchItem {
+    pub preview: MetaPreview,
+    /// `"movie"`, `"series"`, or `"anime"`.
+    pub media_type: String,
+    pub score: f32,
+    pub exact_title: bool,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SmartSearchResponse {
+    pub hits: Vec<SmartSearchItem>,
+    /// `"exact"`, `"fuzzy"`, or `"semantic"`.
+    pub mode: String,
+    pub corrected_title: Option<String>,
+    pub signals: Vec<polar_index::SmartSignal>,
+    pub elapsed_ms: f32,
+}
+
+/// Instant (< 3 ms, zero network) local semantic + typo-tolerant search across movies, series, and anime.
+#[tauri::command]
+pub async fn smart_search(
+    state: State<'_, AppState>,
+    query: String,
+    limit: Option<usize>,
+) -> Result<SmartSearchResponse> {
+    let top_k = limit.unwrap_or(36).clamp(1, 60);
+    let out = state.smart_search.search_detailed(&query, top_k).await;
+    let hits = out
+        .hits
+        .into_iter()
+        .map(|h| {
+            let preview = h.to_meta_preview();
+            SmartSearchItem {
+                preview,
+                media_type: h.media_type,
+                score: h.score,
+                exact_title: h.exact_title,
+            }
+        })
+        .collect();
+    Ok(SmartSearchResponse {
+        hits,
+        mode: out.mode,
+        corrected_title: out.corrected_title,
+        signals: out.signals,
+        elapsed_ms: out.elapsed_ms,
+    })
+}
+
+fn merge_smart_and_live(
+    smart: Vec<MetaPreview>,
+    live: Vec<MetaPreview>,
+    smart_first: bool,
+) -> Vec<MetaPreview> {
+    use std::collections::{HashMap, HashSet};
+    if smart.is_empty() {
+        return live;
+    }
+    let live_by_id: HashMap<String, MetaPreview> =
+        live.iter().cloned().map(|m| (m.id.clone(), m)).collect();
+    let mut seen = HashSet::new();
+    let mut out = Vec::with_capacity(live.len() + smart.len());
+
+    if smart_first {
+        for s in smart {
+            if seen.insert(s.id.clone()) {
+                // Prefer live TMDB/Cinemeta artwork & ratings when the same IMDb id came back.
+                out.push(live_by_id.get(&s.id).cloned().unwrap_or(s));
+            }
+        }
+        for l in live {
+            if seen.insert(l.id.clone()) {
+                out.push(l);
+            }
+        }
+    } else {
+        let live_len = live.len();
+        for l in live {
+            if seen.insert(l.id.clone()) {
+                out.push(l);
+            }
+        }
+        if live_len < 6 {
+            for s in smart {
+                if seen.insert(s.id.clone()) {
+                    out.push(s);
+                }
+            }
+        }
+    }
+    out
+}
+
 #[tauri::command]
 pub async fn search(state: State<'_, AppState>, query: String) -> Result<SearchResults> {
     let ix: Arc<Indexer> = state.indexer();
-    let (movies, series, people) =
-        tokio::join!(ix.search("movie", &query), ix.search("series", &query), ix.search_people(&query));
-    // Partial results beat a dead search: only fail when neither movies nor series answered.
-    let (movies, series) = match (movies, series) {
+    let (movies, series, people, smart_hits) = tokio::join!(
+        ix.search("movie", &query),
+        ix.search("series", &query),
+        ix.search_people(&query),
+        state.smart_search.search(&query, 36),
+    );
+    let mut smart_movies = Vec::new();
+    let mut smart_series = Vec::new();
+    for hit in smart_hits {
+        match hit.media_type.as_str() {
+            "movie" => smart_movies.push(hit.to_meta_preview()),
+            "series" => smart_series.push(hit.to_meta_preview()),
+            _ => {}
+        }
+    }
+    // Partial results beat a dead search: only fail when neither live nor local smart search answered.
+    let (live_movies, live_series) = match (movies, series) {
         (Ok(m), Ok(s)) => (m, s),
         (Ok(m), Err(e)) => {
             tracing::warn!("series search failed, returning movies only: {e}");
@@ -153,8 +262,17 @@ pub async fn search(state: State<'_, AppState>, query: String) -> Result<SearchR
             tracing::warn!("movie search failed, returning series only: {e}");
             (Vec::new(), s)
         }
-        (Err(e), Err(_)) => return Err(e.into()),
+        (Err(e), Err(_)) => {
+            if smart_movies.is_empty() && smart_series.is_empty() {
+                return Err(e.into());
+            }
+            tracing::warn!("upstream search failed, serving local smart search hits: {e}");
+            (Vec::new(), Vec::new())
+        }
     };
+    let smart_first = polar_index::should_lead_with_smart(&query, &live_movies, &live_series);
+    let movies = merge_smart_and_live(smart_movies, live_movies, smart_first);
+    let series = merge_smart_and_live(smart_series, live_series, smart_first);
     let people = people.unwrap_or_else(|e| {
         tracing::warn!("people search failed: {e}");
         Vec::new()
@@ -761,6 +879,7 @@ pub fn settings_set(state: State<'_, AppState>, mut settings: Settings) -> Resul
     let rebuild = {
         let store = state.store.locked();
         store.data.settings.tmdb_key != settings.tmdb_key
+            || store.data.settings.tmdb_enabled != settings.tmdb_enabled
             || store.data.settings.language != settings.language
             || store.data.settings.tmdb_modules != settings.tmdb_modules
     };
@@ -929,7 +1048,8 @@ pub async fn mal_token(state: State<'_, AppState>, form: Vec<(String, String)>) 
 pub async fn ratings(state: State<'_, AppState>, ty: String, id: String) -> Result<crate::ratings::Ratings> {
     let (mdblist, omdb, providers) = {
         let s = &state.store.locked().data.settings;
-        let key = |k: &Option<String>| k.as_deref().map(str::trim).filter(|k| !k.is_empty()).map(str::to_owned);
+        // Turned off in Settings → Services: no keys, so no scores (the keys themselves stay saved).
+        let key = |k: &Option<String>| k.as_deref().map(str::trim).filter(|k| s.ratings_enabled && !k.is_empty()).map(str::to_owned);
         (key(&s.mdblist_key), key(&s.omdb_key), s.ratings_providers.clone())
     };
     let mut r = state.ratings.get(&id, &ty, mdblist.as_deref(), omdb.as_deref()).await;
@@ -989,6 +1109,14 @@ pub async fn trailer(imdb_id: String) -> Option<crate::trailers::Trailer> {
     crate::trailers::imdb_trailer(&imdb_id).await
 }
 
+/// Loopback HTTP origin (`http://127.0.0.1:<port>`) for embedding YouTube on non-HTTP(S)
+/// webview origins (`tauri://localhost` on macOS/Linux) so WKWebView sends a valid HTTP Referer
+/// and avoids YouTube Error 153.
+#[tauri::command]
+pub async fn youtube_embed_origin() -> Result<String> {
+    crate::yt_embed::origin().await.map_err(CmdError::Other)
+}
+
 /// An anime's filler and recap episodes by MAL id (Jikan, then
 /// animefillerlist.com by `slugs`), cached on disk for a day.
 #[tauri::command]
@@ -1033,7 +1161,10 @@ pub async fn anime_cache(state: State<'_, AppState>) -> Result<CacheInfo> {
     let dir = state.fillers.path().parent().map(|d| d.display().to_string()).unwrap_or_default();
     Ok(CacheInfo {
         path: dir,
-        bytes: state.fillers.size().await + state.anime_lists.size().await + state.anime_catalog.size().await,
+        bytes: state.fillers.size().await
+            + state.anime_lists.size().await
+            + state.anime_catalog.size().await
+            + state.smart_search.size().await,
     })
 }
 
@@ -1043,6 +1174,7 @@ pub async fn anime_cache_clear(state: State<'_, AppState>) -> Result<()> {
     state.fillers.clear().await;
     state.anime_lists.clear().await;
     state.anime_catalog.clear().await;
+    state.smart_search.clear().await;
     Ok(())
 }
 
@@ -1244,6 +1376,99 @@ pub async fn anime_browse(
     query: polar_anime::AnimeBrowseQuery,
 ) -> Result<polar_anime::AnimeBrowsePage> {
     let indexer = state.indexer();
+    let search_q = Some(query.search.trim()).filter(|s| !s.is_empty());
+    let is_first_page = query.page <= 1;
+
+    if let (Some(q), true) = (search_q, is_first_page) {
+        // Check direct query first so typos like "atark on titan" match via fuzzy title guard
+        // before falling back to an anime-scoped semantic search.
+        let direct = state.smart_search.search_detailed(q, 24).await;
+        let smart_future = async {
+            if (direct.mode == "fuzzy" || direct.mode == "exact")
+                && direct.hits.iter().any(|h| h.media_type == "anime")
+            {
+                direct.hits
+            } else {
+                let anime_q = format!("{q} anime");
+                state.smart_search.search(&anime_q, 24).await
+            }
+        };
+        let (live_res, smart_hits) = tokio::join!(
+            state.anime_catalog.browse(&query, &state.anime_lists),
+            smart_future,
+        );
+        let smart_previews: Vec<MetaPreview> = smart_hits
+            .into_iter()
+            .filter(|h| h.media_type == "anime")
+            .map(|h| h.to_meta_preview())
+            .collect();
+
+        let (live_items, has_next_page) = match live_res {
+            Ok(page) => (hydrate_anime_items(&indexer, page.items).await, page.has_next_page),
+            Err(e) => {
+                if smart_previews.is_empty() {
+                    return Err(CmdError::Upstream(e));
+                }
+                tracing::warn!("anime_browse upstream failed, using smart search fallback: {e}");
+                (Vec::new(), false)
+            }
+        };
+
+        if !smart_previews.is_empty() {
+            let live_as_previews: Vec<MetaPreview> = live_items
+                .iter()
+                .map(|a| MetaPreview {
+                    id: a.id.clone(),
+                    ty: a.ty.clone(),
+                    name: a.name.clone(),
+                    poster: a.poster.clone(),
+                    background: a.background.clone(),
+                    logo: a.logo.clone(),
+                    logos: a.logos.clone(),
+                    description: a.description.clone(),
+                    release_info: a.year.map(|y| y.to_string()),
+                    imdb_rating: a.score.map(|s| format!("{s:.1}")),
+                    genres: a.genres.clone(),
+                    certification: a.certification.clone(),
+                })
+                .collect();
+            let smart_first = polar_index::should_lead_with_smart(q, &[], &live_as_previews);
+            if smart_first || live_items.len() < 4 {
+                let smart_anime = previews_to_anime_items(smart_previews, &state.anime_lists).await;
+                let smart_anime = hydrate_anime_items(&indexer, smart_anime).await;
+                let live_by_id: std::collections::HashMap<String, polar_anime::AnimeItem> =
+                    live_items.iter().cloned().map(|i| (i.id.clone(), i)).collect();
+                let mut seen = std::collections::HashSet::new();
+                let mut merged = Vec::with_capacity(live_items.len() + smart_anime.len());
+                if smart_first {
+                    for s in smart_anime {
+                        if seen.insert(s.id.clone()) {
+                            merged.push(live_by_id.get(&s.id).cloned().unwrap_or(s));
+                        }
+                    }
+                    for l in live_items {
+                        if seen.insert(l.id.clone()) {
+                            merged.push(l);
+                        }
+                    }
+                } else {
+                    for l in live_items {
+                        if seen.insert(l.id.clone()) {
+                            merged.push(l);
+                        }
+                    }
+                    for s in smart_anime {
+                        if seen.insert(s.id.clone()) {
+                            merged.push(s);
+                        }
+                    }
+                }
+                return Ok(polar_anime::AnimeBrowsePage { items: merged, has_next_page });
+            }
+        }
+        return Ok(polar_anime::AnimeBrowsePage { items: live_items, has_next_page });
+    }
+
     let page = state.anime_catalog.browse(&query, &state.anime_lists).await.map_err(CmdError::Upstream)?;
     let items = hydrate_anime_items(&indexer, page.items).await;
     Ok(polar_anime::AnimeBrowsePage { items, has_next_page: page.has_next_page })

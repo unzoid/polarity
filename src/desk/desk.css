@@ -11,6 +11,11 @@
   inherits: false;
   initial-value: #141414;
 }
+@property --dk-ring-angle {
+  syntax: "<angle>";
+  inherits: false;
+  initial-value: 180deg;
+}
 
 :root[data-desk-ui] {
   --pt: clamp(1px, calc(100vw / 1194), 1.5px);
@@ -92,6 +97,11 @@
 .dk-tab-page:not([data-shown="true"]):not([data-fading]) {
   visibility: hidden;
   content-visibility: hidden;
+}
+.dk-tab-page:not([data-active="true"]) *,
+.dk-tab-page:not([data-active="true"]) *::before,
+.dk-tab-page:not([data-active="true"]) *::after {
+  animation-play-state: paused !important;
 }
 .dk-tab-page:not([data-tab-key]) {
   visibility: visible;
@@ -677,14 +687,17 @@
   border: 0;
   border-radius: 50%;
   background: rgb(20 20 20 / 0.72);
-  -webkit-backdrop-filter: blur(12px);
-  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
   box-shadow: 0 4px 14px rgb(0 0 0 / 0.4), inset 0 0 0 1px rgb(255 255 255 / 0.12);
   color: #fff !important;
   cursor: pointer;
   opacity: 0;
   translate: 0 -50%;
-  transition: opacity 0.2s, background-color 0.15s;
+  transition: opacity 0.2s, background-color 0.15s, scale var(--dur-press) var(--ease-out);
+}
+.dk-pager:active {
+  scale: 0.95;
 }
 .dk-pager svg {
   width: calc(22 * var(--pt));
@@ -698,8 +711,11 @@
   rotate: 180deg;
 }
 @media (hover: hover) and (pointer: fine) {
-  .dk-strip-wrap:hover .dk-pager {
+  .dk-strip-wrap:hover .dk-pager,
+  .dk-pager:focus-visible {
     opacity: 1;
+    -webkit-backdrop-filter: blur(12px);
+    backdrop-filter: blur(12px);
   }
 }
 @media (hover: hover) and (pointer: fine) {
@@ -797,6 +813,9 @@
     box-shadow: 0 0 0 1px rgb(255 255 255 / 0.22) inset, 0 12px 28px rgb(0 0 0 / 0.42);
   }
 }
+.dk-cw:has(.dk-cw-art:active) {
+  transform: scale(0.975);
+}
 .dk-cw:has(:focus-visible) {
   outline: 2px solid var(--dk-accent);
   outline-offset: 2px;
@@ -821,12 +840,6 @@
   width: 100%;
   height: 100%;
   object-fit: cover;
-  transition: transform 240ms var(--ease-out);
-}
-@media (hover: hover) and (pointer: fine) {
-  .dk-cw:hover .dk-cw-img {
-    transform: scale(1.035);
-  }
 }
 .dk-cw-fallback {
   position: absolute;
@@ -2634,30 +2647,14 @@
   width: calc(28 * var(--pt));
   height: calc(28 * var(--pt));
   border-radius: 50%;
-  background: rgb(12 12 14 / 0.62);
-  -webkit-backdrop-filter: blur(10px);
-  backdrop-filter: blur(10px);
+  background: rgb(12 12 14 / 0.74);
   box-shadow: inset 0 0 0 1px rgb(255 255 255 / 0.14);
   color: #fff !important;
 }
 @media (hover: hover) and (pointer: fine) {
   .dk-ep-card .dk-ep-card-tools :is(button, a):hover {
-    width: calc(28 * var(--pt));
-    height: calc(28 * var(--pt));
-    border-radius: 50%;
-    background: rgb(12 12 14 / 0.62);
-    -webkit-backdrop-filter: blur(10px);
-    backdrop-filter: blur(10px);
-    box-shadow: inset 0 0 0 1px rgb(255 255 255 / 0.14);
-    color: #fff !important;
+    background: rgb(12 12 14 / 0.88);
   }
-}
-@media (hover: hover) and (pointer: fine) {
-  .dk-ep-card .dk-ep-card-tools :is(button, a):hover {
-    background: rgb(12 12 14 / 0.84);
-  }
-}
-@media (hover: hover) and (pointer: fine) {
   .dk-ep-card-tools {
     opacity: 0;
     transition: opacity 160ms var(--ease-out);
@@ -2675,6 +2672,9 @@
   .dk-ep-card:not([data-unreleased]) .dk-ep-still:hover {
     box-shadow: inset 0 0 0 1px rgb(255 255 255 / 0.22), 0 10px 26px rgb(0 0 0 / 0.38);
   }
+}
+.dk-ep-card:not([data-unreleased]) .dk-ep-still:not(:disabled):active {
+  transform: scale(0.97);
 }
 .dk-ep-card[data-up-next] .dk-ep-still {
   box-shadow: inset 0 0 0 1px rgb(255 255 255 / 0.16);
@@ -3044,12 +3044,17 @@
   border-radius: calc(10 * var(--pt));
   background: var(--dk-field);
   color: var(--text-2);
+  overflow: hidden;
   transition: box-shadow 0.15s;
+}
+.dk-field > :not(.dk-search-beam):not(.dk-search-done-ring) {
+  position: relative;
+  z-index: 1;
 }
 .dk-field:focus-within {
   box-shadow: 0 0 0 2px rgb(var(--ink) / 0.35);
 }
-.dk-field svg:first-child {
+.dk-field > svg {
   flex: none;
   width: calc(22 * var(--pt));
   height: calc(22 * var(--pt));
@@ -3319,54 +3324,6 @@
   height: 100%;
   background: var(--dk-accent);
 }
-.dk-my-empty {
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  gap: calc(14 * var(--pt));
-  margin: 0 var(--dk-gutter);
-  padding: calc(26 * var(--pt)) calc(20 * var(--pt));
-  background: rgb(var(--ink) / 0.07);
-  text-align: center;
-}
-.dk-my-empty p {
-  margin: 0;
-  font-size: calc(14 * var(--pt));
-}
-.dk-my-empty-btn {
-  height: calc(36 * var(--pt));
-  padding: 0 calc(20 * var(--pt));
-  border: 0;
-  border-radius: calc(4 * var(--pt));
-  background: #fff;
-  color: #000 !important;
-  font-size: calc(15 * var(--pt));
-  font-weight: 700;
-}
-@media (hover: hover) and (pointer: fine) {
-  .dk-my-empty-btn:hover {
-    background: rgb(255 255 255 / 0.85);
-  }
-}
-:root[data-scheme="light"] .dk-my-empty-btn {
-  background: #000;
-  color: #fff !important;
-}
-/* The quieter second way in under the button (Import from Letterboxd). */
-.dk-my-empty-link {
-  margin-top: calc(-6 * var(--pt));
-  padding: calc(4 * var(--pt)) calc(8 * var(--pt));
-  border: 0;
-  background: none;
-  color: var(--text-2);
-  font-size: calc(14 * var(--pt));
-  font-weight: 600;
-}
-@media (hover: hover) and (pointer: fine) {
-  .dk-my-empty-link:hover {
-    color: var(--text);
-  }
-}
 .dk-list-card {
   flex: none;
   display: flex;
@@ -3623,6 +3580,12 @@
 .dk-pushed-body {
   position: absolute;
   inset: 0;
+}
+/* Under a title dialog (or a person's page) the page shows through the blur: an inactive page is otherwise hidden
+   (shell.css), which would let the tab under it show instead while the dialog opens and closes. */
+.page.dk-pushed[data-seen-through] {
+  visibility: visible;
+  content-visibility: visible;
 }
 .dk-pagebar,
 .dk-screen-tab > .dk-bar {
@@ -3947,6 +3910,7 @@ html[data-os="mac"]:not([data-fullscreen]) .dk-dlg {
 }
 /* Polarity's recessed glass pill search bar: smoothly expands AND collapses on open/close (interruptible CSS transitions). */
 .dk-nav-search {
+  position: relative;
   display: flex;
   align-items: center;
   width: calc(40 * var(--pt));
@@ -3965,7 +3929,7 @@ html[data-os="mac"]:not([data-fullscreen]) .dk-dlg {
     box-shadow 180ms ease;
 }
 .dk-nav-search[data-open] {
-  width: clamp(210px, 22vw, 310px);
+  width: clamp(230px, 24vw, 340px);
   padding: 0 calc(8 * var(--pt)) 0 calc(4 * var(--pt));
   background: color-mix(in srgb, var(--tone-3) 84%, #242428);
   box-shadow:
@@ -3976,6 +3940,10 @@ html[data-os="mac"]:not([data-fullscreen]) .dk-dlg {
   box-shadow:
     inset 0 0.5px 1px rgb(0 0 0 / 0.35),
     inset 0 0 0 1px rgb(255 255 255 / 0.24);
+}
+.dk-nav-search > :not(.dk-search-beam):not(.dk-search-done-ring) {
+  position: relative;
+  z-index: 1;
 }
 :root[data-scheme="light"] .dk-nav-search[data-open] {
   background: #efeff2;
@@ -4654,22 +4622,6 @@ html[data-player="mpv"] .app[data-player-leaving="true"] .dk-main {
   text-align: center;
   color: var(--text-3);
 }
-.dk-dl-empty-icon {
-  display: grid;
-  place-items: center;
-  width: 52px;
-  height: 52px;
-  margin-bottom: 4px;
-  border-radius: 50%;
-  background: rgb(var(--ink) / 0.08);
-  color: var(--text-2);
-}
-.dk-dl-empty h2 {
-  margin: 0;
-  font-size: 17px;
-  font-weight: 650;
-  color: var(--text);
-}
 .dk-dl-empty p {
   margin: 0;
   font-size: 13.5px;
@@ -4875,12 +4827,6 @@ html[data-player="mpv"] .app[data-player-leaving="true"] .dk-main {
   width: 100%;
   height: 100%;
   object-fit: cover;
-  transition: transform 320ms cubic-bezier(0.23, 1, 0.32, 1);
-}
-@media (hover: hover) and (pointer: fine) {
-  .dk-lc:hover .dk-lc-img {
-    transform: scale(1.035);
-  }
 }
 .dk-lc-shade {
   position: absolute;
@@ -5017,9 +4963,7 @@ html[data-player="mpv"] .app[data-player-leaving="true"] .dk-main {
   height: calc(22 * var(--pt));
   padding: 0 calc(6 * var(--pt));
   border-radius: calc(6 * var(--pt));
-  background: rgb(10 10 14 / 0.76);
-  -webkit-backdrop-filter: blur(10px);
-  backdrop-filter: blur(10px);
+  background: rgb(10 10 14 / 0.84);
   box-shadow: 0 0 0 1px rgb(255 255 255 / 0.14) inset, 0 2px 8px rgb(0 0 0 / 0.45);
   color: #fff;
   font-size: calc(11.5 * var(--pt));
@@ -5038,9 +4982,7 @@ html[data-player="mpv"] .app[data-player-leaving="true"] .dk-main {
   height: calc(22 * var(--pt));
   padding: 0 calc(7 * var(--pt));
   border-radius: calc(6 * var(--pt));
-  background: rgb(10 10 14 / 0.74);
-  -webkit-backdrop-filter: blur(10px);
-  backdrop-filter: blur(10px);
+  background: rgb(10 10 14 / 0.84);
   box-shadow: 0 0 0 1px rgb(255 255 255 / 0.14) inset, 0 2px 8px rgb(0 0 0 / 0.45);
   color: #fff;
   font-size: calc(11 * var(--pt));
@@ -5061,9 +5003,7 @@ html[data-player="mpv"] .app[data-player-leaving="true"] .dk-main {
   max-width: calc(100% - calc(14 * var(--pt)));
   padding: calc(3 * var(--pt)) calc(7 * var(--pt));
   border-radius: calc(6 * var(--pt));
-  background: rgb(10 10 14 / 0.78);
-  -webkit-backdrop-filter: blur(10px);
-  backdrop-filter: blur(10px);
+  background: rgb(10 10 14 / 0.86);
   box-shadow: 0 0 0 1px rgb(255 255 255 / 0.14) inset;
   color: rgb(255 255 255 / 0.94);
   font-size: calc(11 * var(--pt));
@@ -5630,6 +5570,246 @@ html[data-player="mpv"] .app[data-player-leaving="true"] .dk-main {
   opacity: 0.72;
 }
 
+/* Accent-derived 3-stop spectrum for the search beam, completion ring spin, and ambient top aurora.
+   Always passed inline from accentSpectrum() (with pure accent fallback) so every accent stays lush and
+   cohesive with zero white cutoff and zero mismatched fallback colors. */
+.dk-nav-search,
+.dk-field,
+.dk-search-aurora {
+  --sp-cool: var(--sp-1, var(--accent-sp-1, var(--dk-accent)));
+  --sp-mid: var(--sp-2, var(--accent-sp-2, var(--dk-accent)));
+  --sp-warm: var(--sp-3, var(--accent-sp-3, var(--dk-accent)));
+}
+
+/* Bottom optical beam inside the search pill.
+   Uses one constant animation duration so it never jumps/teleports when fading in or out. */
+.dk-search-beam {
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  overflow: hidden;
+  pointer-events: none;
+  opacity: 0;
+  transition: opacity 640ms cubic-bezier(0.22, 1, 0.36, 1);
+  mask-image: linear-gradient(90deg, transparent 2%, #000 14%, #000 86%, transparent 98%);
+  -webkit-mask-image: linear-gradient(90deg, transparent 2%, #000 14%, #000 86%, transparent 98%);
+}
+/* Diffused upward glass bloom */
+.dk-search-beam::before {
+  content: "";
+  position: absolute;
+  left: -30%;
+  bottom: -10px;
+  width: 68%;
+  height: 26px;
+  border-radius: 50%;
+  background: radial-gradient(
+    ellipse at 50% 88%,
+    var(--sp-warm) 0%,
+    var(--sp-mid) 36%,
+    var(--sp-cool) 70%,
+    transparent 100%
+  );
+  filter: blur(11px);
+  opacity: 0.78;
+  will-change: transform;
+  animation: dk-beam-glide 1.25s cubic-bezier(0.45, 0.05, 0.55, 0.95) infinite alternate;
+}
+/* Crisp bottom specular rim */
+.dk-search-beam::after {
+  content: "";
+  position: absolute;
+  left: -30%;
+  bottom: 0;
+  width: 68%;
+  height: 1.5px;
+  background: linear-gradient(
+    90deg,
+    transparent 0%,
+    color-mix(in srgb, var(--sp-cool) 45%, transparent) 16%,
+    var(--sp-cool) 34%,
+    var(--sp-mid) 52%,
+    var(--sp-warm) 70%,
+    color-mix(in srgb, var(--sp-warm) 45%, transparent) 86%,
+    transparent 100%
+  );
+  opacity: 0.95;
+  will-change: transform;
+  animation: dk-beam-glide 1.25s cubic-bezier(0.45, 0.05, 0.55, 0.95) infinite alternate;
+}
+:is(.dk-nav-search, .dk-field)[data-phase="searching"] .dk-search-beam {
+  opacity: 1;
+  transition-duration: 240ms;
+}
+@keyframes dk-beam-glide {
+  from {
+    transform: translateX(0%);
+  }
+  to {
+    transform: translateX(135%);
+  }
+}
+:root[data-scheme="light"] .dk-search-beam::before {
+  opacity: 0.44;
+}
+:root[data-scheme="light"] .dk-search-beam::after {
+  opacity: 0.82;
+}
+
+/* One-shot 360° perimeter comet spin around the whole search pill when semantic search finishes.
+   Pure accent spectrum with feathered tail and nose — zero harsh white stop. */
+.dk-search-done-ring {
+  position: absolute;
+  inset: 0;
+  z-index: 2;
+  border-radius: inherit;
+  padding: 1.75px;
+  pointer-events: none;
+  background: conic-gradient(
+    from var(--dk-ring-angle),
+    transparent 0deg,
+    transparent 130deg,
+    color-mix(in srgb, var(--sp-cool) 35%, transparent) 180deg,
+    var(--sp-cool) 225deg,
+    var(--sp-mid) 275deg,
+    var(--sp-warm) 315deg,
+    color-mix(in srgb, var(--sp-warm) 45%, transparent) 340deg,
+    transparent 360deg
+  );
+  -webkit-mask:
+    linear-gradient(#000 0 0) content-box,
+    linear-gradient(#000 0 0);
+  -webkit-mask-composite: xor;
+  mask:
+    linear-gradient(#000 0 0) content-box,
+    linear-gradient(#000 0 0);
+  mask-composite: exclude;
+  animation: dk-ring-complete 960ms cubic-bezier(0.22, 0.88, 0.3, 1) both;
+}
+@keyframes dk-ring-complete {
+  0% {
+    --dk-ring-angle: 180deg;
+    opacity: 0;
+  }
+  14% {
+    opacity: 1;
+  }
+  70% {
+    opacity: 0.96;
+  }
+  100% {
+    --dk-ring-angle: 585deg;
+    opacity: 0;
+  }
+}
+
+/* Soft accent-spectrum aurora bleeding down from the top edge of the Search window while semantic search is active. */
+.dk-search > .dk-scroll {
+  z-index: 1;
+}
+.dk-search-aurora {
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  height: calc(300 * var(--pt));
+  z-index: 0;
+  pointer-events: none;
+  overflow: hidden;
+  opacity: 0;
+  transition: opacity 920ms cubic-bezier(0.22, 1, 0.36, 1);
+  mask-image: linear-gradient(to bottom, #000 0%, rgb(0 0 0 / 0.62) 44%, transparent 100%);
+  -webkit-mask-image: linear-gradient(to bottom, #000 0%, rgb(0 0 0 / 0.62) 44%, transparent 100%);
+}
+.dk-search-aurora[data-phase="searching"] {
+  opacity: 0.96;
+  transition-duration: 340ms;
+}
+.dk-search-aurora[data-phase="settled"] {
+  opacity: 0.44;
+  transition-duration: 920ms;
+}
+.dk-search-aurora::before,
+.dk-search-aurora::after {
+  content: "";
+  position: absolute;
+  top: -38%;
+  width: 72%;
+  height: 120%;
+  border-radius: 50%;
+  filter: blur(66px);
+  will-change: transform;
+}
+.dk-search-aurora::before {
+  left: -10%;
+  background: radial-gradient(
+    ellipse at 50% 45%,
+    color-mix(in srgb, var(--sp-cool) 28%, transparent) 0%,
+    color-mix(in srgb, var(--sp-mid) 20%, transparent) 48%,
+    transparent 76%
+  );
+  animation: dk-aurora-left 7.2s ease-in-out infinite alternate;
+}
+.dk-search-aurora::after {
+  right: -10%;
+  background: radial-gradient(
+    ellipse at 50% 45%,
+    color-mix(in srgb, var(--sp-warm) 26%, transparent) 0%,
+    color-mix(in srgb, var(--sp-mid) 18%, transparent) 50%,
+    transparent 76%
+  );
+  animation: dk-aurora-right 8.6s ease-in-out infinite alternate;
+}
+@keyframes dk-aurora-left {
+  from {
+    transform: translate3d(-6%, 0, 0) scale(1);
+  }
+  to {
+    transform: translate3d(26%, 5%, 0) scale(1.1);
+  }
+}
+@keyframes dk-aurora-right {
+  from {
+    transform: translate3d(6%, 0, 0) scale(1.06);
+  }
+  to {
+    transform: translate3d(-26%, 5%, 0) scale(0.96);
+  }
+}
+:root[data-scheme="light"] .dk-search-aurora[data-phase="searching"] {
+  opacity: 0.56;
+}
+:root[data-scheme="light"] .dk-search-aurora[data-phase="settled"] {
+  opacity: 0.28;
+}
+
+/* Quiet unboxed inline typo correction ("Showing results for Attack on Titan"). */
+.dk-search-correction {
+  margin: calc(12 * var(--pt)) var(--dk-gutter) 0;
+  color: var(--text-2);
+  font-size: calc(14 * var(--pt));
+  font-weight: 500;
+}
+.dk-search-correction button {
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--text);
+  font-weight: 650;
+  text-decoration: underline;
+  text-decoration-color: rgb(var(--ink) / 0.35);
+  text-underline-offset: 3px;
+  transition: text-decoration-color 140ms ease;
+}
+@media (hover: hover) and (pointer: fine) {
+  .dk-search-correction button:hover {
+    text-decoration-color: var(--text);
+  }
+}
+.dk-vibe-prompts {
+  padding-top: calc(4 * var(--pt));
+}
+
 /* A computer shows play glyphs on art only under the pointer. */
 @media (hover: hover) and (pointer: fine) {
   :is(.dk-ep-play, .dk-cw-play) {
@@ -5661,6 +5841,11 @@ html[data-player="mpv"] .app[data-player-leaving="true"] .dk-main {
     transition: opacity 140ms var(--ease-out);
   }
   .dk-search-view,
+  .dk-search-beam::before,
+  .dk-search-beam::after,
+  .dk-search-done-ring,
+  .dk-search-aurora::before,
+  .dk-search-aurora::after,
   .dk-sched-list,
   .dk-sec-tag {
     animation: none;

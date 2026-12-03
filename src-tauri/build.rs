@@ -19,6 +19,7 @@ fn main() {
             "src/macos/mpv_view.m",
             "src/macos/keychain_trust.m",
             "src/macos/power.m",
+            "src/macos/controller_battery.m",
             "src/apple/notes.m",
             "src/apple/now_playing.m",
         ],
@@ -46,7 +47,7 @@ fn main() {
         cc::Build::new().files(native).flag("-fobjc-arc").flag("-fmodules").compile("polar_native");
     }
     if os == "macos" {
-        for framework in ["Cocoa", "QuartzCore", "OpenGL", "Security", "UserNotifications", "MediaPlayer"] {
+        for framework in ["Cocoa", "QuartzCore", "OpenGL", "Security", "UserNotifications", "MediaPlayer", "GameController"] {
             println!("cargo:rustc-link-lib=framework={framework}");
         }
     }

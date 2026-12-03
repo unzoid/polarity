@@ -16,6 +16,7 @@ import { cropModeLabel, shortcutText, type CropMode } from "../lib/settings";
 import { useSimklTitle } from "../lib/simkl";
 import { useTraktRating } from "../lib/trakt";
 import type { ContentType, SeekTrack, SkipSegments, Video } from "../lib/types";
+import type { PlayerPadAction } from "../tv/padBindings";
 import {
   IconAirPlay,
   IconAudioSubs,
@@ -54,6 +55,12 @@ export interface DeskPlayerChromeProps {
   local: boolean;
   link?: string;
   ytId?: string;
+  /** TV mode: always full screen, no window controls, and the system's volume rather than the player's. */
+  tv?: boolean;
+  /** The controller button bound to the first of `actions` that has one (TV mode with a controller), else null. */
+  pad?: (...actions: PlayerPadAction[]) => ReactNode;
+  /** Whether a skip-intro/recap button is up: it takes the Skip-or-Next button's glyph from Next Episode. */
+  skipActive?: boolean;
   pinned: boolean;
   fullscreen: boolean;
   isDesktop: boolean;
@@ -190,6 +197,7 @@ export function DeskPlayerChrome(p: DeskPlayerChromeProps) {
                   {p.muted || p.volume === 0 ? <IconVolumeMuted size={22} /> : <IconVolume size={22} />}
                 </button>
               </Tip>
+              {!p.tv && (
               <span className="dk-pl-vol-pop">
                 <input
                   type="range"
@@ -203,6 +211,7 @@ export function DeskPlayerChrome(p: DeskPlayerChromeProps) {
                   style={{ "--value": `${((p.muted ? 0 : Math.min(p.volume, p.volumeTop)) / p.volumeTop) * 100}%` } as CSSProperties}
                 />
               </span>
+              )}
             </div>
           )}
 
@@ -351,7 +360,7 @@ export function DeskPlayerChrome(p: DeskPlayerChromeProps) {
             </MenuRoot>
           )}
 
-          {!p.fullscreen && <WindowControls pinned={p.pinned} />}
+          {!p.fullscreen && !p.tv && <WindowControls pinned={p.pinned} />}
         </div>
       </div>
 
@@ -445,6 +454,7 @@ export function DeskPlayerChrome(p: DeskPlayerChromeProps) {
               label={`Speed (${p.rate}x)`}
               active={p.options === "speed"}
               shortcut={shortcutText("speed")}
+              glyph={p.pad?.("speed")}
               onClick={() => p.onOpenSheet("speed")}
             />
           )}
@@ -454,6 +464,7 @@ export function DeskPlayerChrome(p: DeskPlayerChromeProps) {
               label={p.local ? "In this folder" : "Episodes"}
               active={p.options === "episodes"}
               shortcut={shortcutText("episodes")}
+              glyph={p.pad?.("episodes")}
               onClick={() => p.onOpenSheet("episodes")}
             />
           )}
@@ -463,6 +474,7 @@ export function DeskPlayerChrome(p: DeskPlayerChromeProps) {
               label="Audio & Subtitles"
               active={p.options === "tracks"}
               shortcut={shortcutText("tracks")}
+              glyph={p.pad?.("tracks")}
               onClick={() => p.onOpenSheet("tracks")}
             />
           )}
@@ -472,6 +484,7 @@ export function DeskPlayerChrome(p: DeskPlayerChromeProps) {
               label="Sources"
               active={p.options === "sources"}
               shortcut={shortcutText("sources")}
+              glyph={p.pad?.("sources")}
               onClick={() => p.onOpenSheet("sources")}
             />
           )}
@@ -480,6 +493,7 @@ export function DeskPlayerChrome(p: DeskPlayerChromeProps) {
               icon={<IconNextEpisode size={20} />}
               label={p.local ? "Next video" : "Next Episode"}
               shortcut={shortcutText("nextEpisode")}
+              glyph={p.skipActive ? null : p.pad?.("skipOrNext", "nextEpisode")}
               onClick={p.onPlayNext}
             />
           )}
@@ -490,6 +504,7 @@ export function DeskPlayerChrome(p: DeskPlayerChromeProps) {
               active={p.crop !== "fit"}
               tip={`Crop: ${cropModeLabel(p.crop)}`}
               shortcut={shortcutText("fill")}
+              glyph={p.pad?.("fill")}
               onClick={p.onCycleCrop}
             />
           )}
@@ -505,6 +520,7 @@ function DeskAction({
   active,
   tip,
   shortcut,
+  glyph,
   onClick,
 }: {
   icon: ReactNode;
@@ -512,6 +528,8 @@ function DeskAction({
   active?: boolean;
   tip?: string;
   shortcut?: string | null;
+  /** The controller button that does the same (TV mode with a controller). */
+  glyph?: ReactNode;
   onClick: () => void;
 }) {
   return (
@@ -524,6 +542,7 @@ function DeskAction({
       >
         {icon}
         <span>{label}</span>
+        {glyph}
       </button>
     </Tip>
   );

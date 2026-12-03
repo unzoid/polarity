@@ -20,6 +20,7 @@ import "./styles/ui/switch.css";
 import "./styles/ui/search-field.css";
 import "./styles/ui/text-field.css";
 import "./styles/ui/empty-state.css";
+import "./styles/ui/empty-scene.css";
 import "./styles/ui/skeleton.css";
 import "./styles/ui/toast.css";
 import "./styles/ui/menu.css";
@@ -38,15 +39,12 @@ import "./styles/import-playlist.css";
 import "./styles/pin.css";
 import "./styles/updates.css";
 import { installGamepad } from "./tv/gamepad";
-import { polyfillCountryFlagEmojis } from "country-flag-emoji-polyfill";
-import flagFont from "country-flag-emoji-polyfill/dist/TwemojiCountryFlags.woff2?url";
 
 // Windows has no flag emoji: 🇬🇧 shows as the letters "GB". Where flags don't draw (checked on a
 // canvas, so macOS, Linux and Android keep their own), a flags-only font is added, bundled with the
 // app; its @font-face covers only the flag characters, so every other glyph keeps the app's font.
 // Twemoji's flags, CC-BY 4.0; the polyfill MIT (docs/licensing.md).
-// The check draws emoji on a canvas, about 15 ms on the way to the first frame, and its answer only changes
-// with the web view: it's kept per user agent, and later starts add the same @font-face without checking.
+// Loaded lazily only on Windows so macOS, Linux, iOS and Android never download or parse the polyfill.
 if (os === "windows") {
   const FLAG_FONT = "Twemoji Country Flags";
   const key = "polar.flagFont";
@@ -58,17 +56,24 @@ if (os === "windows") {
     /* storage unavailable: check every time */
   }
   if (known === `1|${ua}`) {
-    const style = document.createElement("style");
-    // As the polyfill adds it: the flag characters only.
-    style.textContent = `@font-face { font-family: "${FLAG_FONT}"; unicode-range: U+1F1E6-1F1FF, U+1F3F4, U+E0062-E0063, U+E0065, U+E0067, U+E006C, U+E006E, U+E0073-E0074, U+E0077, U+E007F; src: url('${flagFont}') format('woff2'); font-display: swap; }`;
-    document.head.append(style);
+    void import("country-flag-emoji-polyfill/dist/TwemojiCountryFlags.woff2?url").then(({ default: flagFont }) => {
+      const style = document.createElement("style");
+      // As the polyfill adds it: the flag characters only.
+      style.textContent = `@font-face { font-family: "${FLAG_FONT}"; unicode-range: U+1F1E6-1F1FF, U+1F3F4, U+E0062-E0063, U+E0065, U+E0067, U+E006C, U+E006E, U+E0073-E0074, U+E0077, U+E007F; src: url('${flagFont}') format('woff2'); font-display: swap; }`;
+      document.head.append(style);
+    });
   } else if (known !== `0|${ua}`) {
-    const added = polyfillCountryFlagEmojis(FLAG_FONT, flagFont);
-    try {
-      localStorage.setItem(key, `${added ? 1 : 0}|${ua}`);
-    } catch {
-      /* checked again next time */
-    }
+    void Promise.all([
+      import("country-flag-emoji-polyfill"),
+      import("country-flag-emoji-polyfill/dist/TwemojiCountryFlags.woff2?url"),
+    ]).then(([{ polyfillCountryFlagEmojis }, { default: flagFont }]) => {
+      const added = polyfillCountryFlagEmojis(FLAG_FONT, flagFont);
+      try {
+        localStorage.setItem(key, `${added ? 1 : 0}|${ua}`);
+      } catch {
+        /* checked again next time */
+      }
+    });
   }
 }
 

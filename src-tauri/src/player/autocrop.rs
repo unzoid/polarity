@@ -48,10 +48,15 @@ pub(super) async fn panscan_fills(mpv: &Mpv) -> bool {
 }
 
 async fn crop_geometry(mpv: &Mpv) -> Option<CropGeometry> {
-    let params = mpv.request(json!(["get_property", "video-params"])).await.ok()?;
-    let osd = mpv.request(json!(["get_property", "osd-dimensions"])).await.ok()?;
-    let fps = mpv.request(json!(["get_property", "container-fps"])).await.ok().and_then(|f| f.as_f64());
-    let fill = panscan_fills(mpv).await;
+    let (params, osd, fps, fill) = tokio::join!(
+        mpv.request(json!(["get_property", "video-params"])),
+        mpv.request(json!(["get_property", "osd-dimensions"])),
+        mpv.request(json!(["get_property", "container-fps"])),
+        panscan_fills(mpv),
+    );
+    let params = params.ok()?;
+    let osd = osd.ok()?;
+    let fps = fps.ok().and_then(|f| f.as_f64());
     let int = |v: &Value, k: &str| v.get(k).and_then(Value::as_i64).filter(|n| *n > 0);
     Some(CropGeometry {
         size: (int(&params, "w")?, int(&params, "h")?),

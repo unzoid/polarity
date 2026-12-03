@@ -535,6 +535,7 @@ export function streams(): StreamsResult {
 
 export const settings: Settings = {
   tmdbKey: null,
+  tmdbEnabled: true,
   tmdbAnimeCatalogs: true,
   tmdbModules: {
     trailers: true,
@@ -591,6 +592,7 @@ export const settings: Settings = {
   sourceFiltersHide: false,
   mdblistKey: null,
   omdbKey: null,
+  ratingsEnabled: true,
   ratingsOnHero: false,
   ratingsProviders: {
     imdb: true,

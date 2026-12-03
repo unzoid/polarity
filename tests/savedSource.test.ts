@@ -28,6 +28,15 @@ test("a source saved for another title or episode is never gone on with (#394)",
   expect(savedSource({ ...want, stream: undefined }, want, answer)).toBeUndefined();
 });
 
+test("a saved source that turns out to be another episode or another title is never resumed", () => {
+  const saved = { ...want, stream: film };
+  const wrongEp = { ...ranked(film), otherEpisode: true };
+  expect(savedSource(saved, want, [wrongEp])).toBeUndefined();
+  const offered = ranked(film);
+  const wrongTitles = new Map([[offered, "Wrong Show"]]);
+  expect(savedSource(saved, want, [offered], wrongTitles)).toBeUndefined();
+});
+
 test("the episode's download it was last played from goes on without asking (#394)", () => {
   const file = { url: "file:///downloads/film.mkv" };
   expect(savedDownload({ ...want, stream: file }, want, file)).toBe(file);

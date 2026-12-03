@@ -43,9 +43,11 @@ pub struct Limits {
     pub cache_bytes: u64,
     /// Download speed cap in bytes per second; `None` = none.
     pub download_bps: Option<NonZeroU32>,
-    /// Upload speed cap in bytes per second; `None` = none. It stays in force
-    /// while a torrent is kept for sharing after its playback.
+    /// Upload speed cap in bytes per second; `None` = no rate cap (unless `disable_upload` is true).
+    /// Stays in force while a torrent is kept for sharing after its playback.
     pub upload_bps: Option<NonZeroU32>,
+    /// Disable uploading pieces to peers (0 Mbit/s upload limit).
+    pub disable_upload: bool,
     /// Keep sharing a torrent after its playback ends (until the app quits
     /// or the room is needed). Off: it stops and its files are deleted.
     pub keep_sharing: bool,
@@ -92,11 +94,19 @@ pub struct Options {
     pub listen: Option<SocketAddr>,
     pub initial_peers: Vec<SocketAddr>,
     pub metadata_timeout: Duration,
+    /// Refuse uploading pieces to peers (used when the user sets upload limit to 0 Mbit/s).
+    pub disable_upload: bool,
 }
 
 impl Default for Options {
     fn default() -> Self {
-        Options { dht: true, listen: None, initial_peers: Vec::new(), metadata_timeout: METADATA_TIMEOUT }
+        Options {
+            dht: true,
+            listen: None,
+            initial_peers: Vec::new(),
+            metadata_timeout: METADATA_TIMEOUT,
+            disable_upload: false,
+        }
     }
 }
 
@@ -163,6 +173,7 @@ impl Engine {
                 persistence: None,
                 listen: options.listen.map(|addr| ListenerOptions { listen_addr: addr, ..Default::default() }),
                 disable_local_service_discovery: true,
+                disable_upload: options.disable_upload,
                 client_name_and_version: Some(format!("Polarity/{}", env!("CARGO_PKG_VERSION"))),
                 ..Default::default()
             },
@@ -177,6 +188,11 @@ impl Engine {
     /// Whether `url` is a link this engine handed out.
     pub fn owns(&self, url: &str) -> bool {
         self.server.owns(url)
+    }
+
+    /// Whether this engine session was started with uploading disabled (0 Mbit/s).
+    pub fn upload_disabled(&self) -> bool {
+        self.options.disable_upload
     }
 
     #[doc(hidden)]

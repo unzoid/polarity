@@ -18,6 +18,12 @@ export type NativeTabsState = {
   selected: string | null;
   /** Hidden while the player, Settings or a sheet is open: they cover the whole screen, as iOS's own sheets cover its tab bar. */
   hidden: boolean;
+  /**
+   * Faded out rather than hidden, under a title sheet: the bar goes but its room stays, so the web view keeps its
+   * size and safe area. Hiding it outright resized the web view mid-animation, and WebKit froze the page for that
+   * resize: the sheet's grow showed only once it was nearly done.
+   */
+  covered?: boolean;
   /** The app's colour scheme, which the bar is drawn in (it can differ from the system's). */
   scheme?: "light" | "dark";
 };

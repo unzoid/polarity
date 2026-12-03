@@ -47,3 +47,40 @@ test("#225: source lists put other episodes' files last, after sources the filte
   expect([f.matched, f.otherEpisodes]).toEqual([1, 2]);
   await unmount();
 });
+
+test("source lists demote misindexed files of another title after valid sources and expose wrongTitle", async () => {
+  const misindexed: RankedStream = {
+    ...source("wrong-show", false, 2160),
+    stream: {
+      url: "https://media.example.com/cobalt.mkv",
+      behaviorHints: { filename: "COBALT.S01E05.2160p.WEB-DL.mkv" },
+    },
+  };
+  const valid: RankedStream = {
+    ...source("right-show", false, 1080),
+    stream: {
+      url: "https://media.example.com/silver-harbor.mkv",
+      behaviorHints: { filename: "Silver.Harbor.S01E05.1080p.WEB-DL.mkv" },
+    },
+  };
+  let f!: SourceFilters;
+  const Probe = () => {
+    f = useSourceFilters([misindexed, valid], undefined, undefined, null, null, "en", {
+      names: ["Silver Harbor"],
+      originalLanguage: "en",
+      isSeries: true,
+    });
+    return null;
+  };
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const { unmount } = await render(
+    <QueryClientProvider client={client}>
+      <Probe />
+    </QueryClientProvider>,
+  );
+  expect(f.view.map(({ r }) => r.label)).toEqual(["right-show", "wrong-show"]);
+  expect([f.matched, f.otherEpisodes]).toEqual([1, 1]);
+  expect(f.wrongTitle(misindexed)).toBe("COBALT");
+  expect(f.wrongTitle(valid)).toBeUndefined();
+  await unmount();
+});

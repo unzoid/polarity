@@ -1,6 +1,6 @@
 import "./storageStub";
 import { beforeEach, describe, expect, test } from "bun:test";
-import { applySmartFilters, parseSmartQuery } from "../src/lib/catalog/smartSearch";
+import { applySmartFilters, looksLikeTitle, parseSmartQuery } from "../src/lib/catalog/smartSearch";
 import {
   buildTasteProfile,
   impressionPenalty,
@@ -22,6 +22,39 @@ const preview = (overrides: Partial<MetaPreview> & { id: string }): MetaPreview 
 });
 
 describe("Zero-LLM Smart Search AST & Chips (#618)", () => {
+  test("a title with filter words in it is that title, not filters", () => {
+    const scary = [preview({ id: "tt0000001", name: "Scary Movie" }), preview({ id: "tt0000002", name: "Scary Stories" })];
+    expect(parseSmartQuery("scary movie").chips.length).toBeGreaterThan(0);
+    expect(looksLikeTitle("scary movie", scary)).toBe(true);
+    expect(looksLikeTitle("American Horror Story", [preview({ id: "tt0000003", type: "series", name: "American Horror Story" })])).toBe(true);
+    // Filters with no title of that name stay filters.
+    expect(looksLikeTitle("90s romcom movies 8+", [preview({ id: "tt0000004", name: "Romantic Comedy" })])).toBe(false);
+    expect(looksLikeTitle("horror movies", undefined)).toBe(false);
+  });
+
+  test("a genre on its own is that genre, even with a title of that name about", () => {
+    for (const [q, g] of [["crime", "Crime"], ["comedy", "Comedy"], ["mystery", "Mystery"], ["adventure", "Adventure"], ["western", "Western"], ["horror", "Horror"]]) {
+      const parsed = parseSmartQuery(q);
+      expect(parsed.genres).toEqual([g]);
+      expect(parsed.textQuery).toBe("");
+    }
+    expect(looksLikeTitle("crime", [preview({ id: "tt0000008", name: "Crime Scene" })])).toBe(false);
+  });
+
+  test("a decade with an apostrophe is a decade, and never a title", () => {
+    for (const q of ["90's", "'90s", "’90s", "1990's", "90s"]) expect(parseSmartQuery(q).yearRange).toEqual([1990, 1999]);
+    expect(parseSmartQuery("90's").textQuery).toBe("");
+    expect(looksLikeTitle("90's", [preview({ id: "tt0000007", type: "series", name: "That '90s Show" })])).toBe(false);
+  });
+
+  test("a show's paired TMDB genre counts for both halves", () => {
+    const show = preview({ id: "tt0000005", type: "series", name: "Orbit", genres: ["Fantasy", "Drama"] });
+    const film = preview({ id: "tt0000006", type: "movie", name: "Orbit", genres: ["Fantasy"] });
+    const parsed = parseSmartQuery("scifi shows");
+    expect(applySmartFilters([show], parsed)).toEqual([show]);
+    expect(applySmartFilters([film], parseSmartQuery("scifi movies"))).toEqual([]);
+  });
+
   test("parses natural language queries into dismissible chips and literal text", () => {
     const parsed = parseSmartQuery("90s romcom movies 8+");
     expect(parsed.yearRange).toEqual([1990, 1999]);
@@ -35,6 +68,16 @@ describe("Zero-LLM Smart Search AST & Chips (#618)", () => {
     expect(withTitle.maxRuntimeMins).toBe(95);
     expect(withTitle.genres).toEqual(["Sci-Fi"]);
     expect(withTitle.textQuery).toBe("short space");
+  });
+
+  test("negated genre words never become positive filter chips", () => {
+    const notScary = parseSmartQuery("christmas movie not scary");
+    expect(notScary.genres).toEqual([]);
+    expect(notScary.chips.map((c) => c.id)).toEqual(["type:movie"]);
+
+    const noAction = parseSmartQuery("cozy anime without action");
+    expect(noAction.genres).toEqual([]);
+    expect(noAction.chips.map((c) => c.id)).toEqual(["type:anime"]);
   });
 
   test("applySmartFilters filters candidates and respects dismissed chips", () => {

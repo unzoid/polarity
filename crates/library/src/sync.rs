@@ -124,9 +124,15 @@ impl Space {
             .map(|(a, _)| *a)
             .collect();
         let dirty = self.dirty_mut();
-        dirty.library.retain(|id| !library.contains(id));
-        dirty.progress.retain(|v| !progress.contains(v));
-        dirty.links.retain(|a| !links.contains(a));
+        for id in &library {
+            dirty.library.remove(id);
+        }
+        for v in &progress {
+            dirty.progress.remove(v);
+        }
+        for a in &links {
+            dirty.links.remove(a);
+        }
     }
 
     /// Everything here still has to reach the server (copied in at first sign-in).
@@ -177,6 +183,18 @@ impl Space {
             self.put_link(link);
             new_links = true;
         }
+        // Pre-index local progress display metadata by meta_id once so merge is O(N + M) instead of O(N * M).
+        let mut prog_display: std::collections::HashMap<String, (String, Option<String>, Option<String>)> =
+            std::collections::HashMap::new();
+        if changes.library.iter().any(|i| !i.deleted && i.name.is_empty())
+            || changes.progress.iter().any(|p| p.name.is_empty())
+        {
+            for p in self.progress.values() {
+                if !p.name.is_empty() && !prog_display.contains_key(&p.meta_id) {
+                    prog_display.insert(p.meta_id.clone(), (p.name.clone(), p.poster.clone(), p.background.clone()));
+                }
+            }
+        }
         for item in changes.library {
             let local =
                 self.library.get(&item.id).map(LibraryItem::changed_at).max(self.removed.get(&item.id).copied());
@@ -192,7 +210,12 @@ impl Space {
                 let updated_at = if item.updated_at > item.added_at { item.updated_at } else { 0 };
                 // The account keeps no names or pictures: keep what this device knows.
                 let (name, poster) = if item.name.is_empty() {
-                    self.display_of(&item.id).unwrap_or_default()
+                    self.library
+                        .get(&item.id)
+                        .filter(|i| !i.name.is_empty())
+                        .map(|i| (i.name.clone(), i.poster.clone()))
+                        .or_else(|| prog_display.get(&item.id).map(|(n, p, _)| (n.clone(), p.clone())))
+                        .unwrap_or_default()
                 } else {
                     (item.name, item.poster)
                 };
@@ -219,16 +242,16 @@ impl Space {
                     p.poster = l.poster.clone();
                     p.background = l.background.clone();
                     p.episode_title = l.episode_title.clone();
-                } else if let Some(other) =
-                    self.progress.values().find(|o| o.meta_id == p.meta_id && !o.name.is_empty())
-                {
-                    p.name = other.name.clone();
-                    p.poster = other.poster.clone();
-                    p.background = other.background.clone();
-                } else if let Some((name, poster)) = self.display_of(&p.meta_id) {
-                    p.name = name;
-                    p.poster = poster;
+                } else if let Some((name, poster, background)) = prog_display.get(&p.meta_id) {
+                    p.name = name.clone();
+                    p.poster = poster.clone();
+                    p.background = background.clone();
+                } else if let Some(i) = self.library.get(&p.meta_id).filter(|i| !i.name.is_empty()) {
+                    p.name = i.name.clone();
+                    p.poster = i.poster.clone();
                 }
+            } else if !prog_display.contains_key(&p.meta_id) {
+                prog_display.insert(p.meta_id.clone(), (p.name.clone(), p.poster.clone(), p.background.clone()));
             }
             changed = true;
             self.progress.insert(p.video_id.clone(), p);
@@ -237,19 +260,6 @@ impl Space {
             self.rekey();
         }
         changed || new_links
-    }
-}
-
-impl Space {
-    /// The name and poster this device has for a title, from its library or progress.
-    fn display_of(&self, meta_id: &str) -> Option<(String, Option<String>)> {
-        if let Some(i) = self.library.get(meta_id).filter(|i| !i.name.is_empty()) {
-            return Some((i.name.clone(), i.poster.clone()));
-        }
-        self.progress
-            .values()
-            .find(|p| p.meta_id == meta_id && !p.name.is_empty())
-            .map(|p| (p.name.clone(), p.poster.clone()))
     }
 }
 

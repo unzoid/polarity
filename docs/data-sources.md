@@ -14,7 +14,7 @@ first (see `AGENTS.md`).
 | TMDB API v3 | "More like this": `/{tv,movie}/{id}/recommendations` (two pages); details with `keywords,credits` appended; `/discover` by one keyword and by a set of genres (most voted first); a creator's or director's `/person/{id}/tv_credits` or `movie_credits`; `/collection/{id}`; a search for a title's sequels and spin-offs | `crates/index/src/tmdb/recs.rs`, ranked by `crates/index/src/similar.rs` | The user's own | Up to about 80 requests for a title's first row (46 details, 24 keyword lists, the rest one each), many shared with other titles' rows through day-long caches |
 | Cinemeta | Catalog, search and metadata when there is no TMDB key; IMDb ids for anime ani.zip can't link | `crates/index/src/cinemeta.rs`, `src/lib/anime/search.ts` | None | None published |
 | metahub images | Posters, backgrounds, logos and episode stills for IMDb ids | `cinemeta.rs`, `src/lib/account/titleDisplay.ts`, `src/lib/anime/landscapeArt.ts` | None | None published |
-| IMDb GraphQL | Trailers as video files; each episode's IMDb rating for Episode Ratings (the owner's decision, 15/11/2026: TMDB's per-episode scores were too few and ran low), TMDB's kept for a show IMDb rates none of | `src-tauri/src/imdb.rs`, `trailers.rs`, `episode_ratings.rs` | None | Trailer links expire after about a day; episode ratings are cached 12 h per show, at most 5 pages of 250 episodes |
+| IMDb GraphQL | Trailers as video files; each episode's IMDb rating for Episode Ratings (the owner's decision, 15/11/2026: TMDB's per-episode scores were too few and ran low), TMDB's kept for a show IMDb rates none of | `crates/app/src/imdb.rs`, `trailers.rs`, `episode_ratings.rs` (desktop and the native apps) | None | Trailer links expire after about a day; episode ratings are cached 12 h per show, at most 5 pages of 250 episodes |
 | IMDb suggestion | Cast photo when the catalog has none | `src/lib/catalog/personPhoto.ts` | None | None published |
 | MDBList | Scores from several sites, certification | `src-tauri/src/ratings.rs` | The user's own | 1,000 a day on the free tier, cached 6 h |
 | OMDb | Scores, awards, rating | `ratings.rs` | The user's own | 1,000 a day on the free tier |
@@ -26,6 +26,7 @@ first (see `AGENTS.md`).
 | animefillerlist.com | Filler episodes for anime shows (the public Jikan API shut down in Oct 2026) | `crates/anime/src/fillers.rs` | None | One page per show, cached 24 h |
 | ani.zip | Legacy/narrow fallback ids & episode data for unmapped entries | `src/lib/anime/anizip.ts` | None | None published |
 | Fribb/anime-lists | Primary local O(1) cross-id and 1-to-many franchise/season index (`anilist` ↔ `mal` ↔ `kitsu` ↔ `tmdb` ↔ `imdb` ↔ `tvdb`) | `crates/anime/src/anime_lists.rs` | None | One file from GitHub, warmed in background, refreshed weekly |
+| Smart Search index (`polar-search-v1.bin`) | Local <2 ms natural-language movie, series and anime retrieval (256-dim int4 `static-retrieval-mrl-en-v1` vectors, BM25, 32-axis tone vectors, keyed by IMDb/TMDB/AniList ids from Wikidata CC0 + Fribb/anime-lists) | `crates/index/src/smart_search.rs`, `scripts/smart-search/` | None | Cached locally in `app_cache_dir` (refreshed weekly when `POLAR_SMART_SEARCH_URL` is configured; zero per-query network calls; no TMDB data used offline) |
 | AniSkip | Opening, ending and recap times for anime | `src/lib/anime/aniskip.ts` | None | None published |
 | IntroDB | Intro, recap and credits times by IMDb id | `src-tauri/src/introdb.rs` | None for reads | Rate limited, numbers not published |
 | Seekr | Seek-bar thumbnails | `src-tauri/src/seekr.rs` | The user's own | Per key |
@@ -107,4 +108,5 @@ Filler answers and the anime id list are in the app's cache folder:
 - `fillers.json`: per MyAnimeList id, when it was fetched, filler and recap episode numbers and which site answered.
   Used for 24 h, kept up to 30 days as a fallback, at most 500 shows. Nothing about the user.
 - `anime-list-mini.json`: the Fribb/anime-lists file (about 6 MB).
-- Settings → About → Cache shows the folder and clears both files.
+- `polar-search-v1.bin`: local natural-language smart-search index (quantized vectors, BM25 and tone facets built offline from Wikidata CC0 + Fribb/anime-lists).
+- Settings → About → Cache shows the folder and clears these files.

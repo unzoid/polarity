@@ -30,7 +30,8 @@ const MAX_PIXELS: usize = 8192 * 8192;
 pub fn decode_stored(file: &[u8]) -> Option<Image> {
     let mut rest = file.strip_prefix(b"\x89PNG\r\n\x1a\n")?;
     let mut header = None;
-    let mut zlib = Vec::new();
+    // Pre-allocate to file.len() so stored 4K screenshots don't reallocate up to ~25 MB repeatedly.
+    let mut zlib = Vec::with_capacity(file.len());
     while rest.len() >= 12 {
         let len = u32::from_be_bytes(rest[..4].try_into().ok()?) as usize;
         let kind = &rest[4..8];
@@ -58,23 +59,37 @@ pub fn decode_stored(file: &[u8]) -> Option<Image> {
     }
     let line = w * channels;
     let raw = inflate_stored(&zlib, ht * (line + 1))?;
+    drop(zlib);
     let mut rgb = Vec::with_capacity(w * ht * 3);
-    let mut prev = vec![0u8; line];
-    let mut cur = vec![0u8; line];
+    // Fast path (what mpv writes at filter 0): avoid allocating or copying `prev`/`cur` row buffers when all rows are filter 0.
+    let mut prev_opt: Option<Vec<u8>> = None;
+    let mut cur: Vec<u8> = Vec::new();
+    let mut last_filter0_row: Option<&[u8]> = None;
     for row in raw.chunks_exact(line + 1) {
-        // What mpv writes at filter 0: RGB lines as they are, copied whole.
         if row[0] == 0 && channels == 3 {
             rgb.extend_from_slice(&row[1..]);
-            prev.copy_from_slice(&row[1..]);
+            last_filter0_row = Some(&row[1..]);
+            prev_opt = None;
             continue;
         }
-        unfilter(row[0], &row[1..], &prev, &mut cur, channels)?;
+        let prev = match (&prev_opt, last_filter0_row) {
+            (Some(p), _) => p.as_slice(),
+            (None, Some(r)) => r,
+            (None, None) => prev_opt.get_or_insert_with(|| vec![0u8; line]).as_slice(),
+        };
+        if cur.len() != line {
+            cur.resize(line, 0);
+        }
+        unfilter(row[0], &row[1..], prev, &mut cur, channels)?;
         match channels {
             1 | 2 => cur.chunks_exact(channels).for_each(|px| rgb.extend_from_slice(&[px[0]; 3])),
             3 => rgb.extend_from_slice(&cur),
             _ => cur.as_chunks::<4>().0.iter().for_each(|px| rgb.extend_from_slice(&px[..3])),
         }
-        std::mem::swap(&mut prev, &mut cur);
+        last_filter0_row = None;
+        let next_prev = prev_opt.take().unwrap_or_else(|| vec![0u8; line]);
+        prev_opt = Some(cur);
+        cur = next_prev;
     }
     Some(Image { w, h: ht, rgb })
 }

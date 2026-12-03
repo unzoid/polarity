@@ -1,4 +1,4 @@
-import { usePrefs } from "../lib/settings";
+import { usePref } from "../lib/settings";
 import { useFormFactor } from "../lib/ui";
 import { useTvMode } from "../tv/tvMode";
 
@@ -6,6 +6,6 @@ import { useTvMode } from "../tv/tvMode";
 export function useDeskUi() {
   const { form } = useFormFactor();
   const tv = useTvMode();
-  const { classicDesktop } = usePrefs();
+  const classicDesktop = usePref("classicDesktop");
   return form !== "phone" && !tv && !classicDesktop;
 }

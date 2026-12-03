@@ -1,6 +1,6 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, useState, type FocusEvent, type ReactNode, type RefObject } from "react";
+import { useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type FocusEvent, type ReactNode, type RefObject } from "react";
 import { NameList } from "../components/title/NameList";
-import { Check, Edit, Episodes, Grid, Hidden, Info, Play, PlaylistIcon, Plus, Reset, Sources, Star, Trailer, Volume, VolumeMuted } from "../components/icons";
+import { Check, Edit, Episodes, Grid, Hidden, Info, More, Play, PlaylistIcon, Plus, Reset, Sources, Star, Trailer, Volume, VolumeMuted } from "../components/icons";
 import { useBackdropTrailer } from "../components/BackdropTrailer";
 import { AgeRatingBadge, FormatBadges, ScoreRow, TitleDetails } from "../components/title/TitleDetails";
 import { episodeState, hideTitle, progressMap, renamePlaylist, seasonsOf, unhideTitle, upNext, useIsHidden, usePlaylists, watchedFraction } from "../lib/library";
@@ -21,6 +21,7 @@ import { LIMIT_NOTICE, useBrowseVisible, useTitleVerdict } from "../lib/catalog"
 import { useArtGate, usePresence } from "../lib/ui";
 import type { ContentType, Meta, MetaPreview, RankedStream, Video } from "../lib/types";
 import { PanelLeaving, useBack, useFocusTrap, usePageActive } from "./shell";
+import { TvSkeletonRail } from "./TvRails";
 import { playSound } from "./sounds";
 import { reveal } from "./spatial";
 import { glideScroll, glideTarget } from "./follow";
@@ -29,7 +30,8 @@ import { Facts, TvBackdrop, titleFacts } from "./TvStage";
 import { TvCard, TvRail } from "./TvRails";
 import { Skeleton } from "../components/ui/Skeleton";
 import { EmptyState } from "../components/ui/EmptyState";
-import { TvDescription, TvOverviewMore, TvRatingsPanel, TvTextPanel, useHasEpisodeRatings } from "./TvMore";
+import { TvOverviewMore, TvRatingsPanel, TvTextPanel, useHasEpisodeRatings } from "./TvMore";
+import { TvAnimeDetails } from "./TvAnimeDetails";
 
 type Panel =
   | { kind: "episodes" }
@@ -41,8 +43,17 @@ type Panel =
   /** A description in full (TvMore.tsx). */
   | { kind: "text"; heading: string; sub?: string; text: string }
   | { kind: "ratings" }
+  /** The lesser actions (more like this, ratings, extras, playlists, hide, the trailer's sound), as a menu beside More Options. */
+  | { kind: "options"; anchor: HTMLElement | null; items: OptionItem[] }
   /** Name a playlist: rename `playlistId`, or create one holding the title. */
   | { kind: "name"; playlistId?: string };
+
+interface OptionItem {
+  label: string;
+  icon: ReactNode;
+  onPick: () => void;
+  disabled?: boolean;
+}
 
 const PANEL_OUT_MS = 160;
 let panelSeq = 0;
@@ -78,6 +89,13 @@ export function TvDetail({ type, id, preview, entry }: { type: ContentType; id: 
     setPanels((ps) => {
       const last = ps.findLastIndex((e) => e.open);
       return last < 0 ? ps : ps.map((e, i) => (i === last ? { ...e, open: false } : e));
+    });
+  /** Close the top panel and open `panel` in its place (a pick in More Options). */
+  const swap = (panel: Panel) =>
+    setPanels((ps) => {
+      const last = ps.findLastIndex((e) => e.open);
+      const closed = last < 0 ? ps : ps.map((e, i) => (i === last ? { ...e, open: false } : e));
+      return [...closed, { id: ++panelSeq, panel, open: true }];
     });
   const removePanel = (panelId: number) => setPanels((ps) => ps.filter((e) => e.id !== panelId));
   const openCount = panels.reduce((n, e) => n + (e.open ? 1 : 0), 0);
@@ -130,14 +148,13 @@ export function TvDetail({ type, id, preview, entry }: { type: ContentType; id: 
         >
           <FormatBadges type={type} videoId={target.videoId} />
         </Facts>
-        {shown.description && (
-          <TvDescription text={shown.description} onMore={() => push({ kind: "text", heading: shown.name, text: shown.description ?? "" })} />
-        )}
+        {/* Clamped; Details has it in full. */}
+        {shown.description && <p className="tv-detail-description">{shown.description}</p>}
         <Credits meta={meta} />
         {hidden && <p className="tv-detail-hidden">Hidden from Home, Movies, Series and recommendations.</p>}
         {/* A series' Play depends on watch history: wait for it, or focus would land on the wrong button. */}
         {type === "movie" || meta ? (
-          <Actions item={shown} meta={meta} target={target} trailer={trailer} play={play} push={push} />
+          <Actions item={shown} meta={meta} target={target} trailer={trailer} play={play} push={push} pop={pop} swap={swap} />
         ) : (
           <div className="tv-actions" aria-hidden>
             <Skeleton as="span" className="tv-pill tv-pill-skeleton" />
@@ -158,7 +175,9 @@ export function TvDetail({ type, id, preview, entry }: { type: ContentType; id: 
           ) : p.kind === "text" ? (
             <TvTextPanel heading={p.heading} sub={p.sub} text={p.text} />
           ) : p.kind === "ratings" && meta ? (
-            <TvRatingsPanel videos={meta.videos} onOpen={(v) => push({ kind: "sources", videoId: v.id, subtitle: episodeLine(v) })} />
+            <TvRatingsPanel title={meta.name} videos={meta.videos} onOpen={(v) => push({ kind: "sources", videoId: v.id, subtitle: episodeLine(v) })} />
+          ) : p.kind === "options" ? (
+            <OptionsMenu item={shown} anchor={p.anchor} items={p.items} />
           ) : p.kind === "details" && meta ? (
             <DetailsPanel meta={meta} />
           ) : p.kind === "similar" && meta ? (
@@ -214,6 +233,8 @@ function Actions({
   trailer,
   play,
   push,
+  pop,
+  swap,
 }: {
   item: MetaPreview;
   meta?: Meta;
@@ -221,6 +242,8 @@ function Actions({
   trailer: { visible: boolean; muted: boolean; toggleMute: () => void };
   play: (videoId: string, subtitle: string, opts?: { resumable?: boolean }) => void;
   push: (p: Panel) => void;
+  pop: () => void;
+  swap: (p: Panel) => void;
 }) {
   const { next, videoId, resumeAt, label } = target;
   const { data: library } = useLibrary();
@@ -232,32 +255,40 @@ function Actions({
   // Warm the sources for Play while the page is read.
   useStreams(item.type, videoId);
   const ratings = useHasEpisodeRatings(meta?.videos ?? NO_VIDEOS);
+  const moreRef = useRef<HTMLButtonElement>(null);
+
+  // What a title page needs every time stays a row of its own; the rest waits one press away, in More Options.
+  const then = (fn: () => void) => () => {
+    pop();
+    fn();
+  };
+  const options: OptionItem[] = [
+    ...(meta ? [{ label: "More Like This", icon: <Grid size={24} />, onPick: () => swap({ kind: "similar" }) }] : []),
+    ...(item.type === "series" && ratings ? [{ label: "Episode Ratings", icon: <Star size={24} />, onPick: () => swap({ kind: "ratings" }) }] : []),
+    ...(meta?.extras?.length ? [{ label: "Trailers & Extras", icon: <Trailer size={24} />, onPick: () => swap({ kind: "extras" }) }] : []),
+    {
+      label: inPlaylist ? "Edit Playlists" : "Add to Playlist",
+      icon: inPlaylist ? <Check size={24} /> : <PlaylistIcon size={24} />,
+      onPick: () => swap({ kind: "playlists" }),
+    },
+    ...(trailer.visible
+      ? [
+          {
+            label: trailer.muted ? "Turn Trailer Sound On" : "Turn Trailer Sound Off",
+            icon: trailer.muted ? <Volume size={24} /> : <VolumeMuted size={24} />,
+            onPick: then(trailer.toggleMute),
+          },
+        ]
+      : []),
+    {
+      label: hidden ? "Unhide This Title" : "Hide This Title",
+      icon: <Hidden size={24} />,
+      onPick: then(() => (hidden ? unhideTitle(item.id) : hideTitle(item))),
+    },
+  ];
 
   return (
     <div className="tv-actions" data-nav-memory>
-      {/* The lesser actions, side by side above Play (as Netflix puts its rating and list buttons): round icons,
-          the focused one opening into a pill with its name. */}
-      <div className="tv-quick-actions" role="group" aria-label="More for this title">
-        {item.type === "series" && ratings && <QuickAction icon={<Star size={26} />} label="Episode Ratings" onClick={() => push({ kind: "ratings" })} />}
-        <QuickAction
-          icon={inPlaylist ? <Check size={26} /> : <PlaylistIcon size={26} />}
-          label={inPlaylist ? "In a Playlist" : "Add to Playlist"}
-          onClick={() => push({ kind: "playlists" })}
-        />
-        <QuickAction
-          icon={<Hidden size={26} />}
-          label={hidden ? "Unhide" : "Hide This Title"}
-          pressed={hidden}
-          onClick={() => (hidden ? unhideTitle(item.id) : hideTitle(item))}
-        />
-        {trailer.visible && (
-          <QuickAction
-            icon={trailer.muted ? <VolumeMuted size={26} /> : <Volume size={26} />}
-            label={trailer.muted ? "Unmute Trailer" : "Mute Trailer"}
-            onClick={trailer.toggleMute}
-          />
-        )}
-      </div>
       <ActionPill
         icon={resumeAt ? <Reset size={26} /> : <Play size={26} />}
         label={label}
@@ -272,14 +303,75 @@ function Actions({
         disabled={!videoId}
         onClick={() => videoId && push({ kind: "sources", videoId, subtitle })}
       />
-      {meta && <ActionPill icon={<Info size={26} />} label="Details" onClick={() => push({ kind: "details" })} />}
-      {meta && <ActionPill icon={<Grid size={26} />} label="More Like This" onClick={() => push({ kind: "similar" })} />}
-      {meta?.extras?.length ? <ActionPill icon={<Trailer size={26} />} label="Extras" onClick={() => push({ kind: "extras" })} /> : null}
       <ActionPill
         icon={inLibrary ? <Check size={26} /> : <Plus size={26} />}
         label={inLibrary ? "In Library" : "Add to Library"}
         onClick={() => toggle.mutate(item)}
       />
+      {meta && <ActionPill icon={<Info size={26} />} label="Details" onClick={() => push({ kind: "details" })} />}
+      <ActionPill ref={moreRef} icon={<More size={26} />} label="More Options" onClick={() => push({ kind: "options", anchor: moreRef.current, items: options })} />
+    </div>
+  );
+}
+
+/**
+ * More Options: a short menu beside its button, in TV's one menu look (the card menu's). A pick that opens
+ * something (Sources, Episode Ratings, a playlist) takes the menu's place, so Back goes to the title page.
+ */
+function OptionsMenu({ item, anchor, items }: { item: MetaPreview; anchor: HTMLElement | null; items: OptionItem[] }) {
+  const ref = useRef<HTMLDivElement>(null);
+  const leaving = useContext(PanelLeaving);
+  useFocusTrap(ref);
+  const [place, setPlace] = useState<{ left: number; top: number } | null>(null);
+  useLayoutEffect(() => {
+    const menu = ref.current;
+    const layer = menu?.parentElement;
+    if (!menu || !layer) return;
+    const box = layer.getBoundingClientRect();
+    const at = anchor?.getBoundingClientRect();
+    const edge = 24;
+    const left = at ? at.right - box.left + 24 : edge;
+    // Level with the button, or as near as the screen's foot allows.
+    const top = at ? at.top - box.top - 8 : edge;
+    setPlace({
+      left: Math.min(left, box.width - menu.offsetWidth - edge),
+      top: Math.max(edge, Math.min(top, box.height - menu.offsetHeight - edge)),
+    });
+  }, [anchor]);
+  let first = true;
+  return (
+    <div className="tv-card-menu-layer tv-options-layer" data-dim data-leaving={leaving || undefined}>
+      <div
+        ref={ref}
+        className="tv-card-menu tv-options-menu"
+        data-nav-scope
+        role="menu"
+        aria-label={`${item.name} options`}
+        style={place ? { left: place.left, top: place.top } : { visibility: "hidden" }}
+      >
+        <div className="tv-card-menu-head">
+          <strong>{item.name}</strong>
+        </div>
+        <div className="tv-card-menu-group">
+          {items.map((it) => {
+            const isDefault = first && !it.disabled;
+            if (isDefault) first = false;
+            return (
+              <button
+                key={it.label}
+                className="tv-card-menu-item"
+                role="menuitem"
+                disabled={it.disabled}
+                data-nav-default={isDefault || undefined}
+                onClick={it.onPick}
+              >
+                <span>{it.label}</span>
+                {it.icon}
+              </button>
+            );
+          })}
+        </div>
+      </div>
     </div>
   );
 }
@@ -399,29 +491,19 @@ function ActionPill({
   onClick,
   disabled,
   isDefault,
+  ref,
 }: {
   icon: ReactNode;
   label: string;
   onClick: () => void;
   disabled?: boolean;
   isDefault?: boolean;
+  ref?: RefObject<HTMLButtonElement | null>;
 }) {
   return (
-    <button className="tv-pill" onClick={onClick} disabled={disabled} data-nav-default={isDefault || undefined}>
+    <button ref={ref} className="tv-pill" onClick={onClick} disabled={disabled} data-nav-default={isDefault || undefined}>
       {icon}
       {label}
-    </button>
-  );
-}
-
-/** One of the round actions above Play: its name shows beside the icon while it has focus. */
-function QuickAction({ icon, label, onClick, pressed }: { icon: ReactNode; label: string; onClick: () => void; pressed?: boolean }) {
-  return (
-    <button className="tv-quick" onClick={onClick} aria-label={label} aria-pressed={pressed}>
-      {icon}
-      <span className="tv-quick-label" aria-hidden>
-        <span>{label}</span>
-      </span>
     </button>
   );
 }
@@ -664,12 +746,22 @@ function useEpisodeWindow(list: RefObject<HTMLDivElement | null>, key: string, c
   return { from, to, pitch: pitch?.row, space, focused };
 }
 
-/** Cast, scores and the facts, full screen. Summary sits above TitleDetails so spatial focus reaches every cast button. */
+/**
+ * Cast, scores and the facts, full screen; an anime's own details (rankings, characters, its facts, tags) under them.
+ * Focus starts on the first of the cast, who open their pages; with nobody to open, on the text itself. Up and down
+ * read on through what's below the cast, which has nothing to press.
+ */
 function DetailsPanel({ meta }: { meta: Meta }) {
   const ref = useRef<HTMLDivElement>(null);
+  const body = useRef<HTMLDivElement>(null);
   useFocusTrap(ref);
   const { data: ratings } = useRatings(meta.type, meta.id);
   const readOnlyRatings = useMemo(() => (ratings ? { ...ratings, links: undefined } : undefined), [ratings]);
+  const hasCast = !!meta.cast?.length;
+  // The first face takes focus (TitleDetails draws the cast, so it's marked here).
+  useLayoutEffect(() => {
+    body.current?.querySelector<HTMLElement>(".person-open")?.setAttribute("data-nav-default", "");
+  }, [meta]);
   return (
     <div className="tv-panel tv-sources tv-details" ref={ref} data-nav-scope role="dialog" aria-label="Details">
       <header className="tv-sources-head">
@@ -677,27 +769,27 @@ function DetailsPanel({ meta }: { meta: Meta }) {
         <p className="tv-sources-sub">Details</p>
       </header>
       <div
+        ref={body}
         className="tv-scroll tv-sources-list tv-details-body"
         data-nav-scroll="center"
+        tabIndex={hasCast ? undefined : 0}
+        data-nav-default={hasCast ? undefined : true}
         onKeyDown={(e) => {
           if (e.key !== "ArrowDown" && e.key !== "ArrowUp") return;
-          const body = e.currentTarget;
+          const el = e.currentTarget;
           const down = e.key === "ArrowDown";
-          const hasCast = !!body.querySelector(".person-open");
-          const onLead = (e.target as HTMLElement).classList.contains("tv-details-lead");
-          // Let spatial navigation step from the summary header into Cast, and back up once Cast is in view.
-          if (down && onLead && hasCast) return;
-          if (!down && !onLead) {
-            const people = body.querySelector<HTMLElement>(".people");
-            if (!people || people.getBoundingClientRect().top >= body.getBoundingClientRect().top) return;
+          // Back up to the cast once it's in view again: from there, the arrows move along it.
+          if (!down && e.target !== el) {
+            const people = el.querySelector<HTMLElement>(".people");
+            if (!people || people.getBoundingClientRect().top >= el.getBoundingClientRect().top) return;
           }
-          if (down ? body.scrollTop + body.clientHeight >= body.scrollHeight - 4 : body.scrollTop <= 0) return;
+          if (down ? el.scrollTop + el.clientHeight >= el.scrollHeight - 4 : el.scrollTop <= 0) return;
           e.preventDefault();
-          glideScroll(body, "y", (glideTarget(body, "y") ?? body.scrollTop) + (down ? 1 : -1) * body.clientHeight * 0.4);
+          glideScroll(el, "y", (glideTarget(el, "y") ?? el.scrollTop) + (down ? 1 : -1) * el.clientHeight * 0.4);
           playSound("move");
         }}
       >
-        <div className="tv-details-lead" tabIndex={0} data-nav-default>
+        <div className="tv-details-lead">
           <Facts
             facts={[
               ...titleFacts(meta, [formatRuntime(meta.runtime)]),
@@ -709,6 +801,7 @@ function DetailsPanel({ meta }: { meta: Meta }) {
           <ScoreRow ratings={readOnlyRatings} />
         </div>
         <TitleDetails meta={meta} links={false} />
+        <TvAnimeDetails id={meta.id} name={meta.name} />
       </div>
     </div>
   );
@@ -756,7 +849,8 @@ function SimilarPanel({ meta }: { meta: Meta }) {
         <h2 className="tv-heading">{meta.name}</h2>
         <p className="tv-sources-sub">More Like This</p>
       </header>
-      <div className="tv-scroll tv-sources-list" data-nav-scroll="start">
+      <div className="tv-scroll tv-sources-list tv-similar-list" data-nav-scroll="start">
+        {loading && !colItems.length && !more.length && <TvSkeletonRail shape="poster" />}
         {colItems.length > 0 && meta.details?.collection && (
           <TvRail title={meta.details.collection.name}>
             {colItems.map((item) => (
@@ -765,7 +859,8 @@ function SimilarPanel({ meta }: { meta: Meta }) {
           </TvRail>
         )}
         {more.length > 0 && (
-          <TvRail title="More Like This">
+          // Named only beside the collection's rail: alone, the panel's heading says it already.
+          <TvRail title={colItems.length > 0 ? "More Like This" : undefined}>
             {more.map((item) => (
               <TvCard key={item.id} item={item} shape="poster" />
             ))}

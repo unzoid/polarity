@@ -1,3 +1,4 @@
+import { splitComposited } from "./motion";
 import type { CardRect } from "./pageMotion";
 
 /**
@@ -110,7 +111,7 @@ export function playCardMotion({ page, scrim, card, open, width, height }: Parts
 
   const running: Animation[] = [];
   const play = (el: HTMLElement | null | undefined, frames: Keyframe[]) => {
-    if (el) running.push(el.animate(frames, opts));
+    if (el) for (const part of splitComposited(frames)) running.push(el.animate(part, opts));
   };
 
   play(
@@ -200,7 +201,7 @@ export function playCardRelease({ page, scrim, ghost, card, width, height, from,
 
   const animations: Animation[] = [];
   const play = (el: HTMLElement | null | undefined, frames: Keyframe[]) => {
-    if (el) animations.push(el.animate(frames, opts));
+    if (el) for (const part of splitComposited(frames)) animations.push(el.animate(part, opts));
   };
 
   const endRadius = cardRadius / Math.max(0.05, sEnd);

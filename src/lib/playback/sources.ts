@@ -10,6 +10,7 @@ import { NEUTRAL, scoreSources, type Match, type MatchContext } from "./bestMatc
 import { detectDeviceForm, useDeviceCaps } from "./device";
 import { knownReadiness } from "./readiness";
 import { connectionMbps, sourceRecord } from "./sourceHistory";
+import { findWrongTitles, type WantedTitle } from "./titleMatch";
 import type { RankedStream, Settings, SourceSort } from "../types";
 
 /**
@@ -84,7 +85,11 @@ export const TAG_LABELS: Record<string, string> = {
 /** Tags offered in Settings → Sources to switch on by themselves. */
 export const AUTO_TAG_CHOICES = ["dv", "hdr", "hdr10+", "remux", "atmos", "hevc", "10-bit"];
 
+const tagsCache = new WeakMap<RankedStream, string[]>();
+
 export function tagsOf(r: RankedStream): string[] {
+  const hit = tagsCache.get(r);
+  if (hit) return hit;
   const q = r.quality;
   const out = new Set<string>();
   if (q.dolbyVision) out.add("dv");
@@ -117,7 +122,9 @@ export function tagsOf(r: RankedStream): string[] {
   };
   for (const x of q.tags ?? []) addRaw(x);
   addRaw(q.codec);
-  return [...out];
+  const res = [...out];
+  tagsCache.set(r, res);
+  return res;
 }
 
 export type SourceBadgeKind = "range" | "audio" | "codec" | "edition";
@@ -265,7 +272,13 @@ function deviceLanguage(): string {
  * What Best Match weighs a list against (bestMatch.ts): this device, the connection, your settings, what played before.
  * `original`: the language the title was made in (its details' originalLanguage), which "the file's own" audio means.
  */
-export function useMatchContext(settings: Settings | undefined, runtimeSec?: number | null, aired?: number | null, original?: string | null): MatchContext {
+export function useMatchContext(
+  settings: Settings | undefined,
+  runtimeSec?: number | null,
+  aired?: number | null,
+  original?: string | null,
+  wantedTitle?: WantedTitle | null,
+): MatchContext {
   const { hwdec, animePreferredGroups } = usePrefs();
   const engine = useQuery({ queryKey: keys.mpv, queryFn: api.mpvAvailable, staleTime: Infinity });
   const caps = useDeviceCaps(engine.isFetched ? (engine.data ? "mpv" : "html") : null, hwdec);
@@ -280,6 +293,7 @@ export function useMatchContext(settings: Settings | undefined, runtimeSec?: num
     const device = deviceLanguage();
     return device ? { code: device, from: "device" } : undefined;
   }, [original]);
+  const titleKey = wantedTitle ? `${wantedTitle.names.join("\0")}\u0001${wantedTitle.episodeTitle ?? ""}\u0001${wantedTitle.originalLanguage ?? ""}\u0001${wantedTitle.isSeries ? 1 : 0}` : "";
   return useMemo(
     () => ({
       device: { screen, preferScreen, form, ...caps },
@@ -292,10 +306,11 @@ export function useMatchContext(settings: Settings | undefined, runtimeSec?: num
       history: sourceRecord,
       now: Date.now(),
       aired: aired ?? null,
+      wantedTitle: wantedTitle ?? null,
     }),
-    // The capabilities are a new object each render; their values are what count.
+    // The capabilities and wantedTitle are fresh objects each render; their values are what count.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [screen, preferScreen, form, caps.hdr, caps.dolbyVision, caps.hevc, caps.av1, caps.hevc4k, caps.av14k, runtimeSec, audio, own, tags, groups, aired],
+    [screen, preferScreen, form, caps.hdr, caps.dolbyVision, caps.hevc, caps.av1, caps.hevc4k, caps.av14k, runtimeSec, audio, own, tags, groups, aired, titleKey],
   );
 }
 
@@ -390,13 +405,14 @@ export function defaultFilter(streams: RankedStream[], settings?: Settings): Sou
  * known not ready, and preferring the binge group already playing for this show.
  */
 export function autoPickOrder(streams: RankedStream[], settings?: Settings, show?: string, ctx: MatchContext = NEUTRAL) {
-  const playable = streams.filter((s) => !s.quality.lowQualitySource && !s.otherEpisode);
+  const wrongTitles = findWrongTitles(streams, ctx.wantedTitle);
+  const playable = streams.filter((s) => !s.quality.lowQualitySource && !s.otherEpisode && !wrongTitles.has(s));
   const kept = show ? playerChoices.get(show) : undefined;
   const yours = kept ? playable.filter((r) => matches(r, kept.filter)) : [];
   const f = defaultFilter(playable, settings);
   const preferred = yours.length ? yours : playable.filter((r) => matches(r, f));
   const pool = preferred.length ? preferred : playable;
-  const cmp = compareBy(kept?.sort ?? "best", scoreSources(playable, ctx));
+  const cmp = compareBy(kept?.sort ?? "best", scoreSources(playable, ctx, new Map()));
   const group = show ? bingeGroups.get(show) : undefined;
   const isDead = (r: RankedStream) => (r.stream.url ? knownReadiness(r.stream.url)?.state === "notReady" : false);
   const sameBinge = (r: RankedStream) => !!group && r.stream.behaviorHints?.bingeGroup === group;
@@ -454,6 +470,7 @@ export function useSourceFilters(
   runtimeSec?: number | null,
   aired?: number | null,
   original?: string | null,
+  wantedTitle?: WantedTitle | null,
 ) {
   const [filter, setFilter] = useState<SourceFilter>(NO_FILTER);
   const [sort, setSortState] = useState<SourceSort>(
@@ -484,53 +501,97 @@ export function useSourceFilters(
   };
 
   const screenRes = useMemo(screenResKey, []);
-  const ctx = useMatchContext(settings, runtimeSec, aired, original);
+  const ctx = useMatchContext(settings, runtimeSec, aired, original, wantedTitle);
   // Settings → Sources: filters narrow the list, or only order it.
   const hide = settings?.sourceFiltersHide ?? false;
   const all = useMemo(() => streams ?? [], [streams]);
-  const scores = useMemo(() => scoreSources(all, ctx), [all, ctx]);
+  const wrongTitles = useMemo(() => findWrongTitles(all, ctx.wantedTitle), [all, ctx.wantedTitle]);
+  const scores = useMemo(() => scoreSources(all, ctx, wrongTitles), [all, ctx, wrongTitles]);
 
   const view = useMemo(() => {
     const cmp = compareBy(sort, scores);
     return all
-      .map((r, i) => ({ r, i }))
-      .map((x) => ({ ...x, match: matches(x.r, filter), other: !!x.r.otherEpisode }))
+      .map((r, i) => ({ r, i, match: matches(r, filter), other: !!r.otherEpisode || wrongTitles.has(r) }))
       .filter((x) => !hide || x.match)
       // Without hiding, what matches comes first and the rest follows, each in sort order; files of
-      // other episodes come after all of it.
+      // other episodes or other titles come after all of it.
       .sort((a, b) => Number(a.other) - Number(b.other) || Number(b.match) - Number(a.match) || cmp(a.r, b.r) || a.i - b.i);
-  }, [all, filter, sort, scores, hide]);
-  /** How many of `view`, from the top, match the filters (the rest are "other sources", then "other episodes"). */
-  const matched = view.filter((x) => x.match && !x.other).length;
-  /** Where in `view` the files of other episodes start. */
-  const otherEpisodes = view.findIndex((x) => x.other);
+  }, [all, filter, sort, scores, hide, wrongTitles]);
+  /** How many of `view`, from the top, match the filters (the rest are "other sources", then "other episodes / titles"). */
+  const { matched, otherEpisodes } = useMemo(() => {
+    let m = 0;
+    let firstOther = -1;
+    for (let i = 0; i < view.length; i++) {
+      const x = view[i];
+      if (x.other) {
+        if (firstOther < 0) firstOther = i;
+      } else if (x.match) {
+        m++;
+      }
+    }
+    return { matched: m, otherEpisodes: firstOther };
+  }, [view]);
+
+  const bestMatch = useMemo(() => {
+    for (const m of scores.values()) if (m.rank?.position === 1) return m;
+    return undefined;
+  }, [scores]);
 
   const facets = useMemo(() => {
-    const count = <K extends string>(skip: keyof SourceFilter, keyOf: (r: RankedStream) => K[]) => {
-      const m = new Map<K, number>();
-      for (const r of all) if (matches(r, filter, skip)) for (const k of new Set(keyOf(r))) m.set(k, (m.get(k) ?? 0) + 1);
-      return m;
-    };
-    const addons = count("addon", (r) => [r.addon]);
-    const sourceCounts = count("source", (r) => (r.quality.source ? [r.quality.source] : []));
-    const resCounts = count("res", (r) => [resKey(r)]);
-    // Multi-audio sources count toward every language (as they match it).
-    const langCodes = [...new Set(all.flatMap(langsOf))];
-    const langs = new Map(langCodes.map((c) => [c, all.filter((r) => matches(r, filter, "lang") && hasLanguage(r, c)).length]));
+    const addons = new Map<string, number>();
+    const addonOrder: string[] = [];
+    const seenAddons = new Set<string>();
+    const sourceCounts = new Map<string, number>();
+    const seenSources = new Set<string>();
+    const resCounts = new Map<ResKey, number>();
+    const seenRes = new Set<ResKey>();
+    const langSet = new Set<string>();
+    const langMatching: RankedStream[] = [];
+    let maxBytes = 0;
+
+    for (const r of all) {
+      if (!seenAddons.has(r.addon)) {
+        seenAddons.add(r.addon);
+        addonOrder.push(r.addon);
+      }
+      if (r.quality.source) seenSources.add(r.quality.source);
+      const rk = resKey(r);
+      seenRes.add(rk);
+      for (const lc of langsOf(r)) langSet.add(lc);
+      const b = r.quality.sizeBytes ?? 0;
+      if (b > maxBytes) maxBytes = b;
+
+      if (matches(r, filter, "addon")) addons.set(r.addon, (addons.get(r.addon) ?? 0) + 1);
+      if (r.quality.source && matches(r, filter, "source")) sourceCounts.set(r.quality.source, (sourceCounts.get(r.quality.source) ?? 0) + 1);
+      if (matches(r, filter, "res")) resCounts.set(rk, (resCounts.get(rk) ?? 0) + 1);
+      if (matches(r, filter, "lang")) langMatching.push(r);
+    }
+
+    const langCodes = [...langSet];
+    const langs = new Map<string, number>();
+    let multiCount = 0;
+    for (const r of langMatching) {
+      const rl = langsOf(r);
+      if (rl.includes("multi")) multiCount++;
+      else for (const c of new Set(rl)) langs.set(c, (langs.get(c) ?? 0) + 1);
+    }
+    if (multiCount > 0) {
+      for (const c of langCodes) langs.set(c, (langs.get(c) ?? 0) + multiCount);
+    }
+
     // Tags narrow together (all of them must match): count within what's shown.
     const tagCounts = new Map<string, number>();
-    for (const { r, match } of view) if (match) for (const t of new Set(tagsOf(r))) tagCounts.set(t, (tagCounts.get(t) ?? 0) + 1);
+    for (const { r, match } of view) if (match) for (const t of tagsOf(r)) tagCounts.set(t, (tagCounts.get(t) ?? 0) + 1);
     const base = matched;
-    const sizes = all.map((r) => r.quality.sizeBytes ?? 0).filter((b) => b > 0);
-    const maxGb = sizes.length ? Math.ceil(Math.max(...sizes) / GB) : 0;
+    const maxGb = maxBytes > 0 ? Math.ceil(maxBytes / GB) : 0;
     return {
-      addons: [...new Set(all.map((r) => r.addon))].map((a) => ({ key: a, label: a, count: addons.get(a) ?? 0 })),
+      addons: addonOrder.map((a) => ({ key: a, label: a, count: addons.get(a) ?? 0 })),
       // Most sources first; a group with one file isn't much of a choice, but stays findable.
-      sources: [...new Set(all.flatMap((r) => (r.quality.source ? [r.quality.source] : [])))]
+      sources: [...seenSources]
         .map((k) => ({ key: k, label: k, count: sourceCounts.get(k) ?? 0 }))
         .sort((a, b) => b.count - a.count || a.label.localeCompare(b.label)),
       res: (["2160", "1080", "720", "other"] as ResKey[])
-        .filter((k) => all.some((r) => resKey(r) === k))
+        .filter((k) => seenRes.has(k))
         .map((k) => ({ key: k, label: RES_LABELS[k], count: resCounts.get(k) ?? 0 })),
       langs: langCodes
         .map((code) => ({ key: code, label: languageLabel(code), count: langs.get(code) ?? 0 }))
@@ -541,7 +602,7 @@ export function useSourceFilters(
         .map((k) => ({ key: k, label: TAG_LABELS[k], count: tagCounts.get(k) ?? 0 })),
       maxGb,
     };
-  }, [all, filter, view]);
+  }, [all, filter, view, matched]);
 
   const active =
     !!filter.addon || !!filter.res || !!filter.lang || !!filter.size || !!filter.source || filter.tags.length > 0;
@@ -564,8 +625,10 @@ export function useSourceFilters(
     total: all.length,
     /** Best Match's score and reasons for a source of this list. */
     match: (r: RankedStream) => scores.get(r),
+    /** The other title this file names when flagged as a misindex, else undefined. */
+    wrongTitle: (r: RankedStream) => wrongTitles.get(r),
     /** The #1 ranked Match in this list (for differential "Why #1 beat this" inspection). */
-    bestMatch: [...scores.values()].find((m) => m.rank?.position === 1),
+    bestMatch,
     facets,
     screenRes,
   };

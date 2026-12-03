@@ -360,7 +360,11 @@ if [ ${#ios_platforms[@]} -gt 0 ]; then
 	rm -rf "$vendor"
 	mkdir -p "$vendor"
 	cp -R "$out/frameworks" "$out/licenses" "$vendor/"
-	echo "The frameworks for ${ios_platforms[*]} are in $vendor/frameworks"
+	apple_vendor="$root/apple/Vendor/mpv"
+	rm -rf "$apple_vendor"
+	mkdir -p "$apple_vendor"
+	cp -R "$out/frameworks" "$out/licenses" "$apple_vendor/"
+	echo "The frameworks for ${ios_platforms[*]} are in $vendor/frameworks and $apple_vendor/frameworks"
 fi
 if [ ${#tv_platforms[@]} -gt 0 ]; then
 	vendor="$root/apple-tv/Vendor"

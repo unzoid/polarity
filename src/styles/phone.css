@@ -75,7 +75,9 @@ html[data-player="mpv"] .ph[data-player-leaving="true"] .ph-main {
 :root[data-phone-ui] :is(.ph-main, .sheet, .ph-sources-overlay) ::-webkit-scrollbar {
   display: none;
 }
-.ph-main button {
+/* No more specific than a lone class: a button's own colour (`.empty-scene-btn`'s dark text on its light pill) wins
+   over the inherited white, which it didn't when this was `.ph-main button`. */
+:where(.ph-main) button {
   font: inherit;
   color: inherit;
   -webkit-tap-highlight-color: transparent;
@@ -94,14 +96,34 @@ html[data-player="mpv"] .ph[data-player-leaving="true"] .ph-main {
   transform-origin: 50% 50%;
   background: var(--bg);
 }
-/* Stepped back under a sheet (the title sheet, Profiles, Notifications): the page gets the corners of a card. */
+/* The tabs, and a page pushed over them, each stay on a layer of their own: sliding a page in or the Profiles sheet's
+   step back then only moves that layer, rather than making one in the frame it starts. */
 .ph-stage {
   overflow: hidden;
-  transition: border-radius 0.32s cubic-bezier(0.2, 0.9, 0.25, 1);
+  will-change: transform;
 }
-.ph-stage[data-recede],
-.ph-stage[data-step-back] {
+.ph-pushed {
+  transform-origin: 50% 50%;
+  will-change: transform;
+}
+/* Stepped back under a sheet (Profiles, Notifications; components/Sheet.tsx), the page gets the corners of a card, drawn
+   over it in the page colour by a layer of their own that's only shown or hidden. (Rounding the page itself clipped
+   every scrolling list in it with a rounded mask, rebuilt in the very frame the sheet started, which held that frame
+   back and the sheet first showed half grown.) They come and go while the page is full size, where the screen's
+   own rounder corners hide them. */
+:is(.ph-stage, .ph-pushed)::after {
+  content: "";
+  position: absolute;
+  z-index: 60;
+  inset: 0;
   border-radius: 22px;
+  box-shadow: 0 0 0 48px var(--bg);
+  opacity: 0;
+  pointer-events: none;
+  will-change: opacity;
+}
+:is(.ph-stage, .ph-pushed)[data-step-back]::after {
+  opacity: 1;
 }
 .ph-tab {
   position: absolute;
@@ -240,11 +262,23 @@ html[data-player="mpv"] .ph[data-player-leaving="true"] .ph-main {
 /* --- Home and sections: the page takes the featured art's dominant colour (tint.ts) and fades it into the
        page's own background down one screen, as Netflix's does (measured: full at the top, 88% at 30% down, 60% at
        half way, 35% at 70%, gone by 90%). It eases from one title's to the next as the card turns. Applied only to the
-       zero-children leaf layers (.ph-tint, .ph-head-bg) with inherits:false so animating --tint never recalculates
+       zero-children leaf layers (.ph-tint, .ph-head-bg) with inherits:false so a change of --tint never recalculates
        descendant styles. */
 :is(.ph-home, .ph-section) :is(.ph-tint, .ph-head-bg) {
   --tint: var(--tint-dark, var(--bg));
+}
+/* The bar's strip is small enough to repaint as its colour eases; the page's tint is a screen tall, so it changes by
+   fading a layer of the new colour in over the old (TintLayers.tsx): opacity only, run by the compositor. */
+:is(.ph-home, .ph-section) .ph-head-bg {
   transition: --tint 0.9s ease;
+}
+.ph-tint[data-entering] {
+  animation: ph-tint-in 0.9s ease both;
+}
+@keyframes ph-tint-in {
+  from {
+    opacity: 0;
+  }
 }
 :root[data-scheme="light"] :is(.ph-home, .ph-section) :is(.ph-tint, .ph-head-bg) {
   --tint: var(--tint-light, var(--bg));
@@ -744,8 +778,18 @@ html[data-player="mpv"] .ph[data-player-leaving="true"] .ph-main {
 }
 
 /* --- Search. */
+/* The status bar's room is the large title's margin, not the scroller's padding: WebKit measures a sticky box's
+   `top` inside its scroller's padding, so the field pinned a status bar's height too low and the page showed
+   through above it. */
 .ph-search .ph-scroll {
-  padding-top: var(--safe-top);
+  padding-top: 0;
+}
+.ph-search-head {
+  margin-top: var(--safe-top);
+}
+/* Recent and the genres start clear of the field. */
+.ph-search-start {
+  padding-top: 18px;
 }
 /* The large title scrolls away under a black status bar, as Netflix's does, never through it. */
 .ph-search::before {
@@ -836,83 +880,6 @@ html[data-player="mpv"] .ph[data-player-leaving="true"] .ph-main {
   max-width: 80px;
   margin-left: 14px;
   opacity: 1;
-}
-.ph-suggest .ph-row-title {
-  margin: 14px 0 14px;
-  padding: 0 16px;
-}
-.ph-suggest ul {
-  display: flex;
-  flex-direction: column;
-  gap: 14px;
-  margin: 0;
-  padding: 0 16px;
-  list-style: none;
-}
-.ph-suggest-row {
-  display: flex;
-  align-items: center;
-  min-height: 74px;
-}
-.ph-suggest-open {
-  flex: 1;
-  display: flex;
-  align-items: center;
-  gap: 16px;
-  min-width: 0;
-  padding: 0;
-  border: 0;
-  background: none;
-  text-align: left;
-}
-.ph-suggest-open:active {
-  opacity: 0.7;
-}
-.ph-suggest-still {
-  position: relative;
-  flex: none;
-  width: 132px;
-  height: 74px;
-  overflow: hidden;
-  border-radius: 4px;
-  background: rgb(var(--ink) / 0.07);
-}
-.ph-suggest-still img {
-  display: block;
-  width: 100%;
-  height: 100%;
-  object-fit: cover;
-}
-.ph-suggest-still img.ph-suggest-logo {
-  position: absolute;
-  left: 10%;
-  right: 10%;
-  bottom: 8px;
-  width: 80%;
-  height: 42%;
-  object-fit: contain;
-  object-position: 50% 100%;
-  filter: drop-shadow(0 1px 4px rgb(0 0 0 / 0.6));
-}
-.ph-suggest-name {
-  display: -webkit-box;
-  overflow: hidden;
-  font-size: 16px;
-  font-weight: 600;
-  line-height: 1.25;
-  -webkit-box-orient: vertical;
-  -webkit-line-clamp: 2;
-}
-.ph-suggest-play {
-  flex: none;
-  display: grid;
-  place-items: center;
-  width: 56px;
-  height: 56px;
-  margin-right: -10px;
-  padding: 0;
-  border: 0;
-  background: none;
 }
 .ph-search-state {
   display: grid;
@@ -1406,6 +1373,22 @@ html[data-player="mpv"] .ph[data-player-leaving="true"] .ph-main {
   border-radius: 12px 12px 0 0;
   background: var(--bg);
   transform-origin: 0 0;
+  /* Its own stacking context: its parts (base, surface, content, the poster), each with a z-index, are then layers
+     inside its layer and move with it. Without it iOS's WebKit hung them beside it, and with the sheet's grow and
+     shrink run on the compositor they stayed full size: the poster filled the screen from the first frame. */
+  isolation: isolate;
+}
+/* The sheet's moving parts each have their GPU layer from the frame that answers the tap (TitleSheet.tsx draws them
+   in the motion's first pose there): made only once the motion started, building and drawing them held back the
+   motion's first frames on a phone, and the grow first showed half done. */
+.ps-sheet,
+.ps-content,
+.ps-ghost {
+  will-change: transform;
+}
+.ps-scrim,
+.ps-surface {
+  will-change: opacity;
 }
 .ps-surface {
   position: absolute;
@@ -1426,16 +1409,11 @@ html[data-player="mpv"] .ph[data-player-leaving="true"] .ph-main {
   z-index: 2;
   top: 0;
   left: 0;
-  overflow: hidden;
+  display: block;
+  max-width: none;
   opacity: 0;
   transform-origin: 0 0;
   pointer-events: none;
-}
-.ps-ghost img {
-  display: block;
-  width: 100%;
-  height: 100%;
-  object-fit: cover;
 }
 .ps-page {
   position: absolute;
@@ -1718,8 +1696,8 @@ html[data-player="mpv"] .ph[data-player-leaving="true"] .ph-main {
 .ps-tabs button[aria-selected="true"]::after {
   scale: 1 1;
 }
+/* As tall as what's in it: a floor here (it was 60vh) let a title with two episodes scroll on into a screen of nothing. */
 .ps-tab-body {
-  min-height: 60vh;
   padding-top: 16px;
 }
 

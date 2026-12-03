@@ -98,12 +98,29 @@ export interface ControllerNotice {
   family: PadFamily;
   /** Seen by the OS, but the app can't use it until a button is pressed (a browser rule). */
   awaitingPress: boolean;
+  /** Its charge, where the OS reports one (native detection only); null when wired or unknown. */
+  battery: PadBattery | null;
+  /** The OS's id for it (native detection), so a later reading of its charge finds the notice. */
+  id?: number;
+}
+export interface PadBattery {
+  /** 0–100. */
+  level: number;
+  charging: boolean;
 }
 let notice: ControllerNotice | null = null;
 let noticeKey = 0;
 
-function announce(kind: ControllerNotice["kind"], name: string, awaitingPress: boolean) {
-  notice = { key: ++noticeKey, kind, name: displayName(name), family: familyOf(name), awaitingPress };
+function announce(kind: ControllerNotice["kind"], name: string, awaitingPress: boolean, pad?: NativePad) {
+  notice = {
+    key: ++noticeKey,
+    kind,
+    name: displayName(name),
+    family: familyOf(name),
+    awaitingPress,
+    battery: kind === "connected" ? (pad?.battery ?? null) : null,
+    id: pad?.id,
+  };
   notify();
 }
 
@@ -126,29 +143,43 @@ function displayName(raw: string) {
 
 // --- Native detection ---------------------------------------------------------
 
-/** Controllers the OS reports (src-tauri/src/controllers.rs); null if that isn't available. */
-let native: { id: number; name: string }[] | null = null;
+/** A controller as the OS reports it (src-tauri/src/controllers.rs). */
+interface NativePad {
+  id: number;
+  name: string;
+  battery?: PadBattery | null;
+}
+/** Controllers the OS reports; null if that isn't available. */
+let native: NativePad[] | null = null;
 
 async function watchNative() {
   try {
-    await on<{ id: number; name: string }>("controller-connected", (payload) => {
+    await on<NativePad>("controller-connected", (payload) => {
       native = [...(native ?? []).filter((c) => c.id !== payload.id), payload];
       setFamily(familyOf(payload.name));
-      announce("connected", payload.name, !connected);
+      announce("connected", payload.name, !connected, payload);
       start(); // it may be usable already
     });
-    await on<{ id: number; name: string }>("controller-disconnected", (payload) => {
+    await on<NativePad>("controller-disconnected", (payload) => {
       native = (native ?? []).filter((c) => c.id !== payload.id);
-      announce("disconnected", payload.name, false);
+      announce("disconnected", payload.name, false, payload);
       start();
     });
-    const list = await call<{ id: number; name: string }[] | null>("controllers_list");
+    // The OS often has a wireless controller's charge only a moment after it connects.
+    await on<{ id: number; battery: PadBattery | null }>("controller-battery", ({ id, battery }) => {
+      native = (native ?? []).map((c) => (c.id === id ? { ...c, battery } : c));
+      if (notice?.kind === "connected" && notice.id === id) {
+        notice = { ...notice, battery };
+        notify();
+      }
+    });
+    const list = await call<NativePad[] | null>("controllers_list");
     if (!list) return;
     native = list;
     // Already plugged in at launch: say so, since the browser won't until a button is pressed.
     if (list.length && !connected) {
       setFamily(familyOf(list[0].name));
-      announce("connected", list[0].name, true);
+      announce("connected", list[0].name, true, list[0]);
     }
   } catch {
     native = null;
@@ -211,11 +242,9 @@ function act(action: Action) {
   if (init) focused().dispatchEvent(new KeyboardEvent("keydown", { ...init, bubbles: true, cancelable: true }));
 }
 
-const PLAYER_DIRECTIONS: Record<"left" | "right" | "up" | "down", Action> = {
+const PLAYER_DIRECTIONS: Record<"left" | "right", Action> = {
   left: "seekBack",
   right: "seekForward",
-  up: "volumeUp",
-  down: "volumeDown",
 };
 
 const playerActive = () => !!document.querySelector('.player-layer:not([data-leaving="true"])');
@@ -240,15 +269,23 @@ function press(button: Button) {
   }
 
   if (playerActive()) {
-    const inPicker = !!focused().closest(".options-overlay, .next-up, .skip-button, .player-status");
+    const el = focused();
+    // A picker over the picture: the old player's pickers, the desk player's sheets, an open menu (the top bar's More).
+    const inPicker = !!el.closest(".options-overlay, .next-up, .skip-button, .player-status, .dk-pl-sheet-layer, [role=menu], [role=listbox]");
+    // A control in the shown player chrome (the top bar's icons, the bar's actions, the transport): Select presses it.
+    // Not the timeline, which a click would seek; nothing once the chrome has hidden.
+    const onControl =
+      !inPicker &&
+      !!el.closest('.player:not([data-chrome="false"]) :is(.dk-pl-top, .dk-pl-bottom, .dk-pl-center)') &&
+      el.matches("button, a[href], [role=button]");
     if (direction) {
-      // In a picker the D-pad moves around it; otherwise it seeks and sets the volume.
-      if (inPicker) return void key(ARROW[direction]);
-      if ((direction === "up" || direction === "down") && !getPrefs().padPlayerVolume) return;
-      return act(PLAYER_DIRECTIONS[direction]);
+      // In a picker the D-pad moves around it; otherwise left and right seek. Up and down stay arrows:
+      // the volume is the system's in TV mode (its own keys and level display).
+      if (inPicker || !(direction in PLAYER_DIRECTIONS)) return void key(ARROW[direction]);
+      return act(PLAYER_DIRECTIONS[direction as keyof typeof PLAYER_DIRECTIONS]);
     }
     // In a picker, Select and Back work as they do everywhere else.
-    if (inPicker && bindings.nav[pad!] === "select") return activate();
+    if ((inPicker || onControl) && bindings.nav[pad!] === "select") return activate();
     // Player buttons press whatever key their action is bound to (Settings → Controls).
     switch (bindings.player[pad!]) {
       case "back":
@@ -324,24 +361,25 @@ function poll(now: number) {
     return;
   }
   // Only the focused window listens; the controller may be driving another app.
-  if (document.hasFocus()) {
-    const down = pressedButtons();
-    const repeat = REPEAT[getPrefs().padRepeat] ?? REPEAT.normal;
-    for (const b of down) {
-      const h = held.get(b);
-      if (!h) {
-        held.set(b, { since: now, next: now + repeat.delay });
-        press(b);
-      } else if (DIRECTIONS.has(b) && now >= h.next) {
-        h.next = now + (now - h.since > FAST_AFTER ? repeat.fast : repeat.slow);
-        markHeldMove();
-        press(b);
-      }
-    }
-    for (const b of [...held.keys()]) if (!down.has(b)) held.delete(b);
-  } else {
+  // Stop scheduling RAF while unfocused; window `focus` event restarts polling.
+  if (!document.hasFocus()) {
     held.clear();
+    return;
   }
+  const down = pressedButtons();
+  const repeat = REPEAT[getPrefs().padRepeat] ?? REPEAT.normal;
+  for (const b of down) {
+    const h = held.get(b);
+    if (!h) {
+      held.set(b, { since: now, next: now + repeat.delay });
+      press(b);
+    } else if (DIRECTIONS.has(b) && now >= h.next) {
+      h.next = now + (now - h.since > FAST_AFTER ? repeat.fast : repeat.slow);
+      markHeldMove();
+      press(b);
+    }
+  }
+  for (const b of held.keys()) if (!down.has(b)) held.delete(b);
   frame = requestAnimationFrame(poll);
 }
 

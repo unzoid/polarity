@@ -11,9 +11,11 @@
 // indicator.
 
 #import <UIKit/UIKit.h>
+#import <WebKit/WebKit.h>
 
 // native_tabs.rs: the user picked the tab `id`, or picked the current one again (back to its top).
 extern void polar_tab_chosen(const char *id);
+extern WKWebView *polar_web_view(void);
 
 @class PolarTabPage;
 
@@ -26,6 +28,7 @@ extern void polar_tab_chosen(const char *id);
 /// The tab the web app last said is current: a page that appears as anything else was picked by the user.
 @property(nonatomic, copy) NSString *current;
 @property(nonatomic) BOOL barHidden;
+@property(nonatomic) BOOL barCovered;
 @property(nonatomic) BOOL sidebarWasShown;
 - (void)hostIn:(UIViewController *)page;
 - (void)fitHost;
@@ -189,10 +192,25 @@ static PolarTabs *controller;
     [self fitHost];
 }
 
+/// Faded out under a title sheet, its room kept: nothing is laid out again and the safe area stays, so the web view
+/// isn't resized. (Hiding the bar changed the web view's safe area mid-animation, and WebKit held the page's frames
+/// for that resize: the sheet's grow showed only near its end.)
+- (void)coverBar:(BOOL)covered {
+    if (covered == self.barCovered) return;
+    self.barCovered = covered;
+    self.tabBar.userInteractionEnabled = !covered;
+    [UIView animateWithDuration:(covered ? 0.18 : 0.25)
+                          delay:0
+                        options:UIViewAnimationOptionBeginFromCurrentState | UIViewAnimationOptionAllowUserInteraction
+                     animations:^{ self.tabBar.alpha = covered ? 0 : 1; }
+                     completion:nil];
+}
+
 - (void)apply:(NSDictionary *)state {
     NSArray *items = [state[@"tabs"] isKindOfClass:NSArray.class] ? state[@"tabs"] : @[];
     NSString *selected = [state[@"selected"] isKindOfClass:NSString.class] ? state[@"selected"] : nil;
     BOOL hidden = [state[@"hidden"] isKindOfClass:NSNumber.class] && [state[@"hidden"] boolValue];
+    BOOL covered = [state[@"covered"] isKindOfClass:NSNumber.class] && [state[@"covered"] boolValue];
     // The bar in the app's colour scheme (Settings → Appearance), which can differ from the system's.
     NSString *scheme = [state[@"scheme"] isKindOfClass:NSString.class] ? state[@"scheme"] : nil;
     if (scheme) self.overrideUserInterfaceStyle = [scheme isEqualToString:@"light"] ? UIUserInterfaceStyleLight : UIUserInterfaceStyleDark;
@@ -200,6 +218,7 @@ static PolarTabs *controller;
     self.current = selected;
     if (selected) [self select:selected];
     [self setBarHidden:hidden || !items.count animated:YES];
+    [self coverBar:covered && !hidden];
     UIViewController *shown = self.shownPage;
     if (shown) [self hostIn:shown];
 }
@@ -244,6 +263,10 @@ static void install(void) {
     tabs.tabBar.tintColor = UIColor.labelColor;
     controller = tabs;
     window.rootViewController = tabs;
+    // wry leaves the web view non-opaque on iOS (clear, over its own background colour), so every frame of the app
+    // was blended over the views behind it. Opaque, it's composited as a plain layer; mpv_view.m clears it only
+    // while a video is drawn under it.
+    polar_web_view().opaque = YES;
 }
 
 /// Show the tabs described by `json` (native_tabs.rs's `Tabs`). Any thread.

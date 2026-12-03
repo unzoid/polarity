@@ -34,6 +34,7 @@ import {
 import { useLibrary, useWatchHistory } from "../lib/net";
 import { useRouter, type Route, useNavigation } from "../lib/router";
 import { progressFraction, progressItem } from "../lib/catalog";
+import { EmptyScene } from "../components/ui/EmptyScene";
 import { EmptyState } from "../components/ui/EmptyState";
 import { PosterGrid } from "../components/title/PosterGrid";
 import { NewPlaylistTray } from "../components/library/NewPlaylistTray";
@@ -104,6 +105,7 @@ export function LibraryPlaylist({ id, fresh }: { id: string; fresh: boolean }) {
 // --- Overview --------------------------------------------------------------------------------
 
 function Overview({ onOpen }: { onOpen: (o: Open) => void }) {
+  const { tab } = useNavigation();
   const { data: saved } = useLibrary();
   const { data: history } = useWatchHistory();
   const watching = useWatching();
@@ -119,7 +121,11 @@ function Overview({ onOpen }: { onOpen: (o: Open) => void }) {
       <h1 className="library-title">Library</h1>
       <DownloadsPanel downloads={dl} onOpen={() => onOpen({ view: "downloads" })} />
 
-      {nothing && <EmptyState>Titles you save, download, watch or put in a playlist gather here.</EmptyState>}
+      {nothing && (
+        <EmptyScene art="shelf" title="Your library is empty" action={{ label: "Find Something to Watch", onClick: () => tab({ name: "home" }) }}>
+          Titles you save, download, watch or put in a playlist gather here.
+        </EmptyScene>
+      )}
 
       <div className="rows library-rows">
         {!!history?.length && (
@@ -338,7 +344,12 @@ function useWatching(): ReadonlyMap<string, string> {
 function Saved() {
   const entries = useSavedEntries();
   const watching = useWatching();
-  if (entries?.length === 0) return <EmptyState>Titles you save with + on their page appear here.</EmptyState>;
+  if (entries?.length === 0)
+    return (
+      <EmptyScene art="shelf" title="Nothing saved yet">
+        Titles you save with + on their page appear here.
+      </EmptyScene>
+    );
   return (
     <FilteredCollection collection="saved" title="Saved" entries={entries}>
       {(items) => (
@@ -354,7 +365,12 @@ function Saved() {
 
 function WatchedGrid() {
   const entries = useWatchedEntries();
-  if (entries?.length === 0) return <EmptyState>Movies and shows you watch appear here.</EmptyState>;
+  if (entries?.length === 0)
+    return (
+      <EmptyScene art="tv" title="Nothing watched yet">
+        Movies and shows you watch appear here.
+      </EmptyScene>
+    );
   return (
     <FilteredCollection collection="watched" title="Watched" entries={entries}>
       {(items) => (
@@ -456,7 +472,9 @@ function PlaylistView({ id, fresh, onClose, backLabel }: { id: string; fresh: bo
       {playlist.packed ? (
         <EmptyState>Made with a newer version of Polarity. Update Polarity to see its titles.</EmptyState>
       ) : n === 0 ? (
-        <EmptyState>Add titles with the playlist button on their page.</EmptyState>
+        <EmptyScene art="cards" title="This playlist is empty">
+          Add titles with the playlist button on their page.
+        </EmptyScene>
       ) : (
         <div ref={scope} style={{ display: "contents" }}>
           <PosterGrid>

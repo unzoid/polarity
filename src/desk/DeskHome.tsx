@@ -46,7 +46,7 @@ const viewRank = (v: HomeView) => (v.kind === "all" ? 0 : v.kind === "type" ? (v
  * chips go (Shows and Movies are in the bar): Shows or Movies gets its name and a Genres button over the card, as
  * Netflix's web app has. The page takes the featured art's colour at its top, easing from one title's to the next.
  */
-export function DeskHome({ view, onView, chrome }: { view: HomeView; onView: (v: HomeView) => void; chrome: Chrome }) {
+export const DeskHome = memo(function DeskHome({ view, onView, chrome }: { view: HomeView; onView: (v: HomeView) => void; chrome: Chrome }) {
   const scroller = useRef<HTMLDivElement>(null);
   const { items, shelves, excludes, settings, addonRows } = useHomeFeed();
   const typed = view.kind === "type" ? view.type : view.kind === "genre" ? view.type : undefined;
@@ -134,7 +134,7 @@ export function DeskHome({ view, onView, chrome }: { view: HomeView; onView: (v:
       )}
     </div>
   );
-}
+});
 
 const NONE = new Set<string>();
 
@@ -245,17 +245,16 @@ export const Billboard = memo(function Billboard({ items, onShown, kicker }: { i
   }, [index, items]);
 
   const hovered = useRef(false);
-  const [tick, setTick] = useState(0);
   useEffect(() => {
     if (items.length < 2 || prefersReducedMotion()) return;
-    const t = window.setTimeout(() => {
+    const t = window.setInterval(() => {
       const page = card.current?.closest<HTMLElement>(".dk-tab-page");
-      const free = !hovered.current && !document.hidden && page?.dataset.active === "true";
+      // Held while a title, page, settings or player is over it: turning under a dialog's blur or player wastes work.
+      const free = !hovered.current && !document.hidden && page?.dataset.active === "true" && !document.querySelector(".dk-layer, .dk-pushed, .player-layer, .t3s");
       if (free) go(1);
-      else setTick((n) => n + 1);
     }, ADVANCE_MS);
-    return () => window.clearTimeout(t);
-  }, [index, tick, items.length, go]);
+    return () => window.clearInterval(t);
+  }, [items.length, go]);
 
   const item = items[index];
   const { navigate } = useNavigation();
@@ -284,7 +283,6 @@ export const Billboard = memo(function Billboard({ items, onShown, kicker }: { i
       }}
       onPointerLeave={() => {
         hovered.current = false;
-        setTick((n) => n + 1);
         intent.onPointerLeave?.();
       }}
     >

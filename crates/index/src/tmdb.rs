@@ -45,6 +45,8 @@ pub struct Tmdb {
     limit: Semaphore,
     /// Per TMDB id: its IMDb id (none: left out of lists) and title logo.
     lookups: TtlCache<(char, u64), Lookup>,
+    /// Single-flight deduplication for concurrent `lookup()` calls on overlapping titles across Home catalogs.
+    lookup_inflight: std::sync::Mutex<std::collections::HashMap<(char, u64), Arc<Mutex<()>>>>,
     /// Reverse index (`(kind, imdb_id)` → `tmdb_id`), filled by `lookup` and `find` so opening a
     /// catalog card or fetching recommendations skips an extra `/find/{imdb_id}` round-trip.
     imdb_ids: TtlCache<(char, String), u64>,
@@ -88,6 +90,7 @@ impl Tmdb {
             language: language.unwrap_or_else(|| "en-US".into()),
             limit: Semaphore::new(IN_FLIGHT),
             lookups: TtlCache::new(Duration::from_secs(24 * 60 * 60), 20_000),
+            lookup_inflight: std::sync::Mutex::new(std::collections::HashMap::new()),
             imdb_ids: TtlCache::new(Duration::from_secs(24 * 60 * 60), 20_000),
             runs: TtlCache::new(Duration::from_secs(60 * 60), 256),
             details: TtlCache::new(Duration::from_secs(24 * 60 * 60), 4_000),
@@ -268,24 +271,47 @@ impl Tmdb {
         if let Some(hit) = self.lookups.get(&key) {
             return Ok(hit);
         }
-        let d: Value = self
-            .get(
-                &format!("/{}/{tmdb_id}", tmdb_kind(ty)),
-                &[("append_to_response", lookup_append(ty)), ("include_image_language", "en,null")],
-            )
-            .await?;
-        let found = Lookup {
-            imdb_id: str_of(&d["external_ids"]["imdb_id"]).filter(|i| i.starts_with("tt")),
-            logos: self.logos(tmdb_kind(ty), tmdb_id, &d).await,
-            certification: pick_certification(ty, &d, &self.region()),
-            poster: str_of(&d["poster_path"]).map(|p| format!("{IMG}/w342{p}")),
-            background: str_of(&d["backdrop_path"]).map(|p| format!("{IMG}/w1280{p}")),
+        // Coalesce concurrent lookups for the same title across simultaneous Home catalog shelves.
+        let gate = {
+            let mut map = self.lookup_inflight.lock().unwrap_or_else(|e| e.into_inner());
+            map.entry(key).or_insert_with(|| Arc::new(Mutex::new(()))).clone()
         };
-        if let Some(imdb) = &found.imdb_id {
-            self.imdb_ids.insert((key.0, imdb.clone()), tmdb_id);
+        let _guard = gate.lock().await;
+        let res = if let Some(hit) = self.lookups.get(&key) {
+            Ok(hit)
+        } else {
+            match self
+                .get::<Value>(
+                    &format!("/{}/{tmdb_id}", tmdb_kind(ty)),
+                    &[("append_to_response", lookup_append(ty)), ("include_image_language", "en,null")],
+                )
+                .await
+            {
+                Ok(d) => {
+                    let found = Lookup {
+                        imdb_id: str_of(&d["external_ids"]["imdb_id"]).filter(|i| i.starts_with("tt")),
+                        logos: self.logos(tmdb_kind(ty), tmdb_id, &d).await,
+                        certification: pick_certification(ty, &d, &self.region()),
+                        poster: str_of(&d["poster_path"]).map(|p| format!("{IMG}/w342{p}")),
+                        background: str_of(&d["backdrop_path"]).map(|p| format!("{IMG}/w1280{p}")),
+                    };
+                    if let Some(imdb) = &found.imdb_id {
+                        self.imdb_ids.insert((key.0, imdb.clone()), tmdb_id);
+                    }
+                    self.lookups.insert(key, found.clone());
+                    Ok(found)
+                }
+                Err(e) => Err(e),
+            }
+        };
+        drop(_guard);
+        if Arc::strong_count(&gate) <= 2 {
+            let mut map = self.lookup_inflight.lock().unwrap_or_else(|e| e.into_inner());
+            if map.get(&key).is_some_and(|g| Arc::ptr_eq(g, &gate) && Arc::strong_count(g) == 2) {
+                map.remove(&key);
+            }
         }
-        self.lookups.insert(key, found.clone());
-        Ok(found)
+        res
     }
 
     /// Cached 16:9 fanart, poster, transparent logos, IMDb id and certification for an anime title,
@@ -807,6 +833,7 @@ fn detail_to_meta(ty: &str, imdb_id: &str, d: &Value, videos: Vec<Video>, logos:
         countries,
         languages: list(&d["spoken_languages"], "english_name", 4),
         original_language: str_of(&d["original_language"]),
+        original_title: str_of(&d["original_title"]).or_else(|| str_of(&d["original_name"])),
         studios: if is_series { list(&d["networks"], "name", 3) } else { list(&d["production_companies"], "name", 3) },
         writers,
         awards: None,
@@ -1278,6 +1305,20 @@ mod tests {
         );
         let d = json!({"id": 1, "name": "Made Up Toon", "original_language": ""});
         assert_eq!(detail_to_meta("series", "tt0000001", &d, Vec::new(), Vec::new()).details.original_language, None);
+    }
+
+    #[test]
+    fn details_keep_original_title_for_movies_and_series() {
+        let show = json!({"id": 1, "name": "Port d'Argent", "original_name": "Silver Harbor"});
+        assert_eq!(
+            detail_to_meta("series", "tt0000001", &show, Vec::new(), Vec::new()).details.original_title.as_deref(),
+            Some("Silver Harbor")
+        );
+        let film = json!({"id": 2, "title": "La Côte de Verre", "original_title": "Glass Coast"});
+        assert_eq!(
+            detail_to_meta("movie", "tt0000002", &film, Vec::new(), Vec::new()).details.original_title.as_deref(),
+            Some("Glass Coast")
+        );
     }
 
     #[tokio::test]

@@ -1,4 +1,5 @@
 import { langMatches, languageName } from "./languages";
+import { findWrongTitles, type WantedTitle } from "./titleMatch";
 import type { RankedStream, ScoreReason } from "../types";
 
 /**
@@ -9,7 +10,7 @@ import type { RankedStream, ScoreReason } from "../types";
  * is here, in WEIGHTS.
  *
  * Factors follow a 3-tier precedence structure (Netflix Hendrix #426):
- *   Tier 1 — Safety & Compatibility Guardrails (`otherEpisode`, `cam`, `notOutYet`, `dolbyVisionUnsupported`)
+ *   Tier 1 — Safety & Compatibility Guardrails (`otherEpisode`, `wrongTitle`, `cam`, `notOutYet`, `dolbyVisionUnsupported`)
  *   Tier 2 — User & Connection Constraints (audio language, burst-adjusted connection fit, screen fit, SW decode, reliability)
  *   Tier 3 — Quality Tie-Breakers (viewing-distance resolution, direct link, codec-normalized bitrate, dynamic HDR, HW decode, prefs)
  */
@@ -25,6 +26,8 @@ export const WEIGHTS = {
   cam: -100,
   /** The file's name says it's another episode: never at the top. */
   otherEpisode: -200,
+  /** The file's name clearly names another show or film (e.g. an add-on misindex): never at the top. */
+  wrongTitle: -200,
   /** A disc release (BD, Blu-ray) of an episode that aired within NEW_EPISODE_DAYS, or hasn't aired: unlikely to be what it says. */
   notOutYet: -40,
 
@@ -88,6 +91,7 @@ export const FACTOR_LABELS: Record<Factor, string> = {
   direct: "Direct link",
   cam: "CAM or telesync",
   otherEpisode: "Another episode",
+  wrongTitle: "Another title",
   notOutYet: "Disc release of a new episode",
   bitrateLow: "Bitrate for its resolution",
   bitrateBelowOthers: "Bitrate under the others",
@@ -179,6 +183,8 @@ export interface MatchContext {
   now: number;
   /** When the episode aired (ms since the epoch), when known; null for a film or an unknown date. */
   aired?: number | null;
+  /** Known titles for the requested show or film, so misindexed files of another title are demoted. */
+  wantedTitle?: WantedTitle | null;
 }
 
 /** One row of a source's score table: `input` null where the factor doesn't apply. */
@@ -265,20 +271,53 @@ const groupTags = (r: RankedStream) => {
 };
 const TAG_NAMES: Record<string, string> = { dv: "Dolby Vision", hdr: "HDR", "hdr10+": "HDR10+", remux: "Remux", atmos: "Atmos", hevc: "HEVC", "10-bit": "10-bit" };
 
+const FACTOR_KEYS = Object.keys(WEIGHTS) as Factor[];
+
 /** Each source's score and its reasons, the list taken together (codec-normalized bitrates compare within it). */
-export function scoreSources(streams: RankedStream[], ctx: MatchContext = NEUTRAL): Map<RankedStream, Match> {
+export function scoreSources(
+  streams: RankedStream[],
+  ctx: MatchContext = NEUTRAL,
+  precomputedWrongTitles?: ReadonlyMap<RankedStream, string>,
+): Map<RankedStream, Match> {
+  const wrongTitles = precomputedWrongTitles ?? findWrongTitles(streams, ctx.wantedTitle);
   const rates = new Map<number, number[]>();
   for (const r of streams) {
     const b = bitrateMbps(r, ctx.runtimeSec);
-    if (b != null && !r.quality.lowQualitySource) {
-      rates.set(bucket(r), [...(rates.get(bucket(r)) ?? []), effectiveBitrateMbps(r, b)]);
+    if (b != null && !r.quality.lowQualitySource && !r.otherEpisode && !wrongTitles.has(r)) {
+      const k = bucket(r);
+      let arr = rates.get(k);
+      if (!arr) {
+        arr = [];
+        rates.set(k, arr);
+      }
+      arr.push(effectiveBitrateMbps(r, b));
     }
   }
   // Fewer than three files of a height with a known size aren't much to compare with.
-  const middle = new Map([...rates].filter(([, xs]) => xs.length >= 3).map(([k, xs]) => [k, median(xs)]));
-  const scored = streams.map((r) => [r, scoreOne(r, ctx, middle.get(bucket(r)) ?? null)] as const);
-  const of = scored.length;
-  return new Map(scored.map(([r, m]) => [r, { ...m, rank: { position: 1 + scored.filter(([, o]) => o.score > m.score).length, of } }]));
+  const middle = new Map<number, number>();
+  for (const [k, xs] of rates) if (xs.length >= 3) middle.set(k, median(xs));
+  const preferredGroupIdx = new Map<string, number>();
+  for (let i = 0; i < ctx.preferredGroups.length; i++) {
+    const key = groupKey(ctx.preferredGroups[i]);
+    if (!preferredGroupIdx.has(key)) preferredGroupIdx.set(key, i);
+  }
+
+  const of = streams.length;
+  const scored: { r: RankedStream; m: Match }[] = new Array(of);
+  for (let i = 0; i < of; i++) {
+    const r = streams[i];
+    scored[i] = { r, m: scoreOne(r, ctx, middle.get(bucket(r)) ?? null, wrongTitles.get(r) ?? null, preferredGroupIdx) };
+  }
+  // Compute dense competition ranks (1 + count strictly greater) in O(N log N) instead of O(N²).
+  const byScore = [...scored].sort((a, b) => b.m.score - a.m.score);
+  let pos = 1;
+  for (let i = 0; i < byScore.length; i++) {
+    if (i > 0 && byScore[i].m.score < byScore[i - 1].m.score) pos = i + 1;
+    byScore[i].m.rank = { position: pos, of };
+  }
+  const out = new Map<RankedStream, Match>();
+  for (let i = 0; i < of; i++) out.set(scored[i].r, scored[i].m);
+  return out;
 }
 
 /** Top deciding factor deltas explaining why `#1` (`best`) outscored `candidate` (Netflix #596). */
@@ -305,7 +344,13 @@ export function explainDifference(candidate: Match, best: Match, maxReasons = 3)
 }
 
 /** One source's score; `middle` is the middle codec-normalized bitrate of the other files of its height, when there are enough. */
-export function scoreOne(r: RankedStream, ctx: MatchContext = NEUTRAL, middle: number | null = null): Match {
+export function scoreOne(
+  r: RankedStream,
+  ctx: MatchContext = NEUTRAL,
+  middle: number | null = null,
+  wrongTitle: string | null = null,
+  preferredGroupIdx?: ReadonlyMap<string, number>,
+): Match {
   const W = WEIGHTS;
   const q = r.quality;
   const d = ctx.device;
@@ -315,12 +360,18 @@ export function scoreOne(r: RankedStream, ctx: MatchContext = NEUTRAL, middle: n
     if (!points) return;
     const x = { reason, points: Math.round(points * 10) / 10 };
     reasons.push(x);
-    by.set(factor, [...(by.get(factor) ?? []), x]);
+    let list = by.get(factor);
+    if (!list) {
+      list = [];
+      by.set(factor, list);
+    }
+    list.push(x);
   };
 
   // --- Tier 1: Safety & Compatibility Guardrails ---
   if (q.lowQualitySource) add("cam", "CAM or telesync", W.cam);
   if (r.otherEpisode) add("otherEpisode", `The file says ${r.fileEpisode ?? "another episode"}`, W.otherEpisode);
+  if (wrongTitle) add("wrongTitle", `The file says "${wrongTitle}"`, W.wrongTitle);
   const days = ctx.aired == null ? null : (ctx.now - ctx.aired) / 86_400_000;
   if (days != null && days < NEW_EPISODE_DAYS && (q.tags ?? []).includes("BluRay")) {
     const when = days < 0 ? "hasn't aired yet" : days < 1 ? "aired today" : `aired ${Math.floor(days)} day${Math.floor(days) === 1 ? "" : "s"} ago`;
@@ -447,13 +498,17 @@ export function scoreOne(r: RankedStream, ctx: MatchContext = NEUTRAL, middle: n
 
   const tags = groupTags(r);
   for (const t of ctx.preferredTags) if (tags.includes(t)) add("preferredTag", `${TAG_NAMES[t] ?? t}, which you prefer`, W.preferredTag);
-  const group = q.source ? ctx.preferredGroups.findIndex((g) => groupKey(g) === groupKey(q.source!)) : -1;
+  const group = q.source
+    ? preferredGroupIdx
+      ? (preferredGroupIdx.get(groupKey(q.source)) ?? -1)
+      : ctx.preferredGroups.findIndex((g) => groupKey(g) === groupKey(q.source!))
+    : -1;
   if (group >= 0) add("preferredGroup", `${q.source}, a release group you prefer`, W.preferredGroup[Math.min(group, W.preferredGroup.length - 1)]);
 
   const total = (xs: ScoreReason[]) => Math.round(xs.reduce((n, x) => n + x.points, 0) * 10) / 10;
-  const factors = (Object.keys(W) as Factor[]).map((factor) => {
-    const xs = by.get(factor) ?? [];
-    return { factor, label: FACTOR_LABELS[factor], input: xs.length ? xs.map((x) => x.reason).join("; ") : null, points: total(xs) };
+  const factors = FACTOR_KEYS.map((factor) => {
+    const xs = by.get(factor);
+    return { factor, label: FACTOR_LABELS[factor], input: xs?.length ? xs.map((x) => x.reason).join("; ") : null, points: xs ? total(xs) : 0 };
   });
   return { score: total(reasons), reasons, factors };
 }

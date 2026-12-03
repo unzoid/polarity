@@ -1,0 +1,21 @@
+[package]
+name = "polar-account"
+description = "Polarity account auth, multi-profile management, encrypted settings sync, and compact Supabase codecs"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+polar-library.workspace = true
+base64 = "0.22"
+chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
+hex = "0.4"
+icu_normalizer = "2"
+reqwest.workspace = true
+ring = "0.17"
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+urlencoding.workspace = true

@@ -45,10 +45,8 @@ const APP_LIB_PATTERNS = [
 
 const APP_UI_PATTERNS = [
   "components/ui/(Button|Chip|EmptyState|ErrorBoundary|Menu|Popover|Skeleton|Switch|TextField|Toast)\\.tsx",
-  "components/title/(Card|LibraryButton|PlaylistChecklist)\\.tsx",
-  "components/anime/SeriesPickToast\\.tsx",
   "components/profileLock/(PinHost\\.tsx|useGuard\\.ts)",
-  "components/(AccountFullToast|Avatar|BusyLabel|CardMenu|ConfirmDeleteButton|DeepLinks|HiddenTitleToast|ImdbBadge|Img|LockedKeysToast|NativeBack|OpenFiles|PlayerLayer|PosterCard|ProfileMenu|SecretsSyncToast|Sheet|SignOutDialog|Spinner|StoreProblemToast|SwapIcon|TitleLogo|Trailer|Updates|ViewStack|icons|profileSheetHost)\\.tsx?",
+  "components/(AccountFullToast|Avatar|BusyLabel|ConfirmDeleteButton|DeepLinks|HiddenTitleToast|ImdbBadge|Img|LockedKeysToast|NativeBack|PlayerLayer|SecretsSyncToast|SignOutDialog|Spinner|StoreProblemToast|SwapIcon|TitleLogo|ViewStack|icons|profileSheetHost)\\.tsx?",
   "tv/(tvMode|gamepad)\\.tsx?",
   "screens/(lazyScreens\\.ts|homeFeed\\.ts|account/profileHandoff\\.ts)",
 ];

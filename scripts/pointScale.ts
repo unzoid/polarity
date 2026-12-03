@@ -33,10 +33,16 @@ function scalePlain(text: string): string {
   return text.replace(PX, (whole, n: string) => (Math.abs(Number(n)) <= 1 ? whole : `calc(${n} * var(--ui-pt, 1px))`));
 }
 
-/** Declarations whose value stays as written: point scales themselves, and macOS traffic-light clearances
- *  which correspond to fixed AppKit screen coordinates (scaled only by `--ui-zoom`, never `--ui-pt`). */
+/** Declarations whose value stays as written: point scales themselves, macOS traffic-light clearances
+ *  (fixed AppKit screen coordinates), and filter/backdrop-filter blur radii (keeping static px avoids GPU
+ *  blur shader recompilation on resize and WebKit's calc()-in-backdrop-filter rendering bug). */
 export const keepsPx = (prop: string) =>
-  /^--(?:ui-|pl-)?pt$/.test(prop) || prop === "--traffic-lights" || prop === "--mac-row";
+  /^--(?:ui-|pl-)?pt$/.test(prop) ||
+  prop === "--traffic-lights" ||
+  prop === "--mac-row" ||
+  prop === "backdrop-filter" ||
+  prop === "-webkit-backdrop-filter" ||
+  prop === "filter";
 
 /** Stylesheets never loaded by the desktop shell. */
 const SKIPPED_FILES = /[\\/]src[\\/]styles[\\/](phone|tv)\.css$/;

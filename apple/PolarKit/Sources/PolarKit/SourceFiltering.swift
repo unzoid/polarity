@@ -1,0 +1,276 @@
+import Foundation
+import PolarFFI
+
+/// Filtering and sorting a title's sources (`src/lib/playback/sources.ts`), on what the core's ranker read off
+/// each one (`ScoredSourceItem.quality`): the resolution, the audio language, where the file came from, its
+/// size, and features (Dolby Vision, HDR, Remux, Atmos…) that narrow the list one by one. The core's order is
+/// Best Match; the other sorts reorder what it sent.
+public struct SourceFilterState: Sendable, Equatable {
+    public enum ResolutionFilter: String, CaseIterable, Sendable, Identifiable {
+        case all = "All"
+        case uhd = "4K"
+        case fhd = "1080p"
+        case hd = "720p"
+        case other = "SD"
+
+        public var id: String { rawValue }
+    }
+
+    public enum Sort: String, CaseIterable, Sendable, Identifiable {
+        case best = "Best Match"
+        case quality = "Highest Quality"
+        case sizeDesc = "Largest File"
+        case sizeAsc = "Smallest File"
+
+        public var id: String { rawValue }
+    }
+
+    /// A size range in GB, inclusive; sources of unknown size always pass.
+    public struct SizeRange: Sendable, Equatable, Hashable {
+        public let low: Double
+        public let high: Double
+        public let label: String
+    }
+
+    public static let sizePresets: [SizeRange] = [
+        SizeRange(low: 0, high: 2, label: "Under 2 GB"),
+        SizeRange(low: 2, high: 8, label: "2–8 GB"),
+        SizeRange(low: 8, high: 20, label: "8–20 GB"),
+        SizeRange(low: 20, high: 10_000, label: "Over 20 GB"),
+    ]
+
+    public var resolution: ResolutionFilter = .all
+    public var addon: String?
+    public var language: String?
+    /// The release's origin (`quality.source`).
+    public var origin: String?
+    public var size: SizeRange?
+    public var tags: Set<String> = []
+    public var sort: Sort = .best
+    /// Leave out files naming another episode.
+    public var exactEpisode = false
+    /// Settings → Sources → Filters Hide Other Sources: off, the language, source, size and feature filters
+    /// sort what matches first instead of hiding the rest (quality, add-on and episode always narrow).
+    public var hideNonMatching = true
+
+    /// The sort a stored `sourceSort` setting names (the other apps' values).
+    public static func sort(fromSetting value: String) -> Sort {
+        switch value {
+        case "quality": return .quality
+        case "sizeDesc": return .sizeDesc
+        case "sizeAsc": return .sizeAsc
+        default: return .best
+        }
+    }
+
+    public init() {}
+
+    /// Something besides the picture narrows the list (what the Filters button counts).
+    public var secondaryCount: Int {
+        (language != nil ? 1 : 0) + (origin != nil ? 1 : 0) + (size != nil ? 1 : 0) + tags.count
+            + (sort != .best ? 1 : 0) + (exactEpisode ? 1 : 0)
+    }
+
+    public var isActive: Bool {
+        resolution != .all || addon != nil || secondaryCount > 0
+    }
+
+    // MARK: Matching
+
+    public enum Facet { case resolution, addon, language, origin, size, tags }
+
+    public static func resolutionOf(_ q: SourceQualityInfo) -> ResolutionFilter {
+        switch q.resolution {
+        case 2160: return .uhd
+        case 1080, 1440: return .fhd
+        case 720: return .hd
+        default: return .other
+        }
+    }
+
+    public static func languagesOf(_ q: SourceQualityInfo) -> [String] {
+        q.languages.isEmpty ? ["en"] : q.languages
+    }
+
+    /// Whether `item` passes every filter but `except` (so a facet's counts say what picking it would give).
+    public func matches(_ item: ScoredSourceItem, except: Facet? = nil) -> Bool {
+        let q = item.quality
+        if exactEpisode && item.source.otherEpisode { return false }
+        if except != .resolution, resolution != .all, Self.resolutionOf(q) != resolution { return false }
+        if except != .addon, let addon, item.source.addon != addon { return false }
+        if except != .language, let language {
+            let langs = Self.languagesOf(q)
+            if !langs.contains(language) && !langs.contains("multi") { return false }
+        }
+        if except != .origin, let origin, q.source != origin { return false }
+        if except != .size, let size, let bytes = q.sizeBytes {
+            let gb = Double(bytes) / 1e9
+            if gb < size.low || gb > size.high { return false }
+        }
+        if except != .tags, !tags.isEmpty {
+            let has = Set(Self.tagsOf(q))
+            if !tags.isSubset(of: has) { return false }
+        }
+        return true
+    }
+
+    /// Matches the narrowing filters (quality, add-on, episode) but not the soft ones.
+    private func matchesStrict(_ item: ScoredSourceItem) -> Bool {
+        var strict = self
+        strict.language = nil
+        strict.origin = nil
+        strict.size = nil
+        strict.tags = []
+        return strict.matches(item)
+    }
+
+    public func apply(to items: [ScoredSourceItem]) -> [ScoredSourceItem] {
+        let kept: [ScoredSourceItem]
+        if hideNonMatching {
+            kept = items.filter { matches($0) }
+        } else {
+            let pool = items.filter { matchesStrict($0) }
+            kept = sortedKeepingOrder(pool.filter { matches($0) }) + sortedKeepingOrder(pool.filter { !matches($0) })
+            return kept
+        }
+        return sortedKeepingOrder(kept)
+    }
+
+    private func sortedKeepingOrder(_ kept: [ScoredSourceItem]) -> [ScoredSourceItem] {
+        func res(_ i: ScoredSourceItem) -> Int { Int(i.quality.resolution ?? 0) }
+        func size(_ i: ScoredSourceItem) -> UInt64 { i.quality.sizeBytes ?? 0 }
+        switch sort {
+        case .best:
+            return kept
+        case .quality:
+            return kept.enumerated().sorted { a, b in
+                (res(a.element), size(a.element), -a.offset) > (res(b.element), size(b.element), -b.offset)
+            }.map(\.element)
+        case .sizeDesc:
+            return kept.enumerated().sorted { a, b in (size(a.element), -a.offset) > (size(b.element), -b.offset) }.map(\.element)
+        case .sizeAsc:
+            return kept.enumerated().sorted { a, b in
+                let sa = size(a.element) == 0 ? UInt64.max : size(a.element)
+                let sb = size(b.element) == 0 ? UInt64.max : size(b.element)
+                return (sa, a.offset) < (sb, b.offset)
+            }.map(\.element)
+        }
+    }
+
+    // MARK: Tags
+
+    /// Tag keys in the order the chips show, with their labels (`TAG_LABELS`).
+    public static let tagLabels: [(key: String, label: String)] = [
+        ("dv", "Dolby Vision"), ("hdr10+", "HDR10+"), ("hdr", "HDR"), ("remux", "Remux"), ("atmos", "Atmos"),
+        ("truehd", "TrueHD"), ("dts:x", "DTS:X"), ("dts-hd", "DTS-HD"), ("7.1", "7.1"), ("5.1", "5.1"),
+        ("10-bit", "10-bit"), ("hevc", "HEVC"), ("av1", "AV1"), ("h.264", "H.264"), ("imax", "IMAX"),
+        ("3d", "3D"), ("bluray", "BluRay"), ("web-dl", "WEB"),
+    ]
+
+    /// What features a source has (`tagsOf`): its own tags, read as the chips name them.
+    public static func tagsOf(_ q: SourceQualityInfo) -> [String] {
+        var out = Set<String>()
+        if q.dolbyVision { out.insert("dv") }
+        if q.hdr10Plus { out.insert("hdr10+"); out.insert("hdr") }
+        if q.hdr { out.insert("hdr") }
+        func add(_ raw: String?) {
+            guard let low = raw?.trimmingCharacters(in: .whitespaces).lowercased(), !low.isEmpty else { return }
+            out.insert(low)
+            if low.contains("dolby vision") || low == "dovi" { out.insert("dv") }
+            if low.contains("hdr10+") || low.contains("hdr10plus") { out.insert("hdr10+") } else if low.hasPrefix("hdr") { out.insert("hdr") }
+            if low.contains("truehd") { out.insert("truehd") }
+            if low.contains("atmos") { out.insert("atmos") }
+            if low.contains("dts:x") || low.contains("dtsx") { out.insert("dts:x") } else if low.contains("dts-hd") || low.contains("dtshd") { out.insert("dts-hd") }
+            if low.range(of: #"(^|\b)7\.1(\b|$)"#, options: .regularExpression) != nil { out.insert("7.1") }
+            if low.range(of: #"(^|\b)5\.1(\b|$)"#, options: .regularExpression) != nil { out.insert("5.1") }
+            if low.contains("hevc") || low == "x265" || low == "h.265" || low == "h265" { out.insert("hevc") }
+            if low == "av1" { out.insert("av1") }
+            if low == "h.264" || low == "h264" || low == "x264" || low == "avc" { out.insert("h.264") }
+            if low.contains("10-bit") || low.contains("10bit") { out.insert("10-bit") }
+            if low.contains("remux") { out.insert("remux") }
+            if low.contains("imax") { out.insert("imax") }
+            if low == "3d" { out.insert("3d") }
+        }
+        for t in q.tags { add(t) }
+        add(q.codec)
+        return Array(out)
+    }
+
+    /// A language code as its name ("Multi-audio" for "multi").
+    public static func languageLabel(_ code: String) -> String {
+        if code == "multi" { return "Multi-audio" }
+        return Locale.current.localizedString(forLanguageCode: code) ?? code.uppercased()
+    }
+}
+
+/// What can be picked, with how many sources each choice leaves (`facets` in sources.ts).
+public struct SourceFacets: Sendable {
+    public struct Option: Sendable, Identifiable, Hashable {
+        public let key: String
+        public let label: String
+        public let count: Int
+        public var id: String { key }
+    }
+
+    public let resolutions: [Option]
+    public let addons: [Option]
+    public let languages: [Option]
+    public let origins: [Option]
+    public let tags: [Option]
+    public let maxGB: Double
+
+    public init(items: [ScoredSourceItem], filter: SourceFilterState) {
+        func count<K: Hashable>(_ facet: SourceFilterState.Facet, _ key: (ScoredSourceItem) -> [K]) -> [K: Int] {
+            var out: [K: Int] = [:]
+            for item in items where filter.matches(item, except: facet) {
+                for k in Set(key(item)) { out[k, default: 0] += 1 }
+            }
+            return out
+        }
+
+        let seenRes = Set(items.map { SourceFilterState.resolutionOf($0.quality) })
+        let resCounts = count(.resolution) { [SourceFilterState.resolutionOf($0.quality)] }
+        resolutions = SourceFilterState.ResolutionFilter.allCases
+            .filter { $0 != .all && seenRes.contains($0) }
+            .map { Option(key: $0.rawValue, label: $0.rawValue, count: resCounts[$0] ?? 0) }
+
+        var addonOrder: [String] = []
+        for item in items where !addonOrder.contains(item.source.addon) { addonOrder.append(item.source.addon) }
+        let addonCounts = count(.addon) { [$0.source.addon] }
+        addons = addonOrder.map { Option(key: $0, label: $0, count: addonCounts[$0] ?? 0) }
+
+        let allLangs = Set(items.flatMap { SourceFilterState.languagesOf($0.quality) }).subtracting(["multi"])
+        var langCounts: [String: Int] = [:]
+        for item in items where filter.matches(item, except: .language) {
+            let langs = SourceFilterState.languagesOf(item.quality)
+            if langs.contains("multi") {
+                for l in allLangs { langCounts[l, default: 0] += 1 }
+            } else {
+                for l in Set(langs) { langCounts[l, default: 0] += 1 }
+            }
+        }
+        languages = allLangs
+            .map { Option(key: $0, label: SourceFilterState.languageLabel($0), count: langCounts[$0] ?? 0) }
+            .sorted { ($0.count, $1.label) > ($1.count, $0.label) }
+
+        let seenOrigins = Set(items.compactMap(\.quality.source))
+        let originCounts = count(.origin) { $0.quality.source.map { [$0] } ?? [] }
+        origins = seenOrigins
+            .map { Option(key: $0, label: $0, count: originCounts[$0] ?? 0) }
+            .sorted { ($0.count, $1.label) > ($1.count, $0.label) }
+
+        // Tags narrow together: count within what's shown. A tag every listed source has filters nothing.
+        let shown = items.filter { filter.matches($0) }
+        var tagCounts: [String: Int] = [:]
+        for item in shown { for t in SourceFilterState.tagsOf(item.quality) { tagCounts[t, default: 0] += 1 } }
+        tags = SourceFilterState.tagLabels.compactMap { key, label in
+            let c = tagCounts[key] ?? 0
+            let on = filter.tags.contains(key)
+            guard on || (c > 0 && c < shown.count) else { return nil }
+            return Option(key: key, label: label, count: c)
+        }
+
+        let maxBytes = items.compactMap(\.quality.sizeBytes).max() ?? 0
+        maxGB = maxBytes > 0 ? ceil(Double(maxBytes) / 1e9) : 0
+    }
+}

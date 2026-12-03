@@ -1,0 +1,32 @@
+[package]
+name = "polar-app"
+description = "Tauri-free Polarity application core shared across desktop and native Apple apps"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+polar-account.workspace = true
+polar-addon.workspace = true
+polar-anime.workspace = true
+polar-index.workspace = true
+polar-library.workspace = true
+polar-party.workspace = true
+polar-player.workspace = true
+base64 = "0.22"
+chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
+futures.workspace = true
+reqwest.workspace = true
+ring = "0.17"
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+url = "2"
+urlencoding.workspace = true
+uuid = { version = "1", features = ["v4"] }
+
+[dev-dependencies]
+tempfile = "3"

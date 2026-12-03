@@ -3,9 +3,11 @@ import logo from "../assets/polarity-white.png";
 import { EdgeBlur } from "../components/EdgeBlur";
 import { Tip } from "../components/ui/Tooltip";
 import { WindowControls } from "../components/WindowControls";
-import { setSearchText, useSearchText } from "../lib/catalog";
+import { setSearchText, useSearchActivity, useSearchText } from "../lib/catalog";
+import { useSettings } from "../lib/net";
 import { useRouter, type Entry } from "../lib/router";
 import { shortcutText, usePrefs } from "../lib/settings";
+import { accentSpectrum, resolveAccent } from "../lib/theme";
 import { useFormFactor } from "../lib/ui";
 import { IconSearch } from "../phone/icons";
 import { DownloadsButton, Notifications, TvModeButton } from "./Bar";
@@ -29,6 +31,7 @@ type Link = { id: string; label: string; current: boolean; go: () => void };
 export function NavBar({ root, pages, homeView, onHomeView, z }: { root: Entry; pages: Entry[]; homeView: HomeView; onHomeView: (v: HomeView) => void; z: number }) {
   const { tab, backTo } = useRouter();
   const { animeEnabled } = usePrefs();
+  const { data: settings } = useSettings();
   const at = root.route.name;
   const toRoot = () => pages.length > 1 && backTo(root.key);
   const home = (view: HomeView) => {
@@ -37,7 +40,7 @@ export function NavBar({ root, pages, homeView, onHomeView, z }: { root: Entry; 
     else toRoot();
     if (at === "home" && pages.length === 1) document.querySelector<HTMLElement>(".dk-tab-page[data-active='true'] .dk-scroll")?.scrollTo({ top: 0 });
   };
-  const section = (name: "anime" | "library") => (at === name ? toRoot() : tab({ name }));
+  const section = (name: "anime" | "library" | "calendar") => (at === name ? toRoot() : tab({ name }));
   const topPage = pages[pages.length - 1];
   const pushedRoute = pages.length > 1 && topPage.route.name !== "detail" && topPage.route.name !== "anime-detail" ? topPage.route : null;
   const activeTab = pushedRoute
@@ -59,6 +62,8 @@ export function NavBar({ root, pages, homeView, onHomeView, z }: { root: Entry; 
     { id: "movie", label: "Movies", current: activeTab === "movie", go: () => home({ kind: "type", type: "movie" }) },
     ...(animeEnabled ? [{ id: "anime", label: "Anime", current: activeTab === "anime", go: () => section("anime") }] : []),
     { id: "library", label: "Library", current: activeTab === "library", go: () => section("library") },
+    // Settings → Browsing → Show the Calendar makes it a section here; otherwise it's in the profile menu (Profiles.tsx).
+    ...(settings?.showCalendar ? [{ id: "calendar", label: "Calendar", current: activeTab === "calendar", go: () => section("calendar") }] : []),
   ];
   return (
     <header className="dk-nav" style={{ zIndex: z } as CSSProperties} data-tauri-drag-region>
@@ -93,11 +98,17 @@ export function NavBar({ root, pages, homeView, onHomeView, z }: { root: Entry; 
  */
 function NavSearch({ onSearch }: { onSearch: boolean }) {
   const text = useSearchText();
+  const activity = useSearchActivity();
+  const { data: settings } = useSettings();
+  const [sp1, sp2, sp3] = accentSpectrum(settings ? resolveAccent(settings) : "#5E5CE6");
   const { tab } = useRouter();
   const input = useRef<HTMLInputElement>(null);
   const wrap = useRef<HTMLDivElement>(null);
   const [open, setOpen] = useState(onSearch || !!text);
   const shown = open || onSearch || !!text;
+  const hasQuery = shown && !!text.trim();
+  const phase = hasQuery ? activity.phase : "idle";
+  const showDoneRing = phase === "settled" && activity.doneSeq > 0;
   useEffect(() => {
     const focus = () => {
       setOpen(true);
@@ -121,7 +132,17 @@ function NavSearch({ onSearch }: { onSearch: boolean }) {
     if (onSearch) tab({ name: "home" });
   };
   return (
-    <div ref={wrap} className="dk-nav-search" data-open={shown || undefined}>
+    <div
+      ref={wrap}
+      className="dk-nav-search"
+      data-open={shown || undefined}
+      data-phase={phase !== "idle" ? phase : undefined}
+      style={{ "--sp-1": sp1, "--sp-2": sp2, "--sp-3": sp3 } as CSSProperties}
+    >
+      <span className="dk-search-beam" aria-hidden />
+      {showDoneRing && (
+        <span key={activity.doneSeq} className="dk-search-done-ring" aria-hidden />
+      )}
       <Tip content="Search" shortcut={shortcutText("search")} side="bottom" disabled={shown}>
         <button
           type="button"
@@ -147,7 +168,7 @@ function NavSearch({ onSearch }: { onSearch: boolean }) {
         aria-label="Search"
         autoComplete="off"
         spellCheck={false}
-        placeholder="Titles, people, genres"
+        placeholder="Titles, vibes, or describe a plot…"
         tabIndex={shown ? 0 : -1}
         value={text}
         onChange={(e) => {

@@ -40,8 +40,6 @@ export interface Prefs {
   padStickSensitivity: "low" | "normal" | "high";
   /** How quickly a held direction repeats. */
   padRepeat: "slow" | "normal" | "fast";
-  /** In the player, up and down change the volume. Off: they do nothing (keeps the TV's own volume in charge). */
-  padPlayerVolume: boolean;
   /** Take intro, recap and credits from the file's own chapters before IntroDB. */
   preferFileChapters: boolean;
   /** Seconds the Skip button counts down before an automatic intro or recap skip; 0 = skip at once. */
@@ -233,7 +231,6 @@ const DEFAULTS: Prefs = {
   padStick: true,
   padStickSensitivity: "normal",
   padRepeat: "normal",
-  padPlayerVolume: true,
   preferFileChapters: true,
   autoSkipDelay: 5,
   loadingDetails: false,
@@ -433,7 +430,9 @@ export function usePrefs() {
   return useSyncExternalStore(subscribePrefs, () => prefs);
 }
 
-/** Subscribe to a single pref key so unrelated preference changes never re-render this component. */
-export function usePref<K extends keyof Prefs>(key: K): Prefs[K] {
-  return useSyncExternalStore(subscribePrefs, () => prefs[key]);
+/** Subscribe to a single pref key (or undefined to subscribe to nothing) so unrelated pref changes never re-render. */
+export function usePref<K extends keyof Prefs>(key: K): Prefs[K];
+export function usePref<K extends keyof Prefs>(key: K | undefined): Prefs[K] | undefined;
+export function usePref<K extends keyof Prefs>(key: K | undefined): Prefs[K] | undefined {
+  return useSyncExternalStore(subscribePrefs, () => (key !== undefined ? prefs[key] : undefined));
 }

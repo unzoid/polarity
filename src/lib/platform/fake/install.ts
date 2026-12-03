@@ -85,6 +85,8 @@ const commands: Record<string, (a: Args) => unknown> = {
     const q = String(a.query).toLowerCase();
     return fx.movies.filter((m) => m.name.toLowerCase().includes(q) && (a.year == null || m.releaseInfo === String(a.year)));
   },
+  smart_search: () => ({ hits: [], ready: false, mode: "none", leadWithSmart: false, signals: [] }),
+  youtube_embed_origin: () => Promise.reject({ code: "unsupported", message: "not in the fake shell" }),
   meta: (a) => fx.meta(String(a.id)) ?? Promise.reject({ code: "not_found", message: "not found" }),
   meta_display: (a) => fx.meta(String(a.id)) ?? Promise.reject({ code: "not_found", message: "not found" }),
   // TMDB title N is the fixtures' Nth movie or show here (tt9100000 + N, tt9200000 + N); from 900000 on there's no IMDb id (#208).
@@ -330,3 +332,10 @@ mockIPC(
 
 // A click on a note, as the native shell reports it (#209).
 (window as { __polarFakeNoteClick?: (payload: string) => void }).__polarFakeNoteClick = (payload) => void emit("notification://click", payload);
+
+// A controller coming, going or reporting its charge, as controllers.rs sends them: `__polarFakeController("connected",
+// { id: 0, name: "Example Pad", battery: { level: 85, charging: false } })`, then "battery" or "disconnected".
+(window as { __polarFakeController?: (kind: "connected" | "disconnected" | "battery", payload: object) => void }).__polarFakeController = (
+  kind,
+  payload,
+) => void emit(`controller-${kind}`, payload);

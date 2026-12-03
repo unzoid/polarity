@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["crates/addon", "crates/anime", "crates/cast", "crates/ffi", "crates/index", "crates/library", "crates/player", "crates/torrent", "src-tauri"]
+members = ["crates/account", "crates/addon", "crates/anime", "crates/app", "crates/cast", "crates/ffi", "crates/index", "crates/library", "crates/party", "crates/player", "crates/torrent", "src-tauri"]
 
 [workspace.package]
 version = "0.22.0"
@@ -8,10 +8,13 @@ edition = "2021"
 license = "MIT"
 
 [workspace.dependencies]
+polar-account = { path = "crates/account" }
 polar-addon = { path = "crates/addon" }
 polar-anime = { path = "crates/anime" }
+polar-app = { path = "crates/app" }
 polar-index = { path = "crates/index" }
 polar-library = { path = "crates/library" }
+polar-party = { path = "crates/party" }
 polar-player = { path = "crates/player" }
 polar-torrent = { path = "crates/torrent" }
 polar-cast = { path = "crates/cast" }

@@ -1632,3 +1632,48 @@ html[data-player="mpv"] .dk-list-backdrop {
     animation-name: dk-pl-turn-fade;
   }
 }
+
+/* --- TV mode (Player.tsx data-tv-player): this same chrome and its sheets, at TV's size, read from the sofa.
+       Focus is the only selection a remote has, so it's unmistakable: the bar's actions and the round icons
+       turn light (as TV's pills do), the transport's buttons lift, and a sheet's rows light up across the sheet. */
+:root[data-tv="true"] .player[data-tv-player] {
+  --pl-pt: clamp(1px, min(calc(100vw / 1100), calc(100vh / 620)), 1.9px);
+}
+.player[data-desk-player][data-tv-player] :is(.dk-pl-action, .dk-pl-icon, .dk-pl-rate, .dk-pl-sheet-close, .dk-pl-play, .skip-transport, .dk-pl-track-row, .dk-pl-ep-btn, .dk-pl-src-row, .dk-pl-speed-stop, .dk-pl-season-pill, .dk-pl-tune-btn, .dk-pl-head-icon, .dk-pl-show-more button):is(:focus, :focus-visible) {
+  outline: none;
+}
+.player[data-tv-player] .dk-pl-action:focus {
+  background: #fff;
+  color: #000;
+  filter: none;
+  transform: scale(1.06);
+}
+.player[data-tv-player] :is(.dk-pl-icon, .dk-pl-rate, .dk-pl-sheet-close, .dk-pl-tune-btn, .dk-pl-head-icon):focus {
+  background: #fff;
+  color: #000;
+  filter: none;
+}
+.player[data-tv-player] :is(.dk-pl-play, .skip-transport):focus {
+  background: rgb(255 255 255 / 0.2);
+  transform: scale(1.1);
+}
+.player[data-tv-player] :is(.dk-pl-track-row, .dk-pl-ep-btn, .dk-pl-src-row, .dk-pl-show-more button):focus {
+  background: rgb(255 255 255 / 0.14);
+  color: #fff;
+}
+/* An audio or subtitle row keeps its square edges, as on a computer's hover: only cards round their focus. */
+.player[data-tv-player] :is(.dk-pl-ep-btn, .dk-pl-src-row, .dk-pl-show-more button):focus {
+  border-radius: calc(10 * var(--pl-pt));
+}
+.player[data-tv-player] .dk-pl-speed-stop:focus .dk-pl-speed-val {
+  color: #fff;
+  text-decoration: underline;
+  text-underline-offset: 0.3em;
+}
+.player[data-tv-player] .dk-pl-speed-track:focus .dk-pl-speed-thumb-ring {
+  opacity: 1;
+}
+/* Nothing here is reached with a pointer: hover-only reveals (an episode's play icon) follow focus instead. */
+.player[data-tv-player] .dk-pl-ep-btn:focus .dk-pl-ep-play {
+  opacity: 1;
+}

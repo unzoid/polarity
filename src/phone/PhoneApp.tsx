@@ -1,5 +1,6 @@
 import { memo, Suspense, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ComponentType, type CSSProperties, type ReactNode } from "react";
 import "../styles/phone.css";
+import "../styles/family-settings-phone.css";
 import { AccountFullToast } from "../components/AccountFullToast";
 import { Avatar } from "../components/Avatar";
 import { CardMenuHost } from "../components/CardMenu";
@@ -121,6 +122,9 @@ export function PhoneApp({ Screen }: { Screen: ComponentType<{ route: Route }> }
     setGone((g) => ({ ...g, runs: g.runs.filter((r) => r.key !== key) }));
   };
   const firstSheet = shown.findIndex((r) => r.kind === "sheet" && !r.leaving);
+  /** The page in view: the last one still there. A title sheet over it doesn't hide it (it shows round the sheet, stepped back). */
+  const topPage = shown.reduce((at, r, i) => (r.kind !== "sheet" && !r.leaving ? i : at), -1);
+  const covered = useCovered(shown.length > 0);
   const barZ = firstSheet >= 0 ? 19 + firstSheet * 2 : 500;
 
   // Back: Escape, Android's back, iOS's edge swipe; at a tab's own page, Home, then out of the app.
@@ -190,9 +194,9 @@ export function PhoneApp({ Screen }: { Screen: ComponentType<{ route: Route }> }
       >
         <div className="ph-stage" ref={stage}>
           {tabs.map((e) => (
-            <section key={e.key} className="ph-tab" data-tab-key={e.key} data-active={e === root} inert={e !== root || runs.length > 0 || undefined}>
+            <section key={e.key} className="ph-tab" data-tab-key={e.key} data-active={e === root} inert={e !== root || covered || undefined}>
               <ErrorBoundary where={`tab ${e.route.name}`}>
-                <TabPage route={e.route} active={e === root && !runs.length && !playing} homeView={homeView} onHomeView={setHomeView} Screen={Screen} />
+                <TabPage route={e.route} active={e === root && !covered && !playing} homeView={homeView} onHomeView={setHomeView} Screen={Screen} />
               </ErrorBoundary>
             </section>
           ))}
@@ -212,7 +216,7 @@ export function PhoneApp({ Screen }: { Screen: ComponentType<{ route: Route }> }
                 </Suspense>
               </ErrorBoundary>
             );
-          return <PushedPage key={r.key} entry={r.entries[0]} leaving={!!r.leaving} z={z} top={i === shown.length - 1} onGone={() => finish(r.key)} onBack={back} Screen={Screen} />;
+          return <PushedPage key={r.key} entry={r.entries[0]} leaving={!!r.leaving} z={z} top={i === topPage} onGone={() => finish(r.key)} onBack={back} Screen={Screen} />;
         })}
       </div>
       <Categories onPick={(genre, type) => {
@@ -261,6 +265,22 @@ export function PhoneApp({ Screen }: { Screen: ComponentType<{ route: Route }> }
 }
 
 /** Keeps iOS's edge-back swipe synchronized without forcing PhoneApp to re-render when any tray/menu opens. */
+/**
+ * Whether a sheet or page is over the tabs, for making them inert and Home inactive: set once one has finished coming
+ * in, cleared once the last has gone (a leaving one counts until it's gone). Never in the frame a sheet or page
+ * starts moving: both restyle and re-render every card on the page, which held that frame back and the motion, timed
+ * from the tap, first showed partway through. Meanwhile the sheet's dim and catch take the touches.
+ */
+function useCovered(over: boolean) {
+  const [covered, setCovered] = useState(over);
+  useEffect(() => {
+    if (!over) return setCovered(false);
+    const t = window.setTimeout(() => setCovered(true), OPEN_MS);
+    return () => window.clearTimeout(t);
+  }, [over]);
+  return covered;
+}
+
 function PhoneNativeSwipe({ active }: { active: boolean }) {
   const layers = useSyncExternalStore(onDismissDepth, dismissDepth);
   useNativeSwipe(active || layers > 0);
@@ -402,6 +422,11 @@ function PushedPage({
       frames.map(({ offset, p }) => ({ offset, translate: `${(-UNDER_SHIFT * p).toFixed(3)}% 0` })),
       { duration: OPEN_MS, easing: "linear", fill: "forwards", id: "under" },
     );
+    // However this page goes (a tab switch takes it away at once, with no leaving), what's under it is put back:
+    // the held shift otherwise stayed on the tabs for good.
+    return () => {
+      below?.getAnimations().forEach((a) => a.id === "under" && a.cancel());
+    };
   }, []);
   useLayoutEffect(() => {
     if (!leaving) return;
@@ -423,7 +448,9 @@ function PushedPage({
       ref={el}
       className="page ph-pushed"
       style={{ zIndex: z }}
-      data-active={top && !leaving}
+      // Drawn while it's the page in view and while it slides away (hidden then, it vanished at the tap and only
+      // the page under it was seen moving).
+      data-active={top || leaving}
       data-page-key={entry.key}
       inert={!top || leaving || undefined}
       // The page's own large title scrolled away: the bar takes its name (iOS's large titles).

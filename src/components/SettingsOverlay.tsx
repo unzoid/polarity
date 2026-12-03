@@ -46,10 +46,11 @@ import { ChevronLeft, ChevronRight, Close, Reset, SignOut } from "./icons";
 import { iconButtonClass } from "./ui/Button";
 import { Tip } from "./ui/Tooltip";
 import { useNativeBack } from "./NativeBack";
-import { dismissDepth, isTextField, onDismissDepth, prefersReducedMotion, project, rubberband, springs, useFormFactor } from "../lib/ui";
+import { dismissDepth, glassUsable, isTextField, onDismissDepth, prefersReducedMotion, project, rubberband, springs, useFormFactor } from "../lib/ui";
 import { tvModeAvailable } from "../tv/tvMode";
 import { useAccount } from "../lib/account";
 import { buildChannel } from "../lib/platform";
+import { useAppliedScheme } from "../lib/theme";
 import {
   closeSettings,
   PAGE_SECTIONS,
@@ -71,26 +72,14 @@ import { SettingsGlassSlider } from "./settings/GlassSlider";
 import { SliderProvider } from "./SliderField";
 import { SwitchProvider } from "./ui/Switch";
 
-/** The app's colour scheme (`data-scheme`, lib/theme/apply.ts), which the glass is drawn for. */
-const onScheme = (change: () => void) => {
-  const watch = new MutationObserver(change);
-  watch.observe(document.documentElement, { attributes: true, attributeFilter: ["data-scheme"] });
-  return () => watch.disconnect();
-};
-const scheme = () => (document.documentElement.dataset.scheme === "light" ? "light" : "dark");
-
-/**
- * Liquid Glass draws with WebGL2 (in a worker). Where there's none (an old webview, a test's DOM, where its
- * engine would throw as it hands the worker its canvas), the window keeps its checkbox switches.
- */
-const glassAvailable = typeof WebGL2RenderingContext !== "undefined";
-
 /**
  * The page pane: a Liquid Glass scene, what its switches' and sliders' lenses refract (settings/GlassSwitch.tsx,
  * GlassSlider.tsx), drawn at T3 Code's switch and slider sizes (settings-t3.css `--lg-*`).
  */
 function Pane({ appearance, children }: { appearance: "light" | "dark"; children: ReactNode }) {
-  if (!glassAvailable) return <div className="t3s-main">{children}</div>;
+  // Liquid Glass draws with WebGL2 in a worker. Where there's none, or only a software one (lib/ui/glass.ts), the
+  // window keeps its checkbox switches.
+  if (!glassUsable()) return <div className="t3s-main">{children}</div>;
   return (
     <GlassScene className="t3s-main" appearance={appearance}>
       <SwitchProvider value={SettingsGlassSwitch}>
@@ -262,7 +251,7 @@ function DesktopSettingsOverlay({
   };
   const [mounted, setMounted] = useState(false);
   useEffect(() => setMounted(true), []);
-  const appearance = useSyncExternalStore(onScheme, scheme, () => "dark" as const);
+  const appearance = useAppliedScheme();
   // On iOS the system draws a section's Back, while no menu covers it (lib/platform/nativeBack.ts).
   const backButton = useRef<HTMLButtonElement>(null);
   const layers = useSyncExternalStore(onDismissDepth, dismissDepth);
@@ -819,7 +808,15 @@ function usePageOutline(scroller: RefObject<HTMLDivElement | null>, enabled: boo
   const lock = useRef<number | null>(null);
   const release = useRef<number | undefined>(undefined);
 
-  const headings = () => Array.from(scroller.current?.querySelectorAll<HTMLElement>(OUTLINE_HEADINGS) ?? []);
+  // Cache heading elements and only re-query on structural DOM changes (not every scroll tick or text change).
+  const headingsRef = useRef<HTMLElement[]>([]);
+  const headings = () => {
+    const list = headingsRef.current;
+    if (list.length && list[0].isConnected) return list;
+    const fresh = Array.from(scroller.current?.querySelectorAll<HTMLElement>(OUTLINE_HEADINGS) ?? []);
+    headingsRef.current = fresh;
+    return fresh;
+  };
   const atBottom = (root: HTMLElement) =>
     root.scrollHeight > root.clientHeight + 2 && root.scrollTop > 0 && root.scrollTop + root.clientHeight >= root.scrollHeight - 2;
 
@@ -830,11 +827,11 @@ function usePageOutline(scroller: RefObject<HTMLDivElement | null>, enabled: boo
     if (!list.length) return;
     const line = root.getBoundingClientRect().top + 72;
     let at = 0;
-    list.forEach((h, i) => {
-      if (h.getBoundingClientRect().top <= line) at = i;
-    });
+    for (let i = 0; i < list.length; i++) {
+      if (list[i].getBoundingClientRect().top <= line) at = i;
+    }
     if (atBottom(root)) at = list.length - 1;
-    setActive(at);
+    setActive((prev) => (prev === at ? prev : at));
   };
 
   const unlockSoon = (ms: number) => {
@@ -851,15 +848,19 @@ function usePageOutline(scroller: RefObject<HTMLDivElement | null>, enabled: boo
     const root = scroller.current;
     setActive(0);
     lock.current = null;
+    headingsRef.current = [];
     if (!enabled || !root) {
       setRead({ key, labels: [] });
       return;
     }
     let frame = 0;
+    let scrollRaf = 0;
     const read = () => {
       cancelAnimationFrame(frame);
       frame = requestAnimationFrame(() => {
-        const next = headings().map((h) => h.textContent?.trim() ?? "");
+        const fresh = Array.from(root.querySelectorAll<HTMLElement>(OUTLINE_HEADINGS));
+        headingsRef.current = fresh;
+        const next = fresh.map((h) => h.textContent?.trim() ?? "");
         setRead((prev) =>
           prev.key === key && prev.labels.length === next.length && prev.labels.every((l, i) => l === next[i])
             ? prev
@@ -869,12 +870,24 @@ function usePageOutline(scroller: RefObject<HTMLDivElement | null>, enabled: boo
       });
     };
     read();
-    const onScroll = () => (lock.current !== null ? unlockSoon(120) : spy());
+    const onScroll = () => {
+      if (lock.current !== null) {
+        unlockSoon(120);
+        return;
+      }
+      if (!scrollRaf) {
+        scrollRaf = requestAnimationFrame(() => {
+          scrollRaf = 0;
+          spy();
+        });
+      }
+    };
     root.addEventListener("scroll", onScroll, { passive: true });
     const mo = new MutationObserver(read);
-    mo.observe(root, { childList: true, subtree: true, characterData: true });
+    mo.observe(root, { childList: true, subtree: true });
     return () => {
       cancelAnimationFrame(frame);
+      cancelAnimationFrame(scrollRaf);
       window.clearTimeout(release.current);
       root.removeEventListener("scroll", onScroll);
       mo.disconnect();

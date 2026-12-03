@@ -28,8 +28,8 @@ export function TvPerson({ id, name }: { id: number; name?: string }) {
           {facts.length > 0 && <p className="tv-person-facts">{facts.join(" · ")}</p>}
           {bio.text && <p className="tv-person-bio">{whole ? person?.biography : bio.text}</p>}
           {bio.more && (
-            <button className="tv-pill tv-person-more" onClick={() => setWhole((w) => !w)} aria-expanded={whole}>
-              {whole ? "Less" : "More"}
+            <button className="tv-more tv-person-more" onClick={() => setWhole((w) => !w)} aria-expanded={whole}>
+              {whole ? "Show Less" : "Read More"}
             </button>
           )}
         </div>

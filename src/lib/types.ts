@@ -149,6 +149,8 @@ export interface MetaDetails {
   languages?: string[];
   /** The language it was made in (ISO 639-1, e.g. "ja"), when the source says. */
   originalLanguage?: string;
+  /** The title in its original language, when the source says. */
+  originalTitle?: string;
   /** Networks for a show, studios for a movie. */
   studios?: string[];
   writers?: string[];
@@ -269,6 +271,26 @@ export interface SearchResults {
   movies: MetaPreview[];
   series: MetaPreview[];
   people?: PersonHit[];
+}
+
+export interface SmartSignal {
+  kind: "tone" | "exclude" | "era" | "country" | "quality" | "media" | "runtime" | "genre" | string;
+  label: string;
+}
+
+export interface SmartSearchItem {
+  preview: MetaPreview;
+  mediaType: "movie" | "series" | "anime" | string;
+  score: number;
+  exactTitle: boolean;
+}
+
+export interface SmartSearchResponse {
+  hits: SmartSearchItem[];
+  mode: "exact" | "fuzzy" | "semantic" | string;
+  correctedTitle?: string | null;
+  signals: SmartSignal[];
+  elapsedMs: number;
 }
 
 /** The anime cache folder (fillers.json, anime-list-mini.json) and the size of its files. */
@@ -579,6 +601,8 @@ export interface RatingsProviders {
 
 export interface Settings {
   tmdbKey?: string | null;
+  /** TMDB is used (its key kept either way): off, the app runs as it does without a key. */
+  tmdbEnabled: boolean;
   /** Use TMDB Discover for evergreen anime shelves when a TMDB key is set; off uses AniList. */
   tmdbAnimeCatalogs: boolean;
   /** Per-feature TMDB metadata module switches. */
@@ -658,6 +682,8 @@ export interface Settings {
   // Services
   mdblistKey?: string | null;
   omdbKey?: string | null;
+  /** The ratings services are used (their keys kept either way): off, no scores are fetched. */
+  ratingsEnabled: boolean;
   /** Show external ratings (MDBList / OMDb) on the home hero billboard. */
   ratingsOnHero: boolean;
   /** Which external ratings providers to display. */

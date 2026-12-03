@@ -12,7 +12,7 @@ import { keys } from "./queryKeys";
 import { searchMinLength } from "../catalog/searchQuery";
 import { queryClient } from "./queryClient";
 import { catalogBound, keepWithinLimit, useViewingLimit } from "../catalog/viewingLimit";
-import type { ContentType, LibraryItem, MetaPreview, Progress, SearchResults, Settings, StreamsResult } from "../types";
+import type { ContentType, LibraryItem, MetaPreview, Progress, SearchResults, Settings, SmartSearchResponse, StreamsResult } from "../types";
 
 export { keys };
 export { queryClient };
@@ -167,7 +167,7 @@ export function useIsAnime(videoId: string | undefined) {
 /** Scores from the ratings services, once a key is set (re-asks when one is). */
 export function useRatings(type: ContentType, id: string, enabled = true) {
   const { data: settings } = useSettings();
-  const keyed = !!(settings?.mdblistKey?.trim() || settings?.omdbKey?.trim());
+  const keyed = settings?.ratingsEnabled !== false && !!(settings?.mdblistKey?.trim() || settings?.omdbKey?.trim());
   return useQuery({
     queryKey: keys.ratings(type, id, settings?.mdblistKey ?? "", settings?.omdbKey ?? ""),
     queryFn: () => api.ratings(type, id),
@@ -231,6 +231,23 @@ export const useSearch = (query: string) => {
     queryFn: () => api.search(query),
     enabled: query.trim().length >= searchMinLength(query.trim()),
     placeholderData: keepPreviousData,
+    select,
+  });
+};
+
+/** Instant (< 3 ms) local semantic & typo-tolerant search for zero-skeleton progressive results. */
+export const useSmartSearch = (query: string) => {
+  const select = useWithinLimit((r: SmartSearchResponse, keep) => {
+    const allowed = new Set(keep(r.hits.map((h) => h.preview)).map((m) => m.id));
+    return { ...r, hits: r.hits.filter((h) => allowed.has(h.preview.id)) };
+  });
+  return useQuery({
+    queryKey: keys.smartSearch(query),
+    queryFn: () => api.smartSearch(query, 36),
+    enabled: query.trim().length >= searchMinLength(query.trim()),
+    placeholderData: keepPreviousData,
+    staleTime: 10 * 60_000,
+    retry: false,
     select,
   });
 };

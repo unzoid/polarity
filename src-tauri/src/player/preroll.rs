@@ -383,11 +383,18 @@ mod imp {
             self.shots += 1;
             let path = self.dir.join(format!("{}.png", self.shots));
             self.command(json!(["screenshot-to-file", path.to_string_lossy(), "video"])).await?;
-            let bytes = tokio::fs::read(&path).await.ok();
+            let bytes = tokio::fs::read(&path).await.ok()?;
             let _ = tokio::fs::remove_file(&path).await;
-            let img = bytes.as_deref().and_then(decode_stored)?;
-            let shot = (img.w as i64, img.h as i64);
-            Some(detect(&img.frame(), video.levels).map(|m| m.scaled(shot, video.full)))
+            let levels = video.levels;
+            let full = video.full;
+            // Offload multi-megabyte PNG decode + bar detection off the Tokio async worker thread.
+            tokio::task::spawn_blocking(move || {
+                let img = decode_stored(&bytes)?;
+                let shot = (img.w as i64, img.h as i64);
+                Some(detect(&img.frame(), levels).map(|m| m.scaled(shot, full)))
+            })
+            .await
+            .ok()?
         }
 
         /// Seek exactly to `at` (an `exact` probe) and read the frame it

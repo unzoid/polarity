@@ -58,8 +58,13 @@ export function animeEpisodes({
   // A Kitsu show's videos are numbered like the anime's; an IMDb one's are matched by air date.
   // ani.zip's numbers (TVDB's seasons) only apply to the show ani.zip links; another show is lined up by air date.
   const byImdb = episodeMatcher(zip, videos, imdb, now);
-  const videoFor = (e: AniZipEpisode) => (!videos.length ? undefined : imdb ? byImdb(e) : videos.find((v) => v.episode === Number(e.episode)));
-  const fromZip = regularEpisodes(zip).map((e: AniZipEpisode): AnimeEpisode => {
+  let byEpNum: Map<number, Video> | undefined;
+  if (!imdb && videos.length) {
+    byEpNum = new Map<number, Video>();
+    for (const v of videos) if (!byEpNum.has(v.episode)) byEpNum.set(v.episode, v);
+  }
+  const videoFor = (e: AniZipEpisode) => (!videos.length ? undefined : imdb ? byImdb(e) : byEpNum?.get(Number(e.episode)));
+  const rawFromZip = regularEpisodes(zip).map((e: AniZipEpisode): AnimeEpisode => {
     const airDate = e.airDateUtc ?? e.airDate ?? e.airdate;
     return {
       number: Number(e.episode),
@@ -73,9 +78,16 @@ export function animeEpisodes({
       upcoming: !!airDate && new Date(airDate).getTime() > now,
     };
   });
-  // A number ani.zip skips, between two it has: listed, with nothing more than its number.
-  for (let i = fromZip.length - 1; i > 0; i--)
-    for (let n = fromZip[i].number - 1; n > fromZip[i - 1].number; n--) fromZip.splice(i, 0, { number: n, upcoming: false, video: undefined });
+  // A number ani.zip skips, between two it has: listed, with nothing more than its number (O(N) linear build).
+  const fromZip: AnimeEpisode[] = [];
+  for (let i = 0; i < rawFromZip.length; i++) {
+    if (i > 0) {
+      const prev = rawFromZip[i - 1].number;
+      const curr = rawFromZip[i].number;
+      for (let n = prev + 1; n < curr; n++) fromZip.push({ number: n, upcoming: false, video: undefined });
+    }
+    fromZip.push(rawFromZip[i]);
+  }
   const list = fromZip.length
     ? fromZip
     : Array.from({ length: anime.episodes ?? Math.max(0, (anime.nextAiringEpisode?.episode ?? 1) - 1) }, (_, i): AnimeEpisode => ({
@@ -85,19 +97,23 @@ export function animeEpisodes({
       }));
   // Episodes AniList has scheduled that ani.zip doesn't list yet.
   const scheduled = "airingSchedule" in anime ? anime.airingSchedule.nodes : [];
-  const have = new Set(list.map((e) => e.number));
+  const byNumber = new Map<number, AnimeEpisode>();
+  for (const e of list) if (!byNumber.has(e.number)) byNumber.set(e.number, e);
   for (const s of scheduled) {
     const airDate = new Date(s.airingAt * 1000).toISOString();
     const upcoming = s.airingAt * 1000 > now;
     // Airing shows ani.zip hasn't caught up with: the aired ones still need
     // their video, or they'd be dropped from the shelf as unplayable.
     const video = upcoming ? undefined : videoFor({ episode: String(s.episode), airDateUtc: airDate } as AniZipEpisode);
-    if (!have.has(s.episode)) list.push({ number: s.episode, airDate, upcoming, video });
-    else {
-      const e = list.find((x) => x.number === s.episode)!;
-      if (upcoming) e.upcoming = true;
-      e.airDate ??= airDate;
-      e.video ??= video;
+    const existing = byNumber.get(s.episode);
+    if (!existing) {
+      const added: AnimeEpisode = { number: s.episode, airDate, upcoming, video };
+      list.push(added);
+      byNumber.set(s.episode, added);
+    } else {
+      if (upcoming) existing.upcoming = true;
+      existing.airDate ??= airDate;
+      existing.video ??= video;
     }
   }
   list.sort((a, b) => a.number - b.number);

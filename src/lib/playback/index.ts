@@ -21,6 +21,7 @@ export * from "./sources";
 export * from "./sourceInfo";
 export * from "./startLog";
 export * from "./titleLanguages";
+export * from "./titleMatch";
 export * from "./titlePlayback";
 export * from "./torrent";
 export * from "./trackMemory";

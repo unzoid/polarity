@@ -1,5 +1,5 @@
 import { ChevronLeft, ChevronRight } from "./icons";
-import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { memo, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { EdgeBlur } from "./EdgeBlur";
 import { prefersReducedMotion, useOffscreenMark, useTogether } from "../lib/ui";
 
@@ -8,7 +8,7 @@ import { prefersReducedMotion, useOffscreenMark, useTogether } from "../lib/ui";
  * does the physics; paddles page by one viewport width. With `onOpen`, the
  * heading is a link to the shelf's full list, a chevron after it (#48).
  */
-export function Row({
+export const Row = memo(function Row({
   title,
   onOpen,
   action,
@@ -73,21 +73,31 @@ export function Row({
     if (!el) return;
     // Same edges, same object: a new one on every scroll event would
     // re-render the shelf and all its cards for each frame scrolled.
+    let scrollRaf = 0;
     const update = () => {
       const start = el.scrollLeft < 4;
       const end = el.scrollLeft + el.clientWidth > el.scrollWidth - 4;
       setEdges((e) => (e.start === start && e.end === end ? e : { start, end }));
+    };
+    const onScroll = () => {
+      if (!scrollRaf) {
+        scrollRaf = requestAnimationFrame(() => {
+          scrollRaf = 0;
+          update();
+        });
+      }
     };
     // No first read here: the ResizeObserver's first callback comes in the same frame, after layout, so it
     // doesn't force one (nor lay out a shelf that content-visibility is skipping).
     const touch = () => (touched.current = true);
     const events = ["wheel", "pointerdown", "touchstart", "keydown", "focusin"] as const;
     for (const e of events) el.addEventListener(e, touch, { passive: true });
-    el.addEventListener("scroll", update, { passive: true });
+    el.addEventListener("scroll", onScroll, { passive: true });
     const ro = new ResizeObserver(update);
     ro.observe(el);
     return () => {
-      el.removeEventListener("scroll", update);
+      cancelAnimationFrame(scrollRaf);
+      el.removeEventListener("scroll", onScroll);
       for (const e of events) el.removeEventListener(e, touch);
       ro.disconnect();
     };
@@ -146,7 +156,7 @@ export function Row({
       </div>
     </section>
   );
-}
+});
 
 /**
  * One end of a sideways scroller: a blurred edge with a chevron that pages it. Home's shelves and
@@ -175,8 +185,9 @@ export function RowPaddle({
       aria-label={prev ? "Scroll left" : "Scroll right"}
       tabIndex={-1}
     >
-      {/* Barely blurred where it starts, gathering toward the edge, so it has no visible inner line. */}
-      <EdgeBlur edge={prev ? "left" : "right"} layers={6} step={0.9} curve={1.6} strength={0.85} />
+      {/* Barely blurred where it starts, gathering toward the edge, so it has no visible inner line.
+          Skip mounting 6 backdrop-filter layers while hidden so inactive paddles cost zero compositor layers. */}
+      {visible !== false && <EdgeBlur edge={prev ? "left" : "right"} layers={6} step={0.9} curve={1.6} strength={0.85} />}
       {prev ? <ChevronLeft size={22} /> : <ChevronRight size={22} />}
     </button>
   );

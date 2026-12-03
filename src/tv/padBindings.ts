@@ -4,7 +4,7 @@ import { useSyncExternalStore } from "react";
 /**
  * What each controller button does, rebindable in Settings → Controls & TV →
  * Controller. Two layouts: one for moving around the app, one for the player.
- * The D-pad and left stick always move (and seek / change volume in the
+ * The D-pad and left stick always move (and seek in the
  * player); everything else is up to you.
  *
  * Buttons trade places rather than double up: give B "Select" and A takes

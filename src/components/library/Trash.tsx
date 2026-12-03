@@ -326,12 +326,18 @@ const FAN = [
   { dx: -26, dy: -5, r: -9 },
 ] as const;
 const CARD_W = 104;
-/** The bin as drawn (its SVG's box), its rim's centre line and its floor. */
+/**
+ * The bin as drawn (its SVG's box), its rim's centre line and its floor, in drawing units. On screen the stage is
+ * 176px in the page's points (trash.css), so it grows with the window; `binScale` turns these into its pixels.
+ */
 const BIN_W = 176;
+const BIN_H = 196;
 const RIM_Y = 14;
 const FLOOR_Y = 182;
 /** How much of a card stands above the rim. */
 const ABOVE_RIM = 0.44;
+/** Screen pixels per drawing unit of the bin, from the stage as laid out. */
+const binScale = (stage: DOMRect) => stage.width / BIN_W;
 
 /** Lift-off: a critically damped spring (as the title dialog's open), the front card first. */
 const FLY_OMEGA = 15;
@@ -382,6 +388,8 @@ function TrashConfirm({
   onClosed: (confirmed: boolean) => void;
 }) {
   const ids = useId();
+  // For the bin's clip, referenced from CSS (url(#…)), so only plain characters.
+  const frontClip = `trash-front-${ids.replace(/[^\w-]/g, "")}`;
   const root = useRef<HTMLDivElement>(null);
   const stage = useRef<HTMLDivElement>(null);
   const layer = useRef<HTMLDivElement>(null);
@@ -404,23 +412,26 @@ function TrashConfirm({
     for (const el of others.current) el.dataset.trashAway = "fade";
 
     if (s && layer.current) {
-      const cx = s.left + BIN_W / 2;
-      const rim = s.top + RIM_Y;
+      const b = binScale(s);
+      const cardW = CARD_W * b;
+      const cx = s.left + s.width / 2;
+      const rim = s.top + RIM_Y * b;
       const made: Flight[] = flown.map((source, i) => {
         const art = source.querySelector<HTMLElement>(".card-frame") ?? source;
         const r = art.getBoundingClientRect();
         // The card is drawn at the stack's size; at `k` times the tile's.
-        const k = CARD_W / r.width;
+        const k = cardW / r.width;
         const h = r.height * k;
         const f = FAN[i];
-        const left = cx - CARD_W / 2 + f.dx;
-        const top = rim - ABOVE_RIM * h + f.dy;
+        const dx = f.dx * b;
+        const left = cx - cardW / 2 + dx;
+        const top = rim - ABOVE_RIM * h + f.dy * b;
         const card = document.createElement("div");
         card.className = "trash-card";
         Object.assign(card.style, {
           left: `${left}px`,
           top: `${top}px`,
-          width: `${CARD_W}px`,
+          width: `${cardW}px`,
           height: `${h}px`,
           borderRadius: `${(parseFloat(getComputedStyle(art).borderTopLeftRadius) || 10) * k}px`,
         });
@@ -458,7 +469,7 @@ function TrashConfirm({
           });
           card.append(tick);
         }
-        const ox = r.left + r.width / 2 - (left + CARD_W / 2);
+        const ox = r.left + r.width / 2 - (left + cardW / 2);
         const oy = r.top + r.height / 2 - (top + h / 2);
         const home = `translate(${ox.toFixed(2)}px, ${oy.toFixed(2)}px) scale(${(1 / k).toFixed(4)}) rotate(0deg)`;
         const rest = `translate(0px, 0px) scale(1) rotate(${f.r}deg)`;
@@ -489,7 +500,7 @@ function TrashConfirm({
               easing: "linear",
               fill: "both",
             });
-        return { card, source, home, rest, dx: f.dx, top, h, anim };
+        return { card, source, home, rest, dx, top, h, anim };
       });
       // Back card first in the DOM, so the front one draws over it.
       flights.current = made.reverse();
@@ -571,7 +582,7 @@ function TrashConfirm({
       const from = hold(f);
       // Back to front in the DOM; SINK_DELAY is front first.
       const i = n - 1 - j;
-      const sink = s ? s.top + FLOOR_Y - f.h - f.top : 120;
+      const sink = s ? s.top + FLOOR_Y * binScale(s) - f.h - f.top : 120;
       f.anim = quiet
         ? f.card.animate([from, { opacity: 0 }], {
             duration: 160,
@@ -677,8 +688,14 @@ function TrashConfirm({
           </p>
         </div>
         <div className="trash-stage" ref={stage}>
+          {/* The front face as a clip that scales with the stage (a path() clip would stay at drawing size). */}
+          <svg className="trash-clip" width="0" height="0" aria-hidden>
+            <clipPath id={frontClip} clipPathUnits="objectBoundingBox">
+              <path d={BIN_FRONT} transform={`scale(${1 / BIN_W} ${1 / BIN_H})`} />
+            </clipPath>
+          </svg>
           <BinBack />
-          <div className="trash-bin-front" data-trash-fade="140" data-trash-bin style={{ clipPath: `path("${BIN_FRONT}")` }}>
+          <div className="trash-bin-front" data-trash-fade="140" data-trash-bin style={{ clipPath: `url(#${frontClip})` }}>
             <BinFront />
           </div>
         </div>
@@ -716,7 +733,7 @@ const stop = (offset: number, color: string) => <stop offset={offset} style={{ s
 function BinBack() {
   const id = useId();
   return (
-    <svg className="trash-bin-back" data-trash-fade="140" data-trash-bin viewBox="0 0 176 196" width="176" height="196" aria-hidden>
+    <svg className="trash-bin-back" data-trash-fade="140" data-trash-bin viewBox="0 0 176 196" aria-hidden>
       <defs>
         {/* Inside: the far wall in the rim's shade, lighter down toward the near rim. */}
         <linearGradient id={`${id}-in`} x1="0" y1="0" x2="0" y2="1">
@@ -738,7 +755,7 @@ function BinBack() {
 function BinFront() {
   const id = useId();
   return (
-    <svg viewBox="0 0 176 196" width="176" height="196" aria-hidden>
+    <svg viewBox="0 0 176 196" aria-hidden>
       <defs>
         <linearGradient id={`${id}-round`} x1="0" y1="0" x2="1" y2="0">
           {stop(0, "--bin-side")}
