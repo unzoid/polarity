@@ -114,12 +114,16 @@ test("a show's episode orders sit behind one button; its menu picks one, and Bac
   await press(app, "Enter");
   const menu = app.getByRole("menu", { name: "Episode order" });
   await expect(menu.getByRole("menuitemradio")).toHaveText([/As Aired/, /DVD Order/]);
-  await expect(focused(app)).toHaveAccessibleName(/As Aired/);
+  await expect(menu.getByRole("menuitemradio", { name: /As Aired/ })).toBeFocused();
   await press(app, "Backspace");
   await expect(menu).toHaveCount(0);
   await expect(order).toBeFocused();
   await expect(panel).toBeVisible();
-  await press(app, "Enter", "ArrowDown", "Enter");
+  await press(app, "Enter");
+  await expect(menu.getByRole("menuitemradio", { name: /As Aired/ })).toBeFocused();
+  await press(app, "ArrowDown");
+  await expect(menu.getByRole("menuitemradio", { name: /DVD Order/ })).toBeFocused();
+  await press(app, "Enter");
   await expect(menu).toHaveCount(0);
   await expect(order).toContainText("DVD Order");
   await expect(order).toBeFocused();
