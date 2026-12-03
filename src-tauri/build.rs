@@ -47,7 +47,9 @@ fn main() {
         cc::Build::new().files(native).flag("-fobjc-arc").flag("-fmodules").compile("polar_native");
     }
     if os == "macos" {
-        for framework in ["Cocoa", "QuartzCore", "OpenGL", "Security", "UserNotifications", "MediaPlayer", "GameController"] {
+        for framework in
+            ["Cocoa", "QuartzCore", "OpenGL", "Security", "UserNotifications", "MediaPlayer", "GameController"]
+        {
             println!("cargo:rustc-link-lib=framework={framework}");
         }
     }

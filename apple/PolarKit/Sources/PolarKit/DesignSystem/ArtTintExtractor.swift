@@ -1,9 +1,11 @@
 import CoreGraphics
+import Foundation
 import SwiftUI
 import UIKit
 
-/// Dominant ambient page colour extracted from a hero artwork, mirroring `src/phone/tint.ts`:
-/// deep and saturated in dark mode, soft pastel wash in light mode.
+/// Dominant ambient page colour extracted from a hero artwork:
+/// deep cinematic hue in dark mode (rejecting muddy browns/olives/puke-greens),
+/// soft pastel wash in light mode, and a crisp top-right radial glow matching Netflix iOS.
 public struct ArtTint: Equatable, Sendable {
     public let darkRed: Double
     public let darkGreen: Double
@@ -11,7 +13,7 @@ public struct ArtTint: Equatable, Sendable {
     public let lightRed: Double
     public let lightGreen: Double
     public let lightBlue: Double
-    /// The same hue, lit: the glow Home's page takes in its top-right corner, as Netflix's does.
+    /// The same hue, lit: the directional beam radiating from the top-right corner.
     public let glowRed: Double
     public let glowGreen: Double
     public let glowBlue: Double
@@ -28,12 +30,44 @@ public struct ArtTint: Equatable, Sendable {
         Color(red: glowRed, green: glowGreen, blue: glowBlue)
     }
 
+    /// Adaptive color that automatically resolves to `lightColor` in Light Mode and `darkColor` in Dark Mode.
+    public var adaptiveColor: Color {
+        let dr = darkRed, dg = darkGreen, db = darkBlue
+        let lr = lightRed, lg = lightGreen, lb = lightBlue
+        return Color(UIColor { traits in
+            if traits.userInterfaceStyle == .light {
+                UIColor(red: lr, green: lg, blue: lb, alpha: 1)
+            } else {
+                UIColor(red: dr, green: dg, blue: db, alpha: 1)
+            }
+        })
+    }
+
     public func color(for scheme: ColorScheme) -> Color {
         scheme == .light ? lightColor : darkColor
     }
+
+    /// Curated cinema Obsidian-Slate tint (`h = 236°`) used whenever artwork has no flattering cinematic hue.
+    public static let obsidianFallback: ArtTint = {
+        let darkRGB = ArtTintExtractor.hslToRgb(h: 236.0, s: 0.14, l: 0.048)
+        let glowRGB = ArtTintExtractor.hslToRgb(h: 236.0, s: 0.18, l: 0.175)
+        let lightRGB = ArtTintExtractor.hslToRgb(h: 236.0, s: 0.12, l: 0.92)
+        return ArtTint(
+            darkRed: darkRGB.0,
+            darkGreen: darkRGB.1,
+            darkBlue: darkRGB.2,
+            lightRed: lightRGB.0,
+            lightGreen: lightRGB.1,
+            lightBlue: lightRGB.2,
+            glowRed: glowRGB.0,
+            glowGreen: glowRGB.1,
+            glowBlue: glowRGB.2
+        )
+    }()
 }
 
-/// Computes and caches Netflix/Polarity-style dominant ambient colours for artwork URLs.
+/// Computes and caches Netflix-grade cinematic dominant ambient colours for artwork URLs,
+/// filtering out unflattering muddy browns, olives, chartreuses, beiges, and murky grays.
 public actor ArtTintExtractor {
     public static let shared = ArtTintExtractor()
 
@@ -55,12 +89,14 @@ public actor ArtTintExtractor {
         return extracted
     }
 
-    /// Exact port of `tintOf` in `src/phone/tint.ts`:
-    /// 24-bin chroma-weighted HSL hue histogram ignoring near-black (`l < 0.06`) and near-white (`l > 0.94`).
+    /// Smart Cinematic Color Filter:
+    /// 48×48 RGB sampling into 36 hue bins (10° each) with pixel-level rejection of sickly yellows/olives/limes,
+    /// muddy browns/skin/beiges, and murky dark reds, scored by vividness × cinematic hue appeal, falling back
+    /// gracefully to `ArtTint.obsidianFallback` when no flattering cinematic hue survives.
     public static func extractTint(from image: UIImage) -> ArtTint? {
         guard let cgImage = image.cgImage else { return nil }
-        let width = 32
-        let height = 32
+        let width = 48
+        let height = 48
         let bytesPerRow = width * 4
         var pixels = [UInt8](repeating: 0, count: width * height * 4)
 
@@ -78,11 +114,14 @@ public actor ArtTintExtractor {
         ctx.interpolationQuality = .low
         ctx.draw(cgImage, in: CGRect(x: 0, y: 0, width: width, height: height))
 
-        let bins = 24
+        let bins = 36
         var weight = [Double](repeating: 0, count: bins)
+        var vividWeight = [Double](repeating: 0, count: bins)
         var satSum = [Double](repeating: 0, count: bins)
-        var chroma = 0.0
-        var count = 0
+        var lightSum = [Double](repeating: 0, count: bins)
+        var sinSum = [Double](repeating: 0, count: bins)
+        var cosSum = [Double](repeating: 0, count: bins)
+        var validPixels = 0
 
         var idx = 0
         while idx < pixels.count {
@@ -94,10 +133,13 @@ public actor ArtTintExtractor {
             let maxC = max(r, max(g, b))
             let minC = min(r, min(g, b))
             let l = (maxC + minC) * 0.5
-            if l < 0.06 || l > 0.94 { continue }
+            if l < 0.08 || l > 0.90 { continue }
+            validPixels += 1
 
             let d = maxC - minC
             let s = d == 0 ? 0 : d / (1.0 - abs(2.0 * l - 1.0))
+            if s < 0.18 { continue }
+
             var h = 0.0
             if d > 0 {
                 if maxC == r {
@@ -111,40 +153,108 @@ public actor ArtTintExtractor {
                 if h < 0 { h += 360.0 }
             }
 
-            let w = s * (1.0 - abs(2.0 * l - 1.0))
+            // Pixel-level bad-color gate:
+            // 1) Hard-reject sickly yellow, olive, puke-green, chartreuse, neon lime.
+            if h >= 54.0 && h < 142.0 { continue }
+            // 2) Reject muddy brown, rust, terracotta, skin, beige, tan unless true luminous high-chroma amber-gold.
+            if h >= 6.0 && h < 54.0 {
+                guard s >= 0.72 && l >= 0.36 && l <= 0.64 else { continue }
+            }
+            // 3) Reject murky dark-brown reds.
+            if h < 6.0 && (s < 0.50 || l < 0.22) { continue }
+
+            let chroma = s * (1.0 - abs(2.0 * l - 1.0))
+            let w = chroma * pow(s, 0.75)
             let bin = min(bins - 1, max(0, Int(floor((h / 360.0) * Double(bins))) % bins))
+            let rad = h * .pi / 180.0
+
             weight[bin] += w
             satSum[bin] += w * s
-            chroma += w
-            count += 1
-        }
+            lightSum[bin] += w * l
+            sinSum[bin] += w * sin(rad)
+            cosSum[bin] += w * cos(rad)
 
-        var best = 0
-        var bestW = -1.0
-        for i in 0..<bins {
-            let prev = (i + bins - 1) % bins
-            let next = (i + 1) % bins
-            let w = weight[prev] * 0.5 + weight[i] + weight[next] * 0.5
-            if w > bestW {
-                bestW = w
-                best = i
+            let isCool = h >= 175.0 && h < 275.0
+            if s >= (isCool ? 0.26 : 0.42) && l >= 0.14 && l <= 0.76 {
+                vividWeight[bin] += w
             }
         }
 
-        let hue = ((Double(best) + 0.5) / Double(bins)) * 360.0
-        let sat = weight[best] > 0 ? satSum[best] / weight[best] : 0
-        let colourful = count > 0 ? min(1.0, (chroma / Double(count)) * 4.0) : 0.0
-        // `tintOf`'s own numbers: deep and still saturated (Netflix's page top for The Office is rgb(51 15 20)).
-        let darkS = min(0.62, sat * (0.35 + 0.65 * colourful))
-        let darkL = 0.05 + 0.08 * colourful
-        let lightS = min(0.50, darkS)
-        let lightL = 0.90 - 0.04 * colourful
-        let glowS = min(0.7, darkS * 1.15)
-        let glowL = min(0.25, darkL * 1.75 + 0.02)
+        let minVividThreshold = Double(max(validPixels, 1)) * 0.010
 
-        let darkRGB = hslToRgb(h: hue, s: darkS, l: darkL)
-        let lightRGB = hslToRgb(h: hue, s: lightS, l: lightL)
-        let glowRGB = hslToRgb(h: hue, s: glowS, l: glowL)
+        var bestScore = 0.0
+        var bestHue = 236.0
+        var bestMeanS = 0.0
+        var bestShare = 0.0
+
+        for i in 0..<bins {
+            let prev = (i + bins - 1) % bins
+            let next = (i + 1) % bins
+
+            let sWeight = weight[prev] * 0.45 + weight[i] + weight[next] * 0.45
+            guard sWeight > 1e-9 else { continue }
+
+            let smoothVivid = vividWeight[prev] * 0.45 + vividWeight[i] + vividWeight[next] * 0.45
+            guard smoothVivid >= minVividThreshold else { continue }
+
+            let meanS = (satSum[prev] * 0.45 + satSum[i] + satSum[next] * 0.45) / sWeight
+            let meanL = (lightSum[prev] * 0.45 + lightSum[i] + lightSum[next] * 0.45) / sWeight
+            let sSin = sinSum[prev] * 0.45 + sinSum[i] + sinSum[next] * 0.45
+            let sCos = cosSum[prev] * 0.45 + cosSum[i] + cosSum[next] * 0.45
+            var meanH = atan2(sSin, sCos) * 180.0 / .pi
+            if meanH < 0 { meanH += 360.0 }
+
+            let isCool = meanH >= 175.0 && meanH < 275.0
+            guard meanS >= (isCool ? 0.24 : 0.40) else { continue }
+
+            let appeal: Double
+            if (meanH >= 332.0 || meanH < 6.0) && meanS >= 0.48 {
+                appeal = 1.30 // Crimson / ruby / burgundy
+            } else if meanH >= 210.0 && meanH < 260.0 {
+                appeal = 1.25 // Midnight cobalt / sapphire
+            } else if meanH >= 174.0 && meanH < 210.0 {
+                appeal = 1.18 // Deep ocean teal
+            } else if meanH >= 260.0 && meanH < 312.0 {
+                appeal = 1.12 // Royal indigo / violet / plum
+            } else if meanH >= 312.0 && meanH < 332.0 {
+                appeal = 1.06 // Deep wine / berry
+            } else if meanH >= 142.0 && meanH < 174.0 && meanS >= 0.42 {
+                appeal = 0.75 // Deep emerald / pine
+            } else if meanH >= 6.0 && meanH < 54.0 && meanS >= 0.74 && meanL >= 0.40 && meanL <= 0.60 {
+                appeal = 0.30 // High-chroma luminous gold only
+            } else {
+                appeal = 0.0
+            }
+            guard appeal > 0 else { continue }
+
+            let score = smoothVivid * appeal * (0.6 + 0.4 * meanS)
+            if score > bestScore {
+                bestScore = score
+                bestHue = meanH
+                bestMeanS = meanS
+                bestShare = smoothVivid / Double(max(validPixels, 1))
+            }
+        }
+
+        guard bestScore > 0 else {
+            return .obsidianFallback
+        }
+
+        // Pull 0°..<6° gently toward wine-crimson so dark OLED reds never drift brown.
+        let finalHue = bestHue < 6.0 ? (355.0 + bestHue * 0.5) : bestHue
+        let intensity = min(1.0, max(0.35, bestShare * 14.0))
+        let isAmber = finalHue >= 20.0 && finalHue < 54.0
+
+        let darkS = isAmber ? min(0.46, bestMeanS * 0.58) : min(0.58, max(0.32, bestMeanS * 0.74))
+        let darkL = 0.080 + 0.048 * intensity
+        let glowS = isAmber ? min(0.54, darkS * 1.10) : min(0.66, darkS * 1.08)
+        let glowL = 0.25 + 0.10 * intensity
+        let lightS = min(0.42, darkS * 0.85)
+        let lightL = 0.91 - 0.03 * intensity
+
+        let darkRGB = hslToRgb(h: finalHue, s: darkS, l: darkL)
+        let lightRGB = hslToRgb(h: finalHue, s: lightS, l: lightL)
+        let glowRGB = hslToRgb(h: finalHue, s: glowS, l: glowL)
         return ArtTint(
             darkRed: darkRGB.0,
             darkGreen: darkRGB.1,
@@ -158,9 +268,10 @@ public actor ArtTintExtractor {
         )
     }
 
-    private static func hslToRgb(h: Double, s: Double, l: Double) -> (Double, Double, Double) {
+    static func hslToRgb(h: Double, s: Double, l: Double) -> (Double, Double, Double) {
+        let hue = ((h.truncatingRemainder(dividingBy: 360.0)) + 360.0).truncatingRemainder(dividingBy: 360.0)
         let c = (1.0 - abs(2.0 * l - 1.0)) * s
-        let hp = h / 60.0
+        let hp = hue / 60.0
         let x = c * (1.0 - abs(hp.truncatingRemainder(dividingBy: 2.0) - 1.0))
         let m = l - c * 0.5
         let (r1, g1, b1): (Double, Double, Double)
@@ -176,61 +287,72 @@ public actor ArtTintExtractor {
     }
 }
 
-/// Home's colour (`.ph-tint` in `src/styles/phone.css`, as Netflix draws it): the featured title's hue lit in
-/// the top-right corner and spreading from there, deep across the top, gone into the page by the foot of the
-/// featured card. It belongs to the top of the page and scrolls away with it. A new colour fades in over the
-/// last.
+/// Netflix-calibrated directional top-right ambient color wash fading smoothly into true OLED `#000000`
+/// (or `#F4F4F6` in Light Mode), with optional seamless pull-to-refresh `overscroll` extension.
 public struct ArtTintWashView: View {
     let tint: ArtTint?
-    /// How far down the page (from the top of the screen) the colour reaches.
+    /// How far down from the top of the screen the wash reaches before settling into pure canvas black.
     let reach: CGFloat
+    /// Extra seamless top bleed above `y = 0` so pull-to-refresh never shows a flat color seam.
+    let overscroll: CGFloat
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.motionReduced) private var reduceMotion
 
-    public init(tint: ArtTint?, reach: CGFloat = 640) {
+    public init(tint: ArtTint?, reach: CGFloat = 740, overscroll: CGFloat = 0) {
         self.tint = tint
         self.reach = reach
+        self.overscroll = overscroll
     }
 
     public var body: some View {
-        let base = tint?.color(for: colorScheme) ?? PolarColors.canvas
-        let glow = colorScheme == .light ? base : (tint?.glowColor ?? PolarColors.canvas)
-        GeometryReader { geo in
+        let resolved = tint ?? .obsidianFallback
+        let isLight = colorScheme == .light
+        let base = resolved.color(for: colorScheme)
+        let glow = isLight ? base : resolved.glowColor
+        let totalHeight = max(1, reach + overscroll)
+        let topFrac = Double(overscroll / totalHeight)
+        let span = max(0.001, 1.0 - topFrac)
+
+        func loc(_ t: Double) -> Double {
+            topFrac + t * span
+        }
+
+        return GeometryReader { geo in
             ZStack {
                 PolarColors.canvas
+
                 LinearGradient(
                     stops: [
-                        .init(color: base, location: 0),
-                        .init(color: base.opacity(0.85), location: 0.3),
-                        .init(color: base.opacity(0.55), location: 0.6),
-                        .init(color: base.opacity(0.2), location: 0.82),
-                        .init(color: base.opacity(0), location: 1),
+                        .init(color: base, location: 0.0),
+                        .init(color: base, location: loc(0.00)),
+                        .init(color: base.opacity(0.96), location: loc(0.15)),
+                        .init(color: base.opacity(0.84), location: loc(0.32)),
+                        .init(color: base.opacity(0.64), location: loc(0.50)),
+                        .init(color: base.opacity(0.40), location: loc(0.68)),
+                        .init(color: base.opacity(0.16), location: loc(0.84)),
+                        .init(color: base.opacity(0.0), location: 1.0),
                     ],
                     startPoint: .top,
                     endPoint: .bottom
                 )
+
                 RadialGradient(
                     stops: [
-                        .init(color: glow.opacity(0.85), location: 0),
-                        .init(color: glow.opacity(0.5), location: 0.3),
-                        .init(color: glow.opacity(0.16), location: 0.6),
-                        .init(color: glow.opacity(0), location: 1),
+                        .init(color: glow.opacity(isLight ? 0.42 : 0.95), location: 0.00),
+                        .init(color: glow.opacity(isLight ? 0.28 : 0.70), location: 0.25),
+                        .init(color: glow.opacity(isLight ? 0.14 : 0.38), location: 0.50),
+                        .init(color: glow.opacity(isLight ? 0.05 : 0.15), location: 0.75),
+                        .init(color: glow.opacity(0.0), location: 1.00),
                     ],
-                    center: UnitPoint(x: 1.02, y: -0.04),
+                    center: UnitPoint(x: 1.0, y: topFrac),
                     startRadius: 0,
-                    endRadius: max(geo.size.width * 1.25, geo.size.height * 0.95)
+                    endRadius: min(geo.size.width * 0.88, 380)
                 )
-                .blendMode(colorScheme == .light ? .normal : .screen)
+                .blendMode(isLight ? .normal : .screen)
             }
         }
-        .frame(height: reach)
-        .mask(
-            LinearGradient(
-                stops: [.init(color: .black, location: 0), .init(color: .black, location: 0.72), .init(color: .clear, location: 1)],
-                startPoint: .top,
-                endPoint: .bottom
-            )
-        )
-        .animation(.easeInOut(duration: 0.9), value: tint)
+        .frame(height: totalHeight)
+        .animation(reduceMotion ? nil : .easeInOut(duration: 0.85), value: tint)
         .allowsHitTesting(false)
         .accessibilityHidden(true)
     }

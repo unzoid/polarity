@@ -17,9 +17,19 @@ struct SignInSheetView: View {
         case device
     }
 
+    private static let cachedWordmark: UIImage? = {
+        guard let path = Bundle.main.path(forResource: "polarity-white", ofType: "png") else { return nil }
+        return UIImage(contentsOfFile: path)
+    }()
+
+    private static let privacyURL = URL(string: "https://github.com/unzoid/polarity/blob/master/PRIVACY.md")
+    private static let termsURL = URL(string: "https://github.com/unzoid/polarity/blob/master/TERMS.md")
+
     @Bindable var model: AppModel
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.colorScheme) private var colorScheme
     @Environment(\.motionReduced) private var reduceMotion
+    @Environment(\.openURL) private var openURL
 
     @State private var step: Step = .email
     @State private var email = ""
@@ -33,12 +43,16 @@ struct SignInSheetView: View {
 
     // Device-code sign-in state
     @State private var tvRequest: TvCodeRequest?
+    @State private var deviceSecondsLeft = 0
+    @State private var copiedDeviceCode = false
     @State private var pollTask: Task<Void, Never>?
+    @State private var deviceTimerTask: Task<Void, Never>?
 
     // Optional custom server configuration sheet (for dev/self-hosted builds)
     @State private var showingServerSheet = false
     @State private var customURL = ""
     @State private var customKey = ""
+    @State private var serverError: String?
 
     @FocusState private var emailFocused: Bool
 
@@ -52,13 +66,33 @@ struct SignInSheetView: View {
         return !domain[..<dot].isEmpty && tld.count >= 2 && !trimmed.contains(" ")
     }
 
+    private var accentColor: Color {
+        model.settings.resolvedAccentColor
+    }
+
+    private var accentForeground: Color {
+        PolarColors.accentForeground(forHex: model.settings.accentColor)
+    }
+
+    private var isLight: Bool {
+        colorScheme == .light
+    }
+
+    private var inkPrimary: Color {
+        isLight ? Color(red: 0.114, green: 0.114, blue: 0.122) : .white
+    }
+
+    private var surfaceFill: Color {
+        isLight ? Color.black.opacity(0.06) : Color.white.opacity(0.07)
+    }
+
+    private var surfaceBorder: Color {
+        isLight ? Color.black.opacity(0.12) : Color.white.opacity(0.12)
+    }
+
     private var accentGradient: LinearGradient {
         LinearGradient(
-            colors: [
-                Color(red: 0.30, green: 0.28, blue: 0.78),
-                PolarColors.accent,
-                Color(red: 0.68, green: 0.50, blue: 0.96),
-            ],
+            colors: PolarColors.accentSpectrum(forHex: model.settings.accentColor),
             startPoint: .leading,
             endPoint: .trailing
         )
@@ -66,15 +100,15 @@ struct SignInSheetView: View {
 
     var body: some View {
         ZStack {
-            // Flat canvas + 8x8 Bayer ordered-dithered chromatic horizon drape
-            Color(red: 0.04, green: 0.04, blue: 0.05)
+            // Adaptive canvas + 8x8 Bayer ordered-dithered chromatic horizon drape derived from accent
+            (isLight ? Color(red: 0.957, green: 0.957, blue: 0.965) : Color.black)
                 .ignoresSafeArea()
 
-            SignInDitherBackdrop()
+            SignInDitherBackdrop(accentHex: model.settings.accentColor, isLight: isLight)
                 .ignoresSafeArea()
 
             VStack(spacing: 0) {
-                // Top navigation row: Back chevron on later steps, quiet Close top-right
+                // Top navigation row: Back chevron on later steps, quiet Close top-right (44pt tap targets)
                 HStack {
                     if step != .email {
                         Button {
@@ -82,15 +116,15 @@ struct SignInSheetView: View {
                         } label: {
                             Image(systemName: "chevron.left")
                                 .font(.polar(17, weight: .semibold))
-                                .foregroundStyle(.white.opacity(0.65))
-                                .frame(width: 40, height: 40)
-                                .background(Color.white.opacity(0.06), in: Circle())
+                                .foregroundStyle(inkPrimary.opacity(0.72))
+                                .frame(width: 44, height: 44)
+                                .background(surfaceFill, in: Circle())
                         }
                         .buttonStyle(.plain)
                         .accessibilityLabel("Back")
                         .transition(.opacity)
                     } else {
-                        Color.clear.frame(width: 40, height: 40)
+                        Color.clear.frame(width: 44, height: 44)
                     }
 
                     Spacer()
@@ -101,97 +135,132 @@ struct SignInSheetView: View {
                     } label: {
                         Image(systemName: "xmark")
                             .font(.polar(15, weight: .semibold))
-                            .foregroundStyle(.white.opacity(0.6))
-                            .frame(width: 36, height: 36)
-                            .background(Color.white.opacity(0.06), in: Circle())
+                            .foregroundStyle(inkPrimary.opacity(0.68))
+                            .frame(width: 44, height: 44)
+                            .background(surfaceFill, in: Circle())
                     }
                     .buttonStyle(.plain)
                     .accessibilityLabel("Close")
                 }
-                .padding(.horizontal, 18)
-                .padding(.top, 12)
+                .padding(.horizontal, 16)
+                .padding(.top, 10)
 
-                Spacer(minLength: 16)
+                // Scrollable centered stage so small screens & active keyboard never clip inputs or errors
+                GeometryReader { geo in
+                    ScrollView(.vertical, showsIndicators: false) {
+                        VStack(spacing: 0) {
+                            Spacer(minLength: 16)
 
-                // Centered Step Stage with Linear `settle` transition (0.98 -> 1.0)
-                VStack(spacing: 0) {
-                    stepBadge
-                        .frame(height: 56)
-                        .padding(.bottom, 18)
+                            VStack(spacing: 0) {
+                                stepBadge
+                                    .frame(height: 56)
+                                    .padding(.bottom, 18)
 
-                    Group {
-                        switch step {
-                        case .email:
-                            emailStepView
-                        case .code:
-                            otpStepView
-                        case .device:
-                            deviceStepView
-                        }
-                    }
-                    .id(step)
-                    .transition(
-                        reduceMotion
-                            ? .opacity
-                            : .asymmetric(
-                                insertion: .opacity.combined(with: .scale(scale: 0.97, anchor: .top)),
-                                removal: .opacity.combined(with: .scale(scale: 0.97, anchor: .top))
-                            )
-                    )
-                }
-                .frame(maxWidth: 360)
-                .padding(.horizontal, 24)
-                .animation(.spring(duration: 0.34, bounce: 0.0), value: step)
-
-                Spacer(minLength: 24)
-
-                // Secondary sign-in capsule & quiet dot-separated footer
-                VStack(spacing: 18) {
-                    if step == .email {
-                        Button {
-                            go(to: .device)
-                            startDeviceCode()
-                        } label: {
-                            HStack(spacing: 7) {
-                                Image(systemName: "desktopcomputer")
-                                    .font(.polar(14, weight: .medium))
-                                Text("Sign In with Another Device")
-                                    .font(.polar(14, weight: .medium))
+                                Group {
+                                    switch step {
+                                    case .email:
+                                        emailStepView
+                                    case .code:
+                                        otpStepView
+                                    case .device:
+                                        deviceStepView
+                                    }
+                                }
+                                .id(step)
+                                .transition(
+                                    reduceMotion
+                                        ? .opacity
+                                        : .asymmetric(
+                                            insertion: .opacity.combined(with: .scale(scale: 0.97, anchor: .top)),
+                                            removal: .opacity.combined(with: .scale(scale: 0.97, anchor: .top))
+                                        )
+                                )
                             }
-                            .foregroundStyle(.white.opacity(0.8))
-                            .padding(.horizontal, 16)
-                            .frame(height: 40)
-                            .background(Color.white.opacity(0.07), in: Capsule())
-                            .overlay(Capsule().strokeBorder(Color.white.opacity(0.12), lineWidth: 0.75))
-                        }
-                        .buttonStyle(.plain)
-                        .disabled(busy)
-                        .transition(.opacity)
-                    }
+                            .frame(maxWidth: 360)
+                            .padding(.horizontal, 24)
+                            .animation(.spring(duration: 0.34, bounce: 0.0), value: step)
 
-                    HStack(spacing: 8) {
-                        Button("Continue Without an Account") {
-                            cleanup()
-                            dismiss()
-                        }
-                        if !model.accountStatus.configured {
-                            Text("·").foregroundStyle(.white.opacity(0.3))
-                            Button("Server Setup") {
-                                showingServerSheet = true
+                            Spacer(minLength: 24)
+
+                            // Secondary sign-in capsule & quiet dot-separated footer
+                            VStack(spacing: 16) {
+                                if step == .email {
+                                    Button {
+                                        emailFocused = false
+                                        go(to: .device)
+                                        startDeviceCode()
+                                    } label: {
+                                        HStack(spacing: 7) {
+                                            Image(systemName: "desktopcomputer")
+                                                .font(.polar(14, weight: .medium))
+                                            Text("Sign In with Another Device")
+                                                .font(.polar(14, weight: .medium))
+                                        }
+                                        .foregroundStyle(inkPrimary.opacity(0.84))
+                                        .padding(.horizontal, 16)
+                                        .frame(height: 44)
+                                        .background(surfaceFill, in: Capsule())
+                                        .overlay(Capsule().strokeBorder(surfaceBorder, lineWidth: 0.75))
+                                    }
+                                    .buttonStyle(.plain)
+                                    .disabled(busy)
+                                    .transition(.opacity)
+                                }
+
+                                VStack(spacing: 8) {
+                                    HStack(spacing: 8) {
+                                        Button("Continue Without an Account") {
+                                            cleanup()
+                                            dismiss()
+                                        }
+                                        if !model.accountStatus.configured {
+                                            Text("·").foregroundStyle(inkPrimary.opacity(0.3))
+                                            Button("Server Setup") {
+                                                serverError = nil
+                                                showingServerSheet = true
+                                            }
+                                        }
+                                    }
+
+                                    HStack(spacing: 8) {
+                                        if let privacyURL = Self.privacyURL {
+                                            Button("Privacy") { openURL(privacyURL) }
+                                        }
+                                        Text("·").foregroundStyle(inkPrimary.opacity(0.28))
+                                        if let termsURL = Self.termsURL {
+                                            Button("Terms") { openURL(termsURL) }
+                                        }
+                                    }
+                                    .font(.polar(12, weight: .medium))
+                                    .foregroundStyle(inkPrimary.opacity(0.45))
+                                }
+                                .font(.polar(13, weight: .medium))
+                                .foregroundStyle(inkPrimary.opacity(0.58))
                             }
+                            .padding(.bottom, 22)
                         }
+                        .frame(maxWidth: .infinity, minHeight: geo.size.height)
                     }
-                    .font(.polar(13, weight: .medium))
-                    .foregroundStyle(.white.opacity(0.45))
+                    .scrollBounceBehavior(.basedOnSize)
+                    .scrollDismissesKeyboard(.interactively)
                 }
-                .padding(.bottom, 22)
+            }
+        }
+        .toolbar {
+            ToolbarItemGroup(placement: .keyboard) {
+                Spacer()
+                Button("Done") {
+                    emailFocused = false
+                    UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
+                }
+                .foregroundStyle(PolarColors.ink)
             }
         }
         .sheet(isPresented: $showingServerSheet) {
             serverSetupSheet
                 .presentationDetents([.medium])
-                .preferredColorScheme(.dark)
-                .tint(PolarColors.accent)
+                .preferredColorScheme(model.settings.resolvedColorScheme)
+                .tint(PolarColors.ink)
         }
         .onDisappear {
             cleanup()
@@ -204,17 +273,18 @@ struct SignInSheetView: View {
     private var stepBadge: some View {
         switch step {
         case .email:
-            if let path = Bundle.main.path(forResource: "polarity-white", ofType: "png"),
-               let img = UIImage(contentsOfFile: path) {
+            if let img = Self.cachedWordmark {
                 Image(uiImage: img)
+                    .renderingMode(.template)
                     .resizable()
                     .aspectRatio(contentMode: .fit)
+                    .foregroundStyle(inkPrimary)
                     .frame(height: 40)
             } else {
                 Text("Polarity")
                     .font(.polar(28, weight: .heavy))
                     .tracking(-0.8)
-                    .foregroundStyle(.white)
+                    .foregroundStyle(inkPrimary)
             }
         case .code:
             circularStepIcon("envelope")
@@ -226,11 +296,11 @@ struct SignInSheetView: View {
     private func circularStepIcon(_ systemName: String) -> some View {
         ZStack {
             Circle()
-                .fill(PolarColors.accent.opacity(0.18))
+                .fill(accentColor.opacity(0.18))
                 .frame(width: 56, height: 56)
             Image(systemName: systemName)
                 .font(.polar(23, weight: .medium))
-                .foregroundStyle(Color(red: 0.72, green: 0.66, blue: 1.0))
+                .foregroundStyle(accentColor)
         }
     }
 
@@ -241,86 +311,110 @@ struct SignInSheetView: View {
             Text("Welcome to Polarity")
                 .font(.polar(21, weight: .semibold))
                 .tracking(-0.4)
-                .foregroundStyle(.white)
+                .foregroundStyle(inkPrimary)
 
             Text("Sign in or sign up to get started.")
                 .font(.polar(15))
-                .foregroundStyle(.white.opacity(0.52))
+                .foregroundStyle(inkPrimary.opacity(0.58))
                 .padding(.top, 6)
 
-            // Soft rounded input with left-to-right purple gradient focus border
-            TextField("Email Address", text: $email)
-                .font(.polar(16))
-                .foregroundStyle(.white)
-                .textContentType(.emailAddress)
-                .keyboardType(.emailAddress)
-                .textInputAutocapitalization(.never)
-                .autocorrectionDisabled()
-                .submitLabel(.continue)
-                .focused($emailFocused)
-                .disabled(busy)
-                .padding(.horizontal, 16)
-                .frame(height: 50)
-                .background(
-                    RoundedRectangle(cornerRadius: 14, style: .continuous)
-                        .fill(Color.white.opacity(0.07))
-                )
-                .overlay(
-                    RoundedRectangle(cornerRadius: 14, style: .continuous)
-                        .strokeBorder(
-                            emailFocused || emailIsValid
-                                ? AnyShapeStyle(accentGradient)
-                                : AnyShapeStyle(Color.white.opacity(0.12)),
-                            lineWidth: emailFocused || emailIsValid ? 1.6 : 1.0
-                        )
-                )
-                .onSubmit {
-                    if emailIsValid && !busy {
-                        Task { await sendCode() }
+            // Soft rounded input with left-to-right gradient focus border and clear button
+            HStack(spacing: 8) {
+                TextField("Email Address", text: $email)
+                    .font(.polar(16))
+                    .foregroundStyle(inkPrimary)
+                    .textContentType(.emailAddress)
+                    .keyboardType(.emailAddress)
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
+                    .submitLabel(.continue)
+                    .focused($emailFocused)
+                    .disabled(busy)
+                    .onSubmit {
+                        if busy { return }
+                        if emailIsValid {
+                            Task { await sendCode() }
+                        } else {
+                            errorMessage = "Enter a valid email address."
+                        }
                     }
-                }
-                .onChange(of: email) { _, _ in
-                    errorMessage = nil
-                }
-                .padding(.top, 28)
+                    .onChange(of: email) { _, _ in
+                        errorMessage = nil
+                    }
 
-            // In-place action slot: helper note swaps smoothly for Continue button once email is valid
-            ZStack {
-                if emailIsValid {
-                    SlotRollActionButton(label: "Continue", busy: busy, gradient: accentGradient) {
-                        Task { await sendCode() }
+                if !email.isEmpty && !busy {
+                    Button {
+                        email = ""
+                        errorMessage = nil
+                    } label: {
+                        Image(systemName: "xmark.circle.fill")
+                            .font(.system(size: 16))
+                            .foregroundStyle(inkPrimary.opacity(0.38))
                     }
-                    .transition(
-                        reduceMotion
-                            ? .opacity
-                            : .asymmetric(
-                                insertion: .opacity.combined(with: .offset(y: 16)).combined(with: .scale(scale: 0.97)),
-                                removal: .opacity.combined(with: .offset(y: 14)).combined(with: .scale(scale: 0.97))
-                            )
-                    )
-                } else {
-                    Text("We'll create an account if you don't have one yet.")
-                        .font(.polar(13.5))
-                        .foregroundStyle(.white.opacity(0.45))
-                        .multilineTextAlignment(.center)
-                        .transition(
-                            reduceMotion
-                                ? .opacity
-                                : .opacity.combined(with: .offset(y: -8))
-                        )
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Clear email")
                 }
             }
+            .padding(.horizontal, 16)
             .frame(height: 50)
+            .background(
+                RoundedRectangle(cornerRadius: 14, style: .continuous)
+                    .fill(surfaceFill)
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: 14, style: .continuous)
+                    .strokeBorder(
+                        emailFocused || emailIsValid
+                            ? AnyShapeStyle(accentGradient)
+                            : AnyShapeStyle(surfaceBorder),
+                        lineWidth: emailFocused || emailIsValid ? 1.6 : 1.0
+                    )
+            )
+            .padding(.top, 28)
+
+            // Always-visible primary Continue CTA (subtle disabled state until email is valid)
+            SlotRollActionButton(
+                label: "Continue",
+                busy: busy,
+                enabled: emailIsValid,
+                gradient: accentGradient,
+                foreground: accentForeground,
+                mutedFill: surfaceFill,
+                mutedInk: inkPrimary.opacity(0.42)
+            ) {
+                if emailIsValid {
+                    Task { await sendCode() }
+                } else {
+                    errorMessage = "Enter a valid email address."
+                }
+            }
             .padding(.top, 14)
-            .animation(.spring(duration: 0.32, bounce: 0.0), value: emailIsValid)
+            .animation(reduceMotion ? nil : .easeOut(duration: 0.2), value: emailIsValid)
+
+            Text("We'll create an account if you don't have one yet.")
+                .font(.polar(13))
+                .foregroundStyle(inkPrimary.opacity(0.48))
+                .multilineTextAlignment(.center)
+                .padding(.top, 12)
 
             if let errorMessage {
                 errorBanner(errorMessage)
+                if !model.accountStatus.configured {
+                    Button("Open Server Setup") {
+                        serverError = nil
+                        showingServerSheet = true
+                    }
+                    .font(.polar(13, weight: .semibold))
+                    .foregroundStyle(inkPrimary)
+                    .padding(.top, 8)
+                }
             }
         }
         .onAppear {
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) {
-                emailFocused = true
+                if step == .email {
+                    emailFocused = true
+                }
             }
         }
     }
@@ -332,12 +426,12 @@ struct SignInSheetView: View {
             Text("We've emailed you a verification code")
                 .font(.polar(20, weight: .semibold))
                 .tracking(-0.3)
-                .foregroundStyle(.white)
+                .foregroundStyle(inkPrimary)
                 .multilineTextAlignment(.center)
 
             Text("Please enter the code we sent to \(email.trimmingCharacters(in: .whitespacesAndNewlines)).")
                 .font(.polar(14.5))
-                .foregroundStyle(.white.opacity(0.55))
+                .foregroundStyle(inkPrimary.opacity(0.58))
                 .multilineTextAlignment(.center)
                 .padding(.top, 6)
 
@@ -346,6 +440,7 @@ struct SignInSheetView: View {
                 wrong: wrongCode,
                 refusedNonce: refusedNonce,
                 disabled: busy,
+                isLight: isLight,
                 ringGradient: accentGradient,
                 onChanged: {
                     errorMessage = nil
@@ -357,21 +452,29 @@ struct SignInSheetView: View {
             )
             .padding(.top, 28)
 
-            // Resend countdown line
-            HStack(spacing: 4) {
-                Text("Didn't receive a code?")
-                    .foregroundStyle(.white.opacity(0.48))
-                if resendCountdown > 0 {
-                    Text("Resend in \(resendCountdown)s")
-                        .foregroundStyle(.white.opacity(0.65))
-                        .monospacedDigit()
+            // Resend countdown / verifying line
+            HStack(spacing: 6) {
+                if busy {
+                    ProgressView()
+                        .tint(inkPrimary.opacity(0.8))
+                        .controlSize(.small)
+                    Text("Verifying code…")
+                        .foregroundStyle(inkPrimary.opacity(0.72))
                 } else {
-                    Button("Resend") {
-                        Task { await sendCode() }
+                    Text("Didn't receive a code?")
+                        .foregroundStyle(inkPrimary.opacity(0.52))
+                    if resendCountdown > 0 {
+                        Text("Resend in \(resendCountdown)s")
+                            .foregroundStyle(inkPrimary.opacity(0.7))
+                            .monospacedDigit()
+                    } else {
+                        Button("Resend") {
+                            Task { await sendCode() }
+                        }
+                        .fontWeight(.semibold)
+                        .foregroundStyle(inkPrimary)
+                        .disabled(busy)
                     }
-                    .fontWeight(.semibold)
-                    .foregroundStyle(.white)
-                    .disabled(busy)
                 }
             }
             .font(.polar(13.5))
@@ -395,7 +498,7 @@ struct SignInSheetView: View {
             }
             .frame(height: 36)
             .padding(.top, 12)
-            .animation(.spring(duration: 0.38, bounce: 0.4), value: wrongCode)
+            .animation(reduceMotion ? .easeOut(duration: 0.14) : .spring(duration: 0.38, bounce: 0.4), value: wrongCode)
 
             if let errorMessage {
                 errorBanner(errorMessage)
@@ -410,11 +513,11 @@ struct SignInSheetView: View {
             Text("Sign in with another device")
                 .font(.polar(20, weight: .semibold))
                 .tracking(-0.3)
-                .foregroundStyle(.white)
+                .foregroundStyle(inkPrimary)
 
             Text("On a signed-in device, open Settings → Account → Sign In a TV and enter this code.")
                 .font(.polar(14.5))
-                .foregroundStyle(.white.opacity(0.54))
+                .foregroundStyle(inkPrimary.opacity(0.58))
                 .multilineTextAlignment(.center)
                 .padding(.top, 6)
 
@@ -423,24 +526,45 @@ struct SignInSheetView: View {
                     Text(req.formattedCode)
                         .font(.system(size: 36, weight: .bold, design: .monospaced))
                         .tracking(3)
-                        .foregroundStyle(.white)
+                        .foregroundStyle(inkPrimary)
                         .textSelection(.enabled)
-                        .padding(.vertical, 22)
+                        .padding(.top, 22)
+                        .padding(.bottom, 12)
+
+                    Button {
+                        UIPasteboard.general.string = req.formattedCode
+                        PolarHaptics.success()
+                        copiedDeviceCode = true
+                        Task {
+                            try? await Task.sleep(for: .seconds(1.8))
+                            copiedDeviceCode = false
+                        }
+                    } label: {
+                        Label(copiedDeviceCode ? "Copied" : "Copy Code", systemImage: copiedDeviceCode ? "checkmark" : "doc.on.doc")
+                            .font(.polar(13, weight: .semibold))
+                            .foregroundStyle(inkPrimary.opacity(0.88))
+                            .padding(.horizontal, 16)
+                            .frame(minHeight: 44)
+                            .background(surfaceFill, in: Capsule())
+                    }
+                    .buttonStyle(.plain)
+                    .padding(.bottom, 16)
 
                     HStack(spacing: 8) {
-                        ProgressView().tint(.white.opacity(0.7)).controlSize(.small)
-                        Text("Waiting for approval…")
+                        ProgressView().tint(inkPrimary.opacity(0.7)).controlSize(.small)
+                        Text(deviceWaitLabel)
                             .font(.polar(13.5))
-                            .foregroundStyle(.white.opacity(0.55))
+                            .foregroundStyle(inkPrimary.opacity(0.6))
+                            .monospacedDigit()
                     }
                 } else if busy {
                     Text("········")
                         .font(.system(size: 36, weight: .bold, design: .monospaced))
                         .tracking(3)
-                        .foregroundStyle(.white.opacity(0.3))
+                        .foregroundStyle(inkPrimary.opacity(0.3))
                         .padding(.vertical, 22)
                 } else {
-                    SlotRollActionButton(label: "Get a New Code", busy: false, gradient: accentGradient) {
+                    SlotRollActionButton(label: "Get a New Code", busy: false, gradient: accentGradient, foreground: accentForeground) {
                         startDeviceCode()
                     }
                     .padding(.top, 24)
@@ -451,6 +575,13 @@ struct SignInSheetView: View {
                 errorBanner(errorMessage)
             }
         }
+    }
+
+    private var deviceWaitLabel: String {
+        guard deviceSecondsLeft > 0 else { return "Waiting for approval…" }
+        let m = deviceSecondsLeft / 60
+        let s = deviceSecondsLeft % 60
+        return String(format: "Waiting for approval · expires in %d:%02d", m, s)
     }
 
     private func errorBanner(_ message: String) -> some View {
@@ -467,37 +598,55 @@ struct SignInSheetView: View {
         NavigationStack {
             Form {
                 Section {
-                    TextField("https://your-project.supabase.co", text: $customURL)
+                    TextField("https://account.example.com", text: $customURL)
                         .textInputAutocapitalization(.never)
                         .autocorrectionDisabled()
                         .keyboardType(.URL)
+                        .onChange(of: customURL) { _, _ in serverError = nil }
                     SecureField("Publishable Key", text: $customKey)
                         .textInputAutocapitalization(.never)
                         .autocorrectionDisabled()
+                        .onChange(of: customKey) { _, _ in serverError = nil }
                 } header: {
                     Text("Account Server")
                 } footer: {
-                    Text("This build has no baked account server URL. Enter your Polarity Supabase server to sign in.")
+                    Text("This build has no baked account server URL. Enter your Polarity account server to sign in.")
+                }
+
+                if let serverError {
+                    Section {
+                        Label(serverError, systemImage: "exclamationmark.triangle.fill")
+                            .font(.polar(.caption))
+                            .foregroundStyle(.red)
+                    }
                 }
 
                 Section {
                     Button("Save Server") {
-                        if model.configureAccount(url: customURL, publishableKey: customKey) {
+                        let urlTrimmed = customURL.trimmingCharacters(in: .whitespacesAndNewlines)
+                        let keyTrimmed = customKey.trimmingCharacters(in: .whitespacesAndNewlines)
+                        if model.configureAccount(url: urlTrimmed, publishableKey: keyTrimmed) {
+                            serverError = nil
                             errorMessage = nil
                             showingServerSheet = false
                         } else {
-                            errorMessage = "Enter a valid HTTPS server URL and publishable key."
+                            serverError = "Enter a valid HTTPS server URL and publishable key."
                         }
                     }
                     .fontWeight(.semibold)
-                    .disabled(customURL.trimmingCharacters(in: .whitespaces).isEmpty || customKey.trimmingCharacters(in: .whitespaces).isEmpty)
+                    .disabled(
+                        customURL.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                            || customKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                    )
                 }
             }
+            .polarGroupedList()
             .navigationTitle("Server Setup")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("Cancel") { showingServerSheet = false }
+                        .foregroundStyle(PolarColors.ink)
                 }
             }
         }
@@ -507,6 +656,7 @@ struct SignInSheetView: View {
 
     private func go(to next: Step) {
         pollTask?.cancel()
+        deviceTimerTask?.cancel()
         errorMessage = nil
         wrongCode = false
         step = next
@@ -525,9 +675,28 @@ struct SignInSheetView: View {
         }
     }
 
+    private func startDeviceExpiryTimer(expiresAtMs: UInt64) {
+        deviceTimerTask?.cancel()
+        func computeLeft() -> Int {
+            let nowMs = UInt64(Date().timeIntervalSince1970 * 1000)
+            guard expiresAtMs > nowMs else { return 0 }
+            return Int((expiresAtMs - nowMs + 999) / 1000)
+        }
+        deviceSecondsLeft = computeLeft()
+        deviceTimerTask = Task {
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .seconds(1))
+                if Task.isCancelled { break }
+                let left = computeLeft()
+                deviceSecondsLeft = left
+                if left == 0 { break }
+            }
+        }
+    }
+
     private func sendCode() async {
         guard model.accountStatus.configured else {
-            errorMessage = "Configure an account server first (tap Server Setup below)."
+            errorMessage = "Configure an account server first."
             return
         }
         busy = true
@@ -569,16 +738,18 @@ struct SignInSheetView: View {
 
     private func startDeviceCode() {
         guard model.accountStatus.configured else {
-            errorMessage = "Configure an account server first (tap Server Setup below)."
+            errorMessage = "Configure an account server first."
             return
         }
         pollTask?.cancel()
+        deviceTimerTask?.cancel()
         busy = true
         errorMessage = nil
         pollTask = Task {
             do {
                 let req = try await model.startTvSignIn()
                 tvRequest = req
+                startDeviceExpiryTimer(expiresAtMs: req.expiresAtMs)
                 busy = false
 
                 while !Task.isCancelled {
@@ -588,6 +759,7 @@ struct SignInSheetView: View {
                     if nowMs > req.expiresAtMs + 6000 {
                         errorMessage = "That code has expired."
                         tvRequest = nil
+                        deviceTimerTask?.cancel()
                         return
                     }
                     guard let claim = try? await model.claimTvSignIn(poll: req.poll) else { continue }
@@ -601,10 +773,12 @@ struct SignInSheetView: View {
                     case .denied:
                         errorMessage = "The sign-in was denied on the other device."
                         tvRequest = nil
+                        deviceTimerTask?.cancel()
                         return
                     case .expired:
                         errorMessage = "That code has expired."
                         tvRequest = nil
+                        deviceTimerTask?.cancel()
                         return
                     }
                 }
@@ -619,6 +793,7 @@ struct SignInSheetView: View {
 
     private func cleanup() {
         pollTask?.cancel()
+        deviceTimerTask?.cancel()
         countdownTask?.cancel()
     }
 }
@@ -628,7 +803,11 @@ struct SignInSheetView: View {
 private struct SlotRollActionButton: View {
     let label: String
     let busy: Bool
+    var enabled: Bool = true
     let gradient: LinearGradient
+    let foreground: Color
+    var mutedFill: Color = Color.white.opacity(0.08)
+    var mutedInk: Color = Color.white.opacity(0.45)
     let action: () -> Void
 
     var body: some View {
@@ -636,26 +815,31 @@ private struct SlotRollActionButton: View {
             ZStack {
                 if busy {
                     ProgressView()
-                        .tint(.white)
+                        .tint(foreground)
                         .transition(.asymmetric(insertion: .move(edge: .top).combined(with: .opacity), removal: .move(edge: .top).combined(with: .opacity)))
                 } else {
                     Text(label)
                         .font(.polar(16, weight: .semibold))
-                        .foregroundStyle(.white)
+                        .foregroundStyle(enabled ? foreground : mutedInk)
                         .transition(.asymmetric(insertion: .move(edge: .bottom).combined(with: .opacity), removal: .move(edge: .bottom).combined(with: .opacity)))
                 }
             }
             .frame(maxWidth: .infinity)
             .frame(height: 50)
-            .background(
-                RoundedRectangle(cornerRadius: 14, style: .continuous)
-                    .fill(gradient)
-            )
+            .background {
+                if enabled || busy {
+                    RoundedRectangle(cornerRadius: 14, style: .continuous)
+                        .fill(gradient)
+                } else {
+                    RoundedRectangle(cornerRadius: 14, style: .continuous)
+                        .fill(mutedFill)
+                }
+            }
             .clipped()
             .animation(.easeOut(duration: 0.16), value: busy)
         }
         .buttonStyle(.plain)
-        .disabled(busy)
+        .disabled(busy || !enabled)
     }
 }
 
@@ -666,6 +850,7 @@ private struct PolarCodeInput: View {
     let wrong: Bool
     let refusedNonce: Int
     let disabled: Bool
+    let isLight: Bool
     let ringGradient: LinearGradient
     let onChanged: () -> Void
     let onComplete: (String) -> Void
@@ -699,6 +884,10 @@ private struct PolarCodeInput: View {
                     let filtered = String(newValue.filter(\.isNumber).prefix(cellCount))
                     if filtered != newValue {
                         code = filtered
+                        if filtered.count == cellCount {
+                            onChanged()
+                            onComplete(filtered)
+                        }
                         return
                     }
                     previousLength = oldValue.count
@@ -709,10 +898,11 @@ private struct PolarCodeInput: View {
                 }
 
             HStack(spacing: 8) {
+                let ink: Color = isLight ? Color(red: 0.114, green: 0.114, blue: 0.122) : .white
                 ForEach(0..<cellCount, id: \.self) { index in
                     if index == 3 {
                         RoundedRectangle(cornerRadius: 1)
-                            .fill(Color.white.opacity(0.45))
+                            .fill(ink.opacity(0.42))
                             .frame(width: 10, height: 2)
                     }
 
@@ -722,7 +912,7 @@ private struct PolarCodeInput: View {
                             .fill(
                                 wrong && digit != nil
                                     ? Color(red: 1.0, green: 0.18, blue: 0.33).opacity(0.18)
-                                    : Color.white.opacity(0.08)
+                                    : (isLight ? Color.black.opacity(0.06) : Color.white.opacity(0.08))
                             )
 
                         // Rolling digit / placeholder 0
@@ -730,7 +920,7 @@ private struct PolarCodeInput: View {
                             if let digit {
                                 Text(String(digit))
                                     .font(.polar(21, weight: .semibold).monospacedDigit())
-                                    .foregroundStyle(.white)
+                                    .foregroundStyle(ink)
                                     .id("d-\(index)-\(digit)")
                                     .transition(
                                         reduceMotion
@@ -743,7 +933,7 @@ private struct PolarCodeInput: View {
                             } else {
                                 Text("0")
                                     .font(.polar(21, weight: .medium).monospacedDigit())
-                                    .foregroundStyle(.white.opacity(0.16))
+                                    .foregroundStyle(ink.opacity(0.18))
                                     .id("ph-\(index)")
                                     .transition(
                                         reduceMotion
@@ -774,6 +964,7 @@ private struct PolarCodeInput: View {
                     }
                 }
             }
+            .accessibilityHidden(true)
             .animation(.spring(response: 0.24, dampingFraction: 0.68), value: activeIndex)
             .opacity(disabled ? 0.55 : 1.0)
             .modifier(HorizontalShakeEffect(animatableData: shakePhase))
@@ -782,15 +973,22 @@ private struct PolarCodeInput: View {
                 isFocused = true
             }
         }
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel("Verification code")
+        .accessibilityValue("\(code.count) of \(cellCount) digits entered")
         .onAppear {
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) {
                 isFocused = true
             }
         }
         .onChange(of: refusedNonce) { _, _ in
-            guard !reduceMotion else { return }
-            withAnimation(.easeOut(duration: 0.38)) {
-                shakePhase += 1
+            if !reduceMotion {
+                withAnimation(.easeOut(duration: 0.38)) {
+                    shakePhase += 1
+                }
+            }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) {
+                isFocused = true
             }
         }
     }
@@ -810,6 +1008,8 @@ private struct HorizontalShakeEffect: GeometryEffect {
 // MARK: - 8×8 Bayer Ordered-Dithered Chromatic Horizon Artwork (`SignInArtwork.tsx`)
 
 private struct SignInDitherBackdrop: View {
+    let accentHex: String
+    let isLight: Bool
     @State private var ditherImage: UIImage?
 
     var body: some View {
@@ -817,7 +1017,7 @@ private struct SignInDitherBackdrop: View {
             ZStack(alignment: .top) {
                 LinearGradient(
                     colors: [
-                        PolarColors.accent.opacity(0.22),
+                        Color(polarHex: accentHex).opacity(isLight ? 0.16 : 0.22),
                         .clear,
                     ],
                     startPoint: .top,
@@ -831,15 +1031,31 @@ private struct SignInDitherBackdrop: View {
                         .frame(width: geo.size.width, height: geo.size.height)
                 }
             }
-            .task(id: "\(Int(geo.size.width))x\(Int(geo.size.height))") {
+            .task(id: "\(Int(geo.size.width))x\(Int(geo.size.height))-\(accentHex)-\(isLight)") {
                 let w = max(1, Int(ceil(geo.size.width / 2.0)))
                 let h = max(1, Int(ceil(geo.size.height / 2.0)))
+                let stops = Self.rgbStops(forHex: accentHex)
+                let light = isLight
                 ditherImage = await Task.detached(priority: .utility) {
-                    Self.renderBayerHorizon(width: w, height: h)
+                    Self.renderBayerHorizon(width: w, height: h, stops: stops, isLight: light)
                 }.value
             }
         }
         .allowsHitTesting(false)
+    }
+
+    private static func rgbStops(forHex hex: String) -> ((Double, Double, Double), (Double, Double, Double), (Double, Double, Double)) {
+        let colors = PolarColors.accentSpectrum(forHex: hex)
+        func toRGB(_ c: Color) -> (Double, Double, Double) {
+            let ui = UIColor(c)
+            var r: CGFloat = 0, g: CGFloat = 0, b: CGFloat = 0, a: CGFloat = 0
+            ui.getRed(&r, green: &g, blue: &b, alpha: &a)
+            return (Double(r), Double(g), Double(b))
+        }
+        guard colors.count >= 3 else {
+            return ((0.30, 0.28, 0.78), (0.42, 0.40, 0.94), (0.68, 0.50, 0.96))
+        }
+        return (toRGB(colors[0]), toRGB(colors[1]), toRGB(colors[2]))
     }
 
     nonisolated private static let bayer8: [Int] = [
@@ -853,16 +1069,23 @@ private struct SignInDitherBackdrop: View {
         63, 31, 55, 23, 61, 29, 53, 21,
     ]
 
-    nonisolated private static func renderBayerHorizon(width w: Int, height h: Int) -> UIImage? {
+    nonisolated private static func renderBayerHorizon(
+        width w: Int,
+        height h: Int,
+        stops: ((Double, Double, Double), (Double, Double, Double), (Double, Double, Double)),
+        isLight: Bool
+    ) -> UIImage? {
         let clampedW = min(w, 420)
         let clampedH = min(h, 640)
         var pixels = [UInt8](repeating: 0, count: clampedW * clampedH * 4)
 
-        let bgR = 10.0, bgG = 10.0, bgB = 13.0
-        let cDeep = (0.30, 0.28, 0.78)
-        let cMain = (0.42, 0.40, 0.94)
-        let cSoft = (0.68, 0.50, 0.96)
-        let peak = 0.34
+        let bgR = isLight ? 244.0 : 0.0
+        let bgG = isLight ? 244.0 : 0.0
+        let bgB = isLight ? 246.0 : 0.0
+        let cDeep = stops.0
+        let cMain = stops.1
+        let cSoft = stops.2
+        let peak = isLight ? 0.24 : 0.34
         let levels = 3.0
 
         var idx = 0

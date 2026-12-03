@@ -37,8 +37,21 @@ struct AccountSyncTests {
 
         #expect(client.accountStatus().configured == false)
         #expect(client.configureAccount(url: "http://example.com", publishableKey: "TOKEN") == false)
+        #expect(client.configureAccount(url: "https://account.example.com", publishableKey: "") == false)
+        #expect(client.configureAccount(url: "http://127.0.0.1:54321", publishableKey: "TOKEN") == true)
         #expect(client.configureAccount(url: "https://account.example.com", publishableKey: "TOKEN") == true)
         #expect(client.accountStatus().configured == true)
+    }
+
+    @Test("TV sign-in code validator rejects ambiguous characters and malformed lengths")
+    func tvSignInCodeEdgeCases() {
+        #expect(isValidTvSignInCode(typed: "") == false)
+        #expect(isValidTvSignInCode(typed: "HJKM") == false)
+        #expect(isValidTvSignInCode(typed: "HJKM-NPQO") == false)
+        #expect(isValidTvSignInCode(typed: "HJKM-NPQ1") == false)
+        #expect(isValidTvSignInCode(typed: "HJKM-NPQI") == false)
+        #expect(formatTvSignInCode(typed: "  hjkm npqr ") == "HJKM-NPQR")
+        #expect(isValidTvSignInCode(typed: "  hjkm npqr ") == true)
     }
 
     @Test("Profile selection isolates active space and sign-out restores guest library & settings")
@@ -95,5 +108,21 @@ struct AccountSyncTests {
 
         #expect(model.pendingTvCode == "HJKM-NPQR")
         #expect(model.showingSettings == true)
+    }
+
+    @Test("Profile PIN validation enforces 4 ASCII digits and rejects unknown profiles")
+    func profilePinValidation() throws {
+        #expect(isValidProfilePin(pin: "0000") == true)
+        #expect(isValidProfilePin(pin: "1234") == true)
+        #expect(isValidProfilePin(pin: "9876") == true)
+        #expect(isValidProfilePin(pin: "") == false)
+        #expect(isValidProfilePin(pin: "123") == false)
+        #expect(isValidProfilePin(pin: "12345") == false)
+        #expect(isValidProfilePin(pin: "12ab") == false)
+        #expect(isValidProfilePin(pin: "12 4") == false)
+
+        let (client, dir, _) = try makeClient()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        #expect(client.accountVerifyProfilePin(profileId: "nonexistent", pin: "1234") == false)
     }
 }

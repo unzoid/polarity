@@ -2,6 +2,7 @@ import Foundation
 import Observation
 import PolarFFI
 import UIKit
+import VideoToolbox
 
 /// Top-level tabs of the native iOS & iPadOS app shell.
 public enum AppTab: Hashable, Sendable {
@@ -139,7 +140,7 @@ public extension AnimeCard {
             name: name,
             poster: poster,
             background: background,
-            logo: nil,
+            logo: logo,
             releaseInfo: year.map(String.init),
             rating: score.map { String(format: "%.1f", $0) }
         )
@@ -305,9 +306,20 @@ public final class AppModel {
     public let notifications: NotificationsManager
     public private(set) var trackers: [TrackerStatusInfo] = []
     public private(set) var settings: PolarSettingsDocument = PolarSettingsDocument() {
-        didSet { PolarColors.applyAccent(settings.accentColor); PolarWatched.threshold = Double(settings.watchedThreshold) / 100 }
+        didSet {
+            PolarColors.applyAccent(settings.accentColor)
+            PolarFont.applyFontPreference(settings.uiFont)
+            PolarWatched.threshold = Double(settings.watchedThreshold) / 100
+        }
     }
+    public private(set) var secretsStatus: ConfiguredSecretsInfo = ConfiguredSecretsInfo(
+        hasTmdbKey: false,
+        hasMdblistKey: false,
+        hasOmdbKey: false,
+        hasSeekrKey: false
+    )
     public private(set) var addons: [InstalledAddonInfo] = []
+    public private(set) var addonCatalogs: [AddonCatalogInfo] = []
     public private(set) var recentSearches: [String] = []
 
     // Account, multi-profile, and encrypted sync state (owned by Rust `crates/account` + `crates/app`).
@@ -332,6 +344,7 @@ public final class AppModel {
     private let defaults: UserDefaults
     private let recentKey = "polarity.recentSearches.v1"
     private var scheduledSyncTask: Task<Void, Never>?
+    private var lastSyncFinishedAt: Date = .distantPast
     private var lastDownloadStates: [String: OfflineDownloadState] = [:]
 
     public var activeProfile: AccountProfile? {
@@ -391,7 +404,10 @@ public final class AppModel {
     public func applyNotificationRoute(_ route: NotificationRouteInfo) {
         pendingNotificationRoute = route
         switch route {
-        case .library, .downloads:
+        case .library:
+            selectedTab = .library
+        case .downloads:
+            pendingLibrarySection = "Downloads"
             selectedTab = .library
         case let .party(code):
             pendingPartyCode = normalizePartyCode(input: code)
@@ -399,6 +415,10 @@ public final class AppModel {
         case .detail:
             selectedTab = .home
         }
+    }
+
+    public func clearPendingNotificationRoute() {
+        pendingNotificationRoute = nil
     }
 
     private func configureAccountFromBundle(_ client: PolarClient) {
@@ -453,8 +473,10 @@ public final class AppModel {
         downloads = nextDownloads
         downloadsStorage = client.downloadsStorage()
         addons = client.addons()
+        addonCatalogs = client.addonCatalogs()
         accountStatus = client.accountStatus()
         trackers = client.trackersStatus()
+        secretsStatus = client.secretsStatus()
         if let json = try? client.settingsJson() {
             settings = PolarSettingsDocument.from(jsonString: json)
         }
@@ -482,6 +504,66 @@ public final class AppModel {
         }
     }
 
+    /// Removes a single API key (`tmdbKey`, `mdblistKey`, `omdbKey`, `seekrKey`) from Settings and Keychain.
+    public func clearSecretKey(_ key: String) {
+        saveSettings(settings, secretOverrides: [key: nil])
+    }
+
+    /// Resets all preferences back to Polarity defaults, optionally keeping Keychain API keys.
+    public func resetSettings(keepSecrets: Bool = true) {
+        guard let client else { return }
+        do {
+            try client.resetSettings(keepSecrets: keepSecrets)
+            try? client.flush()
+            reloadLocalState()
+            scheduleBackgroundSync()
+        } catch {
+            lastError = error.localizedDescription
+        }
+    }
+
+    public func setAddonDisabled(manifestUrl: String, disabled: Bool) {
+        guard let client else { return }
+        do {
+            _ = try client.addonSetDisabled(manifestUrl: manifestUrl, disabled: disabled)
+            reloadLocalState()
+            scheduleBackgroundSync()
+        } catch {
+            lastError = error.localizedDescription
+        }
+    }
+
+    public func removeAddon(manifestUrl: String) {
+        guard let client else { return }
+        do {
+            _ = try client.addonRemove(manifestUrl: manifestUrl)
+            reloadLocalState()
+            scheduleBackgroundSync()
+        } catch {
+            lastError = error.localizedDescription
+        }
+    }
+
+    public func moveAddon(from: Int, to: Int) {
+        guard let client, from >= 0, to >= 0 else { return }
+        do {
+            _ = try client.addonMove(from: UInt32(from), to: UInt32(to))
+            reloadLocalState()
+            scheduleBackgroundSync()
+        } catch {
+            lastError = error.localizedDescription
+        }
+    }
+
+    @discardableResult
+    public func refreshAddon(manifestUrl: String) async throws -> InstalledAddonInfo {
+        guard let client else { throw CoreError.Unsupported(message: "Core is unavailable.") }
+        let refreshed = try await client.addonRefresh(manifestUrl: manifestUrl)
+        reloadLocalState()
+        scheduleBackgroundSync()
+        return refreshed
+    }
+
     public func cacheSizeBytes() -> UInt64 {
         client?.cacheSizeBytes() ?? 0
     }
@@ -494,7 +576,8 @@ public final class AppModel {
     }
 
     public func redactedSupportDetails() -> String {
-        client?.redactedDiagnosticsReport() ?? "Polarity core unavailable."
+        let raw = client?.redactedDiagnosticsReport() ?? "Polarity core unavailable."
+        return CoreDiagnostics.redact(raw)
     }
 
     private func detectFinishedDownloads(
@@ -631,14 +714,44 @@ public final class AppModel {
         return updated
     }
 
+    @discardableResult
+    public func updateProfileLock(
+        id: String,
+        pin: ProfilePinUpdate = .keep,
+        viewingLimit: UInt8?,
+        hideUnrated: Bool
+    ) async throws -> AccountProfile {
+        guard let client else { throw CoreError.Unsupported(message: "Core is unavailable.") }
+        let updated = try await client.accountUpdateProfileLock(
+            profileId: id,
+            pin: pin,
+            viewingLimit: viewingLimit,
+            hideUnrated: hideUnrated
+        )
+        reloadLocalState()
+        return updated
+    }
+
     public func deleteProfile(id: String) async throws {
         guard let client else { throw CoreError.Unsupported(message: "Core is unavailable.") }
         accountStatus = try await client.accountDeleteProfile(profileId: id)
         reloadLocalState()
     }
 
-    public func selectProfile(id: String, importLocal: Bool = false) async throws {
+    /// Verifies a 4-digit PIN for `profileId` against its PBKDF2-HMAC-SHA256 hash.
+    /// Returns `true` when the profile has no PIN lock or the PIN matches.
+    public func verifyProfilePin(profileId: String, pin: String) -> Bool {
+        guard let client else { return false }
+        return client.accountVerifyProfilePin(profileId: profileId, pin: pin)
+    }
+
+    public func selectProfile(id: String, importLocal: Bool = false, pin: String? = nil) async throws {
         guard let client else { throw CoreError.Unsupported(message: "Core is unavailable.") }
+        if let profile = accountStatus.profiles.first(where: { $0.id == id }), profile.hasPin {
+            guard let pin, client.accountVerifyProfilePin(profileId: id, pin: pin) else {
+                throw CoreError.Unsupported(message: "Incorrect profile PIN.")
+            }
+        }
         accountStatus = try await client.accountSelectProfile(profileId: id, importLocal: importLocal)
         reloadLocalState()
         if accountStatus.configured {
@@ -660,6 +773,7 @@ public final class AppModel {
         } catch {
             accountError = error.localizedDescription
         }
+        lastSyncFinishedAt = Date()
         isSyncing = false
     }
 
@@ -825,6 +939,64 @@ public final class AppModel {
         scheduleBackgroundSync()
     }
 
+    public func markSeasonWatched(episodes: [Episode], card: Card) {
+        guard let client, !episodes.isEmpty else { return }
+        for ep in episodes {
+            let resume = Resume(
+                metaId: card.id,
+                videoId: ep.id,
+                kind: card.kind,
+                name: card.name,
+                poster: card.poster,
+                background: card.background,
+                season: ep.season,
+                episode: ep.episode,
+                episodeTitle: ep.title,
+                position: 3600,
+                duration: 3600,
+                streamJson: "",
+                updatedAt: 0
+            )
+            try? client.markWatched(resume: resume)
+        }
+        reloadLocalState()
+        scheduleBackgroundSync()
+    }
+
+    public func removeFromContinueWatching(metaId: String) {
+        _ = try? client?.removeFromContinueWatching(metaId: metaId)
+        reloadLocalState()
+        scheduleBackgroundSync()
+    }
+
+    /// Returns the saved resume position (seconds) for a video, or `0` if unwatched/finished.
+    public func progressForVideo(metaId: String, videoId: String) -> Double {
+        guard let client else { return 0 }
+        guard let entry = client.progressFor(metaId: metaId).first(where: { $0.videoId == videoId }) else {
+            return 0
+        }
+        guard entry.duration > 0 else { return max(0, entry.position) }
+        let threshold = Double(settings.watchedThreshold) / 100.0
+        if entry.position / entry.duration >= threshold {
+            return 0
+        }
+        return max(0, entry.position)
+    }
+
+    public func exportLibraryJSON() throws -> String {
+        guard let client else { throw CoreError.Unsupported(message: "Core is unavailable.") }
+        return try client.exportLibraryJson()
+    }
+
+    @discardableResult
+    public func importLibraryJSON(_ json: String) throws -> LibraryImportSummary {
+        guard let client else { throw CoreError.Unsupported(message: "Core is unavailable.") }
+        let summary = try client.importLibraryJson(json: json)
+        reloadLocalState()
+        scheduleBackgroundSync()
+        return summary
+    }
+
     // MARK: - Search History
 
     public func recordSearch(_ query: String) {
@@ -871,13 +1043,25 @@ public final class AppModel {
                !manifestURL.isEmpty {
                 pendingAddonURL = manifestURL
                 showingSettings = true
-            } else if host == "tv" || host == "tv-sign-in" || host == "sign-in",
-                      let code = comps?.queryItems?.first(where: { $0.name == "code" })?.value,
-                      isValidTvSignInCode(typed: code) {
-                pendingTvCode = formatTvSignInCode(typed: code)
-                showingSettings = true
+            } else if host == "tv" || host == "tv-sign-in" || host == "sign-in" {
+                let rawCode = comps?.queryItems?.first(where: { $0.name == "code" })?.value
+                    ?? url.pathComponents.last(where: { $0 != "/" })
+                    ?? ""
+                if isValidTvSignInCode(typed: rawCode) {
+                    pendingTvCode = formatTvSignInCode(typed: rawCode)
+                    showingSettings = true
+                }
+            } else if host == "title" || host == "detail" {
+                let parts = url.pathComponents.filter { $0 != "/" }
+                if parts.count >= 2 {
+                    let kind = parts[0].lowercased()
+                    let id = parts[1]
+                    if (kind == "movie" || kind == "series"), !id.isEmpty {
+                        applyNotificationRoute(.detail(kind: kind, id: id))
+                    }
+                }
             } else if host == "party" {
-                let raw = comps?.queryItems?.first(where: { $0.name == "code" })?.value
+                let raw = comps?.queryItems?.first(where: { $0.name == "code" || $0.name == "t" })?.value
                     ?? url.pathComponents.last(where: { $0 != "/" })
                     ?? ""
                 let code = normalizePartyCode(input: raw)
@@ -899,13 +1083,23 @@ public final class AppModel {
                 selectedTab = .search
             }
         } else if scheme == "https" || scheme == "http" {
+            let comps = URLComponents(url: url, resolvingAgainstBaseURL: false)
             let parts = url.pathComponents.filter { $0 != "/" }
-            if parts.count >= 2, parts[0].lowercased() == "party" {
-                let code = normalizePartyCode(input: parts[1])
+            if parts.first?.lowercased() == "party" {
+                let raw = parts.count >= 2
+                    ? parts[1]
+                    : (comps?.queryItems?.first(where: { $0.name == "t" || $0.name == "code" })?.value ?? "")
+                let code = normalizePartyCode(input: raw)
                 if code.count == 6 {
                     pendingPartyCode = code
                     showingWatchParty = true
                 }
+            } else if parts.first?.lowercased() == "watch",
+                      let kind = comps?.queryItems?.first(where: { $0.name == "type" })?.value?.lowercased(),
+                      let id = comps?.queryItems?.first(where: { $0.name == "id" })?.value,
+                      (kind == "movie" || kind == "series"),
+                      !id.isEmpty {
+                applyNotificationRoute(.detail(kind: kind, id: id))
             }
         }
     }
@@ -913,21 +1107,33 @@ public final class AppModel {
     public func currentDeviceCapabilities() -> DeviceCapabilities {
         let idiom = UIDevice.current.userInterfaceIdiom
         let form: DeviceFormFactor = idiom == .pad ? .tablet : .phone
-        let screenHeight = UInt16(min(max(Int(UIScreen.main.nativeBounds.height), 720), 4320))
+        let activeScreen = UIApplication.shared.connectedScenes
+            .compactMap { $0 as? UIWindowScene }
+            .first?.screen
+        let nativeBounds = activeScreen?.nativeBounds ?? CGRect(x: 0, y: 0, width: 1179, height: 2556)
+        let shortSide = min(nativeBounds.width, nativeBounds.height)
+        let screenHeight = UInt16(min(max(Int(shortSide.rounded()), 720), 4320))
+        let hevcSupported = VTIsHardwareDecodeSupported(kCMVideoCodecType_HEVC)
+        let av1Supported = VTIsHardwareDecodeSupported(kCMVideoCodecType_AV1)
         return DeviceCapabilities(
             screen: screenHeight,
-            preferScreen: true,
+            preferScreen: settings.preferScreenResolution,
             hdr: true,
             dolbyVision: true,
-            hevc: true,
-            av1: nil,
+            hevc: hevcSupported,
+            av1: av1Supported,
             form: form
         )
     }
 
     fileprivate func handleClientEvent(_ event: ClientEvent) {
         switch event {
-        case .libraryChanged, .progressChanged, .addonsChanged, .settingsChanged, .accountChanged, .playlistsChanged, .downloadsChanged, .trackersChanged:
+        case .progressChanged:
+            reloadLocalState()
+            if !isSyncing && Date().timeIntervalSince(lastSyncFinishedAt) > 1.5 {
+                scheduleBackgroundSync()
+            }
+        case .libraryChanged, .addonsChanged, .settingsChanged, .accountChanged, .playlistsChanged, .downloadsChanged, .trackersChanged:
             reloadLocalState()
         case .partyChanged:
             watchParty.refreshState()

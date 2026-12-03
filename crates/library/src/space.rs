@@ -168,8 +168,11 @@ impl Space {
 
     /// Saves entries in order, the last one counting as the title's latest.
     pub fn progress_save(&mut self, entries: Vec<Progress>, at: u64) {
-        let aliases =
-            if !self.links.is_empty() && entries.iter().any(|p| !is_imdb(&p.meta_id)) { Some(self.aliases()) } else { None };
+        let aliases = if !self.links.is_empty() && entries.iter().any(|p| !is_imdb(&p.meta_id)) {
+            Some(self.aliases())
+        } else {
+            None
+        };
         for (i, mut p) in entries.into_iter().enumerate() {
             if let Some(aliases) = &aliases {
                 p.meta_id = aliases.canonical(&p.meta_id).to_owned();

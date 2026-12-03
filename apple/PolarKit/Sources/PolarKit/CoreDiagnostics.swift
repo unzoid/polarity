@@ -2,6 +2,82 @@ import Foundation
 import Observation
 @_exported import PolarFFI
 
+/// Strict redaction helpers for diagnostics and support logs (AGENTS.md rule 10).
+public enum CoreDiagnostics {
+    private static let pathPrefixes = [
+        "/Users/", "/var/", "/private/", "/tmp/", "/Applications/", "/Library/", "/home/", "file://",
+    ]
+    private static let sensitiveURLTokens = [
+        "token=", "api_key=", "apikey=", "key=", "secret=", "password=", "pass=", "manifest.json",
+    ]
+
+    /// Strips local paths, home directories, email addresses, URL credentials/tokens, and private LAN IPs.
+    public static func redact(_ input: String, extraPaths: [String] = []) -> String {
+        var text = input
+        for path in extraPaths where !path.isEmpty {
+            text = text.replacingOccurrences(of: path, with: "[redacted-path]")
+        }
+        let home = NSHomeDirectory()
+        if !home.isEmpty && home != "/" {
+            text = text.replacingOccurrences(of: home, with: "[redacted-path]")
+        }
+
+        let lines = text.split(separator: "\n", omittingEmptySubsequences: false)
+        return lines.map { line in
+            line.split(separator: " ", omittingEmptySubsequences: false)
+                .map { redactToken(String($0)) }
+                .joined(separator: " ")
+        }.joined(separator: "\n")
+    }
+
+    private static func redactToken(_ token: String) -> String {
+        let trimSet = CharacterSet(charactersIn: "()[]{}\"',;")
+        let core = token.trimmingCharacters(in: trimSet)
+        guard !core.isEmpty else { return token }
+        if looksLikePath(core) || looksLikeEmail(core) || looksLikeSensitiveURL(core) || looksLikePrivateIP(core) {
+            return token.replacingOccurrences(of: core, with: "[redacted]")
+        }
+        return token
+    }
+
+    private static func looksLikePath(_ s: String) -> Bool {
+        pathPrefixes.contains { s.hasPrefix($0) }
+    }
+
+    private static func looksLikeEmail(_ s: String) -> Bool {
+        guard !s.contains("://"), let at = s.firstIndex(of: "@") else { return false }
+        let local = s[..<at]
+        let domain = s[s.index(after: at)...]
+        return !local.isEmpty && domain.contains(".") && domain.count >= 3
+    }
+
+    private static func looksLikeSensitiveURL(_ s: String) -> Bool {
+        let lower = s.lowercased()
+        guard lower.hasPrefix("http://") || lower.hasPrefix("https://") || lower.hasPrefix("stremio://") else {
+            return false
+        }
+        if let range = lower.range(of: "://") {
+            let rest = lower[range.upperBound...]
+            let authority = rest.split(separator: "/", maxSplits: 1).first ?? ""
+            if authority.contains("@") { return true }
+        }
+        return sensitiveURLTokens.contains { lower.contains($0) }
+    }
+
+    private static func looksLikePrivateIP(_ s: String) -> Bool {
+        let host = s.split(separator: ":", maxSplits: 1).first.map(String.init) ?? s
+        let parts = host.split(separator: ".")
+        guard parts.count == 4,
+              let a = UInt8(parts[0]),
+              let b = UInt8(parts[1]),
+              UInt8(parts[2]) != nil,
+              UInt8(parts[3]) != nil else {
+            return false
+        }
+        return a == 10 || (a == 192 && b == 168) || (a == 172 && (16...31).contains(b))
+    }
+}
+
 /// Immutable snapshot of runtime diagnostics from Rust (`PolarClient` / `PolarFFI`) and `LibmpvProbe`.
 public struct CoreSmokeSnapshot: Sendable, Equatable {
     public let version: String
@@ -35,7 +111,9 @@ public struct CoreSmokeSnapshot: Sendable, Equatable {
         case .file: "File"
         case .unreadable: "Unreadable"
         }
-        let storageProblem = client.storageProblem()
+        let storageProblem = client.storageProblem().map {
+            CoreDiagnostics.redact($0, extraPaths: [paths.dataDir, paths.cacheDir, paths.downloadsDir])
+        }
         let libmpv = LibmpvProbe.probe(bundle: bundle)
         return CoreSmokeSnapshot(
             version: info.version,
@@ -79,7 +157,7 @@ public final class SmokeDiagnostics {
             loadError = nil
         } catch {
             snapshot = nil
-            loadError = error.localizedDescription
+            loadError = CoreDiagnostics.redact(error.localizedDescription)
         }
     }
 }

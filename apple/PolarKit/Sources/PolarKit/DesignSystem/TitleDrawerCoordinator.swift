@@ -34,7 +34,16 @@ public final class SoftenedArt {
         }
     }
 
-    private nonisolated static let ciContext = CIContext(options: [.cacheIntermediates: false])
+    private nonisolated static let ciContext: CIContext = {
+        var options: [CIContextOption: Any] = [
+            .cacheIntermediates: false,
+            .workingFormat: CIFormat.BGRA8,
+        ]
+        #if targetEnvironment(simulator)
+        options[.useSoftwareRenderer] = true
+        #endif
+        return CIContext(options: options)
+    }()
 
     /// A small, heavily blurred copy: a 72 px-wide thumbnail through a Gaussian blur.
     nonisolated static func soften(_ image: UIImage) -> UIImage? {
@@ -114,8 +123,19 @@ public final class TitleDrawerCoordinator {
 
     public init() {}
 
+    /// Dismisses any active iOS keyboard so it never covers the presented Title Drawer.
+    private static func dismissKeyboard() {
+        UIApplication.shared.sendAction(
+            #selector(UIResponder.resignFirstResponder),
+            to: nil,
+            from: nil,
+            for: nil
+        )
+    }
+
     /// Opens a fresh sheet growing out of the tapped card.
     public func open(card: Card, anime: AnimeCard? = nil, origin: TitleDrawerOrigin? = nil) {
+        Self.dismissKeyboard()
         self.origin?.box?.hidden = false
         isClosing = false
         self.origin = origin
@@ -125,6 +145,7 @@ public final class TitleDrawerCoordinator {
 
     /// A related title inside the open sheet (More Like This).
     public func push(card: Card, anime: AnimeCard? = nil) {
+        Self.dismissKeyboard()
         guard !stack.isEmpty else {
             open(card: card, anime: anime)
             return
@@ -226,7 +247,7 @@ public struct PosterPressStyle: ButtonStyle {
     public func makeBody(configuration: Configuration) -> some View {
         configuration.label
             .scaleEffect(configuration.isPressed && !reduceMotion ? 0.965 : 1)
-            .animation(.spring(duration: 0.22, bounce: 0), value: configuration.isPressed)
+            .animation(reduceMotion ? nil : .spring(duration: 0.22, bounce: 0), value: configuration.isPressed)
     }
 }
 
@@ -240,6 +261,7 @@ public struct TitleDrawerButton<Label: View>: View {
     @ViewBuilder let label: () -> Label
 
     @Environment(\.titleDrawer) private var drawer
+    @Environment(\.polarCardStyle) private var cardStyle
     @State private var box = ScreenFrameBox()
 
     public init(
@@ -256,8 +278,20 @@ public struct TitleDrawerButton<Label: View>: View {
         self.label = label
     }
 
+    private var accessibilitySummary: String {
+        var parts = [card.name]
+        if let year = card.releaseInfo, !year.isEmpty {
+            parts.append(year)
+        }
+        if cardStyle.ratingsShown, let rating = card.rating, !rating.isEmpty {
+            parts.append("Rated \(rating)")
+        }
+        return parts.joined(separator: ", ")
+    }
+
     public var body: some View {
         Button {
+            PolarHaptics.impact(.light, intensity: 0.65)
             let frame = box.artFrame.width > 1 ? box.artFrame : box.frame
             let origin = frame.width > 1 && frame.height > 1
                 ? TitleDrawerOrigin(
@@ -274,6 +308,7 @@ public struct TitleDrawerButton<Label: View>: View {
                 .trackScreenFrame(box)
         }
         .buttonStyle(PosterPressStyle())
+        .accessibilityLabel(accessibilitySummary)
         .opacity(box.hidden ? 0 : 1)
     }
 }

@@ -24,10 +24,13 @@ use polar_library::Space;
 
 pub use account::{account_settings, AccountSettings};
 pub use client::{
-    CardShape, CatalogInfo, ClientEvent, ClientEventSink, ClientPaths, DeviceCapabilities, DeviceFormFactor,
-    InstalledAddonInfo, KeychainError, KeychainStore, PersonResult, PlayTargetInfo, PolarClient, SavedTitle,
-    ScoredSourceItem, ScoredSourcesResponse, SearchResponse, SecretsPlace, SeekCue, SeekPreviewTrack, Shelf, ShelfKind,
-    SkipSegments, SkipSpan, StreamReadiness, SubtitleTrack, TitleRatings, TrailerVideo, UpNextKind,
+    is_valid_profile_pin, AddonCatalogInfo, CardShape, CatalogInfo, ClientEvent, ClientEventSink, ClientPaths,
+    ConfiguredSecretsInfo, DeviceCapabilities, DeviceFormFactor, EpisodeOrderGroupInfo, EpisodeOrderOption,
+    EpisodeOrderResult, InstalledAddonInfo, KeychainError, KeychainStore, LibraryImportSummary, PersonPageInfo,
+    PersonResult, PersonRoleInfo, PlayTargetInfo, PolarClient, ProfilePinUpdate, SavedTitle, ScoredSourceItem,
+    ScoredSourcesResponse, SearchResponse, SecretsPlace, SeekCue, SeekPreviewTrack, Shelf, ShelfKind, SkipSegments,
+    SkipSpan, StreamReadiness, SubtitleTrack, TitleCollectionRef, TitleExtraVideo, TitlePersonInfo, TitleRatings,
+    TitleRichInfo, TrailerVideo, UpNextKind,
 };
 pub use model::{
     Addon, Card, CoreInfo, Episode, Header, PlayerDebandMode, PlayerDrcProfile, PlayerOption, PlayerTune, Resume, Row,

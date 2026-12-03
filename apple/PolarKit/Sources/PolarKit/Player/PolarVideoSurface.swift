@@ -35,15 +35,58 @@ public struct PolarVideoSurface: UIViewRepresentable {
 
 /// Native AirPlay route picker button (`AVRoutePickerView`).
 public struct AirPlayRoutePicker: UIViewRepresentable {
-    public init() {}
+    public var activeColor: Color
+
+    public init(activeColor: Color = PolarColors.accent) {
+        self.activeColor = activeColor
+    }
 
     public func makeUIView(context: Context) -> AVRoutePickerView {
         let picker = AVRoutePickerView(frame: .zero)
         picker.tintColor = .white
-        picker.activeTintColor = UIColor(PolarColors.accent)
+        picker.activeTintColor = UIColor(activeColor)
         picker.prioritizesVideoDevices = true
+        picker.accessibilityLabel = "AirPlay"
         return picker
     }
 
-    public func updateUIView(_ uiView: AVRoutePickerView, context: Context) {}
+    public func updateUIView(_ uiView: AVRoutePickerView, context: Context) {
+        uiView.activeTintColor = UIColor(activeColor)
+    }
+}
+
+/// Native iOS scene-based orientation & screen brightness utilities for full-screen video playback.
+@MainActor
+public enum PlayerSceneUtilities {
+    public static var activeWindowScene: UIWindowScene? {
+        UIApplication.shared.connectedScenes
+            .compactMap { $0 as? UIWindowScene }
+            .first { $0.activationState == .foregroundActive }
+            ?? UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first
+    }
+
+    public static var isPhone: Bool {
+        UIDevice.current.userInterfaceIdiom == .phone
+    }
+
+    public static var isLandscape: Bool {
+        activeWindowScene?.interfaceOrientation.isLandscape ?? false
+    }
+
+    /// Requests a native window scene rotation between landscape and portrait (works even when Control Center lock is on).
+    public static func requestOrientation(landscape: Bool) {
+        guard let scene = activeWindowScene else { return }
+        let mask: UIInterfaceOrientationMask = landscape ? .landscape : .portrait
+        let prefs = UIWindowScene.GeometryPreferences.iOS(interfaceOrientations: mask)
+        scene.requestGeometryUpdate(prefs, errorHandler: nil)
+    }
+
+    public static var screenBrightness: Double {
+        Double((activeWindowScene?.screen ?? UIScreen.main).brightness)
+    }
+
+    public static func setScreenBrightness(_ value: Double) {
+        let clamped = CGFloat(min(max(value, 0.0), 1.0))
+        (activeWindowScene?.screen ?? UIScreen.main).brightness = clamped
+    }
 }

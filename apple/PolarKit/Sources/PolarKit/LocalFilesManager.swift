@@ -70,13 +70,14 @@ public final class LocalFilesManager {
             }
             let size = (try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize).map(Int64.init)
             let name = url.deletingPathExtension().lastPathComponent
+            let canonicalPath = url.standardizedFileURL.path
             let entry = LocalMediaFile(
                 name: name.isEmpty ? url.lastPathComponent : name,
                 fileSize: size,
                 bookmarkData: bookmark,
-                fallbackPath: url.path
+                fallbackPath: canonicalPath
             )
-            files.removeAll { $0.fallbackPath == entry.fallbackPath }
+            files.removeAll { URL(fileURLWithPath: $0.fallbackPath).standardizedFileURL.path == canonicalPath }
             files.insert(entry, at: 0)
             added.append(entry)
         }
@@ -86,6 +87,26 @@ public final class LocalFilesManager {
 
     public func remove(id: String) {
         files.removeAll { $0.id == id }
+        persist()
+    }
+
+    public func rename(id: String, to newName: String) {
+        let trimmed = newName.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, let idx = files.firstIndex(where: { $0.id == id }) else { return }
+        let old = files[idx]
+        files[idx] = LocalMediaFile(
+            id: old.id,
+            name: trimmed,
+            fileSize: old.fileSize,
+            addedAt: old.addedAt,
+            bookmarkData: old.bookmarkData,
+            fallbackPath: old.fallbackPath
+        )
+        persist()
+    }
+
+    public func clearAll() {
+        files = []
         persist()
     }
 

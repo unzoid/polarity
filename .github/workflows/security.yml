@@ -55,7 +55,7 @@ jobs:
         with:
           scan-args: |-
             --format=json
-            --output=osv.json
+            --output-file=osv.json
             --config=osv-scanner.toml
             --lockfile=Cargo.lock
             --lockfile=bun.lock
@@ -66,7 +66,7 @@ jobs:
           test -s osv.json || { echo "::error::OSV-Scanner wrote no report"; exit 1; }
           bun scripts/advisoryGate.ts osv.json >> "$GITHUB_STEP_SUMMARY"
       - name: Advisories (bun audit, high and critical)
-        run: bun audit --audit-level=high --ignore=GHSA-fc5q-39xc-vjpf # until 2027-01-17, as osv-scanner.toml
+        run: bun audit --audit-level=high
 
   codeql:
     name: CodeQL (${{ matrix.language }})

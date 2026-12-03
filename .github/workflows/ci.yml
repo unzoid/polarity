@@ -526,9 +526,10 @@ jobs:
           retention-days: 14
 
   # Native SwiftUI iOS/iPadOS app (apple/, docs/plan-ios-swift.md): builds crates/ffi for iOS
-  # Simulator via UniFFI, generates Polarity.xcodeproj with XcodeGen, and runs build-for-testing.
+  # Simulator via UniFFI, generates Polarity.xcodeproj with XcodeGen, runs build-for-testing,
+  # and executes PolarityTests on an available iOS Simulator.
   ios-swift:
-    name: iOS SwiftUI build (simulator, build-for-testing)
+    name: iOS SwiftUI build & tests (simulator)
     if: github.ref != 'refs/heads/ui/mobile-polish'
     runs-on: macos-latest
     timeout-minutes: 45
@@ -570,6 +571,72 @@ jobs:
           app=build/DerivedData/Build/Products/Debug-iphonesimulator/Polarity.app
           test -f "$app/Polarity"
           xcrun vtool -show-build "$app/Polarity" | grep -q 'platform IOSSIMULATOR'
+      - name: Run unit tests (PolarityTests)
+        working-directory: apple
+        timeout-minutes: 15
+        run: |
+          set -euo pipefail
+          SIM_ID=$(python3 - <<'PY'
+          import json, re, subprocess, sys
+
+          sdk = subprocess.check_output(
+              ["xcrun", "--sdk", "iphonesimulator", "--show-sdk-version"], text=True
+          ).strip()
+          sdk_parts = [int(p) for p in sdk.split(".") if p.isdigit()]
+          sdk_major = sdk_parts[0] if sdk_parts else None
+
+          data = json.loads(
+              subprocess.check_output(["xcrun", "simctl", "list", "devices", "available", "-j"])
+          )
+          candidates = []
+          for rt, devices in data.get("devices", {}).items():
+              m = re.search(r"SimRuntime\.iOS-(\d+)-(\d+)(.*)", rt)
+              if not m:
+                  continue
+              ver = (int(m.group(1)), int(m.group(2)))
+              is_standard_rt = (m.group(3) == "")
+              matches_sdk = (sdk_major is not None and ver[0] == sdk_major)
+              for d in devices:
+                  if not d.get("isAvailable"):
+                      continue
+                  name = d.get("name", "")
+                  if not name.startswith("iPhone"):
+                      continue
+                  is_standard_model = all(
+                      tag not in name.lower() for tag in ("se", "air", "duo", "mini")
+                  )
+                  candidates.append(
+                      (is_standard_rt, matches_sdk, ver, is_standard_model, name, d["udid"], rt)
+                  )
+
+          if not candidates:
+              sys.stderr.write("No available iPhone simulator found.\n")
+              sys.exit(1)
+
+          candidates.sort(reverse=True)
+          chosen = candidates[0]
+          sys.stderr.write(f"Selected simulator: {chosen[4]} ({chosen[5]}) [{chosen[6]}]\n")
+          print(chosen[5])
+          PY
+          ) || {
+            echo "::error::Could not find an available iPhone simulator"
+            xcrun simctl list devices available
+            exit 1
+          }
+          xcrun simctl boot "$SIM_ID" || true
+          xcrun simctl bootstatus "$SIM_ID" -b
+          xcodebuild test-without-building \
+            -project Polarity.xcodeproj \
+            -scheme Polarity \
+            -configuration Debug \
+            -destination "id=$SIM_ID" \
+            -destination-timeout 120 \
+            -derivedDataPath build/DerivedData \
+            -only-testing:PolarityTests \
+            -test-timeouts-enabled YES \
+            -default-test-execution-time-allowance 30 \
+            -maximum-test-execution-time-allowance 60 \
+            CODE_SIGNING_ALLOWED=NO
 
 
   fmt:

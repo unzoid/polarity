@@ -88,6 +88,17 @@ pub struct ProfileLock {
     pub hide_unrated: bool,
 }
 
+/// Patch sent to Supabase `profiles` lock columns (`pin_hash`, `viewing_limit`, `viewing_hide_unrated`).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ProfileLockPatch {
+    /// `Some(Some(hash))` sets PIN hash, `Some(None)` clears PIN, `None` leaves unchanged.
+    pub pin_hash: Option<Option<String>>,
+    /// `Some(Some(1..=21))` sets viewing age limit, `Some(None)` clears limit, `None` leaves unchanged.
+    pub viewing_limit: Option<Option<u8>>,
+    /// `Some(bool)` updates `viewing_hide_unrated`, `None` leaves unchanged.
+    pub hide_unrated: Option<bool>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Profile {
@@ -458,6 +469,59 @@ impl SupabaseClient {
             }
             Err(e) => return Err(e),
         };
+        res.as_array()
+            .and_then(|arr| arr.first())
+            .and_then(parse_profile)
+            .ok_or_else(|| AccountError::Unknown("Profile not found.".into()))
+    }
+
+    /// Updates a profile's PIN hash, viewing age limit (`1..=21`), and `viewing_hide_unrated` columns.
+    /// Does not fall back on unmigrated servers (returns `AccountError::NotSetUp`).
+    pub async fn update_profile_lock(
+        &self,
+        access_token: &str,
+        profile_id: &str,
+        patch: &ProfileLockPatch,
+    ) -> Result<Profile, AccountError> {
+        let mut body = Map::new();
+        if let Some(pin_change) = &patch.pin_hash {
+            match pin_change {
+                Some(hash) if !hash.is_empty() => {
+                    body.insert("pin_hash".into(), Value::String(hash.clone()));
+                }
+                _ => {
+                    body.insert("pin_hash".into(), Value::Null);
+                }
+            }
+        }
+        let mut cleared_limit = false;
+        if let Some(limit_change) = patch.viewing_limit {
+            match limit_change {
+                Some(age) if (1..=21).contains(&age) => {
+                    body.insert("viewing_limit".into(), Value::Number(age.into()));
+                }
+                Some(_) => {
+                    return Err(AccountError::Unknown("Viewing limit must be between 1 and 21.".into()));
+                }
+                None => {
+                    body.insert("viewing_limit".into(), Value::Null);
+                    cleared_limit = true;
+                }
+            }
+        }
+        if let Some(hide) = patch.hide_unrated {
+            body.insert("viewing_hide_unrated".into(), Value::Bool(if cleared_limit { false } else { hide }));
+        } else if cleared_limit {
+            body.insert("viewing_hide_unrated".into(), Value::Bool(false));
+        }
+
+        let url = format!(
+            "{}/rest/v1/profiles?id=eq.{}&select={}",
+            self.config.url,
+            urlencoding::encode(profile_id),
+            urlencoding::encode(PROFILE_LOCK_COLUMNS)
+        );
+        let res = self.pg_patch_json(access_token, &url, &Value::Object(body), "return=representation").await?;
         res.as_array()
             .and_then(|arr| arr.first())
             .and_then(parse_profile)
@@ -1381,5 +1445,64 @@ mod tests {
         let device = client.tv_look(&session.access_token, "hjkm-npqr").await.unwrap();
         assert_eq!(device, "Apple TV");
         client.tv_answer(&session.access_token, "hjkm-npqr", true).await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn update_profile_lock_patches_pin_and_viewing_limit() {
+        let seen_body = Arc::new(Mutex::new(None::<Value>));
+        let seen_ref = seen_body.clone();
+        let base = spawn_mock_server(Arc::new(move |method, path, body| {
+            if method == "PATCH" && path.starts_with("/rest/v1/profiles") {
+                let parsed: Value = serde_json::from_str(body).unwrap();
+                *seen_ref.lock().unwrap() = Some(parsed.clone());
+                return (
+                    200,
+                    json!([{
+                        "id": "prof-1",
+                        "name": "Kids",
+                        "avatar": "pip",
+                        "position": 0,
+                        "pin_hash": parsed.get("pin_hash").cloned().unwrap_or(Value::Null),
+                        "viewing_limit": parsed.get("viewing_limit").cloned().unwrap_or(Value::Null),
+                        "viewing_hide_unrated": parsed.get("viewing_hide_unrated").cloned().unwrap_or(Value::Bool(false))
+                    }])
+                    .to_string(),
+                );
+            }
+            (404, "{}".into())
+        }))
+        .await;
+
+        let cfg = SupabaseConfig::normalized(&base, "PUBLISHABLE_KEY").unwrap();
+        let client = SupabaseClient::new(cfg, reqwest::Client::new());
+        let hash = crate::secrets::hash_pin_with_params("1234", 1_000, b"0123456789abcdef").unwrap();
+
+        let updated = client
+            .update_profile_lock(
+                "TOKEN",
+                "prof-1",
+                &ProfileLockPatch {
+                    pin_hash: Some(Some(hash.clone())),
+                    viewing_limit: Some(Some(12)),
+                    hide_unrated: Some(true),
+                },
+            )
+            .await
+            .unwrap();
+        assert_eq!(updated.lock.as_ref().and_then(|l| l.pin_hash.as_deref()), Some(hash.as_str()));
+        assert_eq!(updated.lock.as_ref().and_then(|l| l.viewing_limit), Some(12));
+        assert_eq!(updated.lock.as_ref().map(|l| l.hide_unrated), Some(true));
+
+        let cleared = client
+            .update_profile_lock(
+                "TOKEN",
+                "prof-1",
+                &ProfileLockPatch { pin_hash: Some(None), viewing_limit: Some(None), hide_unrated: Some(true) },
+            )
+            .await
+            .unwrap();
+        assert_eq!(cleared.lock.as_ref().and_then(|l| l.pin_hash.as_deref()), None);
+        assert_eq!(cleared.lock.as_ref().and_then(|l| l.viewing_limit), None);
+        assert_eq!(cleared.lock.as_ref().map(|l| l.hide_unrated), Some(false));
     }
 }

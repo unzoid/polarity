@@ -3,9 +3,27 @@
 
 use std::collections::HashMap;
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock, PoisonError, RwLock};
+use std::time::{SystemTime, UNIX_EPOCH};
 
-use polar_account::{AvatarGroup, Profile, SecretsSyncState, AVATARS};
+/// Process-wide Tokio runtime backing synchronous FFI calls (such as `download_start` and
+/// `download_resume`) that spawn background Tokio tasks from non-Tokio host threads (e.g. Swift's
+/// main thread). Using a `OnceLock` ensures we never drop a Tokio runtime inside an async context.
+fn ffi_runtime() -> &'static tokio::runtime::Runtime {
+    static RT: OnceLock<tokio::runtime::Runtime> = OnceLock::new();
+    RT.get_or_init(|| {
+        tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(2)
+            .thread_name("polar-ffi-rt")
+            .enable_all()
+            .build()
+            .expect("polar-ffi Tokio runtime")
+    })
+}
+
+use polar_account::{
+    AuthSession, AvatarGroup, Profile, ProfileLockPatch, SecretsSyncState, SupabaseClient, SupabaseConfig, AVATARS,
+};
 use polar_addon::probe::{ProbeEvent, Readiness};
 use polar_anime::{AnimeBrowseQuery, AnimeItem, AnimeRichDetails};
 use polar_app::account::{AccountStatus, TvClaimOutcome};
@@ -16,6 +34,8 @@ use polar_app::platform::{AppEvent, ArcSecretStore, EventSink, PlatformPaths, Se
 use polar_app::playback::{self, DeviceForm, DeviceProfile, MatchContext, UpNextKind as AppUpNextKind};
 use polar_app::playlists::{Playlist, PlaylistItem};
 use polar_app::{AppCore, AppError};
+use polar_library::export::{Export, ExportPlaylist, ExportPlaylistItem};
+use polar_library::keychain::Chunked;
 use polar_library::vault::Place;
 use polar_library::LibraryItem;
 
@@ -201,6 +221,121 @@ pub struct PersonResult {
     pub name: String,
     pub photo: Option<String>,
     pub known_for: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct PersonRoleInfo {
+    pub id: String,
+    pub list: String,
+    pub name: Option<String>,
+    pub episodes: Option<u32>,
+}
+
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
+pub struct PersonPageInfo {
+    pub id: u64,
+    pub name: String,
+    pub photo: Option<String>,
+    pub biography: Option<String>,
+    pub born: Option<String>,
+    pub died: Option<String>,
+    pub birthplace: Option<String>,
+    pub known_for: Option<String>,
+    pub acting: Vec<Card>,
+    pub directing: Vec<Card>,
+    pub writing: Vec<Card>,
+    pub roles: Vec<PersonRoleInfo>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct TitlePersonInfo {
+    pub name: String,
+    pub character: Option<String>,
+    pub photo: Option<String>,
+    pub tmdb_id: Option<u64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct TitleCollectionRef {
+    pub id: u64,
+    pub name: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct TitleExtraVideo {
+    pub name: String,
+    pub kind: String,
+    pub key: String,
+}
+
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
+pub struct TitleRichInfo {
+    pub title: Title,
+    pub tagline: Option<String>,
+    pub status: Option<String>,
+    pub released: Option<String>,
+    pub original_language: Option<String>,
+    pub original_title: Option<String>,
+    pub studios: Vec<String>,
+    pub writers: Vec<String>,
+    pub tmdb_id: Option<u64>,
+    pub collection: Option<TitleCollectionRef>,
+    pub people: Vec<TitlePersonInfo>,
+    pub crew: Vec<TitlePersonInfo>,
+    pub trailer_yt_id: Option<String>,
+    pub extras: Vec<TitleExtraVideo>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct EpisodeOrderOption {
+    pub id: String,
+    pub name: String,
+    pub kind: String,
+    pub description: Option<String>,
+    pub episode_count: u32,
+    pub group_count: u32,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct EpisodeOrderGroupInfo {
+    pub name: String,
+    pub episodes: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct EpisodeOrderResult {
+    pub id: String,
+    pub name: String,
+    pub kind: String,
+    pub groups: Vec<EpisodeOrderGroupInfo>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct AddonCatalogInfo {
+    pub manifest_url: String,
+    pub addon_name: String,
+    pub kind: String,
+    pub catalog_id: String,
+    pub title: String,
+    pub genres: Vec<String>,
+    pub supports_skip: bool,
+}
+
+/// Presence-only summary of configured API keys in the Keychain vault (never exposes secret values).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, uniffi::Record)]
+pub struct ConfiguredSecretsInfo {
+    pub has_tmdb_key: bool,
+    pub has_mdblist_key: bool,
+    pub has_omdb_key: bool,
+    pub has_seekr_key: bool,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, uniffi::Record)]
+pub struct LibraryImportSummary {
+    pub library: u32,
+    pub progress: u32,
+    pub links: u32,
+    pub playlists: u32,
 }
 
 #[derive(Debug, Clone, PartialEq, uniffi::Record)]
@@ -429,6 +564,13 @@ pub struct AccountProfile {
     pub hide_unrated: bool,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Enum)]
+pub enum ProfilePinUpdate {
+    Keep,
+    Set { pin: String },
+    Clear,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
 pub struct AccountStatusInfo {
     pub configured: bool,
@@ -513,6 +655,12 @@ pub fn is_valid_tv_sign_in_code(typed: String) -> bool {
     polar_account::is_tv_code(&typed)
 }
 
+/// Checks whether `pin` is a valid 4-digit numeric profile lock PIN.
+#[uniffi::export]
+pub fn is_valid_profile_pin(pin: String) -> bool {
+    polar_account::is_pin(&pin)
+}
+
 // --- Phase 5 Records: Anime, Playlists, Downloads & Calendar ---
 
 #[derive(Debug, Clone, PartialEq, uniffi::Record)]
@@ -542,6 +690,10 @@ pub struct AnimeCard {
     pub anilist_id: Option<u32>,
     pub kitsu_id: Option<u32>,
     pub mature: bool,
+    #[uniffi(default = None)]
+    pub poster_fallback: Option<String>,
+    #[uniffi(default = None)]
+    pub logo: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, uniffi::Record)]
@@ -580,6 +732,12 @@ pub struct AnimeSeasonMapping {
     pub imdb_id: Option<String>,
     pub season: Option<u32>,
     pub title: Option<String>,
+    #[uniffi(default = None)]
+    pub tmdb_season: Option<u32>,
+    #[uniffi(default = None)]
+    pub tvdb_season: Option<u32>,
+    #[uniffi(default = None)]
+    pub episode_offset: Option<u32>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
@@ -724,6 +882,8 @@ pub fn anime_distinct_season_labels(titles: Vec<Vec<Option<String>>>, fallbacks:
 #[derive(uniffi::Object)]
 pub struct PolarClient {
     core: Arc<AppCore>,
+    account_config: RwLock<Option<SupabaseConfig>>,
+    secret_store: ArcSecretStore,
 }
 
 #[uniffi::export(async_runtime = "tokio")]
@@ -734,6 +894,7 @@ impl PolarClient {
         secrets: Option<Arc<dyn KeychainStore>>,
         events: Option<Arc<dyn ClientEventSink>>,
     ) -> Result<Arc<Self>, CoreError> {
+        let _rt = ffi_runtime().enter();
         let app_paths = PlatformPaths::new(
             PathBuf::from(paths.data_dir),
             PathBuf::from(paths.cache_dir),
@@ -747,8 +908,8 @@ impl PolarClient {
             Some(e) => Arc::new(ForeignEventSink(e)),
             None => Arc::new(polar_app::NoopEventSink),
         };
-        let core = AppCore::open(app_paths, secret_store, event_sink)?;
-        Ok(Arc::new(Self { core }))
+        let core = AppCore::open(app_paths, secret_store.clone(), event_sink)?;
+        Ok(Arc::new(Self { core, account_config: RwLock::new(None), secret_store }))
     }
 
     pub fn index_source(&self) -> String {
@@ -760,7 +921,7 @@ impl PolarClient {
     }
 
     pub fn storage_problem(&self) -> Option<String> {
-        self.core.storage_problem()
+        self.core.storage_problem().map(|p| self.sanitize_text(&p))
     }
 
     pub fn flush(&self) -> Result<(), CoreError> {
@@ -840,6 +1001,177 @@ impl PolarClient {
         Ok(self.core.meta(&kind, &id).await?.into())
     }
 
+    pub async fn meta_rich(&self, kind: String, id: String) -> Result<TitleRichInfo, CoreError> {
+        let meta = self.core.meta(&kind, &id).await?;
+        let people = meta
+            .people
+            .iter()
+            .map(|p| TitlePersonInfo {
+                name: p.name.clone(),
+                character: p.character.clone(),
+                photo: p.photo.clone(),
+                tmdb_id: p.tmdb_id,
+            })
+            .collect();
+        let crew = meta
+            .crew
+            .iter()
+            .map(|p| TitlePersonInfo {
+                name: p.name.clone(),
+                character: p.character.clone(),
+                photo: p.photo.clone(),
+                tmdb_id: p.tmdb_id,
+            })
+            .collect();
+        let extras = meta
+            .extras
+            .iter()
+            .map(|e| TitleExtraVideo { name: e.name.clone(), kind: e.kind.clone(), key: e.key.clone() })
+            .collect();
+        let collection =
+            meta.details.collection.as_ref().map(|c| TitleCollectionRef { id: c.id, name: c.name.clone() });
+        let tagline = meta.details.tagline.clone();
+        let status = meta.details.status.clone();
+        let released = meta.details.released.clone();
+        let original_language = meta.details.original_language.clone();
+        let original_title = meta.details.original_title.clone();
+        let studios = meta.details.studios.clone();
+        let writers = meta.details.writers.clone();
+        let tmdb_id = meta.details.tmdb_id;
+        let trailer_yt_id = meta.trailer_yt_id.clone();
+        Ok(TitleRichInfo {
+            title: meta.into(),
+            tagline,
+            status,
+            released,
+            original_language,
+            original_title,
+            studios,
+            writers,
+            tmdb_id,
+            collection,
+            people,
+            crew,
+            trailer_yt_id,
+            extras,
+        })
+    }
+
+    pub async fn person(&self, tmdb_id: u64) -> Result<PersonPageInfo, CoreError> {
+        let page = self.core.indexer().person(tmdb_id).await?;
+        Ok(PersonPageInfo {
+            id: page.id,
+            name: page.name,
+            photo: page.photo,
+            biography: page.biography,
+            born: page.born,
+            died: page.died,
+            birthplace: page.birthplace,
+            known_for: page.known_for,
+            acting: page.acting.into_iter().map(Card::from).collect(),
+            directing: page.directing.into_iter().map(Card::from).collect(),
+            writing: page.writing.into_iter().map(Card::from).collect(),
+            roles: page
+                .roles
+                .into_iter()
+                .map(|r| PersonRoleInfo { id: r.id, list: r.list, name: r.name, episodes: r.episodes })
+                .collect(),
+        })
+    }
+
+    pub async fn collection(&self, collection_id: u64) -> Result<Vec<Card>, CoreError> {
+        let items = self.core.indexer().collection(collection_id).await?;
+        Ok(items.into_iter().map(Card::from).collect())
+    }
+
+    pub async fn smart_search(&self, query: String, limit: u32) -> Vec<Card> {
+        let trimmed = query.trim();
+        if trimmed.is_empty() {
+            return Vec::new();
+        }
+        let k = (limit as usize).clamp(1, 50);
+        self.core.smart_search.search(trimmed, k).await.into_iter().map(|h| Card::from(h.to_meta_preview())).collect()
+    }
+
+    pub async fn episode_orders(&self, imdb_id: String) -> Result<Vec<EpisodeOrderOption>, CoreError> {
+        let list = self.core.indexer().episode_orders(&imdb_id).await?;
+        Ok(list
+            .into_iter()
+            .map(|o| EpisodeOrderOption {
+                id: o.id,
+                name: o.name,
+                kind: o.kind,
+                description: o.description,
+                episode_count: o.episode_count,
+                group_count: o.group_count,
+            })
+            .collect())
+    }
+
+    pub async fn episode_order(&self, imdb_id: String, group_id: String) -> Result<EpisodeOrderResult, CoreError> {
+        let ord = self.core.indexer().episode_order(&imdb_id, &group_id).await?;
+        Ok(EpisodeOrderResult {
+            id: ord.id,
+            name: ord.name,
+            kind: ord.kind,
+            groups: ord
+                .groups
+                .into_iter()
+                .map(|g| EpisodeOrderGroupInfo { name: g.name, episodes: g.episodes })
+                .collect(),
+        })
+    }
+
+    pub fn addon_catalogs(&self) -> Vec<AddonCatalogInfo> {
+        let mut out = Vec::new();
+        for addon in self.core.addons() {
+            if addon.disabled {
+                continue;
+            }
+            for cat in &addon.manifest.catalogs {
+                if cat.extra.iter().any(|e| e.is_required) {
+                    continue;
+                }
+                let genres = cat.extra("genre").and_then(|e| e.options.clone()).unwrap_or_default();
+                let supports_skip = cat.extra("skip").is_some();
+                out.push(AddonCatalogInfo {
+                    manifest_url: addon.manifest_url.clone(),
+                    addon_name: addon.manifest.name.clone(),
+                    kind: cat.ty.clone(),
+                    catalog_id: cat.id.clone(),
+                    title: cat.name.clone().unwrap_or_else(|| cat.id.clone()),
+                    genres,
+                    supports_skip,
+                });
+            }
+        }
+        out
+    }
+
+    pub async fn addon_catalog(
+        &self,
+        manifest_url: String,
+        kind: String,
+        catalog_id: String,
+        skip: u32,
+        genre: Option<String>,
+    ) -> Result<Vec<Card>, CoreError> {
+        let base = polar_addon::AddonClient::base_url(&manifest_url);
+        let skip_str = skip.to_string();
+        let mut extra: Vec<(&str, &str)> = Vec::new();
+        if let Some(ref g) = genre {
+            let trimmed = g.trim();
+            if !trimmed.is_empty() {
+                extra.push(("genre", trimmed));
+            }
+        }
+        if skip > 0 {
+            extra.push(("skip", &skip_str));
+        }
+        let items = self.core.addons.catalog(base, &kind, &catalog_id, &extra).await?;
+        Ok(items.into_iter().map(Card::from).collect())
+    }
+
     pub async fn ratings(&self, imdb_id: String, kind: String) -> TitleRatings {
         let r = self.core.ratings(&imdb_id, &kind).await;
         TitleRatings {
@@ -880,7 +1212,25 @@ impl PolarClient {
         runtime_sec: Option<f64>,
         connection_mbps: Option<f64>,
     ) -> ScoredSourcesResponse {
+        self.sources_for(kind, video_id, device, runtime_sec, connection_mbps, false).await
+    }
+
+    pub async fn sources_for(
+        &self,
+        kind: String,
+        video_id: String,
+        device: DeviceCapabilities,
+        runtime_sec: Option<f64>,
+        connection_mbps: Option<f64>,
+        is_anime: bool,
+    ) -> ScoredSourcesResponse {
         let settings = self.core.settings();
+        let effective_audio =
+            if is_anime && !settings.anime_audio_language.is_empty() && settings.anime_audio_language != "same" {
+                settings.anime_audio_language.clone()
+            } else {
+                settings.audio_language.clone()
+            };
         let ctx = MatchContext {
             device: DeviceProfile {
                 screen: device.screen,
@@ -889,8 +1239,8 @@ impl PolarClient {
                 dolby_vision: device.dolby_vision,
                 hevc: device.hevc,
                 av1: device.av1,
-                hevc_4k: None,
-                av1_4k: None,
+                hevc_4k: device.hevc,
+                av1_4k: device.av1,
                 form: match device.form {
                     DeviceFormFactor::Phone => DeviceForm::Phone,
                     DeviceFormFactor::Tablet => DeviceForm::Tablet,
@@ -900,7 +1250,7 @@ impl PolarClient {
             },
             connection_mbps,
             runtime_sec,
-            audio_language: settings.audio_language,
+            audio_language: effective_audio,
             preferred_tags: settings.source_auto_tags,
             now_ms: polar_app::store::now(),
             ..MatchContext::default()
@@ -1061,6 +1411,32 @@ impl PolarClient {
         Ok(self.core.addon_set_disabled(&manifest_url, disabled)?)
     }
 
+    pub fn addon_move(&self, from: u32, to: u32) -> Result<bool, CoreError> {
+        let from_idx = from as usize;
+        let to_idx = to as usize;
+        let mut moved = false;
+        self.core.persist_now(|data| {
+            let len = data.addons.len();
+            if from_idx < len && to_idx < len && from_idx != to_idx {
+                let item = data.addons.remove(from_idx);
+                data.addons.insert(to_idx, item);
+                moved = true;
+            }
+        })?;
+        Ok(moved)
+    }
+
+    pub async fn addon_refresh(&self, manifest_url: String) -> Result<InstalledAddonInfo, CoreError> {
+        let was_disabled =
+            self.core.addons().into_iter().find(|a| a.manifest_url == manifest_url).is_some_and(|a| a.disabled);
+        let mut refreshed = self.core.addon_install(&manifest_url).await?;
+        if was_disabled {
+            let _ = self.core.addon_set_disabled(&manifest_url, true);
+            refreshed.disabled = true;
+        }
+        Ok(map_addon(refreshed))
+    }
+
     // --- Settings ---
 
     pub fn settings_json(&self) -> Result<String, CoreError> {
@@ -1068,19 +1444,49 @@ impl PolarClient {
     }
 
     pub fn update_settings_json(&self, json: String) -> Result<(), CoreError> {
+        let _rt = ffi_runtime().enter();
         let next: polar_app::store::Settings =
             serde_json::from_str(&json).map_err(|e| CoreError::Unsupported { message: e.to_string() })?;
         Ok(self.core.update_settings(next)?)
     }
 
+    pub fn secrets_status(&self) -> ConfiguredSecretsInfo {
+        let s = self.core.settings();
+        let has = |v: &Option<String>| v.as_deref().map(str::trim).is_some_and(|x| !x.is_empty());
+        ConfiguredSecretsInfo {
+            has_tmdb_key: has(&s.tmdb_key),
+            has_mdblist_key: has(&s.mdblist_key),
+            has_omdb_key: has(&s.omdb_key),
+            has_seekr_key: has(&s.seekr_key),
+        }
+    }
+
+    pub fn reset_settings(&self, keep_secrets: bool) -> Result<(), CoreError> {
+        let _rt = ffi_runtime().enter();
+        let prev = self.core.settings();
+        let mut next = polar_app::store::Settings::default();
+        if keep_secrets {
+            next.tmdb_key = prev.tmdb_key;
+            next.mdblist_key = prev.mdblist_key;
+            next.omdb_key = prev.omdb_key;
+            next.seekr_key = prev.seekr_key;
+        }
+        Ok(self.core.update_settings(next)?)
+    }
+
     pub fn set_tmdb(&self, key: Option<String>, language: Option<String>) -> Result<(), CoreError> {
+        let _rt = ffi_runtime().enter();
         Ok(self.core.set_tmdb(key, language)?)
     }
 
     // --- Accounts, Multi-Profile & Encrypted Sync ---
 
     pub fn configure_account(&self, url: String, publishable_key: String) -> bool {
-        self.core.configure_account(&url, &publishable_key)
+        let _rt = ffi_runtime().enter();
+        let ok = self.core.configure_account(&url, &publishable_key);
+        let cfg = if ok { SupabaseConfig::normalized(&url, &publishable_key) } else { None };
+        *self.account_config.write().unwrap_or_else(PoisonError::into_inner) = cfg;
+        ok
     }
 
     pub fn account_status(&self) -> AccountStatusInfo {
@@ -1155,6 +1561,86 @@ impl PolarClient {
         Ok(map_account_status(self.core.account_select_profile(&profile_id, import_local).await?))
     }
 
+    /// Verifies a 4-digit profile PIN against the cached PBKDF2-HMAC-SHA256 hash.
+    /// Returns `true` when the profile has no PIN lock or the PIN matches.
+    pub fn account_verify_profile_pin(&self, profile_id: String, pin: String) -> bool {
+        let status = self.core.account_status();
+        let Some(profile) = status.profiles.iter().find(|p| p.id == profile_id) else {
+            return false;
+        };
+        let Some(stored_hash) = profile.lock.as_ref().and_then(|l| l.pin_hash.as_deref()) else {
+            return true;
+        };
+        polar_account::verify_pin(&pin, stored_hash)
+    }
+
+    /// Updates a profile's PIN lock (`Keep` / `Set(4-digit pin)` / `Clear`), viewing age limit
+    /// (`None` or `Some(0)` clears; `1..=21` sets), and `hide_unrated` flag on Supabase, then
+    /// refreshes the cached profile list.
+    pub async fn account_update_profile_lock(
+        &self,
+        profile_id: String,
+        pin: ProfilePinUpdate,
+        viewing_limit: Option<u8>,
+        hide_unrated: bool,
+    ) -> Result<AccountProfile, CoreError> {
+        let cfg = self.account_config.read().unwrap_or_else(PoisonError::into_inner).clone().ok_or_else(|| {
+            CoreError::Unsupported { message: "Account server is not configured in this build.".into() }
+        })?;
+        let pin_hash = match pin {
+            ProfilePinUpdate::Keep => None,
+            ProfilePinUpdate::Clear => Some(None),
+            ProfilePinUpdate::Set { pin } => {
+                let hash = polar_account::hash_pin(&pin).map_err(|message| CoreError::Unsupported { message })?;
+                Some(Some(hash))
+            }
+        };
+        let normalized_limit = match viewing_limit {
+            None | Some(0) => None,
+            Some(age) if (1..=21).contains(&age) => Some(age),
+            Some(_) => {
+                return Err(CoreError::Unsupported { message: "Viewing limit must be between 1 and 21.".into() });
+            }
+        };
+        let patch = ProfileLockPatch {
+            pin_hash,
+            viewing_limit: Some(normalized_limit),
+            hide_unrated: Some(normalized_limit.is_some() && hide_unrated),
+        };
+
+        let chunked = Chunked::new(self.secret_store.clone(), 1 << 20);
+        let session_bytes = chunked
+            .get("polar.account.session")
+            .ok()
+            .flatten()
+            .ok_or_else(|| CoreError::Unsupported { message: "Sign in to update profile locks.".into() })?;
+        let session: AuthSession = serde_json::from_slice(&session_bytes)
+            .map_err(|_| CoreError::Unsupported { message: "Sign in to update profile locks.".into() })?;
+
+        let client = SupabaseClient::new(cfg, polar_addon::shared_http_client());
+        let now_sec = SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
+        let access_token = if session.needs_refresh(now_sec) {
+            let refreshed = client
+                .refresh_session(&session.refresh_token)
+                .await
+                .map_err(|e| CoreError::Network { message: e.to_string() })?;
+            if let Ok(bytes) = serde_json::to_vec(&refreshed) {
+                let _ = chunked.set("polar.account.session", &bytes);
+            }
+            refreshed.access_token
+        } else {
+            session.access_token
+        };
+
+        let updated = client.update_profile_lock(&access_token, &profile_id, &patch).await.map_err(|e| match e {
+            polar_account::AccountError::Network(message) => CoreError::Network { message },
+            other => CoreError::Unsupported { message: other.to_string() },
+        })?;
+        // Refresh AppCore's cached profile list so `account_status()` and `account.json` reflect the change immediately.
+        let _ = self.core.account_refresh_profiles().await;
+        Ok(map_profile(updated))
+    }
+
     pub async fn account_sign_out(&self, flush_first: bool) -> Result<AccountStatusInfo, CoreError> {
         Ok(map_account_status(self.core.account_sign_out(flush_first).await?))
     }
@@ -1202,6 +1688,78 @@ impl PolarClient {
         Ok(self.core.mark_unwatched(&video_id)?)
     }
 
+    /// Resets in-progress entries for `meta_id` so the title leaves Continue Watching cleanly.
+    pub fn remove_from_continue_watching(&self, meta_id: String) -> Result<bool, CoreError> {
+        let entries = self.core.progress_for(&meta_id);
+        let mut changed = false;
+        for entry in entries {
+            if self.core.mark_unwatched(&entry.video_id)? {
+                changed = true;
+            }
+        }
+        Ok(changed)
+    }
+
+    /// Exports the active space's library, watch history, anime links, and playlists as JSON.
+    pub fn export_library_json(&self) -> Result<String, CoreError> {
+        let playlists: Vec<ExportPlaylist> = self
+            .core
+            .playlists()
+            .into_iter()
+            .map(|p| ExportPlaylist {
+                id: p.id,
+                name: p.name,
+                items: p
+                    .items
+                    .into_iter()
+                    .map(|i| ExportPlaylistItem { id: i.id, ty: i.ty, name: i.name, poster: i.poster })
+                    .collect(),
+                updated_at: p.updated_at,
+            })
+            .collect();
+        let space = {
+            let store = self.core.store.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            store.data.space().cloned().unwrap_or_default()
+        };
+        let export = Export::of(&space, playlists, polar_app::store::now());
+        serde_json::to_string_pretty(&export).map_err(|e| CoreError::Storage { message: e.to_string() })
+    }
+
+    /// Imports a Polarity JSON backup into the active space, preserving newer local records.
+    pub fn import_library_json(&self, json: String) -> Result<LibraryImportSummary, CoreError> {
+        let export = Export::read(&json).map_err(|message| CoreError::Unsupported { message })?;
+        let playlists_to_import = export.playlists.clone();
+        let at = polar_app::store::now();
+        let mut counts = (0usize, 0usize, 0usize);
+        self.core.persist_now(|data| {
+            counts = export.import_into(data.space_mut(), at);
+        })?;
+        let mut imported_playlists = 0u32;
+        for pl in playlists_to_import {
+            let existing = self.core.playlists().into_iter().find(|p| p.name.eq_ignore_ascii_case(&pl.name));
+            let target_id = if let Some(found) = existing {
+                found.id
+            } else if let Ok(created) = self.core.playlist_create(&pl.name, None) {
+                imported_playlists += 1;
+                created.id
+            } else {
+                continue;
+            };
+            for item in pl.items {
+                let _ = self.core.playlist_add_item(
+                    &target_id,
+                    PlaylistItem { id: item.id, ty: item.ty, name: item.name, poster: item.poster },
+                );
+            }
+        }
+        Ok(LibraryImportSummary {
+            library: counts.0 as u32,
+            progress: counts.1 as u32,
+            links: counts.2 as u32,
+            playlists: imported_playlists,
+        })
+    }
+
     // --- Anime Hub, Identity & Fillers ---
 
     pub async fn anime_home(&self, include_evergreen: bool) -> Result<AnimeHomeFeed, CoreError> {
@@ -1222,10 +1780,18 @@ impl PolarClient {
     }
 
     pub async fn anime_browse(&self, filter: AnimeBrowseFilter) -> Result<AnimeBrowseResult, CoreError> {
+        self.anime_browse_tagged(filter, String::new()).await
+    }
+
+    pub async fn anime_browse_tagged(
+        &self,
+        filter: AnimeBrowseFilter,
+        tag: String,
+    ) -> Result<AnimeBrowseResult, CoreError> {
         let q = AnimeBrowseQuery {
             search: filter.search,
             genre: filter.genre,
-            tag: String::new(),
+            tag,
             season: filter.season,
             year: filter.year,
             format: filter.format,
@@ -1258,6 +1824,9 @@ impl PolarClient {
                     imdb_id: m.imdb_id,
                     season: m.season.and_then(|s| s.tmdb.or(s.tvdb)),
                     title: m.ty,
+                    tmdb_season: m.season.and_then(|s| s.tmdb),
+                    tvdb_season: m.season.and_then(|s| s.tvdb),
+                    episode_offset: m.episode_offset.and_then(|o| o.tmdb.or(o.tvdb)),
                 })
                 .collect(),
         }
@@ -1328,6 +1897,7 @@ impl PolarClient {
     }
 
     pub fn download_start(&self, input: StartDownloadInput) -> Result<OfflineDownload, CoreError> {
+        let _rt = ffi_runtime().enter();
         let req = StartDownloadRequest {
             meta_id: input.meta_id,
             ty: input.kind,
@@ -1346,14 +1916,17 @@ impl PolarClient {
     }
 
     pub fn download_pause(&self, video_id: String) {
+        let _rt = ffi_runtime().enter();
         self.core.download_pause(&video_id);
     }
 
     pub fn download_resume(&self, video_id: String) {
+        let _rt = ffi_runtime().enter();
         self.core.download_resume(&video_id);
     }
 
     pub fn download_delete(&self, video_id: String) -> bool {
+        let _rt = ffi_runtime().enter();
         self.core.download_delete(&video_id)
     }
 
@@ -1677,8 +2250,102 @@ impl PolarClient {
     }
 
     pub fn redacted_diagnostics_report(&self) -> String {
-        self.core.redacted_diagnostics_report()
+        self.sanitize_text(&self.core.redacted_diagnostics_report())
     }
+}
+
+impl PolarClient {
+    fn sanitize_text(&self, input: &str) -> String {
+        let extra = [
+            self.core.paths.data_dir.to_string_lossy().into_owned(),
+            self.core.paths.cache_dir.to_string_lossy().into_owned(),
+            self.core.paths.downloads_dir.to_string_lossy().into_owned(),
+        ];
+        redact_diagnostics_text(input, &extra)
+    }
+}
+
+/// Strictly redacts filesystem paths, emails, URL credentials/tokens, and private LAN IPs
+/// from diagnostics text before it crosses to UI / clipboard / share sheets (AGENTS.md rule 10).
+pub(crate) fn redact_diagnostics_text(input: &str, extra_paths: &[String]) -> String {
+    let mut out = input.to_owned();
+    for path in extra_paths {
+        if !path.is_empty() {
+            out = out.replace(path.as_str(), "[redacted-path]");
+        }
+    }
+    let mut result = String::with_capacity(out.len());
+    for (line_idx, line) in out.lines().enumerate() {
+        if line_idx > 0 {
+            result.push('\n');
+        }
+        let mut first_word = true;
+        for word in line.split(' ') {
+            if !first_word {
+                result.push(' ');
+            }
+            first_word = false;
+            result.push_str(&redact_token(word));
+        }
+    }
+    result
+}
+
+fn redact_token(token: &str) -> String {
+    let trimmed = token.trim_matches(|c: char| matches!(c, '(' | ')' | '[' | ']' | '{' | '}' | '"' | '\'' | ',' | ';'));
+    if looks_like_filesystem_path(trimmed)
+        || looks_like_email(trimmed)
+        || looks_like_sensitive_url(trimmed)
+        || looks_like_private_ip(trimmed)
+    {
+        return token.replace(trimmed, "[redacted]");
+    }
+    token.to_owned()
+}
+
+fn looks_like_filesystem_path(s: &str) -> bool {
+    const PREFIXES: &[&str] =
+        &["/Users/", "/var/", "/private/", "/tmp/", "/Applications/", "/Library/", "/home/", "file://", "C:\\", "c:\\"];
+    PREFIXES.iter().any(|p| s.starts_with(p))
+}
+
+fn looks_like_email(s: &str) -> bool {
+    let Some((local, domain)) = s.split_once('@') else { return false };
+    !local.is_empty() && !local.contains("://") && domain.contains('.') && domain.len() >= 3
+}
+
+fn looks_like_sensitive_url(s: &str) -> bool {
+    let lower = s.to_ascii_lowercase();
+    if !(lower.starts_with("http://") || lower.starts_with("https://") || lower.starts_with("stremio://")) {
+        return false;
+    }
+    // Redact any URL carrying credentials, query tokens, or manifest paths.
+    if let Some((_, rest)) = lower.split_once("://") {
+        let authority = rest.split('/').next().unwrap_or("");
+        if authority.contains('@') {
+            return true;
+        }
+    }
+    lower.contains("token=")
+        || lower.contains("api_key=")
+        || lower.contains("apikey=")
+        || lower.contains("key=")
+        || lower.contains("secret=")
+        || lower.contains("manifest.json")
+}
+
+fn looks_like_private_ip(s: &str) -> bool {
+    let host = s.split(':').next().unwrap_or(s);
+    let mut parts = host.split('.');
+    let (Some(a), Some(b), Some(c), Some(d), None) =
+        (parts.next(), parts.next(), parts.next(), parts.next(), parts.next())
+    else {
+        return false;
+    };
+    let (Ok(a), Ok(b), Ok(_c), Ok(_d)) = (a.parse::<u8>(), b.parse::<u8>(), c.parse::<u8>(), d.parse::<u8>()) else {
+        return false;
+    };
+    a == 10 || (a == 192 && b == 168) || (a == 172 && (16..=31).contains(&b))
 }
 
 fn map_anime_item(a: AnimeItem) -> AnimeCard {
@@ -1708,6 +2375,8 @@ fn map_anime_item(a: AnimeItem) -> AnimeCard {
         anilist_id: a.anilist_id,
         kitsu_id: a.kitsu_id,
         mature: a.mature,
+        poster_fallback: a.poster_fallback,
+        logo: a.logo.or_else(|| a.logos.into_iter().next()),
     }
 }
 

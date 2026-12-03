@@ -13,14 +13,17 @@ public final class WatchPartySession {
 
     private weak var client: PolarClient?
     private var socket: URLSessionWebSocketTask?
+    private var socketGeneration: UInt64 = 0
     private var receiveTask: Task<Void, Never>?
     private var tickTask: Task<Void, Never>?
+    private var reconnectTask: Task<Void, Never>?
     private var followerTask: Task<Void, Never>?
     private weak var attachedController: PolarPlayerController?
     private var attachedVideoId: String?
     private var lastReportedPaused: Bool?
     private var lastObservedPosition: Double = 0
     private var lastPositionReportAt: Date = .distantPast
+    private var lastRemoteActionAt: Date = .distantPast
     private var lastResyncCount: UInt64 = 0
     private var reconnecting = false
 
@@ -46,7 +49,7 @@ public final class WatchPartySession {
     public var isInParty: Bool { state != nil }
 
     public func inviteShareURL(code: String) -> URL {
-        URL(string: "https://polarity.app/party/\(normalizePartyCode(input: code))")!
+        URL(string: "https://getpolar.app/party/?t=\(normalizePartyCode(input: code))")!
     }
 
     public func deepLinkURL(code: String) -> URL {
@@ -119,6 +122,13 @@ public final class WatchPartySession {
     public func sendChat(_ text: String) {
         guard let client else { return }
         applyOutbound(client.partySendChat(text: text))
+        refreshState()
+    }
+
+    /// Broadcasts a media switch (e.g. advancing to the next episode) to everyone in the room.
+    public func notifyMediaChanged(media: PartyMediaInfo, position: Double = 0, paused: Bool = false) {
+        guard let client, state != nil else { return }
+        applyOutbound(client.partyAct(media: media, paused: paused, position: position))
         refreshState()
     }
 
@@ -232,16 +242,22 @@ public final class WatchPartySession {
         }
         let snap = snapshot(for: controller)
 
-        // Report local play/pause toggle or significant manual seek to the follower first.
+        // Report local play/pause toggle or significant manual seek to the follower first,
+        // suppressing echo briefly right after applying remote follower actions.
+        let suppressEcho = Date().timeIntervalSince(lastRemoteActionAt) < 0.65
         if let prevPaused = lastReportedPaused, prevPaused != snap.paused {
             lastReportedPaused = snap.paused
-            applyOutbound(client.partyFollowerOnPlayPause(engine: snap))
+            if !suppressEcho {
+                applyOutbound(client.partyFollowerOnPlayPause(engine: snap))
+            }
         } else {
             lastReportedPaused = snap.paused
         }
 
         if abs(snap.currentTime - lastObservedPosition) > 2.2 {
-            client.partyFollowerOnSeeking(engine: snap)
+            if !suppressEcho {
+                client.partyFollowerOnSeeking(engine: snap)
+            }
         }
         lastObservedPosition = snap.currentTime
 
@@ -290,14 +306,23 @@ public final class WatchPartySession {
     }
 
     private func applyFollowerActions(_ actions: [PartyFollowerAction], to controller: PolarPlayerController) {
+        guard !actions.isEmpty else { return }
+        lastRemoteActionAt = Date()
         for action in actions {
             switch action {
             case .play:
-                if controller.paused { controller.togglePause() }
+                if controller.paused {
+                    controller.setPaused(false)
+                }
+                lastReportedPaused = false
             case .pause:
-                if !controller.paused { controller.togglePause() }
+                if !controller.paused {
+                    controller.setPaused(true)
+                }
+                lastReportedPaused = true
             case let .seek(position):
                 controller.seek(to: position)
+                lastObservedPosition = position
             case let .setRate(rate):
                 if abs(controller.speed - rate) > 0.005 {
                     controller.setSpeed(rate)
@@ -311,8 +336,11 @@ public final class WatchPartySession {
     private func connectSocket() async {
         guard let client else { return }
         tearDownSocket()
+        socketGeneration &+= 1
+        let generation = socketGeneration
         do {
             let plan = try await client.partySocketPlan()
+            guard generation == socketGeneration, state != nil else { return }
             guard let url = URL(string: plan.wsUrl) else {
                 errorMessage = "Invalid Realtime WebSocket URL."
                 return
@@ -327,7 +355,7 @@ public final class WatchPartySession {
                 while !Task.isCancelled {
                     do {
                         let message = try await task.receive()
-                        guard let self, !Task.isCancelled else { break }
+                        guard let self, !Task.isCancelled, self.socketGeneration == generation else { break }
                         switch message {
                         case let .string(text):
                             let out = client.partyReceiveFrame(rawJson: text)
@@ -343,7 +371,7 @@ public final class WatchPartySession {
                             break
                         }
                     } catch {
-                        guard let self, !Task.isCancelled else { break }
+                        guard let self, !Task.isCancelled, self.socketGeneration == generation else { break }
                         let out = client.partyTransportClosed(reason: error.localizedDescription)
                         self.applyOutbound(out)
                         self.refreshState()
@@ -355,13 +383,14 @@ public final class WatchPartySession {
             tickTask = Task { [weak self] in
                 while !Task.isCancelled {
                     try? await Task.sleep(for: .milliseconds(500))
-                    guard let self, !Task.isCancelled else { break }
+                    guard let self, !Task.isCancelled, self.socketGeneration == generation else { break }
                     let out = client.partyTick()
                     self.applyOutbound(out)
                     self.refreshState()
                 }
             }
         } catch {
+            guard generation == socketGeneration else { return }
             errorMessage = error.localizedDescription
         }
     }
@@ -374,9 +403,10 @@ public final class WatchPartySession {
             tearDownSocket()
         } else if outbound.reconnect && !reconnecting {
             reconnecting = true
-            Task { [weak self] in
+            reconnectTask?.cancel()
+            reconnectTask = Task { [weak self] in
                 try? await Task.sleep(for: .seconds(1))
-                guard let self else { return }
+                guard let self, !Task.isCancelled else { return }
                 self.reconnecting = false
                 if self.state != nil {
                     await self.connectSocket()
@@ -387,10 +417,20 @@ public final class WatchPartySession {
 
     private func sendRawText(_ text: String) {
         guard let socket else { return }
+        Self.sendWebSocketText(text, on: socket)
+    }
+
+    /// Invokes `URLSessionWebSocketTask.send` outside `@MainActor` isolation so URLSession's
+    /// background completion queue never trips Swift 6's main-actor executor assertion.
+    private nonisolated static func sendWebSocketText(_ text: String, on socket: URLSessionWebSocketTask) {
         socket.send(.string(text)) { _ in }
     }
 
     private func tearDownSocket() {
+        socketGeneration &+= 1
+        reconnecting = false
+        reconnectTask?.cancel()
+        reconnectTask = nil
         receiveTask?.cancel()
         receiveTask = nil
         tickTask?.cancel()

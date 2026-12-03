@@ -40,6 +40,7 @@ public struct PolarSettingsDocument: Equatable, Sendable {
     // Sources
     public var autoPickSource: Bool = true
     public var sourceSort: String = "best"
+    public var sourceAutoTags: [String] = []
     public var maxResolution: Int = 0
     public var maxMovieSizeGb: Double = 0
     public var maxEpisodeSizeGb: Double = 0
@@ -69,11 +70,13 @@ public struct PolarSettingsDocument: Equatable, Sendable {
 
     // Appearance & Browsing
     public var accentColor: String = "#7C6BFF"
+    public var theme: String = "polar"
     public var colorScheme: String = "dark"
     public var cardSize: String = "medium"
     public var showCardTitles: Bool = true
     public var showCardDetails: Bool = true
     public var showCardRatings: Bool = true
+    public var cardRatingPosition: String = "poster"
     public var ratingColors: Bool = false
     public var episodeLayout: String = "row"
     public var uiFont: String = "polarity"
@@ -129,28 +132,50 @@ public struct PolarSettingsDocument: Equatable, Sendable {
         return p
     }
 
+    private static func jsonBool(_ dict: [String: Any], _ key: String) -> Bool? {
+        guard let num = dict[key] as? NSNumber, CFGetTypeID(num) == CFBooleanGetTypeID() else {
+            return nil
+        }
+        return num.boolValue
+    }
+
+    private static func jsonInt(_ dict: [String: Any], _ key: String) -> Int? {
+        guard let num = dict[key] as? NSNumber, CFGetTypeID(num) != CFBooleanGetTypeID() else {
+            return nil
+        }
+        return num.intValue
+    }
+
+    private static func jsonDouble(_ dict: [String: Any], _ key: String) -> Double? {
+        guard let num = dict[key] as? NSNumber, CFGetTypeID(num) != CFBooleanGetTypeID() else {
+            return nil
+        }
+        return num.doubleValue
+    }
+
     public static func from(jsonString: String) -> PolarSettingsDocument {
         guard let data = jsonString.data(using: .utf8),
               let raw = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
             return PolarSettingsDocument()
         }
         var doc = PolarSettingsDocument()
-        doc.autoplayNext = raw["autoplayNext"] as? Bool ?? doc.autoplayNext
-        doc.autoplayCountdown = raw["autoplayCountdown"] as? Int ?? doc.autoplayCountdown
-        doc.stillWatchingAfter = raw["stillWatchingAfter"] as? Int ?? doc.stillWatchingAfter
+        doc.autoplayNext = jsonBool(raw, "autoplayNext") ?? doc.autoplayNext
+        doc.autoplayCountdown = jsonInt(raw, "autoplayCountdown") ?? doc.autoplayCountdown
+        doc.stillWatchingAfter = jsonInt(raw, "stillWatchingAfter") ?? doc.stillWatchingAfter
         doc.nextUpTiming = raw["nextUpTiming"] as? String ?? doc.nextUpTiming
-        doc.autoSkip = raw["autoSkip"] as? Bool ?? doc.autoSkip
-        doc.autoSkipRecaps = raw["autoSkipRecaps"] as? Bool ?? doc.autoSkipRecaps
-        doc.resumePlayback = raw["resumePlayback"] as? Bool ?? doc.resumePlayback
-        doc.resumeRewind = raw["resumeRewind"] as? Int ?? doc.resumeRewind
-        doc.watchedThreshold = raw["watchedThreshold"] as? Int ?? doc.watchedThreshold
-        doc.seekStep = raw["seekStep"] as? Int ?? doc.seekStep
-        doc.controlsHideSecs = raw["controlsHideSecs"] as? Int ?? doc.controlsHideSecs
+        doc.autoSkip = jsonBool(raw, "autoSkip") ?? doc.autoSkip
+        // In Rust `autoSkipRecaps: Option<bool>`, null/omitted inherits `autoSkip` (matches Desktop PlaybackPage.tsx).
+        doc.autoSkipRecaps = jsonBool(raw, "autoSkipRecaps") ?? doc.autoSkip
+        doc.resumePlayback = jsonBool(raw, "resumePlayback") ?? doc.resumePlayback
+        doc.resumeRewind = jsonInt(raw, "resumeRewind") ?? doc.resumeRewind
+        doc.watchedThreshold = jsonInt(raw, "watchedThreshold") ?? doc.watchedThreshold
+        doc.seekStep = jsonInt(raw, "seekStep") ?? doc.seekStep
+        doc.controlsHideSecs = jsonInt(raw, "controlsHideSecs") ?? doc.controlsHideSecs
         doc.timeDisplay = raw["timeDisplay"] as? String ?? doc.timeDisplay
         if doc.timeDisplay == "total" { doc.timeDisplay = "elapsed" }
-        doc.rememberSpeed = raw["rememberSpeed"] as? Bool ?? doc.rememberSpeed
-        doc.playbackSpeed = (raw["playbackSpeed"] as? NSNumber)?.doubleValue ?? doc.playbackSpeed
-        doc.seekPreviews = raw["seekPreviews"] as? Bool ?? doc.seekPreviews
+        doc.rememberSpeed = jsonBool(raw, "rememberSpeed") ?? doc.rememberSpeed
+        doc.playbackSpeed = jsonDouble(raw, "playbackSpeed") ?? doc.playbackSpeed
+        doc.seekPreviews = jsonBool(raw, "seekPreviews") ?? doc.seekPreviews
 
         doc.audioLanguage = raw["audioLanguage"] as? String ?? doc.audioLanguage
         doc.subtitleLanguage = raw["subtitleLanguage"] as? String ?? doc.subtitleLanguage
@@ -163,30 +188,33 @@ public struct PolarSettingsDocument: Equatable, Sendable {
             doc.subtitleLanguage = ""
         }
         if let sub = raw["subtitleStyle"] as? [String: Any] {
-            doc.subtitleSize = sub["size"] as? Int ?? doc.subtitleSize
-            doc.subtitleRaise = sub["raise"] as? Int ?? doc.subtitleRaise
+            doc.subtitleSize = jsonInt(sub, "size") ?? doc.subtitleSize
+            doc.subtitleRaise = jsonInt(sub, "raise") ?? doc.subtitleRaise
             doc.subtitleColor = sub["color"] as? String ?? doc.subtitleColor
-            doc.subtitleOpacity = sub["opacity"] as? Int ?? doc.subtitleOpacity
+            doc.subtitleOpacity = jsonInt(sub, "opacity") ?? doc.subtitleOpacity
             doc.subtitleOutline = sub["outline"] as? String ?? doc.subtitleOutline
-            doc.subtitleBackground = sub["background"] as? Int ?? doc.subtitleBackground
+            doc.subtitleBackground = jsonInt(sub, "background") ?? doc.subtitleBackground
             doc.subtitleFont = sub["font"] as? String ?? doc.subtitleFont
-            doc.subtitleFontFromSubtitles = sub["fontFromSubtitles"] as? Bool ?? doc.subtitleFontFromSubtitles
+            doc.subtitleFontFromSubtitles = jsonBool(sub, "fontFromSubtitles") ?? doc.subtitleFontFromSubtitles
             doc.subtitleOutlineColor = sub["outlineColor"] as? String ?? doc.subtitleOutlineColor
         }
         // Earlier iOS builds wrote a "shadow" outline and a "System" font the other apps don't know.
         if doc.subtitleOutline == "shadow" { doc.subtitleOutline = "medium" }
         if doc.subtitleFont == "System" || doc.subtitleFont.isEmpty { doc.subtitleFont = "Helvetica Neue" }
 
-        doc.autoPickSource = raw["autoPickSource"] as? Bool ?? doc.autoPickSource
+        doc.autoPickSource = jsonBool(raw, "autoPickSource") ?? doc.autoPickSource
         doc.sourceSort = raw["sourceSort"] as? String ?? doc.sourceSort
         // Earlier iOS builds wrote their own sort names; the other apps use these.
         doc.sourceSort = ["resolution": "quality", "size_asc": "sizeAsc", "size_desc": "sizeDesc"][doc.sourceSort] ?? doc.sourceSort
-        doc.maxResolution = raw["maxResolution"] as? Int ?? doc.maxResolution
-        doc.maxMovieSizeGb = (raw["maxMovieSizeGb"] as? NSNumber)?.doubleValue ?? doc.maxMovieSizeGb
-        doc.maxEpisodeSizeGb = (raw["maxEpisodeSizeGb"] as? NSNumber)?.doubleValue ?? doc.maxEpisodeSizeGb
-        doc.hideCam = raw["hideCam"] as? Bool ?? doc.hideCam
-        doc.preferScreenResolution = raw["preferScreenResolution"] as? Bool ?? doc.preferScreenResolution
-        doc.sourceFiltersHide = raw["sourceFiltersHide"] as? Bool ?? doc.sourceFiltersHide
+        if let autoTags = raw["sourceAutoTags"] as? [String] {
+            doc.sourceAutoTags = autoTags
+        }
+        doc.maxResolution = jsonInt(raw, "maxResolution") ?? doc.maxResolution
+        doc.maxMovieSizeGb = jsonDouble(raw, "maxMovieSizeGb") ?? doc.maxMovieSizeGb
+        doc.maxEpisodeSizeGb = jsonDouble(raw, "maxEpisodeSizeGb") ?? doc.maxEpisodeSizeGb
+        doc.hideCam = jsonBool(raw, "hideCam") ?? doc.hideCam
+        doc.preferScreenResolution = jsonBool(raw, "preferScreenResolution") ?? doc.preferScreenResolution
+        doc.sourceFiltersHide = jsonBool(raw, "sourceFiltersHide") ?? doc.sourceFiltersHide
         doc.excludeKeywords = raw["excludeKeywords"] as? String ?? doc.excludeKeywords
 
         doc.animeAudioLanguage = raw["animeAudioLanguage"] as? String ?? doc.animeAudioLanguage
@@ -195,41 +223,43 @@ public struct PolarSettingsDocument: Equatable, Sendable {
             let v = doc[keyPath: keyPath]
             doc[keyPath: keyPath] = PlayerPreferences.migrated(v)
         }
-        doc.tmdbAnimeCatalogs = raw["tmdbAnimeCatalogs"] as? Bool ?? doc.tmdbAnimeCatalogs
+        doc.tmdbAnimeCatalogs = jsonBool(raw, "tmdbAnimeCatalogs") ?? doc.tmdbAnimeCatalogs
 
         doc.language = raw["language"] as? String ?? doc.language
-        doc.tmdbEnabled = raw["tmdbEnabled"] as? Bool ?? doc.tmdbEnabled
-        doc.ratingsEnabled = raw["ratingsEnabled"] as? Bool ?? doc.ratingsEnabled
-        doc.ratingsOnHero = raw["ratingsOnHero"] as? Bool ?? doc.ratingsOnHero
+        doc.tmdbEnabled = jsonBool(raw, "tmdbEnabled") ?? doc.tmdbEnabled
+        doc.ratingsEnabled = jsonBool(raw, "ratingsEnabled") ?? doc.ratingsEnabled
+        doc.ratingsOnHero = jsonBool(raw, "ratingsOnHero") ?? doc.ratingsOnHero
         if let rp = raw["ratingsProviders"] as? [String: Any] {
-            doc.ratingsImdb = rp["imdb"] as? Bool ?? doc.ratingsImdb
-            doc.ratingsTmdb = rp["tmdb"] as? Bool ?? doc.ratingsTmdb
-            doc.ratingsRottenTomatoes = rp["rottenTomatoes"] as? Bool ?? doc.ratingsRottenTomatoes
-            doc.ratingsMetacritic = rp["metacritic"] as? Bool ?? doc.ratingsMetacritic
-            doc.ratingsTrakt = rp["trakt"] as? Bool ?? doc.ratingsTrakt
-            doc.ratingsLetterboxd = rp["letterboxd"] as? Bool ?? doc.ratingsLetterboxd
-            doc.ratingsAudience = rp["audience"] as? Bool ?? doc.ratingsAudience
-            doc.ratingsMal = rp["mal"] as? Bool ?? doc.ratingsMal
+            doc.ratingsImdb = jsonBool(rp, "imdb") ?? doc.ratingsImdb
+            doc.ratingsTmdb = jsonBool(rp, "tmdb") ?? doc.ratingsTmdb
+            doc.ratingsRottenTomatoes = jsonBool(rp, "rottenTomatoes") ?? doc.ratingsRottenTomatoes
+            doc.ratingsMetacritic = jsonBool(rp, "metacritic") ?? doc.ratingsMetacritic
+            doc.ratingsTrakt = jsonBool(rp, "trakt") ?? doc.ratingsTrakt
+            doc.ratingsLetterboxd = jsonBool(rp, "letterboxd") ?? doc.ratingsLetterboxd
+            doc.ratingsAudience = jsonBool(rp, "audience") ?? doc.ratingsAudience
+            doc.ratingsMal = jsonBool(rp, "mal") ?? doc.ratingsMal
         }
 
         doc.accentColor = raw["accentColor"] as? String ?? doc.accentColor
+        doc.theme = raw["theme"] as? String ?? doc.theme
         doc.colorScheme = raw["colorScheme"] as? String ?? doc.colorScheme
         doc.cardSize = raw["cardSize"] as? String ?? doc.cardSize
-        doc.showCardTitles = raw["showCardTitles"] as? Bool ?? doc.showCardTitles
-        doc.showCardDetails = raw["showCardDetails"] as? Bool ?? doc.showCardDetails
-        doc.showCardRatings = raw["showCardRatings"] as? Bool ?? doc.showCardRatings
-        doc.ratingColors = raw["ratingColors"] as? Bool ?? doc.ratingColors
+        doc.showCardTitles = jsonBool(raw, "showCardTitles") ?? doc.showCardTitles
+        doc.showCardDetails = jsonBool(raw, "showCardDetails") ?? doc.showCardDetails
+        doc.showCardRatings = jsonBool(raw, "showCardRatings") ?? doc.showCardRatings
+        doc.cardRatingPosition = raw["cardRatingPosition"] as? String ?? doc.cardRatingPosition
+        doc.ratingColors = jsonBool(raw, "ratingColors") ?? doc.ratingColors
         doc.episodeLayout = raw["episodeLayout"] as? String ?? doc.episodeLayout
         doc.uiFont = raw["uiFont"] as? String ?? doc.uiFont
         doc.reduceMotion = raw["reduceMotion"] as? String ?? doc.reduceMotion
-        doc.heroAutoplay = raw["heroAutoplay"] as? Bool ?? doc.heroAutoplay
-        doc.showContinueWatching = raw["showContinueWatching"] as? Bool ?? doc.showContinueWatching
-        doc.hideEpisodeThumbs = raw["hideEpisodeThumbs"] as? Bool ?? doc.hideEpisodeThumbs
-        doc.hideEpisodeDescriptions = raw["hideEpisodeDescriptions"] as? Bool ?? doc.hideEpisodeDescriptions
+        doc.heroAutoplay = jsonBool(raw, "heroAutoplay") ?? doc.heroAutoplay
+        doc.showContinueWatching = jsonBool(raw, "showContinueWatching") ?? doc.showContinueWatching
+        doc.hideEpisodeThumbs = jsonBool(raw, "hideEpisodeThumbs") ?? doc.hideEpisodeThumbs
+        doc.hideEpisodeDescriptions = jsonBool(raw, "hideEpisodeDescriptions") ?? doc.hideEpisodeDescriptions
         doc.startPage = raw["startPage"] as? String ?? doc.startPage
-        doc.trailerAutoplay = raw["trailerAutoplay"] as? Bool ?? doc.trailerAutoplay
-        doc.trailerSound = raw["trailerSound"] as? Bool ?? doc.trailerSound
-        doc.showCalendar = raw["showCalendar"] as? Bool ?? doc.showCalendar
+        doc.trailerAutoplay = jsonBool(raw, "trailerAutoplay") ?? doc.trailerAutoplay
+        doc.trailerSound = jsonBool(raw, "trailerSound") ?? doc.trailerSound
+        doc.showCalendar = jsonBool(raw, "showCalendar") ?? doc.showCalendar
         return doc
     }
 
@@ -278,6 +308,7 @@ public struct PolarSettingsDocument: Equatable, Sendable {
 
         raw["autoPickSource"] = autoPickSource
         raw["sourceSort"] = sourceSort
+        raw["sourceAutoTags"] = sourceAutoTags
         raw["maxResolution"] = maxResolution
         raw["maxMovieSizeGb"] = maxMovieSizeGb
         raw["maxEpisodeSizeGb"] = maxEpisodeSizeGb
@@ -294,23 +325,25 @@ public struct PolarSettingsDocument: Equatable, Sendable {
         raw["tmdbEnabled"] = tmdbEnabled
         raw["ratingsEnabled"] = ratingsEnabled
         raw["ratingsOnHero"] = ratingsOnHero
-        raw["ratingsProviders"] = [
-            "imdb": ratingsImdb,
-            "tmdb": ratingsTmdb,
-            "rottenTomatoes": ratingsRottenTomatoes,
-            "metacritic": ratingsMetacritic,
-            "trakt": ratingsTrakt,
-            "letterboxd": ratingsLetterboxd,
-            "audience": ratingsAudience,
-            "mal": ratingsMal,
-        ]
+        var rp = (raw["ratingsProviders"] as? [String: Any]) ?? [:]
+        rp["imdb"] = ratingsImdb
+        rp["tmdb"] = ratingsTmdb
+        rp["rottenTomatoes"] = ratingsRottenTomatoes
+        rp["metacritic"] = ratingsMetacritic
+        rp["trakt"] = ratingsTrakt
+        rp["letterboxd"] = ratingsLetterboxd
+        rp["audience"] = ratingsAudience
+        rp["mal"] = ratingsMal
+        raw["ratingsProviders"] = rp
 
         raw["accentColor"] = accentColor
+        raw["theme"] = theme
         raw["colorScheme"] = colorScheme
         raw["cardSize"] = cardSize
         raw["showCardTitles"] = showCardTitles
         raw["showCardDetails"] = showCardDetails
         raw["showCardRatings"] = showCardRatings
+        raw["cardRatingPosition"] = cardRatingPosition
         raw["ratingColors"] = ratingColors
         raw["episodeLayout"] = episodeLayout
         raw["uiFont"] = uiFont

@@ -3,22 +3,40 @@ import SwiftUI
 import UIKit
 
 /// Links Trakt, Simkl, AniList, and MyAnimeList via native `ASWebAuthenticationSession` OAuth
-/// (plus Device Code polling for Trakt & Simkl), with Library Import and Keychain token storage.
+/// (plus Device Code polling for Trakt & Simkl), with Library Import, Scrobbling preferences,
+/// and Keychain token storage.
 struct TrackersSettingsView: View {
     @Bindable var model: AppModel
+    @Environment(\.polarAccent) private var accent
+    @Environment(\.openURL) private var openURL
     @State private var busyService: TrackerKind?
     @State private var activeDeviceCode: TrackerDeviceCodeInfo?
+    @State private var deviceSecondsLeft = 0
+    @State private var copiedDeviceCode = false
     @State private var devicePollTask: Task<Void, Never>?
+    @State private var deviceTimerTask: Task<Void, Never>?
     @State private var manualPasteService: TrackerKind?
     @State private var manualPasteValue = ""
+    @State private var pendingUnlink: TrackerStatusInfo?
     @State private var statusBanner: String?
     @State private var errorMessage: String?
+
+    @AppStorage("polarity.prefs.autoScrobble") private var autoScrobble = true
+    @AppStorage("polarity.prefs.askRating") private var askRating = false
+
+    private var hasAnyLinkedTracker: Bool {
+        model.trackers.contains(where: \.linked)
+    }
+
+    private var hasRatingTrackerLinked: Bool {
+        model.trackers.contains { $0.linked && ($0.service == .trakt || $0.service == .simkl) }
+    }
 
     var body: some View {
         List {
             if let errorMessage {
                 Section {
-                    Text(errorMessage)
+                    Label(errorMessage, systemImage: "exclamationmark.triangle.fill")
                         .font(.polar(.caption))
                         .foregroundStyle(.red)
                 }
@@ -33,25 +51,41 @@ struct TrackersSettingsView: View {
 
             if let dc = activeDeviceCode {
                 Section("Finish \(serviceName(dc.service)) Sign-In") {
-                    VStack(alignment: .leading, spacing: 8) {
+                    VStack(alignment: .leading, spacing: 10) {
                         Text("Enter this code at \(dc.verificationUrl):")
                             .font(.polar(.caption))
                             .foregroundStyle(.secondary)
                         HStack {
                             Text(dc.userCode)
-                                .font(.polar(.title2).monospaced().weight(.bold))
+                                .font(.system(.title2, design: .monospaced).weight(.bold))
+                                .textSelection(.enabled)
                             Spacer()
-                            Button("Copy") {
+                            Button {
                                 UIPasteboard.general.string = dc.userCode
+                                copiedDeviceCode = true
+                                Task {
+                                    try? await Task.sleep(for: .seconds(1.8))
+                                    copiedDeviceCode = false
+                                }
+                            } label: {
+                                Label(copiedDeviceCode ? "Copied" : "Copy", systemImage: copiedDeviceCode ? "checkmark" : "doc.on.doc")
                             }
                             .buttonStyle(.bordered)
                             .controlSize(.small)
                         }
+                        HStack(spacing: 8) {
+                            ProgressView().controlSize(.small)
+                            Text(deviceWaitText)
+                                .font(.polar(.caption))
+                                .foregroundStyle(.secondary)
+                                .monospacedDigit()
+                        }
                         HStack(spacing: 10) {
                             if let url = URL(string: dc.completeUrl ?? dc.verificationUrl) {
-                                Link("Open Browser", destination: url)
-                                    .buttonStyle(.borderedProminent)
-                                    .controlSize(.small)
+                                Button("Open Browser") {
+                                    openURL(url)
+                                }
+                                .buttonStyle(PolarPrimaryPillButtonStyle())
                             }
                             Button("Cancel", role: .cancel) {
                                 cancelDeviceFlow()
@@ -64,12 +98,27 @@ struct TrackersSettingsView: View {
                 }
             }
 
+            if hasAnyLinkedTracker {
+                Section {
+                    Toggle("Scrobble Playback Automatically", isOn: $autoScrobble)
+                        .tint(model.settings.resolvedAccentColor)
+                    if hasRatingTrackerLinked {
+                        Toggle("Ask for a Rating After Finishing", isOn: $askRating)
+                            .tint(model.settings.resolvedAccentColor)
+                    }
+                } header: {
+                    Text("Scrobbling & Ratings")
+                } footer: {
+                    Text("Updates your linked trackers when you start, pause, or finish watching a title.")
+                }
+            }
+
             ForEach(model.trackers, id: \.service) { tracker in
                 Section {
                     HStack(spacing: 12) {
                         Image(systemName: iconFor(tracker.service))
                             .font(.polar(.title3))
-                            .foregroundStyle(PolarColors.accent)
+                            .foregroundStyle(accent)
                             .frame(width: 28)
                         VStack(alignment: .leading, spacing: 2) {
                             Text(tracker.displayName)
@@ -95,15 +144,34 @@ struct TrackersSettingsView: View {
                     }
 
                     if tracker.linked {
+                        if tracker.refused {
+                            Button {
+                                Task { await startOAuth(tracker.service) }
+                            } label: {
+                                Label("Reconnect \(tracker.displayName)", systemImage: "arrow.clockwise.circle.fill")
+                                    .fontWeight(.semibold)
+                            }
+                            .disabled(busyService != nil || !tracker.configured)
+
+                            if tracker.service == .trakt || tracker.service == .simkl {
+                                Button {
+                                    Task { await startDeviceFlow(tracker.service) }
+                                } label: {
+                                    Label("Reconnect with Device Code", systemImage: "qrcode")
+                                }
+                                .disabled(busyService != nil || !tracker.configured)
+                            }
+                        }
+
                         Button {
                             Task { await importFrom(tracker.service) }
                         } label: {
                             Label("Import Watchlist to Library", systemImage: "square.and.arrow.down")
                         }
-                        .disabled(busyService != nil)
+                        .disabled(busyService != nil || tracker.refused)
 
                         Button("Unlink \(tracker.displayName)", role: .destructive) {
-                            Task { await unlink(tracker.service) }
+                            pendingUnlink = tracker
                         }
                         .disabled(busyService != nil)
                     } else {
@@ -124,20 +192,46 @@ struct TrackersSettingsView: View {
                             .disabled(busyService != nil || !tracker.configured)
                         }
 
-                        if tracker.service == .anilist {
-                            Button("Paste AniList Token…") {
-                                manualPasteService = .anilist
+                        if (tracker.service == .anilist || tracker.service == .mal) && tracker.configured {
+                            Button("Paste \(tracker.displayName) Token or Callback…") {
+                                manualPasteService = tracker.service
                                 manualPasteValue = ""
                             }
                             .font(.polar(.caption))
+                            .disabled(busyService != nil)
                         }
+                    }
+                } footer: {
+                    if let footer = footerFor(tracker.service) {
+                        Text(footer)
                     }
                 }
             }
         }
         .listStyle(.insetGrouped)
+        .polarGroupedList()
+        .scrollDismissesKeyboard(.interactively)
         .navigationTitle("Trackers & Lists")
+        .onAppear { model.reloadLocalState() }
         .onDisappear { cancelDeviceFlow() }
+        .confirmationDialog(
+            "Unlink \(pendingUnlink?.displayName ?? "Tracker")?",
+            isPresented: Binding(
+                get: { pendingUnlink != nil },
+                set: { if !$0 { pendingUnlink = nil } }
+            ),
+            titleVisibility: .visible
+        ) {
+            Button("Unlink", role: .destructive) {
+                if let target = pendingUnlink {
+                    pendingUnlink = nil
+                    Task { await unlink(target.service) }
+                }
+            }
+            Button("Cancel", role: .cancel) { pendingUnlink = nil }
+        } message: {
+            Text("Removes the saved token from this device's Keychain. Your local Polarity library and watch history stay untouched.")
+        }
         .alert("Paste Token or Redirect URL", isPresented: Binding(
             get: { manualPasteService != nil },
             set: { if !$0 { manualPasteService = nil } }
@@ -147,13 +241,22 @@ struct TrackersSettingsView: View {
                 .textInputAutocapitalization(.never)
             Button("Connect") {
                 if let svc = manualPasteService {
-                    let value = manualPasteValue
+                    let value = manualPasteValue.trimmingCharacters(in: .whitespacesAndNewlines)
                     manualPasteService = nil
-                    Task { await finishManual(svc, value: value) }
+                    if !value.isEmpty {
+                        Task { await finishManual(svc, value: value) }
+                    }
                 }
             }
             Button("Cancel", role: .cancel) { manualPasteService = nil }
         }
+    }
+
+    private var deviceWaitText: String {
+        guard deviceSecondsLeft > 0 else { return "Waiting for authorization…" }
+        let m = deviceSecondsLeft / 60
+        let s = deviceSecondsLeft % 60
+        return String(format: "Waiting for authorization · expires in %d:%02d", m, s)
     }
 
     private func startOAuth(_ service: TrackerKind) async {
@@ -188,6 +291,7 @@ struct TrackersSettingsView: View {
         guard let client = model.client else { return }
         busyService = service
         errorMessage = nil
+        statusBanner = nil
         do {
             let updated = try await client.trackerFinishOauth(service: service, callbackOrToken: value)
             model.reloadLocalState()
@@ -207,6 +311,7 @@ struct TrackersSettingsView: View {
         do {
             let dc = try await client.trackerStartDeviceSignIn(service: service)
             activeDeviceCode = dc
+            startDeviceTimer(expiresAtMs: dc.expiresAtMs)
             busyService = nil
             devicePollTask = Task {
                 var intervalMs = max(dc.intervalMs, 2000)
@@ -219,20 +324,20 @@ struct TrackersSettingsView: View {
                         case let .waiting(slower):
                             if slower { intervalMs = min(intervalMs + 5000, 60_000) }
                         case let .allowed(accountName):
-                            activeDeviceCode = nil
+                            cancelDeviceFlow()
                             model.reloadLocalState()
                             statusBanner = "Linked \(serviceName(service)) as \(accountName)."
                             return
                         case .denied:
-                            activeDeviceCode = nil
+                            cancelDeviceFlow()
                             errorMessage = "\(serviceName(service)) sign-in was denied."
                             return
                         case .expired:
-                            activeDeviceCode = nil
+                            cancelDeviceFlow()
                             errorMessage = "Device code expired. Try again."
                             return
                         case .invalid:
-                            activeDeviceCode = nil
+                            cancelDeviceFlow()
                             errorMessage = "Device code was rejected."
                             return
                         }
@@ -247,10 +352,32 @@ struct TrackersSettingsView: View {
         }
     }
 
+    private func startDeviceTimer(expiresAtMs: UInt64) {
+        deviceTimerTask?.cancel()
+        func computeLeft() -> Int {
+            let nowMs = UInt64(Date().timeIntervalSince1970 * 1000)
+            guard expiresAtMs > nowMs else { return 0 }
+            return Int((expiresAtMs - nowMs + 999) / 1000)
+        }
+        deviceSecondsLeft = computeLeft()
+        deviceTimerTask = Task {
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .seconds(1))
+                if Task.isCancelled { break }
+                let left = computeLeft()
+                deviceSecondsLeft = left
+                if left == 0 { break }
+            }
+        }
+    }
+
     private func cancelDeviceFlow() {
         devicePollTask?.cancel()
         devicePollTask = nil
+        deviceTimerTask?.cancel()
+        deviceTimerTask = nil
         activeDeviceCode = nil
+        deviceSecondsLeft = 0
     }
 
     private func importFrom(_ service: TrackerKind) async {
@@ -261,6 +388,7 @@ struct TrackersSettingsView: View {
         do {
             let res = try await client.trackerImportLibrary(service: service)
             model.reloadLocalState()
+            model.scheduleBackgroundSync()
             statusBanner = "Imported \(res.imported) title\(res.imported == 1 ? "" : "s") from \(serviceName(service))."
         } catch {
             errorMessage = error.localizedDescription
@@ -272,6 +400,7 @@ struct TrackersSettingsView: View {
         guard let client = model.client else { return }
         busyService = service
         errorMessage = nil
+        statusBanner = nil
         do {
             try await client.trackerUnlink(service: service)
             model.reloadLocalState()
@@ -297,6 +426,19 @@ struct TrackersSettingsView: View {
         case .simkl: "Simkl"
         case .anilist: "AniList"
         case .mal: "MyAnimeList"
+        }
+    }
+
+    private func footerFor(_ service: TrackerKind) -> String? {
+        switch service {
+        case .trakt:
+            "Tokens stay in this device's Keychain and are never synced. Polarity is not endorsed or certified by Trakt."
+        case .simkl:
+            "Tokens stay in this device's Keychain and are never synced. Polarity is not endorsed by Simkl."
+        case .mal:
+            "Uses the MyAnimeList API. Tokens stay in this device's Keychain."
+        case .anilist:
+            "Tokens stay in this device's Keychain and are never synced."
         }
     }
 }

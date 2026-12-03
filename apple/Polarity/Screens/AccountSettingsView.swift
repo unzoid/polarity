@@ -1,8 +1,10 @@
 import PolarKit
 import SwiftUI
+import UIKit
+import UniformTypeIdentifiers
 
 /// Settings → Account: sync status, active profile management, passphrase sealing/unlock,
-/// TV/device code approval, Copy Setup from local profiles, and Sign Out.
+/// TV/device code approval, Copy Setup from local profiles, Library Export, and Sign Out.
 struct AccountSettingsView: View {
     @Bindable var model: AppModel
 
@@ -11,39 +13,67 @@ struct AccountSettingsView: View {
     @State private var confirmingRemovePassphrase = false
     @State private var showingApproveTv = false
     @State private var showingSignOutDialog = false
+    @State private var showingLocalSignIn = false
+    @State private var showingLocalProfileSwitcher = false
+    @State private var showingImportPicker = false
+    @State private var dismissedPlainNotice = false
     @State private var copyFeedback: String?
+    @State private var syncFeedback: String?
+    @State private var importFeedback: String?
     @State private var actionError: String?
+
+    private var hasAnySavedKeys: Bool {
+        let s = model.secretsStatus
+        return s.hasTmdbKey || s.hasMdblistKey || s.hasOmdbKey || s.hasSeekrKey
+    }
 
     var body: some View {
         List {
             if !model.accountStatus.signedIn {
                 signedOutSection
+                backupExportSection
             } else {
+                if model.accountStatus.secretsMode == .plain && hasAnySavedKeys && !dismissedPlainNotice {
+                    unencryptedKeysNoticeSection
+                }
                 signedInHeaderSection
                 profilesSection
                 securitySection
                 copySetupSection
                 devicesSection
+                backupExportSection
                 signOutSection
             }
         }
         .listStyle(.insetGrouped)
+        .polarGroupedList()
+        .scrollDismissesKeyboard(.interactively)
         .navigationTitle("Account")
         .navigationBarTitleDisplayMode(.inline)
         .sheet(isPresented: $showingPassphraseSet) {
             PassphraseSheet(mode: .set, model: model)
-                .preferredColorScheme(.dark)
-                .tint(PolarColors.accent)
+                .preferredColorScheme(model.settings.resolvedColorScheme)
+                .tint(PolarColors.ink)
         }
         .sheet(isPresented: $showingPassphraseUnlock) {
             PassphraseSheet(mode: .unlock, model: model)
-                .preferredColorScheme(.dark)
-                .tint(PolarColors.accent)
+                .preferredColorScheme(model.settings.resolvedColorScheme)
+                .tint(PolarColors.ink)
         }
         .sheet(isPresented: $showingApproveTv) {
             ApproveTvCodeSheet(model: model, initialCode: model.pendingTvCode)
-                .preferredColorScheme(.dark)
-                .tint(PolarColors.accent)
+                .preferredColorScheme(model.settings.resolvedColorScheme)
+                .tint(PolarColors.ink)
+        }
+        .sheet(isPresented: $showingLocalProfileSwitcher) {
+            ProfileSwitcherSheet(model: model)
+                .preferredColorScheme(model.settings.resolvedColorScheme)
+                .tint(PolarColors.ink)
+        }
+        .fullScreenCover(isPresented: $showingLocalSignIn) {
+            SignInSheetView(model: model)
+                .preferredColorScheme(model.settings.resolvedColorScheme)
+                .tint(PolarColors.ink)
         }
         .confirmationDialog(
             "Remove Sync Passphrase?",
@@ -83,6 +113,13 @@ struct AccountSettingsView: View {
                 showingApproveTv = true
             }
         }
+        .fileImporter(
+            isPresented: $showingImportPicker,
+            allowedContentTypes: [.json],
+            allowsMultipleSelection: false
+        ) { result in
+            handleLibraryImport(result)
+        }
     }
 
     // MARK: - Signed Out
@@ -96,18 +133,47 @@ struct AccountSettingsView: View {
                     .font(.polar(.subheadline))
                     .foregroundStyle(.secondary)
                 Button {
-                    model.showingSignIn = true
+                    showingLocalSignIn = true
                 } label: {
                     Text("Sign In or Create Account")
                         .frame(maxWidth: .infinity)
                         .fontWeight(.semibold)
                 }
-                .buttonStyle(.borderedProminent)
+                .buttonStyle(PolarPrimaryPillButtonStyle())
                 .padding(.top, 4)
             }
             .padding(.vertical, 6)
         } footer: {
             Text("Polarity stores only your library IDs, playback positions, profiles, and settings — never show artwork or titles.")
+        }
+    }
+
+    // MARK: - Unencrypted Keys Notice
+
+    private var unencryptedKeysNoticeSection: some View {
+        Section {
+            VStack(alignment: .leading, spacing: 8) {
+                Label("Keys Sync Without a Passphrase", systemImage: "exclamationmark.shield.fill")
+                    .font(.polar(.subheadline, weight: .semibold))
+                    .foregroundStyle(.orange)
+                Text("This profile has API keys that currently sync under standard account storage. Add a passphrase to encrypt them end-to-end before upload.")
+                    .font(.polar(.caption))
+                    .foregroundStyle(.secondary)
+                HStack(spacing: 10) {
+                    Button("Set a Passphrase") {
+                        showingPassphraseSet = true
+                    }
+                    .buttonStyle(PolarPrimaryPillButtonStyle())
+
+                    Button("Dismiss") {
+                        dismissedPlainNotice = true
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+                }
+                .padding(.top, 2)
+            }
+            .padding(.vertical, 4)
         }
     }
 
@@ -121,7 +187,7 @@ struct AccountSettingsView: View {
                 } else {
                     Image(systemName: "person.crop.circle.fill")
                         .font(.polar(46))
-                        .foregroundStyle(PolarColors.accent)
+                        .foregroundStyle(PolarColors.ink)
                 }
                 VStack(alignment: .leading, spacing: 3) {
                     Text(model.activeProfile?.name ?? "No Profile Selected")
@@ -137,7 +203,7 @@ struct AccountSettingsView: View {
             .padding(.vertical, 4)
 
             Button {
-                Task { await model.syncNow() }
+                Task { await runManualSync() }
             } label: {
                 HStack {
                     Label("Sync Now", systemImage: "arrow.triangle.2.circlepath")
@@ -149,6 +215,12 @@ struct AccountSettingsView: View {
             }
             .disabled(model.isSyncing || !model.accountStatus.configured || model.activeProfile == nil)
 
+            if let syncFeedback {
+                Label(syncFeedback, systemImage: "checkmark.circle.fill")
+                    .font(.polar(.caption))
+                    .foregroundStyle(.green)
+            }
+
             if let err = model.accountError ?? actionError {
                 Label(err, systemImage: "exclamationmark.triangle.fill")
                     .font(.polar(.caption))
@@ -158,7 +230,7 @@ struct AccountSettingsView: View {
             if let problem = model.accountStatus.settingsProblem {
                 Label(
                     problem == "too_large"
-                        ? "This profile's settings document is too large to sync."
+                        ? "This profile's settings document is too large to sync. Remove unused add-ons to resume settings sync."
                         : "The account server has not enabled profile settings sync yet.",
                     systemImage: "info.circle"
                 )
@@ -183,7 +255,7 @@ struct AccountSettingsView: View {
         if model.isSyncing {
             Text("Syncing…")
                 .font(.polar(.caption))
-                .foregroundStyle(PolarColors.accent)
+                .foregroundStyle(PolarColors.inkSecondary)
         } else if let ms = model.accountStatus.lastSyncedAtMs {
             let date = Date(timeIntervalSince1970: Double(ms) / 1000.0)
             Text("Synced \(date, style: .relative) ago")
@@ -199,7 +271,7 @@ struct AccountSettingsView: View {
     private var profilesSection: some View {
         Section("Profiles (\(model.accountStatus.profiles.count))") {
             Button {
-                model.showingProfileSwitcher = true
+                showingLocalProfileSwitcher = true
             } label: {
                 LabeledContent {
                     Text(model.activeProfile?.name ?? "Choose")
@@ -218,7 +290,14 @@ struct AccountSettingsView: View {
                     .foregroundStyle(secretsModeColor)
                     .fontWeight(.medium)
             } label: {
-                Label("API Keys & Add-ons", systemImage: secretsModeIcon)
+                Label("Sync Encryption", systemImage: secretsModeIcon)
+            }
+
+            LabeledContent {
+                Text(deviceVaultLabel)
+                    .foregroundStyle(.secondary)
+            } label: {
+                Label("On This Device", systemImage: "iphone.gen3")
             }
 
             if model.accountStatus.secretsMode == .locked {
@@ -259,6 +338,14 @@ struct AccountSettingsView: View {
             case .locked:
                 Text("This profile's API keys and add-on links are sealed with a passphrase this device does not have yet. Enter it above to decrypt them.")
             }
+        }
+    }
+
+    private var deviceVaultLabel: String {
+        switch model.secretsPlace {
+        case .keychain: "iOS Keychain"
+        case .file: "App Storage"
+        case .unreadable: "Unavailable"
         }
     }
 
@@ -305,7 +392,7 @@ struct AccountSettingsView: View {
                             }
                             Spacer()
                             Image(systemName: "doc.on.doc")
-                                .foregroundStyle(PolarColors.accent)
+                                .foregroundStyle(PolarColors.inkSecondary)
                         }
                     }
                 }
@@ -332,6 +419,40 @@ struct AccountSettingsView: View {
         }
     }
 
+    private var backupExportSection: some View {
+        Section {
+            LabeledContent(
+                "Saved Data",
+                value: "\(model.library.count) library · \(model.watchHistory.count) history · \(model.playlists.count) playlists"
+            )
+            ShareLink(
+                item: exportLibraryJSON(),
+                subject: Text("Polarity Library Export"),
+                message: Text("Exported Polarity library, watch history, and playlists (no API keys or credentials included).")
+            ) {
+                Label("Export Library & History (JSON)", systemImage: "square.and.arrow.up")
+            }
+
+            Button {
+                importFeedback = nil
+                actionError = nil
+                showingImportPicker = true
+            } label: {
+                Label("Import Polarity Backup (JSON)", systemImage: "square.and.arrow.down")
+            }
+
+            if let importFeedback {
+                Label(importFeedback, systemImage: "checkmark.circle.fill")
+                    .font(.polar(.caption))
+                    .foregroundStyle(.green)
+            }
+        } header: {
+            Text("Data & Backup")
+        } footer: {
+            Text("Exports and restores your saved titles, watch history, and playlists as JSON. API keys, tokens, add-on links, and account emails are never included.")
+        }
+    }
+
     private var signOutSection: some View {
         Section {
             Button(role: .destructive) {
@@ -344,6 +465,15 @@ struct AccountSettingsView: View {
                     Spacer()
                 }
             }
+        }
+    }
+
+    private func runManualSync() async {
+        syncFeedback = nil
+        actionError = nil
+        await model.syncNow()
+        if model.accountError == nil {
+            syncFeedback = "Synced with your Polarity account."
         }
     }
 
@@ -361,6 +491,34 @@ struct AccountSettingsView: View {
             actionError = error.localizedDescription
         }
     }
+
+    /// Generates a clean, strictly non-secret JSON export of the user's library, watch history, and playlists.
+    private func exportLibraryJSON() -> String {
+        if let exported = try? model.exportLibraryJSON() {
+            return exported
+        }
+        return "{}"
+    }
+
+    private func handleLibraryImport(_ result: Result<[URL], Error>) {
+        switch result {
+        case let .success(urls):
+            guard let url = urls.first else { return }
+            let accessed = url.startAccessingSecurityScopedResource()
+            defer {
+                if accessed { url.stopAccessingSecurityScopedResource() }
+            }
+            do {
+                let raw = try String(contentsOf: url, encoding: .utf8)
+                let summary = try model.importLibraryJSON(raw)
+                importFeedback = "Imported \(summary.library) library, \(summary.progress) history, and \(summary.playlists) playlist\(summary.playlists == 1 ? "" : "s")."
+            } catch {
+                actionError = error.localizedDescription
+            }
+        case let .failure(error):
+            actionError = error.localizedDescription
+        }
+    }
 }
 
 // MARK: - Passphrase Setup / Unlock Sheet
@@ -371,30 +529,89 @@ private struct PassphraseSheet: View {
         case unlock
     }
 
+    private enum Field {
+        case passphrase
+        case confirm
+    }
+
     let mode: Mode
     @Bindable var model: AppModel
     @Environment(\.dismiss) private var dismiss
 
     @State private var passphrase = ""
     @State private var confirm = ""
+    @State private var reveal = false
     @State private var busy = false
     @State private var errorMessage: String?
+    @FocusState private var focused: Field?
+
+    private var mismatch: Bool {
+        mode == .set && !confirm.isEmpty && passphrase.trimmingCharacters(in: .whitespacesAndNewlines) != confirm.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
 
     var body: some View {
         NavigationStack {
             Form {
                 Section {
-                    SecureField(
-                        mode == .unlock ? "Enter your passphrase" : "Choose a passphrase",
-                        text: $passphrase
-                    )
-                    .textInputAutocapitalization(.never)
-                    .autocorrectionDisabled()
+                    HStack {
+                        Group {
+                            if reveal {
+                                TextField(
+                                    mode == .unlock ? "Enter your passphrase" : "Choose a passphrase",
+                                    text: $passphrase
+                                )
+                            } else {
+                                SecureField(
+                                    mode == .unlock ? "Enter your passphrase" : "Choose a passphrase",
+                                    text: $passphrase
+                                )
+                            }
+                        }
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+                        .focused($focused, equals: .passphrase)
+                        .submitLabel(mode == .set ? .next : .done)
+                        .onSubmit {
+                            if mode == .set {
+                                focused = .confirm
+                            } else if canSubmit && !busy {
+                                Task { await submit() }
+                            }
+                        }
+
+                        Button {
+                            reveal.toggle()
+                        } label: {
+                            Image(systemName: reveal ? "eye.slash" : "eye")
+                                .foregroundStyle(.secondary)
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel(reveal ? "Hide passphrase" : "Show passphrase")
+                    }
 
                     if mode == .set {
-                        SecureField("Confirm passphrase", text: $confirm)
-                            .textInputAutocapitalization(.never)
-                            .autocorrectionDisabled()
+                        Group {
+                            if reveal {
+                                TextField("Confirm passphrase", text: $confirm)
+                            } else {
+                                SecureField("Confirm passphrase", text: $confirm)
+                            }
+                        }
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+                        .focused($focused, equals: .confirm)
+                        .submitLabel(.done)
+                        .onSubmit {
+                            if canSubmit && !busy {
+                                Task { await submit() }
+                            }
+                        }
+                    }
+
+                    if mismatch {
+                        Text("Passphrases do not match.")
+                            .font(.polar(.caption))
+                            .foregroundStyle(.orange)
                     }
                 } header: {
                     Text(mode == .unlock ? "Unlock Sealed Keys" : "End-to-End Passphrase")
@@ -432,12 +649,18 @@ private struct PassphraseSheet: View {
                     .disabled(busy || !canSubmit)
                 }
             }
+            .polarGroupedList()
             .navigationTitle(mode == .unlock ? "Unlock Keys" : "Sync Passphrase")
+            .scrollDismissesKeyboard(.interactively)
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("Cancel") { dismiss() }
+                        .foregroundStyle(PolarColors.ink)
                 }
+            }
+            .onAppear {
+                focused = .passphrase
             }
         }
     }
@@ -481,6 +704,12 @@ private struct ApproveTvCodeSheet: View {
     @State private var busy = false
     @State private var doneMessage: String?
     @State private var errorMessage: String?
+    @FocusState private var codeFocused: Bool
+
+    private var typedInvalidCode: Bool {
+        let stripped = codeInput.filter { $0.isLetter || $0.isNumber }
+        return stripped.count >= 8 && !isValidTvSignInCode(typed: codeInput)
+    }
 
     var body: some View {
         NavigationStack {
@@ -498,7 +727,7 @@ private struct ApproveTvCodeSheet: View {
                             Text("Code: \(formatTvSignInCode(typed: codeInput))")
                                 .font(.system(.subheadline, design: .monospaced))
                                 .foregroundStyle(.secondary)
-                            Text("The device receives its own session; signing out there won't sign out this device.")
+                            Text("The device receives its own session; signing out there won't sign out this device. Only approve a device in front of you.")
                                 .font(.polar(.caption))
                                 .foregroundStyle(.secondary)
                         }
@@ -528,16 +757,43 @@ private struct ApproveTvCodeSheet: View {
                     }
                 } else {
                     Section {
-                        TextField("ABCD-EFGH", text: $codeInput)
-                            .font(.system(.title3, design: .monospaced).weight(.semibold))
-                            .textInputAutocapitalization(.characters)
-                            .autocorrectionDisabled()
-                            .onChange(of: codeInput) { _, newValue in
-                                let formatted = formatTvSignInCode(typed: newValue)
-                                if formatted != newValue {
-                                    codeInput = formatted
+                        HStack {
+                            TextField("ABCD-EFGH", text: $codeInput)
+                                .font(.system(.title3, design: .monospaced).weight(.semibold))
+                                .textInputAutocapitalization(.characters)
+                                .autocorrectionDisabled()
+                                .focused($codeFocused)
+                                .submitLabel(.continue)
+                                .onSubmit {
+                                    if isValidTvSignInCode(typed: codeInput) && !busy {
+                                        Task { await lookup() }
+                                    }
                                 }
+                                .onChange(of: codeInput) { _, newValue in
+                                    errorMessage = nil
+                                    let formatted = formatTvSignInCode(typed: newValue)
+                                    if formatted != newValue {
+                                        codeInput = formatted
+                                    }
+                                }
+
+                            if codeInput.isEmpty {
+                                Button("Paste") {
+                                    if let pasted = UIPasteboard.general.string {
+                                        codeInput = formatTvSignInCode(typed: pasted)
+                                    }
+                                }
+                                .font(.polar(.caption, weight: .semibold))
+                                .buttonStyle(.bordered)
+                                .controlSize(.small)
                             }
+                        }
+
+                        if typedInvalidCode {
+                            Text("That doesn't look like a valid device code. Check it and try again.")
+                                .font(.polar(.caption))
+                                .foregroundStyle(.orange)
+                        }
 
                         Button {
                             Task { await lookup() }
@@ -562,7 +818,9 @@ private struct ApproveTvCodeSheet: View {
                     }
                 }
             }
+            .polarGroupedList()
             .navigationTitle("Sign In a TV")
+            .scrollDismissesKeyboard(.interactively)
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
@@ -570,6 +828,7 @@ private struct ApproveTvCodeSheet: View {
                         model.pendingTvCode = nil
                         dismiss()
                     }
+                    .foregroundStyle(PolarColors.ink)
                 }
             }
             .onAppear {
@@ -577,8 +836,10 @@ private struct ApproveTvCodeSheet: View {
                     codeInput = formatTvSignInCode(typed: initialCode)
                     if isValidTvSignInCode(typed: codeInput) {
                         Task { await lookup() }
+                        return
                     }
                 }
+                codeFocused = true
             }
         }
     }

@@ -36,6 +36,8 @@ const MAX_WAIT: Duration = Duration::from_secs(8);
 /// TMDB serves at most this many pages of a list.
 const LAST_PAGE: u32 = 500;
 
+type LookupInflightMap = std::collections::HashMap<(char, u64), Arc<Mutex<()>>>;
+
 pub struct Tmdb {
     http: reqwest::Client,
     /// [`API`], or a local stand-in in tests.
@@ -46,7 +48,7 @@ pub struct Tmdb {
     /// Per TMDB id: its IMDb id (none: left out of lists) and title logo.
     lookups: TtlCache<(char, u64), Lookup>,
     /// Single-flight deduplication for concurrent `lookup()` calls on overlapping titles across Home catalogs.
-    lookup_inflight: std::sync::Mutex<std::collections::HashMap<(char, u64), Arc<Mutex<()>>>>,
+    lookup_inflight: std::sync::Mutex<LookupInflightMap>,
     /// Reverse index (`(kind, imdb_id)` → `tmdb_id`), filled by `lookup` and `find` so opening a
     /// catalog card or fetching recommendations skips an extra `/find/{imdb_id}` round-trip.
     imdb_ids: TtlCache<(char, String), u64>,

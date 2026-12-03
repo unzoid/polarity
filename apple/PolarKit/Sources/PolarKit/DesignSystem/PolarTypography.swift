@@ -2,25 +2,71 @@ import CoreText
 import SwiftUI
 import UIKit
 
+/// User-selected UI typeface preference (`Settings → Appearance → Font`).
+public enum PolarFontFamily: String, Sendable, Equatable {
+    case polarity
+    case system
+}
+
 /// Polarity Sans, the app's typeface (as `--font` in `src/styles/tokens.css`): five static weights, 400–800,
 /// bundled under the SIL Open Font License 1.1 (`Resources/Fonts/PolaritySans-OFL.txt`, `PolaritySans-FONTLOG.txt`).
-/// Every face's typographic family is "Polarity Sans", so weights resolve within it.
+/// Also registers OpenDyslexic for accessible subtitles (`Resources/Fonts/OpenDyslexic-OFL.txt`).
 public enum PolarFont {
-    static let faces = ["Regular", "Medium", "SemiBold", "Bold", "ExtraBold"]
+    public static let faces = ["Regular", "Medium", "SemiBold", "Bold", "ExtraBold"]
+    public static let openDyslexicFaces = ["OpenDyslexic-Regular", "OpenDyslexic-Bold"]
 
-    /// Registers the bundled faces for this process (once, at launch). A face that can't be found or registered
-    /// leaves the system font in its place.
+    nonisolated(unsafe) private static var activeFamilyStorage: PolarFontFamily = .polarity
+    nonisolated(unsafe) private static var registeredStorage: Set<String> = []
+
+    public static var activeFamily: PolarFontFamily { activeFamilyStorage }
+    public static var registeredFaces: Set<String> { registeredStorage }
+
+    /// Registers the bundled Polarity Sans & OpenDyslexic faces for this process (idempotent, called at launch).
+    /// Searches both bundle root and a `Fonts` subdirectory so flat Xcode resources and folder references both work.
     @MainActor
     public static func register(in bundle: Bundle = .main) {
         for face in faces {
-            guard let url = bundle.url(forResource: "PolaritySans-\(face)", withExtension: "ttf") else { continue }
-            CTFontManagerRegisterFontsForURL(url as CFURL, .process, nil)
+            let name = "PolaritySans-\(face)"
+            registerFont(resource: name, extension: "ttf", postScriptName: name, in: bundle)
         }
-        // OpenDyslexic, for subtitles (Settings → Subtitles → Font).
-        for face in ["OpenDyslexic-Regular", "OpenDyslexic-Bold"] {
-            guard let url = bundle.url(forResource: face, withExtension: "otf") else { continue }
-            CTFontManagerRegisterFontsForURL(url as CFURL, .process, nil)
+        for face in openDyslexicFaces {
+            registerFont(resource: face, extension: "otf", postScriptName: face, in: bundle)
         }
+        applyUIKitAppearance()
+    }
+
+    @MainActor
+    private static func registerFont(resource: String, extension ext: String, postScriptName: String, in bundle: Bundle) {
+        if UIFont(name: postScriptName, size: 12) != nil {
+            registeredStorage.insert(postScriptName)
+            return
+        }
+        let url = bundle.url(forResource: resource, withExtension: ext)
+            ?? bundle.url(forResource: resource, withExtension: ext, subdirectory: "Fonts")
+            ?? bundle.url(forResource: resource, withExtension: ext, subdirectory: "Resources/Fonts")
+        guard let url else { return }
+        var error: Unmanaged<CFError>?
+        let ok = CTFontManagerRegisterFontsForURL(url as CFURL, .process, &error)
+        if ok || UIFont(name: postScriptName, size: 12) != nil {
+            registeredStorage.insert(postScriptName)
+        }
+    }
+
+    /// Returns whether a bundled font face is available to CoreText / UIKit in this process.
+    @MainActor
+    public static func isRegistered(_ postScriptName: String) -> Bool {
+        if registeredStorage.contains(postScriptName) { return true }
+        let available = UIFont(name: postScriptName, size: 12) != nil
+        if available { registeredStorage.insert(postScriptName) }
+        return available
+    }
+
+    /// Updates the active UI font family from `settings.uiFont` (`"polarity"`, `"system"`).
+    @MainActor
+    public static func applyFontPreference(_ preference: String) {
+        let next: PolarFontFamily = preference.lowercased() == "system" ? .system : .polarity
+        guard next != activeFamilyStorage else { return }
+        activeFamilyStorage = next
         applyUIKitAppearance()
     }
 
@@ -33,6 +79,10 @@ public enum PolarFont {
         case .heavy, .black: return "PolaritySans-ExtraBold"
         default: return "PolaritySans-Regular"
         }
+    }
+
+    public static func openDyslexicFaceName(bold: Bool = false) -> String {
+        bold ? "OpenDyslexic-Bold" : "OpenDyslexic-Regular"
     }
 
     static func faceName(for weight: UIFont.Weight) -> String {
@@ -64,39 +114,68 @@ public enum PolarFont {
         }
     }
 
-    /// A UIKit font in Polarity Sans that scales with Dynamic Type like `style`.
-    public static func uiFont(size: CGFloat, weight: UIFont.Weight, relativeTo style: UIFont.TextStyle = .body) -> UIFont {
-        guard let font = UIFont(name: faceName(for: weight), size: size) else {
-            return .systemFont(ofSize: size, weight: weight)
+    /// A UIKit font in Polarity Sans (or SF Pro when System font is chosen) that scales with Dynamic Type,
+    /// optionally clamped to `maximumPointSize` so fixed-height bars never clip at AX Dynamic Type sizes.
+    public static func uiFont(
+        size: CGFloat,
+        weight: UIFont.Weight,
+        relativeTo style: UIFont.TextStyle = .body,
+        maximumPointSize: CGFloat? = nil
+    ) -> UIFont {
+        let base: UIFont
+        if activeFamilyStorage == .system {
+            base = .systemFont(ofSize: size, weight: weight)
+        } else {
+            base = UIFont(name: faceName(for: weight), size: size) ?? .systemFont(ofSize: size, weight: weight)
         }
-        return UIFontMetrics(forTextStyle: style).scaledFont(for: font)
+        let metrics = UIFontMetrics(forTextStyle: style)
+        if let maximumPointSize {
+            return metrics.scaledFont(for: base, maximumPointSize: maximumPointSize)
+        }
+        return metrics.scaledFont(for: base)
     }
 
     /// The system bars and controls SwiftUI draws with UIKit: navigation titles, tab labels, segmented controls.
     @MainActor
     static func applyUIKitAppearance() {
         let nav = UINavigationBar.appearance()
-        nav.titleTextAttributes = [.font: uiFont(size: 17, weight: .semibold, relativeTo: .headline)]
-        nav.largeTitleTextAttributes = [.font: uiFont(size: 34, weight: .bold, relativeTo: .largeTitle)]
-        let tabFont = uiFont(size: 10, weight: .medium, relativeTo: .caption2)
+        nav.titleTextAttributes = [.font: uiFont(size: 17, weight: .semibold, relativeTo: .headline, maximumPointSize: 22)]
+        nav.largeTitleTextAttributes = [.font: uiFont(size: 34, weight: .bold, relativeTo: .largeTitle, maximumPointSize: 44)]
+
+        let tabFont = uiFont(size: 10, weight: .medium, relativeTo: .caption2, maximumPointSize: 13)
         UITabBarItem.appearance().setTitleTextAttributes([.font: tabFont], for: .normal)
         UITabBarItem.appearance().setTitleTextAttributes([.font: tabFont], for: .selected)
+
         let segment = UISegmentedControl.appearance()
-        segment.setTitleTextAttributes([.font: uiFont(size: 13, weight: .medium, relativeTo: .subheadline)], for: .normal)
-        segment.setTitleTextAttributes([.font: uiFont(size: 13, weight: .semibold, relativeTo: .subheadline)], for: .selected)
-        UIBarButtonItem.appearance().setTitleTextAttributes([.font: uiFont(size: 17, weight: .regular)], for: .normal)
+        segment.setTitleTextAttributes([.font: uiFont(size: 13, weight: .medium, relativeTo: .subheadline, maximumPointSize: 17)], for: .normal)
+        segment.setTitleTextAttributes([.font: uiFont(size: 13, weight: .semibold, relativeTo: .subheadline, maximumPointSize: 17)], for: .selected)
+
+        let barButtonFont = uiFont(size: 17, weight: .regular, relativeTo: .body, maximumPointSize: 22)
+        UIBarButtonItem.appearance().setTitleTextAttributes([.font: barButtonFont], for: .normal)
+        UIBarButtonItem.appearance().setTitleTextAttributes([.font: barButtonFont], for: .highlighted)
     }
 }
 
 public extension Font {
     /// Polarity Sans at `size` (points at the default text size), scaling with Dynamic Type like `style`.
     static func polar(_ size: CGFloat, weight: Font.Weight = .regular, relativeTo style: Font.TextStyle = .body) -> Font {
-        .custom(PolarFont.faceName(for: weight), size: size, relativeTo: style)
+        if PolarFont.activeFamily == .system {
+            return .system(size: size, weight: weight)
+        }
+        return .custom(PolarFont.faceName(for: weight), size: size, relativeTo: style)
     }
 
     /// Polarity Sans in a text style's size (and weight, unless one is given), scaling with Dynamic Type.
     static func polar(_ style: Font.TextStyle, weight: Font.Weight? = nil) -> Font {
         let m = PolarFont.metrics(style)
+        if PolarFont.activeFamily == .system {
+            return .system(style, weight: weight ?? m.weight)
+        }
         return .custom(PolarFont.faceName(for: weight ?? m.weight), size: m.size, relativeTo: style)
+    }
+
+    /// Bundled OpenDyslexic typeface for accessible subtitle rendering and Settings previews.
+    static func openDyslexic(_ size: CGFloat, bold: Bool = false, relativeTo style: Font.TextStyle = .body) -> Font {
+        .custom(PolarFont.openDyslexicFaceName(bold: bold), size: size, relativeTo: style)
     }
 }

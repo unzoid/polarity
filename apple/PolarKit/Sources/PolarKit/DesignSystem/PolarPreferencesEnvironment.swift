@@ -2,8 +2,8 @@ import SwiftUI
 
 /// How cards draw (Settings → Appearance → Cards & Layout), set once at the root for every card.
 public struct PolarCardStyle: Equatable, Sendable {
-    /// Poster width in a row: Compact, Standard, Large.
-    public var posterWidth: CGFloat = 114
+    /// Poster width in a row: Compact (94), Standard (110, Netflix ~3.24 visible), Large (132).
+    public var posterWidth: CGFloat = 110
     public var showTitles = true
     public var showDetails = true
     public var showRatings = true
@@ -11,6 +11,8 @@ public struct PolarCardStyle: Equatable, Sendable {
     public var ratingColors = false
     /// Settings → Services → Show Title Ratings (off: no ratings anywhere).
     public var ratingsEnabled = true
+    /// Whether the rating badge sits on the poster corner (`true`) or inline in the caption (`false`).
+    public var ratingOnPoster = true
 
     public init() {}
 
@@ -42,6 +44,18 @@ private struct MotionReducedKey: EnvironmentKey {
     static let defaultValue = false
 }
 
+private struct PolarAccentKey: EnvironmentKey {
+    static let defaultValue = Color(polarHex: PolarColors.defaultAccentHex)
+}
+
+private struct PolarAccentHexKey: EnvironmentKey {
+    static let defaultValue = PolarColors.defaultAccentHex
+}
+
+private struct PolarFontFamilyKey: EnvironmentKey {
+    static let defaultValue: PolarFontFamily = .polarity
+}
+
 public extension EnvironmentValues {
     var polarCardStyle: PolarCardStyle {
         get { self[PolarCardStyleKey.self] }
@@ -58,21 +72,40 @@ public extension EnvironmentValues {
         get { self[MotionReducedKey.self] }
         set { self[MotionReducedKey.self] = newValue }
     }
+
+    /// Reactive accent color derived from Settings → Appearance → Accent.
+    var polarAccent: Color {
+        get { self[PolarAccentKey.self] }
+        set { self[PolarAccentKey.self] = newValue }
+    }
+
+    /// Reactive normalized `#RRGGBB` accent hex string.
+    var polarAccentHex: String {
+        get { self[PolarAccentHexKey.self] }
+        set { self[PolarAccentHexKey.self] = newValue }
+    }
+
+    /// Active UI font family preference (`Settings → Appearance → Font`).
+    var polarFontFamily: PolarFontFamily {
+        get { self[PolarFontFamilyKey.self] }
+        set { self[PolarFontFamilyKey.self] = newValue }
+    }
 }
 
 public extension PolarSettingsDocument {
     var cardStyle: PolarCardStyle {
         var style = PolarCardStyle()
         switch cardSize {
-        case "small": style.posterWidth = 96
-        case "large": style.posterWidth = 138
-        default: style.posterWidth = 114
+        case "small": style.posterWidth = 94
+        case "large": style.posterWidth = 132
+        default: style.posterWidth = 110
         }
         style.showTitles = showCardTitles
         style.showDetails = showCardDetails
         style.showRatings = showCardRatings
         style.ratingColors = ratingColors
         style.ratingsEnabled = ratingsEnabled
+        style.ratingOnPoster = cardRatingPosition != "below"
         return style
     }
 
@@ -93,7 +126,7 @@ public extension PolarSettingsDocument {
     }
 }
 
-/// Applies the appearance settings to everything under it: card style, Reduce Motion, and (with Always
+/// Applies the appearance settings to everything under it: card style, accent, Reduce Motion, and (with Always
 /// Reduce) no implicit animations at all.
 public struct PolarPreferencesModifier: ViewModifier {
     let settings: PolarSettingsDocument
@@ -104,11 +137,20 @@ public struct PolarPreferencesModifier: ViewModifier {
     }
 
     public func body(content: Content) -> some View {
+        let _ = PolarFont.applyFontPreference(settings.uiFont)
         let reduced = settings.motionReduced(system: systemReduceMotion)
+        let accentHex = PolarColors.isValidHex(settings.accentColor)
+            ? settings.accentColor.uppercased()
+            : PolarColors.defaultAccentHex
+        let fontFamily: PolarFontFamily = settings.uiFont.lowercased() == "system" ? .system : .polarity
         content
+            .font(.polar(.body))
             .environment(\.polarCardStyle, settings.cardStyle)
             .environment(\.polarSpoilers, settings.spoilerStyle)
             .environment(\.motionReduced, reduced)
+            .environment(\.polarAccent, settings.resolvedAccentColor)
+            .environment(\.polarAccentHex, accentHex)
+            .environment(\.polarFontFamily, fontFamily)
             .transaction { if reduced && settings.reduceMotion == "on" { $0.animation = nil } }
     }
 }

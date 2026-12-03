@@ -15,6 +15,10 @@ NS_ASSUME_NONNULL_BEGIN
 - (void)mpvEngineDidLoadFile:(PolarMpvEngine *)engine;
 - (void)mpvEngineDidReachEOF:(PolarMpvEngine *)engine;
 - (void)mpvEngine:(PolarMpvEngine *)engine didFailWithMessage:(NSString *)message;
+@optional
+- (void)mpvEngine:(PolarMpvEngine *)engine didUpdateBufferedPosition:(double)bufferedPosition;
+- (void)mpvEngine:(PolarMpvEngine *)engine didUpdateChapterListJSON:(NSString *)json;
+- (void)mpvEngine:(PolarMpvEngine *)engine didUpdateSeeking:(BOOL)seeking;
 @end
 
 /// Standalone runtime-dlopen `libmpv` video player and OpenGL ES `UIView` surface.
@@ -42,6 +46,7 @@ NS_ASSUME_NONNULL_BEGIN
 - (void)togglePause;
 - (void)seekRelative:(double)seconds;
 - (void)seekAbsolute:(double)seconds;
+- (void)seekKeyframe:(double)seconds;
 - (void)setSpeed:(double)speed;
 - (void)setVolume:(double)volume;
 - (void)setVideoZoom:(double)zoom;
@@ -49,6 +54,7 @@ NS_ASSUME_NONNULL_BEGIN
 - (void)selectSubtitleTrack:(NSInteger)trackID;
 - (void)addSubtitleURL:(NSString *)url;
 - (void)setProperty:(NSString *)name value:(NSString *)value;
+- (nullable NSString *)stringProperty:(NSString *)name;
 
 /// Explicitly suspends or resumes OpenGL ES rendering and video decoding across app backgrounding.
 - (void)setBackgrounded:(BOOL)backgrounded;

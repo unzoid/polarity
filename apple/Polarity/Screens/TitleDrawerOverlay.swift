@@ -1,12 +1,13 @@
 import PolarKit
 import SwiftUI
+import UIKit
 
 /// The phone's title sheet (`src/phone/TitleSheet.tsx` + `motion.ts`), natively.
 ///
-/// It grows out of the poster that opened it and goes back into it, on the curves measured off Netflix's (a
-/// critically damped spring, ω 16.2, in 460 ms; back with an exponential ease-out, τ 118 ms, over 620 ms), with
-/// the web's fade schedule: the poster rides on top and fades off from 120 ms, a grey card stands in until the
-/// title fades up over it from 190 ms, and the page behind dims and frosts.
+/// It grows out of the poster that opened it and goes back into it, on crisp Netflix-iOS curves (a
+/// critically damped spring, ω 18.5, in 380 ms; back with an exponential ease-out, τ 75 ms, over 340 ms), with
+/// the web's fade schedule: the poster rides on top and fades off quickly, a neutral card stands in until the
+/// title fades up over it, and the page behind dims and frosts.
 ///
 /// What keeps it smooth: one animated clock (`DrawerMotion.clock`) drives every frame, and per frame only that
 /// modifier's handful of transforms is recomputed. The title page is the modifier's `content`, laid out once at
@@ -17,10 +18,14 @@ struct TitleDrawerOverlay: View {
     @Bindable var drawer: TitleDrawerCoordinator
     @Bindable var model: AppModel
     @Environment(\.motionReduced) private var reduceMotion
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+    @Environment(\.horizontalSizeClass) private var horizontalSizeClass
+    @Environment(\.colorScheme) private var colorScheme
 
     @State private var phase: DrawerPhase = .open
     @State private var clock: Double = 0
     @State private var dragDy: CGFloat = 0
+    @State private var crossedDismissThreshold = false
     @State private var built = false
     @State private var settled = true
     @State private var generation = 0
@@ -32,33 +37,62 @@ struct TitleDrawerOverlay: View {
                 height: geo.size.height + geo.safeAreaInsets.top + geo.safeAreaInsets.bottom
             )
             let top = max(geo.safeAreaInsets.top, 20) + 4
-            let rest = CGRect(x: 0, y: top, width: screen.width, height: screen.height - top)
+            let sheetWidth = horizontalSizeClass == .regular ? min(screen.width - 80, 680) : screen.width
+            let rest = CGRect(
+                x: (screen.width - sheetWidth) / 2,
+                y: top,
+                width: sheetWidth,
+                height: screen.height - top
+            )
+            let liveOrigin = validOrigin(drawer.origin, in: screen)
 
             pages(rest: rest)
                 .modifier(DrawerMotion(
                     clock: clock,
                     phase: phase,
                     dragDy: dragDy,
-                    origin: drawer.origin,
+                    origin: liveOrigin,
                     rest: rest,
                     screen: screen,
                     reduceMotion: reduceMotion,
+                    reduceTransparency: reduceTransparency,
                     onScrimTap: { drawer.requestClose() }
                 ))
                 .ignoresSafeArea()
                 .onAppear { begin() }
                 .onChange(of: drawer.openCount) { _, _ in begin() }
                 .onChange(of: drawer.isClosing) { _, closing in
-                    if closing { beginClose(rest: rest) }
+                    if closing { beginClose(rest: rest, screen: screen) }
                 }
+                .sensoryFeedback(.impact(flexibility: .soft), trigger: crossedDismissThreshold) { _, crossed in
+                    crossed
+                }
+                .background(ModalAccessibilityIsolator())
+                .accessibilityAddTraits(.isModal)
+                .accessibilityAction(.escape) { drawer.requestClose() }
         }
+    }
+
+    /// Ensures the origin frame is still visible on screen before animating back into it; otherwise slides down cleanly.
+    private func validOrigin(_ origin: TitleDrawerOrigin?, in screen: CGSize) -> TitleDrawerOrigin? {
+        guard let origin else { return nil }
+        let frame = origin.box.flatMap { $0.artFrame.width > 1 ? $0.artFrame : ($0.frame.width > 1 ? $0.frame : nil) } ?? origin.frame
+        let screenRect = CGRect(origin: .zero, size: screen)
+        guard frame.width > 1, frame.height > 1, frame.intersects(screenRect) else {
+            return nil
+        }
+        return origin
+    }
+
+    private var drawerSurface: Color {
+        colorScheme == .light ? PolarColors.surface : PolarColors.canvas
     }
 
     /// The titles in the stack, laid out at the sheet's own size. Built once, then only moved by the motion.
     @ViewBuilder
     private func pages(rest: CGRect) -> some View {
         ZStack(alignment: .topLeading) {
-            PolarColors.surface
+            drawerSurface
             if built {
                 ForEach(drawer.stack) { entry in
                     let isTop = entry.id == drawer.topEntry?.id
@@ -74,7 +108,8 @@ struct TitleDrawerOverlay: View {
                     .equatable()
                     .opacity(isTop ? 1 : 0)
                     .allowsHitTesting(isTop)
-                    .transition(.opacity.animation(.easeOut(duration: 0.28)))
+                    .accessibilityHidden(!isTop)
+                    .transition(.opacity.animation(.easeInOut(duration: 0.16)))
                 }
             }
         }
@@ -98,7 +133,10 @@ struct TitleDrawerOverlay: View {
     }
 
     private func begin() {
+        // Always dismiss any active keyboard (e.g. opened from Search) so it never covers the drawer.
+        UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
         dragDy = 0
+        crossedDismissThreshold = false
         built = true
         if reduceMotion {
             generation += 1
@@ -122,20 +160,25 @@ struct TitleDrawerOverlay: View {
         }
     }
 
-    private func beginClose(rest: CGRect) {
+    private func beginClose(rest: CGRect, screen: CGSize) {
         // Close from wherever the sheet is drawn now (mid-open, or pulled down).
-        let now = DrawerMotion.pose(clock: clock, phase: phase, dragDy: dragDy, origin: drawer.origin, rest: rest, reduceMotion: reduceMotion)
+        let liveOrigin = validOrigin(drawer.origin, in: screen)
+        let now = DrawerMotion.pose(clock: clock, phase: phase, dragDy: dragDy, origin: liveOrigin, rest: rest, reduceMotion: reduceMotion)
         if reduceMotion {
             generation += 1
             drawer.finishClose()
             return
         }
-        drawer.origin?.box?.hidden = true
+        if liveOrigin != nil {
+            drawer.origin?.box?.hidden = true
+        }
         phase = .closing(from: now.rect, radius: now.radius, scrim: now.scrim)
         run(DrawerMotion.closeMs) {
             drawer.finishClose()
             phase = .open
             clock = 0
+            dragDy = 0
+            crossedDismissThreshold = false
         }
     }
 
@@ -144,7 +187,12 @@ struct TitleDrawerOverlay: View {
         case .open, .dragging, .settling:
             generation += 1
             phase = .dragging
-            dragDy = max(0, dy)
+            let clamped = max(0, dy)
+            dragDy = clamped
+            let crossed = clamped > 120
+            if crossed != crossedDismissThreshold {
+                crossedDismissThreshold = crossed
+            }
         default:
             break
         }
@@ -157,6 +205,7 @@ struct TitleDrawerOverlay: View {
             drawer.requestClose()
             return
         }
+        crossedDismissThreshold = false
         let from = dragDy
         phase = .settling(from: from)
         run(DrawerMotion.settleMs) {
@@ -187,6 +236,7 @@ private struct DrawerMotion: ViewModifier, Animatable {
     let rest: CGRect
     let screen: CGSize
     let reduceMotion: Bool
+    let reduceTransparency: Bool
     let onScrimTap: () -> Void
 
     nonisolated var animatableData: Double {
@@ -194,11 +244,11 @@ private struct DrawerMotion: ViewModifier, Animatable {
         set { clock = newValue }
     }
 
-    static let openOmega = 16.2
-    static let openMs = 460.0
-    static let closeTau = 118.0
-    static let closeMs = 620.0
-    static let settleMs = 280.0
+    static let openOmega = 18.5
+    static let openMs = 380.0
+    static let closeTau = 75.0
+    static let closeMs = 340.0
+    static let settleMs = 240.0
     static let dim = 0.8
     static let sheetRadius: CGFloat = 14
 
@@ -221,13 +271,20 @@ private struct DrawerMotion: ViewModifier, Animatable {
 
         ZStack(alignment: .topLeading) {
             // The page behind: dimmed and frosted as the sheet comes up.
-            Rectangle()
-                .fill(.ultraThinMaterial)
-                .opacity(frosted)
-                .overlay(Color.black.opacity(p.scrim * 0.72))
-                .frame(width: screen.width, height: screen.height)
-                .contentShape(Rectangle())
-                .onTapGesture(perform: onScrimTap)
+            Group {
+                if reduceTransparency {
+                    Color.black.opacity(min(0.92, p.scrim * 1.05))
+                } else {
+                    Rectangle()
+                        .fill(.ultraThinMaterial)
+                        .opacity(frosted)
+                        .overlay(Color.black.opacity(p.scrim * 0.86))
+                }
+            }
+            .frame(width: screen.width, height: screen.height)
+            .contentShape(Rectangle())
+            .onTapGesture(perform: onScrimTap)
+            .accessibilityHidden(true)
 
             ZStack(alignment: .topLeading) {
                 // The title, at its own size, scaled uniformly to the box's width from its top.
@@ -236,9 +293,13 @@ private struct DrawerMotion: ViewModifier, Animatable {
                     .offset(x: p.rect.minX, y: p.rect.minY)
                     .opacity(p.content)
 
-                // Netflix's grey card that the poster turns into before the title is there.
+                // Netflix's neutral card that the poster turns into before the title is there.
                 if p.surface > 0.001 {
-                    Color(white: 0.17)
+                    Color(UIColor { traits in
+                        traits.userInterfaceStyle == .light
+                            ? UIColor(red: 0.902, green: 0.902, blue: 0.922, alpha: 1)
+                            : UIColor(red: 0.039, green: 0.039, blue: 0.047, alpha: 1)
+                    })
                         .opacity(p.surface)
                         .frame(width: p.rect.width, height: p.rect.height)
                         .offset(x: p.rect.minX, y: p.rect.minY)
@@ -334,10 +395,10 @@ private struct DrawerMotion: ViewModifier, Animatable {
                 radius: lerp(origin.cornerRadius, sheetRadius, p),
                 bottomRadius: lerp(origin.cornerRadius, 0, p),
                 scrim: min(dim, p * 1.3),
-                content: ramp(t, 190, 380, 0, 1),
-                surface: ramp(t, 250, 430, 1, 0),
-                ghost: origin.image != nil ? ramp(t, 120, 240, 1, 0) : 0,
-                soft: ramp(t, 30, 170, 0, 1)
+                content: ramp(t, 150, 330, 0, 1),
+                surface: ramp(t, 200, 360, 1, 0),
+                ghost: origin.image != nil ? ramp(t, 90, 200, 1, 0) : 0,
+                soft: ramp(t, 25, 140, 0, 1)
             )
 
         case .dragging:
@@ -355,11 +416,11 @@ private struct DrawerMotion: ViewModifier, Animatable {
                     rect: lerp(from, origin.frame, p),
                     radius: lerp(fromRadius, origin.cornerRadius, p),
                     bottomRadius: lerp(0, origin.cornerRadius, p),
-                    scrim: ramp(t, 0, 200, fromScrim, 0),
-                    content: ramp(t, 0, 150, 1, 0),
-                    surface: ramp(t, 0, 120, 0, 1),
-                    ghost: origin.image != nil ? ramp(t, 40, 170, 0, 1) : 0,
-                    soft: ramp(t, 60, 300, 1, 0)
+                    scrim: ramp(t, 0, 170, fromScrim, 0),
+                    content: ramp(t, 0, 110, 1, 0),
+                    surface: ramp(t, 0, 95, 0, 1),
+                    ghost: origin.image != nil ? ramp(t, 30, 130, 0, 1) : 0,
+                    soft: ramp(t, 50, 240, 1, 0)
                 )
             }
             var pose = rested
@@ -399,6 +460,41 @@ private struct DrawerMotion: ViewModifier, Animatable {
             width: max(lerp(a.width, b.width, t), 1),
             height: max(lerp(a.height, b.height, t), 1)
         )
+    }
+}
+
+/// Marks the drawer's UIKit container `accessibilityViewIsModal = true` so VoiceOver cannot reach
+/// the underlying `UITabBarController` while the sheet is open.
+private struct ModalAccessibilityIsolator: UIViewRepresentable {
+    final class IsolatorView: UIView {
+        override func didMoveToWindow() {
+            super.didMoveToWindow()
+            applyModalIsolation()
+        }
+
+        override func layoutSubviews() {
+            super.layoutSubviews()
+            applyModalIsolation()
+        }
+
+        private func applyModalIsolation() {
+            accessibilityViewIsModal = true
+            superview?.accessibilityViewIsModal = true
+            superview?.superview?.accessibilityViewIsModal = true
+        }
+    }
+
+    func makeUIView(context: Context) -> IsolatorView {
+        let v = IsolatorView()
+        v.isUserInteractionEnabled = false
+        v.backgroundColor = .clear
+        v.accessibilityViewIsModal = true
+        return v
+    }
+
+    func updateUIView(_ uiView: IsolatorView, context: Context) {
+        uiView.accessibilityViewIsModal = true
+        uiView.superview?.accessibilityViewIsModal = true
     }
 }
 

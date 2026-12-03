@@ -22,7 +22,7 @@ use crate::anime_lists::{AnimeKey, AnimeLists, AnimeMapping};
 
 const ANILIST_ENDPOINT: &str = "https://graphql.anilist.co";
 const CACHE_DIR: &str = "anime-catalog";
-const CACHE_VERSION: u32 = 2;
+const CACHE_VERSION: u32 = 3;
 /// Minimum spacing between outbound AniList requests (~2.8 req/s, well under the 30/min cap).
 const ANILIST_PACE: Duration = Duration::from_millis(350);
 const MAX_RETRIES: u32 = 3;
@@ -90,6 +90,8 @@ pub struct AnimeItem {
     pub titles: AnimeTitle,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub poster: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub poster_fallback: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub background: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1570,9 +1572,15 @@ fn raw_to_item(a: RawMedia, mapped: Option<&AnimeMapping>, seasonal: bool) -> An
         .or_else(|| mal.map(|m| format!("mal:{m}")))
         .unwrap_or_else(|| format!("anilist:{}", a.id));
 
-    let poster = a.cover_image.extra_large.or(a.cover_image.large);
-    // Deterministic metahub fanart & logo when an IMDb id is known; fall back to AniList's
-    // widescreen bannerImage for unmapped shows. TMDB hydration upgrades both when a key is set.
+    let anilist_cover = a.cover_image.extra_large.or(a.cover_image.large);
+    // Deterministic metahub poster (carrying the official title logo), fanart & logo when an IMDb
+    // id is known; preserve AniList's textless cover art in `poster_fallback` for 404 fallback and
+    // hero slots. TMDB hydration overrides poster/background/logo when a TMDB key is configured.
+    let poster = imdb
+        .as_deref()
+        .map(|tt| format!("https://images.metahub.space/poster/medium/{tt}/img"))
+        .or_else(|| anilist_cover.clone());
+    let poster_fallback = anilist_cover;
     let background =
         imdb.as_deref().map(|tt| format!("https://images.metahub.space/background/large/{tt}/img")).or(a.banner_image);
     let logo = imdb.as_deref().map(|tt| format!("https://images.metahub.space/logo/medium/{tt}/img"));
@@ -1616,6 +1624,7 @@ fn raw_to_item(a: RawMedia, mapped: Option<&AnimeMapping>, seasonal: bool) -> An
         name,
         titles: AnimeTitle { english, romaji, native },
         poster,
+        poster_fallback,
         background,
         logo,
         logos,
@@ -1900,6 +1909,9 @@ mod tests {
         assert_eq!(home1.season[0].tmdb_id, Some(65844));
         assert_eq!(home1.season[0].season_hint, Some(1));
         assert_eq!(home1.season[0].score, Some(8.2));
+        assert_eq!(home1.season[0].poster.as_deref(), Some("https://images.metahub.space/poster/medium/tt0000109/img"));
+        assert_eq!(home1.season[0].poster_fallback.as_deref(), Some("https://img.example.com/s1.jpg"));
+        assert_eq!(home1.season[0].logo.as_deref(), Some("https://images.metahub.space/logo/medium/tt0000109/img"));
         assert!(home1.season[0].background.as_deref().unwrap().contains("tt0000109"));
         assert_eq!(home1.season[0].airing.as_ref().and_then(|a| a.episode), Some(4));
         assert_eq!(hits.load(Ordering::SeqCst), 1);

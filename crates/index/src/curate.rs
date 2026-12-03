@@ -186,11 +186,8 @@ pub fn similar(seed: &MetaPreview, lists: &[Vec<MetaPreview>], day: u64) -> Vec<
             if !same_root && !passes_genres {
                 continue;
             }
-            let summary = if seed_norm == 0.0 {
-                0.0
-            } else {
-                words.cosine_with_norm(&seed_words, seed_norm, &words.vector(m))
-            };
+            let summary =
+                if seed_norm == 0.0 { 0.0 } else { words.cosine_with_norm(&seed_words, seed_norm, &words.vector(m)) };
             // Named after the seed and about the same things, so not a namesake.
             let franchise = same_root && summary >= 0.08;
             if !franchise && !passes_genres {

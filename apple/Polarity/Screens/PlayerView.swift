@@ -3,31 +3,73 @@ import SwiftUI
 import UIKit
 
 /// Modern Polarity Netflix-styled native video player (`src/screens/Player.tsx`, `SkipTransport.tsx`,
-/// `EpisodeRail.tsx`) with borderless transport, animated +/-10 skip counters, left brightness rail,
-/// horizontal Episode Rail overlay, blurred-glass Sources overlay, and native tracks/tune sheets.
+/// `EpisodeRail.tsx`) with borderless transport, animated +/-10 skip counters with directional ripples,
+/// hold-to-2x speed, left brightness / right volume swipe HUD, chapter & preview scrubber, horizontal
+/// Episode Rail overlay, blurred-glass Sources overlay, Watch Party chat/sync HUD, Stats for Nerds,
+/// Sleep Timer, and native tracks/options panels.
 struct PlayerView: View {
     let initialRequest: PlaybackSessionRequest
+    private let autoResolveRequest: SourceSheetRequest?
     @Bindable var model: AppModel
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.motionReduced) private var reduceMotion
+    @Environment(\.polarAccent) private var accentColor
+    @AppStorage("polarity.prefs.animeNo4k") private var animeNo4kPref = false
 
     @State private var controller = PolarPlayerController()
     @State private var gameController = GameControllerMonitor()
     @State private var currentRequest: PlaybackSessionRequest
+    @State private var isResolvingSources: Bool
+    @State private var resolveStatus: String = "Finding source…"
+    @State private var resolveError: String?
+    @State private var resolveTask: Task<Void, Never>?
     @State private var showControls = true
     @State private var mutedBeforeToggle: Double?
     @State private var touchLocked = false
+    @State private var showUnlockChip = false
+    @State private var lockChipTask: Task<Void, Never>?
     @State private var hideTask: Task<Void, Never>?
 
     @State private var isScrubbing = false
     @State private var scrubPosition: Double = 0
     @State private var backKick = 0
     @State private var forwardKick = 0
-    @State private var brightnessLevel: Double = Double(UIScreen.main.brightness)
+    @State private var rippleSide: SkipTransportButton.Direction?
+    @State private var rippleID = 0
+    @State private var brightnessLevel: Double = PlayerSceneUtilities.screenBrightness
+    @State private var isDraggingBrightnessRail = false
     @State private var dragHud: DragHud?
     @State private var dragHudHeld = false
     @State private var dragHudTask: Task<Void, Never>?
     @State private var dragStartValue: Double?
+    @State private var panAxis: PanAxis?
+    @State private var isHorizontalSeeking = false
+    @State private var showSwipeSeekHud = false
+    @State private var swipeSeekOrigin: Double = 0
+    @State private var swipeSeekLockDx: CGFloat = 0
+    @State private var swipeSeekWasPlaying = false
+    @State private var swipeSeekTarget: Double = 0
+    @State private var swipeSeekDelta: Double = 0
+    @State private var swipeSeekBackward = false
+    @State private var swipeSeekAtEdge = false
+    @State private var swipeSeekEdgeBumps = 0
+    @State private var lastSwipePreviewTime: Double = 0
+    @State private var lastSwipePreviewAt: ContinuousClock.Instant = .now
+    @State private var swipeSeekFadeTask: Task<Void, Never>?
+    @State private var holdingFastSpeed = false
+    @State private var toastMessage: String?
+    @State private var toastTask: Task<Void, Never>?
+
     @State private var panel: PlayerPanel?
+    @State private var showStats = false
+    @State private var statsSnapshot: PlayerStatsSnapshot?
+    @State private var ephemeralPartyChat: PartyChatInfo?
+    @State private var partyToastTask: Task<Void, Never>?
+    @State private var lastSeenPartyChatId: String?
+    @State private var showingRatingPrompt = false
+    @State private var ratedVideoIds: Set<String> = []
+    @State private var copiedErrorDetails = false
+
     /// Episodes played on by themselves since the last touch (Settings → Playback → Still Watching).
     @State private var autoAdvancedInRow = 0
     @State private var askingStillWatching = false
@@ -39,7 +81,7 @@ struct PlayerView: View {
 
     /// What's open over the video (`OptionsOverlay.tsx`): every picker frosts the picture the same way.
     enum PlayerPanel: Equatable {
-        case speed, tracks, options, episodes
+        case speed, tracks, options, episodes, party
     }
 
     private var showingEpisodesOverlay: Bool { panel == .episodes }
@@ -50,20 +92,58 @@ struct PlayerView: View {
         var id: String { rawValue }
     }
 
+    enum PanAxis {
+        case brightness, volume, seek
+    }
+
     struct DragHud: Equatable {
         enum Kind { case brightness, volume }
         let kind: Kind
         let fraction: Double
     }
 
+    private static let emptyPlaceholderSource = Source(
+        addon: "",
+        label: "",
+        text: "",
+        url: "",
+        headers: [],
+        otherEpisode: false,
+        streamJson: ""
+    )
+
     init(request: PlaybackSessionRequest, model: AppModel) {
         self.initialRequest = request
+        self.autoResolveRequest = nil
         self._currentRequest = State(initialValue: request)
+        self._isResolvingSources = State(initialValue: false)
+        self.model = model
+    }
+
+    init(autoRequest: SourceSheetRequest, model: AppModel) {
+        let placeholder = PlaybackSessionRequest(
+            card: autoRequest.card,
+            videoId: autoRequest.videoId,
+            subtitle: autoRequest.subtitle,
+            season: autoRequest.season,
+            episode: autoRequest.episode,
+            episodeTitle: autoRequest.episodeTitle,
+            source: Self.emptyPlaceholderSource,
+            resumeAt: autoRequest.resumeAt,
+            episodes: autoRequest.episodes,
+            isAnime: autoRequest.isAnime,
+            runtimeSec: autoRequest.runtimeSec
+        )
+        self.initialRequest = placeholder
+        self.autoResolveRequest = autoRequest
+        self._currentRequest = State(initialValue: placeholder)
+        self._isResolvingSources = State(initialValue: true)
         self.model = model
     }
 
     private var displayedPosition: Double {
-        isScrubbing ? scrubPosition : controller.position
+        if isHorizontalSeeking { return swipeSeekTarget }
+        return isScrubbing ? scrubPosition : controller.position
     }
 
     private var seekStep: Int {
@@ -81,142 +161,311 @@ struct PlayerView: View {
     }
 
     var body: some View {
-        GeometryReader { geo in
-            ZStack {
-                Color.black.ignoresSafeArea()
+        ZStack {
+            Color.black.ignoresSafeArea()
 
-                PolarVideoSurface(surfaceView: controller.videoSurfaceView)
+            if !controller.loaded,
+               (isResolvingSources || controller.buffering),
+               let artURL = currentRequest.card.background ?? currentRequest.card.poster {
+                PolarImage(url: artURL, maxPixelSize: 960)
+                    .blur(radius: 28)
+                    .opacity(0.26)
                     .ignoresSafeArea()
+                    .allowsHitTesting(false)
+            }
 
-                gestureLayer(size: geo.size)
+            PolarVideoSurface(surfaceView: controller.videoSurfaceView)
+                .ignoresSafeArea()
 
-                if let error = controller.errorMessage {
-                    errorOverlay(error)
-                } else if controller.buffering {
-                    bufferingOverlay
+            if !touchLocked && showControls && (panel == nil || panel == .speed) {
+                controlsScrim
+                    .transition(.opacity.animation(reduceMotion ? nil : .easeOut(duration: 0.2)))
+            }
+
+            GeometryReader { geo in
+                let compact = geo.size.width < 460
+                ZStack {
+                    gestureLayer(size: geo.size)
+
+                    // Directional double-tap seek ripple
+                    if let rippleSide, !reduceMotion {
+                        DoubleTapRippleOverlay(side: rippleSide, id: rippleID)
+                            .allowsHitTesting(false)
+                    }
+
+                    if let error = resolveError ?? controller.errorMessage {
+                        errorOverlay(error, isResolveError: resolveError != nil)
+                            .zIndex(21)
+                    } else if (isResolvingSources || controller.buffering) && !isHorizontalSeeking && panel == nil {
+                        bufferingOverlay
+                            .zIndex(21)
+                    }
+
+                    if touchLocked {
+                        touchLockOverlay
+                    } else if showControls && (panel == nil || panel == .speed) {
+                        controlsOverlay(size: geo.size, compact: compact)
+                            .transition(.opacity.animation(reduceMotion ? nil : .easeOut(duration: 0.2)))
+                    } else if !touchLocked && panel == nil && !isResolvingSources && !controller.buffering && resolveError == nil && controller.errorMessage == nil {
+                        // Hidden-controls skip-only layer: double-tap shows just the animated SkipTransport.
+                        hiddenSkipLayer(size: geo.size, compact: compact)
+                    }
+
+                // Outplayer top-left horizontal thumb-swipe seek card
+                if showSwipeSeekHud, panel == nil, !touchLocked {
+                    VStack {
+                        HStack {
+                            OutplayerSeekHud(
+                                deltaSeconds: swipeSeekDelta,
+                                isBackward: swipeSeekBackward,
+                                targetSeconds: swipeSeekTarget,
+                                durationSeconds: controller.duration
+                            )
+                            Spacer(minLength: 0)
+                        }
+                        .padding(.leading, compact ? 16 : 10)
+                        .padding(.top, compact ? 14 : 10)
+                        Spacer(minLength: 0)
+                    }
+                    .allowsHitTesting(false)
+                    .transition(reduceMotion ? .opacity : .opacity.combined(with: .scale(scale: 0.96, anchor: .topLeading)))
+                    .zIndex(26)
                 }
 
-                if touchLocked {
-                    touchLockOverlay
-                } else if showControls && (panel == nil || panel == .speed) {
-                    controlsOverlay
-                        .transition(.opacity.animation(.easeOut(duration: 0.2)))
-                } else if !touchLocked && panel == nil {
-                    // Hidden-controls skip-only layer: double-tap shows just the animated SkipTransport.
-                    hiddenSkipLayer
-                }
-
-                watchPartyHudOverlay
+                watchPartyHudOverlay(compact: compact)
                 if panel == nil {
                     floatingActionOverlays
                 }
 
-                // The brightness / volume pill at the edge a finger is swiping (shown while held, and a moment after).
-                if let dragHud, panel == nil {
+                // Stats for Nerds overlay (top-left)
+                if showStats, !showSwipeSeekHud, let stats = statsSnapshot, !touchLocked, panel == nil {
+                    VStack {
+                        HStack {
+                            PlayerStatsHudView(stats: stats) {
+                                showStats = false
+                            }
+                            Spacer()
+                        }
+                        .padding(.top, showControls ? 64 : 16)
+                        .padding(.leading, max(16, geo.safeAreaInsets.leading + 8))
+                        Spacer()
+                    }
+                    .transition(.opacity)
+                    .zIndex(22)
+                }
+
+                // Hold-to-2x speed pill (top-center)
+                if holdingFastSpeed {
+                    VStack {
+                        HStack(spacing: 6) {
+                            Image(systemName: "forward.fill")
+                                .font(.polar(12, weight: .bold))
+                            Text("2× Speed")
+                                .font(.polar(13, weight: .bold).monospacedDigit())
+                        }
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 7)
+                        .background(.ultraThinMaterial, in: Capsule())
+                        .overlay(Capsule().strokeBorder(Color.white.opacity(0.22), lineWidth: 0.75))
+                        .padding(.top, 18)
+                        Spacer()
+                    }
+                    .allowsHitTesting(false)
+                    .transition(.opacity)
+                    .zIndex(25)
+                }
+
+                // Transient feedback toast (zoom/aspect change, auto-skip notice)
+                if let banner = toastMessage ?? controller.lastAutoSkipNotice, panel == nil, !touchLocked {
+                    VStack {
+                        Text(banner)
+                            .font(.polar(13, weight: .semibold))
+                            .foregroundStyle(.white)
+                            .padding(.horizontal, 14)
+                            .padding(.vertical, 8)
+                            .background(.ultraThinMaterial, in: Capsule())
+                            .overlay(Capsule().strokeBorder(Color.white.opacity(0.18), lineWidth: 0.75))
+                            .padding(.top, holdingFastSpeed ? 58 : (showControls ? 64 : 18))
+                        Spacer()
+                    }
+                    .allowsHitTesting(false)
+                    .transition(.opacity)
+                    .zIndex(24)
+                }
+
+                // Solo Netflix ultra-slim brightness / volume bar on edge swipe (when HUD is hidden or for volume).
+                if let dragHud, panel == nil, !(dragHud.kind == .brightness && showControls) {
+                    let trackH = min(max(geo.size.height * 0.34, 104), 148)
                     HStack {
                         if dragHud.kind == .volume { Spacer() }
-                        LevelHudPill(
+                        NetflixVerticalLevelBar(
                             side: dragHud.kind == .brightness ? .left : .right,
                             level: dragHud.fraction,
-                            icon: dragHud.kind == .brightness ? "sun.max.fill" : (dragHud.fraction == 0 ? "speaker.slash.fill" : "speaker.wave.2.fill")
+                            icon: dragHud.kind == .brightness
+                                ? "sun.max"
+                                : (dragHud.fraction == 0 ? "speaker.slash" : "speaker.wave.2"),
+                            trackHeight: trackH
                         )
                         if dragHud.kind == .brightness { Spacer() }
                     }
-                    .padding(.horizontal, 34)
-                    .transition(.opacity.combined(with: .scale(scale: 0.94)))
+                    .padding(.horizontal, compact ? 4 : 8)
+                    .transition(.opacity)
                     .allowsHitTesting(false)
                 }
+            }
+        }
 
-                // Full-screen horizontal Episode Rail overlay (matching Netflix / Polarity EpisodeRail.tsx)
-                if showingEpisodesOverlay {
-                    PlayerEpisodeRailOverlay(
-                        card: currentRequest.card,
-                        episodes: currentRequest.episodes,
-                        currentVideoId: currentRequest.videoId,
-                        currentFraction: controller.duration > 0 ? controller.position / controller.duration : 0,
-                        model: model,
-                        onSelect: { ep in
-                            closePanel()
-                            openEpisodeSources(ep)
-                        },
-                        onClose: closePanel
-                    )
-                    .transition(.opacity.animation(.easeOut(duration: 0.2)))
+            // Full-screen overlays live in the root ZStack so their frosted backdrops span 100% edge-to-edge in landscape.
+            if showingEpisodesOverlay {
+                PlayerEpisodeRailOverlay(
+                    card: currentRequest.card,
+                    episodes: currentRequest.episodes,
+                    currentVideoId: currentRequest.videoId,
+                    currentFraction: controller.duration > 0 ? controller.position / controller.duration : 0,
+                    isAnime: currentRequest.isAnime,
+                    model: model,
+                    onSelect: { ep in
+                        closePanel()
+                        openEpisodeSources(ep)
+                    },
+                    onClose: closePanel
+                )
+                .transition(.opacity.animation(reduceMotion ? nil : .easeOut(duration: 0.2)))
+                .zIndex(30)
+            }
+
+            switch panel {
+            case .speed:
+                PlayerSpeedSheet(controller: controller, onClose: closePanel)
+                    .transition(reduceMotion ? .opacity : .move(edge: .bottom).combined(with: .opacity))
                     .zIndex(30)
-                }
-
-                switch panel {
-                case .speed:
-                    PlayerSpeedSheet(controller: controller, onClose: closePanel)
-                        .transition(.move(edge: .bottom).combined(with: .opacity))
-                        .zIndex(30)
-                case .tracks:
-                    PlayerTracksPanel(controller: controller, model: model, isAnime: currentRequest.isAnime, onClose: closePanel)
-                        .transition(.opacity)
-                        .zIndex(30)
-                case .options:
-                    PlayerOptionsPanel(
-                        controller: controller,
-                        onSwitchSource: {
-                            closePanel()
-                            switchSourceRequest = makeSourceSwitchRequest()
-                        },
-                        onClose: closePanel
-                    )
+            case .tracks:
+                PlayerTracksPanel(controller: controller, model: model, isAnime: currentRequest.isAnime, onClose: closePanel)
                     .transition(.opacity)
                     .zIndex(30)
-                case .episodes, .none:
-                    EmptyView()
-                }
+            case .options:
+                PlayerOptionsPanel(
+                    controller: controller,
+                    showStats: $showStats,
+                    onSwitchSource: {
+                        closePanel()
+                        switchSourceRequest = makeSourceSwitchRequest()
+                    },
+                    onClose: closePanel
+                )
+                .transition(.opacity)
+                .zIndex(30)
+            case .party:
+                PlayerWatchPartyPanel(
+                    model: model,
+                    currentPosition: controller.position,
+                    onOpenSettings: {
+                        closePanel()
+                        hideTask?.cancel()
+                        activeSheet = .party
+                    },
+                    onClose: closePanel
+                )
+                .transition(reduceMotion ? .opacity : .move(edge: .trailing).combined(with: .opacity))
+                .zIndex(30)
+            case .episodes, .none:
+                EmptyView()
             }
         }
         .statusBarHidden(!showControls)
         .persistentSystemOverlays(.hidden)
         .preferredColorScheme(.dark)
         .onAppear {
-            brightnessLevel = Double(UIScreen.main.brightness)
-            controller.preferences = model.settings.playerPreferences(isAnime: currentRequest.isAnime)
-            controller.start(request: currentRequest, client: model.client)
-            if model.watchParty.isInParty {
-                model.watchParty.attachPlayer(controller, videoId: currentRequest.videoId)
+            brightnessLevel = PlayerSceneUtilities.screenBrightness
+            var prefs = model.settings.playerPreferences(isAnime: currentRequest.isAnime)
+            prefs.seekStep = seekStep
+            prefs.seekPreviews = model.settings.seekPreviews
+            prefs.subtitleDelay = UserDefaults.standard.double(forKey: "polarity.prefs.subtitleDelay")
+            controller.preferences = prefs
+            controller.tune = PlayerTuneState.loadSaved()
+            controller.onRequestNextEpisode = {
+                if let nextEp = currentRequest.nextEpisode {
+                    autoAdvancedInRow = 0
+                    autoAdvance(to: nextEp)
+                }
+            }
+            if let autoReq = autoResolveRequest {
+                resolveAndStart(autoReq, preferredBingeGroup: nil, fresh: true)
+            } else {
+                controller.start(request: currentRequest, client: model.client)
+                if model.watchParty.isInParty {
+                    model.watchParty.attachPlayer(controller, videoId: currentRequest.videoId)
+                    lastSeenPartyChatId = model.watchParty.state?.chat.last?.id
+                }
+                scrobble(action: .start)
             }
             gameController.onAction = { action in
                 handleExternalAction(action)
             }
             gameController.start()
-            scrobble(action: .start)
             scheduleAutoHide()
         }
         .onDisappear {
+            resolveTask?.cancel()
             hideTask?.cancel()
+            dragHudTask?.cancel()
+            swipeSeekFadeTask?.cancel()
+            partyToastTask?.cancel()
+            toastTask?.cancel()
+            lockChipTask?.cancel()
+            gameController.onAction = nil
             gameController.stop()
             scrobble(action: .stop)
             model.watchParty.detachPlayer()
             controller.close()
         }
+        .onReceive(NotificationCenter.default.publisher(for: UIScreen.brightnessDidChangeNotification)) { _ in
+            if !isDraggingBrightnessRail && panAxis != .brightness {
+                brightnessLevel = PlayerSceneUtilities.screenBrightness
+            }
+        }
+        .sensoryFeedback(.impact(weight: .light, intensity: 0.6), trigger: swipeSeekEdgeBumps)
+        .task(id: showStats) {
+            guard showStats else {
+                statsSnapshot = nil
+                return
+            }
+            while !Task.isCancelled && showStats {
+                statsSnapshot = controller.collectStats()
+                try? await Task.sleep(for: .seconds(1))
+            }
+        }
         .focusable()
         .onKeyPress(.space) {
+            if touchLocked { revealUnlockChip(); return .handled }
             controller.togglePause()
             return .handled
         }
         .onKeyPress(.leftArrow) {
+            if touchLocked { revealUnlockChip(); return .handled }
             triggerSeek(direction: .back)
             return .handled
         }
         .onKeyPress(.rightArrow) {
+            if touchLocked { revealUnlockChip(); return .handled }
             triggerSeek(direction: .forward)
             return .handled
         }
         .onKeyPress(.upArrow) {
-            controller.setVolume(min(150, controller.volume + 10))
+            if touchLocked { revealUnlockChip(); return .handled }
+            stepVolume(by: 10)
             return .handled
         }
         .onKeyPress(.downArrow) {
-            controller.setVolume(max(0, controller.volume - 10))
+            if touchLocked { revealUnlockChip(); return .handled }
+            stepVolume(by: -10)
             return .handled
         }
         .onKeyPress(.escape) {
-            if panel != nil {
+            if touchLocked {
+                revealUnlockChip()
+            } else if panel != nil {
                 closePanel()
             } else {
                 controller.close()
@@ -224,25 +473,97 @@ struct PlayerView: View {
             }
             return .handled
         }
-        .onKeyPress(characters: CharacterSet(charactersIn: "mMpP")) { press in
+        .onKeyPress(characters: CharacterSet(charactersIn: "mMpPiIsS")) { press in
+            if touchLocked { revealUnlockChip(); return .handled }
             let ch = press.characters.lowercased()
             if ch == "m" {
                 toggleMute()
                 return .handled
             } else if ch == "p" {
-                activeSheet = .party
+                if model.watchParty.isInParty {
+                    if panel == .party {
+                        closePanel()
+                    } else {
+                        openPanel(.party)
+                    }
+                } else {
+                    hideTask?.cancel()
+                    activeSheet = .party
+                }
+                return .handled
+            } else if ch == "i" {
+                showStats.toggle()
+                return .handled
+            } else if ch == "s", controller.activeSkip != nil {
+                controller.skipActiveSegment()
                 return .handled
             }
             return .ignored
         }
         .onChange(of: controller.paused) { _, isPaused in
             scrobble(action: isPaused ? .pause : .start)
+            if isPaused {
+                hideTask?.cancel()
+            } else if showControls {
+                scheduleAutoHide()
+            }
+        }
+        .onChange(of: controller.ended) { _, didEnd in
+            if didEnd {
+                scrobble(action: .stop)
+                maybeShowPostWatchRating()
+            }
+        }
+        .onChange(of: controller.buffering) { _, isBuffering in
+            if !isBuffering && !isResolvingSources && showControls && !controller.paused {
+                scheduleAutoHide()
+            }
+        }
+        .onChange(of: controller.activeSource) { _, nextSource in
+            if let nextSource, !nextSource.url.isEmpty, nextSource.url != currentRequest.source.url {
+                currentRequest = currentRequest.withSource(nextSource)
+            }
         }
         .onChange(of: model.watchParty.isInParty) { _, active in
             if active {
                 model.watchParty.attachPlayer(controller, videoId: currentRequest.videoId)
+                lastSeenPartyChatId = model.watchParty.state?.chat.last?.id
             } else {
                 model.watchParty.detachPlayer()
+                partyToastTask?.cancel()
+                ephemeralPartyChat = nil
+                lastSeenPartyChatId = nil
+                if panel == .party {
+                    panel = nil
+                }
+            }
+        }
+        .onChange(of: model.watchParty.state?.chat.last?.id) { _, latestId in
+            guard let latestId,
+                  latestId != lastSeenPartyChatId,
+                  let party = model.watchParty.state,
+                  !party.quiet,
+                  panel != .party,
+                  let msg = party.chat.last
+            else {
+                lastSeenPartyChatId = latestId
+                return
+            }
+            lastSeenPartyChatId = latestId
+            partyToastTask?.cancel()
+            if reduceMotion {
+                ephemeralPartyChat = msg
+            } else {
+                withAnimation(.easeOut(duration: 0.2)) { ephemeralPartyChat = msg }
+            }
+            partyToastTask = Task { @MainActor in
+                try? await Task.sleep(for: .milliseconds(4500))
+                guard !Task.isCancelled else { return }
+                if reduceMotion {
+                    ephemeralPartyChat = nil
+                } else {
+                    withAnimation(.easeOut(duration: 0.25)) { ephemeralPartyChat = nil }
+                }
             }
         }
         .onChange(of: controller.upNextRemaining) { _, remaining in
@@ -257,9 +578,20 @@ struct PlayerView: View {
             next.playbackSpeed = speed
             model.saveSettings(next)
         }
+        .onChange(of: activeSheet) { _, sheet in
+            if sheet != nil {
+                hideTask?.cancel()
+            } else {
+                scheduleAutoHide()
+            }
+        }
         .overlay {
             if askingStillWatching {
                 stillWatchingPrompt
+                    .transition(.opacity)
+                    .zIndex(60)
+            } else if controller.sleepTimerEnded {
+                sleepEndedOverlay
                     .transition(.opacity)
                     .zIndex(60)
             }
@@ -278,8 +610,7 @@ struct PlayerView: View {
             }
             .presentationDetents([.medium, .large])
             .presentationDragIndicator(.visible)
-            .preferredColorScheme(.dark)
-            .tint(PolarColors.accent)
+            .preferredColorScheme(model.settings.resolvedColorScheme)
         }
         .fullScreenCover(item: $switchSourceRequest) { req in
             SourcesOverlayView(
@@ -288,6 +619,16 @@ struct PlayerView: View {
                 currentSourceURL: currentRequest.source.url
             ) { chosen in
                 switchSourceRequest = nil
+                resolveTask?.cancel()
+                resolveTask = nil
+                isResolvingSources = false
+                resolveError = nil
+                let sameVideo = req.videoId == currentRequest.videoId
+                let hadNoSource = currentRequest.source.url.isEmpty
+                if !sameVideo && !hadNoSource {
+                    controller.saveProgressNow()
+                    scrobble(action: .stop)
+                }
                 let nextReq = PlaybackSessionRequest(
                     card: req.card,
                     videoId: req.videoId,
@@ -296,37 +637,38 @@ struct PlayerView: View {
                     episode: req.episode,
                     episodeTitle: req.episodeTitle,
                     source: chosen,
-                    resumeAt: req.videoId == currentRequest.videoId ? max(0, controller.position) : 0,
+                    resumeAt: (sameVideo && !hadNoSource) ? max(0, controller.position) : req.resumeAt,
                     episodes: currentRequest.episodes,
-                    isAnime: currentRequest.isAnime
+                    isAnime: currentRequest.isAnime,
+                    runtimeSec: req.runtimeSec ?? currentRequest.runtimeSec
                 )
-                let sameVideo = req.videoId == currentRequest.videoId
                 currentRequest = nextReq
-                controller.start(request: nextReq, client: model.client, fresh: !sameVideo)
+                controller.start(request: nextReq, client: model.client, fresh: !sameVideo || hadNoSource)
+                if !sameVideo || hadNoSource {
+                    scrobble(action: .start)
+                    if model.watchParty.isInParty {
+                        if !sameVideo {
+                            model.watchParty.notifyMediaChanged(media: currentPartyMedia, position: 0, paused: false)
+                        }
+                        model.watchParty.attachPlayer(controller, videoId: nextReq.videoId)
+                        lastSeenPartyChatId = model.watchParty.state?.chat.last?.id
+                    }
+                }
             }
         }
     }
 
     // MARK: Gesture Layer
 
-    /// The clock under the timeline's end (the elapsed time is under its start).
+    /// Single inline clock to the right of the Netflix scrubber (no leading `-` in default remaining mode).
     private var trailingClock: String {
-        let remaining = max(0, controller.duration - displayedPosition)
-        switch model.settings.timeDisplay {
-        case "elapsed", "total": return PlaybackTimeFormat.clock(controller.duration)
-        case "endsAt": return clockText
-        default: return "-" + PlaybackTimeFormat.clock(remaining)
-        }
-    }
-
-    private var clockText: String {
         let remaining = max(0, controller.duration - displayedPosition)
         switch model.settings.timeDisplay {
         case "elapsed", "total":
             return "\(PlaybackTimeFormat.clock(displayedPosition)) / \(PlaybackTimeFormat.clock(controller.duration))"
         case "endsAt":
             guard controller.duration > 0 else { return PlaybackTimeFormat.clock(remaining) }
-            let end = Date().addingTimeInterval(remaining / max(controller.speed, 0.1))
+            let end = Date().addingTimeInterval(remaining / max(controller.effectiveSpeed, 0.1))
             return "Ends at \(end.formatted(date: .omitted, time: .shortened))"
         default:
             return PlaybackTimeFormat.clock(remaining)
@@ -346,65 +688,220 @@ struct PlayerView: View {
         Color.clear
             .contentShape(Rectangle())
             .onTapGesture(count: 2) { location in
-                guard !touchLocked else { return }
-                triggerSeek(direction: location.x < size.width / 2 ? .back : .forward)
+                guard !touchLocked else {
+                    revealUnlockChip()
+                    return
+                }
+                let dir: SkipTransportButton.Direction = location.x < size.width / 2 ? .back : .forward
+                triggerSeek(direction: dir, withRipple: true)
             }
             .onTapGesture(count: 1) {
                 autoAdvancedInRow = 0
-                guard !touchLocked else { return }
+                if touchLocked {
+                    revealUnlockChip()
+                    return
+                }
                 if panel == .speed {
                     closePanel()
                     return
                 }
-                withAnimation(.easeOut(duration: 0.2)) {
+                if reduceMotion {
                     showControls.toggle()
+                } else {
+                    withAnimation(.easeOut(duration: 0.2)) {
+                        showControls.toggle()
+                    }
                 }
                 if showControls {
                     scheduleAutoHide()
+                } else {
+                    hideTask?.cancel()
                 }
             }
             .gesture(
-                DragGesture(minimumDistance: 24)
+                DragGesture(minimumDistance: 14)
                     .onChanged { value in
-                        guard !touchLocked else { return }
-                        let absY = abs(value.translation.height)
-                        let absX = abs(value.translation.width)
-                        guard absY > absX else { return }
-                        let deltaFraction = Double(-value.translation.height) / max(Double(size.height) * 0.6, 200)
-                        if value.startLocation.x < size.width * 0.45 {
-                            let base = dragStartValue ?? brightnessLevel
-                            if dragStartValue == nil { dragStartValue = base }
-                            let next = min(max(base + deltaFraction, 0.0), 1.0)
+                        guard !touchLocked, !holdingFastSpeed, panel == nil else { return }
+                        if panAxis == nil {
+                            // Exclude system edges (Control Center, home indicator, portrait back-swipe).
+                            let start = value.startLocation
+                            guard start.y >= 48, start.y <= size.height - 44 else { return }
+                            let isPortrait = size.height > size.width
+                            if isPortrait && (start.x < 20 || start.x > size.width - 20) { return }
+
+                            let absX = abs(value.translation.width)
+                            let absY = abs(value.translation.height)
+                            guard hypot(absX, absY) >= 14 else { return }
+
+                            if absX > absY * 1.25 && controller.duration > 0 {
+                                panAxis = .seek
+                                swipeSeekFadeTask?.cancel()
+                                swipeSeekOrigin = controller.position
+                                swipeSeekLockDx = value.translation.width
+                                swipeSeekWasPlaying = !controller.paused
+                                swipeSeekTarget = controller.position
+                                swipeSeekDelta = 0
+                                swipeSeekBackward = value.translation.width < 0
+                                swipeSeekAtEdge = false
+                                lastSwipePreviewTime = controller.position
+                                lastSwipePreviewAt = .now
+                                isHorizontalSeeking = true
+                                if swipeSeekWasPlaying {
+                                    controller.setPaused(true)
+                                }
+                                if showControls {
+                                    if reduceMotion {
+                                        showControls = false
+                                    } else {
+                                        withAnimation(.easeOut(duration: 0.14)) { showControls = false }
+                                    }
+                                }
+                                if reduceMotion {
+                                    showSwipeSeekHud = true
+                                } else {
+                                    withAnimation(.easeOut(duration: 0.12)) { showSwipeSeekHud = true }
+                                }
+                                hapticCount += 1
+                            } else if absY > absX * 1.25 {
+                                if start.x < size.width * 0.45 {
+                                    panAxis = .brightness
+                                    brightnessLevel = PlayerSceneUtilities.screenBrightness
+                                    dragStartValue = brightnessLevel
+                                } else if start.x > size.width * 0.55 {
+                                    panAxis = .volume
+                                    let maxVol = controller.engineKind == .libmpv ? 150.0 : 100.0
+                                    dragStartValue = min(controller.volume, maxVol) / maxVol
+                                } else {
+                                    return
+                                }
+                            } else {
+                                return
+                            }
+                        }
+
+                        guard let axis = panAxis else { return }
+                        switch axis {
+                        case .seek:
+                            let dx = Double(value.translation.width - swipeSeekLockDx)
+                            let absDx = abs(dx)
+                            let sign: Double = dx >= 0 ? 1.0 : -1.0
+                            let rawDelta: Double
+                            if absDx <= 160.0 {
+                                rawDelta = dx / 24.0
+                            } else {
+                                rawDelta = sign * (160.0 / 24.0 + pow((absDx - 160.0) / 140.0, 1.35) * 12.0)
+                            }
+                            let target = min(max(swipeSeekOrigin + rawDelta, 0), controller.duration)
+                            let clampedDelta = target - swipeSeekOrigin
+                            let hitEdge = (swipeSeekOrigin + rawDelta) <= 0 || (swipeSeekOrigin + rawDelta) >= controller.duration
+                            if hitEdge && !swipeSeekAtEdge {
+                                swipeSeekEdgeBumps += 1
+                            }
+                            swipeSeekAtEdge = hitEdge
+                            swipeSeekTarget = target
+                            swipeSeekDelta = clampedDelta
+                            if clampedDelta < -0.4 {
+                                swipeSeekBackward = true
+                            } else if clampedDelta > 0.4 {
+                                swipeSeekBackward = false
+                            }
+
+                            let now = ContinuousClock.now
+                            if now - lastSwipePreviewAt >= .milliseconds(180),
+                               abs(target - lastSwipePreviewTime) >= 1.0 {
+                                lastSwipePreviewAt = now
+                                lastSwipePreviewTime = target
+                                controller.seekPreview(to: target)
+                            }
+                        case .brightness:
+                            guard let base = dragStartValue else { return }
+                            let deltaFraction = Double(-value.translation.height) / max(Double(size.height) * 0.58, 190)
+                            let next = min(max(base + deltaFraction, 0.02), 1.0)
                             brightnessLevel = next
-                            UIScreen.main.brightness = CGFloat(next)
+                            PlayerSceneUtilities.setScreenBrightness(next)
                             showLevelHud(DragHud(kind: .brightness, fraction: next))
-                        } else if value.startLocation.x > size.width * 0.55 {
-                            let base = dragStartValue ?? (controller.volume / 150.0)
-                            if dragStartValue == nil { dragStartValue = base }
+                        case .volume:
+                            guard let base = dragStartValue else { return }
+                            let deltaFraction = Double(-value.translation.height) / max(Double(size.height) * 0.58, 190)
                             let next = min(max(base + deltaFraction, 0.0), 1.0)
-                            controller.setVolume(next * 150.0)
+                            let maxVol = controller.engineKind == .libmpv ? 150.0 : 100.0
+                            controller.setVolume(next * maxVol)
                             showLevelHud(DragHud(kind: .volume, fraction: next))
                         }
                     }
                     .onEnded { _ in
+                        let endedAxis = panAxis
+                        panAxis = nil
                         dragStartValue = nil
-                        releaseLevelHud()
+                        if endedAxis == .seek {
+                            let finalTarget = swipeSeekTarget
+                            let resumeAfter = swipeSeekWasPlaying
+                            isHorizontalSeeking = false
+                            swipeSeekAtEdge = false
+                            controller.seek(to: finalTarget)
+                            if resumeAfter {
+                                controller.setPaused(false)
+                            }
+                            swipeSeekFadeTask?.cancel()
+                            swipeSeekFadeTask = Task { @MainActor in
+                                try? await Task.sleep(for: .milliseconds(200))
+                                guard !Task.isCancelled, !isHorizontalSeeking else { return }
+                                if reduceMotion {
+                                    showSwipeSeekHud = false
+                                } else {
+                                    withAnimation(.easeOut(duration: 0.22)) {
+                                        showSwipeSeekHud = false
+                                    }
+                                }
+                            }
+                        } else if endedAxis != nil {
+                            releaseLevelHud()
+                        }
+                    }
+            )
+            .simultaneousGesture(
+                LongPressGesture(minimumDuration: 0.45, maximumDistance: 14)
+                    .sequenced(before: DragGesture(minimumDistance: 0))
+                    .onChanged { value in
+                        guard !touchLocked,
+                              panel == nil,
+                              !controller.paused,
+                              !model.watchParty.isInParty
+                        else { return }
+                        if case .second(true, _) = value, !holdingFastSpeed {
+                            holdingFastSpeed = true
+                            controller.setTemporarySpeed(2.0)
+                            hapticCount += 1
+                            if showControls {
+                                showControls = false
+                            }
+                        }
+                    }
+                    .onEnded { _ in
+                        if holdingFastSpeed {
+                            holdingFastSpeed = false
+                            controller.setTemporarySpeed(nil)
+                        }
                     }
             )
             .simultaneousGesture(
                 MagnifyGesture()
                     .onEnded { value in
-                        guard !touchLocked else { return }
+                        guard !touchLocked, panel == nil else { return }
+                        guard value.magnification > 1.08 || value.magnification < 0.92 else { return }
+                        let fill = value.magnification > 1.08
                         var next = controller.tune
-                        next.zoomFill = value.magnification > 1.05
+                        next.zoomFill = fill
+                        next.aspectMode = fill ? .fill : .fit
                         controller.applyTune(next)
                         hapticCount += 1
+                        showToast(fill ? "Zoom to Fill" : "Fit to Screen")
                     }
             )
             .sensoryFeedback(.impact(flexibility: .soft), trigger: hapticCount)
     }
 
-    private func triggerSeek(direction: SkipTransportButton.Direction) {
+    private func triggerSeek(direction: SkipTransportButton.Direction, withRipple: Bool = false) {
         let delta = direction == .back ? -Double(seekStep) : Double(seekStep)
         controller.seek(by: delta)
         hapticCount += 1
@@ -413,6 +910,10 @@ struct PlayerView: View {
         } else {
             forwardKick += 1
         }
+        if withRipple && !reduceMotion {
+            rippleSide = direction
+            rippleID += 1
+        }
         if showControls {
             scheduleAutoHide()
         }
@@ -420,55 +921,79 @@ struct PlayerView: View {
 
     // MARK: Netflix / Polarity Controls Overlay
 
-    private var controlsOverlay: some View {
+    /// Full edge-to-edge HUD vignette scrim extending behind the Dynamic Island, safe areas, and home indicator.
+    private var controlsScrim: some View {
         ZStack {
-            // Soft top & bottom gradient scrims
+            Color.black.opacity(0.30)
             VStack(spacing: 0) {
                 LinearGradient(
-                    colors: [Color.black.opacity(0.74), .clear],
+                    colors: [Color.black.opacity(0.68), .clear],
                     startPoint: .top,
                     endPoint: .bottom
                 )
-                .frame(height: 112)
-                .ignoresSafeArea(edges: .top)
+                .frame(height: 120)
 
-                Spacer()
+                Spacer(minLength: 0)
 
                 LinearGradient(
-                    colors: [.clear, Color.black.opacity(0.84)],
+                    colors: [.clear, Color.black.opacity(0.78)],
                     startPoint: .top,
                     endPoint: .bottom
                 )
                 .frame(height: 150)
-                .ignoresSafeArea(edges: .bottom)
             }
-            .allowsHitTesting(false)
+        }
+        .ignoresSafeArea()
+        .allowsHitTesting(false)
+    }
 
+    private func transportSpacing(for width: CGFloat, compact: Bool) -> CGFloat {
+        compact ? max(28, min(width * 0.10, 44)) : max(108, min(width * 0.19, 196))
+    }
+
+    private func controlsOverlay(size: CGSize, compact: Bool) -> some View {
+        let transportGap = transportSpacing(for: size.width, compact: compact)
+        let brightnessTrackH = min(max(size.height * 0.34, 104), 148)
+        return ZStack {
             VStack(spacing: 0) {
-                // Top Bar: clean borderless X + Title on left; Watch Party, AirPlay, Tune, Lock on right
-                HStack(spacing: 14) {
+                // Top Bar: clean borderless X + Title on left; Watch Party, AirPlay, PiP, Rotate, Options, Lock on right
+                HStack(spacing: compact ? 0 : 8) {
                     Button {
                         controller.close()
                         dismiss()
                     } label: {
                         Image(systemName: "xmark")
-                            .font(.polar(20, weight: .medium))
+                            .font(.polar(19, weight: .medium))
                             .foregroundStyle(.white)
                             .frame(width: 44, height: 44)
                             .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
+                    .accessibilityLabel("Close player")
                     .accessibilityIdentifier("player.close")
 
-                    Text(formattedHeaderTitle)
-                        .font(.polar(15, weight: .semibold))
-                        .foregroundStyle(.white)
-                        .lineLimit(1)
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text(formattedHeaderTitle)
+                            .font(.polar(compact ? 14.5 : 16, weight: .semibold))
+                            .foregroundStyle(.white)
+                            .lineLimit(1)
+                        if let sleepRem = controller.sleepTimerRemainingSeconds, controller.sleepTimerChoice != .off {
+                            Label(PlaybackTimeFormat.clock(Double(sleepRem)), systemImage: "moon.zzz.fill")
+                                .font(.polar(11, weight: .semibold).monospacedDigit())
+                                .foregroundStyle(.white.opacity(0.82))
+                        }
+                    }
+                    .padding(.leading, 4)
 
-                    Spacer()
+                    Spacer(minLength: 4)
 
                     Button {
-                        activeSheet = .party
+                        if model.watchParty.isInParty {
+                            openPanel(.party)
+                        } else {
+                            hideTask?.cancel()
+                            activeSheet = .party
+                        }
                     } label: {
                         if let party = model.watchParty.state {
                             HStack(spacing: 5) {
@@ -484,9 +1009,11 @@ struct PlayerView: View {
                             .padding(.horizontal, 10)
                             .padding(.vertical, 6)
                             .background(Color.white.opacity(0.14), in: Capsule())
+                            .frame(minHeight: 44)
+                            .contentShape(Rectangle())
                         } else {
                             Image(systemName: "person.2")
-                                .font(.polar(18, weight: .medium))
+                                .font(.polar(19, weight: .regular))
                                 .foregroundStyle(.white)
                                 .frame(width: 44, height: 44)
                                 .contentShape(Rectangle())
@@ -495,14 +1022,44 @@ struct PlayerView: View {
                     .buttonStyle(.plain)
                     .accessibilityLabel("Watch Party")
 
-                    AirPlayRoutePicker()
+                    AirPlayRoutePicker(activeColor: model.settings.resolvedAccentColor)
                         .frame(width: 44, height: 44)
+
+                    if controller.isPiPSupported {
+                        Button {
+                            controller.togglePictureInPicture()
+                        } label: {
+                            Image(systemName: controller.isPiPActive ? "pip.exit" : "pip.enter")
+                                .font(.polar(19, weight: .regular))
+                                .foregroundStyle(.white)
+                                .frame(width: 44, height: 44)
+                                .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel(controller.isPiPActive ? "Exit Picture in Picture" : "Picture in Picture")
+                    }
+
+                    if PlayerSceneUtilities.isPhone {
+                        let landscape = size.width > size.height
+                        Button {
+                            PlayerSceneUtilities.requestOrientation(landscape: !landscape)
+                            scheduleAutoHide()
+                        } label: {
+                            Image(systemName: landscape ? "rectangle.portrait.rotate" : "rectangle.landscape.rotate")
+                                .font(.polar(17.5, weight: .regular))
+                                .foregroundStyle(.white)
+                                .frame(width: 44, height: 44)
+                                .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel(landscape ? "Rotate to Portrait" : "Rotate to Landscape")
+                    }
 
                     Button {
                         openPanel(.options)
                     } label: {
                         Image(systemName: "slider.horizontal.3")
-                            .font(.polar(18, weight: .medium))
+                            .font(.polar(19, weight: .regular))
                             .foregroundStyle(.white)
                             .frame(width: 44, height: 44)
                             .contentShape(Rectangle())
@@ -511,11 +1068,10 @@ struct PlayerView: View {
                     .accessibilityLabel("Options")
 
                     Button {
-                        touchLocked = true
-                        showControls = false
+                        lockControls()
                     } label: {
                         Image(systemName: "lock.open")
-                            .font(.polar(18, weight: .medium))
+                            .font(.polar(19, weight: .regular))
                             .foregroundStyle(.white)
                             .frame(width: 44, height: 44)
                             .contentShape(Rectangle())
@@ -523,19 +1079,47 @@ struct PlayerView: View {
                     .buttonStyle(.plain)
                     .accessibilityLabel("Lock Controls")
                 }
-                .padding(.horizontal, 20)
-                .padding(.top, 12)
+                .padding(.horizontal, compact ? 4 : 8)
+                .padding(.top, compact ? 8 : 14)
 
                 Spacer()
 
-                // Center Row: Left vertical brightness rail + Center Netflix/Polarity transport
+                // Center Row: Netflix ultra-slim left brightness slider aligned to X rail + wide 25%/50%/75% transport
                 ZStack {
-                    HStack(spacing: 56) {
+                    if panel == nil {
+                        HStack {
+                            NetflixVerticalLevelBar(
+                                side: .left,
+                                level: brightnessLevel,
+                                icon: "sun.max",
+                                trackHeight: brightnessTrackH,
+                                onDrag: { next in
+                                    brightnessLevel = next
+                                    PlayerSceneUtilities.setScreenBrightness(next)
+                                },
+                                onDragStateChanged: { dragging in
+                                    isDraggingBrightnessRail = dragging
+                                    if dragging {
+                                        hideTask?.cancel()
+                                    } else {
+                                        scheduleAutoHide()
+                                    }
+                                }
+                            )
+                            Spacer()
+                        }
+                        .padding(.leading, compact ? 4 : 8)
+                    }
+
+                    let centerObstructed = isResolvingSources || resolveError != nil || controller.errorMessage != nil || (controller.buffering && !isHorizontalSeeking)
+                    HStack(spacing: transportGap) {
                         SkipTransportButton(
                             direction: .back,
                             seconds: seekStep,
                             kick: backKick,
-                            onlyWhenActive: false
+                            onlyWhenActive: false,
+                            compact: compact,
+                            kickOffset: compact ? 36 : 48
                         ) {
                             triggerSeek(direction: .back)
                         }
@@ -546,49 +1130,59 @@ struct PlayerView: View {
                             scheduleAutoHide()
                         } label: {
                             Image(systemName: controller.paused ? "play.fill" : "pause.fill")
-                                .font(.polar(46, weight: .regular))
+                                .font(.system(size: compact ? 34 : 38, weight: .regular))
                                 .foregroundStyle(.white)
+                                .offset(x: controller.paused ? 2 : 0)
+                                .shadow(color: .black.opacity(0.45), radius: 6, y: 2)
                                 .frame(width: 76, height: 76)
                                 .contentShape(Rectangle())
                                 .contentTransition(.symbolEffect(.replace))
                         }
                         .buttonStyle(.plain)
+                        .accessibilityLabel(controller.paused ? "Play" : "Pause")
                         .accessibilityIdentifier("player.playpause")
 
                         SkipTransportButton(
                             direction: .forward,
                             seconds: seekStep,
                             kick: forwardKick,
-                            onlyWhenActive: false
+                            onlyWhenActive: false,
+                            compact: compact,
+                            kickOffset: compact ? 36 : 48
                         ) {
                             triggerSeek(direction: .forward)
                         }
                     }
+                    .opacity(centerObstructed ? 0 : 1)
+                    .allowsHitTesting(!centerObstructed)
                 }
 
                 Spacer()
 
-                // Bottom Bar: Inline speed selector (optional) + Scrubber + Borderless action strip
-                VStack(spacing: 12) {
+                // Bottom Bar: Netflix inline scrubber + centered monochrome action strip
+                VStack(spacing: 4) {
                     scrubberRow
 
                     bottomActionRow
                 }
                 .opacity(panel == .speed ? 0 : 1)
                 .allowsHitTesting(panel != .speed)
-                .padding(.horizontal, 22)
-                .padding(.bottom, 16)
+                .padding(.horizontal, compact ? 16 : 20)
+                .padding(.bottom, compact ? 8 : 10)
             }
         }
     }
 
-    private var hiddenSkipLayer: some View {
-        HStack(spacing: 140) {
+    private func hiddenSkipLayer(size: CGSize, compact: Bool) -> some View {
+        let transportGap = transportSpacing(for: size.width, compact: compact)
+        return HStack(spacing: 76 + transportGap * 2) {
             SkipTransportButton(
                 direction: .back,
                 seconds: seekStep,
                 kick: backKick,
-                onlyWhenActive: true
+                onlyWhenActive: true,
+                compact: compact,
+                kickOffset: compact ? 36 : 48
             ) {
                 triggerSeek(direction: .back)
             }
@@ -597,7 +1191,9 @@ struct PlayerView: View {
                 direction: .forward,
                 seconds: seekStep,
                 kick: forwardKick,
-                onlyWhenActive: true
+                onlyWhenActive: true,
+                compact: compact,
+                kickOffset: compact ? 36 : 48
             ) {
                 triggerSeek(direction: .forward)
             }
@@ -605,14 +1201,17 @@ struct PlayerView: View {
         .allowsHitTesting(false)
     }
 
-    // MARK: Sleek Scrubber with Remaining Time Inline
+    // MARK: Sleek Scrubber with Buffered Range, Chapters, Segments & Preview Thumbnails
 
-    /// The timeline, as Apple's players draw it (`PlayerScrubber`): dragging previews the position; letting go
-    /// seeks.
     private var scrubberRow: some View {
         PlayerScrubber(
             position: min(max(displayedPosition, 0), max(controller.duration, 0)),
             duration: controller.duration,
+            buffered: controller.bufferedPosition,
+            segments: controller.mergedSkipSegments ?? controller.skipSegments,
+            chapters: controller.chapters,
+            seekPreviews: controller.seekPreviews,
+            showPreviews: model.settings.seekPreviews,
             step: Double(seekStep),
             trailing: trailingClock,
             onTrailingTap: cycleTimeDisplay,
@@ -633,7 +1232,6 @@ struct PlayerView: View {
 
     // MARK: Clean Borderless Bottom Action Strip (Netflix / Polarity style)
 
-    /// One of the strip's actions: its icon, its full and short names, and whether it's in use.
     private struct BottomAction: Identifiable {
         let id: String
         let icon: String
@@ -658,6 +1256,7 @@ struct PlayerView: View {
         }
         list.append(BottomAction(id: "tracks", icon: "captions.bubble", title: "Audio & Subtitles", short: "Audio & Subs") { openPanel(.tracks) })
         list.append(BottomAction(id: "sources", icon: "square.stack.3d.up", title: "Sources", short: "Sources") {
+            hideTask?.cancel()
             switchSourceRequest = makeSourceSwitchRequest()
         })
         if let nextEp = currentRequest.nextEpisode {
@@ -666,8 +1265,6 @@ struct PlayerView: View {
         return list
     }
 
-    /// Speed, Episodes, Audio & Subtitles, Sources and Next Episode, centred under the timeline as Netflix's
-    /// are: full names when they fit, then short ones, then each name under its icon (a phone held upright).
     private var bottomActionRow: some View {
         let actions = bottomActions
         return ViewThatFits(in: .horizontal) {
@@ -688,14 +1285,14 @@ struct PlayerView: View {
 
     private func inlineAction(_ action: BottomAction, title: String) -> some View {
         Button(action: action.run) {
-            HStack(spacing: 7) {
+            HStack(spacing: 8) {
                 Image(systemName: action.icon)
-                    .font(.polar(16, weight: .medium))
+                    .font(.polar(18.5, weight: .regular))
                 Text(title)
-                    .font(.polar(13.5, weight: .semibold))
+                    .font(.polar(14, weight: action.active ? .bold : .semibold))
                     .contentTransition(.numericText())
             }
-            .foregroundStyle(action.active ? PolarColors.accent : .white.opacity(0.92))
+            .foregroundStyle(action.active ? .white : .white.opacity(0.92))
             .fixedSize()
             .frame(minHeight: 44)
             .contentShape(Rectangle())
@@ -708,15 +1305,15 @@ struct PlayerView: View {
         Button(action: action.run) {
             VStack(spacing: 5) {
                 Image(systemName: action.icon)
-                    .font(.polar(18, weight: .medium))
+                    .font(.polar(18.5, weight: .regular))
                     .frame(height: 22)
                 Text(action.short)
-                    .font(.polar(11, weight: .semibold))
+                    .font(.polar(11, weight: action.active ? .bold : .semibold))
                     .lineLimit(1)
                     .minimumScaleFactor(0.8)
                     .contentTransition(.numericText())
             }
-            .foregroundStyle(action.active ? PolarColors.accent : .white.opacity(0.92))
+            .foregroundStyle(action.active ? .white : .white.opacity(0.92))
             .frame(maxWidth: .infinity, minHeight: 48)
             .contentShape(Rectangle())
         }
@@ -724,7 +1321,7 @@ struct PlayerView: View {
         .accessibilityLabel(action.title)
     }
 
-    // MARK: Watch Party HUD & Scrobbling
+    // MARK: Watch Party Chat, Reactions & Sync HUD
 
     private var currentPartyMedia: PartyMediaInfo {
         let label = currentRequest.subtitle.map { "\($0) · \(currentRequest.card.name)" } ?? currentRequest.card.name
@@ -739,72 +1336,100 @@ struct PlayerView: View {
     }
 
     @ViewBuilder
-    private var watchPartyHudOverlay: some View {
-        if let party = model.watchParty.state, !touchLocked, !showingEpisodesOverlay {
-            VStack(alignment: .leading, spacing: 8) {
+    private func watchPartyHudOverlay(compact: Bool) -> some View {
+        if let party = model.watchParty.state, !touchLocked, !showingEpisodesOverlay, panel == nil {
+            VStack(alignment: .trailing, spacing: 6) {
                 HStack(alignment: .top) {
-                    VStack(alignment: .leading, spacing: 6) {
+                    Spacer(minLength: 0)
+
+                    // Ephemeral Watch Party status, reactions, and brief chat toasts cleanly tucked top-right
+                    // (zero collision with the left brightness rail or center transport).
+                    VStack(alignment: .trailing, spacing: 6) {
                         if let pb = party.playback, pb.held {
-                            Label("Waiting for everyone to load…", systemImage: "hourglass")
-                                .font(.polar(.caption, weight: .semibold))
+                            Label("Waiting for everyone…", systemImage: "hourglass")
+                                .font(.polar(12, weight: .semibold))
                                 .foregroundStyle(.white)
-                                .padding(.horizontal, 12)
-                                .padding(.vertical, 7)
-                                .polarGlass(in: Capsule())
+                                .padding(.horizontal, 11)
+                                .padding(.vertical, 6)
+                                .polarGlass(in: Capsule(), onArtwork: true)
+                                .allowsHitTesting(false)
                         }
 
-                        if let me = party.members.first(where: \.isMe), let behind = me.behindSeconds {
+                        if let me = party.members.first(where: \.isMe), let behind = me.behindSeconds, behind > 0 {
                             Button {
                                 model.watchParty.syncNow()
+                                hapticCount += 1
                             } label: {
-                                Label("\(behind)s behind · Sync Now", systemImage: "arrow.triangle.2.circlepath")
-                                    .font(.polar(.caption, weight: .semibold))
+                                Label("\(behind)s behind · Sync", systemImage: "arrow.triangle.2.circlepath")
+                                    .font(.polar(12, weight: .semibold))
                                     .foregroundStyle(.white)
                             }
                             .buttonStyle(PolarGlassButtonStyle())
                         }
 
-                        ForEach(party.notes, id: \.id) { note in
-                            Text(note.system ? note.text : "\(note.authorName ?? "Someone") \(note.text)")
-                                .font(.polar(.caption, weight: .medium))
-                                .foregroundStyle(.white)
-                                .padding(.horizontal, 10)
-                                .padding(.vertical, 5)
-                                .polarGlass(in: Capsule())
-                        }
-                    }
-
-                    Spacer()
-
-                    if !party.reactions.isEmpty {
-                        VStack(alignment: .trailing, spacing: 4) {
-                            ForEach(party.reactions.suffix(5), id: \.id) { r in
-                                HStack(spacing: 4) {
-                                    Text(r.emoji)
-                                        .font(.polar(.title2))
-                                    if let who = r.authorName {
-                                        Text(who)
-                                            .font(.polar(.caption2, weight: .semibold))
-                                            .foregroundStyle(.white.opacity(0.85))
+                        if !party.quiet {
+                            if !party.reactions.isEmpty {
+                                VStack(alignment: .trailing, spacing: 4) {
+                                    ForEach(party.reactions.suffix(3), id: \.id) { r in
+                                        HStack(spacing: 5) {
+                                            Text(r.emoji)
+                                                .font(.polar(17))
+                                            if let who = r.authorName {
+                                                Text(who)
+                                                    .font(.polar(11.5, weight: .semibold))
+                                                    .foregroundStyle(.white.opacity(0.88))
+                                                    .lineLimit(1)
+                                            }
+                                        }
+                                        .padding(.horizontal, 9)
+                                        .padding(.vertical, 4)
+                                        .polarGlass(in: Capsule(), onArtwork: true)
                                     }
                                 }
-                                .padding(.horizontal, 8)
-                                .padding(.vertical, 4)
-                                .polarGlass(in: Capsule())
+                                .allowsHitTesting(false)
+                            }
+
+                            if let toast = ephemeralPartyChat {
+                                HStack(spacing: 6) {
+                                    Text(toast.authorName)
+                                        .font(.polar(11.5, weight: .bold))
+                                        .foregroundStyle(.white.opacity(0.78))
+                                    Text(toast.text)
+                                        .font(.polar(12, weight: .medium))
+                                        .foregroundStyle(.white)
+                                        .lineLimit(2)
+                                }
+                                .padding(.horizontal, 11)
+                                .padding(.vertical, 6)
+                                .frame(maxWidth: 230, alignment: .trailing)
+                                .polarGlass(in: RoundedRectangle(cornerRadius: 12, style: .continuous), onArtwork: true)
+                                .transition(.opacity)
+                                .allowsHitTesting(false)
+                            }
+
+                            if let note = party.notes.last {
+                                Text(note.system ? note.text : "\(note.authorName ?? "Someone") \(note.text)")
+                                    .font(.polar(11.5, weight: .medium))
+                                    .foregroundStyle(.white.opacity(0.88))
+                                    .padding(.horizontal, 10)
+                                    .padding(.vertical, 5)
+                                    .polarGlass(in: Capsule(), onArtwork: true)
+                                    .allowsHitTesting(false)
                             }
                         }
                     }
                 }
-                .padding(.top, showControls ? 68 : 18)
-                .padding(.horizontal, PolarSpacing.md)
+                .padding(.top, showControls ? (compact ? 58 : 66) : 14)
+                .padding(.trailing, compact ? 12 : 16)
 
-                Spacer()
+                Spacer(minLength: 0)
             }
-            .allowsHitTesting(true)
         }
     }
 
     private func scrobble(action: ScrobbleEventKind) {
+        let autoScrobble = UserDefaults.standard.object(forKey: "polarity.prefs.autoScrobble") as? Bool ?? true
+        guard autoScrobble else { return }
         guard let client = model.client else { return }
         guard !currentRequest.card.id.hasPrefix("local:") else { return }
         let pct = controller.duration > 0 ? min(max((controller.position / controller.duration) * 100.0, 0), 100) : 0
@@ -822,156 +1447,437 @@ struct PlayerView: View {
         }
     }
 
-    // MARK: Floating Overlays (Skip Intro, Up Next, Buffering, Error, Lock)
+    // MARK: Floating Overlays (Skip Intro/Recap/Credits, Sleep Warning, Up Next, Buffering, Error, Lock)
 
     private var floatingActionOverlays: some View {
         VStack {
             Spacer()
             HStack {
                 Spacer()
-                if let skip = controller.activeSkip, !touchLocked, !showingEpisodesOverlay {
-                    Button {
-                        controller.skipActiveSegment()
-                        hapticCount += 1
-                    } label: {
-                        Label(skip.kind.rawValue, systemImage: "forward.end.fill")
-                    }
-                    .buttonStyle(PolarPrimaryPillButtonStyle())
-                    .padding(.trailing, PolarSpacing.md)
-                    .padding(.bottom, showControls ? 112 : 28)
-                    .transition(.move(edge: .trailing).combined(with: .opacity))
-                } else if let remaining = controller.upNextRemaining,
-                          let nextEp = currentRequest.nextEpisode,
-                          !touchLocked,
-                          !showingEpisodesOverlay {
-                    VStack(alignment: .leading, spacing: 8) {
-                        Text("UP NEXT · \(remaining)s")
-                            .font(.polar(.caption2, weight: .bold))
-                            .tracking(0.8)
-                            .foregroundStyle(PolarColors.inkSecondary)
-                        Text("S\(nextEp.season):E\(nextEp.episode) · \(nextEp.title)")
-                            .font(.polar(.subheadline, weight: .semibold))
-                            .foregroundStyle(PolarColors.ink)
-                            .lineLimit(1)
-                        HStack(spacing: 8) {
-                            Button("Play Next") {
-                                controller.cancelUpNext()
-                                autoAdvancedInRow = 0
-                                autoAdvance(to: nextEp)
+                VStack(alignment: .trailing, spacing: 10) {
+                    // Sleep timer final-minute warning
+                    if let rem = controller.sleepTimerRemainingSeconds,
+                       controller.sleepTimerChoice != .off,
+                       rem > 0, rem <= 60,
+                       !touchLocked, !showingEpisodesOverlay {
+                        HStack(spacing: 10) {
+                            Label("Sleeping in \(rem)s", systemImage: "moon.zzz.fill")
+                                .font(.polar(13, weight: .semibold).monospacedDigit())
+                                .foregroundStyle(.white)
+                            Button("+15m") {
+                                controller.extendSleepTimer()
                             }
-                            .buttonStyle(PolarPrimaryPillButtonStyle())
+                            .font(.polar(12.5, weight: .bold))
+                            .foregroundStyle(.black)
+                            .padding(.horizontal, 10)
+                            .frame(minHeight: 32)
+                            .background(Color.white, in: Capsule())
+                            .buttonStyle(.plain)
+
                             Button("Cancel") {
-                                controller.cancelUpNext()
+                                controller.cancelSleepTimer()
                             }
-                            .buttonStyle(PolarGlassButtonStyle())
+                            .font(.polar(12.5, weight: .semibold))
+                            .foregroundStyle(.white)
+                            .padding(.horizontal, 10)
+                            .frame(minHeight: 32)
+                            .background(Color.white.opacity(0.18), in: Capsule())
+                            .buttonStyle(.plain)
                         }
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 10)
+                        .polarGlass(in: Capsule())
                     }
-                    .padding(14)
-                    .polarGlass(in: RoundedRectangle(cornerRadius: 16, style: .continuous))
-                    .padding(.trailing, PolarSpacing.md)
-                    .padding(.bottom, showControls ? 112 : 28)
+
+                    if showingRatingPrompt, !touchLocked, !showingEpisodesOverlay {
+                        ratingPromptCard
+                            .transition(reduceMotion ? .opacity : .move(edge: .trailing).combined(with: .opacity))
+                    } else if let skip = controller.activeSkip, !touchLocked, !showingEpisodesOverlay {
+                        Button {
+                            controller.skipActiveSegment()
+                            hapticCount += 1
+                        } label: {
+                            Label(skip.kind.rawValue, systemImage: "forward.end.fill")
+                        }
+                        .buttonStyle(PolarPrimaryPillButtonStyle())
+                        .transition(reduceMotion ? .opacity : .move(edge: .trailing).combined(with: .opacity))
+                    } else if let remaining = controller.upNextRemaining,
+                              let nextEp = currentRequest.nextEpisode,
+                              !touchLocked,
+                              !showingEpisodesOverlay {
+                        VStack(alignment: .leading, spacing: 8) {
+                            Text("UP NEXT · \(remaining)s")
+                                .font(.polar(.caption2, weight: .bold).monospacedDigit())
+                                .tracking(0.8)
+                                .foregroundStyle(.white.opacity(0.7))
+                            Text("S\(nextEp.season):E\(nextEp.episode) · \(nextEp.title)")
+                                .font(.polar(.subheadline, weight: .semibold))
+                                .foregroundStyle(.white)
+                                .lineLimit(1)
+                            HStack(spacing: 8) {
+                                Button("Play Next") {
+                                    controller.cancelUpNext()
+                                    autoAdvancedInRow = 0
+                                    autoAdvance(to: nextEp)
+                                }
+                                .buttonStyle(PolarPrimaryPillButtonStyle())
+                                Button("Cancel") {
+                                    controller.cancelUpNext()
+                                }
+                                .buttonStyle(PolarGlassButtonStyle())
+                            }
+                        }
+                        .padding(14)
+                        .polarGlass(in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+                    }
                 }
+                .padding(.trailing, PolarSpacing.md)
+                .padding(.bottom, showControls ? 118 : 28)
+            }
+        }
+    }
+
+    private var ratingPromptCard: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack {
+                Label("Rate \(currentRequest.card.name)", systemImage: "star.fill")
+                    .font(.polar(14, weight: .semibold))
+                    .foregroundStyle(.white)
+                    .lineLimit(1)
+                Spacer(minLength: 8)
+                Button {
+                    showingRatingPrompt = false
+                } label: {
+                    Image(systemName: "xmark")
+                        .font(.polar(13, weight: .semibold))
+                        .foregroundStyle(.white.opacity(0.75))
+                        .frame(width: 44, height: 44)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .padding(-10)
+                .accessibilityLabel("Dismiss rating prompt")
+            }
+
+            HStack(spacing: 4) {
+                ForEach(1...10, id: \.self) { score in
+                    Button {
+                        submitPostWatchRating(UInt8(score))
+                    } label: {
+                        Text("\(score)")
+                            .font(.polar(13, weight: .bold).monospacedDigit())
+                            .foregroundStyle(.white)
+                            .frame(width: 28, height: 32)
+                            .background(Color.white.opacity(0.14), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                            .frame(minHeight: 44)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Rate \(score) out of 10")
+                }
+            }
+        }
+        .padding(14)
+        .polarGlass(in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+    }
+
+    private func maybeShowPostWatchRating() {
+        let askRating = UserDefaults.standard.bool(forKey: "polarity.prefs.askRating")
+        guard askRating,
+              model.trackers.contains(where: \.linked),
+              !currentRequest.card.id.hasPrefix("local:"),
+              !ratedVideoIds.contains(currentRequest.videoId)
+        else { return }
+        ratedVideoIds.insert(currentRequest.videoId)
+        if reduceMotion {
+            showingRatingPrompt = true
+        } else {
+            withAnimation(.easeOut(duration: 0.22)) { showingRatingPrompt = true }
+        }
+    }
+
+    private func submitPostWatchRating(_ score: UInt8) {
+        showingRatingPrompt = false
+        hapticCount += 1
+        guard let client = model.client else { return }
+        let kind = currentRequest.card.kind
+        let metaId = currentRequest.card.id
+        Task { @MainActor in
+            let count = await client.trackersRate(kind: kind, metaId: metaId, score10: score)
+            if count > 0 {
+                showToast("Rated \(score)/10")
             }
         }
     }
 
     private var bufferingOverlay: some View {
-        VStack(spacing: 10) {
+        let statusText: String? = isResolvingSources ? resolveStatus : controller.failoverStatus
+        return VStack(spacing: 10) {
             ProgressView()
+                .progressViewStyle(.circular)
                 .tint(.white)
-                .scaleEffect(1.2)
-            if !controller.startupStage.isEmpty {
-                Text(controller.startupStage)
-                    .font(.polar(.caption, weight: .medium))
-                    .foregroundStyle(PolarColors.inkSecondary)
+                .scaleEffect(1.3)
+                .frame(width: 56, height: 56)
+                .background(Color.black.opacity(0.36), in: Circle())
+                .shadow(color: .black.opacity(0.45), radius: 8, y: 2)
+
+            if let statusText, !statusText.isEmpty {
+                Text(statusText)
+                    .font(.polar(13, weight: .medium))
+                    .foregroundStyle(.white.opacity(0.78))
+                    .shadow(color: .black.opacity(0.6), radius: 4, y: 1)
             }
         }
-        .padding(.horizontal, 18)
-        .padding(.vertical, 14)
-        .polarGlass(in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+        .allowsHitTesting(false)
+        .accessibilityLabel(statusText ?? "Loading video")
     }
 
-    private func errorOverlay(_ message: String) -> some View {
+    private func errorOverlay(_ message: String, isResolveError: Bool = false) -> some View {
         VStack(spacing: 14) {
             Image(systemName: "exclamationmark.triangle.fill")
                 .font(.polar(.largeTitle))
                 .foregroundStyle(.orange)
             Text("Playback Problem")
                 .font(.polar(.headline))
-                .foregroundStyle(PolarColors.ink)
+                .foregroundStyle(.white)
             Text(message)
                 .font(.polar(.subheadline))
-                .foregroundStyle(PolarColors.inkSecondary)
+                .foregroundStyle(.white.opacity(0.75))
                 .multilineTextAlignment(.center)
                 .frame(maxWidth: 320)
-            HStack(spacing: 12) {
-                Button("Switch Source") {
-                    switchSourceRequest = makeSourceSwitchRequest()
+
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 10) {
+                    errorActionButtons(isResolveError: isResolveError)
                 }
-                .buttonStyle(PolarPrimaryPillButtonStyle())
-                Button("Close") {
-                    controller.close()
-                    dismiss()
+                VStack(spacing: 10) {
+                    errorActionButtons(isResolveError: isResolveError)
                 }
-                .buttonStyle(PolarGlassButtonStyle())
+            }
+
+            if !isResolveError {
+                Button {
+                    UIPasteboard.general.string = controller.redactedErrorReport()
+                    copiedErrorDetails = true
+                    Task { @MainActor in
+                        try? await Task.sleep(for: .seconds(2))
+                        copiedErrorDetails = false
+                    }
+                } label: {
+                    Label(copiedErrorDetails ? "Copied Details" : "Copy Details", systemImage: copiedErrorDetails ? "checkmark" : "doc.on.doc")
+                        .font(.polar(12.5, weight: .semibold))
+                        .foregroundStyle(.white.opacity(0.75))
+                        .frame(minHeight: 36)
+                }
+                .buttonStyle(.plain)
             }
         }
         .padding(22)
         .polarGlass(in: RoundedRectangle(cornerRadius: 18, style: .continuous))
     }
 
-    private var touchLockOverlay: some View {
-        VStack {
-            HStack {
-                Spacer()
-                Button {
-                    touchLocked = false
-                    showControls = true
-                    scheduleAutoHide()
-                } label: {
-                    Label("Unlock", systemImage: "lock.fill")
-                        .font(.polar(.caption, weight: .semibold))
-                }
-                .buttonStyle(PolarGlassButtonStyle())
-                .padding(PolarSpacing.md)
+    @ViewBuilder
+    private func errorActionButtons(isResolveError: Bool) -> some View {
+        Button(isResolveError ? "Try Again" : "Retry") {
+            if isResolveError {
+                let req = makeSourceSwitchRequest(autoStart: true)
+                resolveAndStart(req, preferredBingeGroup: nil, fresh: true)
+            } else {
+                controller.retryCurrentSource()
             }
-            Spacer()
         }
+        .buttonStyle(PolarPrimaryPillButtonStyle())
+        Button(isResolveError ? "Choose Source" : "Switch Source") {
+            switchSourceRequest = makeSourceSwitchRequest()
+        }
+        .buttonStyle(PolarGlassButtonStyle())
+        Button("Close") {
+            resolveTask?.cancel()
+            controller.close()
+            dismiss()
+        }
+        .buttonStyle(PolarGlassButtonStyle())
+    }
+
+    /// Clean locked screen (`TouchLock.tsx`): video stays unobstructed; a tap reveals Unlock for 3 seconds.
+    private var touchLockOverlay: some View {
+        ZStack {
+            Color.clear
+                .contentShape(Rectangle())
+                .onTapGesture {
+                    revealUnlockChip()
+                }
+
+            if showUnlockChip {
+                VStack {
+                    HStack {
+                        Spacer()
+                        Button {
+                            lockChipTask?.cancel()
+                            touchLocked = false
+                            showUnlockChip = false
+                            showControls = true
+                            scheduleAutoHide()
+                        } label: {
+                            Label("Unlock", systemImage: "lock.fill")
+                                .font(.polar(14, weight: .semibold))
+                        }
+                        .buttonStyle(PolarGlassButtonStyle())
+                        .padding(PolarSpacing.md)
+                        .accessibilityLabel("Unlock player controls")
+                    }
+                    Spacer()
+                }
+                .transition(.opacity)
+            }
+        }
+        .accessibilityLabel("Screen locked")
+    }
+
+    private var sleepEndedOverlay: some View {
+        ZStack {
+            Rectangle().fill(.ultraThinMaterial).overlay(Color.black.opacity(0.82)).ignoresSafeArea()
+            VStack(spacing: 18) {
+                Image(systemName: "moon.zzz.fill")
+                    .font(.polar(36))
+                    .foregroundStyle(.white.opacity(0.9))
+                Text("Sleep Timer Ended")
+                    .font(.polar(24, weight: .bold))
+                    .foregroundStyle(.white)
+                Text(currentRequest.card.name)
+                    .font(.polar(15))
+                    .foregroundStyle(.white.opacity(0.65))
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: 12) { sleepEndedButtons }
+                    VStack(spacing: 10) { sleepEndedButtons }
+                }
+            }
+            .padding(24)
+        }
+    }
+
+    @ViewBuilder
+    private var sleepEndedButtons: some View {
+        Button {
+            controller.dismissSleepTimerEnded(resume: true)
+        } label: {
+            Text("Resume Watching")
+                .font(.polar(16, weight: .semibold))
+                .foregroundStyle(.black)
+                .padding(.horizontal, 22)
+                .frame(height: 46)
+                .background(Color.white, in: Capsule())
+        }
+        .buttonStyle(.plain)
+
+        Button {
+            controller.dismissSleepTimerEnded(resume: false)
+            controller.close()
+            dismiss()
+        } label: {
+            Text("Exit")
+                .font(.polar(16, weight: .semibold))
+                .foregroundStyle(.white)
+                .padding(.horizontal, 22)
+                .frame(height: 46)
+                .background(Color.white.opacity(0.16), in: Capsule())
+        }
+        .buttonStyle(.plain)
     }
 
     // MARK: Helpers
 
+    private func lockControls() {
+        hideTask?.cancel()
+        touchLocked = true
+        showControls = false
+        revealUnlockChip()
+    }
+
+    private func revealUnlockChip() {
+        lockChipTask?.cancel()
+        if reduceMotion {
+            showUnlockChip = true
+        } else {
+            withAnimation(.easeOut(duration: 0.18)) { showUnlockChip = true }
+        }
+        lockChipTask = Task { @MainActor in
+            try? await Task.sleep(for: .seconds(3))
+            guard !Task.isCancelled else { return }
+            if reduceMotion {
+                showUnlockChip = false
+            } else {
+                withAnimation(.easeOut(duration: 0.25)) { showUnlockChip = false }
+            }
+        }
+    }
+
+    private func showToast(_ text: String) {
+        toastTask?.cancel()
+        if reduceMotion {
+            toastMessage = text
+        } else {
+            withAnimation(.easeOut(duration: 0.16)) { toastMessage = text }
+        }
+        toastTask = Task { @MainActor in
+            try? await Task.sleep(for: .milliseconds(1600))
+            guard !Task.isCancelled else { return }
+            if reduceMotion {
+                toastMessage = nil
+            } else {
+                withAnimation(.easeOut(duration: 0.2)) { toastMessage = nil }
+            }
+        }
+    }
+
     private func openPanel(_ next: PlayerPanel) {
         hideTask?.cancel()
-        withAnimation(next == .speed ? .spring(duration: 0.38, bounce: 0) : .easeOut(duration: 0.22)) {
+        if next == .party {
+            partyToastTask?.cancel()
+            ephemeralPartyChat = nil
+        }
+        if reduceMotion {
             panel = next
             if next == .speed { showControls = true }
+        } else {
+            withAnimation(next == .speed ? .spring(duration: 0.38, bounce: 0) : .easeOut(duration: 0.22)) {
+                panel = next
+                if next == .speed { showControls = true }
+            }
         }
     }
 
     private func closePanel() {
-        withAnimation(.easeOut(duration: 0.16)) { panel = nil }
+        if reduceMotion {
+            panel = nil
+        } else {
+            withAnimation(.easeOut(duration: 0.16)) { panel = nil }
+        }
         scheduleAutoHide()
     }
 
     private func showLevelHud(_ hud: DragHud) {
         dragHudTask?.cancel()
         dragHudHeld = true
-        if dragHud == nil {
+        if dragHud == nil && !reduceMotion {
             withAnimation(.spring(duration: 0.4, bounce: 0.15)) { dragHud = hud }
         } else {
             dragHud = hud
         }
     }
 
-    /// The pill lingers 1.5 s after the finger lifts (`LINGER_MS`).
+    /// The slim level bar lingers 1.0 s after the finger lifts, then fades over 220ms.
     private func releaseLevelHud() {
         dragHudHeld = false
         dragHudTask?.cancel()
         dragHudTask = Task { @MainActor in
-            try? await Task.sleep(for: .milliseconds(1500))
+            try? await Task.sleep(for: .milliseconds(1000))
             guard !Task.isCancelled, !dragHudHeld else { return }
-            withAnimation(.easeOut(duration: 0.2)) { dragHud = nil }
+            if reduceMotion {
+                dragHud = nil
+            } else {
+                withAnimation(.easeOut(duration: 0.22)) { dragHud = nil }
+            }
         }
     }
 
@@ -980,24 +1886,59 @@ struct PlayerView: View {
         let secs = max(model.settings.controlsHideSecs, 2)
         hideTask = Task {
             try? await Task.sleep(for: .seconds(secs))
-            guard !Task.isCancelled, !controller.paused, !isScrubbing, panel == nil else { return }
-            withAnimation(.easeOut(duration: 0.25)) {
+            guard !Task.isCancelled,
+                  !controller.paused,
+                  !isResolvingSources,
+                  resolveError == nil,
+                  controller.errorMessage == nil,
+                  !(controller.buffering && controller.duration <= 0),
+                  !isScrubbing,
+                  !isDraggingBrightnessRail,
+                  !isHorizontalSeeking,
+                  panel == nil,
+                  activeSheet == nil,
+                  switchSourceRequest == nil,
+                  !askingStillWatching
+            else { return }
+            if reduceMotion {
                 showControls = false
+            } else {
+                withAnimation(.easeOut(duration: 0.25)) {
+                    showControls = false
+                }
             }
         }
+    }
+
+    private func stepVolume(by delta: Double) {
+        let maxVol = controller.engineKind == .libmpv ? 150.0 : 100.0
+        let next = min(maxVol, max(0, controller.volume + delta))
+        controller.setVolume(next)
+        showLevelHud(DragHud(kind: .volume, fraction: next / maxVol))
+        releaseLevelHud()
     }
 
     private func toggleMute() {
         if controller.volume > 0 {
             mutedBeforeToggle = controller.volume
             controller.setVolume(0)
+            showLevelHud(DragHud(kind: .volume, fraction: 0))
+            releaseLevelHud()
         } else {
-            controller.setVolume(mutedBeforeToggle ?? 100)
+            let restored = mutedBeforeToggle ?? 100
+            controller.setVolume(restored)
             mutedBeforeToggle = nil
+            let maxVol = controller.engineKind == .libmpv ? 150.0 : 100.0
+            showLevelHud(DragHud(kind: .volume, fraction: min(1, restored / maxVol)))
+            releaseLevelHud()
         }
     }
 
     private func handleExternalAction(_ action: GameControllerMonitor.Action) {
+        if touchLocked {
+            revealUnlockChip()
+            return
+        }
         switch action {
         case .togglePause:
             controller.togglePause()
@@ -1006,16 +1947,20 @@ struct PlayerView: View {
         case .seekForward:
             triggerSeek(direction: .forward)
         case .volumeUp:
-            controller.setVolume(min(150, controller.volume + 10))
+            stepVolume(by: 10)
         case .volumeDown:
-            controller.setVolume(max(0, controller.volume - 10))
+            stepVolume(by: -10)
         case .close:
-            controller.close()
-            dismiss()
+            if panel != nil {
+                closePanel()
+            } else {
+                controller.close()
+                dismiss()
+            }
         }
     }
 
-    private func makeSourceSwitchRequest() -> SourceSheetRequest {
+    private func makeSourceSwitchRequest(autoStart: Bool = false) -> SourceSheetRequest {
         SourceSheetRequest(
             card: currentRequest.card,
             videoId: currentRequest.videoId,
@@ -1023,12 +1968,16 @@ struct PlayerView: View {
             season: currentRequest.season,
             episode: currentRequest.episode,
             episodeTitle: currentRequest.episodeTitle,
-            resumeAt: max(0, controller.position),
-            episodes: currentRequest.episodes
+            resumeAt: max(0, controller.position > 0 ? controller.position : currentRequest.resumeAt),
+            runtimeSec: currentRequest.runtimeSec ?? (controller.duration > 0 ? controller.duration : nil),
+            episodes: currentRequest.episodes,
+            isAnime: currentRequest.isAnime,
+            autoStart: autoStart
         )
     }
 
     private func openEpisodeSources(_ ep: Episode) {
+        hideTask?.cancel()
         switchSourceRequest = SourceSheetRequest(
             card: currentRequest.card,
             videoId: ep.id,
@@ -1037,109 +1986,303 @@ struct PlayerView: View {
             episode: ep.episode,
             episodeTitle: ep.title,
             resumeAt: 0,
+            runtimeSec: controller.duration > 0 ? controller.duration : currentRequest.runtimeSec,
             episodes: currentRequest.episodes,
-            isAnime: currentRequest.isAnime
+            isAnime: currentRequest.isAnime,
+            autoStart: false
         )
     }
 
-    /// The up-next countdown ran out: the next episode plays. With Auto-Pick on it starts on its best match
-    /// straight away; otherwise its sources come up to choose from. After `stillWatchingAfter` episodes in a row
-    /// without a touch, it asks first (Settings → Playback → Still Watching).
+    /// Resolves sources directly inside `PlayerView` (no flashing `SourcesOverlayView`), prioritizing:
+    /// 1. Completed offline download (`.done`)
+    /// 2. Saved stream on Resume (`savedSource.ts`)
+    /// 3. Matching `bingeGroup` on Up Next
+    /// 4. Ranked filtered Best Match candidates with automatic cross-addon failover in `PolarPlayerController`.
+    private func resolveAndStart(
+        _ req: SourceSheetRequest,
+        preferredBingeGroup: String?,
+        fresh: Bool
+    ) {
+        resolveTask?.cancel()
+        resolveError = nil
+        isResolvingSources = true
+        resolveStatus = "Finding source…"
+        showControls = true
+        hideTask?.cancel()
+
+        // 1. Completed offline download plays directly with zero network wait.
+        if let offline = model.downloadForVideo(req.videoId), offline.state == .done {
+            let localReq = offline.asPlaybackRequest(resumeAt: req.resumeAt)
+            let playback = PlaybackSessionRequest(
+                card: req.card,
+                videoId: req.videoId,
+                subtitle: req.subtitle ?? localReq.subtitle,
+                season: req.season ?? localReq.season,
+                episode: req.episode ?? localReq.episode,
+                episodeTitle: req.episodeTitle ?? localReq.episodeTitle,
+                source: localReq.source,
+                resumeAt: req.resumeAt,
+                episodes: req.episodes.isEmpty ? currentRequest.episodes : req.episodes,
+                isAnime: req.isAnime,
+                runtimeSec: req.runtimeSec
+            )
+            currentRequest = playback
+            isResolvingSources = false
+            controller.start(request: playback, client: model.client, fresh: fresh)
+            attachWatchPartyIfNeeded(videoId: playback.videoId, notifyChanged: !fresh || playback.videoId != initialRequest.videoId)
+            scrobble(action: .start)
+            return
+        }
+
+        guard let client = model.client else {
+            isResolvingSources = false
+            resolveError = "Core is unavailable."
+            return
+        }
+
+        let episodesList = req.episodes.isEmpty ? currentRequest.episodes : req.episodes
+        let hideAnime4k = req.isAnime && animeNo4kPref
+        let savedURL = SourceAutoPickPlanner.extractSavedURL(
+            from: client.progressFor(metaId: req.card.id),
+            videoId: req.videoId
+        )
+
+        resolveTask = Task { @MainActor in
+            let result = await client.sourcesFor(
+                kind: req.card.kind,
+                videoId: req.videoId,
+                device: model.currentDeviceCapabilities(),
+                runtimeSec: req.runtimeSec,
+                connectionMbps: nil,
+                isAnime: req.isAnime
+            )
+            guard !Task.isCancelled else { return }
+
+            let candidates = SourceAutoPickPlanner.buildCandidates(
+                from: result.sources,
+                settings: model.settings,
+                isAnime: req.isAnime,
+                hideAnime4k: hideAnime4k,
+                savedSourceURL: savedURL,
+                preferredBingeGroup: preferredBingeGroup,
+                tracker: SourceReliabilityTracker.shared
+            )
+
+            guard let first = candidates.first else {
+                isResolvingSources = false
+                if result.asked.isEmpty {
+                    resolveError = "No streaming add-ons are enabled."
+                } else if result.hidden > 0 {
+                    resolveError = "All \(result.hidden) sources are hidden by your filter settings."
+                } else {
+                    resolveError = "No playable sources found for this title."
+                }
+                return
+            }
+
+            let next = PlaybackSessionRequest(
+                card: req.card,
+                videoId: req.videoId,
+                subtitle: req.subtitle,
+                season: req.season,
+                episode: req.episode,
+                episodeTitle: req.episodeTitle,
+                source: first,
+                resumeAt: req.resumeAt,
+                episodes: episodesList,
+                isAnime: req.isAnime,
+                candidates: candidates,
+                runtimeSec: req.runtimeSec
+            )
+            let switchingEpisode = currentRequest.videoId != next.videoId
+            currentRequest = next
+            isResolvingSources = false
+            controller.start(request: next, client: client, fresh: fresh)
+            attachWatchPartyIfNeeded(videoId: next.videoId, notifyChanged: switchingEpisode)
+            scrobble(action: .start)
+        }
+    }
+
+    private func attachWatchPartyIfNeeded(videoId: String, notifyChanged: Bool) {
+        guard model.watchParty.isInParty else { return }
+        if notifyChanged {
+            model.watchParty.notifyMediaChanged(media: currentPartyMedia, position: 0, paused: false)
+        }
+        model.watchParty.attachPlayer(controller, videoId: videoId)
+        lastSeenPartyChatId = model.watchParty.state?.chat.last?.id
+    }
+
+    /// The up-next countdown ran out: the next episode plays. With Auto-Pick on it resolves & fails over
+    /// directly inside the player (preferring the previous episode's `bingeGroup`); otherwise its sources open.
+    /// After `stillWatchingAfter` episodes in a row without a touch, it asks first.
     private func autoAdvance(to ep: Episode) {
         let limit = model.settings.stillWatchingAfter
         if limit > 0 && autoAdvancedInRow >= limit {
             controller.setPaused(true)
             pendingAdvance = ep
-            withAnimation(.easeOut(duration: 0.2)) { askingStillWatching = true }
+            if reduceMotion {
+                askingStillWatching = true
+            } else {
+                withAnimation(.easeOut(duration: 0.2)) { askingStillWatching = true }
+            }
             return
         }
         autoAdvancedInRow += 1
-        guard model.settings.autoPickSource, let client = model.client else {
+        guard model.settings.autoPickSource else {
             openEpisodeSources(ep)
             return
         }
-        Task { @MainActor in
-            let result = await client.sources(
-                kind: currentRequest.card.kind,
-                videoId: ep.id,
-                device: model.currentDeviceCapabilities(),
-                runtimeSec: controller.duration > 0 ? controller.duration : nil,
-                connectionMbps: nil
-            )
-            guard let best = result.sources.first(where: { !$0.source.otherEpisode })?.source else {
-                openEpisodeSources(ep)
-                return
-            }
-            let next = PlaybackSessionRequest(
-                card: currentRequest.card,
-                videoId: ep.id,
-                subtitle: "S\(ep.season):E\(ep.episode) · \(ep.title)",
-                season: ep.season,
-                episode: ep.episode,
-                episodeTitle: ep.title,
-                source: best,
-                resumeAt: 0,
-                episodes: currentRequest.episodes,
-                isAnime: currentRequest.isAnime
-            )
-            currentRequest = next
-            controller.start(request: next, client: client)
-            scrobble(action: .start)
-        }
+        let activeStreamJson = (controller.activeSource ?? currentRequest.source).streamJson
+        let bingeGroup = SourceAutoPickPlanner.extractBingeGroup(from: activeStreamJson)
+        let expectedRuntime = controller.duration > 0 ? controller.duration : currentRequest.runtimeSec
+
+        controller.saveProgressNow()
+        scrobble(action: .stop)
+
+        let nextReq = SourceSheetRequest(
+            card: currentRequest.card,
+            videoId: ep.id,
+            subtitle: "S\(ep.season):E\(ep.episode) · \(ep.title)",
+            season: ep.season,
+            episode: ep.episode,
+            episodeTitle: ep.title,
+            resumeAt: 0,
+            runtimeSec: expectedRuntime,
+            episodes: currentRequest.episodes,
+            isAnime: currentRequest.isAnime,
+            autoStart: true
+        )
+        resolveAndStart(nextReq, preferredBingeGroup: bingeGroup, fresh: true)
     }
 
     private var stillWatchingPrompt: some View {
         ZStack {
-            Rectangle().fill(.ultraThinMaterial).overlay(Color.black.opacity(0.6)).ignoresSafeArea()
+            Rectangle().fill(.ultraThinMaterial).overlay(Color.black.opacity(0.82)).ignoresSafeArea()
             VStack(spacing: 18) {
                 Text("Are you still watching?")
                     .font(.polar(26, weight: .bold))
                     .foregroundStyle(.white)
+                    .multilineTextAlignment(.center)
                 Text(currentRequest.card.name)
                     .font(.polar(15))
                     .foregroundStyle(.white.opacity(0.6))
-                HStack(spacing: 12) {
-                    Button {
-                        askingStillWatching = false
-                        autoAdvancedInRow = 0
-                        if let ep = pendingAdvance {
-                            pendingAdvance = nil
-                            autoAdvance(to: ep)
-                        } else {
-                            controller.setPaused(false)
-                        }
-                    } label: {
-                        Text("Continue Watching")
-                            .font(.polar(16, weight: .semibold))
-                            .foregroundStyle(.black)
-                            .padding(.horizontal, 22)
-                            .frame(height: 46)
-                            .background(Color.white, in: Capsule())
-                    }
-                    .buttonStyle(.plain)
-                    Button {
-                        askingStillWatching = false
-                        controller.close()
-                        dismiss()
-                    } label: {
-                        Text("Exit")
-                            .font(.polar(16, weight: .semibold))
-                            .foregroundStyle(.white)
-                            .padding(.horizontal, 22)
-                            .frame(height: 46)
-                            .background(Color.white.opacity(0.16), in: Capsule())
-                    }
-                    .buttonStyle(.plain)
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: 12) { stillWatchingButtons }
+                    VStack(spacing: 10) { stillWatchingButtons }
                 }
             }
+            .padding(24)
+        }
+    }
+
+    @ViewBuilder
+    private var stillWatchingButtons: some View {
+        Button {
+            askingStillWatching = false
+            autoAdvancedInRow = 0
+            if let ep = pendingAdvance {
+                pendingAdvance = nil
+                autoAdvance(to: ep)
+            } else {
+                controller.setPaused(false)
+            }
+        } label: {
+            Text("Continue Watching")
+                .font(.polar(16, weight: .semibold))
+                .foregroundStyle(.black)
+                .padding(.horizontal, 22)
+                .frame(height: 46)
+                .background(Color.white, in: Capsule())
+        }
+        .buttonStyle(.plain)
+
+        Button {
+            askingStillWatching = false
+            controller.close()
+            dismiss()
+        } label: {
+            Text("Exit")
+                .font(.polar(16, weight: .semibold))
+                .foregroundStyle(.white)
+                .padding(.horizontal, 22)
+                .frame(height: 46)
+                .background(Color.white.opacity(0.16), in: Capsule())
+        }
+        .buttonStyle(.plain)
+    }
+}
+
+// MARK: - Directional Double-Tap Seek Ripple
+
+private struct DoubleTapRippleOverlay: View {
+    let side: SkipTransportButton.Direction
+    let id: Int
+
+    @State private var animate = false
+
+    var body: some View {
+        GeometryReader { geo in
+            Circle()
+                .fill(
+                    RadialGradient(
+                        colors: [Color.white.opacity(0.24), Color.white.opacity(0.06), .clear],
+                        center: .center,
+                        startRadius: 10,
+                        endRadius: geo.size.height * 0.55
+                    )
+                )
+                .frame(width: geo.size.height * 1.1, height: geo.size.height * 1.1)
+                .scaleEffect(animate ? 1.15 : 0.45)
+                .opacity(animate ? 0 : 1)
+                .position(
+                    x: side == .back ? geo.size.width * 0.16 : geo.size.width * 0.84,
+                    y: geo.size.height * 0.5
+                )
+        }
+        .ignoresSafeArea()
+        .onAppear { trigger() }
+        .onChange(of: id) { _, _ in trigger() }
+    }
+
+    private func trigger() {
+        animate = false
+        withAnimation(.easeOut(duration: 0.42)) {
+            animate = true
         }
     }
 }
 
-// MARK: - Animated SkipTransportButton (`src/components/player/SkipTransport.tsx`)
+// MARK: - Custom Netflix / Polarity Skip-10 Open-Arc Vector (`src/components/player/SkipTransport.tsx`)
 
-/// Netflix / Polarity skip button: each tap or double-tap rotates the circular arrow and
-/// slides the accumulated jump (`-10`, `+20`, `+30`) out to the outer side, folding back after 900ms.
+/// Crisp 24×24 normalized open-arc + chevron arrowhead vector matching Netflix & old Polarity `SkipTransport.tsx`.
+private struct SkipArcShape: Shape {
+    func path(in rect: CGRect) -> Path {
+        let s = min(rect.width, rect.height) / 24.0
+        let ox = rect.midX - 12.0 * s
+        let oy = rect.midY - 12.0 * s
+        func pt(_ x: CGFloat, _ y: CGFloat) -> CGPoint {
+            CGPoint(x: ox + x * s, y: oy + y * s)
+        }
+        var p = Path()
+        // Open circular arc: 3 o'clock sweeping 315° clockwise to 1:30, continuing into arrowhead tip (21, 8).
+        p.addArc(
+            center: pt(12, 12),
+            radius: 9 * s,
+            startAngle: .degrees(0),
+            endAngle: .degrees(315),
+            clockwise: false
+        )
+        p.addLine(to: pt(21, 8))
+        // Arrowhead chevron: M21 3 v5 h-5
+        p.move(to: pt(21, 3))
+        p.addLine(to: pt(21, 8))
+        p.addLine(to: pt(16, 8))
+        return p
+    }
+}
+
+/// Netflix / Polarity skip button: crisp custom open-arc vector that rotates ±38° and
+/// slides the accumulated jump (`−10`, `+20`, `+30`) outward on tap or double-tap, folding back after 900ms.
 private struct SkipTransportButton: View {
     enum Direction { case back, forward }
 
@@ -1147,8 +2290,11 @@ private struct SkipTransportButton: View {
     let seconds: Int
     let kick: Int
     let onlyWhenActive: Bool
+    var compact: Bool = false
+    var kickOffset: CGFloat = 48
     let onTap: () -> Void
 
+    @Environment(\.motionReduced) private var reduceMotion
     @State private var isOut = false
     @State private var totalSeconds = 10
     @State private var arrowAngle: Double = 0
@@ -1157,24 +2303,37 @@ private struct SkipTransportButton: View {
 
     var body: some View {
         let visible = !onlyWhenActive || isOut
+        let arcSize: CGFloat = compact ? 40 : 46
         Button(action: onTap) {
             ZStack {
-                Image(systemName: direction == .back ? "gobackward" : "goforward")
-                    .font(.polar(38, weight: .ultraLight))
-                    .foregroundStyle(.white)
-                    .rotationEffect(.degrees(arrowAngle))
+                SkipArcShape()
+                    .stroke(
+                        Color.white,
+                        style: StrokeStyle(
+                            lineWidth: compact ? 2.1 : 2.35,
+                            lineCap: .round,
+                            lineJoin: .round
+                        )
+                    )
+                    .frame(width: arcSize, height: arcSize)
+                    .scaleEffect(x: direction == .back ? -1 : 1, y: 1)
+                    .rotationEffect(.degrees(reduceMotion ? 0 : arrowAngle))
+                    .shadow(color: .black.opacity(0.45), radius: 4, y: 1)
 
                 Text("\(seconds)")
-                    .font(.polar(13, weight: .bold).monospacedDigit())
+                    .font(.polar(compact ? 12.5 : 14, weight: .semibold).monospacedDigit())
                     .foregroundStyle(.white)
+                    .offset(y: 0.5)
+                    .shadow(color: .black.opacity(0.45), radius: 3, y: 1)
                     .opacity(isOut ? 0 : 1)
                     .scaleEffect(isOut ? 0.65 : 1.0)
 
                 Text("\(direction == .back ? "−" : "+")\(totalSeconds)")
-                    .font(.polar(17, weight: .bold).monospacedDigit())
+                    .font(.polar(18, weight: .semibold).monospacedDigit())
                     .foregroundStyle(.white)
-                    .scaleEffect(totalScale)
-                    .offset(x: isOut ? (direction == .back ? -52 : 52) : 0)
+                    .shadow(color: .black.opacity(0.5), radius: 4, y: 1)
+                    .scaleEffect(reduceMotion ? 1.0 : totalScale)
+                    .offset(x: isOut ? (direction == .back ? -kickOffset : kickOffset) : 0)
                     .opacity(isOut ? 1 : 0)
             }
             .frame(width: 64, height: 64)
@@ -1182,27 +2341,38 @@ private struct SkipTransportButton: View {
             .opacity(visible ? 1 : 0)
         }
         .buttonStyle(.plain)
+        .accessibilityLabel(direction == .back ? "Skip back \(seconds) seconds" : "Skip forward \(seconds) seconds")
         .onChange(of: kick) { oldVal, newVal in
             guard newVal > oldVal else { return }
             let delta = max(1, newVal - oldVal) * seconds
             totalSeconds = isOut ? (totalSeconds + delta) : delta
 
-            withAnimation(.spring(duration: 0.24, bounce: 0.2)) {
+            if reduceMotion {
                 isOut = true
-                arrowAngle = direction == .back ? -22 : 22
-                totalScale = 1.16
-            }
-            withAnimation(.easeOut(duration: 0.18).delay(0.11)) {
                 arrowAngle = 0
                 totalScale = 1.0
+            } else {
+                withAnimation(.spring(duration: 0.24, bounce: 0.15)) {
+                    isOut = true
+                    arrowAngle = direction == .back ? -38 : 38
+                    totalScale = 1.14
+                }
+                withAnimation(.easeOut(duration: 0.20).delay(0.11)) {
+                    arrowAngle = 0
+                    totalScale = 1.0
+                }
             }
 
             foldTask?.cancel()
             foldTask = Task {
                 try? await Task.sleep(for: .milliseconds(900))
                 guard !Task.isCancelled else { return }
-                withAnimation(.easeOut(duration: 0.22)) {
+                if reduceMotion {
                     isOut = false
+                } else {
+                    withAnimation(.easeOut(duration: 0.22)) {
+                        isOut = false
+                    }
                 }
             }
         }
@@ -1217,13 +2387,16 @@ private struct PlayerEpisodeRailOverlay: View {
     let currentVideoId: String
     /// How far into the episode playing the player is now.
     let currentFraction: Double
+    let isAnime: Bool
     @Bindable var model: AppModel
     let onSelect: (Episode) -> Void
     let onClose: () -> Void
 
     @State private var selectedSeason: UInt32 = 1
     @State private var progress: [String: Resume] = [:]
+    @State private var resolvingDownloadIds: Set<String> = []
     @Environment(\.polarSpoilers) private var spoilers
+    @Environment(\.polarAccent) private var accentColor
 
     private var seasons: [UInt32] {
         var seen = Set<UInt32>()
@@ -1245,7 +2418,7 @@ private struct PlayerEpisodeRailOverlay: View {
                 .ignoresSafeArea()
 
             VStack(alignment: .leading, spacing: 20) {
-                // Header: Season dropdown pill top-left, crisp X top-right
+                // Header: Season dropdown pill top-left, crisp 44x44 X top-right
                 HStack {
                     if seasons.count > 1 {
                         Menu {
@@ -1270,7 +2443,7 @@ private struct PlayerEpisodeRailOverlay: View {
                             }
                             .foregroundStyle(.white)
                             .padding(.horizontal, 18)
-                            .padding(.vertical, 10)
+                            .frame(minHeight: 44)
                             .background(Color.white.opacity(0.16), in: Capsule())
                         }
                     } else {
@@ -1288,15 +2461,16 @@ private struct PlayerEpisodeRailOverlay: View {
                         Image(systemName: "xmark")
                             .font(.polar(20, weight: .medium))
                             .foregroundStyle(.white)
-                            .frame(width: 40, height: 40)
+                            .frame(width: 44, height: 44)
+                            .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
                     .accessibilityLabel("Close Episodes")
                 }
-                .padding(.horizontal, 24)
-                .padding(.top, 20)
+                .padding(.horizontal, 20)
+                .padding(.top, 12)
 
-                // Horizontal Episode Rail matching screenshot 4 & EpisodeRail.tsx
+                // Horizontal Episode Rail matching EpisodeRail.tsx
                 ScrollViewReader { proxy in
                     ScrollView(.horizontal, showsIndicators: false) {
                         LazyHStack(alignment: .top, spacing: 16) {
@@ -1318,7 +2492,6 @@ private struct PlayerEpisodeRailOverlay: View {
                         } else if let first = seasons.first {
                             selectedSeason = first
                         }
-                        // After the season's cards are laid out (choosing the season above replaces them).
                         DispatchQueue.main.async {
                             proxy.scrollTo(currentVideoId, anchor: .leading)
                         }
@@ -1330,10 +2503,9 @@ private struct PlayerEpisodeRailOverlay: View {
         }
     }
 
-    /// A card of the rail (`EpisodeRail.tsx`): the one playing is marked by a small white Playing pill, as
-    /// Netflix's is, and keeps its place in the line-up without a ring or a colour of its own.
     private func episodeRailCard(_ ep: Episode, isPlaying: Bool) -> some View {
         let offline = model.downloadForVideo(ep.id)
+        let isResolving = resolvingDownloadIds.contains(ep.id)
         let saved = progress[ep.id]
         let state = EpisodeState(ep, progress: saved)
         let fraction = isPlaying ? min(max(currentFraction, 0), 1) : state.fraction
@@ -1391,7 +2563,7 @@ private struct PlayerEpisodeRailOverlay: View {
                         GeometryReader { geo in
                             ZStack(alignment: .leading) {
                                 Rectangle().fill(Color.white.opacity(0.3))
-                                Rectangle().fill(PolarColors.accent).frame(width: geo.size.width * max(fraction, 0.03))
+                                Rectangle().fill(accentColor).frame(width: geo.size.width * max(fraction, 0.03))
                             }
                         }
                         .frame(height: 3)
@@ -1411,10 +2583,34 @@ private struct PlayerEpisodeRailOverlay: View {
                     .foregroundStyle(.white)
                     .lineLimit(1)
                 Spacer(minLength: 4)
-                Image(systemName: offline?.state == .done ? "arrow.down.circle.fill" : "arrow.down.to.line")
-                    .font(.polar(16, weight: .medium))
-                    .foregroundStyle(offline?.state == .done ? .green : .white.opacity(0.75))
+                if !state.unreleased {
+                    Button {
+                        handleEpisodeDownloadTap(ep, offline: offline)
+                    } label: {
+                        Group {
+                            if isResolving || offline?.state == .downloading {
+                                ProgressView()
+                                    .tint(.white)
+                                    .scaleEffect(0.75)
+                            } else if offline?.state == .done {
+                                Image(systemName: "arrow.down.circle.fill")
+                                    .font(.polar(17, weight: .medium))
+                                    .foregroundStyle(.green)
+                            } else {
+                                Image(systemName: "arrow.down.to.line")
+                                    .font(.polar(16, weight: .medium))
+                                    .foregroundStyle(.white.opacity(0.75))
+                            }
+                        }
+                        .frame(width: 44, height: 44)
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(isResolving || offline?.state == .downloading)
+                    .accessibilityLabel(offline?.state == .done ? "Downloaded" : "Download episode \(ep.episode)")
+                }
             }
+            .padding(.vertical, -8)
 
             if !meta.isEmpty && !isPlaying {
                 Text(meta)
@@ -1433,6 +2629,42 @@ private struct PlayerEpisodeRailOverlay: View {
         }
         .frame(width: 248, alignment: .leading)
     }
+
+    private func handleEpisodeDownloadTap(_ ep: Episode, offline: OfflineDownload?) {
+        if offline?.state == .done {
+            onSelect(ep)
+            return
+        }
+        guard let client = model.client else { return }
+        resolvingDownloadIds.insert(ep.id)
+        Task { @MainActor in
+            defer { resolvingDownloadIds.remove(ep.id) }
+            let result = await client.sourcesFor(
+                kind: card.kind,
+                videoId: ep.id,
+                device: model.currentDeviceCapabilities(),
+                runtimeSec: nil,
+                connectionMbps: nil,
+                isAnime: isAnime
+            )
+            if let best = result.sources.first(where: { !$0.source.otherEpisode })?.source {
+                let req = SourceSheetRequest(
+                    card: card,
+                    videoId: ep.id,
+                    subtitle: "S\(ep.season):E\(ep.episode) · \(ep.title)",
+                    season: ep.season,
+                    episode: ep.episode,
+                    episodeTitle: ep.title,
+                    resumeAt: 0,
+                    episodes: episodes,
+                    isAnime: isAnime
+                )
+                _ = try? model.startDownload(source: best, request: req)
+            } else {
+                onSelect(ep)
+            }
+        }
+    }
 }
 
 /// A player control's press: it dims and gives a little under the finger.
@@ -1442,6 +2674,6 @@ struct PlayerActionPressStyle: ButtonStyle {
         configuration.label
             .opacity(configuration.isPressed ? 0.6 : 1)
             .scaleEffect(configuration.isPressed && !reduceMotion ? 0.92 : 1)
-            .animation(.spring(duration: 0.2, bounce: 0), value: configuration.isPressed)
+            .animation(reduceMotion ? nil : .spring(duration: 0.2, bounce: 0), value: configuration.isPressed)
     }
 }

@@ -110,6 +110,8 @@ typedef struct {
     int (*set_option)(mpv_handle *, const char *, int, void *);
     int (*set_property)(mpv_handle *, const char *, int, void *);
     int (*set_property_string)(mpv_handle *, const char *, const char *);
+    char *(*get_property_string)(mpv_handle *, const char *);
+    void (*free_mem)(void *);
     int (*initialize)(mpv_handle *);
     void (*terminate_destroy)(mpv_handle *);
     const char *(*error_string)(int);
@@ -173,6 +175,10 @@ static BOOL polar_load_libmpv(NSString *path, NSError **error) {
     LOAD_SYM(render_free, "mpv_render_context_free");
 #undef LOAD_SYM
 
+    // Optional read-only diagnostics helpers (standard in libmpv >= 1.0).
+    *(void **)&g_mpv.get_property_string = dlsym(h, "mpv_get_property_string");
+    *(void **)&g_mpv.free_mem = dlsym(h, "mpv_free");
+
     g_libmpv = h;
     return YES;
 }
@@ -224,6 +230,7 @@ static void *polar_gl_proc_address(void *ctx, const char *name) {
     atomic_bool _resize;
     atomic_bool _drawing;
     atomic_bool _active;
+    atomic_bool _invalidated;
 }
 
 + (Class)layerClass {
@@ -240,6 +247,7 @@ static void *polar_gl_proc_address(void *ctx, const char *name) {
         atomic_store(&_frame, false);
         atomic_store(&_drawing, false);
         atomic_store(&_active, UIApplication.sharedApplication.applicationState != UIApplicationStateBackground);
+        atomic_store(&_invalidated, false);
 
         self.userInteractionEnabled = NO;
         self.opaque = YES;
@@ -266,43 +274,93 @@ static void *polar_gl_proc_address(void *ctx, const char *name) {
     atomic_store(&_frame, true);
 }
 
+- (void)didMoveToWindow {
+    [super didMoveToWindow];
+    if (self.window) {
+        CGFloat scale = self.window.screen.nativeScale;
+        if (scale > 0 && fabs(self.contentScaleFactor - scale) > 0.01) {
+            self.contentScaleFactor = scale;
+        }
+        atomic_store(&_resize, true);
+        atomic_store(&_redraw, true);
+    }
+}
+
 - (void)layoutSubviews {
     [super layoutSubviews];
-    atomic_store(&_resize, true);
-    atomic_store(&_redraw, true);
+    if (self.bounds.size.width > 0 && self.bounds.size.height > 0) {
+        atomic_store(&_resize, true);
+        atomic_store(&_redraw, true);
+    }
 }
 
 - (void)setActive:(BOOL)active {
+    if (atomic_load(&_invalidated)) return;
     atomic_store(&_active, active);
+    void (^updateLink)(void) = ^{
+        self->_link.paused = !active;
+    };
+    if (NSThread.isMainThread) {
+        updateLink();
+    } else {
+        dispatch_async(dispatch_get_main_queue(), updateLink);
+    }
     if (active) {
         atomic_store(&_redraw, true);
         return;
     }
     dispatch_sync(_queue, ^{
-        [EAGLContext setCurrentContext:self->_ctx];
-        glFinish();
-        [EAGLContext setCurrentContext:nil];
+        if (!self->_rctx) return;
+        if ([EAGLContext setCurrentContext:self->_ctx]) {
+            glFinish();
+            [EAGLContext setCurrentContext:nil];
+        }
     });
 }
 
 - (void)tick {
-    if (!self.window || !atomic_load(&_active)) return;
-    if (!atomic_load(&_frame) && !atomic_load(&_redraw)) return;
+    if (!self.window || !atomic_load(&_active) || atomic_load(&_invalidated)) return;
+    if (!atomic_load(&_frame) && !atomic_load(&_redraw) && !atomic_load(&_resize)) return;
     if (atomic_exchange(&_drawing, true)) return;
+    // Allocate/resize CAEAGLLayer storage strictly on the main thread (iOS UIKit asserts
+    // if `renderbufferStorage:fromDrawable:` mutates CALayer.contents on a background queue).
+    // `_drawing` is true here so `_queue` is guaranteed idle and not holding `_ctx`.
+    if (atomic_exchange(&_resize, false)) {
+        [self makeBuffersOnMain];
+    }
+    if (_w <= 0 || _h <= 0) {
+        atomic_store(&_drawing, false);
+        return;
+    }
     dispatch_async(_queue, ^{
         [self drawFrame];
         atomic_store(&self->_drawing, false);
     });
 }
 
-- (void)makeBuffers {
+- (void)makeBuffersOnMain {
+    if (!self.window || self.bounds.size.width <= 0 || self.bounds.size.height <= 0) {
+        _w = 0;
+        _h = 0;
+        return;
+    }
+    if (![EAGLContext setCurrentContext:_ctx]) {
+        _w = 0;
+        _h = 0;
+        return;
+    }
     if (!_fbo) {
         glGenFramebuffers(1, &_fbo);
         glGenRenderbuffers(1, &_color);
     }
     glBindFramebuffer(GL_FRAMEBUFFER, _fbo);
     glBindRenderbuffer(GL_RENDERBUFFER, _color);
-    [_ctx renderbufferStorage:GL_RENDERBUFFER fromDrawable:_glLayer];
+    if (![_ctx renderbufferStorage:GL_RENDERBUFFER fromDrawable:_glLayer]) {
+        _w = 0;
+        _h = 0;
+        [EAGLContext setCurrentContext:nil];
+        return;
+    }
     glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_RENDERBUFFER, _color);
     glGetRenderbufferParameteriv(GL_RENDERBUFFER, GL_RENDERBUFFER_WIDTH, &_w);
     glGetRenderbufferParameteriv(GL_RENDERBUFFER, GL_RENDERBUFFER_HEIGHT, &_h);
@@ -310,14 +368,13 @@ static void *polar_gl_proc_address(void *ctx, const char *name) {
         _w = 0;
         _h = 0;
     }
+    glFlush();
+    [EAGLContext setCurrentContext:nil];
 }
 
 - (void)drawFrame {
-    if (!atomic_load(&_active) || !_rctx) return;
-    [EAGLContext setCurrentContext:_ctx];
-    if (atomic_exchange(&_resize, false)) {
-        [self makeBuffers];
-    }
+    if (!atomic_load(&_active) || atomic_load(&_invalidated) || !_rctx) return;
+    if (![EAGLContext setCurrentContext:_ctx]) return;
     atomic_store(&_frame, false);
     atomic_store(&_redraw, false);
     if (_w > 0 && _h > 0) {
@@ -342,23 +399,36 @@ static void *polar_gl_proc_address(void *ctx, const char *name) {
 }
 
 - (void)invalidate {
+    if (atomic_exchange(&_invalidated, true)) return;
     atomic_store(&_active, false);
-    [_link invalidate];
+    CADisplayLink *link = _link;
     _link = nil;
+    if (link) {
+        if (NSThread.isMainThread) {
+            [link invalidate];
+        } else {
+            dispatch_async(dispatch_get_main_queue(), ^{
+                [link invalidate];
+            });
+        }
+    }
     dispatch_sync(_queue, ^{
-        [EAGLContext setCurrentContext:self->_ctx];
+        BOOL hasCtx = [EAGLContext setCurrentContext:self->_ctx];
         if (self->_rctx) {
+            g_mpv.render_set_update_callback(self->_rctx, NULL, NULL);
             g_mpv.render_free(self->_rctx);
             self->_rctx = NULL;
         }
-        if (self->_fbo) {
+        if (hasCtx && self->_fbo) {
             glDeleteFramebuffers(1, &self->_fbo);
             glDeleteRenderbuffers(1, &self->_color);
             self->_fbo = 0;
             self->_color = 0;
         }
-        glFinish();
-        [EAGLContext setCurrentContext:nil];
+        if (hasCtx) {
+            glFinish();
+            [EAGLContext setCurrentContext:nil];
+        }
     });
 }
 
@@ -377,6 +447,7 @@ static void polar_mpv_render_update_cb(void *ctx) {
     atomic_bool _stopped;
     BOOL _loaded;
     BOOL _waitingForCache;
+    NSString *_configuredHwdec;
     __weak id<PolarMpvEngineDelegate> _delegate;
 }
 
@@ -404,6 +475,7 @@ static void polar_mpv_wakeup_cb(void *ctx) {
     }
     if ((self = [super init])) {
         _delegate = delegate;
+        _configuredHwdec = [options[@"hwdec"] copy] ?: @"videotoolbox-copy";
         _eventQueue = dispatch_queue_create("polarity.mpv-events", DISPATCH_QUEUE_SERIAL);
         atomic_store(&_stopped, false);
 
@@ -462,6 +534,9 @@ static void polar_mpv_wakeup_cb(void *ctx) {
         g_mpv.observe_property(h, 0, "pause", MPV_FORMAT_FLAG);
         g_mpv.observe_property(h, 0, "paused-for-cache", MPV_FORMAT_FLAG);
         g_mpv.observe_property(h, 0, "track-list", MPV_FORMAT_STRING);
+        g_mpv.observe_property(h, 0, "demuxer-cache-time", MPV_FORMAT_DOUBLE);
+        g_mpv.observe_property(h, 0, "chapter-list", MPV_FORMAT_STRING);
+        g_mpv.observe_property(h, 0, "seeking", MPV_FORMAT_FLAG);
 
         g_mpv.set_wakeup_callback(h, polar_mpv_wakeup_cb, (__bridge void *)self);
 
@@ -490,7 +565,8 @@ static void polar_mpv_wakeup_cb(void *ctx) {
     if (backgrounded) {
         g_mpv.set_property_string(_mpv, "vid", "no");
     } else {
-        g_mpv.set_property_string(_mpv, "hwdec", "videotoolbox-copy");
+        NSString *hw = _configuredHwdec.length > 0 ? _configuredHwdec : @"videotoolbox-copy";
+        g_mpv.set_property_string(_mpv, "hwdec", hw.UTF8String);
         g_mpv.set_property_string(_mpv, "vid", "auto");
     }
 }
@@ -541,6 +617,13 @@ static void polar_mpv_wakeup_cb(void *ctx) {
     _waitingForCache = NO;
     if (headers.count > 0) {
         [self setListProperty:@"http-header-fields" values:headers];
+    } else {
+        // Always clear previous stream headers so auth/referer headers never leak across sources.
+        mpv_node_list emptyList = {.num = 0, .values = NULL, .keys = NULL};
+        mpv_node emptyRoot;
+        emptyRoot.format = MPV_FORMAT_NODE_ARRAY;
+        emptyRoot.u.list = &emptyList;
+        g_mpv.set_property(_mpv, "http-header-fields", MPV_FORMAT_NODE, &emptyRoot);
     }
     if (startSeconds > 0.5) {
         NSString *startVal = [NSString stringWithFormat:@"%.3f", startSeconds];
@@ -567,6 +650,11 @@ static void polar_mpv_wakeup_cb(void *ctx) {
 - (void)seekAbsolute:(double)seconds {
     NSString *pos = [NSString stringWithFormat:@"%.2f", MAX(0.0, seconds)];
     [self runCommand:@[@"seek", pos, @"absolute+exact"]];
+}
+
+- (void)seekKeyframe:(double)seconds {
+    NSString *pos = [NSString stringWithFormat:@"%.2f", MAX(0.0, seconds)];
+    [self runCommand:@[@"seek", pos, @"absolute+keyframes"]];
 }
 
 - (void)setSpeed:(double)speed {
@@ -600,7 +688,19 @@ static void polar_mpv_wakeup_cb(void *ctx) {
 
 - (void)setProperty:(NSString *)name value:(NSString *)value {
     if (!_mpv || atomic_load(&_stopped)) return;
+    if ([name isEqualToString:@"hwdec"]) {
+        _configuredHwdec = [value copy];
+    }
     g_mpv.set_property_string(_mpv, name.UTF8String, value.UTF8String);
+}
+
+- (nullable NSString *)stringProperty:(NSString *)name {
+    if (!_mpv || atomic_load(&_stopped) || !g_mpv.get_property_string || !g_mpv.free_mem) return nil;
+    char *raw = g_mpv.get_property_string(_mpv, name.UTF8String);
+    if (!raw) return nil;
+    NSString *result = [NSString stringWithUTF8String:raw];
+    g_mpv.free_mem(raw);
+    return result;
 }
 
 - (void)wakeEvents {
@@ -613,15 +713,18 @@ static void polar_mpv_wakeup_cb(void *ctx) {
 
 - (void)drainEvents {
     if (atomic_load(&_stopped) || !_mpv) return;
+    __weak PolarMpvEngine *weakSelf = self;
     while (!atomic_load(&_stopped)) {
         mpv_event *ev = g_mpv.wait_event(_mpv, 0);
         if (!ev || ev->event_id == MPV_EVENT_NONE) break;
 
         if (ev->event_id == MPV_EVENT_FILE_LOADED) {
             dispatch_async(dispatch_get_main_queue(), ^{
-                self->_loaded = YES;
-                [self->_delegate mpvEngineDidLoadFile:self];
-                [self->_delegate mpvEngine:self didUpdateBuffering:self->_waitingForCache];
+                PolarMpvEngine *strongSelf = weakSelf;
+                if (!strongSelf || atomic_load(&strongSelf->_stopped)) return;
+                strongSelf->_loaded = YES;
+                [strongSelf->_delegate mpvEngineDidLoadFile:strongSelf];
+                [strongSelf->_delegate mpvEngine:strongSelf didUpdateBuffering:strongSelf->_waitingForCache];
             });
         } else if (ev->event_id == MPV_EVENT_END_FILE && ev->data) {
             mpv_event_end_file *end = (mpv_event_end_file *)ev->data;
@@ -629,12 +732,16 @@ static void polar_mpv_wakeup_cb(void *ctx) {
             int errCode = end->error;
             if (reason == MPV_END_FILE_REASON_EOF) {
                 dispatch_async(dispatch_get_main_queue(), ^{
-                    [self->_delegate mpvEngineDidReachEOF:self];
+                    PolarMpvEngine *strongSelf = weakSelf;
+                    if (!strongSelf || atomic_load(&strongSelf->_stopped)) return;
+                    [strongSelf->_delegate mpvEngineDidReachEOF:strongSelf];
                 });
             } else if (reason == MPV_END_FILE_REASON_ERROR) {
                 NSString *msg = [NSString stringWithFormat:@"Playback failed: %s", g_mpv.error_string(errCode)];
                 dispatch_async(dispatch_get_main_queue(), ^{
-                    [self->_delegate mpvEngine:self didFailWithMessage:msg];
+                    PolarMpvEngine *strongSelf = weakSelf;
+                    if (!strongSelf || atomic_load(&strongSelf->_stopped)) return;
+                    [strongSelf->_delegate mpvEngine:strongSelf didFailWithMessage:msg];
                 });
             }
         } else if (ev->event_id == MPV_EVENT_PROPERTY_CHANGE && ev->data) {
@@ -643,23 +750,51 @@ static void polar_mpv_wakeup_cb(void *ctx) {
             if (strcmp(prop->name, "time-pos") == 0 && prop->format == MPV_FORMAT_DOUBLE) {
                 double pos = *(double *)prop->data;
                 dispatch_async(dispatch_get_main_queue(), ^{
-                    [self->_delegate mpvEngine:self didUpdatePosition:pos];
+                    PolarMpvEngine *strongSelf = weakSelf;
+                    if (!strongSelf || atomic_load(&strongSelf->_stopped)) return;
+                    [strongSelf->_delegate mpvEngine:strongSelf didUpdatePosition:pos];
                 });
             } else if (strcmp(prop->name, "duration") == 0 && prop->format == MPV_FORMAT_DOUBLE) {
                 double dur = *(double *)prop->data;
                 dispatch_async(dispatch_get_main_queue(), ^{
-                    [self->_delegate mpvEngine:self didUpdateDuration:dur];
+                    PolarMpvEngine *strongSelf = weakSelf;
+                    if (!strongSelf || atomic_load(&strongSelf->_stopped)) return;
+                    [strongSelf->_delegate mpvEngine:strongSelf didUpdateDuration:dur];
                 });
             } else if (strcmp(prop->name, "pause") == 0 && prop->format == MPV_FORMAT_FLAG) {
                 BOOL paused = (*(int *)prop->data) != 0;
                 dispatch_async(dispatch_get_main_queue(), ^{
-                    [self->_delegate mpvEngine:self didUpdatePaused:paused];
+                    PolarMpvEngine *strongSelf = weakSelf;
+                    if (!strongSelf || atomic_load(&strongSelf->_stopped)) return;
+                    [strongSelf->_delegate mpvEngine:strongSelf didUpdatePaused:paused];
                 });
             } else if (strcmp(prop->name, "paused-for-cache") == 0 && prop->format == MPV_FORMAT_FLAG) {
                 BOOL waiting = (*(int *)prop->data) != 0;
                 dispatch_async(dispatch_get_main_queue(), ^{
-                    self->_waitingForCache = waiting;
-                    [self->_delegate mpvEngine:self didUpdateBuffering:(!self->_loaded || waiting)];
+                    PolarMpvEngine *strongSelf = weakSelf;
+                    if (!strongSelf || atomic_load(&strongSelf->_stopped)) return;
+                    strongSelf->_waitingForCache = waiting;
+                    [strongSelf->_delegate mpvEngine:strongSelf didUpdateBuffering:(!strongSelf->_loaded || waiting)];
+                });
+            } else if (strcmp(prop->name, "demuxer-cache-time") == 0 && prop->format == MPV_FORMAT_DOUBLE) {
+                double cacheTime = *(double *)prop->data;
+                dispatch_async(dispatch_get_main_queue(), ^{
+                    PolarMpvEngine *strongSelf = weakSelf;
+                    if (!strongSelf || atomic_load(&strongSelf->_stopped)) return;
+                    id<PolarMpvEngineDelegate> del = strongSelf->_delegate;
+                    if ([del respondsToSelector:@selector(mpvEngine:didUpdateBufferedPosition:)]) {
+                        [del mpvEngine:strongSelf didUpdateBufferedPosition:cacheTime];
+                    }
+                });
+            } else if (strcmp(prop->name, "seeking") == 0 && prop->format == MPV_FORMAT_FLAG) {
+                BOOL seeking = (*(int *)prop->data) != 0;
+                dispatch_async(dispatch_get_main_queue(), ^{
+                    PolarMpvEngine *strongSelf = weakSelf;
+                    if (!strongSelf || atomic_load(&strongSelf->_stopped)) return;
+                    id<PolarMpvEngineDelegate> del = strongSelf->_delegate;
+                    if ([del respondsToSelector:@selector(mpvEngine:didUpdateSeeking:)]) {
+                        [del mpvEngine:strongSelf didUpdateSeeking:seeking];
+                    }
                 });
             } else if (strcmp(prop->name, "track-list") == 0 && prop->format == MPV_FORMAT_STRING) {
                 const char *raw = *(const char **)prop->data;
@@ -667,7 +802,24 @@ static void polar_mpv_wakeup_cb(void *ctx) {
                     NSString *json = [NSString stringWithUTF8String:raw];
                     if (json) {
                         dispatch_async(dispatch_get_main_queue(), ^{
-                            [self->_delegate mpvEngine:self didUpdateTrackListJSON:json];
+                            PolarMpvEngine *strongSelf = weakSelf;
+                            if (!strongSelf || atomic_load(&strongSelf->_stopped)) return;
+                            [strongSelf->_delegate mpvEngine:strongSelf didUpdateTrackListJSON:json];
+                        });
+                    }
+                }
+            } else if (strcmp(prop->name, "chapter-list") == 0 && prop->format == MPV_FORMAT_STRING) {
+                const char *raw = *(const char **)prop->data;
+                if (raw) {
+                    NSString *json = [NSString stringWithUTF8String:raw];
+                    if (json) {
+                        dispatch_async(dispatch_get_main_queue(), ^{
+                            PolarMpvEngine *strongSelf = weakSelf;
+                            if (!strongSelf || atomic_load(&strongSelf->_stopped)) return;
+                            id<PolarMpvEngineDelegate> del = strongSelf->_delegate;
+                            if ([del respondsToSelector:@selector(mpvEngine:didUpdateChapterListJSON:)]) {
+                                [del mpvEngine:strongSelf didUpdateChapterListJSON:json];
+                            }
                         });
                     }
                 }
@@ -679,13 +831,17 @@ static void polar_mpv_wakeup_cb(void *ctx) {
 - (void)close {
     if (atomic_exchange(&_stopped, true)) return;
     [NSNotificationCenter.defaultCenter removeObserver:self];
-    [_surface invalidate];
 
     mpv_handle *h = _mpv;
     _mpv = NULL;
+    if (h) {
+        g_mpv.set_wakeup_callback(h, NULL, NULL);
+    }
+
+    [_surface invalidate];
+
     if (!h) return;
 
-    g_mpv.set_wakeup_callback(h, NULL, NULL);
     dispatch_queue_t eq = _eventQueue;
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
         dispatch_sync(eq, ^{});

@@ -23,7 +23,8 @@ pub use settings_doc::{
 };
 pub use supabase::{
     AccountUser, AuthSession, FriendEntry, FriendRelationState, FriendRequestResult, FriendSettings, Profile,
-    ProfileLock, PulledPlaylists, PulledSpace, PushSpaceResult, RemoteSettings, SupabaseClient, SupabaseConfig,
+    ProfileLock, ProfileLockPatch, PulledPlaylists, PulledSpace, PushSpaceResult, RemoteSettings, SupabaseClient,
+    SupabaseConfig,
 };
 pub use sync::{AccountCache, ProfilePrivate, SavedSettingsState, SecretsSyncState, SetupSourceSummary, SyncSummary};
 pub use title_display::{built_pictures, BuiltPictures};

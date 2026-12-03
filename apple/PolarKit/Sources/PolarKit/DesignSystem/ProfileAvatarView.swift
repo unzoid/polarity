@@ -21,6 +21,8 @@ public struct ProfileAvatarView: View {
     public var size: CGFloat = 44
     public var showBorder: Bool = false
 
+    @Environment(\.polarAccent) private var accent
+
     private static let catalog: [String: AvatarOption] = Dictionary(
         uniqueKeysWithValues: avatarOptions().map { ($0.id, $0) }
     )
@@ -69,6 +71,9 @@ public struct ProfileAvatarView: View {
             Text(initials)
                 .font(.polar(size * 0.4, weight: .bold))
                 .foregroundStyle(.white)
+                .lineLimit(1)
+                .minimumScaleFactor(0.5)
+                .dynamicTypeSize(...DynamicTypeSize.large)
                 .shadow(color: .black.opacity(0.25), radius: 2, y: 1)
         }
         .frame(width: size, height: size)
@@ -76,11 +81,13 @@ public struct ProfileAvatarView: View {
         .overlay {
             if showBorder {
                 Circle()
-                    .strokeBorder(PolarColors.accent, lineWidth: 2.5)
+                    .strokeBorder(accent, lineWidth: 2.5)
             } else {
                 Circle()
-                    .strokeBorder(.white.opacity(0.16), lineWidth: 0.75)
+                    .strokeBorder(PolarColors.hairlineStrong, lineWidth: 0.75)
             }
         }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(name.isEmpty ? "Profile avatar" : "\(name) profile avatar")
     }
 }

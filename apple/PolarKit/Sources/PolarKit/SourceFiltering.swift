@@ -65,6 +65,29 @@ public struct SourceFilterState: Sendable, Equatable {
 
     public init() {}
 
+    /// Builds the default filter state from user settings (`sources.ts::defaultFilter`), applying
+    /// `sourceAutoTags` only while at least one source remains playable.
+    public static func defaultFilter(
+        for items: [ScoredSourceItem],
+        settings: PolarSettingsDocument
+    ) -> SourceFilterState {
+        var state = SourceFilterState()
+        state.sort = sort(fromSetting: settings.sourceSort)
+        state.hideNonMatching = settings.sourceFiltersHide
+
+        var keptTags: Set<String> = []
+        for rawTag in settings.sourceAutoTags {
+            let tag = rawTag.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            guard !tag.isEmpty else { continue }
+            let candidate = keptTags.union([tag])
+            if items.contains(where: { candidate.isSubset(of: Set(tagsOf($0.quality))) }) {
+                keptTags = candidate
+            }
+        }
+        state.tags = keptTags
+        return state
+    }
+
     /// Something besides the picture narrows the list (what the Filters button counts).
     public var secondaryCount: Int {
         (language != nil ? 1 : 0) + (origin != nil ? 1 : 0) + (size != nil ? 1 : 0) + tags.count
@@ -100,12 +123,12 @@ public struct SourceFilterState: Sendable, Equatable {
         if except != .addon, let addon, item.source.addon != addon { return false }
         if except != .language, let language {
             let langs = Self.languagesOf(q)
-            if !langs.contains(language) && !langs.contains("multi") { return false }
+            if !langs.contains(language) && !(language != "multi" && langs.contains("multi")) { return false }
         }
         if except != .origin, let origin, q.source != origin { return false }
         if except != .size, let size, let bytes = q.sizeBytes {
             let gb = Double(bytes) / 1e9
-            if gb < size.low || gb > size.high { return false }
+            if gb < size.low - 0.05 || gb > size.high + 0.05 { return false }
         }
         if except != .tags, !tags.isEmpty {
             let has = Set(Self.tagsOf(q))
@@ -163,7 +186,7 @@ public struct SourceFilterState: Sendable, Equatable {
     public static let tagLabels: [(key: String, label: String)] = [
         ("dv", "Dolby Vision"), ("hdr10+", "HDR10+"), ("hdr", "HDR"), ("remux", "Remux"), ("atmos", "Atmos"),
         ("truehd", "TrueHD"), ("dts:x", "DTS:X"), ("dts-hd", "DTS-HD"), ("7.1", "7.1"), ("5.1", "5.1"),
-        ("10-bit", "10-bit"), ("hevc", "HEVC"), ("av1", "AV1"), ("h.264", "H.264"), ("imax", "IMAX"),
+        ("10-bit", "10-bit"), ("hevc", "HEVC"), ("av1", "AV1"), ("av2", "AV2"), ("h.264", "H.264"), ("imax", "IMAX"),
         ("3d", "3D"), ("bluray", "BluRay"), ("web-dl", "WEB"),
     ]
 
@@ -185,6 +208,7 @@ public struct SourceFilterState: Sendable, Equatable {
             if low.range(of: #"(^|\b)5\.1(\b|$)"#, options: .regularExpression) != nil { out.insert("5.1") }
             if low.contains("hevc") || low == "x265" || low == "h.265" || low == "h265" { out.insert("hevc") }
             if low == "av1" { out.insert("av1") }
+            if low == "av2" { out.insert("av2") }
             if low == "h.264" || low == "h264" || low == "x264" || low == "avc" { out.insert("h.264") }
             if low.contains("10-bit") || low.contains("10bit") { out.insert("10-bit") }
             if low.contains("remux") { out.insert("remux") }

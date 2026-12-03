@@ -148,4 +148,50 @@ struct PolarClientTests {
             #expect(Bool(true))
         }
     }
+
+    @Test("InMemoryKeychainStore supports set, overwrite, delete, and missing key reads")
+    func inMemoryKeychainCrud() throws {
+        let store = InMemoryKeychainStore()
+        #expect(try store.get(name: "missing") == nil)
+
+        try store.set(name: "k1", value: Data("v1".utf8))
+        #expect(try store.get(name: "k1") == Data("v1".utf8))
+
+        try store.set(name: "k1", value: Data("v2".utf8))
+        #expect(try store.get(name: "k1") == Data("v2".utf8))
+
+        try store.delete(name: "k1")
+        #expect(try store.get(name: "k1") == nil)
+    }
+
+    @Test("PolarClient movie playTarget transitions cleanly from start to resume")
+    func moviePlayTargetLifecycle() throws {
+        let (root, paths) = makeTempPaths()
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let client = try PolarClient(paths: paths, secrets: InMemoryKeychainStore(), events: nil)
+        let fresh = client.playTargetForMovie(metaId: "tt0000500")
+        #expect(fresh.kind == .start)
+        #expect(fresh.resumeAt == nil)
+
+        let resume = Resume(
+            metaId: "tt0000500",
+            videoId: "tt0000500",
+            kind: "movie",
+            name: "Tears of Steel",
+            poster: nil,
+            background: nil,
+            season: nil,
+            episode: nil,
+            episodeTitle: nil,
+            position: 180,
+            duration: 734,
+            streamJson: "",
+            updatedAt: 100
+        )
+        try client.saveProgress(resume: resume)
+        let mid = client.playTargetForMovie(metaId: "tt0000500")
+        #expect(mid.kind == .resume)
+        #expect(mid.resumeAt == 180)
+    }
 }
