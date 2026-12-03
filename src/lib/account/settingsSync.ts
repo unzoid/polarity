@@ -133,12 +133,16 @@ export function settingsSyncProblem(): "not_set_up" | "too_large" | null {
   return notSetUp ? "not_set_up" : refused !== null ? "too_large" : null;
 }
 
+function subscribeProblem(changed: () => void) {
+  problemListeners.add(changed);
+  return () => {
+    problemListeners.delete(changed);
+  };
+}
+
 /** `settingsSyncProblem`, kept current as sync rounds find it. */
 export function useSettingsSyncProblem() {
-  return useSyncExternalStore((changed) => {
-    problemListeners.add(changed);
-    return () => void problemListeners.delete(changed);
-  }, settingsSyncProblem);
+  return useSyncExternalStore(subscribeProblem, settingsSyncProblem);
 }
 
 function setProblem(next: { notSetUp?: boolean; refused?: string | null }) {
@@ -246,15 +250,28 @@ async function apply(doc: Doc): Promise<string[]> {
 async function applyAddons(urls: string[]): Promise<string[]> {
   const wanted = new Set(urls);
   const installed = await api.addons();
-  for (const a of installed) if (!wanted.has(a.manifestUrl)) await api.removeAddon(a.manifest.id);
+  let changed = false;
+  for (const a of installed) {
+    if (!wanted.has(a.manifestUrl)) {
+      await api.removeAddon(a.manifest.id);
+      changed = true;
+    }
+  }
   const have = new Set(installed.map((a) => a.manifestUrl));
   const missing: string[] = [];
   for (const url of wanted) {
     if (have.has(url)) continue;
-    await api.installAddon(url).catch(() => missing.push(url));
+    try {
+      await api.installAddon(url);
+      changed = true;
+    } catch {
+      missing.push(url);
+    }
   }
-  queryClient.invalidateQueries({ queryKey: keys.addons });
-  queryClient.invalidateQueries({ queryKey: keys.streamsAll });
+  if (changed) {
+    queryClient.invalidateQueries({ queryKey: keys.addons });
+    queryClient.invalidateQueries({ queryKey: keys.streamsAll });
+  }
   return missing;
 }
 

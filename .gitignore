@@ -24,3 +24,10 @@ apple-tv/Vendor/
 apple-tv/PolarityTV.xcodeproj/
 apple-tv/Generated/
 apple-tv/build/
+# The native iOS/iPadOS app (apple/project.yml, scripts/ios-core.sh, scripts/ios-mpv.sh).
+apple/Polarity.xcodeproj/
+apple/Generated/
+apple/build/
+apple/Vendor/
+apple/PolarKit/Core/
+apple/PolarKit/Sources/PolarFFI/PolarCore.swift

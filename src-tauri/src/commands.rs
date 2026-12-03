@@ -869,6 +869,7 @@ pub fn settings_set(state: State<'_, AppState>, mut settings: Settings) -> Resul
     let rebuild = {
         let store = state.store.locked();
         store.data.settings.tmdb_key != settings.tmdb_key
+            || store.data.settings.tmdb_enabled != settings.tmdb_enabled
             || store.data.settings.language != settings.language
             || store.data.settings.tmdb_modules != settings.tmdb_modules
     };
@@ -1037,7 +1038,10 @@ pub async fn mal_token(state: State<'_, AppState>, form: Vec<(String, String)>) 
 pub async fn ratings(state: State<'_, AppState>, ty: String, id: String) -> Result<crate::ratings::Ratings> {
     let (mdblist, omdb, providers) = {
         let s = &state.store.locked().data.settings;
-        let key = |k: &Option<String>| k.as_deref().map(str::trim).filter(|k| !k.is_empty()).map(str::to_owned);
+        // Turned off in Settings → Services: no keys, so no scores (the keys themselves stay saved).
+        let key = |k: &Option<String>| {
+            k.as_deref().map(str::trim).filter(|k| s.ratings_enabled && !k.is_empty()).map(str::to_owned)
+        };
         (key(&s.mdblist_key), key(&s.omdb_key), s.ratings_providers.clone())
     };
     let mut r = state.ratings.get(&id, &ty, mdblist.as_deref(), omdb.as_deref()).await;
@@ -1227,6 +1231,7 @@ async fn previews_to_anime_items(
             titles: polar_anime::AnimeTitle { english: Some(p.name.clone()), romaji: None, native: None },
             name: p.name,
             poster: p.poster,
+            poster_fallback: None,
             background: p.background,
             logo: p.logo,
             logos: p.logos,

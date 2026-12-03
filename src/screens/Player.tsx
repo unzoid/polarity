@@ -67,6 +67,7 @@ import {
   useResetAutoplayOnInput,
   useSourceFilters,
   useTitleSettings,
+  wantedTitleOf,
   CAPTIONS_NOTE,
   CAPTIONS_OFF,
   SPEED_ONE_NOTE,
@@ -390,9 +391,11 @@ export function Player({
   const volumeTop = engine === "mpv" && !castingAway ? maxVolume : 1;
   /** The volume up or down a step, kept within what this player can play. */
   const stepVolume = (by: number) => setVolume((v) => Math.min(volumeTop, Math.max(0, +(Math.min(v, volumeTop) + by).toFixed(2))));
-  // TV mode: each volume press from the controller or remote shows the volume HUD.
+  // Phones and tablets: each swipe on the right half shows the volume HUD.
   const [volumePing, setVolumePing] = useState<VolumePing>({ n: 0, dir: "up" });
-  const pingVolume = (dir: VolumePing["dir"]) => tv && setVolumePing((p) => ({ n: p.n + 1, dir }));
+  // Where the system owns the volume (phones, tablets, TV mode) the player plays at full volume and leaves
+  // the volume keys, and their level display, to the system.
+  const systemSound = systemVolume || tv;
   const [muted, setMuted] = useState(false);
   const [fullscreen, setFullscreen] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -670,7 +673,7 @@ export function Player({
     setError(null);
     setBuffering(true);
     watch(`source: ${describeStream(source.state.stream, source.state.url)}, ${engine}`);
-    v.volume = sliderAmplitude(volume, volumeTop);
+    v.volume = sliderAmplitude(systemSound ? 1 : volume, volumeTop);
     if (v instanceof MpvMedia) {
       // Start at the resume point (or where the watch party is) directly: no
       // fetching the opening of a network stream only to seek away from it.
@@ -731,10 +734,10 @@ export function Player({
     const v = videoRef.current;
     if (!v) return;
     // The sleep timer fades the sound out over its last 30 s; the stored level stays the viewer's.
-    v.volume = sliderAmplitude(volume, volumeTop) * sleep.gain;
-    v.muted = muted;
-    if (!systemVolume) storeLocal("polar.volume", String(volume));
-  }, [volume, muted, media, sleep.gain, volumeTop]);
+    v.volume = sliderAmplitude(systemSound ? 1 : volume, volumeTop) * sleep.gain;
+    v.muted = !systemSound && muted;
+    if (!systemSound) storeLocal("polar.volume", String(volume));
+  }, [volume, muted, media, sleep.gain, volumeTop, systemSound]);
 
   // Phones and tablets: a finger up or down the right half sets the volume, the left the screen's brightness
   // (useSwipeLevels; Settings → Controls & TV turns it off). Not in TV mode, while locked or held, nor on YouTube's player.
@@ -1287,7 +1290,16 @@ export function Player({
   // title page. Ids stay the index into the ranked list, so selection works
   // regardless of the view. Kept for this show while the player stays open,
   // through picking a source or moving to another episode (each rebuilds it).
-  const sourceFilters = useSourceFilters(streams.data?.streams, settings, metaId, runtimeSeconds(meta?.runtime), airedAt(meta, videoId), meta?.details?.originalLanguage);
+  const wantedTitle = useMemo(() => wantedTitleOf(meta, videoId), [meta, videoId]);
+  const sourceFilters = useSourceFilters(
+    streams.data?.streams,
+    settings,
+    metaId,
+    runtimeSeconds(meta?.runtime),
+    airedAt(meta, videoId),
+    meta?.details?.originalLanguage,
+    wantedTitle,
+  );
   const hiddenSources = streams.data?.hidden ?? 0;
   // The first few sources get a look ahead of time while the panel is open (#21).
   const readiness = useReadiness(
@@ -1304,24 +1316,36 @@ export function Player({
       sourceInfo.show(
         r,
         sourceRow(r).title,
-        { filter: sourceFilters.filter, sort: sourceFilters.sort, match: sourceFilters.match(r), best: sourceFilters.bestMatch, playing: report },
+        {
+          filter: sourceFilters.filter,
+          sort: sourceFilters.sort,
+          match: sourceFilters.match(r),
+          wrongTitle: sourceFilters.wrongTitle(r),
+          best: sourceFilters.bestMatch,
+          playing: report,
+        },
         anchor,
       ),
     );
   };
   const sourceItems = useMemo<OptionItem[]>(() => {
     const rank = new Map(rankedStreams.map((r, i) => [r, i]));
+    const tail = sourceFilters.view.slice(sourceFilters.otherEpisodes);
+    const tailHasEp = tail.some(({ r }) => r.otherEpisode);
+    const tailHasTitle = tail.some(({ r }) => !!sourceFilters.wrongTitle(r));
+    const tailHeading = tailHasEp && tailHasTitle ? "Other episodes & titles" : tailHasTitle ? "Other titles" : "Other episodes";
     return sourceFilters.view.map(({ r, match }, n) => {
       const row = sourceRow(r);
       const ready = readiness.get(streamKey(r));
       const note = ready && readinessNote(ready);
+      const wrong = sourceFilters.wrongTitle(r);
       return {
         id: String(rank.get(r) ?? -1),
-        label: n === 0 && match && !r.otherEpisode && sourceFilters.sort === "best" ? `${row.title} · Best Match` : row.title,
+        label: n === 0 && match && !r.otherEpisode && !wrong && sourceFilters.sort === "best" ? `${row.title} · Best Match` : row.title,
         // Filters that only order the list: what doesn't match follows under its own heading.
         heading:
-          n === sourceFilters.otherEpisodes ? "Other episodes" : n === sourceFilters.matched && n < sourceFilters.otherEpisodes ? "Other sources" : undefined,
-        detail: [note?.short, row.size, r.otherEpisode ? r.fileEpisode : null, row.detail].filter(Boolean).join(" · "),
+          n === sourceFilters.otherEpisodes ? tailHeading : n === sourceFilters.matched && n < sourceFilters.otherEpisodes ? "Other sources" : undefined,
+        detail: [note?.short, row.size, r.otherEpisode ? r.fileEpisode : null, wrong, row.detail].filter(Boolean).join(" · "),
         badge: r.quality.lowQualitySource ? { text: "CAM", tone: "bad" as const } : undefined,
         ready: ready?.state === "ready" ? "yes" : ready?.state === "notReady" ? "no" : undefined,
         note: note?.long,
@@ -1329,7 +1353,7 @@ export function Player({
         onMenu: tv ? (anchor: HTMLElement) => setSourceMenu({ r, anchor }) : undefined,
       };
       });
-  }, [rankedStreams, sourceFilters.view, sourceFilters.matched, sourceFilters.otherEpisodes, sourceFilters.sort, readiness, tv]);
+  }, [rankedStreams, sourceFilters.view, sourceFilters.matched, sourceFilters.otherEpisodes, sourceFilters.sort, sourceFilters.wrongTitle, readiness, tv]);
   const sourceOptions = useMemo<OptionItem[]>(
     () =>
       downloaded
@@ -1390,20 +1414,17 @@ export function Player({
           return true;
         case "volumeUp":
           // Where the system sets the volume, its keys are the system's.
-          if (systemVolume) return false;
+          if (systemSound) return false;
           stepVolume(0.1);
-          pingVolume("up");
           setMuted(false);
           return true;
         case "volumeDown":
-          if (systemVolume) return false;
+          if (systemSound) return false;
           stepVolume(-0.1);
-          pingVolume("down");
           return true;
         case "mute":
-          if (systemVolume) return false;
+          if (systemSound) return false;
           setMuted((m) => !m);
-          pingVolume("mute");
           return true;
         case "fullscreen":
           void toggleFullscreen();
@@ -1640,9 +1661,10 @@ export function Player({
   const showFill = !tv && isDesktop;
   // A desktop window (not a phone, a compact window, TV or Picture in Picture): one row of controls under the
   // timeline, and each panel a small menu above its button instead of a layer over the whole picture.
-  // The desk layout (src/desk) plays with its own 1:1 Netflix player chrome and edge sheets.
+  // The desk layout (src/desk) plays with its own 1:1 Netflix player chrome and edge sheets; so does TV mode, at
+  // TV's size, every control reachable with the remote (tv.css, DeskPlayerSheets' TV navigation).
   const desk = useDeskUi();
-  const deskPlayer = desk && !mini && !tv;
+  const deskPlayer = (desk || tv) && !mini;
   const dock = !tv && form === "desktop" && !mini && !desk;
   // In the desk player, keep mpv subtitles lifted clear of the bottom scrubber/actions bar or Speed sheet while
   // visible — including while tuning subtitle style/lift, so the live subtitle never collides with the timeline.
@@ -1686,7 +1708,7 @@ export function Player({
   const more = barFit.more;
   // Folded, the slider opens below the volume icon: on hover or focus, and on a touch screen from a tap on the icon.
   const [volumeOpen, setVolumeOpen] = useState(false);
-  const sliderFolded = !barFit.slider && !systemVolume;
+  const sliderFolded = !barFit.slider && !systemSound;
   useEffect(() => {
     if (!chromeVisible || !sliderFolded) setVolumeOpen(false);
   }, [chromeVisible, sliderFolded]);
@@ -1858,7 +1880,7 @@ export function Player({
   const statusEpisode = current && !local ? `${episodeCode(current.season, current.episode)}${current.title ? ` · ${current.title}` : ""}` : undefined;
 
   // The window-level controls: in the top bar, or in the desktop dock under the timeline.
-  const volumeControl = !systemVolume && (
+  const volumeControl = !systemSound && (
     <div className="player-volume" data-folded={sliderFolded || undefined} data-open={volumeOpen || undefined}>
       <Tip content={muted ? "Unmute" : "Mute"} shortcut={shortcutText("mute")} side={dock ? "top" : "bottom"}>
         <IconButton
@@ -2039,6 +2061,7 @@ export function Player({
       data-options-instant={optionsByKey}
       data-dock={dock || undefined}
       data-desk-player={deskPlayer || undefined}
+      data-tv-player={(deskPlayer && tv) || undefined}
       data-desk-sheet={deskPlayer && options ? options : undefined}
       data-zoomed={zoomed || undefined}
       style={zoomed ? ({ "--pz": dockZoom } as React.CSSProperties) : undefined}
@@ -2143,7 +2166,7 @@ export function Player({
         }}
         onWheel={(e) => {
           const wheel = settings?.wheelAction ?? "volume";
-          if (wheel === "none" || (wheel === "volume" && systemVolume)) return;
+          if (wheel === "none" || (wheel === "volume" && systemSound)) return;
           if (wheel === "seek") seekBy(-Math.sign(e.deltaY) * seekStep);
           else {
             stepVolume(-Math.sign(e.deltaY) * 0.05);
@@ -2268,9 +2291,12 @@ export function Player({
           local={local}
           link={link}
           ytId={ytId}
+          tv={tv}
+          pad={pad}
+          skipActive={!!skip.active}
           pinned={pinned}
-          fullscreen={fullscreen}
-          isDesktop={isDesktop}
+          fullscreen={fullscreen || tv}
+          isDesktop={isDesktop && !tv}
           ready={ready}
           started={started}
           paused={paused}
@@ -2294,7 +2320,7 @@ export function Player({
           onCycleClock={cycleClock}
           steppingFps={frameSteps.stepping ? (fps ?? DEFAULT_FPS) : null}
           sleepLeft={sleep.left}
-          systemVolume={systemVolume}
+          systemVolume={systemSound}
           volume={volume}
           volumeTop={volumeTop}
           muted={muted}
@@ -2901,7 +2927,6 @@ export function Player({
         </>
       )}
 
-      {tv && <VolumeHud volume={Math.min(volume, volumeTop)} max={volumeTop} muted={muted} ping={volumePing} media={media} />}
       {/* Phones and tablets: the swipes' levels, each at the edge of its half. */}
       {touch && !tv && (
         <VolumeHud volume={Math.min(volume, volumeTop)} max={volumeTop} muted={muted} ping={volumePing} media={media} side="right" held={swipe.active === "right"} />
@@ -3334,7 +3359,7 @@ function pinHintSeen() {
  * Android and iOS phones and tablets (#179, #460): their volume buttons and the system's volume
  * panel or Control Centre set the volume, so the player has no volume button or slider and plays
  * at full volume itself (a level or mute set before can't be left stuck with nothing to undo it).
- * Android TV keeps the remote's volume HUD.
+ * TV mode leaves it to the system too (Player's `systemSound`).
  */
 const systemVolume = (os === "android" || os === "ios") && !isTvDevice;
 

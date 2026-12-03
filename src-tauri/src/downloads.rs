@@ -382,35 +382,46 @@ impl Downloads {
         is_local(path) && self.inner.locked().items.iter().any(|d| d.state == DownloadState::Done && d.file == path)
     }
 
+    fn write_json(&self, json: Vec<u8>) {
+        if let Err(e) = polar_library::saver::write_atomic(&self.state.join("downloads.json"), &json) {
+            tracing::warn!("the downloads list wasn't saved: {e}");
+        }
+    }
+
     fn save(&self, items: &[Download]) {
         if self.problem.is_some() {
             return;
         }
         if let Ok(json) = serde_json::to_vec(items) {
-            if let Err(e) = polar_library::saver::write_atomic(&self.state.join("downloads.json"), &json) {
-                tracing::warn!("the downloads list wasn't saved: {e}");
-            }
+            self.write_json(json);
         }
     }
 
     fn update(&self, id: &str, f: impl FnOnce(&mut Download), persist: bool) {
-        let mut inner = self.inner.locked();
-        if let Some(d) = inner.items.iter_mut().find(|d| d.id == id) {
-            f(d);
-        }
-        if persist {
-            self.save(&inner.items);
+        // Serialize under the lock, then release the mutex before atomic disk fsync so readers never stall.
+        let json = {
+            let mut inner = self.inner.locked();
+            if let Some(d) = inner.items.iter_mut().find(|d| d.id == id) {
+                f(d);
+            }
+            (persist && self.problem.is_none()).then(|| serde_json::to_vec(&inner.items).ok()).flatten()
+        };
+        if let Some(json) = json {
+            self.write_json(json);
         }
     }
 
     /// A running transfer updates its own record by file, never a newer one for the same video.
     fn update_file(&self, file: &str, f: impl FnOnce(&mut Download), persist: bool) {
-        let mut inner = self.inner.locked();
-        if let Some(d) = inner.items.iter_mut().find(|d| d.file == file) {
-            f(d);
-        }
-        if persist {
-            self.save(&inner.items);
+        let json = {
+            let mut inner = self.inner.locked();
+            if let Some(d) = inner.items.iter_mut().find(|d| d.file == file) {
+                f(d);
+            }
+            (persist && self.problem.is_none()).then(|| serde_json::to_vec(&inner.items).ok()).flatten()
+        };
+        if let Some(json) = json {
+            self.write_json(json);
         }
     }
 
@@ -672,7 +683,7 @@ impl Downloads {
                 true,
             );
 
-            let mut out = tokio::fs::OpenOptions::new()
+            let raw_file = tokio::fs::OpenOptions::new()
                 .create(true)
                 .write(true)
                 .append(resumed)
@@ -680,6 +691,8 @@ impl Downloads {
                 .open(&path)
                 .await
                 .map_err(|e| format!("Couldn't write the file: {e}"))?;
+            // 256 KB buffer avoids a Tokio blocking-pool hop + write syscall per small HTTP chunk.
+            let mut out = tokio::io::BufWriter::with_capacity(256 * 1024, raw_file);
 
             let mut res = res;
             let mut received = start;
@@ -687,6 +700,7 @@ impl Downloads {
             let mut sniff_buf: Vec<u8> = if start == 0 { Vec::with_capacity(256) } else { Vec::new() };
             let mut sniffed_ok = start > 0;
             let mut last_save = Instant::now();
+            let mut last_progress = Instant::now();
             let mut drop_error: Option<String> = None;
 
             loop {
@@ -751,7 +765,18 @@ impl Downloads {
                         let persist = last_save.elapsed() > Duration::from_secs(5);
                         if persist {
                             last_save = Instant::now();
-                            if !cfg!(test) && path.parent().is_some_and(crate::disk::is_disk_full) {
+                            let disk_full = if !cfg!(test) {
+                                if let Some(parent) = path.parent().map(Path::to_path_buf) {
+                                    tokio::task::spawn_blocking(move || crate::disk::is_disk_full(&parent))
+                                        .await
+                                        .unwrap_or(false)
+                                } else {
+                                    false
+                                }
+                            } else {
+                                false
+                            };
+                            if disk_full {
                                 let _ = out.flush().await;
                                 self.update_file(file, |d| d.received = received, true);
                                 return Err(
@@ -759,7 +784,11 @@ impl Downloads {
                                 );
                             }
                         }
-                        self.update_file(file, |d| d.received = received, persist);
+                        // Throttle in-memory progress updates to ~6 Hz instead of locking/scanning on every HTTP chunk.
+                        if persist || last_progress.elapsed() >= Duration::from_millis(150) {
+                            last_progress = Instant::now();
+                            self.update_file(file, |d| d.received = received, persist);
+                        }
                     }
                     Ok(None) => break,
                     Err(e) => {

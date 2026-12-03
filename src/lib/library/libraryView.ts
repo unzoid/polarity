@@ -127,8 +127,24 @@ export function statusOf(e: Pick<LibraryEntry<unknown>, "type" | "progress" | "f
 
 // --- Filtering and sorting ----------------------------------------------------------------------
 
-/** Ignores case and accents, so "amelie" finds "Amélie". */
-const fold = (s: string) => s.normalize("NFD").replace(/\p{M}/gu, "").toLocaleLowerCase();
+/** Ignores case and accents, so "amelie" finds "Amélie". Cached for ASCII/repeated names. */
+const foldCache = new Map<string, string>();
+const fold = (s: string) => {
+  const hit = foldCache.get(s);
+  if (hit !== undefined) return hit;
+  // Fast path: pure ASCII strings need no NFD normalization or diacritic stripping.
+  let ascii = true;
+  for (let i = 0; i < s.length; i++) {
+    if (s.charCodeAt(i) > 127) {
+      ascii = false;
+      break;
+    }
+  }
+  const out = ascii ? s.toLowerCase() : s.normalize("NFD").replace(/\p{M}/gu, "").toLocaleLowerCase();
+  if (foldCache.size > 4000) foldCache.clear();
+  foldCache.set(s, out);
+  return out;
+};
 
 const words = (query: string) => fold(query).split(/\s+/).filter(Boolean);
 
@@ -136,9 +152,23 @@ const words = (query: string) => fold(query).split(/\s+/).filter(Boolean);
 function matchesQuery(e: LibraryEntry<unknown>, ws: string[]) {
   if (!ws.length) return true;
   const name = fold(e.name);
-  const genres = (e.facts?.genres ?? []).map(fold);
+  const rawGenres = e.facts?.genres;
   const year = e.facts?.year ? String(e.facts.year) : "";
-  return ws.every((w) => name.includes(w) || genres.some((g) => g.includes(w)) || w === year);
+  for (let i = 0; i < ws.length; i++) {
+    const w = ws[i];
+    if (name.includes(w) || w === year) continue;
+    let inGenre = false;
+    if (rawGenres) {
+      for (let j = 0; j < rawGenres.length; j++) {
+        if (fold(rawGenres[j]).includes(w)) {
+          inGenre = true;
+          break;
+        }
+      }
+    }
+    if (!inGenre) return false;
+  }
+  return true;
 }
 
 /** A filter that can hide titles, by the part of the view that sets it. */
@@ -147,7 +177,18 @@ export type FilterPart = "kind" | "status" | "genre" | "decade" | "query";
 /** Yes, no, or can't tell yet (the facts it needs aren't in). */
 type Verdict = boolean | undefined;
 
-function verdict(e: LibraryEntry<unknown>, part: FilterPart, f: LibraryFilters): Verdict {
+interface PreparedFilter {
+  f: LibraryFilters;
+  genreLower: string;
+  queryWords: string[];
+}
+
+function prepareFilter(f: LibraryFilters): PreparedFilter {
+  return { f, genreLower: f.genre ? f.genre.toLowerCase() : "", queryWords: f.query ? words(f.query) : [] };
+}
+
+function verdict(e: LibraryEntry<unknown>, part: FilterPart, p: PreparedFilter): Verdict {
+  const { f } = p;
   switch (part) {
     case "kind":
       return f.kind === "all" || e.type === f.kind;
@@ -157,13 +198,13 @@ function verdict(e: LibraryEntry<unknown>, part: FilterPart, f: LibraryFilters):
       return s === undefined ? undefined : s === f.status;
     }
     case "genre":
-      if (!f.genre) return true;
-      return e.facts ? e.facts.genres.some((g) => g.toLowerCase() === f.genre.toLowerCase()) : undefined;
+      if (!p.genreLower) return true;
+      return e.facts ? e.facts.genres.some((g) => g.toLowerCase() === p.genreLower) : undefined;
     case "decade":
       if (!f.decade) return true;
       return e.facts ? !!e.facts.year && e.facts.year >= f.decade && e.facts.year < f.decade + 10 : undefined;
     case "query":
-      return matchesQuery(e, words(f.query));
+      return matchesQuery(e, p.queryWords);
   }
 }
 
@@ -183,13 +224,14 @@ const without = (f: LibraryFilters, part: FilterPart): LibraryFilters => {
 
 function keep<T>(entries: LibraryEntry<T>[], f: LibraryFilters) {
   const parts = activeParts(f);
+  const prepared = prepareFilter(f);
   const shown: LibraryEntry<T>[] = [];
   let undecided = 0;
   for (const e of entries) {
     let unsure = false;
     let out = false;
     for (const p of parts) {
-      const v = verdict(e, p, f);
+      const v = verdict(e, p, prepared);
       if (v === false) {
         out = true;
         break;
@@ -203,7 +245,8 @@ function keep<T>(entries: LibraryEntry<T>[], f: LibraryFilters) {
   return { shown, undecided };
 }
 
-const byTitle = (a: LibraryEntry<unknown>, b: LibraryEntry<unknown>) => a.name.localeCompare(b.name, undefined, { sensitivity: "base", numeric: true });
+const titleCollator = new Intl.Collator(undefined, { sensitivity: "base", numeric: true });
+const byTitle = (a: LibraryEntry<unknown>, b: LibraryEntry<unknown>) => titleCollator.compare(a.name, b.name);
 
 /** Newest first; what has no value goes after everything that has one, in the order it came. */
 function sortEntries<T>(entries: LibraryEntry<T>[], sort: LibrarySort): LibraryEntry<T>[] {

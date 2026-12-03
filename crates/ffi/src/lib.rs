@@ -8,7 +8,9 @@
 //! The Swift side is generated: `scripts/apple-tv-core.sh`.
 
 mod account;
+mod client;
 mod model;
+mod social;
 mod store;
 
 use std::path::PathBuf;
@@ -21,7 +23,19 @@ use polar_index::{IndexConfig, Indexer};
 use polar_library::Space;
 
 pub use account::{account_settings, AccountSettings};
-pub use model::{Addon, Card, Episode, Header, PlayerOption, Resume, Row, Source, Sources, Title};
+pub use client::{
+    is_valid_profile_pin, AddonCatalogInfo, CardShape, CatalogInfo, ClientEvent, ClientEventSink, ClientPaths,
+    ConfiguredSecretsInfo, DeviceCapabilities, DeviceFormFactor, EpisodeOrderGroupInfo, EpisodeOrderOption,
+    EpisodeOrderResult, InstalledAddonInfo, KeychainError, KeychainStore, LibraryImportSummary, PersonPageInfo,
+    PersonResult, PersonRoleInfo, PlayTargetInfo, PolarClient, ProfilePinUpdate, SavedTitle, ScoredSourceItem,
+    ScoredSourcesResponse, SearchResponse, SecretsPlace, SeekCue, SeekPreviewTrack, Shelf, ShelfKind, SkipSegments,
+    SkipSpan, StreamReadiness, SubtitleTrack, TitleCollectionRef, TitleExtraVideo, TitlePersonInfo, TitleRatings,
+    TitleRichInfo, TrailerVideo, UpNextKind,
+};
+pub use model::{
+    Addon, Card, CoreInfo, Episode, Header, PlayerDebandMode, PlayerDrcProfile, PlayerOption, PlayerTune, Resume, Row,
+    Source, Sources, Title,
+};
 
 uniffi::setup_scaffolding!();
 
@@ -244,6 +258,12 @@ impl Core {
     }
 }
 
+/// Build and runtime metadata from the shared `polar-app` core.
+#[uniffi::export]
+pub fn core_info() -> CoreInfo {
+    polar_app::core_info().into()
+}
+
 /// mpv's options on Apple TV: the iPhone's (cache, audio output, certificates, VideoToolbox frames
 /// copied back), drawing only through the app's render context, and nothing fetched or opened that
 /// the app didn't ask for.
@@ -267,6 +287,36 @@ pub fn player_options() -> Vec<PlayerOption> {
             Some(PlayerOption { name: name.to_owned(), value: value.to_owned() })
         })
         .collect()
+}
+
+/// Converts high-level audio/picture presets into mpv property key/value pairs using
+/// `polar_player::tune::Tune`, keeping iOS presets identical to desktop and Android.
+#[uniffi::export]
+pub fn tune_options(tune: PlayerTune) -> Vec<PlayerOption> {
+    use polar_player::tune::{DebandMode, DrcProfile, Tune};
+    let core = Tune {
+        dialogue_boost: tune.dialogue_boost,
+        volume_leveling: tune.volume_leveling,
+        drc_profile: match tune.drc_profile {
+            PlayerDrcProfile::Pure => DrcProfile::Pure,
+            PlayerDrcProfile::LivingRoom => DrcProfile::LivingRoom,
+            PlayerDrcProfile::LateNight => DrcProfile::LateNight,
+        },
+        deband: match tune.deband {
+            PlayerDebandMode::Off => DebandMode::Off,
+            PlayerDebandMode::Auto => DebandMode::Auto,
+            PlayerDebandMode::On => DebandMode::On,
+        },
+        hwdec: tune.hwdec,
+        audio_channels: tune.audio_channels,
+        ..Tune::default()
+    };
+    vec![
+        PlayerOption { name: "af".into(), value: core.audio_filters() },
+        PlayerOption { name: "ad-lavc-o".into(), value: core.drc_scale().to_owned() },
+        PlayerOption { name: "deband".into(), value: core.deband.mpv_deband().to_owned() },
+        PlayerOption { name: "hwdec".into(), value: if core.hwdec { "videotoolbox-copy" } else { "no" }.to_owned() },
+    ]
 }
 
 /// mpv's `http-header-fields` for a source's headers, one `Name: value` each. Set as a list

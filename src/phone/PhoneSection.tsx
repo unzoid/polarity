@@ -9,6 +9,7 @@ import { ListOverlay } from "./ListOverlay";
 import { Carousel } from "./PhoneHome";
 import { Poster } from "./Rows";
 import { useArtTint } from "./tint";
+import { TintLayers } from "./TintLayers";
 
 /** How many of a section's first titles take turns in its card. */
 const FEATURED = 5;
@@ -63,7 +64,7 @@ export function PhoneSection({ type, catalog, genre, addon, onBack }: { type: Co
         <span className="ph-round-spacer" aria-hidden />
       </header>
       <div className="ph-scroll" ref={scroller}>
-        <div className="ph-tint" style={tintStyle} aria-hidden />
+        <TintLayers tint={tint} />
         <div className="ph-sect-pills">
           <button type="button" className="ph-pill" data-set={d.own || d.catalog !== "trending" || undefined} onClick={() => setChoosing("list")}>
             {listName}

@@ -199,20 +199,21 @@ export function FlutedGlow({ className, paused = false }: { className?: string; 
     };
     reschedule.current = schedule;
 
+    let rect = el.getBoundingClientRect();
     const resize = new ResizeObserver(() => {
       const dpr = Math.min(devicePixelRatio || 1, 1.5);
       canvas.width = Math.max(1, Math.round(el.clientWidth * dpr));
       canvas.height = Math.max(1, Math.round(el.clientHeight * dpr));
+      rect = el.getBoundingClientRect();
       if (!raf) draw();
     });
     resize.observe(el);
     schedule();
 
     const onPointer = (e: PointerEvent) => {
-      if (e.pointerType !== "mouse") return;
-      const r = el.getBoundingClientRect();
-      target[0] = Math.max(-1, Math.min(1, ((e.clientX - r.left) / r.width) * 2 - 1));
-      target[1] = Math.max(-1, Math.min(1, ((e.clientY - r.top) / r.height) * 2 - 1));
+      if (e.pointerType !== "mouse" || pausedRef.current || !rect.width || !rect.height) return;
+      target[0] = Math.max(-1, Math.min(1, ((e.clientX - rect.left) / rect.width) * 2 - 1));
+      target[1] = Math.max(-1, Math.min(1, ((e.clientY - rect.top) / rect.height) * 2 - 1));
     };
     // A theme or motion-preference change re-reads colours and pauses/resumes the rAF loop.
     const themed = new MutationObserver(() => {

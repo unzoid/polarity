@@ -349,6 +349,8 @@ export function TvSearch() {
       <div
         className="tv-scroll tv-search-results"
         data-nav-scroll="start"
+        // Down from a row goes to the row under it, never across to the keyboard beside the results.
+        data-nav-group
         ref={resultsRef}
         // Opening a result counts as running the search.
         onClickCapture={(e) => searching && (e.target as HTMLElement).closest(".tv-card") && addRecentSearch(query)}

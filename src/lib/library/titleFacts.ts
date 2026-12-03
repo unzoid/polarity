@@ -61,22 +61,37 @@ export interface TitleRefLike {
   type: ContentType;
 }
 
+// Memoize factsOf(meta) by Meta object reference so incremental settling across N queries is O(N) instead of O(N²).
+const factsByMeta = new WeakMap<object, TitleFacts>();
+function memoFactsOf(meta: Parameters<typeof factsOf>[0]): TitleFacts {
+  let hit = factsByMeta.get(meta);
+  if (!hit) {
+    hit = factsOf(meta);
+    factsByMeta.set(meta, hit);
+  }
+  return hit;
+}
+
 /**
  * Facts for each title by id: kept ones at once, the rest as their lookups come back. A title whose
  * lookup failed gets empty facts, so it stops counting as "still looking" (and is looked up again next visit).
  */
 export function useTitleFacts(titles: TitleRefLike[], enabled = true): ReadonlyMap<string, TitleFacts> {
-  const now = Date.now();
+  const ids = titles.map((t) => `${t.type}:${t.id}`).join(",");
   const store = keptFacts();
-  const seen = new Set<string>();
-  const missing = titles.filter((t) => {
-    const k = store.get(t.id);
-    if (k && now - k.at <= FRESH) return false;
-    const key = `${t.type}:${t.id}`;
-    if (seen.has(key)) return false;
-    seen.add(key);
-    return true;
-  });
+  const missing = useMemo(() => {
+    const now = Date.now();
+    const seen = new Set<string>();
+    return titles.filter((t) => {
+      const k = store.get(t.id);
+      if (k && now - k.at <= FRESH) return false;
+      const key = `${t.type}:${t.id}`;
+      if (seen.has(key)) return false;
+      seen.add(key);
+      return true;
+    });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [ids]);
   const results = useQueries({
     queries: missing.map((t) => ({
       queryKey: keys.meta(t.type, t.id),
@@ -89,11 +104,14 @@ export function useTitleFacts(titles: TitleRefLike[], enabled = true): ReadonlyM
   const stamp = results.map((r) => (r.isSuccess ? "s" : r.isError ? "e" : "-")).join("");
   useEffect(() => {
     results.forEach((r, i) => {
-      if (r.data) keep(missing[i].id, factsOf(r.data));
+      if (r.data) {
+        const id = missing[i].id;
+        const f = memoFactsOf(r.data);
+        if (store.get(id)?.at === undefined || store.get(id) !== f) keep(id, f);
+      }
     });
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [stamp]);
-  const ids = titles.map((t) => t.id).join(",");
   return useMemo(() => {
     const out = new Map<string, TitleFacts>();
     for (const t of titles) {
@@ -101,7 +119,7 @@ export function useTitleFacts(titles: TitleRefLike[], enabled = true): ReadonlyM
       if (k) out.set(t.id, k);
     }
     results.forEach((r, i) => {
-      if (r.data) out.set(missing[i].id, factsOf(r.data));
+      if (r.data) out.set(missing[i].id, memoFactsOf(r.data));
       else if (r.isError && !out.has(missing[i].id)) out.set(missing[i].id, { genres: [] });
     });
     return out;

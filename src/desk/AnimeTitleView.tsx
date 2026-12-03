@@ -3,6 +3,11 @@ import "../styles/title/episode-ratings.css";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Tabs, TabsIndicator, TabsList, TabsPanel, TabsTab } from "@ui-sdk/react/tabs";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
+
+const shortDateFmt = new Intl.DateTimeFormat(undefined, { month: "short", day: "numeric" });
+const fullDateFmt = new Intl.DateTimeFormat(undefined, { day: "numeric", month: "short", year: "numeric" });
+const formatShortDate = (iso?: string) => (iso ? shortDateFmt.format(new Date(iso)) : undefined);
+const formatFullDate = (iso?: string) => (iso ? fullDateFmt.format(new Date(iso)) : undefined);
 import { AnimeCharacters } from "../components/anime/AnimeCharacters";
 import { AnimeDetails } from "../components/anime/AnimeDetails";
 import { AnimeSeriesPick } from "../components/anime/AnimeSeriesPick";
@@ -929,8 +934,8 @@ function DeskAnimeEpisodes({
               const watched = fraction >= watchedFraction();
               const inProgress = fraction > 0 && !watched;
               const timeLabel = inProgress && p ? formatRemaining(p.position, p.duration) : anime.duration ? `${anime.duration}m` : undefined;
-              const shortDate = v.released ? new Date(v.released).toLocaleDateString(undefined, { month: "short", day: "numeric" }) : undefined;
-              const fullDate = v.released ? new Date(v.released).toLocaleDateString(undefined, { day: "numeric", month: "short", year: "numeric" }) : undefined;
+              const shortDate = formatShortDate(v.released);
+              const fullDate = formatFullDate(v.released);
               const menuProps = pb.meta && playable ? cardMenu(pb.meta, episodeEntry(pb.meta, v, p), { episode: true }) : {};
               return (
                 <li key={v.id} className="dk-ep" data-up-next={v.id === upNextId || undefined} data-unreleased={unreleased || undefined} {...menuProps}>
@@ -1096,8 +1101,8 @@ function AnimeEpStrip({
           const inProgress = fraction > 0 && !watched;
           const timeLabel = inProgress && p ? formatRemaining(p.position, p.duration) : runtime;
           const flag = flags?.get(v.episode);
-          const shortDate = v.released ? new Date(v.released).toLocaleDateString(undefined, { month: "short", day: "numeric" }) : undefined;
-          const fullDate = v.released ? new Date(v.released).toLocaleDateString(undefined, { day: "numeric", month: "short", year: "numeric" }) : undefined;
+          const shortDate = formatShortDate(v.released);
+          const fullDate = formatFullDate(v.released);
           const menuProps = meta && on ? cardMenu(meta, episodeEntry(meta, v, p), { episode: true }) : {};
           return (
             <li key={v.id} className="dk-ep-card" data-up-next={v.id === upNextId || undefined} data-unreleased={unreleased || undefined} {...menuProps}>

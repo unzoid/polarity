@@ -332,3 +332,10 @@ mockIPC(
 
 // A click on a note, as the native shell reports it (#209).
 (window as { __polarFakeNoteClick?: (payload: string) => void }).__polarFakeNoteClick = (payload) => void emit("notification://click", payload);
+
+// A controller coming, going or reporting its charge, as controllers.rs sends them: `__polarFakeController("connected",
+// { id: 0, name: "Example Pad", battery: { level: 85, charging: false } })`, then "battery" or "disconnected".
+(window as { __polarFakeController?: (kind: "connected" | "disconnected" | "battery", payload: object) => void }).__polarFakeController = (
+  kind,
+  payload,
+) => void emit(`controller-${kind}`, payload);

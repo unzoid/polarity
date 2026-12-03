@@ -146,6 +146,8 @@ export interface SourceInfoContext {
   sort?: SourceSort;
   /** Best Match's score and reasons for this source, as the list worked them out (useSourceFilters' `match`). */
   match?: Match;
+  /** The other title this file names, when flagged as a misindex (useSourceFilters' `wrongTitle`). */
+  wrongTitle?: string;
   /** The #1 ranked source's Match, to show differential deciding deltas when inspecting lower-ranked sources (#596). */
   best?: Match;
   /** Only for the playing source. */
@@ -289,6 +291,7 @@ export function sourceInfo(r: RankedStream, ctx: SourceInfoContext = {}): InfoSe
         row("CAM or telesync", q.lowQualitySource ? "Yes, never picked by itself" : null),
         row("File says", r.fileEpisode),
         row("Another episode", r.otherEpisode ? "Yes, listed last and never picked by itself" : null),
+        row("Another title", ctx.wrongTitle ? `Yes (${ctx.wrongTitle}), listed last and never picked by itself` : null),
         row("Hidden by", ctx.filter ? hiddenBy(r, ctx.filter).join(", ") || "Nothing, it matches the filters" : null),
       ].filter((x): x is InfoRow => !!x),
     },

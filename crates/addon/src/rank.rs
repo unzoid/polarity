@@ -388,8 +388,63 @@ pub struct StreamFilter {
     pub exclude_words: Vec<String>,
 }
 
+struct PreparedExclude {
+    phrases: Vec<String>,
+    words: Vec<String>,
+}
+
+impl PreparedExclude {
+    fn new(exclude_words: &[String]) -> Option<Self> {
+        if exclude_words.is_empty() {
+            return None;
+        }
+        let mut phrases = Vec::new();
+        let mut words = Vec::new();
+        for ex in exclude_words {
+            let ex = ex.trim().to_lowercase();
+            if ex.is_empty() {
+                continue;
+            }
+            if ex.contains(char::is_whitespace) {
+                phrases.push(ex);
+            } else {
+                words.push(ex);
+            }
+        }
+        if phrases.is_empty() && words.is_empty() {
+            None
+        } else {
+            Some(Self { phrases, words })
+        }
+    }
+
+    fn matches(&self, stream: &Stream) -> bool {
+        let mut text = String::new();
+        for s in [&stream.name, &stream.title, &stream.description].into_iter().flatten() {
+            if !text.is_empty() {
+                text.push(' ');
+            }
+            text.push_str(&s.to_lowercase());
+        }
+        if self.phrases.iter().any(|p| text.contains(p.as_str())) {
+            return true;
+        }
+        if !self.words.is_empty() {
+            return text
+                .split(|c: char| !c.is_alphanumeric())
+                .filter(|w| !w.is_empty())
+                .any(|w| self.words.iter().any(|ex| ex == w));
+        }
+        false
+    }
+}
+
 impl StreamFilter {
     pub fn allows(&self, stream: &Stream, q: &StreamQuality) -> bool {
+        self.allows_with(stream, q, PreparedExclude::new(&self.exclude_words).as_ref())
+    }
+
+    fn allows_with(&self, stream: &Stream, q: &StreamQuality, exclude: Option<&PreparedExclude>) -> bool {
         if self.max_resolution.zip(q.resolution).is_some_and(|(max, r)| r > max) {
             return false;
         }
@@ -399,27 +454,8 @@ impl StreamFilter {
         if self.hide_cam && q.low_quality_source {
             return false;
         }
-        if !self.exclude_words.is_empty() {
-            let text = [&stream.name, &stream.title, &stream.description]
-                .into_iter()
-                .flatten()
-                .map(|s| s.to_lowercase())
-                .collect::<Vec<_>>()
-                .join(" ");
-            let words: Vec<&str> = text.split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).collect();
-            let hit = self.exclude_words.iter().any(|ex| {
-                let ex = ex.trim().to_lowercase();
-                if ex.is_empty() {
-                    return false;
-                }
-                // Several words ("hard coded") match as a phrase; one word must match a whole word.
-                if ex.contains(char::is_whitespace) {
-                    text.contains(&ex)
-                } else {
-                    words.contains(&ex.as_str())
-                }
-            });
-            if hit {
+        if let Some(ex) = exclude {
+            if ex.matches(stream) {
                 return false;
             }
         }
@@ -494,7 +530,8 @@ pub fn rank_prepared(mut ranked: Vec<RankedStream>, filter: &StreamFilter) -> (V
     });
     // Filter after de-duplicating, so the hidden count is of distinct sources.
     let before = ranked.len();
-    ranked.retain(|r| filter.allows(&r.stream, &r.quality));
+    let prepared_exclude = PreparedExclude::new(&filter.exclude_words);
+    ranked.retain(|r| filter.allows_with(&r.stream, &r.quality, prepared_exclude.as_ref()));
     let hidden = before - ranked.len();
     (ranked, hidden)
 }

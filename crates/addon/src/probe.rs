@@ -162,7 +162,9 @@ fn judge(result: Result<String, String>, events: &[ProbeEvent], ms: u64) -> Read
         }
         (Ok(_), Some(ProbeEvent::Unreachable { .. })) => not_ready("Didn't answer"),
         (Ok(_), _) => match response {
-            Some((_, Some(t), _)) if is_page(t) => not_ready("Answered with a page, not a video"),
+            Some((_, Some(t), c)) if is_page(t) && !matches!(c, Some("hls" | "dash")) => {
+                not_ready("Answered with a page, not a video")
+            }
             Some((_, _, Some(c))) if is_sniffed_page(c) => not_ready("Answered with a page, not a video"),
             Some(_) => Readiness::Ready { ms },
             None => Readiness::Unchecked,
@@ -280,12 +282,17 @@ impl Probe {
             let status = res.status();
             let ctype = content_type(&res);
             let size = total_size(&res);
-            let placeholder = self.placeholders && is_placeholder(&res);
             let sniffed = if status.is_success() {
                 sniff_head(res, until.checked_duration_since(Instant::now())).await
             } else {
                 None
             };
+            let is_video = ctype.as_deref().is_some_and(|t| t.starts_with("video/"))
+                || sniffed.as_ref().is_some_and(SniffedContainer::is_video);
+            let placeholder = self.placeholders && is_video && size.is_some_and(|n| n < PLACEHOLDER_MAX_BYTES);
+            let is_page_response = !sniffed.as_ref().is_some_and(SniffedContainer::is_manifest)
+                && (sniffed.as_ref().is_some_and(SniffedContainer::is_error_page)
+                    || ctype.as_deref().is_some_and(is_page));
             let container = sniffed.as_ref().map(|s| s.label());
             on(ProbeEvent::Response {
                 host: host_label(&url),
@@ -303,7 +310,7 @@ impl Probe {
                             .into(),
                     );
                 }
-                if sniffed.as_ref().is_some_and(|s| s.is_error_page()) {
+                if is_page_response {
                     return Err("The source answered with a web page, not a video. Choose another source.".into());
                 }
                 return Ok(url.into());
@@ -415,6 +422,17 @@ impl SniffedContainer {
         }
     }
 
+    pub fn is_video(&self) -> bool {
+        matches!(
+            self,
+            Self::Matroska | Self::Webm | Self::Mp4 { .. } | Self::MpegTs | Self::Avi | Self::Flv | Self::Ogg
+        )
+    }
+
+    pub fn is_manifest(&self) -> bool {
+        matches!(self, Self::Hls | Self::Dash)
+    }
+
     pub fn is_error_page(&self) -> bool {
         matches!(self, Self::ErrorPage(_))
     }
@@ -523,12 +541,6 @@ pub fn sniff_container(bytes: &[u8]) -> Option<SniffedContainer> {
 fn content_type(res: &reqwest::Response) -> Option<String> {
     let t = res.headers().get(header::CONTENT_TYPE)?.to_str().ok()?;
     Some(t.split(';').next()?.trim().to_ascii_lowercase()).filter(|t| !t.is_empty())
-}
-
-/// A small video where a whole episode or film should be.
-fn is_placeholder(res: &reqwest::Response) -> bool {
-    let video = content_type(res).is_some_and(|t| t.starts_with("video/"));
-    video && total_size(res).is_some_and(|n| n < PLACEHOLDER_MAX_BYTES)
 }
 
 /// The file's full size: `Content-Range: bytes 0-1023/136909`, or the length of a whole-file answer.
@@ -1097,6 +1109,95 @@ mod tests {
             ));
             let ready = Probe { retry_after: vec![], ..Probe::default() }.readiness(&format!("{base}/fake.mkv")).await;
             assert_eq!(ready, Readiness::NotReady { reason: "Answered with a page, not a video".into() });
+        })
+    }
+
+    #[test]
+    fn sniffed_container_is_video_distinguishes_containers_from_manifests_and_pages() {
+        for c in [
+            SniffedContainer::Matroska,
+            SniffedContainer::Webm,
+            SniffedContainer::Mp4 { brand: None },
+            SniffedContainer::Mp4 { brand: Some("dvhe".into()) },
+            SniffedContainer::MpegTs,
+            SniffedContainer::Avi,
+            SniffedContainer::Flv,
+            SniffedContainer::Ogg,
+        ] {
+            assert!(c.is_video(), "{c:?} should be treated as a binary video container");
+            assert!(!c.is_manifest(), "{c:?} should not be treated as a manifest");
+        }
+        for c in [SniffedContainer::Hls, SniffedContainer::Dash] {
+            assert!(!c.is_video(), "{c:?} manifest must never be treated as a placeholder video");
+            assert!(c.is_manifest(), "{c:?} should be treated as a manifest");
+        }
+        let err = SniffedContainer::ErrorPage("html");
+        assert!(!err.is_video());
+        assert!(!err.is_manifest());
+    }
+
+    #[test]
+    fn spots_a_placeholder_clip_served_as_octet_stream() {
+        block(async {
+            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let base = format!("http://{}", listener.local_addr().unwrap());
+            tokio::spawn(async move {
+                loop {
+                    let (mut sock, _) = listener.accept().await.unwrap();
+                    tokio::spawn(async move {
+                        let mut buf = vec![0u8; 4096];
+                        let _ = sock.read(&mut buf).await;
+                        let mut reply = answer(
+                            "206 Partial Content",
+                            &[("Content-Type", "application/octet-stream"), ("Content-Range", "bytes 0-1023/136909")],
+                        )
+                        .into_bytes();
+                        // Small MP4 error clip served without a video/* Content-Type.
+                        reply.extend_from_slice(b"\x00\x00\x00\x18ftypisom\x00\x00\x02\x00isommp41");
+                        let _ = sock.write_all(&reply).await;
+                        let _ = sock.shutdown().await;
+                    });
+                }
+            });
+            let url = format!("{base}/placeholder.bin");
+            let (r, events) = run(&url).await;
+            assert!(r.unwrap_err().contains("placeholder"));
+            assert!(matches!(
+                events.last(),
+                Some(ProbeEvent::Response { container: Some(c), .. }) if c == "mp4"
+            ));
+            let ready = Probe { retry_after: vec![], ..Probe::default() }.readiness(&url).await;
+            assert_eq!(ready, Readiness::NotReady { reason: "Not ready at the source".into() });
+        })
+    }
+
+    #[test]
+    fn rejects_plain_text_error_response_and_allows_small_hls_manifests() {
+        block(async {
+            let base = serve(|path, _| match path {
+                "/err.txt" => format!(
+                    "{}Unexpected provider response. Please try again.",
+                    answer("200 OK", &[("Content-Type", "text/plain; charset=utf-8")])
+                ),
+                "/playlist.m3u8" => format!(
+                    "{}#EXTM3U\n#EXT-X-VERSION:3\n#EXTINF:6.0,\nseg0.ts\n",
+                    answer("200 OK", &[("Content-Type", "text/plain"), ("Content-Length", "47")])
+                ),
+                _ => answer("404 Not Found", &[]),
+            })
+            .await;
+
+            let err_url = format!("{base}/err.txt");
+            let (r, _) = run(&err_url).await;
+            assert!(r.unwrap_err().contains("web page, not a video"));
+            let ready = Probe { retry_after: vec![], ..Probe::default() }.readiness(&err_url).await;
+            assert_eq!(ready, Readiness::NotReady { reason: "Answered with a page, not a video".into() });
+
+            let hls_url = format!("{base}/playlist.m3u8");
+            let (r, _) = run(&hls_url).await;
+            assert_eq!(r.unwrap(), hls_url);
+            let ready = Probe { retry_after: vec![], ..Probe::default() }.readiness(&hls_url).await;
+            assert!(matches!(ready, Readiness::Ready { .. }), "{ready:?}");
         })
     }
 }

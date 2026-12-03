@@ -139,7 +139,6 @@ const ROWS: Record<Exclude<CategoryId, "anime" | "addons">, string[]> = {
     "padStick",
     "padStickSensitivity",
     "padRepeat",
-    "padPlayerVolume",
     "controllerAlerts",
   ],
 };

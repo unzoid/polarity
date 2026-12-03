@@ -1,30 +1,10 @@
 import { useRef, type KeyboardEvent } from "react";
-import { RatingsTable, useEpisodeRatings } from "../components/title/EpisodeRatings";
+import { useEpisodeRatings } from "../components/title/EpisodeRatings";
+import { EpisodeRatingsViews } from "../components/title/EpisodeRatingsViews";
 import { useClamped } from "../lib/ui";
 import type { Video } from "../lib/types";
 import { glideScroll, glideTarget } from "./follow";
 import { useFocusTrap } from "./shell";
-
-/**
- * The title page's synopsis, clamped to four lines, with a "More" under it when it's cut off: the whole text
- * opens in a panel (TvTextPanel) that Back closes.
- */
-export function TvDescription({ text, onMore }: { text: string; onMore: () => void }) {
-  const ref = useRef<HTMLParagraphElement>(null);
-  const clamped = useClamped(() => ref.current, text);
-  return (
-    <>
-      <p className="tv-detail-description" ref={ref}>
-        {text}
-      </p>
-      {clamped && (
-        <button className="tv-more" onClick={onMore} aria-label="More: the whole description">
-          More
-        </button>
-      )}
-    </>
-  );
-}
 
 /**
  * Beside an episode in the Episodes panel: "More" when its synopsis (`.tv-episode-overview` in the same row) is
@@ -71,14 +51,21 @@ export function TvTextPanel({ heading, sub, text }: { heading: string; sub?: str
 /** Whether a show has enough episode ratings for the Episode Ratings panel (and its pill). */
 export const useHasEpisodeRatings = (videos: readonly Video[]) => useEpisodeRatings(videos) !== null;
 
-/** Episode Ratings, full screen: every cell a stop for the arrows; a cell opens that episode's sources. */
-export function TvRatingsPanel({ videos, onOpen }: { videos: readonly Video[]; onOpen: (v: Video) => void }) {
+/**
+ * Episode Ratings, full screen, with desktop's views (components/title/EpisodeRatingsViews.tsx): the Grid, Wrapped,
+ * a Timeline the arrows walk along, and the Episode List. Any episode opens its sources.
+ */
+export function TvRatingsPanel({ title, videos, onOpen }: { title: string; videos: readonly Video[]; onOpen: (v: Video) => void }) {
   const ref = useRef<HTMLDivElement>(null);
   useFocusTrap(ref);
   const grid = useEpisodeRatings(videos);
   return (
-    <div className="tv-panel tv-ratings" ref={ref} data-nav-scope role="dialog" aria-label="Episode Ratings">
-      {grid && <RatingsTable grid={grid} onOpen={onOpen} tv />}
+    <div className="tv-panel tv-sources tv-ratings" ref={ref} data-nav-scope role="dialog" aria-label="Episode Ratings">
+      <header className="tv-sources-head">
+        <h2 className="tv-heading">Episode Ratings</h2>
+        <p className="tv-sources-sub">{title}</p>
+      </header>
+      <div className="tv-ratings-body">{grid && <EpisodeRatingsViews grid={grid} onOpen={onOpen} tv />}</div>
     </div>
   );
 }

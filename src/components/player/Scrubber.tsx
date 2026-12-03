@@ -59,11 +59,14 @@ export function Scrubber({
 }) {
   const bar = useRef<HTMLDivElement>(null);
   const barWidth = useRef(0);
+  const barLeft = useRef(0);
   const fill = useRef<HTMLDivElement>(null);
   const buffered = useRef<HTMLDivElement>(null);
   const hover = useRef<HTMLDivElement>(null);
   const knob = useRef<HTMLDivElement>(null);
   const tip = useRef<HTMLDivElement>(null);
+  const tipTime = useRef<HTMLSpanElement>(null);
+  const tipTextRef = useRef("0:00");
   const tipWidth = useRef(0);
   const preview = useRef<HTMLDivElement>(null);
   const tile = useRef<HTMLDivElement>(null);
@@ -73,7 +76,6 @@ export function Scrubber({
   const hoverFrac = useRef<number | null>(null);
   const scrubChangeRef = useRef(onScrubChange);
   scrubChangeRef.current = onScrubChange;
-  const [tipText, setTipText] = useState("0:00");
   const [chapters, setChapters] = useState<MpvChapter[]>([]);
   const [dur, setDur] = useState(0);
   const [liveUnavailable, setLiveUnavailable] = useState(false);
@@ -94,15 +96,23 @@ export function Scrubber({
     tip.current.style.transform = `translateX(${x - tw / 2}px)`;
   };
 
-  // Track bar and tooltip widths via ResizeObserver so rAF and pointermove never force synchronous layout reads.
+  const measureBar = () => {
+    const el = bar.current;
+    if (!el) return;
+    const r = el.getBoundingClientRect();
+    barLeft.current = r.left;
+    barWidth.current = r.width;
+  };
+
+  // Track bar and tooltip bounds via ResizeObserver so rAF and pointermove never force synchronous layout reads.
   useEffect(() => {
+    measureBar();
     const el = bar.current;
     const tipEl = tip.current;
-    if (el) barWidth.current = el.clientWidth;
     if (tipEl) tipWidth.current = tipEl.offsetWidth;
     if (typeof ResizeObserver === "undefined") return;
     const ro = new ResizeObserver(() => {
-      if (bar.current) barWidth.current = bar.current.clientWidth;
+      measureBar();
       if (tip.current) tipWidth.current = tip.current.offsetWidth;
       if (hoverFrac.current != null) placeTip(hoverFrac.current);
     });
@@ -230,8 +240,12 @@ export function Scrubber({
   }, [video, active]);
 
   const fractionAt = (clientX: number) => {
-    const r = bar.current!.getBoundingClientRect();
-    return r.width > 0 ? Math.min(1, Math.max(0, (clientX - r.left) / r.width)) : 0;
+    let w = barWidth.current;
+    if (w <= 0) {
+      measureBar();
+      w = barWidth.current;
+    }
+    return w > 0 ? Math.min(1, Math.max(0, (clientX - barLeft.current) / w)) : 0;
   };
 
   const showTile = (seconds: number) => {
@@ -252,17 +266,20 @@ export function Scrubber({
     preloadImage(cue.sheet);
   };
 
-  const showTip = (clientX: number) => {
-    const f = fractionAt(clientX);
+  const showTip = (clientX: number, f = fractionAt(clientX)) => {
     hoverFrac.current = f;
     if (hover.current) hover.current.style.transform = `scaleX(${f})`;
     placeTip(f);
     const t = f * (video?.duration || 0);
     const label = segmentLabelAt(resolvedSegments, t) ?? chapterTitleAt(chapters, t);
     const nextText = label ? `${formatTime(t)} · ${label}` : formatTime(t);
-    setTipText((prev) => (prev === nextText ? prev : nextText));
+    if (tipTextRef.current !== nextText) {
+      tipTextRef.current = nextText;
+      if (tipTime.current) tipTime.current.textContent = nextText;
+    }
     if (previews) showTile(t);
     else if (usingLive) livePreview?.request(t, scrubbing.current != null);
+    return f;
   };
 
   const syncPlayhead = (f: number) => {
@@ -284,8 +301,10 @@ export function Scrubber({
       aria-valuemax={Math.round(video?.duration || 0)}
       aria-valuenow={Math.round(video?.currentTime || 0)}
       tabIndex={-1}
+      onPointerEnter={measureBar}
       onPointerDown={(e) => {
         if (e.button !== 0 || dragPointer.current !== null || (e.pointerType === "touch" && !e.isPrimary)) return;
+        measureBar();
         dragPointer.current = e.pointerId;
         e.currentTarget.setPointerCapture(e.pointerId);
         const f = fractionAt(e.clientX);
@@ -293,13 +312,12 @@ export function Scrubber({
         e.currentTarget.dataset.scrubbing = "true";
         scrubChangeRef.current?.(true);
         syncPlayhead(f);
-        showTip(e.clientX);
+        showTip(e.clientX, f);
       }}
       onPointerMove={(e) => {
         if (scrubbing.current != null) {
           if (dragPointer.current !== null && dragPointer.current !== e.pointerId) return;
-          showTip(e.clientX);
-          const f = fractionAt(e.clientX);
+          const f = showTip(e.clientX);
           scrubbing.current = f;
           syncPlayhead(f);
           return;
@@ -373,7 +391,7 @@ export function Scrubber({
             {previews ? <div className="scrubber-tile" ref={tile} /> : <img className="scrubber-live-img" ref={liveImg} alt="" draggable={false} />}
           </div>
         )}
-        <span className="scrubber-time t-caption tabular">{tipText}</span>
+        <span className="scrubber-time t-caption tabular" ref={tipTime}>0:00</span>
       </div>
     </div>
   );

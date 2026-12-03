@@ -380,10 +380,11 @@ export function ControllerToast({ tv }: { tv: boolean }) {
 }
 
 /** How long a controller notice stays up. */
-function noticeMs(notice: ControllerNotice, tv: boolean, offerTv: boolean) {
-  if (offerTv) return 10_000;
-  if (tv) return notice.awaitingPress ? 6000 : 3000;
-  return notice.awaitingPress ? 12_000 : notice.kind === "connected" ? 4500 : 3500;
+export function noticeMs(notice: ControllerNotice, tv: boolean, offerTv: boolean) {
+  // Something to read and act on (press a button, press Menu): about 7 seconds. A plain connected/disconnected: shorter.
+  if (offerTv || notice.awaitingPress) return 7000;
+  if (tv) return 3000;
+  return notice.kind === "connected" ? 4500 : 3500;
 }
 
 function GamepadIcon({ off }: { off?: boolean }) {

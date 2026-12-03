@@ -105,7 +105,8 @@ function RatingsRow(props: Expandable) {
   const save = useSaveSettings(() => qc.invalidateQueries({ queryKey: keys.ratingsAll }));
   const gate = useKeyGate();
   if (!data) return null;
-  const on = !!(data.mdblistKey || data.omdbKey);
+  const keyed = !!(data.mdblistKey || data.omdbKey);
+  const on = keyed && data.ratingsEnabled !== false;
   const dirty = mdb.trim() !== (data.mdblistKey ?? "") || omdb.trim() !== (data.omdbKey ?? "");
   const providers = data.ratingsProviders;
   const toggleProvider = (key: keyof RatingsProviders, checked: boolean) =>
@@ -119,6 +120,13 @@ function RatingsRow(props: Expandable) {
       value={on ? "On" : "Off"}
       {...props}
     >
+      <ServiceSwitch
+        label="Use critic and audience scores"
+        keyed={keyed}
+        checked={on}
+        disabled={save.isPending}
+        onChange={(checked) => save.mutate({ ratingsEnabled: checked })}
+      />
       <div className="settings-subcard">
         <label className="settings-subrow">
           <span className="settings-subrow-text">
@@ -501,7 +509,8 @@ function ArtworkRow(props: Expandable) {
   });
   const gate = useKeyGate();
   if (!data) return null;
-  const on = !!data.tmdbKey;
+  const keyed = !!data.tmdbKey;
+  const on = keyed && data.tmdbEnabled !== false;
   const modules = data.tmdbModules;
   const toggleModule = (mod: keyof TmdbModules, checked: boolean) =>
     save.mutate({ tmdbModules: { ...modules, [mod]: checked } });
@@ -514,6 +523,13 @@ function ArtworkRow(props: Expandable) {
       value={on ? "On" : "Off"}
       {...props}
     >
+      <ServiceSwitch
+        label="Use TMDB"
+        keyed={keyed}
+        checked={on}
+        disabled={save.isPending}
+        onChange={(checked) => save.mutate({ tmdbEnabled: checked })}
+      />
       <p className="settings-expand-text">
         Free key from themoviedb.org (Settings → API).
       </p>
@@ -579,6 +595,31 @@ function ArtworkRow(props: Expandable) {
         ))}
       </div>
     </ExpandRow>
+  );
+}
+
+/**
+ * A service's own on/off, above its key: off, the key stays saved but isn't used, so turning it back on needs
+ * no pasting. Without a key there's nothing to turn on.
+ */
+function ServiceSwitch({
+  label,
+  keyed,
+  checked,
+  disabled,
+  onChange,
+}: {
+  label: string;
+  keyed: boolean;
+  checked: boolean;
+  disabled: boolean;
+  onChange: (checked: boolean) => void;
+}) {
+  return (
+    <label className="settings-expand-toggle">
+      <span>{label}</span>
+      <Switch checked={checked} disabled={!keyed || disabled} onChange={onChange} />
+    </label>
   );
 }
 

@@ -208,8 +208,15 @@
    once, never colour first and the picture after. */
 .genre-tile[data-art="loading"],
 [data-together="pending"] .genre-tile {
-  background: linear-gradient(100deg, var(--surface-1) 40%, var(--surface-2) 50%, var(--surface-1) 60%) 0 0 / 300% 100%;
-  animation: shimmer 1.6s linear infinite;
+  background: var(--surface-1);
+  animation: genre-tile-wait 1.4s ease-in-out infinite;
+}
+/* Its own pulse, opacity only (on the compositor): the skeletons' `shimmer` moves its element a whole width, which
+   on a tile slid the tile itself out of its place. */
+@keyframes genre-tile-wait {
+  50% {
+    opacity: 0.55;
+  }
 }
 :is(.genre-tile[data-art="loading"], [data-together="pending"] .genre-tile) > :is(img, span),
 :is(.genre-tile[data-art="loading"], [data-together="pending"] .genre-tile)::before,
@@ -2332,7 +2339,9 @@
   gap: 2px;
   z-index: 2;
   padding: 3rem 0.875rem 0.875rem;
-  border-radius: 0 0 var(--r-card) var(--r-card);
+  /* The card's own bottom corners, whatever a layout rounds it to (the desk's rows: --dk-poster-r). */
+  border-bottom-left-radius: inherit;
+  border-bottom-right-radius: inherit;
   background: linear-gradient(to top, rgb(0 0 0 / 0.88) 0%, rgb(0 0 0 / 0.6) 45%, transparent);
   color: #fff;
   text-align: left;

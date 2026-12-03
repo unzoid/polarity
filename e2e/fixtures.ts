@@ -120,7 +120,7 @@ export const wakeControls = async (page: Page) => {
 export const partySurfaces = (page: Page) =>
   page
     .locator(
-      ".party-dialog, .party-link-confirm, .party-popover, .profile-pop:has(.profile-pop-view:not([data-view=list])), .tv-party, .tv-join, .tv-friends, .options-overlay[data-open=true]:has(.party-pane, .party-column)",
+      ".party-dialog, .party-link-confirm, .party-popover, .profile-pop:has(.profile-pop-view:not([data-view=list])), .tv-party, .tv-join, .tv-friends, .options-overlay[data-open=true]:has(.party-pane, .party-column), .dk-pl-sheet-layer[data-kind=party][data-open=true]",
     )
     .filter({ visible: true });
 

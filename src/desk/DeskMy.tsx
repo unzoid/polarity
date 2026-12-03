@@ -2,6 +2,8 @@ import { useRef, useState, type ReactNode } from "react";
 import { Avatar } from "../components/Avatar";
 import { Img } from "../components/Img";
 import { ImportPlaylistDialog } from "../components/library/ImportPlaylist";
+import type { EmptyArtName } from "../components/ui/EmptyArt";
+import { EmptyScene } from "../components/ui/EmptyScene";
 import { Selectable, SelectButton, TrashFlow, useSelection } from "../components/library/Trash";
 import { PlaylistTile } from "../components/Playlists";
 import { useAccount } from "../lib/account";
@@ -58,7 +60,7 @@ export function DeskMy({ chrome }: { chrome: Chrome }) {
             </Row>
           ) : (
             saved && (
-              <Empty title="My List" button="Browse to Add to My List" onClick={() => tab({ name: "home" })}>
+              <Empty title="My List" art="shelf" heading="Save what you want to watch" button="Browse to Add to My List" onClick={() => tab({ name: "home" })}>
                 Keep track of the shows and movies you want to watch next.
               </Empty>
             )
@@ -71,7 +73,7 @@ export function DeskMy({ chrome }: { chrome: Chrome }) {
             </Row>
           ) : (
             history && (
-              <Empty title="Watched" button="Find Something to Watch" onClick={() => tab({ name: "home" })}>
+              <Empty title="Watched" art="tv" heading="Nothing watched yet" button="Find Something to Watch" onClick={() => tab({ name: "home" })}>
                 We'll keep what you've watched here.
               </Empty>
             )
@@ -120,6 +122,8 @@ export function DeskMy({ chrome }: { chrome: Chrome }) {
           ) : (
             <Empty
               title="Playlists"
+              art="cards"
+              heading="Make your first playlist"
               button="Make a Playlist"
               onClick={() => newPlaylist(navigate)}
               second={{ label: "Import from Letterboxd", onClick: () => setImporting(true) }}
@@ -139,17 +143,22 @@ function newPlaylist(navigate: ReturnType<typeof useNavigation>["navigate"]) {
   if (made) navigate({ name: "playlist", id: made.id, fresh: true });
 }
 
+/** A row with nothing in it yet: its name, then a drawing of what goes there and the way to start (EmptyScene). */
 function Empty({
   title,
+  art,
+  heading,
   button,
   onClick,
   second,
   children,
 }: {
   title: string;
+  art: EmptyArtName;
+  heading: string;
   button: string;
   onClick: () => void;
-  /** A quieter second way in, beside the button. */
+  /** A quieter second way in, under the button. */
   second?: { label: string; onClick: () => void };
   children: ReactNode;
 }) {
@@ -158,17 +167,9 @@ function Empty({
       <h2 className="dk-row-title">
         <span className="dk-row-name">{title}</span>
       </h2>
-      <div className="dk-my-empty">
-        <p>{children}</p>
-        <button type="button" className="dk-my-empty-btn" onClick={onClick}>
-          {button}
-        </button>
-        {second && (
-          <button type="button" className="dk-my-empty-link" onClick={second.onClick}>
-            {second.label}
-          </button>
-        )}
-      </div>
+      <EmptyScene size="compact" art={art} title={heading} action={{ label: button, onClick }} second={second}>
+        {children}
+      </EmptyScene>
     </section>
   );
 }

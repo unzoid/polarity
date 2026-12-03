@@ -14,7 +14,7 @@ use std::path::PathBuf;
 use std::time::{Duration, SystemTime};
 
 use serde::{Deserialize, Serialize};
-use tokio::sync::Mutex;
+use tokio::sync::RwLock;
 
 /// How long the file is used before downloading it again.
 pub const TTL: Duration = Duration::from_secs(7 * 24 * 60 * 60);
@@ -338,7 +338,7 @@ pub struct AnimeLists {
     path: PathBuf,
     url: String,
     http: reqwest::Client,
-    state: Mutex<State>,
+    state: RwLock<State>,
 }
 
 impl AnimeLists {
@@ -353,7 +353,7 @@ impl AnimeLists {
             path: cache_dir.join(FILE),
             url: URL.into(),
             http,
-            state: Mutex::new(State { index: None, fetched: None, tried: None }),
+            state: RwLock::new(State { index: None, fetched: None, tried: None }),
         }
     }
 
@@ -369,7 +369,7 @@ impl AnimeLists {
             path: cache_dir.join(FILE),
             url: url.into(),
             http,
-            state: Mutex::new(State { index: None, fetched: None, tried: None }),
+            state: RwLock::new(State { index: None, fetched: None, tried: None }),
         }
     }
 
@@ -384,31 +384,47 @@ impl AnimeLists {
         self.find_at(key, SystemTime::now()).await
     }
 
+    fn needs_refresh(state: &State, now: SystemTime) -> bool {
+        if state.index.is_none() {
+            return true;
+        }
+        let stale = state.fetched.is_none_or(|t| age(now, t) >= TTL);
+        let may_try = state.tried.is_none_or(|t| age(now, t) >= RETRY);
+        stale && may_try
+    }
+
+    /// Runs `f` with a shared read guard once the index is loaded and fresh, taking a write lock only on cold load or weekly refresh.
+    async fn with_index<T>(&self, now: SystemTime, f: impl FnOnce(Option<&Index>) -> T) -> T {
+        {
+            let state = self.state.read().await;
+            if !Self::needs_refresh(&state, now) {
+                return f(state.index.as_ref());
+            }
+        }
+        let mut state = self.state.write().await;
+        self.ensure_loaded(&mut state, now).await;
+        f(state.index.as_ref())
+    }
+
     /// Ensures the local index is loaded/downloaded so subsequent lookups are instant.
     pub async fn warm(&self) {
-        let mut state = self.state.lock().await;
-        self.ensure_loaded(&mut state, SystemTime::now()).await;
+        self.with_index(SystemTime::now(), |_| ()).await;
     }
 
     /// All entries (seasons, cours, movies) sharing an IMDb id, sorted by rank (TV seasons in order first).
     pub async fn find_all_for_imdb(&self, imdb_id: &str) -> Vec<AnimeMapping> {
-        let mut state = self.state.lock().await;
-        self.ensure_loaded(&mut state, SystemTime::now()).await;
-        state.index.as_ref().map(|idx| idx.find_all_for_imdb(imdb_id)).unwrap_or_default()
+        self.with_index(SystemTime::now(), |idx| idx.map(|i| i.find_all_for_imdb(imdb_id)).unwrap_or_default()).await
     }
 
     /// All entries sharing a TMDB id (`"series"` or `"movie"`).
     pub async fn find_all_for_tmdb(&self, ty: &str, tmdb_id: u32) -> Vec<AnimeMapping> {
-        let mut state = self.state.lock().await;
-        self.ensure_loaded(&mut state, SystemTime::now()).await;
-        state.index.as_ref().map(|idx| idx.find_all_for_tmdb(ty, tmdb_id)).unwrap_or_default()
+        self.with_index(SystemTime::now(), |idx| idx.map(|i| i.find_all_for_tmdb(ty, tmdb_id)).unwrap_or_default())
+            .await
     }
 
     /// Whether an IMDb id is known as an anime in the local index.
     pub async fn is_anime_imdb(&self, imdb_id: &str) -> bool {
-        let mut state = self.state.lock().await;
-        self.ensure_loaded(&mut state, SystemTime::now()).await;
-        state.index.as_ref().is_some_and(|idx| idx.is_anime_imdb(imdb_id))
+        self.with_index(SystemTime::now(), |idx| idx.is_some_and(|i| i.is_anime_imdb(imdb_id))).await
     }
 
     /// Best mapping for a specific TMDB/TVDB season of an IMDb show (for fillers, AniSkip, MAL/AniList sync).
@@ -432,15 +448,12 @@ impl AnimeLists {
     }
 
     async fn find_at(&self, key: &AnimeKey, now: SystemTime) -> Option<AnimeMapping> {
-        // Held throughout, so two lookups never download the file twice.
-        let mut state = self.state.lock().await;
-        self.ensure_loaded(&mut state, now).await;
-        state.index.as_ref()?.find(key).cloned()
+        self.with_index(now, |idx| idx?.find(key).cloned()).await
     }
 
     /// Forgets the list and deletes the file; it is downloaded again when next needed.
     pub async fn clear(&self) {
-        let mut state = self.state.lock().await;
+        let mut state = self.state.write().await;
         *state = State { index: None, fetched: None, tried: None };
         let _ = tokio::fs::remove_file(&self.path).await;
     }

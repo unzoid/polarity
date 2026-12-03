@@ -70,7 +70,7 @@ fn gather(pages: Vec<Result<Vec<MetaPreview>>>) -> Result<Vec<MetaPreview>> {
     let mut all = Vec::new();
     for page in pages {
         match page {
-            Ok(items) => all.extend(items.into_iter().map(upgrade_images)),
+            Ok(items) => all.extend(items),
             Err(e) => {
                 first_err.get_or_insert(e);
             }

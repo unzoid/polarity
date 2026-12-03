@@ -12,6 +12,15 @@ async function press(page: Page, ...keys: string[]) {
   for (const key of keys) await page.keyboard.press(key);
 }
 
+/** A title page's Choose Source. */
+async function chooseSource(page: Page) {
+  await page.getByRole("button", { name: "Choose Source" }).focus();
+  await press(page, "Enter");
+}
+
+/** The player's bar along the bottom (desk's player, at TV's size): Speed, Episodes, Audio & Subtitles, Sources… */
+const playerAction = (page: Page, name: string) => page.locator(".dk-pl-actions").getByRole("button", { name, exact: true });
+
 /** Home's second row, third card: Quiet Machines' page. Waits for Home's first card to take the focus, or the keys walk the tabs. */
 async function openQuietMachines(page: Page) {
   await expect(focused(page)).toHaveAccessibleName("The Understudies");
@@ -69,11 +78,72 @@ test("a title plays from the remote and Back leaves the player", async ({ app })
   await expect(app.getByRole("heading", { level: 1, name: "Quiet Machines" })).toBeVisible();
 });
 
+test("a title's lesser actions wait in More Options; Back closes it onto its button", async ({ app }) => {
+  await openQuietMachines(app);
+  await expect(focused(app)).toHaveAccessibleName("Play First Episode");
+  await expect(app.locator(".tv-actions .tv-pill")).toHaveText(["Play First Episode", "Episodes", "Choose Source", "Add to Library", "Details", "More Options"]);
+  await app.getByRole("button", { name: "More Options" }).focus();
+  await press(app, "Enter");
+  const menu = app.getByRole("menu", { name: "Quiet Machines options" });
+  await expect(menu.getByRole("menuitem")).toHaveText(["More Like This", "Episode Ratings", "Add to Playlist", "Hide This Title"]);
+  await press(app, "Backspace");
+  await expect(menu).toHaveCount(0);
+  await expect(focused(app)).toHaveAccessibleName("More Options");
+});
+
+test("a title's Details open on its cast, not on the scores above them", async ({ app }) => {
+  await openQuietMachines(app);
+  await expect(focused(app)).toHaveAccessibleName("Play First Episode");
+  await app.getByRole("button", { name: "Details", exact: true }).focus();
+  await press(app, "Enter");
+  await expect(app.getByRole("dialog", { name: "Details" })).toBeVisible();
+  await expect(focused(app)).toHaveClass(/person-open/);
+});
+
+test("a show's episode orders sit behind one button; its menu picks one, and Back closes only the menu", async ({ app }) => {
+  await openQuietMachines(app);
+  await expect(focused(app)).toHaveAccessibleName("Play First Episode");
+  await app.getByRole("button", { name: "Episodes", exact: true }).focus();
+  await press(app, "Enter");
+  const panel = app.getByRole("dialog", { name: "Episodes" });
+  const order = panel.locator(".tv-order-button");
+  await expect(order).toContainText("As Aired");
+  // No list of orders in the panel itself.
+  await expect(panel.getByRole("menuitemradio")).toHaveCount(0);
+  await order.focus();
+  await press(app, "Enter");
+  const menu = app.getByRole("menu", { name: "Episode order" });
+  await expect(menu.getByRole("menuitemradio")).toHaveText([/As Aired/, /DVD Order/]);
+  await expect(menu.getByRole("menuitemradio", { name: /As Aired/ })).toBeFocused();
+  await press(app, "Backspace");
+  await expect(menu).toHaveCount(0);
+  await expect(order).toBeFocused();
+  await expect(panel).toBeVisible();
+  await press(app, "Enter");
+  await expect(menu.getByRole("menuitemradio", { name: /As Aired/ })).toBeFocused();
+  await press(app, "ArrowDown");
+  await expect(menu.getByRole("menuitemradio", { name: /DVD Order/ })).toBeFocused();
+  await press(app, "Enter");
+  await expect(menu).toHaveCount(0);
+  await expect(order).toContainText("DVD Order");
+  await expect(order).toBeFocused();
+});
+
+test("in Search, down from a row of results goes to the row under it, not across to the keyboard", async ({ app }) => {
+  await expect(focused(app)).toHaveAccessibleName("The Understudies");
+  await press(app, "ArrowUp");
+  await app.getByRole("button", { name: "Search", exact: true }).click();
+  const results = app.locator(".tv-search-results");
+  await results.locator(".tv-genre").first().focus();
+  await press(app, "ArrowDown");
+  await expect(focused(app)).toHaveClass(/tv-card/);
+  expect(await focused(app).evaluate((el) => !!el.closest(".tv-search-results"))).toBe(true);
+});
+
 test("in a title's Sources, up and down move between the rows of filter chips (re-test 7)", async ({ app }) => {
   await openQuietMachines(app);
   await expect(focused(app)).toHaveAccessibleName("Play First Episode");
-  await app.getByRole("button", { name: "Choose Source" }).focus();
-  await press(app, "Enter");
+  await chooseSource(app);
   const panel = app.getByRole("dialog", { name: "Sources" });
   await expect(panel).toBeVisible();
   const row = () => focused(app).evaluate((el) => el.closest(".srcf-chiprow")?.getAttribute("aria-label") ?? "list");
@@ -89,8 +159,8 @@ test("in the player's Sources, up and down move between the rows of filter chips
   await expect(focused(app)).toHaveAccessibleName("Play First Episode");
   await press(app, "Enter");
   await expect(app.locator(".player")).toHaveAttribute("data-started", "true");
-  await app.getByRole("button", { name: "Sources", exact: true }).click();
-  const head = app.locator(".options-column").filter({ has: app.locator(".srcf") });
+  await playerAction(app, "Sources").click();
+  const head = app.getByRole("dialog", { name: "Sources" });
   await head.getByRole("group", { name: "Quality" }).getByRole("button").first().focus();
   const row = () => focused(app).evaluate((el) => el.closest(".srcf-chiprow")?.getAttribute("aria-label") ?? "list");
   await press(app, "ArrowDown");
@@ -104,48 +174,54 @@ test("in TV mode's larger type, the player's season dropdown shows a name's desc
   await expect(focused(app)).toHaveAccessibleName("Play First Episode");
   await press(app, "Enter");
   await expect(app.locator(".player")).toHaveAttribute("data-started", "true");
-  await app.getByRole("button", { name: "Episodes", exact: true }).click();
-  const value = app.locator('.select-trigger[data-size="large"] .select-value').filter({ visible: true }).first();
+  await playerAction(app, "Episodes").click();
+  const value = app.getByRole("dialog", { name: "Episodes" }).locator(".dk-pl-season-pill > span").first();
   await expect(value).toBeVisible();
   for (const name of TALL_LABELS) expect(await labelShowsWhole(value, name), name).toBe(true);
 });
 
-test("in the player, the remote walks the episode rail to the season's last episode (#226)", async ({ app }) => {
+test("in the player, the remote walks the Episodes list to the season's last episode, and up to the season (#226)", async ({ app }) => {
   await openQuietMachines(app);
   await expect(focused(app)).toHaveAccessibleName("Play First Episode");
   await press(app, "Enter");
   await expect(app.locator(".player")).toHaveAttribute("data-started", "true");
-  await app.getByRole("button", { name: "Episodes", exact: true }).click();
-  const rail = app.locator(".episode-rail");
-  await expect(rail.locator('[aria-current="true"] > .episode-rail-main')).toBeFocused();
-  const count = await rail.locator(".episode-rail-card").count();
+  await playerAction(app, "Episodes").click();
+  const sheet = app.getByRole("dialog", { name: "Episodes" });
+  const episodes = sheet.locator(".dk-pl-ep-btn");
+  // It opens on the episode playing.
+  await expect(sheet.locator('[aria-current="true"] .dk-pl-ep-btn')).toBeFocused();
+  const count = await episodes.count();
   expect(count).toBeGreaterThan(5);
-  for (let i = 1; i < count; i++) await press(app, "ArrowRight");
-  await expect(rail.locator(".episode-rail-main").last()).toBeFocused();
+  for (let i = 1; i < count; i++) await press(app, "ArrowDown");
+  await expect(episodes.last()).toBeFocused();
+  const list = sheet.locator(".dk-pl-ep-scroll");
   await expect
     .poll(() =>
-      rail.evaluate((el) => {
+      list.evaluate((el) => {
         const r = el.getBoundingClientRect();
-        const c = el.lastElementChild!.getBoundingClientRect();
-        return c.left >= r.left - 1 && c.right <= r.right + 1;
+        const c = el.querySelector(".dk-pl-ep-item:last-child")!.getBoundingClientRect();
+        return c.top >= r.top - 1 && c.top < r.bottom;
       }),
     )
     .toBe(true);
-  // Up reaches the head: the season, then along it to the row/list switch.
+  // Back up the list to its first episode (up and down stay in the list while it has more), then past it to the
+  // season and Shuffle above it once the list has come to rest at its top.
+  for (let i = 1; i < count; i++) await press(app, "ArrowUp");
+  await expect(episodes.first()).toBeFocused();
+  await expect.poll(() => list.evaluate((el) => el.scrollTop)).toBe(0);
   await press(app, "ArrowUp");
-  await expect(focused(app)).toHaveClass(/select-trigger/);
-  await press(app, "ArrowRight", "ArrowRight");
-  await expect(focused(app)).toHaveAccessibleName("List");
-  await press(app, "Enter");
-  await expect(rail).toHaveCount(0);
-  await expect(app.getByRole("radiogroup", { name: "Episodes" })).toBeVisible();
+  await expect(focused(app)).toHaveClass(/dk-pl-season-pill|dk-pl-head-icon/);
+  // Back closes the list, onto Episodes; the player stays.
+  await press(app, "Backspace");
+  await expect(sheet).toHaveCount(0);
+  await expect(focused(app)).toHaveAccessibleName("Episodes");
+  await expect(app.locator(".player")).toHaveCount(1);
 });
 
 test("in a title's Sources, holding OK on a row opens its menu; Info shows the source, the remote scrolls it, Back returns to the row (#229)", async ({ app }) => {
   await openQuietMachines(app);
   await expect(focused(app)).toHaveAccessibleName("Play First Episode");
-  await app.getByRole("button", { name: "Choose Source" }).focus();
-  await press(app, "Enter");
+  await chooseSource(app);
   const sources = app.getByRole("dialog", { name: "Sources" });
   await expect(sources).toBeVisible();
   const row = sources.locator(".stream-row").last();
@@ -189,8 +265,8 @@ test("in the player's Sources, holding OK on a row opens its menu, Info opens th
   await expect(focused(app)).toHaveAccessibleName("Play First Episode");
   await press(app, "Enter");
   await expect(app.locator(".player")).toHaveAttribute("data-started", "true");
-  await app.getByRole("button", { name: "Sources", exact: true }).click();
-  const row = app.getByRole("radiogroup", { name: "Sources" }).locator(".options-item").last();
+  await playerAction(app, "Sources").click();
+  const row = app.getByRole("radiogroup", { name: "Sources" }).locator(".dk-pl-src-row").last();
   await row.focus();
   await app.keyboard.down("Enter");
   await app.waitForTimeout(700);
@@ -224,7 +300,7 @@ test("in the player's Sources, OK on a torrent row tries it, after one failed an
   // The fake shell has no engine: each torrent fails.
   const choose = app.getByRole("button", { name: "Choose Another Source" });
   await expect(choose).toBeFocused();
-  const rows = app.getByRole("radiogroup", { name: "Sources" }).locator(".options-item");
+  const rows = app.getByRole("radiogroup", { name: "Sources" }).locator(".dk-pl-src-row");
   for (const n of [1, 0]) {
     const before = await opens();
     await press(app, "Enter");
@@ -252,7 +328,7 @@ test.describe("signed in, on a fresh profile", () => {
     await expect(app.getByRole("button", { name: "End Party" })).toBeVisible();
     await expect(partySurfaces(app)).toHaveCount(1);
     // The remote carries on from inside the panel, not from nowhere.
-    await expect(focused(app)).toHaveAccessibleName("Copy Invite");
+    await expect(focused(app)).toHaveAccessibleName(/^Copy invite$/i);
   });
   test("Friends from the side menu: friends in a party first; OK joins the party (#135)", async ({ app }) => {
     // Friends turned on (on another device, as far as TV is concerned): the menu's Friends lists them, not Home.
@@ -270,26 +346,31 @@ test.describe("signed in, on a fresh profile", () => {
   });
 });
 
-test("Downloads opens from the Library's rail and its titles open and close with the remote (#15)", async ({ app }) => {
+test("Downloads opens from the Library's rail and its shows open and close with the remote (#15)", async ({ app }) => {
   await app.goto("/fake.html?downloads=many");
   await press(app, "ArrowUp");
   await app.getByRole("button", { name: "Library", exact: true }).click();
   await app.getByRole("button", { name: "All Downloads" }).click();
   await expect(app.getByRole("heading", { level: 1, name: "Downloads" })).toBeVisible();
-  // Down past the toolbar, the downloads still coming down (their menus stay shut) and the movies above it to the
-  // first show. How many presses that takes depends on where the focus starts, so it goes until it's there.
-  for (let i = 0; i < 8 && !/^Low Water Station/.test((await focused(app).textContent()) ?? ""); i++) await press(app, "ArrowDown");
-  await expect(focused(app)).toHaveAccessibleName(/^Low Water Station/);
-  await expect(app.getByRole("menu")).toHaveCount(0);
+  // A show's card opens its episodes, on Play; Back returns to the card.
+  const show = app.getByRole("button", { name: /^Low Water Station,/ });
+  await show.focus();
   await press(app, "Enter");
-  await expect(focused(app)).toHaveAttribute("aria-expanded", "true");
-  // While the fold is still opening its buttons sit level with the next title, which lines up better and wins.
-  const fold = app.locator(`[id="${await focused(app).getAttribute("aria-controls")}"]`);
-  await expect.poll(() => fold.evaluate((el) => el.getAnimations({ subtree: true }).length)).toBe(0);
-  await press(app, "ArrowDown");
-  await expect(focused(app)).toHaveAccessibleName(/^Delete (Watched|All)/);
-  await press(app, "ArrowUp", "Enter");
-  await expect(focused(app)).toHaveAttribute("aria-expanded", "false");
+  await expect(focused(app)).toHaveAccessibleName(/^Play S\d+, E\d+/);
+  await expect(app.locator(".tv-dl-ep").first()).toBeVisible();
+  await press(app, "Backspace");
+  await expect(focused(app)).toHaveAccessibleName(/^Low Water Station,/);
+  // Options on it: its actions beside it, a delete taking a second press; Back closes them onto the card.
+  await press(app, "ContextMenu");
+  const menu = app.getByRole("menu");
+  await expect(menu).toBeVisible();
+  const deleteAll = menu.getByRole("menuitem", { name: "Delete All" });
+  await deleteAll.focus();
+  await press(app, "Enter");
+  await expect(menu.getByRole("menuitem", { name: /^Press Again to Delete/ })).toBeVisible();
+  await press(app, "Backspace");
+  await expect(menu).toHaveCount(0);
+  await expect(focused(app)).toHaveAccessibleName(/^Low Water Station,/);
   await press(app, "Backspace");
   await expect(focused(app)).toHaveAccessibleName("All Downloads");
 });

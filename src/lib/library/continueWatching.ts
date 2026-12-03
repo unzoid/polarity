@@ -176,6 +176,8 @@ export function useUpNextContinueWatching(): ContinueEntry[] {
     })),
   });
 
+  // Stable signature of settled meta timestamps so metas only rebuilds when a query actually resolves/updates.
+  const metaStamp = metaResults.map((r) => r.dataUpdatedAt).join(",");
   const metas = useMemo(() => {
     const map = new Map<string, Meta>();
     candidates.forEach((p, i) => {
@@ -183,7 +185,8 @@ export function useUpNextContinueWatching(): ContinueEntry[] {
       if (m) map.set(p.metaId, m);
     });
     return map;
-  }, [candidates, metaResults]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [candidates, metaStamp]);
 
   return useMemo(
     () => buildContinueEntries(inProgress ?? [], history ?? [], metas, dismissed),

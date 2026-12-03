@@ -7,6 +7,7 @@ import { useNavigation } from "../lib/router";
 import { episodeEntry } from "../lib/library";
 import { ownEpisodeName } from "../lib/format";
 import { cardArtUrl } from "../lib/ui";
+import { EmptyScene } from "../components/ui/EmptyScene";
 import { EmptyState } from "../components/ui/EmptyState";
 import { Skeleton } from "../components/ui/Skeleton";
 
@@ -44,7 +45,9 @@ export function Calendar() {
         </div>
       </header>
       {showCount === 0 && !loading && (
-        <EmptyState className="calendar-empty">Add shows to your library, or start watching one, and their new episodes show up here.</EmptyState>
+        <EmptyScene art="calendar" title="No shows to follow yet">
+          Add shows to your library, or start watching one, and their new episodes show up here.
+        </EmptyScene>
       )}
       {showCount > 0 && !loading && !days.length && (
         <EmptyState className="calendar-empty">Nothing aired in the last week, and nothing's scheduled yet for your shows.</EmptyState>

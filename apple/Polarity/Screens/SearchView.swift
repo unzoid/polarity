@@ -1,0 +1,1567 @@
+import PolarKit
+import SwiftUI
+
+// MARK: - Smart Query Parser (Deterministic port of `src/lib/catalog/smartSearch.ts`)
+
+private enum SmartChipKind: Hashable {
+    case genre(String)
+    case mediaType(String) // "movie", "series", "anime"
+    case decade(Int, Int)
+    case rating(Double)
+    case runtime(Int)
+}
+
+private struct SmartFilterChip: Identifiable, Hashable {
+    let id: String
+    let label: String
+    let kind: SmartChipKind
+}
+
+private struct ParsedSmartQuery {
+    let raw: String
+    let textQuery: String
+    let chips: [SmartFilterChip]
+
+    private static let genreAKAs: [(pattern: String, genres: [String])] = [
+        (#"\brom-?coms?\b"#, ["Romance", "Comedy"]),
+        (#"\bsci-?fi\b|\bscience\s+fiction\b"#, ["Sci-Fi"]),
+        (#"\bdocs?\b|\bdocumentar(?:y|ies)\b"#, ["Documentary"]),
+        (#"\bthrillers?\b|\bsuspense\b"#, ["Thriller"]),
+        (#"\bhorrors?\b|\bscary\b|\bspooky\b"#, ["Horror"]),
+        (#"\bcomed(?:y|ies)\b|\bfunny\b"#, ["Comedy"]),
+        (#"\baction\b"#, ["Action"]),
+        (#"\bdramas?\b"#, ["Drama"]),
+        (#"\bromance\b|\bromantic\b"#, ["Romance"]),
+        (#"\bmyster(?:y|ies)\b|\bwhodunit\b"#, ["Mystery"]),
+        (#"\bfantasy\b"#, ["Fantasy"]),
+        (#"\bcrime\b|\bnoir\b|\bheist\b"#, ["Crime"]),
+        (#"\banimated\b|\banimation\b"#, ["Animation"]),
+        (#"\badventure\b"#, ["Adventure"]),
+        (#"\bwesterns?\b"#, ["Western"]),
+    ]
+
+    static func parse(_ rawInput: String) -> ParsedSmartQuery {
+        let trimmed = rawInput.trimmingCharacters(in: .whitespacesAndNewlines)
+        var working = trimmed
+        var chips: [SmartFilterChip] = []
+        var seenGenres = Set<String>()
+
+        func strip(_ range: Range<String.Index>) {
+            working.replaceSubrange(range, with: " ")
+        }
+
+        // 1. Decade ("90s", "1990s", "2010s")
+        if let regex = try? NSRegularExpression(pattern: #"\b(19[5-9]0|20[0-2]0)['’]?s\b|(?:['’]|\b)([5-9]0)['’]?s\b"#, options: [.caseInsensitive]),
+           let match = regex.firstMatch(in: working, range: NSRange(working.startIndex..., in: working)),
+           let fullRange = Range(match.range, in: working) {
+            var startYear: Int?
+            if let r1 = Range(match.range(at: 1), in: working), let y = Int(working[r1]) {
+                startYear = y
+            } else if let r2 = Range(match.range(at: 2), in: working), let y = Int(working[r2]) {
+                startYear = 1900 + y
+            }
+            if let start = startYear {
+                chips.append(SmartFilterChip(id: "decade:\(start)", label: "\(start)s", kind: .decade(start, start + 9)))
+                strip(fullRange)
+            }
+        }
+
+        // 2. Rating floor ("8+", "7.5+", "rated 8", "highly rated")
+        if let regex = try? NSRegularExpression(pattern: #"\b([5-9](?:\.\d)?)\s*\+|\b(?:rated|rating)\s*(?:>=?|above|over)?\s*([5-9](?:\.\d)?)\b|\bhigh(?:ly)?[\s-]rated\b"#, options: [.caseInsensitive]),
+           let match = regex.firstMatch(in: working, range: NSRange(working.startIndex..., in: working)),
+           let fullRange = Range(match.range, in: working) {
+            let numStr: String
+            if let r1 = Range(match.range(at: 1), in: working) {
+                numStr = String(working[r1])
+            } else if let r2 = Range(match.range(at: 2), in: working) {
+                numStr = String(working[r2])
+            } else {
+                numStr = "7.5"
+            }
+            if let num = Double(numStr), (5.0...9.9).contains(num) {
+                let formatted = num.truncatingRemainder(dividingBy: 1) == 0 ? "\(Int(num))" : String(format: "%.1f", num)
+                chips.append(SmartFilterChip(id: "rating:\(formatted)", label: "\(formatted)+ rating", kind: .rating(num)))
+                strip(fullRange)
+            }
+        }
+
+        // 3. Runtime cap ("under 95m", "< 100 mins", "short movie")
+        if let regex = try? NSRegularExpression(pattern: #"\b(?:under|<|<=|max|less\s+than)\s*(\d{2,3})\s*(?:m|min|mins|minutes)\b|\b(quick|short)\s+(?:watch|watches|movie|movies|film|films)\b"#, options: [.caseInsensitive]),
+           let match = regex.firstMatch(in: working, range: NSRange(working.startIndex..., in: working)),
+           let fullRange = Range(match.range, in: working) {
+            let mins: Int
+            if let r1 = Range(match.range(at: 1), in: working), let parsed = Int(working[r1]) {
+                mins = parsed
+            } else {
+                mins = 95
+            }
+            if (20...300).contains(mins) {
+                chips.append(SmartFilterChip(id: "runtime:\(mins)", label: "Under \(mins)m", kind: .runtime(mins)))
+                strip(fullRange)
+            }
+        }
+
+        // 4. Media type (only when query has 2+ words)
+        let wordCount = trimmed.split(whereSeparator: \.isWhitespace).count
+        if wordCount >= 2 {
+            let typePatterns: [(String, String, String)] = [
+                (#"\banime\b"#, "anime", "Anime"),
+                (#"\b(?:movies?|films?)\b"#, "movie", "Movies"),
+                (#"\b(?:series|shows?|tv\s+shows?|miniseries)\b"#, "series", "Series"),
+            ]
+            for (pattern, kind, label) in typePatterns {
+                if let range = working.range(of: pattern, options: [.regularExpression, .caseInsensitive]) {
+                    chips.append(SmartFilterChip(id: "type:\(kind)", label: label, kind: .mediaType(kind)))
+                    strip(range)
+                    break
+                }
+            }
+        }
+
+        // 5. Genres (skipping negated phrases)
+        let negationPattern = #"\b(?:not|no|without|avoid|avoiding|non)\s+$"#
+        for (pattern, mappedGenres) in Self.genreAKAs {
+            if let range = working.range(of: pattern, options: [.regularExpression, .caseInsensitive]) {
+                let prefix = String(working[..<range.lowerBound])
+                if prefix.range(of: negationPattern, options: [.regularExpression, .caseInsensitive]) != nil {
+                    continue
+                }
+                for g in mappedGenres where seenGenres.insert(g).inserted {
+                    chips.append(SmartFilterChip(id: "genre:\(g.lowercased())", label: g, kind: .genre(g)))
+                }
+                strip(range)
+            }
+        }
+
+        let cleaned = working
+            .split(whereSeparator: \.isWhitespace)
+            .joined(separator: " ")
+
+        return ParsedSmartQuery(raw: trimmed, textQuery: cleaned, chips: chips)
+    }
+
+    static func looksLikeTitle(_ raw: String, in cards: [Card]) -> Bool {
+        let foldedWords = raw
+            .folding(options: [.diacriticInsensitive, .caseInsensitive], locale: .current)
+            .split(whereSeparator: \.isWhitespace)
+            .map(String.init)
+            .filter { $0.count > 1 }
+        guard foldedWords.count >= 2, !cards.isEmpty else { return false }
+        return cards.prefix(5).contains { card in
+            let name = card.name.folding(options: [.diacriticInsensitive, .caseInsensitive], locale: .current)
+            return foldedWords.allSatisfy { name.contains($0) }
+        }
+    }
+
+    static func matches(card: Card, activeChips: [SmartFilterChip]) -> Bool {
+        for chip in activeChips {
+            switch chip.kind {
+            case .mediaType(let kind):
+                if kind != "anime", card.kind != kind { return false }
+            case .decade(let start, let end):
+                guard let year = DiscoverEra.releaseYear(from: card.releaseInfo) else { return false }
+                if !(start...end).contains(year) { return false }
+            case .rating(let min):
+                guard let raw = card.rating, let value = Double(raw), value >= min else { return false }
+            case .genre, .runtime:
+                break
+            }
+        }
+        return true
+    }
+
+    /// Two chars for Latin scripts; one char for CJK (`searchMinLength` in `searchQuery.ts`).
+    static func minLength(for text: String) -> Int {
+        for scalar in text.unicodeScalars {
+            let v = scalar.value
+            if (0x3040...0x30FF).contains(v) || (0x3400...0x9FFF).contains(v) || (0xAC00...0xD7AF).contains(v) {
+                return 1
+            }
+        }
+        return 2
+    }
+}
+
+// MARK: - Search View (Breathable Netflix Craft)
+
+struct SearchView: View {
+    enum ResultScope: String, Hashable {
+        case all = "All"
+        case movies = "Movies"
+        case series = "Series"
+        case anime = "Anime"
+        case people = "People"
+    }
+
+    @Bindable var model: AppModel
+    @Environment(\.polarCardStyle) private var cardStyle
+    @Environment(\.motionReduced) private var reduceMotion
+    @Environment(\.titleDrawer) private var drawer
+
+    @State private var query = ""
+    @State private var committedQuery = ""
+    @State private var results: SearchResponse?
+    @State private var smartHits: [Card] = []
+    @State private var animeResults: [AnimeCard] = []
+    @State private var searching = false
+    @State private var searchError: String?
+    @State private var retryNonce = 0
+    @State private var scope: ResultScope = .all
+    @State private var dismissedChipIDs: Set<String> = []
+    @State private var trendingPicks: [Card] = []
+    @State private var loadingTrending = true
+    @State private var selectedPerson: SelectedPersonItem?
+    @State private var pendingDrawerCard: Card?
+    @State private var quickPlayRequest: SourceSheetRequest?
+    @State private var quickPlayingId: String?
+
+    private static let quickGenres = ["Action", "Comedy", "Drama", "Sci-Fi", "Horror", "Thriller", "Romance", "Documentary"]
+
+    private var columns: [GridItem] {
+        let min = cardStyle.posterWidth - 2
+        return [GridItem(.adaptive(minimum: min, maximum: min * 1.5), spacing: 10)]
+    }
+
+    private var trimmedQuery: String {
+        query.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    private var parsedQuery: ParsedSmartQuery {
+        ParsedSmartQuery.parse(committedQuery.isEmpty ? trimmedQuery : committedQuery)
+    }
+
+    private var activeChips: [SmartFilterChip] {
+        let base = parsedQuery.chips.filter { !dismissedChipIDs.contains($0.id) }
+        guard !base.isEmpty else { return [] }
+        let literalPool = (results?.movies ?? []) + (results?.series ?? [])
+        if ParsedSmartQuery.looksLikeTitle(parsedQuery.raw, in: literalPool) {
+            return base.filter {
+                if case .decade = $0.kind { return true }
+                if case .rating = $0.kind { return true }
+                if case .runtime = $0.kind { return true }
+                return false
+            }
+        }
+        return base
+    }
+
+    private var animeIdSet: Set<String> {
+        Set(animeResults.map(\.id))
+    }
+
+    private var filteredMovies: [Card] {
+        let raw = (results?.movies ?? []).filter { !animeIdSet.contains($0.id) }
+        return raw.filter { ParsedSmartQuery.matches(card: $0, activeChips: activeChips) }
+    }
+
+    private var filteredSeries: [Card] {
+        let raw = (results?.series ?? []).filter { !animeIdSet.contains($0.id) }
+        return raw.filter { ParsedSmartQuery.matches(card: $0, activeChips: activeChips) }
+    }
+
+    private var filteredAnime: [AnimeCard] {
+        let active = activeChips
+        return animeResults.filter { card in
+            for chip in active {
+                switch chip.kind {
+                case .mediaType(let kind) where kind != "anime":
+                    return false
+                case .decade(let start, let end):
+                    guard let y = card.year.map(Int.init), (start...end).contains(y) else { return false }
+                case .rating(let min):
+                    guard let s = card.score, Double(s) >= min else { return false }
+                default:
+                    break
+                }
+            }
+            return true
+        }
+    }
+
+    private var filteredPeople: [PersonResult] {
+        results?.people ?? []
+    }
+
+    private var topInterleaved: [Card] {
+        var out: [Card] = []
+        var seen = Set<String>()
+        let filteredSmart = smartHits
+            .filter { !animeIdSet.contains($0.id) }
+            .filter { ParsedSmartQuery.matches(card: $0, activeChips: activeChips) }
+        for card in filteredSmart {
+            if seen.insert(card.id).inserted { out.append(card) }
+            if out.count >= 12 { return out }
+        }
+        let s = filteredSeries
+        let m = filteredMovies
+        for i in 0..<max(s.count, m.count) {
+            if i < s.count, seen.insert(s[i].id).inserted { out.append(s[i]) }
+            if out.count >= 12 { break }
+            if i < m.count, seen.insert(m[i].id).inserted { out.append(m[i]) }
+            if out.count >= 12 { break }
+        }
+        return out
+    }
+
+    private var availableScopes: [ResultScope] {
+        var opts: [ResultScope] = [.all]
+        if !filteredMovies.isEmpty { opts.append(.movies) }
+        if !filteredSeries.isEmpty { opts.append(.series) }
+        if !filteredAnime.isEmpty { opts.append(.anime) }
+        if !filteredPeople.isEmpty { opts.append(.people) }
+        return opts
+    }
+
+    private var effectiveScope: ResultScope {
+        if scope != .all { return scope }
+        for chip in activeChips {
+            if case .mediaType(let kind) = chip.kind {
+                switch kind {
+                case "movie": return .movies
+                case "series": return .series
+                case "anime": return .anime
+                default: break
+                }
+            }
+        }
+        return .all
+    }
+
+    var body: some View {
+        ScrollView {
+            LazyVStack(alignment: .leading, spacing: PolarSpacing.lg) {
+                if trimmedQuery.isEmpty {
+                    idleContent
+                } else if trimmedQuery.count < ParsedSmartQuery.minLength(for: trimmedQuery) {
+                    PolarEmptyState(
+                        icon: "magnifyingglass",
+                        title: "Keep Typing",
+                        message: "Type at least 2 letters to search shows, movies, anime, and people.",
+                        compact: true
+                    )
+                    .padding(.top, 32)
+                } else {
+                    searchResultsContent
+                }
+            }
+            .padding(.vertical, PolarSpacing.md)
+        }
+        .scrollDismissesKeyboard(.interactively)
+        .background(PolarColors.canvas.ignoresSafeArea())
+        .navigationTitle("Search")
+        .navigationBarTitleDisplayMode(.large)
+        .searchable(
+            text: $query,
+            placement: .navigationBarDrawer(displayMode: .always),
+            prompt: "Shows, movies, anime, people"
+        )
+        .sheet(item: $selectedPerson, onDismiss: {
+            if let card = pendingDrawerCard {
+                pendingDrawerCard = nil
+                drawer?.open(card: card)
+            }
+        }) { item in
+            PersonDetailSheet(
+                person: item.person,
+                model: model,
+                onSelectCard: { card in
+                    pendingDrawerCard = card
+                    selectedPerson = nil
+                }
+            )
+            .presentationDetents([.large])
+            .presentationDragIndicator(.visible)
+            .preferredColorScheme(model.settings.resolvedColorScheme)
+        }
+        .fullScreenCover(item: $quickPlayRequest) { request in
+            SourcesOverlayView(request: request, model: model)
+        }
+        .onSubmit(of: .search) {
+            if trimmedQuery.count >= ParsedSmartQuery.minLength(for: trimmedQuery) {
+                model.recordSearch(trimmedQuery)
+            }
+        }
+        .task(id: "\(query)|\(retryNonce)") {
+            let trimmed = trimmedQuery
+            guard !trimmed.isEmpty else {
+                committedQuery = ""
+                results = nil
+                smartHits = []
+                animeResults = []
+                searchError = nil
+                searching = false
+                scope = .all
+                dismissedChipIDs = []
+                return
+            }
+            guard trimmed.count >= ParsedSmartQuery.minLength(for: trimmed) else {
+                searching = false
+                return
+            }
+
+            searching = true
+            searchError = nil
+            try? await Task.sleep(for: .milliseconds(220))
+            guard !Task.isCancelled, let client = model.client else { return }
+
+            committedQuery = trimmed
+            scope = .all
+            dismissedChipIDs = []
+
+            let parsed = ParsedSmartQuery.parse(trimmed)
+            let searchTerm = parsed.textQuery.count >= 2 ? parsed.textQuery : trimmed
+
+            async let mainSearch: Result<SearchResponse, Error> = {
+                do { return .success(try await client.search(query: searchTerm)) }
+                catch { return .failure(error) }
+            }()
+
+            async let smartSearchTask: [Card] = await client.smartSearch(query: trimmed, limit: 12)
+
+            async let animeSearch: [AnimeCard] = {
+                let filter = AnimeBrowseFilter(
+                    search: searchTerm,
+                    genre: "",
+                    season: "",
+                    year: 0,
+                    format: "",
+                    status: "",
+                    sort: "POPULARITY_DESC",
+                    page: 1
+                )
+                return (try? await client.animeBrowse(filter: filter).items) ?? []
+            }()
+
+            let mainOutcome = await mainSearch
+            let fetchedSmart = await smartSearchTask
+            let fetchedAnime = await animeSearch
+            guard !Task.isCancelled else { return }
+
+            switch mainOutcome {
+            case .success(let response):
+                results = response
+                searchError = nil
+            case .failure(let error):
+                if fetchedAnime.isEmpty && fetchedSmart.isEmpty {
+                    searchError = error.localizedDescription
+                } else {
+                    results = SearchResponse(movies: [], series: [], people: [])
+                    searchError = nil
+                }
+            }
+            smartHits = fetchedSmart
+            animeResults = fetchedAnime
+            searching = false
+        }
+        .task(id: model.indexSource) {
+            await loadTrendingPicks()
+        }
+    }
+
+    // MARK: Breathable Netflix Idle State (Recent + Understated Genre Pills + Popular & Trending List)
+
+    @ViewBuilder
+    private var idleContent: some View {
+        if !model.recentSearches.isEmpty {
+            VStack(alignment: .leading, spacing: PolarSpacing.xs) {
+                HStack {
+                    Text("Recent")
+                        .font(.polar(.headline, weight: .bold))
+                        .foregroundStyle(PolarColors.ink)
+                    Spacer()
+                    Button("Clear") {
+                        withAnimation(reduceMotion ? nil : PolarMotion.quick) {
+                            model.clearRecentSearches()
+                        }
+                    }
+                    .font(.polar(.subheadline, weight: .medium))
+                    .foregroundStyle(PolarColors.inkSecondary)
+                }
+                .padding(.horizontal, PolarSpacing.md)
+
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: PolarSpacing.xs) {
+                        ForEach(model.recentSearches, id: \.self) { recent in
+                            HStack(spacing: 4) {
+                                Button {
+                                    query = recent
+                                } label: {
+                                    Text(recent)
+                                        .font(.polar(.subheadline, weight: .medium))
+                                        .foregroundStyle(PolarColors.ink)
+                                        .lineLimit(1)
+                                        .padding(.leading, 14)
+                                        .padding(.vertical, 9)
+                                }
+                                .buttonStyle(.plain)
+
+                                Button {
+                                    withAnimation(reduceMotion ? nil : PolarMotion.quick) {
+                                        model.removeRecentSearch(recent)
+                                    }
+                                } label: {
+                                    Image(systemName: "xmark")
+                                        .font(.polar(.caption2, weight: .bold))
+                                        .foregroundStyle(PolarColors.inkSecondary)
+                                        .frame(width: 34, height: 42)
+                                        .contentShape(Rectangle())
+                                }
+                                .buttonStyle(.plain)
+                                .accessibilityLabel("Remove \(recent) from recent searches")
+                            }
+                            .frame(minHeight: 44)
+                            .padding(.trailing, 4)
+                            .background(PolarColors.surfaceElevated, in: Capsule())
+                            .overlay(Capsule().strokeBorder(PolarColors.hairline, lineWidth: 0.5))
+                        }
+                    }
+                    .padding(.horizontal, PolarSpacing.md)
+                }
+            }
+        }
+
+        // Single clean horizontal row of understated genre pills pushing into the Netflix Genre Section page
+        VStack(alignment: .leading, spacing: PolarSpacing.xs) {
+            Text("Genres")
+                .font(.polar(.headline, weight: .bold))
+                .foregroundStyle(PolarColors.ink)
+                .padding(.horizontal, PolarSpacing.md)
+
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 8) {
+                    ForEach(Self.quickGenres, id: \.self) { genre in
+                        NavigationLink(
+                            value: CatalogDestination(
+                                title: genre,
+                                contentType: "movie",
+                                catalogId: "popular",
+                                genre: genre
+                            )
+                        ) {
+                            Text(genre)
+                                .font(.polar(.subheadline, weight: .medium))
+                                .foregroundStyle(PolarColors.ink)
+                                .padding(.horizontal, 16)
+                                .frame(minHeight: 40)
+                                .background(PolarColors.surfaceElevated, in: Capsule())
+                                .overlay(Capsule().strokeBorder(PolarColors.hairline, lineWidth: 0.5))
+                        }
+                        .buttonStyle(PolarPressStyle())
+                    }
+                }
+                .padding(.horizontal, PolarSpacing.md)
+            }
+        }
+
+        // Primary Netflix idle experience: spacious vertical Popular & Trending rows
+        VStack(alignment: .leading, spacing: PolarSpacing.sm) {
+            Text("Popular & Trending")
+                .font(.polar(.title3, weight: .bold))
+                .foregroundStyle(PolarColors.ink)
+                .padding(.horizontal, PolarSpacing.md)
+
+            if loadingTrending && trendingPicks.isEmpty {
+                VStack(spacing: 12) {
+                    ForEach(0..<6, id: \.self) { _ in
+                        HStack(spacing: 14) {
+                            PolarSkeleton(cornerRadius: 8)
+                                .frame(width: 128, height: 72)
+                            VStack(alignment: .leading, spacing: 6) {
+                                PolarSkeleton(cornerRadius: 4)
+                                    .frame(width: 150, height: 15)
+                                PolarSkeleton(cornerRadius: 4)
+                                    .frame(width: 84, height: 12)
+                            }
+                            Spacer()
+                        }
+                    }
+                }
+                .padding(.horizontal, PolarSpacing.md)
+            } else {
+                LazyVStack(spacing: 12) {
+                    ForEach(trendingPicks, id: \.id) { card in
+                        trendingRow(card)
+                    }
+                }
+                .padding(.horizontal, PolarSpacing.md)
+            }
+        }
+    }
+
+    private func trendingRow(_ card: Card) -> some View {
+        let artURL = card.background ?? card.poster
+        let subtitle: String = {
+            let kindLabel = card.kind == "series" ? "Show" : "Movie"
+            if let year = card.releaseInfo, !year.isEmpty {
+                return "\(kindLabel) · \(year)"
+            }
+            return kindLabel
+        }()
+
+        return HStack(spacing: 14) {
+            TitleDrawerButton(card: card, imageURL: artURL, cornerRadius: 8) {
+                HStack(spacing: 14) {
+                    PolarImage(url: artURL, maxPixelSize: 360)
+                        .frame(width: 128, height: 72)
+                        .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                .strokeBorder(PolarColors.hairline, lineWidth: 0.5)
+                        )
+
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text(card.name)
+                            .font(.polar(15, weight: .semibold))
+                            .foregroundStyle(PolarColors.ink)
+                            .lineLimit(2)
+                            .multilineTextAlignment(.leading)
+                        Text(subtitle)
+                            .font(.polar(12))
+                            .foregroundStyle(PolarColors.inkSecondary)
+                            .monospacedDigit()
+                            .lineLimit(1)
+                    }
+
+                    Spacer(minLength: 4)
+                }
+                .contentShape(Rectangle())
+            }
+            .accessibilityLabel(cardAccessibilityLabel(card))
+            .simultaneousGesture(TapGesture().onEnded {
+                dismissKeyboard()
+            })
+
+            Button {
+                dismissKeyboard()
+                Task { await quickPlay(card) }
+            } label: {
+                Group {
+                    if quickPlayingId == card.id {
+                        ProgressView()
+                            .controlSize(.small)
+                    } else {
+                        Image(systemName: "play.circle")
+                            .font(.system(size: 28, weight: .light))
+                            .foregroundStyle(PolarColors.ink.opacity(0.86))
+                    }
+                }
+                .frame(width: 44, height: 44)
+                .contentShape(Circle())
+            }
+            .buttonStyle(PosterPressStyle())
+            .disabled(quickPlayingId != nil)
+            .accessibilityLabel("Play \(card.name)")
+        }
+        .contextMenu {
+            CardContextMenu(
+                card: card,
+                model: model,
+                onQuickPlay: { Task { await quickPlay(card) } }
+            )
+        }
+    }
+
+    // MARK: Search Results
+
+    @ViewBuilder
+    private var searchResultsContent: some View {
+        // Subtle plain dismissible smart filter chips (only when smart filters match)
+        if !activeChips.isEmpty {
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 8) {
+                    ForEach(activeChips) { chip in
+                        Button {
+                            withAnimation(reduceMotion ? nil : PolarMotion.quick) {
+                                _ = dismissedChipIDs.insert(chip.id)
+                            }
+                        } label: {
+                            HStack(spacing: 6) {
+                                Text(chip.label)
+                                    .font(.polar(.caption, weight: .semibold))
+                                Image(systemName: "xmark")
+                                    .font(.polar(9, weight: .bold))
+                                    .foregroundStyle(PolarColors.inkSecondary)
+                            }
+                            .foregroundStyle(PolarColors.ink)
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 8)
+                            .background(PolarColors.surfaceElevated, in: Capsule())
+                            .overlay(Capsule().strokeBorder(PolarColors.hairline, lineWidth: 0.75))
+                            .frame(minHeight: 44)
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(PolarPressStyle())
+                        .accessibilityLabel("Remove \(chip.label) filter and search literally")
+                    }
+                }
+                .padding(.horizontal, PolarSpacing.md)
+            }
+        }
+
+        // Clean plain scope filter pills (All | Movies | Series | Anime | People)
+        if availableScopes.count > 2 {
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 8) {
+                    ForEach(availableScopes, id: \.self) { entry in
+                        let selected = effectiveScope == entry
+                        Button {
+                            withAnimation(reduceMotion ? nil : PolarMotion.quick) {
+                                scope = entry
+                            }
+                        } label: {
+                            Text(entry.rawValue)
+                                .font(.polar(.subheadline, weight: selected ? .semibold : .medium))
+                                .foregroundStyle(selected ? PolarColors.pillInk : PolarColors.inkSecondary)
+                                .padding(.horizontal, 14)
+                                .padding(.vertical, 9)
+                                .background(selected ? PolarColors.pillLight : PolarColors.surfaceElevated, in: Capsule())
+                                .overlay(
+                                    Capsule()
+                                        .strokeBorder(selected ? Color.clear : PolarColors.hairline, lineWidth: 0.5)
+                                )
+                                .frame(minHeight: 44)
+                                .contentShape(Rectangle())
+                        }
+                        .buttonStyle(PolarPressStyle())
+                        .accessibilityAddTraits(selected ? .isSelected : [])
+                    }
+                }
+                .padding(.horizontal, 12)
+            }
+            .sensoryFeedback(.selection, trigger: scope)
+        }
+
+        if let searchError, results == nil && animeResults.isEmpty {
+            PolarErrorState(
+                title: "Search Unavailable",
+                message: searchError,
+                icon: "wifi.exclamationmark",
+                isRetrying: searching,
+                onRetry: {
+                    retryNonce += 1
+                }
+            )
+            .padding(.top, 28)
+        } else if searching && results == nil && animeResults.isEmpty {
+            searchSkeletonView
+        } else {
+            let hasAny = !topInterleaved.isEmpty || !filteredMovies.isEmpty || !filteredSeries.isEmpty || !filteredAnime.isEmpty || !filteredPeople.isEmpty
+            if !hasAny && !searching {
+                VStack(spacing: PolarSpacing.lg) {
+                    PolarEmptyState(
+                        icon: "magnifyingglass",
+                        title: "No Results for “\(trimmedQuery)”",
+                        message: activeChips.isEmpty
+                            ? "Try searching for another show, movie, anime, or person."
+                            : "Try removing a filter chip above to search literally.",
+                        compact: true,
+                        actionTitle: activeChips.isEmpty ? nil : "Search Literally",
+                        action: activeChips.isEmpty ? nil : {
+                            withAnimation(reduceMotion ? nil : PolarMotion.quick) {
+                                for c in parsedQuery.chips { _ = dismissedChipIDs.insert(c.id) }
+                            }
+                        }
+                    )
+                    .padding(.top, 12)
+
+                    if !trendingPicks.isEmpty {
+                        horizontalCardShelf("Trending Right Now", cards: trendingPicks, onSeeAll: nil)
+                    }
+                }
+            } else {
+                VStack(alignment: .leading, spacing: PolarSpacing.lg) {
+                    if searching {
+                        HStack(spacing: 8) {
+                            ProgressView().controlSize(.small)
+                            Text("Searching…")
+                                .font(.polar(.caption, weight: .medium))
+                                .foregroundStyle(PolarColors.inkSecondary)
+                        }
+                        .padding(.horizontal, PolarSpacing.md)
+                    }
+
+                    switch effectiveScope {
+                    case .all:
+                        if !topInterleaved.isEmpty && (!smartHits.isEmpty || (!filteredMovies.isEmpty && !filteredSeries.isEmpty)) {
+                            horizontalCardShelf("Top Results", cards: topInterleaved, onSeeAll: nil)
+                        }
+                        if !filteredSeries.isEmpty {
+                            horizontalCardShelf(
+                                "Series",
+                                cards: filteredSeries,
+                                onSeeAll: filteredSeries.count > 6 ? { scope = .series } : nil
+                            )
+                        }
+                        if !filteredMovies.isEmpty {
+                            horizontalCardShelf(
+                                "Movies",
+                                cards: filteredMovies,
+                                onSeeAll: filteredMovies.count > 6 ? { scope = .movies } : nil
+                            )
+                        }
+                        if !filteredAnime.isEmpty {
+                            animeShelf(
+                                title: "Anime",
+                                items: filteredAnime,
+                                onSeeAll: filteredAnime.count > 6 ? { scope = .anime } : nil
+                            )
+                        }
+                        if !filteredPeople.isEmpty {
+                            peopleSection(filteredPeople)
+                        }
+
+                    case .movies:
+                        gridCardSection("Movies", cards: filteredMovies)
+
+                    case .series:
+                        gridCardSection("Series", cards: filteredSeries)
+
+                    case .anime:
+                        animeGridSection("Anime", items: filteredAnime)
+
+                    case .people:
+                        peopleGridSection(filteredPeople)
+                    }
+                }
+                .opacity(searching ? 0.6 : 1.0)
+                .animation(reduceMotion ? nil : .easeOut(duration: 0.18), value: searching)
+            }
+        }
+    }
+
+    private var searchSkeletonView: some View {
+        VStack(alignment: .leading, spacing: 20) {
+            ForEach(0..<2, id: \.self) { _ in
+                VStack(alignment: .leading, spacing: 10) {
+                    PolarSkeleton(cornerRadius: 6)
+                        .frame(width: 110, height: 20)
+                        .padding(.horizontal, 12)
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack(spacing: 8) {
+                            ForEach(0..<5, id: \.self) { _ in
+                                PolarSkeleton(cornerRadius: PolarRadii.poster)
+                                    .frame(width: cardStyle.posterWidth, height: cardStyle.posterWidth * 1.5)
+                            }
+                        }
+                        .padding(.horizontal, 12)
+                    }
+                }
+            }
+        }
+    }
+
+    private func horizontalCardShelf(_ title: String, cards: [Card], onSeeAll: (() -> Void)?) -> some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack {
+                Text(title)
+                    .font(.polar(19, weight: .bold))
+                    .foregroundStyle(PolarColors.ink)
+                Spacer()
+                if let onSeeAll {
+                    Button {
+                        withAnimation(reduceMotion ? nil : PolarMotion.quick) { onSeeAll() }
+                    } label: {
+                        HStack(spacing: 3) {
+                            Text("See All")
+                            Image(systemName: "chevron.right")
+                                .font(.polar(.caption, weight: .semibold))
+                        }
+                        .font(.polar(.subheadline, weight: .medium))
+                        .foregroundStyle(PolarColors.inkSecondary)
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+            .padding(.horizontal, 12)
+
+            ScrollView(.horizontal, showsIndicators: false) {
+                LazyHStack(alignment: .top, spacing: 8) {
+                    ForEach(cards, id: \.id) { card in
+                        TitleDrawerButton(card: card, imageURL: card.poster ?? card.background, cornerRadius: PolarRadii.poster) {
+                            PosterCard(card: card, isSaved: model.isSaved(card.id))
+                                .frame(width: cardStyle.posterWidth)
+                        }
+                        .accessibilityLabel(cardAccessibilityLabel(card))
+                        .simultaneousGesture(TapGesture().onEnded {
+                            dismissKeyboard()
+                            model.recordSearch(trimmedQuery)
+                        })
+                        .contextMenu {
+                            CardContextMenu(card: card, model: model)
+                        }
+                    }
+                }
+                .padding(.horizontal, 12)
+            }
+        }
+    }
+
+    private func gridCardSection(_ title: String, cards: [Card]) -> some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text(title)
+                .font(.polar(19, weight: .bold))
+                .foregroundStyle(PolarColors.ink)
+                .padding(.horizontal, 12)
+
+            LazyVGrid(columns: columns, spacing: 12) {
+                ForEach(cards, id: \.id) { card in
+                    TitleDrawerButton(card: card, imageURL: card.poster ?? card.background, cornerRadius: PolarRadii.poster) {
+                        PosterCard(card: card, isSaved: model.isSaved(card.id))
+                    }
+                    .accessibilityLabel(cardAccessibilityLabel(card))
+                    .simultaneousGesture(TapGesture().onEnded {
+                        dismissKeyboard()
+                        model.recordSearch(trimmedQuery)
+                    })
+                    .contextMenu {
+                        CardContextMenu(card: card, model: model)
+                    }
+                }
+            }
+            .padding(.horizontal, 12)
+        }
+    }
+
+    private func animeShelf(title: String, items: [AnimeCard], onSeeAll: (() -> Void)?) -> some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack {
+                Text(title)
+                    .font(.polar(19, weight: .bold))
+                    .foregroundStyle(PolarColors.ink)
+                Spacer()
+                if let onSeeAll {
+                    Button {
+                        withAnimation(reduceMotion ? nil : PolarMotion.quick) { onSeeAll() }
+                    } label: {
+                        HStack(spacing: 3) {
+                            Text("See All")
+                            Image(systemName: "chevron.right")
+                                .font(.polar(.caption, weight: .semibold))
+                        }
+                        .font(.polar(.subheadline, weight: .medium))
+                        .foregroundStyle(PolarColors.inkSecondary)
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+            .padding(.horizontal, 12)
+
+            ScrollView(.horizontal, showsIndicators: false) {
+                LazyHStack(alignment: .top, spacing: 8) {
+                    ForEach(items, id: \.id) { item in
+                        TitleDrawerButton(card: item.asCard, anime: item, imageURL: item.poster ?? item.background, cornerRadius: PolarRadii.poster) {
+                            PosterCard(card: item.asCard, isSaved: model.isSaved(item.id))
+                                .frame(width: cardStyle.posterWidth)
+                        }
+                        .accessibilityLabel(cardAccessibilityLabel(item.asCard))
+                        .simultaneousGesture(TapGesture().onEnded {
+                            dismissKeyboard()
+                            model.recordSearch(trimmedQuery)
+                        })
+                        .contextMenu {
+                            CardContextMenu(card: item.asCard, model: model)
+                        }
+                    }
+                }
+                .padding(.horizontal, 12)
+            }
+        }
+    }
+
+    private func animeGridSection(_ title: String, items: [AnimeCard]) -> some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text(title)
+                .font(.polar(19, weight: .bold))
+                .foregroundStyle(PolarColors.ink)
+                .padding(.horizontal, 12)
+
+            LazyVGrid(columns: columns, spacing: 12) {
+                ForEach(items, id: \.id) { item in
+                    TitleDrawerButton(card: item.asCard, anime: item, imageURL: item.poster ?? item.background, cornerRadius: PolarRadii.poster) {
+                        PosterCard(card: item.asCard, isSaved: model.isSaved(item.id))
+                    }
+                    .accessibilityLabel(cardAccessibilityLabel(item.asCard))
+                    .simultaneousGesture(TapGesture().onEnded {
+                        dismissKeyboard()
+                        model.recordSearch(trimmedQuery)
+                    })
+                    .contextMenu {
+                        CardContextMenu(card: item.asCard, model: model)
+                    }
+                }
+            }
+            .padding(.horizontal, 12)
+        }
+    }
+
+    private func peopleSection(_ people: [PersonResult]) -> some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text("People")
+                .font(.polar(19, weight: .bold))
+                .foregroundStyle(PolarColors.ink)
+                .padding(.horizontal, 12)
+            ScrollView(.horizontal, showsIndicators: false) {
+                LazyHStack(alignment: .top, spacing: PolarSpacing.md) {
+                    ForEach(people, id: \.id) { person in
+                        personCard(person)
+                    }
+                }
+                .padding(.horizontal, 12)
+            }
+        }
+    }
+
+    private func peopleGridSection(_ people: [PersonResult]) -> some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text("People")
+                .font(.polar(19, weight: .bold))
+                .foregroundStyle(PolarColors.ink)
+                .padding(.horizontal, 12)
+            LazyVGrid(columns: [GridItem(.adaptive(minimum: 92), spacing: 14)], spacing: 16) {
+                ForEach(people, id: \.id) { person in
+                    personCard(person)
+                }
+            }
+            .padding(.horizontal, 12)
+        }
+    }
+
+    private func personCard(_ person: PersonResult) -> some View {
+        Button {
+            dismissKeyboard()
+            model.recordSearch(trimmedQuery)
+            selectedPerson = SelectedPersonItem(person: person)
+        } label: {
+            VStack(spacing: 6) {
+                if let photo = person.photo, !photo.isEmpty {
+                    PolarImage(url: photo, maxPixelSize: 220)
+                        .frame(width: 74, height: 74)
+                        .clipShape(Circle())
+                        .overlay(Circle().strokeBorder(PolarColors.hairline, lineWidth: 0.75))
+                } else {
+                    ZStack {
+                        Circle()
+                            .fill(PolarColors.surfaceElevated)
+                        Text(Self.initials(of: person.name))
+                            .font(.polar(.headline, weight: .bold))
+                            .foregroundStyle(PolarColors.inkSecondary)
+                    }
+                    .frame(width: 74, height: 74)
+                    .overlay(Circle().strokeBorder(PolarColors.hairline, lineWidth: 0.75))
+                }
+
+                Text(person.name)
+                    .font(.polar(.caption, weight: .semibold))
+                    .foregroundStyle(PolarColors.ink)
+                    .lineLimit(2)
+                    .multilineTextAlignment(.center)
+                    .frame(width: 84)
+
+                if let role = person.knownFor, !role.isEmpty {
+                    Text(role)
+                        .font(.polar(.caption2))
+                        .foregroundStyle(PolarColors.inkSecondary)
+                        .lineLimit(1)
+                        .frame(width: 84)
+                }
+            }
+        }
+        .buttonStyle(PosterPressStyle())
+        .accessibilityLabel(person.knownFor.map { "\(person.name), \($0)" } ?? person.name)
+        .accessibilityHint("Opens filmography and biography for \(person.name)")
+    }
+
+    private func cardAccessibilityLabel(_ card: Card) -> String {
+        var parts = [card.name]
+        if let year = card.releaseInfo, !year.isEmpty { parts.append(year) }
+        if let rating = card.rating, !rating.isEmpty { parts.append("Rating \(rating)") }
+        return parts.joined(separator: ", ")
+    }
+
+    private func dismissKeyboard() {
+        UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
+    }
+
+    private func quickPlay(_ card: Card) async {
+        guard quickPlayingId == nil else { return }
+        quickPlayingId = card.id
+        defer { quickPlayingId = nil }
+        quickPlayRequest = await polarQuickPlayRequest(for: card, model: model)
+    }
+
+    private static func initials(of name: String) -> String {
+        let parts = name.split(whereSeparator: \.isWhitespace)
+        let first = parts.first?.first.map(String.init) ?? ""
+        let last = parts.count > 1 ? (parts.last?.first.map(String.init) ?? "") : ""
+        let joined = (first + last).uppercased()
+        return joined.isEmpty ? "?" : joined
+    }
+
+    private func loadTrendingPicks() async {
+        guard let client = model.client else { return }
+        loadingTrending = trendingPicks.isEmpty
+        async let s = try? client.catalog(kind: "series", id: "trending", skip: 0, genre: nil)
+        async let m = try? client.catalog(kind: "movie", id: "trending", skip: 0, genre: nil)
+        let sArr = Array((await s ?? []).filter { $0.background != nil || $0.poster != nil }.prefix(6))
+        let mArr = Array((await m ?? []).filter { $0.background != nil || $0.poster != nil }.prefix(6))
+        var out: [Card] = []
+        var seen = Set<String>()
+        for i in 0..<max(sArr.count, mArr.count) {
+            if i < sArr.count, seen.insert(sArr[i].id).inserted { out.append(sArr[i]) }
+            if i < mArr.count, seen.insert(mArr[i].id).inserted { out.append(mArr[i]) }
+        }
+        if !Task.isCancelled {
+            trendingPicks = out
+        }
+        loadingTrending = false
+    }
+}
+
+private struct SelectedPersonItem: Identifiable {
+    let person: PersonResult
+    var id: UInt64 { person.id }
+}
+
+// MARK: - Person Detail Sheet (`src/screens/Person.tsx` parity via `PolarClient.person(tmdbId:)`)
+
+private struct PersonDetailSheet: View {
+    enum CreditDepartment: String, CaseIterable, Identifiable {
+        case acting = "Acting"
+        case directing = "Directing"
+        case writing = "Writing"
+        var id: String { rawValue }
+        var roleListKey: String { rawValue.lowercased() }
+    }
+
+    enum KindFilter: String, CaseIterable, Identifiable {
+        case all = "All"
+        case movie = "Movies"
+        case series = "Series"
+        var id: String { rawValue }
+    }
+
+    let person: PersonResult
+    @Bindable var model: AppModel
+    let onSelectCard: (Card) -> Void
+
+    @Environment(\.dismiss) private var dismiss
+    @Environment(\.polarCardStyle) private var cardStyle
+    @Environment(\.motionReduced) private var reduceMotion
+
+    @State private var details: PersonPageInfo?
+    @State private var loading = true
+    @State private var errorMessage: String?
+    @State private var expandedBio = false
+    @State private var department: CreditDepartment = .acting
+    @State private var kindFilter: KindFilter = .all
+
+    private var availableDepartments: [(dept: CreditDepartment, cards: [Card])] {
+        guard let details else { return [] }
+        var out: [(CreditDepartment, [Card])] = []
+        if !details.acting.isEmpty { out.append((.acting, details.acting)) }
+        if !details.directing.isEmpty { out.append((.directing, details.directing)) }
+        if !details.writing.isEmpty { out.append((.writing, details.writing)) }
+        return out
+    }
+
+    private var activeCards: [Card] {
+        let base = availableDepartments.first(where: { $0.dept == department })?.cards
+            ?? availableDepartments.first?.cards
+            ?? []
+        switch kindFilter {
+        case .all: return base
+        case .movie: return base.filter { $0.kind == "movie" }
+        case .series: return base.filter { $0.kind == "series" }
+        }
+    }
+
+    private var hasBothKindsInActiveDepartment: Bool {
+        let base = availableDepartments.first(where: { $0.dept == department })?.cards
+            ?? availableDepartments.first?.cards
+            ?? []
+        return base.contains(where: { $0.kind == "movie" }) && base.contains(where: { $0.kind == "series" })
+    }
+
+    private var knownForCards: [Card] {
+        guard let firstDept = availableDepartments.first?.cards, firstDept.count > 6 else { return [] }
+        return Array(firstDept.prefix(8))
+    }
+
+    private var roleMap: [String: PersonRoleInfo] {
+        guard let details else { return [:] }
+        let key = (availableDepartments.first(where: { $0.dept == department })?.dept ?? .acting).roleListKey
+        var out: [String: PersonRoleInfo] = [:]
+        for role in details.roles where role.list.caseInsensitiveCompare(key) == .orderedSame {
+            if out[role.id] == nil { out[role.id] = role }
+        }
+        return out
+    }
+
+    var body: some View {
+        NavigationStack {
+            ScrollView {
+                VStack(alignment: .leading, spacing: PolarSpacing.lg) {
+                    headerSection
+
+                    if loading {
+                        loadingSkeleton
+                    } else if let errorMessage {
+                        PolarErrorState(
+                            title: "Couldn't Load Profile",
+                            message: errorMessage,
+                            icon: "wifi.exclamationmark",
+                            isRetrying: loading,
+                            onRetry: {
+                                Task { await loadPerson() }
+                            }
+                        )
+                        .padding(.top, 16)
+                    } else if let details {
+                        if let bio = details.biography, !bio.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                            bioSection(bio)
+                        }
+
+                        factsCard(details)
+
+                        if !knownForCards.isEmpty {
+                            knownForSection
+                        }
+
+                        if !availableDepartments.isEmpty {
+                            creditsSection
+                        } else {
+                            PolarEmptyState(
+                                icon: "film.stack",
+                                title: "No Credits Found",
+                                message: "No titles to show for \(details.name).",
+                                compact: true
+                            )
+                            .padding(.top, 12)
+                        }
+                    }
+                }
+                .padding(.vertical, PolarSpacing.md)
+            }
+            .background(PolarColors.canvas.ignoresSafeArea())
+            .navigationTitle(details?.name ?? person.name)
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Done") { dismiss() }
+                        .foregroundStyle(PolarColors.ink)
+                }
+            }
+            .task {
+                await loadPerson()
+            }
+        }
+    }
+
+    private var headerSection: some View {
+        HStack(spacing: 16) {
+            let photoURL = details?.photo ?? person.photo
+            if let photoURL, !photoURL.isEmpty {
+                PolarImage(url: photoURL, maxPixelSize: 320)
+                    .frame(width: 88, height: 88)
+                    .clipShape(Circle())
+                    .overlay(Circle().strokeBorder(PolarColors.hairline, lineWidth: 1))
+            } else {
+                ZStack {
+                    Circle().fill(PolarColors.surfaceElevated)
+                    Text(initials(details?.name ?? person.name))
+                        .font(.polar(.title2, weight: .bold))
+                        .foregroundStyle(PolarColors.inkSecondary)
+                }
+                .frame(width: 88, height: 88)
+                .overlay(Circle().strokeBorder(PolarColors.hairline, lineWidth: 1))
+            }
+
+            VStack(alignment: .leading, spacing: 4) {
+                Text(details?.name ?? person.name)
+                    .font(.polar(.title2, weight: .bold))
+                    .foregroundStyle(PolarColors.ink)
+                if let known = details?.knownFor ?? person.knownFor, !known.isEmpty {
+                    Text(known)
+                        .font(.polar(.subheadline, weight: .medium))
+                        .foregroundStyle(PolarColors.inkSecondary)
+                }
+            }
+            Spacer(minLength: 0)
+        }
+        .padding(.horizontal, PolarSpacing.md)
+    }
+
+    private func bioSection(_ bio: String) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text("Biography")
+                .font(.polar(.headline, weight: .bold))
+                .foregroundStyle(PolarColors.ink)
+            Text(bio)
+                .font(.polar(.subheadline))
+                .foregroundStyle(PolarColors.inkSecondary)
+                .lineLimit(expandedBio ? nil : 4)
+            if bio.count > 180 {
+                Button(expandedBio ? "Show Less" : "Read More") {
+                    withAnimation(reduceMotion ? nil : PolarMotion.quick) {
+                        expandedBio.toggle()
+                    }
+                }
+                .font(.polar(.caption, weight: .semibold))
+                .foregroundStyle(PolarColors.ink)
+            }
+        }
+        .padding(.horizontal, PolarSpacing.md)
+    }
+
+    @ViewBuilder
+    private func factsCard(_ info: PersonPageInfo) -> some View {
+        let rows: [(String, String)] = [
+            info.born.flatMap { $0.isEmpty ? nil : ("Born", $0) },
+            info.died.flatMap { $0.isEmpty ? nil : ("Died", $0) },
+            info.birthplace.flatMap { $0.isEmpty ? nil : ("Birthplace", $0) },
+        ].compactMap { $0 }
+
+        if !rows.isEmpty {
+            VStack(spacing: 8) {
+                ForEach(rows, id: \.0) { label, value in
+                    HStack(alignment: .top) {
+                        Text(label)
+                            .font(.polar(.caption, weight: .semibold))
+                            .foregroundStyle(PolarColors.inkTertiary)
+                            .frame(width: 82, alignment: .leading)
+                        Text(value)
+                            .font(.polar(.caption))
+                            .foregroundStyle(PolarColors.ink)
+                        Spacer()
+                    }
+                }
+            }
+            .padding(12)
+            .background(PolarColors.surface, in: RoundedRectangle(cornerRadius: PolarRadii.card, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: PolarRadii.card, style: .continuous)
+                    .strokeBorder(PolarColors.hairline, lineWidth: 0.5)
+            )
+            .padding(.horizontal, PolarSpacing.md)
+        }
+    }
+
+    private var knownForSection: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text("Known For")
+                .font(.polar(19, weight: .bold))
+                .foregroundStyle(PolarColors.ink)
+                .padding(.horizontal, 12)
+
+            ScrollView(.horizontal, showsIndicators: false) {
+                LazyHStack(alignment: .top, spacing: 8) {
+                    ForEach(knownForCards, id: \.id) { card in
+                        Button {
+                            onSelectCard(card)
+                        } label: {
+                            PosterCard(card: card, isSaved: model.isSaved(card.id))
+                                .frame(width: cardStyle.posterWidth)
+                        }
+                        .buttonStyle(PosterPressStyle())
+                        .accessibilityLabel(card.name)
+                        .contextMenu {
+                            CardContextMenu(card: card, model: model)
+                        }
+                    }
+                }
+                .padding(.horizontal, 12)
+            }
+        }
+    }
+
+    private var creditsSection: some View {
+        let roles = roleMap
+        return VStack(alignment: .leading, spacing: 10) {
+            Text("Credits")
+                .font(.polar(19, weight: .bold))
+                .foregroundStyle(PolarColors.ink)
+                .padding(.horizontal, 12)
+
+            if availableDepartments.count > 1 || hasBothKindsInActiveDepartment {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 8) {
+                        if availableDepartments.count > 1 {
+                            ForEach(availableDepartments, id: \.dept) { entry in
+                                let selected = entry.dept == department
+                                Button {
+                                    withAnimation(reduceMotion ? nil : PolarMotion.quick) {
+                                        department = entry.dept
+                                        kindFilter = .all
+                                    }
+                                } label: {
+                                    Text(entry.dept.rawValue)
+                                        .font(.polar(.caption, weight: selected ? .bold : .medium))
+                                        .foregroundStyle(selected ? PolarColors.pillInk : PolarColors.inkSecondary)
+                                        .padding(.horizontal, 12)
+                                        .padding(.vertical, 8)
+                                        .background(selected ? PolarColors.pillLight : PolarColors.surfaceElevated, in: Capsule())
+                                        .overlay(
+                                            Capsule()
+                                                .strokeBorder(selected ? Color.clear : PolarColors.hairline, lineWidth: 0.5)
+                                        )
+                                        .frame(minHeight: 44)
+                                        .contentShape(Rectangle())
+                                }
+                                .buttonStyle(PolarPressStyle())
+                            }
+                        }
+
+                        if hasBothKindsInActiveDepartment {
+                            ForEach(KindFilter.allCases) { k in
+                                let selected = kindFilter == k
+                                Button {
+                                    withAnimation(reduceMotion ? nil : PolarMotion.quick) {
+                                        kindFilter = k
+                                    }
+                                } label: {
+                                    Text(k.rawValue)
+                                        .font(.polar(.caption, weight: selected ? .bold : .medium))
+                                        .foregroundStyle(selected ? PolarColors.ink : PolarColors.inkSecondary)
+                                        .padding(.horizontal, 12)
+                                        .padding(.vertical, 8)
+                                        .background(selected ? PolarColors.fill3 : PolarColors.surfaceElevated, in: Capsule())
+                                        .overlay(
+                                            Capsule()
+                                                .strokeBorder(selected ? PolarColors.hairlineStrong : PolarColors.hairline, lineWidth: 0.75)
+                                        )
+                                        .frame(minHeight: 44)
+                                        .contentShape(Rectangle())
+                                }
+                                .buttonStyle(PolarPressStyle())
+                            }
+                        }
+                    }
+                    .padding(.horizontal, 12)
+                }
+            }
+
+            LazyVStack(spacing: 8) {
+                ForEach(activeCards, id: \.id) { card in
+                    let role = roles[card.id]
+                    Button {
+                        onSelectCard(card)
+                    } label: {
+                        HStack(spacing: 12) {
+                            PolarImage(url: card.poster ?? card.background, maxPixelSize: 180)
+                                .frame(width: 44, height: 66)
+                                .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+                                .overlay(
+                                    RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                        .strokeBorder(PolarColors.hairline, lineWidth: 0.5)
+                                )
+
+                            VStack(alignment: .leading, spacing: 3) {
+                                Text(card.name)
+                                    .font(.polar(.subheadline, weight: .semibold))
+                                    .foregroundStyle(PolarColors.ink)
+                                    .lineLimit(1)
+
+                                if let roleName = role?.name, !roleName.isEmpty {
+                                    Text(roleDetail(name: roleName, episodes: role?.episodes))
+                                        .font(.polar(.caption))
+                                        .foregroundStyle(PolarColors.inkSecondary)
+                                        .lineLimit(1)
+                                }
+
+                                HStack(spacing: 6) {
+                                    Text(card.kind == "series" ? "Series" : "Movie")
+                                    if let year = card.releaseInfo, !year.isEmpty {
+                                        Text("·")
+                                        Text(year).monospacedDigit()
+                                    }
+                                    if let rating = card.rating, !rating.isEmpty, model.settings.ratingsEnabled {
+                                        Text("·")
+                                        HStack(spacing: 2) {
+                                            Image(systemName: "star.fill")
+                                                .font(.polar(9))
+                                                .foregroundStyle(PolarColors.imdbGold)
+                                            Text(rating).monospacedDigit()
+                                        }
+                                    }
+                                }
+                                .font(.polar(.caption2))
+                                .foregroundStyle(PolarColors.inkTertiary)
+                            }
+                            Spacer()
+                            Image(systemName: "chevron.right")
+                                .font(.polar(.caption, weight: .semibold))
+                                .foregroundStyle(PolarColors.inkTertiary)
+                        }
+                        .padding(10)
+                        .background(PolarColors.surface, in: RoundedRectangle(cornerRadius: PolarRadii.card, style: .continuous))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: PolarRadii.card, style: .continuous)
+                                .strokeBorder(PolarColors.hairline, lineWidth: 0.5)
+                        )
+                    }
+                    .buttonStyle(PosterPressStyle())
+                    .accessibilityLabel(card.name)
+                    .contextMenu {
+                        CardContextMenu(card: card, model: model)
+                    }
+                }
+            }
+            .padding(.horizontal, PolarSpacing.md)
+        }
+    }
+
+    private var loadingSkeleton: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            VStack(alignment: .leading, spacing: 8) {
+                PolarSkeleton(cornerRadius: 6).frame(height: 14)
+                PolarSkeleton(cornerRadius: 6).frame(height: 14)
+                PolarSkeleton(cornerRadius: 6).frame(width: 210, height: 14)
+            }
+            .padding(.horizontal, PolarSpacing.md)
+
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 8) {
+                    ForEach(0..<4, id: \.self) { _ in
+                        PolarSkeleton(cornerRadius: PolarRadii.poster)
+                            .frame(width: cardStyle.posterWidth, height: cardStyle.posterWidth * 1.5)
+                    }
+                }
+                .padding(.horizontal, 12)
+            }
+        }
+    }
+
+    private func roleDetail(name: String, episodes: UInt32?) -> String {
+        if let eps = episodes, eps > 0 {
+            return "\(name) · \(eps) \(eps == 1 ? "episode" : "episodes")"
+        }
+        return name
+    }
+
+    private func initials(_ name: String) -> String {
+        let parts = name.split(whereSeparator: \.isWhitespace)
+        let first = parts.first?.first.map(String.init) ?? ""
+        let last = parts.count > 1 ? (parts.last?.first.map(String.init) ?? "") : ""
+        let joined = (first + last).uppercased()
+        return joined.isEmpty ? "?" : joined
+    }
+
+    private func loadPerson() async {
+        guard let client = model.client else { return }
+        loading = true
+        errorMessage = nil
+        do {
+            let fetched = try await client.person(tmdbId: person.id)
+            details = fetched
+            if fetched.acting.isEmpty {
+                if !fetched.directing.isEmpty { department = .directing }
+                else if !fetched.writing.isEmpty { department = .writing }
+            }
+        } catch {
+            if !Task.isCancelled {
+                errorMessage = error.localizedDescription
+            }
+        }
+        loading = false
+    }
+}

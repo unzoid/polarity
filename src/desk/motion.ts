@@ -1,6 +1,6 @@
 import type { Rect } from "../phone/motion";
 
-export { CLOSE_MS, CLOSE_TAU, easeOutSamples, lerp, lerpRect, OPEN_MS, OPEN_OMEGA, play, ramp, reduced, samples, type Rect } from "../phone/motion";
+export { CLOSE_MS, CLOSE_TAU, easeOutSamples, lerp, lerpRect, OPEN_MS, OPEN_OMEGA, play, playSplit, ramp, reduced, samples, type Rect } from "../phone/motion";
 
 /** The box's own transform and corners drawing it at `r` (it's laid out at `S`, its origin at the top left). */
 export function boxFrame(r: Rect, S: Rect, top: number, bottom: number) {

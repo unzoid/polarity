@@ -61,3 +61,16 @@ export function useSystemPrefersLight(): boolean {
     () => false,
   );
 }
+
+/** The colour scheme on the page now (`data-scheme`, light or dark), kept up to date: what glass is drawn for. */
+export function useAppliedScheme(): "light" | "dark" {
+  return useSyncExternalStore(
+    (changed) => {
+      const watch = new MutationObserver(changed);
+      watch.observe(document.documentElement, { attributes: true, attributeFilter: ["data-scheme"] });
+      return () => watch.disconnect();
+    },
+    () => (document.documentElement.dataset.scheme === "light" ? "light" : "dark"),
+    () => "dark",
+  );
+}

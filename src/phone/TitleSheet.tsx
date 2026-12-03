@@ -1,14 +1,16 @@
 import "../styles/detail.css";
-import { useEffect, useLayoutEffect, useRef } from "react";
+import { memo, startTransition, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { Entry } from "../lib/router";
 import { CLOSE_MS, CLOSE_TAU, easeOutSamples, lerp, lerpRect, OPEN_MS, OPEN_OMEGA, play, ramp, reduced, samples, type Rect } from "./motion";
 import { liveOrigin, type Origin } from "./origin";
+import { SheetSettled } from "./sheetSettled";
 import { AnimeBody, TitleBody } from "./TitleBody";
 
-/** The sheet's top corners, and the page under it stepping back (Netflix's Home recedes as the card grows). */
-const TOP_RADIUS = 12;
-const RECEDE = 0.92;
-/** How dark the page behind gets: enough to set the sheet apart, not so much that it stops being seen stepping back. */
+/**
+ * How dark the page behind gets. It stays where it is: scaling it back under the sheet, as Netflix's Home does, made
+ * an iPhone's web view redraw every poster on it at the new scale as the motion started and again as it ended,
+ * ~105 ms each time, and every animation on the screen stood still meanwhile.
+ */
 const DIM = 0.8;
 
 /**
@@ -39,13 +41,31 @@ export function TitleSheet({
   const layer = useRef<HTMLDivElement>(null);
   const scrim = useRef<HTMLDivElement>(null);
   const sheet = useRef<HTMLDivElement>(null);
-  const ghost = useRef<HTMLDivElement>(null);
+  const ghost = useRef<HTMLImageElement>(null);
   const content = useRef<HTMLDivElement>(null);
   const surface = useRef<HTMLDivElement>(null);
   /** Where the sheet is drawn now, when a finger has moved it (the close starts from there). */
   const dragged = useRef<Rect | null>(null);
   const running = useRef<Animation[]>([]);
   const top = entries[entries.length - 1];
+  /**
+   * Whether the pages are in the sheet yet. The frame that starts the open carries only the sheet, its surface and
+   * the poster, so it reaches the screen at once and the motion runs from its first frame on the compositor; the
+   * pages are built a frame later, while it runs. (Built in the same frame, laying out and drawing a whole title
+   * held that frame back ~150 ms on an iPhone, and the zoom, timed from the tap, first showed most of the way done.)
+   */
+  const [built, setBuilt] = useState(() => reduced());
+  /** The open's motion is over: the title builds the rest of itself (sheetSettled.ts). */
+  const [settled, setSettled] = useState(() => reduced());
+  /** When the open started (performance.now()), for timing the reveal against it. */
+  const openedAt = useRef(0);
+  // The latest callbacks behind stable ones, so the pages (memo) don't render again when the stack around them does.
+  const latest = useRef({ onClose, onBack });
+  useLayoutEffect(() => {
+    latest.current = { onClose, onBack };
+  });
+  const close = useCallback(() => latest.current.onClose(), []);
+  const back = useCallback(() => latest.current.onBack(), []);
 
   const stop = () => {
     running.current.forEach((a) => a.cancel());
@@ -64,46 +84,91 @@ export function TitleSheet({
     const el = sheet.current;
     if (!el) return;
     const S = rest();
-    const stage = document.querySelector<HTMLElement>(".ph-stage");
     const from = origin;
     if (reduced()) return;
-    if (from) {
-      const frames = samples(OPEN_OMEGA, OPEN_MS);
-      const P: Rect = from;
-      track(
-        play(el, frames.map(({ offset, p }) => ({ offset, ...sheetFrame(lerpRect(P, S, p), S, lerp(from.radius, TOP_RADIUS, p), lerp(from.radius, 0, p)) })), OPEN_MS),
-        play(content.current, frames.map(({ offset, t, p }) => ({ offset, opacity: ramp(t, 190, 380, 0, 1), transform: contentScale(lerpRect(P, S, p), S) })), OPEN_MS),
-        play(surface.current, frames.map(({ offset, t }) => ({ offset, opacity: ramp(t, 250, 430, 1, 0) })), OPEN_MS),
-        from.src
-          ? play(
-              ghost.current,
-              frames.map(({ offset, t, p }) => ({ offset, opacity: ramp(t, 120, 240, 1, 0), filter: `blur(${ramp(t, 0, 170, 0, 16).toFixed(2)}px)`, transform: ghostFrame(lerpRect(P, S, p), S, from) })),
-              OPEN_MS,
-            )
-          : undefined,
-        play(scrim.current, frames.map(({ offset, p }) => ({ offset, opacity: Math.min(DIM, p * 1.3) })), OPEN_MS),
-        play(stage, frames.map(({ offset, p }) => ({ offset, transform: `scale(${lerp(1, RECEDE, p)})` })), OPEN_MS, "recede"),
-      );
-    } else {
-      const frames = samples(OPEN_OMEGA, OPEN_MS);
-      track(
-        play(el, frames.map(({ offset, p }) => ({ offset, transform: `translateY(${((1 - p) * 100).toFixed(3)}%)` })), OPEN_MS),
-        play(scrim.current, frames.map(({ offset, p }) => ({ offset, opacity: p * DIM })), OPEN_MS),
-        play(stage, frames.map(({ offset, p }) => ({ offset, transform: `scale(${lerp(1, RECEDE, p)})` })), OPEN_MS, "recede"),
-      );
-    }
-    // Stepped back, the page gets its corners (phone.css); the close takes them off again.
-    stage?.setAttribute("data-recede", "");
-    // Done: the sheet as CSS draws it, nothing held by an animation.
-    const all = running.current;
-    void Promise.all(all.map((a) => a.finished))
-      .then(() => {
-        all.filter((a) => a.id !== "recede").forEach((a) => a.cancel());
-        running.current = running.current.filter((a) => a.id === "recede");
-      })
-      .catch(() => {});
+    const frames = samples(OPEN_OMEGA, OPEN_MS);
+    const plans: Plan[] = from
+      ? [
+          [el, frames.map(({ offset, p }) => ({ offset, transform: sheetFrame(lerpRect(from, S, p), S).transform })), OPEN_MS],
+          // The movement only: the title fading in, and the poster and the sheet's grey giving way to it, wait for
+          // the title to be built (`reveal`), which on a phone can come after their moment.
+          [content.current, frames.map(({ offset, p }) => ({ offset, transform: contentScale(lerpRect(from, S, p), S) })), OPEN_MS],
+          [content.current, [{ opacity: 0 }, { opacity: 0 }], OPEN_MS, "hold"],
+          [surface.current, [{ opacity: 1 }, { opacity: 1 }], OPEN_MS, "hold"],
+          ...(from.src
+            ? ([
+                [ghost.current, frames.map(({ offset, p }) => ({ offset, transform: ghostFrame(lerpRect(from, S, p), S, from) })), OPEN_MS],
+                [ghost.current, [{ opacity: 1 }, { opacity: 1 }], OPEN_MS, "hold"],
+              ] as Plan[])
+            : []),
+          [scrim.current, frames.map(({ offset, p }) => ({ offset, opacity: Math.min(DIM, p * 1.3) })), OPEN_MS],
+        ]
+      : [
+          [el, frames.map(({ offset, p }) => ({ offset, transform: `translateY(${((1 - p) * 100).toFixed(3)}%)` })), OPEN_MS],
+          [content.current, [{ opacity: 0 }, { opacity: 0 }], OPEN_MS, "hold"],
+          [scrim.current, frames.map(({ offset, p }) => ({ offset, opacity: p * DIM })), OPEN_MS],
+        ];
+    let go = true;
+    let frame = 0;
+    const build = () => {
+      // In a transition: React builds the title in slices of a few ms and lets frames through between them. Built in
+      // one go it held the page's thread ~100 ms on an iPhone, and iOS's web view holds even the compositor's
+      // animations meanwhile: the open froze for six frames, then jumped.
+      if (go) startTransition(() => setBuilt(true));
+      go = false;
+    };
+    const list = startAll(plans);
+    track(...list);
+    openedAt.current = performance.now();
+    // The title is built once the motion is on the screen, in the task after the next frame (built in the frame
+    // itself, it held that frame back the ~200 ms a title takes to build on a phone).
+    frame = requestAnimationFrame(() => {
+      frame = 0;
+      window.setTimeout(build, 0);
+    });
+    const fallback = window.setTimeout(build, 200);
+    // Done moving: the sheet as CSS draws it, nothing held by a movement. (allSettled: the holds may be cancelled by
+    // the reveal meanwhile, and a cancelled one rejects.) The rest of the title (sheetSettled.ts) is built then.
+    const moves = list.filter((a) => a.id !== "hold");
+    void Promise.allSettled(moves.map((a) => a.finished)).then(() => {
+      moves.forEach((a) => a.cancel());
+      running.current = running.current.filter((a) => !moves.includes(a));
+      startTransition(() => setSettled(true));
+    });
+    return () => {
+      go = false;
+      cancelAnimationFrame(frame);
+      window.clearTimeout(fallback);
+    };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+
+  // The title, once built, comes in: it fades up over the sheet's grey and the poster fades off it, on the open's own
+  // schedule (the title from 190 ms, the poster from 120, the grey from 250) or at once if that's already past, so a
+  // slow build shows the poster growing into a grey sheet, never an empty one.
+  useLayoutEffect(() => {
+    if (!built || reduced() || leaving || !openedAt.current) return;
+    const t = performance.now() - openedAt.current;
+    const held = running.current.filter((a) => a.id === "hold");
+    const fade = (el: Element | null, from: number, to: number, at: number, ms: number) =>
+      el?.animate([{ opacity: from }, { opacity: to }], { duration: ms, delay: Math.max(0, at - t), easing: "linear", fill: "both" });
+    const list = [
+      fade(content.current, 0, 1, origin ? 190 : 0, origin ? 190 : 160),
+      origin ? fade(surface.current, 1, 0, 250, 180) : undefined,
+      origin?.src ? fade(ghost.current, 1, 0, 120, 120) : undefined,
+    ].filter((a): a is Animation => !!a);
+    held.forEach((a) => a.cancel());
+    running.current = running.current.filter((a) => !held.includes(a)).concat(list);
+    // Settled: what CSS draws (the content shown, the grey and the poster gone) is where these end.
+    for (const a of list)
+      void a.finished
+        .then(() => {
+          a.cancel();
+          running.current = running.current.filter((x) => x !== a);
+        })
+        .catch(() => {});
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [built]);
 
   // Closing: into the poster where it is now, or down off the screen.
   useLayoutEffect(() => {
@@ -114,65 +179,60 @@ export function TitleSheet({
     const from = dragged.current ?? S;
     dragged.current = null;
     stop();
-    el.style.transform = "";
-    if (scrim.current) scrim.current.style.opacity = "";
-    const stage = document.querySelector<HTMLElement>(".ph-stage");
-    // Home as it's drawn now (stepped back, or partly forward under a finger), to come forward from there.
-    const drawn = stage ? getComputedStyle(stage).transform : "none";
-    const stageAt = drawn && drawn !== "none" ? new DOMMatrix(drawn).a : 1;
-    stage?.getAnimations().forEach((a) => a.cancel());
-    if (stage) stage.style.transform = "";
-    // Its corners ease off as it comes forward (phone.css), rather than squaring off once it's there; unless another
-    // sheet still holds it back.
-    if (stage && !document.querySelector(".ps-layer:not([data-leaving])")) stage.removeAttribute("data-recede");
+    unpose(el, content.current, surface.current, ghost.current, scrim.current);
+    // The trailer stops here rather than through a render: the closing frame stays as light as the opening one.
+    el.querySelectorAll("video").forEach((v) => v.pause());
     if (reduced()) return onGone();
     const to = liveOrigin(origin);
-    // The poster holds still while the sheet goes into it: its page and its row stop where they are (a fling in
-    // progress too), and a finger meanwhile scrolls nothing (phone.css catches it on the leaving layer).
-    const frozen: HTMLElement[] = [];
+    // The poster holds still while the sheet goes into it: a finger meanwhile scrolls nothing (phone.css catches it
+    // on the leaving layer), and its page or row, if still gliding after a fling, is stopped where it is. Only one
+    // that moved over the first frame is stopped: `overflow: hidden` rebuilds a scroller's layers and repaints all
+    // it holds, which in the frame that starts the close held the close back.
+    const lists: [HTMLElement, number, number][] = [];
     for (let n = to?.el?.parentElement; n; n = n.parentElement) {
-      const s = getComputedStyle(n);
-      if (/(auto|scroll)/.test(s.overflowX + s.overflowY)) {
+      const cs = getComputedStyle(n);
+      if (/(auto|scroll)/.test(cs.overflowX + cs.overflowY)) lists.push([n, n.scrollLeft, n.scrollTop]);
+    }
+    const frozen: HTMLElement[] = [];
+    let thawed = false;
+    requestAnimationFrame(() => {
+      if (thawed) return;
+      for (const [n, x, y] of lists) {
+        if (n.scrollLeft === x && n.scrollTop === y) continue;
         n.style.overflow = "hidden";
         frozen.push(n);
       }
-    }
-    const thaw = () => frozen.forEach((n) => (n.style.overflow = ""));
+    });
+    const thaw = () => {
+      thawed = true;
+      frozen.forEach((n) => (n.style.overflow = ""));
+    };
     const frames = easeOutSamples(CLOSE_TAU, CLOSE_MS);
-    const anims: (Animation | undefined)[] = [];
+    const plans: Plan[] = [];
     if (to) {
       to.el!.style.visibility = "hidden";
-      anims.push(
-        play(el, frames.map(({ offset, p }) => ({ offset, ...sheetFrame(lerpRect(from, to, p), S, lerp(TOP_RADIUS, to.radius, p), lerp(0, to.radius, p)) })), CLOSE_MS),
-        play(content.current, frames.map(({ offset, t, p }) => ({ offset, opacity: ramp(t, 0, 150, 1, 0), transform: contentScale(lerpRect(from, to, p), S) })), CLOSE_MS),
-        play(surface.current, frames.map(({ offset, t }) => ({ offset, opacity: ramp(t, 0, 120, 0, 1) })), CLOSE_MS),
-        to.src
-          ? play(
-              ghost.current,
-              frames.map(({ offset, t, p }) => ({ offset, opacity: ramp(t, 40, 170, 0, 1), filter: `blur(${ramp(t, 120, 340, 16, 0).toFixed(2)}px)`, transform: ghostFrame(lerpRect(from, to, p), S, to) })),
-              CLOSE_MS,
-            )
-          : undefined,
-        play(scrim.current, frames.map(({ offset, t }) => ({ offset, opacity: ramp(t, 0, 200, DIM, 0) })), CLOSE_MS),
-        play(stage, frames.map(({ offset, t }) => ({ offset, transform: `scale(${ramp(t, 0, 220, stageAt, 1)})` })), CLOSE_MS),
+      plans.push(
+        [el, frames.map(({ offset, p }) => ({ offset, transform: sheetFrame(lerpRect(from, to, p), S).transform })), CLOSE_MS],
+        [content.current, frames.map(({ offset, t, p }) => ({ offset, opacity: ramp(t, 0, 150, 1, 0), transform: contentScale(lerpRect(from, to, p), S) })), CLOSE_MS],
+        [surface.current, frames.map(({ offset, t }) => ({ offset, opacity: ramp(t, 0, 120, 0, 1) })), CLOSE_MS],
+        [scrim.current, frames.map(({ offset, t }) => ({ offset, opacity: ramp(t, 0, 200, DIM, 0) })), CLOSE_MS],
       );
+      if (to.src)
+        plans.push([ghost.current, frames.map(({ offset, t, p }) => ({ offset, opacity: ramp(t, 40, 170, 0, 1), transform: ghostFrame(lerpRect(from, to, p), S, to) })), CLOSE_MS]);
     } else {
       const lift = from.y - S.y;
-      anims.push(
-        play(el, frames.map(({ offset, p }) => ({ offset, transform: `translateY(${lerp(lift, S.h + 40, p).toFixed(2)}px)` })), CLOSE_MS),
-        play(scrim.current, frames.map(({ offset, p }) => ({ offset, opacity: DIM * (1 - p) })), CLOSE_MS),
-        play(stage, frames.map(({ offset, p }) => ({ offset, transform: `scale(${lerp(stageAt, 1, p)})` })), CLOSE_MS),
+      plans.push(
+        [el, frames.map(({ offset, p }) => ({ offset, transform: `translateY(${lerp(lift, S.h + 40, p).toFixed(2)}px)` })), CLOSE_MS],
+        [scrim.current, frames.map(({ offset, p }) => ({ offset, opacity: DIM * (1 - p) })), CLOSE_MS],
       );
     }
-    const list = anims.filter((a): a is Animation => !!a);
-    void Promise.all(list.map((a) => a.finished))
-      .catch(() => {})
-      .then(() => {
-        if (to?.el) to.el.style.visibility = "";
-        thaw();
-        stage?.getAnimations().forEach((a) => a.cancel());
-        onGone();
-      });
+    const list = startAll(plans);
+    track(...list);
+    void Promise.allSettled(list.map((a) => a.finished)).then(() => {
+      if (to?.el) to.el.style.visibility = "";
+      thaw();
+      onGone();
+    });
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [leaving]);
 
@@ -198,7 +258,6 @@ export function TitleSheet({
     let prev = { y: 0, t: 0 };
     let last = { y: 0, t: 0 };
     let state: "idle" | "maybe" | "drag" = "idle";
-    const stage = document.querySelector<HTMLElement>(".ph-stage");
     let moveBound = false;
     const findTouch = (list: TouchList) => {
       if (touchId === null) return null;
@@ -247,7 +306,6 @@ export function TitleSheet({
       el.style.transform = `translate(${(((1 - s) * el.offsetWidth) / 2).toFixed(1)}px, ${(dy * 0.62).toFixed(1)}px) scale(${s.toFixed(4)})`;
       const away = Math.min(1, dy / 260);
       if (scrim.current) scrim.current.style.opacity = String(DIM * (1 - 0.85 * away));
-      if (stage) stage.style.transform = `scale(${lerp(RECEDE, 1, away).toFixed(4)})`;
     };
     const onMove = (e: TouchEvent) => {
       if (state === "idle" || e.touches.length !== 1) return;
@@ -266,7 +324,6 @@ export function TitleSheet({
         if (ddy <= 8) return;
         state = "drag";
         stop();
-        stage?.getAnimations().forEach((a) => a.cancel());
         y0 = t.clientY;
       }
       e.preventDefault();
@@ -289,7 +346,7 @@ export function TitleSheet({
       if (dy > 120 || (v > 0.35 && dy > 24)) {
         const r = el.getBoundingClientRect();
         dragged.current = { x: r.left, y: r.top, w: r.width, h: r.height };
-        onClose();
+        close();
         return;
       }
       // Not far enough: back up.
@@ -300,11 +357,6 @@ export function TitleSheet({
         const o = scrim.current.style.opacity;
         scrim.current.style.opacity = "";
         scrim.current.animate([{ opacity: o }, { opacity: DIM }], { duration: 280, easing: "cubic-bezier(0.23, 1, 0.32, 1)" });
-      }
-      if (stage) {
-        const from = stage.style.transform;
-        stage.style.transform = "";
-        stage.animate([{ transform: from }, { transform: `scale(${RECEDE})` }], { duration: 280, easing: "cubic-bezier(0.23, 1, 0.32, 1)", fill: "forwards", id: "recede" });
       }
       dy = 0;
     };
@@ -317,49 +369,63 @@ export function TitleSheet({
       el.removeEventListener("touchend", onEnd);
       el.removeEventListener("touchcancel", onEnd);
     };
-  }, [leaving, onClose]);
+  }, [leaving, close]);
 
   return (
     <div className="ps-layer" ref={layer} style={{ zIndex: z }} data-leaving={leaving || undefined}>
       {/* Leaving, the layer takes every touch, so nothing under it scrolls away from the poster it lands in. */}
       {leaving && <div className="ps-catch" aria-hidden />}
-      <div className="ps-scrim" ref={scrim} onClick={onClose} aria-hidden />
-      <div className="ps-sheet" inert={leaving || undefined} ref={sheet} role="dialog" aria-modal aria-label={(top.route.name === "detail" && top.route.preview?.name) || "Title"} data-anime={top.route.name === "anime-detail" || undefined}>
+      <div className="ps-scrim" ref={scrim} onClick={close} aria-hidden />
+      {/* Not inert while leaving: that restyled the whole title in the frame that starts the close. `.ps-catch` takes
+          the touches meanwhile. */}
+      <div className="ps-sheet" ref={sheet} role="dialog" aria-modal aria-label={(top.route.name === "detail" && top.route.preview?.name) || "Title"} data-anime={top.route.name === "anime-detail" || undefined}>
         <div className="ps-surface" ref={surface} aria-hidden />
         <div className="ps-content" ref={content}>
-          {entries.map((e, i) => {
-            const r = e.route;
-            const isTop = e === top;
-            const back = i > 0 ? onBack : undefined;
-            const active = isTop && !leaving && !playing;
-            return (
-              <div key={e.key} className="ps-page" data-entry={e.key} data-top={isTop || undefined} inert={!isTop || undefined}>
-                {r.name === "detail" && <TitleBody type={r.type} id={r.id} preview={r.preview} episode={r.episode} season={r.season} top={active} onClose={onClose} onBack={back} />}
-                {r.name === "anime-detail" && <AnimeBody id={r.id} preview={r.preview} top={active} onClose={onClose} onBack={back} />}
-              </div>
-            );
-          })}
+          <SheetSettled.Provider value={settled}>
+            {built && entries.map((e, i) => <SheetPage key={e.key} entry={e} isTop={e === top} active={e === top && !playing} onClose={close} onBack={i > 0 ? back : undefined} />)}
+          </SheetSettled.Provider>
         </div>
-        {origin?.src && (
-          <div className="ps-ghost" ref={ghost} aria-hidden style={{ width: origin.w, height: origin.h }}>
-            <img src={origin.src} alt="" decoding="sync" />
-          </div>
-        )}
+        {/* The poster itself is what moves (no wrapper): a plain image on a layer of its own goes to the GPU as it is,
+            where a wrapper around it had to be painted at the largest scale the motion reaches, about five times the
+            poster, in the frame the tap is answered in. */}
+        {origin?.src && <img className="ps-ghost" ref={ghost} src={origin.src} alt="" aria-hidden decoding="sync" style={{ width: origin.w, height: origin.h }} />}
       </div>
     </div>
   );
 }
 
-/** The sheet's own transform and corners drawing it at `r` (it's laid out at `S`). */
-function sheetFrame(r: Rect, S: Rect, top: number, bottom: number) {
+/**
+ * One title in the sheet. Memoised, and `active` doesn't follow `leaving`, so starting the close renders nothing:
+ * the frame that starts it stays light (the close pauses the trailer itself).
+ */
+const SheetPage = memo(function SheetPage({ entry, isTop, active, onClose, onBack }: { entry: Entry; isTop: boolean; active: boolean; onClose: () => void; onBack?: () => void }) {
+  const r = entry.route;
+  return (
+    <div className="ps-page" data-entry={entry.key} data-top={isTop || undefined} inert={!isTop || undefined}>
+      {r.name === "detail" && <TitleBody type={r.type} id={r.id} preview={r.preview} episode={r.episode} season={r.season} top={active} onClose={onClose} onBack={onBack} />}
+      {r.name === "anime-detail" && <AnimeBody id={r.id} preview={r.preview} top={active} onClose={onClose} onBack={onBack} />}
+    </div>
+  );
+});
+
+/** One animation to start: the element, its keyframes, how long, and an id. */
+type Plan = [Element | null | undefined, Keyframe[], number, string?];
+
+/** Takes off what a finger left drawn on these elements (the pull down sets their transform and opacity). */
+function unpose(...els: (Element | null | undefined)[]) {
+  for (const el of els) if (el instanceof HTMLElement) for (const k of ["transform", "opacity"]) el.style.removeProperty(k);
+}
+
+/** Starts the animations at once (they're timed from the tap, so they must not be held back). */
+function startAll(plans: Plan[]): Animation[] {
+  return plans.map(([el, frames, ms, id]) => play(el, frames, ms, id)).filter((a): a is Animation => !!a);
+}
+
+/** The sheet's own transform drawing it at `r` (it's laid out at `S`). */
+function sheetFrame(r: Rect, S: Rect) {
   const sx = r.w / S.w;
   const sy = r.h / S.h;
-  const h = (v: number) => `${(v / sx).toFixed(2)}px`;
-  const v = (n: number) => `${(n / sy).toFixed(2)}px`;
-  return {
-    transform: `translate(${(r.x - S.x).toFixed(2)}px, ${(r.y - S.y).toFixed(2)}px) scale(${sx.toFixed(5)}, ${sy.toFixed(5)})`,
-    borderRadius: `${h(top)} ${h(top)} ${h(bottom)} ${h(bottom)} / ${v(top)} ${v(top)} ${v(bottom)} ${v(bottom)}`,
-  };
+  return { transform: `translate(${(r.x - S.x).toFixed(2)}px, ${(r.y - S.y).toFixed(2)}px) scale(${sx.toFixed(5)}, ${sy.toFixed(5)})` };
 }
 
 /** The content inside the scaled sheet at one uniform scale (the width's), its top at the sheet's top. */

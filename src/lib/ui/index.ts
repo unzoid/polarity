@@ -11,6 +11,7 @@ export * from "./clamped";
 export * from "./detents";
 export * from "./dismiss";
 export * from "./formFactor";
+export * from "./glass";
 export * from "./handFocus";
 export * from "./heroGlow";
 export * from "./inputModality";

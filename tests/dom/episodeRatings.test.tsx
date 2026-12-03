@@ -5,10 +5,9 @@ import { EpisodeRatings } from "../../src/components/title/EpisodeRatings";
 import { EpisodeRatingsViews, smoothPath, spacedLabels } from "../../src/components/title/EpisodeRatingsViews";
 import { ratingGrid } from "../../src/lib/library/episodeRatings";
 import type { Video } from "../../src/lib/types";
-import { TvDescription } from "../../src/tv/TvMore";
 import { click, press, render } from "./render";
 
-// The series page's Episode Ratings table, and TV's "More" under a cut-off description.
+// The series page's Episode Ratings table and its views, on desktop and with a TV remote.
 
 /** The chart asks for IMDb's ratings; here none come, so the episodes' own show. */
 const queried = (node: ReactNode) => (
@@ -78,30 +77,24 @@ test("nothing when too few episodes are rated", async () => {
   expect(container.innerHTML).toBe("");
 });
 
-test("TV's More shows only when the description is cut off", async () => {
-  const proto = HTMLElement.prototype;
-  const height = Object.getOwnPropertyDescriptor(proto, "scrollHeight");
-  let full = 40;
-  Object.defineProperty(proto, "scrollHeight", { configurable: true, get: () => full });
-  Object.defineProperty(proto, "clientHeight", { configurable: true, get: () => 40 });
-  try {
-    const opened: number[] = [];
-    const short = await render(<TvDescription text="A made-up synopsis." onMore={() => opened.push(1)} />);
-    expect(short.container.querySelector("button")).toBeNull();
-    await short.unmount();
-
-    full = 160;
-    const long = await render(<TvDescription text="A made-up synopsis that runs on and on." onMore={() => opened.push(1)} />);
-    await act(async () => {});
-    const more = long.container.querySelector("button");
-    expect(more?.textContent).toBe("More");
-    await click(more);
-    expect(opened).toEqual([1]);
-  } finally {
-    if (height) Object.defineProperty(proto, "scrollHeight", height);
-    else delete (proto as unknown as Record<string, unknown>).scrollHeight;
-    delete (proto as unknown as Record<string, unknown>).clientHeight;
-  }
+test("on a TV the timeline is one stop: left and right walk its points, OK opens the one picked", async () => {
+  const opened: string[] = [];
+  const grid = ratingGrid(show, (v) => v.released === undefined);
+  const { container } = await render(<EpisodeRatingsViews grid={grid} onOpen={(v) => opened.push(v.id)} tv />);
+  await click([...container.querySelectorAll<HTMLElement>("[role=radio]")].find((b) => b.textContent === "Timeline")!);
+  const plot = container.querySelector<HTMLElement>(".ratings-timeline-plot")!;
+  expect(plot.tabIndex).toBe(0);
+  await act(async () => plot.focus());
+  expect(plot.getAttribute("aria-valuenow")).toBe("1");
+  await press("ArrowRight", plot);
+  await press("ArrowRight", plot);
+  expect(plot.getAttribute("aria-valuenow")).toBe("3");
+  expect(plot.getAttribute("aria-valuetext")).toContain("S1 E3");
+  // Not past either end.
+  for (let i = 0; i < 5; i++) await press("ArrowLeft", plot);
+  expect(plot.getAttribute("aria-valuenow")).toBe("1");
+  await press("Enter", plot);
+  expect(opened).toEqual(["tt0000000:1:1"]);
 });
 
 test("the dialog's views: Wrapped tiles, an Episode List per season, a Timeline of dots", async () => {

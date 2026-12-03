@@ -2,9 +2,10 @@ import "../styles/screens.css";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { DownloadButton } from "../components/DownloadButton";
 import { TrashLid, useConfirmDelete } from "../components/ConfirmDeleteButton";
-import { ChevronDown, Download, Watched } from "../components/icons";
+import { ChevronDown, Watched } from "../components/icons";
 import { Img } from "../components/Img";
 import { StillPlaceholder } from "../components/StillPlaceholder";
+import { EmptyScene } from "../components/ui/EmptyScene";
 import { Tip } from "../components/ui/Tooltip";
 import { errorMessage } from "../lib/errors";
 import { episodeCode, formatBytes } from "../lib/format";
@@ -69,6 +70,7 @@ type Selection = { has: (id: string) => boolean; set: (ids: string[], on: boolea
  * quiet storage/folder controls, lightweight filter pills, and flat title/episode rows.
  */
 export function DeskDownloads({ onBack, chrome }: { onBack: () => void; chrome: Chrome }) {
+  const { tab } = useNavigation();
   const { data } = useDownloads();
   const { data: storage } = useDownloadsStorage();
   const all = useMemo(() => data ?? [], [data]);
@@ -236,13 +238,9 @@ export function DeskDownloads({ onBack, chrome }: { onBack: () => void; chrome: 
           )}
 
           {data && all.length === 0 && (
-            <div className="dk-dl-empty">
-              <span className="dk-dl-empty-icon" aria-hidden>
-                <Download size={26} />
-              </span>
-              <h2>No downloads yet</h2>
-              <p>Download movies or episodes from any title page to watch them offline.</p>
-            </div>
+            <EmptyScene art="box" title="No downloads yet" action={{ label: "Find Something to Watch", onClick: () => tab({ name: "home" }) }}>
+              Download movies or episodes from any title page to watch them offline.
+            </EmptyScene>
           )}
 
           {shownActive.length > 0 && <ActiveBlock list={shownActive} selection={selection} />}

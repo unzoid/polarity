@@ -51,6 +51,7 @@ static void *gl_proc_address(void *ctx, const char *name) {
 - (instancetype)initWithFrame:(CGRect)frame context:(EAGLContext *)ctx render:(mpv_render_context *)rctx;
 - (void)frameReady;
 - (void)tick;
+- (void)attachWeb:(WKWebView *)web;
 - (void)setShown:(BOOL)shown;
 - (void)invalidate;
 @end
@@ -72,6 +73,9 @@ static void *gl_proc_address(void *ctx, const char *name) {
     atomic_bool _resize;       // the layer's size changed: new buffers first
     atomic_bool _drawing;      // a draw is queued or running
     atomic_bool _active;       // the app is in the foreground: GL may be used
+    __weak WKWebView *_web;    // the page over the video: clear only while the video shows (setShown)
+    UIColor *_webBackground, *_scrollBackground;
+    BOOL _webOpaque;
 }
 
 + (Class)layerClass { return [CAEAGLLayer class]; }
@@ -132,10 +136,31 @@ static void *gl_proc_address(void *ctx, const char *name) {
     polar_mpv_background(0);
 }
 
+/// The page over the video, as it was before mpv came: put back whenever the video is hidden.
+- (void)attachWeb:(WKWebView *)web {
+    _web = web;
+    _webOpaque = web.opaque;
+    _webBackground = web.backgroundColor;
+    _scrollBackground = web.scrollView.backgroundColor;
+}
+
 - (void)setShown:(BOOL)shown {
+    WKWebView *web = _web;
+    // The page shows the video wherever it's transparent, so it's clear while the video is shown; otherwise it
+    // stays opaque, so the system doesn't blend every frame of the app over this (hidden) view.
+    if (shown && web) {
+        web.opaque = NO;
+        web.backgroundColor = UIColor.clearColor;
+        web.scrollView.backgroundColor = UIColor.clearColor;
+    }
     self.hidden = !shown;
     _link.paused = !shown;
     if (shown) atomic_store(&_redraw, true);
+    if (!shown && web) {
+        web.backgroundColor = _webBackground;
+        web.scrollView.backgroundColor = _scrollBackground;
+        web.opaque = _webOpaque;
+    }
 }
 
 /// Each screen refresh, on the main thread: queue a draw when there's something new.
@@ -281,10 +306,8 @@ void *polar_mpv_create(const char *libpath, void *webview, const char *const *ke
         view.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
         view.hidden = YES;
         [parent insertSubview:view belowSubview:web];
-        // The page draws its own background where it isn't transparent.
-        web.opaque = NO;
-        web.backgroundColor = UIColor.clearColor;
-        web.scrollView.backgroundColor = UIColor.clearColor;
+        // The page draws its own background where it isn't transparent; it's made clear while the video shows.
+        [view attachWeb:web];
 
         Player *p = calloc(1, sizeof(Player));
         p->mpv = h;

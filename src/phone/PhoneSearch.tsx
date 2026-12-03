@@ -1,25 +1,20 @@
 import { useDeferredValue, useEffect, useMemo, useRef, useState } from "react";
 import { Img } from "../components/Img";
-import { useIntent } from "../components/PosterCard";
 import { animeItemName, animeItemToPreview, useAnimeSearchCatalog, withoutAnimeItems } from "../lib/anime";
 import type { AnimeItem } from "../lib/types";
-import { addRecentSearch, searchMinLength, setSearchText, useBrowseFeatured, useFeatured, useSearchText } from "../lib/catalog";
+import { addRecentSearch, searchMinLength, setSearchText, useSearchText } from "../lib/catalog";
 import { useSearch } from "../lib/net";
 import { useNavigation } from "../lib/router";
 import { usePrefs } from "../lib/settings";
-import type { MetaPreview } from "../lib/types";
-import { cardArtUrl, sizedArt } from "../lib/ui";
 import { openSettings } from "../lib/settings";
-import { IconBell, IconDownload, IconPlayRing, IconSearch, IconSettings } from "./icons";
-import { PlayNow } from "./PlayNow";
+import { IconBell, IconDownload, IconSearch, IconSettings } from "./icons";
 import { SearchStart } from "../screens/Search";
 import { PosterSkeletons, Row } from "./Rows";
 import { notifications } from "./store";
 
 /**
  * Search, as Netflix's: a large "Search" that scrolls away and the field that stays, pinned under the status
- * bar; while it's empty, a list of recommendations (a wide still, the name, a play ring); typed into, rows of
- * results. The field takes focus when the tab is opened, and Cancel (while it's focused) clears and lets go.
+ * bar; while it's empty, recent searches and genres to tap into; typed into, rows of results. The field takes focus when the tab is opened, and Cancel (while it's focused) clears and lets go.
  */
 export function PhoneSearch({ active }: { active: boolean }) {
   const text = useSearchText();
@@ -117,57 +112,10 @@ export function PhoneSearch({ active }: { active: boolean }) {
             <div className="ph-search-start">
               <SearchStart />
             </div>
-            <Suggestions />
           </>
         )}
       </div>
     </div>
-  );
-}
-
-/** "Recommended TV Shows & Movies": what Home features, as a list. */
-function Suggestions() {
-  const items = useBrowseFeatured(useFeatured().data);
-  return (
-    <section className="ph-suggest">
-      <h2 className="ph-row-title">Recommended TV Shows &amp; Movies</h2>
-      <ul>
-        {items
-          ? items.slice(0, 16).map((m) => <Suggestion key={`${m.type}:${m.id}`} item={m} />)
-          : Array.from({ length: 6 }, (_, i) => (
-              <li key={i} className="ph-suggest-row" aria-hidden>
-                <span className="ph-suggest-still ph-skeleton" />
-              </li>
-            ))}
-      </ul>
-    </section>
-  );
-}
-
-function Suggestion({ item }: { item: MetaPreview }) {
-  const { navigate } = useNavigation();
-  const intent = useIntent(item);
-  const [armed, setArmed] = useState(false);
-  const still = cardArtUrl(item.background ?? item.poster, "landscape");
-  return (
-    <li className="ph-suggest-row">
-      <button
-        type="button"
-        className="ph-suggest-open"
-        onClick={() => navigate({ name: "detail", type: item.type, id: item.id, preview: item })}
-        {...intent}
-      >
-        <span className="ph-suggest-still scheme-dark" data-origin="4">
-          {still && <Img src={still} alt="" loading="lazy" decoding="async" />}
-          {item.logo && <Img className="ph-suggest-logo" src={sizedArt(item.logo, "w300")} alt="" loading="lazy" />}
-        </span>
-        <span className="ph-suggest-name">{item.name}</span>
-      </button>
-      <button type="button" className="ph-suggest-play" aria-label={`Play ${item.name}`} onClick={() => setArmed(true)}>
-        <IconPlayRing size={36} />
-      </button>
-      {armed && <PlayNow item={item} onDone={() => setArmed(false)} />}
-    </li>
   );
 }
 

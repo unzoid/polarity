@@ -44,25 +44,38 @@ export function useFoldSnap(scroller: RefObject<HTMLElement | null>, ready: bool
     };
     let clear = clearance();
 
-    const fold = () => {
+    // Cache hero fold target via ResizeObserver so wheel & rAF glide frames never force synchronous layout reads.
+    let cachedFold = 0;
+    const measureFold = () => {
+      clear = clearance();
       const h = el.querySelector<HTMLElement>(hero);
-      if (!h) return 0;
-      // Where the page below the hero starts, just clear of the navigation bar and its blur.
+      if (!h) {
+        cachedFold = 0;
+        return;
+      }
       const target = h.offsetTop + h.offsetHeight - clear - 8;
-      return Math.max(0, Math.min(target, el.scrollHeight - el.clientHeight));
+      cachedFold = Math.max(0, Math.min(target, el.scrollHeight - el.clientHeight));
     };
+    measureFold();
+    const ro = typeof ResizeObserver !== "undefined" ? new ResizeObserver(measureFold) : null;
+    if (ro) {
+      ro.observe(el);
+      const h = el.querySelector<HTMLElement>(hero);
+      if (h) ro.observe(h);
+    }
 
-    // Up to the hero (0) or down to the fold, which is measured again each frame. The wheel stays
-    // locked until it has landed and a moment after, for the same way only: a turn the other way
-    // reverses the glide from where it is.
+    const fold = () => cachedFold || (measureFold(), cachedFold);
+
+    // Up to the hero (0) or down to the fold. The wheel stays locked until it has landed and a moment after,
+    // for the same way only: a turn the other way reverses the glide from where it is.
     const go = (down: boolean) => {
       cancelAnimationFrame(frame);
       heading = down;
-      clear = clearance();
-      const to = () => (down ? fold() : 0);
+      measureFold();
+      const target = down ? cachedFold : 0;
       if (prefersReducedMotion()) {
         lockedUntil = performance.now() + LOCK_MS;
-        el.scrollTop = to();
+        el.scrollTop = target;
         return;
       }
       const start = el.scrollTop;
@@ -70,7 +83,7 @@ export function useFoldSnap(scroller: RefObject<HTMLElement | null>, ready: bool
       lockedUntil = began + GLIDE_MS + LOCK_MS;
       const step = (now: number) => {
         const elapsed = now - began;
-        el.scrollTop = glideAt(start, to(), elapsed);
+        el.scrollTop = glideAt(start, target, elapsed);
         if (elapsed < GLIDE_MS) frame = requestAnimationFrame(step);
       };
       frame = requestAnimationFrame(step);
@@ -105,6 +118,7 @@ export function useFoldSnap(scroller: RefObject<HTMLElement | null>, ready: bool
     el.addEventListener("keydown", stop);
     return () => {
       stop();
+      ro?.disconnect();
       el.removeEventListener("wheel", onWheel);
       el.removeEventListener("pointerdown", stop);
       el.removeEventListener("keydown", stop);

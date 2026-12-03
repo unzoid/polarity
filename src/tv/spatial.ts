@@ -135,8 +135,9 @@ export function landingIn(root: Element): HTMLElement | null {
   if (root.hasAttribute("data-nav-prefer-entry")) {
     return first("[data-nav-entry]") ?? recalled ?? navigables(root)[0] ?? null;
   }
-  const all = navigables(root);
-  return recalled ?? first("[data-nav-default]") ?? first("[data-nav-entry]") ?? all.find((el) => !el.hasAttribute("data-nav-loading")) ?? null;
+  const direct = recalled ?? first("[data-nav-default]") ?? first("[data-nav-entry]");
+  if (direct) return direct;
+  return navigables(root).find((el) => !el.hasAttribute("data-nav-loading")) ?? null;
 }
 
 // --- Geometry ---------------------------------------------------------------
@@ -228,13 +229,15 @@ function nearestOf(
   // At the end of a shelf (or the navbar, or a cast strip), left/right stops — it never jumps to another row.
   const inRail = horizontal && !!from.closest("[data-nav-rail], [data-nav-lock-x], .tv .people");
   const fromRow = inRail ? from.closest("[data-nav-row]") : null;
+  // Fast path: when moving horizontally inside a shelf row, only candidates inside that row can match.
+  const pool = fromRow ? candidates.filter((el) => fromRow.contains(el)) : candidates;
   let best: HTMLElement | null = null;
   let bestScore = Infinity;
-  for (const el of candidates) {
+  for (const el of pool) {
     if (el === from || el.contains(from) || from.contains(el)) continue;
-    if (inRail) {
+    if (inRail && !fromRow) {
       const row = el.closest("[data-nav-row]");
-      if (row && row !== fromRow && !row.contains(from)) {
+      if (row && !row.contains(from)) {
         const rr = boxOf(row);
         if (rr.width > 0 && rr.height > 0 && gap(a.top, a.bottom, rr.top - 24, rr.bottom + 24) > 0) continue;
       }

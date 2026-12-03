@@ -1,5 +1,5 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { useCallback, useEffect, useMemo, useReducer } from "react";
+import { useCallback, useEffect, useMemo, useReducer, useRef } from "react";
 import { catalogBound, getViewingLimit, keepWithinLimit, useViewingLimit } from "./viewingLimit";
 import { api } from "../api";
 import { keys, useCatalog, useContinueWatching, useLibrary, useWatchHistory } from "../net/queries";
@@ -125,29 +125,48 @@ export function useSeeds(): Seed[] {
   }, [watching, history, library]);
 }
 
+function sameSet(a: Set<string>, b: Set<string>) {
+  if (a.size !== b.size) return false;
+  for (const x of a) if (!b.has(x)) return false;
+  return true;
+}
+
 /**
  * For each shelf, the ids already shown above it (`top`, then earlier
- * shelves), recomputed as shelves finish loading.
+ * shelves), recomputed as shelves finish loading while preserving stable Set
+ * references for shelves whose above-set did not change.
  */
 export function useShownAbove(shelves: Shelf[], top: MetaPreview[]) {
   const qc = useQueryClient();
   const [version, bump] = useReducer((n: number) => n + 1, 0);
-  useEffect(
-    () =>
-      qc.getQueryCache().subscribe((e) => {
-        const root = e.query.queryKey[0];
-        if (e.type === "updated" && e.action.type === "success" && (root === "catalog" || root === "recommend")) bump();
-      }),
-    [qc],
-  );
+  const prevRef = useRef<Set<string>[]>([]);
+  useEffect(() => {
+    let pending = false;
+    return qc.getQueryCache().subscribe((e) => {
+      const root = e.query.queryKey[0];
+      if (e.type === "updated" && e.action.type === "success" && (root === "catalog" || root === "recommend")) {
+        if (!pending) {
+          pending = true;
+          queueMicrotask(() => {
+            pending = false;
+            bump();
+          });
+        }
+      }
+    });
+  }, [qc]);
   return useMemo(() => {
     void version;
     const shown = new Set(top.map((m) => m.id));
-    return shelves.map((s) => {
-      const above = new Set(shown);
+    const prev = prevRef.current;
+    const next = shelves.map((s, i) => {
+      const prevSet = prev[i];
+      const above = prevSet && sameSet(prevSet, shown) ? prevSet : new Set(shown);
       for (const m of qc.getQueryData<MetaPreview[]>(shelfKey(s)) ?? []) shown.add(m.id);
       return above;
     });
+    prevRef.current = next;
+    return next;
   }, [shelves, top, version, qc]);
 }
 

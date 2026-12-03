@@ -82,13 +82,14 @@ export function FamilyTray({
     }
     const el = measureRef.current;
     if (!el) return;
-    const sync = () => {
-      const h = el.getBoundingClientRect().height;
+    // Its laid-out height, never getBoundingClientRect's: that's taken while the tray still scales in, so it came out
+    // ~3% short, the viewport kept that, and the foot of every tray (a picker's Done) was cut down to its edge.
+    const sync = (h = el.offsetHeight) => {
       if (h > 0) setHeight(h);
     };
     sync();
     if (typeof ResizeObserver === "undefined") return;
-    const ro = new ResizeObserver(sync);
+    const ro = new ResizeObserver(([entry]) => sync(entry?.borderBoxSize?.[0]?.blockSize ?? el.offsetHeight));
     ro.observe(el);
     return () => ro.disconnect();
   }, [open, stepKey]);

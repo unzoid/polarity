@@ -29,6 +29,7 @@ import {
   lazyNamed,
   useFormFactor,
   usePresence,
+  whenIdle,
 } from "./lib/ui";
 import { PROFILES_EXIT_MS } from "./screens/account/profileHandoff";
 import { startUpdateChecks } from "./lib/updater";
@@ -239,7 +240,8 @@ export function App() {
     if (!isDesktop) return;
     const root = document.documentElement;
     let alive = true;
-    const read = () =>
+    let timer = 0;
+    const readNow = () =>
       void appWindow
         .isFullscreen()
         .then((fs) => {
@@ -248,11 +250,19 @@ export function App() {
           else delete root.dataset.fullscreen;
         })
         .catch(() => {});
-    read();
+    const read = () => {
+      if (timer) return;
+      timer = window.setTimeout(() => {
+        timer = 0;
+        readNow();
+      }, 100);
+    };
+    readNow();
     window.addEventListener("resize", read);
     const unlisten = appWindow.onResized(read).catch(() => () => {});
     return () => {
       alive = false;
+      if (timer) clearTimeout(timer);
       window.removeEventListener("resize", read);
       void unlisten.then((fn) => fn());
     };
@@ -332,7 +342,7 @@ function GateScreen() {
       // for settings (a local read) so it doesn't open on Home and then jump.
       if (!isFetched) return shell;
       const initial = startRoute(settings?.startPage);
-      preloadRoute(initial);
+      if (!phone && !desk && !isTvMode()) preloadRoute(initial);
       return (
         <RouterProvider key={profile?.id ?? "guest"} initial={[initial]} keepSections={phone || desk}>
           <MainApp />
@@ -340,6 +350,23 @@ function GateScreen() {
       );
     }
   }
+}
+
+/** Isolated leaf so 1 Hz download polling in useNotifications never re-renders MainApp or the active shell. */
+function NotificationsHost() {
+  useNotifications();
+  return null;
+}
+
+/** Isolated leaf so router navigation never re-renders MainApp. */
+function AnimeRouteGuard() {
+  const animeEnabled = usePref("animeEnabled");
+  const { stack, tab } = useRouter();
+  const inAnime = rootTab(stack).name === "anime";
+  useEffect(() => {
+    if (inAnime && !animeEnabled) tab({ name: "home" });
+  }, [inAnime, animeEnabled, tab]);
+  return null;
 }
 
 /** The desktop app or, in TV mode, the 10-foot one — over the same navigation stack. */
@@ -352,16 +379,6 @@ function MainApp() {
 
   // Interface size is this screen's, so it's a device pref.
   const uiScale = usePref("uiScale");
-  const animeEnabled = usePref("animeEnabled");
-
-  // Anime turned off (here or on another device) while you're in it: nothing to stay on.
-  const { stack, tab } = useRouter();
-  // New episodes, finished downloads, clicks on notes (#209).
-  useNotifications();
-  const inAnime = rootTab(stack).name === "anime";
-  useEffect(() => {
-    if (inAnime && !animeEnabled) tab({ name: "home" });
-  }, [inAnime, animeEnabled, tab]);
 
   useEffect(() => {
     const zoom = uiScale > 0 ? uiScale : 1;
@@ -419,6 +436,8 @@ function MainApp() {
           <LazyDesktopApp Screen={Screen} Settings={LazySettingsOverlay} />
         )}
       </Suspense>
+      <NotificationsHost />
+      <AnimeRouteGuard />
       <ErrorBoundary where="party host" quiet>
         <PartyHost />
       </ErrorBoundary>
@@ -455,19 +474,10 @@ function LazySettingsOverlay() {
   if (open && !opened) setOpened(true);
   // A phone's Settings is a view of the profile sheet (ProfileMenu.tsx), not a window of its own.
   const phone = useFormFactor().form === "phone";
-  // Fetched right after the first painted frame so the first click on Settings never suspends.
+  // Warm Settings when the main thread goes idle so first-paint work finishes cleanly before pulling its chunk.
   useEffect(() => {
     if (phone || !canPreloadChunks()) return;
-    let raf2 = 0;
-    const raf1 = requestAnimationFrame(() => {
-      raf2 = requestAnimationFrame(() => {
-        void SettingsOverlay.preload().catch(() => {});
-      });
-    });
-    return () => {
-      cancelAnimationFrame(raf1);
-      cancelAnimationFrame(raf2);
-    };
+    return whenIdle(() => void SettingsOverlay.preload().catch(() => {}), 1500);
   }, [phone]);
   if (!opened || phone) return null;
   return (

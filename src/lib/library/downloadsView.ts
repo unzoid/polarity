@@ -84,35 +84,75 @@ const seasonRank = (s: number | undefined) => (s === 0 ? 1 : 0);
  */
 export function groupDownloads(list: Download[], watched: Set<string>, lastWatched: Map<string, number>): DownloadTitle[] {
   const byTitle = new Map<string, Download[]>();
-  for (const d of list) byTitle.set(d.metaId, [...(byTitle.get(d.metaId) ?? []), d]);
-  return [...byTitle.entries()].map(([metaId, items]) => {
+  for (const d of list) {
+    let arr = byTitle.get(d.metaId);
+    if (!arr) {
+      arr = [];
+      byTitle.set(d.metaId, arr);
+    }
+    arr.push(d);
+  }
+  const out: DownloadTitle[] = [];
+  for (const [metaId, items] of byTitle) {
     items.sort(byEpisode);
     const first = items[0];
-    const unwatchedIn = (l: Download[]) => l.filter((d) => !watched.has(d.id)).length;
-    const seasonNumbers = [...new Set(items.map((d) => d.season ?? 0))];
+    let poster: string | undefined;
+    let background: string | undefined;
+    let logo: string | undefined;
+    let bytes = 0;
+    let unwatched = 0;
+    let addedAt = -Infinity;
+    const bySeason = new Map<number, { items: Download[]; bytes: number; unwatched: number }>();
+
+    for (const d of items) {
+      if (!poster && d.poster) poster = d.poster;
+      if (!background && d.background) background = d.background;
+      if (!logo && d.logo) logo = d.logo;
+      const b = bytesOnDisk(d);
+      const u = watched.has(d.id) ? 0 : 1;
+      bytes += b;
+      unwatched += u;
+      if (d.addedAt > addedAt) addedAt = d.addedAt;
+      if (first.type === "series") {
+        const sn = d.season ?? 0;
+        let bucket = bySeason.get(sn);
+        if (!bucket) {
+          bucket = { items: [], bytes: 0, unwatched: 0 };
+          bySeason.set(sn, bucket);
+        }
+        bucket.items.push(d);
+        bucket.bytes += b;
+        bucket.unwatched += u;
+      }
+    }
+
     const seasons: DownloadSeason[] =
-      first.type === "series" && seasonNumbers.length > 1
-        ? seasonNumbers.map((season) => {
-            const of = items.filter((d) => (d.season ?? 0) === season);
-            return { key: `${metaId}/${season}`, season, items: of, bytes: sumBytes(of), unwatched: unwatchedIn(of) };
-          })
+      first.type === "series" && bySeason.size > 1
+        ? [...bySeason.entries()].map(([season, s]) => ({
+            key: `${metaId}/${season}`,
+            season,
+            items: s.items,
+            bytes: s.bytes,
+            unwatched: s.unwatched,
+          }))
         : [];
-    return {
+    out.push({
       key: metaId,
       metaId,
       type: first.type,
       name: first.name,
-      poster: items.find((d) => d.poster)?.poster,
-      background: items.find((d) => d.background)?.background,
-      logo: items.find((d) => d.logo)?.logo,
+      poster,
+      background,
+      logo,
       items,
       seasons,
-      bytes: sumBytes(items),
-      unwatched: unwatchedIn(items),
-      addedAt: Math.max(...items.map((d) => d.addedAt)),
+      bytes,
+      unwatched,
+      addedAt: addedAt === -Infinity ? 0 : addedAt,
       watchedAt: lastWatched.get(metaId) ?? 0,
-    };
-  });
+    });
+  }
+  return out;
 }
 
 const collator = new Intl.Collator(undefined, { sensitivity: "base", numeric: true });

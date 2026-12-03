@@ -1,5 +1,5 @@
 import { useQueryClient } from "@tanstack/react-query";
-import { setPrefs, usePrefs } from "./prefs";
+import { getPrefs, setPrefs, usePref } from "./prefs";
 import { useSettings, useUpdateSettings } from "../net/queries";
 import { patchFor, readSetting, settingDef, type SettingDef, type Value } from "./schema";
 import type { EpisodeLayout } from "../types";
@@ -13,8 +13,15 @@ export function useSetting(id: string): { def: SettingDef; value: Value | undefi
   const qc = useQueryClient();
   const { data } = useSettings();
   const update = useUpdateSettings();
-  const prefs = usePrefs();
-  const value = def.bind?.store === "prefs" || data ? readSetting(def, data!, prefs) : undefined;
+  const prefKey = def.bind?.store === "prefs" ? def.bind.key : undefined;
+  // Subscribe only to this setting's pref key so toggling one pref never re-renders every other setting row.
+  const prefValue = usePref(prefKey);
+  const value =
+    def.bind?.store === "prefs"
+      ? (prefValue as Value | undefined)
+      : data
+        ? readSetting(def, data, getPrefs())
+        : undefined;
   const stale = () => def.invalidates?.forEach((queryKey) => qc.invalidateQueries({ queryKey }));
 
   const set = (v: Value) => {

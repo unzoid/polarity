@@ -1,4 +1,4 @@
-import { prefersReducedMotion } from "../lib/ui";
+import { prefersReducedMotion, splitComposited } from "../lib/ui";
 
 /**
  * The phone shell's motion, measured off 60 fps iPhone recordings of Netflix (frame by frame):
@@ -65,3 +65,8 @@ export function play(el: Element | null | undefined, frames: Keyframe[], ms: num
 }
 
 export const reduced = () => prefersReducedMotion();
+
+/** `play`, split so the movement runs on the compositor and only a morph's corners on the main thread (splitComposited). */
+export function playSplit(el: Element | null | undefined, frames: Keyframe[], ms: number, id?: string) {
+  return splitComposited(frames).map((part) => play(el, part, ms, id));
+}

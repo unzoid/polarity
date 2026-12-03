@@ -39,7 +39,7 @@ import {
   whenIdle,
 } from "./lib/ui";
 import { LazyDetail } from "./screens/lazyScreens";
-import { ControllerToast } from "./tv/TvChrome";
+import { ControllerHud } from "./components/ControllerHud";
 
 export function DesktopApp({ Screen, Settings }: { Screen: ComponentType<{ route: Route }>; Settings: ComponentType }) {
   const { stack, kept, current, back, tab } = useRouter();
@@ -156,10 +156,6 @@ export function DesktopApp({ Screen, Settings }: { Screen: ComponentType<{ route
     },
     () => (open() ? undefined : drag),
   );
-  // The swipe is Back wherever something can be left; at a tab's own page iOS leaves the edge to the page.
-  const layers = useSyncExternalStore(onDismissDepth, dismissDepth);
-  const settingsOpen = useSettingsOverlay().open;
-  useNativeSwipe(!!playing || settingsOpen || layers > 0 || stack.length > 1);
 
   return (
     <div
@@ -220,14 +216,16 @@ export function DesktopApp({ Screen, Settings }: { Screen: ComponentType<{ route
         {/* Between the title's page and the one behind it: dims what's behind as the card opens/closes. */}
         {motion?.card && <div className="card-scrim" aria-hidden data-card={motion.dir === 1 ? "open" : "close"} data-go={motion.go || undefined} />}
         <ErrorBoundary where="toasts" quiet>
+          {/* At the top of the window, over everything (portalled): a controller coming or going. */}
+          <ControllerHud />
           <div className="toast-stack">
-            <ControllerToast tv={false} />
             <SeriesPickToast />
             <HiddenTitleToast tv={false} />
             <UpdateToast hidden={!!playing} />
           </div>
         </ErrorBoundary>
       </main>
+      <DesktopNativeSwipe active={!!playing || stack.length > 1} />
       {/* The profile sheet's place (ProfileMenu.tsx): beside the pages and the top bar, not in them, so they can step
           back under it (Sheet.tsx) without taking it with them; in the top bar's layer, under the notices. */}
       <div className="sheet-host" />
@@ -256,6 +254,14 @@ export function DesktopApp({ Screen, Settings }: { Screen: ComponentType<{ route
       </ErrorBoundary>
     </div>
   );
+}
+
+/** Isolated leaf so dismissDepth / settingsOverlay changes never re-render DesktopApp. */
+function DesktopNativeSwipe({ active }: { active: boolean }) {
+  const layers = useSyncExternalStore(onDismissDepth, dismissDepth);
+  const settingsOpen = useSettingsOverlay().open;
+  useNativeSwipe(active || settingsOpen || layers > 0);
+  return null;
 }
 
 /** The card's picture on a title's page while it grows out of the card or goes back into it (lib/ui/cardGhost.ts). */

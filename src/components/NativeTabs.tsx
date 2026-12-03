@@ -18,12 +18,16 @@ import { resolveScheme, useSystemPrefersLight } from "../lib/theme";
 export function useNativeTabs(links: NavLink[], sheetOpen = false) {
   const { stack, tab } = useRouter();
   // `sheetOpen`: the phone shell's title sheet, which covers the bar as Settings does.
-  const settingsOpen = useSettingsOverlay().open || sheetOpen;
+  const overlayOpen = useSettingsOverlay().open;
+  const settingsOpen = overlayOpen || sheetOpen;
   const layers = useSyncExternalStore(onDismissDepth, dismissDepth);
+  // Only a title sheet alone fades the bar (NativeTabsState.covered); Settings and other layers still hide it, since
+  // their trays sit on the bottom safe area, which a faded bar would still take.
+  const fade = sheetOpen && !overlayOpen && layers === 0;
   // Drawn in the app's scheme: on a light page iOS's dark bar stood out (it would follow the system's otherwise).
   const { data: settings } = useSettings();
   const scheme = resolveScheme(settings?.colorScheme, useSystemPrefersLight());
-  const state = { ...nativeTabsState(links, stack, settingsOpen || layers > 0), scheme };
+  const state = { ...nativeTabsState(links, stack, settingsOpen || layers > 0, fade), scheme };
   const key = JSON.stringify(state);
 
   const latest = useRef({ links, tab });
@@ -53,7 +57,7 @@ export function useNativeTabs(links: NavLink[], sheetOpen = false) {
   }, [key]);
 
   const playing = stack[stack.length - 1].route.name === "player";
-  useHeldTabBarInset(nativeTabsAvailable && !playing && (settingsOpen || layers > 0));
+  useHeldTabBarInset(nativeTabsAvailable && !playing && !fade && (settingsOpen || layers > 0));
 }
 
 /** How long the bar takes to come back, and a little to spare, before the held tab bar inset is let go again. */

@@ -1111,6 +1111,7 @@ function EpisodeStrip({
   const upNextIndex = useMemo(() => (upNextId ? Math.max(0, episodes.findIndex((v) => v.id === upNextId)) : 0), [episodes, upNextId]);
   const win = useHorizontalWindow(strip, episodes.length, { initialIndex: upNextIndex, estimateWidth: 264, estimateGap: 14 });
   const [ends, setEnds] = useState({ start: true, end: true });
+  const measureRaf = useRef(0);
   const measure = useCallback(() => {
     const s = strip.current;
     if (!s) return;
@@ -1119,9 +1120,15 @@ function EpisodeStrip({
     setEnds((e) => (e.start === start && e.end === end ? e : { start, end }));
   }, []);
   const handleScroll = useCallback(() => {
-    measure();
     win.onScroll();
+    if (!measureRaf.current) {
+      measureRaf.current = requestAnimationFrame(() => {
+        measureRaf.current = 0;
+        measure();
+      });
+    }
   }, [measure, win.onScroll]);
+  useEffect(() => () => cancelAnimationFrame(measureRaf.current), []);
   const { alignTo, page } = useCardStrip(strip);
   useLayoutEffect(() => {
     const el = strip.current?.querySelector<HTMLElement>("[data-up-next]");

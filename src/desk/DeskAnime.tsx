@@ -28,7 +28,7 @@ import { useMatureContent } from "../lib/catalog";
 import { joinFacts } from "../lib/format";
 import { metaQuery } from "../lib/net";
 import { useNavigation, type Route } from "../lib/router";
-import { usePrefs } from "../lib/settings";
+import { usePref, usePrefs } from "../lib/settings";
 import type { AnimeItem } from "../lib/types";
 import { heroBackdropUrl, lazyNamed, prefersReducedMotion, sizedArt, useCardIntent, useNearViewport, useOffscreenMark } from "../lib/ui";
 import { IconPlay } from "../phone/icons";
@@ -89,15 +89,12 @@ export function useOpenAnimeItem(item: AnimeItem) {
  * when enabled + Jikan seasonal/schedule feeds, hydrated in parallel with 16:9 fanart & logos).
  * Zero per-card API calls, instant Hero billboard, and seamless unified show modals.
  */
-export function DeskAnime({ chrome }: { chrome: Chrome }) {
+export const DeskAnime = memo(function DeskAnime({ chrome }: { chrome: Chrome }) {
   const scroller = useRef<HTMLDivElement>(null);
   const { data, isError, refetch } = useAnimeHomeCatalog();
-  const { animeTitles } = usePrefs();
+  const animeTitles = usePref("animeTitles");
   const visible = useShelfVisible();
   const hasHero = visible("hero");
-  const today = useAnimeToday(visible("today"));
-  const now = seasonOf();
-  const next = nextSeason(now);
   const { navigate } = useNavigation();
   const [shown, setShown] = useState(0);
   const [choosingGenre, setChoosingGenre] = useState(false);
@@ -119,6 +116,8 @@ export function DeskAnime({ chrome }: { chrome: Chrome }) {
     return withArt.length ? withArt : pool.slice(0, HERO_COUNT);
   }, [hasHero, data]);
 
+  const featuredIds = useMemo(() => new Set(heroSlides.map((s) => s.id)), [heroSlides]);
+
   const currentHero = heroSlides[Math.min(shown, Math.max(0, heroSlides.length - 1))];
   const tint = useArtTint(currentHero ? sizedArt(currentHero.background ?? currentHero.poster, "w300") : undefined);
   const tintStyle = useMemo<CSSProperties | undefined>(() => (tint ? ({ "--tint-dark": tint.dark, "--tint-light": tint.light } as CSSProperties) : undefined), [tint]);
@@ -139,49 +138,6 @@ export function DeskAnime({ chrome }: { chrome: Chrome }) {
       </div>
     );
   }
-
-  const featuredIds = new Set(heroSlides.map((s) => s.id));
-  const browse = (title: string, filters: Partial<BrowseFilters>): Route => ({ name: "anime-browse", title, ...filters });
-  const seasonTitle = `Airing This ${SEASON_LABEL[now.season]}`;
-  const upcomingTitle = `Coming in ${SEASON_LABEL[next.season]} ${next.year}`;
-  const shelves: {
-    id: AnimeShelfId;
-    title: string;
-    shape: Shape;
-    items?: AnimeItem[];
-    label?: (a: AnimeItem) => string | undefined;
-    to: Route;
-  }[] = [
-    { id: "season", title: seasonTitle, shape: "landscape", items: data?.season, to: browse(seasonTitle, { ...now, sort: "POPULARITY_DESC" }) },
-    {
-      id: "trending",
-      title: "Trending Now",
-      shape: "poster",
-      items: data?.trending?.filter((a) => !featuredIds.has(a.id)),
-      to: browse("Trending Now", { sort: "TRENDING_DESC" }),
-    },
-    { id: "top", title: "Highest Rated", shape: "landscape", items: data?.top, to: browse("Highest Rated", { sort: "SCORE_DESC" }) },
-    {
-      id: "upcoming",
-      title: upcomingTitle,
-      shape: "poster",
-      items: data?.upcoming,
-      label: upcomingLabel,
-      to: browse(upcomingTitle, { ...next, sort: "POPULARITY_DESC" }),
-    },
-    { id: "movies", title: "Anime Movies", shape: "landscape", items: data?.movies, to: browse("Anime Movies", { format: "MOVIE", sort: "POPULARITY_DESC" }) },
-    { id: "popular", title: "Most Popular", shape: "poster", items: data?.popular, to: browse("Most Popular", { sort: "POPULARITY_DESC" }) },
-  ];
-  const on = shelves.filter((s) => visible(s.id));
-  const showToday = visible("today") && !today.isError && today.data?.length !== 0;
-  const showGenres = visible("genres");
-  const todayAt = Math.min(2, on.length);
-
-  const todayRow = showToday && (
-    <Row key="today" title="Airing Today" className="dk-row-air" onMore={() => navigate({ name: "anime-schedule" })}>
-      {today.data ? today.data.map((item) => <DeskAiringCard key={item.id} item={item} />) : <AiringSkeletons count={5} />}
-    </Row>
-  );
 
   const caret = (
     <svg className="dk-chip-caret" width="12" height="12" viewBox="0 0 12 12" aria-hidden>
@@ -229,15 +185,7 @@ export function DeskAnime({ chrome }: { chrome: Chrome }) {
             <div className="dk-billboard dk-skeleton" aria-hidden />
           ) : null)}
 
-        <div className="dk-rows">
-          {on.map((s, i) => [
-            i === todayAt && todayRow,
-            <DeskAnimeShelf key={s.id} title={s.title} shape={s.shape} items={s.items} label={s.label} onMore={() => navigate(s.to)} />,
-          ])}
-          {todayAt === on.length && todayRow}
-          {showGenres &&
-            ANIME_GENRES.slice(0, 8).map((g, i) => <DeskAnimeGenreShelf key={g} genre={g} shape={i % 2 === 0 ? "landscape" : "poster"} />)}
-        </div>
+        <DeskAnimeShelves data={data} featuredIds={featuredIds} />
       </div>
       {everChoseGenre && (
         <Suspense fallback={null}>
@@ -255,7 +203,75 @@ export function DeskAnime({ chrome }: { chrome: Chrome }) {
       )}
     </div>
   );
-}
+});
+
+/** Isolated memoized shelves so the hero billboard's 9s slide/tint ticks never re-render the 15+ anime rows below. */
+const DeskAnimeShelves = memo(function DeskAnimeShelves({
+  data,
+  featuredIds,
+}: {
+  data: ReturnType<typeof useAnimeHomeCatalog>["data"];
+  featuredIds: Set<string>;
+}) {
+  const visible = useShelfVisible();
+  const today = useAnimeToday(visible("today"));
+  const { navigate } = useNavigation();
+  const now = seasonOf();
+  const next = nextSeason(now);
+  const browse = (title: string, filters: Partial<BrowseFilters>): Route => ({ name: "anime-browse", title, ...filters });
+  const seasonTitle = `Airing This ${SEASON_LABEL[now.season]}`;
+  const upcomingTitle = `Coming in ${SEASON_LABEL[next.season]} ${next.year}`;
+  const shelves: {
+    id: AnimeShelfId;
+    title: string;
+    shape: Shape;
+    items?: AnimeItem[];
+    label?: (a: AnimeItem) => string | undefined;
+    to: Route;
+  }[] = [
+    { id: "season", title: seasonTitle, shape: "landscape", items: data?.season, to: browse(seasonTitle, { ...now, sort: "POPULARITY_DESC" }) },
+    {
+      id: "trending",
+      title: "Trending Now",
+      shape: "poster",
+      items: data?.trending?.filter((a) => !featuredIds.has(a.id)),
+      to: browse("Trending Now", { sort: "TRENDING_DESC" }),
+    },
+    { id: "top", title: "Highest Rated", shape: "landscape", items: data?.top, to: browse("Highest Rated", { sort: "SCORE_DESC" }) },
+    {
+      id: "upcoming",
+      title: upcomingTitle,
+      shape: "poster",
+      items: data?.upcoming,
+      label: upcomingLabel,
+      to: browse(upcomingTitle, { ...next, sort: "POPULARITY_DESC" }),
+    },
+    { id: "movies", title: "Anime Movies", shape: "landscape", items: data?.movies, to: browse("Anime Movies", { format: "MOVIE", sort: "POPULARITY_DESC" }) },
+    { id: "popular", title: "Most Popular", shape: "poster", items: data?.popular, to: browse("Most Popular", { sort: "POPULARITY_DESC" }) },
+  ];
+  const on = shelves.filter((s) => visible(s.id));
+  const showToday = visible("today") && !today.isError && today.data?.length !== 0;
+  const showGenres = visible("genres");
+  const todayAt = Math.min(2, on.length);
+
+  const todayRow = showToday && (
+    <Row key="today" title="Airing Today" className="dk-row-air" onMore={() => navigate({ name: "anime-schedule" })}>
+      {today.data ? today.data.map((item) => <DeskAiringCard key={item.id} item={item} />) : <AiringSkeletons count={5} />}
+    </Row>
+  );
+
+  return (
+    <div className="dk-rows">
+      {on.map((s, i) => [
+        i === todayAt && todayRow,
+        <DeskAnimeShelf key={s.id} title={s.title} shape={s.shape} items={s.items} label={s.label} onMore={() => navigate(s.to)} />,
+      ])}
+      {todayAt === on.length && todayRow}
+      {showGenres &&
+        ANIME_GENRES.slice(0, 8).map((g, i) => <DeskAnimeGenreShelf key={g} genre={g} shape={i % 2 === 0 ? "landscape" : "poster"} />)}
+    </div>
+  );
+});
 
 // --- Featured Hero Billboard -----------------------------------------------
 
@@ -274,22 +290,20 @@ function AnimeBillboard({
   useEffect(() => onShown(index), [index, onShown]);
 
   const hovered = useRef(false);
-  const [tick, setTick] = useState(0);
   useEffect(() => {
     if (slides.length < 2 || prefersReducedMotion()) return;
-    const t = window.setTimeout(() => {
+    const t = window.setInterval(() => {
       const page = cardRef.current?.closest<HTMLElement>(".dk-tab-page");
-      const free = !hovered.current && !document.hidden && page?.dataset.active === "true";
+      const free = !hovered.current && !document.hidden && page?.dataset.active === "true" && !document.querySelector(".dk-layer, .dk-pushed, .player-layer, .t3s");
       if (free) go(1);
-      else setTick((n) => n + 1);
     }, ADVANCE_MS);
-    return () => window.clearTimeout(t);
-  }, [index, tick, slides.length, go]);
+    return () => window.clearInterval(t);
+  }, [slides.length, go]);
 
   const slide = slides[Math.min(index, slides.length - 1)];
   const prevSlide = prev >= 0 ? slides[prev] : undefined;
   const { navigate } = useNavigation();
-  const { animeCardCountdown } = usePrefs();
+  const animeCardCountdown = usePref("animeCardCountdown");
   const [logoFailed, setLogoFailed] = useState(false);
   useEffect(() => setLogoFailed(false), [slide.id]);
 
@@ -332,7 +346,6 @@ function AnimeBillboard({
       }}
       onPointerLeave={() => {
         hovered.current = false;
-        setTick((n) => n + 1);
       }}
     >
       <div className="dk-bb-window">

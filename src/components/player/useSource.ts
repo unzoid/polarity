@@ -8,6 +8,7 @@ import {
   autoPickOrder,
   describeStream,
   describeTorrent,
+  findWrongTitles,
   noneFound,
   noSources,
   recordFail,
@@ -19,6 +20,7 @@ import {
   torrentLimits,
   useMatchContext,
   useTitleSettings,
+  wantedTitleOf,
   type SourceKind,
   type TorrentStep,
 } from "../../lib/playback";
@@ -101,9 +103,10 @@ export function useSource(
   const needsRanking = !picked && !resumeLocal;
   const streams = useStreams(type, needsRanking ? videoId : undefined);
   const { settings } = useTitleSettings(type, videoId);
-  // Best Match for this device; the runtime gives the files' bitrates.
+  // Best Match for this device; the runtime gives the files' bitrates, and the title catches misindexed shows.
   const { data: meta } = useMeta(type, metaId, needsRanking);
-  const match = useMatchContext(settings, runtimeSeconds(meta?.runtime), airedAt(meta, videoId), meta?.details?.originalLanguage);
+  const wantedTitle = useMemo(() => wantedTitleOf(meta, videoId, saved?.name), [meta, videoId, saved?.name]);
+  const match = useMatchContext(settings, runtimeSeconds(meta?.runtime), airedAt(meta, videoId), meta?.details?.originalLanguage, wantedTitle);
   const matchRef = useRef(match);
   matchRef.current = match;
   useEffect(() => {
@@ -155,9 +158,16 @@ export function useSource(
       none.current = noSources({ asked: asked?.length, answered: asked ? asked.length - failed.length : undefined, found, filtered });
       const others = all.filter((r) => r.otherEpisode).length;
       if (others) log(`${others} of them ${others === 1 ? "is a file" : "are files"} of another episode, left for last and not tried`, "info", "sources");
+      const wrongTitles = findWrongTitles(all, matchRef.current.wantedTitle);
+      if (wrongTitles.size)
+        log(
+          `${wrongTitles.size} of them ${wrongTitles.size === 1 ? "names" : "name"} another title, left for last and not tried`,
+          "info",
+          "sources",
+        );
       if (same) log("Using the watch party's file", "info", "sources");
       // The source this episode was last played from, while the add-ons still offer it for this episode.
-      const resume = prefer ? undefined : savedSource(saved, { metaId, videoId }, all);
+      const resume = prefer ? undefined : savedSource(saved, { metaId, videoId }, all, wrongTitles);
       if (saved?.stream && !prefer)
         log(
           resume

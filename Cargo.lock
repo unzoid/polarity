@@ -2505,6 +2505,9 @@ dependencies = [
  "icu_properties",
  "icu_provider",
  "smallvec",
+ "utf16_iter",
+ "utf8_iter",
+ "write16",
  "zerovec",
 ]
 
@@ -4204,6 +4207,7 @@ dependencies = [
  "ndk-context",
  "polar-addon",
  "polar-anime",
+ "polar-app",
  "polar-cast",
  "polar-index",
  "polar-library",
@@ -4231,6 +4235,24 @@ dependencies = [
 ]
 
 [[package]]
+name = "polar-account"
+version = "0.23.0"
+dependencies = [
+ "base64 0.22.1",
+ "chrono",
+ "hex",
+ "icu_normalizer",
+ "polar-library",
+ "reqwest 0.12.28",
+ "ring",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+ "tokio",
+ "urlencoding",
+]
+
+[[package]]
 name = "polar-addon"
 version = "0.23.0"
 dependencies = [
@@ -4255,6 +4277,33 @@ dependencies = [
 ]
 
 [[package]]
+name = "polar-app"
+version = "0.23.0"
+dependencies = [
+ "base64 0.22.1",
+ "chrono",
+ "futures",
+ "polar-account",
+ "polar-addon",
+ "polar-anime",
+ "polar-index",
+ "polar-library",
+ "polar-party",
+ "polar-player",
+ "reqwest 0.12.28",
+ "ring",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror 2.0.21",
+ "tokio",
+ "tracing",
+ "url",
+ "urlencoding",
+ "uuid",
+]
+
+[[package]]
 name = "polar-cast"
 version = "0.23.0"
 dependencies = [
@@ -4271,9 +4320,13 @@ name = "polar-ffi"
 version = "0.23.0"
 dependencies = [
  "futures",
+ "polar-account",
  "polar-addon",
+ "polar-anime",
+ "polar-app",
  "polar-index",
  "polar-library",
+ "polar-party",
  "polar-player",
  "serde_json",
  "thiserror 2.0.21",
@@ -4307,6 +4360,18 @@ dependencies = [
  "polar-addon",
  "serde",
  "serde_json",
+]
+
+[[package]]
+name = "polar-party"
+version = "0.23.0"
+dependencies = [
+ "polar-account",
+ "ring",
+ "serde",
+ "serde_json",
+ "url",
+ "urlencoding",
 ]
 
 [[package]]
@@ -6809,6 +6874,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "utf16_iter"
+version = "1.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "1c7de35d9d8757dbc1f5125dc8b51438c68b4430546a735c3a9b91aaaaf9a18a"
+dependencies = [
+ "utf_types",
+]
+
+[[package]]
 name = "utf8_iter"
 version = "1.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -7489,6 +7563,12 @@ name = "wit-bindgen"
 version = "0.57.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "1ebf944e87a7c253233ad6766e082e3cd714b5d03812acc24c318f549614536e"
+
+[[package]]
+name = "write16"
+version = "1.0.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "d1890f4022759daae28ed4fe62859b1236caebfc61ede2f63ed4e695f3f6d936"
 
 [[package]]
 name = "writeable"

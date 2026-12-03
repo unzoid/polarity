@@ -20,6 +20,9 @@ pub struct Tabs {
     pub tabs: Vec<Tab>,
     pub selected: Option<String>,
     pub hidden: bool,
+    /// Faded out under a title sheet, its room kept, so the web view isn't resized (ios/tabs.m).
+    #[serde(default)]
+    pub covered: bool,
     /// "light" or "dark": the bar follows the app's colour scheme, not the system's.
     #[serde(default)]
     pub scheme: Option<String>,

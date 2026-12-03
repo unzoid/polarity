@@ -11,7 +11,6 @@ mod disk;
 mod downloads;
 mod episode_ratings;
 mod external_player;
-mod imdb;
 mod introdb;
 mod keychain;
 mod letterboxd;
@@ -141,7 +140,11 @@ fn store_saver(store: Arc<Mutex<store::Store>>, vault: Arc<Mutex<keychain::Vault
 
 pub fn index_config(settings: &store::Settings) -> IndexConfig {
     IndexConfig {
-        tmdb_key: settings.tmdb_key.clone().or_else(|| std::env::var("TMDB_API_KEY").ok()),
+        // Turned off in Settings → Services: no TMDB at all, its key (or the environment's) left unused.
+        tmdb_key: settings
+            .tmdb_enabled
+            .then(|| settings.tmdb_key.clone().or_else(|| std::env::var("TMDB_API_KEY").ok()))
+            .flatten(),
         language: Some(settings.language.clone()),
         tmdb_modules: settings.tmdb_modules.clone(),
     }

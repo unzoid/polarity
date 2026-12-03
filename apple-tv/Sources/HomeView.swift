@@ -9,7 +9,7 @@ struct HomeView: View {
             LazyVStack(alignment: .leading, spacing: 48) {
                 AccountBar()
                 if !library.continueWatching.isEmpty {
-                    Shelf(title: "Continue Watching") {
+                    TvShelf(title: "Continue Watching") {
                         ForEach(library.continueWatching, id: \.videoId) { resume in
                             NavigationLink(value: resume.playing) {
                                 ResumeCard(resume: resume)
@@ -19,7 +19,7 @@ struct HomeView: View {
                     }
                 }
                 ForEach(library.rows, id: \.key) { row in
-                    Shelf(title: row.title) {
+                    TvShelf(title: row.title) {
                         ForEach(row.cards, id: \.id) { card in
                             NavigationLink(value: card) {
                                 PosterCard(card: card)
@@ -84,7 +84,7 @@ struct AccountBar: View {
 }
 
 /// A titled row of cards, scrolling sideways. Relies on tvOS's built-in safe-area insets rather than doubling 80pt.
-struct Shelf<Content: View>: View {
+struct TvShelf<Content: View>: View {
     let title: String
     @ViewBuilder let content: Content
 

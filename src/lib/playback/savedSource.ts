@@ -13,16 +13,21 @@ function savedKey(saved: Pick<Progress, "metaId" | "videoId" | "stream"> | null 
 
 /**
  * The source to go on with from saved progress (#394): only the one saved for this very title and episode, and
- * only while the add-ons still offer it for this episode (`answer`), as they give it now. Undefined otherwise:
- * the answer is ranked as for a first play, so nothing the Sources list couldn't offer is played.
+ * only while the add-ons still offer it for this episode (`answer`), as they give it now — never a file of
+ * another episode or another title (`excluded`). Undefined otherwise: the answer is ranked as for a first play,
+ * so nothing the Sources list couldn't offer is played.
  */
 export function savedSource(
   saved: Pick<Progress, "metaId" | "videoId" | "stream"> | null | undefined,
   want: { metaId: string; videoId: string },
   answer: readonly RankedStream[],
+  excluded?: ReadonlyMap<RankedStream, unknown> | ReadonlySet<RankedStream>,
 ): RankedStream | undefined {
   const key = savedKey(saved, want);
-  return key ? answer.find((r) => sourceKey(r.stream) === key) : undefined;
+  if (!key) return undefined;
+  const found = answer.find((r) => sourceKey(r.stream) === key);
+  if (!found || found.otherEpisode || excluded?.has(found)) return undefined;
+  return found;
 }
 
 /** The episode's finished download (`downloaded`), when that's what it was last played from: it goes on without asking. */

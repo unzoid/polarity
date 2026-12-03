@@ -31,6 +31,7 @@ type Link = { id: string; label: string; current: boolean; go: () => void };
 export function NavBar({ root, pages, homeView, onHomeView, z }: { root: Entry; pages: Entry[]; homeView: HomeView; onHomeView: (v: HomeView) => void; z: number }) {
   const { tab, backTo } = useRouter();
   const { animeEnabled } = usePrefs();
+  const { data: settings } = useSettings();
   const at = root.route.name;
   const toRoot = () => pages.length > 1 && backTo(root.key);
   const home = (view: HomeView) => {
@@ -39,7 +40,7 @@ export function NavBar({ root, pages, homeView, onHomeView, z }: { root: Entry; 
     else toRoot();
     if (at === "home" && pages.length === 1) document.querySelector<HTMLElement>(".dk-tab-page[data-active='true'] .dk-scroll")?.scrollTo({ top: 0 });
   };
-  const section = (name: "anime" | "library") => (at === name ? toRoot() : tab({ name }));
+  const section = (name: "anime" | "library" | "calendar") => (at === name ? toRoot() : tab({ name }));
   const topPage = pages[pages.length - 1];
   const pushedRoute = pages.length > 1 && topPage.route.name !== "detail" && topPage.route.name !== "anime-detail" ? topPage.route : null;
   const activeTab = pushedRoute
@@ -61,6 +62,8 @@ export function NavBar({ root, pages, homeView, onHomeView, z }: { root: Entry; 
     { id: "movie", label: "Movies", current: activeTab === "movie", go: () => home({ kind: "type", type: "movie" }) },
     ...(animeEnabled ? [{ id: "anime", label: "Anime", current: activeTab === "anime", go: () => section("anime") }] : []),
     { id: "library", label: "Library", current: activeTab === "library", go: () => section("library") },
+    // Settings → Browsing → Show the Calendar makes it a section here; otherwise it's in the profile menu (Profiles.tsx).
+    ...(settings?.showCalendar ? [{ id: "calendar", label: "Calendar", current: activeTab === "calendar", go: () => section("calendar") }] : []),
   ];
   return (
     <header className="dk-nav" style={{ zIndex: z } as CSSProperties} data-tauri-drag-region>

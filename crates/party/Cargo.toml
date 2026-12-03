@@ -1,0 +1,15 @@
+[package]
+name = "polar-party"
+description = "Deterministic watch-party state machine, follower sync, and Supabase Realtime Phoenix wire codec"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+polar-account.workspace = true
+ring = "0.17"
+serde.workspace = true
+serde_json.workspace = true
+url = "2"
+urlencoding.workspace = true
