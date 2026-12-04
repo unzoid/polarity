@@ -53,7 +53,7 @@ const insets = (page: Page, i: Insets) =>
 
 async function controlsClearOf(page: Page, i: Insets) {
   const { width, height } = page.viewportSize()!;
-  const boxes = await page.locator(".player :is(.player-top, .player-bottom) :is(button, input)").evaluateAll((els) =>
+  const boxes = await page.locator(".player :is(.player-top, .player-bottom, .dk-pl-top, .dk-pl-bottom) :is(button, input)").evaluateAll((els) =>
     els.filter((e) => (e as HTMLElement).offsetParent).map((e) => ({ name: e.getAttribute("aria-label") ?? e.textContent, ...e.getBoundingClientRect().toJSON() })),
   );
   expect(boxes.length).toBeGreaterThan(3);
@@ -302,7 +302,7 @@ test.describe("on a tablet", () => {
     await expect(app.locator("html")).toHaveAttribute("data-form", "tablet");
     const tablet = { top: 24, right: 0, bottom: 20, left: 0 };
     await insets(app, tablet);
-    await tapBtn(bar(app), "Movies");
+    await tapBtn(app.getByRole("navigation", { name: "Browse" }), "Movies");
     await card(app, "The Glass Orchard").tap();
     await tapBtn(app.getByRole("dialog", { name: "The Glass Orchard" }), "Play");
     const player = await expectPlayer(app);

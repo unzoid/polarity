@@ -162,14 +162,18 @@ const answerInventedAnime = (app: Page) =>
     (id) => { const show = inventedAnime(id); return show && longAnimeZip(show); },
   );
 
-const measureOpenAnime = (app: Page, id: number) =>
-  app.evaluate(
+const measureOpenAnime = async (app: Page, id: number) => {
+  if (await app.locator(".dk-dlg-frame").count()) {
+    await app.getByRole("button", { name: "Close", exact: true }).first().click();
+    await expect(app.locator(".dk-dlg-frame")).toHaveCount(0);
+  }
+  return app.evaluate(
     (id) =>
       new Promise<{ top: number; episodes: number; settled: number; longest: number; cards: number }>((resolve) => {
         const tasks: { start: number; end: number }[] = [];
         const watch = new PerformanceObserver((l) => { for (const e of l.getEntries()) tasks.push({ start: e.startTime, end: e.startTime + e.duration }); });
         watch.observe({ type: "longtask" });
-        const start = performance.now(), pages = () => document.querySelectorAll(".dk-dlg-frame"), before = pages().length;
+        const start = performance.now(), pages = () => document.querySelectorAll(".dk-dlg-page"), before = pages().length;
         const page = () => (pages().length > before ? [...pages()].at(-1) : undefined);
         let top = 0, episodes = 0;
         const look = () => {
@@ -188,6 +192,7 @@ const measureOpenAnime = (app: Page, id: number) =>
       }),
     id,
   );
+};
 
 test("an anime with 1,200 episodes opens as quickly as a short one (#397)", async ({ app }) => {
   test.setTimeout(120_000);
@@ -203,7 +208,7 @@ test("an anime with 1,200 episodes opens as quickly as a short one (#397)", asyn
   expect(long.settled, report).toBeLessThan(short.settled + leeway);
   expect(long.top, report).toBeLessThan(2000);
 
-  const page = app.locator(".dk-dlg-frame").last();
+  const page = app.locator(".dk-dlg-page").last();
   await expect(page.locator(".dk-ep-card").first()).toBeVisible();
   expect(await page.locator(".dk-ep-card").count()).toBeLessThanOrEqual(40);
 });
@@ -213,7 +218,7 @@ test("a long show's page opens at the episode you're up to and stays there while
   await tauriInvoke(app, "progress_save", { progress: { metaId: LONG_ANIME.imdb, videoId: `${LONG_ANIME.imdb}:4:10`, type: "series", name: "Lanternfield Chronicle", position: 600, duration: 1440, updatedAt: Date.now() } });
   await expect(app.locator(".dk-row").first()).toBeVisible();
   await navAnime(app, LONG_ANIME.anilist);
-  const page = app.locator(".dk-dlg-frame").last();
+  const page = app.locator(".dk-dlg-page").last();
   await expect(page.locator(".dk-ep-card").first()).toBeVisible();
   expect(await page.locator(".dk-ep-card").count()).toBeLessThanOrEqual(40);
 });

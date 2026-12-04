@@ -170,14 +170,17 @@ async fn bad_hash_and_no_peers() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn lazy_storage_kept_episode_switch_and_rapid_scrub() {
-    let ep1: Vec<u8> = (0..200_000u32).map(|i| (i.wrapping_mul(2654435761) >> 13) as u8).collect();
-    let ep2: Vec<u8> = (0..220_000u32).map(|i| (i.wrapping_mul(2246822519) >> 11) as u8).collect();
+    // Keep every fixture file an exact multiple of `piece_length` (16 KiB) so Linux ext4/overlayfs
+    // `read_dir` order cannot place `c_unused.mkv` adjacent to `a_ep1.mkv` across a shared piece.
+    const PIECE: u32 = 16 * 1024;
+    let ep1: Vec<u8> = (0..(13 * PIECE)).map(|i| (i.wrapping_mul(2654435761) >> 13) as u8).collect();
+    let ep2: Vec<u8> = (0..(14 * PIECE)).map(|i| (i.wrapping_mul(2246822519) >> 11) as u8).collect();
     let root = scratch("pack");
     let pack = root.join("pack");
     std::fs::create_dir_all(&pack).unwrap();
     std::fs::write(pack.join("a_ep1.mkv"), &ep1).unwrap();
     std::fs::write(pack.join("b_ep2.mkv"), &ep2).unwrap();
-    std::fs::write(pack.join("c_unused.mkv"), vec![7u8; 64_000]).unwrap();
+    std::fs::write(pack.join("c_unused.mkv"), vec![7u8; (4 * PIECE) as usize]).unwrap();
 
     let created = create_torrent(
         &pack,
