@@ -6,7 +6,7 @@ use std::sync::Arc;
 
 use polar_addon::Stream;
 use polar_app::downloads::{part_path, DownloadsManager, StartDownloadRequest};
-use polar_app::platform::NoopEventSink;
+use polar_app::platform::EventSink;
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Manager, State};
 
@@ -171,9 +171,6 @@ fn volumes(_: &AppHandle) -> Vec<Volume> {
 
 #[tauri::command]
 pub async fn downloads_set_folder(app: AppHandle, downloads: Shared<'_>, dir: Option<String>) -> Result<Storage> {
-    if cfg!(target_os = "ios") {
-        return Err(CmdError::Unsupported("Downloads stay in the app's own folder on this device.".into()));
-    }
     let downloads = downloads.inner().clone();
     tokio::task::spawn_blocking(move || {
         if let Some(dir) = &dir {
@@ -225,35 +222,14 @@ pub async fn download_remove(downloads: Shared<'_>, id: String) -> Result<()> {
     Ok(())
 }
 
-pub fn manage(app: &AppHandle, app_data: &Path) -> tauri::Result<()> {
+pub fn manage(app: &AppHandle, app_data: &Path, events: Arc<dyn EventSink>) -> tauri::Result<Arc<Downloads>> {
     let state = app.path().app_local_data_dir()?.join("downloads");
-    #[cfg(not(target_os = "ios"))]
     let dir = app.path().video_dir().map(|v| v.join("Polarity")).unwrap_or_else(|_| state.clone());
-    #[cfg(target_os = "ios")]
-    let dir = ios_dir(&state);
     let legacy = app_data.join("downloads");
-    let mgr = DownloadsManager::open_deferred(
-        &state,
-        dir,
-        Some(&legacy),
-        Arc::new(NoopEventSink),
-        Some(Arc::new(crate::disk::is_disk_full)),
-    );
+    let mgr =
+        DownloadsManager::open_deferred(&state, dir, Some(&legacy), events, Some(Arc::new(crate::disk::is_disk_full)));
     let bg = mgr.clone();
     tauri::async_runtime::spawn_blocking(move || bg.reconcile_missing_files());
-    app.manage(mgr);
-    Ok(())
-}
-
-#[cfg(target_os = "ios")]
-fn ios_dir(state: &Path) -> PathBuf {
-    extern "C" {
-        fn polar_exclude_from_backup(path: *const std::ffi::c_char) -> std::ffi::c_int;
-    }
-    let _ = std::fs::create_dir_all(state);
-    match std::ffi::CString::new(state.to_string_lossy().as_bytes()) {
-        Ok(path) if unsafe { polar_exclude_from_backup(path.as_ptr()) } == 1 => {}
-        _ => tracing::warn!("downloads may be backed up: couldn't exclude their folder"),
-    }
-    state.to_path_buf()
+    app.manage(mgr.clone());
+    Ok(mgr)
 }

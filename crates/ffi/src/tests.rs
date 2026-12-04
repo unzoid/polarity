@@ -1,4 +1,7 @@
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::Arc;
+use std::time::Duration;
 
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
@@ -18,11 +21,6 @@ fn dir(name: &str) -> PathBuf {
     d
 }
 
-/// A core with no index: only the add-ons' answers.
-fn core(name: &str) -> Arc<Core> {
-    Core::open(dir(name), None).unwrap()
-}
-
 fn client_paths(name: &str) -> (PathBuf, ClientPaths) {
     let root = dir(name);
     let paths = ClientPaths {
@@ -31,6 +29,18 @@ fn client_paths(name: &str) -> (PathBuf, ClientPaths) {
         downloads_dir: root.join("downloads").to_string_lossy().into_owned(),
     };
     (root, paths)
+}
+
+fn tv_device() -> DeviceCapabilities {
+    DeviceCapabilities {
+        screen: 2160,
+        prefer_screen: true,
+        hdr: Some(true),
+        dolby_vision: Some(true),
+        hevc: Some(true),
+        av1: Some(true),
+        form: DeviceFormFactor::Tv,
+    }
 }
 
 fn dl_input(id: &str, name: &str, quality: &str, url: String) -> client::StartDownloadInput {
@@ -116,87 +126,74 @@ async fn addon() -> String {
 }
 
 #[test]
-fn addons_that_answer_are_listed_and_the_rest_left_out() {
+fn polar_client_installs_addon_lists_catalogs_and_fetches_rows() {
     block(async {
         let base = addon().await;
-        let core = core("addons");
-        let listed =
-            core.set_addons(vec![format!("{base}/manifest.json"), format!("{base}/broken/manifest.json")]).await;
-        assert_eq!(listed.len(), 1);
-        assert_eq!(listed[0].name, "Example Films");
-        assert!(listed[0].streams);
-        // The search-only catalog isn't a Home row.
-        assert_eq!(listed[0].rows, 2);
+        let (_, paths) = client_paths("addon-install");
+        let client = PolarClient::new(paths, None, None).unwrap();
+
+        let installed = client.addon_install(format!("{base}/manifest.json")).await.unwrap();
+        assert_eq!(installed.name, "Example Films");
+        assert!(installed.serves_streams);
+
+        let err = client.addon_install(format!("{base}/broken/manifest.json")).await.unwrap_err();
+        assert!(matches!(err, CoreError::Network { .. }), "{err:?}");
+
+        // The search-only catalog with a required extra is excluded from browseable catalogs.
+        let catalogs = client.addon_catalogs();
+        assert_eq!(catalogs.len(), 2);
+        assert_eq!(catalogs[0].catalog_id, "fresh");
+
+        let cards =
+            client.addon_catalog(installed.manifest_url, "movie".into(), "fresh".into(), 0, None).await.unwrap();
+        assert_eq!(cards.len(), 2);
+        assert_eq!(cards[0].name, "The Quiet Harbour");
+        assert_eq!(cards[0].release_info.as_deref(), Some("1931"));
+        assert_eq!(cards[1].poster, None);
     });
 }
 
 #[test]
-fn home_shows_addon_rows_that_have_titles() {
+fn polar_client_meta_from_addon_lists_episodes_in_order_specials_last() {
     block(async {
         let base = addon().await;
-        let core = core("home");
-        core.set_addons(vec![format!("{base}/manifest.json")]).await;
-        let rows = core.home().await;
-        assert_eq!(rows.len(), 1, "{rows:?}");
-        assert_eq!(rows[0].key, "addon/0/movie/fresh");
-        assert_eq!(rows[0].title, "Fresh · Example Films");
-        assert_eq!(rows[0].cards[0].name, "The Quiet Harbour");
-        assert_eq!(rows[0].cards[0].release_info.as_deref(), Some("1931"));
-        assert_eq!(rows[0].cards[1].poster, None);
-    });
-}
+        let (_, paths) = client_paths("addon-meta");
+        let client = PolarClient::new(paths, None, None).unwrap();
+        client.addon_install(format!("{base}/manifest.json")).await.unwrap();
 
-#[test]
-fn a_title_from_an_addon_lists_episodes_in_order_specials_last() {
-    block(async {
-        let base = addon().await;
-        let core = core("title");
-        core.set_addons(vec![format!("{base}/manifest.json")]).await;
-        let title = core.title("series".into(), "ex:3".into()).await.unwrap();
+        let title = client.meta("series".into(), "ex:3".into()).await.unwrap();
         assert_eq!(title.card.name, "Tidewater");
         assert_eq!(title.genres, ["Drama"]);
         let order: Vec<&str> = title.episodes.iter().map(|e| e.id.as_str()).collect();
         assert_eq!(order, ["ex:3:1:1", "ex:3:1:2", "ex:3:0:1"]);
-    });
-}
 
-#[test]
-fn a_title_no_addon_describes_is_unsupported() {
-    block(async {
-        let core = core("unsupported");
-        let err = core.title("movie".into(), "other:1".into()).await.unwrap_err();
+        let err = client.meta("movie".into(), "other:1".into()).await.unwrap_err();
         assert!(matches!(err, CoreError::Unsupported { .. }), "{err:?}");
     });
 }
 
 #[test]
-fn sources_keep_playable_links_best_first_with_safe_headers() {
+fn polar_client_sources_keep_playable_links_best_first_with_safe_headers() {
     block(async {
         let base = addon().await;
-        let core = core("sources");
-        core.set_addons(vec![format!("{base}/manifest.json")]).await;
-        let got = core.sources("movie".into(), "tt0000001".into()).await;
+        let (_, paths) = client_paths("addon-sources");
+        let client = PolarClient::new(paths, None, None).unwrap();
+        client.addon_install(format!("{base}/manifest.json")).await.unwrap();
+
+        let got = client.sources("movie".into(), "tt0000001".into(), tv_device(), None, None).await;
         assert_eq!(got.asked, ["Example Films"]);
         assert!(got.failed.is_empty());
-        // No torrent, YouTube id or local file: the TV opens http(s) links only.
-        let urls: Vec<&str> = got.sources.iter().map(|s| s.url.as_str()).collect();
+        // No torrent, YouTube id, or local file: only http(s) streams cross to Apple TV / iOS.
+        let urls: Vec<&str> = got.sources.iter().map(|s| s.source.url.as_str()).collect();
         assert_eq!(urls, ["https://media.example.com/film.mkv", "https://media.example.com/film-720.mkv"]);
-        let best = &got.sources[0];
+        let best = &got.sources[0].source;
         assert_eq!(best.text, "Example\n1080p\nFilm 1080p");
         assert_eq!(best.headers, [Header { name: "Referer".into(), value: "https://media.example.com/".into() }]);
         assert!(!best.stream_json.contains("ytId"));
         assert_eq!(header_fields(best.headers.clone()), ["Referer: https://media.example.com/"]);
-    });
-}
 
-#[test]
-fn sources_nobody_serves_ask_no_one() {
-    block(async {
-        let base = addon().await;
-        let core = core("nobody");
-        core.set_addons(vec![format!("{base}/manifest.json")]).await;
-        let got = core.sources("movie".into(), "other:1".into()).await;
-        assert!(got.asked.is_empty() && got.sources.is_empty());
+        let nobody = client.sources("movie".into(), "other:1".into(), tv_device(), None, None).await;
+        assert!(nobody.asked.is_empty() && nobody.sources.is_empty());
     });
 }
 
@@ -219,53 +216,27 @@ fn resume(video: &str, position: f64) -> Resume {
 }
 
 #[test]
-fn progress_is_kept_across_starts() {
-    let d = dir("progress");
-    let core = Core::open(d.clone(), None).unwrap();
-    core.save_progress(resume("tt0000002:1:1", 600.0)).unwrap();
-    core.save_progress(resume("tt0000002:1:2", 10.0)).unwrap();
-    drop(core);
+fn polar_client_progress_persists_across_starts_and_finishes_leave_continue_watching() {
+    let (_, paths) = client_paths("progress");
+    let client = PolarClient::new(paths.clone(), None, None).unwrap();
+    client.save_progress(resume("tt0000002:1:1", 600.0)).unwrap();
+    client.save_progress(resume("tt0000002:1:2", 10.0)).unwrap();
+    client.flush().unwrap();
+    drop(client);
 
-    let core = Core::open(d, None).unwrap();
-    assert_eq!(core.storage_problem(), None);
-    let cw = core.continue_watching();
+    let reopened = PolarClient::new(paths, None, None).unwrap();
+    assert_eq!(reopened.storage_problem(), None);
+    let cw = reopened.continue_watching();
     // Opening the next episode for a few seconds doesn't take the show out.
     assert_eq!(cw.len(), 1);
     assert_eq!(cw[0].video_id, "tt0000002:1:1");
     assert!(cw[0].updated_at > 0);
     assert_eq!(cw[0].stream_json, r#"{"url":"https://media.example.com/film.mkv"}"#);
-    assert_eq!(core.progress_for("tt0000002".into()).len(), 2);
-}
+    assert_eq!(reopened.progress_for("tt0000002".into()).len(), 2);
 
-#[test]
-fn a_finished_video_leaves_continue_watching() {
-    let core = core("finished");
-    core.save_progress(resume("tt0000002:1:1", 1490.0)).unwrap();
-    assert!(core.continue_watching().is_empty());
-}
-
-#[test]
-fn a_file_that_does_not_parse_is_kept_aside() {
-    let d = dir("corrupt");
-    std::fs::create_dir_all(&d).unwrap();
-    std::fs::write(d.join("polar-tv.json"), b"{\"progress\": ").unwrap();
-    let core = Core::open(d.clone(), None).unwrap();
-    assert!(core.continue_watching().is_empty());
-    let aside = std::fs::read_dir(&d).unwrap().flatten().any(|e| e.file_name().to_string_lossy().contains(".corrupt-"));
-    assert!(aside);
-}
-
-#[test]
-fn a_file_that_cannot_be_read_is_never_written_over() {
-    let d = dir("unreadable");
-    // A folder where the file should be: reading it fails, and not as "missing".
-    std::fs::create_dir_all(d.join("polar-tv.json")).unwrap();
-    let core = Core::open(d.clone(), None).unwrap();
-    assert!(core.storage_problem().is_some());
-    core.save_progress(resume("tt0000002:1:1", 600.0)).unwrap();
-    assert!(d.join("polar-tv.json").is_dir());
-    // Still kept for this run.
-    assert_eq!(core.continue_watching().len(), 1);
+    // Finishing the video removes it from Continue Watching.
+    reopened.save_progress(resume("tt0000002:1:1", 1490.0)).unwrap();
+    assert!(reopened.continue_watching().is_empty());
 }
 
 #[test]

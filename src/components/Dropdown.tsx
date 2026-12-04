@@ -1,8 +1,6 @@
 import { Select } from "@base-ui/react/select";
 import { createContext, memo, useCallback, useContext } from "react";
 import { ChevronDown as LucideChevronDown } from "lucide-react";
-import { warnFailed } from "../lib/errors";
-import { anchorOf, nativeDialogsAvailable, showNativeDialog } from "../lib/platform";
 import { Check, ChevronDown } from "./icons";
 
 interface Option<T extends string> {
@@ -28,34 +26,6 @@ function DropdownInner<T extends string>({
   const t3 = useContext(DropdownLook) === "t3" && size === "default";
   const chevron = t3 ? <LucideChevronDown size={14} aria-hidden /> : <ChevronDown size={size === "large" ? 20 : 15} strokeWidth={2.25} />;
   const handleValueChange = useCallback((v: T | null) => v != null && onChange(v), [onChange]);
-  if (nativeDialogsAvailable) {
-    return (
-      <button
-        type="button"
-        className="select-trigger"
-        data-size={size}
-        data-look={t3 ? "t3" : undefined}
-        aria-label={label}
-        aria-haspopup="menu"
-        onClick={(e) =>
-          void showNativeDialog({
-            kind: "menu",
-            title: label,
-            anchor: anchorOf(e.currentTarget),
-            actions: options.map((o) => ({ id: o.value, label: o.label, style: "default", checked: o.value === value })),
-          })
-            .then((picked) => {
-              const o = options.find((x) => x.value === picked);
-              if (o && o.value !== value) onChange(o.value);
-            })
-            .catch(warnFailed("menu"))
-        }
-      >
-        <span className="select-value">{options.find((o) => o.value === value)?.label}</span>
-        <span className="select-icon">{chevron}</span>
-      </button>
-    );
-  }
   return (
     <Select.Root value={value} onValueChange={handleValueChange} items={options}>
       <Select.Trigger className="select-trigger" data-size={size} data-look={t3 ? "t3" : undefined} aria-label={label}>

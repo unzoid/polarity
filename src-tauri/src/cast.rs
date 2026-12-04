@@ -70,7 +70,7 @@ fn list(cast: &Cast) -> Vec<Device> {
 /// come as debounced `cast://devices` events. Browsing pauses automatically after [`BROWSE_IDLE`].
 #[tauri::command]
 pub async fn cast_devices(app: AppHandle, cast: State<'_, Cast>) -> Result<Vec<Device>, CmdError> {
-    if cfg!(any(target_os = "android", target_os = "ios")) {
+    if cfg!(target_os = "android") {
         return Ok(Vec::new());
     }
     let gen = cast.browse_gen.fetch_add(1, Ordering::SeqCst) + 1;

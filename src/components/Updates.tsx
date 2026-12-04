@@ -62,32 +62,6 @@ export function UpdateToast({ hidden }: { hidden: boolean }) {
   );
 }
 
-export function UpdatePill() {
-  const s = useUpdate();
-  const dismissed = useUpdateDismissed();
-  if (!("version" in s) || dismissed !== s.version) return null;
-  if (s.phase === "downloading") {
-    return (
-      <Tip content={`Downloading ${s.name}`} side="bottom">
-        <span className="navbar-update" data-busy tabIndex={0}>
-          <span className="navbar-update-dot" aria-hidden />
-          {s.progress == null ? "Updating…" : `${Math.round(s.progress * 100)}%`}
-        </span>
-      </Tip>
-    );
-  }
-  if (s.phase !== "available" && s.phase !== "ready") return null;
-  const ready = s.phase === "ready";
-  return (
-    <Tip content={ready ? `Install ${s.name} and restart` : `Download ${s.name}`} side="bottom">
-      <button className="navbar-update pressable" onClick={() => void (ready ? installUpdate() : downloadUpdate())}>
-        <span className="navbar-update-dot" aria-hidden />
-        {ready ? "Restart to update" : "Update"}
-      </button>
-    </Tip>
-  );
-}
-
 export function WhatsNewSheet() {
   const [info, setInfo] = useState<WhatsNew | null>(null);
   const [open, setOpen] = useState(false);

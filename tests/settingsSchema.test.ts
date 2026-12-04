@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import "./storageStub";
 import { readdirSync, readFileSync } from "node:fs";
-import { getPrefs, type Prefs } from "../src/lib/settings/prefs";
+import { getPrefs, readPrefs, type Prefs } from "../src/lib/settings/prefs";
 import {
   SETTINGS,
   choicesOf,
@@ -70,6 +70,12 @@ describe("settings schema", () => {
 
   test("settingDef throws on an unknown id", () => {
     expect(() => settingDef("noSuchSetting")).toThrow();
+  });
+
+  test("legacy classicDesktop persisted pref is harmlessly accepted and ignored", () => {
+    const parsed = readPrefs({ classicDesktop: true, uiScale: 1.25 });
+    expect(parsed).toEqual({ uiScale: 1.25 });
+    expect("classicDesktop" in parsed).toBe(false);
   });
 });
 

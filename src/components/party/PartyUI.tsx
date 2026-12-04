@@ -17,11 +17,10 @@ import {
   type Member,
   type PartyState,
 } from "../../lib/party";
-import { nativeDialogsAvailable } from "../../lib/platform";
 import { ease, usePresence } from "../../lib/ui";
 import { Avatar } from "../Avatar";
-import { Check, Copy, Minus, More, Share, Star, WatchParty } from "../icons";
-import { PartyCodeField, PartyLinkField, shareInvite } from "../shared/party";
+import { Check, Copy, Minus, More, Star, WatchParty } from "../icons";
+import { PartyCodeField, PartyLinkField } from "../shared/party";
 import { Spinner } from "../Spinner";
 import { SwapIcon } from "../SwapIcon";
 import { Button, iconButtonClass } from "../ui/Button";
@@ -83,21 +82,17 @@ export function LinkForm({ me, onDone }: { me: Me; onDone?: () => void }) {
 }
 
 export function PartyInvite({ party, leave = true, autoFocus }: { party: PartyState; leave?: boolean; autoFocus?: boolean }) {
-  const { invite, copied, copy } = useInviteCopy(party);
+  const { copied, copy } = useInviteCopy(party);
   return (
     <div className="party-pane party-swap">
       <span className="party-kicker">Party code</span>
       <PartyCode party={party} />
       {(roomTrouble(party) ?? leave) && <p className="party-lede">{roomTrouble(party) ?? "Friends join from their profile menu with this code."}</p>}
       <div className="party-buttons">
-        {nativeDialogsAvailable ? (
-          <Button variant={leave ? "primary" : "glass"} autoFocus={autoFocus} onClick={(e) => shareInvite(invite, e.currentTarget)}>Share Invite</Button>
-        ) : (
-          <Button variant={leave ? "primary" : "glass"} className="party-copy" onClick={copy} data-copied={copied} autoFocus={autoFocus}>
-            <span className="party-copy-label" data-shown={!copied}>Copy Invite</span>
-            <span className="party-copy-label" data-shown={copied} aria-hidden={!copied}><Check size={16} /> Copied</span>
-          </Button>
-        )}
+        <Button variant={leave ? "primary" : "glass"} className="party-copy" onClick={copy} data-copied={copied} autoFocus={autoFocus}>
+          <span className="party-copy-label" data-shown={!copied}>Copy Invite</span>
+          <span className="party-copy-label" data-shown={copied} aria-hidden={!copied}><Check size={16} /> Copied</span>
+        </Button>
         {leave && <Button variant="glass" onClick={leaveParty}>Leave Party</Button>}
       </div>
     </div>
@@ -105,24 +100,18 @@ export function PartyInvite({ party, leave = true, autoFocus }: { party: PartySt
 }
 
 export function PartyCodeChip({ party }: { party: PartyState }) {
-  const { invite, copied, copy } = useInviteCopy(party);
+  const { copied, copy } = useInviteCopy(party);
   const trouble = roomTrouble(party);
   return (
     <div className="party-pane">
       <span className="party-kicker">Party code</span>
       <div className="party-code-chip">
         <PartyCode party={party} />
-        {nativeDialogsAvailable ? (
-          <Tip content="Share invite" side="top">
-            <button type="button" className="party-code-copy" aria-label="Share invite" onClick={(e) => shareInvite(invite, e.currentTarget)}><Share size={16} /></button>
-          </Tip>
-        ) : (
-          <Tip content={copied ? "Copied" : "Copy invite"} closeOnPress={false} side="top">
-            <button type="button" className="party-code-copy" aria-label={copied ? "Copied" : "Copy invite"} onClick={copy}>
-              <SwapIcon state={copied ? "copied" : "copy"}>{copied ? <Check size={16} /> : <Copy size={16} />}</SwapIcon>
-            </button>
-          </Tip>
-        )}
+        <Tip content={copied ? "Copied" : "Copy invite"} closeOnPress={false} side="top">
+          <button type="button" className="party-code-copy" aria-label={copied ? "Copied" : "Copy invite"} onClick={copy}>
+            <SwapIcon state={copied ? "copied" : "copy"}>{copied ? <Check size={16} /> : <Copy size={16} />}</SwapIcon>
+          </button>
+        </Tip>
       </div>
       {trouble && <p className="party-lede">{trouble}</p>}
     </div>

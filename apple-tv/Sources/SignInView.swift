@@ -1,3 +1,4 @@
+import PolarKit
 import SwiftUI
 
 /// Signing in: a code to approve on a phone or computer, in Settings → Account → Sign in a TV.
@@ -22,7 +23,7 @@ struct SignInView: View {
                 ProgressView()
                 Text("Getting a code…").foregroundStyle(.secondary)
             default:
-                Text("Your account brings your add-ons and keys to this Apple TV.")
+                Text("Your account brings your library, watch history, add-ons, and keys to this Apple TV.")
                     .multilineTextAlignment(.center)
                     .frame(maxWidth: 1100)
                 if case let .signedOut(problem?) = account.state {
@@ -39,24 +40,21 @@ struct SignInView: View {
     }
 }
 
-/// Who's watching: one card per profile.
+/// Who's watching: one card per profile using PolarKit's shared avatar palette.
 struct ProfilesView: View {
-    let profiles: [Profile]
+    let profiles: [AccountProfile]
     @EnvironmentObject private var account: Account
 
     var body: some View {
         VStack(spacing: 60) {
             Text("Who's watching?").font(.title2).bold()
             HStack(spacing: 60) {
-                ForEach(profiles) { profile in
+                ForEach(profiles, id: \.id) { profile in
                     Button {
                         Task { await account.choose(profile) }
                     } label: {
                         VStack(spacing: 20) {
-                            Text(profile.name.prefix(1).uppercased())
-                                .font(.system(size: 80, weight: .semibold))
-                                .frame(width: 200, height: 200)
-                                .background(Circle().fill(.quaternary))
+                            ProfileAvatarView(avatarID: profile.avatar, name: profile.name, size: 200)
                             Text(profile.name).font(.headline).lineLimit(1).frame(maxWidth: 260)
                         }
                         .padding(20)
@@ -70,10 +68,13 @@ struct ProfilesView: View {
     }
 }
 
-/// Account, from Home: who's watching, what didn't come across, switching and signing out.
+/// Account, from Home: who's watching, sync status, passphrase unlock, profile switching, and signing out.
 struct AccountView: View {
     @EnvironmentObject private var account: Account
     @EnvironmentObject private var library: Library
+    @State private var showingUnlock = false
+    @State private var passphrase = ""
+    @State private var unlockError: String?
 
     var body: some View {
         List {
@@ -87,12 +88,31 @@ struct AccountView: View {
             switch account.state {
             case let .watching(profile?):
                 Section {
-                    Text("Watching as \(profile.name)")
+                    HStack(spacing: 20) {
+                        ProfileAvatarView(avatarID: profile.avatar, name: profile.name, size: 64)
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text("Watching as \(profile.name)")
+                            if let email = library.client?.accountStatus().email {
+                                Text(email).font(.caption).foregroundStyle(.secondary)
+                            }
+                        }
+                    }
                     if let notice = account.notice {
                         Text(notice).font(.caption).foregroundStyle(.secondary)
                     }
                 }
                 Section {
+                    if account.secretsLocked {
+                        Button("Unlock Sync Passphrase") {
+                            passphrase = ""
+                            unlockError = nil
+                            showingUnlock = true
+                        }
+                    }
+                    Button(account.syncing ? "Syncing…" : "Sync Now") {
+                        Task { await account.syncNow() }
+                    }
+                    .disabled(account.syncing)
                     Button("Switch Profile") { Task { await account.switchProfile() } }
                     Button("Sign Out of This Apple TV", role: .destructive) { Task { await account.signOut() } }
                 }
@@ -114,5 +134,34 @@ struct AccountView: View {
             }
         }
         .navigationTitle("Account")
+        .sheet(isPresented: $showingUnlock) {
+            VStack(spacing: 32) {
+                Text("Unlock Sync Passphrase").font(.title2).bold()
+                Text("Enter your Polarity sync passphrase to unlock this profile's add-ons and API keys on Apple TV.")
+                    .foregroundStyle(.secondary)
+                    .multilineTextAlignment(.center)
+                    .frame(maxWidth: 900)
+                SecureField("Passphrase", text: $passphrase)
+                    .frame(maxWidth: 600)
+                if let unlockError {
+                    Text(unlockError).foregroundStyle(.orange)
+                }
+                HStack(spacing: 32) {
+                    Button("Cancel", role: .cancel) { showingUnlock = false }
+                    Button("Unlock") {
+                        Task {
+                            do {
+                                try await account.unlockPassphrase(passphrase)
+                                showingUnlock = false
+                            } catch {
+                                unlockError = Account.describe(error)
+                            }
+                        }
+                    }
+                    .disabled(passphrase.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                }
+            }
+            .padding(48)
+        }
     }
 }

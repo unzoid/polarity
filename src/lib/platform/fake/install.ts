@@ -4,9 +4,6 @@ import * as fx from "./fixtures";
 import { SAGA_FILLER } from "./longAnime";
 import { fakeAccount, startSignedOut } from "./account";
 import type { Download } from "../../library/downloads";
-import type { NativeDialog } from "../nativeDialogs";
-import type { NativeTabsState } from "../nativeTabs";
-import { showFakeTabBar } from "./tabBar";
 import type { AnimeLink } from "../../library/identity";
 import type { LibraryItem, MetaPreview, Progress, Settings } from "../../types";
 
@@ -31,9 +28,7 @@ type Args = Record<string, unknown>;
 type FakeWin = Window & {
   __addonInstalls?: string[];
   __stremioLinks?: boolean[];
-  __nativeTabs?: unknown;
   __polarFakeAnime?: { home?: () => unknown; browse?: (q: Record<string, unknown>) => unknown };
-  __polarFakeDialogPick?: string;
   __notes?: unknown[];
   __plannedNotes?: unknown;
   __brightness?: number | null;
@@ -189,7 +184,6 @@ const commands: Record<string, (a: Args) => unknown> = {
     return addon;
   },
   stremio_links_set: (a) => void (fw().__stremioLinks ??= []).push(!!a.on),
-  native_tabs: (a) => { fw().__nativeTabs = a.tabs; showFakeTabBar(a.tabs as NativeTabsState); },
   addon_catalog: (a) => fx.addonCatalog(String(a.addon), String(a.ty), String(a.id), a.extra as [string, string][]),
   addons_bundled: () => [],
   library_list: () => library,
@@ -236,11 +230,6 @@ const commands: Record<string, (a: Args) => unknown> = {
   anime_episode_flags: (a) => ((a as { malId?: number }).malId === SAGA_FILLER.mal ? { filler: SAGA_FILLER.filler, recap: [] } : { filler: [], recap: [] }),
   anime_cache: () => ({ path: "~/.cache/polar/anime", bytes: 1_843_200 }),
   downloads_list: () => downloads,
-  native_dialog: (a) => {
-    const pick = fw().__polarFakeDialogPick;
-    fw().__polarFakeDialogPick = undefined;
-    return (a.dialog as NativeDialog).actions.flatMap((x) => [x, ...(x.children ?? [])]).find((x) => x.label === pick)?.id ?? null;
-  },
   local_recent: () => [],
   local_pick: () => [],
   download_start: (a) => {
@@ -325,8 +314,6 @@ mockIPC((cmd, payload) => {
 }, { shouldMockEvents: true });
 
 Object.assign(window, {
-  __polarFakeNativeTab: (id: string) => void emit("native://tab", id),
-  __polarFakeBackSwipe: (swipe: object) => void emit("native://back-swipe", swipe),
   __polarFakeNoteClick: (payload: string) => void emit("notification://click", payload),
   __polarFakeController: (kind: "connected" | "disconnected" | "battery", payload: object) => void emit(`controller-${kind}`, payload),
 });

@@ -4,7 +4,6 @@ import { LruMap } from "../lib/lru";
 import { useFormFactor } from "../lib/ui";
 import { artFocusX, focusPosition } from "../lib/ui";
 import { loadReadable, pixelsOf } from "./TitleLogo";
-import { nativeArtFocus, nativeArtFocusAvailable } from "../lib/platform";
 
 type FocusResult = { focus: number; aspect: number };
 
@@ -59,45 +58,6 @@ function scheduleSaveFocus() {
 }
 
 const SAMPLE_W = 48;
-/** The picture the system is asked about: wide enough for a face in a crowd to be found. */
-const ASK_W = 480;
-
-let askCanvas: HTMLCanvasElement | null = null;
-let askCtx: CanvasRenderingContext2D | null = null;
-
-/** `img` as a small JPEG data URL (encoded off-thread via toBlob when available); null when tainted. */
-async function small(img: HTMLImageElement): Promise<string | null> {
-  try {
-    const h = Math.max(1, Math.round((img.naturalHeight / img.naturalWidth) * ASK_W));
-    if (!askCanvas) {
-      askCanvas = document.createElement("canvas");
-      askCtx = askCanvas.getContext("2d");
-    }
-    if (!askCtx) return null;
-    if (askCanvas.width !== ASK_W || askCanvas.height !== h) {
-      askCanvas.width = ASK_W;
-      askCanvas.height = h;
-    } else {
-      askCtx.clearRect(0, 0, ASK_W, h);
-    }
-    askCtx.drawImage(img, 0, 0, ASK_W, h);
-    if (typeof askCanvas.toBlob === "function" && typeof FileReader !== "undefined") {
-      const blob = await new Promise<Blob | null>((resolve) => askCanvas!.toBlob(resolve, "image/jpeg", 0.8));
-      if (!blob) return null;
-      return await new Promise<string | null>((resolve) => {
-        const reader = new FileReader();
-        reader.onload = () => resolve(typeof reader.result === "string" ? reader.result : null);
-        reader.onerror = () => resolve(null);
-        reader.readAsDataURL(blob);
-      });
-    }
-    return askCanvas.toDataURL("image/jpeg", 0.8);
-  } catch {
-    askCanvas = null;
-    askCtx = null;
-    return null;
-  }
-}
 
 function measure(src: string): Promise<FocusResult | null> {
   hydrateFocus();
@@ -106,13 +66,9 @@ function measure(src: string): Promise<FocusResult | null> {
   let f = found.get(src);
   if (!f) {
     f = loadReadable(src)
-      .then(async (img) => {
+      .then((img) => {
         if (!img || !img.naturalWidth) return null;
         const aspect = img.naturalWidth / img.naturalHeight;
-        // iOS finds the faces (or what draws the eye); elsewhere, and when it finds nothing, the busy part of the picture.
-        const picture = nativeArtFocusAvailable ? await small(img) : null;
-        const asked = picture ? await nativeArtFocus(picture) : null;
-        if (asked !== null) return { focus: asked, aspect };
         const px = pixelsOf(img, SAMPLE_W);
         return px ? { focus: artFocusX(px, SAMPLE_W), aspect } : null;
       })

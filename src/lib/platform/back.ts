@@ -1,9 +1,8 @@
 import { exit, onBackButtonPress } from "@tauri-apps/api/app";
 import { call, inShell, type Unlisten } from "./bridge";
 import { os } from "./device";
-import { onBackSwipe, swipeGoesBack, type BackSwipe } from "./backSwipe";
 
-export const systemBack: "button" | "swipe" | null = !inShell ? null : os === "android" ? "button" : os === "ios" ? "swipe" : null;
+export const systemBack: "button" | null = !inShell ? null : os === "android" ? "button" : null;
 export type BackDrag = { begin(): boolean; move(x: number, width: number): void; end(back: boolean, velocity?: number): void };
 export type PredictiveBack = { phase: "begin" | "move" | "cancel" | "back"; progress: number };
 export const PREDICTIVE_BACK_EVENT = "polar-back";
@@ -14,7 +13,6 @@ type LeaveBridge = { polarActions?: Actions; polarDevice?: { leave?: () => void 
 type ImmersiveBridge = { polarActions?: Actions; polarDevice?: { immersive?: (on: boolean) => void; keepAwake?: (on: boolean) => void } };
 
 export async function onSystemBack(handler: () => void, drag?: () => BackDrag | undefined): Promise<Unlisten> {
-  if (systemBack === "swipe") return onBackSwipe(followSwipe(handler, drag));
   if (systemBack !== "button") return () => {};
   const listener = await onBackButtonPress(() => handler());
   const offPredictive = onPredictiveBack(followPredictive(handler, drag));
@@ -62,15 +60,6 @@ export function followPredictive(
   };
 }
 
-export function followSwipe(handler: () => void, drag?: () => BackDrag | undefined): (swipe: BackSwipe) => void {
-  const f = createDragFollower(handler, drag);
-  return (swipe) => {
-    if (swipe.phase === "begin") f.begin(swipe.x, swipe.width);
-    else if (swipe.phase === "move") f.move(swipe.x, swipe.width);
-    else f.end(swipe.phase === "end" && swipeGoesBack(swipe), swipe.velocity);
-  };
-}
-
 function postOrFallback(actions: Actions | undefined, msg: string, fallback?: () => void) {
   try { if (typeof actions?.postMessage === "function") actions.postMessage(msg); else fallback?.(); } catch {}
 }
@@ -82,7 +71,7 @@ export function leaveApp(scope: LeaveBridge = globalThis as LeaveBridge, quit: (
 }
 
 export function keepScreenOn(on: boolean, scope: ImmersiveBridge = globalThis as ImmersiveBridge): void {
-  if ((os === "ios" || os === "macos") && inShell) { void call<void>("player_keep_awake", { on }).catch(() => {}); return; }
+  if (os === "macos" && inShell) { void call<void>("player_keep_awake", { on }).catch(() => {}); return; }
   postOrFallback(scope.polarActions, on ? "awake:on" : "awake:off", () => scope.polarDevice?.keepAwake?.(on));
 }
 

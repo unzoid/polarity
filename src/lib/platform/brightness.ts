@@ -1,4 +1,4 @@
-import { call, inShell } from "./bridge";
+import { inShell } from "./bridge";
 import { os, type Os } from "./device";
 
 export type ScreenBrightness = { available: boolean; read(): Promise<number | null>; set(level: number): void; restore(): void };
@@ -11,15 +11,7 @@ const clamp = (n: number) => Math.min(1, Math.max(0, n));
 const level = (n: unknown) => (typeof n === "number" && Number.isFinite(n) ? clamp(n) : null);
 const none: ScreenBrightness = { available: false, read: () => Promise.resolve(null), set: () => {}, restore: () => {} };
 
-export function brightnessFor(system: Os, shell: boolean, scope: BrightnessBridge): ScreenBrightness {
-  if (system === "ios" && shell) {
-    return {
-      available: true,
-      read: () => call<number | null>("player_brightness").then(level, () => null),
-      set: (n) => void call<void>("player_set_brightness", { level: clamp(n) }).catch(() => {}),
-      restore: () => void call<void>("player_set_brightness", { level: null }).catch(() => {}),
-    };
-  }
+export function brightnessFor(system: Os, _shell: boolean, scope: BrightnessBridge): ScreenBrightness {
   const device = scope.polarDevice;
   if (system !== "android" || typeof device?.brightness !== "function") return none;
   const send = (n: number | null) => {

@@ -1,19 +1,31 @@
+import PolarKit
 import SwiftUI
 
-/// The sources the account's add-ons have for one video, best first, as the core ranks them.
+private struct ChosenSource: Identifiable {
+    let id: String
+    let source: Source
+
+    init(source: Source) {
+        self.id = source.url
+        self.source = source
+    }
+}
+
+/// The sources the account's add-ons have for one video, best first, ranked by `PolarClient`
+/// for this Apple TV's display and codec capabilities.
 struct SourcesView: View {
     let playing: Playing
     @EnvironmentObject private var library: Library
-    @State private var sources: Sources?
-    @State private var chosen: Source?
+    @State private var response: ScoredSourcesResponse?
+    @State private var chosen: ChosenSource?
 
     var body: some View {
         Group {
-            if let sources {
-                if sources.sources.isEmpty {
-                    Notice(title: "No sources", message: emptyReason(sources))
+            if let response {
+                if response.sources.isEmpty {
+                    Notice(title: "No sources", message: emptyReason(response))
                 } else {
-                    list(sources)
+                    list(response)
                 }
             } else {
                 VStack(spacing: 24) {
@@ -24,8 +36,8 @@ struct SourcesView: View {
         }
         .navigationTitle(heading)
         .task { await load() }
-        .fullScreenCover(item: $chosen) { source in
-            PlayerScreen(playing: playing, source: source)
+        .fullScreenCover(item: $chosen) { picked in
+            PlayerScreen(playing: playing, source: picked.source)
         }
     }
 
@@ -34,13 +46,13 @@ struct SourcesView: View {
         return "\(playing.card.name) · S\(episode.season) E\(episode.episode)"
     }
 
-    private func list(_ sources: Sources) -> some View {
-        let matching = sources.sources.filter { !$0.otherEpisode }
-        let others = sources.sources.filter { $0.otherEpisode }
+    private func list(_ response: ScoredSourcesResponse) -> some View {
+        let matching = response.sources.filter { !$0.source.otherEpisode }
+        let others = response.sources.filter { $0.source.otherEpisode }
         return List {
-            if !sources.failed.isEmpty {
+            if !response.failed.isEmpty {
                 Section {
-                    Text("Didn't answer: \(sources.failed.joined(separator: ", "))")
+                    Text("Didn't answer: \(response.failed.joined(separator: ", "))")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }
@@ -53,24 +65,25 @@ struct SourcesView: View {
             let more = Array(matching.dropFirst())
             if !more.isEmpty {
                 Section("More Sources") {
-                    ForEach(Array(more.enumerated()), id: \.offset) { _, source in
-                        sourceRow(source)
+                    ForEach(Array(more.enumerated()), id: \.offset) { _, item in
+                        sourceRow(item)
                     }
                 }
             }
             if !others.isEmpty {
                 Section("Other Episodes") {
-                    ForEach(Array(others.enumerated()), id: \.offset) { _, source in
-                        sourceRow(source)
+                    ForEach(Array(others.enumerated()), id: \.offset) { _, item in
+                        sourceRow(item)
                     }
                 }
             }
         }
     }
 
-    private func sourceRow(_ source: Source) -> some View {
-        Button {
-            chosen = source
+    private func sourceRow(_ item: ScoredSourceItem) -> some View {
+        let source = item.source
+        return Button {
+            chosen = ChosenSource(source: source)
         } label: {
             VStack(alignment: .leading, spacing: 6) {
                 Text(source.label.isEmpty ? source.addon : "\(source.label) · \(source.addon)")
@@ -85,19 +98,21 @@ struct SourcesView: View {
         }
     }
 
-    private func emptyReason(_ sources: Sources) -> String {
-        if sources.asked.isEmpty {
+    private func emptyReason(_ response: ScoredSourcesResponse) -> String {
+        if response.asked.isEmpty {
             return "None of the account's add-ons has sources for this. Add-ons are set up on the account from another device."
         }
-        return "The add-ons asked (\(sources.asked.joined(separator: ", "))) have no source the Apple TV can play for this."
+        return "The add-ons asked (\(response.asked.joined(separator: ", "))) have no source the Apple TV can play for this."
     }
 
     private func load() async {
-        guard let core = library.core, sources == nil else { return }
-        sources = await core.sources(kind: playing.card.kind, videoId: playing.videoId)
+        guard let client = library.client, response == nil else { return }
+        response = await client.sources(
+            kind: playing.card.kind,
+            videoId: playing.videoId,
+            device: library.deviceCapabilities(),
+            runtimeSec: nil,
+            connectionMbps: nil
+        )
     }
-}
-
-extension Source: Identifiable {
-    public var id: String { url }
 }

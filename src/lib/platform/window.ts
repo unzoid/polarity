@@ -15,7 +15,6 @@ export interface AppWindow {
   isMinimized(): Promise<boolean>;
   isFullscreen(): Promise<boolean>;
   setFullscreen(on: boolean): Promise<void>;
-  setSystemBarsHidden(hidden: boolean): Promise<void>;
   onFocusChanged(handler: (focused: boolean) => void): Promise<Unlisten>;
   onResized(handler: () => void): Promise<Unlisten>;
   setZoom(scale: number): Promise<void>;
@@ -41,7 +40,6 @@ export const appWindow: AppWindow = {
   isMinimized: () => win().isMinimized(),
   isFullscreen: () => (isDesktop ? win().isFullscreen() : Promise.resolve(false)),
   setFullscreen: (on) => (isDesktop ? win().setFullscreen(on) : Promise.resolve()),
-  setSystemBarsHidden: (hidden) => (os === "ios" ? call<void>("player_system_bars", { hidden }) : Promise.resolve()),
   onFocusChanged: (handler) => win().onFocusChanged(({ payload }) => handler(payload)),
   onResized: (handler) => win().onResized(() => handler()),
   setZoom: (scale) => getCurrentWebview().setZoom(scale),

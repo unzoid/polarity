@@ -4,7 +4,6 @@ import { prefetchMeta, preloadImage } from "../lib/net";
 import { useNavigation } from "../lib/router";
 import type { MetaPreview, Progress } from "../lib/types";
 import { detailBackdropUrl, sizedArt, useCardIntent } from "../lib/ui";
-import { preloadRoute } from "../screens/lazyScreens";
 import { cardMenu } from "./CardMenu";
 import { CardRating } from "./ImdbBadge";
 import { ArtTitle, Card, ProgressBar } from "./title/Card";
@@ -16,7 +15,6 @@ const INTENT_DELAY = 120;
 export function useIntent(item: MetaPreview, opensId = item.id) {
   return useCardIntent(() => {
     const target = opensId === item.id ? item : { ...item, id: opensId };
-    preloadRoute({ name: "detail", type: target.type, id: target.id });
     prefetchTitlePage(target.type, target.id, target);
     prefetchMeta(target.type, target.id);
     preloadImage(detailBackdropUrl(target.background));

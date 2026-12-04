@@ -2,11 +2,9 @@ import { memo, startTransition, Suspense, useCallback, useEffect, useLayoutEffec
 import "../styles/phone.css";
 import "../styles/family-settings-phone.css";
 import { Avatar } from "../components/Avatar";
-import { useNativeTabs } from "../components/NativeTabs";
 import { usePlayerLayer } from "../components/PlayerLayer";
 import { ProfileMenu } from "../components/ProfileMenu";
 import {
-  ShellNativeSwipe,
   ShellOverlays,
   ShellToasts,
   routeTitle,
@@ -21,7 +19,6 @@ import {
 import { ErrorBoundary } from "../components/ui/ErrorBoundary";
 import { useAccount } from "../lib/account";
 import { ALL_GENRES, BROWSE_GENRES } from "../lib/catalog";
-import type { NavLink } from "../lib/navTabs";
 import { useSettings } from "../lib/net";
 import { useRouter, type Entry, type Route, type TabRoute } from "../lib/router";
 import { usePrefs, useSettingsOverlay } from "../lib/settings";
@@ -135,7 +132,6 @@ export function PhoneApp({ Screen }: { Screen: ComponentType<{ route: Route }> }
     if (fadeFrom.current.key === root.key) return;
     const from = fadeFrom.current;
     fadeFrom.current = root;
-    if (document.documentElement.dataset.nativeTabs === "true") return;
     const el = stage.current?.querySelector<HTMLElement>(`:scope > [data-tab-key="${root.key}"]`);
     const old = stage.current?.querySelector<HTMLElement>(`:scope > [data-tab-key="${from.key}"]`);
     if (!el || reduced()) return;
@@ -151,7 +147,6 @@ export function PhoneApp({ Screen }: { Screen: ComponentType<{ route: Route }> }
 
   return (
     <div className="ph app" {...shellCardAttrs(settings)} data-playing={playing ? "" : undefined} data-player-leaving={playerLeaving}>
-      <ShellNativeSwipe active={!!playing || stack.length > 1} />
       <div
         className="ph-main"
         data-settings-open={standaloneSettings || undefined}
@@ -169,7 +164,7 @@ export function PhoneApp({ Screen }: { Screen: ComponentType<{ route: Route }> }
             </section>
           ))}
         </div>
-        <TabBar rootKey={root.key} at={root.route.name} z={barZ} covered={firstSheet >= 0} hasOverlays={stack.length > 1} tab={tab} onTop={backTo} />
+        <TabBar rootKey={root.key} at={root.route.name} z={barZ} hasOverlays={stack.length > 1} tab={tab} onTop={backTo} />
         {shown.map((r, i) => {
           const z = 20 + i * 2;
           const h = handlersFor(r.key);
@@ -250,7 +245,6 @@ const TabBar = memo(function TabBar({
   rootKey,
   at,
   z,
-  covered,
   hasOverlays,
   tab,
   onTop,
@@ -258,7 +252,6 @@ const TabBar = memo(function TabBar({
   rootKey: number;
   at: Route["name"];
   z: number;
-  covered: boolean;
   hasOverlays: boolean;
   tab: (route: TabRoute) => void;
   onTop: (key: number) => void;
@@ -273,12 +266,6 @@ const TabBar = memo(function TabBar({
     { id: "library", label: "My Polarity", glyph: <Avatar id={me?.avatar ?? "guest"} className="ph-bar-avatar" /> },
   ];
   const index = items.findIndex((i) => i.id === at);
-  const links = useMemo(
-    (): NavLink[] => items.map((i) => ({ route: { name: i.id }, label: i.label, icon: i.id === "library" ? "person.crop.circle" : undefined })),
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-    [animeEnabled],
-  );
-  useNativeTabs(links, covered);
   return (
     <nav className="ph-bar" style={{ zIndex: z, "--n": items.length, "--at": Math.max(0, index) } as CSSProperties} aria-label="Sections">
       <span className="ph-bar-lens" data-hidden={index < 0 || undefined} aria-hidden />

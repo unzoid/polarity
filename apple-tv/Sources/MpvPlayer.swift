@@ -1,9 +1,10 @@
 import AVFoundation
 import Foundation
 import Libmpv
+import PolarKit
 
 /// One audio or subtitle track of what's playing, as mpv lists it.
-struct Track: Identifiable, Hashable {
+struct Track: Identifiable, Hashable, Sendable {
     let id: Int64
     /// "audio" or "sub".
     let kind: String
@@ -112,12 +113,10 @@ final class MpvPlayer: ObservableObject {
         handle = nil
         video?.invalidate()
         mpv_set_wakeup_callback(h, nil, nil)
-        let pump = self.pump
+        let box = MpvTeardownBox(handle: h, pump: self.pump)
         self.pump = nil
         DispatchQueue.global(qos: .utility).async {
-            pump?.takeUnretainedValue().stop()
-            mpv_terminate_destroy(h)
-            pump?.release()
+            box.teardown()
         }
         try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
     }
@@ -197,8 +196,20 @@ final class MpvPlayer: ObservableObject {
     }
 }
 
+/// Wraps non-Sendable C pointers for off-main-thread mpv teardown under Swift 6.
+private struct MpvTeardownBox: @unchecked Sendable {
+    let handle: OpaquePointer
+    let pump: Unmanaged<EventPump>?
+
+    func teardown() {
+        pump?.takeUnretainedValue().stop()
+        mpv_terminate_destroy(handle)
+        pump?.release()
+    }
+}
+
 /// What the player's state takes from mpv's events.
-enum PlayerEvent {
+enum PlayerEvent: Sendable {
     case position(Double)
     case duration(Double)
     case paused(Bool)

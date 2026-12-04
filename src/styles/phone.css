@@ -18,13 +18,7 @@
   --tabbar-h: calc(var(--ph-bar-h) + var(--ph-bar-bottom) + 12px);
   --nav-h: calc(56px + var(--safe-top));
   background: var(--bg);
-  &[data-native-tabs] {
-    --ph-bar-h: 0px;
-    --ph-bar-bottom: var(--tabbar-h);
-    --tabbar-h: var(--safe-bottom);
-  }
 }
-:root[data-native-tabs] .ph-bar,
 :root[data-phone-ui] :is(.ph-scroll, .ph-strip, .ph-chips, .ps-scroll, .ps-tabs, .ps-seasons, .ps-ep-strip, .ph-list-scroll, .ph-src-scroll, .ph-src-filters, .sheet-body, .menu, .page, .scroll, .row-track, .row-viewport, .t3s-body, .fms-scroll)::-webkit-scrollbar {
   display: none;
 }

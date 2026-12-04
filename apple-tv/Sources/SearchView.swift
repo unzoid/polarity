@@ -1,12 +1,13 @@
+import PolarKit
 import SwiftUI
 
 /// Home's link to the tvOS Smart Search v2 screen.
 struct SearchPage: Hashable {}
 
-/// Native Apple TV Smart Search v2:
+/// Native Apple TV Smart Search v2 routed through `PolarClient`:
 /// - Remote/Siri-friendly `.searchable` + one-tap Vibe Prompts & Quick Constraint pills.
-/// - Independent Phase A (`core.smartSearchV2`, instant local results) + Phase B
-///   (`core.hydrateSmartHits` strictly in-place for semantic/filter/pivot queries, or `core.search`
+/// - Independent Phase A (`client.smartSearchV2`, instant local results) + Phase B
+///   (`client.hydrateSmartHits` strictly in-place for semantic/filter/pivot queries, or `client.search`
 ///   when `shouldFetchLiveText` is true).
 struct SearchView: View {
     @EnvironmentObject private var library: Library
@@ -94,7 +95,7 @@ struct SearchView: View {
         }
         .task(id: "\(trimmedQuery)|\(excludedSignalIDs.joined(separator: ","))|\(activePivot?.anchorId ?? "")") {
             let trimmed = trimmedQuery
-            guard hasQuery, let core = library.core else {
+            guard hasQuery, let client = library.client else {
                 smartOutput = nil
                 liveResults = nil
                 hydratedById = [:]
@@ -120,7 +121,7 @@ struct SearchView: View {
                 hideUnrated: false,
                 pivot: pivotReq
             )
-            let out = await core.smartSearchV2(req: req)
+            let out = await client.smartSearchV2(req: req)
             guard !Task.isCancelled else { return }
 
             smartOutput = out
@@ -137,7 +138,7 @@ struct SearchView: View {
                     )
                 }
                 if !hydrateReq.isEmpty {
-                    let upgraded = await core.hydrateSmartHits(ids: hydrateReq)
+                    let upgraded = await client.hydrateSmartHits(ids: hydrateReq)
                     if !Task.isCancelled {
                         var map = hydratedById
                         for c in upgraded { map[c.id] = c }
@@ -147,7 +148,7 @@ struct SearchView: View {
             } else {
                 try? await Task.sleep(for: .milliseconds(160))
                 guard !Task.isCancelled else { return }
-                liveResults = await core.search(query: trimmed)
+                liveResults = try? await client.search(query: trimmed)
             }
         }
     }
@@ -266,7 +267,7 @@ struct SearchView: View {
                 TvShelf(title: "More Matches") {
                     ForEach(liveExtraCards, id: \.id) { card in
                         NavigationLink(value: card) {
-                            PosterCard(card: card)
+                            TvPosterCard(card: card)
                         }
                         .buttonStyle(.borderless)
                     }
@@ -302,7 +303,7 @@ private struct TvSmartCard: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
-            Artwork(url: card.poster, label: card.name)
+            TvArtwork(url: card.poster, label: card.name)
                 .frame(width: 240, height: 360)
                 .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
             Text(card.name)

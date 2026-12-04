@@ -1,8 +1,7 @@
 import type { Locator, Page } from "@playwright/test";
 import { boxOf, closeWith, expect, test, wakeControls } from "./fixtures";
 
-// Netflix-style desk layout (src/desk).
-test.use({ desk: true });
+// Desktop layout (src/desk).
 
 const sections = (app: Page) => app.getByRole("navigation", { name: "Sections" });
 const sectionBtn = (app: Page, name: string) => sections(app).getByRole("button", { name });

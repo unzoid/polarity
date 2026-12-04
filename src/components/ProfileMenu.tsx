@@ -11,7 +11,7 @@ import { friendsAvailable, setFriendsOpen } from "../lib/friends";
 import { canOpenFiles, setOpenFilesOpen } from "../lib/localFiles";
 import { useSettings } from "../lib/net";
 import { closePartySurface, getParty, leaveParty, partyAvailable, setJoinPartyOpen, usePartySurface } from "../lib/party";
-import { anchorOf, buildChannel, nativeDialogsAvailable, showNativeDialog, type DialogAction } from "../lib/platform";
+import { buildChannel } from "../lib/platform";
 import { useNavigation, useRouter } from "../lib/router";
 import { closeSettings, openSettings, useSettingsOverlay } from "../lib/settings";
 import { canPreloadChunks, lazyNamed, prefersReducedMotion, useDismiss, useFormFactor, whenIdle } from "../lib/ui";
@@ -79,25 +79,6 @@ export function ProfileMenu({ trigger = true }: { trigger?: boolean } = {}) {
       : buildChannel === "dev"
         ? [{ id: "connect-database", label: "Connect a Database…", icon: <Profile />, run: () => openSettings("advanced"), stay: true }]
         : [];
-
-  if (nativeDialogsAvailable && !phone) {
-    const groups = [[...profiles, ...manage], actions, session];
-    const choices = groups.flat();
-    return (
-      <button
-        type="button" className="navbar-profile pressable" aria-label={profileAria(name, badgeCount)} aria-haspopup="menu"
-        onClick={(e) => {
-          const list = groups.flatMap((g, i) => g.map((c): DialogAction => ({ id: c.id, label: c.count ? `${c.label} (${c.count})` : c.label, style: "default", group: i })));
-          showNativeDialog({ kind: "menu", title: me ? name : `${name} · Not signed in`, anchor: anchorOf(e.currentTarget), actions: list })
-            .then((picked) => choices.find((c) => c.id === picked)?.run())
-            .catch(warnFailed("profile menu"));
-        }}
-      >
-        <Avatar id={avatar} />
-        {badgeCount > 0 && <span className="navbar-profile-badge" aria-hidden />}
-      </button>
-    );
-  }
 
   const status = me ? undefined : !account.enabled && buildChannel === "dev" ? "No database connected" : "Not signed in";
   const props: MenuProps = { name, avatar, me, meLocked: me ? hasPin(me) : false, badgeCount, status, profiles, manage: manage[0], groups: [actions, session] };

@@ -1,4 +1,4 @@
-//! macOS and iOS: UserNotifications through src/apple/notes.m. Answers come back on the
+//! macOS: UserNotifications through src/apple/notes.m. Answers come back on the
 //! centre's own queue, through a callback carrying the sender they're for.
 
 use super::{clicked, Note, Permission};
@@ -12,8 +12,6 @@ extern "C" {
     fn polar_notes_permission(ctx: *mut c_void, done: Done);
     fn polar_notes_request(ctx: *mut c_void, done: Done);
     fn polar_notes_show(id: *const c_char, title: *const c_char, body: *const c_char, payload: *const c_char);
-    #[cfg(target_os = "ios")]
-    fn polar_notes_plan(json: *const c_char);
 }
 
 pub fn start() {
@@ -52,17 +50,6 @@ fn c(text: &str) -> CString {
 pub async fn show(note: Note) -> Result<(), String> {
     let (id, title, body, payload) = (c(&note.id), c(&note.title), c(&note.body), c(&note.payload));
     unsafe { polar_notes_show(id.as_ptr(), title.as_ptr(), body.as_ptr(), payload.as_ptr()) };
-    Ok(())
-}
-
-#[cfg(target_os = "ios")]
-pub async fn plan(notes: Vec<super::PlannedNote>) -> Result<(), String> {
-    let list: Vec<serde_json::Value> = notes
-        .into_iter()
-        .map(|n| serde_json::json!({ "id": n.id, "title": n.title, "body": n.body, "payload": n.payload, "at": n.at }))
-        .collect();
-    let json = c(&serde_json::Value::Array(list).to_string());
-    unsafe { polar_notes_plan(json.as_ptr()) };
     Ok(())
 }
 

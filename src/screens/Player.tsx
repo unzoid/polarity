@@ -30,7 +30,7 @@ import { useDeskUi } from "../desk/mode";
 import { DeskPlayerChrome, type DeskPlayerChromeProps } from "../desk/DeskPlayerChrome";
 import { DeskPlayerSheets, type DeskPlayerSheetsProps } from "../desk/DeskPlayerSheets";
 import { DeskPartyPanel } from "../desk/DeskParty";
-import { anchorOf, appWindow, canEmbedOtherSites, isDesktop, isMac, isTvDevice, keepScreenOn, nativeDialogsAvailable, os, setImmersive, showNativeDialog } from "../lib/platform";
+import { appWindow, canEmbedOtherSites, isDesktop, isMac, isTvDevice, keepScreenOn, os, setImmersive } from "../lib/platform";
 import { memo, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { BackButton } from "../components/BackButton";
 import { Img } from "../components/Img";
@@ -101,7 +101,7 @@ import { SkipTransport } from "../components/player/SkipTransport";
 import { useTracks, type TrackOption } from "../components/player/useTracks";
 import { useKeyboardFocus } from "../components/player/useKeyboardFocus";
 import { usePinch } from "../components/player/usePinch";
-import { pickedSpeed, speedLabel, speedMenu } from "../components/player/nativeMenus";
+const speedLabel = (rate: number) => (rate === 1 ? "1x (Normal)" : `${rate}x`);
 import {
   DEFAULT_SUBTITLE_STYLE,
   SubtitlePreview,
@@ -499,8 +499,6 @@ export function Player({
     if (lastSurface.current === "panel" && partySurface !== "panel") setOptions((o) => (o === "party" ? null : o));
     lastSurface.current = partySurface;
   }, [partySurface]);
-  // iOS's own menu is up (Speed, Subtitles & Audio): the controls stay while it is.
-  const [nativeMenu, setNativeMenu] = useState(false);
   const updateSettings = useUpdateSettings();
   const updateSettingsMutate = updateSettings.mutate;
   const rememberSpeed = !!settings?.rememberSpeed;
@@ -642,7 +640,7 @@ export function Player({
   const chromeVisible =
     !touchLock.locked &&
     !hold.held &&
-    (chrome.visible || scrubbing || !!options || nativeMenu || moreOpen || !ready || !started || airplay.casting || !!chromecast.casting);
+    (chrome.visible || scrubbing || !!options || moreOpen || !ready || !started || airplay.casting || !!chromecast.casting);
   // YouTube's bar (#384) collapses once the video has played, and says what the party's hold says once it lasts.
   const [ytPlayed, setYtPlayed] = useState(false);
   useEffect(() => {
@@ -1300,22 +1298,7 @@ export function Player({
     setOptionsByKey(true);
     setOptions((open) => (open === o ? null : o));
   }, []);
-  // A tap on Speed: on iOS the system's menu from the button (nativeMenus.ts), elsewhere the picker. Every other
-  // button, Subtitles & Audio included (#465), opens the app's own panel everywhere.
-  const openOptions = useCallback(
-    (o: OptionsKind, from: Element) => {
-      if (!nativeDialogsAvailable || o !== "speed") return setOptions(o);
-      setNativeMenu(true);
-      showNativeDialog({ ...speedMenu(SPEEDS, rate), anchor: anchorOf(from) })
-        .then((id) => {
-          const r = pickedSpeed(id);
-          if (r != null && r !== rate) setRate(r);
-        })
-        .catch(warnFailed("menu"))
-        .finally(() => setNativeMenu(false));
-    },
-    [rate, setRate],
-  );
+  const openOptions = useCallback((o: OptionsKind) => setOptions(o), []);
   // The page underneath has the keyboard already while the player fades out; the torrent notice has it while it's up.
   const torrentNotice = source.state.status === "notice";
   usePlayerKeyboard(
@@ -2415,7 +2398,7 @@ export function Player({
         ended={ended}
         buffering={buffering}
         controls={chromeVisible}
-        layer={!!options || moreOpen || nativeMenu || !!sourceMenu || torrentNotice || sleep.warning || sleep.asleep}
+        layer={!!options || moreOpen || !!sourceMenu || torrentNotice || sleep.warning || sleep.asleep}
         nextUp={showNextUp}
         hasNotice={!!notice}
         casting={castingAway}

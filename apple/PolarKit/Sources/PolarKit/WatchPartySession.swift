@@ -197,7 +197,11 @@ public final class WatchPartySession {
     }
 
     public func partyLog() -> String {
+        #if os(tvOS)
+        client?.partyLog(about: ["Platform: tvOS/SwiftUI"]) ?? "Not in a watch party."
+        #else
         client?.partyLog(about: ["Platform: iOS/SwiftUI"]) ?? "Not in a watch party."
+        #endif
     }
 
     // MARK: - Player Follower Attachment

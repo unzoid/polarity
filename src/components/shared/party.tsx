@@ -16,8 +16,7 @@ import {
   type PartySurface,
   type RoomRules,
 } from "../../lib/party";
-import { warnFailed } from "../../lib/errors";
-import { anchorOf, osName, shareNatively } from "../../lib/platform";
+import { osName } from "../../lib/platform";
 import { useRouter } from "../../lib/router";
 import { useLayer } from "../../lib/ui";
 import { appVersion } from "../../lib/updater";
@@ -27,9 +26,6 @@ import { Switch } from "../ui/Switch";
 import { KnockNote, useJoinParty, useWatchLink } from "../party/PartyUI";
 
 export type PartyMe = Pick<Member, "name" | "avatar">;
-
-export const shareInvite = (invite: string, el: HTMLElement) =>
-  void shareNatively({ text: invite, anchor: anchorOf(el) }).catch(warnFailed("share sheet"));
 
 export function usePartySurface(name: PartySurface, open: boolean) {
   useEffect(() => {

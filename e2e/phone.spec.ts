@@ -46,11 +46,6 @@ async function openSettingsPage(app: Page, section: string) {
   await expect(settings).toHaveAccessibleName(section);
   return settings;
 }
-const swipeBack = (app: Page) =>
-  app.evaluate(() => {
-    const send = (window as unknown as { __polarFakeBackSwipe: (s: object) => void }).__polarFakeBackSwipe, w = window.innerWidth;
-    for (const [phase, x] of [["begin", 4], ["move", w * 0.6], ["end", w * 0.6]] as const) send({ phase, x, width: w, velocity: 0 });
-  });
 
 type Insets = { top: number; right: number; bottom: number; left: number };
 const insets = (page: Page, i: Insets) =>
@@ -307,9 +302,9 @@ test.describe("on a tablet", () => {
     await expect(app.locator("html")).toHaveAttribute("data-form", "tablet");
     const tablet = { top: 24, right: 0, bottom: 20, left: 0 };
     await insets(app, tablet);
-    await tapBtn(app.locator(".navbar"), "Movies");
+    await tapBtn(bar(app), "Movies");
     await card(app, "The Glass Orchard").tap();
-    await tapBtn(app, "Play");
+    await tapBtn(app.getByRole("dialog", { name: "The Glass Orchard" }), "Play");
     const player = await expectPlayer(app);
     await expect(player).toHaveAttribute("data-chrome", "false");
     await player.tap({ position: { x: 200, y: 300 } });
@@ -467,16 +462,6 @@ test.describe("on an iPhone", () => {
     expect(await torrentOpens(app)).toBe(0);
   });
 
-  test("the back swipe on a settings page goes to the list; on the list it leaves Settings for the profiles (#455)", async ({ app }) => {
-    const settings = await openSettingsPage(app, "Add-ons");
-    await expect(settings.locator(".t3s-header .t3s-ghost")).toHaveCount(0);
-    await swipeBack(app);
-    await expect(settings.getByRole("button", { name: "Add-ons", exact: true })).toBeVisible();
-    await expect(settings).toHaveAccessibleName(/^Settings/);
-    await swipeBack(app);
-    await expect(settings).toHaveCount(0);
-  });
-
   test("Subtitles & Audio opens the app's own panel, fitted to the phone, not an iOS menu (#465)", async ({ app }) => {
     await playFilm(app);
     await expectPlayer(app);
@@ -491,10 +476,9 @@ test.describe("on an iPhone", () => {
     expect(await fitsWidth(app)).toBe(true);
   });
 
-  test("the phone shell's places are iOS's own tab bar, and its drawn bar steps aside", async ({ app }) => {
-    await expect(app.locator("html")).toHaveAttribute("data-native-tabs", "true");
-    await expect(app.locator(".ph-bar")).toBeHidden();
-    await expect(bar(app)).toHaveAttribute("data-fake-native", "");
+  test("the phone shell renders its web tab bar without Tauri-iOS native-tab shims", async ({ app }) => {
+    await expect(app.locator("html")).not.toHaveAttribute("data-native-tabs", "true");
+    await expect(app.locator(".ph-bar")).toBeVisible();
     await expect(bar(app).getByRole("button")).toHaveText(["Home", "Search", "Anime", "My Polarity"]);
     await expect(bar(app).getByRole("button", { name: "Home", exact: true })).toHaveAttribute("aria-current", "page");
     await tapBar(app, "Search");
@@ -531,27 +515,6 @@ test.describe("on an iPhone", () => {
     for (let i = 1; i <= 10; i++) await app.mouse.move(x, y + (height * 0.9 * i) / 10);
     await app.mouse.up();
     await expect(sheet).toHaveCount(0);
-  });
-});
-
-test.describe("on an iPhone, Back by swiping", () => {
-  test.use({ userAgent: IPHONE_UA });
-
-  test("the swipe in from the edge closes a title's sheet (#451)", async ({ app }) => {
-    const sheet = await openTitle(app, "glass orchard", "The Glass Orchard");
-    await swipeBack(app);
-    await expect(sheet).toHaveCount(0);
-    await expect(app.getByRole("heading", { level: 1, name: "Search" })).toBeVisible();
-  });
-
-  test("over the Sources overlay the swipe closes it and leaves the title where it is (#451)", async ({ app }) => {
-    const title = await openTitle(app, "glass orchard", "The Glass Orchard");
-    await tapBtn(title.locator(".ps-actions"), "Sources");
-    const overlay = app.locator(".ph-sources-overlay");
-    await expect(overlay).toBeVisible();
-    await swipeBack(app);
-    await expect(overlay).toHaveCount(0);
-    await expect(title).toBeVisible();
   });
 });
 

@@ -1,10 +1,12 @@
 import Foundation
+import PolarKit
 import SwiftUI
 
-/// Threshold at which a video counts as watched (matches `WATCHED` in `crates/ffi/src/lib.rs`).
+/// Threshold at which a video counts as watched (matches `PolarWatched.threshold` default).
 private let watchedThreshold = 0.92
 
-/// A title page: vibrant top-trailing backdrop, logo/title, facts, credits and Play/Resume CTA; seasons and episodes for a show.
+/// A title page: vibrant top-trailing backdrop, logo/title, facts, credits, Play/Resume + My Library CTA;
+/// seasons and episodes for a show.
 struct TitleView: View {
     let card: Card
     @EnvironmentObject private var library: Library
@@ -37,7 +39,7 @@ struct TitleView: View {
     @ViewBuilder
     private var backdrop: some View {
         if let bg = (title?.card ?? card).background, !bg.isEmpty {
-            Artwork(url: bg, label: "")
+            TvArtwork(url: bg, label: "")
                 .frame(width: 1380, height: 840)
                 .mask {
                     LinearGradient(
@@ -67,6 +69,7 @@ struct TitleView: View {
 
     private var header: some View {
         let shown = title?.card ?? card
+        let saved = library.isSaved(shown.id)
         return VStack(alignment: .leading, spacing: 20) {
             heading(of: shown)
             let factLine = facts(of: shown)
@@ -80,13 +83,23 @@ struct TitleView: View {
             }
             if let title {
                 credits(of: title, kind: shown.kind)
-                if title.episodes.isEmpty {
-                    NavigationLink(value: moviePlaying) {
-                        Label(resumeLabel(for: progress[card.id]), systemImage: "play.fill")
+                HStack(spacing: 24) {
+                    if title.episodes.isEmpty {
+                        NavigationLink(value: moviePlaying) {
+                            Label(resumeLabel(for: progress[card.id]), systemImage: "play.fill")
+                        }
+                    } else if let target = upNextTarget(in: title, progress: progress) {
+                        NavigationLink(value: target.playing) {
+                            Label(target.label, systemImage: "play.fill")
+                        }
                     }
-                } else if let target = upNextTarget(in: title, progress: progress) {
-                    NavigationLink(value: target.playing) {
-                        Label(target.label, systemImage: "play.fill")
+                    Button {
+                        library.toggleSaved(card: title.card)
+                    } label: {
+                        Label(
+                            saved ? "In Library" : "Add to Library",
+                            systemImage: saved ? "bookmark.fill" : "bookmark"
+                        )
                     }
                 }
             } else if problem == nil {
@@ -172,9 +185,9 @@ struct TitleView: View {
     }
 
     private func load() async {
-        guard let core = library.core, title == nil else { return }
+        guard let client = library.client, title == nil else { return }
         do {
-            title = try await core.title(kind: card.kind, id: card.id)
+            title = try await client.meta(kind: card.kind, id: card.id)
         } catch {
             problem = "This title's details couldn't be loaded: \(error.localizedDescription)"
         }
@@ -182,8 +195,8 @@ struct TitleView: View {
     }
 
     private func reloadProgress() {
-        guard let core = library.core else { return }
-        let updated = Dictionary(core.progressFor(metaId: card.id).map { ($0.videoId, $0) }, uniquingKeysWith: { a, _ in a })
+        guard let client = library.client else { return }
+        let updated = Dictionary(client.progressFor(metaId: card.id).map { ($0.videoId, $0) }, uniquingKeysWith: { a, _ in a })
         progress = updated
         if !userPickedSeason, let title, let target = upNextTarget(in: title, progress: updated) {
             season = target.episode.season
@@ -207,6 +220,7 @@ struct SeriesTarget {
     let label: String
 }
 
+@MainActor
 func upNextTarget(in title: Title, progress: [String: Resume]) -> SeriesTarget? {
     guard !title.episodes.isEmpty else { return nil }
     let regular = title.episodes.filter { $0.season > 0 }
@@ -275,41 +289,46 @@ func resumeLabel(for resume: Resume?) -> String {
     resumeAt(resume) > 0 ? "Resume" : "Play"
 }
 
-private let releaseIsoFractionalFormatter: ISO8601DateFormatter = {
-    let f = ISO8601DateFormatter()
-    f.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-    return f
-}()
+@MainActor
+private enum ReleaseDateParser {
+    static let isoFractional: ISO8601DateFormatter = {
+        let f = ISO8601DateFormatter()
+        f.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        return f
+    }()
 
-private let releaseIsoFormatter: ISO8601DateFormatter = {
-    let f = ISO8601DateFormatter()
-    f.formatOptions = [.withInternetDateTime]
-    return f
-}()
+    static let iso: ISO8601DateFormatter = {
+        let f = ISO8601DateFormatter()
+        f.formatOptions = [.withInternetDateTime]
+        return f
+    }()
 
-private let releaseLocalDayFormatter: DateFormatter = {
-    let f = DateFormatter()
-    f.locale = Locale(identifier: "en_US_POSIX")
-    f.timeZone = .autoupdatingCurrent
-    f.dateFormat = "yyyy-MM-dd"
-    return f
-}()
+    static let localDay: DateFormatter = {
+        let f = DateFormatter()
+        f.locale = Locale(identifier: "en_US_POSIX")
+        f.timeZone = .autoupdatingCurrent
+        f.dateFormat = "yyyy-MM-dd"
+        return f
+    }()
 
-private func parseReleaseDate(_ raw: String?) -> Date? {
-    guard let raw = raw?.trimmingCharacters(in: .whitespacesAndNewlines), !raw.isEmpty else { return nil }
-    if let d = releaseIsoFractionalFormatter.date(from: raw) { return d }
-    if let d = releaseIsoFormatter.date(from: raw) { return d }
-    return releaseLocalDayFormatter.date(from: String(raw.prefix(10)))
+    static func parse(_ raw: String?) -> Date? {
+        guard let raw = raw?.trimmingCharacters(in: .whitespacesAndNewlines), !raw.isEmpty else { return nil }
+        if let d = isoFractional.date(from: raw) { return d }
+        if let d = iso.date(from: raw) { return d }
+        return localDay.date(from: String(raw.prefix(10)))
+    }
 }
 
+@MainActor
 private func isEpisodeReleased(_ episode: Episode) -> Bool {
-    guard let date = parseReleaseDate(episode.released) else { return true }
+    guard let date = ReleaseDateParser.parse(episode.released) else { return true }
     return date <= Date()
 }
 
+@MainActor
 private func formattedRelease(_ raw: String?) -> String? {
     guard let raw = raw?.trimmingCharacters(in: .whitespacesAndNewlines), !raw.isEmpty else { return nil }
-    if let date = parseReleaseDate(raw) {
+    if let date = ReleaseDateParser.parse(raw) {
         return date.formatted(date: .abbreviated, time: .omitted)
     }
     return raw
@@ -345,7 +364,7 @@ struct EpisodeRow: View {
     var body: some View {
         let watched = isWatched(resume)
         HStack(alignment: .top, spacing: 28) {
-            Artwork(url: episode.thumbnail, label: "\(episode.episode)")
+            TvArtwork(url: episode.thumbnail, label: "\(episode.episode)")
                 .frame(width: 320, height: 180)
                 .overlay(alignment: .bottom) {
                     if let resume, resume.duration > 0, resume.position > 0, !watched {

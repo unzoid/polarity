@@ -1,12 +1,12 @@
 //! Bounded TTL cache with singleflight request coalescing for upstream enrichers
-//! (`ratings`, `episode_ratings`, `trailers`, `introdb`, `seekr`, `streamcheck`).
+//! (`episode_ratings`, `trailers`).
 //!
 //! Concurrent misses for the same key share a single upstream future via a
 //! `Weak<tokio::sync::OnceCell<_>>`, errors are never cached, and capacity is
 //! strictly bounded so long sessions never leak memory.
 
 use std::collections::HashMap;
-use std::hash::{Hash, Hasher};
+use std::hash::Hash;
 use std::sync::{Arc, Mutex, Weak};
 use std::time::{Duration, Instant};
 
@@ -118,19 +118,6 @@ impl<K: Eq + Hash + Clone, V: Clone> SingleflightCache<K, V> {
         match self.get_or_try_fetch::<std::convert::Infallible, _, _>(key, || async { Ok(fetch().await) }).await {
             Ok(v) => v,
             Err(never) => match never {},
-        }
-    }
-}
-
-/// Non-cryptographic fingerprint of an optional API key so cache keys change immediately when
-/// a user fixes or swaps a key, without keeping raw keys in memory maps.
-pub fn key_fingerprint(key: Option<&str>) -> u64 {
-    match key {
-        None => 0,
-        Some(k) => {
-            let mut h = std::collections::hash_map::DefaultHasher::new();
-            k.hash(&mut h);
-            h.finish() | 1
         }
     }
 }

@@ -1,5 +1,4 @@
-//! What crosses to Swift: plain records made from the core's types, with only
-//! what the Apple TV app shows or plays.
+//! What crosses to Swift: plain UniFFI records made from the core's types.
 
 use polar_addon::{Meta, MetaPreview, RankedStream, Video};
 use polar_library::Progress;
@@ -24,15 +23,6 @@ impl From<MetaPreview> for Card {
     fn from(m: MetaPreview) -> Self {
         map_struct!(m => Self { id, name, poster, background, logo, release_info; kind: m.ty, rating: m.imdb_rating })
     }
-}
-
-/// One shelf on Home.
-#[derive(Debug, Clone, PartialEq, uniffi::Record)]
-pub struct Row {
-    /// Stable across loads: `index/<kind>/<catalog>` or `addon/<n>/<kind>/<catalog>`.
-    pub key: String,
-    pub title: String,
-    pub cards: Vec<Card>,
 }
 
 /// One episode of a show.
@@ -150,28 +140,7 @@ fn headers_of(stream: &polar_addon::Stream) -> Vec<Header> {
     polar_player::headers::playback_headers(&asked).into_iter().map(|(name, value)| Header { name, value }).collect()
 }
 
-/// The answer to a sources request.
-#[derive(Debug, Clone, PartialEq, uniffi::Record)]
-pub struct Sources {
-    /// Best first; the first one not `other_episode` is the one to play.
-    pub sources: Vec<Source>,
-    /// Add-ons asked, whatever they answered: none means no add-on serves this title.
-    pub asked: Vec<String>,
-    /// Add-ons that failed or timed out.
-    pub failed: Vec<String>,
-}
-
-/// An installed add-on, as its manifest describes it.
-#[derive(Debug, Clone, PartialEq, uniffi::Record)]
-pub struct Addon {
-    pub url: String,
-    pub name: String,
-    pub streams: bool,
-    /// Home rows it adds (catalogs that need nothing typed in).
-    pub rows: u32,
-}
-
-/// Where someone got to in one video, kept on the TV.
+/// Where someone got to in one video.
 #[derive(Debug, Clone, PartialEq, uniffi::Record)]
 pub struct Resume {
     /// The title's id.

@@ -1,13 +1,11 @@
 import { useEffect, useState, type ButtonHTMLAttributes } from "react";
-import { warnFailed } from "../lib/errors";
-import { anchorOf, nativeDialogsAvailable, showNativeDialog } from "../lib/platform";
 import { iconLength } from "./icons";
 import { IconButton } from "./ui/Button";
 import { Tip } from "./ui/Tooltip";
 
 const DISARM_AFTER = 3000;
 
-export function useConfirmDelete(onConfirm: () => void, action = "Delete") {
+export function useConfirmDelete(onConfirm: () => void, _action = "Delete") {
   const [armed, setArmed] = useState(false);
 
   useEffect(() => {
@@ -18,16 +16,7 @@ export function useConfirmDelete(onConfirm: () => void, action = "Delete") {
 
   const props: ButtonHTMLAttributes<HTMLButtonElement> & { "data-armed"?: true } = {
     "data-armed": armed || undefined,
-    onClick: (e) => {
-      if (!nativeDialogsAvailable) return armed ? onConfirm() : setArmed(true);
-      showNativeDialog({
-        kind: "sheet",
-        actions: [{ id: "delete", label: action, style: "destructive" }, { id: "cancel", label: "Cancel", style: "cancel" }],
-        anchor: anchorOf(e.currentTarget),
-      })
-        .then((picked) => picked === "delete" && onConfirm())
-        .catch(warnFailed("delete confirmation"));
-    },
+    onClick: () => (armed ? onConfirm() : setArmed(true)),
     onBlur: () => setArmed(false),
     onKeyDown: (e) => {
       if (e.key === "Escape" && armed) {

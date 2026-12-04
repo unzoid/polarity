@@ -1,6 +1,7 @@
+import PolarKit
 import SwiftUI
 
-/// Polarity for Apple TV: a native app on the shared core (`crates/ffi`, through `PolarCore.swift`).
+/// Polarity for Apple TV: a native SwiftUI app unified onto `PolarKit` (`PolarClient`).
 @main
 struct PolarityTVApp: App {
     @StateObject private var library: Library

@@ -13,6 +13,7 @@
 //! - [`logfile`]: the app's log file, kept to a size.
 //! - [`keychain`]: how a secret of any size is laid out in the system's keychain.
 //! - [`vault`]: API keys and add-on links kept in the keychain instead of the data file.
+//! - [`sqlite`]: embedded SQLite WAL store, persistent metadata TTL cache, op-log, and JSON importer.
 
 #[cfg(test)]
 mod contract;
@@ -26,10 +27,12 @@ pub mod moved;
 pub mod opened;
 pub mod saver;
 pub mod space;
+pub mod sqlite;
 pub mod sync;
 pub mod vault;
 
 pub use display::{Display, Untitled};
 pub use identity::{Aliases, AnimeLink};
 pub use space::{Dirty, LibraryItem, Progress, Space};
+pub use sqlite::{ImportReport, SqliteError, SqliteStore, SyncOpRow};
 pub use sync::{Changes, Pushed, SyncLibraryItem};

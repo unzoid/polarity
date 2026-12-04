@@ -1,5 +1,5 @@
 //! UniFFI v1 [`PolarClient`] backed by [`polar_app::AppCore`] with foreign Keychain and event
-//! callbacks for the native iOS/iPadOS (and future tvOS) SwiftUI apps.
+//! callbacks for the native iOS, iPadOS, and tvOS SwiftUI apps (`PolarKit`).
 
 use std::collections::HashMap;
 use std::path::PathBuf;

@@ -1,11 +1,10 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode, type RefObject } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from "react";
 import { AccountFullToast } from "../AccountFullToast";
 import { CardMenuHost } from "../CardMenu";
 import { ControllerHud } from "../ControllerHud";
 import { HiddenTitleToast } from "../HiddenTitleToast";
 import { Img } from "../Img";
 import { LockedKeysToast } from "../LockedKeysToast";
-import { useNativeSwipe } from "../NativeBack";
 import { OpenFilesHost } from "../OpenFiles";
 import { PlayerLayer } from "../PlayerLayer";
 import { SecretsSyncToast } from "../SecretsSyncToast";
@@ -15,11 +14,11 @@ import { ErrorBoundary } from "../ui/ErrorBoundary";
 import { UpdateToast, WhatsNewSheet } from "../Updates";
 import { SeriesPickToast } from "../anime/SeriesPickToast";
 import { useCalendar } from "../../lib/catalog";
-import { leaveApp, systemBack } from "../../lib/platform";
+import { leaveApp } from "../../lib/platform";
 import { rootTab, useNavigation, type Entry, type Route, type TabRoute } from "../../lib/router";
-import { actionFor, isSettingsOpen, useSettingsOverlay } from "../../lib/settings";
+import { actionFor, isSettingsOpen } from "../../lib/settings";
 import type { Settings } from "../../lib/types";
-import { cardArtUrl, dismissDepth, onDismissDepth, pressEscape, systemBackAction, useSystemBack, type pageDrag } from "../../lib/ui";
+import { cardArtUrl, dismissDepth, pressEscape, systemBackAction, useSystemBack, type pageDrag } from "../../lib/ui";
 import { OPEN_MS, OPEN_OMEGA, reduced, samples } from "../../phone/motion";
 import { takeOrigin, type Origin } from "../../phone/origin";
 
@@ -111,20 +110,13 @@ export function useShellSystemBack({ playing, stack, tab, drag }: { playing: boo
   const open = () => playing || isSettingsOpen() || dismissDepth() > 0;
   useSystemBack(
     () => {
-      const action = systemBackAction({ open: open(), pushed: stack.length - 1, atHome: rootTab(stack).name === "home", swipe: systemBack === "swipe" });
+      const action = systemBackAction({ open: open(), pushed: stack.length - 1, atHome: rootTab(stack).name === "home", swipe: false });
       if (action === "escape") pressEscape();
       else if (action === "home") tab({ name: "home" });
       else if (action === "leave") void leaveApp();
     },
     () => (drag && !open() ? drag : undefined),
   );
-}
-
-export function ShellNativeSwipe({ active, trackSettings = false }: { active: boolean; trackSettings?: boolean }) {
-  const layers = useSyncExternalStore(onDismissDepth, dismissDepth);
-  const settingsOpen = useSettingsOverlay().open;
-  useNativeSwipe(active || (trackSettings && settingsOpen) || layers > 0);
-  return null;
 }
 
 export function shellCardAttrs(settings: Settings | undefined, includeDesktopCards = true) {

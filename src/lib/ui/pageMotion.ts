@@ -1,9 +1,10 @@
 import { useEffect, useState } from "react";
 import type { Entry, TabRoute } from "../router";
-import { tabId } from "../navTabs";
 import { warmCardGhost } from "./cardGhost";
 import { CARD_CLOSE_MS, CARD_OPEN_MS } from "./cardMotion";
 import { prefersReducedMotion } from "./reducedMotion";
+
+const tabId = (route: TabRoute): string => (route.name === "discover" ? `discover:${route.type}` : route.name);
 
 const ORDER = ["home", "discover:series", "discover:movie", "anime", "library", "calendar", "search"];
 const PHONE_SETTLE = { tab: 420, fade: 220, push: 340, cardOpen: CARD_OPEN_MS + 20, cardClose: CARD_CLOSE_MS + 20 };

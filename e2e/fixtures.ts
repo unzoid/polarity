@@ -1,11 +1,10 @@
 import { test as base, expect, type Locator, type Page } from "@playwright/test";
 import { serveMedia } from "./media";
 
-export const test = base.extend<{ tv: boolean; account: boolean; desk: boolean; app: Page }>({
-  desk: [false, { option: true }],
+export const test = base.extend<{ tv: boolean; account: boolean; app: Page }>({
   tv: [false, { option: true }],
   account: [false, { option: true }],
-  app: async ({ page, baseURL, tv, account, desk, browserName }, use) => {
+  app: async ({ page, baseURL, tv, account, browserName }, use) => {
     const errors: string[] = [];
     const refused = new Set<string>();
     const isBlockedExternal = (url: URL) =>
@@ -31,10 +30,6 @@ export const test = base.extend<{ tv: boolean; account: boolean; desk: boolean; 
       );
     }
     if (tv) await page.addInitScript(() => localStorage.setItem("polar.tvMode", "1"));
-    await page.addInitScript((classic) => {
-      const prefs = JSON.parse(localStorage.getItem("polar.prefs") ?? "{}");
-      if (prefs.classicDesktop === undefined) localStorage.setItem("polar.prefs", JSON.stringify({ ...prefs, classicDesktop: classic }));
-    }, !desk);
     await page.goto(account ? "/fake.html?account=1" : "/fake.html");
     await expect(page.locator("#root > *").first()).toBeAttached();
     await use(page);
@@ -57,7 +52,7 @@ function refusedLoad(e: Error, refused: Set<string>, isBlockedExternal: (url: UR
 
 export const card = (page: Page, name: string) => page.getByRole("button", { name: new RegExp(`^${name}\\b`) }).first();
 export const clock = (page: Page) => page.locator(".player-remaining").textContent();
-export const nav = (page: Page, section: string) => page.getByRole("navigation", { name: "Primary" }).getByRole("button", { name: section, exact: true }).click();
+export const nav = (page: Page, section: string) => page.getByRole("navigation", { name: "Sections" }).getByRole("button", { name: section, exact: true }).click();
 export const boxOf = async (locator: Locator) => (await locator.boundingBox())!;
 export const rectsOf = (locator: Locator) => locator.evaluateAll((els) => els.map((e) => e.getBoundingClientRect().toJSON() as DOMRect));
 export const pressKeys = async (page: Page, ...keys: string[]) => { for (const key of keys) await page.keyboard.press(key); };

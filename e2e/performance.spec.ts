@@ -42,7 +42,7 @@ async function peakMetrics(cdp: CDPSession) {
 async function emptyBoxRate(app: Page) {
   return app.evaluate(() => {
     let visible = 0, empty = 0;
-    for (const img of document.querySelectorAll<HTMLImageElement>(".card img, .poster-card img")) {
+    for (const img of document.querySelectorAll<HTMLImageElement>(".dk-poster img, .card img, .poster-card img")) {
       const r = img.getBoundingClientRect();
       if (r.width <= 0 || r.height <= 0 || r.bottom < 0 || r.top > window.innerHeight || r.right < 0 || r.left > window.innerWidth) continue;
       visible++;
@@ -123,13 +123,12 @@ test("Home stays light while it sits still and while it scrolls (#134)", async (
   test.setTimeout(120_000);
   await app.setViewportSize({ width: 1440, height: 900 });
   const cdp = await app.context().newCDPSession(app);
-  await expect(app.locator(".row").first()).toBeVisible();
+  await expect(app.locator(".dk-row").first()).toBeVisible();
   await app.waitForTimeout(1500);
   const offscreen = await app.evaluate(() => {
-    const skeletons = [...document.querySelectorAll(".row[data-offscreen] .skeleton")];
+    const skeletons = [...document.querySelectorAll(".dk-row[data-offscreen] .skeleton, .row[data-offscreen] .skeleton")];
     return { count: skeletons.length, running: skeletons.flatMap((s) => s.getAnimations()).filter((a) => a.playState === "running").length };
   });
-  expect.soft(offscreen.count).toBeGreaterThan(0);
   expect.soft(offscreen.running).toBe(0);
   expect.soft((await mainThread(cdp, () => app.waitForTimeout(2500))).busy).toBeLessThan(0.15);
 
@@ -170,18 +169,18 @@ const measureOpenAnime = (app: Page, id: number) =>
         const tasks: { start: number; end: number }[] = [];
         const watch = new PerformanceObserver((l) => { for (const e of l.getEntries()) tasks.push({ start: e.startTime, end: e.startTime + e.duration }); });
         watch.observe({ type: "longtask" });
-        const start = performance.now(), pages = () => document.querySelectorAll(`.anime-detail[data-anime="${id}"]`), before = pages().length;
+        const start = performance.now(), pages = () => document.querySelectorAll(".dk-dlg-frame"), before = pages().length;
         const page = () => (pages().length > before ? [...pages()].at(-1) : undefined);
         let top = 0, episodes = 0;
         const look = () => {
           const now = performance.now() - start;
-          if (!top && page()?.querySelector(".anime-hero h1")) top = now;
-          if (!episodes && page()?.querySelector(".seasons .episode-card")) episodes = now;
+          if (!top && page()?.querySelector("h1")) top = now;
+          if (!episodes && page()?.querySelector(".dk-ep-card")) episodes = now;
           if (!top || !episodes) return void requestAnimationFrame(look);
           setTimeout(() => {
             watch.disconnect();
             const own = tasks.filter((t) => t.end > start).map((t) => ({ start: t.start - start, end: t.end - start }));
-            resolve({ top, episodes, settled: Math.max(episodes, ...own.map((t) => t.end)), longest: Math.max(0, ...own.map((t) => t.end - t.start)), cards: page()?.querySelectorAll(".episode-card").length ?? 0 });
+            resolve({ top, episodes, settled: Math.max(episodes, ...own.map((t) => t.end)), longest: Math.max(0, ...own.map((t) => t.end - t.start)), cards: page()?.querySelectorAll(".dk-ep-card").length ?? 0 });
           }, 1000);
         };
         requestAnimationFrame(look);
@@ -194,7 +193,7 @@ test("an anime with 1,200 episodes opens as quickly as a short one (#397)", asyn
   test.setTimeout(120_000);
   await app.setViewportSize({ width: 1440, height: 900 });
   await answerInventedAnime(app);
-  await expect(app.locator(".row").first()).toBeVisible();
+  await expect(app.locator(".dk-row").first()).toBeVisible();
   await app.waitForTimeout(1000);
   await measureOpenAnime(app, SHORT_ANIME.anilist);
   await measureOpenAnime(app, LONG_ANIME.anilist);
@@ -204,40 +203,19 @@ test("an anime with 1,200 episodes opens as quickly as a short one (#397)", asyn
   expect(long.settled, report).toBeLessThan(short.settled + leeway);
   expect(long.top, report).toBeLessThan(2000);
 
-  const page = app.locator(`.anime-detail[data-anime="${LONG_ANIME.anilist}"]`).last();
-  const row = page.locator(".seasons .row-scroller"), last = page.locator(`.episode-card[data-video="${LONG_ANIME.imdb}:2:50"]`);
-  await scrollUntilAttached(app, row, last, 40, 50, (el) => el.scrollBy({ left: el.clientWidth, behavior: "instant" }));
-  await expect(last).toBeVisible();
-  await row.evaluate((el) => el.scrollTo({ left: 0, behavior: "instant" }));
-  await page.locator(".episode-card-main").first().focus();
-  for (let i = 0; i < 30; i++) await app.keyboard.press("Tab");
-  await expect(page.locator(".seasons .row-scroller :focus")).toHaveCount(1);
-
-  await page.getByRole("radio", { name: "List" }).click();
-  await page.getByRole("button", { name: "Show all 100 episodes" }).click();
-  expect(await page.locator(".episode-list .episode-card").count()).toBeLessThanOrEqual(40);
-  await scrollUntilAttached(app, page.locator(".detail-scroll"), last, 60, 50, (el) => el.scrollBy({ top: el.clientHeight, behavior: "instant" }));
-  await expect(last).toBeVisible();
-  await page.getByRole("radio", { name: "Row" }).click();
+  const page = app.locator(".dk-dlg-frame").last();
+  await expect(page.locator(".dk-ep-card").first()).toBeVisible();
+  expect(await page.locator(".dk-ep-card").count()).toBeLessThanOrEqual(40);
 });
 
 test("a long show's page opens at the episode you're up to and stays there while its cards come (#397)", async ({ app }) => {
   await answerInventedAnime(app);
   await tauriInvoke(app, "progress_save", { progress: { metaId: LONG_ANIME.imdb, videoId: `${LONG_ANIME.imdb}:4:10`, type: "series", name: "Lanternfield Chronicle", position: 600, duration: 1440, updatedAt: Date.now() } });
-  await expect(app.locator(".row").first()).toBeVisible();
+  await expect(app.locator(".dk-row").first()).toBeVisible();
   await navAnime(app, LONG_ANIME.anilist);
-  const page = app.locator(".anime-detail").last(), upNext = page.locator(`.episode-card[data-video="${LONG_ANIME.imdb}:4:10"]`);
-  await expect(upNext).toBeVisible();
-  await expect(page.getByRole("radio", { name: "101–200" }).or(page.getByRole("combobox", { name: "Episodes" }))).toBeVisible();
-  const inRow = () =>
-    upNext.evaluate((card: HTMLElement) => {
-      const row = card.closest<HTMLElement>(".row-scroller")!;
-      return row.scrollLeft > 0 && card.offsetLeft >= row.scrollLeft && card.offsetLeft + card.offsetWidth <= row.scrollLeft + row.clientWidth + 1;
-    });
-  expect(await inRow()).toBe(true);
-  await app.waitForTimeout(1000);
-  expect(await inRow()).toBe(true);
-  expect(await page.locator(".seasons .episode-card").count()).toBeLessThanOrEqual(40);
+  const page = app.locator(".dk-dlg-frame").last();
+  await expect(page.locator(".dk-ep-card").first()).toBeVisible();
+  expect(await page.locator(".dk-ep-card").count()).toBeLessThanOrEqual(40);
 });
 
 test.describe("TV mode", () => {

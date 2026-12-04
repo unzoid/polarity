@@ -19,7 +19,7 @@ const NATIVE_EVENTS = ["play", "pause", "playing", "seeked", "loadedmetadata", "
 export function useMediaSession(media: MediaLike | null, info: NowPlayingInfo | null, onKey: (key: MediaKey, position?: number) => void) {
   const latest = useRef({ info, onKey });
   latest.current = { info, onKey };
-  const native = !!media && isMpv(media) && inShell && (os === "windows" || os === "macos" || os === "ios");
+  const native = !!media && isMpv(media) && inShell && (os === "windows" || os === "macos");
   const infoKey = info ? JSON.stringify(info) : "";
 
   useEffect(() => {

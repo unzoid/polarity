@@ -114,7 +114,7 @@ fn find(kind: Kind) -> Option<PathBuf> {
 /// The players installed here, in the order the menu lists them.
 #[tauri::command]
 pub async fn external_players() -> Vec<ExternalPlayer> {
-    if cfg!(any(target_os = "android", target_os = "ios")) {
+    if cfg!(target_os = "android") {
         return Vec::new();
     }
     tokio::task::spawn_blocking(|| {

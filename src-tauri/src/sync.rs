@@ -8,7 +8,7 @@ use serde::Serialize;
 use tauri::State;
 
 use crate::commands::Result;
-use crate::locks::ReadWrite;
+use crate::locks::Locked;
 use crate::store::LOCAL_SPACE;
 use crate::AppState;
 
@@ -67,7 +67,7 @@ pub fn space_forget(state: State<'_, AppState>, space: Option<String>) -> Result
 /// Everything changed locally since the last push.
 #[tauri::command(async)]
 pub fn sync_changes(state: State<'_, AppState>, space: String) -> LocalChanges {
-    let store = state.store.reading();
+    let store = state.store.locked();
     match store.data.spaces.get(&space) {
         Some(s) => LocalChanges { changes: s.unpushed(), pulled_at: s.pulled_at.clone() },
         None => LocalChanges { changes: Changes::default(), pulled_at: None },
@@ -117,7 +117,7 @@ pub fn sync_apply(
 /// Titles pulled without a name (the account keeps none), most recent first.
 #[tauri::command(async)]
 pub fn space_untitled(state: State<'_, AppState>, space: String) -> Vec<Untitled> {
-    state.store.reading().data.spaces.get(&space).map(|s| s.untitled()).unwrap_or_default()
+    state.store.locked().data.spaces.get(&space).map(|s| s.untitled()).unwrap_or_default()
 }
 
 /// Names and pictures found for pulled titles; fills only what is missing

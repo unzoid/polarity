@@ -8,7 +8,7 @@ use polar_library::AnimeLink;
 use tauri::{AppHandle, State};
 
 use crate::commands::{CmdError, Result};
-use crate::locks::ReadWrite;
+use crate::locks::Locked;
 use crate::store::now;
 use crate::AppState;
 
@@ -28,9 +28,9 @@ pub async fn library_export(
         "csv" => (format!("polarity-history-{}.csv", utc_day(at)), "CSV", "csv"),
         other => return Err(CmdError::Unsupported(format!("not an export format: {other}"))),
     };
-    // Clone only the active space under a shared read lock, then serialize off-lock on the blocking pool.
+    // Clone only the active space under the store lock, then serialize off-lock on the blocking pool.
     let space = {
-        let store = state.store.reading();
+        let store = state.store.locked();
         store.data.space().cloned().unwrap_or_default()
     };
     let fmt = format.clone();

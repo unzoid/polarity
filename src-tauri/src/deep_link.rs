@@ -18,7 +18,7 @@
 //! Polarity (stremio_links.rs). The plugin only reads the schemes in tauri.conf.json from a launch's
 //! arguments, so Windows and Linux hand those over through [`from_args`].
 // The phone apps don't register the scheme yet: nothing arrives there.
-#![cfg_attr(any(target_os = "android", target_os = "ios"), allow(dead_code))]
+#![cfg_attr(target_os = "android", allow(dead_code))]
 
 use std::sync::Mutex;
 

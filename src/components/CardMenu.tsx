@@ -12,12 +12,10 @@ import PlusIcon from "@heroicons/react/24/outline/PlusIcon";
 import QueueListIcon from "@heroicons/react/24/outline/QueueListIcon";
 import SparklesIcon from "@heroicons/react/24/outline/SparklesIcon";
 import XMarkIcon from "@heroicons/react/24/outline/XMarkIcon";
-import { memo, useEffect, useMemo, useRef, useState, type ComponentType, type MouseEvent as ReactMouseEvent, type SVGProps } from "react";
+import { memo, useMemo, useRef, type ComponentType, type MouseEvent as ReactMouseEvent, type SVGProps } from "react";
 import "../styles/ui/card-menu.css";
 import { api } from "../lib/api";
 import { launchSimilarSearch } from "../lib/catalog";
-import { warnFailed } from "../lib/errors";
-import { nativeDialogsAvailable, showNativeDialog, type DialogAction } from "../lib/platform";
 import { trailerFor } from "../lib/playback";
 import { useNavigation, useRouter } from "../lib/router";
 import { createStore } from "../lib/store";
@@ -26,7 +24,7 @@ import { sizedArt } from "../lib/ui";
 import { imdbUrl } from "./RatingRing";
 import { openTrailer } from "./Trailer";
 import { useCardMenuActions, type CardActionIcon, type CardMenuChoice } from "./shared/cardMenu";
-import { PlaylistChecklist, usePlaylistChecklist } from "./title/PlaylistChecklist";
+import { PlaylistChecklist } from "./title/PlaylistChecklist";
 import { MenuItem, MenuPopup, MenuRoot, MenuSub } from "./ui/Menu";
 
 interface Target {
@@ -116,7 +114,7 @@ function UnlinkedMenu({ target }: { target: Target }) {
     }]],
     settled: true,
   };
-  return nativeDialogsAvailable ? <NativeMenu target={target} choices={choices} /> : <WebMenu target={target} choices={choices} />;
+  return <WebMenu target={target} choices={choices} />;
 }
 
 function OpenMenu({ target }: { target: Target }) {
@@ -149,7 +147,7 @@ function OpenMenu({ target }: { target: Target }) {
       ...(item.type === "movie" ? [{ id: "letterboxd", label: "Open on Letterboxd", icon: "external" as const, run: () => void api.openExternal(letterboxdUrl(item.id)) }] : []),
     ],
   });
-  return nativeDialogsAvailable ? <NativeMenu target={target} choices={choices} /> : <WebMenu target={target} choices={choices} />;
+  return <WebMenu target={target} choices={choices} />;
 }
 
 function WebMenu({ target, choices }: { target: Target; choices: Choices }) {
@@ -181,51 +179,6 @@ function WebMenu({ target, choices }: { target: Target; choices: Choices }) {
       </MenuPopup>
     </MenuRoot>
   );
-}
-
-const SETTLE_MS = 800;
-let nativeShown = 0;
-const NEW_PLAYLIST = "playlist:new";
-const playlistId = (id: string) => `playlist:${id}`;
-
-function NativeMenu({ target, choices }: { target: Target; choices: Choices }) {
-  const playlists = usePlaylistChecklist(target.item);
-  const latest = useRef({ choices, playlists });
-  latest.current = { choices, playlists };
-  const [waited, setWaited] = useState(false);
-  useEffect(() => {
-    const t = setTimeout(() => setWaited(true), SETTLE_MS);
-    return () => clearTimeout(t);
-  }, []);
-  const ready = choices.settled || waited;
-
-  useEffect(() => {
-    if (!ready || nativeShown === target.key) return;
-    nativeShown = target.key;
-    const { choices: curChoices, playlists: curPlaylists } = latest.current;
-    const offered = curChoices.groups.flat().filter((c) => !c.disabled);
-    const children: DialogAction[] = [
-      ...curPlaylists.rows.map((r) => ({ id: playlistId(r.id), label: r.name, style: "default", checked: r.has }) as const),
-      ...(curPlaylists.full ? [] : [{ id: NEW_PLAYLIST, label: "New Playlist", style: "default" } as const]),
-    ];
-    const actions = curChoices.groups.flatMap((group, i) =>
-      group.filter((c) => !c.disabled).map((c): DialogAction => ({
-        id: c.id, label: c.label, style: c.destructive ? "destructive" : "default", group: i,
-        ...(c.symbol ? { symbol: c.symbol } : {}), ...(c.playlists ? { children } : {}),
-      })),
-    );
-    showNativeDialog({ kind: "menu", title: target.item.name, message: curChoices.detail, anchor: { x: target.x, y: target.y, width: 0, height: 0 }, actions })
-      .then((picked) => {
-        const { playlists: pl } = latest.current;
-        if (picked === NEW_PLAYLIST) return void pl.create();
-        const row = pl.rows.find((r) => playlistId(r.id) === picked);
-        if (row) return pl.toggle(row);
-        offered.find((c) => c.id === picked && !c.playlists)?.run?.();
-      })
-      .catch(warnFailed("card menu"))
-      .finally(() => targetStore.set(null));
-  }, [ready, target]);
-  return null;
 }
 
 export const letterboxdUrl = (imdbId: string) => `https://letterboxd.com/imdb/${imdbId}/`;

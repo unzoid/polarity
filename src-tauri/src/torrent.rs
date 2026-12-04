@@ -39,7 +39,6 @@ pub struct TorrentLink {
     pub size: u64,
 }
 
-#[cfg(not(target_os = "ios"))]
 mod engine {
     use std::num::NonZeroU32;
     use std::path::PathBuf;
@@ -172,7 +171,6 @@ mod engine {
     }
 }
 
-#[cfg(not(target_os = "ios"))]
 pub use engine::manage;
 
 /// Android: the activity's background timer (gen/android MainActivity.kt).
@@ -214,35 +212,27 @@ pub async fn torrent_open(
     limits: TorrentLimits,
     step_id: u32,
 ) -> Result<TorrentLink, CmdError> {
-    #[cfg(not(target_os = "ios"))]
-    {
-        use std::sync::Arc;
-        use tauri::Emitter;
+    use std::sync::Arc;
+    use tauri::Emitter;
 
-        let info_hash = stream.info_hash.ok_or_else(|| CmdError::Unsupported("This source isn't a torrent.".into()))?;
-        let request = polar_torrent::Request {
-            info_hash,
-            file_idx: stream.file_idx.map(|i| i as usize),
-            sources: stream.sources.unwrap_or_default(),
-        };
-        let parsed_limits = engine::limits(limits);
-        let gen = engine::begin_open(&app, step_id);
-        let engine = engine::engine(&app, parsed_limits.disable_upload).await.map_err(CmdError::Source)?;
-        if engine::current_gen(&app) != Some(gen) {
-            return Err(CmdError::Source("Cancelled by a newer source.".into()));
-        }
-        let emitter = app.clone();
-        let on_step: polar_torrent::OnStep = Arc::new(move |step| {
-            let _ = emitter.emit("player://torrent", engine::StepEvent { id: step_id, step });
-        });
-        let opened = engine.open(&request, parsed_limits, on_step).await.map_err(CmdError::Source)?;
-        Ok(TorrentLink { url: opened.url, size: opened.size })
+    let info_hash = stream.info_hash.ok_or_else(|| CmdError::Unsupported("This source isn't a torrent.".into()))?;
+    let request = polar_torrent::Request {
+        info_hash,
+        file_idx: stream.file_idx.map(|i| i as usize),
+        sources: stream.sources.unwrap_or_default(),
+    };
+    let parsed_limits = engine::limits(limits);
+    let gen = engine::begin_open(&app, step_id);
+    let engine = engine::engine(&app, parsed_limits.disable_upload).await.map_err(CmdError::Source)?;
+    if engine::current_gen(&app) != Some(gen) {
+        return Err(CmdError::Source("Cancelled by a newer source.".into()));
     }
-    #[cfg(target_os = "ios")]
-    {
-        let _ = (app, stream, limits, step_id);
-        Err(CmdError::Unsupported("Torrent sources don't play on iPhone and iPad.".into()))
-    }
+    let emitter = app.clone();
+    let on_step: polar_torrent::OnStep = Arc::new(move |step| {
+        let _ = emitter.emit("player://torrent", engine::StepEvent { id: step_id, step });
+    });
+    let opened = engine.open(&request, parsed_limits, on_step).await.map_err(CmdError::Source)?;
+    Ok(TorrentLink { url: opened.url, size: opened.size })
 }
 
 /// The player closed: stop the torrent (and delete its files) unless the
@@ -250,60 +240,46 @@ pub async fn torrent_open(
 /// fire-and-forget close arriving after a newer `torrent_open`.
 #[tauri::command]
 pub async fn torrent_close(app: AppHandle, limits: TorrentLimits, step_id: Option<u32>) {
-    #[cfg(not(target_os = "ios"))]
-    {
-        if engine::is_stale_step(&app, step_id) {
+    if engine::is_stale_step(&app, step_id) {
+        return;
+    }
+    let Some(gen) = engine::current_gen(&app) else { return };
+    if let Some(eng) = engine::started(&app) {
+        // Re-check generation right before closing so a racing `torrent_open` is never killed.
+        if engine::current_gen(&app) != Some(gen) {
             return;
         }
-        let Some(gen) = engine::current_gen(&app) else { return };
-        if let Some(eng) = engine::started(&app) {
-            // Re-check generation right before closing so a racing `torrent_open` is never killed.
-            if engine::current_gen(&app) != Some(gen) {
-                return;
-            }
-            eng.close(engine::limits(limits)).await;
-        }
-        #[cfg(target_os = "android")]
-        if !limits.keep_sharing {
-            // Defer full engine shutdown briefly so rapid source switching reuses the warm
-            // engine & DHT without hitting `Session::stop()`'s 1 s sleep; if the player truly
-            // closed, the engine shuts down cleanly so it never runs unseen.
-            let handle = app.clone();
-            tauri::async_runtime::spawn(async move {
-                tokio::time::sleep(std::time::Duration::from_millis(600)).await;
-                let _ = engine::stop_if_gen(&handle, gen).await;
-            });
-        }
+        eng.close(engine::limits(limits)).await;
     }
-    #[cfg(target_os = "ios")]
-    let _ = (app, limits, step_id);
+    #[cfg(target_os = "android")]
+    if !limits.keep_sharing {
+        // Defer full engine shutdown briefly so rapid source switching reuses the warm
+        // engine & DHT without hitting `Session::stop()`'s 1 s sleep; if the player truly
+        // closed, the engine shuts down cleanly so it never runs unseen.
+        let handle = app.clone();
+        tauri::async_runtime::spawn(async move {
+            tokio::time::sleep(std::time::Duration::from_millis(600)).await;
+            let _ = engine::stop_if_gen(&handle, gen).await;
+        });
+    }
 }
 
 /// Whether `url` is a link the engine handed out (played as is: no link
 /// check, no add-on headers).
 pub fn owns(app: &AppHandle, url: &str) -> bool {
-    #[cfg(not(target_os = "ios"))]
-    return engine::started(app).is_some_and(|e| e.owns(url));
-    #[cfg(target_os = "ios")]
-    {
-        let _ = (app, url);
-        false
-    }
+    engine::started(app).is_some_and(|e| e.owns(url))
 }
 
 /// App exit: stop the engine and empty its cache, waiting a few seconds at most.
 pub fn shutdown(app: &AppHandle) {
-    #[cfg(not(target_os = "ios"))]
     if engine::started(app).is_some() {
         tauri::async_runtime::block_on(async {
             let _ = tokio::time::timeout(std::time::Duration::from_secs(3), engine::stop(app)).await;
         });
     }
-    #[cfg(target_os = "ios")]
-    let _ = app;
 }
 
-#[cfg(all(test, not(target_os = "ios")))]
+#[cfg(test)]
 mod tests {
     use super::*;
 

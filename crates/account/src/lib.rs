@@ -2,6 +2,7 @@
 //! Supabase codecs shared across iOS/iPadOS, tvOS, Desktop, and Android.
 
 pub mod avatars;
+pub mod e2ee_sync;
 pub mod progress_codec;
 pub mod secrets;
 pub mod settings_doc;
@@ -11,6 +12,10 @@ pub mod title_display;
 pub mod tv_sign_in;
 
 pub use avatars::{avatar_def, next_avatar, normalize_avatar, AvatarDef, AvatarGroup, AVATARS};
+pub use e2ee_sync::{
+    AnimeLinkRecord, CompactedSnapshot, EncryptedEnvelope, EnvelopeAad, EnvelopeKind, Hlc, LibraryRecord, LwwRecord,
+    PlaylistRecord, ProgressRecord, SyncCryptoError, SyncKey, SyncOp, SyncState,
+};
 pub use progress_codec::{
     decode_entries, decode_playlist_items, encode_entries, encode_playlist_items, from_pg_hex, newest_at, syncable_id,
     to_pg_hex, PlaylistRef, ProgressEntry, RemotePlaylist,

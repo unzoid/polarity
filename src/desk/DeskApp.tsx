@@ -1,7 +1,6 @@
 import { memo, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ComponentType, type ReactNode } from "react";
 import { usePlayerLayer } from "../components/PlayerLayer";
 import {
-  ShellNativeSwipe,
   ShellOverlays,
   ShellToasts,
   routeTitle,
@@ -236,7 +235,6 @@ export function DeskApp({ Screen, Settings }: { Screen: ComponentType<{ route: R
           return <PushedPage key={r.key} runKey={r.key} entry={r.entries[0]} leaving={!!r.leaving} z={z} top={i === shown.length - 1} seenThrough={seenThrough} onFinish={finish} onBack={back} Screen={Screen} chrome={chrome} />;
         })}
       </div>
-      <ShellNativeSwipe active={!!playing || stack.length > 1} />
       <div className="sheet-host" />
       <Profiles />
       <ShellToasts playing={!!playing} controllerHud />

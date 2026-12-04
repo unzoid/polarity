@@ -14,6 +14,7 @@
 mod cache;
 mod cinemeta;
 pub mod curate;
+pub mod delta;
 mod episode_order;
 mod tmdb;
 

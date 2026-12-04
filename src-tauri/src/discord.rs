@@ -25,7 +25,7 @@
 //! `polarity://discord-join`, and Polarity connects to Discord ([`listen`]) to take the join that
 //! Discord holds for it.
 // The phone apps have no Discord IPC: there the commands do nothing.
-#![cfg_attr(any(target_os = "android", target_os = "ios"), allow(dead_code))]
+#![cfg_attr(target_os = "android", allow(dead_code))]
 
 use serde::{Deserialize, Serialize};
 
@@ -183,7 +183,7 @@ fn frame(op: u32, body: &serde_json::Value) -> Vec<u8> {
     out
 }
 
-#[cfg(not(any(target_os = "android", target_os = "ios")))]
+#[cfg(not(target_os = "android"))]
 mod ipc {
     use std::io::{Read, Write};
     use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
@@ -555,7 +555,7 @@ mod ipc {
     }
 }
 
-#[cfg(any(target_os = "android", target_os = "ios"))]
+#[cfg(target_os = "android")]
 mod ipc {
     pub fn available() -> bool {
         false
@@ -893,7 +893,7 @@ mod tests {
     }
 
     /// A stand-in for Discord on the other end of a socket pair.
-    #[cfg(all(unix, not(any(target_os = "android", target_os = "ios"))))]
+    #[cfg(all(unix, not(target_os = "android")))]
     mod stand_in {
         use super::*;
         use std::io::{Read, Write};
@@ -951,7 +951,7 @@ mod tests {
         }
     }
 
-    #[cfg(all(unix, not(any(target_os = "android", target_os = "ios"))))]
+    #[cfg(all(unix, not(target_os = "android")))]
     #[test]
     fn sends_the_latest_activity_and_keeps_to_the_rate() {
         // Both queued before the thread starts, so it can only ever see them together.
@@ -973,7 +973,7 @@ mod tests {
         assert!(asked.elapsed() >= std::time::Duration::from_secs(3), "Discord's rate limit kept");
     }
 
-    #[cfg(all(unix, not(any(target_os = "android", target_os = "ios"))))]
+    #[cfg(all(unix, not(target_os = "android")))]
     #[test]
     fn a_join_from_discord_is_passed_on_also_with_nothing_shown() {
         let (tx, mut discord, joins) = stand_in::start(Vec::new());
@@ -992,7 +992,7 @@ mod tests {
         assert_eq!(discord.read(), (4, serde_json::json!({ "x": 1 })));
     }
 
-    #[cfg(all(unix, not(any(target_os = "android", target_os = "ios"))))]
+    #[cfg(all(unix, not(target_os = "android")))]
     #[test]
     fn a_request_to_join_is_accepted_only_while_the_activity_offers_a_join() {
         let (tx, mut discord, _) = stand_in::start(Vec::new());

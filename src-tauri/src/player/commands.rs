@@ -67,35 +67,18 @@ pub fn mpv_lookahead(state: State<'_, AppState>) -> Option<Lookahead> {
     (*state.mpv.lookahead.locked()).filter(|(l, _)| *l == load && tune.autocrop && tune.lookahead).map(|(_, s)| s)
 }
 
-/// Hide the system's bars while the player is open, and show them again when it closes. On
-/// iPhones and iPads: the status bar, and the home indicator until the screen is touched
-/// (ios/system_bars.m). Elsewhere nothing changes.
+/// Hide the system's bars while the player is open (no-op on desktop and Android; native iOS lives in `apple/`).
 #[tauri::command]
 pub fn player_system_bars(hidden: bool) {
-    #[cfg(target_os = "ios")]
-    {
-        extern "C" {
-            fn polar_set_system_bars_hidden(hide: std::ffi::c_int);
-        }
-        unsafe { polar_set_system_bars_hidden(hidden.into()) }
-    }
-    #[cfg(not(target_os = "ios"))]
     let _ = hidden;
 }
 
 /// Keep the screen from dimming and locking while a video plays, and let it again when it stops. On
-/// iPhones and iPads the idle timer (ios/system_bars.m); on a Mac a display-sleep activity
-/// (macos/power.m), since libmpv drawing through the render API doesn't hold one itself. Android's
-/// comes through the page's bridge (src/lib/platform/back.ts); Windows' mpv process holds its own.
+/// a Mac a display-sleep activity (macos/power.m), since libmpv drawing through the render API
+/// doesn't hold one itself. Android's comes through the page's bridge (src/lib/platform/back.ts);
+/// Windows' mpv process holds its own.
 #[tauri::command]
 pub fn player_keep_awake(on: bool) {
-    #[cfg(target_os = "ios")]
-    {
-        extern "C" {
-            fn polar_set_keep_awake(on: std::ffi::c_int);
-        }
-        unsafe { polar_set_keep_awake(on.into()) }
-    }
     #[cfg(target_os = "macos")]
     {
         extern "C" {
@@ -103,41 +86,20 @@ pub fn player_keep_awake(on: bool) {
         }
         unsafe { polar_macos_set_keep_awake(on.into()) }
     }
-    #[cfg(not(any(target_os = "ios", target_os = "macos")))]
+    #[cfg(not(target_os = "macos"))]
     let _ = on;
 }
 
-/// The screen's brightness from 0 to 1, for the player's swipe on the left half: on iPhones and iPads
-/// (ios/brightness.m). Android's comes through the page's bridge (src/lib/platform/brightness.ts);
-/// elsewhere there is none to read.
+/// The screen's brightness from 0 to 1, for the player's swipe on the left half. Android's comes
+/// through the page's bridge (src/lib/platform/brightness.ts); elsewhere there is none to read.
 #[tauri::command]
 pub fn player_brightness() -> Option<f64> {
-    #[cfg(target_os = "ios")]
-    {
-        extern "C" {
-            fn polar_screen_brightness() -> f64;
-        }
-        let level = unsafe { polar_screen_brightness() };
-        return level.is_finite().then(|| level.clamp(0.0, 1.0));
-    }
-    #[cfg(not(target_os = "ios"))]
     None
 }
 
-/// Set the screen's brightness while the player is open (`level` from 0 to 1), or give back the
-/// one it had (`None`). iOS puts the old level back by itself while the app is in the background
-/// (ios/brightness.m). Elsewhere nothing changes.
+/// Set the screen's brightness while the player is open (no-op on desktop and Android; native iOS lives in `apple/`).
 #[tauri::command]
 pub fn player_set_brightness(level: Option<f64>) {
-    #[cfg(target_os = "ios")]
-    {
-        extern "C" {
-            fn polar_set_screen_brightness(level: f64);
-        }
-        let level = level.filter(|l| l.is_finite()).map_or(-1.0, |l| l.clamp(0.0, 1.0));
-        unsafe { polar_set_screen_brightness(level) }
-    }
-    #[cfg(not(target_os = "ios"))]
     let _ = level;
 }
 
@@ -389,9 +351,7 @@ async fn apply_tune(app: &AppHandle, mpv: &Mpv, tune: Tune) -> Result<(), String
     }
     #[cfg(target_os = "android")]
     let mode = tune.android_hwdec();
-    #[cfg(target_os = "ios")]
-    let mode = tune.ios_hwdec();
-    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    #[cfg(not(target_os = "android"))]
     let mode = tune.hwdec_mode();
     let prev_hwdec = *mpv.hwdec_active.locked();
     if prev_hwdec != mode {

@@ -19,14 +19,14 @@ pub use polar_app::notifications::{clip_text as clip, MAX_PLANNED};
 
 use crate::locks::Locked;
 
-#[cfg(any(target_os = "macos", target_os = "ios"))]
+#[cfg(target_os = "macos")]
 mod apple;
 #[cfg(target_os = "linux")]
 mod linux;
 #[cfg(windows)]
 mod toasts;
 
-#[cfg(any(target_os = "macos", target_os = "ios"))]
+#[cfg(target_os = "macos")]
 use apple as system;
 #[cfg(target_os = "linux")]
 use linux as system;
@@ -41,9 +41,9 @@ pub struct Note {
     pub payload: String,
 }
 
-/// Read only where the system plans (iOS).
+/// Retained for IPC command compatibility (desktops show notes while running; Android plans in the activity).
 #[derive(Debug, Clone, Deserialize)]
-#[cfg_attr(not(target_os = "ios"), allow(dead_code))]
+#[allow(dead_code)]
 pub struct PlannedNote {
     pub id: String,
     pub title: String,
@@ -64,7 +64,7 @@ static LISTENING: AtomicBool = AtomicBool::new(false);
 /// Starts listening for clicks; called once at startup.
 pub fn manage(app: &AppHandle) {
     let _ = APP.set(app.clone());
-    #[cfg(any(target_os = "macos", target_os = "ios", target_os = "linux", windows))]
+    #[cfg(any(target_os = "macos", target_os = "linux", windows))]
     system::start();
 }
 
@@ -94,7 +94,7 @@ pub(crate) fn clicked(payload: String) {
 
 #[tauri::command]
 pub async fn notifications_permission() -> Permission {
-    #[cfg(any(target_os = "macos", target_os = "ios", target_os = "linux", windows))]
+    #[cfg(any(target_os = "macos", target_os = "linux", windows))]
     return system::permission().await;
     #[allow(unreachable_code)]
     "denied"
@@ -102,7 +102,7 @@ pub async fn notifications_permission() -> Permission {
 
 #[tauri::command]
 pub async fn notifications_request() -> Permission {
-    #[cfg(any(target_os = "macos", target_os = "ios", target_os = "linux", windows))]
+    #[cfg(any(target_os = "macos", target_os = "linux", windows))]
     return system::request().await;
     #[allow(unreachable_code)]
     "denied"
@@ -111,7 +111,7 @@ pub async fn notifications_request() -> Permission {
 #[tauri::command]
 pub async fn notifications_show(note: Note) -> Result<(), String> {
     let note = Note { title: clip(&note.title), body: clip(&note.body), ..note };
-    #[cfg(any(target_os = "macos", target_os = "ios", target_os = "linux", windows))]
+    #[cfg(any(target_os = "macos", target_os = "linux", windows))]
     return system::show(note).await;
     #[allow(unreachable_code)]
     {
@@ -120,22 +120,15 @@ pub async fn notifications_show(note: Note) -> Result<(), String> {
     }
 }
 
-/// Replaces every planned note. Only iOS plans (desktops show notes while running; Android
-/// plans in the activity).
+/// Replaces every planned note (no-op on desktop; Android plans in the activity; native iOS lives in `apple/`).
 #[tauri::command]
 pub async fn notifications_plan(notes: Vec<PlannedNote>) -> Result<(), String> {
-    let notes: Vec<PlannedNote> = notes
+    let _notes: Vec<PlannedNote> = notes
         .into_iter()
         .take(MAX_PLANNED)
         .map(|n| PlannedNote { title: clip(&n.title), body: clip(&n.body), ..n })
         .collect();
-    #[cfg(target_os = "ios")]
-    return apple::plan(notes).await;
-    #[allow(unreachable_code)]
-    {
-        let _ = notes;
-        Ok(())
-    }
+    Ok(())
 }
 
 /// The payload of the click that started the app, once.

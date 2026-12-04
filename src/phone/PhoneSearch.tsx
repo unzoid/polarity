@@ -48,8 +48,7 @@ export const PhoneSearch = memo(function PhoneSearch({ active }: { active: boole
       input.current?.blur();
       return;
     }
-    const immediate = document.documentElement.dataset.nativeTabs === "true" || prefersReducedMotion();
-    if (immediate) {
+    if (prefersReducedMotion()) {
       input.current?.focus({ preventScroll: true });
       return;
     }

@@ -1,79 +1,206 @@
 import Foundation
+import PolarKit
 import SwiftUI
+import UIKit
+import VideoToolbox
 
-/// What the app shows and keeps: one `Core` for the whole app, Home's rows and Continue Watching.
-/// The add-ons and keys come from the signed-in profile (`Account`).
+/// One horizontal shelf of titles on Apple TV Home.
+struct TvRow: Identifiable, Hashable, Sendable {
+    let id: String
+    let title: String
+    let cards: [Card]
+}
+
+/// What the Apple TV app shows and keeps: one `PolarClient` (from `PolarKit`) for the whole app,
+/// Home's shelves (including personalized rows and add-on catalogs), Continue Watching, and My Library.
 @MainActor
 final class Library: ObservableObject {
-    /// `nil` only when the core couldn't open its folder (`startProblem` says why).
-    let core: Core?
+    /// `nil` only when `PolarClient` couldn't open its sandbox folders (`startProblem` says why).
+    let client: PolarClient?
     let startProblem: String?
-    /// Why the progress file couldn't be read at start (`core.storageProblem()`): progress then stays in memory for this run only.
+    /// Why the local data file couldn't be read at start (`client.storageProblem()`).
     let storageProblem: String?
 
-    @Published private(set) var rows: [Row] = []
+    @Published private(set) var rows: [TvRow] = []
     @Published private(set) var continueWatching: [Resume] = []
+    @Published private(set) var savedLibrary: [SavedTitle] = []
+    @Published private(set) var savedIDs: Set<String> = []
     @Published private(set) var loading = false
-    /// Counts Home's loads, so only the latest one's rows are kept.
+
+    /// Counts Home loads so only the latest load's rows are kept.
     private var homeLoads = 0
 
     init() {
         do {
-            let opened = try Core(dataDir: Library.dataDir().path)
-            core = opened
+            let opened = try PolarClient.makeDefault()
+            Library.configureAccountFromBundle(opened)
+            client = opened
             startProblem = nil
             storageProblem = opened.storageProblem()
+            refreshLocalState()
         } catch {
-            core = nil
+            client = nil
             startProblem = error.localizedDescription
             storageProblem = nil
         }
     }
 
-    /// The app's own folder for its data: Application Support, made if it isn't there.
-    private static func dataDir() -> URL {
-        let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
-            ?? FileManager.default.temporaryDirectory
-        return base.appendingPathComponent("Polarity", isDirectory: true)
+    private static func configureAccountFromBundle(_ client: PolarClient) {
+        let info = Bundle.main.infoDictionary ?? [:]
+        let url = (info["PolaritySupabaseURL"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let key = (info["PolaritySupabaseKey"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        if !url.isEmpty && !key.isEmpty {
+            _ = client.configureAccount(url: url, publishableKey: key)
+        }
     }
 
-    /// Loads Home's rows once; Continue Watching comes from the TV's own progress, at once.
+    /// Loads Home's rows once; Continue Watching and My Library come from the local store immediately.
     func loadHome() async {
         guard rows.isEmpty, !loading else { return }
         await reloadHome()
     }
 
-    /// Loads Home's rows again, dropping an earlier load still under way (its rows came from the
-    /// add-ons and keys before).
+    /// Reloads Home shelves (index + personalized "Because you watched" + enabled add-on catalogs),
+    /// dropping any earlier load still in flight.
     func reloadHome() async {
-        guard let core else { return }
+        guard let client else { return }
         homeLoads += 1
         let load = homeLoads
         loading = true
-        continueWatching = core.continueWatching()
-        let fresh = await core.home()
+        refreshLocalState()
+
+        let shelves = client.homeShelves()
+        let addonCatalogs = client.addonCatalogs()
+
+        let indexRows = await Self.fetchIndexRows(client: client, shelves: shelves)
+        let addonRows = await Self.fetchAddonRows(client: client, catalogs: addonCatalogs)
+
         guard load == homeLoads else { return }
-        rows = fresh
+        rows = (indexRows + addonRows).filter { !$0.cards.isEmpty }
         loading = false
     }
 
-    /// A profile's add-ons, TMDB key and language (`Account`), or none after signing out; then Home again.
-    func useSettings(_ settings: AccountSettings) async {
-        guard let core else { return }
-        core.setTmdb(key: settings.tmdbKey, language: settings.language)
-        _ = await core.setAddons(urls: settings.addons)
-        await reloadHome()
+    private static func fetchIndexRows(client: PolarClient, shelves: [Shelf]) async -> [TvRow] {
+        await withTaskGroup(of: (Int, TvRow?).self) { group in
+            for (idx, shelf) in shelves.enumerated() {
+                group.addTask {
+                    let cards: [Card]?
+                    switch shelf.kind {
+                    case .catalog:
+                        cards = try? await client.catalog(
+                            kind: shelf.contentType,
+                            id: shelf.catalogId,
+                            skip: 0,
+                            genre: shelf.genre
+                        )
+                    case .because:
+                        if let seedId = shelf.seedId {
+                            cards = try? await client.recommend(kind: shelf.contentType, id: seedId)
+                        } else {
+                            cards = nil
+                        }
+                    }
+                    guard let cards, !cards.isEmpty else { return (idx, nil) }
+                    return (idx, TvRow(id: shelf.key, title: shelf.title, cards: cards))
+                }
+            }
+            var ordered: [(Int, TvRow)] = []
+            for await (idx, row) in group {
+                if let row { ordered.append((idx, row)) }
+            }
+            return ordered.sorted { $0.0 < $1.0 }.map(\.1)
+        }
+    }
+
+    private static func fetchAddonRows(client: PolarClient, catalogs: [AddonCatalogInfo]) async -> [TvRow] {
+        await withTaskGroup(of: (Int, TvRow?).self) { group in
+            for (idx, cat) in catalogs.enumerated() {
+                group.addTask {
+                    guard let cards = try? await client.addonCatalog(
+                        manifestUrl: cat.manifestUrl,
+                        kind: cat.kind,
+                        catalogId: cat.catalogId,
+                        skip: 0,
+                        genre: nil
+                    ), !cards.isEmpty else {
+                        return (idx, nil)
+                    }
+                    let title = cat.title.localizedCaseInsensitiveContains(cat.addonName)
+                        ? cat.title
+                        : "\(cat.title) · \(cat.addonName)"
+                    let key = "addon/\(idx)/\(cat.kind)/\(cat.catalogId)"
+                    return (idx, TvRow(id: key, title: title, cards: cards))
+                }
+            }
+            var ordered: [(Int, TvRow)] = []
+            for await (idx, row) in group {
+                if let row { ordered.append((idx, row)) }
+            }
+            return ordered.sorted { $0.0 < $1.0 }.map(\.1)
+        }
+    }
+
+    /// Refreshes Continue Watching and My Library from `PolarClient`.
+    func refreshLocalState() {
+        guard let client else { return }
+        continueWatching = client.continueWatching()
+        let saved = client.library()
+        savedLibrary = saved
+        savedIDs = Set(saved.map(\.id))
     }
 
     /// Continue Watching again, after something played.
     func refreshProgress() {
-        guard let core else { return }
-        continueWatching = core.continueWatching()
+        refreshLocalState()
+    }
+
+    func isSaved(_ id: String) -> Bool {
+        savedIDs.contains(id)
+    }
+
+    /// Toggles a title in My Library and syncs in the background if signed in.
+    @discardableResult
+    func toggleSaved(card: Card) -> Bool {
+        guard let client else { return false }
+        let saved = (try? client.toggleLibrary(item: card.asSavedTitle)) ?? isSaved(card.id)
+        try? client.flush()
+        refreshLocalState()
+        Task { await syncIfSignedIn() }
+        return saved
+    }
+
+    /// Pushes/pulls account changes when signed in and a profile is active.
+    func syncIfSignedIn() async {
+        guard let client else { return }
+        let status = client.accountStatus()
+        guard status.configured, status.signedIn, status.activeProfileId != nil else { return }
+        if (try? await client.accountSyncNow()) != nil {
+            refreshLocalState()
+        }
+    }
+
+    /// Apple TV device capabilities for `PolarClient.sources(...)` scoring.
+    func deviceCapabilities() -> DeviceCapabilities {
+        let activeScreen = UIApplication.shared.connectedScenes
+            .compactMap { $0 as? UIWindowScene }
+            .first?.screen
+        let nativeBounds = activeScreen?.nativeBounds ?? CGRect(x: 0, y: 0, width: 3840, height: 2160)
+        let shortSide = min(nativeBounds.width, nativeBounds.height)
+        let screenHeight = UInt16(min(max(Int(shortSide.rounded()), 720), 4320))
+        return DeviceCapabilities(
+            screen: screenHeight,
+            preferScreen: true,
+            hdr: true,
+            dolbyVision: true,
+            hevc: VTIsHardwareDecodeSupported(kCMVideoCodecType_HEVC),
+            av1: VTIsHardwareDecodeSupported(kCMVideoCodecType_AV1),
+            form: .tv
+        )
     }
 }
 
 /// One video to find sources for and play: a movie, or one episode of a show.
-struct Playing: Hashable {
+struct Playing: Hashable, Sendable {
     let card: Card
     /// The movie's id, or the episode's (`tt…:1:5`): what add-ons are asked for.
     let videoId: String
@@ -102,20 +229,6 @@ struct Playing: Hashable {
 }
 
 extension Resume {
-    /// The title's card, as far as progress knows it.
-    var card: Card {
-        Card(
-            id: metaId,
-            kind: kind,
-            name: name,
-            poster: poster,
-            background: background,
-            logo: nil,
-            releaseInfo: nil,
-            rating: nil
-        )
-    }
-
     /// What to play to carry on.
     var playing: Playing {
         let ep = season.flatMap { s in
@@ -123,6 +236,6 @@ extension Resume {
                 Episode(id: videoId, season: s, episode: e, title: episodeTitle ?? "", overview: nil, thumbnail: nil, released: nil)
             }
         }
-        return Playing(card: card, videoId: videoId, episode: ep, resumeAt: position)
+        return Playing(card: asCard, videoId: videoId, episode: ep, resumeAt: position)
     }
 }

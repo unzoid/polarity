@@ -27,7 +27,7 @@ export interface Prefs {
   buffer: "small" | "normal" | "large"; mpvUserConfig: boolean; torrentCacheGb: number; torrentSpeedMbps: number;
   torrentUploadMbps: number; torrentNotice: boolean; torrentKeepSharing: boolean; torrentMobileData: boolean;
   saveRecentSearches: boolean; searchSuggestions: boolean; autoDownloadUpdates: boolean; showTvButton: boolean;
-  classicDesktop: boolean; notifyEpisodes: boolean; notifySeasons: boolean; notifyDownloads: boolean;
+  notifyEpisodes: boolean; notifySeasons: boolean; notifyDownloads: boolean;
   autoDownloadNext: number; autoDownloadRemoveWatched: boolean; notifyScope: "library" | "started";
   notifyPacing: "quiet" | "balanced" | "all"; matureContent: "show" | "blur" | "hide"; viewingLimit: number;
   viewingHideUnrated: boolean; animeEnabled: boolean; animeHiddenShelves: string; animeCardTitles: boolean;
@@ -51,7 +51,7 @@ const DEFAULTS: Prefs = {
   autocropLookahead: true, autocropEveryFrame: false, buffer: "normal", mpvUserConfig: false,
   torrentCacheGb: 20, torrentSpeedMbps: 0, torrentUploadMbps: TORRENT_UPLOAD_MBPS, torrentNotice: true,
   torrentKeepSharing: false, torrentMobileData: false, saveRecentSearches: true, searchSuggestions: true,
-  autoDownloadUpdates: true, showTvButton: true, classicDesktop: false,
+  autoDownloadUpdates: true, showTvButton: true,
   notifyEpisodes: false, notifySeasons: false, notifyDownloads: false, autoDownloadNext: 0,
   autoDownloadRemoveWatched: false, notifyScope: "library", notifyPacing: "balanced",
   matureContent: "show", viewingLimit: 0, viewingHideUnrated: false,

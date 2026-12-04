@@ -1,4 +1,4 @@
-import { memo, startTransition, Suspense, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { memo, Suspense, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { MotionConfig } from "motion/react";
 import { useEverMounted } from "./components/shared/shell";
 import { ErrorBoundary } from "./components/ui/ErrorBoundary";
@@ -7,30 +7,29 @@ import { ProfileSwitchHost } from "./desk/ProfileSwitch";
 import { useAccount } from "./lib/account";
 import { askPin, setPinAsker, type PinAnswer, type PinRequest } from "./lib/account/unlock";
 import { api } from "./lib/api";
-import { keys, prefetchMeta, preloadImage, queryClient, useSettings } from "./lib/net";
+import { keys, queryClient, useSettings } from "./lib/net";
 import { useNotifications } from "./lib/notifications";
 import { appWindow, formFactor, guardTaps, isDesktop, longPressMenus, onLongPress, openContextMenu, os } from "./lib/platform";
 import { rootTab, RouterProvider, useRouter, type Route } from "./lib/router";
 import { actionFor, getPrefs, openSettings, uiFontOf, usePref, useSettingsOverlay } from "./lib/settings";
 import { applyAccent, resolveAccent, resolveScheme, useSystemPrefersLight } from "./lib/theme";
-import type { ContentType, MetaPreview, Settings as SettingsT } from "./lib/types";
-import { canPreloadChunks, detailBackdropUrl, lazyNamed, useFormFactor, usePresence, whenIdle } from "./lib/ui";
+import type { Settings as SettingsT } from "./lib/types";
+import { canPreloadChunks, lazyNamed, useFormFactor, usePresence, whenIdle } from "./lib/ui";
 import { PROFILES_EXIT_MS } from "./screens/account/profileHandoff";
 import {
-  LazyAnime, LazyAnimeBrowse, LazyAnimeDetail, LazyAnimeSchedule, LazyCalendar, LazyDetail,
-  LazyDiscover, LazyHome, LazyLibrary, LazyLibraryCollection, LazyLibraryPlaylist, LazyPerson, LazySearch, preloadRoute,
+  LazyAnime, LazyAnimeBrowse, LazyAnimeSchedule, LazyCalendar,
+  LazyDiscover, LazyLibrary, LazyLibraryCollection, LazyLibraryPlaylist, LazyPerson, LazySearch,
 } from "./screens/lazyScreens";
 import { isTvMode, setTvMode, useTvMode } from "./tv/tvMode";
 
 // Each platform shell, off-boot screen, and non-first-paint host lives in its own chunk so Desk,
-// Phone, Classic Desktop and TV never download each other's JS/CSS or modal dependencies on cold start.
+// Phone, and TV never download each other's JS/CSS or modal dependencies on cold start.
 const AuthScreen = lazyNamed(() => import("./screens/account/AuthScreen"), "AuthScreen");
 const OnboardingScreen = lazyNamed(() => import("./screens/account/OnboardingScreen"), "OnboardingScreen");
 const ProfilesScreen = lazyNamed(() => import("./screens/account/ProfilesScreen"), "ProfilesScreen");
 const TvApp = lazyNamed(() => import("./tv/TvApp"), "TvApp");
 const LazyDeskApp = lazyNamed(() => import("./desk/DeskApp"), "DeskApp");
 const LazyPhoneApp = lazyNamed(() => import("./phone/PhoneApp"), "PhoneApp");
-const LazyDesktopApp = lazyNamed(() => import("./DesktopApp"), "DesktopApp");
 const SettingsOverlay = lazyNamed(() => import("./components/SettingsOverlay"), "SettingsOverlay");
 const LazyPartyHost = lazyNamed(
   () => Promise.all([import("./components/party/PartyHost"), import("./styles/party.css")]).then(([m]) => m),
@@ -74,16 +73,13 @@ function loadDeferredStyles() {
 export function preloadActiveShell() {
   if (isTvMode()) return;
   if (formFactor().form === "phone") return LazyPhoneApp.preload().catch(() => {});
-  if (!getPrefs().classicDesktop) return LazyDeskApp.preload().catch(() => {});
-  return Promise.all([LazyDesktopApp.preload(), LazyHome.preload()]).catch(() => {});
+  return LazyDeskApp.preload().catch(() => {});
 }
 
 const Screen = memo(function Screen({ route }: { route: Route }) {
   if (route.name === "settings") return <SettingsRoute page={route.page} />;
-  if (route.name === "detail") return <TitleRoute type={route.type} id={route.id} preview={route.preview} episode={route.episode} season={route.season} />;
-  if (route.name === "player") return null;
+  if (route.name === "player" || route.name === "detail" || route.name === "anime-detail" || route.name === "home") return null;
   const view =
-    route.name === "home" ? <LazyHome /> :
     route.name === "discover" ? <LazyDiscover type={route.type} catalog={route.catalog} genre={route.genre} addon={route.addon} /> :
     route.name === "library" ? <LazyLibrary /> :
     route.name === "library-collection" ? <LazyLibraryCollection view={route.view} /> :
@@ -91,54 +87,11 @@ const Screen = memo(function Screen({ route }: { route: Route }) {
     route.name === "calendar" ? <LazyCalendar /> :
     route.name === "search" ? <LazySearch /> :
     route.name === "anime" ? <LazyAnime /> :
-    route.name === "anime-detail" ? <LazyAnimeDetail id={route.id} preview={route.preview} /> :
     route.name === "anime-schedule" ? <LazyAnimeSchedule /> :
     route.name === "anime-browse" ? <LazyAnimeBrowse /> :
     <LazyPerson id={route.id} name={route.title} />;
   return <Suspense fallback={null}>{view}</Suspense>;
 });
-
-/** Lightweight placeholder while Detail loads (avoids pulling HeroSkeleton into the initial boot chunk). */
-const DETAIL_LOADING = <div className="detail detail-pending" aria-busy="true" aria-label="Loading" />;
-
-/**
- * Unified show-first title route: every show, movie, and anime renders directly in Detail
- * without an AniList redirect waterfall. Optional `season` opens a series directly on that season.
- */
-function TitleRoute({
-  type,
-  id,
-  preview,
-  episode,
-  season,
-}: {
-  type: ContentType;
-  id: string;
-  preview?: MetaPreview;
-  episode?: string;
-  season?: number;
-}) {
-  // On a phone the page opens under the card's picture (lib/ui/cardMotion.ts), which hides it briefly:
-  // start preloading the detail backdrop and metadata on frame 0 and mount the full Detail tree in a transition.
-  const phone = useFormFactor().form === "phone";
-  const [ready, setReady] = useState(!phone);
-  useEffect(() => {
-    if (!phone) return;
-    if (preview?.background) preloadImage(detailBackdropUrl(preview.background, true));
-    prefetchMeta(type, id);
-  }, [phone, type, id, preview?.background]);
-  useEffect(() => {
-    if (ready) return;
-    const frame = requestAnimationFrame(() => startTransition(() => setReady(true)));
-    return () => cancelAnimationFrame(frame);
-  }, [ready]);
-  if (!ready) return DETAIL_LOADING;
-  return (
-    <Suspense fallback={DETAIL_LOADING}>
-      <LazyDetail type={type} id={id} preview={preview} episode={episode} season={season} />
-    </Suspense>
-  );
-}
 
 function SettingsRoute({ page }: { page?: string }) {
   const { stack, back, tab } = useRouter();
@@ -306,8 +259,6 @@ function GateScreen() {
   const { status, profile } = useAccount();
   const { data: settings, isFetched } = useSettings();
   const tv = useTvMode();
-  const phone = useFormFactor().form === "phone";
-  const desk = useDeskUi();
   const shell = <div className="account-shell" />;
   switch (status) {
     case "loading":
@@ -332,9 +283,8 @@ function GateScreen() {
       // for settings (a local read) so it doesn't open on Home and then jump.
       if (!isFetched) return shell;
       const initial = startRoute(settings?.startPage);
-      if (!phone && !desk && !tv) preloadRoute(initial);
       return (
-        // Phone, Desk, and Classic Desktop all keep section pages mounted (content-visibility: hidden)
+        // Phone and Desk keep section pages mounted (content-visibility: hidden)
         // so switching tabs is instant and preserves scroll position and filters.
         <RouterProvider key={profile?.id ?? "guest"} initial={[initial]} keepSections={!tv}>
           <MainApp />
@@ -374,8 +324,6 @@ function MainApp() {
   const tv = useTvMode();
   // A phone has its own app (src/phone): Netflix's layout and motion over the same pages and navigation.
   const phone = useFormFactor().form === "phone";
-  // A computer or tablet gets the same app in its large-screen form (src/desk), unless Settings asks for the classic one.
-  const desk = useDeskUi();
 
   // Wait until the active shell commits inside Suspense before loading deferred CSS and background hosts
   // (Party, DeepLinks, Friends) so they never contend with the active shell's first-paint critical path.
@@ -467,10 +415,8 @@ function MainApp() {
           <TvApp />
         ) : phone ? (
           <LazyPhoneApp Screen={Screen} />
-        ) : desk ? (
-          <LazyDeskApp Screen={Screen} Settings={LazySettingsOverlay} />
         ) : (
-          <LazyDesktopApp Screen={Screen} Settings={LazySettingsOverlay} />
+          <LazyDeskApp Screen={Screen} Settings={LazySettingsOverlay} />
         )}
         <ShellReady onReady={onShellReady} />
       </Suspense>

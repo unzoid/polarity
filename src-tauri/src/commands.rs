@@ -14,7 +14,7 @@ use serde::Serialize;
 use tauri::State;
 
 use crate::downloads::Downloads;
-use crate::locks::ReadWrite;
+use crate::locks::Locked;
 use crate::store::{now, InstalledAddon, LibraryItem, Progress, Settings};
 use crate::AppState;
 
@@ -181,7 +181,7 @@ pub async fn smart_search_v2(
     state: State<'_, AppState>,
     req: polar_index::SmartSearchRequest,
 ) -> Result<SmartSearchResponseV2> {
-    let out = state.smart_search.search_request(&req).await;
+    let out = state.core().smart_search_v2(&req).await;
     let wrap = |h: polar_index::SmartHit| SmartSearchItemV2 { preview: h.to_meta_preview(), hit: h };
     Ok(SmartSearchResponseV2 {
         query: out.query,
@@ -446,9 +446,9 @@ pub async fn streams(
     let wanted = WantedEpisode::from_ids(ids.iter().map(String::as_str), &absolute.unwrap_or_default())
         .map(|w| w.with_names(names.iter().map(String::as_str)));
 
-    // Lightweight job descriptors extracted under a single shared read lock (no full `Manifest` clones).
+    // Lightweight job descriptors extracted under a single lock (no full `Manifest` clones).
     let (jobs, filter) = {
-        let store = state.store.reading();
+        let store = state.store.locked();
         let jobs: Vec<StreamJob> = store
             .data
             .addons
@@ -624,12 +624,12 @@ pub fn resolve(stream: Stream) -> Playable {
 
 /// The add-ons that are on, in the user's order: the ones asked for sources, subtitles, titles and lists.
 fn active(state: &State<'_, AppState>) -> Vec<InstalledAddon> {
-    state.store.reading().data.addons.iter().filter(|a| !a.disabled).cloned().collect()
+    state.store.locked().data.addons.iter().filter(|a| !a.disabled).cloned().collect()
 }
 
 #[tauri::command(async)]
 pub fn addons_list(state: State<'_, AppState>) -> Vec<InstalledAddon> {
-    state.store.reading().data.addons.clone()
+    state.core().addons()
 }
 
 #[tauri::command]
@@ -699,26 +699,24 @@ pub fn addon_remove(state: State<'_, AppState>, id: String) -> Result<()> {
 
 #[tauri::command(async)]
 pub fn library_list(state: State<'_, AppState>) -> Vec<LibraryItem> {
-    state.store.reading().data.space().map(|s| s.library_list()).unwrap_or_default()
+    state.core().library()
 }
 
 #[tauri::command(async)]
 pub fn library_toggle(state: State<'_, AppState>, item: MetaPreview) -> Result<bool> {
     let item =
         LibraryItem { id: item.id, ty: item.ty, name: item.name, poster: item.poster, added_at: 0, updated_at: 0 };
-    let mut added = false;
-    state.persist_now(|d| added = d.space_mut().library_toggle(item, now()))?;
-    Ok(added)
+    Ok(state.core().toggle_library(item)?)
 }
 
 #[tauri::command(async)]
 pub fn progress_for(state: State<'_, AppState>, meta_id: String) -> Vec<Progress> {
-    state.store.reading().data.space().map(|s| s.progress_for(&meta_id)).unwrap_or_default()
+    state.core().progress_for(&meta_id)
 }
 
 #[tauri::command(async)]
 pub fn progress_save(state: State<'_, AppState>, progress: Progress) -> Result<()> {
-    state.persist(|d| d.space_mut().progress_save(vec![progress], now()))
+    Ok(state.core().progress_save(progress)?)
 }
 
 #[tauri::command(async)]
@@ -746,16 +744,12 @@ pub fn library_import(
 
 #[tauri::command(async)]
 pub fn continue_watching(state: State<'_, AppState>) -> Vec<Progress> {
-    let store = state.store.reading();
-    let watched = store.data.settings.watched_fraction();
-    store.data.space().map(|s| s.continue_watching(watched)).unwrap_or_default()
+    state.core().continue_watching()
 }
 
 #[tauri::command(async)]
 pub fn watch_history(state: State<'_, AppState>) -> Vec<Progress> {
-    let store = state.store.reading();
-    let watched = store.data.settings.watched_fraction();
-    store.data.space().map(|s| s.watch_history(watched)).unwrap_or_default()
+    state.core().watch_history()
 }
 
 #[tauri::command]
@@ -764,7 +758,7 @@ pub async fn link_anime(state: State<'_, AppState>, mut link: AnimeLink) -> Resu
         return Err(CmdError::Unsupported(format!("not a title id Polarity keys by: {}", link.canonical)));
     }
     let already_same = {
-        let store = state.store.reading();
+        let store = state.store.locked();
         store.data.space().is_some_and(|s| s.links.get(&link.anilist).is_some_and(|old| old.same_target(&link)))
     };
     if already_same {
@@ -772,7 +766,7 @@ pub async fn link_anime(state: State<'_, AppState>, mut link: AnimeLink) -> Resu
     }
     let listed = state.anime_lists.find(&polar_anime::AnimeKey::Anilist(link.anilist)).await.and_then(|m| m.imdb_id);
     let skip = {
-        let store = state.store.reading();
+        let store = state.store.locked();
         store.data.space().is_some_and(|s| {
             s.links.get(&link.anilist).is_some_and(|old| old.same_target(&link))
                 || !s.needs_link(&link, listed.as_deref())
@@ -794,7 +788,7 @@ pub async fn unlink_anime(state: State<'_, AppState>, anilist: u32) -> Result<bo
 pub fn anime_links(state: State<'_, AppState>) -> Vec<AnimeLink> {
     state
         .store
-        .reading()
+        .locked()
         .data
         .space()
         .map(|s| s.links.values().filter(|l| !l.removed).cloned().collect())
@@ -805,7 +799,7 @@ pub fn anime_links(state: State<'_, AppState>) -> Vec<AnimeLink> {
 
 #[tauri::command(async)]
 pub fn store_problem(state: State<'_, AppState>, downloads: State<'_, Arc<Downloads>>) -> Option<String> {
-    state.store.reading().problem().map(str::to_owned).or_else(|| downloads.problem().map(str::to_owned))
+    state.core().storage_problem().or_else(|| downloads.problem().map(str::to_owned))
 }
 
 #[derive(Serialize)]
@@ -818,25 +812,13 @@ pub struct SettingsView {
 
 #[tauri::command(async)]
 pub fn settings_get(state: State<'_, AppState>) -> SettingsView {
-    SettingsView { settings: state.store.reading().data.settings.clone(), metadata_source: state.indexer().source() }
+    SettingsView { settings: state.core().settings(), metadata_source: state.indexer().source() }
 }
 
 #[tauri::command(async)]
 pub fn settings_set(state: State<'_, AppState>, mut settings: Settings) -> Result<SettingsView> {
     settings.bound_custom_themes();
-    let rebuild = {
-        let prev = &state.store.reading().data.settings;
-        prev.tmdb_key != settings.tmdb_key
-            || prev.tmdb_enabled != settings.tmdb_enabled
-            || prev.language != settings.language
-            || prev.tmdb_modules != settings.tmdb_modules
-    };
-    if rebuild {
-        *state.indexer.writing() =
-            Arc::new(Indexer::new(settings.index_config()).with_smart_search(state.smart_search.clone()));
-    }
-    let next = settings.clone();
-    state.persist_now(|d| d.settings = next)?;
+    state.core().update_settings(settings.clone())?;
     Ok(SettingsView { settings, metadata_source: state.indexer().source() })
 }
 
@@ -847,7 +829,7 @@ pub fn settings_defaults() -> Settings {
 
 #[tauri::command(async)]
 pub fn settings_reset(state: State<'_, AppState>) -> Result<SettingsView> {
-    let current = state.store.reading().data.settings.clone();
+    let current = state.core().settings();
     settings_set(
         state,
         Settings {
@@ -907,7 +889,8 @@ pub async fn seek_previews(
     duration_ms: u64,
 ) -> Result<Option<crate::seekr::PreviewTrack>> {
     let key = {
-        let s = &state.store.reading().data.settings;
+        let store = state.store.locked();
+        let s = &store.data.settings;
         s.seekr_key.clone().filter(|k| s.seek_previews && !k.trim().is_empty())
     };
     let Some(key) = key else { return Ok(None) };
@@ -944,7 +927,8 @@ pub async fn mal_token(state: State<'_, AppState>, form: Vec<(String, String)>) 
 #[tauri::command]
 pub async fn ratings(state: State<'_, AppState>, ty: String, id: String) -> Result<crate::ratings::Ratings> {
     let (mdblist, omdb, providers) = {
-        let s = &state.store.reading().data.settings;
+        let store = state.store.locked();
+        let s = &store.data.settings;
         let key = |k: &Option<String>| {
             k.as_deref().map(str::trim).filter(|k| s.ratings_enabled && !k.is_empty()).map(str::to_owned)
         };
@@ -1047,7 +1031,7 @@ pub async fn anime_cache_clear(state: State<'_, AppState>) -> Result<()> {
 
 #[tauri::command]
 pub async fn anime_home(state: State<'_, AppState>) -> Result<polar_anime::AnimeHome> {
-    let use_tmdb = state.store.reading().data.settings.tmdb_anime_catalogs;
+    let use_tmdb = state.store.locked().data.settings.tmdb_anime_catalogs;
     Ok(app_anime::anime_home(&state.indexer(), &state.anime_lists, &state.anime_catalog, true, use_tmdb).await?)
 }
 
@@ -1059,7 +1043,7 @@ pub async fn anime_shelf(
     page: Option<u32>,
 ) -> Result<polar_anime::AnimeBrowsePage> {
     let indexer = state.indexer();
-    let use_tmdb = indexer.has_tmdb() && state.store.reading().data.settings.tmdb_anime_catalogs;
+    let use_tmdb = indexer.has_tmdb() && state.store.locked().data.settings.tmdb_anime_catalogs;
     Ok(app_anime::resolve_evergreen_shelf(
         &indexer,
         &state.anime_lists,

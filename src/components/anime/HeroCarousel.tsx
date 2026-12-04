@@ -1,51 +1,17 @@
-import "../styles/detail.css";
+import "../../styles/detail.css";
 import { Fragment, memo, useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
-import { cardMenu } from "../components/CardMenu";
-import { ContinueRow } from "../components/ContinueRow";
-import { HeroGlow } from "../components/HeroGlow";
-import { ChevronLeft, ChevronRight, Shuffle } from "../components/icons";
-import { Img } from "../components/Img";
-import { LandscapeCard, PosterCard, useIntent } from "../components/PosterCard";
-import { RatingRing } from "../components/RatingRing";
-import { ClassicHeroContent } from "../components/shared/browseHome";
-import { Shelf } from "../components/title/Shelf";
-import { AgeRatingBadge, ScoreRow } from "../components/title/TitleDetails";
-import { IconButton } from "../components/ui/Button";
-import { Skeleton } from "../components/ui/Skeleton";
-import {
-  browseVisible, catalogKey, catalogTitle, shelfKey, shelfRoute, useAddonCatalogRow, useListable,
-  type AddonCatalog, type BrowseRules, type Shelf as HomeShelf,
-} from "../lib/catalog";
-import { joinFacts, kindFacts } from "../lib/format";
-import { preloadImage, useRatings, useSettings } from "../lib/net";
-import { useNavigation } from "../lib/router";
-import type { MetaPreview } from "../lib/types";
-import { heroBackdropUrl, prefersReducedMotion, rubberband, useArtGate, useFormFactor, useNearViewport, type Rgb } from "../lib/ui";
-import { useHomeFeed, useShelfItems } from "./homeFeed";
+import { cardMenu } from "../CardMenu";
+import { HeroGlow } from "../HeroGlow";
+import { ChevronLeft, ChevronRight } from "../icons";
+import { Img } from "../Img";
+import { IconButton } from "../ui/Button";
+import { Skeleton } from "../ui/Skeleton";
+import { preloadImage, useSettings } from "../../lib/net";
+import { useNavigation } from "../../lib/router";
+import type { MetaPreview } from "../../lib/types";
+import { heroBackdropUrl, prefersReducedMotion, rubberband, useArtGate, useFormFactor, type Rgb } from "../../lib/ui";
 
-export { ContinueRow, useHomeFeed, useShelfItems };
-
-const EAGER_SHELVES = 2;
 const ADVANCE_MS = 9000, SWIPE_MIN_PX = 12, SWIPE_DISTANCE_PX = 56, SWIPE_VELOCITY = 0.3;
-
-const renderPosterCard = (item: MetaPreview) => <PosterCard key={item.id} item={item} />;
-const renderLandscapeCard = (item: MetaPreview) => <LandscapeCard key={item.id} item={item} />;
-
-export function Home() {
-  const { items, shelves, excludes, settings, addonRows, surpriseMe, rules } = useHomeFeed();
-  return (
-    <div className="scroll home">
-      {items?.length !== 0 && <HeroCarousel items={items} onSurprise={surpriseMe} />}
-      <div className="rows home-rows">
-        {(settings?.showContinueWatching ?? true) && <ContinueRow />}
-        {addonRows.map((c) => <AddonShelf key={catalogKey(c)} catalog={c} rules={rules} />)}
-        {shelves.map((shelf, i) => (
-          <LazyShelf key={shelfKey(shelf).join("/")} shelf={shelf} eager={i < EAGER_SHELVES} exclude={excludes[i]} rules={rules} />
-        ))}
-      </div>
-    </div>
-  );
-}
 
 let ultrawideMq: MediaQueryList | null | undefined;
 function getUltrawideMq() {
@@ -82,12 +48,11 @@ function getOsReducedMotion() {
 }
 
 export const HeroCarousel = memo(function HeroCarousel({
-  items, index: controlledIndex, setIndex: controlledSetIndex, content, handlers, onSurprise,
+  items, index: controlledIndex, setIndex: controlledSetIndex, content, handlers,
 }: {
   items?: MetaPreview[]; index?: number; setIndex?: (i: number | ((i: number) => number)) => void;
-  content?: (item: MetaPreview) => ReactNode;
+  content: (item: MetaPreview) => ReactNode;
   handlers?: (item: MetaPreview) => { onClick: () => void; onContextMenu: (e: React.MouseEvent<HTMLElement>) => void };
-  onSurprise?: () => void;
 }) {
   const { navigate } = useNavigation();
   const phone = useFormFactor().form === "phone";
@@ -166,8 +131,6 @@ export const HeroCarousel = memo(function HeroCarousel({
   const swiped = useRef(false);
   const swipeHandlers = useHeroSwipe(count > 1, (dir) => setIndex(wrap(index + dir)), swiped);
 
-  // Apply extracted glow scrim colour directly to the scrim element via CSS custom property
-  // instead of storing RGB in React state (0 HeroCarousel re-renders on colour extraction).
   const scrimNodeRef = useRef<HTMLDivElement | null>(null);
   const lastScrimRef = useRef<Rgb | null>(null);
   const applyScrim = useCallback((node: HTMLDivElement | null, rgb: Rgb | null) => {
@@ -245,19 +208,12 @@ export const HeroCarousel = memo(function HeroCarousel({
             {items.map((it, i) => (i === index || warmed.has(i) ? <Img key={it.id} src={bgOf(it.background)} alt="" loading={i === index ? "eager" : "lazy"} fetchPriority={i === index ? "high" : undefined} className="hero-backdrop" data-current={i === index} /> : null))}
           </div>
           <div ref={setScrimNode} className="hero-scrim" />
-          <Fragment key={item.id}>{content ? content(item) : <HeroContent item={item} />}</Fragment>
+          <Fragment key={item.id}>{content(item)}</Fragment>
           {!phone && pager}
-          {(count > 1 || (!phone && onSurprise)) && (
+          {count > 1 && (
             <div className="hero-steps">
-              {!phone && onSurprise && (
-                <IconButton variant="glass" className="hero-next hero-surprise pressable" label="Surprise Me" title="Surprise Me — pick an unwatched title for you" onClick={onSurprise}><Shuffle size={20} /></IconButton>
-              )}
-              {count > 1 && (
-                <>
-                  <IconButton variant="glass" className="hero-next pressable" label="Previous featured" onClick={goPrev}><ChevronLeft size={22} /></IconButton>
-                  <IconButton variant="glass" className="hero-next pressable" label="Next featured" onClick={goNext}><ChevronRight size={22} /></IconButton>
-                </>
-              )}
+              <IconButton variant="glass" className="hero-next pressable" label="Previous featured" onClick={goPrev}><ChevronLeft size={22} /></IconButton>
+              <IconButton variant="glass" className="hero-next pressable" label="Next featured" onClick={goNext}><ChevronRight size={22} /></IconButton>
             </div>
           )}
         </div>
@@ -317,66 +273,5 @@ const HeroPeek = memo(function HeroPeek({ item, side, onClick }: { item: MetaPre
     <button className="hero-peek" data-side={side} onClick={onClick} aria-label={`${side === "prev" ? "Previous" : "Next"} featured: ${item.name}`} tabIndex={-1}>
       {layers.map((l, idx) => <Img key={l.id} src={l.src} alt="" className="hero-peek-img" data-current={idx === layers.length - 1} />)}
     </button>
-  );
-});
-
-const HeroContent = memo(function HeroContent({ item }: { item: MetaPreview }) {
-  const { navigate } = useNavigation(), { data: settings } = useSettings(), phone = useFormFactor().form === "phone";
-  const { data: ratings } = useRatings(item.type, item.id, !!settings?.ratingsOnHero);
-  const intent = useIntent(item);
-  const onWatch = useCallback(() => navigate({ name: "detail", type: item.type, id: item.id, preview: item }), [navigate, item]);
-  const phoneTags = useMemo(() => (item.genres?.length ? item.genres.slice(0, 3) : item.releaseInfo ? [item.releaseInfo] : []), [item.genres, item.releaseInfo]);
-  const facts = useMemo(() => joinFacts([...kindFacts(item), item.releaseInfo]), [item]);
-  return (
-    <ClassicHeroContent
-      item={item} phone={phone} lead={item.type === "movie" ? "Movie" : "Series"}
-      phoneTags={phoneTags}
-      facts={facts}
-      kindBefore={!phone && item.imdbRating && <RatingRing value={item.imdbRating} imdbId={item.id} />}
-      kindAfter={!phone && <AgeRatingBadge certification={item.certification} />}
-      extra={settings?.ratingsOnHero && ratings && <ScoreRow ratings={ratings} />}
-      onWatch={onWatch}
-      watchProps={intent}
-    />
-  );
-});
-
-const CatalogRow = memo(function CatalogRow({
-  shelf, enabled, exclude, rules,
-}: {
-  shelf: HomeShelf; enabled: boolean; exclude: Set<string>; rules: BrowseRules;
-}) {
-  const shape = useFormFactor().form === "phone" ? "poster" : shelf.shape;
-  const { items, skip } = useShelfItems(shelf, enabled, exclude, rules);
-  const { navigate } = useNavigation();
-  const to = useMemo(() => shelfRoute(shelf), [shelf]);
-  const onOpen = useMemo(() => (to ? () => navigate(to) : undefined), [to, navigate]);
-  if (skip) return null;
-  return <Shelf title={shelf.title} onOpen={onOpen} shape={shape} items={items} card={shape === "landscape" ? renderLandscapeCard : renderPosterCard} />;
-});
-
-const LazyShelf = memo(function LazyShelf({
-  shelf, eager, exclude, rules,
-}: {
-  shelf: HomeShelf; eager: boolean; exclude: Set<string>; rules: BrowseRules;
-}) {
-  const [ref, near] = useNearViewport<HTMLDivElement>(eager);
-  return <div ref={ref}><CatalogRow shelf={shelf} enabled={near} exclude={exclude} rules={rules} /></div>;
-});
-
-const AddonShelf = memo(function AddonShelf({ catalog, rules }: { catalog: AddonCatalog; rules: BrowseRules }) {
-  const [ref, near] = useNearViewport<HTMLDivElement>();
-  const { data: found, isError } = useAddonCatalogRow(catalog, near);
-  const listable = useListable(found);
-  const data = useMemo(() => browseVisible(listable, rules), [listable, rules]);
-  const { navigate } = useNavigation();
-  const onOpen = useCallback(
-    () => navigate({ name: "discover", type: catalog.type, catalog: catalog.id, addon: catalog.addon }),
-    [navigate, catalog.type, catalog.id, catalog.addon],
-  );
-  return (
-    <div ref={ref} data-addon-row={catalog.id}>
-      {!isError && !(data && !data.length) && <Shelf title={catalogTitle(catalog)} onOpen={onOpen} items={data} card={renderPosterCard} />}
-    </div>
   );
 });

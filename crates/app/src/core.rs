@@ -1,6 +1,7 @@
 //! Unified Tauri-free [`AppCore`] shared by Polarity's native Apple apps and desktop/mobile shells.
 
 use std::collections::{HashMap, HashSet};
+use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::Duration;
 
@@ -41,7 +42,27 @@ const ADDON_TIMEOUT: Duration = Duration::from_secs(8);
 const STREAM_TAIL_CAP: Duration = Duration::from_millis(2_000);
 /// After the first subtitle addon responds with results, wait at most this long for slower tails.
 const SUBTITLE_TAIL_CAP: Duration = Duration::from_millis(1_500);
+/// Windows Credential Manager refuses entries over 2,560 bytes; other platforms allow large entries.
+#[cfg(windows)]
+const MAX_SECRET_ENTRY: usize = 2048;
+#[cfg(not(windows))]
 const MAX_SECRET_ENTRY: usize = 1 << 20;
+
+fn encode_place(place: Place) -> u8 {
+    match place {
+        Place::File => 0,
+        Place::Keychain => 1,
+        Place::Unreadable => 2,
+    }
+}
+
+fn decode_place(raw: u8) -> Place {
+    match raw {
+        1 => Place::Keychain,
+        2 => Place::Unreadable,
+        _ => Place::File,
+    }
+}
 
 #[derive(Debug, thiserror::Error)]
 pub enum AppError {
@@ -347,6 +368,7 @@ pub struct AppCore {
     pub store: Arc<Mutex<Store>>,
     pub saver: Saver,
     pub vault: Arc<Mutex<Vault<ArcSecretStore>>>,
+    vault_place: Arc<AtomicU8>,
     pub seekr: Seekr,
     pub introdb: IntroDb,
     pub ratings: RatingsClient,
@@ -374,13 +396,27 @@ impl AppCore {
         for dir in [&paths.data_dir, &paths.cache_dir, &paths.downloads_dir] {
             std::fs::create_dir_all(dir).map_err(|e| AppError::Storage(e.to_string()))?;
         }
+        let downloads = DownloadsManager::open(&paths.data_dir, paths.downloads_dir.clone(), events.clone());
+        Self::open_with_downloads(paths, secrets, events, downloads)
+    }
+
+    /// Like [`Self::open`], but injects a host-configured [`DownloadsManager`] (e.g. Tauri's
+    /// deferred desktop/Android manager with custom local data paths and disk-full checks).
+    pub fn open_with_downloads(
+        paths: PlatformPaths,
+        secrets: ArcSecretStore,
+        events: Arc<dyn EventSink>,
+        downloads: Arc<DownloadsManager>,
+    ) -> Result<Arc<Self>, AppError> {
+        for dir in [&paths.data_dir, &paths.cache_dir, &paths.downloads_dir] {
+            std::fs::create_dir_all(dir).map_err(|e| AppError::Storage(e.to_string()))?;
+        }
 
         let (data_path, _) =
             moved::take_over_or_keep(&paths.data_dir.join("polar.json"), &paths.data_dir.join("polarity.json"));
         let mut store = Store::load(data_path);
         let account = AccountState::open(&paths.data_dir, secrets.clone());
         let playlists = PlaylistsStore::open(&paths.data_dir);
-        let downloads = DownloadsManager::open(&paths.data_dir, paths.downloads_dir.clone(), events.clone());
         let tracker_secrets = secrets.clone();
         let vault_lock = Arc::new(Mutex::new(()));
         let (vault, loaded_secrets) = {
@@ -393,12 +429,20 @@ impl AppCore {
                 BUNDLED_ADDONS,
             )
         };
+        let vault_place = Arc::new(AtomicU8::new(encode_place(vault.place())));
+        match vault.place() {
+            Place::Unreadable => {
+                tracing::warn!("the keychain couldn't be read: keys and add-on links kept there aren't loaded")
+            }
+            Place::Keychain => tracing::info!("keys and add-on links read from the keychain"),
+            Place::File => {}
+        }
         store.data.fill_secrets(&loaded_secrets);
 
         let initial_index_cfg = store.data.settings.index_config();
         let store = Arc::new(Mutex::new(store));
         let vault = Arc::new(Mutex::new(vault));
-        let saver = spawn_store_saver(store.clone(), vault.clone(), vault_lock);
+        let saver = spawn_store_saver(store.clone(), vault.clone(), vault_lock, vault_place.clone());
 
         let http = polar_addon::shared_http_client();
         let cache = paths.cache_dir.clone();
@@ -413,6 +457,7 @@ impl AppCore {
             store,
             saver,
             vault,
+            vault_place,
             seekr: Seekr::with_client(http.clone()),
             introdb: IntroDb::with_client(http.clone()),
             ratings: RatingsClient::with_client(http.clone()),
@@ -443,7 +488,7 @@ impl AppCore {
     }
 
     pub fn secrets_place(&self) -> Place {
-        self.vault.locked().place()
+        decode_place(self.vault_place.load(Ordering::Acquire))
     }
 
     /// Flushes pending writes to disk synchronously.
@@ -456,15 +501,27 @@ impl AppCore {
     }
 
     pub fn persist(&self, f: impl FnOnce(&mut Data)) -> Result<(), AppError> {
-        self.change(f, false)
+        self.persist_if(|d| {
+            f(d);
+            true
+        })
+        .map(|_| ())
+    }
+
+    pub fn persist_if(&self, f: impl FnOnce(&mut Data) -> bool) -> Result<bool, AppError> {
+        save_store_change_if(&self.store, &self.saver, f, false).map_err(AppError::Storage)
     }
 
     pub fn persist_now(&self, f: impl FnOnce(&mut Data)) -> Result<(), AppError> {
-        self.change(f, true)
+        self.persist_now_if(|d| {
+            f(d);
+            true
+        })
+        .map(|_| ())
     }
 
-    fn change(&self, f: impl FnOnce(&mut Data), immediate: bool) -> Result<(), AppError> {
-        save_store_change(&self.store, &self.saver, f, immediate).map_err(AppError::Storage)
+    pub fn persist_now_if(&self, f: impl FnOnce(&mut Data) -> bool) -> Result<bool, AppError> {
+        save_store_change_if(&self.store, &self.saver, f, true).map_err(AppError::Storage)
     }
 
     // --- Catalog, Discovery & Metadata ---
@@ -1097,11 +1154,32 @@ pub fn save_store_change(
     f: impl FnOnce(&mut Data),
     immediate: bool,
 ) -> Result<(), String> {
-    let problem = {
+    save_store_change_if(
+        store,
+        saver,
+        |d| {
+            f(d);
+            true
+        },
+        immediate,
+    )
+    .map(|_| ())
+}
+
+pub fn save_store_change_if(
+    store: &Mutex<Store>,
+    saver: &Saver,
+    f: impl FnOnce(&mut Data) -> bool,
+    immediate: bool,
+) -> Result<bool, String> {
+    let (changed, problem) = {
         let mut s = store.locked();
-        f(&mut s.data);
-        s.problem().map(str::to_owned)
+        let changed = f(&mut s.data);
+        (changed, s.problem().map(str::to_owned))
     };
+    if !changed {
+        return Ok(false);
+    }
     if let Some(problem) = problem {
         return Err(format!("could not save: not saved: {problem}"));
     }
@@ -1112,7 +1190,7 @@ pub fn save_store_change(
     }
     match saver.error() {
         Some(e) => Err(format!("could not save: {e}")),
-        None => Ok(()),
+        None => Ok(true),
     }
 }
 
@@ -1120,6 +1198,7 @@ fn spawn_store_saver(
     store: Arc<Mutex<Store>>,
     vault: Arc<Mutex<Vault<ArcSecretStore>>>,
     vault_lock: Arc<Mutex<()>>,
+    vault_place: Arc<AtomicU8>,
 ) -> Saver {
     Saver::spawn(SAVE_DELAY, move || {
         let (path, mut data) = {
@@ -1130,7 +1209,9 @@ fn spawn_store_saver(
         let plan = {
             let _guard = vault_lock.locked();
             let mut v = vault.locked();
-            match v.sync_secrets(secrets) {
+            let res = v.sync_secrets(secrets);
+            vault_place.store(encode_place(v.place()), Ordering::Release);
+            match res {
                 Ok(plan) => plan,
                 Err(e) => {
                     tracing::warn!("keys and add-on links stay in polarity.json: {e}");
@@ -1288,5 +1369,33 @@ pub(crate) mod tests {
         let freed = core.clear_cache();
         assert!(freed >= 4096);
         assert_eq!(core.cache_size_bytes(), 0);
+    }
+
+    #[test]
+    fn open_with_downloads_and_conditional_persist_share_one_core() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = PlatformPaths::under(dir.path().to_path_buf());
+        let secrets = Arc::new(MemSecrets::default());
+        let sink: Arc<dyn EventSink> = Arc::new(RecordingSink::default());
+        let dl = DownloadsManager::open_deferred(
+            &paths.data_dir.join("downloads-state"),
+            paths.downloads_dir.clone(),
+            None,
+            sink.clone(),
+            None,
+        );
+        let core = AppCore::open_with_downloads(paths.clone(), ArcSecretStore::new(secrets), sink, dl.clone()).unwrap();
+        assert!(Arc::ptr_eq(&core.downloads, &dl));
+        assert_eq!(core.secrets_place(), Place::File);
+        assert!(!core.persist_if(|_| false).unwrap());
+        assert!(!core.persist_now_if(|_| false).unwrap());
+        assert!(core
+            .persist_now_if(|d| {
+                d.settings.language = "fr-FR".into();
+                true
+            })
+            .unwrap());
+        core.flush().unwrap();
+        assert_eq!(core.settings().language, "fr-FR");
     }
 }

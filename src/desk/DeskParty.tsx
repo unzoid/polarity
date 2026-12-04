@@ -1,11 +1,10 @@
 import "./deskParty.css";
 import { memo, type ReactNode } from "react";
-import { Check, Copy, FileText, LogOut, Play, Power, RefreshCw, Share, Users } from "lucide-react";
+import { Check, Copy, FileText, LogOut, Play, Power, RefreshCw, Users } from "lucide-react";
 import { PartyInviteFriends } from "../components/party/PartyMenu";
 import { PartyMembers, roomTrouble, useInviteCopy } from "../components/party/PartyUI";
-import { PartyChatPanel, PartyCodeField, PartyLinkField, PartySwitchRow, ruleRows, shareInvite, useConfirmEndParty, useCopyPartyLog, usePartyStreamNav } from "../components/shared/party";
+import { PartyChatPanel, PartyCodeField, PartyLinkField, PartySwitchRow, ruleRows, useConfirmEndParty, useCopyPartyLog, usePartyStreamNav } from "../components/shared/party";
 import { leaveParty, setQuiet, syncEveryone, syncNow, type Member, type PartyState } from "../lib/party";
-import { nativeDialogsAvailable } from "../lib/platform";
 
 type Me = Pick<Member, "name" | "avatar">;
 
@@ -105,21 +104,17 @@ function Room({ party, me, link, onClose }: { party: PartyState; me: Me; link: b
 }
 
 function Invite({ party }: { party: PartyState }) {
-  const { invite, copied, copy } = useInviteCopy(party);
+  const { copied, copy } = useInviteCopy(party);
   const trouble = roomTrouble(party);
   return (
     <section className="dk-pp-sec dk-pp-invite" aria-label="Invite">
       <span className="dk-pp-label">Party code</span>
       <div className="dk-pp-code-row">
         <span className="dk-pp-code tabular" aria-label={`Party code ${party.code.split("").join(" ")}`}>{party.code}</span>
-        {nativeDialogsAvailable ? (
-          <button type="button" className="dk-pp-pill" autoFocus onClick={(e) => shareInvite(invite, e.currentTarget)}><Share aria-hidden /> Share invite</button>
-        ) : (
-          <button type="button" className="dk-pp-pill" data-copied={copied || undefined} autoFocus onClick={copy}>
-            <span className="dk-pp-swap" data-shown={!copied}><Copy aria-hidden /> Copy invite</span>
-            <span className="dk-pp-swap" data-shown={copied} aria-hidden={!copied}><Check aria-hidden /> Copied</span>
-          </button>
-        )}
+        <button type="button" className="dk-pp-pill" data-copied={copied || undefined} autoFocus onClick={copy}>
+          <span className="dk-pp-swap" data-shown={!copied}><Copy aria-hidden /> Copy invite</span>
+          <span className="dk-pp-swap" data-shown={copied} aria-hidden={!copied}><Check aria-hidden /> Copied</span>
+        </button>
       </div>
       <p className="dk-pp-note" data-trouble={!!trouble || undefined}>{trouble ?? "Friends join from their profile menu with this code."}</p>
       <div className="dk-pp-friends"><PartyInviteFriends party={party} /></div>

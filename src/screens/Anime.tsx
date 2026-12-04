@@ -31,7 +31,7 @@ import { useNavigation, useRouter, type Route } from "../lib/router";
 import { usePref } from "../lib/settings";
 import type { AnimeItem, MetaPreview } from "../lib/types";
 import { useFormFactor, useNearViewport } from "../lib/ui";
-import { HeroCarousel } from "./Home";
+import { HeroCarousel } from "../components/anime/HeroCarousel";
 
 const EMPTY_ANIME_ITEMS: AnimeItem[] = [];
 

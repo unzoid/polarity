@@ -84,7 +84,7 @@ const OBSERVED: &[&str] = &[
     "chapter-list",
     "aid",
     "sid",
-    #[cfg(any(target_os = "ios", target_os = "android"))]
+    #[cfg(target_os = "android")]
     "speed",
 ];
 /// Frames mpv dropped or showed late, for the watch log (#424) only.
@@ -447,13 +447,6 @@ pub fn mpv_library() -> Option<PathBuf> {
     found
 }
 
-/// libmpv on iOS: the framework embedded in the app (scripts/ios-mpv.sh builds it).
-#[cfg(target_os = "ios")]
-pub fn mpv_library() -> Option<PathBuf> {
-    let exe = std::env::current_exe().ok()?;
-    Some(exe.parent()?.join("Frameworks/Libmpv.framework/Libmpv")).filter(|p| p.is_file())
-}
-
 /// The native view mpv draws into (`--wid`).
 #[cfg_attr(mpv_in_app, allow(dead_code))]
 fn window_id(window: &WebviewWindow) -> Result<String, String> {
@@ -516,7 +509,7 @@ impl Mpv {
     /// mpv folder and `user_config` asks for none, or the other way round.
     async fn ensure(&self, app: &AppHandle, window: &WebviewWindow, user_config: bool) -> Result<(), String> {
         // Phones and TV boxes: there's no folder there a user could put things in.
-        let user_config = user_config && cfg!(not(any(target_os = "android", target_os = "ios")));
+        let user_config = user_config && cfg!(not(target_os = "android"));
         let mut guard = self.conn.lock().await;
         if let Some(conn) = guard.as_mut() {
             if !conn.closed.load(Ordering::Relaxed) && conn.engine.alive() && conn.user_config == user_config {
@@ -536,9 +529,7 @@ impl Mpv {
         let cache_hyst = desired.cache_hysteresis_secs();
         #[cfg(target_os = "android")]
         let hwdec = desired.android_hwdec();
-        #[cfg(target_os = "ios")]
-        let hwdec = desired.ios_hwdec();
-        #[cfg(not(any(target_os = "android", target_os = "ios")))]
+        #[cfg(not(target_os = "android"))]
         let hwdec = desired.hwdec_mode();
 
         let pipe = ipc::endpoint("mpv");
@@ -574,14 +565,6 @@ impl Mpv {
         // Phones and TV boxes: smaller back buffer to fit inside tight memory budgets.
         #[cfg(target_os = "android")]
         base.extend(["--demuxer-max-back-bytes=16MiB".into()]);
-        // iPhones and iPads: their cache, audio output, certificates and VideoToolbox frames.
-        #[cfg(target_os = "ios")]
-        {
-            base.extend(polar_player::tune::IOS_ARGS.iter().map(|a| a.to_string()));
-            // Re-apply user's chosen buffer/hwdec over IOS_ARGS defaults.
-            base.push(format!("--demuxer-max-bytes={cache_bytes}"));
-            base.push(format!("--hwdec={hwdec}"));
-        }
         let (engine, client) = start_engine(window, base, &pipe).await?;
         *self.process.locked() = match &engine {
             Engine::Process(child) => Some(child.clone()),
@@ -838,90 +821,6 @@ async fn start_engine(window: &WebviewWindow, base: Vec<String>, pipe: &str) -> 
     Ok((Engine::InApp(player), connect_in_app(pipe).await?))
 }
 
-/// iOS: libmpv in-process as on macOS, drawing behind the web view (`ios/mpv_view.m`). Its
-/// control connection is one end of a socket pair handed to mpv (`--input-ipc-client`) rather
-/// than a socket file: the app's folder paths can be longer than a socket's name may be (104
-/// bytes), on the simulator always.
-#[cfg(target_os = "ios")]
-async fn start_engine(window: &WebviewWindow, base: Vec<String>, _pipe: &str) -> Result<(Engine, IpcStream), String> {
-    use std::os::fd::AsRawFd;
-
-    let lib = mpv_library().ok_or("this build has no libmpv")?;
-    let webview = web_view(window).await?;
-    let (ours, theirs) = std::os::unix::net::UnixStream::pair().map_err(|e| e.to_string())?;
-    ours.set_nonblocking(true).map_err(|e| e.to_string())?;
-    let client = IpcStream::from_std(ours).map_err(|e| e.to_string())?;
-    let fd = format!("--input-ipc-client=fd://{}", theirs.as_raw_fd());
-    let options = parse_mpv_options(&base, true, &["--vo=libmpv", fd.as_str()]);
-    let player = tokio::task::spawn_blocking(move || apple::Player::start(&lib, webview, &options))
-        .await
-        .map_err(|e| e.to_string())??;
-    // mpv owns its end now and closes it when it quits; until it started, dropping it here closed it.
-    std::mem::forget(theirs);
-    Ok((Engine::InApp(player), client))
-}
-
-/// The window's `WKWebView`, which the video goes behind on iOS.
-#[cfg(target_os = "ios")]
-async fn web_view(window: &WebviewWindow) -> Result<usize, String> {
-    let (tx, rx) = oneshot::channel();
-    window
-        .with_webview(move |webview| {
-            let _ = tx.send(webview.inner() as usize);
-        })
-        .map_err(|e| e.to_string())?;
-    rx.await.map_err(|_| "the web view went away".to_owned())
-}
-
-/// Whether VideoToolbox was decoding when the app last left the foreground ([`hardware_decoding_back`]).
-#[cfg(target_os = "ios")]
-static DECODING_IN_HARDWARE: AtomicBool = AtomicBool::new(false);
-
-/// What mpv decodes with: `hwdec-current`, "no" for software. None: nothing playing, or no mpv.
-#[cfg(target_os = "ios")]
-async fn decoder_now(mpv: &Mpv) -> Option<String> {
-    mpv.request(json!(["get_property", "hwdec-current"])).await.ok()?.as_str().map(str::to_owned)
-}
-
-/// The app is leaving the foreground (the window's Suspended event, applicationWillResignActive): note whether VideoToolbox decodes.
-#[cfg(target_os = "ios")]
-pub fn note_decoder(app: &AppHandle) {
-    let app = app.clone();
-    tauri::async_runtime::spawn(async move {
-        let hardware = decoder_now(&app.state::<AppState>().mpv).await.is_some_and(|d| d != "no");
-        DECODING_IN_HARDWARE.store(hardware, Ordering::Relaxed);
-    });
-}
-
-/// iOS takes VideoToolbox away from an app in the background: mpv then falls back to decoding in
-/// software, and stays there for the rest of the video (#416). Back in the foreground (the window's Resumed event, applicationWillEnterForeground),
-/// hardware decoding is asked for again if it was in use before and mpv has fallen back since. Turned
-/// off and on, as setting the same value again isn't sure to restart the decoder.
-#[cfg(target_os = "ios")]
-pub fn hardware_decoding_back(app: &AppHandle) {
-    if !DECODING_IN_HARDWARE.swap(false, Ordering::Relaxed) {
-        return;
-    }
-    let app = app.clone();
-    tauri::async_runtime::spawn(async move {
-        let mpv = &app.state::<AppState>().mpv;
-        // mpv notices the decoder is gone only when it next decodes: a few looks, then leave it.
-        for wait in [1, 2, 4] {
-            tokio::time::sleep(Duration::from_secs(wait)).await;
-            let mode = mpv.tuned.locked().ios_hwdec();
-            let Some(decoder) = decoder_now(mpv).await else { return };
-            if mode == "no" {
-                return;
-            }
-            if decoder == "no" {
-                let _ = mpv.request(json!(["set_property", "hwdec", "no"])).await;
-                let _ = mpv.request(json!(["set_property", "hwdec", mode])).await;
-                return;
-            }
-        }
-    });
-}
-
 /// Android: libmpv in-process, drawing into the surface behind the webview ([`android`]).
 #[cfg(target_os = "android")]
 async fn start_engine(window: &WebviewWindow, base: Vec<String>, pipe: &str) -> Result<(Engine, IpcStream), String> {
@@ -1162,7 +1061,7 @@ async fn read_loop(
                     let _ = app.emit("mpv://property", json!({ "name": name, "data": data, "held": true }));
                     continue;
                 }
-                #[cfg(any(target_os = "ios", target_os = "android"))]
+                #[cfg(target_os = "android")]
                 if let Some(data) = data {
                     background::observe(name, data);
                 }
@@ -1212,7 +1111,7 @@ async fn read_loop(
     }
     closed.store(true, Ordering::Relaxed);
     connected.store(false, Ordering::Release);
-    #[cfg(any(target_os = "ios", target_os = "android"))]
+    #[cfg(target_os = "android")]
     background::stopped();
     // Nothing will answer now: dropping the senders fails every waiting request at once.
     pending.locked().clear();

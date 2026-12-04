@@ -275,7 +275,6 @@ export const SETTINGS: SettingDef[] = [
     row("colorScheme", "Colour scheme", "color light dark mode system appearance white"),
     row("accentColor", "Accent colour", "colour color accent highlight tint theme"),
     row("uiScale", "Interface size", "zoom scale bigger smaller text"),
-    togP("classicDesktop", "Classic layout", "layout old previous classic navbar design tab bar"),
     chS("cardSize", "medium", "Card size", "posters thumbnails bigger smaller", [["small", "Small"], ["medium", "Medium"], ["large", "Large"]]),
     chS("uiFont", "polarity", "Font", "text typeface polarity sans inter system testsans readability", [
       ["polarity", "Polarity Sans"], ["inter", "Inter"], ["system", "System"], ["testsans", "TestSans (local)"],

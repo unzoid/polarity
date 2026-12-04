@@ -292,7 +292,7 @@
 }
 .navbar-link[data-overflow] { position: absolute; visibility: hidden; pointer-events: none; }
 .navbar-more { flex-direction: row; gap: 0.3rem; }
-.navbar-links::-webkit-scrollbar, :root[data-native-tabs] .navbar-links { display: none; }
+.navbar-links::-webkit-scrollbar { display: none; }
 .navbar-active-pill {
   position: absolute; left: 0; top: 0; z-index: 0;
   border-radius: var(--r-pill);
@@ -477,7 +477,6 @@ html[data-os="mac"] {
 @media (max-width: 700px) {
   .navbar-brand, .navbar-back[data-shown="false"] { display: none; }
 }
-:root[data-native-tabs][data-form="phone"] { --tabbar-h: var(--safe-bottom); }
 :root[data-form="phone"] {
   & .main::after {
     content: "";

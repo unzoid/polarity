@@ -13,7 +13,7 @@
 //! surface (`android.rs`). Elsewhere nothing is shown and this does nothing.
 
 use std::sync::{Mutex, OnceLock};
-#[cfg(any(target_os = "ios", target_os = "android"))]
+#[cfg(target_os = "android")]
 use std::time::Instant;
 
 use polar_player::now_playing::{Playback, Tracker};
@@ -66,10 +66,10 @@ struct Shown {
 
 static SHOWN: Mutex<Shown> = Mutex::new(Shown { info: None, tracker: Tracker::new() });
 static APP: OnceLock<AppHandle> = OnceLock::new();
-#[cfg(any(target_os = "ios", target_os = "android"))]
+#[cfg(target_os = "android")]
 static CLOCK: OnceLock<Instant> = OnceLock::new();
 
-#[cfg(any(target_os = "ios", target_os = "android"))]
+#[cfg(target_os = "android")]
 fn now() -> f64 {
     CLOCK.get_or_init(Instant::now).elapsed().as_secs_f64()
 }
@@ -100,7 +100,7 @@ pub fn now_playing(info: Option<Info>) {
 }
 
 /// An observed mpv property changed (the reader, every change, held pauses left out).
-#[cfg(any(target_os = "ios", target_os = "android"))]
+#[cfg(target_os = "android")]
 pub(super) fn observe(name: &str, data: &Value) {
     let mut shown = SHOWN.locked();
     if let Some(playback) = shown.tracker.observe(name, data, now()) {
@@ -111,7 +111,7 @@ pub(super) fn observe(name: &str, data: &Value) {
 }
 
 /// mpv went away: nothing plays any more.
-#[cfg(any(target_os = "ios", target_os = "android"))]
+#[cfg(target_os = "android")]
 pub(super) fn stopped() {
     let mut shown = SHOWN.locked();
     shown.tracker.reset();
@@ -161,7 +161,7 @@ impl Remote {
 }
 
 /// A request from the system's controls, to mpv. Any thread.
-#[cfg_attr(not(any(target_os = "ios", target_os = "android")), allow(dead_code))]
+#[cfg_attr(not(target_os = "android"), allow(dead_code))]
 fn remote(code: i32, value: f64) {
     let (Some(remote), Some(app)) = (Remote::from_code(code, value), APP.get()) else { return };
     let app = app.clone();
@@ -170,77 +170,6 @@ fn remote(code: i32, value: f64) {
             tracing::info!("now playing controls: {e}");
         }
     });
-}
-
-/// iOS stops the drawing in the background (ios/mpv_view.m): with nothing drawn, mpv would
-/// still decode every frame and wait on each, so the video track is off until the app is back.
-#[cfg(target_os = "ios")]
-fn set_background(background: bool) {
-    /// The video track to give back, while it's off.
-    static SAVED: OnceLock<tokio::sync::Mutex<Option<Value>>> = OnceLock::new();
-    let Some(app) = APP.get().cloned() else { return };
-    tauri::async_runtime::spawn(async move {
-        let mpv = &app.state::<AppState>().mpv;
-        let mut saved = SAVED.get_or_init(Default::default).lock().await;
-        if background {
-            if saved.is_some() {
-                return;
-            }
-            let Ok(vid) = mpv.request(json!(["get_property", "vid"])).await else { return };
-            if vid == json!(false) || mpv.request(json!(["set_property", "vid", "no"])).await.is_err() {
-                return;
-            }
-            *saved = Some(vid);
-        } else if let Some(vid) = saved.take() {
-            let _ = mpv.request(json!(["set_property", "vid", vid])).await;
-        }
-    });
-}
-
-#[cfg(target_os = "ios")]
-mod system {
-    use super::{Info, Playback};
-    use std::ffi::{c_char, c_int, CString};
-
-    extern "C" {
-        fn polar_now_playing_show(title: *const c_char, subtitle: *const c_char, art: *const c_char);
-        fn polar_now_playing_update(playing: c_int, position: f64, duration: f64, rate: f64);
-        fn polar_now_playing_hide();
-    }
-
-    fn c(s: &str) -> CString {
-        CString::new(s.replace('\0', "")).unwrap_or_default()
-    }
-
-    pub fn show(info: &Info, playback: Playback) {
-        let title = c(&info.title);
-        let subtitle = info.subtitle.as_deref().map(c);
-        let art = info.art.as_deref().map(c);
-        let ptr = |s: &Option<CString>| s.as_ref().map_or(std::ptr::null(), |s| s.as_ptr());
-        // SAFETY: NUL-terminated strings that live for the call; now_playing.m copies them.
-        unsafe { polar_now_playing_show(title.as_ptr(), ptr(&subtitle), ptr(&art)) };
-        update(playback);
-    }
-
-    pub fn update(p: Playback) {
-        unsafe { polar_now_playing_update(p.playing.into(), p.position, p.duration, p.rate) }
-    }
-
-    pub fn hide() {
-        unsafe { polar_now_playing_hide() }
-    }
-
-    /// now_playing.m's controls.
-    #[no_mangle]
-    pub extern "C" fn polar_now_playing_command(code: c_int, value: f64) {
-        super::remote(code, value);
-    }
-
-    /// mpv_view.m: the app went to the background (1) or came back (0).
-    #[no_mangle]
-    pub extern "C" fn polar_mpv_background(background: c_int) {
-        super::set_background(background != 0);
-    }
 }
 
 #[cfg(target_os = "android")]
@@ -381,7 +310,7 @@ mod system {
     }
 }
 
-#[cfg(not(any(target_os = "ios", target_os = "android")))]
+#[cfg(not(target_os = "android"))]
 mod system {
     use super::{Info, Playback};
 
