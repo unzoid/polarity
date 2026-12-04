@@ -69,7 +69,8 @@ export const cachedLookup = (qc: QueryClient) => ({
 
 function useStreamsSelect(videoId: string | undefined) {
   const anime = useIsAnime(videoId);
-  const no4k = anime && usePref("animeNo4k");
+  const animeNo4k = usePref("animeNo4k");
+  const no4k = anime && animeNo4k;
   const select = useCallback((d: StreamsResult): StreamsResult => {
     const kept = no4k ? d.streams.filter((r) => (r.quality.resolution ?? 0) < 2160) : d.streams;
     return {
