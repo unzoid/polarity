@@ -4,6 +4,7 @@
 //! uses are let through, with only the fields they take; the tokens are the
 //! caller's, sent once and never kept or logged here.
 
+use std::sync::OnceLock;
 use std::time::Duration;
 
 use serde::Serialize;
@@ -22,20 +23,29 @@ pub struct Answer {
 }
 
 pub struct Mal {
-    http: reqwest::Client,
+    /// Built lazily on the first MAL call so startup pays 0 ms for TLS/pool setup when MAL isn't linked.
+    http: OnceLock<reqwest::Client>,
 }
 
 impl Default for Mal {
     fn default() -> Self {
-        Self {
-            http: reqwest::Client::builder()
+        Self { http: OnceLock::new() }
+    }
+}
+
+impl Mal {
+    fn http(&self) -> &reqwest::Client {
+        self.http.get_or_init(|| {
+            reqwest::Client::builder()
                 .connect_timeout(Duration::from_secs(5))
                 .timeout(Duration::from_secs(20))
+                .http2_adaptive_window(true)
+                .pool_idle_timeout(Duration::from_secs(90))
                 .redirect(reqwest::redirect::Policy::none())
                 .user_agent(concat!("polarity/", env!("CARGO_PKG_VERSION")))
                 .build()
-                .expect("http client"),
-        }
+                .expect("http client")
+        })
     }
 }
 
@@ -108,7 +118,7 @@ impl Mal {
             return Err("no sign-in".to_owned());
         }
         let method = reqwest::Method::from_bytes(method.as_bytes()).map_err(|_| "bad method".to_owned())?;
-        let mut req = self.http.request(method, format!("{API}{path}")).bearer_auth(token).query(query);
+        let mut req = self.http().request(method, format!("{API}{path}")).bearer_auth(token).query(query);
         if !form.is_empty() {
             req = req.form(form);
         }
@@ -120,7 +130,7 @@ impl Mal {
         if let Some(why) = token_refusal(form) {
             return Err(why.to_owned());
         }
-        answer(self.http.post(TOKEN).form(form).send().await.map_err(|e| e.without_url().to_string())?).await
+        answer(self.http().post(TOKEN).form(form).send().await.map_err(|e| e.without_url().to_string())?).await
     }
 }
 

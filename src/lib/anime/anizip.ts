@@ -181,13 +181,23 @@ export function franchiseArt({
   return { background: general?.background ?? first.background, logo: logos[0], logos, pending: false };
 }
 
+const REGULAR_KEY_RE = /^\d+$/;
+const MIDNIGHT_RE = /T00:00(?::00(?:\.0+)?)?Z$/;
+const regularEpisodesCache = new WeakMap<AniZip, AniZipEpisode[]>();
+
 /** The regular episodes (not specials), in order. */
 export function regularEpisodes(z: AniZip | null | undefined): AniZipEpisode[] {
   if (!z) return [];
-  return Object.entries(z.episodes)
-    .filter(([k]) => /^\d+$/.test(k))
-    .map(([, e]) => e)
-    .sort((a, b) => Number(a.episode) - Number(b.episode));
+  let cached = regularEpisodesCache.get(z);
+  if (cached) return cached;
+  const out: AniZipEpisode[] = [];
+  const eps = z.episodes;
+  for (const k in eps) {
+    if (REGULAR_KEY_RE.test(k)) out.push(eps[k]);
+  }
+  out.sort((a, b) => Number(a.episode) - Number(b.episode));
+  regularEpisodesCache.set(z, out);
+  return out;
 }
 
 const DAY = 86_400_000;
@@ -199,8 +209,8 @@ const DAY = 86_400_000;
  */
 export const time = (iso?: string) => {
   if (!iso) return NaN;
-  const day = iso.length === 10 || /T00:00(?::00(?:\.0+)?)?Z$/.test(iso);
-  return new Date(day ? `${iso.slice(0, 10)}T12:00:00Z` : iso).getTime();
+  const day = iso.length === 10 || MIDNIGHT_RE.test(iso);
+  return Date.parse(day ? `${iso.slice(0, 10)}T12:00:00Z` : iso);
 };
 
 /**
@@ -338,7 +348,7 @@ const nearest = <T extends { n: number }>(anchors: T[], n: number) => anchors.re
 
 const orderedCache = new WeakMap<Video[], { ordered: Video[]; index: Map<string, number> }>();
 
-function orderedVideos(videos: Video[]) {
+export function orderedVideos(videos: Video[]) {
   let hit = orderedCache.get(videos);
   if (!hit) {
     const ordered = videos.filter((v) => v.season > 0).sort((a, b) => a.season - b.season || a.episode - b.episode);
@@ -358,16 +368,29 @@ function lineUp(eps: AniZipEpisode[], videos: Video[], now: number) {
     const v = videoAiredWith(ep, ordered);
     return v ? index.get(v.id)! - Number(ep.episode) : undefined;
   };
-  const dated = eps
-    .map((e) => ({ n: Number(e.episode), off: offsetOf(e), aired: airTime(e) <= now }))
-    .filter((d): d is { n: number; off: number; aired: boolean } => d.off !== undefined);
+  const dated: { n: number; off: number; aired: boolean }[] = [];
   const seen = new Map<number, number>();
-  for (const d of dated) seen.set(d.off, (seen.get(d.off) ?? 0) + 1);
+  const airedOffsets = new Set<number>();
+  for (let i = 0; i < eps.length; i++) {
+    const e = eps[i];
+    const off = offsetOf(e);
+    if (off === undefined) continue;
+    const isAired = airTime(e) <= now;
+    dated.push({ n: Number(e.episode), off, aired: isAired });
+    seen.set(off, (seen.get(off) ?? 0) + 1);
+    if (isAired) airedOffsets.add(off);
+  }
   const agreed = (off: number | undefined) => off !== undefined && (seen.get(off) ?? 0) >= 2;
-  const anchors = dated.filter((d) => agreed(d.off)).sort((a, b) => a.n - b.n);
-  // Aired episodes that line up with the show by date: one is enough when no other aired one disagrees.
-  const airedOffsets = new Set(dated.filter((d) => d.aired).map((d) => d.off));
-  const aired = dated.filter((d) => d.aired && (agreed(d.off) || airedOffsets.size === 1));
+  const anchors: { n: number; off: number; aired: boolean }[] = [];
+  const aired: { n: number; off: number; aired: boolean }[] = [];
+  const singleAiredOffset = airedOffsets.size === 1;
+  for (let i = 0; i < dated.length; i++) {
+    const d = dated[i];
+    const isAgreed = (seen.get(d.off) ?? 0) >= 2;
+    if (isAgreed) anchors.push(d);
+    if (d.aired && (isAgreed || singleAiredOffset)) aired.push(d);
+  }
+  anchors.sort((a, b) => a.n - b.n);
   // An episode yet to air, next to the nearest aired one; null for one that has aired or has no date, or with no aired one to go by.
   const upcoming = (ep: AniZipEpisode): Video | undefined | null => {
     if (!aired.length || !(airTime(ep) > now)) return null;

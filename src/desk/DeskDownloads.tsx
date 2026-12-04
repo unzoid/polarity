@@ -1,5 +1,5 @@
 import "../styles/screens.css";
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { memo, useCallback, useEffect, useMemo, useState } from "react";
 import { DownloadButton } from "../components/DownloadButton";
 import { TrashLid, useConfirmDelete } from "../components/ConfirmDeleteButton";
 import { ChevronDown, Watched } from "../components/icons";
@@ -69,10 +69,11 @@ type Selection = { has: (id: string) => boolean; set: (ids: string[], on: boolea
  * Desk Downloads: clean, single-header Netflix-dark downloads page with minimal chrome,
  * quiet storage/folder controls, lightweight filter pills, and flat title/episode rows.
  */
-export function DeskDownloads({ onBack, chrome }: { onBack: () => void; chrome: Chrome }) {
+export const DeskDownloads = memo(function DeskDownloads({ onBack, chrome }: { onBack: () => void; chrome: Chrome }) {
   const { tab } = useNavigation();
   const { data } = useDownloads();
   const { data: storage } = useDownloadsStorage();
+  const autoIds = useAutoDownloads().ids;
   const all = useMemo(() => data ?? [], [data]);
   const metaIds = useMemo(() => [...new Set(all.map((d) => d.metaId))], [all]);
   const progress = useProgressOf(metaIds);
@@ -243,7 +244,7 @@ export function DeskDownloads({ onBack, chrome }: { onBack: () => void; chrome: 
             </EmptyScene>
           )}
 
-          {shownActive.length > 0 && <ActiveBlock list={shownActive} selection={selection} />}
+          {shownActive.length > 0 && <ActiveBlock list={shownActive} selection={selection} autoIds={autoIds} />}
 
           {shownTitles.length > 0 && (
             <div className="dk-dl-list">
@@ -252,9 +253,10 @@ export function DeskDownloads({ onBack, chrome }: { onBack: () => void; chrome: 
                   key={t.key}
                   title={t}
                   watched={watched}
-                  open={view.open}
+                  open={view.open.includes(t.key)}
                   onToggle={toggleOpen}
                   selection={selection}
+                  autoIds={autoIds}
                 />
               ))}
             </div>
@@ -291,9 +293,9 @@ export function DeskDownloads({ onBack, chrome }: { onBack: () => void; chrome: 
       )}
     </div>
   );
-}
+});
 
-function ActiveBlock({ list, selection }: { list: DownloadRecord[]; selection: Selection }) {
+const ActiveBlock = memo(function ActiveBlock({ list, selection, autoIds }: { list: DownloadRecord[]; selection: Selection; autoIds: ReadonlySet<string> }) {
   const f = activeProgress(list);
   const moving = list.filter((d) => d.state === "downloading").length;
   const stopAll = () => {
@@ -324,27 +326,29 @@ function ActiveBlock({ list, selection }: { list: DownloadRecord[]; selection: S
       </div>
       <ul className="dk-dl-rows">
         {list.map((d) => (
-          <DeskDownloadRow key={d.id} d={d} series={d.type === "series"} watched={false} selection={selection} showTitle />
+          <DeskDownloadRow key={d.id} d={d} series={d.type === "series"} watched={false} auto={autoIds.has(d.id)} selection={selection} showTitle />
         ))}
       </ul>
     </section>
   );
-}
+});
 
-function DeskTitleGroup({
+const DeskTitleGroup = memo(function DeskTitleGroup({
   title,
   watched,
-  open,
+  open: isOpen,
   onToggle,
   selection,
+  autoIds,
 }: {
   title: DownloadTitle;
   watched: Set<string>;
-  open: string[];
+  open: boolean;
   onToggle: (key: string) => void;
   selection: Selection;
+  autoIds: ReadonlySet<string>;
 }) {
-  const ids = title.items.map((d) => d.id);
+  const ids = useMemo(() => title.items.map((d) => d.id), [title.items]);
   const allLeaving = useAllLeaving(ids);
 
   if (title.type !== "series") {
@@ -352,14 +356,13 @@ function DeskTitleGroup({
       <section className="dk-dl-group" data-leaving={allLeaving || undefined}>
         <ul className="dk-dl-rows">
           {title.items.map((d) => (
-            <DeskDownloadRow key={d.id} d={d} series={false} watched={watched.has(d.id)} selection={selection} movie />
+            <DeskDownloadRow key={d.id} d={d} series={false} watched={watched.has(d.id)} auto={autoIds.has(d.id)} selection={selection} movie />
           ))}
         </ul>
       </section>
     );
   }
 
-  const isOpen = open.includes(title.key);
   const bodyId = `dk-dl-title-${title.key}`;
   const multiSeason = title.seasons.length > 1;
 
@@ -368,7 +371,7 @@ function DeskTitleGroup({
       <div className="dk-dl-show-head">
         {selection && <SelectBox ids={ids} selection={selection} label={`Select all episodes of ${title.name}`} />}
         <button type="button" className="dk-dl-show-toggle" aria-expanded={isOpen} aria-controls={bodyId} onClick={() => onToggle(title.key)}>
-          <span className="dk-dl-poster">{title.poster ? <Img src={title.poster} alt="" /> : <StillPlaceholder />}</span>
+          <span className="dk-dl-poster">{title.poster ? <Img src={title.poster} alt="" loading="lazy" decoding="async" /> : <StillPlaceholder />}</span>
           <span className="dk-dl-show-info">
             <span className="dk-dl-show-name">{title.name}</span>
             <span className="dk-dl-show-sub tabular">
@@ -382,36 +385,38 @@ function DeskTitleGroup({
 
       <div id={bodyId} className="dk-dl-show-body" data-open={isOpen || undefined} inert={!isOpen || undefined}>
         <div className="dk-dl-show-inner">
-          {multiSeason ? (
-            title.seasons.map((s) => (
-              <div key={s.key} className="dk-dl-season">
-                <p className="dk-dl-season-label tabular">
-                  {seasonName(s.season)} <span>· {plural(s.items.length, "episode")} · {formatBytes(s.bytes)}</span>
-                </p>
-                <ul className="dk-dl-rows">
-                  {s.items.map((d) => (
-                    <DeskDownloadRow key={d.id} d={d} series watched={watched.has(d.id)} selection={selection} />
-                  ))}
-                </ul>
-              </div>
-            ))
-          ) : (
-            <ul className="dk-dl-rows">
-              {title.items.map((d) => (
-                <DeskDownloadRow key={d.id} d={d} series watched={watched.has(d.id)} selection={selection} />
-              ))}
-            </ul>
-          )}
+          {isOpen &&
+            (multiSeason ? (
+              title.seasons.map((s) => (
+                <div key={s.key} className="dk-dl-season">
+                  <p className="dk-dl-season-label tabular">
+                    {seasonName(s.season)} <span>· {plural(s.items.length, "episode")} · {formatBytes(s.bytes)}</span>
+                  </p>
+                  <ul className="dk-dl-rows">
+                    {s.items.map((d) => (
+                      <DeskDownloadRow key={d.id} d={d} series watched={watched.has(d.id)} auto={autoIds.has(d.id)} selection={selection} />
+                    ))}
+                  </ul>
+                </div>
+              ))
+            ) : (
+              <ul className="dk-dl-rows">
+                {title.items.map((d) => (
+                  <DeskDownloadRow key={d.id} d={d} series watched={watched.has(d.id)} auto={autoIds.has(d.id)} selection={selection} />
+                ))}
+              </ul>
+            ))}
         </div>
       </div>
     </section>
   );
-}
+});
 
-function DeskDownloadRow({
+const DeskDownloadRow = memo(function DeskDownloadRow({
   d,
   series,
   watched,
+  auto,
   selection,
   movie = false,
   showTitle = false,
@@ -419,13 +424,13 @@ function DeskDownloadRow({
   d: DownloadRecord;
   series: boolean;
   watched: boolean;
+  auto: boolean;
   selection: Selection;
   movie?: boolean;
   showTitle?: boolean;
 }) {
   const { navigate } = useNavigation();
   const leaving = useLeaving(d.id);
-  const auto = useAutoDownloads().ids.has(d.id);
   const name = series && d.episode != null ? `${d.episode}. ${d.episodeTitle ?? `Episode ${d.episode}`}` : d.name;
   const art = movie ? (d.background ?? d.poster) : (d.thumbnail ?? d.background);
   const selecting = selection !== null;
@@ -445,7 +450,7 @@ function DeskDownloadRow({
         onClick={() => (selection ? selection.set([d.id], !picked) : play())}
       >
         <span className="dk-dl-still">
-          {art ? <Img src={art} alt="" /> : <StillPlaceholder />}
+          {art ? <Img src={art} alt="" loading="lazy" decoding="async" /> : <StillPlaceholder />}
           {d.state === "done" && (
             <span className="dk-dl-play" aria-hidden>
               <IconPlayRing size={32} />
@@ -489,7 +494,7 @@ function DeskDownloadRow({
       />
     </li>
   );
-}
+});
 
 function SelectBox({ ids, selection, label }: { ids: string[]; selection: NonNullable<Selection>; label: string }) {
   const picked = ids.filter((id) => selection.has(id)).length;

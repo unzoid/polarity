@@ -41,14 +41,14 @@
     0 40px 120px rgb(0 0 0 / 0.28);
 }
 
-/* The page behind: blurred and dimmed, never scaled (Family's detail pages blur what they leave). */
+/* The page behind: dimmed cleanly without a full-viewport backdrop-filter readback pass. */
 .dk-layer .dk-scrim {
-  background: rgb(0 0 0 / 0.5);
-  -webkit-backdrop-filter: blur(28px) saturate(120%);
-  backdrop-filter: blur(28px) saturate(120%);
+  background: rgb(0 0 0 / 0.68);
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
 }
 :root[data-scheme="light"] .dk-layer .dk-scrim {
-  background: rgb(0 0 0 / 0.28);
+  background: rgb(0 0 0 / 0.42);
 }
 
 /* Close (and Back): round, filled, at the top left, floating on the art (filled, so they read on any picture and
@@ -62,9 +62,9 @@
 .dk-dlg .dk-dlg-buttons .dk-round {
   width: calc(36 * var(--pt));
   height: calc(36 * var(--pt));
-  background: rgb(36 36 40 / 0.72);
-  -webkit-backdrop-filter: blur(20px) saturate(160%);
-  backdrop-filter: blur(20px) saturate(160%);
+  background: rgb(36 36 40 / 0.78);
+  -webkit-backdrop-filter: blur(12px) saturate(140%);
+  backdrop-filter: blur(12px) saturate(140%);
   color: #fff;
   filter: none;
   transition: background-color 140ms ease, scale 160ms cubic-bezier(0.22, 1, 0.36, 1);
@@ -161,9 +161,9 @@
   bottom: calc(18 * var(--pt));
   width: calc(34 * var(--pt));
   height: calc(34 * var(--pt));
-  background: rgb(0 0 0 / 0.42);
-  -webkit-backdrop-filter: blur(16px);
-  backdrop-filter: blur(16px);
+  background: rgb(0 0 0 / 0.52);
+  -webkit-backdrop-filter: blur(10px);
+  backdrop-filter: blur(10px);
 }
 :root[data-scheme="light"] .dk-dlg .dk-t-mute {
   background: rgb(236 236 240 / 0.82);
@@ -304,7 +304,6 @@
   from {
     scale: 0.85;
     opacity: 0;
-    filter: blur(2px);
   }
 }
 .dk-dlg .dk-t-action-label {
@@ -465,6 +464,19 @@
 /* Episodes: rows with rounded stills and a filled press state, no rules between them. */
 .dk-dlg .dk-ep {
   border-bottom: 0;
+  contain: layout style;
+  content-visibility: auto;
+  contain-intrinsic-size: auto 128px;
+  overflow-clip-margin: 10px;
+}
+.dk-dlg .dk-ep-card {
+  contain: layout style;
+}
+.dk-dlg .dk-t-grid > * {
+  contain: layout style;
+  content-visibility: auto;
+  contain-intrinsic-size: auto 210px;
+  overflow-clip-margin: 10px;
 }
 .dk-dlg .dk-ep-main {
   border-radius: calc(20 * var(--pt));
@@ -488,10 +500,17 @@
   border-radius: calc(16 * var(--pt));
 }
 
-/* The pinned bar clears the round buttons: Close at the left, or Back left and Close right. */
+/* The pinned bar clears the round buttons: Close at the left, or Back left and Close right.
+   Gate backdrop-filter strictly on [data-shown] so the hidden bar costs zero blur passes on scroll/open. */
 .dk-dlg .dk-t-pin-bar {
   height: calc(68 * var(--pt));
   padding: 0 var(--dk-pad) 0 calc(64 * var(--pt));
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+}
+.dk-dlg .dk-t-pin[data-shown] .dk-t-pin-bar {
+  -webkit-backdrop-filter: blur(14px) saturate(150%);
+  backdrop-filter: blur(14px) saturate(150%);
 }
 .dk-dlg[data-stack] .dk-t-pin-bar {
   padding: 0 calc(64 * var(--pt));
@@ -661,6 +680,10 @@
   border-radius: var(--outer-r);
   background: var(--fam-card);
   border: var(--outer-b) solid var(--fam-line);
+  contain: layout style;
+  content-visibility: auto;
+  contain-intrinsic-size: auto 74px;
+  overflow-clip-margin: 10px;
 }
 .dk-ad-side {
   display: flex;
@@ -909,10 +932,12 @@
 }
 .dk-epg-bar > i {
   display: block;
+  width: 100%;
   height: 100%;
   border-radius: inherit;
   background: var(--dk-accent, var(--text));
-  transition: width 240ms cubic-bezier(0.22, 1, 0.36, 1);
+  transform-origin: left center;
+  transition: transform 240ms cubic-bezier(0.22, 1, 0.36, 1);
 }
 .dk-epg-jump {
   --pill-h: calc(28 * var(--pt));
@@ -968,7 +993,7 @@
   font-size: calc(12 * var(--pt));
   font-weight: 600;
   cursor: pointer;
-  transition: background-color 140ms ease, color 140ms ease, box-shadow 140ms ease, scale 160ms cubic-bezier(0.22, 1, 0.36, 1);
+  transition: background-color 140ms ease, color 140ms ease, scale 160ms cubic-bezier(0.22, 1, 0.36, 1);
 }
 .dk-epg-toggle:has(> svg:first-child) {
   padding-inline-start: calc((var(--pill-h) - var(--pill-icon)) / 2);
@@ -1000,6 +1025,21 @@
   background: currentColor;
 }
 
+.dk-epg-rows {
+  display: flex;
+  flex-direction: column;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.dk-epg-row {
+  margin: 0;
+  padding: 0 0 calc(7 * var(--pt)) 0;
+  contain: layout style;
+}
+.dk-epg-row:last-of-type {
+  padding-bottom: 0;
+}
 .dk-epg-grid {
   display: grid;
   grid-template-columns: repeat(10, minmax(0, 1fr));
@@ -1010,6 +1050,7 @@
 }
 .dk-epg-cell {
   min-width: 0;
+  contain: layout style;
 }
 .dk-epg-tile {
   position: relative;
@@ -1031,7 +1072,6 @@
   overflow: hidden;
   transition:
     background-color 140ms ease,
-    box-shadow 140ms ease,
     color 140ms ease,
     scale 160ms cubic-bezier(0.22, 1, 0.36, 1);
 }
@@ -1235,8 +1275,8 @@
   padding: 0;
   border-radius: 16px;
   background: rgb(22 22 25 / 0.96);
-  -webkit-backdrop-filter: blur(22px) saturate(140%);
-  backdrop-filter: blur(22px) saturate(140%);
+  -webkit-backdrop-filter: blur(14px) saturate(130%);
+  backdrop-filter: blur(14px) saturate(130%);
   box-shadow:
     0 20px 48px rgb(0 0 0 / 0.62),
     inset 0 0 0 1px rgb(255 255 255 / 0.1);

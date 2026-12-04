@@ -62,9 +62,7 @@
   box-shadow: inset 0 0 0 2px var(--code-ring);
   pointer-events: none;
   opacity: 0;
-  transition:
-    opacity 160ms var(--ease-out),
-    box-shadow 160ms var(--ease-out);
+  transition: opacity 160ms var(--ease-out);
 }
 .code-input[data-focused] .code-ring {
   opacity: 1;

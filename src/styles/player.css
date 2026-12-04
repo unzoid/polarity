@@ -869,15 +869,6 @@
   inset: 0;
   background: var(--scrim-2);
 }
-.options-shade::after {
-  content: "";
-  position: absolute;
-  inset: 0;
-  opacity: 0.13;
-  mix-blend-mode: overlay;
-  background-image: url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='220' height='220'><filter id='n'><feTurbulence type='fractalNoise' baseFrequency='0.9' numOctaves='2' stitchTiles='stitch'/><feColorMatrix values='0 0 0 0 1  0 0 0 0 1  0 0 0 0 1  0 0 0 0.9 0'/></filter><rect width='100%' height='100%' filter='url(%23n)'/></svg>");
-  background-size: 220px 220px;
-}
 .options-columns {
   position: relative;
 }
@@ -1981,8 +1972,7 @@ html[data-player="mpv"] .main {
 /* With nothing playing there's no frosted copy of the video to blur: a panel opened over the loading or error
    screen (Watch Party, Sources) frosts the screen itself, so its text doesn't read through the panel (#467). */
 .player:has(.player-status) .options-overlay[data-open="true"]:not([data-place="beside"]) .options-shade {
-  -webkit-backdrop-filter: blur(24px);
-  backdrop-filter: blur(24px);
+  background: rgb(0 0 0 / 0.78);
 }
 
 /* --- Buffering takes the play/pause spot instead of sitting behind it. */
@@ -2149,7 +2139,6 @@ html[data-player="mpv"] .main {
   from {
     opacity: 0;
     transform: translateY(4px);
-    filter: blur(4px);
   }
 }
 /* While the page's art or the logo's shape isn't known, the name keeps its place unseen (#391). */
@@ -2550,7 +2539,6 @@ img.load-mark-base[data-logo-look^="halo"] {
   border-radius: var(--r-round);
   background: var(--swatch);
   box-shadow: inset 0 0 0 1px rgb(255 255 255 / 0.25);
-  transition: box-shadow var(--dur-fast) var(--ease-std);
 }
 .sub-swatch[aria-checked="true"] {
   box-shadow:
@@ -3056,7 +3044,7 @@ img.load-mark-base[data-logo-look^="halo"] {
 }
 /* Settings → Browsing → Spoilers, as on the title page: blur unwatched stills and hide unwatched synopses. */
 :root[data-hide-thumbs="true"] :is(.episode-rail-card[data-unwatched="true"] .episode-rail-still, .ep-menu-item[data-unwatched="true"] .ep-menu-still, .next-up-still[data-unwatched="true"], .options-thumb[data-unwatched="true"]) img {
-  filter: blur(22px) brightness(0.7);
+  filter: blur(14px) brightness(0.7);
   transform: scale(1.15);
 }
 :root[data-hide-overviews="true"] :is(.episode-rail-card[data-unwatched="true"] .episode-rail-overview, .pause-screen[data-unwatched="true"] .pause-screen-overview) {
@@ -3879,9 +3867,9 @@ body:has(.player[data-started="true"]) .menu {
   width: 100%;
   height: 100%;
   transform: scale(1.04);
-  filter: blur(10px) saturate(135%) brightness(0.8);
+  filter: blur(4px) saturate(130%) brightness(0.8);
   opacity: 0;
-  transition: opacity 260ms var(--ease-std);
+  transition: opacity 220ms var(--ease-std);
 }
 .options-overlay[data-place="dock"] .options-frost[data-ready] {
   opacity: 1;
@@ -3899,26 +3887,15 @@ body:has(.player[data-started="true"]) .menu {
 }
 /* Smoke over the frost, a touch deeper toward the bottom where the rows end, a fine grain against banding, and a
    sheen at the top edge where light would catch the glass. */
-.options-overlay[data-place="dock"] .options-columns::before,
-.options-overlay[data-place="dock"] .options-columns::after {
+.options-overlay[data-place="dock"] .options-columns::before {
   content: "";
   position: absolute;
   inset: 0;
   z-index: -1;
   pointer-events: none;
-  /* Square: the pane's own clip shapes them, so they follow its superellipse corners exactly (a radius of their
-     own is a plain circle, which left a lighter sliver between it and the rim in each corner). */
-}
-.options-overlay[data-place="dock"] .options-columns::before {
   background:
     linear-gradient(to bottom, rgb(255 255 255 / 0.07), transparent 72px),
-    linear-gradient(to bottom, rgb(10 10 12 / 0.5), rgb(10 10 12 / 0.64));
-}
-.options-overlay[data-place="dock"] .options-columns::after {
-  opacity: 0.1;
-  mix-blend-mode: overlay;
-  background-image: url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='160' height='160'><filter id='n'><feTurbulence type='fractalNoise' baseFrequency='0.9' numOctaves='2' stitchTiles='stitch'/><feColorMatrix values='0 0 0 0 1  0 0 0 0 1  0 0 0 0 1  0 0 0 0.9 0'/></filter><rect width='100%' height='100%' filter='url(%23n)'/></svg>");
-  background-size: 160px 160px;
+    linear-gradient(to bottom, rgb(10 10 12 / 0.56), rgb(10 10 12 / 0.72));
 }
 @media (prefers-reduced-transparency: reduce) {
   .options-overlay[data-place="dock"] .options-frost {
@@ -4527,15 +4504,13 @@ body:has(.player[data-started="true"]) .menu {
 @keyframes dock-page-in {
   from {
     opacity: 0;
-    transform: translateX(28px);
-    filter: blur(3px);
+    transform: translateX(24px);
   }
 }
 @keyframes dock-page-back {
   from {
     opacity: 0;
-    transform: translateX(-28px);
-    filter: blur(3px);
+    transform: translateX(-24px);
   }
 }
 @keyframes dock-page-fade {
@@ -4571,7 +4546,7 @@ body:has(.player[data-started="true"]) .menu {
 }
 /* A column widening for its settings (and back) grows from the menu's right edge instead of jumping. */
 .options-overlay[data-place="dock"] .options-column {
-  transition: width 300ms var(--ease-out);
+  transition: width 180ms var(--ease-out);
 }
 .options-overlay[data-place="dock"] .sub-settings {
   gap: 2px;
@@ -4874,7 +4849,6 @@ body:has(.player[data-started="true"]) .menu {
   box-shadow: inset 0 0 0 1px transparent;
   transition:
     background-color var(--dur-fast) var(--ease-std),
-    box-shadow var(--dur-fast) var(--ease-std),
     transform var(--dur-press) var(--ease-out);
 }
 .sub-tile:active {
@@ -5021,31 +4995,22 @@ body:has(.player[data-started="true"]) .menu {
   width: 100%;
   height: 100%;
   transform: scale(1.06);
-  filter: blur(10px) saturate(135%) brightness(0.8);
+  filter: blur(4px) saturate(130%) brightness(0.8);
   opacity: 0;
-  transition: opacity 260ms var(--ease-std);
+  transition: opacity 220ms var(--ease-std);
 }
 .menu.menu-dock .options-frost[data-ready] {
   opacity: 1;
 }
-.menu.menu-dock::before,
-.menu.menu-dock::after {
+.menu.menu-dock::before {
   content: "";
   position: absolute;
   inset: 0;
   z-index: -1;
   pointer-events: none;
-}
-.menu.menu-dock::before {
   background:
     linear-gradient(to bottom, rgb(255 255 255 / 0.07), transparent 56px),
-    linear-gradient(to bottom, rgb(10 10 12 / 0.5), rgb(10 10 12 / 0.64));
-}
-.menu.menu-dock::after {
-  opacity: 0.1;
-  mix-blend-mode: overlay;
-  background-image: url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='160' height='160'><filter id='n'><feTurbulence type='fractalNoise' baseFrequency='0.9' numOctaves='2' stitchTiles='stitch'/><feColorMatrix values='0 0 0 0 1  0 0 0 0 1  0 0 0 0 1  0 0 0 0.9 0'/></filter><rect width='100%' height='100%' filter='url(%23n)'/></svg>");
-  background-size: 160px 160px;
+    linear-gradient(to bottom, rgb(10 10 12 / 0.56), rgb(10 10 12 / 0.72));
 }
 .menu.menu-dock .menu-item {
   height: 32px;

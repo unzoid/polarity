@@ -61,7 +61,17 @@ export function useShowDarkHero(on: boolean, top: RefObject<HTMLElement | null>)
   }, [active]);
 }
 
+/** Whether a dark hero is currently under the navbar. */
+export function isUnderDarkHero(): boolean {
+  return shown > 0;
+}
+
+/** Subscribe to dark-hero transitions without forcing a React re-render (e.g. toggling a class via ref). */
+export function subscribeUnderDarkHero(listener: () => void): () => void {
+  return subscribe(listener);
+}
+
 /** A dark hero is under the navbar (`useShowDarkHero`). */
 export function useUnderDarkHero(): boolean {
-  return useSyncExternalStore(subscribe, () => shown > 0, () => false);
+  return useSyncExternalStore(subscribe, isUnderDarkHero, () => false);
 }

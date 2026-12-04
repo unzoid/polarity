@@ -66,11 +66,9 @@ pub fn start() {
 
 /// Nothing to ask on Linux: there's a service or there isn't.
 pub async fn permission() -> Permission {
-    if bus().is_some() {
-        "granted"
-    } else {
-        "denied"
-    }
+    tauri::async_runtime::spawn_blocking(|| if bus().is_some() { "granted" } else { "denied" })
+        .await
+        .unwrap_or("denied")
 }
 
 pub async fn request() -> Permission {
@@ -105,6 +103,10 @@ pub async fn show(note: Note) -> Result<(), String> {
             .map_err(|e| e.to_string())?;
         let mut shown = SHOWN.lock().unwrap_or_else(|e| e.into_inner());
         let shown = shown.get_or_insert_with(Shown::default);
+        if shown.by_note.len() >= 64 {
+            shown.by_note.clear();
+            shown.payloads.clear();
+        }
         shown.by_note.insert(note.id, id);
         shown.payloads.insert(id, note.payload);
         Ok(())

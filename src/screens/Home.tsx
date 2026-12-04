@@ -1,6 +1,6 @@
 import "../styles/detail.css";
-import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { Fragment, useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type CSSProperties, type ReactNode } from "react";
+import { useQuery } from "@tanstack/react-query";
+import { Fragment, memo, useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import { prefetchTitlePage, useEntryShown } from "../lib/anime";
 import { HeroGlow } from "../components/HeroGlow";
 import { ChevronLeft, ChevronRight, Play, Shuffle } from "../components/icons";
@@ -17,35 +17,23 @@ import { episodeCode, formatRemaining, joinFacts, kindFacts } from "../lib/forma
 import {
   keys,
   preloadImage,
-  useCatalog,
-  useContinueWatching,
   useRatings,
-  useRecommend,
   useSettings,
-  useWatchHistory,
 } from "../lib/net";
 import { dismissUpNext, removeContinueEntries, useUpNextContinueWatching, type ContinueEntry } from "../lib/library";
-import { heroBackdropUrl, prefersReducedMotion, rubberband, useArtGate, useFormFactor, useNearViewport, type Rgb } from "../lib/ui";
+import { heroBackdropUrl, prefersReducedMotion, rubberband, useArtGate, useCardIntent, useFormFactor, useNearViewport, type Rgb } from "../lib/ui";
 import { useNavigation } from "../lib/router";
 import {
+  browseVisible,
   catalogKey,
   catalogTitle,
-  pickForMe,
   progressItem,
   shelfKey,
   shelfRoute,
-  todaysShelves,
   useAddonCatalogRow,
-  useBrowseFeatured,
-  useBrowseShelf,
-  useBrowseVisible,
-  useFeatured,
-  useHomeCatalogs,
   useListable,
-  useSeeds,
-  useShownAbove,
-  useTasteProfile,
   type AddonCatalog,
+  type BrowseRules,
   type Shelf as HomeShelf,
 } from "../lib/catalog";
 import { cardMenu } from "../components/CardMenu";
@@ -53,6 +41,9 @@ import type { MetaPreview } from "../lib/types";
 import { Button, IconButton } from "../components/ui/Button";
 import { LibraryButton } from "../components/title/LibraryButton";
 import { Skeleton } from "../components/ui/Skeleton";
+import { useHomeFeed, useShelfItems } from "./homeFeed";
+
+export { useHomeFeed, useShelfItems };
 
 /**
  * The page, top to bottom: featured carousel, what you're watching, then the
@@ -62,13 +53,34 @@ import { Skeleton } from "../components/ui/Skeleton";
  * fold only fetch when scrolled near.
  */
 
-const NO_TITLES: MetaPreview[] = [];
-
 /** The first shelves load immediately; the rest wait until they're close. */
 const EAGER_SHELVES = 2;
 
+const renderPosterCard = (item: MetaPreview) => <PosterCard key={item.id} item={item} />;
+const renderLandscapeCard = (item: MetaPreview) => <LandscapeCard key={item.id} item={item} />;
+
+/** Cap concurrent Continue Watching meta lookups so large continue rows never starve Hero/shelves on boot. */
+const CONTINUE_META_CONCURRENCY = 4;
+let continueMetaActive = 0;
+const continueMetaQueue: (() => void)[] = [];
+function limitContinueMeta<T>(fn: () => Promise<T>): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const run = () => {
+      continueMetaActive++;
+      fn()
+        .then(resolve, reject)
+        .finally(() => {
+          continueMetaActive--;
+          continueMetaQueue.shift()?.();
+        });
+    };
+    if (continueMetaActive < CONTINUE_META_CONCURRENCY) run();
+    else continueMetaQueue.push(run);
+  });
+}
+
 export function Home() {
-  const { items, shelves, excludes, settings, addonRows, surpriseMe } = useHomeFeed();
+  const { items, shelves, excludes, settings, addonRows, surpriseMe, rules } = useHomeFeed();
 
   return (
     <div className="scroll home">
@@ -76,7 +88,7 @@ export function Home() {
       <div className="rows home-rows">
         {(settings?.showContinueWatching ?? true) && <ContinueRow />}
         {addonRows.map((c) => (
-          <AddonShelf key={catalogKey(c)} catalog={c} />
+          <AddonShelf key={catalogKey(c)} catalog={c} rules={rules} />
         ))}
         {shelves.map((shelf, i) => (
           <LazyShelf
@@ -84,51 +96,12 @@ export function Home() {
             shelf={shelf}
             eager={i < EAGER_SHELVES}
             exclude={excludes[i]}
+            rules={rules}
           />
         ))}
       </div>
     </div>
   );
-}
-
-/**
- * What Home shows, for any layout of it (this page, and the phone shell's): the featured titles, the shelves and
- * what each leaves out, the add-ons' rows, and Surprise Me.
- */
-export function useHomeFeed() {
-  // Without the hidden and (when asked) the watched (lib/catalog/browseFilter.ts).
-  const items = useBrowseFeatured(useFeatured().data);
-  const seeds = useSeeds();
-  const taste = useTasteProfile();
-  const shelves = useMemo(() => todaysShelves(seeds, taste), [seeds, taste]);
-  const shownAbove = useShownAbove(shelves, items ?? NO_TITLES);
-  const { data: watching } = useContinueWatching();
-  const { data: history } = useWatchHistory();
-  const watched = useMemo(
-    () => new Set([...(watching ?? []).map((p) => p.metaId), ...(history ?? []).map((p) => p.metaId)]),
-    [watching, history],
-  );
-  // Recommendations also skip what you're watching or have watched; memoized so shelves keep stable Set references.
-  const excludes = useMemo(
-    () => shelves.map((shelf, i) => (shelf.kind === "because" ? new Set([...shownAbove[i], ...watched]) : shownAbove[i])),
-    [shelves, shownAbove, watched],
-  );
-  const { data: settings } = useSettings();
-  const addonRows = useHomeCatalogs();
-  const qc = useQueryClient();
-  const { navigate } = useNavigation();
-
-  const surpriseMe = useCallback(() => {
-    const pool: MetaPreview[] = [...(items ?? [])];
-    for (const s of shelves) {
-      const list = qc.getQueryData<MetaPreview[]>(shelfKey(s));
-      if (list?.length) pool.push(...list);
-    }
-    const chosen = pickForMe(pool, watched, taste);
-    if (chosen) navigate({ name: "detail", type: chosen.type, id: chosen.id, preview: chosen });
-  }, [items, shelves, qc, watched, taste, navigate]);
-
-  return { items, shelves, excludes, settings, addonRows, surpriseMe };
 }
 
 // --- Hero ----------------------------------------------------------------
@@ -141,29 +114,41 @@ const ADVANCE_MS = 9000;
  * for reduced motion. The art cross-fades rather than slides: a full-screen
  * slide is a vestibular trigger and an abrupt cut is a brightness jump.
  */
+let ultrawideMq: MediaQueryList | null | undefined;
+function getUltrawideMq() {
+  if (ultrawideMq === undefined) {
+    ultrawideMq = typeof window !== "undefined" && typeof window.matchMedia === "function" ? window.matchMedia("(min-aspect-ratio: 2/1)") : null;
+  }
+  return ultrawideMq;
+}
 function subscribeUltrawide(onChange: () => void) {
-  if (typeof window === "undefined" || typeof window.matchMedia !== "function") return () => {};
-  const mq = window.matchMedia("(min-aspect-ratio: 2/1)");
+  const mq = getUltrawideMq();
+  if (!mq) return () => {};
   mq.addEventListener("change", onChange);
   return () => mq.removeEventListener("change", onChange);
 }
-
 function isUltrawide() {
-  return typeof window !== "undefined" && typeof window.matchMedia === "function" && window.matchMedia("(min-aspect-ratio: 2/1)").matches;
+  return getUltrawideMq()?.matches ?? false;
 }
 
+let osReducedMq: MediaQueryList | null | undefined;
+function getOsReducedMq() {
+  if (osReducedMq === undefined) {
+    osReducedMq = typeof window !== "undefined" && typeof window.matchMedia === "function" ? window.matchMedia("(prefers-reduced-motion: reduce)") : null;
+  }
+  return osReducedMq;
+}
 function subscribeOsReducedMotion(onChange: () => void) {
-  if (typeof window === "undefined" || typeof window.matchMedia !== "function") return () => {};
-  const mq = window.matchMedia("(prefers-reduced-motion: reduce)");
+  const mq = getOsReducedMq();
+  if (!mq) return () => {};
   mq.addEventListener("change", onChange);
   return () => mq.removeEventListener("change", onChange);
 }
-
 function getOsReducedMotion() {
-  return typeof window !== "undefined" && typeof window.matchMedia === "function" && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+  return getOsReducedMq()?.matches ?? false;
 }
 
-export function HeroCarousel({
+export const HeroCarousel = memo(function HeroCarousel({
   items,
   index: controlledIndex,
   setIndex: controlledSetIndex,
@@ -200,13 +185,38 @@ export function HeroCarousel({
     [controlledSetIndex, count],
   );
 
-  const [hovered, setHovered] = useState(false);
-  const [focused, setFocused] = useState(false);
-  const [windowInactive, setWindowInactive] = useState(() => typeof document !== "undefined" && document.hidden);
+  // Track hover, focus and window visibility in refs and mirror `data-paused` directly onto the
+  // active progress dot so pointer/focus transitions never trigger a full HeroCarousel re-render.
+  const hoveredRef = useRef(false);
+  const focusedRef = useRef(false);
+  const inactiveRef = useRef(typeof document !== "undefined" && document.hidden);
+  const dotFillRef = useRef<HTMLSpanElement | null>(null);
+  const syncPaused = useCallback(() => {
+    const el = dotFillRef.current;
+    if (!el) return;
+    if (hoveredRef.current || focusedRef.current || inactiveRef.current) el.dataset.paused = "true";
+    else delete el.dataset.paused;
+  }, []);
+  const setDotFillRef = useCallback(
+    (node: HTMLSpanElement | null) => {
+      dotFillRef.current = node;
+      if (node) syncPaused();
+    },
+    [syncPaused],
+  );
   useEffect(() => {
-    const onVis = () => setWindowInactive(document.hidden);
-    const onBlur = () => setWindowInactive(true);
-    const onFocus = () => setWindowInactive(document.hidden);
+    const onVis = () => {
+      inactiveRef.current = document.hidden;
+      syncPaused();
+    };
+    const onBlur = () => {
+      inactiveRef.current = true;
+      syncPaused();
+    };
+    const onFocus = () => {
+      inactiveRef.current = document.hidden;
+      syncPaused();
+    };
     document.addEventListener("visibilitychange", onVis);
     window.addEventListener("blur", onBlur);
     window.addEventListener("focus", onFocus);
@@ -215,7 +225,7 @@ export function HeroCarousel({
       window.removeEventListener("blur", onBlur);
       window.removeEventListener("focus", onFocus);
     };
-  }, []);
+  }, [syncPaused]);
 
   const hero = useRef<HTMLDivElement>(null);
   const rawItem = items?.[index];
@@ -248,7 +258,6 @@ export function HeroCarousel({
         ? false
         : osReduced || prefersReducedMotion();
   const canRotate = rotate && !reducedMotion && count > 1;
-  const paused = hovered || focused || windowInactive;
 
   // Decode the next backdrop ahead of time once the current slide is in (after a short settle window),
   // so slide 0 never competes with slide 1 at initial load yet the cross-fade never waits.
@@ -271,7 +280,43 @@ export function HeroCarousel({
   // A sideways swipe on touch steps through the titles, as the arrows do.
   const swiped = useRef(false);
   const swipeHandlers = useHeroSwipe(count > 1, (dir) => setIndex((index + dir + count) % count), swiped);
-  const [scrim, setScrim] = useState<Rgb | null>(null);
+
+  // Apply extracted glow scrim colour directly to the scrim element via CSS custom property
+  // instead of storing RGB in React state (0 HeroCarousel re-renders on colour extraction).
+  const scrimNodeRef = useRef<HTMLDivElement | null>(null);
+  const lastScrimRef = useRef<Rgb | null>(null);
+  const applyScrim = useCallback((node: HTMLDivElement | null, rgb: Rgb | null) => {
+    if (!node) return;
+    if (rgb) node.style.setProperty("--glow-scrim", `rgb(${rgb.join(" ")})`);
+    else node.style.removeProperty("--glow-scrim");
+  }, []);
+  const setScrimNode = useCallback(
+    (node: HTMLDivElement | null) => {
+      scrimNodeRef.current = node;
+      applyScrim(node, lastScrimRef.current);
+    },
+    [applyScrim],
+  );
+  const handleScrimColor = useCallback(
+    (rgb: Rgb | null) => {
+      lastScrimRef.current = rgb;
+      applyScrim(scrimNodeRef.current, rgb);
+    },
+    [applyScrim],
+  );
+
+  const prevRaw = count > 1 ? items?.[(index - 1 + count) % count] : undefined;
+  const nextRaw = count > 1 ? items?.[(index + 1) % count] : undefined;
+  const prevPeekItem = useMemo(
+    () => (ultrawide && prevRaw ? { ...prevRaw, background: bgOf(prevRaw.background) } : undefined),
+    [ultrawide, prevRaw, bgOf],
+  );
+  const nextPeekItem = useMemo(
+    () => (ultrawide && nextRaw ? { ...nextRaw, background: bgOf(nextRaw.background) } : undefined),
+    [ultrawide, nextRaw, bgOf],
+  );
+  const goPrev = useCallback(() => setIndex((prev) => (prev - 1 + count) % count), [setIndex, count]);
+  const goNext = useCallback(() => setIndex((prev) => (prev + 1) % count), [setIndex, count]);
 
   if (!items || !item) {
     return (
@@ -286,8 +331,6 @@ export function HeroCarousel({
     onContextMenu: cardMenu(item).onContextMenu,
   };
   const nextBg = nextWarmed ? bgOf(items[(index + 1) % count]?.background) : undefined;
-  const prevItem = items[(index - 1 + count) % count];
-  const nextItem = items[(index + 1) % count];
 
   const pager = (
     <div className="hero-pager">
@@ -304,8 +347,8 @@ export function HeroCarousel({
             {i === index && canRotate && (
               <span key={index} className="hero-dot-clip">
                 <span
+                  ref={setDotFillRef}
                   className="hero-dot-fill"
-                  data-paused={paused || undefined}
                   style={{ animationDuration: `${ADVANCE_MS}ms` }}
                   onAnimationEnd={(e) => {
                     if (e.target === e.currentTarget && hero.current?.checkVisibility({ visibilityProperty: true }) !== false) {
@@ -324,24 +367,34 @@ export function HeroCarousel({
   return (
     <section className="hero" aria-roledescription="carousel">
       {/* The page around the card takes on a dark shade of the art's colour, as Netflix's, fading down the window. */}
-      <HeroGlow src={item.background} next={nextBg} area={phone ? "middle" : "whole"} onColor={setScrim} />
+      <HeroGlow src={item.background} next={nextBg} area={phone ? "middle" : "whole"} onColor={handleScrimColor} />
       <div className="hero-stage">
-      {ultrawide && count > 1 && prevItem && (
-        <HeroPeek item={{ ...prevItem, background: bgOf(prevItem.background) }} side="prev" onClick={() => setIndex((index - 1 + count) % count)} />
-      )}
+      {prevPeekItem && <HeroPeek item={prevPeekItem} side="prev" onClick={goPrev} />}
       <div
         className="hero-card"
         ref={heroRef}
         data-art={gate["data-art"]}
         onPointerEnter={(e) => {
-          if (e.pointerType !== "touch") setHovered(true);
+          if (e.pointerType !== "touch") {
+            hoveredRef.current = true;
+            syncPaused();
+          }
         }}
         onPointerLeave={(e) => {
-          if (e.pointerType !== "touch") setHovered(false);
+          if (e.pointerType !== "touch") {
+            hoveredRef.current = false;
+            syncPaused();
+          }
         }}
-        onFocusCapture={() => setFocused(true)}
+        onFocusCapture={() => {
+          focusedRef.current = true;
+          syncPaused();
+        }}
         onBlurCapture={(e) => {
-          if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setFocused(false);
+          if (!e.currentTarget.contains(e.relatedTarget as Node | null)) {
+            focusedRef.current = false;
+            syncPaused();
+          }
         }}
         {...swipeHandlers}
         // The whole card opens the title, except where its own controls sit (or a swipe just ended on it).
@@ -370,7 +423,7 @@ export function HeroCarousel({
             ) : null,
           )}
         </div>
-        <div className="hero-scrim" style={scrim ? ({ "--glow-scrim": `rgb(${scrim.join(" ")})` } as CSSProperties) : undefined} />
+        <div ref={setScrimNode} className="hero-scrim" />
 
         {/* Keyed: the text block swaps with a short blur-masked fade. */}
         <Fragment key={item.id}>{content ? content(item) : <HeroContent item={item} />}</Fragment>
@@ -391,10 +444,10 @@ export function HeroCarousel({
             )}
             {count > 1 && (
               <>
-                <IconButton variant="glass" className="hero-next pressable" label="Previous featured" onClick={() => setIndex((index - 1 + count) % count)}>
+                <IconButton variant="glass" className="hero-next pressable" label="Previous featured" onClick={goPrev}>
                   <ChevronLeft size={22} />
                 </IconButton>
-                <IconButton variant="glass" className="hero-next pressable" label="Next featured" onClick={() => setIndex((index + 1) % count)}>
+                <IconButton variant="glass" className="hero-next pressable" label="Next featured" onClick={goNext}>
                   <ChevronRight size={22} />
                 </IconButton>
               </>
@@ -402,14 +455,12 @@ export function HeroCarousel({
           </div>
         )}
       </div>
-      {ultrawide && count > 1 && nextItem && (
-        <HeroPeek item={{ ...nextItem, background: bgOf(nextItem.background) }} side="next" onClick={() => setIndex((index + 1) % count)} />
-      )}
+      {nextPeekItem && <HeroPeek item={nextPeekItem} side="next" onClick={goNext} />}
       </div>
       {phone && count > 1 && pager}
     </section>
   );
-}
+});
 
 /** Below this many pixels sideways a touch is a tap. */
 const SWIPE_MIN_PX = 12;
@@ -496,7 +547,7 @@ function useHeroSwipe(enabled: boolean, step: (dir: 1 | -1) => void, swiped: Rea
  * before and after it, dimmed at its sides, the way a carousel continues.
  * Hidden by CSS everywhere else.
  */
-function HeroPeek({ item, side, onClick }: { item: MetaPreview; side: "prev" | "next"; onClick: () => void }) {
+const HeroPeek = memo(function HeroPeek({ item, side, onClick }: { item: MetaPreview; side: "prev" | "next"; onClick: () => void }) {
   // Keep the outgoing backdrop mounted briefly beneath the incoming one so peek slides crossfade smoothly.
   const [layers, setLayers] = useState<{ id: string; src?: string }[]>(() => [{ id: item.id, src: item.background }]);
   useEffect(() => {
@@ -521,9 +572,9 @@ function HeroPeek({ item, side, onClick }: { item: MetaPreview; side: "prev" | "
       ))}
     </button>
   );
-}
+});
 
-function HeroContent({ item }: { item: MetaPreview }) {
+const HeroContent = memo(function HeroContent({ item }: { item: MetaPreview }) {
   const { navigate } = useNavigation();
   const { data: settings } = useSettings();
   const { data: ratings } = useRatings(item.type, item.id, !!settings?.ratingsOnHero);
@@ -567,146 +618,176 @@ function HeroContent({ item }: { item: MetaPreview }) {
       </div>
     </div>
   );
-}
+});
 
 // --- Shelves --------------------------------------------------------------
 
-/** With fewer fresh titles than this, a shelf shows its full list, repeats and all. */
-const MIN_FRESH = 6;
-
-/**
- * A shelf's titles once `enabled` (near the screen): what its catalog or recommendations give, without what's
- * hidden, watched or already above (`exclude`) unless that leaves too few. `skip`: the shelf stays out (its catalog
- * failed, or there's too little worth recommending).
- */
-export function useShelfItems(shelf: HomeShelf, enabled: boolean, exclude: Set<string>) {
-  const isCatalog = shelf.kind === "catalog";
-  const catalog = useCatalog(shelf.type, isCatalog ? shelf.id : "", isCatalog ? shelf.genre : undefined, enabled && isCatalog);
-  const recommended = useRecommend(shelf.type, isCatalog ? "" : shelf.seed, enabled && !isCatalog);
-  const { data, isLoading, isError } = isCatalog ? catalog : recommended;
-  // Nothing to play and nothing to show (#337) stays out.
-  // Hidden and watched titles go too, and a shelf they leave short loads more (lib/catalog/browseFilter.ts).
-  const shown = useBrowseShelf(useListable(data), isCatalog ? { type: shelf.type, id: shelf.id, genre: shelf.genre } : undefined);
-  const items = useMemo(() => {
-    const fresh = (shown ?? []).filter((m) => !exclude.has(m.id));
-    return fresh.length >= MIN_FRESH || shelf.kind === "because" ? fresh : (shown ?? []);
-  }, [shown, exclude, shelf.kind]);
-  // One failing catalog shouldn't break the page; nothing good to recommend leaves the row out rather than a stub.
-  const skip = isError || (shelf.kind === "because" && !!data && items.length < 4);
-  return { items: isLoading || !enabled ? undefined : items, skip };
-}
-
-function CatalogRow({ shelf, enabled, exclude }: { shelf: HomeShelf; enabled: boolean; exclude: Set<string> }) {
+const CatalogRow = memo(function CatalogRow({
+  shelf,
+  enabled,
+  exclude,
+  rules,
+}: {
+  shelf: HomeShelf;
+  enabled: boolean;
+  exclude: Set<string>;
+  rules: BrowseRules;
+}) {
   const { title } = shelf;
   // An upright screen is a poster's shape: a phone's shelves are all posters, three and a bit across, and
   // only Continue Watching keeps its wide stills. Wide cards there showed one and a half to a row.
   const shape = useFormFactor().form === "phone" ? "poster" : shelf.shape;
-  const { items, skip } = useShelfItems(shelf, enabled, exclude);
+  const { items, skip } = useShelfItems(shelf, enabled, exclude, rules);
   const { navigate } = useNavigation();
-  const to = shelfRoute(shelf);
+  const to = useMemo(() => shelfRoute(shelf), [shelf]);
+  const onOpen = useMemo(() => (to ? () => navigate(to) : undefined), [to, navigate]);
   if (skip) return null;
-  const TitleCard = shape === "landscape" ? LandscapeCard : PosterCard;
   return (
     <Shelf
       title={title}
-      onOpen={to && (() => navigate(to))}
+      onOpen={onOpen}
       shape={shape}
       items={items}
-      card={(item) => <TitleCard key={item.id} item={item} />}
+      card={shape === "landscape" ? renderLandscapeCard : renderPosterCard}
     />
   );
-}
+});
 
 /** Holds a shelf back (as a skeleton) until it's near the viewport. */
-function LazyShelf({ shelf, eager, exclude }: { shelf: HomeShelf; eager: boolean; exclude: Set<string> }) {
+const LazyShelf = memo(function LazyShelf({
+  shelf,
+  eager,
+  exclude,
+  rules,
+}: {
+  shelf: HomeShelf;
+  eager: boolean;
+  exclude: Set<string>;
+  rules: BrowseRules;
+}) {
   const [ref, near] = useNearViewport<HTMLDivElement>(eager);
   return (
     <div ref={ref}>
-      <CatalogRow shelf={shelf} enabled={near} exclude={exclude} />
+      <CatalogRow shelf={shelf} enabled={near} exclude={exclude} rules={rules} />
     </div>
   );
-}
+});
 
 /**
  * An add-on's catalog as a row (#206): fetched once near, left out when the add-on fails, is
  * too slow or has nothing. Its titles aren't deduplicated against the shelves: it's the user's list.
  */
-function AddonShelf({ catalog }: { catalog: AddonCatalog }) {
+const AddonShelf = memo(function AddonShelf({ catalog, rules }: { catalog: AddonCatalog; rules: BrowseRules }) {
   const [ref, near] = useNearViewport<HTMLDivElement>();
   const { data: found, isError } = useAddonCatalogRow(catalog, near);
-  const data = useBrowseVisible(useListable(found));
+  const listable = useListable(found);
+  const data = useMemo(() => browseVisible(listable, rules), [listable, rules]);
   const { navigate } = useNavigation();
+  const onOpen = useCallback(
+    () => navigate({ name: "discover", type: catalog.type, catalog: catalog.id, addon: catalog.addon }),
+    [navigate, catalog.type, catalog.id, catalog.addon],
+  );
   return (
     <div ref={ref} data-addon-row={catalog.id}>
       {!isError && !(data && !data.length) && (
         <Shelf
           title={catalogTitle(catalog)}
-          onOpen={() => navigate({ name: "discover", type: catalog.type, catalog: catalog.id, addon: catalog.addon })}
+          onOpen={onOpen}
           items={data}
-          card={(item) => <PosterCard key={item.id} item={item} />}
+          card={renderPosterCard}
         />
       )}
     </div>
   );
-}
+});
 
-export function ContinueRow() {
+export const ContinueRow = memo(function ContinueRow() {
   const entries = useUpNextContinueWatching();
   const items = useMemo(() => entries.map((e) => e.progress), [entries]);
   const byVideo = useMemo(() => new Map(entries.map((e) => [e.progress.videoId, e])), [entries]);
   const order = useMemo(() => items.map((p) => p.videoId).join(" "), [items]);
+  const remove = useCallback(
+    (selected: typeof items) => removeContinueEntries(selected.map((p) => byVideo.get(p.videoId) ?? { progress: p })),
+    [byVideo],
+  );
+  const renderCard = useCallback(
+    (p: (typeof items)[number]) => <ContinueCard entry={byVideo.get(p.videoId) ?? { progress: p }} />,
+    [byVideo],
+  );
   if (!entries.length) return null;
   // Edit picks several cards to remove at once (components/ContinueEditRow.tsx).
   return (
     <ContinueEditRow
       items={items}
       order={order}
-      remove={(selected) => removeContinueEntries(selected.map((p) => byVideo.get(p.videoId) ?? { progress: p }))}
-      card={(p) => <ContinueCard entry={byVideo.get(p.videoId) ?? { progress: p }} />}
+      remove={remove}
+      card={renderCard}
     />
   );
-}
+});
 
 /**
  * Continue Watching card: clicking the play button resumes (or starts the next episode) straight away;
  * clicking anywhere else on the card opens the title's page.
  * With seasons as separate shows, an anime shows the entry the episode is part of (#22).
  */
-function ContinueCard({ entry: cw }: { entry: ContinueEntry }) {
+const ContinueCard = memo(function ContinueCard({ entry: cw }: { entry: ContinueEntry }) {
   const { progress: p, upNext } = cw;
   const { navigate } = useNavigation();
+  const [cardRef, near] = useNearViewport<HTMLElement>(false);
   const stored = useMemo(() => progressItem(p), [p]);
   const { item, entry, opens } = useEntryShown(stored, p.videoId);
-  // Which page it opens on is known before the menu is used (mostly a stored anime link: no network).
-  useEffect(() => prefetchTitlePage(p.type, opens), [p.type, opens]);
-  const open = () => navigate({ name: "detail", type: p.type, id: opens, preview: opens === item.id ? item : undefined });
+  // Warm title page on hover/focus intent rather than firing for every card on Home mount.
+  const intent = useCardIntent(() => prefetchTitlePage(p.type, opens), 120);
+  const open = useCallback(
+    () => navigate({ name: "detail", type: p.type, id: opens, preview: opens === item.id ? item : undefined }),
+    [navigate, p.type, opens, item],
+  );
   // The player goes on with the saved source only while the add-ons still offer it (#394).
-  const resume = () => navigate({ name: "player", type: p.type, metaId: p.metaId, videoId: p.videoId });
+  const resume = useCallback(
+    () => navigate({ name: "player", type: p.type, metaId: p.metaId, videoId: p.videoId }),
+    [navigate, p.type, p.metaId, p.videoId],
+  );
   const fraction = p.duration ? p.position / p.duration : 0;
   const remaining = formatRemaining(p.position, p.duration);
-  const meta = useQuery({ queryKey: keys.meta(p.type, p.metaId), queryFn: () => api.meta(p.type, p.metaId), staleTime: 60 * 60_000 });
+  // Only look up metadata once near the viewport, skip when an anime entry already has its backdrop & episode info,
+  // and cap concurrent lookups so Continue Watching never competes with Hero / eager shelves at boot.
+  const needsMeta = !entry || !p.background || p.season == null;
+  const meta = useQuery({
+    queryKey: keys.meta(p.type, p.metaId),
+    queryFn: () => limitContinueMeta(() => api.meta(p.type, p.metaId)),
+    staleTime: 60 * 60_000,
+    enabled: near && needsMeta,
+  });
   const logo = meta.data?.logo;
   const artChain = useMemo(
     () => [p.background, meta.data?.background, p.poster, meta.data?.poster].filter((u, i, a): u is string => !!u && a.indexOf(u) === i),
     [p.background, meta.data?.background, p.poster, meta.data?.poster],
   );
+  const artFallbacks = useMemo(() => artChain.slice(1), [artChain]);
   const captionTitle = entry
     ? `Episode ${entry.number} · ${p.episodeTitle ?? item.name}`
     : p.season != null
       ? `${episodeCode(p.season, p.episode)} · ${p.episodeTitle ?? p.name}`
       : joinFacts(["Movie", meta.data?.releaseInfo]);
+  const menu = useMemo(
+    () => cardMenu(stored, p, upNext ? { onRemoveContinue: () => dismissUpNext([cw]) } : undefined),
+    [stored, p, upNext, cw],
+  );
 
   return (
     <Card
+      ref={cardRef}
       shape="landscape"
       frameClass="card-frame-resume"
       art={artChain[0]}
-      artFallbacks={artChain.slice(1)}
+      artFallbacks={artFallbacks}
       fallback={<span className="card-fallback t-headline">{item.name}</span>}
       title={captionTitle}
       // Always shown: it's what you're watching, not a description.
       keepCaption
       onClick={open}
+      {...intent}
       actions={
         <button
           type="button"
@@ -720,10 +801,10 @@ function ContinueCard({ entry: cw }: { entry: ContinueEntry }) {
           <Play size={20} fill="currentColor" />
         </button>
       }
-      {...cardMenu(stored, p, upNext ? { onRemoveContinue: () => dismissUpNext([cw]) } : undefined)}
+      {...menu}
     >
       {/* The logo names the show; an entry of it goes by its own name. */}
-      <ArtTitle name={item.name} logo={entry ? undefined : logo} pending={!entry && meta.isLoading} />
+      <ArtTitle name={item.name} logo={entry ? undefined : logo} pending={!entry && near && meta.isLoading} />
       {/* Where you are, on the picture like Apple TV's: a bar and the time left, or Up Next (#38). */}
       <div className="card-resume">
         {upNext ? (
@@ -737,4 +818,4 @@ function ContinueCard({ entry: cw }: { entry: ContinueEntry }) {
       </div>
     </Card>
   );
-}
+});

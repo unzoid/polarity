@@ -5,9 +5,11 @@
 //! a library item's last change or removal time, a progress row's
 //! `updated_at`, an anime link's `updated_at`.
 
+use std::collections::{BTreeSet, HashMap, HashSet};
+
 use serde::{Deserialize, Serialize};
 
-use crate::identity::AnimeLink;
+use crate::identity::{is_imdb, AnimeLink};
 use crate::space::{Dirty, LibraryItem, Progress, Space};
 
 /// A library record as it travels over sync: present or a removal.
@@ -90,48 +92,41 @@ impl Space {
     /// (stores written before it).
     pub(crate) fn dirty_mut(&mut self) -> &mut Dirty {
         if self.dirty.is_none() {
-            let c = self.changes_since(self.pushed_at);
-            self.dirty = Some(Dirty {
-                library: c.library.into_iter().map(|i| i.id).collect(),
-                progress: c.progress.into_iter().map(|p| p.video_id).collect(),
-                links: c.links.into_iter().map(|l| l.anilist).collect(),
-            });
+            let since = self.pushed_at;
+            let mut library: BTreeSet<String> = self
+                .library
+                .values()
+                .filter(|i| i.changed_at() >= since)
+                .map(|i| i.id.clone())
+                .collect();
+            library.extend(self.removed.iter().filter(|(_, &at)| at >= since).map(|(id, _)| id.clone()));
+            let progress =
+                self.progress.values().filter(|p| p.updated_at >= since).map(|p| p.video_id.clone()).collect();
+            let links = self.links.values().filter(|l| l.updated_at >= since).map(|l| l.anilist).collect();
+            self.dirty = Some(Dirty { library, progress, links });
         }
-        self.dirty.get_or_insert_with(Dirty::default)
+        self.dirty.as_mut().expect("dirty initialized above")
     }
 
     /// These reached the server: no longer unpushed, unless changed again since.
     pub fn mark_pushed(&mut self, pushed: &Pushed) {
-        let library: Vec<_> = pushed
-            .library
-            .iter()
-            .filter(|(id, at)| {
-                let now = self.library.get(id).map(LibraryItem::changed_at).or_else(|| self.removed.get(id).copied());
-                now.is_none_or(|now| now == *at)
-            })
-            .map(|(id, _)| id.clone())
-            .collect();
-        let progress: Vec<_> = pushed
-            .progress
-            .iter()
-            .filter(|(v, at)| self.progress.get(v).is_none_or(|p| p.updated_at == *at))
-            .map(|(v, _)| v.clone())
-            .collect();
-        let links: Vec<_> = pushed
-            .links
-            .iter()
-            .filter(|(a, at)| self.links.get(a).is_none_or(|l| l.updated_at == *at))
-            .map(|(a, _)| *a)
-            .collect();
-        let dirty = self.dirty_mut();
-        for id in &library {
-            dirty.library.remove(id);
+        self.dirty_mut();
+        let Some(dirty) = self.dirty.as_mut() else { return };
+        for (id, at) in &pushed.library {
+            let now = self.library.get(id).map(LibraryItem::changed_at).or_else(|| self.removed.get(id).copied());
+            if now.is_none_or(|now| now == *at) {
+                dirty.library.remove(id);
+            }
         }
-        for v in &progress {
-            dirty.progress.remove(v);
+        for (v, at) in &pushed.progress {
+            if self.progress.get(v).is_none_or(|p| p.updated_at == *at) {
+                dirty.progress.remove(v);
+            }
         }
-        for a in &links {
-            dirty.links.remove(a);
+        for (a, at) in &pushed.links {
+            if self.links.get(a).is_none_or(|l| l.updated_at == *at) {
+                dirty.links.remove(a);
+            }
         }
     }
 
@@ -173,6 +168,7 @@ impl Space {
         self.dirty_mut();
         let mut changed = false;
         let mut new_links = false;
+        let mut displaced = Vec::new();
         for link in changes.links {
             if !link.is_valid() {
                 continue;
@@ -180,21 +176,48 @@ impl Space {
             if self.links.get(&link.anilist).is_some_and(|l| l.updated_at >= link.updated_at) {
                 continue;
             }
-            self.put_link(link);
+            if let Some(old) = self.insert_link_raw(link) {
+                displaced.push(old);
+            }
             new_links = true;
         }
-        // Pre-index local progress display metadata by meta_id once so merge is O(N + M) instead of O(N * M).
-        let mut prog_display: std::collections::HashMap<String, (String, Option<String>, Option<String>)> =
-            std::collections::HashMap::new();
-        if changes.library.iter().any(|i| !i.deleted && i.name.is_empty())
-            || changes.progress.iter().any(|p| p.name.is_empty())
-        {
+        if !displaced.is_empty() {
+            self.unkey_many(&displaced);
+        }
+        // Only index local progress display metadata for the specific meta_ids pulled without names,
+        // avoiding cloning metadata for the entire watch history on incremental pulls.
+        let mut needed: HashSet<&str> = HashSet::new();
+        for i in &changes.library {
+            if !i.deleted
+                && i.name.is_empty()
+                && !self.library.get(&i.id).is_some_and(|l| !l.name.is_empty())
+            {
+                needed.insert(i.id.as_str());
+            }
+        }
+        for p in &changes.progress {
+            if p.name.is_empty() && !self.progress.contains_key(&p.video_id) {
+                needed.insert(p.meta_id.as_str());
+            }
+        }
+        let mut prog_display: HashMap<String, (String, Option<String>, Option<String>)> =
+            HashMap::with_capacity(needed.len());
+        if !needed.is_empty() {
             for p in self.progress.values() {
-                if !p.name.is_empty() && !prog_display.contains_key(&p.meta_id) {
+                if !p.name.is_empty()
+                    && needed.contains(p.meta_id.as_str())
+                    && !prog_display.contains_key(&p.meta_id)
+                {
                     prog_display.insert(p.meta_id.clone(), (p.name.clone(), p.poster.clone(), p.background.clone()));
+                    if prog_display.len() == needed.len() {
+                        break;
+                    }
                 }
             }
         }
+        drop(needed);
+
+        let mut saw_non_imdb = false;
         for item in changes.library {
             let local =
                 self.library.get(&item.id).map(LibraryItem::changed_at).max(self.removed.get(&item.id).copied());
@@ -206,6 +229,9 @@ impl Space {
                 self.library.remove(&item.id);
                 self.removed.insert(item.id, item.updated_at);
             } else {
+                if !is_imdb(&item.id) {
+                    saw_non_imdb = true;
+                }
                 self.removed.remove(&item.id);
                 let updated_at = if item.updated_at > item.added_at { item.updated_at } else { 0 };
                 // The account keeps no names or pictures: keep what this device knows.
@@ -229,6 +255,9 @@ impl Space {
             let local = self.progress.get(&p.video_id);
             if local.is_some_and(|l| l.updated_at >= p.updated_at) {
                 continue;
+            }
+            if !is_imdb(&p.meta_id) {
+                saw_non_imdb = true;
             }
             // The source isn't synced (its URL is large and often expires),
             // so keep this device's own for resuming.
@@ -256,7 +285,7 @@ impl Space {
             changed = true;
             self.progress.insert(p.video_id.clone(), p);
         }
-        if changed || new_links {
+        if new_links || (changed && saw_non_imdb && !self.links.is_empty()) {
             self.rekey();
         }
         changed || new_links

@@ -262,7 +262,7 @@
 
   /* Blur-fade reveals (content coming into focus). Slower, with a softer
      ease-out than --ease-out, so the blur visibly clears instead of snapping. */
-  --dur-reveal: 420ms;
+  --dur-reveal: 240ms;
   --ease-reveal: cubic-bezier(0.33, 1, 0.68, 1);
   --stagger: 50ms;
 
@@ -436,7 +436,7 @@
 /* Settings → Browsing → Spoilers: unwatched episodes keep their stills and
    synopses to themselves. */
 :root[data-hide-thumbs="true"] :is(.episode-card, .tv-episode)[data-unwatched="true"] :is(.card-frame, .tv-episode-still) img {
-  filter: blur(22px) brightness(0.7);
+  filter: blur(14px) brightness(0.7);
   transform: scale(1.15);
 }
 :root[data-hide-thumbs="true"] .episode-card[data-unwatched="true"] .card-frame {

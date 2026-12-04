@@ -2,7 +2,7 @@ import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { Reorder, useDragControls } from "motion/react";
 import { ArrowDown, ArrowUp, Check, Grip, LinkIcon, Settings as Cog, Plus, Puzzle, Trash } from "../../components/icons";
 import { SwapIcon } from "../../components/SwapIcon";
-import { useEffect, useRef, useState, type ReactNode, type RefObject } from "react";
+import { memo, useCallback, useEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from "react";
 import { api } from "../../lib/api";
 import { keys, useAddons } from "../../lib/net";
 import { errorMessage } from "../../lib/errors";
@@ -16,61 +16,85 @@ import { addonHomeCatalogs, catalogKey, useAddonCatalogs, useHomeCatalogSetting,
 import { setStremioLinks, stremioLinksOs } from "../../lib/platform";
 import { setPrefs } from "../../lib/settings";
 import { SettingRow } from "../../components/settings/SettingRow";
-import { useFormFactor } from "../../lib/ui";
+import { useFormFactor, whenIdle } from "../../lib/ui";
 import type { InstalledAddon } from "../../lib/types";
 
 const hintsTried = new Set<string>();
+const EMPTY_IDS: string[] = [];
 
 export function AddonsPage() {
   const qc = useQueryClient();
   const { data: addons } = useAddons();
-  const [url, setUrl] = useState("");
   const expand = useExpanded();
   const note = useSecretsNote();
-  const gate = useKeyGate();
   const plain = useSecretsPlain();
   // Signed in on a new device with the keys sealed (#470): said first, with the way to unlock them.
   const phone = useFormFactor().form === "phone";
   const account = useAccount();
   const locked = useSecretsLocked(account.status === "ready" ? account.profile?.id : null);
 
-  const refresh = () => {
+  const refresh = useCallback(() => {
     qc.invalidateQueries({ queryKey: keys.addons });
     qc.invalidateQueries({ queryKey: keys.streamsAll });
-  };
-  const install = useMutation({
-    mutationFn: api.installAddon,
-    onSuccess: () => {
-      setUrl("");
-      refresh();
-    },
-  });
-  const remove = useMutation({ mutationFn: api.removeAddon, onSuccess: refresh });
+  }, [qc]);
   // Off or moved: what's asked, and in what order, changes for sources, subtitles and lists alike.
-  const changed = () =>
-    Promise.all([
-      qc.invalidateQueries({ queryKey: keys.addons }),
-      qc.invalidateQueries({ queryKey: keys.streamsAll }),
-      qc.invalidateQueries({ queryKey: ["subtitles"] }),
-      qc.invalidateQueries({ queryKey: keys.addonCatalogAll }),
-    ]);
-  const toggle = useMutation({ mutationFn: ({ id, on }: { id: string; on: boolean }) => api.setAddonEnabled(id, on), onSuccess: changed });
+  const changed = useCallback(
+    () =>
+      Promise.all([
+        qc.invalidateQueries({ queryKey: keys.addons }),
+        qc.invalidateQueries({ queryKey: keys.streamsAll }),
+        qc.invalidateQueries({ queryKey: ["subtitles"] }),
+        qc.invalidateQueries({ queryKey: keys.addonCatalogAll }),
+      ]),
+    [qc],
+  );
+  const remove = useMutation({
+    mutationFn: api.removeAddon,
+    onMutate: async (id: string) => {
+      await qc.cancelQueries({ queryKey: keys.addons });
+      const previous = qc.getQueryData<InstalledAddon[]>(keys.addons);
+      if (previous) qc.setQueryData(keys.addons, previous.filter((a) => a.manifest.id !== id));
+      return { previous };
+    },
+    onError: (_e, _id, ctx) => {
+      if (ctx?.previous) qc.setQueryData(keys.addons, ctx.previous);
+    },
+    onSuccess: refresh,
+  });
+  const toggle = useMutation({
+    mutationFn: ({ id, on }: { id: string; on: boolean }) => api.setAddonEnabled(id, on),
+    onMutate: async ({ id, on }) => {
+      await qc.cancelQueries({ queryKey: keys.addons });
+      const previous = qc.getQueryData<InstalledAddon[]>(keys.addons);
+      if (previous) {
+        qc.setQueryData(
+          keys.addons,
+          previous.map((a) => (a.manifest.id === id ? { ...a, disabled: !on } : a)),
+        );
+      }
+      return { previous };
+    },
+    onError: (_e, _vars, ctx) => {
+      if (ctx?.previous) qc.setQueryData(keys.addons, ctx.previous);
+    },
+    onSuccess: changed,
+  });
   // The order being dragged, and kept until the saved one is read back, so the rows don't jump back between.
   const [draft, setDraftState] = useState<string[] | null>(null);
   // The latest order as soon as it's given, for the drop to save: a swap in the drag's last frame may not
   // have rendered yet when the drag ends.
   const draftRef = useRef<string[] | null>(null);
-  const setDraft = (next: string[] | null) => {
+  const setDraft = useCallback((next: string[] | null) => {
     draftRef.current = next;
     setDraftState(next);
-  };
+  }, []);
   const reorder = useMutation({
     mutationFn: api.reorderAddons,
     // Cleared only if no later drag has started a newer order meanwhile.
     onSettled: (_r, _e, ids) => changed().finally(() => draftRef.current === ids && setDraft(null)),
   });
-  const order = draft ?? addons?.map((a) => a.manifest.id) ?? [];
-  const byId = new Map(addons?.map((a) => [a.manifest.id, a]));
+  const order = useMemo(() => draft ?? addons?.map((a) => a.manifest.id) ?? EMPTY_IDS, [draft, addons]);
+  const byId = useMemo(() => new Map(addons?.map((a) => [a.manifest.id, a])), [addons]);
   // Rows slide into their new places only while they're being reordered: animating layout at other times
   // would also tween a row opening or closing, stretching the rows as it goes.
   const [dragging, setDragging] = useState(false);
@@ -78,15 +102,18 @@ export function AddonsPage() {
   // A dragged row stays inside the card.
   const listRef = useRef<HTMLDivElement>(null);
 
-  // Manifests saved before behaviour hints were kept: refetch them once so
-  // the Configure button can show.
+  // Manifests saved before behaviour hints were kept: refetch them once when idle so
+  // the Configure button can show without blocking Settings open.
   useEffect(() => {
     const stale = addons?.filter((a) => a.manifest.behaviorHints == null && !hintsTried.has(a.manifestUrl)) ?? [];
     if (!stale.length) return;
-    for (const a of stale) hintsTried.add(a.manifestUrl);
-    void Promise.allSettled(stale.map((a) => api.installAddon(a.manifestUrl))).then(refresh);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [addons]);
+    return whenIdle(() => {
+      const pending = stale.filter((a) => !hintsTried.has(a.manifestUrl));
+      if (!pending.length) return;
+      for (const a of pending) hintsTried.add(a.manifestUrl);
+      void Promise.allSettled(pending.map((a) => api.installAddon(a.manifestUrl))).then(refresh);
+    }, 800);
+  }, [addons, refresh]);
 
   return (
     <>
@@ -131,7 +158,7 @@ export function AddonsPage() {
                     reorder.mutate(next);
                   }}
                   onEnable={(on) => toggle.mutate({ id, on })}
-                  enabling={toggle.isPending}
+                  enabling={false}
                   {...expand(id)}
                 >
                   {a.manifest.description && <p className="settings-expand-text">{a.manifest.description}</p>}
@@ -140,7 +167,7 @@ export function AddonsPage() {
                   {phone && (
                     <label className="settings-expand-toggle">
                       <span>Enabled</span>
-                      <Switch checked={!a.disabled} disabled={toggle.isPending} onChange={(on) => toggle.mutate({ id, on })} />
+                      <Switch checked={!a.disabled} onChange={(on) => toggle.mutate({ id, on })} />
                     </label>
                   )}
                   {!a.disabled && <HomeLists addon={id} />}
@@ -170,27 +197,43 @@ export function AddonsPage() {
           <p className="settings-card-pad settings-expand-text">No add-ons yet. Titles have no sources to play until you install one.</p>
         </Card>
       )}
-      <Card title={phone ? undefined : "Install from URL"}>
-        <FormRow
-          title="Install from URL"
-          icon={Plus}
-          emptyValue="Paste link"
-          placeholder="https://…/manifest.json"
-          value={url}
-          onChange={setUrl}
-          onSubmit={(u) => gate.guard(linkHasKey(u) ? "link" : null, () => install.mutate(u))}
-          submit="Install"
-          glyph={<Plus size={16} />}
-          pending={install.isPending}
-          pendingLabel="Installing…"
-          error={install.isError && errorMessage(install.error)}
-        />
-        {gate.warning}
-      </Card>
+      <InstallAddonCard phone={phone} onInstalled={refresh} />
       <StremioLinksCard />
     </>
   );
 }
+
+/** Isolated install form so typing a manifest URL never re-renders the installed Reorder.Group. */
+const InstallAddonCard = memo(function InstallAddonCard({ phone, onInstalled }: { phone: boolean; onInstalled: () => void }) {
+  const [url, setUrl] = useState("");
+  const gate = useKeyGate();
+  const install = useMutation({
+    mutationFn: api.installAddon,
+    onSuccess: () => {
+      setUrl("");
+      onInstalled();
+    },
+  });
+  return (
+    <Card title={phone ? undefined : "Install from URL"}>
+      <FormRow
+        title="Install from URL"
+        icon={Plus}
+        emptyValue="Paste link"
+        placeholder="https://…/manifest.json"
+        value={url}
+        onChange={setUrl}
+        onSubmit={(u) => gate.guard(linkHasKey(u) ? "link" : null, () => install.mutate(u))}
+        submit="Install"
+        glyph={<Plus size={16} />}
+        pending={install.isPending}
+        pendingLabel="Installing…"
+        error={install.isError && errorMessage(install.error)}
+      />
+      {gate.warning}
+    </Card>
+  );
+});
 
 /**
  * One installed add-on: its row, moved by dragging it (or its handle, the only way on touch, where a

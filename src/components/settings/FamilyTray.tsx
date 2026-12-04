@@ -48,16 +48,17 @@ export function MoreDots({ size = 16, className }: { size?: number; className?: 
  * - Supports 1:1 drag-to-dismiss with upward rubber-banding and Apple velocity projection.
  * - Registers on `useDismiss` so Android Back / Escape closes it before Settings.
  */
-export function FamilyTray({
-  open,
-  onClose,
-  title,
-  heroIcon,
-  stepKey = "root",
-  direction = "forward",
-  onBack,
-  children,
-}: {
+/**
+ * Native CSS `corner-shape: superellipse(...)` renders continuous Apple corners on the compositor
+ * without per-frame ResizeObserver + SVG `data:image/svg+xml` mask regeneration.
+ */
+const NATIVE_SUPERELLIPSE =
+  typeof CSS !== "undefined" && typeof CSS.supports === "function" && CSS.supports("corner-shape", "superellipse(1.5)");
+
+const TRAY_SPRING = { type: "spring" as const, bounce: 0, duration: 0.28 };
+const TRAY_EXIT = { duration: 0.16, ease: [0.23, 1, 0.32, 1] as const };
+
+interface FamilyTrayProps {
   open: boolean;
   onClose: () => void;
   title: string;
@@ -68,36 +69,76 @@ export function FamilyTray({
   direction?: "forward" | "back";
   onBack?: () => void;
   children: ReactNode;
-}) {
+}
+
+/** Lazy shell so closed FamilyTrays allocate zero ResizeObservers, visualViewport listeners, or portals. */
+export function FamilyTray(props: FamilyTrayProps) {
+  const [rendered, setRendered] = useState(props.open);
+  const openRef = useRef(props.open);
+  openRef.current = props.open;
+  if (props.open && !rendered) setRendered(true);
+  if (!rendered) return null;
+  return <FamilyTrayInner {...props} onExitComplete={() => !openRef.current && setRendered(false)} />;
+}
+
+function FamilyTrayInner({
+  open,
+  onClose,
+  title,
+  heroIcon,
+  stepKey = "root",
+  direction = "forward",
+  onBack,
+  children,
+  onExitComplete,
+}: FamilyTrayProps & { onExitComplete: () => void }) {
   useDismiss(open, onClose);
   const reduced = prefersReducedMotion();
 
   const trayRef = useRef<HTMLDivElement>(null);
   const measureRef = useRef<HTMLDivElement>(null);
   const [height, setHeight] = useState<number | "auto">("auto");
+  const [morphing, setMorphing] = useState(false);
+  const [prevStepKey, setPrevStepKey] = useState(stepKey);
+  if (prevStepKey !== stepKey) {
+    setPrevStepKey(stepKey);
+    if (!reduced && open) setMorphing(true);
+  }
   useLayoutEffect(() => {
     if (!open) {
       setHeight("auto");
+      setMorphing(false);
       return;
     }
     const el = measureRef.current;
     if (!el) return;
     // Its laid-out height, never getBoundingClientRect's: that's taken while the tray still scales in, so it came out
     // ~3% short, the viewport kept that, and the foot of every tray (a picker's Done) was cut down to its edge.
+    let raf = 0;
     const sync = (h = el.offsetHeight) => {
-      if (h > 0) setHeight(h);
+      if (h > 0) setHeight((prev) => (prev === h ? prev : h));
     };
     sync();
     if (typeof ResizeObserver === "undefined") return;
-    const ro = new ResizeObserver(([entry]) => sync(entry?.borderBoxSize?.[0]?.blockSize ?? el.offsetHeight));
+    const ro = new ResizeObserver(([entry]) => {
+      const next = entry?.borderBoxSize?.[0]?.blockSize ?? el.offsetHeight;
+      if (raf) cancelAnimationFrame(raf);
+      raf = requestAnimationFrame(() => {
+        raf = 0;
+        sync(next);
+      });
+    });
     ro.observe(el);
-    return () => ro.disconnect();
+    return () => {
+      if (raf) cancelAnimationFrame(raf);
+      ro.disconnect();
+    };
   }, [open, stepKey]);
 
   // Apple 60% corner smoothing matching Family's iOS continuous tray curve (~31px flat tangent, ~8.6px corner inset).
-  // Set borderRadius: 0 whenever clipPath is active so circular border-radius never cuts inside the squircle.
-  // 34 at 60% smoothing: the corner reaches 54 along each edge, as the tray's always has.
-  const corners = useAppleCorners(trayRef, 34, 60, open);
+  // Skip SVG mask work completely when native `corner-shape: superellipse(...)` is supported, and pause while
+  // height is morphing so ResizeObserver never triggers 60-120Hz React re-renders + SVG data-URI rebuilds.
+  const corners = useAppleCorners(trayRef, 34, 60, open && !NATIVE_SUPERELLIPSE && !morphing);
   const drag = useTrayDragDown(onClose);
   const stepShift = reduced ? 0 : direction === "forward" ? 14 : -14;
 
@@ -131,7 +172,7 @@ export function FamilyTray({
   if (typeof document === "undefined") return null;
 
   return createPortal(
-    <AnimatePresence>
+    <AnimatePresence onExitComplete={onExitComplete}>
       {open && (
         <motion.div
           ref={backdropRef}
@@ -139,17 +180,16 @@ export function FamilyTray({
           initial={{ opacity: 0 }}
           animate={{ opacity: 1 }}
           exit={{ opacity: 0 }}
-          transition={{ duration: reduced ? 0.1 : 0.2, ease: [0.23, 1, 0.32, 1] }}
+          transition={{ duration: reduced ? 0.1 : 0.16, ease: [0.23, 1, 0.32, 1] }}
           onClick={(e) => {
             if (e.target === e.currentTarget) onClose();
           }}
         >
           <motion.div
             className="ft-tray-wrap"
-            initial={reduced ? { opacity: 0 } : { y: 48, scale: 0.97, opacity: 0 }}
-            animate={{ y: 0, scale: 1, opacity: 1 }}
-            exit={reduced ? { opacity: 0 } : { y: 40, scale: 0.97, opacity: 0 }}
-            transition={reduced ? { duration: 0.1 } : { ...springs.sheet, opacity: { duration: 0.16 } }}
+            initial={reduced ? { opacity: 0 } : { y: 40, scale: 0.97, opacity: 0 }}
+            animate={{ y: 0, scale: 1, opacity: 1, transition: reduced ? { duration: 0.1 } : { ...TRAY_SPRING, opacity: { duration: 0.14 } } }}
+            exit={reduced ? { opacity: 0 } : { y: 32, scale: 0.97, opacity: 0, transition: TRAY_EXIT }}
             {...drag}
           >
             <div
@@ -158,12 +198,13 @@ export function FamilyTray({
               role="dialog"
               aria-modal="true"
               aria-label={title}
-              style={maskStyle(corners.mask)}
+              style={NATIVE_SUPERELLIPSE ? undefined : maskStyle(corners.mask)}
             >
               <motion.div
                 className="ft-viewport"
                 animate={{ height }}
-                transition={reduced ? { duration: 0 } : springs.sheet}
+                transition={reduced ? { duration: 0 } : TRAY_SPRING}
+                onAnimationComplete={() => morphing && setMorphing(false)}
               >
                 <div ref={measureRef} className="ft-measure">
                   <AnimatePresence mode="popLayout" initial={false} custom={stepShift}>

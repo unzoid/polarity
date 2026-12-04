@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState, type RefObject } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type RefObject } from "react";
 import { useSettings } from "../lib/net";
 import { prefersReducedMotion } from "../lib/ui";
 import { useFileTrailer } from "../lib/playback";
@@ -228,6 +228,16 @@ export function useBackdropTrailer(
     }
   }, [enabled, active, scroller, stopRamp, clearFinishTimer]);
 
+  const handlePlaying = useCallback(() => setPlaying(true), []);
+
+  const handleError = useCallback(() => {
+    stopRamp();
+    clearFinishTimer();
+    setPlaying(false);
+    setMounted(false);
+    setErrored(true);
+  }, [stopRamp, clearFinishTimer]);
+
   const visible = mounted && playing && !effectivePaused && !finished;
   const state: BackdropTrailerState =
     !enabled || !active || errored
@@ -240,30 +250,27 @@ export function useBackdropTrailer(
             : "playing"
           : "idle";
 
-  const node =
-    mounted && fileUrl ? (
-      <div className="backdrop-trailer" data-visible={visible} aria-hidden>
-        <video
-          ref={attachVideo}
-          src={fileUrl}
-          autoPlay
-          playsInline
-          tabIndex={-1}
-          // Only shows once it's actually playing: a slow start never covers the art with black.
-          onPlaying={() => setPlaying(true)}
-          onEnded={finish}
-          onError={() => {
-            stopRamp();
-            clearFinishTimer();
-            setPlaying(false);
-            setMounted(false);
-            setErrored(true);
-          }}
-        />
-      </div>
-    ) : null;
+  const node = useMemo(
+    () =>
+      mounted && fileUrl ? (
+        <div className="backdrop-trailer" data-visible={visible} aria-hidden>
+          <video
+            ref={attachVideo}
+            src={fileUrl}
+            autoPlay
+            playsInline
+            tabIndex={-1}
+            // Only shows once it's actually playing: a slow start never covers the art with black.
+            onPlaying={handlePlaying}
+            onEnded={finish}
+            onError={handleError}
+          />
+        </div>
+      ) : null,
+    [mounted, fileUrl, visible, attachVideo, handlePlaying, finish, handleError],
+  );
 
-  return { node, visible, state, muted, toggleMute, replay };
+  return useMemo(() => ({ node, visible, state, muted, toggleMute, replay }), [node, visible, state, muted, toggleMute, replay]);
 }
 
 /**
@@ -275,7 +282,10 @@ export function usePageOnTop(ref: RefObject<HTMLElement | null>) {
   useEffect(() => {
     const page = ref.current?.closest<HTMLElement>(".page, .tv-page");
     if (!page) return;
-    const read = () => setOnTop(page.dataset.active !== "false");
+    const read = () => {
+      const next = page.dataset.active !== "false";
+      setOnTop((prev) => (prev === next ? prev : next));
+    };
     read();
     const mo = new MutationObserver(read);
     mo.observe(page, { attributes: true, attributeFilter: ["data-active"] });

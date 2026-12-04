@@ -1,4 +1,4 @@
-import { useLayoutEffect, useRef, useState } from "react";
+import { memo, useCallback, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { SORTS, type SourceFilters } from "../lib/playback";
 import type { SourceSort } from "../lib/types";
 import { Close, Filters, Search } from "./icons";
@@ -23,10 +23,10 @@ import { SearchField } from "./ui/SearchField";
  *
  * TV mode gets every choice as rows of chips, which a remote can reach.
  */
-export function SourceFilterBar({ f, tv = false, note }: { f: SourceFilters; tv?: boolean; note?: string }) {
+export const SourceFilterBar = memo(function SourceFilterBar({ f, tv = false, note }: { f: SourceFilters; tv?: boolean; note?: string }) {
   if (!f.total) return null;
   return tv ? <TvBar f={f} note={note} /> : <DesktopBar f={f} note={note} />;
-}
+});
 
 /** Size steps, for the popover and the remote alike. */
 const SIZE_PRESETS: { label: string; range: [number, number] | null }[] = [
@@ -137,9 +137,39 @@ export function activeSourceFilters(f: SourceFilters) {
   return out;
 }
 
+/** Mounted only while `Base.Portal` keeps the popover open or exiting, avoiding eager section/chip allocations when closed. */
+function FilterPopoverBody({ f, note }: { f: SourceFilters; note?: string }) {
+  return (
+    <>
+      {sourceFilterSections(f, false).map((s) => (
+        <ChipRow key={s.label} {...s} collapsible />
+      ))}
+      {note && <p className="srcf-popover-note">{note}</p>}
+    </>
+  );
+}
+
 function DesktopBar({ f, note }: { f: SourceFilters; note?: string }) {
   const { filter, facets } = f;
-  const active = activeSourceFilters(f);
+  const active = useMemo(() => activeSourceFilters(f), [f]);
+  const resOptions = useMemo(
+    () =>
+      facets.res.length > 1
+        ? [{ id: "all", label: "All" }, ...facets.res.map((r) => ({ id: r.key as string, label: r.key === "other" ? "SD" : r.label }))]
+        : null,
+    [facets.res],
+  );
+  const addonOptions = useMemo(
+    () =>
+      facets.addons.length > 1
+        ? [{ value: "", label: "All add-ons" }, ...facets.addons.map((a) => ({ value: a.key, label: `${a.label} · ${a.count}` }))]
+        : null,
+    [facets.addons],
+  );
+  const setRes = useCallback((v: string) => f.set({ res: v === "all" ? null : (v as typeof filter.res) }), [f]);
+  const setAddon = useCallback((v: string) => f.set({ addon: v || null }), [f]);
+  const clearActive = useCallback(() => f.set({ lang: null, size: null, source: null, tags: [] }), [f]);
+
   // On a phone Filters is its glyph alone, right after the picture choice (sheet.css).
   const filters = (
     <PopoverRoot>
@@ -149,40 +179,21 @@ function DesktopBar({ f, note }: { f: SourceFilters; note?: string }) {
         {active.length > 0 && <span className="srcf-filters-count tabular">{active.length}</span>}
       </PopoverTrigger>
       <PopoverPopup className="srcf-popover" sideOffset={8} align="end">
-        {sourceFilterSections(f, false).map((s) => (
-          <ChipRow key={s.label} {...s} collapsible />
-        ))}
-        {note && <p className="srcf-popover-note">{note}</p>}
+        <FilterPopoverBody f={f} note={note} />
       </PopoverPopup>
     </PopoverRoot>
   );
   return (
     <div className="srcf">
       <div className="srcf-bar">
-        {facets.res.length > 1 ? (
-          <Segmented
-            label="Picture quality"
-            value={filter.res ?? "all"}
-            onChange={(v) => f.set({ res: v === "all" ? null : (v as typeof filter.res) })}
-            options={[
-              { id: "all", label: "All" },
-              ...facets.res.map((r) => ({ id: r.key as string, label: r.key === "other" ? "SD" : r.label })),
-            ]}
-          />
+        {resOptions ? (
+          <Segmented label="Picture quality" value={filter.res ?? "all"} onChange={setRes} options={resOptions} />
         ) : (
           <span />
         )}
-        {facets.addons.length > 1 && (
+        {addonOptions && (
           <span className="srcf-addon">
-          <Dropdown
-            label="Add-on"
-            value={filter.addon ?? ""}
-            onChange={(v) => f.set({ addon: v || null })}
-            options={[
-              { value: "", label: "All add-ons" },
-              ...facets.addons.map((a) => ({ value: a.key, label: `${a.label} · ${a.count}` })),
-            ]}
-          />
+            <Dropdown label="Add-on" value={filter.addon ?? ""} onChange={setAddon} options={addonOptions} />
           </span>
         )}
         {filters}
@@ -195,7 +206,7 @@ function DesktopBar({ f, note }: { f: SourceFilters; note?: string }) {
               <Close size={12} />
             </Chip>
           ))}
-          <button className="srcf-clear" onClick={() => f.set({ lang: null, size: null, source: null, tags: [] })}>
+          <button className="srcf-clear" onClick={clearActive}>
             Clear All
           </button>
         </div>
@@ -261,14 +272,14 @@ function TvChipRow({ label, chips }: SourceFilterSection) {
     let n = onLine;
     while (n > 1 && items[n - 1].getBoundingClientRect().right - left > room) n--;
     setFit(n);
-  });
+  }, [fit, list, chips.length]);
 
   // After More, the first chip it brought in takes the focus, so the remote carries on where it was.
   useLayoutEffect(() => {
     if (reveal.current == null) return;
     box.current?.querySelectorAll<HTMLElement>(":scope > [data-chip]")[reveal.current]?.focus();
     reveal.current = null;
-  });
+  }, [open]);
 
   const folds = fit !== null && fit < chips.length;
   const shown = fit === null || open || !folds ? chips : chips.filter((c, i) => i < fit || c.on);
@@ -329,18 +340,30 @@ function ChipRow({ label, chips, collapsible = false }: SourceFilterSection & { 
   useLayoutEffect(() => {
     const el = box.current;
     if (!collapsible || !el) return;
+    let raf = 0;
     const measure = () => {
       const first = el.firstElementChild as HTMLElement | null;
       if (!first) return setFolds(false);
+      // Read all layout metrics before mutating inline styles (zero forced synchronous layout).
       const gap = parseFloat(getComputedStyle(el).rowGap) || 0;
       const max = FOLD_ROWS * first.offsetHeight + (FOLD_ROWS - 1) * gap;
+      const over = el.scrollHeight > max + 1;
       el.style.setProperty("--fold-height", `${max}px`);
-      setFolds(el.scrollHeight > max + 1);
+      setFolds(over);
     };
     measure();
-    const ro = new ResizeObserver(measure);
+    const ro = new ResizeObserver(() => {
+      if (raf) return;
+      raf = requestAnimationFrame(() => {
+        raf = 0;
+        measure();
+      });
+    });
     ro.observe(el);
-    return () => ro.disconnect();
+    return () => {
+      if (raf) cancelAnimationFrame(raf);
+      ro.disconnect();
+    };
   }, [collapsible, shown.length]);
 
   const folded = folds && !open && !q;

@@ -1,7 +1,7 @@
 import { Reset } from "../../components/icons";
-import { useEffect, useState } from "react";
+import { memo, useCallback, useEffect, useMemo, useState } from "react";
 import { Dropdown } from "../../components/Dropdown";
-import { usePrefs } from "../../lib/settings";
+import { usePref } from "../../lib/settings";
 import { useControllerDetected, useGamepadConnected, useLastPadPress } from "../../tv/gamepad";
 import {
   NAV_ACTIONS,
@@ -45,16 +45,19 @@ function usePressedButton() {
   return lit;
 }
 
-function PadBindingRow({ layout, button, lit }: { layout: Layout; button: PadButton; lit: boolean }) {
+const PadBindingRow = memo(function PadBindingRow({ layout, button, lit }: { layout: Layout; button: PadButton; lit: boolean }) {
   const bindings = usePadBindings();
   const tv = useTvMode();
-  // TV mode is always full screen: there Fullscreen does nothing, so it isn't offered (#431).
-  const actions: { id: string; label: string }[] =
-    layout === "nav" ? NAV_ACTIONS : PLAYER_ACTIONS.filter((a) => !(tv && a.id === "fullscreen" && bindings.player[button] !== "fullscreen"));
-  // A button that's alone in doing Select or Back can only trade it for another button's job.
-  const options = actions
-    .filter((a) => canBind(bindings, layout, button, a.id as never))
-    .map((a) => ({ value: a.id, label: a.label }));
+  const options = useMemo(() => {
+    // TV mode is always full screen: there Fullscreen does nothing, so it isn't offered (#431).
+    const actions: { id: string; label: string }[] =
+      layout === "nav" ? NAV_ACTIONS : PLAYER_ACTIONS.filter((a) => !(tv && a.id === "fullscreen" && bindings.player[button] !== "fullscreen"));
+    // A button that's alone in doing Select or Back can only trade it for another button's job.
+    return actions
+      .filter((a) => canBind(bindings, layout, button, a.id as never))
+      .map((a) => ({ value: a.id, label: a.label }));
+  }, [bindings, layout, button, tv]);
+  const onChange = useCallback((v: string) => setPadBinding(layout, button, v as never), [layout, button]);
   const name = PAD_BUTTON_NAMES[button];
   return (
     <div className="settings-row pad-binding-row" data-lit={lit || undefined}>
@@ -66,11 +69,11 @@ function PadBindingRow({ layout, button, lit }: { layout: Layout; button: PadBut
         label={`${name} ${layout === "nav" ? "while browsing" : "in the player"}`}
         value={bindings[layout][button] as string}
         options={options}
-        onChange={(v) => setPadBinding(layout, button, v as never)}
+        onChange={onChange}
       />
     </div>
   );
-}
+});
 
 function PadBindingsCard({ layout, title }: { layout: Layout; title: string }) {
   const bindings = usePadBindings();
@@ -92,7 +95,7 @@ function PadBindingsCard({ layout, title }: { layout: Layout; title: string }) {
 }
 
 export function ControllerPage() {
-  const prefs = usePrefs();
+  const padStick = usePref("padStick");
   const connected = useGamepadConnected();
   const detected = useControllerDetected();
 
@@ -120,7 +123,7 @@ export function ControllerPage() {
       <Card title="D-pad & Stick">
         <SettingRow id="padRepeat" />
         <SettingRow id="padStick" />
-        {prefs.padStick && (
+        {padStick && (
           <SettingRow id="padStickSensitivity" />
         )}
       </Card>

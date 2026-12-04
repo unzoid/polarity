@@ -39,6 +39,7 @@ pub async fn origin() -> Result<String, String> {
 }
 
 async fn handle(mut stream: TcpStream, origin: &str) -> std::io::Result<()> {
+    let _ = stream.set_nodelay(true);
     let mut buf = [0u8; 4096];
     let n = match tokio::time::timeout(std::time::Duration::from_secs(5), stream.read(&mut buf)).await {
         Ok(Ok(n)) if n > 0 => n,
@@ -69,18 +70,17 @@ async fn handle(mut stream: TcpStream, origin: &str) -> std::io::Result<()> {
 }
 
 async fn write_response(stream: &mut TcpStream, status: &str, content_type: &str, body: &str) -> std::io::Result<()> {
-    let headers = format!(
+    let response = format!(
         "HTTP/1.1 {status}\r\n\
          Content-Type: {content_type}\r\n\
          Content-Length: {}\r\n\
          Cache-Control: no-store\r\n\
          Referrer-Policy: strict-origin-when-cross-origin\r\n\
          Content-Security-Policy: default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; frame-src https://www.youtube-nocookie.com https://www.youtube.com\r\n\
-         Connection: close\r\n\r\n",
+         Connection: close\r\n\r\n{body}",
         body.len()
     );
-    stream.write_all(headers.as_bytes()).await?;
-    stream.write_all(body.as_bytes()).await?;
+    stream.write_all(response.as_bytes()).await?;
     stream.shutdown().await
 }
 

@@ -12,10 +12,29 @@ import { keys } from "./queryKeys";
 import { searchMinLength } from "../catalog/searchQuery";
 import { queryClient } from "./queryClient";
 import { catalogBound, keepWithinLimit, useViewingLimit } from "../catalog/viewingLimit";
-import type { ContentType, LibraryItem, MetaPreview, Progress, SearchResults, Settings, SmartSearchResponse, StreamsResult } from "../types";
+import { loadCoordinator, TIER } from "./limiter";
+import type { TabRoute } from "../router";
+import type {
+  ContentType,
+  HydrateRequestItem,
+  LibraryItem,
+  Meta,
+  MetaPreview,
+  PersonPage,
+  Progress,
+  SearchResults,
+  Settings,
+  SmartSearchRequest,
+  SmartSearchResponse,
+  StreamsResult,
+} from "../types";
 
 export { keys };
 export { queryClient };
+
+/** Local SQLite-backed queries: fresh across immediate tab/page switches; every mutation explicitly invalidates them. */
+const LOCAL_STALE = 30_000;
+const HOUR = 60 * 60_000;
 
 /** `enabled` lets off-screen shelves wait until they're about to be seen. */
 export const useCatalog = (type: ContentType, id: string, genre?: string, enabled = true) =>
@@ -31,7 +50,8 @@ export const useRecommend = (type: ContentType, id: string, enabled = true) =>
     queryKey: keys.recommend(type, id),
     queryFn: () => api.recommend(type, id),
     enabled,
-    staleTime: 60 * 60_000,
+    staleTime: HOUR,
+    gcTime: 2 * HOUR,
     select: useWithinLimit((list: MetaPreview[], keep) => keep(list)),
   });
 
@@ -41,19 +61,22 @@ export const useCollection = (id: number | undefined, enabled = true) =>
     queryKey: keys.collection(id ?? 0),
     queryFn: () => api.collection(id!),
     enabled: enabled && id != null,
-    staleTime: 6 * 60 * 60_000,
+    staleTime: 6 * HOUR,
+    gcTime: 6 * HOUR,
     select: useWithinLimit((list: MetaPreview[], keep) => keep(list)),
   });
 
 /**
  * A query's `select` leaving out titles over the profile's viewing limit (lib/catalog/viewingLimit.ts); what's
- * cached stays whole, so paging and other readers are unaffected.
+ * cached stays whole, so paging and other readers are unaffected. Returns `undefined` when unlimited so
+ * TanStack Query skips selection work altogether.
  */
 function useWithinLimit<T>(pick: (data: T, keep: <M extends MetaPreview>(list: M[]) => M[]) => T) {
   const viewing = useViewingLimit();
   // `pick` is written inline by each caller: the limit alone decides when the selection changes.
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  return useCallback((data: T) => (viewing.limit === null ? data : pick(data, (list) => keepWithinLimit(list, viewing))), [viewing]);
+  const select = useCallback((data: T) => pick(data, (list) => keepWithinLimit(list, viewing)), [viewing]);
+  return viewing.limit === null ? undefined : select;
 }
 
 /** A person's page (TMDB): who they are and their titles (kept within the profile's viewing limit). */
@@ -61,9 +84,10 @@ export const usePerson = (id: number) =>
   useQuery({
     queryKey: keys.person(id),
     queryFn: () => api.person(id),
-    staleTime: 6 * 60 * 60_000,
+    staleTime: 6 * HOUR,
+    gcTime: 6 * HOUR,
     retry: 1,
-    select: useWithinLimit((p, keep) => ({
+    select: useWithinLimit((p: PersonPage, keep) => ({
       ...p,
       acting: p.acting ? keep(p.acting) : p.acting,
       directing: p.directing ? keep(p.directing) : p.directing,
@@ -74,13 +98,18 @@ export const usePerson = (id: number) =>
 export const useMeta = (type: ContentType, id: string, enabled = true) => useQuery({ ...metaQuery(type, id), enabled });
 
 /** The query behind {@link useMeta}, for asking several titles at once. */
-export const metaQuery = (type: ContentType, id: string) => ({ queryKey: keys.meta(type, id), queryFn: () => api.meta(type, id), staleTime: 60 * 60_000 });
+export const metaQuery = (type: ContentType, id: string) => ({
+  queryKey: keys.meta(type, id),
+  queryFn: () => api.meta(type, id),
+  staleTime: HOUR,
+  gcTime: 2 * HOUR,
+});
 
 /** api's search and meta through the query cache: what a lookup fetched, useSearch and useMeta then reuse. */
 export const cachedLookup = (qc: QueryClient) => ({
   search: (query: string) => qc.fetchQuery({ queryKey: keys.search(query), queryFn: () => api.search(query) }),
   meta: (type: ContentType, id: string) =>
-    qc.fetchQuery({ queryKey: keys.meta(type, id), queryFn: () => api.meta(type, id), staleTime: 60 * 60_000 }),
+    qc.fetchQuery({ queryKey: keys.meta(type, id), queryFn: () => api.meta(type, id), staleTime: HOUR, gcTime: 2 * HOUR }),
 });
 
 export function useStreams(type: ContentType, videoId: string | undefined) {
@@ -164,15 +193,29 @@ export function useIsAnime(videoId: string | undefined) {
   return !!videoId && (isKitsuId(videoId) || !!anime);
 }
 
+const selectRatingsCreds = (s: Settings): string => {
+  if (s.ratingsEnabled === false) return "";
+  const hasKey = !!(s.mdblistKey?.trim() || s.omdbKey?.trim());
+  return hasKey ? `${s.mdblistKey ?? ""}\0${s.omdbKey ?? ""}` : "";
+};
+
 /** Scores from the ratings services, once a key is set (re-asks when one is). */
 export function useRatings(type: ContentType, id: string, enabled = true) {
-  const { data: settings } = useSettings();
-  const keyed = settings?.ratingsEnabled !== false && !!(settings?.mdblistKey?.trim() || settings?.omdbKey?.trim());
+  const { data: creds = "" } = useQuery({
+    queryKey: keys.settings,
+    queryFn: api.settings,
+    staleTime: Infinity,
+    select: selectRatingsCreds,
+  });
+  const sep = creds.indexOf("\0");
+  const mdblistKey = sep >= 0 ? creds.slice(0, sep) : "";
+  const omdbKey = sep >= 0 ? creds.slice(sep + 1) : "";
   return useQuery({
-    queryKey: keys.ratings(type, id, settings?.mdblistKey ?? "", settings?.omdbKey ?? ""),
+    queryKey: keys.ratings(type, id, mdblistKey, omdbKey),
     queryFn: () => api.ratings(type, id),
-    enabled: enabled && keyed && id.startsWith("tt"),
-    staleTime: 6 * 60 * 60_000,
+    enabled: enabled && sep >= 0 && id.startsWith("tt"),
+    staleTime: 6 * HOUR,
+    gcTime: 6 * HOUR,
   });
 }
 
@@ -182,19 +225,23 @@ export const useImdbEpisodeRatings = (imdbId: string | undefined) =>
     queryKey: keys.episodeRatings(imdbId ?? ""),
     queryFn: () => api.episodeRatings(imdbId!),
     enabled: !!imdbId,
-    staleTime: 12 * 60 * 60_000,
+    staleTime: 12 * HOUR,
+    gcTime: 12 * HOUR,
   });
 
 export const useProgress = (metaId: string) =>
-  useQuery({ queryKey: keys.progress(metaId), queryFn: () => api.progressFor(metaId), staleTime: 0 });
+  useQuery({ queryKey: keys.progress(metaId), queryFn: () => api.progressFor(metaId), staleTime: LOCAL_STALE });
 
 /** Several titles' progress at once, flattened (the Downloads page's watched marks, #15); the same cache as useProgress. */
 export const useProgressOf = (metaIds: string[]) => {
   const idKey = metaIds.join("\0");
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  const unique = useMemo(() => [...new Set(metaIds)], [idKey]);
+  const queries = useMemo(() => {
+    const unique = [...new Set(metaIds)];
+    return unique.map((metaId) => ({ queryKey: keys.progress(metaId), queryFn: () => api.progressFor(metaId), staleTime: LOCAL_STALE }));
+  }, [idKey]);
   return useQueries({
-    queries: unique.map((metaId) => ({ queryKey: keys.progress(metaId), queryFn: () => api.progressFor(metaId), staleTime: 0 })),
+    queries,
     combine: flatProgress,
   });
 };
@@ -203,20 +250,31 @@ export const useProgressOf = (metaIds: string[]) => {
 const flatProgress = (results: { data?: Progress[] }[]) => results.flatMap((r) => r.data ?? []);
 
 export const useContinueWatching = () =>
-  useQuery({ queryKey: keys.continue, queryFn: api.continueWatching, staleTime: 0 });
+  useQuery({ queryKey: keys.continue, queryFn: api.continueWatching, staleTime: LOCAL_STALE });
 
 export const useWatchHistory = () =>
-  useQuery({ queryKey: keys.history, queryFn: api.watchHistory, staleTime: 0 });
+  useQuery({ queryKey: keys.history, queryFn: api.watchHistory, staleTime: LOCAL_STALE });
 
-export const useLibrary = () => useQuery({ queryKey: keys.library, queryFn: api.library, staleTime: 0 });
+export const useLibrary = () => useQuery({ queryKey: keys.library, queryFn: api.library, staleTime: LOCAL_STALE });
 
-/** Whether one title is in the Library; only re-renders when that title's membership flips. */
+const libraryIdsCache = new WeakMap<LibraryItem[], Set<string>>();
+function libraryIdSet(list: LibraryItem[]): Set<string> {
+  let set = libraryIdsCache.get(list);
+  if (!set) {
+    set = new Set<string>();
+    for (let i = 0; i < list.length; i++) set.add(list[i].id);
+    libraryIdsCache.set(list, set);
+  }
+  return set;
+}
+
+/** Whether one title is in the Library; O(1) lookup, only re-renders when that title's membership flips. */
 export function useInLibrary(id: string) {
   return useQuery({
     queryKey: keys.library,
     queryFn: api.library,
-    staleTime: 0,
-    select: useCallback((list: LibraryItem[]) => list.some((l) => l.id === id), [id]),
+    staleTime: LOCAL_STALE,
+    select: useCallback((list: LibraryItem[]) => libraryIdSet(list).has(id), [id]),
   }).data;
 }
 
@@ -249,6 +307,39 @@ export const useSmartSearch = (query: string) => {
     staleTime: 10 * 60_000,
     retry: false,
     select,
+  });
+};
+
+/** Stable cache key for a Smart Search v2 request. */
+export function smartSearchV2Key(req: SmartSearchRequest): string {
+  const q = req.query.trim();
+  const ex = req.excludeSignals?.length ? [...req.excludeSignals].sort().join(",") : "";
+  const piv = req.pivot ? `${req.pivot.anchorId}:${req.pivot.modifier.trim()}` : "";
+  return `${q}\0${req.limit ?? 36}\0${req.allowAnime === false ? 0 : 1}\0${req.certMax ?? ""}\0${req.hideUnrated ? 1 : 0}\0${ex}\0${piv}`;
+}
+
+/** Smart Search v2: Rust-authoritative intent, removable signals, relaxations, match reasons, and neighbors. */
+export const useSmartSearchV2 = (req: SmartSearchRequest, enabled: boolean) => {
+  const reqKey = smartSearchV2Key(req);
+  return useQuery({
+    queryKey: keys.smartSearchV2(reqKey),
+    queryFn: () => api.smartSearchV2(req),
+    enabled,
+    placeholderData: keepPreviousData,
+    staleTime: 10 * 60_000,
+    retry: false,
+  });
+};
+
+/** Lightweight in-place art/rating/certification hydration for visible Phase A smart-search hits. */
+export const useHydrateSmartHits = (items: HydrateRequestItem[], enabled: boolean) => {
+  const idsKey = items.map((i) => i.id).join(",");
+  return useQuery({
+    queryKey: keys.hydrateSmartHits(idsKey),
+    queryFn: () => api.hydrateSmartHits(items),
+    enabled: enabled && items.length > 0,
+    staleTime: 30 * 60_000,
+    retry: false,
   });
 };
 
@@ -296,12 +387,81 @@ export function useSaveProgress() {
 // Hovering a poster for ~120ms (or focusing it) is a strong signal the user is
 // about to open it. Fetch detail then, so the page is ready on click.
 
-export const prefetchMeta = (type: ContentType, id: string) =>
-  queryClient.prefetchQuery({
-    queryKey: keys.meta(type, id),
-    queryFn: () => api.meta(type, id),
-    staleTime: 60 * 60_000,
-  });
+export const prefetchMeta = (type: ContentType, id: string) => {
+  const shed = loadCoordinator.shouldShed(TIER.bestEffort);
+  // Warm progress in parallel so Detail (especially series hero) paints with 0ms wait.
+  void queryClient
+    .prefetchQuery({
+      queryKey: keys.progress(id),
+      queryFn: () => api.progressFor(id),
+      staleTime: LOCAL_STALE,
+    })
+    .catch(() => {});
+
+  // Warm external ratings when configured and playback isn't contending for the pipe.
+  if (!shed && id.startsWith("tt")) {
+    const settings = queryClient.getQueryData<Settings>(keys.settings);
+    const creds = settings ? selectRatingsCreds(settings) : "";
+    const sep = creds.indexOf("\0");
+    if (sep >= 0) {
+      const mdblistKey = creds.slice(0, sep);
+      const omdbKey = creds.slice(sep + 1);
+      void queryClient
+        .prefetchQuery({
+          queryKey: keys.ratings(type, id, mdblistKey, omdbKey),
+          queryFn: () => api.ratings(type, id),
+          staleTime: 6 * HOUR,
+          gcTime: 6 * HOUR,
+        })
+        .catch(() => {});
+    }
+  }
+
+  return queryClient
+    .prefetchQuery({
+      queryKey: keys.meta(type, id),
+      queryFn: () => api.meta(type, id),
+      staleTime: HOUR,
+      gcTime: 2 * HOUR,
+    })
+    .then(() => {
+      if (shed || typeof Image === "undefined") return;
+      const meta = queryClient.getQueryData<Meta>(keys.meta(type, id));
+      if (meta?.logo) preloadImage(meta.logo);
+      if (meta?.background) preloadImage(meta.background);
+    });
+};
+
+/** Warm a top-level tab's primary queries on hover/focus intent so switching tabs paints at 0ms. */
+export function prefetchTab(route: TabRoute) {
+  if (loadCoordinator.shouldShed(TIER.bestEffort)) return;
+  switch (route.name) {
+    case "discover": {
+      const catalog = route.catalog ?? "trending";
+      const genre = route.genre ?? "";
+      void queryClient
+        .prefetchInfiniteQuery({
+          queryKey: keys.discover(route.type, catalog, genre),
+          queryFn: ({ pageParam }) => api.catalog(route.type, catalog, pageParam, genre || undefined, catalogBound(route.type)),
+          initialPageParam: 0,
+        })
+        .catch(() => {});
+      break;
+    }
+    case "library":
+      void queryClient.prefetchQuery({ queryKey: keys.library, queryFn: api.library, staleTime: LOCAL_STALE }).catch(() => {});
+      void queryClient.prefetchQuery({ queryKey: keys.continue, queryFn: api.continueWatching, staleTime: LOCAL_STALE }).catch(() => {});
+      void queryClient.prefetchQuery({ queryKey: keys.history, queryFn: api.watchHistory, staleTime: LOCAL_STALE }).catch(() => {});
+      break;
+    case "anime":
+      void queryClient
+        .prefetchQuery({ queryKey: keys.anime.catalogHome, queryFn: api.animeHome, staleTime: 30 * 60_000 })
+        .catch(() => {});
+      break;
+    default:
+      break;
+  }
+}
 
 export const prefetchStreams = (type: ContentType, videoId: string) => queryClient.prefetchQuery(streamsQuery(type, videoId));
 /** A video's sources, if they've been fetched already (prefetchStreams); never asks the add-ons. */
@@ -310,7 +470,7 @@ export const cachedStreams = (type: ContentType, videoId: string) =>
 
 const preloaded = new LruSet<string>(1000);
 export function preloadImage(src?: string) {
-  if (!src || preloaded.has(src)) return;
+  if (!src || typeof Image === "undefined" || preloaded.has(src)) return;
   preloaded.add(src);
   const img = new Image();
   img.decoding = "async";

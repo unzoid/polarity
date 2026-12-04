@@ -33,7 +33,6 @@ import {
   usePageFocus,
   usePageMotion,
   useSystemBack,
-  warmUpBlurShaders,
   watchCardTaps,
   watchInputModality,
   whenIdle,
@@ -45,19 +44,21 @@ export function DesktopApp({ Screen, Settings }: { Screen: ComponentType<{ route
   const { stack, kept, current, back, tab } = useRouter();
   const { playing, player, leaving } = usePlayerLayer(current);
   // The page under the player stays mounted so leaving playback is instant.
-  const pages = stack.filter((e) => e.route.name !== "player");
+  const pages = useMemo(() => stack.filter((e) => e.route.name !== "player"), [stack]);
   const topPage = pages[pages.length - 1];
   const { data: settings } = useSettings();
   usePageFocus(playing || !topPage ? undefined : String(topPage.key));
   const phone = useFormFactor().form === "phone";
   // Pages change as a coordinated pair across desktop, tablet and phone (lib/ui/pageMotion.ts).
   const motion = usePageMotion(pages, !playing, phone);
-  // On a phone each section's page stays mounted when another is opened (router `kept`), as a phone app's tabs do:
-  // switching back is that page as it was, drawn already, so the switch is only the crossfade. In key order, so a
-  // page never moves among the others (moving it would reset its scroll); which is drawn over which is shell.css's.
-  const all = new Map<number, Entry>();
-  for (const e of [...(phone ? kept : []), ...pages, ...(motion?.leaving ? [motion.leaving] : [])]) all.set(e.key, e);
-  const shown = [...all.values()].sort((a, b) => a.key - b.key);
+  // Each section's page stays mounted when another is opened (router `kept`, hidden with `content-visibility: hidden`
+  // and `inert`): switching back is instant and preserves scroll position, hero slide state, and Discover filters.
+  // Kept in key order so a page never moves among the others (moving it would reset its scroll).
+  const shown = useMemo(() => {
+    const all = new Map<number, Entry>();
+    for (const e of [...kept, ...pages, ...(motion?.leaving ? [motion.leaving] : [])]) all.set(e.key, e);
+    return [...all.values()].sort((a, b) => a.key - b.key);
+  }, [kept, pages, motion?.leaving]);
   // Both open AND close card transitions play immediately on commit (lib/ui/cardMotion.ts): the page directly
   // under a pushed title stays warm via data-under-top (content-visibility: visible), so Back and swipe-back
   // never stall re-laying out Home's shelves before moving.
@@ -101,15 +102,6 @@ export function DesktopApp({ Screen, Settings }: { Screen: ComponentType<{ route
   useEffect(watchInputModality, []);
   useEffect(() => (phone ? watchCardTaps() : undefined), [phone]);
   useEffect(() => whenIdle(() => void LazyDetail.preload().catch(() => {}), 2500), []);
-  // Once Home has come in, the blur shaders a title page's entrance needs (lib/ui/shaderWarmup.ts).
-  useEffect(() => {
-    let cancelIdle = () => {};
-    const wait = window.setTimeout(() => (cancelIdle = whenIdle(warmUpBlurShaders, 2000)), 2500);
-    return () => {
-      window.clearTimeout(wait);
-      cancelIdle();
-    };
-  }, []);
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {

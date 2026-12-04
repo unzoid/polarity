@@ -1,4 +1,4 @@
-import { useRef, useState, type CSSProperties, type PointerEvent, type ReactNode } from "react";
+import { memo, useCallback, useMemo, useRef, useState, type CSSProperties, type PointerEvent, type ReactNode } from "react";
 import { PlayerClock, type TimeDisplay } from "../components/player/PlayerClock";
 import { Scrubber } from "../components/player/Scrubber";
 import { SkipTransport } from "../components/player/SkipTransport";
@@ -137,6 +137,14 @@ export interface DeskPlayerChromeProps {
   controlHover: { onPointerEnter: (e: { pointerType?: string }) => void; onPointerLeave: () => void };
 }
 
+const ICON_SPEED = <IconSpeed size={20} />;
+const ICON_EPISODES = <IconEpisodes size={20} />;
+const ICON_AUDIO_SUBS = <IconAudioSubs size={20} />;
+const ICON_SOURCES = <IconSources size={20} />;
+const ICON_NEXT_EPISODE = <IconNextEpisode size={20} />;
+const ICON_FULLSCREEN = <IconFullscreen size={20} />;
+const ICON_EXIT_FULLSCREEN = <IconExitFullscreen size={20} />;
+
 /**
  * 1:1 Netflix iPad / desktop player HUD (IMG_3251):
  * - Top-left: crisp ✕ + single-line S1:E1 “Title”
@@ -146,7 +154,7 @@ export interface DeskPlayerChromeProps {
  * - Center: widely spaced 10s-back, solid Play/Pause, 10s-forward
  * - Bottom: thin accent scrubber with permanent dot + remaining time, and centered outline icon+label actions
  */
-export function DeskPlayerChrome(p: DeskPlayerChromeProps) {
+export const DeskPlayerChrome = memo(function DeskPlayerChrome(p: DeskPlayerChromeProps) {
   const [castOpen, setCastOpen] = useState(false);
   const [moreOpen, setMoreOpen] = useState(false);
   const episodeHeading =
@@ -155,8 +163,18 @@ export function DeskPlayerChrome(p: DeskPlayerChromeProps) {
       : p.current?.title || p.title;
 
   const hasMoreItems = p.canPin || p.canShoot || p.canHandOff || p.watchLog;
-  const activeScrubber = p.chromeVisible && (!p.options || p.options === "tracks" || p.options === "episodes");
+  // Pause scrubber & clock completely when chrome is hidden or a sheet covers/dims the HUD;
+  // when `tracks` top sheet is open, bottom bar stays visible so keep Scrubber in passive (no-rAF) mode.
+  const activeTimeline = p.chromeVisible && (!p.options || p.options === "tracks");
   const cropActionLabel = p.crop === "fit" ? "Crop" : p.crop === "bars" ? "Crop (Bars)" : "Crop (Fill)";
+
+  const { onOpenSheet } = p;
+  const openSleep = useCallback(() => onOpenSheet("sleep"), [onOpenSheet]);
+  const openParty = useCallback(() => onOpenSheet("party"), [onOpenSheet]);
+  const openSpeed = useCallback(() => onOpenSheet("speed"), [onOpenSheet]);
+  const openEpisodes = useCallback(() => onOpenSheet("episodes"), [onOpenSheet]);
+  const openTracks = useCallback(() => onOpenSheet("tracks"), [onOpenSheet]);
+  const openSources = useCallback(() => onOpenSheet("sources"), [onOpenSheet]);
 
   return (
     <>
@@ -220,7 +238,7 @@ export function DeskPlayerChrome(p: DeskPlayerChromeProps) {
               type="button"
               className="dk-pl-icon"
               data-active={p.sleepLeft != null || undefined}
-              onClick={() => p.onOpenSheet("sleep")}
+              onClick={openSleep}
               aria-label="Sleep Timer"
             >
               <IconMoon size={20} />
@@ -233,7 +251,7 @@ export function DeskPlayerChrome(p: DeskPlayerChromeProps) {
                 type="button"
                 className="dk-pl-icon"
                 data-active={p.inParty || undefined}
-                onClick={() => p.onOpenSheet("party")}
+                onClick={openParty}
                 aria-label={p.inParty ? `Watch Party (${p.partyMembers})` : "Watch Party"}
               >
                 <IconParty size={21} />
@@ -340,7 +358,7 @@ export function DeskPlayerChrome(p: DeskPlayerChromeProps) {
                     Pin window on top
                   </MenuCheckItem>
                 )}
-                <MenuItem onClick={() => p.onOpenSheet("sleep")} meta={p.sleepLeft != null ? sleepLabel(p.sleepLeft) : undefined}>
+                <MenuItem onClick={openSleep} meta={p.sleepLeft != null ? sleepLabel(p.sleepLeft) : undefined}>
                   Sleep Timer
                 </MenuItem>
                 {p.canShoot && (
@@ -421,7 +439,8 @@ export function DeskPlayerChrome(p: DeskPlayerChromeProps) {
             livePreview={p.livePreview}
             span={p.segments?.intro}
             segments={p.segments}
-            active={activeScrubber}
+            active={activeTimeline}
+            passive={!!p.options}
             onSeek={p.onSeekTo}
             onScrubChange={p.onScrubChange}
           />
@@ -431,7 +450,7 @@ export function DeskPlayerChrome(p: DeskPlayerChromeProps) {
               className="dk-pl-sleep-pill tabular"
               role="timer"
               aria-label={`Sleep timer: ${sleepLabel(p.sleepLeft)} left`}
-              onClick={() => p.onOpenSheet("sleep")}
+              onClick={openSleep}
             >
               <IconMoon size={14} />
               <span>{sleepLabel(p.sleepLeft)}</span>
@@ -443,54 +462,54 @@ export function DeskPlayerChrome(p: DeskPlayerChromeProps) {
             rate={p.inParty ? 1 : p.playRate}
             onCycle={p.onCycleClock}
             fps={p.steppingFps}
-            active={activeScrubber}
+            active={activeTimeline}
           />
         </div>
 
         <div className="dk-pl-actions">
           {!p.inParty && (
             <DeskAction
-              icon={<IconSpeed size={20} />}
+              icon={ICON_SPEED}
               label={`Speed (${p.rate}x)`}
               active={p.options === "speed"}
               shortcut={shortcutText("speed")}
               glyph={p.pad?.("speed")}
-              onClick={() => p.onOpenSheet("speed")}
+              onClick={openSpeed}
             />
           )}
           {p.type === "series" && (
             <DeskAction
-              icon={<IconEpisodes size={20} />}
+              icon={ICON_EPISODES}
               label={p.local ? "In this folder" : "Episodes"}
               active={p.options === "episodes"}
               shortcut={shortcutText("episodes")}
               glyph={p.pad?.("episodes")}
-              onClick={() => p.onOpenSheet("episodes")}
+              onClick={openEpisodes}
             />
           )}
           {!p.ytId && (
             <DeskAction
-              icon={<IconAudioSubs size={20} />}
+              icon={ICON_AUDIO_SUBS}
               label="Audio & Subtitles"
               active={p.options === "tracks"}
               shortcut={shortcutText("tracks")}
               glyph={p.pad?.("tracks")}
-              onClick={() => p.onOpenSheet("tracks")}
+              onClick={openTracks}
             />
           )}
           {!p.link && !p.local && (
             <DeskAction
-              icon={<IconSources size={20} />}
+              icon={ICON_SOURCES}
               label="Sources"
               active={p.options === "sources"}
               shortcut={shortcutText("sources")}
               glyph={p.pad?.("sources")}
-              onClick={() => p.onOpenSheet("sources")}
+              onClick={openSources}
             />
           )}
           {p.next && (
             <DeskAction
-              icon={<IconNextEpisode size={20} />}
+              icon={ICON_NEXT_EPISODE}
               label={p.local ? "Next video" : "Next Episode"}
               shortcut={shortcutText("nextEpisode")}
               glyph={p.skipActive ? null : p.pad?.("skipOrNext", "nextEpisode")}
@@ -499,7 +518,7 @@ export function DeskPlayerChrome(p: DeskPlayerChromeProps) {
           )}
           {p.showFill && (
             <DeskAction
-              icon={p.crop !== "fit" ? <IconExitFullscreen size={20} /> : <IconFullscreen size={20} />}
+              icon={p.crop !== "fit" ? ICON_EXIT_FULLSCREEN : ICON_FULLSCREEN}
               label={cropActionLabel}
               active={p.crop !== "fit"}
               tip={`Crop: ${cropModeLabel(p.crop)}`}
@@ -512,9 +531,9 @@ export function DeskPlayerChrome(p: DeskPlayerChromeProps) {
       </div>
     </>
   );
-}
+});
 
-function DeskAction({
+const DeskAction = memo(function DeskAction({
   icon,
   label,
   active,
@@ -546,11 +565,11 @@ function DeskAction({
       </button>
     </Tip>
   );
-}
+});
 
 /** Top-center Netflix rating pills (IMG_3251), wired to linked Trakt / Simkl ratings when available. */
-function DeskRatingPills({ type, metaId }: { type: ContentType; metaId: string }) {
-  const item = { id: metaId, type };
+const DeskRatingPills = memo(function DeskRatingPills({ type, metaId }: { type: ContentType; metaId: string }) {
+  const item = useMemo(() => ({ id: metaId, type }), [metaId, type]);
   const trakt = useTraktRating(item);
   const simkl = useSimklTitle(item);
   if (!trakt && !simkl) return null;
@@ -599,10 +618,10 @@ function DeskRatingPills({ type, metaId }: { type: ContentType; metaId: string }
       </Tip>
     </div>
   );
-}
+});
 
 /** Left-edge vertical brightness bar (IMG_3251): sun icon above slim vertical track. */
-function DeskBrightnessBar({
+const DeskBrightnessBar = memo(function DeskBrightnessBar({
   level,
   onChange,
   onPointerEnter,
@@ -614,8 +633,9 @@ function DeskBrightnessBar({
   onPointerLeave: () => void;
 }) {
   const rail = useRef<HTMLDivElement>(null);
+  const rectRef = useRef<DOMRect | null>(null);
   const pick = (clientY: number) => {
-    const r = rail.current?.getBoundingClientRect();
+    const r = rectRef.current ?? rail.current?.getBoundingClientRect();
     if (!r || r.height <= 0) return;
     const next = Math.max(0.02, Math.min(1, 1 - (clientY - r.top) / r.height));
     onChange(next);
@@ -623,11 +643,17 @@ function DeskBrightnessBar({
   const onPointerDown = (e: PointerEvent<HTMLDivElement>) => {
     if (e.button !== 0 || (e.pointerType === "touch" && !e.isPrimary)) return;
     e.stopPropagation();
+    rectRef.current = rail.current?.getBoundingClientRect() ?? null;
     e.currentTarget.setPointerCapture(e.pointerId);
     pick(e.clientY);
   };
   const onPointerMove = (e: PointerEvent<HTMLDivElement>) => {
     if (e.currentTarget.hasPointerCapture(e.pointerId)) pick(e.clientY);
+  };
+  const onPointerUp = (e: PointerEvent<HTMLDivElement>) => {
+    if (e.currentTarget.hasPointerCapture(e.pointerId)) {
+      rectRef.current = null;
+    }
   };
   const pct = Math.max(0, Math.min(1, level));
 
@@ -645,11 +671,13 @@ function DeskBrightnessBar({
         aria-valuenow={Math.round(pct * 100)}
         onPointerDown={onPointerDown}
         onPointerMove={onPointerMove}
+        onPointerUp={onPointerUp}
+        onPointerCancel={onPointerUp}
       >
         <span className="dk-pl-bright-track">
-          <span className="dk-pl-bright-fill" style={{ height: `${pct * 100}%` }} />
+          <span className="dk-pl-bright-fill" style={{ transform: `scaleY(${pct})` }} />
         </span>
       </div>
     </div>
   );
-}
+});

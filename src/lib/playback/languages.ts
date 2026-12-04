@@ -15,22 +15,44 @@ export const PREFERRED_LANGUAGES = [
   "hr", "sr", "sl", "el", "tr", "ru", "uk", "ar", "he", "fa", "hi", "th", "vi", "id", "ms", "ja", "ko", "zh",
 ];
 
+const nameCache = new Map<string, string | undefined>();
+
 export function languageName(code?: string) {
   if (!code || code === "und") return undefined;
+  const hit = nameCache.get(code);
+  if (hit !== undefined || nameCache.has(code)) return hit;
   const norm = ISO3[code.toLowerCase()] ?? code;
+  let out: string;
   try {
-    return names.of(norm) ?? code;
+    out = names.of(norm) ?? code;
   } catch {
-    return code;
+    out = code;
   }
+  if (nameCache.size >= 256) nameCache.clear();
+  nameCache.set(code, out);
+  return out;
+}
+
+/** Normalize a language code to lowercase ISO 639-1/BCP-47 for fast matching. */
+export function normalizeLangCode(code: string): string {
+  const low = code.toLowerCase();
+  const mapped = ISO3[low];
+  return mapped ? mapped.toLowerCase() : low;
+}
+
+/** Primary language subtag before `-` (zero-alloc). */
+export function langBase(norm: string): string {
+  const dash = norm.indexOf("-");
+  return dash < 0 ? norm : norm.slice(0, dash);
 }
 
 /** Does a track/addon language code (`eng`, `en`, `pt-BR`) match a preference (`en`)? */
 export function langMatches(code: string | undefined, pref: string) {
   if (!code || !pref) return false;
-  const norm = (ISO3[code.toLowerCase()] ?? code).toLowerCase();
+  const norm = normalizeLangCode(code);
   const want = pref.toLowerCase();
-  return norm === want || norm.split("-")[0] === want.split("-")[0];
+  if (norm === want) return true;
+  return langBase(norm) === langBase(want);
 }
 
 /** Settings → Anime's "Same as other titles": the language under Subtitles & Audio (#235). */

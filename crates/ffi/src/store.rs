@@ -37,12 +37,15 @@ impl File {
         Ok((Self { path, problem }, space))
     }
 
-    pub(crate) fn save(&self, space: &Space) -> Result<(), CoreError> {
+    pub(crate) fn has_problem(&self) -> bool {
+        self.problem.is_some()
+    }
+
+    pub(crate) fn save_bytes(&self, bytes: &[u8]) -> Result<(), CoreError> {
         if self.problem.is_some() {
             return Ok(());
         }
-        let bytes = serde_json::to_vec(space).map_err(|e| CoreError::Storage { message: e.to_string() })?;
-        write_atomic(&self.path, &bytes).map_err(|e| CoreError::Storage { message: e.to_string() })
+        write_atomic(&self.path, bytes).map_err(|e| CoreError::Storage { message: e.to_string() })
     }
 
     pub(crate) fn problem(&self) -> Option<String> {

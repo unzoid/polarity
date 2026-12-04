@@ -147,47 +147,109 @@ pub fn detect(frame: &Frame, levels: Levels) -> Option<Measured> {
         return None;
     }
     let threshold = u16::from(levels.black) + u16::from(levels.limit);
-    let lit = |x: usize, y: usize| u16::from(frame.luma(x, y)) > threshold;
-    // Evenly spread positions along a line of `len` pixels, between `from` and `to`.
-    let spread = |from: usize, to: usize| {
-        let n = (to - from).min(SAMPLES);
-        (0..n).map(move |i| from + (2 * i + 1) * (to - from) / (2 * n))
+    match frame.format {
+        PixelFormat::Luma8 => detect_with(frame, threshold, |data, stride, x, y| data[y * stride + x]),
+        PixelFormat::Bgr0 => detect_with(frame, threshold, |data, stride, x, y| {
+            let off = y * stride + x * 4;
+            ((u32::from(data[off + 2]) * 54 + u32::from(data[off + 1]) * 183 + u32::from(data[off]) * 19) >> 8) as u8
+        }),
+        PixelFormat::Rgb8 => detect_with(frame, threshold, |data, stride, x, y| {
+            let off = y * stride + x * 3;
+            ((u32::from(data[off]) * 54 + u32::from(data[off + 1]) * 183 + u32::from(data[off + 2]) * 19) >> 8) as u8
+        }),
+    }
+}
+
+#[inline]
+fn detect_with<F: Fn(&[u8], usize, usize, usize) -> u8>(frame: &Frame, threshold: u16, luma: F) -> Option<Measured> {
+    let (w, h, stride, data) = (frame.w, frame.h, frame.stride, frame.data);
+
+    // Check whether a row is a bar (`lit_count * 1000 / n <= BAR_LIT_PERMILLE`), exiting as soon
+    // as enough lit samples prove it is picture.
+    let row_is_bar = |y: usize| -> bool {
+        let n = w.min(SAMPLES);
+        let mut lit = 0usize;
+        for i in 0..n {
+            let x = (2 * i + 1) * w / (2 * n);
+            if u16::from(luma(data, stride, x, y)) > threshold {
+                lit += 1;
+                if lit * 1000 / n > BAR_LIT_PERMILLE {
+                    return false;
+                }
+            }
+        }
+        true
     };
-    // Share of lit samples, per mille, along row `y` (columns `x0..x1`) or column `x` (rows `y0..y1`).
-    let row = |y: usize, (x0, x1): (usize, usize)| {
-        let n = (x1 - x0).min(SAMPLES);
-        spread(x0, x1).filter(|&x| lit(x, y)).count() * 1000 / n
-    };
-    let col = |x: usize, (y0, y1): (usize, usize)| {
-        let n = (y1 - y0).min(SAMPLES);
-        spread(y0, y1).filter(|&y| lit(x, y)).count() * 1000 / n
-    };
-    // Lines that are bar, running in from one edge: `line(i)` is the i-th line from that edge.
-    let run_in =
-        |len: usize, line: &dyn Fn(usize) -> usize| (0..len).take_while(|&i| line(i) <= BAR_LIT_PERMILLE).count();
-    let crisp = |bar: usize, len: usize, line: &dyn Fn(usize) -> usize| {
-        bar > 0 && (bar..(bar + CRISP_LINES).min(len)).any(|i| line(i) >= CRISP_LIT_PERCENT * 10)
+    let row_is_crisp = |y: usize| -> bool {
+        let n = w.min(SAMPLES);
+        let mut lit = 0usize;
+        for i in 0..n {
+            let x = (2 * i + 1) * w / (2 * n);
+            if u16::from(luma(data, stride, x, y)) > threshold {
+                lit += 1;
+                if lit * 1000 / n >= CRISP_LIT_PERCENT * 10 {
+                    return true;
+                }
+            }
+            let remaining = n - 1 - i;
+            if (lit + remaining) * 1000 / n < CRISP_LIT_PERCENT * 10 {
+                return false;
+            }
+        }
+        lit * 1000 / n >= CRISP_LIT_PERCENT * 10
     };
 
-    let (w, h) = (frame.w, frame.h);
-    let across = (0, w);
-    let top = run_in(h, &|i| row(i, across));
+    let top = (0..h).take_while(|&i| row_is_bar(i)).count();
     if top == h {
         return None; // nothing lit anywhere
     }
-    let bottom = run_in(h - top, &|i| row(h - 1 - i, across));
+    let bottom = (0..h - top).take_while(|&i| row_is_bar(h - 1 - i)).count();
     // Columns are judged only over the picture's rows, so a letterbox doesn't dilute them.
-    let down = (top, h - bottom);
-    let left = run_in(w, &|i| col(i, down));
-    let right = run_in(w - left, &|i| col(w - 1 - i, down));
+    let (y0, y1) = (top, h - bottom);
+    let col_span = y1 - y0;
+    let col_n = col_span.min(SAMPLES);
+
+    let col_is_bar = |x: usize| -> bool {
+        let mut lit = 0usize;
+        for i in 0..col_n {
+            let y = y0 + (2 * i + 1) * col_span / (2 * col_n);
+            if u16::from(luma(data, stride, x, y)) > threshold {
+                lit += 1;
+                if lit * 1000 / col_n > BAR_LIT_PERMILLE {
+                    return false;
+                }
+            }
+        }
+        true
+    };
+    let col_is_crisp = |x: usize| -> bool {
+        let mut lit = 0usize;
+        for i in 0..col_n {
+            let y = y0 + (2 * i + 1) * col_span / (2 * col_n);
+            if u16::from(luma(data, stride, x, y)) > threshold {
+                lit += 1;
+                if lit * 1000 / col_n >= CRISP_LIT_PERCENT * 10 {
+                    return true;
+                }
+            }
+            let remaining = col_n - 1 - i;
+            if (lit + remaining) * 1000 / col_n < CRISP_LIT_PERCENT * 10 {
+                return false;
+            }
+        }
+        lit * 1000 / col_n >= CRISP_LIT_PERCENT * 10
+    };
+
+    let left = (0..w).take_while(|&i| col_is_bar(i)).count();
+    let right = (0..w - left).take_while(|&i| col_is_bar(w - 1 - i)).count();
     let (rows, cols) = (h - top - bottom, w - left - right);
     Some(Measured {
         rect: Rect { w: cols as i64, h: rows as i64, x: left as i64, y: top as i64 },
         crisp: [
-            crisp(top, h - bottom, &|i| row(i, across)),
-            crisp(bottom, h - top, &|i| row(h - 1 - i, across)),
-            crisp(left, w - right, &|i| col(i, down)),
-            crisp(right, w - left, &|i| col(w - 1 - i, down)),
+            top > 0 && (top..(top + CRISP_LINES).min(h - bottom)).any(row_is_crisp),
+            bottom > 0 && (bottom..(bottom + CRISP_LINES).min(h - top)).any(|i| row_is_crisp(h - 1 - i)),
+            left > 0 && (left..(left + CRISP_LINES).min(w - right)).any(col_is_crisp),
+            right > 0 && (right..(right + CRISP_LINES).min(w - left)).any(|i| col_is_crisp(w - 1 - i)),
         ],
     })
 }

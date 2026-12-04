@@ -170,7 +170,6 @@
   letter-spacing: normal;
   transition:
     background-color 150ms var(--ease-std),
-    box-shadow 150ms var(--ease-std),
     transform var(--dur-press) var(--ease-out),
     opacity 150ms var(--ease-std);
 }

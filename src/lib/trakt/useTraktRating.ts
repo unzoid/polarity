@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useMemo, useSyncExternalStore } from "react";
 import type { ContentType } from "../types";
 import { traktRefOf } from "./items";
 import { onTraktRatings, traktRatings } from "./ratings";
@@ -12,11 +12,15 @@ import { useTraktLink } from "./useTraktLink";
  */
 export function useTraktRating(item: { id: string; type: ContentType }): { rating: number | null; rate: (rating: number | null) => void } | undefined {
   const { space, state } = useTraktLink();
-  const [, setVersion] = useState(0);
-  useEffect(() => onTraktRatings(() => setVersion((v) => v + 1)), []);
   const ref = traktRefOf(item.id, item.type);
-  if (state !== "linked" || !ref || ref.kind === "episode") return undefined;
-  return { rating: traktRatings(space)?.[ref.imdb] ?? null, rate: (rating) => void rateTrakt(item, rating) };
+  const imdb = state === "linked" && ref && ref.kind !== "episode" ? ref.imdb : null;
+  const rating = useSyncExternalStore(onTraktRatings, () => (imdb ? (traktRatings(space)?.[imdb] ?? null) : null));
+  const itemId = item.id;
+  const itemType = item.type;
+  return useMemo(
+    () => (imdb ? { rating, rate: (r) => void rateTrakt({ id: itemId, type: itemType }, r) } : undefined),
+    [imdb, rating, itemId, itemType],
+  );
 }
 
 /**

@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { memo, useCallback, useEffect, useLayoutEffect, useRef, useState, type MouseEvent } from "react";
 import { prefersReducedMotion, upNextMove } from "../../lib/ui";
 import type { EpisodeLayout, MetaPreview, Progress, Video } from "../../lib/types";
 import { Row } from "../Row";
@@ -15,7 +15,7 @@ import { EpisodeCard } from "./EpisodeCard";
  * A long season (a page of a long-running anime holds 100) draws only the cards on and near the screen, the
  * rest as empty slots of the same width that become cards as they come near (#397).
  */
-export function EpisodeShelf({
+export const EpisodeShelf = memo(function EpisodeShelf({
   layout = "row",
   episodes,
   progress,
@@ -42,9 +42,17 @@ export function EpisodeShelf({
   onPlay: (v: Video) => void;
   onSources: (v: Video) => void;
   /** Right-click options for an episode. */
-  menu?: (v: Video) => { onContextMenu: (e: React.MouseEvent<HTMLElement>) => void };
+  menu?: (v: Video) => { onContextMenu: (e: MouseEvent<HTMLElement>) => void };
 }) {
   const shelf = useRef<HTMLDivElement>(null);
+  const handlersRef = useRef({ onPlay, onSources, menu });
+  handlersRef.current = { onPlay, onSources, menu };
+  const stablePlay = useCallback((v: Video) => handlersRef.current.onPlay(v), []);
+  const stableSources = useCallback((v: Video) => handlersRef.current.onSources(v), []);
+  const stableContextMenu = useCallback((v: Video, e: MouseEvent<HTMLElement>) => {
+    handlersRef.current.menu?.(v).onContextMenu(e);
+  }, []);
+  const hasMenu = !!menu;
 
   // Up next is the first card in view: jumped to when the list is new, glided to (or left where it
   // is, if in view) when only up next changed, as when the player closes (lib/ui/shelfScroll.ts).
@@ -82,9 +90,10 @@ export function EpisodeShelf({
         runtime={runtime}
         stillFallback={stillFallback}
         upNext={v.id === upNextId}
-        onPlay={onPlay}
-        onSources={onSources}
-        menu={menu?.(v)}
+        onPlay={stablePlay}
+        onSources={stableSources}
+        onContextMenu={hasMenu ? stableContextMenu : undefined}
+        slotIndex={i}
         item={item}
       />
     ),
@@ -103,7 +112,7 @@ export function EpisodeShelf({
       </Row>
     </div>
   );
-}
+});
 
 /** Seasons up to this long draw every card. */
 const WHOLE = 40;
@@ -170,10 +179,15 @@ function useShelfWindow(shelf: React.RefObject<HTMLDivElement | null>, list: str
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [shelf, list, from, to, count, layout]);
 
-  const focused = (e: React.FocusEvent) => {
-    const card = (e.target as HTMLElement).closest<HTMLElement>(".episode-card");
-    const at = card ? [...(shelf.current?.querySelectorAll(".episode-card, .episode-slot") ?? [])].indexOf(card) : -1;
-    if (at >= 0 && (at < from + 3 || at >= to - 3)) grow(at);
-  };
+  const focused = useCallback(
+    (e: React.FocusEvent) => {
+      const card = (e.target as HTMLElement).closest<HTMLElement>(".episode-card");
+      const raw = card?.dataset.slot;
+      const at = raw !== undefined ? Number(raw) : -1;
+      if (at >= 0 && (at < from + 3 || at >= to - 3)) grow(at);
+    },
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [from, to, list, count],
+  );
   return { from, to, focused };
 }

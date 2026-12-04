@@ -53,14 +53,13 @@
   width: 24px;
   height: 24px;
   border-radius: 50%;
-  background: rgb(0 0 0 / 0.28);
+  background: rgb(0 0 0 / 0.48);
   box-shadow:
     inset 0 0 0 1.5px rgb(255 255 255 / 0.92),
     0 1px 4px rgb(0 0 0 / 0.35);
   color: #fff;
-  backdrop-filter: blur(6px);
-  animation: select-check-in 260ms var(--ease-out) both;
-  transition: background-color 160ms var(--ease-out);
+  animation: select-check-in 200ms var(--ease-out) both;
+  transition: background-color 140ms var(--ease-out);
 }
 .select-check[data-on] {
   background: var(--accent);
@@ -99,12 +98,12 @@
   box-shadow:
     inset 0 0 0 0.5px rgb(var(--ink) / 0.1),
     0 8px 28px rgb(0 0 0 / 0.22);
-  backdrop-filter: blur(24px) saturate(1.4);
+  backdrop-filter: blur(14px) saturate(1.3);
   translate: -50% 0;
-  animation: select-bar-in 260ms var(--ease-out) both;
+  animation: select-bar-in 200ms var(--ease-out) both;
   transition:
-    opacity 200ms var(--ease-out),
-    filter 200ms var(--ease-out);
+    opacity 160ms var(--ease-out),
+    transform 160ms var(--ease-out);
 }
 .select-bar-status {
   position: absolute;
@@ -190,7 +189,7 @@
 }
 .select-bar[data-paused] {
   opacity: 0;
-  filter: blur(6px);
+  transform: translateY(8px);
   pointer-events: none;
 }
 @keyframes select-bar-in {
@@ -248,8 +247,7 @@
 .trash-scrim {
   position: absolute;
   inset: 0;
-  background: color-mix(in srgb, var(--bg) 84%, transparent);
-  backdrop-filter: blur(30px) saturate(1.1);
+  background: color-mix(in srgb, var(--bg) 92%, transparent);
 }
 .trash-sheet {
   position: absolute;
@@ -331,7 +329,6 @@
   box-shadow:
     0 1px 2px rgb(0 0 0 / 0.25),
     0 10px 24px rgb(0 0 0 / 0.3);
-  will-change: transform;
 }
 /* The artwork clipped to the card's corners; the tile's check (copied, positioned inline) rides on top. */
 .trash-card-art {

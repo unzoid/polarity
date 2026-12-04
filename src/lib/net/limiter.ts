@@ -111,7 +111,8 @@ export class Limiter {
     if (signal?.aborted) return Promise.reject(signal.reason);
     return new Promise<void>((resolve, reject) => {
       const abort = () => {
-        this.waiting = this.waiting.filter((w) => w !== waiter);
+        const idx = this.waiting.indexOf(waiter);
+        if (idx >= 0) this.waiting.splice(idx, 1);
         reject(signal!.reason);
         this.wake();
       };
@@ -159,8 +160,15 @@ export class Limiter {
           this.at = now;
         }
         const ready = this.tokens >= this.limits.burst || !this.reduced;
-        const urgent = this.waiting.filter((w) => w.priority() < PRIORITY.background);
-        const oldest = Math.min(...urgent.map((w) => w.since));
+        let oldest = Infinity;
+        let hasUrgent = false;
+        for (let i = 0; i < this.waiting.length; i++) {
+          const w = this.waiting[i];
+          if (w.priority() < PRIORITY.background) {
+            hasUrgent = true;
+            if (w.since < oldest) oldest = w.since;
+          }
+        }
         const paused = now < this.pausedUntil;
         this.setBusy(paused || now - oldest >= BUSY_AFTER);
 
@@ -168,17 +176,17 @@ export class Limiter {
         if (paused) {
           wait = this.pausedUntil - now;
         } else {
-          const next = this.next(ready);
-          if (next && this.tokens >= 1) {
+          const nextIdx = this.nextIndex(ready);
+          if (nextIdx >= 0 && this.tokens >= 1) {
             this.tokens -= 1;
-            this.waiting = this.waiting.filter((w) => w !== next);
+            const [next] = this.waiting.splice(nextIdx, 1);
             next.go();
             continue;
           }
           // No token yet, or only background work left while the host is degraded: until the bucket is full.
-          wait = Math.ceil(((next ? 1 : this.limits.burst) - this.tokens) / this.perMs);
+          wait = Math.ceil(((nextIdx >= 0 ? 1 : this.limits.burst) - this.tokens) / this.perMs);
         }
-        if (!this.busy && urgent.length) wait = Math.min(wait, oldest + BUSY_AFTER - now);
+        if (!this.busy && hasUrgent) wait = Math.min(wait, oldest + BUSY_AFTER - now);
         this.nap = new AbortController();
         await this.clock.sleep(Math.max(1, wait), this.nap.signal).catch(() => {});
       }
@@ -189,19 +197,22 @@ export class Limiter {
     }
   }
 
-  /** The waiter whose turn it is: most urgent first, then first come. */
-  private next(backgroundToo: boolean): Waiter | undefined {
-    let best: Waiter | undefined;
+  /** Index of the waiter whose turn it is: most urgent first, then first come (-1 if none eligible). */
+  private nextIndex(backgroundToo: boolean): number {
+    let bestIdx = -1;
     let bestP = Infinity;
-    for (const w of this.waiting) {
+    let bestSeq = Infinity;
+    for (let i = 0; i < this.waiting.length; i++) {
+      const w = this.waiting[i];
       const p = w.priority();
       if (p >= PRIORITY.background && !backgroundToo) continue;
-      if (p < bestP || (p === bestP && best && w.seq < best.seq)) {
-        best = w;
+      if (p < bestP || (p === bestP && w.seq < bestSeq)) {
+        bestIdx = i;
         bestP = p;
+        bestSeq = w.seq;
       }
     }
-    return best;
+    return bestIdx;
   }
 
   /** Nobody goes for `ms`, and the burst starts empty after it. */
@@ -264,6 +275,7 @@ export const aniZipLimiter = new Limiter({ burst: 20, perMinute: 120, retries: 1
  */
 export function concurrency(limit: number) {
   let running = 0;
+  let head = 0;
   const waiting: (() => void)[] = [];
   return async <T>(task: () => Promise<T>): Promise<T> => {
     if (running >= limit) await new Promise<void>((go) => waiting.push(go));
@@ -272,7 +284,17 @@ export function concurrency(limit: number) {
       return await task();
     } finally {
       running--;
-      waiting.shift()?.();
+      if (head < waiting.length) {
+        const next = waiting[head++];
+        if (head > 32 && head * 2 >= waiting.length) {
+          waiting.splice(0, head);
+          head = 0;
+        }
+        next();
+      } else if (head > 0) {
+        waiting.length = 0;
+        head = 0;
+      }
     }
   };
 }
@@ -422,8 +444,15 @@ export class ExclusivePriorityQueue<K = string> {
         return;
       }
       signal?.addEventListener("abort", onAbort, { once: true });
-      this.queue.push(entry);
-      this.queue.sort((a, b) => a.priority - b.priority || a.seq - b.seq);
+      // Insert into priority+seq order (common case appends at tail in O(1)).
+      let pos = this.queue.length;
+      while (pos > 0) {
+        const prev = this.queue[pos - 1];
+        if (prev.priority < entry.priority || (prev.priority === entry.priority && prev.seq <= entry.seq)) break;
+        pos--;
+      }
+      if (pos === this.queue.length) this.queue.push(entry);
+      else this.queue.splice(pos, 0, entry);
     });
   }
 

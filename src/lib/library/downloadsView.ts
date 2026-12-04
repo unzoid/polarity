@@ -170,7 +170,12 @@ export function sortTitles(titles: DownloadTitle[], sort: DownloadSort): Downloa
 }
 
 /** Ignores case and accents, so "amelie" finds "Amélie". */
-const fold = (s: string) => s.normalize("NFD").replace(/\p{M}/gu, "").toLocaleLowerCase();
+const fold = (s: string) => {
+  for (let i = 0; i < s.length; i++) {
+    if (s.charCodeAt(i) > 127) return s.normalize("NFD").replace(/\p{M}/gu, "").toLocaleLowerCase();
+  }
+  return s.toLowerCase();
+};
 
 /** Movies, shows or everything (the In Progress filter keeps every kind: it hides the finished section instead). */
 export function filterTitles(titles: DownloadTitle[], filter: DownloadFilter, query: string): DownloadTitle[] {
@@ -192,10 +197,19 @@ export const downloadsSummary = (list: Download[]): DownloadsSummary => ({ count
 
 /** The active section's overall progress: how much of what's known has arrived (undefined while no size is known). */
 export function activeProgress(list: Download[]): number | undefined {
-  const sized = list.filter((d) => d.total);
-  if (!sized.length) return undefined;
-  const total = sized.reduce((n, d) => n + d.total!, 0);
-  return Math.min(1, sized.reduce((n, d) => n + d.received, 0) / total);
+  let total = 0;
+  let received = 0;
+  let count = 0;
+  for (let i = 0; i < list.length; i++) {
+    const d = list[i];
+    if (d.total) {
+      total += d.total;
+      received += d.received;
+      count++;
+    }
+  }
+  if (!count) return undefined;
+  return Math.min(1, received / total);
 }
 
 /** The ids of `list` already watched: what "Delete Watched" removes. */

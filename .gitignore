@@ -31,3 +31,9 @@ apple/build/
 apple/Vendor/
 apple/PolarKit/Core/
 apple/PolarKit/Sources/PolarFFI/PolarCore.swift
+# Local smart-search offline training artifacts & Python cache
+scripts/smart-search/work/
+scripts/smart-search/__pycache__/
+# Local agent tooling directories
+.claude/
+.gemini/

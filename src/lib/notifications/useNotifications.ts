@@ -4,7 +4,7 @@ import { useAccount } from "../account/AccountProvider";
 import { useDownloads, type Download } from "../library/downloads";
 import { cachedLookup, queryClient } from "../net/queries";
 import { notePermission, onNoteClick, planNotes, showNote, systemPlansNotes } from "../platform/notifications";
-import { usePrefs } from "../settings/prefs";
+import { usePref } from "../settings/prefs";
 import { type TabRoute, useNavigation } from "../router";
 import { runCheck, type CheckDeps } from "./check";
 import { downloadNotes } from "./messages";
@@ -31,7 +31,11 @@ async function show(note: Parameters<typeof showNote>[0]) {
 export function useNotifications() {
   const { profile } = useAccount();
   const profileId = profile?.id ?? "guest";
-  const { notifyEpisodes, notifySeasons, notifyDownloads, notifyScope, notifyPacing } = usePrefs();
+  const notifyEpisodes = usePref("notifyEpisodes");
+  const notifySeasons = usePref("notifySeasons");
+  const notifyDownloads = usePref("notifyDownloads");
+  const notifyScope = usePref("notifyScope");
+  const notifyPacing = usePref("notifyPacing");
   const { navigate, tab } = useNavigation();
 
   // Clicks, also the one that started the app.

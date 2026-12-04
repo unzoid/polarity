@@ -21,12 +21,19 @@ export function closeSettings() {
 
 export const isSettingsOpen = () => state.open;
 
+function subscribeOverlay(l: () => void) {
+  listeners.add(l);
+  return () => {
+    listeners.delete(l);
+  };
+}
+
+const getOverlayState = () => state;
+
 export function useSettingsOverlay() {
-  return useSyncExternalStore(
-    (l) => {
-      listeners.add(l);
-      return () => listeners.delete(l);
-    },
-    () => state,
-  );
+  return useSyncExternalStore(subscribeOverlay, getOverlayState);
+}
+
+export function useSettingsOpen() {
+  return useSyncExternalStore(subscribeOverlay, isSettingsOpen);
 }

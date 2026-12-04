@@ -109,7 +109,18 @@ impl IntroDb {
             // Rate limited or down: report, but don't cache, so it's retried next time.
             return Err(format!("IntroDB returned {}", res.status()));
         };
-        self.cache.locked().insert(video_id.to_owned(), (Instant::now(), segments.clone()));
+        {
+            let mut cache = self.cache.locked();
+            if cache.len() >= 256 && !cache.contains_key(video_id) {
+                cache.retain(|_, (at, _)| at.elapsed() < TTL);
+                if cache.len() >= 256 {
+                    if let Some(oldest) = cache.iter().min_by_key(|(_, (at, _))| *at).map(|(k, _)| k.clone()) {
+                        cache.remove(&oldest);
+                    }
+                }
+            }
+            cache.insert(video_id.to_owned(), (Instant::now(), segments.clone()));
+        }
         Ok(segments)
     }
 }

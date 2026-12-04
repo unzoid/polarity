@@ -4,7 +4,6 @@
   inset: 0;
   z-index: var(--z-sheet);
   background: rgb(0 0 0 / 0.45);
-  will-change: opacity;
 }
 /* A phone's sheet rises over the page dimmed, not blurred: a blur of the whole screen behind a sheet still moving
    is taken again every frame, which is what made it lag. */
@@ -29,7 +28,6 @@
   box-shadow: var(--shadow-menu);
   touch-action: pan-y;
   overflow: hidden;
-  will-change: transform;
 }
 .sheet-header {
   display: flex;
@@ -196,10 +194,10 @@
   padding: 0.6875rem 0.875rem 0.6875rem 0.5rem;
   border-radius: var(--r-md);
   text-align: left;
+  contain: layout style;
   transition:
     transform var(--dur-press) var(--ease-out),
-    background-color var(--dur-fast) var(--ease-std),
-    box-shadow var(--dur-fast) var(--ease-std);
+    background-color var(--dur-fast) var(--ease-std);
 }
 .stream-row[data-featured="true"] {
   padding-top: 0.75rem;

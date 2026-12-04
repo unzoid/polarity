@@ -7,13 +7,14 @@
 //! title; the TV fetches the link itself.
 
 use std::net::SocketAddr;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
 use serde_json::Value;
-use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, WriteHalf};
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader, WriteHalf};
 use tokio::net::TcpStream;
 use tokio::sync::mpsc;
+use tokio::time::MissedTickBehavior;
 use tokio_rustls::client::TlsStream;
 use tokio_rustls::rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
 use tokio_rustls::rustls::crypto::{ring, CryptoProvider};
@@ -29,8 +30,9 @@ const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
 const HEARTBEAT: Duration = Duration::from_secs(5);
 /// Nothing from the TV for this long: it's gone.
 const SILENCE: Duration = Duration::from_secs(20);
-/// How often the position is asked for while playing (the TV only says when the state changes).
-const POLL: Duration = Duration::from_secs(1);
+/// How often the position is asked for while playing (the TV pushes state changes, and the UI
+/// interpolates position between polls).
+const POLL: Duration = Duration::from_secs(5);
 /// The receiver app has this long to start and take the link.
 const LAUNCH_TIMEOUT: Duration = Duration::from_secs(25);
 
@@ -147,27 +149,41 @@ impl ServerCertVerifier for TvCertificate {
     }
 }
 
-async fn connect(addr: SocketAddr) -> Result<TlsStream<TcpStream>, String> {
-    let provider = Arc::new(ring::default_provider());
-    let config = ClientConfig::builder_with_provider(provider.clone())
-        .with_safe_default_protocol_versions()
-        .map_err(|e| e.to_string())?
-        .dangerous()
-        .with_custom_certificate_verifier(Arc::new(TvCertificate(provider)))
-        .with_no_client_auth();
-    let tcp = tokio::time::timeout(CONNECT_TIMEOUT, TcpStream::connect(addr))
-        .await
-        .map_err(|_| "the TV didn't answer".to_string())?
-        .map_err(|e| format!("couldn't reach the TV: {e}"))?;
-    let _ = tcp.set_nodelay(true);
-    TlsConnector::from(Arc::new(config))
-        .connect(ServerName::IpAddress(addr.ip().into()), tcp)
-        .await
-        .map_err(|e| format!("couldn't connect to the TV: {e}"))
+fn tls_config() -> Result<Arc<ClientConfig>, String> {
+    static CONFIG: OnceLock<Result<Arc<ClientConfig>, String>> = OnceLock::new();
+    CONFIG
+        .get_or_init(|| {
+            let provider = Arc::new(ring::default_provider());
+            let config = ClientConfig::builder_with_provider(provider.clone())
+                .with_safe_default_protocol_versions()
+                .map_err(|e| e.to_string())?
+                .dangerous()
+                .with_custom_certificate_verifier(Arc::new(TvCertificate(provider)))
+                .with_no_client_auth();
+            Ok(Arc::new(config))
+        })
+        .clone()
 }
 
-async fn read_frames<R: AsyncRead + Unpin>(mut r: R, to: mpsc::UnboundedSender<CastMessage>) {
+async fn connect(addr: SocketAddr) -> Result<TlsStream<TcpStream>, String> {
+    let config = tls_config()?;
+    // Enforce CONNECT_TIMEOUT across both TCP connect and TLS handshake so a silent TV can never hang forever.
+    tokio::time::timeout(CONNECT_TIMEOUT, async move {
+        let tcp = TcpStream::connect(addr).await.map_err(|e| format!("couldn't reach the TV: {e}"))?;
+        let _ = tcp.set_nodelay(true);
+        TlsConnector::from(config)
+            .connect(ServerName::IpAddress(addr.ip().into()), tcp)
+            .await
+            .map_err(|e| format!("couldn't connect to the TV: {e}"))
+    })
+    .await
+    .map_err(|_| "the TV didn't answer".to_string())?
+}
+
+async fn read_frames<R: AsyncRead + Unpin>(r: R, to: mpsc::UnboundedSender<CastMessage>) {
+    let mut r = BufReader::with_capacity(8 * 1024, r);
     let mut len = [0u8; 4];
+    let mut body = Vec::with_capacity(1024);
     loop {
         if r.read_exact(&mut len).await.is_err() {
             return;
@@ -176,7 +192,7 @@ async fn read_frames<R: AsyncRead + Unpin>(mut r: R, to: mpsc::UnboundedSender<C
         if n > MAX_FRAME {
             return;
         }
-        let mut body = vec![0u8; n];
+        body.resize(n, 0);
         if r.read_exact(&mut body).await.is_err() {
             return;
         }
@@ -194,6 +210,7 @@ async fn read_frames<R: AsyncRead + Unpin>(mut r: R, to: mpsc::UnboundedSender<C
 struct Writer<S> {
     w: WriteHalf<S>,
     request: u64,
+    buf: Vec<u8>,
 }
 
 impl<S: AsyncWrite> Writer<S> {
@@ -208,7 +225,27 @@ impl<S: AsyncWrite> Writer<S> {
             namespace: namespace.into(),
             payload: payload.to_string(),
         };
-        self.w.write_all(&msg.encode()).await.map_err(|e| e.to_string())
+        self.buf.clear();
+        msg.encode_into(&mut self.buf);
+        self.w.write_all(&self.buf).await.map_err(|e| e.to_string())
+    }
+    /// Write two frames in one TLS record/syscall (e.g. `CONNECT` + `LAUNCH` or `CONNECT` + `LOAD`).
+    async fn send_pair(
+        &mut self,
+        first: (&str, &str, Value),
+        second: (&str, &str, Value),
+    ) -> Result<(), String> {
+        self.buf.clear();
+        for (to, namespace, payload) in [first, second] {
+            let msg = CastMessage {
+                source: m::SENDER_ID.into(),
+                destination: to.into(),
+                namespace: namespace.into(),
+                payload: payload.to_string(),
+            };
+            msg.encode_into(&mut self.buf);
+        }
+        self.w.write_all(&self.buf).await.map_err(|e| e.to_string())
     }
 }
 
@@ -230,7 +267,7 @@ async fn run<S: AsyncRead + AsyncWrite + Send + 'static>(
     let (r, w) = tokio::io::split(stream);
     let (frames_tx, mut frames) = mpsc::unbounded_channel();
     let reader = tokio::spawn(read_frames(r, frames_tx));
-    let mut out = Writer { w, request: 0 };
+    let mut out = Writer { w, request: 0, buf: Vec::with_capacity(512) };
     let ended = drive(&mut out, &load, &mut commands, &mut frames, &events).await;
     if let Some(e) = ended {
         let _ = events.send(e);
@@ -247,12 +284,11 @@ async fn drive<S: AsyncWrite>(
     events: &mpsc::UnboundedSender<Event>,
 ) -> Option<Event> {
     let failed = |why: String| Some(Event::Failed(why));
-    let setup = async {
-        out.send(m::RECEIVER_ID, m::NS_CONNECTION, m::connect()).await?;
-        let r = out.next();
-        out.send(m::RECEIVER_ID, m::NS_RECEIVER, m::launch(r)).await
-    };
-    if let Err(e) = setup.await {
+    let r = out.next();
+    if let Err(e) =
+        out.send_pair((m::RECEIVER_ID, m::NS_CONNECTION, m::connect()), (m::RECEIVER_ID, m::NS_RECEIVER, m::launch(r)))
+            .await
+    {
         return failed(format!("lost the TV: {e}"));
     }
     let mut status =
@@ -260,13 +296,23 @@ async fn drive<S: AsyncWrite>(
     let _ = events.send(Event::Status(status.clone()));
     let mut app: Option<App> = None;
     let mut media: Option<i64> = None;
-    let mut heartbeat = tokio::time::interval(HEARTBEAT);
-    let mut poll = tokio::time::interval(POLL);
+    let now = tokio::time::Instant::now();
+    let mut heartbeat = tokio::time::interval_at(now + HEARTBEAT, HEARTBEAT);
+    heartbeat.set_missed_tick_behavior(MissedTickBehavior::Delay);
+    let mut poll = tokio::time::interval_at(now + POLL, POLL);
+    poll.set_missed_tick_behavior(MissedTickBehavior::Delay);
     let launch_deadline = tokio::time::sleep(LAUNCH_TIMEOUT);
     tokio::pin!(launch_deadline);
-    let mut heard = tokio::time::Instant::now();
+    let mut heard = now;
+    let mut deferred_cmd: Option<Command> = None;
 
     loop {
+        if let Some(cmd) = deferred_cmd.take() {
+            if let Some(ended) = apply_command(cmd, out, &app, media).await {
+                return ended;
+            }
+            continue;
+        }
         tokio::select! {
             msg = frames.recv() => {
                 let Some(msg) = msg else { return failed("lost the TV".into()) };
@@ -276,17 +322,20 @@ async fn drive<S: AsyncWrite>(
                         let _ = out.send(&msg.source, m::NS_HEARTBEAT, m::pong()).await;
                     }
                     Incoming::Receiver { app: running, volume, muted } => {
+                        let prev = status.clone();
                         status.volume = volume.or(status.volume);
                         status.muted = muted.or(status.muted);
                         match (&app, running) {
                             // Our app has started: talk to it and hand it the link.
                             (None, Some(a)) => {
                                 let r = out.next();
-                                let sent = async {
-                                    out.send(&a.transport, m::NS_CONNECTION, m::connect()).await?;
-                                    out.send(&a.transport, m::NS_MEDIA, m::load(r, load)).await
-                                };
-                                if let Err(e) = sent.await {
+                                if let Err(e) = out
+                                    .send_pair(
+                                        (&a.transport, m::NS_CONNECTION, m::connect()),
+                                        (&a.transport, m::NS_MEDIA, m::load(r, load)),
+                                    )
+                                    .await
+                                {
                                     return failed(format!("lost the TV: {e}"));
                                 }
                                 app = Some(a);
@@ -295,13 +344,17 @@ async fn drive<S: AsyncWrite>(
                             (Some(_), None) => return Some(Event::Ended("stopped")),
                             _ => {}
                         }
-                        let _ = events.send(Event::Status(status.clone()));
+                        if status != prev {
+                            let _ = events.send(Event::Status(status.clone()));
+                        }
                     }
                     Incoming::Media(Some(ms)) => {
                         media = Some(ms.session);
                         status.state = play_state(&ms);
                         status.position = ms.position;
                         status.duration = ms.duration.or(status.duration);
+                        // Receiver just reported fresh state: delay the next poll by a full interval.
+                        poll.reset();
                         let _ = events.send(Event::Status(status.clone()));
                         if status.state == PlayState::Idle {
                             match ms.idle_reason.as_deref() {
@@ -323,26 +376,23 @@ async fn drive<S: AsyncWrite>(
                 }
             }
             command = commands.recv() => {
-                let command = command.unwrap_or(Command::Stop);
-                let r = out.next();
-                let sent = match (command, &app, media) {
-                    (Command::Stop, _, _) => {
-                        if let Some(a) = &app {
-                            let _ = out.send(m::RECEIVER_ID, m::NS_RECEIVER, m::stop_app(r, &a.session)).await;
+                let mut command = command.unwrap_or(Command::Stop);
+                // Coalesce bursty slider drags (`Volume` / `Seek`) so only the latest value goes on the wire.
+                if matches!(command, Command::Volume(_) | Command::Seek(_)) {
+                    while let Ok(next) = commands.try_recv() {
+                        match (&command, next) {
+                            (Command::Volume(_), Command::Volume(_)) | (Command::Seek(_), Command::Seek(_)) => {
+                                command = next;
+                            }
+                            (_, other) => {
+                                deferred_cmd = Some(other);
+                                break;
+                            }
                         }
-                        let _ = out.send(m::RECEIVER_ID, m::NS_CONNECTION, m::close()).await;
-                        return None;
                     }
-                    (Command::Volume(level), _, _) => out.send(m::RECEIVER_ID, m::NS_RECEIVER, m::set_volume(r, level)).await,
-                    (Command::Mute(on), _, _) => out.send(m::RECEIVER_ID, m::NS_RECEIVER, m::set_muted(r, on)).await,
-                    (Command::Play, Some(a), Some(s)) => out.send(&a.transport, m::NS_MEDIA, m::media(r, "PLAY", s)).await,
-                    (Command::Pause, Some(a), Some(s)) => out.send(&a.transport, m::NS_MEDIA, m::media(r, "PAUSE", s)).await,
-                    (Command::Seek(at), Some(a), Some(s)) => out.send(&a.transport, m::NS_MEDIA, m::seek(r, s, at)).await,
-                    // Not loaded yet: nothing to play, pause or seek.
-                    _ => Ok(()),
-                };
-                if let Err(e) = sent {
-                    return failed(format!("lost the TV: {e}"));
+                }
+                if let Some(ended) = apply_command(command, out, &app, media).await {
+                    return ended;
                 }
             }
             _ = heartbeat.tick() => {
@@ -365,6 +415,36 @@ async fn drive<S: AsyncWrite>(
             }
         }
     }
+}
+
+/// Execute one sender command; returns `Some(event_opt)` when the session should terminate.
+async fn apply_command<S: AsyncWrite>(
+    command: Command,
+    out: &mut Writer<S>,
+    app: &Option<App>,
+    media: Option<i64>,
+) -> Option<Option<Event>> {
+    let r = out.next();
+    let sent = match (command, app, media) {
+        (Command::Stop, _, _) => {
+            if let Some(a) = app {
+                let _ = out.send(m::RECEIVER_ID, m::NS_RECEIVER, m::stop_app(r, &a.session)).await;
+            }
+            let _ = out.send(m::RECEIVER_ID, m::NS_CONNECTION, m::close()).await;
+            return Some(None);
+        }
+        (Command::Volume(level), _, _) => out.send(m::RECEIVER_ID, m::NS_RECEIVER, m::set_volume(r, level)).await,
+        (Command::Mute(on), _, _) => out.send(m::RECEIVER_ID, m::NS_RECEIVER, m::set_muted(r, on)).await,
+        (Command::Play, Some(a), Some(s)) => out.send(&a.transport, m::NS_MEDIA, m::media(r, "PLAY", s)).await,
+        (Command::Pause, Some(a), Some(s)) => out.send(&a.transport, m::NS_MEDIA, m::media(r, "PAUSE", s)).await,
+        (Command::Seek(at), Some(a), Some(s)) => out.send(&a.transport, m::NS_MEDIA, m::seek(r, s, at)).await,
+        // Not loaded yet: nothing to play, pause or seek.
+        _ => Ok(()),
+    };
+    if let Err(e) = sent {
+        return Some(Some(Event::Failed(format!("lost the TV: {e}"))));
+    }
+    None
 }
 
 #[cfg(test)]
@@ -513,5 +593,35 @@ mod tests {
                 other => panic!("{other:?}"),
             }
         }
+    }
+
+    #[tokio::test]
+    async fn burst_volume_and_seek_commands_coalesce_preserving_following_commands() {
+        let (session, mut tv, _events) = cast();
+        tv.expect("CONNECT").await;
+        tv.expect("LAUNCH").await;
+        let app = json!({ "type": "RECEIVER_STATUS", "status": { "applications": [{ "appId": m::DEFAULT_RECEIVER, "sessionId": "S", "transportId": "T" }] } });
+        tv.say(m::RECEIVER_ID, m::NS_RECEIVER, app).await;
+        tv.expect("CONNECT").await;
+        tv.expect("LOAD").await;
+        tv.media("PLAYING", 30.0, None).await;
+        // Let the drive loop receive MEDIA_STATUS before sending controls.
+        tokio::task::yield_now().await;
+        tokio::time::sleep(Duration::from_millis(10)).await;
+        // Enqueue a burst of seeks followed by a pause: pause must still arrive, and the final seek wins.
+        for t in [40.0, 50.0, 60.0, 75.0] {
+            assert!(session.send(Command::Seek(t)));
+        }
+        assert!(session.send(Command::Pause));
+        let mut last_seek;
+        loop {
+            let (_, v) = tv.expect("SEEK").await;
+            last_seek = v["currentTime"].as_f64();
+            if last_seek == Some(75.0) {
+                break;
+            }
+        }
+        assert_eq!(last_seek, Some(75.0));
+        tv.expect("PAUSE").await;
     }
 }

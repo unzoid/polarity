@@ -16,21 +16,21 @@ import { extraKind, extraStills, LIMIT_NOTICE, useBrowseVisible, useListable, us
 import { errorMessage } from "../lib/errors";
 import { episodeCode, formatRemaining, formatRuntime, isOpenable, isReleased } from "../lib/format";
 import { downloadableEpisodes, episodeEntry, progressMap, seasonsOf, shelfGroupOf, shelfGroups, upNext, useEpisodeOrders } from "../lib/library";
-import { useCollection, useMeta, useProgress, useRatings, useRecommend, useStreams } from "../lib/net";
+import { useCollection, useMeta, useProgress, useRatings, useRecommend, useSettings, useStreams } from "../lib/net";
 import { useEpisodeLayout } from "../lib/settings";
 import { useNavigation } from "../lib/router";
 import { trailerFor, useFileTrailer, usePlayTarget, type PlayRequest } from "../lib/playback";
 import type { ContentType, Extra, Meta, MetaPreview, Progress, Video } from "../lib/types";
 import { cardArtUrl, detailBackdropUrl, sizedArt } from "../lib/ui";
-import { useHorizontalWindow, useVerticalWindow } from "../lib/ui/windowing";
+import { useHorizontalWindow } from "../lib/ui/windowing";
 import type { AnimeCard } from "../lib/anime";
 import { AnimeTitle } from "./AnimeTitle";
-import { useSheetSettled } from "./sheetSettled";
+import { useSheetSettled, useSheetVerticalWindow } from "./sheetSettled";
 import { IconMuted, IconPlay, IconPlayRing, IconSound, IconSources, IconTrailer } from "./icons";
-import { ListOverlay } from "./ListOverlay";
 import { Action, ListAction, MediaButtons, SeasonDownloadGlyph, Synopsis } from "./titleParts";
 import { Poster } from "./Rows";
 import { SeasonPicker } from "../components/title/SeasonPicker";
+import type { SourcePickerState } from "../components/title/SourcePicker";
 
 type Props = {
   type: ContentType;
@@ -103,10 +103,11 @@ function NetflixTitle({ type, id, preview, episode, season, top, onClose, onBack
   const { next, videoId, resumeAt } = usePlayTarget(item ?? { id, type, name: "" }, meta);
   // Play's sources load as the sheet opens, so they're ready by the time a finger gets there.
   useStreams(type, videoId);
-  const { data: progress } = useProgress(id);
-  const { data: fileTrailer } = useFileTrailer(id);
-  const { data: ratings } = useRatings(type, id);
+  const { data: settings } = useSettings();
   const settled = useSheetSettled();
+  const { data: progress } = useProgress(id);
+  const { data: fileTrailer } = useFileTrailer(id, (settings?.trailerAutoplay ?? true) || settled);
+  const { data: ratings } = useRatings(type, id);
 
   const tabs = useMemo((): { id: Tab; label: string }[] => {
     const list: { id: Tab; label: string }[] = [];
@@ -222,7 +223,7 @@ function NetflixTitle({ type, id, preview, episode, season, top, onClose, onBack
           ))}
         </nav>
         <div className="ps-tab-body">
-          {settled && shownTab === "episodes" && meta && <Episodes meta={meta} progress={progress} episode={episode} initialSeason={season} onSheet={onSheet} />}
+          {settled && shownTab === "episodes" && meta && <Episodes meta={meta} progress={progress} episode={episode} initialSeason={season} picker={picker} />}
           {settled && shownTab === "collection" && meta?.details?.collection && <CollectionGrid id={meta.details.collection.id} current={meta.id} />}
           {settled && shownTab === "more" && <MoreLikeThis type={type} id={id} />}
           {settled && shownTab === "trailers" && <Trailers item={item} meta={meta} />}
@@ -266,8 +267,11 @@ function Credits({ meta, series }: { meta?: Meta; series: boolean }) {
   const [all, setAll] = useState(false);
   const cast = meta?.cast ?? [];
   const crew = meta?.director ?? [];
+  const ids = useMemo(
+    () => new Map((meta?.people ?? []).filter((p) => p.tmdbId).map((p) => [p.name, p.tmdbId!])),
+    [meta?.people],
+  );
   if (!cast.length && !crew.length) return null;
-  const ids = new Map((meta?.people ?? []).filter((p) => p.tmdbId).map((p) => [p.name, p.tmdbId!]));
   const names = (list: string[]) =>
     list.map((name, i) => {
       const id = ids.get(name);
@@ -354,13 +358,13 @@ function Episodes({
   progress,
   episode,
   initialSeason,
-  onSheet,
+  picker,
 }: {
   meta: Meta;
   progress?: Progress[];
   episode?: string;
   initialSeason?: number;
-  onSheet: (open: boolean) => void;
+  picker: SourcePickerState;
 }) {
   const orders = useEpisodeOrders(meta);
   const view = orders.view;
@@ -369,9 +373,7 @@ function Episodes({
   const next = useMemo(() => upNext(meta, progress ?? [], view), [meta, progress, view]);
   const linked = episode ? meta.videos.find((v) => v.id === episode) : undefined;
   const [season, setSeason] = useState<number | undefined>(() => (linked ? shelfGroupOf(linked, view) : initialSeason));
-  const [choosing, setChoosing] = useState(false);
   const [layout, setLayout] = useEpisodeLayout();
-  const picker = useSourcePicker(onSheet);
   useEffect(() => {
     if (season === undefined && initialSeason === undefined && progress !== undefined && next.video) setSeason(shelfGroupOf(next.video, view));
   }, [next.video, season, initialSeason, progress, view]);
@@ -386,6 +388,9 @@ function Episodes({
     resumable: map.has(v.id),
     subtitle: v.title?.trim() ? `${episodeCode(v.season, v.episode)} · ${v.title.trim()}` : episodeCode(v.season, v.episode),
   });
+  const playRef = useRef({ picker, request });
+  playRef.current = { picker, request };
+  const handlePlay = useCallback((v: Video) => playRef.current.picker.play(playRef.current.request(v)), []);
   const offered = useRef(false);
   useEffect(() => {
     if (!linked || offered.current || progress === undefined) return;
@@ -394,6 +399,7 @@ function Episodes({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [linked, progress]);
 
+  const seasonOptions = useMemo(() => groups.map((g) => ({ id: g.id, label: g.label })), [groups]);
   const upNextId = next.kind !== "start" ? next.video?.id : undefined;
   return (
     <section className="ps-episodes" data-layout={layout}>
@@ -401,7 +407,7 @@ function Episodes({
         {groups.length > 1 ? (
           // The app's season dropdown, as Polarity's title pages have it.
           <div className="ps-season-dropdown">
-            <SeasonPicker value={current} onChange={setSeason} options={groups.map((g) => ({ id: g.id, label: g.label }))} />
+            <SeasonPicker value={current} onChange={setSeason} options={seasonOptions} />
           </div>
         ) : (
           <span className="ps-season-name">{group?.label ?? meta.name}</span>
@@ -423,22 +429,10 @@ function Episodes({
         </div>
       </div>
       {layout === "row" ? (
-        <EpisodeStrip key={current} meta={meta} episodes={episodes} numbers={view?.number} progress={map} upNextId={upNextId} onPlay={(v) => picker.play(request(v))} />
+        <EpisodeStrip key={current} meta={meta} episodes={episodes} numbers={view?.number} progress={map} upNextId={upNextId} onPlay={handlePlay} />
       ) : (
-        <EpisodeList key={current} meta={meta} episodes={episodes} numbers={view?.number} progress={map} onPlay={(v) => picker.play(request(v))} />
+        <EpisodeList key={current} meta={meta} episodes={episodes} numbers={view?.number} progress={map} onPlay={handlePlay} />
       )}
-      <ListOverlay
-        open={choosing}
-        label="Seasons"
-        options={groups.map((g) => ({ id: g.id, label: g.label }))}
-        value={current}
-        onPick={(id) => {
-          setSeason(id);
-          setChoosing(false);
-        }}
-        onClose={() => setChoosing(false)}
-      />
-      <SourcePicker picker={picker} />
     </section>
   );
 }
@@ -460,7 +454,7 @@ function EpisodeList({
   onPlay: (v: Video) => void;
 }) {
   const listRef = useRef<HTMLOListElement>(null);
-  const win = useVerticalWindow(listRef, episodes.length, { estimateRowHeight: 148 });
+  const win = useSheetVerticalWindow(listRef, episodes.length, { estimateRowHeight: 148 });
   const visible = win.active ? episodes.slice(win.start, win.end) : episodes;
   const runtime = formatRuntime(meta.runtime);
   return (

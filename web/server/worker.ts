@@ -1,6 +1,8 @@
-import { Elysia } from "elysia";
-import { CloudflareAdapter } from "elysia/adapter/cloudflare-worker";
-import { app as api } from "./app";
+import { handleApi, type ApiContext, type ApiEnv } from "./app";
 
-// Cloudflare Worker entry: the same /api routes the Vite dev server mounts.
-export default new Elysia({ adapter: CloudflareAdapter }).use(api).compile();
+// Cloudflare Worker entry: zero-dependency Fetch handler shared with the Vite dev server.
+export default {
+  fetch(request: Request, env: ApiEnv, ctx: ApiContext): Promise<Response> {
+    return handleApi(request, ctx, env);
+  },
+};

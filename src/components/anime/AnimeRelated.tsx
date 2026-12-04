@@ -14,7 +14,7 @@ import {
   useMoreRecommendations,
 } from "../../lib/anime";
 import { keys } from "../../lib/net";
-import { usePrefs } from "../../lib/settings";
+import { usePref } from "../../lib/settings";
 import { Row } from "../Row";
 import { AnimeCard } from "./AnimeCard";
 import type { Franchise } from "./AnimeEpisodes";
@@ -28,7 +28,7 @@ import type { Franchise } from "./AnimeEpisodes";
 export function AnimeRelated({ anime, franchise }: { anime: Anime; franchise?: Franchise }) {
   const { watchOrder, also } = relatedRows(anime, franchise);
   const actions = useEntryActions(also);
-  const { animeHideUnplayable } = usePrefs();
+  const animeHideUnplayable = usePref("animeHideUnplayable");
   const rest = animeHideUnplayable ? also.filter((c) => actions.get(c.card.id)?.kind === "page") : also;
   const card = (c: RelatedCard) => (
     <AnimeCard
@@ -67,7 +67,7 @@ export function AnimeRelated({ anime, franchise }: { anime: Anime; franchise?: F
  * and the stored links, and opens its page until they answer.
  */
 function useEntryActions(cards: RelatedCard[]): Map<number, EntryAction> {
-  const { animeReadOn } = usePrefs();
+  const animeReadOn = usePref("animeReadOn");
   const asked = cards.filter((c) => needsEntryLinks(c.card));
   const zips = useQueries({ queries: asked.map((c) => aniZipQuery(c.card.id)) });
   const { data: links } = useQuery({ queryKey: keys.animeLinks, queryFn: animeLinks, staleTime: Infinity });
@@ -87,7 +87,7 @@ function useEntryActions(cards: RelatedCard[]): Map<number, EntryAction> {
  * the next page is asked for when grouping leaves too few to fill the row.
  */
 function Recommendations({ anime, franchise }: { anime: Anime; franchise?: Franchise }) {
-  const { animeSeparateEntries: separate } = usePrefs();
+  const separate = usePref("animeSeparateEntries");
   const own = (franchise?.seasons ?? []).map((s) => s.card);
   const first = likedThis(anime, anime.recommendations.nodes, own, separate);
   const { data: more } = useMoreRecommendations(anime.id, first.length < LIKED_THIS_FILL && !!anime.recommendations.hasNextPage);

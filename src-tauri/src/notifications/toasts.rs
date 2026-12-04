@@ -32,15 +32,20 @@ fn tag(id: &str) -> String {
 
 /// Whether the user (or a policy) has turned Polarity's notifications off in Windows' settings.
 pub async fn permission() -> Permission {
-    let setting = ToastNotificationManager::CreateToastNotifierWithId(&HSTRING::from(APP_ID)).and_then(|n| n.Setting());
-    match setting {
-        Ok(NotificationSetting::Enabled) => "granted",
-        Ok(_) => "denied",
-        Err(e) => {
-            tracing::info!("notifications: no toast setting: {e}");
-            "denied"
+    tauri::async_runtime::spawn_blocking(|| {
+        let setting =
+            ToastNotificationManager::CreateToastNotifierWithId(&HSTRING::from(APP_ID)).and_then(|n| n.Setting());
+        match setting {
+            Ok(NotificationSetting::Enabled) => "granted",
+            Ok(_) => "denied",
+            Err(e) => {
+                tracing::info!("notifications: no toast setting: {e}");
+                "denied"
+            }
         }
-    }
+    })
+    .await
+    .unwrap_or("denied")
 }
 
 /// Windows doesn't ask: on unless turned off in its settings.
@@ -49,7 +54,9 @@ pub async fn request() -> Permission {
 }
 
 pub async fn show(note: Note) -> Result<(), String> {
-    show_toast(note).map_err(|e| e.to_string())
+    tauri::async_runtime::spawn_blocking(move || show_toast(note).map_err(|e| e.to_string()))
+        .await
+        .map_err(|e| e.to_string())?
 }
 
 fn show_toast(note: Note) -> windows::core::Result<()> {

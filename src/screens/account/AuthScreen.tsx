@@ -58,7 +58,6 @@ export function AuthScreen() {
   // Each time the server asks for a CAPTCHA (#110) a fresh one: a token works once.
   const [captcha, setCaptcha] = useState(0);
   const [captchaFor, setCaptchaFor] = useState<"email" | "passkey">("email");
-  const wait = useCountdown(sentAt, RESEND_AFTER_S);
 
   useEffect(() => {
     return () => {
@@ -320,16 +319,7 @@ export function AuthScreen() {
                 autoFocus
               />
             </div>
-            <p className="si-resend">
-              Didn&apos;t receive a code?{" "}
-              {wait > 0 ? (
-                <span className="tabular">Resend in {wait}s</span>
-              ) : (
-                <button type="button" onClick={() => void send()} disabled={busy}>
-                  Resend
-                </button>
-              )}
-            </p>
+            <ResendCountdown sentAt={sentAt} busy={busy} onResend={() => void send()} />
             <WrongCode show={wrong} />
             {captcha > 0 && <Captcha key={captcha} onToken={(t) => void send(t)} />}
             <ErrorLine
@@ -511,7 +501,6 @@ function DeviceStep({ tv }: { tv: boolean }) {
     // `account` changes as sign-in moves on; one request per round.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [round]);
-  const left = useLeft(state.kind === "code" ? state.request.expiresAt : 0);
   return (
     <div className="si-step-body">
       <h1 className="si-title">{tv ? "Sign In with Your Phone" : "Sign in with another device"}</h1>
@@ -524,7 +513,7 @@ function DeviceStep({ tv }: { tv: boolean }) {
         </div>
         {(state.kind === "code" || state.kind === "loading") && (
           <p className="si-note si-device-wait">
-            {state.kind === "code" ? `Waiting for approval · the code expires in ${Math.floor(left / 60)}:${String(left % 60).padStart(2, "0")}` : "\u00a0"}
+            {state.kind === "code" ? <DeviceExpiryCountdown expiresAt={state.request.expiresAt} /> : "\u00a0"}
           </p>
         )}
         {state.kind === "loading" && (
@@ -545,14 +534,42 @@ function DeviceStep({ tv }: { tv: boolean }) {
   );
 }
 
+/** Isolated 1Hz resend countdown so the code-step timer never re-renders AuthScreen or CodeInput. */
+function ResendCountdown({ sentAt, busy, onResend }: { sentAt: number; busy: boolean; onResend: () => void }) {
+  const wait = useCountdown(sentAt, RESEND_AFTER_S);
+  return (
+    <p className="si-resend">
+      Didn&apos;t receive a code?{" "}
+      {wait > 0 ? (
+        <span className="tabular">Resend in {wait}s</span>
+      ) : (
+        <button type="button" onClick={onResend} disabled={busy}>
+          Resend
+        </button>
+      )}
+    </p>
+  );
+}
+
+/** Isolated 1Hz expiry label so the countdown never re-renders DeviceStep or TvSignInQr. */
+function DeviceExpiryCountdown({ expiresAt }: { expiresAt: number }) {
+  const left = useLeft(expiresAt);
+  return <>Waiting for approval · the code expires in {Math.floor(left / 60)}:{String(left % 60).padStart(2, "0")}</>;
+}
+
 /** Seconds until `at` (epoch ms), counting down each second; 0 without one. */
 function useLeft(at: number) {
   const left = () => Math.max(0, Math.ceil((at - Date.now()) / 1000));
   const [value, setValue] = useState(left);
   useEffect(() => {
-    setValue(left());
-    if (!at) return;
-    const t = window.setInterval(() => setValue(left()), 1000);
+    const initial = left();
+    setValue(initial);
+    if (!at || initial === 0) return;
+    const t = window.setInterval(() => {
+      const v = left();
+      setValue(v);
+      if (v === 0) window.clearInterval(t);
+    }, 1000);
     return () => window.clearInterval(t);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [at]);

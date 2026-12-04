@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { memo, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import logo from "../assets/polarity-white.png";
 import { Avatar } from "../components/Avatar";
 import { Calendar, Close, Desktop, Power, Profile, Search, Settings, Tv, Users, WatchParty } from "../components/icons";
@@ -6,7 +6,7 @@ import { partyAvailable, setJoinPartyOpen, setPartyMenuOpen, useParty } from "..
 import { friendsAvailable, setFriendsOpen, useFriends } from "../lib/friends";
 import { useAccount } from "../lib/account";
 import { rootTab, useRouter, type TabRoute, useNavigation } from "../lib/router";
-import { shortcutText, usePrefs } from "../lib/settings";
+import { shortcutText, usePref } from "../lib/settings";
 import { useSettings } from "../lib/net";
 import { buttonFor, usePadBindings, type NavAction, type PadButton, type PlayerPadAction } from "./padBindings";
 import {
@@ -34,28 +34,41 @@ export const TV_TABS: { route: TabRoute; label: string }[] = [
   { route: { name: "library" }, label: "Library" },
 ];
 
-export const sameTab = (a: TabRoute, b: TabRoute) => JSON.stringify(a) === JSON.stringify(b);
+export function sameTab(a: TabRoute, b: TabRoute) {
+  if (a.name !== b.name) return false;
+  if (a.name === "discover" && b.name === "discover") {
+    return a.type === b.type && a.catalog === b.catalog && a.genre === b.genre;
+  }
+  return true;
+}
+
+function tabKey(r: TabRoute) {
+  return r.name === "discover" ? `${r.name}:${r.type}:${r.catalog ?? ""}:${r.genre ?? ""}` : r.name;
+}
 
 /** The sections as Settings has them: Anime unless it's off, the Calendar when it's on. */
 export function useTvTabs() {
   const { data: settings } = useSettings();
-  const { animeEnabled } = usePrefs();
-  const tabs = animeEnabled ? TV_TABS : TV_TABS.filter((t) => t.route.name !== "anime");
-  return settings?.showCalendar ? [...tabs, { route: { name: "calendar" } as TabRoute, label: "Calendar" }] : tabs;
+  const animeEnabled = usePref("animeEnabled");
+  const showCalendar = !!settings?.showCalendar;
+  return useMemo(() => {
+    const tabs = animeEnabled ? TV_TABS : TV_TABS.filter((t) => t.route.name !== "anime");
+    return showCalendar ? [...tabs, { route: { name: "calendar" } as TabRoute, label: "Calendar" }] : tabs;
+  }, [animeEnabled, showCalendar]);
 }
 
 /**
  * The top bar: you (the menu) on the left, sections in the middle, the time
  * on the right. Coming up from the page always lands on the current section.
  */
-export function TvNav({ onMenu }: { onMenu: () => void }) {
+export const TvNav = memo(function TvNav({ onMenu }: { onMenu: () => void }) {
   const { stack, tab } = useRouter();
   const active = rootTab(stack);
   const { profile } = useAccount();
   const tabs = useTvTabs();
   // A section switched from elsewhere (the shoulder buttons) while you're on the tabs: the highlight goes with it.
   const tabsRef = useRef<HTMLElement>(null);
-  const activeKey = JSON.stringify(active);
+  const activeKey = tabKey(active);
   useEffect(() => {
     const nav = tabsRef.current;
     if (!nav?.contains(document.activeElement)) return;
@@ -91,11 +104,11 @@ export function TvNav({ onMenu }: { onMenu: () => void }) {
       <Clock />
     </header>
   );
-}
+});
 
 const timeFmt = new Intl.DateTimeFormat(undefined, { hour: "numeric", minute: "2-digit" });
 
-function Clock() {
+const Clock = memo(function Clock() {
   const [now, setNow] = useState(() => new Date());
   useEffect(() => {
     // Tick on the minute, not every few seconds.
@@ -106,13 +119,18 @@ function Clock() {
     return () => window.clearTimeout(t);
   }, []);
   return <time className="tv-clock tabular">{timeFmt.format(now)}</time>;
-}
+});
 
 const MENU_OUT_MS = 160;
 
-/** The side menu: profiles, back to desktop mode, quit. */
-export function TvMenu({ open = true, onClose }: { open?: boolean; onClose: () => void }) {
+/** The side menu: profiles, back to desktop mode, quit. Subscribes to live stores only while open. */
+export const TvMenu = memo(function TvMenu({ open = true, onClose }: { open?: boolean; onClose: () => void }) {
   const { shown, leaving } = usePresence(open ? true : null, MENU_OUT_MS);
+  if (!shown) return null;
+  return <TvMenuContent open={open} leaving={leaving} onClose={onClose} />;
+});
+
+function TvMenuContent({ open, leaving, onClose }: { open: boolean; leaving: boolean; onClose: () => void }) {
   const active = open && !leaving;
   const account = useAccount();
   const { tab } = useNavigation();
@@ -127,8 +145,6 @@ export function TvMenu({ open = true, onClose }: { open?: boolean; onClose: () =
   const me = account.profile;
   const others = me ? account.profiles.filter((p) => p.id !== me.id) : [];
   const hasAccountItems = account.enabled && (others.length > 0 || account.status === "ready" || account.status === "guest");
-
-  if (!shown) return null;
 
   return (
     <div
@@ -245,9 +261,9 @@ const HINTS: { actions: NavAction[]; label: string }[] = [
 ];
 
 /** What the controller's buttons do here (as Settings has them), while one is connected. */
-export function TvHints() {
+export const TvHints = memo(function TvHints() {
   const connected = useGamepadConnected();
-  const { padHints } = usePrefs();
+  const padHints = usePref("padHints");
   const bindings = usePadBindings();
   if (!connected || !padHints) return null;
   return (
@@ -259,7 +275,7 @@ export function TvHints() {
       })}
     </div>
   );
-}
+});
 
 function Hint({ glyphs, label }: { glyphs: GlyphButton[]; label: string }) {
   return (
@@ -296,14 +312,14 @@ const LABELS: Record<PadFamily, Record<GlyphButton, ReactNode>> = {
 };
 
 /** A controller button's label in the connected controller's own terms (A / ✕, LB / L1…). */
-export function PadGlyph({ button }: { button: GlyphButton }) {
+export const PadGlyph = memo(function PadGlyph({ button }: { button: GlyphButton }) {
   const label = LABELS[usePadFamily()][button];
   return (
     <span className="pad-glyph" data-wide={(typeof label === "string" && label.length > 1) || undefined} aria-hidden>
       {label}
     </span>
   );
-}
+});
 
 /**
  * The controller button for a player control (whichever is bound to the
@@ -325,14 +341,15 @@ export function usePadGlyph(tv: boolean) {
  * desktop mode it also offers TV mode (Menu switches straight over). In TV
  * mode it can't be dismissed, so it stays up only briefly (#41).
  */
-export function ControllerToast({ tv }: { tv: boolean }) {
+export const ControllerToast = memo(function ControllerToast({ tv }: { tv: boolean }) {
   const live = useControllerNotice();
-  const prefs = usePrefs();
-  const liveOfferTv = !tv && live?.kind === "connected" && prefs.suggestTvMode;
-  const show = !!live && (prefs.controllerAlerts || liveOfferTv);
+  const suggestTvMode = usePref("suggestTvMode");
+  const controllerAlerts = usePref("controllerAlerts");
+  const liveOfferTv = !tv && live?.kind === "connected" && suggestTvMode;
+  const show = !!live && (controllerAlerts || liveOfferTv);
   // Fades out (#41): the notice stays on screen, as it was, while it leaves.
   const { shown: notice, leaving } = usePresence(show ? live : null, TOAST_OUT_MS);
-  const offerTv = !tv && notice?.kind === "connected" && prefs.suggestTvMode;
+  const offerTv = !tv && notice?.kind === "connected" && suggestTvMode;
   const awaiting = !!notice?.awaitingPress;
 
   useEffect(() => {
@@ -377,7 +394,7 @@ export function ControllerToast({ tv }: { tv: boolean }) {
       )}
     </Toast>
   );
-}
+});
 
 /** How long a controller notice stays up. */
 export function noticeMs(notice: ControllerNotice, tv: boolean, offerTv: boolean) {

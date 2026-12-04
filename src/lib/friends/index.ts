@@ -4,7 +4,7 @@ import { useSyncExternalStore } from "react";
 import { backend } from "../account";
 import type { FriendPresence } from "../account/backend";
 import { createFriends } from "./friends";
-import { closePartySurface, openPartySurface, usePartySurface } from "../party/surface";
+import { closePartySurface, openPartySurface, usePartySurfaceIs } from "../party/surface";
 
 export * from "./messages";
 export { FOLLOW_MAX, INVITE_MS, TRACK_MS, type FriendInvite, type FriendsState, type OwnShown } from "./friends";
@@ -35,14 +35,16 @@ export function setWatching(w: FriendPresence["watching"] | null) {
   watchers.forEach((l) => l());
 }
 
+function subscribeWatching(l: () => void) {
+  watchers.add(l);
+  return () => {
+    watchers.delete(l);
+  };
+}
+const getWatching = () => watching;
+
 export function useWatching() {
-  return useSyncExternalStore(
-    (l) => {
-      watchers.add(l);
-      return () => void watchers.delete(l);
-    },
-    () => watching,
-  );
+  return useSyncExternalStore(subscribeWatching, getWatching);
 }
 
 // The Friends panel (profile menu; TV has its own section on Home): a party surface, one at a time with the others.
@@ -52,4 +54,4 @@ export function setFriendsOpen(open: boolean) {
   void friends.refresh();
 }
 
-export const useFriendsOpen = () => usePartySurface() === "friends";
+export const useFriendsOpen = () => usePartySurfaceIs("friends");

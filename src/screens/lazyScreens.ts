@@ -1,6 +1,7 @@
 import type { Route } from "../lib/router";
 import { lazyNamed } from "../lib/ui";
 
+export const LazyHome = lazyNamed(() => import("./Home"), "Home");
 export const LazyDiscover = lazyNamed(() => import("./Discover"), "Discover");
 export const LazyLibrary = lazyNamed(() => import("./Library"), "Library");
 export const LazyLibraryCollection = lazyNamed(() => import("./Library"), "LibraryCollection");
@@ -16,6 +17,8 @@ export const LazyAnimeDetail = lazyNamed(() => import("./AnimeDetail"), "AnimeDe
 
 export function preloadRoute(route: Route) {
   switch (route.name) {
+    case "home":
+      return void LazyHome.preload().catch(() => {});
     case "discover":
       return void LazyDiscover.preload().catch(() => {});
     case "library":

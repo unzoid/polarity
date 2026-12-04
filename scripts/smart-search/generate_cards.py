@@ -1,22 +1,17 @@
 #!/usr/bin/env python3
 """
-Phase 1, Step 2: Generate Premise + Positive-Only Vibe Cards + Natural Queries
-using Gemini (default: gemini-3.1-flash-lite, thinkingBudget=0).
+Smart Search v2 — Step 2: Grounded Anti-Slop Structured Card Builder via SubQ Savant 1.4.
 
-Supports TWO modes:
-  --mode realtime  : Concurrent direct calls (great for 100-title test run in ~15s)
-  --mode batch     : Gemini Batch API (50% off — use this for the full 50,000-title run!)
-
-100% resumable: skips any ID already present in --out.
+Generates compact, factual, positive-only media search cards stored in the offline index:
+  - Uses SubQ `subq-savant-1.4` (`reasoning_effort="low"`, `temperature=1`, strict `json_schema`)
+  - Strictly `concurrency <= 8` (respecting single-org 10-req limit, never dual-wielding keys!)
+  - Omits tones (scored separately at $0 output by `score_tones.py` via `subq-snap-1.2`!)
+  - Chunk size 5 + per-ID completeness retry (zero silent drops) + 100% resumable JSONL
+  - Cleanly stops on HTTP 402 or --budget-cap so progress is safely resumable.
 
 Usage:
-  export GEMINI_API_KEY="your-key"
-
-  # 100-title test run (~$0.015 realtime, ~15s)
-  python3 generate_cards.py --catalog catalog_test100.jsonl --out cards_test100.jsonl --mode realtime
-
-  # Full 50k run (~$5.50-$6.50 in Batch API, 50% off)
-  python3 generate_cards.py --catalog catalog_50k.jsonl --out cards_50k.jsonl --mode batch
+  python3 generate_cards.py --catalog work/catalog_pilot500.jsonl --out work/cards_pilot500.jsonl \
+      --key-file /path/to/key --chunk-size 5 --concurrency 8 --budget-cap 14.50
 """
 
 from __future__ import annotations
@@ -24,111 +19,238 @@ from __future__ import annotations
 import argparse
 import concurrent.futures
 import json
-import os
 import sys
 import threading
 import time
-import urllib.error
-import urllib.request
 from pathlib import Path
-from typing import Dict, List, Optional, Tuple
+from typing import Dict, List, Optional, Set, Tuple
 
-BASE_URL = "https://generativelanguage.googleapis.com"
-CANONICAL_GENRES = [
-    "Action", "Adventure", "Animation", "Comedy", "Crime", "Documentary",
-    "Drama", "Family", "Fantasy", "History", "Horror", "Music", "Mystery",
-    "Romance", "Sci-Fi", "Thriller", "War", "Western",
-]
+from common_v2 import (
+    BudgetExceededError,
+    BudgetLedger,
+    CANONICAL_GENRES,
+    DEFAULT_LEDGER_PATH,
+    InsufficientCreditError,
+    load_subq_api_key,
+    subq_chat_completions,
+)
 
-TONE_KEYS = [
-    "comforting", "cozy", "heartwarming", "funny", "dark", "bleak", "scary", "gory",
-    "violent", "intense_action", "slow_burn", "fast_paced", "mind_bending", "psychological",
-    "romantic", "family_friendly", "tearjerker", "satirical", "whodunit", "time_loop",
-    "single_location", "heist", "revenge", "underdog", "political_intrigue",
-    "cyberpunk_steampunk", "found_family", "coming_of_age", "christmas_holiday",
-    "historical_war", "survival", "crowd_pleaser",
-]
+SYSTEM_INSTRUCTION = """You generate dense, factual, anti-slop structured search cards for a media search engine (movies, TV series, anime).
 
-SYSTEM_INSTRUCTION = """You generate concise, factual, high-recall movie/TV/anime search cards for a semantic media search engine.
+STRICT RULES:
+1. Ground every fact in the provided Wikidata metadata and your verified knowledge. For obscure titles where plot details are uncertain, rely strictly on the provided metadata without inventing facts.
+2. NEVER use filler prose ("explores themes of", "must navigate", "captures the essence", "compelling blend"). Write concrete nouns, settings, actions, and tropes.
+3. POSITIVE-ONLY DESCRIPTIONS: Describe ONLY what the title IS. Never write negative phrases ("not scary", "not cozy").
+4. Return JSON object {"items": [...]} with EXACTLY one object per input item preserving integer "idx". Keep arrays crisp and compact!
 
-Return a JSON array with one object per input item, in the EXACT same order, preserving the integer "idx" (0, 1, 2, ...).
-Each object MUST have:
-- "idx": exact integer index from input
-- "genres": 1 to 4 genres strictly from: Action, Adventure, Animation, Comedy, Crime, Documentary, Drama, Family, Fantasy, History, Horror, Music, Mystery, Romance, Sci-Fi, Thriller, War, Western
-- "premise": 1-2 crisp sentences describing the iconic plot hook, concrete setting, and main conflict.
-- "vibe_card": 50-75 words covering mood, tone, pacing, style, themes, tropes, and 2-3 comparable titles.
-  CRITICAL: Describe ONLY what the title IS. NEVER write negative descriptions like "not cozy", "not comforting", or "opposite of lighthearted".
-- "queries": 5 short natural search phrases viewers would type (mix mood queries AND tip-of-the-tongue plot queries).
-- "tones": JSON object scoring ONLY the strongly applicable axes (integer 1-10, omit axes that don't apply) from: comforting, cozy, heartwarming, funny, dark, bleak, scary, gory, violent, intense_action, slow_burn, fast_paced, mind_bending, psychological, romantic, family_friendly, tearjerker, satirical, whodunit, time_loop, single_location, heist, revenge, underdog, political_intrigue, cyberpunk_steampunk, found_family, coming_of_age, christmas_holiday, historical_war, survival, crowd_pleaser.
+Fields per item:
+- idx: exact integer index from input
+- genres: 1-4 genres from allowed enum
+- premise: 1 crisp sentence (max 30 words) naming situation, setting, and hook
+- plot_hooks: 3-4 short tip-of-the-tongue memory hooks (concrete scenes viewers remember when forgetting the title)
+- tropes_idioms: 4-6 canonical tropes/idioms/micro-genres (e.g. "eat the rich", "unreliable narrator", "time loop", "enemies to lovers", "slow burn", "found family", "folk horror", "cozy mystery")
+- vibe_tags: 4-6 short mood/pacing/aesthetic descriptors
+- aliases_nicknames: 0-4 alternate/original/romaji titles, acronyms, or iconic character names (e.g. "Shingeki no Kyojin", "ATLA", "FMAB", "Heisenberg"); [] if none
+- cast: up to 4 top-billed lead actors (only if certain; [] if obscure)
+- directors_creators: up to 2 main directors or showrunners
+- studios_networks: up to 2 notable studios/networks (e.g. "A24", "Studio Ghibli", "Pixar", "HBO", "MAPPA", "Netflix", "Apple TV")
+- franchises: 0-2 franchise/series names if part of one
+- award_tags: 0-3 prestigious awards WON (only: "Oscar", "Palme d'Or", "Golden Lion", "Golden Bear", "Emmy", "BAFTA", "Golden Globe", "Sundance", "Cannes", "Peabody", "César", "Anime of the Year", "Annie Award", "Hugo Award", "Independent Spirit"). NEVER Razzies.
+- cert_bucket: 0=Unknown, 1=G/TV-G, 2=PG/TV-PG, 3=PG-13/TV-14, 4=R/TV-MA, 5=NC-17
+- locations: 0-3 story settings/locations
+- why_tags: EXACTLY 3 ultra-short Title Case UI micro-badges (1-3 words, <= 22 chars each)
+- comparable_titles: 3-4 closely related titles (names only)
+- queries: 6-8 short diverse natural search queries (mix tip-of-the-tongue plot, mood, "like X but Y", entity+vibe, idiom)."""
 
-If a title is obscure and you are uncertain about specific plot details, rely strictly on the provided metadata without inventing facts."""
-
-# Approximate standard rates (Batch API is 50% off)
-MODEL_RATES = {
-    "gemini-3.1-flash-lite": (0.25, 1.50),
-    "gemini-3.5-flash-lite": (0.30, 2.50),
-    "gemini-3.8-flash": (0.75, 3.75),
-    "gemini-2.5-flash-lite": (0.10, 0.40),
+CARD_JSON_SCHEMA = {
+    "name": "smart_search_cards_v2",
+    "strict": True,
+    "schema": {
+        "type": "object",
+        "properties": {
+            "items": {
+                "type": "array",
+                "items": {
+                    "type": "object",
+                    "properties": {
+                        "idx": {"type": "integer"},
+                        "genres": {
+                            "type": "array",
+                            "items": {"type": "string", "enum": CANONICAL_GENRES},
+                        },
+                        "premise": {"type": "string"},
+                        "plot_hooks": {"type": "array", "items": {"type": "string"}},
+                        "tropes_idioms": {"type": "array", "items": {"type": "string"}},
+                        "vibe_tags": {"type": "array", "items": {"type": "string"}},
+                        "aliases_nicknames": {"type": "array", "items": {"type": "string"}},
+                        "cast": {"type": "array", "items": {"type": "string"}},
+                        "directors_creators": {"type": "array", "items": {"type": "string"}},
+                        "studios_networks": {"type": "array", "items": {"type": "string"}},
+                        "franchises": {"type": "array", "items": {"type": "string"}},
+                        "award_tags": {"type": "array", "items": {"type": "string"}},
+                        "cert_bucket": {"type": "integer"},
+                        "locations": {"type": "array", "items": {"type": "string"}},
+                        "why_tags": {"type": "array", "items": {"type": "string"}},
+                        "comparable_titles": {"type": "array", "items": {"type": "string"}},
+                        "queries": {"type": "array", "items": {"type": "string"}},
+                    },
+                    "required": [
+                        "idx", "genres", "premise", "plot_hooks", "tropes_idioms",
+                        "vibe_tags", "aliases_nicknames", "cast", "directors_creators",
+                        "studios_networks", "franchises", "award_tags", "cert_bucket",
+                        "locations", "why_tags", "comparable_titles", "queries",
+                    ],
+                    "additionalProperties": False,
+                },
+            }
+        },
+        "required": ["items"],
+        "additionalProperties": False,
+    },
 }
 
 
-def format_chunk_prompt(chunk: List[dict]) -> str:
-    lines = ["Generate search cards for these titles:\n"]
+def format_chunk(chunk: List[dict]) -> str:
+    lines = ["Generate compact structured search cards for these titles:\n"]
     for idx, it in enumerate(chunk):
-        meta = [
-            f"idx={idx}",
-            f"title={it['title']}",
-            f"type={it['type']}",
-        ]
+        parts = [f"idx={idx}", f"title={it['title']}", f"type={it['type']}"]
         if it.get("year"):
-            meta.append(f"year={it['year']}")
+            parts.append(f"year={it['year']}")
         if it.get("country"):
-            meta.append(f"country={it['country']}")
-        if it.get("director_or_creator"):
-            meta.append(f"creator={it['director_or_creator']}")
+            parts.append(f"country={it['country']}")
         if it.get("wikidata_genres"):
-            meta.append(f"hints={', '.join(it['wikidata_genres'][:4])}")
-        lines.append("- " + " | ".join(meta))
+            parts.append(f"hints={','.join(it['wikidata_genres'][:4])}")
+        if it.get("directors"):
+            parts.append(f"dir={','.join(it['directors'][:2])}")
+        if it.get("cast"):
+            parts.append(f"cast={','.join(it['cast'][:4])}")
+        if it.get("studios"):
+            parts.append(f"studio={','.join(it['studios'][:2])}")
+        lines.append("- " + " | ".join(parts))
     return "\n".join(lines)
 
 
-def build_generate_request(chunk: List[dict], disable_thinking: bool = True) -> dict:
-    gen_cfg: dict = {
-        "temperature": 0.2,
-        "responseMimeType": "application/json",
-    }
-    if disable_thinking:
-        gen_cfg["thinkingConfig"] = {"thinkingBudget": 0}
+COMPACT_SYSTEM_INSTRUCTION = """Generate compact, factual, positive-only media search cards as JSON {"items": [...]} preserving integer "idx". No filler prose, no negative descriptions ("not scary"), no invented facts for obscure titles.
+Per item:
+- genres: 1-3 allowed enum
+- premise: 1 short sentence (<=22 words)
+- plot_hooks: 2-3 short concrete scene hooks
+- tropes_idioms: 3-4 canonical tropes/idioms
+- vibe_tags: 3-4 short mood/style words
+- aliases_nicknames: 0-3 alt/romaji titles or acronyms
+- cast: 0-3 lead actors (if certain)
+- directors_creators: 0-2 main directors/creators
+- studios_networks: 0-2 notable studios/networks
+- franchises: 0-1 franchise name
+- award_tags: 0-2 prestigious awards WON (no Razzies)
+- cert_bucket: 0..5
+- locations: 0-2 story settings
+- why_tags: 3 short Title Case badges (1-2 words)
+- comparable_titles: 2-3 related titles
+- queries: 4-5 short natural search queries (plot/mood/trope/like-X; do not just repeat the title)."""
+
+TAIL_SYSTEM_INSTRUCTION = """Emit terse, factual, positive-only media search cards as JSON {"items":[...]} preserving "idx". No filler, no negative phrasing, no invented plot for obscure titles (rely strictly on provided metadata).
+Per item: genres(1-3 enum), premise(<=18w), plot_hooks(2 short concrete hooks), tropes_idioms(2-3), vibe_tags(2-3), why_tags(3 Title Case 1-2w badges), queries(3 short natural plot/mood/trope queries; do not just repeat the title)."""
+
+TAIL_CARD_JSON_SCHEMA = {
+    "name": "smart_search_cards_tail",
+    "strict": True,
+    "schema": {
+        "type": "object",
+        "properties": {
+            "items": {
+                "type": "array",
+                "items": {
+                    "type": "object",
+                    "properties": {
+                        "idx": {"type": "integer"},
+                        "genres": {"type": "array", "items": {"type": "string", "enum": CANONICAL_GENRES}},
+                        "premise": {"type": "string"},
+                        "plot_hooks": {"type": "array", "items": {"type": "string"}},
+                        "tropes_idioms": {"type": "array", "items": {"type": "string"}},
+                        "vibe_tags": {"type": "array", "items": {"type": "string"}},
+                        "why_tags": {"type": "array", "items": {"type": "string"}},
+                        "queries": {"type": "array", "items": {"type": "string"}},
+                    },
+                    "required": ["idx", "genres", "premise", "plot_hooks", "tropes_idioms", "vibe_tags", "why_tags", "queries"],
+                    "additionalProperties": False,
+                },
+            }
+        },
+        "required": ["items"],
+        "additionalProperties": False,
+    },
+}
+
+
+def format_tail_chunk(chunk: List[dict]) -> str:
+    lines = []
+    for idx, it in enumerate(chunk):
+        parts = [f"{idx}:{it['title']}({it.get('year') or ''},{it['type']},{it.get('country') or ''})"]
+        if it.get("wikidata_genres"):
+            parts.append("g=" + ",".join(it["wikidata_genres"][:3]))
+        if it.get("directors"):
+            parts.append("d=" + ",".join(it["directors"][:2]))
+        if it.get("cast"):
+            parts.append("c=" + ",".join(it["cast"][:3]))
+        lines.append(" ".join(parts))
+    return "\n".join(lines)
+
+
+def build_payload(
+    chunk: List[dict],
+    model: str = "subq-savant-1.4",
+    compact: bool = False,
+    tail: bool = False,
+    reasoning_effort: str = "low",
+) -> dict:
+    if tail:
+        sys_msg = TAIL_SYSTEM_INSTRUCTION
+        user_msg = format_tail_chunk(chunk)
+        schema = TAIL_CARD_JSON_SCHEMA
+    elif compact:
+        sys_msg = COMPACT_SYSTEM_INSTRUCTION
+        user_msg = format_chunk(chunk)
+        schema = CARD_JSON_SCHEMA
+    else:
+        sys_msg = SYSTEM_INSTRUCTION
+        user_msg = format_chunk(chunk)
+        schema = CARD_JSON_SCHEMA
     return {
-        "systemInstruction": {"parts": [{"text": SYSTEM_INSTRUCTION}]},
-        "contents": [{"role": "user", "parts": [{"text": format_chunk_prompt(chunk)}]}],
-        "generationConfig": gen_cfg,
+        "model": model,
+        "reasoning_effort": reasoning_effort,
+        "temperature": 1,
+        "messages": [
+            {"role": "system", "content": sys_msg},
+            {"role": "user", "content": user_msg},
+        ],
+        "response_format": {
+            "type": "json_schema",
+            "json_schema": schema,
+        },
     }
 
 
-def api_request(
-    method: str,
-    url: str,
-    api_key: str,
-    body: Optional[bytes] = None,
-    content_type: str = "application/json",
-    extra_headers: Optional[Dict[str, str]] = None,
-    timeout: int = 120,
-) -> Tuple[int, bytes, dict]:
-    headers = {"x-goog-api-key": api_key}
-    if body is not None:
-        headers["Content-Type"] = content_type
-    if extra_headers:
-        headers.update(extra_headers)
-    req = urllib.request.Request(url, data=body, headers=headers, method=method)
-    try:
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
-            return resp.status, resp.read(), dict(resp.headers)
-    except urllib.error.HTTPError as e:
-        return e.code, e.read(), dict(e.headers)
+def _clean_list(raw, cap: int, max_len: int = 120) -> List[str]:
+    if not isinstance(raw, list):
+        return []
+    seen = set()
+    out = []
+    for x in raw:
+        s = str(x or "").strip()
+        if not s or len(s) > max_len:
+            continue
+        sl = s.lower()
+        if sl in seen:
+            continue
+        seen.add(sl)
+        out.append(s)
+        if len(out) >= cap:
+            break
+    return out
 
 
-def parse_card_list(raw_text: str, chunk_ids: List[str]) -> List[dict]:
+def parse_cards(raw_text: str, chunk: List[dict]) -> Dict[str, dict]:
     txt = raw_text.strip()
     if txt.startswith("```"):
         txt = txt.split("\n", 1)[-1].rsplit("```", 1)[0].strip()
@@ -136,46 +258,68 @@ def parse_card_list(raw_text: str, chunk_ids: List[str]) -> List[dict]:
     if isinstance(parsed, dict) and "items" in parsed:
         parsed = parsed["items"]
     if not isinstance(parsed, list):
-        return []
-    valid = []
-    seen_idx = set()
+        return {}
     allowed_genres = set(CANONICAL_GENRES)
-    allowed_tones = set(TONE_KEYS)
+    out: Dict[str, dict] = {}
     for pos, obj in enumerate(parsed):
         if not isinstance(obj, dict):
             continue
         raw_idx = obj.get("idx")
         idx = int(raw_idx) if isinstance(raw_idx, (int, float)) else pos
-        if idx < 0 or idx >= len(chunk_ids) or idx in seen_idx:
+        if idx < 0 or idx >= len(chunk):
             continue
-        seen_idx.add(idx)
-        cid = chunk_ids[idx]
+        cid = chunk[idx]["id"]
+        if cid in out:
+            continue
         premise = str(obj.get("premise") or "").strip()
-        vibe = str(obj.get("vibe_card") or "").strip()
-        queries = [str(q).strip() for q in (obj.get("queries") or []) if str(q).strip()]
-        genres = [g for g in (obj.get("genres") or []) if g in allowed_genres]
-        tones_raw = obj.get("tones") or {}
-        tones = {}
-        if isinstance(tones_raw, dict):
-            for k, v in tones_raw.items():
-                if k in allowed_tones and isinstance(v, (int, float)) and v > 0:
-                    tones[k] = round(min(10.0, max(0.0, float(v))) / 10.0, 3)
-        if premise and vibe:
-            valid.append({
+        plot_hooks = _clean_list(obj.get("plot_hooks"), 6, 120)
+        tropes = _clean_list(obj.get("tropes_idioms"), 10, 60)
+        vibe_tags = _clean_list(obj.get("vibe_tags"), 10, 60)
+        aliases = _clean_list(obj.get("aliases_nicknames"), 6, 80)
+        cast = _clean_list(obj.get("cast"), 6, 60) or _clean_list(chunk[idx].get("cast"), 6, 60)
+        dirs = _clean_list(obj.get("directors_creators"), 3, 60) or _clean_list(chunk[idx].get("directors"), 3, 60)
+        studios = _clean_list(obj.get("studios_networks"), 3, 60) or _clean_list(chunk[idx].get("studios"), 3, 60)
+        franchises = _clean_list(obj.get("franchises"), 2, 60)
+        award_tags = [
+            a for a in _clean_list(obj.get("award_tags"), 4, 40)
+            if "razzie" not in a.lower() and "raspberry" not in a.lower()
+        ]
+        locations = _clean_list(obj.get("locations"), 4, 50)
+        try:
+            cert_b = max(0, min(5, int(obj.get("cert_bucket") or 0)))
+        except Exception:
+            cert_b = 0
+        why_tags = _clean_list(obj.get("why_tags"), 3, 28)
+        comps = _clean_list(obj.get("comparable_titles"), 5, 80)
+        queries = _clean_list(obj.get("queries"), 10, 120)
+        genres = [g for g in (obj.get("genres") or []) if g in allowed_genres][:4]
+        if premise and (plot_hooks or vibe_tags or queries):
+            out[cid] = {
                 "id": cid,
                 "genres": genres,
                 "premise": premise,
-                "vibe_card": vibe,
-                "queries": queries[:6],
-                "tones": tones,
-            })
-    return valid
+                "plot_hooks": plot_hooks,
+                "tropes_idioms": tropes,
+                "vibe_tags": vibe_tags,
+                "aliases_nicknames": aliases,
+                "cast": cast,
+                "directors_creators": dirs,
+                "studios_networks": studios,
+                "franchises": franchises,
+                "award_tags": award_tags,
+                "cert_bucket": cert_b,
+                "locations": locations,
+                "why_tags": why_tags,
+                "comparable_titles": comps,
+                "queries": queries,
+            }
+    return out
 
 
-def load_done_ids(out_path: Path) -> set:
-    done = set()
-    if out_path.exists():
-        with out_path.open("r", encoding="utf-8") as f:
+def load_done_ids(path: Path) -> Set[str]:
+    done: Set[str] = set()
+    if path.exists():
+        with path.open("r", encoding="utf-8") as f:
             for line in f:
                 line = line.strip()
                 if not line:
@@ -187,286 +331,158 @@ def load_done_ids(out_path: Path) -> set:
     return done
 
 
-# ---------------------------------------------------------------------------
-# Realtime mode (concurrent direct calls — fast for 100-title test)
-# ---------------------------------------------------------------------------
-
-def run_realtime(
-    pending: List[dict],
-    out_path: Path,
-    api_key: str,
+def process_chunk_with_retry(
+    chunk: List[dict],
     model: str,
-    chunk_size: int,
-    concurrency: int,
-    disable_thinking: bool,
-    vertex: bool = False,
-):
-    chunks = [pending[i:i + chunk_size] for i in range(0, len(pending), chunk_size)]
-    if vertex:
-        url = f"https://aiplatform.googleapis.com/v1/publishers/google/models/{model}:generateContent"
-    else:
-        url = f"{BASE_URL}/v1beta/models/{model}:generateContent"
-    write_lock = threading.Lock()
-    totals = {"in": 0, "out": 0, "ok": 0, "err": 0}
-
-    def worker(chunk_idx: int, chunk: List[dict]):
-        payload = json.dumps(build_generate_request(chunk, disable_thinking)).encode("utf-8")
-        chunk_ids = [c["id"] for c in chunk]
-        for attempt in range(5):
-            status, raw, _ = api_request("POST", url, api_key, payload, timeout=90)
-            if status == 200:
-                data = json.loads(raw.decode("utf-8"))
-                usage = data.get("usageMetadata") or {}
-                in_tok = int(usage.get("promptTokenCount") or 0)
-                out_tok = int(usage.get("candidatesTokenCount") or 0) + int(usage.get("thoughtsTokenCount") or 0)
-                try:
-                    text = data["candidates"][0]["content"]["parts"][0]["text"]
-                    cards = parse_card_list(text, chunk_ids)
-                except Exception as exc:
-                    print(f"  [chunk {chunk_idx}] JSON parse error: {exc}", file=sys.stderr)
-                    cards = []
-                with write_lock:
-                    totals["in"] += in_tok
-                    totals["out"] += out_tok
-                    totals["ok"] += len(cards)
-                    with out_path.open("a", encoding="utf-8") as f:
-                        for c in cards:
-                            f.write(json.dumps(c, ensure_ascii=False) + "\n")
-                return
-            if status in (429, 500, 502, 503, 504):
-                wait = min(60, 2 ** (attempt + 1))
-                time.sleep(wait)
-                continue
-            print(f"  [chunk {chunk_idx}] HTTP {status}: {raw.decode('utf-8', 'replace')[:300]}", file=sys.stderr)
-            break
-        with write_lock:
-            totals["err"] += len(chunk)
-
-    t0 = time.perf_counter()
-    with concurrent.futures.ThreadPoolExecutor(max_workers=concurrency) as ex:
-        futs = [ex.submit(worker, i, ch) for i, ch in enumerate(chunks)]
-        done_chunks = 0
-        for f in concurrent.futures.as_completed(futs):
-            f.result()
-            done_chunks += 1
-            if done_chunks % 5 == 0 or done_chunks == len(chunks):
-                print(
-                    f"  Progress: {done_chunks}/{len(chunks)} chunks | "
-                    f"cards={totals['ok']} err={totals['err']} | "
-                    f"tokens={totals['in']:,} in / {totals['out']:,} out",
-                    flush=True,
-                )
-
-    dt = time.perf_counter() - t0
-    r_in, r_out = MODEL_RATES.get(model, (0.25, 1.50))
-    cost = (totals["in"] * r_in + totals["out"] * r_out) / 1e6
-    print(f"\nDone in {dt:.1f}s | saved {totals['ok']} cards to {out_path}")
-    print(f"Tokens: {totals['in']:,} in / {totals['out']:,} out | Est. cost (realtime): ${cost:.4f}")
-
-
-# ---------------------------------------------------------------------------
-# Batch API mode (50% off — recommended for full 50,000-title build!)
-# ---------------------------------------------------------------------------
-
-def upload_jsonl_file(jsonl_path: Path, api_key: str) -> str:
-    """Resumable upload to Gemini Files API; returns 'files/...' resource name."""
-    raw = jsonl_path.read_bytes()
-    init_url = f"{BASE_URL}/upload/v1beta/files"
-    meta = json.dumps({"file": {"display_name": jsonl_path.name}}).encode("utf-8")
-    status, resp_body, headers = api_request(
-        "POST",
-        init_url,
-        api_key,
-        body=meta,
-        extra_headers={
-            "X-Goog-Upload-Protocol": "resumable",
-            "X-Goog-Upload-Command": "start",
-            "X-Goog-Upload-Header-Content-Length": str(len(raw)),
-            "X-Goog-Upload-Header-Content-Type": "application/jsonl",
-        },
-    )
-    if status not in (200, 201):
-        raise RuntimeError(f"File upload init failed ({status}): {resp_body.decode('utf-8', 'replace')}")
-    upload_url = headers.get("x-goog-upload-url") or headers.get("X-Goog-Upload-URL")
-    if not upload_url:
-        raise RuntimeError(f"Missing x-goog-upload-url header: {headers}")
-
-    status, resp_body, _ = api_request(
-        "POST",
-        upload_url,
-        api_key,
-        body=raw,
-        content_type="application/jsonl",
-        extra_headers={
-            "X-Goog-Upload-Offset": "0",
-            "X-Goog-Upload-Command": "upload, finalize",
-        },
-        timeout=300,
-    )
-    if status not in (200, 201):
-        raise RuntimeError(f"File upload finalize failed ({status}): {resp_body.decode('utf-8', 'replace')}")
-    info = json.loads(resp_body.decode("utf-8"))
-    return info["file"]["name"]
-
-
-def run_batch(
-    pending: List[dict],
-    out_path: Path,
     api_key: str,
-    model: str,
-    chunk_size: int,
-    disable_thinking: bool,
-    poll_interval: int,
-):
-    work_dir = out_path.parent / f".batch_{out_path.stem}"
-    work_dir.mkdir(parents=True, exist_ok=True)
-    req_jsonl = work_dir / "requests.jsonl"
-    state_file = work_dir / "job_state.json"
+    ledger: BudgetLedger,
+    stage: str,
+    compact: bool = False,
+    tail: bool = False,
+    reasoning_effort: str = "low",
+) -> Tuple[List[dict], int, int, int, int]:
+    in_tot = cached_tot = out_tot = 0
+    collected: Dict[str, dict] = {}
 
-    # Map chunk key -> expected IDs
-    chunks = [pending[i:i + chunk_size] for i in range(0, len(pending), chunk_size)]
-    key_to_ids: Dict[str, set] = {}
+    def call_once(sub: List[dict]) -> Dict[str, dict]:
+        nonlocal in_tot, cached_tot, out_tot
+        ledger.check_cap()
+        payload = build_payload(sub, model=model, compact=compact, tail=tail, reasoning_effort=reasoning_effort)
+        data, status, err = subq_chat_completions(api_key, payload, timeout=120, retries=6)
+        if not data:
+            print(f"  [cards:{model}] HTTP {status}: {err[:200]}", file=sys.stderr, flush=True)
+            return {}
+        usage = data.get("usage") or {}
+        in_t = int(usage.get("prompt_tokens") or 0)
+        cached_t = int((usage.get("prompt_tokens_details") or {}).get("cached_tokens") or 0)
+        out_t = int(usage.get("completion_tokens") or 0)
+        in_tot += in_t
+        cached_tot += cached_t
+        out_tot += out_t
+        ledger.record(stage, model, in_t, out_t, cached_tokens=cached_t)
+        try:
+            content = data["choices"][0]["message"]["content"]
+            return parse_cards(content, sub)
+        except Exception as exc:
+            print(f"  [cards:{model}] parse error on chunk(n={len(sub)}): {exc}", file=sys.stderr, flush=True)
+            return {}
 
-    if state_file.exists():
-        state = json.loads(state_file.read_text())
-        job_name = state["job_name"]
-        key_to_ids = {k: list(v) for k, v in state["key_to_ids"].items()}
-        print(f"Resuming existing batch job: {job_name}", flush=True)
-    else:
-        with req_jsonl.open("w", encoding="utf-8") as f:
-            for idx, ch in enumerate(chunks):
-                key = f"chunk-{idx:06d}"
-                key_to_ids[key] = [c["id"] for c in ch]
-                line = {"key": key, "request": build_generate_request(ch, disable_thinking)}
-                f.write(json.dumps(line, ensure_ascii=False) + "\n")
+    collected.update(call_once(chunk))
+    missing = [it for it in chunk if it["id"] not in collected]
+    if missing:
+        for item in missing:
+            for _ in range(2):
+                got = call_once([item])
+                if item["id"] in got:
+                    collected[item["id"]] = got[item["id"]]
+                    break
 
-        print(f"Uploading {req_jsonl} ({len(chunks)} batch requests, {req_jsonl.stat().st_size/1e6:.2f} MB)...", flush=True)
-        file_name = upload_jsonl_file(req_jsonl, api_key)
-        print(f"  Uploaded as {file_name}", flush=True)
-
-        create_url = f"{BASE_URL}/v1beta/models/{model}:batchGenerateContent"
-        body = json.dumps({
-            "batch": {
-                "display_name": f"polarity-cards-{out_path.stem}",
-                "input_config": {"file_name": file_name},
-            }
-        }).encode("utf-8")
-        status, resp_body, _ = api_request("POST", create_url, api_key, body=body)
-        if status not in (200, 201):
-            raise RuntimeError(f"Batch create failed ({status}): {resp_body.decode('utf-8', 'replace')}")
-        job = json.loads(resp_body.decode("utf-8"))
-        job_name = job["name"]
-        state_file.write_text(json.dumps({
-            "job_name": job_name,
-            "file_name": file_name,
-            "key_to_ids": key_to_ids,
-        }))
-        print(f"Submitted batch job: {job_name}", flush=True)
-
-    # Poll until complete
-    poll_url = f"{BASE_URL}/v1beta/{job_name}"
-    while True:
-        status, resp_body, _ = api_request("GET", poll_url, api_key)
-        if status != 200:
-            print(f"  Poll error ({status}): {resp_body.decode('utf-8', 'replace')[:200]}", file=sys.stderr)
-            time.sleep(poll_interval)
-            continue
-        info = json.loads(resp_body.decode("utf-8"))
-        meta = info.get("metadata") or info
-        state_str = meta.get("state") or info.get("state") or ("JOB_STATE_SUCCEEDED" if info.get("done") else "RUNNING")
-        print(f"  Batch state: {state_str}", flush=True)
-        if info.get("done") or state_str in ("JOB_STATE_SUCCEEDED", "JOB_STATE_FAILED", "JOB_STATE_CANCELLED"):
-            if state_str == "JOB_STATE_FAILED" or info.get("error"):
-                raise RuntimeError(f"Batch failed: {json.dumps(info)[:500]}")
-            resp_obj = info.get("response") or info.get("dest") or meta.get("output") or {}
-            out_file = resp_obj.get("responsesFile") or resp_obj.get("fileName") or resp_obj.get("responses_file")
-            if not out_file:
-                raise RuntimeError(f"Could not find output file name in batch response: {json.dumps(info)[:600]}")
-            break
-        time.sleep(poll_interval)
-
-    # Download results JSONL
-    dl_url = f"{BASE_URL}/download/v1beta/{out_file}:download?alt=media"
-    print(f"Downloading batch output {out_file}...", flush=True)
-    status, raw, _ = api_request("GET", dl_url, api_key, timeout=300)
-    if status != 200:
-        raise RuntimeError(f"Download failed ({status}): {raw.decode('utf-8', 'replace')[:300]}")
-
-    saved, in_tok, out_tok = 0, 0, 0
-    with out_path.open("a", encoding="utf-8") as f:
-        for line in raw.decode("utf-8").splitlines():
-            if not line.strip():
-                continue
-            row = json.loads(line)
-            key = row.get("key")
-            resp = row.get("response") or {}
-            usage = resp.get("usageMetadata") or {}
-            in_tok += int(usage.get("promptTokenCount") or 0)
-            out_tok += int(usage.get("candidatesTokenCount") or 0) + int(usage.get("thoughtsTokenCount") or 0)
-            try:
-                text = resp["candidates"][0]["content"]["parts"][0]["text"]
-                cards = parse_card_list(text, key_to_ids.get(key, []))
-            except Exception:
-                cards = []
-            for c in cards:
-                f.write(json.dumps(c, ensure_ascii=False) + "\n")
-                saved += 1
-
-    r_in, r_out = MODEL_RATES.get(model, (0.25, 1.50))
-    cost_batch = 0.5 * (in_tok * r_in + out_tok * r_out) / 1e6
-    state_file.unlink(missing_ok=True)
-    print(f"\nBatch complete! Saved {saved} cards to {out_path}")
-    print(f"Tokens: {in_tok:,} in / {out_tok:,} out | Est. cost (50% off Batch): ${cost_batch:.4f}")
+    return list(collected.values()), in_tot, cached_tot, out_tot, len(chunk) - len(collected)
 
 
 def main():
-    ap = argparse.ArgumentParser(description="Generate Premise + Positive-Only Vibe Cards via Gemini API.")
+    ap = argparse.ArgumentParser(description="Generate Smart Search v2 structured cards via SubQ Savant 1.4.")
     ap.add_argument("--catalog", type=Path, required=True)
     ap.add_argument("--out", type=Path, required=True)
-    ap.add_argument("--model", default="gemini-3.1-flash-lite")
-    ap.add_argument("--mode", choices=["realtime", "batch"], default="realtime")
-    ap.add_argument("--chunk-size", type=int, default=5, help="Titles per prompt (default 5)")
-    ap.add_argument("--concurrency", type=int, default=8, help="Concurrent workers in realtime mode")
-    ap.add_argument("--limit", type=int, default=0, help="Optional cap on titles to process (0 = all)")
-    ap.add_argument("--poll-interval", type=int, default=20, help="Batch poll interval in seconds")
-    ap.add_argument("--allow-thinking", action="store_true", help="Keep thinking tokens enabled (not recommended)")
-    ap.add_argument("--vertex", action="store_true", help="Use Vertex AI Express endpoint (aiplatform.googleapis.com)")
+    ap.add_argument("--model", default="subq-savant-1.4")
+    ap.add_argument("--key-file", type=Path, default=None, help="Path to SubQ API key file (or set SUBQ_API_KEY_FILE)")
+    ap.add_argument("--chunk-size", type=int, default=5)
+    ap.add_argument("--concurrency", type=int, default=8, help="Max concurrent requests (clamped <= 8 for single-org ToS)")
+    ap.add_argument("--limit", type=int, default=0)
+    ap.add_argument("--compact", action="store_true", help="Compact prompt for mid-tier titles")
+    ap.add_argument("--tail", action="store_true", help="8-field high-throughput tail schema (Wikidata fills cast/dir/studio)")
+    ap.add_argument("--reasoning-effort", default="low", choices=["minimal", "low", "medium"], help="SubQ reasoning_effort")
+    ap.add_argument("--stage", default="cards_savant")
+    ap.add_argument("--budget-cap", type=float, default=14.50)
+    ap.add_argument("--ledger", type=Path, default=DEFAULT_LEDGER_PATH)
     args = ap.parse_args()
 
-    api_key = os.environ.get("GEMINI_API_KEY", "").strip()
-    if not api_key:
-        sys.exit("Error: set GEMINI_API_KEY in your environment before running.")
-
+    # Enforce <= 8 single-org concurrency ceiling
+    conc = max(1, min(8, args.concurrency))
+    api_key = load_subq_api_key(args.key_file)
+    ledger = BudgetLedger(args.ledger, cap_usd=args.budget_cap)
     done = load_done_ids(args.out)
-    pending = []
+
+    pending: List[dict] = []
     with args.catalog.open("r", encoding="utf-8") as f:
         for line in f:
             line = line.strip()
             if not line:
                 continue
             obj = json.loads(line)
-            if obj["id"] not in done:
-                pending.append(obj)
-                if args.limit and len(pending) >= args.limit:
-                    break
+            if obj["id"] in done:
+                continue
+            pending.append(obj)
+            if args.limit and len(pending) >= args.limit:
+                break
 
-    print(f"Catalog: {args.catalog} | already done: {len(done)} | pending: {len(pending)} | model: {args.model} ({args.mode})")
+    print(
+        f"Cards v2 (SubQ) | catalog={args.catalog} | model={args.model} | done={len(done):,} | "
+        f"pending={len(pending):,} | chunk={args.chunk_size} | conc={conc} | "
+        f"ledger=${ledger.total_usd():.3f}/${args.budget_cap:.2f}",
+        flush=True,
+    )
     if not pending:
         print("Nothing to do!")
         return
 
     args.out.parent.mkdir(parents=True, exist_ok=True)
-    if args.mode == "realtime":
-        run_realtime(
-            pending, args.out, api_key, args.model,
-            args.chunk_size, args.concurrency, not args.allow_thinking,
-            vertex=args.vertex,
-        )
-    else:
-        run_batch(
-            pending, args.out, api_key, args.model,
-            args.chunk_size, not args.allow_thinking, args.poll_interval,
-        )
+    chunks = [pending[i:i + args.chunk_size] for i in range(0, len(pending), args.chunk_size)]
+
+    lock = threading.Lock()
+    stats = {"ok": 0, "err": 0, "in": 0, "cached": 0, "out": 0}
+    stop_event = threading.Event()
+    stop_reason: List[str] = []
+    t0 = time.perf_counter()
+
+    def worker(chunk: List[dict]):
+        if stop_event.is_set():
+            return
+        try:
+            cards, in_t, cached_t, out_t, failed = process_chunk_with_retry(
+                chunk, args.model, api_key, ledger, args.stage,
+                compact=args.compact, tail=args.tail, reasoning_effort=args.reasoning_effort,
+            )
+        except (BudgetExceededError, InsufficientCreditError) as exc:
+            if not stop_event.is_set():
+                stop_event.set()
+                stop_reason.append(str(exc))
+                print(f"\n[STOP] {exc}", file=sys.stderr, flush=True)
+            return
+        with lock:
+            stats["ok"] += len(cards)
+            stats["err"] += failed
+            stats["in"] += in_t
+            stats["cached"] += cached_t
+            stats["out"] += out_t
+            if cards:
+                with args.out.open("a", encoding="utf-8") as f:
+                    for c in cards:
+                        f.write(json.dumps(c, ensure_ascii=False) + "\n")
+
+    with concurrent.futures.ThreadPoolExecutor(max_workers=conc) as ex:
+        futs = [ex.submit(worker, ch) for ch in chunks]
+        done_chunks = 0
+        for fut in concurrent.futures.as_completed(futs):
+            fut.result()
+            done_chunks += 1
+            if done_chunks % 20 == 0 or done_chunks == len(chunks):
+                elapsed = time.perf_counter() - t0
+                rate = stats["ok"] / max(elapsed, 0.1)
+                print(
+                    f"  Progress: {done_chunks}/{len(chunks)} chunks | ok={stats['ok']:,} err={stats['err']} | "
+                    f"{rate:.1f} cards/s | tok={stats['in']:,}in({stats['cached']:,}cached)/{stats['out']:,}out | "
+                    f"ledger=${ledger.total_usd():.3f}",
+                    flush=True,
+                )
+
+    print(
+        f"\nCards v2 complete in {time.perf_counter()-t0:.1f}s | saved={stats['ok']:,} err={stats['err']} | "
+        f"ledger=${ledger.total_usd():.3f}",
+        flush=True,
+    )
+    if stop_reason:
+        sys.exit(2)
 
 
 if __name__ == "__main__":

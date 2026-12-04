@@ -2,14 +2,40 @@
 //! redirects, retry a link that isn't ready, spot placeholder clips). Each step
 //! goes to the player's loading screen as a `player://probe` event; the events
 //! name hosts only, never the rest of a link.
+//!
+//! `polar_addon::probe` memoizes successful probes for 45 s so `prepare()` reuses
+//! `stream_ready()` results in 0 ms; this layer adds singleflight coalescing across
+//! concurrent `stream_ready()` calls for the same `(url, headers)`.
 
 use std::collections::HashMap;
+use std::sync::{Arc, Mutex, OnceLock, Weak};
 
 use polar_addon::probe::{self, ProbeEvent, Readiness};
 use serde::Serialize;
 use tauri::{AppHandle, Emitter};
+use tokio::sync::OnceCell;
 
 use crate::commands::CmdError;
+use crate::locks::Locked;
+
+#[derive(Hash, PartialEq, Eq, Clone)]
+struct ReadyKey {
+    url: String,
+    headers: Vec<(String, String)>,
+}
+
+impl ReadyKey {
+    fn new(url: &str, headers: &[(String, String)]) -> Self {
+        let mut sorted = headers.to_vec();
+        sorted.sort();
+        Self { url: url.to_owned(), headers: sorted }
+    }
+}
+
+fn inflight_ready() -> &'static Mutex<HashMap<ReadyKey, Weak<OnceCell<Readiness>>>> {
+    static INFLIGHT: OnceLock<Mutex<HashMap<ReadyKey, Weak<OnceCell<Readiness>>>>> = OnceLock::new();
+    INFLIGHT.get_or_init(|| Mutex::new(HashMap::new()))
+}
 
 #[derive(Serialize, Clone)]
 struct Step<'a> {
@@ -59,10 +85,39 @@ pub async fn stream_probe(
 
 /// Whether a source's link would start now (#21): one look ahead of time, for the source lists.
 /// The same first request pressing Play makes; no retries, a short deadline.
+/// Coalesces concurrent checks for the same `(url, headers)` and populates `polar_addon::probe`'s
+/// 45 s cache so pressing Play reuses the resolved CDN URL in 0 ms.
 #[tauri::command]
 pub async fn stream_ready(url: String, headers: Option<HashMap<String, String>>) -> Readiness {
     if !polar_player::allow::is_web_url(&url) {
         return Readiness::Unchecked;
     }
-    probe::readiness(&url, polar_player::headers::playback_headers(&headers.unwrap_or_default())).await
+    let headers = polar_player::headers::playback_headers(&headers.unwrap_or_default());
+    let key = ReadyKey::new(&url, &headers);
+    let cell = {
+        let mut map = inflight_ready().locked();
+        if let Some(existing) = map.get(&key).and_then(Weak::upgrade) {
+            existing
+        } else {
+            if map.len() >= 128 {
+                map.retain(|_, w| w.strong_count() > 0);
+            }
+            let created = Arc::new(OnceCell::new());
+            map.insert(key.clone(), Arc::downgrade(&created));
+            created
+        }
+    };
+    let result = cell
+        .get_or_init(|| async move { probe::readiness(&url, headers).await })
+        .await
+        .clone();
+    {
+        let mut map = inflight_ready().locked();
+        if let Some(weak) = map.get(&key) {
+            if weak.strong_count() <= 1 && weak.as_ptr() == Arc::as_ptr(&cell) {
+                map.remove(&key);
+            }
+        }
+    }
+    result
 }

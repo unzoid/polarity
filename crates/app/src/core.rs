@@ -13,7 +13,7 @@ use polar_index::{IndexError, Indexer, PersonHit, SmartSearch};
 use polar_library::keychain::Chunked;
 use polar_library::moved;
 use polar_library::saver::{write_atomic, Saver};
-use polar_library::vault::{Place, Vault};
+use polar_library::vault::{Place, Secrets, Vault};
 use polar_library::{LibraryItem, Progress};
 
 use crate::account::AccountState;
@@ -135,9 +135,14 @@ impl AppCore {
         let tracker_secrets = secrets.clone();
         let vault_lock = Arc::new(Mutex::new(()));
         let (vault, loaded_secrets) = {
-            let file = serde_json::to_value(&store.data).unwrap_or_default();
+            let in_file = extract_secrets(&store.data);
             let _guard = vault_lock.locked();
-            Vault::open_with_public(Chunked::new(secrets, MAX_SECRET_ENTRY), &file, BUNDLED_ADDONS)
+            Vault::open_secrets(
+                Chunked::new(secrets, MAX_SECRET_ENTRY),
+                store.data.secrets_in_keychain,
+                in_file,
+                BUNDLED_ADDONS,
+            )
         };
         store.data.fill_secrets(&loaded_secrets);
 
@@ -241,36 +246,64 @@ impl AppCore {
         let Some(space) = store.data.space() else {
             return Vec::new();
         };
-        let watched_frac = store.data.settings.watched_fraction();
-        let mut activity = space.continue_watching(watched_frac);
-        activity.extend(space.watch_history(watched_frac));
-        activity.sort_by_key(|p| std::cmp::Reverse(p.updated_at));
-
-        let mut saved: Vec<&LibraryItem> = space.library.values().collect();
-        saved.sort_by_key(|l| std::cmp::Reverse(l.added_at));
-
-        let mut seen = std::collections::HashSet::new();
-        let mut seeds = Vec::with_capacity(2);
-        for p in activity {
-            if seen.insert(p.meta_id.clone()) {
-                seeds.push(Seed { content_type: p.ty, id: p.meta_id, name: p.name, source: SeedSource::Watched });
-                if seeds.len() == 2 {
-                    return seeds;
+        // Find top 2 most recent distinct meta_ids from progress without cloning/sorting the whole space.
+        let mut best_prog: Vec<&Progress> = Vec::with_capacity(2);
+        for p in space.progress.values() {
+            if p.position <= 30.0 {
+                continue;
+            }
+            if let Some(slot) = best_prog.iter_mut().find(|x| x.meta_id == p.meta_id) {
+                if p.updated_at > slot.updated_at {
+                    *slot = p;
+                }
+            } else if best_prog.len() < 2 {
+                best_prog.push(p);
+            } else if let Some((min_idx, min_p)) =
+                best_prog.iter().enumerate().min_by_key(|(_, x)| x.updated_at)
+            {
+                if p.updated_at > min_p.updated_at {
+                    best_prog[min_idx] = p;
                 }
             }
         }
-        for l in saved {
-            if seen.insert(l.id.clone()) {
-                seeds.push(Seed {
-                    content_type: l.ty.clone(),
-                    id: l.id.clone(),
-                    name: l.name.clone(),
-                    source: SeedSource::Saved,
-                });
-                if seeds.len() == 2 {
-                    return seeds;
+        best_prog.sort_by_key(|p| std::cmp::Reverse(p.updated_at));
+
+        let mut seeds: Vec<Seed> = best_prog
+            .into_iter()
+            .map(|p| Seed {
+                content_type: p.ty.clone(),
+                id: p.meta_id.clone(),
+                name: p.name.clone(),
+                source: SeedSource::Watched,
+            })
+            .collect();
+        if seeds.len() == 2 {
+            return seeds;
+        }
+
+        // Fill remaining slots (at most 2) from library items newest by added_at.
+        let need = 2 - seeds.len();
+        let mut best_lib: Vec<&LibraryItem> = Vec::with_capacity(need);
+        for l in space.library.values() {
+            if seeds.iter().any(|s| s.id == l.id) {
+                continue;
+            }
+            if best_lib.len() < need {
+                best_lib.push(l);
+            } else if let Some((min_idx, min_l)) = best_lib.iter().enumerate().min_by_key(|(_, x)| x.added_at) {
+                if l.added_at > min_l.added_at {
+                    best_lib[min_idx] = l;
                 }
             }
+        }
+        best_lib.sort_by_key(|l| std::cmp::Reverse(l.added_at));
+        for l in best_lib {
+            seeds.push(Seed {
+                content_type: l.ty.clone(),
+                id: l.id.clone(),
+                name: l.name.clone(),
+                source: SeedSource::Saved,
+            });
         }
         seeds
     }
@@ -302,6 +335,32 @@ impl AppCore {
             series: series.unwrap_or_default(),
             people: people.unwrap_or_default(),
         })
+    }
+
+    pub async fn smart_search_v2(&self, req: &polar_index::SmartSearchRequest) -> polar_index::SmartSearchOutput {
+        self.smart_search.search_request(req).await
+    }
+
+    /// Hydrates up to 24 smart-search hits in bounded parallel (`buffer_unordered(8)`)
+    /// using `MetaMask::Display` so artwork, IMDb ratings, and certifications upgrade in-place.
+    pub async fn hydrate_smart_hits(&self, items: Vec<(String, String)>) -> Vec<MetaPreview> {
+        use futures::stream::{self, StreamExt};
+        let idx = self.indexer();
+        stream::iter(items.into_iter().take(24))
+            .map(move |(id, media_type)| {
+                let idx = idx.clone();
+                async move {
+                    if !id.starts_with("tt") {
+                        return None;
+                    }
+                    let ty = if media_type == "movie" { "movie" } else { "series" };
+                    idx.meta_with(ty, &id, polar_index::MetaMask::Display).await.ok().map(|m| m.preview)
+                }
+            })
+            .buffer_unordered(8)
+            .filter_map(|x| async move { x })
+            .collect()
+            .await
     }
 
     pub async fn meta(&self, kind: &str, id: &str) -> Result<Meta, AppError> {
@@ -406,8 +465,24 @@ impl AppCore {
     }
 
     pub async fn skip_segments(&self, video_id: &str) -> Result<Segments, AppError> {
-        let base = self.introdb.segments(video_id).await.unwrap_or_default();
-        Ok(self.merge_aniskip_segments(video_id, base).await)
+        let (intro_res, mal_ep) = tokio::join!(self.introdb.segments(video_id), self.resolve_mal_episode(video_id));
+        let mut base = intro_res.unwrap_or_default();
+        if base.intro.is_some() && base.outro.is_some() && base.recap.is_some() {
+            return Ok(base);
+        }
+        if let Some((mal_id, episode)) = mal_ep {
+            let ani = self.aniskip.segments(mal_id, episode).await;
+            if base.intro.is_none() {
+                base.intro = ani.intro.map(|s| crate::introdb::Span { start: s.start, end: s.end });
+            }
+            if base.recap.is_none() {
+                base.recap = ani.recap.map(|s| crate::introdb::Span { start: s.start, end: s.end });
+            }
+            if base.outro.is_none() {
+                base.outro = ani.outro.map(|s| crate::introdb::Span { start: s.start, end: s.end });
+            }
+        }
+        Ok(base)
     }
 
     pub async fn seek_previews(&self, video_id: &str, duration_ms: u64) -> Result<Option<PreviewTrack>, AppError> {
@@ -533,6 +608,31 @@ impl AppCore {
         }
     }
 
+    /// Resets all progress entries for `meta_id` in a single atomic store update and UI event.
+    pub fn remove_from_continue_watching(&self, meta_id: &str) -> Result<bool, AppError> {
+        let ts = now();
+        let mut changed = false;
+        self.persist(|data| {
+            let space = data.space_mut();
+            let resets: Vec<Progress> = space
+                .progress_for(meta_id)
+                .into_iter()
+                .map(|mut p| {
+                    p.position = 0.0;
+                    p
+                })
+                .collect();
+            if !resets.is_empty() {
+                space.progress_save(resets, ts);
+                changed = true;
+            }
+        })?;
+        if changed {
+            self.events.emit(AppEvent::ProgressChanged { meta_id: meta_id.to_owned() });
+        }
+        Ok(changed)
+    }
+
     // --- Playlists ---
 
     fn active_space_id(&self) -> String {
@@ -587,6 +687,14 @@ impl AppCore {
             self.events.emit(AppEvent::PlaylistsChanged);
         }
         Ok(changed)
+    }
+
+    pub fn playlists_import_batch(&self, incoming: Vec<(String, Vec<PlaylistItem>)>) -> Result<u32, AppError> {
+        let (created, changed) = self.playlists.import_batch(&self.active_space_id(), incoming)?;
+        if changed {
+            self.events.emit(AppEvent::PlaylistsChanged);
+        }
+        Ok(created)
     }
 
     // --- Offline Downloads ---
@@ -742,11 +850,17 @@ impl AppCore {
         let acct = self.account_status();
         let dl = self.downloads_storage();
         let cache_bytes = self.cache_size_bytes();
-        let library_count = self.library().len();
-        let watching_count = self.continue_watching().len();
-        let history_count = self.watch_history().len();
-        let playlists_count = self.playlists().len();
-        let addons_count = self.addons().len();
+        let (library_count, watching_count, history_count, addons_count) = {
+            let store = self.store.locked();
+            let watched_frac = store.data.settings.watched_fraction();
+            let (lib, cw, hist) = store
+                .data
+                .space()
+                .map(|s| (s.library.len(), s.continue_watching(watched_frac).len(), s.watch_history(watched_frac).len()))
+                .unwrap_or((0, 0, 0));
+            (lib, cw, hist, store.data.addons.len())
+        };
+        let playlists_count = self.playlists.count(&self.active_space_id());
         let trackers_linked: Vec<&str> =
             self.trackers_status().into_iter().filter(|t| t.linked).map(|t| t.service.display_name()).collect();
         let secrets_place = match self.secrets_place() {
@@ -800,24 +914,72 @@ fn dir_size_bytes(path: &std::path::Path) -> u64 {
     total
 }
 
+/// Extracts only the non-public secrets stored in `Data` (the 4 API keys and non-bundled add-on URLs)
+/// directly into `polar_library::vault::Secrets`, completely eliminating `serde_json::Value` DOM allocation.
+fn extract_secrets(data: &Data) -> Secrets {
+    let mut secrets = Secrets::default();
+    for (field, value) in [
+        ("tmdbKey", data.settings.tmdb_key.as_deref()),
+        ("seekrKey", data.settings.seekr_key.as_deref()),
+        ("mdblistKey", data.settings.mdblist_key.as_deref()),
+        ("omdbKey", data.settings.omdb_key.as_deref()),
+    ] {
+        if let Some(key) = value {
+            if !key.is_empty() {
+                secrets.keys.insert(field.into(), key.into());
+            }
+        }
+    }
+    if !data.addons.is_empty() {
+        let mut seen: HashMap<&str, usize> = HashMap::with_capacity(data.addons.len());
+        for addon in &data.addons {
+            let n = seen.entry(addon.manifest.id.as_str()).or_default();
+            let idx = *n;
+            *n += 1;
+            let url = addon.manifest_url.as_str();
+            if !url.is_empty() && !BUNDLED_ADDONS.contains(&url) {
+                secrets.addons.insert(format!("{}#{idx}", addon.manifest.id), url.into());
+            }
+        }
+    }
+    secrets
+}
+
 fn spawn_saver(
     store: Arc<Mutex<Store>>,
     vault: Arc<Mutex<Vault<ArcSecretStore>>>,
     vault_lock: Arc<Mutex<()>>,
 ) -> Saver {
     Saver::spawn(SAVE_DELAY, move || {
-        let (path, data) = {
+        let (path, mut data) = {
             let store = store.locked();
             (store.path().to_owned(), store.clone_data()?)
         };
-        let mut file = serde_json::to_value(&data).map_err(|e| e.to_string())?;
-        {
+        let secrets = extract_secrets(&data);
+        let plan = {
             let _guard = vault_lock.locked();
-            if let Err(e) = vault.locked().take(&mut file) {
-                tracing::warn!("keys and add-on links stay in polarity.json: {e}");
+            let mut v = vault.locked();
+            match v.sync_secrets(secrets) {
+                Ok(plan) => plan,
+                Err(e) => {
+                    tracing::warn!("keys and add-on links stay in polarity.json: {e}");
+                    polar_library::vault::TakePlan { strip: false, flag: false }
+                }
+            }
+        };
+        data.secrets_in_keychain = plan.flag;
+        if plan.strip {
+            data.settings.tmdb_key = None;
+            data.settings.seekr_key = None;
+            data.settings.mdblist_key = None;
+            data.settings.omdb_key = None;
+            for addon in &mut data.addons {
+                if !BUNDLED_ADDONS.contains(&addon.manifest_url.as_str()) {
+                    addon.manifest_url.clear();
+                }
             }
         }
-        let bytes = serde_json::to_vec(&file).map_err(|e| e.to_string())?;
+        let bytes = serde_json::to_vec(&data).map_err(|e| e.to_string())?;
         write_atomic(&path, &bytes).map_err(|e| {
             tracing::warn!("{} wasn't saved: {e}", path.display());
             e.to_string()

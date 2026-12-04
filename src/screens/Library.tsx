@@ -1,5 +1,5 @@
 import "../styles/screens.css";
-import { useMemo, useRef, useState, type ReactNode } from "react";
+import { memo, useCallback, useEffect, useMemo, useRef, useState, type FormEvent, type ReactNode, type SyntheticEvent } from "react";
 import { Selectable, SelectButton, TrashFlow, useSelection, type Selection } from "../components/library/Trash";
 import { buttonClass } from "../components/ui/Button";
 import { FilteredCollection } from "../components/library/CollectionFilters";
@@ -23,17 +23,21 @@ import {
   MAX_PLAYLISTS,
   deletePlaylist,
   deletePlaylists,
+  needsFacts,
+  readLibraryView,
   removeFromPlaylist,
   removeManyFromPlaylist,
   renamePlaylist,
   usePlaylists,
   useSavedEntries,
   useWatchedEntries,
+  type LibraryCollectionName,
   type PlaylistItem,
 } from "../lib/library";
 import { useLibrary, useWatchHistory } from "../lib/net";
 import { useRouter, type Route, useNavigation } from "../lib/router";
 import { progressFraction, progressItem } from "../lib/catalog";
+import type { LibraryItem, MetaPreview, Progress } from "../lib/types";
 import { EmptyScene } from "../components/ui/EmptyScene";
 import { EmptyState } from "../components/ui/EmptyState";
 import { PosterGrid } from "../components/title/PosterGrid";
@@ -58,10 +62,100 @@ export function Library() {
   );
 }
 
+const EMPTY_IDS: string[] = [];
+const EMPTY_DOWNLOADS: DownloadRecord[] = [];
+const GRID_INITIAL = 48;
+const GRID_STEP = 48;
+
+const progressPreviewCache = new WeakMap<Progress, MetaPreview>();
+function memoProgressItem(p: Progress): MetaPreview {
+  let hit = progressPreviewCache.get(p);
+  if (!hit) {
+    hit = progressItem(p);
+    progressPreviewCache.set(p, hit);
+  }
+  return hit;
+}
+
+/** Progressively reveals a large grid so opening Saved/Watched with 200+ titles doesn't mount every card on frame 0. */
+function useProgressiveLimit(items: readonly unknown[] | undefined) {
+  const [limit, setLimit] = useState(GRID_INITIAL);
+  const sentinelRef = useRef<HTMLDivElement>(null);
+  const total = items?.length ?? 0;
+
+  useEffect(() => {
+    setLimit(GRID_INITIAL);
+  }, [items]);
+
+  const hasMore = total > limit;
+  useEffect(() => {
+    if (!hasMore) return;
+    const el = sentinelRef.current;
+    if (!el || typeof IntersectionObserver === "undefined") {
+      setLimit(total);
+      return;
+    }
+    const io = new IntersectionObserver(
+      (entries) => {
+        if (entries.some((e) => e.isIntersecting)) setLimit((n) => Math.min(total, n + GRID_STEP));
+      },
+      { rootMargin: "400px 0px" },
+    );
+    io.observe(el);
+    return () => io.disconnect();
+  }, [hasMore, total]);
+
+  return { limit, hasMore, sentinelRef };
+}
+
+/**
+ * Only fetches per-title metadata (`useTitleFacts`) when the saved/active view, search, or filter-bar
+ * intent actually needs it, avoiding 100+ background `api.meta()` calls on default Saved/Watched views
+ * while still populating Genre & Year dropdowns as soon as the user reaches for `.library-filters`.
+ */
+function useCollectionFacts(collection: LibraryCollectionName) {
+  const [facts, setFacts] = useState(() => needsFacts(readLibraryView(collection)));
+  const timerRef = useRef<number | undefined>(undefined);
+
+  useEffect(() => () => window.clearTimeout(timerRef.current), []);
+
+  const onFilterIntentCapture = useCallback(
+    (e: SyntheticEvent<HTMLDivElement>) => {
+      if (facts) return;
+      const target = e.target;
+      if (target instanceof Element && target.closest(".library-filters")) setFacts(true);
+    },
+    [facts],
+  );
+
+  const onInputCapture = useCallback(
+    (e: FormEvent<HTMLDivElement>) => {
+      if (facts) return;
+      const target = e.target;
+      if (target instanceof HTMLInputElement && target.value.trim()) setFacts(true);
+    },
+    [facts],
+  );
+
+  const onInteractCapture = useCallback(() => {
+    if (facts) return;
+    window.clearTimeout(timerRef.current);
+    timerRef.current = window.setTimeout(() => {
+      if (needsFacts(readLibraryView(collection))) setFacts(true);
+    }, 0);
+  }, [facts, collection]);
+
+  return { facts, onFilterIntentCapture, onInputCapture, onInteractCapture };
+}
+
 /** Library's sub-pages go on the navigation stack, like Anime's. */
 function useOpen() {
   const { navigate } = useNavigation();
-  return (o: Open) => navigate(o.view === "playlist" ? { name: "playlist", id: o.id, fresh: o.fresh } : { name: "library-collection", view: o.view });
+  return useCallback(
+    (o: Open) =>
+      navigate(o.view === "playlist" ? { name: "playlist", id: o.id, fresh: o.fresh } : { name: "library-collection", view: o.view }),
+    [navigate],
+  );
 }
 
 /** One collection in full. */
@@ -111,43 +205,52 @@ function Overview({ onOpen }: { onOpen: (o: Open) => void }) {
   const watching = useWatching();
   const { data: downloads } = useDownloads();
   const playlists = usePlaylists();
-  const dl = downloads ?? [];
+  const dl = downloads ?? EMPTY_DOWNLOADS;
   const { data: recentFiles = [] } = useRecentFiles();
   const nothing = saved?.length === 0 && history?.length === 0 && playlists.length === 0 && dl.length === 0 && !recentFiles.length;
+
+  const openDownloads = useCallback(() => onOpen({ view: "downloads" }), [onOpen]);
+  const openWatched = useCallback(() => onOpen({ view: "watched" }), [onOpen]);
+  const openSaved = useCallback(() => onOpen({ view: "saved" }), [onOpen]);
+  const openPlaylists = useCallback(() => onOpen({ view: "playlists" }), [onOpen]);
+  const onCreatePlaylist = useCallback((id: string, fresh?: boolean) => onOpen({ view: "playlist", id, fresh: !!fresh }), [onOpen]);
+  const emptyAction = useMemo(() => ({ label: "Find Something to Watch", onClick: () => tab({ name: "home" }) }), [tab]);
+  const recentHistory = useMemo(() => history?.slice(0, 20), [history]);
+  const recentSaved = useMemo(() => saved?.slice(0, 20), [saved]);
 
   return (
     <>
       {/* The tab bar already says where this is: the heading is for screen readers only, as Discover's is. */}
       <h1 className="library-title">Library</h1>
-      <DownloadsPanel downloads={dl} onOpen={() => onOpen({ view: "downloads" })} />
+      <DownloadsPanel downloads={dl} onOpen={openDownloads} />
 
       {nothing && (
-        <EmptyScene art="shelf" title="Your library is empty" action={{ label: "Find Something to Watch", onClick: () => tab({ name: "home" }) }}>
+        <EmptyScene art="shelf" title="Your library is empty" action={emptyAction}>
           Titles you save, download, watch or put in a playlist gather here.
         </EmptyScene>
       )}
 
       <div className="rows library-rows">
-        {!!history?.length && (
-          <Row title="Recently Watched" onOpen={() => onOpen({ view: "watched" })}>
-            {history.slice(0, 20).map((p) => (
-              <PosterCard key={p.metaId} item={progressItem(p)} progress={progressFraction(p)} entry={p} />
+        {!!recentHistory?.length && (
+          <Row title="Recently Watched" onOpen={openWatched}>
+            {recentHistory.map((p) => (
+              <PosterCard key={p.metaId} item={memoProgressItem(p)} progress={progressFraction(p)} entry={p} />
             ))}
           </Row>
         )}
-        {!!saved?.length && (
-          <Row title="Saved" onOpen={() => onOpen({ view: "saved" })}>
-            {saved.slice(0, 20).map((item) => (
+        {!!recentSaved?.length && (
+          <Row title="Saved" onOpen={openSaved}>
+            {recentSaved.map((item) => (
               <PosterCard key={item.id} item={item} watching={watching.get(item.id)} />
             ))}
           </Row>
         )}
         {/* Always shown, so a first playlist can be started from here. */}
-        <Row title="Playlists" onOpen={() => onOpen({ view: "playlists" })}>
+        <Row title="Playlists" onOpen={openPlaylists}>
           {playlists.map((p) => (
             <PlaylistTile key={p.id} playlist={p} onOpen={() => onOpen({ view: "playlist", id: p.id, fresh: false })} />
           ))}
-          {playlists.length < MAX_PLAYLISTS && <NewPlaylistTile onCreate={(id, fresh) => onOpen({ view: "playlist", id, fresh: !!fresh })} />}
+          {playlists.length < MAX_PLAYLISTS && <NewPlaylistTile onCreate={onCreatePlaylist} />}
         </Row>
         {recentFiles.length > 0 && (
           <Row title="Recent Files" shape="landscape">
@@ -168,15 +271,24 @@ const count = (n: number, noun: string) => `${n} ${noun}${n === 1 ? "" : "s"}`;
  * page, what's on this device inside it, or where downloads will show when
  * there are none yet.
  */
-function DownloadsPanel({ downloads, onOpen }: { downloads: DownloadRecord[]; onOpen: () => void }) {
-  const finished = downloads.filter((d) => d.state === "done");
-  const moving = downloads.length - finished.length;
-  const bytes = finished.reduce((n, d) => n + (d.total ?? d.received), 0);
-  const detail = moving
-    ? `${moving} downloading`
-    : finished.length
-      ? `${count(finished.length, "video")} · ${formatBytes(bytes)}`
-      : "Videos you download appear here.";
+const DownloadsPanel = memo(function DownloadsPanel({ downloads, onOpen }: { downloads: DownloadRecord[]; onOpen: () => void }) {
+  const { detail, visible } = useMemo(() => {
+    let finished = 0;
+    let bytes = 0;
+    for (const d of downloads) {
+      if (d.state === "done") {
+        finished += 1;
+        bytes += d.total ?? d.received;
+      }
+    }
+    const moving = downloads.length - finished;
+    const text = moving
+      ? `${moving} downloading`
+      : finished
+        ? `${count(finished, "video")} · ${formatBytes(bytes)}`
+        : "Videos you download appear here.";
+    return { detail: text, visible: downloads.slice(0, 16) };
+  }, [downloads]);
   return (
     <section className="library-panel">
       <button className="library-panel-head" onClick={onOpen}>
@@ -189,16 +301,16 @@ function DownloadsPanel({ downloads, onOpen }: { downloads: DownloadRecord[]; on
         </span>
         <ChevronRight size={20} className="library-panel-chevron" />
       </button>
-      {downloads.length > 0 && (
+      {visible.length > 0 && (
         <Row shape="landscape">
-          {downloads.slice(0, 16).map((d) => (
+          {visible.map((d) => (
             <DownloadCard key={d.id} d={d} onOpen={onOpen} />
           ))}
         </Row>
       )}
     </section>
   );
-}
+});
 
 /** The last tile among playlists: starts one and opens it with its name ready to type over. */
 /** A new playlist: on a phone its name is asked for first (NewPlaylistTray); elsewhere it opens ready to rename. */
@@ -226,11 +338,15 @@ function NewPlaylistTile({ onCreate }: { onCreate: (id: string, fresh?: boolean)
 }
 
 /** One download on the overview's shelf: plays when it's here, else opens Downloads. */
-function DownloadCard({ d, onOpen }: { d: DownloadRecord; onOpen: () => void }) {
+const DownloadCard = memo(function DownloadCard({ d, onOpen }: { d: DownloadRecord; onOpen: () => void }) {
   const play = usePlayDownload();
   const leaving = useLeaving(d.id);
   const primaryArt = d.thumbnail ?? d.background ?? d.poster;
-  const artFallbacks = [d.background, d.poster].filter((u): u is string => !!u && u !== primaryArt);
+  const artFallbacks = useMemo(
+    () => [d.background, d.poster].filter((u): u is string => !!u && u !== primaryArt),
+    [d.background, d.poster, primaryArt],
+  );
+  const handleClick = useCallback(() => (d.state === "done" ? play(d) : onOpen()), [d, play, onOpen]);
   return (
     <Card
       shape="landscape"
@@ -241,7 +357,7 @@ function DownloadCard({ d, onOpen }: { d: DownloadRecord; onOpen: () => void }) 
       title={d.name}
       detail={downloadLine(d)}
       data-leaving={leaving || undefined}
-      onClick={() => (d.state === "done" ? play(d) : onOpen())}
+      onClick={handleClick}
     >
       <div className="card-art-scrim" />
       <span className="download-card-state" data-state={d.state}>
@@ -249,23 +365,26 @@ function DownloadCard({ d, onOpen }: { d: DownloadRecord; onOpen: () => void }) 
       </span>
     </Card>
   );
-}
+});
 
 /**
  * A video file opened on this device (#204), kept here and never synced: plays from where it stopped,
  * with its folder's other videos as episodes. One that's gone says so; × takes it off the list.
  */
-function RecentFileCard({ file }: { file: RecentFile }) {
+const RecentFileCard = memo(function RecentFileCard({ file }: { file: RecentFile }) {
   const { navigate } = useNavigation();
   const [gone, setGone] = useState<string | null>(null);
   const fraction = file.duration > 0 ? file.position / file.duration : 0;
   const watched = fraction >= watchedFraction();
   const detail = gone ?? [formatBytes(file.size), watched ? "Watched" : fraction > 0.01 ? formatRemaining(file.position, file.duration) : ""].filter(Boolean).join(" · ");
-  const open = () =>
-    void playRecent(file.path).then(
-      (route) => route && navigate(route),
-      (e) => setGone(errorMessage(e)),
-    );
+  const open = useCallback(
+    () =>
+      void playRecent(file.path).then(
+        (route) => route && navigate(route),
+        (e) => setGone(errorMessage(e)),
+      ),
+    [file.path, navigate],
+  );
   return (
     <Card
       shape="landscape"
@@ -297,11 +416,14 @@ function RecentFileCard({ file }: { file: RecentFile }) {
       {!gone && !watched && fraction > 0.01 && <ProgressBar fraction={fraction} />}
     </Card>
   );
-}
+});
 
 function usePlayDownload() {
   const { navigate } = useNavigation();
-  return (d: DownloadRecord) => navigate({ name: "player", type: d.type, metaId: d.metaId, videoId: d.id, stream: localStream(d) });
+  return useCallback(
+    (d: DownloadRecord) => navigate({ name: "player", type: d.type, metaId: d.metaId, videoId: d.id, stream: localStream(d) }),
+    [navigate],
+  );
 }
 
 // --- A whole collection ----------------------------------------------------------------------
@@ -341,9 +463,50 @@ function useWatching(): ReadonlyMap<string, string> {
   return useMemo(() => new Map((data ?? []).map((p) => [p.metaId, p.videoId])), [data]);
 }
 
+const SavedPosterGrid = memo(function SavedPosterGrid({
+  items,
+  watching,
+}: {
+  items: LibraryItem[] | undefined;
+  watching: ReadonlyMap<string, string>;
+}) {
+  const { limit, hasMore, sentinelRef } = useProgressiveLimit(items);
+  const shown = items && items.length > limit ? items.slice(0, limit) : items;
+  return (
+    <>
+      <PosterGrid>
+        {shown?.map((item) => (
+          <PosterCard key={item.id} item={item} watching={watching.get(item.id)} />
+        ))}
+      </PosterGrid>
+      {hasMore && <div ref={sentinelRef} aria-hidden style={{ height: 1 }} />}
+    </>
+  );
+});
+
+const WatchedPosterGrid = memo(function WatchedPosterGrid({ items }: { items: Progress[] | undefined }) {
+  const { limit, hasMore, sentinelRef } = useProgressiveLimit(items);
+  const shown = items && items.length > limit ? items.slice(0, limit) : items;
+  return (
+    <>
+      <PosterGrid>
+        {shown?.map((p) => (
+          <PosterCard key={p.metaId} item={memoProgressItem(p)} progress={progressFraction(p)} entry={p} />
+        ))}
+      </PosterGrid>
+      {hasMore && <div ref={sentinelRef} aria-hidden style={{ height: 1 }} />}
+    </>
+  );
+});
+
 function Saved() {
-  const entries = useSavedEntries();
+  const { facts, onFilterIntentCapture, onInputCapture, onInteractCapture } = useCollectionFacts("saved");
+  const entries = useSavedEntries(facts);
   const watching = useWatching();
+  const renderGrid = useCallback(
+    (items: LibraryItem[] | undefined) => <SavedPosterGrid items={items} watching={watching} />,
+    [watching],
+  );
   if (entries?.length === 0)
     return (
       <EmptyScene art="shelf" title="Nothing saved yet">
@@ -351,20 +514,25 @@ function Saved() {
       </EmptyScene>
     );
   return (
-    <FilteredCollection collection="saved" title="Saved" entries={entries}>
-      {(items) => (
-        <PosterGrid>
-          {items?.map((item) => (
-            <PosterCard key={item.id} item={item} watching={watching.get(item.id)} />
-          ))}
-        </PosterGrid>
-      )}
-    </FilteredCollection>
+    <div
+      style={{ display: "contents" }}
+      onPointerOverCapture={onFilterIntentCapture}
+      onFocusCapture={onFilterIntentCapture}
+      onInputCapture={onInputCapture}
+      onClickCapture={onInteractCapture}
+      onKeyDownCapture={onInteractCapture}
+    >
+      <FilteredCollection collection="saved" title="Saved" entries={entries}>
+        {renderGrid}
+      </FilteredCollection>
+    </div>
   );
 }
 
 function WatchedGrid() {
-  const entries = useWatchedEntries();
+  const { facts, onFilterIntentCapture, onInputCapture, onInteractCapture } = useCollectionFacts("watched");
+  const entries = useWatchedEntries(facts);
+  const renderGrid = useCallback((items: Progress[] | undefined) => <WatchedPosterGrid items={items} />, []);
   if (entries?.length === 0)
     return (
       <EmptyScene art="tv" title="Nothing watched yet">
@@ -372,15 +540,18 @@ function WatchedGrid() {
       </EmptyScene>
     );
   return (
-    <FilteredCollection collection="watched" title="Watched" entries={entries}>
-      {(items) => (
-        <PosterGrid>
-          {items?.map((p) => (
-            <PosterCard key={p.metaId} item={progressItem(p)} progress={progressFraction(p)} entry={p} />
-          ))}
-        </PosterGrid>
-      )}
-    </FilteredCollection>
+    <div
+      style={{ display: "contents" }}
+      onPointerOverCapture={onFilterIntentCapture}
+      onFocusCapture={onFilterIntentCapture}
+      onInputCapture={onInputCapture}
+      onClickCapture={onInteractCapture}
+      onKeyDownCapture={onInteractCapture}
+    >
+      <FilteredCollection collection="watched" title="Watched" entries={entries}>
+        {renderGrid}
+      </FilteredCollection>
+    </div>
   );
 }
 
@@ -389,8 +560,10 @@ function WatchedGrid() {
 /** Every playlist, with Select to delete several at once (components/library/Trash.tsx). */
 function Playlists({ onBack, onOpen }: { onBack: () => void; onOpen: (id: string, isNew?: boolean) => void }) {
   const playlists = usePlaylists();
-  const selection = useSelection(playlists.map((p) => p.id));
+  const playlistIds = useMemo(() => playlists.map((p) => p.id), [playlists]);
+  const selection = useSelection(playlistIds);
   const scope = useRef<HTMLDivElement>(null);
+  const onCreate = useCallback((id: string, fresh?: boolean) => onOpen(id, !!fresh), [onOpen]);
   return (
     <CollectionPage
       title="Playlists"
@@ -407,7 +580,7 @@ function Playlists({ onBack, onOpen }: { onBack: () => void; onOpen: (id: string
               <PlaylistTile playlist={p} onOpen={() => onOpen(p.id)} />
             </Selectable>
           ))}
-          {playlists.length < MAX_PLAYLISTS && !selection.selecting && <NewPlaylistTile onCreate={(id, fresh) => onOpen(id, !!fresh)} />}
+          {playlists.length < MAX_PLAYLISTS && !selection.selecting && <NewPlaylistTile onCreate={onCreate} />}
         </PosterGrid>
       </div>
       <TrashFlow
@@ -426,7 +599,8 @@ function Playlists({ onBack, onOpen }: { onBack: () => void; onOpen: (id: string
 
 function PlaylistView({ id, fresh, onClose, backLabel }: { id: string; fresh: boolean; onClose: () => void; backLabel: string }) {
   const playlist = usePlaylists().find((p) => p.id === id);
-  const selection = useSelection(playlist?.items.map((i) => i.id) ?? []);
+  const itemIds = useMemo(() => playlist?.items.map((i) => i.id) ?? EMPTY_IDS, [playlist?.items]);
+  const selection = useSelection(itemIds);
   const scope = useRef<HTMLDivElement>(null);
   if (!playlist) return null;
   const n = playlist.items.length;
@@ -498,11 +672,20 @@ function PlaylistView({ id, fresh, onClose, backLabel }: { id: string; fresh: bo
   );
 }
 
-function PlaylistEntry({ playlistId, item, selection }: { playlistId: string; item: PlaylistItem; selection: Selection }) {
+const PlaylistEntry = memo(function PlaylistEntry({
+  playlistId,
+  item,
+  selection,
+}: {
+  playlistId: string;
+  item: PlaylistItem;
+  selection: Selection;
+}) {
   const shown = usePlaylistItem(item);
+  const fallbackItem = useMemo<MetaPreview>(() => ({ id: item.id, type: item.type, name: "" }), [item.id, item.type]);
   return (
     <Selectable id={item.id} label={shown?.name ?? "Title"} selection={selection} className="playlist-entry">
-      <PosterCard item={shown ?? { id: item.id, type: item.type, name: "" }} />
+      <PosterCard item={shown ?? fallbackItem} />
       {/* While selecting, the check stands where this was. */}
       {!selection.selecting && (
         <button
@@ -516,4 +699,4 @@ function PlaylistEntry({ playlistId, item, selection }: { playlistId: string; it
       )}
     </Selectable>
   );
-}
+});

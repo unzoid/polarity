@@ -321,7 +321,9 @@ let prefs: Prefs = {
   ...earlierCrop(stored),
   ...earlierDeband(stored),
 };
-const listeners = new Set<() => void>();
+const allListeners = new Set<() => void>();
+const keyListeners = new Map<keyof Prefs, Set<() => void>>();
+const PREF_KEYS = Object.keys(DEFAULTS) as (keyof Prefs)[];
 
 export const getPrefs = () => prefs;
 
@@ -402,13 +404,55 @@ export const SYNCED_PREFS = [
   "pageBackdropIntensity",
 ] as const satisfies readonly (keyof Prefs)[];
 
+const SYNCED_PREF_SET = new Set<keyof Prefs>(SYNCED_PREFS);
+
+/** Coalesces rapid pref writes (e.g. volume/intensity slider drags) into one localStorage write. */
+const PERSIST_DEBOUNCE_MS = 120;
+let persistTimer: ReturnType<typeof setTimeout> | undefined;
+let persistDirty = false;
+let flushHooked = false;
+
+export function flushPrefsStorage() {
+  if (!persistDirty) return;
+  persistDirty = false;
+  if (persistTimer !== undefined) {
+    clearTimeout(persistTimer);
+    persistTimer = undefined;
+  }
+  storeLocal(STORAGE, JSON.stringify(prefs));
+}
+
+function schedulePersist() {
+  persistDirty = true;
+  if (!flushHooked) {
+    flushHooked = true;
+    if (typeof window !== "undefined" && typeof window.addEventListener === "function") {
+      window.addEventListener("pagehide", flushPrefsStorage);
+    }
+    if (typeof document !== "undefined" && typeof document.addEventListener === "function") {
+      document.addEventListener("visibilitychange", () => {
+        if (document.visibilityState === "hidden") flushPrefsStorage();
+      });
+    }
+  }
+  if (persistTimer !== undefined) clearTimeout(persistTimer);
+  persistTimer = setTimeout(flushPrefsStorage, PERSIST_DEBOUNCE_MS);
+}
+
 export function setPrefs(patch: Partial<Prefs>, { quiet = false } = {}) {
   const keys = Object.keys(patch) as (keyof Prefs)[];
-  if (!keys.some((k) => prefs[k] !== patch[k])) return;
+  const changed: (keyof Prefs)[] = [];
+  for (const k of keys) {
+    if (prefs[k] !== patch[k]) changed.push(k);
+  }
+  if (!changed.length) return;
   prefs = { ...prefs, ...patch };
-  storeLocal(STORAGE, JSON.stringify(prefs));
-  listeners.forEach((l) => l());
-  if (!quiet && SYNCED_PREFS.some((k) => k in patch)) settingsChanged();
+  schedulePersist();
+  allListeners.forEach((l) => l());
+  for (const k of changed) {
+    keyListeners.get(k)?.forEach((l) => l());
+  }
+  if (!quiet && changed.some((k) => SYNCED_PREF_SET.has(k))) settingsChanged();
 }
 
 export const resetPrefs = () => setPrefs(DEFAULTS);
@@ -417,22 +461,58 @@ export const resetPrefs = () => setPrefs(DEFAULTS);
 export const PREF_DEFAULTS: Readonly<Prefs> = DEFAULTS;
 
 /** True once anything differs from the defaults. */
-export const prefsCustomized = (p: Prefs) => (Object.keys(DEFAULTS) as (keyof Prefs)[]).some((k) => p[k] !== DEFAULTS[k]);
+export const prefsCustomized = (p: Prefs) => PREF_KEYS.some((k) => p[k] !== DEFAULTS[k]);
 
 function subscribePrefs(listener: () => void) {
-  listeners.add(listener);
+  allListeners.add(listener);
   return () => {
-    listeners.delete(listener);
+    allListeners.delete(listener);
   };
 }
 
-export function usePrefs() {
-  return useSyncExternalStore(subscribePrefs, () => prefs);
+const noopSubscribe = () => () => {};
+const getUndefined = () => undefined;
+const keySubscribes = new Map<keyof Prefs, (listener: () => void) => () => void>();
+const keySnapshots = new Map<keyof Prefs, () => Prefs[keyof Prefs]>();
+
+function subscribeForKey(key: keyof Prefs): (listener: () => void) => () => void {
+  let sub = keySubscribes.get(key);
+  if (!sub) {
+    sub = (listener: () => void) => {
+      let set = keyListeners.get(key);
+      if (!set) keyListeners.set(key, (set = new Set()));
+      set.add(listener);
+      return () => {
+        const cur = keyListeners.get(key);
+        if (!cur) return;
+        cur.delete(listener);
+        if (cur.size === 0) keyListeners.delete(key);
+      };
+    };
+    keySubscribes.set(key, sub);
+  }
+  return sub;
 }
 
-/** Subscribe to a single pref key (or undefined to subscribe to nothing) so unrelated pref changes never re-render. */
+function snapshotForKey<K extends keyof Prefs>(key: K): () => Prefs[K] {
+  let snap = keySnapshots.get(key);
+  if (!snap) {
+    snap = () => prefs[key];
+    keySnapshots.set(key, snap);
+  }
+  return snap as () => Prefs[K];
+}
+
+export function usePrefs() {
+  return useSyncExternalStore(subscribePrefs, getPrefs);
+}
+
+/** Subscribe to a single pref key (or undefined to subscribe to nothing) so unrelated pref changes never wake or re-render. */
 export function usePref<K extends keyof Prefs>(key: K): Prefs[K];
 export function usePref<K extends keyof Prefs>(key: K | undefined): Prefs[K] | undefined;
 export function usePref<K extends keyof Prefs>(key: K | undefined): Prefs[K] | undefined {
-  return useSyncExternalStore(subscribePrefs, () => (key !== undefined ? prefs[key] : undefined));
+  return useSyncExternalStore(
+    key !== undefined ? subscribeForKey(key) : noopSubscribe,
+    key !== undefined ? snapshotForKey(key) : getUndefined,
+  );
 }

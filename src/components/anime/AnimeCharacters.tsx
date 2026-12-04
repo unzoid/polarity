@@ -1,6 +1,6 @@
 import { useState } from "react";
 import type { Anime } from "../../lib/anime";
-import { setPrefs, usePrefs } from "../../lib/settings";
+import { setPrefs, usePref } from "../../lib/settings";
 import { ChevronDown } from "../icons";
 import { Img } from "../Img";
 import { Segmented } from "../Segmented";
@@ -9,8 +9,7 @@ import { EmptyState } from "../ui/EmptyState";
 
 /** Characters with their voice actors (Japanese or English, your pick), folded away until asked for, then the staff. */
 export function AnimeCharacters({ anime }: { anime: Anime }) {
-  const prefs = usePrefs();
-  const lang = prefs.animeVoices;
+  const lang = usePref("animeVoices");
   const edges = anime.characters.edges;
   const staff = anime.staff.edges;
   const [actorsOpen, setActorsOpen] = useState(false);
@@ -34,7 +33,7 @@ export function AnimeCharacters({ anime }: { anime: Anime }) {
         </Chip>
       </div>
       <div id={`anime-cast-${anime.id}`} className="anime-cast-content" hidden={!actorsOpen}>
-        {edges.length > 0 && (
+        {actorsOpen && edges.length > 0 && (
           <>
             <div className="anime-episodes-bar">
               <span className="t-callout muted">Voices</span>
@@ -75,7 +74,7 @@ export function AnimeCharacters({ anime }: { anime: Anime }) {
             </div>
           </>
         )}
-        {staff.length > 0 && (
+        {actorsOpen && staff.length > 0 && (
           <>
             {edges.length > 0 && <h3 className="details-label anime-staff-label">Staff</h3>}
             <div className="anime-staff">

@@ -13,8 +13,9 @@ use serde_json::{json, Map, Value};
 
 use crate::avatars::normalize_avatar;
 use crate::progress_codec::{
-    from_library_row, from_link_row, from_playlist_row, from_progress_row, to_library_rows, to_link_row, to_pg_hex,
-    to_progress_rows, RemotePlaylist,
+    convert_library_pull_row, convert_link_pull_row, convert_playlist_pull_row, convert_progress_pull_row,
+    to_library_push_rows, to_link_push_row, to_pg_hex, to_progress_push_rows, LibraryPullRow, LinkPullRow,
+    PlaylistPullRow, PlaylistPushRow, ProgressPullRow, RemotePlaylist,
 };
 use crate::tv_sign_in::{normalize_tv_code, TvClaim, TvSignInRequest};
 use crate::AccountError;
@@ -26,6 +27,7 @@ const EVERY_EPISODE_TTL: Duration = Duration::from_secs(10 * 60);
 const LIBRARY_COLUMNS: &str = "meta_id,kind,added_at,updated_at,synced_at";
 const PROGRESS_COLUMNS: &str = "meta_id,kind,entries,updated_at,synced_at";
 const LINK_COLUMNS: &str = "anilist,canonical,mal,kitsu,deleted,updated_at,synced_at";
+const PLAYLIST_COLUMNS: &str = "id,name,items,deleted,updated_at,synced_at";
 const PROFILE_COLUMNS: &str = "id,name,avatar,position";
 const PROFILE_LOCK_COLUMNS: &str = "id,name,avatar,position,pin_hash,viewing_limit,viewing_hide_unrated";
 
@@ -177,12 +179,16 @@ pub struct PulledPlaylists {
 pub struct SupabaseClient {
     config: SupabaseConfig,
     http: reqwest::Client,
+    apikey_header: Option<HeaderValue>,
+    anon_auth_header: Option<HeaderValue>,
     every_episode_cache: Mutex<Option<(bool, Instant)>>,
 }
 
 impl SupabaseClient {
     pub fn new(config: SupabaseConfig, http: reqwest::Client) -> Self {
-        Self { config, http, every_episode_cache: Mutex::new(None) }
+        let apikey_header = HeaderValue::from_str(&config.publishable_key).ok();
+        let anon_auth_header = HeaderValue::from_str(&format!("Bearer {}", config.publishable_key)).ok();
+        Self { config, http, apikey_header, anon_auth_header, every_episode_cache: Mutex::new(None) }
     }
 
     pub fn config(&self) -> &SupabaseConfig {
@@ -190,18 +196,23 @@ impl SupabaseClient {
     }
 
     fn base_headers(&self, access_token: Option<&str>) -> Result<HeaderMap, AccountError> {
-        let mut h = HeaderMap::new();
-        h.insert(
-            "apikey",
-            HeaderValue::from_str(&self.config.publishable_key)
+        let mut h = HeaderMap::with_capacity(4);
+        let apikey = match &self.apikey_header {
+            Some(v) => v.clone(),
+            None => HeaderValue::from_str(&self.config.publishable_key)
                 .map_err(|e| AccountError::Unknown(format!("invalid publishable key: {e}")))?,
-        );
-        let bearer = access_token.unwrap_or(&self.config.publishable_key);
-        h.insert(
-            AUTHORIZATION,
-            HeaderValue::from_str(&format!("Bearer {bearer}"))
+        };
+        h.insert("apikey", apikey);
+        let auth = match access_token {
+            Some(tok) => HeaderValue::from_str(&format!("Bearer {tok}"))
                 .map_err(|e| AccountError::Unknown(format!("invalid auth header: {e}")))?,
-        );
+            None => match &self.anon_auth_header {
+                Some(v) => v.clone(),
+                None => HeaderValue::from_str(&format!("Bearer {}", self.config.publishable_key))
+                    .map_err(|e| AccountError::Unknown(format!("invalid auth header: {e}")))?,
+            },
+        };
+        h.insert(AUTHORIZATION, auth);
         h.insert(CONTENT_TYPE, HeaderValue::from_static("application/json"));
         Ok(h)
     }
@@ -588,9 +599,30 @@ impl SupabaseClient {
     ) -> Result<PulledSpace, AccountError> {
         let since = cursor.and_then(cursor_with_overlap);
         let (lib_res, prog_res, links_res) = tokio::join!(
-            self.pull_all(access_token, "library", "meta_id", profile_id, since.as_deref(), LIBRARY_COLUMNS),
-            self.pull_all(access_token, "progress", "meta_id", profile_id, since.as_deref(), PROGRESS_COLUMNS),
-            self.pull_all(access_token, "anime_links", "anilist", profile_id, since.as_deref(), LINK_COLUMNS),
+            self.pull_all_typed::<LibraryPullRow>(
+                access_token,
+                "library",
+                "meta_id",
+                profile_id,
+                since.as_deref(),
+                LIBRARY_COLUMNS,
+            ),
+            self.pull_all_typed::<ProgressPullRow>(
+                access_token,
+                "progress",
+                "meta_id",
+                profile_id,
+                since.as_deref(),
+                PROGRESS_COLUMNS,
+            ),
+            self.pull_all_typed::<LinkPullRow>(
+                access_token,
+                "anime_links",
+                "anilist",
+                profile_id,
+                since.as_deref(),
+                LINK_COLUMNS,
+            ),
         );
         let lib_rows = lib_res?;
         let prog_rows = prog_res?;
@@ -601,17 +633,28 @@ impl SupabaseClient {
         };
 
         let mut next_cursor = cursor.map(str::to_owned);
-        for r in lib_rows.iter().chain(prog_rows.iter()).chain(link_rows.iter().flatten()) {
-            if let Some(at) = r.get("synced_at").and_then(Value::as_str) {
+        let mut advance = |at: Option<&str>| {
+            if let Some(at) = at {
                 if next_cursor.as_deref().is_none_or(|cur| at > cur) {
                     next_cursor = Some(at.to_owned());
                 }
             }
+        };
+        for r in &lib_rows {
+            advance(r.synced_at.as_deref());
+        }
+        for r in &prog_rows {
+            advance(r.synced_at.as_deref());
+        }
+        if let Some(rows) = &link_rows {
+            for r in rows {
+                advance(r.synced_at.as_deref());
+            }
         }
 
-        let library = lib_rows.iter().filter_map(from_library_row).collect();
-        let progress = prog_rows.iter().filter_map(from_progress_row).flatten().collect();
-        let links = link_rows.map(|rows| rows.iter().filter_map(from_link_row).collect());
+        let library = lib_rows.into_iter().filter_map(convert_library_pull_row).collect();
+        let progress = prog_rows.into_iter().filter_map(convert_progress_pull_row).flatten().collect();
+        let links = link_rows.map(|rows| rows.into_iter().filter_map(convert_link_pull_row).collect());
 
         Ok(PulledSpace { library, progress, links, cursor: next_cursor })
     }
@@ -622,66 +665,87 @@ impl SupabaseClient {
         profile_id: &str,
         changes: &Changes,
     ) -> Result<PushSpaceResult, AccountError> {
-        let mut out = PushSpaceResult { links_supported: true, ..Default::default() };
+        let lib_fut = async {
+            if changes.library.is_empty() {
+                return Ok(None);
+            }
+            let lib_rows = to_library_push_rows(profile_id, &changes.library);
+            self.upsert_chunked(access_token, "library", "profile_id,meta_id", &lib_rows).await
+        };
 
-        let lib_rows = to_library_rows(profile_id, &changes.library);
-        self.upsert_chunked(access_token, "library", "profile_id,meta_id", &lib_rows, "library", &mut out).await?;
-
-        if !changes.progress.is_empty() {
+        let prog_fut = async {
+            if changes.progress.is_empty() {
+                return Ok((None, Vec::new()));
+            }
             let every_ep = self.server_keeps_every_episode(access_token).await;
-            let (prog_rows, unsent) = to_progress_rows(profile_id, &changes.progress, every_ep);
-            out.unsent_progress_metas = unsent;
-            self.upsert_chunked(access_token, "progress", "profile_id,meta_id", &prog_rows, "progress", &mut out)
-                .await?;
-        }
+            let (prog_rows, unsent) = to_progress_push_rows(profile_id, &changes.progress, every_ep);
+            let limit = self.upsert_chunked(access_token, "progress", "profile_id,meta_id", &prog_rows).await?;
+            Ok((limit, unsent))
+        };
 
-        if !changes.links.is_empty() {
-            let link_rows: Vec<Value> = changes.links.iter().map(|l| to_link_row(profile_id, l)).collect();
-            match self
-                .upsert_chunked(access_token, "anime_links", "profile_id,anilist", &link_rows, "links", &mut out)
-                .await
-            {
-                Ok(()) => {}
-                Err(AccountError::NotSetUp(_)) => out.links_supported = false,
-                Err(e) => return Err(e),
+        let links_fut = async {
+            if changes.links.is_empty() {
+                return Ok((true, None));
+            }
+            let link_rows: Vec<_> = changes.links.iter().map(|l| to_link_push_row(profile_id, l)).collect();
+            match self.upsert_chunked(access_token, "anime_links", "profile_id,anilist", &link_rows).await {
+                Ok(limit) => Ok((true, limit)),
+                Err(AccountError::NotSetUp(_)) => Ok((false, None)),
+                Err(e) => Err(e),
+            }
+        };
+
+        let (lib_res, prog_res, links_res) = tokio::join!(lib_fut, prog_fut, links_fut);
+
+        let mut out = PushSpaceResult { links_supported: true, ..Default::default() };
+        if let Some(err) = lib_res? {
+            out.limit_kinds.push("library");
+            if out.limit_error.is_none() {
+                out.limit_error = Some(err);
+            }
+        }
+        let (prog_limit, unsent) = prog_res?;
+        out.unsent_progress_metas = unsent;
+        if let Some(err) = prog_limit {
+            out.limit_kinds.push("progress");
+            if out.limit_error.is_none() {
+                out.limit_error = Some(err);
+            }
+        }
+        let (links_supported, links_limit) = links_res?;
+        out.links_supported = links_supported;
+        if let Some(err) = links_limit {
+            out.limit_kinds.push("links");
+            if out.limit_error.is_none() {
+                out.limit_error = Some(err);
             }
         }
 
         Ok(out)
     }
 
-    async fn upsert_chunked(
+    async fn upsert_chunked<T: Serialize>(
         &self,
         access_token: &str,
         table: &str,
         on_conflict: &str,
-        rows: &[Value],
-        kind_name: &'static str,
-        out: &mut PushSpaceResult,
-    ) -> Result<(), AccountError> {
+        rows: &[T],
+    ) -> Result<Option<String>, AccountError> {
+        if rows.is_empty() {
+            return Ok(None);
+        }
+        let url = format!("{}/rest/v1/{}?on_conflict={}", self.config.url, table, urlencoding::encode(on_conflict));
         for chunk in rows.chunks(500) {
-            let url = format!("{}/rest/v1/{}?on_conflict={}", self.config.url, table, urlencoding::encode(on_conflict));
             let res = self
-                .pg_post_json(
-                    access_token,
-                    &url,
-                    &Value::Array(chunk.to_vec()),
-                    "resolution=merge-duplicates,return=minimal",
-                )
+                .pg_post_json(access_token, &url, chunk, "resolution=merge-duplicates,return=minimal")
                 .await;
             match res {
                 Ok(_) => {}
-                Err(e) if e.is_limit() => {
-                    out.limit_kinds.push(kind_name);
-                    if out.limit_error.is_none() {
-                        out.limit_error = Some(e.to_string());
-                    }
-                    break;
-                }
+                Err(e) if e.is_limit() => return Ok(Some(e.to_string())),
                 Err(e) => return Err(e),
             }
         }
-        Ok(())
+        Ok(None)
     }
 
     // --- Settings Document (/rest/v1/profile_settings) -----------------------
@@ -739,16 +803,25 @@ impl SupabaseClient {
         cursor: Option<&str>,
     ) -> Result<PulledPlaylists, AccountError> {
         let since = cursor.and_then(cursor_with_overlap);
-        let rows = self.pull_all(access_token, "playlists", "id", profile_id, since.as_deref(), "*").await?;
+        let rows = self
+            .pull_all_typed::<PlaylistPullRow>(
+                access_token,
+                "playlists",
+                "id",
+                profile_id,
+                since.as_deref(),
+                PLAYLIST_COLUMNS,
+            )
+            .await?;
         let mut next_cursor = cursor.map(str::to_owned);
         for r in &rows {
-            if let Some(at) = r.get("synced_at").and_then(Value::as_str) {
+            if let Some(at) = r.synced_at.as_deref() {
                 if next_cursor.as_deref().is_none_or(|cur| at > cur) {
                     next_cursor = Some(at.to_owned());
                 }
             }
         }
-        let playlists = rows.iter().filter_map(from_playlist_row).collect();
+        let playlists = rows.into_iter().filter_map(convert_playlist_pull_row).collect();
         Ok(PulledPlaylists { playlists, cursor: next_cursor })
     }
 
@@ -758,28 +831,24 @@ impl SupabaseClient {
         profile_id: &str,
         playlists: &[RemotePlaylist],
     ) -> Result<(), AccountError> {
-        let rows: Vec<Value> = playlists
+        if playlists.is_empty() {
+            return Ok(());
+        }
+        let rows: Vec<PlaylistPushRow<'_>> = playlists
             .iter()
-            .map(|p| {
-                json!({
-                    "id": p.id,
-                    "profile_id": profile_id,
-                    "name": p.name,
-                    "items": to_pg_hex(&p.items),
-                    "deleted": p.deleted,
-                    "updated_at": p.updated_at,
-                })
+            .map(|p| PlaylistPushRow {
+                id: &p.id,
+                profile_id,
+                name: &p.name,
+                items: to_pg_hex(&p.items),
+                deleted: p.deleted,
+                updated_at: p.updated_at,
             })
             .collect();
+        let url = format!("{}/rest/v1/playlists?on_conflict=id", self.config.url);
         for chunk in rows.chunks(200) {
-            let url = format!("{}/rest/v1/playlists?on_conflict=id", self.config.url);
             let _ = self
-                .pg_post_json(
-                    access_token,
-                    &url,
-                    &Value::Array(chunk.to_vec()),
-                    "resolution=merge-duplicates,return=minimal",
-                )
+                .pg_post_json(access_token, &url, chunk, "resolution=merge-duplicates,return=minimal")
                 .await?;
         }
         Ok(())
@@ -931,7 +1000,7 @@ impl SupabaseClient {
 
     // --- Low-level PostgREST helpers -----------------------------------------
 
-    async fn pull_all(
+    async fn pull_all_typed<T: serde::de::DeserializeOwned>(
         &self,
         access_token: &str,
         table: &str,
@@ -939,25 +1008,24 @@ impl SupabaseClient {
         profile_id: &str,
         since: Option<&str>,
         columns: &str,
-    ) -> Result<Vec<Value>, AccountError> {
+    ) -> Result<Vec<T>, AccountError> {
+        let mut url = format!(
+            "{}/rest/v1/{}?select={}&profile_id=eq.{}&order=synced_at.asc,{}.asc",
+            self.config.url,
+            table,
+            urlencoding::encode(columns),
+            urlencoding::encode(profile_id),
+            urlencoding::encode(key),
+        );
+        if let Some(s) = since {
+            url.push_str("&synced_at=gt.");
+            url.push_str(&urlencoding::encode(s));
+        }
         let mut out = Vec::new();
         let mut from = 0usize;
         loop {
-            let mut url = format!(
-                "{}/rest/v1/{}?select={}&profile_id=eq.{}&order=synced_at.asc,{}.asc",
-                self.config.url,
-                table,
-                urlencoding::encode(columns),
-                urlencoding::encode(profile_id),
-                urlencoding::encode(key),
-            );
-            if let Some(s) = since {
-                url.push_str("&synced_at=gt.");
-                url.push_str(&urlencoding::encode(s));
-            }
             let range = format!("{}-{}", from, from + PAGE_SIZE - 1);
-            let val = self.pg_get_json(access_token, &url, Some(&range)).await?;
-            let page = val.as_array().cloned().unwrap_or_default();
+            let page: Vec<T> = self.pg_get_typed(access_token, &url, Some(&range)).await?;
             let count = page.len();
             out.extend(page);
             if count < PAGE_SIZE {
@@ -965,6 +1033,27 @@ impl SupabaseClient {
             }
             from += PAGE_SIZE;
         }
+    }
+
+    async fn pg_get_typed<T: serde::de::DeserializeOwned + Default>(
+        &self,
+        access_token: &str,
+        url: &str,
+        range: Option<&str>,
+    ) -> Result<T, AccountError> {
+        let mut headers = self.base_headers(Some(access_token))?;
+        if let Some(r) = range {
+            headers.insert("Range-Unit", HeaderValue::from_static("items"));
+            headers.insert("Range", HeaderValue::from_str(r).map_err(|e| AccountError::Unknown(e.to_string()))?);
+        }
+        let resp = self
+            .http
+            .get(url)
+            .headers(headers)
+            .send()
+            .await
+            .map_err(|_| AccountError::Network("Can't reach the server. Check your connection.".into()))?;
+        parse_pg_response_typed(resp).await
     }
 
     async fn pg_get_json(&self, access_token: &str, url: &str, range: Option<&str>) -> Result<Value, AccountError> {
@@ -983,11 +1072,11 @@ impl SupabaseClient {
         parse_pg_response(resp).await
     }
 
-    async fn pg_post_json(
+    async fn pg_post_json<T: Serialize + ?Sized>(
         &self,
         access_token: &str,
         url: &str,
-        body: &Value,
+        body: &T,
         prefer: &str,
     ) -> Result<Value, AccountError> {
         let mut headers = self.base_headers(Some(access_token))?;
@@ -1005,11 +1094,11 @@ impl SupabaseClient {
         parse_pg_response(resp).await
     }
 
-    async fn pg_patch_json(
+    async fn pg_patch_json<T: Serialize + ?Sized>(
         &self,
         access_token: &str,
         url: &str,
-        body: &Value,
+        body: &T,
         prefer: &str,
     ) -> Result<Value, AccountError> {
         let mut headers = self.base_headers(Some(access_token))?;
@@ -1136,6 +1225,21 @@ async fn parse_pg_response(resp: reqwest::Response) -> Result<Value, AccountErro
         return serde_json::from_str(&text).map_err(|e| AccountError::Unknown(e.to_string()));
     }
     let payload: Value = serde_json::from_str(&text).unwrap_or(Value::Null);
+    Err(map_pg_error(status, &payload))
+}
+
+async fn parse_pg_response_typed<T: serde::de::DeserializeOwned + Default>(
+    resp: reqwest::Response,
+) -> Result<T, AccountError> {
+    let status = resp.status().as_u16();
+    let bytes = resp.bytes().await.unwrap_or_default();
+    if (200..300).contains(&status) {
+        if bytes.iter().all(u8::is_ascii_whitespace) {
+            return Ok(T::default());
+        }
+        return serde_json::from_slice(&bytes).map_err(|e| AccountError::Unknown(e.to_string()));
+    }
+    let payload: Value = serde_json::from_slice(&bytes).unwrap_or(Value::Null);
     Err(map_pg_error(status, &payload))
 }
 

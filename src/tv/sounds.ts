@@ -1,4 +1,5 @@
 import { getPrefs, type SoundPack } from "../lib/settings";
+import { isNavHeld } from "./held";
 import { isTvMode } from "./tvMode";
 
 /**
@@ -17,16 +18,21 @@ export type Sound = "move" | "select" | "back" | "edge" | "startup";
 
 let ctx: AudioContext | null = null;
 let out: GainNode | null = null;
+let heldOut: GainNode | null = null;
 
 function audio() {
   if (!ctx) {
     ctx = new AudioContext();
     out = ctx.createGain();
     out.connect(ctx.destination);
+    // Single reusable attenuation node for held D-pad repeats (zero per-press GainNode churn).
+    heldOut = ctx.createGain();
+    heldOut.gain.value = 0.65;
+    heldOut.connect(out);
   }
   // Created before any user gesture, a context starts suspended.
   if (ctx.state === "suspended") void ctx.resume();
-  return { ctx, out: out! };
+  return { ctx, out: out!, heldOut: heldOut! };
 }
 
 // --- Synthesis ----------------------------------------------------------------
@@ -67,17 +73,29 @@ function biquad(buf: Float32Array, sr: number, type: FilterType, freq: number, q
 /** [frequency ratio, amplitude, decay time constant in seconds]. */
 type Mode = [ratio: number, amp: number, decay: number];
 
-/** A struck body: a sum of exponentially decaying partials. */
+/** A struck body: a sum of exponentially decaying partials (recurrence osc + decay). */
 function modes(buf: Float32Array, sr: number, f: number, partials: Mode[], { at = 0, amp = 1, attack = 0.0015 } = {}) {
   const start = Math.floor(at * sr);
+  const attackSamples = Math.max(1, Math.floor(attack * sr));
   for (const [ratio, a, decay] of partials) {
     const hz = f * ratio;
     if (hz >= sr / 2) continue;
+    const w = (2 * Math.PI * hz) / sr;
+    const k = 2 * Math.cos(w);
+    let y1 = Math.sin(-w);
+    let y2 = Math.sin(-2 * w);
+    const decayMul = Math.exp(-1 / (decay * sr));
+    let dec = 1;
+    const scale = amp * a;
     for (let i = start; i < buf.length; i++) {
-      const t = (i - start) / sr;
-      const env = Math.exp(-t / decay) * Math.min(1, t / attack);
-      if (env < 1e-4 && t > attack) break;
-      buf[i] += amp * a * env * Math.sin(2 * Math.PI * hz * t);
+      const n = i - start;
+      const env = n < attackSamples ? dec * (n / attackSamples) : dec;
+      if (dec < 1e-4 && n >= attackSamples) break;
+      const y = k * y1 - y2;
+      y2 = y1;
+      y1 = y;
+      buf[i] += scale * env * y;
+      dec *= decayMul;
     }
   }
 }
@@ -130,10 +148,6 @@ function glide(buf: Float32Array, sr: number, from: number, to: number, dur: num
   }
 }
 
-/** Rises along sine² (no click, no edge), then falls exponentially. */
-const swellEnv = (t: number, attack: number, decay: number) =>
-  t < attack ? Math.sin((Math.PI / 2) * (t / attack)) ** 2 : Math.exp(-(t - attack) / decay);
-
 /**
  * A soft, rounded tone: a sine and a quiet octave that swell in and fade.
  * `glide` starts the pitch that fraction flat (or sharp, if negative) and
@@ -146,89 +160,156 @@ function swell(
   { at = 0, amp = 1, attack = 0.01, decay = 0.1, octave = 0.15, octaveDecay = 1, glide = 0 } = {},
 ) {
   const start = Math.floor(at * sr);
+  const attackSamples = Math.max(1, Math.floor(attack * sr));
+  const halfPiOverAttack = (Math.PI / 2) / attackSamples;
   for (const [ratio, a, d] of [[1, 1, decay], [2, octave, decay * octaveDecay]]) {
     if (!a) continue;
-    let phase = 0;
-    for (let i = start; i < buf.length; i++) {
-      const t = (i - start) / sr;
-      const env = swellEnv(t, attack, d);
-      if (t > attack && env < 1e-4) break;
-      phase += (2 * Math.PI * f * ratio * (1 - glide * Math.exp(-t / 0.012))) / sr;
-      buf[i] += amp * a * env * Math.sin(phase);
-    }
-  }
-}
-
-/**
- * A slow pad note: two slightly detuned voices (so it breathes) with a few
- * soft harmonics, faded in, held and faded out. Sines by recurrence, since
- * the startup chime runs hundreds of thousands of samples per partial.
- */
-function pad(
-  buf: Float32Array,
-  sr: number,
-  f: number,
-  { at = 0, amp = 1, attack = 1, hold = 0, release = 1.5, detune = 5, partials = [[1, 1], [2, 0.16], [3, 0.04]] } = {},
-) {
-  const start = Math.floor(at * sr);
-  const end = Math.min(buf.length, start + Math.floor((attack + hold + release) * sr));
-  // One envelope, shared by every voice and partial.
-  const env = new Float32Array(Math.max(0, end - start));
-  for (let i = 0; i < env.length; i++) {
-    const t = i / sr;
-    env[i] =
-      0.5 *
-      amp *
-      (t < attack
-        ? Math.sin((Math.PI / 2) * (t / attack)) ** 2
-        : t < attack + hold
-          ? 1
-          : Math.cos((Math.PI / 2) * Math.min(1, (t - attack - hold) / release)) ** 2);
-  }
-  for (const cents of [-detune, detune]) {
-    for (const [ratio, a] of partials) {
-      const w = (2 * Math.PI * f * ratio * 2 ** (cents / 1200)) / sr;
-      if (w >= Math.PI * 0.9) continue;
+    const scale = amp * a;
+    const decayMul = Math.exp(-1 / (d * sr));
+    let dec = 1;
+    if (glide === 0) {
+      // Fast path: 2-tap sine recurrence + multiplicative decay (no per-sample sin/exp).
+      const w = (2 * Math.PI * f * ratio) / sr;
       const k = 2 * Math.cos(w);
       let y1 = Math.sin(-w);
       let y2 = Math.sin(-2 * w);
-      for (let i = start; i < end; i++) {
+      for (let i = start; i < buf.length; i++) {
+        const n = i - start;
+        let env: number;
+        if (n < attackSamples) {
+          const s = Math.sin(halfPiOverAttack * n);
+          env = s * s;
+        } else {
+          env = dec;
+          dec *= decayMul;
+          if (env < 1e-4) break;
+        }
         const y = k * y1 - y2;
         y2 = y1;
         y1 = y;
-        buf[i] += a * env[i - start] * y;
+        buf[i] += scale * env * y;
+      }
+    } else {
+      const glideMul = Math.exp(-1 / (0.012 * sr));
+      const baseW = (2 * Math.PI * f * ratio) / sr;
+      let glideFactor = glide;
+      let phase = 0;
+      for (let i = start; i < buf.length; i++) {
+        const n = i - start;
+        let env: number;
+        if (n < attackSamples) {
+          const s = Math.sin(halfPiOverAttack * n);
+          env = s * s;
+        } else {
+          env = dec;
+          dec *= decayMul;
+          if (env < 1e-4) break;
+        }
+        phase += baseW * (1 - glideFactor);
+        glideFactor *= glideMul;
+        buf[i] += scale * env * Math.sin(phase);
       }
     }
   }
 }
 
+/** Shared attack/hold/release envelope computed once per chord instead of once per note. */
+function makePadEnv(sr: number, len: number, attack: number, hold: number, release: number): Float32Array {
+  const env = new Float32Array(len);
+  const aEnd = Math.floor(attack * sr);
+  const hEnd = Math.floor((attack + hold) * sr);
+  const relSamples = Math.max(1, release * sr);
+  for (let i = 0; i < len; i++) {
+    if (i < aEnd) {
+      const s = Math.sin((Math.PI / 2) * (i / Math.max(1, aEnd)));
+      env[i] = 0.5 * s * s;
+    } else if (i < hEnd) {
+      env[i] = 0.5;
+    } else {
+      const c = Math.cos((Math.PI / 2) * Math.min(1, (i - hEnd) / relSamples));
+      env[i] = 0.5 * c * c;
+    }
+  }
+  return env;
+}
+
+/**
+ * A slow pad chord: shares one envelope across all notes in the chord; each note
+ * renders two slightly detuned voices with soft harmonics via sine recurrence.
+ */
+function padChord(
+  buf: Float32Array,
+  sr: number,
+  at: number,
+  notes: [number, number][],
+  { attack = 1, hold = 0, release = 1.5, detune = 5, partials = [[1, 1], [2, 0.16], [3, 0.04]] } = {},
+) {
+  const start = Math.floor(at * sr);
+  const end = Math.min(buf.length, start + Math.floor((attack + hold + release) * sr));
+  const len = Math.max(0, end - start);
+  if (len === 0) return;
+  const env = makePadEnv(sr, len, attack, hold, release);
+  for (const [f, amp] of notes) {
+    for (const cents of [-detune, detune]) {
+      const det = 2 ** (cents / 1200);
+      for (const [ratio, a] of partials) {
+        const w = (2 * Math.PI * f * ratio * det) / sr;
+        if (w >= Math.PI * 0.9) continue;
+        const k = 2 * Math.cos(w);
+        let y1 = Math.sin(-w);
+        let y2 = Math.sin(-2 * w);
+        const gain = amp * a;
+        for (let i = start; i < end; i++) {
+          const y = k * y1 - y2;
+          y2 = y1;
+          y1 = y;
+          buf[i] += gain * env[i - start] * y;
+        }
+      }
+    }
+  }
+}
+
+const COMB_DELAYS = [0.0297, 0.0371, 0.0411, 0.0437] as const;
+
 /** A small Schroeder room (four damped combs into two allpasses), mixed in place. */
-function space(buf: Float32Array, sr: number, { mix = 0.3, t60 = 1, damp = 0.35 } = {}) {
-  const wet = new Float32Array(buf.length);
-  for (const d of [0.0297, 0.0371, 0.0411, 0.0437]) {
-    const line = new Float32Array(Math.round(d * sr));
+function spaceCombs(buf: Float32Array, wet: Float32Array, sr: number, t60: number, damp: number, delays: readonly number[] = COMB_DELAYS) {
+  const oneMinusDamp = 1 - damp;
+  for (const d of delays) {
+    const len = Math.round(d * sr);
+    const line = new Float32Array(len);
     const g = 10 ** ((-3 * d) / t60);
     let j = 0, lp = 0;
     for (let i = 0; i < buf.length; i++) {
       const y = line[j];
-      lp = (1 - damp) * y + damp * lp;
+      lp = oneMinusDamp * y + damp * lp;
       line[j] = buf[i] + g * lp;
-      wet[i] += y / 4;
-      j = (j + 1) % line.length;
+      wet[i] += y * 0.25;
+      if (++j === len) j = 0;
     }
   }
+}
+
+function spaceAllpassMix(buf: Float32Array, wet: Float32Array, sr: number, mix: number) {
   for (const d of [0.005, 0.0017]) {
-    const line = new Float32Array(Math.round(d * sr));
+    const len = Math.round(d * sr);
+    const line = new Float32Array(len);
     let j = 0;
     for (let i = 0; i < wet.length; i++) {
       const x = wet[i];
       const y = line[j] - 0.7 * x;
       line[j] = x + 0.7 * y;
       wet[i] = y;
-      j = (j + 1) % line.length;
+      if (++j === len) j = 0;
     }
   }
   for (let i = 0; i < buf.length; i++) buf[i] += mix * wet[i];
+}
+
+function space(buf: Float32Array, sr: number, { mix = 0.3, t60 = 1, damp = 0.35 } = {}) {
+  const wet = new Float32Array(buf.length);
+  spaceCombs(buf, wet, sr, t60, damp);
+  spaceAllpassMix(buf, wet, sr, mix);
 }
 
 type Voice = { dur: number; peak: number; draw: (buf: Float32Array, sr: number) => void };
@@ -298,23 +379,7 @@ const PACKS: Record<SoundPack, Pack> = {
       dur: 9,
       peak: 0.14,
       draw: (b, sr) => {
-        const chord = (at: number, notes: [number, number][], env: { attack: number; hold: number; release: number }) => {
-          for (const [f, a] of notes) pad(b, sr, f, { at, amp: a, ...env });
-        };
-        chord(0, [[N.F2, 0.7], [N.F3, 1], [N.C4, 0.6], [N.F4, 0.45]], { attack: 1.4, hold: 0.5, release: 1.8 });
-        chord(0.5, [[N.Bb3, 0.35]], { attack: 1.2, hold: 0.3, release: 1.6 });
-        chord(1.9, [[N.Db2, 0.7], [N.Db3, 0.8], [N.F3, 0.7], [N.Ab3, 0.6], [N.C4, 0.45]], {
-          attack: 1.2,
-          hold: 0.5,
-          release: 1.8,
-        });
-        chord(3.6, [[N.Ab1, 0.5], [N.Ab2, 0.6], [N.Eb3, 0.8], [N.Ab3, 0.75], [N.Bb3, 0.45], [N.Eb4, 0.5]], {
-          attack: 1.3,
-          hold: 0.9,
-          release: 2.6,
-        });
-        // A faint shimmer on top of the last chord.
-        chord(4.2, [[N.Ab4, 0.18], [N.Eb5, 0.1], [N.Ab5, 0.05]], { attack: 1.2, hold: 0.6, release: 2.2 });
+        for (const step of STARTUP_CHORDS) padChord(b, sr, step.at, step.notes, step.env);
         space(b, sr, { mix: 0.45, t60: 2.4, damp: 0.5 });
       },
     },
@@ -467,42 +532,146 @@ const PACKS: Record<SoundPack, Pack> = {
   },
 };
 
+const STARTUP_CHORDS: { at: number; notes: [number, number][]; env: { attack: number; hold: number; release: number } }[] = [
+  { at: 0, notes: [[N.F2, 0.7], [N.F3, 1], [N.C4, 0.6], [N.F4, 0.45]], env: { attack: 1.4, hold: 0.5, release: 1.8 } },
+  { at: 0.5, notes: [[N.Bb3, 0.35]], env: { attack: 1.2, hold: 0.3, release: 1.6 } },
+  { at: 1.9, notes: [[N.Db2, 0.7], [N.Db3, 0.8], [N.F3, 0.7], [N.Ab3, 0.6], [N.C4, 0.45]], env: { attack: 1.2, hold: 0.5, release: 1.8 } },
+  { at: 3.6, notes: [[N.Ab1, 0.5], [N.Ab2, 0.6], [N.Eb3, 0.8], [N.Ab3, 0.75], [N.Bb3, 0.45], [N.Eb4, 0.5]], env: { attack: 1.3, hold: 0.9, release: 2.6 } },
+  // A faint shimmer on top of the last chord.
+  { at: 4.2, notes: [[N.Ab4, 0.18], [N.Eb5, 0.1], [N.Ab5, 0.05]], env: { attack: 1.2, hold: 0.6, release: 2.2 } },
+];
+
+function normalizeVoice(data: Float32Array<ArrayBuffer>, peak: number, sr: number) {
+  let max = 0;
+  for (let i = 0; i < data.length; i++) {
+    const v = Math.abs(data[i]);
+    if (v > max) max = v;
+  }
+  const scale = max > 0 ? peak / max : 0;
+  // Fade the tail so a cut-off reverb never clicks.
+  const fade = Math.floor(0.008 * sr);
+  const fadeStart = data.length - fade;
+  for (let i = 0; i < fadeStart; i++) data[i] *= scale;
+  for (let i = Math.max(0, fadeStart); i < data.length; i++) {
+    data[i] *= scale * ((data.length - i) / fade);
+  }
+}
+
 /** Renders a voice, normalised so every pack lands at the same, quiet level. */
 export function renderVoice(pack: SoundPack, sound: Sound, sr: number): Float32Array<ArrayBuffer> | null {
   const voice = (PACKS[pack] ?? PACKS.soft)[sound];
   if (!voice) return null;
   const data = new Float32Array(Math.ceil(voice.dur * sr));
   voice.draw(data, sr);
-  let max = 0;
-  for (const v of data) max = Math.max(max, Math.abs(v));
-  const scale = max > 0 ? voice.peak / max : 0;
-  // Fade the tail so a cut-off reverb never clicks.
-  const fade = Math.floor(0.008 * sr);
-  for (let i = 0; i < data.length; i++) {
-    const left = data.length - i;
-    data[i] *= scale * (left < fade ? left / fade : 1);
-  }
+  normalizeVoice(data, voice.peak, sr);
   return data;
 }
 
-const rendered = new Map<string, AudioBuffer | null>();
+/** Ambient voices carry no harmonics above 3 kHz: 24 kHz halves samples/RAM/CPU with Web Audio native resampling. */
+function synthSampleRate(pack: SoundPack, acRate: number): number {
+  return pack === "ambient" ? Math.min(acRate, 24_000) : acRate;
+}
 
-function bufferFor(ac: AudioContext, pack: SoundPack, sound: Sound) {
+const yieldSlice = () => new Promise<void>((r) => setTimeout(r, 0));
+
+/** Non-blocking time-sliced renderer for the 9s ambient startup chime (<2ms per slice, zero UI freeze). */
+async function renderStartupAsync(pack: SoundPack, sr: number): Promise<Float32Array<ArrayBuffer> | null> {
+  const voice = (PACKS[pack] ?? PACKS.soft).startup;
+  if (!voice) return null;
+  if (pack !== "ambient") return renderVoice(pack, "startup", sr);
+  const data = new Float32Array(Math.ceil(voice.dur * sr));
+  for (const step of STARTUP_CHORDS) {
+    padChord(data, sr, step.at, step.notes, step.env);
+    await yieldSlice();
+  }
+  const wet = new Float32Array(data.length);
+  spaceCombs(data, wet, sr, 2.4, 0.5, COMB_DELAYS.slice(0, 2));
+  await yieldSlice();
+  spaceCombs(data, wet, sr, 2.4, 0.5, COMB_DELAYS.slice(2));
+  await yieldSlice();
+  spaceAllpassMix(data, wet, sr, 0.45);
+  normalizeVoice(data, voice.peak, sr);
+  return data;
+}
+
+let cachedPack: SoundPack | null = null;
+const rendered = new Map<string, AudioBuffer | null>();
+const inflight = new Map<string, Promise<AudioBuffer | null>>();
+
+function syncPackCache(pack: SoundPack) {
+  if (cachedPack && cachedPack !== pack) {
+    rendered.clear();
+    inflight.clear();
+  }
+  cachedPack = pack;
+}
+
+function wrapBuffer(ac: AudioContext, data: Float32Array<ArrayBuffer> | null, sr: number): AudioBuffer | null {
+  if (!data) return null;
+  const buf = ac.createBuffer(1, data.length, sr);
+  buf.copyToChannel(data, 0);
+  return buf;
+}
+
+function bufferFor(ac: AudioContext, pack: SoundPack, sound: Sound): AudioBuffer | null {
+  syncPackCache(pack);
   const key = `${pack}:${sound}`;
   if (rendered.has(key)) return rendered.get(key)!;
-  const data = renderVoice(pack, sound, ac.sampleRate);
-  let buf: AudioBuffer | null = null;
-  if (data) {
-    buf = ac.createBuffer(1, data.length, ac.sampleRate);
-    buf.copyToChannel(data, 0);
-  }
+  const sr = synthSampleRate(pack, ac.sampleRate);
+  const buf = wrapBuffer(ac, renderVoice(pack, sound, sr), sr);
   rendered.set(key, buf);
   return buf;
 }
 
+function bufferForAsync(ac: AudioContext, pack: SoundPack, sound: Sound): Promise<AudioBuffer | null> {
+  syncPackCache(pack);
+  const key = `${pack}:${sound}`;
+  if (rendered.has(key)) return Promise.resolve(rendered.get(key)!);
+  const pending = inflight.get(key);
+  if (pending) return pending;
+  const sr = synthSampleRate(pack, ac.sampleRate);
+  const p = (sound === "startup" ? renderStartupAsync(pack, sr) : Promise.resolve(renderVoice(pack, sound, sr))).then((data) => {
+    inflight.delete(key);
+    const buf = wrapBuffer(ac, data, sr);
+    if (cachedPack === pack) rendered.set(key, buf);
+    return buf;
+  });
+  inflight.set(key, p);
+  return p;
+}
+
+const NAV_SOUNDS: readonly Sound[] = ["move", "select", "back", "edge"];
+let prewarmPackName: SoundPack | null = null;
+
+/** Incrementally pre-warms the active pack's 4 nav voices one per idle slice so first keypresses hit cache. */
+function schedulePrewarm(ac: AudioContext, pack: SoundPack) {
+  if (prewarmPackName === pack) return;
+  prewarmPackName = pack;
+  let i = 0;
+  const step = () => {
+    if (prewarmPackName !== pack || i >= NAV_SOUNDS.length) return;
+    const s = NAV_SOUNDS[i++];
+    if (!rendered.has(`${pack}:${s}`)) bufferFor(ac, pack, s);
+    if (i < NAV_SOUNDS.length) {
+      if (typeof requestIdleCallback === "function") requestIdleCallback(step, { timeout: 250 });
+      else setTimeout(step, 16);
+    }
+  };
+  if (typeof requestIdleCallback === "function") requestIdleCallback(step, { timeout: 250 });
+  else setTimeout(step, 16);
+}
+
 // --- Playback -----------------------------------------------------------------
 
-const playerUp = () => !!document.querySelector('.player-layer:not([data-leaving="true"])');
+let playerLayers: HTMLCollectionOf<Element> | null = null;
+function playerUp() {
+  if (typeof document === "undefined") return false;
+  if (!playerLayers) playerLayers = document.getElementsByClassName("player-layer");
+  for (let i = 0; i < playerLayers.length; i++) {
+    if (playerLayers[i].getAttribute("data-leaving") !== "true") return true;
+  }
+  return false;
+}
 
 let lastMove = 0;
 
@@ -516,11 +685,10 @@ export function playSound(sound: Sound, { force = false } = {}) {
     if (now - lastMove < 45) return;
     lastMove = now;
   }
-  const { ctx, out } = audio();
-  const buf = bufferFor(ctx, uiSoundPack, sound);
-  if (!buf) return; // this pack has no such sound (most have no startup chime)
-  const held = sound === "move" && typeof document !== "undefined" && document.documentElement.hasAttribute("data-nav-held");
-  const start = () => {
+  const { ctx, out, heldOut } = audio();
+  const held = sound === "move" && (isNavHeld() || (typeof document !== "undefined" && document.documentElement.hasAttribute("data-nav-held")));
+
+  const emit = (buf: AudioBuffer) => {
     out.gain.value = uiSoundVolume * 0.6;
     const src = ctx.createBufferSource();
     src.buffer = buf;
@@ -528,21 +696,33 @@ export function playSound(sound: Sound, { force = false } = {}) {
       const cents = (Math.random() * 2 - 1) * 12;
       if (src.detune) src.detune.value = cents;
       else src.playbackRate.value = 2 ** (cents / 1200);
-      const soften = ctx.createGain();
-      soften.gain.value = 0.65;
-      src.connect(soften);
-      soften.connect(out);
+      src.connect(heldOut);
     } else {
       src.connect(out);
     }
     src.start();
   };
-  if (ctx.state === "running") return start();
-  // Not unlocked yet (no user gesture so far): a startup chime that turned up
-  // whenever the first key is pressed would be odd, so it only plays if the
-  // context comes up straight away.
+
+  // Startup chime synthesizes asynchronously in <2ms slices so TV launch never stalls.
   if (sound === "startup") {
     const asked = performance.now();
-    void ctx.resume().then(() => performance.now() - asked < 1000 && start());
-  } else start();
+    void bufferForAsync(ctx, uiSoundPack, "startup").then((buf) => {
+      schedulePrewarm(ctx, uiSoundPack);
+      if (!buf) return;
+      if (ctx.state === "running") {
+        if (performance.now() - asked < 1000) emit(buf);
+        return;
+      }
+      // Not unlocked yet (no user gesture so far): a startup chime that turned up
+      // whenever the first key is pressed would be odd, so it only plays if the
+      // context comes up straight away.
+      void ctx.resume().then(() => performance.now() - asked < 1000 && emit(buf));
+    });
+    return;
+  }
+
+  const buf = bufferFor(ctx, uiSoundPack, sound);
+  schedulePrewarm(ctx, uiSoundPack);
+  if (!buf) return;
+  emit(buf);
 }

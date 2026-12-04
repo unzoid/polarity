@@ -1,5 +1,4 @@
-import { Suspense, useEffect, useRef, useState, type ReactNode } from "react";
-import { createPortal } from "react-dom";
+import { memo, Suspense, useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import {
   downloadFraction,
   canRevealDownloads,
@@ -12,7 +11,7 @@ import {
   type Download as DownloadRecord,
 } from "../lib/library";
 import { episodeCode } from "../lib/format";
-import type { MetaPreview, Video } from "../lib/types";
+import type { MetaPreview, RankedStream, Video } from "../lib/types";
 import { useConfirmDelete, TrashLid } from "./ConfirmDeleteButton";
 import { AlertCircle, Download, Folder, iconLength, Pause, Reset, Trash } from "./icons";
 import { Sheet } from "./Sheet";
@@ -36,7 +35,7 @@ const SourcesOverlay = lazyNamed(() => import("../phone/SourcesOverlay"), "Sourc
  * playing it is the title's own Play, which picks the download first. Every
  * other state opens a short menu - pause, resume, cancel.
  */
-export function DownloadButton({
+export const DownloadButton = memo(function DownloadButton({
   item,
   video,
   className = buttonClass("glass", true),
@@ -58,9 +57,11 @@ export function DownloadButton({
   const { download: d, pending } = useDownload(videoId);
   const [choosing, setChoosing] = useState(false);
   const [everChoosing, setEverChoosing] = useState(false);
-  if (choosing && !everChoosing) setEverChoosing(true);
-  const desk = useDeskUi();
-  const phone = useFormFactor().form === "phone" || desk;
+  const openChooser = useCallback(() => {
+    setEverChoosing(true);
+    setChoosing(true);
+  }, []);
+  const closeChooser = useCallback(() => setChoosing(false), []);
   const what = video ? (labelled ? shortCode(video) : "Episode") : "Movie";
 
   // The glyph pops in when the state changes, not on first paint.
@@ -73,39 +74,6 @@ export function DownloadButton({
     <span key={state} className={settled.current ? "btn-glyph" : "btn-glyph-static"}>
       {node}
     </span>
-  );
-
-  const subtitle = video ? `${episodeCode(video.season, video.episode)} · ${video.title}` : item.name;
-  const sheet = phone ? (
-    everChoosing ? (
-      <Suspense fallback={null}>
-        <SourcesOverlay
-          open={choosing}
-          onClose={() => setChoosing(false)}
-          title="Download"
-          subtitle={subtitle}
-          request={{ type: item.type, videoId }}
-          onPick={(s) => {
-            setChoosing(false);
-            void startDownload(item, video, s);
-          }}
-        />
-      </Suspense>
-    ) : null
-  ) : (
-    createPortal(
-      <Sheet open={choosing} onClose={() => setChoosing(false)} title="Download" subtitle={subtitle}>
-        <StreamList
-          type={item.type}
-          videoId={videoId}
-          onPick={(s) => {
-            setChoosing(false);
-            void startDownload(item, video, s);
-          }}
-        />
-      </Sheet>,
-      document.body,
-    )
   );
 
   let control: ReactNode;
@@ -129,7 +97,7 @@ export function DownloadButton({
         <button
           className={labelled ? buttonClass("glass", false, "download-labelled") : className}
           data-download={failed ? "failed" : "none"}
-          onClick={() => setChoosing(true)}
+          onClick={openChooser}
           aria-label={failed ? `Download failed: ${failed}. Choose another source` : `Download ${what}`}
         >
           {glyph(failed ? <AlertCircle size={labelled ? 18 : size} /> : <Download size={labelled ? 18 : size} />)}
@@ -142,15 +110,54 @@ export function DownloadButton({
     control = <DownloadedActions d={d} className={className} size={size} what={what} />;
   } else {
     control = (
-      <DownloadMenu d={d} className={className} what={labelled ? what : undefined} onRetry={() => setChoosing(true)} glyph={glyph(<DownloadGlyph d={d} size={size} />)} />
+      <DownloadMenu d={d} className={className} what={labelled ? what : undefined} onRetry={openChooser} glyph={glyph(<DownloadGlyph d={d} size={size} />)} />
     );
   }
 
   return (
     <>
       {control}
-      {sheet}
+      {everChoosing && <DownloadPickerSheet open={choosing} onClose={closeChooser} item={item} video={video} videoId={videoId} />}
     </>
+  );
+});
+
+/** Mounted only after the user clicks Download so idle buttons hold zero portals, Sheets, or StreamLists. */
+function DownloadPickerSheet({
+  open,
+  onClose,
+  item,
+  video,
+  videoId,
+}: {
+  open: boolean;
+  onClose: () => void;
+  item: MetaPreview;
+  video?: Video;
+  videoId: string;
+}) {
+  const desk = useDeskUi();
+  const phone = useFormFactor().form === "phone" || desk;
+  const subtitle = video ? `${episodeCode(video.season, video.episode)} · ${video.title}` : item.name;
+  const onPick = useCallback(
+    (s: RankedStream) => {
+      onClose();
+      void startDownload(item, video, s);
+    },
+    [item, onClose, video],
+  );
+
+  if (phone) {
+    return (
+      <Suspense fallback={null}>
+        <SourcesOverlay open={open} onClose={onClose} title="Download" subtitle={subtitle} request={{ type: item.type, videoId }} onPick={onPick} />
+      </Suspense>
+    );
+  }
+  return (
+    <Sheet open={open} onClose={onClose} title="Download" subtitle={subtitle}>
+      <StreamList type={item.type} videoId={videoId} onPick={onPick} />
+    </Sheet>
   );
 }
 

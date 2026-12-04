@@ -6,11 +6,19 @@ import type { Video } from "../lib/types";
 import { glideScroll, glideTarget } from "./follow";
 import { useFocusTrap } from "./shell";
 
+/** Short synopses can never overflow 2 lines at TV episode-row width; skip DOM clamping & ResizeObserver for them. */
+const MIN_CLAMP_CHARS = 95;
+
 /**
  * Beside an episode in the Episodes panel: "More" when its synopsis (`.tv-episode-overview` in the same row) is
  * cut off. Hidden otherwise, and while Settings → Browsing hides the synopsis of an episode not watched yet.
  */
 export function TvOverviewMore({ episode, text, onMore }: { episode: number; text?: string; onMore: () => void }) {
+  if (!text || text.length < MIN_CLAMP_CHARS) return null;
+  return <TvOverviewMoreMeasured episode={episode} text={text} onMore={onMore} />;
+}
+
+function TvOverviewMoreMeasured({ episode, text, onMore }: { episode: number; text: string; onMore: () => void }) {
   const ref = useRef<HTMLButtonElement>(null);
   const clamped = useClamped(() => ref.current?.closest(".tv-episode")?.querySelector<HTMLElement>(".tv-episode-overview") ?? null, text);
   return (

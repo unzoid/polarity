@@ -80,15 +80,24 @@ export function writeCached(key: string, data: unknown, now = Date.now()) {
     for (const k of Object.keys(index)) if (s.getItem(PREFIX + k) === null) delete index[k];
     reconciled = true;
   }
-  let total = Object.values(index).reduce((n, e) => n + e.size, 0) + value.length;
-  const oldest = Object.entries(index).sort((a, b) => a[1].at - b[1].at);
+  let total = value.length;
+  for (const k in index) total += index[k].size;
+  let oldest: [string, { at: number; size: number }][] | undefined;
+  let dropIdx = 0;
+  const ensureOldest = () => {
+    if (!oldest) oldest = Object.entries(index).sort((a, b) => a[1].at - b[1].at);
+    return oldest;
+  };
   const drop = () => {
-    const [k, e] = oldest.shift()!;
+    const list = ensureOldest();
+    if (dropIdx >= list.length) return false;
+    const [k, e] = list[dropIdx++];
     s.removeItem(PREFIX + k);
     delete index[k];
     total -= e.size;
+    return true;
   };
-  while (total > BUDGET && oldest.length) drop();
+  while (total > BUDGET && drop()) {}
   for (;;) {
     try {
       s.setItem(PREFIX + key, value);
@@ -96,8 +105,7 @@ export function writeCached(key: string, data: unknown, now = Date.now()) {
       break;
     } catch {
       // The origin's quota is shared with everything else the app keeps.
-      if (!oldest.length) break;
-      drop();
+      if (!drop()) break;
     }
   }
   try {

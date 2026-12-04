@@ -1,4 +1,4 @@
-import { useEffect, useRef } from "react";
+import { memo, useEffect, useRef } from "react";
 import { prefersReducedMotion } from "../lib/ui";
 
 /**
@@ -19,6 +19,8 @@ const STRENGTH = 0.32; // how much accent the glow carries at its brightest
 const UNDER = 0.04; // a softer glow, low and opposite
 const REEDS = 6; // per shorter side
 const DRIFT = 0.02; // reeds per second, outward
+/** Target ~25fps for the slow ambient drift; smooth up to 60fps while the pointer is settling. */
+const IDLE_FRAME_MS = 40;
 
 const VERT = `attribute vec2 a; void main() { gl_Position = vec4(a, 0.0, 1.0); }`;
 
@@ -32,12 +34,6 @@ const vec2 ORIGIN = vec2(${ORIGIN[0]}, ${ORIGIN[1]});
 const float REEDS = ${REEDS.toFixed(1)};
 
 float hash(vec2 p) { return fract(sin(dot(p, vec2(12.9898, 78.233))) * 43758.5453); }
-
-// A superellipse with an exponent under 1 is a concave four-point star, like the logo's.
-float field(vec2 p) {
-  vec2 a = abs(p) + 1e-4;
-  return pow(pow(a.x, 0.55) + pow(a.y, 0.55), 1.0 / 0.55);
-}
 
 // Behind the glass: --bg and the accent glow (drifting a little). .w is how lit the point is, so the
 // reeds' shading stays inside the light.
@@ -55,12 +51,17 @@ void main() {
   vec2 o = ORIGIN * uRes + uPointer * m * 0.025;
   vec2 p = (frag - o) / m;
 
-  float f = field(p) * REEDS - uTime * ${DRIFT.toFixed(3)};
+  // Analytical superellipse field & gradient (3 pow() calls instead of 15 from finite differences).
+  vec2 a = abs(p) + 1e-4;
+  vec2 ap = pow(a, vec2(0.55));
+  float s = ap.x + ap.y;
+  float fieldVal = pow(s, 1.0 / 0.55);
+  vec2 g = (fieldVal / s) * (ap / a) * sign(p);
+
+  float f = fieldVal * REEDS - uTime * ${DRIFT.toFixed(3)};
   float id = floor(f), t = fract(f);
 
   // Each reed is a small lens across the star's contour: it shifts and mirrors the glow behind it.
-  float e = 1.0 / m;
-  vec2 g = vec2(field(p + vec2(e, 0.0)) - field(p - vec2(e, 0.0)), field(p + vec2(0.0, e)) - field(p - vec2(0.0, e))) / (2.0 * e);
   float slope = max(length(g), 1e-4);
   float w = 1.0 / (REEDS * slope);
   float lens = (0.5 - t) * w * 1.8 + (hash(vec2(id, 7.0)) - 0.5) * w * 0.5;
@@ -99,22 +100,33 @@ function compile(gl: WebGLRenderingContext): WebGLProgram | null {
   return gl.getProgramParameter(program, gl.LINK_STATUS) ? program : null;
 }
 
-/** A colour token as [r, g, b] in 0–1. The theme's tokens are color-mix()es, so a 1px canvas resolves them. */
+let colorCtx: CanvasRenderingContext2D | null = null;
+
+/** A colour token as [r, g, b] in 0–1, reusing a single 1×1 canvas and avoiding DOM probes when possible. */
 function tokenRgb(el: Element, name: string): [number, number, number] {
-  const probe = document.createElement("span");
-  probe.style.color = `var(${name})`;
-  el.appendChild(probe);
-  const color = getComputedStyle(probe).color;
-  probe.remove();
-  const ctx = document.createElement("canvas").getContext("2d", { willReadFrequently: true });
-  if (!ctx) return [0, 0, 0];
-  ctx.fillStyle = color;
-  ctx.fillRect(0, 0, 1, 1);
-  const [r, g, b] = ctx.getImageData(0, 0, 1, 1).data;
+  let color = getComputedStyle(el).getPropertyValue(name).trim();
+  if (!color || color.includes("var(")) {
+    const probe = document.createElement("span");
+    probe.style.color = `var(${name})`;
+    el.appendChild(probe);
+    color = getComputedStyle(probe).color;
+    probe.remove();
+  }
+  if (!colorCtx) {
+    const c = document.createElement("canvas");
+    c.width = 1;
+    c.height = 1;
+    colorCtx = c.getContext("2d", { willReadFrequently: true });
+  }
+  if (!colorCtx) return [0, 0, 0];
+  colorCtx.clearRect(0, 0, 1, 1);
+  colorCtx.fillStyle = color;
+  colorCtx.fillRect(0, 0, 1, 1);
+  const [r, g, b] = colorCtx.getImageData(0, 0, 1, 1).data;
   return [r / 255, g / 255, b / 255];
 }
 
-export function FlutedGlow({ className, paused = false }: { className?: string; paused?: boolean }) {
+export const FlutedGlow = memo(function FlutedGlow({ className, paused = false }: { className?: string; paused?: boolean }) {
   const box = useRef<HTMLDivElement>(null);
   const pausedRef = useRef(paused);
   const reschedule = useRef<(() => void) | null>(null);
@@ -155,6 +167,7 @@ export function FlutedGlow({ className, paused = false }: { className?: string; 
     const reduce = matchMedia("(prefers-reduced-motion: reduce)");
     let time = 0;
     let last = 0;
+    let lastDraw = 0;
     let raf = 0;
     let lost = false;
     const pointer = [0, 0];
@@ -174,12 +187,18 @@ export function FlutedGlow({ className, paused = false }: { className?: string; 
     };
     const frame = (now: number) => {
       raf = 0;
-      // Clamp the step so time doesn't jump after the window was hidden.
-      time += Math.min(now - (last || now), 50) / 1000;
-      last = now;
-      pointer[0] += (target[0] - pointer[0]) * 0.04;
-      pointer[1] += (target[1] - pointer[1]) * 0.04;
-      draw();
+      const dx = target[0] - pointer[0];
+      const dy = target[1] - pointer[1];
+      const pointerMoving = Math.abs(dx) > 0.002 || Math.abs(dy) > 0.002;
+      if (pointerMoving || now - lastDraw >= IDLE_FRAME_MS) {
+        // Clamp the step so time doesn't jump after the window was hidden.
+        time += Math.min(now - (last || now), 100) / 1000;
+        last = now;
+        lastDraw = now;
+        pointer[0] += dx * 0.08;
+        pointer[1] += dy * 0.08;
+        draw();
+      }
       schedule();
     };
     const schedule = () => {
@@ -200,12 +219,21 @@ export function FlutedGlow({ className, paused = false }: { className?: string; 
     reschedule.current = schedule;
 
     let rect = el.getBoundingClientRect();
-    const resize = new ResizeObserver(() => {
-      const dpr = Math.min(devicePixelRatio || 1, 1.5);
-      canvas.width = Math.max(1, Math.round(el.clientWidth * dpr));
-      canvas.height = Math.max(1, Math.round(el.clientHeight * dpr));
+    let resizeRaf = 0;
+    const applyResize = () => {
+      resizeRaf = 0;
+      // 1x CSS pixels is indistinguishable for soft fluted reeds and cuts fragment shader pixels >2x on HiDPI.
+      const w = Math.max(1, Math.round(el.clientWidth));
+      const h = Math.max(1, Math.round(el.clientHeight));
       rect = el.getBoundingClientRect();
+      if (canvas.width === w && canvas.height === h) return;
+      canvas.width = w;
+      canvas.height = h;
       if (!raf) draw();
+    };
+    applyResize();
+    const resize = new ResizeObserver(() => {
+      if (!resizeRaf) resizeRaf = requestAnimationFrame(applyResize);
     });
     resize.observe(el);
     schedule();
@@ -240,6 +268,7 @@ export function FlutedGlow({ className, paused = false }: { className?: string; 
     return () => {
       reschedule.current = null;
       cancelAnimationFrame(raf);
+      if (resizeRaf) cancelAnimationFrame(resizeRaf);
       resize.disconnect();
       themed.disconnect();
       removeEventListener("pointermove", onPointer);
@@ -252,4 +281,4 @@ export function FlutedGlow({ className, paused = false }: { className?: string; 
   }, []);
 
   return <div ref={box} className={className} aria-hidden />;
-}
+});

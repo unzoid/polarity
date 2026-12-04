@@ -2,8 +2,23 @@ import { canonicalId, dedupeByTitle } from "../library/identity";
 import type { MetaPreview } from "../types";
 import type { AnimeCard } from "./anilist";
 
+const NORM_RE = /[^\p{L}\p{N}]+/gu;
+const ASCII_NORM_RE = /[^a-z0-9]+/g;
+const YEAR_4_RE = /\d{4}/;
+
 /** A title as search compares it: lower case, letters and digits only. */
-export const norm = (s?: string | null) => (s ?? "").toLowerCase().replace(/[^\p{L}\p{N}]+/gu, "");
+export const norm = (s?: string | null) => {
+  if (!s) return "";
+  let ascii = true;
+  for (let i = 0; i < s.length; i++) {
+    if (s.charCodeAt(i) > 127) {
+      ascii = false;
+      break;
+    }
+  }
+  const low = s.toLowerCase();
+  return ascii ? low.replace(ASCII_NORM_RE, "") : low.replace(NORM_RE, "");
+};
 
 /**
  * Movies and series that are one of these anime, gone: the same show shouldn't
@@ -28,16 +43,23 @@ export function withoutAnime(items: MetaPreview[] | undefined, anime: AnimeCard[
       continue;
     }
     const year = a.seasonYear ?? a.startDate?.year ?? undefined;
-    for (const t of [a.title.english, a.title.romaji, a.title.native]) {
-      const k = norm(t);
-      if (k) byTitle.set(k, [...(byTitle.get(k) ?? []), year]);
+    const titles = [a.title.english, a.title.romaji, a.title.native];
+    for (let i = 0; i < titles.length; i++) {
+      const k = norm(titles[i]);
+      if (!k) continue;
+      let arr = byTitle.get(k);
+      if (!arr) {
+        arr = [];
+        byTitle.set(k, arr);
+      }
+      arr.push(year);
     }
   }
   const kept = items.filter((m) => {
     if (claimed.has(canonicalId(m.id, aliases))) return false;
     const years = byTitle.get(norm(m.name));
     if (!years) return true;
-    const year = Number(m.releaseInfo?.match(/\d{4}/)?.[0]);
+    const year = Number(m.releaseInfo?.match(YEAR_4_RE)?.[0]);
     // No year on either side: the title alone decides.
     return !years.some((y) => !y || !year || Math.abs(y - year) <= 1);
   });

@@ -269,6 +269,10 @@ pub struct Schedule {
     last_key: Option<(f64, FrameBars)>,
     /// Windows between keyframes whose cut is still to be found.
     searches: VecDeque<CutSearch>,
+    /// True once keyframes have actually shown differing bar sizes in this load;
+    /// single-aspect videos skip `CutSearch::check` on agreeing pairs so a 3rd
+    /// software-decoding mpv process is never spawned unnecessarily.
+    mixed_aspect: bool,
     /// Frames the engine wants read before they're shown (paused: the
     /// frames a step either way would show).
     wanted: Vec<f64>,
@@ -292,6 +296,7 @@ impl Schedule {
             timeline: Timeline::default(),
             last_key: None,
             searches: VecDeque::new(),
+            mixed_aspect: false,
             wanted: Vec::new(),
         }
     }
@@ -429,8 +434,11 @@ impl Schedule {
         if let (Some((last, Some(Some(old)))), Some(Some(new))) = (self.last_key, bars) {
             if (old.0 - new.0).abs() <= EDGE_SLACK && (old.1 - new.1).abs() <= EDGE_SLACK {
                 self.timeline.insert(last, pts, new);
-                self.searches.push_back(CutSearch::check(last, pts, new));
+                if self.mixed_aspect {
+                    self.searches.push_back(CutSearch::check(last, pts, new));
+                }
             } else {
+                self.mixed_aspect = true;
                 self.searches.push_back(CutSearch::new((last, old), (pts, new)));
             }
         }
@@ -985,5 +993,16 @@ mod tests {
         frame(&mut t, &mut s, 4.0 - 2.0 * f, bars(170, false));
         frame(&mut t, &mut s, 4.0 - f, bars(170, false));
         assert_eq!(frame(&mut t, &mut s, 4.0, bars(170, false)), ((0, 0), false));
+    }
+
+    #[test]
+    fn single_aspect_agreeing_keyframes_do_not_enqueue_exact_checks() {
+        let f = 1.0 / 24.0;
+        let mut s = Schedule::new(1, HD, (140, 0));
+        s.keyframe(1, 0.0, bars(140, true));
+        s.keyframe(1, 240.0 * f, bars(140, true));
+        s.keyframe(1, 480.0 * f, bars(140, true));
+        assert_eq!(s.take_search(1), None, "constant-aspect film should not spawn exact CutSearch::check");
+        assert_eq!(s.bars_at(1, 300.0 * f), Some((140, 0)));
     }
 }

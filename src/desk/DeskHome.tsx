@@ -1,4 +1,4 @@
-import { memo, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from "react";
+import { memo, startTransition, Suspense, useCallback, useDeferredValue, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from "react";
 import { useArtFocus } from "../components/DetailArt";
 import { Img } from "../components/Img";
 import { useIntent } from "../components/PosterCard";
@@ -63,13 +63,15 @@ export const DeskHome = memo(function DeskHome({ view, onView, chrome }: { view:
   const [shown, setShown] = useState(0);
   const current = featured[Math.min(shown, featured.length - 1)];
 
+  const shelvesView = useDeferredValue(view);
+  const shelvesTyped = shelvesView.kind === "type" ? shelvesView.type : shelvesView.kind === "genre" ? shelvesView.type : undefined;
   const rows = useMemo((): { shelf: Shelf; exclude: Set<string> }[] => {
-    if (view.kind === "genre") return genreShelves(view.genre, view.type).map((shelf) => ({ shelf, exclude: NONE }));
+    if (shelvesView.kind === "genre") return genreShelves(shelvesView.genre, shelvesView.type).map((shelf) => ({ shelf, exclude: NONE }));
     const all = shelves.map((shelf, i) => ({ shelf, exclude: excludes[i] }));
-    if (!typed) return all;
-    const own = all.filter((r) => r.shelf.type === typed);
-    return [...own, ...typeExtras(typed, own.map((r) => r.shelf)).map((shelf) => ({ shelf, exclude: NONE }))];
-  }, [view, shelves, excludes, typed]);
+    if (!shelvesTyped) return all;
+    const own = all.filter((r) => r.shelf.type === shelvesTyped);
+    return [...own, ...typeExtras(shelvesTyped, own.map((r) => r.shelf)).map((shelf) => ({ shelf, exclude: NONE }))];
+  }, [shelvesView, shelves, excludes, shelvesTyped]);
 
   const tint = useArtTint(current ? sizedArt(current.background ?? current.poster, "w300") : undefined);
   const pageName = view.kind === "all" ? undefined : view.kind === "type" ? (view.type === "movie" ? "Movies" : "Shows") : view.genre;
@@ -103,14 +105,15 @@ export const DeskHome = memo(function DeskHome({ view, onView, chrome }: { view:
         <div className="dk-home-body" ref={content}>
           {chrome === "tabs" ? <Chips view={view} onView={onView} onCategories={setChoosing} /> : view.kind !== "all" && <PageHead view={view} onView={onView} onGenres={setChoosing} />}
           {featured.length ? (
-            <Billboard key={`${view.kind}:${typed ?? ""}:${view.kind === "genre" ? view.genre : ""}`} items={featured} onShown={setShown} />
+            <Billboard items={featured} onShown={setShown} />
           ) : items === undefined ? (
             <div className="dk-billboard dk-skeleton" aria-hidden />
           ) : null}
           <HomeShelves
-            showContinue={view.kind === "all" && (settings?.showContinueWatching ?? true)}
-            showAddons={view.kind !== "genre"}
-            typed={typed}
+            viewKey={viewId(shelvesView)}
+            showContinue={shelvesView.kind === "all" && (settings?.showContinueWatching ?? true)}
+            showAddons={shelvesView.kind !== "genre"}
+            typed={shelvesTyped}
             addonRows={addonRows}
             rows={rows}
           />
@@ -235,28 +238,66 @@ function Chips({ view, onView, onCategories }: { view: HomeView; onView: (v: Hom
  */
 export const Billboard = memo(function Billboard({ items, onShown, kicker }: { items: MetaPreview[]; onShown: (i: number) => void; kicker?: (index: number) => string | undefined }) {
   const card = useRef<HTMLDivElement>(null);
-  const [{ index, prev }, setState] = useState({ index: 0, prev: -1 });
-  const go = useCallback((step: 1 | -1) => setState((s) => ({ index: (s.index + step + items.length) % items.length, prev: s.index })), [items.length]);
-  useEffect(() => onShown(index), [index, onShown]);
+  const firstId = items[0]?.id;
+  const [{ index, prev, forId }, setState] = useState({ index: 0, prev: -1, forId: firstId });
+  const activeIndex = forId === firstId ? Math.min(index, items.length - 1) : 0;
+  const activePrev = forId === firstId ? prev : -1;
+  const go = useCallback(
+    (step: 1 | -1) =>
+      setState((s) => {
+        const cur = s.forId === firstId ? Math.min(s.index, items.length - 1) : 0;
+        return { index: (cur + step + items.length) % items.length, prev: cur, forId: firstId };
+      }),
+    [items.length, firstId],
+  );
+  useEffect(() => onShown(activeIndex), [activeIndex, onShown]);
   useEffect(() => {
-    const next = items[(index + 1) % items.length];
+    const next = items[(activeIndex + 1) % items.length];
     const url = next && heroBackdropUrl(next.background ?? next.poster);
     if (url) new Image().src = url;
-  }, [index, items]);
+  }, [activeIndex, items]);
 
   const hovered = useRef(false);
   useEffect(() => {
     if (items.length < 2 || prefersReducedMotion()) return;
-    const t = window.setInterval(() => {
-      const page = card.current?.closest<HTMLElement>(".dk-tab-page");
-      // Held while a title, page, settings or player is over it: turning under a dialog's blur or player wastes work.
-      const free = !hovered.current && !document.hidden && page?.dataset.active === "true" && !document.querySelector(".dk-layer, .dk-pushed, .player-layer, .t3s");
-      if (free) go(1);
-    }, ADVANCE_MS);
-    return () => window.clearInterval(t);
+    const el = card.current;
+    let visible = true;
+    let timer = 0;
+    const stop = () => {
+      if (timer) {
+        window.clearInterval(timer);
+        timer = 0;
+      }
+    };
+    const start = () => {
+      if (timer || document.hidden || !visible) return;
+      timer = window.setInterval(() => {
+        const page = card.current?.closest<HTMLElement>(".dk-tab-page");
+        // Held while a title, page, settings or player is over it: turning under a dialog's blur or player wastes work.
+        const free = !hovered.current && !document.hidden && page?.dataset.active === "true" && !document.querySelector(".dk-layer, .dk-pushed, .player-layer, .t3s");
+        if (free) go(1);
+      }, ADVANCE_MS);
+    };
+    const onVis = () => (document.hidden ? stop() : start());
+    const io =
+      el && typeof IntersectionObserver !== "undefined"
+        ? new IntersectionObserver(([e]) => {
+            visible = !!e?.isIntersecting;
+            if (visible) start();
+            else stop();
+          })
+        : null;
+    if (el && io) io.observe(el);
+    document.addEventListener("visibilitychange", onVis);
+    start();
+    return () => {
+      stop();
+      io?.disconnect();
+      document.removeEventListener("visibilitychange", onVis);
+    };
   }, [items.length, go]);
 
-  const item = items[index];
+  const item = items[activeIndex];
   const { navigate } = useNavigation();
   const intent = useIntent(item);
   const open = () => navigate({ name: "detail", type: item.type, id: item.id, preview: item });
@@ -287,11 +328,11 @@ export const Billboard = memo(function Billboard({ items, onShown, kicker }: { i
       }}
     >
       <div className="dk-bb-window">
-        <BillboardArt key={`${index}:${item.id}`} item={item} entering={prev >= 0} />
-        {prev >= 0 && items[prev] && <BillboardArt key={`${prev}:${items[prev].id}`} item={items[prev]} under />}
+        <BillboardArt key={`${activeIndex}:${item.id}`} item={item} entering={activePrev >= 0} />
+        {activePrev >= 0 && items[activePrev] && <BillboardArt key={`${activePrev}:${items[activePrev].id}`} item={items[activePrev]} under />}
       </div>
       <div className="dk-bb-shade" aria-hidden />
-      <BillboardBody key={item.id} item={item} kicker={kicker?.(index)} />
+      <BillboardBody key={item.id} item={item} kicker={kicker?.(activeIndex)} />
     </div>
   );
 });
@@ -375,25 +416,44 @@ function BillboardBody({ item, kicker }: { item: MetaPreview; kicker?: string })
   );
 }
 
+const INITIAL_SHELVES = 4;
+
 /** Memoized shelf stack so hero slide & tint changes never diff or re-render rows below. */
 const HomeShelves = memo(function HomeShelves({
+  viewKey,
   showContinue,
   showAddons,
   typed,
   addonRows,
   rows,
 }: {
+  viewKey: string;
   showContinue: boolean;
   showAddons: boolean;
   typed?: ContentType;
   addonRows: AddonCatalog[];
   rows: { shelf: Shelf; exclude: Set<string> }[];
 }) {
+  // Mount the first visible shelves immediately on view switch, then append below-the-fold slots on the next frame
+  // so switching between Home / Shows / Movies never blocks the paint frame with 18 simultaneous shelf mounts.
+  const [expandedFor, setExpandedFor] = useState(viewKey);
+  const expanded = expandedFor === viewKey || rows.length <= INITIAL_SHELVES;
+  useEffect(() => {
+    if (expandedFor === viewKey) return;
+    const raf = requestAnimationFrame(() => startTransition(() => setExpandedFor(viewKey)));
+    return () => cancelAnimationFrame(raf);
+  }, [viewKey, expandedFor]);
+
+  const shownRows = expanded ? rows : rows.slice(0, INITIAL_SHELVES);
+  const filteredAddons = useMemo(
+    () => (showAddons ? addonRows.filter((c) => !typed || c.type === typed) : []),
+    [showAddons, addonRows, typed],
+  );
   return (
     <div className="dk-rows">
       {showContinue && <ContinueRow />}
-      {showAddons && addonRows.filter((c) => !typed || c.type === typed).map((c) => <AddonRow key={catalogKey(c)} catalog={c} />)}
-      {rows.map(({ shelf, exclude }, i) => (
+      {expanded && filteredAddons.map((c) => <AddonRow key={catalogKey(c)} catalog={c} />)}
+      {shownRows.map(({ shelf, exclude }, i) => (
         <ShelfRow key={shelfKey(shelf).join("/")} shelf={shelf} shape={i % 2 === 1 ? "landscape" : "poster"} eager={i < EAGER} exclude={exclude} />
       ))}
     </div>

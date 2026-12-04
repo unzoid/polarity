@@ -1,5 +1,5 @@
 import { AnimatePresence, motion, type Variants } from "motion/react";
-import { useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type RefObject } from "react";
+import { memo, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type RefObject } from "react";
 import { formatDate } from "../../lib/format";
 import { formatRating, timeline, trend, type RatingCell, type RatingGrid } from "../../lib/library";
 import type { Video } from "../../lib/types";
@@ -47,9 +47,9 @@ function savedAxis(): Axis {
 const SLIDE = 56;
 type Motion = { dir: number; still: boolean };
 const panel: Variants = {
-  enter: ({ dir, still }: Motion) => ({ x: still ? 0 : dir * SLIDE, opacity: 0, filter: still ? "blur(0px)" : "blur(4px)" }),
-  center: { x: 0, opacity: 1, filter: "blur(0px)" },
-  exit: ({ dir, still }: Motion) => ({ x: still ? 0 : -dir * SLIDE, opacity: 0, filter: still ? "blur(0px)" : "blur(4px)" }),
+  enter: ({ dir, still }: Motion) => ({ x: still ? 0 : dir * SLIDE, opacity: 0 }),
+  center: { x: 0, opacity: 1 },
+  exit: ({ dir, still }: Motion) => ({ x: still ? 0 : -dir * SLIDE, opacity: 0 }),
 };
 
 /** An element's height as it changes, for a frame that eases to fit what's in it. */
@@ -325,6 +325,64 @@ export function spacedLabels(centres: readonly number[], gap = LABEL_GAP): boole
  * room. The trendline (episodes only) is a moving average in the accent colour over a faint fill. Hovering a dot
  * names it; a dot opens its episode.
  */
+const TimelineStaticBackdrop = memo(function TimelineStaticBackdrop({
+  seasons,
+  ticks,
+  centres,
+  shown,
+  step,
+  plotH,
+  sy,
+  trendPath,
+  trendAreaPath,
+  linePath,
+}: {
+  seasons: { season: number; from: number; to: number }[];
+  ticks: number[];
+  centres: number[];
+  shown: boolean[];
+  step: number;
+  plotH: number;
+  sy: (r: number) => number;
+  trendPath: string;
+  trendAreaPath: string;
+  linePath: string;
+}) {
+  return (
+    <>
+      <defs>
+        <linearGradient id="ratings-trend-fill" x1="0" x2="0" y1="0" y2="1">
+          <stop offset="0%" className="ratings-timeline-fill-top" />
+          <stop offset="100%" className="ratings-timeline-fill-bottom" />
+        </linearGradient>
+      </defs>
+      {seasons.map((s, i) =>
+        i % 2 ? (
+          <rect key={s.season} className="ratings-timeline-band" x={PAD.left + s.from * step} y={PAD.top} width={(s.to - s.from + 1) * step} height={plotH} rx={6} />
+        ) : null,
+      )}
+      {ticks.map((t) => (
+        <g key={t}>
+          <line className="ratings-timeline-grid" x1={PAD.left} x2={W - PAD.right} y1={sy(t)} y2={sy(t)} />
+          <text className="ratings-timeline-axis" x={PAD.left - 8} y={sy(t)} dy="0.32em" textAnchor="end">
+            {t.toFixed(1)}
+          </text>
+        </g>
+      ))}
+      {seasons.map((s, i) =>
+        shown[i] ? (
+          <text key={s.season} className="ratings-timeline-axis" x={centres[i]} y={H - 10} textAnchor="middle">
+            S{s.season}
+          </text>
+        ) : null,
+      )}
+      {trendAreaPath && <path className="ratings-timeline-area" d={trendAreaPath} />}
+      <path className="ratings-timeline-line" d={linePath} />
+      {trendPath && <path className="ratings-timeline-trendline" d={trendPath} />}
+    </>
+  );
+});
+
 function Timeline({ grid, onOpen, tv }: { grid: RatingGrid; onOpen: (v: Video) => void; tv: boolean }) {
   const [by, setBy] = useState<"episodes" | "seasons">("episodes");
   const [showTrend, setShowTrend] = useState(true);
@@ -346,23 +404,32 @@ function Timeline({ grid, onOpen, tv }: { grid: RatingGrid; onOpen: (v: Video) =
     });
   }, [by, grid, line]);
 
-  if (!points.length) return <p className="ratings-empty t-callout faint">No rated episodes to chart yet.</p>;
+  const chart = useMemo(() => {
+    if (!points.length) return null;
+    const low = Math.max(0, Math.floor(Math.min(...points.map((p) => p.rating)) - 0.4));
+    const plotW = W - PAD.left - PAD.right;
+    const plotH = H - PAD.top - PAD.bottom;
+    const step = plotW / points.length;
+    const sx = (x: number) => PAD.left + (x + 0.5) * step;
+    const sy = (r: number) => PAD.top + ((10 - r) / (10 - low)) * plotH;
+    const xs = points.map((_, i) => sx(i));
+    const ys = points.map((p) => sy(p.rating));
+    const ticks = Array.from({ length: 10 - low + 1 }, (_, i) => low + i);
+    const seasons =
+      by === "episodes" ? line.seasons : grid.rows.filter((r) => r.average !== undefined).map((r, i) => ({ season: r.season, from: i, to: i }));
+    const centres = seasons.map((s) => PAD.left + ((s.from + s.to + 1) / 2) * step);
+    const shown = spacedLabels(centres);
+    const radius = by === "seasons" ? 6 : points.length > 150 ? 3.5 : 4.5;
+    const trendYs = by === "episodes" && showTrend && points.length > 4 ? trend(points.map((p) => p.rating)).map(sy) : null;
+    const trendPath = trendYs ? smoothPath(xs, trendYs) : "";
+    const trendAreaPath = trendPath ? `${trendPath}L${xs[xs.length - 1].toFixed(1)},${PAD.top + plotH}L${xs[0].toFixed(1)},${PAD.top + plotH}Z` : "";
+    const linePath = smoothPath(xs, ys);
+    return { plotH, step, sy, xs, ys, ticks, seasons, centres, shown, radius, trendPath, trendAreaPath, linePath };
+  }, [points, by, grid, line, showTrend]);
 
-  const low = Math.max(0, Math.floor(Math.min(...points.map((p) => p.rating)) - 0.4));
-  const plotW = W - PAD.left - PAD.right;
-  const plotH = H - PAD.top - PAD.bottom;
-  const step = plotW / points.length;
-  const sx = (x: number) => PAD.left + (x + 0.5) * step;
-  const sy = (r: number) => PAD.top + ((10 - r) / (10 - low)) * plotH;
-  const xs = points.map((_, i) => sx(i));
-  const ticks = Array.from({ length: 10 - low + 1 }, (_, i) => low + i);
-  const seasons =
-    by === "episodes" ? line.seasons : grid.rows.filter((r) => r.average !== undefined).map((r, i) => ({ season: r.season, from: i, to: i }));
-  const centres = seasons.map((s) => PAD.left + ((s.from + s.to + 1) / 2) * step);
-  const shown = spacedLabels(centres);
-  const radius = by === "seasons" ? 6 : points.length > 150 ? 3.5 : 4.5;
-  const trendYs = by === "episodes" && showTrend && points.length > 4 ? trend(points.map((p) => p.rating)).map(sy) : null;
-  const trendPath = trendYs ? smoothPath(xs, trendYs) : "";
+  if (!chart) return <p className="ratings-empty t-callout faint">No rated episodes to chart yet.</p>;
+
+  const { plotH, step, sy, xs, ys, ticks, seasons, centres, shown, radius, trendPath, trendAreaPath, linePath } = chart;
   const hovered = hover === null ? null : points[hover];
 
   return (
@@ -402,10 +469,10 @@ function Timeline({ grid, onOpen, tv }: { grid: RatingGrid; onOpen: (v: Video) =
         onKeyDown={
           tv
             ? (e) => {
-                const step = e.key === "ArrowRight" ? 1 : e.key === "ArrowLeft" ? -1 : 0;
-                if (step) {
+                const move = e.key === "ArrowRight" ? 1 : e.key === "ArrowLeft" ? -1 : 0;
+                if (move) {
                   e.preventDefault();
-                  setHover((h) => Math.max(0, Math.min(points.length - 1, (h ?? 0) + step)));
+                  setHover((h) => Math.max(0, Math.min(points.length - 1, (h ?? 0) + move)));
                 } else if ((e.key === "Enter" || e.key === " ") && hovered?.video) {
                   e.preventDefault();
                   onOpen(hovered.video);
@@ -420,44 +487,25 @@ function Timeline({ grid, onOpen, tv }: { grid: RatingGrid; onOpen: (v: Video) =
           aria-label={`Ratings ${by === "episodes" ? "of every episode" : "of each season"} along the show`}
           onPointerLeave={() => setHover(null)}
         >
-          <defs>
-            <linearGradient id="ratings-trend-fill" x1="0" x2="0" y1="0" y2="1">
-              <stop offset="0%" className="ratings-timeline-fill-top" />
-              <stop offset="100%" className="ratings-timeline-fill-bottom" />
-            </linearGradient>
-          </defs>
-          {seasons.map((s, i) =>
-            i % 2 ? (
-              <rect key={s.season} className="ratings-timeline-band" x={PAD.left + s.from * step} y={PAD.top} width={(s.to - s.from + 1) * step} height={plotH} rx={6} />
-            ) : null,
-          )}
-          {ticks.map((t) => (
-            <g key={t}>
-              <line className="ratings-timeline-grid" x1={PAD.left} x2={W - PAD.right} y1={sy(t)} y2={sy(t)} />
-              <text className="ratings-timeline-axis" x={PAD.left - 8} y={sy(t)} dy="0.32em" textAnchor="end">
-                {t.toFixed(1)}
-              </text>
-            </g>
-          ))}
-          {seasons.map((s, i) =>
-            shown[i] ? (
-              <text key={s.season} className="ratings-timeline-axis" x={centres[i]} y={H - 10} textAnchor="middle">
-                S{s.season}
-              </text>
-            ) : null,
-          )}
-          {trendYs && (
-            <path className="ratings-timeline-area" d={`${trendPath}L${xs[xs.length - 1].toFixed(1)},${PAD.top + plotH}L${xs[0].toFixed(1)},${PAD.top + plotH}Z`} />
-          )}
-          <path className="ratings-timeline-line" d={smoothPath(xs, points.map((p) => sy(p.rating)))} />
-          {trendYs && <path className="ratings-timeline-trendline" d={trendPath} />}
+          <TimelineStaticBackdrop
+            seasons={seasons}
+            ticks={ticks}
+            centres={centres}
+            shown={shown}
+            step={step}
+            plotH={plotH}
+            sy={sy}
+            trendPath={trendPath}
+            trendAreaPath={trendAreaPath}
+            linePath={linePath}
+          />
           {points.map((p, i) => (
             <g key={i} className="ratings-timeline-dot" onPointerEnter={() => setHover(i)} onClick={() => p.video && onOpen(p.video)}>
               {/* A hit target bigger than the dot. */}
-              <circle cx={xs[i]} cy={sy(p.rating)} r={Math.max(9, step / 2)} fill="transparent" />
-              <circle cx={xs[i]} cy={sy(p.rating)} r={hover === i ? radius + 2 : radius} style={{ fill: `var(--rating-${p.step})` }} className="ratings-timeline-mark" />
+              <circle cx={xs[i]} cy={ys[i]} r={Math.max(9, step / 2)} fill="transparent" />
+              <circle cx={xs[i]} cy={ys[i]} r={hover === i ? radius + 2 : radius} style={{ fill: `var(--rating-${p.step})` }} className="ratings-timeline-mark" />
               {by === "seasons" && (
-                <text className="ratings-timeline-value" x={xs[i]} y={sy(p.rating) - 12} textAnchor="middle">
+                <text className="ratings-timeline-value" x={xs[i]} y={ys[i] - 12} textAnchor="middle">
                   {formatRating(p.rating)}
                 </text>
               )}
@@ -467,9 +515,9 @@ function Timeline({ grid, onOpen, tv }: { grid: RatingGrid; onOpen: (v: Video) =
         {hovered && (
           <div
             className="ratings-timeline-tip"
-            style={{ left: `${(xs[hovered.x] / W) * 100}%`, top: `${(sy(hovered.rating) / H) * 100}%` }}
+            style={{ left: `${(xs[hovered.x] / W) * 100}%`, top: `${(ys[hovered.x] / H) * 100}%` }}
             data-flip={xs[hovered.x] > W * 0.7 || undefined}
-            data-below={sy(hovered.rating) < H * 0.2 || undefined}
+            data-below={ys[hovered.x] < H * 0.2 || undefined}
           >
             {hovered.label}
           </div>

@@ -16,7 +16,8 @@
 //! An add-on's link is filed under its manifest id (`id#n` for the n-th add-on with the same id):
 //! links don't change once installed, and the id is in the file next to the emptied link.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
+use std::fmt::Write as _;
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -54,18 +55,32 @@ impl Secrets {
     /// What `file` holds, leaving out add-ons whose URLs are public and bundled with the app.
     pub fn of_excluding(file: &Value, public_addons: &[&str]) -> Self {
         let mut secrets = Secrets::default();
-        for field in KEY_FIELDS {
-            if let Some(key) = file.pointer(&format!("/settings/{field}")).and_then(Value::as_str) {
-                if !key.is_empty() {
-                    secrets.keys.insert(field.into(), key.into());
+        if let Some(settings) = file.get("settings").and_then(Value::as_object) {
+            for field in KEY_FIELDS {
+                if let Some(key) = settings.get(field).and_then(Value::as_str) {
+                    if !key.is_empty() {
+                        secrets.keys.insert(field.into(), key.into());
+                    }
                 }
             }
         }
-        for_each_addon(file, |slot, url| {
-            if !url.is_empty() && !public_addons.contains(&url) {
-                secrets.addons.insert(slot, url.into());
+        if let Some(addons) = file.get("addons").and_then(Value::as_array) {
+            let mut seen: HashMap<&str, usize> = HashMap::with_capacity(addons.len());
+            for addon in addons {
+                let id = addon
+                    .get("manifest")
+                    .and_then(|m| m.get("id"))
+                    .and_then(Value::as_str)
+                    .unwrap_or("");
+                let n = seen.entry(id).or_default();
+                let idx = *n;
+                *n += 1;
+                let url = addon.get("manifestUrl").and_then(Value::as_str).unwrap_or("");
+                if !url.is_empty() && !public_addons.contains(&url) {
+                    secrets.addons.insert(format!("{id}#{idx}"), url.into());
+                }
             }
-        });
+        }
         secrets
     }
 
@@ -91,29 +106,78 @@ pub fn slots<'a>(ids: impl IntoIterator<Item = &'a str>) -> Vec<String> {
         .collect()
 }
 
-fn for_each_addon(file: &Value, mut f: impl FnMut(String, &str)) {
-    let Some(addons) = file.get("addons").and_then(Value::as_array) else { return };
-    let ids = addons.iter().map(|a| a.pointer("/manifest/id").and_then(Value::as_str).unwrap_or(""));
-    for (slot, addon) in slots(ids).into_iter().zip(addons) {
-        f(slot, addon.get("manifestUrl").and_then(Value::as_str).unwrap_or(""));
+/// Checks whether `file`'s non-public secrets equal `last` without allocating a `Secrets` map.
+fn matches_file(last: &Secrets, file: &Value, public_addons: &[&str]) -> bool {
+    let mut key_count = 0usize;
+    if let Some(settings) = file.get("settings").and_then(Value::as_object) {
+        for field in KEY_FIELDS {
+            if let Some(key) = settings.get(field).and_then(Value::as_str) {
+                if !key.is_empty() {
+                    if last.keys.get(field).map(String::as_str) != Some(key) {
+                        return false;
+                    }
+                    key_count += 1;
+                }
+            }
+        }
     }
+    if key_count != last.keys.len() {
+        return false;
+    }
+
+    let mut addon_count = 0usize;
+    if let Some(addons) = file.get("addons").and_then(Value::as_array) {
+        if last.addons.is_empty() {
+            for addon in addons {
+                let url = addon.get("manifestUrl").and_then(Value::as_str).unwrap_or("");
+                if !url.is_empty() && !public_addons.contains(&url) {
+                    return false;
+                }
+            }
+            return true;
+        }
+        let mut seen: HashMap<&str, usize> = HashMap::with_capacity(addons.len());
+        let mut slot_buf = String::with_capacity(64);
+        for addon in addons {
+            let id = addon
+                .get("manifest")
+                .and_then(|m| m.get("id"))
+                .and_then(Value::as_str)
+                .unwrap_or("");
+            let n = seen.entry(id).or_default();
+            let idx = *n;
+            *n += 1;
+            let url = addon.get("manifestUrl").and_then(Value::as_str).unwrap_or("");
+            if !url.is_empty() && !public_addons.contains(&url) {
+                slot_buf.clear();
+                let _ = write!(slot_buf, "{id}#{idx}");
+                if last.addons.get(&slot_buf).map(String::as_str) != Some(url) {
+                    return false;
+                }
+                addon_count += 1;
+            }
+        }
+    }
+    addon_count == last.addons.len()
 }
 
 /// Empties every secret field of `file` (keeping public bundled add-on URLs) and sets its flag.
 fn strip(file: &mut Value, public_addons: &[&str]) {
     if let Some(settings) = file.get_mut("settings").and_then(Value::as_object_mut) {
         for field in KEY_FIELDS {
-            if settings.contains_key(field) {
-                settings.insert(field.into(), Value::Null);
+            if let Some(v) = settings.get_mut(field) {
+                *v = Value::Null;
             }
         }
     }
     if let Some(addons) = file.get_mut("addons").and_then(Value::as_array_mut) {
         for addon in addons {
             if let Some(addon) = addon.as_object_mut() {
-                let url = addon.get("manifestUrl").and_then(Value::as_str).unwrap_or("");
-                if !public_addons.contains(&url) {
-                    addon.insert("manifestUrl".into(), Value::String(String::new()));
+                if let Some(v) = addon.get_mut("manifestUrl") {
+                    let is_public = v.as_str().is_some_and(|url| url.is_empty() || public_addons.contains(&url));
+                    if !is_public {
+                        *v = Value::String(String::new());
+                    }
                 }
             }
         }
@@ -123,8 +187,21 @@ fn strip(file: &mut Value, public_addons: &[&str]) {
 
 fn set_flag(file: &mut Value, on: bool) {
     if let Some(file) = file.as_object_mut() {
-        file.insert(FLAG.into(), Value::Bool(on));
+        if let Some(v) = file.get_mut(FLAG) {
+            *v = Value::Bool(on);
+        } else {
+            file.insert(FLAG.into(), Value::Bool(on));
+        }
     }
+}
+
+/// What the caller should write to the data file after [`Vault::sync_secrets`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TakePlan {
+    /// Strip secret keys and non-public add-on URLs from the data file before serializing.
+    pub strip: bool,
+    /// Value to write to the `secretsInKeychain` flag.
+    pub flag: bool,
 }
 
 /// Where this device's secrets are.
@@ -160,6 +237,18 @@ impl<S: SecretStore> Vault<S> {
     pub fn open_with_public(keys: Chunked<S>, file: &Value, public_addons: &'static [&'static str]) -> (Self, Secrets) {
         let in_file = Secrets::of_excluding(file, public_addons);
         let flagged = file.get(FLAG).and_then(Value::as_bool).unwrap_or(false);
+        Self::open_secrets(keys, flagged, in_file, public_addons)
+    }
+
+    /// Typed, zero-DOM equivalent of [`Vault::open_with_public`]: avoids serializing the entire
+    /// store into a `serde_json::Value` at startup just to read `secretsInKeychain`, keys, and
+    /// add-on links.
+    pub fn open_secrets(
+        keys: Chunked<S>,
+        flagged: bool,
+        in_file: Secrets,
+        public_addons: &'static [&'static str],
+    ) -> (Self, Secrets) {
         if !flagged {
             return (Vault { keys, place: Place::File, last: None, public_addons }, Secrets::default());
         }
@@ -189,6 +278,31 @@ impl<S: SecretStore> Vault<S> {
         self.place
     }
 
+    /// Typed, zero-DOM equivalent of [`Vault::take`]: syncs `secrets` into the keychain when
+    /// changed and returns whether the caller should strip secrets and set `secretsInKeychain`
+    /// before serializing its typed store directly to JSON bytes in a single pass.
+    pub fn sync_secrets(&mut self, secrets: Secrets) -> Result<TakePlan, StoreError> {
+        if self.place == Place::Unreadable {
+            return Ok(TakePlan { strip: false, flag: true });
+        }
+        // Nobody with nothing to keep is asked for the keychain.
+        if self.place == Place::File && secrets.is_empty() {
+            return Ok(TakePlan { strip: false, flag: false });
+        }
+        if self.last.as_ref() != Some(&secrets) {
+            let err = write(&self.keys, &secrets).err();
+            self.last = Some(secrets);
+            if let Some(e) = err {
+                // The keychain may still hold older ones: the file no longer points at them.
+                self.place = Place::File;
+                return Err(e);
+            }
+            self.place = Place::Keychain;
+        }
+        let in_keychain = self.place == Place::Keychain;
+        Ok(TakePlan { strip: in_keychain, flag: in_keychain })
+    }
+
     /// Before `file` (the data file about to be written) is saved: its secrets go into the
     /// keychain when it takes them, and out of `file`. On a keychain error `file` keeps them and
     /// the error is returned for the log; the keychain isn't tried again until they change, so a
@@ -198,27 +312,31 @@ impl<S: SecretStore> Vault<S> {
             set_flag(file, true);
             return Ok(());
         }
-        let secrets = Secrets::of_excluding(file, self.public_addons);
-        // Nobody with nothing to keep is asked for the keychain.
-        if self.place == Place::File && secrets.is_empty() {
-            set_flag(file, false);
-            return Ok(());
-        }
-        if self.last.as_ref() != Some(&secrets) {
-            self.last = Some(secrets.clone());
-            if let Err(e) = write(&self.keys, &secrets) {
-                // The keychain may still hold older ones: the file no longer points at them.
-                self.place = Place::File;
-                set_flag(file, false);
-                return Err(e);
+        // Fast path: secrets unchanged since the last save -> skip allocating a `Secrets` map.
+        if let Some(last) = &self.last {
+            if matches_file(last, file, self.public_addons) {
+                match self.place {
+                    Place::Keychain => strip(file, self.public_addons),
+                    _ => set_flag(file, false),
+                }
+                return Ok(());
             }
-            self.place = Place::Keychain;
         }
-        match self.place {
-            Place::Keychain => strip(file, self.public_addons),
-            _ => set_flag(file, false),
+        let secrets = Secrets::of_excluding(file, self.public_addons);
+        match self.sync_secrets(secrets) {
+            Ok(plan) => {
+                if plan.strip {
+                    strip(file, self.public_addons);
+                } else {
+                    set_flag(file, plan.flag);
+                }
+                Ok(())
+            }
+            Err(e) => {
+                set_flag(file, false);
+                Err(e)
+            }
         }
-        Ok(())
     }
 }
 
@@ -457,5 +575,29 @@ mod tests {
         assert_eq!(stored.key("tmdbKey"), Some("KEY"));
         assert_eq!(stored.addon("org.example.sub#0"), None);
         assert_eq!(stored.addon("org.example.user#0"), Some(LINK));
+    }
+
+    #[test]
+    fn typed_open_and_sync_secrets_avoid_dom_and_match_take() {
+        let mem = Memory::default();
+        let mut initial = Secrets::default();
+        initial.keys.insert("tmdbKey".into(), "KEY".into());
+        initial.addons.insert("org.example.a#0".into(), LINK.into());
+        let (mut vault, fill) = Vault::open_secrets(Chunked::new(mem.clone(), 1 << 20), false, initial.clone(), &[]);
+        assert!(fill.is_empty());
+        assert_eq!(vault.place(), Place::File);
+        let plan = vault.sync_secrets(initial.clone()).unwrap();
+        assert_eq!(plan, TakePlan { strip: true, flag: true });
+        assert_eq!(vault.place(), Place::Keychain);
+
+        // Next start: flagged with empty in-file secrets restores everything from keychain.
+        let (mut vault2, fill2) =
+            Vault::open_secrets(Chunked::new(mem.clone(), 1 << 20), true, Secrets::default(), &[]);
+        assert_eq!(vault2.place(), Place::Keychain);
+        assert_eq!(fill2, initial);
+        let calls = mem.calls.get();
+        let plan2 = vault2.sync_secrets(initial).unwrap();
+        assert_eq!(plan2, TakePlan { strip: true, flag: true });
+        assert_eq!(mem.calls.get(), calls, "unchanged secrets never touch the keychain");
     }
 }

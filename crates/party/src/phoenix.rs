@@ -3,10 +3,11 @@
 
 use std::collections::HashMap;
 
-use serde_json::{json, Map, Value};
+use serde::Serialize;
+use serde_json::{Map, Value};
 use url::Url;
 
-use crate::messages::{parse_presence_map, PartyPresence};
+use crate::messages::{parse_member, PartyPresence};
 
 /// Builds the Supabase Realtime WebSocket URL (`wss://<host>/realtime/v1/websocket?apikey=...&vsn=1.0.0`).
 pub fn realtime_ws_url(supabase_url: &str, anon_key: &str) -> Result<String, String> {
@@ -27,85 +28,152 @@ pub fn party_topic(code: &str) -> String {
     format!("realtime:party:{code}")
 }
 
+#[derive(Serialize)]
+struct EmptyObj {}
+
+#[derive(Serialize)]
+struct BroadcastConfig {
+    ack: bool,
+    #[serde(rename = "self")]
+    self_echo: bool,
+}
+
+#[derive(Serialize)]
+struct PresenceConfig<'a> {
+    key: &'a str,
+    enabled: bool,
+}
+
+#[derive(Serialize)]
+struct JoinConfig<'a> {
+    broadcast: BroadcastConfig,
+    presence: PresenceConfig<'a>,
+    postgres_changes: [(); 0],
+    private: bool,
+}
+
+#[derive(Serialize)]
+struct JoinPayload<'a> {
+    config: JoinConfig<'a>,
+    access_token: &'a str,
+}
+
+#[derive(Serialize)]
+struct JoinFrame<'a> {
+    topic: &'a str,
+    event: &'static str,
+    payload: JoinPayload<'a>,
+    #[serde(rename = "ref")]
+    ref_id: String,
+    join_ref: String,
+}
+
+#[derive(Serialize)]
+struct AccessTokenPayload<'a> {
+    access_token: &'a str,
+}
+
+#[derive(Serialize)]
+struct RefFrame<'a, P: Serialize> {
+    topic: &'a str,
+    event: &'static str,
+    payload: P,
+    #[serde(rename = "ref")]
+    ref_id: String,
+}
+
+#[derive(Serialize)]
+struct JoinRefFrame<'a, P: Serialize> {
+    topic: &'a str,
+    event: &'static str,
+    payload: P,
+    #[serde(rename = "ref")]
+    ref_id: String,
+    join_ref: String,
+}
+
+#[derive(Serialize)]
+struct BroadcastPayload<'a, M: Serialize + ?Sized> {
+    #[serde(rename = "type")]
+    ty: &'static str,
+    event: &'static str,
+    payload: &'a M,
+}
+
+#[derive(Serialize)]
+struct TrackPayload<'a> {
+    #[serde(rename = "type")]
+    ty: &'static str,
+    event: &'static str,
+    payload: &'a PartyPresence,
+}
+
 pub fn encode_join(topic: &str, access_token: &str, presence_key: &str, ref_id: u64) -> String {
     let r = ref_id.to_string();
-    json!({
-        "topic": topic,
-        "event": "phx_join",
-        "payload": {
-            "config": {
-                "broadcast": { "ack": false, "self": true },
-                "presence": { "key": presence_key, "enabled": true },
-                "postgres_changes": [],
-                "private": true
+    let frame = JoinFrame {
+        topic,
+        event: "phx_join",
+        payload: JoinPayload {
+            config: JoinConfig {
+                broadcast: BroadcastConfig { ack: false, self_echo: true },
+                presence: PresenceConfig { key: presence_key, enabled: true },
+                postgres_changes: [],
+                private: true,
             },
-            "access_token": access_token
+            access_token,
         },
-        "ref": r,
-        "join_ref": r
-    })
-    .to_string()
+        ref_id: r.clone(),
+        join_ref: r,
+    };
+    serde_json::to_string(&frame).unwrap_or_default()
 }
 
 pub fn encode_access_token(topic: &str, access_token: &str, ref_id: u64) -> String {
-    json!({
-        "topic": topic,
-        "event": "access_token",
-        "payload": { "access_token": access_token },
-        "ref": ref_id.to_string()
-    })
-    .to_string()
+    let frame = RefFrame {
+        topic,
+        event: "access_token",
+        payload: AccessTokenPayload { access_token },
+        ref_id: ref_id.to_string(),
+    };
+    serde_json::to_string(&frame).unwrap_or_default()
 }
 
 pub fn encode_broadcast(topic: &str, message: &Value, ref_id: u64, join_ref: u64) -> String {
-    json!({
-        "topic": topic,
-        "event": "broadcast",
-        "payload": {
-            "type": "broadcast",
-            "event": "m",
-            "payload": message
-        },
-        "ref": ref_id.to_string(),
-        "join_ref": join_ref.to_string()
-    })
-    .to_string()
+    let frame = JoinRefFrame {
+        topic,
+        event: "broadcast",
+        payload: BroadcastPayload { ty: "broadcast", event: "m", payload: message },
+        ref_id: ref_id.to_string(),
+        join_ref: join_ref.to_string(),
+    };
+    serde_json::to_string(&frame).unwrap_or_default()
 }
 
 pub fn encode_track(topic: &str, presence: &PartyPresence, ref_id: u64, join_ref: u64) -> String {
-    json!({
-        "topic": topic,
-        "event": "presence",
-        "payload": {
-            "type": "presence",
-            "event": "track",
-            "payload": presence
-        },
-        "ref": ref_id.to_string(),
-        "join_ref": join_ref.to_string()
-    })
-    .to_string()
+    let frame = JoinRefFrame {
+        topic,
+        event: "presence",
+        payload: TrackPayload { ty: "presence", event: "track", payload: presence },
+        ref_id: ref_id.to_string(),
+        join_ref: join_ref.to_string(),
+    };
+    serde_json::to_string(&frame).unwrap_or_default()
 }
 
 pub fn encode_heartbeat(ref_id: u64) -> String {
-    json!({
-        "topic": "phoenix",
-        "event": "heartbeat",
-        "payload": {},
-        "ref": ref_id.to_string()
-    })
-    .to_string()
+    let frame = RefFrame { topic: "phoenix", event: "heartbeat", payload: EmptyObj {}, ref_id: ref_id.to_string() };
+    serde_json::to_string(&frame).unwrap_or_default()
 }
 
 pub fn encode_leave(topic: &str, ref_id: u64, join_ref: u64) -> String {
-    json!({
-        "topic": topic,
-        "event": "phx_leave",
-        "payload": {},
-        "ref": ref_id.to_string(),
-        "join_ref": join_ref.to_string()
-    })
-    .to_string()
+    let frame = JoinRefFrame {
+        topic,
+        event: "phx_leave",
+        payload: EmptyObj {},
+        ref_id: ref_id.to_string(),
+        join_ref: join_ref.to_string(),
+    };
+    serde_json::to_string(&frame).unwrap_or_default()
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -132,11 +200,11 @@ fn is_setup_error(msg: &str) -> bool {
 
 /// Decodes a single Phoenix v1 JSON text frame for `expected_topic`.
 pub fn decode_frame(raw: &str, expected_topic: &str) -> Option<InboundFrame> {
-    let v: Value = serde_json::from_str(raw).ok()?;
-    let obj = v.as_object()?;
+    let Value::Object(mut obj) = serde_json::from_str(raw).ok()? else {
+        return None;
+    };
     let topic = obj.get("topic")?.as_str()?;
     let event = obj.get("event")?.as_str()?;
-    let payload = obj.get("payload").unwrap_or(&Value::Null);
 
     if topic == "phoenix" && event == "phx_reply" {
         return Some(InboundFrame::HeartbeatAck);
@@ -144,7 +212,9 @@ pub fn decode_frame(raw: &str, expected_topic: &str) -> Option<InboundFrame> {
     if topic != expected_topic {
         return Some(InboundFrame::Ignored);
     }
-    match event {
+    let event = event.to_owned();
+    let payload = obj.remove("payload").unwrap_or(Value::Null);
+    match event.as_str() {
         "phx_reply" => {
             let status = payload.get("status").and_then(|s| s.as_str()).unwrap_or("");
             let is_join_reply = obj.get("ref").is_some() && obj.get("ref") == obj.get("join_ref");
@@ -191,30 +261,50 @@ pub fn decode_frame(raw: &str, expected_topic: &str) -> Option<InboundFrame> {
             Some(InboundFrame::Ignored)
         }
         "broadcast" => {
-            let ev = payload.get("event").and_then(|s| s.as_str()).unwrap_or("");
-            if ev == "m" {
-                let inner = payload.get("payload")?.clone();
+            let Value::Object(mut p) = payload else {
+                return Some(InboundFrame::Ignored);
+            };
+            if p.get("event").and_then(|s| s.as_str()) == Some("m") {
+                let inner = p.remove("payload")?;
                 return Some(InboundFrame::Broadcast(inner));
             }
             Some(InboundFrame::Ignored)
         }
         "presence_state" => {
-            let map = payload.as_object()?.clone();
+            let Value::Object(map) = payload else {
+                return None;
+            };
             Some(InboundFrame::PresenceState(map))
         }
         "presence_diff" => {
-            let joins = payload.get("joins").and_then(|j| j.as_object()).cloned().unwrap_or_default();
-            let leaves = payload.get("leaves").and_then(|l| l.as_object()).cloned().unwrap_or_default();
+            let Value::Object(mut p) = payload else {
+                return Some(InboundFrame::PresenceDiff { joins: Map::new(), leaves: Map::new() });
+            };
+            let joins = match p.remove("joins") {
+                Some(Value::Object(m)) => m,
+                _ => Map::new(),
+            };
+            let leaves = match p.remove("leaves") {
+                Some(Value::Object(m)) => m,
+                _ => Map::new(),
+            };
             Some(InboundFrame::PresenceDiff { joins, leaves })
         }
         _ => Some(InboundFrame::Ignored),
     }
 }
 
-/// Maintains Phoenix presence state across `presence_state` and incremental `presence_diff` frames.
+#[derive(Debug, Clone)]
+struct TrackedMeta {
+    phx_ref: Option<String>,
+    presence: Option<PartyPresence>,
+}
+
+/// Maintains Phoenix presence state across `presence_state` and incremental `presence_diff` frames,
+/// storing already-parsed [`PartyPresence`] entries so diffs never re-clone or re-parse unchanged peers.
 #[derive(Debug, Default, Clone)]
 pub struct PresenceTracker {
-    state: HashMap<String, Vec<Value>>,
+    state: HashMap<String, Vec<TrackedMeta>>,
 }
 
 impl PresenceTracker {
@@ -225,9 +315,10 @@ impl PresenceTracker {
     pub fn apply_state(&mut self, map: &Map<String, Value>) -> Vec<PartyPresence> {
         self.state.clear();
         for (k, v) in map {
-            let metas = extract_metas(v);
+            let metas = extract_metas_ref(v);
             if !metas.is_empty() {
-                self.state.insert(k.clone(), metas);
+                let parsed: Vec<TrackedMeta> = metas.iter().map(|m| parse_tracked_meta(m, k)).collect();
+                self.state.insert(k.clone(), parsed);
             }
         }
         self.members()
@@ -235,17 +326,16 @@ impl PresenceTracker {
 
     pub fn apply_diff(&mut self, joins: &Map<String, Value>, leaves: &Map<String, Value>) -> Vec<PartyPresence> {
         for (k, v) in leaves {
-            let leave_refs: Vec<String> = extract_metas(v)
-                .into_iter()
-                .filter_map(|m| m.get("phx_ref").or_else(|| m.get("presence_ref"))?.as_str().map(str::to_owned))
+            let leave_refs: Vec<&str> = extract_metas_ref(v)
+                .iter()
+                .filter_map(|m| meta_ref(m))
                 .collect();
             if let Some(existing) = self.state.get_mut(k) {
                 if leave_refs.is_empty() {
                     existing.clear();
                 } else {
                     existing.retain(|m| {
-                        let r = m.get("phx_ref").or_else(|| m.get("presence_ref")).and_then(|s| s.as_str());
-                        r.is_none_or(|rf| !leave_refs.iter().any(|lr| lr == rf))
+                        m.phx_ref.as_deref().is_none_or(|rf| !leave_refs.contains(&rf))
                     });
                 }
                 if existing.is_empty() {
@@ -254,19 +344,15 @@ impl PresenceTracker {
             }
         }
         for (k, v) in joins {
-            let joined = extract_metas(v);
+            let joined = extract_metas_ref(v);
             if !joined.is_empty() {
                 let entry = self.state.entry(k.clone()).or_default();
                 for m in joined {
-                    let new_ref =
-                        m.get("phx_ref").or_else(|| m.get("presence_ref")).and_then(|s| s.as_str()).map(str::to_owned);
-                    if let Some(ref nr) = new_ref {
-                        entry.retain(|e| {
-                            e.get("phx_ref").or_else(|| e.get("presence_ref")).and_then(|s| s.as_str())
-                                != Some(nr.as_str())
-                        });
+                    let tracked = parse_tracked_meta(m, k);
+                    if let Some(ref nr) = tracked.phx_ref {
+                        entry.retain(|e| e.phx_ref.as_deref() != Some(nr.as_str()));
                     }
-                    entry.push(m);
+                    entry.push(tracked);
                 }
             }
         }
@@ -274,26 +360,46 @@ impl PresenceTracker {
     }
 
     pub fn members(&self) -> Vec<PartyPresence> {
-        let mut map = Map::new();
-        for (k, v) in &self.state {
-            map.insert(k.clone(), Value::Array(v.clone()));
+        let mut out = Vec::with_capacity(self.state.len());
+        for metas in self.state.values() {
+            let mut newest: Option<&PartyPresence> = None;
+            for m in metas {
+                if let Some(p) = &m.presence {
+                    if newest.is_none_or(|cur| p.seq >= cur.seq) {
+                        newest = Some(p);
+                    }
+                }
+            }
+            if let Some(p) = newest {
+                out.push(p.clone());
+            }
         }
-        parse_presence_map(&map)
+        out
     }
 }
 
-fn extract_metas(v: &Value) -> Vec<Value> {
+fn meta_ref(v: &Value) -> Option<&str> {
+    v.get("phx_ref").or_else(|| v.get("presence_ref")).and_then(Value::as_str)
+}
+
+fn parse_tracked_meta(v: &Value, key: &str) -> TrackedMeta {
+    TrackedMeta { phx_ref: meta_ref(v).map(str::to_owned), presence: parse_member(v, Some(key)) }
+}
+
+fn extract_metas_ref(v: &Value) -> &[Value] {
     if let Some(arr) = v.as_array() {
-        return arr.clone();
+        return arr.as_slice();
     }
     if let Some(arr) = v.as_object().and_then(|o| o.get("metas")?.as_array()) {
-        return arr.clone();
+        return arr.as_slice();
     }
-    Vec::new()
+    &[]
 }
 
 #[cfg(test)]
 mod tests {
+    use serde_json::json;
+
     use super::*;
 
     #[test]

@@ -15,7 +15,7 @@ pub mod catalog;
 pub mod fillers;
 pub mod season_labels;
 
-pub use anime_lists::{AnimeKey, AnimeLists, AnimeMapping};
+pub use anime_lists::{AnimeIndexRef, AnimeKey, AnimeLists, AnimeMapping, CardMapping};
 pub use aniskip::{AniSkip, AniSkipSegments, SkipInterval};
 pub use catalog::{
     AnimeAiring, AnimeBrowsePage, AnimeBrowseQuery, AnimeCatalog, AnimeCharacter, AnimeExternalLink, AnimeHome,

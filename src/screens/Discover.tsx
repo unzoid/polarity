@@ -1,6 +1,6 @@
 import "../styles/screens.css";
 import { keepPreviousData, useInfiniteQuery } from "@tanstack/react-query";
-import { useMemo, useState, useSyncExternalStore } from "react";
+import { memo, useCallback, useMemo, useState, useSyncExternalStore } from "react";
 import { Close, Filters, Play, Shuffle } from "../components/icons";
 import { Img } from "../components/Img";
 import { PosterCard } from "../components/PosterCard";
@@ -37,17 +37,21 @@ import { detailBackdropUrl, useFormFactor } from "../lib/ui";
 
 const NARROW_DISCOVER_QUERY = "(max-width: 920px)";
 
+let narrowDiscoverMq: MediaQueryList | null | undefined;
+function getNarrowDiscoverMq() {
+  if (narrowDiscoverMq === undefined) {
+    narrowDiscoverMq = typeof window !== "undefined" && typeof window.matchMedia === "function" ? window.matchMedia(NARROW_DISCOVER_QUERY) : null;
+  }
+  return narrowDiscoverMq;
+}
 function subscribeNarrowDiscover(onChange: () => void) {
-  if (typeof window === "undefined" || typeof window.matchMedia !== "function") return () => {};
-  const mq = window.matchMedia(NARROW_DISCOVER_QUERY);
+  const mq = getNarrowDiscoverMq();
+  if (!mq) return () => {};
   mq.addEventListener("change", onChange);
   return () => mq.removeEventListener("change", onChange);
 }
-
 function readNarrowDiscover() {
-  return typeof window !== "undefined" && typeof window.matchMedia === "function"
-    ? window.matchMedia(NARROW_DISCOVER_QUERY).matches
-    : false;
+  return getNarrowDiscoverMq()?.matches ?? false;
 }
 
 export const CATALOGS = [
@@ -58,6 +62,8 @@ export const CATALOGS = [
   { id: "gems", label: "Hidden Gems" },
   { id: "classics", label: "Classics" },
 ];
+
+const CATALOG_DROPDOWN_OPTIONS = CATALOGS.map((c) => ({ value: c.id, label: c.label }));
 
 type Era = "" | "2020s" | "2010s" | "2000s" | "classic";
 const ERAS: { value: Era; label: string }[] = [
@@ -143,6 +149,14 @@ export function Discover({
     gridItems,
   } = useDiscover({ type, catalog: initialCatalog, genre: initialGenre, addon: initialAddon });
 
+  const listOptions = useMemo(
+    () => [{ value: "", label: "Polarity" }, ...lists.map((c) => ({ value: catalogKey(c), label: catalogTitle(c) }))],
+    [lists],
+  );
+  const openSpotlight = useCallback(() => {
+    if (spotlight) navigate({ name: "detail", type: spotlight.type, id: spotlight.id, preview: spotlight });
+  }, [navigate, spotlight]);
+
   return (
     <div className="scroll">
       <header className="screen-header discover-header">
@@ -155,12 +169,12 @@ export function Discover({
                 label="List"
                 value={own ? list : ""}
                 onChange={setList}
-                options={[{ value: "", label: "Polarity" }, ...lists.map((c) => ({ value: catalogKey(c), label: catalogTitle(c) }))]}
+                options={listOptions}
               />
             )}
             {!own &&
               (phone || narrow ? (
-                <Dropdown label="Catalog" value={catalog} onChange={setCatalog} options={CATALOGS.map((c) => ({ value: c.id, label: c.label }))} />
+                <Dropdown label="Catalog" value={catalog} onChange={setCatalog} options={CATALOG_DROPDOWN_OPTIONS} />
               ) : (
                 <Segmented options={CATALOGS} value={catalog} onChange={setCatalog} label="Catalog" />
               ))}
@@ -288,7 +302,7 @@ export function Discover({
           item={spotlight}
           kicker={genre ? `#1 in ${genre} · ${catalogLabel}` : `#1 in ${catalogLabel}`}
           phone={phone}
-          onOpen={() => navigate({ name: "detail", type: spotlight.type, id: spotlight.id, preview: spotlight })}
+          onOpen={openSpotlight}
         />
       )}
 
@@ -337,10 +351,11 @@ export function useDiscover({
   const [era, setEra] = useState<Era>("");
   const [minRating, setMinRating] = useState<MinRating>("");
   const [filtersOpen, setFiltersOpen] = useState(false);
-  const lists = useAddonCatalogs().filter((c) => c.type === type && browsable(c));
+  const allAddonCatalogs = useAddonCatalogs();
+  const lists = useMemo(() => allAddonCatalogs.filter((c) => c.type === type && browsable(c)), [allAddonCatalogs, type]);
   const [list, setList] = useState(() => (initialAddon && initialCatalog ? catalogKey({ addon: initialAddon, type, id: initialCatalog }) : ""));
   // Movies and Series share this screen: a list or genre from one may not exist in the other.
-  const own = lists.find((c) => catalogKey(c) === list);
+  const own = useMemo(() => lists.find((c) => catalogKey(c) === list), [lists, list]);
   const genres = own ? own.genres : BROWSE_GENRES[type];
   const genre = picked && genres.includes(picked) ? picked : own?.genreRequired ? own.genres[0] : undefined;
 
@@ -352,44 +367,75 @@ export function useDiscover({
     // An add-on without `skip` answers with its whole list; one that ignores `skip` would repeat its page forever.
     getNextPageParam: (last: MetaPreview[], pages) => {
       if (!last.length || (own && !own.pages)) return undefined;
-      const before = new Set(pages.slice(0, -1).flat().map((m) => m.id));
-      return last.some((m) => !before.has(m.id)) ? pages.flat().length : undefined;
+      const before = new Set<string>();
+      let total = 0;
+      for (let i = 0; i < pages.length - 1; i++) {
+        const page = pages[i];
+        total += page.length;
+        for (let j = 0; j < page.length; j++) before.add(page[j].id);
+      }
+      total += last.length;
+      for (let j = 0; j < last.length; j++) {
+        if (!before.has(last[j].id)) return total;
+      }
+      return undefined;
     },
     // Switching catalogs quickly: keep the last grid up (dimmed) instead of
     // collapsing to skeletons and back, which jolts the page each time.
     placeholderData: keepPreviousData,
   });
 
-  // Dedupe across pages — upstream catalogs occasionally repeat items.
-  const seen = new Set<string>();
-  // Titles over the profile's viewing limit stay out; pages are still counted whole for `skip`.
-  const all = keepWithinLimit(query.data?.pages.flat() ?? [], viewing);
+  // Memoize page flatten, viewing-limit filter and cross-page deduplication so UI interactions
+  // (toggling filter tray, Era/Rating pills, resize) keep stable references and don't bust downstream memos.
+  const deduped = useMemo(() => {
+    const pages = query.data?.pages;
+    if (!pages?.length) return [] as MetaPreview[];
+    const flat: MetaPreview[] = [];
+    for (let i = 0; i < pages.length; i++) {
+      const page = pages[i];
+      for (let j = 0; j < page.length; j++) flat.push(page[j]);
+    }
+    const all = keepWithinLimit(flat, viewing);
+    if (own) return catalogItems(own, all);
+    const seen = new Set<string>();
+    const out: MetaPreview[] = [];
+    for (let i = 0; i < all.length; i++) {
+      const m = all[i];
+      if (!seen.has(m.id)) {
+        seen.add(m.id);
+        out.push(m);
+      }
+    }
+    return out;
+  }, [query.data?.pages, viewing, own]);
   // Nothing to play and nothing to show (#337) stays out.
   // Hidden titles too, and watched ones when asked (lib/catalog/browseFilter.ts); the grid's pager fills a short page.
-  const visibleItems = useBrowseVisible(useListable(own ? catalogItems(own, all) : all.filter((m) => !seen.has(m.id) && seen.add(m.id))));
+  const visibleItems = useBrowseVisible(useListable(deduped));
   const baseItems = visibleItems ?? [];
   const items = useMemo(
     () => (era || minRating ? baseItems.filter((m) => matchesEra(m, era) && matchesRating(m, minRating)) : baseItems),
     [baseItems, era, minRating],
   );
-  const watchedIds = useMemo(
-    () => new Set([...(watching ?? []).map((p) => p.metaId), ...(history ?? []).map((p) => p.metaId)]),
-    [watching, history],
-  );
+  const watchedIds = useMemo(() => {
+    const out = new Set<string>();
+    if (watching) for (let i = 0; i < watching.length; i++) out.add(watching[i].metaId);
+    if (history) for (let i = 0; i < history.length; i++) out.add(history[i].metaId);
+    return out;
+  }, [watching, history]);
   const refinedCount = (era ? 1 : 0) + (minRating ? 1 : 0);
   const hasFilters = !!genre || refinedCount > 0 || !!own;
-  const resetFilters = () => {
+  const resetFilters = useCallback(() => {
     setList("");
     setGenre(undefined);
     setEra("");
     setMinRating("");
     setCatalog("trending");
     setFiltersOpen(false);
-  };
-  const surprise = () => {
+  }, []);
+  const surprise = useCallback(() => {
     const chosen = pickForMe(items, watchedIds, taste);
     if (chosen) navigate({ name: "detail", type: chosen.type, id: chosen.id, preview: chosen });
-  };
+  }, [items, watchedIds, taste, navigate]);
   const empty =
     !query.isPending &&
     !query.isFetchingNextPage &&
@@ -439,7 +485,7 @@ export function useDiscover({
 }
 
 /** Compact editorial spotlight banner giving Discover a real curated presence above the grid. */
-function DiscoverSpotlight({
+const DiscoverSpotlight = memo(function DiscoverSpotlight({
   item,
   kicker,
   phone,
@@ -480,4 +526,4 @@ function DiscoverSpotlight({
       </div>
     </section>
   );
-}
+});

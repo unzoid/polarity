@@ -25,6 +25,10 @@ export function personIds(meta: Pick<Meta, "people" | "crew"> | undefined): Read
 /** How long a biography shows before "More". */
 export const BIO_PREVIEW = 420;
 
+const SENTENCE_RE = /[^.!?\n]+[.!?]*["”’)]*\s*|\n+/g;
+const DAY_RE = /^(\d{4})-(\d{2})-(\d{2})/;
+const CREDIT_YEAR_RE = /\d{4}/;
+
 /**
  * The start of a biography for the page's first look: whole paragraphs and sentences up to `max` characters,
  * and whether more is left. A first sentence longer than `max` is cut at a word, with an ellipsis.
@@ -32,7 +36,7 @@ export const BIO_PREVIEW = 420;
 export function bioPreview(text: string | undefined, max = BIO_PREVIEW): { text: string; more: boolean } {
   const bio = (text ?? "").trim();
   if (bio.length <= max) return { text: bio, more: false };
-  const sentences = bio.match(/[^.!?\n]+[.!?]*["”’)]*\s*|\n+/g) ?? [bio];
+  const sentences = bio.match(SENTENCE_RE) ?? [bio];
   let out = "";
   for (const s of sentences) {
     if ((out + s).trimEnd().length > max) break;
@@ -90,7 +94,7 @@ export function yearsBetween(from: string | undefined, to?: string, now = new Da
 }
 
 const parseDay = (iso?: string) => {
-  const m = iso?.match(/^(\d{4})-(\d{2})-(\d{2})/);
+  const m = iso ? DAY_RE.exec(iso) : null;
   return m ? [Number(m[1]), Number(m[2]), Number(m[3])] : undefined;
 };
 
@@ -132,7 +136,7 @@ function linesOf(p: Pick<PersonPage, "roles">, row: Filmography): CreditLine[] {
   const roles = new Map((p.roles ?? []).filter((r) => r.list === row.key).map((r) => [r.id, r]));
   return row.items.map((item) => {
     const r = roles.get(item.id);
-    const year = Number(item.releaseInfo?.match(/\d{4}/)?.[0]) || undefined;
+    const year = Number(item.releaseInfo ? CREDIT_YEAR_RE.exec(item.releaseInfo)?.[0] : undefined) || undefined;
     return { item, role: r?.name, episodes: r?.episodes, year };
   });
 }

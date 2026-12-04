@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { loadReadable, pixelsOf } from "../components/TitleLogo";
 import { LruMap } from "../lib/lru";
 
@@ -9,6 +9,65 @@ import { LruMap } from "../lib/lru";
 export type Tint = { dark: string; light: string };
 
 const tints = new LruMap<string, Tint | null>(256);
+const inflight = new Map<string, Promise<Tint | null>>();
+
+/**
+ * Tiny per-page external store for the active featured art URL so 8-second carousel turns re-render ONLY
+ * `TintLayers` and `.ph-head-bg` — never the entire Home or Section page tree.
+ */
+export type TintSource = {
+  set: (src: string | undefined) => void;
+  subscribe: (l: () => void) => () => void;
+  get: () => string | undefined;
+};
+
+export function createTintSource(): TintSource {
+  let value: string | undefined;
+  const listeners = new Set<() => void>();
+  const get = () => value;
+  return {
+    set(next) {
+      if (Object.is(next, value)) return;
+      value = next;
+      listeners.forEach((l) => l());
+    },
+    subscribe(l) {
+      listeners.add(l);
+      return () => {
+        listeners.delete(l);
+      };
+    },
+    get,
+  };
+}
+
+const NOOP_SUBSCRIBE = () => () => {};
+const UNDEFINED_GET = () => undefined;
+
+export function useTintSource(source: TintSource | undefined): string | undefined {
+  return useSyncExternalStore(source ? source.subscribe : NOOP_SUBSCRIBE, source ? source.get : UNDEFINED_GET);
+}
+
+/** Pre-extracts and caches `src`'s tint ahead of a carousel slide turn, deduplicating in-flight work. */
+export function warmArtTint(src: string | undefined): Promise<Tint | null> {
+  if (!src) return Promise.resolve(null);
+  if (tints.has(src)) return Promise.resolve(tints.get(src) ?? null);
+  let pending = inflight.get(src);
+  if (!pending) {
+    pending = loadReadable(src)
+      .then((img) => {
+        const px = img ? pixelsOf(img, 32) : null;
+        const value = px ? tintOf(px) : null;
+        tints.set(src, value);
+        return value;
+      })
+      .finally(() => {
+        inflight.delete(src);
+      });
+    inflight.set(src, pending);
+  }
+  return pending;
+}
 
 /**
  * The colour Home's page takes from its featured title, as Netflix's does: not the picture's average (which lands
@@ -17,22 +76,28 @@ const tints = new LruMap<string, Tint | null>(256);
  * rgb(12 13 14)). Undefined until the picture is read, or when it can't be.
  */
 export function useArtTint(src: string | undefined): Tint | undefined {
-  const [tint, setTint] = useState<Tint | undefined>(() => (src ? (tints.get(src) ?? undefined) : undefined));
+  const hasCached = !!src && tints.has(src);
+  const cached = hasCached ? (tints.get(src) ?? undefined) : undefined;
+  const [loaded, setLoaded] = useState<{ src: string; value: Tint | undefined } | undefined>();
+  const lastRef = useRef<Tint | undefined>(cached);
+
   useEffect(() => {
-    if (!src) return setTint(undefined);
-    if (tints.has(src)) return setTint(tints.get(src) ?? undefined);
+    if (!src || tints.has(src)) return;
     let live = true;
-    void loadReadable(src).then((img) => {
-      const px = img ? pixelsOf(img, 32) : null;
-      const value = px ? tintOf(px) : null;
-      tints.set(src, value);
-      if (live) setTint(value ?? undefined);
+    void warmArtTint(src).then((value) => {
+      if (live) setLoaded({ src, value: value ?? undefined });
     });
     return () => {
       live = false;
     };
   }, [src]);
-  return tint;
+
+  const resolved = !src ? undefined : hasCached ? cached : loaded?.src === src ? loaded.value : lastRef.current;
+  useEffect(() => {
+    lastRef.current = resolved;
+  }, [resolved]);
+
+  return resolved;
 }
 
 type Hsl = { h: number; s: number; l: number };

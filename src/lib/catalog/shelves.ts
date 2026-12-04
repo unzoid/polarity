@@ -109,19 +109,94 @@ export function todaysShelves(seeds: Seed[], taste?: TasteProfile): Shelf[] {
   ];
 }
 
+function sameSeeds(a: Seed[], b: Seed[]): boolean {
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i++) {
+    if (a[i].id !== b[i].id || a[i].type !== b[i].type || a[i].name !== b[i].name || a[i].source !== b[i].source) return false;
+  }
+  return true;
+}
+
 /** The two titles you were most recently into: watched/watching first, else saved in Library. */
 export function useSeeds(): Seed[] {
   const { data: watching } = useContinueWatching();
   const { data: history } = useWatchHistory();
   const { data: library } = useLibrary();
+  const prevRef = useRef<Seed[]>([]);
   return useMemo(() => {
-    const activity = [...(watching ?? []), ...(history ?? [])].sort((a, b) => b.updatedAt - a.updatedAt);
-    const candidates: Seed[] = [
-      ...activity.map((p) => ({ type: p.type, id: p.metaId, name: p.name, source: "watched" as const })),
-      ...[...(library ?? [])].sort((a, b) => b.addedAt - a.addedAt).map((l) => ({ type: l.type, id: l.id, name: l.name, source: "saved" as const })),
-    ];
-    const seen = new Set<string>();
-    return candidates.filter((s) => !seen.has(s.id) && seen.add(s.id)).slice(0, 2);
+    // O(N) top-2 selection without allocating or sorting full activity/library arrays.
+    let best1: Progress | undefined;
+    let best2: Progress | undefined;
+    const considerActivity = (list?: readonly Progress[]) => {
+      if (!list) return;
+      for (let i = 0; i < list.length; i++) {
+        const p = list[i];
+        if (best1 && p.metaId === best1.metaId) {
+          if (p.updatedAt > best1.updatedAt) best1 = p;
+          continue;
+        }
+        if (best2 && p.metaId === best2.metaId) {
+          if (p.updatedAt > best2.updatedAt) {
+            if (p.updatedAt > best1!.updatedAt) {
+              best2 = best1;
+              best1 = p;
+            } else {
+              best2 = p;
+            }
+          }
+          continue;
+        }
+        if (!best1 || p.updatedAt > best1.updatedAt) {
+          best2 = best1;
+          best1 = p;
+        } else if (!best2 || p.updatedAt > best2.updatedAt) {
+          best2 = p;
+        }
+      }
+    };
+    considerActivity(watching);
+    considerActivity(history);
+
+    const out: Seed[] = [];
+    if (best1) out.push({ type: best1.type, id: best1.metaId, name: best1.name, source: "watched" });
+    if (best2) out.push({ type: best2.type, id: best2.metaId, name: best2.name, source: "watched" });
+
+    if (out.length < 2 && library?.length) {
+      let lib1: (typeof library)[number] | undefined;
+      let lib2: (typeof library)[number] | undefined;
+      const taken = out[0]?.id;
+      for (let i = 0; i < library.length; i++) {
+        const l = library[i];
+        if (l.id === taken) continue;
+        if (lib1 && l.id === lib1.id) {
+          if (l.addedAt > lib1.addedAt) lib1 = l;
+          continue;
+        }
+        if (lib2 && l.id === lib2.id) {
+          if (l.addedAt > lib2.addedAt) {
+            if (l.addedAt > lib1!.addedAt) {
+              lib2 = lib1;
+              lib1 = l;
+            } else {
+              lib2 = l;
+            }
+          }
+          continue;
+        }
+        if (!lib1 || l.addedAt > lib1.addedAt) {
+          lib2 = lib1;
+          lib1 = l;
+        } else if (!lib2 || l.addedAt > lib2.addedAt) {
+          lib2 = l;
+        }
+      }
+      if (lib1 && out.length < 2) out.push({ type: lib1.type, id: lib1.id, name: lib1.name, source: "saved" });
+      if (lib2 && out.length < 2) out.push({ type: lib2.type, id: lib2.id, name: lib2.name, source: "saved" });
+    }
+
+    if (sameSeeds(prevRef.current, out)) return prevRef.current;
+    prevRef.current = out;
+    return out;
   }, [watching, history, library]);
 }
 
@@ -131,40 +206,58 @@ function sameSet(a: Set<string>, b: Set<string>) {
   return true;
 }
 
+const shelfKeyId = (k: readonly unknown[]) => `${String(k[0])}\0${String(k[1] ?? "")}\0${String(k[2] ?? "")}\0${String(k[3] ?? "")}`;
+
 /**
  * For each shelf, the ids already shown above it (`top`, then earlier
  * shelves), recomputed as shelves finish loading while preserving stable Set
- * references for shelves whose above-set did not change.
+ * and array references when nothing above a shelf changed.
  */
 export function useShownAbove(shelves: Shelf[], top: MetaPreview[]) {
   const qc = useQueryClient();
   const [version, bump] = useReducer((n: number) => n + 1, 0);
   const prevRef = useRef<Set<string>[]>([]);
+  const activeKeysRef = useRef<Set<string>>(new Set());
+  activeKeysRef.current = useMemo(() => {
+    const set = new Set<string>();
+    for (let i = 0; i < shelves.length; i++) set.add(shelfKeyId(shelfKey(shelves[i])));
+    return set;
+  }, [shelves]);
+
   useEffect(() => {
     let pending = false;
     return qc.getQueryCache().subscribe((e) => {
+      if (e.type !== "updated" || e.action.type !== "success") return;
       const root = e.query.queryKey[0];
-      if (e.type === "updated" && e.action.type === "success" && (root === "catalog" || root === "recommend")) {
-        if (!pending) {
-          pending = true;
-          queueMicrotask(() => {
-            pending = false;
-            bump();
-          });
-        }
+      if (root !== "catalog" && root !== "recommend") return;
+      if (!activeKeysRef.current.has(shelfKeyId(e.query.queryKey))) return;
+      if (!pending) {
+        pending = true;
+        queueMicrotask(() => {
+          pending = false;
+          bump();
+        });
       }
     });
   }, [qc]);
+
   return useMemo(() => {
     void version;
-    const shown = new Set(top.map((m) => m.id));
+    const shown = new Set<string>();
+    for (let i = 0; i < top.length; i++) shown.add(top[i].id);
     const prev = prevRef.current;
-    const next = shelves.map((s, i) => {
+    let changed = prev.length !== shelves.length;
+    const next = new Array<Set<string>>(shelves.length);
+    for (let i = 0; i < shelves.length; i++) {
+      const s = shelves[i];
       const prevSet = prev[i];
       const above = prevSet && sameSet(prevSet, shown) ? prevSet : new Set(shown);
-      for (const m of qc.getQueryData<MetaPreview[]>(shelfKey(s)) ?? []) shown.add(m.id);
-      return above;
-    });
+      if (above !== prevSet) changed = true;
+      next[i] = above;
+      const list = qc.getQueryData<MetaPreview[]>(shelfKey(s));
+      if (list) for (let j = 0; j < list.length; j++) shown.add(list[j].id);
+    }
+    if (!changed) return prev;
     prevRef.current = next;
     return next;
   }, [shelves, top, version, qc]);
@@ -219,14 +312,23 @@ export function useTrending() {
   return { series: series.data, movies: movies.data };
 }
 
-/** A watch-history entry as a title card. */
-export const progressItem = (p: Progress): MetaPreview => ({
-  id: p.metaId,
-  type: p.type,
-  name: p.name,
-  background: p.background,
-  poster: p.poster,
-});
+const progressPreviewCache = new WeakMap<Progress, MetaPreview>();
+
+/** A watch-history entry as a title card (memoized per Progress snapshot for PosterCard stability). */
+export const progressItem = (p: Progress): MetaPreview => {
+  let hit = progressPreviewCache.get(p);
+  if (!hit) {
+    hit = {
+      id: p.metaId,
+      type: p.type,
+      name: p.name,
+      background: p.background,
+      poster: p.poster,
+    };
+    progressPreviewCache.set(p, hit);
+  }
+  return hit;
+};
 
 /** How far through a history entry is, 0..1 (a finished one reads as complete). */
 export const progressFraction = (p: Progress) => (!p.duration ? 0 : p.position / p.duration >= watchedFraction() ? 1 : p.position / p.duration);

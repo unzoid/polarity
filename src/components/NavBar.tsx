@@ -12,12 +12,12 @@ import {
   useSearchText,
 } from "../lib/catalog";
 import { setTvMode, tvModeAvailable } from "../tv/tvMode";
-import { Suspense, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { memo, Suspense, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type RefObject } from "react";
 import { createPortal } from "react-dom";
-import { rootTab, useRouter, type TabRoute } from "../lib/router";
+import { rootTab, useRouter, type Route, type TabRoute } from "../lib/router";
 import { usePref, useSettingsOverlay, shortcutText } from "../lib/settings";
 import { dismissDepth, lazyNamed, onDismissDepth, useFormFactor, useHandFocus, usePresence } from "../lib/ui";
-import { MOD_LABEL, nativeTabsAvailable } from "../lib/platform";
+import { MOD_LABEL, nativeBackAvailable, nativeTabsAvailable } from "../lib/platform";
 import { useSettings } from "../lib/net";
 import { WindowControls } from "./WindowControls";
 import { ProfileMenu } from "./ProfileMenu";
@@ -30,12 +30,16 @@ import { Tip } from "./ui/Tooltip";
 const PartyMenu = lazyNamed(() => import("./party/PartyMenu"), "PartyMenu");
 import { Chip } from "./ui/Chip";
 import { MenuItem, MenuPopup, MenuRoot, MenuTrigger } from "./ui/Menu";
-import { useNativeTabs } from "./NativeTabs";
+import { NativeTabsBridge } from "./NativeTabs";
 import { useNativeBack } from "./NativeBack";
 import { BackButton } from "./BackButton";
-import { useUnderDarkHero } from "./title/darkHero";
+import { isUnderDarkHero, subscribeUnderDarkHero } from "./title/darkHero";
 import { backHistory, type NavLink } from "../lib/navTabs";
 import { preloadRoute } from "../screens/lazyScreens";
+
+function sameTabRoute(a: TabRoute, b: TabRoute): boolean {
+  return a.name === b.name && (a.name !== "discover" || (b.name === "discover" && a.type === b.type));
+}
 
 const LINKS: NavLink[] = [
   { route: { name: "home" }, label: "Home" },
@@ -59,6 +63,36 @@ const SCROLLED_AT = 8;
  * the page scrolls under it — a state change, so the background crossfades
  * via an opacity-only layer rather than repainting a gradient.
  */
+/** iOS-only native Back button bridge; never mounted on non-iOS so `NavBar` avoids 2 extra store subscriptions. */
+function NavNativeBack({
+  backButton,
+  canGoBack,
+  stack,
+  currentName,
+  back,
+}: {
+  backButton: RefObject<HTMLButtonElement | null>;
+  canGoBack: boolean;
+  stack: { key: number; route: Route }[];
+  currentName: Route["name"];
+  back: () => void;
+}) {
+  const layers = useSyncExternalStore(onDismissDepth, dismissDepth);
+  const settingsOpen = useSettingsOverlay().open;
+  const covered = layers > 0 || settingsOpen || currentName === "player";
+  const nativeBack = useNativeBack(backButton, canGoBack && !covered, backHistory(stack), (steps) => {
+    // Never further than the stack goes, whatever number comes over the bridge.
+    for (let i = 0; i < Math.min(steps, stack.length - 1); i++) back();
+  });
+  useLayoutEffect(() => {
+    const el = backButton.current;
+    if (!el) return;
+    if (nativeBack) el.dataset.nativeBack = "true";
+    else delete el.dataset.nativeBack;
+  }, [backButton, nativeBack]);
+  return null;
+}
+
 export function NavBar() {
   const { stack, current, tab, back } = useRouter();
   const active = rootTab(stack);
@@ -66,22 +100,14 @@ export function NavBar() {
   // results are closed by clearing the navbar's field, not with Back.
   const phone = useFormFactor().form === "phone";
   // On desktop, don't leave the previous tab (e.g. Series) highlighted while Search results are on screen.
-  const isActive = (r: TabRoute) => (phone || current.name !== "search") && JSON.stringify(r) === JSON.stringify(active);
+  const highlightedRoute = phone || current.name !== "search" ? active : null;
   const canGoBack = stack.length > 1 && (phone || current.name !== "search");
   // Back to a top-level page with focus on Back: it hides, so focus moves off it first (test report 1, item 25).
   const backButton = useRef<HTMLButtonElement>(null);
   useHandFocus(backButton, !canGoBack);
-  // On iOS the system draws Back here, while nothing covers the page (lib/platform/nativeBack.ts).
-  const layers = useSyncExternalStore(onDismissDepth, dismissDepth);
-  const settingsOpen = useSettingsOverlay().open;
-  const covered = layers > 0 || settingsOpen || current.name === "player";
-  const nativeBack = useNativeBack(backButton, canGoBack && !covered, backHistory(stack), (steps) => {
-    // Never further than the stack goes, whatever number comes over the bridge.
-    for (let i = 0; i < Math.min(steps, stack.length - 1); i++) back();
-  });
-  const scrolled = useActivePageScrolled(stack[stack.length - 1]?.key);
-  // Over a title page's dark hero the bar is dark too, in either scheme, until the hero has scrolled out from under it.
-  const onDarkHero = useUnderDarkHero();
+  const headerRef = useRef<HTMLElement>(null);
+  useSyncHeaderScrolled(headerRef, stack[stack.length - 1]?.key);
+  useSyncHeaderDarkHero(headerRef);
   const { data: settings } = useSettings();
   const animeEnabled = usePref("animeEnabled");
   const showTvButton = usePref("showTvButton");
@@ -95,18 +121,18 @@ export function NavBar() {
   const catalogs = useMemo(() => (phone ? sections.filter((l) => l.route.name === "discover") : []), [phone, sections]);
   const tabs = useMemo(() => (phone ? [...sections.filter((l) => l.route.name !== "discover"), SEARCH] : sections), [phone, sections]);
   const links = useMemo(() => (showCalendar && !calendarButton ? [...tabs, CALENDAR] : tabs), [showCalendar, calendarButton, tabs]);
-  useNativeTabs(tabs);
   useSearchTab(phone);
 
   return (
-    <header className={onDarkHero ? "navbar scheme-dark" : "navbar"} data-scrolled={scrolled} data-tauri-drag-region>
+    <header ref={headerRef} className="navbar" data-tauri-drag-region>
+      {nativeTabsAvailable && <NativeTabsBridge links={tabs} />}
+      {nativeBackAvailable && <NavNativeBack backButton={backButton} canGoBack={canGoBack} stack={stack} currentName={current.name} back={back} />}
       <EdgeBlur className="navbar-fade" edge="top" />
       {/* Always takes its place, so the brand and tabs never shift when it appears. */}
       <BackButton
         ref={backButton}
         className="navbar-back"
         data-shown={canGoBack}
-        data-native-back={nativeBack || undefined}
         onClick={back}
         inert={!canGoBack}
         tabIndex={canGoBack ? 0 : -1}
@@ -120,7 +146,7 @@ export function NavBar() {
           <img className="brand-logo wordmark" src={logo} alt="Polarity" draggable={false} />
         </button>
       )}
-      <NavLinks links={links} isActive={isActive} open={tab} />
+      <NavLinks links={links} active={highlightedRoute} open={tab} />
       <div className="navbar-actions">
         <UpdatePill />
         <NavParty />
@@ -165,7 +191,7 @@ export function NavBar() {
 }
 
 /** In a watch party while browsing: who's in it; opens the party menu (#156). */
-function NavParty() {
+const NavParty = memo(function NavParty() {
   const party = useParty();
   // A party surface (lib/party/surface.ts): opening it closes any other.
   const open = usePartyMenuOpen();
@@ -188,21 +214,21 @@ function NavParty() {
       </PopoverPopup>
     </PopoverRoot>
   );
-}
+});
 
 /**
  * The tabs, as many as fit; the rest go in a "More" menu at the end, so a
  * narrow window never cuts one in half. Every tab stays rendered (the
  * overflowing ones invisible) so their widths can be measured.
  */
-function NavLinks({ links, isActive, open }: { links: NavLink[]; isActive: (r: TabRoute) => boolean; open: (r: TabRoute) => void }) {
+const NavLinks = memo(function NavLinks({ links, active, open }: { links: NavLink[]; active: TabRoute | null; open: (r: TabRoute) => void }) {
   const nav = useRef<HTMLElement>(null);
   const more = useRef<HTMLButtonElement>(null);
   const pill = useRef<HTMLSpanElement>(null);
   const hadPill = useRef(false);
   const mousePressed = useRef(false);
   const [fit, setFit] = useState(links.length);
-  const activeIndex = links.findIndex((l) => isActive(l.route));
+  const activeIndex = active ? links.findIndex((l) => sameTabRoute(l.route, active)) : -1;
 
   const syncPill = (instant: boolean) => {
     const el = nav.current;
@@ -214,14 +240,15 @@ function NavLinks({ links, isActive, open }: { links: NavLink[]; isActive: (r: T
       hadPill.current = false;
       return;
     }
-    const snap = instant || !hadPill.current;
+    const wasShown = hadPill.current;
+    const snap = instant || !wasShown;
     if (snap) bar.dataset.instant = "true";
     else delete bar.dataset.instant;
     bar.style.transform = `translate3d(${current.offsetLeft}px, ${current.offsetTop}px, 0)`;
     bar.style.width = `${current.offsetWidth}px`;
     bar.style.height = `${current.offsetHeight}px`;
     bar.dataset.shown = "true";
-    if (snap) void bar.offsetWidth;
+    if (!wasShown) void bar.offsetWidth;
     hadPill.current = true;
   };
 
@@ -229,6 +256,7 @@ function NavLinks({ links, isActive, open }: { links: NavLink[]; isActive: (r: T
     const el = nav.current;
     if (!el) return;
     let live = true;
+    let raf = 0;
     const measure = () => {
       const tabs = [...el.querySelectorAll<HTMLElement>(":scope > .navbar-link:not(.navbar-more)")];
       const gap = parseFloat(getComputedStyle(el).columnGap) || 0;
@@ -246,13 +274,20 @@ function NavLinks({ links, isActive, open }: { links: NavLink[]; isActive: (r: T
       syncPill(true);
     };
     measure();
-    const ro = new ResizeObserver(measure);
+    const ro = new ResizeObserver(() => {
+      if (raf) return;
+      raf = requestAnimationFrame(() => {
+        raf = 0;
+        if (live) measure();
+      });
+    });
     ro.observe(el);
     void document.fonts?.ready.then(() => {
       if (live) measure();
     });
     return () => {
       live = false;
+      if (raf) cancelAnimationFrame(raf);
       ro.disconnect();
     };
   }, [links]);
@@ -262,6 +297,7 @@ function NavLinks({ links, isActive, open }: { links: NavLink[]; isActive: (r: T
   }, [activeIndex, fit, links]);
 
   const rest = links.slice(fit);
+  const overflowActive = activeIndex >= fit ? links[activeIndex] : undefined;
   return (
     <nav ref={nav} className="navbar-links" aria-label="Primary" data-tauri-drag-region>
       <span ref={pill} className="navbar-active-pill" aria-hidden="true" />
@@ -273,7 +309,7 @@ function NavLinks({ links, isActive, open }: { links: NavLink[]; isActive: (r: T
           data-overflow={i >= fit || undefined}
           aria-hidden={i >= fit || undefined}
           tabIndex={i >= fit ? -1 : undefined}
-          aria-current={isActive(l.route) ? "page" : undefined}
+          aria-current={i === activeIndex ? "page" : undefined}
           onPointerEnter={() => preloadRoute(l.route)}
           onFocus={() => preloadRoute(l.route)}
           onPointerDown={(e) => {
@@ -297,10 +333,10 @@ function NavLinks({ links, isActive, open }: { links: NavLink[]; isActive: (r: T
           ref={more}
           className="navbar-link navbar-more"
           data-overflow={rest.length ? undefined : true}
-          aria-current={rest.some((l) => isActive(l.route)) ? "page" : undefined}
+          aria-current={overflowActive ? "page" : undefined}
           onPointerEnter={() => rest.forEach((l) => preloadRoute(l.route))}
         >
-          {rest.find((l) => isActive(l.route))?.label ?? "More"}
+          {overflowActive?.label ?? "More"}
           <ChevronDown size={14} />
         </MenuTrigger>
         <MenuPopup look="roomy" sideOffset={8} align="start">
@@ -313,7 +349,7 @@ function NavLinks({ links, isActive, open }: { links: NavLink[]; isActive: (r: T
       </MenuRoot>
     </nav>
   );
-}
+});
 
 /**
  * On a phone search is a tab of its own, as in phone apps (screens/Search.tsx). Asking for search (Ctrl K, a
@@ -343,7 +379,7 @@ function useSearchTab(phone: boolean) {
  * over the page once you start typing. Clearing the field goes back to where
  * you were, and leaving the results page empties it.
  */
-function SearchBox() {
+const SearchBox = memo(function SearchBox() {
   const { stack, current, navigate, back, tab } = useRouter();
   const text = useSearchText();
   const animeEnabled = usePref("animeEnabled");
@@ -502,7 +538,7 @@ function SearchBox() {
       )}
     </div>
   );
-}
+});
 
 /** The recent searches shown above the genres. */
 const RECENT_SHOWN = 6;
@@ -611,33 +647,52 @@ function SearchSuggestions({
 }
 
 /**
- * Whether the visible page is scrolled. Each page owns its scroller, so listen
- * for scroll anywhere (capture) and look at the active one; re-check whenever
- * `topKey` changes (plus 1 rAF for lazy `.scroll` mounts), so root tab switches
- * and Back restore the right scrolled state immediately.
+ * Keeps `data-scrolled` on `<header>` synced with the active page's `.scroll` container
+ * via direct DOM mutation (zero React re-renders of `NavBar` on scroll) and caches the active
+ * scroller per `topKey` so scroll events do a single reference check instead of `closest()`.
  */
-function useActivePageScrolled(topKey: number | undefined) {
-  const [scrolled, setScrolled] = useState(false);
-  useEffect(() => {
-    const read = () => {
-      const scroller = document.querySelector<HTMLElement>('.page[data-active="true"] .scroll');
-      const next = (scroller?.scrollTop ?? 0) > SCROLLED_AT;
-      setScrolled((prev) => (prev === next ? prev : next));
+function useSyncHeaderScrolled(headerRef: RefObject<HTMLElement | null>, topKey: number | undefined) {
+  useLayoutEffect(() => {
+    const header = headerRef.current;
+    if (!header) return;
+    let activeScroller: HTMLElement | null = null;
+    let lastScrolled: boolean | null = null;
+
+    const apply = (next: boolean) => {
+      if (lastScrolled === next) return;
+      lastScrolled = next;
+      header.dataset.scrolled = String(next);
     };
-    read();
-    const raf = requestAnimationFrame(read);
+
+    const resolve = () => {
+      activeScroller = document.querySelector<HTMLElement>('.page[data-active="true"] .scroll');
+      apply((activeScroller?.scrollTop ?? 0) > SCROLLED_AT);
+    };
+
+    resolve();
+    const raf = requestAnimationFrame(resolve);
     const onScroll = (e: Event) => {
-      const t = e.target;
-      if (!(t instanceof HTMLElement) || !t.classList.contains("scroll")) return;
-      if (t.closest(".page")?.getAttribute("data-active") !== "true") return;
-      const next = t.scrollTop > SCROLLED_AT;
-      setScrolled((prev) => (prev === next ? prev : next));
+      if (!activeScroller || !activeScroller.isConnected) {
+        activeScroller = document.querySelector<HTMLElement>('.page[data-active="true"] .scroll');
+      }
+      if (!activeScroller || e.target !== activeScroller) return;
+      apply(activeScroller.scrollTop > SCROLLED_AT);
     };
     document.addEventListener("scroll", onScroll, { capture: true, passive: true });
     return () => {
       cancelAnimationFrame(raf);
       document.removeEventListener("scroll", onScroll, { capture: true });
     };
-  }, [topKey]);
-  return scrolled;
+  }, [headerRef, topKey]);
+}
+
+/** Toggles `.scheme-dark` on `<header>` directly via ref so dark-hero scroll crossings never re-render `NavBar`. */
+function useSyncHeaderDarkHero(headerRef: RefObject<HTMLElement | null>) {
+  useLayoutEffect(() => {
+    const sync = () => {
+      headerRef.current?.classList.toggle("scheme-dark", isUnderDarkHero());
+    };
+    sync();
+    return subscribeUnderDarkHero(sync);
+  }, [headerRef]);
 }

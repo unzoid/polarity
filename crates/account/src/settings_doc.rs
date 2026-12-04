@@ -121,10 +121,28 @@ fn canonicalize(v: &Value) -> Value {
     }
 }
 
+/// Zero-allocation key-order-independent JSON equality.
+fn values_equal(a: &Value, b: &Value) -> bool {
+    match (a, b) {
+        (Value::Null, Value::Null) => true,
+        (Value::Bool(x), Value::Bool(y)) => x == y,
+        (Value::Number(x), Value::Number(y)) => x == y,
+        (Value::String(x), Value::String(y)) => x == y,
+        (Value::Array(x), Value::Array(y)) => {
+            x.len() == y.len() && x.iter().zip(y.iter()).all(|(a, b)| values_equal(a, b))
+        }
+        (Value::Object(x), Value::Object(y)) => {
+            x.len() == y.len()
+                && x.iter().all(|(k, xv)| y.get(k).is_some_and(|yv| values_equal(xv, yv)))
+        }
+        _ => false,
+    }
+}
+
 fn same_opt_value(a: Option<&Value>, b: Option<&Value>) -> bool {
     match (a, b) {
         (None, None) => true,
-        (Some(x), Some(y)) => stable_json(x) == stable_json(y),
+        (Some(x), Some(y)) => values_equal(x, y),
         _ => false,
     }
 }
@@ -251,14 +269,16 @@ pub fn read_secrets(v: &Map<String, Value>) -> Secrets {
     Secrets { keys, addons }
 }
 
+fn value_maps_equal(a: &BTreeMap<String, Value>, b: &BTreeMap<String, Value>) -> bool {
+    a.len() == b.len() && a.iter().zip(b.iter()).all(|((ka, va), (kb, vb))| ka == kb && values_equal(va, vb))
+}
+
 /// Whether two documents carry the same synced data (ignoring `unopened` and JSON key order).
 pub fn same_doc(a: &Doc, b: &Doc) -> bool {
-    let strip = |d: &Doc| {
-        let mut copy = d.clone();
-        copy.unopened = None;
-        serde_json::to_value(copy).unwrap_or(Value::Null)
-    };
-    stable_json(&strip(a)) == stable_json(&strip(b))
+    value_maps_equal(&a.settings, &b.settings)
+        && a.keybinds == b.keybinds
+        && value_maps_equal(&a.prefs, &b.prefs)
+        && a.secrets == b.secrets
 }
 
 /// Three-way per-key merge of two edits (`local` and `remote`) against `base`.
@@ -275,13 +295,14 @@ pub fn merge_docs(base: &Doc, local: &Doc, remote: &Doc) -> Doc {
         let empty = Secrets::default();
         let was = base.secrets.as_ref().unwrap_or(&empty);
         let keys = merge_string_maps(&was.keys, &loc_sec.keys, &rem_sec.keys);
-        let added: Vec<&String> = loc_sec.addons.iter().filter(|a| !was.addons.contains(a)).collect();
-        let removed: BTreeSet<&String> = was.addons.iter().filter(|a| !loc_sec.addons.contains(a)).collect();
+        let was_set: BTreeSet<&str> = was.addons.iter().map(String::as_str).collect();
+        let loc_set: BTreeSet<&str> = loc_sec.addons.iter().map(String::as_str).collect();
+        let removed: BTreeSet<&str> = was_set.difference(&loc_set).copied().collect();
         let mut merged_set: BTreeSet<String> = rem_sec.addons.iter().cloned().collect();
-        for a in added {
-            merged_set.insert(a.clone());
+        for a in loc_set.difference(&was_set) {
+            merged_set.insert((*a).to_owned());
         }
-        let addons: Vec<String> = merged_set.into_iter().filter(|a| !removed.contains(a)).collect();
+        let addons: Vec<String> = merged_set.into_iter().filter(|a| !removed.contains(a.as_str())).collect();
         (Some(Secrets { keys, addons }), None)
     } else {
         (local.secrets.clone().or_else(|| remote.secrets.clone()), None)

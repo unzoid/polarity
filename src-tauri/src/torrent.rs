@@ -43,6 +43,7 @@ pub struct TorrentLink {
 mod engine {
     use std::num::NonZeroU32;
     use std::path::PathBuf;
+    use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
     use std::sync::Arc;
 
     use polar_torrent::{Engine, Limits};
@@ -64,6 +65,10 @@ mod engine {
         dir: PathBuf,
         engine: std::sync::Mutex<Option<Arc<Engine>>>,
         turn: tokio::sync::Mutex<()>,
+        /// Bumped on every `torrent_open` so a stale fire-and-forget `torrent_close` or
+        /// deferred Android teardown never kills a newly opened stream.
+        generation: AtomicU64,
+        last_step_id: AtomicU32,
     }
 
     pub fn manage(app: &AppHandle, cache: PathBuf) {
@@ -71,9 +76,27 @@ mod engine {
             dir: cache.join("torrent-cache"),
             engine: std::sync::Mutex::new(None),
             turn: tokio::sync::Mutex::new(()),
+            generation: AtomicU64::new(0),
+            last_step_id: AtomicU32::new(0),
         });
         #[cfg(target_os = "android")]
         let _ = super::android::APP.set(app.clone());
+    }
+
+    /// Marks a new `torrent_open` generation and records its `step_id`.
+    pub fn begin_open(app: &AppHandle, step_id: u32) -> u64 {
+        let Some(torrents) = app.try_state::<Torrents>() else { return 0 };
+        torrents.last_step_id.store(step_id, Ordering::Release);
+        torrents.generation.fetch_add(1, Ordering::AcqRel) + 1
+    }
+
+    pub fn current_gen(app: &AppHandle) -> Option<u64> {
+        app.try_state::<Torrents>().map(|t| t.generation.load(Ordering::Acquire))
+    }
+
+    pub fn is_stale_step(app: &AppHandle, step_id: Option<u32>) -> bool {
+        let Some(step_id) = step_id else { return false };
+        app.try_state::<Torrents>().is_some_and(|t| t.last_step_id.load(Ordering::Acquire) != step_id)
     }
 
     /// The running engine, started if it isn't (or restarted when `disable_upload` changed).
@@ -106,8 +129,25 @@ mod engine {
     /// Stop the engine, kept torrents too, and empty its cache; the next
     /// torrent starts a new one. Whether one was running.
     pub async fn stop(app: &AppHandle) -> bool {
+        stop_inner(app, None).await
+    }
+
+    /// Like [`stop`], but aborts without touching the engine if `generation` advanced
+    /// (a newer `torrent_open` arrived while waiting).
+    #[cfg(target_os = "android")]
+    pub async fn stop_if_gen(app: &AppHandle, expected_gen: u64) -> bool {
+        stop_inner(app, Some(expected_gen)).await
+    }
+
+    async fn stop_inner(app: &AppHandle, expected_gen: Option<u64>) -> bool {
         let Some(torrents) = app.try_state::<Torrents>() else { return false };
+        if expected_gen.is_some_and(|g| torrents.generation.load(Ordering::Acquire) != g) {
+            return false;
+        }
         let _turn = torrents.turn.lock().await;
+        if expected_gen.is_some_and(|g| torrents.generation.load(Ordering::Acquire) != g) {
+            return false;
+        }
         let engine = torrents.engine.locked().take();
         match engine {
             Some(engine) => {
@@ -186,7 +226,11 @@ pub async fn torrent_open(
             sources: stream.sources.unwrap_or_default(),
         };
         let parsed_limits = engine::limits(limits);
+        let gen = engine::begin_open(&app, step_id);
         let engine = engine::engine(&app, parsed_limits.disable_upload).await.map_err(CmdError::Source)?;
+        if engine::current_gen(&app) != Some(gen) {
+            return Err(CmdError::Source("Cancelled by a newer source.".into()));
+        }
         let emitter = app.clone();
         let on_step: polar_torrent::OnStep = Arc::new(move |step| {
             let _ = emitter.emit("player://torrent", engine::StepEvent { id: step_id, step });
@@ -202,21 +246,37 @@ pub async fn torrent_open(
 }
 
 /// The player closed: stop the torrent (and delete its files) unless the
-/// user keeps sharing after playback.
+/// user keeps sharing after playback. Optional `step_id` guards against a stale
+/// fire-and-forget close arriving after a newer `torrent_open`.
 #[tauri::command]
-pub async fn torrent_close(app: AppHandle, limits: TorrentLimits) {
-    #[cfg(target_os = "android")]
-    if !limits.keep_sharing {
-        // Nothing is kept: the whole engine goes, so it never runs unseen.
-        engine::stop(&app).await;
-        return;
-    }
+pub async fn torrent_close(app: AppHandle, limits: TorrentLimits, step_id: Option<u32>) {
     #[cfg(not(target_os = "ios"))]
-    if let Some(engine) = engine::started(&app) {
-        engine.close(engine::limits(limits)).await;
+    {
+        if engine::is_stale_step(&app, step_id) {
+            return;
+        }
+        let Some(gen) = engine::current_gen(&app) else { return };
+        if let Some(eng) = engine::started(&app) {
+            // Re-check generation right before closing so a racing `torrent_open` is never killed.
+            if engine::current_gen(&app) != Some(gen) {
+                return;
+            }
+            eng.close(engine::limits(limits)).await;
+        }
+        #[cfg(target_os = "android")]
+        if !limits.keep_sharing {
+            // Defer full engine shutdown briefly so rapid source switching reuses the warm
+            // engine & DHT without hitting `Session::stop()`'s 1 s sleep; if the player truly
+            // closed, the engine shuts down cleanly so it never runs unseen.
+            let handle = app.clone();
+            tauri::async_runtime::spawn(async move {
+                tokio::time::sleep(std::time::Duration::from_millis(600)).await;
+                let _ = engine::stop_if_gen(&handle, gen).await;
+            });
+        }
     }
     #[cfg(target_os = "ios")]
-    let _ = (app, limits);
+    let _ = (app, limits, step_id);
 }
 
 /// Whether `url` is a link the engine handed out (played as is: no link

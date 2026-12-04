@@ -7,7 +7,7 @@ import { kindFacts } from "../lib/format";
 import { api } from "../lib/api";
 import { isAnimePreview } from "../lib/anime";
 import { keys } from "../lib/net";
-import { detailBackdropUrl, markImageBroken, markImageLoaded, useArtGate } from "../lib/ui";
+import { cardArtUrl, detailBackdropUrl, markImageBroken, markImageLoaded, prefersReducedMotion, useArtGate } from "../lib/ui";
 import type { MetaPreview } from "../lib/types";
 
 /**
@@ -37,7 +37,9 @@ const StageSeed = createContext<(entry: StageEntry, el: HTMLElement) => void>(()
 export const useStageSeed = () => useContext(StageSeed);
 
 /** Focus can sweep across a shelf faster than art loads; the stage follows once it settles. */
-const SETTLE_MS = 160;
+const SETTLE_MS = 180;
+/** Held D-pad/stick repeat (slow = 180 ms, held settle = 230 ms): wait until the hold stops before swapping art. */
+const HELD_SETTLE_MS = 260;
 
 export function StageProvider({ children, render }: { children: ReactNode; render: (entry: StageEntry | null) => ReactNode }) {
   const [entry, setEntry] = useState<StageEntry | null>(null);
@@ -50,7 +52,14 @@ export function StageProvider({ children, render }: { children: ReactNode; rende
       first.current = false;
       return setEntry(next);
     }
-    timer.current = window.setTimeout(() => setEntry(next), SETTLE_MS);
+    const delay = document.documentElement.hasAttribute("data-nav-held") ? HELD_SETTLE_MS : SETTLE_MS;
+    timer.current = window.setTimeout(
+      () =>
+        setEntry((prev) =>
+          prev && prev.item === next.item && prev.kicker === next.kicker && prev.pending === next.pending ? prev : next,
+        ),
+      delay,
+    );
   }, []);
   const seed = useCallback((next: StageEntry, el: HTMLElement) => {
     if (!first.current) return; // something has had focus: it owns the stage now
@@ -115,12 +124,14 @@ export function useStagedTitle(entry: StageEntry | null) {
 export function TvStage({ entry }: { entry: StageEntry | null }) {
   const { shown, loading } = useStagedTitle(entry);
   const bg = detailBackdropUrl(shown?.background, false);
+  // AmbientWash only samples colour at tiny resolution — pass a card thumbnail instead of the full 1080p+ backdrop.
+  const washSrc = cardArtUrl(shown?.background, "landscape");
   // The logo or name waits for the backdrop (#173).
   const gate = useArtGate(bg);
 
   return (
     <div className="tv-stage">
-      <TvAmbient src={bg} />
+      <TvAmbient src={washSrc} />
       <TvBackdrop src={bg} className="tv-stage-art" />
       {shown && (
         <div key={shown.id} className="tv-stage-info" aria-live="polite" {...gate}>
@@ -145,12 +156,34 @@ let layerId = 0;
  * the last one once decoded, and the older layers go only after it's fully in,
  * so there's never a flash of black between two pictures.
  */
+const BACKDROP_PRUNE_MS = 700;
+
 export function TvBackdrop({ src, className = "", children }: { src?: string; className?: string; children?: ReactNode }) {
   const [layers, setLayers] = useState<{ id: number; src: string; ready: boolean }[]>([]);
   useEffect(() => {
     if (!src) return;
     setLayers((ls) => (ls[ls.length - 1]?.src === src ? ls : [...ls.slice(-2), { id: ++layerId, src, ready: false }]));
   }, [src]);
+
+  // Fallback prune for reduced-motion or cached instant paints where `onTransitionEnd` never fires.
+  const top = layers[layers.length - 1];
+  const topId = top?.id;
+  const topReady = !!top?.ready;
+  const count = layers.length;
+  useEffect(() => {
+    if (count <= 1 || !topReady || topId == null) return;
+    if (prefersReducedMotion()) {
+      setLayers((ls) => (ls.length > 1 ? ls.slice(-1) : ls));
+      return;
+    }
+    const t = window.setTimeout(() => {
+      setLayers((ls) => {
+        const i = ls.findIndex((x) => x.id === topId);
+        return i > 0 ? ls.slice(i) : ls;
+      });
+    }, BACKDROP_PRUNE_MS);
+    return () => window.clearTimeout(t);
+  }, [count, topId, topReady]);
 
   return (
     <div className={`tv-backdrop ${className}`} aria-hidden>
@@ -184,12 +217,25 @@ export function TvBackdrop({ src, className = "", children }: { src?: string; cl
   );
 }
 
+const AMBIENT_PRUNE_MS = 900;
+
 /** The whole screen takes on the art's colours (the desktop hero's wash, at TV scale). */
 function TvAmbient({ src }: { src?: string }) {
   const [recent, setRecent] = useState<string[]>([]);
   useEffect(() => {
-    if (src) setRecent((r) => [...r.filter((s) => s !== src), src].slice(-3));
+    if (!src) return;
+    if (prefersReducedMotion()) {
+      setRecent([src]);
+      return;
+    }
+    setRecent((r) => [...r.filter((s) => s !== src), src].slice(-2));
   }, [src]);
+  // Prune the outgoing wash after the 800 ms cross-fade so only 1 AmbientWash canvas stays live at rest.
+  useEffect(() => {
+    if (recent.length <= 1 || !src) return;
+    const t = window.setTimeout(() => setRecent((r) => (r.length > 1 ? [src] : r)), AMBIENT_PRUNE_MS);
+    return () => window.clearTimeout(t);
+  }, [recent.length, src]);
   return (
     <div className="tv-ambient" aria-hidden>
       {recent.map((s) => (

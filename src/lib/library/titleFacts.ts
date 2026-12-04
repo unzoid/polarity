@@ -49,8 +49,7 @@ function keptFacts(): Map<string, Kept> {
   return kept;
 }
 
-function keep(id: string, facts: TitleFacts, now = Date.now()) {
-  keptFacts().set(id, { ...facts, at: now });
+function scheduleSave() {
   // Many arrive together: write once they've settled.
   clearTimeout(saveTimer);
   saveTimer = setTimeout(() => writeCached(CACHE_KEY, Object.fromEntries(keptFacts())), 1500);
@@ -63,6 +62,8 @@ export interface TitleRefLike {
 
 // Memoize factsOf(meta) by Meta object reference so incremental settling across N queries is O(N) instead of O(N²).
 const factsByMeta = new WeakMap<object, TitleFacts>();
+// Track which Meta objects have already been persisted so settling query #k never re-writes queries #1..#(k-1).
+const persistedMetas = new WeakSet<object>();
 function memoFactsOf(meta: Parameters<typeof factsOf>[0]): TitleFacts {
   let hit = factsByMeta.get(meta);
   if (!hit) {
@@ -103,13 +104,18 @@ export function useTitleFacts(titles: TitleRefLike[], enabled = true): ReadonlyM
   // Recompute only when a lookup settles.
   const stamp = results.map((r) => (r.isSuccess ? "s" : r.isError ? "e" : "-")).join("");
   useEffect(() => {
-    results.forEach((r, i) => {
-      if (r.data) {
+    let dirty = false;
+    const now = Date.now();
+    for (let i = 0; i < results.length; i++) {
+      const data = results[i].data;
+      if (data && !persistedMetas.has(data)) {
+        persistedMetas.add(data);
         const id = missing[i].id;
-        const f = memoFactsOf(r.data);
-        if (store.get(id)?.at === undefined || store.get(id) !== f) keep(id, f);
+        store.set(id, { ...memoFactsOf(data), at: now });
+        dirty = true;
       }
-    });
+    }
+    if (dirty) scheduleSave();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [stamp]);
   return useMemo(() => {

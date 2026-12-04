@@ -224,7 +224,7 @@ function CacheCard() {
   const qc = useQueryClient();
   const phone = useFormFactor().form === "phone";
   const [confirmOpen, setConfirmOpen] = useState(false);
-  const { data } = useQuery({ queryKey: keys.animeCache, queryFn: api.animeCache });
+  const { data } = useQuery({ queryKey: keys.animeCache, queryFn: api.animeCache, staleTime: 30_000 });
   // AniList's rows and pages, kept in this device's storage rather than the cache folder (#109).
   const [kept, setKept] = useState(cachedBytes);
   const clear = useMutation({

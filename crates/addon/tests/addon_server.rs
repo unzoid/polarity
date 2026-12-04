@@ -1,8 +1,15 @@
 //! The add-on client against a local add-on server: each resource the app asks for, redirects,
 //! HTTP errors, broken JSON and size caps, as a real add-on would answer them over HTTP.
 
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
 use polar_addon::client::JSON_MAX;
-use polar_addon::{AddonClient, AddonError, VideoFile};
+use polar_addon::{
+    fan_out_streams, fan_out_subtitles, AddonClient, AddonError, CircuitStateKind, FanOutConfig, HealthConfig,
+    StreamFilter, StreamJob, SubtitleJob, VideoFile,
+};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
 
@@ -176,5 +183,232 @@ fn an_announced_body_past_the_cap_is_refused_before_reading() {
         let base = serve().await;
         let err = AddonClient::new().catalog(&base, "movie", "huge", &[]).await.unwrap_err();
         assert!(err.to_string().contains("larger than 16 MB"), "{err}");
+    });
+}
+
+#[test]
+fn caches_responses_revalidates_etag_304_and_coalesces_singleflight() {
+    block(async {
+        let hits = Arc::new(AtomicUsize::new(0));
+        let etag_304s = Arc::new(AtomicUsize::new(0));
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let hits_srv = Arc::clone(&hits);
+        let etag_srv = Arc::clone(&etag_304s);
+        tokio::spawn(async move {
+            loop {
+                let Ok((mut sock, _)) = listener.accept().await else { return };
+                let hits_srv = Arc::clone(&hits_srv);
+                let etag_srv = Arc::clone(&etag_srv);
+                tokio::spawn(async move {
+                    let mut buf = vec![0u8; 8192];
+                    let n = sock.read(&mut buf).await.unwrap_or(0);
+                    let req = String::from_utf8_lossy(&buf[..n]);
+                    let path = req.split_whitespace().nth(1).unwrap_or("/").to_string();
+                    let has_etag = req.to_ascii_lowercase().contains("if-none-match: \"v1\"");
+                    hits_srv.fetch_add(1, Ordering::SeqCst);
+
+                    if path.contains("slow-sf") {
+                        tokio::time::sleep(Duration::from_millis(40)).await;
+                    }
+                    let reply = if path.contains("etag") && has_etag {
+                        etag_srv.fetch_add(1, Ordering::SeqCst);
+                        "HTTP/1.1 304 Not Modified\r\nConnection: close\r\nETag: \"v1\"\r\nCache-Control: max-age=60\r\n\r\n".to_string()
+                    } else if path.contains("etag") {
+                        let body = r#"{"streams":[{"url":"https://media.example.com/cached.mkv","title":"1080p"}]}"#;
+                        format!(
+                            "HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Type: application/json\r\nETag: \"v1\"\r\nCache-Control: max-age=0, stale-while-revalidate=60\r\nContent-Length: {}\r\n\r\n{}",
+                            body.len(),
+                            body
+                        )
+                    } else {
+                        let body = r#"{"streams":[{"url":"https://media.example.com/sf.mkv","title":"1080p"}]}"#;
+                        format!(
+                            "HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Type: application/json\r\nCache-Control: max-age=60\r\nContent-Length: {}\r\n\r\n{}",
+                            body.len(),
+                            body
+                        )
+                    };
+                    let _ = sock.write_all(reply.as_bytes()).await;
+                    let _ = sock.shutdown().await;
+                });
+            }
+        });
+
+        let client = AddonClient::new();
+        // 1. Singleflight: 6 concurrent identical stream requests coalesce into 1 HTTP call.
+        let mut futs = Vec::new();
+        for _ in 0..6 {
+            let c = client.clone();
+            let b = base.clone();
+            futs.push(async move { c.streams(&b, "movie", "slow-sf").await.unwrap() });
+        }
+        let results = futures::future::join_all(futs).await;
+        assert!(results.iter().all(|s| s.len() == 1));
+        assert_eq!(hits.load(Ordering::SeqCst), 1, "6 concurrent calls must hit server once");
+
+        // 2. Fresh cache hit: next call serves from RAM (0 extra hits).
+        let _ = client.streams(&base, "movie", "slow-sf").await.unwrap();
+        assert_eq!(hits.load(Ordering::SeqCst), 1);
+
+        // 3. ETag 304 revalidation: max-age=0 -> first call caches with ETag, second sends If-None-Match -> 304.
+        let s1 = client.streams(&base, "movie", "etag").await.unwrap();
+        assert_eq!(s1[0].url.as_deref(), Some("https://media.example.com/cached.mkv"));
+        let s2 = client.streams(&base, "movie", "etag").await.unwrap();
+        assert_eq!(s2[0].url.as_deref(), Some("https://media.example.com/cached.mkv"));
+        assert_eq!(etag_304s.load(Ordering::SeqCst), 1);
+    });
+}
+
+#[test]
+fn fan_out_streams_and_subtitles_emit_progressively_and_circuit_break_dead_addon() {
+    block(async {
+        let fast = serve().await;
+        // A dead addon that accepts and hangs forever.
+        let hang_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let hang_base = format!("http://{}", hang_listener.local_addr().unwrap());
+        tokio::spawn(async move {
+            let mut held = Vec::new();
+            loop {
+                let Ok((sock, _)) = hang_listener.accept().await else { return };
+                held.push(sock);
+            }
+        });
+
+        let client = AddonClient::with_health_config(
+            polar_addon::shared_http_client(),
+            HealthConfig {
+                failure_threshold: 2,
+                base_cooldown: Duration::from_secs(30),
+                ..HealthConfig::default()
+            },
+        );
+        let cfg = FanOutConfig { max_concurrency: 4, per_request_timeout: Duration::from_millis(120) };
+        let jobs = vec![
+            StreamJob {
+                addon_name: "Fast".into(),
+                manifest_url: format!("{fast}/manifest.json"),
+                kind: "series".into(),
+                video_id: "tt0005:1:1".into(),
+            },
+            StreamJob {
+                addon_name: "Hanging".into(),
+                manifest_url: format!("{hang_base}/manifest.json"),
+                kind: "series".into(),
+                video_id: "tt0005:1:1".into(),
+            },
+        ];
+
+        // 1st call: progressive callback fires quickly for Fast BEFORE Hanging times out.
+        let started = Instant::now();
+        let mut first_progress_ms = None;
+        let res1 = fan_out_streams(&client, &jobs, StreamFilter::default(), None, &cfg, |snap| {
+            if first_progress_ms.is_none() && !snap.streams.is_empty() {
+                first_progress_ms = Some(started.elapsed());
+            }
+        })
+        .await;
+        assert!(!res1.streams.is_empty());
+        assert_eq!(res1.failed_addons, vec!["Hanging".to_string()]);
+        assert!(first_progress_ms.unwrap() < Duration::from_millis(90), "progressive arrival must precede timeout");
+
+        // 2nd call trips Hanging's circuit breaker (failure_threshold = 2).
+        client.clear_cache();
+        let _ = fan_out_streams(&client, &jobs, StreamFilter::default(), None, &cfg, |_| {}).await;
+        assert_eq!(client.health().circuit_state(&hang_base), CircuitStateKind::Open);
+
+        // 3rd call: Hanging fails fast in 0 ms via open circuit instead of waiting 120ms timeout!
+        client.clear_cache();
+        let t3 = Instant::now();
+        let res3 = fan_out_streams(&client, &jobs, StreamFilter::default(), None, &cfg, |_| {}).await;
+        assert!(!res3.streams.is_empty());
+        assert_eq!(res3.failed_addons, vec!["Hanging".to_string()]);
+        assert!(t3.elapsed() < Duration::from_millis(80), "open circuit must fail fast, took {:?}", t3.elapsed());
+
+        // Subtitles progressive fan-out also delivers Fast immediately while Hanging is open-circuited.
+        let sub_jobs = vec![
+            SubtitleJob {
+                addon_name: "Fast".into(),
+                manifest_url: format!("{fast}/manifest.json"),
+                kind: "movie".into(),
+                video_id: "tt0001".into(),
+            },
+            SubtitleJob {
+                addon_name: "Hanging".into(),
+                manifest_url: format!("{hang_base}/manifest.json"),
+                kind: "movie".into(),
+                video_id: "tt0001".into(),
+            },
+        ];
+        let mut batches = 0usize;
+        let sub_res = fan_out_subtitles(&client, &sub_jobs, &VideoFile::default(), &cfg, |_| {
+            batches += 1;
+        })
+        .await;
+        assert_eq!(batches, 1);
+        assert_eq!(sub_res.len(), 1);
+        assert_eq!(sub_res[0].addon_name, "Fast");
+    });
+}
+
+#[test]
+fn cancelling_half_open_probe_releases_slot_for_recovery() {
+    block(async {
+        let mode = Arc::new(AtomicUsize::new(0)); // 0 = 503, 1 = hang (cancelled), 2 = 200 OK
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let mode_srv = Arc::clone(&mode);
+        tokio::spawn(async move {
+            let mut held = Vec::new();
+            loop {
+                let Ok((mut sock, _)) = listener.accept().await else { return };
+                let cur = mode_srv.load(Ordering::SeqCst);
+                if cur == 1 {
+                    held.push(sock);
+                    continue;
+                }
+                tokio::spawn(async move {
+                    let mut buf = vec![0u8; 4096];
+                    let _ = sock.read(&mut buf).await;
+                    let reply = if cur == 0 {
+                        "HTTP/1.1 503 Service Unavailable\r\nConnection: close\r\nContent-Length: 0\r\n\r\n".to_string()
+                    } else {
+                        let body = r#"{"streams":[{"url":"https://media.example.com/ok.mkv","title":"1080p"}]}"#;
+                        format!(
+                            "HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{}",
+                            body.len(),
+                            body
+                        )
+                    };
+                    let _ = sock.write_all(reply.as_bytes()).await;
+                    let _ = sock.shutdown().await;
+                });
+            }
+        });
+
+        let client = AddonClient::with_health_config(
+            polar_addon::shared_http_client(),
+            HealthConfig {
+                failure_threshold: 2,
+                base_cooldown: Duration::from_millis(40),
+                ..HealthConfig::default()
+            },
+        );
+        // Trip circuit open with two 503s.
+        assert!(client.streams(&base, "movie", "tt0001").await.is_err());
+        assert!(client.streams(&base, "movie", "tt0001").await.is_err());
+        assert_eq!(client.health().circuit_state(&base), CircuitStateKind::Open);
+
+        // Wait for cooldown, start half-open probe, and cancel it mid-flight.
+        tokio::time::sleep(Duration::from_millis(55)).await;
+        mode.store(1, Ordering::SeqCst);
+        let cancelled = tokio::time::timeout(Duration::from_millis(30), client.streams(&base, "movie", "tt0001")).await;
+        assert!(cancelled.is_err(), "probe should be cancelled by outer timeout");
+
+        // HalfOpenGuard::drop must have released the probe slot so the next request recovers!
+        mode.store(2, Ordering::SeqCst);
+        let recovered = client.streams(&base, "movie", "tt0001").await.unwrap();
+        assert_eq!(recovered.len(), 1);
+        assert_eq!(client.health().circuit_state(&base), CircuitStateKind::Closed);
     });
 }

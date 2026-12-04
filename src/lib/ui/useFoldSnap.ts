@@ -1,5 +1,6 @@
 import { useEffect, type RefObject } from "react";
 import { prefersReducedMotion } from "./reducedMotion";
+import { observeResize } from "./viewport";
 
 /** Wheel events right after a jump belong to the jump (a trackpad's tail), not to a new one. */
 const LOCK_MS = 650;
@@ -57,12 +58,9 @@ export function useFoldSnap(scroller: RefObject<HTMLElement | null>, ready: bool
       cachedFold = Math.max(0, Math.min(target, el.scrollHeight - el.clientHeight));
     };
     measureFold();
-    const ro = typeof ResizeObserver !== "undefined" ? new ResizeObserver(measureFold) : null;
-    if (ro) {
-      ro.observe(el);
-      const h = el.querySelector<HTMLElement>(hero);
-      if (h) ro.observe(h);
-    }
+    const unobserveEl = observeResize(el, measureFold);
+    const heroEl = el.querySelector<HTMLElement>(hero);
+    const unobserveHero = heroEl ? observeResize(heroEl, measureFold) : null;
 
     const fold = () => cachedFold || (measureFold(), cachedFold);
 
@@ -118,7 +116,8 @@ export function useFoldSnap(scroller: RefObject<HTMLElement | null>, ready: bool
     el.addEventListener("keydown", stop);
     return () => {
       stop();
-      ro?.disconnect();
+      unobserveEl();
+      unobserveHero?.();
       el.removeEventListener("wheel", onWheel);
       el.removeEventListener("pointerdown", stop);
       el.removeEventListener("keydown", stop);

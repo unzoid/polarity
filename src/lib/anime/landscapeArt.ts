@@ -70,6 +70,21 @@ export const listedKitsuQuery = (anilistId: number) => ({
   gcTime: 60 * 60_000,
 });
 
+const linksByAnilistCache = new WeakMap<AnimeLink[], Map<number, string>>();
+
+function storedImdbMap(links: AnimeLink[]): Map<number, string> {
+  let map = linksByAnilistCache.get(links);
+  if (!map) {
+    map = new Map();
+    for (let i = 0; i < links.length; i++) {
+      const l = links[i];
+      if (l.canonical.startsWith("tt") && !map.has(l.anilist)) map.set(l.anilist, l.canonical);
+    }
+    linksByAnilistCache.set(links, map);
+  }
+  return map;
+}
+
 /**
  * The IMDb id a card links an AniList entry to (#34): the one its page found when it was opened (a stored
  * link, docs/anime-identity.md), else the id lists' one, so an entry never opened has it too. Undefined
@@ -77,8 +92,7 @@ export const listedKitsuQuery = (anilistId: number) => ({
  */
 export function linkedImdb(anilistId: number, listed: string | null | undefined, links: AnimeLink[] | undefined): string | null | undefined {
   if (listed === undefined || links === undefined) return undefined;
-  const stored = links.find((l) => l.anilist === anilistId && l.canonical.startsWith("tt"))?.canonical;
-  return stored ?? listed;
+  return storedImdbMap(links).get(anilistId) ?? listed;
 }
 
 /**

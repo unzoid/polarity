@@ -5,7 +5,21 @@
  */
 import type { AnimeCard } from "./anilist";
 
-const norm = (s: string) => s.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, "");
+const NORM_RE = /[^\p{L}\p{N}]+/gu;
+const ASCII_NORM_RE = /[^a-z0-9]+/g;
+const FRANCHISE_SPLIT_RE = /:\s|\s[-–—~]\s?|\s(?:season|part|cour|the movie|movie|film|\d+(?:st|nd|rd|th) season)\b/i;
+
+const norm = (s: string) => {
+  let ascii = true;
+  for (let i = 0; i < s.length; i++) {
+    if (s.charCodeAt(i) > 127) {
+      ascii = false;
+      break;
+    }
+  }
+  const low = s.toLowerCase();
+  return ascii ? low.replace(ASCII_NORM_RE, "") : low.replace(NORM_RE, "");
+};
 
 /**
  * The franchise a title names: what comes before its subtitle or season ("Ginbou: THE LAST CURTAIN",
@@ -14,7 +28,8 @@ const norm = (s: string) => s.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, "");
  */
 export function franchiseName(title: string | null | undefined): string {
   if (!title) return "";
-  const head = title.split(/:\s|\s[-–—~]\s?|\s(?:season|part|cour|the movie|movie|film|\d+(?:st|nd|rd|th) season)\b/i)[0];
+  const idx = title.search(FRANCHISE_SPLIT_RE);
+  const head = idx >= 0 ? title.slice(0, idx) : title;
   return norm(head);
 }
 
@@ -64,15 +79,12 @@ export function franchiseGroups<T extends AnimeCard>(items: T[]): T[][] {
 
 /** The franchise an entry's English and romaji titles name, per language; none for names under 3 characters. */
 export function nameKeys(a: Pick<AnimeCard, "title">): string[] {
-  return (
-    [
-      ["en", a.title.english],
-      ["ro", a.title.romaji],
-    ] as const
-  )
-    .map(([lang, t]) => [lang, franchiseName(t)] as const)
-    .filter(([, name]) => name.length >= 3)
-    .map(([lang, name]) => `${lang}:${name}`);
+  const out: string[] = [];
+  const en = franchiseName(a.title.english);
+  if (en.length >= 3) out.push(`en:${en}`);
+  const ro = franchiseName(a.title.romaji);
+  if (ro.length >= 3) out.push(`ro:${ro}`);
+  return out;
 }
 
 /** A list as the cards to show: every entry with seasons as separate shows (#22), else one per franchise. */

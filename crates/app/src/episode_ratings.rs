@@ -119,7 +119,18 @@ pub async fn get(imdb_id: &str) -> Vec<EpisodeRating> {
             _ => break,
         }
     }
-    cache.locked().insert(imdb_id.to_owned(), (Instant::now(), out.clone()));
+    {
+        let mut guard = cache.locked();
+        if guard.len() >= 256 && !guard.contains_key(imdb_id) {
+            guard.retain(|_, (at, _)| at.elapsed() < TTL);
+            if guard.len() >= 256 {
+                if let Some(oldest) = guard.iter().min_by_key(|(_, (at, _))| *at).map(|(k, _)| k.clone()) {
+                    guard.remove(&oldest);
+                }
+            }
+        }
+        guard.insert(imdb_id.to_owned(), (Instant::now(), out.clone()));
+    }
     out
 }
 

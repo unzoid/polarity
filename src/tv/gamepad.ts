@@ -25,33 +25,35 @@ export type Button = "a" | "b" | "x" | "y" | "lb" | "rb" | "view" | "menu" | "up
 /** Whose labels the controller's buttons wear. Anything unrecognised gets Xbox's (the de facto standard). */
 export type PadFamily = "xbox" | "playstation" | "nintendo";
 
+const familyCache = new Map<string, PadFamily>();
+
 /**
  * Tell the maker from the id the browser reports, e.g. "DualSense Wireless
  * Controller (STANDARD GAMEPAD Vendor: 054c Product: 0ce6)" — Sony is USB
- * vendor 054c, Nintendo 057e.
+ * vendor 054c, Nintendo 057e. Cached per id string to avoid regex work every frame.
  */
 function familyOf(pad: Gamepad | string): PadFamily {
-  const id = (typeof pad === "string" ? pad : pad.id).toLowerCase();
-  if (/054c|dualsense|dualshock|playstation|^wireless controller/.test(id)) return "playstation";
-  if (/057e|nintendo|pro controller|joy-con/.test(id)) return "nintendo";
-  return "xbox";
+  const raw = typeof pad === "string" ? pad : pad.id;
+  const cached = familyCache.get(raw);
+  if (cached) return cached;
+  const id = raw.toLowerCase();
+  const next: PadFamily = /054c|dualsense|dualshock|playstation|^wireless controller/.test(id)
+    ? "playstation"
+    : /057e|nintendo|pro controller|joy-con/.test(id)
+      ? "nintendo"
+      : "xbox";
+  if (familyCache.size < 64) familyCache.set(raw, next);
+  return next;
 }
 
-/** Standard Gamepad mapping (w3.org/TR/gamepad/#remapping). */
-const BUTTONS: Partial<Record<number, Button>> = {
-  0: "a",
-  1: "b",
-  2: "x",
-  3: "y",
-  4: "lb",
-  5: "rb",
-  8: "view",
-  9: "menu",
-  12: "up",
-  13: "down",
-  14: "left",
-  15: "right",
-};
+/** Standard Gamepad mapping (w3.org/TR/gamepad/#remapping), packed into a 12-bit mask for zero-alloc polling. */
+const BUTTON_NAMES: readonly Button[] = ["a", "b", "x", "y", "lb", "rb", "view", "menu", "up", "down", "left", "right"];
+const INDEX_TO_BIT = [0, 1, 2, 3, 4, 5, -1, -1, 6, 7, -1, -1, 8, 9, 10, 11] as const;
+const BIT_UP = 8;
+const BIT_DOWN = 9;
+const BIT_LEFT = 10;
+const BIT_RIGHT = 11;
+const DIR_MASK = (1 << BIT_UP) | (1 << BIT_DOWN) | (1 << BIT_LEFT) | (1 << BIT_RIGHT);
 const DIRECTIONS = new Set<Button>(["up", "down", "left", "right"]);
 
 /** How far the stick tilts before it counts (Settings → Controller → Stick sensitivity). */
@@ -154,26 +156,28 @@ let native: NativePad[] | null = null;
 
 async function watchNative() {
   try {
-    await on<NativePad>("controller-connected", (payload) => {
-      native = [...(native ?? []).filter((c) => c.id !== payload.id), payload];
-      setFamily(familyOf(payload.name));
-      announce("connected", payload.name, !connected, payload);
-      start(); // it may be usable already
-    });
-    await on<NativePad>("controller-disconnected", (payload) => {
-      native = (native ?? []).filter((c) => c.id !== payload.id);
-      announce("disconnected", payload.name, false, payload);
-      start();
-    });
-    // The OS often has a wireless controller's charge only a moment after it connects.
-    await on<{ id: number; battery: PadBattery | null }>("controller-battery", ({ id, battery }) => {
-      native = (native ?? []).map((c) => (c.id === id ? { ...c, battery } : c));
-      if (notice?.kind === "connected" && notice.id === id) {
-        notice = { ...notice, battery };
-        notify();
-      }
-    });
-    const list = await call<NativePad[] | null>("controllers_list");
+    const [, , , list] = await Promise.all([
+      on<NativePad>("controller-connected", (payload) => {
+        native = [...(native ?? []).filter((c) => c.id !== payload.id), payload];
+        setFamily(familyOf(payload.name));
+        announce("connected", payload.name, !connected, payload);
+        start(); // it may be usable already
+      }),
+      on<NativePad>("controller-disconnected", (payload) => {
+        native = (native ?? []).filter((c) => c.id !== payload.id);
+        announce("disconnected", payload.name, false, payload);
+        start();
+      }),
+      // The OS often has a wireless controller's charge only a moment after it connects.
+      on<{ id: number; battery: PadBattery | null }>("controller-battery", ({ id, battery }) => {
+        native = (native ?? []).map((c) => (c.id === id ? { ...c, battery } : c));
+        if (notice?.kind === "connected" && notice.id === id) {
+          notice = { ...notice, battery };
+          notify();
+        }
+      }),
+      call<NativePad[] | null>("controllers_list"),
+    ]);
     if (!list) return;
     native = list;
     // Already plugged in at launch: say so, since the browser won't until a button is pressed.
@@ -247,17 +251,32 @@ const PLAYER_DIRECTIONS: Record<"left" | "right", Action> = {
   right: "seekForward",
 };
 
-const playerActive = () => !!document.querySelector('.player-layer:not([data-leaving="true"])');
+let playerLayers: HTMLCollectionOf<Element> | null = null;
+function playerActive() {
+  if (typeof document === "undefined") return false;
+  if (!playerLayers) playerLayers = document.getElementsByClassName("player-layer");
+  for (let i = 0; i < playerLayers.length; i++) {
+    if (playerLayers[i].getAttribute("data-leaving") !== "true") return true;
+  }
+  return false;
+}
 const tvAction = (action: TvAction) => window.dispatchEvent(new CustomEvent(TV_ACTION_EVENT, { detail: action }));
 
-/** The last button pressed, so Settings can light up its row as you press it. */
+/** The last button pressed, so Settings can light up its row as you press it (isolated from connection/glyph listeners). */
 let lastPress: { button: Button; at: number } | null = null;
-export const useLastPadPress = () => useSyncExternalStore(subscribe, () => lastPress);
+const lastPressListeners = new Set<() => void>();
+const subscribeLastPress = (l: () => void) => {
+  lastPressListeners.add(l);
+  return () => lastPressListeners.delete(l);
+};
+export const useLastPadPress = () => useSyncExternalStore(subscribeLastPress, () => lastPress);
 
 /** What a button does is up to Settings → Controls & TV → Controller (padBindings.ts). */
 function press(button: Button) {
-  lastPress = { button, at: performance.now() };
-  notify();
+  if (lastPressListeners.size > 0) {
+    lastPress = { button, at: performance.now() };
+    lastPressListeners.forEach((l) => l());
+  }
   const bindings = getPadBindings();
   const direction = DIRECTIONS.has(button) ? (button as keyof typeof ARROW) : null;
   const pad = direction ? null : (button as PadButton);
@@ -327,73 +346,115 @@ function press(button: Button) {
 
 // --- Polling ------------------------------------------------------------------
 
-const held = new Map<Button, { since: number; next: number }>();
-let frame = 0;
+/** Cap idle polling at ~60 Hz on 120–240 Hz displays; active holds & connect events run unthrottled. */
+const IDLE_POLL_MS = 14;
 
-function pressedButtons(): Set<Button> {
-  const { padStick, padStickSensitivity } = getPrefs();
-  const deadzone = STICK_DEADZONE[padStickSensitivity] ?? STICK_DEADZONE.normal;
-  const down = new Set<Button>();
-  for (const pad of navigator.getGamepads?.() ?? []) {
-    if (!pad?.connected) continue;
-    const before = down.size;
-    pad.buttons.forEach((b, i) => {
-      const name = BUTTONS[i];
-      if (name && b.pressed) down.add(name);
-    });
-    const [x = 0, y = 0] = pad.axes;
-    if (padStick && Math.max(Math.abs(x), Math.abs(y)) > deadzone) {
-      if (Math.abs(x) > Math.abs(y)) down.add(x < 0 ? "left" : "right");
-      else down.add(y < 0 ? "up" : "down");
-    }
-    if (down.size > before) setFamily(familyOf(pad));
-  }
-  return down;
-}
+let heldMask = 0;
+const heldSince = new Float64Array(BUTTON_NAMES.length);
+const heldNext = new Float64Array(BUTTON_NAMES.length);
+let frame = 0;
+let lastPoll = -Infinity;
+let installed = false;
 
 function poll(now: number) {
   frame = 0;
-  const pads = [...(navigator.getGamepads?.() ?? [])].filter((p): p is Gamepad => !!p?.connected);
-  if (pads.length && !connected) setFamily(familyOf(pads[0]));
-  setConnected(pads.length > 0, pads[0]?.id);
-  if (!pads.length) {
-    held.clear();
+  // On high-refresh displays (120–240 Hz), skip redundant idle polls between 60 Hz ticks.
+  if (connected && heldMask === 0 && now >= lastPoll && now - lastPoll < IDLE_POLL_MS) {
+    frame = requestAnimationFrame(poll);
+    return;
+  }
+  lastPoll = now;
+
+  const raw = navigator.getGamepads?.();
+  const count = raw?.length ?? 0;
+  let firstPad: Gamepad | null = null;
+  for (let i = 0; i < count; i++) {
+    const p = raw![i];
+    if (p?.connected) {
+      firstPad = p;
+      break;
+    }
+  }
+  if (firstPad && !connected) setFamily(familyOf(firstPad));
+  setConnected(firstPad !== null, firstPad?.id);
+  if (!firstPad) {
+    heldMask = 0;
     return;
   }
   // Only the focused window listens; the controller may be driving another app.
   // Stop scheduling RAF while unfocused; window `focus` event restarts polling.
   if (!document.hasFocus()) {
-    held.clear();
+    heldMask = 0;
     return;
   }
-  const down = pressedButtons();
-  const repeat = REPEAT[getPrefs().padRepeat] ?? REPEAT.normal;
-  for (const b of down) {
-    const h = held.get(b);
-    if (!h) {
-      held.set(b, { since: now, next: now + repeat.delay });
-      press(b);
-    } else if (DIRECTIONS.has(b) && now >= h.next) {
-      h.next = now + (now - h.since > FAST_AFTER ? repeat.fast : repeat.slow);
-      markHeldMove();
-      press(b);
+
+  const prefs = getPrefs();
+  const padStick = prefs.padStick;
+  const deadzone = STICK_DEADZONE[prefs.padStickSensitivity] ?? STICK_DEADZONE.normal;
+  let downMask = 0;
+
+  for (let i = 0; i < count; i++) {
+    const pad = raw![i];
+    if (!pad?.connected) continue;
+    let padMask = 0;
+    const btns = pad.buttons;
+    const maxBtn = Math.min(btns.length, INDEX_TO_BIT.length);
+    for (let j = 0; j < maxBtn; j++) {
+      const bit = INDEX_TO_BIT[j];
+      if (bit >= 0 && btns[j]?.pressed) padMask |= 1 << bit;
+    }
+    if (padStick && pad.axes.length >= 2) {
+      const x = pad.axes[0] || 0;
+      const y = pad.axes[1] || 0;
+      const ax = Math.abs(x);
+      const ay = Math.abs(y);
+      if ((ax > ay ? ax : ay) > deadzone) {
+        if (ax > ay) padMask |= 1 << (x < 0 ? BIT_LEFT : BIT_RIGHT);
+        else padMask |= 1 << (y < 0 ? BIT_UP : BIT_DOWN);
+      }
+    }
+    if (padMask !== 0) {
+      downMask |= padMask;
+      setFamily(familyOf(pad));
     }
   }
-  for (const b of held.keys()) if (!down.has(b)) held.delete(b);
+
+  if (downMask !== 0) {
+    const repeat = REPEAT[prefs.padRepeat] ?? REPEAT.normal;
+    for (let bit = 0; bit < BUTTON_NAMES.length; bit++) {
+      const flag = 1 << bit;
+      if ((downMask & flag) === 0) continue;
+      if ((heldMask & flag) === 0) {
+        heldMask |= flag;
+        heldSince[bit] = now;
+        heldNext[bit] = now + repeat.delay;
+        press(BUTTON_NAMES[bit]);
+      } else if ((DIR_MASK & flag) !== 0 && now >= heldNext[bit]) {
+        heldNext[bit] = now + (now - heldSince[bit] > FAST_AFTER ? repeat.fast : repeat.slow);
+        markHeldMove();
+        press(BUTTON_NAMES[bit]);
+      }
+    }
+  }
+  heldMask &= downMask;
   frame = requestAnimationFrame(poll);
 }
 
 function start() {
+  lastPoll = -Infinity;
   if (!frame) frame = requestAnimationFrame(poll);
 }
 
 /** Start listening for controllers. Polls only while one is connected. */
 export function installGamepad() {
   if (!("getGamepads" in navigator)) return;
-  window.addEventListener("gamepadconnected", start);
-  window.addEventListener("gamepaddisconnected", start); // poll once more to update `connected`
-  // Coming back to the window: a controller may have woken while we were away.
-  window.addEventListener("focus", start);
+  if (!installed) {
+    installed = true;
+    window.addEventListener("gamepadconnected", start);
+    window.addEventListener("gamepaddisconnected", start); // poll once more to update `connected`
+    // Coming back to the window: a controller may have woken while we were away.
+    window.addEventListener("focus", start);
+    void watchNative();
+  }
   start();
-  void watchNative();
 }

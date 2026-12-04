@@ -75,6 +75,17 @@ export interface EpisodeContext {
 export type LinedEpisode = [videoId: string, n: number, absolute?: number];
 
 const MAX_TITLES = 300;
+const fillerSetCache = new WeakMap<string[], Set<string>>();
+
+function hasFillerId(fillers: string[], videoId: string): boolean {
+  if (fillers.length <= 8) return fillers.includes(videoId);
+  let set = fillerSetCache.get(fillers);
+  if (!set) {
+    set = new Set(fillers);
+    fillerSetCache.set(fillers, set);
+  }
+  return set.has(videoId);
+}
 const MAX_NAMES = 3;
 const STORAGE = "polar.animePlayContext.v1";
 
@@ -265,7 +276,7 @@ export function playContextStore(storage: KeyValue | undefined, now: () => numbe
     },
     isFiller(videoId: string): boolean {
       const ctx = load()[titleOfVideo(videoId)];
-      if (ctx?.fillers?.includes(videoId)) return true;
+      if (ctx?.fillers && hasFillerId(ctx.fillers, videoId)) return true;
       const e = ctx?.eps[videoId];
       return typeof e === "number" && !!ctx?.filler?.includes(e);
     },

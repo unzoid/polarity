@@ -1,4 +1,4 @@
-import { memo, useState, type ReactNode } from "react";
+import { memo, useCallback, useMemo, useState, type ReactNode } from "react";
 import { cardMenu } from "../components/CardMenu";
 import { Img } from "../components/Img";
 import { useIntent } from "../components/PosterCard";
@@ -8,35 +8,57 @@ import type { MetaPreview, Progress } from "../lib/types";
 import { cardArtUrl } from "../lib/ui";
 import { IconChevronRight } from "./icons";
 
-/**
- * A poster in a row or grid, 110 × 154 pt with 4 pt corners: the title's art and nothing else (Netflix shows no
- * caption under its posters). A tap opens the title's sheet out of it (`data-origin`); a long press, its menu.
- */
-export const Poster = memo(function Poster({ item: stored, entry, progress }: { item: MetaPreview; entry?: Progress; progress?: number }) {
-  const { item, opens } = useEntryShown(stored, entry?.videoId);
+const IS_COARSE_TOUCH =
+  typeof window !== "undefined" &&
+  typeof window.matchMedia === "function" &&
+  window.matchMedia("(hover: none) and (pointer: coarse)").matches;
+
+type PosterProps = { item: MetaPreview; entry?: Progress; progress?: number };
+
+function PosterInner({
+  stored,
+  item,
+  opens,
+  entry,
+  progress,
+  intent,
+}: {
+  stored: MetaPreview;
+  item: MetaPreview;
+  opens: string;
+  entry?: Progress;
+  progress?: number;
+  intent?: ReturnType<typeof useIntent>;
+}) {
   const { navigate } = useNavigation();
-  const intent = useIntent(opens === item.id ? item : { ...item, id: opens });
   const [failed, setFailed] = useState(false);
   const art = cardArtUrl(item.poster, "poster");
+  const fallback = art && item.background ? cardArtUrl(item.background, "landscape") : undefined;
+  const fallbacks = useMemo(() => (fallback ? [fallback] : undefined), [fallback]);
+  const onFail = useCallback(() => setFailed(true), []);
+  const onClick = useCallback(
+    () => navigate({ name: "detail", type: item.type, id: opens, preview: opens === item.id ? item : undefined }),
+    [navigate, item, opens],
+  );
   return (
     <button
       type="button"
       className="ph-poster scheme-dark"
       data-origin="4"
       aria-label={item.name}
-      onClick={() => navigate({ name: "detail", type: item.type, id: opens, preview: opens === item.id ? item : undefined })}
+      onClick={onClick}
       {...intent}
       {...cardMenu(stored, entry)}
     >
       {!failed && (art || item.background) ? (
         <Img
           src={art ?? cardArtUrl(item.background, "landscape")}
-          fallbacks={art && item.background ? [cardArtUrl(item.background, "landscape")] : undefined}
+          fallbacks={fallbacks}
           alt=""
           loading="lazy"
           decoding="async"
           draggable={false}
-          onFail={() => setFailed(true)}
+          onFail={onFail}
         />
       ) : (
         <span className="ph-poster-name">{item.name}</span>
@@ -48,13 +70,30 @@ export const Poster = memo(function Poster({ item: stored, entry, progress }: { 
       )}
     </button>
   );
+}
+
+function PosterWithIntent({ stored, item, opens, entry, progress }: { stored: MetaPreview; item: MetaPreview; opens: string; entry?: Progress; progress?: number }) {
+  const intentItem = useMemo(() => (opens === item.id ? item : { ...item, id: opens }), [item, opens]);
+  const intent = useIntent(intentItem);
+  return <PosterInner stored={stored} item={item} opens={opens} entry={entry} progress={progress} intent={intent} />;
+}
+
+/**
+ * A poster in a row or grid, 110 × 154 pt with 4 pt corners: the title's art and nothing else (Netflix shows no
+ * caption under its posters). A tap opens the title's sheet out of it (`data-origin`); a long press, its menu.
+ * On touch-only devices (`hover: none` + `pointer: coarse`), skips `useIntent` effect/closure overhead entirely.
+ */
+export const Poster = memo(function Poster({ item: stored, entry, progress }: PosterProps) {
+  const { item, opens } = useEntryShown(stored, entry?.videoId);
+  if (IS_COARSE_TOUCH) return <PosterInner stored={stored} item={item} opens={opens} entry={entry} progress={progress} />;
+  return <PosterWithIntent stored={stored} item={item} opens={opens} entry={entry} progress={progress} />;
 });
 
 /**
  * A row: its name over a strip of posters that scrolls sideways; while loading, grey posters in their place. A row
  * that opens in full says so with a chevron after its name (and how many it holds, when given).
  */
-export function Row({
+export const Row = memo(function Row({
   title,
   items,
   onMore,
@@ -91,7 +130,7 @@ export function Row({
       </div>
     </section>
   );
-}
+});
 
 export function PosterSkeletons({ count = 4 }: { count?: number }) {
   return (

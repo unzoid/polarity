@@ -1,8 +1,15 @@
-use std::sync::LazyLock;
-use std::time::Duration;
+use std::fmt::Write as _;
+use std::sync::{Arc, LazyLock};
+use std::time::{Duration, Instant};
 
+use reqwest::{header, StatusCode};
 use serde::Deserialize;
 
+use crate::cache::{
+    parse_cache_control, parse_stremio_cache_hints, resolve_ttls, CacheDirectives, CacheKey, CacheLookup,
+    ResponseCache, Singleflight,
+};
+use crate::fanout::{execute_hedged, is_transient_error, AddonHealth, HealthConfig};
 use crate::types::*;
 
 /// Shared HTTP/2 + rustls client pool reused across add-ons, metadata indexers and enrichers
@@ -11,8 +18,14 @@ static SHARED_HTTP: LazyLock<reqwest::Client> = LazyLock::new(|| {
     reqwest::Client::builder()
         .connect_timeout(Duration::from_secs(5))
         .timeout(Duration::from_secs(20))
+        .tcp_nodelay(true)
+        .tcp_keepalive(Duration::from_secs(30))
         .http2_adaptive_window(true)
+        .http2_keep_alive_interval(Duration::from_secs(25))
+        .http2_keep_alive_timeout(Duration::from_secs(10))
+        .http2_keep_alive_while_idle(true)
         .pool_idle_timeout(Duration::from_secs(90))
+        .pool_max_idle_per_host(8)
         .user_agent(concat!("polarity/", env!("CARGO_PKG_VERSION")))
         .build()
         .expect("http client")
@@ -45,10 +58,106 @@ pub const JSON_MAX: usize = 16 << 20;
 /// Largest file `fetch_bytes` reads (subtitles run to a few hundred KB).
 pub const FILE_MAX: usize = 10 << 20;
 
-/// Talks to any Stremio-protocol addon over HTTP.
+const DEFAULT_CACHE_BYTES: usize = 24 << 20;
+const DEFAULT_CACHE_ENTRIES: usize = 512;
+const DEFAULT_REQUEST_BUDGET: Duration = Duration::from_secs(20);
+
+#[derive(Clone, Copy)]
+struct CachePolicy {
+    default_fresh: Duration,
+    default_stale: Duration,
+    max_fresh: Duration,
+    max_stale: Duration,
+    is_json: bool,
+    bypass_fresh: bool,
+}
+
+const POLICY_MANIFEST: CachePolicy = CachePolicy {
+    default_fresh: Duration::from_secs(30 * 60),
+    default_stale: Duration::from_secs(24 * 60 * 60),
+    max_fresh: Duration::from_secs(24 * 60 * 60),
+    max_stale: Duration::from_secs(24 * 60 * 60),
+    is_json: true,
+    bypass_fresh: false,
+};
+const POLICY_CATALOG: CachePolicy = CachePolicy {
+    default_fresh: Duration::from_secs(5 * 60),
+    default_stale: Duration::from_secs(30 * 60),
+    max_fresh: Duration::from_secs(60 * 60),
+    max_stale: Duration::from_secs(2 * 60 * 60),
+    is_json: true,
+    bypass_fresh: false,
+};
+const POLICY_META: CachePolicy = CachePolicy {
+    default_fresh: Duration::from_secs(15 * 60),
+    default_stale: Duration::from_secs(2 * 60 * 60),
+    max_fresh: Duration::from_secs(2 * 60 * 60),
+    max_stale: Duration::from_secs(12 * 60 * 60),
+    is_json: true,
+    bypass_fresh: false,
+};
+const POLICY_STREAMS: CachePolicy = CachePolicy {
+    default_fresh: Duration::from_secs(75),
+    default_stale: Duration::from_secs(5 * 60),
+    max_fresh: Duration::from_secs(15 * 60),
+    max_stale: Duration::from_secs(30 * 60),
+    is_json: true,
+    bypass_fresh: false,
+};
+const POLICY_SUBTITLES: CachePolicy = CachePolicy {
+    default_fresh: Duration::from_secs(5 * 60),
+    default_stale: Duration::from_secs(30 * 60),
+    max_fresh: Duration::from_secs(60 * 60),
+    max_stale: Duration::from_secs(2 * 60 * 60),
+    is_json: true,
+    bypass_fresh: false,
+};
+const POLICY_FILE: CachePolicy = CachePolicy {
+    default_fresh: Duration::from_secs(30 * 60),
+    default_stale: Duration::from_secs(2 * 60 * 60),
+    max_fresh: Duration::from_secs(6 * 60 * 60),
+    max_stale: Duration::from_secs(12 * 60 * 60),
+    is_json: false,
+    bypass_fresh: false,
+};
+
+enum RawFetch {
+    NotModified { etag: Option<String>, cc: CacheDirectives },
+    Body { bytes: Arc<[u8]>, etag: Option<String>, cc: CacheDirectives },
+}
+
+struct HalfOpenGuard {
+    health: Arc<AddonHealth>,
+    origin: String,
+    armed: bool,
+}
+
+impl HalfOpenGuard {
+    fn new(health: Arc<AddonHealth>, origin: String, armed: bool) -> Self {
+        Self { health, origin, armed }
+    }
+
+    fn disarm(&mut self) {
+        self.armed = false;
+    }
+}
+
+impl Drop for HalfOpenGuard {
+    fn drop(&mut self) {
+        if self.armed {
+            self.health.release_half_open_probe(&self.origin);
+        }
+    }
+}
+
+/// Talks to any Stremio-protocol addon over HTTP with SWR/ETag caching, singleflight coalescing,
+/// per-origin circuit breaking, adaptive timeouts, and rate-limited hedging.
 #[derive(Clone)]
 pub struct AddonClient {
     http: reqwest::Client,
+    cache: Arc<ResponseCache>,
+    singleflight: Arc<Singleflight<Arc<[u8]>>>,
+    health: Arc<AddonHealth>,
 }
 
 impl Default for AddonClient {
@@ -63,7 +172,33 @@ impl AddonClient {
     }
 
     pub fn with_client(http: reqwest::Client) -> Self {
-        Self { http }
+        Self::with_health_config(http, HealthConfig::default())
+    }
+
+    pub fn with_health_config(http: reqwest::Client, health_cfg: HealthConfig) -> Self {
+        Self {
+            http,
+            cache: Arc::new(ResponseCache::new(DEFAULT_CACHE_BYTES, DEFAULT_CACHE_ENTRIES)),
+            singleflight: Arc::new(Singleflight::new()),
+            health: Arc::new(AddonHealth::new(health_cfg)),
+        }
+    }
+
+    pub fn without_cache(http: reqwest::Client) -> Self {
+        Self {
+            http,
+            cache: Arc::new(ResponseCache::new(0, 1)),
+            singleflight: Arc::new(Singleflight::new()),
+            health: Arc::new(AddonHealth::default()),
+        }
+    }
+
+    pub fn clear_cache(&self) {
+        self.cache.clear();
+    }
+
+    pub fn health(&self) -> &AddonHealth {
+        &self.health
     }
 
     /// `https://x/manifest.json` → `https://x`
@@ -72,7 +207,13 @@ impl AddonClient {
     }
 
     pub async fn manifest(&self, manifest_url: &str) -> Result<Manifest, AddonError> {
-        self.get_json(manifest_url).await
+        self.get_json(manifest_url, POLICY_MANIFEST, DEFAULT_REQUEST_BUDGET).await
+    }
+
+    /// Fetches a manifest bypassing any fresh cache entry (for install/reconfigure), updating cache.
+    pub async fn manifest_fresh(&self, manifest_url: &str) -> Result<Manifest, AddonError> {
+        let policy = CachePolicy { bypass_fresh: true, ..POLICY_MANIFEST };
+        self.get_json(manifest_url, policy, DEFAULT_REQUEST_BUDGET).await
     }
 
     pub async fn catalog(
@@ -83,19 +224,35 @@ impl AddonClient {
         extra: &[(&str, &str)],
     ) -> Result<Vec<MetaPreview>, AddonError> {
         let url = resource_url(base, "catalog", ty, id, extra);
-        let raw: RawCatalog = self.get_json(&url).await?;
-        Ok(raw.metas.into_iter().filter_map(RawMeta::into_preview).collect())
+        let raw: RawCatalog = self.get_json(&url, POLICY_CATALOG, DEFAULT_REQUEST_BUDGET).await?;
+        let mut out = Vec::with_capacity(raw.metas.len());
+        for item in raw.metas {
+            if let Some(preview) = item.into_preview() {
+                out.push(preview);
+            }
+        }
+        Ok(out)
     }
 
     pub async fn meta(&self, base: &str, ty: &str, id: &str) -> Result<Meta, AddonError> {
         let url = resource_url(base, "meta", ty, id, &[]);
-        let raw: RawMetaResponse = self.get_json(&url).await?;
+        let raw: RawMetaResponse = self.get_json(&url, POLICY_META, DEFAULT_REQUEST_BUDGET).await?;
         raw.meta.into_meta().ok_or_else(|| AddonError::Decode(format!("meta {id} has no name")))
     }
 
     pub async fn streams(&self, base: &str, ty: &str, id: &str) -> Result<Vec<Stream>, AddonError> {
+        self.streams_with_budget(base, ty, id, DEFAULT_REQUEST_BUDGET).await
+    }
+
+    pub async fn streams_with_budget(
+        &self,
+        base: &str,
+        ty: &str,
+        id: &str,
+        budget: Duration,
+    ) -> Result<Vec<Stream>, AddonError> {
         let url = resource_url(base, "stream", ty, id, &[]);
-        let raw: StreamsResponse = self.get_json(&url).await?;
+        let raw: StreamsResponse = self.get_json(&url, POLICY_STREAMS, budget).await?;
         Ok(raw.streams)
     }
 
@@ -108,34 +265,183 @@ impl AddonClient {
         id: &str,
         file: &VideoFile,
     ) -> Result<Vec<Subtitle>, AddonError> {
+        self.subtitles_with_budget(base, ty, id, file, DEFAULT_REQUEST_BUDGET).await
+    }
+
+    pub async fn subtitles_with_budget(
+        &self,
+        base: &str,
+        ty: &str,
+        id: &str,
+        file: &VideoFile,
+        budget: Duration,
+    ) -> Result<Vec<Subtitle>, AddonError> {
         let size = file.size.map(|n| n.to_string());
         let extra: Vec<_> = [("videoSize", size.as_deref()), ("filename", file.name.as_deref())]
             .into_iter()
             .filter_map(|(k, v)| Some((k, v?)))
             .collect();
         let url = resource_url(base, "subtitles", ty, id, &extra);
-        let raw: SubtitlesResponse = self.get_json(&url).await?;
+        let raw: SubtitlesResponse = self.get_json(&url, POLICY_SUBTITLES, budget).await?;
         Ok(raw.subtitles)
     }
 
-    /// Raw bytes of a file (subtitles), with the client's timeouts.
+    /// Raw bytes of a file (subtitles), with caching, singleflight and the client's timeouts.
     pub async fn fetch_bytes(&self, url: &str) -> Result<Vec<u8>, AddonError> {
-        read_capped(self.http.get(url).send().await?.error_for_status()?, FILE_MAX).await
+        let bytes = self.fetch_cached_bytes(url, FILE_MAX, POLICY_FILE, DEFAULT_REQUEST_BUDGET).await?;
+        Ok(bytes.to_vec())
     }
 
-    async fn get_json<T: serde::de::DeserializeOwned>(&self, url: &str) -> Result<T, AddonError> {
-        let bytes = read_capped(self.http.get(url).send().await?.error_for_status()?, JSON_MAX).await?;
+    async fn get_json<T: serde::de::DeserializeOwned>(
+        &self,
+        url: &str,
+        policy: CachePolicy,
+        budget: Duration,
+    ) -> Result<T, AddonError> {
+        let bytes = self.fetch_cached_bytes(url, JSON_MAX, policy, budget).await?;
         serde_json::from_slice(&bytes).map_err(|e| AddonError::Decode(e.to_string()))
+    }
+
+    async fn fetch_cached_bytes(
+        &self,
+        url: &str,
+        max_bytes: usize,
+        policy: CachePolicy,
+        budget: Duration,
+    ) -> Result<Arc<[u8]>, AddonError> {
+        let key = CacheKey::for_url(url);
+        let (stale_bytes, cached_etag) = match self.cache.lookup(key) {
+            CacheLookup::Fresh(bytes) if !policy.bypass_fresh => return Ok(bytes),
+            CacheLookup::Fresh(bytes) => (Some(bytes), None),
+            CacheLookup::Stale { bytes, etag } => (Some(bytes), etag),
+            CacheLookup::Expired { etag } => (None, etag),
+            CacheLookup::Miss => (None, None),
+        };
+
+        self.singleflight
+            .run(
+                key,
+                || {
+                    let stale_bytes = stale_bytes.clone();
+                    let cached_etag = cached_etag.clone();
+                    async move {
+                        if !policy.bypass_fresh {
+                            if let CacheLookup::Fresh(bytes) = self.cache.lookup(key) {
+                                return Ok(bytes);
+                            }
+                        }
+                        let origin = AddonHealth::origin_key(url);
+                        let Some(req_budget) = self.health.before_request(&origin, budget) else {
+                            if let Some(stale) = stale_bytes {
+                                return Ok(stale);
+                            }
+                            return Err(AddonError::Decode("addon temporarily unavailable (circuit open)".into()));
+                        };
+                        let mut probe_guard =
+                            HalfOpenGuard::new(Arc::clone(&self.health), origin.clone(), req_budget.half_open_probe);
+
+                        let started = Instant::now();
+                        let res = execute_hedged(
+                            req_budget.timeout,
+                            req_budget.hedge_after,
+                            || self.health.try_acquire_hedge_token(&origin),
+                            || self.raw_get(url, max_bytes, cached_etag.as_deref(), req_budget.timeout),
+                            || AddonError::Decode("addon request timed out".into()),
+                        )
+                        .await;
+                        probe_guard.disarm();
+
+                        match res {
+                            Ok(RawFetch::NotModified { etag, cc }) => {
+                                self.health.record_success(&origin, started.elapsed());
+                                let (fresh, stale) = resolve_ttls(
+                                    policy.default_fresh,
+                                    policy.default_stale,
+                                    policy.max_fresh,
+                                    policy.max_stale,
+                                    cc,
+                                    CacheDirectives::default(),
+                                )
+                                .unwrap_or((policy.default_fresh, policy.default_stale));
+                                if let Some(bytes) = self.cache.revalidate_not_modified(key, etag, fresh, stale) {
+                                    return Ok(bytes);
+                                }
+                                if let Some(stale) = stale_bytes {
+                                    return Ok(stale);
+                                }
+                                Err(AddonError::Decode("304 Not Modified without cached body".into()))
+                            }
+                            Ok(RawFetch::Body { bytes, etag, cc }) => {
+                                self.health.record_success(&origin, started.elapsed());
+                                let json_hints = if policy.is_json {
+                                    parse_stremio_cache_hints(&bytes)
+                                } else {
+                                    CacheDirectives::default()
+                                };
+                                if let Some((fresh, stale)) = resolve_ttls(
+                                    policy.default_fresh,
+                                    policy.default_stale,
+                                    policy.max_fresh,
+                                    policy.max_stale,
+                                    cc,
+                                    json_hints,
+                                ) {
+                                    self.cache.put(key, Arc::clone(&bytes), etag, fresh, stale);
+                                } else {
+                                    self.cache.remove(key);
+                                }
+                                Ok(bytes)
+                            }
+                            Err(e) => {
+                                self.health.record_failure(&origin, is_transient_error(&e));
+                                if let Some(stale) = stale_bytes {
+                                    return Ok(stale);
+                                }
+                                Err(e)
+                            }
+                        }
+                    }
+                },
+                AddonError::Decode,
+            )
+            .await
+    }
+
+    async fn raw_get(
+        &self,
+        url: &str,
+        max_bytes: usize,
+        if_none_match: Option<&str>,
+        timeout: Duration,
+    ) -> Result<RawFetch, AddonError> {
+        let mut req = self.http.get(url).timeout(timeout);
+        if let Some(etag) = if_none_match {
+            req = req.header(header::IF_NONE_MATCH, etag);
+        }
+        let res = req.send().await?;
+        let status = res.status();
+        let cc = parse_cache_control(res.headers().get(header::CACHE_CONTROL).and_then(|v| v.to_str().ok()));
+        let etag = res.headers().get(header::ETAG).and_then(|v| v.to_str().ok()).map(str::to_owned);
+        if status == StatusCode::NOT_MODIFIED {
+            return Ok(RawFetch::NotModified { etag, cc });
+        }
+        let res = res.error_for_status()?;
+        let body = read_capped(res, max_bytes).await?;
+        Ok(RawFetch::Body { bytes: Arc::from(body), etag, cc })
     }
 }
 
 /// The body, refused once it passes `max` bytes (whatever `Content-Length` says).
 pub async fn read_capped(mut res: reqwest::Response, max: usize) -> Result<Vec<u8>, AddonError> {
     let too_big = || AddonError::Decode(format!("answer larger than {} MB", max >> 20));
+    // Compressed (gzip/br) responses strip Content-Length, so start with 16 KB instead of 0 to
+    // avoid repeated reallocations while capping upfront pre-allocation at 256 KB.
+    const INITIAL_DEFAULT: usize = 16 << 10;
+    const PREALLOC_CAP: usize = 256 << 10;
     let cap = match res.content_length() {
         Some(n) if n > max as u64 => return Err(too_big()),
-        Some(n) => (n as usize).min(max),
-        None => 0,
+        Some(n) => (n as usize).min(PREALLOC_CAP).min(max),
+        None => INITIAL_DEFAULT.min(max),
     };
     let mut body = Vec::with_capacity(cap);
     while let Some(chunk) = res.chunk().await? {
@@ -153,16 +459,21 @@ pub fn resource_url(base: &str, resource: &str, ty: &str, id: &str, extra: &[(&s
     // So are extras' names, which a manifest declares (#206).
     let ty = urlencoding::encode(ty);
     let id = urlencoding::encode(id);
-    if extra.is_empty() {
-        format!("{base}/{resource}/{ty}/{id}.json")
-    } else {
-        let extra = extra
-            .iter()
-            .map(|(k, v)| format!("{}={}", urlencoding::encode(k), urlencoding::encode(v)))
-            .collect::<Vec<_>>()
-            .join("&");
-        format!("{base}/{resource}/{ty}/{id}/{extra}.json")
+    let mut out = String::with_capacity(base.len() + resource.len() + ty.len() + id.len() + 12 + extra.len() * 16);
+    let _ = write!(out, "{base}/{resource}/{ty}/{id}");
+    if !extra.is_empty() {
+        out.push('/');
+        for (idx, (k, v)) in extra.iter().enumerate() {
+            if idx > 0 {
+                out.push('&');
+            }
+            out.push_str(&urlencoding::encode(k));
+            out.push('=');
+            out.push_str(&urlencoding::encode(v));
+        }
     }
+    out.push_str(".json");
+    out
 }
 
 // --- Lenient wire shapes -------------------------------------------------
@@ -171,10 +482,132 @@ pub fn resource_url(base: &str, resource: &str, ty: &str, id: &str, extra: &[(&s
 // `firstAired` vs `released`) and often send *both*, which serde aliases reject.
 // Parse everything as optional, then normalise once.
 
+/// Lenient scalar wire value: accepts JSON string or number (int/float), ignores null/other,
+/// without allocating a full `serde_json::Value` tree.
+#[derive(Default)]
+pub struct ScalarString(Option<String>);
+
+impl ScalarString {
+    fn into_string(self) -> Option<String> {
+        self.0.filter(|s| !s.is_empty())
+    }
+}
+
+impl<'de> Deserialize<'de> for ScalarString {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct V;
+        impl<'de> serde::de::Visitor<'de> for V {
+            type Value = ScalarString;
+            fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+                f.write_str("a string, number, or null")
+            }
+            fn visit_str<E: serde::de::Error>(self, v: &str) -> Result<Self::Value, E> {
+                Ok(ScalarString((!v.is_empty()).then(|| v.to_owned())))
+            }
+            fn visit_string<E: serde::de::Error>(self, v: String) -> Result<Self::Value, E> {
+                Ok(ScalarString((!v.is_empty()).then_some(v)))
+            }
+            fn visit_i64<E: serde::de::Error>(self, v: i64) -> Result<Self::Value, E> {
+                Ok(ScalarString(Some(v.to_string())))
+            }
+            fn visit_u64<E: serde::de::Error>(self, v: u64) -> Result<Self::Value, E> {
+                Ok(ScalarString(Some(v.to_string())))
+            }
+            fn visit_f64<E: serde::de::Error>(self, v: f64) -> Result<Self::Value, E> {
+                Ok(ScalarString(Some(v.to_string())))
+            }
+            fn visit_unit<E: serde::de::Error>(self) -> Result<Self::Value, E> {
+                Ok(ScalarString(None))
+            }
+            fn visit_none<E: serde::de::Error>(self) -> Result<Self::Value, E> {
+                Ok(ScalarString(None))
+            }
+            fn visit_some<D: serde::Deserializer<'de>>(self, d: D) -> Result<Self::Value, D::Error> {
+                ScalarString::deserialize(d)
+            }
+            fn visit_bool<E: serde::de::Error>(self, _: bool) -> Result<Self::Value, E> {
+                Ok(ScalarString(None))
+            }
+            fn visit_seq<A: serde::de::SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
+                while seq.next_element::<serde::de::IgnoredAny>()?.is_some() {}
+                Ok(ScalarString(None))
+            }
+            fn visit_map<A: serde::de::MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
+                while map.next_entry::<serde::de::IgnoredAny, serde::de::IgnoredAny>()?.is_some() {}
+                Ok(ScalarString(None))
+            }
+        }
+        deserializer.deserialize_any(V)
+    }
+}
+
+/// Typed representation for `country` (either comma-separated string or array of strings).
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum StringOrVec {
+    One(String),
+    Many(Vec<Option<String>>),
+    Other(serde::de::IgnoredAny),
+}
+
+#[derive(Deserialize, Default)]
+#[serde(default)]
+struct RawAppExtras {
+    cast: Vec<RawCastPerson>,
+}
+
+#[derive(Deserialize, Default)]
+#[serde(default)]
+struct RawCastPerson {
+    name: Option<String>,
+    character: Option<String>,
+    photo: Option<String>,
+}
+
+/// Slim catalog item: deserializes only `MetaPreview` fields and skips `videos`, `cast`,
+/// `director`, `trailers`, `appExtras`, `country`, etc. via serde's zero-alloc `IgnoredAny`.
+#[derive(Deserialize, Default)]
+#[serde(rename_all = "camelCase", default)]
+struct CatalogRawMeta {
+    id: String,
+    #[serde(rename = "type")]
+    ty: String,
+    name: Option<String>,
+    poster: Option<String>,
+    background: Option<String>,
+    logo: Option<String>,
+    description: Option<String>,
+    release_info: ScalarString,
+    year: ScalarString,
+    imdb_rating: ScalarString,
+    genres: Option<Vec<Option<String>>>,
+    genre: Option<Vec<Option<String>>>,
+}
+
+impl CatalogRawMeta {
+    fn into_preview(self) -> Option<MetaPreview> {
+        let name = self.name.filter(|n| !n.is_empty())?;
+        Some(MetaPreview {
+            id: self.id,
+            ty: self.ty,
+            name,
+            poster: self.poster,
+            background: self.background,
+            logo: self.logo,
+            logos: Vec::new(),
+            description: self.description,
+            release_info: self.release_info.into_string().or_else(|| self.year.into_string()),
+            imdb_rating: self.imdb_rating.into_string(),
+            genres: strings(self.genres.or(self.genre)),
+            certification: None,
+        })
+    }
+}
+
 #[derive(Deserialize)]
 struct RawCatalog {
     #[serde(default)]
-    metas: Vec<RawMeta>,
+    metas: Vec<CatalogRawMeta>,
 }
 
 #[derive(Deserialize)]
@@ -193,9 +626,9 @@ pub struct RawMeta {
     pub background: Option<String>,
     pub logo: Option<String>,
     pub description: Option<String>,
-    pub release_info: Option<serde_json::Value>,
-    pub year: Option<serde_json::Value>,
-    pub imdb_rating: Option<serde_json::Value>,
+    pub release_info: ScalarString,
+    pub year: ScalarString,
+    pub imdb_rating: ScalarString,
     pub genres: Option<Vec<Option<String>>>,
     pub genre: Option<Vec<Option<String>>>,
     pub runtime: Option<String>,
@@ -205,12 +638,12 @@ pub struct RawMeta {
     pub videos: Option<Vec<RawVideo>>,
     pub writer: Option<Vec<Option<String>>>,
     /// A string ("United States, Canada") or a list, depending on the addon.
-    pub country: Option<serde_json::Value>,
+    country: Option<StringOrVec>,
     pub awards: Option<String>,
     pub released: Option<String>,
     pub status: Option<String>,
     /// Cinemeta: `{ cast: [{ name, character, photo }] }`.
-    pub app_extras: Option<serde_json::Value>,
+    app_extras: Option<RawAppExtras>,
 }
 
 #[derive(Deserialize, Default)]
@@ -233,31 +666,61 @@ pub struct RawVideo {
     pub thumbnail: Option<String>,
     pub overview: Option<String>,
     pub description: Option<String>,
-    pub rating: Option<serde_json::Value>,
-}
-
-fn value_to_string(v: Option<serde_json::Value>) -> Option<String> {
-    match v? {
-        serde_json::Value::String(s) if !s.is_empty() => Some(s),
-        serde_json::Value::Number(n) => Some(n.to_string()),
-        _ => None,
-    }
+    pub rating: ScalarString,
 }
 
 /// Some addons send `null` inside string arrays; tolerate it.
 fn strings(v: Option<Vec<Option<String>>>) -> Vec<String> {
-    v.unwrap_or_default().into_iter().flatten().collect()
+    let Some(v) = v else { return Vec::new() };
+    let mut out = Vec::with_capacity(v.len());
+    for item in v.into_iter().flatten() {
+        out.push(item);
+    }
+    out
+}
+
+fn trimmed_non_empty(s: Option<String>) -> Option<String> {
+    let s = s?;
+    let trimmed = s.trim();
+    if trimmed.is_empty() {
+        None
+    } else if trimmed.len() == s.len() {
+        Some(s)
+    } else {
+        Some(trimmed.to_owned())
+    }
 }
 
 impl RawMeta {
     pub fn into_preview(self) -> Option<MetaPreview> {
-        Some(self.split()?.0)
+        let name = self.name.filter(|n| !n.is_empty())?;
+        Some(MetaPreview {
+            id: self.id,
+            ty: self.ty,
+            name,
+            poster: self.poster,
+            background: self.background,
+            logo: self.logo,
+            logos: Vec::new(),
+            description: self.description,
+            release_info: self.release_info.into_string().or_else(|| self.year.into_string()),
+            imdb_rating: self.imdb_rating.into_string(),
+            genres: strings(self.genres.or(self.genre)),
+            certification: None,
+        })
     }
 
     pub fn into_meta(self) -> Option<Meta> {
         let (preview, rest) = self.split()?;
-        let mut videos: Vec<Video> = rest.videos.into_iter().filter_map(|v| v.normalise(&preview.id)).collect();
-        videos.sort_by_key(|v| (v.season, v.episode));
+        let mut videos = Vec::with_capacity(rest.videos.len());
+        for v in rest.videos {
+            if let Some(norm) = v.normalise(&preview.id) {
+                videos.push(norm);
+            }
+        }
+        if !videos.windows(2).all(|w| (w[0].season, w[0].episode) <= (w[1].season, w[1].episode)) {
+            videos.sort_by_key(|v| (v.season, v.episode));
+        }
         Some(Meta {
             preview,
             runtime: rest.runtime,
@@ -284,23 +747,22 @@ impl RawMeta {
             logo: self.logo,
             logos: Vec::new(),
             description: self.description,
-            release_info: value_to_string(self.release_info).or_else(|| value_to_string(self.year)),
-            imdb_rating: value_to_string(self.imdb_rating),
+            release_info: self.release_info.into_string().or_else(|| self.year.into_string()),
+            imdb_rating: self.imdb_rating.into_string(),
             genres: strings(self.genres.or(self.genre)),
             certification: None,
         };
         let people = self
             .app_extras
-            .as_ref()
-            .and_then(|x| x["cast"].as_array())
-            .map(|cast| {
-                cast.iter()
+            .map(|extras| {
+                extras
+                    .cast
+                    .into_iter()
                     .filter_map(|p| {
-                        let text = |k: &str| p[k].as_str().map(str::trim).filter(|s| !s.is_empty()).map(str::to_owned);
                         Some(Person {
-                            name: text("name")?,
-                            character: text("character"),
-                            photo: text("photo"),
+                            name: trimmed_non_empty(p.name)?,
+                            character: trimmed_non_empty(p.character),
+                            photo: trimmed_non_empty(p.photo),
                             tmdb_id: None,
                         })
                     })
@@ -309,15 +771,21 @@ impl RawMeta {
             })
             .unwrap_or_default();
         let countries = match self.country {
-            Some(serde_json::Value::String(s)) => {
+            Some(StringOrVec::One(s)) => {
                 s.split(',').map(|c| c.trim().to_owned()).filter(|c| !c.is_empty()).collect()
             }
-            Some(serde_json::Value::Array(a)) => a.into_iter().filter_map(|c| c.as_str().map(str::to_owned)).collect(),
+            Some(StringOrVec::Many(a)) => a.into_iter().flatten().collect(),
             _ => Vec::new(),
         };
         let details = MetaDetails {
             status: self.status.filter(|s| !s.is_empty()),
-            released: self.released.and_then(|d| d.get(..10).map(str::to_owned)),
+            released: self.released.and_then(|d| {
+                if d.len() == 10 {
+                    Some(d)
+                } else {
+                    d.get(..10).map(str::to_owned)
+                }
+            }),
             countries,
             writers: strings(self.writer),
             // Cinemeta says "N/A" for none.
@@ -365,7 +833,12 @@ impl RawVideo {
             thumbnail: self.thumbnail,
             overview: self.overview.or(self.description).filter(|o| !o.is_empty()),
             // Cinemeta sends "0" for unrated episodes; that's absence, not a score.
-            rating: value_to_string(self.rating).filter(|r| r.parse::<f64>().map_or(true, |n| n > 0.0)),
+            rating: self.rating.into_string().filter(|r| {
+                if r == "0" || r == "0.0" {
+                    return false;
+                }
+                r.parse::<f64>().map_or(true, |n| n > 0.0)
+            }),
         })
     }
 }

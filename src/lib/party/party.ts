@@ -10,7 +10,7 @@
 import { useSyncExternalStore } from "react";
 import { backend } from "../account";
 import { formatTime } from "../format";
-import { createPartyRoom, type PartyClock } from "./room";
+import { createPartyRoom, type PartyClock, type PartyState } from "./room";
 import { partyChime } from "./sounds";
 import type { StreamHint } from "./messages";
 import type { Stream } from "../types";
@@ -89,9 +89,14 @@ export function useParty() {
   return useSyncExternalStore(room.subscribe, room.getParty);
 }
 
+/** Subscribe to a derived slice of party state so unrelated position/chat/reaction ticks never re-render. */
+export function usePartySelector<T>(selector: (party: PartyState | null) => T): T {
+  return useSyncExternalStore(room.subscribe, () => selector(room.getParty()));
+}
+
 /** Why the party ended here (removed, ended by the host), until the viewer has read it. */
 export function usePartyExit() {
-  return useSyncExternalStore(room.subscribe, room.getExit);
+  return useSyncExternalStore(room.subscribeExit, room.getExit);
 }
 
 /** What others need to find the same file, without the URL itself. */

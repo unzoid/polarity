@@ -47,6 +47,8 @@ import { useNavigation } from "../../lib/router";
 import { useFormFactor, usePresence } from "../../lib/ui";
 import { useTvMode } from "../../tv/tvMode";
 
+const FILTER_OPTIONS = DOWNLOAD_FILTERS.map((f) => ({ id: f.value, label: f.label }));
+
 const plural = (n: number, noun: string) => `${n} ${noun}${n === 1 ? "" : "s"}`;
 const seasonName = (s: number) => (s === 0 ? "Specials" : `Season ${s}`);
 
@@ -133,9 +135,25 @@ export function DownloadsPage() {
     if (!live) return;
     const open = keepOpen(view.open, finished);
     if (open.length !== view.open.length) update({ open });
-    setSelected((s) => (s && [...s].some((id) => !all.some((d) => d.id === id)) ? new Set([...s].filter((id) => all.some((d) => d.id === id))) : s));
+    setSelected((s) => {
+      if (!s || s.size === 0) return s;
+      const allIds = new Set(all.map((d) => d.id));
+      let dropped = false;
+      for (const id of s) {
+        if (!allIds.has(id)) {
+          dropped = true;
+          break;
+        }
+      }
+      if (!dropped) return s;
+      const next = new Set<string>();
+      for (const id of s) if (allIds.has(id)) next.add(id);
+      return next;
+    });
     // Runs when the list changes; `view.open` is read, not watched.
   }, [all, finished, live]);
+
+  const openSet = useMemo(() => new Set(view.open), [view.open]);
 
   if (data?.length === 0) {
     return (
@@ -156,7 +174,7 @@ export function DownloadsPage() {
         {!phone && (
           <Segmented
             label="Show"
-            options={DOWNLOAD_FILTERS.map((f) => ({ id: f.value, label: f.label }))}
+            options={FILTER_OPTIONS}
             value={view.filter}
             onChange={(filter) => update({ filter })}
           />
@@ -196,9 +214,27 @@ export function DownloadsPage() {
         <section className="downloads-library" aria-label="Downloaded">
           {shownActive.length > 0 && <h2 className="downloads-heading t-title3">Downloaded</h2>}
           <div className="downloads-panel">
-            {shownTitles.map((t) => (
-              <TitleGroup key={t.key} title={t} watched={watched} open={view.open} onToggle={toggleOpen} selection={selection} />
-            ))}
+            {shownTitles.map((t) => {
+              const titleOpen = openSet.has(t.key);
+              const openSeasons =
+                titleOpen && t.seasons.length
+                  ? t.seasons
+                      .filter((s) => openSet.has(s.key))
+                      .map((s) => s.key)
+                      .join("|")
+                  : "";
+              return (
+                <TitleGroup
+                  key={t.key}
+                  title={t}
+                  watched={watched}
+                  isOpen={titleOpen}
+                  openSeasons={openSeasons}
+                  onToggle={toggleOpen}
+                  selection={selection}
+                />
+              );
+            })}
           </div>
         </section>
       )}
@@ -292,18 +328,21 @@ function ActiveSection({ list, selection }: { list: DownloadRecord[]; selection:
 const TitleGroup = memo(function TitleGroup({
   title,
   watched,
-  open,
+  isOpen,
+  openSeasons,
   onToggle,
   selection,
 }: {
   title: DownloadTitle;
   watched: Set<string>;
-  open: string[];
+  isOpen: boolean;
+  openSeasons: string;
   onToggle: (key: string) => void;
   selection: Selection;
 }) {
-  const allLeaving = useAllLeaving(title.items.map((d) => d.id));
-  const ids = title.items.map((d) => d.id);
+  const ids = useMemo(() => title.items.map((d) => d.id), [title.items]);
+  const allLeaving = useAllLeaving(ids);
+  const openSeasonSet = useMemo(() => (openSeasons ? new Set(openSeasons.split("|")) : null), [openSeasons]);
   if (title.type !== "series") {
     return (
       <section className="download-group download-title" data-leaving={allLeaving || undefined}>
@@ -317,7 +356,6 @@ const TitleGroup = memo(function TitleGroup({
       </section>
     );
   }
-  const isOpen = open.includes(title.key);
   const bodyId = `download-title-${title.key}`;
   const watchedHere = watchedIds(title.items, watched);
   return (
@@ -344,7 +382,9 @@ const TitleGroup = memo(function TitleGroup({
             <BulkDelete ids={ids} label="Delete All" small />
           </div>
           {title.seasons.length ? (
-            title.seasons.map((s) => <SeasonGroup key={s.key} season={s} watched={watched} open={open} onToggle={onToggle} selection={selection} />)
+            title.seasons.map((s) => (
+              <SeasonGroup key={s.key} season={s} watched={watched} isOpen={!!openSeasonSet?.has(s.key)} onToggle={onToggle} selection={selection} />
+            ))
           ) : (
             <ul className="download-rows">
               {title.items.map((d) => (
@@ -359,22 +399,21 @@ const TitleGroup = memo(function TitleGroup({
 });
 
 /** "Season 1 · 8 episodes · 9.6 GB", folding open to its episodes; its own deletes on the right. */
-function SeasonGroup({
+const SeasonGroup = memo(function SeasonGroup({
   season,
   watched,
-  open,
+  isOpen,
   onToggle,
   selection,
 }: {
   season: DownloadSeason;
   watched: Set<string>;
-  open: string[];
+  isOpen: boolean;
   onToggle: (key: string) => void;
   selection: Selection;
 }) {
-  const ids = season.items.map((d) => d.id);
+  const ids = useMemo(() => season.items.map((d) => d.id), [season.items]);
   const allLeaving = useAllLeaving(ids);
-  const isOpen = open.includes(season.key);
   const bodyId = `download-season-${season.key}`;
   const watchedHere = watchedIds(season.items, watched);
   return (
@@ -404,7 +443,7 @@ function SeasonGroup({
       </div>
     </div>
   );
-}
+});
 
 /**
  * What's inside an open group; while closed it's folded to nothing and out of the tab order. Its rows are only
@@ -500,7 +539,9 @@ function usePlayDownload() {
  * `poster`: a movie's own row, its poster beside it; `showTitle`: in the In Progress section, the
  * show's name above the episode.
  */
-function DownloadRow({
+const DOWNLOAD_ROW_ACTION_CLASS = buttonClass("plain", true, "download-row-action quiet-btn");
+
+const DownloadRow = memo(function DownloadRow({
   d,
   series,
   watched,
@@ -522,6 +563,14 @@ function DownloadRow({
   const art = poster ? d.poster : (d.thumbnail ?? d.background);
   const selecting = selection !== null;
   const picked = selection?.has(d.id) ?? false;
+  const buttonItem = useMemo(
+    () => ({ id: d.metaId, type: d.type, name: d.name, poster: d.poster, background: d.background, logo: d.logo }),
+    [d.metaId, d.type, d.name, d.poster, d.background, d.logo],
+  );
+  const buttonVideo = useMemo(
+    () => (series ? { id: d.id, title: d.episodeTitle ?? "", season: d.season ?? 0, episode: d.episode ?? 0, thumbnail: d.thumbnail } : undefined),
+    [series, d.id, d.episodeTitle, d.season, d.episode, d.thumbnail],
+  );
   return (
     <li className="download-row" data-state={d.state} data-watched={watched || undefined} data-leaving={leaving || undefined}>
       <div className="download-row-fold">
@@ -562,14 +611,9 @@ function DownloadRow({
               {d.state === "failed" && d.error && <span className="t-caption download-row-error">{d.error}</span>}
             </span>
           </button>
-          <DownloadButton
-            item={{ id: d.metaId, type: d.type, name: d.name, poster: d.poster, background: d.background, logo: d.logo }}
-            video={series ? { id: d.id, title: d.episodeTitle ?? "", season: d.season ?? 0, episode: d.episode ?? 0, thumbnail: d.thumbnail } : undefined}
-            className={buttonClass("plain", true, "download-row-action quiet-btn")}
-            size={18}
-          />
+          <DownloadButton item={buttonItem} video={buttonVideo} className={DOWNLOAD_ROW_ACTION_CLASS} size={18} />
         </div>
       </div>
     </li>
   );
-}
+});

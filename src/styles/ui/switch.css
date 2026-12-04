@@ -18,7 +18,6 @@
   box-shadow:
     inset 0 0 0 0.5px rgb(0 0 0 / 0.25),
     inset 0 1px 2px rgb(0 0 0 / 0.25);
-  transition: box-shadow var(--dur-base) var(--ease-std);
 }
 /* The "on" track is a gradient, which can't be transitioned: it's a layer of
    its own that fades in, instead of the track snapping from grey to blue. */
@@ -47,11 +46,9 @@
     0 0 0 0.5px rgb(0 0 0 / 0.08),
     0 3px 6px rgb(0 0 0 / 0.3),
     0 1px 1px rgb(0 0 0 / 0.2);
-  /* Width and position move together: the press stretch and the slide are
-     one motion, not a snap followed by a glide. */
-  transition:
-    transform var(--dur-base) var(--ease-out),
-    width var(--dur-base) var(--ease-out);
+  /* Composited slide + subtle press stretch via transform only (zero layout reflow). */
+  transform-origin: left center;
+  transition: transform var(--dur-base) var(--ease-out);
 }
 .switch:checked {
   box-shadow:
@@ -60,14 +57,15 @@
     inset 0 -1px 2px color-mix(in srgb, var(--accent) 30%, rgb(0 0 0 / 0.2));
 }
 .switch:checked::after {
+  transform-origin: right center;
   transform: translateX(18px);
 }
 /* Pressing stretches the thumb, like the real thing. */
 .switch:active::after {
-  width: 28px;
+  transform: scaleX(1.16);
 }
 .switch:active:checked::after {
-  transform: translateX(14px);
+  transform: translateX(18px) scaleX(1.16);
 }
 .switch:disabled {
   opacity: 0.4;

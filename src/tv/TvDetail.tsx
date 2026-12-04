@@ -714,7 +714,7 @@ function useEpisodeWindow(list: RefObject<HTMLDivElement | null>, key: string, c
     if (pitch || to - from >= count) return;
     const [a, b] = list.current?.querySelectorAll<HTMLElement>(".tv-episode") ?? [];
     if (a && b) setPitch({ row: b.offsetTop - a.offsetTop, gap: b.offsetTop - a.offsetTop - a.offsetHeight });
-  });
+  }, [pitch, from, to, count, list]);
   const space = (n: number) => (pitch ? n * pitch.row - pitch.gap : 0);
 
   useEffect(() => {
@@ -778,12 +778,13 @@ function DetailsPanel({ meta }: { meta: Meta }) {
           if (e.key !== "ArrowDown" && e.key !== "ArrowUp") return;
           const el = e.currentTarget;
           const down = e.key === "ArrowDown";
+          // Check cheap scroll bounds before querying .people & forcing getBoundingClientRect().
+          if (down ? el.scrollTop + el.clientHeight >= el.scrollHeight - 4 : el.scrollTop <= 0) return;
           // Back up to the cast once it's in view again: from there, the arrows move along it.
           if (!down && e.target !== el) {
             const people = el.querySelector<HTMLElement>(".people");
             if (!people || people.getBoundingClientRect().top >= el.getBoundingClientRect().top) return;
           }
-          if (down ? el.scrollTop + el.clientHeight >= el.scrollHeight - 4 : el.scrollTop <= 0) return;
           e.preventDefault();
           glideScroll(el, "y", (glideTarget(el, "y") ?? el.scrollTop) + (down ? 1 : -1) * el.clientHeight * 0.4);
           playSound("move");

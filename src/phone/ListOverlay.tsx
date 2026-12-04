@@ -1,7 +1,10 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import { useLayer } from "../lib/ui";
+import { prefersReducedMotion, useLayer } from "../lib/ui";
 import { IconClose } from "./icons";
+
+/** Matches phone.css `.ph-list-overlay[data-leaving]` fade-out duration (140ms). */
+const LEAVE_MS = 145;
 
 /**
  * Netflix's full-screen chooser (its Categories, its seasons): the choices down the middle over the page, dimmed
@@ -30,11 +33,16 @@ export function ListOverlay<T extends string | number>({
       setShown(true);
       setLeaving(false);
     } else if (shown) {
+      if (prefersReducedMotion()) {
+        setShown(false);
+        setLeaving(false);
+        return;
+      }
       setLeaving(true);
       const t = window.setTimeout(() => {
         setShown(false);
         setLeaving(false);
-      }, 180);
+      }, LEAVE_MS);
       return () => window.clearTimeout(t);
     }
   }, [open]); // eslint-disable-line react-hooks/exhaustive-deps
@@ -44,7 +52,8 @@ export function ListOverlay<T extends string | number>({
     if (!open) return;
     panel.current?.querySelector<HTMLElement>("[aria-current='true']")?.scrollIntoView({ block: "center" });
   }, [open]);
-  if (!shown) return null;
+  const portalRoot = useMemo(() => (shown ? document.querySelector(".ph") ?? document.body : null), [shown]);
+  if (!shown || !portalRoot) return null;
   return createPortal(
     <div className="ph-list-overlay scheme-dark" ref={panel} role="dialog" aria-modal aria-label={label} data-leaving={leaving || undefined} tabIndex={-1}>
       <div className="ph-list-scroll">
@@ -62,6 +71,6 @@ export function ListOverlay<T extends string | number>({
         <IconClose size={28} stroke={2.2} />
       </button>
     </div>,
-    document.querySelector(".ph") ?? document.body,
+    portalRoot,
   );
 }

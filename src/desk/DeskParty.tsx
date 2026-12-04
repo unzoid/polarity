@@ -1,5 +1,5 @@
 import "./deskParty.css";
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { memo, useEffect, useRef, useState, type ReactNode } from "react";
 import { ArrowUp, Check, Copy, FileText, LogOut, Play, Power, RefreshCw, Share, Users } from "lucide-react";
 import {
   CODE_LENGTH,
@@ -32,7 +32,7 @@ type Me = Pick<Member, "name" | "avatar">;
  * plain rows on the sheet, bold white headings, hairlines between sections, one white pill for the main action.
  * The party itself is lib/party's; the classic player and TV mode keep their panes (PartyRoomPane, PartyStart).
  */
-export function DeskPartyPanel({
+export const DeskPartyPanel = memo(function DeskPartyPanel({
   party,
   me,
   onStart,
@@ -48,7 +48,7 @@ export function DeskPartyPanel({
   onClose: () => void;
 }) {
   return party ? <Room party={party} me={me} link={link} onClose={onClose} /> : <Start me={me} onStart={onStart} link={link} onClose={onClose} />;
-}
+});
 
 /* ───────────── not in a party ───────────── */
 

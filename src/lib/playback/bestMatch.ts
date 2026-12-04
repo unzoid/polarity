@@ -1,4 +1,4 @@
-import { langMatches, languageName } from "./languages";
+import { langBase, langMatches, languageName, normalizeLangCode } from "./languages";
 import { findWrongTitles, type WantedTitle } from "./titleMatch";
 import type { RankedStream, ScoreReason } from "../types";
 
@@ -233,15 +233,34 @@ export function bitrateMbps(r: RankedStream, runtimeSec: number | null): number 
 export function effectiveBitrateMbps(r: RankedStream, rawMbps: number): number {
   return rawMbps * (CODEC_EFFICIENCY[r.quality.codec ?? ""] ?? 1);
 }
+const HDR10_PLUS_RE = /^hdr10(?:\+|plus)$/i;
+const GROUP_KEY_STRIP_RE = /[^\p{L}\p{N}]+/gu;
+const ASCII_GROUP_STRIP_RE = /[^a-z0-9]+/g;
+
 /** Peak burst factor over average bitrate for connection headroom checks. */
 export function burstMultiplier(r: RankedStream): number {
   const q = r.quality;
-  if ((q.tags ?? []).some((t) => t.toLowerCase() === "remux")) return BURST_MULTIPLIER.remux;
+  const tags = q.tags;
+  if (tags) {
+    for (let i = 0; i < tags.length; i++) {
+      const t = tags[i];
+      if (t.length === 5 && (t === "Remux" || t === "remux" || t.toLowerCase() === "remux")) return BURST_MULTIPLIER.remux;
+    }
+  }
   if ((q.resolution ?? 0) >= 2160 && (q.hdr || q.hdr10Plus || q.dolbyVision)) return BURST_MULTIPLIER.hdr4k;
   return BURST_MULTIPLIER.default;
 }
-const hasHdr10Plus = (q: RankedStream["quality"]) =>
-  Boolean(q.hdr10Plus || (q.tags ?? []).some((t) => /^hdr10(?:\+|plus)$/i.test(t)));
+
+const hasHdr10Plus = (q: RankedStream["quality"]) => {
+  if (q.hdr10Plus) return true;
+  const tags = q.tags;
+  if (!tags) return false;
+  for (let i = 0; i < tags.length; i++) {
+    const t = tags[i];
+    if ((t.length === 6 || t.length === 9) && HDR10_PLUS_RE.test(t)) return true;
+  }
+  return false;
+};
 
 /** Resolution points scaled by viewing distance (Phone@5H flattens 4K uplift; TV@3H is modest; Desktop@1.5H is full). */
 function resolutionPoints(h: number | undefined, form: DeviceForm | undefined): number {
@@ -254,111 +273,295 @@ function resolutionPoints(h: number | undefined, form: DeviceForm | undefined): 
   return W.below;
 }
 
-const median = (xs: number[]) => {
-  const s = [...xs].sort((a, b) => a - b);
-  const m = s.length >> 1;
-  return s.length % 2 ? s[m] : (s[m - 1] + s[m]) / 2;
+const medianInPlace = (xs: number[]) => {
+  xs.sort((a, b) => a - b);
+  const m = xs.length >> 1;
+  return xs.length % 2 ? xs[m] : (xs[m - 1] + xs[m]) / 2;
 };
-const groupKey = (g: string) => g.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, "");
-const groupTags = (r: RankedStream) => {
-  const q = r.quality;
-  const t = (q.tags ?? []).map((x) => x.toLowerCase());
-  if (q.dolbyVision) t.push("dv");
-  if (q.hdr10Plus) t.push("hdr10+");
-  if (q.hdr || q.hdr10Plus) t.push("hdr");
-  if (q.codec) t.push(q.codec.toLowerCase());
-  return t;
+
+const groupKey = (g: string) => {
+  let ascii = true;
+  for (let i = 0; i < g.length; i++) {
+    if (g.charCodeAt(i) > 127) {
+      ascii = false;
+      break;
+    }
+  }
+  const low = g.toLowerCase();
+  return ascii ? low.replace(ASCII_GROUP_STRIP_RE, "") : low.replace(GROUP_KEY_STRIP_RE, "");
 };
+
+function streamHasPreferredTag(q: RankedStream["quality"], t: string): boolean {
+  if (t === "dv" && q.dolbyVision) return true;
+  if (t === "hdr10+" && q.hdr10Plus) return true;
+  if (t === "hdr" && (q.hdr || q.hdr10Plus)) return true;
+  if (q.codec && q.codec.toLowerCase() === t) return true;
+  const tags = q.tags;
+  if (tags) {
+    for (let i = 0; i < tags.length; i++) {
+      if (tags[i].toLowerCase() === t) return true;
+    }
+  }
+  return false;
+}
+
 const TAG_NAMES: Record<string, string> = { dv: "Dolby Vision", hdr: "HDR", "hdr10+": "HDR10+", remux: "Remux", atmos: "Atmos", hevc: "HEVC", "10-bit": "10-bit" };
 
 const FACTOR_KEYS = Object.keys(WEIGHTS) as Factor[];
 
-/** Each source's score and its reasons, the list taken together (codec-normalized bitrates compare within it). */
-export function scoreSources(
-  streams: RankedStream[],
-  ctx: MatchContext = NEUTRAL,
-  precomputedWrongTitles?: ReadonlyMap<RankedStream, string>,
-): Map<RankedStream, Match> {
-  const wrongTitles = precomputedWrongTitles ?? findWrongTitles(streams, ctx.wantedTitle);
-  const rates = new Map<number, number[]>();
-  for (const r of streams) {
-    const b = bitrateMbps(r, ctx.runtimeSec);
-    if (b != null && !r.quality.lowQualitySource && !r.otherEpisode && !wrongTitles.has(r)) {
-      const k = bucket(r);
-      let arr = rates.get(k);
-      if (!arr) {
-        arr = [];
-        rates.set(k, arr);
-      }
-      arr.push(effectiveBitrateMbps(r, b));
+interface HistorySummary {
+  rec: SourceRecord;
+  failPts: number;
+  throughPts: number;
+  slowPts: number;
+  lastFail: number;
+  burstFails: number;
+}
+
+interface PreparedMatchContext {
+  ctx: MatchContext;
+  days: number | null;
+  isNewEpisode: boolean;
+  checkOverScreen: boolean;
+  screenCap: number;
+  own: MatchContext["ownLanguage"] | null;
+  pref: string | undefined;
+  prefNorm: string;
+  prefBase: string;
+  preferredTags: string[];
+  preferredGroupIdx: ReadonlyMap<string, number>;
+  groupRankCache: Map<string, number>;
+  addonHistory: Map<string, HistorySummary | null>;
+  groupHistory: Map<string, HistorySummary | null>;
+}
+
+const round1 = (n: number) => Math.round(n * 10) / 10;
+
+function summarizeHistory(rec: SourceRecord | undefined): HistorySummary | null {
+  if (!rec) return null;
+  const W = WEIGHTS;
+  const failPts = rec.tries >= MIN_TRIES && rec.fails ? round1(W.failRate * (rec.fails / rec.tries)) : 0;
+  const throughPts = rec.starts >= MIN_TRIES && rec.through ? round1(W.playedThrough * (rec.through / rec.starts)) : 0;
+  const slowPts = rec.starts >= MIN_TRIES && rec.startMs / rec.starts > SLOW_START_MS ? round1(W.slowStart) : 0;
+  return { rec, failPts, throughPts, slowPts, lastFail: rec.lastFail ?? 0, burstFails: rec.recentFails ?? 0 };
+}
+
+function prepareContext(ctx: MatchContext, preferredGroupIdx?: ReadonlyMap<string, number>): PreparedMatchContext {
+  const days = ctx.aired == null ? null : (ctx.now - ctx.aired) / 86_400_000;
+  const d = ctx.device;
+  const own = ctx.audioLanguage ? null : ctx.ownLanguage;
+  const pref = ctx.audioLanguage || own?.code;
+  const prefNorm = pref ? pref.toLowerCase() : "";
+  const prefBase = prefNorm ? langBase(prefNorm) : "";
+  let grpIdx = preferredGroupIdx;
+  if (!grpIdx) {
+    const map = new Map<string, number>();
+    for (let i = 0; i < ctx.preferredGroups.length; i++) {
+      const key = groupKey(ctx.preferredGroups[i]);
+      if (!map.has(key)) map.set(key, i);
     }
+    grpIdx = map;
   }
-  // Fewer than three files of a height with a known size aren't much to compare with.
-  const middle = new Map<number, number>();
-  for (const [k, xs] of rates) if (xs.length >= 3) middle.set(k, median(xs));
-  const preferredGroupIdx = new Map<string, number>();
-  for (let i = 0; i < ctx.preferredGroups.length; i++) {
-    const key = groupKey(ctx.preferredGroups[i]);
-    if (!preferredGroupIdx.has(key)) preferredGroupIdx.set(key, i);
-  }
-
-  const of = streams.length;
-  const scored: { r: RankedStream; m: Match }[] = new Array(of);
-  for (let i = 0; i < of; i++) {
-    const r = streams[i];
-    scored[i] = { r, m: scoreOne(r, ctx, middle.get(bucket(r)) ?? null, wrongTitles.get(r) ?? null, preferredGroupIdx) };
-  }
-  // Compute dense competition ranks (1 + count strictly greater) in O(N log N) instead of O(N²).
-  const byScore = [...scored].sort((a, b) => b.m.score - a.m.score);
-  let pos = 1;
-  for (let i = 0; i < byScore.length; i++) {
-    if (i > 0 && byScore[i].m.score < byScore[i - 1].m.score) pos = i + 1;
-    byScore[i].m.rank = { position: pos, of };
-  }
-  const out = new Map<RankedStream, Match>();
-  for (let i = 0; i < of; i++) out.set(scored[i].r, scored[i].m);
-  return out;
+  return {
+    ctx,
+    days,
+    isNewEpisode: days != null && days < NEW_EPISODE_DAYS,
+    checkOverScreen: d.preferScreen && d.screen < 1300,
+    screenCap: Math.max(d.screen, 1080),
+    own: own ?? null,
+    pref,
+    prefNorm,
+    prefBase,
+    preferredTags: ctx.preferredTags,
+    preferredGroupIdx: grpIdx,
+    groupRankCache: new Map(),
+    addonHistory: new Map(),
+    groupHistory: new Map(),
+  };
 }
 
-/** Top deciding factor deltas explaining why `#1` (`best`) outscored `candidate` (Netflix #596). */
-export interface FactorDelta {
-  factor: Factor;
-  label: string;
-  /** Negative means `best` beat `candidate` by `|delta|` points on this factor. */
-  delta: number;
-  candidatePoints: number;
-  bestPoints: number;
+function getAddonHist(p: PreparedMatchContext, addon: string): HistorySummary | null {
+  let hit = p.addonHistory.get(addon);
+  if (hit === undefined) {
+    hit = summarizeHistory(p.ctx.history("addon", addon));
+    p.addonHistory.set(addon, hit);
+  }
+  return hit;
 }
 
-export function explainDifference(candidate: Match, best: Match, maxReasons = 3): FactorDelta[] {
-  const bestByFactor = new Map(best.factors.map((f) => [f.factor, f.points]));
-  return candidate.factors
-    .map((f) => {
-      const bp = bestByFactor.get(f.factor) ?? 0;
-      const delta = Math.round((f.points - bp) * 10) / 10;
-      return { factor: f.factor, label: f.label, delta, candidatePoints: f.points, bestPoints: bp };
-    })
-    .filter((d) => d.delta < 0)
-    .sort((a, b) => a.delta - b.delta)
-    .slice(0, maxReasons);
+function getGroupHist(p: PreparedMatchContext, source: string): HistorySummary | null {
+  let hit = p.groupHistory.get(source);
+  if (hit === undefined) {
+    hit = summarizeHistory(p.ctx.history("group", source));
+    p.groupHistory.set(source, hit);
+  }
+  return hit;
 }
 
-/** One source's score; `middle` is the middle codec-normalized bitrate of the other files of its height, when there are enough. */
-export function scoreOne(
-  r: RankedStream,
-  ctx: MatchContext = NEUTRAL,
-  middle: number | null = null,
-  wrongTitle: string | null = null,
-  preferredGroupIdx?: ReadonlyMap<string, number>,
-): Match {
+function getGroupRank(p: PreparedMatchContext, source: string): number {
+  if (p.preferredGroupIdx.size === 0) return -1;
+  let rank = p.groupRankCache.get(source);
+  if (rank === undefined) {
+    rank = p.preferredGroupIdx.get(groupKey(source)) ?? -1;
+    p.groupRankCache.set(source, rank);
+  }
+  return rank;
+}
+
+function langMatchesPre(code: string, prefNorm: string, prefBase: string): boolean {
+  const norm = normalizeLangCode(code);
+  return norm === prefNorm || langBase(norm) === prefBase;
+}
+
+/** Zero-allocation numeric scoring matching `explainOne` bit-for-bit. */
+function scoreNumeric(r: RankedStream, p: PreparedMatchContext, middle: number | null, wrongTitle: string | null): number {
   const W = WEIGHTS;
   const q = r.quality;
+  const ctx = p.ctx;
+  const d = ctx.device;
+  let sum = 0;
+
+  // Single-pass tag inspection for BluRay, Remux, HDR10+.
+  let hasBluRay = false;
+  let hasRemux = false;
+  let hdr10p = Boolean(q.hdr10Plus);
+  const qTags = q.tags;
+  if (qTags) {
+    for (let i = 0; i < qTags.length; i++) {
+      const t = qTags[i];
+      if (!hasBluRay && t === "BluRay") hasBluRay = true;
+      if (!hasRemux && t.length === 5 && (t === "Remux" || t === "remux" || t.toLowerCase() === "remux")) hasRemux = true;
+      if (!hdr10p && (t.length === 6 || t.length === 9) && HDR10_PLUS_RE.test(t)) hdr10p = true;
+    }
+  }
+
+  // --- Tier 1: Safety & Compatibility Guardrails ---
+  if (q.lowQualitySource) sum += W.cam;
+  if (r.otherEpisode) sum += W.otherEpisode;
+  if (wrongTitle) sum += W.wrongTitle;
+  if (p.isNewEpisode && hasBluRay) sum += W.notOutYet;
+  if (q.dolbyVision && !(q.hdr || hdr10p) && d.dolbyVision === false) sum += W.dolbyVisionUnsupported;
+
+  // --- Tier 2: User, Device & Connection Constraints ---
+  const h = q.resolution;
+  if (p.checkOverScreen && (h ?? 0) > p.screenCap) sum += W.overScreen;
+
+  const rate = bitrateMbps(r, ctx.runtimeSec);
+  if (rate != null && !q.lowQualitySource) {
+    const b = bucket(r);
+    const eff = effectiveBitrateMbps(r, rate);
+    const burst = hasRemux ? BURST_MULTIPLIER.remux : (h ?? 0) >= 2160 && (q.hdr || q.hdr10Plus || q.dolbyVision) ? BURST_MULTIPLIER.hdr4k : BURST_MULTIPLIER.default;
+    const peak = rate * burst;
+    const conn = ctx.connectionMbps;
+    const fits = conn == null || peak < conn * 0.6;
+    if (eff < BITRATE_FLOOR[b]) {
+      sum += W.bitrateLow;
+    } else if (b >= 1440 && eff < BITRATE_FLOOR[b] * 1.25) {
+      sum += round1(W.bitrateLow * 0.6);
+    } else if (middle != null && eff < middle * 0.5) {
+      sum += W.bitrateBelowOthers;
+    } else if (middle != null && eff >= middle * 1.3 && fits) {
+      sum += W.bitrateAboveOthers;
+    }
+    if (conn != null) {
+      if (peak >= conn * 0.9) sum += W.connectionTooSlow;
+      else if (peak >= conn * 0.6) sum += W.connectionTight;
+    }
+  }
+
+  const is4k = (h ?? 0) >= 2160;
+  const codecCap =
+    q.codec === "HEVC"
+      ? (is4k && d.hevc4k !== undefined ? d.hevc4k : d.hevc)
+      : q.codec === "AV1"
+        ? (is4k && d.av14k !== undefined ? d.av14k : d.av1)
+        : undefined;
+  if (codecCap === true) {
+    sum += W.efficientCodec;
+  } else if (codecCap === false) {
+    sum += is4k ? W.softwareDecode * 2 : q.codec === "AV1" && d.form === "desktop" ? -2 : W.softwareDecode;
+  }
+
+  if (p.pref) {
+    const langs = q.languages;
+    if (langs && langs.length > 0) {
+      let matchedPref = false;
+      let hasMulti = false;
+      for (let i = 0; i < langs.length; i++) {
+        const l = langs[i];
+        if (langMatchesPre(l, p.prefNorm, p.prefBase)) {
+          matchedPref = true;
+          break;
+        }
+        if (l === "multi") hasMulti = true;
+      }
+      if (matchedPref) sum += W.audioLanguage;
+      else if (hasMulti) sum += W.audioMulti;
+      else sum += W.audioOtherLanguage;
+    }
+  }
+
+  const addonH = getAddonHist(p, r.addon);
+  const groupH = q.source ? getGroupHist(p, q.source) : null;
+  let lastFail = 0;
+  let burstFails = 0;
+  if (addonH) {
+    if (addonH.failPts) sum += addonH.failPts;
+    if (addonH.throughPts) sum += addonH.throughPts;
+    if (addonH.slowPts) sum += addonH.slowPts;
+    lastFail = addonH.lastFail;
+    burstFails = addonH.burstFails;
+  }
+  if (groupH) {
+    if (groupH.failPts) sum += groupH.failPts;
+    if (groupH.throughPts) sum += groupH.throughPts;
+    if (groupH.slowPts) sum += groupH.slowPts;
+    if (groupH.lastFail > lastFail) lastFail = groupH.lastFail;
+    if (groupH.burstFails > burstFails) burstFails = groupH.burstFails;
+  }
+  if (lastFail) {
+    const hours = (ctx.now - lastFail) / 3_600_000;
+    if (hours >= 0 && hours < RECENT_FAIL_HOURS) {
+      const burstScale = burstFails >= 2 && hours < 0.5 ? Math.min(1.5, 1 + 0.25 * (burstFails - 1)) : 1;
+      const pts = W.recentFail * (1 - hours / RECENT_FAIL_HOURS) * burstScale;
+      if (pts) sum += round1(pts);
+    }
+  }
+
+  // --- Tier 3: Quality Tie-Breakers & Preferences ---
+  const resPts = resolutionPoints(h, d.form);
+  if (resPts) sum += round1(resPts);
+  if (q.direct) sum += W.direct;
+
+  if (d.hdr) {
+    if (q.dolbyVision && d.dolbyVision) sum += W.dolbyVision;
+    else if (hdr10p) sum += W.hdr10Plus;
+    else if (q.hdr || q.dolbyVision) sum += W.hdr;
+  }
+
+  const prefTags = p.preferredTags;
+  for (let i = 0; i < prefTags.length; i++) {
+    if (streamHasPreferredTag(q, prefTags[i])) sum += W.preferredTag;
+  }
+
+  if (q.source) {
+    const group = getGroupRank(p, q.source);
+    if (group >= 0) sum += W.preferredGroup[Math.min(group, W.preferredGroup.length - 1)];
+  }
+
+  return round1(sum);
+}
+
+function explainOne(r: RankedStream, p: PreparedMatchContext, middle: number | null, wrongTitle: string | null): { score: number; reasons: ScoreReason[]; factors: FactorRow[] } {
+  const W = WEIGHTS;
+  const q = r.quality;
+  const ctx = p.ctx;
   const d = ctx.device;
   const reasons: ScoreReason[] = [];
   const by = new Map<Factor, ScoreReason[]>();
   const add = (factor: Factor, reason: string, points: number) => {
     if (!points) return;
-    const x = { reason, points: Math.round(points * 10) / 10 };
+    const x = { reason, points: round1(points) };
     reasons.push(x);
     let list = by.get(factor);
     if (!list) {
@@ -372,7 +575,7 @@ export function scoreOne(
   if (q.lowQualitySource) add("cam", "CAM or telesync", W.cam);
   if (r.otherEpisode) add("otherEpisode", `The file says ${r.fileEpisode ?? "another episode"}`, W.otherEpisode);
   if (wrongTitle) add("wrongTitle", `The file says "${wrongTitle}"`, W.wrongTitle);
-  const days = ctx.aired == null ? null : (ctx.now - ctx.aired) / 86_400_000;
+  const days = p.days;
   if (days != null && days < NEW_EPISODE_DAYS && (q.tags ?? []).includes("BluRay")) {
     const when = days < 0 ? "hasn't aired yet" : days < 1 ? "aired today" : `aired ${Math.floor(days)} day${Math.floor(days) === 1 ? "" : "s"} ago`;
     add("notOutYet", `A disc release, but the episode ${when}`, W.notOutYet);
@@ -386,11 +589,10 @@ export function scoreOne(
   // --- Tier 2: User, Device & Connection Constraints ---
   const h = q.resolution;
   const onScreen = d.preferScreen ? ` on a ${resName(d.screen)} screen` : "";
-  if (d.preferScreen && d.screen < 1300 && (h ?? 0) > Math.max(d.screen, 1080)) {
+  if (p.checkOverScreen && (h ?? 0) > p.screenCap) {
     add("overScreen", "Bigger than this screen shows", W.overScreen);
   }
 
-  // Raw bitrate + burst multiplier against the connection; codec-normalized effective bitrate for quality.
   const rate = bitrateMbps(r, ctx.runtimeSec);
   if (rate != null && !q.lowQualitySource) {
     const b = bucket(r);
@@ -401,7 +603,6 @@ export function scoreOne(
     if (eff < BITRATE_FLOOR[b]) {
       add("bitrateLow", `${mbps(rate)} is low for ${b ? resName(b) : "its size"}`, W.bitrateLow);
     } else if (b >= 1440 && eff < BITRATE_FLOOR[b] * 1.25) {
-      // AIM starvation penalty (#644): barely-above-floor 4K/1440p loses its uplift against a clean 1080p encode.
       add("bitrateLow", `${mbps(rate)} is thin for ${resName(b)}`, W.bitrateLow * 0.6);
     } else if (middle != null && eff < middle * 0.5) {
       add("bitrateBelowOthers", `${mbps(rate)}, under half the other ${b ? resName(b) : "small"} files' ${mbps(middle)}`, W.bitrateBelowOthers);
@@ -418,7 +619,6 @@ export function scoreOne(
     }
   }
 
-  // Codec hardware vs. software decode (uses 4K 10-bit probe when available; softens desktop dav1d ≤1080p).
   const is4k = (h ?? 0) >= 2160;
   const codecCap =
     q.codec === "HEVC"
@@ -433,38 +633,34 @@ export function scoreOne(
     add("softwareDecode", `${q.codec} without hardware decoding here`, penalty);
   }
 
-  // Audio language constraint.
-  const own = ctx.audioLanguage ? null : ctx.ownLanguage;
-  const pref = ctx.audioLanguage || own?.code;
-  if (pref) {
+  if (p.pref) {
     const langs = q.languages ?? [];
-    const name = languageName(pref) ?? pref;
-    const whose = !own ? "your language" : own.from === "title" ? "the title's own" : "this device's language";
-    if (langs.some((l) => langMatches(l, pref))) add("audioLanguage", `Audio in ${name}, ${whose}`, W.audioLanguage);
-    else if (langs.includes("multi")) add("audioMulti", `Multi-audio, may have ${own ? name : "your language"}`, W.audioMulti);
+    const name = languageName(p.pref) ?? p.pref;
+    const whose = !p.own ? "your language" : p.own.from === "title" ? "the title's own" : "this device's language";
+    if (langs.some((l) => langMatches(l, p.pref!))) add("audioLanguage", `Audio in ${name}, ${whose}`, W.audioLanguage);
+    else if (langs.includes("multi")) add("audioMulti", `Multi-audio, may have ${p.own ? name : "your language"}`, W.audioMulti);
     else if (langs.length) {
       const other = langs.map((l) => languageName(l) ?? l).join(", ");
       add("audioOtherLanguage", `Audio in ${other}, not ${name}`, W.audioOtherLanguage);
     }
   }
 
-  // Historical reliability (EWMA-decayed in sourceHistory.ts + fast outage streak).
   const seen: [string, SourceRecord | undefined][] = [
-    ["Add-on", ctx.history("addon", r.addon)],
-    ["Release group", q.source ? ctx.history("group", q.source) : undefined],
+    ["Add-on", getAddonHist(p, r.addon)?.rec],
+    ["Release group", q.source ? getGroupHist(p, q.source)?.rec : undefined],
   ];
   let lastFail = 0;
   let burstFails = 0;
   for (const [who, rec] of seen) {
     if (!rec) continue;
     if (rec.tries >= MIN_TRIES && rec.fails) {
-      const failsLabel = Number.isInteger(rec.fails) ? rec.fails : Math.round(rec.fails * 10) / 10;
-      const triesLabel = Number.isInteger(rec.tries) ? rec.tries : Math.round(rec.tries * 10) / 10;
+      const failsLabel = Number.isInteger(rec.fails) ? rec.fails : round1(rec.fails);
+      const triesLabel = Number.isInteger(rec.tries) ? rec.tries : round1(rec.tries);
       add("failRate", `${who} failed ${failsLabel} of ${triesLabel} times here`, W.failRate * (rec.fails / rec.tries));
     }
     if (rec.starts >= MIN_TRIES && rec.through) {
-      const throughLabel = Number.isInteger(rec.through) ? rec.through : Math.round(rec.through * 10) / 10;
-      const startsLabel = Number.isInteger(rec.starts) ? rec.starts : Math.round(rec.starts * 10) / 10;
+      const throughLabel = Number.isInteger(rec.through) ? rec.through : round1(rec.through);
+      const startsLabel = Number.isInteger(rec.starts) ? rec.starts : round1(rec.starts);
       add("playedThrough", `${who} played through ${throughLabel} of ${startsLabel} times here`, W.playedThrough * (rec.through / rec.starts));
     }
     if (rec.starts >= MIN_TRIES && rec.startMs / rec.starts > SLOW_START_MS) {
@@ -491,24 +687,158 @@ export function scoreOne(
   else add("resolution", "Below 720p", resPts);
   if (q.direct) add("direct", "Direct link", W.direct);
 
-  // Dynamic HDR hierarchy: Dolby Vision (+3) > HDR10+ (+2.5) > static HDR10 (+2).
   if (q.dolbyVision && d.hdr && d.dolbyVision) add("dolbyVision", "Dolby Vision on an HDR screen", W.dolbyVision);
   else if (hdr10p && d.hdr) add("hdr10Plus", "HDR10+ on an HDR screen", W.hdr10Plus);
   else if ((q.hdr || q.dolbyVision) && d.hdr) add("hdr", "HDR on an HDR screen", W.hdr);
 
-  const tags = groupTags(r);
-  for (const t of ctx.preferredTags) if (tags.includes(t)) add("preferredTag", `${TAG_NAMES[t] ?? t}, which you prefer`, W.preferredTag);
-  const group = q.source
-    ? preferredGroupIdx
-      ? (preferredGroupIdx.get(groupKey(q.source)) ?? -1)
-      : ctx.preferredGroups.findIndex((g) => groupKey(g) === groupKey(q.source!))
-    : -1;
+  for (const t of p.preferredTags) {
+    if (streamHasPreferredTag(q, t)) add("preferredTag", `${TAG_NAMES[t] ?? t}, which you prefer`, W.preferredTag);
+  }
+  const group = q.source ? getGroupRank(p, q.source) : -1;
   if (group >= 0) add("preferredGroup", `${q.source}, a release group you prefer`, W.preferredGroup[Math.min(group, W.preferredGroup.length - 1)]);
 
-  const total = (xs: ScoreReason[]) => Math.round(xs.reduce((n, x) => n + x.points, 0) * 10) / 10;
+  const total = (xs: ScoreReason[]) => round1(xs.reduce((n, x) => n + x.points, 0));
   const factors = FACTOR_KEYS.map((factor) => {
     const xs = by.get(factor);
     return { factor, label: FACTOR_LABELS[factor], input: xs?.length ? xs.map((x) => x.reason).join("; ") : null, points: xs ? total(xs) : 0 };
   });
   return { score: total(reasons), reasons, factors };
+}
+
+class LazyMatch implements Match {
+  score: number;
+  rank?: { position: number; of: number };
+  private _resolved?: { reasons: ScoreReason[]; factors: FactorRow[] };
+  private readonly _r: RankedStream;
+  private readonly _p: PreparedMatchContext;
+  private readonly _middle: number | null;
+  private readonly _wrongTitle: string | null;
+
+  constructor(score: number, r: RankedStream, p: PreparedMatchContext, middle: number | null, wrongTitle: string | null) {
+    this.score = score;
+    this._r = r;
+    this._p = p;
+    this._middle = middle;
+    this._wrongTitle = wrongTitle;
+  }
+
+  private _ensure() {
+    let res = this._resolved;
+    if (!res) {
+      res = explainOne(this._r, this._p, this._middle, this._wrongTitle);
+      this._resolved = res;
+    }
+    return res;
+  }
+
+  get reasons(): ScoreReason[] {
+    return this._ensure().reasons;
+  }
+
+  get factors(): FactorRow[] {
+    return this._ensure().factors;
+  }
+}
+
+function computeMiddles(streams: readonly RankedStream[], runtimeSec: number | null, wrongTitles?: ReadonlyMap<RankedStream, string>): Map<number, number> {
+  const middle = new Map<number, number>();
+  if (!runtimeSec || runtimeSec < 60) return middle;
+  const rates = new Map<number, number[]>();
+  for (let i = 0; i < streams.length; i++) {
+    const r = streams[i];
+    const size = r.quality.sizeBytes;
+    if (size && !r.quality.lowQualitySource && !r.otherEpisode && (!wrongTitles || !wrongTitles.has(r))) {
+      const k = bucket(r);
+      let arr = rates.get(k);
+      if (!arr) {
+        arr = [];
+        rates.set(k, arr);
+      }
+      arr.push(effectiveBitrateMbps(r, (size * 8) / runtimeSec / 1e6));
+    }
+  }
+  // Fewer than three files of a height with a known size aren't much to compare with.
+  for (const [k, xs] of rates) if (xs.length >= 3) middle.set(k, medianInPlace(xs));
+  return middle;
+}
+
+/** Fast numeric-only scoring for auto-pick ordering: computes medians over `playable`, scores only `pool`. */
+export function scorePoolNumbers(playable: readonly RankedStream[], pool: readonly RankedStream[], ctx: MatchContext = NEUTRAL): Float64Array {
+  const middle = computeMiddles(playable, ctx.runtimeSec);
+  const prepared = prepareContext(ctx);
+  const out = new Float64Array(pool.length);
+  for (let i = 0; i < pool.length; i++) {
+    const r = pool[i];
+    out[i] = scoreNumeric(r, prepared, middle.get(bucket(r)) ?? null, null);
+  }
+  return out;
+}
+
+/** Each source's score and its reasons, the list taken together (codec-normalized bitrates compare within it). */
+export function scoreSources(
+  streams: RankedStream[],
+  ctx: MatchContext = NEUTRAL,
+  precomputedWrongTitles?: ReadonlyMap<RankedStream, string>,
+): Map<RankedStream, Match> {
+  const wrongTitles = precomputedWrongTitles ?? findWrongTitles(streams, ctx.wantedTitle);
+  const middle = computeMiddles(streams, ctx.runtimeSec, wrongTitles);
+  const prepared = prepareContext(ctx);
+
+  const of = streams.length;
+  const matches: LazyMatch[] = new Array(of);
+  const out = new Map<RankedStream, Match>();
+  for (let i = 0; i < of; i++) {
+    const r = streams[i];
+    const mid = middle.get(bucket(r)) ?? null;
+    const wt = wrongTitles.get(r) ?? null;
+    const score = scoreNumeric(r, prepared, mid, wt);
+    const m = new LazyMatch(score, r, prepared, mid, wt);
+    matches[i] = m;
+    out.set(r, m);
+  }
+  // Compute dense competition ranks (1 + count strictly greater) in O(N log N) instead of O(N²).
+  if (of > 0) {
+    matches.sort((a, b) => b.score - a.score);
+    let pos = 1;
+    for (let i = 0; i < of; i++) {
+      if (i > 0 && matches[i].score < matches[i - 1].score) pos = i + 1;
+      matches[i].rank = { position: pos, of };
+    }
+  }
+  return out;
+}
+
+/** Top deciding factor deltas explaining why `#1` (`best`) outscored `candidate` (Netflix #596). */
+export interface FactorDelta {
+  factor: Factor;
+  label: string;
+  /** Negative means `best` beat `candidate` by `|delta|` points on this factor. */
+  delta: number;
+  candidatePoints: number;
+  bestPoints: number;
+}
+
+export function explainDifference(candidate: Match, best: Match, maxReasons = 3): FactorDelta[] {
+  const bestByFactor = new Map(best.factors.map((f) => [f.factor, f.points]));
+  return candidate.factors
+    .map((f) => {
+      const bp = bestByFactor.get(f.factor) ?? 0;
+      const delta = round1(f.points - bp);
+      return { factor: f.factor, label: f.label, delta, candidatePoints: f.points, bestPoints: bp };
+    })
+    .filter((d) => d.delta < 0)
+    .sort((a, b) => a.delta - b.delta)
+    .slice(0, maxReasons);
+}
+
+/** One source's score; `middle` is the middle codec-normalized bitrate of the other files of its height, when there are enough. */
+export function scoreOne(
+  r: RankedStream,
+  ctx: MatchContext = NEUTRAL,
+  middle: number | null = null,
+  wrongTitle: string | null = null,
+  preferredGroupIdx?: ReadonlyMap<string, number>,
+): Match {
+  const prepared = prepareContext(ctx, preferredGroupIdx);
+  return explainOne(r, prepared, middle, wrongTitle);
 }

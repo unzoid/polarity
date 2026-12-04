@@ -14,8 +14,12 @@ export const num = (v: unknown): number | undefined => (typeof v === "number" &&
 
 /** A whole number ≥ 0 (what Rust reads as u32/u64). Numeric strings count: Postgres `bigint` arrives as one. */
 export function count(v: unknown): number | undefined {
-  const n = typeof v === "string" && v.trim() !== "" ? Number(v) : v;
-  return typeof n === "number" && Number.isSafeInteger(n) && n >= 0 ? n : undefined;
+  if (typeof v === "number") return Number.isSafeInteger(v) && v >= 0 ? v : undefined;
+  if (typeof v !== "string" || v.length === 0) return undefined;
+  const first = v.charCodeAt(0);
+  const last = v.charCodeAt(v.length - 1);
+  const n = first >= 48 && first <= 57 && last >= 48 && last <= 57 ? Number(v) : v.trim() !== "" ? Number(v) : NaN;
+  return Number.isSafeInteger(n) && n >= 0 ? n : undefined;
 }
 
 export const strings = (v: unknown): string[] => (Array.isArray(v) ? v.filter((s): s is string => typeof s === "string") : []);
@@ -26,8 +30,8 @@ export const contentType = (v: unknown): ContentType | undefined => (v === "movi
 export function listOf<T>(v: unknown, read: (item: unknown) => T | undefined): T[] {
   if (!Array.isArray(v)) return [];
   const out: T[] = [];
-  for (const item of v) {
-    const r = read(item);
+  for (let i = 0; i < v.length; i++) {
+    const r = read(v[i]);
     if (r !== undefined) out.push(r);
   }
   return out;
@@ -43,8 +47,7 @@ export function storedJson(storage: Pick<Storage, "getItem"> | undefined, key: s
   }
 }
 
-/** What JSON calls a value's kind; `null` is its own. */
-const kind = (v: unknown) => (v === null ? "null" : Array.isArray(v) ? "array" : typeof v);
+const hasOwn = Object.prototype.hasOwnProperty;
 
 /**
  * The fields of `v` that have the same kind as `template`'s. Keys `template` doesn't have are
@@ -55,11 +58,18 @@ export function likeTemplate<T extends object>(template: T, v: unknown): Partial
   if (!isRecord(v)) return {};
   const out: Record<string, unknown> = {};
   const t = template as Record<string, unknown>;
-  for (const [k, val] of Object.entries(v)) {
-    if (!(k in t) || val === undefined) continue;
-    const want = kind(t[k]);
-    const loose = want === "null" || want === "undefined";
-    if (loose ? ["null", "string", "number", "boolean"].includes(kind(val)) : kind(val) === want) out[k] = val;
+  for (const k in v) {
+    if (!hasOwn.call(v, k)) continue;
+    const val = v[k];
+    if (val === undefined || !(k in t)) continue;
+    const tk = t[k];
+    if (tk === null || tk === undefined) {
+      if (val === null || typeof val === "string" || typeof val === "number" || typeof val === "boolean") out[k] = val;
+    } else if (Array.isArray(tk)) {
+      if (Array.isArray(val)) out[k] = val;
+    } else if (val !== null && !Array.isArray(val) && typeof val === typeof tk) {
+      out[k] = val;
+    }
   }
   return out as Partial<T>;
 }

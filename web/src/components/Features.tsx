@@ -1,36 +1,38 @@
 import { For, Show, type Component } from "solid-js";
-import type { LucideProps } from "lucide-solid";
-import FastForward from "lucide-solid/icons/fast-forward";
-import History from "lucide-solid/icons/rotate-ccw-clock";
-import Users from "lucide-solid/icons/users";
-import Sparkles from "lucide-solid/icons/sparkles";
-import CalendarDays from "lucide-solid/icons/calendar-days";
-import Download from "lucide-solid/icons/download";
-import Bookmark from "lucide-solid/icons/bookmark";
-import CircleUser from "lucide-solid/icons/circle-user";
-import Captions from "lucide-solid/icons/captions";
+import {
+  BookmarkIcon,
+  CalendarDaysIcon,
+  CaptionsIcon,
+  CircleUserIcon,
+  DownloadIcon,
+  FastForwardIcon,
+  HistoryIcon,
+  SparklesIcon,
+  UsersIcon,
+  type IconProps,
+} from "./Icons";
 import { reveal } from "../lib/reveal";
 import { Ref } from "./Footnotes";
 import { Smooth } from "./Smooth";
 
-type Feature = { icon: Component<LucideProps>; title: string; body: string; note?: 1 | 2 | 3 };
+type Feature = { icon: Component<IconProps>; title: string; body: string; note?: 1 | 2 | 3 };
 
 const features: Feature[] = [
-  { icon: FastForward, title: "Skip intros", body: "Jump past intros and recaps, and skip filler episodes in anime.", note: 1 },
-  { icon: History, title: "Resume anywhere", body: "Pick up exactly where you stopped, on any of your devices." },
-  { icon: Users, title: "Watch parties", body: "Watch together with playback kept in sync." },
-  { icon: Sparkles, title: "Anime", body: "Its own section, search and episode lists.", note: 2 },
-  { icon: CalendarDays, title: "Calendar", body: "Upcoming episodes from your library and the shows you're watching.", note: 3 },
-  { icon: Download, title: "Downloads", body: "Save a title and watch it later, offline." },
-  { icon: Bookmark, title: "Your library", body: "A watchlist, your history, and playlists of your own." },
-  { icon: CircleUser, title: "Profiles", body: "Everyone gets their own avatar, history and settings." },
-  { icon: Captions, title: "Subtitles and sound", body: "Settings that apply straight away, even mid-video." },
+  { icon: FastForwardIcon, title: "Skip intros", body: "Jump past intros and recaps, and skip filler episodes in anime.", note: 1 },
+  { icon: HistoryIcon, title: "Resume anywhere", body: "Pick up exactly where you stopped, on any of your devices." },
+  { icon: UsersIcon, title: "Watch parties", body: "Watch together with playback kept in sync." },
+  { icon: SparklesIcon, title: "Anime", body: "Its own section, search and episode lists.", note: 2 },
+  { icon: CalendarDaysIcon, title: "Calendar", body: "Upcoming episodes from your library and the shows you're watching.", note: 3 },
+  { icon: DownloadIcon, title: "Downloads", body: "Save a title and watch it later, offline." },
+  { icon: BookmarkIcon, title: "Your library", body: "A watchlist, your history, and playlists of your own." },
+  { icon: CircleUserIcon, title: "Profiles", body: "Everyone gets their own avatar, history and settings." },
+  { icon: CaptionsIcon, title: "Subtitles and sound", body: "Settings that apply straight away, even mid-video." },
 ];
 
 /** A left-aligned heading, then one tile per feature. */
 export function Features() {
   return (
-    <section id="features" class="mx-auto mt-24 max-w-[1200px] px-2 sm:mt-32 sm:px-8">
+    <section id="features" class="cv-auto mx-auto mt-24 max-w-[1200px] px-2 sm:mt-32 sm:px-8">
       <h2 ref={reveal} class="reveal text-headline px-4 sm:px-0">
         Features
       </h2>

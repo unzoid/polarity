@@ -3,7 +3,7 @@ import { createPortal } from "react-dom";
 import "../styles/sources-overlay.css";
 import { AlertCircle, Check, Filters, Instant, Puzzle, Reset } from "../components/icons";
 import { activeSourceFilters, sourceFilterSections, type SourceFilterSection } from "../components/SourceFilters";
-import { useSourceInfo, useSourceRowPress } from "../components/SourceInfo";
+import { useSourceInfo } from "../components/SourceInfo";
 import { streamKey } from "../components/StreamList";
 import { errorMessage } from "../lib/errors";
 import { runtimeSeconds } from "../lib/format";
@@ -13,7 +13,7 @@ import { featuredMatchSummary, sourceBadges } from "../lib/playback/sources";
 import { torrentsPlayHere } from "../lib/platform";
 import { openSettings, type PageId } from "../lib/settings";
 import type { ContentType, RankedStream, Readiness } from "../lib/types";
-import { useLayer } from "../lib/ui";
+import { prefersReducedMotion, useLayer } from "../lib/ui";
 import { IconCheck, IconChevronDown, IconClose } from "./icons";
 
 /** Initial source rows rendered when opening the overlay; more load automatically as you scroll. */
@@ -21,6 +21,8 @@ const INITIAL_SOURCES = 24;
 const SOURCES_STEP = 24;
 /** Number of options a filter section shows before folding behind "Show all". */
 const FILTER_FOLD = 10;
+/** Matches sources-overlay.css `.ph-sources-overlay[data-leaving]` fade-out duration (105ms). */
+const LEAVE_MS = 110;
 
 type OverlayView = "list" | "addon" | "filters";
 
@@ -57,11 +59,16 @@ export function SourcesOverlay({
       setLeaving(false);
       setView("list");
     } else if (shown) {
+      if (prefersReducedMotion()) {
+        setShown(false);
+        setLeaving(false);
+        return;
+      }
       setLeaving(true);
       const t = window.setTimeout(() => {
         setShown(false);
         setLeaving(false);
-      }, 180);
+      }, LEAVE_MS);
       return () => window.clearTimeout(t);
     }
   }, [open]); // eslint-disable-line react-hooks/exhaustive-deps
@@ -73,7 +80,9 @@ export function SourcesOverlay({
   };
   useLayer(panel, open, dismiss, { modal: true });
 
-  if (!shown || !request) return null;
+  const portalRoot = useMemo(() => (shown ? document.querySelector(".ph") ?? document.body : null), [shown]);
+
+  if (!shown || !request || !portalRoot) return null;
 
   return createPortal(
     <div
@@ -98,7 +107,7 @@ export function SourcesOverlay({
         onClose={onClose}
       />
     </div>,
-    document.querySelector(".ph") ?? document.body,
+    portalRoot,
   );
 }
 
@@ -135,10 +144,15 @@ function SourcesOverlayBody({
   const isLoading = whole.isLoading && !data;
 
   const { settings } = useTitleSettings(type, videoId);
-  const { data: meta } = useMeta(type, videoId.replace(/:\d+:\d+$/, ""));
+  const metaId = videoId.startsWith("kitsu:") ? videoId.replace(/^(kitsu:\d+):\d+$/, "$1") : videoId.replace(/:\d+:\d+$/, "");
+  const { data: meta } = useMeta(type, metaId);
   const wantedTitle = useMemo(() => wantedTitleOf(meta, videoId), [meta, videoId]);
   const f = useSourceFilters(data?.streams, settings, undefined, runtimeSeconds(meta?.runtime), airedAt(meta, videoId), meta?.details?.originalLanguage, wantedTitle);
-  const ready = useReadiness(f.view.slice(0, Math.min(f.matched, READY_CHECKS)).map(({ r }) => r));
+  const readinessCandidates = useMemo(
+    () => f.view.slice(0, Math.min(f.matched, READY_CHECKS)).map(({ r }) => r),
+    [f.view, f.matched],
+  );
+  const ready = useReadiness(readinessCandidates);
   const info = useSourceInfo(false);
 
   const onPickRef = useRef(onPick);
@@ -165,7 +179,7 @@ function SourcesOverlayBody({
   const [visible, setVisible] = useState(INITIAL_SOURCES);
   const scrollRef = useRef<HTMLDivElement>(null);
   const moreRef = useRef<HTMLDivElement>(null);
-  const filterSig = `${videoId}|${f.sort}|${JSON.stringify(f.filter)}`;
+  const filterSig = `${videoId}|${f.sort}|${f.filter.res ?? ""}|${f.filter.addon ?? ""}|${f.filter.lang ?? ""}|${f.filter.size ?? ""}|${f.filter.source ?? ""}|${f.filter.tags.join(",")}`;
   useEffect(() => {
     setVisible(INITIAL_SOURCES);
     scrollRef.current?.scrollTo({ top: 0 });
@@ -173,9 +187,10 @@ function SourcesOverlayBody({
 
   const totalCount = f.view.length;
   const remaining = Math.max(0, totalCount - visible);
+  const hasMore = remaining > 0;
   useEffect(() => {
     const node = moreRef.current;
-    if (view !== "list" || !node || remaining <= 0 || typeof IntersectionObserver === "undefined") return;
+    if (view !== "list" || !node || !hasMore || typeof IntersectionObserver === "undefined") return;
     const io = new IntersectionObserver(
       (entries) => {
         if (entries.some((e) => e.isIntersecting)) setVisible((n) => Math.min(totalCount, n + SOURCES_STEP));
@@ -184,7 +199,7 @@ function SourcesOverlayBody({
     );
     io.observe(node);
     return () => io.disconnect();
-  }, [view, remaining, totalCount, visible]);
+  }, [view, hasMore, totalCount]);
 
   // Keep the selected add-on in view when opening the Add-on chooser.
   const addonScrollRef = useRef<HTMLDivElement>(null);
@@ -192,6 +207,24 @@ function SourcesOverlayBody({
     if (view !== "addon") return;
     addonScrollRef.current?.querySelector<HTMLElement>("[aria-current='true']")?.scrollIntoView({ block: "center" });
   }, [view]);
+
+  const { shown, others, otherEpisodes, otherEpisodesLabel } = useMemo(() => {
+    const s = f.view.slice(0, f.matched).map(({ r }) => r);
+    const o = f.view.slice(f.matched, f.otherEpisodes).map(({ r }) => r);
+    const oe = f.view.slice(f.otherEpisodes).map(({ r }) => r);
+    let hasOtherEp = false;
+    let hasWrongTitle = false;
+    for (const item of oe) {
+      if (item.otherEpisode) hasOtherEp = true;
+      if (f.wrongTitle(item)) hasWrongTitle = true;
+      if (hasOtherEp && hasWrongTitle) break;
+    }
+    const label =
+      hasOtherEp && hasWrongTitle ? "Other Episodes & Titles" : hasWrongTitle ? "Other Titles" : "Other Episodes";
+    return { shown: s, others: o, otherEpisodes: oe, otherEpisodesLabel: label };
+    // `f.wrongTitle` reads the same filter/wantedTitle inputs already captured by `f.view`.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [f.view, f.matched, f.otherEpisodes]);
 
   const hidden = data?.hidden ?? 0;
   const active = activeSourceFilters(f);
@@ -282,9 +315,6 @@ function SourcesOverlayBody({
   }
 
   // --- Main Sources list view ---
-  const shown = f.view.slice(0, f.matched).map(({ r }) => r);
-  const others = f.view.slice(f.matched, f.otherEpisodes).map(({ r }) => r);
-  const otherEpisodes = f.view.slice(f.otherEpisodes).map(({ r }) => r);
   const grouped = f.sort === "best";
   const bestIndex = grouped ? shown.findIndex((s) => ready.get(streamKey(s))?.state !== "notReady") : -1;
   const pickAt = bestIndex >= 0 ? bestIndex : 0;
@@ -517,13 +547,7 @@ function SourcesOverlayBody({
 
             {visibleOtherEpisodes.length > 0 && (
               <>
-                <div className="ph-src-kicker">
-                  {otherEpisodes.some((s) => s.otherEpisode) && otherEpisodes.some((s) => !!f.wrongTitle(s))
-                    ? "Other Episodes & Titles"
-                    : otherEpisodes.some((s) => !!f.wrongTitle(s))
-                      ? "Other Titles"
-                      : "Other Episodes"}
-                </div>
+                <div className="ph-src-kicker">{otherEpisodesLabel}</div>
                 {visibleOtherEpisodes.map((s) => (
                   <OverlayStreamRow
                     key={streamKey(s)}
@@ -589,13 +613,12 @@ const OverlayStreamRow = memo(function OverlayStreamRow({
   onPick: (s: RankedStream) => void;
   onInfo: (s: RankedStream, anchor: HTMLElement) => void;
 }) {
-  const row = sourceRow(s);
-  const badges = sourceBadges(s);
+  const row = useMemo(() => sourceRow(s), [s]);
+  const badges = useMemo(() => sourceBadges(s), [s]);
   const unplayable = !!s.stream.infoHash && !torrentsPlayHere;
   const isReady = !unplayable && readiness?.state === "ready";
   const note = unplayable ? { short: "Can't play on this device", long: NO_TORRENT_ENGINE } : readiness && readinessNote(readiness);
   const release = s.stream.title ?? s.stream.description;
-  const press = useSourceRowPress({ onPick: () => onPick(s), onInfo: (a) => onInfo(s, a) });
 
   const detail = [current ? "Playing" : note?.short, row.detail].filter(Boolean).join(" · ");
 
@@ -607,7 +630,11 @@ const OverlayStreamRow = memo(function OverlayStreamRow({
       data-current={current || undefined}
       data-ready={isReady ? "yes" : unplayable || readiness?.state === "notReady" ? "no" : undefined}
       onClick={() => onPick(s)}
-      {...press}
+      onContextMenu={(e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        onInfo(s, e.currentTarget);
+      }}
       title={[note?.long, release].filter(Boolean).join("\n") || undefined}
     >
       <span className="ph-src-lead" aria-hidden>

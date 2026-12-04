@@ -191,6 +191,7 @@ export function createFriends(deps: FriendsDeps) {
 
   function onPresence(id: string, p: FriendPresence | null) {
     if (!state.entries.some((e) => e.id === id && e.state === "accepted")) return;
+    if (samePresence(state.presence[id] ?? null, p)) return;
     const presence = { ...state.presence };
     if (p) presence[id] = p;
     else delete presence[id];
@@ -218,6 +219,7 @@ export function createFriends(deps: FriendsDeps) {
 
   function dismissInvite(id: number) {
     forgetTimer(id);
+    if (!state.invites.some((i) => i.id === id)) return;
     set({ invites: state.invites.filter((i) => i.id !== id) });
   }
 

@@ -1,4 +1,4 @@
-import { useRef } from "react";
+import { memo, useCallback, useRef, type MouseEvent } from "react";
 import { useCardIntent } from "../../lib/ui";
 import { episodeState, watchedFraction } from "../../lib/library";
 import { airLabel, formatRemaining, shortRuntime } from "../../lib/format";
@@ -17,7 +17,7 @@ import { OverviewMore } from "./OverviewMore";
  * progress and filler tag, then the kicker, title, synopsis and airdate; the sources and download buttons
  * float on it. `layout="list"` adds the number column. Used by `EpisodeShelf`; TV draws its own row (TvDetail), from the same `episodeState`.
  */
-export function EpisodeCard({
+export const EpisodeCard = memo(function EpisodeCard({
   layout,
   video: v,
   progress: p,
@@ -27,6 +27,8 @@ export function EpisodeCard({
   onPlay,
   onSources,
   menu,
+  onContextMenu,
+  slotIndex,
   item,
   number = v.episode,
 }: {
@@ -42,7 +44,11 @@ export function EpisodeCard({
   upNext: boolean;
   onPlay: (v: Video) => void;
   onSources: (v: Video) => void;
-  menu?: { onContextMenu: (e: React.MouseEvent<HTMLElement>) => void };
+  menu?: { onContextMenu: (e: MouseEvent<HTMLElement>) => void };
+  /** Referentially stable context-menu callback taking `v`, avoiding per-card `{ onContextMenu }` allocations. */
+  onContextMenu?: (v: Video, e: MouseEvent<HTMLElement>) => void;
+  /** Position in the shelf for O(1) focus-window growth without DOM `querySelectorAll`. */
+  slotIndex?: number;
 }) {
   const { released, openable, fraction, watched, inProgress } = episodeState(v, p, watchedFraction());
   // Resting on an episode is intent to watch it — warm its sources.
@@ -58,18 +64,30 @@ export function EpisodeCard({
     wasWatched.current = watched;
   }
 
+  const handlePlay = useCallback(() => onPlay(v), [onPlay, v]);
+  const handleSources = useCallback(() => onSources(v), [onSources, v]);
+  const handleContextMenu = useCallback(
+    (e: MouseEvent<HTMLElement>) => {
+      if (onContextMenu) onContextMenu(v, e);
+      else menu?.onContextMenu(e);
+    },
+    [onContextMenu, menu, v],
+  );
+  const hasContextMenu = !!onContextMenu || !!menu;
+
   return (
     <div
       className="episode-card"
       data-layout={layout}
       data-video={v.id}
+      data-slot={slotIndex}
       data-up-next={upNext}
       data-unreleased={!released}
       // Settings → Browsing can hide stills and synopses of these (spoilers).
       data-unwatched={!watched}
-      {...menu}
+      onContextMenu={hasContextMenu ? handleContextMenu : undefined}
     >
-      <button className="card card-landscape episode-card-main" disabled={!openable} onClick={() => onPlay(v)} {...intent}>
+      <button className="card card-landscape episode-card-main" disabled={!openable} onClick={handlePlay} {...intent}>
         <div className="card-frame">
           <CardArt
             src={v.thumbnail}
@@ -131,7 +149,7 @@ export function EpisodeCard({
           <IconButton
             variant="glass"
             className="episode-sources pressable"
-            onClick={() => onSources(v)}
+            onClick={handleSources}
             label={`Sources for episode ${number}`}
           >
             <Sources size={15} />
@@ -141,4 +159,4 @@ export function EpisodeCard({
       {openable && item && <DownloadButton item={item} video={v} className={buttonClass("glass", true, "episode-download pressable")} size={16} />}
     </div>
   );
-}
+});

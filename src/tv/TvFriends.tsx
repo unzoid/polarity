@@ -1,4 +1,4 @@
-import { useRef, useState } from "react";
+import { useMemo, useRef, useState } from "react";
 import { Avatar } from "../components/Avatar";
 import { useAccount } from "../lib/account";
 import { formatFriendCode, friendRank, friends, friendStatus, joiningText, setFriendsOpen, useFriends } from "../lib/friends";
@@ -25,10 +25,17 @@ export function TvFriendsPanel() {
   };
   useBack(true, close);
 
-  const friendsList = state.entries
-    .filter((e) => e.state === "accepted")
-    .sort((a, b) => friendRank(state.presence[a.id]) - friendRank(state.presence[b.id]) || a.name.localeCompare(b.name));
-  const requests = state.entries.filter((e) => e.state === "pending" && e.incoming).length;
+  const friendsList = useMemo(
+    () =>
+      state.entries
+        .filter((e) => e.state === "accepted")
+        .sort((a, b) => friendRank(state.presence[a.id]) - friendRank(state.presence[b.id]) || a.name.localeCompare(b.name)),
+    [state.entries, state.presence],
+  );
+  const requests = useMemo(
+    () => state.entries.filter((e) => e.state === "pending" && e.incoming).length,
+    [state.entries],
+  );
 
   const join = (code: string, invite?: number) => {
     if (!profile || party?.code === code) return;

@@ -1,12 +1,19 @@
 import type { Video } from "./types";
 
+const MIN_RE = /(\d+) min/;
+const OWN_EPISODE_RE = /^Episode (?:\d+|#\d+\.\d+)$/;
+const RUNTIME_MIN_RE = /(\d+)\s*min/;
+const SHORT_RUNTIME_RE = /^(\d+)\s*min$/;
+const TRAILING_MIN_RE = /\s*min$/;
+
 export function formatTime(seconds: number) {
   if (!Number.isFinite(seconds) || seconds < 0) seconds = 0;
   const s = Math.floor(seconds % 60);
   const m = Math.floor((seconds / 60) % 60);
   const h = Math.floor(seconds / 3600);
-  const mm = h ? String(m).padStart(2, "0") : String(m);
-  return `${h ? `${h}:` : ""}${mm}:${String(s).padStart(2, "0")}`;
+  const ss = s < 10 ? `0${s}` : `${s}`;
+  if (h) return `${h}:${m < 10 ? `0${m}` : m}:${ss}`;
+  return `${m}:${ss}`;
 }
 
 /** "1h 12m left" — remaining time reads better than a bare percentage. Nothing when the length isn't known. */
@@ -22,7 +29,7 @@ export function formatRemaining(position: number, duration: number) {
 
 /** An addon's "142 min" as "2 hr 22 min"; other formats pass through. */
 export function formatRuntime(runtime?: string) {
-  return runtime?.replace(/(\d+) min/, (_, n) => {
+  return runtime?.replace(MIN_RE, (_, n) => {
     const minutes = Number(n);
     const h = Math.floor(minutes / 60);
     const m = minutes % 60;
@@ -39,13 +46,13 @@ export function episodeCode(season?: number, episode?: number) {
  * An episode's name when it has one of its own: undefined for the catalogs' stand-ins, "Episode 9", and
  * IMDb's "Episode #1.9" for one it knows nothing about yet (#360), which may not even be the number shown.
  */
-export const ownEpisodeName = (title?: string) => (title && !/^Episode (?:\d+|#\d+\.\d+)$/.test(title.trim()) ? title : undefined);
+export const ownEpisodeName = (title?: string) => (title && !OWN_EPISODE_RE.test(title.trim()) ? title : undefined);
 
 /** "49 min" → 2940 seconds; 0 when unknown. */
-export const runtimeSeconds = (runtime?: string) => Number(runtime?.match(/(\d+)\s*min/)?.[1] ?? 0) * 60;
+export const runtimeSeconds = (runtime?: string) => Number(runtime?.match(RUNTIME_MIN_RE)?.[1] ?? 0) * 60;
 
 export function isReleased(video: Video) {
-  return !video.released || new Date(video.released).getTime() <= Date.now();
+  return !video.released || Date.parse(video.released) <= Date.now();
 }
 
 /** How many days before its listed date an episode can already be opened (#143). */
@@ -56,7 +63,7 @@ export const EARLY_DAYS = 7;
  * out days before the TV air date the listings carry (#143). Up Next and watched counts still go by `isReleased`.
  */
 export function isOpenable(video: Video) {
-  return !video.released || new Date(video.released).getTime() <= Date.now() + EARLY_DAYS * 86_400_000;
+  return !video.released || Date.parse(video.released) <= Date.now() + EARLY_DAYS * 86_400_000;
 }
 
 /** The date line of an episode: its air date, "Airs …" when it may be out early, "Coming …" further ahead. */
@@ -67,10 +74,16 @@ export function airLabel(video: Video) {
 
 // Air dates are calendar dates (midnight UTC): read in UTC, so a timezone ahead doesn't show the next day.
 const dateFmt = new Intl.DateTimeFormat(undefined, { month: "short", day: "numeric", year: "numeric", timeZone: "UTC" });
+const dateFmtCache = new Map<string, string>();
 export function formatDate(iso?: string) {
   if (!iso) return "";
-  const d = new Date(iso);
-  return Number.isNaN(d.getTime()) ? "" : dateFmt.format(d);
+  const hit = dateFmtCache.get(iso);
+  if (hit !== undefined) return hit;
+  const ts = Date.parse(iso);
+  const out = Number.isNaN(ts) ? "" : dateFmt.format(ts);
+  if (dateFmtCache.size >= 512) dateFmtCache.clear();
+  dateFmtCache.set(iso, out);
+  return out;
 }
 
 export function seasonLabel(season: number) {
@@ -89,11 +102,11 @@ export function kindFacts(item: { type: string; genres?: string[] }): string[] {
 
 /** "49 min" → "49m", "142 min" → "2h 22m", "1h 2min" → "1h 2m" */
 export const shortRuntime = (runtime?: string) =>
-  runtime?.replace(/^(\d+)\s*min$/, (_, n) => {
+  runtime?.replace(SHORT_RUNTIME_RE, (_, n) => {
     const minutes = Number(n);
     const h = Math.floor(minutes / 60);
     return h ? `${h}h ${minutes % 60}m` : `${minutes}m`;
-  }).replace(/\s*min$/, "m");
+  }).replace(TRAILING_MIN_RE, "m");
 
 const GB = 1e9;
 

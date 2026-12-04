@@ -97,10 +97,18 @@ export function RatingsTable({
     }
     return null;
   }, [grid]);
-  const [current, setCurrent] = useState<[number, number] | null>(null);
-  const [atRow, atCol] = current ?? first ?? [-1, -1];
+  const activeCellRef = useRef<HTMLElement | null>(null);
+  const firstRow = first?.[0] ?? -1;
+  const firstCol = first?.[1] ?? -1;
 
   const cellAt = (r: number, c: number) => box.current?.querySelector<HTMLElement>(`[data-r="${r}"][data-c="${c}"]`) ?? null;
+  const moveRovingTab = (nextEl: HTMLElement | null) => {
+    if (tv || !nextEl) return;
+    const prev = activeCellRef.current ?? box.current?.querySelector<HTMLElement>('.episode-ratings-cell[tabindex="0"]') ?? null;
+    if (prev && prev !== nextEl) prev.tabIndex = -1;
+    nextEl.tabIndex = 0;
+    activeCellRef.current = nextEl;
+  };
   const onKeyDown = (e: KeyboardEvent<HTMLDivElement>) => {
     const move = (horizontal ? KEYS_HORIZONTAL : KEYS_VERTICAL)[e.key];
     const from = (e.target as HTMLElement).closest<HTMLElement>("[data-r]");
@@ -108,14 +116,15 @@ export function RatingsTable({
     e.preventDefault();
     const next = moveInGrid(grid, Number(from.dataset.r), Number(from.dataset.c), move);
     if (!next) return;
-    setCurrent(next);
-    cellAt(...next)?.focus({ preventScroll: true });
+    const target = cellAt(...next);
+    moveRovingTab(target);
+    target?.focus({ preventScroll: true });
   };
   // Keep the focused cell clear of the sticky headers (the box's scroll-padding).
   const onFocus = (e: FocusEvent<HTMLDivElement>) => {
     const el = e.target as HTMLElement;
     if (!el.dataset.r) return;
-    if (!tv) setCurrent([Number(el.dataset.r), Number(el.dataset.c)]);
+    moveRovingTab(el);
     el.scrollIntoView?.({ block: "nearest", inline: "nearest" });
   };
 
@@ -145,8 +154,8 @@ export function RatingsTable({
                 className="episode-ratings-cell"
                 data-r={r}
                 data-c={c}
-                tabIndex={tv || (r === atRow && c === atCol) ? 0 : -1}
-                data-nav-default={(tv && r === first?.[0] && c === first?.[1]) || undefined}
+                tabIndex={tv || (r === firstRow && c === firstCol) ? 0 : -1}
+                data-nav-default={(tv && r === firstRow && c === firstCol) || undefined}
                 aria-label={`${title}, ${said}`}
                 onClick={() => onOpen(v)}
               />

@@ -21,13 +21,14 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use polar_addon::probe::{self, SniffedContainer};
 use polar_addon::Stream;
 use polar_library::filenames;
 use polar_library::opened::{self, Opened};
+use polar_library::saver::Saver;
 use reqwest::{header, StatusCode, Url};
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Manager, State};
@@ -283,8 +284,11 @@ pub struct Downloads {
     default_dir: PathBuf,
     /// Where `downloads.json` is.
     state: PathBuf,
-    inner: Mutex<Inner>,
-    http: reqwest::Client,
+    inner: Arc<Mutex<Inner>>,
+    /// Writes `downloads.json` off the UI thread and Tokio workers.
+    saver: Saver,
+    /// Built lazily on the first download transfer so cold startup pays 0 ms for TLS/pool init.
+    http: OnceLock<reqwest::Client>,
     /// Why `downloads.json` couldn't be read at start-up: while set, the list
     /// isn't saved over it (critique C1).
     problem: Option<String>,
@@ -295,11 +299,35 @@ pub fn is_local(url: &str) -> bool {
     !url.contains("://") && Path::new(url).is_absolute()
 }
 
+fn build_http_client() -> reqwest::Client {
+    reqwest::Client::builder()
+        // Match `polar_addon::probe` so CDNs that allow mpv / reject unknown UAs serve downloads too.
+        .user_agent("mpv")
+        .connect_timeout(Duration::from_secs(15))
+        .http2_adaptive_window(true)
+        .tcp_keepalive(Duration::from_secs(30))
+        // Followed by hand so add-on headers (User-Agent, Referer, Origin) carry cleanly across CDN hops.
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+        .unwrap_or_default()
+}
+
 impl Downloads {
     /// The list from `state` (taken over first from `legacy`, where earlier versions kept it with
     /// the files: copied, the old one renamed `downloads.json.moved`; the files stay where they
     /// are), new files into `dir`.
+    #[cfg(test)]
     pub fn load(state: &Path, dir: PathBuf, legacy: Option<&Path>) -> Self {
+        Self::load_inner(state, dir, legacy, true)
+    }
+
+    /// Startup path: loads `downloads.json` without running synchronous `Path::exists()` stats on
+    /// every finished file on the main thread; `manage()` reconciles missing files in the background.
+    fn load_deferred(state: &Path, dir: PathBuf, legacy: Option<&Path>) -> Self {
+        Self::load_inner(state, dir, legacy, false)
+    }
+
+    fn load_inner(state: &Path, dir: PathBuf, legacy: Option<&Path>, reconcile_now: bool) -> Self {
         let path = state.join("downloads.json");
         if let Some(old) = legacy.map(|l| l.join("downloads.json")) {
             if let Err(e) = polar_library::moved::take_over(&old, &path) {
@@ -328,27 +356,73 @@ impl Downloads {
                 d.state = DownloadState::Paused;
             }
         }
-        // A finished file that's gone (deleted by hand) isn't a download any more. One whose whole
-        // folder is missing is kept: an SD card or a drive that isn't there right now.
-        items.retain(|d| d.state != DownloadState::Done || Path::new(&d.file).exists() || !folder_present(&d.file));
+        if reconcile_now {
+            // A finished file that's gone (deleted by hand) isn't a download any more. One whose whole
+            // folder is missing is kept: an SD card or a drive that isn't there right now.
+            items.retain(|d| d.state != DownloadState::Done || Path::new(&d.file).exists() || !folder_present(&d.file));
+        }
+        items.sort_by_key(|i| std::cmp::Reverse(i.added_at));
         let chosen = folder::read(state);
+        let inner = Arc::new(Mutex::new(Inner { items, ..Inner::default() }));
+        let saver_inner = inner.clone();
+        let saver_path = path;
+        let has_problem = problem.is_some();
+        let saver = Saver::spawn(Duration::from_secs(1), move || {
+            if has_problem {
+                return Ok(());
+            }
+            let json = {
+                let inner = saver_inner.locked();
+                serde_json::to_vec(&inner.items).map_err(|e| e.to_string())?
+            };
+            polar_library::saver::write_atomic(&saver_path, &json).map_err(|e| {
+                tracing::warn!("the downloads list wasn't saved: {e}");
+                e.to_string()
+            })
+        });
         Self {
             dir: Mutex::new(chosen.unwrap_or_else(|| dir.clone())),
             default_dir: dir,
             state: state.to_owned(),
-            inner: Mutex::new(Inner { items, ..Inner::default() }),
-            http: reqwest::Client::builder()
-                // Match `polar_addon::probe` so CDNs that allow mpv / reject unknown UAs serve downloads too.
-                .user_agent("mpv")
-                .connect_timeout(Duration::from_secs(15))
-                .http2_adaptive_window(true)
-                .tcp_keepalive(Duration::from_secs(30))
-                // Followed by hand so add-on headers (User-Agent, Referer, Origin) carry cleanly across CDN hops.
-                .redirect(reqwest::redirect::Policy::none())
-                .build()
-                .unwrap_or_default(),
+            inner,
+            saver,
+            http: OnceLock::new(),
             problem,
         }
+    }
+
+    fn http(&self) -> &reqwest::Client {
+        self.http.get_or_init(build_http_client)
+    }
+
+    /// Reconciles finished download records against disk off the main thread.
+    fn reconcile_missing_files(&self) {
+        let candidates: Vec<String> = {
+            let inner = self.inner.locked();
+            inner.items.iter().filter(|d| d.state == DownloadState::Done).map(|d| d.file.clone()).collect()
+        };
+        if candidates.is_empty() {
+            return;
+        }
+        let missing: Vec<String> =
+            candidates.into_iter().filter(|file| !Path::new(file).exists() && folder_present(file)).collect();
+        if missing.is_empty() {
+            return;
+        }
+        let changed = {
+            let mut inner = self.inner.locked();
+            let before = inner.items.len();
+            inner.items.retain(|d| d.state != DownloadState::Done || !missing.iter().any(|m| m == &d.file));
+            inner.items.len() != before
+        };
+        if changed {
+            self.mark_save(false);
+        }
+    }
+
+    /// Flushes any pending `downloads.json` write synchronously (app exit).
+    pub fn flush(&self) {
+        self.saver.flush();
     }
 
     /// Set when `downloads.json` couldn't be read at start-up.
@@ -382,46 +456,57 @@ impl Downloads {
         is_local(path) && self.inner.locked().items.iter().any(|d| d.state == DownloadState::Done && d.file == path)
     }
 
-    fn write_json(&self, json: Vec<u8>) {
-        if let Err(e) = polar_library::saver::write_atomic(&self.state.join("downloads.json"), &json) {
-            tracing::warn!("the downloads list wasn't saved: {e}");
-        }
-    }
-
+    #[cfg(test)]
     fn save(&self, items: &[Download]) {
         if self.problem.is_some() {
             return;
         }
         if let Ok(json) = serde_json::to_vec(items) {
-            self.write_json(json);
+            if let Err(e) = polar_library::saver::write_atomic(&self.state.join("downloads.json"), &json) {
+                tracing::warn!("the downloads list wasn't saved: {e}");
+            }
+        }
+    }
+
+    fn mark_save(&self, now: bool) {
+        if self.problem.is_some() {
+            return;
+        }
+        if now {
+            self.saver.mark_now();
+        } else {
+            self.saver.mark();
         }
     }
 
     fn update(&self, id: &str, f: impl FnOnce(&mut Download), persist: bool) {
-        // Serialize under the lock, then release the mutex before atomic disk fsync so readers never stall.
-        let json = {
+        let found = {
             let mut inner = self.inner.locked();
             if let Some(d) = inner.items.iter_mut().find(|d| d.id == id) {
                 f(d);
+                true
+            } else {
+                false
             }
-            (persist && self.problem.is_none()).then(|| serde_json::to_vec(&inner.items).ok()).flatten()
         };
-        if let Some(json) = json {
-            self.write_json(json);
+        if found && persist {
+            self.mark_save(true);
         }
     }
 
     /// A running transfer updates its own record by file, never a newer one for the same video.
     fn update_file(&self, file: &str, f: impl FnOnce(&mut Download), persist: bool) {
-        let json = {
+        let found = {
             let mut inner = self.inner.locked();
             if let Some(d) = inner.items.iter_mut().find(|d| d.file == file) {
                 f(d);
+                true
+            } else {
+                false
             }
-            (persist && self.problem.is_none()).then(|| serde_json::to_vec(&inner.items).ok()).flatten()
         };
-        if let Some(json) = json {
-            self.write_json(json);
+        if found && persist {
+            self.mark_save(false);
         }
     }
 
@@ -438,7 +523,7 @@ impl Downloads {
     /// Start (or continue) the transfer for `id` in the background.
     fn spawn(self: &Arc<Self>, id: String) {
         let signal = Arc::new(StopSignal::new());
-        let file = {
+        let (file, writer) = {
             let mut inner = self.inner.locked();
             if inner.running.contains_key(&id) {
                 return;
@@ -448,44 +533,51 @@ impl Downloads {
             d.error = None;
             let file = d.file.clone();
             inner.running.insert(id.clone(), signal.clone());
-            self.save(&inner.items);
-            file
+            let writer = inner.writers.entry(file.clone()).or_default().clone();
+            (file, writer)
         };
-        let writer = self.inner.locked().writers.entry(file.clone()).or_default().clone();
+        self.mark_save(true);
         let me = self.clone();
         tauri::async_runtime::spawn(async move {
             // A paused transfer may still be inside a chunk; it lets go immediately on cancel,
             // and only then does this one append.
             let _writing = writer.lock().await;
             let outcome = if signal.is_stopped() { Ok(false) } else { me.transfer(&file, &signal).await };
-            let mut inner = me.inner.locked();
-            // Only the transfer still registered may clear itself or set the
-            // state: a paused or restarted one has no say any more.
-            let current = inner.running.get(&id).is_some_and(|f| Arc::ptr_eq(f, &signal));
-            if current {
-                inner.running.remove(&id);
-            }
-            // Removed or replaced while running: the file was still open then, so delete it now.
-            if !inner.items.iter().any(|d| d.file == file) {
-                inner.writers.remove(&file);
-                remove_files(&file);
-                return;
-            }
-            if let Some(d) = inner.items.iter_mut().find(|d| d.file == file).filter(|_| current) {
-                match outcome {
-                    Ok(true) => {
-                        d.state = DownloadState::Done;
-                        d.total = Some(d.received);
-                    }
-                    // Stopped on purpose: pause already set the state (or it was removed).
-                    Ok(false) => {}
-                    Err(e) => {
-                        d.state = DownloadState::Failed;
-                        d.error = Some(e);
-                    }
+            let remove_file = {
+                let mut inner = me.inner.locked();
+                // Only the transfer still registered may clear itself or set the
+                // state: a paused or restarted one has no say any more.
+                let current = inner.running.get(&id).is_some_and(|f| Arc::ptr_eq(f, &signal));
+                if current {
+                    inner.running.remove(&id);
                 }
+                // Removed or replaced while running: the file was still open then, so delete it now.
+                if !inner.items.iter().any(|d| d.file == file) {
+                    inner.writers.remove(&file);
+                    true
+                } else {
+                    if let Some(d) = inner.items.iter_mut().find(|d| d.file == file).filter(|_| current) {
+                        match outcome {
+                            Ok(true) => {
+                                d.state = DownloadState::Done;
+                                d.total = Some(d.received);
+                            }
+                            // Stopped on purpose: pause already set the state (or it was removed).
+                            Ok(false) => {}
+                            Err(e) => {
+                                d.state = DownloadState::Failed;
+                                d.error = Some(e);
+                            }
+                        }
+                    }
+                    false
+                }
+            };
+            if remove_file {
+                let _ = tokio::task::spawn_blocking(move || remove_files(&file)).await;
+            } else {
+                me.mark_save(true);
             }
-            me.save(&inner.items);
         });
     }
 
@@ -503,7 +595,7 @@ impl Downloads {
             if stop.is_stopped() {
                 return Ok(None);
             }
-            let mut req = self.http.get(url.clone());
+            let mut req = self.http().get(url.clone());
             if let Some(from) = range {
                 req = req.header(header::RANGE, format!("bytes={from}-"));
             }
@@ -555,12 +647,21 @@ impl Downloads {
             return Ok(false);
         };
         let path = part(file);
-        if !cfg!(test) && path.parent().is_some_and(crate::disk::is_disk_full) {
-            return Err("Low disk space (over 95% full). Free up space to continue downloading.".into());
+        if !cfg!(test) {
+            if let Some(parent) = path.parent().map(Path::to_path_buf) {
+                let full = tokio::task::spawn_blocking(move || crate::disk::is_disk_full(&parent))
+                    .await
+                    .unwrap_or(false);
+                if full {
+                    return Err("Low disk space (over 95% full). Free up space to continue downloading.".into());
+                }
+            }
         }
         // Finished just as it was paused, or paused by an older build that
         // wrote straight into `file`: carry on from there.
-        if !path.exists() && Path::new(file).exists() {
+        let part_exists = tokio::fs::try_exists(&path).await.unwrap_or(false);
+        let file_exists = if part_exists { false } else { tokio::fs::try_exists(file).await.unwrap_or(false) };
+        if !part_exists && file_exists {
             tokio::fs::rename(file, &path).await.map_err(|e| format!("Couldn't write the file: {e}"))?;
         }
 
@@ -738,7 +839,7 @@ impl Downloads {
                                 match probe::sniff_container(&sniff_buf) {
                                     Some(SniffedContainer::Hls | SniffedContainer::Dash) => {
                                         drop(out);
-                                        let _ = std::fs::remove_file(&path);
+                                        let _ = tokio::fs::remove_file(&path).await;
                                         return Err(
                                             "This source is a segmented stream (HLS/DASH) and can't be saved as a single file. Choose a direct video source."
                                                 .into(),
@@ -746,7 +847,7 @@ impl Downloads {
                                     }
                                     Some(SniffedContainer::ErrorPage(_)) => {
                                         drop(out);
-                                        let _ = std::fs::remove_file(&path);
+                                        let _ = tokio::fs::remove_file(&path).await;
                                         return Err(
                                             "The source returned a web page instead of a video file. Choose another source."
                                                 .into(),
@@ -866,9 +967,8 @@ type Shared<'a> = State<'a, Arc<Downloads>>;
 
 #[tauri::command(async)]
 pub fn downloads_list(downloads: Shared<'_>) -> Vec<Download> {
-    let mut items = downloads.inner.locked().items.clone();
-    items.sort_by_key(|i| std::cmp::Reverse(i.added_at));
-    items
+    // Maintained in `Reverse(added_at)` order on load and insert, so polls avoid re-sorting.
+    downloads.inner.locked().items.clone()
 }
 
 #[tauri::command]
@@ -889,8 +989,16 @@ pub async fn download_start(downloads: Shared<'_>, req: DownloadRequest) -> Resu
     let added_at = now();
     let others: Vec<String> = downloads.inner.locked().items.iter().map(|d| d.file.clone()).collect();
     let dir = downloads.dir();
-    let file = file_for(&dir, &req, &url, &others);
-    std::fs::create_dir_all(&dir).map_err(|e| CmdError::Save(format!("Couldn't create the downloads folder: {e}")))?;
+    let req_for_name = req.clone();
+    let url_for_name = url.clone();
+    let file = tokio::task::spawn_blocking(move || {
+        let file = file_for(&dir, &req_for_name, &url_for_name, &others);
+        std::fs::create_dir_all(&dir)
+            .map_err(|e| CmdError::Save(format!("Couldn't create the downloads folder: {e}")))?;
+        Ok::<PathBuf, CmdError>(file)
+    })
+    .await
+    .map_err(|e| CmdError::Other(e.to_string()))??;
     let d = Download {
         id: req.video_id.clone(),
         meta_id: req.meta_id,
@@ -913,23 +1021,28 @@ pub async fn download_start(downloads: Shared<'_>, req: DownloadRequest) -> Resu
         added_at,
         headers: proxy_headers(&req.stream),
     };
-    {
+    let old_file = {
         let mut inner = downloads.inner.locked();
         // The old file goes now if nothing holds it; a running transfer deletes it when it stops.
-        if let Some(old) = inner.items.iter().find(|x| x.id == d.id).map(|x| x.file.clone()) {
-            remove_files(&old);
-            inner.writers.remove(&old);
+        let old = inner.items.iter().find(|x| x.id == d.id).map(|x| x.file.clone());
+        if let Some(ref old_path) = old {
+            inner.writers.remove(old_path);
         }
         inner.items.retain(|x| x.id != d.id);
-        inner.items.push(d.clone());
-        downloads.save(&inner.items);
+        let pos = inner.items.partition_point(|x| x.added_at > d.added_at);
+        inner.items.insert(pos, d.clone());
+        old
+    };
+    if let Some(old_path) = old_file {
+        let _ = tokio::task::spawn_blocking(move || remove_files(&old_path)).await;
     }
+    downloads.mark_save(true);
     downloads.inner().spawn(d.id.clone());
     Ok(d)
 }
 
 #[tauri::command]
-pub fn download_pause(downloads: Shared<'_>, id: String) {
+pub async fn download_pause(downloads: Shared<'_>, id: String) -> Result<()> {
     downloads.stop(&id);
     downloads.update(
         &id,
@@ -940,23 +1053,29 @@ pub fn download_pause(downloads: Shared<'_>, id: String) {
         },
         true,
     );
+    Ok(())
 }
 
 #[tauri::command]
-pub fn download_resume(downloads: Shared<'_>, id: String) {
+pub async fn download_resume(downloads: Shared<'_>, id: String) -> Result<()> {
     if downloads.get(&id).is_some_and(|d| d.state != DownloadState::Done) {
         downloads.inner().spawn(id);
     }
+    Ok(())
 }
 
 /// Show a download's file in Explorer / Finder. By id, so the webview can't point it anywhere else.
 #[tauri::command]
-pub fn download_reveal(downloads: Shared<'_>, id: String) -> Result<()> {
+pub async fn download_reveal(downloads: Shared<'_>, id: String) -> Result<()> {
     let file = downloads.get(&id).map(|d| d.file).ok_or_else(|| CmdError::NotFound("No such download.".into()))?;
-    // Unfinished, it is still the `.part` file.
-    let shown = [PathBuf::from(&file), part(&file)].into_iter().find(|p| p.exists());
-    let shown = shown.ok_or_else(|| CmdError::NotFound("The file isn't there any more.".into()))?;
-    tauri_plugin_opener::reveal_item_in_dir(&shown).map_err(|e| CmdError::Other(e.to_string()))
+    tokio::task::spawn_blocking(move || {
+        // Unfinished, it is still the `.part` file.
+        let shown = [PathBuf::from(&file), part(&file)].into_iter().find(|p| p.exists());
+        let shown = shown.ok_or_else(|| CmdError::NotFound("The file isn't there any more.".into()))?;
+        tauri_plugin_opener::reveal_item_in_dir(&shown).map_err(|e| CmdError::Other(e.to_string()))
+    })
+    .await
+    .map_err(|e| CmdError::Other(e.to_string()))?
 }
 
 /// Where new downloads go, and how much room is left there (`None` when the OS won't say).
@@ -969,8 +1088,13 @@ pub struct Storage {
 }
 
 #[tauri::command]
-pub fn downloads_storage(downloads: Shared<'_>) -> Storage {
-    storage(&downloads)
+pub async fn downloads_storage(downloads: Shared<'_>) -> Result<Storage> {
+    let downloads = downloads.inner().clone();
+    Ok(tokio::task::spawn_blocking(move || storage(&downloads)).await.unwrap_or_else(|_| Storage {
+        dir: String::new(),
+        free: None,
+        custom: false,
+    }))
 }
 
 fn storage(downloads: &Downloads) -> Storage {
@@ -993,8 +1117,8 @@ pub struct Volume {
 /// Android: the app's own folder on each removable volume (`/storage/<volume>/Android/data/<app>/files`,
 /// made by `getExternalFilesDirs` in MainActivity.kt). Elsewhere none.
 #[tauri::command]
-pub fn downloads_volumes(app: AppHandle) -> Vec<Volume> {
-    volumes(&app)
+pub async fn downloads_volumes(app: AppHandle) -> Vec<Volume> {
+    tokio::task::spawn_blocking(move || volumes(&app)).await.unwrap_or_default()
 }
 
 #[cfg(target_os = "android")]
@@ -1026,17 +1150,22 @@ fn volumes(_: &AppHandle) -> Vec<Volume> {
 /// anywhere else is chosen in the system's folder dialog (`downloads_pick_folder`), never named by
 /// the page.
 #[tauri::command]
-pub fn downloads_set_folder(app: AppHandle, downloads: Shared<'_>, dir: Option<String>) -> Result<Storage> {
+pub async fn downloads_set_folder(app: AppHandle, downloads: Shared<'_>, dir: Option<String>) -> Result<Storage> {
     if cfg!(target_os = "ios") {
         return Err(CmdError::Unsupported("Downloads stay in the app's own folder on this device.".into()));
     }
-    if let Some(dir) = &dir {
-        if !volumes(&app).iter().any(|v| v.path == *dir) {
-            return Err(CmdError::Unsupported("Choose a folder from the list.".into()));
+    let downloads = downloads.inner().clone();
+    tokio::task::spawn_blocking(move || {
+        if let Some(dir) = &dir {
+            if !volumes(&app).iter().any(|v| v.path == *dir) {
+                return Err(CmdError::Unsupported("Choose a folder from the list.".into()));
+            }
         }
-    }
-    downloads.set_folder(dir.map(PathBuf::from)).map_err(CmdError::Save)?;
-    Ok(storage(&downloads))
+        downloads.set_folder(dir.map(PathBuf::from)).map_err(CmdError::Save)?;
+        Ok(storage(&downloads))
+    })
+    .await
+    .map_err(|e| CmdError::Other(e.to_string()))?
 }
 
 /// Desktop: the system's folder dialog; the folder picked becomes where new downloads go. `None`
@@ -1051,8 +1180,14 @@ pub async fn downloads_pick_folder(app: AppHandle, downloads: Shared<'_>) -> Res
             let _ = tx.send(picked);
         });
         let Some(picked) = rx.await.ok().flatten().and_then(|p| p.into_path().ok()) else { return Ok(None) };
-        downloads.set_folder(Some(picked)).map_err(CmdError::Save)?;
-        Ok(Some(storage(&downloads)))
+        let downloads = downloads.inner().clone();
+        let st = tokio::task::spawn_blocking(move || {
+            downloads.set_folder(Some(picked)).map_err(CmdError::Save)?;
+            Ok::<Storage, CmdError>(storage(&downloads))
+        })
+        .await
+        .map_err(|e| CmdError::Other(e.to_string()))??;
+        Ok(Some(st))
     }
     #[cfg(not(desktop))]
     {
@@ -1063,15 +1198,22 @@ pub async fn downloads_pick_folder(app: AppHandle, downloads: Shared<'_>) -> Res
 
 /// Cancel and delete: the record and the file.
 #[tauri::command]
-pub fn download_remove(downloads: Shared<'_>, id: String) {
+pub async fn download_remove(downloads: Shared<'_>, id: String) -> Result<()> {
     downloads.stop(&id);
-    let mut inner = downloads.inner.locked();
-    if let Some(file) = inner.items.iter().find(|d| d.id == id).map(|d| d.file.clone()) {
-        remove_files(&file);
-        inner.writers.remove(&file);
+    let file = {
+        let mut inner = downloads.inner.locked();
+        let file = inner.items.iter().find(|d| d.id == id).map(|d| d.file.clone());
+        if let Some(ref f) = file {
+            inner.writers.remove(f);
+        }
+        inner.items.retain(|d| d.id != id);
+        file
+    };
+    downloads.mark_save(true);
+    if let Some(file) = file {
+        let _ = tokio::task::spawn_blocking(move || remove_files(&file)).await;
     }
-    inner.items.retain(|d| d.id != id);
-    downloads.save(&inner.items);
+    Ok(())
 }
 
 /// Called once at startup so the managed state exists before any command runs. `app_data` is
@@ -1082,7 +1224,10 @@ pub fn manage(app: &AppHandle, app_data: &Path) -> tauri::Result<()> {
     let dir = app.path().video_dir().map(|v| v.join("Polarity")).unwrap_or_else(|_| state.clone());
     #[cfg(target_os = "ios")]
     let dir = ios_dir(&state);
-    app.manage(Arc::new(Downloads::load(&state, dir, Some(&app_data.join("downloads")))));
+    let downloads = Arc::new(Downloads::load_deferred(&state, dir, Some(&app_data.join("downloads"))));
+    let bg = downloads.clone();
+    tauri::async_runtime::spawn_blocking(move || bg.reconcile_missing_files());
+    app.manage(downloads);
     Ok(())
 }
 

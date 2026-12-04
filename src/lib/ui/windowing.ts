@@ -1,6 +1,5 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type RefObject } from "react";
-
-const SCROLLER_SELECTOR = ".dk-dlg-content, .ps-content, .scroll, .dk-scroll, .ph-scroll";
+import { observeResize, SCROLLER_SELECTOR } from "./viewport";
 
 /**
  * Virtualizes a horizontal flex list (`<ol>`/`<div>` with uniform item widths + flex `gap`) when
@@ -102,6 +101,13 @@ export function useHorizontalWindow(
     });
   }, [active, updateRange]);
 
+  useEffect(() => {
+    if (!active) return;
+    const el = ref.current;
+    if (!el) return;
+    return observeResize(el, onScroll);
+  }, [active, onScroll, ref]);
+
   useEffect(() => () => cancelAnimationFrame(rafRef.current), []);
 
   if (!active) {
@@ -194,12 +200,11 @@ export function useVerticalWindow(
       if (!raf) raf = requestAnimationFrame(compute);
     };
     scroller.addEventListener("scroll", onScroll, { passive: true });
-    const ro = new ResizeObserver(onScroll);
-    ro.observe(scroller);
+    const unobserve = observeResize(scroller, onScroll);
     return () => {
       cancelAnimationFrame(raf);
       scroller.removeEventListener("scroll", onScroll);
-      ro.disconnect();
+      unobserve();
     };
   }, [active, count, listRef, overscan]);
 

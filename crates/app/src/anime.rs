@@ -11,7 +11,6 @@ use polar_anime::{
 use polar_index::Indexer;
 
 use crate::core::{AppCore, AppError};
-use crate::introdb::{Segments, Span};
 use crate::locks::Locked;
 
 async fn hydrate_anime_items(indexer: &Indexer, items: Vec<AnimeItem>) -> Vec<AnimeItem> {
@@ -260,28 +259,7 @@ impl AppCore {
         self.fillers.get(mal_id, &slugs).await
     }
 
-    /// Resolves `(mal_id, episode)` for an anime `video_id` (`tt…:s:e`, `kitsu:N:e`, `mal:N:e`) and
-    /// merges any missing OP/ED/recap timestamps from AniSkip into `base`.
-    pub(crate) async fn merge_aniskip_segments(&self, video_id: &str, mut base: Segments) -> Segments {
-        if base.intro.is_some() && base.outro.is_some() && base.recap.is_some() {
-            return base;
-        }
-        let target = self.resolve_mal_episode(video_id).await;
-        let Some((mal_id, episode)) = target else { return base };
-        let ani = self.aniskip.segments(mal_id, episode).await;
-        if base.intro.is_none() {
-            base.intro = ani.intro.map(|s| Span { start: s.start, end: s.end });
-        }
-        if base.recap.is_none() {
-            base.recap = ani.recap.map(|s| Span { start: s.start, end: s.end });
-        }
-        if base.outro.is_none() {
-            base.outro = ani.outro.map(|s| Span { start: s.start, end: s.end });
-        }
-        base
-    }
-
-    async fn resolve_mal_episode(&self, video_id: &str) -> Option<(u32, u32)> {
+    pub(crate) async fn resolve_mal_episode(&self, video_id: &str) -> Option<(u32, u32)> {
         if let Some(rest) = video_id.strip_prefix("mal:") {
             let (id_s, ep_s) = rest.split_once(':')?;
             return Some((id_s.parse().ok()?, ep_s.parse().ok()?));

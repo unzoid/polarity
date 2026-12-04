@@ -115,9 +115,7 @@ html[data-os="mac"]:not([data-fullscreen]) .t3s[data-t3][data-t3] {
 /* The page behind, dimmed to the window's colour and softly blurred (dialog-backdrop). */
 :root .t3s-backdrop[data-t3][data-t3] {
   background: rgb(0 0 0 / 0.64);
-  -webkit-backdrop-filter: blur(4px);
-  backdrop-filter: blur(4px);
-  transition: opacity 200ms;
+  transition: opacity 160ms var(--ease-out);
 }
 :root[data-scheme="light"] .t3s-backdrop[data-t3][data-t3] {
   background: rgb(252 252 252 / 0.6);
@@ -906,9 +904,7 @@ html[data-os="mac"]:not([data-fullscreen]) .t3s[data-t3][data-t3] {
   box-shadow: none;
   cursor: pointer;
   outline: none;
-  transition:
-    background-color 200ms,
-    box-shadow 200ms;
+  transition: background-color 160ms;
 }
 :root .t3s[data-t3][data-t3] .switch::before {
   content: none;
@@ -930,13 +926,11 @@ html[data-os="mac"]:not([data-fullscreen]) .t3s[data-t3][data-t3] {
     0 1px 3px rgb(0 0 0 / 0.05),
     0 1px 2px -1px rgb(0 0 0 / 0.05);
   transform: none;
-  transform-origin: left;
+  transform-origin: left center;
   pointer-events: none;
   transition:
-    translate 0.15s,
-    border-radius 0.15s,
-    scale 0.1s 0.1s,
-    transform-origin 0.15s;
+    translate 0.15s var(--ease-out),
+    scale 0.12s var(--ease-out);
 }
 :root[data-scheme="light"] .t3s[data-t3][data-t3] .switch::after,
 :root .t3s[data-t3][data-t3] .switch:checked::after {
@@ -945,12 +939,11 @@ html[data-os="mac"]:not([data-fullscreen]) .t3s[data-t3][data-t3] {
 :root .t3s[data-t3][data-t3] .switch:checked::after {
   translate: 12px 0;
   transform: none;
-  transform-origin: right;
+  transform-origin: right center;
 }
 :root .t3s[data-t3][data-t3] .switch:not(:disabled):active::after {
   width: 14px;
   scale: 1.1 1;
-  border-radius: 16px / 17.6px;
 }
 :root .t3s[data-t3][data-t3] .switch:focus-visible {
   outline: none;
@@ -996,7 +989,6 @@ html[data-os="mac"]:not([data-fullscreen]) .t3s[data-t3][data-t3] {
   outline: none;
   transition:
     color 150ms,
-    box-shadow 150ms,
     background-color 150ms;
 }
 :root .t3s[data-t3][data-t3] .select-trigger:hover {
@@ -1125,9 +1117,7 @@ html[data-os="mac"]:not([data-fullscreen]) .t3s[data-t3][data-t3] {
   white-space: nowrap;
   cursor: pointer;
   transform: none;
-  transition:
-    box-shadow 150ms,
-    scale 150ms;
+  transition: scale 140ms var(--ease-out);
 }
 :root :is(.t3s, .t3s-alert)[data-t3][data-t3] .btn svg {
   flex: none;
@@ -1186,9 +1176,7 @@ html[data-os="mac"]:not([data-fullscreen]) .t3s[data-t3][data-t3] {
   z-index: calc(var(--z-modal) + 1);
   inset: 0;
   background: rgb(0 0 0 / 0.6);
-  -webkit-backdrop-filter: blur(4px);
-  backdrop-filter: blur(4px);
-  transition: opacity 200ms ease-in-out;
+  transition: opacity 160ms var(--ease-out);
 }
 :root[data-scheme="light"] .t3s-alert-backdrop {
   background: rgb(0 0 0 / 0.32);
@@ -1329,9 +1317,7 @@ html[data-os="mac"]:not([data-fullscreen]) .t3s[data-t3][data-t3] {
   border-radius: 999px;
   background: var(--t3-background);
   box-shadow: 0 1px 2px color-mix(in srgb, var(--t3-foreground) 12%, transparent);
-  transition:
-    transform 120ms ease,
-    box-shadow 120ms ease;
+  transition: transform 120ms ease;
 }
 :root .t3s[data-t3][data-t3] .slider-field .srcf-slider-thumb:hover {
   box-shadow: 0 1px 3px color-mix(in srgb, var(--t3-foreground) 20%, transparent);

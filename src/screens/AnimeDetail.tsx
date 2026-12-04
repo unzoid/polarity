@@ -2,7 +2,7 @@ import "../styles/anime.css";
 import "../styles/detail.css";
 import "../styles/title/episode-ratings.css";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { useCallback, useMemo, useRef, useState } from "react";
+import { startTransition, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useBackdropTrailer, usePageOnTop } from "../components/BackdropTrailer";
 import { useTrailerOpen } from "../components/Trailer";
 import { AnimeCharacters } from "../components/anime/AnimeCharacters";
@@ -15,6 +15,7 @@ import { AnimeRelated } from "../components/anime/AnimeRelated";
 import { Img } from "../components/Img";
 import { EmptyState } from "../components/ui/EmptyState";
 import { DetailPending } from "../components/title/HeroSkeleton";
+import { preloadPlayerNow } from "../components/PlayerLayer";
 import {
   type Anime,
   animeArt,
@@ -37,10 +38,10 @@ import {
   useLinkedImdbs,
   usePlayedZip,
 } from "../lib/anime";
-import { useMeta, useProgressOf } from "../lib/net";
+import { prefetchMeta, useMeta, useProgressOf } from "../lib/net";
 import { LIMIT_NOTICE, useTitleVerdict } from "../lib/catalog";
 import { usePrefs } from "../lib/settings";
-import { detailBackdropUrl, useFoldSnap, useFormFactor, usePageTogether } from "../lib/ui";
+import { detailBackdropUrl, sizedArt, useFoldSnap, useFormFactor, usePageTogether, whenIdle } from "../lib/ui";
 import { DetailSkeleton } from "../components/title/DetailSkeleton";
 import { DetailArt, DetailFade } from "../components/DetailArt";
 import { EdgeBlur } from "../components/EdgeBlur";
@@ -82,7 +83,20 @@ export function AnimeDetail({ id, preview, episode }: { id: number; preview?: Ca
   const shown: Card | undefined = anime ?? seasons?.find((s) => s.card.id === activeId)?.card ?? (activeId === id ? preview : loaded);
 
   const scroller = useRef<HTMLDivElement>(null);
-  useFoldSnap(scroller, !!shown && pageBackdrop);
+  // Defer below-the-fold franchise body and layout observers by 1 rAF + startTransition so hero paints on frame 0.
+  const [bodyReady, setBodyReady] = useState(false);
+  useEffect(() => {
+    setBodyReady(false);
+    let cancelled = false;
+    const raf = requestAnimationFrame(() => {
+      if (!cancelled) startTransition(() => setBodyReady(true));
+    });
+    return () => {
+      cancelled = true;
+      cancelAnimationFrame(raf);
+    };
+  }, [id]);
+  useFoldSnap(scroller, bodyReady && !!shown && pageBackdrop);
   // A phone's page scrolls as one, the art at its top (Detail.tsx).
   const phone = useFormFactor().form === "phone";
 
@@ -91,11 +105,21 @@ export function AnimeDetail({ id, preview, episode }: { id: number; preview?: Ca
   // art comes from its linked title, else the one it plays from (the lookup its hero and the Anime tab's
   // banner share, #371), worked out once everything has answered, so it's drawn once and the same wherever
   // the page was opened from (#339).
-  const linkedOf = useLinkedImdbs(found ? found.map((s) => s.card.id) : shown ? [shown.id] : []);
+  // Start ani.zip + stored IMDb link lookup on frame 0 in parallel with useAnime(id) to break the serial waterfall.
+  const linkedTargetIds = useMemo(() => (found ? found.map((s) => s.card.id) : [id]), [found, id]);
+  const linkedOf = useLinkedImdbs(linkedTargetIds);
+  const { data: earlyZip } = useAniZip(id, true);
+  const earlyImdb = linkedOf(id) ?? earlyZip?.mappings.imdb_id ?? undefined;
+  const earlyType = (opened?.format ?? preview?.format) === "MOVIE" ? "movie" : "series";
+  useEffect(() => {
+    if (earlyImdb?.startsWith("tt")) void prefetchMeta(earlyType, earlyImdb);
+  }, [earlyType, earlyImdb]);
+
   const [heroImdb, setHeroImdb] = useState<HeroImdb>();
   const separateFirst = separate && opened ? noSeasonBefore(opened) : undefined;
+  const foundCards = useMemo(() => found?.map((s) => s.card), [found]);
   const sourceOf = (played: HeroImdb | undefined) =>
-    pageArtSource({ separate, seasonsLoading, found: found?.map((s) => s.card), shown, active: activeId, separateFirst, linked: linkedOf, played });
+    pageArtSource({ separate, seasonsLoading, found: foundCards, shown, active: activeId, separateFirst, linked: linkedOf, played });
   const artEntry = sourceOf(undefined).first;
   // Asked only with the entry's relations (not a preview's card), so a split part borrows its prequel's record as its hero does.
   const asked = artEntry && "relations" in artEntry ? artEntry : undefined;
@@ -110,8 +134,21 @@ export function AnimeDetail({ id, preview, episode }: { id: number; preview?: Ca
   // A grouped page's top is the whole franchise's (#327): the base title's name, story and facts, the parts'
   // summary, and Play carrying on wherever you left off, the same on every tab.
   const { data: baseAnime } = useQuery({ ...animeQuery(base?.card.id ?? 0), enabled: !!base });
-  const linkedIds = found ? found.map((s) => linkedOf(s.card.id)).filter((x): x is string => !!x?.startsWith("tt")) : [];
-  const played = useProgressOf([...new Set(linkedIds)]);
+  const linkedRawIds: string[] = [];
+  if (found) {
+    const seen = new Set<string>();
+    for (const s of found) {
+      const imdbId = linkedOf(s.card.id);
+      if (imdbId?.startsWith("tt") && !seen.has(imdbId)) {
+        seen.add(imdbId);
+        linkedRawIds.push(imdbId);
+      }
+    }
+  }
+  const uniqueLinkedKey = linkedRawIds.join("\0");
+  // eslint-disable-next-line react-hooks/exhaustive-deps -- keyed by value so array identity stays stable until linkedOf resolves new IDs
+  const uniqueLinkedIds = useMemo(() => (uniqueLinkedKey ? uniqueLinkedKey.split("\0") : []), [uniqueLinkedKey]);
+  const played = useProgressOf(uniqueLinkedIds);
   const heroFranchise = useMemo((): HeroFranchise | undefined => {
     if (!found || !base) return undefined;
     const labels = distinctLabels(
@@ -130,6 +167,7 @@ export function AnimeDetail({ id, preview, episode }: { id: number; preview?: Ca
   // covers the whole franchise and its trailer is the base title's, so only on that entry.
   const root = useRef<HTMLDivElement>(null);
   const onTop = usePageOnTop(root);
+  useEffect(() => (onTop ? whenIdle(preloadPlayerNow, 1200) : undefined), [onTop]);
   const [sheets, setSheets] = useState(0);
   const onSheet = useCallback((open: boolean) => setSheets((n) => Math.max(0, n + (open ? 1 : -1))), []);
   const bigTrailer = !!useTrailerOpen();
@@ -169,8 +207,8 @@ export function AnimeDetail({ id, preview, episode }: { id: number; preview?: Ca
   const verdict = useTitleVerdict(limitSubject, !!meta || (!metaLoading && franchiseImdb !== undefined) || isError);
   // A grouped page's trailer is the base title's on every tab, as its top is (#327).
   const trailerId = found ? (firstKnown ? franchiseImdb : undefined) : firstEntry ? imdb : undefined;
-  const trailer = useBackdropTrailer(trailerId?.startsWith("tt") ? trailerId : undefined, {
-    active: onTop && verdict === "show",
+  const trailer = useBackdropTrailer(bodyReady && trailerId?.startsWith("tt") ? trailerId : undefined, {
+    active: bodyReady && onTop && verdict === "show",
     paused: sheets > 0 || bigTrailer,
     scroller,
   });
@@ -179,11 +217,42 @@ export function AnimeDetail({ id, preview, episode }: { id: number; preview?: Ca
   const together = usePageTogether(!!anime || isError);
   const darkHero = useDarkHero();
   const top = useRef<HTMLDivElement>(null);
-  useShowDarkHero(darkHero && onTop && !!shown && verdict === "show", top);
+  useShowDarkHero(darkHero && bodyReady && onTop && !!shown && verdict === "show", top);
+
+  const art = useMemo(() => {
+    if (!shown) return undefined;
+    const rawArt = franchiseArt({
+      imdb: franchiseImdb,
+      meta,
+      metaLoading,
+      first: animeArt(first ?? shown, firstZip),
+      firstLoading: !!first && firstZipPending,
+    });
+    return {
+      ...rawArt,
+      background: detailBackdropUrl(rawArt.background, phone) ?? rawArt.background,
+      blurBackground: sizedArt(rawArt.background, "w300") ?? rawArt.background,
+    };
+  }, [shown, franchiseImdb, meta, metaLoading, first, firstZip, firstZipPending, phone]);
+  const coverFallbacks = useMemo(
+    () =>
+      [
+        meta?.poster,
+        first?.coverImage.extraLarge,
+        first?.coverImage.large,
+        shown?.coverImage.extraLarge,
+        shown?.coverImage.large,
+      ].filter((u): u is string => !!u),
+    [meta?.poster, first?.coverImage.extraLarge, first?.coverImage.large, shown?.coverImage.extraLarge, shown?.coverImage.large],
+  );
+  const franchise = useMemo(
+    () => (seasons ? { seasons, active: activeId, select: setActiveId, loading: seasonsLoading, order: found && walk?.order } : undefined),
+    [seasons, activeId, seasonsLoading, found, walk?.order],
+  );
 
   if (verdict === "hide") return <EmptyState>{LIMIT_NOTICE}</EmptyState>;
   if (isError && !shown) return <EmptyState>Couldn't load this anime from AniList. Try again in a minute.</EmptyState>;
-  if (!shown || verdict === "wait")
+  if (!shown || !art || verdict === "wait")
     return phone ? (
       <div className="detail anime-detail" ref={together.ref} data-ready={together.state}>
         <DetailSkeleton />
@@ -192,23 +261,13 @@ export function AnimeDetail({ id, preview, episode }: { id: number; preview?: Ca
       <DetailPending />
     );
 
-  const rawArt = franchiseArt({ imdb: franchiseImdb, meta, metaLoading, first: animeArt(first ?? shown, firstZip), firstLoading: !!first && firstZipPending });
-  const art = { ...rawArt, background: detailBackdropUrl(rawArt.background, phone) ?? rawArt.background };
-  const coverFallbacks = [
-    meta?.poster,
-    first?.coverImage.extraLarge,
-    first?.coverImage.large,
-    shown.coverImage.extraLarge,
-    shown.coverImage.large,
-  ].filter((u): u is string => !!u);
-  const franchise = seasons && { seasons, active: activeId, select: setActiveId, loading: seasonsLoading, order: found && walk?.order };
   const pinnedBackdrop = !phone && pageBackdrop;
   const backdrop = (
     <DetailArt src={art.background}>
       <Img src={art.background} alt="" loading="eager" fetchPriority="high" className="detail-bg-sharp" />
       {trailer.node}
       {/* No backdrop (or it fails): the cover, blurred, rather than plain black. */}
-      <Img src={art.background} fallbacks={coverFallbacks} alt="" loading="eager" className="detail-bg-blur" />
+      {(bodyReady || !art.background) && <Img src={art.blurBackground} fallbacks={coverFallbacks} alt="" loading="eager" className="detail-bg-blur" />}
       {!pinnedBackdrop && <DetailFade />}
       <div className="detail-bg-scrim" />
     </DetailArt>
@@ -266,9 +325,9 @@ export function AnimeDetail({ id, preview, episode }: { id: number; preview?: Ca
       }
     >
       {phone && <DetailSkeleton />}
-      {phone && pageBackdrop && (
+      {phone && pageBackdrop && bodyReady && (
         <div className="detail-bg-ambient" aria-hidden>
-          <Img src={art.background} fallbacks={coverFallbacks} alt="" loading="eager" className="detail-bg-blur" />
+          <Img src={art.blurBackground} fallbacks={coverFallbacks} alt="" loading="eager" className="detail-bg-blur" />
         </div>
       )}
       {pinnedBackdrop && backdrop}
@@ -288,9 +347,9 @@ export function AnimeDetail({ id, preview, episode }: { id: number; preview?: Ca
             {hero}
           </>
         )}
-        {loaded && <Body anime={loaded} franchise={franchise} switching={!anime} onSheet={onSheet} episode={episode} />}
+        {bodyReady && loaded && <Body anime={loaded} franchise={franchise} switching={!anime} onSheet={onSheet} episode={episode} />}
       </div>
-      {pinnedBackdrop && <EdgeBlur className="detail-fold" />}
+      {pinnedBackdrop && bodyReady && <EdgeBlur className="detail-fold" />}
     </div>
   );
 }

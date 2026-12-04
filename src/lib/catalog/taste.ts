@@ -1,4 +1,4 @@
-import { useQueryClient } from "@tanstack/react-query";
+import { type QueryClient, useQueryClient } from "@tanstack/react-query";
 import { useMemo } from "react";
 import { storeLocal } from "../errors";
 import { useHiddenIds } from "../library/hiddenTitles";
@@ -49,7 +49,38 @@ const IMPRESSION_KEY = "polar.taste.impressions";
 const IMPRESSION_MAX = 200;
 const IMPRESSION_HALF_LIFE_DAYS = 21;
 
-const normGenre = (g: string) => g.trim().toLowerCase();
+const GENRE_NORM_CACHE = new Map<string, string>();
+function normGenre(g: string): string {
+  const cached = GENRE_NORM_CACHE.get(g);
+  if (cached !== undefined) return cached;
+  const norm = g.trim().toLowerCase();
+  if (GENRE_NORM_CACHE.size < 256) GENRE_NORM_CACHE.set(g, norm);
+  return norm;
+}
+
+const RELEASE_YEAR_RE = /\b(19\d{2}|20\d{2})\b/;
+function parseReleaseYear(releaseInfo: string | undefined): number {
+  if (!releaseInfo) return Number.NaN;
+  // Fast path: 99% of releaseInfo starts with a 4-digit year ("2024", "2020-2024").
+  if (releaseInfo.length >= 4) {
+    const c0 = releaseInfo.charCodeAt(0);
+    const c1 = releaseInfo.charCodeAt(1);
+    const c2 = releaseInfo.charCodeAt(2);
+    const c3 = releaseInfo.charCodeAt(3);
+    if (
+      ((c0 === 49 && c1 === 57) || (c0 === 50 && c1 === 48)) &&
+      c2 >= 48 &&
+      c2 <= 57 &&
+      c3 >= 48 &&
+      c3 <= 57 &&
+      (releaseInfo.length === 4 || releaseInfo.charCodeAt(4) < 48 || releaseInfo.charCodeAt(4) > 57)
+    ) {
+      return (c0 - 48) * 1000 + (c1 - 48) * 100 + (c2 - 48) * 10 + (c3 - 48);
+    }
+  }
+  const m = RELEASE_YEAR_RE.exec(releaseInfo);
+  return m ? Number(m[1]) : Number.NaN;
+}
 
 function wallClockDecay(updatedAt: number, now: number, halfLifeDays: number, floor: number): number {
   if (!Number.isFinite(updatedAt) || updatedAt <= 0) return 0.7;
@@ -97,9 +128,7 @@ export function buildTasteProfile(input: {
     }
   }
 
-  const sortedHistory = [...byTitle.values()].sort((a, b) => b.latest.updatedAt - a.latest.updatedAt);
-  sortedHistory.forEach(({ latest: p, episodes, anyFinished }) => {
-    if (seen.has(p.metaId)) return;
+  for (const { latest: p, episodes, anyFinished } of byTitle.values()) {
     seen.add(p.metaId);
     const decay = wallClockDecay(p.updatedAt, now, HISTORY_HALF_LIFE_DAYS, 0.25);
     const frac = p.duration > 0 ? p.position / p.duration : 0;
@@ -119,30 +148,36 @@ export function buildTasteProfile(input: {
     const w = baseWeight * decay;
     addType(p.type, w);
     const gs = input.genresOf(p.metaId);
-    if (!gs?.length) return;
+    if (!gs?.length) continue;
     sampleSize++;
-    for (const g of gs) {
-      const k = normGenre(g);
+    for (let i = 0; i < gs.length; i++) {
+      const k = normGenre(gs[i]);
       raw.set(k, (raw.get(k) ?? 0) + w);
     }
-  });
+  }
 
   // Saved titles not yet in watch history: softer positive signal with wall-clock decay.
-  const sortedLibrary = [...input.library].sort((a, b) => b.addedAt - a.addedAt);
-  sortedLibrary.forEach((l) => {
-    if (seen.has(l.id)) return;
+  // Deduplicate by id keeping the newest addedAt in O(N) without sorting.
+  const libById = new Map<string, LibraryItem>();
+  for (let i = 0; i < input.library.length; i++) {
+    const l = input.library[i];
+    if (seen.has(l.id)) continue;
+    const prev = libById.get(l.id);
+    if (!prev || l.addedAt > prev.addedAt) libById.set(l.id, l);
+  }
+  for (const l of libById.values()) {
     seen.add(l.id);
     const decay = wallClockDecay(l.addedAt, now, HISTORY_HALF_LIFE_DAYS * 1.5, 0.35);
     const w = 1.25 * decay;
     addType(l.type, w);
     const gs = input.genresOf(l.id);
-    if (!gs?.length) return;
+    if (!gs?.length) continue;
     sampleSize++;
-    for (const g of gs) {
-      const k = normGenre(g);
+    for (let i = 0; i < gs.length; i++) {
+      const k = normGenre(gs[i]);
       raw.set(k, (raw.get(k) ?? 0) + w);
     }
-  });
+  }
 
   // Hidden titles: negative signal so dismissed genres sink naturally.
   if (input.hidden?.size) {
@@ -254,16 +289,23 @@ export const resetSessionIntent = () => {
   currentSession = {};
 };
 
-function sessionBonus(item: MetaPreview, session?: SessionIntent): number {
+function sessionBonus(item: MetaPreview, session?: SessionIntent, sessionGenreNorm?: string): number {
   if (!session) return 0;
   let score = 0;
   if (session.mediaType && item.type === session.mediaType) score += 0.25;
-  if (session.genre && item.genres?.some((g) => normGenre(g) === normGenre(session.genre!))) score += 0.45;
-  if (session.era) {
-    const y = Number(item.releaseInfo?.match(/\b(19\d{2}|20\d{2})\b/)?.[1]);
-    if (Number.isFinite(y) && y >= session.era[0] && y <= session.era[1]) score += 0.3;
+  if (sessionGenreNorm && item.genres?.length) {
+    for (let i = 0; i < item.genres.length; i++) {
+      if (normGenre(item.genres[i]) === sessionGenreNorm) {
+        score += 0.45;
+        break;
+      }
+    }
   }
-  return Math.min(1, score);
+  if (session.era) {
+    const y = parseReleaseYear(item.releaseInfo);
+    if (y >= session.era[0] && y <= session.era[1]) score += 0.3;
+  }
+  return score > 1 ? 1 : score;
 }
 
 /** Genre affinity score for a shelf (`type`, `genre`), combining personal taste with daily variety and session intent. */
@@ -286,6 +328,31 @@ export function tasteGenreRank(
   return -affinity * 0.65 + noise * 0.35 - sessionLift;
 }
 
+function scoreCandidateFast(
+  item: MetaPreview,
+  taste: TasteProfile | undefined,
+  session: SessionIntent | undefined,
+  sessionGenreNorm: string | undefined,
+  impressions: ReadonlyMap<string, ImpressionEntry> | undefined,
+  now: number,
+): number {
+  const rating = item.imdbRating ? Number.parseFloat(item.imdbRating) : Number.NaN;
+  const ratingScore = Number.isFinite(rating) ? Math.max(0, (rating - 5.5) / 4.5) : 0.35;
+  const artBonus = (item.background ? 0.15 : 0) + (item.poster ? 0.1 : 0);
+  const fatigue = impressions?.size ? impressionPenalty(item.id, impressions, now) : 0;
+  const sess = session ? sessionBonus(item, session, sessionGenreNorm) : 0;
+  const genres = item.genres;
+  if (!taste || taste.sampleSize === 0 || !genres?.length) {
+    return ratingScore + artBonus + sess * 0.35 - fatigue;
+  }
+  let genreSum = 0;
+  for (let i = 0; i < genres.length; i++) genreSum += taste.genres.get(normGenre(genres[i])) ?? 0;
+  const genreAvg = genreSum / genres.length;
+  const longTerm = ratingScore * 0.55 + (genreAvg + taste.typeBias[item.type]) * 0.45;
+  const blended = session ? longTerm * 0.65 + sess * 0.35 : longTerm;
+  return blended + artBonus - fatigue;
+}
+
 /** Score a candidate title for "Surprise Me / Pick for Me" and Steerable Discover. */
 export function scoreCandidate(
   item: MetaPreview,
@@ -294,18 +361,7 @@ export function scoreCandidate(
   impressions?: ReadonlyMap<string, ImpressionEntry>,
   now = Date.now(),
 ): number {
-  const rating = Number.parseFloat(item.imdbRating ?? "");
-  const ratingScore = Number.isFinite(rating) ? Math.max(0, (rating - 5.5) / 4.5) : 0.35;
-  const artBonus = (item.background ? 0.15 : 0) + (item.poster ? 0.1 : 0);
-  const fatigue = impressionPenalty(item.id, impressions, now);
-  const sess = sessionBonus(item, session);
-  if (!taste || taste.sampleSize === 0 || !item.genres?.length) {
-    return ratingScore + artBonus + sess * 0.35 - fatigue;
-  }
-  const genreAvg = item.genres.reduce((acc, g) => acc + (taste.genres.get(normGenre(g)) ?? 0), 0) / item.genres.length;
-  const longTerm = ratingScore * 0.55 + (genreAvg + taste.typeBias[item.type]) * 0.45;
-  const blended = session ? longTerm * 0.65 + sess * 0.35 : longTerm;
-  return blended + artBonus - fatigue;
+  return scoreCandidateFast(item, taste, session, session?.genre ? normGenre(session.genre) : undefined, impressions, now);
 }
 
 /**
@@ -320,20 +376,90 @@ export function pickForMe(
   opts?: { session?: SessionIntent; impressions?: ReadonlyMap<string, ImpressionEntry>; now?: number },
 ): MetaPreview | undefined {
   const seen = new Set<string>();
-  const fresh = candidates.filter((m) => !exclude.has(m.id) && !seen.has(m.id) && seen.add(m.id));
-  const pool = fresh.length ? fresh : candidates.filter((m) => !seen.has(m.id) && seen.add(m.id));
+  const fresh: MetaPreview[] = [];
+  for (let i = 0; i < candidates.length; i++) {
+    const m = candidates[i];
+    if (!exclude.has(m.id) && !seen.has(m.id)) {
+      seen.add(m.id);
+      fresh.push(m);
+    }
+  }
+  let pool = fresh;
+  if (!pool.length) {
+    pool = [];
+    for (let i = 0; i < candidates.length; i++) {
+      const m = candidates[i];
+      if (!seen.has(m.id)) {
+        seen.add(m.id);
+        pool.push(m);
+      }
+    }
+  }
   if (!pool.length) return undefined;
-  const ranked = [...pool].sort(
-    (a, b) => scoreCandidate(b, taste, opts?.session, opts?.impressions, opts?.now) - scoreCandidate(a, taste, opts?.session, opts?.impressions, opts?.now),
-  );
-  const topN = Math.min(ranked.length, Math.max(3, Math.ceil(ranked.length * 0.35)));
+  const now = opts?.now ?? Date.now();
+  const session = opts?.session;
+  const sessionGenreNorm = session?.genre ? normGenre(session.genre) : undefined;
+  const impressions = opts?.impressions;
+  // Schwartzian transform: score each candidate once O(N) instead of O(N log N) comparator recomputes.
+  const scored = new Array<{ item: MetaPreview; score: number }>(pool.length);
+  for (let i = 0; i < pool.length; i++) {
+    const item = pool[i];
+    scored[i] = { item, score: scoreCandidateFast(item, taste, session, sessionGenreNorm, impressions, now) };
+  }
+  scored.sort((a, b) => b.score - a.score);
+  const topN = Math.min(scored.length, Math.max(3, Math.ceil(scored.length * 0.35)));
   const idx = Math.min(topN - 1, Math.floor(rand() * topN));
-  return ranked[idx];
+  return scored[idx].item;
+}
+
+interface TasteMemo {
+  byId: Map<string, string[]>;
+  version: number;
+  history: readonly Progress[] | undefined;
+  library: readonly LibraryItem[] | undefined;
+  hidden: ReadonlySet<string> | undefined;
+  builtVersion: number;
+  profile: TasteProfile;
+}
+
+const tasteCache = new WeakMap<QueryClient, TasteMemo>();
+
+function recordGenres(byId: Map<string, string[]>, root: unknown, data: unknown): boolean {
+  let added = false;
+  const add = (m?: { id?: string; genres?: string[] }) => {
+    if (m?.id && m.genres?.length && !byId.has(m.id)) {
+      byId.set(m.id, m.genres);
+      added = true;
+    }
+  };
+  if (root === "meta") add(data as Meta);
+  else if (root === "catalog" || root === "featured" || root === "recommend") {
+    if (Array.isArray(data)) for (let i = 0; i < data.length; i++) add(data[i] as MetaPreview);
+  }
+  return added;
+}
+
+function getTasteMemo(qc: QueryClient): TasteMemo {
+  let memo = tasteCache.get(qc);
+  if (memo) return memo;
+  const byId = new Map<string, string[]>();
+  for (const q of qc.getQueryCache().getAll()) {
+    if (q.state.data) recordGenres(byId, q.queryKey[0], q.state.data);
+  }
+  memo = { byId, version: 0, history: undefined, library: undefined, hidden: undefined, builtVersion: -1, profile: EMPTY_TASTE };
+  tasteCache.set(qc, memo);
+  qc.getQueryCache().subscribe((e) => {
+    if ((e.type === "added" || (e.type === "updated" && e.action.type === "success")) && e.query.state.data) {
+      if (recordGenres(memo!.byId, e.query.queryKey[0], e.query.state.data)) memo!.version++;
+    }
+  });
+  return memo;
 }
 
 /**
  * Builds the profile's local taste model from watch history, saved titles, hidden titles, and any
  * genres already in the React Query cache (metas, catalogs, featured, recommendations).
+ * Shares an incrementally maintained genre index + memoized TasteProfile per QueryClient across Home and Discover.
  */
 export function useTasteProfile(): TasteProfile {
   const qc = useQueryClient();
@@ -343,24 +469,26 @@ export function useTasteProfile(): TasteProfile {
 
   return useMemo(() => {
     if (!history?.length && !library?.length && !hidden.size) return EMPTY_TASTE;
-    const byId = new Map<string, string[]>();
-    const record = (m?: { id?: string; genres?: string[] }) => {
-      if (m?.id && m.genres?.length && !byId.has(m.id)) byId.set(m.id, m.genres);
-    };
-    for (const q of qc.getQueryCache().getAll()) {
-      const root = q.queryKey[0];
-      const data = q.state.data;
-      if (!data) continue;
-      if (root === "meta") record(data as Meta);
-      else if (root === "catalog" || root === "featured" || root === "recommend") {
-        if (Array.isArray(data)) for (const item of data as MetaPreview[]) record(item);
-      }
+    const memo = getTasteMemo(qc);
+    if (
+      memo.history === history &&
+      memo.library === library &&
+      memo.hidden === hidden &&
+      memo.builtVersion === memo.version
+    ) {
+      return memo.profile;
     }
-    return buildTasteProfile({
+    const profile = buildTasteProfile({
       history: history ?? [],
       library: library ?? [],
       hidden,
-      genresOf: (id) => byId.get(id),
+      genresOf: (id) => memo.byId.get(id),
     });
+    memo.history = history;
+    memo.library = library;
+    memo.hidden = hidden;
+    memo.builtVersion = memo.version;
+    memo.profile = profile;
+    return profile;
   }, [qc, history, library, hidden]);
 }

@@ -1,9 +1,8 @@
-import { useEffect, useRef, useState, type CSSProperties } from "react";
+import { memo, useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
 import logo from "../assets/polarity-white.png";
-import { EdgeBlur } from "../components/EdgeBlur";
 import { Tip } from "../components/ui/Tooltip";
 import { WindowControls } from "../components/WindowControls";
-import { setSearchText, useSearchActivity, useSearchText } from "../lib/catalog";
+import { addRecentSearch, clearSearchPivot, setSearchText, useSearchActivity, useSearchPivot, useSearchText } from "../lib/catalog";
 import { useSettings } from "../lib/net";
 import { useRouter, type Entry } from "../lib/router";
 import { shortcutText, usePrefs } from "../lib/settings";
@@ -28,17 +27,25 @@ type Link = { id: string; label: string; current: boolean; go: () => void };
  * you're on in a soft pill), then search, Downloads, the bell and your profile. Clear over the page's top; once
  * the page scrolls under it, it takes the page's colour (`--c`, set by DeskApp).
  */
-export function NavBar({ root, pages, homeView, onHomeView, z }: { root: Entry; pages: Entry[]; homeView: HomeView; onHomeView: (v: HomeView) => void; z: number }) {
+export const NavBar = memo(function NavBar({ root, pages, homeView, onHomeView, z }: { root: Entry; pages: Entry[]; homeView: HomeView; onHomeView: (v: HomeView) => void; z: number }) {
   const { tab, backTo } = useRouter();
   const { animeEnabled } = usePrefs();
   const { data: settings } = useSettings();
   const at = root.route.name;
   const toRoot = () => pages.length > 1 && backTo(root.key);
   const home = (view: HomeView) => {
+    const sameView =
+      at === "home" &&
+      pages.length === 1 &&
+      homeView.kind === view.kind &&
+      (view.kind === "all" || (homeView.kind === "type" && view.kind === "type" && homeView.type === view.type));
+    if (sameView) {
+      document.querySelector<HTMLElement>(".dk-tab-page[data-active='true'] .dk-scroll")?.scrollTo({ top: 0, behavior: "smooth" });
+      return;
+    }
     onHomeView(view);
     if (at !== "home") tab({ name: "home" });
     else toRoot();
-    if (at === "home" && pages.length === 1) document.querySelector<HTMLElement>(".dk-tab-page[data-active='true'] .dk-scroll")?.scrollTo({ top: 0 });
   };
   const section = (name: "anime" | "library" | "calendar") => (at === name ? toRoot() : tab({ name }));
   const topPage = pages[pages.length - 1];
@@ -67,7 +74,7 @@ export function NavBar({ root, pages, homeView, onHomeView, z }: { root: Entry; 
   ];
   return (
     <header className="dk-nav" style={{ zIndex: z } as CSSProperties} data-tauri-drag-region>
-      <EdgeBlur className="dk-nav-blur" edge="top" layers={6} step={3} curve={1.25} />
+      <div className="dk-nav-blur" aria-hidden />
       <div className="dk-nav-bg" aria-hidden />
       <button type="button" className="dk-nav-logo" aria-label="Polarity, Home" onClick={() => home({ kind: "all" })}>
         <img src={logo} alt="" draggable={false} />
@@ -90,7 +97,7 @@ export function NavBar({ root, pages, homeView, onHomeView, z }: { root: Entry; 
       </div>
     </header>
   );
-}
+});
 
 /**
  * Netflix's search in the bar: a magnifier that opens into a field. Typing shows the Search page; clearing it, or
@@ -98,15 +105,20 @@ export function NavBar({ root, pages, homeView, onHomeView, z }: { root: Entry; 
  */
 function NavSearch({ onSearch }: { onSearch: boolean }) {
   const text = useSearchText();
+  const pivot = useSearchPivot();
   const activity = useSearchActivity();
   const { data: settings } = useSettings();
-  const [sp1, sp2, sp3] = accentSpectrum(settings ? resolveAccent(settings) : "#5E5CE6");
+  const accent = settings ? resolveAccent(settings) : "#5E5CE6";
+  const spectrumStyle = useMemo(() => {
+    const [sp1, sp2, sp3] = accentSpectrum(accent);
+    return { "--sp-1": sp1, "--sp-2": sp2, "--sp-3": sp3 } as CSSProperties;
+  }, [accent]);
   const { tab } = useRouter();
   const input = useRef<HTMLInputElement>(null);
   const wrap = useRef<HTMLDivElement>(null);
-  const [open, setOpen] = useState(onSearch || !!text);
-  const shown = open || onSearch || !!text;
-  const hasQuery = shown && !!text.trim();
+  const [open, setOpen] = useState(onSearch || !!text || !!pivot);
+  const shown = open || onSearch || !!text || !!pivot;
+  const hasQuery = shown && (!!text.trim() || !!pivot);
   const phase = hasQuery ? activity.phase : "idle";
   const showDoneRing = phase === "settled" && activity.doneSeq > 0;
   useEffect(() => {
@@ -121,25 +133,29 @@ function NavSearch({ onSearch }: { onSearch: boolean }) {
     if (onSearch) {
       setOpen(true);
       input.current?.focus({ preventScroll: true });
-    } else if (!text) {
+    } else if (!text && !pivot) {
       setOpen(false);
     }
-  }, [onSearch, text]);
+  }, [onSearch, text, pivot]);
   const leave = () => {
     setSearchText("");
+    clearSearchPivot();
     setOpen(false);
     input.current?.blur();
     if (onSearch) tab({ name: "home" });
   };
+  const placeholder = pivot?.anchorTitle
+    ? `Refine like ${pivot.anchorTitle}…`
+    : "Titles, vibes, or describe a plot…";
   return (
     <div
       ref={wrap}
       className="dk-nav-search"
       data-open={shown || undefined}
       data-phase={phase !== "idle" ? phase : undefined}
-      style={{ "--sp-1": sp1, "--sp-2": sp2, "--sp-3": sp3 } as CSSProperties}
+      style={spectrumStyle}
     >
-      <span className="dk-search-beam" aria-hidden />
+      {phase === "searching" && <span className="dk-search-beam" aria-hidden />}
       {showDoneRing && (
         <span key={activity.doneSeq} className="dk-search-done-ring" aria-hidden />
       )}
@@ -168,7 +184,7 @@ function NavSearch({ onSearch }: { onSearch: boolean }) {
         aria-label="Search"
         autoComplete="off"
         spellCheck={false}
-        placeholder="Titles, vibes, or describe a plot…"
+        placeholder={placeholder}
         tabIndex={shown ? 0 : -1}
         value={text}
         onChange={(e) => {
@@ -176,22 +192,33 @@ function NavSearch({ onSearch }: { onSearch: boolean }) {
           if (e.target.value.trim() && !onSearch) tab({ name: "search" });
         }}
         onBlur={(e) => {
-          if (!text && !onSearch && !wrap.current?.contains(e.relatedTarget as Node | null)) setOpen(false);
+          if (!text && !pivot && !onSearch && !wrap.current?.contains(e.relatedTarget as Node | null)) setOpen(false);
         }}
         onKeyDown={(e) => {
+          if (e.key === "Enter") {
+            const q = text.trim();
+            if (q) addRecentSearch(q);
+            const firstHit = document.querySelector<HTMLElement>(".dk-search .dk-poster, .dk-search .dk-search-person");
+            if (firstHit) {
+              e.preventDefault();
+              firstHit.focus();
+            }
+            return;
+          }
           if (e.key !== "Escape") return;
           e.preventDefault();
           if (text) setSearchText("");
+          else if (pivot) clearSearchPivot();
           else leave();
         }}
       />
-      <Tip content="Close search" shortcut="Esc" side="bottom" disabled={!(shown && (!!text || onSearch))}>
+      <Tip content="Close search" shortcut="Esc" side="bottom" disabled={!(shown && (!!text || !!pivot || onSearch))}>
         <button
           type="button"
           className="dk-nav-search-clear"
           aria-label="Close search"
-          tabIndex={shown && (text || onSearch) ? 0 : -1}
-          data-visible={shown && (!!text || onSearch) ? "" : undefined}
+          tabIndex={shown && (text || pivot || onSearch) ? 0 : -1}
+          data-visible={shown && (!!text || !!pivot || onSearch) ? "" : undefined}
           onPointerDown={(e) => e.preventDefault()}
           onClick={leave}
         >

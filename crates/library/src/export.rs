@@ -8,6 +8,8 @@
 //! written, and a picture is kept only as a plain web address (no query, fragment or sign-in
 //! part), so neither file carries add-on links, stream links or tokens.
 
+use std::fmt::Write as _;
+
 use serde::{Deserialize, Serialize};
 
 use crate::{AnimeLink, LibraryItem, Progress, Space};
@@ -129,17 +131,25 @@ impl From<ExportProgress> for Progress {
 /// Every progress entry, newest first.
 fn progress_newest_first(space: &Space) -> Vec<&Progress> {
     let mut all: Vec<&Progress> = space.progress.values().collect();
-    all.sort_by(|a, b| b.updated_at.cmp(&a.updated_at).then_with(|| a.video_id.cmp(&b.video_id)));
+    all.sort_unstable_by(|a, b| b.updated_at.cmp(&a.updated_at).then_with(|| a.video_id.cmp(&b.video_id)));
     all
 }
 
 impl Export {
     /// The document for `space` at `at` (ms), with the playlists the front end keeps.
     pub fn of(space: &Space, playlists: Vec<ExportPlaylist>, at: u64) -> Export {
-        let library = space
-            .library_list()
+        let mut lib_refs: Vec<&LibraryItem> = space.library.values().collect();
+        lib_refs.sort_unstable_by(|a, b| b.added_at.cmp(&a.added_at).then_with(|| a.id.cmp(&b.id)));
+        let library = lib_refs
             .into_iter()
-            .map(|item| LibraryItem { poster: clean_image(item.poster), ..item })
+            .map(|item| LibraryItem {
+                id: item.id.clone(),
+                ty: item.ty.clone(),
+                name: item.name.clone(),
+                poster: clean_image(item.poster.clone()),
+                added_at: item.added_at,
+                updated_at: item.updated_at,
+            })
             .collect();
         let playlists = playlists
             .into_iter()
@@ -161,18 +171,33 @@ impl Export {
 
     /// Reads a document back; fails on another app's file or a newer version.
     pub fn read(json: &str) -> Result<Export, String> {
-        let value: serde_json::Value = serde_json::from_str(json).map_err(|_| "This isn't a JSON file.".to_owned())?;
-        if value.get("app").and_then(|a| a.as_str()) != Some(EXPORT_APP) {
-            return Err("This isn't a Polarity export.".into());
-        }
-        match value.get("version").and_then(|v| v.as_u64()) {
-            Some(v) if v > EXPORT_VERSION as u64 => {
-                return Err("This export is from a newer version of Polarity.".into());
+        // Fast single-pass typed parse on valid exports (zero `serde_json::Value` DOM allocation).
+        match serde_json::from_str::<Export>(json) {
+            Ok(doc) => {
+                if doc.app != EXPORT_APP {
+                    return Err("This isn't a Polarity export.".into());
+                }
+                if doc.version > EXPORT_VERSION {
+                    return Err("This export is from a newer version of Polarity.".into());
+                }
+                Ok(doc)
             }
-            Some(_) => {}
-            None => return Err("This export has no version.".into()),
+            Err(parse_err) => {
+                // Error path: classify why it failed (not JSON, wrong app, newer version, missing version).
+                let value: serde_json::Value =
+                    serde_json::from_str(json).map_err(|_| "This isn't a JSON file.".to_owned())?;
+                if value.get("app").and_then(|a| a.as_str()) != Some(EXPORT_APP) {
+                    return Err("This isn't a Polarity export.".into());
+                }
+                match value.get("version").and_then(|v| v.as_u64()) {
+                    Some(v) if v > EXPORT_VERSION as u64 => {
+                        Err("This export is from a newer version of Polarity.".into())
+                    }
+                    Some(_) => Err(format!("This export can't be read: {parse_err}")),
+                    None => Err("This export has no version.".into()),
+                }
+            }
         }
-        serde_json::from_value(value).map_err(|e| format!("This export can't be read: {e}"))
     }
 
     /// Adds the document to `space`: links first, so titles land under the ids they lead to.
@@ -187,47 +212,84 @@ impl Export {
 
 /// The watch history as CSV: one row per progress entry, newest first. "Watched on" is UTC.
 pub fn history_csv(space: &Space) -> String {
-    let mut out = String::from("Title,Type,Season,Episode,Episode title,Watched on (UTC),Progress\r\n");
-    for p in progress_newest_first(space) {
+    let entries = progress_newest_first(space);
+    let mut out = String::with_capacity(64 + entries.len() * 88);
+    out.push_str("Title,Type,Season,Episode,Episode title,Watched on (UTC),Progress\r\n");
+    for p in entries {
         let ty = match p.ty.as_str() {
             "movie" => "Movie",
             "series" => "Series",
             other => other,
         };
-        let number = |n: Option<u32>| n.map(|n| n.to_string()).unwrap_or_default();
-        let percent = format!("{}%", (p.fraction() * 100.0).round() as u32);
-        let row = [
-            p.name.as_str(),
-            ty,
-            &number(p.season),
-            &number(p.episode),
-            p.episode_title.as_deref().unwrap_or_default(),
-            &utc_minute(p.updated_at),
-            &percent,
-        ];
-        out.push_str(&row.iter().map(|c| csv_cell(c)).collect::<Vec<_>>().join(","));
-        out.push_str("\r\n");
+        write_csv_cell(&mut out, &p.name);
+        out.push(',');
+        write_csv_cell(&mut out, ty);
+        out.push(',');
+        if let Some(s) = p.season {
+            let _ = write!(out, "{s}");
+        }
+        out.push(',');
+        if let Some(e) = p.episode {
+            let _ = write!(out, "{e}");
+        }
+        out.push(',');
+        if let Some(title) = p.episode_title.as_deref() {
+            write_csv_cell(&mut out, title);
+        }
+        out.push(',');
+        write_utc_minute(&mut out, p.updated_at);
+        out.push(',');
+        let pct = (p.fraction() * 100.0).round() as u32;
+        let _ = write!(out, "{pct}%\r\n");
     }
     out
+}
+
+/// Appends one CSV cell directly to `out` without intermediate `String` allocations.
+fn write_csv_cell(out: &mut String, text: &str) {
+    let formula = matches!(text.as_bytes().first(), Some(b'=' | b'+' | b'-' | b'@' | b'\t' | b'\r'));
+    let quote = text.bytes().any(|b| matches!(b, b',' | b'"' | b'\n' | b'\r'));
+    if !quote {
+        if formula {
+            out.push('\'');
+        }
+        out.push_str(text);
+        return;
+    }
+    out.push('"');
+    if formula {
+        out.push('\'');
+    }
+    let mut rest = text;
+    while let Some(pos) = rest.find('"') {
+        out.push_str(&rest[..pos]);
+        out.push_str("\"\"");
+        rest = &rest[pos + 1..];
+    }
+    out.push_str(rest);
+    out.push('"');
 }
 
 /// One CSV cell: quoted when it holds a comma, quote or line break, and a leading `=`, `+`,
 /// `-`, `@`, tab or carriage return made plain text (a `'` before it) so a spreadsheet
 /// doesn't read it as a formula.
 pub fn csv_cell(text: &str) -> String {
-    let text = if text.starts_with(['=', '+', '-', '@', '\t', '\r']) { format!("'{text}") } else { text.to_owned() };
-    if text.contains([',', '"', '\n', '\r']) {
-        format!("\"{}\"", text.replace('"', "\"\""))
-    } else {
-        text
-    }
+    let mut out = String::with_capacity(text.len() + 4);
+    write_csv_cell(&mut out, text);
+    out
+}
+
+fn write_utc_minute(out: &mut String, ms: u64) {
+    let (y, m, d) = civil_date(ms / 86_400_000);
+    let minutes = (ms / 60_000) % 1440;
+    let _ = write!(out, "{y:04}-{m:02}-{d:02} {:02}:{:02}", minutes / 60, minutes % 60);
 }
 
 /// `2026-11-14 09:05` for a time in ms since 1970, UTC.
 pub fn utc_minute(ms: u64) -> String {
-    let (y, m, d) = civil_date(ms / 86_400_000);
-    let minutes = (ms / 60_000) % 1440;
-    format!("{y:04}-{m:02}-{d:02} {:02}:{:02}", minutes / 60, minutes % 60)
+    let mut out = String::with_capacity(16);
+    write_utc_minute(&mut out, ms);
+    out
 }
 
 /// `2026-11-14` for a time in ms since 1970, UTC: what export file names carry.

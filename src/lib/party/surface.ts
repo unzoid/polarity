@@ -49,8 +49,23 @@ export function usePartySurface() {
   return useSyncExternalStore(onPartySurface, getPartySurface);
 }
 
+const surfaceSnapshots = new Map<PartySurface, () => boolean>();
+function snapshotForSurface(surface: PartySurface): () => boolean {
+  let snap = surfaceSnapshots.get(surface);
+  if (!snap) {
+    snap = () => current === surface;
+    surfaceSnapshots.set(surface, snap);
+  }
+  return snap;
+}
+
+/** True only while `surface` is open; unrelated surfaces opening or closing never re-render this hook. */
+export function usePartySurfaceIs(surface: PartySurface): boolean {
+  return useSyncExternalStore(onPartySurface, snapshotForSurface(surface));
+}
+
 // The two that predate the rule keep their names.
 export const setJoinPartyOpen = (open: boolean) => (open ? openPartySurface("join") : closePartySurface("join"));
-export const useJoinPartyOpen = () => usePartySurface() === "join";
+export const useJoinPartyOpen = () => usePartySurfaceIs("join");
 export const setPartyMenuOpen = (open: boolean) => (open ? openPartySurface("menu") : closePartySurface("menu"));
-export const usePartyMenuOpen = () => usePartySurface() === "menu";
+export const usePartyMenuOpen = () => usePartySurfaceIs("menu");

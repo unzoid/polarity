@@ -63,23 +63,20 @@
     grid-template-columns: 60px minmax(0, 1fr);
   }
 }
-/* Opening: the window settles up out of a slight blur, as Family's trays arrive. */
+/* Opening: the window settles up crisply via composited opacity + transform. */
 :root:not([data-form="phone"]) .t3s[data-family] {
   transition:
-    opacity 200ms var(--fd-ease),
-    transform 260ms var(--fd-ease),
-    filter 200ms var(--fd-ease);
+    opacity 160ms var(--fd-ease),
+    transform 200ms var(--fd-ease);
 }
 :root:not([data-form="phone"]) .t3s[data-family][data-starting-style] {
   opacity: 0;
-  transform: translateY(14px) scale(0.97);
-  filter: blur(6px);
+  transform: translateY(10px) scale(0.97);
 }
 :root:not([data-form="phone"]) .t3s[data-family][data-ending-style] {
   opacity: 0;
   transform: scale(0.98);
-  filter: blur(4px);
-  transition-duration: 140ms;
+  transition-duration: 110ms;
 }
 
 /* --- Sidebar ------------------------------------------------------------- */
@@ -173,14 +170,6 @@
 :root:not([data-form="phone"]) .t3s[data-family] .t3s-nav-item[data-active="true"] > svg {
   color: var(--accent);
 }
-.t3s-nav-item > .t3s-nav-pill {
-  position: absolute;
-  inset: 0;
-  z-index: -1;
-  border-radius: inherit;
-  corner-shape: inherit;
-  background: var(--fd-fill-hover);
-}
 :root:not([data-form="phone"]) .t3s[data-family] .t3s-nav-item:focus-visible {
   outline: 2px solid var(--accent);
   outline-offset: 1px;
@@ -232,9 +221,6 @@
   padding: 22px 20px 10px 36px;
   border-bottom: 0;
 }
-:root:not([data-form="phone"]) .t3s[data-family] .t3s-header:has(.t3s-section-back) {
-  padding-left: 24px;
-}
 :root:not([data-form="phone"]) .t3s[data-family] .t3s-crumbs {
   flex: 1;
   display: grid;
@@ -257,7 +243,7 @@
   clip-path: inset(50%);
   white-space: nowrap;
 }
-:root:not([data-form="phone"]) .t3s[data-family] :is(.t3s-crumb-root, .t3s-crumb-parent) {
+:root:not([data-form="phone"]) .t3s[data-family] .t3s-crumb-root {
   grid-area: root;
   font-size: 13px;
   font-weight: 550;
@@ -276,27 +262,25 @@
 }
 /* The name comes in from the side the view does: from below or above between pages, from the right into a
    section and from the left back out of one. The words above it follow a beat later. */
-:root:not([data-form="phone"]) .t3s[data-family] :is(.t3s-crumb-page, .t3s-crumb-parent, .t3s-crumb-root:not([data-hidden])) {
+:root:not([data-form="phone"]) .t3s[data-family] :is(.t3s-crumb-page, .t3s-crumb-root:not([data-hidden])) {
   transition:
-    opacity 200ms var(--fd-ease),
-    transform 260ms var(--fd-ease),
-    filter 200ms var(--fd-ease);
+    opacity 160ms var(--fd-ease),
+    transform 200ms var(--fd-ease);
 }
 @starting-style {
-  :root:not([data-form="phone"]) .t3s[data-family] .t3s-header[data-move] :is(.t3s-crumb-page, .t3s-crumb-parent, .t3s-crumb-root:not([data-hidden])) {
+  :root:not([data-form="phone"]) .t3s[data-family] .t3s-header[data-move] :is(.t3s-crumb-page, .t3s-crumb-root:not([data-hidden])) {
     opacity: 0;
-    filter: blur(3px);
   }
-  :root:not([data-form="phone"]) .t3s[data-family] .t3s-header[data-move="next"] :is(.t3s-crumb-page, .t3s-crumb-parent, .t3s-crumb-root:not([data-hidden])) {
+  :root:not([data-form="phone"]) .t3s[data-family] .t3s-header[data-move="next"] :is(.t3s-crumb-page, .t3s-crumb-root:not([data-hidden])) {
     transform: translateY(10px);
   }
-  :root:not([data-form="phone"]) .t3s[data-family] .t3s-header[data-move="prev"] :is(.t3s-crumb-page, .t3s-crumb-parent, .t3s-crumb-root:not([data-hidden])) {
+  :root:not([data-form="phone"]) .t3s[data-family] .t3s-header[data-move="prev"] :is(.t3s-crumb-page, .t3s-crumb-root:not([data-hidden])) {
     transform: translateY(-10px);
   }
-  :root:not([data-form="phone"]) .t3s[data-family] .t3s-header[data-move="in"] :is(.t3s-crumb-page, .t3s-crumb-parent, .t3s-crumb-root:not([data-hidden])) {
+  :root:not([data-form="phone"]) .t3s[data-family] .t3s-header[data-move="in"] :is(.t3s-crumb-page, .t3s-crumb-root:not([data-hidden])) {
     transform: translateX(16px);
   }
-  :root:not([data-form="phone"]) .t3s[data-family] .t3s-header[data-move="out"] :is(.t3s-crumb-page, .t3s-crumb-parent, .t3s-crumb-root:not([data-hidden])) {
+  :root:not([data-form="phone"]) .t3s[data-family] .t3s-header[data-move="out"] :is(.t3s-crumb-page, .t3s-crumb-root:not([data-hidden])) {
     transform: translateX(-16px);
   }
 }
@@ -331,21 +315,6 @@
 :root:not([data-form="phone"]) .t3s[data-family] .t3s-round:focus-visible {
   outline: 2px solid var(--accent);
   outline-offset: 2px;
-}
-/* Back out of a section grows in beside the name, where it will be pressed. */
-:root:not([data-form="phone"]) .t3s[data-family] .t3s-section-back {
-  align-self: center;
-  margin-top: 16px;
-  transition:
-    background-color 140ms var(--fd-ease),
-    scale 220ms var(--fd-spring),
-    opacity 180ms var(--fd-ease);
-}
-@starting-style {
-  :root:not([data-form="phone"]) .t3s[data-family] .t3s-section-back {
-    opacity: 0;
-    scale: 0.6;
-  }
 }
 :root:not([data-form="phone"]) .t3s[data-family] .t3s-ghost {
   --pill-h: 34px;
@@ -401,14 +370,12 @@
 }
 :root:not([data-form="phone"]) .t3s[data-family] .t3s-page[data-move] {
   transition:
-    opacity 200ms var(--fd-ease),
-    transform 260ms var(--fd-ease),
-    filter 200ms var(--fd-ease);
+    opacity 160ms var(--fd-ease),
+    transform 200ms var(--fd-ease);
 }
 @starting-style {
   :root:not([data-form="phone"]) .t3s[data-family] .t3s-page[data-move] {
     opacity: 0;
-    filter: blur(4px);
   }
   :root:not([data-form="phone"]) .t3s[data-family] .t3s-page[data-move="next"] {
     transform: translateY(18px);
@@ -426,7 +393,7 @@
 @media (prefers-reduced-motion: reduce) {
   :root:not([data-form="phone"]) .t3s[data-family],
   :root:not([data-form="phone"]) .t3s[data-family] .t3s-page[data-move],
-  :root:not([data-form="phone"]) .t3s[data-family] :is(.t3s-crumb-page, .t3s-crumb-parent, .t3s-crumb-root:not([data-hidden])) {
+  :root:not([data-form="phone"]) .t3s[data-family] :is(.t3s-crumb-page, .t3s-crumb-root:not([data-hidden])) {
     filter: none !important;
     transform: none !important;
   }
@@ -740,9 +707,8 @@
     0 24px 48px -12px rgb(0 0 0 / 0.6);
   color: var(--fd-fg);
   transition:
-    opacity 180ms cubic-bezier(0.23, 1, 0.32, 1),
-    transform 260ms cubic-bezier(0.23, 1, 0.32, 1),
-    filter 180ms cubic-bezier(0.23, 1, 0.32, 1);
+    opacity 140ms cubic-bezier(0.23, 1, 0.32, 1),
+    transform 180ms cubic-bezier(0.23, 1, 0.32, 1);
 }
 :root[data-scheme="light"] .select-popup[data-look="family"] {
   --fd-menu: #ffffff;
@@ -756,11 +722,10 @@
 .select-popup[data-look="family"][data-starting-style],
 .select-popup[data-look="family"][data-ending-style] {
   opacity: 0;
-  transform: scale(0.88);
-  filter: blur(4px);
+  transform: scale(0.92);
 }
 .select-popup[data-look="family"][data-ending-style] {
-  transition-duration: 130ms;
+  transition-duration: 100ms;
 }
 .select-popup[data-look="family"] .select-list {
   padding: 6px;
@@ -861,50 +826,4 @@
 /* The search sits 12px in from the window's corner: the window's 30 less 12, a capsule. */
 :root:not([data-form="phone"]) .t3s[data-family] .t3s-search {
   border-radius: 18px;
-}
-
-/* --- The window's squircle ------------------------------------------------------------------------------------
-   The window is masked to Apple's continuous corners (SettingsOverlay.tsx WindowShape), which would cut its shadow
-   away; the shadow and the rim are drawn by the same outline in an SVG behind it, in the same centred box. */
-:root:not([data-form="phone"]) .t3s[data-family] {
-  box-shadow: none;
-}
-.t3s-shadow {
-  position: fixed;
-  inset: 0;
-  z-index: var(--z-modal);
-  margin: auto;
-  overflow: visible;
-  pointer-events: none;
-  fill: #161618;
-  stroke: rgb(255 255 255 / 0.08);
-  stroke-width: 1.5;
-  filter: drop-shadow(0 40px 60px rgb(0 0 0 / 0.55));
-  transition:
-    opacity 200ms var(--ease-out),
-    transform 260ms var(--ease-out);
-}
-:root[data-scheme="light"] .t3s-shadow {
-  fill: #ebebf0;
-  stroke: rgb(0 0 0 / 0.07);
-  filter: drop-shadow(0 40px 60px rgb(0 0 0 / 0.22));
-}
-html[data-os="mac"]:not([data-fullscreen]) .t3s-shadow {
-  /* Centred in the same box as the window (settings-overlay.css), which a Mac's windowed title row shortens. */
-  margin-block: auto;
-}
-@starting-style {
-  .t3s-shadow {
-    opacity: 0;
-  }
-}
-/* It comes and goes with the window. */
-.t3s-shadow:has(~ .t3s[data-starting-style]) {
-  opacity: 0;
-  transform: translateY(14px) scale(0.97);
-}
-.t3s-shadow:has(~ .t3s[data-ending-style]) {
-  opacity: 0;
-  transform: scale(0.98);
-  transition-duration: 140ms;
 }

@@ -7,57 +7,132 @@
 //! [`PICTURE_MAX`] bytes; no cookies or credentials are sent.
 
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
+use std::sync::{Arc, LazyLock};
 use std::time::Duration;
 
 use reqwest::{redirect, Url};
 
+use crate::cache::{CacheKey, CacheLookup, ResponseCache, Singleflight};
 use crate::client::read_capped;
 
 /// Largest picture read: a logo or backdrop at full size is a few MB at most.
 pub const PICTURE_MAX: usize = 8 << 20;
 
 const MAX_REDIRECTS: usize = 5;
+const PICTURE_CACHE_BYTES: usize = 16 << 20;
+const PICTURE_CACHE_ENTRIES: usize = 128;
+const PICTURE_FRESH_TTL: Duration = Duration::from_secs(30 * 60);
+const PICTURE_STALE_TTL: Duration = Duration::from_secs(2 * 60 * 60);
+
+fn build_http(local: bool) -> reqwest::Client {
+    let policy = redirect::Policy::custom(move |attempt| {
+        if attempt.previous().len() >= MAX_REDIRECTS {
+            attempt.error("too many redirects")
+        } else if allowed(attempt.url(), local) {
+            attempt.follow()
+        } else {
+            attempt.error("redirected to an address that isn't public")
+        }
+    });
+    reqwest::Client::builder()
+        .connect_timeout(Duration::from_secs(5))
+        .timeout(Duration::from_secs(15))
+        .tcp_nodelay(true)
+        .tcp_keepalive(Duration::from_secs(30))
+        .http2_adaptive_window(true)
+        .http2_keep_alive_interval(Duration::from_secs(25))
+        .http2_keep_alive_timeout(Duration::from_secs(10))
+        .http2_keep_alive_while_idle(true)
+        .pool_idle_timeout(Duration::from_secs(60))
+        .pool_max_idle_per_host(6)
+        .redirect(policy)
+        .user_agent(concat!("polarity/", env!("CARGO_PKG_VERSION")))
+        .build()
+        .expect("http client")
+}
+
+/// Shared picture HTTP/2 + rustls pool reused across all `Pictures::default()` instances.
+static PICTURES_HTTP: LazyLock<reqwest::Client> = LazyLock::new(|| build_http(false));
 
 #[derive(Clone)]
 pub struct Pictures {
     http: reqwest::Client,
     /// Lets loopback addresses through, for tests against a local server.
     local: bool,
+    cache: Arc<ResponseCache>,
+    singleflight: Arc<Singleflight<Arc<[u8]>>>,
 }
 
 impl Default for Pictures {
     fn default() -> Self {
-        Self::build(false)
+        Self {
+            http: PICTURES_HTTP.clone(),
+            local: false,
+            cache: Arc::new(ResponseCache::new(PICTURE_CACHE_BYTES, PICTURE_CACHE_ENTRIES)),
+            singleflight: Arc::new(Singleflight::new()),
+        }
     }
 }
 
 impl Pictures {
+    #[cfg(test)]
     fn build(local: bool) -> Self {
-        let policy = redirect::Policy::custom(move |attempt| {
-            if attempt.previous().len() >= MAX_REDIRECTS {
-                attempt.error("too many redirects")
-            } else if allowed(attempt.url(), local) {
-                attempt.follow()
-            } else {
-                attempt.error("redirected to an address that isn't public")
-            }
-        });
-        let http = reqwest::Client::builder()
-            .connect_timeout(Duration::from_secs(5))
-            .timeout(Duration::from_secs(15))
-            .redirect(policy)
-            .user_agent(concat!("polarity/", env!("CARGO_PKG_VERSION")))
-            .build()
-            .expect("http client");
-        Self { http, local }
+        Self {
+            http: if local { build_http(true) } else { PICTURES_HTTP.clone() },
+            local,
+            cache: Arc::new(ResponseCache::new(PICTURE_CACHE_BYTES, PICTURE_CACHE_ENTRIES)),
+            singleflight: Arc::new(Singleflight::new()),
+        }
     }
 
     /// The picture's bytes, or why it couldn't be had (never with the URL, which may name the title).
     pub async fn fetch(&self, url: &str) -> Result<Vec<u8>, String> {
-        let url = Url::parse(url).map_err(|_| "not a link".to_owned())?;
-        if !allowed(&url, self.local) {
+        let parsed = Url::parse(url).map_err(|_| "not a link".to_owned())?;
+        if !allowed(&parsed, self.local) {
             return Err("not a public https address".into());
         }
+        let key = CacheKey::for_url(parsed.as_str());
+        if let CacheLookup::Fresh(bytes) = self.cache.lookup(key) {
+            return Ok(bytes.to_vec());
+        }
+        let stale = match self.cache.lookup(key) {
+            CacheLookup::Stale { bytes, .. } => Some(bytes),
+            _ => None,
+        };
+        let bytes = self
+            .singleflight
+            .run(
+                key,
+                || {
+                    let parsed = parsed.clone();
+                    let stale = stale.clone();
+                    async move {
+                        if let CacheLookup::Fresh(bytes) = self.cache.lookup(key) {
+                            return Ok(bytes);
+                        }
+                        match self.fetch_uncached(parsed).await {
+                            Ok(body) => {
+                                let arc: Arc<[u8]> = Arc::from(body);
+                                self.cache.put(key, Arc::clone(&arc), None, PICTURE_FRESH_TTL, PICTURE_STALE_TTL);
+                                Ok(arc)
+                            }
+                            Err(e) => {
+                                if let Some(s) = stale {
+                                    Ok(s)
+                                } else {
+                                    Err(e)
+                                }
+                            }
+                        }
+                    }
+                },
+                |e| e,
+            )
+            .await?;
+        Ok(bytes.to_vec())
+    }
+
+    async fn fetch_uncached(&self, url: Url) -> Result<Vec<u8>, String> {
         let res = self.http.get(url).send().await.map_err(|e| reason(&e))?;
         let status = res.status();
         if !status.is_success() {
@@ -113,7 +188,7 @@ fn public_name(name: &str) -> bool {
         };
     }
     const LOCAL: [&str; 6] = ["localhost", "local", "lan", "home", "internal", "home.arpa"];
-    name.contains('.') && !LOCAL.iter().any(|l| name == *l || name.ends_with(&format!(".{l}")))
+    name.contains('.') && !LOCAL.iter().any(|l| name == *l || name.strip_suffix(l).is_some_and(|p| p.ends_with('.')))
 }
 
 fn public_v4(ip: Ipv4Addr) -> bool {

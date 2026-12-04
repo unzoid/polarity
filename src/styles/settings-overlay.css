@@ -154,7 +154,7 @@ html[data-os="mac"]:not([data-fullscreen]) .t3s {
   box-shadow: var(--well-shadow);
   color: var(--t3-muted-fg);
   font-size: 13px;
-  transition: background-color 120ms var(--ease-out), box-shadow 120ms var(--ease-out);
+  transition: background-color 120ms var(--ease-out);
 }
 .t3s-search:focus-within {
   background: rgb(var(--ink) / 0.085);
@@ -948,7 +948,7 @@ html[data-os="mac"]:not([data-fullscreen]) .t3s {
     0 100px 0 0 var(--t3-bg);
   transition:
     opacity var(--dur-fast) var(--ease-out),
-    transform 420ms var(--ease-drawer);
+    transform 260ms var(--ease-drawer);
 }
 :root[data-form="phone"] .t3s[data-starting-style],
 :root[data-form="phone"] .t3s[data-ending-style] {
@@ -956,7 +956,7 @@ html[data-os="mac"]:not([data-fullscreen]) .t3s {
   transform: translateY(100%);
 }
 :root[data-form="phone"] .t3s[data-ending-style] {
-  transition-duration: 280ms;
+  transition-duration: 200ms;
 }
 :root[data-form="phone"] .t3s-grabber {
   position: absolute;

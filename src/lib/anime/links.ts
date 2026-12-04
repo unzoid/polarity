@@ -89,6 +89,13 @@ export function useLinkedImdb(anilistId: number) {
 export function useLinkedImdbs(anilistIds: number[]): (anilistId: number) => string | null | undefined {
   const listed = useQueries({ queries: anilistIds.map(listedImdbQuery) });
   const { data: links } = useQuery({ queryKey: keys.animeLinks, queryFn: animeLinks, staleTime: Infinity });
-  const byId = new Map(anilistIds.map((id, i) => [id, linkedImdb(id, listed[i]?.data, links)]));
-  return (id) => byId.get(id);
+  const sig = anilistIds.map((id, i) => `${id}:${listed[i]?.data === undefined ? "?" : listed[i]?.data ?? ""}`).join(",");
+  return useMemo(() => {
+    const byId = new Map<number, string | null | undefined>();
+    for (let i = 0; i < anilistIds.length; i++) {
+      byId.set(anilistIds[i], linkedImdb(anilistIds[i], listed[i]?.data, links));
+    }
+    return (id: number) => byId.get(id);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [sig, links]);
 }

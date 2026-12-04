@@ -1,4 +1,4 @@
-import { Fragment, useState, type ReactNode } from "react";
+import { Fragment, memo, useMemo, useState, type ReactNode } from "react";
 import { api } from "../../lib/api";
 import { formatDate, formatRuntime } from "../../lib/format";
 import { BROWSE_GENRES, personIds, usePersonPhoto } from "../../lib/catalog";
@@ -21,12 +21,13 @@ import { useNavigation } from "../../lib/router";
  * and links out to IMDb, Letterboxd, TMDB and Rotten Tomatoes. A movie's
  * "About", a show's "Details" tab.
  */
+const MONEY_FORMAT = new Intl.NumberFormat("en-US", { style: "currency", currency: "USD", notation: "compact", maximumFractionDigits: 1 });
+
 export function TitleDetails({ meta, links: showLinks = true }: { meta: Meta; links?: boolean }) {
   const { data: ratings } = useRatings(meta.type, meta.id);
   const { navigate } = useNavigation();
   const d = meta.details ?? {};
   const isSeries = meta.type === "series";
-  const money = new Intl.NumberFormat("en-US", { style: "currency", currency: "USD", notation: "compact", maximumFractionDigits: 1 });
   const ids = personIds(meta);
   const browseGenres = BROWSE_GENRES[meta.type];
 
@@ -62,8 +63,8 @@ export function TitleDetails({ meta, links: showLinks = true }: { meta: Meta; li
     [isSeries ? "Network" : "Studio", d.studios?.join(", ")],
     ["Country", d.countries?.join(", ")],
     ["Language", d.languages?.join(", ")],
-    ["Budget", d.budget ? money.format(d.budget) : undefined],
-    ["Box office", d.revenue ? money.format(d.revenue) : undefined],
+    ["Budget", d.budget ? MONEY_FORMAT.format(d.budget) : undefined],
+    ["Box office", d.revenue ? MONEY_FORMAT.format(d.revenue) : undefined],
   ];
   const awards = d.awards ?? ratings?.awards ?? undefined;
   const people = meta.people?.length ? meta.people : (meta.cast ?? []).map((name) => ({ name, character: undefined, photo: undefined }));
@@ -178,7 +179,7 @@ export function DetailsLinks({ label, children }: { label: string; children: Rea
   );
 }
 
-function Cast({ person: p }: { person: { name: string; character?: string; photo?: string; tmdbId?: number } }) {
+const Cast = memo(function Cast({ person: p }: { person: { name: string; character?: string; photo?: string; tmdbId?: number } }) {
   // No photo from the metadata source: look the name up on IMDb. Initials until it answers (or if it can't).
   const { data: found } = usePersonPhoto(p.name, !p.photo);
   const [failedPhoto, setFailedPhoto] = useState<string>();
@@ -207,7 +208,7 @@ function Cast({ person: p }: { person: { name: string; character?: string; photo
       )}
     </li>
   );
-}
+});
 
 function titleLinks(meta: Meta) {
   const links: { site: string; label: string; url: string }[] = [];
@@ -350,7 +351,7 @@ export function AgeRatingBadge({ certification }: { certification?: string }) {
   );
 }
 
-export function FormatBadges({ type, videoId }: { type: ContentType; videoId?: string }) {
+export const FormatBadges = memo(function FormatBadges({ type, videoId }: { type: ContentType; videoId?: string }) {
   const { data: streams } = useStreams(type, videoId);
   const { data: subs } = useQuery({
     queryKey: keys.subtitles(type, videoId),
@@ -358,13 +359,32 @@ export function FormatBadges({ type, videoId }: { type: ContentType; videoId?: s
     enabled: !!videoId,
     staleTime: 60 * 60_000,
   });
-  const playable = (streams?.streams ?? []).filter((r) => !r.quality.lowQualitySource).map((r) => r.quality);
-  const badges = [
-    playable.some((q) => (q.resolution ?? 0) >= 2160) && "4K",
-    playable.some((q) => q.dolbyVision) ? "Dolby Vision" : playable.some((q) => q.hdr) && "HDR",
-    playable.some((q) => q.tags?.some((t) => t.toLowerCase() === "atmos")) && "Dolby Atmos",
-    !!subs?.length && "CC",
-  ].filter((b): b is string => !!b);
+  const hasSubs = !!subs?.length;
+  const badges = useMemo(() => {
+    let has4k = false;
+    let hasDv = false;
+    let hasHdr = false;
+    let hasAtmos = false;
+    const list = streams?.streams;
+    if (list) {
+      for (let i = 0; i < list.length; i++) {
+        const q = list[i].quality;
+        if (q.lowQualitySource) continue;
+        if (!has4k && (q.resolution ?? 0) >= 2160) has4k = true;
+        if (!hasDv && q.dolbyVision) hasDv = true;
+        if (!hasHdr && q.hdr) hasHdr = true;
+        if (!hasAtmos && q.tags?.some((t) => t.toLowerCase() === "atmos")) hasAtmos = true;
+        if (has4k && hasDv && hasAtmos) break;
+      }
+    }
+    const out: string[] = [];
+    if (has4k) out.push("4K");
+    if (hasDv) out.push("Dolby Vision");
+    else if (hasHdr) out.push("HDR");
+    if (hasAtmos) out.push("Dolby Atmos");
+    if (hasSubs) out.push("CC");
+    return out;
+  }, [streams?.streams, hasSubs]);
   if (!badges.length) return null;
   return (
     <span className="format-badges">
@@ -375,4 +395,4 @@ export function FormatBadges({ type, videoId }: { type: ContentType; videoId?: s
       ))}
     </span>
   );
-}
+});

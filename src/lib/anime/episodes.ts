@@ -1,5 +1,5 @@
 import type { Anime, AnimeCard } from "./anilist";
-import { episodeMatcher, episodeTitle, regularEpisodes, time, type AniZip, type AniZipEpisode } from "./anizip";
+import { episodeMatcher, episodeTitle, orderedVideos, regularEpisodes, time, type AniZip, type AniZipEpisode } from "./anizip";
 import { formatTime } from "../format";
 import type { Progress, Video } from "../types";
 
@@ -75,7 +75,7 @@ export function animeEpisodes({
       airDate,
       runtime: e.runtime ?? e.length,
       video: videoFor(e),
-      upcoming: !!airDate && new Date(airDate).getTime() > now,
+      upcoming: !!airDate && Date.parse(airDate) > now,
     };
   });
   // A number ani.zip skips, between two it has: listed, with nothing more than its number (O(N) linear build).
@@ -150,8 +150,7 @@ function oneVideoEach(list: AnimeEpisode[], videos: Video[]) {
     if (better) holder.set(e.video.id, e);
     loser.video = undefined;
   }
-  const ordered = videos.filter((v) => v.season > 0).sort((a, b) => a.season - b.season || a.episode - b.episode);
-  const at = new Map(ordered.map((v, i) => [v.id, i]));
+  const { ordered, index: at } = orderedVideos(videos);
   for (let i = 0; i < list.length; i++) {
     if (list[i].video || list[i].upcoming) continue;
     let j = i;
@@ -238,21 +237,31 @@ export function upNext({
     const resumeAt = p && !done(p) && p.position > RESUME_FROM ? p.position : undefined;
     return { resumeAt, kind: resumeAt ? "resume" : "start", finished: (!!p && done(p)) || undefined };
   }
-  const playable = episodes.filter((e) => e.video && !e.upcoming);
-  const touched = playable
-    .map((e) => ({ e, p: byVideo.get(e.video!.id) }))
-    .filter((x) => x.p)
-    .sort((a, b) => b.p!.updatedAt - a.p!.updatedAt)[0];
-  if (touched) {
-    if (!done(touched.p)) {
-      // Unfinished: resume it, or (barely started) play it again from the top.
-      return touched.p!.position > RESUME_FROM ? { ep: touched.e, resumeAt: touched.p!.position, kind: "resume" } : { ep: touched.e, kind: "next" };
+  let firstPlayable: AnimeEpisode | undefined;
+  let touchedEp: AnimeEpisode | undefined;
+  let touchedProg: Progress | undefined;
+  for (let i = 0; i < episodes.length; i++) {
+    const e = episodes[i];
+    if (!e.video || e.upcoming) continue;
+    if (!firstPlayable) firstPlayable = e;
+    const p = byVideo.get(e.video.id);
+    if (p && (!touchedProg || p.updatedAt > touchedProg.updatedAt)) {
+      touchedEp = e;
+      touchedProg = p;
     }
-    const after = playable.find((e) => e.number > touched.e.number);
-    if (after) return { ep: after, kind: "next" };
-    return { ep: playable[0], kind: "start", finished: true };
   }
-  return { ep: playable[0], kind: "start" };
+  if (touchedEp && touchedProg) {
+    if (!done(touchedProg)) {
+      // Unfinished: resume it, or (barely started) play it again from the top.
+      return touchedProg.position > RESUME_FROM ? { ep: touchedEp, resumeAt: touchedProg.position, kind: "resume" } : { ep: touchedEp, kind: "next" };
+    }
+    for (let i = 0; i < episodes.length; i++) {
+      const e = episodes[i];
+      if (e.video && !e.upcoming && e.number > touchedEp.number) return { ep: e, kind: "next" };
+    }
+    return { ep: firstPlayable, kind: "start", finished: true };
+  }
+  return { ep: firstPlayable, kind: "start" };
 }
 
 /** The Play button's words for what `upNext` chose. */

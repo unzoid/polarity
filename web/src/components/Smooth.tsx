@@ -1,7 +1,36 @@
 import { createSignal, onCleanup, onMount, Show, type JSX } from "solid-js";
 import { squirclePath } from "../lib/squircle";
 
-const supportsPathClip = typeof CSS !== "undefined" && CSS.supports("clip-path", 'path("M0 0")');
+const supportsCornerShape =
+  typeof CSS !== "undefined" && CSS.supports("corner-shape", "squircle");
+const supportsPathClip =
+  !supportsCornerShape && typeof CSS !== "undefined" && CSS.supports("clip-path", 'path("M0 0")');
+
+type SizeHandler = (w: number, h: number) => void;
+const handlers = new WeakMap<Element, SizeHandler>();
+let sharedObserver: ResizeObserver | null = null;
+
+function observeSize(el: Element, cb: SizeHandler) {
+  if (!sharedObserver) {
+    sharedObserver = new ResizeObserver((entries) => {
+      for (const entry of entries) {
+        const fn = handlers.get(entry.target);
+        if (!fn) continue;
+        const box = entry.borderBoxSize?.[0];
+        const target = entry.target as HTMLElement;
+        const w = box ? Math.round(box.inlineSize) : target.offsetWidth;
+        const h = box ? Math.round(box.blockSize) : target.offsetHeight;
+        fn(w, h);
+      }
+    });
+  }
+  handlers.set(el, cb);
+  sharedObserver.observe(el);
+  return () => {
+    handlers.delete(el);
+    sharedObserver?.unobserve(el);
+  };
+}
 
 type Props = {
   radius: number;
@@ -14,9 +43,9 @@ type Props = {
 };
 
 /**
- * A box clipped to a smoothed (squircle) outline that tracks its own size.
- * Falls back to plain border-radius where `clip-path: path()` is unsupported.
- * Put shadows on a parent with `filter: drop-shadow()`; box-shadow is clipped away.
+ * A box clipped to a smoothed (squircle) outline.
+ * Uses native CSS `corner-shape: squircle` where supported (zero JS/SVG overhead);
+ * otherwise tracks size via one shared ResizeObserver with a 4-curve cubic Bézier clip-path.
  */
 export function Smooth(props: Props) {
   let el!: HTMLDivElement;
@@ -24,16 +53,39 @@ export function Smooth(props: Props) {
 
   onMount(() => {
     if (!supportsPathClip) return;
-    // borderBoxSize (and offsetWidth/Height) ignore transforms, so the outline stays correct while scaled.
-    const ro = new ResizeObserver((entries) => {
-      const box = entries[0]?.borderBoxSize?.[0];
-      const w = box ? Math.round(box.inlineSize) : el.offsetWidth;
-      const h = box ? Math.round(box.blockSize) : el.offsetHeight;
+    let lastW = -1;
+    let lastH = -1;
+    const stop = observeSize(el, (w, h) => {
+      if (w === lastW && h === lastH) return;
+      lastW = w;
+      lastH = h;
       setD(squirclePath(w, h, props.radius, props.smoothing));
     });
-    ro.observe(el);
-    onCleanup(() => ro.disconnect());
+    onCleanup(stop);
   });
+
+  if (supportsCornerShape) {
+    const cornerStyle = (): JSX.CSSProperties =>
+      ({
+        ...props.style,
+        "border-radius": `${props.radius}px`,
+        "corner-shape": "squircle",
+      }) as JSX.CSSProperties;
+    const edgeStyle = (): JSX.CSSProperties =>
+      ({
+        "border-radius": `${props.radius}px`,
+        "corner-shape": "squircle",
+        "box-shadow": `inset 0 0 0 1px ${props.edge}`,
+      }) as JSX.CSSProperties;
+    return (
+      <div ref={el} class={`relative overflow-hidden ${props.class ?? ""}`} style={cornerStyle()}>
+        {props.children}
+        <Show when={props.edge}>
+          <div aria-hidden="true" class="pointer-events-none absolute inset-0" style={edgeStyle()} />
+        </Show>
+      </div>
+    );
+  }
 
   return (
     <div

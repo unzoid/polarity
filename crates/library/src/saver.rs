@@ -17,30 +17,54 @@ use std::fs;
 use std::io::{self, Write};
 use std::panic::{self, AssertUnwindSafe};
 use std::path::Path;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::thread;
 use std::time::{Duration, Instant};
 
+static TMP_SEQ: AtomicU64 = AtomicU64::new(0);
+
 /// Replaces `path` with `bytes`, all or nothing.
 pub fn write_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
-    if let Some(dir) = path.parent() {
-        fs::create_dir_all(dir)?;
-    }
+    let seq = TMP_SEQ.fetch_add(1, Ordering::Relaxed);
     let mut name = path.file_name().unwrap_or_default().to_owned();
-    name.push(".tmp");
+    name.push(format!(".{}.{seq}.tmp", std::process::id()));
     let tmp = path.with_file_name(name);
+
     let mut options = fs::OpenOptions::new();
     options.write(true).create(true).truncate(true);
     #[cfg(unix)]
     std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
-    let mut file = options.open(&tmp)?;
+
+    // Avoid `create_dir_all` stat syscall on every steady-state write; create only when missing.
+    let mut file = match options.open(&tmp) {
+        Ok(f) => f,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {
+            if let Some(dir) = path.parent() {
+                fs::create_dir_all(dir)?;
+            }
+            options.open(&tmp)?
+        }
+        Err(e) => return Err(e),
+    };
     // `mode` only applies to a new file; a temp left over from a crash keeps its own.
     #[cfg(unix)]
-    file.set_permissions(std::os::unix::fs::PermissionsExt::from_mode(0o600))?;
-    file.write_all(bytes)?;
-    file.sync_all()?;
+    if let Err(e) = file.set_permissions(std::os::unix::fs::PermissionsExt::from_mode(0o600)) {
+        drop(file);
+        let _ = fs::remove_file(&tmp);
+        return Err(e);
+    }
+    if let Err(e) = file.write_all(bytes).and_then(|()| file.sync_all()) {
+        drop(file);
+        let _ = fs::remove_file(&tmp);
+        return Err(e);
+    }
     drop(file);
-    fs::rename(&tmp, path)?;
+
+    if let Err(e) = rename_replacing(&tmp, path) {
+        let _ = fs::remove_file(&tmp);
+        return Err(e);
+    }
     // The rename itself is only durable once the folder is. Windows can't
     // open a folder this way and flushes renames on its own.
     #[cfg(unix)]
@@ -50,24 +74,58 @@ pub fn write_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
     Ok(())
 }
 
+/// Renames `tmp` over `path`, retrying briefly on Windows transient sharing/access violations
+/// (e.g. antivirus or search indexer holding a short read handle on `path`).
+fn rename_replacing(tmp: &Path, path: &Path) -> io::Result<()> {
+    #[cfg(windows)]
+    {
+        const BACKOFF_MS: [u64; 5] = [10, 20, 40, 80, 120];
+        let mut attempt = 0;
+        loop {
+            match fs::rename(tmp, path) {
+                Ok(()) => return Ok(()),
+                Err(e)
+                    if attempt < BACKOFF_MS.len()
+                        && (e.kind() == io::ErrorKind::PermissionDenied
+                            || matches!(e.raw_os_error(), Some(5 | 32))) =>
+                {
+                    thread::sleep(Duration::from_millis(BACKOFF_MS[attempt]));
+                    attempt += 1;
+                }
+                Err(e) => return Err(e),
+            }
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        fs::rename(tmp, path)
+    }
+}
+
 /// Writes in the background, at most once per `delay` however often it is asked.
 pub struct Saver {
     shared: Arc<Shared>,
+    handle: Option<thread::JoinHandle<()>>,
 }
 
 struct Shared {
     state: Mutex<State>,
     changed: Condvar,
+    has_error: AtomicBool,
 }
 
 #[derive(Default)]
 struct State {
     /// Bumped by every `mark`.
     marked: u64,
-    /// The `marked` value the last finished write covered.
+    /// The `marked` value the last completed write attempt covered (success or failure).
+    attempted: u64,
+    /// The `marked` value the last *successful* write covered.
     written: u64,
     /// Write without waiting out the delay.
     hurry: bool,
+    /// Stop the worker thread once any pending work completes.
+    shutdown: bool,
     error: Option<String>,
 }
 
@@ -83,23 +141,32 @@ impl Saver {
     /// Starts the writer thread. `write` reads the current data and writes it
     /// (with [`write_atomic`]); its error is what [`Saver::error`] returns.
     pub fn spawn(delay: Duration, mut write: impl FnMut() -> Result<(), String> + Send + 'static) -> Self {
-        let shared = Arc::new(Shared { state: Mutex::default(), changed: Condvar::new() });
+        let shared = Arc::new(Shared {
+            state: Mutex::default(),
+            changed: Condvar::new(),
+            has_error: AtomicBool::new(false),
+        });
         let worker = shared.clone();
-        thread::Builder::new()
+        let handle = thread::Builder::new()
             .name("polar-saver".into())
             .spawn(move || loop {
                 let mut state = worker.lock();
-                while state.marked == state.written {
+                while state.marked == state.attempted && !state.shutdown {
                     state = worker.changed.wait(state).unwrap_or_else(|e| e.into_inner());
                 }
+                if state.shutdown && state.marked == state.attempted {
+                    break;
+                }
                 // Gather whatever else changes within the delay into this write.
-                let due = Instant::now() + delay;
-                while !state.hurry {
-                    let left = due.saturating_duration_since(Instant::now());
-                    if left.is_zero() {
-                        break;
+                if !delay.is_zero() {
+                    let due = Instant::now() + delay;
+                    while !state.hurry && !state.shutdown {
+                        let left = due.saturating_duration_since(Instant::now());
+                        if left.is_zero() {
+                            break;
+                        }
+                        state = worker.changed.wait_timeout(state, left).unwrap_or_else(|e| e.into_inner()).0;
                     }
-                    state = worker.changed.wait_timeout(state, left).unwrap_or_else(|e| e.into_inner()).0;
                 }
                 let covers = state.marked;
                 state.hurry = false;
@@ -108,18 +175,33 @@ impl Saver {
                 let result = panic::catch_unwind(AssertUnwindSafe(&mut write))
                     .unwrap_or_else(|_| Err("the writer panicked".to_owned()));
                 let mut state = worker.lock();
-                state.written = covers;
-                state.error = result.err();
+                state.attempted = covers;
+                match result {
+                    Ok(()) => {
+                        state.written = covers;
+                        state.error = None;
+                        worker.has_error.store(false, Ordering::Release);
+                    }
+                    Err(err) => {
+                        state.error = Some(err);
+                        worker.has_error.store(true, Ordering::Release);
+                    }
+                }
                 worker.changed.notify_all();
             })
             .expect("can't start the saver thread");
-        Self { shared }
+        Self { shared, handle: Some(handle) }
     }
 
     /// The data changed: write it soon.
     pub fn mark(&self) {
-        self.shared.lock().marked += 1;
-        self.shared.changed.notify_all();
+        let mut state = self.shared.lock();
+        let was_idle = state.marked == state.attempted;
+        state.marked += 1;
+        // Only wake the worker on idle -> pending transition; avoid spurious wakeups in delay loop.
+        if was_idle {
+            self.shared.changed.notify_one();
+        }
     }
 
     /// The data changed in a way someone chose (a setting, the library): write it
@@ -129,26 +211,48 @@ impl Saver {
         let mut state = self.shared.lock();
         state.marked += 1;
         state.hurry = true;
-        self.shared.changed.notify_all();
+        self.shared.changed.notify_one();
     }
 
-    /// Writes what is pending now and waits for it.
+    /// Writes what is pending now and waits for it. If the latest write attempt
+    /// previously failed, retries once so transient errors don't silently drop data on exit.
     pub fn flush(&self) {
         let mut state = self.shared.lock();
-        let target = state.marked;
-        if state.written >= target {
+        if state.written >= state.marked {
             return;
         }
+        // Previous attempt covering `state.marked` failed: bump to trigger one fresh retry.
+        if state.attempted >= state.marked {
+            state.marked += 1;
+        }
+        let target = state.marked;
         state.hurry = true;
-        self.shared.changed.notify_all();
-        while state.written < target {
+        self.shared.changed.notify_one();
+        while state.attempted < target {
             state = self.shared.changed.wait(state).unwrap_or_else(|e| e.into_inner());
         }
     }
 
     /// Why the last write failed, until one succeeds.
     pub fn error(&self) -> Option<String> {
+        if !self.shared.has_error.load(Ordering::Acquire) {
+            return None;
+        }
         self.shared.lock().error.clone()
+    }
+}
+
+impl Drop for Saver {
+    fn drop(&mut self) {
+        {
+            let mut state = self.shared.lock();
+            state.shutdown = true;
+            state.hurry = true;
+            self.shared.changed.notify_all();
+        }
+        if let Some(handle) = self.handle.take() {
+            let _ = handle.join();
+        }
     }
 }
 
@@ -269,5 +373,32 @@ mod tests {
         assert_eq!(std::os::unix::fs::PermissionsExt::mode(&fs::metadata(&path).unwrap().permissions()) & 0o777, 0o600);
         assert!(!dir.join("data.json.tmp").exists());
         fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn flush_retries_a_previously_failed_write() {
+        let fail = Arc::new(Mutex::new(true));
+        let writes = Arc::new(AtomicUsize::new(0));
+        let (f, w) = (fail.clone(), writes.clone());
+        let saver = Saver::spawn(Duration::ZERO, move || {
+            w.fetch_add(1, Ordering::SeqCst);
+            if *f.lock().unwrap() {
+                Err("transient lock".into())
+            } else {
+                Ok(())
+            }
+        });
+        saver.mark();
+        saver.flush();
+        assert_eq!(saver.error().as_deref(), Some("transient lock"));
+        assert_eq!(writes.load(Ordering::SeqCst), 1);
+        // Transient failure clears before app exit; flush retries without needing a new mark().
+        *fail.lock().unwrap() = false;
+        saver.flush();
+        assert_eq!(saver.error(), None);
+        assert_eq!(writes.load(Ordering::SeqCst), 2);
+        // Now written cleanly: a second flush does nothing.
+        saver.flush();
+        assert_eq!(writes.load(Ordering::SeqCst), 2);
     }
 }

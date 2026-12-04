@@ -63,6 +63,9 @@ function seenWatcher() {
   return watcher;
 }
 
+const noopSubscribe = () => () => {};
+const alwaysTrue = () => true;
+
 /**
  * Props for the element that holds a picture and the title drawn on it (a card's frame, a hero): `data-art` is
  * `pending` while the art (`src`, then `fallbacks`) is loading, then `ready` once it loaded, failed, or there's none.
@@ -70,13 +73,36 @@ function seenWatcher() {
  * their own once the art has been in view for 1.2 s.
  */
 export function useArtGate(src?: string | null, fallbacks?: (string | null | undefined)[]) {
-  const chain = [src, ...(fallbacks ?? [])].filter((u, i, all): u is string => !!u && all.indexOf(u) === i);
-  const key = chain.join("\n");
-  const sub = useCallback((fn: () => void) => subscribeImages(key ? key.split("\n") : [], fn), [key]);
+  let key = "";
+  let single: string | null = null;
+  let chain: string[] | null = null;
+  if (!fallbacks?.length) {
+    if (src) {
+      single = src;
+      key = src;
+    }
+  } else {
+    const out: string[] = [];
+    if (src) out.push(src);
+    for (const u of fallbacks) {
+      if (u && !out.includes(u)) out.push(u);
+    }
+    if (out.length === 1) {
+      single = out[0];
+      key = out[0];
+    } else if (out.length > 1) {
+      chain = out;
+      key = out.join("\n");
+    }
+  }
+  const sub = useCallback(
+    (fn: () => void) => (key ? subscribeImages(key.includes("\n") ? key.split("\n") : [key], fn) : () => {}),
+    [key],
+  );
   const ready = useSyncExternalStore(
-    sub,
-    () => chainSettled(chain),
-    () => true,
+    key ? sub : noopSubscribe,
+    () => (single ? loaded.has(single) || broken.has(single) : chain ? chainSettled(chain) : true),
+    alwaysTrue,
   );
   const el = useRef<Element | null>(null);
   // A new picture starts its wait again; a settled one stops watching.

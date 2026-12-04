@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type MouseEvent, type ReactNode } from "react";
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type KeyboardEvent, type MouseEvent, type ReactNode } from "react";
 import { Img } from "../components/Img";
 import { StillPlaceholder } from "../components/StillPlaceholder";
 import { TitleHeading } from "../components/title/TitleHeading";
@@ -82,6 +82,38 @@ const preview = (t: { metaId: string; type: Download["type"]; name: string; post
   logo: t.logo,
 });
 
+interface ToldStore {
+  get: () => Told | null;
+  set: (next: Told | null) => void;
+  subscribe: (fn: () => void) => () => void;
+}
+
+function createToldStore(): ToldStore {
+  let value: Told | null = null;
+  const listeners = new Set<() => void>();
+  return {
+    get: () => value,
+    set: (next: Told | null) => {
+      if (
+        value === next ||
+        (value && next && value.art === next.art && value.kicker === next.kicker && value.title === next.title && value.text === next.text)
+      ) {
+        return;
+      }
+      value = next;
+      listeners.forEach((l) => l());
+    },
+    subscribe: (fn: () => void) => {
+      listeners.add(fn);
+      return () => {
+        listeners.delete(fn);
+      };
+    },
+  };
+}
+
+const BACKDROP_SETTLE_MS = 200;
+const BACKDROP_HELD_MS = 260;
 /** The art a download stands on: its own still, else its title's. */
 const stillOf = (d: Download) => d.thumbnail ?? d.background ?? d.poster;
 
@@ -128,35 +160,47 @@ export function TvDownloads() {
   );
   const shownActive = useMemo(() => active.filter((d) => filter === "all" || d.type === filter), [active, filter]);
 
-  const [told, setTold] = useState<Told | null>(null);
+  const toldStore = useRef<ToldStore>(undefined);
+  if (!toldStore.current) toldStore.current = createToldStore();
+  const setTold = useCallback((next: Told | null) => toldStore.current!.set(next), []);
   const [menu, setMenu] = useState<MenuTarget | null>(null);
   const [openKey, setOpenKey] = useState<string | null>(null);
   const opened = openKey ? titles.find((t) => t.key === openKey) : undefined;
   const body = useRef<HTMLDivElement>(null);
+  const cancelFocus = useRef<(() => void) | undefined>(undefined);
+  useEffect(() => () => cancelFocus.current?.(), []);
 
-  const play = (d: Download) => navigate({ name: "player", type: d.type, metaId: d.metaId, videoId: d.id, stream: localStream(d) });
-  const goTo = (t: Parameters<typeof preview>[0]) => navigate({ name: "detail", type: t.type, id: t.metaId, preview: preview(t) });
+  const play = useCallback((d: Download) => navigate({ name: "player", type: d.type, metaId: d.metaId, videoId: d.id, stream: localStream(d) }), [navigate]);
+  const goTo = useCallback((t: Parameters<typeof preview>[0]) => navigate({ name: "detail", type: t.type, id: t.metaId, preview: preview(t) }), [navigate]);
   /** Delete, then keep focus on the page (the card that had it is gone). */
-  const remove = (ids: string[]) => {
+  const remove = useCallback((ids: string[]) => {
     playSound("back");
-    void removeDownloads(ids).then(() => requestAnimationFrame(() => focusWhenReady(body.current)));
-  };
+    void removeDownloads(ids).then(() => {
+      cancelFocus.current?.();
+      const raf = requestAnimationFrame(() => {
+        cancelFocus.current = focusWhenReady(body.current);
+      });
+      cancelFocus.current = () => cancelAnimationFrame(raf);
+    });
+  }, []);
 
   // A show emptied by its deletes (here, or elsewhere) closes, back to the cards.
   useEffect(() => {
     if (openKey && data && !opened) setOpenKey(null);
   }, [openKey, opened, data]);
 
-  const close = () => {
+  const close = useCallback(() => {
     const key = openKey;
     setOpenKey(null);
     setTold(null);
-    requestAnimationFrame(() => {
+    cancelFocus.current?.();
+    const raf = requestAnimationFrame(() => {
       const card = body.current?.querySelector<HTMLElement>(`[data-dl-key="${CSS.escape(key ?? "")}"]`);
       if (card) card.focus({ preventScroll: false });
-      else focusWhenReady(body.current);
+      else cancelFocus.current = focusWhenReady(body.current);
     });
-  };
+    cancelFocus.current = () => cancelAnimationFrame(raf);
+  }, [openKey, setTold]);
 
   if (data?.length === 0) {
     return (
@@ -168,11 +212,9 @@ export function TvDownloads() {
   }
   if (!data) return null;
 
-  const backdrop = detailBackdropUrl((opened ? opened.background : told?.art) ?? undefined, false);
-
   return (
     <div className="tv-dl" data-open={opened ? "" : undefined}>
-      <TvBackdrop src={backdrop} className="tv-dl-art" />
+      <DownloadsBackdrop store={toldStore.current} openedBg={opened?.background} />
       {opened ? (
         <ShowView
           key={opened.key}
@@ -220,7 +262,8 @@ export function TvDownloads() {
                       key={d.id}
                       dlKey={d.id}
                       art={stillOf(d)}
-                      fallbacks={[d.background, d.poster]}
+                      fallbackBg={d.background}
+                      fallbackPoster={d.poster}
                       name={d.name}
                       line={[d.season != null && d.episode != null ? episodeCode(d.season, d.episode) : null, stateLine(d)].filter(Boolean).join(" · ")}
                       fraction={downloadFraction(d)}
@@ -256,7 +299,7 @@ export function TvDownloads() {
                         key={t.key}
                         dlKey={t.key}
                         art={t.background}
-                        fallbacks={[t.poster]}
+                        fallbackPoster={t.poster}
                         name={t.name}
                         line={line}
                         watched={!t.unwatched}
@@ -290,7 +333,7 @@ export function TvDownloads() {
             )}
           </div>
 
-          <Footer told={told} />
+          <DownloadsFooter store={toldStore.current} />
         </>
       )}
       {menu && <OptionsMenu target={menu} onClose={() => setMenu(null)} />}
@@ -369,10 +412,11 @@ function menuProps(onMenu: (el: HTMLElement) => void) {
   };
 }
 
-function Card({
+const Card = memo(function Card({
   dlKey,
   art,
-  fallbacks,
+  fallbackBg,
+  fallbackPoster,
   name,
   line,
   watched,
@@ -386,7 +430,8 @@ function Card({
 }: {
   dlKey: string;
   art?: string;
-  fallbacks: (string | undefined)[];
+  fallbackBg?: string;
+  fallbackPoster?: string;
   name: string;
   line: string;
   watched?: boolean;
@@ -398,6 +443,10 @@ function Card({
   onPick: (el: HTMLElement) => void;
   onMenu: (el: HTMLElement) => void;
 }) {
+  const fallbacks = useMemo(
+    () => [fallbackBg, fallbackPoster].filter((f): f is string => !!f),
+    [fallbackBg, fallbackPoster],
+  );
   return (
     <button
       className="tv-dl-card"
@@ -410,8 +459,8 @@ function Card({
       {...menuProps(onMenu)}
     >
       <span className="tv-dl-card-art">
-        <Img src={art} fallbacks={fallbacks.filter((f): f is string => !!f)} alt="" />
-        {!art && !fallbacks.some(Boolean) && <StillPlaceholder />}
+        <Img src={art} fallbacks={fallbacks} alt="" />
+        {!art && !fallbacks.length && <StillPlaceholder />}
         {badge && <span className="tv-dl-badge">{badge}</span>}
         {watched && (
           <span className="tv-dl-watched" aria-label="Watched">
@@ -428,10 +477,31 @@ function Card({
       <span className="tv-dl-card-line tabular">{line}</span>
     </button>
   );
+});
+
+/** Debounced backdrop subscriber: ignores intermediate cards during held D-pad sweeps. */
+function DownloadsBackdrop({ store, openedBg }: { store: ToldStore; openedBg?: string }) {
+  const told = useSyncExternalStore(store.subscribe, store.get, store.get);
+  const rawArt = openedBg ?? told?.art ?? undefined;
+  const [settledArt, setSettledArt] = useState(rawArt);
+  const firstRef = useRef(true);
+  useEffect(() => {
+    if (openedBg || firstRef.current) {
+      firstRef.current = false;
+      setSettledArt(rawArt);
+      return;
+    }
+    const delay = document.documentElement.hasAttribute("data-nav-held") ? BACKDROP_HELD_MS : BACKDROP_SETTLE_MS;
+    const t = window.setTimeout(() => setSettledArt(rawArt), delay);
+    return () => window.clearTimeout(t);
+  }, [rawArt, openedBg]);
+  const backdrop = detailBackdropUrl(settledArt, false);
+  return <TvBackdrop src={backdrop} className="tv-dl-art" />;
 }
 
-/** What's focused, told along the bottom (the hints bar says which button opens its options). */
-function Footer({ told }: { told: Told | null }) {
+/** What's focused, told along the bottom (isolated leaf so focus moves never re-render the downloads grid). */
+function DownloadsFooter({ store }: { store: ToldStore }) {
+  const told = useSyncExternalStore(store.subscribe, store.get, store.get);
   return (
     <footer className="tv-dl-detail" aria-live="polite">
       {told ? (

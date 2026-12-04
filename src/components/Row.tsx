@@ -1,5 +1,5 @@
 import { ChevronLeft, ChevronRight } from "./icons";
-import { memo, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { memo, useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { EdgeBlur } from "./EdgeBlur";
 import { prefersReducedMotion, useOffscreenMark, useTogether } from "../lib/ui";
 
@@ -36,6 +36,9 @@ export const Row = memo(function Row({
   useOffscreenMark(section, loading);
   const together = useTogether();
   const [edges, setEdges] = useState({ start: true, end: false });
+  // Paddles are invisible until the shelf is hovered or holds keyboard focus; keep their EdgeBlur layers unmounted while idle.
+  const [engaged, setEngaged] = useState(false);
+  const engage = useCallback(() => setEngaged(true), []);
   // Until someone scrolls it, a shelf shows its first title. Titles shown
   // higher up are taken out of it as they load; without this, scroll-snap
   // keeps the card it was on in view and the shelf opens part-way along.
@@ -47,8 +50,9 @@ export const Row = memo(function Row({
       mounted.current = true;
       return;
     }
+    if (placed || touched.current) return;
     const el = scroller.current;
-    if (el && !placed && !touched.current && el.scrollLeft !== 0) el.scrollLeft = 0;
+    if (el && el.scrollLeft !== 0) el.scrollLeft = 0;
   }, [children, placed]);
 
   // Resuming a title moves it to the front of Continue Watching; the shelf kept
@@ -103,7 +107,7 @@ export const Row = memo(function Row({
     };
   }, []);
 
-  const page = (dir: 1 | -1) => {
+  const page = useCallback((dir: 1 | -1) => {
     const el = scroller.current;
     touched.current = true;
     if (!el) return;
@@ -125,7 +129,7 @@ export const Row = memo(function Row({
     } else {
       el.scrollBy({ left: dir * el.clientWidth * 0.85, behavior });
     }
-  };
+  }, []);
 
   return (
     <section className="row" data-shape={shape} ref={section}>
@@ -147,12 +151,20 @@ export const Row = memo(function Row({
         </header>
       )}
       {/* The shelf's pictures come in as one (lib/ui/together.ts). */}
-      <div className="row-viewport" data-start={edges.start} data-end={edges.end} {...together}>
-        <RowPaddle dir="prev" visible={!edges.start} onPage={page} />
+      <div
+        className="row-viewport"
+        data-start={edges.start}
+        data-end={edges.end}
+        onPointerEnter={engaged ? undefined : engage}
+        onFocus={engaged ? undefined : engage}
+        onKeyDown={engaged ? undefined : engage}
+        {...together}
+      >
+        <RowPaddle dir="prev" visible={!edges.start} engaged={engaged} onPage={page} />
         <div className="row-scroller" ref={scroller}>
           {children}
         </div>
-        <RowPaddle dir="next" visible={!edges.end} onPage={page} />
+        <RowPaddle dir="next" visible={!edges.end} engaged={engaged} onPage={page} />
       </div>
     </section>
   );
@@ -165,30 +177,35 @@ export const Row = memo(function Row({
  * or holds the keyboard focus, and hides each at its end. It never takes the focus itself, so
  * the arrow keys go on from the card they were on.
  */
-export function RowPaddle({
+export const RowPaddle = memo(function RowPaddle({
   dir,
   visible,
+  engaged = true,
   onPage,
 }: {
   dir: "prev" | "next";
   visible?: boolean;
+  /** False while the shelf hasn't been hovered or focused yet: skips mounting EdgeBlur compositor layers on idle rows. */
+  engaged?: boolean;
   onPage: (dir: 1 | -1) => void;
 }) {
   const prev = dir === "prev";
+  const handlePointerDown = useCallback((e: React.PointerEvent<HTMLButtonElement>) => e.preventDefault(), []);
+  const handleClick = useCallback(() => onPage(prev ? -1 : 1), [onPage, prev]);
   return (
     <button
       className="row-paddle"
       data-dir={dir}
       data-visible={visible}
-      onPointerDown={(e) => e.preventDefault()}
-      onClick={() => onPage(prev ? -1 : 1)}
+      onPointerDown={handlePointerDown}
+      onClick={handleClick}
       aria-label={prev ? "Scroll left" : "Scroll right"}
       tabIndex={-1}
     >
       {/* Barely blurred where it starts, gathering toward the edge, so it has no visible inner line.
-          Skip mounting 6 backdrop-filter layers while hidden so inactive paddles cost zero compositor layers. */}
-      {visible !== false && <EdgeBlur edge={prev ? "left" : "right"} layers={6} step={0.9} curve={1.6} strength={0.85} />}
+          Skip mounting backdrop-filter layers while hidden or unengaged so idle rows cost zero compositor layers. */}
+      {visible !== false && engaged && <EdgeBlur edge={prev ? "left" : "right"} layers={4} step={1.4} curve={1.6} strength={0.85} />}
       {prev ? <ChevronLeft size={22} /> : <ChevronRight size={22} />}
     </button>
   );
-}
+});

@@ -11,23 +11,40 @@ export function seasonsOf(meta: Meta): number[] {
 
 /** The episode after `videoId`, crossing into the next season. Specials are skipped unless you're in them. */
 export function nextVideo(meta: Meta, videoId: string): Video | undefined {
-  const i = meta.videos.findIndex((v) => v.id === videoId);
+  const videos = meta.videos;
+  let i = -1;
+  for (let k = 0; k < videos.length; k++) {
+    if (videos[k].id === videoId) {
+      i = k;
+      break;
+    }
+  }
   if (i < 0) return undefined;
-  const current = meta.videos[i];
-  return meta.videos
-    .slice(i + 1)
-    .find((v) => (current.season === 0 ? v.season === 0 : v.season !== 0) && isReleased(v));
+  const inSpecials = videos[i].season === 0;
+  for (let k = i + 1; k < videos.length; k++) {
+    const v = videos[k];
+    if ((inSpecials ? v.season === 0 : v.season !== 0) && isReleased(v)) return v;
+  }
+  return undefined;
 }
 
 /** The episode before `videoId`, crossing back into the previous season; specials only from specials. */
 export function previousVideo(meta: Meta, videoId: string): Video | undefined {
-  const i = meta.videos.findIndex((v) => v.id === videoId);
+  const videos = meta.videos;
+  let i = -1;
+  for (let k = 0; k < videos.length; k++) {
+    if (videos[k].id === videoId) {
+      i = k;
+      break;
+    }
+  }
   if (i < 0) return undefined;
-  const current = meta.videos[i];
-  return meta.videos
-    .slice(0, i)
-    .reverse()
-    .find((v) => (current.season === 0 ? v.season === 0 : v.season !== 0) && isReleased(v));
+  const inSpecials = videos[i].season === 0;
+  for (let k = i - 1; k >= 0; k--) {
+    const v = videos[k];
+    if ((inSpecials ? v.season === 0 : v.season !== 0) && isReleased(v)) return v;
+  }
+  return undefined;
 }
 
 export interface UpNext {
@@ -43,7 +60,11 @@ export interface UpNext {
  * (episodeOrder.ts), "after" and "first" follow that order.
  */
 export function upNext(meta: Meta, progress: Progress[], order?: OrderView): UpNext {
-  const latest = [...progress].sort((a, b) => b.updatedAt - a.updatedAt)[0];
+  let latest: Progress | undefined;
+  for (let i = 0; i < progress.length; i++) {
+    const p = progress[i];
+    if (!latest || p.updatedAt > latest.updatedAt) latest = p;
+  }
   const firstRegular = order ? firstInOrder(order) : (meta.videos.find((v) => v.season > 0 && isReleased(v)) ?? meta.videos[0]);
 
   if (!latest) return { video: firstRegular, kind: "start" };

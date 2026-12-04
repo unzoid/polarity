@@ -2,17 +2,22 @@ import { defineConfig, type Plugin } from "vite";
 import solid from "vite-plugin-solid";
 import tailwindcss from "@tailwindcss/vite";
 
-/** In dev, hand /api requests to the same Elysia app production uses. */
-function elysiaDev(): Plugin {
+/** In dev, hand /api requests to the same Fetch handler production uses. */
+function apiDev(): Plugin {
   return {
-    name: "elysia-dev",
+    name: "api-dev",
     configureServer(server) {
       server.middlewares.use(async (req, res, next) => {
         if (!req.url?.startsWith("/api/")) return next();
         try {
-          const { app } = await server.ssrLoadModule("/server/app.ts");
-          const response: Response = await app.handle(
-            new Request(new URL(req.url, "http://localhost"), { method: req.method }),
+          const { handleApi } = await server.ssrLoadModule("/server/app.ts");
+          const headers = new Headers();
+          for (const [k, v] of Object.entries(req.headers)) {
+            if (typeof v === "string") headers.set(k, v);
+            else if (Array.isArray(v)) headers.set(k, v.join(", "));
+          }
+          const response: Response = await handleApi(
+            new Request(new URL(req.url, "http://localhost"), { method: req.method, headers }),
           );
           res.statusCode = response.status;
           response.headers.forEach((value, key) => res.setHeader(key, value));
@@ -25,9 +30,32 @@ function elysiaDev(): Plugin {
   };
 }
 
+/** Preload the emitted Latin Inter Variable woff2 on pages that load the shared stylesheet. */
+function preloadLatinFont(): Plugin {
+  return {
+    name: "preload-latin-font",
+    enforce: "post",
+    transformIndexHtml(html, ctx) {
+      if (!ctx.bundle) return html;
+      const font = Object.keys(ctx.bundle).find((k) => /inter-latin-wght-normal.*\.woff2$/i.test(k));
+      if (!font || !html.includes('rel="stylesheet"')) return html;
+      const href = `/${font.replace(/^\/+/, "")}`;
+      return [
+        {
+          tag: "link",
+          attrs: { rel: "preload", as: "font", type: "font/woff2", href, crossorigin: "" },
+          injectTo: "head",
+        },
+      ];
+    },
+  };
+}
+
 export default defineConfig({
-  plugins: [solid(), tailwindcss(), elysiaDev()],
+  plugins: [solid(), tailwindcss(), apiDev(), preloadLatinFont()],
   build: {
+    target: "es2022",
+    modulePreload: { polyfill: false },
     rollupOptions: {
       // One HTML page per route; served as /, /download/ and /roadmap/, and /watch/, /party/ (#153) and /passkey/.
       input: {

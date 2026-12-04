@@ -121,6 +121,21 @@ export function readBindings(v: unknown): Partial<Record<Action, string[]>> {
 
 let bindings = load();
 const listeners = new Set<() => void>();
+const actionGroupById = new Map<Action, ActionGroup>(ACTIONS.map((a) => [a.id, a.group]));
+let comboIndex = new Map<string, Action[]>();
+
+function rebuildComboIndex() {
+  const next = new Map<string, Action[]>();
+  for (const a of ACTIONS) {
+    for (const combo of bindings[a.id]) {
+      let list = next.get(combo);
+      if (!list) next.set(combo, (list = []));
+      list.push(a.id);
+    }
+  }
+  comboIndex = next;
+}
+rebuildComboIndex();
 
 /** Only what differs from the defaults is stored (and synced), so new defaults reach everyone else. */
 export const bindingOverrides = (): Partial<Record<Action, string[]>> =>
@@ -130,8 +145,20 @@ export const bindingOverrides = (): Partial<Record<Action, string[]>> =>
       .map(([a, combos]) => [a, combos.map((k) => toPortable(k))]),
   );
 
+function sameBindings(a: Record<Action, string[]>, b: Record<Action, string[]>): boolean {
+  for (const { id } of ACTIONS) {
+    const ca = a[id];
+    const cb = b[id];
+    if (ca.length !== cb.length) return false;
+    for (let i = 0; i < ca.length; i++) if (ca[i] !== cb[i]) return false;
+  }
+  return true;
+}
+
 function commit(next: Record<Action, string[]>, { quiet = false } = {}) {
+  if (sameBindings(bindings, next)) return;
   bindings = next;
+  rebuildComboIndex();
   storeLocal(STORAGE, JSON.stringify(bindingOverrides()));
   listeners.forEach((l) => l());
   if (!quiet) settingsChanged();
@@ -142,14 +169,17 @@ export function applyBindingOverrides(overrides: unknown) {
   commit({ ...DEFAULT_BINDINGS, ...readBindings(overrides) }, { quiet: true });
 }
 
+function subscribeBindings(l: () => void) {
+  listeners.add(l);
+  return () => {
+    listeners.delete(l);
+  };
+}
+
+const getBindings = () => bindings;
+
 export function useBindings() {
-  return useSyncExternalStore(
-    (l) => {
-      listeners.add(l);
-      return () => listeners.delete(l);
-    },
-    () => bindings,
-  );
+  return useSyncExternalStore(subscribeBindings, getBindings);
 }
 
 /**
@@ -198,8 +228,11 @@ export function comboOf(e: Pick<KeyboardEvent, "key" | "ctrlKey" | "altKey" | "s
 export function actionFor(e: KeyboardEvent, group?: ActionGroup): Action | null {
   const combo = comboOf(e);
   if (!combo) return null;
-  for (const a of ACTIONS) {
-    if ((!group || a.group === group) && bindings[a.id].includes(combo)) return a.id;
+  const matched = comboIndex.get(combo);
+  if (!matched) return null;
+  if (!group) return matched[0] ?? null;
+  for (const id of matched) {
+    if (actionGroupById.get(id) === group) return id;
   }
   return null;
 }

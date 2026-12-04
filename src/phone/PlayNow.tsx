@@ -1,4 +1,4 @@
-import { useEffect, useRef } from "react";
+import { useEffect, useRef, useState } from "react";
 import { SourcePicker, useSourcePicker } from "../components/title/SourcePicker";
 import { episodeCode } from "../lib/format";
 import { useMeta } from "../lib/net";
@@ -14,10 +14,12 @@ export function PlayNow({ item, onDone }: { item: MetaPreview; onDone: () => voi
   const { data: meta } = useMeta(item.type, item.id);
   const picker = useSourcePicker();
   const { next, videoId, resumeAt } = usePlayTarget(item, meta);
-  const started = useRef(false);
+  const startedRef = useRef(false);
+  const [started, setStarted] = useState(false);
   useEffect(() => {
-    if (started.current || !videoId) return;
-    started.current = true;
+    if (startedRef.current || !videoId) return;
+    startedRef.current = true;
+    setStarted(true);
     picker.play({
       type: item.type,
       metaId: item.id,
@@ -28,9 +30,9 @@ export function PlayNow({ item, onDone }: { item: MetaPreview; onDone: () => voi
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [videoId]);
   useEffect(() => {
-    if (!started.current || picker.open) return;
+    if (!started || picker.open) return;
     const t = window.setTimeout(onDone, 600);
     return () => window.clearTimeout(t);
-  }, [picker.open, onDone]);
+  }, [started, picker.open, onDone]);
   return <SourcePicker picker={picker} />;
 }

@@ -40,32 +40,65 @@ const TITLE_MATCH_MAX_DAYS: i64 = 45;
 ///   wrong IMDb season (e.g. TMDB S4 absolute ep 100 landing inside IMDb S4).
 ///
 /// The result is ordered by season and episode.
+/// Inline single-entry bucket: 99% of air-date and (season, episode) buckets have one entry,
+/// avoiding thousands of single-element `Vec<usize>` heap allocations on long series.
+enum Bucket {
+    One(usize),
+    Many(Vec<usize>),
+}
+
+impl Bucket {
+    fn push(&mut self, i: usize) {
+        match self {
+            Self::One(first) => *self = Self::Many(vec![*first, i]),
+            Self::Many(v) => v.push(i),
+        }
+    }
+
+    fn as_slice(&self) -> &[usize] {
+        match self {
+            Self::One(i) => std::slice::from_ref(i),
+            Self::Many(v) => v.as_slice(),
+        }
+    }
+}
+
 struct ImdbIndex {
     days: Vec<Option<i64>>,
-    by_day: HashMap<i64, Vec<usize>>,
-    by_num: HashMap<(u32, u32), Vec<usize>>,
-    by_title: HashMap<String, Vec<usize>>,
+    by_day: HashMap<i64, Bucket>,
+    by_num: HashMap<(u32, u32), Bucket>,
 }
 
 impl ImdbIndex {
     fn new(imdb: &[Video]) -> Self {
         let mut days = Vec::with_capacity(imdb.len());
-        let mut by_day: HashMap<i64, Vec<usize>> = HashMap::with_capacity(imdb.len());
-        let mut by_num: HashMap<(u32, u32), Vec<usize>> = HashMap::with_capacity(imdb.len());
-        let mut by_title: HashMap<String, Vec<usize>> = HashMap::with_capacity(imdb.len());
+        let mut by_day: HashMap<i64, Bucket> = HashMap::with_capacity(imdb.len());
+        let mut by_num: HashMap<(u32, u32), Bucket> = HashMap::with_capacity(imdb.len());
         for (i, r) in imdb.iter().enumerate() {
             let d = r.released.as_deref().and_then(day_number);
             days.push(d);
             if let Some(day) = d {
-                by_day.entry(day).or_default().push(i);
+                by_day.entry(day).and_modify(|b| b.push(i)).or_insert(Bucket::One(i));
             }
-            by_num.entry((r.season, r.episode)).or_default().push(i);
-            if let Some(norm) = normalized_title(&r.title) {
-                by_title.entry(norm).or_default().push(i);
-            }
+            by_num.entry((r.season, r.episode)).and_modify(|b| b.push(i)).or_insert(Bucket::One(i));
         }
-        Self { days, by_day, by_num, by_title }
+        Self { days, by_day, by_num }
     }
+}
+
+/// Built lazily only when Pass 1 leaves unmatched episodes, indexing only unused IMDb entries.
+fn build_title_index(imdb: &[Video], used: &[bool]) -> HashMap<String, Bucket> {
+    let unused = used.iter().filter(|&&u| !u).count();
+    let mut by_title: HashMap<String, Bucket> = HashMap::with_capacity(unused);
+    for (i, r) in imdb.iter().enumerate() {
+        if used[i] {
+            continue;
+        }
+        if let Some(norm) = normalized_title(&r.title) {
+            by_title.entry(norm).and_modify(|b| b.push(i)).or_insert(Bucket::One(i));
+        }
+    }
+    by_title
 }
 
 pub fn renumber(videos: Vec<Video>, imdb: &[Video]) -> Vec<Video> {
@@ -96,17 +129,20 @@ pub fn renumber(videos: Vec<Video>, imdb: &[Video]) -> Vec<Video> {
 
     // Pass 2: pair leftover TMDB episodes against unused IMDb episodes by normalized title.
     let mut still_unmatched: Vec<Video> = Vec::new();
-    for (v, v_day) in unmatched {
-        match pick_by_title(&v, v_day, imdb, &idx, &used) {
-            Some(i) => {
-                used[i] = true;
-                let r = &imdb[i];
-                if r.season != v.season || r.episode != v.episode {
-                    misaligned_seasons.insert(v.season);
+    if !unmatched.is_empty() {
+        let by_title = build_title_index(imdb, &used);
+        for (v, v_day) in unmatched {
+            match pick_by_title(&v, v_day, imdb, &idx.days, &by_title, &used) {
+                Some(i) => {
+                    used[i] = true;
+                    let r = &imdb[i];
+                    if r.season != v.season || r.episode != v.episode {
+                        misaligned_seasons.insert(v.season);
+                    }
+                    out.push(merge_video(v, v_day, r, idx.days[i]));
                 }
-                out.push(merge_video(v, v_day, r, idx.days[i]));
+                None => still_unmatched.push(v),
             }
-            None => still_unmatched.push(v),
         }
     }
 
@@ -119,7 +155,9 @@ pub fn renumber(videos: Vec<Video>, imdb: &[Video]) -> Vec<Video> {
                 .filter(|v| !taken.contains(v.id.as_str()) && !misaligned_seasons.contains(&v.season)),
         );
     }
-    out.sort_by_key(|v| (v.season, v.episode));
+    if !out.windows(2).all(|w| (w[0].season, w[0].episode) <= (w[1].season, w[1].episode)) {
+        out.sort_by_key(|v| (v.season, v.episode));
+    }
     out
 }
 
@@ -128,7 +166,7 @@ fn merge_video(v: Video, v_day: Option<i64>, r: &Video, r_day: Option<i64>) -> V
         id: r.id.clone(),
         season: r.season,
         episode: r.episode,
-        released: earliest_with_days(v.released, v_day, r.released.clone(), r_day),
+        released: earliest_with_days(v.released, v_day, r.released.as_deref(), r_day),
         thumbnail: v.thumbnail.or_else(|| r.thumbnail.clone()),
         overview: v.overview.or_else(|| r.overview.clone()),
         rating: v.rating.or_else(|| r.rating.clone()),
@@ -147,22 +185,28 @@ pub fn matches(videos: &[Video], imdb: &[Video]) -> Vec<Option<usize>> {
     let mut used = vec![false; imdb.len()];
     let mut result: Vec<Option<usize>> = Vec::with_capacity(videos.len());
     let mut days: Vec<Option<i64>> = Vec::with_capacity(videos.len());
+    let mut any_unmatched = false;
     for v in videos {
         let v_day = v.released.as_deref().and_then(day_number);
         days.push(v_day);
         let found = pick(v, v_day, imdb, &idx, &used);
         if let Some(i) = found {
             used[i] = true;
+        } else {
+            any_unmatched = true;
         }
         result.push(found);
     }
-    for (slot, (v, &v_day)) in result.iter_mut().zip(videos.iter().zip(&days)) {
-        if slot.is_some() {
-            continue;
-        }
-        if let Some(i) = pick_by_title(v, v_day, imdb, &idx, &used) {
-            used[i] = true;
-            *slot = Some(i);
+    if any_unmatched {
+        let by_title = build_title_index(imdb, &used);
+        for (slot, (v, &v_day)) in result.iter_mut().zip(videos.iter().zip(&days)) {
+            if slot.is_some() {
+                continue;
+            }
+            if let Some(i) = pick_by_title(v, v_day, imdb, &idx.days, &by_title, &used) {
+                used[i] = true;
+                *slot = Some(i);
+            }
         }
     }
     result
@@ -172,10 +216,18 @@ pub fn matches(videos: &[Video], imdb: &[Video]) -> Vec<Option<usize>> {
 /// placeholder titles (`"Episode 1"`, `"TBA"`…) that would falsely pair unrelated episodes.
 fn normalized_title(title: &str) -> Option<String> {
     let mut out = String::with_capacity(title.len());
-    for ch in title.chars() {
-        if ch.is_alphanumeric() {
-            for lc in ch.to_lowercase() {
-                out.push(lc);
+    if title.is_ascii() {
+        for &b in title.as_bytes() {
+            if b.is_ascii_alphanumeric() {
+                out.push(b.to_ascii_lowercase() as char);
+            }
+        }
+    } else {
+        for ch in title.chars() {
+            if ch.is_alphanumeric() {
+                for lc in ch.to_lowercase() {
+                    out.push(lc);
+                }
             }
         }
     }
@@ -183,7 +235,7 @@ fn normalized_title(title: &str) -> Option<String> {
         return None;
     }
     if let Some(rest) = out.strip_prefix("episode") {
-        if rest.is_empty() || rest.chars().all(|c| c.is_ascii_digit()) {
+        if rest.is_empty() || rest.bytes().all(|b| b.is_ascii_digit()) {
             return None;
         }
     }
@@ -191,9 +243,16 @@ fn normalized_title(title: &str) -> Option<String> {
 }
 
 /// Fallback match against unused IMDb episodes with the same normalized title.
-fn pick_by_title(v: &Video, v_day: Option<i64>, imdb: &[Video], idx: &ImdbIndex, used: &[bool]) -> Option<usize> {
+fn pick_by_title(
+    v: &Video,
+    v_day: Option<i64>,
+    imdb: &[Video],
+    imdb_days: &[Option<i64>],
+    by_title: &HashMap<String, Bucket>,
+    used: &[bool],
+) -> Option<usize> {
     let norm = normalized_title(&v.title)?;
-    let candidates = idx.by_title.get(&norm)?;
+    let candidates = by_title.get(&norm)?.as_slice();
     candidates
         .iter()
         .copied()
@@ -201,13 +260,13 @@ fn pick_by_title(v: &Video, v_day: Option<i64>, imdb: &[Video], idx: &ImdbIndex,
             if used[i] {
                 return false;
             }
-            match (v_day, idx.days[i]) {
+            match (v_day, imdb_days[i]) {
                 (Some(a), Some(b)) => (a - b).abs() <= TITLE_MATCH_MAX_DAYS,
                 _ => true,
             }
         })
         .min_by_key(|&i| {
-            let gap = match (v_day, idx.days[i]) {
+            let gap = match (v_day, imdb_days[i]) {
                 (Some(a), Some(b)) => (a - b).abs(),
                 _ => i64::MAX,
             };
@@ -218,45 +277,54 @@ fn pick_by_title(v: &Video, v_day: Option<i64>, imdb: &[Video], idx: &ImdbIndex,
 /// Which unused IMDb episode is `v`?
 fn pick(v: &Video, v_day: Option<i64>, imdb: &[Video], idx: &ImdbIndex, used: &[bool]) -> Option<usize> {
     if let Some(day) = v_day {
-        let mut near: Vec<(usize, &Video, i64)> = Vec::new();
+        // Track best exact (season, episode) match (smallest IMDb index) and best nearby episode
+        // by `(gap, season, episode, i)` directly on the stack — zero heap allocation per episode.
+        let mut exact_num: Option<usize> = None;
+        let mut best_near: Option<(i64, u32, u32, usize)> = None;
         for d in [day - 1, day, day + 1] {
-            if let Some(indices) = idx.by_day.get(&d) {
+            if let Some(bucket) = idx.by_day.get(&d) {
                 let gap = (d - day).abs();
-                for &i in indices {
-                    if !used[i] {
-                        near.push((i, &imdb[i], gap));
+                for &i in bucket.as_slice() {
+                    if used[i] {
+                        continue;
+                    }
+                    let r = &imdb[i];
+                    if r.season == v.season && r.episode == v.episode {
+                        exact_num = Some(exact_num.map_or(i, |prev| prev.min(i)));
+                    }
+                    let key = (gap, r.season, r.episode, i);
+                    if best_near.is_none_or(|prev| key < prev) {
+                        best_near = Some(key);
                     }
                 }
             }
         }
-        if near.len() > 1 {
-            near.sort_unstable_by_key(|(i, ..)| *i);
-        }
-        if let Some((i, ..)) = near.iter().find(|(_, r, _)| r.season == v.season && r.episode == v.episode) {
-            return Some(*i);
+        if let Some(i) = exact_num {
+            return Some(i);
         }
         // Several on one day (double episodes): the closest date, then the
         // first in IMDb's order, so a day's episodes pair up in order.
-        if let Some((i, ..)) = near.iter().min_by_key(|(_, r, gap)| (*gap, r.season, r.episode)) {
-            return Some(*i);
+        if let Some((_, _, _, i)) = best_near {
+            return Some(i);
         }
         // Dated here; only the same numbers a few days off, or undated, can still be it.
         return idx
             .by_num
             .get(&(v.season, v.episode))?
+            .as_slice()
             .iter()
             .copied()
             .find(|&i| !used[i] && idx.days[i].is_none_or(|d| (d - day).abs() <= EARLY_DAYS));
     }
-    idx.by_num.get(&(v.season, v.episode))?.iter().copied().find(|&i| !used[i])
+    idx.by_num.get(&(v.season, v.episode))?.as_slice().iter().copied().find(|&i| !used[i])
 }
 
-fn earliest_with_days(a: Option<String>, a_day: Option<i64>, b: Option<String>, b_day: Option<i64>) -> Option<String> {
+fn earliest_with_days(a: Option<String>, a_day: Option<i64>, b: Option<&str>, b_day: Option<i64>) -> Option<String> {
     match (a_day, b_day) {
-        (Some(x), Some(y)) if y < x => b,
+        (Some(x), Some(y)) if y < x => b.map(str::to_owned),
         (Some(_), _) => a,
-        (None, Some(_)) => b,
-        (None, None) => a.or(b),
+        (None, Some(_)) => b.map(str::to_owned),
+        (None, None) => a.or_else(|| b.map(str::to_owned)),
     }
 }
 
@@ -265,16 +333,26 @@ fn earliest_with_days(a: Option<String>, a_day: Option<i64>, b: Option<String>, 
 fn earliest(a: Option<String>, b: Option<String>) -> Option<String> {
     let ad = a.as_deref().and_then(day_number);
     let bd = b.as_deref().and_then(day_number);
-    earliest_with_days(a, ad, b, bd)
+    earliest_with_days(a, ad, b.as_deref(), bd)
 }
 
 /// Days since 1970-01-01 of an ISO date or date-time (`2008-01-20`,
 /// `2008-01-20T00:00:00.000Z`); only the date part counts.
 fn day_number(iso: &str) -> Option<i64> {
-    let date = iso.get(..10)?;
-    let mut parts = date.split('-');
-    let (y, m, d) =
-        (parts.next()?.parse::<i64>().ok()?, parts.next()?.parse::<i64>().ok()?, parts.next()?.parse::<i64>().ok()?);
+    let b = iso.as_bytes();
+    if b.len() < 10 || b[4] != b'-' || b[7] != b'-' {
+        return None;
+    }
+    let d2 = |hi: u8, lo: u8| -> Option<i64> {
+        if hi.is_ascii_digit() && lo.is_ascii_digit() {
+            Some(((hi - b'0') as i64) * 10 + (lo - b'0') as i64)
+        } else {
+            None
+        }
+    };
+    let y = d2(b[0], b[1])? * 100 + d2(b[2], b[3])?;
+    let m = d2(b[5], b[6])?;
+    let d = d2(b[8], b[9])?;
     if !(1..=12).contains(&m) || !(1..=31).contains(&d) {
         return None;
     }

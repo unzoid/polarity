@@ -95,14 +95,16 @@ export const refreshJoinDesk = () => changed();
 
 export const answerJoinRequest = (id: string, allow: boolean) => desk?.answer(id, allow);
 
+function subscribeJoinDesk(fn: () => void) {
+  listeners.add(fn);
+  return () => {
+    listeners.delete(fn);
+  };
+}
+const getJoinDesk = () => snapshot;
+
 export function useJoinDesk() {
-  return useSyncExternalStore(
-    (fn) => {
-      listeners.add(fn);
-      return () => void listeners.delete(fn);
-    },
-    () => snapshot,
-  );
+  return useSyncExternalStore(subscribeJoinDesk, getJoinDesk);
 }
 
 // Joining from a link.
@@ -168,15 +170,17 @@ export function dismissLinkJoin() {
   cancelLinkJoin?.();
   cancelLinkJoin = null;
   confirmed = null;
-  setLinkJoin(null);
+  if (linkJoin !== null) setLinkJoin(null);
 }
 
+function subscribeLinkJoin(fn: () => void) {
+  joinListeners.add(fn);
+  return () => {
+    joinListeners.delete(fn);
+  };
+}
+const getLinkJoin = () => linkJoin;
+
 export function useLinkJoin() {
-  return useSyncExternalStore(
-    (fn) => {
-      joinListeners.add(fn);
-      return () => void joinListeners.delete(fn);
-    },
-    () => linkJoin,
-  );
+  return useSyncExternalStore(subscribeLinkJoin, getLinkJoin);
 }

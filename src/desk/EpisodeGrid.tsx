@@ -1,7 +1,7 @@
 import { SegmentedControl, SegmentedControlIndicator, SegmentedControlItem } from "@ui-sdk/react/segmented-control";
 import { Toggle } from "@ui-sdk/react/toggle";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@ui-sdk/react/tooltip";
-import { memo, useMemo, useState } from "react";
+import { memo, useCallback, useEffect, useMemo, useRef, useState, type MouseEvent as ReactMouseEvent } from "react";
 import { cardMenu } from "../components/CardMenu";
 import { Img } from "../components/Img";
 import { Tip } from "../components/ui/Tooltip";
@@ -10,9 +10,19 @@ import { formatRemaining, isOpenable, isReleased } from "../lib/format";
 import { episodeEntry, watchedFraction } from "../lib/library";
 import type { EpisodeLayout, Meta, Progress, Video } from "../lib/types";
 import { cardArtUrl, sizedArt } from "../lib/ui";
+import { useVerticalWindow } from "../lib/ui/windowing";
 import { IconCheck, IconPlay } from "../phone/icons";
 
 const tipDateFmt = new Intl.DateTimeFormat(undefined, { day: "numeric", month: "short", year: "numeric" });
+const WINDOW_THRESHOLD = 100;
+
+function colsForDialogWidth(width: number): number {
+  if (width <= 0) return 10;
+  if (width <= 400) return 5;
+  if (width <= 560) return 6;
+  if (width <= 760) return 8;
+  return 10;
+}
 
 interface TilePayload {
   video: Video;
@@ -32,7 +42,7 @@ interface TilePayload {
  * Episode layout switcher built on `@ui-sdk/react/segmented-control` with a sliding pill indicator.
  * Shows Side by side (`row`), Listed (`list`), and — for anime over 100 episodes — Compact grid (`grid`).
  */
-export function EpisodeLayoutSwitch({
+export const EpisodeLayoutSwitch = memo(function EpisodeLayoutSwitch({
   value,
   allowGrid,
   onChange,
@@ -87,13 +97,13 @@ export function EpisodeLayoutSwitch({
       )}
     </SegmentedControl>
   );
-}
+});
 
 /**
  * Compact numbered episode grid for long-running anime (>100 episodes), designed in Polarity's Family
  * surface language and powered by `@ui-sdk/react` (`Tooltip` with shared payload preview + `Toggle` filters).
  */
-export function EpisodeGrid({
+export const EpisodeGrid = memo(function EpisodeGrid({
   meta,
   episodes,
   totalCount,
@@ -174,6 +184,30 @@ export function EpisodeGrid({
     return out;
   }, [tiles, hideFiller, fillerCount, hideWatched, watchedInSlice, reversed]);
 
+  // Single delegated context-menu handler instead of allocating 100-1,100 closures + episodeEntry objects per render.
+  const visibleRef = useRef(visible);
+  visibleRef.current = visible;
+  const handleContextMenu = useCallback(
+    (e: ReactMouseEvent<HTMLElement>) => {
+      if (!meta) return;
+      const cell = (e.target as Element | null)?.closest<HTMLElement>("[data-ep-idx]");
+      if (!cell) return;
+      const tile = visibleRef.current[Number(cell.dataset.epIdx)];
+      if (!tile || tile.unreleased) return;
+      const evt =
+        !e.clientX && !e.clientY
+          ? ({
+              ...e,
+              currentTarget: cell,
+              preventDefault: () => e.preventDefault(),
+              stopPropagation: () => e.stopPropagation(),
+            } as ReactMouseEvent<HTMLElement>)
+          : e;
+      cardMenu(meta, episodeEntry(meta, tile.video, tile.progress), { episode: true }).onContextMenu(evt);
+    },
+    [meta],
+  );
+
   const total = totalCount ?? episodes.length;
   const pct = total > 0 ? Math.min(100, Math.round((watchedTotal / total) * 100)) : 0;
   const upNextInSlice = !!upNextId && tiles.some((t) => t.isUpNext);
@@ -192,7 +226,7 @@ export function EpisodeGrid({
                 <strong>{watchedTotal.toLocaleString()}</strong> / {total.toLocaleString()} watched
               </span>
               <span className="dk-epg-bar" aria-hidden>
-                <i style={{ width: `${pct}%` }} />
+                <i style={{ transform: `scaleX(${pct / 100})` }} />
               </span>
             </>
           ) : (
@@ -262,11 +296,15 @@ export function EpisodeGrid({
         <p className="dk-t-empty">No episodes match the active filters in this range.</p>
       ) : (
         <Tooltip delay={200} closeDelay={60} type="description">
-          <ol className="dk-epg-grid" aria-label="Episodes">
-            {visible.map((tile) => (
-              <EpisodeTile key={tile.video.id} meta={meta} tile={tile} onPlay={onPlay} />
-            ))}
-          </ol>
+          {visible.length > WINDOW_THRESHOLD ? (
+            <VirtualizedTileGrid visible={visible} onPlay={onPlay} onContextMenu={handleContextMenu} />
+          ) : (
+            <ol className="dk-epg-grid" aria-label="Episodes" onContextMenu={handleContextMenu}>
+              {visible.map((tile, idx) => (
+                <EpisodeTile key={tile.video.id} index={idx} tile={tile} onPlay={onPlay} />
+              ))}
+            </ol>
+          )}
           <TooltipContent<TilePayload> className="dk-epg-tip scheme-dark" side="top" sideOffset={8} collisionPadding={14}>
             {({ payload }) => (payload ? <EpisodeTilePreview payload={payload} /> : null)}
           </TooltipContent>
@@ -309,19 +347,73 @@ export function EpisodeGrid({
       )}
     </div>
   );
-}
+});
+
+/** Row-windowed tile grid activated when filtering/searching returns >100 episodes (e.g. 1,100-ep anime). */
+const VirtualizedTileGrid = memo(function VirtualizedTileGrid({
+  visible,
+  onPlay,
+  onContextMenu,
+}: {
+  visible: readonly TilePayload[];
+  onPlay: (v: Video) => void;
+  onContextMenu: (e: ReactMouseEvent<HTMLElement>) => void;
+}) {
+  const rowsRef = useRef<HTMLDivElement>(null);
+  const [cols, setCols] = useState(10);
+
+  useEffect(() => {
+    const el = rowsRef.current;
+    if (!el) return;
+    const host = el.closest<HTMLElement>(".dk-dlg") ?? el;
+    const sync = (w: number) => {
+      const next = colsForDialogWidth(w);
+      setCols((prev) => (prev === next ? prev : next));
+    };
+    sync(host.clientWidth);
+    if (typeof ResizeObserver === "undefined") return;
+    const ro = new ResizeObserver(([entry]) => sync(entry.contentRect.width));
+    ro.observe(host);
+    return () => ro.disconnect();
+  }, []);
+
+  const rowCount = Math.ceil(visible.length / cols);
+  const win = useVerticalWindow(rowsRef, rowCount, { estimateRowHeight: 48, overscan: 6, threshold: 10 });
+  const rowIndices = useMemo(() => {
+    const out: number[] = [];
+    for (let r = win.start; r < win.end; r++) out.push(r);
+    return out;
+  }, [win.start, win.end]);
+
+  return (
+    <div ref={rowsRef} className="dk-epg-rows" role="list" aria-label="Episodes" onContextMenu={onContextMenu}>
+      {win.topPx > 0 && <div data-spacer aria-hidden style={{ height: win.topPx }} />}
+      {rowIndices.map((rowIdx) => {
+        const start = rowIdx * cols;
+        const end = Math.min(visible.length, start + cols);
+        return (
+          <ol key={rowIdx} className="dk-epg-grid dk-epg-row" role="presentation">
+            {visible.slice(start, end).map((tile, offset) => (
+              <EpisodeTile key={tile.video.id} index={start + offset} tile={tile} onPlay={onPlay} />
+            ))}
+          </ol>
+        );
+      })}
+      {win.bottomPx > 0 && <div data-spacer aria-hidden style={{ height: win.bottomPx }} />}
+    </div>
+  );
+});
 
 const EpisodeTile = memo(function EpisodeTile({
-  meta,
+  index,
   tile,
   onPlay,
 }: {
-  meta?: Meta;
+  index: number;
   tile: TilePayload;
   onPlay: (v: Video) => void;
 }) {
-  const { video: v, number, flag, progress, watched, inProgress, fraction, unreleased, isUpNext } = tile;
-  const menuProps = meta && !unreleased ? cardMenu(meta, episodeEntry(meta, v, progress), { episode: true }) : {};
+  const { video: v, number, flag, watched, inProgress, fraction, unreleased, isUpNext } = tile;
   const labelParts = [`Play episode ${number}`];
   if (v.title?.trim()) labelParts.push(v.title.trim());
   if (flag?.filler) labelParts.push("Filler");
@@ -330,7 +422,7 @@ const EpisodeTile = memo(function EpisodeTile({
   if (unreleased) labelParts.push("Upcoming");
 
   return (
-    <li className="dk-epg-cell" {...menuProps}>
+    <li className="dk-epg-cell" data-ep-idx={index}>
       <TooltipTrigger
         payload={tile}
         className="dk-epg-tile tabular"
@@ -383,7 +475,7 @@ function EpisodeTilePreview({ payload }: { payload: TilePayload }) {
     <div className="dk-epg-preview">
       {still && (
         <div className="dk-epg-preview-still">
-          <Img src={still} fallbacks={fallbackStill && still !== fallbackStill ? [fallbackStill] : undefined} alt="" loading="eager" />
+          <Img src={still} fallbacks={fallbackStill && still !== fallbackStill ? [fallbackStill] : undefined} alt="" loading="eager" decoding="async" />
           {inProgress && (
             <span className="dk-epg-preview-prog" aria-hidden>
               <i style={{ width: `${Math.min(100, Math.round(fraction * 100))}%` }} />

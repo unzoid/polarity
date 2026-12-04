@@ -7,17 +7,17 @@
 //! read on page by page as `skip` grows ([`Run`]), so titles left out for
 //! lacking an IMDb id or repeated by a drifting list never shift later pages.
 
-use std::collections::HashSet;
-use std::sync::Arc;
-use std::time::Duration;
+use std::collections::{HashMap, HashSet};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, PoisonError, RwLock};
+use std::time::{Duration, Instant};
 
 use futures::stream::{self, StreamExt, TryStreamExt};
 use polar_addon::{CollectionInfo, Meta, MetaDetails, MetaPreview, Person, Video};
-use serde::Deserialize;
-use serde_json::Value;
+use serde::{Deserialize, Deserializer};
 use tokio::sync::{Mutex, Semaphore};
 
-use crate::cache::TtlCache;
+use crate::cache::{jittered, SingleFlight, TtlCache};
 use crate::{curate, IndexError, Result, PAGE_SIZE};
 
 pub(crate) mod orders;
@@ -35,8 +35,10 @@ const TRIES: u32 = 4;
 const MAX_WAIT: Duration = Duration::from_secs(8);
 /// TMDB serves at most this many pages of a list.
 const LAST_PAGE: u32 = 500;
-
-type LookupInflightMap = std::collections::HashMap<(char, u64), Arc<Mutex<()>>>;
+/// Cap on TMDB JSON response body size (16 MiB, matching `polar_addon::JSON_MAX`).
+const MAX_BODY_BYTES: usize = 16 << 20;
+/// Short TTL for negative (`404 NotFound`) cache entries so unmapped/deleted IDs don't hammer TMDB.
+const NEGATIVE_TTL: Duration = Duration::from_secs(15 * 60);
 
 pub struct Tmdb {
     http: reqwest::Client,
@@ -44,38 +46,57 @@ pub struct Tmdb {
     api: String,
     key: String,
     language: String,
+    /// Precomputed region extracted from `language` (`de-DE` → `DE`, else `US`).
+    region: String,
     limit: Semaphore,
-    /// Per TMDB id: its IMDb id (none: left out of lists) and title logo.
-    lookups: TtlCache<(char, u64), Lookup>,
+    /// Monotonic epoch + shared cooldown timestamp (ms since `epoch`) set on HTTP 429 so all
+    /// concurrent permits pause together instead of cascading 429s.
+    epoch: Instant,
+    cooldown_until_ms: AtomicU64,
+    /// Per TMDB id: its IMDb id (none: left out of lists) and title logo; outer `None` = negative 404 cache.
+    lookups: TtlCache<(char, u64), Option<Arc<Lookup>>>,
     /// Single-flight deduplication for concurrent `lookup()` calls on overlapping titles across Home catalogs.
-    lookup_inflight: std::sync::Mutex<LookupInflightMap>,
-    /// Reverse index (`(kind, imdb_id)` → `tmdb_id`), filled by `lookup` and `find` so opening a
-    /// catalog card or fetching recommendations skips an extra `/find/{imdb_id}` round-trip.
-    imdb_ids: TtlCache<(char, String), u64>,
-    /// One growing list per catalog (type, id, genre), so a page asked for by
-    /// `skip` is a slice of the same sequence whatever the earlier pages held.
-    runs: TtlCache<String, Arc<Mutex<Run>>>,
+    lookup_sf: SingleFlight<(char, u64), Option<Arc<Lookup>>>,
+    /// Reverse index (`(kind, imdb_id)` → `Some(tmdb_id)` or `None` negative cache).
+    imdb_ids: TtlCache<(char, String), Option<u64>>,
+    /// Single-flight deduplication for concurrent `/find/{imdb_id}` calls (`meta` + `recommend` + `episode_orders`).
+    find_sf: SingleFlight<(char, String), Option<u64>>,
+    /// One growing list per catalog (type, id, genre), with separate read snapshot & page-fetch lock
+    /// so reads of already-fetched pages (`skip=0`) never block behind a page-2 network fetch.
+    runs: TtlCache<String, Arc<Run>>,
     /// Per TMDB id: details with keywords and credits, for "more like this" (`recs.rs`).
     details: TtlCache<(char, u64), Arc<recs::Detail>>,
+    detail_sf: SingleFlight<(char, u64), Arc<recs::Detail>>,
     /// Per keyword id: how many titles carry it and the most voted on of them.
     keyword_lists: TtlCache<(char, u64), Arc<recs::KeywordList>>,
+    keyword_sf: SingleFlight<(char, u64), Arc<recs::KeywordList>>,
     /// Per person id: what they created, directed or produced.
     work: TtlCache<(char, u64), Arc<recs::Work>>,
+    work_sf: SingleFlight<(char, u64), Arc<recs::Work>>,
     /// Per kind and set of genres: the most voted-on titles with all of them.
     genre_lists: TtlCache<String, Arc<Vec<Item>>>,
+    genre_sf: SingleFlight<String, Arc<Vec<Item>>>,
 }
 
 type Query = Vec<(String, String)>;
 
-/// A catalog read page by page. Titles without an IMDb id are left out, so a
-/// TMDB page gives 20 or fewer; `skip` counts the titles kept, not pages.
-struct Run {
+struct RunSnapshot {
+    items: Vec<MetaPreview>,
+    done: bool,
+}
+
+struct RunFetcher {
     path: String,
     query: Query,
     next_page: u32,
-    done: bool,
-    items: Vec<MetaPreview>,
     seen: HashSet<String>,
+}
+
+/// A catalog read page by page. Titles without an IMDb id are left out, so a
+/// TMDB page gives 20 or fewer; `skip` counts the titles kept, not pages.
+struct Run {
+    snapshot: RwLock<RunSnapshot>,
+    fetch: Mutex<RunFetcher>,
 }
 
 impl Tmdb {
@@ -85,54 +106,97 @@ impl Tmdb {
     }
 
     pub fn with_client(key: String, language: Option<String>, http: reqwest::Client) -> Self {
+        let language = language.unwrap_or_else(|| "en-US".into());
+        let region = region_of(&language);
         Self {
             http,
             api: API.to_owned(),
             key: key.trim().to_owned(),
-            language: language.unwrap_or_else(|| "en-US".into()),
+            language,
+            region,
             limit: Semaphore::new(IN_FLIGHT),
+            epoch: Instant::now(),
+            cooldown_until_ms: AtomicU64::new(0),
             lookups: TtlCache::new(Duration::from_secs(24 * 60 * 60), 20_000),
-            lookup_inflight: std::sync::Mutex::new(std::collections::HashMap::new()),
+            lookup_sf: SingleFlight::new(),
             imdb_ids: TtlCache::new(Duration::from_secs(24 * 60 * 60), 20_000),
+            find_sf: SingleFlight::new(),
             runs: TtlCache::new(Duration::from_secs(60 * 60), 256),
             details: TtlCache::new(Duration::from_secs(24 * 60 * 60), 4_000),
+            detail_sf: SingleFlight::new(),
             keyword_lists: TtlCache::new(Duration::from_secs(24 * 60 * 60), 2_000),
+            keyword_sf: SingleFlight::new(),
             work: TtlCache::new(Duration::from_secs(24 * 60 * 60), 500),
+            work_sf: SingleFlight::new(),
             genre_lists: TtlCache::new(Duration::from_secs(24 * 60 * 60), 200),
+            genre_sf: SingleFlight::new(),
         }
     }
 
-    /// One TMDB request: at most [`IN_FLIGHT`] at a time, 429 and 5xx tried
-    /// again after `Retry-After` (or 1, 2, 4 s). Errors never carry the URL,
-    /// which holds a v3 key.
+    #[inline]
+    fn now_ms(&self) -> u64 {
+        self.epoch.elapsed().as_millis() as u64
+    }
+
+    /// One TMDB request: at most [`IN_FLIGHT`] at a time, shared 429 cooldown across all permits,
+    /// jittered retry backoff on 429/5xx, single retry on transient transport errors, and 16 MiB
+    /// body cap. Errors never carry the URL, which holds a v3 key.
     async fn get<T: serde::de::DeserializeOwned>(&self, path: &str, query: &[(&str, &str)]) -> Result<T> {
+        let url = format!("{}{path}", self.api);
+        let is_bearer = self.key.starts_with("eyJ");
         let mut attempt = 0;
         loop {
             attempt += 1;
-            let res = {
+            let until = self.cooldown_until_ms.load(Ordering::Relaxed);
+            let now = self.now_ms();
+            if until > now {
+                tokio::time::sleep(Duration::from_millis(until - now)).await;
+            }
+            let send_res = {
                 let _permit = self.limit.acquire().await.map_err(|_| IndexError::Upstream("closed".into()))?;
-                let mut req = self
-                    .http
-                    .get(format!("{}{path}", self.api))
-                    .query(&[("language", self.language.as_str())])
-                    .query(query);
+                let mut req = self.http.get(&url).query(&[("language", self.language.as_str())]).query(query);
                 // v4 read tokens are JWTs; v3 keys are 32 hex chars.
-                req = if self.key.starts_with("eyJ") {
-                    req.bearer_auth(&self.key)
-                } else {
-                    req.query(&[("api_key", self.key.as_str())])
-                };
-                req.send().await?
+                req = if is_bearer { req.bearer_auth(&self.key) } else { req.query(&[("api_key", self.key.as_str())]) };
+                req.send().await
+            };
+            let res = match send_res {
+                Ok(r) => r,
+                Err(e) if attempt < 2 && (e.is_connect() || e.is_timeout() || e.is_body()) => {
+                    tokio::time::sleep(jittered(Duration::from_millis(300))).await;
+                    continue;
+                }
+                Err(e) => return Err(e.into()),
             };
             let status = res.status();
             if status == reqwest::StatusCode::NOT_FOUND {
                 return Err(IndexError::NotFound);
             }
             if (status == reqwest::StatusCode::TOO_MANY_REQUESTS || status.is_server_error()) && attempt < TRIES {
-                tokio::time::sleep(retry_wait(res.headers().get(reqwest::header::RETRY_AFTER), attempt)).await;
+                let base_wait = retry_wait(res.headers().get(reqwest::header::RETRY_AFTER), attempt);
+                let wait = if base_wait.is_zero() { Duration::ZERO } else { jittered(base_wait).min(MAX_WAIT) };
+                if status == reqwest::StatusCode::TOO_MANY_REQUESTS && !wait.is_zero() {
+                    let target = self.now_ms().saturating_add(wait.as_millis() as u64);
+                    self.cooldown_until_ms.fetch_max(target, Ordering::Relaxed);
+                }
+                if !wait.is_zero() {
+                    tokio::time::sleep(wait).await;
+                }
                 continue;
             }
-            return Ok(res.error_for_status()?.json().await?);
+            let mut res = res.error_for_status()?;
+            if let Some(len) = res.content_length() {
+                if len > MAX_BODY_BYTES as u64 {
+                    return Err(IndexError::Upstream(format!("response too large ({len} bytes)")));
+                }
+            }
+            let mut body = Vec::with_capacity(res.content_length().unwrap_or(0).min(MAX_BODY_BYTES as u64) as usize);
+            while let Some(chunk) = res.chunk().await? {
+                if body.len() + chunk.len() > MAX_BODY_BYTES {
+                    return Err(IndexError::Upstream("response exceeded 16 MiB cap".into()));
+                }
+                body.extend_from_slice(&chunk);
+            }
+            return serde_json::from_slice(&body).map_err(|e| IndexError::Upstream(format!("json decode: {e}")));
         }
     }
 
@@ -162,47 +226,61 @@ impl Tmdb {
             query.push(("certification.lte".into(), highest.into()));
         }
         let run = self.runs.get_or_insert_with(key, || {
-            Arc::new(Mutex::new(Run {
-                path,
-                query,
-                next_page: first_page,
-                done: false,
-                items: Vec::new(),
-                seen: HashSet::new(),
-            }))
+            Arc::new(Run {
+                snapshot: RwLock::new(RunSnapshot { items: Vec::new(), done: false }),
+                fetch: Mutex::new(RunFetcher { path, query, next_page: first_page, seen: HashSet::new() }),
+            })
         });
-        // Held while reading on, so two asks for the same catalog fetch once.
-        let mut run = run.lock().await;
         let want = skip as usize + PAGE_SIZE as usize;
-        while run.items.len() < want && !run.done {
-            let page = run.next_page.to_string();
-            let mut query: Vec<(&str, &str)> = run.query.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
-            query.push(("page", &page));
+        // Fast path: serve already-fetched pages under a shared read lock without blocking on
+        // an in-progress fetch for a deeper page (`skip=20` never stalls `skip=0`!).
+        {
+            let snap = run.snapshot.read().unwrap_or_else(PoisonError::into_inner);
+            if snap.items.len() >= want || snap.done {
+                return Ok(snap.items.iter().skip(skip as usize).take(PAGE_SIZE as usize).cloned().collect());
+            }
+        }
+        // Slow path: serialize page-advancement only.
+        let mut fetcher = run.fetch.lock().await;
+        loop {
+            let current_len = {
+                let snap = run.snapshot.read().unwrap_or_else(PoisonError::into_inner);
+                if snap.items.len() >= want || snap.done {
+                    return Ok(snap.items.iter().skip(skip as usize).take(PAGE_SIZE as usize).cloned().collect());
+                }
+                snap.items.len()
+            };
+            let page = fetcher.next_page.to_string();
+            let mut q: Vec<(&str, &str)> = fetcher.query.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
+            q.push(("page", &page));
             // A failed page (or lookup in it) leaves the run where it was. What
             // is already read past `skip` is still handed out: a short page,
             // and the next ask (`skip` = titles so far) tries the page again.
-            let fetched = match self.get::<Paged>(&run.path, &query).await {
+            let fetched = match self.get::<Paged>(&fetcher.path, &q).await {
                 Ok(list) => {
-                    let last = list.results.is_empty() || run.next_page >= list.total_pages.min(LAST_PAGE);
+                    let last = list.results.is_empty() || fetcher.next_page >= list.total_pages.min(LAST_PAGE);
                     self.previews(ty, list.results).await.map(|p| (p, last))
                 }
                 Err(e) => Err(e),
             };
             let (previews, last) = match fetched {
                 Ok(page) => page,
-                Err(_) if run.items.len() > skip as usize => break,
+                Err(_) if current_len > skip as usize => break,
                 Err(e) => return Err(e),
             };
-            let run = &mut *run;
+            let mut fresh = Vec::with_capacity(previews.len());
             for p in previews {
-                if run.seen.insert(p.id.clone()) {
-                    run.items.push(p);
+                if fetcher.seen.insert(p.id.clone()) {
+                    fresh.push(p);
                 }
             }
-            run.next_page += 1;
-            run.done = last;
+            fetcher.next_page += 1;
+            let mut snap = run.snapshot.write().unwrap_or_else(PoisonError::into_inner);
+            snap.items.extend(fresh);
+            snap.done = last;
         }
-        Ok(run.items.iter().skip(skip as usize).take(PAGE_SIZE as usize).cloned().collect())
+        let snap = run.snapshot.read().unwrap_or_else(PoisonError::into_inner);
+        Ok(snap.items.iter().skip(skip as usize).take(PAGE_SIZE as usize).cloned().collect())
     }
 
     /// Films in a TMDB collection / franchise (`/collection/{id}`), in release order.
@@ -224,13 +302,38 @@ impl Tmdb {
     async fn find(&self, ty: &str, imdb_id: &str) -> Result<u64> {
         let key = (ty.chars().next().unwrap_or('m'), imdb_id.to_owned());
         if let Some(hit) = self.imdb_ids.get(&key) {
-            return Ok(hit);
+            return hit.ok_or(IndexError::NotFound);
         }
-        let found: Value = self.get(&format!("/find/{imdb_id}"), &[("external_source", "imdb_id")]).await?;
-        let bucket = if ty == "series" { "tv_results" } else { "movie_results" };
-        let id = found[bucket][0]["id"].as_u64().ok_or(IndexError::NotFound)?;
-        self.imdb_ids.insert(key, id);
-        Ok(id)
+        let res = self
+            .find_sf
+            .run(key.clone(), || async {
+                if let Some(hit) = self.imdb_ids.get(&key) {
+                    return Ok::<Option<u64>, IndexError>(hit);
+                }
+                let id = match self.get::<FindResponse>(&format!("/find/{imdb_id}"), &[("external_source", "imdb_id")]).await {
+                    Ok(found) => {
+                        if ty == "series" {
+                            found.tv_results.first().map(|r| r.id)
+                        } else {
+                            found.movie_results.first().map(|r| r.id)
+                        }
+                    }
+                    Err(IndexError::NotFound) => None,
+                    Err(e) => return Err(e),
+                };
+                match id {
+                    Some(id) => {
+                        self.imdb_ids.insert(key.clone(), Some(id));
+                        Ok(Some(id))
+                    }
+                    None => {
+                        self.imdb_ids.insert_with_ttl(key.clone(), None, NEGATIVE_TTL);
+                        Ok(None)
+                    }
+                }
+            })
+            .await?;
+        res.ok_or(IndexError::NotFound)
     }
 
     /// A search, narrowed to titles released in `year` (any region's release
@@ -250,17 +353,28 @@ impl Tmdb {
     /// for are left out. Any lookup that fails fails the whole list, so a
     /// thinned list is never cached.
     async fn previews(&self, ty: &str, items: Vec<Item>) -> Result<Vec<MetaPreview>> {
-        // By value, not `&Item`: a closure over a borrow makes the future not
-        // `Send` enough for axum (rust-lang/rust#64552).
-        let tmdb_ids: Vec<u64> = items.iter().map(|item| item.id).collect();
-        let found: Vec<Lookup> =
-            stream::iter(tmdb_ids).map(|id| self.lookup(ty, id)).buffered(IN_FLIGHT).try_collect().await?;
+        // Pass each item's `original_language` so non-English titles fetch their original-language
+        // logos in the first request instead of paying a second sequential `/images` RTT.
+        let targets: Vec<(u64, Option<String>)> =
+            items.iter().map(|item| (item.id, item.original_language.clone())).collect();
+        let found: Vec<Option<Arc<Lookup>>> = stream::iter(targets)
+            .map(|(id, lang)| async move {
+                match self.lookup_with_lang(ty, id, lang.as_deref()).await {
+                    Ok(l) => Ok(Some(l)),
+                    Err(IndexError::NotFound) => Ok(None),
+                    Err(e) => Err(e),
+                }
+            })
+            .buffered(IN_FLIGHT)
+            .try_collect()
+            .await?;
         Ok(items
             .into_iter()
             .zip(found)
             .filter_map(|(item, found)| {
-                let mut preview = item.into_preview(ty, found.imdb_id?, found.logos);
-                preview.certification = found.certification;
+                let found = found?;
+                let mut preview = item.into_preview(ty, found.imdb_id.clone()?, found.logos.clone());
+                preview.certification = found.certification.clone();
                 Some(preview)
             })
             .collect())
@@ -268,52 +382,68 @@ impl Tmdb {
 
     /// A list result's IMDb id and logos, from one details request with only
     /// English and language-free images, as [`Tmdb::meta`] picks its logo.
-    async fn lookup(&self, ty: &str, tmdb_id: u64) -> Result<Lookup> {
+    async fn lookup(&self, ty: &str, tmdb_id: u64) -> Result<Arc<Lookup>> {
+        self.lookup_with_lang(ty, tmdb_id, None).await
+    }
+
+    /// Like [`Tmdb::lookup`], but when `orig_lang` is already known from the list response,
+    /// includes it in `include_image_language=en,null,{orig_lang}` to eliminate a 2nd `/images` RTT.
+    async fn lookup_with_lang(&self, ty: &str, tmdb_id: u64, orig_lang: Option<&str>) -> Result<Arc<Lookup>> {
         let key = (ty.chars().next().unwrap_or('m'), tmdb_id);
         if let Some(hit) = self.lookups.get(&key) {
-            return Ok(hit);
+            return hit.ok_or(IndexError::NotFound);
         }
-        // Coalesce concurrent lookups for the same title across simultaneous Home catalog shelves.
-        let gate = {
-            let mut map = self.lookup_inflight.lock().unwrap_or_else(|e| e.into_inner());
-            map.entry(key).or_insert_with(|| Arc::new(Mutex::new(()))).clone()
-        };
-        let _guard = gate.lock().await;
-        let res = if let Some(hit) = self.lookups.get(&key) {
-            Ok(hit)
-        } else {
-            match self
-                .get::<Value>(
-                    &format!("/{}/{tmdb_id}", tmdb_kind(ty)),
-                    &[("append_to_response", lookup_append(ty)), ("include_image_language", "en,null")],
-                )
-                .await
-            {
-                Ok(d) => {
-                    let found = Lookup {
-                        imdb_id: str_of(&d["external_ids"]["imdb_id"]).filter(|i| i.starts_with("tt")),
-                        logos: self.logos(tmdb_kind(ty), tmdb_id, &d).await,
-                        certification: pick_certification(ty, &d, &self.region()),
-                        poster: str_of(&d["poster_path"]).map(|p| format!("{IMG}/w342{p}")),
-                        background: str_of(&d["backdrop_path"]).map(|p| format!("{IMG}/w1280{p}")),
-                    };
-                    if let Some(imdb) = &found.imdb_id {
-                        self.imdb_ids.insert((key.0, imdb.clone()), tmdb_id);
-                    }
-                    self.lookups.insert(key, found.clone());
-                    Ok(found)
+        let (img_lang, requested_orig) = image_lang_param(orig_lang);
+        let res = self
+            .lookup_sf
+            .run(key, || async {
+                if let Some(hit) = self.lookups.get(&key) {
+                    return Ok(hit);
                 }
-                Err(e) => Err(e),
-            }
-        };
-        drop(_guard);
-        if Arc::strong_count(&gate) <= 2 {
-            let mut map = self.lookup_inflight.lock().unwrap_or_else(|e| e.into_inner());
-            if map.get(&key).is_some_and(|g| Arc::ptr_eq(g, &gate) && Arc::strong_count(g) == 2) {
-                map.remove(&key);
-            }
-        }
-        res
+                match self
+                    .get::<LookupPayload>(
+                        &format!("/{}/{tmdb_id}", tmdb_kind(ty)),
+                        &[("append_to_response", lookup_append(ty)), ("include_image_language", img_lang.as_str())],
+                    )
+                    .await
+                {
+                    Ok(d) => {
+                        let logos = self
+                            .logos_typed(
+                                tmdb_kind(ty),
+                                tmdb_id,
+                                &d.images,
+                                d.original_language.as_deref(),
+                                requested_orig,
+                            )
+                            .await;
+                        let found = Arc::new(Lookup {
+                            imdb_id: d.external_ids.imdb_id.filter(|i| i.starts_with("tt")),
+                            logos,
+                            certification: pick_certification_typed(
+                                ty,
+                                &d.content_ratings,
+                                &d.release_dates,
+                                &self.region,
+                            ),
+                            poster: non_empty(d.poster_path).map(|p| format!("{IMG}/w342{p}")),
+                            background: non_empty(d.backdrop_path).map(|p| format!("{IMG}/w1280{p}")),
+                        });
+                        if let Some(imdb) = &found.imdb_id {
+                            self.imdb_ids.insert((key.0, imdb.clone()), Some(tmdb_id));
+                        }
+                        self.lookups.insert(key, Some(found.clone()));
+                        Ok(Some(found))
+                    }
+                    Err(IndexError::NotFound) => {
+                        self.lookups.insert_with_ttl(key, None, NEGATIVE_TTL);
+                        Ok(None)
+                    }
+                    Err(e) => Err(e),
+                }
+            })
+            .await?;
+        res.ok_or(IndexError::NotFound)
     }
 
     /// Cached 16:9 fanart, poster, transparent logos, IMDb id and certification for an anime title,
@@ -323,15 +453,15 @@ impl Tmdb {
             Some(id) => id,
             None => self.find(ty, imdb_id?).await.ok()?,
         };
-        let found = self.lookup(ty, id).await.ok()?;
+        let found = self.lookup_with_lang(ty, id, Some("ja")).await.ok()?;
         Some(TmdbArt {
             tmdb_id: id,
-            imdb_id: found.imdb_id,
-            poster: found.poster,
-            background: found.background,
+            imdb_id: found.imdb_id.clone(),
+            poster: found.poster.clone(),
+            background: found.background.clone(),
             logo: found.logos.first().cloned(),
-            logos: found.logos,
-            certification: found.certification,
+            logos: found.logos.clone(),
+            certification: found.certification.clone(),
         })
     }
 
@@ -421,28 +551,59 @@ impl Tmdb {
     /// The IMDb id of TMDB's title `tmdb_id`, if TMDB lists one ("Open in Polarity" from a TMDB
     /// page, #208). The same cached details request as list results.
     pub async fn imdb_of(&self, ty: &str, tmdb_id: u64) -> Result<Option<String>> {
-        Ok(self.lookup(ty, tmdb_id).await?.imdb_id)
+        Ok(self.lookup(ty, tmdb_id).await?.imdb_id.clone())
     }
 
     pub async fn meta_with_episodes(&self, ty: &str, imdb_id: &str, fetch_episodes: bool) -> Result<Meta> {
         let tmdb_id = self.find(ty, imdb_id).await?;
         let kind = tmdb_kind(ty);
+        let key = (ty.chars().next().unwrap_or('m'), tmdb_id);
+        let cached_lookup = self.lookups.get(&key).flatten();
 
-        let d: Value = self
-            .get(
+        // When `lookups` already holds logos + certification (e.g. user clicked a catalog card),
+        // omit `images` and `content_ratings`/`release_dates` to shrink payload and avoid a 2nd `/images` call.
+        let d: TitleDetailPayload = if cached_lookup.is_some() {
+            self.get(&format!("/{kind}/{tmdb_id}"), &[("append_to_response", "credits,videos")]).await?
+        } else {
+            self.get(
                 &format!("/{kind}/{tmdb_id}"),
                 &[("append_to_response", meta_append(ty)), ("include_image_language", "en,null")],
             )
-            .await?;
-
-        let (videos, logos) = if ty == "series" && fetch_episodes {
-            let (v, l) = futures::join!(self.episodes(tmdb_id, imdb_id, &d), self.logos(kind, tmdb_id, &d));
-            (v?, l)
-        } else {
-            (Vec::new(), self.logos(kind, tmdb_id, &d).await)
+            .await?
         };
-        let mut meta = detail_to_meta(ty, imdb_id, &d, videos, logos);
-        meta.preview.certification = pick_certification(ty, &d, &self.region());
+
+        let (videos, logos, certification) = if let Some(ref l) = cached_lookup {
+            let videos = if ty == "series" && fetch_episodes {
+                self.episodes(tmdb_id, imdb_id, &d.seasons).await?
+            } else {
+                Vec::new()
+            };
+            (videos, l.logos.clone(), l.certification.clone())
+        } else {
+            let (videos, logos) = if ty == "series" && fetch_episodes {
+                let (v, l) = futures::join!(
+                    self.episodes(tmdb_id, imdb_id, &d.seasons),
+                    self.logos_typed(kind, tmdb_id, &d.images, d.original_language.as_deref(), None)
+                );
+                (v?, l)
+            } else {
+                (Vec::new(), self.logos_typed(kind, tmdb_id, &d.images, d.original_language.as_deref(), None).await)
+            };
+            let cert = pick_certification_typed(ty, &d.content_ratings, &d.release_dates, &self.region);
+            // Populate `lookups` cache so subsequent catalog/art lookups skip TMDB.
+            let lookup = Arc::new(Lookup {
+                imdb_id: Some(imdb_id.to_owned()),
+                logos: logos.clone(),
+                certification: cert.clone(),
+                poster: d.poster_path.as_deref().filter(|s| !s.is_empty()).map(|p| format!("{IMG}/w342{p}")),
+                background: d.backdrop_path.as_deref().filter(|s| !s.is_empty()).map(|p| format!("{IMG}/w1280{p}")),
+            });
+            self.lookups.insert(key, Some(lookup));
+            (videos, logos, cert)
+        };
+
+        let mut meta = detail_payload_to_meta(ty, imdb_id, d, videos, logos);
+        meta.preview.certification = certification;
         Ok(meta)
     }
 
@@ -452,7 +613,7 @@ impl Tmdb {
     pub async fn meta_projection(&self, ty: &str, imdb_id: &str, include_overview: bool) -> Result<Meta> {
         let tmdb_id = self.find(ty, imdb_id).await?;
         let kind = tmdb_kind(ty);
-        let d: Value = if include_overview {
+        let d: TitleDetailPayload = if include_overview {
             self.get(
                 &format!("/{kind}/{tmdb_id}"),
                 &[("append_to_response", meta_append(ty)), ("include_image_language", "en,null")],
@@ -461,76 +622,116 @@ impl Tmdb {
         } else {
             self.get(&format!("/{kind}/{tmdb_id}"), &[]).await?
         };
-        let logos = if include_overview { self.logos(kind, tmdb_id, &d).await } else { Vec::new() };
-        let mut meta = detail_to_meta(ty, imdb_id, &d, Vec::new(), logos);
-        if include_overview {
-            meta.preview.certification = pick_certification(ty, &d, &self.region());
-        }
+        let logos = if include_overview {
+            self.logos_typed(kind, tmdb_id, &d.images, d.original_language.as_deref(), None).await
+        } else {
+            Vec::new()
+        };
+        let cert = if include_overview {
+            pick_certification_typed(ty, &d.content_ratings, &d.release_dates, &self.region)
+        } else {
+            None
+        };
+        let mut meta = detail_payload_to_meta(ty, imdb_id, d, Vec::new(), logos);
+        meta.preview.certification = cert;
         Ok(meta)
     }
 
-    /// The country whose age ratings are shown: the metadata language's region (`de-DE` → `DE`), else the US.
-    fn region(&self) -> String {
-        region_of(&self.language)
-    }
-
-    /// The logos of a details answer (`pick_logos`). A title with no English or
-    /// language-free logo gets those in its original language, by one more
-    /// request (#454: a show made in another language may have only those);
-    /// when that fails the title has none, as the name shows just as well.
-    async fn logos(&self, kind: &str, tmdb_id: u64, d: &Value) -> Vec<String> {
-        let found = pick_logos(&d["images"]["logos"]);
+    /// The logos of a details answer (`pick_logos_typed`). When no English/language-free logo came
+    /// back and the title's actual `original_language` was NOT already included via `requested_orig`,
+    /// fetches logos in `original_language` by one fallback request.
+    async fn logos_typed(
+        &self,
+        kind: &str,
+        tmdb_id: u64,
+        images: &ImagesPayload,
+        original_language: Option<&str>,
+        requested_orig: Option<&str>,
+    ) -> Vec<String> {
+        let found = pick_logos_typed(&images.logos);
         if !found.is_empty() {
             return found;
         }
-        let Some(original) = str_of(&d["original_language"]).filter(|l| l != "en") else { return found };
-        let images: Result<Value> =
-            self.get(&format!("/{kind}/{tmdb_id}/images"), &[("include_image_language", original.as_str())]).await;
-        images.map(|i| pick_logos(&i["logos"])).unwrap_or_default()
+        let Some(original) = original_language.filter(|l| !l.is_empty() && !l.eq_ignore_ascii_case("en")) else {
+            return found;
+        };
+        if requested_orig.is_some_and(|r| original.eq_ignore_ascii_case(r)) {
+            return found;
+        }
+        let res: Result<ImagesPayload> =
+            self.get(&format!("/{kind}/{tmdb_id}/images"), &[("include_image_language", original)]).await;
+        res.map(|i| pick_logos_typed(&i.logos)).unwrap_or_default()
     }
 
-    /// All seasons, 20 per request via `append_to_response=season/N,...`.
-    async fn episodes(&self, tmdb_id: u64, imdb_id: &str, detail: &Value) -> Result<Vec<Video>> {
-        let seasons: Vec<u64> = detail["seasons"]
-            .as_array()
-            .map(|s| s.iter().filter_map(|s| s["season_number"].as_u64()).collect())
-            .unwrap_or_default();
+    /// All non-empty seasons: direct `/season/{n}` for single-season shows (avoids re-downloading
+    /// root `/tv/{id}`), else 20 per request via `append_to_response=season/N,...` using a typed
+    /// map visitor that skips root fields, episode `crew`, and `guest_stars`.
+    async fn episodes(&self, tmdb_id: u64, imdb_id: &str, raw_seasons: &[SeasonSummary]) -> Result<Vec<Video>> {
+        let seasons: Vec<u64> = raw_seasons
+            .iter()
+            .filter(|s| s.episode_count.is_none_or(|c| c > 0))
+            .filter_map(|s| s.season_number)
+            .collect();
+        if seasons.is_empty() {
+            return Ok(Vec::new());
+        }
+        let mut videos = Vec::new();
+        if seasons.len() == 1 {
+            let n = seasons[0];
+            let s: SeasonPayload = self.get(&format!("/tv/{tmdb_id}/season/{n}"), &[]).await?;
+            push_season_episodes(&mut videos, imdb_id, s.episodes);
+            videos.sort_unstable_by_key(|v| (v.season, v.episode));
+            return Ok(videos);
+        }
 
         let requests = seasons.chunks(20).map(|chunk| {
             let append = chunk.iter().map(|n| format!("season/{n}")).collect::<Vec<_>>().join(",");
-            async move {
-                self.get::<Value>(&format!("/tv/{tmdb_id}"), &[("append_to_response", &append)])
-                    .await
-                    .map(|v| (chunk.to_vec(), v))
-            }
+            async move { self.get::<SeasonChunkPayload>(&format!("/tv/{tmdb_id}"), &[("append_to_response", &append)]).await }
         });
 
-        let mut videos = Vec::new();
         for result in futures::future::join_all(requests).await {
-            let (chunk, value) = result?;
-            for n in chunk {
-                let Some(eps) = value[format!("season/{n}")]["episodes"].as_array() else { continue };
-                for ep in eps {
-                    let (Some(season), Some(episode)) = (ep["season_number"].as_u64(), ep["episode_number"].as_u64())
-                    else {
-                        continue;
-                    };
-                    videos.push(Video {
-                        id: format!("{imdb_id}:{season}:{episode}"),
-                        title: str_of(&ep["name"]).unwrap_or_else(|| format!("Episode {episode}")),
-                        season: season as u32,
-                        episode: episode as u32,
-                        released: str_of(&ep["air_date"]),
-                        thumbnail: str_of(&ep["still_path"]).map(|p| format!("{IMG}/w400{p}")),
-                        overview: str_of(&ep["overview"]),
-                        rating: ep["vote_average"].as_f64().filter(|r| *r > 0.0).map(|r| format!("{r:.1}")),
-                    });
-                }
+            let chunk = result?;
+            for s in chunk.seasons.into_values() {
+                push_season_episodes(&mut videos, imdb_id, s.episodes);
             }
         }
-        videos.sort_by_key(|v| (v.season, v.episode));
+        videos.sort_unstable_by_key(|v| (v.season, v.episode));
         Ok(videos)
     }
+}
+
+fn push_season_episodes(out: &mut Vec<Video>, imdb_id: &str, episodes: Vec<EpisodePayload>) {
+    out.reserve(episodes.len());
+    for ep in episodes {
+        let (Some(season), Some(episode)) = (ep.season_number, ep.episode_number) else {
+            continue;
+        };
+        out.push(Video {
+            id: format!("{imdb_id}:{season}:{episode}"),
+            title: non_empty(ep.name).unwrap_or_else(|| format!("Episode {episode}")),
+            season: season as u32,
+            episode: episode as u32,
+            released: non_empty(ep.air_date),
+            thumbnail: non_empty(ep.still_path).map(|p| format!("{IMG}/w400{p}")),
+            overview: non_empty(ep.overview),
+            rating: ep.vote_average.filter(|r| *r > 0.0).map(|r| format!("{r:.1}")),
+        });
+    }
+}
+
+#[inline]
+fn image_lang_param(orig_lang: Option<&str>) -> (String, Option<&str>) {
+    match orig_lang.map(str::trim) {
+        Some(l) if l.len() == 2 && !l.eq_ignore_ascii_case("en") && l.bytes().all(|b| b.is_ascii_alphabetic()) => {
+            (format!("en,null,{l}"), Some(l))
+        }
+        _ => ("en,null".to_owned(), None),
+    }
+}
+
+#[inline]
+fn non_empty(s: Option<String>) -> Option<String> {
+    s.filter(|v| !v.is_empty())
 }
 
 /// The list endpoint behind a catalog, its query and the page to start on.
@@ -623,32 +824,31 @@ fn genre_id(ty: &str, name: &str) -> Option<u32> {
     })
 }
 
-/// Cinemeta-style names [`genre_id`] knows, in the order a name is picked when ids are shared.
-const GENRE_NAMES: [&str; 18] = [
-    "Action",
-    "Adventure",
-    "Animation",
-    "Comedy",
-    "Crime",
-    "Documentary",
-    "Drama",
-    "Family",
-    "Fantasy",
-    "Sci-Fi",
-    "History",
-    "Horror",
-    "Music",
-    "Mystery",
-    "Romance",
-    "Thriller",
-    "War",
-    "Western",
-];
-
-/// TMDB genre id → its Cinemeta-style name, the reverse of [`genre_id`]: search results name their
-/// genres only by id, and the app tells animation by name (re-test 28: a typo search's retry).
+/// TMDB genre id → its Cinemeta-style name, the reverse of [`genre_id`]: O(1) zero-alloc lookup.
+#[inline]
 fn genre_name(ty: &str, id: u32) -> Option<&'static str> {
-    GENRE_NAMES.into_iter().find(|n| genre_id(ty, n) == Some(id))
+    let movie = ty != "series";
+    Some(match (id, movie) {
+        (28, true) | (10759, false) => "Action",
+        (12, true) => "Adventure",
+        (16, _) => "Animation",
+        (35, _) => "Comedy",
+        (80, _) => "Crime",
+        (99, _) => "Documentary",
+        (18, _) => "Drama",
+        (10751, _) => "Family",
+        (14, true) | (10765, false) => "Fantasy",
+        (36, true) => "History",
+        (27, true) => "Horror",
+        (10402, true) => "Music",
+        (9648, _) => "Mystery",
+        (10749, true) => "Romance",
+        (878, true) => "Sci-Fi",
+        (53, true) => "Thriller",
+        (10752, true) | (10768, false) => "War",
+        (37, _) => "Western",
+        _ => return None,
+    })
 }
 
 fn tmdb_kind(ty: &str) -> &'static str {
@@ -659,41 +859,367 @@ fn tmdb_kind(ty: &str) -> &'static str {
     }
 }
 
-fn str_of(v: &Value) -> Option<String> {
-    v.as_str().filter(|s| !s.is_empty()).map(str::to_owned)
+fn year_str(date: Option<&str>) -> Option<String> {
+    date.and_then(|d| d.get(..4)).map(str::to_owned)
 }
 
-fn year(date: &Value) -> Option<String> {
-    date.as_str().and_then(|d| d.get(..4)).map(str::to_owned)
+// ---------------------------------------------------------------------------
+// Lean typed TMDB response payloads (skip unknown fields in-place with zero Value DOM).
+// ---------------------------------------------------------------------------
+
+#[derive(Deserialize)]
+struct IdOnly {
+    id: u64,
+}
+
+#[derive(Deserialize)]
+struct FindResponse {
+    #[serde(default)]
+    movie_results: Vec<IdOnly>,
+    #[serde(default)]
+    tv_results: Vec<IdOnly>,
+}
+
+#[derive(Default, Deserialize)]
+pub(super) struct ExternalIds {
+    #[serde(default)]
+    pub(super) imdb_id: Option<String>,
+}
+
+#[derive(Default, Deserialize)]
+pub(super) struct LogoEntry {
+    #[serde(default)]
+    iso_639_1: Option<String>,
+    #[serde(default)]
+    file_path: Option<String>,
+    #[serde(default)]
+    aspect_ratio: Option<f64>,
+}
+
+#[derive(Default, Deserialize)]
+pub(super) struct ImagesPayload {
+    #[serde(default)]
+    pub(super) logos: Vec<LogoEntry>,
+}
+
+#[derive(Default, Deserialize)]
+pub(super) struct ContentRatingEntry {
+    #[serde(default)]
+    iso_3166_1: Option<String>,
+    #[serde(default)]
+    rating: Option<String>,
+}
+
+#[derive(Default, Deserialize)]
+pub(super) struct ContentRatingsPayload {
+    #[serde(default)]
+    results: Vec<ContentRatingEntry>,
+}
+
+#[derive(Default, Deserialize)]
+pub(super) struct ReleaseDateItem {
+    #[serde(default)]
+    certification: Option<String>,
+}
+
+#[derive(Default, Deserialize)]
+pub(super) struct ReleaseDateCountry {
+    #[serde(default)]
+    iso_3166_1: Option<String>,
+    #[serde(default)]
+    release_dates: Vec<ReleaseDateItem>,
+}
+
+#[derive(Default, Deserialize)]
+pub(super) struct ReleaseDatesPayload {
+    #[serde(default)]
+    results: Vec<ReleaseDateCountry>,
+}
+
+#[derive(Deserialize)]
+struct LookupPayload {
+    #[serde(default)]
+    original_language: Option<String>,
+    #[serde(default)]
+    poster_path: Option<String>,
+    #[serde(default)]
+    backdrop_path: Option<String>,
+    #[serde(default)]
+    external_ids: ExternalIds,
+    #[serde(default)]
+    images: ImagesPayload,
+    #[serde(default)]
+    content_ratings: ContentRatingsPayload,
+    #[serde(default)]
+    release_dates: ReleaseDatesPayload,
+}
+
+#[derive(Default, Deserialize)]
+struct Named {
+    #[serde(default)]
+    name: Option<String>,
+}
+
+#[derive(Default, Deserialize)]
+struct SpokenLang {
+    #[serde(default)]
+    english_name: Option<String>,
+}
+
+#[derive(Default, Deserialize)]
+pub(super) struct CreatorEntry {
+    #[serde(default)]
+    pub(super) id: Option<u64>,
+    #[serde(default)]
+    pub(super) name: Option<String>,
+    #[serde(default)]
+    pub(super) profile_path: Option<String>,
+}
+
+#[derive(Default, Deserialize)]
+struct CastRole {
+    #[serde(default)]
+    character: Option<String>,
+}
+
+#[derive(Default, Deserialize)]
+pub(super) struct CastMember {
+    #[serde(default)]
+    pub(super) id: Option<u64>,
+    #[serde(default)]
+    pub(super) name: Option<String>,
+    #[serde(default)]
+    character: Option<String>,
+    #[serde(default)]
+    roles: Vec<CastRole>,
+    #[serde(default)]
+    profile_path: Option<String>,
+}
+
+#[derive(Default, Deserialize)]
+pub(super) struct CrewMember {
+    #[serde(default)]
+    pub(super) id: Option<u64>,
+    #[serde(default)]
+    pub(super) name: Option<String>,
+    #[serde(default)]
+    pub(super) job: Option<String>,
+    #[serde(default)]
+    pub(super) profile_path: Option<String>,
+}
+
+#[derive(Default, Deserialize)]
+pub(super) struct TitleCredits {
+    #[serde(default)]
+    pub(super) cast: Vec<CastMember>,
+    #[serde(default)]
+    pub(super) crew: Vec<CrewMember>,
+}
+
+#[derive(Default, Deserialize)]
+pub(super) struct VideoEntry {
+    #[serde(default)]
+    pub(super) site: Option<String>,
+    #[serde(default)]
+    pub(super) key: Option<String>,
+    #[serde(rename = "type", default)]
+    pub(super) kind: Option<String>,
+    #[serde(default)]
+    pub(super) official: bool,
+    #[serde(default)]
+    pub(super) name: Option<String>,
+}
+
+#[derive(Default, Deserialize)]
+struct VideosPayload {
+    #[serde(default)]
+    results: Vec<VideoEntry>,
+}
+
+#[derive(Default, Deserialize)]
+struct CollectionStub {
+    #[serde(default)]
+    id: Option<u64>,
+    #[serde(default)]
+    name: Option<String>,
+}
+
+#[derive(Default, Deserialize)]
+struct SeasonSummary {
+    #[serde(default)]
+    season_number: Option<u64>,
+    #[serde(default)]
+    episode_count: Option<u64>,
+}
+
+#[derive(Default, Deserialize)]
+struct EpisodePayload {
+    #[serde(default)]
+    season_number: Option<u64>,
+    #[serde(default)]
+    episode_number: Option<u64>,
+    #[serde(default)]
+    name: Option<String>,
+    #[serde(default)]
+    air_date: Option<String>,
+    #[serde(default)]
+    still_path: Option<String>,
+    #[serde(default)]
+    overview: Option<String>,
+    #[serde(default)]
+    vote_average: Option<f64>,
+}
+
+#[derive(Default, Deserialize)]
+struct SeasonPayload {
+    #[serde(default)]
+    episodes: Vec<EpisodePayload>,
+}
+
+/// Custom visitor for `/tv/{id}?append_to_response=season/N,...` that skips all root TV keys
+/// in-place and only parses `season/*` objects (and skips episode `crew` / `guest_stars`).
+struct SeasonChunkPayload {
+    seasons: HashMap<String, SeasonPayload>,
+}
+
+impl<'de> Deserialize<'de> for SeasonChunkPayload {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> std::result::Result<Self, D::Error> {
+        struct Visitor;
+        impl<'de> serde::de::Visitor<'de> for Visitor {
+            type Value = SeasonChunkPayload;
+            fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+                f.write_str("TMDB TV object with appended season/* keys")
+            }
+            fn visit_map<A: serde::de::MapAccess<'de>>(self, mut map: A) -> std::result::Result<Self::Value, A::Error> {
+                let mut seasons = HashMap::new();
+                while let Some(key) = map.next_key::<String>()? {
+                    if key.starts_with("season/") {
+                        if let Ok(season) = map.next_value::<SeasonPayload>() {
+                            seasons.insert(key, season);
+                        }
+                    } else {
+                        let _ = map.next_value::<serde::de::IgnoredAny>()?;
+                    }
+                }
+                Ok(SeasonChunkPayload { seasons })
+            }
+        }
+        deserializer.deserialize_map(Visitor)
+    }
+}
+
+#[derive(Default, Deserialize)]
+struct TitleDetailPayload {
+    #[serde(default)]
+    id: Option<u64>,
+    #[serde(default)]
+    title: Option<String>,
+    #[serde(default)]
+    name: Option<String>,
+    #[serde(default)]
+    original_title: Option<String>,
+    #[serde(default)]
+    original_name: Option<String>,
+    #[serde(default)]
+    original_language: Option<String>,
+    #[serde(default)]
+    overview: Option<String>,
+    #[serde(default)]
+    tagline: Option<String>,
+    #[serde(default)]
+    status: Option<String>,
+    #[serde(default)]
+    poster_path: Option<String>,
+    #[serde(default)]
+    backdrop_path: Option<String>,
+    #[serde(default)]
+    release_date: Option<String>,
+    #[serde(default)]
+    first_air_date: Option<String>,
+    #[serde(default)]
+    last_air_date: Option<String>,
+    #[serde(default)]
+    runtime: Option<u64>,
+    #[serde(default)]
+    episode_run_time: Vec<u64>,
+    #[serde(default)]
+    vote_average: Option<f64>,
+    #[serde(default)]
+    vote_count: Option<u64>,
+    #[serde(default)]
+    budget: Option<u64>,
+    #[serde(default)]
+    revenue: Option<u64>,
+    #[serde(default)]
+    number_of_seasons: Option<u64>,
+    #[serde(default)]
+    number_of_episodes: Option<u64>,
+    #[serde(default)]
+    genres: Vec<Named>,
+    #[serde(default)]
+    created_by: Vec<CreatorEntry>,
+    #[serde(default)]
+    production_countries: Vec<Named>,
+    #[serde(default)]
+    origin_country: Vec<String>,
+    #[serde(default)]
+    spoken_languages: Vec<SpokenLang>,
+    #[serde(default)]
+    networks: Vec<Named>,
+    #[serde(default)]
+    production_companies: Vec<Named>,
+    #[serde(default)]
+    belongs_to_collection: Option<CollectionStub>,
+    #[serde(default)]
+    credits: TitleCredits,
+    #[serde(default)]
+    videos: VideosPayload,
+    #[serde(default)]
+    images: ImagesPayload,
+    #[serde(default)]
+    content_ratings: ContentRatingsPayload,
+    #[serde(default)]
+    release_dates: ReleaseDatesPayload,
+    #[serde(default)]
+    seasons: Vec<SeasonSummary>,
 }
 
 /// The YouTube key of a title's best video from TMDB's `videos`: an official
 /// trailer, then any trailer, then a teaser.
-fn pick_trailer(videos: &[Value]) -> Option<String> {
-    let youtube = |v: &&Value| v["site"] == "YouTube" && str_of(&v["key"]).is_some();
-    let rank = |v: &Value| match (v["type"].as_str(), v["official"].as_bool().unwrap_or(false)) {
-        (Some("Trailer"), true) => 0,
+fn pick_trailer_typed(videos: &[VideoEntry]) -> Option<String> {
+    let rank = |v: &VideoEntry| match (v.kind.as_deref(), v.official) {
+        (Some("Trailer"), true) => 0u8,
         (Some("Trailer"), false) => 1,
         (Some("Teaser"), _) => 2,
         _ => 3,
     };
-    videos.iter().filter(youtube).filter(|v| rank(v) < 3).min_by_key(|v| rank(v)).and_then(|v| str_of(&v["key"]))
+    videos
+        .iter()
+        .filter(|v| v.site.as_deref() == Some("YouTube") && v.key.as_deref().is_some_and(|k| !k.is_empty()))
+        .filter(|v| rank(v) < 3)
+        .min_by_key(|v| rank(v))
+        .and_then(|v| v.key.clone())
 }
 
-/// The logos from a details answer's `images.logos` (asked for as English or
-/// language-free only), English first, and in each group the wide ones before
-/// the rest, otherwise in TMDB's order. The first is the title's logo; the app
-/// may choose another that reads better on the backdrop (#215), but never one
-/// that isn't wide (`logoShaped`), so square ones listed first mustn't crowd
-/// the wide ones out of the few kept (#454).
-fn pick_logos(logos: &Value) -> Vec<String> {
-    let Some(logos) = logos.as_array() else { return Vec::new() };
-    let mut ordered: Vec<&Value> = logos.iter().collect();
+/// The logos from a details answer's `images.logos`: English first, then language-free,
+/// then original language, and in each group the wide ones before the rest, otherwise in TMDB's order.
+pub(super) fn pick_logos_typed(logos: &[LogoEntry]) -> Vec<String> {
+    if logos.is_empty() {
+        return Vec::new();
+    }
+    let mut ordered: Vec<&LogoEntry> = logos.iter().collect();
     // Stable: TMDB's order stays within each kind. No aspect ratio given counts as wide.
-    ordered.sort_by_key(|l| (l["iso_639_1"] != "en", l["aspect_ratio"].as_f64().is_some_and(|r| r < LOGO_ASPECT)));
+    ordered.sort_by_key(|l| {
+        let lang_rank = match l.iso_639_1.as_deref() {
+            Some("en") => 0u8,
+            None | Some("") => 1,
+            _ => 2,
+        };
+        (lang_rank, l.aspect_ratio.is_some_and(|r| r < LOGO_ASPECT))
+    });
     ordered
         .into_iter()
-        .filter_map(|l| str_of(&l["file_path"]))
+        .filter_map(|l| l.file_path.as_deref().filter(|s| !s.is_empty()))
         .map(|p| format!("{IMG}/w500{p}"))
         .take(MAX_LOGOS)
         .collect()
@@ -728,21 +1254,26 @@ fn region_of(language: &str) -> String {
 
 /// A title's age rating from a details answer: `release_dates` for a film (its first release in the
 /// country that has one), `content_ratings` for a series; `region`'s first, else the US one.
-fn pick_certification(ty: &str, d: &Value, region: &str) -> Option<String> {
+pub(super) fn pick_certification_typed(
+    ty: &str,
+    content_ratings: &ContentRatingsPayload,
+    release_dates: &ReleaseDatesPayload,
+    region: &str,
+) -> Option<String> {
     let in_country = |country: &str| -> Option<String> {
         if ty == "series" {
-            d["content_ratings"]["results"]
-                .as_array()?
+            content_ratings
+                .results
                 .iter()
-                .filter(|r| r["iso_3166_1"] == country)
-                .find_map(|r| str_of(&r["rating"]).map(|s| s.trim().to_owned()).filter(|s| !s.is_empty()))
+                .filter(|r| r.iso_3166_1.as_deref() == Some(country))
+                .find_map(|r| r.rating.as_deref().map(str::trim).filter(|s| !s.is_empty()).map(str::to_owned))
         } else {
-            d["release_dates"]["results"]
-                .as_array()?
+            release_dates
+                .results
                 .iter()
-                .filter(|r| r["iso_3166_1"] == country)
-                .flat_map(|r| r["release_dates"].as_array().into_iter().flatten())
-                .find_map(|r| str_of(&r["certification"]).map(|s| s.trim().to_owned()).filter(|s| !s.is_empty()))
+                .filter(|r| r.iso_3166_1.as_deref() == Some(country))
+                .flat_map(|r| r.release_dates.iter())
+                .find_map(|r| r.certification.as_deref().map(str::trim).filter(|s| !s.is_empty()).map(str::to_owned))
         }
     };
     in_country(region).or_else(|| if region == "US" { None } else { in_country("US") })
@@ -754,133 +1285,178 @@ const MAX_LOGOS: usize = 6;
 /// How many times wider than tall a logo must be for the app to show it (`LOGO_ASPECT` in lib/ui/logoContrast.ts).
 const LOGO_ASPECT: f64 = 1.2;
 
-fn detail_to_meta(ty: &str, imdb_id: &str, d: &Value, videos: Vec<Video>, logos: Vec<String>) -> Meta {
+fn detail_payload_to_meta(
+    ty: &str,
+    imdb_id: &str,
+    d: TitleDetailPayload,
+    videos: Vec<Video>,
+    logos: Vec<String>,
+) -> Meta {
     let is_series = ty == "series";
     let release_info = if is_series {
-        let start = year(&d["first_air_date"]);
-        let ended = matches!(d["status"].as_str(), Some("Ended" | "Canceled"));
-        let end = if ended { year(&d["last_air_date"]) } else { None };
+        let start = year_str(d.first_air_date.as_deref());
+        let ended = matches!(d.status.as_deref(), Some("Ended" | "Canceled"));
+        let end = if ended { year_str(d.last_air_date.as_deref()) } else { None };
         start.map(|s| match end {
             Some(e) if e != s => format!("{s}–{e}"),
             Some(_) => s,
             None => format!("{s}–"),
         })
     } else {
-        year(&d["release_date"])
+        year_str(d.release_date.as_deref())
     };
 
-    let runtime = d["runtime"]
-        .as_u64()
-        .or_else(|| d["episode_run_time"][0].as_u64())
+    let runtime = d
+        .runtime
+        .or_else(|| d.episode_run_time.first().copied())
         .filter(|m| *m > 0)
         .map(|m| format!("{m} min"));
 
-    let names = |v: &Value, take: usize| -> Vec<String> {
-        v.as_array().map(|a| a.iter().filter_map(|p| str_of(&p["name"])).take(take).collect()).unwrap_or_default()
-    };
     let director = if is_series {
-        names(&d["created_by"], 3)
+        d.created_by.iter().filter_map(|p| p.name.as_deref().filter(|s| !s.is_empty()).map(str::to_owned)).take(3).collect()
     } else {
-        d["credits"]["crew"]
-            .as_array()
-            .map(|crew| crew.iter().filter(|c| c["job"] == "Director").filter_map(|c| str_of(&c["name"])).collect())
-            .unwrap_or_default()
+        d.credits
+            .crew
+            .iter()
+            .filter(|c| c.job.as_deref() == Some("Director"))
+            .filter_map(|c| c.name.as_deref().filter(|s| !s.is_empty()).map(str::to_owned))
+            .collect()
     };
 
-    let trailer_yt_id = d["videos"]["results"].as_array().map(Vec::as_slice).and_then(pick_trailer);
-    let extras = people::extras(&d["videos"]["results"], trailer_yt_id.as_deref());
+    let trailer_yt_id = pick_trailer_typed(&d.videos.results);
+    let extras = people::extras_typed(&d.videos.results, trailer_yt_id.as_deref());
 
-    let people = d["credits"]["cast"]
-        .as_array()
-        .map(|cast| {
-            cast.iter()
-                .filter_map(|p| {
-                    Some(Person {
-                        name: str_of(&p["name"])?,
-                        character: str_of(&p["character"]).or_else(|| str_of(&p["roles"][0]["character"])),
-                        photo: str_of(&p["profile_path"]).map(|path| format!("{IMG}/w185{path}")),
-                        tmdb_id: p["id"].as_u64(),
-                    })
-                })
-                .take(24)
-                .collect()
+    let cast: Vec<String> = d
+        .credits
+        .cast
+        .iter()
+        .filter_map(|p| p.name.as_deref().filter(|s| !s.is_empty()).map(str::to_owned))
+        .take(10)
+        .collect();
+    let people_list: Vec<Person> = d
+        .credits
+        .cast
+        .iter()
+        .filter_map(|p| {
+            let name = p.name.as_deref().filter(|s| !s.is_empty())?.to_owned();
+            let character = p
+                .character
+                .as_deref()
+                .filter(|s| !s.is_empty())
+                .or_else(|| p.roles.first().and_then(|r| r.character.as_deref()).filter(|s| !s.is_empty()))
+                .map(str::to_owned);
+            let photo = p.profile_path.as_deref().filter(|s| !s.is_empty()).map(|path| format!("{IMG}/w185{path}"));
+            Some(Person { name, character, photo, tmdb_id: p.id })
         })
-        .unwrap_or_default();
-    let list = |v: &Value, key: &str, take: usize| -> Vec<String> {
-        v.as_array().map(|a| a.iter().filter_map(|x| str_of(&x[key])).take(take).collect()).unwrap_or_default()
-    };
-    let writers: Vec<String> = d["credits"]["crew"]
-        .as_array()
-        .map(|crew| {
-            let mut names: Vec<String> = Vec::new();
-            for c in
-                crew.iter().filter(|c| matches!(c["job"].as_str(), Some("Screenplay" | "Writer" | "Story" | "Novel")))
-            {
-                if let Some(n) = str_of(&c["name"]).filter(|n| !names.contains(n)) {
-                    names.push(n);
+        .take(24)
+        .collect();
+
+    let mut writers: Vec<String> = Vec::new();
+    for c in d.credits.crew.iter().filter(|c| matches!(c.job.as_deref(), Some("Screenplay" | "Writer" | "Story" | "Novel"))) {
+        if let Some(n) = c.name.as_deref().filter(|s| !s.is_empty()) {
+            if !writers.iter().any(|w| w == n) {
+                writers.push(n.to_owned());
+                if writers.len() >= 4 {
+                    break;
                 }
             }
-            names.into_iter().take(4).collect()
-        })
-        .unwrap_or_default();
-    let mut countries = list(&d["production_countries"], "name", 3);
-    if countries.is_empty() {
-        countries = d["origin_country"].as_array().map(|a| a.iter().filter_map(str_of).collect()).unwrap_or_default();
+        }
     }
-    let positive = |v: &Value| v.as_u64().filter(|n| *n > 0);
+
+    let crew = people::crew_typed(&d.created_by, &d.credits.crew, is_series);
+
+    let mut countries: Vec<String> = d
+        .production_countries
+        .into_iter()
+        .filter_map(|c| non_empty(c.name))
+        .take(3)
+        .collect();
+    if countries.is_empty() {
+        countries = d.origin_country.into_iter().filter(|s| !s.is_empty()).collect();
+    }
+    let languages: Vec<String> = d
+        .spoken_languages
+        .into_iter()
+        .filter_map(|l| non_empty(l.english_name))
+        .take(4)
+        .collect();
+    let studios: Vec<String> = (if is_series { d.networks } else { d.production_companies })
+        .into_iter()
+        .filter_map(|s| non_empty(s.name))
+        .take(3)
+        .collect();
+    let genres: Vec<String> = d.genres.into_iter().filter_map(|g| non_empty(g.name)).take(4).collect();
+    let collection = if is_series {
+        None
+    } else {
+        d.belongs_to_collection.and_then(|c| c.id.zip(non_empty(c.name))).map(|(id, name)| CollectionInfo { id, name })
+    };
+    let positive = |v: Option<u64>| v.filter(|n| *n > 0);
     let details = MetaDetails {
-        tagline: str_of(&d["tagline"]),
-        status: str_of(&d["status"]),
-        released: str_of(&d["release_date"]).or_else(|| str_of(&d["first_air_date"])),
+        tagline: non_empty(d.tagline),
+        status: non_empty(d.status),
+        released: non_empty(d.release_date).or_else(|| non_empty(d.first_air_date)),
         countries,
-        languages: list(&d["spoken_languages"], "english_name", 4),
-        original_language: str_of(&d["original_language"]),
-        original_title: str_of(&d["original_title"]).or_else(|| str_of(&d["original_name"])),
-        studios: if is_series { list(&d["networks"], "name", 3) } else { list(&d["production_companies"], "name", 3) },
+        languages,
+        original_language: non_empty(d.original_language),
+        original_title: non_empty(d.original_title).or_else(|| non_empty(d.original_name)),
+        studios,
         writers,
         awards: None,
-        budget: positive(&d["budget"]),
-        revenue: positive(&d["revenue"]),
-        seasons: positive(&d["number_of_seasons"]).map(|n| n as u32),
-        episodes: positive(&d["number_of_episodes"]).map(|n| n as u32),
-        votes: positive(&d["vote_count"]),
-        tmdb_id: d["id"].as_u64(),
-        collection: if is_series {
-            None
-        } else {
-            d["belongs_to_collection"]["id"]
-                .as_u64()
-                .zip(str_of(&d["belongs_to_collection"]["name"]))
-                .map(|(id, name)| CollectionInfo { id, name })
-        },
+        budget: positive(d.budget),
+        revenue: positive(d.revenue),
+        seasons: positive(d.number_of_seasons).map(|n| n as u32),
+        episodes: positive(d.number_of_episodes).map(|n| n as u32),
+        votes: positive(d.vote_count),
+        tmdb_id: d.id,
+        collection,
     };
 
     Meta {
-        people,
+        people: people_list,
         details,
         preview: MetaPreview {
             id: imdb_id.into(),
             ty: ty.into(),
-            name: str_of(&d["title"]).or_else(|| str_of(&d["name"])).unwrap_or_default(),
-            poster: str_of(&d["poster_path"]).map(|p| format!("{IMG}/w500{p}")),
-            background: str_of(&d["backdrop_path"]).map(|p| format!("{IMG}/original{p}")),
+            name: non_empty(d.title).or_else(|| non_empty(d.name)).unwrap_or_default(),
+            poster: non_empty(d.poster_path).map(|p| format!("{IMG}/w500{p}")),
+            background: non_empty(d.backdrop_path).map(|p| format!("{IMG}/original{p}")),
             logo: logos.first().cloned(),
             logos,
-            description: str_of(&d["overview"]),
+            description: non_empty(d.overview),
             release_info,
-            imdb_rating: d["vote_average"].as_f64().filter(|r| *r > 0.0).map(|r| format!("{r:.1}")),
-            genres: names(&d["genres"], 4),
+            imdb_rating: d.vote_average.filter(|r| *r > 0.0).map(|r| format!("{r:.1}")),
+            genres,
             certification: None,
         },
         runtime,
-        cast: names(&d["credits"]["cast"], 10),
+        cast,
         director,
         trailer_source: trailer_yt_id.as_ref().map(|_| "tmdb".to_string()),
         trailer_yt_id,
         videos,
-        crew: people::crew(d, is_series),
+        crew,
         extras,
     }
+}
+
+#[cfg(test)]
+fn detail_to_meta(ty: &str, imdb_id: &str, d: &serde_json::Value, videos: Vec<Video>, logos: Vec<String>) -> Meta {
+    let payload: TitleDetailPayload = serde_json::from_value(d.clone()).unwrap_or_default();
+    detail_payload_to_meta(ty, imdb_id, payload, videos, logos)
+}
+
+#[cfg(test)]
+fn pick_trailer(videos: &[serde_json::Value]) -> Option<String> {
+    let typed: Vec<VideoEntry> = videos.iter().filter_map(|v| serde_json::from_value(v.clone()).ok()).collect();
+    pick_trailer_typed(&typed)
+}
+
+#[cfg(test)]
+fn pick_certification(ty: &str, d: &serde_json::Value, region: &str) -> Option<String> {
+    let cr: ContentRatingsPayload = serde_json::from_value(d["content_ratings"].clone()).unwrap_or_default();
+    let rd: ReleaseDatesPayload = serde_json::from_value(d["release_dates"].clone()).unwrap_or_default();
+    pick_certification_typed(ty, &cr, &rd, region)
 }
 
 #[derive(Deserialize)]
@@ -957,7 +1533,7 @@ struct Lookup {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use serde_json::json;
+    use serde_json::{json, Value};
     use std::sync::atomic::{AtomicUsize, Ordering};
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
@@ -1369,5 +1945,23 @@ mod tests {
         assert_eq!(pick_certification("series", &series, "US").as_deref(), Some("TV-14"));
         assert_eq!(pick_certification("series", &json!({}), "US"), None);
         assert_eq!(pick_certification("movie", &series, "US"), None);
+    }
+
+    #[tokio::test]
+    async fn known_non_english_lang_skips_second_images_rtt_and_404_is_negative_cached() {
+        let (api, hits) = fake_tmdb().await;
+        let tmdb = local(api);
+        // When `orig_lang` is already known from the list item, `lookup_with_lang` asks for
+        // `en,null,zh` on the first request and never pays a 2nd `/images` RTT.
+        let before = hits.load(Ordering::SeqCst);
+        let _ = tmdb.lookup_with_lang("movie", 601, Some("zh")).await.unwrap();
+        assert_eq!(hits.load(Ordering::SeqCst) - before, 1);
+
+        // Negative cache: a 404 lookup hits TMDB once, then returns NotFound from cache.
+        let before = hits.load(Ordering::SeqCst);
+        assert!(matches!(tmdb.find("movie", "tt9999999").await, Err(IndexError::NotFound)));
+        assert_eq!(hits.load(Ordering::SeqCst) - before, 1);
+        assert!(matches!(tmdb.find("movie", "tt9999999").await, Err(IndexError::NotFound)));
+        assert_eq!(hits.load(Ordering::SeqCst) - before, 1);
     }
 }

@@ -1,4 +1,4 @@
-import type { ReactNode } from "react";
+import { memo, type ReactNode } from "react";
 import { Dropdown } from "../components/Dropdown";
 import { ChevronLeft, ChevronRight, Reset } from "../components/icons";
 import {
@@ -18,9 +18,14 @@ import {
 } from "../components/player/SubtitleSettings";
 import { Switch } from "../components/ui/Switch";
 import { Tip } from "../components/ui/Tooltip";
-import { setPrefs, usePrefs, type DrcProfile } from "../lib/settings";
+import { setPrefs, usePref, type DrcProfile } from "../lib/settings";
 import type { SubtitleStyle } from "../lib/types";
 import { IconCheck } from "./DeskPlayerIcons";
+
+const formatSubDelay = (v: number) => `${v > 0 ? "+" : ""}${v.toFixed(1)}s`;
+const formatPercent = (v: number) => `${v}%`;
+const formatRaise = (v: number) => (v === 0 ? "Default" : `+${v}%`);
+const formatAudioDelay = (v: number) => `${v > 0 ? "+" : ""}${v.toFixed(2)}s`;
 
 /**
  * Subtitle Style in the desk player's Audio & Subtitles sheet, drawn in the sheet's own language: columns with a
@@ -28,7 +33,7 @@ import { IconCheck } from "./DeskPlayerIcons";
  * check-mark lists as the track lists beside them. No wells or tiles; the subtitles on the picture are the preview.
  * The columns wrap to fit the window (deskPlayer.css, .dk-pl-style).
  */
-export function DeskSubtitleStyle({
+export const DeskSubtitleStyle = memo(function DeskSubtitleStyle({
   style: saved,
   onChange,
   delay,
@@ -62,7 +67,7 @@ export function DeskSubtitleStyle({
                   step={0.1}
                   min={-30}
                   max={30}
-                  format={(v) => `${v > 0 ? "+" : ""}${v.toFixed(1)}s`}
+                  format={formatSubDelay}
                   onChange={onDelay!}
                   label="Delay"
                 />
@@ -103,15 +108,15 @@ export function DeskSubtitleStyle({
             />
           </Row>
           <Row label="Size">
-            <Stepper value={style.size} step={10} min={50} max={200} format={(v) => `${v}%`} onChange={(size) => onChange({ size })} label="Size" />
+            <Stepper value={style.size} step={10} min={50} max={200} format={formatPercent} onChange={(size) => onChange({ size })} label="Size" />
           </Row>
           {canPosition && (
             <Row label="Position">
-              <Stepper value={style.raise} step={2} min={0} max={40} format={(v) => (v === 0 ? "Default" : `+${v}%`)} onChange={(raise) => onChange({ raise })} label="Position" />
+              <Stepper value={style.raise} step={2} min={0} max={40} format={formatRaise} onChange={(raise) => onChange({ raise })} label="Position" />
             </Row>
           )}
           <Row label="Opacity">
-            <Stepper value={style.opacity} step={10} min={20} max={100} format={(v) => `${v}%`} onChange={(opacity) => onChange({ opacity })} label="Opacity" />
+            <Stepper value={style.opacity} step={10} min={20} max={100} format={formatPercent} onChange={(opacity) => onChange({ opacity })} label="Opacity" />
           </Row>
           <Row label="Color">
             <Swatches value={style.color} options={TEXT_COLORS} onChange={(color) => onChange({ color })} label="Text color" />
@@ -146,7 +151,7 @@ export function DeskSubtitleStyle({
       </button>
     </div>
   );
-}
+});
 
 const DRC_PROFILES: { value: DrcProfile; label: string }[] = [
   { value: "pure", label: "Pure cinema" },
@@ -159,8 +164,10 @@ const DRC_PROFILES: { value: DrcProfile; label: string }[] = [
  * rows, switches for the on/off options and a check-mark list for the dynamic range. The delay is this source's
  * (lib/playback/trackMemory.ts); the rest are this device's, as in Settings → Subtitles & Audio.
  */
-export function DeskSoundSettings({ delay, onDelay }: { delay: number; onDelay: (seconds: number) => void }) {
-  const { dialogueBoost, volumeLeveling, drcProfile } = usePrefs();
+export const DeskSoundSettings = memo(function DeskSoundSettings({ delay, onDelay }: { delay: number; onDelay: (seconds: number) => void }) {
+  const dialogueBoost = usePref("dialogueBoost");
+  const volumeLeveling = usePref("volumeLeveling");
+  const drcProfile = usePref("drcProfile");
   return (
     <div className="dk-pl-style">
       <div className="dk-pl-style-cols">
@@ -171,7 +178,7 @@ export function DeskSoundSettings({ delay, onDelay }: { delay: number; onDelay: 
               step={0.05}
               min={-10}
               max={10}
-              format={(v) => `${v > 0 ? "+" : ""}${v.toFixed(2)}s`}
+              format={formatAudioDelay}
               onChange={onDelay}
               label="Audio delay"
             />
@@ -194,7 +201,7 @@ export function DeskSoundSettings({ delay, onDelay }: { delay: number; onDelay: 
       </button>
     </div>
   );
-}
+});
 
 function Section({ title, children }: { title: string; children: ReactNode }) {
   return (

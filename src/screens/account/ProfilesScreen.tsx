@@ -1,6 +1,6 @@
 import "../../styles/account.css";
 import { ArrowLeft, Check, Edit, Lock, Plus } from "../../components/icons";
-import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type FormEvent, type KeyboardEvent } from "react";
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type FormEvent, type KeyboardEvent } from "react";
 import { Avatar } from "../../components/Avatar";
 import { Button } from "../../components/ui/Button";
 import { TextField } from "../../components/ui/TextField";
@@ -8,15 +8,18 @@ import { BusyRing } from "../../components/BusyLabel";
 import { AVATAR_GROUPS, type AvatarId, AVATARS, nextAvatar, type Profile, useAccount } from "../../lib/account";
 import { hasPin } from "../../lib/account/profileRules";
 import { errorMessage } from "../../lib/errors";
-import { prefersReducedMotion } from "../../lib/ui";
+import { canPreloadChunks, prefersReducedMotion } from "../../lib/ui";
 import { AccountShell } from "./AccountShell";
-import { flyToNavbar, hasNavbarTarget } from "./profileHandoff";
-import { preloadRoute } from "../lazyScreens";
+import { flyToNavbar, waitForNavbarTarget } from "./profileHandoff";
 import { useGuard } from "../../components/profileLock/useGuard";
 import { ProfileLockRows } from "../../components/profileLock/ProfileLockRows";
 import { isTvMode } from "../../tv/tvMode";
 
 const MAX_PROFILES = 5;
+const AVATARS_BY_GROUP = AVATAR_GROUPS.map((g) => ({
+  ...g,
+  items: AVATARS.filter((a) => a.group === g.id),
+}));
 
 type View = { name: "pick" | "manage" } | { name: "edit"; profile: Profile | null };
 
@@ -47,9 +50,14 @@ export function ProfilesScreen({ initial = "pick", leaving = false }: { initial?
   const [handoffGo, setHandoffGo] = useState(false);
   const managing = view.name === "manage";
 
-  // Warm the Home chunk while on "Who's watching?" so first-boot handoff doesn't stall on module loading.
+  // Warm the active Home shell chunk while on "Who's watching?" so first-boot handoff doesn't stall on module loading.
   useEffect(() => {
-    preloadRoute({ name: "home" });
+    if (!canPreloadChunks()) return;
+    void import("../../App")
+      .then((m) => {
+        void m.preloadActiveShell();
+      })
+      .catch(() => {});
   }, []);
 
   useLayoutEffect(() => {
@@ -64,24 +72,15 @@ export function ProfilesScreen({ initial = "pick", leaving = false }: { initial?
       return;
     }
     document.documentElement.dataset.profileHandoff = "";
-    // Let MainApp + Home finish loading settings & mounting their navbar avatar before starting the 500ms flight
-    // and fade, so frame 0 isn't eaten by initial layout and slower settings loads never miss the target.
-    let raf = 0;
-    let frames = 0;
-    const startedAt = performance.now();
-    const wait = () => {
-      frames += 1;
-      if (frames >= 2 && (hasNavbarTarget() || performance.now() - startedAt > 360)) {
-        setHandoffGo(true);
-        if (flyToNavbar(avatar)) flown.current = true;
-        else delete document.documentElement.dataset.profileHandoff;
-        return;
-      }
-      raf = requestAnimationFrame(wait);
-    };
-    raf = requestAnimationFrame(wait);
+    // Let MainApp + Home finish mounting their navbar avatar (observed via MutationObserver,
+    // without rAF getBoundingClientRect polling) before starting the 500ms flight and fade.
+    const cancel = waitForNavbarTarget(() => {
+      setHandoffGo(true);
+      if (flyToNavbar(avatar)) flown.current = true;
+      else delete document.documentElement.dataset.profileHandoff;
+    });
     return () => {
-      cancelAnimationFrame(raf);
+      cancel();
       if (!flown.current) delete document.documentElement.dataset.profileHandoff;
     };
   }, [leaving]);
@@ -338,6 +337,52 @@ function moveRadioFocus(e: KeyboardEvent<HTMLElement>) {
   }
 }
 
+const IconPickerGroup = memo(function IconPickerGroup({
+  group,
+  current,
+  takenSet,
+  onPick,
+}: {
+  group: (typeof AVATARS_BY_GROUP)[number];
+  current: AvatarId;
+  takenSet: ReadonlySet<string>;
+  onPick: (id: AvatarId) => void;
+}) {
+  const [stop, setStop] = useState<AvatarId | undefined>(undefined);
+  const activeStop = stop ?? (group.items.some((a) => a.id === current) ? current : group.items[0]?.id);
+  return (
+    <section className="icon-picker-group">
+      <h2>{group.name}</h2>
+      <div className="icon-picker-row" role="radiogroup" aria-label={group.name} onKeyDown={moveRadioFocus}>
+        {group.items.map((a) => (
+          <button
+            type="button"
+            key={a.id}
+            data-tile
+            role="radio"
+            aria-checked={a.id === current}
+            aria-label={a.id}
+            tabIndex={a.id === activeStop ? 0 : -1}
+            className="icon-choice"
+            onFocus={() => setStop((prev) => (prev === a.id ? prev : a.id))}
+            onClick={() => onPick(a.id)}
+            autoFocus={a.id === current}
+          >
+            <Avatar id={a.id} />
+            {a.id === current ? (
+              <span className="icon-choice-check">
+                <Check size={14} strokeWidth={3} />
+              </span>
+            ) : (
+              takenSet.has(a.id) && <span className="icon-choice-taken">In use</span>
+            )}
+          </button>
+        ))}
+      </div>
+    </section>
+  );
+});
+
 export function IconPicker({
   name,
   current,
@@ -353,59 +398,28 @@ export function IconPicker({
   onBack: () => void;
   bare?: boolean;
 }) {
-  const [stops, setStops] = useState<Record<string, AvatarId>>({});
+  const takenSet = useMemo(() => new Set(taken), [taken]);
+  const handlePick = useCallback((id: AvatarId) => onPick(id), [onPick]);
   return (
     <div className="icon-picker" data-bare={bare || undefined}>
       {!bare && (
-      <header className="icon-picker-head">
-        <button type="button" className="auth-back pressable" onClick={onBack}>
-          <ArrowLeft size={16} strokeWidth={2.5} />
-          Back
-        </button>
-        <div className="icon-picker-heading">
-          <h1 className="profiles-title">Choose an Icon</h1>
-          <span className="icon-picker-for">
-            {name}
-            <Avatar id={current} />
-          </span>
-        </div>
-      </header>
+        <header className="icon-picker-head">
+          <button type="button" className="auth-back pressable" onClick={onBack}>
+            <ArrowLeft size={16} strokeWidth={2.5} />
+            Back
+          </button>
+          <div className="icon-picker-heading">
+            <h1 className="profiles-title">Choose an Icon</h1>
+            <span className="icon-picker-for">
+              {name}
+              <Avatar id={current} />
+            </span>
+          </div>
+        </header>
       )}
-      {AVATAR_GROUPS.map((g) => {
-        const items = AVATARS.filter((a) => a.group === g.id);
-        const stop = stops[g.id] ?? (items.some((a) => a.id === current) ? current : items[0]?.id);
-        return (
-          <section key={g.id} className="icon-picker-group">
-            <h2>{g.name}</h2>
-            <div className="icon-picker-row" role="radiogroup" aria-label={g.name} onKeyDown={moveRadioFocus}>
-              {items.map((a) => (
-                <button
-                  type="button"
-                  key={a.id}
-                  data-tile
-                  role="radio"
-                  aria-checked={a.id === current}
-                  aria-label={a.id}
-                  tabIndex={a.id === stop ? 0 : -1}
-                  className="icon-choice"
-                  onFocus={() => setStops((s) => (s[g.id] === a.id ? s : { ...s, [g.id]: a.id }))}
-                  onClick={() => onPick(a.id)}
-                  autoFocus={a.id === current}
-                >
-                  <Avatar id={a.id} />
-                  {a.id === current ? (
-                    <span className="icon-choice-check">
-                      <Check size={14} strokeWidth={3} />
-                    </span>
-                  ) : (
-                    taken.includes(a.id) && <span className="icon-choice-taken">In use</span>
-                  )}
-                </button>
-              ))}
-            </div>
-          </section>
-        );
-      })}
+      {AVATARS_BY_GROUP.map((g) => (
+        <IconPickerGroup key={g.id} group={g} current={current} takenSet={takenSet} onPick={handlePick} />
+      ))}
     </div>
   );
 }

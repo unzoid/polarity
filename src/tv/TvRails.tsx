@@ -1,4 +1,18 @@
-import { createContext, memo, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type FocusEvent, type ReactNode } from "react";
+import {
+  Children,
+  createContext,
+  memo,
+  useCallback,
+  useContext,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  type FocusEvent,
+  type ReactNode,
+  type RefObject,
+} from "react";
 import { CardRating } from "../components/ImdbBadge";
 import { Img } from "../components/Img";
 import { LogoOrName, ProgressBar, useCardArt } from "../components/title/Card";
@@ -23,6 +37,185 @@ const INTENT_MS = 450;
  * card a poster, the focused one opening out to the title's backdrop, its details under its own row.
  */
 const ShelvesLayout = createContext(false);
+
+/** Card rating visibility/placement from Settings so TvCard skips mounting hidden <CardRating> nodes. */
+export const TvCardRatingsContext = createContext<{ show: boolean; position: "poster" | "below" }>({
+  show: false,
+  position: "poster",
+});
+
+/** Only the top rows of a stage-layout browse screen can win initial stage seeding. */
+const StageSeedAllowed = createContext(true);
+
+/** Shared IntersectionObserver so off-screen landscape cards defer TitleLogo fetches & pixel probing. */
+let nearIo: IntersectionObserver | null | undefined;
+const nearCallbacks = new WeakMap<Element, () => void>();
+function getNearObserver() {
+  if (nearIo === undefined) {
+    nearIo =
+      typeof IntersectionObserver === "undefined"
+        ? null
+        : new IntersectionObserver(
+            (entries) => {
+              for (const e of entries) {
+                if (!e.isIntersecting) continue;
+                const cb = nearCallbacks.get(e.target);
+                nearCallbacks.delete(e.target);
+                nearIo!.unobserve(e.target);
+                cb?.();
+              }
+            },
+            { rootMargin: "200px 100% 200px 100%" },
+          );
+  }
+  return nearIo;
+}
+
+function useNearViewport(ref: RefObject<Element | null>, enabled: boolean) {
+  const [seen, setSeen] = useState(() => !enabled || typeof IntersectionObserver === "undefined");
+  useEffect(() => {
+    if (!enabled || seen) return;
+    const node = ref.current;
+    const io = getNearObserver();
+    if (!node || !io) {
+      setSeen(true);
+      return;
+    }
+    nearCallbacks.set(node, () => setSeen(true));
+    io.observe(node);
+    return () => {
+      nearCallbacks.delete(node);
+      io.unobserve(node);
+    };
+  }, [enabled, seen, ref]);
+  return [seen, setSeen] as const;
+}
+
+const RAIL_WINDOW_THRESHOLD = 24;
+const RAIL_WINDOW_OVERSCAN = 6;
+const RAIL_SLEEP_MS = 280;
+
+/**
+ * Horizontal windowing for long TV rails (>24 items, e.g. Library Saved/Watched/Playlists & TvPerson).
+ * Tracks both `scrollLeft` and focused child index so fast held D-pad sweeps never outrun the rendered slice.
+ */
+function useTvRailWindow(trackRef: RefObject<HTMLDivElement | null>, count: number) {
+  const active = count > RAIL_WINDOW_THRESHOLD;
+  const [metrics, setMetrics] = useState({ width: 220, gap: 20 });
+  const metricsRef = useRef(metrics);
+  metricsRef.current = metrics;
+
+  const [range, setRange] = useState(() =>
+    active ? { start: 0, end: Math.min(count, RAIL_WINDOW_OVERSCAN * 2 + 10) } : { start: 0, end: count },
+  );
+  const rangeRef = useRef(range);
+  rangeRef.current = range;
+
+  const [prevCount, setPrevCount] = useState(count);
+  if (prevCount !== count) {
+    setPrevCount(count);
+    const next = active ? { start: 0, end: Math.min(count, RAIL_WINDOW_OVERSCAN * 2 + 10) } : { start: 0, end: count };
+    if (range.start !== next.start || range.end !== next.end) setRange(next);
+  }
+
+  const updateFromScroll = useCallback(() => {
+    if (!active) return;
+    const el = trackRef.current;
+    if (!el) return;
+    const { width, gap } = metricsRef.current;
+    const stride = Math.max(1, width + gap);
+    const visStart = Math.floor(el.scrollLeft / stride);
+    const visCount = Math.ceil((el.clientWidth || 1600) / stride);
+    const nextStart = Math.max(0, visStart - RAIL_WINDOW_OVERSCAN);
+    const nextEnd = Math.min(count, visStart + visCount + RAIL_WINDOW_OVERSCAN);
+    setRange((prev) => {
+      if (prev.start === nextStart && prev.end === nextEnd) return prev;
+      if (
+        nextStart > 0 &&
+        nextEnd < count &&
+        Math.abs(prev.start - nextStart) < 2 &&
+        Math.abs(prev.end - nextEnd) < 2
+      ) {
+        return prev;
+      }
+      return { start: nextStart, end: nextEnd };
+    });
+  }, [active, count, trackRef]);
+
+  const ensureIndex = useCallback(
+    (idx: number) => {
+      if (!active) return;
+      const cur = rangeRef.current;
+      const margin = Math.max(2, RAIL_WINDOW_OVERSCAN - 2);
+      if ((idx >= cur.start + margin || cur.start === 0) && (idx < cur.end - margin || cur.end >= count)) return;
+      const el = trackRef.current;
+      const { width, gap } = metricsRef.current;
+      const stride = Math.max(1, width + gap);
+      const visCount = Math.ceil((el?.clientWidth || 1600) / stride);
+      const nextStart = Math.max(0, idx - RAIL_WINDOW_OVERSCAN);
+      const nextEnd = Math.min(count, Math.max(idx + RAIL_WINDOW_OVERSCAN + 2, nextStart + visCount + RAIL_WINDOW_OVERSCAN));
+      setRange((prev) => (prev.start === nextStart && prev.end === nextEnd ? prev : { start: nextStart, end: nextEnd }));
+    },
+    [active, count, trackRef],
+  );
+
+  useLayoutEffect(() => {
+    if (!active) return;
+    const el = trackRef.current;
+    if (!el) return;
+    const sample = el.querySelector<HTMLElement>(":scope > :not([data-spacer])");
+    if (sample) {
+      const w = sample.offsetWidth;
+      const cs = getComputedStyle(el);
+      const g = parseFloat(cs.columnGap || cs.gap) || 20;
+      if (w > 0 && (Math.abs(w - metricsRef.current.width) > 1 || Math.abs(g - metricsRef.current.gap) > 0.5)) {
+        metricsRef.current = { width: w, gap: g };
+        setMetrics({ width: w, gap: g });
+      }
+    }
+    updateFromScroll();
+  }, [active, trackRef, updateFromScroll]);
+
+  const rafRef = useRef(0);
+  const onScroll = useCallback(() => {
+    if (!active || rafRef.current) return;
+    rafRef.current = requestAnimationFrame(() => {
+      rafRef.current = 0;
+      updateFromScroll();
+    });
+  }, [active, updateFromScroll]);
+
+  const onFocusCapture = useCallback(
+    (e: FocusEvent<HTMLDivElement>) => {
+      if (!active) return;
+      const track = trackRef.current;
+      if (!track) return;
+      const target = e.target as HTMLElement;
+      let domIdx = 0;
+      for (let c = track.firstElementChild; c; c = c.nextElementSibling) {
+        if (c.hasAttribute("data-spacer")) continue;
+        if (c === target || c.contains(target)) {
+          ensureIndex(rangeRef.current.start + domIdx);
+          return;
+        }
+        domIdx++;
+      }
+    },
+    [active, trackRef, ensureIndex],
+  );
+
+  useEffect(() => () => cancelAnimationFrame(rafRef.current), []);
+
+  if (!active) {
+    return { active: false, start: 0, end: count, leadPx: 0, trailPx: 0, onScroll, onFocusCapture };
+  }
+  const stride = metrics.width + metrics.gap;
+  const start = Math.min(range.start, count);
+  const end = Math.min(range.end, count);
+  const leadPx = start > 0 ? Math.max(0, Math.round(start * stride - metrics.gap)) : 0;
+  const trailPx = end < count ? Math.max(0, Math.round((count - end) * stride - metrics.gap)) : 0;
+  return { active: true, start, end, leadPx, trailPx, onScroll, onFocusCapture };
+}
 
 /**
  * A title on a rail. Focus is the selection, as on any TV: the card lifts,
@@ -73,21 +266,29 @@ export const TvCard = memo(function TvCard({
   const stage = useStage();
   const hasStage = useHasStage();
   const seedStage = useStageSeed();
+  const seedAllowed = useContext(StageSeedAllowed);
   const shelves = useContext(ShelvesLayout);
+  const ratings = useContext(TvCardRatingsContext);
   // On the shelves every card is a poster, whatever the rail asked for; focus opens it out (`wide`).
   const look: Shape = shelves ? "poster" : shape;
-  // The backdrop is only fetched once the card has had focus: a library can be hundreds of titles.
+  // The backdrop is only fetched while the card has focus (and released after collapse on blur).
   const [woke, setWoke] = useState(false);
+  const sleepTimer = useRef<number>(undefined);
   const el = useRef<HTMLButtonElement>(null);
+  const [nearViewport, setNearViewport] = useNearViewport(el, look === "landscape");
   const intent = useCardIntent(() => {
     if (!localOnly) prefetchMeta(item.type, item.id);
     preloadImage(detailBackdropUrl(item.background));
   }, INTENT_MS);
-  // Show on the stage until something is focused, if this is the page's first title.
+  useEffect(() => () => window.clearTimeout(sleepTimer.current), []);
+  // Show on the stage until something is focused, if this is the first card of a top row.
   useEffect(() => {
-    if (el.current) seedStage({ item: onStage, kicker, pending: stagePending }, el.current);
+    if (!seedAllowed || !el.current) return;
+    const prev = el.current.previousElementSibling;
+    if (prev && !prev.hasAttribute("data-spacer")) return;
+    seedStage({ item: onStage, kicker, pending: stagePending }, el.current);
     // Again once a placeholder title (a playlist entry still loading) fills in, or better art arrives.
-  }, [item.id, onStage.name, onStage.background, onStage.logo, stagePending]);
+  }, [seedAllowed, seedStage, item.id, onStage.name, onStage.background, onStage.logo, stagePending]);
   // Art that won't load falls back to the title, not an empty frame; better art arriving gets a fresh try.
   const preferred = cardArtUrl(look === "poster" ? (item.poster ?? item.background) : (item.background ?? item.poster), look);
   const sizedFallbacks = useMemo(
@@ -108,7 +309,9 @@ export const TvCard = memo(function TvCard({
       aria-label={item.name}
       onClick={open}
       onFocus={() => {
+        window.clearTimeout(sleepTimer.current);
         if (shelves) setWoke(true);
+        if (!nearViewport) setNearViewport(true);
         stage({ item: onStage, kicker, pending: stagePending });
         onFocusChange?.(true);
         intent.onFocus();
@@ -116,6 +319,12 @@ export const TvCard = memo(function TvCard({
       onBlur={() => {
         intent.onBlur();
         onFocusChange?.(false);
+        if (shelves) {
+          window.clearTimeout(sleepTimer.current);
+          sleepTimer.current = window.setTimeout(() => {
+            if (!el.current?.hasAttribute("data-menu-open")) setWoke(false);
+          }, RAIL_SLEEP_MS);
+        }
       }}
       // Options: X / Square on a controller (sent as the Menu key), the Menu key, or a right-click.
       onKeyDown={(e) => {
@@ -139,15 +348,17 @@ export const TvCard = memo(function TvCard({
         {look === "landscape" && art && (
           <>
             <span className="tv-card-scrim art-after" />
-            <LogoOrName logo={item.logo} logos={item.logos} pending={logoPending} alt="" logoClass="tv-card-logo" name={<span className="tv-card-name art-after">{item.name}</span>} />
+            {nearViewport && (
+              <LogoOrName logo={item.logo} logos={item.logos} pending={logoPending} alt="" logoClass="tv-card-logo" name={<span className="tv-card-name art-after">{item.name}</span>} />
+            )}
           </>
         )}
         {shelves && <WideArt item={item} awake={woke} localOnly={localOnly} />}
         {chip && <span className="tv-card-chip">{chip}</span>}
         {progress != null && <ProgressBar fraction={progress} />}
-        {look === "poster" && <CardRating rating={item.imdbRating} placement="poster" />}
+        {look === "poster" && ratings.show && ratings.position === "poster" && <CardRating rating={item.imdbRating} placement="poster" />}
       </span>
-      {look === "poster" && <CardRating rating={item.imdbRating} />}
+      {look === "poster" && ratings.show && ratings.position !== "poster" && <CardRating rating={item.imdbRating} />}
       {!hasStage && look === "poster" && item.name && (
         <span className="tv-card-caption" aria-hidden>
           {item.name}
@@ -178,8 +389,24 @@ function WideArt({ item, awake, localOnly }: { item: MetaPreview; awake: boolean
 }
 
 /** One horizontal shelf. Its focused card stays pinned to the left edge as it scrolls. */
-export function TvRail({ title, note, children }: { title?: string; note?: string; children: ReactNode }) {
+export function TvRail({
+  title,
+  note,
+  shelfInfo = true,
+  children,
+}: {
+  title?: string;
+  note?: string;
+  /** On shelves layout, whether this rail shows a title-info block underneath (false for Arrange). */
+  shelfInfo?: boolean;
+  children: ReactNode;
+}) {
   const shelves = useContext(ShelvesLayout);
+  const trackRef = useRef<HTMLDivElement>(null);
+  const list = Children.toArray(children);
+  const win = useTvRailWindow(trackRef, list.length);
+  const visible = win.active ? list.slice(win.start, win.end) : children;
+  const hasInfo = shelves && shelfInfo;
   const body = (
     <>
       {title && (
@@ -188,15 +415,23 @@ export function TvRail({ title, note, children }: { title?: string; note?: strin
           {note && <span className="tv-rail-note"> · {note}</span>}
         </h2>
       )}
-      <div className="tv-rail-track" data-nav-rail>
-        {children}
+      <div
+        ref={trackRef}
+        className="tv-rail-track"
+        data-nav-rail
+        onScroll={win.active ? win.onScroll : undefined}
+        onFocusCapture={win.active ? win.onFocusCapture : undefined}
+      >
+        {win.leadPx > 0 && <span className="tv-rail-spacer" data-spacer="lead" aria-hidden style={{ width: win.leadPx }} />}
+        {visible}
+        {win.trailPx > 0 && <span className="tv-rail-spacer" data-spacer="trail" aria-hidden style={{ width: win.trailPx }} />}
       </div>
     </>
   );
   return (
-    <section className="tv-rail" data-nav-row data-nav-memory>
+    <section className="tv-rail" data-nav-row data-nav-memory data-has-shelf-info={hasInfo || undefined}>
       {/* On the shelves each row is its own stage: its focused title's details sit under it. */}
-      {shelves ? <StageProvider render={(entry) => <TvShelfInfo entry={entry} />}>{body}</StageProvider> : body}
+      {hasInfo ? <StageProvider render={(entry) => <TvShelfInfo entry={entry} />}>{body}</StageProvider> : body}
     </section>
   );
 }
@@ -223,8 +458,10 @@ function TvShelfInfo({ entry }: { entry: StageEntry | null }) {
 /**
  * A shelf still loading. Its first card can take focus, so moving down stops here instead of
  * jumping over it (test report 1, item 20); when the cards arrive, focus moves onto them.
+ * When `idle` (far off-screen before lookahead enables the shelf), draws a single static
+ * placeholder with zero shimmer GPU layers.
  */
-export function TvSkeletonRail({ title, shape, count = 8, note }: { title?: string; shape: Shape; count?: number; note?: string }) {
+export function TvSkeletonRail({ title, shape, count = 8, note, idle = false }: { title?: string; shape: Shape; count?: number; note?: string; idle?: boolean }) {
   const first = useRef<HTMLSpanElement>(null);
   const hasStage = useHasStage();
   const shelves = useContext(ShelvesLayout);
@@ -235,6 +472,16 @@ export function TvSkeletonRail({ title, shape, count = 8, note }: { title?: stri
     },
     [],
   );
+  if (idle) {
+    return (
+      <TvRail title={title} note={note}>
+        <span ref={first} className="tv-card tv-card-skeleton" data-shape={shape} data-idle tabIndex={0} role="img" aria-label="Loading" data-nav-loading>
+          <span className="tv-card-frame" />
+          {!hasStage && !shelves && shape === "poster" && <span className="tv-card-caption" aria-hidden />}
+        </span>
+      </TvRail>
+    );
+  }
   return (
     <TvRail title={title} note={note}>
       {Array.from({ length: count }, (_, i) =>
@@ -254,7 +501,7 @@ export function TvSkeletonRail({ title, shape, count = 8, note }: { title?: stri
 }
 
 /** `watching`: title id → the episode last watched, for saved anime shown by their entry (#22). */
-export function TvItemsRail({
+export const TvItemsRail = memo(function TvItemsRail({
   title,
   items: given,
   shape,
@@ -279,13 +526,13 @@ export function TvItemsRail({
       ))}
     </TvRail>
   );
-}
+});
 
 /** With fewer fresh titles than this, a shelf shows its full list, repeats and all. */
 const MIN_FRESH = 6;
 
 /** A day's shelf (lib/catalog/shelves.ts), fetched once it's close to the focused row. */
-export function TvShelfRail({ shelf, enabled, exclude }: { shelf: Shelf; enabled: boolean; exclude: Set<string> }) {
+export const TvShelfRail = memo(function TvShelfRail({ shelf, enabled, exclude }: { shelf: Shelf; enabled: boolean; exclude: Set<string> }) {
   const isCatalog = shelf.kind === "catalog";
   const catalog = useCatalog(shelf.type, isCatalog ? shelf.id : "", isCatalog ? shelf.genre : undefined, enabled && isCatalog);
   const recommended = useRecommend(shelf.type, isCatalog ? "" : shelf.seed, enabled && !isCatalog);
@@ -299,9 +546,10 @@ export function TvShelfRail({ shelf, enabled, exclude }: { shelf: Shelf; enabled
   }, [data, exclude, shelf.kind]);
 
   if (isError) return null;
+  if (!enabled && !items) return <TvSkeletonRail title={shelf.title} shape={shelf.shape} idle />;
   if (shelf.kind === "because" && items && items.length < 4) return null;
   return <TvItemsRail title={shelf.title} items={items} shape={shelf.shape} />;
-}
+});
 
 /** Pick up where you left off: straight into the player, no detour. */
 export function TvContinueRail() {
@@ -321,7 +569,7 @@ export function TvContinueRail() {
  * art, as desktop's Continue Watching (#437): the title page's logos, checked by `TitleLogo`; nothing in its place while
  * the title loads (#343), the name where there's none. An entry of a show goes by its own name.
  */
-function TvContinueCard({ cw }: { cw: ContinueEntry }) {
+const TvContinueCard = memo(function TvContinueCard({ cw }: { cw: ContinueEntry }) {
   const { progress: p, upNext } = cw;
   const { navigate } = useNavigation();
   const plain = useMemo(() => continueItem(p), [p]);
@@ -330,6 +578,10 @@ function TvContinueCard({ cw }: { cw: ContinueEntry }) {
   const stored = useMemo(
     () => (entry || !meta.data ? plain : { ...plain, logo: meta.data.logo ?? undefined, logos: meta.data.logos }),
     [plain, entry, meta.data],
+  );
+  const onOpen = useCallback(
+    () => navigate({ name: "player", type: p.type, metaId: p.metaId, videoId: p.videoId }),
+    [navigate, p.type, p.metaId, p.videoId],
   );
   return (
     <TvCard
@@ -340,10 +592,10 @@ function TvContinueCard({ cw }: { cw: ContinueEntry }) {
       kicker={continueKicker(p, entry, upNext)}
       chip={continueChip(p, entry, upNext)}
       entry={p}
-      onOpen={() => navigate({ name: "player", type: p.type, metaId: p.metaId, videoId: p.videoId })}
+      onOpen={onOpen}
     />
   );
-}
+});
 
 const continueItem = (p: Progress): MetaPreview => ({
   id: p.metaId,
@@ -392,19 +644,34 @@ const BrowseRow = memo(function BrowseRow({ row, near }: { row: RailRow; near: b
  */
 export function TvBrowse({ rows, layout = "stage" }: { rows: RailRow[]; layout?: "stage" | "shelves" }) {
   const [maxRow, setMaxRow] = useState(0);
-  const onFocus = (e: FocusEvent<HTMLDivElement>) => {
+  const railsRef = useRef<HTMLDivElement>(null);
+  const onFocus = useCallback((e: FocusEvent<HTMLDivElement>) => {
     const row = (e.target as HTMLElement).closest<HTMLElement>("[data-row]");
     if (!row) return;
     const idx = Number(row.dataset.row);
     setMaxRow((m) => (idx > m ? idx : m));
-  };
+  }, []);
+  // On shelves layout, mark the first title shelf so its info displays before focus enters the rails (zero :has()).
+  useLayoutEffect(() => {
+    if (layout !== "shelves" || !railsRef.current) return;
+    const el = railsRef.current;
+    const prev = el.querySelector<HTMLElement>("[data-first-shelf]");
+    const next = el.querySelector<HTMLElement>(".tv-rail[data-has-shelf-info]");
+    if (prev && prev !== next) prev.removeAttribute("data-first-shelf");
+    if (next && next !== prev) next.setAttribute("data-first-shelf", "");
+  }, [layout, rows]);
   const rails = (
-    <div className="tv-rails" data-nav-scroll="start" onFocus={onFocus}>
-      {rows.map((r, i) => (
-        <div key={r.key} data-row={i}>
-          <BrowseRow row={r} near={i <= maxRow + LOOKAHEAD} />
-        </div>
-      ))}
+    <div ref={railsRef} className="tv-rails" data-nav-scroll="start" onFocus={onFocus}>
+      {rows.map((r, i) => {
+        const near = i <= maxRow + LOOKAHEAD;
+        return (
+          <div key={r.key} data-row={i} data-offscreen={!near || undefined}>
+            <StageSeedAllowed.Provider value={layout === "shelves" || i <= 1}>
+              <BrowseRow row={r} near={near} />
+            </StageSeedAllowed.Provider>
+          </div>
+        );
+      })}
     </div>
   );
   return (

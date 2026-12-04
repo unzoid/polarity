@@ -73,45 +73,52 @@ pub fn is_curated(id: &str) -> bool {
 /// Rank `pool` (most popular first) for the shelf `id`.
 pub fn curate(id: &str, pool: &[MetaPreview], day: u64) -> Vec<MetaPreview> {
     let n = pool.len().max(1) as f64;
+    let inv_n = 1.0 / n;
     let this_year = ymd(day).0;
-    let mut scored: Vec<(f64, &MetaPreview)> = pool
-        .iter()
-        .enumerate()
-        .filter_map(|(rank, m)| {
-            let pop = 1.0 - rank as f64 / n;
-            let jitter = noise(day, &m.id) - 0.5;
-            let score = match id {
-                // Well liked and widely watched — minus the top of the
-                // trending list, which already has its own shelf.
-                "popular" => {
-                    if rank < 15 || rating(m).is_some_and(|r| r < 6.0) {
-                        return None;
-                    }
-                    // Lean towards the last decade; all-time favourites have Top Rated.
-                    let recency = year(m).map_or(0.3, |y| (1.0 - f64::from(this_year - y) / 12.0).clamp(0.0, 1.0));
-                    0.45 * pop + 0.35 * quality(m) + 0.35 * recency + 0.3 * jitter
+    let mut scored: Vec<(f64, &MetaPreview)> = Vec::with_capacity(pool.len().min(128));
+    match id {
+        "popular" => {
+            for (rank, m) in pool.iter().enumerate().skip(15) {
+                let r = rating(m);
+                if r.is_some_and(|v| v < 6.0) {
+                    continue;
                 }
-                "top_rated" => rating(m).filter(|r| *r >= 7.5)? + 0.2 * pop + 0.15 * jitter,
-                "new" => {
-                    if year(m)? < this_year - 1 {
-                        return None;
-                    }
-                    pop + 0.25 * quality(m) + 0.25 * jitter
+                let pop = 1.0 - rank as f64 * inv_n;
+                let jitter = noise(day, &m.id) - 0.5;
+                let q = r.map_or(0.35, |v| ((v - 5.0) / 4.0).clamp(0.0, 1.0));
+                let recency = year(m).map_or(0.3, |y| (1.0 - f64::from(this_year - y) / 12.0).clamp(0.0, 1.0));
+                scored.push((0.45 * pop + 0.35 * q + 0.35 * recency + 0.3 * jitter, m));
+            }
+        }
+        "top_rated" => {
+            for (rank, m) in pool.iter().enumerate() {
+                let Some(r) = rating(m).filter(|r| *r >= 7.5) else { continue };
+                let pop = 1.0 - rank as f64 * inv_n;
+                let jitter = noise(day, &m.id) - 0.5;
+                scored.push((r + 0.2 * pop + 0.15 * jitter, m));
+            }
+        }
+        "new" => {
+            let min_year = this_year - 1;
+            for (rank, m) in pool.iter().enumerate() {
+                if year(m).is_none_or(|y| y < min_year) {
+                    continue;
                 }
-                // Very good, but neither chart-toppers nor the canon (8.5+,
-                // which is what Top Rated is made of).
-                "gems" => {
-                    if rank < 80 {
-                        return None;
-                    }
-                    rating(m).filter(|r| (7.2..8.5).contains(r))? + 0.6 * jitter
-                }
-                _ => return None,
-            };
-            Some((score, m))
-        })
-        .collect();
-    scored.sort_by(|a, b| b.0.total_cmp(&a.0));
+                let pop = 1.0 - rank as f64 * inv_n;
+                let jitter = noise(day, &m.id) - 0.5;
+                scored.push((pop + 0.25 * quality(m) + 0.25 * jitter, m));
+            }
+        }
+        "gems" => {
+            for m in pool.iter().skip(80) {
+                let Some(r) = rating(m).filter(|r| (7.2..8.5).contains(r)) else { continue };
+                let jitter = noise(day, &m.id) - 0.5;
+                scored.push((r + 0.6 * jitter, m));
+            }
+        }
+        _ => return Vec::new(),
+    }
+    scored.sort_unstable_by(|a, b| b.0.total_cmp(&a.0));
     scored.into_iter().map(|(_, m)| m.clone()).collect()
 }
 
@@ -144,15 +151,20 @@ pub fn classic_genres(ty: &str, day: u64, count: usize) -> Vec<&'static str> {
 /// Well-loved titles from before 2010, from genre pools (so they're titles
 /// people still watch, not just old ones), rotating daily.
 pub fn classics(lists: &[Vec<MetaPreview>], day: u64) -> Vec<MetaPreview> {
-    let mut scored: Vec<(f64, &MetaPreview)> = lists
-        .iter()
-        .flatten()
-        .filter(|m| year(m).is_some_and(|y| y < 2010))
-        // Below the all-time canon (Top Rated already leads with it).
-        .filter_map(|m| Some((rating(m).filter(|r| (7.4..8.7).contains(r))? + 0.7 * (noise(day, &m.id) - 0.5), m)))
-        .collect();
-    scored.sort_by(|a, b| b.0.total_cmp(&a.0));
-    dedupe(scored.into_iter().map(|(_, m)| m.clone()))
+    let mut seen: std::collections::HashSet<&str> = std::collections::HashSet::new();
+    let mut scored: Vec<(f64, &MetaPreview)> = Vec::new();
+    for m in lists.iter().flatten() {
+        if year(m).is_none_or(|y| y >= 2010) {
+            continue;
+        }
+        let Some(r) = rating(m).filter(|r| (7.4..8.7).contains(r)) else { continue };
+        if !seen.insert(m.id.as_str()) {
+            continue;
+        }
+        scored.push((r + 0.7 * (noise(day, &m.id) - 0.5), m));
+    }
+    scored.sort_unstable_by(|a, b| b.0.total_cmp(&a.0));
+    scored.into_iter().map(|(_, m)| m.clone()).collect()
 }
 
 /// "More like this" from popularity-ordered lists that know only names, genres,
@@ -164,130 +176,252 @@ pub fn classics(lists: &[Vec<MetaPreview>], day: u64) -> Vec<MetaPreview> {
 pub fn similar(seed: &MetaPreview, lists: &[Vec<MetaPreview>], day: u64) -> Vec<MetaPreview> {
     let want: Vec<&str> = seed.genres.iter().take(3).map(String::as_str).collect();
     let root = crate::similar::name_root(&seed.name);
-    let words = SummaryWords::new(lists.iter().flatten().chain([seed]));
-    let seed_words = words.vector(seed);
     let seed_year = year(seed);
-    let seed_norm = seed_words.values().map(|x| x * x).sum::<f64>().sqrt();
-    let mut best: std::collections::HashMap<&str, (f64, &MetaPreview)> = std::collections::HashMap::new();
+
+    // Deduplicate across pools first, keeping each title's best popularity rank (`pop` is the only
+    // list-dependent score term). Avoids double-counting DF and re-scoring duplicates.
+    let total_raw: usize = lists.iter().map(Vec::len).sum();
+    let mut unique: Vec<(&MetaPreview, f64)> = Vec::with_capacity(total_raw.min(512));
+    let mut id_to_idx: std::collections::HashMap<&str, usize> =
+        std::collections::HashMap::with_capacity(total_raw.min(512));
     for list in lists {
-        let n = list.len().max(1) as f64;
+        let inv_n = 1.0 / list.len().max(1) as f64;
         for (rank, m) in list.iter().enumerate() {
             if m.id == seed.id {
                 continue;
             }
-            let shared = m.genres.iter().filter(|g| want.iter().any(|w| w.eq_ignore_ascii_case(g))).count();
-            // Both franchise and non-franchise matches require at least one shared genre (and non-empty want for non-franchise).
-            if shared == 0 {
-                continue;
-            }
-            let same_root = crate::similar::same_root(&root, &m.name);
-            let passes_genres = !want.is_empty()
-                && !(want.len() >= 2 && shared < 2 && want[0] != m.genres.first().map_or("", String::as_str));
-            if !same_root && !passes_genres {
-                continue;
-            }
-            let summary =
-                if seed_norm == 0.0 { 0.0 } else { words.cosine_with_norm(&seed_words, seed_norm, &words.vector(m)) };
-            // Named after the seed and about the same things, so not a namesake.
-            let franchise = same_root && summary >= 0.08;
-            if !franchise && !passes_genres {
-                continue;
-            }
-            let overlap = if want.is_empty() { 0.0 } else { shared as f64 / want.len() as f64 };
-            let era = match (seed_year, year(m)) {
-                (Some(a), Some(b)) if (a - b).abs() <= 8 => 0.15,
-                _ => 0.0,
-            };
-            let pop = 1.0 - rank as f64 / n;
-            let score = if franchise { 10.0 } else { 0.0 }
-                + 3.0 * summary
-                + 0.6 * overlap
-                + 0.25 * quality(m)
-                + 0.15 * pop
-                + era
-                + 0.1 * (noise(day, &m.id) - 0.5);
-            let entry = best.entry(m.id.as_str()).or_insert((score, m));
-            if score > entry.0 {
-                *entry = (score, m);
+            let pop = 1.0 - rank as f64 * inv_n;
+            match id_to_idx.entry(m.id.as_str()) {
+                std::collections::hash_map::Entry::Occupied(e) => {
+                    let slot = &mut unique[*e.get()];
+                    if pop > slot.1 {
+                        slot.1 = pop;
+                    }
+                }
+                std::collections::hash_map::Entry::Vacant(e) => {
+                    e.insert(unique.len());
+                    unique.push((m, pop));
+                }
             }
         }
     }
-    let mut scored: Vec<(f64, &MetaPreview)> = best.into_values().collect();
-    scored.sort_by(|a, b| b.0.total_cmp(&a.0));
-    scored.into_iter().map(|(_, m)| m.clone()).collect()
-}
 
-/// Words of plot summaries weighted by how few summaries use them (TF-IDF), so
-/// "emergency" says more than "life".
-struct SummaryWords {
-    /// Per word, the summaries using it.
-    counts: std::collections::HashMap<String, u32>,
-    summaries: f64,
+    // Build interned TF-IDF corpus in a single pass with zero per-title HashSets or HashMaps.
+    let mut vocab: std::collections::HashMap<String, u32> = std::collections::HashMap::with_capacity(1024);
+    let mut doc_freq: Vec<u32> = Vec::with_capacity(1024);
+    let mut last_doc: Vec<u32> = Vec::with_capacity(1024);
+    let mut all_ids: Vec<u32> = Vec::with_capacity(unique.len() * 16);
+    let mut doc_ranges: Vec<(u32, u32)> = Vec::with_capacity(unique.len());
+    let mut summaries = 0.0f64;
+
+    let intern = |w: &str, doc_idx: u32, vocab: &mut std::collections::HashMap<String, u32>, doc_freq: &mut Vec<u32>, last_doc: &mut Vec<u32>| -> u32 {
+        let id = if let Some(&id) = vocab.get(w) {
+            id
+        } else {
+            let id = doc_freq.len() as u32;
+            vocab.insert(w.to_owned(), id);
+            doc_freq.push(0);
+            last_doc.push(u32::MAX);
+            id
+        };
+        if last_doc[id as usize] != doc_idx {
+            last_doc[id as usize] = doc_idx;
+            doc_freq[id as usize] += 1;
+        }
+        id
+    };
+
+    for (i, &(m, _)) in unique.iter().enumerate() {
+        let start = all_ids.len() as u32;
+        if let Some(desc) = m.description.as_deref() {
+            for_each_summary_word(desc, |w| {
+                let id = intern(w, i as u32, &mut vocab, &mut doc_freq, &mut last_doc);
+                all_ids.push(id);
+            });
+        }
+        let end = all_ids.len() as u32;
+        if end > start {
+            summaries += 1.0;
+        }
+        doc_ranges.push((start, end));
+    }
+
+    // Tokenize seed last into `seed_ids`.
+    let seed_doc_idx = unique.len() as u32;
+    let mut seed_ids: Vec<u32> = Vec::with_capacity(32);
+    if let Some(desc) = seed.description.as_deref() {
+        for_each_summary_word(desc, |w| {
+            let id = intern(w, seed_doc_idx, &mut vocab, &mut doc_freq, &mut last_doc);
+            seed_ids.push(id);
+        });
+    }
+    if !seed_ids.is_empty() {
+        summaries += 1.0;
+    }
+
+    // Precompute IDF table once for all vocabulary IDs.
+    let idf_table: Vec<f64> = doc_freq
+        .iter()
+        .map(|&df| (summaries / f64::from(df.max(1))).ln().max(0.0))
+        .collect();
+
+    // Build dense lookup for seed term weights (O(1) array index during candidate cosine!).
+    seed_ids.sort_unstable();
+    let mut seed_weights: Vec<f64> = vec![0.0; doc_freq.len()];
+    let mut seed_norm_sq = 0.0f64;
+    let mut si = 0;
+    while si < seed_ids.len() {
+        let wid = seed_ids[si] as usize;
+        let mut count = 1u32;
+        while si + (count as usize) < seed_ids.len() && seed_ids[si + (count as usize)] as usize == wid {
+            count += 1;
+        }
+        let w = idf_table[wid] * f64::from(count);
+        seed_weights[wid] = w;
+        seed_norm_sq += w * w;
+        si += count as usize;
+    }
+    let seed_norm = seed_norm_sq.sqrt();
+
+    let mut scored: Vec<(f64, &MetaPreview)> = Vec::with_capacity(unique.len() / 2);
+    let mut tmp_ids: Vec<u32> = Vec::with_capacity(48);
+
+    for (i, &(m, pop)) in unique.iter().enumerate() {
+        let shared = m.genres.iter().filter(|g| want.iter().any(|w| w.eq_ignore_ascii_case(g))).count();
+        if shared == 0 {
+            continue;
+        }
+        let same_root = crate::similar::same_root(&root, &m.name);
+        let passes_genres = !want.is_empty()
+            && !(want.len() >= 2 && shared < 2 && want[0] != m.genres.first().map_or("", String::as_str));
+        if !same_root && !passes_genres {
+            continue;
+        }
+
+        let summary = if seed_norm == 0.0 {
+            0.0
+        } else {
+            let (start, end) = doc_ranges[i];
+            if start == end {
+                0.0
+            } else {
+                tmp_ids.clear();
+                tmp_ids.extend_from_slice(&all_ids[start as usize..end as usize]);
+                tmp_ids.sort_unstable();
+                let mut dot = 0.0f64;
+                let mut nb_sq = 0.0f64;
+                let mut j = 0;
+                while j < tmp_ids.len() {
+                    let wid = tmp_ids[j] as usize;
+                    let mut count = 1u32;
+                    while j + (count as usize) < tmp_ids.len() && tmp_ids[j + (count as usize)] as usize == wid {
+                        count += 1;
+                    }
+                    let y = idf_table[wid] * f64::from(count);
+                    nb_sq += y * y;
+                    let x = seed_weights[wid];
+                    if x > 0.0 {
+                        dot += x * y;
+                    }
+                    j += count as usize;
+                }
+                if dot == 0.0 || nb_sq == 0.0 {
+                    0.0
+                } else {
+                    dot / (seed_norm * nb_sq.sqrt())
+                }
+            }
+        };
+
+        // Named after the seed and about the same things, so not a namesake.
+        let franchise = same_root && summary >= 0.08;
+        if !franchise && !passes_genres {
+            continue;
+        }
+        let overlap = if want.is_empty() { 0.0 } else { shared as f64 / want.len() as f64 };
+        let era = match (seed_year, year(m)) {
+            (Some(a), Some(b)) if (a - b).abs() <= 8 => 0.15,
+            _ => 0.0,
+        };
+        let score = if franchise { 10.0 } else { 0.0 }
+            + 3.0 * summary
+            + 0.6 * overlap
+            + 0.25 * quality(m)
+            + 0.15 * pop
+            + era
+            + 0.1 * (noise(day, &m.id) - 0.5);
+        scored.push((score, m));
+    }
+    scored.sort_unstable_by(|a, b| b.0.total_cmp(&a.0));
+    scored.into_iter().map(|(_, m)| m.clone()).collect()
 }
 
 /// Words too common in summaries to say anything, beyond what short words and
 /// rarity already leave out.
-const SUMMARY_STOP: [&str; 24] = [
-    "about", "after", "their", "there", "these", "they", "this", "that", "with", "when", "where", "while", "which",
-    "what", "from", "into", "must", "find", "finds", "life", "lives", "world", "story", "becomes",
-];
-
-impl SummaryWords {
-    fn new<'a>(titles: impl Iterator<Item = &'a MetaPreview>) -> Self {
-        let mut counts = std::collections::HashMap::new();
-        let mut summaries = 0.0;
-        for m in titles {
-            let words: std::collections::HashSet<String> = summary_words(m).collect();
-            if !words.is_empty() {
-                summaries += 1.0;
-            }
-            for w in words {
-                *counts.entry(w).or_insert(0) += 1;
-            }
-        }
-        Self { counts, summaries }
-    }
-
-    fn vector(&self, m: &MetaPreview) -> std::collections::HashMap<String, f64> {
-        let mut v = std::collections::HashMap::new();
-        for w in summary_words(m) {
-            let n = f64::from(self.counts.get(&w).copied().unwrap_or(1));
-            // A word in one summary only can't be shared; in most of them, says nothing.
-            let idf = (self.summaries / n).ln().max(0.0);
-            *v.entry(w).or_insert(0.0) += idf;
-        }
-        v
-    }
-
-    fn cosine_with_norm(
-        &self,
-        a: &std::collections::HashMap<String, f64>,
-        na: f64,
-        b: &std::collections::HashMap<String, f64>,
-    ) -> f64 {
-        let nb = b.values().map(|x| x * x).sum::<f64>().sqrt();
-        if na == 0.0 || nb == 0.0 {
-            return 0.0;
-        }
-        a.iter().filter_map(|(w, x)| b.get(w).map(|y| x * y)).sum::<f64>() / (na * nb)
-    }
+#[inline]
+fn is_summary_stop(w: &str) -> bool {
+    matches!(
+        w,
+        "about"
+            | "after"
+            | "their"
+            | "there"
+            | "these"
+            | "they"
+            | "this"
+            | "that"
+            | "with"
+            | "when"
+            | "where"
+            | "while"
+            | "which"
+            | "what"
+            | "from"
+            | "into"
+            | "must"
+            | "find"
+            | "finds"
+            | "life"
+            | "lives"
+            | "world"
+            | "story"
+            | "becomes"
+    )
 }
 
-/// A summary's words: lowercased, four letters or more, a plural's "s" dropped.
-fn summary_words(m: &MetaPreview) -> impl Iterator<Item = String> + '_ {
-    m.description
-        .as_deref()
-        .unwrap_or("")
-        .split(|c: char| !c.is_alphanumeric())
-        .filter(|w| w.chars().count() >= 4)
-        .map(|w| {
-            let w = w.to_lowercase();
-            match w.strip_suffix('s') {
-                Some(stem) if stem.chars().count() >= 4 && !stem.ends_with('s') => stem.to_owned(),
-                _ => w,
+/// Yields a summary's words (lowercased, ≥4 chars, plural "s" dropped) without heap allocation
+/// for ASCII tokens ≤64 bytes.
+fn for_each_summary_word(desc: &str, mut f: impl FnMut(&str)) {
+    let mut stack_buf = [0u8; 64];
+    for raw in desc.split(|c: char| !c.is_alphanumeric()) {
+        if raw.len() < 4 {
+            continue;
+        }
+        if raw.is_ascii() && raw.len() <= stack_buf.len() {
+            let bytes = raw.as_bytes();
+            let mut len = bytes.len();
+            for (dst, &b) in stack_buf[..len].iter_mut().zip(bytes) {
+                *dst = b.to_ascii_lowercase();
             }
-        })
-        .filter(|w| !SUMMARY_STOP.contains(&w.as_str()))
+            if len >= 5 && stack_buf[len - 1] == b's' && stack_buf[len - 2] != b's' {
+                len -= 1;
+            }
+            // SAFETY: all bytes are ASCII lowercase.
+            let word = std::str::from_utf8(&stack_buf[..len]).unwrap();
+            if !is_summary_stop(word) {
+                f(word);
+            }
+        } else if raw.chars().count() >= 4 {
+            let low = raw.to_lowercase();
+            let word = match low.strip_suffix('s') {
+                Some(stem) if stem.chars().count() >= 4 && !stem.ends_with('s') => stem,
+                _ => low.as_str(),
+            };
+            if !is_summary_stop(word) {
+                f(word);
+            }
+        }
+    }
 }
 
 /// Lightweight shared taste profile for Rust-side personalization (Apple TV / `crates/ffi` parity, #521).
@@ -303,11 +437,27 @@ pub struct TasteBias {
 
 impl TasteBias {
     pub fn affinity(&self, m: &MetaPreview) -> f64 {
-        let genre_avg = if m.genres.is_empty() {
+        let genre_avg = if m.genres.is_empty() || self.genres.is_empty() {
             0.0
         } else {
-            let sum: f64 =
-                m.genres.iter().map(|g| self.genres.get(&g.trim().to_ascii_lowercase()).copied().unwrap_or(0.0)).sum();
+            let mut buf = [0u8; 32];
+            let sum: f64 = m
+                .genres
+                .iter()
+                .map(|g| {
+                    let trimmed = g.trim();
+                    if trimmed.is_ascii() && trimmed.len() <= buf.len() {
+                        let bytes = trimmed.as_bytes();
+                        for (dst, &b) in buf[..bytes.len()].iter_mut().zip(bytes) {
+                            *dst = b.to_ascii_lowercase();
+                        }
+                        let key = std::str::from_utf8(&buf[..bytes.len()]).unwrap();
+                        self.genres.get(key).copied().unwrap_or(0.0)
+                    } else {
+                        self.genres.get(&trimmed.to_ascii_lowercase()).copied().unwrap_or(0.0)
+                    }
+                })
+                .sum();
             sum / m.genres.len() as f64
         };
         let type_bias = if m.ty == "movie" { self.movie_bias } else { -self.movie_bias };

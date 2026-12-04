@@ -34,16 +34,17 @@ mod stremio_links;
 mod sync;
 mod torrent;
 mod trailers;
+mod ttl_cache;
 mod yt_embed;
 
-use std::sync::{Arc, Mutex, RwLock};
+use std::sync::{Arc, Mutex, OnceLock, RwLock};
 
 use polar_addon::AddonClient;
 use polar_index::{IndexConfig, Indexer};
 use polar_library::saver::{write_atomic, Saver};
 use tauri::Manager;
 
-use crate::locks::{Locked, ReadWrite};
+use crate::locks::ReadWrite;
 
 pub struct AppState {
     /// Swapped wholesale when the TMDB key changes.
@@ -52,7 +53,8 @@ pub struct AppState {
     /// Subtitle URLs the addons listed: the only ones `subtitle_vtt` fetches.
     pub subtitle_urls: polar_addon::offered::Offered,
     /// Change it through [`AppState::persist`], which gets it written.
-    pub store: Arc<Mutex<store::Store>>,
+    /// `RwLock` so concurrent read-only IPC commands never serialize behind each other.
+    pub store: Arc<RwLock<store::Store>>,
     /// Writes `store` to disk in the background.
     pub saver: Saver,
     /// Where `store`'s API keys and add-on links are kept (#195).
@@ -71,8 +73,8 @@ pub struct AppState {
     pub anime_catalog: polar_anime::AnimeCatalog,
     /// Local <2 ms hybrid natural-language search index (`polar-search-v1.bin` in cache).
     pub smart_search: polar_index::SmartSearch,
-    /// Logos and backdrops fetched for measuring where CORS refuses them (#354).
-    pub pictures: polar_addon::pictures::Pictures,
+    /// Logos and backdrops fetched for measuring where CORS refuses them (#354); built lazily on first use.
+    pictures: OnceLock<polar_addon::pictures::Pictures>,
 }
 
 impl AppState {
@@ -80,10 +82,26 @@ impl AppState {
         self.indexer.reading().clone()
     }
 
+    pub fn pictures(&self) -> &polar_addon::pictures::Pictures {
+        self.pictures.get_or_init(polar_addon::pictures::Pictures::default)
+    }
+
     /// Changes the store and has it written within [`SAVE_DELAY`]. The change
     /// stays in memory either way; the error says it may not reach the disk
     /// (read-only session, or the last write failed).
     pub fn persist(&self, f: impl FnOnce(&mut store::Data)) -> commands::Result<()> {
+        self.change(
+            |d| {
+                f(d);
+                true
+            },
+            false,
+        )
+        .map(|_| ())
+    }
+
+    /// Like [`Self::persist`], but skips scheduling a disk write when `f` returns `false`.
+    pub fn persist_if(&self, f: impl FnOnce(&mut store::Data) -> bool) -> commands::Result<bool> {
         self.change(f, false)
     }
 
@@ -91,15 +109,30 @@ impl AppState {
     /// add-on): written at once instead of within [`SAVE_DELAY`], so it isn't
     /// lost if the app is ended right after. Progress and sync keep the delay.
     pub fn persist_now(&self, f: impl FnOnce(&mut store::Data)) -> commands::Result<()> {
+        self.change(
+            |d| {
+                f(d);
+                true
+            },
+            true,
+        )
+        .map(|_| ())
+    }
+
+    /// Like [`Self::persist_now`], but skips scheduling a disk write when `f` returns `false`.
+    pub fn persist_now_if(&self, f: impl FnOnce(&mut store::Data) -> bool) -> commands::Result<bool> {
         self.change(f, true)
     }
 
-    fn change(&self, f: impl FnOnce(&mut store::Data), now: bool) -> commands::Result<()> {
-        let problem = {
-            let mut store = self.store.locked();
-            f(&mut store.data);
-            store.problem().map(str::to_owned)
+    fn change(&self, f: impl FnOnce(&mut store::Data) -> bool, now: bool) -> commands::Result<bool> {
+        let (changed, problem) = {
+            let mut store = self.store.writing();
+            let changed = f(&mut store.data);
+            (changed, store.problem().map(str::to_owned))
         };
+        if !changed {
+            return Ok(false);
+        }
         if let Some(problem) = problem {
             return Err(commands::CmdError::Save(format!("could not save: not saved: {problem}")));
         }
@@ -110,27 +143,27 @@ impl AppState {
         }
         match self.saver.error() {
             Some(e) => Err(commands::CmdError::Save(format!("could not save: {e}"))),
-            None => Ok(()),
+            None => Ok(true),
         }
     }
 }
 
 /// How long changes gather before `polarity.json` is written: the player saves
 /// progress every 5 s, so at most one write each time.
-const SAVE_DELAY: std::time::Duration = std::time::Duration::from_secs(1);
+const SAVE_DELAY: std::time::Duration = std::time::Duration::from_secs(2);
 
-/// The background writer for `store`: takes a snapshot under the lock (no disk I/O
-/// there), moves its keys and add-on links into the keychain and writes it outside it.
-fn store_saver(store: Arc<Mutex<store::Store>>, vault: Arc<Mutex<keychain::Vault>>) -> Saver {
+/// The background writer for `store`: takes a snapshot under a shared read lock (no disk I/O
+/// there), moves its keys and add-on links into the keychain without building a full-store
+/// `serde_json::Value` DOM, and serializes once to disk.
+fn store_saver(store: Arc<RwLock<store::Store>>, vault: Arc<Mutex<keychain::Vault>>) -> Saver {
     Saver::spawn(SAVE_DELAY, move || {
-        let (path, data) = {
+        let (path, mut data) = {
             // A panic elsewhere mid-change still leaves data worth keeping.
-            let store = store.locked();
+            let store = store.reading();
             (store.path().to_owned(), store.clone_data()?)
         };
-        let mut file = serde_json::to_value(&data).map_err(|e| e.to_string())?;
-        keychain::take_secrets(&vault, &mut file);
-        let bytes = serde_json::to_vec(&file).map_err(|e| e.to_string())?;
+        keychain::take_secrets_data(&vault, &mut data);
+        let bytes = serde_json::to_vec(&data).map_err(|e| e.to_string())?;
         write_atomic(&path, &bytes).map_err(|e| {
             tracing::warn!("{} wasn't saved: {e}", path.display());
             e.to_string()
@@ -185,7 +218,7 @@ pub(crate) const BUNDLED_ADDONS: &[&str] = &["https://opensubtitles-v3.strem.io/
 async fn install_bundled_addons(app: tauri::AppHandle) {
     let state = app.state::<AppState>();
     let pending: Vec<&str> = {
-        let store = state.store.locked();
+        let store = state.store.reading();
         BUNDLED_ADDONS.iter().copied().filter(|url| !store.data.bundled_addons.iter().any(|u| u == url)).collect()
     };
     for url in pending {
@@ -253,7 +286,7 @@ pub fn run() {
             let mut store = store::Store::load(path);
             let (vault, secrets) = keychain::open_vault(&store.data);
             store.data.fill_secrets(&secrets);
-            let store = Arc::new(Mutex::new(store));
+            let store = Arc::new(RwLock::new(store));
             let vault = Arc::new(Mutex::new(vault));
             let cache = app.path().app_cache_dir()?;
             #[cfg(target_os = "android")]
@@ -262,7 +295,7 @@ pub fn run() {
                 player::preload();
             }
             let http = polar_addon::shared_http_client();
-            let indexer = Indexer::with_client(index_config(&store.locked().data.settings), http.clone());
+            let indexer = Indexer::with_client(index_config(&store.reading().data.settings), http.clone());
             app.manage(AppState {
                 indexer: RwLock::new(Arc::new(indexer)),
                 addons: AddonClient::with_client(http.clone()),
@@ -279,7 +312,7 @@ pub fn run() {
                 anime_lists: polar_anime::AnimeLists::with_client(cache.clone(), http.clone()),
                 anime_catalog: polar_anime::AnimeCatalog::with_client(cache.clone(), http.clone()),
                 smart_search: polar_index::SmartSearch::with_client(cache.clone(), http),
-                pictures: polar_addon::pictures::Pictures::default(),
+                pictures: OnceLock::new(),
             });
             // Warm the local anime id/franchise index and smart search index off the UI thread.
             let warm_handle = app.handle().clone();
@@ -313,6 +346,8 @@ pub fn run() {
             commands::collection,
             commands::search,
             commands::smart_search,
+            commands::smart_search_v2,
+            commands::hydrate_smart_hits,
             commands::search_movies,
             commands::meta,
             commands::meta_display,
@@ -467,6 +502,12 @@ pub fn run() {
                 let state = app.state::<AppState>();
                 state.mpv.kill();
                 state.saver.flush();
+                if let Some(d) = app.try_state::<Arc<downloads::Downloads>>() {
+                    d.flush();
+                }
+                if let Some(lf) = app.try_state::<Arc<local_files::LocalFiles>>() {
+                    lf.flush();
+                }
                 torrent::shutdown(app);
             }
         });

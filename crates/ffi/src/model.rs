@@ -87,12 +87,13 @@ pub struct Title {
 
 impl From<Meta> for Title {
     fn from(m: Meta) -> Self {
-        let description = m.preview.description.clone();
-        let genres = m.preview.genres.clone();
+        let mut preview = m.preview;
+        let description = preview.description.take();
+        let genres = std::mem::take(&mut preview.genres);
         let mut episodes: Vec<Episode> = m.videos.into_iter().map(Episode::from).collect();
         episodes.sort_by_key(|e| (e.season == 0, e.season, e.episode));
         Self {
-            card: m.preview.into(),
+            card: preview.into(),
             description,
             genres,
             runtime: m.runtime,
@@ -153,13 +154,19 @@ impl Source {
 
 /// `behaviorHints.proxyHeaders.request`, as far as playback passes them on.
 fn headers_of(stream: &polar_addon::Stream) -> Vec<Header> {
-    let asked: std::collections::HashMap<String, String> = stream
+    let Some(obj) = stream
         .behavior_hints
         .as_ref()
         .and_then(|h| h.pointer("/proxyHeaders/request"))
         .and_then(|r| r.as_object())
-        .map(|o| o.iter().filter_map(|(k, v)| Some((k.clone(), v.as_str()?.to_owned()))).collect())
-        .unwrap_or_default();
+    else {
+        return Vec::new();
+    };
+    if obj.is_empty() {
+        return Vec::new();
+    }
+    let asked: std::collections::HashMap<String, String> =
+        obj.iter().filter_map(|(k, v)| Some((k.clone(), v.as_str()?.to_owned()))).collect();
     polar_player::headers::playback_headers(&asked).into_iter().map(|(name, value)| Header { name, value }).collect()
 }
 
@@ -292,4 +299,174 @@ impl From<polar_app::CoreInfo> for CoreInfo {
     fn from(info: polar_app::CoreInfo) -> Self {
         Self { version: info.version, target_os: info.target_os, target_arch: info.target_arch, crates: info.crates }
     }
+}
+
+/// Optional `"Like X, but ..."` pivot passed into [`SmartSearchRequestFfi`] (`SPEC_V2.md §4.3`).
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct SmartPivotInput {
+    pub anchor_id: String,
+    pub anchor_title: Option<String>,
+    pub modifier: String,
+}
+
+/// Smart Search v2 request across UniFFI (`SPEC_V2.md §4.3`).
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct SmartSearchRequestFfi {
+    pub query: String,
+    pub limit: u32,
+    pub exclude_signals: Vec<String>,
+    pub allow_anime: bool,
+    pub cert_max: Option<u8>,
+    pub hide_unrated: bool,
+    pub pivot: Option<SmartPivotInput>,
+}
+
+impl From<SmartSearchRequestFfi> for polar_index::SmartSearchRequest {
+    fn from(r: SmartSearchRequestFfi) -> Self {
+        Self {
+            query: r.query,
+            limit: (r.limit as usize).clamp(1, 60),
+            exclude_signals: r.exclude_signals,
+            allow_anime: r.allow_anime,
+            cert_max: r.cert_max,
+            hide_unrated: r.hide_unrated,
+            pivot: r.pivot.map(|p| polar_index::SmartPivot {
+                anchor_id: p.anchor_id,
+                anchor_title: p.anchor_title,
+                modifier: p.modifier,
+            }),
+        }
+    }
+}
+
+/// One removable intent pill emitted by Smart Search v2 (`SPEC_V2.md §4.3`).
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct SmartSignalFfi {
+    pub id: String,
+    pub kind: String,
+    pub label: String,
+    pub removable: bool,
+    pub hard_filter: bool,
+}
+
+/// Actionable constraint relaxation suggestion when hard filters yield few results (`SPEC_V2.md §4.3`).
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct SmartRelaxationFfi {
+    pub drop_signal_id: String,
+    pub label: String,
+    pub hit_count: u32,
+}
+
+/// One local Smart Search v2 hit (`SPEC_V2.md §4.3`).
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
+pub struct SmartHitFfi {
+    pub card: Card,
+    pub media_type: String,
+    pub is_movie: bool,
+    pub year: u16,
+    pub runtime: u16,
+    pub country: String,
+    pub acclaim: f32,
+    pub cert_bucket: u8,
+    pub score: f32,
+    pub exact_title: bool,
+    pub match_reasons: Vec<String>,
+    pub why_tags: Vec<String>,
+}
+
+impl From<polar_index::SmartHit> for SmartHitFfi {
+    fn from(h: polar_index::SmartHit) -> Self {
+        let card = Card::from(h.to_meta_preview());
+        Self {
+            card,
+            media_type: h.media_type,
+            is_movie: h.is_movie,
+            year: h.year,
+            runtime: h.runtime,
+            country: h.country,
+            acclaim: h.acclaim,
+            cert_bucket: h.cert_bucket,
+            score: h.score,
+            exact_title: h.exact_title,
+            match_reasons: h.match_reasons,
+            why_tags: h.why_tags,
+        }
+    }
+}
+
+/// Full Smart Search v2 response across UniFFI (`SPEC_V2.md §4.3`).
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
+pub struct SmartSearchOutputFfi {
+    pub query: String,
+    pub intent_kind: String,
+    pub anchor_id: Option<String>,
+    pub anchor_title: Option<String>,
+    pub corrected_title: Option<String>,
+    pub confidence: f32,
+    pub should_fetch_live_text: bool,
+    pub mode: String,
+    pub signals: Vec<SmartSignalFfi>,
+    pub relaxations: Vec<SmartRelaxationFfi>,
+    pub disambiguation_query: Option<String>,
+    pub disambiguation_label: Option<String>,
+    pub hits: Vec<SmartHitFfi>,
+    pub neighbors: Vec<SmartHitFfi>,
+    pub elapsed_ms: f32,
+}
+
+impl From<polar_index::SmartSearchOutput> for SmartSearchOutputFfi {
+    fn from(out: polar_index::SmartSearchOutput) -> Self {
+        let intent_kind = out.intent.kind_str().to_string();
+        let (anchor_id, anchor_title) = match &out.intent {
+            polar_index::SmartIntent::ExactTitle { anchor_id, anchor_title }
+            | polar_index::SmartIntent::PivotLike { anchor_id, anchor_title } => {
+                (Some(anchor_id.clone()), Some(anchor_title.clone()))
+            }
+            polar_index::SmartIntent::FuzzyTitle { anchor_id, corrected_title } => {
+                (Some(anchor_id.clone()), Some(corrected_title.clone()))
+            }
+            polar_index::SmartIntent::Person { name } => (None, Some(name.clone())),
+            polar_index::SmartIntent::FilterBrowse | polar_index::SmartIntent::SemanticVibe => (None, None),
+        };
+        Self {
+            query: out.query,
+            intent_kind,
+            anchor_id,
+            anchor_title,
+            corrected_title: out.corrected_title,
+            confidence: out.confidence,
+            should_fetch_live_text: out.should_fetch_live_text,
+            mode: out.mode,
+            signals: out
+                .signals
+                .into_iter()
+                .map(|s| SmartSignalFfi {
+                    id: s.id,
+                    kind: s.kind,
+                    label: s.label,
+                    removable: s.removable,
+                    hard_filter: s.hard_filter,
+                })
+                .collect(),
+            relaxations: out
+                .relaxations
+                .into_iter()
+                .map(|r| SmartRelaxationFfi { drop_signal_id: r.drop_signal_id, label: r.label, hit_count: r.hit_count })
+                .collect(),
+            disambiguation_query: out.disambiguation_query,
+            disambiguation_label: out.disambiguation_label,
+            hits: out.hits.into_iter().map(SmartHitFfi::from).collect(),
+            neighbors: out.neighbors.into_iter().map(SmartHitFfi::from).collect(),
+            elapsed_ms: out.elapsed_ms,
+        }
+    }
+}
+
+/// One Phase-A hit to hydrate in-place via TMDB/Cinemeta (`SPEC_V2.md §4.3`).
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct HydrateItemFfi {
+    pub id: String,
+    pub media_type: String,
+    pub tmdb_id: Option<u64>,
+    pub anilist_id: Option<u32>,
 }

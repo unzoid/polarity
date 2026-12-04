@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useMemo, useSyncExternalStore } from "react";
 import type { ContentType } from "../types";
 import { simklAppVersion } from "./api";
 import { simklRefOf, type SimklKind, type SimklStatus } from "./items";
@@ -28,25 +28,24 @@ export interface SimklTitle {
  */
 export function useSimklTitle(item: { id: string; type: ContentType }): SimklTitle | undefined {
   const { space, state } = useSimklLink();
-  const [, setVersion] = useState(0);
-  useEffect(() => {
-    const again = () => setVersion((v) => v + 1);
-    const offItems = onSimklItems(again);
-    const offRatings = onSimklRatings(again);
-    return () => {
-      offItems();
-      offRatings();
-    };
-  }, []);
   const ref = simklRefOf(item.id, item.type);
-  if (state !== "linked" || !ref || ref.kind === "episode") return undefined;
-  const listed = simklItems(space)[item.id];
-  return {
-    kind: ref.kind === "movie" ? "movies" : "kitsu" in ref.ids ? "anime" : "shows",
-    status: listed?.status ?? null,
-    rating: simklRatings(space)?.[item.id] ?? null,
-    setStatus: (status) => void setSimklStatus(item, status),
-    rate: (rating) => void rateSimkl(item, rating),
-    pageUrl: async () => simklPageUrl(item, listed, await simklAppVersion()),
-  };
+  const active = state === "linked" && !!ref && ref.kind !== "episode";
+  const listed = useSyncExternalStore(onSimklItems, () => (active ? simklItems(space)[item.id] : undefined));
+  const rating = useSyncExternalStore(onSimklRatings, () => (active ? (simklRatings(space)?.[item.id] ?? null) : null));
+  const kind: SimklKind | undefined = !ref || ref.kind === "episode" ? undefined : ref.kind === "movie" ? "movies" : "kitsu" in ref.ids ? "anime" : "shows";
+  const itemId = item.id;
+  const itemType = item.type;
+
+  return useMemo(() => {
+    if (!active || !kind) return undefined;
+    const target = { id: itemId, type: itemType };
+    return {
+      kind,
+      status: listed?.status ?? null,
+      rating,
+      setStatus: (status) => void setSimklStatus(target, status),
+      rate: (r) => void rateSimkl(target, r),
+      pageUrl: async () => simklPageUrl(target, listed, await simklAppVersion()),
+    };
+  }, [active, kind, itemId, itemType, listed, rating]);
 }

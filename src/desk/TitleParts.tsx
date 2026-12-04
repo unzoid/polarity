@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState, type ReactNode, type RefObject } from "react";
+import { memo, useCallback, useEffect, useRef, useState, type ReactNode, type RefObject } from "react";
 import { useLibraryToggle } from "../components/title/LibraryButton";
 import { PlaylistChecklist, usePlaylistChecklist } from "../components/title/PlaylistChecklist";
 import { PopoverPopup, PopoverRoot, PopoverTrigger } from "../components/ui/Popover";
@@ -7,20 +7,20 @@ import { IconCheck, IconPlay, IconPlus } from "../phone/icons";
 import { reduced } from "./motion";
 
 /** Play or Resume as the pinned bar draws it: the title's white pill, smaller. */
-export function CompactPlay({ label, disabled, onPlay, onPreload }: { label: string; disabled?: boolean; onPlay: () => void; onPreload?: () => void }) {
+export const CompactPlay = memo(function CompactPlay({ label, disabled, onPlay, onPreload }: { label: string; disabled?: boolean; onPlay: () => void; onPreload?: () => void }) {
   return (
     <button type="button" className="dk-t-btn dk-t-btn-white dk-t-play-sm" disabled={disabled} onPointerEnter={onPreload} onPointerDown={onPreload} onClick={onPlay}>
       <IconPlay size={16} />
       {label}
     </button>
   );
-}
+});
 
 /**
  * What Play is about to play, under the show's own description: "Continue watching", the episode, how far in you are
  * (`children`, the progress line), and the episode's synopsis.
  */
-export function NextUp({ kicker, line, overview, children }: { kicker: string; line?: string; overview?: string; children?: ReactNode }) {
+export const NextUp = memo(function NextUp({ kicker, line, overview, children }: { kicker: string; line?: string; overview?: string; children?: ReactNode }) {
   if (!line && !overview && !children) return null;
   return (
     <div className="dk-t-next">
@@ -30,26 +30,33 @@ export function NextUp({ kicker, line, overview, children }: { kicker: string; l
       {overview && <p className="dk-t-next-text">{overview}</p>}
     </div>
   );
-}
+});
 
 /**
  * The title's name and Play, pinned to the top of the dialog once the real ones scroll away, so you can play or
  * leave from episode 12 without scrolling back up. `anchor` is the row it stands in for.
  */
-export function PinnedBar({ anchor, name, children }: { anchor: RefObject<HTMLElement | null>; name: string; children: ReactNode }) {
+export const PinnedBar = memo(function PinnedBar({ anchor, name, children }: { anchor: RefObject<HTMLElement | null>; name: string; children: ReactNode }) {
   const [shown, setShown] = useState(false);
   const bar = useRef<HTMLDivElement>(null);
   useEffect(() => {
-    const el = anchor.current;
-    const root = el?.closest<HTMLElement>(".dk-dlg-content");
-    if (!el || !root) return;
-    const h = bar.current?.firstElementChild?.getBoundingClientRect().height || 64;
-    const io = new IntersectionObserver(
-      ([e]) => setShown(!e.isIntersecting && e.boundingClientRect.top < (e.rootBounds?.top ?? 0) + h),
-      { root, rootMargin: `${-Math.round(h)}px 0px 0px 0px` },
-    );
-    io.observe(el);
-    return () => io.disconnect();
+    let io: IntersectionObserver | undefined;
+    // Defer bar height read + IntersectionObserver setup out of frame 0 so dialog open never forces layout.
+    const raf = requestAnimationFrame(() => {
+      const el = anchor.current;
+      const root = el?.closest<HTMLElement>(".dk-dlg-content");
+      if (!el || !root) return;
+      const h = (bar.current?.firstElementChild as HTMLElement | null)?.offsetHeight || 68;
+      io = new IntersectionObserver(
+        ([e]) => setShown(!e.isIntersecting && e.boundingClientRect.top < (e.rootBounds?.top ?? 0) + h),
+        { root, rootMargin: `${-Math.round(h)}px 0px 0px 0px` },
+      );
+      io.observe(el);
+    });
+    return () => {
+      cancelAnimationFrame(raf);
+      io?.disconnect();
+    };
   }, [anchor]);
   return (
     <div className="dk-t-pin" ref={bar} data-shown={shown || undefined} inert={!shown || undefined} aria-hidden={!shown || undefined}>
@@ -59,7 +66,7 @@ export function PinnedBar({ anchor, name, children }: { anchor: RefObject<HTMLEl
       </div>
     </div>
   );
-}
+});
 
 /** The episode-ratings grid's glyph: a small heatmap, so it doesn't read as the title's star ratings. */
 export function IconRatingsGrid({ size = 15 }: { size?: number }) {
@@ -117,7 +124,7 @@ export function useCardStrip(strip: RefObject<HTMLElement | null>) {
  * Add to List in a title's row of actions: My List and the playlists to tick this title into, and New Playlist, in a
  * popover under the tile (docs/ui-components.md U10). Ticked, and "Added", while the title is in My List or any playlist.
  */
-export function ListAction({ item }: { item: MetaPreview }) {
+export const ListAction = memo(function ListAction({ item }: { item: MetaPreview }) {
   const { inLibrary } = useLibraryToggle(item);
   const { inAny } = usePlaylistChecklist(item);
   const saved = !!inLibrary || inAny;
@@ -133,4 +140,4 @@ export function ListAction({ item }: { item: MetaPreview }) {
       </PopoverPopup>
     </PopoverRoot>
   );
-}
+});

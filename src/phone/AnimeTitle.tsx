@@ -1,6 +1,6 @@
 import "../styles/anime.css";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { AnimeCharacters } from "../components/anime/AnimeCharacters";
 import { AnimeDetails } from "../components/anime/AnimeDetails";
 import { AnimeSeriesPick } from "../components/anime/AnimeSeriesPick";
@@ -11,7 +11,7 @@ import { cardMenu } from "../components/CardMenu";
 import { DownloadButton } from "../components/DownloadButton";
 import { Img } from "../components/Img";
 import { preloadPlayerNow } from "../components/PlayerLayer";
-import { SourcePicker, useSourcePicker } from "../components/title/SourcePicker";
+import { SourcePicker, useSourcePicker, type SourcePickerState } from "../components/title/SourcePicker";
 import { ScoreRow } from "../components/title/TitleDetails";
 import { openTrailer, useTrailerOpen } from "../components/Trailer";
 import { EmptyState } from "../components/ui/EmptyState";
@@ -65,9 +65,10 @@ import { useNavigation } from "../lib/router";
 import { setPrefs, useEpisodeLayout, usePrefs } from "../lib/settings";
 import type { Meta, Progress, Video } from "../lib/types";
 import { cardArtUrl, detailBackdropUrl, sizedArt } from "../lib/ui";
+import { useHorizontalWindow } from "../lib/ui/windowing";
 import { IconMuted, IconPlay, IconPlayRing, IconSound, IconSources, IconTrailer } from "./icons";
 import { ListOverlay } from "./ListOverlay";
-import { useSheetSettled } from "./sheetSettled";
+import { useSheetSettled, useSheetVerticalWindow } from "./sheetSettled";
 import { Action, ListAction, MediaButtons, SeasonDownloadGlyph, Synopsis } from "./titleParts";
 
 type Tab = "episodes" | "more" | "details" | "trailers";
@@ -178,15 +179,14 @@ export function AnimeTitle({
   const picker = useSourcePicker(onSheet);
 
   // Play carries on across the whole franchise when it's grouped; the Episodes tab is the open season's.
+  // Only run a single `useAnimePlayback` on initial open; `following` and alternate-season playback resolve lazily.
   const headItem = franchiseParts && base ? base.card : shown;
   const headAnime = franchiseParts && base ? baseAnime : anime;
   const playingEntry = franchiseParts?.play ?? headAnime ?? headItem;
   const placeholder = shown ?? ({ id, title: { romaji: "" }, coverImage: {} } as AnimeCard);
-  const firstPb = useAnimePlayback(playingEntry ?? placeholder);
-  const afterPb = useAnimePlayback(franchiseParts?.following ?? playingEntry ?? placeholder);
-  const pb = franchiseParts?.following && firstPb.next.finished ? afterPb : firstPb;
-  const activePb = useAnimePlayback(loaded ?? shown ?? placeholder);
-  const { data: ratings } = useRatings(pb.isMovie ? "movie" : "series", pb.metaId ?? "");
+  const playingTarget = playingEntry ?? placeholder;
+  const firstPb = useAnimePlayback(playingTarget);
+  const activeTarget = loaded ?? shown ?? placeholder;
 
   const summary = useMemo(() => (franchiseParts ? franchiseSummary(franchiseParts.parts) : undefined), [franchiseParts]);
   const formatScore = useAnimeScore();
@@ -205,6 +205,19 @@ export function AnimeTitle({
   const settled = useSheetSettled();
   const shownTab = tabs.some((t) => t.id === tab) ? tab : tabs[0].id;
 
+  const seasonChoices = useMemo(
+    () =>
+      seasons
+        ? distinctLabels(
+            seasons.map((s) => [title(s.card.title), s.card.title.romaji, s.card.title.english]),
+            seasons.map((s) => s.label),
+          ).map((label, i) => ({ id: seasons[i].card.id, label }))
+        : [],
+    // `title` follows `animeTitles` already tracked here.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [seasons, animeTitles],
+  );
+
   if (verdict === "hide")
     return (
       <div className="ps-body">
@@ -219,7 +232,9 @@ export function AnimeTitle({
         <EmptyState>Couldn't load this anime from AniList. Try again in a minute.</EmptyState>
       </div>
     );
-  if (!shown || verdict === "wait" || (seasonsLoading && !found)) {
+  // Render immediately once `shown` and `verdict` are ready instead of blocking the entire sheet behind a skeleton
+  // while prequel/sequel seasons walk in the background.
+  if (!shown || verdict === "wait") {
     const art = preview?.bannerImage ?? preview?.coverImage.extraLarge ?? preview?.coverImage.large;
     return (
       <div className="ps-body" aria-busy>
@@ -270,177 +285,229 @@ export function AnimeTitle({
         factsSource.status && STATUS_LABEL[factsSource.status],
       ].filter((x): x is string => !!x);
 
-  const target = pb.isMovie ? pb.metaId : pb.next.ep?.video?.id;
-  const request: PlayRequest | null =
-    target && pb.metaId
-      ? {
-          type: pb.isMovie ? "movie" : "series",
-          metaId: pb.metaId,
-          videoId: target,
-          resumable: !!pb.next.resumeAt,
-          subtitle: pb.next.ep ? `Episode ${pb.next.ep.number}${pb.next.ep.title ? ` · ${pb.next.ep.title}` : ""}` : displayName,
-        }
-      : null;
-  const playLabel = upNextLabel(pb.next, pb.isMovie);
-  const playVideo = pb.next.ep?.video;
-  const watched = target ? pb.byVideo.get(target) : undefined;
-  const resuming = !!pb.next.resumeAt && !!watched?.duration;
-  const nextEp = !pb.isMovie && (resuming || pb.next.kind === "next") ? pb.next.ep : undefined;
   const synopsis = cleanDescription((headAnime ?? anime)?.description).join(" ");
-  const unavailable =
-    !pb.loading && !pb.metaId ? "Not linked to any sources yet" : !pb.metaLoading && pb.metaId && !target && !pb.isMovie ? "No episodes to play yet" : undefined;
-
-  const seasonChoices = seasons
-    ? distinctLabels(
-        seasons.map((s) => [title(s.card.title), s.card.title.romaji, s.card.title.english]),
-        seasons.map((s) => s.label),
-      ).map((label, i) => ({ id: seasons[i].card.id, label }))
-    : [];
 
   return (
-    <div className="ps-body">
-      <div className="ps-media scheme-dark">
-        {fallbackBg && <Img className="ps-media-art" src={fallbackBg} fallbacks={coverFallbacks} alt="" loading="eager" fetchPriority="high" />}
-        {trailer.node}
-        <MediaButtons onClose={onClose} onBack={onBack} />
-        {trailer.state !== "idle" && (
-          <button
-            type="button"
-            className="ps-mute"
-            aria-label={trailer.state === "ended" ? "Replay trailer" : trailer.muted ? "Turn trailer sound on" : "Mute trailer"}
-            onClick={trailer.state === "ended" ? trailer.replay : trailer.toggleMute}
-          >
-            {trailer.muted || trailer.state === "ended" ? <IconMuted size={16} /> : <IconSound size={16} />}
-          </button>
-        )}
-      </div>
-      <div className="ps-scroll">
-        <div className="ps-info">
-          <h1 className="ps-title">{displayName}</h1>
-          {subTitle && <p className="ps-subtitle">{subTitle}</p>}
-          <p className="ps-facts">
-            {score && <span className="ps-fact-badge">★ {score}</span>}
-            {facts.map((f, i) => (
-              <span key={`${f}-${i}`}>{f}</span>
-            ))}
-          </p>
-          {ratings && (
-            <div className="ps-scores">
-              <ScoreRow ratings={ratings} />
-            </div>
-          )}
-          {nextAiring && (
-            <p className="ps-airing tabular">
-              {summary?.airing ? `${summary.airing.label} · ` : ""}Episode {nextAiring.episode} in {countdown(untilAiring(nextAiring.airingAt))}
-            </p>
-          )}
-          <button type="button" className="ps-btn ps-btn-white" disabled={!request} onPointerDown={preloadPlayerNow} onClick={() => request && picker.play(request)}>
-            <IconPlay size={27} />
-            {playLabel}
-          </button>
-          {pb.meta && (pb.isMovie || playVideo) && (
-            <DownloadButton
-              item={pb.meta}
-              video={pb.isMovie ? undefined : playVideo}
-              className="ps-btn ps-btn-grey"
-              size={22}
-              text={pb.isMovie ? "Download" : `Download Ep ${pb.next.ep?.number ?? playVideo?.episode ?? 1}`}
-            />
-          )}
-          {resuming && watched && (
-            <div className="ps-resume">
-              {nextEp && (
-                <p className="ps-resume-title">
-                  Episode {nextEp.number}
-                  {nextEp.title ? ` · ${nextEp.title}` : ""}
-                </p>
+    <PlaybackScope firstPb={firstPb} following={franchiseParts?.following}>
+      {(pb) => {
+        const target = pb.isMovie ? pb.metaId : pb.next.ep?.video?.id;
+        const request: PlayRequest | null =
+          target && pb.metaId
+            ? {
+                type: pb.isMovie ? "movie" : "series",
+                metaId: pb.metaId,
+                videoId: target,
+                resumable: !!pb.next.resumeAt,
+                subtitle: pb.next.ep ? `Episode ${pb.next.ep.number}${pb.next.ep.title ? ` · ${pb.next.ep.title}` : ""}` : displayName,
+              }
+            : null;
+        const playLabel = upNextLabel(pb.next, pb.isMovie);
+        const playVideo = pb.next.ep?.video;
+        const watched = target ? pb.byVideo.get(target) : undefined;
+        const resuming = !!pb.next.resumeAt && !!watched?.duration;
+        const nextEp = !pb.isMovie && (resuming || pb.next.kind === "next") ? pb.next.ep : undefined;
+        const unavailable =
+          !pb.loading && !pb.metaId ? "Not linked to any sources yet" : !pb.metaLoading && pb.metaId && !target && !pb.isMovie ? "No episodes to play yet" : undefined;
+
+        return (
+          <div className="ps-body">
+            <div className="ps-media scheme-dark">
+              {fallbackBg && <Img className="ps-media-art" src={fallbackBg} fallbacks={coverFallbacks} alt="" loading="eager" fetchPriority="high" />}
+              {trailer.node}
+              <MediaButtons onClose={onClose} onBack={onBack} />
+              {trailer.state !== "idle" && (
+                <button
+                  type="button"
+                  className="ps-mute"
+                  aria-label={trailer.state === "ended" ? "Replay trailer" : trailer.muted ? "Turn trailer sound on" : "Mute trailer"}
+                  onClick={trailer.state === "ended" ? trailer.replay : trailer.toggleMute}
+                >
+                  {trailer.muted || trailer.state === "ended" ? <IconMuted size={16} /> : <IconSound size={16} />}
+                </button>
               )}
-              <div className="ps-resume-bar">
-                <span className="ph-progress ps-progress">
-                  <i style={{ width: `${Math.round(Math.min(1, watched.position / watched.duration) * 100)}%` }} />
-                </span>
-                <span>{formatRemaining(watched.position, watched.duration)}</span>
+            </div>
+            <div className="ps-scroll">
+              <div className="ps-info">
+                <h1 className="ps-title">{displayName}</h1>
+                {subTitle && <p className="ps-subtitle">{subTitle}</p>}
+                <p className="ps-facts">
+                  {score && <span className="ps-fact-badge">★ {score}</span>}
+                  {facts.map((f, i) => (
+                    <span key={`${f}-${i}`}>{f}</span>
+                  ))}
+                </p>
+                <AnimeRatings isMovie={pb.isMovie} metaId={pb.metaId} />
+                {nextAiring && (
+                  <p className="ps-airing tabular">
+                    {summary?.airing ? `${summary.airing.label} · ` : ""}Episode {nextAiring.episode} in {countdown(untilAiring(nextAiring.airingAt))}
+                  </p>
+                )}
+                <button type="button" className="ps-btn ps-btn-white" disabled={!request} onPointerDown={preloadPlayerNow} onClick={() => request && picker.play(request)}>
+                  <IconPlay size={27} />
+                  {playLabel}
+                </button>
+                {pb.meta && (pb.isMovie || playVideo) && (
+                  <DownloadButton
+                    item={pb.meta}
+                    video={pb.isMovie ? undefined : playVideo}
+                    className="ps-btn ps-btn-grey"
+                    size={22}
+                    text={pb.isMovie ? "Download" : `Download Ep ${pb.next.ep?.number ?? playVideo?.episode ?? 1}`}
+                  />
+                )}
+                {resuming && watched && (
+                  <div className="ps-resume">
+                    {nextEp && (
+                      <p className="ps-resume-title">
+                        Episode {nextEp.number}
+                        {nextEp.title ? ` · ${nextEp.title}` : ""}
+                      </p>
+                    )}
+                    <div className="ps-resume-bar">
+                      <span className="ph-progress ps-progress">
+                        <i style={{ width: `${Math.round(Math.min(1, watched.position / watched.duration) * 100)}%` }} />
+                      </span>
+                      <span>{formatRemaining(watched.position, watched.duration)}</span>
+                    </div>
+                  </div>
+                )}
+                {!resuming && nextEp && (
+                  <p className="ps-resume-title ps-up-next">
+                    Episode {nextEp.number}
+                    {nextEp.title ? ` · ${nextEp.title}` : ""}
+                  </p>
+                )}
+                <Synopsis text={nextEp?.overview || synopsis} />
+                <div className="ps-credits">
+                  {studios.length > 0 && <p>Studio: {studios.slice(0, 3).join(", ")}</p>}
+                  {!!head.genres?.length && <p>Genres: {head.genres.slice(0, 5).join(", ")}</p>}
+                  {(unavailable || pb.pickable) && (
+                    <p className="ps-anime-link">
+                      {unavailable && <span>{unavailable}</span>}
+                      {pb.pickable && <AnimeSeriesPick anime={playingEntry ?? shown} isMovie={pb.isMovie} current={pb.metaId} mal={pb.malId} kitsu={pb.kitsu} />}
+                    </p>
+                  )}
+                </div>
               </div>
+              <ActiveSeasonScope entry={activeTarget} reusePb={activeTarget.id === playingTarget.id ? firstPb : undefined}>
+                {(activePb) => (
+                  <>
+                    <AnimeActions
+                      meta={pb.meta}
+                      name={displayName}
+                      imdbId={pb.metaId?.startsWith("tt") ? pb.metaId : undefined}
+                      ytTrailerId={ytTrailerId}
+                      request={request}
+                      onSources={() => request && picker.choose(request)}
+                      activeAnime={loaded}
+                      activePb={activePb}
+                    />
+                    <nav className="ps-tabs" role="tablist">
+                      {tabs.map((t) => (
+                        <button key={t.id} type="button" role="tab" aria-selected={t.id === shownTab} onClick={() => setTab(t.id)}>
+                          {t.label}
+                        </button>
+                      ))}
+                    </nav>
+                    <div className="ps-tab-body">
+                      {settled && shownTab === "episodes" && loaded && (
+                        <AnimeEpisodes
+                          anime={loaded}
+                          pb={activePb}
+                          seasonChoices={seasonChoices}
+                          activeSeasonId={activeId}
+                          onSelectSeason={setActiveId}
+                          seasonsLoading={seasonsLoading}
+                          episode={episode}
+                          picker={picker}
+                          fallbackBg={fallbackBg}
+                        />
+                      )}
+                      {settled && shownTab === "more" && loaded && <AnimeMore anime={loaded} franchiseCards={seasons?.map((s) => s.card)} />}
+                      {settled && shownTab === "details" && loaded && (
+                        <div className="ps-anime-details">
+                          {(loaded.characters.edges.length > 0 || loaded.staff.edges.length > 0) && <AnimeCharacters anime={loaded} />}
+                          <AnimeDetails anime={loaded} />
+                        </div>
+                      )}
+                      {settled && shownTab === "trailers" && ytTrailerId && (
+                        <div className="ps-trailers">
+                          <button
+                            type="button"
+                            className="ps-trailer"
+                            onClick={() => openTrailer({ name: displayName, imdbId: pb.metaId?.startsWith("tt") ? pb.metaId : undefined, ytId: ytTrailerId, ytFrom: "AniList" })}
+                          >
+                            <span className="ps-trailer-still scheme-dark">
+                              {fallbackBg && <Img src={fallbackBg} alt="" loading="lazy" />}
+                              <span className="ps-trailer-play" aria-hidden>
+                                <IconPlayRing size={44} />
+                              </span>
+                            </span>
+                            <span className="ps-trailer-name">Trailer: {displayName}</span>
+                          </button>
+                        </div>
+                      )}
+                    </div>
+                  </>
+                )}
+              </ActiveSeasonScope>
             </div>
-          )}
-          {!resuming && nextEp && (
-            <p className="ps-resume-title ps-up-next">
-              Episode {nextEp.number}
-              {nextEp.title ? ` · ${nextEp.title}` : ""}
-            </p>
-          )}
-          <Synopsis text={nextEp?.overview || synopsis} />
-          <div className="ps-credits">
-            {studios.length > 0 && <p>Studio: {studios.slice(0, 3).join(", ")}</p>}
-            {!!head.genres?.length && <p>Genres: {head.genres.slice(0, 5).join(", ")}</p>}
-            {(unavailable || pb.pickable) && (
-              <p className="ps-anime-link">
-                {unavailable && <span>{unavailable}</span>}
-                {pb.pickable && <AnimeSeriesPick anime={playingEntry ?? shown} isMovie={pb.isMovie} current={pb.metaId} mal={pb.malId} kitsu={pb.kitsu} />}
-              </p>
-            )}
+            <SourcePicker picker={picker} />
           </div>
-        </div>
-        <AnimeActions
-          meta={pb.meta}
-          name={displayName}
-          imdbId={pb.metaId?.startsWith("tt") ? pb.metaId : undefined}
-          ytTrailerId={ytTrailerId}
-          request={request}
-          onSources={() => request && picker.choose(request)}
-          activeAnime={loaded}
-          activePb={activePb}
-        />
-        <nav className="ps-tabs" role="tablist">
-          {tabs.map((t) => (
-            <button key={t.id} type="button" role="tab" aria-selected={t.id === shownTab} onClick={() => setTab(t.id)}>
-              {t.label}
-            </button>
-          ))}
-        </nav>
-        <div className="ps-tab-body">
-          {settled && shownTab === "episodes" && loaded && (
-            <AnimeEpisodes
-              anime={loaded}
-              pb={activePb}
-              seasonChoices={seasonChoices}
-              activeSeasonId={activeId}
-              onSelectSeason={setActiveId}
-              seasonsLoading={seasonsLoading}
-              episode={episode}
-              onSheet={onSheet}
-              fallbackBg={fallbackBg}
-            />
-          )}
-          {settled && shownTab === "more" && loaded && <AnimeMore anime={loaded} franchiseCards={seasons?.map((s) => s.card)} />}
-          {settled && shownTab === "details" && loaded && (
-            <div className="ps-anime-details">
-              {(loaded.characters.edges.length > 0 || loaded.staff.edges.length > 0) && <AnimeCharacters anime={loaded} />}
-              <AnimeDetails anime={loaded} />
-            </div>
-          )}
-          {settled && shownTab === "trailers" && ytTrailerId && (
-            <div className="ps-trailers">
-              <button
-                type="button"
-                className="ps-trailer"
-                onClick={() => openTrailer({ name: displayName, imdbId: pb.metaId?.startsWith("tt") ? pb.metaId : undefined, ytId: ytTrailerId, ytFrom: "AniList" })}
-              >
-                <span className="ps-trailer-still scheme-dark">
-                  {fallbackBg && <Img src={fallbackBg} alt="" loading="lazy" />}
-                  <span className="ps-trailer-play" aria-hidden>
-                    <IconPlayRing size={44} />
-                  </span>
-                </span>
-                <span className="ps-trailer-name">Trailer: {displayName}</span>
-              </button>
-            </div>
-          )}
-        </div>
-      </div>
-      <SourcePicker picker={picker} />
+        );
+      }}
+    </PlaybackScope>
+  );
+}
+
+/** Isolates ratings subscription so async score arrival only re-renders the score row. */
+const AnimeRatings = memo(function AnimeRatings({ isMovie, metaId }: { isMovie: boolean; metaId?: string }) {
+  const { data: ratings } = useRatings(isMovie ? "movie" : "series", metaId ?? "");
+  if (!ratings) return null;
+  return (
+    <div className="ps-scores">
+      <ScoreRow ratings={ratings} />
     </div>
   );
+});
+
+/** Runs `useAnimePlayback` for the next franchise part ONLY once the current part is finished. */
+function PlaybackScope({
+  firstPb,
+  following,
+  children,
+}: {
+  firstPb: ReturnType<typeof useAnimePlayback>;
+  following?: AnimeCard;
+  children: (pb: ReturnType<typeof useAnimePlayback>) => ReactNode;
+}) {
+  if (!following || !firstPb.next.finished) return <>{children(firstPb)}</>;
+  return <LoadedPlayback entry={following}>{children}</LoadedPlayback>;
+}
+
+/** Reuses `firstPb` when viewing the active playing season; only mounts a second `useAnimePlayback` on season switch. */
+function ActiveSeasonScope({
+  entry,
+  reusePb,
+  children,
+}: {
+  entry: AnimeCard | Anime;
+  reusePb?: ReturnType<typeof useAnimePlayback>;
+  children: (pb: ReturnType<typeof useAnimePlayback>) => ReactNode;
+}) {
+  if (reusePb) return <>{children(reusePb)}</>;
+  return <LoadedPlayback entry={entry}>{children}</LoadedPlayback>;
+}
+
+function LoadedPlayback({
+  entry,
+  children,
+}: {
+  entry: AnimeCard | Anime;
+  children: (pb: ReturnType<typeof useAnimePlayback>) => ReactNode;
+}) {
+  const pb = useAnimePlayback(entry);
+  return <>{children(pb)}</>;
 }
 
 /** Add to List, Trailer, Sources, and the open season's download, as a show's row has them. */
@@ -521,7 +588,7 @@ function AnimeEpisodes({
   onSelectSeason,
   seasonsLoading,
   episode,
-  onSheet,
+  picker,
   fallbackBg,
 }: {
   anime: Anime;
@@ -531,13 +598,12 @@ function AnimeEpisodes({
   onSelectSeason: (id: number) => void;
   seasonsLoading: boolean;
   episode?: string;
-  onSheet: (open: boolean) => void;
+  picker: SourcePickerState;
   fallbackBg?: string;
 }) {
   const prefs = usePrefs();
   const [layout, setLayout] = useEpisodeLayout();
   const [choosing, setChoosing] = useState<"season" | "range" | null>(null);
-  const picker = useSourcePicker(onSheet);
   const { data: flags } = useEpisodeFlags(pb.malId, [anime.title.english, anime.title.romaji]);
   const hasFiller = !!flags && [...flags.values()].some((f) => f.filler);
   const list = useMemo(() => shelfEpisodes(pb.episodes ?? NO_VIDEOS, flags, prefs.animeHideRecaps), [pb.episodes, flags, prefs.animeHideRecaps]);
@@ -558,7 +624,7 @@ function AnimeEpisodes({
   const upNextId = pb.next.kind !== "start" ? pb.next.ep?.video?.id : undefined;
   const upTo = Math.max(0, list.findIndex((v) => v.id === (pb.next.ep?.video?.id ?? "")));
   const currentPage = Math.min(Math.max(0, pages - 1), page ?? Math.floor(upTo / PAGE));
-  const visible = pages > 1 ? list.slice(currentPage * PAGE, currentPage * PAGE + PAGE) : list;
+  const visible = useMemo(() => (pages > 1 ? list.slice(currentPage * PAGE, currentPage * PAGE + PAGE) : list), [list, pages, currentPage]);
 
   const request = (v: Video): PlayRequest | undefined =>
     v.id.startsWith(PENDING_EPISODE) || !pb.metaId
@@ -578,18 +644,24 @@ function AnimeEpisodes({
   }, [episode, list, pb.metaId]);
 
   const seasonLabel = seasonChoices.find((s) => s.id === activeSeasonId)?.label ?? anime.title.english ?? anime.title.romaji ?? "Episodes";
-  const rangeOptions = Array.from({ length: pages }, (_, i) => ({
-    id: i,
-    label: `Episodes ${list[i * PAGE]?.episode}–${list[Math.min(list.length, (i + 1) * PAGE) - 1]?.episode}`,
-  }));
+  const rangeOptions = useMemo(
+    () =>
+      Array.from({ length: pages }, (_, i) => ({
+        id: i,
+        label: `Episodes ${list[i * PAGE]?.episode}–${list[Math.min(list.length, (i + 1) * PAGE) - 1]?.episode}`,
+      })),
+    [pages, list],
+  );
   const isMoviePart = anime.format === "MOVIE";
   const movieReq: PlayRequest | undefined =
     isMoviePart && pb.metaId ? { type: "movie", metaId: pb.metaId, videoId: pb.metaId, resumable: !!pb.next.resumeAt, subtitle: seasonLabel } : undefined;
   const runtime = anime.duration ? `${anime.duration}m` : undefined;
-  const play = (v: Video) => {
-    const req = request(v);
-    if (req) picker.play(req);
-  };
+  const playRef = useRef({ picker, request });
+  playRef.current = { picker, request };
+  const play = useCallback((v: Video) => {
+    const req = playRef.current.request(v);
+    if (req) playRef.current.picker.play(req);
+  }, []);
 
   return (
     <section className="ps-episodes" data-layout={isMoviePart ? "list" : layout}>
@@ -664,11 +736,7 @@ function AnimeEpisodes({
       ) : layout === "row" ? (
         <EpisodeStrip key={`${anime.id}:${currentPage}`} meta={pb.meta} episodes={visible} progress={pb.byVideo} flags={flags} upNextId={upNextId} runtime={runtime} fallbackBg={fallbackBg} onPlay={play} />
       ) : (
-        <ol className="ps-episode-list">
-          {visible.map((v) => (
-            <EpisodeRow key={v.id} meta={pb.meta} video={v} progress={pb.byVideo.get(v.id)} flag={flags?.get(v.episode)} runtime={runtime} fallbackBg={fallbackBg} onPlay={play} />
-          ))}
-        </ol>
+        <EpisodeList key={`${anime.id}:${currentPage}`} meta={pb.meta} episodes={visible} progress={pb.byVideo} flags={flags} runtime={runtime} fallbackBg={fallbackBg} onPlay={play} />
       )}
 
       <ListOverlay
@@ -693,7 +761,6 @@ function AnimeEpisodes({
         }}
         onClose={() => setChoosing(null)}
       />
-      <SourcePicker picker={picker} />
     </section>
   );
 }
@@ -730,7 +797,39 @@ function Badges({ flag }: { flag?: Flag }) {
   );
 }
 
-/** A season's episodes side by side, opening on the one you're up to (TitleBody's strip, with filler marks). */
+/** Virtualized vertical list of anime episodes inside `.ps-scroll` (avoids mounting 100 rows at once). */
+function EpisodeList({
+  meta,
+  episodes,
+  progress,
+  flags,
+  runtime,
+  fallbackBg,
+  onPlay,
+}: {
+  meta?: Meta;
+  episodes: Video[];
+  progress: Map<string, Progress>;
+  flags?: Map<number, Flag>;
+  runtime?: string;
+  fallbackBg?: string;
+  onPlay: (v: Video) => void;
+}) {
+  const listRef = useRef<HTMLOListElement>(null);
+  const win = useSheetVerticalWindow(listRef, episodes.length, { estimateRowHeight: 148 });
+  const visible = win.active ? episodes.slice(win.start, win.end) : episodes;
+  return (
+    <ol className="ps-episode-list" ref={listRef}>
+      {win.topPx > 0 && <li data-spacer aria-hidden style={{ height: win.topPx }} />}
+      {visible.map((v) => (
+        <EpisodeRow key={v.id} meta={meta} video={v} progress={progress.get(v.id)} flag={flags?.get(v.episode)} runtime={runtime} fallbackBg={fallbackBg} onPlay={onPlay} />
+      ))}
+      {win.bottomPx > 0 && <li data-spacer aria-hidden style={{ height: win.bottomPx }} />}
+    </ol>
+  );
+}
+
+/** A season's episodes side by side, virtualized horizontally and opening on the one you're up to. */
 function EpisodeStrip({
   meta,
   episodes,
@@ -751,17 +850,22 @@ function EpisodeStrip({
   onPlay: (v: Video) => void;
 }) {
   const strip = useRef<HTMLOListElement>(null);
+  const upNextIndex = useMemo(() => (upNextId ? Math.max(0, episodes.findIndex((v) => v.id === upNextId)) : 0), [episodes, upNextId]);
+  const win = useHorizontalWindow(strip, episodes.length, { initialIndex: upNextIndex, estimateWidth: 248, estimateGap: 12 });
   useLayoutEffect(() => {
     const el = strip.current?.querySelector<HTMLElement>("[data-up-next]");
     if (el && strip.current) strip.current.scrollLeft = el.offsetLeft - 12;
     // Only when the season opens: later progress mustn't move the row under a finger.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+  const visible = win.active ? episodes.slice(win.start, win.end) : episodes;
   return (
-    <ol className="ps-ep-strip" ref={strip}>
-      {episodes.map((v) => (
+    <ol className="ps-ep-strip" ref={strip} onScroll={win.onScroll}>
+      {win.leadPx > 0 && <li data-spacer aria-hidden style={{ flex: "none", width: win.leadPx }} />}
+      {visible.map((v) => (
         <EpisodeCard key={v.id} meta={meta} video={v} progress={progress.get(v.id)} flag={flags?.get(v.episode)} isUpNext={v.id === upNextId} runtime={runtime} fallbackBg={fallbackBg} onPlay={onPlay} />
       ))}
+      {win.trailPx > 0 && <li data-spacer aria-hidden style={{ flex: "none", width: win.trailPx }} />}
     </ol>
   );
 }
@@ -881,19 +985,34 @@ const EpisodeRow = memo(function EpisodeRow({
 
 /** The franchise's other entries and AniList's recommendations, three posters across. */
 function AnimeMore({ anime, franchiseCards }: { anime: Anime; franchiseCards?: AnimeCard[] }) {
-  const { animeSeparateEntries: separate } = usePrefs();
+  const { animeSeparateEntries: separate, animeTitles } = usePrefs();
   const title = useAnimeTitle();
   const { navigate } = useNavigation();
-  const own = franchiseCards ?? [];
-  const first = likedThis(anime, anime.recommendations.nodes, own, separate);
+  const own = useMemo(() => franchiseCards ?? [], [franchiseCards]);
+  const first = useMemo(() => likedThis(anime, anime.recommendations.nodes, own, separate), [anime, own, separate]);
   const { data: more } = useMoreRecommendations(anime.id, first.length < LIKED_THIS_FILL && !!anime.recommendations.hasNextPage);
-  const recs = more ? likedThis(anime, [...anime.recommendations.nodes, ...more.nodes], own, separate) : first;
-  const { watchOrder, also } = relatedRows(
-    anime,
-    franchiseCards ? { seasons: franchiseCards.map((c) => ({ card: c, label: title(c.title) })), active: anime.id, loading: false } : undefined,
-  );
-  const related = [...watchOrder, ...also].filter((c) => c.card.type !== "MANGA").map((c) => c.card);
-  const combined = [...related, ...recs].filter((c, i, all) => c.id !== anime.id && all.findIndex((x) => x.id === c.id) === i);
+  const combined = useMemo(() => {
+    const recs = more ? likedThis(anime, [...anime.recommendations.nodes, ...more.nodes], own, separate) : first;
+    const { watchOrder, also } = relatedRows(
+      anime,
+      franchiseCards ? { seasons: franchiseCards.map((c) => ({ card: c, label: title(c.title) })), active: anime.id, loading: false } : undefined,
+    );
+    const seen = new Set<number>([anime.id]);
+    const out: AnimeCard[] = [];
+    for (const c of [...watchOrder, ...also]) {
+      if (c.card.type === "MANGA" || seen.has(c.card.id)) continue;
+      seen.add(c.card.id);
+      out.push(c.card);
+    }
+    for (const r of recs) {
+      if (seen.has(r.id)) continue;
+      seen.add(r.id);
+      out.push(r);
+    }
+    return out;
+    // `title` follows `animeTitles`.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [anime, franchiseCards, own, separate, first, more, animeTitles]);
   if (!combined.length) return <p className="ps-empty">Nothing similar found yet.</p>;
   return (
     <div className="ps-grid">

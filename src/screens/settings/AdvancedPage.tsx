@@ -3,7 +3,7 @@ import { useState } from "react";
 import { Reset } from "../../components/icons";
 import { api } from "../../lib/api";
 import { keys } from "../../lib/net";
-import { cropsBars, resetPrefs, usePrefs } from "../../lib/settings";
+import { cropsBars, resetPrefs, usePref } from "../../lib/settings";
 import { lookaheadStatus } from "../../lib/playback";
 import { Button } from "../../components/ui/Button";
 import { errorMessage, warnFailed } from "../../lib/errors";
@@ -19,7 +19,9 @@ import { PolarityExport } from "../../components/settings/PolarityExport";
 
 export function AdvancedPage() {
   const expand = useExpanded();
-  const { cropMode, mpvUserConfig, hdrOutput } = usePrefs();
+  const cropMode = usePref("cropMode");
+  const mpvUserConfig = usePref("mpvUserConfig");
+  const hdrOutput = usePref("hdrOutput");
   const autocrop = cropsBars(cropMode);
   const { data: hasMpv } = useQuery({ queryKey: keys.mpv, queryFn: api.mpvAvailable, staleTime: Infinity });
   const account = useAccount();
@@ -67,7 +69,8 @@ export function AdvancedPage() {
 
 /** "Look ahead for bar changes", with what the lookahead does in the video playing now, kept current while it's shown. */
 export function LookaheadRow({ hasMpv }: { hasMpv: boolean | undefined }) {
-  const { cropMode, autocropLookahead } = usePrefs();
+  const cropMode = usePref("cropMode");
+  const autocropLookahead = usePref("autocropLookahead");
   const autocrop = cropsBars(cropMode);
   const on = hasMpv === true && autocrop && autocropLookahead;
   // Each time the setting turns on or off, what the player said before is forgotten: the status
@@ -83,8 +86,13 @@ export function LookaheadRow({ hasMpv }: { hasMpv: boolean | undefined }) {
     queryFn: api.mpvLookahead,
     enabled: on,
     gcTime: 0,
-    // Quickly until the reader has started (or said why not), then now and then.
-    refetchInterval: (q) => (q.state.data ? 3000 : 500),
+    // Poll quickly for a brief startup window right after enabling, then slow down when active
+    // and stop polling altogether when idle (no active player and reader reported null).
+    refetchInterval: (q) => {
+      if (q.state.data) return 3000;
+      if (q.state.dataUpdateCount <= 3) return 500;
+      return typeof document !== "undefined" && document.querySelector(".player") ? 3000 : false;
+    },
   });
   return <SettingRow id="autocropLookahead" status={on ? lookaheadStatus(state) : null} disabled={hasMpv === false || !autocrop} />;
 }

@@ -1,5 +1,5 @@
 import { SegmentedControl, SegmentedControlIndicator, SegmentedControlItem } from "@ui-sdk/react/segmented-control";
-import { Suspense, useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
+import { memo, Suspense, useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
 import { Img } from "../components/Img";
 import {
   ANIME_GENRES,
@@ -16,7 +16,7 @@ import {
   type MediaSeason,
   type MediaStatus,
 } from "../lib/anime";
-import { usePrefs } from "../lib/settings";
+import { usePref } from "../lib/settings";
 import type { AnimeItem } from "../lib/types";
 import { lazyNamed, sizedArt } from "../lib/ui";
 import { useCollapse } from "../phone/Header";
@@ -29,6 +29,10 @@ import { PosterSkeletons } from "./Rows";
 
 const ListDialog = lazyNamed(() => import("./ListDialog"), "ListDialog");
 
+const schedWeekdayFmt = new Intl.DateTimeFormat(undefined, { weekday: "short" });
+const schedDateFmt = new Intl.DateTimeFormat(undefined, { month: "short", day: "numeric" });
+const schedTimeFmt = new Intl.DateTimeFormat(undefined, { hour: "numeric", minute: "2-digit" });
+
 const SORTS: { id: BrowseFilters["sort"]; label: string }[] = [
   { id: "POPULARITY_DESC", label: "Popularity" },
   { id: "TRENDING_DESC", label: "Trending" },
@@ -39,6 +43,10 @@ const SORTS: { id: BrowseFilters["sort"]; label: string }[] = [
 const FORMATS: MediaFormat[] = ["TV", "MOVIE", "ONA", "OVA", "SPECIAL", "TV_SHORT"];
 const STATUSES: MediaStatus[] = ["RELEASING", "FINISHED", "NOT_YET_RELEASED"];
 const SEASONS: MediaSeason[] = ["WINTER", "SPRING", "SUMMER", "FALL"];
+const GENRE_OPTIONS = [{ id: "", label: "All Genres" }, ...ANIME_GENRES.map((g) => ({ id: g, label: g }))];
+const SEASON_OPTIONS = [{ id: "", label: "Any Season" }, ...SEASONS.map((s) => ({ id: s, label: SEASON_LABEL[s] }))];
+const FORMAT_OPTIONS = [{ id: "", label: "Any Format" }, ...FORMATS.map((fmt) => ({ id: fmt, label: FORMAT_LABEL[fmt] }))];
+const STATUS_OPTIONS = [{ id: "", label: "Any Status" }, ...STATUSES.map((s) => ({ id: s, label: STATUS_LABEL[s] }))];
 const WEEKDAYS = ["sunday", "monday", "tuesday", "wednesday", "thursday", "friday", "saturday"] as const;
 const NO_FILTERS = { genre: "", tag: "", season: "", year: 0, format: "", status: "" } as const;
 
@@ -55,7 +63,7 @@ const caret = (
  * Shares Polarity's single `.dk-head` header, glass `.dk-chip` controls, `ListDialog` pickers,
  * and `DeskAnimePosterCard` grid so drilling into any anime shelf stays seamlessly in the same app.
  */
-export function DeskAnimeBrowse({
+export const DeskAnimeBrowse = memo(function DeskAnimeBrowse({
   title,
   from,
   onBack,
@@ -106,7 +114,13 @@ export function DeskAnimeBrowse({
   const tintStyle = useMemo<CSSProperties | undefined>(() => (tint ? ({ "--tint-dark": tint.dark, "--tint-light": tint.light } as CSSProperties) : undefined), [tint]);
 
   const thisYear = new Date().getFullYear();
-  const years = useMemo(() => Array.from({ length: thisYear + 2 - 1970 }, (_, i) => thisYear + 1 - i), [thisYear]);
+  const yearOptions = useMemo(
+    () => [{ id: 0, label: "Any Year" }, ...Array.from({ length: thisYear + 2 - 1970 }, (_, i) => {
+      const y = thisYear + 1 - i;
+      return { id: y, label: String(y) };
+    })],
+    [thisYear],
+  );
 
   const heading = title ?? f.genre ?? f.tag ?? "Browse Anime";
   const sortLabel = SORTS.find((s) => s.id === f.sort)?.label ?? "Popularity";
@@ -245,12 +259,7 @@ export function DeskAnimeBrowse({
           </div>
         )}
 
-        <div className="dk-grid dk-section-grid dk-anime-grid" data-stale={q.isPlaceholderData || undefined}>
-          {items.map((a) => (
-            <DeskAnimePosterCard key={a.id} item={a} />
-          ))}
-          {(q.isPending || isFetchingNextPage) && <PosterSkeletons count={12} />}
-        </div>
+        <AnimeBrowseGrid items={items} stale={q.isPlaceholderData} loading={q.isPending || isFetchingNextPage} />
         <div ref={end} aria-hidden />
         {q.data && !items.length && !q.isFetching && <p className="dk-note">Nothing matches these filters.</p>}
         {q.isError && <p className="dk-note">Couldn't load anime right now. Check your connection.</p>}
@@ -272,7 +281,7 @@ export function DeskAnimeBrowse({
           <ListDialog
             open={picking === "genre"}
             label="Genre"
-            options={[{ id: "", label: "All Genres" }, ...ANIME_GENRES.map((g) => ({ id: g, label: g }))]}
+            options={GENRE_OPTIONS}
             value={f.genre}
             onPick={(v) => {
               setPicking(null);
@@ -283,7 +292,7 @@ export function DeskAnimeBrowse({
           <ListDialog
             open={picking === "season"}
             label="Season"
-            options={[{ id: "", label: "Any Season" }, ...SEASONS.map((s) => ({ id: s, label: SEASON_LABEL[s] }))]}
+            options={SEASON_OPTIONS}
             value={f.season}
             onPick={(v) => {
               setPicking(null);
@@ -294,7 +303,7 @@ export function DeskAnimeBrowse({
           <ListDialog
             open={picking === "year"}
             label="Year"
-            options={[{ id: 0, label: "Any Year" }, ...years.map((y) => ({ id: y, label: String(y) }))]}
+            options={yearOptions}
             value={f.year}
             onPick={(v) => {
               setPicking(null);
@@ -305,7 +314,7 @@ export function DeskAnimeBrowse({
           <ListDialog
             open={picking === "format"}
             label="Format"
-            options={[{ id: "", label: "Any Format" }, ...FORMATS.map((fmt) => ({ id: fmt, label: FORMAT_LABEL[fmt] }))]}
+            options={FORMAT_OPTIONS}
             value={f.format}
             onPick={(v) => {
               setPicking(null);
@@ -316,7 +325,7 @@ export function DeskAnimeBrowse({
           <ListDialog
             open={picking === "status"}
             label="Status"
-            options={[{ id: "", label: "Any Status" }, ...STATUSES.map((s) => ({ id: s, label: STATUS_LABEL[s] }))]}
+            options={STATUS_OPTIONS}
             value={f.status}
             onPick={(v) => {
               setPicking(null);
@@ -328,13 +337,24 @@ export function DeskAnimeBrowse({
       )}
     </div>
   );
-}
+});
+
+const AnimeBrowseGrid = memo(function AnimeBrowseGrid({ items, stale, loading }: { items: readonly AnimeItem[]; stale: boolean; loading: boolean }) {
+  return (
+    <div className="dk-grid dk-section-grid dk-anime-grid" data-stale={stale || undefined}>
+      {items.map((a) => (
+        <DeskAnimePosterCard key={a.id} item={a} />
+      ))}
+      {loading && <PosterSkeletons count={12} />}
+    </div>
+  );
+});
 
 /**
  * Desk-native 7-day anime broadcast schedule using `@ui-sdk/react/segmented-control` for the day
  * switcher and Polarity's glass schedule rows under the same single `.dk-head` header.
  */
-export function DeskAnimeSchedule({ onBack, chrome }: { onBack: () => void; chrome: Chrome }) {
+export const DeskAnimeSchedule = memo(function DeskAnimeSchedule({ onBack, chrome }: { onBack: () => void; chrome: Chrome }) {
   const scroller = useRef<HTMLDivElement>(null);
   const bar = useRef<HTMLElement>(null);
   useCollapse(scroller, bar, 48);
@@ -391,9 +411,9 @@ export function DeskAnimeSchedule({ onBack, chrome }: { onBack: () => void; chro
             {days.map((d, i) => (
               <SegmentedControlItem key={d.weekday} value={String(i)} className="dk-sched-day">
                 <span className="dk-sched-day-name">
-                  {i === 0 ? "Today" : i === 1 ? "Tomorrow" : d.date.toLocaleDateString(undefined, { weekday: "short" })}
+                  {i === 0 ? "Today" : i === 1 ? "Tomorrow" : schedWeekdayFmt.format(d.date)}
                 </span>
-                <span className="dk-sched-day-date tabular">{d.date.toLocaleDateString(undefined, { month: "short", day: "numeric" })}</span>
+                <span className="dk-sched-day-date tabular">{schedDateFmt.format(d.date)}</span>
               </SegmentedControlItem>
             ))}
           </SegmentedControl>
@@ -418,16 +438,16 @@ export function DeskAnimeSchedule({ onBack, chrome }: { onBack: () => void; chro
       </div>
     </div>
   );
-}
+});
 
-function DeskScheduleSlot({ item }: { item: AnimeItem }) {
-  const { animeTitles } = usePrefs();
+const DeskScheduleSlot = memo(function DeskScheduleSlot({ item }: { item: AnimeItem }) {
+  const animeTitles = usePref("animeTitles");
   const title = animeItemName(item, animeTitles);
   const open = useOpenAnimeItem(item);
   const left = item.airing ? untilAiring(item.airing.airingAt) : 0;
   const aired = item.airing ? left <= 0 : false;
   const time = item.airing
-    ? new Date(item.airing.airingAt * 1000).toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" })
+    ? schedTimeFmt.format(new Date(item.airing.airingAt * 1000))
     : "TBA";
   const sub = [
     item.seasonLabel,
@@ -458,4 +478,4 @@ function DeskScheduleSlot({ item }: { item: AnimeItem }) {
       {item.airing && <span className="dk-sched-when tabular">{aired ? "Aired" : `in ${countdown(left)}`}</span>}
     </button>
   );
-}
+});

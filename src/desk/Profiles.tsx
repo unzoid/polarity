@@ -1,5 +1,5 @@
 import { Popover, PopoverContent, PopoverTitle } from "@ui-sdk/react/popover";
-import { useEffect, useState, useSyncExternalStore, type ReactNode } from "react";
+import { memo, useEffect, useState, useSyncExternalStore, type ReactNode } from "react";
 import { Avatar } from "../components/Avatar";
 import { Calendar, OpenFile, Users, WatchParty } from "../components/icons";
 import { ProfileMenu, reportProblem } from "../components/ProfileMenu";
@@ -42,11 +42,8 @@ const anchor = {
   getBoundingClientRect: () => (shownOf(".dk-profile-btn") ?? shownOf(".dk-my-profile") ?? document.body).getBoundingClientRect(),
 };
 
-/**
- * The profile picture in the bar. The classic menu stays mounted under it, unseen, for the panels it hosts (Friends,
- * joining a Watch Party), which open from here and from elsewhere in the app.
- */
-export function ProfileButton() {
+/** The profile picture in the bar. */
+export const ProfileButton = memo(function ProfileButton() {
   const account = useAccount();
   const me = account.status !== "guest" ? account.profile : null;
   const open = useOpen();
@@ -54,9 +51,6 @@ export function ProfileButton() {
   const waiting = entries.filter((e) => e.state === "pending" && e.incoming).length + invites.length;
   return (
     <span className="dk-profile">
-      <span className="dk-profile-legacy" aria-hidden inert>
-        <ProfileMenu />
-      </span>
       <Tip
         content={waiting ? `${me?.name ?? "Profiles"} · ${waiting} waiting` : (me?.name ?? "Profiles")}
         side="bottom"
@@ -81,14 +75,31 @@ export function ProfileButton() {
       </Tip>
     </span>
   );
-}
+});
 
 /**
- * Profiles as a computer's menu: the profile you're on with Edit, the others to switch to, Add and Manage, then
- * Watch Party, Friends, Open File, Calendar, Settings, Account, Help and Sign Out, under the picture in the bar.
+ * Profiles as a computer's menu: mounted once at DeskApp root. Also hosts the single hidden classic
+ * ProfileMenu (for Friends & Watch Party modals) so bars don't duplicate it, and defers popover body
+ * hooks/rows until opened.
  */
-export function Profiles() {
+export const Profiles = memo(function Profiles() {
   const open = useOpen();
+  return (
+    <>
+      <span className="dk-profile-legacy" aria-hidden inert>
+        <ProfileMenu />
+      </span>
+      <Popover open={open} onOpenChange={(next) => setOpen(next)}>
+        <PopoverContent className="dk-profiles" anchor={anchor} side="bottom" align="end" sideOffset={10} collisionPadding={12}>
+          <PopoverTitle className="dk-sr">Profiles</PopoverTitle>
+          <ProfilesBody />
+        </PopoverContent>
+      </Popover>
+    </>
+  );
+});
+
+function ProfilesBody() {
   const account = useAccount();
   const me = account.status !== "guest" ? account.profile : null;
   const others = me ? account.profiles.filter((p) => p.id !== me.id) : [];
@@ -98,74 +109,71 @@ export function Profiles() {
   const requests = entries.filter((e) => e.state === "pending" && e.incoming).length + invites.length;
   const [version, setVersion] = useState<string>();
   useEffect(() => {
-    if (open) void appVersion().then(setVersion, () => undefined);
-  }, [open]);
+    void appVersion().then(setVersion, () => undefined);
+  }, []);
   const run = (fn: () => void) => () => {
     setOpen(false);
     fn();
   };
   return (
-    <Popover open={open} onOpenChange={(next) => setOpen(next)}>
-      <PopoverContent className="dk-profiles" anchor={anchor} side="bottom" align="end" sideOffset={10} collisionPadding={12}>
-        <PopoverTitle className="dk-sr">Profiles</PopoverTitle>
-        <div className="dk-profiles-me">
-          <Avatar id={me?.avatar ?? "guest"} className="dk-profiles-avatar" />
-          <div className="dk-profiles-who">
-            <strong>{me?.name ?? "Guest"}</strong>
-            {!me && <span>Not signed in</span>}
-          </div>
-          {me && (
-            <Tip content="Edit profile" side="top">
-              <button type="button" className="dk-profiles-edit" aria-label="Edit profile" onClick={run(() => account.switchProfile("manage"))}>
-                <IconPencil size={18} />
-              </button>
-            </Tip>
-          )}
+    <>
+      <div className="dk-profiles-me">
+        <Avatar id={me?.avatar ?? "guest"} className="dk-profiles-avatar" />
+        <div className="dk-profiles-who">
+          <strong>{me?.name ?? "Guest"}</strong>
+          {!me && <span>Not signed in</span>}
         </div>
         {me && (
-          <div className="dk-profiles-group" role="group" aria-label="Switch profile">
-            {others.map((p) => (
-              <button key={p.id} type="button" className="dk-profiles-row" onClick={run(() => runAnimatedProfileSwitch(p, account.chooseProfile))}>
-                <Avatar id={p.avatar} className="dk-profiles-pic" />
-                <span>{p.name}</span>
-                {hasPin(p) && (
-                  <svg className="dk-profiles-lock" width="14" height="14" viewBox="0 0 24 24" aria-label="Locked">
-                    <path fill="currentColor" d="M7 10V8a5 5 0 0 1 10 0v2h1a1 1 0 0 1 1 1v9a1 1 0 0 1-1 1H6a1 1 0 0 1-1-1v-9a1 1 0 0 1 1-1h1zm2 0h6V8a3 3 0 0 0-6 0v2z" />
-                  </svg>
-                )}
-              </button>
-            ))}
-            <button type="button" className="dk-profiles-row" onClick={run(() => account.switchProfile("manage"))}>
-              <span className="dk-profiles-pic dk-profiles-add">
-                <IconPlus size={18} stroke={1.8} />
-              </span>
-              <span>Add Profile</span>
+          <Tip content="Edit profile" side="top">
+            <button type="button" className="dk-profiles-edit" aria-label="Edit profile" onClick={run(() => account.switchProfile("manage"))}>
+              <IconPencil size={18} />
             </button>
-            <button type="button" className="dk-profiles-row dk-profiles-manage" onClick={run(() => account.switchProfile("manage"))}>
-              <span className="dk-profiles-pic" aria-hidden />
-              <span>Manage Profiles</span>
-            </button>
-          </div>
+          </Tip>
         )}
-        <div className="dk-profiles-group">
-          {me && partyAvailable() && <Row icon={<WatchParty size={20} />} label="Join Watch Party" onClick={run(() => setJoinPartyOpen(true))} />}
-          {me && friendsAvailable() && <Row icon={<Users size={20} />} label="Friends" count={requests} onClick={run(() => setFriendsOpen(true))} />}
-          {canOpenFiles && <Row icon={<OpenFile size={20} />} label="Open File…" onClick={run(() => setOpenFilesOpen(true))} />}
-          {!settings?.showCalendar && <Row icon={<Calendar size={20} />} label="Calendar" onClick={run(() => tab({ name: "calendar" }))} />}
+      </div>
+      {me && (
+        <div className="dk-profiles-group" role="group" aria-label="Switch profile">
+          {others.map((p) => (
+            <button key={p.id} type="button" className="dk-profiles-row" onClick={run(() => runAnimatedProfileSwitch(p, account.chooseProfile))}>
+              <Avatar id={p.avatar} className="dk-profiles-pic" />
+              <span>{p.name}</span>
+              {hasPin(p) && (
+                <svg className="dk-profiles-lock" width="14" height="14" viewBox="0 0 24 24" aria-label="Locked">
+                  <path fill="currentColor" d="M7 10V8a5 5 0 0 1 10 0v2h1a1 1 0 0 1 1 1v9a1 1 0 0 1-1 1H6a1 1 0 0 1-1-1v-9a1 1 0 0 1 1-1h1zm2 0h6V8a3 3 0 0 0-6 0v2z" />
+                </svg>
+              )}
+            </button>
+          ))}
+          <button type="button" className="dk-profiles-row" onClick={run(() => account.switchProfile("manage"))}>
+            <span className="dk-profiles-pic dk-profiles-add">
+              <IconPlus size={18} stroke={1.8} />
+            </span>
+            <span>Add Profile</span>
+          </button>
+          <button type="button" className="dk-profiles-row dk-profiles-manage" onClick={run(() => account.switchProfile("manage"))}>
+            <span className="dk-profiles-pic" aria-hidden />
+            <span>Manage Profiles</span>
+          </button>
         </div>
-        <div className="dk-profiles-group">
-          <Row icon={<IconSettings size={20} />} label="App Settings" onClick={run(() => openSettings())} />
-          {me && <Row icon={<IconAccount size={20} />} label="Account" onClick={run(() => openSettings("account"))} />}
-          <Row icon={<IconHelp size={20} />} label="Help" onClick={run(reportProblem)} />
-          {me ? (
-            <Row icon={<IconSignOut size={20} />} label="Sign Out" onClick={run(() => void account.signOut())} />
-          ) : (
-            account.enabled && <Row icon={<IconAccount size={20} />} label="Sign In" onClick={run(account.showSignIn)} />
-          )}
-        </div>
-        {version && <p className="dk-profiles-version">Version {version}</p>}
-      </PopoverContent>
-    </Popover>
+      )}
+      <div className="dk-profiles-group">
+        {me && partyAvailable() && <Row icon={<WatchParty size={20} />} label="Join Watch Party" onClick={run(() => setJoinPartyOpen(true))} />}
+        {me && friendsAvailable() && <Row icon={<Users size={20} />} label="Friends" count={requests} onClick={run(() => setFriendsOpen(true))} />}
+        {canOpenFiles && <Row icon={<OpenFile size={20} />} label="Open File…" onClick={run(() => setOpenFilesOpen(true))} />}
+        {!settings?.showCalendar && <Row icon={<Calendar size={20} />} label="Calendar" onClick={run(() => tab({ name: "calendar" }))} />}
+      </div>
+      <div className="dk-profiles-group">
+        <Row icon={<IconSettings size={20} />} label="App Settings" onClick={run(() => openSettings())} />
+        {me && <Row icon={<IconAccount size={20} />} label="Account" onClick={run(() => openSettings("account"))} />}
+        <Row icon={<IconHelp size={20} />} label="Help" onClick={run(reportProblem)} />
+        {me ? (
+          <Row icon={<IconSignOut size={20} />} label="Sign Out" onClick={run(() => void account.signOut())} />
+        ) : (
+          account.enabled && <Row icon={<IconAccount size={20} />} label="Sign In" onClick={run(account.showSignIn)} />
+        )}
+      </div>
+      {version && <p className="dk-profiles-version">Version {version}</p>}
+    </>
   );
 }
 

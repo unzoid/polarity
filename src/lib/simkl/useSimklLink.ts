@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { useListSpace } from "../lists/useListLink";
 import { getSimklLink, type SimklLink } from "./link";
 import { onSimklLinkChange, simklLinkState, type SimklLinkState } from "./linking";
@@ -22,6 +22,8 @@ export function useSimklLink(): { space: string | null; link: SimklLink | undefi
       live = false;
     };
   }, [space, version]);
-  const link = read?.space === space ? read.link : undefined;
-  return { space, link, state: read?.space === space ? simklLinkState(link) : undefined };
+  const ready = read?.space === space;
+  const link = ready ? read.link : undefined;
+  const state = ready ? simklLinkState(link) : undefined;
+  return useMemo(() => ({ space, link, state }), [space, link, state]);
 }

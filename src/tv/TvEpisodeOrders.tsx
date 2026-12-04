@@ -1,4 +1,4 @@
-import { useLayoutEffect, useRef, useState } from "react";
+import { useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Check } from "../components/icons";
 import { orderLabel, type EpisodeOrders } from "../lib/library";
 import { useBack, useFocusTrap } from "./shell";
@@ -13,16 +13,19 @@ type Choice = { id: string | null; name: string; kind?: string };
 export function TvEpisodeOrders({ orders }: { orders: EpisodeOrders }) {
   const [open, setOpen] = useState(false);
   const button = useRef<HTMLButtonElement>(null);
+  const choices = useMemo<Choice[]>(
+    () => [
+      { id: null, name: "As Aired" },
+      ...orders.orders.map((o) => {
+        // "Name · Kind" (orderLabel): the kind goes quietly to the right, so the names line up.
+        const label = orderLabel(o);
+        const at = label.lastIndexOf(" · ");
+        return at < 0 ? { id: o.id, name: label } : { id: o.id, name: label.slice(0, at), kind: label.slice(at + 3) };
+      }),
+    ],
+    [orders.orders],
+  );
   if (!orders.orders.length) return null;
-  const choices: Choice[] = [
-    { id: null, name: "As Aired" },
-    ...orders.orders.map((o) => {
-      // "Name · Kind" (orderLabel): the kind goes quietly to the right, so the names line up.
-      const label = orderLabel(o);
-      const at = label.lastIndexOf(" · ");
-      return at < 0 ? { id: o.id, name: label } : { id: o.id, name: label.slice(0, at), kind: label.slice(at + 3) };
-    }),
-  ];
   const current = choices.find((c) => c.id === orders.chosen) ?? choices[0];
   return (
     <>

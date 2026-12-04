@@ -1,4 +1,4 @@
-import { useEffect, useState, useSyncExternalStore } from "react";
+import { memo, useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { Img, type ImgProps } from "./Img";
 import { api } from "../lib/api";
 import { LruMap, LruSet } from "../lib/lru";
@@ -9,6 +9,8 @@ import {
   currentLogoScheme,
   imageBroken,
   imageLoaded,
+  markImageBroken,
+  markImageLoaded,
   measureInk,
   pageLuminance,
   scrimLevel,
@@ -28,6 +30,8 @@ type TitleLogoProps = ImgProps & {
   spot?: LogoSpot;
 };
 
+const SCROLL_CONTAINER = ".scroll, .dk-scroll, .ph-scroll";
+
 /**
  * A title treatment (logo) that stays readable on the picture behind it (#215). The logo's ink and the backdrop
  * where it sits (after the page's gradient) are measured off separate CORS requests, so the visible <img> never
@@ -39,36 +43,68 @@ type TitleLogoProps = ImgProps & {
  * (not even through the app), `onFail` is called so the caller shows the name. A picture that couldn't be
  * measured is named in the console by its host.
  */
-export function TitleLogo({ logos, backdrop, spot, onReady, ...props }: TitleLogoProps & { onReady?: () => void }) {
+export const TitleLogo = memo(function TitleLogo({ logos, backdrop, spot, onReady, ...props }: TitleLogoProps & { onReady?: () => void }) {
   const { src, onFail, onLoad } = props;
-  const choice = useLogoChoice(src, logos, backdrop, spot);
-  const named = choice === "unsure" || choice === "none";
+  const highPriority = !!spot || props.loading === "eager";
+  const imgRef = useRef<HTMLImageElement>(null);
+  // Defer low-priority card logo probes until near a scroll viewport; hero/detail logos and uncontained mounts probe immediately.
+  const [inView, setInView] = useState(highPriority);
   useEffect(() => {
-    if (named) onFail?.();
-    // eslint-disable-next-line react-hooks/exhaustive-deps
+    if (highPriority || inView) return;
+    const node = imgRef.current;
+    const root = node?.closest(SCROLL_CONTAINER) ?? null;
+    if (!node || !root || typeof IntersectionObserver === "undefined") {
+      setInView(true);
+      return;
+    }
+    const io = new IntersectionObserver(
+      (entries) => {
+        if (entries.some((e) => e.isIntersecting)) {
+          setInView(true);
+          io.disconnect();
+        }
+      },
+      { root, rootMargin: "200px 200px" },
+    );
+    io.observe(node);
+    return () => io.disconnect();
+  }, [highPriority, inView]);
+
+  const choice = useLogoChoice(src, logos, backdrop, spot, highPriority || inView, highPriority);
+  const named = choice === "unsure" || choice === "none";
+  const callbacks = useRef({ onFail, onLoad, onReady });
+  callbacks.current = { onFail, onLoad, onReady };
+
+  useEffect(() => {
+    if (named) callbacks.current.onFail?.();
   }, [named]);
+
   // Ready once the chosen logo is measured and its picture is in: the page around it may show (useReadyTogether).
   const [, loadedOne] = useState(0);
-  const ready = !!src && logoReady(src, logos, backdrop, spot);
+  const chosenSrc = typeof choice === "object" ? choice.src : undefined;
+  const ready = !!src && (named || (!!chosenSrc && (imageLoaded(chosenSrc) || imageBroken(chosenSrc))));
   useEffect(() => {
-    if (ready) onReady?.();
-    // eslint-disable-next-line react-hooks/exhaustive-deps
+    if (ready) callbacks.current.onReady?.();
   }, [ready]);
+
+  const handleLoad = useCallback((e: React.SyntheticEvent<HTMLImageElement>) => {
+    loadedOne((n) => n + 1);
+    callbacks.current.onLoad?.(e);
+  }, []);
+
   if (named) return null;
   const look = choice?.look ?? "as-is";
   return (
     <Img
       {...props}
-      src={choice?.src ?? src}
-      onLoad={(e) => {
-        loadedOne((n) => n + 1);
-        onLoad?.(e);
-      }}
+      ref={imgRef}
+      src={chosenSrc ?? src}
+      onLoad={handleLoad}
       data-logo-look={look === "as-is" ? undefined : look}
       data-logo-pending={choice ? undefined : ""}
     />
   );
-}
+});
 
 const schemeListeners = new Set<() => void>();
 let schemeObserver: MutationObserver | null = null;
@@ -109,6 +145,7 @@ function choiceId(src: string, logos?: string[], backdrop?: string, spot?: LogoS
  * failed), or no logo will show (the name does). Synchronous, so a page whose logo is in already shows at once.
  */
 export function logoReady(src: string, logos?: string[], backdrop?: string, spot?: LogoSpot) {
+  hydrateChoices();
   const choice = choices.get(choiceId(src, logos, backdrop, spot).id);
   if (choice === undefined) return false;
   if (typeof choice === "string") return true;
@@ -119,16 +156,24 @@ export function logoReady(src: string, logos?: string[], backdrop?: string, spot
  * {@link TitleLogo}'s choice for a screen that draws the logo itself (the player's loading screen, #391): the
  * logo to show and how, "none" or "unsure" when the name shows instead, undefined while it's being measured.
  */
-export function useLogoChoice(src: string | undefined, logos?: string[], backdrop?: string, spot?: LogoSpot): Choice | undefined {
+export function useLogoChoice(
+  src: string | undefined,
+  logos?: string[],
+  backdrop?: string,
+  spot?: LogoSpot,
+  enabled = true,
+  priority = true,
+): Choice | undefined {
+  hydrateChoices();
   const scheme = useLogoScheme();
   const { candidates, lightPage, id } = src ? choiceId(src, logos, backdrop, spot, scheme) : { candidates: [] as string[], lightPage: false, id: "" };
   // The choice lives in the module's cache, so a new title never shows the last one's for a frame.
   const choice = id ? choices.get(id) : undefined;
   const [, setMeasured] = useState(0);
   useEffect(() => {
-    if (!candidates.length || choices.has(id)) return;
+    if (!enabled || !candidates.length || choices.has(id)) return;
     let live = true;
-    void measureChoice(id, candidates, lightPage, backdrop, spot, scheme).then(() => {
+    void measureChoice(id, candidates, lightPage, backdrop, spot, scheme, priority).then(() => {
       if (live) setMeasured((n) => n + 1);
     });
     return () => {
@@ -136,7 +181,7 @@ export function useLogoChoice(src: string | undefined, logos?: string[], backdro
     };
     // `candidates` and `spot` are new each render; `id` says when they (or `scheme` for onPage spots) change.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [id]);
+  }, [id, enabled, priority]);
   return candidates.length ? choice : undefined;
 }
 
@@ -146,29 +191,67 @@ export function useLogoChoice(src: string | undefined, logos?: string[], backdro
  */
 export function warmLogo(src: string | undefined, logos?: string[]) {
   if (!src) return;
+  hydrateChoices();
   const { candidates, lightPage, id } = choiceId(src, logos);
   const done = choices.get(id);
-  void (done !== undefined ? Promise.resolve(done) : measureChoice(id, candidates, lightPage)).then((c) => {
+  void (done !== undefined ? Promise.resolve(done) : measureChoice(id, candidates, lightPage, undefined, undefined, currentLogoScheme(), true)).then((c) => {
     if (typeof c === "object") preloadChosen(c.src);
   });
 }
 
 const preloadedChosen = new LruSet<string>(300);
 function preloadChosen(src: string) {
-  if (preloadedChosen.has(src) || imageLoaded(src)) return;
+  if (preloadedChosen.has(src) || imageLoaded(src) || imageBroken(src)) return;
   preloadedChosen.add(src);
   const img = new Image();
   img.decoding = "async";
+  img.onload = () => markImageLoaded(src);
+  img.onerror = () => markImageBroken(src);
   img.src = src;
 }
 
+/** Concurrency cap for background card probes so mounting a shelf of 20 landscape cards doesn't flood network/canvas. */
+const MAX_CARD_PROBES = 4;
+let activeCardProbes = 0;
+const cardProbeQueue: (() => void)[] = [];
+
+function runWithProbeBudget<T>(priority: boolean, fn: () => Promise<T>): Promise<T> {
+  if (priority) return fn();
+  if (activeCardProbes < MAX_CARD_PROBES) {
+    activeCardProbes++;
+    return fn().finally(releaseCardProbe);
+  }
+  return new Promise<T>((resolve, reject) => {
+    cardProbeQueue.push(() => {
+      activeCardProbes++;
+      fn().then(resolve, reject).finally(releaseCardProbe);
+    });
+  });
+}
+
+function releaseCardProbe() {
+  activeCardProbes = Math.max(0, activeCardProbes - 1);
+  const next = cardProbeQueue.shift();
+  if (next) next();
+}
+
 /** Measures a choice once at a time per id (a warm-up and the logo on screen share it) and keeps it in the cache. */
-function measureChoice(id: string, candidates: string[], lightPage: boolean, backdrop?: string, spot?: LogoSpot, scheme: LogoScheme = currentLogoScheme()): Promise<Choice> {
+function measureChoice(
+  id: string,
+  candidates: string[],
+  lightPage: boolean,
+  backdrop?: string,
+  spot?: LogoSpot,
+  scheme: LogoScheme = currentLogoScheme(),
+  priority = true,
+): Promise<Choice> {
+  hydrateChoices();
   const running = measuring.get(id);
   if (running) return running;
   const gen = generation;
-  const behind = backdrop && spot ? measureBackdrop(backdrop, spot, scheme) : Promise.resolve(pageLuminance(spot, scheme));
-  const p = (async () => {
+  const p = runWithProbeBudget(priority, async () => {
+    if (gen !== generation) return "unsure" as Choice;
+    const behind = backdrop && spot ? measureBackdrop(backdrop, spot, scheme) : Promise.resolve(pageLuminance(spot, scheme));
     const [lum, first] = await Promise.all([behind, measureLogo(candidates[0])]);
     if (gen !== generation) return "unsure" as Choice;
     if (candidates.length === 1) return chooseLogo(candidates, [first.ink], lum, [first.shape], lightPage);
@@ -187,13 +270,17 @@ function measureChoice(id: string, candidates: string[], lightPage: boolean, bac
       measured.map((m) => m.shape),
       lightPage,
     );
-  })()
+  })
     // Whatever goes wrong measuring, the name shows rather than an error escaping.
     .catch((): Choice => "unsure")
     .then((c) => {
       if (gen === generation) {
         choices.set(id, c);
         measuring.delete(id);
+        if (c !== "unsure") {
+          rememberPersistedChoice(id, c);
+          scheduleSaveChoices();
+        }
       }
       return c;
     });
@@ -207,21 +294,76 @@ export type Choice = { src: string; look: LogoLook } | "unsure" | "none";
 /** More logos than this aren't measured (each is a request). */
 const MAX_CANDIDATES = 6;
 
+const STORAGE_KEY = "polar.logoChoices:v1";
+const MAX_PERSISTED = 240;
 const MAX = 300;
 const choices = new LruMap<string, Choice>(MAX);
+const persistedChoices = new Map<string, Choice>();
 const measuring = new Map<string, Promise<Choice>>();
 const logos = new LruMap<string, Promise<MeasuredLogo>>(MAX);
 const behinds = new LruMap<string, Promise<number | null>>(MAX);
 const readables = new LruMap<string, Promise<HTMLImageElement | null>>(MAX);
 const pendingLoads = new Set<() => void>();
 let generation = 0;
+let hydrated = false;
+let saveTimer: number | undefined;
+
+function rememberPersistedChoice(key: string, value: Choice) {
+  persistedChoices.delete(key);
+  if (persistedChoices.size >= MAX_PERSISTED) {
+    const oldest = persistedChoices.keys().next().value;
+    if (oldest !== undefined) persistedChoices.delete(oldest);
+  }
+  persistedChoices.set(key, value);
+}
+
+function hydrateChoices() {
+  if (hydrated) return;
+  hydrated = true;
+  try {
+    const raw = typeof localStorage !== "undefined" ? localStorage.getItem(STORAGE_KEY) : null;
+    if (!raw) return;
+    const entries = JSON.parse(raw) as [string, Choice][];
+    if (!Array.isArray(entries)) return;
+    for (const [k, v] of entries) {
+      if (typeof k === "string" && (v === "none" || (v && typeof v === "object" && typeof v.src === "string" && typeof v.look === "string"))) {
+        choices.set(k, v);
+        rememberPersistedChoice(k, v);
+      }
+    }
+  } catch {
+    // Storage unavailable or malformed.
+  }
+}
+
+function scheduleSaveChoices() {
+  if (saveTimer !== undefined || typeof window === "undefined") return;
+  saveTimer = window.setTimeout(() => {
+    saveTimer = undefined;
+    try {
+      if (typeof localStorage === "undefined") return;
+      const entries = [...persistedChoices.entries()].slice(-MAX_PERSISTED);
+      localStorage.setItem(STORAGE_KEY, JSON.stringify(entries));
+    } catch {
+      // Quota full or blocked.
+    }
+  }, 500);
+}
 
 /** Cancels in-flight logo probes and clears module caches between DOM tests so timers don't leak across tests. */
 export function resetTitleLogoForTests() {
   generation++;
+  if (saveTimer !== undefined) {
+    window.clearTimeout(saveTimer);
+    saveTimer = undefined;
+  }
+  hydrated = false;
+  activeCardProbes = 0;
+  cardProbeQueue.length = 0;
   for (const cancel of Array.from(pendingLoads)) cancel();
   pendingLoads.clear();
   choices.clear();
+  persistedChoices.clear();
   measuring.clear();
   logos.clear();
   behinds.clear();

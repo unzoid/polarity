@@ -1,4 +1,4 @@
-import { useEffect, useState, useSyncExternalStore } from "react";
+import { useEffect, useMemo, useState, useSyncExternalStore } from "react";
 import type { ListEntry } from "./entry";
 import { linkState, listLink, onLinkChange, type LinkState } from "./linking";
 import type { Link, ListService } from "./linkStore";
@@ -28,13 +28,13 @@ export function useListLink(service: ListService): { space: string | null; link:
       live = false;
     };
   }, [service, space, version]);
-  const link = read?.space === space ? read.link : undefined;
-  return { space, link, state: read?.space === space ? linkState(link, Date.now()) : undefined };
+  const ready = read?.space === space;
+  const link = ready ? read.link : undefined;
+  const state = ready ? linkState(link, Date.now()) : undefined;
+  return useMemo(() => ({ space, link, state }), [space, link, state]);
 }
 
 /** What the device keeps of the active profile's entry for `mediaId` on `service`, following changes. */
 export function useSeenEntry(service: ListService, mediaId: number): ListEntry | undefined {
-  const [, setVersion] = useState(0);
-  useEffect(() => onListEntries(() => setVersion((v) => v + 1)), []);
-  return seenEntry(service, mediaId, listSpace());
+  return useSyncExternalStore(onListEntries, () => seenEntry(service, mediaId, listSpace()));
 }

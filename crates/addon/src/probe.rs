@@ -10,27 +10,131 @@
 //! loading screen. Events name hosts only, never paths or queries: add-on and
 //! CDN links often carry account tokens or the add-on's config there.
 
+use std::collections::HashMap;
+use std::collections::hash_map::DefaultHasher;
+use std::hash::{Hash, Hasher};
 use std::net::IpAddr;
-use std::sync::LazyLock;
+use std::sync::{LazyLock, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use reqwest::{header, StatusCode, Url};
 use serde::Serialize;
 
-/// Shared probe client so readiness checks and playback probes reuse TLS state and connection pools.
-static HTTP: LazyLock<Option<reqwest::Client>> = LazyLock::new(|| {
+fn build_probe_client(connect_timeout: Duration) -> Option<reqwest::Client> {
     reqwest::Client::builder()
-        .connect_timeout(Duration::from_secs(8))
+        .connect_timeout(connect_timeout)
+        .tcp_nodelay(true)
+        .tcp_keepalive(Duration::from_secs(30))
         .http2_adaptive_window(true)
+        .http2_keep_alive_interval(Duration::from_secs(25))
+        .http2_keep_alive_timeout(Duration::from_secs(10))
+        .http2_keep_alive_while_idle(true)
+        .pool_idle_timeout(Duration::from_secs(60))
+        .pool_max_idle_per_host(6)
         .user_agent("mpv")
         // Followed by hand, so each hop can be reported.
         .redirect(reqwest::redirect::Policy::none())
         .build()
         .ok()
-});
+}
 
-pub(crate) fn shared_client() -> Option<reqwest::Client> {
-    HTTP.clone()
+/// Shared probe client so readiness checks and playback probes reuse TLS state and connection pools.
+static HTTP: LazyLock<Option<reqwest::Client>> = LazyLock::new(|| build_probe_client(Duration::from_secs(8)));
+/// Shared fast-connect client for readiness checks with tight connect budgets (`<= READY_DEADLINE`).
+static HTTP_FAST: LazyLock<Option<reqwest::Client>> = LazyLock::new(|| build_probe_client(READY_DEADLINE));
+
+pub(crate) fn shared_client(connect_timeout: Duration) -> Option<reqwest::Client> {
+    if connect_timeout <= READY_DEADLINE {
+        HTTP_FAST.clone()
+    } else {
+        HTTP.clone()
+    }
+}
+
+/// How long a successful probe/readiness resolution is memoized so pressing Play right after
+/// `readiness()` skips repeating the full redirect + range chain (0 extra RTTs).
+pub const PROBE_CACHE_TTL: Duration = Duration::from_secs(45);
+const PROBE_CACHE_MAX: usize = 64;
+
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+struct ProbeCacheKey(u64, u64);
+
+fn probe_cache_key(url: &str, headers: &[(String, String)], placeholders: bool) -> ProbeCacheKey {
+    let mut sorted: Vec<(&str, &str)> = headers.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
+    sorted.sort_unstable();
+
+    let mut h1 = DefaultHasher::new();
+    0x9e37_79b9_7f4a_7c15u64.hash(&mut h1);
+    url.hash(&mut h1);
+    placeholders.hash(&mut h1);
+    sorted.hash(&mut h1);
+
+    let mut h2 = DefaultHasher::new();
+    0xbf58_476d_1ce4_e5b9u64.hash(&mut h2);
+    url.len().hash(&mut h2);
+    url.hash(&mut h2);
+    placeholders.hash(&mut h2);
+    sorted.hash(&mut h2);
+
+    ProbeCacheKey(h1.finish(), h2.finish())
+}
+
+#[derive(Clone)]
+struct CachedProbe {
+    final_url: String,
+    response_event: ProbeEvent,
+    expires_at: Instant,
+    tick: u64,
+}
+
+#[derive(Default)]
+struct ProbeCache {
+    entries: HashMap<ProbeCacheKey, CachedProbe>,
+    tick: u64,
+}
+
+static PROBE_CACHE: LazyLock<Mutex<ProbeCache>> = LazyLock::new(|| Mutex::new(ProbeCache::default()));
+
+fn cache_get(key: ProbeCacheKey) -> Option<CachedProbe> {
+    let now = Instant::now();
+    let mut cache = PROBE_CACHE.lock().unwrap_or_else(PoisonError::into_inner);
+    cache.tick = cache.tick.wrapping_add(1);
+    let tick = cache.tick;
+    let entry = cache.entries.get_mut(&key)?;
+    if now >= entry.expires_at {
+        cache.entries.remove(&key);
+        return None;
+    }
+    entry.tick = tick;
+    Some(entry.clone())
+}
+
+fn cache_put(key: ProbeCacheKey, final_url: String, response_event: ProbeEvent) {
+    let now = Instant::now();
+    let mut cache = PROBE_CACHE.lock().unwrap_or_else(PoisonError::into_inner);
+    cache.tick = cache.tick.wrapping_add(1);
+    let tick = cache.tick;
+    if cache.entries.len() >= PROBE_CACHE_MAX && !cache.entries.contains_key(&key) {
+        cache.entries.retain(|_, v| now < v.expires_at);
+        if cache.entries.len() >= PROBE_CACHE_MAX {
+            if let Some((&oldest, _)) = cache.entries.iter().min_by_key(|(_, v)| v.tick) {
+                cache.entries.remove(&oldest);
+            }
+        }
+    }
+    cache.entries.insert(key, CachedProbe { final_url, response_event, expires_at: now + PROBE_CACHE_TTL, tick });
+}
+
+/// Drops any memoized probe entry for `(url, headers)` (e.g., if playback fails and retries).
+pub fn invalidate(url: &str, headers: &[(String, String)]) {
+    let mut cache = PROBE_CACHE.lock().unwrap_or_else(PoisonError::into_inner);
+    cache.entries.remove(&probe_cache_key(url, headers, true));
+    cache.entries.remove(&probe_cache_key(url, headers, false));
+}
+
+/// Clears all memoized probe results.
+pub fn clear_cache() {
+    PROBE_CACHE.lock().unwrap_or_else(PoisonError::into_inner).entries.clear();
 }
 
 /// One step of the probe, as it happens.
@@ -133,10 +237,22 @@ impl Probe {
     /// checked too: it's quick, and a self-hosted one is a source like any other.
     pub async fn readiness(&self, url: &str) -> Readiness {
         let Ok(start) = Url::parse(url) else { return Readiness::Unchecked };
+        let key = probe_cache_key(start.as_str(), &self.headers, self.placeholders);
+        if cache_get(key).is_some() {
+            return Readiness::Ready { ms: 0 };
+        }
         let started = Instant::now();
         let mut events = Vec::new();
         let result = self.check(start, &mut |e| events.push(e)).await;
-        judge(result, &events, ms(started))
+        let outcome = judge(result.clone(), &events, ms(started));
+        if matches!(outcome, Readiness::Ready { .. }) {
+            if let Ok(final_url) = result {
+                if let Some(resp) = events.iter().rev().find(|e| matches!(e, ProbeEvent::Response { .. })) {
+                    cache_put(key, final_url, resp.clone());
+                }
+            }
+        }
+        outcome
     }
 }
 
@@ -175,7 +291,13 @@ fn judge(result: Result<String, String>, events: &[ProbeEvent], ms: u64) -> Read
 /// A web page or an API's answer rather than something to play. HLS and DASH manifests are text and
 /// XML too, and play.
 fn is_page(content_type: &str) -> bool {
-    let t = content_type.to_ascii_lowercase();
+    let lower;
+    let t = if content_type.bytes().any(|b| b.is_ascii_uppercase()) {
+        lower = content_type.to_ascii_lowercase();
+        lower.as_str()
+    } else {
+        content_type
+    };
     let manifest = t.contains("mpegurl") || t.contains("dash+xml");
     !manifest && (t.starts_with("text/") || t.contains("json") || t.contains("xml"))
 }
@@ -205,12 +327,30 @@ impl Probe {
             on(ProbeEvent::Skipped { reason: "a server on this computer".into() });
             return Ok(url.to_owned());
         }
-        self.check(start, &mut on).await
+        let key = probe_cache_key(start.as_str(), &self.headers, self.placeholders);
+        if let Some(hit) = cache_get(key) {
+            on(ProbeEvent::Request { host: host_label(&start), attempt: 1 });
+            on(hit.response_event);
+            return Ok(hit.final_url);
+        }
+        let mut last_event: Option<ProbeEvent> = None;
+        let res = self
+            .check(start, &mut |e| {
+                last_event = Some(e.clone());
+                on(e);
+            })
+            .await;
+        if let (Ok(ref final_url), Some(ProbeEvent::Response { status, .. })) = (&res, &last_event) {
+            if (200..300).contains(status) {
+                cache_put(key, final_url.clone(), last_event.unwrap());
+            }
+        }
+        res
     }
 
     /// [`Probe::run`] without the shortcut for servers on this machine (tests serve from one).
     async fn check(&self, start: Url, on: &mut impl FnMut(ProbeEvent)) -> Result<String, String> {
-        let Some(http) = shared_client() else {
+        let Some(http) = shared_client(self.connect_timeout) else {
             return Ok(start.into());
         };
 
@@ -224,9 +364,10 @@ impl Probe {
             Ok(url.to_string())
         };
         let mut last = None;
+        let mut next_retry_override: Option<Duration> = None;
         for attempt in 0..=self.retry_after.len() {
             if attempt > 0 {
-                let wait = self.retry_after[attempt - 1];
+                let wait = next_retry_override.take().unwrap_or(self.retry_after[attempt - 1]);
                 if Instant::now() + wait >= until {
                     break;
                 }
@@ -241,12 +382,13 @@ impl Probe {
                 let Some(left) = until.checked_duration_since(sent).filter(|d| !d.is_zero()) else {
                     return late(&url, on);
                 };
-                let req_timeout = left.min(self.timeout).min(self.connect_timeout.max(self.timeout));
+                // Enforce the tighter of remaining deadline and per-request timeout.
+                let req_timeout = left.min(self.timeout);
                 let mut req = http.get(url.clone()).header(header::RANGE, "bytes=0-1023").timeout(req_timeout);
                 for (k, v) in &self.headers {
                     req = req.header(k.as_str(), v.as_str());
                 }
-                let res = match req.send().await {
+                let mut res = match req.send().await {
                     Ok(r) => r,
                     Err(e) => {
                         on(ProbeEvent::Unreachable { host: host_label(&url), error: describe(&e), ms: ms(sent) });
@@ -260,6 +402,13 @@ impl Probe {
                     .then(|| res.headers().get(header::LOCATION)?.to_str().ok().and_then(|l| url.join(l).ok()))
                     .flatten();
                 let Some(next) = next else { break (res, ms(sent)) };
+                // Drain small redirect bodies so HTTP/1.1 keep-alive connections return to the pool.
+                if res.content_length().is_some_and(|n| n > 0 && n <= 4096) {
+                    let _ = tokio::time::timeout(Duration::from_millis(50), async {
+                        while let Ok(Some(_)) = res.chunk().await {}
+                    })
+                    .await;
+                }
                 // The player opens whatever this ends on: a file, a share or one of mpv's own protocols never.
                 if !matches!(next.scheme(), "http" | "https") {
                     return Err("The source sent the player to a link it doesn't open. Choose another source.".into());
@@ -282,8 +431,16 @@ impl Probe {
             let status = res.status();
             let ctype = content_type(&res);
             let size = total_size(&res);
+            let retry_after_hdr = res
+                .headers()
+                .get(header::RETRY_AFTER)
+                .and_then(|v| v.to_str().ok())
+                .and_then(|s| s.trim().parse::<u64>().ok())
+                .map(Duration::from_secs);
+            let drain_small_206 =
+                status == StatusCode::PARTIAL_CONTENT && res.content_length().is_some_and(|n| n <= 1024);
             let sniffed = if status.is_success() {
-                sniff_head(res, until.checked_duration_since(Instant::now())).await
+                sniff_head(res, until.checked_duration_since(Instant::now()), drain_small_206).await
             } else {
                 None
             };
@@ -315,12 +472,24 @@ impl Probe {
                 }
                 return Ok(url.into());
             }
-            // Not found / gone / forbidden won't change by waiting.
+            // Permanent client/server errors won't change by waiting.
             if matches!(
                 status,
-                StatusCode::NOT_FOUND | StatusCode::GONE | StatusCode::FORBIDDEN | StatusCode::UNAUTHORIZED
+                StatusCode::UNAUTHORIZED
+                    | StatusCode::FORBIDDEN
+                    | StatusCode::NOT_FOUND
+                    | StatusCode::METHOD_NOT_ALLOWED
+                    | StatusCode::GONE
+                    | StatusCode::URI_TOO_LONG
+                    | StatusCode::RANGE_NOT_SATISFIABLE
+                    | StatusCode::UNPROCESSABLE_ENTITY
+                    | StatusCode::UNAVAILABLE_FOR_LEGAL_REASONS
+                    | StatusCode::NOT_IMPLEMENTED
             ) {
                 return Err(format!("The source answered {status}. Choose another source."));
+            }
+            if matches!(status, StatusCode::TOO_MANY_REQUESTS | StatusCode::SERVICE_UNAVAILABLE) {
+                next_retry_override = retry_after_hdr;
             }
             last = Some(status);
         }
@@ -443,7 +612,16 @@ fn is_sniffed_page(label: &str) -> bool {
 }
 
 /// Read at most 1024 bytes from an already-opened probe response (zero extra RTT).
-async fn sniff_head(mut res: reqwest::Response, budget: Option<Duration>) -> Option<SniffedContainer> {
+///
+/// For `206 Partial Content` responses of `<= 1024` bytes (`drain_small_206 = true`), drains the
+/// full small range so HTTP/1.1 keep-alive connections return cleanly to the pool and BDAV M2TS
+/// sync checks (`>= 197` bytes) always have enough bytes. For `200 OK` (potentially gigabytes),
+/// stops early once enough magic bytes are read.
+async fn sniff_head(
+    mut res: reqwest::Response,
+    budget: Option<Duration>,
+    drain_small_206: bool,
+) -> Option<SniffedContainer> {
     let wait = budget?.min(Duration::from_millis(500));
     if wait.is_zero() {
         return None;
@@ -455,12 +633,16 @@ async fn sniff_head(mut res: reqwest::Response, budget: Option<Duration>) -> Opt
                 Ok(Some(chunk)) => {
                     let take = (1024 - buf.len()).min(chunk.len());
                     buf.extend_from_slice(&chunk[..take]);
-                    if chunk.len() >= 1024 || buf.len() >= 32 {
+                    if !drain_small_206 && (chunk.len() >= 1024 || buf.len() >= 32) {
                         break;
                     }
                 }
                 _ => break,
             }
+        }
+        if drain_small_206 {
+            // Ensure EOF is consumed so hyper returns the HTTP/1.1 connection to the pool.
+            let _ = res.chunk().await;
         }
     };
     let _ = tokio::time::timeout(wait, read).await;
@@ -1198,6 +1380,75 @@ mod tests {
             assert_eq!(r.unwrap(), hls_url);
             let ready = Probe { retry_after: vec![], ..Probe::default() }.readiness(&hls_url).await;
             assert!(matches!(ready, Readiness::Ready { .. }), "{ready:?}");
+        })
+    }
+
+    #[test]
+    fn readiness_is_memoized_and_invalidated() {
+        block(async {
+            clear_cache();
+            let hits = Arc::new(AtomicUsize::new(0));
+            let hits_srv = Arc::clone(&hits);
+            let base = serve(move |_, _| {
+                hits_srv.fetch_add(1, Ordering::SeqCst);
+                answer(
+                    "206 Partial Content",
+                    &[
+                        ("Content-Type", "video/x-matroska"),
+                        ("Content-Range", "bytes 0-1023/4000000000"),
+                        ("Content-Length", "0"),
+                    ],
+                )
+            })
+            .await;
+            let url = format!("{base}/cached-film.mkv");
+            let probe = Probe { retry_after: vec![], ..Probe::default() };
+            assert!(matches!(probe.readiness(&url).await, Readiness::Ready { .. }));
+            assert_eq!(hits.load(Ordering::SeqCst), 1);
+
+            // Second readiness check hits the 45s probe cache (0 network requests).
+            assert_eq!(probe.readiness(&url).await, Readiness::Ready { ms: 0 });
+            assert_eq!(hits.load(Ordering::SeqCst), 1);
+
+            // After invalidation, the probe re-fetches from the server.
+            invalidate(&url, &[]);
+            assert!(matches!(probe.readiness(&url).await, Readiness::Ready { .. }));
+            assert_eq!(hits.load(Ordering::SeqCst), 2);
+        })
+    }
+
+    #[test]
+    fn non_2xx_followed_by_deadline_fallback_is_never_cached_as_ready() {
+        block(async {
+            clear_cache();
+            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let base = format!("http://{}", listener.local_addr().unwrap());
+            tokio::spawn(async move {
+                loop {
+                    let Ok((mut sock, _)) = listener.accept().await else { return };
+                    tokio::spawn(async move {
+                        let mut buf = vec![0u8; 4096];
+                        let _ = sock.read(&mut buf).await;
+                        tokio::time::sleep(Duration::from_millis(120)).await;
+                        let _ = sock.write_all(answer("503 Service Unavailable", &[]).as_bytes()).await;
+                        let _ = sock.shutdown().await;
+                    });
+                }
+            });
+            let url = format!("{base}/slow-503");
+            let probe = Probe { deadline: Duration::from_millis(250), timeout: Duration::from_secs(5), ..quick() };
+            let mut last_event = None;
+            let res = probe
+                .check(Url::parse(&url).unwrap(), &mut |e| {
+                    last_event = Some(e);
+                })
+                .await;
+            // Fallback returns Ok(url) with last_event = Unreachable (after earlier 503 Response).
+            assert_eq!(res.unwrap(), url);
+            assert!(matches!(last_event, Some(ProbeEvent::Unreachable { .. })), "{last_event:?}");
+            // Must NOT be cached as Ready.
+            let key = probe_cache_key(&url, &probe.headers, probe.placeholders);
+            assert!(cache_get(key).is_none());
         })
     }
 }

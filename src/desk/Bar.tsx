@@ -1,5 +1,5 @@
 import { Popover, PopoverContent, PopoverTitle, PopoverTrigger } from "@ui-sdk/react/popover";
-import { useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode, type RefObject } from "react";
+import { memo, useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode, type RefObject } from "react";
 import wordmark from "../assets/polarity-white.png";
 import { Avatar } from "../components/Avatar";
 import { Img } from "../components/Img";
@@ -21,7 +21,7 @@ import { BrandMark, IconAnime, IconBell, IconDownload, IconHome, IconSearch } fr
  * the bell and Settings on the right (then the window's own buttons, on Windows and Linux). Clear at the top; scrolled,
  * it takes a backing from one value the scroll sets (`--c`, 0–1).
  */
-export function TopBar({ title, lead, scroller, profile, logo, tint }: { title?: ReactNode; lead?: ReactNode; scroller: RefObject<HTMLElement | null>; profile?: boolean; logo?: boolean; tint?: CSSProperties }) {
+export const TopBar = memo(function TopBar({ title, lead, scroller, profile, logo, tint }: { title?: ReactNode; lead?: ReactNode; scroller: RefObject<HTMLElement | null>; profile?: boolean; logo?: boolean; tint?: CSSProperties }) {
   const bar = useRef<HTMLElement>(null);
   useCollapse(scroller, bar, 48);
   return (
@@ -44,9 +44,9 @@ export function TopBar({ title, lead, scroller, profile, logo, tint }: { title?:
       <BarActions profile={profile} />
     </header>
   );
-}
+});
 
-export function BarActions({ profile = true }: { profile?: boolean }) {
+export const BarActions = memo(function BarActions({ profile = true }: { profile?: boolean }) {
   return (
     <div className="dk-bar-actions">
       <DownloadsButton />
@@ -56,10 +56,10 @@ export function BarActions({ profile = true }: { profile?: boolean }) {
       <WindowControls />
     </div>
   );
-}
+});
 
 /** Sleek widescreen display button to switch into 10-foot TV mode (hidden if disabled in Settings). */
-export function TvModeButton() {
+export const TvModeButton = memo(function TvModeButton() {
   const showTvButton = usePref("showTvButton");
   if (!tvModeAvailable || !showTvButton) return null;
   return (
@@ -78,9 +78,9 @@ export function TvModeButton() {
       </button>
     </Tip>
   );
-}
+});
 
-export function DownloadsButton() {
+export const DownloadsButton = memo(function DownloadsButton() {
   const { navigate } = useNavigation();
   const { data: downloads } = useDownloads();
   const active = (downloads ?? []).some((d) => d.state === "downloading");
@@ -91,12 +91,12 @@ export function DownloadsButton() {
       </button>
     </Tip>
   );
-}
+});
 
 const DAY = 86_400_000;
 
 /** The bell: new episodes of your shows from the past week, newest first, in a panel under it. */
-export function Notifications() {
+export const Notifications = memo(function Notifications() {
   const [open, setOpen] = useState(false);
   return (
     <Popover open={open} onOpenChange={setOpen}>
@@ -111,7 +111,7 @@ export function Notifications() {
       </PopoverContent>
     </Popover>
   );
-}
+});
 
 function NoteList({ onPick }: { onPick: () => void }) {
   const { entries, loading } = useCalendar(true);
@@ -158,7 +158,7 @@ export type TabId = "home" | "anime" | "search" | "library";
  * The floating bar at the foot, as Netflix's iPad app has it: Home, (Anime), Search and My Polarity (the profile's
  * picture as its glyph), a lighter capsule under the one you're on that slides to the next.
  */
-export function TabBar({ root, hidden, onTop }: { root: Entry; hidden: boolean; onTop: (key: number) => void }) {
+export const TabBar = memo(function TabBar({ root, hidden, onTop }: { root: Entry; hidden: boolean; onTop: (key: number) => void }) {
   const { stack, tab } = useRouter();
   const account = useAccount();
   const me = account.status !== "guest" ? account.profile : null;
@@ -205,4 +205,4 @@ export function TabBar({ root, hidden, onTop }: { root: Entry; hidden: boolean; 
       ))}
     </nav>
   );
-}
+});

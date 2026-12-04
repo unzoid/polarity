@@ -100,14 +100,18 @@ export function confirmTogether(ready?: (url: string) => Promise<Readiness>) {
   });
 }
 
-export const dismissTogether = () => setOffer(null);
+export const dismissTogether = () => {
+  if (offer !== null) setOffer(null);
+};
+
+function subscribeTogether(fn: () => void) {
+  listeners.add(fn);
+  return () => {
+    listeners.delete(fn);
+  };
+}
+const getTogetherOffer = () => offer;
 
 export function useTogether() {
-  return useSyncExternalStore(
-    (fn) => {
-      listeners.add(fn);
-      return () => void listeners.delete(fn);
-    },
-    () => offer,
-  );
+  return useSyncExternalStore(subscribeTogether, getTogetherOffer);
 }

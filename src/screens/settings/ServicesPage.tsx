@@ -5,6 +5,7 @@ import { Grid, Picture, Star } from "../../components/icons";
 import { brandIcon } from "../../components/BrandIcon";
 import { useEffect, useState } from "react";
 import { api } from "../../lib/api";
+import { errorCode } from "../../lib/errors";
 import { keys, useSettings } from "../../lib/net";
 import type { RatingsProviders, Settings as SettingsT, TmdbModules } from "../../lib/types";
 import { Button } from "../../components/ui/Button";
@@ -109,8 +110,10 @@ function RatingsRow(props: Expandable) {
   const on = keyed && data.ratingsEnabled !== false;
   const dirty = mdb.trim() !== (data.mdblistKey ?? "") || omdb.trim() !== (data.omdbKey ?? "");
   const providers = data.ratingsProviders;
-  const toggleProvider = (key: keyof RatingsProviders, checked: boolean) =>
-    save.mutate({ ratingsProviders: { ...providers, [key]: checked } });
+  const toggleProvider = (key: keyof RatingsProviders, checked: boolean) => {
+    const latest = qc.getQueryData<SettingsT>(keys.settings)?.ratingsProviders ?? providers;
+    save.mutate({ ratingsProviders: { ...latest, [key]: checked } });
+  };
 
   return (
     <ExpandRow
@@ -124,7 +127,7 @@ function RatingsRow(props: Expandable) {
         label="Use critic and audience scores"
         keyed={keyed}
         checked={on}
-        disabled={save.isPending}
+        disabled={false}
         onChange={(checked) => save.mutate({ ratingsEnabled: checked })}
       />
       <div className="settings-subcard">
@@ -135,7 +138,7 @@ function RatingsRow(props: Expandable) {
           </span>
           <Switch
             checked={on && data.ratingsOnHero}
-            disabled={!on || save.isPending}
+            disabled={!on}
             onChange={(checked) => save.mutate({ ratingsOnHero: checked })}
           />
         </label>
@@ -192,7 +195,7 @@ function RatingsRow(props: Expandable) {
             <span className="settings-subrow-title">{label}</span>
             <Switch
               checked={on && (providers?.[key] ?? true)}
-              disabled={!on || save.isPending}
+              disabled={!on}
               onChange={(checked) => toggleProvider(key, checked)}
             />
           </label>
@@ -481,15 +484,26 @@ function SimklRow(props: Expandable) {
   );
 }
 
-/** Saves typed settings and refreshes whatever depends on them. */
-function useSaveSettings(after?: () => void) {
+/** Optimistically saves settings (matching `settingsMutation`) and runs targeted invalidations. */
+function useSaveSettings(after?: (patch: Partial<SettingsT>, previous: SettingsT | undefined) => void) {
   const qc = useQueryClient();
-  const { data } = useSettings();
   return useMutation({
-    mutationFn: (patch: Partial<SettingsT>) => api.saveSettings({ ...data!, ...patch }),
-    onSuccess: (saved) => {
+    mutationFn: async (patch: Partial<SettingsT>) => {
+      const current = qc.getQueryData<SettingsT>(keys.settings) ?? (await api.settings());
+      return api.saveSettings({ ...current, ...patch });
+    },
+    onMutate: async (patch: Partial<SettingsT>) => {
+      await qc.cancelQueries({ queryKey: keys.settings });
+      const previous = qc.getQueryData<SettingsT>(keys.settings);
+      if (previous) qc.setQueryData(keys.settings, { ...previous, ...patch });
+      return { previous };
+    },
+    onError: (e: unknown, _patch: Partial<SettingsT>, ctx: { previous?: SettingsT } | undefined) => {
+      if (errorCode(e) !== "save_failed" && ctx?.previous) qc.setQueryData(keys.settings, ctx.previous);
+    },
+    onSuccess: (saved, patch, ctx) => {
       qc.setQueryData(keys.settings, saved);
-      after?.();
+      after?.(patch, ctx?.previous);
     },
   });
 }
@@ -501,19 +515,44 @@ function ArtworkRow(props: Expandable) {
   const [lang, setLang] = useState("");
   useEffect(() => setKey(data?.tmdbKey ?? ""), [data?.tmdbKey]);
   useEffect(() => setLang(data?.language ?? "en-US"), [data?.language]);
-  // A new data source or module selection means cached catalog/meta/collection/rec queries are stale.
-  const save = useSaveSettings(() => {
-    for (const k of [keys.catalogAll, keys.discoverAll, keys.metaAll, keys.featured, keys.anime.catalogAll, ["recommend"], ["collection"]]) {
-      qc.invalidateQueries({ queryKey: k });
+  // Only invalidate the query namespaces affected by the specific setting or TMDB module that changed.
+  const save = useSaveSettings((patch, previous) => {
+    if (patch.tmdbEnabled !== undefined || patch.tmdbKey !== undefined || patch.language !== undefined) {
+      for (const k of [keys.catalogAll, keys.discoverAll, keys.metaAll, keys.featured, keys.anime.catalogAll, ["recommend"], ["collection"]]) {
+        qc.invalidateQueries({ queryKey: k });
+      }
+      return;
     }
+    const targets = new Map<string, readonly unknown[]>();
+    const add = (qk: readonly unknown[]) => targets.set(qk.join(":"), qk);
+    if (patch.tmdbAnimeCatalogs !== undefined) add(keys.anime.catalogAll);
+    if (patch.tmdbModules) {
+      const prev = previous?.tmdbModules;
+      for (const [k, v] of Object.entries(patch.tmdbModules) as [keyof TmdbModules, boolean][]) {
+        if (prev && prev[k] === v) continue;
+        if (k === "collections") add(["collection"]);
+        else if (k === "moreLikeThis") add(["recommend"]);
+        else if (k === "artwork" || k === "basicInfo") {
+          add(keys.metaAll);
+          add(keys.catalogAll);
+          add(keys.discoverAll);
+          add(keys.featured);
+        } else {
+          add(keys.metaAll);
+        }
+      }
+    }
+    for (const qk of targets.values()) qc.invalidateQueries({ queryKey: qk });
   });
   const gate = useKeyGate();
   if (!data) return null;
   const keyed = !!data.tmdbKey;
   const on = keyed && data.tmdbEnabled !== false;
   const modules = data.tmdbModules;
-  const toggleModule = (mod: keyof TmdbModules, checked: boolean) =>
-    save.mutate({ tmdbModules: { ...modules, [mod]: checked } });
+  const toggleModule = (mod: keyof TmdbModules, checked: boolean) => {
+    const latest = qc.getQueryData<SettingsT>(keys.settings)?.tmdbModules ?? modules;
+    save.mutate({ tmdbModules: { ...latest, [mod]: checked } });
+  };
 
   return (
     <ExpandRow
@@ -527,7 +566,7 @@ function ArtworkRow(props: Expandable) {
         label="Use TMDB"
         keyed={keyed}
         checked={on}
-        disabled={save.isPending}
+        disabled={false}
         onChange={(checked) => save.mutate({ tmdbEnabled: checked })}
       />
       <p className="settings-expand-text">
@@ -576,7 +615,7 @@ function ArtworkRow(props: Expandable) {
           </span>
           <Switch
             checked={on && data.tmdbAnimeCatalogs}
-            disabled={!on || save.isPending}
+            disabled={!on}
             onChange={(checked) => save.mutate({ tmdbAnimeCatalogs: checked })}
           />
         </label>
@@ -588,7 +627,7 @@ function ArtworkRow(props: Expandable) {
             </span>
             <Switch
               checked={on && (modules?.[modKey] ?? true)}
-              disabled={!on || save.isPending}
+              disabled={!on}
               onChange={(checked) => toggleModule(modKey, checked)}
             />
           </label>

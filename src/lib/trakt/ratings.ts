@@ -1,5 +1,5 @@
 import { storeLocal } from "../errors";
-import { isRecord, num, storedJson } from "../parse";
+import { isRecord, num } from "../parse";
 import type { TraktCaller } from "./api";
 import { readTraktItem } from "./items";
 import { pendingTraktOps } from "./queue";
@@ -28,10 +28,26 @@ export function readRatings(v: unknown): TraktRatings {
 
 type Store = Pick<Storage, "getItem" | "setItem" | "removeItem">;
 
+const ratingsCache = new WeakMap<Pick<Storage, "getItem">, Map<string, { raw: string | null; parsed: TraktRatings | undefined }>>();
+
 /** The profile's ratings; `undefined` when they were never read from Trakt. */
 export function traktRatings(space: string | null, storage: Pick<Storage, "getItem"> = localStorage): TraktRatings | undefined {
-  const v = storedJson(storage, traktRatingsKey(space));
-  return v === undefined ? undefined : readRatings(v);
+  const k = traktRatingsKey(space);
+  const raw = storage.getItem(k);
+  let byKey = ratingsCache.get(storage);
+  const hit = byKey?.get(k);
+  if (hit && hit.raw === raw) return hit.parsed;
+  let parsed: TraktRatings | undefined;
+  if (raw != null) {
+    try {
+      parsed = readRatings(JSON.parse(raw));
+    } catch {
+      parsed = undefined;
+    }
+  }
+  if (!byKey) ratingsCache.set(storage, (byKey = new Map()));
+  byKey.set(k, { raw, parsed });
+  return parsed;
 }
 
 const listeners = new Set<() => void>();

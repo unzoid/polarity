@@ -1,4 +1,4 @@
-import { memo, Suspense, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ComponentType } from "react";
+import { memo, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ComponentType } from "react";
 import { AccountFullToast } from "../components/AccountFullToast";
 import { ControllerHud } from "../components/ControllerHud";
 import { CardMenuHost } from "../components/CardMenu";
@@ -38,6 +38,10 @@ const DeskMy = lazyNamed(() => import("./DeskMy"), "DeskMy");
 const DeskSearch = lazyNamed(() => import("./DeskSearch"), "DeskSearch");
 const DeskSection = lazyNamed(() => import("./DeskSection"), "DeskSection");
 const TitleDialog = lazyNamed(() => import("./TitleDialog"), "TitleDialog");
+
+let dialogWarmed = false;
+const UNUSED_HOME_VIEW: HomeView = { kind: "all" };
+const NOOP_HOME_VIEW = () => {};
 
 type Run = { key: number; kind: "dialog"; entries: Entry[] } | { key: number; kind: "page"; entries: [Entry] };
 type Shown = Run & { leaving?: boolean };
@@ -125,10 +129,21 @@ export function DeskApp({ Screen, Settings }: { Screen: ComponentType<{ route: R
   }
   const leavingRuns = nextGone.root === root.key ? nextGone.runs.filter((g) => !runs.some((r) => r.key === g.key)) : [];
   const shown: Shown[] = [...runs, ...leavingRuns].sort((a, b) => a.key - b.key);
-  const finish = (key: number) => {
+  const finish = useCallback((key: number) => {
     origins.current.delete(key);
     setGone((g) => ({ ...g, runs: g.runs.filter((r) => r.key !== key) }));
-  };
+  }, []);
+
+  const stackRef = useRef(stack);
+  stackRef.current = stack;
+  const closeRun = useCallback(
+    (key: number) => {
+      const s = stackRef.current;
+      const at = s.findIndex((e) => e.key === key);
+      if (at > 0) backTo(s[at - 1].key);
+    },
+    [backTo],
+  );
 
   // Escape goes back, unless something with its own Escape has the keyboard (a dialog, a field with text in it).
   useEffect(() => {
@@ -140,7 +155,7 @@ export function DeskApp({ Screen, Settings }: { Screen: ComponentType<{ route: R
       if (actionFor(e, "app") === "search" && (!typing || e.ctrlKey || e.metaKey || e.altKey)) {
         e.preventDefault();
         if (chrome === "nav") focusNavSearch();
-        else if (rootTab(stack).name !== "search") {
+        else if (rootTab(stackRef.current).name !== "search") {
           keyedTab.current = true;
           tab({ name: "search" });
         }
@@ -149,7 +164,7 @@ export function DeskApp({ Screen, Settings }: { Screen: ComponentType<{ route: R
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [playing, back, stack, tab, chrome]);
+  }, [playing, back, tab, chrome]);
   const open = () => !!playing || isSettingsOpen() || dismissDepth() > 0;
   useSystemBack(
     () => {
@@ -163,29 +178,31 @@ export function DeskApp({ Screen, Settings }: { Screen: ComponentType<{ route: R
 
   const tabs = useMemo(() => [...new Map([...kept, root].map((e) => [e.key, e])).values()].sort((a, b) => a.key - b.key), [kept, root]);
   const stage = useRef<HTMLDivElement>(null);
-  const navRef = useRef<HTMLElement | null>(null);
+  const navBlurRef = useRef<HTMLElement | null>(null);
   const navState = useRef<{ c: string; scrolled: boolean }>({ c: "", scrolled: false });
   const navRaf = useRef(0);
   const navTarget = useRef<HTMLElement | null>(null);
+  const tabScrollTops = useRef(new Map<number, number>());
   const syncNavScroll = (top: number) => {
-    let nav = navRef.current;
-    if (!nav || !nav.isConnected) nav = navRef.current = document.querySelector<HTMLElement>(".dk-nav");
-    if (!nav) return;
+    let blur = navBlurRef.current;
+    if (!blur || !blur.isConnected) blur = navBlurRef.current = document.querySelector<HTMLElement>(".dk-nav-blur");
+    if (!blur) return;
     const c = Math.min(1, Math.max(0, top / 48)).toFixed(3);
     const scrolled = top > 8;
     if (navState.current.c !== c) {
       navState.current.c = c;
-      nav.style.setProperty("--c", c);
+      blur.style.setProperty("--c", c);
     }
     if (navState.current.scrolled !== scrolled) {
       navState.current.scrolled = scrolled;
-      if (scrolled) nav.dataset.scrolled = "true";
-      else delete nav.dataset.scrolled;
+      if (scrolled) blur.dataset.scrolled = "true";
+      else delete blur.dataset.scrolled;
     }
   };
   useEffect(() => () => cancelAnimationFrame(navRaf.current), []);
   const fadeFrom = useRef(root);
   const keyedTab = useRef(false);
+  const hasPushed = runs.some((r) => r.kind === "page");
   useLayoutEffect(() => {
     // Switching tabs can unmount a PushedPage or TitleDialog without a leaving transition: clear any
     // fill-forwards stage animations ("under" slide or "recede" scale) so the stage always lands at 0.
@@ -194,8 +211,17 @@ export function DeskApp({ Screen, Settings }: { Screen: ComponentType<{ route: R
     });
     if (!document.querySelector(".dk-layer:not([data-leaving])")) stage.current?.removeAttribute("data-recede");
     if (chrome === "nav") {
-      const activeScroll = stage.current?.querySelector<HTMLElement>(`.dk-tab-page[data-tab-key="${root.key}"] .dk-scroll`);
-      syncNavScroll(activeScroll?.scrollTop ?? 0);
+      if (hasPushed) {
+        if (!navRaf.current) {
+          navRaf.current = requestAnimationFrame(() => {
+            navRaf.current = 0;
+            const scroller = document.querySelector<HTMLElement>(".dk-pushed[data-active='true'] .dk-scroll");
+            syncNavScroll(scroller?.scrollTop ?? 0);
+          });
+        }
+      } else {
+        syncNavScroll(tabScrollTops.current.get(root.key) ?? 0);
+      }
     }
     if (fadeFrom.current.key === root.key) return;
     const from = fadeFrom.current;
@@ -211,16 +237,7 @@ export function DeskApp({ Screen, Settings }: { Screen: ComponentType<{ route: R
     old?.setAttribute("data-fading", "");
     const a = el.animate([{ opacity: 0 }, { opacity: 1 }], { duration: 150, easing: "cubic-bezier(0.23, 1, 0.32, 1)" });
     void a.finished.finally(() => old?.removeAttribute("data-fading"));
-  }, [root]);
-
-  const hasPushed = runs.some((r) => r.kind === "page");
-  useLayoutEffect(() => {
-    if (chrome !== "nav") return;
-    const scroller = hasPushed
-      ? document.querySelector<HTMLElement>(".dk-pushed[data-active='true'] .dk-scroll")
-      : stage.current?.querySelector<HTMLElement>(`.dk-tab-page[data-tab-key="${root.key}"] .dk-scroll`);
-    syncNavScroll(scroller?.scrollTop ?? 0);
-  }, [chrome, root.key, hasPushed]);
+  }, [root, chrome, hasPushed]);
 
   // The bar goes under the first dialog, or the first page laid over the window (a person's, PushedPage `overlay`).
   const firstDialog = shown.findIndex((r) => (r.kind === "dialog" || r.entries[0]?.route.name === "person") && !r.leaving);
@@ -241,8 +258,10 @@ export function DeskApp({ Screen, Settings }: { Screen: ComponentType<{ route: R
         className="dk-main"
         inert={!!playing || undefined}
         onPointerDownCapture={(e) => {
+          if (dialogWarmed) return;
           const target = e.target as Element | null;
           if (target?.closest?.("[data-origin]")) {
+            dialogWarmed = true;
             void TitleDialog.preload().catch(() => {});
             void import("./TitleView").then((m) => m.preloadAnimeTitleView()).catch(() => {});
             preloadSourcesOverlay();
@@ -253,50 +272,73 @@ export function DeskApp({ Screen, Settings }: { Screen: ComponentType<{ route: R
           if (chrome !== "nav") return;
           const t = e.target as HTMLElement;
           if (!t.classList?.contains("dk-scroll") && !t.classList?.contains("scroll")) return;
-          if (!t.closest?.(".dk-tab-page[data-active='true'], .dk-pushed[data-active='true']:not(.dk-overlay)")) return;
+          const host = t.closest?.<HTMLElement>(".dk-tab-page[data-active='true'], .dk-pushed[data-active='true']:not(.dk-overlay)");
+          if (!host) return;
           navTarget.current = t;
           if (!navRaf.current) {
             navRaf.current = requestAnimationFrame(() => {
               navRaf.current = 0;
-              if (navTarget.current) syncNavScroll(navTarget.current.scrollTop);
+              const cur = navTarget.current;
+              if (!cur) return;
+              const top = cur.scrollTop;
+              const tabKey = cur.closest<HTMLElement>(".dk-tab-page[data-tab-key]")?.dataset.tabKey;
+              if (tabKey) tabScrollTops.current.set(Number(tabKey), top);
+              syncNavScroll(top);
             });
           }
         }}
       >
         <div className="dk-stage" ref={stage}>
-          {tabs.map((e) => (
-            <section key={e.key} className="dk-tab-page" data-tab-key={e.key} data-active={e === root && !runs.length && !playing} data-shown={e === root} inert={e !== root || runs.length > 0 || undefined}>
-              <ErrorBoundary where={`tab ${e.route.name}`}>
-                <TabPage route={e.route} active={e === root && !runs.length && !playing} homeView={homeView} onHomeView={setHomeView} Screen={Screen} chrome={chrome} />
-              </ErrorBoundary>
-            </section>
-          ))}
+          {tabs.map((e) => {
+            const isHome = e.route.name === "home";
+            const isSearch = e.route.name === "search";
+            const isActive = e === root && !runs.length && !playing;
+            return (
+              <section key={e.key} className="dk-tab-page" data-tab-key={e.key} data-active={isActive} data-shown={e === root} inert={e !== root || runs.length > 0 || undefined}>
+                <ErrorBoundary where={`tab ${e.route.name}`}>
+                  <TabPage
+                    route={e.route}
+                    active={isSearch ? isActive : false}
+                    homeView={isHome ? homeView : UNUSED_HOME_VIEW}
+                    onHomeView={isHome ? setHomeView : NOOP_HOME_VIEW}
+                    Screen={Screen}
+                    chrome={chrome}
+                  />
+                </ErrorBoundary>
+              </section>
+            );
+          })}
         </div>
         {chrome === "nav" ? (
           <NavBar root={root} pages={pages} homeView={homeView} onHomeView={setHomeView} z={barZ} />
         ) : (
           <div className="dk-tabs-layer" style={{ zIndex: barZ }}>
-            <TabBar root={root} hidden={!!playing} onTop={(key) => backTo(key)} />
+            <TabBar root={root} hidden={!!playing} onTop={backTo} />
           </div>
         )}
         {shown.map((r, i) => {
           const z = 20 + i * 2;
-          const close = () => {
-            const at = stack.findIndex((e) => e.key === r.key);
-            if (at > 0) backTo(stack[at - 1].key);
-          };
           if (r.kind === "dialog")
             return (
-              <ErrorBoundary key={r.key} where="title dialog" action={{ label: "Close", onClick: close }}>
+              <ErrorBoundary key={r.key} where="title dialog" action={{ label: "Close", onClick: () => closeRun(r.key) }}>
                 <Suspense fallback={null}>
-                  <TitleDialog entries={r.entries} leaving={!!r.leaving} suspended={!!playing} origin={origins.current.get(r.key)} z={z} onGone={() => finish(r.key)} onClose={close} onBack={back} />
+                  <TitleDialog
+                    entries={r.entries}
+                    leaving={!!r.leaving}
+                    suspended={!!playing}
+                    origin={origins.current.get(r.key)}
+                    z={z}
+                    onGone={() => finish(r.key)}
+                    onClose={() => closeRun(r.key)}
+                    onBack={back}
+                  />
                 </Suspense>
               </ErrorBoundary>
             );
           // A title dialog (or a person's page) blurs the page under it rather than covering it: that page stays drawn.
           const above = shown[i + 1];
           const seenThrough = !!above && (above.kind === "dialog" || above.entries[0]?.route.name === "person");
-          return <PushedPage key={r.key} entry={r.entries[0]} leaving={!!r.leaving} z={z} top={i === shown.length - 1} seenThrough={seenThrough} onGone={() => finish(r.key)} onBack={back} Screen={Screen} chrome={chrome} />;
+          return <PushedPage key={r.key} runKey={r.key} entry={r.entries[0]} leaving={!!r.leaving} z={z} top={i === shown.length - 1} seenThrough={seenThrough} onFinish={finish} onBack={back} Screen={Screen} chrome={chrome} />;
         })}
       </div>
       <DeskNativeSwipe active={!!playing || stack.length > 1} />
@@ -371,13 +413,31 @@ const TabPage = memo(function TabPage({ route, active, homeView, onHomeView, Scr
 function ScreenTab({ route, Screen, chrome }: { route: Route; Screen: ComponentType<{ route: Route }>; chrome: Chrome }) {
   const page = useRef<HTMLDivElement>(null);
   const none = useRef<HTMLElement>(null);
+  const barRef = useRef<HTMLElement | null>(null);
+  const raf = useRef(0);
+  const scrollTarget = useRef<HTMLElement | null>(null);
+  const lastC = useRef("");
+  useEffect(() => () => cancelAnimationFrame(raf.current), []);
   return (
     <div
       className="dk-page dk-screen-tab"
       ref={page}
       onScrollCapture={(e) => {
-        const c = Math.min(1, Math.max(0, (e.target as HTMLElement).scrollTop / 48));
-        page.current?.querySelector<HTMLElement>(":scope > .dk-bar")?.style.setProperty("--c", c.toFixed(3));
+        if (chrome !== "tabs") return;
+        scrollTarget.current = e.target as HTMLElement;
+        if (!raf.current) {
+          raf.current = requestAnimationFrame(() => {
+            raf.current = 0;
+            const target = scrollTarget.current;
+            if (!target) return;
+            const c = Math.min(1, Math.max(0, target.scrollTop / 48)).toFixed(3);
+            if (c === lastC.current) return;
+            lastC.current = c;
+            let bar = barRef.current;
+            if (!bar || !bar.isConnected) bar = barRef.current = page.current?.querySelector<HTMLElement>(":scope > .dk-bar") ?? null;
+            bar?.style.setProperty("--c", c);
+          });
+        }
       }}
     >
       {chrome === "tabs" && <TopBar title={titleOf(route)} scroller={none} />}
@@ -389,9 +449,36 @@ function ScreenTab({ route, Screen, chrome }: { route: Route; Screen: ComponentT
 }
 
 /** A page pushed over the tabs (a person, a genre, Downloads…): in from the right on the open spring, out to it. */
-function PushedPage({ entry, leaving, z, top, seenThrough, onGone, onBack, Screen, chrome }: { entry: Entry; leaving: boolean; z: number; top: boolean; seenThrough: boolean; onGone: () => void; onBack: () => void; Screen: ComponentType<{ route: Route }>; chrome: Chrome }) {
+const PushedPage = memo(function PushedPage({
+  runKey,
+  entry,
+  leaving,
+  z,
+  top,
+  seenThrough,
+  onFinish,
+  onBack,
+  Screen,
+  chrome,
+}: {
+  runKey: number;
+  entry: Entry;
+  leaving: boolean;
+  z: number;
+  top: boolean;
+  seenThrough: boolean;
+  onFinish: (key: number) => void;
+  onBack: () => void;
+  Screen: ComponentType<{ route: Route }>;
+  chrome: Chrome;
+}) {
   const el = useRef<HTMLElement>(null);
   const under = useRef<HTMLElement | null>(null);
+  const scrollRaf = useRef(0);
+  const scrollEl = useRef<HTMLElement | null>(null);
+  const personScrolled = useRef(false);
+  useEffect(() => () => cancelAnimationFrame(scrollRaf.current), []);
+  const onGone = useCallback(() => onFinish(runKey), [onFinish, runKey]);
   // A person's page lies over the one it came from, dark and blurred, as Sources does: it fades in and out on the
   // spot, the page under it seen through it and left where it is.
   const overlay = entry.route.name === "person";
@@ -500,7 +587,18 @@ function PushedPage({ entry, leaving, z, top, seenThrough, onGone, onBack, Scree
       // A person's page heads itself with their name: the bar takes it once that has scrolled away.
       onScrollCapture={
         entry.route.name === "person"
-          ? (e) => el.current?.toggleAttribute("data-scrolled", (e.target as HTMLElement).scrollTop > 160)
+          ? (e) => {
+              scrollEl.current = e.target as HTMLElement;
+              if (!scrollRaf.current) {
+                scrollRaf.current = requestAnimationFrame(() => {
+                  scrollRaf.current = 0;
+                  const next = (scrollEl.current?.scrollTop ?? 0) > 160;
+                  if (next === personScrolled.current) return;
+                  personScrolled.current = next;
+                  el.current?.toggleAttribute("data-scrolled", next);
+                });
+              }
+            }
           : undefined
       }
     >
@@ -564,7 +662,7 @@ function PushedPage({ entry, leaving, z, top, seenThrough, onGone, onBack, Scree
       </div>
     </section>
   );
-}
+});
 
 const UNDER_SHIFT = 12;
 

@@ -1,9 +1,6 @@
 import { render } from "solid-js/web";
 import { For, Match, Show, Switch, type JSX } from "solid-js";
-import Command from "lucide-solid/icons/command";
-import Terminal from "lucide-solid/icons/terminal";
-import Smartphone from "lucide-solid/icons/smartphone";
-import ArrowDownToLine from "lucide-solid/icons/arrow-down-to-line";
+import { ArrowDownToLine, CommandIcon, SmartphoneIcon, TerminalIcon } from "../components/Icons";
 import "../styles.css";
 import { Layout } from "../components/Layout";
 import { Smooth } from "../components/Smooth";
@@ -12,10 +9,10 @@ import { formatSize, platform, PLATFORM_NAMES, release, RELEASES_PAGE, type Plat
 
 const ICONS: Record<Platform, () => JSX.Element> = {
   windows: () => <WindowsGlyph class="size-6" />,
-  macos: () => <Command class="size-6" stroke-width={1.75} />,
-  linux: () => <Terminal class="size-6" stroke-width={1.75} />,
-  android: () => <Smartphone class="size-6" stroke-width={1.75} />,
-  ios: () => <Smartphone class="size-6" stroke-width={1.75} />,
+  macos: () => <CommandIcon class="size-6" stroke-width={1.75} />,
+  linux: () => <TerminalIcon class="size-6" stroke-width={1.75} />,
+  android: () => <SmartphoneIcon class="size-6" stroke-width={1.75} />,
+  ios: () => <SmartphoneIcon class="size-6" stroke-width={1.75} />,
 };
 
 const REQUIREMENTS: Record<Platform, string> = {
@@ -42,26 +39,26 @@ function Download() {
   return (
     <Layout>
       <section class="px-6 pt-36 text-center sm:pt-44">
-        <h1 class="enter text-display" style={{ "--rise": "16px", "--dur": "800ms" }}>
+        <h1 class="enter text-display" style={{ "--rise": "16px", "--dur": "700ms" }}>
           Download Polarity
         </h1>
-        <p class="enter text-lede mx-auto mt-5 max-w-[32rem] text-mute" style={{ "--rise": "10px", "--delay": "100ms" }}>
+        <p class="enter text-lede mx-auto mt-5 max-w-[32rem] text-mute" style={{ "--rise": "10px", "--delay": "80ms" }}>
           Free and open source. The desktop apps update themselves.
+        </p>
+        {/* Reserved 1-line slot eliminates CLS when /api/release resolves. */}
+        <p class="mt-2 min-h-[1.5rem] text-sm text-faint">
           <Show when={release()?.version}>
             {(v) => (
-              <>
-                <br />
-                <a href={release()!.notes} class="text-faint underline-offset-4 hover:underline">
-                  Version {v()}
-                  {published() && ` · ${published()}`}
-                </a>
-              </>
+              <a href={release()!.notes} class="underline-offset-4 hover:underline">
+                Version {v()}
+                {published() && ` · ${published()}`}
+              </a>
             )}
           </Show>
         </p>
       </section>
 
-      <section class="enter mx-auto mt-16 max-w-[1200px] px-6 sm:mt-20 sm:px-8" style={{ "--rise": "20px", "--delay": "200ms", "--dur": "900ms" }}>
+      <section class="enter mx-auto mt-14 max-w-[1200px] px-6 sm:mt-16 sm:px-8" style={{ "--rise": "16px", "--delay": "120ms", "--dur": "700ms" }}>
         {/* Three desktop apps on the first row, the two phone previews on the second. */}
         <ul class="grid gap-4 md:grid-cols-6">
           <For each={ORDER}>
@@ -81,7 +78,7 @@ function Download() {
 
                   <div class="mt-auto pt-8">
                     <Switch>
-                      <Match when={release.loading}>
+                      <Match when={release.loading && !release()}>
                         <p class="h-11 text-sm leading-[2.75rem] text-faint">Checking the latest release…</p>
                       </Match>
                       <Match when={release() === null}>
@@ -89,7 +86,7 @@ function Download() {
                           Get it from GitHub releases
                         </a>
                       </Match>
-                      <Match when={release()!.platforms[p].length === 0}>
+                      <Match when={(release()?.platforms[p]?.length ?? 0) === 0}>
                         <span
                           class="inline-flex h-6 items-center rounded-md px-2 text-xs font-semibold"
                           style={{ background: "var(--progress-bg)", color: "var(--progress-ink)" }}
@@ -104,7 +101,7 @@ function Download() {
                           .
                         </p>
                       </Match>
-                      <Match when={release()!.platforms[p]}>
+                      <Match when={release()?.platforms[p]}>
                         {(installers) => (
                           <>
                             <a

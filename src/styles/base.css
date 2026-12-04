@@ -61,7 +61,7 @@ body {
   font: 100%/1.5 var(--font);
   font-optical-sizing: auto;
   -webkit-font-smoothing: antialiased;
-  text-rendering: optimizeLegibility;
+  text-rendering: auto;
   overflow: hidden;
   -webkit-user-select: none; /* WebKit (iOS, macOS) still needs the prefix */
   user-select: none;
@@ -331,8 +331,7 @@ input {
 @keyframes icon-swap {
   from {
     opacity: 0;
-    transform: scale(0.6);
-    filter: blur(2px);
+    transform: scale(0.72);
   }
 }
 @media (prefers-reduced-motion: reduce) {
@@ -695,8 +694,7 @@ img[data-logo-look="halo-dark"] {
   color: var(--text-2);
   transition:
     background-color var(--dur-fast) var(--ease-std),
-    color var(--dur-fast) var(--ease-std),
-    box-shadow 200ms var(--ease-out);
+    color var(--dur-fast) var(--ease-std);
 }
 .select-popup[data-size="large"] .select-item[data-selected] {
   color: var(--text);
@@ -739,7 +737,7 @@ img[data-logo-look="halo-dark"] {
    right, back from the left. One movement, together. Popovers move a little faster than sheets (--fit-dur). */
 .fit-height {
   overflow: hidden;
-  transition: height var(--fit-dur, 300ms) var(--ease-drawer);
+  transition: height var(--fit-dur, 220ms) var(--ease-drawer);
 }
 [data-slide] {
   animation: view-in var(--view-dur, 260ms) var(--view-ease, var(--ease-out)) both;
@@ -757,9 +755,9 @@ img[data-logo-look="halo-dark"] {
    phone's own navigation does, so going into a view (Settings, then a section of it) reads as going deeper. The
    Settings in it moves the same way (settings-overlay.css). */
 .sheet[data-edge="bottom"] {
-  --view-shift: 56px;
-  --view-dur: 420ms;
-  --view-ease: var(--ease-reveal);
+  --view-shift: 44px;
+  --view-dur: 240ms;
+  --view-ease: var(--ease-out);
 }
 @media (prefers-reduced-motion: reduce) {
   :root:not([data-reduce-motion="off"]) .fit-height {

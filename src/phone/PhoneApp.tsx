@@ -1,4 +1,4 @@
-import { memo, Suspense, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ComponentType, type CSSProperties, type ReactNode } from "react";
+import { memo, startTransition, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ComponentType, type CSSProperties, type ReactNode, type UIEvent } from "react";
 import "../styles/phone.css";
 import "../styles/family-settings-phone.css";
 import { AccountFullToast } from "../components/AccountFullToast";
@@ -22,14 +22,14 @@ import { useAccount } from "../lib/account";
 import { ALL_GENRES, BROWSE_GENRES } from "../lib/catalog";
 import { useSettings } from "../lib/net";
 import { leaveApp, systemBack } from "../lib/platform";
-import { rootTab, useRouter, type Entry, type Route } from "../lib/router";
+import { rootTab, useRouter, type Entry, type Route, type TabRoute } from "../lib/router";
 import { isSettingsOpen, usePrefs, useSettingsOverlay } from "../lib/settings";
 import { canPreloadChunks, dismissDepth, lazyNamed, onDismissDepth, pressEscape, systemBackAction, useSystemBack, watchInputModality, whenIdle } from "../lib/ui";
 import { IconAnime, IconBack, IconHome, IconSearch } from "./icons";
 import { OPEN_MS, OPEN_OMEGA, samples, reduced } from "./motion";
 import { takeOrigin, watchOrigins, type Origin } from "./origin";
 import { PhoneHome, type HomeView } from "./PhoneHome";
-import { TabHeader } from "./Header";
+import { createCollapseWriter, TabHeader, type CollapseWriter } from "./Header";
 import { categories, notifications } from "./store";
 
 const ListOverlay = lazyNamed(() => import("./ListOverlay"), "ListOverlay");
@@ -39,6 +39,25 @@ const PhoneSearch = lazyNamed(() => import("./PhoneSearch"), "PhoneSearch");
 const PhoneSection = lazyNamed(() => import("./PhoneSection"), "PhoneSection");
 const TitleSheet = lazyNamed(() => import("./TitleSheet"), "TitleSheet");
 const SettingsOverlay = lazyNamed(() => import("../components/SettingsOverlay"), "SettingsOverlay");
+
+let titleSheetPreloaded = false;
+const preloadTitleSheet = () => {
+  if (titleSheetPreloaded) return;
+  titleSheetPreloaded = true;
+  void TitleSheet.preload().catch(() => {
+    titleSheetPreloaded = false;
+  });
+};
+
+/** Rejects horizontal shelf/tab strips so `onScrollCapture` never reacts to sideways row scrolls. */
+function isVerticalScroller(target: EventTarget | null): target is HTMLElement {
+  if (!(target instanceof HTMLElement)) return false;
+  if (target.scrollHeight - target.clientHeight <= 4) return false;
+  if (target.classList.contains("ph-strip") || target.classList.contains("ps-ep-strip") || target.classList.contains("row-track") || target.classList.contains("row-viewport") || target.classList.contains("ph-chips")) {
+    return false;
+  }
+  return true;
+}
 
 type Run = { key: number; kind: "sheet"; entries: Entry[] } | { key: number; kind: "page"; entries: [Entry] };
 type Shown = Run & { leaving?: boolean };
@@ -87,11 +106,11 @@ export function PhoneApp({ Screen }: { Screen: ComponentType<{ route: Route }> }
     let cancelIdle: (() => void) | undefined;
     const t = window.setTimeout(() => {
       cancelIdle = whenIdle(() => {
-        void TitleSheet.preload().catch(() => {});
+        preloadTitleSheet();
         void PhoneSearch.preload().catch(() => {});
         void PhoneMy.preload().catch(() => {});
-      }, 3000);
-    }, 3500);
+      }, 2000);
+    }, 1200);
     return () => {
       window.clearTimeout(t);
       cancelIdle?.();
@@ -103,23 +122,46 @@ export function PhoneApp({ Screen }: { Screen: ComponentType<{ route: Route }> }
   for (const r of runs) if (r.kind === "sheet" && !origins.current.has(r.key)) origins.current.set(r.key, takeOrigin());
 
   // Runs that went (Back, Close) stay drawn while they leave; a tab switch takes them away at once.
-  const [gone, setGone] = useState<{ root: number; runs: Shown[] }>({ root: root.key, runs: [] });
-  const prevRuns = useRef<Run[]>(runs);
-  const prevRoot = useRef(root.key);
-  if (prevRuns.current !== runs || prevRoot.current !== root.key) {
+  // Derived via state (never mutating refs during render) so concurrent aborts / StrictMode stay sound.
+  const [gone, setGone] = useState<{ root: number; prevRuns: Run[]; runs: Shown[] }>(() => ({ root: root.key, prevRuns: runs, runs: [] }));
+  if (gone.prevRuns !== runs || gone.root !== root.key) {
     const now = new Set(runs.map((r) => r.key));
-    const left = prevRoot.current === root.key ? prevRuns.current.filter((r) => !now.has(r.key)).map((r) => ({ ...r, leaving: true })) : [];
-    prevRuns.current = runs;
-    const sameRoot = prevRoot.current === root.key;
-    prevRoot.current = root.key;
-    if (left.length || !sameRoot) setGone((g) => ({ root: root.key, runs: [...(sameRoot ? g.runs : []), ...left] }));
+    const sameRoot = gone.root === root.key;
+    const left = sameRoot ? gone.prevRuns.filter((r) => !now.has(r.key)).map((r) => ({ ...r, leaving: true })) : [];
+    setGone({
+      root: root.key,
+      prevRuns: runs,
+      runs: sameRoot ? (left.length ? [...gone.runs, ...left] : gone.runs) : [],
+    });
   }
   const leavingRuns = gone.root === root.key ? gone.runs.filter((g) => !runs.some((r) => r.key === g.key)) : [];
   // A run that went keeps its place: under the runs still there that were over it, over those under it.
   const shown: Shown[] = [...runs, ...leavingRuns].sort((a, b) => a.key - b.key);
-  const finish = (key: number) => {
+
+  const stackRef = useRef(stack);
+  stackRef.current = stack;
+  const runHandlers = useRef(new Map<number, { onGone: () => void; onClose: () => void }>());
+  const finish = useCallback((key: number) => {
     origins.current.delete(key);
-    setGone((g) => ({ ...g, runs: g.runs.filter((r) => r.key !== key) }));
+    runHandlers.current.delete(key);
+    setGone((g) => {
+      const next = g.runs.filter((r) => r.key !== key);
+      return next.length === g.runs.length ? g : { ...g, runs: next };
+    });
+  }, []);
+  const handlersFor = (key: number) => {
+    let h = runHandlers.current.get(key);
+    if (!h) {
+      h = {
+        onGone: () => finish(key),
+        onClose: () => {
+          const at = stackRef.current.findIndex((e) => e.key === key);
+          if (at > 0) backTo(stackRef.current[at - 1].key);
+        },
+      };
+      runHandlers.current.set(key, h);
+    }
+    return h;
   };
   const firstSheet = shown.findIndex((r) => r.kind === "sheet" && !r.leaving);
   /** The page in view: the last one still there. A title sheet over it doesn't hide it (it shows round the sheet, stepped back). */
@@ -189,7 +231,7 @@ export function PhoneApp({ Screen }: { Screen: ComponentType<{ route: Route }> }
         data-settings-open={standaloneSettings || undefined}
         inert={!!playing || standaloneSettings || undefined}
         onPointerDownCapture={(e) => {
-          if ((e.target as Element | null)?.closest?.("[data-origin]")) void TitleSheet.preload().catch(() => {});
+          if (!titleSheetPreloaded && (e.target as Element | null)?.closest?.("[data-origin]")) preloadTitleSheet();
         }}
       >
         <div className="ph-stage" ref={stage}>
@@ -201,22 +243,19 @@ export function PhoneApp({ Screen }: { Screen: ComponentType<{ route: Route }> }
             </section>
           ))}
         </div>
-        <TabBar root={root} z={barZ} covered={firstSheet >= 0} onTop={(key) => backTo(key)} />
+        <TabBar rootKey={root.key} at={root.route.name} z={barZ} covered={firstSheet >= 0} hasOverlays={stack.length > 1} tab={tab} onTop={backTo} />
         {shown.map((r, i) => {
           const z = 20 + i * 2;
-          const close = () => {
-            const at = stack.findIndex((e) => e.key === r.key);
-            if (at > 0) backTo(stack[at - 1].key);
-          };
+          const h = handlersFor(r.key);
           if (r.kind === "sheet")
             return (
               <ErrorBoundary key={r.key} where="title sheet">
                 <Suspense fallback={null}>
-                  <TitleSheet entries={r.entries} leaving={!!r.leaving} playing={!!playing} origin={origins.current.get(r.key)} z={z} onGone={() => finish(r.key)} onClose={close} onBack={back} />
+                  <TitleSheet entries={r.entries} leaving={!!r.leaving} playing={!!playing} origin={origins.current.get(r.key)} z={z} onGone={h.onGone} onClose={h.onClose} onBack={back} />
                 </Suspense>
               </ErrorBoundary>
             );
-          return <PushedPage key={r.key} entry={r.entries[0]} leaving={!!r.leaving} z={z} top={i === topPage} onGone={() => finish(r.key)} onBack={back} Screen={Screen} />;
+          return <PushedPage key={r.key} entry={r.entries[0]} leaving={!!r.leaving} z={z} top={i === topPage} onGone={h.onGone} onBack={back} Screen={Screen} />;
         })}
       </div>
       <Categories onPick={(genre, type) => {
@@ -275,7 +314,8 @@ function useCovered(over: boolean) {
   const [covered, setCovered] = useState(over);
   useEffect(() => {
     if (!over) return setCovered(false);
-    const t = window.setTimeout(() => setCovered(true), OPEN_MS);
+    // Stagger past TitleSheet's OPEN_MS settle frame so `inert` style invalidation never collides with Episode/MLT mount.
+    const t = window.setTimeout(() => startTransition(() => setCovered(true)), OPEN_MS + 120);
     return () => window.clearTimeout(t);
   }, [over]);
   return covered;
@@ -300,7 +340,7 @@ const TabPage = memo(function TabPage({
   onHomeView: (v: HomeView) => void;
   Screen: ComponentType<{ route: Route }>;
 }) {
-  if (route.name === "home") return <PhoneHome view={homeView} onView={onHomeView} />;
+  if (route.name === "home") return <PhoneHome view={homeView} onView={onHomeView} active={active} />;
   if (route.name === "search")
     return (
       <Suspense fallback={null}>
@@ -327,11 +367,25 @@ const TabPage = memo(function TabPage({
 });
 
 /** The bar's three places. My Polarity's glyph is the profile's picture, as My Netflix's is. */
-function TabBar({ root, z, covered, onTop }: { root: Entry; z: number; covered: boolean; onTop: (key: number) => void }) {
-  const { stack, tab } = useRouter();
+const TabBar = memo(function TabBar({
+  rootKey,
+  at,
+  z,
+  covered,
+  hasOverlays,
+  tab,
+  onTop,
+}: {
+  rootKey: number;
+  at: Route["name"];
+  z: number;
+  covered: boolean;
+  hasOverlays: boolean;
+  tab: (route: TabRoute) => void;
+  onTop: (key: number) => void;
+}) {
   const account = useAccount();
   const me = account.status !== "guest" ? account.profile : null;
-  const at = root.route.name;
   const { animeEnabled } = usePrefs();
   const items: { id: "home" | "search" | "anime" | "library"; label: string; glyph: ReactNode }[] = [
     { id: "home", label: "Home", glyph: <IconHome size={26} /> },
@@ -358,11 +412,15 @@ function TabBar({ root, z, covered, onTop }: { root: Entry; z: number; covered: 
           type="button"
           className="ph-bar-item"
           aria-current={it.id === at ? "page" : undefined}
+          onPointerDown={() => {
+            if (it.id === "search") void PhoneSearch.preload().catch(() => {});
+            else if (it.id === "library") void PhoneMy.preload().catch(() => {});
+          }}
           onClick={() => {
             if (it.id !== at) return tab({ name: it.id });
             // The tab you're on: back to its page, or to the page's top.
-            if (stack.length > 1) return onTop(root.key);
-            document.querySelector<HTMLElement>(`.ph-tab[data-tab-key="${root.key}"] .ph-scroll`)?.scrollTo({ top: 0, behavior: "smooth" });
+            if (hasOverlays) return onTop(rootKey);
+            document.querySelector<HTMLElement>(`.ph-tab[data-tab-key="${rootKey}"] .ph-scroll`)?.scrollTo({ top: 0, behavior: "smooth" });
           }}
         >
           <span className="ph-bar-glyph">{it.glyph}</span>
@@ -371,7 +429,7 @@ function TabBar({ root, z, covered, onTop }: { root: Entry; z: number; covered: 
       ))}
     </nav>
   );
-}
+});
 
 /** A pushed page's bar: Back and the page's name, over the page as the app's screens expect (`--nav-h`). */
 function PageBar({ title, onBack }: { title: string; onBack?: () => void }) {
@@ -388,7 +446,7 @@ function PageBar({ title, onBack }: { title: string; onBack?: () => void }) {
 }
 
 /** A page pushed over the tabs (a person, a genre, Downloads…): in from the right, out to it, on the same spring. */
-function PushedPage({
+const PushedPage = memo(function PushedPage({
   entry,
   leaving,
   z,
@@ -408,13 +466,22 @@ function PushedPage({
   const el = useRef<HTMLElement>(null);
   /** What this page came in over (the tabs, a sheet or another page): it slides a third of the way off and back. */
   const under = useRef<HTMLElement | null>(null);
+  const scrollRaf = useRef(0);
+  const scrollSource = useRef<HTMLElement | null>(null);
+  const lastScrolled = useRef(false);
+
+  useEffect(() => () => cancelAnimationFrame(scrollRaf.current), []);
+
   useLayoutEffect(() => {
-    let below = el.current?.previousElementSibling as HTMLElement | null;
+    const node = el.current;
+    let below = node?.previousElementSibling as HTMLElement | null;
     while (below && below.classList.contains("ph-bar")) below = below.previousElementSibling as HTMLElement | null;
     under.current = below;
-    if (reduced()) return;
+    if (reduced() || !node) return;
+    node.setAttribute("data-animating", "");
+    below?.setAttribute("data-animating", "");
     const frames = samples(OPEN_OMEGA, OPEN_MS);
-    el.current?.animate(
+    const a = node.animate(
       frames.map(({ offset, p }) => ({ offset, transform: `translateX(${((1 - p) * 100).toFixed(3)}%)` })),
       { duration: OPEN_MS, easing: "linear" },
     );
@@ -422,27 +489,54 @@ function PushedPage({
       frames.map(({ offset, p }) => ({ offset, translate: `${(-UNDER_SHIFT * p).toFixed(3)}% 0` })),
       { duration: OPEN_MS, easing: "linear", fill: "forwards", id: "under" },
     );
+    void a.finished.finally(() => {
+      node.removeAttribute("data-animating");
+      below?.removeAttribute("data-animating");
+    });
     // However this page goes (a tab switch takes it away at once, with no leaving), what's under it is put back:
     // the held shift otherwise stayed on the tabs for good.
     return () => {
-      below?.getAnimations().forEach((a) => a.id === "under" && a.cancel());
+      node.removeAttribute("data-animating");
+      below?.removeAttribute("data-animating");
+      below?.getAnimations().forEach((anim) => anim.id === "under" && anim.cancel());
     };
   }, []);
   useLayoutEffect(() => {
     if (!leaving) return;
+    const node = el.current;
     const below = under.current;
     const settle = () => {
+      node?.removeAttribute("data-animating");
+      below?.removeAttribute("data-animating");
       below?.getAnimations().forEach((a) => a.id === "under" && a.cancel());
       onGone();
     };
-    if (reduced() || !el.current) return settle();
-    const ease = { duration: 320, easing: "cubic-bezier(0.32, 0.72, 0, 1)", fill: "forwards" } as const;
-    const a = el.current.animate([{ transform: "none" }, { transform: "translateX(100%)" }], ease);
+    if (reduced() || !node) return settle();
+    node.setAttribute("data-animating", "");
+    below?.setAttribute("data-animating", "");
+    const ease = { duration: 280, easing: "cubic-bezier(0.32, 0.72, 0, 1)", fill: "forwards" } as const;
+    const a = node.animate([{ transform: "none" }, { transform: "translateX(100%)" }], ease);
     below?.getAnimations().forEach((x) => x.id === "under" && x.cancel());
     below?.animate([{ translate: `-${UNDER_SHIFT}% 0` }, { translate: "0 0" }], { ...ease, id: "under" });
     void a.finished.finally(settle);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [leaving]);
+
+  const onScrollCapture = useCallback((e: UIEvent<HTMLElement>) => {
+    if (!isVerticalScroller(e.target)) return;
+    scrollSource.current = e.target;
+    if (scrollRaf.current) return;
+    scrollRaf.current = requestAnimationFrame(() => {
+      scrollRaf.current = 0;
+      const src = scrollSource.current;
+      if (!src || !el.current) return;
+      const scrolled = src.scrollTop > 44;
+      if (scrolled === lastScrolled.current) return;
+      lastScrolled.current = scrolled;
+      el.current.toggleAttribute("data-scrolled", scrolled);
+    });
+  }, []);
+
   return (
     <section
       ref={el}
@@ -454,16 +548,13 @@ function PushedPage({
       data-page-key={entry.key}
       inert={!top || leaving || undefined}
       // The page's own large title scrolled away: the bar takes its name (iOS's large titles).
-      onScrollCapture={(e) => {
-        const t = e.target as HTMLElement;
-        el.current?.toggleAttribute("data-scrolled", t.scrollTop > 44);
-      }}
+      onScrollCapture={onScrollCapture}
     >
       {entry.route.name === "discover" ? (
         // A section: the phone's own page for it, with its own bar.
         <ErrorBoundary where="section">
           <Suspense fallback={null}>
-            <PhoneSection type={entry.route.type} catalog={entry.route.catalog} genre={entry.route.genre} addon={entry.route.addon} onBack={onBack} />
+            <PhoneSection type={entry.route.type} catalog={entry.route.catalog} genre={entry.route.genre} addon={entry.route.addon} onBack={onBack} active={top && !leaving} />
           </Suspense>
         </ErrorBoundary>
       ) : (
@@ -476,7 +567,7 @@ function PushedPage({
       )}
     </section>
   );
-}
+});
 
 /** How far (% of its width) a page slides away under one pushed over it, as iOS's do. */
 const UNDER_SHIFT = 30;
@@ -559,19 +650,44 @@ function Categories({ onPick }: { onPick: (genre: string, type?: "movie" | "seri
  * The Anime tab: the app's Anime page under the same bar as the other tabs (its name, Downloads, the bell and
  * Settings), which takes its backing as the page scrolls under it.
  */
-function AnimeTab({ Screen, route }: { Screen: ComponentType<{ route: Route }>; route: Route }) {
+const AnimeTab = memo(function AnimeTab({ Screen, route }: { Screen: ComponentType<{ route: Route }>; route: Route }) {
   const page = useRef<HTMLDivElement>(null);
-  // The Anime page scrolls inside itself, mounted later (a lazy chunk): its scroll is read as it bubbles up.
+  // The Anime page scrolls inside itself, mounted later (a lazy chunk): its vertical scroll is read as it bubbles up.
   const none = useRef<HTMLElement>(null);
+  const writerRef = useRef<CollapseWriter | null>(null);
+  const scrollRaf = useRef(0);
+  const scrollSource = useRef<HTMLElement | null>(null);
+  const lastC = useRef(-1);
+
+  useEffect(() => {
+    const head = page.current?.querySelector<HTMLElement>(":scope > .ph-head");
+    writerRef.current = head ? createCollapseWriter(head) : null;
+    writerRef.current?.(0);
+    lastC.current = 0;
+    return () => {
+      cancelAnimationFrame(scrollRaf.current);
+      writerRef.current = null;
+    };
+  }, []);
+
+  const onScrollCapture = useCallback((e: UIEvent<HTMLDivElement>) => {
+    if (!isVerticalScroller(e.target)) return;
+    scrollSource.current = e.target;
+    if (scrollRaf.current) return;
+    scrollRaf.current = requestAnimationFrame(() => {
+      scrollRaf.current = 0;
+      const src = scrollSource.current;
+      const write = writerRef.current;
+      if (!src || !write) return;
+      const c = Math.min(1, Math.max(0, src.scrollTop / 56));
+      if (c === lastC.current) return;
+      lastC.current = c;
+      write(c);
+    });
+  }, []);
+
   return (
-    <div
-      className="ph-tab-page ph-anime"
-      ref={page}
-      onScrollCapture={(e) => {
-        const c = Math.min(1, Math.max(0, (e.target as HTMLElement).scrollTop / 56));
-        page.current?.querySelector<HTMLElement>(":scope > .ph-head")?.style.setProperty("--c", c.toFixed(3));
-      }}
-    >
+    <div className="ph-tab-page ph-anime" ref={page} onScrollCapture={onScrollCapture}>
       <TabHeader scroller={none}>
         <h1 className="ph-head-name">Anime</h1>
       </TabHeader>
@@ -580,4 +696,4 @@ function AnimeTab({ Screen, route }: { Screen: ComponentType<{ route: Route }>; 
       </div>
     </div>
   );
-}
+});

@@ -21,6 +21,8 @@ struct Session {
     controls: SystemMediaTransportControls,
     /// The title, subtitle and artwork shown, so they're only sent again when they change.
     shown: Option<(String, String, Option<String>)>,
+    /// Last transport state sent so unchanged ticks skip redundant WinRT COM calls on the UI thread.
+    transport: Option<(bool, bool, bool, u64)>,
 }
 
 /// Made the first time something plays, kept for the window's life (its button handlers with it).
@@ -69,7 +71,7 @@ pub fn update(app: &AppHandle, window: &WebviewWindow, now: Option<NowPlaying>) 
             return Ok(());
         }
         let hwnd = HWND(window.hwnd().map_err(|e| e.to_string())?.0);
-        *guard = Some(Session { controls: open(app, hwnd).map_err(|e| e.to_string())?, shown: None });
+        *guard = Some(Session { controls: open(app, hwnd).map_err(|e| e.to_string())?, shown: None, transport: None });
     }
     let session = guard.as_mut().expect("made above");
     show(session, now).map_err(|e| e.to_string())
@@ -80,15 +82,20 @@ fn show(s: &mut Session, now: Option<NowPlaying>) -> windows::core::Result<()> {
     let Some(now) = now else {
         // The player closed: off the overlay, and the media keys go back to other apps.
         s.shown = None;
+        s.transport = None;
         c.SetPlaybackStatus(MediaPlaybackStatus::Closed)?;
         c.DisplayUpdater()?.ClearAll()?;
         return c.SetIsEnabled(false);
     };
-    c.SetIsEnabled(true)?;
-    c.SetIsNextEnabled(now.can_next)?;
-    c.SetIsPreviousEnabled(now.can_previous)?;
-    c.SetPlaybackStatus(if now.playing { MediaPlaybackStatus::Playing } else { MediaPlaybackStatus::Paused })?;
-    c.SetPlaybackRate(now.rate)?;
+    let transport = (now.playing, now.can_next, now.can_previous, now.rate.to_bits());
+    if s.transport != Some(transport) {
+        c.SetIsEnabled(true)?;
+        c.SetIsNextEnabled(now.can_next)?;
+        c.SetIsPreviousEnabled(now.can_previous)?;
+        c.SetPlaybackStatus(if now.playing { MediaPlaybackStatus::Playing } else { MediaPlaybackStatus::Paused })?;
+        c.SetPlaybackRate(now.rate)?;
+        s.transport = Some(transport);
+    }
     let shown = (now.title.clone(), now.subtitle.clone(), now.artwork.clone());
     if s.shown.as_ref() != Some(&shown) {
         let d = c.DisplayUpdater()?;

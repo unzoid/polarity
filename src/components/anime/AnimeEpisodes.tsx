@@ -17,7 +17,7 @@ import {
   useEpisodeFlags,
 } from "../../lib/anime";
 import { episodeEntry } from "../../lib/library";
-import { setPrefs, useEpisodeLayout, usePrefs } from "../../lib/settings";
+import { setPrefs, useEpisodeLayout, usePref } from "../../lib/settings";
 import { useFormFactor } from "../../lib/ui";
 import type { PlayRequest } from "../../lib/playback";
 import type { Video } from "../../lib/types";
@@ -65,7 +65,8 @@ export function AnimeEpisodes({
   episode?: string;
 }) {
   const pb = useAnimePlayback(anime);
-  const prefs = usePrefs();
+  const animeHideRecaps = usePref("animeHideRecaps");
+  const animeSkipFiller = usePref("animeSkipFiller");
   const phone = useFormFactor().form === "phone";
   // A grouped page's series pick is the selected part's, under its tabs (#327).
   const pick = franchise && <PartPick anime={anime} pb={pb} />;
@@ -76,7 +77,7 @@ export function AnimeEpisodes({
 
   const hasFiller = !!flags && [...flags.values()].some((f) => f.filler);
   // What the shelf can show: episodes you can play, and the ones still to air.
-  const list = useMemo(() => shelfEpisodes(pb.episodes, flags, prefs.animeHideRecaps), [pb.episodes, flags, prefs.animeHideRecaps]);
+  const list = useMemo(() => shelfEpisodes(pb.episodes, flags, animeHideRecaps), [pb.episodes, flags, animeHideRecaps]);
   const downloads = useMemo(() => partDownloads(list), [list]);
 
   useEffect(() => {
@@ -186,9 +187,9 @@ export function AnimeEpisodes({
       {hasFiller && (
         <Chip
           className="anime-filler-chip toggle-chip"
-          pressed={prefs.animeSkipFiller}
-          onClick={() => setPrefs({ animeSkipFiller: !prefs.animeSkipFiller })}
-          title={prefs.animeSkipFiller ? "Filler episodes are hidden" : "Hide filler episodes"}
+          pressed={animeSkipFiller}
+          onClick={() => setPrefs({ animeSkipFiller: !animeSkipFiller })}
+          title={animeSkipFiller ? "Filler episodes are hidden" : "Hide filler episodes"}
         >
           {/* ToggleChip's motion: the fill grows in, the check slides open in front of the label. */}
           <span className="toggle-chip-check" aria-hidden>

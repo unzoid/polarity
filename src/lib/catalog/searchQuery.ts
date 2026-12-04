@@ -1,4 +1,5 @@
 import { useSyncExternalStore } from "react";
+import type { SmartPivot } from "../types";
 
 /**
  * The search text, shared between the navbar's search field (where you type)
@@ -21,6 +22,44 @@ export function useSearchText() {
     },
     () => text,
   );
+}
+
+/**
+ * Active "Like X, but …" pivot anchor launched from CardMenu / TitleView / ExactTitle results.
+ * Kept alongside `searchText` so the search field holds only the optional modifier (e.g. "funnier", "90s").
+ */
+let pivot: SmartPivot | null = null;
+const pivotListeners = new Set<() => void>();
+
+export function setSearchPivot(next: SmartPivot | null) {
+  if (
+    pivot === next ||
+    (pivot && next && pivot.anchorId === next.anchorId && pivot.anchorTitle === next.anchorTitle && pivot.modifier === next.modifier)
+  ) {
+    return;
+  }
+  pivot = next;
+  pivotListeners.forEach((l) => l());
+}
+
+export function clearSearchPivot() {
+  setSearchPivot(null);
+}
+
+export function useSearchPivot(): SmartPivot | null {
+  return useSyncExternalStore(
+    (l) => {
+      pivotListeners.add(l);
+      return () => pivotListeners.delete(l);
+    },
+    () => pivot,
+  );
+}
+
+/** Launches Search pre-loaded with a removable `[Like: <Title> ×]` pivot chip and clears old query text. */
+export function launchSimilarSearch(anchorId: string, anchorTitle: string, modifier = "") {
+  setSearchPivot({ anchorId, anchorTitle, modifier });
+  setSearchText(modifier);
 }
 
 /** Live smart-search indicator shared between the results page and the navbar search pill. */

@@ -6,6 +6,14 @@
   padding: 0 var(--gutter) 0 var(--content-start);
   transition: opacity 150ms var(--ease-std);
 }
+.poster-grid > * {
+  contain: layout style;
+}
+:root[data-engine="chromium"] .poster-grid > * {
+  content-visibility: auto;
+  contain-intrinsic-size: auto 16rem;
+  overflow-clip-margin: 32px;
+}
 .poster-grid[data-stale="true"] {
   opacity: 0.5;
 }

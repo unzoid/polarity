@@ -1,4 +1,4 @@
-import { useMemo } from "react";
+import { memo, useMemo } from "react";
 import { encode } from "uqr";
 import { formatTvCode } from "../../lib/account";
 import { tvSignInLink } from "../../lib/deepLink";
@@ -32,10 +32,12 @@ function qrPath(modules: boolean[][]) {
  * Sign in a TV with the code filled in, which still asks "Sign in on <device>?". Black on white in
  * every theme, quiet zone included; redrawn for each new code.
  */
-export function TvSignInQr({ code }: { code: string }) {
+export const TvSignInQr = memo(function TvSignInQr({ code }: { code: string }) {
   const link = tvSignInLink(code);
-  const modules = useMemo(() => qrModules(link), [link]);
-  const size = modules.length;
+  const { size, path } = useMemo(() => {
+    const modules = qrModules(link);
+    return { size: modules.length, path: qrPath(modules) };
+  }, [link]);
   return (
     <figure className="auth-device-qr">
       <svg
@@ -46,9 +48,9 @@ export function TvSignInQr({ code }: { code: string }) {
         data-link={link}
       >
         <rect width={size} height={size} fill="#fff" />
-        <path d={qrPath(modules)} fill="#000" />
+        <path d={path} fill="#000" />
       </svg>
       <figcaption className="auth-fine">On an Android phone with Polarity, you can scan this with the camera instead.</figcaption>
     </figure>
   );
-}
+});

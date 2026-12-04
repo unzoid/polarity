@@ -30,7 +30,7 @@ impl Space {
     /// Every title in the library or progress without a name, most recently
     /// used first.
     pub fn untitled(&self) -> Vec<Untitled> {
-        let mut newest: HashMap<&str, (u64, &str)> = HashMap::new();
+        let mut newest: HashMap<&str, (u64, &str)> = HashMap::with_capacity(64);
         for i in self.library.values().filter(|i| i.name.is_empty()) {
             let slot = newest.entry(&i.id).or_insert((0, &i.ty));
             slot.0 = slot.0.max(i.changed_at());
@@ -40,40 +40,84 @@ impl Space {
             slot.0 = slot.0.max(p.updated_at);
         }
         let mut out: Vec<_> = newest.into_iter().collect();
-        out.sort_by(|a, b| b.1 .0.cmp(&a.1 .0).then(a.0.cmp(b.0)));
+        out.sort_unstable_by(|a, b| b.1 .0.cmp(&a.1 .0).then(a.0.cmp(b.0)));
         out.into_iter().map(|(id, (_, ty))| Untitled { id: id.to_owned(), ty: ty.to_owned() }).collect()
     }
 
     /// Fills empty names and missing pictures from `found`. Returns whether
     /// anything changed.
     pub fn fill_display(&mut self, found: Vec<Display>) -> bool {
-        fn set(field: &mut Option<String>, value: &Option<String>) -> bool {
-            let empty = field.is_none() && value.is_some();
-            if empty {
-                field.clone_from(value);
+        if found.is_empty() {
+            return false;
+        }
+        struct DisplayRef<'a> {
+            name: Option<&'a str>,
+            poster: Option<&'a str>,
+            background: Option<&'a str>,
+        }
+        let mut by_id: HashMap<&str, DisplayRef<'_>> = HashMap::with_capacity(found.len());
+        for d in &found {
+            let name = d.name.as_deref().filter(|n| !n.is_empty());
+            let poster = d.poster.as_deref();
+            let background = d.background.as_deref();
+            if name.is_none() && poster.is_none() && background.is_none() {
+                continue;
             }
-            empty
+            by_id
+                .entry(d.id.as_str())
+                .and_modify(|slot| {
+                    if slot.name.is_none() {
+                        slot.name = name;
+                    }
+                    if slot.poster.is_none() {
+                        slot.poster = poster;
+                    }
+                    if slot.background.is_none() {
+                        slot.background = background;
+                    }
+                })
+                .or_insert(DisplayRef { name, poster, background });
+        }
+        if by_id.is_empty() {
+            return false;
         }
         let mut changed = false;
-        for d in found {
-            if let Some(i) = self.library.get_mut(&d.id) {
+        for (id, d) in &by_id {
+            if let Some(i) = self.library.get_mut(*id) {
                 if i.name.is_empty() {
-                    if let Some(name) = d.name.as_ref().filter(|n| !n.is_empty()) {
-                        i.name = name.clone();
+                    if let Some(name) = d.name {
+                        i.name = name.to_owned();
                         changed = true;
                     }
                 }
-                changed |= set(&mut i.poster, &d.poster);
+                if i.poster.is_none() {
+                    if let Some(poster) = d.poster {
+                        i.poster = Some(poster.to_owned());
+                        changed = true;
+                    }
+                }
             }
-            for p in self.progress.values_mut().filter(|p| p.meta_id == d.id) {
+        }
+        for p in self.progress.values_mut() {
+            if let Some(d) = by_id.get(p.meta_id.as_str()) {
                 if p.name.is_empty() {
-                    if let Some(name) = d.name.as_ref().filter(|n| !n.is_empty()) {
-                        p.name = name.clone();
+                    if let Some(name) = d.name {
+                        p.name = name.to_owned();
                         changed = true;
                     }
                 }
-                changed |= set(&mut p.poster, &d.poster);
-                changed |= set(&mut p.background, &d.background);
+                if p.poster.is_none() {
+                    if let Some(poster) = d.poster {
+                        p.poster = Some(poster.to_owned());
+                        changed = true;
+                    }
+                }
+                if p.background.is_none() {
+                    if let Some(bg) = d.background {
+                        p.background = Some(bg.to_owned());
+                        changed = true;
+                    }
+                }
             }
         }
         changed
@@ -139,5 +183,25 @@ mod tests {
             s.changes_since(31).progress.iter().all(|p| p.meta_id == "tt3") && s.changes_since(11).library.is_empty()
         );
         assert!(!s.fill_display(vec![Display { id: "tt2".into(), name: Some("Again".into()), ..Default::default() }]));
+    }
+
+    #[test]
+    fn duplicate_display_entries_keep_first_non_empty_field() {
+        let mut s = Space::default();
+        bare(&mut s);
+        let found = vec![
+            Display { id: "tt2".into(), name: Some("First".into()), poster: None, background: None },
+            Display {
+                id: "tt2".into(),
+                name: Some("Second".into()),
+                poster: Some("p2".into()),
+                background: Some("b2".into()),
+            },
+        ];
+        assert!(s.fill_display(found));
+        let two = &s.progress["tt2:1:1"];
+        assert_eq!(two.name, "First");
+        assert_eq!(two.poster.as_deref(), Some("p2"));
+        assert_eq!(two.background.as_deref(), Some("b2"));
     }
 }

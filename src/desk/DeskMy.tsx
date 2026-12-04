@@ -1,7 +1,6 @@
-import { useRef, useState, type ReactNode } from "react";
+import { memo, Suspense, useCallback, useMemo, useRef, useState, type ReactNode } from "react";
 import { Avatar } from "../components/Avatar";
 import { Img } from "../components/Img";
-import { ImportPlaylistDialog } from "../components/library/ImportPlaylist";
 import type { EmptyArtName } from "../components/ui/EmptyArt";
 import { EmptyScene } from "../components/ui/EmptyScene";
 import { Selectable, SelectButton, TrashFlow, useSelection } from "../components/library/Trash";
@@ -11,19 +10,21 @@ import { progressFraction, progressItem } from "../lib/catalog";
 import { createPlaylist, deletePlaylists, MAX_PLAYLISTS, useDownloads, usePlaylists, useUpNextContinueWatching } from "../lib/library";
 import { useLibrary, useWatchHistory } from "../lib/net";
 import { useNavigation } from "../lib/router";
-import { cardArtUrl } from "../lib/ui";
+import { cardArtUrl, lazyNamed } from "../lib/ui";
 import { IconChevronRight, IconDownload, IconPlus } from "../phone/icons";
 import { TopBar } from "./Bar";
 import type { Chrome } from "./Nav";
 import { openProfiles } from "./Profiles";
 import { ContinueRow, Poster, Row } from "./Rows";
 
+const ImportPlaylistDialog = lazyNamed(() => import("../components/library/ImportPlaylist"), "ImportPlaylistDialog");
+
 /**
  * My Polarity, as Netflix's iPad app has My Netflix: the profile's picture and name in the bar (a click opens
  * Profiles), Downloads as a card across the page, then My List, Continue Watching, what you've watched and your
  * playlists, each with Netflix's quiet box and one button while it's empty.
  */
-export function DeskMy({ chrome }: { chrome: Chrome }) {
+export const DeskMy = memo(function DeskMy({ chrome }: { chrome: Chrome }) {
   const scroller = useRef<HTMLDivElement>(null);
   const account = useAccount();
   const me = account.status !== "guest" ? account.profile : null;
@@ -33,9 +34,19 @@ export function DeskMy({ chrome }: { chrome: Chrome }) {
   const playlists = usePlaylists();
   const watching = useUpNextContinueWatching();
   const [importing, setImporting] = useState(false);
+  const [everImported, setEverImported] = useState(false);
+  if (importing && !everImported) setEverImported(true);
   // Playlists picked to delete (components/library/Trash.tsx); the row is where their tiles are found.
-  const selection = useSelection(playlists.map((p) => p.id));
+  const playlistIds = useMemo(() => playlists.map((p) => p.id), [playlists]);
+  const selection = useSelection(playlistIds);
   const playlistRow = useRef<HTMLDivElement>(null);
+  const watchedItems = useMemo(
+    () => (history ? history.slice(0, 30).map((p) => ({ p, item: progressItem(p), fraction: progressFraction(p) })) : null),
+    [history],
+  );
+  const openSaved = useCallback(() => navigate({ name: "library-collection", view: "saved" }), [navigate]);
+  const openWatched = useCallback(() => navigate({ name: "library-collection", view: "watched" }), [navigate]);
+  const openPlaylists = useCallback(() => navigate({ name: "library-collection", view: "playlists" }), [navigate]);
   const profile = (
     <button type="button" className="dk-my-profile" aria-label="Profiles" onClick={openProfiles}>
       <Avatar id={me?.avatar ?? "guest"} className="dk-my-avatar" />
@@ -53,7 +64,7 @@ export function DeskMy({ chrome }: { chrome: Chrome }) {
         <div className="dk-rows">
           {watching.length > 0 && <ContinueRow />}
           {saved?.length ? (
-            <Row title="My List" count={saved.length} onMore={() => navigate({ name: "library-collection", view: "saved" })}>
+            <Row title="My List" count={saved.length} onMore={openSaved}>
               {saved.slice(0, 30).map((item) => (
                 <Poster key={item.id} item={item} />
               ))}
@@ -65,10 +76,10 @@ export function DeskMy({ chrome }: { chrome: Chrome }) {
               </Empty>
             )
           )}
-          {history?.length ? (
-            <Row title="Watched" count={history.length} onMore={() => navigate({ name: "library-collection", view: "watched" })}>
-              {history.slice(0, 30).map((p) => (
-                <Poster key={p.metaId} item={progressItem(p)} entry={p} progress={progressFraction(p)} />
+          {watchedItems?.length ? (
+            <Row title="Watched" count={history?.length ?? watchedItems.length} onMore={openWatched}>
+              {watchedItems.map(({ p, item, fraction }) => (
+                <Poster key={p.metaId} item={item} entry={p} progress={fraction} />
               ))}
             </Row>
           ) : (
@@ -83,7 +94,7 @@ export function DeskMy({ chrome }: { chrome: Chrome }) {
               <Row
                 title="Playlists"
                 count={playlists.length}
-                onMore={() => navigate({ name: "library-collection", view: "playlists" })}
+                onMore={openPlaylists}
                 action={<SelectButton selection={selection} className="dk-text-btn" />}
               >
                 {playlists.map((p) => (
@@ -133,10 +144,14 @@ export function DeskMy({ chrome }: { chrome: Chrome }) {
           )}
         </div>
       </div>
-      <ImportPlaylistDialog open={importing} onClose={() => setImporting(false)} onCreated={(id) => navigate({ name: "playlist", id })} />
+      {everImported && (
+        <Suspense fallback={null}>
+          <ImportPlaylistDialog open={importing} onClose={() => setImporting(false)} onCreated={(id) => navigate({ name: "playlist", id })} />
+        </Suspense>
+      )}
     </div>
   );
-}
+});
 
 function newPlaylist(navigate: ReturnType<typeof useNavigation>["navigate"]) {
   const made = createPlaylist("New Playlist");
@@ -175,7 +190,7 @@ function Empty({
 }
 
 /** Netflix's Downloads card: always there, saying what's coming down when something is. */
-function DownloadsCard() {
+const DownloadsCard = memo(function DownloadsCard() {
   const { data: downloads } = useDownloads();
   const { navigate } = useNavigation();
   const all = downloads ?? [];
@@ -202,7 +217,7 @@ function DownloadsCard() {
           <>
             <small>{active.length === 1 ? `Downloading ${first.name}` : `Downloading ${active.length} titles`} · {total ? `${Math.round(fraction * 100)}%` : "Starting…"}</small>
             <span className="dk-my-dl-bar">
-              <i style={{ width: `${Math.round(fraction * 100)}%` }} />
+              <i style={{ transform: `scaleX(${fraction.toFixed(4)})` }} />
             </span>
           </>
         ) : (
@@ -212,4 +227,4 @@ function DownloadsCard() {
       <IconChevronRight size={22} />
     </button>
   );
-}
+});

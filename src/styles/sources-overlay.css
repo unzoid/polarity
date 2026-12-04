@@ -1,20 +1,20 @@
 /* SourcesOverlay (src/phone/SourcesOverlay.tsx) — shared by Phone and Desk title dialogs, loaded on demand. */
-@keyframes ph-fade-in {
+/* Namespaced opacity-only keyframes so we never collide with phone.css `ph-fade-in`/`ph-fade-out`
+   and never animate `transform: scale()` on a full-viewport `backdrop-filter` surface. */
+@keyframes ph-src-fade-in {
   from {
     opacity: 0;
-    transform: scale(0.985);
   }
 }
-@keyframes ph-fade-out {
+@keyframes ph-src-fade-out {
   to {
     opacity: 0;
-    transform: scale(0.985);
   }
 }
 @keyframes ph-close-in {
   from {
     opacity: 0;
-    transform: translateX(-50%) scale(0.9);
+    transform: translateX(-50%) scale(0.92);
   }
 }
 .ph-list-close {
@@ -55,14 +55,14 @@
   inset: 0;
   display: flex;
   flex-direction: column;
-  background: rgb(0 0 0 / 0.78);
-  -webkit-backdrop-filter: blur(22px);
-  backdrop-filter: blur(22px);
+  background: rgb(0 0 0 / 0.82);
+  -webkit-backdrop-filter: blur(14px);
+  backdrop-filter: blur(14px);
   color: var(--text);
-  animation: ph-fade-in 220ms cubic-bezier(0.23, 1, 0.32, 1) both;
+  animation: ph-src-fade-in 150ms cubic-bezier(0.23, 1, 0.32, 1) both;
 }
 .ph-sources-overlay[data-leaving] {
-  animation: ph-fade-out 170ms cubic-bezier(0.23, 1, 0.32, 1) both;
+  animation: ph-src-fade-out 105ms cubic-bezier(0.23, 1, 0.32, 1) both;
   pointer-events: none;
 }
 @media (prefers-reduced-transparency: reduce) {
@@ -127,19 +127,16 @@
   opacity: 0.5;
 }
 
-/* Filter bar: smooth grid-row glide when sources arrive so the list never jumps abruptly. */
+/* Filter bar: compositor-only opacity reveal when sources arrive (avoids per-frame grid-template-rows reflow). */
 .ph-src-controls-slot {
-  display: grid;
-  grid-template-rows: 0fr;
+  display: none;
   width: 100%;
   opacity: 0;
-  transition:
-    grid-template-rows 220ms var(--ease-out),
-    opacity 180ms var(--ease-out);
 }
 .ph-src-controls-slot[data-shown] {
-  grid-template-rows: 1fr;
+  display: block;
   opacity: 1;
+  animation: ph-src-fade-in 160ms var(--ease-out) both;
 }
 .ph-src-controls-inner {
   overflow: hidden;
@@ -295,7 +292,7 @@
   transform: scale(0.96);
 }
 
-/* Scrollable body: feathered top and bottom fade behind the floating close circle. */
+/* Scrollable body: avoids per-frame scrolling mask-image inside a backdrop-filter surface. */
 .ph-src-scroll {
   flex: 1;
   min-height: 0;
@@ -304,9 +301,6 @@
   overscroll-behavior: contain;
   -webkit-overflow-scrolling: touch;
   padding: 16px 20px calc(var(--safe-bottom) + 124px);
-  -webkit-mask-image: linear-gradient(to bottom, transparent 0, #000 20px, #000 calc(100% - 116px), transparent 100%);
-  mask-image: linear-gradient(to bottom, transparent 0, #000 20px, #000 calc(100% - 116px), transparent 100%);
-  animation: ph-src-rise 0.24s var(--ease-out) both;
 }
 .ph-src-list {
   display: flex;
@@ -315,7 +309,7 @@
   width: 100%;
   max-width: 440px;
   margin: 0 auto;
-  animation: ph-src-rise 200ms cubic-bezier(0.23, 1, 0.32, 1) both;
+  animation: ph-src-rise 170ms cubic-bezier(0.23, 1, 0.32, 1) both;
 }
 .ph-src-kicker {
   margin: 20px 0 6px;
@@ -350,6 +344,7 @@
   box-shadow: none;
   text-align: left;
   cursor: pointer;
+  contain: layout style;
   transition: opacity 140ms var(--ease-out), transform 140ms var(--ease-out);
 }
 /* Whisper-quiet divider between consecutive rows in the same section â€” never a card box. */
@@ -822,24 +817,19 @@
   }
   .ph-src-scroll {
     padding-bottom: calc(var(--safe-bottom) + 84px);
-    -webkit-mask-image: linear-gradient(to bottom, transparent 0, #000 18px, #000 calc(100% - 76px), transparent 100%);
-    mask-image: linear-gradient(to bottom, transparent 0, #000 18px, #000 calc(100% - 76px), transparent 100%);
   }
 }
 
 @media (prefers-reduced-motion: reduce) {
   .ph-sources-overlay,
   .ph-sources-overlay[data-leaving] {
-    animation-duration: 140ms;
-    transform: none;
+    animation: none;
   }
   .ph-src-head,
   .ph-src-scroll,
   .ph-src-list,
-  .ph-list-close {
+  .ph-list-close,
+  .ph-src-controls-slot[data-shown] {
     animation: none;
-  }
-  .ph-src-controls-slot {
-    transition: opacity 140ms var(--ease-out);
   }
 }

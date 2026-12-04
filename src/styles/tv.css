@@ -53,6 +53,11 @@
 .tv-page {
   position: absolute;
   inset: 0;
+  contain: layout style;
+}
+.tv [data-nav-rail],
+.tv [data-nav-scroll] {
+  scroll-behavior: auto;
 }
 .tv-page[data-active="false"] {
   visibility: hidden;
@@ -449,7 +454,28 @@
 }
 .tv-rail {
   padding-top: 0.5rem;
+  contain: layout style;
   transition: opacity var(--dur-fast) var(--ease-std);
+}
+.tv-browse[data-layout="stage"] .tv-rail {
+  content-visibility: auto;
+  contain-intrinsic-block-size: auto 21rem;
+}
+/* Deferred/offscreen skeleton rails stay static so off-screen shelves spawn zero GPU shimmer layers. */
+.tv [data-offscreen] .skeleton,
+.tv [data-offscreen] .skeleton::after,
+.tv-card-skeleton[data-idle] .skeleton,
+.tv-card-skeleton[data-idle] .skeleton::after {
+  animation: none !important;
+  transform: none !important;
+}
+.tv [data-offscreen] .skeleton::after,
+.tv-card-skeleton[data-idle] .skeleton::after {
+  display: none;
+}
+.tv-rail-spacer {
+  flex: none;
+  pointer-events: none;
 }
 /* Rows you're not on step back. */
 .tv-rails:focus-within .tv-rail:not(:focus-within),
@@ -526,12 +552,14 @@
   aspect-ratio: 16 / 9;
 }
 /* Neighbours step aside so the lifted card and its ring never sit on them.
-   A card whose options menu is open stays lifted, though focus is in the menu. */
+   A card whose options menu is open stays lifted, though focus is in the menu.
+   O(1) sibling matching: inside a focused rail, cards default to stepping left,
+   the focused card lifts on top, and trailing siblings (~ .tv-card) step right. */
+:where(.tv-rail-track:focus-within, .tv-rail[data-menu-rail] .tv-rail-track) > .tv-card {
+  transform: translateX(calc(var(--tv-card-reach) * -1));
+}
 .tv-rail-track .tv-card:is(:focus, [data-menu-open]) ~ .tv-card {
   transform: translateX(var(--tv-card-reach));
-}
-.tv-rail-track .tv-card:has(~ .tv-card:is(:focus, [data-menu-open])) {
-  transform: translateX(calc(var(--tv-card-reach) * -1));
 }
 .tv-card-frame {
   position: absolute;
@@ -628,7 +656,7 @@
 }
 /* A held direction (tv/held.ts): focus moves faster than the lift and the ring
    can finish, so they jump with it instead and the ring is always whole. */
-:root[data-nav-held] :is(.tv-card, .tv-rail, .tv-key, .tv-pill, .tv-nav-tab, .tv-season, .tv-episode-main, .tv-settings-row, .tv-card-menu-item, .menu-item, .menu-roomy-item),
+:root[data-nav-held] :is(.tv-card, .tv-rail, .tv-key, .tv-pill, .tv-nav-tab, .tv-season, .tv-episode-main, .tv-settings-row, .tv-card-menu-item, .menu-item, .menu-roomy-item, .tv-cal-item, .tv-dl-card, .tv-dl-ep),
 :root[data-nav-held] .tv-card::before,
 :root[data-nav-held] .tv-card::after,
 :root[data-nav-held] .tv-card-frame::after,
@@ -636,6 +664,8 @@
 :root[data-nav-held] .tv-card-menu-item::before,
 :root[data-nav-held] .menu-item::before,
 :root[data-nav-held] .menu-roomy-item::before,
+:root[data-nav-held] .tv-cal-art::after,
+:root[data-nav-held] .tv-dl-card-art::after,
 :root[data-nav-held] .tv .person-photo {
   transition-duration: 0ms;
 }
@@ -665,9 +695,7 @@
   max-width: calc(100% - 1.2rem);
   padding: 0.2rem 0.6rem;
   border-radius: var(--r-pill);
-  background: rgb(0 0 0 / 0.6);
-  -webkit-backdrop-filter: blur(8px);
-  backdrop-filter: blur(8px);
+  background: rgb(0 0 0 / 0.78);
   font-size: 0.85rem;
   font-weight: 600;
   white-space: nowrap;
@@ -744,38 +772,35 @@
   --tv-card-w: var(--shelf-w);
   --tv-card-reach: calc(var(--shelf-wide) - var(--shelf-w) + var(--tv-ring-gap) + var(--tv-ring));
   aspect-ratio: 2 / 3;
-}
-.tv-browse[data-layout="shelves"] .tv-card:is(:focus, [data-menu-open]),
-.tv-browse[data-layout="shelves"] .tv-rail-track .tv-card:has(~ .tv-card:is(:focus, [data-menu-open])) {
   transform: none;
 }
 .tv-browse[data-layout="shelves"] .tv-card-frame {
   right: auto;
-  width: 100%;
-  transition: width var(--dur-base) var(--ease-out);
+  width: var(--shelf-wide);
+  clip-path: inset(0 calc(var(--shelf-wide) - var(--shelf-w)) 0 0 round var(--tv-radius));
+  pointer-events: none;
+  transition: clip-path var(--dur-base) var(--ease-out);
 }
 .tv-browse[data-layout="shelves"] .tv-card::before {
   right: auto;
-  width: 100%;
+  width: var(--shelf-wide);
+  transform-origin: left center;
+  transform: scaleX(0.375);
   transition:
-    width var(--dur-base) var(--ease-out),
+    transform var(--dur-base) var(--ease-out),
     opacity var(--dur-base) var(--ease-out);
 }
 .tv-browse[data-layout="shelves"] .tv-card::after {
   right: auto;
-  width: calc(100% + 2 * var(--tv-ring-gap));
-  transition:
-    width var(--dur-base) var(--ease-out),
-    opacity var(--dur-fast) var(--ease-std);
+  width: calc(var(--shelf-wide) + 2 * var(--tv-ring-gap));
+  transition: opacity var(--dur-base) var(--ease-out);
 }
 .tv-browse[data-layout="shelves"] .tv-card:is(:focus, [data-menu-open]) .tv-card-frame {
-  width: var(--shelf-wide);
+  clip-path: inset(0 0 0 0 round var(--tv-radius));
+  pointer-events: auto;
 }
 .tv-browse[data-layout="shelves"] .tv-card:is(:focus, [data-menu-open])::before {
-  width: var(--shelf-wide);
-}
-.tv-browse[data-layout="shelves"] .tv-card:is(:focus, [data-menu-open])::after {
-  width: calc(var(--shelf-wide) + 2 * var(--tv-ring-gap));
+  transform: scaleX(1);
 }
 /* The poster keeps its own width while the frame opens out past it. */
 .tv-browse[data-layout="shelves"] .tv-card-frame > .tv-card-img {
@@ -798,14 +823,14 @@
 /* The focused title's details, under its row (after the cards, though first in the markup). */
 .tv-shelf-info {
   order: 1;
-  /* The same height whatever the title, so the rows under it don't shift as focus moves along. */
-  min-height: 6.2rem;
+  /* Fixed height in flow so switching rows never toggles display:none or shifts row Y coordinates. */
+  height: 6.2rem;
+  overflow: hidden;
   max-width: min(56rem, 62vw);
   margin: 0 var(--tv-gutter) 1.25rem;
-}
-/* Arrange's pills are settings, not titles: no details under them (an empty block left a gap the Library opened on). */
-.tv-rail:has(.tv-arrange-pill) .tv-shelf-info {
-  display: none;
+  opacity: 0;
+  visibility: hidden;
+  transition: opacity var(--dur-fast) var(--ease-std);
 }
 .tv-shelf-info-body {
   display: flex;
@@ -826,10 +851,11 @@
   text-wrap: pretty;
 }
 /* Only the row you're on shows its details (a card whose menu is open still counts); before focus reaches
-   the rows, the first row shows its first title's. */
-.tv-browse[data-layout="shelves"] .tv-rails:is(:focus-within, :has([data-menu-open])) .tv-rail:not(:focus-within, :has([data-menu-open])) .tv-shelf-info,
-.tv-browse[data-layout="shelves"] .tv-rails:not(:focus-within, :has([data-menu-open])) [data-row]:has(.tv-rail) ~ [data-row] .tv-shelf-info {
-  display: none;
+   the rows, the first title row shows its first title's. */
+.tv-browse[data-layout="shelves"] .tv-rail:is(:focus-within, [data-menu-rail]) .tv-shelf-info,
+.tv-browse[data-layout="shelves"] .tv-rails:not(:focus-within, [data-menu-rails]) [data-first-shelf] .tv-shelf-info {
+  opacity: 1;
+  visibility: visible;
 }
 
 /* --- Search ------------------------------------------------------------------------ */
@@ -1026,6 +1052,68 @@
 }
 .tv-search-results .tv-empty {
   padding: 1rem;
+}
+/* Smart Search v2 TV quick modifier chips, signals, and vibe prompt cards */
+.tv-quick-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.45rem;
+  margin-top: 0.85rem;
+}
+.tv-quick-chip,
+.tv-signal-chip {
+  padding: 0.42rem 0.85rem;
+  border-radius: 999px;
+  border: 1px solid var(--fill-1);
+  background: var(--fill-2);
+  color: var(--text);
+  font-size: 0.9rem;
+  font-weight: 600;
+  transition: background-color var(--dur-fast) var(--ease-std), transform var(--dur-fast) var(--ease-std);
+}
+.tv-quick-chip:focus,
+.tv-signal-chip:focus {
+  outline: none;
+  background: var(--pill-light);
+  color: var(--text-on-light);
+  transform: scale(1.05);
+}
+.tv-search-signals,
+.tv-search-banner {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.55rem;
+  margin: 0 1rem 0.9rem;
+  color: var(--text-2);
+}
+.tv-signal-chip[data-kind="exclude"] {
+  border-color: rgb(239 68 68 / 0.45);
+}
+.tv-signal-chip[data-kind="pivot"],
+.tv-signal-chip[data-kind="tone"] {
+  border-color: color-mix(in srgb, var(--accent, #5e5ce6) 55%, transparent);
+}
+.tv-vibe-card {
+  --tv-card-w: min(16vw, 28vh);
+  aspect-ratio: 16 / 7;
+  display: grid;
+  place-items: center start;
+  padding: 0.8rem 1.1rem;
+  border-radius: var(--radius-card);
+  background: var(--fill-2);
+  box-shadow: inset 0 0 0 1px var(--fill-1);
+  color: var(--text);
+  text-align: left;
+}
+.tv-vibe-card:focus {
+  background: var(--pill-light);
+  color: var(--text-on-light);
+}
+.tv-vibe-card-text {
+  font-size: 0.98rem;
+  font-weight: 600;
+  line-height: 1.25;
 }
 /* Genre tiles: cards (same lift and ring) carrying a name on a tinted wash. */
 .tv-card[data-shape="genre"] {
@@ -1337,9 +1425,9 @@
   position: absolute;
   inset: 0;
   z-index: 5;
-  background: color-mix(in srgb, var(--tone-sunk) 86%, transparent);
-  -webkit-backdrop-filter: blur(32px) saturate(140%);
-  backdrop-filter: blur(32px) saturate(140%);
+  background: color-mix(in srgb, var(--tone-sunk) 92%, transparent);
+  -webkit-backdrop-filter: blur(16px) saturate(120%);
+  backdrop-filter: blur(16px) saturate(120%);
   animation: tv-panel-in 280ms var(--ease-out);
 }
 .tv-panel-slot[data-leaving] .tv-panel {
@@ -1526,6 +1614,7 @@
   display: flex;
   align-items: center;
   gap: 0.75rem;
+  contain: layout style;
 }
 .tv-episode-main {
   --outer-r: 1.25rem;
@@ -1739,9 +1828,7 @@
 .tv .person-photo {
   width: 7.5rem;
   height: 7.5rem;
-  transition:
-    transform var(--dur-base) var(--ease-out),
-    box-shadow var(--dur-fast) var(--ease-std);
+  transition: transform var(--dur-base) var(--ease-out);
 }
 .tv .person-open:focus {
   outline: none;
@@ -2001,9 +2088,7 @@
 }
 .tv .episode-rail-still {
   border-radius: var(--tv-radius);
-  transition:
-    transform var(--dur-base) var(--ease-out),
-    box-shadow var(--dur-base) var(--ease-out);
+  transition: transform var(--dur-base) var(--ease-out);
 }
 .tv .episode-rail-card[aria-current] .episode-rail-still {
   box-shadow: none;
@@ -2293,9 +2378,9 @@
   flex-direction: column;
   gap: 2rem;
   padding: 4rem 2rem;
-  background: color-mix(in srgb, var(--tone-2) 94%, transparent);
-  -webkit-backdrop-filter: blur(32px) saturate(140%);
-  backdrop-filter: blur(32px) saturate(140%);
+  background: color-mix(in srgb, var(--tone-2) 96%, transparent);
+  -webkit-backdrop-filter: blur(16px) saturate(120%);
+  backdrop-filter: blur(16px) saturate(120%);
   box-shadow: 1px 0 0 var(--hairline);
   animation: tv-menu-in 240ms var(--ease-drawer);
 }
@@ -2615,9 +2700,8 @@
   gap: 1.25rem;
   padding: 0.45rem 1rem;
   border-radius: var(--r-pill);
-  background: var(--scrim-2);
-  -webkit-backdrop-filter: blur(16px);
-  backdrop-filter: blur(16px);
+  background: rgb(12 12 16 / 0.88);
+  box-shadow: 0 0 0 1px rgb(255 255 255 / 0.08);
   font-size: 0.8rem;
   font-weight: 600;
   color: var(--text-2);
@@ -2664,9 +2748,7 @@
   height: var(--pill-h);
   padding: 0 calc(var(--pill-px) + var(--pill) * var(--pill-curve)) 0 calc((var(--pill-h) - var(--pill-icon)) / 2);
   border-radius: var(--pill);
-  background: rgb(0 0 0 / 0.55);
-  -webkit-backdrop-filter: blur(16px);
-  backdrop-filter: blur(16px);
+  background: rgb(12 12 16 / 0.88);
   box-shadow: 0 0 0 1px var(--glass-edge);
   font-size: 0.9rem;
   font-weight: 600;
@@ -2727,8 +2809,9 @@
   }
   .tv-card:is(:focus, [data-menu-open]),
   .tv-card:focus:active,
+  .tv-rail-track:focus-within > .tv-card,
+  .tv-rail[data-menu-rail] .tv-rail-track > .tv-card,
   .tv-rail-track .tv-card:is(:focus, [data-menu-open]) ~ .tv-card,
-  .tv-rail-track .tv-card:has(~ .tv-card:is(:focus, [data-menu-open])),
   .tv .person-open:focus .person-photo,
   .tv-pill:focus,
   .tv-key:focus,
@@ -2982,20 +3065,27 @@
   display: block;
   aspect-ratio: 16 / 9;
   margin-bottom: 0.35rem;
-  overflow: hidden;
   border-radius: var(--tv-radius);
   background: var(--fill-2);
-  transition: box-shadow var(--dur-fast) var(--ease-std);
 }
 .tv-cal-art img {
   width: 100%;
   height: 100%;
   object-fit: cover;
+  border-radius: inherit;
 }
-.tv-cal-item:focus .tv-cal-art {
-  box-shadow:
-    0 0 0 var(--tv-ring-gap) var(--bg, #000),
-    0 0 0 calc(var(--tv-ring-gap) + var(--tv-ring)) #fff;
+.tv-cal-art::after {
+  content: "";
+  position: absolute;
+  inset: calc(var(--tv-ring-gap) * -1);
+  border-radius: calc(var(--tv-radius) + var(--tv-ring-gap));
+  box-shadow: 0 0 0 var(--tv-ring) #fff;
+  opacity: 0;
+  transition: opacity var(--dur-fast) var(--ease-std);
+  pointer-events: none;
+}
+.tv-cal-item:focus .tv-cal-art::after {
+  opacity: 1;
 }
 .tv-cal-item:focus {
   transform: scale(1.03);
@@ -3405,20 +3495,28 @@
   display: block;
   aspect-ratio: 16 / 9;
   margin-bottom: 0.5rem;
-  overflow: hidden;
   border-radius: var(--tv-radius);
   background: var(--fill-2);
-  transition: box-shadow var(--dur-fast) var(--ease-std);
 }
-.tv-dl-card-art img {
+.tv-dl-card-art img,
+.tv-dl-card-art .still-placeholder {
   width: 100%;
   height: 100%;
   object-fit: cover;
+  border-radius: inherit;
 }
-.tv-dl-card:focus .tv-dl-card-art {
-  box-shadow:
-    0 0 0 var(--tv-ring-gap) var(--bg, #000),
-    0 0 0 calc(var(--tv-ring-gap) + var(--tv-ring)) #fff;
+.tv-dl-card-art::after {
+  content: "";
+  position: absolute;
+  inset: calc(var(--tv-ring-gap) * -1);
+  border-radius: calc(var(--tv-radius) + var(--tv-ring-gap));
+  box-shadow: 0 0 0 var(--tv-ring) #fff;
+  opacity: 0;
+  transition: opacity var(--dur-fast) var(--ease-std);
+  pointer-events: none;
+}
+.tv-dl-card:focus .tv-dl-card-art::after {
+  opacity: 1;
 }
 .tv-dl-card[data-state="paused"] .tv-dl-card-art img,
 .tv-dl-card[data-state="failed"] .tv-dl-card-art img {
@@ -3451,6 +3549,8 @@
   right: 0;
   bottom: 0;
   height: 0.3rem;
+  overflow: hidden;
+  border-radius: 0 0 var(--tv-radius) var(--tv-radius);
   background: rgb(255 255 255 / 0.25);
 }
 .tv-dl-card-name,
@@ -3544,9 +3644,8 @@
   width: min(60rem, 100%);
   padding: 0.75rem;
   border-radius: calc(var(--tv-radius) * 1.4);
-  background: rgb(20 20 20 / 0.55);
-  -webkit-backdrop-filter: blur(20px);
-  backdrop-filter: blur(20px);
+  background: rgb(20 20 24 / 0.84);
+  contain: layout style;
   text-align: left;
   transition:
     background-color var(--dur-fast) var(--ease-std),

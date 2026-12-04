@@ -1,4 +1,4 @@
-import { useMemo, useRef, useState } from "react";
+import { memo, useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type RefObject } from "react";
 import { Calendar, ChevronLeft, ChevronRight } from "../components/icons";
 import { Img } from "../components/Img";
 import { Spinner } from "../components/Spinner";
@@ -28,6 +28,31 @@ function weekRange(days: number[]) {
 const WEEK = 7 * 86_400_000;
 const aired = (v: { released?: string }) => !!v.released && Date.parse(v.released) <= Date.now();
 
+interface FocusStore<T> {
+  get: () => T;
+  set: (next: T) => void;
+  subscribe: (fn: () => void) => () => void;
+}
+
+function createFocusStore<T>(initial: T): FocusStore<T> {
+  let value = initial;
+  const listeners = new Set<() => void>();
+  return {
+    get: () => value,
+    set: (next: T) => {
+      if (Object.is(value, next)) return;
+      value = next;
+      listeners.forEach((l) => l());
+    },
+    subscribe: (fn: () => void) => {
+      listeners.add(fn);
+      return () => {
+        listeners.delete(fn);
+      };
+    },
+  };
+}
+
 /**
  * The Calendar in TV mode: a week at a time, a column per day like a TV guide,
  * today marked. The focused episode is told about along the bottom. The week
@@ -39,12 +64,25 @@ export function TvCalendar() {
   const thisWeekStart = weekStart(Date.now());
   const [offset, setOffset] = useState(0);
   const start = weekStart(Date.now(), offset);
-  const days = weekDays(start);
-  const [focused, setFocused] = useState<CalendarEntry | null>(null);
+  const days = useMemo(() => weekDays(start), [start]);
+  const focusStore = useRef<FocusStore<CalendarEntry | null>>(undefined);
+  if (!focusStore.current) focusStore.current = createFocusStore<CalendarEntry | null>(null);
   const [picking, setPicking] = useState(false);
   const grid = useRef<HTMLDivElement>(null);
   const chooser = useRef<HTMLButtonElement>(null);
+  const cancelFocus = useRef<(() => void) | undefined>(undefined);
   const { navigate } = useNavigation();
+
+  useEffect(() => () => cancelFocus.current?.(), []);
+
+  const openShow = useCallback(
+    (show: CalendarEntry["show"]) => navigate({ name: "detail", type: "series", id: show.id, preview: show }),
+    [navigate],
+  );
+  const onFocusEntry = useCallback((entry: CalendarEntry) => focusStore.current!.set(entry), []);
+
+  const todayIndex = useMemo(() => days.findIndex((d) => dayLabel(d).today), [days]);
+  const firstWithEpisodes = useMemo(() => days.findIndex((d) => byDate.has(d)), [days, byDate]);
 
   if (!loading && !entries.length) {
     return (
@@ -66,14 +104,20 @@ export function TvCalendar() {
    */
   const show = (to: number, land: boolean) => {
     setOffset(Math.round((to - thisWeekStart) / WEEK));
-    setFocused(null);
+    focusStore.current!.set(null);
     if (!land) return;
-    if (hasEpisodes(to)) requestAnimationFrame(() => focusWhenReady(grid.current));
-    else requestAnimationFrame(() => chooser.current?.focus());
+    cancelFocus.current?.();
+    if (hasEpisodes(to)) {
+      const raf = requestAnimationFrame(() => {
+        cancelFocus.current = focusWhenReady(grid.current);
+      });
+      cancelFocus.current = () => cancelAnimationFrame(raf);
+    } else {
+      const raf = requestAnimationFrame(() => chooser.current?.focus());
+      cancelFocus.current = () => cancelAnimationFrame(raf);
+    }
   };
   const thisWeek = offset === 0;
-  const todayIndex = days.findIndex((d) => dayLabel(d).today);
-  const firstWithEpisodes = days.findIndex((d) => byDate.has(d));
   const empty = !loading && firstWithEpisodes < 0;
 
   return (
@@ -105,60 +149,18 @@ export function TvCalendar() {
         </div>
       </header>
 
-      <div className="tv-cal-grid" ref={grid} data-nav-scroll="center" data-nav-memory>
-        {days.map((day, i) => {
-          const label = dayLabel(day);
-          const items = byDate.get(day) ?? [];
-          return (
-            <section key={day} className="tv-cal-day" data-past={label.past} data-today={label.today} aria-label={longDay.format(day)}>
-              <h2 className="tv-cal-date">
-                <span className="tv-cal-weekday">{label.today ? "Today" : dayName.format(day)}</span>
-                <span className="tv-cal-num tabular">{dayNum.format(day)}</span>
-              </h2>
-              <div className="tv-cal-items">
-                {items.map((e, j) => (
-                  <button
-                    key={e.video.id}
-                    className="tv-cal-item"
-                    // First focus: today's first episode (or the week's first, on another week).
-                    data-nav-default={(todayIndex >= 0 && byDate.has(days[todayIndex]) ? i === todayIndex : i === firstWithEpisodes) && j === 0 ? "" : undefined}
-                    onFocus={() => setFocused(e)}
-                    onClick={() => navigate({ name: "detail", type: "series", id: e.show.id, preview: e.show })}
-                  >
-                    <span className="tv-cal-art">
-                      {/* An episode still to air has no still yet: the show's art instead. */}
-                      <Img src={aired(e.video) ? e.video.thumbnail : undefined} fallbacks={[e.show.background, e.show.poster]} alt="" />
-                      <span className="tv-cal-code tabular">
-                        S{e.video.season} E{e.video.episode}
-                      </span>
-                    </span>
-                    <span className="tv-cal-show">{e.show.name}</span>
-                    {ownEpisodeName(e.video.title) && <span className="tv-cal-title">{ownEpisodeName(e.video.title)}</span>}
-                  </button>
-                ))}
-              </div>
-            </section>
-          );
-        })}
-      </div>
+      <CalendarGrid
+        gridRef={grid}
+        days={days}
+        byDate={byDate}
+        todayIndex={todayIndex}
+        firstWithEpisodes={firstWithEpisodes}
+        onFocusEntry={onFocusEntry}
+        onOpenShow={openShow}
+      />
       {empty && <p className="tv-cal-none">No episodes of your shows this week.</p>}
 
-      <footer className="tv-cal-detail" aria-live="polite">
-        {focused ? (
-          <>
-            <span className="tv-cal-detail-kicker">
-              {dayLabel(focused.day).past ? "Aired" : "Airs"} {longDay.format(focused.day)} · S{focused.video.season} E{focused.video.episode}
-            </span>
-            <strong className="tv-cal-detail-title">
-              {focused.show.name}
-              {ownEpisodeName(focused.video.title) && <span> · {ownEpisodeName(focused.video.title)}</span>}
-            </strong>
-            {focused.video.overview && <p className="tv-cal-detail-text">{focused.video.overview}</p>}
-          </>
-        ) : (
-          <span className="tv-cal-detail-kicker">New episodes of the shows in your library and the ones you watch.</span>
-        )}
-      </footer>
+      <CalendarFooter store={focusStore.current} />
 
       {picking && (
         <TvWeekPicker
@@ -172,6 +174,91 @@ export function TvCalendar() {
         />
       )}
     </div>
+  );
+}
+
+const CalendarGrid = memo(function CalendarGrid({
+  gridRef,
+  days,
+  byDate,
+  todayIndex,
+  firstWithEpisodes,
+  onFocusEntry,
+  onOpenShow,
+}: {
+  gridRef: RefObject<HTMLDivElement | null>;
+  days: number[];
+  byDate: Map<number, CalendarEntry[]>;
+  todayIndex: number;
+  firstWithEpisodes: number;
+  onFocusEntry: (entry: CalendarEntry) => void;
+  onOpenShow: (show: CalendarEntry["show"]) => void;
+}) {
+  return (
+    <div className="tv-cal-grid" ref={gridRef} data-nav-scroll="center" data-nav-memory>
+      {days.map((day, i) => {
+        const label = dayLabel(day);
+        const items = byDate.get(day) ?? [];
+        const defaultCol = todayIndex >= 0 && byDate.has(days[todayIndex]) ? i === todayIndex : i === firstWithEpisodes;
+        return (
+          <section key={day} className="tv-cal-day" data-past={label.past} data-today={label.today} aria-label={longDay.format(day)}>
+            <h2 className="tv-cal-date">
+              <span className="tv-cal-weekday">{label.today ? "Today" : dayName.format(day)}</span>
+              <span className="tv-cal-num tabular">{dayNum.format(day)}</span>
+            </h2>
+            <div className="tv-cal-items">
+              {items.map((e, j) => {
+                const epTitle = ownEpisodeName(e.video.title);
+                return (
+                  <button
+                    key={e.video.id}
+                    className="tv-cal-item"
+                    // First focus: today's first episode (or the week's first, on another week).
+                    data-nav-default={defaultCol && j === 0 ? "" : undefined}
+                    onFocus={() => onFocusEntry(e)}
+                    onClick={() => onOpenShow(e.show)}
+                  >
+                    <span className="tv-cal-art">
+                      {/* An episode still to air has no still yet: the show's art instead. */}
+                      <Img src={aired(e.video) ? e.video.thumbnail : undefined} fallbacks={[e.show.background, e.show.poster]} alt="" />
+                      <span className="tv-cal-code tabular">
+                        S{e.video.season} E{e.video.episode}
+                      </span>
+                    </span>
+                    <span className="tv-cal-show">{e.show.name}</span>
+                    {epTitle && <span className="tv-cal-title">{epTitle}</span>}
+                  </button>
+                );
+              })}
+            </div>
+          </section>
+        );
+      })}
+    </div>
+  );
+});
+
+/** Isolated leaf footer: D-pad focus moves re-render only these 3 lines, never the 7-day grid. */
+function CalendarFooter({ store }: { store: FocusStore<CalendarEntry | null> }) {
+  const focused = useSyncExternalStore(store.subscribe, store.get, store.get);
+  const epTitle = focused ? ownEpisodeName(focused.video.title) : null;
+  return (
+    <footer className="tv-cal-detail" aria-live="polite">
+      {focused ? (
+        <>
+          <span className="tv-cal-detail-kicker">
+            {dayLabel(focused.day).past ? "Aired" : "Airs"} {longDay.format(focused.day)} · S{focused.video.season} E{focused.video.episode}
+          </span>
+          <strong className="tv-cal-detail-title">
+            {focused.show.name}
+            {epTitle && <span> · {epTitle}</span>}
+          </strong>
+          {focused.video.overview && <p className="tv-cal-detail-text">{focused.video.overview}</p>}
+        </>
+      ) : (
+        <span className="tv-cal-detail-kicker">New episodes of the shows in your library and the ones you watch.</span>
+      )}
+    </footer>
   );
 }
 

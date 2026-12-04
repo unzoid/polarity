@@ -2,30 +2,41 @@ import "../styles/detail.css";
 import "./title-family.css";
 import { Dialog, DialogClose, DialogContent, DialogTitle } from "@ui-sdk/react/dialog";
 import { Tip } from "../components/ui/Tooltip";
-import { useLayoutEffect, useRef } from "react";
+import { memo, useLayoutEffect, useRef } from "react";
 import { ErrorBoundary } from "../components/ui/ErrorBoundary";
 import type { Entry } from "../lib/router";
 import { IconBack, IconClose } from "../phone/icons";
 import { liveOrigin, type Origin } from "../phone/origin";
-import { boxFrame, contentScale, easeOutSamples, ghostFrame, lerp, lerpRect, OPEN_MS, OPEN_OMEGA, play, playSplit, ramp, reduced, samples, type Rect } from "./motion";
+import { contentScale, easeOutSamples, ghostFrame, lerpRect, play, ramp, reduced, samples, type Rect } from "./motion";
 import { AnimeView, TitleView } from "./TitleView";
 
-/** Snappy ease-out for closing the dialog back into its card slot on desktop. */
-const DESK_CLOSE_MS = 380;
-const DESK_CLOSE_TAU = 85;
-const FALLBACK_EASE = "cubic-bezier(0.32, 0.72, 0, 1)";
+/** Snappy compositor-only timings for opening and closing the dialog on desktop. */
+const DESK_OPEN_MS = 260;
+const DESK_OPEN_OMEGA = 24;
+const DESK_CLOSE_MS = 190;
+const DESK_CLOSE_TAU = 44;
+const DESK_SAMPLES = 24;
+const FALLBACK_EASE = "cubic-bezier(0.22, 1, 0.36, 1)";
+const CLOSE_EASE = "cubic-bezier(0.23, 1, 0.32, 1)";
 
 const rectOf = (el: Element): Rect => {
   const r = el.getBoundingClientRect();
   return { x: r.left, y: r.top, w: r.width, h: r.height };
 };
 
+/** Compositor-only transform moving/scaling the dialog box from `S` to `r` (no main-thread `borderRadius`). */
+function boxTransform(r: Rect, S: Rect) {
+  const sx = r.w / S.w;
+  const sy = r.h / S.h;
+  return `translate3d(${(r.x - S.x).toFixed(2)}px, ${(r.y - S.y).toFixed(2)}px, 0) scale(${sx.toFixed(5)}, ${sy.toFixed(5)})`;
+}
+
 /**
  * A run of titles in one dialog (a title, and those opened from its More Like This): the top one shows, the ones under
  * it keep their place for Back. The whole dialog sheet (backdrop, logo, and body together) expands as one unified card
  * out of the poster that opened it and contracts back into it on close, or rises cleanly when opened without an origin.
  */
-export function TitleDialog({
+export const TitleDialog = memo(function TitleDialog({
   entries,
   leaving,
   suspended = false,
@@ -54,7 +65,6 @@ export function TitleDialog({
   const ghostImg = useRef<HTMLImageElement>(null);
   const running = useRef<Animation[]>([]);
   const restRect = useRef<Rect | null>(null);
-  const restRadius = useRef<number>(28);
   const top = entries[entries.length - 1];
   const stage = () => document.querySelector<HTMLElement>(".dk-stage");
 
@@ -70,81 +80,79 @@ export function TitleDialog({
   useLayoutEffect(() => {
     const el = box.current;
     if (!el) return;
+    // Read layout strictly BEFORE any DOM attribute/style write to prevent forced synchronous layout.
+    const S = rectOf(el);
+    restRect.current = S;
     const page = stage();
     page?.setAttribute("data-recede", "");
     const cleanupRecede = () => {
       const p = stage();
       if (p && !document.querySelector(".dk-layer:not([data-leaving])")) p.removeAttribute("data-recede");
     };
-    const S = rectOf(el);
-    const dlgRadius = parseFloat(getComputedStyle(el).borderTopLeftRadius) || 28;
-    restRect.current = S;
-    restRadius.current = dlgRadius;
     if (reduced()) return cleanupRecede;
 
     const from = origin && origin.w > 0 && origin.h > 0 && S.w > 0 && S.h > 0 ? origin : undefined;
     if (from) {
-      const frames = samples(OPEN_OMEGA, OPEN_MS);
+      const frames = samples(DESK_OPEN_OMEGA, DESK_OPEN_MS, DESK_SAMPLES);
       const P: Rect = { x: from.x, y: from.y, w: from.w, h: from.h };
       track(
-        ...playSplit(
+        play(
           el,
-          frames.map(({ offset, p }) => {
-            const rad = lerp(from.radius, dlgRadius, p);
-            return { offset, ...boxFrame(lerpRect(P, S, p), S, rad, rad) };
-          }),
-          OPEN_MS,
+          frames.map(({ offset, p }) => ({
+            offset,
+            transform: boxTransform(lerpRect(P, S, p), S),
+          })),
+          DESK_OPEN_MS,
         ),
         play(
           content.current,
           frames.map(({ offset, t, p }) => ({
             offset,
-            opacity: ramp(t, 70, 220, 0, 1),
+            opacity: ramp(t, 40, 140, 0, 1),
             transform: contentScale(lerpRect(P, S, p), S),
           })),
-          OPEN_MS,
+          DESK_OPEN_MS,
         ),
         play(
           buttons.current,
           frames.map(({ offset, t, p }) => ({
             offset,
-            opacity: ramp(t, 160, 300, 0, 1),
+            opacity: ramp(t, 90, 180, 0, 1),
             transform: contentScale(lerpRect(P, S, p), S),
           })),
-          OPEN_MS,
+          DESK_OPEN_MS,
         ),
         play(
           surface.current,
-          frames.map(({ offset, t }) => ({ offset, opacity: ramp(t, 160, 300, 1, 0) })),
-          OPEN_MS,
+          frames.map(({ offset, t }) => ({ offset, opacity: ramp(t, 90, 180, 1, 0) })),
+          DESK_OPEN_MS,
         ),
         from.src
           ? play(
               ghost.current,
               frames.map(({ offset, t, p }) => ({
                 offset,
-                opacity: ramp(t, 60, 200, 1, 0),
-                filter: `blur(${ramp(t, 20, 160, 0, 10).toFixed(2)}px)`,
+                opacity: ramp(t, 35, 130, 1, 0),
                 transform: ghostFrame(lerpRect(P, S, p), S, P),
               })),
-              OPEN_MS,
+              DESK_OPEN_MS,
             )
           : undefined,
         play(
           scrim.current,
-          frames.map(({ offset, p }) => ({ offset, opacity: Math.min(1, p * 1.25) })),
-          OPEN_MS,
+          frames.map(({ offset, p }) => ({ offset, opacity: Math.min(1, p * 1.35) })),
+          DESK_OPEN_MS,
         ),
       );
     } else {
       track(
-        scrim.current?.animate([{ opacity: 0 }, { opacity: 1 }], { duration: 280, easing: "ease-out", fill: "forwards" }),
+        scrim.current?.animate([{ opacity: 0 }, { opacity: 1 }], { duration: 180, easing: "ease-out", fill: "forwards" }),
         el.animate(
           [
-            { opacity: 0, transform: "translateY(20px) scale(0.97)" },
-            { opacity: 1, transform: "translateY(0px) scale(1)" },
+            { opacity: 0, transform: "translate3d(0, 16px, 0) scale(0.97)" },
+            { opacity: 1, transform: "translate3d(0, 0, 0) scale(1)" },
           ],
-          { duration: 340, easing: FALLBACK_EASE, fill: "forwards" },
+          { duration: 220, easing: FALLBACK_EASE, fill: "forwards" },
         ),
       );
     }
@@ -170,18 +178,18 @@ export function TitleDialog({
     if (!leaving) return;
     const el = box.current;
     if (!el) return onGone();
-    // Measure current on-screen rect before cancelling any in-flight open animation so mid-flight closes stay continuous.
+    const isReduced = reduced();
+    // Perform ALL layout/style reads BEFORE any DOM write or animation cancellation to avoid forced reflows.
     const currentRect = rectOf(el);
     const currentOpacity = parseFloat(getComputedStyle(scrim.current ?? el).opacity) || 1;
+    const to = isReduced ? undefined : liveOrigin(origin);
     stop();
-    const S = restRect.current ?? rectOf(el);
-    const dlgRadius = restRadius.current || parseFloat(getComputedStyle(el).borderTopLeftRadius) || 28;
+    const S = restRect.current ?? currentRect;
     const fromRect = currentRect.w > 0 && currentRect.h > 0 ? currentRect : S;
     const page = stage();
     if (page && !document.querySelector(".dk-layer:not([data-leaving])")) page.removeAttribute("data-recede");
-    if (reduced()) return onGone();
+    if (isReduced) return onGone();
 
-    const to = liveOrigin(origin);
     const anims: (Animation | undefined)[] = [];
     if (to && to.w > 0 && to.h > 0 && S.w > 0 && S.h > 0) {
       to.el!.style.visibility = "hidden";
@@ -193,24 +201,22 @@ export function TitleDialog({
         if (to.src && ghostImg.current.src !== to.src) ghostImg.current.src = to.src;
         ghostImg.current.style.objectPosition = to.objectPosition ?? "";
       }
-      const frames = easeOutSamples(DESK_CLOSE_TAU, DESK_CLOSE_MS);
-      const startFrac = Math.min(1, Math.max(0, (fromRect.w - to.w) / Math.max(1, S.w - to.w)));
-      const fromRadius = lerp(to.radius, dlgRadius, startFrac);
+      const frames = easeOutSamples(DESK_CLOSE_TAU, DESK_CLOSE_MS, DESK_SAMPLES);
       const P: Rect = { x: to.x, y: to.y, w: to.w, h: to.h };
       anims.push(
-        ...playSplit(
+        play(
           el,
-          frames.map(({ offset, p }) => {
-            const rad = lerp(fromRadius, to.radius, p);
-            return { offset, ...boxFrame(lerpRect(fromRect, P, p), S, rad, rad) };
-          }),
+          frames.map(({ offset, p }) => ({
+            offset,
+            transform: boxTransform(lerpRect(fromRect, P, p), S),
+          })),
           DESK_CLOSE_MS,
         ),
         play(
           content.current,
           frames.map(({ offset, t, p }) => ({
             offset,
-            opacity: ramp(t, 0, 120, 1, 0),
+            opacity: ramp(t, 0, 75, 1, 0),
             transform: contentScale(lerpRect(fromRect, P, p), S),
           })),
           DESK_CLOSE_MS,
@@ -219,14 +225,14 @@ export function TitleDialog({
           buttons.current,
           frames.map(({ offset, t, p }) => ({
             offset,
-            opacity: ramp(t, 0, 80, 1, 0),
+            opacity: ramp(t, 0, 50, 1, 0),
             transform: contentScale(lerpRect(fromRect, P, p), S),
           })),
           DESK_CLOSE_MS,
         ),
         play(
           surface.current,
-          frames.map(({ offset, t }) => ({ offset, opacity: ramp(t, 0, 110, 0, 1) })),
+          frames.map(({ offset, t }) => ({ offset, opacity: ramp(t, 0, 70, 0, 1) })),
           DESK_CLOSE_MS,
         ),
         to.src
@@ -234,8 +240,7 @@ export function TitleDialog({
               ghost.current,
               frames.map(({ offset, t, p }) => ({
                 offset,
-                opacity: ramp(t, 30, 150, 0, 1),
-                filter: `blur(${ramp(t, 80, 260, 10, 0).toFixed(2)}px)`,
+                opacity: ramp(t, 15, 90, 0, 1),
                 transform: ghostFrame(lerpRect(fromRect, P, p), S, P),
               })),
               DESK_CLOSE_MS,
@@ -243,7 +248,7 @@ export function TitleDialog({
           : undefined,
         play(
           scrim.current,
-          frames.map(({ offset, t }) => ({ offset, opacity: ramp(t, 0, 240, currentOpacity, 0) })),
+          frames.map(({ offset, t }) => ({ offset, opacity: ramp(t, 0, 150, currentOpacity, 0) })),
           DESK_CLOSE_MS,
         ),
       );
@@ -251,12 +256,12 @@ export function TitleDialog({
       anims.push(
         el.animate(
           [
-            { opacity: 1, transform: "translateY(0px) scale(1)" },
-            { opacity: 0, transform: "translateY(16px) scale(0.97)" },
+            { opacity: 1, transform: "translate3d(0, 0, 0) scale(1)" },
+            { opacity: 0, transform: "translate3d(0, 14px, 0) scale(0.97)" },
           ],
-          { duration: 220, easing: "cubic-bezier(0.23, 1, 0.32, 1)", fill: "forwards" },
+          { duration: 170, easing: CLOSE_EASE, fill: "forwards" },
         ),
-        scrim.current?.animate([{ opacity: currentOpacity }, { opacity: 0 }], { duration: 220, easing: "cubic-bezier(0.23, 1, 0.32, 1)", fill: "forwards" }),
+        scrim.current?.animate([{ opacity: currentOpacity }, { opacity: 0 }], { duration: 170, easing: CLOSE_EASE, fill: "forwards" }),
       );
     }
 
@@ -272,10 +277,12 @@ export function TitleDialog({
           to.el.style.visibility = "";
           for (const o of overlays) {
             const isShade = /-shade\b|dk-progress/.test(o.className);
-            o.animate(isShade ? [{ opacity: 0 }, { opacity: 1 }] : [{ opacity: 0, translate: "0 6px" }, { opacity: 1, translate: "0 0" }], {
-              duration: 240,
-              easing: "cubic-bezier(0.22, 1, 0.36, 1)",
-            });
+            o.animate(
+              isShade
+                ? [{ opacity: 0 }, { opacity: 1 }]
+                : [{ opacity: 0, transform: "translate3d(0, 5px, 0)" }, { opacity: 1, transform: "translate3d(0, 0, 0)" }],
+              { duration: 180, easing: FALLBACK_EASE },
+            );
           }
         }
         onGone();
@@ -283,7 +290,7 @@ export function TitleDialog({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [leaving]);
 
-  // A title opened from another, or Back to it: the page goes and the next arrives out of a blur, at its top.
+  // A title opened from another, or Back to it: crisp compositor-only fade + subtle rise, at its top.
   const shownKey = useRef(top.key);
   useLayoutEffect(() => {
     if (shownKey.current === top.key) return;
@@ -291,10 +298,10 @@ export function TitleDialog({
     const pageEl = content.current?.querySelector<HTMLElement>(`[data-entry="${top.key}"]`);
     pageEl?.animate(
       [
-        { opacity: 0, filter: "blur(10px)", transform: "translateY(12px)" },
-        { opacity: 1, filter: "blur(0px)", transform: "translateY(0px)" },
+        { opacity: 0, transform: "translate3d(0, 8px, 0)" },
+        { opacity: 1, transform: "translate3d(0, 0, 0)" },
       ],
-      { duration: reduced() ? 1 : 420, easing: FALLBACK_EASE },
+      { duration: reduced() ? 1 : 200, easing: FALLBACK_EASE },
     );
     content.current?.scrollTo({ top: 0 });
   }, [top.key]);
@@ -353,7 +360,7 @@ export function TitleDialog({
                   ref={ghostImg}
                   src={origin.src}
                   alt=""
-                  decoding="sync"
+                  decoding="async"
                   style={origin.objectPosition ? { objectPosition: origin.objectPosition } : undefined}
                 />
               </div>
@@ -363,4 +370,4 @@ export function TitleDialog({
       </Dialog>
     </div>
   );
-}
+});

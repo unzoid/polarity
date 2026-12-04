@@ -53,7 +53,10 @@ function Roadmap() {
                   <For each={items}>
                     {(item) => {
                       const body = (
-                        <Smooth radius={24} class="h-full bg-tile p-7">
+                        <Smooth
+                          radius={24}
+                          class={`h-full bg-tile p-7 ${item.issue ? "transition-colors duration-200 group-hover:bg-tile-2" : ""}`}
+                        >
                           <Badge status={item.status}>{group.badge}</Badge>
                           <h3 class="mt-4 text-xl font-semibold tracking-[-0.022em]">{item.title}</h3>
                           <p class="mt-2 text-mute">{item.body}</p>
@@ -62,7 +65,7 @@ function Roadmap() {
                       return (
                         <li>
                           {item.issue ? (
-                            <a href={`${ISSUES}/${item.issue}`} class="block h-full transition-[filter] duration-200 hover:brightness-[0.97] dark:hover:brightness-125">
+                            <a href={`${ISSUES}/${item.issue}`} class="group block h-full">
                               {body}
                             </a>
                           ) : (

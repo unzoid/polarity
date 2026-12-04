@@ -15,6 +15,29 @@ import { resolveScheme, useSystemPrefersLight } from "../lib/theme";
  * (lib/navTabs.ts): Search and the Calendar stay buttons in the top bar. The web-drawn tabs hide (shell.css).
  * Elsewhere nothing.
  */
+function nativeTabsKey(state: NativeTabsState): string {
+  let out = `${state.selected ?? ""}|${state.hidden ? 1 : 0}|${state.covered ? 1 : 0}|${state.scheme ?? ""}`;
+  for (let i = 0; i < state.tabs.length; i++) {
+    const t = state.tabs[i];
+    out += `|${t.id}:${t.title}:${t.icon}`;
+  }
+  return out;
+}
+
+/**
+ * Bridge component for `NavBar` and shells: on non-iOS platforms (`nativeTabsAvailable === false`), returns
+ * `null` immediately with zero hook subscriptions and zero per-render work.
+ */
+export function NativeTabsBridge({ links, sheetOpen = false }: { links: NavLink[]; sheetOpen?: boolean }) {
+  if (!nativeTabsAvailable) return null;
+  return <NativeTabsInner links={links} sheetOpen={sheetOpen} />;
+}
+
+function NativeTabsInner({ links, sheetOpen }: { links: NavLink[]; sheetOpen: boolean }) {
+  useNativeTabs(links, sheetOpen);
+  return null;
+}
+
 export function useNativeTabs(links: NavLink[], sheetOpen = false) {
   const { stack, tab } = useRouter();
   // `sheetOpen`: the phone shell's title sheet, which covers the bar as Settings does.
@@ -26,12 +49,16 @@ export function useNativeTabs(links: NavLink[], sheetOpen = false) {
   const fade = sheetOpen && !overlayOpen && layers === 0;
   // Drawn in the app's scheme: on a light page iOS's dark bar stood out (it would follow the system's otherwise).
   const { data: settings } = useSettings();
-  const scheme = resolveScheme(settings?.colorScheme, useSystemPrefersLight());
-  const state = { ...nativeTabsState(links, stack, settingsOpen || layers > 0, fade), scheme };
-  const key = JSON.stringify(state);
+  const prefersLight = useSystemPrefersLight();
 
-  const latest = useRef({ links, tab });
-  latest.current = { links, tab };
+  // Skip state assembly and serialization completely on non-iOS platforms.
+  const state = nativeTabsAvailable
+    ? { ...nativeTabsState(links, stack, settingsOpen || layers > 0, fade), scheme: resolveScheme(settings?.colorScheme, prefersLight) }
+    : null;
+  const key = state ? nativeTabsKey(state) : "";
+
+  const latest = useRef({ links, tab, state });
+  latest.current = { links, tab, state };
 
   useEffect(() => {
     if (!nativeTabsAvailable) return;
@@ -53,10 +80,11 @@ export function useNativeTabs(links: NavLink[], sheetOpen = false) {
   }, []);
 
   useEffect(() => {
-    if (nativeTabsAvailable) setNativeTabs(JSON.parse(key) as NativeTabsState).catch(warnFailed("native tab bar"));
+    const next = latest.current.state;
+    if (nativeTabsAvailable && next) setNativeTabs(next).catch(warnFailed("native tab bar"));
   }, [key]);
 
-  const playing = stack[stack.length - 1].route.name === "player";
+  const playing = nativeTabsAvailable && stack[stack.length - 1].route.name === "player";
   useHeldTabBarInset(nativeTabsAvailable && !playing && !fade && (settingsOpen || layers > 0));
 }
 

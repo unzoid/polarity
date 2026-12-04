@@ -11,7 +11,9 @@ import { useEffect, useRef, useState, type RefObject } from "react";
  * IntersectionObserver instances instead of allocating dozens.
  */
 
-const scrollRoot = (el: Element) => el.closest(".scroll, .dk-scroll, .ph-scroll, .dk-dlg-content, .ps-content");
+export const SCROLLER_SELECTOR = ".ps-scroll, .dk-dlg-content, .scroll, .dk-scroll, .ph-scroll, .ps-content";
+
+export const scrollRoot = (el: Element) => el.closest(SCROLLER_SELECTOR);
 
 type EntryCallback = (entry: IntersectionObserverEntry) => void;
 interface PoolEntry {
@@ -22,7 +24,7 @@ interface PoolEntry {
 const nullRootPools = new Map<string, PoolEntry>();
 const elementRootPools = new WeakMap<Element, Map<string, PoolEntry>>();
 
-function observeIntersection(el: Element, root: Element | null, rootMargin: string, cb: EntryCallback): () => void {
+export function observeIntersection(el: Element, root: Element | null, rootMargin: string, cb: EntryCallback): () => void {
   if (typeof IntersectionObserver === "undefined") return () => {};
   let byMargin: Map<string, PoolEntry>;
   if (root) {
@@ -65,6 +67,45 @@ function observeIntersection(el: Element, root: Element | null, rootMargin: stri
         pool!.io.disconnect();
         byMargin.delete(rootMargin);
       }
+    }
+  };
+}
+
+type ResizeCallback = (entry: ResizeObserverEntry) => void;
+const resizeTargets = new Map<Element, Set<ResizeCallback>>();
+let sharedResizeObserver: ResizeObserver | null | undefined;
+
+/**
+ * Shared ResizeObserver pool so windowing, line-clamp, fold-snap, and corner-smoothing hooks
+ * reuse a single observer instance instead of allocating one per component.
+ */
+export function observeResize(el: Element, cb: ResizeCallback): () => void {
+  if (sharedResizeObserver === undefined) {
+    sharedResizeObserver =
+      typeof ResizeObserver === "undefined"
+        ? null
+        : new ResizeObserver((entries) => {
+            for (const entry of entries) {
+              const set = resizeTargets.get(entry.target);
+              if (set) for (const fn of set) fn(entry);
+            }
+          });
+  }
+  if (!sharedResizeObserver) return () => {};
+  let set = resizeTargets.get(el);
+  if (!set) {
+    set = new Set();
+    resizeTargets.set(el, set);
+    sharedResizeObserver.observe(el);
+  }
+  set.add(cb);
+  return () => {
+    const cur = resizeTargets.get(el);
+    if (!cur) return;
+    cur.delete(cb);
+    if (cur.size === 0) {
+      resizeTargets.delete(el);
+      sharedResizeObserver?.unobserve(el);
     }
   };
 }

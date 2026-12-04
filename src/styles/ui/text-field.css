@@ -13,9 +13,7 @@
   outline: none;
   -webkit-user-select: text;
   user-select: text;
-  transition:
-    border-color var(--dur-fast) var(--ease-std),
-    box-shadow var(--dur-fast) var(--ease-std);
+  transition: border-color var(--dur-fast) var(--ease-std);
 }
 .text-field::placeholder {
   color: var(--text-3);
@@ -36,9 +34,7 @@
   background: rgb(var(--ink) / 0.02);
   color: var(--text);
   text-align: left;
-  transition:
-    border-color 150ms var(--ease-std),
-    box-shadow 150ms var(--ease-std);
+  transition: border-color 150ms var(--ease-std);
 }
 .text-field.text-field-block::placeholder {
   color: var(--text-3);

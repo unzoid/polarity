@@ -264,7 +264,13 @@ impl Drop for Player {
 const CA_FILE: &str = "cacert.pem";
 
 /// Android's trusted certificates: Android 14+ Conscrypt APEX first, then legacy `/system/etc/security/cacerts`.
+/// Built once per process (and reused across idle mpv restarts) so `Player::start` never re-reads
+/// and ASN.1-parses 130+ system certificates on subsequent playbacks.
 fn prepare_config(dir: &Path) {
+    static PREPARED: OnceLock<()> = OnceLock::new();
+    if PREPARED.get().is_some() && dir.join(CA_FILE).is_file() && dir.join("fonts.conf").is_file() {
+        return;
+    }
     if let Err(e) = std::fs::create_dir_all(dir) {
         tracing::warn!("mpv config folder: {e}");
         return;
@@ -278,6 +284,8 @@ fn prepare_config(dir: &Path) {
         Ok(pem) if !pem.is_empty() => {
             if let Err(e) = std::fs::write(dir.join(CA_FILE), pem) {
                 tracing::warn!("mpv certificates: {e}");
+            } else {
+                let _ = PREPARED.set(());
             }
         }
         Ok(_) => tracing::warn!("no system certificates found"),

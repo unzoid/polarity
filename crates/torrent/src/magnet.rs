@@ -5,6 +5,9 @@
 /// add-on can't make the engine contact hundreds of hosts.
 const MAX_TRACKERS: usize = 20;
 
+const HEX_LOWER: &[u8; 16] = b"0123456789abcdef";
+const HEX_UPPER: &[u8; 16] = b"0123456789ABCDEF";
+
 /// A 40-character hex info hash, lower case, from hex or the 32-character
 /// base32 form; `None` for anything else.
 pub fn info_hash(raw: &str) -> Option<String> {
@@ -26,7 +29,7 @@ pub fn info_hash(raw: &str) -> Option<String> {
             n += 5;
             while n >= 4 {
                 n -= 4;
-                out.push(char::from_digit(((bits >> n) & 0xf) as u32, 16).unwrap_or('0'));
+                out.push(HEX_LOWER[((bits >> n) & 0xf) as usize] as char);
             }
         }
         return Some(out);
@@ -36,45 +39,67 @@ pub fn info_hash(raw: &str) -> Option<String> {
 
 /// The trackers among a stream's `sources` (`tracker:<url>`): http, https and
 /// udp announce links only, at most [`MAX_TRACKERS`], each once.
+///
+/// Prefers lower-latency `udp://` trackers ahead of `https://` and `http://`
+/// when a stream lists more than [`MAX_TRACKERS`].
 pub fn trackers(sources: &[String]) -> Vec<String> {
-    let mut out: Vec<String> = Vec::new();
+    let mut udp: Vec<&str> = Vec::new();
+    let mut https: Vec<&str> = Vec::new();
+    let mut http: Vec<&str> = Vec::new();
     for s in sources {
         let Some(url) = s.strip_prefix("tracker:") else { continue };
         let url = url.trim();
-        let scheme = url.split_once("://").map(|(s, _)| s.to_ascii_lowercase());
-        if !matches!(scheme.as_deref(), Some("http" | "https" | "udp")) || url.chars().any(char::is_whitespace) {
+        let Some((scheme, _)) = url.split_once("://") else { continue };
+        if url.bytes().any(|b| b.is_ascii_whitespace()) || url.chars().any(char::is_whitespace) {
             continue;
         }
-        if !out.iter().any(|t| t == url) {
-            out.push(url.to_owned());
+        let bucket = if scheme.eq_ignore_ascii_case("udp") {
+            &mut udp
+        } else if scheme.eq_ignore_ascii_case("https") {
+            &mut https
+        } else if scheme.eq_ignore_ascii_case("http") {
+            &mut http
+        } else {
+            continue;
+        };
+        if bucket.len() < MAX_TRACKERS && !bucket.contains(&url) {
+            bucket.push(url);
         }
-        if out.len() == MAX_TRACKERS {
+        if udp.len() == MAX_TRACKERS {
             break;
         }
+    }
+    let total = (udp.len() + https.len() + http.len()).min(MAX_TRACKERS);
+    let mut out = Vec::with_capacity(total);
+    for url in udp.into_iter().chain(https).chain(http).take(MAX_TRACKERS) {
+        out.push(url.to_owned());
     }
     out
 }
 
 /// `magnet:?xt=urn:btih:<hash>` with the trackers as `tr` parameters.
 pub fn magnet(info_hash: &str, trackers: &[String]) -> String {
-    let mut link = format!("magnet:?xt=urn:btih:{info_hash}");
+    let extra: usize = trackers.iter().map(|t| 4 + t.len() + 12).sum();
+    let mut link = String::with_capacity(20 + info_hash.len() + extra);
+    link.push_str("magnet:?xt=urn:btih:");
+    link.push_str(info_hash);
     for t in trackers {
         link.push_str("&tr=");
-        link.push_str(&percent_encode(t));
+        push_percent_encoded(&mut link, t);
     }
     link
 }
 
-fn percent_encode(s: &str) -> String {
-    let mut out = String::with_capacity(s.len());
+fn push_percent_encoded(out: &mut String, s: &str) {
     for b in s.bytes() {
         if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'~') {
             out.push(b as char);
         } else {
-            out.push_str(&format!("%{b:02X}"));
+            out.push('%');
+            out.push(HEX_UPPER[(b >> 4) as usize] as char);
+            out.push(HEX_UPPER[(b & 0xf) as usize] as char);
         }
     }
-    out
 }
 
 #[cfg(test)]
@@ -115,9 +140,12 @@ mod tests {
     }
 
     #[test]
-    fn trackers_are_capped() {
-        let sources: Vec<String> = (0..50).map(|i| format!("tracker:udp://t{i}.example.org:80/announce")).collect();
-        assert_eq!(trackers(&sources).len(), MAX_TRACKERS);
+    fn trackers_are_capped_and_prefer_udp() {
+        let mut sources: Vec<String> = (0..25).map(|i| format!("tracker:http://h{i}.example.org:80/announce")).collect();
+        sources.extend((0..5).map(|i| format!("tracker:udp://u{i}.example.org:1337/announce")));
+        let picked = trackers(&sources);
+        assert_eq!(picked.len(), MAX_TRACKERS);
+        assert!(picked[..5].iter().all(|t| t.starts_with("udp://")));
     }
 
     #[test]

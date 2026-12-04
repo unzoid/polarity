@@ -28,7 +28,7 @@
  *  - `data-nav-keep`    A new page leaves focus here (focusWhenReady's
  *                       `respectKeep`): the section tabs, the search field.
  */
-import { glideScroll } from "./follow";
+import { glideScroll, glideTarget } from "./follow";
 
 export type Dir = "up" | "down" | "left" | "right";
 
@@ -44,18 +44,14 @@ const memory = new WeakMap<Element, HTMLElement>();
 
 
 export function isNavigable(el: Element): el is HTMLElement {
-  return el instanceof HTMLElement && navigableAt(el, el.getBoundingClientRect());
-}
-
-/** isNavigable for an element whose box `r` has already been read. */
-function navigableAt(el: HTMLElement, r: DOMRect) {
+  if (!(el instanceof HTMLElement)) return false;
   if ((el as HTMLButtonElement).disabled || el.tabIndex < 0) return false;
-  if (!r.width || !r.height) return false;
   if (el.closest("[inert]")) return false;
-  return el.checkVisibility({ visibilityProperty: true });
+  const r = el.getBoundingClientRect();
+  return r.width > 0 && r.height > 0 && el.checkVisibility({ visibilityProperty: true });
 }
 
-/** Like navigableAt when candidates were already collected outside `[inert]` subtrees. */
+/** Like isNavigable when candidates were already collected outside `[inert]` subtrees. */
 function navigableInActiveTree(el: HTMLElement, r: DOMRect) {
   if ((el as HTMLButtonElement).disabled || el.tabIndex < 0) return false;
   if (!r.width || !r.height) return false;
@@ -64,11 +60,12 @@ function navigableInActiveTree(el: HTMLElement, r: DOMRect) {
 
 /**
  * Collects focusable elements inside `root` while skipping `[inert]` subtrees (such as background
- * `.tv-page[inert]` screens stacked under a Detail page) in O(1) per inert container.
+ * `.tv-page[inert]` screens stacked under a Detail page) without double-scanning active subtrees.
  */
 function focusablesIn(root: ParentNode): HTMLElement[] {
   if (root instanceof Element && root.closest("[inert]")) return [];
-  if (!root.querySelector("[inert]")) {
+  const inerts = root.querySelectorAll("[inert]");
+  if (inerts.length === 0) {
     const list = root.querySelectorAll(FOCUSABLE);
     const out: HTMLElement[] = [];
     for (let i = 0; i < list.length; i++) {
@@ -77,11 +74,21 @@ function focusablesIn(root: ParentNode): HTMLElement[] {
     }
     return out;
   }
+  const inertSet = new Set<Element>();
+  const hasInertDescendant = new Set<Node>();
+  for (let i = 0; i < inerts.length; i++) {
+    const el = inerts[i];
+    inertSet.add(el);
+    for (let p: Node | null = el.parentNode; p && p !== root; p = p.parentNode) {
+      if (hasInertDescendant.has(p)) break;
+      hasInertDescendant.add(p);
+    }
+  }
   const out: HTMLElement[] = [];
   const collect = (node: Element) => {
-    if (node.hasAttribute("inert")) return;
-    if (node instanceof HTMLElement && node.matches(FOCUSABLE)) out.push(node);
-    if (!node.querySelector("[inert]")) {
+    if (inertSet.has(node)) return;
+    if (!hasInertDescendant.has(node)) {
+      if (node instanceof HTMLElement && node.matches(FOCUSABLE)) out.push(node);
       const list = node.querySelectorAll(FOCUSABLE);
       for (let i = 0; i < list.length; i++) {
         const el = list[i];
@@ -89,10 +96,16 @@ function focusablesIn(root: ParentNode): HTMLElement[] {
       }
       return;
     }
+    if (node instanceof HTMLElement && node.matches(FOCUSABLE)) out.push(node);
     for (let c = node.firstElementChild; c; c = c.nextElementSibling) collect(c);
   };
-  if (root instanceof Element) collect(root);
-  else for (let c = root.firstElementChild; c; c = c.nextElementSibling) collect(c);
+  if (root instanceof Element) {
+    if (inertSet.has(root)) return out;
+    if (root instanceof HTMLElement && root.matches(FOCUSABLE)) out.push(root);
+    for (let c = root.firstElementChild; c; c = c.nextElementSibling) collect(c);
+  } else {
+    for (let c = root.firstElementChild; c; c = c.nextElementSibling) collect(c);
+  }
   return out;
 }
 
@@ -102,10 +115,12 @@ export function navigables(root: ParentNode): HTMLElement[] {
 
 /** The innermost visible scope: an open panel or menu beats the shell. */
 export function activeScope(): HTMLElement | null {
-  const scopes = [...document.querySelectorAll<HTMLElement>("[data-nav-scope]")].filter(
-    (s) => !s.closest("[inert]") && s.checkVisibility({ visibilityProperty: true }),
-  );
-  return scopes[scopes.length - 1] ?? null;
+  const list = document.querySelectorAll<HTMLElement>("[data-nav-scope]");
+  for (let i = list.length - 1; i >= 0; i--) {
+    const s = list[i];
+    if (!s.closest("[inert]") && s.checkVisibility({ visibilityProperty: true })) return s;
+  }
+  return null;
 }
 
 /** Record focus for every memory group around the focused element. */
@@ -129,15 +144,31 @@ export function landingIn(root: Element): HTMLElement | null {
     if (inHome) return inHome;
   }
   // A loading row can take focus when moved to, but focus is never placed on one from nothing.
-  const first = (sel: string) => [...root.querySelectorAll(sel)].find((el): el is HTMLElement => isNavigable(el) && !el.hasAttribute("data-nav-loading")) ?? null;
+  const first = (sel: string) => {
+    const list = root.querySelectorAll(sel);
+    for (let i = 0; i < list.length; i++) {
+      const el = list[i];
+      if (!el.hasAttribute("data-nav-loading") && isNavigable(el)) return el;
+    }
+    return null;
+  };
+  const firstNavigable = (skipLoading: boolean) => {
+    const list = focusablesIn(root);
+    for (let i = 0; i < list.length; i++) {
+      const el = list[i];
+      if (skipLoading && el.hasAttribute("data-nav-loading")) continue;
+      if (navigableInActiveTree(el, el.getBoundingClientRect())) return el;
+    }
+    return null;
+  };
   const remembered = memory.get(root);
   const recalled = remembered?.isConnected && root.contains(remembered) && isNavigable(remembered) ? remembered : null;
   if (root.hasAttribute("data-nav-prefer-entry")) {
-    return first("[data-nav-entry]") ?? recalled ?? navigables(root)[0] ?? null;
+    return first("[data-nav-entry]") ?? recalled ?? firstNavigable(false);
   }
   const direct = recalled ?? first("[data-nav-default]") ?? first("[data-nav-entry]");
   if (direct) return direct;
-  return navigables(root).find((el) => !el.hasAttribute("data-nav-loading")) ?? null;
+  return firstNavigable(true);
 }
 
 // --- Geometry ---------------------------------------------------------------
@@ -310,6 +341,81 @@ function resolveEntry(from: HTMLElement, target: HTMLElement) {
 
 // --- Moving -----------------------------------------------------------------
 
+/** O(1) horizontal move inside a single-row `[data-nav-rail]`, or scoped to `[data-nav-lock-x]` / `.tv .people`. */
+function tryHorizontalRailMove(current: HTMLElement, scope: HTMLElement, dir: "left" | "right"): HTMLElement | null | undefined {
+  const rail = current.closest<HTMLElement>("[data-nav-rail], [data-nav-lock-x], .tv .people");
+  if (!rail || !scope.contains(rail)) return undefined;
+  // Direct-child fast path for `[data-nav-rail]`: cards are flex siblings in DOM order.
+  if (rail.hasAttribute("data-nav-rail") && current.parentElement === rail) {
+    const a = current.getBoundingClientRect();
+    const acx = (a.left + a.right) / 2;
+    let sib = dir === "right" ? current.nextElementSibling : current.previousElementSibling;
+    while (sib) {
+      const candidate =
+        sib instanceof HTMLElement && sib.matches(FOCUSABLE) ? sib : sib.querySelector<HTMLElement>(FOCUSABLE);
+      if (candidate && !(candidate as HTMLButtonElement).disabled && candidate.tabIndex >= 0 && !candidate.hasAttribute("inert")) {
+        const b = candidate.getBoundingClientRect();
+        if (b.width > 0 && b.height > 0 && candidate.checkVisibility({ visibilityProperty: true })) {
+          const bcx = (b.left + b.right) / 2;
+          const sameRow = gap(a.top, a.bottom, b.top, b.bottom) === 0;
+          const rightWay = dir === "right" ? bcx > acx && b.left >= acx : bcx < acx && b.right <= acx;
+          if (sameRow && rightWay) return candidate;
+          // Non-standard layout (e.g. RTL or wrapped rail): fall back to geometry within this rail.
+          return nearest(current, focusablesIn(rail), dir, navigableInActiveTree);
+        }
+      }
+      sib = dir === "right" ? sib.nextElementSibling : sib.previousElementSibling;
+    }
+    // Reached the start/end of a horizontal rail: stop here (never jump to another row).
+    return null;
+  }
+  // Navbar (`data-nav-lock-x`), cast strip (`.tv .people`), or nested rail child: scan only this container.
+  return nearest(current, focusablesIn(rail), dir, navigableInActiveTree);
+}
+
+/** O(R) vertical move between `[data-nav-rail]` rows inside `[data-nav-scroll]` with O(1) memory recall. */
+function tryVerticalRowMove(current: HTMLElement, scope: HTMLElement, dir: "up" | "down"): HTMLElement | undefined {
+  const fromRail = current.closest<HTMLElement>("[data-nav-rail]");
+  if (!fromRail) return undefined;
+  const fromRow = fromRail.closest<HTMLElement>("[data-nav-row]");
+  const scroller = fromRow?.closest<HTMLElement>("[data-nav-scroll]");
+  if (!fromRow || !scroller || !scope.contains(scroller)) return undefined;
+  const group = current.closest("[data-nav-group]");
+  if (group && fromRow.contains(group)) return undefined;
+
+  const rows = scroller.querySelectorAll<HTMLElement>("[data-nav-row]");
+  let idx = -1;
+  for (let i = 0; i < rows.length; i++) {
+    if (rows[i] === fromRow) {
+      idx = i;
+      break;
+    }
+  }
+  if (idx < 0) return undefined;
+
+  const a = current.getBoundingClientRect();
+  const acy = (a.top + a.bottom) / 2;
+  const step = dir === "down" ? 1 : -1;
+  for (let i = idx + step; i >= 0 && i < rows.length; i += step) {
+    const row = rows[i];
+    if (row.closest("[inert]") || !row.checkVisibility({ visibilityProperty: true })) continue;
+    const rr = row.getBoundingClientRect();
+    if (!rr.width || !rr.height) continue;
+    if (dir === "down" ? rr.top < acy : rr.bottom > acy) continue;
+
+    // Memory shortcut: a `data-nav-memory` shelf resolves via `landingIn(row)` (remembered card or first card)
+    // in O(1) without measuring all cards in the shelf. Falls through for loading-only rows (`TvSkeletonRail`).
+    if (row.hasAttribute("data-nav-memory")) {
+      const landed = landingIn(row);
+      if (landed) return landed;
+    }
+    const rowCandidates = focusablesIn(row);
+    const hit = nearest(current, rowCandidates, dir, navigableInActiveTree);
+    if (hit) return hit;
+  }
+  // At the top/bottom edge of the scroller: fall back to full scope (e.g. moving up into TvNav).
+  return undefined;
+}
 
 /**
  * Move focus one step in `dir`. Returns false when there's nowhere to go. The page follows with
@@ -324,6 +430,23 @@ export function move(dir: Dir): boolean {
     const first = landingIn(scope);
     if (first) focusEl(first);
     return !!first;
+  }
+  if (dir === "left" || dir === "right") {
+    const railHit = tryHorizontalRailMove(current, scope, dir);
+    if (railHit !== undefined) {
+      if (!railHit) return false;
+      focusEl(resolveEntry(current, railHit));
+      return true;
+    }
+  } else {
+    const rowHit = tryVerticalRowMove(current, scope, dir);
+    if (rowHit) {
+      // `tryVerticalRowMove` already resolved `data-nav-memory` on the target row inside the same scroller;
+      // only run `resolveEntry` if an outer memory group outside `row` was entered.
+      const outerMem = rowHit.closest("[data-nav-row]")?.parentElement?.closest("[data-nav-memory]");
+      focusEl(outerMem && !outerMem.contains(current) ? resolveEntry(current, rowHit) : rowHit);
+      return true;
+    }
   }
   // Each control's box is read once, and only a would-be winner is checked further: on a page of
   // shelves that's hundreds of controls, every step of a held direction (#36).
@@ -392,21 +515,40 @@ function offsetWithin(el: HTMLElement, ancestor: HTMLElement) {
   return { left, top };
 }
 
-type RevealStep = { box: HTMLElement; axis: "x" | "y"; to: number; max: number };
+type ScrollPadding = { key: string; start: number; top: number; bottom: number };
+const scrollPaddingCache = new WeakMap<HTMLElement, ScrollPadding>();
+
+function scrollPaddingOf(el: HTMLElement): ScrollPadding {
+  const key = `${window.innerWidth}x${window.innerHeight}`;
+  const cached = scrollPaddingCache.get(el);
+  if (cached && cached.key === key) return cached;
+  const style = getComputedStyle(el);
+  const next: ScrollPadding = {
+    key,
+    start: parseFloat(style.scrollPaddingInlineStart) || 0,
+    top: parseFloat(style.scrollPaddingTop) || 0,
+    bottom: parseFloat(style.scrollPaddingBottom) || 0,
+  };
+  scrollPaddingCache.set(el, next);
+  return next;
+}
+
+type RevealStep = { box: HTMLElement; axis: "x" | "y"; from: number; to: number; max: number };
 
 function planReveal(el: HTMLElement): RevealStep[] {
   const steps: RevealStep[] = [];
   const rail = el.closest<HTMLElement>("[data-nav-rail], .tv .people");
   if (rail) {
-    const card = [...rail.children].find((c) => c.contains(el)) as HTMLElement | undefined;
-    const start = parseFloat(getComputedStyle(rail).scrollPaddingInlineStart) || 0;
+    let card: HTMLElement | null = el;
+    while (card && card.parentElement !== rail) card = card.parentElement;
     if (card) {
-      steps.push({
-        box: rail,
-        axis: "x",
-        to: offsetWithin(card, rail).left - start,
-        max: rail.scrollWidth - rail.clientWidth,
-      });
+      const { start } = scrollPaddingOf(rail);
+      const from = rail.scrollLeft;
+      const max = Math.max(0, rail.scrollWidth - rail.clientWidth);
+      const to = Math.max(0, Math.min(offsetWithin(card, rail).left - start, max));
+      if (Math.abs(to - from) >= 0.5 || glideTarget(rail, "x") !== undefined) {
+        steps.push({ box: rail, axis: "x", from, to, max });
+      }
     }
   }
 
@@ -415,11 +557,10 @@ function planReveal(el: HTMLElement): RevealStep[] {
   const row = el.closest<HTMLElement>("[data-nav-row]");
   const target = row && scroller.contains(row) ? row : el;
   const { top } = offsetWithin(target, scroller);
-  const style = getComputedStyle(scroller);
-  const padTop = parseFloat(style.scrollPaddingTop) || 0;
-  const padBottom = parseFloat(style.scrollPaddingBottom) || 0;
+  const { top: padTop, bottom: padBottom } = scrollPaddingOf(scroller);
   const view = scroller.clientHeight;
   const h = target.offsetHeight;
+  const from = scroller.scrollTop;
   let next: number;
   switch (scroller.dataset.navScroll) {
     case "start":
@@ -429,24 +570,22 @@ function planReveal(el: HTMLElement): RevealStep[] {
       next = top - (view - h) / 2;
       break;
     default: {
-      const s = scroller.scrollTop;
-      if (top - padTop < s) next = top - padTop;
-      else if (top + h + padBottom > s + view) next = top + h + padBottom - view;
+      if (top - padTop < from) next = top - padTop;
+      else if (top + h + padBottom > from + view) next = top + h + padBottom - view;
       else return steps;
     }
   }
-  steps.push({
-    box: scroller,
-    axis: "y",
-    to: Math.max(0, next),
-    max: scroller.scrollHeight - scroller.clientHeight,
-  });
+  const max = Math.max(0, scroller.scrollHeight - view);
+  const to = Math.max(0, Math.min(next, max));
+  if (Math.abs(to - from) >= 0.5 || glideTarget(scroller, "y") !== undefined) {
+    steps.push({ box: scroller, axis: "y", from, to, max });
+  }
   return steps;
 }
 
 function applyReveal(steps: RevealStep[], smooth: boolean) {
   for (const s of steps) {
-    if (smooth) glideScroll(s.box, s.axis, s.to, s.max);
+    if (smooth) glideScroll(s.box, s.axis, s.to, s.max, s.from);
     else s.box[s.axis === "x" ? "scrollLeft" : "scrollTop"] = Math.max(0, Math.min(s.to, s.max));
   }
 }
@@ -457,36 +596,97 @@ export function reveal(el: HTMLElement, smooth = true) {
   applyReveal(planReveal(el), smooth);
 }
 
+const pendingFocusByRoot = new WeakMap<HTMLElement, () => void>();
+const FOCUS_READY_TIMEOUT_MS = 4000;
+
 /**
  * Put focus somewhere sensible inside `root` once it has something to focus
  * (screens fill in as data arrives); gives up after a few seconds. With
  * `respectKeep`, it also leaves focus alone while it's somewhere marked
  * `data-nav-keep` — switching sections from the navbar keeps you there.
+ *
+ * Uses a MutationObserver (with a coalesced rAF check) instead of a 240-frame
+ * polling loop so idle/loading screens burn zero CPU/layout work while waiting.
  */
 export function focusWhenReady(root: HTMLElement | null, { respectKeep = false } = {}) {
+  if (!root) return () => {};
+  // Cancel any stale watcher on the same root (callers inside rAF often discard the returned cancel).
+  pendingFocusByRoot.get(root)?.();
+
   let cancelled = false;
-  let frames = 0;
-  const tick = () => {
-    if (cancelled || !root?.isConnected) return;
+  let raf = 0;
+  let rootObs: MutationObserver | null = null;
+  let scopeObs: MutationObserver | null = null;
+  let cutoff = 0;
+
+  const cancel = () => {
+    if (cancelled) return;
+    cancelled = true;
+    if (raf) cancelAnimationFrame(raf);
+    raf = 0;
+    if (cutoff) window.clearTimeout(cutoff);
+    cutoff = 0;
+    rootObs?.disconnect();
+    rootObs = null;
+    scopeObs?.disconnect();
+    scopeObs = null;
+    if (pendingFocusByRoot.get(root) === cancel) pendingFocusByRoot.delete(root);
+  };
+  pendingFocusByRoot.set(root, cancel);
+
+  const schedule = () => {
+    if (cancelled || raf) return;
+    raf = requestAnimationFrame(attempt);
+  };
+
+  const watch = (blockedByScope: boolean) => {
+    if (cancelled || typeof MutationObserver === "undefined") return;
+    if (!rootObs) {
+      rootObs = new MutationObserver(schedule);
+      rootObs.observe(root, {
+        childList: true,
+        subtree: true,
+        attributes: true,
+        attributeFilter: ["disabled", "inert", "hidden", "data-nav-loading", "data-nav-default", "data-nav-entry"],
+      });
+    }
+    if (blockedByScope && !scopeObs && document.body) {
+      scopeObs = new MutationObserver(schedule);
+      scopeObs.observe(document.body, {
+        childList: true,
+        subtree: true,
+        attributes: true,
+        attributeFilter: ["inert", "data-nav-scope"],
+      });
+    }
+  };
+
+  const attempt = () => {
+    raf = 0;
+    if (cancelled || !root.isConnected) return cancel();
     const active = document.activeElement;
     if (active instanceof HTMLElement && active !== document.body) {
-      if (root.contains(active) && isNavigable(active)) return;
-      if (respectKeep && active.closest("[data-nav-keep]")) return;
+      if (root.contains(active) && isNavigable(active)) return cancel();
+      if (respectKeep && active.closest("[data-nav-keep]")) return cancel();
     }
     // Wait while a panel or menu above this root has the focus scope.
     const scope = activeScope();
     if (scope && !scope.contains(root) && !root.contains(scope)) {
-      if (frames++ < 240) requestAnimationFrame(tick);
+      watch(true);
       return;
     }
     const target = landingIn(root);
-    if (target) return focusEl(target, false);
-    if (frames++ < 240) requestAnimationFrame(tick);
+    if (target) {
+      cancel();
+      focusEl(target, false);
+      return;
+    }
+    watch(false);
   };
-  requestAnimationFrame(tick);
-  return () => {
-    cancelled = true;
-  };
+
+  cutoff = window.setTimeout(cancel, FOCUS_READY_TIMEOUT_MS);
+  schedule();
+  return cancel;
 }
 
 /** Tracks focus for memory groups. Install once. */
@@ -503,19 +703,47 @@ export function installFocusMemory() {
  * still cursor doesn't steal focus), and nothing scrolls to meet the pointer.
  */
 export function installPointerFocus() {
-  const onMove = (e: PointerEvent) => {
-    if (e.pointerType !== "mouse" || (!e.movementX && !e.movementY)) return;
-    const hit = e.target instanceof Element ? e.target.closest(FOCUSABLE) : null;
-    if (!(hit instanceof HTMLElement) || hit === document.activeElement || !isNavigable(hit)) return;
+  let pendingTarget: EventTarget | null = null;
+  let lastChecked: Element | null = null;
+  let raf = 0;
+
+  const flush = () => {
+    raf = 0;
+    const target = pendingTarget;
+    pendingTarget = null;
+    const hit = target instanceof Element ? target.closest(FOCUSABLE) : null;
+    if (!(hit instanceof HTMLElement)) {
+      lastChecked = null;
+      return;
+    }
+    if (hit === document.activeElement || hit === lastChecked) return;
+    lastChecked = hit;
+    // Cheap non-layout checks before getBoundingClientRect / checkVisibility / activeScope.
+    if ((hit as HTMLButtonElement).disabled || hit.tabIndex < 0) return;
     // Text fields would summon typing; sliders take the arrows.
     if (hit instanceof HTMLTextAreaElement || (hit instanceof HTMLInputElement && !["button", "checkbox", "radio", "submit"].includes(hit.type))) return;
+    if (hit.closest("[inert]") || !isNavigable(hit)) return;
     // Under an open menu or panel, the page doesn't react.
     const scope = activeScope();
     if (scope && !scope.contains(hit)) return;
     hit.focus({ preventScroll: true });
   };
+
+  const onMove = (e: PointerEvent) => {
+    if (e.pointerType !== "mouse" || (!e.movementX && !e.movementY)) return;
+    pendingTarget = e.target;
+    if (!raf) raf = requestAnimationFrame(flush);
+  };
+  const clearCache = () => {
+    lastChecked = null;
+  };
   window.addEventListener("pointermove", onMove, { passive: true });
-  return () => window.removeEventListener("pointermove", onMove);
+  document.addEventListener("focusin", clearCache);
+  return () => {
+    if (raf) cancelAnimationFrame(raf);
+    window.removeEventListener("pointermove", onMove);
+    document.removeEventListener("focusin", clearCache);
+  };
 }
 
 /** Whether the focused element wants the arrow keys for itself. */

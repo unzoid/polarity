@@ -21,7 +21,10 @@ pub const STALL_HOLDS_MAX: usize = 3;
 pub const STALL_WINDOW_MS: f64 = 120_000.0;
 pub const STALL_REWIND_MAX: f64 = 10.0;
 pub const HEARTBEAT_MS: f64 = 10_000.0;
+pub const PAUSED_HEARTBEAT_MS: f64 = 30_000.0;
+pub const RULES_HEARTBEAT_MS: f64 = 60_000.0;
 pub const PING_MS: f64 = 5_000.0;
+pub const STEADY_PING_MS: f64 = 8_000.0;
 pub const LIVE_MS: f64 = 12_000.0;
 pub const GHOST_MS: f64 = 20_000.0;
 pub const ECHO_MISSES: u32 = 3;
@@ -325,7 +328,11 @@ pub struct PartyRoom {
     known: HashMap<String, Member>,
     next_ping_at: f64,
     next_heartbeat_at: f64,
+    next_rules_heartbeat_at: f64,
+    last_rules_sent_v: u64,
+    paused_hb_sent_v: Option<u64>,
     next_duty_at: f64,
+    state_rev: u64,
     logs: VecDeque<String>,
     log_start_ms: f64,
 }
@@ -382,10 +389,23 @@ impl PartyRoom {
             known: HashMap::new(),
             next_ping_at: f64::INFINITY,
             next_heartbeat_at: f64::INFINITY,
+            next_rules_heartbeat_at: f64::INFINITY,
+            last_rules_sent_v: 0,
+            paused_hb_sent_v: None,
             next_duty_at: f64::INFINITY,
+            state_rev: 0,
             logs: VecDeque::new(),
             log_start_ms: 0.0,
         }
+    }
+
+    /// Monotonic revision bumped whenever user-visible [`PartyState`] or [`PartyExit`] mutates.
+    pub fn state_rev(&self) -> u64 {
+        self.state_rev
+    }
+
+    fn bump_rev(&mut self) {
+        self.state_rev = self.state_rev.wrapping_add(1);
     }
 
     pub fn state(&self) -> Option<&PartyState> {
@@ -397,7 +417,9 @@ impl PartyRoom {
     }
 
     pub fn dismiss_exit(&mut self) {
-        self.exit = None;
+        if self.exit.take().is_some() {
+            self.bump_rev();
+        }
     }
 
     pub fn expected_position(&self, now_ms: f64) -> Option<f64> {
@@ -535,6 +557,7 @@ impl PartyRoom {
             resync: 0,
         });
         self.arm_timers(now_ms);
+        self.bump_rev();
         effects.shrink_to_fit();
         (code, effects)
     }
@@ -595,6 +618,7 @@ impl PartyRoom {
         self.join_started = now_ms;
         self.join_timeout_at = Some(now_ms + JOIN_TIMEOUT_MS);
         self.arm_timers(now_ms);
+        self.bump_rev();
         Ok((code, effects))
     }
 
@@ -610,7 +634,9 @@ impl PartyRoom {
             self.pending_join = false;
             effects.push(RoomEffect::JoinFailed("Left the party.".into()));
         }
-        self.state = None;
+        if self.state.take().is_some() {
+            self.bump_rev();
+        }
         effects
     }
 
@@ -647,6 +673,9 @@ impl PartyRoom {
         self.known.clear();
         self.next_ping_at = f64::INFINITY;
         self.next_heartbeat_at = f64::INFINITY;
+        self.next_rules_heartbeat_at = f64::INFINITY;
+        self.last_rules_sent_v = 0;
+        self.paused_hb_sent_v = None;
         self.next_duty_at = f64::INFINITY;
     }
 
@@ -654,6 +683,9 @@ impl PartyRoom {
         self.unanswered = 0;
         self.next_ping_at = now_ms + PING_MS;
         self.next_heartbeat_at = now_ms + HEARTBEAT_MS;
+        self.next_rules_heartbeat_at = now_ms + RULES_HEARTBEAT_MS;
+        self.last_rules_sent_v = 0;
+        self.paused_hb_sent_v = None;
         self.next_duty_at = now_ms + DUTY_MS;
     }
 
@@ -662,6 +694,7 @@ impl PartyRoom {
         effects.extend(self.leave_party(now_ms));
         self.exit_id += 1;
         self.exit = Some(PartyExit { id: self.exit_id, text: text.to_owned() });
+        self.bump_rev();
     }
 
     pub fn handle_connection(&mut self, event: ConnectionEvent, detail: Option<&str>, now_ms: f64) -> Vec<RoomEffect> {
@@ -694,9 +727,17 @@ impl PartyRoom {
                 if setup {
                     effects.push(RoomEffect::Close);
                 }
+                let mut changed = false;
                 if let Some(st) = &mut self.state {
-                    st.status = PartyStatus::Error;
-                    st.error = setup.then(|| NOT_SET_UP.to_owned());
+                    let next_err = setup.then(|| NOT_SET_UP.to_owned());
+                    if st.status != PartyStatus::Error || st.error != next_err {
+                        st.status = PartyStatus::Error;
+                        st.error = next_err;
+                        changed = true;
+                    }
+                }
+                if changed {
+                    self.bump_rev();
                 }
                 return effects;
             }
@@ -713,9 +754,16 @@ impl PartyRoom {
                     self.ghosts.clear();
                     self.refresh_members(now_ms);
                 }
+                let mut changed = false;
                 if let Some(st) = &mut self.state {
-                    st.status = PartyStatus::Live;
-                    st.error = None;
+                    if st.status != PartyStatus::Live || st.error.is_some() {
+                        st.status = PartyStatus::Live;
+                        st.error = None;
+                        changed = true;
+                    }
+                }
+                if changed {
+                    self.bump_rev();
                 }
                 self.flush_pending_entry(now_ms, &mut effects);
                 self.send_ping(now_ms, &mut effects);
@@ -759,6 +807,8 @@ impl PartyRoom {
         if let Some(st) = &mut self.state {
             st.playback = Some(Playback { timeline: next.clone(), at_ms: now_ms });
         }
+        self.paused_hb_sent_v = None;
+        self.bump_rev();
         self.say(now_ms, format!("sent {}", describe_timeline(&next)));
         effects.push(RoomEffect::Send(json!({ "t": "state", "from": me_id, "tl": next })));
         self.host_duty(now_ms, wall_ms, &mut effects);
@@ -863,6 +913,7 @@ impl PartyRoom {
     pub fn sync_now(&mut self) {
         if let Some(st) = &mut self.state {
             st.resync += 1;
+            self.bump_rev();
         }
     }
 
@@ -880,9 +931,13 @@ impl PartyRoom {
     }
 
     pub fn set_quiet(&mut self, on: bool) {
+        let changed = self.quiet != on;
         self.quiet = on;
         if let Some(st) = &mut self.state {
             st.quiet = on;
+        }
+        if changed {
+            self.bump_rev();
         }
     }
 
@@ -919,7 +974,10 @@ impl PartyRoom {
         }
         let me_id = me.id.clone();
         self.rules_by = me_id.clone();
+        self.last_rules_sent_v = next.v;
+        self.next_rules_heartbeat_at = now_ms + RULES_HEARTBEAT_MS;
         st.rules = next.clone();
+        self.bump_rev();
         self.say(now_ms, format!("rules v{} by {}", next.v, tag(Some(&me_id))));
         effects.push(RoomEffect::Send(json!({ "t": "rules", "from": me_id, "rules": next })));
         self.refresh_members(now_ms);
@@ -1107,6 +1165,7 @@ impl PartyRoom {
                         self.join_timeout_at = None;
                     }
                 }
+                self.bump_rev();
                 for m in removed {
                     self.push_note(Some(m), "was removed by the host", false, now_ms);
                 }
@@ -1165,6 +1224,7 @@ impl PartyRoom {
                 if let Some(st) = &mut self.state {
                     st.positions.insert(from, MemberPosition { video_id, position, paused, stalled, at_ms });
                 }
+                self.bump_rev();
                 if stalled != was {
                     self.host_duty(now_ms, wall_ms, &mut effects);
                 }
@@ -1243,6 +1303,8 @@ impl PartyRoom {
                 if let Some(st) = &mut self.state {
                     st.playback = Some(next);
                 }
+                self.paused_hb_sent_v = None;
+                self.bump_rev();
                 if self.state.as_ref().is_some_and(|s| s.knocking && s.rules.v == 0) {
                     self.let_in(now_ms, &mut effects);
                 }
@@ -1330,9 +1392,16 @@ impl PartyRoom {
             return effects;
         }
         // Expire transient notes and reactions.
+        let mut expired_ui = false;
         if let Some(st) = &mut self.state {
+            let notes_before = st.notes.len();
+            let reactions_before = st.reactions.len();
             st.notes.retain(|n| now_ms < n.expires_at);
             st.reactions.retain(|r| now_ms < r.expires_at);
+            expired_ui = st.notes.len() != notes_before || st.reactions.len() != reactions_before;
+        }
+        if expired_ui {
+            self.bump_rev();
         }
         self.flush_pending_entry(now_ms, &mut effects);
 
@@ -1347,19 +1416,41 @@ impl PartyRoom {
         }
 
         if now_ms >= self.next_ping_at {
+            let steady = self.rtts.len() >= 3
+                && self.missing.is_empty()
+                && self.stale_since.is_none()
+                && self.state.as_ref().is_some_and(|s| s.status == PartyStatus::Live);
+            let step = if steady { STEADY_PING_MS } else { PING_MS };
             while self.next_ping_at <= now_ms {
-                self.next_ping_at += PING_MS;
+                self.next_ping_at += step;
             }
             self.send_ping(now_ms, &mut effects);
         }
 
         if now_ms >= self.next_heartbeat_at {
+            let paused_v = self
+                .state
+                .as_ref()
+                .and_then(|s| s.playback.as_ref())
+                .filter(|p| p.timeline.paused)
+                .map(|p| p.timeline.v);
+            let step = if paused_v.is_some() && paused_v == self.paused_hb_sent_v {
+                PAUSED_HEARTBEAT_MS
+            } else {
+                HEARTBEAT_MS
+            };
             while self.next_heartbeat_at <= now_ms {
-                self.next_heartbeat_at += HEARTBEAT_MS;
+                self.next_heartbeat_at += step;
             }
             if self.is_host() {
-                self.send_rules(&mut effects);
+                let rules_v = self.state.as_ref().map_or(0, |s| s.rules.v);
+                if rules_v > 0 && (rules_v != self.last_rules_sent_v || now_ms >= self.next_rules_heartbeat_at) {
+                    self.last_rules_sent_v = rules_v;
+                    self.next_rules_heartbeat_at = now_ms + RULES_HEARTBEAT_MS;
+                    self.send_rules(&mut effects);
+                }
                 self.send_timeline(None, now_ms, &mut effects);
+                self.paused_hb_sent_v = paused_v;
             }
         }
 
@@ -1416,8 +1507,15 @@ impl PartyRoom {
     fn reopen(&mut self, why: &str, now_ms: f64, effects: &mut Vec<RoomEffect>) {
         self.say(now_ms, why);
         self.unanswered = 0;
+        let mut changed = false;
         if let Some(st) = &mut self.state {
-            st.status = PartyStatus::Error;
+            if st.status != PartyStatus::Error {
+                st.status = PartyStatus::Error;
+                changed = true;
+            }
+        }
+        if changed {
+            self.bump_rev();
         }
         effects.push(RoomEffect::Reconnect);
     }
@@ -1465,6 +1563,7 @@ impl PartyRoom {
         if let Some(st) = &mut self.state {
             st.knocking = false;
         }
+        self.bump_rev();
         if let Some(m) = &mut self.self_member {
             m.knock = false;
             m.seq += 1;
@@ -1690,10 +1789,17 @@ impl PartyRoom {
         let host_id = named.or_else(|| present.first().copied()).map(|m| m.id().to_owned());
         let before = st.host_id.clone();
 
+        let mut changed = false;
         if let Some(st) = &mut self.state {
-            st.members = members.clone();
-            st.knockers = knockers;
-            st.host_id = host_id.clone();
+            if st.members != members || st.knockers != knockers || st.host_id != host_id {
+                st.members = members.clone();
+                st.knockers = knockers;
+                st.host_id = host_id.clone();
+                changed = true;
+            }
+        }
+        if changed {
+            self.bump_rev();
         }
         if self.presence_seen && before.is_some() && host_id.is_some() && before != host_id {
             let who = host_id.as_deref().and_then(|h| members.iter().find(|m| m.id() == h).cloned());
@@ -1730,26 +1836,28 @@ impl PartyRoom {
         let out = self.state.as_ref().map(|s| s.rules.out.clone()).unwrap_or_default();
         let quiet = self.state.as_ref().is_some_and(|s| s.quiet);
 
-        let missing_ids: Vec<String> = self.missing.keys().cloned().collect();
-        for id in missing_ids {
-            let since = self.missing[&id].since;
-            let last_heard = self.heard.get(&id).copied().unwrap_or(f64::NEG_INFINITY);
-            let deadline = since.max(last_heard + LIVE_MS);
-            if !self.is_lost(&id, now_ms) || now_ms - deadline < GONE_MS {
-                continue;
-            }
-            if let Some(entry) = self.missing.remove(&id) {
-                self.heard.remove(&id);
-                if !quiet && !out.iter().any(|o| o == &id) {
-                    self.push_note(Some(entry.member), "left", false, now_ms);
+        if !self.missing.is_empty() {
+            let missing_ids: Vec<String> = self.missing.keys().cloned().collect();
+            for id in missing_ids {
+                let since = self.missing[&id].since;
+                let last_heard = self.heard.get(&id).copied().unwrap_or(f64::NEG_INFINITY);
+                let deadline = since.max(last_heard + LIVE_MS);
+                if !self.is_lost(&id, now_ms) || now_ms - deadline < GONE_MS {
+                    continue;
                 }
-                gone = true;
+                if let Some(entry) = self.missing.remove(&id) {
+                    self.heard.remove(&id);
+                    if !quiet && !out.iter().any(|o| o == &id) {
+                        self.push_note(Some(entry.member), "left", false, now_ms);
+                    }
+                    gone = true;
+                }
             }
         }
 
-        if self.state.as_ref().is_some_and(|s| s.status == PartyStatus::Live) {
-            let listed_copy = self.listed.clone();
-            for m in listed_copy {
+        if self.state.as_ref().is_some_and(|s| s.status == PartyStatus::Live) && !self.listed.is_empty() {
+            let mut newly_ghosted: Vec<Member> = Vec::new();
+            for m in &self.listed {
                 if m.id() == me_id || self.missing.contains_key(m.id()) || self.ghosts.contains(m.id()) {
                     continue;
                 }
@@ -1757,6 +1865,9 @@ impl PartyRoom {
                 if now_ms - last_heard < GHOST_MS + GONE_MS {
                     continue;
                 }
+                newly_ghosted.push(m.clone());
+            }
+            for m in newly_ghosted {
                 self.ghosts.insert(m.id().to_owned());
                 if !quiet && !m.presence.knock && !out.iter().any(|o| o == m.id()) {
                     self.push_note(Some(m), "left", false, now_ms);
@@ -1765,19 +1876,27 @@ impl PartyRoom {
             }
         }
 
-        let pinged_ids: Vec<String> = self.pinged.keys().cloned().collect();
-        for id in pinged_ids {
-            self.ask_if_stale(&id, now_ms, effects);
+        if !self.pinged.is_empty() {
+            let pinged_ids: Vec<String> = self.pinged.keys().cloned().collect();
+            for id in pinged_ids {
+                self.ask_if_stale(&id, now_ms, effects);
+            }
         }
-        let heard_ids: Vec<(String, f64)> = self.heard.iter().map(|(k, v)| (k.clone(), *v)).collect();
-        for (id, at) in heard_ids {
-            if now_ms - at >= LIVE_MS || out.iter().any(|o| o == &id) || id == me_id {
-                continue;
+        if !self.heard.is_empty() {
+            let need_ask: Vec<String> = self
+                .heard
+                .iter()
+                .filter(|(id, at)| {
+                    now_ms - **at < LIVE_MS
+                        && *id != &me_id
+                        && !out.iter().any(|o| o == *id)
+                        && (!self.listed.iter().any(|m| m.id() == id.as_str()) || self.missing.contains_key(*id))
+                })
+                .map(|(id, _)| id.clone())
+                .collect();
+            for id in need_ask {
+                self.ask_for_entry(&id, "talking, missing from presence", now_ms, effects);
             }
-            if self.listed.iter().any(|m| m.id() == id) && !self.missing.contains_key(&id) {
-                continue;
-            }
-            self.ask_for_entry(&id, "talking, missing from presence", now_ms, effects);
         }
 
         let changed = self.state.as_ref().is_some_and(|st| {
@@ -1995,6 +2114,7 @@ impl PartyRoom {
                 st.notes.remove(0);
             }
             st.notes.push(PartyNote { id, who, text: text.to_owned(), system, expires_at: now_ms + NOTE_MS });
+            self.bump_rev();
         }
     }
 
@@ -2017,6 +2137,7 @@ impl PartyRoom {
                 emoji: emoji.to_owned(),
                 expires_at: now_ms + REACTION_MS,
             });
+            self.bump_rev();
         }
     }
 
@@ -2034,6 +2155,7 @@ impl PartyRoom {
                 st.chat.remove(0);
             }
             st.chat.push(PartyChatMessage { id, from: from.to_owned(), who, text, at_wall_ms: wall_ms });
+            self.bump_rev();
         }
     }
 }

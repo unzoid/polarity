@@ -21,12 +21,12 @@ import { type Detent, ease, mediumOffset, missMargin, prefersReducedMotion, proj
  */
 /** Each time a full sheet has the pages step back: a close that lands after the next open leaves them be. */
 let stepsBack = 0;
-/** The pages stepping back, on the sheet's spring (springs.profileSheet: critically damped, ω 20/s), sampled. */
-const STEP_BACK_MS = 420;
+/** The pages stepping back, on a crisp critically damped spring (ω 26/s), sampled. */
+const STEP_BACK_MS = 280;
 function stepBackFrames(from: number, to: number): Keyframe[] {
-  const n = 24;
+  const n = 20;
   return Array.from({ length: n + 1 }, (_, i) => {
-    const u = (20 * STEP_BACK_MS * i) / n / 1000;
+    const u = (26 * STEP_BACK_MS * i) / n / 1000;
     const p = i === n ? 1 : 1 - (1 + u) * Math.exp(-u);
     return { offset: i / n, transform: `scale(${from + (to - from) * p})` };
   });
@@ -39,17 +39,7 @@ function estimateStops() {
   return { height, medium: mediumOffset(height, vh) };
 }
 
-export function Sheet({
-  open,
-  onClose,
-  title,
-  subtitle,
-  children,
-  modal = true,
-  forgiveMisses = false,
-  full = false,
-  closeButton = false,
-}: {
+interface SheetProps {
   /** A round close at the header's end (the phone shell's sheets, as Netflix's have). */
   closeButton?: boolean;
   open: boolean;
@@ -66,13 +56,40 @@ export function Sheet({
    * on an iPhone too, rather than resting at half with detents, and stays that height whatever its view holds.
    */
   full?: boolean;
-}) {
+}
+
+/**
+ * Lazy shell around `SheetInner`: while a sheet is closed and finished exiting, it allocates
+ * zero portals, motion values, drag controls, dismiss layers, or `window.innerHeight` reads.
+ */
+export function Sheet(props: SheetProps) {
+  const [rendered, setRendered] = useState(props.open);
+  const openRef = useRef(props.open);
+  openRef.current = props.open;
+  if (props.open && !rendered) setRendered(true);
+  if (!rendered) return null;
+  return <SheetInner {...props} onExitComplete={() => !openRef.current && setRendered(false)} />;
+}
+
+function SheetInner({
+  open,
+  onClose,
+  title,
+  subtitle,
+  children,
+  modal = true,
+  forgiveMisses = false,
+  full = false,
+  closeButton = false,
+  onExitComplete,
+}: SheetProps & { onExitComplete: () => void }) {
   const panel = useRef<HTMLDivElement>(null);
   const drag = useDragControls();
   const bottom = useFormFactor().form === "phone";
   const detents = bottom && os === "ios" && !full;
   const back = bottom && full;
-  const spring = back ? springs.profileSheet : bottom ? springs.bottomSheet : springs.sheet;
+  const spring = back ? springs.profileSheet : bottom ? { type: "spring" as const, bounce: 0, duration: 0.34 } : { type: "spring" as const, bounce: 0, duration: 0.26 };
+  const exitTransition = { duration: bottom ? 0.2 : 0.16, ease: ease.out } as const;
   const x = useMotionValue(0);
   // A sheet with detents starts below the screen, and a closed one ends there, so it never shows a frame at the top.
   const y = useMotionValue(detents ? window.innerHeight : 0);
@@ -161,7 +178,7 @@ export function Sheet({
   const away = detents ? { y: stops.height, opacity: fade } : bottom ? { y: "100%", opacity: fade } : { x: "100%", opacity: fade };
 
   const content = (
-    <AnimatePresence>
+    <AnimatePresence onExitComplete={onExitComplete}>
       {open && (
         <>
           {modal && (
@@ -172,8 +189,8 @@ export function Sheet({
               initial={{ opacity: 0 }}
               animate={{ opacity: 1 }}
               exit={{ opacity: 0 }}
-              // On a phone the dim comes up with the sheet rather than ahead of it.
-              transition={{ duration: bottom ? 0.4 : 0.2, ease: ease.out }}
+              // Snappy GPU-composited scrim fade aligned with sheet motion.
+              transition={{ duration: bottom ? 0.22 : 0.16, ease: ease.out }}
               onPointerDown={(e) => (pointer.current = e.pointerType)}
               onClick={onScrimClick}
             />
@@ -192,7 +209,7 @@ export function Sheet({
             // With detents the sheet starts below the screen (`y`) and rises immediately to its medium detent.
             initial={detents ? { y: stops.height, opacity: fade } : away}
             animate={{ ...(detents ? { y: detent === "large" ? 0 : stops.medium } : bottom ? { y: 0 } : { x: 0 }), opacity: 1, transition: spring }}
-            exit={{ ...away, transition: spring }} // velocity carries over from a flick; no bounce needed off-screen
+            exit={{ ...away, transition: exitTransition }} // crisp GPU-only exit off-screen
             drag={bottom ? "y" : "x"}
             // A bottom sheet is pulled by its header only: the list below scrolls up and down.
             dragControls={bottom ? drag : undefined}

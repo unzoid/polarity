@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ArrowUp, Backspace } from "../components/icons";
 import { TV_OSK_EVENT, useGamepadConnected, type TvOskKey } from "./gamepad";
 import { playSound } from "./sounds";
@@ -8,6 +8,8 @@ const ABC_KEYS = [..."abcdefghijklmnopqrstuvwxyz1234567890'-"];
 const QWERTY_KEYS = [..."1234567890qwertyuiopasdfghjkl'zxcvbnm-"];
 const URL_EXTRA = [":", "/", "."];
 const LAYOUT_STORAGE = "polar.tvKeyboardLayout";
+const KEY_RE = /^[\p{L}\p{N} '&:-]$/u;
+const URL_KEY_RE = /^[\p{L}\p{N} '&:./?=_~%+,-]$/u;
 
 function readLayout(): "qwerty" | "abc" {
   try {
@@ -53,7 +55,7 @@ export function TvKeyboard({
   submitRef.current = onSubmit;
   const [shift, setShift] = useState(false);
   const [layout, setLayout] = useState<"qwerty" | "abc">(readLayout);
-  const toggleLayout = () => {
+  const toggleLayout = useCallback(() => {
     setLayout((prev) => {
       const next = prev === "qwerty" ? "abc" : "qwerty";
       try {
@@ -61,8 +63,8 @@ export function TvKeyboard({
       } catch {}
       return next;
     });
-  };
-  const keyList = [...(layout === "qwerty" ? QWERTY_KEYS : ABC_KEYS), ...(url ? URL_EXTRA : [])];
+  }, []);
+  const toggleShift = useCallback(() => setShift((s) => !s), []);
   const autoCap = caps && (text === "" || text.endsWith(" "));
   const upper = caps && autoCap !== shift;
 
@@ -70,18 +72,28 @@ export function TvKeyboard({
   textRef.current = text;
   const changeRef = useRef(onChange);
   changeRef.current = onChange;
-  const set = (t: string) => changeRef.current(t.slice(0, max));
-  const type = (s: string) => {
-    set(textRef.current + s);
-    setShift(false);
-  };
-  const erase = () => set(textRef.current.slice(0, -1));
+  const maxRef = useRef(max);
+  maxRef.current = max;
+  const set = useCallback((t: string) => changeRef.current(t.slice(0, maxRef.current)), []);
+  const type = useCallback(
+    (s: string) => {
+      changeRef.current((textRef.current + s).slice(0, maxRef.current));
+      setShift(false);
+    },
+    [],
+  );
+  const erase = useCallback(() => changeRef.current(textRef.current.slice(0, -1)), []);
+  const clear = useCallback(() => changeRef.current(""), []);
   const connected = useGamepadConnected();
 
-  // Keep the end of long queries and the caret in view once past ~22 characters.
-  useLayoutEffect(() => {
-    const el = field.current;
-    if (el) el.scrollLeft = el.scrollWidth;
+  // Keep the end of long queries and the caret in view once past ~16 characters (avoid sync scrollWidth on short text).
+  useEffect(() => {
+    if (text.length < 16) return;
+    const raf = requestAnimationFrame(() => {
+      const el = field.current;
+      if (el) el.scrollLeft = el.scrollWidth;
+    });
+    return () => cancelAnimationFrame(raf);
   }, [text]);
 
   // Controller shortcuts while focused in the keyboard pane: Y inserts Space, X deletes.
@@ -101,7 +113,7 @@ export function TvKeyboard({
     };
     window.addEventListener(TV_OSK_EVENT, onOsk);
     return () => window.removeEventListener(TV_OSK_EVENT, onOsk);
-  }, [active, max]);
+  }, [active, max, type, erase]);
 
   // A physical keyboard types without visiting the on-screen keys. Capture
   // phase, so Backspace deletes a letter before it can mean "Back" (once the
@@ -114,9 +126,9 @@ export function TvKeyboard({
     const toField = () => {
       if (keys.current?.contains(document.activeElement)) field.current?.focus({ preventScroll: true });
     };
+    const allowed = url ? URL_KEY_RE : KEY_RE;
     const onKey = (e: KeyboardEvent) => {
       if (e.ctrlKey || e.metaKey || e.altKey) return;
-      const allowed = url ? /^[\p{L}\p{N} '&:./?=_~%+,-]$/u : /^[\p{L}\p{N} '&:-]$/u;
       if (e.key.length === 1 && allowed.test(e.key)) {
         e.preventDefault();
         type(caps || url ? e.key : e.key.toLowerCase());
@@ -132,8 +144,7 @@ export function TvKeyboard({
     };
     window.addEventListener("keydown", onKey, true);
     return () => window.removeEventListener("keydown", onKey, true);
-    // type/erase only read refs, so they needn't be dependencies.
-  }, [active, caps, max]);
+  }, [active, caps, url, type, erase, set]);
 
   return (
     <>
@@ -144,49 +155,98 @@ export function TvKeyboard({
         {text ? <span className="tv-caret" aria-hidden /> : <span className="tv-search-placeholder">{placeholder}</span>}
       </div>
       <div ref={keys} className="tv-osk-keyboard">
+        <TvKeyboardGrid
+          layout={layout}
+          upper={upper}
+          caps={caps}
+          url={url}
+          connected={connected}
+          onType={type}
+          onErase={erase}
+          onClear={clear}
+          onToggleShift={toggleShift}
+          onToggleLayout={toggleLayout}
+        />
+      </div>
+    </>
+  );
+}
+
+/** Memoized key grid: typing characters never re-renders all 38–41 key buttons unless layout/case/pad changes. */
+const TvKeyboardGrid = memo(function TvKeyboardGrid({
+  layout,
+  upper,
+  caps,
+  url,
+  connected,
+  onType,
+  onErase,
+  onClear,
+  onToggleShift,
+  onToggleLayout,
+}: {
+  layout: "qwerty" | "abc";
+  upper: boolean;
+  caps: boolean;
+  url: boolean;
+  connected: boolean;
+  onType: (s: string) => void;
+  onErase: () => void;
+  onClear: () => void;
+  onToggleShift: () => void;
+  onToggleLayout: () => void;
+}) {
+  const keyList = useMemo(
+    () => [...(layout === "qwerty" ? QWERTY_KEYS : ABC_KEYS), ...(url ? URL_EXTRA : [])],
+    [layout, url],
+  );
+  return (
+    <>
       <div className="tv-osk-row" data-caps={caps || undefined} data-nav-memory>
         {caps && (
           <button
             className="tv-key tv-key-wide"
             aria-label="Shift"
             aria-pressed={upper}
-            onClick={() => setShift((s) => !s)}
+            onClick={onToggleShift}
           >
             <ArrowUp size={24} />
           </button>
         )}
-        <button className="tv-key tv-key-wide" onClick={() => type(" ")}>
+        <button className="tv-key tv-key-wide" onClick={() => onType(" ")}>
           Space
           {connected && <PadGlyph button="y" />}
         </button>
-        <button className="tv-key tv-key-wide" onClick={erase} aria-label="Delete">
+        <button className="tv-key tv-key-wide" onClick={onErase} aria-label="Delete">
           <Backspace size={26} />
           {connected && <PadGlyph button="x" />}
         </button>
-        <button className="tv-key tv-key-wide" onClick={() => set("")}>
+        <button className="tv-key tv-key-wide" onClick={onClear}>
           Clear
         </button>
         <button
           className="tv-key tv-key-wide"
-          onClick={toggleLayout}
+          onClick={onToggleLayout}
           aria-label={layout === "qwerty" ? "Switch to A-Z keyboard" : "Switch to QWERTY keyboard"}
         >
           {layout === "qwerty" ? "ABC" : "QWERTY"}
         </button>
       </div>
       <div className="tv-osk-keys" data-layout={layout} data-nav-memory>
-        {keyList.map((k) => (
-          <button
-            key={k}
-            className="tv-key"
-            data-nav-default={k === (layout === "qwerty" ? "q" : "a") || undefined}
-            onClick={() => type(upper ? k.toUpperCase() : k)}
-          >
-            {upper ? k.toUpperCase() : k}
-          </button>
-        ))}
-      </div>
+        {keyList.map((k) => {
+          const ch = upper ? k.toUpperCase() : k;
+          return (
+            <button
+              key={k}
+              className="tv-key"
+              data-nav-default={k === (layout === "qwerty" ? "q" : "a") || undefined}
+              onClick={() => onType(ch)}
+            >
+              {ch}
+            </button>
+          );
+        })}
       </div>
     </>
   );
-}
+});

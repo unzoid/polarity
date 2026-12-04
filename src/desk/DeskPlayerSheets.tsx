@@ -1,4 +1,4 @@
-import { Fragment, memo, useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent, type PointerEvent, type ReactNode } from "react";
+import { Fragment, memo, useCallback, useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent, type PointerEvent, type ReactNode, type RefObject } from "react";
 import { DownloadButton } from "../components/DownloadButton";
 import { Info, Instant } from "../components/icons";
 import { Img } from "../components/Img";
@@ -34,11 +34,19 @@ export type DeskSheetKind = "speed" | "sleep" | "tracks" | "episodes" | "sources
 const EXIT_MS = 180;
 const INITIAL_SOURCES = 32;
 const SOURCES_STEP = 32;
+const EP_WINDOW_THRESHOLD = 24;
+const EP_WINDOW_OVERSCAN = 8;
+const EP_ESTIMATE_ROW_H = 156;
+const EP_ESTIMATE_GAP = 24;
+// Thumbnail-resolution canvas sizes: blurred once in 2D canvas and GPU-upscaled to cover the sheet
+// with zero full-res CSS blur or backdrop-filter overhead.
 const FROST_SIZE = {
-  top: [220, 110] as const,
-  right: [110, 220] as const,
-  bottom: [240, 48] as const,
+  top: [144, 72] as const,
+  right: [72, 144] as const,
+  bottom: [144, 36] as const,
 };
+const SLEEP_CHOICES_SERIES = SLEEP_CHOICES;
+const SLEEP_CHOICES_OTHER = SLEEP_CHOICES.map((c) => (c.id === "episode" ? { ...c, label: "When this video ends" } : c));
 
 /**
  * A rounded rectangle with Apple-style corner smoothing (Figma's "corner smoothing"): each corner is a true
@@ -225,7 +233,7 @@ function DeskSheet({
             crop
             fade
             cropSize={FROST_SIZE[side]}
-            cropFilter="blur(14px) saturate(92%)"
+            cropFilter="blur(10px) saturate(92%)"
           />
         )}
         <Tip content="Close" shortcut="Esc" side="bottom">
@@ -263,12 +271,13 @@ function DeskSpeedSheet({
   onClose: () => void;
 }) {
   const track = useRef<HTMLDivElement>(null);
+  const trackRectRef = useRef<DOMRect | null>(null);
   const at = Math.max(0, speeds.indexOf(value));
   const last = speeds.length - 1;
   const frac = last ? at / last : 0;
 
   const pick = (clientX: number) => {
-    const r = track.current?.getBoundingClientRect();
+    const r = trackRectRef.current ?? track.current?.getBoundingClientRect();
     if (!r || r.width <= 0) return;
     const i = Math.round(Math.max(0, Math.min(1, (clientX - r.left) / r.width)) * last);
     if (speeds[i] !== value) onChange(speeds[i]);
@@ -276,6 +285,7 @@ function DeskSpeedSheet({
 
   const onPointerDown = (e: PointerEvent<HTMLDivElement>) => {
     if (e.button !== 0 || (e.pointerType === "touch" && !e.isPrimary)) return;
+    trackRectRef.current = track.current?.getBoundingClientRect() ?? null;
     e.currentTarget.setPointerCapture(e.pointerId);
     e.currentTarget.dataset.drag = "";
     pick(e.clientX);
@@ -284,6 +294,7 @@ function DeskSpeedSheet({
     if (e.currentTarget.hasPointerCapture(e.pointerId)) pick(e.clientX);
   };
   const onPointerUp = (e: PointerEvent<HTMLDivElement>) => {
+    trackRectRef.current = null;
     if (e.currentTarget.hasPointerCapture(e.pointerId)) {
       delete e.currentTarget.dataset.drag;
     }
@@ -315,6 +326,7 @@ function DeskSpeedSheet({
 
   return (
     <DeskSheet open={open} side="bottom" kind="speed" label="Playback Speed" media={media} instant={instant} onClose={onClose}>
+      {() => (
       <div className="dk-pl-speed">
         <div
           ref={track}
@@ -335,7 +347,7 @@ function DeskSpeedSheet({
           <span className="dk-pl-speed-rail" aria-hidden>
             <span className="dk-pl-speed-fill" style={{ transform: `scaleX(${frac})` }} />
           </span>
-          <span className="dk-pl-speed-rider" style={{ left: `${frac * 100}%` }} aria-hidden>
+          <span className="dk-pl-speed-rider" style={{ transform: `translate3d(${frac * 100}%, 0, 0)` }} aria-hidden>
             <svg className="dk-pl-speed-thumb" width={THUMB_W} height={THUMB_H} viewBox={`0 0 ${THUMB_W} ${THUMB_H}`}>
               <path className="dk-pl-speed-thumb-ring" d={THUMB_PATH} />
               <path className="dk-pl-speed-thumb-fill" d={THUMB_PATH} />
@@ -363,6 +375,7 @@ function DeskSpeedSheet({
           })}
         </div>
       </div>
+      )}
     </DeskSheet>
   );
 }
@@ -631,6 +644,167 @@ function DeskTracksSheet({
 }
 
 /**
+ * Virtualizes the player Episodes drawer list inside `.dk-pl-ep-scroll` when `count > EP_WINDOW_THRESHOLD`.
+ * Centers the initial window around `initialIndex` (the currently playing episode) so opening the drawer on a
+ * 50-100+ episode season mounts only visible rows + overscan and scrolls directly to the current episode.
+ */
+function useDrawerWindow(
+  scrollerRef: RefObject<HTMLDivElement | null>,
+  listRef: RefObject<HTMLOListElement | null>,
+  count: number,
+  initialIndex: number,
+  enabled: boolean,
+  resetKey: string | undefined,
+) {
+  const active = enabled && count > EP_WINDOW_THRESHOLD;
+  const clampedInit = Math.max(0, Math.min(Math.max(0, count - 1), initialIndex));
+  const initialRange = () => {
+    if (!active) return { start: 0, end: count };
+    const start = Math.max(0, clampedInit - EP_WINDOW_OVERSCAN);
+    const end = Math.min(count, Math.max(clampedInit + EP_WINDOW_OVERSCAN + 8, EP_WINDOW_OVERSCAN * 2 + 8));
+    return { start, end };
+  };
+  const [range, setRange] = useState(initialRange);
+  const metricsRef = useRef({ rowH: EP_ESTIMATE_ROW_H, gap: EP_ESTIMATE_GAP });
+  const prevKeyRef = useRef(`${count}:${resetKey ?? ""}`);
+  const curKey = `${count}:${resetKey ?? ""}`;
+  if (prevKeyRef.current !== curKey) {
+    prevKeyRef.current = curKey;
+    const next = initialRange();
+    if (range.start !== next.start || range.end !== next.end) setRange(next);
+  }
+
+  useEffect(() => {
+    if (!active) return;
+    const scroller = scrollerRef.current;
+    const list = listRef.current;
+    if (!scroller || !list) return;
+
+    const calibrate = () => {
+      const rows = list.querySelectorAll<HTMLElement>(":scope > :not([data-spacer])");
+      if (rows.length >= 2) {
+        let sum = 0;
+        const n = Math.min(rows.length, 10);
+        for (let i = 0; i < n; i++) sum += rows[i].offsetHeight;
+        const avg = sum / n;
+        const cs = getComputedStyle(list);
+        const gap = parseFloat(cs.rowGap || cs.gap) || EP_ESTIMATE_GAP;
+        if (avg > 40) metricsRef.current = { rowH: avg, gap };
+      }
+    };
+    calibrate();
+
+    let raf = 0;
+    const compute = () => {
+      raf = 0;
+      const { rowH, gap } = metricsRef.current;
+      const stride = Math.max(40, rowH + gap);
+      const visStart = Math.floor(scroller.scrollTop / stride);
+      const visCount = Math.ceil((scroller.clientHeight || 600) / stride);
+      const nextStart = Math.max(0, visStart - EP_WINDOW_OVERSCAN);
+      const nextEnd = Math.min(count, visStart + visCount + EP_WINDOW_OVERSCAN);
+      setRange((prev) => {
+        if (prev.start === nextStart && prev.end === nextEnd) return prev;
+        if (
+          nextStart > 0 &&
+          nextEnd < count &&
+          Math.abs(prev.start - nextStart) < 2 &&
+          Math.abs(prev.end - nextEnd) < 2
+        ) {
+          return prev;
+        }
+        return { start: nextStart, end: nextEnd };
+      });
+    };
+
+    const onScroll = () => {
+      if (!raf) raf = requestAnimationFrame(compute);
+    };
+    scroller.addEventListener("scroll", onScroll, { passive: true });
+    const ro = typeof ResizeObserver !== "undefined" ? new ResizeObserver(onScroll) : null;
+    ro?.observe(scroller);
+    return () => {
+      cancelAnimationFrame(raf);
+      scroller.removeEventListener("scroll", onScroll);
+      ro?.disconnect();
+    };
+  }, [active, count, scrollerRef, listRef, resetKey]);
+
+  if (!active) return { active: false, start: 0, end: count, topPx: 0, bottomPx: 0 };
+  const { rowH, gap } = metricsRef.current;
+  const stride = rowH + gap;
+  const start = Math.min(range.start, count);
+  const end = Math.min(range.end, count);
+  const topPx = start > 0 ? Math.max(0, Math.round(start * stride - gap)) : 0;
+  const bottomPx = end < count ? Math.max(0, Math.round((count - end) * stride - gap)) : 0;
+  return { active: true, start, end, topPx, bottomPx };
+}
+
+const DeskEpisodeRow = memo(function DeskEpisodeRow({
+  video: v,
+  progress: p,
+  watchedCut,
+  current,
+  num,
+  thumb,
+  meta,
+  onPick,
+}: {
+  video: Video;
+  progress: Progress | undefined;
+  watchedCut: number;
+  current: boolean;
+  num: number;
+  thumb: string | undefined;
+  meta: Meta | undefined;
+  onPick: (id: string) => void;
+}) {
+  const { released, openable, fraction, watched, inProgress } = episodeState(v, p, watchedCut);
+  const runtime = inProgress && p ? formatRemaining(p.position, p.duration) : shortRuntime(meta?.runtime);
+  return (
+    <li className="dk-pl-ep-item" aria-current={current || undefined} data-unwatched={!watched || undefined}>
+      <div className="dk-pl-ep-top">
+        <button
+          type="button"
+          className="dk-pl-ep-btn"
+          disabled={!openable}
+          aria-disabled={current || undefined}
+          aria-label={`${num}. ${v.title}${current ? ", playing" : ""}`}
+          onClick={() => {
+            if (current || !openable) return;
+            onPick(v.id);
+          }}
+        >
+          <span className="dk-pl-ep-thumb" data-unwatched={!watched || undefined}>
+            {thumb ? <Img src={thumb} alt="" loading="lazy" decoding="async" /> : <StillPlaceholder />}
+            {!current && openable && (
+              <span className="dk-pl-ep-play" aria-hidden>
+                <IconPlayRing size={34} />
+              </span>
+            )}
+            {!watched && fraction > 0 && (
+              <span className="dk-pl-ep-bar" aria-hidden>
+                <span style={{ transform: `scaleX(${fraction})` }} />
+              </span>
+            )}
+          </span>
+          <span className="dk-pl-ep-info">
+            <span className="dk-pl-ep-title">
+              {num}. {v.title?.trim() || `Episode ${v.episode}`}
+            </span>
+            <span className="dk-pl-ep-meta tabular">{released ? runtime : airLabel(v)}</span>
+          </span>
+        </button>
+        {openable && meta && (
+          <DownloadButton item={meta} video={v} className="dk-pl-ep-dl" size={20} />
+        )}
+      </div>
+      {v.overview && <p className="dk-pl-ep-overview">{v.overview}</p>}
+    </li>
+  );
+});
+
+/**
  * Episodes right drawer (IMG_3252): slides in over the right ~42% while main player controls stay visible
  * on the left. Rounded dark Season pill opening Netflix's ListDialog, clean episode rows with 16:9 still,
  * play ring only on non-playing episodes, bold title for current episode, download button on right, synopsis below.
@@ -675,8 +849,21 @@ function DeskEpisodesSheet({
   onToggleShuffle: () => void;
 }) {
   const listRef = useRef<HTMLDivElement>(null);
+  const olRef = useRef<HTMLOListElement>(null);
 
   const firstEp = episodes[0]?.id;
+  const playingIdx = local ? 0 : Math.max(0, episodes.findIndex((v) => v.id === playing));
+  // Keep windowing active during the brief exit animation so closing never mounts all episodes on frame 0.
+  const win = useDrawerWindow(listRef, olRef, episodes.length, playingIdx, !local, firstEp);
+
+  const handlePickEpisode = useCallback(
+    (id: string) => {
+      onClose();
+      onPlay(id);
+    },
+    [onClose, onPlay],
+  );
+
   useLayoutEffect(() => {
     if (!open) return;
     const list = listRef.current;
@@ -689,6 +876,7 @@ function DeskEpisodesSheet({
   }, [open, firstEp, playing]);
 
   const seasonLabel = seasonGroups.find((g) => g.id === shownSeason)?.label ?? (shownSeason != null ? `Season ${shownSeason}` : "Episodes");
+  const watchedCut = watchedFraction();
 
   return (
     <DeskSheet open={open} side="right" kind="episodes" label={local ? "In this folder" : "Episodes"} media={media} instant={instant} onClose={onClose}>
@@ -740,8 +928,7 @@ function DeskEpisodesSheet({
                     className="dk-pl-track-row"
                     onClick={() => {
                       if (current) return;
-                      onClose();
-                      onPlay(o.id);
+                      handlePickEpisode(o.id);
                     }}
                   >
                     <span className="dk-pl-track-check" aria-hidden>
@@ -758,57 +945,22 @@ function DeskEpisodesSheet({
           ) : !episodes.length ? (
             <p className="dk-pl-empty">No episodes in this season yet.</p>
           ) : (
-            <ol className="dk-pl-ep-list">
-              {episodes.map((v) => {
-                const p = progress.get(v.id);
-                const { released, openable, fraction, watched, inProgress } = episodeState(v, p, watchedFraction());
-                const current = v.id === playing;
-                const num = numbers?.get(v.id) ?? v.episode;
-                const thumb = still(v);
-                const runtime = inProgress && p ? formatRemaining(p.position, p.duration) : shortRuntime(meta?.runtime);
-                return (
-                  <li key={v.id} className="dk-pl-ep-item" aria-current={current || undefined} data-unwatched={!watched || undefined}>
-                    <div className="dk-pl-ep-top">
-                      <button
-                        type="button"
-                        className="dk-pl-ep-btn"
-                        disabled={!openable}
-                        aria-disabled={current || undefined}
-                        aria-label={`${num}. ${v.title}${current ? ", playing" : ""}`}
-                        onClick={() => {
-                          if (current || !openable) return;
-                          onClose();
-                          onPlay(v.id);
-                        }}
-                      >
-                        <span className="dk-pl-ep-thumb" data-unwatched={!watched || undefined}>
-                          {thumb ? <Img src={thumb} alt="" /> : <StillPlaceholder />}
-                          {!current && openable && (
-                            <span className="dk-pl-ep-play" aria-hidden>
-                              <IconPlayRing size={34} />
-                            </span>
-                          )}
-                          {!watched && fraction > 0 && (
-                            <span className="dk-pl-ep-bar" aria-hidden>
-                              <span style={{ transform: `scaleX(${fraction})` }} />
-                            </span>
-                          )}
-                        </span>
-                        <span className="dk-pl-ep-info">
-                          <span className="dk-pl-ep-title">
-                            {num}. {v.title?.trim() || `Episode ${v.episode}`}
-                          </span>
-                          <span className="dk-pl-ep-meta tabular">{released ? runtime : airLabel(v)}</span>
-                        </span>
-                      </button>
-                      {openable && meta && (
-                        <DownloadButton item={meta} video={v} className="dk-pl-ep-dl" size={20} />
-                      )}
-                    </div>
-                    {v.overview && <p className="dk-pl-ep-overview">{v.overview}</p>}
-                  </li>
-                );
-              })}
+            <ol ref={olRef} className="dk-pl-ep-list">
+              {win.topPx > 0 && <li aria-hidden="true" data-spacer="" style={{ height: win.topPx, flex: "none" }} />}
+              {(win.active ? episodes.slice(win.start, win.end) : episodes).map((v) => (
+                <DeskEpisodeRow
+                  key={v.id}
+                  video={v}
+                  progress={progress.get(v.id)}
+                  watchedCut={watchedCut}
+                  current={v.id === playing}
+                  num={numbers?.get(v.id) ?? v.episode}
+                  thumb={still(v)}
+                  meta={meta}
+                  onPick={handlePickEpisode}
+                />
+              ))}
+              {win.bottomPx > 0 && <li aria-hidden="true" data-spacer="" style={{ height: win.bottomPx, flex: "none" }} />}
             </ol>
           )}
         </div>
@@ -910,7 +1062,7 @@ function DeskSourcesSheet({
   );
 }
 
-function DeskSourceRow({ item: o, selected, onSelect }: { item: OptionItem; selected: boolean; onSelect: (id: string) => void }) {
+const DeskSourceRow = memo(function DeskSourceRow({ item: o, selected, onSelect }: { item: OptionItem; selected: boolean; onSelect: (id: string) => void }) {
   const press = useSourceRowPress({ onPick: () => onSelect(o.id), onInfo: (a) => o.onInfo?.(a), onMenu: o.onMenu });
   return (
     <div className="dk-pl-src-wrap" data-selected={selected || undefined} data-ready={o.ready}>
@@ -956,7 +1108,7 @@ function DeskSourceRow({ item: o, selected, onSelect }: { item: OptionItem; sele
       )}
     </div>
   );
-}
+});
 
 /** Sleep Timer right sheet: clean Netflix checkmark rows matching Audio & Subtitles. */
 function DeskSleepSheet({
@@ -976,9 +1128,11 @@ function DeskSleepSheet({
   choice: SleepChoice;
   onSelect: (choice: SleepChoice) => void;
 }) {
-  const choices = SLEEP_CHOICES.map((c) => (c.id === "episode" && type !== "series" ? { ...c, label: "When this video ends" } : c));
+  const choices = type === "series" ? SLEEP_CHOICES_SERIES : SLEEP_CHOICES_OTHER;
   return (
     <DeskSheet open={open} side="right" kind="sleep" label="Sleep Timer" media={media} instant={instant} onClose={onClose}>
+      {() => (
+      <>
       <div className="dk-pl-drawer-head">
         <h2 className="dk-pl-drawer-title">Sleep Timer</h2>
       </div>
@@ -1009,6 +1163,8 @@ function DeskSleepSheet({
           })}
         </div>
       </div>
+      </>
+      )}
     </DeskSheet>
   );
 }
@@ -1029,10 +1185,14 @@ function DeskPartySheet({
 }) {
   return (
     <DeskSheet open={open} side="right" kind="party" label="Watch Party" media={media} instant={instant} onClose={onClose}>
+      {() => (
+      <>
       <div className="dk-pl-drawer-head">
         <h2 className="dk-pl-drawer-title">Watch Party</h2>
       </div>
       <div className="dk-pl-ep-scroll" data-nav-scroll="center" data-nav-group>{panel}</div>
+      </>
+      )}
     </DeskSheet>
   );
 }
@@ -1106,90 +1266,120 @@ export interface DeskPlayerSheetsProps {
 
 export const DeskPlayerSheets = memo(function DeskPlayerSheets(props: DeskPlayerSheetsProps) {
   const { media, options, instant, onClose } = props;
-  return (
-    <>
-      <DeskSpeedSheet
-        open={options === "speed"}
-        instant={instant}
-        media={media}
-        speeds={props.speeds}
-        value={props.rate}
-        onChange={props.onRate}
-        label={props.speedLabel}
-        onClose={onClose}
-      />
-      <DeskSleepSheet
-        open={options === "sleep"}
-        instant={instant}
-        media={media}
-        type={props.type}
-        choice={props.sleepChoice}
-        onSelect={props.onSleepChoice}
-        onClose={onClose}
-      />
-      <DeskTracksSheet
-        open={options === "tracks"}
-        instant={instant}
-        media={media}
-        onClose={onClose}
-        audioOptions={props.audioOptions}
-        audioValue={props.audioValue}
-        onSelectAudio={props.onSelectAudio}
-        canAudioSettings={props.canAudioSettings}
-        audioSettingsOpen={props.audioSettingsOpen}
-        onToggleAudioSettings={props.onToggleAudioSettings}
-        audioDelay={props.audioDelay}
-        onAudioDelay={props.onAudioDelay}
-        subOptions={props.subOptions}
-        subValue={props.subValue}
-        onSelectSub={props.onSelectSub}
-        subsLoading={props.subsLoading}
-        subSettingsOpen={props.subSettingsOpen}
-        onToggleSubSettings={props.onToggleSubSettings}
-        subStyle={props.subStyle}
-        onSubStyleChange={props.onSubStyleChange}
-        subDelay={props.subDelay}
-        onSubDelay={props.onSubDelay}
-        onStepLine={props.onStepLine}
-        secondSubtitles={props.secondSubtitles}
-        onSecondSubtitlesChange={props.onSecondSubtitlesChange}
-        secondSubValue={props.secondSubValue}
-        onSelectSecondSub={props.onSelectSecondSub}
-        canPosition={props.canPosition}
-      />
-      <DeskEpisodesSheet
-        open={options === "episodes"}
-        instant={instant}
-        media={media}
-        onClose={onClose}
-        local={props.local}
-        meta={props.meta}
-        seasonGroups={props.seasonGroups}
-        shownSeason={props.shownSeason}
-        onSeason={props.onSeason}
-        episodes={props.episodes}
-        numbers={props.numbers}
-        playing={props.playing}
-        progress={props.progress}
-        still={props.still}
-        onPlay={props.onPlayEpisode}
-        folderItems={props.folderItems}
-        shuffling={props.shuffling}
-        onToggleShuffle={props.onToggleShuffle}
-      />
-      <DeskSourcesSheet
-        open={options === "sources"}
-        instant={instant}
-        media={media}
-        onClose={onClose}
-        sourceFilters={props.sourceFilters}
-        hiddenSources={props.hiddenSources}
-        options={props.sourceOptions}
-        value={props.currentSource}
-        empty={props.sourcesEmpty}
-        onSelect={props.onSelectSource}
-      />
-      {props.canParty && (
+  // Mount ONLY the active (or briefly exiting) sheet so closed sheets allocate zero hooks, arrays, or JSX.
+  const [kept, setKept] = useState<DeskSheetKind | null>(options);
+  if (options && kept !== options) {
+    setKept(options);
+  }
+  useEffect(() => {
+    if (options) return;
+    if (!kept) return;
+    const t = window.setTimeout(() => setKept(null), instant ? 0 : EXIT_MS);
+    return () => window.clearTimeout(t);
+  }, [options, kept, instant]);
+
+  const active = options ?? kept;
+  if (!active) return null;
+
+  switch (active) {
+    case "speed":
+      return (
+        <DeskSpeedSheet
+          open={options === "speed"}
+          instant={instant}
+          media={media}
+          speeds={props.speeds}
+          value={props.rate}
+          onChange={props.onRate}
+          label={props.speedLabel}
+          onClose={onClose}
+        />
+      );
+    case "sleep":
+      return (
+        <DeskSleepSheet
+          open={options === "sleep"}
+          instant={instant}
+          media={media}
+          type={props.type}
+          choice={props.sleepChoice}
+          onSelect={props.onSleepChoice}
+          onClose={onClose}
+        />
+      );
+    case "tracks":
+      return (
+        <DeskTracksSheet
+          open={options === "tracks"}
+          instant={instant}
+          media={media}
+          onClose={onClose}
+          audioOptions={props.audioOptions}
+          audioValue={props.audioValue}
+          onSelectAudio={props.onSelectAudio}
+          canAudioSettings={props.canAudioSettings}
+          audioSettingsOpen={props.audioSettingsOpen}
+          onToggleAudioSettings={props.onToggleAudioSettings}
+          audioDelay={props.audioDelay}
+          onAudioDelay={props.onAudioDelay}
+          subOptions={props.subOptions}
+          subValue={props.subValue}
+          onSelectSub={props.onSelectSub}
+          subsLoading={props.subsLoading}
+          subSettingsOpen={props.subSettingsOpen}
+          onToggleSubSettings={props.onToggleSubSettings}
+          subStyle={props.subStyle}
+          onSubStyleChange={props.onSubStyleChange}
+          subDelay={props.subDelay}
+          onSubDelay={props.onSubDelay}
+          onStepLine={props.onStepLine}
+          secondSubtitles={props.secondSubtitles}
+          onSecondSubtitlesChange={props.onSecondSubtitlesChange}
+          secondSubValue={props.secondSubValue}
+          onSelectSecondSub={props.onSelectSecondSub}
+          canPosition={props.canPosition}
+        />
+      );
+    case "episodes":
+      return (
+        <DeskEpisodesSheet
+          open={options === "episodes"}
+          instant={instant}
+          media={media}
+          onClose={onClose}
+          local={props.local}
+          meta={props.meta}
+          seasonGroups={props.seasonGroups}
+          shownSeason={props.shownSeason}
+          onSeason={props.onSeason}
+          episodes={props.episodes}
+          numbers={props.numbers}
+          playing={props.playing}
+          progress={props.progress}
+          still={props.still}
+          onPlay={props.onPlayEpisode}
+          folderItems={props.folderItems}
+          shuffling={props.shuffling}
+          onToggleShuffle={props.onToggleShuffle}
+        />
+      );
+    case "sources":
+      return (
+        <DeskSourcesSheet
+          open={options === "sources"}
+          instant={instant}
+          media={media}
+          onClose={onClose}
+          sourceFilters={props.sourceFilters}
+          hiddenSources={props.hiddenSources}
+          options={props.sourceOptions}
+          value={props.currentSource}
+          empty={props.sourcesEmpty}
+          onSelect={props.onSelectSource}
+        />
+      );
+    case "party":
+      return props.canParty ? (
         <DeskPartySheet
           open={options === "party"}
           instant={instant}
@@ -1197,7 +1387,6 @@ export const DeskPlayerSheets = memo(function DeskPlayerSheets(props: DeskPlayer
           onClose={onClose}
           panel={props.partyPanel}
         />
-      )}
-    </>
-  );
+      ) : null;
+  }
 });

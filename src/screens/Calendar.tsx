@@ -1,5 +1,5 @@
 import "../styles/screens.css";
-import { useEffect, useMemo, useRef } from "react";
+import { memo, useCallback, useEffect, useMemo, useRef } from "react";
 import { cardMenu } from "../components/CardMenu";
 import { Img } from "../components/Img";
 import { byDay, dayLabel, useCalendar, type CalendarEntry } from "../lib/catalog";
@@ -19,6 +19,7 @@ export function Calendar() {
   const { entries, loading, showCount } = useCalendar();
   const days = useMemo(() => byDay(entries), [entries]);
   const labels = useMemo(() => days.map((d) => dayLabel(d.day)), [days]);
+  const todayMs = useMemo(() => todayMidnight(), [days]);
   const todayIndex = labels.findIndex((l) => l.today);
   const firstUpcoming = labels.findIndex((l) => !l.past);
   const targetIndex = todayIndex >= 0 ? todayIndex : firstUpcoming > 0 ? firstUpcoming : -1;
@@ -83,7 +84,7 @@ export function Calendar() {
               </h2>
               <div className="calendar-items">
                 {d.entries.map((e) => (
-                  <CalendarItem key={e.video.id} entry={e} />
+                  <CalendarItem key={e.video.id} entry={e} isAired={d.day <= todayMs} />
                 ))}
               </div>
             </section>
@@ -100,20 +101,29 @@ const todayMidnight = () => {
   return d.getTime();
 };
 
-function CalendarItem({ entry: { show, video, day } }: { entry: CalendarEntry }) {
+const CalendarItem = memo(function CalendarItem({ entry: { show, video }, isAired }: { entry: CalendarEntry; isAired: boolean }) {
   const { navigate } = useNavigation();
-  const isAired = day <= todayMidnight();
+  const onClick = useCallback(
+    () => navigate({ name: "detail", type: "series", id: show.id, preview: show, episode: isAired ? video.id : undefined }),
+    [navigate, show, isAired, video.id],
+  );
+  const menu = useMemo(() => cardMenu(show, episodeEntry(show, video), { episode: true }), [show, video]);
+  const src = useMemo(() => (isAired ? cardArtUrl(video.thumbnail, "landscape") : undefined), [isAired, video.thumbnail]);
+  const fallbacks = useMemo(
+    () => [cardArtUrl(show.background, "landscape"), cardArtUrl(show.poster, "poster")],
+    [show.background, show.poster],
+  );
   return (
     <button
       className="calendar-item"
-      onClick={() => navigate({ name: "detail", type: "series", id: show.id, preview: show, episode: isAired ? video.id : undefined })}
-      {...cardMenu(show, episodeEntry(show, video), { episode: true })}
+      onClick={onClick}
+      {...menu}
     >
       <span className="calendar-art">
         {/* An episode still to air has no still yet (its link 404s): the show's art, and that too when a still fails. */}
         <Img
-          src={isAired ? cardArtUrl(video.thumbnail, "landscape") : undefined}
-          fallbacks={[cardArtUrl(show.background, "landscape"), cardArtUrl(show.poster, "poster")]}
+          src={src}
+          fallbacks={fallbacks}
           alt=""
         />
       </span>
@@ -126,4 +136,4 @@ function CalendarItem({ entry: { show, video, day } }: { entry: CalendarEntry })
       </span>
     </button>
   );
-}
+});

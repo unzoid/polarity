@@ -91,7 +91,9 @@ mod imp {
 
     use crate::locks::Locked;
     use crate::player::ipc::{self, Stream};
-    use crate::player::{kill_process, launch, mpv_binary, shots_dir, Process, SourceInfo};
+    use crate::player::{
+        kill_process, launch, mpv_binary, note_modern_args, shots_dir, try_modern_args, Process, SourceInfo,
+    };
 
     /// Shut down the headless thumbnail mpv after this much idle time.
     const IDLE_TIMEOUT: Duration = Duration::from_secs(45);
@@ -361,6 +363,12 @@ mod imp {
                 }
             }
 
+            // Bail early if a newer hover or load arrived while seeking (avoids wasted JPEG capture + disk I/O).
+            if job.gen != inner.gen.load(Ordering::SeqCst) || inner.pending.locked().is_some() {
+                let _ = job.reply.send(ThumbResponse::Superseded);
+                continue;
+            }
+
             // Capture the scaled JPEG frame.
             let pts = w
                 .command(json!(["get_property", "time-pos"]))
@@ -400,6 +408,7 @@ mod imp {
         next: u64,
         shots: u64,
         events: Vec<String>,
+        line: String,
     }
 
     impl Drop for ThumbWorker {
@@ -450,14 +459,40 @@ mod imp {
             let mut scaled = base.clone();
             scaled.push(scale_vf);
 
-            let (child, client) = match launch(&bin, &scaled, true, &pipe).await.ok()? {
-                Some(ok) => ok,
-                None => launch(&bin, &base, false, &pipe).await.ok()??,
+            let (child, client) = if try_modern_args() {
+                match launch(&bin, &scaled, true, &pipe).await.ok()? {
+                    Some(ok) => {
+                        note_modern_args(true);
+                        ok
+                    }
+                    None => match launch(&bin, &scaled, false, &pipe).await.ok()? {
+                        Some(ok) => {
+                            note_modern_args(false);
+                            ok
+                        }
+                        None => launch(&bin, &base, false, &pipe).await.ok()??,
+                    },
+                }
+            } else {
+                match launch(&bin, &scaled, false, &pipe).await.ok()? {
+                    Some(ok) => ok,
+                    None => launch(&bin, &base, false, &pipe).await.ok()??,
+                }
             };
             let (reader, writer) = tokio::io::split(client);
             let child: Process = Arc::new(StdMutex::new(child));
             RUNNING.locked().push((n, child.clone()));
-            Some(Self { n, child, dir, reader: BufReader::new(reader), writer, next: 0, shots: 0, events: Vec::new() })
+            Some(Self {
+                n,
+                child,
+                dir,
+                reader: BufReader::new(reader),
+                writer,
+                next: 0,
+                shots: 0,
+                events: Vec::new(),
+                line: String::with_capacity(256),
+            })
         }
 
         async fn command(&mut self, command: Value) -> Option<Value> {
@@ -488,13 +523,12 @@ mod imp {
         }
 
         async fn message(&mut self) -> Option<Value> {
-            let mut line = String::new();
             loop {
-                line.clear();
-                if self.reader.read_line(&mut line).await.ok()? == 0 {
+                self.line.clear();
+                if self.reader.read_line(&mut self.line).await.ok()? == 0 {
                     return None;
                 }
-                if let Ok(msg) = serde_json::from_str::<Value>(&line) {
+                if let Ok(msg) = serde_json::from_str::<Value>(&self.line) {
                     if let Some(e) = msg.get("event").and_then(Value::as_str) {
                         self.events.push(e.to_owned());
                     }

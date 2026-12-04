@@ -87,14 +87,33 @@ fn genre_weight(genre: u32) -> f64 {
 }
 
 /// The genres two titles share, weighted, over all the genres either has.
+/// Zero-allocation slice scan (titles carry 1–5 genres).
 fn genre_overlap(a: &[u32], b: &[u32]) -> f64 {
-    let a: HashSet<u32> = a.iter().copied().collect();
-    let b: HashSet<u32> = b.iter().copied().collect();
-    let union: f64 = a.union(&b).map(|g| genre_weight(*g)).sum();
+    if a.is_empty() && b.is_empty() {
+        return 0.0;
+    }
+    let mut union = 0.0;
+    let mut inter = 0.0;
+    for (i, &g) in a.iter().enumerate() {
+        if a[..i].contains(&g) {
+            continue;
+        }
+        let w = genre_weight(g);
+        union += w;
+        if b.contains(&g) {
+            inter += w;
+        }
+    }
+    for (i, &g) in b.iter().enumerate() {
+        if b[..i].contains(&g) || a.contains(&g) {
+            continue;
+        }
+        union += genre_weight(g);
+    }
     if union == 0.0 {
         0.0
     } else {
-        a.intersection(&b).map(|g| genre_weight(*g)).sum::<f64>() / union
+        inter / union
     }
 }
 const ANIMATION: u32 = 16;
@@ -155,24 +174,62 @@ impl KeywordWeights {
             w
         }
     }
+}
 
-    /// How alike two keyword sets are: the cosine of their weighted vectors.
-    fn cosine(&self, a: &[u64], b: &[u64]) -> f64 {
-        let norm = |ks: &[u64]| ks.iter().map(|k| self.weight(*k).powi(2)).sum::<f64>().sqrt();
-        let (na, nb) = (norm(a), norm(b));
-        if na == 0.0 || nb == 0.0 {
-            return 0.0;
+/// Pre-weighted, sorted, deduplicated keyword vector + L2 norm for zero-allocation O(|a|+|b|) cosine.
+struct PreparedKeywords {
+    /// Sorted by keyword id, storing `(keyword_id, weight^2)`.
+    items: Vec<(u64, f64)>,
+    norm: f64,
+}
+
+impl PreparedKeywords {
+    fn new(keywords: &[u64], weights: &KeywordWeights) -> Self {
+        if keywords.is_empty() {
+            return Self { items: Vec::new(), norm: 0.0 };
         }
-        let b: HashSet<u64> = b.iter().copied().collect();
-        let shared: f64 = a
-            .iter()
-            .collect::<HashSet<_>>()
-            .into_iter()
-            .filter(|k| b.contains(k))
-            .map(|k| self.weight(*k).powi(2))
-            .sum();
-        shared / (na * nb)
+        let mut items: Vec<(u64, f64)> = Vec::with_capacity(keywords.len());
+        for &k in keywords {
+            let w = weights.weight(k);
+            let w2 = w * w;
+            if w2 > 0.0 {
+                items.push((k, w2));
+            }
+        }
+        items.sort_unstable_by_key(|&(k, _)| k);
+        items.dedup_by_key(|(k, _)| *k);
+        let norm_sq: f64 = items.iter().map(|&(_, w2)| w2).sum();
+        Self { items, norm: norm_sq.sqrt() }
     }
+
+    #[inline]
+    fn is_empty(&self) -> bool {
+        self.items.is_empty()
+    }
+}
+
+#[inline]
+fn cosine_prepared(a: &PreparedKeywords, b: &PreparedKeywords) -> f64 {
+    if a.norm == 0.0 || b.norm == 0.0 {
+        return 0.0;
+    }
+    let (xs, ys) = (&a.items, &b.items);
+    let (mut i, mut j) = (0usize, 0usize);
+    let mut shared = 0.0;
+    while i < xs.len() && j < ys.len() {
+        let (kx, wx2) = xs[i];
+        let ky = ys[j].0;
+        if kx == ky {
+            shared += wx2;
+            i += 1;
+            j += 1;
+        } else if kx < ky {
+            i += 1;
+        } else {
+            j += 1;
+        }
+    }
+    shared / (a.norm * b.norm)
 }
 
 /// The part of a title its sequels and spin-offs share: what comes before a colon or dash
@@ -187,49 +244,88 @@ pub fn name_root(name: &str) -> String {
 /// Friends", "Some Shows" or "Some Show Mysteries", which are usually other titles. A root
 /// under four letters matches nothing.
 pub fn same_root(root: &str, name: &str) -> bool {
-    if root.chars().count() < 4 {
+    if root.len() < 4 || (root.is_ascii() && root.len() < 4) || (!root.is_ascii() && root.chars().count() < 4) {
         return false;
+    }
+    if root.is_ascii() && name.is_ascii() {
+        let rb = root.as_bytes();
+        let nb = name.as_bytes();
+        if nb.len() < rb.len() || !nb[..rb.len()].eq_ignore_ascii_case(rb) {
+            return false;
+        }
+        return suffix_matches_sequel(&name[rb.len()..]);
     }
     let name = name.to_lowercase();
     let Some(rest) = name.strip_prefix(root) else { return false };
-    let rest = rest.trim_start();
-    let numbered = rest.split_whitespace().next().is_some_and(|w| {
-        w.chars().all(|c| c.is_ascii_digit())
-            || matches!(w, "ii" | "iii" | "iv" | "v" | "vi" | "vii" | "viii" | "ix" | "x")
-    });
-    rest.is_empty() || rest.starts_with([':', '-', '–', '—', '(']) || numbered
+    suffix_matches_sequel(rest)
 }
 
-fn shared<T: Eq + std::hash::Hash + Copy>(a: &[T], b: &[T]) -> usize {
-    let a: HashSet<T> = a.iter().copied().collect();
-    b.iter().collect::<HashSet<_>>().into_iter().filter(|x| a.contains(x)).count()
+#[inline]
+fn suffix_matches_sequel(rest: &str) -> bool {
+    let rest = rest.trim_start();
+    if rest.is_empty() || rest.starts_with([':', '-', '–', '—', '(']) {
+        return true;
+    }
+    rest.split_whitespace().next().is_some_and(|w| {
+        w.bytes().all(|b| b.is_ascii_digit())
+            || w.eq_ignore_ascii_case("ii")
+            || w.eq_ignore_ascii_case("iii")
+            || w.eq_ignore_ascii_case("iv")
+            || w.eq_ignore_ascii_case("v")
+            || w.eq_ignore_ascii_case("vi")
+            || w.eq_ignore_ascii_case("vii")
+            || w.eq_ignore_ascii_case("viii")
+            || w.eq_ignore_ascii_case("ix")
+            || w.eq_ignore_ascii_case("x")
+    })
+}
+
+/// Zero-allocation shared-element count for small slices (creators ≤4, cast ≤10).
+#[inline]
+fn shared<T: Eq + Copy>(a: &[T], b: &[T]) -> usize {
+    if a.is_empty() || b.is_empty() {
+        return 0;
+    }
+    let mut count = 0;
+    for (i, x) in a.iter().enumerate() {
+        if !a[..i].contains(x) && b.contains(x) {
+            count += 1;
+        }
+    }
+    count
 }
 
 /// The keywords a candidate is known to carry: all of them once its details were read, else
 /// those whose lists it was found in.
-fn known_keywords(c: &Candidate) -> Vec<u64> {
+#[inline]
+fn known_keywords(c: &Candidate) -> &[u64] {
     if c.features.full {
-        c.features.keywords.clone()
+        &c.features.keywords
     } else {
-        c.evidence.keyword_hits.clone()
+        &c.evidence.keyword_hits
     }
 }
 
 /// Whether a candidate is in the seed's franchise: in its film collection, or named after it
 /// ("Some Show: Origins") and sharing a creator, cast or subject with it, so a namesake isn't.
-fn in_franchise(seed: &Features, c: &Candidate, weights: &KeywordWeights) -> bool {
+fn in_franchise_prepared(
+    seed: &Features,
+    seed_root: &str,
+    seed_kw: &PreparedKeywords,
+    c: &Candidate,
+    cand_kw: &PreparedKeywords,
+) -> bool {
     if c.evidence.collection || (seed.collection.is_some() && seed.collection == c.features.collection) {
         return true;
     }
-    let root = name_root(&seed.name);
-    if !same_root(&root, &c.features.name) && !same_root(&name_root(&c.features.name), &seed.name) {
+    if !same_root(seed_root, &c.features.name) && !same_root(&name_root(&c.features.name), &seed.name) {
         return false;
     }
     let f = &c.features;
     f.full
         && (shared(&seed.creators, &f.creators) > 0
             || shared(&seed.cast, &f.cast) > 0
-            || weights.cosine(&seed.keywords, &f.keywords) >= 0.1)
+            || cosine_prepared(seed_kw, cand_kw) >= 0.1)
 }
 
 /// Why a candidate shouldn't be in the row at all.
@@ -243,9 +339,20 @@ fn excluded(seed: &Features, c: &Candidate, franchise: bool) -> bool {
 /// How well `c` matches `seed`. Before a candidate's details are read only what its lists told
 /// (keywords it was found by, genres, votes) counts; afterwards everything does.
 pub fn score(seed: &Features, c: &Candidate, weights: &KeywordWeights) -> Parts {
+    let seed_kw = PreparedKeywords::new(&seed.keywords, weights);
+    let cand_kw = PreparedKeywords::new(known_keywords(c), weights);
+    score_prepared(seed, &seed_kw, c, &cand_kw)
+}
+
+fn score_prepared(
+    seed: &Features,
+    seed_kw: &PreparedKeywords,
+    c: &Candidate,
+    cand_kw: &PreparedKeywords,
+) -> Parts {
     let f = &c.features;
     let e = &c.evidence;
-    let keywords = weights.cosine(&seed.keywords, &known_keywords(c));
+    let keywords = cosine_prepared(seed_kw, cand_kw);
     let mut listed = e.rec_rank.map_or(0.0, |r| 1.0 / (1.0 + r as f64 / 6.0));
     if f.full {
         // The source's list is noisy below its first few: a title on it that shares no subject
@@ -306,69 +413,114 @@ pub fn shortlist(
     franchise: usize,
 ) -> Vec<u64> {
     let root = name_root(&seed.name);
-    let mut scored: Vec<(f64, &Candidate)> = candidates
+    let seed_kw = PreparedKeywords::new(&seed.keywords, weights);
+    let mut scored: Vec<(f64, bool, &Candidate)> = candidates
         .iter()
-        .filter(|c| !excluded(seed, c, c.evidence.collection || same_root(&root, &c.features.name)))
-        .map(|c| (score(seed, c, weights).total(), c))
+        .filter_map(|c| {
+            let is_named = c.evidence.collection || same_root(&root, &c.features.name);
+            if excluded(seed, c, is_named) {
+                return None;
+            }
+            let cand_kw = PreparedKeywords::new(known_keywords(c), weights);
+            Some((score_prepared(seed, &seed_kw, c, &cand_kw).total(), is_named, c))
+        })
         .collect();
     scored.sort_by(|a, b| b.0.total_cmp(&a.0));
     let named: Vec<u64> = scored
         .iter()
-        .filter(|(_, c)| c.evidence.collection || same_root(&root, &c.features.name))
+        .filter(|(_, is_named, _)| *is_named)
         .take(franchise)
-        .map(|(_, c)| c.id)
+        .map(|(_, _, c)| c.id)
         .collect();
-    let mut ids = named.clone();
-    ids.extend(scored.iter().map(|(_, c)| c.id).filter(|id| !named.contains(id)).take(keep));
+    let mut ids = Vec::with_capacity(named.len() + keep);
+    ids.extend_from_slice(&named);
+    ids.extend(scored.iter().map(|(_, _, c)| c.id).filter(|id| !named.contains(id)).take(keep));
     ids
 }
 
 /// The row: the franchise first (most voted on first), then the rest best first, each held back
 /// a little for being like those already in.
 pub fn rank(seed: &Features, candidates: &[Candidate], weights: &KeywordWeights, take: usize) -> Vec<Scored> {
-    let mut franchise = Vec::new();
-    let mut rest = Vec::new();
+    let seed_root = name_root(&seed.name);
+    let seed_kw = PreparedKeywords::new(&seed.keywords, weights);
+
+    // Precompute weighted keyword vectors once per candidate (eliminates O(take^2 * N) HashSet allocs).
+    let mut franchise: Vec<(PreparedKeywords, u64, Scored)> = Vec::new();
+    let mut rest: Vec<(PreparedKeywords, Scored)> = Vec::with_capacity(candidates.len());
     for c in candidates {
-        let parts = score(seed, c, weights);
+        let cand_kw = PreparedKeywords::new(known_keywords(c), weights);
+        let parts = score_prepared(seed, &seed_kw, c, &cand_kw);
         // A spin-off in another form (a cartoon of a live-action show) doesn't lead the row.
-        let fr = in_franchise(seed, c, weights) && parts.penalty < 0.5;
+        let fr = in_franchise_prepared(seed, &seed_root, &seed_kw, c, &cand_kw) && parts.penalty < 0.5;
         if excluded(seed, c, fr) {
             continue;
         }
         let scored = Scored { id: c.id, score: parts.total(), franchise: fr, parts };
-        if fr {
-            franchise.push((c, scored));
+        // For MMR diversity, only `c.features.keywords` are compared (matching prior behavior).
+        let div_kw = if c.features.full {
+            cand_kw
         } else {
-            rest.push((c, scored));
+            PreparedKeywords::new(&c.features.keywords, weights)
+        };
+        if fr {
+            franchise.push((div_kw, c.features.votes, scored));
+        } else {
+            rest.push((div_kw, scored));
         }
     }
-    franchise.sort_by_key(|(c, _)| std::cmp::Reverse(c.features.votes));
+    franchise.sort_by_key(|(_, votes, _)| std::cmp::Reverse(*votes));
     let overflow = franchise.split_off(franchise.len().min(MAX_FRANCHISE));
-    rest.extend(overflow.into_iter().map(|(c, mut s)| {
+    rest.extend(overflow.into_iter().map(|(kw, _, mut s)| {
         s.franchise = false;
-        (c, s)
+        (kw, s)
     }));
 
-    let mut row: Vec<(&Candidate, Scored)> = franchise;
-    while row.len() < take && !rest.is_empty() {
-        let best = rest
-            .iter()
-            .enumerate()
-            .map(|(i, (c, s))| {
-                let alike = row
-                    .iter()
-                    .filter(|(r, _)| !r.features.keywords.is_empty())
-                    .map(|(r, _)| weights.cosine(&r.features.keywords, &c.features.keywords))
-                    .fold(0.0, f64::max);
-                (i, s.score - DIVERSITY * alike)
-            })
-            .max_by(|a, b| a.1.total_cmp(&b.1))
-            .map(|(i, _)| i);
-        let Some(i) = best else { break };
-        row.push(rest.swap_remove(i));
+    let mut row: Vec<Scored> = Vec::with_capacity(take.min(franchise.len() + rest.len()));
+    // Incremental MMR: track max similarity to any already-selected item in `row` per remaining item.
+    let mut max_alike = vec![0.0f64; rest.len()];
+    for (kw, _, s) in franchise {
+        if row.len() >= take {
+            break;
+        }
+        if !kw.is_empty() {
+            for (j, (rkw, _)) in rest.iter().enumerate() {
+                if !rkw.is_empty() {
+                    let sim = cosine_prepared(&kw, rkw);
+                    if sim > max_alike[j] {
+                        max_alike[j] = sim;
+                    }
+                }
+            }
+        }
+        row.push(s);
     }
-    row.truncate(take);
-    row.into_iter().map(|(_, s)| s).collect()
+
+    while row.len() < take && !rest.is_empty() {
+        let mut best_i = 0usize;
+        let mut best_val = f64::NEG_INFINITY;
+        for (i, (_, s)) in rest.iter().enumerate() {
+            let val = s.score - DIVERSITY * max_alike[i];
+            if val.total_cmp(&best_val) == std::cmp::Ordering::Greater {
+                best_val = val;
+                best_i = i;
+            }
+        }
+        let (picked_kw, picked_scored) = rest.swap_remove(best_i);
+        max_alike.swap_remove(best_i);
+        row.push(picked_scored);
+
+        if row.len() < take && !picked_kw.is_empty() {
+            for (j, (rkw, _)) in rest.iter().enumerate() {
+                if !rkw.is_empty() {
+                    let sim = cosine_prepared(&picked_kw, rkw);
+                    if sim > max_alike[j] {
+                        max_alike[j] = sim;
+                    }
+                }
+            }
+        }
+    }
+    row
 }
 
 #[cfg(test)]

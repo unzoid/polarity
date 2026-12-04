@@ -10,10 +10,12 @@
 //! * [`rank`] — parses stream titles into structured quality info and scores them,
 //!   so the player can pick the best source without the user reading 40 rows.
 
+pub mod cache;
 pub mod client;
 #[cfg(test)]
 mod contract;
 pub mod episode;
+pub mod fanout;
 pub mod numbering;
 pub mod offered;
 pub mod pictures;
@@ -24,8 +26,12 @@ pub mod types;
 
 pub use client::{shared_http_client, AddonClient, AddonError};
 pub use episode::WantedEpisode;
+pub use fanout::{
+    fan_out_streams, fan_out_subtitles, AddonHealth, CircuitStateKind, FanOutConfig, HealthConfig, StreamFanOutResult,
+    StreamFanOutSnapshot, StreamJob, SubtitleBatch, SubtitleJob,
+};
 pub use rank::{
-    prepare_asked, rank_asked, rank_prepared, rank_streams, rank_streams_filtered, Asked, RankedStream, StreamFilter,
-    StreamQuality,
+    prepare_asked, rank_asked, rank_prepared, rank_streams, rank_streams_filtered, Asked, RankedStream,
+    StreamAccumulator, StreamFilter, StreamQuality,
 };
 pub use types::*;

@@ -16,6 +16,7 @@
 //! are deleted after; one left behind by a failure is only a few bytes of dead entry.
 
 use std::fmt;
+use std::io::Write;
 
 /// Why the store couldn't do what was asked.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -77,8 +78,10 @@ impl<S: SecretStore> Chunked<S> {
             None => Ok(None),
             Some(Head::Whole(value)) => Ok(Some(value)),
             Some(Head::Split { generation, count }) => {
-                let mut value = Vec::new();
-                for i in 0..count {
+                let Some(first) = self.store.get(&chunk(name, generation, 0))? else { return Ok(None) };
+                let mut value = Vec::with_capacity(first.len().saturating_mul(count));
+                value.extend_from_slice(&first);
+                for i in 1..count {
                     match self.store.get(&chunk(name, generation, i))? {
                         Some(part) => value.extend_from_slice(&part),
                         None => return Ok(None),
@@ -92,6 +95,11 @@ impl<S: SecretStore> Chunked<S> {
     pub fn set(&self, name: &str, value: &[u8]) -> Result<(), StoreError> {
         let old = self.head(name)?;
         if value.len() < self.max {
+            if let Some(Head::Whole(ref existing)) = old {
+                if existing.as_slice() == value {
+                    return Ok(());
+                }
+            }
             let mut head = Vec::with_capacity(value.len() + 1);
             head.push(WHOLE);
             head.extend_from_slice(value);
@@ -101,12 +109,14 @@ impl<S: SecretStore> Chunked<S> {
                 Some(Head::Split { generation, .. }) => generation.wrapping_add(1),
                 _ => 0,
             };
-            let parts: Vec<&[u8]> = value.chunks(self.max).collect();
-            for (i, part) in parts.iter().enumerate() {
+            let chunks = value.chunks(self.max);
+            let count = chunks.len();
+            for (i, part) in chunks.enumerate() {
                 self.store.set(&chunk(name, generation, i), part)?;
             }
-            let mut head = vec![SPLIT];
-            head.extend_from_slice(format!("{generation} {}", parts.len()).as_bytes());
+            let mut head = Vec::with_capacity(32);
+            head.push(SPLIT);
+            let _ = write!(head, "{generation} {count}");
             self.store.set(name, &head)?;
         }
         if let Some(Head::Split { generation, count }) = old {
@@ -315,5 +325,16 @@ mod tests {
         assert_eq!(denied.0.get(), 1);
         assert!(matches!(keys.delete("k"), Err(StoreError::Unavailable(_))));
         assert_eq!(denied.0.get(), 2);
+    }
+
+    #[test]
+    fn unchanged_small_value_skips_redundant_write() {
+        let mem = Memory::new(2560);
+        let keys = Chunked::new(&mem, 2560);
+        keys.set("k", b"same").unwrap();
+        mem.writes_left.set(Some(0));
+        // Must not call `store.set` when the value is identical.
+        keys.set("k", b"same").unwrap();
+        assert_eq!(keys.get("k").unwrap().unwrap(), b"same");
     }
 }

@@ -123,25 +123,22 @@ impl FileEpisode {
     /// "Episodes 1–12". A bare number read as an earlier season's says so: "Season 1, Episode 6"
     /// when the request was for season 2, else "Episode 6 of an earlier season".
     pub fn label(&self, want: Option<&WantedEpisode>) -> String {
-        let episodes = if self.from == self.to {
-            format!("Episode {}", self.from)
-        } else {
-            format!("Episodes {}–{}", self.from, self.to)
-        };
+        let range = self.from != self.to;
         match self.season {
-            Some(s) => format!("Season {s}, {episodes}"),
+            Some(s) if range => format!("Season {s}, Episodes {}–{}", self.from, self.to),
+            Some(s) => format!("Season {s}, Episode {}", self.from),
             None => match want.filter(|w| self.earlier_season(w)) {
-                Some(w) if w.season == Some(2) => format!("Season 1, {episodes}"),
-                Some(_) => format!("{episodes} of an earlier season"),
-                None => episodes,
+                Some(w) if w.season == Some(2) && range => format!("Season 1, Episodes {}–{}", self.from, self.to),
+                Some(w) if w.season == Some(2) => format!("Season 1, Episode {}", self.from),
+                Some(_) if range => format!("Episodes {}–{} of an earlier season", self.from, self.to),
+                Some(_) => format!("Episode {} of an earlier season", self.from),
+                None if range => format!("Episodes {}–{}", self.from, self.to),
+                None => format!("Episode {}", self.from),
             },
         }
     }
 }
 
-// Season and episode: "S01E05", "s1 e5", "S01E05E06", "S01E05-E06", "S01E05-06".
-static SEASON_EP: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"(?i)(?:^|[^a-z0-9])s(\d{1,2})[ ._-]?e(\d{1,4})(?:(?:-e?|e)(\d{1,4})\b)?").unwrap());
 // "1x05", but not "1920x1080".
 static CROSS: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"(?i)(?:^|[^a-z0-9])(\d{1,2})x(\d{2,3})(?:[^a-z0-9]|$)").unwrap());
@@ -163,37 +160,137 @@ static SEASON_MARK: LazyLock<Regex> = LazyLock::new(|| {
     .unwrap()
 });
 
+#[inline]
+fn parse_ascii_digits(bytes: &[u8], start: usize, max: usize) -> Option<(u32, usize)> {
+    let mut val: u32 = 0;
+    let mut i = start;
+    let limit = (start + max).min(bytes.len());
+    while i < limit && bytes[i].is_ascii_digit() {
+        val = val * 10 + (bytes[i] - b'0') as u32;
+        i += 1;
+    }
+    (i > start).then_some((val, i))
+}
+
+#[inline]
+fn contains_ascii_ci(haystack: &[u8], needle_lower: &[u8]) -> bool {
+    haystack.windows(needle_lower.len()).any(|w| w.eq_ignore_ascii_case(needle_lower))
+}
+
+#[inline]
+fn has_digit_x_digit(bytes: &[u8]) -> bool {
+    bytes.len() >= 4
+        && bytes.windows(3).any(|w| (w[1] == b'x' || w[1] == b'X') && w[0].is_ascii_digit() && w[2].is_ascii_digit())
+}
+
+/// Fast zero-regex scanner for `(?i)(?:^|[^a-z0-9])s(\d{1,2})[ ._-]?e(\d{1,4})(?:(?:-e?|e)(\d{1,4})\b)?`.
+fn scan_season_ep(text: &str) -> Option<FileEpisode> {
+    let bytes = text.as_bytes();
+    let len = bytes.len();
+    if len < 4 {
+        return None;
+    }
+    let mut i = 0;
+    while i + 3 < len {
+        let b = bytes[i];
+        if (b == b's' || b == b'S')
+            && (i == 0 || !bytes[i - 1].is_ascii_alphanumeric())
+            && bytes[i + 1].is_ascii_digit()
+        {
+            if let Some((season, mut p)) = parse_ascii_digits(bytes, i + 1, 2) {
+                if p < len && matches!(bytes[p], b' ' | b'.' | b'_' | b'-') {
+                    p += 1;
+                }
+                if p < len && (bytes[p] == b'e' || bytes[p] == b'E') {
+                    if let Some((from, e_end)) = parse_ascii_digits(bytes, p + 1, 4) {
+                        let mut to = from;
+                        let mut r = e_end;
+                        let has_range_prefix = if r < len && bytes[r] == b'-' {
+                            r += 1;
+                            if r < len && (bytes[r] == b'e' || bytes[r] == b'E') {
+                                r += 1;
+                            }
+                            true
+                        } else if r < len && (bytes[r] == b'e' || bytes[r] == b'E') {
+                            r += 1;
+                            true
+                        } else {
+                            false
+                        };
+                        if has_range_prefix {
+                            if let Some((end_ep, r_end)) = parse_ascii_digits(bytes, r, 4) {
+                                let at_word_boundary = r_end == len
+                                    || !text[r_end..].chars().next().is_some_and(|c| c.is_alphanumeric() || c == '_');
+                                if at_word_boundary && end_ep > from {
+                                    to = end_ep;
+                                }
+                            }
+                        }
+                        return Some(FileEpisode { season: Some(season), from, to, titled: false });
+                    }
+                }
+            }
+        }
+        i += 1;
+    }
+    None
+}
+
 /// What one line of text says about its episode, if anything.
 fn read_season(text: &str) -> Option<FileEpisode> {
-    let n = |m: Option<regex::Match>| m.and_then(|m| m.as_str().parse::<u32>().ok());
-    if let Some(c) = SEASON_EP.captures(text) {
-        let (from, to) = (n(c.get(2))?, n(c.get(3)));
-        return Some(FileEpisode {
-            season: n(c.get(1)),
-            from,
-            to: to.filter(|&t| t > from).unwrap_or(from),
-            titled: false,
-        });
+    if let Some(ep) = scan_season_ep(text) {
+        return Some(ep);
     }
-    [&*CROSS, &*WORDS].iter().find_map(|re| {
-        let c = re.captures(text)?;
-        let e = n(c.get(2))?;
-        Some(FileEpisode { season: n(c.get(1)), from: e, to: e, titled: false })
-    })
+    let bytes = text.as_bytes();
+    let n = |m: Option<regex::Match>| m.and_then(|m| m.as_str().parse::<u32>().ok());
+    if has_digit_x_digit(bytes) {
+        if let Some(c) = CROSS.captures(text) {
+            let e = n(c.get(2))?;
+            return Some(FileEpisode { season: n(c.get(1)), from: e, to: e, titled: false });
+        }
+    }
+    if contains_ascii_ci(bytes, b"season") {
+        if let Some(c) = WORDS.captures(text) {
+            let e = n(c.get(2))?;
+            return Some(FileEpisode { season: n(c.get(1)), from: e, to: e, titled: false });
+        }
+    }
+    None
 }
 
 fn read_number(text: &str) -> Option<FileEpisode> {
+    let bytes = text.as_bytes();
+    if !bytes.iter().any(u8::is_ascii_digit) {
+        return None;
+    }
     let n = |m: Option<regex::Match>| m.and_then(|m| m.as_str().parse::<u32>().ok());
     // A year after the dash is a title's, not an episode.
     let year = |v: &u32| (1900..2100).contains(v);
-    let (from, to) = if let Some(c) = DASH.captures(text) {
-        let from = n(c.get(1)).filter(|v| !year(v))?;
-        (from, n(c.get(2)).filter(|&t| t > from).unwrap_or(from))
-    } else {
+    let has_dash = bytes.contains(&b'-')
+        && (!text.is_ascii()
+            || bytes.windows(3).any(|w| w[1] == b'-' && w[0].is_ascii_whitespace() && w[2].is_ascii_whitespace()));
+    let (from, to) = if has_dash {
+        if let Some(c) = DASH.captures(text) {
+            let from = n(c.get(1)).filter(|v| !year(v))?;
+            (from, n(c.get(2)).filter(|&t| t > from).unwrap_or(from))
+        } else if bytes.iter().any(|&b| b == b'e' || b == b'E') {
+            let e = n(EP_ONLY.captures(text)?.get(1))?;
+            (e, e)
+        } else {
+            return None;
+        }
+    } else if bytes.iter().any(|&b| b == b'e' || b == b'E') {
         let e = n(EP_ONLY.captures(text)?.get(1))?;
         (e, e)
+    } else {
+        return None;
     };
-    let season = SEASON_MARK.captures(text).and_then(|c| n(c.get(1).or(c.get(2)).or(c.get(3))));
+    let has_season_hint = bytes.iter().any(|&b| b == b's' || b == b'S');
+    let season = if has_season_hint {
+        SEASON_MARK.captures(text).and_then(|c| n(c.get(1).or(c.get(2)).or(c.get(3))))
+    } else {
+        None
+    };
     Some(FileEpisode { season, from, to, titled: false })
 }
 
@@ -210,9 +307,16 @@ pub fn file_episode(stream: &Stream) -> Option<FileEpisode> {
     if let Some(found) = file_name(stream).and_then(|f| read_season(f).or_else(|| read_number(f))) {
         return Some(found);
     }
-    let rows: Vec<&str> =
-        [stream.title.as_deref(), stream.description.as_deref()].into_iter().flatten().flat_map(str::lines).collect();
-    rows.iter().find_map(|l| read_season(l)).or_else(|| rows.first().and_then(|l| read_number(l)))
+    let mut first_line: Option<&str> = None;
+    for line in [stream.title.as_deref(), stream.description.as_deref()].into_iter().flatten().flat_map(str::lines) {
+        if first_line.is_none() {
+            first_line = Some(line);
+        }
+        if let Some(found) = read_season(line) {
+            return Some(found);
+        }
+    }
+    first_line.and_then(read_number)
 }
 
 /// [`file_episode`], with the season's own titles (`want.names`) looked for in a name that gives no season number.
@@ -220,8 +324,16 @@ pub fn file_episode_for(stream: &Stream, want: &WantedEpisode) -> Option<FileEpi
     let mut found = file_episode(stream)?;
     if found.season.is_none() && !want.names.is_empty() {
         let text = file_name(stream).or(stream.title.as_deref().and_then(|t| t.lines().next())).unwrap_or_default();
-        let have = words(text);
-        found.titled = want.names.iter().any(|name| have.windows(name.len()).any(|w| w == name.as_slice()));
+        if text.is_ascii() {
+            let have: Vec<&str> = text.split(|c: char| !c.is_ascii_alphanumeric()).filter(|w| !w.is_empty()).collect();
+            found.titled = want.names.iter().any(|name| {
+                have.windows(name.len())
+                    .any(|w| w.iter().zip(name.iter()).all(|(a, b)| a.eq_ignore_ascii_case(b)))
+            });
+        } else {
+            let have = words(text);
+            found.titled = want.names.iter().any(|name| have.windows(name.len()).any(|w| w == name.as_slice()));
+        }
     }
     Some(found)
 }

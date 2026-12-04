@@ -1,15 +1,23 @@
-import { useRef, useState } from "react";
+import { memo, useRef, useState } from "react";
 import { episodeCode } from "../../lib/format";
 import { useClamped } from "../../lib/ui";
 import type { Video } from "../../lib/types";
 import { Sheet } from "../Sheet";
+
+/** Synopses shorter than this can never wrap past 3 lines on an episode card; skip DOM scrollHeight probes. */
+const MIN_CLAMP_CHARS = 90;
 
 /**
  * Under an episode card (EpisodeCard): "More" when its synopsis (`.episode-card-overview` in the same card) is cut
  * off, opening the whole text in a sheet. Hidden otherwise, and while Settings → Browsing hides the synopsis of an
  * episode not watched yet. The sheet is only built once asked for.
  */
-export function OverviewMore({ video: v }: { video: Video }) {
+export const OverviewMore = memo(function OverviewMore({ video: v }: { video: Video }) {
+  if (!v.overview || v.overview.length <= MIN_CLAMP_CHARS) return null;
+  return <OverviewMoreMeasured video={v} />;
+});
+
+function OverviewMoreMeasured({ video: v }: { video: Video }) {
   const ref = useRef<HTMLButtonElement>(null);
   const clamped = useClamped(
     () => ref.current?.closest(".episode-card")?.querySelector<HTMLElement>(".episode-card-overview") ?? null,

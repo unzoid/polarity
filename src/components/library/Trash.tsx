@@ -1,5 +1,5 @@
 import "../../styles/trash.css";
-import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode, type RefObject } from "react";
+import { memo, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from "react";
 import { createPortal } from "react-dom";
 import { prefersReducedMotion } from "../../lib/ui";
 import { ArrowLeft, Check, CheckAll, Trash } from "../icons";
@@ -35,8 +35,14 @@ export interface Selection {
 export function useSelection(ids: readonly string[]): Selection {
   const [selecting, setSelecting] = useState(false);
   const [picked, setPicked] = useState<ReadonlySet<string>>(() => new Set());
-  const selected = ids.filter((id) => picked.has(id));
+  const selected = useMemo(() => ids.filter((id) => picked.has(id)), [ids, picked]);
   const allSelected = ids.length > 0 && selected.length === ids.length;
+  const idsRef = useRef(ids);
+  idsRef.current = ids;
+  const allSelectedRef = useRef(allSelected);
+  allSelectedRef.current = allSelected;
+
+  const isSelected = useCallback((id: string) => picked.has(id), [picked]);
   const toggle = useCallback(
     (id: string) =>
       setPicked((p) => {
@@ -46,23 +52,86 @@ export function useSelection(ids: readonly string[]): Selection {
       }),
     [],
   );
-  return {
-    selecting,
-    selected,
-    isSelected: (id) => picked.has(id),
-    toggle,
-    toggleAll: () => setPicked(allSelected ? new Set() : new Set(ids)),
-    allSelected,
-    start: (first) => {
-      setPicked(new Set(first ? [first] : []));
-      setSelecting(true);
-    },
-    stop: () => {
-      setSelecting(false);
-      setPicked(new Set());
-    },
-  };
+  const toggleAll = useCallback(() => {
+    setPicked(allSelectedRef.current ? new Set() : new Set(idsRef.current));
+  }, []);
+  const start = useCallback((first?: string) => {
+    setPicked(new Set(first ? [first] : []));
+    setSelecting(true);
+  }, []);
+  const stop = useCallback(() => {
+    setSelecting(false);
+    setPicked(new Set());
+  }, []);
+
+  return useMemo(
+    () => ({
+      selecting,
+      selected,
+      isSelected,
+      toggle,
+      toggleAll,
+      allSelected,
+      start,
+      stop,
+    }),
+    [selecting, selected, isSelected, toggle, toggleAll, allSelected, start, stop],
+  );
 }
+
+const SelectableInner = memo(function SelectableInner({
+  id,
+  label,
+  selecting,
+  on,
+  toggle,
+  start,
+  className,
+  children,
+}: {
+  id: string;
+  label: string;
+  selecting: boolean;
+  on: boolean;
+  toggle: (id: string) => void;
+  start: (first?: string) => void;
+  className?: string;
+  children: ReactNode;
+}) {
+  return (
+    <div
+      className={className ? `selectable ${className}` : "selectable"}
+      data-trash-key={id}
+      data-selecting={selecting || undefined}
+      data-selected={on || undefined}
+      // Shift-click a tile: into selection with it picked, instead of opening it.
+      onClickCapture={(e) => {
+        if (selecting || !e.shiftKey) return;
+        e.preventDefault();
+        e.stopPropagation();
+        start(id);
+      }}
+    >
+      <div className="selectable-body" inert={selecting || undefined}>
+        {children}
+      </div>
+      {selecting && (
+        <button
+          type="button"
+          role="checkbox"
+          aria-checked={on}
+          aria-label={label}
+          className="selectable-hit"
+          onClick={() => toggle(id)}
+        >
+          <span className="select-check" data-on={on || undefined} aria-hidden>
+            <Check size={14} strokeWidth={3} />
+          </span>
+        </button>
+      )}
+    </div>
+  );
+});
 
 /**
  * One tile that can be picked. Always wrapped (so a tile isn't remounted, and its artwork reloaded, on entering
@@ -84,37 +153,17 @@ export function Selectable({
 }) {
   const on = selection.selecting && selection.isSelected(id);
   return (
-    <div
-      className={className ? `selectable ${className}` : "selectable"}
-      data-trash-key={id}
-      data-selecting={selection.selecting || undefined}
-      data-selected={on || undefined}
-      // Shift-click a tile: into selection with it picked, instead of opening it.
-      onClickCapture={(e) => {
-        if (selection.selecting || !e.shiftKey) return;
-        e.preventDefault();
-        e.stopPropagation();
-        selection.start(id);
-      }}
+    <SelectableInner
+      id={id}
+      label={label}
+      selecting={selection.selecting}
+      on={on}
+      toggle={selection.toggle}
+      start={selection.start}
+      className={className}
     >
-      <div className="selectable-body" inert={selection.selecting || undefined}>
-        {children}
-      </div>
-      {selection.selecting && (
-        <button
-          type="button"
-          role="checkbox"
-          aria-checked={on}
-          aria-label={label}
-          className="selectable-hit"
-          onClick={() => selection.toggle(id)}
-        >
-          <span className="select-check" data-on={on || undefined} aria-hidden>
-            <Check size={14} strokeWidth={3} />
-          </span>
-        </button>
-      )}
-    </div>
+      {children}
+    </SelectableInner>
   );
 }
 
@@ -170,11 +219,16 @@ export function TrashFlow({
     if (!selecting) return;
     const check = () => scope.current?.closest("[inert]") && stopRef.current();
     const mo = new MutationObserver(check);
-    mo.observe(document.body, {
-      subtree: true,
-      attributes: true,
-      attributeFilter: ["inert"],
-    });
+    // Observe only the ancestor chain of `scope` (starting at `.page` if present) without a document-wide subtree observer.
+    let node: HTMLElement | null = scope.current;
+    if (node) {
+      while (node && node !== document.body) {
+        mo.observe(node, { attributes: true, attributeFilter: ["inert"] });
+        node = node.parentElement;
+      }
+    } else {
+      mo.observe(document.body, { subtree: true, attributes: true, attributeFilter: ["inert"] });
+    }
     return () => mo.disconnect();
   }, [selecting, scope]);
 

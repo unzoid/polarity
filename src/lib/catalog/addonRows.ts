@@ -1,6 +1,7 @@
 import { useQueries, useQuery } from "@tanstack/react-query";
 import { useCallback, useMemo } from "react";
 import { api } from "../api";
+import { concurrency } from "../net/limiter";
 import { keys, useAddons } from "../net/queries";
 import { setPrefs, usePref } from "../settings/prefs";
 import type { MetaPreview } from "../types";
@@ -62,21 +63,31 @@ export const useAddonCatalogRow = (c: AddonCatalog, enabled = true) => {
 
 /** At most this many add-on catalogs are asked per search, the first in add-on order: a manifest can declare hundreds. */
 const MAX_SEARCHED = 12;
+/** Bound concurrent external add-on catalog searches so they don't saturate connections during typing. */
+const searchLimit = concurrency(4);
 
 /**
  * Every searchable add-on catalog's answer to `query` (empty: none asked), each on its own: a
  * failing add-on's entry has no items. `items` undefined while it's still answering.
  */
 export function useAddonSearches(query: string): { catalog: AddonCatalog; items?: MetaPreview[]; failed: boolean }[] {
-  const catalogs = useAddonCatalogs().filter(searchable).slice(0, MAX_SEARCHED);
-  const results = useQueries({
-    queries: catalogs.map((c) => ({
-      queryKey: keys.addonSearch(c.addon, c.type, c.id, query),
-      queryFn: async () => catalogItems(c, await api.addonCatalog(c.addon, c.type, c.id, catalogExtra(c, { search: query }))),
-      enabled: !!query,
-      staleTime: 5 * 60_000,
-      retry: false,
-    })),
-  });
-  return catalogs.map((catalog, i) => ({ catalog, items: results[i].data, failed: results[i].isError }));
+  const allCatalogs = useAddonCatalogs();
+  const catalogs = useMemo(() => allCatalogs.filter(searchable).slice(0, MAX_SEARCHED), [allCatalogs]);
+  const queries = useMemo(
+    () =>
+      catalogs.map((c) => ({
+        queryKey: keys.addonSearch(c.addon, c.type, c.id, query),
+        queryFn: () => searchLimit(async () => catalogItems(c, await api.addonCatalog(c.addon, c.type, c.id, catalogExtra(c, { search: query })))),
+        enabled: !!query,
+        staleTime: 5 * 60_000,
+        retry: false,
+      })),
+    [catalogs, query],
+  );
+  const combine = useCallback(
+    (results: { data?: MetaPreview[]; isError: boolean }[]) =>
+      catalogs.map((catalog, i) => ({ catalog, items: results[i]?.data, failed: !!results[i]?.isError })),
+    [catalogs],
+  );
+  return useQueries({ queries, combine });
 }

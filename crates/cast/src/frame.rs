@@ -42,16 +42,23 @@ fn text(out: &mut Vec<u8>, field: u8, s: &str) {
 impl CastMessage {
     /// The message as a frame: its length, then the protobuf.
     pub fn encode(&self) -> Vec<u8> {
-        let mut body = Vec::with_capacity(self.payload.len() + 96);
-        body.extend_from_slice(&[1 << 3, 0]); // protocol_version: CASTV2_1_0
-        text(&mut body, 2, &self.source);
-        text(&mut body, 3, &self.destination);
-        text(&mut body, 4, &self.namespace);
-        body.extend_from_slice(&[5 << 3, 0]); // payload_type: STRING
-        text(&mut body, 6, &self.payload);
-        let mut frame = (body.len() as u32).to_be_bytes().to_vec();
-        frame.extend(body);
+        let mut frame = Vec::with_capacity(self.payload.len() + 100);
+        self.encode_into(&mut frame);
         frame
+    }
+
+    /// Append this message as a length-prefixed frame directly into `out` (single allocation, no memcpy).
+    pub fn encode_into(&self, out: &mut Vec<u8>) {
+        let start = out.len();
+        out.extend_from_slice(&[0u8; 4]);
+        out.extend_from_slice(&[1 << 3, 0]); // protocol_version: CASTV2_1_0
+        text(out, 2, &self.source);
+        text(out, 3, &self.destination);
+        text(out, 4, &self.namespace);
+        out.extend_from_slice(&[5 << 3, 0]); // payload_type: STRING
+        text(out, 6, &self.payload);
+        let len = (out.len() - start - 4) as u32;
+        out[start..start + 4].copy_from_slice(&len.to_be_bytes());
     }
 
     /// A frame's protobuf (without its length), or why it isn't one.

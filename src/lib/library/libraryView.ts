@@ -92,21 +92,42 @@ export const defaultView = (c: LibraryCollectionName): LibraryView => ({ kind: "
 
 // --- Facts from metadata ------------------------------------------------------------------------
 
+const YEAR_INFO_RE = /\b(\d{4})\b/;
+const YEAR_START_RE = /^(\d{4})/;
+
 /** A title's year, genres, rating and last episode from its metadata. `now` decides what has aired. */
 export function factsOf(meta: Pick<Meta, "type" | "releaseInfo" | "imdbRating" | "genres" | "details" | "videos">, now = Date.now()): TitleFacts {
-  const yearText = /\b(\d{4})\b/.exec(meta.releaseInfo ?? "")?.[1] ?? /^(\d{4})/.exec(meta.details?.released ?? "")?.[1];
+  const yearText = (meta.releaseInfo ? YEAR_INFO_RE.exec(meta.releaseInfo)?.[1] : undefined) ?? (meta.details?.released ? YEAR_START_RE.exec(meta.details.released)?.[1] : undefined);
   const year = yearText ? Number(yearText) : undefined;
-  const rating = Number.parseFloat(meta.imdbRating ?? "");
-  const genres = [...new Set((meta.genres ?? []).map((g) => g.trim()).filter(Boolean))];
+  const rating = meta.imdbRating ? Number.parseFloat(meta.imdbRating) : NaN;
+  const genres: string[] = [];
+  const rawGenres = meta.genres;
+  if (rawGenres) {
+    for (let i = 0; i < rawGenres.length; i++) {
+      const g = rawGenres[i].trim();
+      if (g && !genres.includes(g)) genres.push(g);
+    }
+  }
   const facts: TitleFacts = { genres };
   if (year && year > 1800) facts.year = year;
   if (Number.isFinite(rating) && rating > 0) facts.rating = rating;
-  if (meta.type === "series") {
-    const aired = (meta.videos ?? [])
-      .filter((v) => v.season > 0 && (!v.released || new Date(v.released).getTime() <= now))
-      .sort((a, b) => a.season - b.season || a.episode - b.episode);
-    const last = aired[aired.length - 1];
-    if (last) facts.lastEpisode = last.id;
+  if (meta.type === "series" && meta.videos && meta.videos.length > 0) {
+    // Scan backwards: episodes are usually chronological, so checking (season, episode) before
+    // Date.parse skips date parsing on almost every earlier episode while preserving tie order.
+    const videos = meta.videos;
+    let bestSeason = 0;
+    let bestEpisode = -Infinity;
+    let bestId: string | undefined;
+    for (let i = videos.length - 1; i >= 0; i--) {
+      const v = videos[i];
+      if (v.season <= 0) continue;
+      if (v.season < bestSeason || (v.season === bestSeason && v.episode <= bestEpisode)) continue;
+      if (v.released && !(Date.parse(v.released) <= now)) continue;
+      bestSeason = v.season;
+      bestEpisode = v.episode;
+      bestId = v.id;
+    }
+    if (bestId !== undefined) facts.lastEpisode = bestId;
   }
   return facts;
 }
@@ -224,14 +245,16 @@ const without = (f: LibraryFilters, part: FilterPart): LibraryFilters => {
 
 function keep<T>(entries: LibraryEntry<T>[], f: LibraryFilters) {
   const parts = activeParts(f);
+  if (parts.length === 0) return { shown: entries, undecided: 0 };
   const prepared = prepareFilter(f);
   const shown: LibraryEntry<T>[] = [];
   let undecided = 0;
-  for (const e of entries) {
+  for (let i = 0; i < entries.length; i++) {
+    const e = entries[i];
     let unsure = false;
     let out = false;
-    for (const p of parts) {
-      const v = verdict(e, p, prepared);
+    for (let j = 0; j < parts.length; j++) {
+      const v = verdict(e, parts[j], prepared);
       if (v === false) {
         out = true;
         break;
@@ -245,30 +268,69 @@ function keep<T>(entries: LibraryEntry<T>[], f: LibraryFilters) {
   return { shown, undecided };
 }
 
+/** Fast short-circuiting check: true as soon as any entry passes `f` with no undecided filter. */
+function hasDecidedMatch(entries: LibraryEntry<unknown>[], f: LibraryFilters): boolean {
+  const parts = activeParts(f);
+  if (parts.length === 0) return entries.length > 0;
+  const prepared = prepareFilter(f);
+  for (let i = 0; i < entries.length; i++) {
+    const e = entries[i];
+    let ok = true;
+    for (let j = 0; j < parts.length; j++) {
+      if (verdict(e, parts[j], prepared) !== true) {
+        ok = false;
+        break;
+      }
+    }
+    if (ok) return true;
+  }
+  return false;
+}
+
 const titleCollator = new Intl.Collator(undefined, { sensitivity: "base", numeric: true });
 const byTitle = (a: LibraryEntry<unknown>, b: LibraryEntry<unknown>) => titleCollator.compare(a.name, b.name);
 
 /** Newest first; what has no value goes after everything that has one, in the order it came. */
-function sortEntries<T>(entries: LibraryEntry<T>[], sort: LibrarySort): LibraryEntry<T>[] {
-  if (sort === "title") return [...entries].sort(byTitle);
-  const value = (e: LibraryEntry<T>): number | undefined => {
-    switch (sort) {
-      case "added":
-        return e.addedAt ?? e.progress?.updatedAt;
-      case "watched":
-        return e.progress ? e.progress.updatedAt : undefined;
-      case "year":
-        return e.facts?.year;
-      case "rating":
-        return e.facts?.rating;
+function sortEntriesToItems<T>(entries: LibraryEntry<T>[], sort: LibrarySort): T[] {
+  const n = entries.length;
+  if (n === 0) return [];
+  if (n === 1) return [entries[0].item];
+  if (sort === "title") {
+    const copy = entries.slice().sort(byTitle);
+    const items = new Array<T>(n);
+    for (let i = 0; i < n; i++) items[i] = copy[i].item;
+    return items;
+  }
+  const indexed = new Array<{ e: LibraryEntry<T>; i: number; v: number | undefined }>(n);
+  if (sort === "added") {
+    for (let i = 0; i < n; i++) {
+      const e = entries[i];
+      indexed[i] = { e, i, v: e.addedAt ?? e.progress?.updatedAt };
     }
-  };
-  const indexed = entries.map((e, i) => ({ e, i, v: value(e) }));
+  } else if (sort === "watched") {
+    for (let i = 0; i < n; i++) {
+      const e = entries[i];
+      indexed[i] = { e, i, v: e.progress ? e.progress.updatedAt : undefined };
+    }
+  } else if (sort === "year") {
+    for (let i = 0; i < n; i++) {
+      const e = entries[i];
+      indexed[i] = { e, i, v: e.facts?.year };
+    }
+  } else {
+    for (let i = 0; i < n; i++) {
+      const e = entries[i];
+      indexed[i] = { e, i, v: e.facts?.rating };
+    }
+  }
+  const tieByIndex = sort === "added" || sort === "watched";
   indexed.sort((a, b) => {
     if (a.v === undefined || b.v === undefined) return a.v === b.v ? a.i - b.i : a.v === undefined ? 1 : -1;
-    return b.v - a.v || (sort === "added" || sort === "watched" ? a.i - b.i : byTitle(a.e, b.e));
+    return b.v - a.v || (tieByIndex ? a.i - b.i : byTitle(a.e, b.e));
   });
-  return indexed.map((x) => x.e);
+  const items = new Array<T>(n);
+  for (let i = 0; i < n; i++) items[i] = indexed[i].e.item;
+  return items;
 }
 
 export interface Arranged<T> {
@@ -280,7 +342,7 @@ export interface Arranged<T> {
 /** The collection as the view shows it: filtered, then sorted. */
 export function arrangeLibrary<T>(entries: LibraryEntry<T>[], f: LibraryFilters): Arranged<T> {
   const { shown, undecided } = keep(entries, f);
-  return { items: sortEntries(shown, f.sort).map((e) => e.item), undecided };
+  return { items: sortEntriesToItems(shown, f.sort), undecided };
 }
 
 /**
@@ -290,10 +352,7 @@ export function arrangeLibrary<T>(entries: LibraryEntry<T>[], f: LibraryFilters)
 export function hidingParts(entries: LibraryEntry<unknown>[], f: LibraryFilters): FilterPart[] {
   const parts = activeParts(f);
   // A title still being looked up doesn't count as letting something back in.
-  const alone = parts.filter((p) => {
-    const { shown, undecided } = keep(entries, without(f, p));
-    return shown.length - undecided > 0;
-  });
+  const alone = parts.filter((p) => hasDecidedMatch(entries, without(f, p)));
   return alone.length ? alone : parts;
 }
 
@@ -305,15 +364,29 @@ export const clearFilters = (f: LibraryFilters): LibraryFilters => ({ ...f, kind
 /** Genres of the titles whose facts are in, A to Z; `keep` (the chosen one) stays listed even before its titles are. */
 export function genreOptions(entries: LibraryEntry<unknown>[], keepGenre = ""): string[] {
   const seen = new Map<string, string>();
-  for (const e of entries) for (const g of e.facts?.genres ?? []) if (!seen.has(g.toLowerCase())) seen.set(g.toLowerCase(), g);
-  if (keepGenre && !seen.has(keepGenre.toLowerCase())) seen.set(keepGenre.toLowerCase(), keepGenre);
+  for (let i = 0; i < entries.length; i++) {
+    const genres = entries[i].facts?.genres;
+    if (!genres) continue;
+    for (let j = 0; j < genres.length; j++) {
+      const g = genres[j];
+      const low = g.toLowerCase();
+      if (!seen.has(low)) seen.set(low, g);
+    }
+  }
+  if (keepGenre) {
+    const low = keepGenre.toLowerCase();
+    if (!seen.has(low)) seen.set(low, keepGenre);
+  }
   return [...seen.values()].sort((a, b) => a.localeCompare(b));
 }
 
 /** Decades of the titles whose facts are in, newest first; `keep` stays listed. */
 export function decadeOptions(entries: LibraryEntry<unknown>[], keepDecade = 0): number[] {
   const set = new Set<number>();
-  for (const e of entries) if (e.facts?.year) set.add(Math.floor(e.facts.year / 10) * 10);
+  for (let i = 0; i < entries.length; i++) {
+    const y = entries[i].facts?.year;
+    if (y) set.add(Math.floor(y / 10) * 10);
+  }
   if (keepDecade) set.add(keepDecade);
   return [...set].sort((a, b) => b - a);
 }

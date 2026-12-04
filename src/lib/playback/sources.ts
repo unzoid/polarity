@@ -3,10 +3,10 @@ import { useQuery } from "@tanstack/react-query";
 import { api } from "../api";
 import { keys } from "../net/queryKeys";
 import { preferredGroups } from "../anime/groups";
-import { usePrefs } from "../settings/prefs";
+import { usePref } from "../settings/prefs";
 import { languageName, langMatches } from "./languages";
 import { formatBytes } from "../format";
-import { NEUTRAL, scoreSources, type Match, type MatchContext } from "./bestMatch";
+import { NEUTRAL, scorePoolNumbers, scoreSources, type Match, type MatchContext } from "./bestMatch";
 import { detectDeviceForm, useDeviceCaps } from "./device";
 import { knownReadiness } from "./readiness";
 import { connectionMbps, sourceRecord } from "./sourceHistory";
@@ -85,7 +85,19 @@ export const TAG_LABELS: Record<string, string> = {
 /** Tags offered in Settings → Sources to switch on by themselves. */
 export const AUTO_TAG_CHOICES = ["dv", "hdr", "hdr10+", "remux", "atmos", "hevc", "10-bit"];
 
+const CH_71_RE = /(?:^|\b)7\.1(?:\b|$)/;
+const CH_51_RE = /(?:^|\b)5\.1(?:\b|$)/;
+const DV_WORD_RE = /\bdv\b/;
+const HDR_WORD_RE = /\bhdr\b|\bhdr10\b/;
+const AV1_WORD_RE = /\bav1\b/;
+const HEVC_WORD_RE = /\bhevc\b|\bx265\b|\bh\.?265\b/;
+const D3_WORD_RE = /\b3d\b/;
+const SIZE_TAIL_RE = / · [\d.]+ [MGT]B$/;
+const ON_SCREEN_RE = /on a \S+ screen$/;
+
 const tagsCache = new WeakMap<RankedStream, string[]>();
+const rowCache = new WeakMap<RankedStream, { title: string; size: string | null; detail: string }>();
+const badgesCache = new WeakMap<RankedStream, SourceBadge[]>();
 
 export function tagsOf(r: RankedStream): string[] {
   const hit = tagsCache.get(r);
@@ -99,9 +111,16 @@ export function tagsOf(r: RankedStream): string[] {
   }
   if (q.hdr) out.add("hdr");
   const addRaw = (raw?: string) => {
-    const low = raw?.trim().toLowerCase();
+    if (!raw) return;
+    const low = raw.trim().toLowerCase();
     if (!low) return;
     out.add(low);
+    if (low === "remux") return;
+    if (low === "bluray" || low === "web-dl" || low === "atmos" || low === "truehd" || low === "10-bit" || low === "hevc" || low === "av1" || low === "av2" || low === "h.264" || low === "imax" || low === "3d" || low === "7.1" || low === "5.1" || low === "dts:x" || low === "dts-hd") return;
+    if (low === "hdr10+") {
+      out.add("hdr10+");
+      return;
+    }
     if (low.includes("dolby vision") || low === "dovi") out.add("dv");
     if (low.includes("hdr10+") || low.includes("hdr10plus")) out.add("hdr10+");
     else if (low.startsWith("hdr")) out.add("hdr");
@@ -109,18 +128,18 @@ export function tagsOf(r: RankedStream): string[] {
     if (low.includes("atmos")) out.add("atmos");
     if (low.includes("dts:x") || low.includes("dtsx")) out.add("dts:x");
     else if (low.includes("dts-hd") || low.includes("dtshd")) out.add("dts-hd");
-    if (/(?:^|\b)7\.1(?:\b|$)/.test(low)) out.add("7.1");
-    if (/(?:^|\b)5\.1(?:\b|$)/.test(low)) out.add("5.1");
+    if (low.includes("7.1") && CH_71_RE.test(low)) out.add("7.1");
+    if (low.includes("5.1") && CH_51_RE.test(low)) out.add("5.1");
     if (low.includes("hevc") || low === "x265" || low === "h.265" || low === "h265") out.add("hevc");
-    if (low === "av1") out.add("av1");
-    if (low === "av2") out.add("av2");
-    if (low === "h.264" || low === "h264" || low === "x264" || low === "avc") out.add("h.264");
+    if (low === "h264" || low === "x264" || low === "avc") out.add("h.264");
     if (low.includes("10-bit") || low.includes("10bit")) out.add("10-bit");
     if (low.includes("remux")) out.add("remux");
     if (low.includes("imax")) out.add("imax");
-    if (low === "3d") out.add("3d");
   };
-  for (const x of q.tags ?? []) addRaw(x);
+  const tags = q.tags;
+  if (tags) {
+    for (let i = 0; i < tags.length; i++) addRaw(tags[i]);
+  }
   addRaw(q.codec);
   const res = [...out];
   tagsCache.set(r, res);
@@ -140,17 +159,19 @@ export interface SourceBadge {
  * (even when `r.label` is minimal, e.g. `"2160p"`), omitting any token already named in `sourceRow(r).title`.
  */
 export function sourceBadges(r: RankedStream): SourceBadge[] {
+  const cached = badgesCache.get(r);
+  if (cached) return cached;
   const has = new Set(tagsOf(r));
   const title = sourceRow(r).title.toLowerCase();
   const badges: SourceBadge[] = [];
 
   // Dynamic range: DV, HDR10+, or HDR.
-  if (has.has("dv") && !title.includes("dolby vision") && !/\bdv\b/.test(title)) {
+  if (has.has("dv") && !title.includes("dolby vision") && !DV_WORD_RE.test(title)) {
     badges.push({ key: "dv", label: "DV", kind: "range" });
   }
   if (has.has("hdr10+") && !title.includes("hdr10+")) {
     badges.push({ key: "hdr10+", label: "HDR10+", kind: "range" });
-  } else if (!has.has("dv") && has.has("hdr") && !/\bhdr\b|\bhdr10\b/.test(title)) {
+  } else if (!has.has("dv") && has.has("hdr") && !HDR_WORD_RE.test(title)) {
     badges.push({ key: "hdr", label: "HDR", kind: "range" });
   }
 
@@ -159,13 +180,13 @@ export function sourceBadges(r: RankedStream): SourceBadge[] {
   if (has.has("truehd") && !title.includes("truehd")) badges.push({ key: "truehd", label: "TrueHD", kind: "audio" });
   if (has.has("dts:x") && !title.includes("dts:x")) badges.push({ key: "dts:x", label: "DTS:X", kind: "audio" });
   else if (has.has("dts-hd") && !title.includes("dts-hd")) badges.push({ key: "dts-hd", label: "DTS-HD", kind: "audio" });
-  if (has.has("7.1") && !/(?:^|\b)7\.1(?:\b|$)/.test(title)) badges.push({ key: "7.1", label: "7.1", kind: "audio" });
-  else if (has.has("5.1") && !/(?:^|\b)5\.1(?:\b|$)/.test(title)) badges.push({ key: "5.1", label: "5.1", kind: "audio" });
+  if (has.has("7.1") && (!title.includes("7.1") || !CH_71_RE.test(title))) badges.push({ key: "7.1", label: "7.1", kind: "audio" });
+  else if (has.has("5.1") && (!title.includes("5.1") || !CH_51_RE.test(title))) badges.push({ key: "5.1", label: "5.1", kind: "audio" });
 
   // Video codec.
-  if (has.has("av1") && !/\bav1\b/.test(title)) {
+  if (has.has("av1") && !AV1_WORD_RE.test(title)) {
     badges.push({ key: "av1", label: "AV1", kind: "codec" });
-  } else if (has.has("hevc") && !/\bhevc\b|\bx265\b|\bh\.?265\b/.test(title)) {
+  } else if (has.has("hevc") && !HEVC_WORD_RE.test(title)) {
     badges.push({ key: "hevc", label: "HEVC", kind: "codec" });
   }
 
@@ -175,8 +196,9 @@ export function sourceBadges(r: RankedStream): SourceBadge[] {
   if (has.has("10-bit") && !title.includes("10-bit") && !title.includes("10bit")) {
     badges.push({ key: "10-bit", label: "10-bit", kind: "edition" });
   }
-  if (has.has("3d") && !/\b3d\b/.test(title)) badges.push({ key: "3d", label: "3D", kind: "edition" });
+  if (has.has("3d") && !D3_WORD_RE.test(title)) badges.push({ key: "3d", label: "3D", kind: "edition" });
 
+  badgesCache.set(r, badges);
   return badges;
 }
 
@@ -189,7 +211,7 @@ export function featuredMatchSummary(match: Match | undefined): string | null {
   if (!positives.length) return null;
 
   const concise = (reason: string): string => {
-    if (/on a \S+ screen$/.test(reason)) return "Fits this display";
+    if (ON_SCREEN_RE.test(reason)) return "Fits this display";
     if (reason === "Dolby Vision on an HDR screen") return "Dolby Vision";
     if (reason === "HDR10+ on an HDR screen") return "HDR10+";
     if (reason === "HDR on an HDR screen") return "HDR display";
@@ -239,12 +261,20 @@ export function languagesShort(codes: string[] | undefined) {
  * The ranker's label ends in the size; it's split off so it can align right.
  */
 export function sourceRow(r: RankedStream) {
-  return {
+  const cached = rowCache.get(r);
+  if (cached) return cached;
+  const langs = languagesShort(r.quality.languages);
+  let detail = r.addon || "";
+  if (r.quality.source) detail = detail ? `${detail} · ${r.quality.source}` : r.quality.source;
+  if (langs) detail = detail ? `${detail} · ${langs}` : langs;
+  const out = {
     // A source the add-on says nothing about still gets a title, not an empty line.
-    title: r.label.replace(/ · [\d.]+ [MGT]B$/, "") || "Unknown quality",
+    title: r.label.replace(SIZE_TAIL_RE, "") || "Unknown quality",
     size: r.quality.sizeBytes ? formatBytes(r.quality.sizeBytes) : null,
-    detail: [r.addon, r.quality.source, languagesShort(r.quality.languages)].filter(Boolean).join(" · "),
+    detail,
   };
+  rowCache.set(r, out);
+  return out;
 }
 
 // --- Sorting -------------------------------------------------------------
@@ -279,7 +309,8 @@ export function useMatchContext(
   original?: string | null,
   wantedTitle?: WantedTitle | null,
 ): MatchContext {
-  const { hwdec, animePreferredGroups } = usePrefs();
+  const hwdec = usePref("hwdec");
+  const animePreferredGroups = usePref("animePreferredGroups");
   const engine = useQuery({ queryKey: keys.mpv, queryFn: api.mpvAvailable, staleTime: Infinity });
   const caps = useDeviceCaps(engine.isFetched ? (engine.data ? "mpv" : "html") : null, hwdec);
   const screen = useMemo(screenResolution, []);
@@ -383,18 +414,37 @@ export function matches(r: RankedStream, f: SourceFilter, skip?: keyof SourceFil
  * source has, and the preferred audio language if any source offers it.
  */
 export function defaultFilter(streams: RankedStream[], settings?: Settings): SourceFilter {
-  const tags = (settings?.sourceAutoTags ?? []).filter((t) => streams.some((r) => tagsOf(r).includes(t)));
-  // Only as far as something's left to play.
+  const autoTags = settings?.sourceAutoTags;
   const kept: string[] = [];
-  for (const t of tags) {
-    if (streams.some((r) => [...kept, t].every((k) => tagsOf(r).includes(k)))) kept.push(t);
+  if (autoTags && autoTags.length > 0 && streams.length > 0) {
+    let remaining: RankedStream[] = streams;
+    for (let ti = 0; ti < autoTags.length; ti++) {
+      const t = autoTags[ti];
+      const next: RankedStream[] = [];
+      for (let i = 0; i < remaining.length; i++) {
+        if (tagsOf(remaining[i]).includes(t)) next.push(remaining[i]);
+      }
+      if (next.length > 0) {
+        kept.push(t);
+        remaining = next;
+      }
+    }
   }
   const pref = settings?.audioLanguage;
-  const lang =
-    pref && !langMatches("en", pref) && streams.some((r) => r.quality.languages?.some((l) => langMatches(l, pref)))
-      ? (streams.flatMap((r) => r.quality.languages ?? []).find((l) => langMatches(l, pref)) ?? null)
-      : null;
-  return { ...NO_FILTER, tags: kept, lang };
+  let lang: string | null = null;
+  if (pref && !langMatches("en", pref)) {
+    outer: for (let i = 0; i < streams.length; i++) {
+      const langs = streams[i].quality.languages;
+      if (!langs) continue;
+      for (let j = 0; j < langs.length; j++) {
+        if (langMatches(langs[j], pref)) {
+          lang = langs[j];
+          break outer;
+        }
+      }
+    }
+  }
+  return kept.length === 0 && lang === null ? NO_FILTER : { ...NO_FILTER, tags: kept, lang };
 }
 
 /**
@@ -406,21 +456,63 @@ export function defaultFilter(streams: RankedStream[], settings?: Settings): Sou
  */
 export function autoPickOrder(streams: RankedStream[], settings?: Settings, show?: string, ctx: MatchContext = NEUTRAL) {
   const wrongTitles = findWrongTitles(streams, ctx.wantedTitle);
-  const playable = streams.filter((s) => !s.quality.lowQualitySource && !s.otherEpisode && !wrongTitles.has(s));
+  const playable: RankedStream[] = [];
+  for (let i = 0; i < streams.length; i++) {
+    const s = streams[i];
+    if (!s.quality.lowQualitySource && !s.otherEpisode && !wrongTitles.has(s)) playable.push(s);
+  }
+  if (playable.length <= 1) return playable;
   const kept = show ? playerChoices.get(show) : undefined;
   const yours = kept ? playable.filter((r) => matches(r, kept.filter)) : [];
-  const f = defaultFilter(playable, settings);
-  const preferred = yours.length ? yours : playable.filter((r) => matches(r, f));
-  const pool = preferred.length ? preferred : playable;
-  const cmp = compareBy(kept?.sort ?? "best", scoreSources(playable, ctx, new Map()));
+  let pool: RankedStream[];
+  if (yours.length) {
+    pool = yours;
+  } else {
+    const f = defaultFilter(playable, settings);
+    const preferred = f === NO_FILTER ? playable : playable.filter((r) => matches(r, f));
+    pool = preferred.length ? preferred : playable;
+  }
+  const sort = kept?.sort ?? "best";
   const group = show ? bingeGroups.get(show) : undefined;
-  const isDead = (r: RankedStream) => (r.stream.url ? knownReadiness(r.stream.url)?.state === "notReady" : false);
-  const sameBinge = (r: RankedStream) => !!group && r.stream.behaviorHints?.bingeGroup === group;
-  return pool
-    .map((r, i) => ({ r, i, dead: isDead(r), binge: sameBinge(r) }))
-    .sort((a, b) => Number(a.dead) - Number(b.dead) || Number(b.binge) - Number(a.binge) || cmp(a.r, b.r) || a.i - b.i)
-    .map(({ r }) => r);
+  const n = pool.length;
+  if (sort === "best") {
+    const scores = scorePoolNumbers(playable, pool, ctx);
+    const wrapped = new Array<{ r: RankedStream; i: number; dead: number; binge: number; score: number }>(n);
+    for (let i = 0; i < n; i++) {
+      const r = pool[i];
+      const url = r.stream.url;
+      wrapped[i] = {
+        r,
+        i,
+        dead: url && knownReadiness(url)?.state === "notReady" ? 1 : 0,
+        binge: group && r.stream.behaviorHints?.bingeGroup === group ? 1 : 0,
+        score: scores[i],
+      };
+    }
+    wrapped.sort((a, b) => a.dead - b.dead || b.binge - a.binge || b.score - a.score || a.i - b.i);
+    const out = new Array<RankedStream>(n);
+    for (let i = 0; i < n; i++) out[i] = wrapped[i].r;
+    return out;
+  }
+  const cmp = compareBy(sort, EMPTY_SCORES);
+  const wrapped = new Array<{ r: RankedStream; i: number; dead: number; binge: number }>(n);
+  for (let i = 0; i < n; i++) {
+    const r = pool[i];
+    const url = r.stream.url;
+    wrapped[i] = {
+      r,
+      i,
+      dead: url && knownReadiness(url)?.state === "notReady" ? 1 : 0,
+      binge: group && r.stream.behaviorHints?.bingeGroup === group ? 1 : 0,
+    };
+  }
+  wrapped.sort((a, b) => a.dead - b.dead || b.binge - a.binge || cmp(a.r, b.r) || a.i - b.i);
+  const out = new Array<RankedStream>(n);
+  for (let i = 0; i < n; i++) out[i] = wrapped[i].r;
+  return out;
 }
+
+const EMPTY_SCORES: ReadonlyMap<RankedStream, Match> = new Map();
 
 /**
  * The filters and sort you set in the player, per show, while it stays open.
@@ -463,6 +555,11 @@ export interface Facet<K extends string = string> {
  * `runtimeSec`: the title's length, for Best Match's bitrates; `aired`: the episode's air date (airedAt), for its disc releases;
  * `original`: the language it was made in, for Best Match's audio when the setting is the file's own.
  */
+function seedFilter(streams: RankedStream[], settings: Settings | undefined, show: string | undefined): SourceFilter {
+  const kept = show ? playerChoices.get(show)?.filter : undefined;
+  return kept && streams.some((r) => matches(r, kept)) ? kept : defaultFilter(streams, settings);
+}
+
 export function useSourceFilters(
   streams: RankedStream[] | undefined,
   settings: Settings | undefined,
@@ -472,18 +569,20 @@ export function useSourceFilters(
   original?: string | null,
   wantedTitle?: WantedTitle | null,
 ) {
-  const [filter, setFilter] = useState<SourceFilter>(NO_FILTER);
+  const seeded = useRef<RankedStream[] | null>(streams?.length ? streams : null);
+  const [filter, setFilter] = useState<SourceFilter>(() =>
+    streams?.length ? seedFilter(streams, settings, show) : NO_FILTER,
+  );
   const [sort, setSortState] = useState<SourceSort>(
     () => (show && playerChoices.get(show)?.sort) || (settings?.sourceSort && settings.sourceSort in SORTS ? settings.sourceSort : "best"),
   );
-  const seeded = useRef<RankedStream[] | null>(null);
   useEffect(() => {
     if (!streams?.length || seeded.current === streams) return;
     const first = seeded.current == null;
     seeded.current = streams;
     if (!first) return;
-    const kept = show ? playerChoices.get(show)?.filter : undefined;
-    setFilter(kept && streams.some((r) => matches(r, kept)) ? kept : defaultFilter(streams, settings));
+    const next = seedFilter(streams, settings, show);
+    if (next !== NO_FILTER) setFilter(next);
   }, [streams, settings, show]);
 
   // Only your own changes are remembered, not the defaults a list opens with.
@@ -509,13 +608,30 @@ export function useSourceFilters(
   const scores = useMemo(() => scoreSources(all, ctx, wrongTitles), [all, ctx, wrongTitles]);
 
   const view = useMemo(() => {
-    const cmp = compareBy(sort, scores);
-    return all
-      .map((r, i) => ({ r, i, match: matches(r, filter), other: !!r.otherEpisode || wrongTitles.has(r) }))
-      .filter((x) => !hide || x.match)
-      // Without hiding, what matches comes first and the rest follows, each in sort order; files of
-      // other episodes or other titles come after all of it.
-      .sort((a, b) => Number(a.other) - Number(b.other) || Number(b.match) - Number(a.match) || cmp(a.r, b.r) || a.i - b.i);
+    const isBest = sort === "best";
+    const cmp = isBest ? null : compareBy(sort, scores);
+    const items: { r: RankedStream; i: number; match: boolean; other: boolean; score: number }[] = [];
+    for (let i = 0; i < all.length; i++) {
+      const r = all[i];
+      const match = matches(r, filter);
+      if (hide && !match) continue;
+      items.push({
+        r,
+        i,
+        match,
+        other: !!r.otherEpisode || wrongTitles.has(r),
+        score: isBest ? (scores.get(r)?.score ?? 0) : 0,
+      });
+    }
+    // Without hiding, what matches comes first and the rest follows, each in sort order; files of
+    // other episodes or other titles come after all of it.
+    items.sort((a, b) =>
+      Number(a.other) - Number(b.other) ||
+      Number(b.match) - Number(a.match) ||
+      (isBest ? b.score - a.score : cmp!(a.r, b.r)) ||
+      a.i - b.i,
+    );
+    return items;
   }, [all, filter, sort, scores, hide, wrongTitles]);
   /** How many of `view`, from the top, match the filters (the rest are "other sources", then "other episodes / titles"). */
   const { matched, otherEpisodes } = useMemo(() => {
@@ -549,7 +665,8 @@ export function useSourceFilters(
     const langMatching: RankedStream[] = [];
     let maxBytes = 0;
 
-    for (const r of all) {
+    for (let i = 0; i < all.length; i++) {
+      const r = all[i];
       if (!seenAddons.has(r.addon)) {
         seenAddons.add(r.addon);
         addonOrder.push(r.addon);
@@ -557,7 +674,8 @@ export function useSourceFilters(
       if (r.quality.source) seenSources.add(r.quality.source);
       const rk = resKey(r);
       seenRes.add(rk);
-      for (const lc of langsOf(r)) langSet.add(lc);
+      const rl = langsOf(r);
+      for (let j = 0; j < rl.length; j++) langSet.add(rl[j]);
       const b = r.quality.sizeBytes ?? 0;
       if (b > maxBytes) maxBytes = b;
 
@@ -570,13 +688,26 @@ export function useSourceFilters(
     const langCodes = [...langSet];
     const langs = new Map<string, number>();
     let multiCount = 0;
-    for (const r of langMatching) {
-      const rl = langsOf(r);
-      if (rl.includes("multi")) multiCount++;
-      else for (const c of new Set(rl)) langs.set(c, (langs.get(c) ?? 0) + 1);
+    for (let i = 0; i < langMatching.length; i++) {
+      const rl = langsOf(langMatching[i]);
+      if (rl.length === 1) {
+        const c = rl[0];
+        if (c === "multi") multiCount++;
+        else langs.set(c, (langs.get(c) ?? 0) + 1);
+      } else if (rl.includes("multi")) {
+        multiCount++;
+      } else {
+        for (let j = 0; j < rl.length; j++) {
+          const c = rl[j];
+          if (rl.indexOf(c) === j) langs.set(c, (langs.get(c) ?? 0) + 1);
+        }
+      }
     }
     if (multiCount > 0) {
-      for (const c of langCodes) langs.set(c, (langs.get(c) ?? 0) + multiCount);
+      for (let i = 0; i < langCodes.length; i++) {
+        const c = langCodes[i];
+        langs.set(c, (langs.get(c) ?? 0) + multiCount);
+      }
     }
 
     // Tags narrow together (all of them must match): count within what's shown.

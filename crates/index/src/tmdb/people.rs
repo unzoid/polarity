@@ -2,13 +2,13 @@
 //! title's details named by id, and a title's other videos.
 
 use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
 
-use futures::stream::{self, StreamExt, TryStreamExt};
+use futures::stream::{self, StreamExt};
 use polar_addon::{Extra, MetaPreview, Person};
 use serde::Deserialize;
-use serde_json::Value;
 
-use super::{str_of, Item, Lookup, Tmdb, IMG};
+use super::{non_empty, CreatorEntry, CrewMember, Item, Lookup, Tmdb, VideoEntry, IMG, IN_FLIGHT};
 use crate::person::{PersonHit, PersonPage, Role};
 use crate::Result;
 
@@ -20,9 +20,8 @@ const DIRECTING: usize = 15;
 const WRITING: usize = 15;
 /// People returned by a search query.
 const MAX_PEOPLE_HITS: usize = 12;
-/// IMDb-id lookups for a person's titles in flight at once: fewer than a catalog's, so a page of
-/// 45 titles never arrives at TMDB as one burst.
-const LOOKUPS_AT_ONCE: usize = 6;
+/// IMDb-id lookups for a person's titles in flight at once (bounded globally by `Tmdb::limit`).
+const LOOKUPS_AT_ONCE: usize = IN_FLIGHT;
 /// A title's extras kept.
 const MAX_EXTRAS: usize = 20;
 /// Crew kept per title (directors, creators, writers).
@@ -96,9 +95,44 @@ impl Credit {
 }
 
 #[derive(Deserialize)]
+struct PersonSearchItem {
+    id: Option<u64>,
+    #[serde(default)]
+    name: Option<String>,
+    #[serde(default)]
+    adult: bool,
+    #[serde(default)]
+    popularity: f64,
+    #[serde(default)]
+    profile_path: Option<String>,
+    #[serde(default)]
+    known_for_department: Option<String>,
+}
+
+#[derive(Deserialize)]
 struct PeoplePaged {
     #[serde(default)]
-    results: Vec<Value>,
+    results: Vec<PersonSearchItem>,
+}
+
+#[derive(Deserialize)]
+struct PersonDetailPayload {
+    #[serde(default)]
+    name: Option<String>,
+    #[serde(default)]
+    profile_path: Option<String>,
+    #[serde(default)]
+    biography: Option<String>,
+    #[serde(default)]
+    birthday: Option<String>,
+    #[serde(default)]
+    deathday: Option<String>,
+    #[serde(default)]
+    place_of_birth: Option<String>,
+    #[serde(default)]
+    known_for_department: Option<String>,
+    #[serde(default)]
+    combined_credits: Credits,
 }
 
 impl Tmdb {
@@ -108,18 +142,17 @@ impl Tmdb {
         let mut hits: Vec<(f64, PersonHit)> = list
             .results
             .into_iter()
-            .filter(|p| !p["adult"].as_bool().unwrap_or(false))
+            .filter(|p| !p.adult)
             .filter_map(|p| {
-                let id = p["id"].as_u64()?;
-                let name = str_of(&p["name"])?;
-                let pop = p["popularity"].as_f64().unwrap_or(0.0);
+                let id = p.id?;
+                let name = non_empty(p.name)?;
                 Some((
-                    pop,
+                    p.popularity,
                     PersonHit {
                         id,
                         name,
-                        photo: str_of(&p["profile_path"]).map(|path| format!("{IMG}/w185{path}")),
-                        known_for: str_of(&p["known_for_department"]),
+                        photo: non_empty(p.profile_path).map(|path| format!("{IMG}/w185{path}")),
+                        known_for: non_empty(p.known_for_department),
                     },
                 ))
             })
@@ -129,34 +162,73 @@ impl Tmdb {
     }
 
     /// A person's page: who they are, then the titles they act in, directed, and wrote, each most
-    /// notable first (by TMDB's vote count) and kept to those with an IMDb id. The titles' ids come from
-    /// the same cached lookup as list results; any lookup that fails fails the page, so a thinned page is
-    /// never cached.
+    /// notable first (by TMDB's vote count) and kept to those with an IMDb id. Deserializes
+    /// `combined_credits` directly (zero Value DOM clone/double-parse) and tolerates individual
+    /// credit lookup errors when other credits succeed.
     pub async fn person(&self, id: u64) -> Result<PersonPage> {
-        let d: Value = self.get(&format!("/person/{id}"), &[("append_to_response", "combined_credits")]).await?;
-        let credits: Credits = serde_json::from_value(d["combined_credits"].clone()).unwrap_or_default();
-        let acting = notable(credits.cast, ACTING, Credit::is_role);
-        let directing = notable(credits.crew.clone(), DIRECTING, Credit::directs);
-        let writing = notable(credits.crew, WRITING, Credit::writes);
+        let d: PersonDetailPayload =
+            self.get(&format!("/person/{id}"), &[("append_to_response", "combined_credits")]).await?;
+        let acting = notable_owned(d.combined_credits.cast, ACTING, Credit::is_role);
+        let directing = notable_ref(&d.combined_credits.crew, DIRECTING, Credit::directs);
+        let writing = notable_owned(d.combined_credits.crew, WRITING, Credit::writes);
 
-        // A title in multiple lists is looked up once. Keyed by (is a show, id), owned values only: a closure
-        // over a borrow makes the future not `Send` enough for a command (rust-lang/rust#64552).
+        // A title in multiple lists is looked up once, passing its `original_language` to avoid
+        // a 2nd sequential `/images` RTT.
         let mut seen = HashSet::new();
-        let wanted: Vec<(bool, u64)> =
-            acting.iter().chain(&directing).chain(&writing).map(|c| c.key()).filter(|k| seen.insert(*k)).collect();
-        let found: Vec<Lookup> = stream::iter(wanted.clone())
-            .map(|(series, tmdb_id)| self.lookup(if series { "series" } else { "movie" }, tmdb_id))
+        let wanted: Vec<(bool, u64, Option<String>)> = acting
+            .iter()
+            .chain(&directing)
+            .chain(&writing)
+            .filter_map(|c| {
+                let (series, tmdb_id) = c.key();
+                seen.insert((series, tmdb_id)).then(|| (series, tmdb_id, c.item.original_language.clone()))
+            })
+            .collect();
+        let results = stream::iter(wanted)
+            .map(|(series, tmdb_id, lang)| async move {
+                let res = self.lookup_with_lang(if series { "series" } else { "movie" }, tmdb_id, lang.as_deref()).await;
+                ((series, tmdb_id), res)
+            })
             .buffered(LOOKUPS_AT_ONCE)
-            .try_collect()
-            .await?;
-        let found: HashMap<(bool, u64), Lookup> = wanted.into_iter().zip(found).collect();
+            .collect::<Vec<_>>()
+            .await;
+
+        let mut found: HashMap<(bool, u64), Arc<Lookup>> = HashMap::with_capacity(results.len());
+        let mut first_err = None;
+        for (k, r) in results {
+            match r {
+                Ok(l) => {
+                    found.insert(k, l);
+                }
+                Err(crate::IndexError::NotFound) => {}
+                Err(e) => {
+                    first_err.get_or_insert(e);
+                }
+            }
+        }
+        if found.is_empty() {
+            if let Some(e) = first_err {
+                return Err(e);
+            }
+        }
         let mut roles = Vec::new();
         let acting = previews(acting, "acting", &found, &mut roles);
         let directing = previews(directing, "directing", &found, &mut roles);
         let writing = previews(writing, "writing", &found, &mut roles);
-        let mut page = person_page(id, &d, acting, directing, writing);
-        page.roles = roles;
-        Ok(page)
+        Ok(PersonPage {
+            id,
+            name: non_empty(d.name).unwrap_or_default(),
+            photo: non_empty(d.profile_path).map(|p| format!("{IMG}/w342{p}")),
+            biography: non_empty(d.biography).map(|b| b.trim().to_owned()).filter(|b| !b.is_empty()),
+            born: non_empty(d.birthday),
+            died: non_empty(d.deathday),
+            birthplace: non_empty(d.place_of_birth),
+            known_for: non_empty(d.known_for_department),
+            acting,
+            directing,
+            writing,
+            roles,
+        })
     }
 }
 
@@ -164,7 +236,7 @@ impl Tmdb {
 fn previews(
     list: Vec<Credit>,
     kind: &str,
-    found: &HashMap<(bool, u64), Lookup>,
+    found: &HashMap<(bool, u64), Arc<Lookup>>,
     roles: &mut Vec<Role>,
 ) -> Vec<MetaPreview> {
     list.into_iter()
@@ -191,7 +263,7 @@ fn role(c: &Credit, kind: &str, id: &str) -> Role {
 
 /// The credits `keep` lets through, each title once, most voted on first (TMDB's order among equals), at
 /// most `take`.
-fn notable(list: Vec<Credit>, take: usize, keep: fn(&Credit) -> bool) -> Vec<Credit> {
+fn notable_owned(list: Vec<Credit>, take: usize, keep: fn(&Credit) -> bool) -> Vec<Credit> {
     let mut seen = HashSet::new();
     let mut kept: Vec<Credit> = list.into_iter().filter(|c| keep(c) && seen.insert(c.key())).collect();
     // Stable, so equals keep TMDB's order.
@@ -200,68 +272,53 @@ fn notable(list: Vec<Credit>, take: usize, keep: fn(&Credit) -> bool) -> Vec<Cre
     kept
 }
 
-fn person_page(
-    id: u64,
-    d: &Value,
-    acting: Vec<MetaPreview>,
-    directing: Vec<MetaPreview>,
-    writing: Vec<MetaPreview>,
-) -> PersonPage {
-    PersonPage {
-        id,
-        name: str_of(&d["name"]).unwrap_or_default(),
-        photo: str_of(&d["profile_path"]).map(|p| format!("{IMG}/w342{p}")),
-        biography: str_of(&d["biography"]).map(|b| b.trim().to_owned()).filter(|b| !b.is_empty()),
-        born: str_of(&d["birthday"]),
-        died: str_of(&d["deathday"]),
-        birthplace: str_of(&d["place_of_birth"]),
-        known_for: str_of(&d["known_for_department"]),
-        acting,
-        directing,
-        writing,
-        roles: Vec::new(),
-    }
+/// Like [`notable_owned`], borrowing `list` to avoid cloning the entire `crew` vector.
+fn notable_ref(list: &[Credit], take: usize, keep: fn(&Credit) -> bool) -> Vec<Credit> {
+    let mut seen = HashSet::new();
+    let mut kept: Vec<&Credit> = list.iter().filter(|c| keep(c) && seen.insert(c.key())).collect();
+    kept.sort_by(|a, b| b.vote_count.unwrap_or(0.0).total_cmp(&a.vote_count.unwrap_or(0.0)));
+    kept.into_iter().take(take).cloned().collect()
 }
 
 /// A title's directors (a show's creators) and writers from its details, each once with their TMDB id and
-/// job (in `character`), for their names to open their pages. Those without an id are left out: the
-/// names alone are already in `director` and `writers`.
-pub(super) fn crew(d: &Value, is_series: bool) -> Vec<Person> {
-    let mut out: Vec<Person> = Vec::new();
-    let mut add = |p: &Value, job: &str| {
-        let (Some(id), Some(name)) = (p["id"].as_u64(), str_of(&p["name"])) else { return };
+/// job (in `character`), for their names to open their pages.
+pub(super) fn crew_typed(created_by: &[CreatorEntry], crew_list: &[CrewMember], is_series: bool) -> Vec<Person> {
+    let mut out: Vec<Person> = Vec::with_capacity(MAX_CREW);
+    let mut add = |id: Option<u64>, name: Option<&str>, profile_path: Option<&str>, job: &str| {
+        if out.len() >= MAX_CREW {
+            return;
+        }
+        let (Some(id), Some(name)) = (id, name.filter(|s| !s.is_empty())) else { return };
         if out.iter().any(|o| o.tmdb_id == Some(id)) {
             return;
         }
         out.push(Person {
-            name,
+            name: name.to_owned(),
             character: Some(job.to_owned()),
-            photo: str_of(&p["profile_path"]).map(|path| format!("{IMG}/w185{path}")),
+            photo: profile_path.filter(|s| !s.is_empty()).map(|path| format!("{IMG}/w185{path}")),
             tmdb_id: Some(id),
         });
     };
     if is_series {
-        for p in d["created_by"].as_array().into_iter().flatten() {
-            add(p, "Creator");
+        for p in created_by {
+            add(p.id, p.name.as_deref(), p.profile_path.as_deref(), "Creator");
         }
     }
-    let crew = d["credits"]["crew"].as_array().map(Vec::as_slice).unwrap_or_default();
-    for c in crew.iter().filter(|c| c["job"] == "Director") {
-        add(c, "Director");
+    for c in crew_list.iter().filter(|c| c.job.as_deref() == Some("Director")) {
+        add(c.id, c.name.as_deref(), c.profile_path.as_deref(), "Director");
     }
-    for c in crew.iter().filter(|c| matches!(c["job"].as_str(), Some("Screenplay" | "Writer" | "Story" | "Novel"))) {
-        add(c, "Writer");
+    for c in crew_list.iter().filter(|c| matches!(c.job.as_deref(), Some("Screenplay" | "Writer" | "Story" | "Novel"))) {
+        add(c.id, c.name.as_deref(), c.profile_path.as_deref(), "Writer");
     }
-    out.truncate(MAX_CREW);
     out
 }
 
 /// A title's other videos from TMDB's `videos`: YouTube ones with a name, leaving out `trailer` (the one the
 /// title's Trailer button plays), official ones first, then trailers, teasers, featurettes, behind the
 /// scenes, clips and bloopers, otherwise in TMDB's order.
-pub(super) fn extras(videos: &Value, trailer: Option<&str>) -> Vec<Extra> {
+pub(super) fn extras_typed(videos: &[VideoEntry], trailer: Option<&str>) -> Vec<Extra> {
     let rank = |kind: &str| match kind {
-        "Trailer" => 0,
+        "Trailer" => 0u8,
         "Teaser" => 1,
         "Featurette" => 2,
         "Behind the Scenes" => 3,
@@ -270,19 +327,13 @@ pub(super) fn extras(videos: &Value, trailer: Option<&str>) -> Vec<Extra> {
         _ => 6,
     };
     let mut found: Vec<(bool, u8, Extra)> = videos
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter(|v| v["site"] == "YouTube")
+        .iter()
+        .filter(|v| v.site.as_deref() == Some("YouTube"))
         .filter_map(|v| {
-            let key = str_of(&v["key"]).filter(|k| Some(k.as_str()) != trailer)?;
-            let kind = str_of(&v["type"]).unwrap_or_else(|| "Video".into());
-            let official = v["official"].as_bool().unwrap_or(false);
-            Some((
-                !official,
-                rank(&kind),
-                Extra { name: str_of(&v["name"]).unwrap_or_else(|| kind.clone()), kind, key },
-            ))
+            let key = v.key.as_deref().filter(|s| !s.is_empty() && Some(*s) != trailer)?.to_owned();
+            let kind = v.kind.as_deref().filter(|s| !s.is_empty()).unwrap_or("Video").to_owned();
+            let name = v.name.as_deref().filter(|s| !s.is_empty()).map(str::to_owned).unwrap_or_else(|| kind.clone());
+            Some((!v.official, rank(&kind), Extra { name, kind, key }))
         })
         .collect();
     found.sort_by_key(|(unofficial, rank, _)| (*unofficial, *rank));
@@ -291,9 +342,22 @@ pub(super) fn extras(videos: &Value, trailer: Option<&str>) -> Vec<Extra> {
 }
 
 #[cfg(test)]
+fn crew(d: &serde_json::Value, is_series: bool) -> Vec<Person> {
+    let created_by: Vec<CreatorEntry> = serde_json::from_value(d["created_by"].clone()).unwrap_or_default();
+    let crew_list: Vec<CrewMember> = serde_json::from_value(d["credits"]["crew"].clone()).unwrap_or_default();
+    crew_typed(&created_by, &crew_list, is_series)
+}
+
+#[cfg(test)]
+fn extras(videos: &serde_json::Value, trailer: Option<&str>) -> Vec<Extra> {
+    let list: Vec<VideoEntry> = serde_json::from_value(videos.clone()).unwrap_or_default();
+    extras_typed(&list, trailer)
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
-    use serde_json::json;
+    use serde_json::{json, Value};
 
     #[test]
     fn extras_are_youtube_official_first_without_the_trailer() {

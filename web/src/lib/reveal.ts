@@ -1,6 +1,8 @@
+import { getOwner, onCleanup } from "solid-js";
+
 /**
  * Scroll reveal: `ref={reveal}` on an element with the `reveal` class.
- * Marks it `data-in` once it is 15% into the viewport, then stops watching.
+ * Marks it `data-in` once it is 12% into the viewport, then stops watching.
  */
 const observer =
   typeof IntersectionObserver === "undefined"
@@ -13,10 +15,14 @@ const observer =
             observer!.unobserve(entry.target);
           }
         },
-        { rootMargin: "0px 0px -15% 0px" },
+        { rootMargin: "0px 0px -12% 0px" },
       );
 
 export function reveal(el: Element) {
-  if (observer) observer.observe(el);
-  else el.setAttribute("data-in", "");
+  if (!observer) {
+    el.setAttribute("data-in", "");
+    return;
+  }
+  observer.observe(el);
+  if (getOwner()) onCleanup(() => observer.unobserve(el));
 }

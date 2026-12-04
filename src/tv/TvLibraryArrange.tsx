@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { memo, useCallback, useState } from "react";
 import { TvRail } from "./TvRails";
 import {
   KIND_OPTIONS,
@@ -18,18 +18,24 @@ import {
  */
 export function useTvLibraryView() {
   const [view, setView] = useState<LibraryView>(() => readLibraryView("saved", undefined, "tv"));
-  const update = (patch: Partial<LibraryView>) =>
-    setView((v) => {
-      const next = { ...v, ...patch };
-      saveLibraryView("tv", next);
-      return next;
-    });
+  const update = useCallback(
+    (patch: Partial<LibraryView>) =>
+      setView((v) => {
+        const next = { ...v, ...patch };
+        saveLibraryView("tv", next);
+        return next;
+      }),
+    [],
+  );
   return [view, update] as const;
 }
 
 const next = <T,>(list: readonly T[], current: T) => list[(list.indexOf(current) + 1) % list.length];
+const KINDS = KIND_OPTIONS.map((o) => o.value);
+const STATUSES = statusesOf("saved");
+const SORTS = sortsOf("saved");
 
-export function TvArrangeRail({
+export const TvArrangeRail = memo(function TvArrangeRail({
   view,
   onChange,
   nothing,
@@ -39,19 +45,16 @@ export function TvArrangeRail({
   /** The filters hide every saved and watched title. */
   nothing: boolean;
 }) {
-  const kinds = KIND_OPTIONS.map((o) => o.value);
-  const statuses = statusesOf("saved");
-  const sorts = sortsOf("saved");
   const filtered = view.kind !== "all" || view.status !== "any";
   return (
-    <TvRail title="Arrange" note={nothing ? "Nothing saved or watched matches these filters" : undefined}>
-      <button className="tv-pill tv-arrange-pill" onClick={() => onChange({ kind: next(kinds, view.kind) })}>
+    <TvRail title="Arrange" note={nothing ? "Nothing saved or watched matches these filters" : undefined} shelfInfo={false}>
+      <button className="tv-pill tv-arrange-pill" onClick={() => onChange({ kind: next(KINDS, view.kind) })}>
         Show: {KIND_OPTIONS.find((o) => o.value === view.kind)!.label}
       </button>
-      <button className="tv-pill tv-arrange-pill" onClick={() => onChange({ status: next(statuses, view.status) })}>
+      <button className="tv-pill tv-arrange-pill" onClick={() => onChange({ status: next(STATUSES, view.status) })}>
         Status: {STATUS_LABELS[view.status]}
       </button>
-      <button className="tv-pill tv-arrange-pill" onClick={() => onChange({ sort: next(sorts, view.sort) })}>
+      <button className="tv-pill tv-arrange-pill" onClick={() => onChange({ sort: next(SORTS, view.sort) })}>
         Sort: {SORT_LABELS[view.sort]}
       </button>
       {filtered && (
@@ -61,4 +64,4 @@ export function TvArrangeRail({
       )}
     </TvRail>
   );
-}
+});

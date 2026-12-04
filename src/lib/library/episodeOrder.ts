@@ -110,33 +110,67 @@ export function orderView(order: EpisodeOrder, videos: Video[]): OrderView {
   return { id: order.id, name: order.name, groups, sequence: groups.flatMap((g) => g.videos), number, groupOf };
 }
 
-const isLeftover = (view: OrderView, id: string) => view.groups.find((g) => g.id === view.groupOf.get(id))?.leftover === true;
+const leftoverGroupId = (view: OrderView) => {
+  const last = view.groups[view.groups.length - 1];
+  if (last?.leftover) return last.id;
+  for (let i = 0; i < view.groups.length; i++) if (view.groups[i].leftover) return view.groups[i].id;
+  return undefined;
+};
 
 /**
  * The released episode after `videoId` in the order, across groups. The left-out episodes are passed over
  * unless you're in them, as specials are in the aired order.
  */
 export function nextInOrder(view: OrderView, videoId: string): Video | undefined {
-  const i = view.sequence.findIndex((v) => v.id === videoId);
+  const seq = view.sequence;
+  let i = -1;
+  for (let k = 0; k < seq.length; k++) {
+    if (seq[k].id === videoId) {
+      i = k;
+      break;
+    }
+  }
   if (i < 0) return undefined;
-  const inLeftover = isLeftover(view, videoId);
-  return view.sequence.slice(i + 1).find((v) => isLeftover(view, v.id) === inLeftover && isReleased(v));
+  const leftoverId = leftoverGroupId(view);
+  const inLeftover = leftoverId !== undefined && view.groupOf.get(videoId) === leftoverId;
+  for (let k = i + 1; k < seq.length; k++) {
+    const v = seq[k];
+    const vLeftover = leftoverId !== undefined && view.groupOf.get(v.id) === leftoverId;
+    if (vLeftover === inLeftover && isReleased(v)) return v;
+  }
+  return undefined;
 }
 
 /** The released episode before `videoId` in the order; the left-out episodes only from among them. */
 export function previousInOrder(view: OrderView, videoId: string): Video | undefined {
-  const i = view.sequence.findIndex((v) => v.id === videoId);
+  const seq = view.sequence;
+  let i = -1;
+  for (let k = 0; k < seq.length; k++) {
+    if (seq[k].id === videoId) {
+      i = k;
+      break;
+    }
+  }
   if (i < 0) return undefined;
-  const inLeftover = isLeftover(view, videoId);
-  return view.sequence
-    .slice(0, i)
-    .reverse()
-    .find((v) => isLeftover(view, v.id) === inLeftover && isReleased(v));
+  const leftoverId = leftoverGroupId(view);
+  const inLeftover = leftoverId !== undefined && view.groupOf.get(videoId) === leftoverId;
+  for (let k = i - 1; k >= 0; k--) {
+    const v = seq[k];
+    const vLeftover = leftoverId !== undefined && view.groupOf.get(v.id) === leftoverId;
+    if (vLeftover === inLeftover && isReleased(v)) return v;
+  }
+  return undefined;
 }
 
 /** Where the order starts: its first released episode. */
 export function firstInOrder(view: OrderView): Video | undefined {
-  return view.sequence.find((v) => !isLeftover(view, v.id) && isReleased(v)) ?? view.sequence[0];
+  const leftoverId = leftoverGroupId(view);
+  const seq = view.sequence;
+  for (let i = 0; i < seq.length; i++) {
+    const v = seq[i];
+    if ((leftoverId === undefined || view.groupOf.get(v.id) !== leftoverId) && isReleased(v)) return v;
+  }
+  return seq[0];
 }
 
 /**
@@ -145,7 +179,17 @@ export function firstInOrder(view: OrderView): Video | undefined {
  */
 export function shelfGroups(videos: Video[], seasons: number[], view?: OrderView): OrderedGroup[] {
   if (view) return view.groups;
-  return seasons.map((s) => ({ id: s, label: seasonLabel(s), videos: videos.filter((v) => v.season === s) }));
+  const bySeason = new Map<number, Video[]>();
+  for (let i = 0; i < videos.length; i++) {
+    const v = videos[i];
+    let arr = bySeason.get(v.season);
+    if (!arr) {
+      arr = [];
+      bySeason.set(v.season, arr);
+    }
+    arr.push(v);
+  }
+  return seasons.map((s) => ({ id: s, label: seasonLabel(s), videos: bySeason.get(s) ?? [] }));
 }
 
 /** The picker entry `v` is listed under: its group in an order, else its season. */

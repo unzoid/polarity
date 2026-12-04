@@ -110,10 +110,9 @@ impl StopSignal {
     }
 
     async fn cancelled(&self) {
-        if self.is_stopped() {
-            return;
-        }
         let notified = self.notify.notified();
+        tokio::pin!(notified);
+        notified.as_mut().enable();
         if self.is_stopped() {
             return;
         }
@@ -132,6 +131,9 @@ pub struct DownloadsManager {
     dir: PathBuf,
     state_path: PathBuf,
     inner: Mutex<Inner>,
+    /// Serializes `downloads.json` disk writes so concurrent snapshots never overwrite newer state.
+    /// Lock order: always acquire `write_lock` before `inner` (never `inner` before `write_lock`).
+    write_lock: Mutex<()>,
     http: reqwest::Client,
     events: Arc<dyn EventSink>,
 }
@@ -227,6 +229,7 @@ impl DownloadsManager {
             dir: downloads_dir,
             state_path,
             inner: Mutex::new(Inner { items, ..Inner::default() }),
+            write_lock: Mutex::new(()),
             http,
             events,
         })
@@ -304,16 +307,20 @@ impl DownloadsManager {
             headers: req.headers,
         };
 
-        {
+        let old_file = {
             let mut inner = self.inner.locked();
-            if let Some(old) = inner.items.iter().find(|x| x.id == item.id).map(|x| x.file.clone()) {
-                remove_files(&old);
-                inner.writers.remove(&old);
+            let old = inner.items.iter().find(|x| x.id == item.id).map(|x| x.file.clone());
+            if let Some(old_path) = &old {
+                inner.writers.remove(old_path);
             }
             inner.items.retain(|x| x.id != item.id);
             inner.items.push(item.clone());
-            self.save(&inner.items);
+            old
+        };
+        if let Some(old_path) = old_file {
+            remove_files(&old_path);
         }
+        self.persist_state();
 
         self.spawn_transfer(item.id.clone());
         self.events.emit(AppEvent::DownloadsChanged);
@@ -349,11 +356,11 @@ impl DownloadsManager {
             if let Some(f) = &file {
                 inner.items.retain(|d| d.id != video_id);
                 inner.writers.remove(f);
-                self.save(&inner.items);
             }
             file
         };
         if let Some(f) = removed_file {
+            self.persist_state();
             remove_files(&f);
             self.events.emit(AppEvent::DownloadsChanged);
             true
@@ -362,35 +369,43 @@ impl DownloadsManager {
         }
     }
 
-    fn save(&self, items: &[DownloadItem]) {
-        if let Ok(bytes) = serde_json::to_vec(items) {
+    fn persist_state(&self) {
+        let _write = self.write_lock.locked();
+        let bytes = {
+            let inner = self.inner.locked();
+            serde_json::to_vec(&inner.items).ok()
+        };
+        if let Some(bytes) = bytes {
             let _ = write_atomic(&self.state_path, &bytes);
         }
     }
 
+    async fn persist_state_async(self: &Arc<Self>) {
+        let me = self.clone();
+        let _ = tokio::task::spawn_blocking(move || me.persist_state()).await;
+    }
+
     fn update(&self, id: &str, f: impl FnOnce(&mut DownloadItem), persist: bool) {
-        let json = {
+        {
             let mut inner = self.inner.locked();
             if let Some(d) = inner.items.iter_mut().find(|d| d.id == id) {
                 f(d);
             }
-            persist.then(|| serde_json::to_vec(&inner.items).ok()).flatten()
-        };
-        if let Some(bytes) = json {
-            let _ = write_atomic(&self.state_path, &bytes);
+        }
+        if persist {
+            self.persist_state();
         }
     }
 
-    fn update_file(&self, file: &str, f: impl FnOnce(&mut DownloadItem), persist: bool) {
-        let json = {
+    async fn update_file_async(self: &Arc<Self>, file: &str, f: impl FnOnce(&mut DownloadItem), persist: bool) {
+        {
             let mut inner = self.inner.locked();
             if let Some(d) = inner.items.iter_mut().find(|d| d.file == file) {
                 f(d);
             }
-            persist.then(|| serde_json::to_vec(&inner.items).ok()).flatten()
-        };
-        if let Some(bytes) = json {
-            let _ = write_atomic(&self.state_path, &bytes);
+        }
+        if persist {
+            self.persist_state_async().await;
         }
     }
 
@@ -402,7 +417,7 @@ impl DownloadsManager {
 
     fn spawn_transfer(self: &Arc<Self>, id: String) {
         let signal = Arc::new(StopSignal::new());
-        let file = {
+        let (file, writer) = {
             let mut inner = self.inner.locked();
             if inner.running.contains_key(&id) {
                 return;
@@ -412,15 +427,15 @@ impl DownloadsManager {
             d.error = None;
             let file = d.file.clone();
             inner.running.insert(id.clone(), signal.clone());
-            self.save(&inner.items);
-            file
+            let writer = inner.writers.entry(file.clone()).or_default().clone();
+            (file, writer)
         };
-        let writer = self.inner.locked().writers.entry(file.clone()).or_default().clone();
+        self.persist_state();
         let me = self.clone();
         tokio::spawn(async move {
             let _writing = writer.lock().await;
             let outcome = if signal.is_stopped() { Ok(false) } else { me.transfer(&file, &signal).await };
-            {
+            let should_remove = {
                 let mut inner = me.inner.locked();
                 let current = inner.running.get(&id).is_some_and(|s| Arc::ptr_eq(s, &signal));
                 if current {
@@ -428,24 +443,29 @@ impl DownloadsManager {
                 }
                 if !inner.items.iter().any(|d| d.file == file) {
                     inner.writers.remove(&file);
-                    remove_files(&file);
-                    return;
-                }
-                if let Some(d) = inner.items.iter_mut().find(|d| d.file == file).filter(|_| current) {
-                    match outcome {
-                        Ok(true) => {
-                            d.state = DownloadState::Done;
-                            d.total = Some(d.received);
-                        }
-                        Ok(false) => {}
-                        Err(e) => {
-                            d.state = DownloadState::Failed;
-                            d.error = Some(e);
+                    true
+                } else {
+                    if let Some(d) = inner.items.iter_mut().find(|d| d.file == file).filter(|_| current) {
+                        match outcome {
+                            Ok(true) => {
+                                d.state = DownloadState::Done;
+                                d.total = Some(d.received);
+                            }
+                            Ok(false) => {}
+                            Err(e) => {
+                                d.state = DownloadState::Failed;
+                                d.error = Some(e);
+                            }
                         }
                     }
+                    false
                 }
-                me.save(&inner.items);
+            };
+            if should_remove {
+                remove_files(&file);
+                return;
             }
+            me.persist_state_async().await;
             me.events.emit(AppEvent::DownloadsChanged);
         });
     }
@@ -507,7 +527,7 @@ impl DownloadsManager {
         }
     }
 
-    async fn transfer(&self, file: &str, stop: &StopSignal) -> Result<bool, String> {
+    async fn transfer(self: &Arc<Self>, file: &str, stop: &StopSignal) -> Result<bool, String> {
         let Some(d) = self.inner.locked().items.iter().find(|d| d.file == file).cloned() else {
             return Ok(false);
         };
@@ -606,14 +626,15 @@ impl DownloadsManager {
                 return Err("This source isn't ready yet (placeholder clip). Choose another source.".into());
             }
 
-            self.update_file(
+            self.update_file_async(
                 file,
                 |item| {
                     item.received = start;
                     item.total = total;
                 },
                 true,
-            );
+            )
+            .await;
 
             let raw_file = tokio::fs::OpenOptions::new()
                 .create(true)
@@ -692,7 +713,7 @@ impl DownloadsManager {
                         }
                         if persist || last_emit.elapsed() >= Duration::from_millis(250) {
                             last_emit = Instant::now();
-                            self.update_file(file, |item| item.received = received, persist);
+                            self.update_file_async(file, |item| item.received = received, persist).await;
                             self.events.emit(AppEvent::DownloadsChanged);
                         }
                     }
@@ -707,7 +728,7 @@ impl DownloadsManager {
 
             out.flush().await.map_err(|e| format!("Couldn't write the file: {e}"))?;
             drop(out);
-            self.update_file(file, |item| item.received = received, true);
+            self.update_file_async(file, |item| item.received = received, true).await;
 
             if let Some(err) = drop_error {
                 if retries < MAX_RETRIES && Self::wait_or_stop(retry_delay(retries), stop).await {

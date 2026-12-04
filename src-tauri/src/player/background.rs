@@ -13,6 +13,7 @@
 //! surface (`android.rs`). Elsewhere nothing is shown and this does nothing.
 
 use std::sync::{Mutex, OnceLock};
+#[cfg(any(target_os = "ios", target_os = "android"))]
 use std::time::Instant;
 
 use polar_player::now_playing::{Playback, Tracker};
@@ -65,8 +66,10 @@ struct Shown {
 
 static SHOWN: Mutex<Shown> = Mutex::new(Shown { info: None, tracker: Tracker::new() });
 static APP: OnceLock<AppHandle> = OnceLock::new();
+#[cfg(any(target_os = "ios", target_os = "android"))]
 static CLOCK: OnceLock<Instant> = OnceLock::new();
 
+#[cfg(any(target_os = "ios", target_os = "android"))]
 fn now() -> f64 {
     CLOCK.get_or_init(Instant::now).elapsed().as_secs_f64()
 }
@@ -97,6 +100,7 @@ pub fn now_playing(info: Option<Info>) {
 }
 
 /// An observed mpv property changed (the reader, every change, held pauses left out).
+#[cfg(any(target_os = "ios", target_os = "android"))]
 pub(super) fn observe(name: &str, data: &Value) {
     let mut shown = SHOWN.locked();
     if let Some(playback) = shown.tracker.observe(name, data, now()) {
@@ -107,6 +111,7 @@ pub(super) fn observe(name: &str, data: &Value) {
 }
 
 /// mpv went away: nothing plays any more.
+#[cfg(any(target_os = "ios", target_os = "android"))]
 pub(super) fn stopped() {
     let mut shown = SHOWN.locked();
     shown.tracker.reset();
@@ -240,13 +245,25 @@ mod system {
 
 #[cfg(target_os = "android")]
 mod system {
-    use super::{Info, Playback};
-    use jni::objects::{JClass, JObject, JValue};
+    use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+    use std::sync::{Mutex, OnceLock};
+
+    use super::{Info, Playback, SHOWN};
+    use crate::locks::Locked;
+    use jni::objects::{GlobalRef, JClass, JObject, JValue};
     use jni::sys::{jdouble, jint};
     use jni::JNIEnv;
 
+    /// Cached global reference to `app.getpolar.desktop.NowPlaying` so `update()` never repeats
+    /// `getClassLoader()` + `loadClass()` on every playback tick.
+    static NOW_PLAYING_CLASS: OnceLock<GlobalRef> = OnceLock::new();
+    /// Latest-wins serialized update slot so off-loop JNI calls execute in order and never fire after `hide()`.
+    static PENDING_UPDATE: Mutex<Option<(u64, Playback)>> = Mutex::new(None);
+    static UPDATE_RUNNING: AtomicBool = AtomicBool::new(false);
+    static UPDATE_GEN: AtomicU64 = AtomicU64::new(0);
+
     /// Calls a static method of `NowPlaying` (PlaybackService.kt) with the app's context first. The
-    /// class comes from the app's class loader: a thread Rust started can't find it by name.
+    /// class comes from the app's class loader once, then reuses its cached `GlobalRef`.
     fn call(f: impl for<'l> FnOnce(&mut JNIEnv<'l>, &JClass<'l>, &JObject<'l>) -> jni::errors::Result<()>) {
         let ctx = ndk_context::android_context();
         // SAFETY: the VM and the activity Tauri recorded in ndk_context live as long as the app.
@@ -254,15 +271,24 @@ mod system {
         let Ok(mut env) = vm.attach_current_thread() else { return };
         let done = env.with_local_frame(16, |env| {
             let context = unsafe { JObject::from_raw(ctx.context().cast()) };
-            let loader = env.call_method(&context, "getClassLoader", "()Ljava/lang/ClassLoader;", &[])?.l()?;
-            let name = env.new_string("app.getpolar.desktop.NowPlaying")?;
-            let class = env.call_method(
-                &loader,
-                "loadClass",
-                "(Ljava/lang/String;)Ljava/lang/Class;",
-                &[JValue::Object(&name)],
-            )?;
-            f(env, &JClass::from(class.l()?), &context)
+            let class_ref = if let Some(cached) = NOW_PLAYING_CLASS.get() {
+                cached
+            } else {
+                let loader = env.call_method(&context, "getClassLoader", "()Ljava/lang/ClassLoader;", &[])?.l()?;
+                let name = env.new_string("app.getpolar.desktop.NowPlaying")?;
+                let loaded = env
+                    .call_method(
+                        &loader,
+                        "loadClass",
+                        "(Ljava/lang/String;)Ljava/lang/Class;",
+                        &[JValue::Object(&name)],
+                    )?
+                    .l()?;
+                let global = env.new_global_ref(loaded)?;
+                NOW_PLAYING_CLASS.get_or_init(|| global)
+            };
+            let class = <&JClass>::from(class_ref.as_obj());
+            f(env, class, &context)
         });
         if env.exception_check().unwrap_or(false) {
             let _ = env.exception_clear();
@@ -273,6 +299,8 @@ mod system {
     }
 
     pub fn show(info: &Info, p: Playback) {
+        UPDATE_GEN.fetch_add(1, Ordering::AcqRel);
+        PENDING_UPDATE.locked().take();
         call(|env, class, context| {
             let title = env.new_string(&info.title)?;
             let subtitle = env.new_string(info.subtitle.as_deref().unwrap_or_default())?;
@@ -296,18 +324,42 @@ mod system {
     }
 
     pub fn update(p: Playback) {
-        call(|env, class, _| {
-            let args = [
-                JValue::Bool(p.playing.into()),
-                JValue::Long(millis(p.position)),
-                JValue::Long(millis(p.duration)),
-                JValue::Float(p.rate as f32),
-            ];
-            env.call_static_method(class, "update", "(ZJJF)V", &args).map(drop)
-        })
+        let gen = UPDATE_GEN.load(Ordering::Acquire);
+        *PENDING_UPDATE.locked() = Some((gen, p));
+        if UPDATE_RUNNING.compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire).is_err() {
+            return;
+        }
+        // Single serialized blocking worker drains latest-wins updates so mpv's IPC `read_loop`
+        // never stalls on JNI and updates never arrive out of order or after `hide()`.
+        tauri::async_runtime::spawn_blocking(move || loop {
+            let next = PENDING_UPDATE.locked().take();
+            if let Some((item_gen, playback)) = next {
+                if item_gen == UPDATE_GEN.load(Ordering::Acquire) && SHOWN.locked().info.is_some() {
+                    call(|env, class, _| {
+                        let args = [
+                            JValue::Bool(playback.playing.into()),
+                            JValue::Long(millis(playback.position)),
+                            JValue::Long(millis(playback.duration)),
+                            JValue::Float(playback.rate as f32),
+                        ];
+                        env.call_static_method(class, "update", "(ZJJF)V", &args).map(drop)
+                    });
+                }
+                continue;
+            }
+            UPDATE_RUNNING.store(false, Ordering::Release);
+            if PENDING_UPDATE.locked().is_some()
+                && UPDATE_RUNNING.compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire).is_ok()
+            {
+                continue;
+            }
+            break;
+        });
     }
 
     pub fn hide() {
+        UPDATE_GEN.fetch_add(1, Ordering::AcqRel);
+        PENDING_UPDATE.locked().take();
         call(|env, class, context| {
             env.call_static_method(class, "hide", "(Landroid/content/Context;)V", &[JValue::Object(context)]).map(drop)
         })
@@ -334,7 +386,6 @@ mod system {
     use super::{Info, Playback};
 
     pub fn show(_: &Info, _: Playback) {}
-    pub fn update(_: Playback) {}
     pub fn hide() {}
 }
 

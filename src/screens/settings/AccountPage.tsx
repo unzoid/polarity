@@ -1,7 +1,7 @@
 import { useMutation, useQuery } from "@tanstack/react-query";
 import { TextField } from "../../components/ui/TextField";
 import { Edit, Lock, Trash, Tv } from "../../components/icons";
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { keys, useAddons, useSettings } from "../../lib/net";
 import { Avatar } from "../../components/Avatar";
 import { dismissNotice, exposedNames, formatTvCode, isTvCode, noticeDue, removeSecretsPassphrase, SECRET_KEYS, secretsState, setSecretsPassphrase, sync, unlockSecrets, useAccount, useSettingsSyncProblem } from "../../lib/account";
@@ -109,12 +109,14 @@ function ExposedNotice({ profileId, onPassphrase }: { profileId: string; onPassp
   const { data: settings } = useSettings();
   const { data: addons } = useAddons();
   const [, setDismissed] = useState(0);
-  if (!plain || !settings || !addons) return null;
-  const exposed = exposedNames(
-    Object.fromEntries(SECRET_KEYS.map((k) => [k, (settings as unknown as Record<string, unknown>)[k]])),
-    addons.map((a) => ({ id: a.manifest.id, url: a.manifestUrl })),
-  );
-  if (!noticeDue(profileId, exposed)) return null;
+  const exposed = useMemo(() => {
+    if (!plain || !settings || !addons) return null;
+    return exposedNames(
+      Object.fromEntries(SECRET_KEYS.map((k) => [k, (settings as unknown as Record<string, unknown>)[k]])),
+      addons.map((a) => ({ id: a.manifest.id, url: a.manifestUrl })),
+    );
+  }, [plain, settings, addons]);
+  if (!exposed || !noticeDue(profileId, exposed)) return null;
   const keys = exposed.filter((n) => n.startsWith("key:")).length;
   const links = exposed.length - keys;
   const what = [keys && `${keys === 1 ? "an API key" : `${keys} API keys`}`, links && `${links === 1 ? "an add-on link" : `${links} add-on links`} with a key in it`]

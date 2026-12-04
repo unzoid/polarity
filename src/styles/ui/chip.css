@@ -223,17 +223,14 @@
   flex: none;
   margin-right: 0.375rem;
   opacity: 0;
-  transform: scale(0.5);
-  filter: blur(2px);
+  transform: scale(0.6);
   transition:
     opacity 120ms var(--ease-out),
-    transform 150ms var(--ease-out),
-    filter 150ms var(--ease-out);
+    transform 150ms var(--ease-out);
 }
 .toggle-chip[aria-pressed="true"] .toggle-chip-check svg {
   opacity: 1;
   transform: none;
-  filter: none;
   transition-duration: var(--dur-base);
   transition-delay: 40ms;
 }

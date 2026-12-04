@@ -1,4 +1,4 @@
-import { useEffect, useRef } from "react";
+import { memo, useEffect, useRef } from "react";
 import { call } from "../../lib/platform";
 import { isMpv, type MediaLike } from "./mpvMedia";
 
@@ -7,9 +7,9 @@ const H = 90;
 /** The crop's canvas: a small, tall pill-shaped window onto the frame (see `crop`). */
 const CROP_W = 64;
 const CROP_H = 256;
-const FPS = 12;
-/** A faded copy (`fade`): new frames this often, each blended in over the last. */
-const FADE_FPS = 12;
+const FPS = 6;
+/** A faded copy (`fade`): new frames this often, each blended in over the last via CSS opacity transition. */
+const FADE_FPS = 5;
 /** mpv frames come from snapshots; refresh slowly — it's out of focus anyway. */
 const SNAPSHOT_EVERY = 1500;
 
@@ -19,14 +19,14 @@ const SNAPSHOT_EVERY = 1500;
  * `backdrop-filter` can't be trusted over video on Windows: Chromium hands
  * <video> to a hardware overlay plane, and mpv draws in a native window under
  * the page — either way the filter has nothing to sample. So we blur the
- * picture ourselves: draw it into a tiny 160×90 canvas with a canvas blur and
- * let the GPU scale it up. Blurring at thumbnail size is ~100× cheaper than
- * blurring the full frame, and the upscale makes it even softer.
+ * picture ourselves: draw it into a tiny thumbnail canvas with a canvas blur
+ * and let the GPU scale it up. Blurring at thumbnail size is ~100× cheaper
+ * than blurring the full frame, and the upscale makes it even softer.
  *
- *  - <video>: drawn directly, ~12 fps.
- *  - mpv: a JPEG snapshot of the current frame, every 1.5s.
+ *  - <video>: drawn directly at ~5-6 fps (paused when playback pauses).
+ *  - mpv: a JPEG snapshot of the current frame every 1.5s while playing.
  */
-export function VideoBackdrop({
+export const VideoBackdrop = memo(function VideoBackdrop({
   media,
   className,
   crop = false,
@@ -51,6 +51,8 @@ export function VideoBackdrop({
   const canvas = useRef<HTMLCanvasElement>(null);
   const twin = useRef<HTMLCanvasElement>(null);
   const box = useRef<HTMLSpanElement>(null);
+  const width = crop ? cropSize[0] : W;
+  const height = crop ? cropSize[1] : H;
 
   useEffect(() => {
     const el = canvas.current;
@@ -61,12 +63,14 @@ export function VideoBackdrop({
     // CSS adds only a light smoothing of the upscale (player.css), and no saturation: the picture's own colour.
     for (const c of ctxs) c!.filter = crop ? cropFilter : "blur(2px)";
     const mark = box.current ?? el;
-    // Faded frames can come oftener: each is a small GPU draw, blended into the last over the time between them.
+    // Faded frames are blended into the last over the interval between paints using compositor opacity transitions.
     const fps = fade ? FADE_FPS : FPS;
     const every = isMpv(media) ? SNAPSHOT_EVERY : 1000 / fps;
+    const fadeTransition = `opacity ${Math.round(every)}ms linear`;
     let front = 0;
     let painted = 0;
-    // Cache crop geometry across video frames and refresh only on resize so 12fps paints don't trigger forced layouts.
+    let fadeRaf = 0;
+    // Cache crop geometry across video frames and refresh only on resize so paints don't trigger forced layouts.
     let cachedCrop: CropBox | null = null;
     const invalidateCrop = () => {
       cachedCrop = null;
@@ -91,10 +95,31 @@ export function VideoBackdrop({
       // Overdraw by the blur radius so edges don't fade to transparent.
       else ctx.drawImage(src, -6, -6, W + 12, H + 12);
       if (layers.length > 1) {
-        // The new frame goes on top and fades in over the last; the last stays whole under it until then.
+        const other = layers[1 - i]!;
+        if (fadeRaf) {
+          cancelAnimationFrame(fadeRaf);
+          fadeRaf = 0;
+        }
+        // The new frame goes on top and fades in over the last; the last stays opaque underneath.
         target.style.zIndex = "1";
-        layers[1 - i]!.style.zIndex = "0";
-        if (painted > 0) target.animate([{ opacity: 0 }, { opacity: 1 }], { duration: every, easing: "linear" });
+        other.style.zIndex = "0";
+        if (painted === 0) {
+          target.style.transition = "none";
+          target.style.opacity = "1";
+          other.style.transition = "none";
+          other.style.opacity = "0";
+        } else {
+          other.style.transition = "none";
+          other.style.opacity = "1";
+          target.style.transition = "none";
+          target.style.opacity = "0";
+          // Trigger compositor opacity transition on the next frame without forcing layout or allocating WAAPI objects.
+          fadeRaf = requestAnimationFrame(() => {
+            fadeRaf = 0;
+            target.style.transition = fadeTransition;
+            target.style.opacity = "1";
+          });
+        }
         front = i;
       }
       painted++;
@@ -103,9 +128,11 @@ export function VideoBackdrop({
 
     if (isMpv(media)) {
       let stopped = false;
-      const snap = async () => {
+      const snap = async (force = false) => {
+        if (!force && media.paused && painted > 0) return;
         try {
           const url = await call<string>("mpv_snapshot");
+          if (stopped) return;
           const img = new Image();
           img.onload = () => !stopped && paint(img, img.naturalWidth, img.naturalHeight);
           img.src = url;
@@ -113,11 +140,17 @@ export function VideoBackdrop({
           /* nothing decoded yet — the shade alone still reads fine */
         }
       };
-      void snap();
-      const t = window.setInterval(snap, SNAPSHOT_EVERY);
+      const onRefresh = () => void snap(true);
+      media.addEventListener("seeked", onRefresh);
+      media.addEventListener("play", onRefresh);
+      void snap(true);
+      const t = window.setInterval(() => void snap(false), SNAPSHOT_EVERY);
       return () => {
         stopped = true;
+        if (fadeRaf) cancelAnimationFrame(fadeRaf);
         ro?.disconnect();
+        media.removeEventListener("seeked", onRefresh);
+        media.removeEventListener("play", onRefresh);
         window.clearInterval(t);
         delete mark.dataset.ready;
       };
@@ -135,39 +168,58 @@ export function VideoBackdrop({
       }
     };
 
-    // A paused or ended video produces no frame callbacks, and may not have a
-    // decoded frame yet when the overlay opens — so also paint when one lands.
-    const events = ["loadeddata", "seeked", "canplay"] as const;
-    events.forEach((e) => video.addEventListener(e, draw));
-    draw();
     let last = 0;
     let handle = 0;
     let rafMode = true;
     let stopped = false;
     const hasRvfc = "requestVideoFrameCallback" in video;
+
+    const schedule = () => {
+      if (stopped || handle) return;
+      // When paused with a frame already painted, sleep until play/seeked instead of polling idle rAFs.
+      if (drawn && video.paused) return;
+      if (hasRvfc && drawn) {
+        rafMode = false;
+        handle = video.requestVideoFrameCallback(loop);
+      } else {
+        rafMode = true;
+        handle = requestAnimationFrame(loop);
+      }
+    };
+
     const loop = (now: number) => {
+      handle = 0;
       if (stopped) return;
       if (!drawn || now - last >= 1000 / fps) {
         last = now;
         draw();
       }
-      // Until the first paint, poll per animation frame (paused video gives no callbacks).
-      handle = hasRvfc && drawn ? video.requestVideoFrameCallback(loop) : requestAnimationFrame(loop);
-      rafMode = !(hasRvfc && drawn);
+      schedule();
     };
-    handle = requestAnimationFrame(loop);
+
+    const onEvent = () => {
+      draw();
+      schedule();
+    };
+    // A paused or ended video produces no frame callbacks, and may not have a
+    // decoded frame yet when the overlay opens — so also paint when one lands.
+    const events = ["loadeddata", "seeked", "canplay", "play"] as const;
+    events.forEach((e) => video.addEventListener(e, onEvent));
+    draw();
+    schedule();
     return () => {
       stopped = true;
+      if (fadeRaf) cancelAnimationFrame(fadeRaf);
       ro?.disconnect();
-      events.forEach((e) => video.removeEventListener(e, draw));
-      if (rafMode) cancelAnimationFrame(handle);
-      else video.cancelVideoFrameCallback(handle);
+      events.forEach((e) => video.removeEventListener(e, onEvent));
+      if (handle) {
+        if (rafMode) cancelAnimationFrame(handle);
+        else video.cancelVideoFrameCallback(handle);
+      }
       delete mark.dataset.ready;
     };
-  }, [media, crop, cropFilter, fade]);
+  }, [media, crop, cropFilter, fade, width, height]);
 
-  const width = crop ? cropSize[0] : W;
-  const height = crop ? cropSize[1] : H;
   const cls = className ? `video-backdrop ${className}` : "video-backdrop";
   if (fade)
     return (
@@ -177,7 +229,7 @@ export function VideoBackdrop({
       </span>
     );
   return <canvas ref={canvas} className={cls} width={width} height={height} aria-hidden />;
-}
+});
 
 /**
  * Draw just the part of the frame that sits behind `el`, so a small frosted

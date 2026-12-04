@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { useListSpace } from "../lists/useListLink";
 import { getTraktLink, type TraktLink } from "./link";
 import { onTraktLinkChange, traktLinkState, type TraktLinkState } from "./linking";
@@ -22,6 +22,8 @@ export function useTraktLink(): { space: string | null; link: TraktLink | undefi
       live = false;
     };
   }, [space, version]);
-  const link = read?.space === space ? read.link : undefined;
-  return { space, link, state: read?.space === space ? traktLinkState(link) : undefined };
+  const ready = read?.space === space;
+  const link = ready ? read.link : undefined;
+  const state = ready ? traktLinkState(link) : undefined;
+  return useMemo(() => ({ space, link, state }), [space, link, state]);
 }

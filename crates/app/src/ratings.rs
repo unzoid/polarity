@@ -116,7 +116,18 @@ impl RatingsClient {
         if out.imdb.is_some() {
             out.links.insert("imdb", format!("https://www.imdb.com/title/{imdb_id}/"));
         }
-        self.cache.locked().insert(key, (Instant::now(), out.clone()));
+        {
+            let mut cache = self.cache.locked();
+            if cache.len() >= 256 && !cache.contains_key(&key) {
+                cache.retain(|_, (at, _)| at.elapsed() < TTL);
+                if cache.len() >= 256 {
+                    if let Some(oldest) = cache.iter().min_by_key(|(_, (at, _))| *at).map(|(k, _)| k.clone()) {
+                        cache.remove(&oldest);
+                    }
+                }
+            }
+            cache.insert(key, (Instant::now(), out.clone()));
+        }
         out
     }
 

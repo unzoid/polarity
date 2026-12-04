@@ -946,6 +946,7 @@ version = "0.4.46"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "cae36683101b2899f48bd31f8db9839437356188e3b1ff23096e73dab09ba8fe"
 dependencies = [
+ "brotli",
  "compression-core",
  "flate2",
  "memchr",
@@ -4256,6 +4257,7 @@ dependencies = [
 name = "polar-addon"
 version = "0.23.0"
 dependencies = [
+ "futures",
  "regex",
  "reqwest 0.12.28",
  "serde",
@@ -4386,10 +4388,12 @@ dependencies = [
 name = "polar-torrent"
 version = "0.23.0"
 dependencies = [
+ "anyhow",
  "aws-lc-sys",
  "bytes",
  "getrandom 0.3.4",
  "librqbit",
+ "librqbit-core",
  "serde",
  "serde_json",
  "tokio",
@@ -4790,7 +4794,6 @@ checksum = "eddd3ca559203180a307f12d114c268abf583f59b03cb906fd0b3ff8646c1147"
 dependencies = [
  "base64 0.22.1",
  "bytes",
- "encoding_rs",
  "futures-core",
  "h2",
  "http",
@@ -4801,7 +4804,6 @@ dependencies = [
  "hyper-util",
  "js-sys",
  "log",
- "mime",
  "percent-encoding",
  "pin-project-lite",
  "quinn",

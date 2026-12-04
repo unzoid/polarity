@@ -11,21 +11,27 @@
 
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex as StdMutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
 use serde_json::json;
-use tokio::sync::{Mutex, OnceCell};
+use tokio::sync::{Notify, OnceCell};
 
-use crate::anime_lists::{AnimeKey, AnimeLists, AnimeMapping};
+use crate::anime_lists::{AnimeIndexRef, AnimeLists, CardMapping};
 
 const ANILIST_ENDPOINT: &str = "https://graphql.anilist.co";
 const CACHE_DIR: &str = "anime-catalog";
-const CACHE_VERSION: u32 = 3;
-/// Minimum spacing between outbound AniList requests (~2.8 req/s, well under the 30/min cap).
+const CACHE_VERSION: u32 = 4;
+/// Minimum spacing between outbound AniList requests (~2.8 req/s burst, widened dynamically via `X-RateLimit-Remaining`).
 const ANILIST_PACE: Duration = Duration::from_millis(350);
+const LOW_QUOTA_PACE: Duration = Duration::from_millis(1200);
 const MAX_RETRIES: u32 = 3;
+const MAX_MEM_ENTRIES: usize = 64;
+const MAX_DISK_FILES: usize = 256;
+const MAX_DISK_AGE: Duration = Duration::from_secs(14 * 24 * 60 * 60);
+const DISK_PRUNE_INTERVAL: u64 = 32;
 
 pub const TTL_SEASONAL: Duration = Duration::from_secs(4 * 60 * 60);
 pub const TTL_SCHEDULE: Duration = Duration::from_secs(2 * 60 * 60);
@@ -34,7 +40,13 @@ pub const TTL_BROWSE: Duration = Duration::from_secs(15 * 60);
 pub const TTL_CHARACTERS: Duration = Duration::from_secs(7 * 24 * 60 * 60);
 pub const TTL_META: Duration = Duration::from_secs(6 * 60 * 60);
 
-const CARD_FRAGMENT: &str = r#"
+static TMP_SEQ: AtomicU64 = AtomicU64::new(0);
+
+macro_rules! card_query {
+    ($body:expr) => {
+        concat!(
+            $body,
+            r#"
 fragment Card on Media {
   id
   idMal
@@ -53,7 +65,240 @@ fragment Card on Media {
   bannerImage
   nextAiringEpisode { airingAt episode }
 }
-"#;
+"#
+        )
+    };
+}
+
+const QUERY_HOME_FULL: &str = card_query!(
+    r#"
+query ($season: MediaSeason, $seasonYear: Int, $nextSeason: MediaSeason, $nextYear: Int) {
+  season: Page(page: 1, perPage: 25) {
+    media(type: ANIME, season: $season, seasonYear: $seasonYear, sort: POPULARITY_DESC, isAdult: false) { ...Card }
+  }
+  upcoming: Page(page: 1, perPage: 25) {
+    media(type: ANIME, season: $nextSeason, seasonYear: $nextYear, sort: POPULARITY_DESC, isAdult: false) { ...Card }
+  }
+  trending: Page(page: 1, perPage: 25) {
+    media(type: ANIME, sort: TRENDING_DESC, isAdult: false) { ...Card }
+  }
+  top: Page(page: 1, perPage: 25) {
+    media(type: ANIME, sort: SCORE_DESC, isAdult: false) { ...Card }
+  }
+  popular: Page(page: 1, perPage: 25) {
+    media(type: ANIME, sort: POPULARITY_DESC, isAdult: false) { ...Card }
+  }
+  movies: Page(page: 1, perPage: 25) {
+    media(type: ANIME, format: MOVIE, sort: POPULARITY_DESC, isAdult: false) { ...Card }
+  }
+}
+"#
+);
+
+const QUERY_HOME_SEASONAL: &str = card_query!(
+    r#"
+query ($season: MediaSeason, $seasonYear: Int, $nextSeason: MediaSeason, $nextYear: Int) {
+  season: Page(page: 1, perPage: 25) {
+    media(type: ANIME, season: $season, seasonYear: $seasonYear, sort: POPULARITY_DESC, isAdult: false) { ...Card }
+  }
+  upcoming: Page(page: 1, perPage: 25) {
+    media(type: ANIME, season: $nextSeason, seasonYear: $nextYear, sort: POPULARITY_DESC, isAdult: false) { ...Card }
+  }
+}
+"#
+);
+
+const QUERY_GENRE: &str = card_query!(
+    r#"
+query ($page: Int, $genre: String) {
+  Page(page: $page, perPage: 25) {
+    pageInfo { hasNextPage }
+    media(type: ANIME, genre: $genre, sort: POPULARITY_DESC, isAdult: false) { ...Card }
+  }
+}
+"#
+);
+
+const QUERY_SEASON_PAGE: &str = card_query!(
+    r#"
+query ($page: Int, $season: MediaSeason, $year: Int) {
+  Page(page: $page, perPage: 25) {
+    pageInfo { hasNextPage }
+    media(type: ANIME, season: $season, seasonYear: $year, sort: POPULARITY_DESC, isAdult: false) { ...Card }
+  }
+}
+"#
+);
+
+const QUERY_SORTED_FORMAT: &str = card_query!(
+    r#"
+query ($page: Int, $sort: [MediaSort], $format: MediaFormat) {
+  Page(page: $page, perPage: 25) {
+    pageInfo { hasNextPage }
+    media(type: ANIME, format: $format, sort: $sort, isAdult: false) { ...Card }
+  }
+}
+"#
+);
+
+const QUERY_SORTED: &str = card_query!(
+    r#"
+query ($page: Int, $sort: [MediaSort]) {
+  Page(page: $page, perPage: 25) {
+    pageInfo { hasNextPage }
+    media(type: ANIME, sort: $sort, isAdult: false) { ...Card }
+  }
+}
+"#
+);
+
+const QUERY_SCHEDULE: &str = card_query!(
+    r#"
+query ($from: Int, $to: Int) {
+  Page(page: 1, perPage: 50) {
+    airingSchedules(airingAt_greater: $from, airingAt_lesser: $to, sort: TIME) {
+      airingAt
+      episode
+      media { ...Card }
+    }
+  }
+}
+"#
+);
+
+const QUERY_BROWSE: &str = card_query!(
+    r#"
+query (
+  $page: Int,
+  $search: String,
+  $genre: String,
+  $tag: String,
+  $season: MediaSeason,
+  $seasonYear: Int,
+  $format: MediaFormat,
+  $status: MediaStatus,
+  $sort: [MediaSort]
+) {
+  Page(page: $page, perPage: 25) {
+    pageInfo { hasNextPage }
+    media(
+      type: ANIME,
+      search: $search,
+      genre: $genre,
+      tag: $tag,
+      season: $season,
+      seasonYear: $seasonYear,
+      format: $format,
+      status: $status,
+      sort: $sort,
+      isAdult: false
+    ) { ...Card }
+  }
+}
+"#
+);
+
+macro_rules! details_query {
+    ($arg:expr) => {
+        concat!(
+            "query ($id: Int) {\n  Media(",
+            $arg,
+            ", type: ANIME) {",
+            r#"
+    id
+    idMal
+    title { english romaji native }
+    synonyms
+    format
+    episodes
+    duration
+    status
+    season
+    seasonYear
+    startDate { year month day }
+    endDate { year month day }
+    source
+    averageScore
+    favourites
+    studios {
+      edges {
+        isMain
+        node { name isAnimationStudio }
+      }
+    }
+    rankings {
+      rank
+      context
+      allTime
+      year
+      season
+    }
+    tags {
+      name
+      rank
+      description
+      isMediaSpoiler
+      isGeneralSpoiler
+    }
+    externalLinks {
+      site
+      url
+      type
+      icon
+      color
+      language
+    }
+    characters(sort: [ROLE, RELEVANCE], perPage: 24) {
+      edges {
+        role
+        node {
+          id
+          name { full }
+          image { large medium }
+        }
+        voiceActors(language: JAPANESE, sort: RELEVANCE) {
+          id
+          name { full }
+          image { large medium }
+        }
+        voiceActorsEn: voiceActors(language: ENGLISH, sort: RELEVANCE) {
+          id
+          name { full }
+          image { large medium }
+        }
+      }
+    }
+  }
+}
+"#
+        )
+    };
+}
+
+const QUERY_DETAILS_AL: &str = details_query!("id: $id");
+const QUERY_DETAILS_MAL: &str = details_query!("idMal: $id");
+
+const QUERY_SINGLE_MAL: &str = card_query!(
+    r#"
+query ($id: Int) {
+  Media(idMal: $id, type: ANIME) {
+    ...Card
+    streamingEpisodes { title }
+  }
+}
+"#
+);
+
+const QUERY_SINGLE_AL: &str = card_query!(
+    r#"
+query ($id: Int) {
+  Media(id: $id, type: ANIME) {
+    ...Card
+    streamingEpisodes { title }
+  }
+}
+"#
+);
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -301,7 +546,7 @@ pub struct AnimeShowInfo {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub imdb_id: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub seasons: Vec<AnimeMapping>,
+    pub seasons: Vec<crate::anime_lists::AnimeMapping>,
 }
 
 /// Basic episode metadata for unmapped (`mal:` / `kitsu:`) shows that have no IMDb/TMDB entry yet.
@@ -318,11 +563,54 @@ pub struct JikanEpisode {
     pub recap: bool,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
-struct CachedBlob {
-    version: u32,
+type RawJson = Arc<Vec<u8>>;
+type InflightCell = Arc<OnceCell<Result<RawJson, String>>>;
+
+struct MemEntry {
     fetched_at: u64,
-    data: serde_json::Value,
+    last_used: u64,
+    data: RawJson,
+}
+
+#[derive(Default)]
+struct MemCache {
+    clock: u64,
+    entries: HashMap<String, MemEntry>,
+}
+
+impl MemCache {
+    fn get_fresh(&mut self, key: &str, now: u64, ttl_secs: u64) -> Option<RawJson> {
+        let entry = self.entries.get_mut(key)?;
+        if now.saturating_sub(entry.fetched_at) < ttl_secs {
+            self.clock = self.clock.wrapping_add(1);
+            entry.last_used = self.clock;
+            return Some(Arc::clone(&entry.data));
+        }
+        None
+    }
+
+    fn insert(&mut self, key: String, fetched_at: u64, data: RawJson) {
+        self.clock = self.clock.wrapping_add(1);
+        let tick = self.clock;
+        if !self.entries.contains_key(&key) && self.entries.len() >= MAX_MEM_ENTRIES {
+            if let Some(evict_key) =
+                self.entries.iter().min_by_key(|(_, e)| e.last_used).map(|(k, _)| k.clone())
+            {
+                self.entries.remove(&evict_key);
+            }
+        }
+        self.entries.insert(key, MemEntry { fetched_at, last_used: tick, data });
+    }
+
+    fn clear(&mut self) {
+        self.entries.clear();
+    }
+}
+
+struct RateState {
+    next_slot: Option<Instant>,
+    cooldown_until: Option<Instant>,
+    remaining: Option<u32>,
 }
 
 pub struct AnimeCatalog {
@@ -330,9 +618,12 @@ pub struct AnimeCatalog {
     http: reqwest::Client,
     endpoint: String,
     pace: Duration,
-    last_req: Mutex<Option<Instant>>,
-    inflight: Mutex<HashMap<String, Arc<OnceCell<serde_json::Value>>>>,
-    mem: Mutex<HashMap<String, (u64, serde_json::Value)>>,
+    rate: StdMutex<RateState>,
+    inflight: StdMutex<HashMap<String, InflightCell>>,
+    mem: StdMutex<MemCache>,
+    writes_since_prune: AtomicU64,
+    pending_writes: Arc<AtomicUsize>,
+    writes_done: Arc<Notify>,
 }
 
 impl AnimeCatalog {
@@ -346,14 +637,32 @@ impl AnimeCatalog {
             http,
             endpoint: endpoint.trim_end_matches('/').to_owned(),
             pace,
-            last_req: Mutex::new(None),
-            inflight: Mutex::new(HashMap::new()),
-            mem: Mutex::new(HashMap::new()),
+            rate: StdMutex::new(RateState { next_slot: None, cooldown_until: None, remaining: None }),
+            inflight: StdMutex::new(HashMap::new()),
+            mem: StdMutex::new(MemCache::default()),
+            writes_since_prune: AtomicU64::new(0),
+            pending_writes: Arc::new(AtomicUsize::new(0)),
+            writes_done: Arc::new(Notify::new()),
+        }
+    }
+
+    /// Waits for any in-flight background disk writes to finish (used by `clear()` and deterministic tests).
+    async fn flush_writes(&self) {
+        while self.pending_writes.load(Ordering::Acquire) > 0 {
+            let notified = self.writes_done.notified();
+            tokio::pin!(notified);
+            // Register waiter BEFORE re-checking the counter so `notify_waiters()` cannot be missed.
+            notified.as_mut().enable();
+            if self.pending_writes.load(Ordering::Acquire) == 0 {
+                break;
+            }
+            notified.await;
         }
     }
 
     /// Total bytes on disk across cached anime catalog files.
     pub async fn size(&self) -> u64 {
+        self.flush_writes().await;
         let mut total = 0u64;
         let Ok(mut rd) = tokio::fs::read_dir(&self.cache_dir).await else { return 0 };
         while let Ok(Some(entry)) = rd.next_entry().await {
@@ -368,8 +677,9 @@ impl AnimeCatalog {
 
     /// Clears both in-memory and disk anime catalog caches.
     pub async fn clear(&self) {
-        self.mem.lock().await.clear();
-        self.inflight.lock().await.clear();
+        self.flush_writes().await;
+        self.mem.lock().unwrap_or_else(|e| e.into_inner()).clear();
+        self.inflight.lock().unwrap_or_else(|e| e.into_inner()).clear();
         let _ = tokio::fs::remove_dir_all(&self.cache_dir).await;
     }
 
@@ -386,67 +696,31 @@ impl AnimeCatalog {
         } else {
             format!("home_seasonal_{season}_{season_year}")
         };
+        let query = if include_evergreen { QUERY_HOME_FULL } else { QUERY_HOME_SEASONAL };
 
-        let query = if include_evergreen {
-            format!(
-                r#"
-query ($season: MediaSeason, $seasonYear: Int, $nextSeason: MediaSeason, $nextYear: Int) {{
-  season: Page(page: 1, perPage: 25) {{
-    media(type: ANIME, season: $season, seasonYear: $seasonYear, sort: POPULARITY_DESC, isAdult: false) {{ ...Card }}
-  }}
-  upcoming: Page(page: 1, perPage: 25) {{
-    media(type: ANIME, season: $nextSeason, seasonYear: $nextYear, sort: POPULARITY_DESC, isAdult: false) {{ ...Card }}
-  }}
-  trending: Page(page: 1, perPage: 25) {{
-    media(type: ANIME, sort: TRENDING_DESC, isAdult: false) {{ ...Card }}
-  }}
-  top: Page(page: 1, perPage: 25) {{
-    media(type: ANIME, sort: SCORE_DESC, isAdult: false) {{ ...Card }}
-  }}
-  popular: Page(page: 1, perPage: 25) {{
-    media(type: ANIME, sort: POPULARITY_DESC, isAdult: false) {{ ...Card }}
-  }}
-  movies: Page(page: 1, perPage: 25) {{
-    media(type: ANIME, format: MOVIE, sort: POPULARITY_DESC, isAdult: false) {{ ...Card }}
-  }}
-}}
-{CARD_FRAGMENT}
-"#
-            )
-        } else {
-            format!(
-                r#"
-query ($season: MediaSeason, $seasonYear: Int, $nextSeason: MediaSeason, $nextYear: Int) {{
-  season: Page(page: 1, perPage: 25) {{
-    media(type: ANIME, season: $season, seasonYear: $seasonYear, sort: POPULARITY_DESC, isAdult: false) {{ ...Card }}
-  }}
-  upcoming: Page(page: 1, perPage: 25) {{
-    media(type: ANIME, season: $nextSeason, seasonYear: $nextYear, sort: POPULARITY_DESC, isAdult: false) {{ ...Card }}
-  }}
-}}
-{CARD_FRAGMENT}
-"#
-            )
-        };
+        let raw = self
+            .cached_query(&key, query, TTL_SEASONAL, move || {
+                json!({
+                    "season": season,
+                    "seasonYear": season_year,
+                    "nextSeason": next_season,
+                    "nextYear": next_year,
+                })
+            })
+            .await?;
+        let data: RawHomeData = serde_json::from_slice(&raw).map_err(|e| format!("decode anime home: {e}"))?;
 
-        let variables = json!({
-            "season": season,
-            "seasonYear": season_year,
-            "nextSeason": next_season,
-            "nextYear": next_year,
-        });
-
-        let raw = self.cached_query(&key, &query, variables, TTL_SEASONAL).await?;
-        let data: RawHomeData = serde_json::from_value(raw).map_err(|e| format!("decode anime home: {e}"))?;
-
-        Ok(AnimeHome {
-            season: map_media_list(data.season.map(|p| p.media).unwrap_or_default(), lists, true).await,
-            upcoming: map_media_list(data.upcoming.map(|p| p.media).unwrap_or_default(), lists, true).await,
-            trending: map_media_list(data.trending.map(|p| p.media).unwrap_or_default(), lists, false).await,
-            top: map_media_list(data.top.map(|p| p.media).unwrap_or_default(), lists, false).await,
-            popular: map_media_list(data.popular.map(|p| p.media).unwrap_or_default(), lists, false).await,
-            movies: map_media_list(data.movies.map(|p| p.media).unwrap_or_default(), lists, false).await,
-        })
+        // Single batched `AnimeLists` read-lock acquisition for all 6 shelves (zero `AnimeMapping` clones).
+        Ok(lists
+            .with_lookup(|idx| AnimeHome {
+                season: map_media_list(data.season.map(|p| p.media).unwrap_or_default(), idx, true),
+                upcoming: map_media_list(data.upcoming.map(|p| p.media).unwrap_or_default(), idx, true),
+                trending: map_media_list(data.trending.map(|p| p.media).unwrap_or_default(), idx, false),
+                top: map_media_list(data.top.map(|p| p.media).unwrap_or_default(), idx, false),
+                popular: map_media_list(data.popular.map(|p| p.media).unwrap_or_default(), idx, false),
+                movies: map_media_list(data.movies.map(|p| p.media).unwrap_or_default(), idx, false),
+            })
+            .await)
     }
 
     pub async fn catalog_shelf(
@@ -459,64 +733,33 @@ query ($season: MediaSeason, $seasonYear: Int, $nextSeason: MediaSeason, $nextYe
         let p = page.max(1);
         if let Some(g) = genre.map(str::trim).filter(|g| !g.is_empty()) {
             let key = format!("genre_{}_p{p}", g.to_ascii_lowercase());
-            let query = format!(
-                r#"
-query ($page: Int, $genre: String) {{
-  Page(page: $page, perPage: 25) {{
-    pageInfo {{ hasNextPage }}
-    media(type: ANIME, genre: $genre, sort: POPULARITY_DESC, isAdult: false) {{ ...Card }}
-  }}
-}}
-{CARD_FRAGMENT}
-"#
-            );
-            return self.page_query(&key, &query, json!({ "page": p, "genre": g }), TTL_EVERGREEN, lists, false).await;
+            return self
+                .page_query(&key, QUERY_GENRE, TTL_EVERGREEN, lists, false, || json!({ "page": p, "genre": g }))
+                .await;
         }
 
         let (season, season_year) = current_anime_season(now_unix());
         let (next_season, next_year) = next_anime_season(season, season_year);
         match shelf {
             "season" => {
-                let query = format!(
-                    r#"
-query ($page: Int, $season: MediaSeason, $year: Int) {{
-  Page(page: $page, perPage: 25) {{
-    pageInfo {{ hasNextPage }}
-    media(type: ANIME, season: $season, seasonYear: $year, sort: POPULARITY_DESC, isAdult: false) {{ ...Card }}
-  }}
-}}
-{CARD_FRAGMENT}
-"#
-                );
                 self.page_query(
                     &format!("season_{season}_{season_year}_p{p}"),
-                    &query,
-                    json!({ "page": p, "season": season, "year": season_year }),
+                    QUERY_SEASON_PAGE,
                     TTL_SEASONAL,
                     lists,
                     true,
+                    || json!({ "page": p, "season": season, "year": season_year }),
                 )
                 .await
             }
             "upcoming" => {
-                let query = format!(
-                    r#"
-query ($page: Int, $season: MediaSeason, $year: Int) {{
-  Page(page: $page, perPage: 25) {{
-    pageInfo {{ hasNextPage }}
-    media(type: ANIME, season: $season, seasonYear: $year, sort: POPULARITY_DESC, isAdult: false) {{ ...Card }}
-  }}
-}}
-{CARD_FRAGMENT}
-"#
-                );
                 self.page_query(
                     &format!("upcoming_{next_season}_{next_year}_p{p}"),
-                    &query,
-                    json!({ "page": p, "season": next_season, "year": next_year }),
+                    QUERY_SEASON_PAGE,
                     TTL_SEASONAL,
                     lists,
                     true,
+                    || json!({ "page": p, "season": next_season, "year": next_year }),
                 )
                 .await
             }
@@ -538,42 +781,21 @@ query ($page: Int, $season: MediaSeason, $year: Int) {{
         lists: &AnimeLists,
     ) -> Result<AnimeBrowsePage, String> {
         let key = format!("shelf_{name}_p{page}");
-        let query = match format_filter {
-            Some(_) => format!(
-                r#"
-query ($page: Int, $sort: [MediaSort], $format: MediaFormat) {{
-  Page(page: $page, perPage: 25) {{
-    pageInfo {{ hasNextPage }}
-    media(type: ANIME, format: $format, sort: $sort, isAdult: false) {{ ...Card }}
-  }}
-}}
-{CARD_FRAGMENT}
-"#
-            ),
-            None => format!(
-                r#"
-query ($page: Int, $sort: [MediaSort]) {{
-  Page(page: $page, perPage: 25) {{
-    pageInfo {{ hasNextPage }}
-    media(type: ANIME, sort: $sort, isAdult: false) {{ ...Card }}
-  }}
-}}
-{CARD_FRAGMENT}
-"#
-            ),
-        };
-        let mut vars = json!({ "page": page, "sort": [sort] });
-        if let Some(f) = format_filter {
-            vars["format"] = json!(f);
-        }
-        self.page_query(&key, &query, vars, ttl, lists, false).await
+        let query = if format_filter.is_some() { QUERY_SORTED_FORMAT } else { QUERY_SORTED };
+        self.page_query(&key, query, ttl, lists, false, || {
+            let mut vars = json!({ "page": page, "sort": [sort] });
+            if let Some(f) = format_filter {
+                vars["format"] = json!(f);
+            }
+            vars
+        })
+        .await
     }
 
     /// Airing schedule for one weekday (`"monday"`..`"sunday"`) or the next 7 days when `None`.
     pub async fn schedule(&self, day: Option<&str>, lists: &AnimeLists) -> Result<Vec<AnimeItem>, String> {
         let now = now_unix();
-        let day_norm = day.map(|d| d.trim().to_ascii_lowercase()).filter(|d| !d.is_empty());
-        let (key, from, to) = match day_norm.as_deref().and_then(parse_weekday) {
+        let (key, from, to) = match day.and_then(parse_weekday) {
             Some(target_wd) => {
                 let (start, end) = weekday_utc_window(now, target_wd);
                 let bucket = start / 86_400;
@@ -585,37 +807,32 @@ query ($page: Int, $sort: [MediaSort]) {{
             }
         };
 
-        let query = format!(
-            r#"
-query ($from: Int, $to: Int) {{
-  Page(page: 1, perPage: 50) {{
-    airingSchedules(airingAt_greater: $from, airingAt_lesser: $to, sort: TIME) {{
-      airingAt
-      episode
-      media {{ ...Card }}
-    }}
-  }}
-}}
-{CARD_FRAGMENT}
-"#
-        );
-        let raw = self.cached_query(&key, &query, json!({ "from": from, "to": to }), TTL_SCHEDULE).await?;
-        let resp: RawScheduleResp = serde_json::from_value(raw).map_err(|e| format!("decode schedule: {e}"))?;
+        let raw = self.cached_query(&key, QUERY_SCHEDULE, TTL_SCHEDULE, || json!({ "from": from, "to": to })).await?;
+        let resp: RawScheduleResp = serde_json::from_slice(&raw).map_err(|e| format!("decode schedule: {e}"))?;
 
-        let mut items = Vec::new();
-        let mut seen = HashSet::new();
-        for slot in resp.page.airing_schedules {
-            let Some(media) = slot.media else { continue };
-            if media.is_adult {
-                continue;
-            }
-            let mapped = lookup_mapping(lists, media.id, media.id_mal).await;
-            let mut item = raw_to_item(media, mapped.as_ref(), true);
-            item.airing = Some(AnimeAiring { airing_at: slot.airing_at, label: None, episode: Some(slot.episode) });
-            if seen.insert(item.id.clone()) {
-                items.push(item);
-            }
-        }
+        let mut items = lists
+            .with_lookup(|idx| {
+                let mut out = Vec::with_capacity(resp.page.airing_schedules.len());
+                let mut seen = HashSet::with_capacity(resp.page.airing_schedules.len());
+                for slot in resp.page.airing_schedules {
+                    let Some(media) = slot.media else { continue };
+                    if media.is_adult {
+                        continue;
+                    }
+                    let mapped = idx.and_then(|i| i.card_mapping(media.id, media.id_mal));
+                    let ids = resolve_canonical_ids(&media, mapped);
+                    if !seen.insert(ids.id.clone()) {
+                        continue;
+                    }
+                    let mut item = raw_to_item(media, mapped, ids, true);
+                    item.airing =
+                        Some(AnimeAiring { airing_at: slot.airing_at, label: None, episode: Some(slot.episode) });
+                    out.push(item);
+                }
+                out
+            })
+            .await;
+
         items.sort_by_key(|a| a.airing.as_ref().map(|x| x.airing_at).unwrap_or(u64::MAX));
         Ok(items)
     }
@@ -629,163 +846,74 @@ query ($from: Int, $to: Int) {{
         let season = anilist_season(&q.season);
         let format = anilist_format(&q.format);
         let status = anilist_status(&q.status);
-        let sort: Vec<&str> = match q.sort.trim() {
-            "SCORE_DESC" => vec!["SCORE_DESC"],
-            "START_DATE_DESC" => vec!["START_DATE_DESC"],
-            "TITLE_ROMAJI" => vec!["TITLE_ROMAJI"],
-            "TRENDING_DESC" => vec!["TRENDING_DESC"],
-            "POPULARITY_DESC" => vec!["POPULARITY_DESC"],
-            _ if !search.is_empty() => vec!["SEARCH_MATCH", "POPULARITY_DESC"],
-            _ => vec!["POPULARITY_DESC"],
+        let sort: &'static [&'static str] = match q.sort.trim() {
+            "SCORE_DESC" => &["SCORE_DESC"],
+            "START_DATE_DESC" => &["START_DATE_DESC"],
+            "TITLE_ROMAJI" => &["TITLE_ROMAJI"],
+            "TRENDING_DESC" => &["TRENDING_DESC"],
+            "POPULARITY_DESC" => &["POPULARITY_DESC"],
+            _ if !search.is_empty() => &["SEARCH_MATCH", "POPULARITY_DESC"],
+            _ => &["POPULARITY_DESC"],
         };
 
-        let mut vars = serde_json::Map::new();
-        vars.insert("page".into(), json!(page));
-        vars.insert("sort".into(), json!(sort));
-        if !search.is_empty() {
-            vars.insert("search".into(), json!(search));
+        // Compute cache key directly from normalized fields without building `serde_json::Map` on cache hits.
+        let mut h = 0xcbf29ce484222325u64;
+        fnv1a_feed(&mut h, &page.to_le_bytes());
+        fnv1a_field(&mut h, search);
+        fnv1a_field(&mut h, genre);
+        fnv1a_field(&mut h, tag);
+        fnv1a_field(&mut h, season.unwrap_or(""));
+        fnv1a_feed(&mut h, &q.year.to_le_bytes());
+        fnv1a_field(&mut h, format.unwrap_or(""));
+        fnv1a_field(&mut h, status.unwrap_or(""));
+        for s in sort {
+            fnv1a_field(&mut h, s);
         }
-        if !genre.is_empty() {
-            vars.insert("genre".into(), json!(genre));
-        }
-        if !tag.is_empty() {
-            vars.insert("tag".into(), json!(tag));
-        }
-        if let Some(s) = season {
-            vars.insert("season".into(), json!(s));
-        }
-        if q.year > 0 {
-            vars.insert("seasonYear".into(), json!(q.year));
-        }
-        if let Some(f) = format {
-            vars.insert("format".into(), json!(f));
-        }
-        if let Some(st) = status {
-            vars.insert("status".into(), json!(st));
-        }
-
-        let query = format!(
-            r#"
-query (
-  $page: Int,
-  $search: String,
-  $genre: String,
-  $tag: String,
-  $season: MediaSeason,
-  $seasonYear: Int,
-  $format: MediaFormat,
-  $status: MediaStatus,
-  $sort: [MediaSort]
-) {{
-  Page(page: $page, perPage: 25) {{
-    pageInfo {{ hasNextPage }}
-    media(
-      type: ANIME,
-      search: $search,
-      genre: $genre,
-      tag: $tag,
-      season: $season,
-      seasonYear: $seasonYear,
-      format: $format,
-      status: $status,
-      sort: $sort,
-      isAdult: false
-    ) {{ ...Card }}
-  }}
-}}
-{CARD_FRAGMENT}
-"#
-        );
-
-        let vars_val = serde_json::Value::Object(vars);
-        let key = format!("browse_{:x}", fnv1a(vars_val.to_string().as_bytes()));
+        let key = format!("browse_{h:x}");
         let seasonal = season.is_some();
-        self.page_query(&key, &query, vars_val, TTL_BROWSE, lists, seasonal).await
+
+        self.page_query(&key, QUERY_BROWSE, TTL_BROWSE, lists, seasonal, || {
+            let mut vars = serde_json::Map::new();
+            vars.insert("page".into(), json!(page));
+            vars.insert("sort".into(), json!(sort));
+            if !search.is_empty() {
+                vars.insert("search".into(), json!(search));
+            }
+            if !genre.is_empty() {
+                vars.insert("genre".into(), json!(genre));
+            }
+            if !tag.is_empty() {
+                vars.insert("tag".into(), json!(tag));
+            }
+            if let Some(s) = season {
+                vars.insert("season".into(), json!(s));
+            }
+            if q.year > 0 {
+                vars.insert("seasonYear".into(), json!(q.year));
+            }
+            if let Some(f) = format {
+                vars.insert("format".into(), json!(f));
+            }
+            if let Some(st) = status {
+                vars.insert("status".into(), json!(st));
+            }
+            serde_json::Value::Object(vars)
+        })
+        .await
     }
 
     /// Lazy-loaded rich anime details (rankings, facts, studios, tags, official links, characters & VAs)
     /// in a single AniList request, cached 7 days on disk.
     pub async fn details(&self, anilist_id: Option<u32>, mal_id: Option<u32>) -> Result<AnimeRichDetails, String> {
-        let (key, lookup_arg, vars) = if let Some(al) = anilist_id.filter(|&n| n > 0) {
-            (format!("details_al_{al}"), "id: $id", json!({ "id": al }))
+        let (key, query, id) = if let Some(al) = anilist_id.filter(|&n| n > 0) {
+            (format!("details_al_{al}"), QUERY_DETAILS_AL, al)
         } else if let Some(mal) = mal_id.filter(|&n| n > 0) {
-            (format!("details_mal_{mal}"), "idMal: $id", json!({ "id": mal }))
+            (format!("details_mal_{mal}"), QUERY_DETAILS_MAL, mal)
         } else {
             return Err("anime details needs anilist_id or mal_id".into());
         };
-        let query = format!(
-            r#"
-query ($id: Int) {{
-  Media({lookup_arg}, type: ANIME) {{
-    id
-    idMal
-    title {{ english romaji native }}
-    synonyms
-    format
-    episodes
-    duration
-    status
-    season
-    seasonYear
-    startDate {{ year month day }}
-    endDate {{ year month day }}
-    source
-    averageScore
-    favourites
-    studios {{
-      edges {{
-        isMain
-        node {{ name isAnimationStudio }}
-      }}
-    }}
-    rankings {{
-      rank
-      context
-      allTime
-      year
-      season
-    }}
-    tags {{
-      name
-      rank
-      description
-      isMediaSpoiler
-      isGeneralSpoiler
-    }}
-    externalLinks {{
-      site
-      url
-      type
-      icon
-      color
-      language
-    }}
-    characters(sort: [ROLE, RELEVANCE], perPage: 24) {{
-      edges {{
-        role
-        node {{
-          id
-          name {{ full }}
-          image {{ large medium }}
-        }}
-        voiceActors(language: JAPANESE, sort: RELEVANCE) {{
-          id
-          name {{ full }}
-          image {{ large medium }}
-        }}
-        voiceActorsEn: voiceActors(language: ENGLISH, sort: RELEVANCE) {{
-          id
-          name {{ full }}
-          image {{ large medium }}
-        }}
-      }}
-    }}
-  }}
-}}
-"#
-        );
-        let raw = self.cached_query(&key, &query, vars, TTL_CHARACTERS).await?;
-        let resp: RawRichDetailsResp = serde_json::from_value(raw).map_err(|e| format!("decode anime details: {e}"))?;
+        let raw = self.cached_query(&key, query, TTL_CHARACTERS, || json!({ "id": id })).await?;
+        let resp: RawRichDetailsResp = serde_json::from_slice(&raw).map_err(|e| format!("decode anime details: {e}"))?;
         let Some(m) = resp.media else { return Ok(AnimeRichDetails::default()) };
 
         let mut studios = Vec::new();
@@ -846,7 +974,7 @@ query ($id: Int) {{
             .external_links
             .into_iter()
             .filter(|l| l.ty.as_deref() == Some("STREAMING") && l.url.starts_with("https://"))
-            .filter(|l| seen_sites.insert(format!("{}:{}", l.site, l.language.as_deref().unwrap_or(""))))
+            .filter(|l| seen_sites.insert((l.site.clone(), l.language.clone())))
             .map(|l| AnimeExternalLink {
                 site: l.site,
                 url: l.url,
@@ -856,36 +984,7 @@ query ($id: Int) {{
             })
             .collect();
 
-        let mut characters: Vec<AnimeCharacter> = m
-            .characters
-            .edges
-            .into_iter()
-            .filter_map(|edge| {
-                let node = edge.node?;
-                let to_va = |v: &RawVoiceActor| AnimeVoiceActor {
-                    id: v.id,
-                    name: v.name.full.clone().unwrap_or_default(),
-                    image: v.image.large.clone().or_else(|| v.image.medium.clone()),
-                };
-                let role = match edge.role.as_deref() {
-                    Some("MAIN") => "Main",
-                    Some("SUPPORTING") => "Supporting",
-                    Some("BACKGROUND") => "Background",
-                    Some(other) => other,
-                    None => "Supporting",
-                }
-                .to_owned();
-                Some(AnimeCharacter {
-                    id: node.id,
-                    name: node.name.full.unwrap_or_default(),
-                    image: node.image.large.or(node.image.medium),
-                    role,
-                    voice_ja: edge.voice_actors.first().map(to_va),
-                    voice_en: edge.voice_actors_en.first().map(to_va),
-                })
-            })
-            .collect();
-        characters.sort_by_key(|c| if c.role.eq_ignore_ascii_case("main") { 0 } else { 1 });
+        let characters = map_characters(m.characters.edges);
 
         Ok(AnimeRichDetails {
             anilist_id: m.id,
@@ -912,86 +1011,18 @@ query ($id: Int) {{
     }
 
     /// Lazy-loaded character & voice actor list for an anime by MAL id (cached 7 days on disk).
+    /// Shares the `details_mal_{mal_id}` cache so opening a show page + characters costs 1 AniList query, not 2.
     pub async fn characters(&self, mal_id: u32) -> Result<Vec<AnimeCharacter>, String> {
-        let key = format!("chars_{mal_id}");
-        let query = r#"
-query ($malId: Int) {
-  Media(idMal: $malId, type: ANIME) {
-    characters(sort: [ROLE, RELEVANCE], perPage: 24) {
-      edges {
-        role
-        node {
-          id
-          name { full }
-          image { large medium }
+        if mal_id == 0 {
+            return Ok(Vec::new());
         }
-        voiceActors(language: JAPANESE, sort: RELEVANCE) {
-          id
-          name { full }
-          image { large medium }
-        }
-        voiceActorsEn: voiceActors(language: ENGLISH, sort: RELEVANCE) {
-          id
-          name { full }
-          image { large medium }
-        }
-      }
-    }
-  }
-}
-"#;
-        let raw = self.cached_query(&key, query, json!({ "malId": mal_id }), TTL_CHARACTERS).await?;
-        let resp: RawCharactersResp = serde_json::from_value(raw).map_err(|e| format!("decode characters: {e}"))?;
-        let Some(media) = resp.media else { return Ok(Vec::new()) };
-
-        let mut out: Vec<AnimeCharacter> = media
-            .characters
-            .edges
-            .into_iter()
-            .filter_map(|edge| {
-                let node = edge.node?;
-                let to_va = |v: &RawVoiceActor| AnimeVoiceActor {
-                    id: v.id,
-                    name: v.name.full.clone().unwrap_or_default(),
-                    image: v.image.large.clone().or_else(|| v.image.medium.clone()),
-                };
-                let role = match edge.role.as_deref() {
-                    Some("MAIN") => "Main",
-                    Some("SUPPORTING") => "Supporting",
-                    Some("BACKGROUND") => "Background",
-                    Some(other) => other,
-                    None => "Supporting",
-                }
-                .to_owned();
-                Some(AnimeCharacter {
-                    id: node.id,
-                    name: node.name.full.unwrap_or_default(),
-                    image: node.image.large.or(node.image.medium),
-                    role,
-                    voice_ja: edge.voice_actors.first().map(to_va),
-                    voice_en: edge.voice_actors_en.first().map(to_va),
-                })
-            })
-            .collect();
-        out.sort_by_key(|c| if c.role.eq_ignore_ascii_case("main") { 0 } else { 1 });
-        Ok(out)
+        self.details(None, Some(mal_id)).await.map(|d| d.characters)
     }
 
     /// Fallback details + episode list for a brand-new or Kitsu-only anime that isn't on IMDb/TMDB yet.
     pub async fn mal_entry(&self, mal_id: u32, lists: &AnimeLists) -> Result<(AnimeItem, Vec<JikanEpisode>), String> {
         let key = format!("mal_detail_{mal_id}");
-        let query = format!(
-            r#"
-query ($id: Int) {{
-  Media(idMal: $id, type: ANIME) {{
-    ...Card
-    streamingEpisodes {{ title }}
-  }}
-}}
-{CARD_FRAGMENT}
-"#
-        );
-        self.single_entry(&key, &query, mal_id, Some(mal_id), lists).await
+        self.single_entry(&key, QUERY_SINGLE_MAL, mal_id, Some(mal_id), lists).await
     }
 
     /// Fallback details + episode list by AniList id for brand-new entries without an IMDb/MAL id yet.
@@ -1001,18 +1032,7 @@ query ($id: Int) {{
         lists: &AnimeLists,
     ) -> Result<(AnimeItem, Vec<JikanEpisode>), String> {
         let key = format!("al_detail_{anilist_id}");
-        let query = format!(
-            r#"
-query ($id: Int) {{
-  Media(id: $id, type: ANIME) {{
-    ...Card
-    streamingEpisodes {{ title }}
-  }}
-}}
-{CARD_FRAGMENT}
-"#
-        );
-        self.single_entry(&key, &query, anilist_id, None, lists).await
+        self.single_entry(&key, QUERY_SINGLE_AL, anilist_id, None, lists).await
     }
 
     async fn single_entry(
@@ -1023,14 +1043,19 @@ query ($id: Int) {{
         fallback_mal: Option<u32>,
         lists: &AnimeLists,
     ) -> Result<(AnimeItem, Vec<JikanEpisode>), String> {
-        let raw = self.cached_query(key, query, json!({ "id": id }), TTL_META).await?;
-        let resp: RawSingleMediaResp = serde_json::from_value(raw).map_err(|e| format!("decode anime: {e}"))?;
-        let media = resp.media.ok_or_else(|| format!("anime {key} not found"))?;
-        let stream_eps = media.streaming_episodes.clone();
-        let mapped = lookup_mapping(lists, media.card.id, media.card.id_mal.or(fallback_mal)).await;
-        let item = raw_to_item(media.card, mapped.as_ref(), false);
+        let raw = self.cached_query(key, query, TTL_META, || json!({ "id": id })).await?;
+        let resp: RawSingleMediaResp = serde_json::from_slice(&raw).map_err(|e| format!("decode anime: {e}"))?;
+        let RawSingleMedia { card, streaming_episodes } =
+            resp.media.ok_or_else(|| format!("anime {key} not found"))?;
+        let item = lists
+            .with_lookup(|idx| {
+                let mapped = idx.and_then(|i| i.card_mapping(card.id, card.id_mal.or(fallback_mal)));
+                let ids = resolve_canonical_ids(&card, mapped);
+                raw_to_item(card, mapped, ids, false)
+            })
+            .await;
 
-        let episodes: Vec<JikanEpisode> = stream_eps
+        let episodes: Vec<JikanEpisode> = streaming_episodes
             .into_iter()
             .enumerate()
             .map(|(idx, e)| {
@@ -1046,15 +1071,15 @@ query ($id: Int) {{
         &self,
         cache_key: &str,
         query: &str,
-        variables: serde_json::Value,
         ttl: Duration,
         lists: &AnimeLists,
         seasonal: bool,
+        build_vars: impl FnOnce() -> serde_json::Value,
     ) -> Result<AnimeBrowsePage, String> {
-        let raw = self.cached_query(cache_key, query, variables, ttl).await?;
-        let resp: RawPageResp = serde_json::from_value(raw).map_err(|e| format!("decode anime page: {e}"))?;
+        let raw = self.cached_query(cache_key, query, ttl, build_vars).await?;
+        let resp: RawPageResp = serde_json::from_slice(&raw).map_err(|e| format!("decode anime page: {e}"))?;
         let has_next_page = resp.page.page_info.has_next_page;
-        let items = map_media_list(resp.page.media, lists, seasonal).await;
+        let items = lists.with_lookup(|idx| map_media_list(resp.page.media, idx, seasonal)).await;
         Ok(AnimeBrowsePage { items, has_next_page })
     }
 
@@ -1062,74 +1087,117 @@ query ($id: Int) {{
         &self,
         key: &str,
         query: &str,
-        variables: serde_json::Value,
         ttl: Duration,
-    ) -> Result<serde_json::Value, String> {
+        build_vars: impl FnOnce() -> serde_json::Value,
+    ) -> Result<RawJson, String> {
         let now = now_unix();
-        // 1. Hot in-memory hit.
-        if let Some((fetched, val)) = self.mem.lock().await.get(key).cloned() {
-            if now.saturating_sub(fetched) < ttl.as_secs() {
-                return Ok(val);
-            }
-        }
-        // 2. Disk cache hit (also keep stale fallback in case upstream fails).
-        let disk = self.read_disk(key).await;
-        if let Some(blob) = &disk {
-            if now.saturating_sub(blob.fetched_at) < ttl.as_secs() {
-                self.mem.lock().await.insert(key.to_owned(), (blob.fetched_at, blob.data.clone()));
-                return Ok(blob.data.clone());
-            }
+        // 1. Hot in-memory hit: O(1) `Arc::clone()` under a brief `std::sync::Mutex`.
+        if let Some(val) = self.mem.lock().unwrap_or_else(|e| e.into_inner()).get_fresh(key, now, ttl.as_secs()) {
+            return Ok(val);
         }
 
-        // 3. Singleflight coalescing so concurrent callers share one request.
-        let cell = {
-            let mut map = self.inflight.lock().await;
-            map.entry(key.to_owned()).or_insert_with(|| Arc::new(OnceCell::new())).clone()
+        // 2. Singleflight coalescing (covers BOTH cold disk read AND upstream fetch + error coalescing).
+        let (cell, is_owner) = {
+            let mut map = self.inflight.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some(existing) = map.get(key) {
+                (Arc::clone(existing), false)
+            } else {
+                let c: InflightCell = Arc::new(OnceCell::new());
+                map.insert(key.to_owned(), Arc::clone(&c));
+                (c, true)
+            }
         };
+        let _guard = InflightGuard { map: &self.inflight, key, cell: Arc::clone(&cell), active: is_owner };
 
         let result = cell
-            .get_or_try_init(|| async {
-                let val = self.post_anilist(query, &variables).await?;
-                let ts = now_unix();
-                self.mem.lock().await.insert(key.to_owned(), (ts, val.clone()));
-                self.write_disk(key, ts, &val).await;
-                Ok::<serde_json::Value, String>(val)
+            .get_or_init(|| async {
+                // Re-check hot mem inside the flight in case an earlier flight just finished.
+                let now_inner = now_unix();
+                if let Some(val) =
+                    self.mem.lock().unwrap_or_else(|e| e.into_inner()).get_fresh(key, now_inner, ttl.as_secs())
+                {
+                    return Ok(val);
+                }
+
+                // Cold disk read inside singleflight so N concurrent callers only read the file once.
+                let disk = self.read_disk(key).await;
+                if let Some((fetched_at, ref data)) = disk {
+                    if now_inner.saturating_sub(fetched_at) < ttl.as_secs() {
+                        self.mem.lock().unwrap_or_else(|e| e.into_inner()).insert(
+                            key.to_owned(),
+                            fetched_at,
+                            Arc::clone(data),
+                        );
+                        return Ok(Arc::clone(data));
+                    }
+                }
+
+                let variables = build_vars();
+                match self.post_anilist(query, &variables).await {
+                    Ok(val) => {
+                        let ts = now_unix();
+                        self.mem.lock().unwrap_or_else(|e| e.into_inner()).insert(
+                            key.to_owned(),
+                            ts,
+                            Arc::clone(&val),
+                        );
+                        self.spawn_write_disk(key.to_owned(), ts, Arc::clone(&val));
+                        Ok(val)
+                    }
+                    Err(e) => {
+                        if let Some((stale_ts, stale_data)) = disk {
+                            tracing::warn!("anime catalog {key} failed ({e}); serving stale disk cache");
+                            self.mem.lock().unwrap_or_else(|e| e.into_inner()).insert(
+                                key.to_owned(),
+                                stale_ts,
+                                Arc::clone(&stale_data),
+                            );
+                            Ok(stale_data)
+                        } else {
+                            Err(e)
+                        }
+                    }
+                }
             })
             .await
-            .cloned();
+            .clone();
 
-        // Remove completed cell so future refreshes after TTL can fetch again.
-        self.inflight.lock().await.remove(key);
-
-        match result {
-            Ok(v) => Ok(v),
-            Err(e) => {
-                if let Some(stale) = disk {
-                    tracing::warn!("anime catalog {key} failed ({e}); serving stale disk cache");
-                    self.mem.lock().await.insert(key.to_owned(), (stale.fetched_at, stale.data.clone()));
-                    Ok(stale.data)
-                } else {
-                    Err(e)
-                }
-            }
-        }
+        result
     }
 
-    async fn post_anilist(&self, query: &str, variables: &serde_json::Value) -> Result<serde_json::Value, String> {
+    async fn post_anilist(&self, query: &str, variables: &serde_json::Value) -> Result<RawJson, String> {
         let body = json!({ "query": query, "variables": variables });
         let mut attempt = 0u32;
         loop {
-            // Polite pacing: space outbound requests so we stay comfortably inside AniList's budget.
-            {
-                let mut last = self.last_req.lock().await;
-                if let Some(prev) = *last {
-                    let elapsed = prev.elapsed();
-                    if elapsed < self.pace {
-                        tokio::time::sleep(self.pace - elapsed).await;
+            // Slot-reservation pacing: lock is NEVER held across `.await`, and 429 cooldowns are shared!
+            let sleep_until = {
+                let mut rate = self.rate.lock().unwrap_or_else(|e| e.into_inner());
+                let now = Instant::now();
+                let mut target = now;
+                if let Some(next) = rate.next_slot {
+                    if next > target {
+                        target = next;
                     }
                 }
-                *last = Some(Instant::now());
+                if let Some(cd) = rate.cooldown_until {
+                    if cd > target {
+                        target = cd;
+                    }
+                }
+                let step = if self.pace.is_zero() {
+                    Duration::ZERO
+                } else if rate.remaining.is_some_and(|r| r <= 5) {
+                    self.pace.max(LOW_QUOTA_PACE)
+                } else {
+                    self.pace
+                };
+                rate.next_slot = if step.is_zero() { None } else { Some(target + step) };
+                (target > now).then_some(target)
+            };
+            if let Some(until) = sleep_until {
+                tokio::time::sleep_until(until.into()).await;
             }
+
             attempt += 1;
             let res = self
                 .http
@@ -1143,58 +1211,299 @@ query ($id: Int) {{
             let status = res.status().as_u16();
             let retry_after =
                 res.headers().get("retry-after").and_then(|v| v.to_str().ok()).and_then(|s| s.parse::<u64>().ok());
+            let remaining = res
+                .headers()
+                .get("x-ratelimit-remaining")
+                .and_then(|v| v.to_str().ok())
+                .and_then(|s| s.parse::<u32>().ok());
+            if let Some(rem) = remaining {
+                let mut rate = self.rate.lock().unwrap_or_else(|e| e.into_inner());
+                rate.remaining = Some(rem);
+            }
+
             if (status == 429 || status >= 500) && attempt < MAX_RETRIES {
-                let wait_ms = retry_after.map(|s| s.min(10) * 1000).unwrap_or(1500 * u64::from(attempt));
-                tokio::time::sleep(Duration::from_millis(wait_ms)).await;
+                let wait = retry_after
+                    .map(|s| Duration::from_secs(s.min(10)))
+                    .unwrap_or_else(|| Duration::from_millis(1500 * u64::from(attempt)));
+                if status == 429 {
+                    let cd = Instant::now() + wait;
+                    let mut rate = self.rate.lock().unwrap_or_else(|e| e.into_inner());
+                    if rate.cooldown_until.is_none_or(|prev| cd > prev) {
+                        rate.cooldown_until = Some(cd);
+                    }
+                }
+                tokio::time::sleep(wait).await;
                 continue;
             }
             if !(200..300).contains(&status) {
                 return Err(format!("anilist answered {status}"));
             }
-            let envelope: serde_json::Value = res.json().await.map_err(|e| format!("anilist json failed: {e}"))?;
-            if let Some(data) = envelope.get("data") {
-                if !data.is_null() {
-                    return Ok(data.clone());
+            let bytes = res.bytes().await.map_err(|e| format!("anilist body failed: {e}"))?;
+            if let Some(data_slice) = extract_json_field(&bytes, "data") {
+                if data_slice != b"null" {
+                    return Ok(Arc::new(data_slice.to_vec()));
                 }
             }
-            let msg = envelope
-                .get("errors")
-                .and_then(|e| e.as_array())
-                .and_then(|arr| arr.first())
-                .and_then(|err| err.get("message"))
-                .and_then(|m| m.as_str())
+            let err_env: GraphQlErrorEnvelope = serde_json::from_slice(&bytes).unwrap_or_default();
+            let msg = err_env
+                .errors
+                .first()
+                .and_then(|e| e.message.as_deref())
                 .unwrap_or("empty response");
             return Err(format!("anilist error: {msg}"));
         }
     }
 
     fn cache_path(&self, key: &str) -> PathBuf {
-        let safe: String =
-            key.chars().map(|c| if c.is_ascii_alphanumeric() || c == '_' || c == '-' { c } else { '_' }).collect();
-        self.cache_dir.join(format!("{safe}.json"))
+        cache_path_in(&self.cache_dir, key)
     }
 
-    async fn read_disk(&self, key: &str) -> Option<CachedBlob> {
+    async fn read_disk(&self, key: &str) -> Option<(u64, RawJson)> {
         let bytes = tokio::fs::read(self.cache_path(key)).await.ok()?;
-        let blob: CachedBlob = serde_json::from_slice(&bytes).ok()?;
-        (blob.version == CACHE_VERSION).then_some(blob)
+        parse_disk_envelope(&bytes)
     }
 
-    async fn write_disk(&self, key: &str, fetched_at: u64, data: &serde_json::Value) {
-        let path = self.cache_path(key);
-        if let Some(parent) = path.parent() {
-            let _ = tokio::fs::create_dir_all(parent).await;
+    /// Persists raw `"data"` JSON bytes asynchronously off the caller's hot path with unique temp files
+    /// and periodic background disk cache pruning.
+    fn spawn_write_disk(&self, key: String, fetched_at: u64, data: RawJson) {
+        let cache_dir = self.cache_dir.clone();
+        let pending = Arc::clone(&self.pending_writes);
+        let done = Arc::clone(&self.writes_done);
+        let should_prune = self.writes_since_prune.fetch_add(1, Ordering::Relaxed).is_multiple_of(DISK_PRUNE_INTERVAL);
+        pending.fetch_add(1, Ordering::AcqRel);
+
+        tokio::spawn(async move {
+            let _finish = PendingWriteGuard { pending, done };
+            let path = cache_path_in(&cache_dir, &key);
+            if let Some(parent) = path.parent() {
+                let _ = tokio::fs::create_dir_all(parent).await;
+            }
+            let header = format!(r#"{{"version":{CACHE_VERSION},"fetched_at":{fetched_at},"data":"#);
+            let mut buf = Vec::with_capacity(header.len() + data.len() + 1);
+            buf.extend_from_slice(header.as_bytes());
+            buf.extend_from_slice(&data);
+            buf.push(b'}');
+
+            let seq = TMP_SEQ.fetch_add(1, Ordering::Relaxed);
+            let tmp = path.with_extension(format!("json.tmp.{}.{seq}", std::process::id()));
+            if tokio::fs::write(&tmp, &buf).await.is_err() || tokio::fs::rename(&tmp, &path).await.is_err() {
+                let _ = tokio::fs::remove_file(&tmp).await;
+            }
+            if should_prune {
+                prune_disk_cache(&cache_dir).await;
+            }
+        });
+    }
+}
+
+struct InflightGuard<'a> {
+    map: &'a StdMutex<HashMap<String, InflightCell>>,
+    key: &'a str,
+    cell: InflightCell,
+    active: bool,
+}
+
+impl Drop for InflightGuard<'_> {
+    fn drop(&mut self) {
+        if !self.active {
+            return;
         }
-        let blob = CachedBlob { version: CACHE_VERSION, fetched_at, data: data.clone() };
-        let Ok(bytes) = serde_json::to_vec(&blob) else { return };
-        let tmp = path.with_extension("json.tmp");
-        if tokio::fs::write(&tmp, &bytes).await.is_ok() {
-            let _ = tokio::fs::rename(&tmp, &path).await;
+        let mut map = self.map.lock().unwrap_or_else(|e| e.into_inner());
+        if map.get(self.key).is_some_and(|c| Arc::ptr_eq(c, &self.cell)) {
+            map.remove(self.key);
+        }
+    }
+}
+
+struct PendingWriteGuard {
+    pending: Arc<AtomicUsize>,
+    done: Arc<Notify>,
+}
+
+impl Drop for PendingWriteGuard {
+    fn drop(&mut self) {
+        if self.pending.fetch_sub(1, Ordering::AcqRel) == 1 {
+            self.done.notify_waiters();
+        }
+    }
+}
+
+fn cache_path_in(cache_dir: &std::path::Path, key: &str) -> PathBuf {
+    let mut name = String::with_capacity(key.len() + 5);
+    for c in key.chars() {
+        name.push(if c.is_ascii_alphanumeric() || c == '_' || c == '-' { c } else { '_' });
+    }
+    name.push_str(".json");
+    cache_dir.join(name)
+}
+
+/// Prunes stale (> `MAX_DISK_AGE`), leftover `.tmp`, and excess (> `MAX_DISK_FILES`) files in `anime-catalog/`.
+async fn prune_disk_cache(cache_dir: &std::path::Path) {
+    let Ok(mut rd) = tokio::fs::read_dir(cache_dir).await else { return };
+    let now = SystemTime::now();
+    let mut files: Vec<(SystemTime, PathBuf)> = Vec::new();
+    while let Ok(Some(entry)) = rd.next_entry().await {
+        let path = entry.path();
+        let Ok(meta) = entry.metadata().await else { continue };
+        if !meta.is_file() {
+            continue;
+        }
+        let mtime = meta.modified().unwrap_or(UNIX_EPOCH);
+        let age = now.duration_since(mtime).unwrap_or_default();
+        let is_tmp = path.file_name().and_then(|n| n.to_str()).is_some_and(|n| n.contains(".json.tmp"));
+        if (is_tmp && age > Duration::from_secs(300)) || (!is_tmp && age > MAX_DISK_AGE) {
+            let _ = tokio::fs::remove_file(&path).await;
+        } else if !is_tmp {
+            files.push((mtime, path));
+        }
+    }
+    if files.len() > MAX_DISK_FILES {
+        files.sort_unstable_by_key(|(t, _)| *t);
+        for (_, path) in &files[..files.len() - MAX_DISK_FILES] {
+            let _ = tokio::fs::remove_file(path).await;
+        }
+    }
+}
+
+/// Parses our v4 disk cache envelope without building a `serde_json::Value` DOM tree.
+fn parse_disk_envelope(bytes: &[u8]) -> Option<(u64, RawJson)> {
+    let ver_slice = extract_json_field(bytes, "version")?;
+    let ver: u32 = std::str::from_utf8(ver_slice).ok()?.parse().ok()?;
+    if ver != CACHE_VERSION {
+        return None;
+    }
+    let ts_slice = extract_json_field(bytes, "fetched_at")?;
+    let fetched_at: u64 = std::str::from_utf8(ts_slice).ok()?.parse().ok()?;
+    let data_slice = extract_json_field(bytes, "data")?;
+    if data_slice == b"null" {
+        return None;
+    }
+    Some((fetched_at, Arc::new(data_slice.to_vec())))
+}
+
+/// Zero-DOM RFC-8259 scanner extracting the raw byte slice of a top-level field from a JSON object.
+fn extract_json_field<'a>(bytes: &'a [u8], target: &str) -> Option<&'a [u8]> {
+    let mut i = skip_ws(bytes, 0);
+    if bytes.get(i) != Some(&b'{') {
+        return None;
+    }
+    i += 1;
+    let target_bytes = target.as_bytes();
+    loop {
+        i = skip_ws(bytes, i);
+        if i >= bytes.len() || bytes[i] == b'}' {
+            return None;
+        }
+        if bytes[i] != b'"' {
+            return None;
+        }
+        let key_start = i + 1;
+        let key_end = scan_string_end(bytes, i)?;
+        let key = &bytes[key_start..key_end - 1];
+        i = skip_ws(bytes, key_end);
+        if bytes.get(i) != Some(&b':') {
+            return None;
+        }
+        i = skip_ws(bytes, i + 1);
+        let val_start = i;
+        let val_end = scan_value_end(bytes, i)?;
+        if key == target_bytes {
+            return Some(bytes[val_start..val_end].trim_ascii());
+        }
+        i = skip_ws(bytes, val_end);
+        match bytes.get(i) {
+            Some(&b',') => i += 1,
+            Some(&b'}') => return None,
+            _ => return None,
+        }
+    }
+}
+
+#[inline]
+fn skip_ws(bytes: &[u8], mut i: usize) -> usize {
+    while i < bytes.len() && bytes[i].is_ascii_whitespace() {
+        i += 1;
+    }
+    i
+}
+
+#[inline]
+fn scan_string_end(bytes: &[u8], start_quote: usize) -> Option<usize> {
+    let mut i = start_quote + 1;
+    let mut escape = false;
+    while i < bytes.len() {
+        let b = bytes[i];
+        if escape {
+            escape = false;
+        } else if b == b'\\' {
+            escape = true;
+        } else if b == b'"' {
+            return Some(i + 1);
+        }
+        i += 1;
+    }
+    None
+}
+
+fn scan_value_end(bytes: &[u8], start: usize) -> Option<usize> {
+    match *bytes.get(start)? {
+        b'"' => scan_string_end(bytes, start),
+        b'{' | b'[' => {
+            let mut depth = 0usize;
+            let mut in_str = false;
+            let mut escape = false;
+            let mut i = start;
+            while i < bytes.len() {
+                let b = bytes[i];
+                if in_str {
+                    if escape {
+                        escape = false;
+                    } else if b == b'\\' {
+                        escape = true;
+                    } else if b == b'"' {
+                        in_str = false;
+                    }
+                    i += 1;
+                    continue;
+                }
+                match b {
+                    b'"' => in_str = true,
+                    b'{' | b'[' => depth += 1,
+                    b'}' | b']' => {
+                        depth = depth.checked_sub(1)?;
+                        if depth == 0 {
+                            return Some(i + 1);
+                        }
+                    }
+                    _ => {}
+                }
+                i += 1;
+            }
+            None
+        }
+        _ => {
+            let mut i = start;
+            while i < bytes.len() && !matches!(bytes[i], b',' | b'}' | b']' | b' ' | b'\t' | b'\r' | b'\n') {
+                i += 1;
+            }
+            (i > start).then_some(i)
         }
     }
 }
 
 // --- AniList Wire Types & Mapping Helpers ----------------------------------
+
+#[derive(Default, Deserialize)]
+struct GraphQlErrorEnvelope {
+    #[serde(default)]
+    errors: Vec<GraphQlErrorItem>,
+}
+
+#[derive(Deserialize)]
+struct GraphQlErrorItem {
+    #[serde(default)]
+    message: Option<String>,
+}
 
 #[derive(Deserialize)]
 struct RawHomeData {
@@ -1328,12 +1637,6 @@ struct RawNextAiring {
 }
 
 #[derive(Deserialize)]
-struct RawCharactersResp {
-    #[serde(rename = "Media")]
-    media: Option<RawCharactersMedia>,
-}
-
-#[derive(Deserialize)]
 struct RawRichDetailsResp {
     #[serde(rename = "Media")]
     media: Option<RawRichDetailsMedia>,
@@ -1454,12 +1757,6 @@ fn format_fuzzy_date(d: Option<&RawFuzzyDate>) -> Option<String> {
     }
 }
 
-#[derive(Deserialize)]
-struct RawCharactersMedia {
-    #[serde(default)]
-    characters: RawCharacterConnection,
-}
-
 #[derive(Default, Deserialize)]
 struct RawCharacterConnection {
     #[serde(default)]
@@ -1526,64 +1823,101 @@ struct RawSingleMedia {
     streaming_episodes: Vec<RawStreamingEpisode>,
 }
 
-#[derive(Clone, Deserialize)]
+#[derive(Deserialize)]
 struct RawStreamingEpisode {
     #[serde(default)]
     title: Option<String>,
 }
 
-async fn lookup_mapping(lists: &AnimeLists, anilist_id: u32, mal_id: Option<u32>) -> Option<AnimeMapping> {
-    if let Some(m) = lists.find(&AnimeKey::Anilist(anilist_id)).await {
-        return Some(m);
-    }
-    if let Some(mal) = mal_id {
-        return lists.find(&AnimeKey::Mal(mal)).await;
-    }
-    None
+fn map_characters(edges: Vec<RawCharacterEdge>) -> Vec<AnimeCharacter> {
+    let to_va = |v: RawVoiceActor| AnimeVoiceActor {
+        id: v.id,
+        name: v.name.full.unwrap_or_default(),
+        image: v.image.large.or(v.image.medium),
+    };
+    let mut out: Vec<AnimeCharacter> = edges
+        .into_iter()
+        .filter_map(|edge| {
+            let node = edge.node?;
+            let role = match edge.role.as_deref() {
+                Some("MAIN") => "Main".to_owned(),
+                Some("SUPPORTING") => "Supporting".to_owned(),
+                Some("BACKGROUND") => "Background".to_owned(),
+                Some(_) => edge.role.unwrap_or_default(),
+                None => "Supporting".to_owned(),
+            };
+            Some(AnimeCharacter {
+                id: node.id,
+                name: node.name.full.unwrap_or_default(),
+                image: node.image.large.or(node.image.medium),
+                role,
+                voice_ja: edge.voice_actors.into_iter().next().map(to_va),
+                voice_en: edge.voice_actors_en.into_iter().next().map(to_va),
+            })
+        })
+        .collect();
+    out.sort_by_key(|c| if c.role.eq_ignore_ascii_case("main") { 0 } else { 1 });
+    out
 }
 
-async fn map_media_list(list: Vec<RawMedia>, lists: &AnimeLists, seasonal: bool) -> Vec<AnimeItem> {
-    let mut items = Vec::with_capacity(list.len());
-    let mut seen = HashSet::new();
-    for entry in list {
-        if entry.is_adult {
-            continue;
-        }
-        let mapped = lookup_mapping(lists, entry.id, entry.id_mal).await;
-        let item = raw_to_item(entry, mapped.as_ref(), seasonal);
-        if seen.insert(item.id.clone()) {
-            items.push(item);
-        }
-    }
-    items
+struct CanonicalIds<'a> {
+    id: String,
+    imdb: Option<&'a str>,
+    kitsu: Option<u32>,
+    mal: Option<u32>,
+    tmdb: Option<u32>,
 }
 
-fn raw_to_item(a: RawMedia, mapped: Option<&AnimeMapping>, seasonal: bool) -> AnimeItem {
-    let is_movie = a.format.as_deref().is_some_and(|f| f.eq_ignore_ascii_case("MOVIE"));
-    let ty = if is_movie { "movie" } else { "series" }.to_owned();
-    let imdb = mapped.and_then(|m| m.imdb_id.clone()).filter(|s| s.starts_with("tt"));
+#[inline]
+fn resolve_canonical_ids<'a>(a: &RawMedia, mapped: Option<CardMapping<'a>>) -> CanonicalIds<'a> {
+    let imdb = mapped.and_then(|m| m.imdb_id).filter(|s| s.starts_with("tt"));
     let kitsu = mapped.and_then(|m| m.kitsu_id);
     let mal = a.id_mal.or_else(|| mapped.and_then(|m| m.mal_id));
     let tmdb = mapped.and_then(|m| m.themoviedb_id);
 
     let id = imdb
-        .clone()
+        .map(str::to_owned)
         .or_else(|| kitsu.map(|k| format!("kitsu:{k}")))
         .or_else(|| mal.map(|m| format!("mal:{m}")))
         .unwrap_or_else(|| format!("anilist:{}", a.id));
+
+    CanonicalIds { id, imdb, kitsu, mal, tmdb }
+}
+
+fn map_media_list(list: Vec<RawMedia>, idx: Option<AnimeIndexRef<'_>>, seasonal: bool) -> Vec<AnimeItem> {
+    let mut items = Vec::with_capacity(list.len());
+    let mut seen = HashSet::with_capacity(list.len());
+    for entry in list {
+        if entry.is_adult {
+            continue;
+        }
+        let mapped = idx.and_then(|i| i.card_mapping(entry.id, entry.id_mal));
+        let ids = resolve_canonical_ids(&entry, mapped);
+        // Dedupe BEFORE constructing `AnimeItem` (avoids `strip_html`, `parse_season_number`, and URL formatting on dupes).
+        if !seen.insert(ids.id.clone()) {
+            continue;
+        }
+        items.push(raw_to_item(entry, mapped, ids, seasonal));
+    }
+    items
+}
+
+fn raw_to_item(a: RawMedia, mapped: Option<CardMapping<'_>>, ids: CanonicalIds<'_>, seasonal: bool) -> AnimeItem {
+    let is_movie = a.format.as_deref().is_some_and(|f| f.eq_ignore_ascii_case("MOVIE"));
+    let ty = if is_movie { "movie" } else { "series" }.to_owned();
 
     let anilist_cover = a.cover_image.extra_large.or(a.cover_image.large);
     // Deterministic metahub poster (carrying the official title logo), fanart & logo when an IMDb
     // id is known; preserve AniList's textless cover art in `poster_fallback` for 404 fallback and
     // hero slots. TMDB hydration overrides poster/background/logo when a TMDB key is configured.
-    let poster = imdb
-        .as_deref()
+    let poster = ids
+        .imdb
         .map(|tt| format!("https://images.metahub.space/poster/medium/{tt}/img"))
         .or_else(|| anilist_cover.clone());
     let poster_fallback = anilist_cover;
     let background =
-        imdb.as_deref().map(|tt| format!("https://images.metahub.space/background/large/{tt}/img")).or(a.banner_image);
-    let logo = imdb.as_deref().map(|tt| format!("https://images.metahub.space/logo/medium/{tt}/img"));
+        ids.imdb.map(|tt| format!("https://images.metahub.space/background/large/{tt}/img")).or(a.banner_image);
+    let logo = ids.imdb.map(|tt| format!("https://images.metahub.space/logo/medium/{tt}/img"));
     let logos = logo.clone().into_iter().collect();
 
     let start_date = a.start_date.as_ref().and_then(|d| {
@@ -1606,8 +1940,9 @@ fn raw_to_item(a: RawMedia, mapped: Option<&AnimeMapping>, seasonal: bool) -> An
     let name = english.clone().or_else(|| romaji.clone()).or_else(|| native.clone()).unwrap_or_default();
 
     let mapped_season = mapped.and_then(|m| m.season).and_then(|s| s.tmdb.or(s.tvdb));
-    let parsed_season = parse_season_number(english.as_deref()).or_else(|| parse_season_number(romaji.as_deref()));
-    let season_num = mapped_season.or(parsed_season);
+    let season_num = mapped_season
+        .or_else(|| parse_season_number(english.as_deref()))
+        .or_else(|| parse_season_number(romaji.as_deref()));
     // On seasonal/schedule shelves, carry season_hint so clicking opens directly to that airing season.
     let season_hint = if seasonal && !is_movie { season_num.or(Some(1)) } else { None };
     let season_label =
@@ -1619,7 +1954,7 @@ fn raw_to_item(a: RawMedia, mapped: Option<&AnimeMapping>, seasonal: bool) -> An
     let description = a.description.map(|s| strip_html(&s)).filter(|s| !s.is_empty());
 
     AnimeItem {
-        id,
+        id: ids.id,
         ty,
         name,
         titles: AnimeTitle { english, romaji, native },
@@ -1640,35 +1975,80 @@ fn raw_to_item(a: RawMedia, mapped: Option<&AnimeMapping>, seasonal: bool) -> An
         season_hint,
         season_label,
         airing,
-        mal_id: mal,
+        mal_id: ids.mal,
         anilist_id: Some(a.id),
-        kitsu_id: kitsu,
-        tmdb_id: tmdb,
+        kitsu_id: ids.kitsu,
+        tmdb_id: ids.tmdb,
         start_date,
         mature,
     }
 }
 
-/// Strips simple HTML tags & collapses blank lines in AniList descriptions.
+/// Single-pass HTML tag stripper & entity decoder (1 allocation total, no double-unescaping).
 fn strip_html(raw: &str) -> String {
     let mut out = String::with_capacity(raw.len());
+    let bytes = raw.as_bytes();
+    let mut i = 0usize;
     let mut in_tag = false;
-    for ch in raw.chars() {
-        match ch {
-            '<' => in_tag = true,
-            '>' => in_tag = false,
-            _ if !in_tag => out.push(ch),
-            _ => {}
+    while i < bytes.len() {
+        let b = bytes[i];
+        if in_tag {
+            if b == b'>' {
+                in_tag = false;
+            }
+            i += 1;
+            continue;
+        }
+        if b == b'<' {
+            in_tag = true;
+            i += 1;
+            continue;
+        }
+        if b == b'&' {
+            let rest = &raw[i..];
+            if let Some((ch, len)) = decode_entity(rest) {
+                out.push(ch);
+                i += len;
+                continue;
+            }
+        }
+        // Copy a full UTF-8 character (or ASCII byte fast path).
+        if b < 0x80 {
+            out.push(b as char);
+            i += 1;
+        } else {
+            let ch = raw[i..].chars().next().unwrap();
+            out.push(ch);
+            i += ch.len_utf8();
         }
     }
-    out.replace("&quot;", "\"")
-        .replace("&amp;", "&")
-        .replace("&lt;", "<")
-        .replace("&gt;", ">")
-        .replace("&#039;", "'")
-        .replace("&apos;", "'")
-        .trim()
-        .to_owned()
+    let trimmed = out.trim();
+    if trimmed.len() == out.len() {
+        out
+    } else {
+        let start = trimmed.as_ptr() as usize - out.as_ptr() as usize;
+        let len = trimmed.len();
+        out.drain(start + len..);
+        out.drain(..start);
+        out
+    }
+}
+
+#[inline]
+fn decode_entity(s: &str) -> Option<(char, usize)> {
+    if s.starts_with("&quot;") {
+        Some(('"', 6))
+    } else if s.starts_with("&amp;") {
+        Some(('&', 5))
+    } else if s.starts_with("&lt;") {
+        Some(('<', 4))
+    } else if s.starts_with("&gt;") {
+        Some(('>', 4))
+    } else if s.starts_with("&#039;") || s.starts_with("&apos;") {
+        Some(('\'', 6))
+    } else {
+        None
+    }
 }
 
 /// Howard Hinnant's civil-from-days algorithm (UTC) returning `(year, month 1..=12, day 1..=31)`.
@@ -1718,86 +2098,137 @@ fn weekday_utc_window(now_utc: u64, target_wd: u32) -> (u64, u64) {
 }
 
 fn parse_weekday(day: &str) -> Option<u32> {
-    match day.trim().to_ascii_lowercase().trim_end_matches('s') {
-        "sunday" | "sun" => Some(0),
-        "monday" | "mon" => Some(1),
-        "tuesday" | "tue" => Some(2),
-        "wednesday" | "wed" => Some(3),
-        "thursday" | "thu" => Some(4),
-        "friday" | "fri" => Some(5),
-        "saturday" | "sat" => Some(6),
-        _ => None,
+    let s = day.trim();
+    let s = s.strip_suffix('s').or_else(|| s.strip_suffix('S')).unwrap_or(s);
+    if s.eq_ignore_ascii_case("sunday") || s.eq_ignore_ascii_case("sun") {
+        Some(0)
+    } else if s.eq_ignore_ascii_case("monday") || s.eq_ignore_ascii_case("mon") {
+        Some(1)
+    } else if s.eq_ignore_ascii_case("tuesday") || s.eq_ignore_ascii_case("tue") {
+        Some(2)
+    } else if s.eq_ignore_ascii_case("wednesday") || s.eq_ignore_ascii_case("wed") {
+        Some(3)
+    } else if s.eq_ignore_ascii_case("thursday") || s.eq_ignore_ascii_case("thu") {
+        Some(4)
+    } else if s.eq_ignore_ascii_case("friday") || s.eq_ignore_ascii_case("fri") {
+        Some(5)
+    } else if s.eq_ignore_ascii_case("saturday") || s.eq_ignore_ascii_case("sat") {
+        Some(6)
+    } else {
+        None
     }
 }
 
-/// Extracts an explicit season number from a title like `"Re:Zero Season 4"` or `"Black Clover 2nd Season"`.
+/// Zero-allocation extraction of an explicit season number from a title like `"Re:Zero Season 4"` or `"Black Clover 2nd Season"`.
 pub fn parse_season_number(title: Option<&str>) -> Option<u32> {
-    let t = title?.to_ascii_lowercase();
-    let tokens: Vec<&str> = t.split(|c: char| !c.is_ascii_alphanumeric()).filter(|s| !s.is_empty()).collect();
-    for w in tokens.windows(2) {
-        if w[0] == "season" {
-            if let Ok(n) = w[1].parse::<u32>() {
-                if (1..=30).contains(&n) {
-                    return Some(n);
+    let t = title?;
+    let mut prev: Option<&str> = None;
+    for tok in t.split(|c: char| !c.is_ascii_alphanumeric()).filter(|s| !s.is_empty()) {
+        if let Some(p) = prev {
+            if p.eq_ignore_ascii_case("season") {
+                if let Ok(n) = tok.parse::<u32>() {
+                    if (1..=30).contains(&n) {
+                        return Some(n);
+                    }
+                }
+            }
+            if tok.eq_ignore_ascii_case("season") {
+                let num = strip_ordinal_suffix(p);
+                if let Ok(n) = num.parse::<u32>() {
+                    if (1..=30).contains(&n) {
+                        return Some(n);
+                    }
                 }
             }
         }
-        if w[1] == "season" {
-            let num = w[0].trim_end_matches("st").trim_end_matches("nd").trim_end_matches("rd").trim_end_matches("th");
-            if let Ok(n) = num.parse::<u32>() {
-                if (1..=30).contains(&n) {
-                    return Some(n);
-                }
-            }
-        }
+        prev = Some(tok);
     }
     None
 }
 
+#[inline]
+fn strip_ordinal_suffix(s: &str) -> &str {
+    let b = s.as_bytes();
+    if b.len() >= 2 {
+        let suf = &b[b.len() - 2..];
+        if suf.eq_ignore_ascii_case(b"st")
+            || suf.eq_ignore_ascii_case(b"nd")
+            || suf.eq_ignore_ascii_case(b"rd")
+            || suf.eq_ignore_ascii_case(b"th")
+        {
+            return &s[..b.len() - 2];
+        }
+    }
+    s
+}
+
 fn anilist_season(s: &str) -> Option<&'static str> {
-    Some(match s.trim().to_ascii_uppercase().as_str() {
-        "WINTER" => "WINTER",
-        "SPRING" => "SPRING",
-        "SUMMER" => "SUMMER",
-        "FALL" | "AUTUMN" => "FALL",
-        _ => return None,
-    })
+    let s = s.trim();
+    if s.eq_ignore_ascii_case("WINTER") {
+        Some("WINTER")
+    } else if s.eq_ignore_ascii_case("SPRING") {
+        Some("SPRING")
+    } else if s.eq_ignore_ascii_case("SUMMER") {
+        Some("SUMMER")
+    } else if s.eq_ignore_ascii_case("FALL") || s.eq_ignore_ascii_case("AUTUMN") {
+        Some("FALL")
+    } else {
+        None
+    }
 }
 
 fn anilist_format(fmt: &str) -> Option<&'static str> {
-    Some(match fmt.trim().to_ascii_uppercase().as_str() {
-        "TV" => "TV",
-        "TV_SHORT" => "TV_SHORT",
-        "MOVIE" => "MOVIE",
-        "ONA" => "ONA",
-        "OVA" => "OVA",
-        "SPECIAL" => "SPECIAL",
-        _ => return None,
-    })
+    let fmt = fmt.trim();
+    if fmt.eq_ignore_ascii_case("TV") {
+        Some("TV")
+    } else if fmt.eq_ignore_ascii_case("TV_SHORT") {
+        Some("TV_SHORT")
+    } else if fmt.eq_ignore_ascii_case("MOVIE") {
+        Some("MOVIE")
+    } else if fmt.eq_ignore_ascii_case("ONA") {
+        Some("ONA")
+    } else if fmt.eq_ignore_ascii_case("OVA") {
+        Some("OVA")
+    } else if fmt.eq_ignore_ascii_case("SPECIAL") {
+        Some("SPECIAL")
+    } else {
+        None
+    }
 }
 
 fn anilist_status(st: &str) -> Option<&'static str> {
-    Some(match st.trim().to_ascii_uppercase().as_str() {
-        "RELEASING" => "RELEASING",
-        "FINISHED" => "FINISHED",
-        "NOT_YET_RELEASED" => "NOT_YET_RELEASED",
-        "HIATUS" => "HIATUS",
-        "CANCELLED" => "CANCELLED",
-        _ => return None,
-    })
+    let st = st.trim();
+    if st.eq_ignore_ascii_case("RELEASING") {
+        Some("RELEASING")
+    } else if st.eq_ignore_ascii_case("FINISHED") {
+        Some("FINISHED")
+    } else if st.eq_ignore_ascii_case("NOT_YET_RELEASED") {
+        Some("NOT_YET_RELEASED")
+    } else if st.eq_ignore_ascii_case("HIATUS") {
+        Some("HIATUS")
+    } else if st.eq_ignore_ascii_case("CANCELLED") {
+        Some("CANCELLED")
+    } else {
+        None
+    }
 }
 
 fn now_unix() -> u64 {
     SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_secs()
 }
 
-fn fnv1a(bytes: &[u8]) -> u64 {
-    let mut h = 0xcbf29ce484222325u64;
+#[inline]
+fn fnv1a_feed(h: &mut u64, bytes: &[u8]) {
     for &b in bytes {
-        h ^= u64::from(b);
-        h = h.wrapping_mul(0x100000001b3);
+        *h ^= u64::from(b);
+        *h = h.wrapping_mul(0x100000001b3);
     }
-    h
+}
+
+#[inline]
+fn fnv1a_field(h: &mut u64, s: &str) {
+    fnv1a_feed(h, s.as_bytes());
+    fnv1a_feed(h, &[0xff]);
 }
 
 #[cfg(test)]
@@ -1818,6 +2249,15 @@ mod tests {
         assert_eq!(parse_season_number(Some("Black Clover 2nd Season")), Some(2));
         assert_eq!(parse_season_number(Some("Sousou no Frieren")), None);
         assert_eq!(strip_html("<i>Hello</i> &amp; <b>world</b><br>"), "Hello & world");
+        assert_eq!(strip_html("  &amp;lt;tag&amp;gt; &quot;ok&quot; &#039;x&#039; "), "&lt;tag&gt; \"ok\" 'x'");
+    }
+
+    #[test]
+    fn extracts_raw_json_field_without_dom() {
+        let payload = br#"{"errors":null,"data":{"Media":{"id":42,"title":"a \"b\" } c"}}}"#;
+        let data = extract_json_field(payload, "data").unwrap();
+        assert_eq!(data, br#"{"Media":{"id":42,"title":"a \"b\" } c"}}"#);
+        assert_eq!(extract_json_field(br#"{"data":null}"#, "data"), Some(&b"null"[..]));
     }
 
     #[tokio::test]
@@ -1916,6 +2356,9 @@ mod tests {
         assert_eq!(home1.season[0].airing.as_ref().and_then(|a| a.episode), Some(4));
         assert_eq!(hits.load(Ordering::SeqCst), 1);
 
+        // Wait for async background disk write before opening a fresh instance on the same directory.
+        catalog.flush_writes().await;
+
         // Fresh instance hits disk cache without calling upstream again.
         let catalog2 = AnimeCatalog::with_endpoint(dir.clone(), http, &endpoint, Duration::ZERO);
         let home2 = catalog2.home(&lists, true).await.unwrap();
@@ -1924,6 +2367,55 @@ mod tests {
         assert!(catalog2.size().await > 0);
         catalog2.clear().await;
         assert_eq!(catalog2.size().await, 0);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn singleflight_coalesces_errors_and_bounds_memory_cache() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let endpoint = format!("http://{}", listener.local_addr().unwrap());
+        let hits = Arc::new(AtomicUsize::new(0));
+        let counter = hits.clone();
+        tokio::spawn(async move {
+            while let Ok((mut sock, _)) = listener.accept().await {
+                counter.fetch_add(1, Ordering::SeqCst);
+                let mut buf = vec![0; 4096];
+                let _ = sock.read(&mut buf).await;
+                tokio::time::sleep(Duration::from_millis(60)).await;
+                let body = r#"{"errors":[{"message":"bad query"}]}"#;
+                let res = format!(
+                    "HTTP/1.1 400 Bad Request\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                let _ = sock.write_all(res.as_bytes()).await;
+            }
+        });
+
+        let dir = std::env::temp_dir().join(format!("polar-anime-catalog-err-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let catalog = Arc::new(AnimeCatalog::with_endpoint(dir.clone(), reqwest::Client::new(), &endpoint, Duration::ZERO));
+
+        // 4 concurrent callers on a failing key must share ONE upstream request (no 4x amplification).
+        let (r1, r2, r3, r4) = tokio::join!(
+            catalog.details(Some(12345), None),
+            catalog.details(Some(12345), None),
+            catalog.details(Some(12345), None),
+            catalog.details(Some(12345), None),
+        );
+        assert!(r1.is_err() && r2.is_err() && r3.is_err() && r4.is_err());
+        assert_eq!(hits.load(Ordering::SeqCst), 1);
+
+        // Verify bounded in-memory LRU cache stays <= MAX_MEM_ENTRIES.
+        {
+            let mut mem = catalog.mem.lock().unwrap();
+            for i in 0..(MAX_MEM_ENTRIES + 20) {
+                mem.insert(format!("k{i}"), 1000, Arc::new(b"{}".to_vec()));
+            }
+            assert_eq!(mem.entries.len(), MAX_MEM_ENTRIES);
+        }
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

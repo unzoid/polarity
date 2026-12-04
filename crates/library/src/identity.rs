@@ -9,12 +9,15 @@
 //! joined into one.
 
 use std::collections::HashMap;
+use std::sync::{Arc, OnceLock};
 
 use serde::{Deserialize, Serialize};
 
 /// `tt` followed by digits.
+#[inline]
 pub fn is_imdb(id: &str) -> bool {
-    id.len() > 2 && id.starts_with("tt") && id[2..].bytes().all(|b| b.is_ascii_digit())
+    let b = id.as_bytes();
+    b.len() > 2 && b[0] == b't' && b[1] == b't' && b[2..].iter().all(u8::is_ascii_digit)
 }
 
 /// `kitsu:N`.
@@ -60,17 +63,25 @@ impl AnimeLink {
             == (other.anilist, &other.canonical, other.mal, other.kitsu, other.removed)
     }
 
-    /// The alias → canonical pairs the link stands for.
-    pub fn aliases(&self) -> Vec<(String, String)> {
-        let mut out = vec![(format!("anilist:{}", self.anilist), self.canonical.clone())];
+    /// Calls `f` for each alias → canonical pair this link stands for, without allocating a `Vec`.
+    #[inline]
+    pub fn for_each_alias(&self, mut f: impl FnMut(String, &str)) {
+        f(format!("anilist:{}", self.anilist), &self.canonical);
         if let Some(mal) = self.mal {
-            out.push((format!("mal:{mal}"), self.canonical.clone()));
+            f(format!("mal:{mal}"), &self.canonical);
         }
-        if let Some(kitsu) = self.kitsu.map(|k| format!("kitsu:{k}")) {
+        if let Some(kitsu) = self.kitsu {
+            let kitsu = format!("kitsu:{kitsu}");
             if kitsu != self.canonical {
-                out.push((kitsu, self.canonical.clone()));
+                f(kitsu, &self.canonical);
             }
         }
+    }
+
+    /// The alias → canonical pairs the link stands for.
+    pub fn aliases(&self) -> Vec<(String, String)> {
+        let mut out = Vec::with_capacity(3);
+        self.for_each_alias(|from, to| out.push((from, to.to_owned())));
         out
     }
 }
@@ -79,9 +90,20 @@ impl AnimeLink {
 /// left as it is.
 const MAX_STEPS: usize = 4;
 
-/// Alias → target, built from a set of links.
-#[derive(Debug, Default, Clone)]
-pub struct Aliases(HashMap<String, String>);
+fn empty_table() -> Arc<HashMap<String, String>> {
+    static EMPTY: OnceLock<Arc<HashMap<String, String>>> = OnceLock::new();
+    Arc::clone(EMPTY.get_or_init(|| Arc::new(HashMap::new())))
+}
+
+/// Alias → target, built from a set of links. Cheap to clone (`Arc`).
+#[derive(Debug, Clone)]
+pub struct Aliases(Arc<HashMap<String, String>>);
+
+impl Default for Aliases {
+    fn default() -> Self {
+        Self(empty_table())
+    }
+}
 
 impl Aliases {
     /// When two links claim the same alias, the newer one wins (an AniList
@@ -90,19 +112,23 @@ impl Aliases {
     /// links say nothing.
     pub fn from_links<'a>(links: impl IntoIterator<Item = &'a AnimeLink>) -> Self {
         let mut sorted: Vec<_> = links.into_iter().filter(|l| l.is_valid() && !l.removed).collect();
-        sorted.sort_by_key(|l| (l.updated_at, l.anilist));
-        let mut table = HashMap::new();
-        for link in sorted {
-            for (from, to) in link.aliases() {
-                if !is_imdb(&from) {
-                    table.insert(from, to);
-                }
-            }
+        if sorted.is_empty() {
+            return Self::default();
         }
-        Self(table)
+        sorted.sort_unstable_by_key(|l| (l.updated_at, l.anilist));
+        let mut table = HashMap::with_capacity(sorted.len() * 3);
+        for link in sorted {
+            link.for_each_alias(|from, to| {
+                if !is_imdb(&from) {
+                    table.insert(from, to.to_owned());
+                }
+            });
+        }
+        Self(Arc::new(table))
     }
 
     /// The canonical id for any title id: itself if nothing points elsewhere.
+    #[inline]
     pub fn canonical<'a>(&'a self, id: &'a str) -> &'a str {
         let mut cur = id;
         for _ in 0..MAX_STEPS {
@@ -117,6 +143,7 @@ impl Aliases {
         id
     }
 
+    #[inline]
     pub fn is_empty(&self) -> bool {
         self.0.is_empty()
     }

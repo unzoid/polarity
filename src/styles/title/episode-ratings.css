@@ -185,9 +185,7 @@ button.episode-ratings-cell:focus-visible {
 /* The focused cell lifts over its neighbours with a tight white ring, rather than a ring floating apart from it. */
 .episode-ratings[data-variant="tv"] button.episode-ratings-cell {
   position: relative;
-  transition:
-    transform var(--dur-fast) var(--ease-out),
-    box-shadow var(--dur-fast) var(--ease-out);
+  transition: transform var(--dur-fast) var(--ease-out);
 }
 .episode-ratings[data-variant="tv"] button.episode-ratings-cell:focus {
   z-index: 2;
@@ -209,33 +207,18 @@ button.episode-ratings-cell:focus-visible {
   position: fixed;
   inset: 0;
   z-index: var(--z-sheet);
-  background-color: rgb(0 0 0 / 0.18);
+  background-color: rgb(0 0 0 / 0.56);
   --edge-tint: 0.12;
-  transition: background-color var(--dur-base) var(--ease-out);
+  transition: background-color var(--dur-fast) var(--ease-out);
 }
 .ratings-dialog-scrim .edge-blur::before,
 .ratings-dialog-scrim .edge-blur i {
-  transition: opacity var(--dur-base) var(--ease-out);
-}
-/* Grain: fractal noise, mixed in softly so it reads as texture, not dirt. */
-.ratings-dialog-scrim::after {
-  content: "";
-  position: absolute;
-  inset: 0;
-  pointer-events: none;
-  opacity: 0.12;
-  mix-blend-mode: overlay;
-  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='160' height='160'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.9' numOctaves='2' stitchTiles='stitch'/%3E%3CfeColorMatrix values='0 0 0 0 1 0 0 0 0 1 0 0 0 0 1 0 0 0 1 0'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)'/%3E%3C/svg%3E");
-  transition: opacity var(--dur-base) var(--ease-out);
+  transition: opacity var(--dur-fast) var(--ease-out);
 }
 .ratings-dialog-scrim[data-starting-style],
 .ratings-dialog-scrim[data-ending-style] {
   background-color: transparent;
   --edge-shown: 0;
-}
-.ratings-dialog-scrim[data-starting-style]::after,
-.ratings-dialog-scrim[data-ending-style]::after {
-  opacity: 0;
 }
 
 /* The card: near-black in dark mode, the page's raised surface in light, so the labels on it read in either. */

@@ -1,40 +1,73 @@
 //! Subtitle conversion. Addons mostly serve SRT; `<track>` only plays WebVTT.
 
+use std::borrow::Cow;
+
 /// Convert subtitle bytes (SRT or VTT, any line endings, optional BOM) to WebVTT in a single pass.
 pub fn to_vtt(bytes: &[u8]) -> String {
     let decoded = decode(bytes);
     let stripped = decoded.trim_start_matches('\u{feff}');
     let is_vtt = stripped.trim_start().starts_with("WEBVTT");
-    if is_vtt && !stripped.contains('\r') {
-        return if stripped.len() == decoded.len() { decoded } else { stripped.to_owned() };
+    let bytes_s = stripped.as_bytes();
+    let has_cr = bytes_s.contains(&b'\r');
+    if is_vtt && !has_cr {
+        return if stripped.len() == decoded.len() { decoded.into_owned() } else { stripped.to_owned() };
     }
     let mut out = String::with_capacity(stripped.len() + if is_vtt { 0 } else { 16 });
     if !is_vtt {
         out.push_str("WEBVTT\n\n");
     }
-    let bytes_s = stripped.as_bytes();
     let mut start = 0;
     while start <= bytes_s.len() {
-        let mut end = start;
-        while end < bytes_s.len() && bytes_s[end] != b'\n' && bytes_s[end] != b'\r' {
-            end += 1;
-        }
-        let line = &stripped[start..end];
-        let at_eof = end == bytes_s.len();
+        let rest = &bytes_s[start..];
+        let (end, line_end, at_eof, step) = if let Some(off) = rest.iter().position(|&b| b == b'\n') {
+            let lf = start + off;
+            if has_cr && lf > start && bytes_s[lf - 1] == b'\r' {
+                // Fast CRLF path: check if there's an interior bare `\r` before `\r\n`.
+                let seg = &bytes_s[start..lf - 1];
+                if let Some(cr) = seg.iter().position(|&b| b == b'\r') {
+                    (start + cr, start + cr, false, 1)
+                } else {
+                    (lf - 1, lf - 1, false, 2)
+                }
+            } else if has_cr {
+                let seg = &bytes_s[start..lf];
+                if let Some(cr) = seg.iter().position(|&b| b == b'\r') {
+                    (start + cr, start + cr, false, 1)
+                } else {
+                    (lf, lf, false, 1)
+                }
+            } else {
+                (lf, lf, false, 1)
+            }
+        } else if has_cr {
+            if let Some(cr) = rest.iter().position(|&b| b == b'\r') {
+                (start + cr, start + cr, false, 1)
+            } else {
+                (bytes_s.len(), bytes_s.len(), true, 0)
+            }
+        } else {
+            (bytes_s.len(), bytes_s.len(), true, 0)
+        };
+        let line = &stripped[start..line_end];
         if at_eof && line.is_empty() && !is_vtt {
             break;
         }
-        if !is_vtt && line.contains("-->") {
+        if !is_vtt && line.as_bytes().contains(&b',') && line.contains("-->") {
             // 00:00:01,000 --> 00:00:02,500  →  00:00:01.000 --> 00:00:02.500
-            for ch in line.chars() {
-                out.push(if ch == ',' { '.' } else { ch });
+            let mut first = true;
+            for seg in line.split(',') {
+                if !first {
+                    out.push('.');
+                }
+                first = false;
+                out.push_str(seg);
             }
         } else {
             out.push_str(line);
         }
         if !at_eof {
             out.push('\n');
-            start = end + if bytes_s[end] == b'\r' && bytes_s.get(end + 1) == Some(&b'\n') { 2 } else { 1 };
+            start = end + step;
         } else {
             if !is_vtt {
                 out.push('\n');
@@ -45,24 +78,33 @@ pub fn to_vtt(bytes: &[u8]) -> String {
     out
 }
 
-/// UTF-16 when it starts with a byte-order mark, else UTF-8 if valid, else Windows-1252 (the
+/// UTF-16 when it starts with a byte-order mark, else UTF-8 if valid (zero-copy), else Windows-1252 (the
 /// usual encoding of older SRT files: Latin-1 plus curly quotes, dashes and € in 0x80–0x9F).
-fn decode(bytes: &[u8]) -> String {
+fn decode(bytes: &[u8]) -> Cow<'_, str> {
     let utf16 = |be: bool| {
-        let units: Vec<u16> = bytes[2..]
+        let iter = bytes[2..]
             .as_chunks::<2>()
             .0
             .iter()
-            .map(|&p| if be { u16::from_be_bytes(p) } else { u16::from_le_bytes(p) })
-            .collect();
-        String::from_utf16_lossy(&units)
+            .map(|&p| if be { u16::from_be_bytes(p) } else { u16::from_le_bytes(p) });
+        let mut out = String::with_capacity(bytes.len() / 2);
+        for ch in char::decode_utf16(iter) {
+            out.push(ch.unwrap_or(char::REPLACEMENT_CHARACTER));
+        }
+        Cow::Owned(out)
     };
     match bytes {
         [0xFF, 0xFE, ..] => utf16(false),
         [0xFE, 0xFF, ..] => utf16(true),
         _ => match std::str::from_utf8(bytes) {
-            Ok(s) => s.to_owned(),
-            Err(_) => bytes.iter().map(|&b| windows_1252(b)).collect(),
+            Ok(s) => Cow::Borrowed(s),
+            Err(_) => {
+                let mut out = String::with_capacity(bytes.len() + bytes.len() / 8);
+                for &b in bytes {
+                    out.push(windows_1252(b));
+                }
+                Cow::Owned(out)
+            }
         },
     }
 }

@@ -355,6 +355,13 @@ impl Tune {
         self.cache_with(SMALL_MEMORY)
     }
 
+    /// Demuxer hysteresis (seconds) sized strictly below both `cache-secs` and
+    /// high-bitrate byte-cap duration so mpv never drains the cache to 0 s before
+    /// resuming reads.
+    pub fn cache_hysteresis_secs(&self) -> u32 {
+        self.cache_hysteresis_with(SMALL_MEMORY)
+    }
+
     /// [`Tune::cache`] on a desktop, or on a phone or TV box, where Normal is the 64 MiB mpv starts
     /// with there (`IOS_ARGS`, src-tauri's Android arguments) and Large stays well inside a 2 GB box.
     fn cache_with(&self, small_memory: bool) -> (u32, &'static str) {
@@ -365,6 +372,17 @@ impl Tune {
             (BufferSize::Small, true) => (30, "32MiB"),
             (BufferSize::Normal, true) => (90, "64MiB"),
             (BufferSize::Large, true) => (300, "128MiB"),
+        }
+    }
+
+    fn cache_hysteresis_with(&self, small_memory: bool) -> u32 {
+        match (self.buffer, small_memory) {
+            (BufferSize::Small, false) => 5,
+            (BufferSize::Normal, false) => 10,
+            (BufferSize::Large, false) => 15,
+            (BufferSize::Small, true) => 4,
+            (BufferSize::Normal, true) => 5,
+            (BufferSize::Large, true) => 8,
         }
     }
 
@@ -488,6 +506,14 @@ mod tests {
         assert_eq!(at(BufferSize::Large), (300, "128MiB"));
         // Normal is what mpv starts with there.
         assert!(IOS_ARGS.contains(&"--demuxer-max-bytes=64MiB"));
+        for small_memory in [false, true] {
+            for buffer in [BufferSize::Small, BufferSize::Normal, BufferSize::Large] {
+                let tune = Tune { buffer, ..Tune::default() };
+                let (secs, _) = tune.cache_with(small_memory);
+                let hyst = tune.cache_hysteresis_with(small_memory);
+                assert!(hyst > 0 && hyst * 4 <= secs, "hysteresis {hyst} too large for {secs}s ({buffer:?})");
+            }
+        }
     }
 
     #[test]

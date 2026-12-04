@@ -25,6 +25,9 @@ export function listable(item: MetaPreview, meta?: Pick<Meta, "videos">, broken:
   return listArt(item).some((u) => !broken(u));
 }
 
+const NOOP_UNSUB = () => {};
+const EMPTY_SNAP = () => "";
+
 /**
  * `items` without the titles {@link listable} leaves out. Pictures that fail later take their title out then, so
  * a blank card goes once its art is known not to load. Series details come from the cache only.
@@ -33,18 +36,27 @@ export function useListable<T extends MetaPreview>(items: T[] | undefined): T[] 
   const qc = useQueryClient();
   const metaOf = useCallback((item: MetaPreview) => qc.getQueryData<Meta>(keys.meta(item.type, item.id)), [qc]);
   // Only titles with nothing else going for them can drop out; their pictures are the ones to watch.
-  const doubtful = useMemo(() => (items ?? []).filter((i) => !i.description?.trim() && !playableFromList(i, metaOf(i))), [items, metaOf]);
-  const urls = doubtful.flatMap(listArt).join("\n");
-  const sub = useCallback((fn: () => void) => subscribeImages(urls ? urls.split("\n") : [], fn), [urls]);
-  const dropped = useSyncExternalStore(
-    sub,
-    () =>
-      doubtful
-        .filter((i) => !listable(i, metaOf(i)))
-        .map((i) => i.id)
-        .join(" "),
-    () => "",
-  );
+  const doubtful = useMemo(() => {
+    if (!items?.length) return [];
+    const out: T[] = [];
+    for (let i = 0; i < items.length; i++) {
+      const item = items[i];
+      if (!item.description?.trim() && !playableFromList(item, metaOf(item))) out.push(item);
+    }
+    return out;
+  }, [items, metaOf]);
+  const urls = useMemo(() => (doubtful.length ? doubtful.flatMap(listArt).join("\n") : ""), [doubtful]);
+  const sub = useCallback((fn: () => void) => (urls ? subscribeImages(urls.split("\n"), fn) : NOOP_UNSUB), [urls]);
+  const snap = useCallback(() => {
+    if (!doubtful.length) return "";
+    let out = "";
+    for (let i = 0; i < doubtful.length; i++) {
+      const item = doubtful[i];
+      if (!listable(item, metaOf(item))) out = out ? `${out} ${item.id}` : item.id;
+    }
+    return out;
+  }, [doubtful, metaOf]);
+  const dropped = useSyncExternalStore(sub, snap, EMPTY_SNAP);
   return useMemo(() => {
     if (!items || !dropped) return items;
     const out = new Set(dropped.split(" "));

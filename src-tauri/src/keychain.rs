@@ -10,8 +10,9 @@
 //! How a value is split to fit is `polar_library::keychain`; this file only talks to the
 //! `keyring` crate on desktops, to `src/ios/keys.m` on iOS and to `PolarKeys` over JNI on Android.
 
+use std::sync::atomic::{AtomicU8, Ordering};
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::AtomicBool;
 use std::sync::Mutex;
 
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
@@ -202,14 +203,18 @@ mod ios {
 
 #[cfg(target_os = "android")]
 mod android {
-    use jni::objects::{JByteArray, JClass, JObject, JValue};
+    use std::sync::OnceLock;
+
+    use jni::objects::{GlobalRef, JByteArray, JClass, JObject, JValue};
     use jni::JNIEnv;
     use polar_library::keychain::{SecretStore, StoreError};
 
+    static POLAR_KEYS_CLASS: OnceLock<Option<GlobalRef>> = OnceLock::new();
+
     /// Calls `PolarKeys.<method>(context, name, …)` (PolarKeys.kt) on this thread, attached to
-    /// the app's VM for the call. The class comes from the app's class loader: a thread Rust
-    /// started can't find it by name. An exception reads as a failure, with no detail: it may
-    /// name the value's file.
+    /// the app's VM for the call. The class comes from the app's class loader (cached in a
+    /// `GlobalRef` once loaded): a thread Rust started can't find it by name. An exception reads
+    /// as a failure, with no detail: it may name the value's file.
     fn call<T>(
         f: impl for<'l> FnOnce(&mut JNIEnv<'l>, &JClass<'l>, &JObject<'l>) -> jni::errors::Result<T>,
     ) -> Result<T, StoreError> {
@@ -220,18 +225,31 @@ mod android {
         let mut env = vm.attach_current_thread().map_err(|e| StoreError::Unavailable(e.to_string()))?;
         let found = env.with_local_frame(16, |env| -> jni::errors::Result<std::result::Result<T, bool>> {
             let context = unsafe { JObject::from_raw(ctx.context().cast()) };
-            let loader = env.call_method(&context, "getClassLoader", "()Ljava/lang/ClassLoader;", &[])?.l()?;
-            let class_name = env.new_string("app.getpolar.desktop.PolarKeys")?;
-            let class = match env.call_method(
-                &loader,
-                "loadClass",
-                "(Ljava/lang/String;)Ljava/lang/Class;",
-                &[JValue::Object(&class_name)],
-            ) {
-                Ok(c) => JClass::from(c.l()?),
-                Err(jni::errors::Error::JavaException) => return Ok(Err(false)),
-                Err(e) => return Err(e),
+            let class_ref = if let Some(cached) = POLAR_KEYS_CLASS.get() {
+                cached.as_ref()
+            } else {
+                let loader = env.call_method(&context, "getClassLoader", "()Ljava/lang/ClassLoader;", &[])?.l()?;
+                let class_name = env.new_string("app.getpolar.desktop.PolarKeys")?;
+                let loaded = match env.call_method(
+                    &loader,
+                    "loadClass",
+                    "(Ljava/lang/String;)Ljava/lang/Class;",
+                    &[JValue::Object(&class_name)],
+                ) {
+                    Ok(c) => Some(env.new_global_ref(c.l()?)?),
+                    Err(jni::errors::Error::JavaException) => {
+                        let _ = env.exception_clear();
+                        None
+                    }
+                    Err(e) => return Err(e),
+                };
+                let _ = POLAR_KEYS_CLASS.set(loaded);
+                POLAR_KEYS_CLASS.get().and_then(|c| c.as_ref())
             };
+            let Some(class_ref) = class_ref else {
+                return Ok(Err(false));
+            };
+            let class = JClass::from(env.new_local_ref(class_ref.as_obj())?);
             match f(env, &class, &context) {
                 Ok(v) => Ok(Ok(v)),
                 Err(jni::errors::Error::JavaException) => Ok(Err(true)),
@@ -287,12 +305,77 @@ mod android {
 /// The keychain side of `polarity.json` for this run.
 pub type Vault = vault::Vault<System>;
 
+/// Lock-free mirror of `Vault::place()` so `secrets_place` never blocks the UI thread behind
+/// `store_saver`'s OS keychain calls.
+static VAULT_PLACE: AtomicU8 = AtomicU8::new(0);
+
+fn store_place(place: Place) {
+    let v = match place {
+        Place::File => 0,
+        Place::Keychain => 1,
+        Place::Unreadable => 2,
+    };
+    VAULT_PLACE.store(v, Ordering::Release);
+}
+
+fn load_place() -> Place {
+    match VAULT_PLACE.load(Ordering::Acquire) {
+        1 => Place::Keychain,
+        2 => Place::Unreadable,
+        _ => Place::File,
+    }
+}
+
+/// Extracts API keys and non-public add-on links directly from typed `store::Data` with zero
+/// `serde_json::Value` DOM allocation.
+fn extract_secrets(data: &crate::store::Data, public_addons: &[&str]) -> Secrets {
+    let mut secrets = Secrets::default();
+    let s = &data.settings;
+    for (field, key) in [
+        ("tmdbKey", s.tmdb_key.as_deref()),
+        ("seekrKey", s.seekr_key.as_deref()),
+        ("mdblistKey", s.mdblist_key.as_deref()),
+        ("omdbKey", s.omdb_key.as_deref()),
+    ] {
+        if let Some(val) = key.filter(|k| !k.is_empty()) {
+            secrets.keys.insert(field.into(), val.into());
+        }
+    }
+    let slots = vault::slots(data.addons.iter().map(|a| a.manifest.id.as_str()));
+    for (slot, addon) in slots.into_iter().zip(&data.addons) {
+        let url = addon.manifest_url.as_str();
+        if !url.is_empty() && !public_addons.contains(&url) {
+            secrets.addons.insert(slot, url.into());
+        }
+    }
+    secrets
+}
+
+/// Strips API keys and non-public add-on URLs from `data` before writing `polarity.json`.
+fn strip_secrets(data: &mut crate::store::Data, public_addons: &[&str]) {
+    data.settings.tmdb_key = None;
+    data.settings.seekr_key = None;
+    data.settings.mdblist_key = None;
+    data.settings.omdb_key = None;
+    for addon in &mut data.addons {
+        if !public_addons.contains(&addon.manifest_url.as_str()) {
+            addon.manifest_url.clear();
+        }
+    }
+}
+
 /// Reads the keychain's secrets when `data`'s file says they are there; returns them to fill in.
 /// Blocks: called once at start-up, before anything needs a key.
 pub fn open_vault(data: &crate::store::Data) -> (Vault, Secrets) {
-    let file = serde_json::to_value(data).unwrap_or_default();
+    let in_file = extract_secrets(data, crate::BUNDLED_ADDONS);
     let _one = LOCK.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-    let (vault, fill) = Vault::open_with_public(Chunked::new(System, MAX_ENTRY), &file, crate::BUNDLED_ADDONS);
+    let (vault, fill) = Vault::open_secrets(
+        Chunked::new(System, MAX_ENTRY),
+        data.secrets_in_keychain,
+        in_file,
+        crate::BUNDLED_ADDONS,
+    );
+    store_place(vault.place());
     match vault.place() {
         Place::Unreadable => {
             tracing::warn!("the keychain couldn't be read: keys and add-on links kept there aren't loaded")
@@ -303,19 +386,34 @@ pub fn open_vault(data: &crate::store::Data) -> (Vault, Secrets) {
     (vault, fill)
 }
 
-/// Moves `file`'s secrets into the keychain before the saver writes it (on the saver's thread).
-pub fn take_secrets(vault: &Mutex<Vault>, file: &mut serde_json::Value) {
+/// Moves `data`'s secrets into the keychain before the saver serializes it directly to JSON bytes
+/// (on the saver's thread), with zero `serde_json::Value` DOM allocation.
+pub fn take_secrets_data(vault: &Mutex<Vault>, data: &mut crate::store::Data) {
+    let secrets = extract_secrets(data, crate::BUNDLED_ADDONS);
     let _one = LOCK.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-    if let Err(e) = vault.locked().take(file) {
-        // Says which kind of failure, never a value.
-        tracing::warn!("keys and add-on links stay in polarity.json: {e}");
+    let mut v = vault.locked();
+    let res = v.sync_secrets(secrets);
+    store_place(v.place());
+    drop(v);
+    match res {
+        Ok(plan) => {
+            data.secrets_in_keychain = plan.flag;
+            if plan.strip {
+                strip_secrets(data, crate::BUNDLED_ADDONS);
+            }
+        }
+        Err(e) => {
+            // Says which kind of failure, never a value.
+            tracing::warn!("keys and add-on links stay in polarity.json: {e}");
+            data.secrets_in_keychain = false;
+        }
     }
 }
 
 /// Where this device keeps its keys and add-on links: `keychain`, `file` or `unreadable`.
 #[tauri::command]
-pub fn secrets_place(state: State<'_, AppState>) -> Place {
-    state.vault.locked().place()
+pub fn secrets_place(_state: State<'_, AppState>) -> Place {
+    load_place()
 }
 
 /// Runs `f` on the keychain off the async runtime: a keychain call can wait on a prompt or D-Bus.
@@ -361,7 +459,19 @@ pub async fn keychain_delete(name: String) -> Result<()> {
 
 #[cfg(test)]
 mod tests {
-    use super::allowed;
+    use super::{allowed, extract_secrets, strip_secrets};
+
+    #[test]
+    fn typed_secret_extract_and_strip_preserves_non_secret_data() {
+        let mut data = crate::store::Data::default();
+        data.settings.tmdb_key = Some("TOKEN".into());
+        data.settings.language = "en-US".into();
+        let secrets = extract_secrets(&data, crate::BUNDLED_ADDONS);
+        assert_eq!(secrets.key("tmdbKey"), Some("TOKEN"));
+        strip_secrets(&mut data, crate::BUNDLED_ADDONS);
+        assert_eq!(data.settings.tmdb_key, None);
+        assert_eq!(data.settings.language, "en-US");
+    }
 
     #[test]
     fn only_the_web_views_own_names() {

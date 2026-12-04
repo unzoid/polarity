@@ -13,7 +13,7 @@ import { dismissUpNext, useUpNextContinueWatching, type ContinueEntry } from "..
 import { keys } from "../lib/net";
 import { useNavigation } from "../lib/router";
 import type { MetaPreview, Progress } from "../lib/types";
-import { cardArtUrl } from "../lib/ui";
+import { cardArtUrl, useNearViewport } from "../lib/ui";
 import { IconChevronRight, IconPlay } from "../phone/icons";
 
 /**
@@ -55,9 +55,10 @@ export const Poster = memo(function Poster({ item: stored, entry, progress }: { 
 });
 
 export function ProgressLine({ fraction }: { fraction: number }) {
+  const clamped = Math.min(1, Math.max(0, fraction));
   return (
     <span className="dk-progress" aria-hidden>
-      <i style={{ width: `${Math.round(Math.min(1, Math.max(0, fraction)) * 100)}%` }} />
+      <i style={{ transform: `scaleX(${clamped.toFixed(4)})` }} />
     </span>
   );
 }
@@ -187,6 +188,23 @@ export const Row = memo(function Row({
   );
 });
 
+const stripListeners = new WeakMap<Element, () => void>();
+let sharedStripRo: ResizeObserver | null = null;
+function observeStrip(el: Element, cb: () => void) {
+  if (typeof ResizeObserver === "undefined") return () => {};
+  if (!sharedStripRo) {
+    sharedStripRo = new ResizeObserver((entries) => {
+      for (const entry of entries) stripListeners.get(entry.target)?.();
+    });
+  }
+  stripListeners.set(el, cb);
+  sharedStripRo.observe(el);
+  return () => {
+    stripListeners.delete(el);
+    sharedStripRo?.unobserve(el);
+  };
+}
+
 /** The sideways strip, with its paging arrows shown only where there's more to go. */
 export function Strip({ children, className = "dk-strip", itemCount }: { children: ReactNode; className?: string; itemCount?: number }) {
   const el = useRef<HTMLDivElement>(null);
@@ -199,7 +217,7 @@ export function Strip({ children, className = "dk-strip", itemCount }: { childre
     const end = s.scrollLeft + s.clientWidth >= s.scrollWidth - 2;
     setEnds((e) => (e.start === start && e.end === end ? e : { start, end }));
   }, []);
-  const onScroll = useCallback(() => {
+  const scheduleMeasure = useCallback(() => {
     if (raf.current) return;
     raf.current = requestAnimationFrame(() => {
       raf.current = 0;
@@ -209,16 +227,15 @@ export function Strip({ children, className = "dk-strip", itemCount }: { childre
   useEffect(() => {
     const s = el.current;
     if (!s) return;
-    const ro = new ResizeObserver(measure);
-    ro.observe(s);
+    const stop = observeStrip(s, scheduleMeasure);
     return () => {
       cancelAnimationFrame(raf.current);
-      ro.disconnect();
+      stop();
     };
-  }, [measure]);
+  }, [scheduleMeasure]);
   useEffect(() => {
-    measure();
-  }, [measure, itemCount]);
+    scheduleMeasure();
+  }, [scheduleMeasure, itemCount]);
   const page = (dir: 1 | -1) => {
     const s = el.current;
     if (!s) return;
@@ -226,7 +243,7 @@ export function Strip({ children, className = "dk-strip", itemCount }: { childre
   };
   return (
     <div className="dk-strip-wrap">
-      <div ref={el} className={className} onScroll={onScroll}>
+      <div ref={el} className={className} onScroll={scheduleMeasure}>
         {children}
       </div>
       {!ends.start && (
@@ -301,10 +318,13 @@ function shortLeft(position: number, duration: number): string {
 const ContinueCard = memo(function ContinueCard({ entry: cw }: { entry: ContinueEntry }) {
   const { progress: p, upNext } = cw;
   const { navigate } = useNavigation();
+  const [cardRef, near] = useNearViewport<HTMLDivElement>();
   const stored = useMemo(() => progressItem(p), [p]);
   const { item, entry, opens } = useEntryShown(stored, p.videoId);
-  useEffect(() => prefetchTitlePage(p.type, opens), [p.type, opens]);
-  const meta = useQuery({ queryKey: keys.meta(p.type, p.metaId), queryFn: () => api.meta(p.type, p.metaId), staleTime: 60 * 60_000 });
+  useEffect(() => {
+    if (near) prefetchTitlePage(p.type, opens);
+  }, [near, p.type, opens]);
+  const meta = useQuery({ queryKey: keys.meta(p.type, p.metaId), queryFn: () => api.meta(p.type, p.metaId), staleTime: 60 * 60_000, enabled: near });
   const logo = meta.data?.logo;
   const artChain = useMemo(
     () =>
@@ -331,7 +351,7 @@ const ContinueCard = memo(function ContinueCard({ entry: cw }: { entry: Continue
     : [epLabel, left].filter(Boolean).join(" · ");
 
   return (
-    <div className="dk-cw scheme-dark" data-origin="12" {...menu}>
+    <div ref={cardRef} className="dk-cw scheme-dark" data-origin="12" {...menu}>
       <button
         type="button"
         className="dk-cw-art"
@@ -359,7 +379,7 @@ const ContinueCard = memo(function ContinueCard({ entry: cw }: { entry: Continue
         <div className="dk-cw-foot" aria-hidden>
           {!upNext && p.duration > 0 && (
             <span className="dk-cw-track">
-              <i style={{ width: `${Math.round(fraction * 100)}%` }} />
+              <i style={{ transform: `scaleX(${fraction.toFixed(4)})` }} />
             </span>
           )}
           {footText && <span className="dk-cw-label tabular">{footText}</span>}

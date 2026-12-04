@@ -10,9 +10,18 @@ export const PROFILES_EXIT_MS = FLIGHT_MS + 220;
 /** Where the avatar lands: DeskApp's bar, the classic navbar's profile button, or TV mode's. */
 const TARGET = ".dk-profile-btn .avatar, .navbar-profile .avatar, .tv-nav-me .avatar";
 
-function findTarget(): HTMLElement | null {
+/** Finds an active navbar avatar in the DOM without forcing layout (`getBoundingClientRect`). */
+function findTargetElement(): HTMLElement | null {
   for (const el of document.querySelectorAll<HTMLElement>(TARGET)) {
     // Note: <Avatar> carries aria-hidden itself (decorative), so only skip hidden/inert *ancestors*.
+    if (el.closest("[inert], .dk-profile-legacy") || el.parentElement?.closest("[aria-hidden='true']")) continue;
+    return el;
+  }
+  return null;
+}
+
+function findTarget(): HTMLElement | null {
+  for (const el of document.querySelectorAll<HTMLElement>(TARGET)) {
     if (el.closest("[inert], .dk-profile-legacy") || el.parentElement?.closest("[aria-hidden='true']")) continue;
     const r = el.getBoundingClientRect();
     if (r.width > 0 && r.height > 0) return el;
@@ -22,6 +31,74 @@ function findTarget(): HTMLElement | null {
 
 /** True once the destination navbar avatar is mounted and laid out. */
 export const hasNavbarTarget = () => !!findTarget();
+
+/**
+ * Waits for MainApp + Home to mount the destination navbar avatar without polling
+ * `getBoundingClientRect()` on every animation frame during boot. Always gives 2 initial
+ * frames so frame 0 isn't eaten by initial layout, then uses a MutationObserver until the
+ * target appears or `maxWaitMs` elapses.
+ */
+export function waitForNavbarTarget(onReady: () => void, maxWaitMs = 360): () => void {
+  let done = false;
+  let raf = 0;
+  let timer = 0;
+  let observer: MutationObserver | null = null;
+
+  const cleanup = () => {
+    if (raf) cancelAnimationFrame(raf);
+    raf = 0;
+    if (timer) window.clearTimeout(timer);
+    timer = 0;
+    observer?.disconnect();
+    observer = null;
+  };
+
+  const fire = () => {
+    if (done) return;
+    done = true;
+    cleanup();
+    onReady();
+  };
+
+  // Let MainApp + Home settle for 2 frames before observing/flying.
+  raf = requestAnimationFrame(() => {
+    raf = requestAnimationFrame(() => {
+      raf = 0;
+      if (done) return;
+      if (findTargetElement()) {
+        fire();
+        return;
+      }
+      if (typeof MutationObserver === "undefined" || !document.body) {
+        timer = window.setTimeout(fire, maxWaitMs);
+        return;
+      }
+      timer = window.setTimeout(fire, maxWaitMs);
+      observer = new MutationObserver(() => {
+        if (!findTargetElement()) return;
+        observer?.disconnect();
+        observer = null;
+        if (timer) {
+          window.clearTimeout(timer);
+          timer = 0;
+        }
+        // One frame after DOM insertion so the target has final layout before measuring once in flyToNavbar.
+        raf = requestAnimationFrame(fire);
+      });
+      observer.observe(document.body, {
+        childList: true,
+        subtree: true,
+        attributes: true,
+        attributeFilter: ["inert", "aria-hidden", "class"],
+      });
+    });
+  });
+
+  return () => {
+    done = true;
+    cleanup();
+  };
+}
 
 /**
  * The flight's path bends: its control point sits this far along the way across and up, so the

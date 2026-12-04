@@ -28,7 +28,7 @@ import { useMatureContent } from "../lib/catalog";
 import { joinFacts } from "../lib/format";
 import { metaQuery } from "../lib/net";
 import { useNavigation, type Route } from "../lib/router";
-import { usePref, usePrefs } from "../lib/settings";
+import { usePref } from "../lib/settings";
 import type { AnimeItem } from "../lib/types";
 import { heroBackdropUrl, lazyNamed, prefersReducedMotion, sizedArt, useCardIntent, useNearViewport, useOffscreenMark } from "../lib/ui";
 import { IconPlay } from "../phone/icons";
@@ -44,6 +44,9 @@ type Shape = "poster" | "landscape";
 const HERO_COUNT = 6;
 const ADVANCE_MS = 9000;
 const INTENT_DELAY = 150;
+
+const airingTimeFmt = new Intl.DateTimeFormat(undefined, { hour: "numeric", minute: "2-digit" });
+const upcomingDateFmt = new Intl.DateTimeFormat(undefined, { month: "short", day: "numeric" });
 
 /** Compact single-unit countdown ("4d", "6h", "18m") so card subtitles stay calm and readable. */
 function shortCountdown(seconds: number) {
@@ -64,7 +67,7 @@ function itemFacts(item: AnimeItem): string {
 /** Click, right-click, and hover prefetch for a show-first `AnimeItem` (zero AniList calls). */
 export function useOpenAnimeItem(item: AnimeItem) {
   const { navigate } = useNavigation();
-  const { animeTitles } = usePrefs();
+  const animeTitles = usePref("animeTitles");
   const qc = useQueryClient();
   const preview = useMemo(() => animeItemToPreview(item, animeTitles), [item, animeTitles]);
   const openPage = useCallback(
@@ -292,12 +295,40 @@ function AnimeBillboard({
   const hovered = useRef(false);
   useEffect(() => {
     if (slides.length < 2 || prefersReducedMotion()) return;
-    const t = window.setInterval(() => {
-      const page = cardRef.current?.closest<HTMLElement>(".dk-tab-page");
-      const free = !hovered.current && !document.hidden && page?.dataset.active === "true" && !document.querySelector(".dk-layer, .dk-pushed, .player-layer, .t3s");
-      if (free) go(1);
-    }, ADVANCE_MS);
-    return () => window.clearInterval(t);
+    const el = cardRef.current;
+    let visible = true;
+    let timer = 0;
+    const stop = () => {
+      if (timer) {
+        window.clearInterval(timer);
+        timer = 0;
+      }
+    };
+    const start = () => {
+      if (timer || document.hidden || !visible) return;
+      timer = window.setInterval(() => {
+        const page = cardRef.current?.closest<HTMLElement>(".dk-tab-page");
+        const free = !hovered.current && !document.hidden && page?.dataset.active === "true" && !document.querySelector(".dk-layer, .dk-pushed, .player-layer, .t3s");
+        if (free) go(1);
+      }, ADVANCE_MS);
+    };
+    const onVis = () => (document.hidden ? stop() : start());
+    const io =
+      el && typeof IntersectionObserver !== "undefined"
+        ? new IntersectionObserver(([e]) => {
+            visible = !!e?.isIntersecting;
+            if (visible) start();
+            else stop();
+          })
+        : null;
+    if (el && io) io.observe(el);
+    document.addEventListener("visibilitychange", onVis);
+    start();
+    return () => {
+      stop();
+      io?.disconnect();
+      document.removeEventListener("visibilitychange", onVis);
+    };
   }, [slides.length, go]);
 
   const slide = slides[Math.min(index, slides.length - 1)];
@@ -387,7 +418,7 @@ function AnimeBillboardArt({ item, entering, under }: { item: AnimeItem; enterin
 
 // --- Shelves & Cards -------------------------------------------------------
 
-function DeskAnimeShelf({
+const DeskAnimeShelf = memo(function DeskAnimeShelf({
   title,
   shape,
   items,
@@ -400,7 +431,7 @@ function DeskAnimeShelf({
   label?: (a: AnimeItem) => string | undefined;
   onMore: () => void;
 }) {
-  const { animeCardTitles } = usePrefs();
+  const animeCardTitles = usePref("animeCardTitles");
   if (items && !items.length) return null;
   return (
     <Row title={title} shape={shape} className={shape === "poster" && animeCardTitles ? "dk-row-acards" : undefined} onMore={onMore}>
@@ -417,19 +448,20 @@ function DeskAnimeShelf({
           : <AnimePosterSkeletons captioned={animeCardTitles} />}
     </Row>
   );
-}
+});
 
-function DeskAnimeGenreShelf({ genre, shape }: { genre: string; shape: Shape }) {
+const DeskAnimeGenreShelf = memo(function DeskAnimeGenreShelf({ genre, shape }: { genre: string; shape: Shape }) {
   const [ref, near] = useNearViewport<HTMLDivElement>(false);
   const { data } = useAnimeGenreShelf(genre, near);
   useOffscreenMark(ref, !data);
   const { navigate } = useNavigation();
+  const onMore = useCallback(() => navigate({ name: "anime-browse", genre }), [navigate, genre]);
   return (
     <div ref={ref} className="dk-row-slot" data-shape={shape}>
-      <DeskAnimeShelf title={genre} shape={shape} items={data} onMore={() => navigate({ name: "anime-browse", genre })} />
+      <DeskAnimeShelf title={genre} shape={shape} items={data} onMore={onMore} />
     </div>
   );
-}
+});
 
 function MatureCover() {
   return (
@@ -441,7 +473,11 @@ function MatureCover() {
 }
 
 export const DeskAnimePosterCard = memo(function DeskAnimePosterCard({ item, kicker }: { item: AnimeItem; kicker?: string }) {
-  const { animeTitles, animeCardTitles, animeCardScores, animeScoreFormat, animeCardCountdown } = usePrefs();
+  const animeTitles = usePref("animeTitles");
+  const animeCardTitles = usePref("animeCardTitles");
+  const animeCardScores = usePref("animeCardScores");
+  const animeScoreFormat = usePref("animeScoreFormat");
+  const animeCardCountdown = usePref("animeCardCountdown");
   const name = animeItemName(item, animeTitles);
   const open = useOpenAnimeItem(item);
   const matureContent = useMatureContent();
@@ -510,7 +546,10 @@ export const DeskAnimePosterCard = memo(function DeskAnimePosterCard({ item, kic
  * Zero per-card API calls.
  */
 const DeskAnimeLandscapeCard = memo(function DeskAnimeLandscapeCard({ item, kicker }: { item: AnimeItem; kicker?: string }) {
-  const { animeTitles, animeCardScores, animeScoreFormat, animeCardCountdown } = usePrefs();
+  const animeTitles = usePref("animeTitles");
+  const animeCardScores = usePref("animeCardScores");
+  const animeScoreFormat = usePref("animeScoreFormat");
+  const animeCardCountdown = usePref("animeCardCountdown");
   const name = animeItemName(item, animeTitles);
   const open = useOpenAnimeItem(item);
   const matureContent = useMatureContent();
@@ -574,7 +613,9 @@ const DeskAnimeLandscapeCard = memo(function DeskAnimeLandscapeCard({ item, kick
  * local broadcast time, season badge, title, score, and genres.
  */
 const DeskAiringCard = memo(function DeskAiringCard({ item }: { item: AnimeItem }) {
-  const { animeTitles, animeCardScores, animeScoreFormat } = usePrefs();
+  const animeTitles = usePref("animeTitles");
+  const animeCardScores = usePref("animeCardScores");
+  const animeScoreFormat = usePref("animeScoreFormat");
   const name = animeItemName(item, animeTitles);
   const open = useOpenAnimeItem(item);
   const matureContent = useMatureContent();
@@ -586,7 +627,7 @@ const DeskAiringCard = memo(function DeskAiringCard({ item }: { item: AnimeItem 
   const delta = item.airing ? untilAiring(item.airing.airingAt) : 0;
   const upcomingSoon = delta > 0 && delta <= 6 * 3600;
   const timeText = item.airing
-    ? new Date(item.airing.airingAt * 1000).toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" })
+    ? airingTimeFmt.format(new Date(item.airing.airingAt * 1000))
     : "Today";
   const badge = item.seasonLabel ? `${item.seasonLabel} · ${timeText}` : timeText;
   const sub = [item.format && FORMAT_LABEL[item.format as MediaFormat], ...(item.genres ?? []).slice(0, 2)].filter(Boolean).join(" · ");
@@ -661,7 +702,7 @@ function AiringSkeletons({ count = 5 }: { count?: number }) {
 function upcomingLabel(item: AnimeItem) {
   if (item.startDate) {
     const parsed = new Date(`${item.startDate}T12:00:00Z`);
-    if (!Number.isNaN(parsed.getTime())) return parsed.toLocaleDateString(undefined, { month: "short", day: "numeric" });
+    if (!Number.isNaN(parsed.getTime())) return upcomingDateFmt.format(parsed);
   }
   return item.format ? FORMAT_LABEL[item.format as MediaFormat] : undefined;
 }

@@ -1,5 +1,5 @@
 import { Select } from "@base-ui/react/select";
-import { createContext, useContext } from "react";
+import { createContext, memo, useCallback, useContext } from "react";
 import { ChevronDown as LucideChevronDown } from "lucide-react";
 import { Check, ChevronDown } from "./icons";
 import { anchorOf, nativeDialogsAvailable, showNativeDialog } from "../lib/platform";
@@ -26,7 +26,7 @@ export const DropdownLook = createContext<"default" | "t3">("default");
  *
  * On iOS the trigger opens the system's own menu instead, the current choice ticked.
  */
-export function Dropdown<T extends string>({
+function DropdownInner<T extends string>({
   value,
   options,
   onChange,
@@ -42,6 +42,7 @@ export function Dropdown<T extends string>({
   const look = useContext(DropdownLook);
   const t3 = look === "t3" && size === "default";
   const chevron = t3 ? <LucideChevronDown size={14} aria-hidden /> : <ChevronDown size={size === "large" ? 20 : 15} strokeWidth={2.25} />;
+  const handleValueChange = useCallback((v: T | null) => v != null && onChange(v), [onChange]);
   if (nativeDialogsAvailable)
     return (
       <button
@@ -72,7 +73,7 @@ export function Dropdown<T extends string>({
   return (
     <Select.Root
       value={value}
-      onValueChange={(v) => v != null && onChange(v as T)}
+      onValueChange={handleValueChange}
       items={options}
     >
       <Select.Trigger className="select-trigger" data-size={size} data-look={t3 ? "t3" : undefined} aria-label={label}>
@@ -101,3 +102,5 @@ export function Dropdown<T extends string>({
     </Select.Root>
   );
 }
+
+export const Dropdown = memo(DropdownInner) as typeof DropdownInner;

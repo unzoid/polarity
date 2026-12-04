@@ -163,7 +163,7 @@ const COMMON_ASPECTS: &[f64] = &[1.33, 1.37, 1.43, 1.5, 1.66, 1.78, 1.85, 1.9, 2
 /// Keyframes the pre-roll probe measures over a film's opening before
 /// playback starts (docs/autocrop.md §3), and how many must agree on bars.
 pub const OPENING_SAMPLES: usize = 8;
-const OPENING_AGREE: usize = 5;
+pub const OPENING_AGREE: usize = 5;
 
 /// Where the pre-roll probe measures, in seconds: [`OPENING_SAMPLES`]
 /// points spread over the 3 minutes from where playback starts (`start`,
@@ -219,6 +219,42 @@ pub fn opening_bars(full: (i64, i64), readings: &[Option<Measured>]) -> (i64, i6
         return (0, 0);
     }
     (v, h)
+}
+
+/// Whether `readings` (so far, out of [`OPENING_SAMPLES`]) already guarantees a
+/// final consensus (`OPENING_AGREE` agreeing crisp readings) OR makes consensus
+/// impossible even if all remaining samples agreed (allowing the pre-roll probe
+/// to exit early instead of blocking TTFF for remaining keyframes).
+pub fn opening_decided(full: (i64, i64), readings: &[Option<Measured>]) -> bool {
+    if readings.len() >= OPENING_SAMPLES {
+        return true;
+    }
+    let remaining = OPENING_SAMPLES - readings.len();
+    let (fw, fh) = full;
+    let axis_state = |axis: usize| {
+        let dim = if axis == 0 { fh } else { fw };
+        let even = ((dim as f64 * 0.02).round() as i64).max(EDGE_SLACK);
+        let votes: Vec<i64> = readings
+            .iter()
+            .flatten()
+            .filter(|m| m.crisp[2 * axis] && m.crisp[2 * axis + 1])
+            .filter_map(|m| {
+                let r = m.rect;
+                let (a, b) = if axis == 0 { (r.y, fh - r.y - r.h) } else { (r.x, fw - r.x - r.w) };
+                ((a - b).abs() <= even && a.min(b) * 100 >= dim).then_some(a.min(b))
+            })
+            .collect();
+        let best = votes
+            .iter()
+            .map(|&v| votes.iter().filter(|&&o| (o - v).abs() <= EDGE_SLACK).count())
+            .max()
+            .unwrap_or(0);
+        // Settled with bars once >= OPENING_AGREE agree, OR settled with no bars once impossible to reach OPENING_AGREE.
+        (best >= OPENING_AGREE, best + remaining < OPENING_AGREE)
+    };
+    let (v_won, v_lost) = axis_state(0);
+    let (h_won, h_lost) = axis_state(1);
+    (v_won || v_lost) && (h_won || h_lost)
 }
 
 /// Which bars to remove, from cropdetect's per-frame readings, in the spirit
@@ -1122,5 +1158,19 @@ mod tests {
         // A new load starts from nothing.
         t.update(2, HD, HD, Some(SCOPE));
         assert_eq!(t.bars(2), (0, 0));
+    }
+
+    #[test]
+    fn opening_decided_short_circuits_on_consensus_or_impossibility() {
+        let m = |rect: Rect, crisp: bool| Some(Measured { rect, crisp: [crisp, crisp, false, false] });
+        let full = Some(Measured { rect: FULL, crisp: [false; 4] });
+        // 4 crisp letterbox frames: not yet 5, could still reach 5 -> not decided.
+        assert!(!opening_decided(HD, &[m(SCOPE, true); 4]));
+        // 5 crisp letterbox frames: vertical won (5 >= 5) and horizontal impossible (0 + 3 < 5) -> decided!
+        assert!(opening_decided(HD, &[m(SCOPE, true); 5]));
+        // 3 full-frame shots: remaining 5 could still reach 5 -> not decided.
+        assert!(!opening_decided(HD, &[full; 3]));
+        // 4 full-frame shots: at most 4 votes left (< 5) on both axes -> impossible, decided!
+        assert!(opening_decided(HD, &[full; 4]));
     }
 }

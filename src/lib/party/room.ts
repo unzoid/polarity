@@ -302,7 +302,9 @@ export function createPartyRoom(deps: PartyDeps) {
   const known = new Map<string, Member>();
 
   const listeners = new Set<() => void>();
+  const exitListeners = new Set<() => void>();
   const emit = () => listeners.forEach((l) => l());
+  const emitExit = () => exitListeners.forEach((l) => l());
   const log = createPartyLog();
   const say = (text: string) => log.add(clock.now(), text);
 
@@ -490,7 +492,7 @@ export function createPartyRoom(deps: PartyDeps) {
     say(`out of the party: ${text}`);
     leaveParty();
     exit = { id: ++exitId, text };
-    emit();
+    emitExit();
   }
 
   /**
@@ -617,6 +619,7 @@ export function createPartyRoom(deps: PartyDeps) {
   }
 
   function setQuiet(on: boolean) {
+    if (quiet === on) return;
     quiet = on;
     update({ quiet });
   }
@@ -1094,6 +1097,20 @@ export function createPartyRoom(deps: PartyDeps) {
     const named = state.rules.host ? present.find((m) => m.id === state!.rules.host) : undefined;
     const hostId = (named ?? present[0])?.id ?? null;
     const before = state.hostId;
+    const sameMember = (a: Member, b: Member) =>
+      a.id === b.id &&
+      a.name === b.name &&
+      a.avatar === b.avatar &&
+      a.joinedAt === b.joinedAt &&
+      a.waiting === b.waiting &&
+      a.buffering === b.buffering &&
+      a.away === b.away &&
+      a.knock === b.knock &&
+      a.seq === b.seq &&
+      a.lost === b.lost &&
+      a.reconnecting === b.reconnecting;
+    const sameList = (a: Member[], b: Member[]) => a.length === b.length && a.every((m, i) => sameMember(m, b[i]));
+    if (before === hostId && sameList(state.members, members) && sameList(state.knockers, knockers)) return;
     update({ members, knockers, hostId });
     if (before !== hostId) say(`host is now ${hostId === me.id ? "me" : tag(hostId)}`);
     if (presenceSeen && before && hostId && before !== hostId) {
@@ -1315,11 +1332,15 @@ export function createPartyRoom(deps: PartyDeps) {
     dismissExit() {
       if (!exit) return;
       exit = null;
-      emit();
+      emitExit();
     },
     subscribe(l: () => void) {
       listeners.add(l);
       return () => void listeners.delete(l);
+    },
+    subscribeExit(l: () => void) {
+      exitListeners.add(l);
+      return () => void exitListeners.delete(l);
     },
     expectedPosition,
     /** The room's position for this video, if the room is on it. */

@@ -50,29 +50,39 @@ fn is_bare_episode(t: &str) -> bool {
 /// `name` as a file name anywhere: no characters Windows, macOS or Linux refuse, no trailing dots
 /// or spaces, not a reserved device name, at most [`MAX_CHARS`] characters and [`MAX_BYTES`] bytes.
 pub fn safe_name(name: &str) -> String {
-    let mut out: String = name
-        .chars()
-        .map(|c| match c {
+    let mut out = String::with_capacity(name.len().min(MAX_BYTES));
+    let mut chars = 0usize;
+    let mut pending_space = false;
+    for c in name.chars() {
+        let mapped = match c {
             '<' | '>' | ':' | '"' | '/' | '\\' | '|' | '?' | '*' => ' ',
             c if c.is_control() => ' ',
             c => c,
-        })
-        .collect();
-    // One space where characters were taken out.
-    while out.contains("  ") {
-        out = out.replace("  ", " ");
+        };
+        if mapped == ' ' {
+            if !out.is_empty() {
+                pending_space = true;
+            }
+            continue;
+        }
+        // Leading whitespace other than ASCII space (e.g. Unicode whitespace) is trimmed at start.
+        if out.is_empty() && mapped.is_whitespace() {
+            continue;
+        }
+        let space_chars = usize::from(pending_space);
+        let need_bytes = space_chars + mapped.len_utf8();
+        if chars + space_chars + 1 > MAX_CHARS || out.len() + need_bytes > MAX_BYTES {
+            break;
+        }
+        if pending_space {
+            out.push(' ');
+            chars += 1;
+            pending_space = false;
+        }
+        out.push(mapped);
+        chars += 1;
     }
-    let mut bytes = 0;
-    let mut out: String = out
-        .trim()
-        .chars()
-        .take(MAX_CHARS)
-        .take_while(|c| {
-            bytes += c.len_utf8();
-            bytes <= MAX_BYTES
-        })
-        .collect();
-    while out.ends_with(['.', ' ']) {
+    while out.ends_with(|c: char| c == '.' || c.is_whitespace()) {
         out.pop();
     }
     const RESERVED: [&str; 24] = [

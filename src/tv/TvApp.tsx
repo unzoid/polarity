@@ -1,4 +1,4 @@
-import { memo, useCallback, useEffect, useRef, useState } from "react";
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type MutableRefObject } from "react";
 import "../styles/account.css";
 import "../styles/anime.css";
 import "../styles/detail.css";
@@ -35,6 +35,7 @@ import { TvDetail } from "./TvDetail";
 import { TvPerson } from "./TvPerson";
 import { TrailerHost } from "../components/Trailer";
 import { TvDiscover, TvHome, TvLibrary, TvSearch } from "./TvScreens";
+import { TvCardRatingsContext } from "./TvRails";
 import { TvCalendar } from "./TvCalendar";
 import { TvDownloads } from "./TvDownloads";
 import { TvSettings } from "./TvSettings";
@@ -249,43 +250,43 @@ export function TvApp() {
     };
   }, []);
 
+  const openMenu = useCallback(() => setMenuOpen(true), []);
+  const closeMenu = useCallback(() => setMenuOpen(false), []);
+  const ratingsConfig = useMemo<{ show: boolean; position: "poster" | "below" }>(
+    () => ({
+      show: settings?.showCardRatings ?? false,
+      position: settings?.cardRatingPosition === "below" ? "below" : "poster",
+    }),
+    [settings?.showCardRatings, settings?.cardRatingPosition],
+  );
+
   return (
     <div
       ref={appRef}
       className="app tv"
       data-player-leaving={leaving}
       data-cursor="hidden"
-      data-card-ratings={settings?.showCardRatings ?? false}
-      data-rating-position={settings?.cardRatingPosition ?? "poster"}
+      data-card-ratings={ratingsConfig.show}
+      data-rating-position={ratingsConfig.position}
       data-rating-colors={settings?.ratingColors ?? false}
     >
+      <TvCardRatingsContext.Provider value={ratingsConfig}>
       <main className="main tv-main" data-nav-scope>
-        {pages.map((entry) => {
-          const isTop = entry === topPage;
-          return (
-            <section
-              key={entry.key}
-              ref={(el) => {
-                if (el) pageEls.current.set(entry.key, el);
-                else pageEls.current.delete(entry.key);
-              }}
-              className={entry.route.name === "detail" ? "tv-page tv-page-pushed" : "tv-page"}
-              data-nav-memory
-              data-nav-home={(isTop && !playing) || undefined}
-              data-active={isTop && !playing}
-              data-under-player={(isTop && !!player) || undefined}
-              inert={!isTop || !!playing}
-            >
-              <PageActive.Provider value={isTop && !playing && !menuOpen && !cardMenuOpen}>
-                <ErrorBoundary where={`tv page ${entry.route.name}`} variant="tv">
-                  <TvScreen route={entry.route} />
-                </ErrorBoundary>
-              </PageActive.Provider>
-            </section>
-          );
-        })}
+        {pages.map((entry) => (
+          <TvPageSection
+            key={entry.key}
+            entryKey={entry.key}
+            route={entry.route}
+            isTop={entry === topPage}
+            playing={!!playing}
+            hasPlayer={!!player}
+            menuOpen={menuOpen}
+            cardMenuOpen={cardMenuOpen}
+            pageEls={pageEls}
+          />
+        ))}
         {/* Sections are for the top level; a title page is a place of its own. */}
-        {atRoot && <TvNav onMenu={() => setMenuOpen(true)} />}
+        {atRoot && <TvNav onMenu={openMenu} />}
         {!atRoot && !playing && !menuOpen && (
           <button
             className="tv-back"
@@ -302,7 +303,7 @@ export function TvApp() {
           </button>
         )}
         {!playing && <TvCardMenuHost />}
-        <TvMenu open={menuOpen} onClose={() => setMenuOpen(false)} />
+        <TvMenu open={menuOpen} onClose={closeMenu} />
         {joinPartyOpen && !playing && <TvJoinParty />}
         {partyMenuOpen && !playing && <TvPartyMenu />}
         {friendsOpen && !playing && <TvFriendsPanel />}
@@ -327,7 +328,57 @@ export function TvApp() {
         <LockedKeysToast tv />
         <HiddenTitleToast tv />
       </main>
+      </TvCardRatingsContext.Provider>
       <PlayerLayer player={player} leaving={leaving} />
     </div>
   );
 }
+
+/** Registers the page DOM node once on mount instead of via an inline ref callback that churns every TvApp render. */
+const TvPageSection = memo(function TvPageSection({
+  entryKey,
+  route,
+  isTop,
+  playing,
+  hasPlayer,
+  menuOpen,
+  cardMenuOpen,
+  pageEls,
+}: {
+  entryKey: number;
+  route: Route;
+  isTop: boolean;
+  playing: boolean;
+  hasPlayer: boolean;
+  menuOpen: boolean;
+  cardMenuOpen: boolean;
+  pageEls: MutableRefObject<Map<number, HTMLElement>>;
+}) {
+  const ref = useRef<HTMLElement>(null);
+  useLayoutEffect(() => {
+    const el = ref.current;
+    if (!el) return;
+    pageEls.current.set(entryKey, el);
+    return () => {
+      pageEls.current.delete(entryKey);
+    };
+  }, [entryKey, pageEls]);
+
+  return (
+    <section
+      ref={ref}
+      className={route.name === "detail" ? "tv-page tv-page-pushed" : "tv-page"}
+      data-nav-memory
+      data-nav-home={(isTop && !playing) || undefined}
+      data-active={isTop && !playing}
+      data-under-player={(isTop && hasPlayer) || undefined}
+      inert={!isTop || playing}
+    >
+      <PageActive.Provider value={isTop && !playing && !menuOpen && !cardMenuOpen}>
+        <ErrorBoundary where={`tv page ${route.name}`} variant="tv">
+          <TvScreen route={route} />
+        </ErrorBoundary>
+      </PageActive.Provider>
+    </section>
+  );
+});

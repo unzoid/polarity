@@ -1,5 +1,5 @@
-import { createResource, For, Show } from "solid-js";
-import CircleCheck from "lucide-solid/icons/circle-check";
+import { createResource, createSignal, For, onCleanup, onMount, Show } from "solid-js";
+import { CircleCheckIcon } from "./Icons";
 import type { ClosedIssue } from "../../server/app";
 import { reveal } from "../lib/reveal";
 import { GitHubButton, REPO_URL } from "./GitHub";
@@ -8,7 +8,7 @@ import { Smooth } from "./Smooth";
 
 async function fetchIssues(): Promise<ClosedIssue[]> {
   try {
-    const res = await fetch("/api/issues");
+    const res = await fetch("/api/issues", { signal: AbortSignal.timeout(5000) });
     return res.ok ? ((await res.json()) as ClosedIssue[]) : [];
   } catch {
     return [];
@@ -28,13 +28,28 @@ function ago(iso: string) {
 
 /**
  * Copy on the left; on the right, the latest fixed issues on a glass card over rays.
- * Until they load (or if GitHub is unavailable) the rays show the logo's star instead.
+ * Fetches `/api/issues` lazily once the section approaches the viewport.
  */
 export function OpenSource() {
-  const [issues] = createResource(fetchIssues);
+  let section!: HTMLElement;
+  const [shouldFetch, setShouldFetch] = createSignal(false);
+  const [issues] = createResource(shouldFetch, fetchIssues);
+
+  onMount(() => {
+    const io = new IntersectionObserver(
+      ([entry]) => {
+        if (!entry.isIntersecting) return;
+        setShouldFetch(true);
+        io.disconnect();
+      },
+      { rootMargin: "500px 0px" },
+    );
+    io.observe(section);
+    onCleanup(() => io.disconnect());
+  });
 
   return (
-    <section id="open-source" class="mx-auto mt-24 max-w-[1200px] px-2 sm:mt-32 sm:px-8">
+    <section ref={section} id="open-source" class="cv-auto mx-auto mt-24 max-w-[1200px] px-2 sm:mt-32 sm:px-8">
       <div ref={reveal} class="reveal">
         <Smooth radius={28} edge="var(--hair)" class="grid bg-tile lg:grid-cols-2">
           <div class="flex flex-col justify-center px-6 pt-10 pb-8 sm:p-12 lg:p-14">
@@ -55,7 +70,8 @@ export function OpenSource() {
           </div>
 
           <div class="p-2">
-            <Smooth radius={22} class="flex h-full min-h-[220px] items-center sm:min-h-[320px]">
+            {/* Fixed min-height prevents CLS when the 6-item list replaces the star fallback. */}
+            <Smooth radius={22} class="flex h-full min-h-[380px] items-center sm:min-h-[420px]">
               <Flutes shape="rays" count={28} origin={[0.5, 0.5]} drift={0.15} class="absolute inset-0" />
               <Show
                 when={issues()?.length}
@@ -85,7 +101,7 @@ export function OpenSource() {
                               href={issue.url}
                               class="flex gap-3 px-4 py-2.5 transition-colors duration-150 hover:bg-ink/5"
                             >
-                              <CircleCheck class="mt-0.5 size-4 shrink-0 text-icon" stroke-width={2} aria-hidden="true" />
+                              <CircleCheckIcon class="mt-0.5 size-4 shrink-0 text-icon" stroke-width={2} aria-hidden="true" />
                               <span class="min-w-0 flex-1">
                                 <span class="block truncate text-[0.9375rem] font-medium">{issue.title}</span>
                                 <span class="mt-1 flex flex-wrap items-center gap-1.5 text-xs text-faint">

@@ -247,6 +247,7 @@
   border-radius: var(--r-md);
   background: rgb(var(--ink) / 0.025);
   overflow: hidden;
+  contain: layout style;
 }
 .settings-card > * + * {
   box-shadow: inset 0 1px 0 rgb(var(--ink) / 0.07);
@@ -274,7 +275,7 @@
   font-size: 1.05rem;
 }
 .pad-binding-row {
-  transition: background-color 400ms var(--ease-std);
+  transition: background-color 180ms var(--ease-std);
 }
 .pad-binding-row[data-lit] {
   background: color-mix(in srgb, var(--accent) 22%, transparent);
@@ -380,34 +381,6 @@
   font-size: var(--fs-sm);
   color: var(--text-3);
 }
-/* Accent colour picker (Settings → Appearance). */
-.settings-swatches {
-  display: flex;
-  flex-wrap: wrap;
-  justify-content: flex-end;
-  gap: 0.5rem;
-}
-.settings-swatch {
-  width: 1.5rem;
-  height: 1.5rem;
-  padding: 0;
-  border: 0;
-  border-radius: var(--r-round);
-  background: var(--swatch);
-  cursor: pointer;
-  transition: transform var(--dur-press) var(--ease-out);
-}
-.settings-swatch:active {
-  transform: scale(0.92);
-}
-.settings-swatch[aria-checked="true"] {
-  box-shadow: 0 0 0 2px var(--surface-1), 0 0 0 4px var(--swatch);
-}
-.settings-swatch:focus-visible {
-  outline: 2px solid var(--focus);
-  outline-offset: 4px;
-}
-
 /* --- Appearance → Colour scheme (components/settings/AccentPicker.tsx). Each tile is .themed: it sets the
        colour inputs inline, so its little window is drawn from the same tokens as the app. */
 /* Three across, sharing the card's whole width (over .theme-grid's auto-fill columns). */
@@ -436,9 +409,7 @@
   aspect-ratio: 16 / 9;
   border-radius: 12px;
   overflow: hidden;
-  transition:
-    box-shadow var(--dur-fast) var(--ease-out),
-    transform var(--dur-press) var(--ease-out);
+  transition: transform var(--dur-press) var(--ease-out);
 }
 .scheme-split::after {
   content: "";
@@ -447,7 +418,6 @@
   border-radius: inherit;
   pointer-events: none;
   box-shadow: inset 0 0 0 1px rgb(var(--ink) / 0.1);
-  transition: box-shadow var(--dur-fast) var(--ease-out);
 }
 .scheme-split > .theme-thumb {
   grid-area: 1 / 1;
@@ -514,9 +484,7 @@
   outline: none;
 }
 .theme-tile .theme-thumb {
-  transition:
-    box-shadow var(--dur-fast) var(--ease-out),
-    transform var(--dur-press) var(--ease-out);
+  transition: transform var(--dur-press) var(--ease-out);
 }
 @media (hover: hover) and (pointer: fine) {
   .theme-tile:hover .theme-thumb {
@@ -1174,9 +1142,7 @@
   border-radius: var(--outer-r);
   font-size: var(--fs-xs);
   color: var(--text-3);
-  transition:
-    background-color var(--dur-fast) var(--ease-std),
-    box-shadow var(--dur-fast) var(--ease-std);
+  transition: background-color var(--dur-fast) var(--ease-std);
 }
 @media (hover: hover) and (pointer: fine) {
   button.shortcut-combo:hover {
@@ -1488,23 +1454,6 @@
   flex-direction: column;
   padding: 0 var(--gutter) 0.5rem var(--content-start);
 }
-/* A title's downloads: its logo as the heading (the name when there's none),
-   then its rows across the full width. */
-.download-group-head {
-  display: flex;
-  flex-direction: column;
-  align-items: flex-start;
-  gap: 0.5rem;
-  padding-bottom: 0.875rem;
-}
-.download-group-logo {
-  width: auto;
-  max-width: min(320px, 60%);
-  max-height: 3.75rem;
-  object-fit: contain;
-  object-position: left bottom;
-  filter: drop-shadow(0 2px 12px var(--scrim-1));
-}
 /* Leaving (a delete): the row or title folds shut - its height through a
    1fr → 0fr grid row, so what's below slides up - while it fades and sinks
    a touch. Quick and ease-out: the system confirming, not a show. */
@@ -1512,9 +1461,15 @@
 .download-group {
   display: grid;
   grid-template-rows: 1fr;
+  contain: layout style;
   transition:
     grid-template-rows var(--dur-base) var(--ease-out),
     opacity var(--dur-fast) var(--ease-out);
+}
+:root[data-engine="chromium"] .download-group {
+  content-visibility: auto;
+  contain-intrinsic-size: auto 12rem;
+  overflow-clip-margin: 12px;
 }
 .download-row-fold,
 .download-group-fold {
@@ -1548,15 +1503,6 @@
     transition: none;
     transform: none !important;
   }
-}
-.download-group-title {
-  margin: 0 0 0.25rem;
-  font-size: 1.375rem;
-  font-weight: 700;
-  letter-spacing: -0.015em;
-}
-.download-group-head p {
-  margin: 0;
 }
 .download-rows {
   margin: 0;
@@ -2250,7 +2196,7 @@
   width: 100%;
   height: 100%;
   object-fit: cover;
-  filter: blur(22px) saturate(1.5);
+  filter: blur(14px) saturate(1.4);
   transform: scale(1.25);
 }
 /* Darken the wash so the fan and the label sit on it cleanly. */
@@ -2451,9 +2397,7 @@
   -webkit-user-select: text;
   user-select: text;
   text-overflow: ellipsis;
-  transition:
-    background-color var(--dur-fast) var(--ease-std),
-    box-shadow var(--dur-fast) var(--ease-std);
+  transition: background-color var(--dur-fast) var(--ease-std);
 }
 @media (hover: hover) and (pointer: fine) {
   .playlist-name-input:hover {
@@ -2503,13 +2447,12 @@
   place-items: center;
 }
 .btn-glyph {
-  animation: btn-glyph-in 280ms var(--ease-out);
+  animation: btn-glyph-in 200ms var(--ease-out);
 }
 @keyframes btn-glyph-in {
   from {
     opacity: 0;
     transform: scale(0.8);
-    filter: blur(2px);
   }
 }
 @media (prefers-reduced-motion: reduce) {
@@ -2773,7 +2716,6 @@ span.settings-credit-name {
   transition:
     background-color var(--dur-fast) var(--ease-std),
     color var(--dur-fast) var(--ease-std),
-    box-shadow var(--dur-fast) var(--ease-std),
     transform var(--dur-press) var(--ease-out);
 }
 @media (hover: hover) and (pointer: fine) {
@@ -2914,7 +2856,7 @@ span.settings-credit-name {
   height: 100%;
   object-fit: cover;
   object-position: center 22%;
-  transition: transform 600ms var(--ease-out);
+  transition: transform 320ms var(--ease-out);
 }
 @media (hover: hover) and (pointer: fine) {
   .discover-spotlight:hover .discover-spotlight-bg {

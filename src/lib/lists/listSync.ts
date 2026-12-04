@@ -1,6 +1,6 @@
 import { playContext, type ListEpisode } from "../anime/playContext";
 import { storeLocal } from "../errors";
-import { isRecord, num, storedJson } from "../parse";
+import { isRecord, num } from "../parse";
 import { readEntry } from "./anilistList";
 import type { Caller, ListEntry } from "./entry";
 import { getLink, LIST_SERVICES, type Link, type ListService } from "./linkStore";
@@ -77,9 +77,29 @@ function readSeen(v: unknown): Seen {
   return { at: num(v.at) ?? 0, entries };
 }
 
+const seenCache = new WeakMap<Pick<Storage, "getItem">, Map<string, { raw: string | null; parsed: Seen }>>();
+
+function readSeenCached(storage: Pick<Storage, "getItem">, key: string): Seen {
+  const raw = storage.getItem(key);
+  let byKey = seenCache.get(storage);
+  const hit = byKey?.get(key);
+  if (hit && hit.raw === raw) return hit.parsed;
+  let parsed: Seen = { at: 0, entries: {} };
+  if (raw != null) {
+    try {
+      parsed = readSeen(JSON.parse(raw));
+    } catch {
+      parsed = { at: 0, entries: {} };
+    }
+  }
+  if (!byKey) seenCache.set(storage, (byKey = new Map()));
+  byKey.set(key, { raw, parsed });
+  return parsed;
+}
+
 /** What this device last saw of the profile's entry for `mediaId` (the service's id) on `service`, if anything. */
 export function seenEntry(service: ListService, mediaId: number, of: string | null = space): ListEntry | undefined {
-  return readSeen(storedJson(use().storage, entriesKey(service, of))).entries[mediaId];
+  return readSeenCached(use().storage, entriesKey(service, of)).entries[mediaId];
 }
 
 /** Hear when entries seen on a service change, or the profile they are read for does; returns the function that stops listening. */
@@ -101,10 +121,11 @@ export function forgetListEntries(service: ListService, of: string | null) {
 export function keepEntry(service: ListService, of: string | null, entry: ListEntry | null, mediaId = entry?.mediaId) {
   if (mediaId === undefined) return;
   const d = use();
-  const seen = readSeen(storedJson(d.storage, entriesKey(service, of)));
-  if (entry) seen.entries[mediaId] = entry;
-  else delete seen.entries[mediaId];
-  storeLocal(entriesKey(service, of), JSON.stringify(seen), d.storage);
+  const prev = readSeenCached(d.storage, entriesKey(service, of));
+  const nextEntries = { ...prev.entries };
+  if (entry) nextEntries[mediaId] = entry;
+  else delete nextEntries[mediaId];
+  storeLocal(entriesKey(service, of), JSON.stringify({ at: prev.at, entries: nextEntries }), d.storage);
   listeners.forEach((l) => l());
 }
 
@@ -154,15 +175,16 @@ async function round(service: ListService, of: string | null, look: boolean) {
 }
 
 async function lookAtChanges(service: ListService, of: string | null, link: Link, d: ListSyncDeps) {
-  const seen = readSeen(storedJson(d.storage, entriesKey(service, of)));
-  const changed = await d.changedSince(service, link.userId, seen.at, { token: link.token });
+  const prev = readSeenCached(d.storage, entriesKey(service, of));
+  const changed = await d.changedSince(service, link.userId, prev.at, { token: link.token });
   if (of !== space || !changed.length) return;
-  for (const e of changed) seen.entries[e.mediaId] = e;
-  seen.at = Math.max(seen.at, ...changed.map((e) => e.updatedAt));
-  const kept = Object.values(seen.entries)
+  const nextEntries = { ...prev.entries };
+  for (const e of changed) nextEntries[e.mediaId] = e;
+  const nextAt = Math.max(prev.at, ...changed.map((e) => e.updatedAt));
+  const kept = Object.values(nextEntries)
     .sort((a, b) => b.updatedAt - a.updatedAt)
     .slice(0, SEEN_MAX);
-  storeLocal(entriesKey(service, of), JSON.stringify({ at: seen.at, entries: Object.fromEntries(kept.map((e) => [e.mediaId, e])) }), d.storage);
+  storeLocal(entriesKey(service, of), JSON.stringify({ at: nextAt, entries: Object.fromEntries(kept.map((e) => [e.mediaId, e])) }), d.storage);
   listeners.forEach((l) => l());
 }
 

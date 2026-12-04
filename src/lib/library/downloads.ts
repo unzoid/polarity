@@ -1,7 +1,7 @@
 import { call } from "../platform/bridge";
 import { isDesktop } from "../platform/device";
 import { useQuery } from "@tanstack/react-query";
-import { useSyncExternalStore } from "react";
+import { useCallback, useSyncExternalStore } from "react";
 import { queryClient } from "../net/queries";
 import { errorMessage } from "../errors";
 import type { ContentType, MetaPreview, RankedStream, Stream, Video } from "../types";
@@ -41,14 +41,33 @@ export interface Download {
 
 const downloadsKey = ["downloads"] as const;
 
+const downloadsQueryOptions = {
+  queryKey: downloadsKey,
+  queryFn: () => call<Download[]>("downloads_list"),
+  // Poll only while a transfer is running.
+  refetchInterval: (q: { state: { data?: Download[] } }) => (q.state.data?.some((d) => d.state === "downloading") ? 1000 : false),
+  staleTime: Infinity,
+};
+
+const downloadsIndexCache = new WeakMap<Download[], Map<string, Download>>();
+function downloadById(list: Download[] | undefined, id: string): Download | undefined {
+  if (!list || list.length === 0) return undefined;
+  let map = downloadsIndexCache.get(list);
+  if (!map) {
+    map = new Map();
+    for (let i = 0; i < list.length; i++) map.set(list[i].id, list[i]);
+    downloadsIndexCache.set(list, map);
+  }
+  return map.get(id);
+}
+
 export function useDownloads() {
-  return useQuery({
-    queryKey: downloadsKey,
-    queryFn: () => call<Download[]>("downloads_list"),
-    // Poll only while a transfer is running.
-    refetchInterval: (q) => (q.state.data?.some((d) => d.state === "downloading") ? 1000 : false),
-    staleTime: Infinity,
-  });
+  return useQuery(downloadsQueryOptions);
+}
+
+/** Subscribe to a derived slice of downloads so unrelated 1 Hz progress ticks don't re-render. */
+export function useDownloadsSelect<T>(select: (data: Download[]) => T, enabled = true) {
+  return useQuery({ ...downloadsQueryOptions, select, enabled });
 }
 
 /** Where new downloads go and how much room is left there (`free` null when the system won't say: the page leaves it out). */
@@ -70,20 +89,49 @@ const refresh = () => queryClient.invalidateQueries({ queryKey: downloadsKey });
 
 type Pending = { kind: "finding" } | { kind: "error"; message: string };
 const pending = new Map<string, Pending>();
-const listeners = new Set<() => void>();
-const emit = () => listeners.forEach((l) => l());
+const pendingListeners = new Map<string, Set<() => void>>();
+const leavingListeners = new Map<string, Set<() => void>>();
+const allLeavingListeners = new Set<() => void>();
+const noopUnsub = () => {};
+
+function subscribeKey(map: Map<string, Set<() => void>>, id: string, l: () => void) {
+  let set = map.get(id);
+  if (!set) {
+    set = new Set();
+    map.set(id, set);
+  }
+  set.add(l);
+  return () => {
+    set.delete(l);
+    if (set.size === 0) map.delete(id);
+  };
+}
+
+function emitKey(map: Map<string, Set<() => void>>, id: string) {
+  const set = map.get(id);
+  if (set) set.forEach((l) => l());
+}
+
 const setPending = (id: string, p: Pending | null) => {
   if (p) pending.set(id, p);
   else pending.delete(id);
-  emit();
+  emitKey(pendingListeners, id);
 };
-const subscribe = (l: () => void) => (listeners.add(l), () => listeners.delete(l));
 
-/** Where one video stands: its download record, or that it's being started, or why that failed. */
+/**
+ * Where one video stands: its download record, or that it's being started, or why that failed.
+ * Uses a granular React Query `select` (with structural sharing) and per-id external store
+ * subscription so 1 Hz progress polls on an active download don't re-render every other row.
+ */
 export function useDownload(videoId: string | undefined) {
-  const { data } = useDownloads();
-  const p = useSyncExternalStore(subscribe, () => (videoId ? pending.get(videoId) : undefined));
-  return { download: videoId ? data?.find((d) => d.id === videoId) : undefined, pending: p };
+  const select = useCallback((list: Download[]) => (videoId ? downloadById(list, videoId) : undefined), [videoId]);
+  const { data: download } = useQuery({ ...downloadsQueryOptions, select, enabled: !!videoId });
+  const subscribePending = useCallback(
+    (l: () => void) => (videoId ? subscribeKey(pendingListeners, videoId, l) : noopUnsub),
+    [videoId],
+  );
+  const p = useSyncExternalStore(subscribePending, () => (videoId ? pending.get(videoId) : undefined));
+  return { download, pending: p };
 }
 
 /** A source the backend can copy as a file: a link. */
@@ -163,28 +211,41 @@ export async function resumeDownload(id: string) {
 /** How long the exit takes; matches `.download-row[data-leaving]` in screens.css. */
 const LEAVE_MS = 220;
 const leaving = new Set<string>();
+const subscribeAllLeaving = (l: () => void) => {
+  allLeavingListeners.add(l);
+  return () => allLeavingListeners.delete(l);
+};
+function emitLeaving(id: string) {
+  emitKey(leavingListeners, id);
+  allLeavingListeners.forEach((l) => l());
+}
+function emitLeavingMany(ids: string[]) {
+  for (let i = 0; i < ids.length; i++) emitKey(leavingListeners, ids[i]);
+  allLeavingListeners.forEach((l) => l());
+}
 
 /** True while `id`'s row is playing its exit. */
 export function useLeaving(id: string) {
-  return useSyncExternalStore(subscribe, () => leaving.has(id));
+  const sub = useCallback((l: () => void) => subscribeKey(leavingListeners, id, l), [id]);
+  return useSyncExternalStore(sub, () => leaving.has(id));
 }
 
 /** True while every one of `ids` is leaving (a title's last rows going: the title goes too). */
 export function useAllLeaving(ids: string[]) {
-  return useSyncExternalStore(subscribe, () => ids.length > 0 && ids.every((id) => leaving.has(id)));
+  return useSyncExternalStore(subscribeAllLeaving, () => ids.length > 0 && ids.every((id) => leaving.has(id)));
 }
 
 export async function removeDownload(id: string) {
   setPending(id, null);
   leaving.add(id);
-  emit();
+  emitLeaving(id);
   await new Promise((r) => setTimeout(r, LEAVE_MS));
   try {
     await call("download_remove", { id });
     await refresh();
   } finally {
     leaving.delete(id);
-    emit();
+    emitLeaving(id);
   }
 }
 
@@ -195,14 +256,14 @@ export async function removeDownloads(ids: string[]) {
     setPending(id, null);
     leaving.add(id);
   }
-  emit();
+  emitLeavingMany(ids);
   await new Promise((r) => setTimeout(r, LEAVE_MS));
   try {
     for (const id of ids) await call("download_remove", { id });
   } finally {
     await refresh();
     for (const id of ids) leaving.delete(id);
-    emit();
+    emitLeavingMany(ids);
   }
 }
 
@@ -226,6 +287,6 @@ export const localStream = (d: Download): Stream => ({ url: d.file, title: d.qua
 
 /** The file to play for `videoId` when it's downloaded and complete; a title's Play picks it before any add-on. */
 export function downloadedStream(downloads: Download[] | undefined, videoId: string): Stream | undefined {
-  const d = downloads?.find((x) => x.id === videoId && x.state === "done");
-  return d && localStream(d);
+  const d = downloadById(downloads, videoId);
+  return d && d.state === "done" ? localStream(d) : undefined;
 }

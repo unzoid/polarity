@@ -26,6 +26,8 @@ interface Target {
 }
 
 let current: Target | null = null;
+let openRail: HTMLElement | null = null;
+let openRails: HTMLElement | null = null;
 let opened = 0;
 const listeners = new Set<() => void>();
 const notify = () => listeners.forEach((l) => l());
@@ -42,8 +44,13 @@ let ignoreUntil = 0;
 
 export function openCardMenu(target: Omit<Target, "key">) {
   if (current || performance.now() < ignoreUntil) return;
-  // The card stays lifted while the menu is up, so you can see what it's for.
+  // The card stays lifted while the menu is up, so you can see what it's for; mark rail/rails for O(1) CSS (no :has()).
+  // Save the rail/rails refs so closeCardMenu still cleans them up even if a destructive action unmounts `anchor`.
   target.anchor.dataset.menuOpen = "true";
+  openRail = target.anchor.closest<HTMLElement>(".tv-rail");
+  openRails = target.anchor.closest<HTMLElement>(".tv-rails");
+  openRail?.setAttribute("data-menu-rail", "true");
+  openRails?.setAttribute("data-menu-rails", "true");
   current = { ...target, key: ++opened };
   playSound("select");
   notify();
@@ -54,6 +61,10 @@ function closeCardMenu({ restore = true } = {}) {
   if (!current) return;
   const { anchor } = current;
   delete anchor.dataset.menuOpen;
+  openRail?.removeAttribute("data-menu-rail");
+  openRails?.removeAttribute("data-menu-rails");
+  openRail = null;
+  openRails = null;
   current = null;
   notify();
   if (restore) {
@@ -203,11 +214,12 @@ function CardMenu({ target, onLayer }: { target: Target; onLayer: (l: Layer) => 
       const right = card.right - box.left + GAP;
       const side = right + w <= box.width - EDGE ? "right" : "left";
       const left = side === "right" ? right : card.left - box.left - GAP - w;
-      setPlace({
+      const next = {
         left: Math.max(EDGE, Math.min(left, box.width - w - EDGE)),
         top: Math.max(EDGE, Math.min(card.top - box.top, box.height - h - EDGE)),
-        side,
-      });
+        side: side as "left" | "right",
+      };
+      setPlace((prev) => (prev && prev.left === next.left && prev.top === next.top && prev.side === next.side ? prev : next));
     };
     measure();
     // Rows come and go as the title's details arrive.

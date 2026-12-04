@@ -230,31 +230,50 @@ html[data-os="mac"]:not([data-fullscreen]) .dk-pl-sheet[data-side="top"] {
   color: #000;
 }
 
-/* Compact top-right volume control: slim inline slider revealed smoothly on hover/focus */
+/* Compact top-right volume control: slim floating slider revealed smoothly on hover/focus without reflowing top bar */
 .dk-pl-vol {
   position: relative;
   display: flex;
   align-items: center;
 }
 .dk-pl-vol-pop {
+  position: absolute;
+  right: 100%;
+  top: 50%;
+  z-index: 2;
   display: flex;
   align-items: center;
-  width: 0;
-  overflow: hidden;
+  height: calc(34 * var(--pl-pt));
+  padding: 0 calc(10 * var(--pl-pt));
+  margin-right: calc(2 * var(--pl-pt));
+  border-radius: 999px;
+  background: rgb(22 22 22 / 0.92);
+  box-shadow: 0 6px 20px rgb(0 0 0 / 0.5);
   opacity: 0;
-  padding: 0;
-  transition: width 200ms cubic-bezier(0.22, 1, 0.36, 1), opacity 160ms var(--ease-out), padding 200ms ease;
+  pointer-events: none;
+  transform: translateY(-50%) scaleX(0.86);
+  transform-origin: right center;
+  transition: transform 180ms cubic-bezier(0.22, 1, 0.36, 1), opacity 150ms var(--ease-out);
+}
+/* Invisible hover bridge so moving the pointer from the icon into the slider never drops :hover. */
+.dk-pl-vol-pop::after {
+  content: "";
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 100%;
+  width: calc(8 * var(--pl-pt));
 }
 .dk-pl-vol:focus-within .dk-pl-vol-pop {
-  width: calc(92 * var(--pl-pt));
   opacity: 1;
-  padding: 0 calc(8 * var(--pl-pt)) 0 calc(4 * var(--pl-pt));
+  pointer-events: auto;
+  transform: translateY(-50%) scaleX(1);
 }
 @media (hover: hover) and (pointer: fine) {
   .dk-pl-vol:hover .dk-pl-vol-pop {
-    width: calc(92 * var(--pl-pt));
     opacity: 1;
-    padding: 0 calc(8 * var(--pl-pt)) 0 calc(4 * var(--pl-pt));
+    pointer-events: auto;
+    transform: translateY(-50%) scaleX(1);
   }
 }
 .dk-pl-vol-pop input[type="range"] {
@@ -330,6 +349,8 @@ html[data-os="mac"]:not([data-fullscreen]) .dk-pl-sheet[data-side="top"] {
   left: 0;
   right: 0;
   bottom: 0;
+  height: 100%;
+  transform-origin: bottom center;
   border-radius: 999px;
   background: #fff;
 }
@@ -535,7 +556,8 @@ html[data-os="mac"]:not([data-fullscreen]) .dk-pl-sheet[data-side="top"] {
 
 /* Sheet materials: a flat neutral grey with only a faint trace of the picture through it, so a warm or
    colourful frame never tints the panel. Over black the speed sheet reads #202020 and the audio &
-   subtitles sheet and side drawers #141414; the picture adds about a fifth and a tenth of itself respectively. */
+   subtitles sheet and side drawers #141414; the picture adds about a fifth and a tenth of itself respectively.
+   No backdrop-filter or CSS blur here: VideoBackdrop blurs once in its tiny canvas and the GPU upscales it. */
 .dk-pl-sheet {
   --dk-pl-veil: rgb(40 40 40 / 0.8);
   position: relative;
@@ -543,14 +565,11 @@ html[data-os="mac"]:not([data-fullscreen]) .dk-pl-sheet[data-side="top"] {
   display: flex;
   flex-direction: column;
   background: var(--dk-pl-surface);
-  -webkit-backdrop-filter: blur(24px);
-  backdrop-filter: blur(24px);
   color: #fff;
   overflow: hidden;
-  transition: transform 260ms cubic-bezier(0.22, 1, 0.36, 1), opacity 200ms var(--ease-out);
+  transition: transform 240ms cubic-bezier(0.22, 1, 0.36, 1), opacity 180ms var(--ease-out);
 }
-/* Smooth neutral frosted video copy (VideoBackdrop): keep full 8-bit tonal range on the canvas
-   so darkening via ::before + subtle dither grain avoids dark-grey color banding. */
+/* Smooth neutral frosted video copy (VideoBackdrop): blurred once in the thumbnail canvas and GPU-upscaled. */
 .dk-pl-frost {
   position: absolute;
   inset: 0;
@@ -558,31 +577,21 @@ html[data-os="mac"]:not([data-fullscreen]) .dk-pl-sheet[data-side="top"] {
   width: 100%;
   height: 100%;
   transform: scale(1.12);
-  filter: blur(28px);
   opacity: 0;
-  transition: opacity 260ms var(--ease-std);
+  transition: opacity 220ms var(--ease-std);
   pointer-events: none;
 }
 .dk-pl-frost[data-ready] {
   opacity: 1;
 }
-/* Flat neutral veil over the frosted copy + fine dither grain to eliminate 8-bit banding. */
-.dk-pl-sheet::before,
-.dk-pl-sheet::after {
+/* Flat neutral veil over the frosted copy. */
+.dk-pl-sheet::before {
   content: "";
   position: absolute;
   inset: 0;
   z-index: -1;
   pointer-events: none;
-}
-.dk-pl-sheet::before {
   background: var(--dk-pl-veil);
-}
-.dk-pl-sheet::after {
-  opacity: 0.075;
-  mix-blend-mode: soft-light;
-  background-image: url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='180' height='180'><filter id='n'><feTurbulence type='fractalNoise' baseFrequency='0.85' numOctaves='2' stitchTiles='stitch'/><feColorMatrix values='0 0 0 0 1  0 0 0 0 1  0 0 0 0 1  0 0 0 0.85 0'/></filter><rect width='100%' height='100%' filter='url(%23n)'/></svg>");
-  background-size: 180px 180px;
 }
 @media (prefers-reduced-transparency: reduce) {
   .dk-pl-frost {
@@ -590,8 +599,6 @@ html[data-os="mac"]:not([data-fullscreen]) .dk-pl-sheet[data-side="top"] {
   }
   .dk-pl-sheet {
     background: #161618;
-    -webkit-backdrop-filter: none;
-    backdrop-filter: none;
   }
 }
 .dk-pl-sheet-layer[data-instant] .dk-pl-sheet {
@@ -675,10 +682,9 @@ html[data-os="mac"]:not([data-fullscreen]) .dk-pl-sheet[data-side="top"] {
 }
 .dk-pl-speed-rider {
   position: absolute;
-  top: 50%;
-  transform: translate(-50%, -50%);
+  inset: 0;
   pointer-events: none;
-  transition: left 180ms cubic-bezier(0.22, 1, 0.36, 1);
+  transition: transform 180ms cubic-bezier(0.22, 1, 0.36, 1);
 }
 .dk-pl-speed-track[data-drag] .dk-pl-speed-rider {
   transition-duration: 50ms;
@@ -686,6 +692,10 @@ html[data-os="mac"]:not([data-fullscreen]) .dk-pl-sheet[data-side="top"] {
 /* The thumb is an SVG path (DeskPlayerSheets: THUMB_PATH): its squarer-than-elliptical ends can't be drawn
    with border-radius. The shadow follows the path through drop-shadow; the focus ring is a wide stroke under the fill. */
 .dk-pl-speed-thumb {
+  position: absolute;
+  left: 0;
+  top: 50%;
+  transform: translate(-50%, -50%);
   display: block;
   width: calc(29 * var(--pl-pt));
   height: calc(19 * var(--pl-pt));
@@ -704,7 +714,7 @@ html[data-os="mac"]:not([data-fullscreen]) .dk-pl-sheet[data-side="top"] {
   opacity: 0;
 }
 .dk-pl-speed-track[data-drag] .dk-pl-speed-thumb {
-  transform: scale(1.06);
+  transform: translate(-50%, -50%) scale(1.06);
 }
 .dk-pl-speed-track:focus-visible .dk-pl-speed-thumb-ring {
   opacity: 1;
@@ -763,7 +773,7 @@ html[data-os="mac"]:not([data-fullscreen]) .dk-pl-sheet[data-side="top"] {
   --dk-pl-veil: rgb(22 22 22 / 0.91);
   background: rgb(20 20 20 / 0.96);
   box-shadow: 0 20px 54px rgb(0 0 0 / 0.45);
-  transition: transform 240ms cubic-bezier(0.22, 1, 0.36, 1), height 240ms cubic-bezier(0.22, 1, 0.36, 1), opacity 180ms var(--ease-out);
+  transition: transform 220ms cubic-bezier(0.22, 1, 0.36, 1), opacity 180ms var(--ease-out);
   @starting-style {
     transform: translateY(-28px);
     opacity: 0;
@@ -798,27 +808,25 @@ html[data-os="mac"]:not([data-fullscreen]) .dk-pl-sheet[data-side="top"] {
   grid-template-columns: minmax(0, 1fr);
   gap: 0;
 }
-/* Directional transition when stepping into/out of Style or Sound */
+/* Directional transition when stepping into/out of Style or Sound (compositor-only, zero blur) */
 .dk-pl-tracks[data-turn="in"],
 .dk-pl-pane[data-turn="in"] {
-  animation: dk-pl-turn-in 260ms cubic-bezier(0.22, 1, 0.36, 1);
+  animation: dk-pl-turn-in 200ms cubic-bezier(0.22, 1, 0.36, 1);
 }
 .dk-pl-tracks[data-turn="back"],
 .dk-pl-pane[data-turn="back"] {
-  animation: dk-pl-turn-back 260ms cubic-bezier(0.22, 1, 0.36, 1);
+  animation: dk-pl-turn-back 200ms cubic-bezier(0.22, 1, 0.36, 1);
 }
 @keyframes dk-pl-turn-in {
   from {
     opacity: 0;
-    transform: translateX(26px);
-    filter: blur(2.5px);
+    transform: translateX(20px);
   }
 }
 @keyframes dk-pl-turn-back {
   from {
     opacity: 0;
-    transform: translateX(-26px);
-    filter: blur(2.5px);
+    transform: translateX(-20px);
   }
 }
 @keyframes dk-pl-turn-fade {
@@ -905,6 +913,7 @@ html[data-os="mac"]:not([data-fullscreen]) .dk-pl-sheet[data-side="top"] {
   background: transparent;
   color: rgb(255 255 255 / 0.72);
   text-align: left;
+  contain: layout style;
   transition: color 120ms ease, background-color 120ms ease;
 }
 @media (hover: hover) and (pointer: fine) {
@@ -1267,6 +1276,13 @@ button.dk-pl-season-pill:has(> svg:last-child) {
 .dk-pl-ep-item {
   display: flex;
   flex-direction: column;
+  contain: layout style;
+}
+@supports (content-visibility: auto) {
+  .dk-pl-ep-item {
+    content-visibility: auto;
+    contain-intrinsic-size: auto 156px;
+  }
 }
 .dk-pl-ep-top {
   display: flex;
@@ -1455,7 +1471,14 @@ button.dk-pl-season-pill:has(> svg:last-child) {
   align-items: center;
   border-radius: calc(10 * var(--pl-pt));
   margin-bottom: calc(2 * var(--pl-pt));
+  contain: layout style;
   transition: background-color 130ms ease;
+}
+@supports (content-visibility: auto) {
+  .dk-pl-src-wrap {
+    content-visibility: auto;
+    contain-intrinsic-size: auto 56px;
+  }
 }
 @media (hover: hover) and (pointer: fine) {
   .dk-pl-src-wrap:hover {

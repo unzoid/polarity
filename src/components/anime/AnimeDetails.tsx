@@ -1,6 +1,6 @@
 import { type Anime, cleanDescription, FORMAT_LABEL, fuzzyDate, SEASON_LABEL, SOURCE_LABEL, STATUS_LABEL, useAnimeTitle } from "../../lib/anime";
 import { api } from "../../lib/api";
-import { setPrefs, usePrefs } from "../../lib/settings";
+import { setPrefs, usePref } from "../../lib/settings";
 import { DetailsColumns, DetailsLinks, DetailsSection } from "../title/TitleDetails";
 import { Badge, Chip } from "../ui/Chip";
 
@@ -10,13 +10,13 @@ import { Badge, Chip } from "../ui/Chip";
  * with the facts beside them.
  */
 export function AnimeDetails({ anime }: { anime: Anime }) {
-  const prefs = usePrefs();
+  const animeSpoilerTags = usePref("animeSpoilerTags");
   const title = useAnimeTitle();
   const paragraphs = cleanDescription(anime.description);
   const studios = anime.studios.edges.filter((e) => e.node.isAnimationStudio).map((e) => e.node.name);
   const producers = anime.studios.edges.filter((e) => !e.node.isAnimationStudio).map((e) => e.node.name);
   const spoilers = anime.tags.filter((t) => t.isMediaSpoiler || t.isGeneralSpoiler).length;
-  const tags = anime.tags.filter((t) => prefs.animeSpoilerTags || !(t.isMediaSpoiler || t.isGeneralSpoiler));
+  const tags = anime.tags.filter((t) => animeSpoilerTags || !(t.isMediaSpoiler || t.isGeneralSpoiler));
   const streaming = anime.externalLinks.filter((l) => l.type === "STREAMING");
   const rankings = anime.rankings.filter((r) => r.rank <= 100).slice(0, 4);
   const aired = [fuzzyDate(anime.startDate), anime.status === "RELEASING" ? "now" : fuzzyDate(anime.endDate)].filter(Boolean);
@@ -74,8 +74,8 @@ export function AnimeDetails({ anime }: { anime: Anime }) {
                     </Badge>
                   ))}
                   {spoilers > 0 && (
-                    <button className="settings-link anime-spoilers" onClick={() => setPrefs({ animeSpoilerTags: !prefs.animeSpoilerTags })}>
-                      {prefs.animeSpoilerTags ? "Hide spoiler tags" : `Show ${spoilers} spoiler tag${spoilers === 1 ? "" : "s"}`}
+                    <button className="settings-link anime-spoilers" onClick={() => setPrefs({ animeSpoilerTags: !animeSpoilerTags })}>
+                      {animeSpoilerTags ? "Hide spoiler tags" : `Show ${spoilers} spoiler tag${spoilers === 1 ? "" : "s"}`}
                     </button>
                   )}
                 </div>

@@ -273,9 +273,101 @@ export interface SearchResults {
   people?: PersonHit[];
 }
 
+export interface SmartPivot {
+  anchorId: string;
+  anchorTitle?: string | null;
+  modifier: string;
+}
+
+export interface SmartSearchRequest {
+  query: string;
+  limit?: number;
+  excludeSignals?: string[];
+  allowAnime?: boolean;
+  certMax?: number | null;
+  hideUnrated?: boolean;
+  pivot?: SmartPivot | null;
+}
+
+export type SmartIntent =
+  | { kind: "exactTitle"; anchorId: string; anchorTitle: string }
+  | { kind: "fuzzyTitle"; anchorId: string; correctedTitle: string }
+  | { kind: "person"; name: string }
+  | { kind: "pivotLike"; anchorId: string; anchorTitle: string }
+  | { kind: "filterBrowse" }
+  | { kind: "semanticVibe" };
+
 export interface SmartSignal {
-  kind: "tone" | "exclude" | "era" | "country" | "quality" | "media" | "runtime" | "genre" | string;
+  id: string;
+  kind: "tone" | "exclude" | "era" | "country" | "quality" | "media" | "runtime" | "genre" | "entity" | "pivot" | string;
   label: string;
+  removable: boolean;
+  hardFilter: boolean;
+}
+
+export interface SmartRelaxation {
+  dropSignalId: string;
+  label: string;
+  hitCount: number;
+}
+
+export interface SmartHit {
+  id: string;
+  tmdbId?: number | null;
+  anilistId?: number | null;
+  title: string;
+  mediaType: "movie" | "series" | "anime" | string;
+  isMovie: boolean;
+  year: number;
+  runtime: number;
+  country: string;
+  genres: string[];
+  acclaim: number;
+  notability: number;
+  certBucket: number;
+  score: number;
+  exactTitle: boolean;
+  matchReasons: string[];
+  whyTags: string[];
+}
+
+export interface SmartSearchItemV2 {
+  preview: MetaPreview;
+  hit: SmartHit;
+}
+
+export interface SmartSearchResponseV2 {
+  query: string;
+  intent: SmartIntent;
+  confidence: number;
+  shouldFetchLiveText: boolean;
+  mode: "exact" | "fuzzy" | "semantic" | string;
+  correctedTitle?: string | null;
+  signals: SmartSignal[];
+  relaxations: SmartRelaxation[];
+  disambiguationQuery?: string | null;
+  disambiguationLabel?: string | null;
+  hits: SmartSearchItemV2[];
+  neighbors: SmartSearchItemV2[];
+  elapsedMs: number;
+}
+
+export interface HydrateRequestItem {
+  id: string;
+  mediaType: string;
+  tmdbId?: number | null;
+  anilistId?: number | null;
+}
+
+export interface HydratedMeta {
+  id: string;
+  poster?: string | null;
+  background?: string | null;
+  logo?: string | null;
+  imdbRating?: string | null;
+  certification?: string | null;
+  runtime?: number | null;
+  description?: string | null;
 }
 
 export interface SmartSearchItem {

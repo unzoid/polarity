@@ -251,15 +251,15 @@ pub struct RemotePlaylist {
 }
 
 pub fn encode_playlist_items(items: &[PlaylistRef]) -> Vec<u8> {
-    let mut out = vec![VERSION];
+    let mut out = Vec::with_capacity(1 + items.len() * 6);
+    out.push(VERSION);
     for item in items {
         let series = if item.ty == "series" { PLAYLIST_SERIES } else { 0 };
         if let Some(num) = item.id.strip_prefix("tt").and_then(|digits| {
-            if !digits.is_empty() && digits.len() <= 15 && digits.bytes().all(|b| b.is_ascii_digit()) {
-                let n: u64 = digits.parse().ok()?;
-                if format!("tt{n:07}") == item.id {
-                    return Some(n);
-                }
+            if (digits.len() == 7 || (digits.len() > 7 && digits.len() <= 15 && !digits.starts_with('0')))
+                && digits.bytes().all(|b| b.is_ascii_digit())
+            {
+                return digits.parse::<u64>().ok();
             }
             None
         }) {
@@ -396,8 +396,8 @@ pub fn to_progress_rows(profile_id: &str, progress: &[Progress], every_episode: 
         }
     }
 
-    let mut rows = Vec::new();
-    let unsent = Vec::new();
+    let mut rows = Vec::with_capacity(by_title.len());
+    let mut unsent = Vec::new();
     for (meta_id, list) in by_title {
         let sent: Vec<&Progress> = if every_episode { list } else { one_entry_row(&list) };
         if sent.is_empty() {
@@ -407,13 +407,14 @@ pub fn to_progress_rows(profile_id: &str, progress: &[Progress], every_episode: 
         let mut entries: Vec<ProgressEntry> = sent.iter().map(|p| to_entry(p)).collect();
         let mut packed = encode_entries(meta_id, &entries);
         if !every_episode && packed.len() > ONE_ENTRY_MAX {
-            let mut n = sent.len().saturating_sub(1);
+            let mut n = entries.len().saturating_sub(1);
             while n > 0 && packed.len() > ONE_ENTRY_MAX {
-                entries = sent[..n].iter().map(|p| to_entry(p)).collect();
+                entries.truncate(n);
                 packed = encode_entries(meta_id, &entries);
                 n -= 1;
             }
             if packed.len() > ONE_ENTRY_MAX {
+                unsent.push(meta_id.to_owned());
                 continue;
             }
         }
@@ -504,6 +505,231 @@ pub fn from_playlist_row(r: &Value) -> Option<RemotePlaylist> {
     let updated_at = obj.get("updated_at")?.as_u64()?;
     let deleted = obj.get("deleted").and_then(Value::as_bool).unwrap_or(false);
     Some(RemotePlaylist { id, name, items, deleted, updated_at })
+}
+
+// --- Zero-DOM typed PostgREST row structs ------------------------------------
+
+#[derive(Serialize)]
+pub(crate) struct LibraryPushRow<'a> {
+    pub profile_id: &'a str,
+    pub meta_id: &'a str,
+    pub kind: u16,
+    pub added_at: u64,
+    pub updated_at: u64,
+}
+
+#[derive(Serialize)]
+pub(crate) struct ProgressPushRow<'a> {
+    pub profile_id: &'a str,
+    pub meta_id: &'a str,
+    pub kind: u16,
+    pub entries: String,
+    pub updated_at: u64,
+}
+
+#[derive(Serialize)]
+pub(crate) struct LinkPushRow<'a> {
+    pub profile_id: &'a str,
+    pub anilist: u32,
+    pub canonical: &'a str,
+    pub mal: Option<u32>,
+    pub kitsu: Option<u32>,
+    pub deleted: bool,
+    pub updated_at: u64,
+}
+
+#[derive(Serialize)]
+pub(crate) struct PlaylistPushRow<'a> {
+    pub id: &'a str,
+    pub profile_id: &'a str,
+    pub name: &'a str,
+    pub items: String,
+    pub deleted: bool,
+    pub updated_at: u64,
+}
+
+#[derive(Deserialize)]
+pub(crate) struct LibraryPullRow {
+    pub meta_id: Option<String>,
+    pub kind: Option<u64>,
+    pub added_at: Option<u64>,
+    pub updated_at: Option<u64>,
+    pub synced_at: Option<String>,
+}
+
+#[derive(Deserialize)]
+pub(crate) struct ProgressPullRow {
+    pub meta_id: Option<String>,
+    pub kind: Option<u64>,
+    pub entries: Option<String>,
+    pub updated_at: Option<u64>,
+    pub synced_at: Option<String>,
+}
+
+#[derive(Deserialize)]
+pub(crate) struct LinkPullRow {
+    pub anilist: Option<u64>,
+    pub canonical: Option<String>,
+    pub mal: Option<u64>,
+    pub kitsu: Option<u64>,
+    #[serde(default)]
+    pub deleted: bool,
+    pub updated_at: Option<u64>,
+    pub synced_at: Option<String>,
+}
+
+#[derive(Deserialize)]
+pub(crate) struct PlaylistPullRow {
+    pub id: Option<String>,
+    pub name: Option<String>,
+    pub items: Option<String>,
+    #[serde(default)]
+    pub deleted: bool,
+    pub updated_at: Option<u64>,
+    pub synced_at: Option<String>,
+}
+
+pub(crate) fn to_library_push_rows<'a>(profile_id: &'a str, items: &'a [SyncLibraryItem]) -> Vec<LibraryPushRow<'a>> {
+    items
+        .iter()
+        .filter(|i| syncable_id(&i.id))
+        .map(|i| {
+            let kind = (if i.ty == "series" { SERIES_KIND } else { 0 }) + (if i.deleted { REMOVED_FLAG } else { 0 });
+            LibraryPushRow {
+                profile_id,
+                meta_id: &i.id,
+                kind,
+                added_at: i.added_at / 1000,
+                updated_at: i.updated_at,
+            }
+        })
+        .collect()
+}
+
+pub(crate) fn to_progress_push_rows<'a>(
+    profile_id: &'a str,
+    progress: &'a [Progress],
+    every_episode: bool,
+) -> (Vec<ProgressPushRow<'a>>, Vec<String>) {
+    let mut by_title: BTreeMap<&'a str, Vec<&'a Progress>> = BTreeMap::new();
+    for p in progress {
+        if syncable_id(&p.meta_id) {
+            by_title.entry(p.meta_id.as_str()).or_default().push(p);
+        }
+    }
+    let mut rows = Vec::with_capacity(by_title.len());
+    let mut unsent = Vec::new();
+    for (meta_id, list) in by_title {
+        let sent: Vec<&Progress> = if every_episode { list } else { one_entry_row(&list) };
+        if sent.is_empty() {
+            continue;
+        }
+        let newest = sent.iter().copied().max_by_key(|p| p.updated_at).unwrap();
+        let mut entries: Vec<ProgressEntry> = sent.iter().map(|p| to_entry(p)).collect();
+        let mut packed = encode_entries(meta_id, &entries);
+        if !every_episode && packed.len() > ONE_ENTRY_MAX {
+            let mut n = entries.len().saturating_sub(1);
+            while n > 0 && packed.len() > ONE_ENTRY_MAX {
+                entries.truncate(n);
+                packed = encode_entries(meta_id, &entries);
+                n -= 1;
+            }
+            if packed.len() > ONE_ENTRY_MAX {
+                unsent.push(meta_id.to_owned());
+                continue;
+            }
+        }
+        rows.push(ProgressPushRow {
+            profile_id,
+            meta_id,
+            kind: if newest.ty == "series" { SERIES_KIND } else { 0 },
+            entries: to_pg_hex(&packed),
+            updated_at: newest_at(&entries),
+        });
+    }
+    (rows, unsent)
+}
+
+pub(crate) fn to_link_push_row<'a>(profile_id: &'a str, l: &'a AnimeLink) -> LinkPushRow<'a> {
+    LinkPushRow {
+        profile_id,
+        anilist: l.anilist,
+        canonical: &l.canonical,
+        mal: l.mal,
+        kitsu: l.kitsu,
+        deleted: l.removed,
+        updated_at: l.updated_at,
+    }
+}
+
+pub(crate) fn convert_library_pull_row(r: LibraryPullRow) -> Option<SyncLibraryItem> {
+    let id = r.meta_id.filter(|s| !s.is_empty())?;
+    let kind = u16::try_from(r.kind?).ok()?;
+    if !matches!(kind, 0 | 1 | 128 | 129) {
+        return None;
+    }
+    let added = r.added_at?;
+    let updated_at = r.updated_at?;
+    let deleted = kind >= REMOVED_FLAG;
+    let ty = if deleted {
+        String::new()
+    } else if (kind & SERIES_KIND) != 0 {
+        "series".into()
+    } else {
+        "movie".into()
+    };
+    let added_at = if updated_at / 1000 == added { updated_at } else { added.saturating_mul(1000) };
+    Some(SyncLibraryItem { id, ty, name: String::new(), poster: None, added_at, deleted, updated_at })
+}
+
+pub(crate) fn convert_progress_pull_row(r: ProgressPullRow) -> Option<Vec<Progress>> {
+    let meta_id = r.meta_id.filter(|s| !s.is_empty())?;
+    let kind = u16::try_from(r.kind?).ok()?;
+    if kind != 0 && kind != SERIES_KIND {
+        return None;
+    }
+    let bytes = from_pg_hex(r.entries.as_deref()?)?;
+    let updated_at = r.updated_at?;
+    let entries = decode_entries(&meta_id, &bytes, updated_at)?;
+    let ty = if kind == SERIES_KIND { "series" } else { "movie" };
+
+    let out = entries
+        .into_iter()
+        .filter(|e| e.season.unwrap_or(0) <= u64::from(u32::MAX) && e.episode.unwrap_or(0) <= u64::from(u32::MAX))
+        .map(|e| Progress {
+            meta_id: meta_id.clone(),
+            video_id: e.video_id,
+            ty: ty.to_owned(),
+            name: String::new(),
+            background: None,
+            poster: None,
+            season: e.season.map(|v| v as u32),
+            episode: e.episode.map(|v| v as u32),
+            episode_title: None,
+            stream: None,
+            position: e.position as f64,
+            duration: e.duration as f64,
+            updated_at: e.updated_at,
+        })
+        .collect();
+    Some(out)
+}
+
+pub(crate) fn convert_link_pull_row(r: LinkPullRow) -> Option<AnimeLink> {
+    let canonical = r.canonical.filter(|s| !s.is_empty())?;
+    let anilist = u32::try_from(r.anilist?).ok()?;
+    let mal = r.mal.and_then(|v| u32::try_from(v).ok());
+    let kitsu = r.kitsu.and_then(|v| u32::try_from(v).ok());
+    let updated_at = r.updated_at?;
+    Some(AnimeLink { canonical, anilist, mal, kitsu, updated_at, removed: r.deleted })
+}
+
+pub(crate) fn convert_playlist_pull_row(r: PlaylistPullRow) -> Option<RemotePlaylist> {
+    let id = r.id.filter(|s| !s.is_empty())?;
+    let name = r.name?;
+    let items = from_pg_hex(r.items.as_deref()?)?;
+    let updated_at = r.updated_at?;
+    Some(RemotePlaylist { id, name, items, deleted: r.deleted, updated_at })
 }
 
 #[cfg(test)]

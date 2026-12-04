@@ -14,22 +14,56 @@ export const PLATFORM_NAMES: Record<Platform, string> = {
   ios: "iOS",
 };
 
-async function fetchRelease(): Promise<Release | null> {
+const CACHE_KEY = "polarity:release:v1";
+const CACHE_TTL_MS = 5 * 60 * 1000;
+
+function readSessionCache(): Release | null {
   try {
-    const res = await fetch("/api/release");
-    return res.ok ? ((await res.json()) as Release) : null;
+    const raw = sessionStorage.getItem(CACHE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as { at: number; data: Release };
+    if (Date.now() - parsed.at < CACHE_TTL_MS && parsed.data?.version) return parsed.data;
+  } catch {
+    // Ignore storage errors (private mode / quota).
+  }
+  return null;
+}
+
+function writeSessionCache(data: Release) {
+  try {
+    sessionStorage.setItem(CACHE_KEY, JSON.stringify({ at: Date.now(), data }));
+  } catch {
+    // Ignore storage errors.
+  }
+}
+
+async function fetchRelease(): Promise<Release | null> {
+  const cached = readSessionCache();
+  if (cached) return cached;
+  try {
+    const res = await fetch("/api/release", { signal: AbortSignal.timeout(5000) });
+    if (!res.ok) return null;
+    const data = (await res.json()) as Release;
+    writeSessionCache(data);
+    return data;
   } catch {
     return null;
   }
 }
 
-let resource: ReturnType<typeof createResource<Release | null>>[0] | undefined;
-function ensureRelease() {
-  return (resource ??= createRoot(() => createResource(fetchRelease)[0]));
+type ReleaseReader = (() => Release | null | undefined) & { readonly loading: boolean };
+let resource: ReleaseReader | undefined;
+function ensureRelease(): ReleaseReader {
+  if (resource) return resource;
+  const cached = readSessionCache();
+  resource = createRoot(() =>
+    cached ? createResource(fetchRelease, { initialValue: cached })[0] : createResource(fetchRelease)[0],
+  );
+  return resource;
 }
 
 // One shared request for every download button on the page, started lazily only on pages that read it.
-const readRelease = (() => ensureRelease()()) as (() => Release | null | undefined) & { readonly loading: boolean };
+const readRelease = (() => ensureRelease()()) as ReleaseReader;
 Object.defineProperty(readRelease, "loading", { get: () => ensureRelease().loading });
 export const release = readRelease;
 

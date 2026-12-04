@@ -3,8 +3,7 @@
 
 use std::collections::HashMap;
 use std::path::PathBuf;
-use std::sync::{Arc, OnceLock, PoisonError, RwLock};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::sync::{Arc, OnceLock};
 
 /// Process-wide Tokio runtime backing synchronous FFI calls (such as `download_start` and
 /// `download_resume`) that spawn background Tokio tasks from non-Tokio host threads (e.g. Swift's
@@ -13,7 +12,7 @@ fn ffi_runtime() -> &'static tokio::runtime::Runtime {
     static RT: OnceLock<tokio::runtime::Runtime> = OnceLock::new();
     RT.get_or_init(|| {
         tokio::runtime::Builder::new_multi_thread()
-            .worker_threads(2)
+            .worker_threads(1)
             .thread_name("polar-ffi-rt")
             .enable_all()
             .build()
@@ -21,9 +20,7 @@ fn ffi_runtime() -> &'static tokio::runtime::Runtime {
     })
 }
 
-use polar_account::{
-    AuthSession, AvatarGroup, Profile, ProfileLockPatch, SecretsSyncState, SupabaseClient, SupabaseConfig, AVATARS,
-};
+use polar_account::{AvatarGroup, Profile, SecretsSyncState, AVATARS};
 use polar_addon::probe::{ProbeEvent, Readiness};
 use polar_anime::{AnimeBrowseQuery, AnimeItem, AnimeRichDetails};
 use polar_app::account::{AccountStatus, TvClaimOutcome};
@@ -35,7 +32,6 @@ use polar_app::playback::{self, DeviceForm, DeviceProfile, MatchContext, UpNextK
 use polar_app::playlists::{Playlist, PlaylistItem};
 use polar_app::{AppCore, AppError};
 use polar_library::export::{Export, ExportPlaylist, ExportPlaylistItem};
-use polar_library::keychain::Chunked;
 use polar_library::vault::Place;
 use polar_library::LibraryItem;
 
@@ -882,8 +878,6 @@ pub fn anime_distinct_season_labels(titles: Vec<Vec<Option<String>>>, fallbacks:
 #[derive(uniffi::Object)]
 pub struct PolarClient {
     core: Arc<AppCore>,
-    account_config: RwLock<Option<SupabaseConfig>>,
-    secret_store: ArcSecretStore,
 }
 
 #[uniffi::export(async_runtime = "tokio")]
@@ -908,8 +902,8 @@ impl PolarClient {
             Some(e) => Arc::new(ForeignEventSink(e)),
             None => Arc::new(polar_app::NoopEventSink),
         };
-        let core = AppCore::open(app_paths, secret_store.clone(), event_sink)?;
-        Ok(Arc::new(Self { core, account_config: RwLock::new(None), secret_store }))
+        let core = AppCore::open(app_paths, secret_store, event_sink)?;
+        Ok(Arc::new(Self { core }))
     }
 
     pub fn index_source(&self) -> String {
@@ -1002,53 +996,32 @@ impl PolarClient {
     }
 
     pub async fn meta_rich(&self, kind: String, id: String) -> Result<TitleRichInfo, CoreError> {
-        let meta = self.core.meta(&kind, &id).await?;
-        let people = meta
-            .people
-            .iter()
-            .map(|p| TitlePersonInfo {
-                name: p.name.clone(),
-                character: p.character.clone(),
-                photo: p.photo.clone(),
-                tmdb_id: p.tmdb_id,
-            })
+        let mut meta = self.core.meta(&kind, &id).await?;
+        let people = std::mem::take(&mut meta.people)
+            .into_iter()
+            .map(|p| TitlePersonInfo { name: p.name, character: p.character, photo: p.photo, tmdb_id: p.tmdb_id })
             .collect();
-        let crew = meta
-            .crew
-            .iter()
-            .map(|p| TitlePersonInfo {
-                name: p.name.clone(),
-                character: p.character.clone(),
-                photo: p.photo.clone(),
-                tmdb_id: p.tmdb_id,
-            })
+        let crew = std::mem::take(&mut meta.crew)
+            .into_iter()
+            .map(|p| TitlePersonInfo { name: p.name, character: p.character, photo: p.photo, tmdb_id: p.tmdb_id })
             .collect();
-        let extras = meta
-            .extras
-            .iter()
-            .map(|e| TitleExtraVideo { name: e.name.clone(), kind: e.kind.clone(), key: e.key.clone() })
+        let extras = std::mem::take(&mut meta.extras)
+            .into_iter()
+            .map(|e| TitleExtraVideo { name: e.name, kind: e.kind, key: e.key })
             .collect();
-        let collection =
-            meta.details.collection.as_ref().map(|c| TitleCollectionRef { id: c.id, name: c.name.clone() });
-        let tagline = meta.details.tagline.clone();
-        let status = meta.details.status.clone();
-        let released = meta.details.released.clone();
-        let original_language = meta.details.original_language.clone();
-        let original_title = meta.details.original_title.clone();
-        let studios = meta.details.studios.clone();
-        let writers = meta.details.writers.clone();
-        let tmdb_id = meta.details.tmdb_id;
-        let trailer_yt_id = meta.trailer_yt_id.clone();
+        let details = std::mem::take(&mut meta.details);
+        let collection = details.collection.map(|c| TitleCollectionRef { id: c.id, name: c.name });
+        let trailer_yt_id = meta.trailer_yt_id.take();
         Ok(TitleRichInfo {
             title: meta.into(),
-            tagline,
-            status,
-            released,
-            original_language,
-            original_title,
-            studios,
-            writers,
-            tmdb_id,
+            tagline: details.tagline,
+            status: details.status,
+            released: details.released,
+            original_language: details.original_language,
+            original_title: details.original_title,
+            studios: details.studios,
+            writers: details.writers,
+            tmdb_id: details.tmdb_id,
             collection,
             people,
             crew,
@@ -1091,6 +1064,16 @@ impl PolarClient {
         }
         let k = (limit as usize).clamp(1, 50);
         self.core.smart_search.search(trimmed, k).await.into_iter().map(|h| Card::from(h.to_meta_preview())).collect()
+    }
+
+    pub async fn smart_search_v2(&self, req: crate::model::SmartSearchRequestFfi) -> crate::model::SmartSearchOutputFfi {
+        let core_req: polar_index::SmartSearchRequest = req.into();
+        self.core.smart_search_v2(&core_req).await.into()
+    }
+
+    pub async fn hydrate_smart_hits(&self, ids: Vec<crate::model::HydrateItemFfi>) -> Vec<Card> {
+        let pairs: Vec<(String, String)> = ids.into_iter().map(|it| (it.id, it.media_type)).collect();
+        self.core.hydrate_smart_hits(pairs).await.into_iter().map(Card::from).collect()
     }
 
     pub async fn episode_orders(&self, imdb_id: String) -> Result<Vec<EpisodeOrderOption>, CoreError> {
@@ -1444,7 +1427,6 @@ impl PolarClient {
     }
 
     pub fn update_settings_json(&self, json: String) -> Result<(), CoreError> {
-        let _rt = ffi_runtime().enter();
         let next: polar_app::store::Settings =
             serde_json::from_str(&json).map_err(|e| CoreError::Unsupported { message: e.to_string() })?;
         Ok(self.core.update_settings(next)?)
@@ -1462,7 +1444,6 @@ impl PolarClient {
     }
 
     pub fn reset_settings(&self, keep_secrets: bool) -> Result<(), CoreError> {
-        let _rt = ffi_runtime().enter();
         let prev = self.core.settings();
         let mut next = polar_app::store::Settings::default();
         if keep_secrets {
@@ -1475,18 +1456,13 @@ impl PolarClient {
     }
 
     pub fn set_tmdb(&self, key: Option<String>, language: Option<String>) -> Result<(), CoreError> {
-        let _rt = ffi_runtime().enter();
         Ok(self.core.set_tmdb(key, language)?)
     }
 
     // --- Accounts, Multi-Profile & Encrypted Sync ---
 
     pub fn configure_account(&self, url: String, publishable_key: String) -> bool {
-        let _rt = ffi_runtime().enter();
-        let ok = self.core.configure_account(&url, &publishable_key);
-        let cfg = if ok { SupabaseConfig::normalized(&url, &publishable_key) } else { None };
-        *self.account_config.write().unwrap_or_else(PoisonError::into_inner) = cfg;
-        ok
+        self.core.configure_account(&url, &publishable_key)
     }
 
     pub fn account_status(&self) -> AccountStatusInfo {
@@ -1564,19 +1540,17 @@ impl PolarClient {
     /// Verifies a 4-digit profile PIN against the cached PBKDF2-HMAC-SHA256 hash.
     /// Returns `true` when the profile has no PIN lock or the PIN matches.
     pub fn account_verify_profile_pin(&self, profile_id: String, pin: String) -> bool {
-        let status = self.core.account_status();
-        let Some(profile) = status.profiles.iter().find(|p| p.id == profile_id) else {
-            return false;
-        };
-        let Some(stored_hash) = profile.lock.as_ref().and_then(|l| l.pin_hash.as_deref()) else {
-            return true;
-        };
-        polar_account::verify_pin(&pin, stored_hash)
+        self.core.account_verify_profile_pin(&profile_id, &pin)
+    }
+
+    /// Async non-blocking profile PIN verification running PBKDF2 on Tokio's blocking pool.
+    pub async fn account_verify_profile_pin_async(&self, profile_id: String, pin: String) -> bool {
+        self.core.account_verify_profile_pin_async(&profile_id, pin).await
     }
 
     /// Updates a profile's PIN lock (`Keep` / `Set(4-digit pin)` / `Clear`), viewing age limit
     /// (`None` or `Some(0)` clears; `1..=21` sets), and `hide_unrated` flag on Supabase, then
-    /// refreshes the cached profile list.
+    /// updates the cached profile list in place.
     pub async fn account_update_profile_lock(
         &self,
         profile_id: String,
@@ -1584,60 +1558,15 @@ impl PolarClient {
         viewing_limit: Option<u8>,
         hide_unrated: bool,
     ) -> Result<AccountProfile, CoreError> {
-        let cfg = self.account_config.read().unwrap_or_else(PoisonError::into_inner).clone().ok_or_else(|| {
-            CoreError::Unsupported { message: "Account server is not configured in this build.".into() }
-        })?;
-        let pin_hash = match pin {
+        let pin_change = match pin {
             ProfilePinUpdate::Keep => None,
             ProfilePinUpdate::Clear => Some(None),
-            ProfilePinUpdate::Set { pin } => {
-                let hash = polar_account::hash_pin(&pin).map_err(|message| CoreError::Unsupported { message })?;
-                Some(Some(hash))
-            }
+            ProfilePinUpdate::Set { pin } => Some(Some(pin)),
         };
-        let normalized_limit = match viewing_limit {
-            None | Some(0) => None,
-            Some(age) if (1..=21).contains(&age) => Some(age),
-            Some(_) => {
-                return Err(CoreError::Unsupported { message: "Viewing limit must be between 1 and 21.".into() });
-            }
-        };
-        let patch = ProfileLockPatch {
-            pin_hash,
-            viewing_limit: Some(normalized_limit),
-            hide_unrated: Some(normalized_limit.is_some() && hide_unrated),
-        };
-
-        let chunked = Chunked::new(self.secret_store.clone(), 1 << 20);
-        let session_bytes = chunked
-            .get("polar.account.session")
-            .ok()
-            .flatten()
-            .ok_or_else(|| CoreError::Unsupported { message: "Sign in to update profile locks.".into() })?;
-        let session: AuthSession = serde_json::from_slice(&session_bytes)
-            .map_err(|_| CoreError::Unsupported { message: "Sign in to update profile locks.".into() })?;
-
-        let client = SupabaseClient::new(cfg, polar_addon::shared_http_client());
-        let now_sec = SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
-        let access_token = if session.needs_refresh(now_sec) {
-            let refreshed = client
-                .refresh_session(&session.refresh_token)
-                .await
-                .map_err(|e| CoreError::Network { message: e.to_string() })?;
-            if let Ok(bytes) = serde_json::to_vec(&refreshed) {
-                let _ = chunked.set("polar.account.session", &bytes);
-            }
-            refreshed.access_token
-        } else {
-            session.access_token
-        };
-
-        let updated = client.update_profile_lock(&access_token, &profile_id, &patch).await.map_err(|e| match e {
-            polar_account::AccountError::Network(message) => CoreError::Network { message },
-            other => CoreError::Unsupported { message: other.to_string() },
-        })?;
-        // Refresh AppCore's cached profile list so `account_status()` and `account.json` reflect the change immediately.
-        let _ = self.core.account_refresh_profiles().await;
+        let updated = self
+            .core
+            .account_update_profile_lock(&profile_id, pin_change, viewing_limit, hide_unrated)
+            .await?;
         Ok(map_profile(updated))
     }
 
@@ -1690,14 +1619,7 @@ impl PolarClient {
 
     /// Resets in-progress entries for `meta_id` so the title leaves Continue Watching cleanly.
     pub fn remove_from_continue_watching(&self, meta_id: String) -> Result<bool, CoreError> {
-        let entries = self.core.progress_for(&meta_id);
-        let mut changed = false;
-        for entry in entries {
-            if self.core.mark_unwatched(&entry.video_id)? {
-                changed = true;
-            }
-        }
-        Ok(changed)
+        Ok(self.core.remove_from_continue_watching(&meta_id)?)
     }
 
     /// Exports the active space's library, watch history, anime links, and playlists as JSON.
@@ -1734,24 +1656,18 @@ impl PolarClient {
         self.core.persist_now(|data| {
             counts = export.import_into(data.space_mut(), at);
         })?;
-        let mut imported_playlists = 0u32;
-        for pl in playlists_to_import {
-            let existing = self.core.playlists().into_iter().find(|p| p.name.eq_ignore_ascii_case(&pl.name));
-            let target_id = if let Some(found) = existing {
-                found.id
-            } else if let Ok(created) = self.core.playlist_create(&pl.name, None) {
-                imported_playlists += 1;
-                created.id
-            } else {
-                continue;
-            };
-            for item in pl.items {
-                let _ = self.core.playlist_add_item(
-                    &target_id,
-                    PlaylistItem { id: item.id, ty: item.ty, name: item.name, poster: item.poster },
-                );
-            }
-        }
+        let incoming_playlists: Vec<(String, Vec<PlaylistItem>)> = playlists_to_import
+            .into_iter()
+            .map(|pl| {
+                let items = pl
+                    .items
+                    .into_iter()
+                    .map(|item| PlaylistItem { id: item.id, ty: item.ty, name: item.name, poster: item.poster })
+                    .collect();
+                (pl.name, items)
+            })
+            .collect();
+        let imported_playlists = self.core.playlists_import_batch(incoming_playlists).unwrap_or(0);
         Ok(LibraryImportSummary {
             library: counts.0 as u32,
             progress: counts.1 as u32,
@@ -1916,7 +1832,6 @@ impl PolarClient {
     }
 
     pub fn download_pause(&self, video_id: String) {
-        let _rt = ffi_runtime().enter();
         self.core.download_pause(&video_id);
     }
 
@@ -1926,7 +1841,6 @@ impl PolarClient {
     }
 
     pub fn download_delete(&self, video_id: String) -> bool {
-        let _rt = ffi_runtime().enter();
         self.core.download_delete(&video_id)
     }
 
@@ -1943,9 +1857,9 @@ impl PolarClient {
     // --- Watch Parties ---
 
     pub fn party_state(&self) -> Option<PartySnapshot> {
-        let st = self.core.party_state()?;
-        let exp = self.core.party_expected_position();
-        Some(social::map_party_state(st, exp, |id| self.core.party_behind(id)))
+        let snap = self.core.party_snapshot_data()?;
+        let behind = snap.behind_seconds;
+        Some(social::map_party_state(snap.state, snap.expected_position, |id| behind.get(id).copied()))
     }
 
     pub fn party_exit(&self) -> Option<PartyExitInfo> {

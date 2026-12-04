@@ -59,12 +59,15 @@ fn is_short_link(input: &str) -> bool {
 pub async fn read_list(link: &str) -> Result<LetterboxdList> {
     let http = client().ok_or_else(|| CmdError::Other("couldn't start a secure connection".into()))?;
     let not_a_list = || CmdError::Unsupported("That isn't a link to a Letterboxd list.".into());
-    let (user, slug) = match list_address(link) {
-        Some(found) => found,
+    let (user, slug, mut prefetched_page1) = match list_address(link) {
+        Some((user, slug)) => (user, slug, None),
         None if is_short_link(link) => {
             let short = format!("https://{}", link.trim().trim_start_matches("https://").trim_start_matches("http://"));
             let resp = http.get(short).send().await.map_err(unreachable)?;
-            list_address(resp.url().as_str()).ok_or_else(not_a_list)?
+            let (user, slug) = list_address(resp.url().as_str()).ok_or_else(not_a_list)?;
+            let base = format!("https://letterboxd.com/{user}/list/{slug}/");
+            let is_page1 = resp.url().as_str().trim_end_matches('/') == base.trim_end_matches('/');
+            (user, slug, is_page1.then_some(resp))
         }
         None => return Err(not_a_list()),
     };
@@ -73,8 +76,15 @@ pub async fn read_list(link: &str) -> Result<LetterboxdList> {
     let mut films = Vec::new();
     let mut truncated = false;
     for page in 1..=MAX_PAGES {
-        let url = if page == 1 { base.clone() } else { format!("{base}page/{page}/") };
-        let resp = http.get(&url).send().await.map_err(unreachable)?;
+        let resp = if page == 1 {
+            match prefetched_page1.take() {
+                Some(r) => r,
+                None => http.get(&base).send().await.map_err(unreachable)?,
+            }
+        } else {
+            let url = format!("{base}page/{page}/");
+            http.get(&url).send().await.map_err(unreachable)?
+        };
         match resp.status().as_u16() {
             200 => {}
             404 => return Err(CmdError::NotFound("That Letterboxd list wasn't found. Is it public?".into())),

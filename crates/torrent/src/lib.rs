@@ -6,5 +6,6 @@
 mod engine;
 pub mod magnet;
 pub mod serve;
+mod storage;
 
 pub use engine::{Engine, Limits, OnStep, Opened, Options, Request, Step};

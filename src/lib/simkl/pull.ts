@@ -86,9 +86,27 @@ export function readItems(v: unknown): SimklItems {
   return items;
 }
 
-/** The titles on the profile's Simkl lists as the last look left them. */
-export const simklItems = (space: string | null, storage: Pick<Storage, "getItem"> = localStorage): SimklItems =>
-  readItems(storedJson(storage, simklItemsKey(space)));
+const itemsCache = new WeakMap<Pick<Storage, "getItem">, Map<string, { raw: string | null; parsed: SimklItems }>>();
+
+/** The titles on the profile's Simkl lists as the last look left them (raw-keyed parse cache avoids JSON.parse per render). */
+export const simklItems = (space: string | null, storage: Pick<Storage, "getItem"> = localStorage): SimklItems => {
+  const k = simklItemsKey(space);
+  const raw = storage.getItem(k);
+  let byKey = itemsCache.get(storage);
+  const hit = byKey?.get(k);
+  if (hit && hit.raw === raw) return hit.parsed;
+  let parsed: SimklItems = {};
+  if (raw != null) {
+    try {
+      parsed = readItems(JSON.parse(raw));
+    } catch {
+      parsed = {};
+    }
+  }
+  if (!byKey) itemsCache.set(storage, (byKey = new Map()));
+  byKey.set(k, { raw, parsed });
+  return parsed;
+};
 
 const itemListeners = new Set<() => void>();
 
@@ -105,7 +123,7 @@ function keepItems(space: string | null, items: SimklItems, storage: Pick<Storag
 
 /** Notes a change Polarity made itself (a title put on Plan to Watch, or taken off), until the next look says otherwise. */
 export function noteSimklItem(space: string | null, id: string, item: SimklItem | null, storage: Pick<Storage, "getItem" | "setItem"> = localStorage) {
-  const items = simklItems(space, storage);
+  const items = { ...simklItems(space, storage) };
   if (item) items[id] = { ...items[id], ...item };
   else delete items[id];
   keepItems(space, items, storage);
@@ -233,7 +251,7 @@ export async function pullSimkl(space: string | null, link: SimklLink, deps: Sim
   }
   const ratingsRead = simklRatings(space, deps.storage) !== undefined;
   if (now.all === seen.all && ratingsRead) return { watched: 0, listed: 0 };
-  const items = simklItems(space, deps.storage);
+  const items = { ...simklItems(space, deps.storage) };
   const since = Date.parse(seen.all) || 0;
   const progress: Progress[] = [];
   const library: LibraryItem[] = [];

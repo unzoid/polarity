@@ -92,11 +92,11 @@
   object-position: center 20%;
 }
 .detail-bg-blur {
-  filter: blur(48px) saturate(150%) brightness(0.5);
+  filter: blur(24px) saturate(140%) brightness(0.5);
   transform: scale(1.12); /* hide the blur's soft edges */
 }
 :root[data-scheme="light"] .detail-bg-blur:not(.scheme-dark *) {
-  filter: blur(48px) saturate(140%) brightness(1.15);
+  filter: blur(24px) saturate(135%) brightness(1.15);
 }
 
 /* Clean mode (default) on a big screen: the art scrolls with the page (no fold snap) and fills the box it
@@ -367,7 +367,6 @@
   from {
     opacity: 0;
     transform: translateY(8px);
-    filter: blur(4px);
   }
 }
 @media (prefers-reduced-motion: reduce) {
@@ -770,6 +769,12 @@
 .episode-card {
   position: relative;
   min-width: 0;
+  contain: layout style;
+}
+:root[data-engine="chromium"] .episode-card[data-layout="list"] {
+  content-visibility: auto;
+  contain-intrinsic-size: auto 112px;
+  overflow-clip-margin: 12px;
 }
 .episode-card-main {
   width: 100%;
@@ -1319,9 +1324,7 @@
   box-shadow: inset 0 0 0 1px var(--hairline);
   color: var(--text-2);
   font-weight: 650;
-  transition:
-    transform var(--dur-base) var(--ease-out),
-    box-shadow var(--dur-base) var(--ease-out);
+  transition: transform var(--dur-base) var(--ease-out);
 }
 .person-photo img {
   width: 100%;
@@ -1524,7 +1527,7 @@
 :root[data-form="phone"] .detail-bg img {
   object-position: var(--art-x, 50%) 20%;
   /* The page waits for the place (pageMotion.ts); when that took too long, the art eases over instead of jumping. */
-  transition: object-position 420ms var(--ease-out);
+  transition: object-position 260ms var(--ease-out);
 }
 :root[data-form="phone"] .detail-bg:has(.detail-bg-sharp) .detail-bg-blur,
 :root[data-form="phone"] .detail-fold {
@@ -1813,10 +1816,6 @@
   flex: 1 1 100%;
   flex-wrap: wrap;
   gap: 0.5rem;
-}
-:root[data-form="phone"] .anime-episode-search {
-  flex: 1 1 12rem;
-  min-width: 0;
 }
 :root[data-form="phone"] .episode-list {
   padding: 0.25rem var(--gutter) 0 var(--gutter);

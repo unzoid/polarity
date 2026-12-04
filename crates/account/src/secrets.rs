@@ -33,9 +33,13 @@ const NONCE_LEN: usize = 12;
 
 fn derive_aes_key(passphrase: &str, salt: &[u8], rounds: u32) -> Option<LessSafeKey> {
     let iters = NonZeroU32::new(rounds)?;
-    let nfc = ComposingNormalizer::new_nfc().normalize(passphrase);
+    let normalized = if passphrase.is_ascii() {
+        std::borrow::Cow::Borrowed(passphrase)
+    } else {
+        ComposingNormalizer::new_nfc().normalize(passphrase)
+    };
     let mut raw = [0u8; 32];
-    pbkdf2::derive(PBKDF2_HMAC_SHA256, iters, salt, nfc.as_bytes(), &mut raw);
+    pbkdf2::derive(PBKDF2_HMAC_SHA256, iters, salt, normalized.as_bytes(), &mut raw);
     let unbound = UnboundKey::new(&AES_256_GCM, &raw).ok()?;
     Some(LessSafeKey::new(unbound))
 }

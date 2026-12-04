@@ -20,13 +20,17 @@ futures.workspace = true
 thiserror.workspace = true
 tracing.workspace = true
 urlencoding.workspace = true
-flate2 = "1"
+flate2 = { version = "1", default-features = false, features = ["zlib-rs"] }
 
 axum = { version = "0.8", optional = true }
-tower-http = { version = "0.6", features = ["cors"], optional = true }
+tower-http = { version = "0.6", features = ["cors", "compression-br", "compression-gzip"], optional = true }
 tracing-subscriber = { workspace = true, features = ["env-filter"], optional = true }
 
 [[bin]]
 name = "polar-index"
 path = "src/bin/polar-index.rs"
 required-features = ["server"]
+
+[[bin]]
+name = "polar-search-eval"
+path = "src/bin/polar-search-eval.rs"

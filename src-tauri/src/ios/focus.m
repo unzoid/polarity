@@ -17,9 +17,8 @@ double polar_art_focus(const char *base64) {
 
     VNImageRequestHandler *handler = [[VNImageRequestHandler alloc] initWithData:data options:@{}];
     VNDetectFaceRectanglesRequest *faces = [[VNDetectFaceRectanglesRequest alloc] init];
-    VNGenerateAttentionBasedSaliencyImageRequest *saliency = [[VNGenerateAttentionBasedSaliencyImageRequest alloc] init];
     NSError *error = nil;
-    if (![handler performRequests:@[ faces, saliency ] error:&error]) return -1;
+    if (![handler performRequests:@[ faces ] error:&error]) return -1;
 
     // The middle of the faces, each counted by its size: a face up close outweighs one in the crowd.
     double total = 0, at = 0;
@@ -30,6 +29,10 @@ double polar_art_focus(const char *base64) {
       at += weight * CGRectGetMidX(box);
     }
     if (total > 0) return at / total;
+
+    // Only run attention-based saliency inference when no faces were detected.
+    VNGenerateAttentionBasedSaliencyImageRequest *saliency = [[VNGenerateAttentionBasedSaliencyImageRequest alloc] init];
+    if (![handler performRequests:@[ saliency ] error:&error]) return -1;
 
     VNSaliencyImageObservation *seen = saliency.results.firstObject;
     for (VNRectangleObservation *object in seen.salientObjects) {

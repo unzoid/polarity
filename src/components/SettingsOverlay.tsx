@@ -6,7 +6,7 @@ import "../styles/settings-family.css";
 import "../styles/settings-t3.css";
 import { AlertDialog } from "@base-ui/react/alert-dialog";
 import { Dialog } from "@base-ui/react/dialog";
-import { AnimatePresence, animate, motion } from "motion/react";
+import { animate, motion } from "motion/react";
 import {
   Bell,
   Captions,
@@ -30,7 +30,9 @@ import {
 } from "lucide-react";
 import {
   Fragment,
+  memo,
   type CSSProperties,
+  useCallback,
   useEffect,
   useMemo,
   useRef,
@@ -71,6 +73,55 @@ import { SettingsGlassSwitch } from "./settings/GlassSwitch";
 import { SettingsGlassSlider } from "./settings/GlassSlider";
 import { SliderProvider } from "./SliderField";
 import { SwitchProvider } from "./ui/Switch";
+
+const MemoSettingsPageBody = memo(SettingsPageBody);
+
+/** Snappy GPU-only exit duration for desktop Settings, restoring settings-overlay.css's quick close over settings-t3.css's 150-200ms. */
+const EXIT_FAST_STYLE: CSSProperties = { transitionDuration: "80ms" };
+
+/** Leaf subscriber for "Restore device defaults" (desktop header) so pref toggles never re-render SettingsOverlay. */
+const DesktopRestoreButton = memo(function DesktopRestoreButton({ onOpen }: { onOpen: () => void }) {
+  const prefs = usePrefs();
+  return (
+    <button className="t3s-ghost" disabled={!prefsCustomized(prefs)} onClick={onOpen} aria-haspopup="dialog">
+      <RotateCcw size={14} aria-hidden />
+      <span className="t3s-ghost-label">Restore device defaults</span>
+    </button>
+  );
+});
+
+/** Leaf subscriber for "Restore device defaults" (phone sidebar). */
+const PhoneRestoreButton = memo(function PhoneRestoreButton() {
+  const prefs = usePrefs();
+  const [resetArmed, setResetArmed] = useState(false);
+  useEffect(() => {
+    if (!resetArmed) return;
+    const t = window.setTimeout(() => setResetArmed(false), 4000);
+    return () => window.clearTimeout(t);
+  }, [resetArmed]);
+  if (!prefsCustomized(prefs)) return null;
+  const triggerReset = () => {
+    if (!resetArmed) {
+      setResetArmed(true);
+      return;
+    }
+    setResetArmed(false);
+    resetPrefs();
+  };
+  return (
+    <div className="t3s-group">
+      <button
+        className={resetArmed ? "t3s-nav-item t3s-nav-danger" : "t3s-nav-item"}
+        onClick={triggerReset}
+        onBlur={() => setResetArmed(false)}
+        title="Resets all preferences saved on this device (playback, layout, downloads, sounds)"
+      >
+        <Reset size={16} strokeWidth={2} />
+        <span>{resetArmed ? "Tap again to reset device defaults" : "Restore device defaults"}</span>
+      </button>
+    </div>
+  );
+});
 
 /**
  * The page pane: a Liquid Glass scene, what its switches' and sliders' lenses refract (settings/GlassSwitch.tsx,
@@ -194,25 +245,141 @@ function DesktopSettingsOverlay({
   onHead?: (head: SettingsHead) => void;
 } = {}) {
   const { open, page: requested } = useSettingsOverlay();
+  const { form } = useFormFactor();
+  const phone = form === "phone";
+  const [mounted, setMounted] = useState(false);
+  useEffect(() => setMounted(true), []);
+  const lastPageRef = useRef<PageId>("playback");
+  const popup = useRef<HTMLDivElement>(null);
+  const rootKeyRef = useRef<((e: ReactKeyboardEvent<HTMLElement>) => void) | null>(null);
+  const [resetTray, setResetTray] = useState(false);
+  const [phoneNav, setPhoneNav] = useState<{ view: "list" | "page"; push: "in" | "out" | null }>({ view: "list", push: null });
+  const dragDown = useDragDown(closeSettings);
+  const openResetTray = useCallback(() => setResetTray(true), []);
+  const handleRootKeyDown = useCallback((e: ReactKeyboardEvent<HTMLElement>) => rootKeyRef.current?.(e), []);
+
+  if (embedded) {
+    return (
+      <DesktopSettingsContent
+        embedded
+        open={open}
+        requested={requested}
+        lastPageRef={lastPageRef}
+        onExit={onExit}
+        onHead={onHead}
+        onOpenReset={openResetTray}
+        onPhoneNav={setPhoneNav}
+        rootKeyRef={rootKeyRef}
+      />
+    );
+  }
+
+  const exitStyle = !open && !phone ? EXIT_FAST_STYLE : undefined;
+  return (
+    <Dialog.Root
+      // Drawn closed first: a dialog that's open from its first render (the first time Settings is asked for,
+      // before App.tsx has it loaded) shows without its opening motion.
+      open={open && mounted}
+      onOpenChange={(o, details) => {
+        if (o) return;
+        // A Family tray (a row's) sits outside the window in the page: a press in it isn't a press
+        // outside, and Escape with one open closes the tray (useDismiss) and leaves Settings open.
+        const target = details?.event?.target;
+        const inTray = target instanceof Element && !!target.closest(".ft-backdrop");
+        if ((details?.reason === "outside-press" && inTray) || (details?.reason === "escape-key" && document.querySelector(".ft-backdrop"))) {
+          details.cancel?.();
+          return;
+        }
+        closeSettings();
+      }}
+    >
+      <Dialog.Portal>
+        <Dialog.Backdrop className="t3s-backdrop" data-t3={phone ? undefined : ""} style={exitStyle} />
+        <Dialog.Popup
+          ref={popup}
+          initialFocus={phone ? undefined : popup}
+          tabIndex={phone ? undefined : -1}
+          className="t3s"
+          data-t3={phone ? undefined : ""}
+          data-view={phone ? phoneNav.view : undefined}
+          data-push={phone ? (phoneNav.push ?? undefined) : undefined}
+          style={exitStyle}
+          aria-label="Settings"
+          {...(phone ? dragDown : {})}
+          onKeyDown={handleRootKeyDown}
+        >
+          {phone && (
+            <div className="t3s-grab" aria-hidden>
+              <div className="t3s-grabber" />
+            </div>
+          )}
+          <DropdownLook.Provider value={phone ? "default" : "t3"}>
+            <DesktopSettingsContent
+              embedded={false}
+              open={open}
+              requested={requested}
+              lastPageRef={lastPageRef}
+              onExit={onExit}
+              onHead={onHead}
+              onOpenReset={openResetTray}
+              onPhoneNav={setPhoneNav}
+              rootKeyRef={rootKeyRef}
+            />
+          </DropdownLook.Provider>
+          {!phone && <ResetDialog open={resetTray} onOpenChange={setResetTray} />}
+        </Dialog.Popup>
+      </Dialog.Portal>
+    </Dialog.Root>
+  );
+}
+
+function DesktopSettingsContent({
+  embedded,
+  open,
+  requested,
+  lastPageRef,
+  onExit,
+  onHead,
+  onOpenReset,
+  onPhoneNav,
+  rootKeyRef,
+}: {
+  embedded: boolean;
+  open: boolean;
+  requested: PageId | null | undefined;
+  lastPageRef: RefObject<PageId>;
+  onExit?: () => void;
+  onHead?: (head: SettingsHead) => void;
+  onOpenReset: () => void;
+  onPhoneNav: (next: { view: "list" | "page"; push: "in" | "out" | null }) => void;
+  rootKeyRef: RefObject<((e: ReactKeyboardEvent<HTMLElement>) => void) | null>;
+}) {
   const account = useAccount();
-  const prefs = usePrefs();
-  const pages = account.enabled ? PAGES : PAGES.filter((p) => p.id !== "account");
+  const pages = useMemo(() => (account.enabled ? PAGES : PAGES.filter((p) => p.id !== "account")), [account.enabled]);
   const fallback = pages.find((p) => p.id === "playback")?.id ?? pages[0].id;
-  const [page, setPage] = useState<PageId>(fallback);
+  const initialPage = (() => {
+    if (requested && pages.some((p) => p.id === requested)) return requested;
+    const prev = lastPageRef.current;
+    return prev && prev !== "account" && pages.some((p) => p.id === prev) ? prev : fallback;
+  })();
+  const [page, setPage] = useState<PageId>(initialPage);
+  lastPageRef.current = page;
   // A long page's section open (PAGE_SECTIONS), or null for the page itself: its list of sections.
   const [sectionId, setSection] = useState<string | null>(null);
   // Which way the last move between a page and its sections went, for the page's slide in (settings-overlay.css);
   // null for any other change (another page, a search result), which shows at once.
-  // On a computer, moving between pages comes from the side the new one lies on in the sidebar: "next" from below,
-  // "prev" from above (Family: views fly in from where they are rather than teleport).
   const [move, setMove] = useState<"in" | "out" | "next" | "prev" | null>(null);
-  const openSection = (id: string) => (setMove("in"), setSection(id));
-  const closeSection = () => (setMove("out"), setSection(null));
+  const openSection = useCallback((id: string) => {
+    setMove("in");
+    setSection(id);
+  }, []);
+  const closeSection = useCallback(() => {
+    setMove("out");
+    setSection(null);
+  }, []);
   const section = PAGE_SECTIONS[page]?.find((s) => s.id === sectionId) ?? null;
   const [query, setQuery] = useState("");
   const scroller = useRef<HTMLDivElement>(null);
-  // A computer focuses the window itself when it opens, as T3 Code's does: no stray ring, no search grabbing keys.
-  const popup = useRef<HTMLDivElement>(null);
   const searchInput = useRef<HTMLInputElement>(null);
   // A phone has no room for the sidebar beside a page: it shows one or the other, the list of
   // sections first, as a phone's own Settings app does. Back (or Escape) goes from a page to the list.
@@ -222,58 +389,64 @@ function DesktopSettingsOverlay({
   // (PAGE_SECTIONS), which open as they do from its list; any other page's card headings, which scroll to theirs.
   const outline = usePageOutline(scroller, !phone && !PAGE_SECTIONS[page], page);
   const pageSections = PAGE_SECTIONS[page];
-  const subnav: SubNavItem[] = phone
-    ? []
-    : pageSections
-      ? pageSections.map((s) => ({
-          key: s.id,
-          label: s.label,
-          active: s.id === sectionId,
-          onClick: () => {
-            if (s.id !== sectionId) openSection(s.id);
-          },
-        }))
-      : outline.labels.length > 1
-        ? outline.labels.map((label, i) => ({
-            key: `${i}:${label}`,
-            label,
-            active: i === outline.active,
-            onClick: () => outline.jump(i),
-          }))
-        : [];
-  const [view, setView] = useState<"list" | "page">("list");
+  const subnav: SubNavItem[] = useMemo(
+    () =>
+      phone
+        ? []
+        : pageSections
+          ? pageSections.map((s) => ({
+              key: s.id,
+              label: s.label,
+              active: s.id === sectionId,
+              onClick: () => {
+                if (s.id !== sectionId) openSection(s.id);
+              },
+            }))
+          : outline.labels.length > 1
+            ? outline.labels.map((label, i) => ({
+                key: `${i}:${label}`,
+                label,
+                active: i === outline.active,
+                onClick: () => outline.jump(i),
+              }))
+            : [],
+    [phone, pageSections, sectionId, openSection, outline],
+  );
+  const [view, setView] = useState<"list" | "page">(() => (requested && pages.some((p) => p.id === requested) ? "page" : "list"));
   // Which way the phone last went between the list and a page, for the one coming in to push in from that side
   // (settings-overlay.css `data-push`); null when Settings opens, which its sheet's own entrance covers.
   const [push, setPush] = useState<"in" | "out" | null>(null);
-  const showView = (next: "list" | "page") => {
-    if (next !== view) setPush(next === "page" ? "in" : "out");
-    setView(next);
-  };
-  const [mounted, setMounted] = useState(false);
-  useEffect(() => setMounted(true), []);
+  const navRef = useRef({ view, push });
+  navRef.current = { view, push };
+  const showView = useCallback(
+    (next: "list" | "page") => {
+      const changed = next !== navRef.current.view;
+      const nextPush = changed ? (next === "page" ? "in" : "out") : navRef.current.push;
+      if (changed) setPush(nextPush);
+      setView(next);
+      if (phone) onPhoneNav({ view: next, push: nextPush });
+    },
+    [phone, onPhoneNav],
+  );
   const appearance = useAppliedScheme();
   // On iOS the system draws a section's Back, while no menu covers it (lib/platform/nativeBack.ts).
   const backButton = useRef<HTMLButtonElement>(null);
   const layers = useSyncExternalStore(onDismissDepth, dismissDepth);
   // The layers Settings rose over (the profile sheet it opens from stays open below it): only those opened on it cover it.
-  const [below, setBelow] = useState(0);
+  const [below, setBelow] = useState(() => dismissDepth());
   useEffect(() => {
     if (open) setBelow(dismissDepth());
   }, [open]);
   // Back from a section goes to its page's list of sections, then (on a phone) to the list of pages.
   const back = () => (section ? closeSection() : showView("list"));
   const nativeBack = useNativeBack(backButton, open && phone && view === "page" && layers <= below, ["Settings"], back);
-  // Back on a phone's page goes to the list; on the list it closes Settings (#455). The system's Back (iOS's swipe,
-  // Android's button and gesture) arrives as Escape (lib/ui/systemBack.ts), so Escape is taken here, before the
-  // dialog would close on it (or the sheet below would). A menu open on the page closes first, as it always does.
+  // Back on a phone's page goes to the list; on the list it closes Settings (#455).
   useEffect(() => {
     if (!open || !phone) return;
     const onKey = (e: KeyboardEvent) => {
       if (e.key !== "Escape" || e.defaultPrevented || dismissDepth() > below) return;
-      // A menu's popup (outside the sheet) holding the focus is what Escape closes first.
       const at = document.activeElement;
       if (at && at !== document.body && !at.closest(".t3s")) return;
-      // A search with something in it clears itself first.
       if (isTextField(at) && "value" in at && at.value) return;
       e.preventDefault();
       e.stopPropagation();
@@ -291,8 +464,10 @@ function DesktopSettingsOverlay({
     const asked = !!requested && pages.some((p) => p.id === requested);
     if (asked) setPage(requested);
     else if (page === "account") setPage(fallback);
-    setView(asked ? "page" : "list");
+    const nextView = asked ? "page" : "list";
+    setView(nextView);
     setPush(null);
+    if (phone) onPhoneNav({ view: nextView, push: null });
     setSection(null);
     setMove(null);
     setQuery("");
@@ -347,15 +522,16 @@ function DesktopSettingsOverlay({
   }, [target, page, sectionId]);
 
   // A page switch shows at once, as T3 Code's settings does; a long page opens on its list of sections.
-  const go = (id: PageId, inSection: string | null = null) => {
-    setPage(id);
-    setSection(inSection);
-    setMove(null);
-    showView("page");
-    setQuery("");
-  };
-
-  const dragDown = useDragDown(closeSettings);
+  const go = useCallback(
+    (id: PageId, inSection: string | null = null) => {
+      setPage(id);
+      setSection(inSection);
+      setMove(null);
+      showView("page");
+      setQuery("");
+    },
+    [showView],
+  );
 
   const pick = (entry: SettingEntry) => {
     go(entry.page, sectionOf(entry.page, entry.id)?.id ?? null);
@@ -394,23 +570,7 @@ function DesktopSettingsOverlay({
       if (focusSearch()) e.preventDefault();
     }
   };
-
-  const [resetArmed, setResetArmed] = useState(false);
-  // A computer asks in T3 Code's alert dialog (ResetDialog); a phone in its Family tray (PhoneFamilySettings).
-  const [resetTray, setResetTray] = useState(false);
-  useEffect(() => {
-    if (!resetArmed) return;
-    const t = window.setTimeout(() => setResetArmed(false), 4000);
-    return () => window.clearTimeout(t);
-  }, [resetArmed]);
-  const triggerReset = () => {
-    if (!resetArmed) {
-      setResetArmed(true);
-      return;
-    }
-    setResetArmed(false);
-    resetPrefs();
-  };
+  rootKeyRef.current = onRootKeyDown;
 
   // The sections and the page, the same in the window and in the sheet; only the chrome round them differs.
   const body = (
@@ -526,10 +686,8 @@ function DesktopSettingsOverlay({
                         const on = !phone && p.id === page;
                         return (
                           <Fragment key={p.id}>
-                            <NavItem page={p} active={on} chevron={phone} onClick={() => go(p.id)} />
-                            <AnimatePresence initial={false}>
-                              {on && subnav.length > 0 && <SubNav key="subnav" label={p.label} items={subnav} />}
-                            </AnimatePresence>
+                            <NavItem page={p} active={on} chevron={phone} onSelect={go} />
+                            {on && subnav.length > 0 && <SubNav label={p.label} items={subnav} />}
                           </Fragment>
                         );
                       })}
@@ -542,19 +700,7 @@ function DesktopSettingsOverlay({
         </div>
 
         {/* A phone's list of sections: the device's defaults back, once there's something to restore (#455). */}
-        {phone && prefsCustomized(prefs) && (
-          <div className="t3s-group">
-            <button
-              className={resetArmed ? "t3s-nav-item t3s-nav-danger" : "t3s-nav-item"}
-              onClick={triggerReset}
-              onBlur={() => setResetArmed(false)}
-              title="Resets all preferences saved on this device (playback, layout, downloads, sounds)"
-            >
-              <Reset size={16} strokeWidth={2} />
-              <span>{resetArmed ? "Tap again to reset device defaults" : "Restore device defaults"}</span>
-            </button>
-          </div>
-        )}
+        {phone && <PhoneRestoreButton />}
         {!account.enabled && buildChannel === "dev" && (
           <div className="t3s-sidebar-foot">
             <button className="t3s-nav-item" aria-label="No database: connect one" title="No database: connect one" onClick={() => go("advanced")}>
@@ -627,17 +773,7 @@ function DesktopSettingsOverlay({
             <div className="t3s-header-actions">
               {/* On a phone its label doesn't fit here, and its arrow alone read as a Back that did nothing (#455):
                       it's at the foot of the list of sections there. */}
-              {!phone && (
-                <button
-                  className="t3s-ghost"
-                  disabled={!prefsCustomized(prefs)}
-                  onClick={() => setResetTray(true)}
-                  aria-haspopup="dialog"
-                >
-                  <RotateCcw size={14} aria-hidden />
-                  <span className="t3s-ghost-label">Restore device defaults</span>
-                </button>
-              )}
+              {!phone && <DesktopRestoreButton onOpen={onOpenReset} />}
               <Tip content="Close" shortcut="Esc" side="bottom">
                 <Dialog.Close className={phone ? iconButtonClass("settings") : "t3s-round"} aria-label="Close settings">
                   {phone ? <Close size={16} strokeWidth={2.4} /> : <X size={16} aria-hidden />}
@@ -650,7 +786,7 @@ function DesktopSettingsOverlay({
         <div className="t3s-scroll" ref={scroller} data-settings-page-scroll>
           {(!phone || view === "page") && (
             <div className="t3s-page" key={`${page}/${sectionId ?? ""}`} data-move={move ?? undefined}>
-              <SettingsPageBody page={page} section={section?.id ?? null} openSection={openSection} />
+              <MemoSettingsPageBody page={page} section={section?.id ?? null} openSection={openSection} />
             </div>
           )}
         </div>
@@ -674,49 +810,7 @@ function DesktopSettingsOverlay({
       </div>
     );
 
-  return (
-    <Dialog.Root
-      // Drawn closed first: a dialog that's open from its first render (the first time Settings is asked for,
-      // before App.tsx has it loaded) shows without its opening motion.
-      open={open && mounted}
-      onOpenChange={(o, details) => {
-        if (o) return;
-        // A Family tray (a row's) sits outside the window in the page: a press in it isn't a press
-        // outside, and Escape with one open closes the tray (useDismiss) and leaves Settings open.
-        const target = details?.event?.target;
-        const inTray = target instanceof Element && !!target.closest(".ft-backdrop");
-        if ((details?.reason === "outside-press" && inTray) || (details?.reason === "escape-key" && document.querySelector(".ft-backdrop"))) {
-          details.cancel?.();
-          return;
-        }
-        closeSettings();
-      }}
-    >
-      <Dialog.Portal>
-        <Dialog.Backdrop className="t3s-backdrop" data-t3={phone ? undefined : ""} />
-        <Dialog.Popup
-          ref={popup}
-          initialFocus={phone ? undefined : popup}
-          tabIndex={phone ? undefined : -1}
-          className="t3s"
-          data-t3={phone ? undefined : ""}
-          data-view={phone ? view : undefined}
-          data-push={phone ? (push ?? undefined) : undefined}
-          aria-label="Settings"
-          {...(phone ? dragDown : {})}
-          onKeyDown={onRootKeyDown}
-        >
-          {phone && (
-            <div className="t3s-grab" aria-hidden>
-              <div className="t3s-grabber" />
-            </div>
-          )}
-          <DropdownLook.Provider value={phone ? "default" : "t3"}>{body}</DropdownLook.Provider>
-          {!phone && <ResetDialog open={resetTray} onOpenChange={setResetTray} />}
-        </Dialog.Popup>
-      </Dialog.Portal>
-    </Dialog.Root>
-  );
+  return body;
 }
 
 /**
@@ -763,16 +857,15 @@ type SubNavItem = { key: string; label: string; active: boolean; onClick: () => 
  * The open page's parts, indented under it on a line, the one shown marked on that line. It unfolds by height as
  * its page opens while the last page's folds away (no fade), and one mark slides along the line between parts.
  */
-function SubNav({ label, items }: { label: string; items: SubNavItem[] }) {
+const SubNav = memo(function SubNav({ label, items }: { label: string; items: SubNavItem[] }) {
   const reduced = prefersReducedMotion();
   const at = items.findIndex((item) => item.active);
   return (
     <motion.div
       className="t3s-subnav-clip"
-      initial={{ height: 0 }}
-      animate={{ height: "auto" }}
-      exit={{ height: 0 }}
-      transition={reduced ? { duration: 0 } : springs.tabs}
+      initial={reduced ? false : { opacity: 0, y: -4 }}
+      animate={{ opacity: 1, y: 0 }}
+      transition={{ duration: reduced ? 0 : 0.14, ease: [0.23, 1, 0.32, 1] }}
     >
       <div className="t3s-subnav" role="group" aria-label={`${label}: sections`}>
         <span className="t3s-subnav-mark" data-on={at >= 0} style={{ "--i": Math.max(at, 0) } as CSSProperties} aria-hidden />
@@ -791,7 +884,7 @@ function SubNav({ label, items }: { label: string; items: SubNavItem[] }) {
       </div>
     </motion.div>
   );
-}
+});
 
 const OUTLINE_HEADINGS = ".t3s-page .settings-group-title";
 
@@ -883,7 +976,14 @@ function usePageOutline(scroller: RefObject<HTMLDivElement | null>, enabled: boo
       }
     };
     root.addEventListener("scroll", onScroll, { passive: true });
-    const mo = new MutationObserver(read);
+    const mo = new MutationObserver((records) => {
+      for (let i = 0; i < records.length; i++) {
+        if (records[i].addedNodes.length > 0 || records[i].removedNodes.length > 0) {
+          read();
+          return;
+        }
+      }
+    });
     mo.observe(root, { childList: true, subtree: true });
     return () => {
       cancelAnimationFrame(frame);
@@ -909,17 +1009,17 @@ function usePageOutline(scroller: RefObject<HTMLDivElement | null>, enabled: boo
   return { labels, active, jump };
 }
 
-function NavItem({
+const NavItem = memo(function NavItem({
   page,
   active,
   chevron,
-  onClick,
+  onSelect,
 }: {
   page: (typeof PAGES)[number];
   active: boolean;
   /** A phone's list: each section opens a page of its own. */
   chevron?: boolean;
-  onClick: () => void;
+  onSelect: (id: PageId) => void;
 }) {
   // A computer's sidebar draws Lucide's outline icons, as T3 Code's does; a phone's list keeps the app's own.
   const Icon = chevron ? page.icon : NAV_ICONS[page.id];
@@ -931,14 +1031,14 @@ function NavItem({
       aria-current={active ? "page" : undefined}
       aria-label={page.label}
       title={page.label}
-      onClick={onClick}
+      onClick={() => onSelect(page.id)}
     >
       <Icon size={16} strokeWidth={2} aria-hidden />
       <span>{page.label}</span>
       {chevron && <ChevronRight size={18} className="t3s-nav-chevron" aria-hidden />}
     </button>
   );
-}
+});
 
 /** Past this far down, or projected past 42% of the sheet's height, letting go closes it. */
 const CLOSE_AT = 140;

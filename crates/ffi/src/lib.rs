@@ -33,8 +33,9 @@ pub use client::{
     TitleRichInfo, TrailerVideo, UpNextKind,
 };
 pub use model::{
-    Addon, Card, CoreInfo, Episode, Header, PlayerDebandMode, PlayerDrcProfile, PlayerOption, PlayerTune, Resume, Row,
-    Source, Sources, Title,
+    Addon, Card, CoreInfo, Episode, Header, HydrateItemFfi, PlayerDebandMode, PlayerDrcProfile, PlayerOption,
+    PlayerTune, Resume, Row, SmartHitFfi, SmartPivotInput, SmartRelaxationFfi, SmartSearchOutputFfi,
+    SmartSearchRequestFfi, SmartSignalFfi, Source, Sources, Title,
 };
 
 uniffi::setup_scaffolding!();
@@ -111,6 +112,7 @@ impl Installed {
 pub struct Core {
     /// `None` in tests: Home then has only the add-ons' rows.
     index: RwLock<Option<Arc<Indexer>>>,
+    smart_search: polar_index::SmartSearch,
     addons: AddonClient,
     installed: RwLock<Vec<Installed>>,
     space: Mutex<Space>,
@@ -123,12 +125,16 @@ impl Core {
     /// come from TMDB once [`Core::set_tmdb`] has a key, from Cinemeta until then.
     #[uniffi::constructor]
     pub fn new(data_dir: String) -> Result<Arc<Self>, CoreError> {
-        Self::open(PathBuf::from(data_dir), Some(Indexer::new(IndexConfig::default())))
+        let idx = Indexer::with_client(IndexConfig::default(), polar_addon::shared_http_client());
+        Self::open(PathBuf::from(data_dir), Some(idx))
     }
 
     /// The account's TMDB key and language (`en-US`), from its settings. `None` or empty: Cinemeta.
     pub fn set_tmdb(&self, key: Option<String>, language: Option<String>) {
-        let indexer = Indexer::new(IndexConfig { tmdb_key: key, language, ..IndexConfig::default() });
+        let indexer = Indexer::with_client(
+            IndexConfig { tmdb_key: key, language, ..IndexConfig::default() },
+            polar_addon::shared_http_client(),
+        );
         *self.index.write().unwrap_or_else(PoisonError::into_inner) = Some(Arc::new(indexer));
     }
 
@@ -234,9 +240,15 @@ impl Core {
 
     /// Saves where someone got to, now. `updated_at` is set here.
     pub fn save_progress(&self, resume: Resume) -> Result<(), CoreError> {
-        let mut space = self.space.lock().unwrap_or_else(PoisonError::into_inner);
-        space.progress_save(vec![resume.into()], now_ms());
-        self.file.save(&space)
+        let bytes = {
+            let mut space = self.space.lock().unwrap_or_else(PoisonError::into_inner);
+            space.progress_save(vec![resume.into()], now_ms());
+            if self.file.has_problem() {
+                return Ok(());
+            }
+            serde_json::to_vec(&*space).map_err(|e| CoreError::Storage { message: e.to_string() })?
+        };
+        self.file.save_bytes(&bytes)
     }
 
     /// The latest unfinished video per title, newest first.
@@ -255,6 +267,60 @@ impl Core {
     /// progress for this run only and never writes over the file.
     pub fn storage_problem(&self) -> Option<String> {
         self.file.problem()
+    }
+
+    /// Instant local Smart Search v2 for Apple TV (`SPEC_V2.md §4.3`).
+    pub async fn smart_search_v2(&self, req: SmartSearchRequestFfi) -> SmartSearchOutputFfi {
+        let core_req: polar_index::SmartSearchRequest = req.into();
+        self.smart_search.search_request(&core_req).await.into()
+    }
+
+    /// Batch Phase-B display hydration for up to 24 Smart Search hits (`SPEC_V2.md §4.3`).
+    pub async fn hydrate_smart_hits(&self, ids: Vec<HydrateItemFfi>) -> Vec<Card> {
+        use futures::stream::{self, StreamExt};
+        let Some(idx) = self.indexer() else {
+            return Vec::new();
+        };
+        stream::iter(ids.into_iter().take(24))
+            .map(move |it| {
+                let idx = idx.clone();
+                async move {
+                    if !it.id.starts_with("tt") {
+                        return None;
+                    }
+                    let ty = if it.media_type == "movie" { "movie" } else { "series" };
+                    idx.meta_with(ty, &it.id, polar_index::MetaMask::Display)
+                        .await
+                        .ok()
+                        .map(|m| Card::from(m.preview))
+                }
+            })
+            .buffer_unordered(8)
+            .filter_map(|x| async move { x })
+            .collect()
+            .await
+    }
+
+    /// Live text search (movies, series, people) for Apple TV (`SPEC_V2.md §4.3`).
+    pub async fn search(&self, query: String) -> SearchResponse {
+        let q = query.trim();
+        if q.is_empty() {
+            return SearchResponse { movies: Vec::new(), series: Vec::new(), people: Vec::new() };
+        }
+        let Some(idx) = self.indexer() else {
+            return SearchResponse { movies: Vec::new(), series: Vec::new(), people: Vec::new() };
+        };
+        let (movies, series, people) =
+            tokio::join!(idx.search("movie", q), idx.search("series", q), idx.search_people(q));
+        SearchResponse {
+            movies: movies.unwrap_or_default().into_iter().map(Card::from).collect(),
+            series: series.unwrap_or_default().into_iter().map(Card::from).collect(),
+            people: people
+                .unwrap_or_default()
+                .into_iter()
+                .map(|p| PersonResult { id: p.id, name: p.name, photo: p.photo, known_for: p.known_for })
+                .collect(),
+        }
     }
 }
 
@@ -330,10 +396,12 @@ pub fn header_fields(headers: Vec<Header>) -> Vec<String> {
 
 impl Core {
     fn open(dir: PathBuf, indexer: Option<Indexer>) -> Result<Arc<Self>, CoreError> {
+        let smart_search = polar_index::SmartSearch::with_client(dir.clone(), polar_addon::shared_http_client());
         let (file, space) = store::File::open(dir)?;
         Ok(Arc::new(Self {
             index: RwLock::new(indexer.map(Arc::new)),
-            addons: AddonClient::new(),
+            smart_search,
+            addons: AddonClient::with_client(polar_addon::shared_http_client()),
             installed: RwLock::default(),
             space: Mutex::new(space),
             file,

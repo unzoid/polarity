@@ -170,11 +170,12 @@ export function setOpenFilesOpen(next: boolean) {
   open = next;
   listeners.forEach((l) => l());
 }
-export const useOpenFilesOpen = () =>
-  useSyncExternalStore(
-    (l) => {
-      listeners.add(l);
-      return () => listeners.delete(l);
-    },
-    () => open,
-  );
+function subscribeOpenFiles(l: () => void) {
+  listeners.add(l);
+  return () => {
+    listeners.delete(l);
+  };
+}
+const getOpenFilesOpen = () => open;
+
+export const useOpenFilesOpen = () => useSyncExternalStore(subscribeOpenFiles, getOpenFilesOpen);

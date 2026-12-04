@@ -1,7 +1,8 @@
-import { useEffect, useRef, useState, useSyncExternalStore, type MouseEvent as ReactMouseEvent, type ReactNode } from "react";
+import { memo, useEffect, useMemo, useRef, useState, useSyncExternalStore, type MouseEvent as ReactMouseEvent, type ReactNode } from "react";
 import "../styles/ui/card-menu.css";
 import { api } from "../lib/api";
-import { useNavigation } from "../lib/router";
+import { launchSimilarSearch } from "../lib/catalog";
+import { useNavigation, useRouter } from "../lib/router";
 import { useTitleActions } from "../lib/library";
 import type { MetaPreview, Progress } from "../lib/types";
 import ArrowTopRightOnSquare from "@heroicons/react/24/outline/ArrowTopRightOnSquareIcon";
@@ -16,6 +17,7 @@ import MinusCircle from "@heroicons/react/24/outline/MinusCircleIcon";
 import PlayIcon from "@heroicons/react/24/outline/PlayIcon";
 import PlusIcon from "@heroicons/react/24/outline/PlusIcon";
 import QueueList from "@heroicons/react/24/outline/QueueListIcon";
+import SparklesIcon from "@heroicons/react/24/outline/SparklesIcon";
 import XMark from "@heroicons/react/24/outline/XMarkIcon";
 import type { ComponentType, SVGProps } from "react";
 import { PlaylistChecklist, usePlaylistChecklist } from "./title/PlaylistChecklist";
@@ -90,18 +92,41 @@ export function cardMenu(
   };
 }
 
-export function CardMenuHost() {
-  const target = useSyncExternalStore(
-    (l) => {
-      listeners.add(l);
-      return () => listeners.delete(l);
-    },
-    () => current,
+const subscribeCardMenu = (l: () => void) => {
+  listeners.add(l);
+  return () => {
+    listeners.delete(l);
+  };
+};
+const getCardMenuSnapshot = () => current;
+
+/** Referentially stable `{ onContextMenu }` prop for memoized cards (`useCardMenu(item, entry)`). */
+export function useCardMenu(
+  item: MetaPreview,
+  entry?: Progress,
+  opts?: { episode?: boolean; onRemoveContinue?: () => void },
+) {
+  const latest = useRef({ item, entry, opts });
+  latest.current = { item, entry, opts };
+  return useMemo(
+    () => ({
+      onContextMenu: (e: ReactMouseEvent<HTMLElement>) => {
+        e.preventDefault();
+        e.stopPropagation();
+        const { item: it, entry: en, opts: o } = latest.current;
+        set({ item: it, entry: en, episode: o?.episode ?? false, onRemoveContinue: o?.onRemoveContinue, ...menuPoint(e), key: ++opened });
+      },
+    }),
+    [],
   );
+}
+
+export const CardMenuHost = memo(function CardMenuHost() {
+  const target = useSyncExternalStore(subscribeCardMenu, getCardMenuSnapshot);
   if (!target) return null;
   if (target.linked === false) return <UnlinkedMenu key={target.key} target={target} />;
   return <OpenMenu key={target.key} target={target} />;
-}
+});
 
 /**
  * The menu's glyphs: one outline set (Heroicons, the app's icon library) at one weight, as a Mac's menus draw theirs,
@@ -121,6 +146,7 @@ const PlaylistIcon = () => glyph(QueueList);
 const Hidden = () => glyph(EyeSlash);
 const Shown = () => glyph(EyeIcon);
 const ExternalGlyph = () => glyph(ArrowTopRightOnSquare);
+const SimilarGlyph = () => glyph(SparklesIcon);
 
 /** A zero-size point where the pointer was. */
 const pointAnchor = (x: number, y: number) => ({ getBoundingClientRect: () => DOMRect.fromRect({ x, y, width: 0, height: 0 }) });
@@ -160,6 +186,7 @@ function useUnlinkedChoices(target: Target): Choices {
 function useLinkedChoices(target: Target): Choices {
   const { item, entry, episode } = target;
   const { navigate } = useNavigation();
+  const { tab } = useRouter();
   const a = useTitleActions(item, entry);
   const imdb = imdbUrl(item.id);
   const play: Choice[] = [];
@@ -172,6 +199,16 @@ function useLinkedChoices(target: Target): Choices {
       run: () => navigate({ name: "player", type: entry.type, metaId: entry.metaId, videoId: entry.videoId }),
     });
   play.push(goTo(target, navigate, a.isSeries));
+  play.push({
+    id: "similar",
+    label: "Find Similar",
+    icon: <SimilarGlyph />,
+    symbol: "sparkles",
+    run: () => {
+      launchSimilarSearch(item.id, item.name);
+      tab({ name: "search" });
+    },
+  });
   if (a.trailerYtId || item.id.startsWith("tt"))
     play.push({ id: "trailer", label: "Play Trailer", icon: <Trailer />, symbol: "film", run: () => openTrailer(trailerFor(item.name, item.id, a)) });
 

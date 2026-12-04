@@ -8,7 +8,7 @@ use polar_library::AnimeLink;
 use tauri::{AppHandle, State};
 
 use crate::commands::{CmdError, Result};
-use crate::locks::Locked;
+use crate::locks::ReadWrite;
 use crate::store::now;
 use crate::AppState;
 
@@ -23,20 +23,27 @@ pub async fn library_export(
     playlists: Vec<ExportPlaylist>,
 ) -> Result<Option<String>> {
     let at = now();
-    let (content, name, filter, ext) = {
-        let store = state.store.locked();
-        let empty = Default::default();
-        let space = store.data.space().unwrap_or(&empty);
-        match format.as_str() {
-            "json" => {
-                let doc = Export::of(space, playlists, at);
-                let json = serde_json::to_string_pretty(&doc).map_err(|e| CmdError::Save(e.to_string()))?;
-                (json, format!("polarity-library-{}.json", utc_day(at)), "Polarity export", "json")
-            }
-            "csv" => (history_csv(space), format!("polarity-history-{}.csv", utc_day(at)), "CSV", "csv"),
-            other => return Err(CmdError::Unsupported(format!("not an export format: {other}"))),
-        }
+    let (name, filter, ext) = match format.as_str() {
+        "json" => (format!("polarity-library-{}.json", utc_day(at)), "Polarity export", "json"),
+        "csv" => (format!("polarity-history-{}.csv", utc_day(at)), "CSV", "csv"),
+        other => return Err(CmdError::Unsupported(format!("not an export format: {other}"))),
     };
+    // Clone only the active space under a shared read lock, then serialize off-lock on the blocking pool.
+    let space = {
+        let store = state.store.reading();
+        store.data.space().cloned().unwrap_or_default()
+    };
+    let fmt = format.clone();
+    let content = tokio::task::spawn_blocking(move || match fmt.as_str() {
+        "json" => {
+            let doc = Export::of(&space, playlists, at);
+            serde_json::to_string_pretty(&doc).map_err(|e| CmdError::Save(e.to_string()))
+        }
+        "csv" => Ok(history_csv(&space)),
+        _ => unreachable!(),
+    })
+    .await
+    .map_err(|e| CmdError::Other(e.to_string()))??;
     #[cfg(desktop)]
     {
         use tauri_plugin_dialog::DialogExt;
@@ -51,7 +58,7 @@ pub async fn library_export(
             });
         let Some(path) = rx.await.ok().flatten().and_then(|p| p.into_path().ok()) else { return Ok(None) };
         let file = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or(name);
-        if let Err(e) = std::fs::write(&path, content) {
+        if let Err(e) = tokio::fs::write(&path, content).await {
             // The file's name only: the folder stays out of the log.
             tracing::warn!("export: couldn't write {file}: {}", e.kind());
             return Err(CmdError::Save(format!("Couldn't write {file}.")));

@@ -1,5 +1,5 @@
 import { storeLocal } from "../errors";
-import { isRecord, num, storedJson } from "../parse";
+import { isRecord, num } from "../parse";
 import type { SimklCaller } from "./api";
 import { polarityIdsOf, SIMKL_KINDS, type SimklKind } from "./items";
 import { pendingSimklOps } from "./queue";
@@ -28,10 +28,26 @@ export function readSimklRatings(v: unknown): SimklRatings {
 
 type Store = Pick<Storage, "getItem" | "setItem" | "removeItem">;
 
+const ratingsCache = new WeakMap<Pick<Storage, "getItem">, Map<string, { raw: string | null; parsed: SimklRatings | undefined }>>();
+
 /** The profile's ratings; `undefined` when they were never read from Simkl. */
 export function simklRatings(space: string | null, storage: Pick<Storage, "getItem"> = localStorage): SimklRatings | undefined {
-  const v = storedJson(storage, simklRatingsKey(space));
-  return v === undefined ? undefined : readSimklRatings(v);
+  const k = simklRatingsKey(space);
+  const raw = storage.getItem(k);
+  let byKey = ratingsCache.get(storage);
+  const hit = byKey?.get(k);
+  if (hit && hit.raw === raw) return hit.parsed;
+  let parsed: SimklRatings | undefined;
+  if (raw != null) {
+    try {
+      parsed = readSimklRatings(JSON.parse(raw));
+    } catch {
+      parsed = undefined;
+    }
+  }
+  if (!byKey) ratingsCache.set(storage, (byKey = new Map()));
+  byKey.set(k, { raw, parsed });
+  return parsed;
 }
 
 const listeners = new Set<() => void>();

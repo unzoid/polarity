@@ -161,7 +161,7 @@ mod imp {
     use std::time::Duration;
 
     use polar_player::bars::{detect, levels_for, Levels, Measured};
-    use polar_player::crop::{opening_bars, opening_points};
+    use polar_player::crop::{opening_bars, opening_decided, opening_points};
     use polar_player::lookahead::{CutSearch, Schedule, PTS_SLACK};
     use polar_player::png::decode_stored;
     use serde_json::{json, Value};
@@ -172,8 +172,12 @@ mod imp {
     use super::{report, Found, Lookahead};
     use crate::locks::Locked;
     use crate::player::ipc::{self, Stream};
-    use crate::player::{kill_process, launch, mpv_binary, shots_dir, Process};
+    use crate::player::{kill_process, launch, mpv_binary, note_modern_args, shots_dir, try_modern_args, Process};
     use crate::AppState;
+
+    /// Downscaled probe width: shrinks 4K uncompressed PNG disk I/O from ~25 MB to ~0.7 MB (35×)
+    /// while `Measured::scaled` maps detected bars cleanly back to full video pixels.
+    const PROBE_SCALE_WIDTH: u32 = 640;
 
     /// How long a load waits for the probe, at most; it uses what came by then.
     const BUDGET: Duration = Duration::from_millis(1500);
@@ -199,6 +203,10 @@ mod imp {
         while let Ok(Some((full, display, m))) = tokio::time::timeout_at(deadline, rx.recv()).await {
             sizes = Some((full, display));
             readings.push(m);
+            // Stop waiting as soon as 5/8 consensus is reached or mathematically impossible.
+            if opening_decided(full, &readings) {
+                break;
+            }
         }
         // The probe sees the channel close and stops: its mpv is killed, its files removed.
         drop(rx);
@@ -220,6 +228,8 @@ mod imp {
         shots: u64,
         /// Events seen since the last [`Probe::forget`].
         events: Vec<String>,
+        /// Reusable IPC line buffer (avoids per-line heap allocation).
+        line: String,
     }
 
     impl Drop for Probe {
@@ -261,13 +271,12 @@ mod imp {
 
         /// Read one line, noting it if it's an event.
         async fn message(&mut self) -> Option<Value> {
-            let mut line = String::new();
             loop {
-                line.clear();
-                if self.reader.read_line(&mut line).await.ok()? == 0 {
+                self.line.clear();
+                if self.reader.read_line(&mut self.line).await.ok()? == 0 {
                     return None;
                 }
-                if let Ok(msg) = serde_json::from_str::<Value>(&line) {
+                if let Ok(msg) = serde_json::from_str::<Value>(&self.line) {
                     if let Some(e) = msg.get("event").and_then(Value::as_str) {
                         self.events.push(e.to_owned());
                     }
@@ -322,14 +331,42 @@ mod imp {
             args.retain(|a| a != "--hr-seek=no");
             args.push("--hr-seek=yes".into());
         }
-        let (child, client) = match launch(&bin, &args, true, &pipe).await.ok()? {
-            Some(ok) => ok,
-            None => launch(&bin, &args, false, &pipe).await.ok()??,
+        let mut scaled = args.clone();
+        scaled.push(format!("--vf=scale={PROBE_SCALE_WIDTH}:-2"));
+        let (child, client) = if try_modern_args() {
+            match launch(&bin, &scaled, true, &pipe).await.ok()? {
+                Some(ok) => {
+                    note_modern_args(true);
+                    ok
+                }
+                None => match launch(&bin, &scaled, false, &pipe).await.ok()? {
+                    Some(ok) => {
+                        note_modern_args(false);
+                        ok
+                    }
+                    None => launch(&bin, &args, false, &pipe).await.ok()??,
+                },
+            }
+        } else {
+            match launch(&bin, &scaled, false, &pipe).await.ok()? {
+                Some(ok) => ok,
+                None => launch(&bin, &args, false, &pipe).await.ok()??,
+            }
         };
         let (reader, writer) = tokio::io::split(client);
         let child: Process = Arc::new(StdMutex::new(child));
         RUNNING.locked().push((n, child.clone()));
-        Some(Probe { n, child, dir, reader: BufReader::new(reader), writer, next: 0, shots: 0, events: Vec::new() })
+        Some(Probe {
+            n,
+            child,
+            dir,
+            reader: BufReader::new(reader),
+            writer,
+            next: 0,
+            shots: 0,
+            events: Vec::new(),
+            line: String::with_capacity(256),
+        })
     }
 
     /// The video's frame size, display size and black levels, once `url` is open.
@@ -582,7 +619,10 @@ mod imp {
             }
             let head = f64::from_bits(mpv.playhead.load(Ordering::SeqCst));
             if !head.is_finite() {
-                tokio::time::sleep(Duration::from_millis(250)).await;
+                tokio::select! {
+                    _ = tokio::time::sleep(Duration::from_millis(250)) => {}
+                    _ = mpv.ahead_notify.notified() => {}
+                }
                 continue;
             }
             let Some((read, more)) = mpv.ahead.locked().as_ref().map(|s| (s.read_to(), s.wants_more(head))) else {
@@ -606,7 +646,10 @@ mod imp {
             } else if more && !at_end {
                 p.seek(step, "relative+keyframes").await
             } else {
-                tokio::time::sleep(Duration::from_millis(500)).await;
+                tokio::select! {
+                    _ = tokio::time::sleep(Duration::from_millis(500)) => {}
+                    _ = mpv.ahead_notify.notified() => {}
+                }
                 continue;
             };
             let landed = match sought {

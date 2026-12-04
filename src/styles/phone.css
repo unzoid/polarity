@@ -67,12 +67,11 @@ html[data-player="mpv"] .ph[data-player-leaving="true"] .ph-main {
   color: var(--text);
   -webkit-font-smoothing: antialiased;
 }
-/* A phone draws no scrollbars: lists show they scroll by moving. */
-:root[data-phone-ui] :is(.ph-main, .sheet, .ph-sources-overlay) *,
-:root[data-phone-ui] :is(.ph-main, .sheet, .ph-sources-overlay) *::before {
+/* A phone draws no scrollbars: lists show they scroll by moving. Scoped to scrollable containers (never `*`). */
+:root[data-phone-ui] :is(.ph-scroll, .ph-strip, .ph-chips, .ps-scroll, .ps-tabs, .ps-seasons, .ps-ep-strip, .ph-list-scroll, .ph-src-scroll, .ph-src-filters, .sheet-body, .menu, .page, .scroll, .row-track, .row-viewport, .t3s-body, .fms-scroll) {
   scrollbar-width: none;
 }
-:root[data-phone-ui] :is(.ph-main, .sheet, .ph-sources-overlay) ::-webkit-scrollbar {
+:root[data-phone-ui] :is(.ph-scroll, .ph-strip, .ph-chips, .ps-scroll, .ps-tabs, .ps-seasons, .ps-ep-strip, .ph-list-scroll, .ph-src-scroll, .ph-src-filters, .sheet-body, .menu, .page, .scroll, .row-track, .row-viewport, .t3s-body, .fms-scroll)::-webkit-scrollbar {
   display: none;
 }
 /* No more specific than a lone class: a button's own colour (`.empty-scene-btn`'s dark text on its light pill) wins
@@ -93,37 +92,26 @@ html[data-player="mpv"] .ph[data-player-leaving="true"] .ph-main {
 .ph-stage {
   position: absolute;
   inset: 0;
+  overflow: hidden;
   transform-origin: 50% 50%;
   background: var(--bg);
 }
-/* The tabs, and a page pushed over them, each stay on a layer of their own: sliding a page in or the Profiles sheet's
-   step back then only moves that layer, rather than making one in the frame it starts. */
-.ph-stage {
-  overflow: hidden;
-  will-change: transform;
-}
 .ph-pushed {
   transform-origin: 50% 50%;
+}
+/* Promote to a GPU layer only during active push/pop or step-back transitions, freeing VRAM while idle. */
+:is(.ph-stage, .ph-pushed):is([data-animating], [data-step-back]) {
   will-change: transform;
 }
-/* Stepped back under a sheet (Profiles, Notifications; components/Sheet.tsx), the page gets the corners of a card, drawn
-   over it in the page colour by a layer of their own that's only shown or hidden. (Rounding the page itself clipped
-   every scrolling list in it with a rounded mask, rebuilt in the very frame the sheet started, which held that frame
-   back and the sheet first showed half grown.) They come and go while the page is full size, where the screen's
-   own rounder corners hide them. */
-:is(.ph-stage, .ph-pushed)::after {
+/* Stepped back under a sheet: card corners drawn only while stepped back (zero idle full-screen shadow layer). */
+:is(.ph-stage, .ph-pushed)[data-step-back]::after {
   content: "";
   position: absolute;
   z-index: 60;
   inset: 0;
   border-radius: 22px;
   box-shadow: 0 0 0 48px var(--bg);
-  opacity: 0;
   pointer-events: none;
-  will-change: opacity;
-}
-:is(.ph-stage, .ph-pushed)[data-step-back]::after {
-  opacity: 1;
 }
 .ph-tab {
   position: absolute;
@@ -159,7 +147,7 @@ html[data-player="mpv"] .ph[data-player-leaving="true"] .ph-main {
   display: none;
 }
 
-/* --- A tab's bar: name left, Downloads and the bell right; its backing comes with the scroll (`--c`). */
+/* --- A tab's bar: name left, Downloads and the bell right; leaf elements updated directly on scroll. */
 .ph-head {
   position: absolute;
   z-index: 3;
@@ -171,12 +159,12 @@ html[data-player="mpv"] .ph[data-player-leaving="true"] .ph-main {
   pointer-events: none;
 }
 /* Scrolled, the bar is solid: the page's top colour (Netflix's measured #2e2d2f–#313032 over a grey page), the rows
-   cut cleanly at its foot. */
+   cut cleanly at its foot. Opacity is written directly on this leaf node by Header.tsx. */
 .ph-head-bg {
   position: absolute;
   inset: 0;
   background: linear-gradient(var(--tint, rgb(var(--ink) / 0.07)), color-mix(in srgb, var(--tint, rgb(var(--ink) / 0.07)) 92%, #fff));
-  opacity: var(--c, 0);
+  opacity: 0;
 }
 .ph-head-row {
   position: relative;
@@ -194,7 +182,6 @@ html[data-player="mpv"] .ph[data-player-leaving="true"] .ph-main {
   align-items: center;
   gap: 7px;
   transform-origin: 0 50%;
-  transform: scale(calc(1 - 0.08 * var(--c, 0)));
 }
 .ph-brand {
   flex: none;
@@ -238,9 +225,8 @@ html[data-player="mpv"] .ph[data-player-leaving="true"] .ph-main {
   flex: none;
   display: flex;
   gap: 8px;
-  /* Settles with the name as the page scrolls under the bar. */
+  /* Settles with the name as the page scrolls under the bar (transform written directly by Header.tsx). */
   transform-origin: 100% 50%;
-  transform: scale(calc(1 - 0.08 * var(--c, 0)));
 }
 .ph-icon-btn {
   display: grid;
@@ -267,12 +253,13 @@ html[data-player="mpv"] .ph[data-player-leaving="true"] .ph-main {
 :is(.ph-home, .ph-section) :is(.ph-tint, .ph-head-bg) {
   --tint: var(--tint-dark, var(--bg));
 }
-/* The bar's strip is small enough to repaint as its colour eases; the page's tint is a screen tall, so it changes by
-   fading a layer of the new colour in over the old (TintLayers.tsx): opacity only, run by the compositor. */
-:is(.ph-home, .ph-section) .ph-head-bg {
+/* Only animate `--tint` on `.ph-head-bg` while scrolled into view (`data-visible`); at `opacity: 0` it snaps
+   silently instead of triggering 900 ms of invisible main-thread repaints every 8 seconds. */
+:is(.ph-home, .ph-section) .ph-head-bg[data-visible] {
   transition: --tint 0.9s ease;
 }
 .ph-tint[data-entering] {
+  will-change: opacity;
   animation: ph-tint-in 0.9s ease both;
 }
 @keyframes ph-tint-in {
@@ -289,16 +276,16 @@ html[data-player="mpv"] .ph[data-player-leaving="true"] .ph-main {
   top: 0;
   left: 0;
   right: 0;
-  height: 100dvh;
+  height: 78svh;
   background: linear-gradient(
     to bottom,
     var(--tint) 0,
-    var(--tint) 12%,
-    color-mix(in srgb, var(--tint) 88%, var(--bg)) 30%,
-    color-mix(in srgb, var(--tint) 60%, var(--bg)) 50%,
-    color-mix(in srgb, var(--tint) 35%, var(--bg)) 70%,
-    color-mix(in srgb, var(--tint) 18%, var(--bg)) 82%,
-    var(--bg) 92%
+    var(--tint) 14%,
+    color-mix(in srgb, var(--tint) 88%, var(--bg)) 34%,
+    color-mix(in srgb, var(--tint) 60%, var(--bg)) 56%,
+    color-mix(in srgb, var(--tint) 35%, var(--bg)) 76%,
+    color-mix(in srgb, var(--tint) 18%, var(--bg)) 88%,
+    var(--bg) 100%
   );
   pointer-events: none;
 }
@@ -306,14 +293,13 @@ html[data-player="mpv"] .ph[data-player-leaving="true"] .ph-main {
   isolation: isolate;
 }
 
-/* Chips: 44 pt glass, 10 pt corners, 8 pt apart, 12 pt in; they fade as they go under the bar. */
+/* Chips: 44 pt glass, 10 pt corners, 8 pt apart, 12 pt in; opacity updated directly by Header.tsx on scroll. */
 .ph-chips {
   display: flex;
   gap: 8px;
   padding: 2px 12px 0;
   overflow-x: auto;
   scrollbar-width: none;
-  opacity: clamp(0, calc(1 - var(--c, 0) * 1.6), 1);
 }
 .ph-chip {
   flex: none;
@@ -449,7 +435,6 @@ html[data-player="mpv"] .ph[data-player-leaving="true"] .ph-main {
   max-height: 104px;
   margin-bottom: 14px;
   object-fit: contain;
-  filter: drop-shadow(0 2px 10px rgb(0 0 0 / 0.45));
 }
 .ph-hero-name {
   margin: 0 0 14px;
@@ -524,8 +509,6 @@ html[data-player="mpv"] .ph[data-player-leaving="true"] .ph-main {
 }
 .ph-row-slot {
   min-height: 204px;
-}
-:root[data-engine="chromium"] .ph-row-slot {
   content-visibility: auto;
   contain-intrinsic-size: auto 204px;
 }
@@ -535,6 +518,7 @@ html[data-player="mpv"] .ph[data-player-leaving="true"] .ph-main {
 }
 .ph-row {
   margin-top: 16px;
+  contain: layout style;
 }
 .ph-row-title {
   margin: 0 0 10px;
@@ -602,6 +586,7 @@ html[data-player="mpv"] .ph[data-player-leaving="true"] .ph-main {
   border: 0;
   border-radius: var(--ph-poster-r);
   background: rgb(var(--ink) / 0.07);
+  contain: layout style;
   transition: opacity 0.12s;
 }
 .ph-poster:active {
@@ -627,10 +612,12 @@ html[data-player="mpv"] .ph[data-player-leaving="true"] .ph-main {
   inset: 0;
   display: grid;
   place-items: center;
+  height: 100%;
   padding: 8px;
   background: linear-gradient(#2b2b2b, #161616);
-  font-size: 14px;
-  font-weight: 700;
+  color: #fff;
+  font-size: 13px;
+  font-weight: 600;
   line-height: 1.2;
   text-align: center;
 }
@@ -665,6 +652,7 @@ html[data-player="mpv"] .ph[data-player-leaving="true"] .ph-main {
   overflow: hidden;
   border-radius: var(--ph-poster-r);
   background: rgb(var(--ink) / 0.07);
+  contain: layout style;
 }
 .ph-continue-art {
   border-radius: var(--ph-poster-r) var(--ph-poster-r) 0 0;
@@ -710,14 +698,14 @@ html[data-player="mpv"] .ph[data-player-leaving="true"] .ph-main {
   height: var(--ph-bar-h);
   padding: 5px 6px;
   border-radius: 31px;
-  /* The page's own colour, frosted: dark glass in dark mode, light glass in light. */
-  background: color-mix(in srgb, var(--bg) 66%, transparent);
+  /* The page's own colour, frosted: dark glass in dark mode, light glass in light. Capped at 14px for 60–120fps scroll. */
+  background: color-mix(in srgb, var(--bg) 76%, transparent);
   box-shadow:
     0 10px 30px rgb(0 0 0 / 0.45),
     inset 0 0 0 1px rgb(var(--ink) / 0.1),
     inset 0 1px 0 rgb(var(--ink) / 0.12);
-  -webkit-backdrop-filter: blur(22px) saturate(180%);
-  backdrop-filter: blur(22px) saturate(180%);
+  -webkit-backdrop-filter: blur(14px) saturate(150%);
+  backdrop-filter: blur(14px) saturate(150%);
   transform: translateX(-50%);
 }
 :root[data-scheme="light"] .ph-bar {
@@ -824,6 +812,9 @@ html[data-player="mpv"] .ph[data-player-leaving="true"] .ph-main {
   padding: 8px 13px;
   background: var(--bg);
 }
+.ph-search-bar[data-focused] .ph-search-field {
+  margin-right: 68px;
+}
 .ph-search-field {
   flex: 1;
   display: flex;
@@ -865,21 +856,23 @@ html[data-player="mpv"] .ph[data-player-leaving="true"] .ph-main {
   color: #a3a3a3 !important;
 }
 .ph-search-cancel {
-  max-width: 0;
-  margin-left: 0;
-  padding: 0;
-  overflow: hidden;
+  position: absolute;
+  right: 13px;
+  top: 50%;
+  padding: 6px 0;
   border: 0;
   background: none;
   font-size: 17px;
   white-space: nowrap;
   opacity: 0;
-  transition: max-width 0.28s cubic-bezier(0.32, 0.72, 0, 1), margin-left 0.28s cubic-bezier(0.32, 0.72, 0, 1), opacity 0.2s;
+  pointer-events: none;
+  transform: translate3d(12px, -50%, 0);
+  transition: transform 180ms var(--ease-out), opacity 150ms var(--ease-out);
 }
 .ph-search-cancel[data-shown] {
-  max-width: 80px;
-  margin-left: 14px;
   opacity: 1;
+  pointer-events: auto;
+  transform: translate3d(0, -50%, 0);
 }
 .ph-search-state {
   display: grid;
@@ -905,6 +898,139 @@ html[data-player="mpv"] .ph[data-player-leaving="true"] .ph-main {
 }
 .ph-results > .ph-row:first-child {
   margin-top: 10px;
+}
+.ph-vibe-prompts {
+  padding: 4px 16px 8px;
+}
+.ph-vibe-prompts h2 {
+  margin: 0 0 10px;
+}
+.ph-search-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.ph-search-signals {
+  padding: 6px 16px 4px;
+}
+.ph-search-chips-center {
+  justify-content: center;
+  margin-top: 8px;
+}
+.ph-search-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 34px;
+  padding: 0 12px;
+  border-radius: 999px;
+  border: 1px solid rgb(var(--ink) / 0.14);
+  background: rgb(var(--ink) / 0.08);
+  color: var(--text);
+  font-size: 13px;
+  font-weight: 500;
+}
+.ph-search-chip[data-kind="tone"],
+.ph-search-chip[data-kind="pivot"] {
+  background: color-mix(in srgb, var(--accent, #5e5ce6) 20%, transparent);
+  border-color: color-mix(in srgb, var(--accent, #5e5ce6) 44%, transparent);
+}
+.ph-search-chip[data-kind="exclude"] {
+  background: rgb(239 68 68 / 0.14);
+  border-color: rgb(239 68 68 / 0.34);
+}
+.ph-refiner-chip {
+  background: transparent;
+  border-style: dashed;
+  color: var(--ph-text-2);
+}
+.ph-search-correction {
+  margin: 4px 16px 2px;
+  font-size: 14px;
+  color: var(--ph-text-2);
+}
+.ph-search-correction button {
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--text);
+  font-weight: 600;
+  text-decoration: underline;
+}
+.ph-search-card {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  width: var(--ph-poster-w, 112px);
+  flex: 0 0 auto;
+}
+.ph-search-meta {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  min-width: 0;
+}
+.ph-search-meta-title {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--text);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.ph-search-meta-sub,
+.ph-search-meta-tags {
+  font-size: 11px;
+  color: var(--ph-text-2);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.ph-search-person {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 5px;
+  width: 82px;
+  flex: 0 0 auto;
+  border: 0;
+  background: transparent;
+  color: var(--text);
+  text-align: center;
+}
+.ph-search-person-photo {
+  width: 66px;
+  height: 66px;
+  border-radius: 50%;
+  overflow: hidden;
+  display: grid;
+  place-items: center;
+  background: rgb(var(--ink) / 0.1);
+  border: 1px solid rgb(var(--ink) / 0.14);
+  font-weight: 700;
+  font-size: 16px;
+  color: var(--ph-text-2);
+}
+.ph-search-person-photo img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+.ph-search-person-name {
+  font-size: 12px;
+  font-weight: 600;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.ph-search-person-role {
+  font-size: 11px;
+  color: var(--ph-text-2);
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 .ph-spinner {
   display: block;
@@ -935,21 +1061,6 @@ html[data-player="mpv"] .ph[data-player-leaving="true"] .ph-main {
   height: 26px;
   border-radius: 5px;
 }
-/* The accent's light at the top of the page: this one is yours. */
-.ph-my .ph-scroll::before {
-  content: "";
-  position: absolute;
-  z-index: -1;
-  top: 0;
-  left: 0;
-  right: 0;
-  height: 420px;
-  background: none;
-  pointer-events: none;
-}
-.ph-my .ph-scroll {
-  isolation: isolate;
-}
 /* Something downloading: one card with its progress, into Downloads. */
 .ph-my-dl {
   --outer-r: 14px;
@@ -965,6 +1076,7 @@ html[data-player="mpv"] .ph[data-player-leaving="true"] .ph-main {
   background: rgb(var(--ink) / 0.06);
   box-shadow: inset 0 0 0 1px rgb(var(--ink) / 0.07);
   text-align: left;
+  contain: layout style;
 }
 .ph-my-dl:active {
   background: rgb(var(--ink) / 0.1);
@@ -1012,10 +1124,12 @@ html[data-player="mpv"] .ph[data-player-leaving="true"] .ph-main {
 }
 .ph-my-dl-bar i {
   display: block;
+  width: 100%;
   height: 100%;
   border-radius: inherit;
   background: var(--text);
-  transition: width 0.4s ease;
+  transform-origin: left center;
+  transition: transform 0.24s var(--ease-out);
 }
 /* Nothing yet: the star in the accent's light, a line, and a way to Home. */
 .ph-my-empty {
@@ -1053,6 +1167,7 @@ html[data-player="mpv"] .ph[data-player-leaving="true"] .ph-main {
   border: 0;
   background: none;
   text-align: left;
+  contain: layout style;
 }
 .ph-list-card:active .ph-list-mosaic {
   opacity: 0.75;
@@ -1306,9 +1421,12 @@ html[data-player="mpv"] .ph[data-player-leaving="true"] .ph-main {
   gap: 2px;
   height: var(--nav-h);
   padding: var(--safe-top) 16px 0 4px;
-  background: rgb(0 0 0 / 0.74);
-  -webkit-backdrop-filter: blur(20px) saturate(140%);
-  backdrop-filter: blur(20px) saturate(140%);
+  background: color-mix(in srgb, var(--bg) 88%, transparent);
+  -webkit-backdrop-filter: blur(14px) saturate(140%);
+  backdrop-filter: blur(14px) saturate(140%);
+}
+.ph-pagebar > * {
+  position: relative;
 }
 .ph-pagebar h1 {
   margin: 0;
@@ -1318,20 +1436,29 @@ html[data-player="mpv"] .ph[data-player-leaving="true"] .ph-main {
   white-space: nowrap;
   text-overflow: ellipsis;
 }
+/* Pushed pages fade a solid-translucent backing in via `::before` opacity alone — never toggling `backdrop-filter`
+   mid-fling (which caused a layer-creation hitch at scrollTop > 44). */
 .ph-pushed .ph-pagebar {
   background: transparent;
   -webkit-backdrop-filter: none;
   backdrop-filter: none;
-  transition: background-color 0.2s;
+}
+.ph-pushed .ph-pagebar::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: color-mix(in srgb, var(--bg) 94%, transparent);
+  border-bottom: 1px solid rgb(var(--ink) / 0.08);
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 180ms var(--ease-out);
 }
 .ph-pushed .ph-pagebar h1 {
   opacity: 0;
-  transition: opacity 0.2s;
+  transition: opacity 180ms var(--ease-out);
 }
-.ph-pushed[data-scrolled] .ph-pagebar {
-  background: rgb(0 0 0 / 0.74);
-  -webkit-backdrop-filter: blur(20px) saturate(140%);
-  backdrop-filter: blur(20px) saturate(140%);
+.ph-pushed[data-scrolled] .ph-pagebar::before {
+  opacity: 1;
 }
 .ph-pushed[data-scrolled] .ph-pagebar h1 {
   opacity: 1;
@@ -1378,16 +1505,14 @@ html[data-player="mpv"] .ph[data-player-leaving="true"] .ph-main {
      shrink run on the compositor they stayed full size: the poster filled the screen from the first frame. */
   isolation: isolate;
 }
-/* The sheet's moving parts each have their GPU layer from the frame that answers the tap (TitleSheet.tsx draws them
-   in the motion's first pose there): made only once the motion started, building and drawing them held back the
-   motion's first frames on a phone, and the grow first showed half done. */
-.ps-sheet,
-.ps-content,
-.ps-ghost {
+/* Promote sheet layers only while animating (open, drag, close) so settled sheets don't pin 5 full-screen GPU textures. */
+.ps-layer[data-animating] :is(.ps-sheet, .ps-content, .ps-ghost),
+.ps-sheet[data-animating],
+.ps-sheet[data-animating] :is(.ps-content, .ps-ghost) {
   will-change: transform;
 }
-.ps-scrim,
-.ps-surface {
+.ps-layer[data-animating] :is(.ps-scrim, .ps-surface),
+.ps-sheet[data-animating] .ps-surface {
   will-change: opacity;
 }
 .ps-surface {
@@ -1511,7 +1636,6 @@ html[data-player="mpv"] .ph[data-player-leaving="true"] .ph-main {
   color: rgb(var(--ink) / 0.86);
   font-size: 16px;
 }
-.ps-facts .age-rating,
 .ps-fact-badge {
   display: inline-flex;
   align-items: center;
@@ -1815,6 +1939,7 @@ html[data-player="mpv"] .ph[data-player-leaving="true"] .ph-main {
   flex-direction: column;
   width: 248px;
   scroll-snap-align: start;
+  contain: layout style;
 }
 .ps-ep-still {
   position: relative;
@@ -1923,6 +2048,13 @@ html[data-player="mpv"] .ph[data-player-leaving="true"] .ph-main {
   padding: 0 12px;
   list-style: none;
 }
+.ps-episode {
+  contain: layout style;
+}
+:root[data-engine="chromium"] .ps-episode {
+  content-visibility: auto;
+  contain-intrinsic-block-size: auto 130px;
+}
 .ps-episode-head {
   display: flex;
   align-items: center;
@@ -1998,6 +2130,13 @@ html[data-player="mpv"] .ph[data-player-leaving="true"] .ph-main {
   grid-template-columns: repeat(3, 1fr);
   gap: 8px;
   padding: 2px 12px 24px;
+}
+.ps-grid > * {
+  contain: layout style;
+}
+:root[data-engine="chromium"] .ph-sect-grid > * {
+  content-visibility: auto;
+  contain-intrinsic-block-size: auto 170px;
 }
 .ps-grid .ph-poster {
   width: auto;
@@ -2183,16 +2322,6 @@ html[data-player="mpv"] .ph[data-player-leaving="true"] .ph-main {
 .ps-anime-details {
   padding: 4px 12px 24px;
 }
-.ph-poster-name {
-  display: grid;
-  place-items: center;
-  height: 100%;
-  padding: 8px;
-  color: #fff;
-  font-size: 13px;
-  font-weight: 600;
-  text-align: center;
-}
 
 /* --- Netflix's full-screen chooser (Categories, seasons). */
 .ph-list-overlay {
@@ -2201,21 +2330,38 @@ html[data-player="mpv"] .ph[data-player-leaving="true"] .ph-main {
   inset: 0;
   display: flex;
   flex-direction: column;
-  background: rgb(0 0 0 / 0.74);
-  -webkit-backdrop-filter: blur(20px);
-  backdrop-filter: blur(20px);
-  animation: ph-fade-in 180ms var(--ease-out) both;
+  background: rgb(0 0 0 / 0.84);
+  -webkit-backdrop-filter: blur(12px);
+  backdrop-filter: blur(12px);
+  animation: ph-fade-in 160ms var(--ease-out) both;
+}
+.ph-list-overlay::before,
+.ph-list-overlay::after {
+  content: "";
+  position: absolute;
+  left: 0;
+  right: 0;
+  z-index: 1;
+  pointer-events: none;
+}
+.ph-list-overlay::before {
+  top: 0;
+  height: calc(var(--safe-top) + 48px);
+  background: linear-gradient(to bottom, rgb(0 0 0 / 0.72), transparent);
+}
+.ph-list-overlay::after {
+  bottom: 0;
+  height: calc(var(--safe-bottom) + 120px);
+  background: linear-gradient(to top, rgb(0 0 0 / 0.82), transparent);
 }
 .ph-list-overlay[data-leaving] {
-  animation: ph-fade-out 140ms var(--ease-out) both;
+  animation: ph-fade-out 130ms var(--ease-out) both;
 }
 .ph-list-scroll {
   flex: 1;
   overflow-y: auto;
   padding: calc(var(--safe-top) + 64px) 0 150px;
   scrollbar-width: none;
-  -webkit-mask-image: linear-gradient(transparent, #000 10%, #000 78%, transparent);
-  mask-image: linear-gradient(transparent, #000 10%, #000 78%, transparent);
 }
 .ph-list-overlay ul {
   display: flex;
@@ -2241,6 +2387,7 @@ html[data-player="mpv"] .ph[data-player-leaving="true"] .ph-main {
 }
 .ph-list-close {
   position: absolute;
+  z-index: 2;
   left: 50%;
   bottom: calc(var(--safe-bottom) + 34px);
   display: grid;
@@ -2284,10 +2431,12 @@ html[data-player="mpv"] .ph[data-player-leaving="true"] .ph-main {
   height: calc(100dvh - var(--safe-top) - 8px);
 }
 :root[data-phone-ui] .sheet[data-edge="bottom"] .sheet-header {
+  flex: none;
   justify-content: center;
+  height: auto;
   min-height: 66px;
   /* Title and its subtitle (the episode) centred between the round buttons, clear of what's under them. */
-  padding: 20px 64px 16px;
+  padding: 20px 64px 18px;
 }
 :root[data-phone-ui] .sheet[data-edge="bottom"] .sheet-header > div {
   text-align: center;
@@ -2344,224 +2493,6 @@ html[data-player="mpv"] .ph[data-player-leaving="true"] .ph-main {
   left: 14px;
 }
 
-/* The profile list (ProfileMenu.tsx). Who's watching: the picture in the accent's light, the name; the others side
-   by side; then one grouped card of rows, each with its glyph on a coloured tile. */
-.nfp {
-  display: flex;
-  flex-direction: column;
-  padding: 0 14px calc(var(--safe-bottom) + 28px);
-  color: var(--text);
-}
-.nfp button {
-  -webkit-tap-highlight-color: transparent;
-  font: inherit;
-  color: inherit;
-}
-.nfp-me {
-  position: relative;
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  gap: 10px;
-  padding: 10px 0 4px;
-  transition: opacity 0.22s;
-}
-.nfp-me .nfp-face {
-  border-radius: 26px;
-  box-shadow:
-    0 0 0 4px rgb(var(--ink) / 0.06),
-    0 14px 40px rgb(0 0 0 / 0.35);
-}
-.nfp-me .avatar {
-  width: 96px;
-  height: 96px;
-  border-radius: 26px;
-}
-.nfp-me strong {
-  margin-top: 6px;
-  font-size: 25px;
-  font-weight: 750;
-  letter-spacing: -0.015em;
-}
-.nfp-status {
-  margin-top: -6px;
-  color: var(--ph-text-2);
-  font-size: 14px;
-}
-/* Editing who you are: a small round pencil on the picture's corner. */
-.nfp-me-edit {
-  position: absolute;
-  top: 82px;
-  left: calc(50% + 30px);
-  z-index: 1;
-  display: grid;
-  place-items: center;
-  width: 32px;
-  height: 32px;
-  padding: 0;
-  border: 0;
-  border-radius: 50%;
-  background: var(--text);
-  box-shadow: 0 0 0 3px var(--ph-sheet);
-  color: var(--bg) !important;
-}
-.nfp-me-edit svg {
-  width: 17px;
-  height: 17px;
-  stroke-width: 2;
-}
-.nfp-face {
-  position: relative;
-  display: block;
-}
-.nfp-lock {
-  position: absolute;
-  right: -4px;
-  bottom: -4px;
-  display: grid;
-  place-items: center;
-  width: 22px;
-  height: 22px;
-  border-radius: 50%;
-  background: #26262b;
-  box-shadow: 0 0 0 2px var(--ph-sheet);
-}
-.nfp-others {
-  display: flex;
-  justify-content: center;
-  gap: 18px;
-  margin-top: 26px;
-}
-.nfp-other {
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  gap: 7px;
-  min-width: 60px;
-  padding: 0;
-  border: 0;
-  background: none;
-}
-.nfp-other:active .avatar {
-  opacity: 0.7;
-}
-.nfp-other .avatar {
-  width: 58px;
-  height: 58px;
-  border-radius: 17px;
-}
-.nfp-other-name {
-  max-width: 80px;
-  overflow: hidden;
-  color: rgb(var(--ink) / 0.8);
-  font-size: 13px;
-  font-weight: 600;
-  white-space: nowrap;
-  text-overflow: ellipsis;
-}
-.nfp-pencil {
-  position: absolute;
-  inset: 0;
-  display: grid;
-  place-items: center;
-  border-radius: 17px;
-  background: rgb(0 0 0 / 0.55);
-  opacity: 0;
-  transition: opacity 0.22s;
-}
-.nfp[data-managing] .nfp-pencil {
-  opacity: 1;
-}
-.nfp[data-managing] .nfp-me,
-.nfp[data-managing] .nfp-rows,
-.nfp[data-managing] .nfp-version {
-  opacity: 0.35;
-}
-.nfp-manage {
-  --pill-h: 36px;
-  --pill-px: 14px;
-  --pill: calc(var(--pill-h) / 2);
-  align-self: center;
-  height: var(--pill-h);
-  margin-top: 22px;
-  padding: 0 calc(var(--pill-px) + var(--pill) * var(--pill-curve));
-  border: 0;
-  border-radius: var(--pill);
-  background: rgb(var(--ink) / 0.1);
-  box-shadow: inset 0 0 0 1px rgb(var(--ink) / 0.08);
-  font-size: 14px !important;
-  font-weight: 600;
-  transition: background-color 0.22s, color 0.22s;
-}
-.nfp[data-managing] .nfp-manage {
-  background: var(--text);
-  color: var(--bg) !important;
-}
-.nfp-rows {
-  display: flex;
-  flex-direction: column;
-  margin-top: 28px;
-  overflow: hidden;
-  border-radius: 18px;
-  background: rgb(var(--ink) / 0.055);
-  box-shadow: inset 0 0 0 1px rgb(var(--ink) / 0.06);
-  transition: opacity 0.22s;
-}
-.nfp-row {
-  position: relative;
-  display: flex;
-  align-items: center;
-  gap: 14px;
-  min-height: 54px;
-  padding: 0 14px;
-  border: 0;
-  background: none;
-  font-size: 16px !important;
-  font-weight: 550;
-  text-align: left;
-}
-.nfp-row + .nfp-row::before {
-  content: "";
-  position: absolute;
-  top: 0;
-  left: 58px;
-  right: 0;
-  height: 1px;
-  background: rgb(var(--ink) / 0.07);
-}
-.nfp-row > span:nth-child(2) {
-  flex: 1;
-}
-.nfp-row > svg {
-  color: rgb(var(--ink) / 0.32);
-}
-.nfp-row:active {
-  background: rgb(var(--ink) / 0.06);
-}
-/* Each row's glyph, plain, in the text's colour. */
-.nfp-row-glyph {
-  display: grid;
-  place-items: center;
-  flex: none;
-  width: 30px;
-  color: inherit;
-}
-.nfp-row-glyph svg {
-  width: 23px;
-  height: 23px;
-}
-.nfp-row[data-id="sign-out"] {
-  color: #ff6961;
-}
-
-.nfp-version {
-  margin: 18px 0 0;
-  color: rgb(var(--ink) / 0.3);
-  font-size: 12px;
-  text-align: center;
-  transition: opacity 0.22s;
-}
-
 /* --- Settings inside the profile sheet (SettingsOverlay.tsx, embedded): its own phone layout (settings-overlay.css),
        fitted under this sheet's header so the sheet is the one thing that scrolls, its cards on the sheet's glass. */
 :root[data-phone-ui] .t3s[data-embedded] {
@@ -2580,10 +2511,10 @@ html[data-player="mpv"] .ph[data-player-leaving="true"] .ph-main {
 }
 
 
-/* --- Sources (StreamList.tsx in its sheet): the qualities as pills, the best match lit in the accent, the rest as
-       one quiet list with hairlines. */
+/* --- Sources (StreamList.tsx in its sheet): the qualities across the whole list as equal pills, under them
+       the add-on and Filters as two equal halves; the rest as one quiet list with hairlines. */
 :root[data-phone-ui] .sheet .srcf {
-  padding: 0 16px;
+  padding: 0;
 }
 :root[data-phone-ui] .sheet .stream-list {
   padding: 0 12px calc(var(--safe-bottom) + 20px);
@@ -2596,9 +2527,25 @@ html[data-player="mpv"] .ph[data-player-leaving="true"] .ph-main {
   letter-spacing: 0.06em;
   text-transform: uppercase;
 }
-/* The qualities as separate pills (the season pills' look), the one picked white. */
 :root[data-phone-ui] .sheet .srcf-bar {
-  gap: 10px;
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  align-items: center;
+  align-self: stretch;
+  gap: 10px 8px;
+  width: auto;
+  max-width: 100%;
+}
+:root[data-phone-ui] .sheet .srcf-bar > .segmented,
+:root[data-phone-ui] .sheet .srcf-bar > span:first-child {
+  grid-column: 1 / -1;
+  grid-row: 1;
+}
+:root[data-phone-ui] .sheet .srcf-bar > .segmented {
+  display: flex;
+  justify-self: stretch;
+  width: 100%;
+  max-width: none;
 }
 :root[data-phone-ui] .sheet .srcf .segmented {
   gap: 6px;
@@ -2613,8 +2560,9 @@ html[data-player="mpv"] .ph[data-player-leaving="true"] .ph-main {
 :root[data-phone-ui] .sheet .srcf .segmented-item {
   --pill-h: 34px;
   --pill-px: 10px;
+  flex: 1 1 0;
   height: var(--pill-h);
-  padding: 0 calc(var(--pill-px) + var(--pill) * var(--pill-curve));
+  padding: 0 6px;
   border-radius: var(--pill);
   background: rgb(var(--ink) / 0.07);
   color: rgb(var(--ink) / 0.72);
@@ -2626,14 +2574,43 @@ html[data-player="mpv"] .ph[data-player-leaving="true"] .ph-main {
   background: var(--text);
   color: var(--bg);
 }
-:root[data-phone-ui] .sheet .srcf-filters {
-  width: 34px;
+:root[data-phone-ui] .sheet .srcf-addon {
+  grid-column: 1;
+  grid-row: 2;
+  min-width: 0;
+  max-width: none;
+  order: 0;
+}
+:root[data-phone-ui] .sheet .srcf-addon .select-trigger {
+  width: 100%;
+  height: 34px;
+  min-height: 34px;
+  border: 0;
+  border-radius: 17px;
+  background: rgb(var(--ink) / 0.07);
+  box-shadow: none;
+  font-size: 14px;
+  font-weight: 600;
+}
+:root[data-phone-ui] .sheet .srcf-bar > .srcf-filters {
+  grid-column: 2;
+  grid-row: 2;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  width: auto;
   height: 34px;
   border: 0;
-  border-radius: 50%;
+  border-radius: 17px;
   background: rgb(var(--ink) / 0.07);
   box-shadow: none;
   outline: none;
+  font-size: 14px;
+  font-weight: 600;
+}
+:root[data-phone-ui] .sheet .srcf-bar > .srcf-filters .srcf-filters-label {
+  display: inline;
 }
 :root[data-phone-ui] .sheet .stream-row {
   min-height: 62px;
@@ -2752,14 +2729,17 @@ html[data-player="mpv"] .ph[data-player-leaving="true"] .ph-main {
 
 @media (prefers-reduced-motion: reduce) {
   .ph-bar-lens,
-  .ph-search-cancel {
+  .ph-search-cancel,
+  :is(.ph-home, .ph-section) .ph-head-bg[data-visible] {
     transition: none;
+  }
+  .ph-tint[data-entering] {
+    animation: none;
+    will-change: auto;
   }
 }
 
 /* The app's own rows (Continue Watching) on the phone's pages: lined up with the phone's rows. */
-.ph-rows > .row,
-.ph-rows .continue-edit-row,
 .ph-rows .row {
   --gutter: 10px;
   --content-start: 10px;
@@ -2813,104 +2793,6 @@ html[data-player="mpv"] .ph[data-player-leaving="true"] .ph-main {
   opacity: 0.6;
 }
 
-/* Sources and Download: the qualities on one line, under them the add-on and Filters side by side, the pair as
-   wide as the qualities; nothing outlined. */
-:root[data-phone-ui] .sheet .srcf-bar {
-  display: inline-grid;
-  grid-template-columns: minmax(0, 1fr) auto;
-  align-items: center;
-  gap: 10px 8px;
-  max-width: 100%;
-}
-:root[data-phone-ui] .sheet .srcf-bar > .segmented,
-:root[data-phone-ui] .sheet .srcf-bar > span:first-child {
-  grid-column: 1 / -1;
-}
-:root[data-phone-ui] .sheet .srcf-addon {
-  grid-column: 1;
-  min-width: 0;
-}
-:root[data-phone-ui] .sheet .srcf-bar > .srcf-filters {
-  grid-column: 2;
-}
-:root[data-phone-ui] .sheet .srcf-addon .select-trigger {
-  width: 100%;
-  height: 34px;
-  min-height: 34px;
-  border: 0;
-  border-radius: 17px;
-  background: rgb(var(--ink) / 0.07);
-  box-shadow: none;
-  font-size: 14px;
-  font-weight: 600;
-}
-:root[data-phone-ui] .sheet .srcf-bar > .segmented,
-:root[data-phone-ui] .sheet .srcf-bar > span:first-child {
-  grid-row: 1;
-}
-:root[data-phone-ui] .sheet .srcf-addon,
-:root[data-phone-ui] .sheet .srcf-bar > .srcf-filters {
-  grid-row: 2;
-}
-/* The add-on's name never widens the pair past the qualities. */
-:root[data-phone-ui] .sheet .srcf-addon {
-  contain: inline-size;
-}
-/* The header grows with its subtitle, and leaves a clear gap before what's under it. */
-:root[data-phone-ui] .sheet[data-edge="bottom"] .sheet-header {
-  height: auto;
-  padding-bottom: 18px;
-}
-:root[data-phone-ui] .sheet[data-edge="bottom"] .sheet-header {
-  flex: none;
-}
-:root[data-phone-ui] .sheet .srcf-bar {
-  align-self: flex-start;
-}
-:root[data-phone-ui] .sheet .srcf-bar {
-  grid-template-columns: minmax(0, 1fr) auto;
-  width: max-content;
-}
-:root[data-phone-ui] .sheet .srcf-bar > .segmented {
-  width: max-content;
-}
-:root[data-phone-ui] .sheet .srcf .segmented-item {
-  flex: none;
-}
-
-/* Sources and Download, final layout: the qualities across the whole list, each chip an equal share; under them the
-   add-on and Filters (named) as two equal halves. */
-:root[data-phone-ui] .sheet .srcf-bar {
-  display: grid;
-  grid-template-columns: 1fr 1fr;
-  width: auto;
-  align-self: stretch;
-}
-:root[data-phone-ui] .sheet .srcf-bar > .segmented {
-  display: flex;
-  width: auto;
-}
-:root[data-phone-ui] .sheet .srcf .segmented-item {
-  flex: 1 1 0;
-  padding: 0 6px;
-}
-:root[data-phone-ui] .sheet .srcf-addon {
-  contain: none;
-}
-:root[data-phone-ui] .sheet .srcf-bar > .srcf-filters {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  gap: 8px;
-  width: auto;
-  height: 34px;
-  border-radius: 17px;
-  font-size: 14px;
-  font-weight: 600;
-}
-:root[data-phone-ui] .sheet .srcf-bar > .srcf-filters .srcf-filters-label {
-  display: inline;
-}
 /* The scores sit apart from Play under them. */
 .ps-scores {
   margin-bottom: 14px;
@@ -2919,11 +2801,6 @@ html[data-player="mpv"] .ph[data-player-leaving="true"] .ph-main {
   display: grid;
   place-items: center;
   height: 50vh;
-}
-:root[data-phone-ui] .sheet .srcf-addon {
-  max-width: none;
-  min-width: 0;
-  order: 0;
 }
 
 /* The Anime tab: the app's Anime page, its top under the tab bar's height; the bar black once scrolled. */
@@ -2934,15 +2811,4 @@ html[data-player="mpv"] .ph[data-player-leaving="true"] .ph-main {
   position: absolute;
   inset: 0;
   --nav-h: calc(var(--safe-top) + var(--ph-head-h));
-}
-:root[data-phone-ui] .sheet .srcf-bar > .segmented {
-  justify-self: stretch;
-  width: 100%;
-  max-width: none;
-}
-:root[data-phone-ui] .sheet .srcf {
-  padding: 0 12px;
-}
-:root[data-phone-ui] .sheet .srcf {
-  padding: 0;
 }

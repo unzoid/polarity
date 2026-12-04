@@ -1,12 +1,25 @@
 import { createSignal, onCleanup, onMount, Show } from "solid-js";
 import { Layout } from "../components/Layout";
 
+type EarlyHandoverState = {
+  link: string;
+  left: boolean;
+  startedAt: number;
+  cleanup: () => void;
+};
+
+declare global {
+  interface Window {
+    __polarityHandover?: EarlyHandoverState;
+  }
+}
+
 /**
  * The /watch and /party pages (#153, #208): the buttons on someone's Discord profile and the browser
- * extension land here. The page opens the polarity:// link at once; if Polarity doesn't take over
- * within a moment (not installed, or the browser asks first), it offers the download and a button to
- * try again. The link is made from the page's own address (web/src/lib/appLinks.ts), checked first:
- * nothing is fetched and nothing is sent anywhere.
+ * extension land here. An inline script in `<head>` opens the `polarity://` link synchronously before
+ * JS/CSS finish loading; if Polarity doesn't take over within a moment (not installed, or the browser
+ * asks first), this page offers the download and a button to try again. Nothing is fetched and nothing
+ * is sent anywhere.
  */
 export function Handover(props: { title: string; lede: string; link: string | null; afterInstall: string }) {
   // How long Polarity has to take over before the page offers the download.
@@ -17,20 +30,39 @@ export function Handover(props: { title: string; lede: string; link: string | nu
   };
   onMount(() => {
     if (!props.link) return setMissed(true);
-    let left = false;
-    const away = () => (left ||= document.visibilityState === "hidden");
+
+    const early = window.__polarityHandover;
+    let left = early?.left ?? false;
+    const away = () => {
+      if (document.visibilityState === "hidden") left = true;
+    };
+    const blur = () => {
+      left = true;
+    };
     document.addEventListener("visibilitychange", away);
-    window.addEventListener("blur", away);
-    open();
-    const t = window.setTimeout(() => !left && setMissed(true), WAIT_MS);
+    window.addEventListener("blur", blur);
+
+    // Only trigger open() here if the synchronous inline script did not already launch it.
+    let remaining = WAIT_MS;
+    if (early && early.link === props.link) {
+      remaining = Math.max(0, WAIT_MS - (Date.now() - early.startedAt));
+    } else {
+      open();
+    }
+
+    const t = window.setTimeout(() => {
+      if (!left && !early?.left) setMissed(true);
+    }, remaining);
+
     onCleanup(() => {
       window.clearTimeout(t);
       document.removeEventListener("visibilitychange", away);
-      window.removeEventListener("blur", away);
+      window.removeEventListener("blur", blur);
+      early?.cleanup();
     });
   });
   return (
-    <Layout>
+    <Layout minimal>
       <section class="px-6 pt-36 text-center sm:pt-44">
         <h1 class="enter text-display" style={{ "--rise": "16px", "--dur": "800ms" }}>
           {props.link ? props.title : "This link isn't complete"}

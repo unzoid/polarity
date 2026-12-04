@@ -1,4 +1,4 @@
-import { useEffect, useRef } from "react";
+import { memo, useEffect, useRef } from "react";
 
 /**
  * Subtle ordered-dithered chromatic gradient artwork for the sign-in backdrop: an 8x8 Bayer
@@ -8,17 +8,20 @@ import { useEffect, useRef } from "react";
  * animation loop, zero WebGL overhead.
  */
 
-// Classic 8x8 Bayer ordered dithering threshold matrix (0..63).
-const BAYER_8 = [
-  0, 32, 8, 40, 2, 34, 10, 42,
-  48, 16, 56, 24, 50, 18, 58, 26,
-  12, 44, 4, 36, 14, 46, 6, 38,
-  60, 28, 52, 20, 62, 30, 54, 22,
-  3, 35, 11, 43, 1, 33, 9, 41,
-  51, 19, 59, 27, 49, 17, 57, 25,
-  15, 47, 7, 39, 13, 45, 5, 37,
-  63, 31, 55, 23, 61, 29, 53, 21,
-];
+// Classic 8x8 Bayer ordered dithering threshold matrix (0..63), normalized to (v + 0.5) / 64.
+const BAYER_8 = Float32Array.from(
+  [
+    0, 32, 8, 40, 2, 34, 10, 42,
+    48, 16, 56, 24, 50, 18, 58, 26,
+    12, 44, 4, 36, 14, 46, 6, 38,
+    60, 28, 52, 20, 62, 30, 54, 22,
+    3, 35, 11, 43, 1, 33, 9, 41,
+    51, 19, 59, 27, 49, 17, 57, 25,
+    15, 47, 7, 39, 13, 45, 5, 37,
+    63, 31, 55, 23, 61, 29, 53, 21,
+  ],
+  (v) => (v + 0.5) / 64,
+);
 
 /** Logical CSS pixels per crisp dither cell (exact integer multiple on 1x and 2x displays). */
 const CELL = 2;
@@ -45,18 +48,29 @@ function vivid([r, g, b]: Rgb, sat: number): Rgb {
   return [clamp01(l + (r - l) * sat), clamp01(l + (g - l) * sat), clamp01(l + (b - l) * sat)];
 }
 
-/** Resolve a CSS colour token (including color-mix()) to [r, g, b] in 0–1 via a 1px canvas. */
+let colorCtx: CanvasRenderingContext2D | null = null;
+
+/** Resolve a CSS colour token (including color-mix()) to [r, g, b] in 0–1 via a reused 1×1 canvas. */
 function tokenRgb(el: Element, name: string): Rgb {
-  const probe = document.createElement("span");
-  probe.style.color = `var(${name})`;
-  el.appendChild(probe);
-  const color = getComputedStyle(probe).color;
-  probe.remove();
-  const ctx = document.createElement("canvas").getContext("2d", { willReadFrequently: true });
-  if (!ctx) return [0, 0, 0];
-  ctx.fillStyle = color;
-  ctx.fillRect(0, 0, 1, 1);
-  const [r, g, b] = ctx.getImageData(0, 0, 1, 1).data;
+  let color = getComputedStyle(el).getPropertyValue(name).trim();
+  if (!color || color.includes("var(")) {
+    const probe = document.createElement("span");
+    probe.style.color = `var(${name})`;
+    el.appendChild(probe);
+    color = getComputedStyle(probe).color;
+    probe.remove();
+  }
+  if (!colorCtx) {
+    const c = document.createElement("canvas");
+    c.width = 1;
+    c.height = 1;
+    colorCtx = c.getContext("2d", { willReadFrequently: true });
+  }
+  if (!colorCtx) return [0, 0, 0];
+  colorCtx.clearRect(0, 0, 1, 1);
+  colorCtx.fillStyle = color;
+  colorCtx.fillRect(0, 0, 1, 1);
+  const [r, g, b] = colorCtx.getImageData(0, 0, 1, 1).data;
   return [r / 255, g / 255, b / 255];
 }
 
@@ -87,29 +101,42 @@ function paintDither(canvas: HTMLCanvasElement, w: number, h: number, bg: Rgb, [
   const peak = isLight ? 0.2 : 0.32;
   const levels = 3;
 
-  const img = ctx.createImageData(w, h);
+  // Precompute column-only canopy arch once per x (300x fewer pow/sin/cos calls than per pixel).
+  const arches = new Float32Array(w);
+  const nxs = new Float32Array(w);
+  const invW = w > 1 ? 1 / (w - 1) : 0;
+  const invH = h > 1 ? 1 / (h - 1) : 0;
+  let maxArch = 0;
+  for (let x = 0; x < w; x++) {
+    const nx = x * invW;
+    nxs[x] = nx;
+    const edge = Math.abs(nx - 0.5) * 2;
+    const arch = 0.2 + 0.14 * Math.pow(edge, 1.65) + 0.025 * Math.sin(nx * 4.8 + 0.65) + 0.014 * Math.cos(nx * 8.5 - 0.4);
+    arches[x] = arch;
+    if (arch > maxArch) maxArch = arch;
+  }
+
+  // Only dither the upper canopy band; paint the solid lower ~65% of the canvas with one GPU fillRect.
+  const ditherH = Math.min(h, Math.ceil(maxArch * (h - 1)) + 1);
+  ctx.fillStyle = toCssRgb(bg);
+  ctx.fillRect(0, 0, w, h);
+
+  const img = ctx.createImageData(w, ditherH);
   const out = img.data;
   const bgR = bg[0] * 255;
   const bgG = bg[1] * 255;
   const bgB = bg[2] * 255;
 
   let idx = 0;
-  for (let y = 0; y < h; y++) {
-    const ny = h > 1 ? y / (h - 1) : 0;
+  for (let y = 0; y < ditherH; y++) {
+    const ny = y * invH;
     const rowOff = (y & 7) << 3;
+    const ny22 = ny * 0.22;
+    const ny25 = ny * 2.5;
 
     for (let x = 0; x < w; x++) {
-      const nx = w > 1 ? x / (w - 1) : 0;
-
-      // Natural upper purple horizon canopy: shallower above the centred logo (~21%) and curving
-      // gently deeper toward the left/right edges (~35%) with a soft organic wave, fading cleanly
-      // to exact 0 well above the login area — no circular cutout, no seam.
-      const edge = Math.abs(nx - 0.5) * 2;
-      const arch = 0.2 + 0.14 * Math.pow(edge, 1.65) + 0.025 * Math.sin(nx * 4.8 + 0.65) + 0.014 * Math.cos(nx * 8.5 - 0.4);
-      const tTop = ny < arch ? 1 - ny / arch : 0;
-      const raw = tTop > 0 ? tTop * tTop * (1.15 - 0.15 * tTop) : 0;
-
-      if (raw <= 0) {
+      const arch = arches[x];
+      if (ny >= arch) {
         out[idx] = bgR;
         out[idx + 1] = bgG;
         out[idx + 2] = bgB;
@@ -118,12 +145,14 @@ function paintDither(canvas: HTMLCanvasElement, w: number, h: number, bg: Rgb, [
         continue;
       }
 
+      const tTop = 1 - ny / arch;
+      const raw = tTop * tTop * (1.15 - 0.15 * tTop);
+
       // Multi-level 8x8 Bayer ordered dither.
-      const threshold = (BAYER_8[rowOff + (x & 7)] + 0.5) / 64;
+      const threshold = BAYER_8[rowOff + (x & 7)];
       const scaled = clamp01(raw) * levels;
       const base = Math.floor(scaled);
-      const frac = scaled - base;
-      const step = base + (frac > threshold ? 1 : 0);
+      const step = base + (scaled - base > threshold ? 1 : 0);
       const amt = (step / levels) * peak;
 
       if (amt <= 0) {
@@ -133,7 +162,8 @@ function paintDither(canvas: HTMLCanvasElement, w: number, h: number, bg: Rgb, [
         out[idx + 3] = 255;
       } else {
         // Subtle purple tonal sweep: deep indigo-purple left -> accent crown -> soft violet-lavender right.
-        const huePos = clamp01(nx * 0.82 + ny * 0.22 + 0.08 * Math.sin(nx * 4.2 - ny * 2.5));
+        const nx = nxs[x];
+        const huePos = clamp01(nx * 0.82 + ny22 + 0.08 * Math.sin(nx * 4.2 - ny25));
         let cr: number;
         let cg: number;
         let cb: number;
@@ -161,7 +191,7 @@ function paintDither(canvas: HTMLCanvasElement, w: number, h: number, bg: Rgb, [
   canvas.dataset.ready = "";
 }
 
-export function SignInArtwork({ className }: { className?: string }) {
+export const SignInArtwork = memo(function SignInArtwork({ className }: { className?: string }) {
   const box = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
@@ -171,6 +201,9 @@ export function SignInArtwork({ className }: { className?: string }) {
 
     let bg: Rgb = [0, 0, 0];
     let palette: [Rgb, Rgb, Rgb] = paletteFor([0.37, 0.36, 0.9]);
+    let lastW = 0;
+    let lastH = 0;
+    let resizeRaf = 0;
     const shell = el.closest<HTMLElement>(".account-shell");
 
     const readColors = () => {
@@ -184,21 +217,30 @@ export function SignInArtwork({ className }: { className?: string }) {
       }
     };
 
-    const draw = () => {
+    const draw = (force = false) => {
       const w = Math.max(1, Math.ceil(el.clientWidth / CELL));
       const h = Math.max(1, Math.ceil(el.clientHeight / CELL));
+      if (!force && w === lastW && h === lastH) return;
+      lastW = w;
+      lastH = h;
       paintDither(canvas, w, h, bg, palette);
     };
 
     readColors();
-    draw();
+    draw(true);
 
-    const resize = new ResizeObserver(draw);
+    const resize = new ResizeObserver(() => {
+      if (resizeRaf) return;
+      resizeRaf = requestAnimationFrame(() => {
+        resizeRaf = 0;
+        draw();
+      });
+    });
     resize.observe(el);
 
     const themed = new MutationObserver(() => {
       readColors();
-      draw();
+      draw(true);
     });
     themed.observe(document.documentElement, {
       attributes: true,
@@ -206,6 +248,7 @@ export function SignInArtwork({ className }: { className?: string }) {
     });
 
     return () => {
+      if (resizeRaf) cancelAnimationFrame(resizeRaf);
       resize.disconnect();
       themed.disconnect();
       canvas.remove();
@@ -213,4 +256,4 @@ export function SignInArtwork({ className }: { className?: string }) {
   }, []);
 
   return <div ref={box} className={className} aria-hidden />;
-}
+});

@@ -1,27 +1,36 @@
 import { Show } from "solid-js";
-import ArrowDownToLine from "lucide-solid/icons/arrow-down-to-line";
+import { ArrowDownToLine } from "./Icons";
 import { REPO_URL } from "./GitHub";
 import { DOWNLOAD_PAGE, PLATFORM_NAMES, platform, primaryInstaller, release } from "../lib/release";
 
 /**
- * Downloads straight away when the visitor's platform has a build;
- * otherwise it goes to the download page, which lists what exists.
+ * Large buttons download straight away when the visitor's platform has a build.
+ * The compact navbar button (`size="sm"`) links directly to `/download/` so non-download
+ * pages (`/roadmap/`, `/watch/`, `/party/`) never trigger an unnecessary `/api/release` fetch.
  */
 export function DownloadButton(props: { size?: "sm" | "lg" }) {
-  const big = () => props.size !== "sm";
+  if (props.size === "sm") {
+    return (
+      <a
+        href={DOWNLOAD_PAGE}
+        class="press inline-flex h-8 items-center justify-center gap-2 rounded-full bg-accent px-3.5 text-sm font-medium whitespace-nowrap text-accent-ink select-none hover:bg-accent-hover"
+      >
+        <ArrowDownToLine class="size-3.5" stroke-width={2.2} />
+        Download
+      </a>
+    );
+  }
+
   const installer = primaryInstaller;
-  const label = () => {
-    if (!big()) return "Download";
-    return installer() && platform ? `Download for ${PLATFORM_NAMES[platform]}` : "Download Polarity";
-  };
+  const label = () => (installer() && platform ? `Download for ${PLATFORM_NAMES[platform]}` : "Download Polarity");
+
   return (
     <a
       href={installer()?.url ?? DOWNLOAD_PAGE}
-      class="press inline-flex items-center justify-center gap-2 rounded-full bg-accent font-medium whitespace-nowrap text-accent-ink select-none hover:bg-accent-hover"
-      classList={{ "h-12 px-6 text-[1.0625rem]": big(), "h-8 px-3.5 text-sm": !big() }}
+      class="press inline-flex h-12 items-center justify-center gap-2 rounded-full bg-accent px-6 text-[1.0625rem] font-medium whitespace-nowrap text-accent-ink select-none hover:bg-accent-hover"
     >
-      <Show when={platform === "windows" && installer()} fallback={<ArrowDownToLine class={big() ? "size-[18px]" : "size-3.5"} stroke-width={2.2} />}>
-        <WindowsGlyph class={big() ? "size-4" : "size-3"} />
+      <Show when={platform === "windows" && installer()} fallback={<ArrowDownToLine class="size-[18px]" stroke-width={2.2} />}>
+        <WindowsGlyph class="size-4" />
       </Show>
       {label()}
     </a>

@@ -1,12 +1,12 @@
 import { useMutation, useQueryClient } from "@tanstack/react-query";
-import { useRef, useState, type KeyboardEvent } from "react";
+import { memo, useCallback, useEffect, useRef, useState, useSyncExternalStore, type KeyboardEvent } from "react";
 import { ChevronLeft, ChevronRight } from "../components/icons";
 import { ANIME_SHELVES, setShelfVisible, useShelfVisible } from "../lib/anime";
 import { api } from "../lib/api";
 import { errorMessage } from "../lib/errors";
 import { keys, useAddons } from "../lib/net";
 import { os, torrentsPlayHere } from "../lib/platform";
-import { usePrefs } from "../lib/settings";
+import { usePref } from "../lib/settings";
 import { choicesOf, numberLabel, shownNumber, storedNumber, tvNumberSteps, useSetting } from "../lib/settings/catalog";
 import { useLimitFromProfile, useViewingLimit } from "../lib/catalog";
 import { limitLabel, SET_IN_PROFILE } from "../components/profileLock/LimitFromProfile";
@@ -39,21 +39,60 @@ const CATEGORIES: { id: CategoryId; title: string; caption: string }[] = [
   { id: "tv", title: "Remote and Controller", caption: "Interface sounds, controller button glyphs, and stick navigation." },
 ];
 
+interface HelpStore {
+  get: () => string | undefined;
+  set: (next: string | undefined) => void;
+  subscribe: (fn: () => void) => () => void;
+}
+
+function createHelpStore(initial: string | undefined): HelpStore {
+  let value = initial;
+  const listeners = new Set<() => void>();
+  return {
+    get: () => value,
+    set: (next: string | undefined) => {
+      if (value === next) return;
+      value = next;
+      listeners.forEach((l) => l());
+    },
+    subscribe: (fn: () => void) => {
+      listeners.add(fn);
+      return () => {
+        listeners.delete(fn);
+      };
+    },
+  };
+}
+
 /** A list of categories; Enter opens one, Back returns to the list on the one you left. `page` opens one at the start. */
 export function TvSettings({ page }: { page?: string }) {
   const active = usePageActive();
   const asked = CATEGORIES.find((c) => c.id === page)?.id ?? null;
   const [open, setOpen] = useState<CategoryId | null>(asked);
-  const [focused, setFocused] = useState<CategoryId>(asked ?? "playback");
-  const [help, setHelp] = useState<string | undefined>(CATEGORIES.find((c) => c.id === (asked ?? "playback"))?.caption);
+  const focusedRef = useRef<CategoryId>(asked ?? "playback");
+  const helpStore = useRef<HelpStore>(undefined);
+  if (!helpStore.current) {
+    helpStore.current = createHelpStore(CATEGORIES.find((c) => c.id === (asked ?? "playback"))?.caption);
+  }
+  const setHelp = useCallback((text: string | undefined) => helpStore.current!.set(text), []);
   const listRef = useRef<HTMLDivElement>(null);
+  const cancelFocus = useRef<(() => void) | undefined>(undefined);
+  useEffect(() => () => cancelFocus.current?.(), []);
 
-  const go = (next: CategoryId | null) => {
-    setOpen(next);
-    setHelp(next ? CATEGORIES.find((c) => c.id === next)?.caption : CATEGORIES.find((c) => c.id === focused)?.caption);
-    // The row you pressed is gone: land in the new list once it's in.
-    requestAnimationFrame(() => focusWhenReady(listRef.current));
-  };
+  const go = useCallback(
+    (next: CategoryId | null) => {
+      setOpen(next);
+      const id = next ?? focusedRef.current;
+      helpStore.current!.set(CATEGORIES.find((c) => c.id === id)?.caption);
+      // The row you pressed is gone: land in the new list once it's in.
+      cancelFocus.current?.();
+      const raf = requestAnimationFrame(() => {
+        cancelFocus.current = focusWhenReady(listRef.current);
+      });
+      cancelFocus.current = () => cancelAnimationFrame(raf);
+    },
+    [],
+  );
   useBack(active && !!open, () => go(null));
 
   const category = open ? CATEGORIES.find((c) => c.id === open)! : null;
@@ -74,9 +113,9 @@ export function TvSettings({ page }: { page?: string }) {
               <button
                 key={c.id}
                 className="tv-settings-row"
-                data-nav-default={c.id === focused || undefined}
+                data-nav-default={c.id === focusedRef.current || undefined}
                 onFocus={() => {
-                  setFocused(c.id);
+                  focusedRef.current = c.id;
                   setHelp(c.caption);
                 }}
                 onClick={() => go(c.id)}
@@ -88,12 +127,19 @@ export function TvSettings({ page }: { page?: string }) {
           </>
         )}
       </div>
-      {help && (
-        <p className="tv-settings-help" role="status" aria-live="polite">
-          {help}
-        </p>
-      )}
+      <SettingsHelpBar store={helpStore.current} />
     </div>
+  );
+}
+
+/** Isolated leaf bar: focus moves across settings rows update only this paragraph, never the settings tree. */
+function SettingsHelpBar({ store }: { store: HelpStore }) {
+  const help = useSyncExternalStore(store.subscribe, store.get, store.get);
+  if (!help) return null;
+  return (
+    <p className="tv-settings-help" role="status" aria-live="polite">
+      {help}
+    </p>
   );
 }
 
@@ -145,8 +191,8 @@ const ROWS: Record<Exclude<CategoryId, "anime" | "addons">, string[]> = {
 
 const ANIME_ROWS = ["animeTitles", "animeAudioLanguage", "animeSubtitleLanguage", "animeCardScores", "animeScoreFormat", "animeCardCountdown", "animeSeparateEntries"];
 
-function CategoryRows({ id, active, onHelp }: { id: CategoryId; active: boolean; onHelp: (text: string | undefined) => void }) {
-  const prefs = usePrefs();
+const CategoryRows = memo(function CategoryRows({ id, active, onHelp }: { id: CategoryId; active: boolean; onHelp: (text: string | undefined) => void }) {
+  const animeEnabled = usePref("animeEnabled");
   const shelfVisible = useShelfVisible();
 
   if (id === "addons") return <TvAddonsRows active={active} onHelp={onHelp} />;
@@ -154,7 +200,7 @@ function CategoryRows({ id, active, onHelp }: { id: CategoryId; active: boolean;
   return (
     <>
       <SettingRow id="animeEnabled" first onHelp={onHelp} />
-      {prefs.animeEnabled && (
+      {animeEnabled && (
         <>
           {ANIME_ROWS.map((setting) => (
             <SettingRow key={setting} id={setting} onHelp={onHelp} />
@@ -173,7 +219,7 @@ function CategoryRows({ id, active, onHelp }: { id: CategoryId; active: boolean;
       )}
     </>
   );
-}
+});
 
 /** TV-native add-on management: enable/disable, remove, or install a manifest URL right from the couch. */
 function TvAddonsRows({ active, onHelp }: { active: boolean; onHelp: (text: string | undefined) => void }) {
@@ -301,7 +347,7 @@ function TvAddonsRows({ active, onHelp }: { active: boolean; onHelp: (text: stri
 }
 
 /** A schema setting as a TV row: its TV label, and its choices or the number steps to move through. */
-function SettingRow({ id, first, onHelp }: { id: string; first?: boolean; onHelp: (text: string | undefined) => void }) {
+const SettingRow = memo(function SettingRow({ id, first, onHelp }: { id: string; first?: boolean; onHelp: (text: string | undefined) => void }) {
   const { def, value, set } = useSetting(id);
   const fromProfile = useLimitFromProfile();
   const viewing = useViewingLimit();
@@ -340,7 +386,7 @@ function SettingRow({ id, first, onHelp }: { id: string; first?: boolean; onHelp
       return <Row label={label} choices={choices} value={shown} onChange={(n) => set(storedNumber(control, n))} first={first} onFocus={() => onHelp(caption)} />;
     }
   }
-}
+});
 
 function Row<T>({
   label,

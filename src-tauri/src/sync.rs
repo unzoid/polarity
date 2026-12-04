@@ -8,7 +8,7 @@ use serde::Serialize;
 use tauri::State;
 
 use crate::commands::Result;
-use crate::locks::Locked;
+use crate::locks::ReadWrite;
 use crate::store::LOCAL_SPACE;
 use crate::AppState;
 
@@ -46,7 +46,9 @@ pub fn space_import_local(state: State<'_, AppState>, space: String) -> Result<(
 /// profile; the signed-out space is always kept.
 #[tauri::command(async)]
 pub fn space_forget(state: State<'_, AppState>, space: Option<String>) -> Result<()> {
-    state.persist(|d| {
+    state.persist_if(|d| {
+        let before_len = d.spaces.len();
+        let before_active = d.active_space.clone();
         match space {
             Some(id) if id != LOCAL_SPACE => {
                 d.spaces.remove(&id);
@@ -57,13 +59,15 @@ pub fn space_forget(state: State<'_, AppState>, space: Option<String>) -> Result
         if !d.spaces.contains_key(&d.active_space) {
             d.active_space = LOCAL_SPACE.into();
         }
-    })
+        d.spaces.len() != before_len || d.active_space != before_active
+    })?;
+    Ok(())
 }
 
 /// Everything changed locally since the last push.
 #[tauri::command(async)]
 pub fn sync_changes(state: State<'_, AppState>, space: String) -> LocalChanges {
-    let store = state.store.locked();
+    let store = state.store.reading();
     match store.data.spaces.get(&space) {
         Some(s) => LocalChanges { changes: s.unpushed(), pulled_at: s.pulled_at.clone() },
         None => LocalChanges { changes: Changes::default(), pulled_at: None },
@@ -73,11 +77,15 @@ pub fn sync_changes(state: State<'_, AppState>, space: String) -> LocalChanges {
 /// These records reached the server (each with the time it carried).
 #[tauri::command(async)]
 pub fn sync_mark_pushed(state: State<'_, AppState>, space: String, pushed: Pushed) -> Result<()> {
-    state.persist(|d| {
+    state.persist_if(|d| {
         if let Some(s) = d.spaces.get_mut(&space) {
             s.mark_pushed(&pushed);
+            true
+        } else {
+            false
         }
-    })
+    })?;
+    Ok(())
 }
 
 /// Merge changes pulled from the server. Returns whether anything changed.
@@ -92,14 +100,16 @@ pub fn sync_apply(
     pulled_at: Option<String>,
 ) -> Result<bool> {
     let mut changed = false;
-    state.persist(|d| {
+    state.persist_if(|d| {
         // A pull that finishes after sign-out (or after the profile was
         // deleted) must not bring that profile's data back onto this device.
-        let Some(s) = d.spaces.get_mut(&space) else { return };
+        let Some(s) = d.spaces.get_mut(&space) else { return false };
         changed = s.merge(Changes { library, progress, links: links.unwrap_or_default() });
+        let pulled_changed = pulled_at.is_some() && s.pulled_at != pulled_at;
         if pulled_at.is_some() {
             s.pulled_at = pulled_at;
         }
+        changed || pulled_changed
     })?;
     Ok(changed)
 }
@@ -107,7 +117,7 @@ pub fn sync_apply(
 /// Titles pulled without a name (the account keeps none), most recent first.
 #[tauri::command(async)]
 pub fn space_untitled(state: State<'_, AppState>, space: String) -> Vec<Untitled> {
-    state.store.locked().data.spaces.get(&space).map(|s| s.untitled()).unwrap_or_default()
+    state.store.reading().data.spaces.get(&space).map(|s| s.untitled()).unwrap_or_default()
 }
 
 /// Names and pictures found for pulled titles; fills only what is missing
@@ -115,10 +125,11 @@ pub fn space_untitled(state: State<'_, AppState>, space: String) -> Vec<Untitled
 #[tauri::command(async)]
 pub fn space_fill_display(state: State<'_, AppState>, space: String, found: Vec<Display>) -> Result<bool> {
     let mut changed = false;
-    state.persist(|d| {
+    state.persist_if(|d| {
         if let Some(s) = d.spaces.get_mut(&space) {
             changed = s.fill_display(found);
         }
+        changed
     })?;
     Ok(changed)
 }

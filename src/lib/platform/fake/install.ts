@@ -85,7 +85,63 @@ const commands: Record<string, (a: Args) => unknown> = {
     const q = String(a.query).toLowerCase();
     return fx.movies.filter((m) => m.name.toLowerCase().includes(q) && (a.year == null || m.releaseInfo === String(a.year)));
   },
-  smart_search: () => ({ hits: [], ready: false, mode: "none", leadWithSmart: false, signals: [] }),
+  smart_search: () => ({ hits: [], mode: "semantic", correctedTitle: null, signals: [], elapsedMs: 0.4 }),
+  smart_search_v2: (a) => {
+    const req = (a.req ?? {}) as { query?: string; pivot?: { anchorId?: string; anchorTitle?: string } | null };
+    const q = String(req.query ?? "").trim();
+    const low = q.toLowerCase();
+    const all = [...fx.movies, ...fx.series];
+    const matched = q
+      ? all.filter((m) => m.name.toLowerCase().includes(low) || (m.genres ?? []).some((g) => low.includes(g.toLowerCase())))
+      : req.pivot
+        ? all.slice(0, 12)
+        : [];
+    const exact = matched.find((m) => m.name.toLowerCase() === low);
+    const hits = matched.slice(0, 24).map((m, idx) => ({
+      preview: m,
+      hit: {
+        id: m.id,
+        tmdbId: null,
+        anilistId: null,
+        title: m.name,
+        mediaType: m.type,
+        isMovie: m.type === "movie",
+        year: Number(m.releaseInfo?.match(/\d{4}/)?.[0] ?? 2020),
+        runtime: m.type === "movie" ? 110 : 45,
+        country: "US",
+        genres: m.genres ?? [],
+        acclaim: 0.78,
+        notability: 0.82,
+        certBucket: 3,
+        score: Math.max(0.2, 1 - idx * 0.04),
+        exactTitle: exact?.id === m.id,
+        matchReasons: m.genres?.slice(0, 2) ?? [],
+        whyTags: [],
+      },
+    }));
+    return {
+      query: q,
+      intent: req.pivot
+        ? { kind: "pivotLike", anchorId: req.pivot.anchorId ?? "", anchorTitle: req.pivot.anchorTitle ?? "" }
+        : exact
+          ? { kind: "exactTitle", anchorId: exact.id, anchorTitle: exact.name }
+          : { kind: "semanticVibe" },
+      confidence: exact ? 0.96 : 0.72,
+      shouldFetchLiveText: !req.pivot && (!!exact || hits.length < 4),
+      mode: exact ? "exact" : "semantic",
+      correctedTitle: null,
+      signals: req.pivot
+        ? [{ id: `pivot:${req.pivot.anchorId ?? ""}`, kind: "pivot", label: `Like: ${req.pivot.anchorTitle ?? "Title"}`, removable: true, hardFilter: false }]
+        : [],
+      relaxations: [],
+      disambiguationQuery: null,
+      disambiguationLabel: null,
+      hits,
+      neighbors: exact ? hits.slice(1, 9) : [],
+      elapsedMs: 0.5,
+    };
+  },
+  hydrate_smart_hits: () => [],
   youtube_embed_origin: () => Promise.reject({ code: "unsupported", message: "not in the fake shell" }),
   meta: (a) => fx.meta(String(a.id)) ?? Promise.reject({ code: "not_found", message: "not found" }),
   meta_display: (a) => fx.meta(String(a.id)) ?? Promise.reject({ code: "not_found", message: "not found" }),

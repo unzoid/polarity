@@ -15,7 +15,7 @@ import {
   useAnimeScore,
 } from "../../lib/anime";
 import { joinFacts } from "../../lib/format";
-import { usePrefs } from "../../lib/settings";
+import { usePref } from "../../lib/settings";
 import type { BackdropTrailerHandle } from "../BackdropTrailer";
 import { Reset, Star, Volume, VolumeMuted } from "../icons";
 import { SwapIcon } from "../SwapIcon";
@@ -97,7 +97,7 @@ export function AnimeHero({
   const summary = useMemo(() => franchise && franchiseSummary(franchise.parts), [franchise]);
   useEffect(() => onImdb?.(pb.loading ? undefined : (pb.metaId ?? null)), [onImdb, pb.loading, pb.metaId]);
   const picker = useSourcePicker(onSheet);
-  const prefs = usePrefs();
+  const animeTitles = usePref("animeTitles");
 
   const target = pb.isMovie ? pb.metaId : pb.next.ep?.video?.id;
   const request = target &&
@@ -119,7 +119,7 @@ export function AnimeHero({
         : undefined;
   // A logo that won't show leaves the name as the heading: the line under it then names it in the other script.
   const [noLogo, setNoLogo] = useState<string>();
-  const subtitle = heroSubtitle(item.title, prefs.animeTitles, !!logo && noLogo !== logo);
+  const subtitle = heroSubtitle(item.title, animeTitles, !!logo && noLogo !== logo);
   const score = useAnimeScore()(item.averageScore);
   const studio = anime?.studios.edges.find((e) => e.isMain && e.node.isAnimationStudio)?.node.name;
   const next = summary ? summary.airing : item.nextAiringEpisode;

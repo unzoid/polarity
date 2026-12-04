@@ -1,21 +1,50 @@
-import { MarketplacePage } from "../../components/Marketplace";
+import { Suspense } from "react";
 import type { PageId } from "../../lib/settings";
 import type { SectionProps } from "../../components/settings/rows";
-import { AboutPage } from "./AboutPage";
-import { AccountPage } from "./AccountPage";
 import { ManageGate } from "../../components/profileLock/ManageGate";
-import { AddonsPage } from "./AddonsPage";
-import { AdvancedPage } from "./AdvancedPage";
+import { lazyNamed } from "../../lib/ui";
 import { AnimePage } from "./AnimePage";
 import { AppearancePage } from "./AppearancePage";
 import { BrowsingPage } from "./BrowsingPage";
 import { NotificationsPage } from "./NotificationsPage";
-import { ControllerPage } from "./ControllerPage";
-import { ControlsPage } from "./ControlsPage";
 import { PlaybackPage } from "./PlaybackPage";
-import { ServicesPage } from "./ServicesPage";
 import { SourcesPage } from "./SourcesPage";
 import { SubtitlesPage } from "./SubtitlesPage";
+
+// Heavy settings pages (importers, OAuth, drag-reorder, gamepad bindings, marketplace, updater)
+// load on demand so opening Settings for a common Playback or Appearance toggle never parses them.
+const LazyAccountPage = lazyNamed(() => import("./AccountPage"), "AccountPage");
+const LazyAddonsPage = lazyNamed(() => import("./AddonsPage"), "AddonsPage");
+const LazyServicesPage = lazyNamed(() => import("./ServicesPage"), "ServicesPage");
+const LazyMarketplacePage = lazyNamed(() => import("../../components/Marketplace"), "MarketplacePage");
+const LazyControlsPage = lazyNamed(() => import("./ControlsPage"), "ControlsPage");
+const LazyControllerPage = lazyNamed(() => import("./ControllerPage"), "ControllerPage");
+const LazyAboutPage = lazyNamed(() => import("./AboutPage"), "AboutPage");
+const LazyAdvancedPage = lazyNamed(() => import("./AdvancedPage"), "AdvancedPage");
+
+/** Warms a lazy settings page chunk (e.g. on sidebar hover/focus). */
+export function preloadSettingsPage(page: PageId) {
+  switch (page) {
+    case "account":
+      return void LazyAccountPage.preload().catch(() => {});
+    case "addons":
+      return void LazyAddonsPage.preload().catch(() => {});
+    case "services":
+      return void LazyServicesPage.preload().catch(() => {});
+    case "marketplace":
+      return void LazyMarketplacePage.preload().catch(() => {});
+    case "controls":
+      return void LazyControlsPage.preload().catch(() => {});
+    case "controller":
+      return void LazyControllerPage.preload().catch(() => {});
+    case "about":
+      return void LazyAboutPage.preload().catch(() => {});
+    case "advanced":
+      return void LazyAdvancedPage.preload().catch(() => {});
+    default:
+      return;
+  }
+}
 
 /**
  * One settings page's content, drawn inside the settings overlay. Options sit in cards; everything saves the
@@ -27,7 +56,9 @@ export function SettingsPageBody({ page, section, openSection }: { page: PageId 
     case "account":
       return (
         <ManageGate>
-          <AccountPage />
+          <Suspense fallback={null}>
+            <LazyAccountPage />
+          </Suspense>
         </ManageGate>
       );
     case "playback":
@@ -45,18 +76,46 @@ export function SettingsPageBody({ page, section, openSection }: { page: PageId 
     case "notifications":
       return <NotificationsPage />;
     case "advanced":
-      return <AdvancedPage />;
+      return (
+        <Suspense fallback={null}>
+          <LazyAdvancedPage />
+        </Suspense>
+      );
     case "controls":
-      return <ControlsPage />;
+      return (
+        <Suspense fallback={null}>
+          <LazyControlsPage />
+        </Suspense>
+      );
     case "controller":
-      return <ControllerPage />;
+      return (
+        <Suspense fallback={null}>
+          <LazyControllerPage />
+        </Suspense>
+      );
     case "marketplace":
-      return <MarketplacePage />;
+      return (
+        <Suspense fallback={null}>
+          <LazyMarketplacePage />
+        </Suspense>
+      );
     case "addons":
-      return <AddonsPage />;
+      return (
+        <Suspense fallback={null}>
+          <LazyAddonsPage />
+        </Suspense>
+      );
     case "services":
-      return <ServicesPage />;
+      return (
+        <Suspense fallback={null}>
+          <LazyServicesPage />
+        </Suspense>
+      );
     case "about":
-      return <AboutPage />;
+      return (
+        <Suspense fallback={null}>
+          <LazyAboutPage />
+        </Suspense>
+      );
   }
 }

@@ -126,6 +126,7 @@ export function AccountProvider({ children }: { children: ReactNode }) {
   const [user, setUser] = useState<AccountUser | null>(null);
   const [profiles, setProfilesState] = useState<Profile[]>([]);
   const [profile, setProfile] = useState<Profile | null>(null);
+  const [lastProfileId, setLastProfileId] = useState<string | null>(() => localStorage.getItem(LAST_PROFILE_KEY));
   const [canCancelSignIn, setCanCancel] = useState(false);
   const [profilesView, setProfilesView] = useState<"pick" | "manage">("pick");
   const [signOutBlocked, setSignOutBlocked] = useState<number | null>(null);
@@ -137,14 +138,21 @@ export function AccountProvider({ children }: { children: ReactNode }) {
   statusRef.current = status;
   /** The signed-in account's profiles, as last listed: whose add-ons and keys a new profile may start with (#429). */
   const siblings = useRef<string[]>([]);
+  const lastProfilesJson = useRef<{ key: string; json: string } | null>(null);
 
   const setProfiles = useCallback((userId: string, list: Profile[]) => {
     setProfilesState(list);
     // The profile in use as the list now has it: a PIN or limit set on another device applies here too.
     setProfile((cur) => (cur && list.find((p) => p.id === cur.id)) ?? cur);
-    siblings.current = list.map((p) => p.id);
-    sync.setProfiles(list.map((p) => p.id));
-    localStorage.setItem(profilesKey(userId), JSON.stringify(list));
+    const ids = list.map((p) => p.id);
+    siblings.current = ids;
+    sync.setProfiles(ids);
+    const key = profilesKey(userId);
+    const json = JSON.stringify(list);
+    if (lastProfilesJson.current?.key !== key || lastProfilesJson.current.json !== json) {
+      lastProfilesJson.current = { key, json };
+      localStorage.setItem(key, json);
+    }
   }, []);
 
   const enter = useCallback(async (p: Profile) => {
@@ -161,6 +169,7 @@ export function AccountProvider({ children }: { children: ReactNode }) {
     // addons can take a moment, so don't hold the app for it.
     await Promise.race([restoreSettings(p.id, before ?? null).catch(warnFailed("Restoring the profile's settings")), new Promise((r) => setTimeout(r, 1500))]);
     localStorage.setItem(LAST_PROFILE_KEY, p.id);
+    setLastProfileId(p.id);
     // Its viewing limit applies from the first render; an unlock of the profile before ends.
     setActiveLock(p.lock);
     endUnlocks();
@@ -327,7 +336,9 @@ export function AccountProvider({ children }: { children: ReactNode }) {
      */
     const forgetLocal = async () => {
       if (user) localStorage.removeItem(profilesKey(user.id));
+      lastProfilesJson.current = null;
       localStorage.removeItem(LAST_PROFILE_KEY);
+      setLastProfileId(null);
       profiles.forEach((p) => forgetProfile(p.id));
       clearRecentSearches();
       await api.forgetSpace(null);
@@ -367,7 +378,7 @@ export function AccountProvider({ children }: { children: ReactNode }) {
       user,
       profiles,
       profile,
-      lastProfileId: localStorage.getItem(LAST_PROFILE_KEY),
+      lastProfileId,
       canCancelSignIn,
 
       async sendCode(email, captchaToken) {
@@ -551,7 +562,7 @@ export function AccountProvider({ children }: { children: ReactNode }) {
         setStatus("signed-out");
       },
     };
-  }, [status, user, profiles, profile, canCancelSignIn, profilesView, signOutBlocked, twoStep, passkeyPromptUser, security, afterSignIn, maybeOfferPasskey, enter, setProfiles]);
+  }, [status, user, profiles, profile, lastProfileId, canCancelSignIn, profilesView, signOutBlocked, twoStep, passkeyPromptUser, security, afterSignIn, maybeOfferPasskey, enter, setProfiles]);
 
   return <AccountContext.Provider value={value}>{children}</AccountContext.Provider>;
 }

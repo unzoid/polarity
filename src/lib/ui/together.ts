@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { observeIntersection } from "./viewport";
 
 /** How far past the window's top and bottom a picture still counts as on screen: the browser loads those too. */
 const NEAR = 200;
@@ -132,50 +133,118 @@ export function useTogether<T extends HTMLElement = HTMLDivElement>() {
     if (!node || ready) return;
     let frame = 0;
     let cap = 0;
+    let done = false;
     // Nothing is decided, and no clock runs, while the group is off screen: it's judged when it's come to.
     let visible = typeof IntersectionObserver === "undefined";
+    let scanned = false;
+    let hasAnyImg = false;
     let waiting: "nothing" | "list" | "pictures" = "nothing";
-    const finish = () => setReady(true);
+    const pendingImgs = new Set<HTMLImageElement>();
+    const newlyAdded = new Set<Element>();
+
+    const finish = () => {
+      if (done) return;
+      done = true;
+      setReady(true);
+    };
     const wait = (what: "list" | "pictures") => {
       if (waiting === what || waiting === "pictures") return;
       waiting = what;
       window.clearTimeout(cap);
       cap = window.setTimeout(finish, what === "list" ? CAP_EMPTY : CAP);
     };
-    const check = () => {
+
+    const considerImg = (img: HTMLImageElement) => {
+      hasAnyImg = true;
+      if (img.complete) return;
+      const r = img.getBoundingClientRect();
+      if (r.width === 0 && r.height === 0) return;
+      if (r.bottom < -NEAR || r.top > window.innerHeight + NEAR || r.right < 0 || r.left > window.innerWidth) return;
+      pendingImgs.add(img);
+    };
+
+    const scanAll = () => {
+      scanned = true;
+      pendingImgs.clear();
+      newlyAdded.clear();
+      for (const img of node.querySelectorAll("img")) considerImg(img);
+    };
+
+    const evaluate = () => {
       frame = 0;
-      if (!visible) return;
-      const has = !!node.querySelector("img");
-      wait(has ? "pictures" : "list");
-      if (has && !pendingImages(node).length) finish();
+      if (!visible || done) return;
+      if (!scanned) {
+        scanAll();
+      } else if (newlyAdded.size) {
+        for (const added of newlyAdded) {
+          if (!added.isConnected) continue;
+          if (added instanceof HTMLImageElement) considerImg(added);
+          else for (const img of added.querySelectorAll("img")) considerImg(img);
+        }
+        newlyAdded.clear();
+      }
+      // Prune any images that completed or detached without triggering layout reads.
+      for (const img of pendingImgs) {
+        if (img.complete || !img.isConnected) pendingImgs.delete(img);
+      }
+      wait(hasAnyImg ? "pictures" : "list");
+      if (hasAnyImg && pendingImgs.size === 0) finish();
     };
+
     const soon = () => {
-      if (!frame) frame = requestAnimationFrame(check);
+      if (!frame && !done) frame = requestAnimationFrame(evaluate);
     };
-    node.addEventListener("load", soon, true);
-    node.addEventListener("error", soon, true);
-    const mo = new MutationObserver(soon);
+
+    const onImgSettle = (e: Event) => {
+      if (done) return;
+      const target = e.target;
+      if (target instanceof HTMLImageElement) {
+        hasAnyImg = true;
+        pendingImgs.delete(target);
+        if (visible && scanned && pendingImgs.size === 0) {
+          soon();
+        }
+        return;
+      }
+      if (visible) soon();
+    };
+
+    node.addEventListener("load", onImgSettle, true);
+    node.addEventListener("error", onImgSettle, true);
+
+    const mo = new MutationObserver((records) => {
+      if (!visible || done) return;
+      let relevant = false;
+      for (const rec of records) {
+        for (const n of rec.addedNodes) {
+          if (n.nodeType === 1) {
+            if (scanned) newlyAdded.add(n as Element);
+            relevant = true;
+          }
+        }
+        if (rec.removedNodes.length && pendingImgs.size) relevant = true;
+      }
+      if (relevant) soon();
+    });
     mo.observe(node, { childList: true, subtree: true });
-    const io =
-      typeof IntersectionObserver === "undefined"
-        ? null
-        : new IntersectionObserver(
-            (entries) => {
-              if (!entries.some((e) => e.isIntersecting)) return;
-              visible = true;
-              soon();
-            },
-            { rootMargin: `${NEAR}px` },
-          );
-    io?.observe(node);
-    soon();
+
+    const unobserveIo = observeIntersection(node, null, `${NEAR}px`, (entry) => {
+      if (!entry.isIntersecting || visible) return;
+      visible = true;
+      soon();
+    });
+
+    if (visible) soon();
     return () => {
+      done = true;
       cancelAnimationFrame(frame);
       window.clearTimeout(cap);
-      node.removeEventListener("load", soon, true);
-      node.removeEventListener("error", soon, true);
+      node.removeEventListener("load", onImgSettle, true);
+      node.removeEventListener("error", onImgSettle, true);
       mo.disconnect();
-      io?.disconnect();
+      unobserveIo();
+      pendingImgs.clear();
+      newlyAdded.clear();
     };
   }, [ready]);
 

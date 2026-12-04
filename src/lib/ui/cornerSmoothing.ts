@@ -1,5 +1,21 @@
-import { useLayoutEffect, useState, type CSSProperties, type RefObject } from "react";
+import { useLayoutEffect, useMemo, useState, type CSSProperties, type RefObject } from "react";
 import { LruMap } from "../lru";
+import { observeResize } from "./viewport";
+
+let nativeSuperellipseCache: boolean | undefined;
+
+/**
+ * True when the engine natively supports CSS `corner-shape: superellipse(...)` (Chromium 139+),
+ * allowing `useSmoothCorners` and `useAppleCorners` to short-circuit with zero observers or SVG masks.
+ */
+export function supportsNativeSuperellipse(): boolean {
+  if (nativeSuperellipseCache !== undefined) return nativeSuperellipseCache;
+  nativeSuperellipseCache =
+    typeof CSS !== "undefined" &&
+    typeof CSS.supports === "function" &&
+    CSS.supports("corner-shape: superellipse(1)");
+  return nativeSuperellipseCache;
+}
 
 const clamp = (v: number, min: number, max: number) => Math.min(max, Math.max(min, v));
 const rad = (deg: number) => (deg * Math.PI) / 180;
@@ -84,6 +100,8 @@ function appleCornerPoints(w: number, h: number, radius: number, smoothing: numb
   });
 }
 
+const pathCache = new LruMap<string, string>(256);
+
 /**
  * An SVG path of a box with Apple/iOS continuous corners (default 60%, Figma parity), drawn exactly (cubics and arcs,
  * not points). `inset` draws it that far inside the box, for a stroke that sits on the edge.
@@ -104,31 +122,39 @@ export function appleCornerPath({
   const w = Math.max(0, width - inset * 2);
   const h = Math.max(0, height - inset * 2);
   if (!w || !h) return "";
+  const cacheKey = `${width}x${height}:${radius}:${smoothing}:${inset}`;
+  const hit = pathCache.get(cacheKey);
+  if (hit !== undefined) return hit;
   const o = inset;
   const k = cornerParams(Math.max(0, radius - inset), smoothing, Math.min(w, h) / 2);
   const { r, p, a, b, c, d, arc } = k;
   const f = (n: number) => +n.toFixed(3);
-  if (!r) return `M${o} ${o}H${f(o + w)}V${f(o + h)}H${o}Z`;
-  return [
-    `M${f(o + w - p)} ${o}`,
-    `c${f(a)} 0 ${f(a + b)} 0 ${f(a + b + c)} ${f(d)}`,
-    `a${f(r)} ${f(r)} 0 0 1 ${f(arc)} ${f(arc)}`,
-    `c${f(d)} ${f(c)} ${f(d)} ${f(b + c)} ${f(d)} ${f(a + b + c)}`,
-    `L${f(o + w)} ${f(o + h - p)}`,
-    `c0 ${f(a)} 0 ${f(a + b)} ${f(-d)} ${f(a + b + c)}`,
-    `a${f(r)} ${f(r)} 0 0 1 ${f(-arc)} ${f(arc)}`,
-    `c${f(-c)} ${f(d)} ${f(-(b + c))} ${f(d)} ${f(-(a + b + c))} ${f(d)}`,
-    `L${f(o + p)} ${f(o + h)}`,
-    `c${f(-a)} 0 ${f(-(a + b))} 0 ${f(-(a + b + c))} ${f(-d)}`,
-    `a${f(r)} ${f(r)} 0 0 1 ${f(-arc)} ${f(-arc)}`,
-    `c${f(-d)} ${f(-c)} ${f(-d)} ${f(-(b + c))} ${f(-d)} ${f(-(a + b + c))}`,
-    `L${o} ${f(o + p)}`,
-    `c0 ${f(-a)} 0 ${f(-(a + b))} ${f(d)} ${f(-(a + b + c))}`,
-    `a${f(r)} ${f(r)} 0 0 1 ${f(arc)} ${f(-arc)}`,
-    `c${f(c)} ${f(-d)} ${f(b + c)} ${f(-d)} ${f(a + b + c)} ${f(-d)}`,
-    "Z",
-  ].join("");
+  const result = !r
+    ? `M${o} ${o}H${f(o + w)}V${f(o + h)}H${o}Z`
+    : [
+        `M${f(o + w - p)} ${o}`,
+        `c${f(a)} 0 ${f(a + b)} 0 ${f(a + b + c)} ${f(d)}`,
+        `a${f(r)} ${f(r)} 0 0 1 ${f(arc)} ${f(arc)}`,
+        `c${f(d)} ${f(c)} ${f(d)} ${f(b + c)} ${f(d)} ${f(a + b + c)}`,
+        `L${f(o + w)} ${f(o + h - p)}`,
+        `c0 ${f(a)} 0 ${f(a + b)} ${f(-d)} ${f(a + b + c)}`,
+        `a${f(r)} ${f(r)} 0 0 1 ${f(-arc)} ${f(arc)}`,
+        `c${f(-c)} ${f(d)} ${f(-(b + c))} ${f(d)} ${f(-(a + b + c))} ${f(d)}`,
+        `L${f(o + p)} ${f(o + h)}`,
+        `c${f(-a)} 0 ${f(-(a + b))} 0 ${f(-(a + b + c))} ${f(-d)}`,
+        `a${f(r)} ${f(r)} 0 0 1 ${f(-arc)} ${f(-arc)}`,
+        `c${f(-d)} ${f(-c)} ${f(-d)} ${f(-(b + c))} ${f(-d)} ${f(-(a + b + c))}`,
+        `L${o} ${f(o + p)}`,
+        `c0 ${f(-a)} 0 ${f(-(a + b))} ${f(d)} ${f(-(a + b + c))}`,
+        `a${f(r)} ${f(r)} 0 0 1 ${f(arc)} ${f(-arc)}`,
+        `c${f(c)} ${f(-d)} ${f(b + c)} ${f(-d)} ${f(a + b + c)} ${f(-d)}`,
+        "Z",
+      ].join("");
+  pathCache.set(cacheKey, result);
+  return result;
 }
+
+const offsetPathCache = new LruMap<string, string>(128);
 
 /**
  * A smoothed shape's outline moved `offset` px outward along its normals (negative: inward), drawn in a box `shift`
@@ -152,6 +178,9 @@ export function appleCornerOffsetPath({
   shift?: number;
 }): string {
   if (width <= 0 || height <= 0) return "";
+  const cacheKey = `${width}x${height}:${radius}:${smoothing}:${offset}:${shift}`;
+  const hit = offsetPathCache.get(cacheKey);
+  if (hit !== undefined) return hit;
   const pts = appleCornerPoints(width, height, radius, smoothing);
   const n = pts.length;
   const out = pts.map((p, i) => {
@@ -165,7 +194,9 @@ export function appleCornerOffsetPath({
     const y = p[1] + (-tx / len) * offset + shift;
     return `${x.toFixed(3)} ${y.toFixed(3)}`;
   });
-  return `M${out.join("L")}Z`;
+  const result = `M${out.join("L")}Z`;
+  offsetPathCache.set(cacheKey, result);
+  return result;
 }
 
 /**
@@ -212,24 +243,31 @@ function cachedCornerMask(width: number, height: number, radius: number, smoothi
   return mask;
 }
 
+/** Settle window for consecutive resize events so height animations never rebuild SVG masks every frame. */
+const RESIZE_SETTLE_MS = 80;
+
 /**
  * Gives every element under `ref` that matches `selector` Apple's continuous corners (a mask drawn to its size), kept
- * to size as each resizes, and picks up matches added later (a pushed page's cards). Elements keep their CSS
- * `border-radius` until they're measured; the smoothed outline sits inside a circle of the same radius, so it clips
- * nothing the mask doesn't.
+ * to size as each resizes, and picks up matches added later (a pushed page's cards). Short-circuits immediately when
+ * native CSS `corner-shape: superellipse(...)` is supported.
  */
 export function useSmoothCorners(ref: RefObject<HTMLElement | null>, selector: string, radius: number, smoothing = 60, active = true) {
   useLayoutEffect(() => {
     const root = ref.current;
-    if (!active || !root || typeof ResizeObserver === "undefined" || typeof MutationObserver === "undefined") return;
-    const seen = new Set<HTMLElement>();
+    if (!active || !root || supportsNativeSuperellipse() || typeof ResizeObserver === "undefined" || typeof MutationObserver === "undefined") return;
+    const unobserveByEl = new Map<HTMLElement, () => void>();
     const applied = new WeakMap<HTMLElement, string>();
+    const dirtyResize = new Set<HTMLElement>();
+    const pendingAdded = new Set<HTMLElement>();
+    let hadRemovals = false;
     let scanRaf = 0;
+    let resizeTimer = 0;
 
     // Batch DOM reads before DOM writes so applying masks to a list of cards never triggers interleaved layout thrash.
     const applyBatch = (els: Iterable<HTMLElement>) => {
       const updates: [HTMLElement, string][] = [];
       for (const el of els) {
+        if (!el.isConnected) continue;
         const w = el.offsetWidth;
         const h = el.offsetHeight;
         if (!w || !h) continue;
@@ -241,53 +279,104 @@ export function useSmoothCorners(ref: RefObject<HTMLElement | null>, selector: s
       for (const [el, mask] of updates) setMask(el, mask);
     };
 
-    const ro = new ResizeObserver((entries) => {
-      applyBatch(entries.map((e) => e.target as HTMLElement));
-    });
+    const flushResizes = () => {
+      resizeTimer = 0;
+      if (!dirtyResize.size) return;
+      const batch = [...dirtyResize];
+      dirtyResize.clear();
+      applyBatch(batch);
+    };
 
-    const scan = () => {
-      for (const el of seen) {
-        if (!el.isConnected) {
-          ro.unobserve(el);
-          seen.delete(el);
-          applied.delete(el);
+    const onResize = (el: HTMLElement) => {
+      dirtyResize.add(el);
+      // Debounce resize updates so animated height transitions never rebuild data:image/svg+xml masks every frame.
+      if (resizeTimer) window.clearTimeout(resizeTimer);
+      resizeTimer = window.setTimeout(flushResizes, RESIZE_SETTLE_MS);
+    };
+
+    const track = (el: HTMLElement, added: HTMLElement[]) => {
+      if (unobserveByEl.has(el)) return;
+      unobserveByEl.set(el, observeResize(el, () => onResize(el)));
+      added.push(el);
+    };
+
+    const initialAdded: HTMLElement[] = [];
+    root.querySelectorAll<HTMLElement>(selector).forEach((el) => track(el, initialAdded));
+    if (initialAdded.length) applyBatch(initialAdded);
+
+    const flushMutations = () => {
+      scanRaf = 0;
+      if (hadRemovals) {
+        hadRemovals = false;
+        for (const [el, unobserve] of unobserveByEl) {
+          if (!el.isConnected) {
+            unobserve();
+            unobserveByEl.delete(el);
+            applied.delete(el);
+            dirtyResize.delete(el);
+          }
         }
       }
-      const added: HTMLElement[] = [];
-      root.querySelectorAll<HTMLElement>(selector).forEach((el) => {
-        if (seen.has(el)) return;
-        seen.add(el);
-        ro.observe(el);
-        added.push(el);
-      });
-      if (added.length) applyBatch(added);
+      if (pendingAdded.size) {
+        const added: HTMLElement[] = [];
+        for (const node of pendingAdded) {
+          if (!node.isConnected) continue;
+          if (node.matches(selector)) track(node, added);
+          node.querySelectorAll<HTMLElement>(selector).forEach((el) => track(el, added));
+        }
+        pendingAdded.clear();
+        if (added.length) applyBatch(added);
+      }
     };
 
-    const scheduleScan = () => {
-      if (scanRaf) return;
-      scanRaf = requestAnimationFrame(() => {
-        scanRaf = 0;
-        scan();
-      });
-    };
-
-    scan();
-    const mo = new MutationObserver(scheduleScan);
+    const mo = new MutationObserver((records) => {
+      let interesting = false;
+      for (const rec of records) {
+        if (rec.removedNodes.length) {
+          hadRemovals = true;
+          interesting = true;
+        }
+        for (const node of rec.addedNodes) {
+          if (node.nodeType === 1) {
+            pendingAdded.add(node as HTMLElement);
+            interesting = true;
+          }
+        }
+      }
+      if (interesting && !scanRaf) scanRaf = requestAnimationFrame(flushMutations);
+    });
     mo.observe(root, { childList: true, subtree: true });
+
     return () => {
       cancelAnimationFrame(scanRaf);
+      if (resizeTimer) window.clearTimeout(resizeTimer);
       mo.disconnect();
-      ro.disconnect();
-      seen.forEach((el) => setMask(el, ""));
+      for (const [el, unobserve] of unobserveByEl) {
+        unobserve();
+        setMask(el, "");
+      }
+      unobserveByEl.clear();
+      dirtyResize.clear();
+      pendingAdded.clear();
     };
   }, [ref, selector, radius, smoothing, active]);
 }
 
+const EMPTY_STROKE = () => "";
+const INACTIVE_CORNERS = {
+  active: false,
+  width: 0,
+  height: 0,
+  clipPath: undefined as string | undefined,
+  mask: undefined as string | undefined,
+  strokePath: EMPTY_STROKE as (inset: number) => string,
+};
+
 /**
- * Measures an element live via ResizeObserver and returns Apple 60% corner-smoothed
- * clip-path, mask and SVG stroke geometry. Preserves element layout and degrades cleanly
- * to standard CSS border-radius when unmeasured (e.g. SSR/jsdom). `radius` is the corner's
- * arc: at 60% smoothing the corner reaches 1.6 × radius along each edge.
+ * Measures an element live via a shared ResizeObserver and returns Apple 60% corner-smoothed
+ * clip-path, mask and SVG stroke geometry. Debounces resize updates so height animations never
+ * rebuild `data:image/svg+xml` masks every frame; callers that can fall back to native CSS
+ * `corner-shape: superellipse(...)` (like `FamilyTray`) pass `enabled = false` to skip measuring.
  */
 export function useAppleCorners(
   ref: RefObject<HTMLElement | null>,
@@ -301,39 +390,48 @@ export function useAppleCorners(
     if (!enabled) return;
     const el = ref.current;
     if (!el) return;
-    let raf = 0;
+    let settleTimer = 0;
+    let hasMeasured = false;
     const measure = () => {
       // Use unscaled layout dimensions so entrance transforms (e.g. scale 0.97 -> 1) never shrink the clip path.
       const w = el.offsetWidth;
       const h = el.offsetHeight;
+      if (w > 0 && h > 0) hasMeasured = true;
       setSize((prev) => (prev.w === w && prev.h === h ? prev : { w, h }));
     };
     const schedule = () => {
-      if (raf) return;
-      raf = requestAnimationFrame(() => {
-        raf = 0;
+      // First measurement applies synchronously; subsequent resizes wait for height animations to settle
+      // instead of triggering per-frame React re-renders and SVG mask rebuilds.
+      if (!hasMeasured) {
         measure();
-      });
+        return;
+      }
+      if (settleTimer) window.clearTimeout(settleTimer);
+      settleTimer = window.setTimeout(() => {
+        settleTimer = 0;
+        measure();
+      }, RESIZE_SETTLE_MS);
     };
     measure();
-    if (typeof ResizeObserver === "undefined") return;
-    const ro = new ResizeObserver(schedule);
-    ro.observe(el);
+    const unobserve = observeResize(el, schedule);
     return () => {
-      cancelAnimationFrame(raf);
-      ro.disconnect();
+      if (settleTimer) window.clearTimeout(settleTimer);
+      unobserve();
     };
   }, [ref, enabled]);
 
   const active = enabled && size.w > 0 && size.h > 0;
-  const d = active ? appleCornerPath({ width: size.w, height: size.h, radius, smoothing }) : "";
-  return {
-    active,
-    width: size.w,
-    height: size.h,
-    clipPath: d ? `path("${d}")` : undefined,
-    /** The same outline as an anti-aliased mask (`mask-image`), for a shape whose edge should be soft at any scale. */
-    mask: active ? cachedCornerMask(size.w, size.h, radius, smoothing) : undefined,
-    strokePath: (inset: number) => (active ? appleCornerPath({ width: size.w, height: size.h, radius, smoothing, inset }) : ""),
-  };
+  return useMemo(() => {
+    if (!active) return INACTIVE_CORNERS;
+    const d = appleCornerPath({ width: size.w, height: size.h, radius, smoothing });
+    return {
+      active: true,
+      width: size.w,
+      height: size.h,
+      clipPath: d ? `path("${d}")` : undefined,
+      /** The same outline as an anti-aliased mask (`mask-image`), for a shape whose edge should be soft at any scale. */
+      mask: cachedCornerMask(size.w, size.h, radius, smoothing),
+      strokePath: (inset: number) => appleCornerPath({ width: size.w, height: size.h, radius, smoothing, inset }),
+    };
+  }, [active, size.w, size.h, radius, smoothing]);
 }

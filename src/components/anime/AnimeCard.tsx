@@ -1,5 +1,5 @@
 import { useQueryClient } from "@tanstack/react-query";
-import { useCallback } from "react";
+import { memo, useCallback, useMemo } from "react";
 import {
   type AnimeCard as Media,
   aniZipQuery,
@@ -20,7 +20,7 @@ import {
   useAnimeTitle,
   useLinkedImdb,
 } from "../../lib/anime";
-import { usePrefs } from "../../lib/settings";
+import { usePref } from "../../lib/settings";
 import { useMatureContent } from "../../lib/catalog";
 import { useNavigation } from "../../lib/router";
 import { menuPoint, openCardMenu } from "../CardMenu";
@@ -93,7 +93,7 @@ export function useOpenAnime(item: Media) {
  * page (lib/anime/franchiseEntry.ts); a manga or novel always opens on the
  * site Settings → Anime picks.
  */
-export function AnimeCard({
+export const AnimeCard = memo(function AnimeCard({
   item,
   label,
   action: given,
@@ -104,20 +104,30 @@ export function AnimeCard({
 }) {
   const title = useAnimeTitle()(item.title);
   const open = useOpenAnime(item);
-  const prefs = usePrefs();
+  const showCountdown = usePref("animeCardCountdown");
+  const showScores = usePref("animeCardScores");
+  const readOn = usePref("animeReadOn");
+  const separate = usePref("animeSeparateEntries");
   const matureContent = useMatureContent();
-  const next = prefs.animeCardCountdown ? item.nextAiringEpisode : undefined;
-  const score = useAnimeScore()(prefs.animeCardScores ? item.averageScore : undefined);
+  const next = showCountdown ? item.nextAiringEpisode : undefined;
+  const score = useAnimeScore()(showScores ? item.averageScore : undefined);
   // A manga or novel in a franchise has no page here: it opens on the chosen site (AniList when MyAnimeList
   // doesn't list it), badged so it doesn't pass for a show; so does an entry Polarity can't play (#192).
   const isAnime = item.type !== "MANGA";
-  const action: EntryAction = given ?? (isAnime ? { kind: "page" } : entryAction(item, prefs.animeReadOn));
+  const action: EntryAction = given ?? (isAnime ? { kind: "page" } : entryAction(item, readOn));
   // The linked IMDb title's poster first, so every season of a show looks alike (#27), unless seasons are
   // separate shows (#194): then the entry's own cover. Nothing until the links answer.
   const imdb = useLinkedImdb(isAnime ? item.id : 0);
   const cover = item.coverImage.extraLarge ?? item.coverImage.large;
-  const separate = prefs.animeSeparateEntries;
-  const [art, ...artFallbacks] = !isAnime ? (cover ? [cover] : []) : imdb === undefined ? [] : posterArt({ imdb, cover, separate });
+  const [art, ...artFallbacks] = useMemo(
+    () => (!isAnime ? (cover ? [cover] : []) : imdb === undefined ? [] : posterArt({ imdb, cover, separate })),
+    [isAnime, cover, imdb, separate],
+  );
+  const coverColor = item.coverImage.color ?? undefined;
+  const cardStyle = useMemo(
+    () => (coverColor ? ({ "--cover": coverColor } as React.CSSProperties) : undefined),
+    [coverColor],
+  );
   if (matureContent === "hide" && isMature(item)) return null;
   const click =
     action.kind === "site"
@@ -142,7 +152,7 @@ export function AnimeCard({
           : cardFacts(item))
       }
       {...click}
-      style={{ "--cover": item.coverImage.color ?? undefined } as React.CSSProperties}
+      style={cardStyle}
     >
       {matureContent === "blur" && isMature(item) && <MatureCover />}
       {action.kind !== "page" && <span className="card-kind-badge">{action.badge}</span>}
@@ -154,16 +164,16 @@ export function AnimeCard({
       )}
     </Card>
   );
-}
+});
 
 /**
  * The widescreen card, for the shelves the Anime tab draws that way: the backdrop and logo of the page it opens
  * (#336), the franchise's with seasons grouped, else the entry's own page's, with the name where there's no logo.
  */
-export function AnimeLandscapeCard({ item, label }: { item: Media; label?: string }) {
+export const AnimeLandscapeCard = memo(function AnimeLandscapeCard({ item, label }: { item: Media; label?: string }) {
   const title = useAnimeTitle()(item.title);
   const open = useOpenAnime(item);
-  const { animeSeparateEntries: separate } = usePrefs();
+  const separate = usePref("animeSeparateEntries");
   const matureContent = useMatureContent();
   // Worked out once the card comes near the screen (a page's worth of AniList requests per card), the ones on
   // screen first; nothing until it's known, so the picture doesn't change once drawn.
@@ -172,15 +182,21 @@ export function AnimeLandscapeCard({ item, label }: { item: Media; label?: strin
   const page = useAnimePageArt(item, near, priority);
   // Where AniList couldn't be asked: the card's own wide art (re-test N5, #194), once the links answer.
   const imdb = useLinkedImdb(page === null ? item.id : 0);
-  const own = [item.bannerImage, item.coverImage.extraLarge];
-  const [art, ...artFallbacks] =
-    page === null
+  const [art, ...artFallbacks] = useMemo(() => {
+    const own = [item.bannerImage, item.coverImage.extraLarge];
+    return page === null
       ? imdb === undefined
         ? []
         : landscapeArt({ imdb, bannerImage: item.bannerImage, cover: item.coverImage.extraLarge, separate })
       : page
         ? [page.background, ...own].filter((u, i, all): u is string => !!u && all.indexOf(u) === i)
         : [];
+  }, [page, imdb, item.bannerImage, item.coverImage.extraLarge, separate]);
+  const coverColor = item.coverImage.color ?? undefined;
+  const cardStyle = useMemo(
+    () => (coverColor ? ({ "--cover": coverColor } as React.CSSProperties) : undefined),
+    [coverColor],
+  );
   if (matureContent === "hide" && isMature(item)) return null;
   return (
     <Card
@@ -193,10 +209,10 @@ export function AnimeLandscapeCard({ item, label }: { item: Media; label?: strin
       title={title}
       detail={label ?? cardFacts(item)}
       {...open}
-      style={{ "--cover": item.coverImage.color ?? undefined } as React.CSSProperties}
+      style={cardStyle}
     >
       {page !== undefined && <ArtTitle name={title} logo={page?.logo} logos={page?.logos} decorative />}
       {matureContent === "blur" && isMature(item) && <MatureCover />}
     </Card>
   );
-}
+});

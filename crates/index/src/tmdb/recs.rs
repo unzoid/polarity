@@ -14,19 +14,22 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use futures::stream::{self, StreamExt, TryStreamExt};
+use futures::stream::{self, StreamExt};
 use polar_addon::MetaPreview;
 use serde::Deserialize;
-use serde_json::Value;
 
-use super::{lookup_append, pick_certification, str_of, tmdb_kind, Item, Lookup, Paged, Tmdb, IN_FLIGHT};
+use super::{
+    image_lang_param, lookup_append, non_empty, pick_certification_typed, tmdb_kind, ContentRatingsPayload,
+    CreatorEntry, ExternalIds, ImagesPayload, Item, Lookup, Paged, ReleaseDatesPayload, TitleCredits, Tmdb, IN_FLIGHT,
+};
 use crate::similar::{self, Candidate, Evidence, Features, KeywordWeights, Scored};
 use crate::{IndexError, Result};
 
 /// Pages of TMDB's recommendations read.
 const REC_PAGES: [u32; 2] = [1, 2];
-/// Seed keywords whose lists are read; the rest still count when comparing.
-const MAX_KEYWORDS: usize = 24;
+/// Seed keywords whose lists are read (bounded to avoid 24-request bursts per seed); the rest
+/// still count when comparing.
+const MAX_KEYWORDS: usize = 14;
 /// A keyword carried by more titles than this is too broad to find candidates by.
 const BROAD: u32 = 800;
 /// Creators (a film's directors and writers) whose other work is read.
@@ -34,7 +37,7 @@ const MAX_CREATORS: usize = 3;
 /// Titles a creator produced but didn't create that are kept, most voted on first.
 const PRODUCED: usize = 6;
 /// Candidates looked at closer, plus those named like the seed.
-const SHORTLIST: usize = 40;
+const SHORTLIST: usize = 30;
 const NAMED: usize = 6;
 /// Titles in the row.
 const KEEP: usize = 30;
@@ -124,6 +127,70 @@ struct PersonCredits {
     crew: Vec<Credit>,
 }
 
+#[derive(Default, Deserialize)]
+struct KeywordStub {
+    id: Option<u64>,
+    name: Option<String>,
+}
+
+#[derive(Default, Deserialize)]
+struct KeywordsPayload {
+    #[serde(default)]
+    results: Vec<KeywordStub>,
+    #[serde(default)]
+    keywords: Vec<KeywordStub>,
+}
+
+#[derive(Default, Deserialize)]
+struct GenreIdOnly {
+    id: Option<u64>,
+}
+
+#[derive(Default, Deserialize)]
+struct CollectionIdOnly {
+    id: Option<u64>,
+}
+
+#[derive(Default, Deserialize)]
+struct RecDetailPayload {
+    #[serde(default)]
+    name: Option<String>,
+    #[serde(default)]
+    title: Option<String>,
+    #[serde(default)]
+    original_language: Option<String>,
+    #[serde(default)]
+    poster_path: Option<String>,
+    #[serde(default)]
+    backdrop_path: Option<String>,
+    #[serde(default)]
+    first_air_date: Option<String>,
+    #[serde(default)]
+    release_date: Option<String>,
+    #[serde(default)]
+    vote_count: u64,
+    #[serde(default)]
+    vote_average: f64,
+    #[serde(default)]
+    belongs_to_collection: Option<CollectionIdOnly>,
+    #[serde(default)]
+    genres: Vec<GenreIdOnly>,
+    #[serde(default)]
+    created_by: Vec<CreatorEntry>,
+    #[serde(default)]
+    credits: TitleCredits,
+    #[serde(default)]
+    keywords: KeywordsPayload,
+    #[serde(default)]
+    external_ids: ExternalIds,
+    #[serde(default)]
+    images: ImagesPayload,
+    #[serde(default)]
+    content_ratings: ContentRatingsPayload,
+    #[serde(default)]
+    release_dates: ReleaseDatesPayload,
+}
+
 impl Tmdb {
     /// Titles like the IMDb title `imdb_id`, best first: its franchise, then the rest.
     pub async fn recommendations(&self, ty: &str, imdb_id: &str) -> Result<Vec<MetaPreview>> {
@@ -133,14 +200,14 @@ impl Tmdb {
     /// [`Tmdb::recommendations`] with each title's score.
     pub(crate) async fn recommendations_scored(&self, ty: &str, imdb_id: &str) -> Result<Vec<(MetaPreview, Scored)>> {
         let seed_id = self.find(ty, imdb_id).await?;
-        let seed = self.detail(ty, seed_id).await?;
+        let seed = self.detail(ty, seed_id, None).await?;
         let kind = tmdb_kind(ty);
         let root = similar::name_root(&seed.features.name);
 
         let searched: Vec<u64> = seed
             .keyword_names
             .iter()
-            .filter(|(_, name)| !NOT_SEARCHED.contains(&name.to_lowercase().as_str()) && !is_place(name))
+            .filter(|(_, name)| !NOT_SEARCHED.iter().any(|s| s.eq_ignore_ascii_case(name)) && !is_place(name))
             .map(|(id, _)| *id)
             .take(MAX_KEYWORDS)
             .collect();
@@ -244,17 +311,43 @@ impl Tmdb {
             .map(|(id, (item, e))| Candidate { id: *id, features: item_features(item), evidence: e.clone() })
             .collect();
         let picked = similar::shortlist(&seed.features, &listed, &weights, SHORTLIST, NAMED);
-        let details: Vec<(u64, Arc<Detail>)> = stream::iter(picked)
-            .map(|id| async move { self.detail(ty, id).await.map(|d| (id, d)) })
+        let picked_targets: Vec<(u64, Option<String>)> = picked
+            .into_iter()
+            .map(|id| {
+                let lang = found.get(&id).and_then(|(item, _)| item.original_language.clone());
+                (id, lang)
+            })
+            .collect();
+        // Best-effort detail collection: tolerate individual candidate 404/5xx so one bad entry
+        // never throws away an entire recommendation row; fail only if zero candidates resolve.
+        let detail_results: Vec<(u64, Result<Arc<Detail>>)> = stream::iter(picked_targets)
+            .map(|(id, lang)| async move { (id, self.detail(ty, id, lang.as_deref()).await) })
             .buffered(IN_FLIGHT)
-            .try_collect()
-            .await?;
+            .collect()
+            .await;
 
-        let mut candidates = Vec::new();
-        let mut cards = HashMap::new();
+        let mut detail_err = None;
+        let mut details: Vec<(u64, Arc<Detail>)> = Vec::with_capacity(detail_results.len());
+        for (id, res) in detail_results {
+            match res {
+                Ok(d) => details.push((id, d)),
+                Err(IndexError::NotFound) => {}
+                Err(e) => {
+                    detail_err.get_or_insert(e);
+                }
+            }
+        }
+        if details.is_empty() {
+            if let Some(e) = detail_err {
+                return Err(e);
+            }
+        }
+
+        let mut candidates = Vec::with_capacity(details.len());
+        let mut cards = HashMap::with_capacity(details.len());
         for (id, detail) in details {
             let Some(imdb) = detail.lookup.imdb_id.clone() else { continue };
-            let (item, evidence) = found[&id].clone();
+            let Some((item, evidence)) = found.remove(&id) else { continue };
             candidates.push(Candidate { id, features: detail.features.clone(), evidence });
             let mut card = item.into_preview(ty, imdb, detail.lookup.logos.clone());
             card.certification = detail.lookup.certification.clone();
@@ -265,34 +358,49 @@ impl Tmdb {
     }
 
     /// A title's details with its keywords and credits, for a card and for comparing. Cached for
-    /// a day, and its card part shared with list results.
-    async fn detail(&self, ty: &str, tmdb_id: u64) -> Result<Arc<Detail>> {
+    /// a day, coalesced by single-flight, and its card part shared with list results.
+    async fn detail(&self, ty: &str, tmdb_id: u64, orig_lang: Option<&str>) -> Result<Arc<Detail>> {
         let key = (ty.chars().next().unwrap_or('m'), tmdb_id);
         if let Some(hit) = self.details.get(&key) {
             return Ok(hit);
         }
-        let append = format!("{},keywords,credits", lookup_append(ty));
-        let d: Value = self
-            .get(
-                &format!("/{}/{tmdb_id}", tmdb_kind(ty)),
-                &[("append_to_response", &append), ("include_image_language", "en,null")],
-            )
-            .await?;
-        let lookup = Lookup {
-            imdb_id: str_of(&d["external_ids"]["imdb_id"]).filter(|i| i.starts_with("tt")),
-            logos: self.logos(tmdb_kind(ty), tmdb_id, &d).await,
-            certification: pick_certification(ty, &d, &self.region()),
-            poster: str_of(&d["poster_path"]).map(|p| format!("{}/w342{p}", super::IMG)),
-            background: str_of(&d["backdrop_path"]).map(|p| format!("{}/w1280{p}", super::IMG)),
-        };
-        if let Some(imdb) = &lookup.imdb_id {
-            self.imdb_ids.insert((key.0, imdb.clone()), tmdb_id);
-        }
-        self.lookups.insert(key, lookup.clone());
-        let (features, keyword_names) = detail_features(ty, &d);
-        let detail = Arc::new(Detail { lookup, features, keyword_names });
-        self.details.insert(key, detail.clone());
-        Ok(detail)
+        let (img_lang, requested_orig) = image_lang_param(orig_lang);
+        self.detail_sf
+            .run(key, || async {
+                if let Some(hit) = self.details.get(&key) {
+                    return Ok(hit);
+                }
+                let append = format!("{},keywords,credits", lookup_append(ty));
+                let d: RecDetailPayload = self
+                    .get(
+                        &format!("/{}/{tmdb_id}", tmdb_kind(ty)),
+                        &[("append_to_response", &append), ("include_image_language", img_lang.as_str())],
+                    )
+                    .await?;
+                let logos = self
+                    .logos_typed(tmdb_kind(ty), tmdb_id, &d.images, d.original_language.as_deref(), requested_orig)
+                    .await;
+                let lookup = Lookup {
+                    imdb_id: d.external_ids.imdb_id.clone().filter(|i| i.starts_with("tt")),
+                    logos,
+                    certification: pick_certification_typed(ty, &d.content_ratings, &d.release_dates, &self.region),
+                    poster: d.poster_path.as_deref().filter(|s| !s.is_empty()).map(|p| format!("{}/w342{p}", super::IMG)),
+                    background: d
+                        .backdrop_path
+                        .as_deref()
+                        .filter(|s| !s.is_empty())
+                        .map(|p| format!("{}/w1280{p}", super::IMG)),
+                };
+                if let Some(imdb) = &lookup.imdb_id {
+                    self.imdb_ids.insert((key.0, imdb.clone()), Some(tmdb_id));
+                }
+                self.lookups.insert(key, Some(Arc::new(lookup.clone())));
+                let (features, keyword_names) = detail_features_typed(ty, d);
+                let detail = Arc::new(Detail { lookup, features, keyword_names });
+                self.details.insert(key, detail.clone());
+                Ok(detail)
+            })
+            .await
     }
 
     /// The most voted-on titles carrying `keyword`, and how many carry it.
@@ -301,20 +409,27 @@ impl Tmdb {
         if let Some(hit) = self.keyword_lists.get(&key) {
             return Ok(hit);
         }
-        let keyword_id = keyword.to_string();
-        let page: Paged = self
-            .get(
-                &format!("/discover/{}", tmdb_kind(ty)),
-                &[
-                    ("with_keywords", &keyword_id),
-                    ("sort_by", "vote_count.desc"),
-                    ("vote_count.gte", KEYWORD_MIN_VOTES),
-                ],
-            )
-            .await?;
-        let list = Arc::new(KeywordList { titles: page.total_results, items: page.results });
-        self.keyword_lists.insert(key, list.clone());
-        Ok(list)
+        self.keyword_sf
+            .run(key, || async {
+                if let Some(hit) = self.keyword_lists.get(&key) {
+                    return Ok(hit);
+                }
+                let keyword_id = keyword.to_string();
+                let page: Paged = self
+                    .get(
+                        &format!("/discover/{}", tmdb_kind(ty)),
+                        &[
+                            ("with_keywords", &keyword_id),
+                            ("sort_by", "vote_count.desc"),
+                            ("vote_count.gte", KEYWORD_MIN_VOTES),
+                        ],
+                    )
+                    .await?;
+                let list = Arc::new(KeywordList { titles: page.total_results, items: page.results });
+                self.keyword_lists.insert(key, list.clone());
+                Ok(list)
+            })
+            .await
     }
 
     /// What person `person` created or directed (1) and, for series, the best known of what they
@@ -324,33 +439,40 @@ impl Tmdb {
         if let Some(hit) = self.work.get(&key) {
             return Ok(hit);
         }
-        let path = if ty == "series" {
-            format!("/person/{person}/tv_credits")
-        } else {
-            format!("/person/{person}/movie_credits")
-        };
-        let credits: PersonCredits = self.get(&path, &[]).await?;
-        let series = ty == "series";
-        let mut made: Work = Vec::new();
-        let mut produced: Vec<Item> = Vec::new();
-        for c in credits.crew {
-            match c.job.as_deref() {
-                Some("Creator") if series => made.push((c.item, 1.0)),
-                Some("Director") if !series => made.push((c.item, 1.0)),
-                Some("Screenplay" | "Writer") if !series => made.push((c.item, 0.7)),
-                Some("Executive Producer") if series => produced.push(c.item),
-                _ => {}
-            }
-        }
-        // Best first, so a title credited twice (written and directed) keeps its higher weight.
-        made.sort_by(|a, b| b.1.total_cmp(&a.1));
-        produced.sort_by_key(|i| std::cmp::Reverse(i.vote_count.unwrap_or(0)));
-        made.extend(produced.into_iter().take(PRODUCED).map(|i| (i, 0.5)));
-        let mut seen = std::collections::HashSet::new();
-        made.retain(|(i, _)| seen.insert(i.id));
-        let work = Arc::new(made);
-        self.work.insert(key, work.clone());
-        Ok(work)
+        self.work_sf
+            .run(key, || async {
+                if let Some(hit) = self.work.get(&key) {
+                    return Ok(hit);
+                }
+                let path = if ty == "series" {
+                    format!("/person/{person}/tv_credits")
+                } else {
+                    format!("/person/{person}/movie_credits")
+                };
+                let credits: PersonCredits = self.get(&path, &[]).await?;
+                let series = ty == "series";
+                let mut made: Work = Vec::new();
+                let mut produced: Vec<Item> = Vec::new();
+                for c in credits.crew {
+                    match c.job.as_deref() {
+                        Some("Creator") if series => made.push((c.item, 1.0)),
+                        Some("Director") if !series => made.push((c.item, 1.0)),
+                        Some("Screenplay" | "Writer") if !series => made.push((c.item, 0.7)),
+                        Some("Executive Producer") if series => produced.push(c.item),
+                        _ => {}
+                    }
+                }
+                // Best first, so a title credited twice (written and directed) keeps its higher weight.
+                made.sort_by(|a, b| b.1.total_cmp(&a.1));
+                produced.sort_by_key(|i| std::cmp::Reverse(i.vote_count.unwrap_or(0)));
+                made.extend(produced.into_iter().take(PRODUCED).map(|i| (i, 0.5)));
+                let mut seen = std::collections::HashSet::new();
+                made.retain(|(i, _)| seen.insert(i.id));
+                let work = Arc::new(made);
+                self.work.insert(key, work.clone());
+                Ok(work)
+            })
+            .await
     }
 
     /// The most voted-on titles with all of the seed's genres but Drama (which nearly everything
@@ -366,15 +488,22 @@ impl Tmdb {
         if let Some(hit) = self.genre_lists.get(&key) {
             return Ok(hit);
         }
-        let page: Paged = self
-            .get(
-                &format!("/discover/{}", tmdb_kind(ty)),
-                &[("with_genres", &with), ("sort_by", "vote_count.desc"), ("vote_count.gte", GENRE_MIN_VOTES)],
-            )
-            .await?;
-        let list = Arc::new(page.results);
-        self.genre_lists.insert(key, list.clone());
-        Ok(list)
+        self.genre_sf
+            .run(key.clone(), || async {
+                if let Some(hit) = self.genre_lists.get(&key) {
+                    return Ok(hit);
+                }
+                let page: Paged = self
+                    .get(
+                        &format!("/discover/{}", tmdb_kind(ty)),
+                        &[("with_genres", &with), ("sort_by", "vote_count.desc"), ("vote_count.gte", GENRE_MIN_VOTES)],
+                    )
+                    .await?;
+                let list = Arc::new(page.results);
+                self.genre_lists.insert(key.clone(), list.clone());
+                Ok(list)
+            })
+            .await
     }
 
     /// The seed's film collection, and titles named after it (by a search for its name's root).
@@ -427,30 +556,29 @@ fn item_features(item: &Item) -> Features {
     }
 }
 
-/// What a details answer (with `keywords` and `credits` appended) tells about a title, and its
-/// keywords' names.
-fn detail_features(ty: &str, d: &Value) -> (Features, Vec<(u64, String)>) {
-    let ids = |v: &Value| -> Vec<u64> {
-        v.as_array().map(|a| a.iter().filter_map(|x| x["id"].as_u64()).collect()).unwrap_or_default()
-    };
-    let keywords_field = if ty == "series" { &d["keywords"]["results"] } else { &d["keywords"]["keywords"] };
-    let keyword_names: Vec<(u64, String)> = keywords_field
-        .as_array()
-        .map(|a| a.iter().filter_map(|k| Some((k["id"].as_u64()?, str_of(&k["name"])?))).collect())
-        .unwrap_or_default();
+/// What a typed details answer (with `keywords` and `credits` appended) tells about a title, and
+/// its keywords' names.
+fn detail_features_typed(ty: &str, d: RecDetailPayload) -> (Features, Vec<(u64, String)>) {
+    let raw_kw = if ty == "series" { d.keywords.results } else { d.keywords.keywords };
+    let keyword_names: Vec<(u64, String)> =
+        raw_kw.into_iter().filter_map(|k| Some((k.id?, non_empty(k.name)?))).collect();
     let creators = if ty == "series" {
-        ids(&d["created_by"])
+        d.created_by.iter().filter_map(|p| p.id).collect()
     } else {
-        // Directors, then writers.
-        let crew = d["credits"]["crew"].as_array().map(Vec::as_slice).unwrap_or_default();
-        let with = |jobs: &[&str]| {
-            crew.iter()
-                .filter(|c| jobs.iter().any(|j| c["job"] == *j))
-                .filter_map(|c| c["id"].as_u64())
-                .collect::<Vec<_>>()
-        };
-        let mut people = with(&["Director"]);
-        for id in with(&["Screenplay", "Writer"]) {
+        let mut people: Vec<u64> = d
+            .credits
+            .crew
+            .iter()
+            .filter(|c| c.job.as_deref() == Some("Director"))
+            .filter_map(|c| c.id)
+            .collect();
+        for id in d
+            .credits
+            .crew
+            .iter()
+            .filter(|c| matches!(c.job.as_deref(), Some("Screenplay" | "Writer")))
+            .filter_map(|c| c.id)
+        {
             if !people.contains(&id) {
                 people.push(id);
             }
@@ -458,19 +586,19 @@ fn detail_features(ty: &str, d: &Value) -> (Features, Vec<(u64, String)>) {
         people.truncate(4);
         people
     };
-    let cast: Vec<u64> = ids(&d["credits"]["cast"]).into_iter().take(12).collect();
-    let date = str_of(&d["first_air_date"]).or_else(|| str_of(&d["release_date"]));
+    let cast: Vec<u64> = d.credits.cast.iter().filter_map(|p| p.id).take(12).collect();
+    let date = non_empty(d.first_air_date).or_else(|| non_empty(d.release_date));
     let features = Features {
-        name: str_of(&d["name"]).or_else(|| str_of(&d["title"])).unwrap_or_default(),
-        genres: ids(&d["genres"]).into_iter().map(|g| g as u32).collect(),
+        name: non_empty(d.name).or_else(|| non_empty(d.title)).unwrap_or_default(),
+        genres: d.genres.into_iter().filter_map(|g| g.id.map(|id| id as u32)).collect(),
         keywords: keyword_names.iter().map(|(id, _)| *id).collect(),
         creators,
         cast,
-        language: str_of(&d["original_language"]),
-        year: date.and_then(|d| d.get(..4)?.parse().ok()),
-        votes: d["vote_count"].as_u64().unwrap_or(0),
-        rating: d["vote_average"].as_f64().unwrap_or(0.0),
-        collection: d["belongs_to_collection"]["id"].as_u64(),
+        language: non_empty(d.original_language),
+        year: date.as_deref().and_then(|d| d.get(..4)?.parse().ok()),
+        votes: d.vote_count,
+        rating: d.vote_average,
+        collection: d.belongs_to_collection.and_then(|c| c.id),
         full: true,
     };
     (features, keyword_names)

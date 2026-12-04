@@ -53,6 +53,9 @@ struct AccountBar: View {
 
     var body: some View {
         HStack(spacing: 40) {
+            NavigationLink(value: SearchPage()) {
+                Label("Search", systemImage: "magnifyingglass")
+            }
             NavigationLink(value: AccountPage()) {
                 Label(label, systemImage: "person.crop.circle")
             }

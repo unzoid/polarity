@@ -1,4 +1,4 @@
-import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { memo, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { AlertCircle, Check, Filters, Info, Instant, Puzzle, Reset } from "./icons";
 import { useNavigation } from "../lib/router";
 import { openSettings, type PageId } from "../lib/settings";
@@ -12,8 +12,9 @@ import { SourceFilterBar } from "./SourceFilters";
 import { Button } from "./ui/Button";
 import { errorMessage } from "../lib/errors";
 import { Skeleton } from "./ui/Skeleton";
-import { Tip } from "./ui/Tooltip";
+import { createTooltipController, Tooltip, TooltipArrow, TooltipContent, TooltipTrigger } from "./ui/Tooltip";
 import { TvSourceMenu, useSourceInfo, useSourceRowPress } from "./SourceInfo";
+import { useTvMode } from "../tv/tvMode";
 
 /**
  * Sources for one video, with the filters on top (add-on, resolution,
@@ -50,13 +51,24 @@ export function StreamList({
   // An anime's languages (default filter, Best Match) are Settings → Anime's (#235).
   const { settings } = useTitleSettings(type, videoId);
   // The title's length, for Best Match's bitrates: its meta is usually already loaded (the page behind this list).
-  const { data: meta } = useMeta(type, videoId.replace(/:\d+:\d+$/, ""));
+  const baseId = useMemo(() => videoId.replace(/:\d+:\d+$/, ""), [videoId]);
+  const { data: meta } = useMeta(type, baseId);
   const wantedTitle = useMemo(() => wantedTitleOf(meta, videoId), [meta, videoId]);
-  const f = useSourceFilters(data?.streams, settings, undefined, runtimeSeconds(meta?.runtime), airedAt(meta, videoId), meta?.details?.originalLanguage, wantedTitle);
+  const runtimeSec = useMemo(() => runtimeSeconds(meta?.runtime), [meta?.runtime]);
+  const aired = useMemo(() => airedAt(meta, videoId), [meta, videoId]);
+  const f = useSourceFilters(data?.streams, settings, undefined, runtimeSec, aired, meta?.details?.originalLanguage, wantedTitle);
   // The first few sources in view get a look ahead of time (#21).
-  const ready = useReadiness(f.view.slice(0, Math.min(f.matched, READY_CHECKS)).map(({ r }) => r));
+  const readyTargets = useMemo(() => {
+    const n = Math.min(f.matched, READY_CHECKS);
+    const out: RankedStream[] = new Array(n);
+    for (let i = 0; i < n; i++) out[i] = f.view[i].r;
+    return out;
+  }, [f.view, f.matched]);
+  const ready = useReadiness(readyTargets);
   // A source's "i" panel (#229); on TV, the row's menu that leads to it.
   const info = useSourceInfo(tv);
+  const tvMode = useTvMode();
+  const [infoTip] = useState(() => createTooltipController<string>());
   const [menu, setMenu] = useState<{ s: RankedStream; anchor: HTMLElement } | null>(null);
   const onPickRef = useRef(onPick);
   onPickRef.current = onPick;
@@ -84,7 +96,8 @@ export function StreamList({
   // scrolling near the bottom automatically appends the next batch via IntersectionObserver.
   const [visible, setVisible] = useState(INITIAL_SOURCES);
   const moreRef = useRef<HTMLDivElement>(null);
-  const filterSig = `${videoId}|${f.sort}|${JSON.stringify(f.filter)}`;
+  const flt = f.filter;
+  const filterSig = `${videoId}|${f.sort}|${flt.res ?? ""}|${flt.addon ?? ""}|${flt.lang ?? ""}|${flt.source ?? ""}|${flt.size ? `${flt.size[0]}-${flt.size[1]}` : ""}|${flt.tags.join(",")}`;
   useEffect(() => setVisible(INITIAL_SOURCES), [filterSig]);
   const totalCount = f.view.length;
   const remaining = Math.max(0, totalCount - visible);
@@ -101,6 +114,73 @@ export function StreamList({
     io.observe(node);
     return () => io.disconnect();
   }, [remaining, totalCount, visible]);
+
+  const grouped = f.sort === "best";
+  // Don't feature a known-dead source as Best Match when a working source exists right below it.
+  // Scan f.view directly without allocating a full N-element copy.
+  const pickAt = useMemo(() => {
+    if (!grouped || f.matched === 0) return 0;
+    for (let i = 0; i < f.matched; i++) {
+      if (ready.get(streamKey(f.view[i].r))?.state !== "notReady") return i;
+    }
+    return 0;
+  }, [grouped, f.view, f.matched, ready]);
+
+  // Budget only the currently visible rows directly from f.view (O(visible) instead of O(N) array copies).
+  const sliced = useMemo(() => {
+    const view = f.view;
+    const matched = f.matched;
+    const otherEpStart = f.otherEpisodes;
+    let budget = visible;
+    const best = matched > 0 ? view[pickAt]?.r : undefined;
+    const showBest = grouped && !!best && budget > 0;
+    if (showBest) budget--;
+
+    const visibleRest: RankedStream[] = [];
+    const visibleFlat: RankedStream[] = [];
+    if (grouped) {
+      for (let i = 0; i < matched && budget > 0; i++) {
+        if (i === pickAt) continue;
+        visibleRest.push(view[i].r);
+        budget--;
+      }
+    } else {
+      const end = Math.min(matched, budget);
+      for (let i = 0; i < end; i++) visibleFlat.push(view[i].r);
+      budget = Math.max(0, budget - end);
+    }
+
+    const visibleOthers: RankedStream[] = [];
+    for (let i = matched; i < otherEpStart && budget > 0; i++) {
+      visibleOthers.push(view[i].r);
+      budget--;
+    }
+
+    const visibleOtherEpisodes: RankedStream[] = [];
+    for (let i = otherEpStart; i < view.length && budget > 0; i++) {
+      visibleOtherEpisodes.push(view[i].r);
+      budget--;
+    }
+
+    let otherEpisodesLabel = "";
+    if (visibleOtherEpisodes.length > 0) {
+      let hasOtherEp = false;
+      let hasWrongTitle = false;
+      for (let i = otherEpStart; i < view.length; i++) {
+        const s = view[i].r;
+        if (!hasOtherEp && s.otherEpisode) hasOtherEp = true;
+        if (!hasWrongTitle && f.wrongTitle(s)) hasWrongTitle = true;
+        if (hasOtherEp && hasWrongTitle) break;
+      }
+      otherEpisodesLabel =
+        hasOtherEp && hasWrongTitle ? "Other Episodes & Titles" : hasWrongTitle ? "Other Titles" : "Other Episodes";
+    }
+
+    const bestSummary = showBest && best ? featuredMatchSummary(f.match(best)) : null;
+    return { best, showBest, bestSummary, visibleRest, visibleFlat, visibleOthers, visibleOtherEpisodes, otherEpisodesLabel };
+  }, [f.view, f.matched, f.otherEpisodes, f.match, f.wrongTitle, grouped, pickAt, visible]);
+
+  const showMore = useCallback(() => setVisible((n) => Math.min(totalCount, n + SOURCES_STEP)), [totalCount]);
 
   if (isLoading) {
     return (
@@ -184,36 +264,32 @@ export function StreamList({
     );
   }
 
-  // What matches the filters; with filters that only order (Settings → Sources), the rest follows it.
-  const shown = f.view.slice(0, f.matched).map(({ r }) => r);
-  const others = f.view.slice(f.matched, f.otherEpisodes).map(({ r }) => r);
-  // Files that name another episode than this one (#225): last, under their own heading.
-  const otherEpisodes = f.view.slice(f.otherEpisodes).map(({ r }) => r);
-  const grouped = f.sort === "best";
-  // Don't feature a known-dead source as Best Match when a working source exists right below it.
-  const bestIndex = grouped ? shown.findIndex((s) => ready.get(streamKey(s))?.state !== "notReady") : -1;
-  const pickAt = bestIndex >= 0 ? bestIndex : 0;
-  const best = shown[pickAt];
-  const rest = shown.filter((_, i) => i !== pickAt);
-  const bestSummary = grouped && best ? featuredMatchSummary(f.match(best)) : null;
-
-  // Budget the currently visible row cap across groups in display order so at most `visible` rows mount at once.
-  let budget = visible;
-  const showBest = grouped && !!best && budget > 0;
-  if (showBest) budget--;
-  const visibleRest = grouped ? rest.slice(0, budget) : [];
-  if (grouped) budget = Math.max(0, budget - visibleRest.length);
-  const visibleFlat = !grouped ? shown.slice(0, budget) : [];
-  if (!grouped) budget = Math.max(0, budget - visibleFlat.length);
-  const visibleOthers = others.slice(0, budget);
-  budget = Math.max(0, budget - visibleOthers.length);
-  const visibleOtherEpisodes = otherEpisodes.slice(0, budget);
+  const { best, showBest, bestSummary, visibleRest, visibleFlat, visibleOthers, visibleOtherEpisodes, otherEpisodesLabel } = sliced;
+  const rowMenu = tv ? openMenu : undefined;
+  const rowInfoTip = !tv && !tvMode ? infoTip : undefined;
+  const renderRow = (s: RankedStream, featured = false, matchSummary: string | null = null) => {
+    const key = streamKey(s);
+    return (
+      <StreamRow
+        key={key}
+        s={s}
+        featured={featured || undefined}
+        matchSummary={matchSummary}
+        current={currentKey === key}
+        readiness={ready.get(key)}
+        onPick={handlePick}
+        onInfo={showInfo}
+        onMenu={rowMenu}
+        infoTip={rowInfoTip}
+      />
+    );
+  };
 
   return (
     <div className="stream-list">
       <SourceFilterBar f={f} tv={tv} />
 
-      {!shown.length && (
+      {f.matched === 0 && (
         <div className="stream-empty">
           <p className="t-body muted">No sources match these filters.</p>
           <Button variant="glass" onClick={f.clear}>
@@ -227,50 +303,29 @@ export function StreamList({
       {showBest && best && (
         <>
           <div className="stream-group-label t-micro faint">Best Match</div>
-          <StreamRow
-            s={best}
-            featured
-            matchSummary={bestSummary}
-            current={currentKey === streamKey(best)}
-            readiness={ready.get(streamKey(best))}
-            onPick={handlePick}
-            onInfo={showInfo}
-            onMenu={tv ? openMenu : undefined}
-          />
+          {renderRow(best, true, bestSummary)}
           {visibleRest.length > 0 && <div className="stream-group-label t-micro faint">More Sources</div>}
-          {visibleRest.map((s) => (
-            <StreamRow key={streamKey(s)} s={s} current={currentKey === streamKey(s)} readiness={ready.get(streamKey(s))} onPick={handlePick} onInfo={showInfo} onMenu={tv ? openMenu : undefined} />
-          ))}
+          {visibleRest.map((s) => renderRow(s))}
         </>
       )}
-      {!grouped && visibleFlat.map((s) => <StreamRow key={streamKey(s)} s={s} current={currentKey === streamKey(s)} readiness={ready.get(streamKey(s))} onPick={handlePick} onInfo={showInfo} onMenu={tv ? openMenu : undefined} />)}
+      {!grouped && visibleFlat.map((s) => renderRow(s))}
       {visibleOthers.length > 0 && (
         <>
           <div className="stream-group-label t-micro faint">Other Sources</div>
-          {visibleOthers.map((s) => (
-            <StreamRow key={streamKey(s)} s={s} current={currentKey === streamKey(s)} readiness={ready.get(streamKey(s))} onPick={handlePick} onInfo={showInfo} onMenu={tv ? openMenu : undefined} />
-          ))}
+          {visibleOthers.map((s) => renderRow(s))}
         </>
       )}
 
       {visibleOtherEpisodes.length > 0 && (
         <>
-          <div className="stream-group-label t-micro faint">
-            {otherEpisodes.some((s) => s.otherEpisode) && otherEpisodes.some((s) => !!f.wrongTitle(s))
-              ? "Other Episodes & Titles"
-              : otherEpisodes.some((s) => !!f.wrongTitle(s))
-                ? "Other Titles"
-                : "Other Episodes"}
-          </div>
-          {visibleOtherEpisodes.map((s) => (
-            <StreamRow key={streamKey(s)} s={s} current={currentKey === streamKey(s)} readiness={ready.get(streamKey(s))} onPick={handlePick} onInfo={showInfo} onMenu={tv ? openMenu : undefined} />
-          ))}
+          <div className="stream-group-label t-micro faint">{otherEpisodesLabel}</div>
+          {visibleOtherEpisodes.map((s) => renderRow(s))}
         </>
       )}
 
       {remaining > 0 && (
         <div ref={moreRef} className="stream-more">
-          <Button variant="plain" size="sm" onClick={() => setVisible((n) => Math.min(totalCount, n + SOURCES_STEP))}>
+          <Button variant="plain" size="sm" onClick={showMore}>
             Show more ({remaining} left)
           </Button>
         </div>
@@ -290,6 +345,20 @@ export function StreamList({
           </p>
         )}
       </div>
+      {rowInfoTip && (
+        <Tooltip controller={rowInfoTip} delay={450}>
+          <TooltipContent<string> className="ui-tip" side="left" sideOffset={7} collisionPadding={10} arrowPadding={8}>
+            {({ payload }) =>
+              payload ? (
+                <>
+                  <TooltipArrow className="ui-tip-arrow" />
+                  <span className="ui-tip-text">{payload}</span>
+                </>
+              ) : null
+            }
+          </TooltipContent>
+        </Tooltip>
+      )}
       {menu && (
         <TvSourceMenu
           anchor={menu.anchor}
@@ -312,6 +381,49 @@ export function StreamList({
   );
 }
 
+type InfoTipController = ReturnType<typeof createTooltipController<string>>;
+
+/** TV-only wrapper that attaches hold-OK / menu-key handlers without costing desktop rows hooks or closures. */
+function TvStreamRowButton({
+  s,
+  featured,
+  current,
+  readyAttr,
+  titleAttr,
+  onPick,
+  onInfo,
+  onMenu,
+  children,
+}: {
+  s: RankedStream;
+  featured?: boolean;
+  current?: boolean;
+  readyAttr?: "yes" | "no";
+  titleAttr?: string;
+  onPick: (s: RankedStream) => void;
+  onInfo: (s: RankedStream, anchor: HTMLElement) => void;
+  onMenu: (s: RankedStream, anchor: HTMLElement) => void;
+  children: ReactNode;
+}) {
+  const handlePick = useCallback(() => onPick(s), [onPick, s]);
+  const handleInfo = useCallback((a: HTMLElement) => onInfo(s, a), [onInfo, s]);
+  const handleMenu = useCallback((a: HTMLElement) => onMenu(s, a), [onMenu, s]);
+  const press = useSourceRowPress({ onPick: handlePick, onInfo: handleInfo, onMenu: handleMenu });
+  return (
+    <button
+      className="stream-row pressable"
+      data-featured={featured}
+      data-current={current}
+      data-ready={readyAttr}
+      onClick={handlePick}
+      {...press}
+      title={titleAttr}
+    >
+      {children}
+    </button>
+  );
+}
+
 const StreamRow = memo(function StreamRow({
   s,
   featured,
@@ -321,6 +433,7 @@ const StreamRow = memo(function StreamRow({
   onPick,
   onInfo,
   onMenu,
+  infoTip,
 }: {
   s: RankedStream;
   featured?: boolean;
@@ -333,28 +446,22 @@ const StreamRow = memo(function StreamRow({
   onInfo: (s: RankedStream, anchor: HTMLElement) => void;
   /** TV: the row's menu (Info, Play), from holding OK or the options button. */
   onMenu?: (s: RankedStream, anchor: HTMLElement) => void;
+  /** Shared tooltip controller for the desktop "i" button (avoids mounting 24–200 Tip instances). */
+  infoTip?: InfoTipController;
 }) {
-  const row = sourceRow(s);
-  const badges = sourceBadges(s);
+  const { row, badges } = useMemo(() => ({ row: sourceRow(s), badges: sourceBadges(s) }), [s]);
   // No torrent engine here (iOS, #458): the row says so, whatever a check found.
   const unplayable = !!s.stream.infoHash && !torrentsPlayHere;
   const isReady = !unplayable && readiness?.state === "ready";
   const note = unplayable ? { short: "Can't play on this device", long: NO_TORRENT_ENGINE } : readiness && readinessNote(readiness);
   // The release name is for the curious: on hover, not in the row.
   const release = s.stream.title ?? s.stream.description;
+  const titleAttr = note?.long ? (release ? `${note.long}\n${release}` : note.long) : release || undefined;
+  const readyAttr = isReady ? ("yes" as const) : unplayable || readiness?.state === "notReady" ? ("no" as const) : undefined;
   const ref = useRef<HTMLButtonElement>(null);
-  const press = useSourceRowPress({ onPick: () => onPick(s), onInfo: (a) => onInfo(s, a), onMenu: onMenu ? (a) => onMenu(s, a) : undefined });
-  const button = (
-    <button
-      ref={ref}
-      className="stream-row pressable"
-      data-featured={featured}
-      data-current={current}
-      data-ready={isReady ? "yes" : unplayable || readiness?.state === "notReady" ? "no" : undefined}
-      onClick={() => onPick(s)}
-      {...press}
-      title={[note?.long, release].filter(Boolean).join("\n") || undefined}
-    >
+
+  const inner = (
+    <>
       <span className="stream-lead" aria-hidden>
         {current ? <Check size={16} strokeWidth={2.5} /> : isReady ? <Instant size={15} fill="currentColor" strokeWidth={0} /> : null}
       </span>
@@ -376,18 +483,52 @@ const StreamRow = memo(function StreamRow({
         {featured && matchSummary && <span className="stream-match-pill">{matchSummary}</span>}
       </span>
       {row.size && <span className="stream-size tabular">{row.size}</span>}
+    </>
+  );
+
+  if (onMenu) {
+    return (
+      <TvStreamRowButton
+        s={s}
+        featured={featured}
+        current={current}
+        readyAttr={readyAttr}
+        titleAttr={titleAttr}
+        onPick={onPick}
+        onInfo={onInfo}
+        onMenu={onMenu}
+      >
+        {inner}
+      </TvStreamRowButton>
+    );
+  }
+
+  const infoBtn = (
+    <button className="stream-info" aria-label="Source info" onClick={() => onInfo(s, ref.current ?? document.body)}>
+      <Info size={18} />
     </button>
   );
-  if (onMenu) return button;
+
   // Desktop: the "i" sits on the row's right, shown while the row is hovered or focused (sheet.css).
   return (
     <div className="stream-row-wrap">
-      {button}
-      <Tip content="Source info" side="left">
-        <button className="stream-info" aria-label="Source info" onClick={() => onInfo(s, ref.current ?? document.body)}>
-          <Info size={18} />
-        </button>
-      </Tip>
+      <button
+        ref={ref}
+        className="stream-row pressable"
+        data-featured={featured}
+        data-current={current}
+        data-ready={readyAttr}
+        onClick={() => onPick(s)}
+        onContextMenu={(e) => {
+          e.preventDefault();
+          e.stopPropagation();
+          onInfo(s, e.currentTarget);
+        }}
+        title={titleAttr}
+      >
+        {inner}
+      </button>
+      {infoTip ? <TooltipTrigger controller={infoTip} payload="Source info" render={infoBtn} /> : infoBtn}
     </div>
   );
 });

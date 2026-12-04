@@ -144,6 +144,7 @@ struct PendingOAuth {
 
 pub struct TrackerManager {
     secrets: Chunked<ArcSecretStore>,
+    links_cache: Mutex<HashMap<(TrackerService, String), Option<StoredTrackerLink>>>,
     http: reqwest::Client,
     client_ids: Mutex<TrackerClientIds>,
     pending_oauth: Mutex<HashMap<TrackerService, PendingOAuth>>,
@@ -158,6 +159,7 @@ impl TrackerManager {
     pub fn new(raw_secrets: ArcSecretStore, http: reqwest::Client) -> Self {
         Self {
             secrets: Chunked::new(raw_secrets, MAX_KEYCHAIN_CHUNK),
+            links_cache: Mutex::new(HashMap::new()),
             http,
             client_ids: Mutex::new(TrackerClientIds::default()),
             pending_oauth: Mutex::new(HashMap::new()),
@@ -178,17 +180,30 @@ impl TrackerManager {
     }
 
     fn load_link(&self, service: TrackerService, space: &str) -> Option<StoredTrackerLink> {
-        let bytes = self.secrets.get(&Self::key(service, space)).ok()??;
-        serde_json::from_slice(&bytes).ok()
+        let cache_key = (service, space.to_owned());
+        if let Some(hit) = self.links_cache.locked().get(&cache_key) {
+            return hit.clone();
+        }
+        let loaded = self
+            .secrets
+            .get(&Self::key(service, space))
+            .ok()
+            .flatten()
+            .and_then(|bytes| serde_json::from_slice::<StoredTrackerLink>(&bytes).ok());
+        self.links_cache.locked().insert(cache_key, loaded.clone());
+        loaded
     }
 
     fn save_link(&self, space: &str, link: &StoredTrackerLink) -> Result<(), AppError> {
         let bytes = serde_json::to_vec(link).map_err(|e| AppError::Storage(e.to_string()))?;
-        self.secrets.set(&Self::key(link.service, space), &bytes).map_err(|e| AppError::Storage(e.to_string()))
+        self.secrets.set(&Self::key(link.service, space), &bytes).map_err(|e| AppError::Storage(e.to_string()))?;
+        self.links_cache.locked().insert((link.service, space.to_owned()), Some(link.clone()));
+        Ok(())
     }
 
     fn delete_link(&self, service: TrackerService, space: &str) {
         let _ = self.secrets.delete(&Self::key(service, space));
+        self.links_cache.locked().insert((service, space.to_owned()), None);
     }
 
     fn is_configured(&self, service: TrackerService) -> bool {
@@ -935,225 +950,218 @@ impl AppCore {
         }
     }
 
-    /// Dispatches a playback scrobble (`start` / `pause` / `stop`) to every linked tracker.
+    /// Dispatches a playback scrobble (`start` / `pause` / `stop`) to every linked tracker concurrently.
     pub async fn trackers_scrobble(&self, payload: ScrobblePayload) -> u32 {
         let space = self.account.active_space();
         let pct = payload.progress_pct.clamp(0.0, 100.0);
-        let mut sent = 0u32;
+        let shared_body = build_trakt_simkl_scrobble_body(&payload, pct);
+        let path = match payload.action {
+            ScrobbleAction::Start => "/scrobble/start",
+            ScrobbleAction::Pause => "/scrobble/pause",
+            ScrobbleAction::Stop => "/scrobble/stop",
+        };
 
-        // 1. Trakt scrobble
-        if let Some(link) = self.trackers.load_link(TrackerService::Trakt, &space) {
-            if !link.refused {
-                if let Ok(cid) = self.trackers.client_id(TrackerService::Trakt) {
-                    if let Some(body) = build_trakt_simkl_scrobble_body(&payload, pct) {
-                        let path = match payload.action {
-                            ScrobbleAction::Start => "/scrobble/start",
-                            ScrobbleAction::Pause => "/scrobble/pause",
-                            ScrobbleAction::Stop => "/scrobble/stop",
-                        };
-                        let ok = self
-                            .trackers
-                            .http
-                            .post(format!("{}{path}", self.trackers.trakt_base))
-                            .header("trakt-api-version", "2")
-                            .header("trakt-api-key", &cid)
-                            .bearer_auth(&link.access_token)
-                            .json(&body)
-                            .send()
-                            .await
-                            .is_ok_and(|r| r.status().is_success());
-                        if ok {
-                            sent += 1;
-                        }
-                    }
-                }
+        let trakt_fut = async {
+            let link = self.trackers.load_link(TrackerService::Trakt, &space)?;
+            if link.refused {
+                return None;
             }
-        }
+            let cid = self.trackers.client_id(TrackerService::Trakt).ok()?;
+            let body = shared_body.as_ref()?;
+            let ok = self
+                .trackers
+                .http
+                .post(format!("{}{path}", self.trackers.trakt_base))
+                .header("trakt-api-version", "2")
+                .header("trakt-api-key", &cid)
+                .bearer_auth(&link.access_token)
+                .json(body)
+                .send()
+                .await
+                .is_ok_and(|r| r.status().is_success());
+            ok.then_some(1u32)
+        };
 
-        // 2. Simkl scrobble
-        if let Some(link) = self.trackers.load_link(TrackerService::Simkl, &space) {
-            if !link.refused {
-                if let Ok(cid) = self.trackers.client_id(TrackerService::Simkl) {
-                    if let Some(body) = build_trakt_simkl_scrobble_body(&payload, pct) {
-                        let path = match payload.action {
-                            ScrobbleAction::Start => "/scrobble/start",
-                            ScrobbleAction::Pause => "/scrobble/pause",
-                            ScrobbleAction::Stop => "/scrobble/stop",
-                        };
-                        let url = format!(
-                            "{}{path}?client_id={}&app-name=polarity&app-version={}",
-                            self.trackers.simkl_base,
-                            urlencoding::encode(&cid),
-                            env!("CARGO_PKG_VERSION")
-                        );
-                        let ok = self
-                            .trackers
-                            .http
-                            .post(url)
-                            .bearer_auth(&link.access_token)
-                            .json(&body)
-                            .send()
-                            .await
-                            .is_ok_and(|r| r.status().is_success());
-                        if ok {
-                            sent += 1;
-                        }
-                    }
-                }
+        let simkl_fut = async {
+            let link = self.trackers.load_link(TrackerService::Simkl, &space)?;
+            if link.refused {
+                return None;
             }
-        }
+            let cid = self.trackers.client_id(TrackerService::Simkl).ok()?;
+            let body = shared_body.as_ref()?;
+            let url = format!(
+                "{}{path}?client_id={}&app-name=polarity&app-version={}",
+                self.trackers.simkl_base,
+                urlencoding::encode(&cid),
+                env!("CARGO_PKG_VERSION")
+            );
+            let ok = self
+                .trackers
+                .http
+                .post(url)
+                .bearer_auth(&link.access_token)
+                .json(body)
+                .send()
+                .await
+                .is_ok_and(|r| r.status().is_success());
+            ok.then_some(1u32)
+        };
 
-        // 3. AniList & MyAnimeList episode progress (on >= 80% completion)
-        if pct >= 80.0 {
-            if let Some((anilist_id, mal_id)) = self.resolve_anime_ids(&payload.meta_id).await {
-                let ep_num = payload.episode.unwrap_or(1);
-                if let Some(aid) = anilist_id {
-                    if let Some(link) = self.trackers.load_link(TrackerService::Anilist, &space) {
-                        if !link.refused {
-                            let mutation = "mutation($mediaId:Int,$progress:Int,$status:MediaListStatus){SaveMediaListEntry(mediaId:$mediaId,progress:$progress,status:$status){id progress}}";
-                            let ok = self
-                                .trackers
-                                .http
-                                .post(&self.trackers.anilist_base)
-                                .bearer_auth(&link.access_token)
-                                .json(&json!({
-                                    "query": mutation,
-                                    "variables": { "mediaId": aid, "progress": ep_num, "status": "CURRENT" }
-                                }))
-                                .send()
-                                .await
-                                .is_ok_and(|r| r.status().is_success());
-                            if ok {
-                                sent += 1;
-                            }
-                        }
-                    }
-                }
-                if let Some(mid) = mal_id {
-                    if let Some(link) = self.trackers.load_link(TrackerService::Mal, &space) {
-                        if !link.refused {
-                            let path = format!("anime/{mid}/my_list_status");
-                            let form = vec![
-                                ("status".into(), "watching".into()),
-                                ("num_watched_episodes".into(), ep_num.to_string()),
-                            ];
-                            if mal_refusal("PATCH", &path, &[], &form).is_none() {
-                                let ok = self
-                                    .trackers
-                                    .http
-                                    .patch(format!("{}/{path}", self.trackers.mal_api_base))
-                                    .bearer_auth(&link.access_token)
-                                    .form(&form)
-                                    .send()
-                                    .await
-                                    .is_ok_and(|r| r.status().is_success());
-                                if ok {
-                                    sent += 1;
-                                }
-                            }
-                        }
-                    }
-                }
+        let anime_fut = async {
+            if pct < 80.0 {
+                return 0u32;
             }
-        }
+            let ani_link = self.trackers.load_link(TrackerService::Anilist, &space).filter(|l| !l.refused);
+            let mal_link = self.trackers.load_link(TrackerService::Mal, &space).filter(|l| !l.refused);
+            if ani_link.is_none() && mal_link.is_none() {
+                return 0u32;
+            }
+            let Some((anilist_id, mal_id)) = self.resolve_anime_ids(&payload.meta_id).await else {
+                return 0u32;
+            };
+            let ep_num = payload.episode.unwrap_or(1);
+            let ani_req = async {
+                let (Some(aid), Some(link)) = (anilist_id, ani_link) else { return 0u32 };
+                let mutation = "mutation($mediaId:Int,$progress:Int,$status:MediaListStatus){SaveMediaListEntry(mediaId:$mediaId,progress:$progress,status:$status){id progress}}";
+                let ok = self
+                    .trackers
+                    .http
+                    .post(&self.trackers.anilist_base)
+                    .bearer_auth(&link.access_token)
+                    .json(&json!({
+                        "query": mutation,
+                        "variables": { "mediaId": aid, "progress": ep_num, "status": "CURRENT" }
+                    }))
+                    .send()
+                    .await
+                    .is_ok_and(|r| r.status().is_success());
+                u32::from(ok)
+            };
+            let mal_req = async {
+                let (Some(mid), Some(link)) = (mal_id, mal_link) else { return 0u32 };
+                let path = format!("anime/{mid}/my_list_status");
+                let form = vec![("status".into(), "watching".into()), ("num_watched_episodes".into(), ep_num.to_string())];
+                if mal_refusal("PATCH", &path, &[], &form).is_some() {
+                    return 0u32;
+                }
+                let ok = self
+                    .trackers
+                    .http
+                    .patch(format!("{}/{path}", self.trackers.mal_api_base))
+                    .bearer_auth(&link.access_token)
+                    .form(&form)
+                    .send()
+                    .await
+                    .is_ok_and(|r| r.status().is_success());
+                u32::from(ok)
+            };
+            let (a, m) = tokio::join!(ani_req, mal_req);
+            a + m
+        };
 
-        sent
+        let (t, s, a) = tokio::join!(trakt_fut, simkl_fut, anime_fut);
+        t.unwrap_or(0) + s.unwrap_or(0) + a
     }
 
-    /// Sends a 1–10 rating for a title to all linked trackers that support it.
+    /// Sends a 1–10 rating for a title to all linked trackers that support it concurrently.
     pub async fn trackers_rate(&self, kind: &str, meta_id: &str, score_10: u8) -> u32 {
         let score = score_10.clamp(1, 10);
         let space = self.account.active_space();
-        let mut sent = 0u32;
-
-        if let Some(imdb) = imdb_only(meta_id) {
-            let body = if kind == "series" {
+        let imdb_body = imdb_only(meta_id).map(|imdb| {
+            if kind == "series" {
                 json!({ "shows": [{ "rating": score, "ids": { "imdb": imdb } }] })
             } else {
                 json!({ "movies": [{ "rating": score, "ids": { "imdb": imdb } }] })
-            };
-            if let Some(link) = self.trackers.load_link(TrackerService::Trakt, &space) {
-                if let Ok(cid) = self.trackers.client_id(TrackerService::Trakt) {
-                    if self
-                        .trackers
-                        .http
-                        .post(format!("{}/sync/ratings", self.trackers.trakt_base))
-                        .header("trakt-api-version", "2")
-                        .header("trakt-api-key", &cid)
-                        .bearer_auth(&link.access_token)
-                        .json(&body)
-                        .send()
-                        .await
-                        .is_ok_and(|r| r.status().is_success())
-                    {
-                        sent += 1;
-                    }
-                }
             }
-            if let Some(link) = self.trackers.load_link(TrackerService::Simkl, &space) {
-                if let Ok(cid) = self.trackers.client_id(TrackerService::Simkl) {
-                    let url = format!(
-                        "{}/sync/ratings?client_id={}&app-name=polarity&app-version={}",
-                        self.trackers.simkl_base,
-                        urlencoding::encode(&cid),
-                        env!("CARGO_PKG_VERSION")
-                    );
-                    if self
-                        .trackers
-                        .http
-                        .post(url)
-                        .bearer_auth(&link.access_token)
-                        .json(&body)
-                        .send()
-                        .await
-                        .is_ok_and(|r| r.status().is_success())
-                    {
-                        sent += 1;
-                    }
-                }
-            }
-        }
+        });
 
-        if let Some((anilist_id, mal_id)) = self.resolve_anime_ids(meta_id).await {
-            if let Some(aid) = anilist_id {
-                if let Some(link) = self.trackers.load_link(TrackerService::Anilist, &space) {
-                    let mutation =
-                        "mutation($mediaId:Int,$score:Float){SaveMediaListEntry(mediaId:$mediaId,score:$score){id}}";
-                    if self
-                        .trackers
-                        .http
-                        .post(&self.trackers.anilist_base)
-                        .bearer_auth(&link.access_token)
-                        .json(&json!({ "query": mutation, "variables": { "mediaId": aid, "score": score as f64 } }))
-                        .send()
-                        .await
-                        .is_ok_and(|r| r.status().is_success())
-                    {
-                        sent += 1;
-                    }
-                }
+        let trakt_fut = async {
+            let body = imdb_body.as_ref()?;
+            let link = self.trackers.load_link(TrackerService::Trakt, &space)?;
+            let cid = self.trackers.client_id(TrackerService::Trakt).ok()?;
+            let ok = self
+                .trackers
+                .http
+                .post(format!("{}/sync/ratings", self.trackers.trakt_base))
+                .header("trakt-api-version", "2")
+                .header("trakt-api-key", &cid)
+                .bearer_auth(&link.access_token)
+                .json(body)
+                .send()
+                .await
+                .is_ok_and(|r| r.status().is_success());
+            ok.then_some(1u32)
+        };
+
+        let simkl_fut = async {
+            let body = imdb_body.as_ref()?;
+            let link = self.trackers.load_link(TrackerService::Simkl, &space)?;
+            let cid = self.trackers.client_id(TrackerService::Simkl).ok()?;
+            let url = format!(
+                "{}/sync/ratings?client_id={}&app-name=polarity&app-version={}",
+                self.trackers.simkl_base,
+                urlencoding::encode(&cid),
+                env!("CARGO_PKG_VERSION")
+            );
+            let ok = self
+                .trackers
+                .http
+                .post(url)
+                .bearer_auth(&link.access_token)
+                .json(body)
+                .send()
+                .await
+                .is_ok_and(|r| r.status().is_success());
+            ok.then_some(1u32)
+        };
+
+        let anime_fut = async {
+            let ani_link = self.trackers.load_link(TrackerService::Anilist, &space);
+            let mal_link = self.trackers.load_link(TrackerService::Mal, &space);
+            if ani_link.is_none() && mal_link.is_none() {
+                return 0u32;
             }
-            if let Some(mid) = mal_id {
-                if let Some(link) = self.trackers.load_link(TrackerService::Mal, &space) {
-                    let path = format!("anime/{mid}/my_list_status");
-                    let form = vec![("score".into(), score.to_string())];
-                    if mal_refusal("PATCH", &path, &[], &form).is_none()
-                        && self
-                            .trackers
-                            .http
-                            .patch(format!("{}/{path}", self.trackers.mal_api_base))
-                            .bearer_auth(&link.access_token)
-                            .form(&form)
-                            .send()
-                            .await
-                            .is_ok_and(|r| r.status().is_success())
-                    {
-                        sent += 1;
-                    }
+            let Some((anilist_id, mal_id)) = self.resolve_anime_ids(meta_id).await else {
+                return 0u32;
+            };
+            let ani_req = async {
+                let (Some(aid), Some(link)) = (anilist_id, ani_link) else { return 0u32 };
+                let mutation = "mutation($mediaId:Int,$score:Float){SaveMediaListEntry(mediaId:$mediaId,score:$score){id}}";
+                let ok = self
+                    .trackers
+                    .http
+                    .post(&self.trackers.anilist_base)
+                    .bearer_auth(&link.access_token)
+                    .json(&json!({ "query": mutation, "variables": { "mediaId": aid, "score": score as f64 } }))
+                    .send()
+                    .await
+                    .is_ok_and(|r| r.status().is_success());
+                u32::from(ok)
+            };
+            let mal_req = async {
+                let (Some(mid), Some(link)) = (mal_id, mal_link) else { return 0u32 };
+                let path = format!("anime/{mid}/my_list_status");
+                let form = vec![("score".into(), score.to_string())];
+                if mal_refusal("PATCH", &path, &[], &form).is_some() {
+                    return 0u32;
                 }
-            }
-        }
-        sent
+                let ok = self
+                    .trackers
+                    .http
+                    .patch(format!("{}/{path}", self.trackers.mal_api_base))
+                    .bearer_auth(&link.access_token)
+                    .form(&form)
+                    .send()
+                    .await
+                    .is_ok_and(|r| r.status().is_success());
+                u32::from(ok)
+            };
+            let (a, m) = tokio::join!(ani_req, mal_req);
+            a + m
+        };
+
+        let (t, s, a) = tokio::join!(trakt_fut, simkl_fut, anime_fut);
+        t.unwrap_or(0) + s.unwrap_or(0) + a
     }
 
     /// Imports watchlist / library items from a linked tracker into the local library.
@@ -1316,9 +1324,18 @@ impl AppCore {
         }
 
         let mut imported = 0u32;
-        for item in items {
-            if !self.in_library(&item.id) && self.toggle_library(item).is_ok_and(|added| added) {
-                imported += 1;
+        if !items.is_empty() {
+            let ts = crate::store::now();
+            self.persist_now(|data| {
+                let space = data.space_mut();
+                for item in items {
+                    if !space.library.contains_key(&item.id) && space.library_toggle(item, ts) {
+                        imported += 1;
+                    }
+                }
+            })?;
+            if imported > 0 {
+                self.events.emit(AppEvent::LibraryChanged);
             }
         }
         Ok(TrackerImportSummary { service: Some(service), imported })

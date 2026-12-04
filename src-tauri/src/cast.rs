@@ -9,6 +9,7 @@ use std::collections::HashMap;
 use std::net::IpAddr;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Mutex as StdMutex;
+use std::time::Duration;
 
 use polar_cast::discovery::{self, Device};
 use polar_cast::{Command, Event, Load, Session, Status};
@@ -19,10 +20,18 @@ use tokio::sync::{mpsc, Mutex};
 use crate::commands::CmdError;
 use crate::locks::Locked;
 
+/// Debounce bursty mDNS `ServiceResolved` responses into one `cast://devices` emit.
+const DEVICES_DEBOUNCE: Duration = Duration::from_millis(150);
+/// Stop background mDNS browsing after this long without a `cast_devices` call or active cast
+/// so multicast queries don't drain laptop battery while browsing the library.
+const BROWSE_IDLE: Duration = Duration::from_secs(10 * 60);
+
 #[derive(Default)]
 pub struct Cast {
-    /// Looking for receivers since the player first asked; kept for the app's life.
-    daemon: StdMutex<Option<discovery::ServiceDaemon>>,
+    /// Active mDNS browser daemon, started lazily off the main thread and stopped when idle.
+    daemon: Mutex<Option<discovery::ServiceDaemon>>,
+    /// Bumped each time `cast_devices` is called; idle timer only stops browsing if unchanged.
+    browse_gen: AtomicU64,
     /// The receivers found, by their service's full name.
     devices: StdMutex<HashMap<String, Device>>,
     /// The cast running, and its number.
@@ -57,22 +66,41 @@ fn list(cast: &Cast) -> Vec<Device> {
     v
 }
 
-/// The receivers found so far; the first call starts looking, and changes come as `cast://devices`.
+/// The receivers found so far; the first call starts looking off the main thread, and changes
+/// come as debounced `cast://devices` events. Browsing pauses automatically after [`BROWSE_IDLE`].
 #[tauri::command]
-pub fn cast_devices(app: AppHandle, cast: State<'_, Cast>) -> Vec<Device> {
+pub async fn cast_devices(app: AppHandle, cast: State<'_, Cast>) -> Result<Vec<Device>, CmdError> {
     if cfg!(any(target_os = "android", target_os = "ios")) {
-        return Vec::new();
+        return Ok(Vec::new());
     }
-    let mut daemon = cast.daemon.locked();
+    let gen = cast.browse_gen.fetch_add(1, Ordering::SeqCst) + 1;
+    let mut daemon = cast.daemon.lock().await;
     if daemon.is_none() {
-        match discovery::browse() {
-            Ok((d, events)) => {
+        match tokio::task::spawn_blocking(discovery::browse).await {
+            Ok(Ok((d, events))) => {
                 *daemon = Some(d);
-                let app = app.clone();
+                let app_ev = app.clone();
                 tauri::async_runtime::spawn(async move {
                     use discovery::ServiceEvent;
-                    while let Ok(event) = events.recv_async().await {
-                        let cast = app.state::<Cast>();
+                    let mut dirty = false;
+                    let mut flush = tokio::time::Instant::now();
+                    loop {
+                        let maybe = if dirty {
+                            tokio::select! {
+                                res = events.recv_async() => Some(res),
+                                _ = tokio::time::sleep_until(flush) => {
+                                    dirty = false;
+                                    let cast = app_ev.state::<Cast>();
+                                    let _ = app_ev.emit("cast://devices", list(&cast));
+                                    None
+                                }
+                            }
+                        } else {
+                            Some(events.recv_async().await)
+                        };
+                        let Some(res) = maybe else { continue };
+                        let Ok(event) = res else { break };
+                        let cast = app_ev.state::<Cast>();
                         let changed = match event {
                             ServiceEvent::ServiceResolved(s) => match discovery::device(&s) {
                                 Some(d) => cast.devices.locked().insert(s.fullname.clone(), d.clone()) != Some(d),
@@ -81,17 +109,48 @@ pub fn cast_devices(app: AppHandle, cast: State<'_, Cast>) -> Vec<Device> {
                             ServiceEvent::ServiceRemoved(_, name) => cast.devices.locked().remove(&name).is_some(),
                             _ => false,
                         };
-                        if changed {
-                            let _ = app.emit("cast://devices", list(&cast));
+                        if changed && !dirty {
+                            dirty = true;
+                            flush = tokio::time::Instant::now() + DEVICES_DEBOUNCE;
                         }
+                    }
+                    if dirty {
+                        let cast = app_ev.state::<Cast>();
+                        let _ = app_ev.emit("cast://devices", list(&cast));
                     }
                 });
             }
-            Err(e) => tracing::info!("cast: can't look for receivers: {e}"),
+            Ok(Err(e)) => tracing::info!("cast: can't look for receivers: {e}"),
+            Err(e) => tracing::info!("cast: discovery task failed: {e}"),
         }
     }
     drop(daemon);
-    list(&cast)
+    // Schedule bounded idle teardown so mDNS multicast stops when the player is no longer used.
+    let idle_app = app.clone();
+    tauri::async_runtime::spawn(async move {
+        tokio::time::sleep(BROWSE_IDLE).await;
+        let cast = idle_app.state::<Cast>();
+        if cast.browse_gen.load(Ordering::SeqCst) != gen {
+            return;
+        }
+        if cast.session.lock().await.is_some() {
+            return;
+        }
+        let stale = {
+            let mut daemon = cast.daemon.lock().await;
+            if cast.browse_gen.load(Ordering::SeqCst) != gen {
+                return;
+            }
+            daemon.take()
+        };
+        if let Some(d) = stale {
+            let _ = tokio::task::spawn_blocking(move || {
+                let _ = d.shutdown();
+            })
+            .await;
+        }
+    });
+    Ok(list(&cast))
 }
 
 /// A link the TV could fetch itself: http(s), not this computer's own address.
@@ -142,14 +201,24 @@ pub async fn cast_play(
         image: artwork.filter(|a| polar_player::allow::is_web_url(a)),
         start: if start.is_finite() { start.max(0.0) } else { 0.0 },
     };
-    let mut slot = cast.session.lock().await;
-    // The one before stops (dropping it closes the app on its TV).
-    slot.take();
     let id = cast.casts.fetch_add(1, Ordering::SeqCst) + 1;
+    // Stop any previous cast before connecting, then release `cast.session` so `cast_stop` /
+    // `cast_control` never block or deadlock on network/TLS handshakes.
+    {
+        let mut slot = cast.session.lock().await;
+        slot.take();
+    }
     let (tx, mut rx) = mpsc::unbounded_channel();
     let session = Session::start(to.addr, load, tx).await.map_err(CmdError::Player)?;
-    *slot = Some((id, session));
-    drop(slot);
+    {
+        let mut slot = cast.session.lock().await;
+        if cast.casts.load(Ordering::SeqCst) != id {
+            // Stopped or superseded by a newer cast while connecting: tear this one down immediately.
+            drop(session);
+            return Ok(id);
+        }
+        *slot = Some((id, session));
+    }
     tauri::async_runtime::spawn(async move {
         while let Some(event) = rx.recv().await {
             let (update, over) = match event {
@@ -194,6 +263,8 @@ pub async fn cast_control(cast: State<'_, Cast>, action: String, value: Option<f
 /// Stop casting: the app on the TV closes.
 #[tauri::command]
 pub async fn cast_stop(cast: State<'_, Cast>) -> Result<(), CmdError> {
+    // Bump generation so any in-flight `cast_play` still connecting tears down on completion.
+    cast.casts.fetch_add(1, Ordering::SeqCst);
     cast.session.lock().await.take();
     Ok(())
 }

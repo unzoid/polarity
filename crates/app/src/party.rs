@@ -2,6 +2,7 @@
 //! [`polar_party::PresenceTracker`], [`polar_party::PartyFollower`], and Supabase Realtime
 //! Phoenix v1 WebSocket framing so native iOS/Swift only runs a thin `URLSessionWebSocketTask`.
 
+use std::collections::HashMap;
 use std::sync::Mutex;
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
@@ -120,9 +121,32 @@ impl PartyService {
     }
 }
 
+#[derive(Debug, Clone)]
+pub struct PartySnapshotData {
+    pub state: PartyState,
+    pub expected_position: Option<f64>,
+    pub behind_seconds: HashMap<String, f64>,
+}
+
 impl AppCore {
     pub fn party_state(&self) -> Option<PartyState> {
         self.party.inner.locked().room.state().cloned()
+    }
+
+    /// Reads `PartyState`, `expected_position`, and per-member `behind` gaps under a single lock
+    /// acquisition (eliminating `2 + M + K` lock round-trips on FFI polling).
+    pub fn party_snapshot_data(&self) -> Option<PartySnapshotData> {
+        let inner = self.party.inner.locked();
+        let st = inner.room.state()?;
+        let now = PartyService::now_ms(&inner);
+        let expected_position = inner.room.expected_position(now);
+        let mut behind_seconds = HashMap::new();
+        for m in st.members.iter().chain(st.knockers.iter()) {
+            if let Some(gap) = inner.room.behind(m.id(), now) {
+                behind_seconds.insert(m.id().to_owned(), gap);
+            }
+        }
+        Some(PartySnapshotData { state: st.clone(), expected_position, behind_seconds })
     }
 
     pub fn party_exit(&self) -> Option<PartyExit> {
@@ -223,7 +247,7 @@ impl AppCore {
 
     /// Processes an inbound Phoenix JSON text frame from the WebSocket and returns outbound frames.
     pub fn party_receive_frame(&self, raw_json: &str) -> PartyOutbound {
-        let out = {
+        let (out, changed) = {
             let mut inner = self.party.inner.locked();
             let Some(topic) = inner.topic.clone() else {
                 return PartyOutbound::default();
@@ -233,6 +257,7 @@ impl AppCore {
             let Some(frame) = decode_frame(raw_json, &topic) else {
                 return PartyOutbound::default();
             };
+            let rev_before = inner.room.state_rev();
             let fx = match frame {
                 InboundFrame::Joined => inner.room.handle_connection(ConnectionEvent::Joined, None, now),
                 InboundFrame::JoinError { setup, message } => {
@@ -257,34 +282,43 @@ impl AppCore {
                 }
                 InboundFrame::HeartbeatAck | InboundFrame::Ignored => Vec::new(),
             };
-            PartyService::translate_effects(&mut inner, fx)
+            let changed = inner.room.state_rev() != rev_before;
+            (PartyService::translate_effects(&mut inner, fx), changed)
         };
-        self.events.emit(AppEvent::PartyChanged);
+        if changed {
+            self.events.emit(AppEvent::PartyChanged);
+        }
         out
     }
 
     /// Notifies the party room that the underlying WebSocket closed or dropped unexpectedly.
     pub fn party_transport_closed(&self, reason: Option<&str>) -> PartyOutbound {
-        let out = {
+        let (out, changed) = {
             let mut inner = self.party.inner.locked();
             let now = PartyService::now_ms(&inner);
+            let rev_before = inner.room.state_rev();
             let fx = inner.room.handle_connection(ConnectionEvent::Closed, reason, now);
-            PartyService::translate_effects(&mut inner, fx)
+            let changed = inner.room.state_rev() != rev_before;
+            (PartyService::translate_effects(&mut inner, fx), changed)
         };
-        self.events.emit(AppEvent::PartyChanged);
+        if changed {
+            self.events.emit(AppEvent::PartyChanged);
+        }
         out
     }
 
     /// Advances periodic room timers (pings, host heartbeats, presence healing, note expiry) and
-    /// emits a Phoenix WebSocket heartbeat every 25s.
+    /// emits a Phoenix WebSocket heartbeat every 25s. Only emits [`AppEvent::PartyChanged`] when
+    /// user-visible room state actually changed (not on every no-op tick).
     pub fn party_tick(&self) -> PartyOutbound {
-        let (out, has_state) = {
+        let (out, changed) = {
             let mut inner = self.party.inner.locked();
             if inner.room.state().is_none() {
                 return PartyOutbound::default();
             }
             let now = PartyService::now_ms(&inner);
             let wall = PartyService::wall_ms();
+            let rev_before = inner.room.state_rev();
             let fx = inner.room.tick(now, wall);
             let mut out = PartyService::translate_effects(&mut inner, fx);
             if now - inner.last_ws_heartbeat_ms >= PHOENIX_HEARTBEAT_MS {
@@ -292,56 +326,73 @@ impl AppCore {
                 let r = PartyService::next_ref(&mut inner);
                 out.frames.push(encode_heartbeat(r));
             }
-            (out, inner.room.state().is_some())
+            let changed = inner.room.state_rev() != rev_before;
+            (out, changed)
         };
-        if has_state || !out.frames.is_empty() || out.close || out.reconnect {
+        if changed || out.close || out.reconnect {
             self.events.emit(AppEvent::PartyChanged);
         }
         out
     }
 
     pub fn party_act(&self, patch: ActPatch) -> (bool, PartyOutbound) {
-        let (ok, out) = {
+        let (ok, out, changed) = {
             let mut inner = self.party.inner.locked();
             let now = PartyService::now_ms(&inner);
             let wall = PartyService::wall_ms();
+            let rev_before = inner.room.state_rev();
             let (ok, fx) = inner.room.party_act(patch, now, wall);
-            (ok, PartyService::translate_effects(&mut inner, fx))
+            let changed = inner.room.state_rev() != rev_before;
+            (ok, PartyService::translate_effects(&mut inner, fx), changed)
         };
-        self.events.emit(AppEvent::PartyChanged);
+        if changed {
+            self.events.emit(AppEvent::PartyChanged);
+        }
         (ok, out)
     }
 
     pub fn party_set_waiting(&self, waiting: bool) -> PartyOutbound {
-        let out = {
+        let (out, changed) = {
             let mut inner = self.party.inner.locked();
             let now = PartyService::now_ms(&inner);
+            let rev_before = inner.room.state_rev();
             let fx = inner.room.set_waiting(waiting, now);
-            PartyService::translate_effects(&mut inner, fx)
+            let changed = inner.room.state_rev() != rev_before;
+            (PartyService::translate_effects(&mut inner, fx), changed)
         };
-        self.events.emit(AppEvent::PartyChanged);
+        if changed {
+            self.events.emit(AppEvent::PartyChanged);
+        }
         out
     }
 
     pub fn party_set_buffering(&self, buffering: bool) -> PartyOutbound {
-        let out = {
+        let (out, changed) = {
             let mut inner = self.party.inner.locked();
             let now = PartyService::now_ms(&inner);
+            let rev_before = inner.room.state_rev();
             let fx = inner.room.set_buffering(buffering, now);
-            PartyService::translate_effects(&mut inner, fx)
+            let changed = inner.room.state_rev() != rev_before;
+            (PartyService::translate_effects(&mut inner, fx), changed)
         };
-        self.events.emit(AppEvent::PartyChanged);
+        if changed {
+            self.events.emit(AppEvent::PartyChanged);
+        }
         out
     }
 
     pub fn party_set_away(&self, away: bool) -> PartyOutbound {
-        let out = {
+        let (out, changed) = {
             let mut inner = self.party.inner.locked();
             let now = PartyService::now_ms(&inner);
+            let rev_before = inner.room.state_rev();
             let fx = inner.room.set_away(away, now);
-            PartyService::translate_effects(&mut inner, fx)
+            let changed = inner.room.state_rev() != rev_before;
+            (PartyService::translate_effects(&mut inner, fx), changed)
         };
-        self.events.emit(AppEvent::PartyChanged);
+        if changed {
+            self.events.emit(AppEvent::PartyChanged);
+        }
         out
     }
 
@@ -535,5 +586,67 @@ impl AppCore {
         let now = PartyService::now_ms(&inner);
         let pb = inner.room.state().and_then(|s| s.playback.clone());
         inner.follower.as_mut().map(|f| f.jump(pb.as_ref(), &snapshot, now)).unwrap_or_default()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::Arc;
+
+    use crate::platform::{AppEvent, ArcSecretStore, EventSink, PlatformPaths};
+
+    use super::*;
+
+    struct CountPartyEvents(AtomicUsize);
+
+    impl EventSink for CountPartyEvents {
+        fn emit(&self, event: AppEvent) {
+            if matches!(event, AppEvent::PartyChanged) {
+                self.0.fetch_add(1, Ordering::SeqCst);
+            }
+        }
+    }
+
+    #[test]
+    fn party_tick_and_noop_frames_suppress_spurious_party_changed_events() {
+        let dir = tempfile::tempdir().unwrap();
+        let sink = Arc::new(CountPartyEvents(AtomicUsize::new(0)));
+        let core = AppCore::open(
+            PlatformPaths::under(dir.path().to_path_buf()),
+            ArcSecretStore::unavailable(),
+            sink.clone(),
+        )
+        .unwrap();
+
+        let media = PartyMedia {
+            kind: "movie".into(),
+            meta_id: "tt0000001".into(),
+            video_id: "tt0000001".into(),
+            label: Some("Big Buck Bunny".into()),
+            hint: None,
+            url: None,
+        };
+        let (code, _) = core.party_start(media, 10.0, false);
+        assert_eq!(code.len(), 6);
+        assert_eq!(sink.0.load(Ordering::SeqCst), 1);
+
+        // No-op ticks while nothing expires or changes must NOT emit PartyChanged.
+        let _ = core.party_tick();
+        let _ = core.party_tick();
+        assert_eq!(sink.0.load(Ordering::SeqCst), 1);
+
+        // Phoenix heartbeat ACK must NOT emit PartyChanged.
+        let _ = core.party_receive_frame(r#"{"topic":"phoenix","event":"phx_reply","payload":{"status":"ok"},"ref":"1"}"#);
+        assert_eq!(sink.0.load(Ordering::SeqCst), 1);
+
+        // No-op set_waiting(false) when already false must NOT emit PartyChanged.
+        let _ = core.party_set_waiting(false);
+        assert_eq!(sink.0.load(Ordering::SeqCst), 1);
+
+        // Single-lock snapshot returns state and expected position cleanly.
+        let snap = core.party_snapshot_data().expect("active party snapshot");
+        assert_eq!(snap.state.code, code);
+        assert!(snap.expected_position.is_some());
     }
 }
