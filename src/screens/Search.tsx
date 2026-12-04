@@ -250,6 +250,7 @@ function Results({ text }: { text: string }) {
 }
 
 const ResultsBody = memo(function ResultsBody({ text, addonQuery }: { text: string; addonQuery: string }) {
+  const { navigate } = useNavigation();
   const search = useUnifiedSearch({ text });
   const {
     query: deferred,
@@ -273,6 +274,10 @@ const ResultsBody = memo(function ResultsBody({ text, addonQuery }: { text: stri
     neighborsTitle,
     allowAnime,
     animeLoading,
+    animeFailed,
+    animeTitle,
+    animeGenre,
+    animeBrowse,
   } = search;
 
   const [localFilter, setLocalFilter] = useState<{ query: string; value: SearchFilter }>({ query: deferred, value: "all" });
@@ -349,11 +354,12 @@ const ResultsBody = memo(function ResultsBody({ text, addonQuery }: { text: stri
           allowAnime && (
             <AnimeRow
               key="anime"
-              title="Anime"
+              title={animeTitle}
               items={animeItems}
               loading={animeLoading}
-              failed={false}
+              failed={animeFailed}
               retry={refetch}
+              onOpen={animeBrowse ? () => navigate({ name: "anime-browse", ...animeBrowse }) : undefined}
             />
           )
         );
@@ -369,13 +375,14 @@ const ResultsBody = memo(function ResultsBody({ text, addonQuery }: { text: stri
     ready &&
     !isError &&
     !genre &&
+    !animeGenre &&
     !unifiedTop.length &&
     !people.length &&
     !animeLoading &&
     !addonsBusy &&
     !addonsFound;
 
-  const animeLeads = animeEnabled && unifiedTop[0]?.kind === "anime";
+  const animeLeads = animeEnabled && (!!animeGenre || unifiedTop[0]?.kind === "anime");
 
   return (
     <>

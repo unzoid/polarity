@@ -18,10 +18,11 @@ function android(): { linksReady: () => void; setStremioLinks: (on: boolean) => 
     : null;
 }
 
-export async function onDeepLinks(handler: (link: string) => void): Promise<Unlisten> {
+export async function onDeepLinks(handler: (link: string) => void, isCancelled?: () => boolean): Promise<Unlisten> {
   const activity = android();
   if (activity) {
     const take = (e: Event) => {
+      if (isCancelled?.()) return;
       const links: unknown = (e as CustomEvent).detail;
       if (Array.isArray(links)) links.forEach((l) => typeof l === "string" && handler(l));
     };
@@ -30,8 +31,18 @@ export async function onDeepLinks(handler: (link: string) => void): Promise<Unli
     return () => window.removeEventListener("polar-deep-link", take);
   }
   if (!inShell) return () => {};
-  const take = () => void call<string[]>("deep_links_take").then((links) => links.forEach(handler), () => {});
+  const take = () => {
+    if (isCancelled?.()) return;
+    void call<string[]>("deep_links_take").then((links) => {
+      if (isCancelled?.()) return;
+      links.forEach(handler);
+    }, () => {});
+  };
   const unlisten = await on("deep-link", take);
+  if (isCancelled?.()) {
+    unlisten();
+    return () => {};
+  }
   take();
   return unlisten;
 }

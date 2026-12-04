@@ -111,8 +111,16 @@ unixOnly("the Release workflow's macOS job packs the archive from the command li
   expect(r.status).toBe(0);
   expect(listing(tar)).toContain("polarity-mac-sources/sources/mpv-0.41.0.tar.gz");
 
-  const workflow = readFileSync(join(import.meta.dir, "..", ".github", "workflows", "release.yml"), "utf8");
-  const steps: { if?: string; run?: string }[] = Bun.YAML.parse(workflow).jobs.build.steps;
+  const root = join(import.meta.dir, "..");
+  const workflow = readFileSync(join(root, ".github", "workflows", "release.yml"), "utf8");
+  const rawSteps: { uses?: string; if?: string; run?: string }[] = Bun.YAML.parse(workflow).jobs.build.steps;
+  const steps = rawSteps.flatMap((s) => {
+    if (s.uses?.startsWith("./")) {
+      const action = readFileSync(join(root, s.uses, "action.yml"), "utf8");
+      return (Bun.YAML.parse(action).runs?.steps ?? []) as { if?: string; run?: string }[];
+    }
+    return [s];
+  });
   const mac = steps.filter((s) => s.if === "runner.os == 'macOS'" && s.run).map((s) => s.run!);
   expect(mac.some((run) => run.includes("bun scripts/macSources.ts src-tauri/vendor/libmpv/formulae.json"))).toBe(true);
   const collect = steps.find((s) => s.run?.includes("mkdir out"))!.run!;

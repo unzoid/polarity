@@ -8,10 +8,10 @@ const sections = (app: Page) => app.getByRole("navigation", { name: "Sections" }
 const sectionBtn = (app: Page, name: string) => sections(app).getByRole("button", { name });
 
 async function openFirstPoster(app: Page) {
-  const poster = app.locator(".dk-row-slot .dk-poster").first();
-  await poster.waitFor();
-  const name = (await poster.getAttribute("aria-label"))!;
-  await poster.click();
+  const first = app.locator(".dk-row-slot button.dk-poster[aria-label]").first();
+  await first.waitFor();
+  const name = (await first.getAttribute("aria-label"))!;
+  await app.locator(`.dk-row-slot button.dk-poster[aria-label=${JSON.stringify(name)}]`).first().click();
   const dialog = app.getByRole("dialog", { name });
   await expect(dialog).toBeVisible();
   return { name, dialog };
@@ -117,6 +117,7 @@ test("the avatar opens Profiles under it, and playing hides the page under the p
 
 test("desk player uses Netflix chrome and edge sheets (Episodes, Audio & Subtitles, Speed, Sources, Sleep Timer)", async ({ app }) => {
   await sectionBtn(app, "Shows").click();
+  await expect(app.locator(".dk-head-name")).toHaveText("Shows");
   const { dialog } = await openFirstPoster(app);
   await dialog.getByRole("button", { name: /^(Play|Resume)/ }).first().click();
   const player = app.locator(".player[data-desk-player='true']"), actions = player.locator(".dk-pl-actions");

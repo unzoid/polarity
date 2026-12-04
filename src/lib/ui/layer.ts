@@ -52,7 +52,8 @@ export function useLayer(root: RefObject<HTMLElement | null>, open: boolean, onC
       const back = opener.current;
       opener.current = null;
       const now = document.activeElement;
-      const dropped = !now || now === document.body || (root.current?.contains(now) ?? false);
+      const host = root.current ?? el;
+      const dropped = !now || now === document.body || (host?.contains(now) ?? false);
       if (back instanceof HTMLElement && back.isConnected && dropped) back.focus({ preventScroll: true });
     };
   }, [open, modal, root]);

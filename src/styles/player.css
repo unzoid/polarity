@@ -969,6 +969,8 @@ html[data-player="mpv"], html[data-player="mpv"] body, .player[data-engine="mpv"
 }
 .player:has(.player-status) .options-overlay[data-open="true"]:not([data-place="beside"]) .options-shade {
   background: rgb(0 0 0 / 0.78);
+  -webkit-backdrop-filter: blur(24px);
+  backdrop-filter: blur(24px);
 }
 
 /* --- Buffering takes the play/pause spot instead of sitting behind it. */

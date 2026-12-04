@@ -11,7 +11,7 @@ use librqbit::{
 };
 use polar_torrent::{Engine, Limits, Options, Request, Step};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use tokio::net::TcpStream;
+use tokio::net::{TcpListener, TcpStream};
 
 fn scratch(name: &str) -> std::path::PathBuf {
     let root = std::env::var_os("POLAR_TORRENT_SCRATCH")
@@ -234,9 +234,21 @@ async fn lazy_storage_kept_episode_switch_and_rapid_scrub() {
     .await
     .unwrap();
 
+    let file_idx_of = |name: &str| {
+        let meta = handle.metadata.load();
+        meta.as_ref()
+            .unwrap()
+            .file_infos
+            .iter()
+            .position(|fi| fi.relative_filename.file_name().and_then(|n| n.to_str()) == Some(name))
+            .unwrap()
+    };
+    let ep1_idx = file_idx_of("a_ep1.mkv");
+    let ep2_idx = file_idx_of("b_ep2.mkv");
+
     // 1. Open ep1 with keep_sharing: lazy storage must NOT create the unselected c_unused.mkv.
     let sharing = Limits { keep_sharing: true, ..Default::default() };
-    let req1 = Request { info_hash: hash.clone(), file_idx: Some(0), sources: vec![] };
+    let req1 = Request { info_hash: hash.clone(), file_idx: Some(ep1_idx), sources: vec![] };
     let opened1 = engine.open(&req1, sharing, Arc::new(|_| {})).await.unwrap();
     let (_, body1) = get(&opened1.url, None).await;
     assert_eq!(body1, ep1);
@@ -246,10 +258,15 @@ async fn lazy_storage_kept_episode_switch_and_rapid_scrub() {
     engine.close(sharing).await;
     let steps = Arc::new(Mutex::new(Vec::new()));
     let log = steps.clone();
-    let req2 = Request { info_hash: hash.clone(), file_idx: Some(1), sources: vec![] };
+    let req2 = Request { info_hash: hash.clone(), file_idx: Some(ep2_idx), sources: vec![] };
     let opened2 = engine.open(&req2, sharing, Arc::new(move |s| log.lock().unwrap().push(s))).await.unwrap();
+    let expected_chosen = ep2_idx + 1;
     assert!(
-        steps.lock().unwrap().iter().any(|s| matches!(s, Step::Metadata { chosen: 2, ms: 0, .. })),
+        steps
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|s| matches!(s, Step::Metadata { chosen, ms: 0, .. } if *chosen == expected_chosen)),
         "{:?}",
         steps.lock().unwrap()
     );
@@ -275,13 +292,22 @@ async fn lazy_storage_kept_episode_switch_and_rapid_scrub() {
 
 #[tokio::test]
 async fn close_cancels_in_flight_metadata_lookup_immediately() {
+    // Hold a silent peer socket open so metadata discovery stays in flight until `close()` cancels it.
+    let silent = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let silent_addr = silent.local_addr().unwrap();
+    let silent_task = tokio::spawn(async move {
+        let mut held = Vec::new();
+        while let Ok((sock, _)) = silent.accept().await {
+            held.push(sock);
+        }
+    });
     let dir = scratch("cancel-list");
     let engine = Arc::new(
         Engine::start_with(
             dir.clone(),
             Options {
                 dht: false,
-                initial_peers: vec!["127.0.0.1:9".parse().unwrap()],
+                initial_peers: vec![silent_addr],
                 metadata_timeout: Duration::from_secs(30),
                 ..Default::default()
             },
@@ -303,5 +329,6 @@ async fn close_cancels_in_flight_metadata_lookup_immediately() {
     assert!(elapsed < Duration::from_secs(2), "list() should abort promptly, took {elapsed:?}");
 
     engine.shutdown().await;
+    silent_task.abort();
     let _ = std::fs::remove_dir_all(&dir);
 }

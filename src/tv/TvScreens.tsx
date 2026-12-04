@@ -168,7 +168,7 @@ export function TvLibrary() {
       render: () =>
         hasDownloads ? (
           <TvRail title="Downloads">
-            {ready.map((d) => (
+            {ready.slice(0, 12).map((d) => (
               <TvLibraryDownloadCard key={d.id} download={d} />
             ))}
             {/* The whole page: what's still coming down, every title, the deletes (#15). */}
@@ -464,6 +464,8 @@ const TvSearchResultsPane = memo(function TvSearchResultsPane({
     neighborsTitle,
     allowAnime,
     animeLoading,
+    animeTitle,
+    animeGenre,
   } = search;
 
   const suggestions = useTrendingPicks(18, true);
@@ -487,10 +489,10 @@ const TvSearchResultsPane = memo(function TvSearchResultsPane({
     seriesGenre: seriesGenreShelf && <TvShelfRail key="seriesGenre" shelf={seriesGenreShelf} enabled exclude={NO_IDS} />,
     movies: moviePreviews.length > 0 && <TvItemsRail key="movies" title="Movies" items={moviePreviews} shape="poster" />,
     series: seriesPreviews.length > 0 && <TvItemsRail key="series" title="Series" items={seriesPreviews} shape="poster" />,
-    anime: allowAnime && (animeLoading || animeOnly.length > 0) && <TvAnimeRail key="anime" title="Anime" items={animeOnly} shape="poster" />,
+    anime: allowAnime && (animeLoading || animeOnly.length > 0) && <TvAnimeRail key="anime" title={animeTitle} items={animeOnly} shape="poster" />,
   };
 
-  const empty = searching && ready && !isError && !unifiedTop.length && !people.length && !animeLoading && addonsQuiet;
+  const empty = searching && ready && !isError && !typedGenre && !animeGenre && !unifiedTop.length && !people.length && !animeLoading && !animeOnly.length && addonsQuiet;
 
   useEffect(() => {
     if (pendingFocus.current !== query || !ready) return;
@@ -581,7 +583,7 @@ const TvSearchResultsPane = memo(function TvSearchResultsPane({
               })}
             </TvRail>
           ) : (
-            searchRows(typedGenre, false).map((row) => ownRows[row])
+            searchRows(typedGenre, !!animeGenre).map((row) => ownRows[row])
           )}
           {people.length > 0 && (
             <TvRail title="People">

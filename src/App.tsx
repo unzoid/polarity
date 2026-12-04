@@ -476,13 +476,17 @@ function MainApp() {
       </Suspense>
       <NotificationsHost />
       <AnimeRouteGuard />
+      {shellCommitted && (
+        <Suspense fallback={null}>
+          <ErrorBoundary where="deep links" quiet>
+            <LazyDeepLinks tv={tv} />
+          </ErrorBoundary>
+        </Suspense>
+      )}
       {hostsReady && (
         <Suspense fallback={null}>
           <ErrorBoundary where="party host" quiet>
             <LazyPartyHost />
-          </ErrorBoundary>
-          <ErrorBoundary where="deep links" quiet>
-            <LazyDeepLinks tv={tv} />
           </ErrorBoundary>
           <ErrorBoundary where="friends host" quiet>
             <LazyFriendsHost />

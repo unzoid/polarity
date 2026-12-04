@@ -1168,13 +1168,18 @@ mod tests {
             clear_cache();
             let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
             let base = format!("http://{}", listener.local_addr().unwrap());
+            let hits = Arc::new(AtomicUsize::new(0));
+            let hits_srv = hits.clone();
             tokio::spawn(async move {
                 loop {
                     let Ok((mut sock, _)) = listener.accept().await else { return };
+                    let hits_srv = hits_srv.clone();
                     tokio::spawn(async move {
                         let mut buf = vec![0u8; 4096];
                         let _ = sock.read(&mut buf).await;
-                        tokio::time::sleep(Duration::from_millis(120)).await;
+                        if hits_srv.fetch_add(1, Ordering::SeqCst) > 0 {
+                            tokio::time::sleep(Duration::from_secs(2)).await;
+                        }
                         let _ = sock.write_all(answer("503 Service Unavailable", &[]).as_bytes()).await;
                         let _ = sock.shutdown().await;
                     });

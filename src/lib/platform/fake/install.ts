@@ -86,6 +86,10 @@ const commands: Record<string, (a: Args) => unknown> = {
         ? all.slice(0, 12)
         : [];
     const exact = matched.find((m) => m.name.toLowerCase() === low);
+    const words = low.split(/\s+/).filter(Boolean);
+    const looksSemantic =
+      !exact &&
+      (words.length >= 3 || /\b(90s|80s|2000s|funny|scary|cozy|short|under|like|moody|slow|dark|feel-good|uplifting)\b/.test(low));
     const hits = matched.slice(0, 24).map((m, idx) => ({
       preview: m,
       hit: {
@@ -114,10 +118,12 @@ const commands: Record<string, (a: Args) => unknown> = {
         ? { kind: "pivotLike", anchorId: req.pivot.anchorId ?? "", anchorTitle: req.pivot.anchorTitle ?? "" }
         : exact
           ? { kind: "exactTitle", anchorId: exact.id, anchorTitle: exact.name }
-          : { kind: "semanticVibe" },
-      confidence: exact ? 0.96 : 0.72,
-      shouldFetchLiveText: !req.pivot && (!!exact || hits.length < 4),
-      mode: exact ? "exact" : "semantic",
+          : looksSemantic
+            ? { kind: "semanticVibe" }
+            : { kind: "lowConfidence" },
+      confidence: exact ? 0.96 : looksSemantic ? 0.78 : 0.4,
+      shouldFetchLiveText: !req.pivot && (!looksSemantic || hits.length < 4),
+      mode: exact ? "exact" : looksSemantic ? "semantic" : "text",
       correctedTitle: null,
       signals: req.pivot
         ? [{ id: `pivot:${req.pivot.anchorId ?? ""}`, kind: "pivot", label: `Like: ${req.pivot.anchorTitle ?? "Title"}`, removable: true, hardFilter: false }]

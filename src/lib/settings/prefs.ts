@@ -113,7 +113,6 @@ export function flushPrefsStorage() {
 }
 
 function schedulePersist() {
-  persistDirty = true;
   if (!flushHooked) {
     flushHooked = true;
     if (typeof window !== "undefined" && typeof window.addEventListener === "function") {
@@ -125,8 +124,17 @@ function schedulePersist() {
       });
     }
   }
-  if (persistTimer !== undefined) clearTimeout(persistTimer);
-  persistTimer = setTimeout(flushPrefsStorage, PERSIST_DEBOUNCE_MS);
+  // Leading-edge persist for discrete changes (toggles, dropdowns), trailing-edge coalesce for rapid drags.
+  if (persistTimer === undefined) {
+    persistDirty = false;
+    storeLocal(STORAGE, JSON.stringify(store.get()));
+    persistTimer = setTimeout(() => {
+      persistTimer = undefined;
+      if (persistDirty) flushPrefsStorage();
+    }, PERSIST_DEBOUNCE_MS);
+    return;
+  }
+  persistDirty = true;
 }
 
 export function setPrefs(patch: Partial<Prefs>, { quiet = false } = {}) {

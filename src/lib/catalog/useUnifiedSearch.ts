@@ -1,7 +1,8 @@
 import { useCallback, useDeferredValue, useEffect, useMemo, useRef, useState } from "react";
-import { animeItemName, useAnimeSearchCatalog, withoutAnimeItems } from "../anime";
+import { ANIME_GENRES, ANIME_TAGS, animeItemName, useAnimeSearchCatalog, withoutAnimeItems } from "../anime";
 import { keys, queryClient, smartSearchV2Key, useHydrateSmartHits, useSearch, useSmartSearchV2 } from "../net";
 import { usePrefs } from "../settings";
+import { genreOf } from "./genres";
 import type {
   AnimeItem,
   HydratedMeta,
@@ -60,6 +61,14 @@ export interface UnifiedSearchResult {
   loading: boolean;
   /** True when live anime catalog is still loading. */
   animeLoading: boolean;
+  /** True when live anime catalog failed to load. */
+  animeFailed: boolean;
+  /** Heading for the anime row ("Anime" or "Popular <Genre> Anime"). */
+  animeTitle: string;
+  /** Matched anime genre or tag when the query names one outright. */
+  animeGenre?: string;
+  /** Browse route params when the anime row header links to Anime Browse. */
+  animeBrowse?: { genre?: string; tag?: string };
   /** True if live search failed AND Phase A had no local hits to fall back on. */
   isError: boolean;
   refetch: () => void;
@@ -247,6 +256,14 @@ export function useUnifiedSearch({ text, pivot: pivotOverride, publishPhase = fa
   );
   const allowAnime = animeEnabled && !hasNonAnimeMediaSignal;
 
+  const lowerTrimmed = trimmed.toLowerCase();
+  const exactGenre = !hasPivot && trimmed.length >= searchMinLength(trimmed) ? genreOf(trimmed) : undefined;
+  const exactAnimeGenre =
+    !hasPivot && trimmed.length > 0
+      ? (ANIME_GENRES.find((g) => g.toLowerCase() === lowerTrimmed) ?? ANIME_TAGS.find((t) => t.toLowerCase() === lowerTrimmed))
+      : undefined;
+  const isPureGenreQuery = !hasPivot && (!!exactGenre || !!exactAnimeGenre);
+
   // --- Phase B Gate ---
   // High-confidence SemanticVibe / FilterBrowse / PivotLike / FuzzyTitle:
   //   -> shouldFetchLiveText === false -> ONLY run lightweight in-place `hydrate_smart_hits`!
@@ -257,15 +274,15 @@ export function useUnifiedSearch({ text, pivot: pivotOverride, publishPhase = fa
     hasQuery &&
     !hasPivot &&
     deferredNet.length >= searchMinLength(deferredNet) &&
-    (smartQuery.isError || (phaseASettled && (smartData?.shouldFetchLiveText ?? true)));
+    (isPureGenreQuery || smartQuery.isError || (phaseASettled && (smartData?.shouldFetchLiveText ?? true)));
 
   const liveSearch = useSearch(wantLiveText ? deferredNet : "");
   const liveMatchesQuery =
     wantLiveText && !!liveSearch.data && !liveSearch.isPlaceholderData && deferredNet.trim() === activeFastQuery.trim();
   const liveData = liveMatchesQuery ? liveSearch.data : undefined;
 
-  // Only hit AniList catalog search when live text search is genuinely needed AND anime isn't excluded.
-  const wantLiveAnime = wantLiveText && allowAnime && intent?.kind !== "person";
+  // Hit AniList/Jikan anime catalog search for pure genre queries or navigational live text searches.
+  const wantLiveAnime = allowAnime && hasQuery && !hasPivot && deferredNet.length >= searchMinLength(deferredNet) && (isPureGenreQuery || (wantLiveText && intent?.kind !== "person"));
   const animeLive = useAnimeSearchCatalog(wantLiveAnime ? deferredNet : "");
   const liveAnimeItems = wantLiveAnime ? animeLive.items : undefined;
 
@@ -311,11 +328,12 @@ export function useUnifiedSearch({ text, pivot: pivotOverride, publishPhase = fa
   }, [liveAnimeItems]);
 
   const isSemanticMode =
-    hasPivot ||
-    intent?.kind === "semanticVibe" ||
-    intent?.kind === "filterBrowse" ||
-    intent?.kind === "pivotLike" ||
-    (signals.length > 0 && intent?.kind !== "exactTitle" && intent?.kind !== "person");
+    !isPureGenreQuery &&
+    (hasPivot ||
+      intent?.kind === "semanticVibe" ||
+      intent?.kind === "filterBrowse" ||
+      intent?.kind === "pivotLike" ||
+      (signals.length > 0 && intent?.kind !== "exactTitle" && intent?.kind !== "person"));
 
   const people = liveData?.people ?? EMPTY_PEOPLE;
   const peopleLeads = intent?.kind === "person" || (people.length > 0 && !isSemanticMode && foldTitle(people[0].name) === foldTitle(activeFastQuery));
@@ -361,6 +379,11 @@ export function useUnifiedSearch({ text, pivot: pivotOverride, publishPhase = fa
           pushEntry(upgradeAnime(h), "anime");
         } else if (!onlyAnimeSignal) {
           pushEntry(upgradeMeta(h), h.hit.mediaType === "movie" ? "movie" : "series");
+        }
+      }
+      if (isPureGenreQuery && allowAnime && liveAnimeItems?.length) {
+        for (const a of liveAnimeItems) {
+          pushEntry({ kind: "anime", id: a.id, anime: a }, "anime");
         }
       }
       return { unifiedTop: top, movies: movieList, series: seriesList, animeItems: animeList };
@@ -430,6 +453,7 @@ export function useUnifiedSearch({ text, pivot: pivotOverride, publishPhase = fa
     activeFastQuery,
     liveAnimeItems,
     animeTitles,
+    isPureGenreQuery,
   ]);
 
   // Dedicated "More Like <Title>" neighbors shelf preserved on ExactTitle / FuzzyTitle queries.
@@ -543,6 +567,10 @@ export function useUnifiedSearch({ text, pivot: pivotOverride, publishPhase = fa
     ready,
     loading,
     animeLoading: wantLiveAnime && animeLive.loading,
+    animeFailed: wantLiveAnime && animeLive.failed,
+    animeTitle: animeLive.title,
+    animeGenre: wantLiveAnime ? animeLive.genre : undefined,
+    animeBrowse: wantLiveAnime ? animeLive.browse : undefined,
     isError,
     refetch,
     signals,

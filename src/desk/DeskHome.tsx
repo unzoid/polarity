@@ -1,4 +1,4 @@
-import { memo, startTransition, Suspense, useCallback, useDeferredValue, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { memo, startTransition, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useIntent } from "../components/PosterCard";
 import {
   HeroBrand, HeroPlayMyList, HeroSlideArt, HomeChips, useHomeController, useSurfaceAddonRow, useSurfaceShelfRow, type HomeView,
@@ -32,9 +32,7 @@ export const DeskHome = memo(function DeskHome({ view, onView, chrome }: { view:
   const [everChose, setEverChose] = useState(false);
   if (choosing !== null && !everChose) setEverChose(true);
 
-  const shelvesView = useDeferredValue(view);
-  const shelvesRows = useDeferredValue(rows);
-  const shelvesTyped = shelvesView.kind === "all" ? undefined : shelvesView.type;
+  const shelvesTyped = view.kind === "all" ? undefined : view.type;
 
   const pageName = view.kind === "all" ? undefined : view.kind === "type" ? (view.type === "movie" ? "Movies" : "Shows") : view.genre;
   const genres = choosing === "movie" || choosing === "series" ? BROWSE_GENRES[choosing] : ALL_GENRES;
@@ -61,12 +59,12 @@ export const DeskHome = memo(function DeskHome({ view, onView, chrome }: { view:
           {chrome === "tabs" ? <HomeChips view={view} onView={onView} prefix="dk" onCategories={setChoosing} /> : view.kind !== "all" && <PageHead view={view} onView={onView} onGenres={setChoosing} />}
           {featured.length ? <Billboard items={featured} onShown={setShown} /> : items === undefined ? <div className="dk-billboard dk-skeleton" aria-hidden /> : null}
           <HomeShelves
-            viewKey={viewId(shelvesView)}
-            showContinue={shelvesView.kind === "all" && (settings?.showContinueWatching ?? true)}
-            showAddons={shelvesView.kind !== "genre"}
+            viewKey={viewId(view)}
+            showContinue={view.kind === "all" && (settings?.showContinueWatching ?? true)}
+            showAddons={view.kind !== "genre"}
             typed={shelvesTyped}
             addonRows={addonRows}
-            rows={shelvesRows}
+            rows={rows}
           />
         </div>
       </div>

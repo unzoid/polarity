@@ -20,9 +20,8 @@ export function DeepLinks({ tv }: { tv: boolean }) {
   const [problem, setProblem] = useState<string | null>(null);
   const profile = account.enabled && account.status !== "guest" ? account.profile : null;
   const me = profile ? { name: profile.name, avatar: profile.avatar } : null;
-  const meKey = me ? `${me.name}\n${me.avatar}` : "";
-  const now = useRef({ account, tv });
-  now.current = { account, tv };
+  const now = useRef({ account, tv, me });
+  now.current = { account, tv, me };
   const showTvSignIn = () => (now.current.tv ? tab({ name: "settings", page: "account" }) : openSettings("account"));
 
   useEffect(() => {
@@ -46,8 +45,8 @@ export function DeepLinks({ tv }: { tv: boolean }) {
       if (opened) return;
       const link = parseDeepLink(raw);
       if (!link) return;
-      if (link.kind === "party") return joinFromLink(link.token, me);
-      if (link.kind === "together") return offerTogether(link, me);
+      if (link.kind === "party") return joinFromLink(link.token, now.current.me);
+      if (link.kind === "together") return offerTogether(link, now.current.me);
       if (link.kind === "tv-sign-in") {
         const { account: acc } = now.current;
         if (!acc.enabled) return;
@@ -60,13 +59,13 @@ export function DeepLinks({ tv }: { tv: boolean }) {
         if (typeof to === "string") setProblem(to);
         else navigate(to);
       });
-    }).then((un) => (gone ? un() : (stop = un)));
+    }, () => gone).then((un) => (gone ? un() : (stop = un)));
     return () => {
       gone = true;
       stop?.();
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [navigate, tab, meKey]);
+  }, [navigate, tab]);
 
   useEffect(() => {
     if (registrationChecked) return;

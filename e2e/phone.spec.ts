@@ -143,10 +143,10 @@ test("a sideways swipe on the featured card turns to the next title and back", a
   const swipe = (from: number, to: number) =>
     hero.evaluate((el, [f, t]) => {
       const r = el.getBoundingClientRect();
-      const touch = (x: number) => [new Touch({ identifier: 7, target: el, clientX: r.left + r.width * x, clientY: r.top + r.height / 2 })];
-      el.dispatchEvent(new TouchEvent("touchstart", { touches: touch(f), bubbles: true, cancelable: true }));
-      for (let i = 1; i <= 6; i++) el.dispatchEvent(new TouchEvent("touchmove", { touches: touch(f + ((t - f) * i) / 6), bubbles: true, cancelable: true }));
-      el.dispatchEvent(new TouchEvent("touchend", { touches: [], bubbles: true, cancelable: true }));
+      const at = (x: number) => ({ pointerId: 7, pointerType: "touch", isPrimary: true, clientX: r.left + r.width * x, clientY: r.top + r.height / 2, bubbles: true, cancelable: true });
+      el.dispatchEvent(new PointerEvent("pointerdown", at(f)));
+      for (let i = 1; i <= 6; i++) el.dispatchEvent(new PointerEvent("pointermove", at(f + ((t - f) * i) / 6)));
+      el.dispatchEvent(new PointerEvent("pointerup", at(t)));
     }, [from, to]);
   await swipe(0.8, 0.2);
   await expect(hero).not.toHaveAttribute("aria-label", first);
