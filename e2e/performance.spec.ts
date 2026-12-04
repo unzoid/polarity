@@ -163,9 +163,10 @@ const answerInventedAnime = (app: Page) =>
   );
 
 const measureOpenAnime = async (app: Page, id: number) => {
-  if (await app.locator(".dk-dlg-frame").count()) {
-    await app.getByRole("button", { name: "Close", exact: true }).first().click();
-    await expect(app.locator(".dk-dlg-frame")).toHaveCount(0);
+  const dlg = app.locator(".dk-dlg-frame");
+  if (await dlg.count()) {
+    await dlg.getByRole("button", { name: "Close", exact: true }).click();
+    await expect(dlg).toHaveCount(0);
   }
   return app.evaluate(
     (id) =>
