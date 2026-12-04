@@ -20,7 +20,7 @@ use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError, RwLock};
 
-use anyhow::{Context, bail};
+use anyhow::{bail, Context};
 use librqbit::storage::{BoxStorageFactory, StorageFactory, StorageFactoryExt, TorrentStorage};
 use librqbit::{FileInfos, ManagedTorrentShared, TorrentMetadata};
 use librqbit_core::lengths::{Lengths, ValidPieceIndex};
@@ -580,12 +580,7 @@ impl TorrentStorage for StreamStorage {
             lengths: self.lengths,
             file_infos: self.file_infos.clone(),
             files,
-            cache: Mutex::new(PieceCache {
-                hot,
-                hot_order,
-                hot_bytes,
-                ..PieceCache::default()
-            }),
+            cache: Mutex::new(PieceCache { hot, hot_order, hot_bytes, ..PieceCache::default() }),
         }))
     }
 }

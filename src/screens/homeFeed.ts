@@ -2,33 +2,15 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useCallback, useEffect, useMemo, useRef, useSyncExternalStore } from "react";
 import { api } from "../lib/api";
 import {
-  browseVisible,
-  catalogBound,
-  keepWithinLimit,
-  NO_RULES,
-  pickForMe,
-  rulesActive,
-  shelfKey,
-  todaysShelves,
-  TOP_UP_BELOW,
-  useBrowseRules,
-  useFeatured,
-  useHomeCatalogs,
-  useListable,
-  useSeeds,
-  useShownAbove,
-  useTasteProfile,
-  useViewingLimit,
-  type BrowseRules,
-  type Shelf as HomeShelf,
+  browseVisible, catalogBound, keepWithinLimit, NO_RULES, pickForMe, rulesActive, shelfKey, todaysShelves,
+  TOP_UP_BELOW, useBrowseRules, useFeatured, useHomeCatalogs, useListable, useSeeds, useShownAbove,
+  useTasteProfile, useViewingLimit, type BrowseRules, type Shelf as HomeShelf,
 } from "../lib/catalog";
 import { keys, useCatalog, useContinueWatching, useRecommend, useSettings, useWatchHistory } from "../lib/net";
 import { useNavigation } from "../lib/router";
 import type { MetaPreview } from "../lib/types";
 
 const NO_TITLES: MetaPreview[] = [];
-
-/** With fewer fresh titles than this, a shelf shows its full list, repeats and all. */
 const MIN_FRESH = 6;
 const FEATURED_MIN = 3;
 const FEATURED_MAX = 7;
@@ -45,10 +27,17 @@ const subscribeSharedRules = (listener: () => void) => {
 };
 const getSharedRules = () => sharedBrowseRules;
 
-/**
- * What Home shows, for any layout of it (classic, desk and phone): the featured titles, the shelves and
- * what each leaves out, the add-ons' rows, and Surprise Me.
- */
+export function useWatchedIds() {
+  const { data: watching } = useContinueWatching();
+  const { data: history } = useWatchHistory();
+  return useMemo(() => {
+    const out = new Set<string>();
+    if (watching) for (let i = 0; i < watching.length; i++) out.add(watching[i].metaId);
+    if (history) for (let i = 0; i < history.length; i++) out.add(history[i].metaId);
+    return out;
+  }, [watching, history]);
+}
+
 export function useHomeFeed() {
   // Single hoisted browse-rules subscription shared across featured, addon rows, and all shelves.
   const rules = useBrowseRules();
@@ -86,14 +75,7 @@ export function useHomeFeed() {
   const taste = useTasteProfile();
   const shelves = useMemo(() => todaysShelves(seeds, taste), [seeds, taste]);
   const shownAbove = useShownAbove(shelves, items ?? NO_TITLES);
-  const { data: watching } = useContinueWatching();
-  const { data: history } = useWatchHistory();
-  const watched = useMemo(() => {
-    const out = new Set<string>();
-    if (watching) for (let i = 0; i < watching.length; i++) out.add(watching[i].metaId);
-    if (history) for (let i = 0; i < history.length; i++) out.add(history[i].metaId);
-    return out;
-  }, [watching, history]);
+  const watched = useWatchedIds();
 
   // Recommendations also skip what you're watching or have watched; preserve per-shelf Set identity
   // when neither shownAbove[i] nor watched changed, so loading other shelves never busts "because" memos.
@@ -118,7 +100,6 @@ export function useHomeFeed() {
     becauseCache.current = nextCache;
     return out;
   }, [shelves, shownAbove, watched]);
-
   const { data: settings } = useSettings();
   const addonRows = useHomeCatalogs();
   const qc = useQueryClient();
@@ -134,14 +115,9 @@ export function useHomeFeed() {
     if (chosen) navigate({ name: "detail", type: chosen.type, id: chosen.id, preview: chosen });
   }, [items, shelves, qc, watched, taste, navigate]);
 
-  return { items, shelves, excludes, settings, addonRows, surpriseMe, rules };
+  return { items, shelves, excludes, watched, settings, addonRows, surpriseMe, rules };
 }
 
-/**
- * A shelf's titles once `enabled` (near the screen): what its catalog or recommendations give, without what's
- * hidden, watched or already above (`exclude`) unless that leaves too few. `skip`: the shelf stays out (its catalog
- * failed, or there's too little worth recommending).
- */
 export function useShelfItems(shelf: HomeShelf, enabled: boolean, exclude: Set<string>, rulesOverride?: BrowseRules) {
   const sharedRules = useSyncExternalStore(subscribeSharedRules, getSharedRules, () => NO_RULES);
   const rules = rulesOverride ?? sharedRules;
@@ -170,12 +146,10 @@ export function useShelfItems(shelf: HomeShelf, enabled: boolean, exclude: Set<s
     );
     return [...visible, ...(browseVisible(bounded, rules) ?? [])];
   }, [short, next, visible, listable, rules, viewing]);
-
   const items = useMemo(() => {
     const fresh = (shown ?? []).filter((m) => !exclude.has(m.id));
     return fresh.length >= MIN_FRESH || shelf.kind === "because" ? fresh : (shown ?? []);
   }, [shown, exclude, shelf.kind]);
-  // One failing catalog shouldn't break the page; nothing good to recommend leaves the row out rather than a stub.
   const skip = isError || (shelf.kind === "because" && !!data && items.length < 4);
   return { items: isLoading || !enabled ? undefined : items, skip };
 }

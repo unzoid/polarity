@@ -82,11 +82,12 @@ pub fn to_vtt(bytes: &[u8]) -> String {
 /// usual encoding of older SRT files: Latin-1 plus curly quotes, dashes and € in 0x80–0x9F).
 fn decode(bytes: &[u8]) -> Cow<'_, str> {
     let utf16 = |be: bool| {
-        let iter = bytes[2..]
-            .as_chunks::<2>()
-            .0
-            .iter()
-            .map(|&p| if be { u16::from_be_bytes(p) } else { u16::from_le_bytes(p) });
+        let iter =
+            bytes[2..]
+                .as_chunks::<2>()
+                .0
+                .iter()
+                .map(|&p| if be { u16::from_be_bytes(p) } else { u16::from_le_bytes(p) });
         let mut out = String::with_capacity(bytes.len() / 2);
         for ch in char::decode_utf16(iter) {
             out.push(ch.unwrap_or(char::REPLACEMENT_CHARACTER));

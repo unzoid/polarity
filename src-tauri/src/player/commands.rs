@@ -163,12 +163,13 @@ pub async fn mpv_load(
     owner: Option<u64>,
     user_config: Option<bool>,
 ) -> Result<(), CmdError> {
+    const ONLY_ALLOWED: &str = "only http(s) streams, downloads and files you opened can be played";
     state.mpv.turns.ask(owner);
     // Web streams, a finished download, or a file the user opened - never any other path on disk.
     let downloaded = app.state::<Arc<crate::downloads::Downloads>>().owns(&url);
     let opened = app.state::<Arc<crate::local_files::LocalFiles>>().owns(&url);
     if !is_web_url(&url) && !downloaded && !opened {
-        return Err(CmdError::Unsupported("only http(s) streams, downloads and files you opened can be played".into()));
+        return Err(CmdError::Unsupported(ONLY_ALLOWED.into()));
     }
     // Ours as they are: a download, a file the user opened, or the torrent engine's loopback link.
     let torrent = crate::torrent::owns(&app, &url);
@@ -202,7 +203,7 @@ pub async fn mpv_load(
     };
     // Where the check ended up must still be a web link (it refuses redirects off the web itself).
     if !local && !is_web_url(&url) {
-        return Err(CmdError::Unsupported("only http(s) streams, downloads and files you opened can be played".into()));
+        return Err(CmdError::Unsupported(ONLY_ALLOWED.into()));
     }
     // The link check and starting mpv took a while: a player picked since then is the one to load.
     if !state.mpv.turns.wanted(owner) {
@@ -273,11 +274,7 @@ pub async fn mpv_load(
             .await
         {
             let osd = results.first().and_then(|r| r.as_ref().ok());
-            let fill = results
-                .get(1)
-                .and_then(|r| r.as_ref().ok())
-                .and_then(Value::as_f64)
-                .is_some_and(|p| p > 0.5);
+            let fill = results.get(1).and_then(|r| r.as_ref().ok()).and_then(Value::as_f64).is_some_and(|p| p > 0.5);
             if let Some(osd) = osd {
                 let int = |k: &str| osd.get(k).and_then(Value::as_i64).filter(|n| *n > 0);
                 if let (Some(w), Some(h)) = (int("w"), int("h")) {
@@ -307,7 +304,7 @@ pub async fn mpv_load(
             return Err(CmdError::Player(e.clone()));
         }
     } else {
-        state.mpv.request(json!(["set_property", "pause", false])).await.map_err(CmdError::Player)?;
+        state.mpv.set_prop("pause", false).await.map_err(CmdError::Player)?;
     }
     state.mpv.set_visible(true).await;
     Ok(())
@@ -346,18 +343,15 @@ async fn load_paused(
 #[tauri::command]
 pub async fn mpv_command(state: State<'_, AppState>, args: Vec<Value>) -> Result<Value, String> {
     check_command(&args)?;
-    let timeout = if args.first().and_then(Value::as_str) == Some("sub-add") {
-        SLOW_REQUEST_TIMEOUT
-    } else {
-        REQUEST_TIMEOUT
-    };
+    let timeout =
+        if args.first().and_then(Value::as_str) == Some("sub-add") { SLOW_REQUEST_TIMEOUT } else { REQUEST_TIMEOUT };
     state.mpv.request_with_timeout(Value::Array(args), timeout).await
 }
 
 #[tauri::command]
 pub async fn mpv_set(state: State<'_, AppState>, name: String, value: Value) -> Result<(), String> {
     check_property(&name)?;
-    state.mpv.request(json!(["set_property", name, value])).await.map(|_| ())
+    state.mpv.set_prop(&name, value).await
 }
 
 /// Apply [`Tune`] to the running mpv. Takes effect immediately (audio
@@ -403,13 +397,10 @@ async fn apply_tune(app: &AppHandle, mpv: &Mpv, tune: Tune) -> Result<(), String
     if prev_hwdec != mode {
         batch.push((json!(["set_property", "hwdec", mode]), true));
     }
-    // cropdetect runs unless our detector reads every frame (Tune::cropdetect).
     if was.cropdetect() != tune.cropdetect() {
-        if tune.cropdetect() {
-            batch.push((json!(["vf", "add", CROPDETECT]), true));
-        } else {
-            batch.push((json!(["vf", "remove", "@autocrop"]), true));
-        }
+        let cmd =
+            if tune.cropdetect() { json!(["vf", "add", CROPDETECT]) } else { json!(["vf", "remove", "@autocrop"]) };
+        batch.push((cmd, true));
     }
     if was.autocrop != tune.autocrop {
         if !tune.autocrop {
@@ -470,7 +461,7 @@ async fn apply_tune(app: &AppHandle, mpv: &Mpv, tune: Tune) -> Result<(), String
         }
         if fallback_hdr_no {
             // "auto" is new in mpv 0.40: an older mpv (one found on PATH) is told "no", its own default.
-            mpv.request(json!(["set_property", "target-colorspace-hint", "no"])).await?;
+            mpv.set_prop("target-colorspace-hint", "no").await?;
         }
     }
 
@@ -478,7 +469,7 @@ async fn apply_tune(app: &AppHandle, mpv: &Mpv, tune: Tune) -> Result<(), String
     if was.frame_rate_match != tune.frame_rate_match || was.fullscreen != tune.fullscreen {
         if tune.fullscreen && tune.frame_rate_match != polar_player::tune::FrameRateMatch::Off {
             let fps = mpv
-                .request(json!(["get_property", "container-fps"]))
+                .get_prop("container-fps")
                 .await
                 .ok()
                 .and_then(|v| v.as_f64())
@@ -490,7 +481,6 @@ async fn apply_tune(app: &AppHandle, mpv: &Mpv, tune: Tune) -> Result<(), String
             super::android::set_surface_frame_rate(0.0, true);
         }
     }
-
     *mpv.hwdec_active.locked() = mode;
     *mpv.tuned.locked() = tune;
     if tune.autocrop && !was.autocrop {
@@ -549,9 +539,9 @@ pub async fn mpv_screenshot(
     let _guard = mpv.shot_lock.lock().await;
     let path = unused_path(&dir, &shot_name(&title, at));
     // Full quality for this one; the frosted overlays' snapshots go back to their small files.
-    let _ = mpv.request(json!(["set_property", "screenshot-jpeg-quality", 95])).await;
+    let _ = mpv.set_prop("screenshot-jpeg-quality", 95).await;
     let taken = mpv.request(json!(["screenshot-to-file", path.to_string_lossy(), "subtitles"])).await;
-    let _ = mpv.request(json!(["set_property", "screenshot-jpeg-quality", 70])).await;
+    let _ = mpv.set_prop("screenshot-jpeg-quality", 70).await;
     drop(_guard);
     taken.map_err(CmdError::Player)?;
     let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();

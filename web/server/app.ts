@@ -6,32 +6,16 @@ const COLD_TIMEOUT_MS = 5000;
 const EDGE_CACHE_CONTROL = "public, max-age=300, s-maxage=600, stale-while-revalidate=3600, stale-if-error=86400";
 
 export type Platform = "windows" | "macos" | "linux" | "android" | "ios";
-
 export type Installer = { label: string; url: string; size: number };
+export type Release = { version: string; publishedAt: string | null; notes: string; platforms: Record<Platform, Installer[]> };
+export type ClosedIssue = { number: number; title: string; url: string; closedAt: string; labels: string[] };
 
-export type Release = {
-  version: string;
-  publishedAt: string | null;
-  notes: string;
-  /** Installers per platform, best choice first. Empty until a build ships. */
-  platforms: Record<Platform, Installer[]>;
-};
+type GitHubRelease = { tag_name: string; published_at: string | null; html_url: string; assets: { name: string; browser_download_url: string; size: number }[] };
+type GitHubIssue = { number: number; title: string; html_url: string; closed_at: string | null; state_reason?: string | null; pull_request?: unknown; labels: { name: string }[] };
 
-type GitHubRelease = {
-  tag_name: string;
-  published_at: string | null;
-  html_url: string;
-  assets: { name: string; browser_download_url: string; size: number }[];
-};
-
-/**
- * Tauri's bundle names, and CI's Android and iOS preview builds, in the order
- * each platform should offer them.
- */
 const KINDS: { platform: Platform; test: RegExp; label: string }[] = [
   { platform: "windows", test: /-setup\.exe$/i, label: "Installer (.exe)" },
   { platform: "windows", test: /\.msi$/i, label: "Windows Installer (.msi)" },
-  // Tauri names them "_aarch64.dmg"; CI's release names them "-macOS-arm64.dmg".
   { platform: "macos", test: /[-_](aarch64|arm64)\.dmg$/i, label: "Apple silicon (.dmg)" },
   { platform: "macos", test: /[-_](x64|x86_64)\.dmg$/i, label: "Intel (.dmg)" },
   { platform: "macos", test: /[-_]universal\.dmg$/i, label: "Universal (.dmg)" },
@@ -45,27 +29,10 @@ const KINDS: { platform: Platform; test: RegExp; label: string }[] = [
 function toRelease(gh: GitHubRelease): Release {
   const platforms: Release["platforms"] = { windows: [], macos: [], linux: [], android: [], ios: [] };
   for (const kind of KINDS) {
-    for (const asset of gh.assets) {
-      if (kind.test.test(asset.name)) {
-        platforms[kind.platform].push({ label: kind.label, url: asset.browser_download_url, size: asset.size });
-      }
-    }
+    for (const a of gh.assets) if (kind.test.test(a.name)) platforms[kind.platform].push({ label: kind.label, url: a.browser_download_url, size: a.size });
   }
   return { version: gh.tag_name.replace(/^v/, ""), publishedAt: gh.published_at, notes: gh.html_url, platforms };
 }
-
-/** A recently closed issue, for the Open source card. Only what the card shows: no author, avatar or body. */
-export type ClosedIssue = { number: number; title: string; url: string; closedAt: string; labels: string[] };
-
-type GitHubIssue = {
-  number: number;
-  title: string;
-  html_url: string;
-  closed_at: string | null;
-  state_reason?: string | null;
-  pull_request?: unknown;
-  labels: { name: string }[];
-};
 
 const ISSUE_COUNT = 6;
 

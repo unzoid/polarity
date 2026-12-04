@@ -1,0 +1,69 @@
+name: Build and collect desktop installers
+inputs:
+  channel: { required: true }
+  version: { required: true }
+  extra-conf: { default: '' }
+  gh-token: { required: true }
+runs:
+  using: composite
+  steps:
+    - name: Build (Windows)
+      if: runner.os == 'Windows'
+      shell: bash
+      env: { GH_TOKEN: '${{ inputs.gh-token }}' }
+      run: |
+        if [ "${{ inputs.channel }}" = "dev" ]; then
+          bunx tauri build --bundles nsis -c "${{ inputs.extra-conf }}" -- --locked
+        else
+          bunx tauri build -- --locked
+        fi
+    - name: Build (macOS)
+      if: runner.os == 'macOS'
+      shell: bash
+      env: { CI: 'true' }
+      run: |
+        brew install mpv
+        bun scripts/bundle-libmpv.ts
+        extra=()
+        [ -n "${{ inputs.extra-conf }}" ] && extra=(-c "${{ inputs.extra-conf }}")
+        bunx tauri build --bundles app,dmg \
+          -c src-tauri/vendor/libmpv/tauri.conf.json \
+          -c '{"bundle":{"macOS":{"signingIdentity":"-","hardenedRuntime":false}}}' \
+          "${extra[@]}" -- --locked
+        bun scripts/macSources.ts src-tauri/vendor/libmpv/formulae.json "target/release/bundle/Polarity_${{ inputs.version }}_aarch64_mpv-sources.tar"
+    - name: Build (Linux)
+      if: runner.os == 'Linux'
+      shell: bash
+      run: |
+        pkgs="libwebkit2gtk-4.1-dev libsoup-3.0-dev libayatana-appindicator3-dev librsvg2-dev libxdo-dev libssl-dev libudev-dev file"
+        [ "${{ inputs.channel }}" = "release" ] && pkgs="$pkgs rpm"
+        sudo apt-get update && sudo apt-get install -y --no-install-recommends $pkgs
+        if [ "${{ inputs.channel }}" = "dev" ]; then
+          bunx tauri build --bundles deb,appimage -c "${{ inputs.extra-conf }}" -- --locked
+        else
+          bunx tauri build --bundles deb,rpm,appimage -- --locked
+        fi
+    - name: Collect the installers
+      shell: bash
+      env: { VERSION: '${{ inputs.version }}' }
+      run: |
+        mkdir out
+        b=target/release/bundle
+        case "$RUNNER_OS" in
+          Windows)
+            cp "$b"/nsis/*_x64-setup.exe "$b"/nsis/*_x64-setup.exe.sig out/
+            cp src-tauri/vendor/mpv-sources/polarity-windows-mpv-sources.tar "out/Polarity_${VERSION}_x64_mpv-sources.tar"
+            if [ "${{ inputs.channel }}" = "release" ]; then
+              cp "$b"/msi/*_x64_en-US.msi "$b"/msi/*_x64_en-US.msi.sig out/
+              (cd src-tauri/vendor/mpv && 7z a -tzip "$GITHUB_WORKSPACE/out/Polarity_${VERSION}_x64_mpv.zip" ./* >/dev/null)
+            fi ;;
+          macOS)
+            app=$([ "${{ inputs.channel }}" = "dev" ] && echo "Polarity Dev" || echo "Polarity")
+            cp "$b"/dmg/*_aarch64.dmg "$b/Polarity_${VERSION}_aarch64_mpv-sources.tar" out/
+            cp "$b/macos/${app}.app.tar.gz" "out/Polarity_${VERSION}_aarch64.app.tar.gz"
+            cp "$b/macos/${app}.app.tar.gz.sig" "out/Polarity_${VERSION}_aarch64.app.tar.gz.sig" ;;
+          Linux)
+            cp "$b"/appimage/*.AppImage "$b"/appimage/*.AppImage.sig "$b"/deb/*.deb out/
+            [ "${{ inputs.channel }}" = "release" ] && cp "$b"/rpm/*.rpm out/ || true ;;
+        esac
+        ls -la out

@@ -1,4 +1,4 @@
-import { memo, useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
+import { memo, useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import { Img } from "../components/Img";
 import { Tip } from "../components/ui/Tooltip";
 import { animeItemName, animeItemToPreview } from "../lib/anime";
@@ -74,12 +74,7 @@ export const DeskSearch = memo(function DeskSearch({ active, chrome }: { active:
 
   return (
     <div className="dk-page dk-search">
-      <div
-        className="dk-search-aurora"
-        data-phase={phase !== "idle" ? phase : undefined}
-        style={spectrumStyle}
-        aria-hidden
-      />
+      <div className="dk-search-aurora" data-phase={phase !== "idle" ? phase : undefined} style={spectrumStyle} aria-hidden />
       {chrome === "tabs" && (
         <header className="dk-bar dk-search-bar" data-tauri-drag-region>
           <label className="dk-field" data-phase={phase !== "idle" ? phase : undefined} style={spectrumStyle}>
@@ -144,19 +139,16 @@ export const DeskSearch = memo(function DeskSearch({ active, chrome }: { active:
   );
 });
 
-const Recent = memo(function Recent() {
-  const recent = useRecentSearches();
-  if (!recent.length) return null;
+function PillSection({ className, title, action, items, icon }: { className: string; title: string; action?: ReactNode; items: readonly string[]; icon?: ReactNode }) {
+  if (!items.length) return null;
   return (
-    <section className="dk-recent">
+    <section className={className}>
       <h2 className="dk-row-title">
-        <span className="dk-row-name">Recent Searches</span>
-        <button type="button" className="dk-text-btn" onClick={clearRecentSearches}>
-          Clear
-        </button>
+        <span className="dk-row-name">{title}</span>
+        {action}
       </h2>
       <div className="dk-recent-list">
-        {recent.slice(0, 8).map((q) => (
+        {items.map((q) => (
           <button
             key={q}
             type="button"
@@ -166,15 +158,32 @@ const Recent = memo(function Recent() {
               setSearchText(q);
             }}
           >
-            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden>
-              <circle cx="12" cy="12" r="9" />
-              <path d="M12 7v5l3 2" />
-            </svg>
+            {icon}
             <span>{q}</span>
           </button>
         ))}
       </div>
     </section>
+  );
+}
+
+const CLOCK_ICON = (
+  <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden>
+    <circle cx="12" cy="12" r="9" />
+    <path d="M12 7v5l3 2" />
+  </svg>
+);
+
+const Recent = memo(function Recent() {
+  const recent = useRecentSearches();
+  return (
+    <PillSection
+      className="dk-recent"
+      title="Recent Searches"
+      items={recent.slice(0, 8)}
+      icon={CLOCK_ICON}
+      action={<button type="button" className="dk-text-btn" onClick={clearRecentSearches}>Clear</button>}
+    />
   );
 });
 
@@ -184,41 +193,43 @@ const VibePrompts = memo(function VibePrompts() {
     () => (animeEnabled ? VIBE_PROMPTS : VIBE_PROMPTS.filter((p) => !p.includes("anime"))),
     [animeEnabled],
   );
-  return (
-    <section className="dk-vibe-prompts">
-      <h2 className="dk-row-title">
-        <span className="dk-row-name">Try Searching by Vibe</span>
-      </h2>
-      <div className="dk-recent-list">
-        {prompts.map((prompt) => (
-          <button
-            key={prompt}
-            type="button"
-            className="dk-search-pill"
-            onClick={() => {
-              clearSearchPivot();
-              setSearchText(prompt);
-            }}
-          >
-            <span>{prompt}</span>
-          </button>
-        ))}
-      </div>
-    </section>
-  );
+  return <PillSection className="dk-vibe-prompts" title="Try Searching by Vibe" items={prompts} />;
 });
+
+function GridBlock({
+  title,
+  action,
+  busy,
+  semantic,
+  as: Tag = "div",
+  children,
+}: {
+  title: string;
+  action?: ReactNode;
+  busy?: boolean;
+  semantic?: boolean;
+  as?: "div" | "section";
+  children: ReactNode;
+}) {
+  return (
+    <Tag className="dk-grid-block">
+      <h2 className="dk-row-title">
+        <span className="dk-row-name">{title}</span>
+        {action}
+      </h2>
+      <div className={semantic ? "dk-grid dk-grid-semantic" : "dk-grid"} aria-busy={busy || undefined}>
+        {children}
+      </div>
+    </Tag>
+  );
+}
 
 const Popular = memo(function Popular() {
   const items = useBrowseFeatured(useFeatured().data);
   return (
-    <section className="dk-grid-block">
-      <h2 className="dk-row-title">
-        <span className="dk-row-name">Popular</span>
-      </h2>
-      <div className="dk-grid">
-        {items ? items.slice(0, 21).map((m) => <Poster key={`${m.type}:${m.id}`} item={m} />) : <PosterSkeletons count={14} />}
-      </div>
-    </section>
+    <GridBlock title="Popular" as="section">
+      {items ? items.slice(0, 21).map((m) => <Poster key={`${m.type}:${m.id}`} item={m} />) : <PosterSkeletons count={14} />}
+    </GridBlock>
   );
 });
 
@@ -373,14 +384,9 @@ const Results = memo(function Results({ search }: { search: ReturnType<typeof us
       <>
         {typoLine}
         {signalsBar}
-        <div className="dk-grid-block">
-          <h2 className="dk-row-title">
-            <span className="dk-row-name">Top Results</span>
-          </h2>
-          <div className="dk-grid" aria-busy>
-            <PosterSkeletons count={14} />
-          </div>
-        </div>
+        <GridBlock title="Top Results" busy>
+          <PosterSkeletons count={14} />
+        </GridBlock>
       </>
     );
   }
@@ -463,25 +469,19 @@ const Results = memo(function Results({ search }: { search: ReturnType<typeof us
           <>
             {people.length > 0 && peopleLeads && <PeopleStrip people={people} />}
             {unifiedTop.length > 0 && (
-              <div className="dk-grid-block">
-                <h2 className="dk-row-title">
-                  <span className="dk-row-name">
-                    {pivot?.anchorTitle ? `Similar to ${pivot.anchorTitle}` : "Top Results"}
-                  </span>
-                </h2>
-                <div className={isSemanticMode ? "dk-grid dk-grid-semantic" : "dk-grid"}>
-                  {unifiedTop.map((entry) => (
-                    <SearchCard key={entry.kind === "anime" ? `anime:${entry.id}` : entry.id} entry={entry} semantic={isSemanticMode} />
-                  ))}
-                </div>
-              </div>
+              <GridBlock title={pivot?.anchorTitle ? `Similar to ${pivot.anchorTitle}` : "Top Results"} semantic={isSemanticMode}>
+                {unifiedTop.map((entry) => (
+                  <SearchCard key={entry.kind === "anime" ? `anime:${entry.id}` : entry.id} entry={entry} semantic={isSemanticMode} />
+                ))}
+              </GridBlock>
             )}
             {people.length > 0 && !peopleLeads && <PeopleStrip people={people} />}
             {neighbors.length > 0 && neighborsTitle && (
-              <div className="dk-grid-block">
-                <h2 className="dk-row-title">
-                  <span className="dk-row-name">{neighborsTitle}</span>
-                  {exactAnchor && (
+              <GridBlock
+                title={neighborsTitle}
+                semantic
+                action={
+                  exactAnchor && (
                     <button
                       type="button"
                       className="dk-text-btn"
@@ -489,54 +489,38 @@ const Results = memo(function Results({ search }: { search: ReturnType<typeof us
                     >
                       Refine similar →
                     </button>
-                  )}
-                </h2>
-                <div className="dk-grid dk-grid-semantic">
-                  {neighbors.map((entry) => (
-                    <SearchCard key={`nb:${entry.id}`} entry={entry} semantic />
-                  ))}
-                </div>
-              </div>
+                  )
+                }
+              >
+                {neighbors.map((entry) => (
+                  <SearchCard key={`nb:${entry.id}`} entry={entry} semantic />
+                ))}
+              </GridBlock>
             )}
           </>
         )}
         {activeScope === "series" && series.length > 0 && (
-          <div className="dk-grid-block">
-            <h2 className="dk-row-title">
-              <span className="dk-row-name">Shows</span>
-            </h2>
-            <div className={isSemanticMode ? "dk-grid dk-grid-semantic" : "dk-grid"}>
-              {series.map((entry) => (
-                <SearchCard key={entry.id} entry={entry} semantic={isSemanticMode} />
-              ))}
-            </div>
-          </div>
+          <GridBlock title="Shows" semantic={isSemanticMode}>
+            {series.map((entry) => (
+              <SearchCard key={entry.id} entry={entry} semantic={isSemanticMode} />
+            ))}
+          </GridBlock>
         )}
         {activeScope === "movie" && movies.length > 0 && (
-          <div className="dk-grid-block">
-            <h2 className="dk-row-title">
-              <span className="dk-row-name">Movies</span>
-            </h2>
-            <div className={isSemanticMode ? "dk-grid dk-grid-semantic" : "dk-grid"}>
-              {movies.map((entry) => (
-                <SearchCard key={entry.id} entry={entry} semantic={isSemanticMode} />
-              ))}
-            </div>
-          </div>
+          <GridBlock title="Movies" semantic={isSemanticMode}>
+            {movies.map((entry) => (
+              <SearchCard key={entry.id} entry={entry} semantic={isSemanticMode} />
+            ))}
+          </GridBlock>
         )}
         {activeScope === "anime" && (
-          <div className="dk-grid-block">
-            <h2 className="dk-row-title">
-              <span className="dk-row-name">Anime</span>
-            </h2>
-            <div className={isSemanticMode ? "dk-grid dk-grid-semantic" : "dk-grid"}>
-              {animeItems.length ? (
-                animeItems.map((entry) => <SearchCard key={`anime:${entry.id}`} entry={entry} semantic={isSemanticMode} />)
-              ) : (
-                <PosterSkeletons count={7} />
-              )}
-            </div>
-          </div>
+          <GridBlock title="Anime" semantic={isSemanticMode}>
+            {animeItems.length ? (
+              animeItems.map((entry) => <SearchCard key={`anime:${entry.id}`} entry={entry} semantic={isSemanticMode} />)
+            ) : (
+              <PosterSkeletons count={7} />
+            )}
+          </GridBlock>
         )}
         {activeScope === "people" && people.length > 0 && <PeopleStrip people={people} grid />}
       </div>

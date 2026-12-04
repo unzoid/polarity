@@ -1,10 +1,5 @@
 import { useEffect, useMemo, useRef } from "react";
 
-/**
- * Warms what a card opens once the pointer or focus has rested on it for `delay` ms (docs/ui-components.md
- * U1), or immediately on pointer-down so quick clicks without hovering still get a head start.
- * Leaving first cancels it, and so does unmounting.
- */
 export function useCardIntent(warm: () => void, delay: number) {
   const timer = useRef<number>(undefined);
   const warmed = useRef(false);
@@ -30,7 +25,6 @@ export function useCardIntent(warm: () => void, delay: number) {
       window.clearTimeout(timer.current);
     };
     const onPointerDown = (e: { pointerType?: string }) => {
-      // Touch pointerdowns often start a scroll/fling; only pre-warm immediately for mouse/pen clicks.
       if (e.pointerType !== "touch") fire();
     };
     return { onPointerEnter: start, onPointerLeave: cancel, onPointerDown, onFocus: start, onBlur: cancel };

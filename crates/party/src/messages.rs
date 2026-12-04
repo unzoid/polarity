@@ -5,7 +5,7 @@ use std::collections::HashSet;
 
 use polar_account::normalize_avatar;
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
+use serde_json::{Map, Value};
 
 use crate::links::{check_link, is_file_id, is_link_id, link_id, LinkCheck};
 
@@ -207,19 +207,19 @@ pub enum PartyMessage {
 impl PartyMessage {
     pub fn from(&self) -> &str {
         match self {
-            PartyMessage::Ping { from, .. }
-            | PartyMessage::Hello { from }
-            | PartyMessage::Bye { from }
-            | PartyMessage::State { from, .. }
-            | PartyMessage::Rules { from, .. }
-            | PartyMessage::Admit { from, .. }
-            | PartyMessage::Refuse { from, .. }
-            | PartyMessage::Kick { from, .. }
-            | PartyMessage::End { from }
-            | PartyMessage::Presence { from, .. }
-            | PartyMessage::At { from, .. }
-            | PartyMessage::React { from, .. }
-            | PartyMessage::Chat { from, .. } => from,
+            Self::Ping { from, .. }
+            | Self::Hello { from }
+            | Self::Bye { from }
+            | Self::State { from, .. }
+            | Self::Rules { from, .. }
+            | Self::Admit { from, .. }
+            | Self::Refuse { from, .. }
+            | Self::Kick { from, .. }
+            | Self::End { from }
+            | Self::Presence { from, .. }
+            | Self::At { from, .. }
+            | Self::React { from, .. }
+            | Self::Chat { from, .. } => from,
         }
     }
 }
@@ -239,33 +239,33 @@ pub fn clean_text(raw: &str, max: usize) -> Option<String> {
         }
     }
     let trimmed = out.trim();
-    if trimmed.is_empty() {
-        return None;
-    }
-    Some(trimmed.chars().take(max).collect())
+    (!trimmed.is_empty()).then(|| trimmed.chars().take(max).collect())
 }
 
 fn valid_id(v: Option<&Value>) -> Option<String> {
-    let s = v?.as_str()?;
-    if !s.is_empty() && s.len() <= ID_MAX && s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-') {
-        Some(s.to_owned())
-    } else {
-        None
-    }
+    v?.as_str()
+        .filter(|s| {
+            !s.is_empty() && s.len() <= ID_MAX && s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+        })
+        .map(str::to_owned)
 }
 
 fn valid_media_id(v: Option<&Value>) -> Option<String> {
-    let s = v?.as_str()?;
-    if !s.is_empty() && s.len() <= MEDIA_ID_MAX && !s.chars().any(|c| c.is_whitespace() || c.is_control()) {
-        Some(s.to_owned())
-    } else {
-        None
-    }
+    v?.as_str()
+        .filter(|s| !s.is_empty() && s.len() <= MEDIA_ID_MAX && !s.chars().any(|c| c.is_whitespace() || c.is_control()))
+        .map(str::to_owned)
 }
 
 fn finite_f64(v: Option<&Value>) -> Option<f64> {
-    let n = v?.as_f64()?;
-    n.is_finite().then_some(n)
+    v?.as_f64().filter(|n| n.is_finite())
+}
+
+fn clamp_pos(obj: &Map<String, Value>) -> Option<f64> {
+    Some(finite_f64(obj.get("position"))?.clamp(0.0, POSITION_MAX))
+}
+
+fn clamp_lag(obj: &Map<String, Value>) -> f64 {
+    finite_f64(obj.get("lag")).map_or(0.0, |n| n.clamp(0.0, LAG_MAX))
 }
 
 fn safe_pos_int(v: Option<&Value>) -> Option<u64> {
@@ -273,43 +273,33 @@ fn safe_pos_int(v: Option<&Value>) -> Option<u64> {
     if let Some(u) = val.as_u64() {
         return (1..=MAX_SAFE_INT).contains(&u).then_some(u);
     }
-    if let Some(f) = val.as_f64() {
-        if f.is_finite() && f >= 1.0 && f.fract() == 0.0 && f <= MAX_SAFE_INT as f64 {
-            return Some(f as u64);
-        }
-    }
-    None
+    val.as_f64()
+        .filter(|&f| f.is_finite() && f >= 1.0 && f.fract() == 0.0 && f <= MAX_SAFE_INT as f64)
+        .map(|f| f as u64)
 }
 
 pub fn parse_media(val: &Value) -> Option<PartyMedia> {
     let obj = val.as_object()?;
-    let kind = obj.get("type")?.as_str()?;
-    if kind != "movie" && kind != "series" {
-        return None;
-    }
-    let meta_id = valid_media_id(obj.get("metaId"))?;
-    let video_id = valid_media_id(obj.get("videoId"))?;
+    let kind = obj.get("type")?.as_str().filter(|&k| k == "movie" || k == "series")?;
+    let (meta_id, video_id) = (valid_media_id(obj.get("metaId"))?, valid_media_id(obj.get("videoId"))?);
     if is_file_id(&meta_id) || is_file_id(&video_id) {
         return None;
     }
-    let url = if let Some(raw_url) = obj.get("url") {
-        let s = raw_url.as_str()?;
-        match check_link(s) {
-            LinkCheck::Ok(norm) if norm == s && video_id == link_id(&norm) && meta_id == video_id => Some(norm),
+    let url = match obj.get("url") {
+        Some(raw_url) => match check_link(raw_url.as_str()?) {
+            LinkCheck::Ok(norm) if norm == raw_url.as_str()? && video_id == link_id(&norm) && meta_id == video_id => {
+                Some(norm)
+            }
             _ => return None,
-        }
-    } else {
-        if is_link_id(&meta_id) || is_link_id(&video_id) {
-            return None;
-        }
-        None
+        },
+        None if is_link_id(&meta_id) || is_link_id(&video_id) => return None,
+        None => None,
     };
-    let label = obj.get("label").and_then(|v| v.as_str()).and_then(|s| clean_text(s, LABEL_MAX));
+    let label = obj.get("label").and_then(Value::as_str).and_then(|s| clean_text(s, LABEL_MAX));
     let hint = obj
         .get("hint")
-        .and_then(|v| v.as_object())
-        .and_then(|h| h.get("release"))
-        .and_then(|v| v.as_str())
+        .and_then(|v| v.get("release"))
+        .and_then(Value::as_str)
         .and_then(|s| clean_text(s, RELEASE_MAX))
         .map(|release| StreamHint { release: Some(release) });
     Some(PartyMedia { kind: kind.to_owned(), meta_id, video_id, label, hint, url })
@@ -317,22 +307,19 @@ pub fn parse_media(val: &Value) -> Option<PartyMedia> {
 
 pub fn parse_timeline(val: &Value) -> Option<Timeline> {
     let obj = val.as_object()?;
-    let by = valid_id(obj.get("by"))?;
-    let media = parse_media(obj.get("media")?)?;
-    let v = safe_pos_int(obj.get("v"))?;
-    let paused = obj.get("paused")?.as_bool()?;
-    let held = obj.get("held")?.as_bool()?;
-    let position = finite_f64(obj.get("position"))?.clamp(0.0, POSITION_MAX);
-    let lag = finite_f64(obj.get("lag")).map(|n| n.clamp(0.0, LAG_MAX)).unwrap_or(0.0);
-    Some(Timeline { v, by, media, paused, held, position, lag })
+    Some(Timeline {
+        v: safe_pos_int(obj.get("v"))?,
+        by: valid_id(obj.get("by"))?,
+        media: parse_media(obj.get("media")?)?,
+        paused: obj.get("paused")?.as_bool()?,
+        held: obj.get("held")?.as_bool()?,
+        position: clamp_pos(obj)?,
+        lag: clamp_lag(obj),
+    })
 }
 
 pub fn parse_rules(val: &Value) -> Option<RoomRules> {
     let obj = val.as_object()?;
-    let v = safe_pos_int(obj.get("v"))?;
-    let locked = obj.get("locked")?.as_bool()?;
-    let wait = obj.get("wait")?.as_bool()?;
-    let approve = obj.get("approve")?.as_bool()?;
     let control = match obj.get("control")?.as_str()? {
         "everyone" => RoomControl::Everyone,
         "host" => RoomControl::Host,
@@ -347,123 +334,116 @@ pub fn parse_rules(val: &Value) -> Option<RoomRules> {
         Value::Null => None,
         other => Some(valid_id(Some(other))?),
     };
-    let out_arr = obj.get("out")?.as_array()?;
     let mut seen = HashSet::new();
-    let mut out = Vec::new();
-    for item in out_arr {
-        if let Some(id) = valid_id(Some(item)) {
-            if seen.insert(id.clone()) {
-                out.push(id);
-            }
-        }
-    }
+    let mut out: Vec<String> = obj
+        .get("out")?
+        .as_array()?
+        .iter()
+        .filter_map(|item| valid_id(Some(item)))
+        .filter(|id| seen.insert(id.clone()))
+        .collect();
     if out.len() > OUT_MAX {
         out = out.split_off(out.len() - OUT_MAX);
     }
-    Some(RoomRules { v, host, locked, control, wait, stall, approve, out })
+    Some(RoomRules {
+        v: safe_pos_int(obj.get("v"))?,
+        host,
+        locked: obj.get("locked")?.as_bool()?,
+        control,
+        wait: obj.get("wait")?.as_bool()?,
+        stall,
+        approve: obj.get("approve")?.as_bool()?,
+        out,
+    })
 }
 
 pub fn parse_message(val: &Value) -> Option<PartyMessage> {
     let obj = val.as_object()?;
     let from = valid_id(obj.get("from"))?;
-    let tag = obj.get("t")?.as_str()?;
-    match tag {
-        "ping" => {
-            let sent = finite_f64(obj.get("sent"))?;
-            let seq = safe_pos_int(obj.get("seq"));
-            Some(PartyMessage::Ping { from, sent, seq })
-        }
-        "hello" => Some(PartyMessage::Hello { from }),
-        "bye" => Some(PartyMessage::Bye { from }),
-        "state" => {
-            let tl = parse_timeline(obj.get("tl")?)?;
-            let no = obj.get("no").and_then(|n| {
-                let o = n.as_object()?;
-                Some(TimelineRef { v: safe_pos_int(o.get("v"))?, by: valid_id(o.get("by"))? })
-            });
-            Some(PartyMessage::State { from, tl, no })
-        }
-        "rules" => Some(PartyMessage::Rules { from, rules: parse_rules(obj.get("rules")?)? }),
-        "admit" => Some(PartyMessage::Admit { from, to: valid_id(obj.get("to"))? }),
-        "kick" => Some(PartyMessage::Kick { from, to: valid_id(obj.get("to"))? }),
-        "presence" => Some(PartyMessage::Presence { from, to: valid_id(obj.get("to"))? }),
-        "refuse" => {
-            let to = valid_id(obj.get("to"))?;
-            let why = match obj.get("why")?.as_str()? {
+    Some(match obj.get("t")?.as_str()? {
+        "ping" => PartyMessage::Ping { from, sent: finite_f64(obj.get("sent"))?, seq: safe_pos_int(obj.get("seq")) },
+        "hello" => PartyMessage::Hello { from },
+        "bye" => PartyMessage::Bye { from },
+        "end" => PartyMessage::End { from },
+        "admit" => PartyMessage::Admit { from, to: valid_id(obj.get("to"))? },
+        "kick" => PartyMessage::Kick { from, to: valid_id(obj.get("to"))? },
+        "presence" => PartyMessage::Presence { from, to: valid_id(obj.get("to"))? },
+        "rules" => PartyMessage::Rules { from, rules: parse_rules(obj.get("rules")?)? },
+        "refuse" => PartyMessage::Refuse {
+            from,
+            to: valid_id(obj.get("to"))?,
+            why: match obj.get("why")?.as_str()? {
                 "locked" => Refusal::Locked,
                 "denied" => Refusal::Denied,
                 _ => return None,
-            };
-            Some(PartyMessage::Refuse { from, to, why })
-        }
-        "end" => Some(PartyMessage::End { from }),
-        "at" => {
-            let video_id = valid_media_id(obj.get("videoId"))?;
-            let position = finite_f64(obj.get("position"))?.clamp(0.0, POSITION_MAX);
-            let paused = obj.get("paused")?.as_bool()?;
-            let lag = finite_f64(obj.get("lag")).map(|n| n.clamp(0.0, LAG_MAX)).unwrap_or(0.0);
-            let stalled = obj.get("stalled").and_then(|v| v.as_bool());
-            Some(PartyMessage::At { from, video_id, position, paused, lag, stalled })
-        }
-        "react" => {
-            let emoji = obj.get("emoji")?.as_str()?;
-            if !PARTY_REACTIONS.contains(&emoji) {
-                return None;
-            }
-            Some(PartyMessage::React { from, emoji: emoji.to_owned() })
-        }
-        "chat" => {
-            let id = valid_id(obj.get("id"))?;
-            let text = clean_text(obj.get("text")?.as_str()?, CHAT_MAX_LEN)?;
-            Some(PartyMessage::Chat { from, id, text })
-        }
-        _ => None,
-    }
+            },
+        },
+        "state" => PartyMessage::State {
+            from,
+            tl: parse_timeline(obj.get("tl")?)?,
+            no: obj.get("no").and_then(|n| {
+                let o = n.as_object()?;
+                Some(TimelineRef { v: safe_pos_int(o.get("v"))?, by: valid_id(o.get("by"))? })
+            }),
+        },
+        "at" => PartyMessage::At {
+            from,
+            video_id: valid_media_id(obj.get("videoId"))?,
+            position: clamp_pos(obj)?,
+            paused: obj.get("paused")?.as_bool()?,
+            lag: clamp_lag(obj),
+            stalled: obj.get("stalled").and_then(Value::as_bool),
+        },
+        "react" => PartyMessage::React {
+            from,
+            emoji: obj.get("emoji")?.as_str().filter(|e| PARTY_REACTIONS.contains(e))?.to_owned(),
+        },
+        "chat" => PartyMessage::Chat {
+            from,
+            id: valid_id(obj.get("id"))?,
+            text: clean_text(obj.get("text")?.as_str()?, CHAT_MAX_LEN)?,
+        },
+        _ => return None,
+    })
 }
 
 pub fn parse_member(val: &Value, key: Option<&str>) -> Option<PartyPresence> {
     let obj = val.as_object()?;
-    let id = valid_id(obj.get("id"))?;
-    if let Some(k) = key {
-        if k != id {
-            return None;
-        }
-    }
-    let joined_at = finite_f64(obj.get("joinedAt"))?;
-    let name = obj
-        .get("name")
-        .and_then(|v| v.as_str())
-        .and_then(|s| clean_text(s, NAME_MAX))
-        .unwrap_or_else(|| "Guest".into());
-    let avatar = normalize_avatar(obj.get("avatar").and_then(|v| v.as_str()).unwrap_or("")).to_owned();
-    let waiting = obj.get("waiting").and_then(|v| v.as_bool()).unwrap_or(false);
-    let away = obj.get("away").and_then(|v| v.as_bool()).unwrap_or(false);
-    let buffering = obj.get("buffering").and_then(|v| v.as_bool()).unwrap_or(false);
-    let knock = obj.get("knock").and_then(|v| v.as_bool()).unwrap_or(false);
-    let seq = safe_pos_int(obj.get("seq")).unwrap_or(0);
-    Some(PartyPresence { id, name, avatar, joined_at, waiting, away, buffering, knock, seq })
+    let id = valid_id(obj.get("id")).filter(|id| key.is_none_or(|k| k == id))?;
+    let flag = |k| obj.get(k).and_then(Value::as_bool).unwrap_or(false);
+    let name =
+        obj.get("name").and_then(Value::as_str).and_then(|s| clean_text(s, NAME_MAX)).unwrap_or_else(|| "Guest".into());
+    Some(PartyPresence {
+        id,
+        name,
+        avatar: normalize_avatar(obj.get("avatar").and_then(Value::as_str).unwrap_or("")).to_owned(),
+        joined_at: finite_f64(obj.get("joinedAt"))?,
+        waiting: flag("waiting"),
+        away: flag("away"),
+        buffering: flag("buffering"),
+        knock: flag("knock"),
+        seq: safe_pos_int(obj.get("seq")).unwrap_or(0),
+    })
 }
 
-pub fn parse_presence_map(state: &serde_json::Map<String, Value>) -> Vec<PartyPresence> {
-    let mut members = Vec::new();
-    for (key, metas_val) in state {
-        // Supabase Realtime wraps presence entries in `{ "metas": [...] }` in raw Phoenix frames,
-        // whereas supabase-js's `presenceState()` unwraps to `[...]`. Accept both cleanly!
-        let metas = metas_val.as_array().or_else(|| metas_val.as_object().and_then(|o| o.get("metas")?.as_array()));
-        let Some(metas) = metas else { continue };
-        let mut newest: Option<PartyPresence> = None;
-        for meta in metas {
-            if let Some(m) = parse_member(meta, Some(key)) {
-                if newest.as_ref().is_none_or(|cur| m.seq >= cur.seq) {
-                    newest = Some(m);
-                }
-            }
-        }
-        if let Some(m) = newest {
-            members.push(m);
-        }
-    }
-    members
+pub fn parse_presence_map(state: &Map<String, Value>) -> Vec<PartyPresence> {
+    state
+        .iter()
+        .filter_map(|(key, metas_val)| {
+            // Accept both raw Phoenix `{ "metas": [...] }` and supabase-js unwrapped `[...]`.
+            let metas = metas_val.as_array().or_else(|| metas_val.get("metas")?.as_array())?;
+            metas.iter().filter_map(|meta| parse_member(meta, Some(key))).fold(
+                None,
+                |best: Option<PartyPresence>, m| {
+                    if best.as_ref().is_none_or(|cur| m.seq >= cur.seq) {
+                        Some(m)
+                    } else {
+                        best
+                    }
+                },
+            )
+        })
+        .collect()
 }
 
 /// Whether an incoming timeline replaces `cur`.
@@ -474,21 +454,12 @@ pub fn takes_over(
     host_id: Option<&str>,
     host_only: bool,
 ) -> bool {
-    if let Some(ms) = members {
-        if !ms.iter().any(|id| id == &tl.by) {
-            return false;
-        }
+    if members.is_some_and(|ms| !ms.iter().any(|id| id == &tl.by))
+        || (host_only && host_id.is_some_and(|hid| tl.by != hid))
+    {
+        return false;
     }
-    if host_only {
-        if let Some(hid) = host_id {
-            if tl.by != hid {
-                return false;
-            }
-        }
-    }
-    let Some(cur) = cur else {
-        return true;
-    };
+    let Some(cur) = cur else { return true };
     if tl.v < cur.v || (tl.v == cur.v && tl.by < cur.by) {
         return false;
     }
@@ -508,32 +479,14 @@ mod tests {
     #[test]
     fn parses_desktop_state_and_rejects_forged_file_media() {
         let raw = json!({
-            "t": "state",
-            "from": "member-1",
+            "t": "state", "from": "member-1",
             "tl": {
-                "v": 4,
-                "by": "member-1",
-                "media": {
-                    "type": "series",
-                    "metaId": "tt0000155",
-                    "videoId": "tt0000155:1:3",
-                    "label": "S1:E3 · Test"
-                },
-                "paused": false,
-                "held": false,
-                "position": 123.4,
-                "lag": 0.08
+                "v": 4, "by": "member-1", "paused": false, "held": false, "position": 123.4, "lag": 0.08,
+                "media": { "type": "series", "metaId": "tt0000155", "videoId": "tt0000155:1:3", "label": "S1:E3 · Test" }
             }
         });
-        let msg = parse_message(&raw).expect("valid state");
-        assert!(matches!(msg, PartyMessage::State { .. }));
-
-        let bad_file = json!({
-            "type": "movie",
-            "metaId": "file:abc",
-            "videoId": "file:abc"
-        });
-        assert!(parse_media(&bad_file).is_none());
+        assert!(matches!(parse_message(&raw), Some(PartyMessage::State { .. })));
+        assert!(parse_media(&json!({ "type": "movie", "metaId": "file:abc", "videoId": "file:abc" })).is_none());
     }
 
     #[test]

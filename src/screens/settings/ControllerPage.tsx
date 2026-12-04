@@ -1,38 +1,19 @@
-import { Reset } from "../../components/icons";
 import { memo, useCallback, useEffect, useMemo, useState } from "react";
 import { Dropdown } from "../../components/Dropdown";
-import { usePref } from "../../lib/settings";
-import { useControllerDetected, useGamepadConnected, useLastPadPress } from "../../tv/gamepad";
-import {
-  NAV_ACTIONS,
-  PAD_BUTTONS,
-  PLAYER_ACTIONS,
-  canBind,
-  padBindingsCustomized,
-  resetPadBindings,
-  setPadBinding,
-  usePadBindings,
-  type Layout,
-  type PadButton,
-} from "../../tv/padBindings";
-import { PadGlyph } from "../../tv/TvChrome";
-import { useTvMode } from "../../tv/tvMode";
+import { Reset } from "../../components/icons";
 import { ActionRow, Card, RowText } from "../../components/settings/rows";
 import { SettingRow } from "../../components/settings/SettingRow";
+import { usePref } from "../../lib/settings";
+import { useControllerDetected, useGamepadConnected, useLastPadPress } from "../../tv/gamepad";
+import { canBind, NAV_ACTIONS, PAD_BUTTONS, padBindingsCustomized, PLAYER_ACTIONS, resetPadBindings, setPadBinding, usePadBindings, type Layout, type PadButton } from "../../tv/padBindings";
+import { PadGlyph } from "../../tv/TvChrome";
+import { useTvMode } from "../../tv/tvMode";
 
-/** Where each button sits, the same on every maker's controller (the glyph says what it's called). */
 const PAD_BUTTON_NAMES: Record<PadButton, string> = {
-  a: "Bottom button",
-  b: "Right button",
-  x: "Left button",
-  y: "Top button",
-  lb: "Left bumper",
-  rb: "Right bumper",
-  menu: "Menu / Start",
-  view: "View / Select",
+  a: "Bottom button", b: "Right button", x: "Left button", y: "Top button",
+  lb: "Left bumper", rb: "Right bumper", menu: "Menu / Start", view: "View / Select",
 };
 
-/** The button just pressed on a controller, for a moment, so you can find its row by pressing it. */
 function usePressedButton() {
   const last = useLastPadPress();
   const [lit, setLit] = useState<string | null>(null);
@@ -65,12 +46,7 @@ const PadBindingRow = memo(function PadBindingRow({ layout, button, lit }: { lay
         <PadGlyph button={button} />
         <RowText title={name} />
       </span>
-      <Dropdown
-        label={`${name} ${layout === "nav" ? "while browsing" : "in the player"}`}
-        value={bindings[layout][button] as string}
-        options={options}
-        onChange={onChange}
-      />
+      <Dropdown label={`${name} ${layout === "nav" ? "while browsing" : "in the player"}`} value={bindings[layout][button] as string} options={options} onChange={onChange} />
     </div>
   );
 });
@@ -80,16 +56,8 @@ function PadBindingsCard({ layout, title }: { layout: Layout; title: string }) {
   const lit = usePressedButton();
   return (
     <Card title={title}>
-      {PAD_BUTTONS.map((b) => (
-        <PadBindingRow key={b} layout={layout} button={b} lit={lit === b} />
-      ))}
-      <ActionRow
-        title="Standard layout"
-        label="Reset"
-        glyph={<Reset size={15} />}
-        disabled={!padBindingsCustomized(bindings, layout)}
-        onClick={() => resetPadBindings(layout)}
-      />
+      {PAD_BUTTONS.map((b) => <PadBindingRow key={b} layout={layout} button={b} lit={lit === b} />)}
+      <ActionRow title="Standard layout" label="Reset" glyph={<Reset size={15} />} disabled={!padBindingsCustomized(bindings, layout)} onClick={() => resetPadBindings(layout)} />
     </Card>
   );
 }
@@ -98,20 +66,13 @@ export function ControllerPage() {
   const padStick = usePref("padStick");
   const connected = useGamepadConnected();
   const detected = useControllerDetected();
-
   return (
     <>
       <Card title="Controller">
         <div className="settings-row">
           <RowText
             title={connected ? "Controller connected" : detected ? "Controller found" : "No controller connected"}
-            caption={
-              connected
-                ? "Press a button to find its row below"
-                : detected
-                  ? "Press any button on it to start using it"
-                  : "Plug one in or switch it on. Xbox, PlayStation and most others work"
-            }
+            caption={connected ? "Press a button to find its row below" : detected ? "Press any button on it to start using it" : "Plug one in or switch it on. Xbox, PlayStation and most others work"}
           />
         </div>
         <SettingRow id="controllerAlerts" />
@@ -119,15 +80,11 @@ export function ControllerPage() {
         <SettingRow id="padLabels" />
         <SettingRow id="padHints" />
       </Card>
-
       <Card title="D-pad & Stick">
         <SettingRow id="padRepeat" />
         <SettingRow id="padStick" />
-        {padStick && (
-          <SettingRow id="padStickSensitivity" />
-        )}
+        {padStick && <SettingRow id="padStickSensitivity" />}
       </Card>
-
       <PadBindingsCard layout="nav" title="Buttons while browsing" />
       <PadBindingsCard layout="player" title="Buttons in the player" />
     </>

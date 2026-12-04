@@ -1,13 +1,6 @@
 //! Fribb/anime-lists (https://github.com/Fribb/anime-lists): one JSON file
 //! mapping each anime's AniList, MyAnimeList, Kitsu and AniDB ids to its
-//! IMDb, TMDB and TVDB ids. It is the fallback for when ani.zip, which the
-//! app asks first, can't be reached: with it a show can still be told apart
-//! as anime and found on IMDb or Kitsu.
-//!
-//! The file (`anime-list-mini.json`, about 6 MB) is downloaded only the first
-//! time the fallback is needed, kept in the app's cache folder and replaced
-//! when it is over a week old. It is fetched at runtime, not bundled
-//! (docs/data-sources.md, Decisions).
+//! IMDb, TMDB and TVDB ids. Downloaded at runtime, cached locally, refreshed weekly.
 
 use std::borrow::{Borrow, Cow};
 use std::collections::HashMap;
@@ -42,9 +35,8 @@ impl Hasher for FxHasher {
     fn write(&mut self, mut bytes: &[u8]) {
         const K: u64 = 0x517cc1b727220a95;
         while bytes.len() >= 8 {
-            let v = u64::from_ne_bytes([
-                bytes[0], bytes[1], bytes[2], bytes[3], bytes[4], bytes[5], bytes[6], bytes[7],
-            ]);
+            let v =
+                u64::from_ne_bytes([bytes[0], bytes[1], bytes[2], bytes[3], bytes[4], bytes[5], bytes[6], bytes[7]]);
             self.0 = (self.0.rotate_left(5) ^ v).wrapping_mul(K);
             bytes = &bytes[8..];
         }
@@ -78,13 +70,11 @@ pub enum AnimeKey {
     Anilist(u32),
     Mal(u32),
     Kitsu(u32),
-    /// `tt…`. Several entries (a show's seasons) can share one; the TV
-    /// entry for its first season is chosen.
+    /// `tt…`. Several entries (a show's seasons) can share one; the TV entry for its first season is chosen.
     Imdb(String),
 }
 
-/// One anime's ids, named as ani.zip names them in its `mappings`, so the
-/// app can use either answer the same way.
+/// One anime's ids, named as ani.zip names them in its `mappings`.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct AnimeMapping {
     #[serde(rename = "type", skip_serializing_if = "Option::is_none")]
@@ -103,8 +93,6 @@ pub struct AnimeMapping {
     pub themoviedb_id: Option<u32>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub thetvdb_id: Option<u32>,
-    /// The TVDB/TMDB season this entry is, and how many episodes into it
-    /// it starts; ani.zip gives per-episode numbers instead.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub season: Option<SeasonNumbers>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -488,7 +476,6 @@ impl IndexList {
     }
 }
 
-/// The file, parsed and indexed.
 #[derive(Default)]
 struct Index {
     entries: Vec<CompactEntry>,
@@ -968,7 +955,6 @@ impl Index {
             tmdb_movie_all: FxHashMap::with_capacity_and_hasher(cap / 6, Default::default()),
             skipped: 0,
         };
-
         let mut p = FastParser { b: inner, i: 0 };
         loop {
             p.skip_ws();
@@ -1024,13 +1010,9 @@ impl Index {
         }
 
         let entries = &index.entries;
-        for group in index.imdb_all.values_mut() {
-            group.sort_by_rank(entries);
-        }
-        for group in index.tmdb_tv_all.values_mut() {
-            group.sort_by_rank(entries);
-        }
-        for group in index.tmdb_movie_all.values_mut() {
+        for group in
+            index.imdb_all.values_mut().chain(index.tmdb_tv_all.values_mut()).chain(index.tmdb_movie_all.values_mut())
+        {
             group.sort_by_rank(entries);
         }
         if index.skipped > 0 {
@@ -1081,7 +1063,9 @@ impl Index {
     fn find_all_for_imdb(&self, imdb_id: &str) -> Vec<AnimeMapping> {
         self.imdb_all
             .get(imdb_id)
-            .map(|idxs| idxs.as_slice().iter().filter_map(|&i| self.get_entry(i).map(CompactEntry::to_mapping)).collect())
+            .map(|idxs| {
+                idxs.as_slice().iter().filter_map(|&i| self.get_entry(i).map(CompactEntry::to_mapping)).collect()
+            })
             .unwrap_or_default()
     }
 
@@ -1098,7 +1082,9 @@ impl Index {
     fn find_all_for_tmdb(&self, ty: &str, tmdb_id: u32) -> Vec<AnimeMapping> {
         let map = if ty == "movie" { &self.tmdb_movie_all } else { &self.tmdb_tv_all };
         map.get(&tmdb_id)
-            .map(|idxs| idxs.as_slice().iter().filter_map(|&i| self.get_entry(i).map(CompactEntry::to_mapping)).collect())
+            .map(|idxs| {
+                idxs.as_slice().iter().filter_map(|&i| self.get_entry(i).map(CompactEntry::to_mapping)).collect()
+            })
             .unwrap_or_default()
     }
 
@@ -1162,11 +1148,11 @@ enum DownloadOutcome {
     Failed,
 }
 
+#[derive(Default)]
 struct State {
     index: Option<Arc<Index>>,
     /// When the file in use was downloaded or revalidated.
     fetched: Option<SystemTime>,
-    /// The last download attempt, so a failing one isn't retried at once.
     tried: Option<SystemTime>,
     meta: HttpMeta,
 }
@@ -1194,16 +1180,7 @@ impl AnimeLists {
 
     /// Reuses an existing shared HTTP connection pool.
     pub fn with_client(cache_dir: PathBuf, http: reqwest::Client) -> Self {
-        Self {
-            inner: Arc::new(Inner {
-                path: cache_dir.join(FILE),
-                url: URL.into(),
-                http,
-                state: StdRwLock::new(State { index: None, fetched: None, tried: None, meta: HttpMeta::default() }),
-                refresh_lock: Mutex::new(()),
-                refreshing: AtomicBool::new(false),
-            }),
-        }
+        Self::build(cache_dir, URL, http)
     }
 
     fn with_url(cache_dir: PathBuf, url: &str) -> Self {
@@ -1215,25 +1192,26 @@ impl AnimeLists {
             .user_agent(concat!("polarity/", env!("CARGO_PKG_VERSION")))
             .build()
             .unwrap_or_default();
+        Self::build(cache_dir, url, http)
+    }
+
+    fn build(cache_dir: PathBuf, url: &str, http: reqwest::Client) -> Self {
         Self {
             inner: Arc::new(Inner {
                 path: cache_dir.join(FILE),
                 url: url.into(),
                 http,
-                state: StdRwLock::new(State { index: None, fetched: None, tried: None, meta: HttpMeta::default() }),
+                state: StdRwLock::new(State::default()),
                 refresh_lock: Mutex::new(()),
                 refreshing: AtomicBool::new(false),
             }),
         }
     }
 
-    /// The cache file's path.
     pub fn path(&self) -> &PathBuf {
         &self.inner.path
     }
 
-    /// A show's ids, from the kept file, downloading it first if there is
-    /// none or it is over a week old (the old one is used if that fails).
     pub async fn find(&self, key: &AnimeKey) -> Option<AnimeMapping> {
         self.with_lookup(|idx| idx?.find(key)).await
     }
@@ -1302,7 +1280,7 @@ impl AnimeLists {
         let _guard = self.inner.refresh_lock.lock().await;
         {
             let mut state = self.inner.state.write().unwrap_or_else(|e| e.into_inner());
-            *state = State { index: None, fetched: None, tried: None, meta: HttpMeta::default() };
+            *state = State::default();
         }
         let _ = tokio::fs::remove_file(&self.inner.path).await;
         let _ = tokio::fs::remove_file(meta_path(&self.inner.path)).await;
@@ -1310,7 +1288,7 @@ impl AnimeLists {
 
     /// Size of the cache file in bytes (0 when there is none).
     pub async fn size(&self) -> u64 {
-        tokio::fs::metadata(&self.inner.path).await.map(|m| m.len()).unwrap_or(0)
+        tokio::fs::metadata(&self.inner.path).await.map_or(0, |m| m.len())
     }
 
     /// Cold-start load path (serialized via `refresh_lock`, never holding `state.write()` across I/O).
@@ -1398,9 +1376,7 @@ impl AnimeLists {
 impl Inner {
     #[inline]
     fn is_stale_and_retryable(state: &State, now: SystemTime) -> bool {
-        let stale = state.fetched.is_none_or(|t| age(now, t) >= TTL);
-        let may_try = state.tried.is_none_or(|t| age(now, t) >= RETRY);
-        stale && may_try
+        state.fetched.is_none_or(|t| age(now, t) >= TTL) && state.tried.is_none_or(|t| age(now, t) >= RETRY)
     }
 
     fn spawn_background_refresh(self: &Arc<Self>, now: SystemTime) {
@@ -1505,7 +1481,8 @@ impl Inner {
             if let Ok(meta_bytes) = serde_json::to_vec(&meta) {
                 let mpath = meta_path(&self.path);
                 let mtmp = mpath.with_extension(format!("meta.tmp.{}.{seq}", std::process::id()));
-                if tokio::fs::write(&mtmp, &meta_bytes).await.is_err() || tokio::fs::rename(&mtmp, &mpath).await.is_err()
+                if tokio::fs::write(&mtmp, &meta_bytes).await.is_err()
+                    || tokio::fs::rename(&mtmp, &mpath).await.is_err()
                 {
                     let _ = tokio::fs::remove_file(&mtmp).await;
                 }
@@ -1537,9 +1514,11 @@ async fn parse_keep<B: AsRef<[u8]> + Send + 'static>(bytes: B) -> Option<(Index,
 
 #[cfg(test)]
 mod tests {
-    use super::*;
     use std::sync::atomic::{AtomicUsize, Ordering};
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    use super::*;
+    use crate::test_support::{serve, temp_dir};
 
     const LIST: &str = r#"[
         {"type":"TV","anidb_id":69,"anilist_id":21,"imdb_id":["tt0000102"],"kitsu_id":12,"mal_id":21,"themoviedb_id":{"tv":37854},"tvdb_id":81797},
@@ -1550,31 +1529,9 @@ mod tests {
         {"type":"ONA","kitsu_id":46000,"mal_id":50000}
     ]"#;
 
-    /// A local server answering every request with `body` (status 200, or
-    /// 500 when `body` is empty); returns its URL and a request counter.
-    async fn serve(body: &'static str) -> (String, Arc<AtomicUsize>) {
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let url = format!("http://{}/list.json", listener.local_addr().unwrap());
-        let hits = Arc::new(AtomicUsize::new(0));
-        let counter = hits.clone();
-        tokio::spawn(async move {
-            while let Ok((mut sock, _)) = listener.accept().await {
-                counter.fetch_add(1, Ordering::SeqCst);
-                let mut buf = vec![0; 4096];
-                let _ = sock.read(&mut buf).await;
-                let status = if body.is_empty() { 500 } else { 200 };
-                let res =
-                    format!("HTTP/1.1 {status} X\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}", body.len());
-                let _ = sock.write_all(res.as_bytes()).await;
-            }
-        });
-        (url, hits)
-    }
-
-    fn dir(name: &str) -> PathBuf {
-        let d = std::env::temp_dir().join(format!("polar-anime-lists-{name}-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&d);
-        d
+    async fn serve_list(body: &'static str) -> (String, std::sync::Arc<std::sync::atomic::AtomicUsize>) {
+        let (base, hits) = serve(move |_| (if body.is_empty() { 500 } else { 200 }, body.to_owned())).await;
+        (format!("{base}/list.json"), hits)
     }
 
     #[test]
@@ -1590,27 +1547,20 @@ mod tests {
         assert_eq!(index.find(&AnimeKey::Kitsu(12)), Some(one_piece));
         assert_eq!(index.find(&AnimeKey::Kitsu(46000)).unwrap().mal_id, Some(50000));
         assert_eq!(index.find(&AnimeKey::Anilist(999)), None);
-        // Three entries share tt0000109: the TV entry for season 1.
         assert_eq!(index.find(&AnimeKey::Imdb("tt0000109".into())).unwrap().anilist_id, Some(20623));
         assert_eq!(index.find(&AnimeKey::Anilist(1)).unwrap().themoviedb_id, Some(9));
         assert!(Index::parse(b"{}").is_none() && Index::parse(b"[]").is_none());
 
         // 1-to-many franchise lookups return all seasons in rank order (TV seasons first).
         let group = index.find_all_for_imdb("tt0000109");
-        assert_eq!(group.len(), 3);
-        assert_eq!(group[0].anilist_id, Some(20623)); // TV season 1
-        assert_eq!(group[1].anilist_id, Some(21087)); // TV season 2
-        assert_eq!(group[2].anilist_id, Some(1)); // MOVIE
-        assert!(index.is_anime_imdb("tt0000109"));
-        assert!(!index.is_anime_imdb("tt9999999"));
+        assert_eq!(group.iter().map(|m| m.anilist_id).collect::<Vec<_>>(), vec![Some(20623), Some(21087), Some(1)]);
+        assert!(index.is_anime_imdb("tt0000109") && !index.is_anime_imdb("tt9999999"));
         assert_eq!(index.find_all_for_tmdb("series", 65844).len(), 2);
         assert_eq!(index.find_all_for_tmdb("movie", 9).len(), 1);
         assert_eq!(index.find_for_season("tt0000109", 2).unwrap().anilist_id, Some(21087));
         assert_eq!(index.find_for_season("tt0000109", 99).unwrap().anilist_id, Some(20623));
     }
 
-    /// Entries in the shape the live file has them: a film's TMDB id is a
-    /// list, a show's a number.
     const LIVE: &str = r#"[
         {"type":"MOVIE","anidb_id":9001,"anilist_id":90001,"imdb_id":["tt0000201"],"kitsu_id":9101,"mal_id":90101,"themoviedb_id":{"movie":[900201]}},
         {"type":"MOVIE","anilist_id":90002,"imdb_id":["tt0000202","tt0000203"],"themoviedb_id":{"movie":[900202,900203]}},
@@ -1634,17 +1584,16 @@ mod tests {
     #[test]
     fn named_like_anizip() {
         let index = Index::parse(LIST.as_bytes()).unwrap();
-        let json = serde_json::to_string(&index.find(&AnimeKey::Anilist(21087)).unwrap()).unwrap();
         assert_eq!(
-            json,
+            serde_json::to_string(&index.find(&AnimeKey::Anilist(21087)).unwrap()).unwrap(),
             r#"{"type":"TV","anilist_id":21087,"mal_id":31240,"imdb_id":"tt0000109","themoviedb_id":65844,"thetvdb_id":305089,"season":{"tvdb":2,"tmdb":2},"episode_offset":{"tvdb":12}}"#
         );
     }
 
     #[tokio::test]
     async fn downloaded_once_then_weekly() {
-        let (url, hits) = serve(LIST).await;
-        let d = dir("weekly");
+        let (url, hits) = serve_list(LIST).await;
+        let d = temp_dir("lists-weekly");
         let lists = AnimeLists::with_url(d.clone(), &url);
         let t0 = SystemTime::now();
         assert!(lists.find_at(&AnimeKey::Anilist(21), t0).await.is_some());
@@ -1652,15 +1601,11 @@ mod tests {
         assert_eq!(hits.load(Ordering::SeqCst), 1);
         assert!(lists.size().await > 0);
 
-        // A restart reads the file.
         let again = AnimeLists::with_url(d.clone(), &url);
         assert!(again.find_at(&AnimeKey::Anilist(21), t0 + Duration::from_secs(60)).await.is_some());
         assert_eq!(hits.load(Ordering::SeqCst), 1);
-
-        // A week on, it is downloaded again.
         again.find_at(&AnimeKey::Anilist(21), t0 + TTL + Duration::from_secs(60)).await;
         assert_eq!(hits.load(Ordering::SeqCst), 2);
-
         again.clear().await;
         assert_eq!(again.size().await, 0);
         let _ = std::fs::remove_dir_all(d);
@@ -1668,21 +1613,19 @@ mod tests {
 
     #[tokio::test]
     async fn old_file_kept_when_download_fails() {
-        let (good, _) = serve(LIST).await;
-        let d = dir("stale");
+        let (good, _) = serve_list(LIST).await;
+        let d = temp_dir("lists-stale");
         let t0 = SystemTime::now();
         AnimeLists::with_url(d.clone(), &good).find_at(&AnimeKey::Anilist(21), t0).await;
 
-        let (bad, hits) = serve("").await;
+        let (bad, hits) = serve_list("").await;
         let lists = AnimeLists::with_url(d.clone(), &bad);
         let later = t0 + TTL + Duration::from_secs(60);
         assert!(lists.find_at(&AnimeKey::Anilist(21), later).await.is_some());
-        // Not retried for an hour.
         assert!(lists.find_at(&AnimeKey::Anilist(21), later + Duration::from_secs(60)).await.is_some());
         assert_eq!(hits.load(Ordering::SeqCst), 1);
         lists.find_at(&AnimeKey::Anilist(21), later + RETRY).await;
         assert_eq!(hits.load(Ordering::SeqCst), 2);
-        // The failed downloads didn't replace the file.
         assert!(AnimeLists::with_url(d.clone(), &bad).find_at(&AnimeKey::Mal(21), t0).await.is_some());
         let _ = std::fs::remove_dir_all(d);
     }
@@ -1718,7 +1661,7 @@ mod tests {
             }
         });
 
-        let d = dir("swr");
+        let d = temp_dir("lists-swr");
         let lists = AnimeLists::with_url(d.clone(), &url);
         let t0 = SystemTime::now();
         assert!(lists.find_at(&AnimeKey::Anilist(21), t0).await.is_some());
@@ -1739,8 +1682,9 @@ mod tests {
 
     #[tokio::test]
     async fn nothing_without_file_or_network() {
-        let (bad, hits) = serve("").await;
-        let lists = Arc::new(AnimeLists::with_url(dir("none"), &bad));
+        let (bad, hits) = serve_list("").await;
+        let dir_path = temp_dir("lists-none");
+        let lists = Arc::new(AnimeLists::with_url(dir_path.clone(), &bad));
         // Concurrent cold-start callers while offline must coalesce into ONE attempt (no thundering herd).
         let (a, b, c, d) = tokio::join!(
             lists.find(&AnimeKey::Anilist(21)),
@@ -1750,6 +1694,7 @@ mod tests {
         );
         assert!(a.is_none() && b.is_none() && c.is_none() && d.is_none());
         assert_eq!(hits.load(Ordering::SeqCst), 1);
+        let _ = std::fs::remove_dir_all(dir_path);
     }
 
     #[tokio::test]
@@ -1794,7 +1739,7 @@ mod tests {
         }
         s.push(']');
         let bytes = s.into_bytes();
-        let d = dir("bench20k");
+        let d = temp_dir("bench20k");
         std::fs::create_dir_all(&d).unwrap();
         let probe = AnimeLists::new(d.clone());
         std::fs::write(probe.path(), &bytes).unwrap();

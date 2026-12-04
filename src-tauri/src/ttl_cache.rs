@@ -50,9 +50,7 @@ impl<K: Eq + Hash + Clone, V: Clone> SingleflightCache<K, V> {
         if !entries.contains_key(&key) && entries.len() >= self.max_entries {
             entries.retain(|_, e| e.expires_at > now);
             if entries.len() >= self.max_entries {
-                if let Some(oldest) =
-                    entries.iter().min_by_key(|(_, e)| e.inserted_at).map(|(k, _)| k.clone())
-                {
+                if let Some(oldest) = entries.iter().min_by_key(|(_, e)| e.inserted_at).map(|(k, _)| k.clone()) {
                     entries.remove(&oldest);
                 }
             }

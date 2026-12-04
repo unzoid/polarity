@@ -1,39 +1,18 @@
 import { useSyncExternalStore } from "react";
+import { createStore } from "../store";
 import type { PageId } from "./pages";
 
 /** The settings overlay: open from anywhere, on a given page, or with none where it was left. */
-type State = { open: boolean; page: PageId | null; embedded: boolean };
-
-let state: State = { open: false, page: null, embedded: false };
-const listeners = new Set<() => void>();
-const emit = () => listeners.forEach((l) => l());
+const store = createStore<{ open: boolean; page: PageId | null; embedded: boolean }>({ open: false, page: null, embedded: false });
 
 export function openSettings(page?: string, opts?: { embedded?: boolean }) {
-  state = { open: true, page: (page as PageId) ?? null, embedded: !!opts?.embedded };
-  emit();
+  store.set({ open: true, page: (page as PageId) ?? null, embedded: !!opts?.embedded });
 }
 
 export function closeSettings() {
-  if (!state.open) return;
-  state = { ...state, open: false, embedded: false };
-  emit();
+  if (store.get().open) store.set((s) => ({ ...s, open: false, embedded: false }));
 }
 
-export const isSettingsOpen = () => state.open;
-
-function subscribeOverlay(l: () => void) {
-  listeners.add(l);
-  return () => {
-    listeners.delete(l);
-  };
-}
-
-const getOverlayState = () => state;
-
-export function useSettingsOverlay() {
-  return useSyncExternalStore(subscribeOverlay, getOverlayState);
-}
-
-export function useSettingsOpen() {
-  return useSyncExternalStore(subscribeOverlay, isSettingsOpen);
-}
+export const isSettingsOpen = () => store.get().open;
+export const useSettingsOverlay = store.use;
+export const useSettingsOpen = () => useSyncExternalStore(store.subscribe, isSettingsOpen);

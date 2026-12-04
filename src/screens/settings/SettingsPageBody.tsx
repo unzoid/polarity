@@ -1,7 +1,7 @@
-import { Suspense } from "react";
-import type { PageId } from "../../lib/settings";
-import type { SectionProps } from "../../components/settings/rows";
+import { Suspense, type ComponentType } from "react";
 import { ManageGate } from "../../components/profileLock/ManageGate";
+import type { SectionProps } from "../../components/settings/rows";
+import type { PageId } from "../../lib/settings";
 import { lazyNamed } from "../../lib/ui";
 import { AnimePage } from "./AnimePage";
 import { AppearancePage } from "./AppearancePage";
@@ -22,100 +22,35 @@ const LazyControllerPage = lazyNamed(() => import("./ControllerPage"), "Controll
 const LazyAboutPage = lazyNamed(() => import("./AboutPage"), "AboutPage");
 const LazyAdvancedPage = lazyNamed(() => import("./AdvancedPage"), "AdvancedPage");
 
+const SECTIONED: Partial<Record<PageId, ComponentType<SectionProps>>> = {
+  playback: PlaybackPage, subtitles: SubtitlesPage, browsing: BrowsingPage, anime: AnimePage,
+};
+const PLAIN: Partial<Record<PageId, ComponentType>> = {
+  sources: SourcesPage, appearance: AppearancePage, notifications: NotificationsPage,
+};
+const LAZY_PAGES = {
+  account: LazyAccountPage,
+  addons: LazyAddonsPage,
+  services: LazyServicesPage,
+  marketplace: LazyMarketplacePage,
+  controls: LazyControlsPage,
+  controller: LazyControllerPage,
+  about: LazyAboutPage,
+  advanced: LazyAdvancedPage,
+} as const;
+
 /** Warms a lazy settings page chunk (e.g. on sidebar hover/focus). */
 export function preloadSettingsPage(page: PageId) {
-  switch (page) {
-    case "account":
-      return void LazyAccountPage.preload().catch(() => {});
-    case "addons":
-      return void LazyAddonsPage.preload().catch(() => {});
-    case "services":
-      return void LazyServicesPage.preload().catch(() => {});
-    case "marketplace":
-      return void LazyMarketplacePage.preload().catch(() => {});
-    case "controls":
-      return void LazyControlsPage.preload().catch(() => {});
-    case "controller":
-      return void LazyControllerPage.preload().catch(() => {});
-    case "about":
-      return void LazyAboutPage.preload().catch(() => {});
-    case "advanced":
-      return void LazyAdvancedPage.preload().catch(() => {});
-    default:
-      return;
-  }
+  const target = LAZY_PAGES[page as keyof typeof LAZY_PAGES];
+  if (target) void target.preload().catch(() => {});
 }
 
-/**
- * One settings page's content, drawn inside the settings overlay. Options sit in cards; everything saves the
- * moment it changes, except typed values (keys, addresses), which save on their own button. A long page
- * (PAGE_SECTIONS) shows its list of sections, or the one section open.
- */
 export function SettingsPageBody({ page, section, openSection }: { page: PageId } & SectionProps) {
-  switch (page) {
-    case "account":
-      return (
-        <ManageGate>
-          <Suspense fallback={null}>
-            <LazyAccountPage />
-          </Suspense>
-        </ManageGate>
-      );
-    case "playback":
-      return <PlaybackPage section={section} openSection={openSection} />;
-    case "sources":
-      return <SourcesPage />;
-    case "subtitles":
-      return <SubtitlesPage section={section} openSection={openSection} />;
-    case "appearance":
-      return <AppearancePage />;
-    case "browsing":
-      return <BrowsingPage section={section} openSection={openSection} />;
-    case "anime":
-      return <AnimePage section={section} openSection={openSection} />;
-    case "notifications":
-      return <NotificationsPage />;
-    case "advanced":
-      return (
-        <Suspense fallback={null}>
-          <LazyAdvancedPage />
-        </Suspense>
-      );
-    case "controls":
-      return (
-        <Suspense fallback={null}>
-          <LazyControlsPage />
-        </Suspense>
-      );
-    case "controller":
-      return (
-        <Suspense fallback={null}>
-          <LazyControllerPage />
-        </Suspense>
-      );
-    case "marketplace":
-      return (
-        <Suspense fallback={null}>
-          <LazyMarketplacePage />
-        </Suspense>
-      );
-    case "addons":
-      return (
-        <Suspense fallback={null}>
-          <LazyAddonsPage />
-        </Suspense>
-      );
-    case "services":
-      return (
-        <Suspense fallback={null}>
-          <LazyServicesPage />
-        </Suspense>
-      );
-    case "about":
-      return (
-        <Suspense fallback={null}>
-          <LazyAboutPage />
-        </Suspense>
-      );
-  }
+  if (page === "account") return <ManageGate><Suspense fallback={null}><LazyAccountPage /></Suspense></ManageGate>;
+  const Sectioned = SECTIONED[page];
+  if (Sectioned) return <Sectioned section={section} openSection={openSection} />;
+  const Plain = PLAIN[page];
+  if (Plain) return <Plain />;
+  const Lazy = LAZY_PAGES[page as keyof typeof LAZY_PAGES];
+  return <Suspense fallback={null}><Lazy /></Suspense>;
 }

@@ -2,13 +2,10 @@ import { call } from "../platform/bridge";
 import { onMobileData } from "../platform/device";
 import { getPrefs } from "../settings/prefs";
 import type { MetaPreview, Video } from "../types";
+import { sleep } from "./_shared";
 import { autoHold, episodeClosed, episodeWatched, type AutoDeps } from "./autoDownloads";
 import { runBatch } from "./batchDownloads";
 import { batchDeps, removeDownload, type Download, type DownloadsStorage } from "./downloads";
-
-/** Keep the next episodes downloaded (autoDownloads.ts) with the app's prefs, sources and downloads. */
-
-const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
 
 const deps: AutoDeps = {
   settings: () => ({ keep: getPrefs().autoDownloadNext, removeWatched: getPrefs().autoDownloadRemoveWatched }),
@@ -22,12 +19,5 @@ const deps: AutoDeps = {
   sleep,
 };
 
-/** The player saw `videoId` of `item` watched to the end (useProgressSaver). */
-export function keepNextDownloaded(item: MetaPreview, videos: Video[], videoId: string) {
-  void episodeWatched(item, videos, videoId, deps);
-}
-
-/** The player closed `videoId` or moved on from it. */
-export function watchedEpisodeClosed(videoId: string) {
-  void episodeClosed(videoId, deps);
-}
+export const keepNextDownloaded = (item: MetaPreview, videos: Video[], videoId: string) => void episodeWatched(item, videos, videoId, deps);
+export const watchedEpisodeClosed = (videoId: string) => void episodeClosed(videoId, deps);

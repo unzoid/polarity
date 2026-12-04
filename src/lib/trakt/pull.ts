@@ -1,133 +1,87 @@
 import { storeLocal } from "../errors";
-import { isRecord, listOf, str, storedJson } from "../parse";
+import { isRecord, listOf, num, str, storedJson } from "../parse";
+import { collectSeasonEpisodes, createRatingsStore, IMDB_RE, latestIso, mergeLibraryItem, paginate, readTs, selectImportPlan, spaceKey, timeMoved, validRating10, watchedProgress, type ImportChoice, type PullResult, type ServiceRatings, type StorageSlice } from "../syncCore/sync";
 import type { LibraryItem, Progress } from "../types";
 import { trakt, type TraktCaller } from "./api";
-import { readTraktItem, videoIdOf, type TraktRef } from "./items";
-import type { TraktLink } from "./link";
-import { pullRatings, traktRatings } from "./ratings";
+import { readTraktItem, videoIdOf } from "./items";
+import type { TraktLink } from "./linking";
+import { pendingTraktOps } from "./queue";
 
-/**
- * What changed on Trakt since this device last looked (#85): Trakt's `last_activities` first, one
- * cheap read, and only what moved after it. Films and episodes watched there come into Polarity's
- * progress as watched; with the watchlist switch on, titles put on the watchlist there come into
- * the library. Both go through the library import (api.importLibrary), which only adds: what
- * Polarity has already, or newer, stays, and nothing goes back to Trakt.
- *
- * The first look after linking only notes where Trakt is: what was there before is the import's.
- * What Trakt removes (a play taken off its history, a title off its watchlist) isn't followed.
- * Film and show ratings are read whole whenever they moved, the first look too (ratings.ts).
- */
-export interface TraktSeen {
-  /** Trakt's own times (ISO) of the last watched mark and the last watchlist change. */
-  watched: string;
-  watchlist: string;
-  /** The last film or show rating. */
-  rated: string;
+export type { PullResult };
+export interface TraktSeen { watched: string; watchlist: string; rated: string }
+export interface PullDeps { storage: StorageSlice; get: (path: string, caller: TraktCaller) => Promise<unknown>; importLibrary: (library: LibraryItem[], progress: Progress[]) => Promise<unknown> }
+export type TraktRatings = ServiceRatings;
+export const validRating = validRating10;
+export interface TraktImportPreview { library: LibraryItem[]; progress: Progress[]; listedFilms: number; listedShows: number; watchedFilms: number; watchedEpisodes: number; unlinked: number }
+export type TraktImportChoice = ImportChoice;
+export interface TraktImportDeps { get: (path: string, caller: TraktCaller) => Promise<unknown> }
+
+export const traktSeenKey = spaceKey("polar.trakt.seen");
+const traktGet = (path: string, caller: TraktCaller) => trakt("GET", path, undefined, caller);
+export const realPullDeps = (importLibrary: PullDeps["importLibrary"]): PullDeps => ({ storage: localStorage, get: traktGet, importLibrary });
+export const realTraktImportDeps = (): TraktImportDeps => ({ get: traktGet });
+
+const ratingStore = createRatingsStore("trakt", IMDB_RE);
+export const { key: traktRatingsKey, read: readRatings, get: traktRatings, onChange: onTraktRatings, keep: keepTraktRating, forget: forgetTraktRatings } = ratingStore;
+
+export function ratingRow(v: unknown): [string, number] | undefined {
+  if (!isRecord(v)) return undefined;
+  const ref = readTraktItem(v), rating = num(v.rating);
+  return !ref || ref.kind === "episode" || !validRating(rating) ? undefined : [ref.imdb, rating];
 }
 
-export const traktSeenKey = (space: string | null) => `polar.trakt.seen.${space ?? "local"}`;
+export async function pullRatings(space: string | null, caller: TraktCaller, get: (path: string, caller: TraktCaller) => Promise<unknown>, storage: StorageSlice) {
+  const ratings: TraktRatings = {};
+  for (const kind of ["movies", "shows"]) for (const row of listOf(await get(`/sync/ratings/${kind}`, caller), ratingRow)) ratings[row[0]] = row[1];
+  return ratingStore.commit(space, storage, ratings, pendingTraktOps(space, storage), (op) => (op.ref.kind === "episode" ? undefined : op.ref.imdb));
+}
 
-/** At most this many history pages of 100 a look; anything older is the import's. */
-const HISTORY_PAGES = 5;
-
-const later = (a: string | undefined, b: string | undefined) => ((Date.parse(a ?? "") || 0) >= (Date.parse(b ?? "") || 0) ? (a ?? "") : (b ?? ""));
-
-/** The two times Polarity follows, from a `/sync/last_activities` answer. */
 export function readActivities(v: unknown): TraktSeen | undefined {
   if (!isRecord(v)) return undefined;
-  const at = (kind: string, field: string) => {
-    const k = v[kind];
-    return isRecord(k) ? str(k[field]) : undefined;
-  };
-  const watched = later(at("movies", "watched_at"), at("episodes", "watched_at"));
-  const watchlist = later(later(at("movies", "watchlisted_at"), at("shows", "watchlisted_at")), at("episodes", "watchlisted_at"));
-  const rated = later(at("movies", "rated_at"), at("shows", "rated_at"));
-  if (!watched && !watchlist && !rated && !str(v.all)) return undefined;
-  return { watched, watchlist, rated };
+  const at = (kind: string, field: string) => (isRecord(v[kind]) ? str((v[kind] as Record<string, unknown>)[field]) : undefined);
+  const watched = latestIso([at("movies", "watched_at"), at("episodes", "watched_at")]);
+  const watchlist = latestIso([at("movies", "watchlisted_at"), at("shows", "watchlisted_at"), at("episodes", "watchlisted_at")]);
+  const rated = latestIso([at("movies", "rated_at"), at("shows", "rated_at")]);
+  return !watched && !watchlist && !rated && !str(v.all) ? undefined : { watched, watchlist, rated };
 }
 
-export function readSeen(v: unknown): TraktSeen | undefined {
-  if (!isRecord(v)) return undefined;
-  return { watched: str(v.watched) ?? "", watchlist: str(v.watchlist) ?? "", rated: str(v.rated) ?? "" };
-}
+export const readSeen = (v: unknown): TraktSeen | undefined => isRecord(v) ? { watched: str(v.watched) ?? "", watchlist: str(v.watchlist) ?? "", rated: str(v.rated) ?? "" } : undefined;
+const nameOf = (v: Record<string, unknown>, kind: "movie" | "show") => (isRecord(v[kind]) ? str((v[kind] as Record<string, unknown>).title) : undefined);
 
-const moved = (now: string, before: string) => (Date.parse(now) || 0) > (Date.parse(before) || 0);
-
-const nameOf = (v: Record<string, unknown>, kind: "movie" | "show") => {
-  const o = v[kind];
-  return isRecord(o) ? str(o.title) : undefined;
-};
-
-/** A history item as a watched Polarity video; `undefined` without an IMDb id or a time. */
 export function historyRow(v: unknown): Progress | undefined {
   if (!isRecord(v)) return undefined;
-  const ref = readTraktItem(v);
-  const at = Date.parse(str(v.watched_at) ?? "");
+  const ref = readTraktItem(v), at = readTs(v.watched_at);
   if (!ref || ref.kind === "show" || !Number.isFinite(at)) return undefined;
-  const base = { metaId: ref.imdb, videoId: videoIdOf(ref), position: 1, duration: 1, updatedAt: at };
-  if (ref.kind === "movie") return { ...base, type: "movie", name: nameOf(v, "movie") ?? ref.imdb };
-  const episode = isRecord(v.episode) ? v.episode : {};
-  return { ...base, type: "series", name: nameOf(v, "show") ?? ref.imdb, season: ref.season, episode: ref.number, episodeTitle: str(episode.title) };
+  if (ref.kind === "movie") return watchedProgress(ref.imdb, videoIdOf(ref), "movie", nameOf(v, "movie") ?? ref.imdb, at);
+  return watchedProgress(ref.imdb, videoIdOf(ref), "series", nameOf(v, "show") ?? ref.imdb, at, { season: ref.season, episode: ref.number, episodeTitle: isRecord(v.episode) ? str(v.episode.title) : undefined });
 }
 
-/** A watchlist item as a library item; episodes and seasons on the watchlist stand for their show. */
 export function watchlistItem(v: unknown): LibraryItem | undefined {
   if (!isRecord(v)) return undefined;
-  const type = str(v.type);
-  const listed = Date.parse(str(v.listed_at) ?? "");
+  const type = str(v.type), listed = readTs(v.listed_at);
   if (!Number.isFinite(listed)) return undefined;
-  let ref: TraktRef | undefined;
-  if (type === "season" || type === "episode") ref = readTraktItem({ type: "show", show: v.show });
-  else ref = readTraktItem(v);
+  const ref = type === "season" || type === "episode" ? readTraktItem({ type: "show", show: v.show }) : readTraktItem(v);
   if (!ref) return undefined;
-  if (ref.kind === "movie") return { id: ref.imdb, type: "movie", name: nameOf(v, "movie") ?? ref.imdb, addedAt: listed };
-  return { id: ref.imdb, type: "series", name: nameOf(v, "show") ?? ref.imdb, addedAt: listed };
+  const isMovie = ref.kind === "movie";
+  return { id: ref.imdb, type: isMovie ? "movie" : "series", name: nameOf(v, isMovie ? "movie" : "show") ?? ref.imdb, addedAt: listed };
 }
 
-export interface PullDeps {
-  storage: Pick<Storage, "getItem" | "setItem" | "removeItem">;
-  get: (path: string, caller: TraktCaller) => Promise<unknown>;
-  /** api.importLibrary, then whatever shows the library and progress again. */
-  importLibrary: (library: LibraryItem[], progress: Progress[]) => Promise<unknown>;
-}
-
-export const realPullDeps = (importLibrary: PullDeps["importLibrary"]): PullDeps => ({
-  storage: localStorage,
-  get: (path, caller) => trakt("GET", path, undefined, caller),
-  importLibrary,
-});
-
-export interface PullResult {
-  /** Watched videos and library titles handed to the import. */
-  watched: number;
-  listed: number;
-}
-
-/** Looks at what changed on Trakt for the profile and brings it in; `null` on the first look, which only notes where Trakt is. */
 export async function pullTrakt(space: string | null, link: TraktLink, deps: PullDeps): Promise<PullResult | null> {
-  const caller = { token: link.token };
-  const now = readActivities(await deps.get("/sync/last_activities", caller));
+  const caller = { token: link.token }, now = readActivities(await deps.get("/sync/last_activities", caller));
   if (!now) return { watched: 0, listed: 0 };
   const seen = readSeen(storedJson(deps.storage, traktSeenKey(space)));
   const keep = (s: TraktSeen) => storeLocal(traktSeenKey(space), JSON.stringify(s), deps.storage);
-  if (!seen || !traktRatings(space, deps.storage) || moved(now.rated, seen.rated)) await pullRatings(space, caller, deps.get, deps.storage);
-  if (!seen) {
-    keep(now);
-    return null;
-  }
-  const progress: Progress[] = [];
+  if (!seen || !traktRatings(space, deps.storage) || timeMoved(now.rated, seen.rated)) await pullRatings(space, caller, deps.get, deps.storage);
+  if (!seen) return (keep(now), null);
+  const progress = timeMoved(now.watched, seen.watched) && seen.watched
+    ? await paginate(5, async (page) => {
+        const items = await deps.get(`/sync/history?start_at=${encodeURIComponent(seen.watched)}&page=${page}&limit=100`, caller);
+        return { items: listOf(items, historyRow), more: Array.isArray(items) && items.length >= 100 };
+      })
+    : [];
   const library: LibraryItem[] = [];
-  if (moved(now.watched, seen.watched) && seen.watched) {
-    for (let page = 1; page <= HISTORY_PAGES; page++) {
-      const items = await deps.get(`/sync/history?start_at=${encodeURIComponent(seen.watched)}&page=${page}&limit=100`, caller);
-      const rows = listOf(items, historyRow);
-      progress.push(...rows);
-      if (!Array.isArray(items) || items.length < 100) break;
-    }
-  }
-  if (link.watchlist && moved(now.watchlist, seen.watchlist)) {
-    const since = Date.parse(seen.watchlist) || 0;
-    const items = await deps.get("/sync/watchlist?sort_by=added&sort_how=desc&limit=100&page=1", caller);
+  if (link.watchlist && timeMoved(now.watchlist, seen.watchlist)) {
+    const since = Date.parse(seen.watchlist) || 0, items = await deps.get("/sync/watchlist?sort_by=added&sort_how=desc&limit=100&page=1", caller);
     for (const item of listOf(items, watchlistItem)) if (item.addedAt > since && !library.some((l) => l.id === item.id)) library.push(item);
   }
   if (progress.length || library.length) await deps.importLibrary(library, progress);
@@ -135,7 +89,38 @@ export async function pullTrakt(space: string | null, link: TraktLink, deps: Pul
   return { watched: progress.length, listed: library.length };
 }
 
-/** Forgets where Trakt was for the profile (unlinking). */
-export function forgetTraktSeen(space: string | null, storage: Pick<Storage, "removeItem"> = localStorage) {
-  storage.removeItem(traktSeenKey(space));
+export const forgetTraktSeen = (space: string | null, storage: Pick<Storage, "removeItem"> = localStorage) => storage.removeItem(traktSeenKey(space));
+
+const imdbOf = (o: unknown) => readTraktItem({ type: "movie", movie: o })?.imdb;
+const counted = (items: unknown) => (Array.isArray(items) ? items.length : 0);
+
+export function watchedFilm(v: unknown): Progress | undefined {
+  if (!isRecord(v)) return undefined;
+  const imdb = imdbOf(v.movie), at = readTs(v.last_watched_at);
+  return imdb && Number.isFinite(at) ? watchedProgress(imdb, imdb, "movie", nameOf(v, "movie") || imdb, at) : undefined;
 }
+
+export function watchedEpisodes(v: unknown): Progress[] {
+  if (!isRecord(v)) return [];
+  const imdb = imdbOf(v.show);
+  return imdb ? collectSeasonEpisodes(v.seasons, { id: imdb, name: nameOf(v, "show") || imdb, tsKey: "last_watched_at", fallbackTs: readTs(v.last_watched_at), minSeason: 0 }) : [];
+}
+
+export async function readTraktImport(token: string, deps: TraktImportDeps = realTraktImportDeps()): Promise<TraktImportPreview> {
+  const caller: TraktCaller = { token }, library = new Map<string, LibraryItem>();
+  let unlinked = 0;
+  await paginate(50, async (page) => {
+    const items = await deps.get(`/sync/watchlist?sort_by=added&sort_how=asc&page=${page}&limit=100`, caller);
+    const listed = listOf(items, watchlistItem);
+    unlinked += counted(items) - listed.length;
+    for (const item of listed) mergeLibraryItem(library, item, true);
+    return { items: [], more: counted(items) >= 100 };
+  });
+  const [films, shows] = [await deps.get("/sync/watched/movies", caller), await deps.get("/sync/watched/shows", caller)];
+  const filmRows = listOf(films, watchedFilm), showList: unknown[] = Array.isArray(shows) ? shows : [];
+  unlinked += counted(films) - filmRows.length + showList.filter((s) => !isRecord(s) || !imdbOf(s.show)).length;
+  const progress = [...filmRows, ...showList.flatMap(watchedEpisodes)];
+  const items = [...library.values()], listedFilms = items.filter((i) => i.type === "movie").length;
+  return { library: items, progress, listedFilms, listedShows: items.length - listedFilms, watchedFilms: filmRows.length, watchedEpisodes: progress.length - filmRows.length, unlinked };
+}
+export const planTraktImport = selectImportPlan;

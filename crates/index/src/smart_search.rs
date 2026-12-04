@@ -331,6 +331,7 @@ pub(crate) fn genres_from_mask(mask: u32) -> Vec<String> {
 }
 
 /// Loaded in-memory `PSRC` index (auto-detects `v2` and legacy `v1`).
+#[allow(clippy::large_enum_variant)]
 pub enum SmartSearchIndex {
     V2(IndexV2),
     V1(IndexV1),
@@ -479,12 +480,7 @@ impl SmartSearch {
             cache_dir,
             http,
             remote_url,
-            state: Arc::new(RwLock::new(State {
-                index: None,
-                loaded_path: None,
-                loaded_from: None,
-                failed_at: None,
-            })),
+            state: Arc::new(RwLock::new(State { index: None, loaded_path: None, loaded_from: None, failed_at: None })),
             download_lock: Arc::new(Mutex::new(())),
         }
     }
@@ -651,7 +647,12 @@ impl SmartSearch {
         match self.download_bundle(url, &path).await {
             Ok(idx) => {
                 let arc = Arc::new(idx);
-                tracing::info!("smart search index v{} downloaded ({} titles) to {}", arc.version(), arc.len(), path.display());
+                tracing::info!(
+                    "smart search index v{} downloaded ({} titles) to {}",
+                    arc.version(),
+                    arc.len(),
+                    path.display()
+                );
                 let mtime = tokio::fs::metadata(&path).await.ok().and_then(|m| m.modified().ok());
                 let mut st = self.state.write().await;
                 st.index = Some(Arc::clone(&arc));
@@ -765,19 +766,98 @@ mod tests {
             meta_raw.extend_from_slice(t.as_bytes());
         }
 
-        let docs: [(&str, &str, &str, u32, u16, u16, [u8; 2], u8, u8, u8, u8, [u16; 3]); 6] = [
+        type TestDoc<'a> = (&'a str, &'a str, &'a str, u32, u16, u16, [u8; 2], u8, u8, u8, u8, [u16; 3]);
+        let docs: [TestDoc<'_>; 6] = [
             // 0: Inception-like sci-fi dream heist (movie, PG-13=3)
-            ("tt0000001", "Dream Vault", "Le Coffre", (1 << 14) | (1 << 0), 2010, 148, *b"US", 0, (3 << 2) | 1, 240, 245, [0, 0xFFFF, 0xFFFF]),
+            (
+                "tt0000001",
+                "Dream Vault",
+                "Le Coffre",
+                (1 << 14) | (1 << 0),
+                2010,
+                148,
+                *b"US",
+                0,
+                (3 << 2) | 1,
+                240,
+                245,
+                [0, 0xFFFF, 0xFFFF],
+            ),
             // 1: Funnier dream/time-loop comedy (movie, PG-13=3)
-            ("tt0000002", "Looping Laughs", "", (1 << 14) | (1 << 3), 2022, 102, *b"US", 0, (3 << 2) | 1, 230, 210, [2, 0xFFFF, 0xFFFF]),
+            (
+                "tt0000002",
+                "Looping Laughs",
+                "",
+                (1 << 14) | (1 << 3),
+                2022,
+                102,
+                *b"US",
+                0,
+                (3 << 2) | 1,
+                230,
+                210,
+                [2, 0xFFFF, 0xFFFF],
+            ),
             // 2: Cozy holiday movie (G=1)
-            ("tt0000003", "Holiday Hearth", "", (1 << 3) | (1 << 7), 1990, 98, *b"US", 0, (1 << 2) | 1, 215, 225, [1, 0xFFFF, 0xFFFF]),
+            (
+                "tt0000003",
+                "Holiday Hearth",
+                "",
+                (1 << 3) | (1 << 7),
+                1990,
+                98,
+                *b"US",
+                0,
+                (1 << 2) | 1,
+                215,
+                225,
+                [1, 0xFFFF, 0xFFFF],
+            ),
             // 3: Scary holiday slasher (R=4)
-            ("tt0000004", "Midnight Holiday Slasher", "", 1 << 10, 2024, 95, *b"US", 0, (4 << 2) | 1, 150, 175, [0xFFFF; 3]),
+            (
+                "tt0000004",
+                "Midnight Holiday Slasher",
+                "",
+                1 << 10,
+                2024,
+                95,
+                *b"US",
+                0,
+                (4 << 2) | 1,
+                150,
+                175,
+                [0xFFFF; 3],
+            ),
             // 4: Anime film (media_type=2, IS_MOVIE=1, PG=2)
-            ("tt0000005", "Amélie Spirit Bath", "Spirited Romaji", (1 << 2) | (1 << 8), 2001, 125, *b"JP", 2, (2 << 2) | 1, 248, 240, [0xFFFF; 3]),
+            (
+                "tt0000005",
+                "Amélie Spirit Bath",
+                "Spirited Romaji",
+                (1 << 2) | (1 << 8),
+                2001,
+                125,
+                *b"JP",
+                2,
+                (2 << 2) | 1,
+                248,
+                240,
+                [0xFFFF; 3],
+            ),
             // 5: Spider-Man hyphenated title collision test + Korean revenge (R=4)
-            ("tt0000006", "Spider-Man: Seoul", "Oldboy Alt", (1 << 15) | (1 << 4), 2003, 120, *b"KR", 0, (4 << 2) | 1, 235, 220, [3, 0xFFFF, 0xFFFF]),
+            (
+                "tt0000006",
+                "Spider-Man: Seoul",
+                "Oldboy Alt",
+                (1 << 15) | (1 << 4),
+                2003,
+                120,
+                *b"KR",
+                0,
+                (4 << 2) | 1,
+                235,
+                220,
+                [3, 0xFFFF, 0xFFFF],
+            ),
         ];
 
         let mut pool = Vec::new();
@@ -1075,7 +1155,7 @@ mod tests {
             }
             write_linear(&mut qenc_raw, ffn, h); // w1
             write_linear(&mut qenc_raw, h, ffn); // w2
-            // final_ln
+                                                 // final_ln
             for _ in 0..h {
                 qenc_raw.extend_from_slice(&1.0f32.to_le_bytes());
             }

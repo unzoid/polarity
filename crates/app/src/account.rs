@@ -11,7 +11,6 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, RwLock};
-use std::time::{SystemTime, UNIX_EPOCH};
 
 use futures::future::join_all;
 use futures::stream::{self, StreamExt};
@@ -149,51 +148,54 @@ impl AccountState {
         Ok(())
     }
 
+    fn private_key(space: &str) -> String {
+        format!("{PRIVATE_KEY_PREFIX}{space}")
+    }
+
     fn read_private(&self, space: &str) -> ProfilePrivate {
         if let Some(cached) = self.private_cache.locked().get(space).cloned() {
             return cached;
         }
-        let key = format!("{PRIVATE_KEY_PREFIX}{space}");
-        let loaded = load_keychain_json::<ProfilePrivate>(&self.secrets, &key).unwrap_or_default();
+        let loaded = load_keychain_json::<ProfilePrivate>(&self.secrets, &Self::private_key(space)).unwrap_or_default();
         self.private_cache.locked().insert(space.to_owned(), loaded.clone());
         loaded
     }
 
     fn write_private(&self, space: &str, private: &ProfilePrivate) -> Result<(), AppError> {
-        let key = format!("{PRIVATE_KEY_PREFIX}{space}");
-        save_keychain_json(&self.secrets, &key, private)?;
+        save_keychain_json(&self.secrets, &Self::private_key(space), private)?;
         self.private_cache.locked().insert(space.to_owned(), private.clone());
         Ok(())
     }
 
     fn delete_private(&self, space: &str) {
-        let key = format!("{PRIVATE_KEY_PREFIX}{space}");
-        let _ = self.secrets.delete(&key);
+        let _ = self.secrets.delete(&Self::private_key(space));
         self.private_cache.locked().remove(space);
+    }
+
+    pub(crate) async fn authed(&self) -> Result<(Arc<SupabaseClient>, String), AppError> {
+        Ok((self.client()?, self.valid_access_token().await?))
     }
 
     pub(crate) async fn valid_access_token(&self) -> Result<String, AppError> {
         let client = self.client()?;
-        let now_sec = SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
+        let now_sec = now() / 1000;
         {
-            let current = self
-                .session
-                .locked()
-                .clone()
-                .ok_or_else(|| map_account_error(AccountError::Unauthorized("Sign in to sync your account.".into())))?;
+            let current =
+                self.session.locked().clone().ok_or_else(|| {
+                    map_account_error(AccountError::Unauthorized("Sign in to sync your account.".into()))
+                })?;
             if !current.needs_refresh(now_sec) {
                 return Ok(current.access_token);
             }
         }
         // Singleflight token refresh so concurrent callers never race on single-use refresh tokens.
         let _refresh_guard = self.refresh_lock.lock().await;
-        let now_sec = SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
         let current = self
             .session
             .locked()
             .clone()
             .ok_or_else(|| map_account_error(AccountError::Unauthorized("Sign in to sync your account.".into())))?;
-        if !current.needs_refresh(now_sec) {
+        if !current.needs_refresh(now() / 1000) {
             return Ok(current.access_token);
         }
         let refreshed = client.refresh_session(&current.refresh_token).await.map_err(map_account_error)?;
@@ -221,19 +223,7 @@ fn map_account_error(e: AccountError) -> AppError {
     match e {
         AccountError::Network(m) => AppError::Network(m),
         AccountError::NotConfigured | AccountError::NotSetUp(_) => AppError::Unsupported(e.to_string()),
-        AccountError::InvalidEmail(m)
-        | AccountError::InvalidCode(m)
-        | AccountError::CaptchaNeeded(m)
-        | AccountError::RateLimited(m)
-        | AccountError::EmailTaken(m)
-        | AccountError::ProfileLimit(m)
-        | AccountError::LibraryLimit(m)
-        | AccountError::ProgressLimit(m)
-        | AccountError::AnimeLinksLimit(m)
-        | AccountError::PlaylistLimit(m)
-        | AccountError::SettingsTooLarge(m)
-        | AccountError::Unauthorized(m)
-        | AccountError::Unknown(m) => AppError::Invalid(m),
+        _ => AppError::Invalid(e.to_string()),
     }
 }
 
@@ -275,22 +265,19 @@ impl AppCore {
 
     /// Sends a 6-digit email OTP code via Supabase Auth.
     pub async fn account_send_code(&self, email: &str, captcha_token: Option<&str>) -> Result<(), AppError> {
-        let client = self.account.client()?;
-        client.send_otp(email, captcha_token).await.map_err(map_account_error)
+        self.account.client()?.send_otp(email, captcha_token).await.map_err(map_account_error)
     }
 
     /// Verifies the 6-digit email OTP code, persists the session in Keychain, loads profiles,
     /// activates a profile when available, and returns the updated [`AccountStatus`].
     pub async fn account_verify_code(&self, email: &str, code: &str) -> Result<AccountStatus, AppError> {
-        let client = self.account.client()?;
-        let session = client.verify_otp(email, code).await.map_err(map_account_error)?;
+        let session = self.account.client()?.verify_otp(email, code).await.map_err(map_account_error)?;
         self.finish_sign_in(session).await
     }
 
     /// Starts a TV / device-code sign-in request so another signed-in device can approve this one.
     pub async fn account_tv_start(&self, device_label: &str) -> Result<TvSignInRequest, AppError> {
-        let client = self.account.client()?;
-        client.tv_start(device_label).await.map_err(map_account_error)
+        self.account.client()?.tv_start(device_label).await.map_err(map_account_error)
     }
 
     /// Polls a pending device-code sign-in request and signs in automatically once approved.
@@ -302,23 +289,20 @@ impl AppCore {
             TvClaim::Expired => Ok(TvClaimOutcome::Expired),
             TvClaim::Approved { token_hash } => {
                 let session = client.verify_magiclink(&token_hash).await.map_err(map_account_error)?;
-                let status = self.finish_sign_in(session).await?;
-                Ok(TvClaimOutcome::Approved(status))
+                Ok(TvClaimOutcome::Approved(self.finish_sign_in(session).await?))
             }
         }
     }
 
     /// Looks up what device is waiting on an 8-character TV sign-in code.
     pub async fn account_tv_look(&self, code: &str) -> Result<String, AppError> {
-        let client = self.account.client()?;
-        let token = self.account.valid_access_token().await?;
+        let (client, token) = self.account.authed().await?;
         client.tv_look(&token, code).await.map_err(map_account_error)
     }
 
     /// Approves or denies a TV sign-in code from this signed-in device.
     pub async fn account_tv_answer(&self, code: &str, approve: bool) -> Result<(), AppError> {
-        let client = self.account.client()?;
-        let token = self.account.valid_access_token().await?;
+        let (client, token) = self.account.authed().await?;
         client.tv_answer(&token, code, approve).await.map_err(map_account_error)
     }
 
@@ -336,16 +320,13 @@ impl AppCore {
 
     /// Fetches the account's profiles from Supabase and updates the local cache.
     pub async fn account_refresh_profiles(&self) -> Result<Vec<Profile>, AppError> {
-        let client = self.account.client()?;
-        let token = self.account.valid_access_token().await?;
+        let (client, token) = self.account.authed().await?;
         let profiles = client.list_profiles(&token).await.map_err(map_account_error)?;
         {
             let mut cache = self.account.cache.locked();
             cache.profiles = profiles.clone();
-            if let Some(active) = &cache.active_profile_id {
-                if !profiles.iter().any(|p| &p.id == active) {
-                    cache.active_profile_id = None;
-                }
+            if cache.active_profile_id.as_ref().is_some_and(|a| !profiles.iter().any(|p| &p.id == a)) {
+                cache.active_profile_id = None;
             }
         }
         self.account.save_cache()?;
@@ -359,8 +340,7 @@ impl AppCore {
         if trimmed.is_empty() || trimmed.chars().count() > 40 {
             return Err(AppError::Invalid("Profile name must be 1 to 40 characters.".into()));
         }
-        let client = self.account.client()?;
-        let token = self.account.valid_access_token().await?;
+        let (client, token) = self.account.authed().await?;
         let (position, chosen_avatar) = {
             let cache = self.account.cache.locked();
             let pos = cache.profiles.iter().map(|p| p.position + 1).max().unwrap_or(0);
@@ -373,10 +353,7 @@ impl AppCore {
         };
         let created =
             client.create_profile(&token, trimmed, &chosen_avatar, position).await.map_err(map_account_error)?;
-        {
-            let mut cache = self.account.cache.locked();
-            cache.profiles.push(created.clone());
-        }
+        self.account.cache.locked().profiles.push(created.clone());
         self.account.save_cache()?;
         self.events.emit(AppEvent::AccountChanged);
         Ok(created)
@@ -389,18 +366,39 @@ impl AppCore {
         name: Option<&str>,
         avatar: Option<&str>,
     ) -> Result<Profile, AppError> {
-        let client = self.account.client()?;
-        let token = self.account.valid_access_token().await?;
+        let (client, token) = self.account.authed().await?;
         let updated = client.update_profile(&token, profile_id, name, avatar).await.map_err(map_account_error)?;
+        self.replace_cached_profile(&updated)?;
+        Ok(updated)
+    }
+
+    fn replace_cached_profile(&self, updated: &Profile) -> Result<(), AppError> {
         {
             let mut cache = self.account.cache.locked();
-            if let Some(slot) = cache.profiles.iter_mut().find(|p| p.id == profile_id) {
+            if let Some(slot) = cache.profiles.iter_mut().find(|p| p.id == updated.id) {
                 *slot = updated.clone();
+            } else {
+                cache.profiles.push(updated.clone());
             }
         }
         self.account.save_cache()?;
         self.events.emit(AppEvent::AccountChanged);
-        Ok(updated)
+        Ok(())
+    }
+
+    fn emit_space_events(&self) {
+        for ev in
+            [AppEvent::AccountChanged, AppEvent::LibraryChanged, AppEvent::SettingsChanged, AppEvent::AddonsChanged]
+        {
+            self.events.emit(ev);
+        }
+    }
+
+    async fn restore_saved_settings(&self, space: &str) {
+        let priv_state = self.account.read_private(space);
+        if let Some(saved) = self.load_saved_doc_with_private(space, &priv_state) {
+            let _ = self.apply_settings_doc(&saved.doc).await;
+        }
     }
 
     /// Looks up a cached profile's PIN hash without touching Keychain.
@@ -445,7 +443,7 @@ impl AppCore {
         viewing_limit: Option<u8>,
         hide_unrated: bool,
     ) -> Result<Profile, AppError> {
-        let client = self.account.client()?;
+        let _ = self.account.client()?;
         let pin_hash = match pin_change {
             None => None,
             Some(None) => Some(None),
@@ -467,25 +465,15 @@ impl AppCore {
             viewing_limit: Some(normalized_limit),
             hide_unrated: Some(normalized_limit.is_some() && hide_unrated),
         };
-        let token = self.account.valid_access_token().await?;
+        let (client, token) = self.account.authed().await?;
         let updated = client.update_profile_lock(&token, profile_id, &patch).await.map_err(map_account_error)?;
-        {
-            let mut cache = self.account.cache.locked();
-            if let Some(slot) = cache.profiles.iter_mut().find(|p| p.id == profile_id) {
-                *slot = updated.clone();
-            } else {
-                cache.profiles.push(updated.clone());
-            }
-        }
-        self.account.save_cache()?;
-        self.events.emit(AppEvent::AccountChanged);
+        self.replace_cached_profile(&updated)?;
         Ok(updated)
     }
 
     /// Deletes a profile from the account and removes its local cached space.
     pub async fn account_delete_profile(&self, profile_id: &str) -> Result<AccountStatus, AppError> {
-        let client = self.account.client()?;
-        let token = self.account.valid_access_token().await?;
+        let (client, token) = self.account.authed().await?;
         client.delete_profile(&token, profile_id).await.map_err(map_account_error)?;
 
         let next_active = {
@@ -565,20 +553,10 @@ impl AppCore {
 
         // Restore cached settings/secrets for this profile when switching from another owner.
         if prev_owner != profile_id {
-            let saved = self.account.cache.locked().saved_settings.get(profile_id).cloned();
-            if let Some(mut saved_state) = saved {
-                let private = self.account.read_private(profile_id);
-                if let Some(sec) = private.secrets {
-                    saved_state.doc.secrets = Some(sec);
-                }
-                let _ = self.apply_settings_doc(&saved_state.doc).await;
-            }
+            self.restore_saved_settings(profile_id).await;
         }
 
-        self.events.emit(AppEvent::AccountChanged);
-        self.events.emit(AppEvent::LibraryChanged);
-        self.events.emit(AppEvent::SettingsChanged);
-        self.events.emit(AppEvent::AddonsChanged);
+        self.emit_space_events();
         Ok(self.account_status())
     }
 
@@ -604,14 +582,7 @@ impl AppCore {
         self.account.set_session(None)?;
 
         // Restore guest ("local") settings & add-ons kept aside before signing in.
-        let local_saved = self.account.cache.locked().saved_settings.get(LOCAL_SPACE).cloned();
-        let local_private = self.account.read_private(LOCAL_SPACE);
-        if let Some(mut local_doc) = local_saved {
-            if let Some(sec) = local_private.secrets {
-                local_doc.doc.secrets = Some(sec);
-            }
-            let _ = self.apply_settings_doc(&local_doc.doc).await;
-        }
+        self.restore_saved_settings(LOCAL_SPACE).await;
 
         // Clear all non-local spaces and reset active_space to "local".
         self.persist_now(|d| {
@@ -632,14 +603,19 @@ impl AppCore {
         *self.account.settings_problem.locked() = None;
         self.account.save_cache()?;
 
-        self.events.emit(AppEvent::AccountChanged);
-        self.events.emit(AppEvent::LibraryChanged);
-        self.events.emit(AppEvent::SettingsChanged);
-        self.events.emit(AppEvent::AddonsChanged);
+        self.emit_space_events();
         Ok(self.account_status())
     }
 
     // --- Passphrase & Setup Copy ---------------------------------------------
+
+    fn update_active_lock(&self, update: impl FnOnce(&mut Lock)) -> Result<String, AppError> {
+        let space = self.active_profile_space()?;
+        let mut priv_state = self.account.read_private(&space);
+        update(&mut priv_state.lock);
+        self.account.write_private(&space, &priv_state)?;
+        Ok(space)
+    }
 
     /// Sets or rotates the sync encryption passphrase for the active profile (stored in Keychain).
     /// Call `account_sync_now()` afterwards to upload the sealed document.
@@ -648,12 +624,10 @@ impl AppCore {
         if trimmed.is_empty() {
             return Err(AppError::Invalid("Passphrase cannot be empty.".into()));
         }
-        let space = self.active_profile_space()?;
-        let mut priv_state = self.account.read_private(&space);
-        let prev = priv_state.lock.passphrase.clone().or(priv_state.lock.previous.clone());
-        priv_state.lock =
-            Lock { passphrase: Some(trimmed.to_owned()), previous: prev, pending: Some(LockPending::Set) };
-        self.account.write_private(&space, &priv_state)?;
+        self.update_active_lock(|lock| {
+            let prev = lock.passphrase.clone().or(lock.previous.clone());
+            *lock = Lock { passphrase: Some(trimmed.to_owned()), previous: prev, pending: Some(LockPending::Set) };
+        })?;
         self.events.emit(AppEvent::AccountChanged);
         Ok(())
     }
@@ -665,10 +639,9 @@ impl AppCore {
         if trimmed.is_empty() {
             return Err(AppError::Invalid("Enter your passphrase.".into()));
         }
-        let space = self.active_profile_space()?;
-        let mut priv_state = self.account.read_private(&space);
-        priv_state.lock = Lock { passphrase: Some(trimmed.to_owned()), previous: None, pending: None };
-        self.account.write_private(&space, &priv_state)?;
+        self.update_active_lock(|lock| {
+            *lock = Lock { passphrase: Some(trimmed.to_owned()), previous: None, pending: None };
+        })?;
         let summary = self.account_sync_now().await?;
         if summary.secrets_locked {
             return Err(AppError::Invalid("That passphrase didn't open the account's sealed keys.".into()));
@@ -679,10 +652,7 @@ impl AppCore {
     /// Marks the active profile's passphrase for removal on the next sync round (returning secrets
     /// to plain account storage for all devices).
     pub fn account_remove_passphrase(&self) -> Result<(), AppError> {
-        let space = self.active_profile_space()?;
-        let mut priv_state = self.account.read_private(&space);
-        priv_state.lock.pending = Some(LockPending::Remove);
-        self.account.write_private(&space, &priv_state)?;
+        self.update_active_lock(|lock| lock.pending = Some(LockPending::Remove))?;
         self.events.emit(AppEvent::AccountChanged);
         Ok(())
     }
@@ -692,76 +662,30 @@ impl AppCore {
     pub fn account_setup_sources(&self) -> Vec<SetupSourceSummary> {
         let cache = self.account.cache.locked().clone();
         let active = cache.active_profile_id.as_deref().unwrap_or(LOCAL_SPACE);
-        let mut candidates: Vec<(String, String)> = vec![(LOCAL_SPACE.into(), "This Device (Guest)".into())];
-        for p in &cache.profiles {
-            if p.id != active {
-                candidates.push((p.id.clone(), p.name.clone()));
-            }
-        }
-        let mut out = Vec::new();
-        for (space_id, label) in candidates {
-            if space_id == active {
-                continue;
-            }
-            let priv_state = self.account.read_private(&space_id);
-            if let Some(sec) = priv_state.secrets {
+        std::iter::once((LOCAL_SPACE.into(), "This Device (Guest)".into()))
+            .chain(cache.profiles.into_iter().map(|p| (p.id, p.name)))
+            .filter(|(id, _)| id != active)
+            .filter_map(|(space_id, label)| {
+                let sec = self.account.read_private(&space_id).secrets?;
                 let key_count = sec.keys.values().filter(|v| !v.is_empty()).count() as u32;
                 let addon_count = sec.addons.len() as u32;
-                if key_count > 0 || addon_count > 0 {
-                    out.push(SetupSourceSummary { space_id, label, key_count, addon_count });
-                }
-            }
-        }
-        out
+                (key_count > 0 || addon_count > 0).then_some(SetupSourceSummary {
+                    space_id,
+                    label,
+                    key_count,
+                    addon_count,
+                })
+            })
+            .collect()
     }
 
-    /// Copies missing API keys and installs add-ons from `from_space_id` into the active profile.
-    /// Returns any add-on URLs that failed to install.
-    pub async fn account_copy_setup(&self, from_space_id: &str) -> Result<Vec<String>, AppError> {
-        let Some(sec) = self.account.read_private(from_space_id).secrets else {
-            return Ok(Vec::new());
-        };
-        let mut s = self.settings();
-        let mut changed_settings = false;
-        if s.tmdb_key.is_none() {
-            if let Some(v) = sec.keys.get("tmdbKey").filter(|v| !v.is_empty()) {
-                s.tmdb_key = Some(v.clone());
-                changed_settings = true;
-            }
-        }
-        if s.omdb_key.is_none() {
-            if let Some(v) = sec.keys.get("omdbKey").filter(|v| !v.is_empty()) {
-                s.omdb_key = Some(v.clone());
-                changed_settings = true;
-            }
-        }
-        if s.mdblist_key.is_none() {
-            if let Some(v) = sec.keys.get("mdblistKey").filter(|v| !v.is_empty()) {
-                s.mdblist_key = Some(v.clone());
-                changed_settings = true;
-            }
-        }
-        if s.seekr_key.is_none() {
-            if let Some(v) = sec.keys.get("seekrKey").filter(|v| !v.is_empty()) {
-                s.seekr_key = Some(v.clone());
-                changed_settings = true;
-            }
-        }
-        if changed_settings {
-            self.update_settings(s)?;
-        }
-
-        let existing: BTreeSet<String> = self.addons().into_iter().map(|a| a.manifest_url).collect();
-        let to_install: Vec<String> = sec.addons.into_iter().filter(|url| !existing.contains(url)).collect();
-        let missing = self.install_addons_batch(to_install).await;
-        Ok(missing)
-    }
-
-    async fn install_addons_batch(&self, urls: Vec<String>) -> Vec<String> {
-        if urls.is_empty() {
+    async fn install_addons_batch(&self, urls: &[String]) -> Vec<String> {
+        let have: BTreeSet<String> = self.addons().into_iter().map(|a| a.manifest_url).collect();
+        let to_install: Vec<String> = urls.iter().filter(|url| !have.contains(*url)).cloned().collect();
+        if to_install.is_empty() {
             return Vec::new();
         }
-        let fetched: Vec<(String, Result<polar_addon::Manifest, _>)> = stream::iter(urls)
+        let fetched: Vec<(String, Result<polar_addon::Manifest, _>)> = stream::iter(to_install)
             .map(|url| async move {
                 let res = self.addons.manifest(&url).await;
                 (url, res)
@@ -795,6 +719,33 @@ impl AppCore {
         missing
     }
 
+    /// Copies missing API keys and installs add-ons from `from_space_id` into the active profile.
+    /// Returns any add-on URLs that failed to install.
+    pub async fn account_copy_setup(&self, from_space_id: &str) -> Result<Vec<String>, AppError> {
+        let Some(sec) = self.account.read_private(from_space_id).secrets else {
+            return Ok(Vec::new());
+        };
+        let mut s = self.settings();
+        let mut changed_settings = false;
+        for (slot, key) in [
+            (&mut s.tmdb_key, "tmdbKey"),
+            (&mut s.omdb_key, "omdbKey"),
+            (&mut s.mdblist_key, "mdblistKey"),
+            (&mut s.seekr_key, "seekrKey"),
+        ] {
+            if slot.is_none() {
+                if let Some(v) = sec.keys.get(key).filter(|v| !v.is_empty()) {
+                    *slot = Some(v.clone());
+                    changed_settings = true;
+                }
+            }
+        }
+        if changed_settings {
+            self.update_settings(s)?;
+        }
+        Ok(self.install_addons_batch(&sec.addons).await)
+    }
+
     // --- Full Sync Round -----------------------------------------------------
 
     /// Runs one full sync round for the active profile:
@@ -804,8 +755,7 @@ impl AppCore {
     /// 4. Hydrates untitled pulled titles with names & pictures without moving timestamps.
     pub async fn account_sync_now(&self) -> Result<SyncSummary, AppError> {
         let space = self.active_profile_space()?;
-        let client = self.account.client()?;
-        let token = self.account.valid_access_token().await?;
+        let (client, token) = self.account.authed().await?;
 
         let mut summary = SyncSummary::default();
 
@@ -819,16 +769,13 @@ impl AppCore {
         };
         let (dirty_lists, list_receipt, list_cursor) = self.playlists.unpushed(&space);
 
-        let (push_space_res, push_lists_res) = tokio::join!(
-            client.push_space(&token, &space, &local_changes),
-            async {
-                if dirty_lists.is_empty() {
-                    Ok(())
-                } else {
-                    client.push_playlists(&token, &space, &dirty_lists).await
-                }
+        let (push_space_res, push_lists_res) = tokio::join!(client.push_space(&token, &space, &local_changes), async {
+            if dirty_lists.is_empty() {
+                Ok(())
+            } else {
+                client.push_playlists(&token, &space, &dirty_lists).await
             }
-        );
+        });
 
         let push_res = push_space_res.map_err(map_account_error)?;
         if let Some(err_msg) = push_res.limit_error {
@@ -1231,49 +1178,28 @@ impl AppCore {
     }
 
     async fn apply_settings_doc(&self, doc: &Doc) -> Result<Vec<String>, AppError> {
-        let current = self.settings();
-        let defaults = Settings::default();
-        let cur_map = settings_to_map(&current);
-        let def_map = settings_to_map(&defaults);
-
-        let mut merged_map: Map<String, Value> = cur_map.into_iter().collect();
-        for (k, v) in with_defaults(&doc.settings, &def_map, is_synced_setting) {
-            merged_map.insert(k, v);
-        }
+        let mut merged_map: Map<String, Value> = settings_to_map(&self.settings()).into_iter().collect();
+        let def_map = settings_to_map(&Settings::default());
+        merged_map.extend(with_defaults(&doc.settings, &def_map, is_synced_setting));
         if let Some(sec) = &doc.secrets {
             for &k in SECRET_KEYS {
-                match sec.keys.get(k).filter(|s| !s.is_empty()) {
-                    Some(val) => {
-                        merged_map.insert(k.to_owned(), Value::String(val.clone()));
-                    }
-                    None => {
-                        merged_map.insert(k.to_owned(), Value::Null);
-                    }
-                }
+                let val = sec.keys.get(k).filter(|s| !s.is_empty()).cloned().map_or(Value::Null, Value::String);
+                merged_map.insert(k.to_owned(), val);
             }
         }
-
         if let Ok(next_settings) = serde_json::from_value::<Settings>(Value::Object(merged_map)) {
             self.update_settings(next_settings)?;
         }
-
-        let Some(sec) = &doc.secrets else {
-            return Ok(Vec::new());
-        };
-
+        let Some(sec) = &doc.secrets else { return Ok(Vec::new()) };
         let wanted: BTreeSet<&str> = sec.addons.iter().map(String::as_str).collect();
-        let installed = self.addons();
-        let any_removed = installed.iter().any(|a| !wanted.contains(a.manifest_url.as_str()));
+        let any_removed = self.addons().iter().any(|a| !wanted.contains(a.manifest_url.as_str()));
         if any_removed {
             let _ = self.persist_now(|data| {
                 data.addons.retain(|a| wanted.contains(a.manifest_url.as_str()));
             });
             self.events.emit(AppEvent::AddonsChanged);
         }
-        let have: BTreeSet<String> = installed.into_iter().map(|a| a.manifest_url).collect();
-        let to_install: Vec<String> = sec.addons.iter().filter(|url| !have.contains(*url)).cloned().collect();
-        let missing = self.install_addons_batch(to_install).await;
-        Ok(missing)
+        Ok(self.install_addons_batch(&sec.addons).await)
     }
 }
 
@@ -1287,37 +1213,18 @@ fn settings_to_map(s: &Settings) -> BTreeMap<String, Value> {
 
 #[cfg(test)]
 mod tests {
-    use std::collections::HashMap;
     use std::sync::{Arc, Mutex};
 
     use polar_account::{seal, Secrets};
-    use polar_library::keychain::{SecretStore, StoreError};
     use polar_library::LibraryItem;
     use serde_json::json;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio::net::TcpListener;
 
-    use crate::locks::Locked;
+    use crate::core::tests::MemSecrets;
     use crate::platform::{ArcSecretStore, NoopEventSink, PlatformPaths};
 
     use super::*;
-
-    #[derive(Default)]
-    struct MemSecrets(Mutex<HashMap<String, Vec<u8>>>);
-
-    impl SecretStore for MemSecrets {
-        fn get(&self, name: &str) -> Result<Option<Vec<u8>>, StoreError> {
-            Ok(self.0.locked().get(name).cloned())
-        }
-        fn set(&self, name: &str, value: &[u8]) -> Result<(), StoreError> {
-            self.0.locked().insert(name.to_owned(), value.to_vec());
-            Ok(())
-        }
-        fn delete(&self, name: &str) -> Result<(), StoreError> {
-            self.0.locked().remove(name);
-            Ok(())
-        }
-    }
 
     type Handler = Arc<dyn Fn(&str, &str, &str) -> (u16, String) + Send + Sync>;
 
@@ -1325,48 +1232,36 @@ mod tests {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
         tokio::spawn(async move {
-            loop {
-                let Ok((mut stream, _)) = listener.accept().await else { break };
+            while let Ok((mut stream, _)) = listener.accept().await {
                 let handler = handler.clone();
                 tokio::spawn(async move {
-                    let mut buf = Vec::new();
-                    let mut tmp = [0u8; 4096];
-                    let mut header_end = None;
-                    let mut content_len = 0usize;
-                    loop {
-                        let Ok(n) = stream.read(&mut tmp).await else { return };
+                    let (mut buf, mut tmp, mut end, mut clen) = (Vec::new(), [0u8; 4096], None, 0usize);
+                    while let Ok(n) = stream.read(&mut tmp).await {
                         if n == 0 {
                             break;
                         }
                         buf.extend_from_slice(&tmp[..n]);
-                        if header_end.is_none() {
+                        if end.is_none() {
                             if let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
-                                header_end = Some(pos + 4);
-                                let hdr = String::from_utf8_lossy(&buf[..pos]);
-                                for line in hdr.lines() {
-                                    if let Some(v) = line
-                                        .strip_prefix("content-length:")
-                                        .or_else(|| line.strip_prefix("Content-Length:"))
-                                    {
-                                        content_len = v.trim().parse().unwrap_or(0);
-                                    }
-                                }
+                                end = Some(pos + 4);
+                                clen = String::from_utf8_lossy(&buf[..pos])
+                                    .lines()
+                                    .find_map(|l| {
+                                        l.strip_prefix("content-length:").or_else(|| l.strip_prefix("Content-Length:"))
+                                    })
+                                    .and_then(|v| v.trim().parse().ok())
+                                    .unwrap_or(0);
                             }
                         }
-                        if let Some(end) = header_end {
-                            if buf.len() >= end + content_len {
-                                break;
-                            }
+                        if end.is_some_and(|e| buf.len() >= e + clen) {
+                            break;
                         }
                     }
-                    let Some(end) = header_end else { return };
+                    let Some(end) = end else { return };
                     let head = String::from_utf8_lossy(&buf[..end]);
-                    let first = head.lines().next().unwrap_or("");
-                    let mut parts = first.split_whitespace();
-                    let method = parts.next().unwrap_or("GET");
-                    let path = parts.next().unwrap_or("/");
-                    let body = String::from_utf8_lossy(&buf[end..]).to_string();
-                    let (status, resp_body) = handler(method, path, &body);
+                    let mut parts = head.lines().next().unwrap_or("").split_whitespace();
+                    let (method, path) = (parts.next().unwrap_or("GET"), parts.next().unwrap_or("/"));
+                    let (status, resp_body) = handler(method, path, &String::from_utf8_lossy(&buf[end..]));
                     let resp = format!(
                         "HTTP/1.1 {status} OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{resp_body}",
                         resp_body.len()

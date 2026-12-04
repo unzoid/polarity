@@ -16,7 +16,6 @@ mod keychain;
 mod letterboxd;
 mod library_export;
 mod local_files;
-mod locks;
 mod logging;
 mod mal;
 mod media_session;
@@ -28,7 +27,6 @@ mod passkey;
 mod player;
 mod ratings;
 mod seekr;
-mod store;
 mod streamcheck;
 mod stremio_links;
 mod sync;
@@ -37,10 +35,12 @@ mod trailers;
 mod ttl_cache;
 mod yt_embed;
 
+pub(crate) use polar_app::{locks, store};
+
 use std::sync::{Arc, Mutex, OnceLock, RwLock};
 
 use polar_addon::AddonClient;
-use polar_index::{IndexConfig, Indexer};
+use polar_index::Indexer;
 use polar_library::saver::{write_atomic, Saver};
 use tauri::Manager;
 
@@ -171,18 +171,6 @@ fn store_saver(store: Arc<RwLock<store::Store>>, vault: Arc<Mutex<keychain::Vaul
     })
 }
 
-pub fn index_config(settings: &store::Settings) -> IndexConfig {
-    IndexConfig {
-        // Turned off in Settings → Services: no TMDB at all, its key (or the environment's) left unused.
-        tmdb_key: settings
-            .tmdb_enabled
-            .then(|| settings.tmdb_key.clone().or_else(|| std::env::var("TMDB_API_KEY").ok()))
-            .flatten(),
-        language: Some(settings.language.clone()),
-        tmdb_modules: settings.tmdb_modules.clone(),
-    }
-}
-
 /// The data file, `polarity.json` (#40): taken over once from `polar.json`, its name before. While
 /// that can't be done (the old file can't be read, the disk is full), the old one stays in use.
 fn data_file(dir: &std::path::Path) -> std::path::PathBuf {
@@ -295,7 +283,7 @@ pub fn run() {
                 player::preload();
             }
             let http = polar_addon::shared_http_client();
-            let indexer = Indexer::with_client(index_config(&store.reading().data.settings), http.clone());
+            let indexer = Indexer::with_client(store.reading().data.settings.index_config(), http.clone());
             app.manage(AppState {
                 indexer: RwLock::new(Arc::new(indexer)),
                 addons: AddonClient::with_client(http.clone()),

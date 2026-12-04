@@ -1,14 +1,14 @@
 import { memo, useCallback, useMemo } from "react";
-import { detailBackdropUrl, sizedArt, useCardIntent } from "../lib/ui";
-import { warmLogo } from "./TitleLogo";
-import { prefetchMeta, preloadImage } from "../lib/net";
 import { prefetchTitlePage, useEntryShown } from "../lib/anime";
+import { prefetchMeta, preloadImage } from "../lib/net";
 import { useNavigation } from "../lib/router";
 import type { MetaPreview, Progress } from "../lib/types";
+import { detailBackdropUrl, sizedArt, useCardIntent } from "../lib/ui";
 import { preloadRoute } from "../screens/lazyScreens";
 import { cardMenu } from "./CardMenu";
 import { CardRating } from "./ImdbBadge";
 import { ArtTitle, Card, ProgressBar } from "./title/Card";
+import { warmLogo } from "./TitleLogo";
 
 const INTENT_DELAY = 120;
 
@@ -98,11 +98,6 @@ export const PosterCard = memo(function PosterCard({ item, progress, entry, watc
   return <PosterCardView stored={item} item={item} opens={item.id} progress={progress} entry={entry} />;
 });
 
-/**
- * Landscape 16:9 lockup in the tvOS style: backdrop art with the title
- * treatment (logo) set on it, caption underneath. Falls back to the poster
- * when an item has no backdrop.
- */
 export const LandscapeCard = memo(function LandscapeCard({ item }: { item: MetaPreview }) {
   const open = useOpen(item);
   const intent = useIntent(item);

@@ -257,8 +257,9 @@ impl Bm25Csr {
                 if w <= 0.0 {
                     continue;
                 }
-                let field_boost =
-                    if has_title { 2.6 } else { 0.0 } + if has_ent { 2.2 } else { 0.0 } + if has_body { 1.0 } else { 0.0 };
+                let field_boost = if has_title { 2.6 } else { 0.0 }
+                    + if has_ent { 2.2 } else { 0.0 }
+                    + if has_body { 1.0 } else { 0.0 };
                 if field_boost <= 0.0 {
                     continue;
                 }
@@ -404,12 +405,46 @@ impl EntityCsr {
                                     || bm25.term_df(&stem_v2(&buf)) >= common_df_cap
                                     || matches!(
                                         buf.as_str(),
-                                        "after" | "school" | "spirit" | "free" | "alien" | "invasion" | "hitman"
-                                            | "blade" | "orphan" | "love" | "island" | "family" | "dark" | "ghost"
-                                            | "house" | "blood" | "dead" | "dream" | "star" | "king" | "war"
-                                            | "city" | "lost" | "home" | "road" | "secret" | "shadow" | "light"
-                                            | "moon" | "wild" | "evil" | "fast" | "hard" | "magic" | "power"
-                                            | "scream" | "taken" | "frozen" | "cars" | "rings"
+                                        "after"
+                                            | "school"
+                                            | "spirit"
+                                            | "free"
+                                            | "alien"
+                                            | "invasion"
+                                            | "hitman"
+                                            | "blade"
+                                            | "orphan"
+                                            | "love"
+                                            | "island"
+                                            | "family"
+                                            | "dark"
+                                            | "ghost"
+                                            | "house"
+                                            | "blood"
+                                            | "dead"
+                                            | "dream"
+                                            | "star"
+                                            | "king"
+                                            | "war"
+                                            | "city"
+                                            | "lost"
+                                            | "home"
+                                            | "road"
+                                            | "secret"
+                                            | "shadow"
+                                            | "light"
+                                            | "moon"
+                                            | "wild"
+                                            | "evil"
+                                            | "fast"
+                                            | "hard"
+                                            | "magic"
+                                            | "power"
+                                            | "scream"
+                                            | "taken"
+                                            | "frozen"
+                                            | "cars"
+                                            | "rings"
                                     )
                                 {
                                     continue;
@@ -417,18 +452,49 @@ impl EntityCsr {
                             }
                             // Studio/network or award: allow acronyms/proper studio names ("a24", "hbo", "mcu", "mappa", "pixar", "ghibli"),
                             // reject common English nouns that happen to be channel/network names ("space", "life", "showtime", "star", "history", "lifetime", "drama", "action", "comedy", "horror", "family", "kids", "music", "crime", "mystery", "fantasy", "western", "romance", "discovery", "science", "travel", "food", "home", "animal", "planet", "true", "quest", "focus")
-                            2 | 4 => {
+                            2 | 4
                                 if matches!(
                                     buf.as_str(),
-                                    "space" | "life" | "star" | "stars" | "history" | "drama" | "action" | "comedy"
-                                        | "horror" | "family" | "kids" | "music" | "crime" | "mystery" | "fantasy"
-                                        | "western" | "romance" | "science" | "travel" | "food" | "home" | "animal"
-                                        | "planet" | "true" | "quest" | "focus" | "after" | "free" | "love" | "school"
-                                        | "spirit" | "world" | "time" | "night" | "light" | "shadow" | "dream"
-                                ) || (words.len() >= 6 && bm25.term_df(&stem_v2(&buf)) >= common_df_cap * 2)
-                                {
-                                    continue;
-                                }
+                                    "space"
+                                        | "life"
+                                        | "star"
+                                        | "stars"
+                                        | "history"
+                                        | "drama"
+                                        | "action"
+                                        | "comedy"
+                                        | "horror"
+                                        | "family"
+                                        | "kids"
+                                        | "music"
+                                        | "crime"
+                                        | "mystery"
+                                        | "fantasy"
+                                        | "western"
+                                        | "romance"
+                                        | "science"
+                                        | "travel"
+                                        | "food"
+                                        | "home"
+                                        | "animal"
+                                        | "planet"
+                                        | "true"
+                                        | "quest"
+                                        | "focus"
+                                        | "after"
+                                        | "free"
+                                        | "love"
+                                        | "school"
+                                        | "spirit"
+                                        | "world"
+                                        | "time"
+                                        | "night"
+                                        | "light"
+                                        | "shadow"
+                                        | "dream"
+                                ) || (words.len() >= 6 && bm25.term_df(&stem_v2(&buf)) >= common_df_cap * 2) =>
+                            {
+                                continue;
                             }
                             _ => {}
                         }
@@ -859,10 +925,10 @@ impl IndexV2 {
     pub fn hit_tones(&self, id: &str) -> HashMap<String, f32> {
         let Some(doc_id) = self.lookup_id(id) else { return HashMap::new() };
         let mut out = HashMap::new();
-        for ax in 0..self.n_tones.min(TONE_AXES.len()) {
+        for (ax, &name) in TONE_AXES.iter().enumerate().take(self.n_tones.min(TONE_AXES.len())) {
             let p = self.tone_prob(doc_id, ax);
             if p > 0.0 {
-                out.insert(TONE_AXES[ax].to_string(), (p * 1000.0).round() / 1000.0);
+                out.insert(name.to_string(), (p * 1000.0).round() / 1000.0);
             }
         }
         out
@@ -899,7 +965,13 @@ impl IndexV2 {
         out
     }
 
-    fn passes_constraints(&self, doc_id: usize, req: &SmartSearchRequest, pq: &ParsedQuery, ignore_sig: Option<&str>) -> bool {
+    fn passes_constraints(
+        &self,
+        doc_id: usize,
+        req: &SmartSearchRequest,
+        pq: &ParsedQuery,
+        ignore_sig: Option<&str>,
+    ) -> bool {
         let m = self.meta[doc_id];
         if !req.allow_anime && m.media_type == 2 {
             return false;
@@ -1018,9 +1090,9 @@ impl IndexV2 {
             }
             let docs = self.entities.docs_for(*eid, self.n_docs);
             let boost = match *kind {
-                1 | 2 | 3 => 0.42, // director/creator, studio, franchise
-                0 => 0.36,         // cast
-                4 => 0.32,         // award
+                1..=3 => 0.42, // director/creator, studio, franchise
+                0 => 0.36,     // cast
+                4 => 0.32,     // award
                 _ => 0.30,
             };
             for di in docs {
@@ -1208,7 +1280,11 @@ impl IndexV2 {
             }
         }
         let max_dist = if has_descriptor {
-            if q_len >= 8 { 1 } else { return None }
+            if q_len >= 8 {
+                1
+            } else {
+                return None;
+            }
         } else {
             (q_len / 4).clamp(1, 3)
         };
@@ -1424,9 +1500,8 @@ impl IndexV2 {
             HashMap::new()
         };
 
-        let mut cand: Vec<usize> = (0..self.n_docs)
-            .filter(|&i| i != anchor_idx && self.passes_constraints(i, req, &pq, None))
-            .collect();
+        let mut cand: Vec<usize> =
+            (0..self.n_docs).filter(|&i| i != anchor_idx && self.passes_constraints(i, req, &pq, None)).collect();
         let relaxations = if cand.len() < 5 { self.compute_relaxations(req, &pq) } else { Vec::new() };
         if cand.is_empty() {
             cand = (0..self.n_docs).filter(|&i| i != anchor_idx).collect();
@@ -1561,6 +1636,7 @@ impl IndexV2 {
     }
 
     /// Multi-view packed int4 SIMD scan + corpus-calibrated z-score/sigmoid fusion + 64-axis tones.
+    #[allow(clippy::too_many_arguments)]
     fn score_candidates(
         &self,
         cand: &[usize],
@@ -1639,11 +1715,8 @@ impl IndexV2 {
 
             // Calibrated BM25F score (saturating log-ratio avoids single-outlier crushing!)
             let b_raw = bm25_pos.get(&idx).copied().unwrap_or(0.0);
-            let b_cal = if b_max > 0.0 && b_raw > 0.0 {
-                (1.0 + b_raw).ln() / (1.0 + b_max).ln().max(1e-6)
-            } else {
-                0.0
-            };
+            let b_cal =
+                if b_max > 0.0 && b_raw > 0.0 { (1.0 + b_raw).ln() / (1.0 + b_max).ln().max(1e-6) } else { 0.0 };
             let b_neg = bm25_neg.get(&idx).copied().unwrap_or(0.0);
             let neg_bm25_pen = if b_neg > 0.0 { 0.35 * (b_neg / (b_neg + 4.0)) } else { 0.0 };
 
@@ -1682,7 +1755,7 @@ impl IndexV2 {
 
             if !pq.want_countries.is_empty() {
                 let cc = m.country_str();
-                if pq.want_countries.iter().any(|&c| c == cc.as_str()) {
+                if pq.want_countries.contains(&cc.as_str()) {
                     soft += 0.22;
                 }
             }
@@ -1704,7 +1777,8 @@ impl IndexV2 {
             // 64-axis nibble-packed tones (zero f32 expansion in RAM!)
             let mut tone_score = 0.0f32;
             if !pq.boost_axes.is_empty() {
-                let avg = pq.boost_axes.iter().map(|&a| self.tone_prob(idx, a)).sum::<f32>() / pq.boost_axes.len() as f32;
+                let avg =
+                    pq.boost_axes.iter().map(|&a| self.tone_prob(idx, a)).sum::<f32>() / pq.boost_axes.len() as f32;
                 tone_score += 0.32 * avg;
             }
             if !pq.anti_axes.is_empty() {
@@ -1747,9 +1821,7 @@ impl IndexV2 {
             if !sig.hard_filter {
                 continue;
             }
-            let cnt = (0..self.n_docs)
-                .filter(|&i| self.passes_constraints(i, req, pq, Some(&sig.id)))
-                .count() as u32;
+            let cnt = (0..self.n_docs).filter(|&i| self.passes_constraints(i, req, pq, Some(&sig.id))).count() as u32;
             if cnt > 0 {
                 out.push(SmartRelaxation {
                     drop_signal_id: sig.id.clone(),
@@ -1773,12 +1845,8 @@ impl IndexV2 {
             reasons.push(ename.clone());
         }
         // Top fired boosted tone axes
-        let mut fired_tones: Vec<(usize, f32)> = pq
-            .boost_axes
-            .iter()
-            .map(|&a| (a, self.tone_prob(doc_id, a)))
-            .filter(|&(_, p)| p >= 0.45)
-            .collect();
+        let mut fired_tones: Vec<(usize, f32)> =
+            pq.boost_axes.iter().map(|&a| (a, self.tone_prob(doc_id, a))).filter(|&(_, p)| p >= 0.45).collect();
         fired_tones.sort_by(|a, b| b.1.total_cmp(&a.1));
         for (ax, _) in fired_tones {
             if reasons.len() >= 3 {
@@ -1788,7 +1856,7 @@ impl IndexV2 {
         }
         if reasons.len() < 3 && !pq.want_countries.is_empty() {
             let cc = m.country_str();
-            if pq.want_countries.iter().any(|&c| c == cc.as_str()) {
+            if pq.want_countries.contains(&cc.as_str()) {
                 reasons.push(cc);
             }
         }

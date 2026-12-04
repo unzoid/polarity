@@ -29,15 +29,8 @@ export const SeasonChooser = memo(function SeasonChooser({
   disabled = false,
   resetKey,
 }: {
-  label?: string;
-  options: readonly SeasonOption[];
-  value?: number;
-  currentLabel: string;
-  onPick: (id: number) => void;
-  triggerClassName?: string;
-  popupClassName?: string;
-  disabled?: boolean;
-  resetKey?: boolean | number | string;
+  label?: string; options: readonly SeasonOption[]; value?: number; currentLabel: string; onPick: (id: number) => void;
+  triggerClassName?: string; popupClassName?: string; disabled?: boolean; resetKey?: boolean | number | string;
 }) {
   const [open, setOpen] = useState(false);
   const [everOpen, setEverOpen] = useState(false);
@@ -81,23 +74,10 @@ export const SeasonChooser = memo(function SeasonChooser({
 
   return (
     <>
-      <button
-        ref={triggerRef}
-        type="button"
-        className={triggerClassName}
-        disabled={disabled}
-        aria-haspopup={fullscreen ? "dialog" : "listbox"}
-        aria-expanded={open}
-        onClick={() => {
-          if (performance.now() - closedAt.current > 200) handleOpenChange(!open);
-        }}
-      >
+      <button ref={triggerRef} type="button" className={triggerClassName} disabled={disabled} aria-haspopup={fullscreen ? "dialog" : "listbox"} aria-expanded={open} onClick={() => { if (performance.now() - closedAt.current > 200) handleOpenChange(!open); }}>
         <span>{currentLabel}</span>
-        <svg className="dk-season-caret" width="14" height="14" viewBox="0 0 14 14" aria-hidden>
-          <path d="M2.5 5l4.5 4.5L11.5 5" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round" />
-        </svg>
+        <svg className="dk-season-caret" width="14" height="14" viewBox="0 0 14 14" aria-hidden><path d="M2.5 5l4.5 4.5L11.5 5" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round" /></svg>
       </button>
-
       {everOpen &&
         (fullscreen ? (
           <ListDialog

@@ -1,4 +1,4 @@
-import "../styles/player.css";
+﻿import "../styles/player.css";
 import { useQuery } from "@tanstack/react-query";
 import {
   Captions,
@@ -179,7 +179,8 @@ import { LinkForm, PartyBadge, PartyHold, partyHoldText, PartyNotes, PartyStart 
 import { PartyRoomPane, PartySettingsPane } from "../components/party/PartyMenu";
 import { Moon, More, Pin, Pinned, WatchParty } from "../components/icons";
 import { Button, IconButton, iconButtonClass } from "../components/ui/Button";
-import { MenuCheckItem, MenuItem, MenuPopup, MenuRoot, MenuTrigger } from "../components/ui/Menu";
+import { MenuCheckItem, MenuItem } from "../components/ui/Menu";
+import { bindMediaEvents, CastMenuItems, PlayerMenuButton } from "../components/shared/player/playerUi";
 import { watch, watchLog } from "../lib/playback/watchLog";
 import { useWatchLog, watchLogText } from "../components/player/useWatchLog";
 import { useBarFit } from "../components/player/useBarFit";
@@ -563,8 +564,7 @@ export function Player({
     // An mpv option: it outlives the file, so each load gets this source's own (0 for most).
     const apply = () => void mpv.set("audio-delay", audioDelay);
     apply();
-    mpv.addEventListener("loadedmetadata", apply);
-    return () => mpv.removeEventListener("loadedmetadata", apply);
+    return bindMediaEvents(mpv, ["loadedmetadata"], apply);
   }, [engine, mpv, audioDelay]);
 
   // Subtitle add-ons match on the file's size and name (React Query compares keys by value).
@@ -814,8 +814,7 @@ export function Player({
       const d = (e as CustomEvent<StepDetail>).detail;
       if (!startedRef.current) logStep(d.text, d.tone, d.stage, d.key);
     };
-    media.addEventListener("step", onStep);
-    return () => media.removeEventListener("step", onStep);
+    return bindMediaEvents(media, ["step"], onStep);
   }, [media, logStep]);
 
   // Phones and tablets: a finger up or down the right half sets the volume, the left the screen's brightness
@@ -1636,8 +1635,7 @@ export function Player({
     if (engine !== "mpv" || !deskPlayer) return;
     const applyPos = () => void mpv.set("sub-pos", 100 - Math.min(60, subStyle.raise + deskSubLift));
     applyPos();
-    mpv.addEventListener("loadedmetadata", applyPos);
-    return () => mpv.removeEventListener("loadedmetadata", applyPos);
+    return bindMediaEvents(mpv, ["loadedmetadata"], applyPos);
   }, [engine, mpv, deskPlayer, subStyle.raise, deskSubLift]);
   const dockZoom = useDockZoom(dock);
   // Zoomed only past 1× (player.css data-zoomed): at 1× nothing carries a zoom, which WebKit doesn't treat as a no-op.
@@ -2131,7 +2129,6 @@ export function Player({
           fps={fps ?? DEFAULT_FPS}
           chromeVisible={chromeVisible}
           options={options}
-          moreOpen={moreOpen}
           phoneMore={phoneMore}
           onMoreOpenChange={onMoreOpenChange}
           onExit={onExit}
@@ -2953,8 +2950,7 @@ function useSleepController(media: MediaLike | null, onGainChange: (gain: number
 
   useEffect(() => {
     if (!media || timer?.kind !== "episode") return;
-    media.addEventListener("ended", fallAsleep);
-    return () => media.removeEventListener("ended", fallAsleep);
+    return bindMediaEvents(media, ["ended"], fallAsleep);
   }, [media, timer, fallAsleep]);
 
   const set = useCallback(
@@ -3886,7 +3882,6 @@ const ClassicPlayerChrome = memo(function ClassicPlayerChrome({
   fps,
   chromeVisible,
   options,
-  moreOpen,
   phoneMore,
   onMoreOpenChange,
   onExit,
@@ -3970,7 +3965,6 @@ const ClassicPlayerChrome = memo(function ClassicPlayerChrome({
   fps: number;
   chromeVisible: boolean;
   options: OptionsKind | null;
-  moreOpen: boolean;
   phoneMore: boolean;
   onMoreOpenChange: (open: boolean) => void;
   onExit: () => void;
@@ -4065,83 +4059,79 @@ const ClassicPlayerChrome = memo(function ClassicPlayerChrome({
     />
   );
 
+  const tipSide = dock ? "top" : "bottom";
   const castControls = (
     <>
       {airplay.available && (
-        <Tip content="AirPlay" side={dock ? "top" : "bottom"}>
+        <Tip content="AirPlay" side={tipSide}>
           <IconButton variant="player" onClick={airplay.pick} label="AirPlay" aria-pressed={airplay.casting}>
             <Tv size={22} />
           </IconButton>
         </Tip>
       )}
       {chromecast.available && (
-        <MenuRoot modal={false} onOpenChange={onMoreOpenChange}>
-          <Tip content="Cast to a TV" side={dock ? "top" : "bottom"} disabled={moreOpen}>
-            <MenuTrigger className={iconButtonClass("player")} aria-label="Cast to a TV" aria-pressed={!!chromecast.casting}>
-              <Cast size={22} />
-            </MenuTrigger>
-          </Tip>
-          <MenuPopup sideOffset={dock ? 12 : 6} align="end" collisionPadding={12} aria-label="Cast to a TV" {...dockMenu}>
-            {chromecast.devices.map((d) => (
-              <MenuCheckItem
-                key={d.id}
-                checked={chromecast.casting?.id === d.id}
-                onCheckedChange={() => (chromecast.casting?.id === d.id ? chromecast.stop() : chromecast.start(d))}
-              >
-                {d.name}
-              </MenuCheckItem>
-            ))}
-            {chromecast.casting && <MenuItem onClick={chromecast.stop}>Stop Casting</MenuItem>}
-          </MenuPopup>
-        </MenuRoot>
+        <PlayerMenuButton
+          label="Cast to a TV"
+          tipSide={tipSide}
+          triggerClass={iconButtonClass("player")}
+          pressed={!!chromecast.casting}
+          icon={<Cast size={22} />}
+          onOpenChange={onMoreOpenChange}
+          sideOffset={dock ? 12 : 6}
+          popupProps={dockMenu}
+        >
+          <CastMenuItems chromecast={chromecast} />
+        </PlayerMenuButton>
       )}
     </>
   );
 
   const moreMenu = (more || dock || watchLog || moreItems) && (
-    <MenuRoot modal={false} onOpenChange={onMoreOpenChange}>
-      <Tip content="More" side={dock ? "top" : "bottom"} disabled={moreOpen}>
-        <MenuTrigger className={iconButtonClass("player", "player-more")} aria-label="More" data-panel="more">
-          <More size={22} />
-        </MenuTrigger>
-      </Tip>
-      <MenuPopup sideOffset={dock ? 12 : 6} align="end" collisionPadding={12} aria-label="More" {...dockMenu}>
-        {(more || dock) && showPin && (
-          <MenuCheckItem checked={pinned} onCheckedChange={onTogglePin} meta={shortcutText("pinWindow")}>
-            Pin window on top
-          </MenuCheckItem>
-        )}
-        {(more || dock) && showFill && (
-          <MenuCheckItem checked={crop !== "fit"} onCheckedChange={onCycleCrop} meta={shortcutText("fill")}>
-            {`Crop: ${cropModeLabel(crop)}`}
-          </MenuCheckItem>
-        )}
-        {(dock || phoneMore) && <SleepMoreMenuItem store={sleepStore} onOpen={openSleep} />}
-        {phoneMore && canParty && !castingAway && (
-          <MenuItem onClick={() => setOptions("party")} meta={inParty ? `${partyMembers}` : undefined}>
-            Watch Party
+    <PlayerMenuButton
+      label="More"
+      tipSide={tipSide}
+      triggerClass={iconButtonClass("player", "player-more")}
+      triggerDataPanel="more"
+      icon={<More size={22} />}
+      onOpenChange={onMoreOpenChange}
+      sideOffset={dock ? 12 : 6}
+      popupProps={dockMenu}
+    >
+      {(more || dock) && showPin && (
+        <MenuCheckItem checked={pinned} onCheckedChange={onTogglePin} meta={shortcutText("pinWindow")}>
+          Pin window on top
+        </MenuCheckItem>
+      )}
+      {(more || dock) && showFill && (
+        <MenuCheckItem checked={crop !== "fit"} onCheckedChange={onCycleCrop} meta={shortcutText("fill")}>
+          {`Crop: ${cropModeLabel(crop)}`}
+        </MenuCheckItem>
+      )}
+      {(dock || phoneMore) && <SleepMoreMenuItem store={sleepStore} onOpen={openSleep} />}
+      {phoneMore && canParty && !castingAway && (
+        <MenuItem onClick={() => setOptions("party")} meta={inParty ? `${partyMembers}` : undefined}>
+          Watch Party
+        </MenuItem>
+      )}
+      {canMini && (
+        <MenuCheckItem checked={mini} onCheckedChange={onToggleMini} meta={shortcutText("miniPlayer")}>
+          Picture in Picture
+        </MenuCheckItem>
+      )}
+      {canShoot && (
+        <MenuItem onClick={onScreenshot} meta={shortcutText("screenshot")}>
+          Save Screenshot
+        </MenuItem>
+      )}
+      {canShoot && shotSaved && <MenuItem onClick={onRevealScreenshot}>Show Last Screenshot</MenuItem>}
+      {canHandOff &&
+        otherPlayers.map((p) => (
+          <MenuItem key={p.id} onClick={() => onHandOff(p)}>
+            {`Play in ${p.name}`}
           </MenuItem>
-        )}
-        {canMini && (
-          <MenuCheckItem checked={mini} onCheckedChange={onToggleMini} meta={shortcutText("miniPlayer")}>
-            Picture in Picture
-          </MenuCheckItem>
-        )}
-        {canShoot && (
-          <MenuItem onClick={onScreenshot} meta={shortcutText("screenshot")}>
-            Save Screenshot
-          </MenuItem>
-        )}
-        {canShoot && shotSaved && <MenuItem onClick={onRevealScreenshot}>Show Last Screenshot</MenuItem>}
-        {canHandOff &&
-          otherPlayers.map((p) => (
-            <MenuItem key={p.id} onClick={() => onHandOff(p)}>
-              {`Play in ${p.name}`}
-            </MenuItem>
-          ))}
-        {watchLog && <MenuItem onClick={onCopyWatchLog}>Copy Watch Log</MenuItem>}
-      </MenuPopup>
-    </MenuRoot>
+        ))}
+      {watchLog && <MenuItem onClick={onCopyWatchLog}>Copy Watch Log</MenuItem>}
+    </PlayerMenuButton>
   );
 
   const fullscreenButton = !tv && isDesktop && (

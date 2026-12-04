@@ -1,10 +1,7 @@
-//! One cast: a TLS connection to the TV, Google's Default Media Receiver launched on it, a link loaded,
-//! and the controls and status that go back and forth until it's stopped.
+//! One Google Cast session: TLS to the TV, Default Media Receiver launch, media load, and controls.
 //!
-//! The TV's certificate is its own, self-signed: there's no one to check it against, so any is taken.
-//! Its handshake signature isn't checked either: against a certificate nobody vouches for that proves
-//! nothing, and many TVs send an X.509 v1 certificate the usual parser refuses. What's sent is only the link to play and its
-//! title; the TV fetches the link itself.
+//! Cast TVs present self-signed (often X.509 v1) certificates with no trusted CA, so certificate
+//! and handshake signature verification are intentionally bypassed.
 
 use std::net::SocketAddr;
 use std::sync::{Arc, OnceLock};
@@ -19,28 +16,23 @@ use tokio_rustls::client::TlsStream;
 use tokio_rustls::rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
 use tokio_rustls::rustls::crypto::{ring, CryptoProvider};
 use tokio_rustls::rustls::pki_types::{CertificateDer, ServerName, UnixTime};
-use tokio_rustls::rustls::{ClientConfig, DigitallySignedStruct, SignatureScheme};
+use tokio_rustls::rustls::{ClientConfig, DigitallySignedStruct, Error as TlsError, SignatureScheme};
 use tokio_rustls::TlsConnector;
 
 use crate::frame::{CastMessage, MAX_FRAME};
-use crate::messages::{self as m, App, Incoming, Load, MediaState};
+use crate::messages::{self as m, App, Incoming, Load};
 
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
-/// How often we ping; the TV drops a sender it hasn't heard from in about 10 s.
 const HEARTBEAT: Duration = Duration::from_secs(5);
-/// Nothing from the TV for this long: it's gone.
 const SILENCE: Duration = Duration::from_secs(20);
 /// How often the position is asked for while playing (the TV pushes state changes, and the UI
 /// interpolates position between polls).
 const POLL: Duration = Duration::from_secs(5);
-/// The receiver app has this long to start and take the link.
 const LAUNCH_TIMEOUT: Duration = Duration::from_secs(25);
 
-/// What the TV is doing.
 #[derive(Debug, Clone, Copy, PartialEq, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 pub enum PlayState {
-    /// The receiver app is starting or the link is loading.
     Loading,
     Playing,
     Paused,
@@ -61,9 +53,7 @@ pub struct Status {
 #[derive(Debug, Clone, PartialEq)]
 pub enum Event {
     Status(Status),
-    /// It didn't start, or stopped with an error: why, in words for the viewer.
     Failed(String),
-    /// It's over: the video finished ("finished"), or the TV or someone else stopped it ("stopped").
     Ended(&'static str),
 }
 
@@ -72,25 +62,20 @@ pub enum Command {
     Play,
     Pause,
     Seek(f64),
-    /// 0–1.
     Volume(f64),
     Mute(bool),
-    /// Stop and close the app on the TV.
     Stop,
 }
 
-/// A running cast. Dropping it stops the cast.
 pub struct Session {
     commands: mpsc::UnboundedSender<Command>,
 }
 
 impl Session {
-    /// Connect to the TV at `addr` and play `load` there; what happens comes on `events`.
     pub async fn start(addr: SocketAddr, load: Load, events: mpsc::UnboundedSender<Event>) -> Result<Session, String> {
         Ok(Self::over(connect(addr).await?, load, events))
     }
 
-    /// The same over any connection (a test's in-memory pipe).
     fn over<S: AsyncRead + AsyncWrite + Send + 'static>(
         stream: S,
         load: Load,
@@ -101,7 +86,6 @@ impl Session {
         Session { commands }
     }
 
-    /// False once the cast has ended.
     pub fn send(&self, c: Command) -> bool {
         self.commands.send(c).is_ok()
     }
@@ -113,35 +97,34 @@ impl Drop for Session {
     }
 }
 
-/// Takes the TV's own certificate as it is (see the module docs).
 #[derive(Debug)]
 struct TvCertificate(Arc<CryptoProvider>);
 
 impl ServerCertVerifier for TvCertificate {
     fn verify_server_cert(
         &self,
-        _end_entity: &CertificateDer<'_>,
-        _intermediates: &[CertificateDer<'_>],
-        _server_name: &ServerName<'_>,
-        _ocsp_response: &[u8],
-        _now: UnixTime,
-    ) -> Result<ServerCertVerified, tokio_rustls::rustls::Error> {
+        _: &CertificateDer<'_>,
+        _: &[CertificateDer<'_>],
+        _: &ServerName<'_>,
+        _: &[u8],
+        _: UnixTime,
+    ) -> Result<ServerCertVerified, TlsError> {
         Ok(ServerCertVerified::assertion())
     }
     fn verify_tls12_signature(
         &self,
-        _message: &[u8],
-        _cert: &CertificateDer<'_>,
-        _dss: &DigitallySignedStruct,
-    ) -> Result<HandshakeSignatureValid, tokio_rustls::rustls::Error> {
+        _: &[u8],
+        _: &CertificateDer<'_>,
+        _: &DigitallySignedStruct,
+    ) -> Result<HandshakeSignatureValid, TlsError> {
         Ok(HandshakeSignatureValid::assertion())
     }
     fn verify_tls13_signature(
         &self,
-        _message: &[u8],
-        _cert: &CertificateDer<'_>,
-        _dss: &DigitallySignedStruct,
-    ) -> Result<HandshakeSignatureValid, tokio_rustls::rustls::Error> {
+        _: &[u8],
+        _: &CertificateDer<'_>,
+        _: &DigitallySignedStruct,
+    ) -> Result<HandshakeSignatureValid, TlsError> {
         Ok(HandshakeSignatureValid::assertion())
     }
     fn supported_verify_schemes(&self) -> Vec<SignatureScheme> {
@@ -180,23 +163,23 @@ async fn connect(addr: SocketAddr) -> Result<TlsStream<TcpStream>, String> {
     .map_err(|_| "the TV didn't answer".to_string())?
 }
 
+async fn read_frame_into<R: AsyncRead + Unpin>(r: &mut R, body: &mut Vec<u8>) -> Option<Result<CastMessage, String>> {
+    let mut len = [0u8; 4];
+    r.read_exact(&mut len).await.ok()?;
+    let n = u32::from_be_bytes(len) as usize;
+    if n > MAX_FRAME {
+        return None;
+    }
+    body.resize(n, 0);
+    r.read_exact(body).await.ok()?;
+    Some(CastMessage::decode(body))
+}
+
 async fn read_frames<R: AsyncRead + Unpin>(r: R, to: mpsc::UnboundedSender<CastMessage>) {
     let mut r = BufReader::with_capacity(8 * 1024, r);
-    let mut len = [0u8; 4];
     let mut body = Vec::with_capacity(1024);
-    loop {
-        if r.read_exact(&mut len).await.is_err() {
-            return;
-        }
-        let n = u32::from_be_bytes(len) as usize;
-        if n > MAX_FRAME {
-            return;
-        }
-        body.resize(n, 0);
-        if r.read_exact(&mut body).await.is_err() {
-            return;
-        }
-        match CastMessage::decode(&body) {
+    while let Some(res) = read_frame_into(&mut r, &mut body).await {
+        match res {
             Ok(msg) => {
                 if to.send(msg).is_err() {
                     return;
@@ -230,11 +213,7 @@ impl<S: AsyncWrite> Writer<S> {
         self.w.write_all(&self.buf).await.map_err(|e| e.to_string())
     }
     /// Write two frames in one TLS record/syscall (e.g. `CONNECT` + `LAUNCH` or `CONNECT` + `LOAD`).
-    async fn send_pair(
-        &mut self,
-        first: (&str, &str, Value),
-        second: (&str, &str, Value),
-    ) -> Result<(), String> {
+    async fn send_pair(&mut self, first: (&str, &str, Value), second: (&str, &str, Value)) -> Result<(), String> {
         self.buf.clear();
         for (to, namespace, payload) in [first, second] {
             let msg = CastMessage {
@@ -249,15 +228,6 @@ impl<S: AsyncWrite> Writer<S> {
     }
 }
 
-fn play_state(media: &MediaState) -> PlayState {
-    match media.player.as_str() {
-        "PLAYING" => PlayState::Playing,
-        "PAUSED" => PlayState::Paused,
-        "BUFFERING" => PlayState::Buffering,
-        _ => PlayState::Idle,
-    }
-}
-
 async fn run<S: AsyncRead + AsyncWrite + Send + 'static>(
     stream: S,
     load: Load,
@@ -268,14 +238,12 @@ async fn run<S: AsyncRead + AsyncWrite + Send + 'static>(
     let (frames_tx, mut frames) = mpsc::unbounded_channel();
     let reader = tokio::spawn(read_frames(r, frames_tx));
     let mut out = Writer { w, request: 0, buf: Vec::with_capacity(512) };
-    let ended = drive(&mut out, &load, &mut commands, &mut frames, &events).await;
-    if let Some(e) = ended {
+    if let Some(e) = drive(&mut out, &load, &mut commands, &mut frames, &events).await {
         let _ = events.send(e);
     }
     reader.abort();
 }
 
-/// The cast from start to end; what ended it, if the viewer didn't.
 async fn drive<S: AsyncWrite>(
     out: &mut Writer<S>,
     load: &Load,
@@ -284,18 +252,18 @@ async fn drive<S: AsyncWrite>(
     events: &mpsc::UnboundedSender<Event>,
 ) -> Option<Event> {
     let failed = |why: String| Some(Event::Failed(why));
+    let lost = |e: String| failed(format!("lost the TV: {e}"));
     let r = out.next();
-    if let Err(e) =
-        out.send_pair((m::RECEIVER_ID, m::NS_CONNECTION, m::connect()), (m::RECEIVER_ID, m::NS_RECEIVER, m::launch(r)))
-            .await
+    if let Err(e) = out
+        .send_pair((m::RECEIVER_ID, m::NS_CONNECTION, m::connect()), (m::RECEIVER_ID, m::NS_RECEIVER, m::launch(r)))
+        .await
     {
-        return failed(format!("lost the TV: {e}"));
+        return lost(e);
     }
     let mut status =
         Status { state: PlayState::Loading, position: load.start, duration: None, volume: None, muted: None };
     let _ = events.send(Event::Status(status.clone()));
-    let mut app: Option<App> = None;
-    let mut media: Option<i64> = None;
+    let (mut app, mut media): (Option<App>, Option<i64>) = (None, None);
     let now = tokio::time::Instant::now();
     let mut heartbeat = tokio::time::interval_at(now + HEARTBEAT, HEARTBEAT);
     heartbeat.set_missed_tick_behavior(MissedTickBehavior::Delay);
@@ -318,15 +286,12 @@ async fn drive<S: AsyncWrite>(
                 let Some(msg) = msg else { return failed("lost the TV".into()) };
                 heard = tokio::time::Instant::now();
                 match m::parse(&msg.namespace, &msg.payload) {
-                    Incoming::Ping => {
-                        let _ = out.send(&msg.source, m::NS_HEARTBEAT, m::pong()).await;
-                    }
+                    Incoming::Ping => { let _ = out.send(&msg.source, m::NS_HEARTBEAT, m::pong()).await; }
                     Incoming::Receiver { app: running, volume, muted } => {
                         let prev = status.clone();
                         status.volume = volume.or(status.volume);
                         status.muted = muted.or(status.muted);
                         match (&app, running) {
-                            // Our app has started: talk to it and hand it the link.
                             (None, Some(a)) => {
                                 let r = out.next();
                                 if let Err(e) = out
@@ -336,11 +301,10 @@ async fn drive<S: AsyncWrite>(
                                     )
                                     .await
                                 {
-                                    return failed(format!("lost the TV: {e}"));
+                                    return lost(e);
                                 }
                                 app = Some(a);
                             }
-                            // Something else took over the TV.
                             (Some(_), None) => return Some(Event::Ended("stopped")),
                             _ => {}
                         }
@@ -350,7 +314,12 @@ async fn drive<S: AsyncWrite>(
                     }
                     Incoming::Media(Some(ms)) => {
                         media = Some(ms.session);
-                        status.state = play_state(&ms);
+                        status.state = match ms.player.as_str() {
+                            "PLAYING" => PlayState::Playing,
+                            "PAUSED" => PlayState::Paused,
+                            "BUFFERING" => PlayState::Buffering,
+                            _ => PlayState::Idle,
+                        };
                         status.position = ms.position;
                         status.duration = ms.duration.or(status.duration);
                         // Receiver just reported fresh state: delay the next poll by a full interval.
@@ -365,14 +334,13 @@ async fn drive<S: AsyncWrite>(
                             }
                         }
                     }
-                    Incoming::Media(None) => {}
                     Incoming::LoadFailed => return failed("The TV couldn't play this file.".into()),
                     Incoming::Refused(why) if media.is_none() => return failed(format!("The TV said no: {why}")),
                     Incoming::Refused(why) => tracing::debug!("cast: refused: {why}"),
                     Incoming::Closed if app.as_ref().is_some_and(|a| a.transport == msg.source) || msg.source == m::RECEIVER_ID => {
                         return Some(Event::Ended("stopped"));
                     }
-                    Incoming::Closed | Incoming::Other => {}
+                    Incoming::Media(None) | Incoming::Closed | Incoming::Other => {}
                 }
             }
             command = commands.recv() => {
@@ -396,18 +364,14 @@ async fn drive<S: AsyncWrite>(
                 }
             }
             _ = heartbeat.tick() => {
-                if heard.elapsed() > SILENCE {
-                    return failed("lost the TV".into());
-                }
-                if out.send(m::RECEIVER_ID, m::NS_HEARTBEAT, m::ping()).await.is_err() {
+                if heard.elapsed() > SILENCE || out.send(m::RECEIVER_ID, m::NS_HEARTBEAT, m::ping()).await.is_err() {
                     return failed("lost the TV".into());
                 }
             }
             _ = poll.tick(), if status.state == PlayState::Playing => {
                 if let Some(a) = &app {
                     let r = out.next();
-                    let transport = a.transport.clone();
-                    let _ = out.send(&transport, m::NS_MEDIA, m::media_status(r)).await;
+                    let _ = out.send(&a.transport, m::NS_MEDIA, m::media_status(r)).await;
                 }
             }
             _ = &mut launch_deadline, if media.is_none() => {
@@ -453,25 +417,16 @@ mod tests {
     use serde_json::json;
     use tokio::io::DuplexStream;
 
-    /// A TV that does what a Chromecast does with the Default Media Receiver, over an in-memory pipe.
     struct FakeTv {
         r: tokio::io::ReadHalf<DuplexStream>,
         w: WriteHalf<DuplexStream>,
     }
 
     impl FakeTv {
-        async fn next(&mut self) -> CastMessage {
-            let mut len = [0u8; 4];
-            self.r.read_exact(&mut len).await.unwrap();
-            let mut body = vec![0u8; u32::from_be_bytes(len) as usize];
-            self.r.read_exact(&mut body).await.unwrap();
-            CastMessage::decode(&body).unwrap()
-        }
-        /// The next message that isn't a heartbeat or a status poll: both come on timers (a poll at once when
-        /// playing starts), so a slow machine can see one land before the message a test waits for.
         async fn expect(&mut self, kind: &str) -> (CastMessage, Value) {
+            let mut buf = Vec::new();
             loop {
-                let msg = self.next().await;
+                let msg = read_frame_into(&mut self.r, &mut buf).await.unwrap().unwrap();
                 let v: Value = serde_json::from_str(&msg.payload).unwrap();
                 if v["type"] == "PING" || v["type"] == "GET_STATUS" {
                     continue;
@@ -488,6 +443,21 @@ mod tests {
                 payload: payload.to_string(),
             };
             self.w.write_all(&msg.encode()).await.unwrap();
+        }
+        async fn boot(&mut self, volume: Option<Value>) -> Value {
+            let (to, _) = self.expect("CONNECT").await;
+            assert_eq!(to.destination, m::RECEIVER_ID);
+            let (_, launch) = self.expect("LAUNCH").await;
+            assert_eq!(launch["appId"], m::DEFAULT_RECEIVER);
+            let mut status =
+                json!({ "applications": [{ "appId": m::DEFAULT_RECEIVER, "sessionId": "S", "transportId": "T" }] });
+            if let Some(v) = volume {
+                status["volume"] = v;
+            }
+            self.say(m::RECEIVER_ID, m::NS_RECEIVER, json!({ "type": "RECEIVER_STATUS", "status": status })).await;
+            let (to, _) = self.expect("CONNECT").await;
+            assert_eq!(to.destination, "T");
+            self.expect("LOAD").await.1
         }
         async fn media(&mut self, state: &str, at: f64, idle: Option<&str>) {
             let mut s =
@@ -509,12 +479,10 @@ mod tests {
             image: None,
             start: 30.0,
         };
-        let session = Session::over(ours, load, tx);
         let (r, w) = tokio::io::split(theirs);
-        (session, FakeTv { r, w }, rx)
+        (Session::over(ours, load, tx), FakeTv { r, w }, rx)
     }
 
-    /// The next event, which must be a status.
     async fn status(events: &mut mpsc::UnboundedReceiver<Event>) -> Status {
         match events.recv().await.unwrap() {
             Event::Status(s) => s,
@@ -522,20 +490,20 @@ mod tests {
         }
     }
 
+    async fn terminal(events: &mut mpsc::UnboundedReceiver<Event>) -> Event {
+        loop {
+            match events.recv().await.unwrap() {
+                Event::Status(_) => continue,
+                other => return other,
+            }
+        }
+    }
+
     #[tokio::test]
     async fn launches_loads_controls_and_stops() {
         let (session, mut tv, mut events) = cast();
-        let (to, _) = tv.expect("CONNECT").await;
-        assert_eq!(to.destination, m::RECEIVER_ID);
-        let (_, launch) = tv.expect("LAUNCH").await;
-        assert_eq!(launch["appId"], m::DEFAULT_RECEIVER);
+        let load = tv.boot(Some(json!({ "level": 0.5, "muted": false }))).await;
         assert_eq!(status(&mut events).await.state, PlayState::Loading);
-        // The receiver app is up: we connect to it and load the link where the app had it.
-        let app = json!({ "type": "RECEIVER_STATUS", "status": { "applications": [{ "appId": m::DEFAULT_RECEIVER, "sessionId": "S", "transportId": "T" }], "volume": { "level": 0.5, "muted": false } } });
-        tv.say(m::RECEIVER_ID, m::NS_RECEIVER, app).await;
-        let (to, _) = tv.expect("CONNECT").await;
-        assert_eq!(to.destination, "T");
-        let (_, load) = tv.expect("LOAD").await;
         assert_eq!(
             (load["media"]["contentId"].as_str(), load["currentTime"].as_f64()),
             (Some("https://media.example.com/film.mp4"), Some(30.0))
@@ -544,55 +512,27 @@ mod tests {
         tv.media("PLAYING", 30.5, None).await;
         let playing = status(&mut events).await;
         assert_eq!((playing.state, playing.position, playing.duration), (PlayState::Playing, 30.5, Some(600.0)));
-        // The player's controls reach the media session.
         assert!(session.send(Command::Pause));
-        let (_, pause) = tv.expect("PAUSE").await;
-        assert_eq!(pause["mediaSessionId"], 7);
+        assert_eq!(tv.expect("PAUSE").await.1["mediaSessionId"], 7);
         assert!(session.send(Command::Seek(90.0)));
-        let (_, seek) = tv.expect("SEEK").await;
-        assert_eq!(seek["currentTime"], 90.0);
-        // The TV answers a ping.
+        assert_eq!(tv.expect("SEEK").await.1["currentTime"], 90.0);
         tv.say(m::RECEIVER_ID, m::NS_HEARTBEAT, json!({ "type": "PING" })).await;
         tv.expect("PONG").await;
-        // Dropping the session closes the app on the TV.
         drop(session);
-        let (_, stop) = tv.expect("STOP").await;
-        assert_eq!(stop["sessionId"], "S");
+        assert_eq!(tv.expect("STOP").await.1["sessionId"], "S");
     }
 
     #[tokio::test]
     async fn a_file_the_tv_cant_play_is_said_and_the_end_is_heard() {
         let (_session, mut tv, mut events) = cast();
-        tv.expect("CONNECT").await;
-        tv.expect("LAUNCH").await;
-        let app = json!({ "type": "RECEIVER_STATUS", "status": { "applications": [{ "appId": m::DEFAULT_RECEIVER, "sessionId": "S", "transportId": "T" }] } });
-        tv.say(m::RECEIVER_ID, m::NS_RECEIVER, app).await;
-        tv.expect("CONNECT").await;
-        tv.expect("LOAD").await;
+        tv.boot(None).await;
         tv.say("T", m::NS_MEDIA, json!({ "type": "LOAD_FAILED", "requestId": 2 })).await;
-        loop {
-            match events.recv().await.unwrap() {
-                Event::Failed(why) => break assert!(why.contains("couldn't play"), "{why}"),
-                Event::Status(_) => continue,
-                other => panic!("{other:?}"),
-            }
-        }
+        assert!(matches!(terminal(&mut events).await, Event::Failed(why) if why.contains("couldn't play")));
 
         let (_s, mut tv, mut events) = cast();
-        tv.expect("CONNECT").await;
-        tv.expect("LAUNCH").await;
-        let app = json!({ "type": "RECEIVER_STATUS", "status": { "applications": [{ "appId": m::DEFAULT_RECEIVER, "sessionId": "S", "transportId": "T" }] } });
-        tv.say(m::RECEIVER_ID, m::NS_RECEIVER, app).await;
-        tv.expect("CONNECT").await;
-        tv.expect("LOAD").await;
+        tv.boot(None).await;
         tv.media("IDLE", 600.0, Some("FINISHED")).await;
-        loop {
-            match events.recv().await.unwrap() {
-                Event::Ended(reason) => break assert_eq!(reason, "finished"),
-                Event::Status(_) => continue,
-                other => panic!("{other:?}"),
-            }
-        }
+        assert_eq!(terminal(&mut events).await, Event::Ended("finished"));
     }
 
     #[tokio::test]

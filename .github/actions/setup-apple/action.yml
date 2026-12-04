@@ -1,0 +1,63 @@
+name: Setup Apple build
+inputs:
+  targets: { required: true }
+  cache-key: { required: true }
+  save-cache: { default: 'false' }
+  bun: { default: 'true' }
+  brew: { default: meson ninja pkgconf xcodegen }
+  sdk: { default: iphoneos }
+  libmpv: { default: none }
+  init-tauri: { default: 'false' }
+runs:
+  using: composite
+  steps:
+    - name: Use Xcode 26 or later
+      shell: bash
+      run: |
+        xcode=$(ls -d /Applications/Xcode_[0-9]*.app | grep -iv beta | sort -V | tail -1)
+        case "$(basename "$xcode")" in Xcode_2[6-9]*|Xcode_[3-9][0-9]*) ;; *) echo "::error::no Xcode 26 or later here"; ls -d /Applications/Xcode*.app; exit 1 ;; esac
+        sudo xcode-select -s "$xcode"
+        echo "$xcode: ${{ inputs.sdk }} SDK $(xcrun --sdk ${{ inputs.sdk }} --show-sdk-version)"
+    - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable branch
+      with: { toolchain: stable, targets: '${{ inputs.targets }}' }
+    - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      with: { key: '${{ inputs.cache-key }}', save-if: '${{ inputs.save-cache }}' }
+    - if: inputs.bun == 'true'
+      uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+      with: { bun-version: 1.4.4 }
+    - if: inputs.bun == 'true'
+      shell: bash
+      run: bun install --frozen-lockfile
+    - name: Install build tools
+      shell: bash
+      run: brew install ${{ inputs.brew }}
+    - name: Restore libmpv
+      id: libmpv
+      if: inputs.libmpv != 'none'
+      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ${{ runner.temp }}/${{ inputs.libmpv == 'tv-simulator' && 'tv' || 'ios' }}-libmpv/out
+        key: ${{ inputs.libmpv == 'device' && 'ios-libmpv' || (inputs.libmpv == 'simulator' && 'ios-libmpv-simulator' || 'tvos-libmpv-simulator') }}-${{ hashFiles('scripts/ios-mpv.sh') }}
+    - name: Build libmpv
+      if: inputs.libmpv != 'none' && steps.libmpv.outputs.cache-hit != 'true'
+      shell: bash
+      run: scripts/ios-mpv.sh "$RUNNER_TEMP/${{ inputs.libmpv == 'tv-simulator' && 'tv' || 'ios' }}-libmpv" ${{ inputs.libmpv }}
+    - name: Put libmpv in the app
+      if: inputs.libmpv != 'none'
+      shell: bash
+      run: |
+        if [ "${{ inputs.libmpv }}" = "tv-simulator" ]; then
+          rm -rf apple-tv/Vendor && mkdir -p apple-tv/Vendor
+          cp -R "$RUNNER_TEMP/tv-libmpv/out/tv-frameworks" apple-tv/Vendor/frameworks
+          cp -R "$RUNNER_TEMP/tv-libmpv/out/licenses" apple-tv/Vendor/
+        else
+          mkdir -p src-tauri/vendor/ios
+          cp -R "$RUNNER_TEMP/ios-libmpv/out/frameworks" "$RUNNER_TEMP/ios-libmpv/out/licenses" src-tauri/vendor/ios/
+        fi
+    - name: Generate the Xcode project
+      if: inputs.init-tauri == 'true'
+      shell: bash
+      run: |
+        bun run tauri ios init --ci
+        bun run tauri icon src-tauri/icons/icon.png --output "$RUNNER_TEMP/icons"
+        cp "$RUNNER_TEMP"/icons/ios/*.png src-tauri/gen/apple/Assets.xcassets/AppIcon.appiconset/

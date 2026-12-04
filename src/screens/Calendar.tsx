@@ -2,19 +2,15 @@ import "../styles/screens.css";
 import { memo, useCallback, useEffect, useMemo, useRef } from "react";
 import { cardMenu } from "../components/CardMenu";
 import { Img } from "../components/Img";
-import { byDay, dayLabel, useCalendar, type CalendarEntry } from "../lib/catalog";
-import { useNavigation } from "../lib/router";
-import { episodeEntry } from "../lib/library";
-import { ownEpisodeName } from "../lib/format";
-import { cardArtUrl } from "../lib/ui";
 import { EmptyScene } from "../components/ui/EmptyScene";
 import { EmptyState } from "../components/ui/EmptyState";
 import { Skeleton } from "../components/ui/Skeleton";
+import { byDay, dayLabel, useCalendar, type CalendarEntry } from "../lib/catalog";
+import { ownEpisodeName } from "../lib/format";
+import { episodeEntry } from "../lib/library";
+import { useNavigation } from "../lib/router";
+import { cardArtUrl } from "../lib/ui";
 
-/**
- * Episodes of your shows by the day they air (Settings → Browsing → Show the
- * Calendar): the last week, then what's coming. Each opens its show.
- */
 export function Calendar() {
   const { entries, loading, showCount } = useCalendar();
   const days = useMemo(() => byDay(entries), [entries]);
@@ -28,13 +24,10 @@ export function Calendar() {
   const didAutoScroll = useRef(false);
 
   useEffect(() => {
-    if (didAutoScroll.current || loading || targetIndex <= 0) return;
-    const scroller = scrollerRef.current;
-    const target = targetRef.current;
-    if (!scroller || !target) return;
+    if (didAutoScroll.current || loading || targetIndex <= 0 || !scrollerRef.current || !targetRef.current) return;
     didAutoScroll.current = true;
-    const top = Math.max(0, target.offsetTop - 88);
-    if (top > 0) scroller.scrollTo({ top, behavior: "auto" });
+    const top = Math.max(0, targetRef.current.offsetTop - 88);
+    if (top > 0) scrollerRef.current.scrollTo({ top, behavior: "auto" });
   }, [loading, targetIndex]);
 
   return (
@@ -46,21 +39,17 @@ export function Calendar() {
         </div>
       </header>
       {showCount === 0 && !loading && (
-        <EmptyScene art="calendar" title="No shows to follow yet">
-          Add shows to your library, or start watching one, and their new episodes show up here.
-        </EmptyScene>
+        <EmptyScene art="calendar" title="No shows to follow yet">Add shows to your library, or start watching one, and their new episodes show up here.</EmptyScene>
       )}
       {showCount > 0 && !loading && !days.length && (
         <EmptyState className="calendar-empty">Nothing aired in the last week, and nothing's scheduled yet for your shows.</EmptyState>
       )}
       {loading && !days.length && (
         <div className="calendar">
-          {Array.from({ length: 3 }, (_, i) => (
+          {[0, 1, 2].map((i) => (
             <div key={i} className="calendar-day">
               <Skeleton shape="line" width={120} />
-              <div className="calendar-items">
-                <Skeleton className="calendar-item" height={96} />
-              </div>
+              <div className="calendar-items"><Skeleton className="calendar-item" height={96} /></div>
             </div>
           ))}
         </div>
@@ -68,25 +57,11 @@ export function Calendar() {
       <div className="calendar">
         {days.map((d, i) => {
           const label = labels[i];
-          const showComingUp = i === firstUpcoming && i > 0 && !label.today;
           return (
-            <section
-              key={d.day}
-              ref={i === targetIndex ? targetRef : undefined}
-              className="calendar-day"
-              data-past={label.past}
-              data-today={label.today}
-            >
-              {showComingUp && <div className="calendar-now t-micro">Coming up</div>}
-              <h2 className="calendar-date">
-                <span className="calendar-date-name">{label.name}</span>
-                <span className="calendar-date-day">{label.date}</span>
-              </h2>
-              <div className="calendar-items">
-                {d.entries.map((e) => (
-                  <CalendarItem key={e.video.id} entry={e} isAired={d.day <= todayMs} />
-                ))}
-              </div>
+            <section key={d.day} ref={i === targetIndex ? targetRef : undefined} className="calendar-day" data-past={label.past} data-today={label.today}>
+              {i === firstUpcoming && i > 0 && !label.today && <div className="calendar-now t-micro">Coming up</div>}
+              <h2 className="calendar-date"><span className="calendar-date-name">{label.name}</span><span className="calendar-date-day">{label.date}</span></h2>
+              <div className="calendar-items">{d.entries.map((e) => <CalendarItem key={e.video.id} entry={e} isAired={d.day <= todayMs} />)}</div>
             </section>
           );
         })}
@@ -114,25 +89,13 @@ const CalendarItem = memo(function CalendarItem({ entry: { show, video }, isAire
     [show.background, show.poster],
   );
   return (
-    <button
-      className="calendar-item"
-      onClick={onClick}
-      {...menu}
-    >
+    <button className="calendar-item" onClick={onClick} {...menu}>
       <span className="calendar-art">
-        {/* An episode still to air has no still yet (its link 404s): the show's art, and that too when a still fails. */}
-        <Img
-          src={src}
-          fallbacks={fallbacks}
-          alt=""
-        />
+        <Img src={src} fallbacks={fallbacks} alt="" />
       </span>
       <span className="calendar-text">
         <span className="calendar-show">{show.name}</span>
-        <span className="calendar-episode t-callout">
-          S{video.season} E{video.episode}
-          {ownEpisodeName(video.title) ? ` · ${video.title}` : ""}
-        </span>
+        <span className="calendar-episode t-callout">S{video.season} E{video.episode}{ownEpisodeName(video.title) ? ` · ${video.title}` : ""}</span>
       </span>
     </button>
   );

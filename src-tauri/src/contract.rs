@@ -36,13 +36,16 @@ fn s(text: &str) -> Option<String> {
 #[test]
 fn field_names_match_contract() {
     let mut types = Map::new();
-    let mut add = |name: &str, keys: Value| types.insert(name.into(), keys);
-    // What settings_get/settings_set/settings_reset return: the stored settings and the metadata source.
-    add("Settings", keys(&SettingsView { settings: Settings::default(), metadata_source: "cinemeta" }));
-    add("TmdbModules", keys(&polar_index::TmdbModules::default()));
-    add("RatingsProviders", keys(&RatingsProviders::default()));
-    add("SubtitleStyle", keys(&SubtitleStyle::default()));
-    add("CustomTheme", keys(&CustomTheme::default()));
+    macro_rules! add {
+        ($name:expr, $val:expr) => {
+            types.insert($name.into(), keys(&$val));
+        };
+    }
+    add!("Settings", SettingsView { settings: Settings::default(), metadata_source: "cinemeta" });
+    add!("TmdbModules", polar_index::TmdbModules::default());
+    add!("RatingsProviders", RatingsProviders::default());
+    add!("SubtitleStyle", SubtitleStyle::default());
+    add!("CustomTheme", CustomTheme::default());
     let manifest = Manifest {
         id: "a".into(),
         version: "1".into(),
@@ -55,13 +58,13 @@ fn field_names_match_contract() {
         id_prefixes: None,
         behavior_hints: None,
     };
-    add(
+    add!(
         "InstalledAddon",
-        keys(&InstalledAddon { manifest_url: "https://a.io/manifest.json".into(), manifest, disabled: false }),
+        InstalledAddon { manifest_url: "https://a.io/manifest.json".into(), manifest, disabled: false }
     );
-    add(
+    add!(
         "Download",
-        keys(&Download {
+        Download {
             id: "tt1:1:1".into(),
             meta_id: "tt1".into(),
             ty: "series".into(),
@@ -82,79 +85,53 @@ fn field_names_match_contract() {
             error: s("e"),
             added_at: 1,
             headers: HashMap::from([("Referer".into(), "https://a.io".into())]),
-        }),
+        }
     );
-    add("LocalChanges", keys(&LocalChanges { changes: Changes::default(), pulled_at: s("2026-01-01") }));
-    add(
+    add!("LocalChanges", LocalChanges { changes: Changes::default(), pulled_at: s("2026-01-01") });
+    add!(
         "StreamsResult",
-        keys(&StreamsResult {
-            streams: vec![],
-            failed: vec![],
-            hidden: 0,
-            asked: vec![],
-            ids: vec![],
-            waiting: vec![],
-        }),
+        StreamsResult { streams: vec![], failed: vec![], hidden: 0, asked: vec![], ids: vec![], waiting: vec![] }
     );
-    add("TorrentLink", keys(&crate::torrent::TorrentLink { url: "http://127.0.0.1:1/t/1/video.mkv".into(), size: 1 }));
-    add("Playable.url", keys(&Playable::Url { url: "https://a.io".into() }));
-    add("Playable.external", keys(&Playable::External { url: "https://a.io".into() }));
-    add("Playable.torrent", keys(&Playable::Torrent {}));
-    add("Playable.unsupported", keys(&Playable::Unsupported { reason: "r".into() }));
-    add(
+    add!("TorrentLink", crate::torrent::TorrentLink { url: "http://127.0.0.1:1/t/1/video.mkv".into(), size: 1 });
+    add!("Playable.url", Playable::Url { url: "https://a.io".into() });
+    add!("Playable.external", Playable::External { url: "https://a.io".into() });
+    add!("Playable.torrent", Playable::Torrent {});
+    add!("Playable.unsupported", Playable::Unsupported { reason: "r".into() });
+    add!(
         "SubtitleOption",
-        keys(&SubtitleOption {
-            id: "1".into(),
-            url: "https://a.io/s.srt".into(),
-            lang: "en".into(),
-            addon: "A".into(),
-        }),
+        SubtitleOption { id: "1".into(), url: "https://a.io/s.srt".into(), lang: "en".into(), addon: "A".into() }
     );
-    add("SearchResults", keys(&SearchResults { movies: vec![], series: vec![], people: vec![] }));
-    add(
-        "PersonHit",
-        keys(&polar_index::PersonHit { id: 1, name: "P".into(), photo: s("p"), known_for: s("Directing") }),
-    );
-    add("CacheInfo", keys(&CacheInfo { path: "p".into(), bytes: 1 }));
-    add("Imported", keys(&Imported { library: 1, progress: 1 }));
+    add!("SearchResults", SearchResults { movies: vec![], series: vec![], people: vec![] });
+    add!("PersonHit", polar_index::PersonHit { id: 1, name: "P".into(), photo: s("p"), known_for: s("Directing") });
+    add!("CacheInfo", CacheInfo { path: "p".into(), bytes: 1 });
+    add!("Imported", Imported { library: 1, progress: 1 });
     let cue = crate::seekr::Cue { start_ms: 0, end_ms: 1, sheet: "s".into(), x: 0, y: 0, w: 1, h: 1 };
-    add("Cue", keys(&cue));
-    add("PreviewTrack", keys(&crate::seekr::PreviewTrack { cues: vec![cue], source_duration_ms: 1 }));
-    add("Span", keys(&crate::introdb::Span { start: 0.0, end: 1.0 }));
-    add("Segments", keys(&crate::introdb::Segments::default()));
-    add("Ratings", keys(&crate::ratings::Ratings::default()));
-    add(
-        "EpisodeRating",
-        keys(&crate::episode_ratings::EpisodeRating { season: 1, episode: 1, rating: 8.0, votes: Some(1) }),
-    );
+    add!("Cue", cue);
+    add!("PreviewTrack", crate::seekr::PreviewTrack { cues: vec![cue], source_duration_ms: 1 });
+    add!("Span", crate::introdb::Span { start: 0.0, end: 1.0 });
+    add!("Segments", crate::introdb::Segments::default());
+    add!("Ratings", crate::ratings::Ratings::default());
+    add!("EpisodeRating", crate::episode_ratings::EpisodeRating { season: 1, episode: 1, rating: 8.0, votes: Some(1) });
     let film = crate::letterboxd::ListFilm { name: "x".into(), year: Some(1922) };
-    add("ListFilm", keys(&film));
-    add(
-        "LetterboxdList",
-        keys(&crate::letterboxd::LetterboxdList { name: "x".into(), films: vec![film], truncated: false }),
-    );
-    add("CmdError", keys(&CmdError::Other("x".into())));
-    add(
+    add!("ListFilm", film);
+    add!("LetterboxdList", crate::letterboxd::LetterboxdList { name: "x".into(), films: vec![film], truncated: false });
+    add!("CmdError", CmdError::Other("x".into()));
+    add!(
         "EpisodeOrderInfo",
-        keys(&polar_index::EpisodeOrderInfo {
+        polar_index::EpisodeOrderInfo {
             id: "aa01".into(),
             name: "DVD".into(),
             kind: "dvd".into(),
             description: s("d"),
             episode_count: 1,
             group_count: 1,
-        }),
+        }
     );
     let group = polar_index::EpisodeOrderGroup { name: "Disc 1".into(), episodes: vec!["tt1:1:1".into()] };
-    add("EpisodeOrderGroup", keys(&group));
-    add(
+    add!("EpisodeOrderGroup", group);
+    add!(
         "EpisodeOrder",
-        keys(&polar_index::EpisodeOrder {
-            id: "aa01".into(),
-            name: "DVD".into(),
-            kind: "dvd".into(),
-            groups: vec![group],
-        }),
+        polar_index::EpisodeOrder { id: "aa01".into(), name: "DVD".into(), kind: "dvd".into(), groups: vec![group] }
     );
     let preview = polar_addon::MetaPreview {
         id: "tt0000001".into(),
@@ -171,9 +148,9 @@ fn field_names_match_contract() {
         certification: None,
     };
     let role = polar_index::Role { id: "tt0000001".into(), list: "acting".into(), name: s("Nora"), episodes: Some(1) };
-    add(
+    add!(
         "PersonPage",
-        keys(&polar_index::PersonPage {
+        polar_index::PersonPage {
             id: 1,
             name: "P".into(),
             photo: s("p"),
@@ -186,9 +163,9 @@ fn field_names_match_contract() {
             directing: vec![preview.clone()],
             writing: vec![preview],
             roles: vec![role.clone()],
-        }),
+        }
     );
-    add("PersonRole", keys(&role));
+    add!("PersonRole", role);
 
     let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../contract/app.json");
     let actual = Value::Object(types);

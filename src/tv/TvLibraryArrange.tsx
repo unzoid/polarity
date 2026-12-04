@@ -1,21 +1,7 @@
 import { memo, useCallback, useState } from "react";
+import { KIND_OPTIONS, readLibraryView, saveLibraryView, SORT_LABELS, sortsOf, STATUS_LABELS, statusesOf, type LibraryView } from "../lib/library";
 import { TvRail } from "./TvRails";
-import {
-  KIND_OPTIONS,
-  readLibraryView,
-  saveLibraryView,
-  SORT_LABELS,
-  sortsOf,
-  STATUS_LABELS,
-  statusesOf,
-  type LibraryView,
-} from "../lib/library";
 
-/**
- * TV's Library: type, status and sort for the Saved and Watched rails, as pills that step through their
- * choices on each press (the D-pad has no dropdowns). Remembered on this device, apart from desktop's
- * per-collection views. Genre, year and search are left to desktop's collection pages.
- */
 export function useTvLibraryView() {
   const [view, setView] = useState<LibraryView>(() => readLibraryView("saved", undefined, "tv"));
   const update = useCallback(

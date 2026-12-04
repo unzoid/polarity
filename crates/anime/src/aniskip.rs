@@ -219,6 +219,7 @@ mod tests {
     use tokio::net::TcpListener;
 
     use super::*;
+    use crate::test_support::serve;
 
     #[test]
     fn parses_op_ed_recap_intervals_and_ignores_invalid() {
@@ -239,26 +240,19 @@ mod tests {
 
     #[tokio::test]
     async fn fetches_and_caches_from_mock_endpoint() {
-        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let addr = listener.local_addr().unwrap();
-        tokio::spawn(async move {
-            if let Ok((mut sock, _)) = listener.accept().await {
-                let mut buf = [0u8; 1024];
-                let _ = sock.read(&mut buf).await;
-                let body = r#"{"found":true,"results":[{"skipType":"mixed-op","interval":{"startTime":10.0,"endTime":95.0}}]}"#;
-                let resp = format!(
-                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
-                    body.len()
-                );
-                let _ = sock.write_all(resp.as_bytes()).await;
-            }
-        });
-        let client = AniSkip::with_endpoint(reqwest::Client::new(), &format!("http://{addr}"));
+        let (base, hits) = serve(|_| {
+            (
+                200,
+                r#"{"found":true,"results":[{"skipType":"mixed-op","interval":{"startTime":10.0,"endTime":95.0}}]}"#
+                    .into(),
+            )
+        })
+        .await;
+        let client = AniSkip::with_endpoint(reqwest::Client::new(), &base);
         let first = client.segments(5114, 1).await;
         assert_eq!(first.intro, Some(SkipInterval { start: 10.0, end: 95.0 }));
-        // Second call hits in-memory cache (listener only accepted once).
-        let second = client.segments(5114, 1).await;
-        assert_eq!(second, first);
+        assert_eq!(client.segments(5114, 1).await, first);
+        assert_eq!(hits.load(Ordering::SeqCst), 1);
     }
 
     #[tokio::test]

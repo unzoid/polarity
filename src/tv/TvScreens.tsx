@@ -1,63 +1,71 @@
 import { memo, useCallback, useEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from "react";
 import { Speed } from "../components/icons";
+import { Img } from "../components/Img";
+import { usePlaylistItem } from "../components/Playlists";
+import { useTrendingPicks } from "../components/shared/browseSearch";
+import { EmptyState } from "../components/ui/EmptyState";
 import {
   addRecentSearch,
   appendQueryToken,
+  catalogKey,
+  catalogTitle,
   clearRecentSearches,
   clearSearchPivot,
   formatHitReasons,
   formatHitSubtitle,
-  genreOf,
-  searchMinLength,
-  searchRows,
-  TV_QUICK_CHIPS,
-  useRecentSearches,
-  useSearchPivot,
-  useUnifiedSearch,
-  VIBE_PROMPTS,
-  type SearchRow,
-} from "../lib/catalog";
-import { playSound } from "./sounds";
-import { useContinueWatching, useLibrary, useWatchHistory } from "../lib/net";
-import {
-  catalogKey,
-  catalogTitle,
   GENRES,
+  genreOf,
   progressFraction,
   progressItem,
+  searchMinLength,
+  searchRows,
   shelfKey,
   todaysShelves,
-  trendingPicks,
+  TV_QUICK_CHIPS,
   useAddonCatalogRow,
   useAddonSearches,
   useBrowseVisible,
   useHomeCatalogs,
+  useRecentSearches,
+  useSearchPivot,
   useSeeds,
   useShownAbove,
   useTasteProfile,
-  useTrending,
+  useUnifiedSearch,
+  VIBE_PROMPTS,
   type AddonCatalog,
+  type SearchRow,
   type Shape,
   type Shelf,
 } from "../lib/catalog";
-import type { ContentType, MetaPreview } from "../lib/types";
-import { useBack, usePageActive } from "./shell";
-import { focusWhenReady } from "./spatial";
-import { usePlaylistItem } from "../components/Playlists";
-import { localStream, type Download, type PlaylistItem, useDownloads, usePlaylists } from "../lib/library";
-import { arrangeLibrary, needsFacts, useSavedEntries, useWatchedEntries } from "../lib/library";
-import { TvArrangeRail, useTvLibraryView } from "./TvLibraryArrange";
 import { episodeCode } from "../lib/format";
+import { arrangeLibrary, localStream, needsFacts, useDownloads, usePlaylists, useSavedEntries, useWatchedEntries, type Download, type PlaylistItem } from "../lib/library";
+import { useLibrary, useWatchHistory } from "../lib/net";
 import { useNavigation } from "../lib/router";
-import { TvBrowse, TvCard, TvContinueRail, TvItemsRail, TvRail, TvShelfRail, type RailRow } from "./TvRails";
-import { TvKeyboard } from "./TvKeyboard";
-import { TvAnimeRail } from "./TvAnime";
 import { usePref } from "../lib/settings";
-import { Img } from "../components/Img";
-import { EmptyState } from "../components/ui/EmptyState";
+import type { ContentType, MetaPreview, Progress } from "../lib/types";
+import { CATALOGS } from "../screens/Discover";
+import { useWatchedIds } from "../screens/homeFeed";
 import { initialsOf } from "../screens/Person";
+import { useBack, usePageActive } from "./shell";
+import { playSound } from "./sounds";
+import { focusWhenReady } from "./spatial";
+import { TvAnimeRail } from "./TvAnime";
+import { TvKeyboard } from "./TvKeyboard";
+import { TvArrangeRail, useTvLibraryView } from "./TvLibraryArrange";
+import { TvBrowse, TvCard, TvContinueRail, TvItemsRail, TvRail, TvShelfRail, type RailRow } from "./TvRails";
 
-const NO_TITLES: MetaPreview[] = [];
+const NO_TITLES: MetaPreview[] = [], NO_IDS = new Set<string>(), MAX_QUERY = 120;
+const TV_SEARCH_GENRES = ["Action", "Comedy", "Drama", "Sci-Fi", "Thriller", "Horror", "Crime", "Animation", "Romance", "Fantasy", "Mystery", "Adventure", "Family", "Documentary"];
+
+export function TvNote({ title, children }: { title: string; children: ReactNode }) {
+  return <div className="tv-note"><h1 className="tv-heading">{title}</h1><EmptyState variant="tv">{children}</EmptyState></div>;
+}
+
+const addonRow = (c: AddonCatalog): RailRow => ({ key: `addon:${catalogKey(c)}`, render: (near) => <TvAddonRail catalog={c} enabled={near} /> });
+const genreShelf = (type: ContentType, genre: string, id = "popular", prefix = "Popular"): Shelf => ({
+  kind: "catalog", type, id, genre, title: `${prefix} ${genre} ${type === "movie" ? "Movies" : "Series"}`, shape: "poster",
+});
 
 function sameSet(a: Set<string>, b: Set<string>) {
   if (a === b) return true;
@@ -93,37 +101,17 @@ function useStableShelfRows(shelves: Shelf[], shownAbove: Set<string>[], watched
     return out;
   }, [shelves, shownAbove, watched]);
 }
-
-/** Home: what you're watching, friends, what's trending, the add-on catalogs switched on (#206), then the day's shelves. */
 export function TvHome() {
-  const seeds = useSeeds();
-  const taste = useTasteProfile();
+  const seeds = useSeeds(), taste = useTasteProfile(), watched = useWatchedIds(), addonRows = useHomeCatalogs();
   const shelves = useMemo(() => todaysShelves(seeds, taste), [seeds, taste]);
-  const trending = useTrending();
-  const allPicks = useMemo(
-    () => (trending.series && trending.movies ? trendingPicks(trending.series, trending.movies, [], 20) : undefined),
-    [trending.series, trending.movies],
-  );
-  // Without the hidden and (when asked) the watched (lib/catalog/browseFilter.ts).
-  const picks = useBrowseVisible(allPicks);
+  const picks = useBrowseVisible(useTrendingPicks(20, true));
   const shownAbove = useShownAbove(shelves, picks ?? NO_TITLES);
-  const { data: watching } = useContinueWatching();
-  const { data: history } = useWatchHistory();
-  const watched = useMemo(
-    () => new Set([...(watching ?? []).map((p) => p.metaId), ...(history ?? []).map((p) => p.metaId)]),
-    [watching, history],
-  );
-  const addonRows = useHomeCatalogs();
-
   const continueRow = useMemo<RailRow>(() => ({ key: "continue", render: () => <TvContinueRail /> }), []);
   const trendingRow = useMemo<RailRow>(
     () => ({ key: "trending", render: () => <TvItemsRail title="Trending Now" items={picks} shape="poster" /> }),
     [picks],
   );
-  const addonRailRows = useMemo<RailRow[]>(
-    () => addonRows.map((c) => ({ key: `addon:${catalogKey(c)}`, render: (near: boolean) => <TvAddonRail catalog={c} enabled={near} /> })),
-    [addonRows],
-  );
+  const addonRailRows = useMemo<RailRow[]>(() => addonRows.map(addonRow), [addonRows]);
   const shelfRows = useStableShelfRows(shelves, shownAbove, watched);
   const rows = useMemo<RailRow[]>(
     () => [continueRow, trendingRow, ...addonRailRows, ...shelfRows],
@@ -132,71 +120,42 @@ export function TvHome() {
   return <TvBrowse rows={rows} />;
 }
 
-/** An add-on's catalog as a rail; a failing, slow or empty one leaves itself out. */
 const TvAddonRail = memo(function TvAddonRail({ catalog, enabled }: { catalog: AddonCatalog; enabled: boolean }) {
   const { data: found, isError } = useAddonCatalogRow(catalog, enabled);
   const data = useBrowseVisible(found);
-  if (isError) return null;
-  return <TvItemsRail title={catalogTitle(catalog)} items={data} shape="poster" />;
+  return isError ? null : <TvItemsRail title={catalogTitle(catalog)} items={data} shape="poster" />;
 });
 
-const CATALOGS = [
-  { id: "trending", title: "Trending" },
-  { id: "popular", title: "Popular" },
-  { id: "new", title: "New" },
-  { id: "top_rated", title: "Top Rated" },
-  { id: "gems", title: "Hidden Gems" },
-  { id: "classics", title: "Classics" },
-];
-
-/** Series or Movies: every catalog, then every genre, then the add-on catalogs that are on Home (#206), as rails. */
 export function TvDiscover({ type, catalog: initialCatalog, genre: initialGenre }: { type: ContentType; catalog?: string; genre?: string }) {
   const shelves = useMemo<Shelf[]>(() => {
-    const noun = type === "movie" ? "Movies" : "Series";
-    const shapeAt = (i: number): Shape => (i % 3 === 0 ? "landscape" : "poster");
-    const catalogs = CATALOGS.map((c, i): Shelf => ({ kind: "catalog", type, id: c.id, title: `${c.title} ${noun}`, shape: shapeAt(i) }));
-    const genres = GENRES.filter((g) => g.type === type).map(
-      (g, i): Shelf => ({ kind: "catalog", type, id: "popular", genre: g.genre, title: g.title, shape: shapeAt(i + 1) }),
-    );
-    const all = [...catalogs, ...genres];
+    const noun = type === "movie" ? "Movies" : "Series", shapeAt = (i: number): Shape => (i % 3 === 0 ? "landscape" : "poster");
+    const all: Shelf[] = [
+      ...CATALOGS.map((c, i): Shelf => ({ kind: "catalog", type, id: c.id, title: `${c.label} ${noun}`, shape: shapeAt(i) })),
+      ...GENRES.filter((g) => g.type === type).map((g, i): Shelf => ({ kind: "catalog", type, id: "popular", genre: g.genre, title: g.title, shape: shapeAt(i + 1) })),
+    ];
     if (!initialCatalog && !initialGenre) return all;
-    const match = all.findIndex(
-      (s) => s.kind === "catalog" && (initialGenre ? s.genre === initialGenre : s.id === initialCatalog && !s.genre),
-    );
+    const match = all.findIndex((s) => s.kind === "catalog" && (initialGenre ? s.genre === initialGenre : s.id === initialCatalog && !s.genre));
     if (match > 0) return [all[match]!, ...all.slice(0, match), ...all.slice(match + 1)];
-    if (match < 0 && initialGenre) {
-      return [{ kind: "catalog", type, id: initialCatalog || "popular", genre: initialGenre, title: `${initialGenre} ${noun}`, shape: "landscape" }, ...all];
-    }
-    return all;
+    return match < 0 && initialGenre ? [{ kind: "catalog", type, id: initialCatalog || "popular", genre: initialGenre, title: `${initialGenre} ${noun}`, shape: "landscape" }, ...all] : all;
   }, [type, initialCatalog, initialGenre]);
   const shownAbove = useShownAbove(shelves, NO_TITLES);
   const allAddonRows = useHomeCatalogs();
   const addonRows = useMemo(() => allAddonRows.filter((c) => c.type === type), [allAddonRows, type]);
   const shelfRows = useStableShelfRows(shelves, shownAbove);
-  const addonRailRows = useMemo<RailRow[]>(
-    () => addonRows.map((c) => ({ key: `addon:${catalogKey(c)}`, render: (near: boolean) => <TvAddonRail catalog={c} enabled={near} /> })),
-    [addonRows],
-  );
+  const addonRailRows = useMemo<RailRow[]>(() => addonRows.map(addonRow), [addonRows]);
   const rows = useMemo<RailRow[]>(() => [...shelfRows, ...addonRailRows], [shelfRows, addonRailRows]);
   return <TvBrowse rows={rows} />;
 }
 
-/** Library: your downloads, what you've saved, what you've watched and your playlists, as shelves on black (TvBrowse). */
 export function TvLibrary() {
-  const { data: saved } = useLibrary();
-  const { data: history } = useWatchHistory();
+  const { data: saved } = useLibrary(), { data: history } = useWatchHistory(), { data: downloads } = useDownloads();
   const watching = useMemo(() => new Map((history ?? []).map((p) => [p.metaId, p.videoId])), [history]);
-  const { data: downloads } = useDownloads();
-  const playlists = usePlaylists();
-  const { navigate } = useNavigation();
+  const playlists = usePlaylists(), { navigate } = useNavigation();
   // Only what's here to watch: a download still coming down can't play yet.
   const ready = useMemo(() => (downloads ?? []).filter((d) => d.state === "done"), [downloads]);
   const hasDownloads = !!downloads?.length;
-  // Type, status and sort for Saved and Watched; titles are looked up only when the view needs it.
-  const [view, setView] = useTvLibraryView();
-  const lookUp = needsFacts(view);
-  const savedEntries = useSavedEntries(lookUp);
-  const watchedEntries = useWatchedEntries(lookUp);
+  const [view, setView] = useTvLibraryView(), lookUp = needsFacts(view);
+  const savedEntries = useSavedEntries(lookUp), watchedEntries = useWatchedEntries(lookUp);
   const filters = useMemo(() => ({ ...view, query: "" }), [view]);
   const shownSaved = useMemo(() => savedEntries && arrangeLibrary(savedEntries, filters).items, [savedEntries, filters]);
   const shownHistory = useMemo(() => watchedEntries && arrangeLibrary(watchedEntries, filters).items, [watchedEntries, filters]);
@@ -275,14 +234,8 @@ export function TvLibrary() {
   );
 
   if (saved?.length === 0 && history?.length === 0 && playlists.length === 0 && !downloads?.length) {
-    return (
-      <div className="tv-note">
-        <h1 className="tv-heading">Library</h1>
-        <EmptyState variant="tv">Titles you save, watch or put in a playlist appear here.</EmptyState>
-      </div>
-    );
+    return <TvNote title="Library">Titles you save, watch or put in a playlist appear here.</TvNote>;
   }
-
   return <TvBrowse rows={rows} layout="shelves" />;
 }
 
@@ -300,7 +253,7 @@ const TvLibraryDownloadCard = memo(function TvLibraryDownloadCard({ download: d 
   return <TvCard item={item} shape="landscape" chip={chip} onOpen={onOpen} />;
 });
 
-const TvWatchedCard = memo(function TvWatchedCard({ progress: p }: { progress: import("../lib/types").Progress }) {
+const TvWatchedCard = memo(function TvWatchedCard({ progress: p }: { progress: Progress }) {
   const item = useMemo(() => progressItem(p), [p]);
   return <TvCard item={item} shape="landscape" progress={progressFraction(p)} entry={p} />;
 });
@@ -310,8 +263,6 @@ const TvPlaylistCard = memo(function TvPlaylistCard({ item }: { item: PlaylistIt
   const fallback = useMemo<MetaPreview>(() => ({ id: item.id, type: item.type, name: "" }), [item.id, item.type]);
   return <TvCard item={shown ?? fallback} shape="poster" />;
 });
-
-const MAX_QUERY = 120;
 
 /**
  * Search, controller-first: an on-screen keyboard + quick vibe/constraint chips on the left,
@@ -515,11 +466,7 @@ const TvSearchResultsPane = memo(function TvSearchResultsPane({
     animeLoading,
   } = search;
 
-  const trending = useTrending();
-  const suggestions = useMemo(
-    () => (trending.series && trending.movies ? trendingPicks(trending.series, trending.movies, [], 18) : undefined),
-    [trending.series, trending.movies],
-  );
+  const suggestions = useTrendingPicks(18, true);
   const vibePrompts = useMemo(
     () => (animeEnabled ? VIBE_PROMPTS : VIBE_PROMPTS.filter((p) => !p.includes("anime"))),
     [animeEnabled],
@@ -570,7 +517,7 @@ const TvSearchResultsPane = memo(function TvSearchResultsPane({
             ))}
           </TvRail>
           <TvRail title="Browse by Genre">
-            {SEARCH_GENRES.map((g) => (
+            {TV_SEARCH_GENRES.map((g) => (
               <button key={g} className="tv-card tv-genre" data-shape="genre" onClick={() => onOpenGenre(g)}>
                 <span className="tv-card-frame">
                   <span className="tv-genre-name">{g}</span>
@@ -617,7 +564,7 @@ const TvSearchResultsPane = memo(function TvSearchResultsPane({
       )}
       {searching && !ready && !isError && <TvItemsRail title="Top Results" items={undefined} shape="poster" />}
       {searching && isError && (
-        <EmptyState variant="tv" action={{ label: "Try Again", onClick: refetch }}>
+        <EmptyState variant="tv" action={{ label: "Try Again", onClick: () => void refetch() }}>
           Couldn't load search results.
         </EmptyState>
       )}
@@ -684,42 +631,13 @@ const TvSearchResultsPane = memo(function TvSearchResultsPane({
   );
 });
 
-/** Genres to browse from Search. */
-const SEARCH_GENRES = [
-  "Action",
-  "Comedy",
-  "Drama",
-  "Sci-Fi",
-  "Thriller",
-  "Horror",
-  "Crime",
-  "Animation",
-  "Romance",
-  "Fantasy",
-  "Mystery",
-  "Adventure",
-  "Family",
-  "Documentary",
-];
-
-/** One genre's popular and top-rated titles, movies and series. */
-/** A genre's popular movies or series, as desktop's search names them (#338). */
-const genreShelf = (type: ContentType, genre: string): Shelf => ({
-  kind: "catalog",
-  type,
-  id: "popular",
-  genre,
-  title: `Popular ${genre} ${type === "movie" ? "Movies" : "Series"}`,
-  shape: "poster",
-});
-
 const TvGenreResults = memo(function TvGenreResults({ genre }: { genre: string }) {
   const shelves = useMemo<Shelf[]>(
     () => [
-      { kind: "catalog", type: "movie", id: "popular", genre, title: `Popular ${genre} Movies`, shape: "poster" },
-      { kind: "catalog", type: "series", id: "popular", genre, title: `Popular ${genre} Series`, shape: "poster" },
-      { kind: "catalog", type: "movie", id: "top_rated", genre, title: `Top Rated ${genre} Movies`, shape: "poster" },
-      { kind: "catalog", type: "series", id: "top_rated", genre, title: `Top Rated ${genre} Series`, shape: "poster" },
+      genreShelf("movie", genre),
+      genreShelf("series", genre),
+      genreShelf("movie", genre, "top_rated", "Top Rated"),
+      genreShelf("series", genre, "top_rated", "Top Rated"),
     ],
     [genre],
   );
@@ -732,5 +650,3 @@ const TvGenreResults = memo(function TvGenreResults({ genre }: { genre: string }
     </>
   );
 });
-const NO_IDS = new Set<string>();
-

@@ -78,7 +78,6 @@ const OBSERVED: &[&str] = &[
     "seeking",
     "eof-reached",
     "demuxer-cache-time",
-    // For the loading screen's step log.
     "cache-buffering-state",
     "file-format",
     "track-list",
@@ -127,23 +126,62 @@ const IDLE_SHUTDOWN: Duration = Duration::from_secs(5 * 60);
 
 /// Cached `MODERN_ARGS` compatibility for the desktop `mpv` binary (0 = unknown, 1 = yes, 2 = no).
 #[cfg(desktop)]
+#[cfg_attr(mpv_in_app, allow(dead_code))]
 static MODERN_SUPPORT: AtomicU8 = AtomicU8::new(0);
 
 #[cfg(desktop)]
+#[cfg_attr(mpv_in_app, allow(dead_code))]
 pub(super) fn try_modern_args() -> bool {
     MODERN_SUPPORT.load(Ordering::Relaxed) != 2
 }
 
 #[cfg(desktop)]
+#[cfg_attr(mpv_in_app, allow(dead_code))]
 pub(super) fn note_modern_args(supported: bool) {
     MODERN_SUPPORT.store(if supported { 1 } else { 2 }, Ordering::Relaxed);
 }
 
-/// Options only newer mpv builds know. An unknown option is fatal at startup,
-/// so if a user's older mpv (found on PATH) exits immediately, we retry without them.
+/// Static mpv options for embedded playback (no OSC/OSD, bounded cache, clean subtitles, uncompressed PNG shots).
+const BASE_MPV_ARGS: &[&str] = &[
+    "--idle=yes",
+    "--keep-open=yes",
+    "--force-window=yes",
+    "--background-color=#000000",
+    // Room for Settings → Subtitles & Audio's "Volume goes up to" 200% (lib/playback/volume.ts):
+    // the page never sends more than its own limit.
+    "--volume-max=200",
+    "--cache=yes",
+    "--demuxer-max-back-bytes=32MiB",
+    "--demuxer-seekable-cache=yes",
+    // Transparently resume HTTP/1.1 CDN drops mid-stream via Range requests.
+    "--stream-lavf-o=reconnect=1,reconnect_streamed=1,reconnect_on_network_error=1,reconnect_delay_max=2",
+    "--network-timeout=15",
+    // Check https certificates: older mpv builds (one found on PATH, say) don't by default.
+    "--tls-verify=yes",
+    "--ytdl=no",
+    "--sub-auto=no",
+    "--audio-file-auto=no",
+    // Embedded MKV subtitles: preroll active cues on track switch / seek so the spoken line shows immediately.
+    "--demuxer-mkv-subtitle-preroll=yes",
+    "--demuxer-mkv-subtitle-preroll-secs=2",
+    // Subtitles: clean white type with a soft shadow, like the web player.
+    "--sub-font=Segoe UI Semibold",
+    "--sub-font-size=52",
+    "--sub-border-size=1.6",
+    "--sub-shadow-offset=1",
+    "--sub-color=#FFFFFFFF",
+    "--screenshot-format=jpg",
+    "--screenshot-jpeg-quality=70",
+    // Autocrop's screenshots for our detector (autocrop.rs): PNG stored, not compressed, 8 bits.
+    "--screenshot-png-compression=0",
+    "--screenshot-png-filter=0",
+    "--screenshot-high-bit-depth=no",
+    "--screenshot-tag-colorspace=no",
+];
+
+/// Options only newer mpv builds know (disables mpv's built-in Lua script VMs). An unknown option is fatal at
+/// startup, so if an older mpv on PATH exits immediately, we retry without them.
 const MODERN_ARGS: &[&str] = &[
-    // mpv's built-in Lua scripts each run their own VM + thread (~6 MiB,
-    // 5 threads together). Our UI replaces all of them.
     "--load-stats-overlay=no",
     "--load-console=no",
     "--load-select=no",
@@ -517,55 +555,16 @@ impl Mpv {
             Some(dir) => vec!["--config=yes".to_string(), format!("--config-dir={}", dir.display())],
             None => vec!["--config=no".to_string()],
         };
-        let mut base: Vec<String> = vec![
-            format!("--input-ipc-server={pipe}"),
-            "--profile=libmpv".into(), // no OSC/OSD/default key bindings — our UI does that
-            config[0].clone(),
-            "--idle=yes".into(),
-            "--keep-open=yes".into(),
-            "--force-window=yes".into(),
-            format!("--hwdec={hwdec}"), // zero-copy d3d11va / videotoolbox / mediacodec
+        let mut base = vec![format!("--input-ipc-server={pipe}"), "--profile=libmpv".into(), config[0].clone()];
+        base.extend(BASE_MPV_ARGS.iter().map(|&s| s.to_owned()));
+        base.extend([
+            format!("--hwdec={hwdec}"),
             format!("--gpu-shader-cache-dir={}", shader_cache.display()),
-            "--background-color=#000000".into(),
-            // Room for Settings → Subtitles & Audio's "Volume goes up to" 200% (lib/playback/volume.ts):
-            // the page never sends more than its own limit.
-            "--volume-max=200".into(),
-            // Cache: sized from `Tune::cache()` with hysteresis strictly below both `cache-secs`
-            // and 4K byte-cap duration so high-bitrate streams and Small buffer never drain to 0 s.
-            "--cache=yes".into(),
             format!("--cache-secs={cache_secs}"),
             format!("--demuxer-max-bytes={cache_bytes}"),
-            "--demuxer-max-back-bytes=32MiB".into(),
             format!("--demuxer-hysteresis-secs={cache_hyst}"),
-            "--demuxer-seekable-cache=yes".into(),
-            // Transparently resume HTTP/1.1 CDN drops mid-stream via Range requests.
-            "--stream-lavf-o=reconnect=1,reconnect_streamed=1,reconnect_on_network_error=1,reconnect_delay_max=2".into(),
-            "--network-timeout=15".into(),
-            // Check https certificates: older mpv builds (one found on PATH, say) don't by default.
-            "--tls-verify=yes".into(),
-            "--ytdl=no".into(),
-            "--sub-auto=no".into(),
-            "--audio-file-auto=no".into(),
-            // Embedded MKV subtitles: preroll active cues on track switch / seek so the spoken line shows immediately.
-            "--demuxer-mkv-subtitle-preroll=yes".into(),
-            "--demuxer-mkv-subtitle-preroll-secs=2".into(),
-            // Subtitles: clean white type with a soft shadow, like the web player.
-            "--sub-font=Segoe UI Semibold".into(),
-            "--sub-font-size=52".into(),
-            "--sub-border-size=1.6".into(),
-            "--sub-shadow-offset=1".into(),
-            "--sub-color=#FFFFFFFF".into(),
-            "--screenshot-format=jpg".into(),
-            "--screenshot-jpeg-quality=70".into(),
-            // Autocrop's screenshots for our detector (autocrop.rs): PNG
-            // stored, not compressed, 8 bits, read by polar_player::png.
-            "--screenshot-png-compression=0".into(),
-            "--screenshot-png-filter=0".into(),
-            "--screenshot-high-bit-depth=no".into(),
-            "--screenshot-tag-colorspace=no".into(),
             format!("--screenshot-directory={}", shots.display()),
-        ];
-        // The user's own folder, when it's in use (config[0] is --config itself).
+        ]);
         base.extend(config.iter().skip(1).cloned());
         // Fonts the app ships for subtitles (OpenDyslexic): mpv otherwise
         // only finds the ones installed on the system.
@@ -595,7 +594,14 @@ impl Mpv {
         let closed = Arc::new(AtomicBool::new(false));
         // Publish `conn` and baseline tune state BEFORE flipping `connected = true` and starting
         // `read_loop`, so a concurrent `mpv_tune` can never observe `connected == true` with stale state.
-        *guard = Some(Conn { user_config: config[0] == "--config=yes", engine, writer, pending: pending.clone(), quiet: quiet.clone(), closed: closed.clone() });
+        *guard = Some(Conn {
+            user_config: config[0] == "--config=yes",
+            engine,
+            writer,
+            pending: pending.clone(),
+            quiet: quiet.clone(),
+            closed: closed.clone(),
+        });
         *self.tuned.locked() = Tune { buffer: desired.buffer, hwdec: desired.hwdec, ..Tune::default() };
         *self.hwdec_active.locked() = hwdec;
         self.zoom_nonzero.store(false, Ordering::Relaxed);
@@ -622,6 +628,15 @@ impl Mpv {
             res?;
         }
         Ok(())
+    }
+
+    pub(super) async fn set_prop(&self, name: &str, value: impl serde::Serialize) -> Result<(), String> {
+        self.request(json!(["set_property", name, value])).await.map(|_| ())
+    }
+
+    #[cfg_attr(not(target_os = "android"), allow(dead_code))]
+    pub(super) async fn get_prop(&self, name: &str) -> Result<Value, String> {
+        self.request(json!(["get_property", name])).await
     }
 
     pub(super) async fn request(&self, command: Value) -> Result<Value, String> {
@@ -727,8 +742,8 @@ impl Mpv {
                 }
             }
         }
-        preroll::kill_all();
-        thumbs::kill_all();
+        #[cfg(desktop)]
+        ipc::kill_all_headless();
         let _ = std::fs::remove_dir_all(shots_dir());
     }
 
@@ -798,21 +813,25 @@ async fn start_engine(
     Ok((Engine::Process(Arc::new(StdMutex::new(child))), client))
 }
 
+/// "--name=value" → (name, value) for in-app libmpv engines.
+#[cfg(mpv_in_app)]
+fn parse_mpv_options<'a>(base: &'a [String], skip_ipc_server: bool, extra: &[&'a str]) -> Vec<(String, String)> {
+    base.iter()
+        .map(String::as_str)
+        .filter(|a| !skip_ipc_server || !a.starts_with("--input-ipc-server="))
+        .chain(MODERN_ARGS.iter().copied())
+        .chain(extra.iter().copied())
+        .filter_map(|a| a.strip_prefix("--")?.split_once('='))
+        .map(|(k, v)| (k.to_owned(), v.to_owned()))
+        .collect()
+}
+
 /// macOS: libmpv in-process, drawing through its render API (`vo=libmpv`).
 #[cfg(target_os = "macos")]
 async fn start_engine(window: &WebviewWindow, base: Vec<String>, pipe: &str) -> Result<(Engine, IpcStream), String> {
     let lib = mpv_library().ok_or("mpv isn't installed")?;
     let nswindow = window.ns_window().map_err(|e| e.to_string())? as usize;
-    // "--name=value" → (name, value). An option this libmpv doesn't know is
-    // only logged, so the newer ones can always go in.
-    let options: Vec<(String, String)> = base
-        .iter()
-        .map(String::as_str)
-        .chain(MODERN_ARGS.iter().copied())
-        .chain(["--vo=libmpv"])
-        .filter_map(|a| a.strip_prefix("--")?.split_once('='))
-        .map(|(k, v)| (k.to_owned(), v.to_owned()))
-        .collect();
+    let options = parse_mpv_options(&base, false, &["--vo=libmpv"]);
     let player = tokio::task::spawn_blocking(move || apple::Player::start(&lib, nswindow, &options))
         .await
         .map_err(|e| e.to_string())??;
@@ -833,15 +852,7 @@ async fn start_engine(window: &WebviewWindow, base: Vec<String>, _pipe: &str) ->
     ours.set_nonblocking(true).map_err(|e| e.to_string())?;
     let client = IpcStream::from_std(ours).map_err(|e| e.to_string())?;
     let fd = format!("--input-ipc-client=fd://{}", theirs.as_raw_fd());
-    let options: Vec<(String, String)> = base
-        .iter()
-        .map(String::as_str)
-        .filter(|a| !a.starts_with("--input-ipc-server="))
-        .chain(MODERN_ARGS.iter().copied())
-        .chain(["--vo=libmpv", fd.as_str()])
-        .filter_map(|a| a.strip_prefix("--")?.split_once('='))
-        .map(|(k, v)| (k.to_owned(), v.to_owned()))
-        .collect();
+    let options = parse_mpv_options(&base, true, &["--vo=libmpv", fd.as_str()]);
     let player = tokio::task::spawn_blocking(move || apple::Player::start(&lib, webview, &options))
         .await
         .map_err(|e| e.to_string())??;
@@ -915,13 +926,7 @@ pub fn hardware_decoding_back(app: &AppHandle) {
 #[cfg(target_os = "android")]
 async fn start_engine(window: &WebviewWindow, base: Vec<String>, pipe: &str) -> Result<(Engine, IpcStream), String> {
     let config = window.app_handle().path().app_data_dir().map_err(|e| e.to_string())?.join("mpv");
-    let options: Vec<(String, String)> = base
-        .iter()
-        .map(String::as_str)
-        .chain(MODERN_ARGS.iter().copied())
-        .filter_map(|a| a.strip_prefix("--")?.split_once('='))
-        .map(|(k, v)| (k.to_owned(), v.to_owned()))
-        .collect();
+    let options = parse_mpv_options(&base, false, &[]);
     let player = tokio::task::spawn_blocking(move || android::Player::start(&config, &options))
         .await
         .map_err(|e| e.to_string())??;

@@ -701,59 +701,23 @@ impl RawMeta {
             poster: self.poster,
             background: self.background,
             logo: self.logo,
-            logos: Vec::new(),
             description: self.description,
             release_info: self.release_info.into_string().or_else(|| self.year.into_string()),
             imdb_rating: self.imdb_rating.into_string(),
             genres: strings(self.genres.or(self.genre)),
-            certification: None,
+            ..Default::default()
         })
     }
 
-    pub fn into_meta(self) -> Option<Meta> {
-        let (preview, rest) = self.split()?;
-        let mut videos = Vec::with_capacity(rest.videos.len());
-        for v in rest.videos {
-            if let Some(norm) = v.normalise(&preview.id) {
-                videos.push(norm);
-            }
-        }
-        if !videos.windows(2).all(|w| (w[0].season, w[0].episode) <= (w[1].season, w[1].episode)) {
-            videos.sort_by_key(|v| (v.season, v.episode));
-        }
-        Some(Meta {
-            preview,
-            runtime: rest.runtime,
-            cast: rest.cast,
-            director: rest.director,
-            trailer_yt_id: rest.trailer,
-            trailer_source: None,
-            videos,
-            people: rest.people,
-            details: rest.details,
-            crew: Vec::new(),
-            extras: Vec::new(),
-        })
-    }
-
-    fn split(self) -> Option<(MetaPreview, Rest)> {
-        let name = self.name.filter(|n| !n.is_empty())?;
-        let preview = MetaPreview {
-            id: self.id,
-            ty: self.ty,
-            name,
-            poster: self.poster,
-            background: self.background,
-            logo: self.logo,
-            logos: Vec::new(),
-            description: self.description,
-            release_info: self.release_info.into_string().or_else(|| self.year.into_string()),
-            imdb_rating: self.imdb_rating.into_string(),
-            genres: strings(self.genres.or(self.genre)),
-            certification: None,
-        };
+    pub fn into_meta(mut self) -> Option<Meta> {
+        let runtime = self.runtime.take();
+        let cast = strings(self.cast.take());
+        let director = strings(self.director.take());
+        let trailer_yt_id = self.trailers.take().and_then(|t| t.into_iter().find_map(|t| t.source));
+        let raw_videos = self.videos.take().unwrap_or_default();
         let people = self
             .app_extras
+            .take()
             .map(|extras| {
                 extras
                     .cast
@@ -770,16 +734,14 @@ impl RawMeta {
                     .collect()
             })
             .unwrap_or_default();
-        let countries = match self.country {
-            Some(StringOrVec::One(s)) => {
-                s.split(',').map(|c| c.trim().to_owned()).filter(|c| !c.is_empty()).collect()
-            }
+        let countries = match self.country.take() {
+            Some(StringOrVec::One(s)) => s.split(',').map(|c| c.trim().to_owned()).filter(|c| !c.is_empty()).collect(),
             Some(StringOrVec::Many(a)) => a.into_iter().flatten().collect(),
             _ => Vec::new(),
         };
         let details = MetaDetails {
-            status: self.status.filter(|s| !s.is_empty()),
-            released: self.released.and_then(|d| {
+            status: self.status.take().filter(|s| !s.is_empty()),
+            released: self.released.take().and_then(|d| {
                 if d.len() == 10 {
                     Some(d)
                 } else {
@@ -787,32 +749,23 @@ impl RawMeta {
                 }
             }),
             countries,
-            writers: strings(self.writer),
+            writers: strings(self.writer.take()),
             // Cinemeta says "N/A" for none.
-            awards: self.awards.filter(|a| !a.is_empty() && a != "N/A"),
+            awards: self.awards.take().filter(|a| !a.is_empty() && a != "N/A"),
             ..Default::default()
         };
-        let rest = Rest {
-            runtime: self.runtime,
-            cast: strings(self.cast),
-            director: strings(self.director),
-            trailer: self.trailers.and_then(|t| t.into_iter().find_map(|t| t.source)),
-            videos: self.videos.unwrap_or_default(),
-            people,
-            details,
-        };
-        Some((preview, rest))
+        let preview = self.into_preview()?;
+        let mut videos = Vec::with_capacity(raw_videos.len());
+        for v in raw_videos {
+            if let Some(norm) = v.normalise(&preview.id) {
+                videos.push(norm);
+            }
+        }
+        if !videos.windows(2).all(|w| (w[0].season, w[0].episode) <= (w[1].season, w[1].episode)) {
+            videos.sort_by_key(|v| (v.season, v.episode));
+        }
+        Some(Meta { preview, runtime, cast, director, trailer_yt_id, videos, people, details, ..Default::default() })
     }
-}
-
-struct Rest {
-    runtime: Option<String>,
-    cast: Vec<String>,
-    director: Vec<String>,
-    trailer: Option<String>,
-    videos: Vec<RawVideo>,
-    people: Vec<Person>,
-    details: MetaDetails,
 }
 
 impl RawVideo {
@@ -854,19 +807,23 @@ fn is_placeholder_name(name: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::block;
 
     #[test]
     fn placeholder_names_become_the_episode_number() {
-        let raw =
-            |name: &str| RawVideo { season: Some(1), episode: Some(9), name: Some(name.into()), ..Default::default() };
-        assert_eq!(raw("Episode #1.9").normalise("tt0000000").unwrap().title, "Episode 9");
-        assert_eq!(raw(" Episode #12.103 ").normalise("tt0000000").unwrap().title, "Episode 9");
+        let norm = |name: &str| {
+            RawVideo { season: Some(1), episode: Some(9), name: Some(name.into()), ..Default::default() }
+                .normalise("tt0000000")
+                .unwrap()
+                .title
+        };
+        assert_eq!(norm("Episode #1.9"), "Episode 9");
+        assert_eq!(norm(" Episode #12.103 "), "Episode 9");
         for kept in ["Episode #1", "Episode #1.9: The Return", "The Episode #1.9", "Episode 9", "Pilot"] {
-            assert_eq!(raw(kept).normalise("tt0000000").unwrap().title, kept);
+            assert_eq!(norm(kept), kept);
         }
     }
 
-    /// Answers one request on 127.0.0.1 with `body`, chunked so no length is announced.
     fn serve_once(body: Vec<u8>) -> String {
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let base = format!("http://{}", listener.local_addr().unwrap());
@@ -885,55 +842,55 @@ mod tests {
         base
     }
 
-    fn block<F: std::future::Future>(f: F) -> F::Output {
-        tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap().block_on(f)
-    }
-
     #[test]
-    fn bodies_past_the_cap_are_refused_and_smaller_ones_read() {
+    fn bodies_past_the_cap_are_refused_and_errors_redact_urls() {
         let client = AddonClient::new();
         let big = serve_once(vec![b'a'; FILE_MAX + 1]);
-        let err = block(client.fetch_bytes(&format!("{big}/sub.srt"))).unwrap_err();
-        assert!(err.to_string().contains("larger than 10 MB"), "{err}");
+        assert!(block(client.fetch_bytes(&format!("{big}/sub.srt")))
+            .unwrap_err()
+            .to_string()
+            .contains("larger than 10 MB"));
         let small = serve_once(b"1\n00:00:01,000 --> 00:00:02,000\nhi\n".to_vec());
         assert_eq!(block(client.fetch_bytes(&format!("{small}/sub.srt"))).unwrap().len(), 35);
-    }
-
-    #[test]
-    fn network_errors_leave_the_url_out() {
-        let client = AddonClient::new();
-        // Nothing listens on port 9 here; the token in the path must not reach the message.
         let err = block(client.fetch_bytes("http://127.0.0.1:9/secret-token/sub.srt")).unwrap_err();
         assert!(!err.to_string().contains("secret-token"), "{err}");
     }
 
     #[test]
-    fn builds_urls() {
-        assert_eq!(
-            resource_url("https://a.io/manifest.json", "stream", "series", "tt1:1:2", &[]),
-            "https://a.io/stream/series/tt1%3A1%3A2.json"
-        );
-        assert_eq!(
-            resource_url("https://a.io", "catalog", "movie", "top", &[("search", "sandglass 2")]),
-            "https://a.io/catalog/movie/top/search=sandglass%202.json"
-        );
-        // Nor can an extra's name a manifest declares.
-        assert_eq!(
-            resource_url("https://a.io", "catalog", "movie", "top", &[("a/b&c", "1")]),
-            "https://a.io/catalog/movie/top/a%2Fb%26c=1.json"
-        );
-        // A type can't add path segments or a query either.
-        assert_eq!(resource_url("https://a.io", "meta", "../x?y", "tt1", &[]), "https://a.io/meta/..%2Fx%3Fy/tt1.json");
-    }
-
-    #[test]
-    fn tolerates_duplicate_field_names() {
+    fn builds_urls_and_tolerates_duplicate_field_names() {
+        for (base, res, ty, id, extra, expected) in [
+            (
+                "https://a.io/manifest.json",
+                "stream",
+                "series",
+                "tt1:1:2",
+                &[][..],
+                "https://a.io/stream/series/tt1%3A1%3A2.json",
+            ),
+            (
+                "https://a.io",
+                "catalog",
+                "movie",
+                "top",
+                &[("search", "sandglass 2")],
+                "https://a.io/catalog/movie/top/search=sandglass%202.json",
+            ),
+            (
+                "https://a.io",
+                "catalog",
+                "movie",
+                "top",
+                &[("a/b&c", "1")],
+                "https://a.io/catalog/movie/top/a%2Fb%26c=1.json",
+            ),
+            ("https://a.io", "meta", "../x?y", "tt1", &[], "https://a.io/meta/..%2Fx%3Fy/tt1.json"),
+        ] {
+            assert_eq!(resource_url(base, res, ty, id, extra), expected);
+        }
         let json = r#"{"meta":{"id":"tt1","type":"series","name":"X","videos":[
             {"name":"Pilot","title":"Pilot","season":1,"number":1,"episode":1,
              "firstAired":"2008","released":"2008","overview":"o","description":"o"}]}}"#;
-        let raw: RawMetaResponse = serde_json::from_str(json).unwrap();
-        let meta = raw.meta.into_meta().unwrap();
-        assert_eq!(meta.videos[0].id, "tt1:1:1");
-        assert_eq!(meta.videos[0].title, "Pilot");
+        let meta = serde_json::from_str::<RawMetaResponse>(json).unwrap().meta.into_meta().unwrap();
+        assert_eq!((meta.videos[0].id.as_str(), meta.videos[0].title.as_str()), ("tt1:1:1", "Pilot"));
     }
 }

@@ -1,19 +1,16 @@
 import { memo, useCallback, useMemo, useRef, useState } from "react";
-import { Avatar } from "../components/Avatar";
+import { ContinueRow } from "../components/ContinueRow";
 import { Img } from "../components/Img";
 import { ImportPlaylistDialog } from "../components/library/ImportPlaylist";
-import { openProfileSheet } from "../components/ProfileMenu";
-import { useAccount } from "../lib/account";
-import { progressFraction, progressItem } from "../lib/catalog";
 import { NewPlaylistTray } from "../components/library/NewPlaylistTray";
-import { MAX_PLAYLISTS, useDownloads, usePlaylists, type Playlist } from "../lib/library";
-import { useLibrary, useWatchHistory } from "../lib/net";
-import { useNavigation } from "../lib/router";
-import { cardArtUrl, sizedArt } from "../lib/ui";
+import { openProfileSheet } from "../components/ProfileMenu";
+import { DownloadsSummaryCard, MyProfileButton, useMyLibrary } from "../components/shared/browseLibrary";
+import { progressFraction, progressItem } from "../lib/catalog";
+import { MAX_PLAYLISTS, type Playlist } from "../lib/library";
+import { sizedArt } from "../lib/ui";
 import { TabHeader } from "./Header";
-import { BrandMark, IconChevronRight, IconDownload, IconPlus } from "./icons";
+import { BrandMark, IconDownload, IconPlus } from "./icons";
 import { Poster, Row } from "./Rows";
-import { ContinueRow } from "../components/ContinueRow";
 
 /**
  * My Polarity: the profile in the bar (a tap opens Profiles; Downloads and the bell sit beside it as on every tab),
@@ -22,15 +19,11 @@ import { ContinueRow } from "../components/ContinueRow";
  */
 export const PhoneMy = memo(function PhoneMy() {
   const scroller = useRef<HTMLDivElement>(null);
-  const account = useAccount();
-  const me = account.status !== "guest" ? account.profile : null;
-  const { navigate, tab } = useNavigation();
-  const { data: saved } = useLibrary();
-  const { data: history } = useWatchHistory();
-  const playlists = usePlaylists();
-  const empty = saved?.length === 0 && history?.length === 0 && playlists.length === 0;
-  const [importing, setImporting] = useState(false);
+  const { me, saved, history, playlists, importing, setImporting, navigate, tab } = useMyLibrary();
+  const [naming, setNaming] = useState(false);
+  const [everNaming, setEverNaming] = useState(false);
   const [everImporting, setEverImporting] = useState(false);
+  const empty = saved?.length === 0 && history?.length === 0 && playlists.length === 0;
 
   const savedItems = useMemo(() => saved?.slice(0, 24), [saved]);
   const watchedItems = useMemo(
@@ -43,25 +36,19 @@ export const PhoneMy = memo(function PhoneMy() {
   const onMorePlaylists = useCallback(() => navigate({ name: "library-collection", view: "playlists" }), [navigate]);
   const openPlaylist = useCallback((id: string) => navigate({ name: "playlist", id }), [navigate]);
   const onPlaylistMade = useCallback((p: Playlist) => navigate({ name: "playlist", id: p.id, fresh: false }), [navigate]);
+  const openNaming = useCallback(() => {
+    setEverNaming(true);
+    setNaming(true);
+  }, []);
+  const closeNaming = useCallback(() => setNaming(false), []);
   const openImport = useCallback(() => {
     setEverImporting(true);
     setImporting(true);
-  }, []);
-  const closeImport = useCallback(() => setImporting(false), []);
+  }, [setImporting]);
+  const closeImport = useCallback(() => setImporting(false), [setImporting]);
   const goHome = useCallback(() => tab({ name: "home" }), [tab]);
 
-  const profileLead = useMemo(
-    () => (
-      <button type="button" className="ph-my-profile" aria-label="Profiles" onClick={openProfileSheet}>
-        <Avatar id={me?.avatar ?? "guest"} className="ph-my-avatar" />
-        <span className="ph-head-name">{me?.name ?? "Guest"}</span>
-        <svg width="14" height="14" viewBox="0 0 14 14" aria-hidden>
-          <path d="M2.5 4.8h9L7 9.8z" fill="currentColor" />
-        </svg>
-      </button>
-    ),
-    [me?.avatar, me?.name],
-  );
+  const profileLead = useMemo(() => <MyProfileButton prefix="ph" me={me} onClick={openProfileSheet} />, [me]);
 
   return (
     <div className="ph-tab-page ph-my">
@@ -69,10 +56,9 @@ export const PhoneMy = memo(function PhoneMy() {
         {null}
       </TabHeader>
       <div className="ph-scroll" ref={scroller}>
-        <Downloading />
+        <DownloadsSummaryCard variant="phone" />
         {empty ? (
           <div className="ph-my-empty">
-            {/* Three empty poster frames, fanned: the shelf that fills up. */}
             <svg className="ph-my-art" width="132" height="96" viewBox="0 0 132 96" fill="none" aria-hidden>
               <rect x="10" y="20" width="44" height="64" rx="6" transform="rotate(-10 32 52)" stroke="currentColor" strokeOpacity="0.3" strokeWidth="1.5" />
               <rect x="78" y="20" width="44" height="64" rx="6" transform="rotate(10 100 52)" stroke="currentColor" strokeOpacity="0.3" strokeWidth="1.5" />
@@ -106,48 +92,33 @@ export const PhoneMy = memo(function PhoneMy() {
               {playlists.map((p) => (
                 <PlaylistCard key={p.id} playlist={p} onOpen={openPlaylist} />
               ))}
-              {playlists.length < MAX_PLAYLISTS && <NewPlaylist onMade={onPlaylistMade} />}
               {playlists.length < MAX_PLAYLISTS && (
-                <button type="button" className="ph-list-card ph-list-new" onClick={openImport}>
-                  <span className="ph-list-mosaic">
-                    <span className="ph-list-plus">
-                      <IconDownload size={24} />
+                <>
+                  <button type="button" className="ph-list-card ph-list-new" onClick={openNaming}>
+                    <span className="ph-list-mosaic">
+                      <span className="ph-list-plus">
+                        <IconPlus size={26} stroke={2} />
+                      </span>
                     </span>
-                  </span>
-                  <span className="ph-list-name">Import Playlist</span>
-                </button>
+                    <span className="ph-list-name">New Playlist</span>
+                  </button>
+                  <button type="button" className="ph-list-card ph-list-new" onClick={openImport}>
+                    <span className="ph-list-mosaic">
+                      <span className="ph-list-plus">
+                        <IconDownload size={24} />
+                      </span>
+                    </span>
+                    <span className="ph-list-name">Import Playlist</span>
+                  </button>
+                </>
               )}
             </Row>
           </div>
         )}
       </div>
+      {everNaming && <NewPlaylistTray open={naming} onClose={closeNaming} onCreated={onPlaylistMade} />}
       {everImporting && <ImportPlaylistDialog open={importing} onClose={closeImport} onCreated={openPlaylist} />}
     </div>
-  );
-});
-
-/** What's coming down now, as one card: how many, how far along, the first one's art. Nothing when nothing is. */
-const Downloading = memo(function Downloading() {
-  const { data: downloads } = useDownloads();
-  const { navigate } = useNavigation();
-  const active = useMemo(() => (downloads ?? []).filter((d) => d.state === "downloading" || d.state === "paused"), [downloads]);
-  if (!active.length) return null;
-  const received = active.reduce((n, d) => n + d.received, 0);
-  const total = active.reduce((n, d) => n + (d.total ?? 0), 0);
-  const fraction = total ? Math.min(1, received / total) : 0;
-  const first = active[0];
-  return (
-    <button type="button" className="ph-my-dl" onClick={() => navigate({ name: "library-collection", view: "downloads" })}>
-      <span className="ph-my-dl-art">{(first.poster || first.background) && <Img src={cardArtUrl(first.poster ?? first.background, "poster")} alt="" />}</span>
-      <span className="ph-my-dl-text">
-        <strong>{active.length === 1 ? `Downloading ${first.name}` : `Downloading ${active.length} titles`}</strong>
-        <span className="ph-my-dl-bar">
-          <i style={{ transform: `scaleX(${fraction.toFixed(4)})` }} />
-        </span>
-        <small>{total ? `${Math.round(fraction * 100)}%` : "Starting…"}</small>
-      </span>
-      <IconChevronRight size={18} />
-    </button>
   );
 });
 
@@ -165,29 +136,5 @@ const PlaylistCard = memo(function PlaylistCard({ playlist, onOpen }: { playlist
         {playlist.items.length} {playlist.items.length === 1 ? "title" : "titles"}
       </span>
     </button>
-  );
-});
-
-/** New Playlist: asks for its name in a tray, then opens it. */
-const NewPlaylist = memo(function NewPlaylist({ onMade }: { onMade: (p: Playlist) => void }) {
-  const [naming, setNaming] = useState(false);
-  const [everNaming, setEverNaming] = useState(false);
-  const open = useCallback(() => {
-    setEverNaming(true);
-    setNaming(true);
-  }, []);
-  const close = useCallback(() => setNaming(false), []);
-  return (
-    <>
-      <button type="button" className="ph-list-card ph-list-new" onClick={open}>
-        <span className="ph-list-mosaic">
-          <span className="ph-list-plus">
-            <IconPlus size={26} stroke={2} />
-          </span>
-        </span>
-        <span className="ph-list-name">New Playlist</span>
-      </button>
-      {everNaming && <NewPlaylistTray open={naming} onClose={close} onCreated={onMade} />}
-    </>
   );
 });

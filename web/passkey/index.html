@@ -10,129 +10,44 @@
     <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
     <link rel="apple-touch-icon" href="/icon.png" />
     <style>
-      :root {
-        color-scheme: dark;
-        --bg: #0a0a0d;
-        --surface: rgba(255, 255, 255, 0.045);
-        --border: rgba(255, 255, 255, 0.09);
-        --ink: #f4f4f6;
-        --muted: rgba(244, 244, 246, 0.58);
-        --accent: #7f78ff;
-        --accent-hover: #908aff;
-        --danger: #ff7a84;
-      }
-      * {
-        box-sizing: border-box;
-      }
+      :root { color-scheme: dark; --bg: #0a0a0d; --ink: #f4f4f6; --muted: rgba(244, 244, 246, 0.58); --danger: #ff7a84; }
+      * { box-sizing: border-box; }
       body {
-        margin: 0;
-        min-height: 100vh;
-        display: grid;
-        place-items: center;
-        padding: 24px;
-        background:
-          radial-gradient(75% 48% at 50% 0%, rgba(105, 96, 232, 0.28), rgba(62, 54, 152, 0.08) 45%, transparent 72%),
-          var(--bg);
-        color: var(--ink);
+        margin: 0; min-height: 100vh; display: grid; place-items: center; padding: 24px; color: var(--ink);
+        background: radial-gradient(75% 48% at 50% 0%, rgba(105, 96, 232, 0.28), rgba(62, 54, 152, 0.08) 45%, transparent 72%), var(--bg);
         font: 15px/1.5 -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", system-ui, sans-serif;
         -webkit-font-smoothing: antialiased;
       }
-      main {
-        width: 100%;
-        max-width: 380px;
-        text-align: center;
-      }
-      .mark {
-        display: inline-block;
-        height: 36px;
-        margin-bottom: 24px;
-      }
+      main { width: 100%; max-width: 380px; text-align: center; }
+      .mark { display: inline-block; height: 36px; margin-bottom: 24px; }
       .badge {
-        width: 56px;
-        height: 56px;
-        margin: 0 auto 20px;
-        border-radius: 50%;
-        display: grid;
-        place-items: center;
-        background: rgba(142, 134, 255, 0.14);
-        color: #a7abff;
+        width: 56px; height: 56px; margin: 0 auto 20px; border-radius: 50%;
+        display: grid; place-items: center; background: rgba(142, 134, 255, 0.14); color: #a7abff;
       }
-      h1 {
-        margin: 0 0 8px;
-        font-size: 24px;
-        font-weight: 600;
-        letter-spacing: -0.025em;
-      }
-      p.sub {
-        margin: 0 0 28px;
-        color: var(--muted);
-        font-size: 14.5px;
-      }
-      .actions {
-        display: flex;
-        flex-direction: column;
-        gap: 12px;
-      }
+      h1 { margin: 0 0 8px; font-size: 24px; font-weight: 600; letter-spacing: -0.025em; }
+      p.sub { margin: 0 0 28px; color: var(--muted); font-size: 14.5px; }
+      .actions { display: flex; flex-direction: column; gap: 12px; }
       button.primary {
-        width: 100%;
-        height: 48px;
-        border: 0;
-        border-radius: 14px;
-        background: linear-gradient(90deg, #8b83ff, #6b64f5);
-        color: #fff;
-        font: 600 15px/1 inherit;
-        cursor: pointer;
-        display: inline-flex;
-        align-items: center;
-        justify-content: center;
-        gap: 10px;
+        width: 100%; height: 48px; border: 0; border-radius: 14px; color: #fff; cursor: pointer;
+        background: linear-gradient(90deg, #8b83ff, #6b64f5); font: 600 15px/1 inherit;
+        display: inline-flex; align-items: center; justify-content: center; gap: 10px;
         transition: opacity 0.15s ease, transform 0.12s ease, filter 0.15s ease;
       }
-      button.primary:hover:not(:disabled) {
-        filter: brightness(1.07);
-      }
-      button.primary:active:not(:disabled) {
-        transform: scale(0.99);
-      }
-      button.primary:disabled {
-        opacity: 0.7;
-        cursor: default;
-      }
+      button.primary:hover:not(:disabled) { filter: brightness(1.07); }
+      button.primary:active:not(:disabled) { transform: scale(0.99); }
+      button.primary:disabled { opacity: 0.7; cursor: default; }
       button.secondary {
-        border: 0;
-        background: none;
-        color: var(--muted);
-        font: 500 14px/1.4 inherit;
-        padding: 8px 12px;
-        border-radius: 10px;
-        cursor: pointer;
-        transition: color 0.15s ease;
+        border: 0; background: none; color: var(--muted); font: 500 14px/1.4 inherit;
+        padding: 8px 12px; border-radius: 10px; cursor: pointer; transition: color 0.15s ease;
       }
-      button.secondary:hover {
-        color: var(--ink);
-      }
-      .error {
-        margin: 16px 0 0;
-        min-height: 20px;
-        font-size: 13.5px;
-        color: var(--danger);
-      }
+      button.secondary:hover { color: var(--ink); }
+      .error { margin: 16px 0 0; min-height: 20px; font-size: 13.5px; color: var(--danger); }
       .spinner {
-        width: 16px;
-        height: 16px;
-        border: 2px solid rgba(255, 255, 255, 0.35);
-        border-top-color: #fff;
-        border-radius: 50%;
-        animation: spin 0.7s linear infinite;
+        width: 16px; height: 16px; border-radius: 50%; animation: spin 0.7s linear infinite;
+        border: 2px solid rgba(255, 255, 255, 0.35); border-top-color: #fff;
       }
-      @keyframes spin {
-        to {
-          transform: rotate(360deg);
-        }
-      }
-      [hidden] {
-        display: none !important;
-      }
+      @keyframes spin { to { transform: rotate(360deg); } }
+      [hidden] { display: none !important; }
     </style>
   </head>
   <body>
@@ -168,124 +83,72 @@
     <script>
       (function () {
         const CALLBACK_RE = /^http:\/\/127\.0\.0\.1:\d{1,5}\/callback$/;
-        const titleEl = document.getElementById("title");
-        const subEl = document.getElementById("sub");
-        const actionsEl = document.getElementById("actions");
-        const goBtn = document.getElementById("go");
-        const cancelBtn = document.getElementById("cancel");
-        const errorEl = document.getElementById("error");
+        const $ = (id) => document.getElementById(id);
+        const [titleEl, subEl, actionsEl, goBtn, cancelBtn, errorEl] = ["title", "sub", "actions", "go", "cancel", "error"].map($);
 
-        function base64UrlToBytes(str) {
-          const pad = str.length % 4 === 0 ? "" : "=".repeat(4 - (str.length % 4));
-          const b64 = str.replace(/-/g, "+").replace(/_/g, "/") + pad;
-          const bin = atob(b64);
-          const out = new Uint8Array(bin.length);
-          for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
-          return out;
-        }
-
-        function bytesToBase64Url(bytes) {
+        const b64uToBytes = (str) => {
+          const b64 = str.replace(/-/g, "+").replace(/_/g, "/") + (str.length % 4 ? "=".repeat(4 - (str.length % 4)) : "");
+          return Uint8Array.from(atob(b64), (c) => c.charCodeAt(0));
+        };
+        const bytesToB64u = (buf) => {
           let bin = "";
-          for (let i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i]);
+          for (const b of new Uint8Array(buf)) bin += String.fromCharCode(b);
           return btoa(bin).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/g, "");
-        }
-
-        function utf8ToBase64Url(text) {
-          return bytesToBase64Url(new TextEncoder().encode(text));
-        }
+        };
+        const mapCreds = (list) =>
+          Array.isArray(list) ? list.map((c) => Object.assign({}, c, { id: b64uToBytes(c.id).buffer, type: c.type || "public-key" })) : undefined;
 
         function parseRequest() {
           const hash = location.hash.startsWith("#") ? location.hash.slice(1) : "";
           if (!hash) return null;
+          try { history.replaceState(null, "", location.pathname + location.search); } catch {}
           try {
-            history.replaceState(null, "", location.pathname + location.search);
-          } catch (_e) {}
-          try {
-            const json = new TextDecoder().decode(base64UrlToBytes(hash));
-            const data = JSON.parse(json);
-            if (!data || typeof data !== "object") return null;
-            if (data.mode !== "register" && data.mode !== "authenticate") return null;
-            if (!data.options || typeof data.options !== "object") return null;
-            if (typeof data.state !== "string" || data.state.length < 16) return null;
-            if (typeof data.callback !== "string" || !CALLBACK_RE.test(data.callback)) return null;
-            return data;
-          } catch (_e) {
-            return null;
-          }
+            const d = JSON.parse(new TextDecoder().decode(b64uToBytes(hash)));
+            if (!d || typeof d !== "object") return null;
+            if ((d.mode !== "register" && d.mode !== "authenticate") || !d.options || typeof d.options !== "object") return null;
+            if (typeof d.state !== "string" || d.state.length < 16) return null;
+            if (typeof d.callback !== "string" || !CALLBACK_RE.test(d.callback)) return null;
+            return d;
+          } catch { return null; }
         }
 
-        function deserializeCreation(opts) {
-          if (typeof PublicKeyCredential !== "undefined" && typeof PublicKeyCredential.parseCreationOptionsFromJSON === "function") {
-            return PublicKeyCredential.parseCreationOptionsFromJSON(opts);
-          }
-          const copy = Object.assign({}, opts, {
-            challenge: base64UrlToBytes(opts.challenge).buffer,
-            user: Object.assign({}, opts.user, { id: base64UrlToBytes(opts.user.id).buffer }),
-          });
-          if (Array.isArray(opts.excludeCredentials)) {
-            copy.excludeCredentials = opts.excludeCredentials.map(function (c) {
-              return Object.assign({}, c, { id: base64UrlToBytes(c.id).buffer, type: c.type || "public-key" });
-            });
+        function deserializeOptions(opts, isReg) {
+          const parser = typeof PublicKeyCredential !== "undefined" && PublicKeyCredential[isReg ? "parseCreationOptionsFromJSON" : "parseRequestOptionsFromJSON"];
+          if (typeof parser === "function") return parser.call(PublicKeyCredential, opts);
+          const copy = Object.assign({}, opts, { challenge: b64uToBytes(opts.challenge).buffer });
+          if (isReg) {
+            copy.user = Object.assign({}, opts.user, { id: b64uToBytes(opts.user.id).buffer });
+            if (opts.excludeCredentials) copy.excludeCredentials = mapCreds(opts.excludeCredentials);
+          } else if (opts.allowCredentials) {
+            copy.allowCredentials = mapCreds(opts.allowCredentials);
           }
           return copy;
         }
 
-        function deserializeRequest(opts) {
-          if (typeof PublicKeyCredential !== "undefined" && typeof PublicKeyCredential.parseRequestOptionsFromJSON === "function") {
-            return PublicKeyCredential.parseRequestOptionsFromJSON(opts);
-          }
-          const copy = Object.assign({}, opts, {
-            challenge: base64UrlToBytes(opts.challenge).buffer,
-          });
-          if (Array.isArray(opts.allowCredentials)) {
-            copy.allowCredentials = opts.allowCredentials.map(function (c) {
-              return Object.assign({}, c, { id: base64UrlToBytes(c.id).buffer, type: c.type || "public-key" });
-            });
-          }
-          return copy;
-        }
-
-        function serializeCreation(cred) {
-          if (typeof cred.toJSON === "function") return cred.toJSON();
-          const res = {
-            attestationObject: bytesToBase64Url(new Uint8Array(cred.response.attestationObject)),
-            clientDataJSON: bytesToBase64Url(new Uint8Array(cred.response.clientDataJSON)),
-          };
-          if (typeof cred.response.getTransports === "function") {
-            res.transports = cred.response.getTransports();
-          }
-          return {
-            id: cred.id,
-            rawId: cred.id,
-            type: "public-key",
-            response: res,
-            clientExtensionResults: typeof cred.getClientExtensionResults === "function" ? cred.getClientExtensionResults() : {},
-            authenticatorAttachment: cred.authenticatorAttachment || undefined,
-          };
-        }
-
-        function serializeRequest(cred) {
+        function serializeCred(cred, isReg) {
           if (typeof cred.toJSON === "function") return cred.toJSON();
           const r = cred.response;
+          const response = isReg
+            ? Object.assign(
+                { attestationObject: bytesToB64u(r.attestationObject), clientDataJSON: bytesToB64u(r.clientDataJSON) },
+                typeof r.getTransports === "function" ? { transports: r.getTransports() } : {},
+              )
+            : {
+                authenticatorData: bytesToB64u(r.authenticatorData),
+                clientDataJSON: bytesToB64u(r.clientDataJSON),
+                signature: bytesToB64u(r.signature),
+                userHandle: r.userHandle ? bytesToB64u(r.userHandle) : undefined,
+              };
           return {
-            id: cred.id,
-            rawId: cred.id,
-            type: "public-key",
-            response: {
-              authenticatorData: bytesToBase64Url(new Uint8Array(r.authenticatorData)),
-              clientDataJSON: bytesToBase64Url(new Uint8Array(r.clientDataJSON)),
-              signature: bytesToBase64Url(new Uint8Array(r.signature)),
-              userHandle: r.userHandle ? bytesToBase64Url(new Uint8Array(r.userHandle)) : undefined,
-            },
+            id: cred.id, rawId: cred.id, type: "public-key", response,
             clientExtensionResults: typeof cred.getClientExtensionResults === "function" ? cred.getClientExtensionResults() : {},
             authenticatorAttachment: cred.authenticatorAttachment || undefined,
           };
         }
 
-        function sendBack(req, params) {
-          const qs = new URLSearchParams(Object.assign({ state: req.state }, params));
-          window.location.href = req.callback + "?" + qs.toString();
-        }
+        const sendBack = (req, params) => {
+          window.location.href = req.callback + "?" + new URLSearchParams(Object.assign({ state: req.state }, params));
+        };
 
         const req = parseRequest();
         if (!req) {
@@ -295,77 +158,49 @@
           return;
         }
 
-        const isRegister = req.mode === "register";
-        titleEl.textContent = isRegister ? "Add a passkey" : "Sign in with a passkey";
-        subEl.textContent = isRegister
+        const isReg = req.mode === "register";
+        const cta = isReg ? "Add Passkey" : "Sign In with Passkey";
+        titleEl.textContent = isReg ? "Add a passkey" : "Sign in with a passkey";
+        subEl.textContent = isReg
           ? "Confirm with Touch ID, Windows Hello, or a security key to save a passkey for Polarity."
           : "Verify with your passkey to sign in to Polarity.";
-        goBtn.textContent = isRegister ? "Add Passkey" : "Sign In with Passkey";
+        goBtn.textContent = cta;
 
-        if (
-          typeof window.PublicKeyCredential !== "function" ||
-          !navigator.credentials ||
-          typeof navigator.credentials.create !== "function" ||
-          typeof navigator.credentials.get !== "function"
-        ) {
+        if (typeof window.PublicKeyCredential !== "function" || !navigator.credentials || typeof navigator.credentials.create !== "function" || typeof navigator.credentials.get !== "function") {
           errorEl.textContent = "This browser doesn't support passkeys.";
           goBtn.disabled = true;
           return;
         }
 
         let busy = false;
-        function setBusy(next) {
+        const setBusy = (next) => {
           busy = next;
           goBtn.disabled = next;
-          if (next) {
-            goBtn.innerHTML = '<span class="spinner" aria-hidden="true"></span><span>Waiting for passkey\u2026</span>';
-          } else {
-            goBtn.textContent = isRegister ? "Add Passkey" : "Sign In with Passkey";
-          }
-        }
+          if (next) goBtn.innerHTML = '<span class="spinner" aria-hidden="true"></span><span>Waiting for passkey\u2026</span>';
+          else goBtn.textContent = cta;
+        };
 
-        async function runCeremony() {
+        goBtn.addEventListener("click", async () => {
           if (busy) return;
           errorEl.textContent = "";
           setBusy(true);
           try {
-            let serialized;
-            if (isRegister) {
-              const publicKey = deserializeCreation(req.options);
-              const cred = await navigator.credentials.create({ publicKey: publicKey });
-              if (!cred) throw new Error("No passkey was created.");
-              serialized = serializeCreation(cred);
-            } else {
-              const publicKey = deserializeRequest(req.options);
-              const cred = await navigator.credentials.get({ publicKey: publicKey });
-              if (!cred) throw new Error("No passkey was selected.");
-              serialized = serializeRequest(cred);
-            }
-            sendBack(req, { payload: utf8ToBase64Url(JSON.stringify(serialized)) });
+            const publicKey = deserializeOptions(req.options, isReg);
+            const cred = await navigator.credentials[isReg ? "create" : "get"]({ publicKey });
+            if (!cred) throw new Error(isReg ? "No passkey was created." : "No passkey was selected.");
+            sendBack(req, { payload: bytesToB64u(new TextEncoder().encode(JSON.stringify(serializeCred(cred, isReg)))) });
           } catch (err) {
             setBusy(false);
             const name = err && err.name ? String(err.name) : "";
-            if (name === "InvalidStateError") {
-              sendBack(req, { error: "already_registered" });
-              return;
-            }
-            if (name === "SecurityError") {
-              errorEl.textContent =
-                "Passkeys aren't allowed for this origin (" + location.origin + "). Check Relying Party ID and Origins in Supabase.";
-              return;
-            }
-            if (name === "NotAllowedError" || name === "AbortError") {
-              errorEl.textContent = "Passkey prompt was cancelled. Try again or click Cancel to return to Polarity.";
-              return;
-            }
+            if (name === "InvalidStateError") return sendBack(req, { error: "already_registered" });
+            if (name === "SecurityError")
+              return (errorEl.textContent = "Passkeys aren't allowed for this origin (" + location.origin + "). Check Relying Party ID and Origins in Supabase.");
+            if (name === "NotAllowedError" || name === "AbortError")
+              return (errorEl.textContent = "Passkey prompt was cancelled. Try again or click Cancel to return to Polarity.");
             errorEl.textContent = (err && err.message) || "Passkey verification didn't finish. Try again.";
           }
-        }
-
-        goBtn.addEventListener("click", runCeremony);
-        cancelBtn.addEventListener("click", function () {
-          sendBack(req, { error: "cancelled" });
         });
+        cancelBtn.addEventListener("click", () => sendBack(req, { error: "cancelled" }));
         goBtn.focus();
       })();
     </script>

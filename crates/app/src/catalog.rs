@@ -215,29 +215,54 @@ pub fn todays_shelves(seeds: &[Seed], day: u64) -> Vec<ShelfDescriptor> {
     };
 
     let mut out = Vec::with_capacity(19);
-    if let Some(s) = because(0, CardShape::Landscape) {
-        out.push(s);
+    let push_because = |out: &mut Vec<ShelfDescriptor>, i: usize| {
+        if let Some(s) = because(i, CardShape::Landscape) {
+            out.push(s);
+        }
+    };
+    push_because(&mut out, 0);
+    out.extend([
+        catalog("series", "trending", "Trending Series", CardShape::Landscape),
+        catalog("movie", "new", "New Movies", CardShape::Poster),
+        genre(0, CardShape::Landscape),
+        catalog("series", "popular", "Popular Series", CardShape::Poster),
+    ]);
+    push_because(&mut out, 1);
+    out.extend([
+        catalog("movie", "popular", "Popular Movies", CardShape::Poster),
+        genre(1, CardShape::Landscape),
+        catalog("movie", "gems", "Hidden Gems", CardShape::Poster),
+        genre(2, CardShape::Landscape),
+        catalog("series", "new", "New Series", CardShape::Poster),
+        genre(3, CardShape::Landscape),
+        catalog("movie", "classics", "Classic Movies", CardShape::Poster),
+        catalog("series", "top_rated", "Top Rated Series", CardShape::Landscape),
+        genre(4, CardShape::Poster),
+        catalog("series", "gems", "Hidden Gem Series", CardShape::Landscape),
+        catalog("movie", "top_rated", "Top Rated Movies", CardShape::Poster),
+        genre(5, CardShape::Landscape),
+        catalog("series", "classics", "Classic Series", CardShape::Poster),
+    ]);
+    out
+}
+
+fn interleave(a: Vec<MetaPreview>, b: Vec<MetaPreview>, limit: usize) -> Vec<MetaPreview> {
+    let mut out = Vec::with_capacity(limit);
+    let (mut ia, mut ib) = (a.into_iter(), b.into_iter());
+    while out.len() < limit {
+        let (x, y) = (ia.next(), ib.next());
+        if x.is_none() && y.is_none() {
+            break;
+        }
+        if let Some(item) = x {
+            out.push(item);
+        }
+        if out.len() < limit {
+            if let Some(item) = y {
+                out.push(item);
+            }
+        }
     }
-    out.push(catalog("series", "trending", "Trending Series", CardShape::Landscape));
-    out.push(catalog("movie", "new", "New Movies", CardShape::Poster));
-    out.push(genre(0, CardShape::Landscape));
-    out.push(catalog("series", "popular", "Popular Series", CardShape::Poster));
-    if let Some(s) = because(1, CardShape::Landscape) {
-        out.push(s);
-    }
-    out.push(catalog("movie", "popular", "Popular Movies", CardShape::Poster));
-    out.push(genre(1, CardShape::Landscape));
-    out.push(catalog("movie", "gems", "Hidden Gems", CardShape::Poster));
-    out.push(genre(2, CardShape::Landscape));
-    out.push(catalog("series", "new", "New Series", CardShape::Poster));
-    out.push(genre(3, CardShape::Landscape));
-    out.push(catalog("movie", "classics", "Classic Movies", CardShape::Poster));
-    out.push(catalog("series", "top_rated", "Top Rated Series", CardShape::Landscape));
-    out.push(genre(4, CardShape::Poster));
-    out.push(catalog("series", "gems", "Hidden Gem Series", CardShape::Landscape));
-    out.push(catalog("movie", "top_rated", "Top Rated Movies", CardShape::Poster));
-    out.push(genre(5, CardShape::Landscape));
-    out.push(catalog("series", "classics", "Classic Series", CardShape::Poster));
     out
 }
 
@@ -250,24 +275,7 @@ pub fn pick_featured(series: &[MetaPreview], movies: &[MetaPreview]) -> Vec<Meta
             .cloned()
             .collect()
     };
-    let s = pick(series);
-    let m = pick(movies);
-    let mut out = Vec::with_capacity(7);
-    for i in 0..s.len().max(m.len()) {
-        if let Some(item) = s.get(i) {
-            out.push(item.clone());
-        }
-        if out.len() >= 7 {
-            break;
-        }
-        if let Some(item) = m.get(i) {
-            out.push(item.clone());
-        }
-        if out.len() >= 7 {
-            break;
-        }
-    }
-    out
+    interleave(pick(series), pick(movies), 7)
 }
 
 /// Alternates trending series and movies that have both poster and backdrop, excluding `skip_ids`.
@@ -278,30 +286,13 @@ pub fn trending_picks(
     size: usize,
 ) -> Vec<MetaPreview> {
     let skip: HashSet<&str> = skip_ids.iter().map(String::as_str).collect();
-    let s: Vec<&MetaPreview> = series
-        .iter()
-        .filter(|m| m.poster.is_some() && m.background.is_some() && !skip.contains(m.id.as_str()))
-        .collect();
-    let m: Vec<&MetaPreview> = movies
-        .iter()
-        .filter(|m| m.poster.is_some() && m.background.is_some() && !skip.contains(m.id.as_str()))
-        .collect();
-    let mut out = Vec::with_capacity(size);
-    for i in 0..s.len().max(m.len()) {
-        if out.len() >= size {
-            break;
-        }
-        if let Some(item) = s.get(i) {
-            out.push((*item).clone());
-        }
-        if out.len() >= size {
-            break;
-        }
-        if let Some(item) = m.get(i) {
-            out.push((*item).clone());
-        }
-    }
-    out
+    let keep = |list: &[MetaPreview]| -> Vec<MetaPreview> {
+        list.iter()
+            .filter(|m| m.poster.is_some() && m.background.is_some() && !skip.contains(m.id.as_str()))
+            .cloned()
+            .collect()
+    };
+    interleave(keep(series), keep(movies), size)
 }
 
 #[cfg(test)]

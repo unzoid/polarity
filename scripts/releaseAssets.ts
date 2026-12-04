@@ -9,6 +9,11 @@
 //
 // Updater signatures aren't attached: latest.json carries each one itself.
 
+import { spawnSync } from "node:child_process";
+import { existsSync, readFileSync } from "node:fs";
+import { homedir } from "node:os";
+import { join } from "node:path";
+
 /** The repository the workflow runs in (a fork drafts its own test release), else ours. */
 export const REPO = process.env.GITHUB_REPOSITORY || "unzoid/polarity";
 
@@ -158,4 +163,38 @@ ${sources.join("\n")}
 
 function list(items: string[]): string {
   return items.length < 2 ? items.join("") : `${items.slice(0, -1).join(", ")} and ${items[items.length - 1]}`;
+}
+
+/** Parses `<version> <notes.md> [--flags...]` for manual release scripts. */
+export function parseReleaseCli(usage: string, versionRe: RegExp, platformCheck = true) {
+  const args = process.argv.slice(2);
+  const flags = new Set(args.filter((a) => a.startsWith("--")));
+  const [version, notesFile] = args.filter((a) => !a.startsWith("--"));
+  if (!platformCheck || !version || !versionRe.test(version) || !notesFile) {
+    console.error(usage);
+    process.exit(1);
+  }
+  return { version, notes: readFileSync(notesFile, "utf8").trim(), flags };
+}
+
+/** Runs a child command in `cwd` and exits on non-zero status. */
+export function runCmd(cwd: string, cmd: string, cmdArgs: string[], env?: Record<string, string>, shell = false) {
+  console.log(`> ${cmd} ${cmdArgs.join(" ")}`);
+  const r = spawnSync(cmd, cmdArgs, { cwd, stdio: "inherit", shell, env: { ...process.env, ...env } });
+  if (r.status !== 0) process.exit(r.status ?? 1);
+}
+
+/** Resolves Tauri updater signing key env vars from env or `~/.tauri/polar.key`. */
+export function signingEnv(extra: Record<string, string> = {}): Record<string, string> {
+  const env: Record<string, string> = { VITE_POLAR_CHANNEL: "release", ...extra };
+  if (!process.env.TAURI_SIGNING_PRIVATE_KEY) {
+    const keyPath = join(homedir(), ".tauri", "polar.key");
+    if (!existsSync(keyPath)) {
+      console.error(`No signing key: set TAURI_SIGNING_PRIVATE_KEY or put it at ${keyPath}`);
+      process.exit(1);
+    }
+    env.TAURI_SIGNING_PRIVATE_KEY = readFileSync(keyPath, "utf8").trim();
+    env.TAURI_SIGNING_PRIVATE_KEY_PASSWORD = process.env.TAURI_SIGNING_PRIVATE_KEY_PASSWORD ?? "";
+  }
+  return env;
 }

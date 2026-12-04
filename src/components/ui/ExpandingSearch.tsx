@@ -2,31 +2,11 @@ import { useEffect, useRef, useState } from "react";
 import { Close, Search } from "../icons";
 import { Tip } from "./Tooltip";
 
-/**
- * A search that waits as a round glass button among a toolbar's pills and opens
- * leftwards into a field when pressed, as the navbar's does (same clip-path
- * sweep, no layout animation). An empty field closes again on blur, Escape or a
- * click elsewhere; one with text stays open. Styling in styles/ui/search-field.css.
- */
-export function ExpandingSearch({
-  value,
-  onChange,
-  label,
-  placeholder,
-  className,
-}: {
-  value: string;
-  onChange: (value: string) => void;
-  /** Names the button and the field for screen readers. */
-  label: string;
-  placeholder?: string;
-  className?: string;
-}) {
+export function ExpandingSearch({ value, onChange, label, placeholder, className }: { value: string; onChange: (value: string) => void; label: string; placeholder?: string; className?: string }) {
   const [open, setOpen] = useState(!!value);
   const input = useRef<HTMLInputElement>(null);
   const box = useRef<HTMLDivElement>(null);
 
-  // An empty field closes on a click anywhere else, even one that doesn't move focus.
   useEffect(() => {
     if (!open || value) return;
     const onDown = (e: PointerEvent) => {
@@ -41,16 +21,7 @@ export function ExpandingSearch({
   return (
     <div ref={box} className={className ? `expanding-search ${className}` : "expanding-search"} data-open={open}>
       <Tip content={label} side="top" disabled={open}>
-        <button
-          type="button"
-          className="expanding-search-icon"
-          aria-label={label}
-          tabIndex={open ? -1 : 0}
-          onClick={() => {
-            setOpen(true);
-            input.current?.focus();
-          }}
-        >
+        <button type="button" className="expanding-search-icon" aria-label={label} tabIndex={open ? -1 : 0} onClick={() => (setOpen(true), input.current?.focus())}>
           <Search size={16} />
         </button>
       </Tip>
@@ -77,10 +48,7 @@ export function ExpandingSearch({
             className="expanding-search-clear"
             aria-label="Clear search"
             onMouseDown={(e) => e.preventDefault()}
-            onClick={() => {
-              onChange("");
-              input.current?.focus();
-            }}
+            onClick={() => (onChange(""), input.current?.focus())}
           >
             <Close size={14} />
           </button>

@@ -31,32 +31,15 @@
 import { glideScroll, glideTarget } from "./follow";
 
 export type Dir = "up" | "down" | "left" | "right";
-
-export const KEY_DIRS: Record<string, Dir> = {
-  ArrowUp: "up",
-  ArrowDown: "down",
-  ArrowLeft: "left",
-  ArrowRight: "right",
-};
-
+export const KEY_DIRS: Record<string, Dir> = { ArrowUp: "up", ArrowDown: "down", ArrowLeft: "left", ArrowRight: "right" };
 const FOCUSABLE = "button, a[href], input, select, textarea, [tabindex]";
 const memory = new WeakMap<Element, HTMLElement>();
 
+const navigableInActiveTree = (el: HTMLElement, r: DOMRect) =>
+  !(el as HTMLButtonElement).disabled && el.tabIndex >= 0 && !!r.width && !!r.height && el.checkVisibility({ visibilityProperty: true });
 
-export function isNavigable(el: Element): el is HTMLElement {
-  if (!(el instanceof HTMLElement)) return false;
-  if ((el as HTMLButtonElement).disabled || el.tabIndex < 0) return false;
-  if (el.closest("[inert]")) return false;
-  const r = el.getBoundingClientRect();
-  return r.width > 0 && r.height > 0 && el.checkVisibility({ visibilityProperty: true });
-}
-
-/** Like isNavigable when candidates were already collected outside `[inert]` subtrees. */
-function navigableInActiveTree(el: HTMLElement, r: DOMRect) {
-  if ((el as HTMLButtonElement).disabled || el.tabIndex < 0) return false;
-  if (!r.width || !r.height) return false;
-  return el.checkVisibility({ visibilityProperty: true });
-}
+export const isNavigable = (el: Element): el is HTMLElement =>
+  el instanceof HTMLElement && !el.closest("[inert]") && navigableInActiveTree(el, el.getBoundingClientRect());
 
 /**
  * Collects focusable elements inside `root` while skipping `[inert]` subtrees (such as background
@@ -109,11 +92,8 @@ function focusablesIn(root: ParentNode): HTMLElement[] {
   return out;
 }
 
-export function navigables(root: ParentNode): HTMLElement[] {
-  return focusablesIn(root).filter((el) => navigableInActiveTree(el, el.getBoundingClientRect()));
-}
+export const navigables = (root: ParentNode): HTMLElement[] => focusablesIn(root).filter((el) => navigableInActiveTree(el, el.getBoundingClientRect()));
 
-/** The innermost visible scope: an open panel or menu beats the shell. */
 export function activeScope(): HTMLElement | null {
   const list = document.querySelectorAll<HTMLElement>("[data-nav-scope]");
   for (let i = list.length - 1; i >= 0; i--) {
@@ -123,21 +103,11 @@ export function activeScope(): HTMLElement | null {
   return null;
 }
 
-/** Record focus for every memory group around the focused element. */
 export function remember(el: HTMLElement) {
-  for (let g = el.parentElement?.closest("[data-nav-memory]"); g; g = g.parentElement?.closest("[data-nav-memory]")) {
-    memory.set(g, el);
-  }
+  for (let g = el.parentElement?.closest("[data-nav-memory]"); g; g = g.parentElement?.closest("[data-nav-memory]")) memory.set(g, el);
 }
 
-/**
- * Where focus should land inside `root`: where you last were, else the
- * screen's default, an entry point, or the first control. With
- * `data-nav-prefer-entry` (the navbar: land on the current tab) the entry
- * point comes first.
- */
 export function landingIn(root: Element): HTMLElement | null {
-  // The shell defers to the page you're on (not, say, the navbar's current tab).
   const home = root.querySelector("[data-nav-home]");
   if (home && home !== root) {
     const inHome = landingIn(home);
@@ -171,99 +141,32 @@ export function landingIn(root: Element): HTMLElement | null {
   return firstNavigable(true);
 }
 
-// --- Geometry ---------------------------------------------------------------
-
-/** Distance between two ranges on one axis; 0 when they overlap. */
 const gap = (a1: number, a2: number, b1: number, b2: number) => Math.max(0, b1 - a2, a1 - b2);
 
-/**
- * How good a move from `a` to `b` is in `dir` (lower is better), or Infinity
- * if `b` isn't that way. Mostly distance along the axis; sitting off to the
- * side (no overlap) costs three times as much, so moving down from a card
- * lands on the card below it rather than a nearer one diagonally.
- */
 function score(a: DOMRect, b: DOMRect, dir: Dir) {
-  const acx = (a.left + a.right) / 2;
-  const acy = (a.top + a.bottom) / 2;
-  const bcx = (b.left + b.right) / 2;
-  const bcy = (b.top + b.bottom) / 2;
-  let along: number;
-  let side: number;
-  let drift: number;
-  switch (dir) {
-    case "right":
-      if (bcx <= acx || b.left < acx) return Infinity;
-      along = Math.max(0, b.left - a.right);
-      side = gap(a.top, a.bottom, b.top, b.bottom);
-      drift = Math.abs(bcy - acy);
-      break;
-    case "left":
-      if (bcx >= acx || b.right > acx) return Infinity;
-      along = Math.max(0, a.left - b.right);
-      side = gap(a.top, a.bottom, b.top, b.bottom);
-      drift = Math.abs(bcy - acy);
-      break;
-    case "down":
-      if (bcy <= acy || b.top < acy) return Infinity;
-      along = Math.max(0, b.top - a.bottom);
-      side = gap(a.left, a.right, b.left, b.right);
-      drift = Math.abs(bcx - acx);
-      break;
-    case "up":
-      if (bcy >= acy || b.bottom > acy) return Infinity;
-      along = Math.max(0, a.top - b.bottom);
-      side = gap(a.left, a.right, b.left, b.right);
-      drift = Math.abs(bcx - acx);
-      break;
-  }
-  return along + side * 3 + drift * 0.05;
+  const horiz = dir === "left" || dir === "right", fwd = dir === "right" || dir === "down";
+  const acx = (a.left + a.right) / 2, acy = (a.top + a.bottom) / 2, bcx = (b.left + b.right) / 2, bcy = (b.top + b.bottom) / 2;
+  const aMid = horiz ? acx : acy, bMid = horiz ? bcx : bcy;
+  const aStart = horiz ? a.left : a.top, aEnd = horiz ? a.right : a.bottom, bStart = horiz ? b.left : b.top, bEnd = horiz ? b.right : b.bottom;
+  if (fwd ? bMid <= aMid || bStart < aMid : bMid >= aMid || bEnd > aMid) return Infinity;
+  const along = Math.max(0, fwd ? bStart - aEnd : aStart - bEnd);
+  const side = horiz ? gap(a.top, a.bottom, b.top, b.bottom) : gap(a.left, a.right, b.left, b.right);
+  return along + side * 3 + Math.abs(horiz ? bcy - acy : bcx - acx) * 0.05;
 }
 
-/**
- * The best control in `dir` from `from`, among `candidates`. Inside a `data-nav-group`, up and
- * down look there first (test report 1, item 7): a short row of chips beside a wide list would
- * otherwise lose to the list, which sits right under every chip. With `accept`, a candidate counts
- * only if it passes, and only those that would win are asked (move: every control on the page,
- * checked for being navigable only when it's the best yet, #36).
- */
 export function nearest(from: HTMLElement, candidates: HTMLElement[], dir: Dir, accept?: (el: HTMLElement, box: DOMRect) => boolean) {
   const boxes = new Map<Element, DOMRect>();
-  const boxOf = (el: Element) => {
-    let r = boxes.get(el);
-    if (!r) boxes.set(el, (r = el.getBoundingClientRect()));
-    return r;
-  };
-  const horizontal = dir === "left" || dir === "right";
-  const group = horizontal ? null : from.closest("[data-nav-group]");
-  if (group) {
-    const inside = nearestOf(
-      from,
-      candidates.filter((c) => group.contains(c)),
-      dir,
-      boxOf,
-      accept,
-    );
-    if (inside) return inside;
-  }
-  return nearestOf(from, candidates, dir, boxOf, accept);
+  const boxOf = (el: Element) => boxes.get(el) ?? (boxes.set(el, el.getBoundingClientRect()), boxes.get(el)!);
+  const group = dir === "left" || dir === "right" ? null : from.closest("[data-nav-group]");
+  return (group && nearestOf(from, candidates.filter((c) => group.contains(c)), dir, boxOf, accept)) || nearestOf(from, candidates, dir, boxOf, accept);
 }
 
-function nearestOf(
-  from: HTMLElement,
-  candidates: HTMLElement[],
-  dir: Dir,
-  boxOf: (el: Element) => DOMRect,
-  accept?: (el: HTMLElement, box: DOMRect) => boolean,
-): HTMLElement | null {
-  const a = boxOf(from);
-  const horizontal = dir === "left" || dir === "right";
-  // At the end of a shelf (or the navbar, or a cast strip), left/right stops — it never jumps to another row.
+function nearestOf(from: HTMLElement, candidates: HTMLElement[], dir: Dir, boxOf: (el: Element) => DOMRect, accept?: (el: HTMLElement, box: DOMRect) => boolean): HTMLElement | null {
+  const a = boxOf(from), horizontal = dir === "left" || dir === "right";
   const inRail = horizontal && !!from.closest("[data-nav-rail], [data-nav-lock-x], .tv .people");
   const fromRow = inRail ? from.closest("[data-nav-row]") : null;
-  // Fast path: when moving horizontally inside a shelf row, only candidates inside that row can match.
   const pool = fromRow ? candidates.filter((el) => fromRow.contains(el)) : candidates;
-  let best: HTMLElement | null = null;
-  let bestScore = Infinity;
+  let best: HTMLElement | null = null, bestScore = Infinity;
   for (const el of pool) {
     if (el === from || el.contains(from) || from.contains(el)) continue;
     if (inRail && !fromRow) {
@@ -284,30 +187,15 @@ function nearestOf(
   return horizontal || !best ? best : adjacentRow(from, best, candidates, dir, boxOf, accept);
 }
 
-/**
- * Up or down to a card in another shelf (`data-nav-row`) lands in the shelf next to this one, on its
- * nearest card (#42): the sideways cost in score() would otherwise let a further shelf whose cards
- * line up beat a shorter one in between. Shelves nearer than the winner's are tried nearest first;
- * one with nothing `accept` takes is passed over.
- */
-function adjacentRow(
-  from: HTMLElement,
-  best: HTMLElement,
-  candidates: HTMLElement[],
-  dir: Dir,
-  boxOf: (el: Element) => DOMRect,
-  accept?: (el: HTMLElement, box: DOMRect) => boolean,
-): HTMLElement | null {
+function adjacentRow(from: HTMLElement, best: HTMLElement, candidates: HTMLElement[], dir: Dir, boxOf: (el: Element) => DOMRect, accept?: (el: HTMLElement, box: DOMRect) => boolean): HTMLElement | null {
   const bestRow = best.closest("[data-nav-row]");
   if (!bestRow || bestRow.contains(from)) return best;
-  const a = boxOf(from);
+  const a = boxOf(from), mid = (a.top + a.bottom) / 2;
   const distance = (row: Element) => {
     const r = boxOf(row);
-    if (dir === "down") return r.top >= (a.top + a.bottom) / 2 ? r.top - a.bottom : Infinity;
-    return r.bottom <= (a.top + a.bottom) / 2 ? a.top - r.bottom : Infinity;
+    return dir === "down" ? (r.top >= mid ? r.top - a.bottom : Infinity) : r.bottom <= mid ? a.top - r.bottom : Infinity;
   };
   const limit = distance(bestRow);
-  // Each shelf's box is read once; null: not nearer than the winner's.
   const nearer = new Map<Element, { distance: number; cards: HTMLElement[] } | null>();
   for (const el of candidates) {
     const row = el.closest("[data-nav-row]");
@@ -318,24 +206,16 @@ function adjacentRow(
     }
     nearer.get(row)?.cards.push(el);
   }
-  const rows = [...nearer.values()].filter((r) => r !== null).sort((x, y) => x.distance - y.distance);
-  for (const row of rows) {
+  for (const row of [...nearer.values()].filter((r) => r !== null).sort((x, y) => x.distance - y.distance)) {
     const hit = nearestOf(from, row.cards, dir, boxOf, accept);
     if (hit) return hit;
   }
   return best;
 }
 
-/**
- * Entering a memory group from outside goes back to where you were in it.
- * The outermost group wins: coming down from the navbar restores the page's
- * last card, not just the right shelf.
- */
 function resolveEntry(from: HTMLElement, target: HTMLElement) {
   let entered: Element | null = null;
-  for (let g = target.closest("[data-nav-memory]"); g; g = g.parentElement?.closest("[data-nav-memory]") ?? null) {
-    if (!g.contains(from)) entered = g;
-  }
+  for (let g = target.closest("[data-nav-memory]"); g; g = g.parentElement?.closest("[data-nav-memory]") ?? null) if (!g.contains(from)) entered = g;
   return (entered && landingIn(entered)) ?? target;
 }
 
@@ -416,12 +296,6 @@ function tryVerticalRowMove(current: HTMLElement, scope: HTMLElement, dir: "up" 
   // At the top/bottom edge of the scroller: fall back to full scope (e.g. moving up into TvNav).
   return undefined;
 }
-
-/**
- * Move focus one step in `dir`. Returns false when there's nowhere to go. The page follows with
- * one glide that a held stick or D-pad keeps steering (follow.ts): neither a restarted smooth
- * scroll per step, which juddered, nor an instant jump per row (test report 1 and re-test, item 20).
- */
 export function move(dir: Dir): boolean {
   const scope = activeScope();
   if (!scope) return false;
@@ -448,66 +322,42 @@ export function move(dir: Dir): boolean {
       return true;
     }
   }
-  // Each control's box is read once, and only a would-be winner is checked further: on a page of
-  // shelves that's hundreds of controls, every step of a held direction (#36).
-  const all = focusablesIn(scope);
-  const target = nearest(current, all, dir, navigableInActiveTree);
+  const target = nearest(current, focusablesIn(scope), dir, navigableInActiveTree);
   if (!target) return false;
   focusEl(resolveEntry(current, target));
   return true;
 }
 
-/**
- * Focus was on something that's going away (a loading row whose cards arrived): once the page has
- * drawn the new content, focus what now sits nearest to where it was.
- */
 export function refocusNear(place: DOMRect) {
   requestAnimationFrame(() => {
     const active = document.activeElement;
     if (active instanceof HTMLElement && active !== document.body) return;
     const scope = activeScope();
     if (!scope) return;
-    let best: HTMLElement | null = null;
-    let bestDistance = Infinity;
+    let best: HTMLElement | null = null, bestDistance = Infinity;
     for (const el of navigables(scope)) {
-      const r = el.getBoundingClientRect();
-      const d = Math.hypot(r.left - place.left, r.top - place.top);
-      if (d < bestDistance) {
-        bestDistance = d;
-        best = el;
-      }
+      const r = el.getBoundingClientRect(), d = Math.hypot(r.left - place.left, r.top - place.top);
+      if (d < bestDistance) ((bestDistance = d), (best = el));
     }
     if (best) focusEl(best, false);
   });
 }
 
-/** Focus without the browser's jump-scroll, then glide it into place. */
 export function focusEl(el: HTMLElement, smooth = true) {
-  // Outside Library's `layout="shelves"` (where `.tv-shelf-info` toggles `display: none` on `:focus-within`),
-  // read layout offsets BEFORE `el.focus()` dirties `:focus`/`:has()` styles, avoiding a second synchronous reflow.
-  if (!el.closest('.tv-browse[data-layout="shelves"]')) {
-    const plan = planReveal(el);
-    el.focus({ preventScroll: true });
-    applyReveal(plan, smooth);
-    return;
-  }
+  if (el.closest('.tv-browse[data-layout="shelves"]')) return (el.focus({ preventScroll: true }), reveal(el, smooth));
+  const plan = planReveal(el);
   el.focus({ preventScroll: true });
-  reveal(el, smooth);
+  applyReveal(plan, smooth);
 }
 
-/** Offset of `el` within a positioned ancestor, ignoring transforms (a focused card's scale). */
 function offsetWithin(el: HTMLElement, ancestor: HTMLElement) {
-  let left = 0;
-  let top = 0;
-  let node: HTMLElement | null = el;
+  let left = 0, top = 0, node: HTMLElement | null = el;
   while (node && node !== ancestor) {
     left += node.offsetLeft;
     top += node.offsetTop;
     const parent = node.offsetParent as HTMLElement | null;
-    // Not positioned relative to the ancestor: fall back to on-screen geometry.
     if (parent && !ancestor.contains(parent) && parent !== ancestor) {
-      const a = ancestor.getBoundingClientRect();
-      const r = el.getBoundingClientRect();
+      const a = ancestor.getBoundingClientRect(), r = el.getBoundingClientRect();
       return { left: r.left - a.left + ancestor.scrollLeft, top: r.top - a.top + ancestor.scrollTop };
     }
     node = parent;
@@ -551,7 +401,6 @@ function planReveal(el: HTMLElement): RevealStep[] {
       }
     }
   }
-
   const scroller = el.closest<HTMLElement>("[data-nav-scroll]");
   if (!scroller) return steps;
   const row = el.closest<HTMLElement>("[data-nav-row]");
@@ -590,11 +439,7 @@ function applyReveal(steps: RevealStep[], smooth: boolean) {
   }
 }
 
-/** Bring a newly focused control into place: pinned in its shelf, its row where the screen wants it. */
-export function reveal(el: HTMLElement, smooth = true) {
-  // Smooth: our own glide (follow.ts), which a held direction keeps heading on instead of restarting.
-  applyReveal(planReveal(el), smooth);
-}
+export const reveal = (el: HTMLElement, smooth = true) => applyReveal(planReveal(el), smooth);
 
 const pendingFocusByRoot = new WeakMap<HTMLElement, () => void>();
 const FOCUS_READY_TIMEOUT_MS = 4000;
@@ -689,19 +534,14 @@ export function focusWhenReady(root: HTMLElement | null, { respectKeep = false }
   return cancel;
 }
 
-/** Tracks focus for memory groups. Install once. */
 export function installFocusMemory() {
   const onFocus = (e: FocusEvent) => e.target instanceof HTMLElement && remember(e.target);
   document.addEventListener("focusin", onFocus);
   return () => document.removeEventListener("focusin", onFocus);
 }
 
-/**
- * The mouse highlights what it rests on, the way the arrows do, so pointing
- * and the remote meet in one place: hover a card and it lifts, and the arrows
- * carry on from there. Only real movement counts (a card sliding under a
- * still cursor doesn't steal focus), and nothing scrolls to meet the pointer.
- */
+const isTextInput = (el: Element) => el instanceof HTMLTextAreaElement || (el instanceof HTMLInputElement && !["button", "checkbox", "radio", "submit"].includes(el.type));
+
 export function installPointerFocus() {
   let pendingTarget: EventTarget | null = null;
   let lastChecked: Element | null = null;
@@ -721,12 +561,11 @@ export function installPointerFocus() {
     // Cheap non-layout checks before getBoundingClientRect / checkVisibility / activeScope.
     if ((hit as HTMLButtonElement).disabled || hit.tabIndex < 0) return;
     // Text fields would summon typing; sliders take the arrows.
-    if (hit instanceof HTMLTextAreaElement || (hit instanceof HTMLInputElement && !["button", "checkbox", "radio", "submit"].includes(hit.type))) return;
+    if (isTextInput(hit)) return;
     if (hit.closest("[inert]") || !isNavigable(hit)) return;
     // Under an open menu or panel, the page doesn't react.
     const scope = activeScope();
-    if (scope && !scope.contains(hit)) return;
-    hit.focus({ preventScroll: true });
+    if (!scope || scope.contains(hit)) hit.focus({ preventScroll: true });
   };
 
   const onMove = (e: PointerEvent) => {
@@ -746,10 +585,5 @@ export function installPointerFocus() {
   };
 }
 
-/** Whether the focused element wants the arrow keys for itself. */
-export function ownsArrows(target: EventTarget | null) {
-  if (!(target instanceof HTMLElement)) return false;
-  if (target.closest("[data-nav-own]")) return true;
-  if (target instanceof HTMLTextAreaElement || target instanceof HTMLSelectElement) return true;
-  return target instanceof HTMLInputElement && !["button", "checkbox", "radio", "submit"].includes(target.type);
-}
+export const ownsArrows = (target: EventTarget | null) =>
+  target instanceof HTMLElement && (!!target.closest("[data-nav-own]") || target instanceof HTMLSelectElement || isTextInput(target));

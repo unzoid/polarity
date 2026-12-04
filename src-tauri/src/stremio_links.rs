@@ -19,9 +19,7 @@ pub const SCHEME: &str = "stremio";
 
 #[tauri::command]
 pub async fn stremio_links_set(app: tauri::AppHandle, on: bool) -> Result<(), String> {
-    let done = tokio::task::spawn_blocking(move || imp::set(&app, on))
-        .await
-        .map_err(|e| e.to_string())?;
+    let done = tokio::task::spawn_blocking(move || imp::set(&app, on)).await.map_err(|e| e.to_string())?;
     if let Err(e) = &done {
         tracing::warn!("stremio links: {} failed: {e}", if on { "turning on" } else { "turning off" });
     }

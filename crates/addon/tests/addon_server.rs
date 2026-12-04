@@ -90,99 +90,64 @@ async fn serve() -> String {
 }
 
 #[test]
-fn reads_the_manifest_and_follows_a_moved_one() {
+fn addon_client_handles_resources_redirects_errors_and_size_caps() {
     block(async {
         let base = serve().await;
         let client = AddonClient::new();
-        let manifest = client.manifest(&format!("{base}/manifest.json")).await.unwrap();
-        assert_eq!(manifest.name, "Open Films");
-        assert_eq!(manifest.catalogs.len(), 1);
-        assert_eq!(manifest.catalogs[0].extra.iter().map(|e| e.name.as_str()).collect::<Vec<_>>(), ["search", "skip"]);
-        assert_eq!(manifest.resources.len(), 4);
-        let moved = client.manifest(&format!("{base}/old/manifest.json")).await.unwrap();
-        assert_eq!(moved.id, "org.example.films");
-    });
-}
 
-#[test]
-fn catalogs_drop_nameless_items_and_pass_search_as_extra() {
-    block(async {
-        let base = serve().await;
-        let client = AddonClient::new();
+        let manifest = client.manifest(&format!("{base}/manifest.json")).await.unwrap();
+        assert_eq!((manifest.name.as_str(), manifest.catalogs.len(), manifest.resources.len()), ("Open Films", 1, 4));
+        assert_eq!(manifest.catalogs[0].extra.iter().map(|e| e.name.as_str()).collect::<Vec<_>>(), ["search", "skip"]);
+        assert_eq!(client.manifest(&format!("{base}/old/manifest.json")).await.unwrap().id, "org.example.films");
+
         let top = client.catalog(&base, "movie", "top", &[]).await.unwrap();
         assert_eq!(top.iter().map(|m| m.id.as_str()).collect::<Vec<_>>(), ["tt0001", "tt0003"]);
-        assert_eq!(top[0].imdb_rating.as_deref(), Some("7.4"));
-        assert_eq!(top[1].genres, ["Animation"]);
+        assert_eq!(
+            (top[0].imdb_rating.as_deref(), top[1].genres.as_slice()),
+            (Some("7.4"), &["Animation".to_string()][..])
+        );
         let found = client
             .catalog(&format!("{base}/manifest.json"), "movie", "top", &[("search", "tears of steel")])
             .await
             .unwrap();
         assert_eq!(found[0].name, "Tears of Steel");
-    });
-}
 
-#[test]
-fn meta_normalises_episodes_and_refuses_a_nameless_title() {
-    block(async {
-        let base = serve().await;
-        let client = AddonClient::new();
         let meta = client.meta(&base, "series", "tt0005").await.unwrap();
         assert_eq!(meta.preview.name, "Open Series");
         let episodes: Vec<_> =
             meta.videos.iter().map(|v| (v.id.as_str(), v.title.as_str(), v.season, v.episode)).collect();
-        assert!(episodes.contains(&("tt0005:1:1", "One", 1, 1)), "{episodes:?}");
-        assert!(episodes.contains(&("tt0005:1:2", "Two", 1, 2)), "{episodes:?}");
-        // Cinemeta's "0" rating means unrated.
+        assert!(episodes.contains(&("tt0005:1:1", "One", 1, 1)) && episodes.contains(&("tt0005:1:2", "Two", 1, 2)));
         assert!(meta.videos.iter().all(|v| v.rating.is_none()));
-        let err = client.meta(&base, "series", "tt0006").await.unwrap_err();
-        assert!(matches!(err, AddonError::Decode(_)), "{err}");
-    });
-}
+        assert!(matches!(client.meta(&base, "series", "tt0006").await, Err(AddonError::Decode(_))));
 
-#[test]
-fn streams_and_subtitles_come_back_as_sent() {
-    block(async {
-        let base = serve().await;
-        let client = AddonClient::new();
         let streams = client.streams(&base, "series", "tt0005:1:1").await.unwrap();
         assert_eq!(streams.len(), 3);
-        assert_eq!(streams[0].url.as_deref(), Some("https://cdn.example/one.mp4"));
-        assert_eq!(streams[1].external_url.as_deref(), Some("https://example.org/watch"));
-        assert_eq!(streams[2].yt_id.as_deref(), Some("abc"));
-        let subs = client.subtitles(&base, "movie", "tt0001", &VideoFile::default()).await.unwrap();
-        assert_eq!(subs.len(), 1);
-        // The playing file's size and name go along, as the protocol's extra arguments.
+        assert_eq!(
+            (streams[0].url.as_deref(), streams[1].external_url.as_deref(), streams[2].yt_id.as_deref()),
+            (Some("https://cdn.example/one.mp4"), Some("https://example.org/watch"), Some("abc"))
+        );
+        assert_eq!(client.subtitles(&base, "movie", "tt0001", &VideoFile::default()).await.unwrap().len(), 1);
         let file = VideoFile { size: Some(4_512_345_678), name: Some("Film (2010).1080p.mkv".into()) };
-        let subs = client.subtitles(&base, "movie", "tt0001", &file).await.unwrap();
-        assert_eq!(subs.len(), 2);
-    });
-}
+        assert_eq!(client.subtitles(&base, "movie", "tt0001", &file).await.unwrap().len(), 2);
 
-#[test]
-fn errors_say_what_went_wrong_without_the_link() {
-    block(async {
-        let base = serve().await;
-        let client = AddonClient::new();
-        // An HTTP error status: the token in the add-on's URL stays out of the message.
         let err = client.streams(&format!("{base}/token-s3cret"), "movie", "tt0001").await.unwrap_err();
         let text = err.to_string();
         assert!(matches!(err, AddonError::Http(_)) && text.contains("500") && !text.contains("s3cret"), "{text}");
-        // A redirect loop gives up, again without the link.
-        let err = client.manifest(&format!("{base}/loop/manifest.json")).await.unwrap_err();
-        assert!(!err.to_string().contains("/loop/"), "{err}");
-        // Missing resources, broken JSON, a web page instead of JSON.
+        assert!(!client
+            .manifest(&format!("{base}/loop/manifest.json"))
+            .await
+            .unwrap_err()
+            .to_string()
+            .contains("/loop/"));
         assert!(client.meta(&base, "movie", "missing").await.unwrap_err().to_string().contains("404"));
         assert!(matches!(client.meta(&base, "movie", "broken").await, Err(AddonError::Decode(_))));
         assert!(matches!(client.meta(&base, "movie", "html").await, Err(AddonError::Decode(_))));
-    });
-}
-
-#[test]
-fn an_announced_body_past_the_cap_is_refused_before_reading() {
-    block(async {
-        let base = serve().await;
-        let err = AddonClient::new().catalog(&base, "movie", "huge", &[]).await.unwrap_err();
-        assert!(err.to_string().contains("larger than 16 MB"), "{err}");
+        assert!(client
+            .catalog(&base, "movie", "huge", &[])
+            .await
+            .unwrap_err()
+            .to_string()
+            .contains("larger than 16 MB"));
     });
 }
 
@@ -277,11 +242,7 @@ fn fan_out_streams_and_subtitles_emit_progressively_and_circuit_break_dead_addon
 
         let client = AddonClient::with_health_config(
             polar_addon::shared_http_client(),
-            HealthConfig {
-                failure_threshold: 2,
-                base_cooldown: Duration::from_secs(30),
-                ..HealthConfig::default()
-            },
+            HealthConfig { failure_threshold: 2, base_cooldown: Duration::from_secs(30), ..HealthConfig::default() },
         );
         let cfg = FanOutConfig { max_concurrency: 4, per_request_timeout: Duration::from_millis(120) };
         let jobs = vec![
@@ -388,11 +349,7 @@ fn cancelling_half_open_probe_releases_slot_for_recovery() {
 
         let client = AddonClient::with_health_config(
             polar_addon::shared_http_client(),
-            HealthConfig {
-                failure_threshold: 2,
-                base_cooldown: Duration::from_millis(40),
-                ..HealthConfig::default()
-            },
+            HealthConfig { failure_threshold: 2, base_cooldown: Duration::from_millis(40), ..HealthConfig::default() },
         );
         // Trip circuit open with two 503s.
         assert!(client.streams(&base, "movie", "tt0001").await.is_err());

@@ -7,18 +7,7 @@ import { onCleanup, onMount } from "solid-js";
  */
 export type FluteShape = "flutes" | "rings" | "star" | "rays";
 
-type Props = {
-  shape: FluteShape;
-  /** Flutes per shorter side of the box; for rays, the number of wedges. */
-  count: number;
-  /** The pole, as a fraction of the box (x, y from the top left). */
-  origin?: [number, number];
-  /** Flutes per second the pattern travels outward (or around, for rays). */
-  drift?: number;
-  /** Lean the pattern toward the cursor (default true). */
-  followPointer?: boolean;
-  class?: string;
-};
+type Props = { shape: FluteShape; count: number; origin?: [number, number]; drift?: number; followPointer?: boolean; class?: string };
 
 export function Flutes(props: Props) {
   let box!: HTMLDivElement;

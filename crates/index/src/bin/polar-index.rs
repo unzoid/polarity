@@ -46,8 +46,7 @@ async fn main() {
     tracing::info!(source = indexer.source(), "polar-index starting");
 
     // Pre-serialize `/manifest.json` once at startup.
-    let _ = MANIFEST_JSON
-        .set(Bytes::from(serde_json::to_vec(&Indexer::manifest()).expect("serialize manifest")));
+    let _ = MANIFEST_JSON.set(Bytes::from(serde_json::to_vec(&Indexer::manifest()).expect("serialize manifest")));
 
     let app = Router::new()
         .route("/manifest.json", get(manifest))

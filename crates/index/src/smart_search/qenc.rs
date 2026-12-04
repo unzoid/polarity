@@ -1,6 +1,7 @@
 //! Pure-Rust Query Encoders for `PSRC v2` Section `QENC` (`SPEC_V2.md §3.9`):
 //! - `encoder_kind == 1`: Tier 2A (Domain-Distilled Static + Phrase + SIF)
 //! - `encoder_kind == 2`: Tier 2B (Pre-LN `L=3, H=256, FFN=1024, Heads=4` int8 Distilled Transformer)
+//!
 //! Zero external ML crates; identical output across Desktop, Mobile, 32-bit Android TV, and Apple TV.
 
 use std::collections::HashMap;
@@ -60,8 +61,8 @@ impl<'a> BinReader<'a> {
     pub fn read_u32_vec(&mut self, n: usize) -> Result<Vec<u32>, String> {
         let b = self.read_bytes(n * 4)?;
         let mut out = Vec::with_capacity(n);
-        for chunk in b.chunks_exact(4) {
-            out.push(u32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]));
+        for &chunk in b.as_chunks::<4>().0 {
+            out.push(u32::from_le_bytes(chunk));
         }
         Ok(out)
     }
@@ -69,8 +70,8 @@ impl<'a> BinReader<'a> {
     pub fn read_u16_vec(&mut self, n: usize) -> Result<Vec<u16>, String> {
         let b = self.read_bytes(n * 2)?;
         let mut out = Vec::with_capacity(n);
-        for chunk in b.chunks_exact(2) {
-            out.push(u16::from_le_bytes([chunk[0], chunk[1]]));
+        for &chunk in b.as_chunks::<2>().0 {
+            out.push(u16::from_le_bytes(chunk));
         }
         Ok(out)
     }
@@ -78,8 +79,8 @@ impl<'a> BinReader<'a> {
     pub fn read_f32_vec(&mut self, n: usize) -> Result<Vec<f32>, String> {
         let b = self.read_bytes(n * 4)?;
         let mut out = Vec::with_capacity(n);
-        for chunk in b.chunks_exact(4) {
-            out.push(f32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]));
+        for &chunk in b.as_chunks::<4>().0 {
+            out.push(f32::from_le_bytes(chunk));
         }
         Ok(out)
     }
@@ -578,9 +579,9 @@ impl TransformerEncoder {
 
         // 6. Linear projection -> out_dim (128) + L2 norm
         let mut out = [0.0f32; 128];
-        for r in 0..self.out_dim.min(128) {
+        for (r, slot) in out.iter_mut().enumerate().take(self.out_dim.min(128)) {
             let row = &self.proj_w[r * h..(r + 1) * h];
-            out[r] = dot_f32(row, &pooled) + self.proj_b[r];
+            *slot = dot_f32(row, &pooled) + self.proj_b[r];
         }
         l2_normalize(&mut out);
         out

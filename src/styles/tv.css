@@ -1,18 +1,8 @@
-/* ==========================================================================
-   TV mode — a 10-foot interface (src/tv). Everything is sized in rem against
-   a root size that follows the screen, so it reads the same from the couch
-   on a 1080p TV, a 4K one or an ultrawide: ~22px type at 1080p.
-
-   Focus is the only selection there is, so it has to be unmistakable: cards
-   lift and take a white ring, pills and keys turn light. No hover states.
-   ========================================================================== */
 :root[data-tv="true"] {
   font-size: clamp(15px, min(1.15vw, 2.05vh), 34px);
-  /* The player's Back (#348, #431) lines up with TV's nav row and rails: at the gutter, the nav buttons' size. */
   --nav-start: 4.5vw;
   --back-size: 2.7rem;
 }
-
 .tv {
   --tv-gutter: 4.5vw;
   --tv-stage-h: 56vh;
@@ -20,127 +10,63 @@
   --tv-landscape-w: min(19.5vw, 34.7vh);
   --tv-radius: 0.7rem;
   --tv-ring: 0.2rem;
-  /* The sliver of background between a focused card and its ring. */
   --tv-ring-gap: 0.16rem;
   --tv-lift: 1.06;
-  /* Where a pushed page's or a panel's content starts: clear of the Back pill (top 1.65rem, 2.5rem tall), with the
-     room Calendar and Downloads always had. */
   --tv-top: 6.5rem;
 }
-.tv-main {
-  background: var(--bg);
-  animation: tv-in 520ms var(--ease-out);
-}
+.tv-main { background: var(--bg); animation: tv-in 520ms var(--ease-out); }
 @keyframes tv-in {
-  from {
-    opacity: 0;
-    transform: scale(1.02);
-  }
+  from { opacity: 0; transform: scale(1.02); }
 }
-.tv[data-cursor="hidden"],
-.tv[data-cursor="hidden"] * {
-  cursor: none !important;
-}
-
-/* A plain ring for anything without a focus look of its own: drawn just inside its edge, so a list, a panel or a
-   row that clips its overflow (most of them scroll) never cuts it off. */
-.tv :focus,
-.tv :focus-visible {
-  outline: var(--tv-ring) solid #fff;
-  outline-offset: calc(var(--tv-ring) * -1);
-}
-
-.tv-page {
-  position: absolute;
-  inset: 0;
-  contain: layout style;
-}
-.tv [data-nav-rail],
-.tv [data-nav-scroll] {
-  scroll-behavior: auto;
-}
-.tv-page[data-active="false"] {
-  visibility: hidden;
-  content-visibility: hidden;
-}
-.tv-page-pushed {
-  animation: fade-in var(--dur-slow) var(--ease-out);
-}
+.tv[data-cursor="hidden"], .tv[data-cursor="hidden"] * { cursor: none !important; }
+.tv :focus, .tv :focus-visible { outline: var(--tv-ring) solid #fff; outline-offset: calc(var(--tv-ring) * -1); }
+.tv-page, .tv-extra .tv-card-img { position: absolute; inset: 0; }
+.tv-page { contain: layout style; }
+.tv [data-nav-rail], .tv [data-nav-scroll] { scroll-behavior: auto; }
+.tv-page[data-active="false"] { visibility: hidden; content-visibility: hidden; }
+.tv-page-pushed { animation: fade-in var(--dur-slow) var(--ease-out); }
 .tv-scroll {
-  position: absolute;
-  inset: 0;
-  overflow-y: auto;
-  overflow-x: hidden;
-  scrollbar-width: none;
+  position: absolute; inset: 0;
+  overflow: hidden auto; scrollbar-width: none;
 }
 .tv-heading {
   margin: 0 0 1.25rem;
-  font-size: 2rem;
-  line-height: 1.1;
-  font-weight: 750;
-  letter-spacing: -0.022em;
+  font-size: 2rem; line-height: 1.1; font-weight: 750; letter-spacing: -0.022em;
 }
-.tv-empty {
-  margin: 0;
-  font-size: 1.1rem;
-  color: var(--text-2);
-}
+.tv-empty { margin: 0; font-size: 1.1rem; color: var(--text-2); }
 .tv-note {
-  position: absolute;
-  inset: 0;
-  display: grid;
-  place-content: center;
-  justify-items: center;
-  gap: 1.25rem;
+  position: absolute; inset: 0;
+  display: grid; place-content: center; justify-items: center; gap: 1.25rem;
   text-align: center;
 }
 
 /* --- Top bar ---------------------------------------------------------------- */
 .tv-nav {
-  position: absolute;
-  inset: 0 0 auto;
-  z-index: 10;
+  position: absolute; inset: 0 0 auto; z-index: 10;
   height: 6rem;
-  display: flex;
-  align-items: center;
+  display: flex; align-items: center;
   padding: 0 var(--tv-gutter);
   background: linear-gradient(to bottom, rgb(0 0 0 / 0.55), rgb(0 0 0 / 0.2) 60%, transparent);
 }
 .tv-nav-me {
-  display: grid;
-  place-items: center;
-  width: 2.7rem;
-  height: 2.7rem;
+  display: grid; place-items: center;
+  width: 2.7rem; height: 2.7rem;
   border-radius: 0.65rem;
   color: var(--text-2);
   transition: transform 200ms var(--ease-out);
-}
-.tv-nav-me svg {
-  width: 1.5rem;
-  height: 1.5rem;
-}
-.tv-nav-me .avatar {
-  width: 100%;
-  border-radius: inherit;
-}
-.tv-nav-me:focus {
-  outline-offset: 0.25rem;
-  transform: scale(1.08);
+  & svg { width: 1.5rem; height: 1.5rem; }
+  & .avatar { width: 100%; border-radius: inherit; }
+  &:focus { outline-offset: 0.25rem; transform: scale(1.08); }
 }
 .tv-nav-brand {
-  height: 2.1rem;
-  width: auto;
+  height: 2.1rem; width: auto;
   margin-left: 1rem;
-  user-select: none;
-  pointer-events: none;
+  user-select: none; pointer-events: none;
 }
 .tv-nav-tabs {
-  position: absolute;
-  left: 50%;
+  position: absolute; left: 50%;
   transform: translateX(-50%);
-  display: flex;
-  align-items: center;
-  gap: 0.35rem;
+  display: flex; align-items: center; gap: 0.35rem;
 }
 .tv-nav-tab {
   --pill-h: 2.35rem;
@@ -149,377 +75,220 @@
   height: var(--pill-h);
   padding: 0 calc(var(--pill-px) + var(--pill) * var(--pill-curve));
   border-radius: var(--pill);
-  font-size: var(--fs-lg);
-  font-weight: 600;
-  letter-spacing: -0.005em;
+  font-size: var(--fs-lg); font-weight: 600; letter-spacing: -0.005em;
   color: var(--text-2);
-  transition:
-    background-color var(--dur-fast) var(--ease-std),
-    color var(--dur-fast) var(--ease-std),
-    transform 200ms var(--ease-out);
-}
-.tv-nav-tab[data-icon] {
-  display: grid;
-  place-items: center;
-  width: 2.35rem;
-  padding: 0;
-}
-.tv-nav-tab svg {
-  width: 1.2rem;
-  height: 1.2rem;
-}
-.tv-nav-tab[aria-current="page"] {
-  color: var(--text);
-  background: rgb(255 255 255 / 0.16);
-}
-.tv-nav-tab:focus {
-  outline: none;
-  background: var(--pill-light);
-  color: var(--text-on-light);
-  transform: scale(1.06);
+  transition: background-color var(--dur-fast) var(--ease-std), color var(--dur-fast) var(--ease-std), transform 200ms var(--ease-out);
+  &[data-icon] {
+    display: grid; place-items: center;
+    width: 2.35rem;
+    padding: 0;
+  }
+  & svg { width: 1.2rem; height: 1.2rem; }
+  &[aria-current="page"] { color: var(--text); background: rgb(255 255 255 / 0.16); }
+  &:focus {
+    outline: none;
+    background: var(--pill-light); color: var(--text-on-light);
+    transform: scale(1.06);
+  }
 }
 .tv-clock {
   margin-left: auto;
-  font-size: 1.15rem;
-  font-weight: 600;
+  font-size: 1.15rem; font-weight: 600;
   color: var(--text-2);
 }
 
 /* --- Stage: the focused title, above the rails ------------------------------ */
 .tv-browse {
-  position: absolute;
-  inset: 0;
+  position: absolute; inset: 0;
   overflow: hidden;
   isolation: isolate;
 }
 .tv-stage {
-  position: absolute;
-  inset: 0 0 auto;
+  position: absolute; inset: 0 0 auto;
   height: var(--tv-stage-h);
   pointer-events: none;
 }
-/* The screen takes on the art's colours, fading out down the rails. */
 .tv-ambient {
-  position: absolute;
-  inset: 0 0 calc(var(--tv-stage-h) - 100vh);
-  z-index: -1;
+  position: absolute; inset: 0 0 calc(var(--tv-stage-h) - 100vh); z-index: -1;
   overflow: hidden;
   opacity: 0.6;
   -webkit-mask-image: linear-gradient(to bottom, #000 25%, transparent 92%);
   mask-image: linear-gradient(to bottom, #000 25%, transparent 92%);
+  & canvas {
+    position: absolute; inset: 0;
+    width: 100%; height: 100%;
+    --wash: blur(60px) saturate(1.5) brightness(0.65);
+    filter: var(--wash);
+    transform: scale(1.2); transition: opacity 800ms var(--ease-std);
+    &[data-baked] { filter: none; }
+  }
 }
-.tv-ambient canvas {
-  position: absolute;
-  inset: 0;
-  width: 100%;
-  height: 100%;
-  /* Drawn into the canvas once where the browser can (AmbientWash). */
-  --wash: blur(60px) saturate(1.5) brightness(0.65);
-  filter: var(--wash);
-  transform: scale(1.2);
-  transition: opacity 800ms var(--ease-std);
-}
-.tv-ambient canvas[data-baked] {
-  filter: none;
-}
-.tv-ambient canvas[data-current="false"] {
-  opacity: 0;
-}
+.tv-ambient canvas[data-current="false"], :root[data-tv="true"] .player[data-chrome="false"]::before { opacity: 0; }
 .tv-backdrop {
   position: absolute;
   overflow: hidden;
+  & img {
+    position: absolute; inset: 0;
+    width: 100%; height: 100%;
+    object-fit: cover; object-position: center 20%;
+    opacity: 0;
+    transition: opacity 600ms var(--ease-std);
+    &[data-ready="true"] { opacity: 1; }
+  }
 }
-.tv-backdrop img {
-  position: absolute;
-  inset: 0;
-  width: 100%;
-  height: 100%;
-  object-fit: cover;
-  object-position: center 20%;
-  opacity: 0;
-  transition: opacity 600ms var(--ease-std);
-}
-.tv-backdrop img[data-ready="true"] {
-  opacity: 1;
-}
-/* Art bleeds in from the right and dissolves into the page on its left and bottom edges. */
-.tv-stage-art,
-.tv-detail-art {
-  top: 0;
-  right: 0;
-  width: 72vw;
-  height: 100%;
-  -webkit-mask-image:
-    linear-gradient(to right, transparent, #000 40%),
-    linear-gradient(to top, transparent, #000 45%);
+.tv-stage-art, .tv-detail-art {
+  top: 0; right: 0;
+  width: 72vw; height: 100%;
+  -webkit-mask-image: linear-gradient(to right, transparent, #000 40%), linear-gradient(to top, transparent, #000 45%);
   -webkit-mask-composite: source-in;
-  mask-image:
-    linear-gradient(to right, transparent, #000 40%),
-    linear-gradient(to top, transparent, #000 45%);
+  mask-image: linear-gradient(to right, transparent, #000 40%), linear-gradient(to top, transparent, #000 45%);
   mask-composite: intersect;
 }
-/* Multi-stop radial and linear reading scrims so bright snow/sky art and trailers keep 10-foot WCAG contrast. */
-.tv-stage::before,
-.tv-detail::before {
+.tv-stage::before, .tv-detail::before {
   content: "";
-  position: absolute;
-  inset: 0;
-  z-index: 1;
+  position: absolute; inset: 0; z-index: 1;
   pointer-events: none;
 }
-/* The stage's scrim runs on past the stage, under the rails, and fades out there: ended at the stage's edge it
-   drew a hard line across the screen where the rails begin. */
 .tv-stage::before {
   bottom: calc(-1 * var(--tv-scrim-tail, 24vh));
   -webkit-mask-image: linear-gradient(to bottom, #000 calc(100% - var(--tv-scrim-tail, 24vh) - 2rem), transparent 100%);
   mask-image: linear-gradient(to bottom, #000 calc(100% - var(--tv-scrim-tail, 24vh) - 2rem), transparent 100%);
-  background:
-    radial-gradient(ellipse 58% 70% at 16% 62%, rgb(0 0 0 / 0.68) 0%, rgb(0 0 0 / 0.44) 42%, rgb(0 0 0 / 0.16) 72%, transparent 100%),
-    linear-gradient(
-      to right,
-      rgb(0 0 0 / 0.62) 0%,
-      rgb(0 0 0 / 0.52) 18%,
-      rgb(0 0 0 / 0.34) 34%,
-      rgb(0 0 0 / 0.14) 48%,
-      transparent 62%
-    );
+  background: radial-gradient(ellipse 58% 70% at 16% 62%, rgb(0 0 0 / 0.68) 0%, rgb(0 0 0 / 0.44) 42%, rgb(0 0 0 / 0.16) 72%, transparent 100%), linear-gradient( to right, rgb(0 0 0 / 0.62) 0%, rgb(0 0 0 / 0.52) 18%, rgb(0 0 0 / 0.34) 34%, rgb(0 0 0 / 0.14) 48%, transparent 62% );
 }
 .tv-detail::before {
-  background:
-    radial-gradient(ellipse 56% 85% at 18% 52%, rgb(0 0 0 / 0.74) 0%, rgb(0 0 0 / 0.48) 45%, rgb(0 0 0 / 0.18) 74%, transparent 100%),
-    linear-gradient(
-      to right,
-      rgb(0 0 0 / 0.72) 0%,
-      rgb(0 0 0 / 0.6) 20%,
-      rgb(0 0 0 / 0.38) 36%,
-      rgb(0 0 0 / 0.15) 50%,
-      transparent 65%
-    );
+  background: radial-gradient(ellipse 56% 85% at 18% 52%, rgb(0 0 0 / 0.74) 0%, rgb(0 0 0 / 0.48) 45%, rgb(0 0 0 / 0.18) 74%, transparent 100%), linear-gradient( to right, rgb(0 0 0 / 0.72) 0%, rgb(0 0 0 / 0.6) 20%, rgb(0 0 0 / 0.38) 36%, rgb(0 0 0 / 0.15) 50%, transparent 65% );
 }
 .tv-stage-info {
-  position: absolute;
-  z-index: 2;
-  left: var(--tv-gutter);
-  bottom: 2.25rem;
+  position: absolute; z-index: 2; left: var(--tv-gutter); bottom: 2.25rem;
   width: min(42vw, 36rem);
-  display: flex;
-  flex-direction: column;
-  gap: 0.55rem;
-  text-shadow:
-    0 1px 3px rgb(0 0 0 / 0.75),
-    0 2px 14px rgb(0 0 0 / 0.55);
-}
-.tv-stage-info[data-art="ready"] {
-  animation: tv-stage-in 240ms var(--ease-out);
+  display: flex; flex-direction: column; gap: 0.55rem;
+  text-shadow: 0 1px 3px rgb(0 0 0 / 0.75), 0 2px 14px rgb(0 0 0 / 0.55);
+  &[data-art="ready"] { animation: tv-stage-in 240ms var(--ease-out); }
 }
 @keyframes tv-stage-in {
-  from {
-    opacity: 0;
-    transform: translateY(4px);
-  }
+  from { opacity: 0; transform: translateY(4px); }
 }
 .tv-stage-logo {
-  width: auto;
-  max-width: min(22rem, 100%);
-  max-height: 7rem;
+  width: auto; max-width: min(22rem, 100%); max-height: 7rem;
   margin-bottom: 0.4rem;
-  object-fit: contain;
-  object-position: left bottom;
+  object-fit: contain; object-position: left bottom;
   filter: drop-shadow(0 2px 18px rgb(0 0 0 / 0.4));
 }
 .tv-stage-title {
   margin: 0;
-  font-size: 2.6rem;
-  line-height: 1.04;
-  font-weight: 750;
-  letter-spacing: -0.026em;
-  text-wrap: balance;
-  /* Bottom-anchored: a long name would climb under the navbar. */
+  font-size: 2.6rem; line-height: 1.04; font-weight: 750; letter-spacing: -0.026em; text-wrap: balance;
   display: -webkit-box;
-  -webkit-box-orient: vertical;
-  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical; -webkit-line-clamp: 2;
   line-clamp: 2;
   overflow: hidden;
   overflow-wrap: anywhere;
 }
 .tv-stage-kicker {
   margin: 0;
-  font-size: var(--fs-lg);
-  font-weight: 650;
+  font-size: var(--fs-lg); font-weight: 650;
   display: -webkit-box;
-  -webkit-box-orient: vertical;
-  -webkit-line-clamp: 1;
+  -webkit-box-orient: vertical; -webkit-line-clamp: 1;
   line-clamp: 1;
   overflow: hidden;
   overflow-wrap: anywhere;
 }
 .tv-facts {
-  /* Every fact leads with its bullet, and the line's start is clipped off: a
-     line that wraps begins with a fact, not with "•". */
   --tv-fact-gap: 1.6em;
   margin: 0 0 0 calc(var(--tv-fact-gap) * -1);
   clip-path: inset(-0.5em -0.5em -0.5em var(--tv-fact-gap));
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  font-size: 0.95rem;
-  font-weight: 600;
-}
-/* The age rating's box (AgeRatingBadge) and format badges, sized to the facts line from across the room. */
-.tv-facts .format-badge {
-  height: 1.35em;
-  padding: 0 0.35em;
-  font-size: 0.75em;
-}
-.tv-facts .format-badge[data-long] {
-  font-size: 0.68em;
-}
-.tv-facts > span::before {
-  content: "•";
-  display: inline-block;
-  width: var(--tv-fact-gap);
-  text-align: center;
-  color: var(--text-3);
-}
-.tv-facts > .format-badges::before {
-  flex: none;
-  margin-right: -0.3125rem;
+  display: flex; flex-wrap: wrap; align-items: center;
+  font-size: 0.95rem; font-weight: 600;
+  & .format-badge {
+    height: 1.35em;
+    padding: 0 0.35em;
+    font-size: 0.75em;
+    &[data-long] { font-size: 0.68em; }
+  }
+  & > span::before {
+    content: "•";
+    display: inline-block;
+    width: var(--tv-fact-gap);
+    text-align: center;
+    color: var(--text-3);
+  }
+  & > .format-badges::before { flex: none; margin-right: -0.3125rem; }
 }
 .imdb-badge {
-  display: inline-flex;
-  align-items: stretch;
+  display: inline-flex; align-items: stretch;
   overflow: hidden;
   border-radius: 0.3em;
-  font-size: 0.9em;
-  line-height: 1;
+  font-size: 0.9em; line-height: 1;
 }
-.imdb-badge-logo,
-.imdb-badge-score {
-  display: flex;
-  align-items: center;
-}
+.imdb-badge-logo, .imdb-badge-score { display: flex; align-items: center; }
 .imdb-badge-logo {
   padding: 0.28em 0.45em;
-  border-radius: 0.3em; /* rounded all round now nothing sits behind the score */
-  background: var(--brand-imdb);
-  color: #000;
-  font-weight: 900;
-  letter-spacing: -0.02em;
+  border-radius: 0.3em;
+  background: var(--brand-imdb); color: #000;
+  font-weight: 900; letter-spacing: -0.02em;
   text-shadow: none;
 }
-/* The score sits on whatever's behind it, just past the mark. */
-.imdb-badge-score {
-  padding: 0.28em 0 0.28em 0.4em;
-  font-weight: 750;
-  color: var(--imdb-tone);
-}
+.imdb-badge-score { padding: 0.28em 0 0.28em 0.4em; font-weight: 750; color: var(--imdb-tone); }
 .imdb-badge[data-tone="good"] { --imdb-tone: #5dd879; }
 .imdb-badge[data-tone="mid"] { --imdb-tone: var(--brand-imdb); }
 .imdb-badge[data-tone="low"] { --imdb-tone: var(--danger); }
-/* Settings → Browsing → Colour-code IMDb ratings, off: IMDb yellow whatever the score. */
 .app[data-rating-colors="false"] .imdb-badge { --imdb-tone: var(--brand-imdb); }
 .tv-stage-description {
   margin: 0;
-  font-size: var(--fs-lg);
-  line-height: 1.45;
+  font-size: var(--fs-lg); line-height: 1.45;
   color: var(--text-2);
   display: -webkit-box;
-  -webkit-line-clamp: 3;
-  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 3; -webkit-box-orient: vertical;
   overflow: hidden;
   text-wrap: pretty;
-}
-/* Reserve the synopsis height while metadata loads so bottom-anchored logos don't jump up when it arrives. */
-.tv-stage-description[data-loading] {
-  min-height: calc(1.45em * 3);
+  &[data-loading] { min-height: calc(1.45em * 3); }
 }
 
 /* --- Rails: the focused one always sits just under the stage ---------------- */
 .tv-rails {
-  position: absolute;
-  /* Above the stage's scrim (which runs on under them), so it never shades the cards or cuts the top row's title. */
-  z-index: 2;
-  inset: calc(var(--tv-stage-h) - 1rem) 0 0;
-  overflow-y: auto;
-  overflow-x: hidden;
-  scrollbar-width: none;
-  /* The focused row stops just clear of the fade along the top edge. No
-     spare room past the last row: the list ends where its content does, so
-     the last few rows settle lower instead of scrolling into empty space. */
-  padding-top: 0.5rem;
-  padding-bottom: 2rem;
+  position: absolute; z-index: 2; inset: calc(var(--tv-stage-h) - 1rem) 0 0;
+  overflow: hidden auto; scrollbar-width: none;
+  padding-block: 0.5rem 2rem;
   scroll-padding-top: 0.5rem;
   -webkit-mask-image: linear-gradient(to bottom, transparent, #000 1rem);
   mask-image: linear-gradient(to bottom, transparent, #000 1rem);
 }
-.tv-rail {
-  padding-top: 0.5rem;
-  contain: layout style;
-  transition: opacity var(--dur-fast) var(--ease-std);
-}
+.tv-rail { padding-top: 0.5rem; contain: layout style; transition: opacity var(--dur-fast) var(--ease-std); }
 .tv-browse[data-layout="stage"] .tv-rail {
   content-visibility: auto;
   contain-intrinsic-block-size: auto 21rem;
 }
-/* Deferred/offscreen skeleton rails stay static so off-screen shelves spawn zero GPU shimmer layers. */
-.tv [data-offscreen] .skeleton,
-.tv [data-offscreen] .skeleton::after,
-.tv-card-skeleton[data-idle] .skeleton,
-.tv-card-skeleton[data-idle] .skeleton::after {
+.tv [data-offscreen] .skeleton, .tv [data-offscreen] .skeleton::after,
+.tv-card-skeleton[data-idle] .skeleton, .tv-card-skeleton[data-idle] .skeleton::after {
   animation: none !important;
   transform: none !important;
 }
-.tv [data-offscreen] .skeleton::after,
-.tv-card-skeleton[data-idle] .skeleton::after {
-  display: none;
-}
-.tv-rail-spacer {
-  flex: none;
-  pointer-events: none;
-}
-/* Rows you're not on step back. */
-.tv-rails:focus-within .tv-rail:not(:focus-within),
-.tv-search-results:focus-within .tv-rail:not(:focus-within) {
+.tv [data-offscreen] .skeleton::after, .tv-card-skeleton[data-idle] .skeleton::after { display: none; }
+.tv-rail-spacer { flex: none; pointer-events: none; }
+.tv-rails:focus-within .tv-rail:not(:focus-within), .tv-search-results:focus-within .tv-rail:not(:focus-within),
+.tv-cal-day[data-past="true"]:not(:focus-within) {
   opacity: 0.5;
 }
 .tv-rail-title {
   margin: 0 var(--tv-gutter);
-  font-size: 1.15rem;
-  line-height: 1.2;
-  font-weight: 650;
-  letter-spacing: -0.01em;
+  font-size: 1.15rem; line-height: 1.2; font-weight: 650; letter-spacing: -0.01em;
   color: var(--text-2);
   transition: color 200ms var(--ease-std);
 }
-.tv-rail:focus-within .tv-rail-title {
-  color: var(--text);
-}
+.tv-rail:focus-within .tv-rail-title { color: var(--text); }
 .tv-rail-track {
   position: relative;
-  display: flex;
-  gap: 0.9rem;
-  overflow-x: auto;
-  overflow-y: hidden;
-  scrollbar-width: none;
-  /* Vertical room for a lifted card and its ring, clear of the row title. */
+  display: flex; gap: 0.9rem;
+  overflow: auto hidden; scrollbar-width: none;
   padding: 1.5rem var(--tv-gutter) 1.6rem;
   scroll-padding-inline-start: var(--tv-gutter);
+  &:has(.tv-card-caption) { padding-bottom: 3.1rem; }
 }
-/* Outside a stage (Search, Person), focused posters reveal a 1-line caption underneath; make room below. */
-.tv-rail-track:has(.tv-card-caption) {
-  padding-bottom: 3.1rem;
-}
-/* IMDb badges sit just under the posters; the rail makes room for them. */
-.tv[data-card-ratings="true"]:not([data-rating-position="poster"]) .tv-rail-track:has(.card-rating) {
-  padding-bottom: 3.4rem;
-}
-.tv[data-card-ratings="true"]:not([data-rating-position="poster"]) .tv-rail-track:has(.tv-card-caption):has(.card-rating) {
-  padding-bottom: 4.5rem;
+.tv[data-card-ratings="true"]:not([data-rating-position="poster"]) {
+  & .tv-rail-track:has(.card-rating) { padding-bottom: 3.4rem; }
+  & .tv-rail-track:has(.tv-card-caption):has(.card-rating) { padding-bottom: 4.5rem; }
 }
 .app.tv[data-card-ratings="true"] .card-rating[data-placement="below"] {
-  position: absolute;
-  top: calc(100% + 0.6rem);
-  left: 0;
+  position: absolute; top: calc(100% + 0.6rem); left: 0;
   min-height: 0;
   padding: 0;
   font-size: 0.85rem;
@@ -527,750 +296,439 @@
 .app.tv[data-card-ratings="true"]:not([data-rating-position="poster"]) .tv-card:has(.tv-card-caption):is(:focus, [data-menu-open]) .card-rating[data-placement="below"] {
   top: calc(100% + 2.05rem);
 }
-.app.tv[data-card-ratings="true"] .card-rating[data-placement="poster"] {
-  top: 0.6rem;
-  right: 0.6rem;
-  font-size: 0.85rem;
-}
+.app.tv[data-card-ratings="true"] .card-rating[data-placement="poster"] { top: 0.6rem; right: 0.6rem; font-size: 0.85rem; }
 
 /* --- Cards --------------------------------------------------------------------- */
 .tv-card {
   --tv-card-w: var(--tv-poster-w);
-  /* How far a lifted card reaches past its own edge: half its growth, plus the ring. */
   --tv-card-reach: calc(var(--tv-card-w) * (var(--tv-lift) - 1) / 2 + (var(--tv-ring-gap) + var(--tv-ring)) * var(--tv-lift));
   position: relative;
   flex: none;
   width: var(--tv-card-w);
   border-radius: var(--tv-radius);
   transition: transform var(--dur-base) var(--ease-out);
+  &[data-shape="poster"] { aspect-ratio: 2 / 3; }
+  &[data-shape="landscape"] {
+    --tv-card-w: var(--tv-landscape-w);
+    aspect-ratio: 16 / 9;
+  }
 }
-.tv-card[data-shape="poster"] {
-  aspect-ratio: 2 / 3;
-}
-.tv-card[data-shape="landscape"] {
-  --tv-card-w: var(--tv-landscape-w);
-  aspect-ratio: 16 / 9;
-}
-/* Neighbours step aside so the lifted card and its ring never sit on them.
-   A card whose options menu is open stays lifted, though focus is in the menu.
-   O(1) sibling matching: inside a focused rail, cards default to stepping left,
-   the focused card lifts on top, and trailing siblings (~ .tv-card) step right. */
 :where(.tv-rail-track:focus-within, .tv-rail[data-menu-rail] .tv-rail-track) > .tv-card {
   transform: translateX(calc(var(--tv-card-reach) * -1));
 }
-.tv-rail-track .tv-card:is(:focus, [data-menu-open]) ~ .tv-card {
-  transform: translateX(var(--tv-card-reach));
-}
+.tv-rail-track .tv-card:is(:focus, [data-menu-open]) ~ .tv-card { transform: translateX(var(--tv-card-reach)); }
 .tv-card-frame {
-  position: absolute;
-  inset: 0;
+  position: absolute; inset: 0;
   border-radius: inherit;
   overflow: hidden;
   background: var(--surface-2);
   box-shadow: 0 0 0 1px rgb(255 255 255 / 0.05);
+  &::after {
+    content: "";
+    position: absolute; inset: 0;
+    border-radius: inherit;
+    background: linear-gradient(135deg, rgb(255 255 255 / 0.18) 0%, rgb(255 255 255 / 0.05) 32%, transparent 56%);
+    box-shadow: inset 0 1px 0 0 rgb(255 255 255 / 0.28), inset 0 0 0 1px rgb(255 255 255 / 0.12);
+    opacity: 0;
+    transition: opacity var(--dur-base) var(--ease-out);
+    pointer-events: none;
+  }
 }
-/* Angled specular glass rim and sheen across the lifted card's artwork (tvOS lockup feel). */
-.tv-card-frame::after {
-  content: "";
-  position: absolute;
-  inset: 0;
-  border-radius: inherit;
-  background: linear-gradient(135deg, rgb(255 255 255 / 0.18) 0%, rgb(255 255 255 / 0.05) 32%, transparent 56%);
-  box-shadow:
-    inset 0 1px 0 0 rgb(255 255 255 / 0.28),
-    inset 0 0 0 1px rgb(255 255 255 / 0.12);
-  opacity: 0;
-  transition: opacity var(--dur-base) var(--ease-out);
-  pointer-events: none;
-}
-.tv-card:not(.tv-genre):is(:focus, [data-menu-open]) .tv-card-frame::after {
-  opacity: 1;
-}
-/* The lifted card's shadow, faded in on a layer of its own: transitioning the
-   frame's blurred box-shadow repainted two cards on every move. */
+.tv-card:not(.tv-genre):is(:focus, [data-menu-open]) .tv-card-frame::after { opacity: 1; }
 .tv-card::before {
   content: "";
-  position: absolute;
-  inset: 0;
-  border-radius: inherit;
-  box-shadow: 0 1.4rem 2.6rem -1rem rgb(0 0 0 / 0.85);
+  position: absolute; inset: 0;
+  border-radius: inherit; box-shadow: 0 1.4rem 2.6rem -1rem rgb(0 0 0 / 0.85);
   opacity: 0;
   transition: opacity var(--dur-base) var(--ease-out);
   pointer-events: none;
 }
-.tv-card:is(:focus, [data-menu-open])::before {
-  opacity: 1;
-}
-.tv-card-img {
-  width: 100%;
-  height: 100%;
-  object-fit: cover;
-}
+.tv-card:is(:focus, [data-menu-open])::before { opacity: 1; }
+.tv-card-img { width: 100%; height: 100%; object-fit: cover; }
 .tv-card::after {
   content: "";
-  position: absolute;
-  inset: calc(var(--tv-ring-gap) * -1);
-  border-radius: calc(var(--tv-radius) + var(--tv-ring-gap));
-  box-shadow: 0 0 0 var(--tv-ring) #fff;
+  position: absolute; inset: calc(var(--tv-ring-gap) * -1);
+  border-radius: calc(var(--tv-radius) + var(--tv-ring-gap)); box-shadow: 0 0 0 var(--tv-ring) #fff;
   opacity: 0;
   transition: opacity var(--dur-fast) var(--ease-std);
   pointer-events: none;
 }
-.tv-card:is(:focus, [data-menu-open]) {
-  outline: none;
-  z-index: 1;
-  transform: scale(var(--tv-lift));
+.tv-card:is(:focus, [data-menu-open]) { outline: none; z-index: 1; transform: scale(var(--tv-lift)); }
+.tv-card:focus:active { transform: scale(1.02); transition-duration: var(--dur-press, 90ms); }
+.tv-card:is(:focus, [data-menu-open])::after { opacity: 1; }
+.tv-card-caption, .tv-card-chip, .tv-recent-item span, .tv-order-name, .tv-order-value, .tv-playlist-name,
+.tv-card-menu-head :is(strong, span), :root[data-tv="true"] .menu-head :is(strong, span), .tv-cal-show, .tv-cal-title,
+.tv-dl-card-name, .tv-dl-card-line, .tv-dl-detail-title, .tv-dl-ep-name, .tv-extra-name {
+  overflow: hidden;
+  text-overflow: ellipsis; white-space: nowrap;
 }
-.tv-card:focus:active {
-  transform: scale(1.02);
-  transition-duration: var(--dur-press, 90ms);
-}
-.tv-card:is(:focus, [data-menu-open])::after {
-  opacity: 1;
-}
-/* Floating 1-line title revealed below focused posters on screens without a stage (Search, Person). */
 .tv-card-caption {
-  position: absolute;
-  top: calc(100% + 0.6rem);
-  left: -0.5rem;
-  right: -0.5rem;
-  font-size: 0.92rem;
-  line-height: 1.25;
-  font-weight: 600;
+  position: absolute; top: calc(100% + 0.6rem); inset-inline: -0.5rem;
+  font-size: 0.92rem; line-height: 1.25; font-weight: 600;
   color: var(--text);
   text-align: center;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
   text-shadow: 0 1px 6px rgb(0 0 0 / 0.75);
   opacity: 0;
   transform: translateY(0.25rem);
   pointer-events: none;
-  transition:
-    opacity var(--dur-fast) var(--ease-out),
-    transform var(--dur-fast) var(--ease-out);
+  transition: opacity var(--dur-fast) var(--ease-out), transform var(--dur-fast) var(--ease-out);
 }
-.tv-card:is(:focus, [data-menu-open]) .tv-card-caption {
-  opacity: 1;
-  transform: none;
-}
-/* A held direction (tv/held.ts): focus moves faster than the lift and the ring
-   can finish, so they jump with it instead and the ring is always whole. */
+.tv-card:is(:focus, [data-menu-open]) .tv-card-caption { opacity: 1; transform: none; }
 :root[data-nav-held] :is(.tv-card, .tv-rail, .tv-key, .tv-pill, .tv-nav-tab, .tv-season, .tv-episode-main, .tv-settings-row, .tv-card-menu-item, .menu-item, .menu-roomy-item, .tv-cal-item, .tv-dl-card, .tv-dl-ep),
-:root[data-nav-held] .tv-card::before,
-:root[data-nav-held] .tv-card::after,
-:root[data-nav-held] .tv-card-frame::after,
-:root[data-nav-held] .tv-card-caption,
-:root[data-nav-held] .tv-card-menu-item::before,
-:root[data-nav-held] .menu-item::before,
+:root[data-nav-held] .tv-card::before, :root[data-nav-held] .tv-card::after,
+:root[data-nav-held] .tv-card-frame::after, :root[data-nav-held] .tv-card-caption,
+:root[data-nav-held] .tv-card-menu-item::before, :root[data-nav-held] .menu-item::before,
 :root[data-nav-held] .menu-roomy-item::before,
-:root[data-nav-held] .tv-cal-art::after,
-:root[data-nav-held] .tv-dl-card-art::after,
+:root[data-nav-held] .tv-cal-art::after, :root[data-nav-held] .tv-dl-card-art::after,
 :root[data-nav-held] .tv .person-photo {
   transition-duration: 0ms;
 }
-.tv-card-scrim {
-  position: absolute;
-  inset: 0;
-  background: linear-gradient(to top, var(--scrim-3), transparent 58%);
-}
+.tv-card-scrim { position: absolute; inset: 0; background: linear-gradient(to top, var(--scrim-3), transparent 58%); }
 .tv-card-logo {
-  position: absolute;
-  left: 7%;
-  bottom: 11%;
-  width: auto;
-  max-width: 55%;
-  max-height: 32%;
-  object-fit: contain;
-  object-position: left bottom;
+  position: absolute; left: 7%; bottom: 11%;
+  width: auto; max-width: 55%; max-height: 32%;
+  object-fit: contain; object-position: left bottom;
 }
-.tv-card:has(.progress-track) .tv-card-logo,
-.tv-card:has(.progress-track) .tv-card-name {
-  bottom: 19%;
-}
+.tv-card:has(.progress-track) .tv-card-logo, .tv-card:has(.progress-track) .tv-card-name { bottom: 19%; }
 .tv-card-chip {
-  position: absolute;
-  top: 0.6rem;
-  left: 0.6rem;
+  position: absolute; top: 0.6rem; left: 0.6rem;
   max-width: calc(100% - 1.2rem);
   padding: 0.2rem 0.6rem;
   border-radius: var(--r-pill);
   background: rgb(0 0 0 / 0.78);
-  font-size: 0.85rem;
-  font-weight: 600;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
+  font-size: 0.85rem; font-weight: 600;
 }
 .tv-card-name {
-  position: absolute;
-  left: 7%;
-  right: 7%;
-  bottom: 10%;
-  font-size: 1.05rem;
-  line-height: 1.15;
-  font-weight: 700;
-  text-align: left;
-  text-wrap: balance;
-  /* Two lines at most, clear of the chip at the top of the card. */
+  position: absolute; inset-inline: 7%; bottom: 10%;
+  font-size: 1.05rem; line-height: 1.15; font-weight: 700; text-align: left; text-wrap: balance;
   display: -webkit-box;
-  -webkit-box-orient: vertical;
-  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical; -webkit-line-clamp: 2;
   line-clamp: 2;
   overflow: hidden;
   overflow-wrap: anywhere;
 }
 .tv-card-fallback {
-  position: absolute;
-  inset: 0;
-  display: grid;
-  place-items: center;
+  position: absolute; inset: 0;
+  display: grid; place-items: center;
   padding: 1rem;
   overflow: hidden;
-  overflow-wrap: anywhere;
-  text-align: center;
-  font-size: var(--fs-lg);
-  font-weight: 650;
+  overflow-wrap: anywhere; text-align: center; font-size: var(--fs-lg); font-weight: 650;
   color: var(--text-2);
 }
-.tv-card .progress-track {
-  left: 7%;
-  right: 7%;
-  bottom: 8%;
-  height: 0.22rem;
-}
-
-/* --- Library shelves (TvBrowse layout="shelves") -------------------------------------------- */
-/* A library, not a storefront: rows on black under the navbar, no stage and no colour from the art. Every card
-   is a poster; the focused one opens out to the title's backdrop at the same height, and its facts and synopsis
-   sit under its row. Cards keep a poster-sized slot (the rail pins focus by the slots, tv/spatial.ts): only the
-   frame widens, and the cards after it slide over by the difference. */
+.tv-card .progress-track { inset-inline: 7%; bottom: 8%; height: 0.22rem; }
 .tv-browse[data-layout="shelves"] {
   --shelf-h: 40vh;
   --shelf-w: calc(var(--shelf-h) * 2 / 3);
   --shelf-wide: calc(var(--shelf-h) * 16 / 9);
   background: #000;
-}
-.tv-browse[data-layout="shelves"] .tv-rails {
-  inset: 6rem 0 0; /* under the navbar (.tv-nav) */
-}
-.tv-browse[data-layout="shelves"] .tv-rail {
-  display: flex;
-  flex-direction: column;
-  padding-top: 0.75rem;
-}
-.tv-browse[data-layout="shelves"] .tv-rail-title {
-  font-size: 1.3rem;
-  font-weight: 700;
-}
-.tv-browse[data-layout="shelves"] .tv-rail-track {
-  /* No lift here, only the ring, so less room above and below; trailing room so the last card's wide frame never clips. */
-  padding-block: 1rem;
-  padding-inline-end: calc(var(--tv-gutter) + var(--shelf-wide) - var(--shelf-w));
-}
-.tv-browse[data-layout="shelves"] .tv-card {
-  --tv-card-w: var(--shelf-w);
-  --tv-card-reach: calc(var(--shelf-wide) - var(--shelf-w) + var(--tv-ring-gap) + var(--tv-ring));
-  aspect-ratio: 2 / 3;
-  transform: none;
-}
-.tv-browse[data-layout="shelves"] .tv-card-frame {
-  right: auto;
-  width: var(--shelf-wide);
-  clip-path: inset(0 calc(var(--shelf-wide) - var(--shelf-w)) 0 0 round var(--tv-radius));
-  pointer-events: none;
-  transition: clip-path var(--dur-base) var(--ease-out);
-}
-.tv-browse[data-layout="shelves"] .tv-card::before {
-  right: auto;
-  width: var(--shelf-wide);
-  transform-origin: left center;
-  transform: scaleX(0.375);
-  transition:
-    transform var(--dur-base) var(--ease-out),
-    opacity var(--dur-base) var(--ease-out);
-}
-.tv-browse[data-layout="shelves"] .tv-card::after {
-  right: auto;
-  width: calc(var(--shelf-wide) + 2 * var(--tv-ring-gap));
-  transition: opacity var(--dur-base) var(--ease-out);
-}
-.tv-browse[data-layout="shelves"] .tv-card:is(:focus, [data-menu-open]) .tv-card-frame {
-  clip-path: inset(0 0 0 0 round var(--tv-radius));
-  pointer-events: auto;
-}
-.tv-browse[data-layout="shelves"] .tv-card:is(:focus, [data-menu-open])::before {
-  transform: scaleX(1);
-}
-/* The poster keeps its own width while the frame opens out past it. */
-.tv-browse[data-layout="shelves"] .tv-card-frame > .tv-card-img {
-  width: var(--tv-card-w);
+  & .tv-rails { inset: 6rem 0 0; }
+  & .tv-rail { display: flex; flex-direction: column; padding-top: 0.75rem; }
+  & .tv-rail-title { font-size: 1.3rem; font-weight: 700; }
+  & .tv-rail-track { padding-block: 1rem; padding-inline-end: calc(var(--tv-gutter) + var(--shelf-wide) - var(--shelf-w)); }
+  & .tv-card {
+    --tv-card-w: var(--shelf-w);
+    --tv-card-reach: calc(var(--shelf-wide) - var(--shelf-w) + var(--tv-ring-gap) + var(--tv-ring));
+    aspect-ratio: 2 / 3;
+    transform: none;
+  }
+  & .tv-card-frame {
+    right: auto; width: var(--shelf-wide);
+    clip-path: inset(0 calc(var(--shelf-wide) - var(--shelf-w)) 0 0 round var(--tv-radius));
+    pointer-events: none;
+    transition: clip-path var(--dur-base) var(--ease-out);
+  }
+  & .tv-card::before {
+    right: auto;
+    width: var(--shelf-wide);
+    transform-origin: left center;
+    transform: scaleX(0.375);
+    transition: transform var(--dur-base) var(--ease-out), opacity var(--dur-base) var(--ease-out);
+  }
+  & .tv-card::after {
+    right: auto;
+    width: calc(var(--shelf-wide) + 2 * var(--tv-ring-gap));
+    transition: opacity var(--dur-base) var(--ease-out);
+  }
+  & .tv-card:is(:focus, [data-menu-open]) .tv-card-frame {
+    clip-path: inset(0 0 0 0 round var(--tv-radius));
+    pointer-events: auto;
+  }
+  & .tv-card:is(:focus, [data-menu-open])::before { transform: scaleX(1); }
+  & .tv-card-frame > .tv-card-img { width: var(--tv-card-w); }
 }
 .tv-card-wide {
-  position: absolute;
-  inset: 0;
+  position: absolute; inset: 0;
   opacity: 0;
   transition: opacity var(--dur-base) var(--ease-std);
 }
-.tv-card:is(:focus, [data-menu-open]) .tv-card-wide {
-  opacity: 1;
-}
+.tv-card:is(:focus, [data-menu-open]) .tv-card-wide { opacity: 1; }
 :root[data-nav-held] .tv-browse[data-layout="shelves"] :is(.tv-card-frame, .tv-card-wide),
 :root[data-nav-held] .tv-browse[data-layout="shelves"] .tv-card::before,
 :root[data-nav-held] .tv-browse[data-layout="shelves"] .tv-card::after {
   transition-duration: 0ms;
 }
-/* The focused title's details, under its row (after the cards, though first in the markup). */
 .tv-shelf-info {
   order: 1;
-  /* Fixed height in flow so switching rows never toggles display:none or shifts row Y coordinates. */
-  height: 6.2rem;
-  overflow: hidden;
-  max-width: min(56rem, 62vw);
+  height: 6.2rem; overflow: hidden; max-width: min(56rem, 62vw);
   margin: 0 var(--tv-gutter) 1.25rem;
-  opacity: 0;
-  visibility: hidden;
+  opacity: 0; visibility: hidden;
   transition: opacity var(--dur-fast) var(--ease-std);
 }
+.tv-browse[data-layout="shelves"] .tv-rail:is(:focus-within, [data-menu-rail]) .tv-shelf-info,
+.tv-browse[data-layout="shelves"] .tv-rails:not(:focus-within, [data-menu-rails]) [data-first-shelf] .tv-shelf-info {
+  opacity: 1; visibility: visible;
+}
+.tv .episode-rail-play { display: none; }
 .tv-shelf-info-body {
-  display: flex;
-  flex-direction: column;
-  gap: 0.5rem;
+  display: flex; flex-direction: column; gap: 0.5rem;
   animation: fade-in var(--dur-fast) var(--ease-out);
+}
+.tv-shelf-description, .tv-detail-description, .tv-episode-overview, .tv-cal-detail-text {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
 }
 .tv-shelf-description {
   margin: 0;
-  font-size: 1.05rem;
-  line-height: 1.45;
+  font-size: 1.05rem; line-height: 1.45;
   color: var(--text-2);
-  display: -webkit-box;
-  -webkit-box-orient: vertical;
   -webkit-line-clamp: 2;
   line-clamp: 2;
-  overflow: hidden;
   text-wrap: pretty;
-}
-/* Only the row you're on shows its details (a card whose menu is open still counts); before focus reaches
-   the rows, the first title row shows its first title's. */
-.tv-browse[data-layout="shelves"] .tv-rail:is(:focus-within, [data-menu-rail]) .tv-shelf-info,
-.tv-browse[data-layout="shelves"] .tv-rails:not(:focus-within, [data-menu-rails]) [data-first-shelf] .tv-shelf-info {
-  opacity: 1;
-  visibility: visible;
 }
 
 /* --- Search ------------------------------------------------------------------------ */
 .tv-search {
-  position: absolute;
-  inset: 0;
-  display: grid;
-  grid-template-columns: min(30vw, 26rem) minmax(0, 1fr);
+  position: absolute; inset: 0;
+  display: grid; grid-template-columns: min(30vw, 26rem) minmax(0, 1fr);
   padding-top: 6.5rem;
 }
 .tv-osk {
-  display: flex;
-  flex-direction: column;
-  gap: 0.75rem;
+  display: flex; flex-direction: column; gap: 0.75rem;
   min-height: 0;
   padding: 1.5rem 1rem 0 var(--tv-gutter);
 }
 .tv-search-field {
-  display: flex;
-  align-items: center;
+  display: flex; align-items: center;
   height: 3rem;
-  margin-bottom: 0.5rem;
-  padding: 0 0.2rem;
+  margin-bottom: 0.5rem; padding: 0 0.2rem;
   border-bottom: 0.12rem solid var(--hairline-strong);
-  font-size: 1.5rem;
-  font-weight: 650;
-  white-space: pre;
+  font-size: 1.5rem; font-weight: 650; white-space: pre;
   overflow: hidden;
-}
-.tv-search-field {
   cursor: text;
   transition: border-color var(--dur-fast) var(--ease-std);
+  &:focus { outline: none; border-bottom-color: var(--text); }
 }
-/* Typing on a real keyboard (or clicking here) puts focus in the field: Enter searches. */
-.tv-search-field:focus {
-  outline: none;
-  border-bottom-color: var(--text);
-}
-.tv-search-placeholder {
-  color: var(--text-3);
-}
-.tv-caret + .tv-search-placeholder {
-  margin-left: 0.1rem;
-}
-.tv-osk-keyboard {
-  display: contents;
-}
-
-/* Recent searches, under the keyboard. */
+.tv-search-placeholder, .tv-credits dt, .tv-ad-tag span { color: var(--text-3); }
+.tv-caret + .tv-search-placeholder, .player-action .pad-glyph { margin-left: 0.1rem; }
+.tv-osk-keyboard, .tv-panel-slot { display: contents; }
 .tv-recent {
   position: relative;
-  display: flex;
-  flex-direction: column;
-  gap: 0.2rem;
+  display: flex; flex-direction: column; gap: 0.2rem;
   min-height: 0;
-  overflow-y: auto;
-  scrollbar-width: none;
+  overflow-y: auto; scrollbar-width: none;
   margin-top: 0.75rem;
 }
 .tv-recent-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
+  display: flex; align-items: center; justify-content: space-between;
   margin-bottom: 0.3rem;
 }
 .tv-recent-title {
   margin: 0;
-  font-size: var(--fs-lg);
-  font-weight: 650;
+  font-size: var(--fs-lg); font-weight: 650;
   color: var(--text-2);
 }
-.tv-recent-clear,
-.tv-recent-item {
+.tv-recent-clear, .tv-recent-item {
   border-radius: 0.55rem;
   color: var(--text-2);
-  transition:
-    background-color 120ms var(--ease-std),
-    color 120ms var(--ease-std);
+  transition: background-color 120ms var(--ease-std), color 120ms var(--ease-std);
 }
-.tv-recent-clear {
-  padding: 0.3rem 0.7rem;
-  font-size: 0.85rem;
-  font-weight: 600;
-}
+.tv-recent-clear { padding: 0.3rem 0.7rem; font-size: 0.85rem; font-weight: 600; }
 .tv-recent-item {
-  display: flex;
-  align-items: center;
-  gap: 0.7rem;
+  display: flex; align-items: center; gap: 0.7rem;
   height: 2.5rem;
   padding: 0 0.8rem;
-  font-size: 1.05rem;
-  font-weight: 550;
-  text-align: left;
+  font-size: 1.05rem; font-weight: 550; text-align: left;
+  & svg { flex: none; opacity: 0.6; }
 }
-.tv-recent-item svg {
-  flex: none;
-  opacity: 0.6;
-}
-.tv-recent-item span {
-  min-width: 0;
-  overflow: hidden;
-  white-space: nowrap;
-  text-overflow: ellipsis;
-}
-.tv-recent-clear:focus,
-.tv-recent-item:focus {
-  outline: none;
-  background: var(--pill-light);
-  color: var(--text-on-light);
-}
+.tv-recent-item span, .tv-order-name { min-width: 0; }
+.tv-recent-clear:focus, .tv-recent-item:focus { outline: none; background: var(--pill-light); color: var(--text-on-light); }
 .tv-caret {
   flex: none;
-  width: 0.12rem;
-  height: 1.6rem;
+  width: 0.12rem; height: 1.6rem;
   margin-left: 0.1rem;
   background: var(--text);
   animation: tv-caret 1.1s steps(1) infinite;
 }
 @keyframes tv-caret {
-  50% {
-    opacity: 0;
+  50% { opacity: 0; }
+}
+.tv-osk-row { display: grid; grid-template-columns: repeat(3, 1fr); gap: 0.35rem; }
+.tv-osk-keys {
+  display: grid; grid-template-columns: repeat(6, 1fr); gap: 0.35rem;
+  &[data-layout="qwerty"] {
+    grid-template-columns: repeat(10, 1fr);
+    & .tv-key { font-size: 1rem; height: 2.35rem; }
   }
 }
-.tv-osk-row {
-  display: grid;
-  grid-template-columns: repeat(3, 1fr);
-  gap: 0.35rem;
-}
-.tv-osk-keys {
-  display: grid;
-  grid-template-columns: repeat(6, 1fr);
-  gap: 0.35rem;
-}
-.tv-osk-keys[data-layout="qwerty"] {
-  grid-template-columns: repeat(10, 1fr);
-}
-.tv-osk-keys[data-layout="qwerty"] .tv-key {
-  font-size: 1rem;
-  height: 2.35rem;
-}
 .tv-key {
-  display: grid;
-  place-items: center;
+  display: grid; place-items: center;
   height: 2.6rem;
   border-radius: 0.55rem;
-  font-size: 1.15rem;
-  font-weight: 650;
-  color: var(--text-2);
-  background: var(--fill-2);
-  transition:
-    background-color 120ms var(--ease-std),
-    color 120ms var(--ease-std),
-    transform var(--dur-fast) var(--ease-out);
+  font-size: 1.15rem; font-weight: 650;
+  color: var(--text-2); background: var(--fill-2);
+  transition: background-color 120ms var(--ease-std), color 120ms var(--ease-std), transform var(--dur-fast) var(--ease-out);
 }
 .tv-key-wide {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  gap: 0.4rem;
+  display: inline-flex; align-items: center; justify-content: center; gap: 0.4rem;
   font-size: 0.95rem;
+  & .pad-glyph { font-size: 0.78em; }
 }
-.tv-key-wide .pad-glyph {
-  font-size: 0.78em;
-}
-.tv-key svg {
-  width: 1.3rem;
-  height: 1.3rem;
-}
-/* A PlayStation shape in a key's glyph stays the glyph's size, not the key's icon size. */
-.tv-key .pad-glyph svg {
-  width: 0.95em;
-  height: 0.95em;
-}
+.tv-key svg { width: 1.3rem; height: 1.3rem; }
+.tv-key .pad-glyph svg { width: 0.95em; height: 0.95em; }
 .tv-key:focus {
   outline: none;
-  background: var(--pill-light);
-  color: var(--text-on-light);
+  background: var(--pill-light); color: var(--text-on-light);
   transform: scale(1.08);
 }
 .tv-search .tv-search-results {
-  position: relative;
-  inset: auto;
+  position: relative; inset: auto;
   min-height: 0;
   padding-bottom: 2rem;
 }
-.tv-search-results .tv-rail-title {
-  margin-left: 1rem;
-}
-.tv-search-results .tv-rail-track {
-  padding-left: 1rem;
-  /* A little less than the rail's gap, so a scrolled-past card ends just past the pane's edge: at the gap exactly,
-     rounding left a hairline of it beside the keyboard. Still room for the focused card's lift and ring. */
-  scroll-padding-inline-start: 0.78rem;
-}
-.tv-search-results .tv-empty {
-  padding: 1rem;
+.tv-search-results {
+  & .tv-rail-title { margin-left: 1rem; }
+  & .tv-rail-track { padding-left: 1rem; scroll-padding-inline-start: 0.78rem; }
+  & .tv-empty { padding: 1rem; }
 }
 /* Smart Search v2 TV quick modifier chips, signals, and vibe prompt cards */
 .tv-quick-chips {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 0.45rem;
+  display: flex; flex-wrap: wrap; gap: 0.45rem;
   margin-top: 0.85rem;
 }
-.tv-quick-chip,
-.tv-signal-chip {
+.tv-quick-chip, .tv-signal-chip {
   padding: 0.42rem 0.85rem;
-  border-radius: 999px;
-  border: 1px solid var(--fill-1);
-  background: var(--fill-2);
-  color: var(--text);
-  font-size: 0.9rem;
-  font-weight: 600;
+  border-radius: 999px; border: 1px solid var(--fill-1);
+  background: var(--fill-2); color: var(--text);
+  font-size: 0.9rem; font-weight: 600;
   transition: background-color var(--dur-fast) var(--ease-std), transform var(--dur-fast) var(--ease-std);
+  &:focus {
+    outline: none;
+    background: var(--pill-light); color: var(--text-on-light);
+    transform: scale(1.05);
+  }
 }
-.tv-quick-chip:focus,
-.tv-signal-chip:focus {
-  outline: none;
-  background: var(--pill-light);
-  color: var(--text-on-light);
-  transform: scale(1.05);
-}
-.tv-search-signals,
-.tv-search-banner {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 0.55rem;
+.tv-search-signals, .tv-search-banner {
+  display: flex; flex-wrap: wrap; align-items: center; gap: 0.55rem;
   margin: 0 1rem 0.9rem;
   color: var(--text-2);
 }
-.tv-signal-chip[data-kind="exclude"] {
-  border-color: rgb(239 68 68 / 0.45);
-}
-.tv-signal-chip[data-kind="pivot"],
-.tv-signal-chip[data-kind="tone"] {
-  border-color: color-mix(in srgb, var(--accent, #5e5ce6) 55%, transparent);
+.tv-signal-chip {
+  &[data-kind="exclude"] { border-color: rgb(239 68 68 / 0.45); }
+  &[data-kind="pivot"], &[data-kind="tone"] { border-color: color-mix(in srgb, var(--accent, #5e5ce6) 55%, transparent); }
 }
 .tv-vibe-card {
   --tv-card-w: min(16vw, 28vh);
   aspect-ratio: 16 / 7;
-  display: grid;
-  place-items: center start;
+  display: grid; place-items: center start;
   padding: 0.8rem 1.1rem;
   border-radius: var(--radius-card);
-  background: var(--fill-2);
-  box-shadow: inset 0 0 0 1px var(--fill-1);
-  color: var(--text);
-  text-align: left;
+  background: var(--fill-2); box-shadow: inset 0 0 0 1px var(--fill-1);
+  color: var(--text); text-align: left;
+  &:focus { background: var(--pill-light); color: var(--text-on-light); }
 }
-.tv-vibe-card:focus {
-  background: var(--pill-light);
-  color: var(--text-on-light);
-}
-.tv-vibe-card-text {
-  font-size: 0.98rem;
-  font-weight: 600;
-  line-height: 1.25;
-}
-/* Genre tiles: cards (same lift and ring) carrying a name on a tinted wash. */
+.tv-vibe-card-text { font-size: 0.98rem; font-weight: 600; line-height: 1.25; }
 .tv-card[data-shape="genre"] {
   --tv-card-w: min(11vw, 19vh);
   aspect-ratio: 5 / 2;
 }
-/* Plain, matte tiles in the keyboard's language: quiet at rest, light when focused. */
 .tv-genre .tv-card-frame {
-  display: grid;
-  place-items: center start;
+  display: grid; place-items: center start;
   padding: 0 1.1rem;
   background: var(--fill-2);
   box-shadow: inset 0 0 0 1px var(--fill-1);
   transition: background-color var(--dur-fast) var(--ease-std);
 }
 .tv-genre-name {
-  font-size: 1.05rem;
-  font-weight: 600;
-  letter-spacing: -0.005em;
+  font-size: 1.05rem; font-weight: 600; letter-spacing: -0.005em;
   color: var(--text-2);
   transition: color var(--dur-fast) var(--ease-std);
 }
-.tv-genre:focus .tv-card-frame {
-  background: var(--pill-light);
+.tv-genre:focus {
+  & .tv-card-frame { background: var(--pill-light); }
+  & .tv-genre-name { color: var(--text-on-light); }
 }
-.tv-genre:focus .tv-genre-name {
-  color: var(--text-on-light);
-}
-.tv-genre-heading {
-  margin: 1.5rem 0 0 1rem;
-}
+.tv-genre-heading { margin: 1.5rem 0 0 1rem; }
 
 /* --- Title page ------------------------------------------------------------------------ */
 .tv-detail {
-  position: absolute;
-  inset: 0;
+  position: absolute; inset: 0;
   overflow: hidden;
   isolation: isolate;
 }
 .tv-detail-body {
-  position: absolute;
-  z-index: 2;
-  inset: calc(var(--tv-top) - 1rem) auto 1.5rem var(--tv-gutter);
+  position: absolute; z-index: 2; inset: calc(var(--tv-top) - 1rem) auto 1.5rem var(--tv-gutter);
   width: min(40vw, 36rem);
-  display: flex;
-  flex-direction: column;
-  justify-content: center;
-  gap: 0.8rem;
-  text-shadow:
-    0 1px 3px rgb(0 0 0 / 0.75),
-    0 2px 14px rgb(0 0 0 / 0.55);
+  display: flex; flex-direction: column; justify-content: center; gap: 0.8rem;
+  text-shadow: 0 1px 3px rgb(0 0 0 / 0.75), 0 2px 14px rgb(0 0 0 / 0.55);
   animation: hero-content-in var(--dur-reveal) var(--ease-reveal);
 }
 .tv-detail-logo {
-  width: auto;
-  max-width: min(24rem, 100%);
-  max-height: 9rem;
+  width: auto; max-width: min(24rem, 100%); max-height: 9rem;
   margin-bottom: 0.5rem;
-  object-fit: contain;
-  object-position: left bottom;
+  object-fit: contain; object-position: left bottom;
   filter: drop-shadow(0 2px 18px rgb(0 0 0 / 0.4));
 }
 .tv-detail-title {
   margin: 0 0 0.25rem;
-  font-size: 2.8rem;
-  line-height: 1.04;
-  font-weight: 750;
-  letter-spacing: -0.026em;
-  text-wrap: balance;
-  /* Vertically centred with the actions: a long name pushed both off the screen. */
+  font-size: 2.8rem; line-height: 1.04; font-weight: 750; letter-spacing: -0.026em; text-wrap: balance;
   display: -webkit-box;
-  -webkit-box-orient: vertical;
-  -webkit-line-clamp: 3;
+  -webkit-box-orient: vertical; -webkit-line-clamp: 3;
   line-clamp: 3;
   overflow: hidden;
   overflow-wrap: anywhere;
 }
 .tv-detail-description {
   margin: 0;
-  font-size: 1.02rem;
-  line-height: 1.5;
+  font-size: 1.02rem; line-height: 1.5;
   color: var(--text-2);
-  display: -webkit-box;
-  -webkit-line-clamp: 4;
-  -webkit-box-orient: vertical;
-  overflow: hidden;
-  text-wrap: pretty;
+  -webkit-line-clamp: 4; text-wrap: pretty;
 }
 .tv-credits {
   margin: 0;
-  display: grid;
-  gap: 0.15rem;
+  display: grid; gap: 0.15rem;
   font-size: 0.85rem;
-}
-.tv-credits div {
-  display: flex;
-  gap: 0.4em;
-}
-.tv-credits dt {
-  color: var(--text-3);
-}
-.tv-credits dd {
-  margin: 0;
-  color: var(--text-2);
+  & div { display: flex; gap: 0.4em; }
+  & dd { margin: 0; color: var(--text-2); }
 }
 .tv-actions {
-  display: flex;
-  flex-direction: column;
-  align-items: flex-start;
-  gap: 0.35rem;
+  display: flex; flex-direction: column; align-items: flex-start; gap: 0.35rem;
   margin-top: 1.25rem;
 }
-/* An action: a quiet row at rest, a light pill when focused. */
 .tv-pill {
   --pill-h: 2.75rem;
   --pill-px: 1rem;
   --pill-icon: 1.25rem;
   --pill: calc(var(--pill-h) / 2);
-  display: inline-flex;
-  align-items: center;
-  gap: 0.75rem;
-  min-width: 18rem;
-  height: var(--pill-h);
+  display: inline-flex; align-items: center; gap: 0.75rem;
+  min-width: 18rem; height: var(--pill-h);
   padding: 0 calc(var(--pill-px) + var(--pill) * var(--pill-curve));
   border-radius: var(--pill);
-  font-size: 1.05rem;
-  font-weight: 600;
+  font-size: 1.05rem; font-weight: 600;
   color: var(--text-2);
   transform-origin: left center;
-  transition:
-    background-color var(--dur-fast) var(--ease-std),
-    color var(--dur-fast) var(--ease-std),
-    transform var(--dur-base) var(--ease-out);
+  transition: background-color var(--dur-fast) var(--ease-std), color var(--dur-fast) var(--ease-std), transform var(--dur-base) var(--ease-out);
+  &:has(> svg:first-child) { padding-inline-start: calc((var(--pill-h) - var(--pill-icon)) / 2); }
+  & svg { flex: none; width: 1.25rem; height: 1.25rem; }
+  &:focus {
+    outline: none;
+    background: var(--pill-light); color: var(--text-on-light);
+    text-shadow: none;
+    transform: scale(1.04);
+  }
+  &:disabled { opacity: 0.4; }
 }
-.tv-pill:has(> svg:first-child) {
-  padding-inline-start: calc((var(--pill-h) - var(--pill-icon)) / 2);
-}
-.tv-pill svg {
-  flex: none;
-  width: 1.25rem;
-  height: 1.25rem;
-}
-.tv-pill:focus {
-  outline: none;
-  background: var(--pill-light);
-  color: var(--text-on-light);
-  text-shadow: none;
-  transform: scale(1.04);
-}
-.tv-pill:disabled {
-  opacity: 0.4;
-}
-.tv-note .tv-pill {
-  justify-content: center;
-  transform-origin: center;
-}
-/* Library's Arrange rail: type, status and sort, each press steps to the next choice. */
+.tv-note .tv-pill { justify-content: center; transform-origin: center; }
 .tv-arrange-pill {
   flex: none;
   min-width: 0;
@@ -1280,208 +738,112 @@
 
 /* --- Settings ------------------------------------------------------------- */
 .tv-settings {
-  position: absolute;
-  inset: 0;
-  display: grid;
-  grid-template-rows: minmax(0, 1fr);
+  position: absolute; inset: 0;
+  display: grid; grid-template-rows: minmax(0, 1fr);
   padding: 0 max(4rem, calc((100% - 56rem) / 2));
 }
-/* The list scrolls on its own; focus keeps the row clear of the navbar and the exit pill. */
 .tv-settings-list {
   position: relative;
-  display: flex;
-  flex-direction: column;
-  gap: 0.25rem;
-  overflow-y: auto;
-  overflow-x: hidden;
-  scrollbar-width: none;
+  display: flex; flex-direction: column; gap: 0.25rem;
+  overflow: hidden auto; scrollbar-width: none;
   padding: 9rem 0.5rem 8rem;
   scroll-padding: 8rem 0 7rem;
   mask-image: linear-gradient(to bottom, transparent 5rem, #000 8rem, #000 calc(100% - 5rem), transparent);
-  /* Opened from the remote, often: it fades in rather than slides. */
   animation: fade-in var(--dur-fast) var(--ease-out);
-}
-.tv-settings-list > .tv-heading {
-  margin-left: 1.25rem;
+  & > .tv-heading { margin-left: 1.25rem; }
 }
 .tv-settings-eyebrow {
   margin: 0 0 0.35rem 1.25rem;
-  font-size: 0.95rem;
-  font-weight: 650;
-  letter-spacing: 0.06em;
-  text-transform: uppercase;
+  font-size: 0.95rem; font-weight: 650; letter-spacing: 0.06em; text-transform: uppercase;
   color: var(--text-3);
 }
-.tv-settings-chevron {
-  flex: none;
-  opacity: 0.5;
-}
+.tv-settings-chevron { flex: none; opacity: 0.5; }
 .tv-settings-row {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 2rem;
+  display: flex; align-items: center; justify-content: space-between; gap: 2rem;
   min-height: 3.5rem;
   padding: 0 1.25rem;
   border-radius: 0.9rem;
-  font-size: 1.15rem;
-  text-align: left;
+  font-size: 1.15rem; text-align: left;
   color: var(--text);
-  transition:
-    background-color var(--dur-fast) var(--ease-std),
-    color var(--dur-fast) var(--ease-std);
+  transition: background-color var(--dur-fast) var(--ease-std), color var(--dur-fast) var(--ease-std);
 }
-.tv .tv-settings-row:focus {
-  outline: none;
-  background: var(--pill-light);
-  color: var(--text-on-light);
-}
+.tv .tv-settings-row:focus { outline: none; background: var(--pill-light); color: var(--text-on-light); }
 .tv-settings-value {
-  display: inline-flex;
-  align-items: center;
-  gap: 0.5rem;
-  flex: none;
+  display: inline-flex; align-items: center; gap: 0.5rem; flex: none;
   font-weight: 600;
   color: var(--text-2);
 }
-.tv-settings-row:focus .tv-settings-value {
-  color: inherit;
-}
-.tv-settings-value > span {
-  min-width: 9rem;
-  text-align: center;
-}
-.tv-settings-value[data-on="true"] > span {
-  color: var(--accent, inherit);
-}
-.tv-settings-row:focus .tv-settings-value[data-on="true"] > span {
-  color: inherit;
-}
-.tv-settings-value svg {
-  opacity: 0;
-  transition: opacity var(--dur-fast) var(--ease-std);
-}
+.tv-settings-row:focus .tv-settings-value { color: inherit; }
+.tv-settings-value > span { min-width: 9rem; text-align: center; }
+.tv-settings-value[data-on="true"] > span { color: var(--accent, inherit); }
+.tv-settings-row:focus .tv-settings-value[data-on="true"] > span { color: inherit; }
+.tv-settings-value svg { opacity: 0; transition: opacity var(--dur-fast) var(--ease-std); }
 .tv-settings-row:focus .tv-settings-value svg {
   opacity: 0.7;
-}
-.tv-settings-row:focus .tv-settings-value svg[data-dim="true"] {
-  opacity: 0.2;
+  &[data-dim="true"] { opacity: 0.2; }
 }
 .tv-settings-help {
-  position: fixed;
-  left: max(4rem, calc((100% - 56rem) / 2));
-  right: max(4rem, calc((100% - 56rem) / 2));
-  bottom: 2.25rem;
-  margin: 0;
-  padding: 0.7rem 1.25rem;
+  position: fixed; inset-inline: max(4rem, calc((100% - 56rem) / 2)); bottom: 2.25rem;
+  margin: 0; padding: 0.7rem 1.25rem;
   border-radius: 0.85rem;
   background: rgb(20 20 24 / 0.82);
   border: 1px solid var(--hairline);
   color: var(--text-2);
-  font-size: 0.98rem;
-  line-height: 1.4;
+  font-size: 0.98rem; line-height: 1.4;
   pointer-events: none;
 }
 .tv-addons-install {
-  display: flex;
-  flex-direction: column;
-  gap: 0.75rem;
+  display: flex; flex-direction: column; gap: 0.75rem;
   padding: 0.75rem 1rem 1rem;
   border-radius: 1rem;
   background: var(--fill-1);
   border: 1px solid var(--hairline);
 }
-.tv-addon-group {
-  display: flex;
-  flex-direction: column;
-  gap: 0.15rem;
-}
+.tv-addon-group, .tv-card-menu-group { display: flex; flex-direction: column; gap: 0.15rem; }
 .tv-settings-row-sub {
   min-height: 2.75rem;
   font-size: 0.98rem;
   color: var(--text-3);
   padding-left: 2.25rem;
 }
-.tv-settings-error {
-  margin: 0.25rem 1.25rem;
-  color: var(--danger);
-  font-size: 0.95rem;
-}
-.tv-settings-empty {
-  margin: 0.75rem 1.25rem;
-  color: var(--text-2);
-  font-size: 1rem;
-}
-.tv-pill-skeleton {
-  display: block;
-  width: 18rem;
-}
+.tv-settings-error { margin: 0.25rem 1.25rem; color: var(--danger); font-size: 0.95rem; }
+.tv-settings-empty { margin: 0.75rem 1.25rem; color: var(--text-2); font-size: 1rem; }
+.tv-pill-skeleton { display: block; width: 18rem; }
 
 /* --- Panels (episodes, sources) over the title page ------------------------------------ */
-.tv-panel-slot {
-  display: contents;
-}
 .tv-panel {
-  position: absolute;
-  inset: 0;
-  z-index: 5;
+  position: absolute; inset: 0; z-index: 5;
   background: color-mix(in srgb, var(--tone-sunk) 92%, transparent);
-  -webkit-backdrop-filter: blur(16px) saturate(120%);
-  backdrop-filter: blur(16px) saturate(120%);
+  -webkit-backdrop-filter: blur(16px) saturate(120%); backdrop-filter: blur(16px) saturate(120%);
   animation: tv-panel-in 280ms var(--ease-out);
 }
-.tv-panel-slot[data-leaving] .tv-panel {
-  pointer-events: none;
-  animation: tv-panel-out 160ms var(--ease-out) forwards;
-}
+.tv-panel-slot[data-leaving] .tv-panel { pointer-events: none; animation: tv-panel-out 160ms var(--ease-out) forwards; }
 @keyframes tv-panel-in {
-  from {
-    opacity: 0;
-  }
+  from { opacity: 0; }
 }
 @keyframes tv-panel-out {
-  to {
-    opacity: 0;
-    transform: scale(0.985);
-  }
+  to { opacity: 0; transform: scale(0.985); }
 }
 .tv-panel-logo {
-  width: auto;
-  max-width: min(16rem, 100%);
-  max-height: 6rem;
-  object-fit: contain;
-  object-position: left;
+  width: auto; max-width: min(16rem, 100%); max-height: 6rem;
+  object-fit: contain; object-position: left;
 }
 .tv-panel-title {
   margin: 0;
-  font-size: 1.8rem;
-  line-height: 1.1;
-  font-weight: 750;
+  font-size: 1.8rem; line-height: 1.1; font-weight: 750;
 }
-.tv-episodes {
-  display: grid;
-  grid-template-columns: min(28vw, 24rem) minmax(0, 1fr);
-  /* One screen tall: the season list scrolls inside it rather than running off the bottom. */
-  grid-template-rows: minmax(0, 1fr);
-}
+.tv-episodes { display: grid; grid-template-columns: min(28vw, 24rem) minmax(0, 1fr); grid-template-rows: minmax(0, 1fr); }
 .tv-episodes-side {
-  display: flex;
-  flex-direction: column;
-  gap: 1.75rem;
+  display: flex; flex-direction: column; gap: 1.75rem;
   min-height: 0;
   padding: var(--tv-top) 1.5rem 2.5rem var(--tv-gutter);
 }
 .tv-seasons {
   position: relative;
-  display: flex;
-  flex-direction: column;
-  gap: 0.3rem;
+  display: flex; flex-direction: column; gap: 0.3rem;
   min-height: 0;
-  overflow-y: auto;
-  scrollbar-width: none;
-  padding: 1.25rem 0.3rem;
-  margin: -1.25rem -0.3rem;
-  /* Seasons fade out at the edges, so a long list reads as one that goes on. */
+  overflow-y: auto; scrollbar-width: none;
+  padding: 1.25rem 0.3rem; margin: -1.25rem -0.3rem;
   -webkit-mask-image: linear-gradient(to bottom, transparent, #000 1.25rem, #000 calc(100% - 1.25rem), transparent);
   mask-image: linear-gradient(to bottom, transparent, #000 1.25rem, #000 calc(100% - 1.25rem), transparent);
 }
@@ -1489,39 +851,19 @@
   --pill-h: 2.65rem;
   --pill-px: 0.9rem;
   --pill: calc(var(--pill-h) / 2);
-  flex: none;
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 1rem;
+  flex: none; display: flex; align-items: center; justify-content: space-between; gap: 1rem;
   height: var(--pill-h);
   padding: 0 calc(var(--pill-px) + var(--pill) * var(--pill-curve));
   border-radius: var(--pill);
-  font-size: 1.02rem;
-  font-weight: 600;
+  font-size: 1.02rem; font-weight: 600;
   color: var(--text-2);
   text-align: left;
-  transition:
-    background-color var(--dur-fast) var(--ease-std),
-    color var(--dur-fast) var(--ease-std);
+  transition: background-color var(--dur-fast) var(--ease-std), color var(--dur-fast) var(--ease-std);
+  &[aria-current] { background: rgb(255 255 255 / 0.12); color: var(--text); }
+  &:focus { outline: none; background: var(--pill-light); color: var(--text-on-light); }
 }
-.tv-season[aria-current] {
-  background: rgb(255 255 255 / 0.12);
-  color: var(--text);
-}
-.tv-season:focus {
-  outline: none;
-  background: var(--pill-light);
-  color: var(--text-on-light);
-}
-/* The episode order choice (TvEpisodeOrders.tsx): one button above the seasons naming the order in use; the orders
-   themselves are in a menu it opens (a show can list a dozen). */
 .tv-order-button {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) auto;
-  grid-template-rows: auto auto;
-  column-gap: 0.75rem;
-  row-gap: 0.1rem;
+  display: grid; grid-template-columns: minmax(0, 1fr) auto; grid-template-rows: auto auto; gap: 0.1rem 0.75rem;
   height: auto;
   padding-block: 0.55rem;
   border-radius: 1.1rem;
@@ -1529,325 +871,169 @@
 }
 .tv-order-kicker {
   grid-column: 1;
-  font-size: 0.8rem;
-  font-weight: 600;
+  font-size: 0.8rem; font-weight: 600;
   opacity: 0.7;
 }
-.tv-order-value {
-  grid-column: 1;
-  overflow: hidden;
-  white-space: nowrap;
-  text-overflow: ellipsis;
-  color: var(--text);
-}
-.tv-order-button:focus .tv-order-value {
-  color: inherit;
-}
+.tv-order-value { grid-column: 1; color: var(--text); }
+.tv-order-button:focus .tv-order-value { color: inherit; }
 .tv-order-caret {
-  grid-column: 2;
-  grid-row: 1 / 3;
-  align-self: center;
-  width: 1.1rem;
-  height: 1.1rem;
+  grid-column: 2; grid-row: 1 / 3; align-self: center;
+  width: 1.1rem; height: 1.1rem;
 }
 .tv-order-menu {
-  display: flex;
-  flex-direction: column;
-  width: min(32rem, calc(100vw - 4rem));
-  max-height: calc(100% - 3rem);
+  display: flex; flex-direction: column;
+  width: min(32rem, calc(100vw - 4rem)); max-height: calc(100% - 3rem);
 }
 .tv-order-list {
   min-height: 0;
-  overflow-y: auto;
-  overflow-x: hidden;
-  scrollbar-width: none;
-  /* A scroller clips both ways: the list reaches 1.25rem past the menu's sides (and down past its foot), so the
-     focused row's pill, grown ×1.07 past the panel's edges as on every TV menu, is drawn whole. */
-  margin: 0 -1.25rem -0.5rem;
-  padding: 0.75rem 1.25rem 1rem;
+  overflow: hidden auto; scrollbar-width: none;
+  margin: 0 -1.25rem -0.5rem; padding: 0.75rem 1.25rem 1rem;
 }
-.tv-order-item {
-  flex: none;
-  justify-content: flex-start;
-}
-.tv-order-name {
-  min-width: 0;
-  overflow: hidden;
-  white-space: nowrap;
-  text-overflow: ellipsis;
-}
+.tv-order-item { flex: none; justify-content: flex-start; }
 .tv-order-kind {
   flex: none;
   margin-left: auto;
-  font-size: 0.9rem;
-  font-weight: 500;
+  font-size: 0.9rem; font-weight: 500;
   opacity: 0.6;
 }
 .tv-order-check {
-  flex: none;
-  display: grid;
-  place-items: center;
+  flex: none; display: grid; place-items: center;
   width: 1.4rem;
 }
-.tv-order-item:not(:has(.tv-order-kind)) .tv-order-check {
-  margin-left: auto;
-}
-.tv-season-count {
-  font-size: 0.8rem;
-  font-weight: 500;
-  opacity: 0.7;
-}
+.tv-order-item:not(:has(.tv-order-kind)) .tv-order-check { margin-left: auto; }
+.tv-season-count { font-size: 0.8rem; font-weight: 500; opacity: 0.7; }
 .tv-episodes .tv-episodes-list {
-  position: relative;
-  inset: auto;
+  position: relative; inset: auto;
   min-height: 0;
-  display: flex;
-  flex-direction: column;
-  gap: 0.5rem;
+  display: flex; flex-direction: column; gap: 0.5rem;
   padding: 1.5rem var(--tv-gutter) 2rem 1rem;
 }
-/* The episodes of a long season that aren't drawn (#436): as tall as they would be, so the list keeps its length. */
-.tv-episode-gap {
-  flex: none;
-}
-.tv-episode {
-  display: flex;
-  align-items: center;
-  gap: 0.75rem;
-  contain: layout style;
-}
+.tv-episode-gap { flex: none; }
+.tv-episode { display: flex; align-items: center; gap: 0.75rem; contain: layout style; }
 .tv-episode-main {
   --outer-r: 1.25rem;
   --outer-p: 0.7rem;
   flex: 1;
   min-width: 0;
-  display: flex;
-  align-items: center;
-  gap: 1.4rem;
+  display: flex; align-items: center; gap: 1.4rem;
   padding: var(--outer-p);
   border-radius: var(--outer-r);
   text-align: left;
   transition: background-color var(--dur-fast) var(--ease-std);
+  &:focus { outline: none; background: var(--fill-3); box-shadow: inset 0 0 0 var(--tv-ring) #fff; }
 }
-.tv-episode-main:focus {
-  outline: none;
-  background: var(--fill-3);
-  box-shadow: inset 0 0 0 var(--tv-ring) #fff;
-}
-.tv-episode-main:disabled {
+.tv-episode-main:disabled, .tv-dl-card[data-state="paused"] .tv-dl-card-art img,
+.tv-dl-card[data-state="failed"] .tv-dl-card-art img {
   opacity: 0.45;
 }
 .tv-episode-still {
   position: relative;
   flex: none;
-  width: min(17rem, 22vw);
-  aspect-ratio: 16 / 9;
+  width: min(17rem, 22vw); aspect-ratio: 16 / 9;
   border-radius: calc(var(--outer-r) - var(--outer-p));
   overflow: hidden;
   background: var(--surface-2);
 }
-.tv-episode-still img {
-  width: 100%;
-  height: 100%;
-  object-fit: cover;
-}
-.tv-episode-still .progress-track {
-  left: 6%;
-  right: 6%;
-  bottom: 8%;
-  height: 0.2rem;
-}
+.tv-episode-still img, .tv-cal-art img, .tv-dl-card-art img, .tv-dl-card-art .still-placeholder { width: 100%; height: 100%; object-fit: cover; }
+.tv-cal-art img, .tv-dl-card-art img, .tv-dl-card-art .still-placeholder { border-radius: inherit; }
+.tv-episode-still .progress-track { inset-inline: 6%; bottom: 8%; height: 0.2rem; }
 .tv-episode-watched {
-  position: absolute;
-  top: 0.5rem;
-  right: 0.5rem;
-  display: grid;
-  place-items: center;
-  width: 1.5rem;
-  height: 1.5rem;
+  position: absolute; top: 0.5rem; right: 0.5rem;
+  display: grid; place-items: center;
+  width: 1.5rem; height: 1.5rem;
   border-radius: var(--r-round);
   background: rgb(0 0 0 / 0.6);
-}
-.tv-episode-watched svg {
-  width: 0.9rem;
-  height: 0.9rem;
+  & svg { width: 0.9rem; height: 0.9rem; }
 }
 .tv-episode-text {
-  display: flex;
-  flex-direction: column;
-  gap: 0.25rem;
+  display: flex; flex-direction: column; gap: 0.25rem;
   min-width: 0;
 }
 .tv-episode-kicker {
-  font-size: var(--fs-xs);
-  font-weight: 700;
-  letter-spacing: 0.06em;
-  text-transform: uppercase;
+  font-size: var(--fs-xs); font-weight: 700; letter-spacing: 0.06em; text-transform: uppercase;
   color: var(--text-3);
 }
-.tv-episode-title {
-  font-size: 1.15rem;
-  line-height: 1.25;
-  font-weight: 650;
-}
+.tv-episode-title { font-size: 1.15rem; line-height: 1.25; font-weight: 650; }
 .tv-episode-overview {
-  font-size: 0.9rem;
-  line-height: 1.45;
+  font-size: 0.9rem; line-height: 1.45;
   color: var(--text-2);
-  display: -webkit-box;
   -webkit-line-clamp: 2;
-  -webkit-box-orient: vertical;
-  overflow: hidden;
 }
-.tv-episode-status {
-  font-size: 0.8rem;
-  color: var(--text-3);
-}
+.tv-episode-status { font-size: 0.8rem; color: var(--text-3); }
 .tv-episode-sources {
-  flex: none;
-  display: grid;
-  place-items: center;
-  width: 3rem;
-  height: 3rem;
+  flex: none; display: grid; place-items: center;
+  width: 3rem; height: 3rem;
   border-radius: var(--r-round);
-  color: var(--text-2);
-  background: var(--fill-2);
-  transition:
-    background-color var(--dur-fast) var(--ease-std),
-    transform 200ms var(--ease-out);
+  color: var(--text-2); background: var(--fill-2);
+  transition: background-color var(--dur-fast) var(--ease-std), transform 200ms var(--ease-out);
+  & svg { width: 1.3rem; height: 1.3rem; }
+  &:focus {
+    outline: none;
+    background: var(--pill-light); color: var(--text-on-light);
+    transform: scale(1.08);
+  }
 }
-.tv-episode-sources svg {
-  width: 1.3rem;
-  height: 1.3rem;
-}
-.tv-episode-sources:focus {
-  outline: none;
-  background: var(--pill-light);
-  color: var(--text-on-light);
-  transform: scale(1.08);
-}
-.tv-sources {
-  display: flex;
-  flex-direction: column;
-  padding: var(--tv-top) var(--tv-gutter) 0;
-}
-.tv-sources-head .tv-heading {
-  margin-bottom: 0.4rem;
-}
-.tv-sources-sub {
-  margin: 0 0 1rem;
-  font-size: var(--fs-lg);
-  color: var(--text-2);
-}
+.tv-sources { display: flex; flex-direction: column; padding: var(--tv-top) var(--tv-gutter) 0; }
+.tv-sources-head .tv-heading { margin-bottom: 0.4rem; }
+.tv-sources-sub { margin: 0 0 1rem; font-size: var(--fs-lg); color: var(--text-2); }
 .tv-sources .tv-sources-list {
-  position: relative;
-  inset: auto;
+  position: relative; inset: auto;
   flex: 1;
-  min-height: 0;
-  width: min(56rem, 100%);
+  min-height: 0; width: min(56rem, 100%);
   padding: 0.5rem 0.5rem 2rem;
 }
-/* A source's info (#229): over the source list, read from across the room. */
-.tv-source-info,
-.tv-source-menu-layer {
-  position: fixed;
-  z-index: var(--z-modal);
+.tv-source-info, .tv-source-menu-layer { position: fixed; z-index: var(--z-modal); }
+.tv-source-info {
+  & .source-info-body { width: min(72rem, 100%); outline: none; }
+  & .source-info-heading { font-size: var(--fs-md); margin-bottom: 0.5rem; }
+  & .source-info-row {
+    grid-template-columns: minmax(12rem, 18rem) 1fr; gap: 1.5rem;
+    padding: 0.45rem 0;
+    font-size: var(--fs-lg);
+  }
+  & .source-info-table {
+    font-size: var(--fs-lg);
+    & :is(th, td) { padding: 0.45rem 1.5rem 0.45rem 0; }
+    & :is(th, td):last-child { padding-right: 0; }
+    & thead th { font-size: var(--fs-md); }
+  }
+  & .source-info-actions { justify-content: flex-start; margin-top: 1.5rem; }
 }
-.tv-source-info .source-info-body {
-  width: min(72rem, 100%);
-  outline: none;
-}
-.tv-source-info .source-info-heading {
-  font-size: var(--fs-md);
-  margin-bottom: 0.5rem;
-}
-.tv-source-info .source-info-row {
-  grid-template-columns: minmax(12rem, 18rem) 1fr;
-  gap: 1.5rem;
-  padding: 0.45rem 0;
-  font-size: var(--fs-lg);
-}
-.tv-source-info .source-info-table {
-  font-size: var(--fs-lg);
-}
-.tv-source-info .source-info-table :is(th, td) {
-  padding: 0.45rem 1.5rem 0.45rem 0;
-}
-.tv-source-info .source-info-table :is(th, td):last-child {
-  padding-right: 0;
-}
-.tv-source-info .source-info-table thead th {
-  font-size: var(--fs-md);
-}
-.tv-source-info .source-info-actions {
-  justify-content: flex-start;
-  margin-top: 1.5rem;
-}
-.tv-source-menu {
-  width: 20rem;
-}
-/* A title's Details: the desktop block, given the whole width. */
-.tv-details .tv-details-body {
-  width: min(88rem, 100%);
-  outline: none;
-}
+.tv-source-menu { width: 20rem; }
+.tv-details .tv-details-body { width: min(88rem, 100%); outline: none; margin-inline-start: -0.5rem; }
 .tv-details-lead {
-  display: flex;
-  flex-direction: column;
-  gap: 0.7rem;
+  display: flex; flex-direction: column; gap: 0.7rem;
   margin: 0 0 1.25rem;
 }
-/* With no one in the cast to focus, the text itself takes focus (to scroll): nothing to draw for it. */
-.tv-details .tv-details-body:focus {
-  outline: none;
+.tv-details {
+  & .tv-details-body:focus { outline: none; }
+  & .score-row { font-size: 1.05rem; gap: 0.5rem 1.4rem; }
+  & .details { padding-top: 0.5rem; border-top: 0; }
 }
-/* The list's own inset would put the facts and cast a little right of the heading. */
-.tv-details .tv-details-body {
-  margin-inline-start: -0.5rem;
+.tv {
+  & .people {
+    position: relative;
+    grid-auto-columns: 9rem;
+    padding: 0.75rem 0.75rem 1rem; margin: -0.75rem -0.75rem -0.5rem;
+    scroll-padding-inline-start: 0.75rem;
+    scrollbar-width: none;
+  }
+  & .person-open { outline: none; border-radius: 0.85rem; }
+  & .person-photo {
+    width: 7.5rem; height: 7.5rem;
+    transition: transform var(--dur-base) var(--ease-out);
+  }
+  & .person-open:focus {
+    outline: none;
+    & .person-photo {
+      transform: scale(var(--tv-lift));
+      box-shadow: 0 0 0 var(--tv-ring-gap) var(--tone-sunk, #000), 0 0 0 calc(var(--tv-ring-gap) + var(--tv-ring)) #fff, 0 1rem 2rem -0.75rem rgb(0 0 0 / 0.8);
+    }
+    & .person-name { color: var(--text); }
+  }
 }
-.tv-details .score-row {
-  font-size: 1.05rem;
-  gap: 0.5rem 1.4rem;
-}
-.tv-details .details {
-  padding-top: 0.5rem;
-  border-top: 0;
-}
-.tv .people {
-  position: relative;
-  grid-auto-columns: 9rem;
-  padding: 0.75rem 0.75rem 1rem;
-  margin: -0.75rem -0.75rem -0.5rem;
-  scroll-padding-inline-start: 0.75rem;
-  scrollbar-width: none;
-}
-.tv .person-open {
-  outline: none;
-  border-radius: 0.85rem;
-}
-.tv .person-photo {
-  width: 7.5rem;
-  height: 7.5rem;
-  transition: transform var(--dur-base) var(--ease-out);
-}
-.tv .person-open:focus {
-  outline: none;
-}
-.tv .person-open:focus .person-photo {
-  transform: scale(var(--tv-lift));
-  box-shadow:
-    0 0 0 var(--tv-ring-gap) var(--tone-sunk, #000),
-    0 0 0 calc(var(--tv-ring-gap) + var(--tv-ring)) #fff,
-    0 1rem 2rem -0.75rem rgb(0 0 0 / 0.8);
-}
-.tv .person-open:focus .person-name {
-  color: var(--text);
-}
-/* Add to Playlist: one row per playlist, ticked if the title is in it. */
 .tv-playlist-list {
-  display: flex;
-  flex-direction: column;
-  gap: 0.3rem;
+  display: flex; flex-direction: column; gap: 0.3rem;
   width: min(40rem, 100%);
 }
 .tv-playlist-row {
@@ -1855,828 +1041,388 @@
   --pill-px: 1rem;
   --pill-icon: 1.85rem;
   --pill: calc(var(--pill-h) / 2);
-  flex: none;
-  display: flex;
-  align-items: center;
-  gap: 1rem;
+  flex: none; display: flex; align-items: center; gap: 1rem;
   height: var(--pill-h);
   padding: 0 calc(var(--pill-px) + var(--pill) * var(--pill-curve)) 0 calc((var(--pill-h) - var(--pill-icon)) / 2);
   border-radius: var(--pill);
-  font-size: 1.1rem;
-  font-weight: 600;
+  font-size: 1.1rem; font-weight: 600;
   color: var(--text-2);
   text-align: left;
-  transition:
-    background-color var(--dur-fast) var(--ease-std),
-    color var(--dur-fast) var(--ease-std);
-}
-.tv-playlist-row:focus {
-  outline: none;
-  background: var(--pill-light);
-  color: var(--text-on-light);
+  transition: background-color var(--dur-fast) var(--ease-std), color var(--dur-fast) var(--ease-std);
+  &:focus { outline: none; background: var(--pill-light); color: var(--text-on-light); }
 }
 .tv-playlist-check {
-  flex: none;
-  display: grid;
-  place-items: center;
-  width: 1.85rem;
-  height: 1.85rem;
-  border-radius: var(--r-round);
-  box-shadow: inset 0 0 0 2px currentColor;
+  flex: none; display: grid; place-items: center;
+  width: 1.85rem; height: 1.85rem;
+  border-radius: var(--r-round); box-shadow: inset 0 0 0 2px currentColor;
   opacity: 0.55;
-  transition:
-    background-color var(--dur-fast) var(--ease-std),
-    opacity var(--dur-fast) var(--ease-std);
+  transition: background-color var(--dur-fast) var(--ease-std), opacity var(--dur-fast) var(--ease-std);
 }
 .tv-playlist-row[aria-checked="true"] {
   color: var(--text);
+  & .tv-playlist-check {
+    opacity: 1; background: var(--accent);
+    box-shadow: none;
+    color: var(--accent-fg);
+  }
+  &:focus { color: var(--text-on-light); }
 }
-.tv-playlist-row[aria-checked="true"] .tv-playlist-check {
-  opacity: 1;
-  background: var(--accent);
-  box-shadow: none;
-  color: var(--accent-fg);
-}
-.tv-playlist-row[aria-checked="true"]:focus {
-  color: var(--text-on-light);
-}
-.tv-playlist-new .tv-playlist-check {
-  box-shadow: none;
-  opacity: 1;
-}
-.tv-playlist-name {
-  flex: 1;
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-.tv-playlist-count {
-  font-size: 0.85rem;
-  font-weight: 500;
-  opacity: 0.7;
-}
-/* A playlist row with its Rename button beside it (one press right). */
+.tv-playlist-new .tv-playlist-check { box-shadow: none; opacity: 1; }
+.tv-playlist-name { flex: 1; min-width: 0; }
+.tv-playlist-count { font-size: 0.85rem; font-weight: 500; opacity: 0.7; }
 .tv-playlist-line {
-  flex: none;
-  display: flex;
-  gap: 0.4rem;
-}
-.tv-playlist-line .tv-playlist-row {
-  flex: 1;
-  min-width: 0;
+  flex: none; display: flex; gap: 0.4rem;
+  & .tv-playlist-row { flex: 1; min-width: 0; }
 }
 .tv-playlist-rename {
-  flex: none;
-  display: grid;
-  place-items: center;
-  width: 3.25rem;
-  height: 3.25rem;
+  flex: none; display: grid; place-items: center;
+  width: 3.25rem; height: 3.25rem;
   border-radius: var(--r-round);
   color: var(--text-3);
-  transition:
-    background-color var(--dur-fast) var(--ease-std),
-    color var(--dur-fast) var(--ease-std),
-    transform var(--dur-fast) var(--ease-out);
+  transition: background-color var(--dur-fast) var(--ease-std), color var(--dur-fast) var(--ease-std), transform var(--dur-fast) var(--ease-out);
+  &:focus {
+    outline: none;
+    background: var(--pill-light); color: var(--text-on-light);
+    transform: scale(1.08);
+  }
 }
-.tv-playlist-rename:focus {
-  outline: none;
-  background: var(--pill-light);
-  color: var(--text-on-light);
-  transform: scale(1.08);
-}
-
-/* Name a playlist: the search keyboard, alone, with Save under it. */
-.tv-name .tv-name-osk {
-  width: min(30rem, 100%);
-  padding: 1rem 0 0;
-}
-.tv-osk-row[data-caps] {
-  grid-template-columns: 0.7fr 1.3fr 1fr 1fr;
-}
+.tv-name .tv-name-osk { width: min(30rem, 100%); padding: 1rem 0 0; }
+.tv-osk-row[data-caps] { grid-template-columns: 0.7fr 1.3fr 1fr 1fr; }
 .tv-key[aria-pressed="true"] {
-  color: var(--text);
-  background: rgb(255 255 255 / 0.16);
+  color: var(--text); background: rgb(255 255 255 / 0.16);
+  &:focus { color: var(--text-on-light); background: var(--pill-light); }
 }
-.tv-key[aria-pressed="true"]:focus {
-  color: var(--text-on-light);
-  background: var(--pill-light);
-}
-.tv-name-save {
-  justify-content: center;
-  transform-origin: center;
-  margin-top: 0.75rem;
-}
-
+.tv-name-save { justify-content: center; transform-origin: center; margin-top: 0.75rem; }
 .tv .stream-row {
   padding: 0.85rem 1.15rem;
   border-radius: 0.9rem;
+  &:focus { outline: none; background: rgb(255 255 255 / 0.12); box-shadow: inset 0 0 0 var(--tv-ring) #fff; }
 }
-.tv .stream-row:focus {
-  outline: none;
-  background: rgb(255 255 255 / 0.12);
-  box-shadow: inset 0 0 0 var(--tv-ring) #fff;
-}
-/* Desktop's badges are pixel-sized; at TV scale they'd squeeze the bigger text. */
 .tv .badge {
   height: auto;
   gap: 0.3em;
   padding: 0.3em 0.75em;
-  font-size: 0.78rem;
-  line-height: 1;
-  letter-spacing: 0.01em;
-}
-.tv .badge svg {
-  width: 1em;
-  height: 1em;
+  font-size: 0.78rem; line-height: 1; letter-spacing: 0.01em;
+  & svg { width: 1em; height: 1em; }
 }
 
 /* --- The player's controls over the picture ---------------------------------------------- */
-/* While the controls are up the whole picture dims and darkens further toward its edges, so the
-   controls read from across the room over any scene; the bars' own gradients deepen the top and
-   bottom. Under the subtitles and everything else on the video; it fades with the controls. */
-:root[data-tv="true"] .player::before {
-  content: "";
-  position: absolute;
-  inset: 0;
-  z-index: 1;
-  background:
-    radial-gradient(ellipse 110% 95% at 50% 45%, transparent 30%, rgb(0 0 0 / 0.6) 100%),
-    rgb(0 0 0 / 0.35);
-  pointer-events: none;
-  transition: opacity var(--dur-base) var(--ease-std);
-}
-:root[data-tv="true"] .player[data-chrome="false"]::before {
-  opacity: 0;
-}
-:root[data-tv="true"] .player[data-instant="true"]::before {
-  transition: none;
-}
-:root[data-tv="true"] .player-top {
-  background: linear-gradient(to bottom, rgb(0 0 0 / 0.8), rgb(0 0 0 / 0.35) 55%, transparent);
-}
-:root[data-tv="true"] .player-bottom {
-  background: linear-gradient(to top, rgb(0 0 0 / 0.9) 0%, rgb(0 0 0 / 0.5) 55%, transparent);
+:root[data-tv="true"] {
+  & .player::before {
+    content: "";
+    position: absolute; inset: 0; z-index: 1;
+    background: radial-gradient(ellipse 110% 95% at 50% 45%, transparent 30%, rgb(0 0 0 / 0.6) 100%), rgb(0 0 0 / 0.35);
+    pointer-events: none;
+    transition: opacity var(--dur-base) var(--ease-std);
+  }
+  & .player[data-instant="true"]::before { transition: none; }
+  & .player-top { background: linear-gradient(to bottom, rgb(0 0 0 / 0.8), rgb(0 0 0 / 0.35) 55%, transparent); }
+  & .player-bottom { background: linear-gradient(to top, rgb(0 0 0 / 0.9) 0%, rgb(0 0 0 / 0.5) 55%, transparent); }
 }
 
 /* --- Player pickers (episodes, sources, audio & subtitles) ------------------------------- */
-/* The same language as the rest of TV mode: focus is the light pill, the current choice
-   a quiet tint with its check hanging to the left of the text. Titles line up with the
-   text, not the check. Sized in rem so it all grows with the type. */
-/* A darker shade over the frosted picture than on a desktop: the panels read from the couch. */
-.tv .options-shade {
-  background: var(--scrim-3);
+.tv {
+  & .options-shade { background: var(--scrim-3); }
+  & .options-overlay {
+    --opt-pad: 0.9rem;
+    --opt-check: 1.1rem;
+    --opt-gap: 0.8rem;
+    --opt-indent: calc(var(--opt-pad) + var(--opt-check) + var(--opt-gap));
+  }
+  & .options-columns { gap: 5rem; max-width: calc(100vw - 2 * var(--tv-gutter)); }
+  & .options-column {
+    width: 18rem; max-height: 82vh;
+    &[data-size="medium"] { width: 25rem; }
+    &[data-size="wide"] { width: min(38rem, 52vw); }
+  }
+  & .options-overlay[data-place="beside"] .options-columns { width: 100%; }
+  & .options-overlay[data-place="beside"] .options-column { width: auto; }
+  & .options-columns:has(> .options-column[data-size="full"]) {
+    align-self: end;
+    width: 100vw; max-width: none;
+    margin-bottom: 9vh;
+  }
+  & .options-column[data-size="full"] {
+    width: 100%; max-height: none;
+    & .options-head { padding: 0 var(--tv-gutter); margin-bottom: 1.5rem; }
+  }
+  & .episode-rail-viewport { --rail-card-w: min(22vw, 39vh); }
+  & .episode-rail {
+    gap: 1.75rem;
+    padding: 1rem var(--tv-gutter); margin: -1rem 0 0;
+    scroll-padding-inline: var(--tv-gutter);
+  }
+  & .episode-rail-main { gap: 1rem; outline: none; }
+  & .episode-rail-still {
+    border-radius: var(--tv-radius);
+    transition: transform var(--dur-base) var(--ease-out);
+  }
+  & .episode-rail-card[aria-current] .episode-rail-still { box-shadow: none; }
+  & .episode-rail-main:focus-visible .episode-rail-still { outline: none; }
+  & .episode-rail-main:focus .episode-rail-still {
+    transform: scale(var(--tv-lift));
+    box-shadow: 0 0 0 var(--tv-ring) #fff, 0 1.4rem 2.6rem -1rem rgb(0 0 0 / 0.85);
+  }
+  & .episode-rail-title {
+    font-size: 1.15rem; font-weight: 600;
+    color: var(--text-2);
+    transition: color var(--dur-fast) var(--ease-std);
+  }
 }
-.tv .options-overlay {
-  --opt-pad: 0.9rem;
-  --opt-check: 1.1rem;
-  --opt-gap: 0.8rem;
-  --opt-indent: calc(var(--opt-pad) + var(--opt-check) + var(--opt-gap));
-}
-.tv .options-columns {
-  gap: 5rem;
-  max-width: calc(100vw - 2 * var(--tv-gutter));
-}
-.tv .options-column {
-  width: 18rem;
-  max-height: 82vh;
-}
-.tv .options-column[data-size="medium"] {
-  width: 25rem;
-}
-.tv .options-column[data-size="wide"] {
-  width: min(38rem, 52vw);
-}
-/* A panel beside YouTube's player (the party's, Captions, Speed: #384, #434) is as wide as the panel, whatever the column's size. */
-.tv .options-overlay[data-place="beside"] .options-columns {
-  width: 100%;
-}
-.tv .options-overlay[data-place="beside"] .options-column {
-  width: auto;
-}
-/* Episodes (EpisodeRail.tsx) as tvOS lays them out: low on the screen, the rail running to both of
-   its edges (cards start at the gutter and are cut by the screen, not the column), and focus the
-   same lift and ring as the cards at home. No play glyph or Download on every card: the focused
-   one shows its Download, the remote's down reaches it. */
-.tv .options-columns:has(> .options-column[data-size="full"]) {
-  align-self: end;
-  width: 100vw;
-  max-width: none;
-  margin-bottom: 9vh;
-}
-.tv .options-column[data-size="full"] {
-  width: 100%;
-  max-height: none;
-}
-.tv .options-column[data-size="full"] .options-head {
-  padding: 0 var(--tv-gutter);
-  margin-bottom: 1.5rem;
-}
-.tv .episode-rail-viewport {
-  --rail-card-w: min(22vw, 39vh);
-}
-.tv .episode-rail {
-  gap: 1.75rem;
-  /* Room for the lifted still and its ring, which the scroller would otherwise clip. */
-  padding: 1rem var(--tv-gutter);
-  margin: -1rem 0 0;
-  scroll-padding-inline: var(--tv-gutter);
-}
-.tv .episode-rail-main {
-  gap: 1rem;
-  outline: none;
-}
-.tv .episode-rail-still {
-  border-radius: var(--tv-radius);
-  transition: transform var(--dur-base) var(--ease-out);
-}
-.tv .episode-rail-card[aria-current] .episode-rail-still {
-  box-shadow: none;
-}
-/* The lift and its ring below, not desktop's outline. */
-.tv .episode-rail-main:focus-visible .episode-rail-still {
-  outline: none;
-}
-.tv .episode-rail-main:focus .episode-rail-still {
-  transform: scale(var(--tv-lift));
-  box-shadow:
-    0 0 0 var(--tv-ring) #fff,
-    0 1.4rem 2.6rem -1rem rgb(0 0 0 / 0.85);
-}
-.tv .episode-rail-play {
-  display: none;
-}
-.tv .episode-rail-title {
-  font-size: 1.15rem;
-  font-weight: 600;
-  color: var(--text-2);
-  transition: color var(--dur-fast) var(--ease-std);
-}
-.tv .episode-rail-main:focus .episode-rail-title,
-.tv .episode-rail-card[aria-current] .episode-rail-title {
+.tv .episode-rail-main:focus .episode-rail-title, .tv .episode-rail-card[aria-current] .episode-rail-title,
+.tv-cal-day[data-today="true"] .tv-cal-weekday {
   color: var(--text);
 }
-.tv .episode-rail-card .episode-rail-download {
-  top: calc(100cqw * 9 / 16 + 0.6rem);
-  opacity: 0;
-  transition: opacity var(--dur-fast) var(--ease-std);
+.tv {
+  & .episode-rail-card .episode-rail-download {
+    top: calc(100cqw * 9 / 16 + 0.6rem);
+    opacity: 0;
+    transition: opacity var(--dur-fast) var(--ease-std);
+  }
+  & .episode-rail-card:focus-within .episode-rail-download { opacity: 1; }
+  & .episode-rail-meta { margin-top: 0.5rem; }
+  & .episode-rail-overview { -webkit-line-clamp: 3; color: var(--text-3); }
 }
-.tv .episode-rail-card:focus-within .episode-rail-download {
-  opacity: 1;
+:root[data-nav-held] .tv .episode-rail-still { transition-duration: 0ms; }
+.tv {
+  & .options-head { min-height: 2.6rem; gap: 1.25rem; margin: 0 0 1rem var(--opt-indent); }
+  & .options-column:has(.options-custom) .options-head { margin-left: 0; }
+  & .options-title { font-size: 1.6rem; }
+  & .options-list {
+    gap: 0.25rem;
+    padding: 0.9rem 0.5rem 2rem; margin: -0.9rem -0.5rem -2rem;
+    mask-image: linear-gradient(to bottom, transparent 0, #000 0.9rem, #000 calc(100% - 2rem), transparent 100%);
+  }
+  & .options-item {
+    min-height: 2.75rem;
+    gap: var(--opt-gap);
+    padding: 0 1.1rem 0 var(--opt-pad);
+    border-radius: 0.8rem;
+    font-size: 1.15rem;
+    color: var(--text-2);
+    &[data-rich="true"] { padding-block: 0.6rem; }
+  }
+  & .options-check {
+    width: var(--opt-check);
+    & svg { width: 100%; height: auto; }
+  }
+  & .options-item[aria-checked="true"] { background: var(--fill-3); color: var(--text); box-shadow: none; }
+  & .options-item:focus, & .options-item:focus-visible { outline: none; background: var(--pill-light); color: var(--text-on-light); }
+  & .options-item:hover:not(:focus, [aria-checked="true"]) { background: none; color: var(--text-2); }
+  & .options-detail { font-size: 0.82rem; }
+  & .options-empty { margin-left: var(--opt-indent); }
+  & .options-thumb { width: 6.5rem; border-radius: 0.45rem; }
+  & .options-progress { inset-inline: 0.35rem; bottom: 0.35rem; height: 0.18rem; }
+  & .options-item[aria-checked="true"] .still-placeholder { background: rgb(0 0 0 / 0.28); color: rgb(255 255 255 / 0.4); }
+  & .options-item:focus .still-placeholder { background: rgb(0 0 0 / 0.1); color: rgb(0 0 0 / 0.4); }
+  & .options-badge {
+    padding: 0.25em 0.6em;
+    font-size: 0.7rem;
+    &[data-icon="true"] { width: 1.75rem; height: 1.75rem; padding: 0; }
+    & svg { width: 0.95rem; height: 0.95rem; }
+  }
+  & .options-item[aria-checked="true"]:not(:focus) .options-badge {
+    background: var(--fill-4);
+    &[data-tone="good"] { background: rgb(94 211 154 / 0.2); }
+  }
+  & .options-item:focus .options-badge {
+    background: rgb(0 0 0 / 0.08);
+    &[data-tone="good"] { color: #12804f; }
+  }
+  & .options-head-btn {
+    width: 2.4rem; height: 2.4rem;
+    & svg { width: 1.25rem; height: 1.25rem; }
+  }
+  & .options-head-btn[aria-pressed="true"], & .source-chip[aria-pressed="true"] {
+    background: rgb(255 255 255 / 0.2); color: var(--text);
+  }
+  & .source-chips { gap: 0.4rem; }
+  & .source-chip { height: 2.1rem; padding: 0 0.9rem; font-size: 0.85rem; }
+  & .options-head-btn:focus, & .source-chip:focus, & .sub-stepper button:focus, & .sub-reset:focus,
+  & :is(.skip-button, .next-up .btn):focus {
+    outline: none;
+    background: var(--pill-light); color: var(--text-on-light);
+  }
+  & .sub-settings { padding: 0 0 0.5rem; }
+  & .sub-setting { min-height: 3.4rem; gap: 0.6rem 1.25rem; padding: 0.55rem 0; }
+  & .sub-setting-label { font-size: 1.05rem; }
+  & .sub-setting-caption { font-size: 0.8rem; }
+  & .sub-stepper {
+    gap: 0.4rem;
+    & button { width: 2.2rem; height: 2.2rem; }
+  }
+  & .sub-stepper button svg, & .sub-reset svg { width: 0.95rem; height: 0.95rem; }
+  & .sub-stepper-value { min-width: 4.5rem; font-size: var(--fs-lg); }
+  & .sub-settings .source-chips { flex-wrap: wrap; overflow: visible; }
+  & .sub-swatches { gap: 0.85rem; }
+  & .sub-swatch {
+    width: 1.6rem; height: 1.6rem;
+    &[aria-checked="true"] {
+      box-shadow: inset 0 0 0 1px rgb(255 255 255 / 0.25), 0 0 0 0.14rem var(--tone-2), 0 0 0 0.3rem var(--text);
+    }
+  }
+  & .sub-swatch:focus, & .sub-swatch-custom:focus-within { outline: var(--tv-ring) solid #fff; outline-offset: 0.45rem; }
+  & .sub-reset {
+    height: 2.6rem;
+    gap: 0.5rem;
+    margin-top: 1.25rem;
+    font-size: 0.9rem;
+  }
+  & .next-up { right: var(--tv-gutter); width: min(28rem, 46vw); }
+  & .skip-button { right: var(--tv-gutter); }
 }
-.tv .episode-rail-meta {
-  margin-top: 0.5rem;
-}
-.tv .episode-rail-overview {
-  -webkit-line-clamp: 3;
-  color: var(--text-3);
-}
-:root[data-nav-held] .tv .episode-rail-still {
-  transition-duration: 0ms;
-}
-.tv .options-head {
-  min-height: 2.6rem;
-  gap: 1.25rem;
-  margin: 0 0 1rem var(--opt-indent);
-}
-/* Settings have no checks to hang, so they and their title start at the edge. */
-.tv .options-column:has(.options-custom) .options-head {
-  margin-left: 0;
-}
-.tv .options-title {
-  font-size: 1.6rem;
-}
-.tv .options-list {
-  gap: 0.25rem;
-  padding: 0.9rem 0.5rem 2rem;
-  margin: -0.9rem -0.5rem -2rem;
-  mask-image: linear-gradient(to bottom, transparent 0, #000 0.9rem, #000 calc(100% - 2rem), transparent 100%);
-}
-.tv .options-item {
-  min-height: 2.75rem;
-  gap: var(--opt-gap);
-  padding: 0 1.1rem 0 var(--opt-pad);
-  border-radius: 0.8rem;
-  font-size: 1.15rem;
-  color: var(--text-2);
-}
-.tv .options-item[data-rich="true"] {
-  padding-block: 0.6rem;
-}
-.tv .options-check {
-  width: var(--opt-check);
-}
-.tv .options-check svg {
-  width: 100%;
-  height: auto;
-}
-.tv .options-item[aria-checked="true"] {
-  background: var(--fill-3);
-  color: var(--text);
-  box-shadow: none;
-}
-.tv .options-item:focus,
-.tv .options-item:focus-visible {
-  outline: none;
-  background: var(--pill-light);
-  color: var(--text-on-light);
-}
-/* No hover look: a resting pointer would leave a second highlight behind. */
-.tv .options-item:hover:not(:focus, [aria-checked="true"]) {
-  background: none;
-  color: var(--text-2);
-}
-.tv .options-detail {
-  font-size: 0.82rem;
-}
-.tv .options-empty {
-  margin-left: var(--opt-indent);
-}
-.tv .options-thumb {
-  width: 6.5rem;
-  border-radius: 0.45rem;
-}
-.tv .options-progress {
-  left: 0.35rem;
-  right: 0.35rem;
-  bottom: 0.35rem;
-  height: 0.18rem;
-}
-.tv .options-item[aria-checked="true"] .still-placeholder {
-  background: rgb(0 0 0 / 0.28);
-  color: rgb(255 255 255 / 0.4);
-}
-.tv .options-item:focus .still-placeholder {
-  background: rgb(0 0 0 / 0.1);
-  color: rgb(0 0 0 / 0.4);
-}
-.tv .options-badge {
-  padding: 0.25em 0.6em;
-  font-size: 0.7rem;
-}
-.tv .options-badge[data-icon="true"] {
-  width: 1.75rem;
-  height: 1.75rem;
-  padding: 0;
-}
-.tv .options-badge svg {
-  width: 0.95rem;
-  height: 0.95rem;
-}
-.tv .options-item[aria-checked="true"]:not(:focus) .options-badge {
-  background: var(--fill-4);
-}
-.tv .options-item[aria-checked="true"]:not(:focus) .options-badge[data-tone="good"] {
-  background: rgb(94 211 154 / 0.2);
-}
-.tv .options-item:focus .options-badge {
-  background: rgb(0 0 0 / 0.08);
-}
-.tv .options-item:focus .options-badge[data-tone="good"] {
-  color: #12804f;
-}
-
-/* Header controls: subtitle settings cog, add-on filter, sort. */
-.tv .options-head-btn {
-  width: 2.4rem;
-  height: 2.4rem;
-}
-.tv .options-head-btn svg {
-  width: 1.25rem;
-  height: 1.25rem;
-}
-.tv .options-head-btn[aria-pressed="true"],
-.tv .source-chip[aria-pressed="true"] {
-  background: rgb(255 255 255 / 0.2);
-  color: var(--text);
-}
-.tv .source-chips {
-  gap: 0.4rem;
-}
-.tv .source-chip {
-  height: 2.1rem;
-  padding: 0 0.9rem;
-  font-size: 0.85rem;
-}
-.tv .options-head-btn:focus,
-.tv .source-chip:focus {
-  outline: none;
-  background: var(--pill-light);
-  color: var(--text-on-light);
-}
-
-/* Subtitle settings. */
-.tv .sub-settings {
-  padding: 0 0 0.5rem;
-}
-.tv .sub-setting {
-  min-height: 3.4rem;
-  gap: 0.6rem 1.25rem;
-  padding: 0.55rem 0;
-}
-.tv .sub-setting-label {
-  font-size: 1.05rem;
-}
-.tv .sub-setting-caption {
-  font-size: 0.8rem;
-}
-.tv .sub-stepper {
-  gap: 0.4rem;
-}
-.tv .sub-stepper button {
-  width: 2.2rem;
-  height: 2.2rem;
-}
-.tv .sub-stepper button svg,
-.tv .sub-reset svg {
-  width: 0.95rem;
-  height: 0.95rem;
-}
-.tv .sub-stepper-value {
-  min-width: 4.5rem;
-  font-size: var(--fs-lg);
-}
-.tv .sub-settings .source-chips {
-  flex-wrap: wrap;
-  overflow: visible;
-}
-.tv .sub-swatches {
-  gap: 0.85rem;
-}
-.tv .sub-swatch {
-  width: 1.6rem;
-  height: 1.6rem;
-}
-.tv .sub-swatch[aria-checked="true"] {
-  box-shadow:
-    inset 0 0 0 1px rgb(255 255 255 / 0.25),
-    0 0 0 0.14rem var(--tone-2),
-    0 0 0 0.3rem var(--text);
-}
-.tv .sub-swatch:focus,
-.tv .sub-swatch-custom:focus-within {
-  outline: var(--tv-ring) solid #fff;
-  outline-offset: 0.45rem;
-}
-.tv .sub-reset {
-  height: 2.6rem;
-  gap: 0.5rem;
-  margin-top: 1.25rem;
-  font-size: 0.9rem;
-}
-.tv .sub-stepper button:focus,
-.tv .sub-reset:focus {
-  outline: none;
-  background: var(--pill-light);
-  color: var(--text-on-light);
-}
-
-/* --- Player: Up Next, Skip, controller glyphs ---------------------------------------------- */
-.tv .next-up {
-  right: var(--tv-gutter);
-  width: min(28rem, 46vw);
-}
-.tv .skip-button {
-  right: var(--tv-gutter);
-}
-/* Focus is the light pill, as everywhere else in TV mode — no ring on top. */
-.tv :is(.skip-button, .next-up .btn):focus {
-  outline: none;
-  background: var(--pill-light);
-  color: var(--text-on-light);
-}
-.player-action .pad-glyph {
-  margin-left: 0.1rem;
-}
-/* With a glyph the edges are even: as far from the badge on the right as from the text on the left. */
-.skip-button:has(.pad-glyph) {
-  padding-inline: 1.25rem;
-}
-/* On a light surface the glyph inverts. */
-:is(.btn-primary, .skip-button:focus, .tv-key:focus, .dk-pl-action:focus) .pad-glyph {
-  background: rgb(0 0 0 / 0.82);
-  color: #fff;
-}
-
-/* --- Menu --------------------------------------------------------------------------------- */
+.skip-button:has(.pad-glyph) { padding-inline: 1.25rem; }
+:is(.btn-primary, .skip-button:focus, .tv-key:focus, .dk-pl-action:focus) .pad-glyph { background: rgb(0 0 0 / 0.82); color: #fff; }
 .tv-menu-layer {
-  position: absolute;
-  inset: 0;
-  z-index: var(--z-sheet);
+  position: absolute; inset: 0; z-index: var(--z-sheet);
   background: var(--scrim-2);
   animation: fade-in var(--dur-base) var(--ease-std);
-}
-.tv-menu-layer[data-leaving] {
-  pointer-events: none;
-  animation: tv-fade-out 160ms var(--ease-out) forwards;
+  &[data-leaving] { pointer-events: none; animation: tv-fade-out 160ms var(--ease-out) forwards; }
 }
 .tv-menu {
-  position: absolute;
-  inset: 0 auto 0 0;
+  position: absolute; inset: 0 auto 0 0;
   width: min(30rem, 36vw);
-  display: flex;
-  flex-direction: column;
-  gap: 2rem;
+  display: flex; flex-direction: column; gap: 2rem;
   padding: 4rem 2rem;
   background: color-mix(in srgb, var(--tone-2) 96%, transparent);
-  -webkit-backdrop-filter: blur(16px) saturate(120%);
-  backdrop-filter: blur(16px) saturate(120%);
+  -webkit-backdrop-filter: blur(16px) saturate(120%); backdrop-filter: blur(16px) saturate(120%);
   box-shadow: 1px 0 0 var(--hairline);
   animation: tv-menu-in 240ms var(--ease-drawer);
 }
-.tv-menu-layer[data-leaving] .tv-menu {
-  animation: tv-menu-out 160ms var(--ease-out) forwards;
-}
+.tv-menu-layer[data-leaving] .tv-menu { animation: tv-menu-out 160ms var(--ease-out) forwards; }
 @keyframes tv-menu-in {
-  from {
-    transform: translateX(-100%);
-  }
+  from { transform: translateX(-100%); }
 }
 @keyframes tv-menu-out {
-  to {
-    transform: translateX(-100%);
-  }
+  to { transform: translateX(-100%); }
 }
 @keyframes tv-fade-out {
-  to {
-    opacity: 0;
-  }
+  to { opacity: 0; }
 }
 .tv-menu-me {
-  display: flex;
-  align-items: center;
-  gap: 1rem;
+  display: flex; align-items: center; gap: 1rem;
   padding: 0 1rem;
+  & .avatar { width: 3.4rem; border-radius: 0.75rem; }
+  & strong { display: block; font-size: 1.25rem; font-weight: 700; }
+  & span { display: block; font-size: 0.8rem; color: var(--text-3); }
 }
-.tv-menu-me .avatar {
-  width: 3.4rem;
-  border-radius: 0.75rem;
-}
-.tv-menu-me strong {
-  display: block;
-  font-size: 1.25rem;
-  font-weight: 700;
-}
-.tv-menu-me span {
-  display: block;
-  font-size: 0.8rem;
-  color: var(--text-3);
-}
-.tv-menu-list {
-  display: flex;
-  flex-direction: column;
-  gap: 0.3rem;
-}
+.tv-menu-list { display: flex; flex-direction: column; gap: 0.3rem; }
 .tv-menu-item {
-  display: flex;
-  align-items: center;
-  gap: 0.9rem;
+  display: flex; align-items: center; gap: 0.9rem;
   height: 3rem;
   padding: 0 1rem;
   border-radius: 0.8rem;
-  font-size: 1.05rem;
-  font-weight: 600;
+  font-size: 1.05rem; font-weight: 600;
   color: var(--text-2);
   text-align: left;
-  transition:
-    background-color var(--dur-fast) var(--ease-std),
-    color var(--dur-fast) var(--ease-std);
+  transition: background-color var(--dur-fast) var(--ease-std), color var(--dur-fast) var(--ease-std);
+  & svg { flex: none; width: 1.4rem; height: 1.4rem; }
+  & .avatar { width: 1.9rem; border-radius: 0.45rem; }
+  &:focus { outline: none; background: var(--pill-light); color: var(--text-on-light); }
 }
-.tv-menu-item svg {
-  flex: none;
-  width: 1.4rem;
-  height: 1.4rem;
-}
-.tv-menu-item .avatar {
-  width: 1.9rem;
-  border-radius: 0.45rem;
-}
-.tv-menu-item:focus {
-  outline: none;
-  background: var(--pill-light);
-  color: var(--text-on-light);
-}
-/* Invites and friend requests waiting, on the Friends item. */
 .tv-menu-count {
   margin-left: auto;
-  min-width: 1.75rem;
-  height: 1.75rem;
+  min-width: 1.75rem; height: 1.75rem;
   padding: 0 0.5rem;
   border-radius: var(--r-pill);
-  background: var(--accent);
-  color: var(--accent-fg);
-  font-size: var(--fs-md);
-  font-weight: 700;
-  display: inline-grid;
-  place-items: center;
+  background: var(--accent); color: var(--accent-fg);
+  font-size: var(--fs-md); font-weight: 700;
+  display: inline-grid; place-items: center;
 }
 .tv-menu-kbd {
-  margin-left: auto;
-  padding: 0.1rem 0.45rem;
-  border-radius: 0.35rem;
-  box-shadow: inset 0 0 0 1px currentColor;
-  font: inherit;
-  font-size: var(--fs-xs);
-  font-weight: 650;
+  margin-left: auto; padding: 0.1rem 0.45rem;
+  border-radius: 0.35rem; box-shadow: inset 0 0 0 1px currentColor;
+  font: inherit; font-size: var(--fs-xs); font-weight: 650;
   opacity: 0.6;
 }
-.tv-menu-sep {
-  height: 1px;
-  margin: 0.6rem 1rem;
-  background: var(--hairline-strong);
-}
+.tv-menu-sep { height: 1px; margin: 0.6rem 1rem; background: var(--hairline-strong); }
 .tv-menu-close {
-  position: absolute;
-  top: 1.25rem;
-  right: 1.25rem;
-  display: grid;
-  place-items: center;
-  width: 2.4rem;
-  height: 2.4rem;
+  position: absolute; top: 1.25rem; right: 1.25rem;
+  display: grid; place-items: center;
+  width: 2.4rem; height: 2.4rem;
   border-radius: var(--r-round);
   color: var(--text-3);
+  & svg { width: 1.2rem; height: 1.2rem; }
 }
-.tv-menu-close svg {
-  width: 1.2rem;
-  height: 1.2rem;
-}
-
-/* --- A title's options (X / Square, the Menu key or a right-click on a card) ----------------- */
 .tv-card-menu-layer {
-  position: absolute;
-  inset: 0;
-  z-index: var(--z-sheet);
-}
-.tv-card-menu-layer[data-dim] {
-  background: var(--scrim-1);
-  animation: fade-in 200ms var(--ease-std);
-}
-.tv-card-menu-layer[data-leaving] {
-  pointer-events: none;
-}
-.tv-card-menu-layer[data-dim][data-leaving] {
-  animation: tv-fade-out 160ms var(--ease-out) forwards;
-}
-.tv-card-menu-layer[data-leaving] .tv-card-menu {
-  animation: tv-card-menu-out 160ms var(--ease-out) forwards;
-}
-.tv-card-menu-layer[data-leaving] .tv-panel {
-  animation: tv-panel-out 160ms var(--ease-out) forwards;
+  position: absolute; inset: 0; z-index: var(--z-sheet);
+  &[data-dim] { background: var(--scrim-1); animation: fade-in 200ms var(--ease-std); }
+  &[data-leaving] { pointer-events: none; }
+  &[data-dim][data-leaving] { animation: tv-fade-out 160ms var(--ease-out) forwards; }
+  &[data-leaving] .tv-card-menu { animation: tv-card-menu-out 160ms var(--ease-out) forwards; }
+  &[data-leaving] .tv-panel { animation: tv-panel-out 160ms var(--ease-out) forwards; }
 }
 @keyframes tv-card-menu-out {
-  to {
-    opacity: 0;
-    transform: scale(0.95);
-  }
+  to { opacity: 0; transform: scale(0.95); }
 }
-/* The one TV menu look. A popup menu anywhere in TV mode (components/ui/Menu.tsx: the player's More, Cast)
-   is drawn as this menu too, so each rule names both. */
-.tv-card-menu,
-:root[data-tv="true"] .menu {
-  /* No side padding: rows span the panel, so the focused one (scaled up)
-     stands out past its edges, like a tvOS menu. */
+.tv-card-menu, :root[data-tv="true"] .menu {
   padding: 0.5rem 0;
-  border: none;
-  border-radius: 1.25rem;
+  border: none; border-radius: 1.25rem;
   background: var(--surface-popover);
-  -webkit-backdrop-filter: var(--blur-popover);
-  backdrop-filter: var(--blur-popover);
-  box-shadow:
-    0 0 0 1px rgb(255 255 255 / 0.08),
-    0 1.5rem 3.5rem -1rem var(--scrim-3);
+  -webkit-backdrop-filter: var(--blur-popover); backdrop-filter: var(--blur-popover);
+  box-shadow: 0 0 0 1px rgb(255 255 255 / 0.08), 0 1.5rem 3.5rem -1rem var(--scrim-3);
   animation: tv-card-menu-in var(--dur-base) var(--ease-out);
 }
 .tv-card-menu {
   position: absolute;
   width: 23rem;
   transform-origin: top left;
+  &[data-side="left"] { transform-origin: top right; }
 }
-.tv-card-menu[data-side="left"] {
-  transform-origin: top right;
-}
-:root[data-tv="true"] .menu {
-  min-width: 20rem;
-  max-width: 30rem;
-  transform-origin: var(--transform-origin);
-}
+:root[data-tv="true"] .menu { min-width: 20rem; max-width: 30rem; transform-origin: var(--transform-origin); }
 @keyframes tv-card-menu-in {
-  from {
-    opacity: 0;
-    transform: scale(0.94);
-  }
+  from { opacity: 0; transform: scale(0.94); }
 }
-.tv-card-menu-head,
-:root[data-tv="true"] .menu-head {
-  display: flex;
-  flex-direction: column;
-  gap: 0.15rem;
+.tv-card-menu-head, :root[data-tv="true"] .menu-head {
+  display: flex; flex-direction: column; gap: 0.15rem;
   padding: 0.55rem 1.4rem 0.7rem;
 }
-.tv-card-menu-head :is(strong, span),
-:root[data-tv="true"] .menu-head :is(strong, span) {
-  overflow: hidden;
-  white-space: nowrap;
-  text-overflow: ellipsis;
-  line-height: normal;
-}
-.tv-card-menu-head strong,
-:root[data-tv="true"] .menu-head strong {
-  font-size: 1.05rem;
-  font-weight: 700;
-  color: var(--text);
-}
-.tv-card-menu-head span,
-:root[data-tv="true"] .menu-head span {
-  font-size: 0.85rem;
-  color: var(--text-3);
-}
-.tv-card-menu-group {
-  display: flex;
-  flex-direction: column;
-  gap: 0.15rem;
-}
-.tv-card-menu-group + .tv-card-menu-group {
-  margin-top: 0.4rem;
-  padding-top: 0.4rem;
-  border-top: 1px solid var(--hairline);
-}
-:root[data-tv="true"] .menu-sep {
-  margin: 0.4rem 0;
-}
-.tv-card-menu-item,
-:root[data-tv="true"] :is(.menu-item, .menu-roomy-item) {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 1rem;
+.tv-card-menu-head :is(strong, span), :root[data-tv="true"] .menu-head :is(strong, span) { line-height: normal; }
+.tv-card-menu-head strong, :root[data-tv="true"] .menu-head strong { font-size: 1.05rem; font-weight: 700; color: var(--text); }
+.tv-card-menu-head span, :root[data-tv="true"] .menu-head span { font-size: 0.85rem; color: var(--text-3); }
+.tv-card-menu-group + .tv-card-menu-group { margin-top: 0.4rem; padding-top: 0.4rem; border-top: 1px solid var(--hairline); }
+:root[data-tv="true"] .menu-sep { margin: 0.4rem 0; }
+.tv-card-menu-item, :root[data-tv="true"] :is(.menu-item, .menu-roomy-item) {
+  display: flex; align-items: center; justify-content: space-between; gap: 1rem;
   width: 100%;
   position: relative;
-  /* Its focus pill (::before) sits under its text, over the panel. */
   isolation: isolate;
   height: 3.4rem;
   padding: 0 1.4rem;
   border-radius: 1rem;
-  font-size: 1.05rem;
-  font-weight: 600;
-  line-height: normal;
+  font-size: 1.05rem; font-weight: 600; line-height: normal;
   color: var(--text-2);
   text-align: left;
-  transition:
-    color var(--dur-fast) var(--ease-std),
-    transform 200ms var(--ease-out);
+  transition: color var(--dur-fast) var(--ease-std), transform 200ms var(--ease-out);
 }
-/* The focus pill: taller than the row, reaching into its neighbours' room, so the focused row
-   stands out as a platter of its own (tvOS). It grows in from the row's height. */
-.tv-card-menu-item::before,
-:root[data-tv="true"] :is(.menu-item, .menu-roomy-item)::before {
+.tv-card-menu-item::before, :root[data-tv="true"] :is(.menu-item, .menu-roomy-item)::before {
   content: "";
-  position: absolute;
-  inset: -0.4rem 0;
-  z-index: -1;
+  position: absolute; inset: -0.4rem 0; z-index: -1;
   border-radius: 1.15rem;
   background: var(--pill-light);
   box-shadow: 0 0.75rem 1.75rem -0.5rem rgb(0 0 0 / 0.55);
   opacity: 0;
-  transform: scaleY(0.8);
-  transition:
-    opacity var(--dur-fast) var(--ease-std),
-    transform 200ms var(--ease-out);
+  transform: scaleY(0.8); transition: opacity var(--dur-fast) var(--ease-std), transform 200ms var(--ease-out);
 }
-.tv-card-menu-item svg,
-:root[data-tv="true"] :is(.menu-item, .menu-roomy-item) > svg,
-:root[data-tv="true"] .menu-check svg {
+.tv-card-menu-item svg, :root[data-tv="true"] :is(.menu-item, .menu-roomy-item) > svg, :root[data-tv="true"] .menu-check svg {
   flex: none;
-  width: 1.35rem;
-  height: 1.35rem;
-  color: inherit;
-  opacity: 0.85;
+  width: 1.35rem; height: 1.35rem;
+  color: inherit; opacity: 0.85;
 }
-:root[data-tv="true"] .menu-check {
-  width: 1.35rem;
-  height: 1.35rem;
+:root[data-tv="true"] {
+  & .menu-check { width: 1.35rem; height: 1.35rem; }
+  & .menu-check-item { --check-room: 2.35rem; }
+  & .menu-meta, & .menu-item[data-highlighted] .menu-meta { color: inherit; opacity: 0.55; }
+  & .menu-meta {
+    min-width: 1.75em; height: 1.75em;
+    padding: 0 0.45em;
+    border-radius: 0.4em;
+    font-size: 0.72em;
+  }
 }
-:root[data-tv="true"] .menu-check-item {
-  --check-room: 2.35rem;
-}
-:root[data-tv="true"] .menu-meta,
-:root[data-tv="true"] .menu-item[data-highlighted] .menu-meta {
-  color: inherit;
-  opacity: 0.55;
-}
-/* A shortcut badge sized to TV's menu text, not the computer's 11 px. */
-:root[data-tv="true"] .menu-meta {
-  min-width: 1.75em;
-  height: 1.75em;
-  padding: 0 0.45em;
-  border-radius: 0.4em;
-  font-size: 0.72em;
-}
-.tv-card-menu-item:focus,
-:root[data-tv="true"] :is(.menu-item, .menu-roomy-item):is([data-highlighted], [data-popup-open]) {
+.tv-card-menu-item:focus, :root[data-tv="true"] :is(.menu-item, .menu-roomy-item):is([data-highlighted], [data-popup-open]) {
   outline: none;
-  background: transparent;
-  color: var(--text-on-light);
-  /* Full panel width × 1.07: about 0.8rem past each side. */
+  background: transparent; color: var(--text-on-light);
   transform: scale(1.07);
   z-index: 1;
 }
@@ -2685,192 +1431,74 @@
   opacity: 1;
   transform: none;
 }
-.tv-card-menu-item:disabled,
-:root[data-tv="true"] :is(.menu-item, .menu-roomy-item)[data-disabled] {
-  opacity: 0.4;
-}
-
-/* --- Controller hints & glyphs -------------------------------------------------------------- */
+.tv-card-menu-item:disabled, :root[data-tv="true"] :is(.menu-item, .menu-roomy-item)[data-disabled] { opacity: 0.4; }
 .tv-hints {
-  position: absolute;
-  z-index: 30;
-  right: var(--tv-gutter);
-  bottom: 1.25rem;
-  display: flex;
-  gap: 1.25rem;
+  position: absolute; z-index: 30; right: var(--tv-gutter); bottom: 1.25rem;
+  display: flex; gap: 1.25rem;
   padding: 0.45rem 1rem;
   border-radius: var(--r-pill);
   background: rgb(12 12 16 / 0.88);
   box-shadow: 0 0 0 1px rgb(255 255 255 / 0.08);
-  font-size: 0.8rem;
-  font-weight: 600;
+  font-size: 0.8rem; font-weight: 600;
   color: var(--text-2);
   pointer-events: none;
   animation: fade-in var(--dur-slow) var(--ease-std);
 }
-.tv-hint {
-  display: flex;
-  align-items: center;
-  gap: 0.35rem;
-}
-/* A controller button: a light disc with its letter. Neutral, so it reads on any controller. */
+.tv-hint { display: flex; align-items: center; gap: 0.35rem; }
 .pad-glyph {
-  display: inline-grid;
-  place-items: center;
-  min-width: 1.5em;
-  height: 1.5em;
+  display: inline-grid; place-items: center;
+  min-width: 1.5em; height: 1.5em;
   padding: 0 0.3em;
   border-radius: 1em;
-  background: rgb(255 255 255 / 0.9);
-  color: #111;
+  background: rgb(255 255 255 / 0.9); color: #111;
   text-shadow: none;
-  font-size: 0.85em;
-  font-weight: 800;
-  line-height: 1;
+  font-size: 0.85em; font-weight: 800; line-height: 1;
+  &[data-wide] { border-radius: 0.4em; font-size: 0.72em; }
 }
-.pad-glyph[data-wide] {
-  border-radius: 0.4em;
-  font-size: 0.72em;
-}
-
-/* Mouse users get a way out (and back from pushed pages): shown only while the pointer is in use. */
-.tv-exit,
-.tv-back {
+.tv-exit, .tv-back {
   --pill-h: 2.5rem;
   --pill-px: 0.85rem;
   --pill-icon: 1.2rem;
   --pill: calc(var(--pill-h) / 2);
-  position: absolute;
-  z-index: var(--z-sheet);
-  display: inline-flex;
-  align-items: center;
-  gap: 0.5rem;
+  position: absolute; z-index: var(--z-sheet);
+  display: inline-flex; align-items: center; gap: 0.5rem;
   height: var(--pill-h);
   padding: 0 calc(var(--pill-px) + var(--pill) * var(--pill-curve)) 0 calc((var(--pill-h) - var(--pill-icon)) / 2);
   border-radius: var(--pill);
   background: rgb(12 12 16 / 0.88);
   box-shadow: 0 0 0 1px var(--glass-edge);
-  font-size: 0.9rem;
-  font-weight: 600;
-  color: var(--text);
-  opacity: 0;
+  font-size: 0.9rem; font-weight: 600;
+  color: var(--text); opacity: 0;
   pointer-events: none;
-  transition:
-    opacity var(--dur-base) var(--ease-std),
-    background-color var(--dur-fast) var(--ease-std);
+  transition: opacity var(--dur-base) var(--ease-std), background-color var(--dur-fast) var(--ease-std);
 }
-.tv-exit {
-  right: var(--tv-gutter);
-  bottom: 1.25rem;
-}
-.tv-back {
-  left: var(--tv-gutter);
-  top: 1.65rem;
-}
-.tv-exit svg,
-.tv-back svg {
-  width: 1.2rem;
-  height: 1.2rem;
-}
-.tv-exit kbd {
-  font: inherit;
-  font-size: var(--fs-xs);
-  color: var(--text-3);
-}
-.app.tv[data-cursor="shown"] :is(.tv-exit, .tv-back) {
-  opacity: 1;
-  pointer-events: auto;
-}
-.app.tv[data-cursor="shown"] .tv-hints {
-  opacity: 0;
-}
+.tv-exit { right: var(--tv-gutter); bottom: 1.25rem; }
+.tv-back { left: var(--tv-gutter); top: 1.65rem; }
+.tv-exit svg, .tv-back svg { width: 1.2rem; height: 1.2rem; }
+.tv-exit kbd { font: inherit; font-size: var(--fs-xs); color: var(--text-3); }
+.app.tv[data-cursor="shown"] :is(.tv-exit, .tv-back) { opacity: 1; pointer-events: auto; }
+.app.tv[data-cursor="shown"] .tv-hints, .tv-join-error[data-shown="false"] { opacity: 0; }
 @media (hover: hover) and (pointer: fine) {
-  .tv-exit:hover,
-  .tv-back:hover {
-    background: rgb(255 255 255 / 0.16);
+  .tv-exit:hover, .tv-back:hover { background: rgb(255 255 255 / 0.16); }
+}
+.tv-exit:active, .tv-back:active, .tv-cal-page:active, .tv-dl-pill:active { transform: scale(0.97); }
+.tv {
+  & .options-head:has(.srcf-tv) {
+    flex-direction: column; align-items: stretch; gap: 0.75rem; flex-shrink: 0;
+    & .source-controls { justify-content: flex-start; min-height: 0; }
   }
-}
-.tv-exit:active,
-.tv-back:active {
-  transform: scale(0.97);
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .tv-main,
-  .tv-menu,
-  .tv-card-menu,
-  :root[data-tv="true"] .menu {
-    animation-name: fade-in;
+  & .options-head .srcf-tv {
+    display: flex; flex-direction: column; gap: 0.6rem;
+    width: 100%; max-height: 30vh;
+    overflow-y: auto; scrollbar-width: none;
+    padding: 4px;
+    mask-image: linear-gradient(to bottom, #000 calc(100% - 1.5rem), transparent);
+    &::-webkit-scrollbar { display: none; }
   }
-  .tv-menu-layer[data-leaving] .tv-menu,
-  .tv-card-menu-layer[data-leaving] .tv-card-menu,
-  .tv-panel-slot[data-leaving] .tv-panel {
-    animation-name: tv-fade-out;
-  }
-  .tv-card:is(:focus, [data-menu-open]),
-  .tv-card:focus:active,
-  .tv-rail-track:focus-within > .tv-card,
-  .tv-rail[data-menu-rail] .tv-rail-track > .tv-card,
-  .tv-rail-track .tv-card:is(:focus, [data-menu-open]) ~ .tv-card,
-  .tv .person-open:focus .person-photo,
-  .tv-pill:focus,
-  .tv-key:focus,
-  .tv-nav-tab:focus,
-  .tv-episode-sources:focus,
-  .tv-playlist-rename:focus {
-    transform: none;
-  }
-  .tv-stage-info,
-  .tv-stage-info[data-art="ready"],
-  .tv-detail-body {
-    animation: none;
-  }
-  .tv-caret {
-    animation: none;
-  }
+  & .options-head .srcf-chiprow { align-items: flex-start; }
+  & .options-head .srcf-chiprow-label { padding-top: 0.55em; }
 }
-
-/* The player's Sources in TV mode: the filter chip rows go under the title,
-   full width, and scroll on their own, so the source list keeps its room
-   (as a row beside the title they spilled over the list). */
-.tv .options-head:has(.srcf-tv) {
-  flex-direction: column;
-  align-items: stretch;
-  gap: 0.75rem;
-  /* Its min-height (above) replaces flex's content minimum, so without this
-     the column squeezes the head to 2.6rem and the chips spill over the list. */
-  flex-shrink: 0;
-}
-.tv .options-head:has(.srcf-tv) .source-controls {
-  justify-content: flex-start;
-  min-height: 0;
-}
-.tv .options-head .srcf-tv {
-  display: flex;
-  flex-direction: column;
-  gap: 0.6rem;
-  width: 100%;
-  max-height: 30vh;
-  overflow-y: auto;
-  scrollbar-width: none;
-  /* Room for a focused chip's ring. */
-  padding: 4px;
-  mask-image: linear-gradient(to bottom, #000 calc(100% - 1.5rem), transparent);
-}
-.tv .options-head .srcf-tv::-webkit-scrollbar {
-  display: none;
-}
-.tv .options-head .srcf-chiprow {
-  align-items: flex-start;
-}
-.tv .options-head .srcf-chiprow-label {
-  padding-top: 0.55em;
-}
-
-/* Join a Watch Party: above the pages and the menu, like the card menu. */
-.tv-join {
-  z-index: var(--z-sheet);
-}
+.tv-join, .tv-party { z-index: var(--z-sheet); }
 .tv-join-error {
   min-height: 1.4em;
   margin: 0.75rem 0 0;
@@ -2878,76 +1506,37 @@
   color: var(--danger);
   transition: opacity var(--dur-fast) var(--ease-std);
 }
-.tv-join-error[data-shown="false"] {
-  opacity: 0;
-}
-.tv-join .tv-search-field > span:not(.tv-caret, .tv-search-placeholder) {
-  letter-spacing: 0.2em;
-  text-transform: uppercase;
-}
-/* A rail waiting its turn behind a rate limit (#109). */
-.tv-rail-note {
-  font-weight: 500;
-  color: var(--text-3);
-}
-/* The party menu as a panel (#156): one column, readable from the sofa. */
-.tv-party {
-  z-index: var(--z-sheet);
-}
-/* Two columns side by side, like the player's panel: the room | settings. */
+.tv-join .tv-search-field > span:not(.tv-caret, .tv-search-placeholder) { letter-spacing: 0.2em; text-transform: uppercase; }
+.tv-rail-note { font-weight: 500; color: var(--text-3); }
 .tv-party-body {
   position: relative;
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  align-items: start;
-  gap: 5rem;
-  width: min(88rem, 100%);
-  min-height: 0;
-  overflow-y: auto;
-  scrollbar-width: none;
+  display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); align-items: start; gap: 5rem;
+  width: min(88rem, 100%); min-height: 0;
+  overflow-y: auto; scrollbar-width: none;
   padding: 0.5rem 0.5rem 3rem;
   font-size: var(--fs-xl);
 }
-.tv-friends-list {
-  position: relative;
-  scrollbar-width: none;
-}
+.tv-friends-list { position: relative; scrollbar-width: none; }
 
 /* --- Calendar: a week as a TV guide, a column per day, today marked ------- */
 .tv-cal {
-  position: absolute;
-  inset: 0;
-  display: grid;
-  grid-template-rows: auto minmax(0, 1fr) auto;
+  position: absolute; inset: 0;
+  display: grid; grid-template-rows: auto minmax(0, 1fr) auto;
   padding: var(--tv-top) var(--tv-gutter) 0;
 }
 .tv-cal-head {
-  display: flex;
-  align-items: flex-end;
-  justify-content: space-between;
-  gap: 2rem;
+  display: flex; align-items: flex-end; justify-content: space-between; gap: 2rem;
   padding-bottom: 1.5rem;
 }
-.tv-cal-head .tv-heading {
-  margin-bottom: 0.35rem;
-}
+.tv-cal-head .tv-heading, .tv-dl-head .tv-heading { margin-bottom: 0.35rem; }
 .tv-cal-range {
-  display: flex;
-  align-items: center;
-  gap: 0.6rem;
+  display: flex; align-items: center; gap: 0.6rem;
   margin: 0;
-  font-size: 1.15rem;
-  font-weight: 600;
+  font-size: 1.15rem; font-weight: 600;
   color: var(--text-2);
 }
-.tv-cal-range > span {
-  color: var(--text-3);
-  font-weight: 500;
-}
-.tv-cal-pager {
-  display: flex;
-  gap: 0.75rem;
-}
+.tv-cal-range > span, .tv-dl-sort > span { color: var(--text-3); font-weight: 500; }
+.tv-cal-pager { display: flex; gap: 0.75rem; }
 .tv-cal-page {
   --pill-h: 2.75rem;
   --pill-px: 1rem;
@@ -2956,109 +1545,56 @@
   padding: 0 calc(var(--pill-px) + var(--pill) * var(--pill-curve));
   border-radius: var(--pill);
   background: rgb(255 255 255 / 0.08);
-  font-size: 1.05rem;
-  font-weight: 600;
+  font-size: 1.05rem; font-weight: 600;
   color: var(--text-2);
-  transition:
-    background-color var(--dur-fast) var(--ease-std),
-    color var(--dur-fast) var(--ease-std),
-    transform var(--dur-press) var(--ease-out);
+  transition: background-color var(--dur-fast) var(--ease-std), color var(--dur-fast) var(--ease-std), transform var(--dur-press) var(--ease-out);
+  &:focus { outline: none; background: var(--pill-light); color: var(--text-on-light); }
 }
-.tv-cal-page:focus {
-  outline: none;
-  background: var(--pill-light);
-  color: var(--text-on-light);
-}
-.tv-cal-page:active {
-  transform: scale(0.97);
-}
-/* The arrows and the calendar: round, icon only. */
 .tv-cal-icon {
-  display: grid;
-  place-items: center;
+  display: grid; place-items: center;
   width: 2.75rem;
   padding: 0;
 }
-
-/* Seven equal columns, hairlines between; the week scrolls as one when a day is full. */
 .tv-cal-grid {
   position: relative;
-  display: grid;
-  grid-template-columns: repeat(7, minmax(0, 1fr));
-  align-items: start;
+  display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); align-items: start;
   min-height: 0;
-  overflow-y: auto;
-  scrollbar-width: none;
+  overflow-y: auto; scrollbar-width: none;
   border-top: 1px solid var(--hairline);
-  /* Room for the focus ring at the edges. */
-  margin: 0 -0.5rem;
-  padding: 0 0.5rem 1.5rem;
+  margin: 0 -0.5rem; padding: 0 0.5rem 1.5rem;
 }
 .tv-cal-day {
-  display: flex;
-  flex-direction: column;
-  gap: 0.9rem;
+  display: flex; flex-direction: column; gap: 0.9rem;
   min-height: 100%;
   padding: 1rem 0.6rem 0;
   border-left: 1px solid var(--hairline);
   transition: opacity var(--dur-base) var(--ease-std);
-}
-.tv-cal-day:first-child {
-  border-left: 0;
-}
-.tv-cal-day[data-past="true"]:not(:focus-within) {
-  opacity: 0.5;
-}
-.tv-cal-day[data-today="true"] {
-  background: linear-gradient(rgb(255 255 255 / 0.05), transparent 60%);
+  &:first-child { border-left: 0; }
+  &[data-today="true"] { background: linear-gradient(rgb(255 255 255 / 0.05), transparent 60%); }
 }
 .tv-cal-date {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
+  display: flex; align-items: center; justify-content: space-between;
   margin: 0;
-  font-size: 1rem;
-  font-weight: 650;
+  font-size: 1rem; font-weight: 650;
   color: var(--text-2);
-  text-transform: uppercase;
-  letter-spacing: 0.05em;
+  text-transform: uppercase; letter-spacing: 0.05em;
 }
 .tv-cal-num {
-  display: grid;
-  place-items: center;
-  min-width: 2.4rem;
-  height: 2.4rem;
+  display: grid; place-items: center;
+  min-width: 2.4rem; height: 2.4rem;
   border-radius: var(--r-pill);
-  font-size: 1.5rem;
-  font-weight: 700;
-  letter-spacing: -0.01em;
+  font-size: 1.5rem; font-weight: 700; letter-spacing: -0.01em;
   color: var(--text);
 }
-.tv-cal-day[data-today="true"] .tv-cal-weekday {
-  color: var(--text);
-}
-.tv-cal-day[data-today="true"] .tv-cal-num {
-  background: var(--accent);
-  color: var(--accent-fg);
-}
-.tv-cal-items {
-  display: flex;
-  flex-direction: column;
-  gap: 1rem;
-}
-
-/* An episode: its still with the code on it, the show, the title. */
+.tv-cal-day[data-today="true"] .tv-cal-num, .tv-week-day[data-today] { background: var(--accent); color: var(--accent-fg); }
+.tv-cal-items { display: flex; flex-direction: column; gap: 1rem; }
 .tv-cal-item {
-  display: flex;
-  flex-direction: column;
-  gap: 0.2rem;
+  display: flex; flex-direction: column; gap: 0.2rem;
   padding: 0;
   text-align: left;
   border-radius: var(--tv-radius);
   transition: transform var(--dur-base) var(--ease-out);
-}
-.tv-cal-item:focus {
-  outline: none;
+  &:focus { outline: none; transform: scale(1.03); }
 }
 .tv-cal-art {
   position: relative;
@@ -3068,427 +1604,213 @@
   border-radius: var(--tv-radius);
   background: var(--fill-2);
 }
-.tv-cal-art img {
-  width: 100%;
-  height: 100%;
-  object-fit: cover;
-  border-radius: inherit;
-}
-.tv-cal-art::after {
+.tv-cal-art::after, .tv-dl-card-art::after {
   content: "";
-  position: absolute;
-  inset: calc(var(--tv-ring-gap) * -1);
+  position: absolute; inset: calc(var(--tv-ring-gap) * -1);
   border-radius: calc(var(--tv-radius) + var(--tv-ring-gap));
   box-shadow: 0 0 0 var(--tv-ring) #fff;
   opacity: 0;
   transition: opacity var(--dur-fast) var(--ease-std);
   pointer-events: none;
 }
-.tv-cal-item:focus .tv-cal-art::after {
-  opacity: 1;
-}
-.tv-cal-item:focus {
-  transform: scale(1.03);
-}
+.tv-cal-item:focus .tv-cal-art::after, .tv-dl-card:focus .tv-dl-card-art::after { opacity: 1; }
 .tv-cal-code {
-  position: absolute;
-  left: 0.4rem;
-  bottom: 0.4rem;
+  position: absolute; left: 0.4rem; bottom: 0.4rem;
   padding: 0.15rem 0.5rem;
   border-radius: var(--r-pill);
   background: rgb(0 0 0 / 0.66);
-  font-size: 0.85rem;
-  font-weight: 650;
+  font-size: 0.85rem; font-weight: 650;
 }
-.tv-cal-show,
-.tv-cal-title {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-.tv-cal-show {
-  font-size: 1rem;
-  font-weight: 650;
-}
-.tv-cal-title {
-  font-size: 0.9rem;
-  color: var(--text-2);
-}
-
-/* What's focused, told along the bottom. */
+.tv-cal-show { font-size: 1rem; font-weight: 650; }
+.tv-cal-title { font-size: 0.9rem; color: var(--text-2); }
 .tv-cal-detail {
-  display: flex;
-  flex-direction: column;
-  gap: 0.3rem;
+  display: flex; flex-direction: column; gap: 0.3rem;
   min-height: 8.5rem;
   padding: 1.25rem 0 2rem;
   border-top: 1px solid var(--hairline);
 }
-.tv-cal-detail-kicker {
-  font-size: 1rem;
-  font-weight: 600;
-  color: var(--text-2);
-}
+.tv-cal-detail-kicker, .tv-dl-detail-kicker { font-size: 1rem; font-weight: 600; color: var(--text-2); }
 .tv-cal-detail-title {
-  font-size: 1.5rem;
-  font-weight: 700;
-  letter-spacing: -0.015em;
-}
-.tv-cal-detail-title > span {
-  font-weight: 500;
-  color: var(--text-2);
+  font-size: 1.5rem; font-weight: 700; letter-spacing: -0.015em;
+  & > span { font-weight: 500; color: var(--text-2); }
 }
 .tv-cal-detail-text {
   max-width: 70ch;
   margin: 0.2rem 0 0;
-  font-size: 1.05rem;
-  line-height: 1.45;
+  font-size: 1.05rem; line-height: 1.45;
   color: var(--text-2);
-  display: -webkit-box;
   -webkit-line-clamp: 2;
-  -webkit-box-orient: vertical;
-  overflow: hidden;
 }
-@media (prefers-reduced-motion: reduce) {
-  .tv-cal-item:focus {
-    transform: none;
-  }
-}
-
-/* A week with nothing in it: said over the empty columns. */
 .tv-cal-none {
-  grid-row: 2;
-  grid-column: 1;
-  place-self: center;
+  grid-row: 2; grid-column: 1; place-self: center;
   margin: 0;
   font-size: 1.25rem;
   color: var(--text-3);
   pointer-events: none;
 }
-
-/* --- Choose Week: a month grid, one row per week ----------------------------
-   A modal: it scales from the centre. Enters 220ms ease-out (no exit: Back is instant). */
 .tv-week-layer {
-  position: fixed;
-  inset: 0;
-  z-index: var(--z-sheet);
-  display: grid;
-  place-items: center;
+  position: fixed; inset: 0; z-index: var(--z-sheet);
+  display: grid; place-items: center;
   background: var(--scrim-2);
   animation: fade-in var(--dur-base) var(--ease-out);
 }
 .tv-week {
-  display: flex;
-  flex-direction: column;
-  gap: 0.75rem;
+  display: flex; flex-direction: column; gap: 0.75rem;
   width: min(34rem, calc(100vw - 2 * var(--tv-gutter)));
   padding: 1.5rem 1.5rem 1.75rem;
   border-radius: var(--r-panel);
   background: var(--surface-popover);
-  -webkit-backdrop-filter: var(--blur-popover);
-  backdrop-filter: var(--blur-popover);
+  -webkit-backdrop-filter: var(--blur-popover); backdrop-filter: var(--blur-popover);
   box-shadow: 0 2rem 4rem -1rem rgb(0 0 0 / 0.6);
   animation: tv-week-in var(--dur-base) var(--ease-out);
 }
 @keyframes tv-week-in {
-  from {
-    opacity: 0;
-    transform: scale(0.96);
-  }
+  from { opacity: 0; transform: scale(0.96); }
 }
 .tv-week-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
+  display: flex; align-items: center; justify-content: space-between;
   margin-bottom: 0.25rem;
 }
 .tv-week-month {
   margin: 0;
-  font-size: 1.5rem;
-  font-weight: 700;
-  letter-spacing: -0.015em;
+  font-size: 1.5rem; font-weight: 700; letter-spacing: -0.015em;
 }
 .tv-week-turn {
-  display: grid;
-  place-items: center;
-  width: 3rem;
-  height: 3rem;
+  display: grid; place-items: center;
+  width: 3rem; height: 3rem;
   border-radius: var(--r-pill);
   color: var(--text-2);
-  transition:
-    background-color var(--dur-fast) var(--ease-std),
-    color var(--dur-fast) var(--ease-std),
-    transform var(--dur-press) var(--ease-out);
+  transition: background-color var(--dur-fast) var(--ease-std), color var(--dur-fast) var(--ease-std), transform var(--dur-press) var(--ease-out);
+  &:focus { outline: none; background: var(--pill-light); color: var(--text-on-light); }
+  &:active { transform: scale(0.94); }
 }
-.tv-week-turn:focus {
-  outline: none;
-  background: var(--pill-light);
-  color: var(--text-on-light);
-}
-.tv-week-turn:active {
-  transform: scale(0.94);
-}
-/* The day names and the weeks share one 7-column grid, so the numbers sit under their names. */
-.tv-week-names,
-.tv-week-row {
-  display: grid;
-  grid-template-columns: repeat(7, minmax(0, 1fr));
-  justify-items: center;
-}
+.tv-week-names, .tv-week-row { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); justify-items: center; }
 .tv-week-names {
   padding: 0 0.5rem;
-  font-size: 0.9rem;
-  font-weight: 650;
-  letter-spacing: 0.05em;
-  text-transform: uppercase;
+  font-size: 0.9rem; font-weight: 650; letter-spacing: 0.05em; text-transform: uppercase;
   color: var(--text-3);
 }
-.tv-week-rows {
-  display: flex;
-  flex-direction: column;
-  gap: 0.25rem;
-}
+.tv-week-rows { display: flex; flex-direction: column; gap: 0.25rem; }
 .tv-week-row {
   align-items: center;
   height: 3.4rem;
   padding: 0 0.5rem;
   border-radius: var(--r-pill);
-  transition:
-    background-color var(--dur-fast) var(--ease-std),
-    color var(--dur-fast) var(--ease-std),
-    transform var(--dur-press) var(--ease-out);
-}
-.tv-week-row[data-selected] {
-  background: rgb(255 255 255 / 0.1);
-}
-.tv-week-row:focus {
-  outline: none;
-  background: var(--pill-light);
-  color: var(--text-on-light);
-}
-.tv-week-row:active {
-  transform: scale(0.98);
+  transition: background-color var(--dur-fast) var(--ease-std), color var(--dur-fast) var(--ease-std), transform var(--dur-press) var(--ease-out);
+  &[data-selected] { background: rgb(255 255 255 / 0.1); }
+  &:focus { outline: none; background: var(--pill-light); color: var(--text-on-light); }
+  &:active { transform: scale(0.98); }
 }
 .tv-week-day {
   position: relative;
-  display: grid;
-  place-items: center;
-  width: 2.5rem;
-  height: 2.5rem;
+  display: grid; place-items: center;
+  width: 2.5rem; height: 2.5rem;
   border-radius: var(--r-pill);
-  font-size: 1.15rem;
-  font-weight: 600;
-}
-.tv-week-day[data-out] {
-  opacity: 0.35;
-}
-.tv-week-day[data-today] {
-  background: var(--accent);
-  color: var(--accent-fg);
-}
-/* A day with episodes: a dot under its number. */
-.tv-week-day[data-episodes]::after {
-  content: "";
-  position: absolute;
-  bottom: 0.2rem;
-  width: 0.3rem;
-  height: 0.3rem;
-  border-radius: var(--r-round);
-  background: currentColor;
-  opacity: 0.7;
-}
-@media (prefers-reduced-motion: reduce) {
-  .tv-week {
-    animation: fade-in var(--dur-base) var(--ease-out);
+  font-size: 1.15rem; font-weight: 600;
+  &[data-out] { opacity: 0.35; }
+  &[data-episodes]::after {
+    content: "";
+    position: absolute; bottom: 0.2rem;
+    width: 0.3rem; height: 0.3rem;
+    border-radius: var(--r-round);
+    background: currentColor; opacity: 0.7;
   }
 }
-
-/* --- Downloads (#15, TvDownloads.tsx): laid out like the Calendar. The focused title's art bleeds in from the
-       right behind the page; the cards are art first; what's focused is told along the bottom. */
 .tv-dl {
-  position: absolute;
-  inset: 0;
+  position: absolute; inset: 0;
   isolation: isolate;
-  display: grid;
-  grid-template-rows: auto minmax(0, 1fr) auto;
+  display: grid; grid-template-rows: auto minmax(0, 1fr) auto;
   padding: var(--tv-top) var(--tv-gutter) 0;
 }
 .tv-dl-art {
-  z-index: -1;
-  top: 0;
-  right: 0;
-  width: 72vw;
-  height: 78vh;
+  z-index: -1; top: 0; right: 0;
+  width: 72vw; height: 78vh;
   opacity: 0.55;
-  -webkit-mask-image:
-    linear-gradient(to right, transparent, #000 45%),
-    linear-gradient(to top, transparent, #000 55%);
+  -webkit-mask-image: linear-gradient(to right, transparent, #000 45%), linear-gradient(to top, transparent, #000 55%);
   -webkit-mask-composite: source-in;
-  mask-image:
-    linear-gradient(to right, transparent, #000 45%),
-    linear-gradient(to top, transparent, #000 55%);
+  mask-image: linear-gradient(to right, transparent, #000 45%), linear-gradient(to top, transparent, #000 55%);
   mask-composite: intersect;
   transition: opacity var(--dur-slow, 400ms) var(--ease-std);
 }
-/* A show's own page: its art is the page, as a title's is. */
 .tv-dl[data-open] .tv-dl-art {
   opacity: 0.9;
+  &::after {
+    content: "";
+    position: absolute; inset: 0;
+    background: linear-gradient(to right, rgb(0 0 0 / 0.6), transparent 55%);
+  }
 }
-.tv-dl[data-open] .tv-dl-art::after {
-  content: "";
-  position: absolute;
-  inset: 0;
-  background: linear-gradient(to right, rgb(0 0 0 / 0.6), transparent 55%);
-}
-
 .tv-dl-head {
-  display: flex;
-  align-items: flex-end;
-  justify-content: space-between;
-  gap: 2rem;
+  display: flex; align-items: flex-end; justify-content: space-between; gap: 2rem;
   padding-bottom: 1.75rem;
   text-shadow: 0 1px 12px rgb(0 0 0 / 0.5);
 }
-.tv-dl-head .tv-heading {
-  margin-bottom: 0.35rem;
-}
 .tv-dl-summary {
   margin: 0;
-  font-size: 1.15rem;
-  font-weight: 600;
+  font-size: 1.15rem; font-weight: 600;
   color: var(--text-2);
 }
-.tv-dl-tools,
-.tv-dl-show-actions,
-.tv-dl-seasons {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 0.75rem;
-}
-
-/* Pills, as the Calendar's pager: light when focused, a filled dot of light when chosen. */
+.tv-dl-tools, .tv-dl-show-actions, .tv-dl-seasons { display: flex; flex-wrap: wrap; gap: 0.75rem; }
 .tv-dl-pill {
   --pill-h: 2.75rem;
   --pill-px: 1.1rem;
   --pill: calc(var(--pill-h) / 2);
-  display: inline-flex;
-  align-items: center;
-  gap: 0.5rem;
+  display: inline-flex; align-items: center; gap: 0.5rem;
   height: var(--pill-h);
   padding: 0 calc(var(--pill-px) + var(--pill) * var(--pill-curve));
   border-radius: var(--pill);
   background: rgb(255 255 255 / 0.08);
-  font-size: 1.05rem;
-  font-weight: 600;
+  font-size: 1.05rem; font-weight: 600;
   color: var(--text-2);
   white-space: nowrap;
-  transition:
-    background-color var(--dur-fast) var(--ease-std),
-    color var(--dur-fast) var(--ease-std),
-    transform var(--dur-press) var(--ease-out);
+  transition: background-color var(--dur-fast) var(--ease-std), color var(--dur-fast) var(--ease-std), transform var(--dur-press) var(--ease-out);
+  &:is([aria-pressed="true"], [aria-selected="true"]) { background: rgb(255 255 255 / 0.2); color: var(--text); }
+  &:focus { outline: none; background: var(--pill-light); color: var(--text-on-light); }
+  & svg { width: 1.15em; height: 1.15em; }
 }
-.tv-dl-pill:is([aria-pressed="true"], [aria-selected="true"]) {
-  background: rgb(255 255 255 / 0.2);
-  color: var(--text);
+.tv-dl-sort:focus > span { color: inherit; opacity: 0.6; }
+.tv-dl-pill-count { opacity: 0.55; font-weight: 500; }
+.tv-dl-play { background: rgb(255 255 255 / 0.9); color: var(--text-on-light); }
+.tv-dl-delete[data-armed], .tv-dl-delete[data-armed]:focus, .tv-card-menu-item[data-armed], .tv-card-menu-item[data-armed]:focus {
+  background: var(--danger, #e5484d); color: #fff;
 }
-.tv-dl-pill:focus {
-  outline: none;
-  background: var(--pill-light);
-  color: var(--text-on-light);
-}
-.tv-dl-pill:active {
-  transform: scale(0.97);
-}
-.tv-dl-pill svg {
-  width: 1.15em;
-  height: 1.15em;
-}
-.tv-dl-sort > span {
-  color: var(--text-3);
-  font-weight: 500;
-}
-.tv-dl-sort:focus > span {
-  color: inherit;
-  opacity: 0.6;
-}
-.tv-dl-pill-count {
-  opacity: 0.55;
-  font-weight: 500;
-}
-.tv-dl-play {
-  background: rgb(255 255 255 / 0.9);
-  color: var(--text-on-light);
-}
-/* Armed: one more press deletes. */
-.tv-dl-delete[data-armed],
-.tv-dl-delete[data-armed]:focus {
-  background: var(--danger, #e5484d);
-  color: #fff;
-}
-
-/* The cards, a screenful at a time; the focused row kept in the middle. */
 .tv-dl-body {
   min-height: 0;
-  overflow-y: auto;
-  scrollbar-width: none;
-  /* Room for the focus ring and lift at the edges. */
-  margin: 0 -0.75rem;
-  padding: 0.75rem 0.75rem 2rem;
-  /* Cards scrolled up fade under the heading rather than being cut off at it. */
+  overflow-y: auto; scrollbar-width: none;
+  margin: 0 -0.75rem; padding: 0.75rem 0.75rem 2rem;
   -webkit-mask-image: linear-gradient(to bottom, transparent, #000 2rem);
   mask-image: linear-gradient(to bottom, transparent, #000 2rem);
 }
-.tv-dl-section + .tv-dl-section {
-  margin-top: 2.25rem;
-}
+.tv-dl-section + .tv-dl-section { margin-top: 2.25rem; }
 .tv-dl-section-title {
   margin: 0 0 1rem;
-  font-size: 1.35rem;
-  font-weight: 700;
-  letter-spacing: -0.01em;
+  font-size: 1.35rem; font-weight: 700; letter-spacing: -0.01em;
 }
 .tv-dl-active-head {
-  display: flex;
-  align-items: center;
-  gap: 1.25rem;
+  display: flex; align-items: center; gap: 1.25rem;
   margin-bottom: 1rem;
-}
-.tv-dl-active-head .tv-dl-section-title {
-  margin: 0;
+  & .tv-dl-section-title { margin: 0; }
 }
 .tv-dl-bar {
   position: relative;
-  width: 14rem;
-  height: 0.3rem;
+  width: 14rem; height: 0.3rem;
   overflow: hidden;
   border-radius: var(--r-pill);
   background: rgb(255 255 255 / 0.15);
 }
-.tv-dl-bar > span,
-.tv-dl-progress > span {
-  position: absolute;
-  inset: 0;
+.tv-dl-bar > span, .tv-dl-progress > span {
+  position: absolute; inset: 0;
   background: #fff;
-  transform-origin: left;
-  transition: transform 1s linear;
+  transform-origin: left; transition: transform 1s linear;
 }
-.tv-dl-grid {
-  display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
-  gap: 1.75rem 1.5rem;
-}
+.tv-dl-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 1.75rem 1.5rem; }
 .tv-dl-card {
-  display: flex;
-  flex-direction: column;
-  gap: 0.2rem;
+  display: flex; flex-direction: column; gap: 0.2rem;
   min-width: 0;
   padding: 0;
   text-align: left;
   transition: transform var(--dur-base) var(--ease-out);
-}
-.tv-dl-card:focus {
-  outline: none;
-  transform: scale(1.04);
+  &:focus { outline: none; transform: scale(1.04); }
 }
 .tv-dl-card-art {
   position: relative;
@@ -3498,410 +1820,176 @@
   border-radius: var(--tv-radius);
   background: var(--fill-2);
 }
-.tv-dl-card-art img,
-.tv-dl-card-art .still-placeholder {
-  width: 100%;
-  height: 100%;
-  object-fit: cover;
-  border-radius: inherit;
-}
-.tv-dl-card-art::after {
-  content: "";
-  position: absolute;
-  inset: calc(var(--tv-ring-gap) * -1);
-  border-radius: calc(var(--tv-radius) + var(--tv-ring-gap));
-  box-shadow: 0 0 0 var(--tv-ring) #fff;
-  opacity: 0;
-  transition: opacity var(--dur-fast) var(--ease-std);
-  pointer-events: none;
-}
-.tv-dl-card:focus .tv-dl-card-art::after {
-  opacity: 1;
-}
-.tv-dl-card[data-state="paused"] .tv-dl-card-art img,
-.tv-dl-card[data-state="failed"] .tv-dl-card-art img {
-  opacity: 0.45;
-}
 .tv-dl-badge {
-  position: absolute;
-  left: 0.5rem;
-  top: 0.5rem;
+  position: absolute; left: 0.5rem; top: 0.5rem;
   padding: 0.15rem 0.55rem;
   border-radius: var(--r-pill);
   background: rgb(0 0 0 / 0.66);
-  font-size: 0.85rem;
-  font-weight: 650;
+  font-size: 0.85rem; font-weight: 650;
 }
 .tv-dl-watched {
-  position: absolute;
-  right: 0.5rem;
-  top: 0.5rem;
-  display: grid;
-  place-items: center;
-  width: 2rem;
-  height: 2rem;
+  position: absolute; right: 0.5rem; top: 0.5rem;
+  display: grid; place-items: center;
+  width: 2rem; height: 2rem;
   border-radius: var(--r-round, 50%);
   background: rgb(0 0 0 / 0.6);
 }
 .tv-dl-progress {
-  position: absolute;
-  left: 0;
-  right: 0;
-  bottom: 0;
+  position: absolute; inset-inline: 0; bottom: 0;
   height: 0.3rem;
-  overflow: hidden;
-  border-radius: 0 0 var(--tv-radius) var(--tv-radius);
+  overflow: hidden; border-radius: 0 0 var(--tv-radius) var(--tv-radius);
   background: rgb(255 255 255 / 0.25);
 }
-.tv-dl-card-name,
-.tv-dl-card-line {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-.tv-dl-card-name {
-  font-size: 1.1rem;
-  font-weight: 650;
-}
-.tv-dl-card-line {
-  font-size: 0.95rem;
-  color: var(--text-2);
-}
+.tv-dl-card-name { font-size: 1.1rem; font-weight: 650; }
+.tv-dl-card-line { font-size: 0.95rem; color: var(--text-2); }
 .tv-dl-none {
   margin: 4rem 0 0;
-  text-align: center;
-  font-size: 1.25rem;
+  text-align: center; font-size: 1.25rem;
   color: var(--text-3);
 }
-
-/* What's focused, told along the bottom. */
 .tv-dl-detail {
   position: relative;
-  display: flex;
-  flex-direction: column;
-  gap: 0.3rem;
+  display: flex; flex-direction: column; gap: 0.3rem;
   min-height: 7.5rem;
   padding: 1.25rem 0 2rem;
   border-top: 1px solid var(--hairline);
 }
-.tv-dl-detail-kicker {
-  font-size: 1rem;
-  font-weight: 600;
-  color: var(--text-2);
-}
-.tv-dl-detail-title {
-  font-size: 1.5rem;
-  font-weight: 700;
-  letter-spacing: -0.015em;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-.tv-dl-detail-text {
-  margin: 0.2rem 0 0;
-  font-size: 1.05rem;
-  color: var(--text-2);
-}
-
-/* A show: its heading and actions over its art, then its episodes as wide rows. */
+.tv-dl-detail-title { font-size: 1.5rem; font-weight: 700; letter-spacing: -0.015em; }
+.tv-dl-detail-text { margin: 0.2rem 0 0; font-size: 1.05rem; color: var(--text-2); }
 .tv-dl-show {
-  grid-row: 1 / -1;
-  display: grid;
-  grid-template-rows: auto auto minmax(0, 1fr);
+  grid-row: 1 / -1; display: grid; grid-template-rows: auto auto minmax(0, 1fr);
   min-height: 0;
 }
 .tv-dl-show-head {
-  display: flex;
-  flex-direction: column;
-  align-items: flex-start;
-  gap: 0.75rem;
+  display: flex; flex-direction: column; align-items: flex-start; gap: 0.75rem;
   max-width: 60%;
   padding-bottom: 1.75rem;
   text-shadow: 0 1px 12px rgb(0 0 0 / 0.55);
 }
-.tv-dl-show-actions {
-  margin-top: 0.5rem;
-  text-shadow: none;
-}
-.tv-dl-seasons {
-  padding-bottom: 1.25rem;
-}
+.tv-dl-show-actions { margin-top: 0.5rem; text-shadow: none; }
+.tv-dl-seasons { padding-bottom: 1.25rem; }
 .tv-dl-eps {
-  display: flex;
-  flex-direction: column;
-  gap: 0.75rem;
+  display: flex; flex-direction: column; gap: 0.75rem;
   min-height: 0;
-  margin: 0 -0.75rem;
-  padding: 0.75rem 0.75rem 2.5rem;
-  overflow-y: auto;
-  scrollbar-width: none;
+  margin: 0 -0.75rem; padding: 0.75rem 0.75rem 2.5rem;
+  overflow-y: auto; scrollbar-width: none;
   list-style: none;
 }
 .tv-dl-ep {
-  display: flex;
-  align-items: center;
-  gap: 1.5rem;
+  display: flex; align-items: center; gap: 1.5rem;
   width: min(60rem, 100%);
   padding: 0.75rem;
   border-radius: calc(var(--tv-radius) * 1.4);
   background: rgb(20 20 24 / 0.84);
   contain: layout style;
   text-align: left;
-  transition:
-    background-color var(--dur-fast) var(--ease-std),
-    color var(--dur-fast) var(--ease-std),
-    transform var(--dur-base) var(--ease-out);
-}
-.tv-dl-ep:focus {
-  outline: none;
-  background: var(--pill-light);
-  color: var(--text-on-light);
-  transform: scale(1.02);
+  transition: background-color var(--dur-fast) var(--ease-std), color var(--dur-fast) var(--ease-std), transform var(--dur-base) var(--ease-out);
+  &:focus {
+    outline: none;
+    background: var(--pill-light); color: var(--text-on-light);
+    transform: scale(1.02);
+  }
 }
 .tv-dl-ep-still {
   position: relative;
   flex: none;
-  width: 13rem;
-  aspect-ratio: 16 / 9;
+  width: 13rem; aspect-ratio: 16 / 9;
   overflow: hidden;
   border-radius: var(--tv-radius);
   background: var(--fill-2);
-}
-.tv-dl-ep-still img {
-  width: 100%;
-  height: 100%;
-  object-fit: cover;
+  & img { width: 100%; height: 100%; object-fit: cover; }
 }
 .tv-dl-ep-play {
-  position: absolute;
-  inset: 0;
-  display: grid;
-  place-items: center;
-  background: rgb(0 0 0 / 0.35);
-  color: #fff;
-  opacity: 0;
+  position: absolute; inset: 0;
+  display: grid; place-items: center;
+  background: rgb(0 0 0 / 0.35); color: #fff; opacity: 0;
   transition: opacity var(--dur-fast) var(--ease-std);
 }
-.tv-dl-ep:focus .tv-dl-ep-play {
-  opacity: 1;
-}
-.tv-dl-ep[data-watched] .tv-dl-ep-still img {
-  opacity: 0.6;
-}
+.tv-dl-ep:focus .tv-dl-ep-play { opacity: 1; }
+.tv-dl-ep[data-watched] .tv-dl-ep-still img { opacity: 0.6; }
 .tv-dl-ep-text {
-  display: flex;
-  flex-direction: column;
-  gap: 0.2rem;
-  flex: 1;
+  display: flex; flex-direction: column; gap: 0.2rem; flex: 1;
   min-width: 0;
 }
-.tv-dl-ep-code,
-.tv-dl-ep-line {
-  font-size: 0.95rem;
-  font-weight: 600;
-  opacity: 0.7;
-}
-.tv-dl-ep-name {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  font-size: 1.25rem;
-  font-weight: 700;
-}
+.tv-dl-ep-code, .tv-dl-ep-line { font-size: 0.95rem; font-weight: 600; opacity: 0.7; }
+.tv-dl-ep-name { font-size: 1.25rem; font-weight: 700; }
 .tv-dl-ep-watched {
-  display: inline-flex;
-  align-items: center;
-  gap: 0.4rem;
-  flex: none;
+  display: inline-flex; align-items: center; gap: 0.4rem; flex: none;
   padding-right: 0.75rem;
-  font-size: 0.95rem;
-  font-weight: 600;
+  font-size: 0.95rem; font-weight: 600;
   opacity: 0.7;
 }
-
-/* An options panel's delete, armed: one more press does it. */
-.tv-card-menu-item[data-armed],
-.tv-card-menu-item[data-armed]:focus {
-  background: var(--danger, #e5484d);
-  color: #fff;
-}
-@media (prefers-reduced-motion: reduce) {
-  .tv-dl-card:focus,
-  .tv-dl-ep:focus {
-    transform: none;
-  }
-}
-.tv-card-more .tv-card-fallback {
-  font-weight: 650;
-}
-/* A hidden title's page (TvDetail.tsx): said above its actions, which hold Unhide. */
-.tv-detail-hidden {
-  margin: 0;
-  font-size: 1rem;
-  color: var(--text-2);
-}
-
-/* A person's page (TvPerson.tsx): photo, name, facts and biography, then their titles as rails. */
-.tv-person {
-  padding: var(--tv-top) 0 4rem;
-  scroll-padding-top: var(--tv-top);
-}
+.tv-card-more .tv-card-fallback { font-weight: 650; }
+.tv-detail-hidden { margin: 0; font-size: 1rem; color: var(--text-2); }
+.tv-person { padding: var(--tv-top) 0 4rem; scroll-padding-top: var(--tv-top); }
 .tv-person-head {
-  display: flex;
-  gap: 2.5rem;
-  align-items: flex-start;
+  display: flex; gap: 2.5rem; align-items: flex-start;
   padding: 0 var(--tv-gutter) 2rem;
 }
 .tv-person-photo {
-  flex: none;
-  display: grid;
-  place-items: center;
-  width: 13rem;
-  aspect-ratio: 2 / 3;
+  flex: none; display: grid; place-items: center;
+  width: 13rem; aspect-ratio: 2 / 3;
   overflow: hidden;
   border-radius: var(--r-card);
   background: var(--surface-2);
-  font-size: 2rem;
-  font-weight: 700;
+  font-size: 2rem; font-weight: 700;
+  & img { width: 100%; height: 100%; object-fit: cover; }
 }
-.tv-person-photo img {
-  width: 100%;
-  height: 100%;
-  object-fit: cover;
-}
-.tv-person-text {
-  max-width: 56rem;
-  min-width: 0;
-}
-.tv-person-facts {
-  margin: -0.5rem 0 1rem;
-  font-size: 1.25rem;
-  color: var(--text-2);
-}
+.tv-person-text { max-width: 56rem; min-width: 0; }
+.tv-person-facts { margin: -0.5rem 0 1rem; font-size: 1.25rem; color: var(--text-2); }
 .tv-person-bio {
   margin: 0 0 1rem;
-  font-size: 1.25rem;
-  line-height: 1.45;
-  white-space: pre-line;
+  font-size: 1.25rem; line-height: 1.45; white-space: pre-line;
   color: var(--text-2);
 }
-
-/* A title's extras panel (TvExtras.tsx): tiles with the name and kind under them. */
-.tv-extras .tv-rail {
-  margin: 1rem calc(var(--tv-gutter) * -1) 0;
-}
-.tv-extra .tv-card-img {
-  position: absolute;
-  inset: 0;
-}
-.tv-extra-fallback {
-  align-content: center;
-  gap: 0.25rem;
-}
+.tv-extras .tv-rail { margin: 1rem calc(var(--tv-gutter) * -1) 0; }
+.tv-extra-fallback { align-content: center; gap: 0.25rem; }
 .tv-extra-caption {
-  position: absolute;
-  top: calc(100% + 0.75rem);
-  left: 0;
-  right: 0;
-  display: grid;
-  gap: 0.125rem;
+  position: absolute; top: calc(100% + 0.75rem); inset-inline: 0;
+  display: grid; gap: 0.125rem;
 }
-.tv-extra-name {
-  font-size: 1.125rem;
-  font-weight: 650;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
+.tv-extra-name { font-size: 1.125rem; font-weight: 650; }
+.tv-extra-kind { font-size: 1rem; color: var(--text-3); }
+.tv-sources .tv-similar-list { width: auto; margin-inline: calc(var(--tv-gutter) * -1); padding: 0 0 2rem; }
+.tv-similar-list {
+  & .tv-rail + .tv-rail { margin-top: 0.5rem; }
+  & > .tv-empty { margin: 2rem var(--tv-gutter); }
 }
-.tv-extra-kind {
-  font-size: 1rem;
-  color: var(--text-3);
-}
-
-/* More Like This: rails across the whole panel, lined up with its heading (their own gutter is the panel's). */
-.tv-sources .tv-similar-list {
-  width: auto;
-  margin-inline: calc(var(--tv-gutter) * -1);
-  padding: 0 0 2rem;
-}
-.tv-similar-list .tv-rail + .tv-rail {
-  margin-top: 0.5rem;
-}
-.tv-similar-list > .tv-empty {
-  margin: 2rem var(--tv-gutter);
-}
-
-/* More Options (TvDetail.tsx): the card menu, beside its button. */
-.tv-options-menu {
-  width: 24rem;
-}
-
-/* Episode Ratings (TvMore.tsx): desktop's views, at TV's size. */
+.tv-options-menu { width: 24rem; }
 .tv-ratings-body {
   flex: 1;
   min-height: 0;
-  overflow-y: auto;
-  scrollbar-width: none;
+  overflow-y: auto; scrollbar-width: none;
   padding: 0.5rem 0 2rem;
   font-size: 1.1rem;
 }
-.tv-ratings .ratings-views {
-  --body-max: calc(100vh - var(--tv-top) - 16rem);
-  width: min(72rem, 100%);
+.tv-ratings {
+  & .ratings-views {
+    --body-max: calc(100vh - var(--tv-top) - 16rem);
+    width: min(72rem, 100%);
+  }
+  & .ratings-views-bar, & .ratings-timeline-bar { margin-bottom: 1.25rem; }
+  & .segmented-item {
+    --pill-h: 2.4rem;
+    --pill-px: 1.05rem;
+    font-size: 1rem;
+  }
+  & .ratings-axis button { width: 2.8rem; height: 2.4rem; }
+  & .ratings-axis svg { width: 1.2rem; height: 1.2rem; }
+  & .ratings-timeline-trend { font-size: 1rem; }
+  & .episode-ratings[data-variant="tv"] {
+    height: auto;
+    padding: 0;
+    & .episode-ratings-box { max-height: var(--body-max); }
+  }
+  & .ratings-timeline-plot {
+    border-radius: 1rem;
+    &:focus { outline: none; background: rgb(255 255 255 / 0.04); box-shadow: inset 0 0 0 2px rgb(255 255 255 / 0.55); }
+  }
 }
-.tv-ratings .ratings-views-bar,
-.tv-ratings .ratings-timeline-bar {
-  margin-bottom: 1.25rem;
-}
-/* The chart's switches at TV's size (they're drawn for a pointer). */
-.tv-ratings .segmented-item {
-  --pill-h: 2.4rem;
-  --pill-px: 1.05rem;
-  font-size: 1rem;
-}
-.tv-ratings .ratings-axis button {
-  width: 2.8rem;
-  height: 2.4rem;
-}
-.tv-ratings .ratings-axis svg {
-  width: 1.2rem;
-  height: 1.2rem;
-}
-.tv-ratings .ratings-timeline-trend {
-  font-size: 1rem;
-}
-/* The grid inside the views: no page padding of its own; it scrolls in the views' frame. */
-.tv-ratings .episode-ratings[data-variant="tv"] {
-  height: auto;
-  padding: 0;
-}
-.tv-ratings .episode-ratings[data-variant="tv"] .episode-ratings-box {
-  max-height: var(--body-max);
-}
-.tv-ratings .ratings-timeline-plot {
-  border-radius: 1rem;
-}
-/* One stop for the whole chart: a soft wash and edge (the frame clips an outline); the point picked is named. */
-.tv-ratings .ratings-timeline-plot:focus {
-  outline: none;
-  background: rgb(255 255 255 / 0.04);
-  box-shadow: inset 0 0 0 2px rgb(255 255 255 / 0.55);
-}
-
-/* An anime's own details (TvAnimeDetails.tsx), under the title's. */
-.tv-ad {
-  display: grid;
-  gap: 2rem;
-  padding: 1rem 0 2rem;
-}
-.tv-ad-pending {
-  min-height: 12rem;
-}
-.tv-ad-ranks {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 0.6rem;
-}
+.tv-ad { display: grid; gap: 2rem; padding: 1rem 0 2rem; }
+.tv-ad-pending { min-height: 12rem; }
+.tv-ad-ranks { display: flex; flex-wrap: wrap; gap: 0.6rem; }
 .tv-ad-rank {
   padding: 0.35rem 0.85rem;
   border-radius: 999px;
@@ -3909,32 +1997,22 @@
   font-size: 0.95rem;
   color: var(--text-2);
 }
-.tv-ad-rank strong {
-  color: var(--text);
-}
-.tv-ad-section .details-label {
-  margin-bottom: 0.85rem;
-}
+.tv-ad-rank strong, .tv .segmented-item:focus { color: var(--text); }
+.tv-ad-section .details-label { margin-bottom: 0.85rem; }
 .tv-ad-cast {
-  display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(26rem, 1fr));
-  gap: 0.75rem 1.5rem;
-  margin: 0;
-  padding: 0;
+  display: grid; grid-template-columns: repeat(auto-fill, minmax(26rem, 1fr)); gap: 0.75rem 1.5rem;
+  margin: 0; padding: 0;
   list-style: none;
 }
 .tv-ad-pair {
-  display: flex;
-  align-items: center;
-  gap: 0.9rem;
+  display: flex; align-items: center; gap: 0.9rem;
   padding: 0.6rem;
   border-radius: 1rem;
   background: var(--fill-1);
 }
 .tv-ad-photo {
   flex: none;
-  width: 3.6rem;
-  height: 3.6rem;
+  width: 3.6rem; height: 3.6rem;
   border-radius: 50%;
   object-fit: cover;
   background: var(--surface-2);
@@ -3942,61 +2020,42 @@
 .tv-ad-text {
   flex: 1;
   min-width: 0;
-  display: grid;
-  gap: 0.15rem;
-}
-.tv-ad-text strong,
-.tv-ad-text span {
-  overflow: hidden;
-  white-space: nowrap;
-  text-overflow: ellipsis;
-}
-.tv-ad-text strong {
-  font-size: 1.05rem;
-  font-weight: 650;
-}
-.tv-ad-text span {
-  font-size: 0.95rem;
-  color: var(--text-2);
+  display: grid; gap: 0.15rem;
+  & strong, & span { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+  & strong { font-size: 1.05rem; font-weight: 650; }
+  & span { font-size: 0.95rem; color: var(--text-2); }
 }
 .tv-ad-facts {
-  display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(16rem, 1fr));
-  gap: 1rem 2rem;
+  display: grid; grid-template-columns: repeat(auto-fill, minmax(16rem, 1fr)); gap: 1rem 2rem;
   margin: 0;
-}
-.tv-ad-facts dd {
-  margin: 0.25rem 0 0;
-  font-size: 1.1rem;
+  & dd { margin: 0.25rem 0 0; font-size: 1.1rem; }
 }
 .tv-ad-tags {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 0.5rem;
-  margin: 0;
-  padding: 0;
+  display: flex; flex-wrap: wrap; gap: 0.5rem;
+  margin: 0; padding: 0;
   list-style: none;
 }
 .tv-ad-tag {
-  display: inline-flex;
-  align-items: center;
-  gap: 0.5rem;
+  display: inline-flex; align-items: center; gap: 0.5rem;
   padding: 0.4rem 0.9rem;
   border-radius: 999px;
   background: var(--fill-1);
   font-size: 0.95rem;
 }
-.tv-ad-tag span {
-  color: var(--text-3);
-}
-
-/* A segmented control's focused choice: lit, its ring inside (the control's track clips anything outside it). */
-.tv .segmented-item:focus {
-  color: var(--text);
-}
-
-/* The Friends panel's rows fill the panel: focus lights the row without growing it past the list's edges. */
-.tv .tv-friends-list .tv-friend:focus {
-  outline: none;
-  transform: none;
+.tv .tv-friends-list .tv-friend:focus { outline: none; transform: none; }
+@media (prefers-reduced-motion: reduce) {
+  .tv-main, .tv-menu, .tv-card-menu, :root[data-tv="true"] .menu { animation-name: fade-in; }
+  .tv-menu-layer[data-leaving] .tv-menu, .tv-card-menu-layer[data-leaving] .tv-card-menu, .tv-panel-slot[data-leaving] .tv-panel {
+    animation-name: tv-fade-out;
+  }
+  .tv-card:is(:focus, [data-menu-open]), .tv-card:focus:active,
+  .tv-rail-track:focus-within > .tv-card, .tv-rail[data-menu-rail] .tv-rail-track > .tv-card,
+  .tv-rail-track .tv-card:is(:focus, [data-menu-open]) ~ .tv-card,
+  .tv .person-open:focus .person-photo,
+  .tv-pill:focus, .tv-key:focus, .tv-nav-tab:focus, .tv-episode-sources:focus, .tv-playlist-rename:focus {
+    transform: none;
+  }
+  .tv-stage-info, .tv-stage-info[data-art="ready"], .tv-detail-body, .tv-caret { animation: none; }
+  .tv-cal-item:focus, .tv-dl-card:focus, .tv-dl-ep:focus { transform: none; }
+  .tv-week { animation: fade-in var(--dur-base) var(--ease-out); }
 }

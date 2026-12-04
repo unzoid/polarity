@@ -1,12 +1,3 @@
-/* Chips and badges (components/ui/Chip.tsx, docs/ui-components.md U15).
-   Moved here from base, detail, sheet, player and anime.css in that order;
-   chip.css is imported right after button.css. No rule in the files in
-   between matches these elements, so the cascade is unchanged. Screens keep
-   their layout and size tweaks (.search-suggest, .srcf-popover,
-   .sub-settings, .srcf-active, .tv). */
-
-/* The page's small pills (the cast's Show button, AnimeDetail): a genre to
-   browse by, Anime's nav strip, the search suggestions. */
 .genre-chip {
   --pill-h: 32px;
   --pill-px: 0.6875rem;
@@ -16,47 +7,18 @@
   --pill-opt: calc(var(--pill) * var(--pill-curve));
   --pill-text-pad: calc(var(--pill-px) + var(--pill-opt));
   --pill-icon-pad: calc((var(--pill-h) - var(--pill-icon)) / 2 - var(--pill-b));
-  flex: none;
-  display: inline-flex;
-  align-items: center;
-  gap: 0.375rem;
+  flex: none; display: inline-flex; align-items: center; gap: 0.375rem;
   height: var(--pill-h);
   padding: 0 var(--pill-text-pad);
-  border: var(--pill-b) solid rgb(var(--ink) / 0.1);
-  border-radius: var(--pill);
-  background: var(--fill-2);
-  color: var(--text-2);
-  font-size: var(--fs-sm);
-  font-weight: 600;
-  white-space: nowrap;
-  transition:
-    background-color 140ms var(--ease-out),
-    border-color 140ms var(--ease-out),
-    color 140ms var(--ease-out),
-    transform var(--dur-press) var(--ease-out);
+  border: var(--pill-b) solid rgb(var(--ink) / 0.1); border-radius: var(--pill);
+  background: var(--fill-2); color: var(--text-2);
+  font-size: var(--fs-sm); font-weight: 600; white-space: nowrap;
+  transition: background-color 140ms var(--ease-out), border-color 140ms var(--ease-out), color 140ms var(--ease-out), transform var(--dur-press) var(--ease-out);
+  &[data-edge-start="icon"] { padding-inline-start: var(--pill-icon-pad); }
+  &[data-edge-end="icon"] { padding-inline-end: var(--pill-icon-pad); }
 }
-.genre-chip[data-edge-start="icon"] {
-  padding-inline-start: var(--pill-icon-pad);
-}
-.genre-chip[data-edge-end="icon"] {
-  padding-inline-end: var(--pill-icon-pad);
-}
-.genre-chip:active {
-  transform: scale(0.96);
-}
-.genre-chip[aria-pressed="true"] {
-  background: var(--text);
-  border-color: transparent;
-  color: var(--text-on-light);
-}
-@media (hover: hover) and (pointer: fine) {
-  .genre-chip:not([aria-pressed="true"]):hover {
-    background: var(--fill-3);
-    border-color: rgb(var(--ink) / 0.18);
-    color: var(--text);
-  }
-}
-/* Links out: crisp matte pills; only the site's logo carries its colour, softened. */
+.genre-chip:active, .srcf-tag.toggle-chip:active { transform: scale(0.96); }
+.genre-chip[aria-pressed="true"] { background: var(--text); border-color: transparent; color: var(--text-on-light); }
 .details-link {
   --site: rgb(var(--ink-text));
   --pill-h: 2rem;
@@ -67,54 +29,22 @@
   --pill-opt: calc(var(--pill) * var(--pill-curve));
   --pill-text-pad: calc(var(--pill-px) + var(--pill-opt));
   --pill-icon-pad: calc((var(--pill-h) - var(--pill-icon)) / 2 - var(--pill-b));
-  display: inline-flex;
-  align-items: center;
-  gap: 0.4375rem;
+  display: inline-flex; align-items: center; gap: 0.4375rem;
   height: var(--pill-h);
   padding: 0 var(--pill-text-pad);
-  border: var(--pill-b) solid var(--fill-3);
-  border-radius: var(--pill);
-  background: color-mix(in srgb, var(--site) 6%, var(--tone-2));
-  color: var(--text);
-  font-size: var(--fs-sm);
-  font-weight: 600;
-  white-space: nowrap;
-  transition:
-    background-color var(--dur-fast) var(--ease-std),
-    transform var(--dur-press) var(--ease-out);
-}
-.details-link[data-edge-start="icon"] {
-  padding-inline-start: var(--pill-icon-pad);
-}
-.details-link[data-edge-end="icon"] {
-  padding-inline-end: calc((var(--pill-h) - 13px) / 2 - var(--pill-b));
-}
-.details-link svg {
-  flex: none;
-  color: color-mix(in srgb, var(--site) 70%, rgb(var(--ink-text)));
-}
-.details-link .details-link-out {
-  color: var(--text-3);
-}
-.details-link[data-site="imdb"] {
-  --site: var(--brand-imdb);
-}
-.details-link[data-site="rt"] {
-  --site: var(--brand-rt);
-}
-.details-link[data-site="letterboxd"] {
-  --site: var(--brand-letterboxd);
-}
-.details-link[data-site="trakt"] {
-  --site: #c53be0;
-}
-.details-link[data-site="tmdb"] {
-  --site: #01b4e4;
-}
-@media (hover: hover) and (pointer: fine) {
-  .details-link:hover {
-    background: color-mix(in srgb, var(--site) 9%, rgb(var(--ink) / 0.09));
-  }
+  border: var(--pill-b) solid var(--fill-3); border-radius: var(--pill);
+  background: color-mix(in srgb, var(--site) 6%, var(--tone-2)); color: var(--text);
+  font-size: var(--fs-sm); font-weight: 600; white-space: nowrap;
+  transition: background-color var(--dur-fast) var(--ease-std), transform var(--dur-press) var(--ease-out);
+  &[data-edge-start="icon"] { padding-inline-start: var(--pill-icon-pad); }
+  &[data-edge-end="icon"] { padding-inline-end: calc((var(--pill-h) - 13px) / 2 - var(--pill-b)); }
+  & svg { flex: none; color: color-mix(in srgb, var(--site) 70%, rgb(var(--ink-text))); }
+  & .details-link-out { color: var(--text-3); }
+  &[data-site="imdb"] { --site: var(--brand-imdb); }
+  &[data-site="rt"] { --site: var(--brand-rt); }
+  &[data-site="letterboxd"] { --site: var(--brand-letterboxd); }
+  &[data-site="trakt"] { --site: #c53be0; }
+  &[data-site="tmdb"] { --site: #01b4e4; }
 }
 .srcf-tag {
   --pill-h: 28px;
@@ -124,109 +54,52 @@
   --pill-opt: calc(var(--pill) * var(--pill-curve));
   --pill-text-pad: calc(var(--pill-px) + var(--pill-opt));
   --pill-icon-pad: calc((var(--pill-h) - var(--pill-icon)) / 2);
-  display: inline-flex;
-  align-items: center;
-  gap: 0.375rem;
+  display: inline-flex; align-items: center; gap: 0.375rem;
   height: var(--pill-h);
   padding: 0 var(--pill-text-pad);
   border-radius: var(--pill);
-  font-size: var(--fs-xs);
-  font-weight: 650;
-  white-space: nowrap;
-  color: var(--text-2);
-  background: rgb(var(--ink) / 0.08);
+  font-size: var(--fs-xs); font-weight: 650; white-space: nowrap;
+  color: var(--text-2); background: rgb(var(--ink) / 0.08);
   box-shadow: inset 0 0 0 1px var(--fill-2);
-  transition:
-    background-color var(--dur-fast) var(--ease-std),
-    color var(--dur-fast) var(--ease-std);
-}
-.srcf-tag[data-edge-start="icon"] {
-  padding-inline-start: var(--pill-icon-pad);
-}
-.srcf-tag[data-edge-end="icon"] {
-  padding-inline-end: var(--pill-icon-pad);
-}
-/* On: crisp solid accent pill. */
-.srcf-tag[aria-pressed="true"] {
-  background: var(--accent);
-  color: var(--accent-fg, #fff);
-  box-shadow: none;
-}
-@media (hover: hover) and (pointer: fine) {
-  .srcf-tag:not([aria-pressed="true"]):hover {
-    background: var(--fill-4);
-    color: var(--text);
+  transition: background-color var(--dur-fast) var(--ease-std), color var(--dur-fast) var(--ease-std);
+  &[data-edge-start="icon"] { padding-inline-start: var(--pill-icon-pad); }
+  &[data-edge-end="icon"] { padding-inline-end: var(--pill-icon-pad); }
+  &[aria-pressed="true"] { background: var(--accent); color: var(--accent-fg, #fff); box-shadow: none; }
+  &.toggle-chip {
+    position: relative;
+    isolation: isolate;
+    gap: 0;
+    transition: transform var(--dur-press) var(--ease-out), color 200ms var(--ease-out), padding-inline-start 150ms var(--ease-out);
+    &[aria-pressed="true"] {
+      padding-inline-start: var(--pill-icon-pad);
+      background: rgb(var(--ink) / 0.08);
+      box-shadow: inset 0 0 0 1px var(--fill-2);
+      transition-duration: var(--dur-press), 200ms, var(--dur-base);
+    }
   }
-}
-/* --- Toggle chip (ToggleChip in Chip.tsx). On: the accent fill grows in under the
-       label (opacity + a slight scale, from a ::before so the gradient can
-       fade at all) and a check slides open in front of it (a 0fr → 1fr grid
-       column, so the label moves over smoothly). Off is quicker than on.
-       Press gives a little, as every button does. */
-.srcf-tag.toggle-chip {
-  position: relative;
-  isolation: isolate;
-  gap: 0;
-  transition:
-    transform var(--dur-press) var(--ease-out),
-    color 200ms var(--ease-out),
-    padding-inline-start 150ms var(--ease-out);
-}
-.srcf-tag.toggle-chip[aria-pressed="true"] {
-  padding-inline-start: var(--pill-icon-pad);
-  background: rgb(var(--ink) / 0.08);
-  box-shadow: inset 0 0 0 1px var(--fill-2);
-  transition-duration: var(--dur-press), 200ms, var(--dur-base);
-}
-.srcf-tag.toggle-chip:active {
-  transform: scale(0.96);
 }
 .toggle-chip::before {
   content: "";
-  position: absolute;
-  inset: 0;
-  z-index: -1;
+  position: absolute; inset: 0; z-index: -1;
   border-radius: inherit;
   background: var(--accent);
   box-shadow: none;
   opacity: 0;
-  transform: scale(0.9);
-  transition:
-    opacity 150ms var(--ease-out),
-    transform 150ms var(--ease-out);
+  transform: scale(0.9); transition: opacity 150ms var(--ease-out), transform 150ms var(--ease-out);
 }
-.toggle-chip[aria-pressed="true"]::before {
-  opacity: 1;
-  transform: none;
-  transition-duration: var(--dur-base);
-}
+.toggle-chip[aria-pressed="true"]::before { opacity: 1; transform: none; transition-duration: var(--dur-base); }
+.toggle-chip-check { display: grid; grid-template-columns: 0fr; transition: grid-template-columns 150ms var(--ease-out); }
+.toggle-chip[aria-pressed="true"] .toggle-chip-check { grid-template-columns: 1fr; transition-duration: var(--dur-base); }
+.tv .toggle-chip-check { transition: none; }
 .toggle-chip-check {
-  display: grid;
-  grid-template-columns: 0fr;
-  transition: grid-template-columns 150ms var(--ease-out);
-}
-.toggle-chip[aria-pressed="true"] .toggle-chip-check {
-  grid-template-columns: 1fr;
-  transition-duration: var(--dur-base);
-}
-/* On TV the remote toggles it: the check is there at once, and a row of chips
-   doesn't reflow over 150 ms (it animates a grid track, which is layout). */
-.tv .toggle-chip-check {
-  transition: none;
-}
-.toggle-chip-check > span {
-  display: flex;
-  min-width: 0;
-  overflow: hidden;
-}
-.toggle-chip-check svg {
-  flex: none;
-  margin-right: 0.375rem;
-  opacity: 0;
-  transform: scale(0.6);
-  transition:
-    opacity 120ms var(--ease-out),
-    transform 150ms var(--ease-out);
+  & > span { display: flex; min-width: 0; overflow: hidden; }
+  & svg {
+    flex: none;
+    margin-right: 0.375rem;
+    opacity: 0;
+    transform: scale(0.6);
+    transition: opacity 120ms var(--ease-out), transform 150ms var(--ease-out);
+  }
 }
 .toggle-chip[aria-pressed="true"] .toggle-chip-check svg {
   opacity: 1;
@@ -235,12 +108,9 @@
   transition-delay: 40ms;
 }
 @media (prefers-reduced-motion: reduce) {
-  :root:not([data-reduce-motion="off"]) :is(.toggle-chip::before, .toggle-chip-check svg) {
-    transform: none !important;
-    filter: none !important;
-  }
-  :root:not([data-reduce-motion="off"]) :is(.toggle-chip-check, .toggle-chip[aria-pressed="true"] .toggle-chip-check) {
-    transition: none;
+  :root:not([data-reduce-motion="off"]) {
+    & :is(.toggle-chip::before, .toggle-chip-check svg) { transform: none !important; }
+    & :is(.toggle-chip-check, .toggle-chip[aria-pressed="true"] .toggle-chip-check) { transition: none; }
   }
 }
 .source-chip {
@@ -251,39 +121,21 @@
   height: var(--pill-h);
   padding: 0 calc(var(--pill-px) + var(--pill-opt));
   border-radius: var(--pill);
-  font-size: var(--fs-sm);
-  font-weight: 600;
-  white-space: nowrap;
-  color: var(--text-2);
-  background: rgb(var(--ink) / 0.08);
-  transition:
-    background-color var(--dur-fast) var(--ease-std),
-    color var(--dur-fast) var(--ease-std),
-    transform var(--dur-press) var(--ease-out);
-}
-.source-chip[aria-pressed="true"] {
-  background: var(--pill-light);
-  color: var(--text-on-light);
-}
-@media (hover: hover) and (pointer: fine) {
-  .source-chip:not([aria-pressed="true"]):hover {
-    background: var(--fill-4);
-    color: var(--text);
-  }
+  font-size: var(--fs-sm); font-weight: 600; white-space: nowrap;
+  color: var(--text-2); background: rgb(var(--ink) / 0.08);
+  transition: background-color var(--dur-fast) var(--ease-std), color var(--dur-fast) var(--ease-std), transform var(--dur-press) var(--ease-out);
+  &[aria-pressed="true"] { background: var(--pill-light); color: var(--text-on-light); }
 }
 .anime-ranking {
   --pill-py: 0.375rem;
   --pill-px: 0.625rem;
   --pill: calc(var(--pill-py) + 1px + 0.5lh);
   padding: var(--pill-py) calc(var(--pill-px) + var(--pill) * var(--pill-curve));
-  border: 1px solid var(--hairline);
-  border-radius: var(--pill);
+  border: 1px solid var(--hairline); border-radius: var(--pill);
   background: var(--fill-1);
   font-size: var(--fs-sm);
   color: var(--text-2);
-}
-.anime-ranking strong {
-  color: var(--text);
+  & strong { color: var(--text); }
 }
 .anime-tag {
   --pill-py: 0.3rem;
@@ -292,18 +144,15 @@
   padding: var(--pill-py) calc(var(--pill-px) + var(--pill) * var(--pill-curve));
   border-radius: var(--pill);
   background: var(--fill-2);
-  font-size: var(--fs-sm);
-  font-weight: 550;
+  font-size: var(--fs-sm); font-weight: 550;
+  & span { margin-left: 0.25rem; color: var(--text-3); }
+  &[data-spoiler="true"] { background: rgb(239 68 68 / 0.12); color: #fca5a5; }
 }
-.anime-tag span {
-  margin-left: 0.25rem;
-  color: var(--text-3);
-}
-.anime-tag[data-spoiler="true"] {
-  background: rgb(239 68 68 / 0.12);
-  color: #fca5a5;
-}
-:root[data-scheme="light"] .anime-tag[data-spoiler="true"] {
-  background: rgb(220 38 38 / 0.1);
-  color: #b91c1c;
+:root[data-scheme="light"] .anime-tag[data-spoiler="true"] { background: rgb(220 38 38 / 0.1); color: #b91c1c; }
+@media (hover: hover) and (pointer: fine) {
+  .srcf-tag:not([aria-pressed="true"]):hover, .source-chip:not([aria-pressed="true"]):hover {
+    background: var(--fill-4); color: var(--text);
+  }
+  .genre-chip:not([aria-pressed="true"]):hover { background: var(--fill-3); border-color: rgb(var(--ink) / 0.18); color: var(--text); }
+  .details-link:hover { background: color-mix(in srgb, var(--site) 9%, rgb(var(--ink) / 0.09)); }
 }

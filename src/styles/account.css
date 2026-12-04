@@ -1,585 +1,309 @@
-/*
- * Account screens: sign in / sign up, "Who's watching?", profile editor, and
- * the avatar used everywhere (navbar, settings).
- */
-
 /* --- Avatar */
 .avatar {
-  display: grid;
-  place-items: center;
+  display: grid; place-items: center;
   aspect-ratio: 1;
   border-radius: 14%;
   background: linear-gradient(160deg, var(--avatar-from), var(--avatar-to));
   box-shadow: inset 0 0 0 1px rgb(var(--ink) / 0.12);
   overflow: hidden;
-}
-.avatar img {
-  width: 100%;
-  height: 100%;
-  user-select: none;
+  & img { width: 100%; height: 100%; user-select: none; }
 }
 
 /* --- Shell */
 .account-shell {
-  position: fixed;
-  inset: 0;
-  display: flex;
-  flex-direction: column;
+  position: fixed; inset: 0;
+  display: flex; flex-direction: column;
   background: var(--bg);
   overflow: hidden;
   animation: fade-in var(--dur-slow) var(--ease-out);
 }
-/* The accent glow behind fluted glass (components/FlutedGlow.tsx). The gradient is the same glow without
-   the glass: it shows until WebGL has drawn, and stays where WebGL isn't available. */
 .account-glow {
-  position: absolute;
-  inset: 0;
+  position: absolute; inset: 0;
   pointer-events: none;
-  /* Carries the page colour too, so the shell can fade away as a whole over the app (data-leaving). */
   background-color: var(--bg);
-  background-image:
-    radial-gradient(95% 85% at 88% -6%, color-mix(in srgb, var(--accent) 38%, transparent), transparent 68%),
-    radial-gradient(55% 45% at 78% 12%, color-mix(in srgb, var(--accent-hi) 15%, transparent), transparent 60%),
-    radial-gradient(85% 65% at 14% 118%, color-mix(in srgb, var(--accent) 12%, transparent), transparent 72%);
+  background-image: radial-gradient(95% 85% at 88% -6%, color-mix(in srgb, var(--accent) 38%, transparent), transparent 68%), radial-gradient(55% 45% at 78% 12%, color-mix(in srgb, var(--accent-hi) 15%, transparent), transparent 60%), radial-gradient(85% 65% at 14% 118%, color-mix(in srgb, var(--accent) 12%, transparent), transparent 72%);
 }
 :root[data-scheme="light"] .account-glow {
-  background-image:
-    radial-gradient(95% 85% at 88% -6%, color-mix(in srgb, var(--accent) 24%, transparent), transparent 68%),
-    radial-gradient(55% 45% at 78% 12%, color-mix(in srgb, var(--accent) 10%, transparent), transparent 60%),
-    radial-gradient(85% 65% at 14% 118%, color-mix(in srgb, var(--accent) 8%, transparent), transparent 72%);
+  background-image: radial-gradient(95% 85% at 88% -6%, color-mix(in srgb, var(--accent) 24%, transparent), transparent 68%), radial-gradient(55% 45% at 78% 12%, color-mix(in srgb, var(--accent) 10%, transparent), transparent 60%), radial-gradient(85% 65% at 14% 118%, color-mix(in srgb, var(--accent) 8%, transparent), transparent 72%);
 }
 .account-glow canvas {
   display: block;
-  width: 100%;
-  height: 100%;
+  width: 100%; height: 100%;
   opacity: 0;
   transition: opacity 600ms var(--ease-out);
-}
-.account-glow canvas[data-ready] {
-  opacity: 1;
-}
-@media (prefers-reduced-motion: reduce) {
-  .account-glow canvas {
-    transition: none;
-  }
+  &[data-ready] { opacity: 1; }
 }
 .account-bar {
-  position: relative;
-  z-index: 1;
-  display: flex;
-  align-items: center;
-  gap: 1rem;
-  height: var(--nav-h);
-  /* The bar's height counts the status bar on a phone (--nav-h): its wordmark and Sign Out sit under it, not
-     centred across it. */
-  box-sizing: border-box;
+  position: relative; z-index: 1;
+  display: flex; align-items: center; gap: 1rem;
+  height: var(--nav-h); box-sizing: border-box;
   padding: var(--safe-top) max(0.75rem, var(--safe-right)) 0 max(var(--gutter), var(--safe-left));
 }
 .account-brand {
-  display: flex;
-  align-items: center;
-  gap: 0.625rem;
-  font-size: 1.375rem;
-  font-weight: 700;
-  letter-spacing: -0.02em;
+  display: flex; align-items: center; gap: 0.625rem;
+  font-size: 1.375rem; font-weight: 700; letter-spacing: -0.02em;
 }
 .account-bar-link {
   --pill-py: 0.5rem;
   --pill-px: 0.7rem;
   --pill: calc(var(--pill-py) + 0.5lh);
-  margin-left: auto;
-  padding: var(--pill-py) calc(var(--pill-px) + var(--pill) * var(--pill-curve));
+  margin-left: auto; padding: var(--pill-py) calc(var(--pill-px) + var(--pill) * var(--pill-curve));
   border-radius: var(--pill);
-  font-size: var(--fs-md);
-  font-weight: 600;
+  font-size: var(--fs-md); font-weight: 600;
   color: var(--text-2);
   transition: color var(--dur-fast) var(--ease-std), background-color var(--dur-fast) var(--ease-std);
 }
 @media (hover: hover) and (pointer: fine) {
-  .account-bar-link:hover {
-    color: var(--text);
-    background: rgb(var(--ink) / 0.08);
-  }
+  .account-bar-link:hover { color: var(--text); background: rgb(var(--ink) / 0.08); }
 }
-.account-bar-link + .window-controls {
-  margin-left: 0;
-}
+.account-bar-link + .window-controls { margin-left: 0; }
 .account-bar .window-controls {
   align-self: center;
   margin-right: 0.75rem;
-}
-.account-bar .window-controls button {
-  width: 40px;
-  height: 36px;
-  border-radius: 10px;
+  & button { width: 40px; height: 36px; border-radius: 10px; }
 }
 .account-main {
-  position: relative;
-  z-index: 1;
+  position: relative; z-index: 1;
   flex: 1;
   overflow-y: auto;
-  display: grid;
-  place-items: center;
+  display: grid; place-items: center;
   padding: 2rem var(--gutter) 4rem;
 }
-
-/* --- Sign in (the plain shell) is styles/signin.css. What follows is shared with the profile screens and the
-       device sign-in step. */
 .auth-title {
   margin: 0 0 1.5rem;
-  font-size: 1.1875rem;
-  font-weight: 600;
-  letter-spacing: -0.01em;
-  line-height: 1.3;
+  font-size: 1.1875rem; font-weight: 600; letter-spacing: -0.01em; line-height: 1.3;
   color: var(--text);
 }
 .auth-sub {
   margin: -0.875rem 0 2rem;
-  font-size: var(--fs-md);
-  line-height: 1.5;
+  font-size: var(--fs-md); line-height: 1.5;
   color: var(--text-2);
+  & strong { font-weight: 500; color: var(--text); }
 }
-.auth-sub strong {
-  font-weight: 500;
-  color: var(--text);
-}
-/* The code another device enters (#133): large enough to read across a room. */
 .auth-device-code {
-  display: grid;
-  place-items: center;
+  display: grid; place-items: center;
   margin: 0 0 1rem;
-  font-size: calc(var(--fs-lg) * 2);
-  font-weight: 600;
-  font-variant-numeric: tabular-nums;
-  letter-spacing: 0.12em;
+  font-size: calc(var(--fs-lg) * 2); font-weight: 600; font-variant-numeric: tabular-nums; letter-spacing: 0.12em;
   color: var(--text);
   min-height: calc(var(--fs-lg) * 2.6);
+  &[data-state="signing-in"], &[data-state="loading"] {
+    font-size: var(--fs-lg); font-weight: 500; letter-spacing: normal;
+    color: var(--text-2);
+  }
+  & + .auth-fine { margin-top: 0; }
 }
-.auth-device-code[data-state="signing-in"],
-.auth-device-code[data-state="loading"] {
-  font-size: var(--fs-lg);
-  font-weight: 500;
-  letter-spacing: normal;
-  color: var(--text-2);
-}
-.auth-device-code + .auth-fine {
-  margin-top: 0;
-}
-/* The same code as a QR code (TvSignInQr): black on white in every theme, its quiet zone drawn in. On a TV,
-   big enough for a phone to read from the couch while the rest still fits on the screen. */
-.auth-device-qr {
-  margin: 1.25rem 0 0;
-}
-.auth-device-qr svg,
-.auth-device-qr-skeleton {
+.auth-device-qr { margin: 1.25rem 0 0; }
+.auth-device-qr svg, .auth-device-qr-skeleton {
   display: block;
   width: 10rem;
   margin: 0 auto;
   border-radius: 0.5rem;
 }
-.auth-device-qr svg {
-  height: auto;
-  box-shadow:
-    0 0 0 1px rgb(var(--ink) / 0.1),
-    0 8px 24px -8px var(--shadow-deep);
-}
-.auth-device-qr-skeleton {
-  aspect-ratio: 1;
-}
-:root[data-tv="true"] .auth-device-qr :is(svg, .auth-device-qr-skeleton) {
-  width: min(13rem, 30vh);
-}
-.auth-device-qr .auth-fine {
-  margin-top: 0.75rem;
-}
+.auth-device-qr svg { height: auto; box-shadow: 0 0 0 1px rgb(var(--ink) / 0.1), 0 8px 24px -8px var(--shadow-deep); }
+.auth-device-qr-skeleton { aspect-ratio: 1; }
+:root[data-tv="true"] .auth-device-qr :is(svg, .auth-device-qr-skeleton) { width: min(13rem, 30vh); }
+.auth-device-qr .auth-fine { margin-top: 0.75rem; }
 .auth-link {
   margin-top: 1.25rem;
-  font-size: var(--fs-sm);
-  font-weight: 500;
+  font-size: var(--fs-sm); font-weight: 500;
   color: rgb(var(--ink-text) / 0.85);
   transition: color 150ms var(--ease-std);
-}
-.auth-link + .auth-link {
-  margin-top: 0.75rem;
+  & + .auth-link { margin-top: 0.75rem; }
 }
 @media (hover: hover) and (pointer: fine) {
-  .auth-link:not(:disabled):hover {
-    color: var(--text);
-  }
+  .auth-link:not(:disabled):hover { color: var(--text); }
 }
-.auth-link:disabled {
-  opacity: 0.5;
-}
+.auth-link:disabled { opacity: 0.5; }
 .auth-fine {
   margin: 2.75rem 0 0;
-  font-size: var(--fs-md);
-  line-height: 1.45;
+  font-size: var(--fs-md); line-height: 1.45;
   color: var(--text-2);
 }
 .auth-error {
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  gap: 0.25rem;
+  display: flex; flex-direction: column; align-items: center; gap: 0.25rem;
   margin-top: 0.875rem;
-  font-size: var(--fs-sm);
-  line-height: 1.45;
+  font-size: var(--fs-sm); line-height: 1.45;
   color: var(--danger);
   animation: auth-in var(--dur-slow) var(--ease-out) both;
+  & .auth-link { margin-top: 0; }
 }
-.auth-error .auth-link {
-  margin-top: 0;
-}
-/* The CAPTCHA the server asked for (Captcha.tsx): Turnstile's widget, centred. */
 .auth-captcha {
-  display: flex;
-  flex-direction: column;
-  align-items: center;
+  display: flex; flex-direction: column; align-items: center;
   min-height: 65px;
   margin-top: 0.875rem;
 }
 @keyframes auth-in {
-  from {
-    opacity: 0;
-    transform: translateY(4px);
-  }
+  from { opacity: 0; transform: translateY(4px); }
 }
-@media (prefers-reduced-motion: reduce) {
-  .auth-error {
-    animation-name: fade-in;
-  }
-}
-/* Profile set-up and editor forms (.onboard, .onboard-group). */
 @keyframes auth-form-in {
-  from {
-    opacity: 0;
-    transform: translateY(8px);
-  }
+  from { opacity: 0; transform: translateY(8px); }
 }
 @keyframes auth-step-in {
-  from {
-    opacity: 0;
-    transform: translateY(6px);
+  from { opacity: 0; transform: translateY(6px); }
+}
+.account-shell:not([data-plain]) {
+  & .auth-title {
+    font-size: 1.875rem; font-weight: 700; letter-spacing: -0.025em; line-height: 1.15;
+    animation: none;
   }
-}
-/* The other account screens (profile set-up, profile editor) keep the
-   roomier form style; these rules are theirs. */
-.account-shell:not([data-plain]) .auth-title {
-  font-size: 1.875rem;
-  font-weight: 700;
-  letter-spacing: -0.025em;
-  line-height: 1.15;
-  animation: none;
-}
-.account-shell:not([data-plain]) .auth-sub {
-  margin-top: -0.375rem;
-  margin-bottom: 0.5rem;
-  color: var(--text-2);
-  font-size: var(--fs-lg);
-  line-height: 1.45;
-  animation: none;
-}
-.account-shell:not([data-plain]) .auth-sub strong {
-  color: var(--text);
-  font-weight: 600;
+  & .auth-sub {
+    margin-block: -0.375rem 0.5rem;
+    color: var(--text-2);
+    font-size: var(--fs-lg); line-height: 1.45;
+    animation: none;
+    & strong { color: var(--text); font-weight: 600; }
+  }
 }
 .auth-back {
   --pill-py: 0.375rem;
   --pill-px: 0.625rem;
   --pill: calc(var(--pill-py) + 0.5lh);
-  display: inline-flex;
-  align-items: center;
-  gap: 0.375rem;
+  display: inline-flex; align-items: center; gap: 0.375rem;
   margin: 0 0 1.25rem -0.625rem;
   padding: var(--pill-py) calc(var(--pill-px) + var(--pill) * var(--pill-curve)) var(--pill-py) var(--pill-py);
   border-radius: var(--pill);
-  font-size: var(--fs-md);
-  font-weight: 600;
+  font-size: var(--fs-md); font-weight: 600;
   color: var(--text-2);
   transition: background-color var(--dur-fast) var(--ease-std), color var(--dur-fast) var(--ease-std);
 }
-@media (hover: hover) and (pointer: fine) {
-  .auth-back:hover {
-    color: var(--text);
-    background: rgb(var(--ink) / 0.08);
-  }
-}
-
-/* Field: label above, so it never crowds what's typed. */
 .auth-field {
-  display: flex;
-  flex-direction: column;
-  gap: 0.5rem;
+  display: flex; flex-direction: column; gap: 0.5rem;
+  & label { font-size: var(--fs-sm); font-weight: 600; color: var(--text-2); }
 }
-.auth-field label {
-  font-size: var(--fs-sm);
-  font-weight: 600;
-  color: var(--text-2);
-}
-/* Busy button label (components/BusyLabel.tsx): text and ring share one
-   cell and crossfade, so the button keeps its size. */
 .busy-label {
-  display: inline-grid;
-  place-items: center;
+  display: inline-grid; place-items: center;
+  & > * { grid-area: 1 / 1; transition: opacity var(--dur-fast) var(--ease-std), scale 200ms var(--ease-out); }
 }
-.busy-label > * {
-  grid-area: 1 / 1;
-  transition:
-    opacity var(--dur-fast) var(--ease-std),
-    scale 200ms var(--ease-out);
+.busy-label-text { display: inline-flex; align-items: center; gap: 0.5rem; }
+.busy-label .busy-ring { opacity: 0; scale: 0.6; }
+.busy-label[data-busy="true"] {
+  & .busy-label-text { opacity: 0; scale: 0.96; }
+  & .busy-ring { opacity: 1; scale: 1; }
 }
-/* An icon and text inside keep the button's own spacing (the detail page's
-   "▶ Play First Episode" ran together). */
-.busy-label-text {
-  display: inline-flex;
-  align-items: center;
-  gap: 0.5rem;
-}
-.busy-label .busy-ring {
-  opacity: 0;
-  scale: 0.6;
-}
-.busy-label[data-busy="true"] .busy-label-text {
-  opacity: 0;
-  scale: 0.96;
-}
-.busy-label[data-busy="true"] .busy-ring {
-  opacity: 1;
-  scale: 1;
-}
-.busy-ring-solo {
-  animation: fade-in 200ms var(--ease-std);
-}
-
-.account-shell:not([data-plain]) .auth-link {
-  align-self: flex-start;
-  margin-top: 0;
-  font-size: var(--fs-base);
-  font-weight: 500;
-  color: var(--text-2);
-  text-decoration: underline;
-  text-decoration-color: transparent;
-  text-underline-offset: 3px;
-  transition: color var(--dur-fast) var(--ease-std), text-decoration-color var(--dur-fast) var(--ease-std);
-  animation: none;
-}
-@media (hover: hover) and (pointer: fine) {
-  .account-shell:not([data-plain]) .auth-link:hover {
-    color: var(--text);
-    text-decoration-color: currentColor;
+.busy-ring-solo { animation: fade-in 200ms var(--ease-std); }
+.account-shell:not([data-plain]) {
+  & .auth-link {
+    align-self: flex-start;
+    margin-top: 0;
+    font-size: var(--fs-base); font-weight: 500;
+    color: var(--text-2);
+    text-decoration: underline;
+    text-decoration-color: transparent;
+    text-underline-offset: 3px;
+    transition: color var(--dur-fast) var(--ease-std), text-decoration-color var(--dur-fast) var(--ease-std);
+    animation: none;
+  }
+  & .auth-error {
+    align-items: flex-start;
+    margin-top: 0;
+    font-size: var(--fs-md); line-height: 1.4;
+    color: var(--danger);
   }
 }
-.account-shell:not([data-plain]) .auth-error {
-  align-items: flex-start;
-  margin-top: 0;
-  font-size: var(--fs-md);
-  line-height: 1.4;
-  color: var(--danger);
-}
-
 
 /* --- Who's watching? */
-.profiles,
-.profile-editor {
-  display: flex;
-  flex-direction: column;
-  align-items: center;
+.profiles, .profile-editor {
+  display: flex; flex-direction: column; align-items: center;
   animation: auth-step-in var(--dur-reveal) var(--ease-reveal);
 }
 .profiles-title {
-  font-size: clamp(2rem, 3.4vw, 3rem);
-  font-weight: 700;
-  letter-spacing: -0.025em;
-  text-align: center;
+  font-size: clamp(2rem, 3.4vw, 3rem); font-weight: 700; letter-spacing: -0.025em; text-align: center;
 }
 .profiles-grid {
   --tile: clamp(104px, 10.5vw, 150px);
-  display: flex;
-  flex-wrap: wrap;
-  justify-content: center;
-  gap: clamp(0.25rem, 1vw, 0.875rem);
-  margin: 2.25rem 0 2.75rem;
-  padding: 0;
+  display: flex; flex-wrap: wrap; justify-content: center; gap: clamp(0.25rem, 1vw, 0.875rem);
+  margin: 2.25rem 0 2.75rem; padding: 0;
   list-style: none;
-}
-.profiles-grid li {
-  animation: profile-in var(--dur-reveal) var(--ease-reveal) backwards;
-  animation-delay: calc(var(--i, 0) * var(--stagger));
+  & li { animation: profile-in var(--dur-reveal) var(--ease-reveal) backwards; animation-delay: calc(var(--i, 0) * var(--stagger)); }
 }
 @keyframes profile-in {
-  from {
-    opacity: 0;
-    transform: translateY(10px);
-  }
-}
-@media (prefers-reduced-motion: reduce) {
-  .profiles-grid li {
-    animation: none;
-  }
-  .auth-title,
-  .icon-picker,
-  .onboard,
-  .onboard-group,
-  .onboard-preview {
-    animation-name: fade-in;
-  }
+  from { opacity: 0; transform: translateY(10px); }
 }
 
 /* --- Onboarding: first profile */
 .onboard {
-  display: flex;
-  flex-direction: column;
-  gap: 1.25rem;
+  display: flex; flex-direction: column; gap: 1.25rem;
   width: min(100%, 520px);
   align-self: start;
   margin-top: clamp(0.5rem, 5vh, 4rem);
   animation: auth-form-in 260ms var(--ease-out);
 }
-.onboard-head {
-  display: flex;
-  align-items: center;
-  gap: 1.25rem;
-}
-.onboard-intro .auth-sub {
-  margin: 0.375rem 0 0;
-}
+.onboard-head { display: flex; align-items: center; gap: 1.25rem; }
+.onboard-intro .auth-sub { margin: 0.375rem 0 0; }
 .onboard-preview {
   flex: none;
   width: 88px;
-  /* Swapping the icon pops it gently (keyed on the avatar). */
   animation: onboard-pop 260ms var(--ease-out);
-}
-.onboard-preview .avatar {
-  width: 100%;
-  border-radius: var(--r-md);
+  & .avatar { width: 100%; border-radius: var(--r-md); }
 }
 @keyframes onboard-pop {
-  from {
-    scale: 0.92;
-    opacity: 0.6;
-  }
+  from { scale: 0.92; opacity: 0.6; }
 }
-.onboard-icons {
-  display: flex;
-  flex-direction: column;
-  gap: 1rem;
-}
+.onboard-icons { display: flex; flex-direction: column; gap: 1rem; }
 .onboard-group {
   animation: auth-form-in 260ms var(--ease-out) backwards;
   animation-delay: calc(80ms + var(--i, 0) * var(--stagger));
-}
-.onboard-group h2 {
-  margin-bottom: 0.5rem;
-  font-size: var(--fs-sm);
-  font-weight: 600;
-  color: var(--text-2);
-}
-.onboard-row {
-  display: grid;
-  grid-template-columns: repeat(8, minmax(0, 1fr));
-  gap: 0.5rem;
-}
-@media (max-width: 520px) {
-  .onboard-row {
-    grid-template-columns: repeat(4, minmax(0, 1fr));
+  & h2 {
+    margin-bottom: 0.5rem;
+    font-size: var(--fs-sm); font-weight: 600;
+    color: var(--text-2);
   }
+}
+.onboard-row { display: grid; grid-template-columns: repeat(8, minmax(0, 1fr)); gap: 0.5rem; }
+@media (max-width: 520px) {
+  .onboard-row { grid-template-columns: repeat(4, minmax(0, 1fr)); }
 }
 .onboard-choice {
   position: relative;
   border-radius: var(--r-sm);
   transition: transform var(--dur-fast) var(--ease-out), opacity var(--dur-fast) var(--ease-std);
-}
-.onboard-choice .avatar {
-  width: 100%;
-  border-radius: var(--r-sm);
-}
-.onboard-choice[aria-checked="true"] {
-  box-shadow: 0 0 0 2px var(--bg), 0 0 0 4px var(--text);
-}
-.onboard-choice .icon-choice-check {
-  width: 20px;
-  height: 20px;
-  right: -4px;
-  bottom: -4px;
-}
-@media (hover: hover) and (pointer: fine) {
-  .onboard-choice:hover {
-    transform: scale(1.06);
+  & .avatar { width: 100%; border-radius: var(--r-sm); }
+  &[aria-checked="true"] { box-shadow: 0 0 0 2px var(--bg), 0 0 0 4px var(--text); }
+  & .icon-choice-check {
+    width: 20px; height: 20px;
+    right: -4px; bottom: -4px;
   }
 }
-.onboard-choice:active {
-  transform: scale(0.96);
+@media (hover: hover) and (pointer: fine) {
+  .onboard-choice:hover { transform: scale(1.06); }
 }
-.onboard-choice:focus-visible {
-  outline: 2px solid var(--accent);
-  outline-offset: 3px;
-}
-.onboard-submit {
-  margin-top: 0.5rem;
-}
-/* Hover and keyboard focus both lift the tile onto a soft card with specular rim and ground shadow. */
+.onboard-choice:active, button.profile-pop-profile:active { transform: scale(0.96); }
+.onboard-choice:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
+.onboard-submit { margin-top: 0.5rem; }
 .profile-tile {
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  gap: 1rem;
+  display: flex; flex-direction: column; align-items: center; gap: 1rem;
   padding: 1rem 1rem 1.125rem;
   border-radius: var(--r-lg);
   color: var(--text-2);
   transition: background-color var(--dur-fast) var(--ease-std), color var(--dur-fast) var(--ease-std);
-}
-.profile-tile:focus-visible {
-  outline: none;
-  color: var(--text);
-  background: var(--fill-3);
+  &:focus-visible { outline: none; color: var(--text); background: var(--fill-3); }
 }
 @media (hover: hover) and (pointer: fine) {
-  .profile-tile:not(:disabled):hover {
-    color: var(--text);
-    background: rgb(var(--ink) / 0.08);
-  }
+  .profile-tile:not(:disabled):hover { color: var(--text); background: rgb(var(--ink) / 0.08); }
 }
 .profile-tile-art {
   position: relative;
-  display: grid;
-  place-items: center;
-  width: var(--tile);
-  aspect-ratio: 1;
+  display: grid; place-items: center;
+  width: var(--tile); aspect-ratio: 1;
   border-radius: var(--r-md);
   transition: transform var(--dur-base) var(--ease-out);
-}
-.profile-tile-art .avatar {
-  width: 100%;
-  border-radius: var(--r-md);
+  & .avatar { width: 100%; border-radius: var(--r-md); }
 }
 .profile-tile:focus-visible .profile-tile-art {
   transform: translateY(-3px) scale(1.035);
-  box-shadow:
-    0 0 0 2px var(--bg),
-    0 0 0 4px rgb(var(--ink) / 0.55),
-    0 14px 28px -10px var(--shadow-deep);
+  box-shadow: 0 0 0 2px var(--bg), 0 0 0 4px rgb(var(--ink) / 0.55), 0 14px 28px -10px var(--shadow-deep);
 }
 @media (hover: hover) and (pointer: fine) {
   .profile-tile:not(:disabled):hover .profile-tile-art {
     transform: translateY(-3px) scale(1.035);
-    box-shadow:
-      inset 0 0 0 1.5px rgb(var(--ink) / 0.28),
-      0 0 0 1px rgb(var(--ink) / 0.14),
-      0 14px 28px -10px var(--shadow-deep);
+    box-shadow: inset 0 0 0 1.5px rgb(var(--ink) / 0.28), 0 0 0 1px rgb(var(--ink) / 0.14), 0 14px 28px -10px var(--shadow-deep);
   }
 }
-.profile-tile:not(:disabled):active .profile-tile-art {
-  transform: scale(0.96);
-  transition-duration: var(--dur-press);
-}
+.profile-tile:not(:disabled):active .profile-tile-art { transform: scale(0.96); transition-duration: var(--dur-press); }
 .profile-tile-lock {
-  position: absolute;
-  right: 0.5rem;
-  bottom: 0.5rem;
-  display: grid;
-  place-items: center;
-  width: 1.5rem;
-  height: 1.5rem;
+  position: absolute; right: 0.5rem; bottom: 0.5rem;
+  display: grid; place-items: center;
+  width: 1.5rem; height: 1.5rem;
   border-radius: var(--r-round);
   background: rgb(24 24 28 / 0.88);
   box-shadow: inset 0 0 0 1px rgb(255 255 255 / 0.16);
@@ -587,909 +311,369 @@
   pointer-events: none;
   transition: opacity var(--dur-fast) var(--ease-std);
 }
-.profile-tile[data-managing="true"] .profile-tile-lock,
-.profile-tile[data-entering="true"] .profile-tile-lock {
-  opacity: 0;
-}
+.profile-tile[data-managing="true"] .profile-tile-lock, .profile-tile[data-entering="true"] .profile-tile-lock { opacity: 0; }
 .profile-tile-name {
   max-width: calc(var(--tile) + 1rem);
   overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  font-size: var(--fs-xl);
-  font-weight: 600;
+  text-overflow: ellipsis; white-space: nowrap; font-size: var(--fs-xl); font-weight: 600;
 }
-.profile-tile[data-entering="true"] {
-  color: var(--text);
-}
-.profile-tile:disabled:not([data-entering="true"]) {
-  opacity: 0.5;
-}
+.profile-tile[data-entering="true"] { color: var(--text); }
+.profile-tile:disabled:not([data-entering="true"]) { opacity: 0.5; }
 .profile-tile-overlay {
-  position: absolute;
-  inset: 0;
-  display: grid;
-  place-items: center;
+  position: absolute; inset: 0;
+  display: grid; place-items: center;
   border-radius: var(--r-md);
-  background: rgb(0 0 0 / 0.45);
-  color: white;
+  background: rgb(0 0 0 / 0.45); color: white;
   animation: fade-in var(--dur-fast) var(--ease-std);
 }
-/* The pencils are always there, faded in while managing, so the mode changes in place. */
 .profile-tile-edit {
   opacity: 0;
   pointer-events: none;
-  animation: none;
-  transition: opacity var(--dur-fast) var(--ease-std);
+  animation: none; transition: opacity var(--dur-fast) var(--ease-std);
 }
-.profile-tile[data-managing="true"] .profile-tile-edit {
-  opacity: 1;
-}
+.profile-tile[data-managing="true"] .profile-tile-edit { opacity: 1; }
 .profile-tile-pencil {
-  display: grid;
-  place-items: center;
-  width: 48px;
-  height: 48px;
-  border: 2px solid white;
-  border-radius: var(--r-round);
+  display: grid; place-items: center;
+  width: 48px; height: 48px;
+  border: 2px solid white; border-radius: var(--r-round);
 }
 .profile-add .profile-tile-art {
-  background: var(--fill-2);
-  color: var(--text-3);
+  background: var(--fill-2); color: var(--text-3);
   transition: transform var(--dur-press) var(--ease-out), background-color var(--dur-fast) var(--ease-std), color var(--dur-fast) var(--ease-std);
 }
-.profile-add:focus-visible .profile-tile-art {
-  color: var(--text);
-}
+.profile-add:focus-visible .profile-tile-art { color: var(--text); }
 @media (hover: hover) and (pointer: fine) {
-  .profile-add:hover .profile-tile-art {
-    color: var(--text);
-    background: var(--fill-3);
-  }
+  .profile-add:hover .profile-tile-art { color: var(--text); background: var(--fill-3); }
 }
-
-/* --- Picking a profile: everything but the chosen one clears away and it steps forward while the
-       profile loads (a failure brings the rest back). The spinner only shows if that takes a while. */
-.profiles-title,
-.profiles-actions,
-.profiles-grid li {
-  transition: opacity var(--dur-base) var(--ease-out);
-}
-.profiles[data-choosing] :is(.profiles-title, .profiles-actions),
-.profiles[data-choosing] .profiles-grid li:not([data-chosen]) {
+.profiles-title, .profiles-actions, .profiles-grid li { transition: opacity var(--dur-base) var(--ease-out); }
+.profiles[data-choosing] :is(.profiles-title, .profiles-actions), .profiles[data-choosing] .profiles-grid li:not([data-chosen]) {
   opacity: 0;
   pointer-events: none;
 }
-.profiles[data-choosing] .profile-tile {
-  background: transparent;
-}
-.profiles[data-choosing] .profile-tile-art {
-  transform: scale(1.06);
-  transition: transform var(--dur-slow) var(--ease-out);
-}
-.profile-tile-busy {
-  animation-delay: 450ms;
-  animation-fill-mode: backwards;
-}
-@media (prefers-reduced-motion: reduce) {
-  .profiles[data-choosing] .profile-tile-art,
-  .profile-tile:focus-visible .profile-tile-art,
-  .profile-tile:not(:disabled):hover .profile-tile-art,
-  .profile-tile:not(:disabled):active .profile-tile-art {
-    transform: none;
-  }
-}
-:root[data-reduce-motion="on"] .profiles[data-choosing] .profile-tile-art {
-  transform: none;
-}
-
-/* Then in: the screen stays over the app a moment (App's Gate) and fades off it, while a copy of the
-   chosen avatar flies into the navbar (screens/account/profileHandoff.ts). */
-:root[data-profile-handoff] :is(.dk-profile-btn .avatar, .navbar-profile .avatar, .tv-nav-me .avatar) {
-  visibility: hidden;
-}
+.profiles[data-choosing] .profile-tile, .account-shell[data-leaving][data-handoff-go] { background: transparent; }
+.profiles[data-choosing] .profile-tile-art { transform: scale(1.06); transition: transform var(--dur-slow) var(--ease-out); }
+.profile-tile-busy { animation-delay: 450ms; animation-fill-mode: backwards; }
+:root[data-reduce-motion="on"] .profiles[data-choosing] .profile-tile-art { transform: none; }
+:root[data-profile-handoff] :is(.dk-profile-btn .avatar, .navbar-profile .avatar, .tv-nav-me .avatar) { visibility: hidden; }
 .account-shell[data-leaving] {
   z-index: var(--z-overlay);
   pointer-events: none;
   transition: background-color var(--dur-slow) var(--ease-out);
-}
-.account-shell[data-leaving][data-handoff-go] {
-  background: transparent;
-}
-.account-shell[data-leaving][data-handoff-go] > * {
-  opacity: 0;
-  will-change: opacity;
-  transition: opacity var(--dur-slow) var(--ease-out);
+  &[data-handoff-go] > * { opacity: 0; will-change: opacity; transition: opacity var(--dur-slow) var(--ease-out); }
 }
 
 /* --- Profile editor */
 .profile-editor {
   width: min(100%, 640px);
   align-items: stretch;
-}
-.profile-editor .profiles-title {
-  text-align: left;
+  & .profiles-title { text-align: left; }
 }
 .profile-editor-body {
-  display: flex;
-  gap: 1.75rem;
-  margin: 2rem 0;
-  padding: 2rem 0;
+  display: flex; gap: 1.75rem;
+  margin: 2rem 0; padding: 2rem 0;
   border-block: 1px solid var(--hairline);
 }
 .profile-editor-avatar {
   position: relative;
-  flex: none;
-  align-self: flex-start;
+  flex: none; align-self: flex-start;
   width: 128px;
   border-radius: var(--r-md);
   transition: transform var(--dur-press) var(--ease-out), box-shadow var(--dur-fast) var(--ease-std);
+  & .avatar { width: 100%; border-radius: var(--r-md); }
+  &:active { transform: scale(0.97); }
 }
-.profile-editor-avatar .avatar {
-  width: 100%;
-  border-radius: var(--r-md);
-}
-.profile-editor-avatar:active {
-  transform: scale(0.97);
-}
-.profile-editor-avatar:focus-visible {
-  outline: none;
-  box-shadow: 0 0 0 3px var(--bg), 0 0 0 5px var(--text);
+.profile-editor-avatar:focus-visible, .icon-choice[aria-checked="true"], .icon-choice:focus-visible {
+  outline: none; box-shadow: 0 0 0 3px var(--bg), 0 0 0 5px var(--text);
 }
 .profile-editor-avatar-badge {
-  position: absolute;
-  left: 6px;
-  bottom: 6px;
-  display: grid;
-  place-items: center;
-  width: 30px;
-  height: 30px;
+  position: absolute; left: 6px; bottom: 6px;
+  display: grid; place-items: center;
+  width: 30px; height: 30px;
   border-radius: var(--r-round);
   background: var(--scrim-3);
   box-shadow: 0 0 0 1.5px white;
   color: white;
 }
-.profile-editor-fields .auth-link {
-  font-size: var(--fs-md);
-}
+.profile-editor-fields .auth-link { font-size: var(--fs-md); }
 
 /* --- Icon picker */
-.icon-picker {
-  width: min(100%, 880px);
-  align-self: start;
-  animation: auth-step-in var(--dur-reveal) var(--ease-reveal);
-}
-.icon-picker-head {
-  margin-bottom: 1.5rem;
-  padding-bottom: 1.5rem;
-  border-bottom: 1px solid var(--hairline);
-}
+.icon-picker { width: min(100%, 880px); align-self: start; animation: auth-step-in var(--dur-reveal) var(--ease-reveal); }
+.icon-picker-head { margin-bottom: 1.5rem; padding-bottom: 1.5rem; border-bottom: 1px solid var(--hairline); }
 .icon-picker-heading {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 1.5rem;
-}
-.icon-picker-heading .profiles-title {
-  font-size: clamp(1.75rem, 3vw, 2.5rem);
-  text-align: left;
+  display: flex; align-items: center; justify-content: space-between; gap: 1.5rem;
+  & .profiles-title { font-size: clamp(1.75rem, 3vw, 2.5rem); text-align: left; }
 }
 .icon-picker-for {
-  display: flex;
-  align-items: center;
-  gap: 0.75rem;
+  display: flex; align-items: center; gap: 0.75rem;
   min-width: 0;
-  font-size: 1.125rem;
-  font-weight: 600;
+  font-size: 1.125rem; font-weight: 600;
   color: var(--text-2);
+  & .avatar { flex: none; width: 52px; border-radius: var(--r-sm); }
 }
-.icon-picker-for .avatar {
-  flex: none;
-  width: 52px;
-  border-radius: var(--r-sm);
+.icon-picker-group {
+  & + .icon-picker-group { margin-top: 2rem; }
+  & h2 { margin-bottom: 0.875rem; font-size: 1.125rem; font-weight: 600; }
 }
-.icon-picker-group + .icon-picker-group {
-  margin-top: 2rem;
-}
-.icon-picker-group h2 {
-  margin-bottom: 0.875rem;
-  font-size: 1.125rem;
-  font-weight: 600;
-}
-.icon-picker-row {
-  display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(96px, 1fr));
-  gap: 1rem;
-}
+.icon-picker-row { display: grid; grid-template-columns: repeat(auto-fill, minmax(96px, 1fr)); gap: 1rem; }
 .icon-choice {
   position: relative;
   border-radius: var(--r-md);
   transition: transform var(--dur-fast) var(--ease-out);
-}
-.icon-choice .avatar {
-  width: 100%;
-  border-radius: var(--r-md);
+  & .avatar { width: 100%; border-radius: var(--r-md); }
 }
 @media (hover: hover) and (pointer: fine) {
-  .icon-choice:hover {
-    transform: scale(1.05);
-  }
+  .icon-choice:hover { transform: scale(1.05); }
 }
-.icon-choice:active {
-  transform: scale(0.97);
-}
-.icon-choice[aria-checked="true"],
-.icon-choice:focus-visible {
-  outline: none;
-  box-shadow: 0 0 0 3px var(--bg), 0 0 0 5px var(--text);
-}
+.icon-choice:active { transform: scale(0.97); }
 .icon-choice-check {
-  position: absolute;
-  right: -5px;
-  bottom: -5px;
-  display: grid;
-  place-items: center;
-  width: 24px;
-  height: 24px;
+  position: absolute; right: -5px; bottom: -5px;
+  display: grid; place-items: center;
+  width: 24px; height: 24px;
   border-radius: var(--r-round);
-  background: var(--text);
-  color: var(--text-on-light);
+  background: var(--text); color: var(--text-on-light);
   box-shadow: 0 0 0 3px var(--bg);
 }
 .icon-choice-taken {
-  position: absolute;
-  left: 6px;
-  bottom: 6px;
+  position: absolute; left: 6px; bottom: 6px;
   padding: 0.125rem 0.4375rem;
   border-radius: var(--r-pill);
   background: rgb(0 0 0 / 0.6);
-  font-size: var(--fs-micro);
-  font-weight: 600;
+  font-size: var(--fs-micro); font-weight: 600;
   color: white;
 }
 .profile-editor-fields {
   flex: 1;
   min-width: 0;
-  display: flex;
-  flex-direction: column;
-  gap: 0.75rem;
+  display: flex; flex-direction: column; gap: 0.75rem;
 }
-/* The name reads large, like the tile under the avatar. */
-.text-field.profile-editor-name {
-  font-size: var(--fs-xl);
-}
-.profile-editor-actions {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 0.75rem;
-}
+.text-field.profile-editor-name { font-size: var(--fs-xl); }
+.profile-editor-actions { display: flex; flex-wrap: wrap; gap: 0.75rem; }
 
 /* --- Navbar profile button & menu */
 .navbar-profile {
   position: relative;
-  display: grid;
-  place-items: center;
-  width: 36px;
-  height: 36px;
+  display: grid; place-items: center;
+  width: 36px; height: 36px;
   margin-left: 0.25rem;
   border-radius: var(--r-sm);
 }
 .navbar-profile-badge {
-  position: absolute;
-  top: 0;
-  right: 0;
-  width: 9px;
-  height: 9px;
+  position: absolute; top: 0; right: 0;
+  width: 9px; height: 9px;
   border-radius: 50%;
   background: var(--accent);
   box-shadow: 0 0 0 2px var(--bg);
   pointer-events: none;
 }
-.navbar-profile .avatar {
-  width: 32px;
-  border-radius: 7px;
-}
-.navbar-profile:focus-visible,
-.navbar-profile[data-popup-open] {
-  outline: none;
-  box-shadow: 0 0 0 2px var(--text-2);
-}
+.navbar-profile .avatar { width: 32px; border-radius: 7px; }
+.navbar-profile:focus-visible, .navbar-profile[data-popup-open] { outline: none; box-shadow: 0 0 0 2px var(--text-2); }
 @media (max-width: 860px) {
-  .navbar-profile {
-    margin-left: 0;
+  .navbar-profile { margin-left: 0; }
+}
+.profile-menu-head {
+  display: flex; align-items: center; gap: 0.625rem;
+  padding: 5px 8px 7px;
+  & .avatar {
+    width: 34px;
+    border-radius: 9px; corner-shape: superellipse(1.45);
+    box-shadow: 0 0 0 0.5px rgb(var(--ink) / 0.14), 0 2px 6px -2px rgb(0 0 0 / 0.25);
+  }
+  & strong {
+    display: block;
+    font-size: 13px; font-weight: 600; letter-spacing: -0.008em;
+  }
+  & span {
+    display: block;
+    max-width: 160px;
+    overflow: hidden;
+    text-overflow: ellipsis; white-space: nowrap; font-size: var(--fs-xs);
+    color: var(--text-3);
   }
 }
-
-.profile-menu-head {
-  display: flex;
-  align-items: center;
-  gap: 0.625rem;
-  padding: 5px 8px 7px;
-}
-.profile-menu-head .avatar {
-  width: 34px;
-  border-radius: 9px;
-  corner-shape: superellipse(1.45);
-  box-shadow:
-    0 0 0 0.5px rgb(var(--ink) / 0.14),
-    0 2px 6px -2px rgb(0 0 0 / 0.25);
-}
-.profile-menu-head strong {
-  display: block;
-  font-size: 13px;
-  font-weight: 600;
-  letter-spacing: -0.008em;
-}
-.profile-menu-head span {
-  display: block;
-  max-width: 160px;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  font-size: var(--fs-xs);
-  color: var(--text-3);
-}
-/* --- The profile menu on a desktop or tablet (ProfileMenu.tsx ProfilePopover): native macOS Tahoe
-       floating popover — crisp solid surface, 20px corners, hairline border, and full-pill action rows. */
 .profile-pop {
   --outer-r: 16px;
   --outer-p: 6px;
   --fit-dur: var(--dur-base);
-  width: min(19.5rem, calc(100vw - 1.5rem));
-  max-height: min(42rem, calc(100dvh - 5rem));
-  overflow-y: auto;
-  overscroll-behavior: contain;
+  width: min(19.5rem, calc(100vw - 1.5rem)); max-height: min(42rem, calc(100dvh - 5rem));
+  overflow-y: auto; overscroll-behavior: contain;
   padding: var(--outer-p);
-  border: 0;
-  border-radius: var(--outer-r);
-  corner-shape: superellipse(1.45);
+  border: 0; border-radius: var(--outer-r); corner-shape: superellipse(1.45);
   background: var(--surface-menu);
-  box-shadow: var(--shadow-menu);
-  outline: none;
+  box-shadow: var(--shadow-menu); outline: none;
   transform-origin: var(--transform-origin);
-  transition:
-    opacity 120ms var(--ease-out),
-    transform 140ms var(--ease-out);
+  transition: opacity 120ms var(--ease-out), transform 140ms var(--ease-out);
+  &[data-starting-style], &[data-ending-style] { opacity: 0; transform: scale(0.97) translateY(-2px); }
 }
-.profile-pop[data-starting-style],
-.profile-pop[data-ending-style] {
-  opacity: 0;
-  transform: scale(0.97) translateY(-2px);
-}
-.profile-pop-view:not([data-view="list"]) {
-  padding: 0.25rem 0.625rem 0.75rem;
-}
+.profile-pop-view:not([data-view="list"]) { padding: 0.25rem 0.625rem 0.75rem; }
 .profile-pop-profiles {
-  display: flex;
-  gap: 0.375rem;
+  display: flex; gap: 0.375rem;
   padding: 0 0.25rem 0.5rem;
   overflow-x: auto;
   overscroll-behavior-x: contain;
   scrollbar-width: none;
 }
-.profile-pop-profiles::-webkit-scrollbar {
-  display: none;
-}
+.profile-pop-profiles::-webkit-scrollbar, .profile-pop :is(.party-join-error, .party-join-note)[data-shown="false"] { display: none; }
 .profile-pop-profile {
-  flex: none;
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  gap: 0.375rem;
+  flex: none; display: flex; flex-direction: column; align-items: center; gap: 0.375rem;
   width: 3.75rem;
   padding: 0.4375rem 0 0.375rem;
   border-radius: calc(var(--outer-r) - var(--outer-p));
-  font-size: var(--fs-xs);
-  font-weight: 600;
+  font-size: var(--fs-xs); font-weight: 600;
   color: var(--text-2);
   outline: none;
-  transition:
-    background-color var(--dur-fast) var(--ease-out),
-    color var(--dur-fast) var(--ease-out),
-    transform var(--dur-press) var(--ease-out);
+  transition: background-color var(--dur-fast) var(--ease-out), color var(--dur-fast) var(--ease-out), transform var(--dur-press) var(--ease-out);
 }
-button.profile-pop-profile:focus-visible {
-  background: var(--fill-2);
-  color: var(--text);
-}
+button.profile-pop-profile:focus-visible { background: var(--fill-2); color: var(--text); }
 @media (hover: hover) and (pointer: fine) {
-  button.profile-pop-profile:hover {
-    background: var(--fill-2);
-    color: var(--text);
-  }
+  button.profile-pop-profile:hover { background: var(--fill-2); color: var(--text); }
 }
-button.profile-pop-profile:active {
-  transform: scale(0.96);
-}
-:root[data-input="keyboard"] button.profile-pop-profile:focus-visible {
-  outline: 2px solid var(--accent);
-  outline-offset: -2px;
-}
-.profile-pop-face {
-  position: relative;
-  display: block;
-  line-height: 0;
-}
-.profile-pop-profile .avatar,
-.profile-pop-manage {
-  width: 38px;
-  border-radius: 10px;
-}
+:root[data-input="keyboard"] button.profile-pop-profile:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+.profile-pop-face { position: relative; display: block; line-height: 0; }
+.profile-pop-profile .avatar, .profile-pop-manage { width: 38px; border-radius: 10px; }
 .profile-pop-lock {
-  position: absolute;
-  right: -3px;
-  bottom: -3px;
-  display: grid;
-  place-items: center;
-  width: 15px;
-  height: 15px;
+  position: absolute; right: -3px; bottom: -3px;
+  display: grid; place-items: center;
+  width: 15px; height: 15px;
   border-radius: var(--r-round);
   background: var(--surface-menu);
   box-shadow: 0 0 0 1px var(--hairline-strong);
   color: var(--text-2);
 }
-.profile-pop-profile[aria-current] {
-  color: var(--text);
-}
-/* You: ringed, the way the profiles screen marks who's watching. */
-.profile-pop-profile[aria-current] .avatar {
-  box-shadow:
-    0 0 0 2px var(--surface-menu),
-    0 0 0 3.5px var(--accent);
-}
+.profile-pop-profile[aria-current], :root[data-tv="true"] .profile-add:focus .profile-tile-art { color: var(--text); }
+.profile-pop-profile[aria-current] .avatar { box-shadow: 0 0 0 2px var(--surface-menu), 0 0 0 3.5px var(--accent); }
 .profile-pop-manage {
-  display: grid;
-  place-items: center;
+  display: grid; place-items: center;
   aspect-ratio: 1;
-  background: var(--fill-2);
-  color: var(--text-2);
+  background: var(--fill-2); color: var(--text-2);
 }
 .profile-pop-profile > span:last-child {
   max-width: 100%;
   overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  text-overflow: ellipsis; white-space: nowrap;
 }
 .profile-pop-group {
   position: relative;
-  display: flex;
-  flex-direction: column;
-  gap: 1px;
-  padding-top: 6px;
-  margin-top: 5px;
-}
-.profile-pop-group::before {
-  content: "";
-  position: absolute;
-  top: 0;
-  left: 10px;
-  right: 10px;
-  height: 1px;
-  background: rgb(var(--ink) / 0.08);
+  display: flex; flex-direction: column; gap: 1px;
+  padding-top: 6px; margin-top: 5px;
+  &::before {
+    content: "";
+    position: absolute; top: 0; inset-inline: 10px;
+    height: 1px;
+    background: rgb(var(--ink) / 0.08);
+  }
 }
 .profile-pop-row {
-  display: flex;
-  align-items: center;
-  gap: 9px;
-  width: 100%;
-  min-height: 30px;
+  display: flex; align-items: center; gap: 9px;
+  width: 100%; min-height: 30px;
   padding: 0 10px;
-  border-radius: calc(var(--outer-r) - var(--outer-p));
-  corner-shape: superellipse(1.45);
-  font-size: 13px;
-  font-weight: 450;
-  letter-spacing: -0.008em;
+  border-radius: calc(var(--outer-r) - var(--outer-p)); corner-shape: superellipse(1.45);
+  font-size: 13px; font-weight: 450; letter-spacing: -0.008em;
   color: var(--text);
   text-align: left;
   cursor: default;
   outline: none;
-}
-.profile-pop-row > svg:first-child {
-  flex: none;
-  width: 15px;
-  height: 15px;
-  margin-inline: 2px;
-  color: rgb(var(--ink-text) / 0.65);
-}
-.profile-pop-row:focus-visible,
-.profile-pop-row:active {
-  background: var(--selection-bg);
-  color: var(--accent-fg);
-}
-.profile-pop-row:focus-visible > svg,
-.profile-pop-row:focus-visible > svg:first-child,
-.profile-pop-row:active > svg,
-.profile-pop-row:active > svg:first-child {
-  color: inherit;
+  & > svg:first-child {
+    flex: none;
+    width: 15px; height: 15px;
+    margin-inline: 2px;
+    color: rgb(var(--ink-text) / 0.65);
+  }
+  &:focus-visible, &:active { background: var(--selection-bg); color: var(--accent-fg); }
+  &:focus-visible > svg, &:focus-visible > svg:first-child, &:active > svg, &:active > svg:first-child { color: inherit; }
 }
 @media (hover: hover) and (pointer: fine) {
   .profile-pop-row:hover {
-    background: var(--selection-bg);
-    color: var(--accent-fg);
-  }
-  .profile-pop-row:hover > svg,
-  .profile-pop-row:hover > svg:first-child {
-    color: inherit;
+    background: var(--selection-bg); color: var(--accent-fg);
+    & > svg, & > svg:first-child { color: inherit; }
   }
 }
-:root[data-input="keyboard"] .profile-pop-row:focus-visible {
-  background: var(--selection-bg);
-  color: var(--accent-fg);
-}
-.profile-pop-row > span:nth-child(2) {
-  flex: 1;
-  min-width: 0;
-}
-.profile-pop-row > svg:last-child:not(:first-child) {
-  flex: none;
-  opacity: 0.5;
+:root[data-input="keyboard"] .profile-pop-row:focus-visible { background: var(--selection-bg); color: var(--accent-fg); }
+.profile-pop-row {
+  & > span:nth-child(2) { flex: 1; min-width: 0; }
+  & > svg:last-child:not(:first-child) { flex: none; opacity: 0.5; }
 }
 .profile-pop-count {
-  min-width: 20px;
-  height: 20px;
+  min-width: 20px; height: 20px;
   padding: 0 6px;
   border-radius: var(--r-pill);
-  background: var(--accent);
-  color: var(--accent-fg);
-  font-size: var(--fs-xs);
-  font-weight: 700;
-  display: inline-grid;
-  place-items: center;
+  background: var(--accent); color: var(--accent-fg);
+  font-size: var(--fs-xs); font-weight: 700;
+  display: inline-grid; place-items: center;
 }
 .profile-pop-title {
-  display: flex;
-  align-items: center;
-  gap: 0.25rem;
+  display: flex; align-items: center; gap: 0.25rem;
   margin: 0 0 0.5rem -0.5rem;
-}
-.profile-pop-title strong {
-  font-size: var(--fs-xl);
-  font-weight: 650;
+  & strong { font-size: var(--fs-xl); font-weight: 650; }
 }
 .profile-pop-back {
-  display: grid;
-  place-items: center;
-  width: 34px;
-  height: 34px;
+  display: grid; place-items: center;
+  width: 34px; height: 34px;
   border-radius: var(--r-round);
   color: var(--text-2);
   transition: background-color var(--dur-fast) var(--ease-out);
+  &:focus-visible, &:active { background: var(--fill-3); color: var(--text); }
 }
-.profile-pop-back:focus-visible,
-.profile-pop-back:active {
-  background: var(--fill-3);
-  color: var(--text);
-}
-@media (hover: hover) and (pointer: fine) {
-  .profile-pop-back:hover {
-    background: var(--fill-3);
-    color: var(--text);
+.profile-pop {
+  & .profile-sheet-join {
+    padding: 0;
+    & .party-dialog-text { margin: 0 0 0.75rem; }
+    & .party-or { margin: 0.875rem 0 0.75rem; }
   }
+  & .party-join { gap: 0.5rem; }
+  & .friends-body { gap: 1rem; margin-top: 0; }
 }
-.profile-pop .profile-sheet-join {
-  padding: 0;
-}
-/* Tight: no room kept for a note or error that isn't there (the height follows when one comes). */
-.profile-pop :is(.party-join-error, .party-join-note)[data-shown="false"] {
-  display: none;
-}
-.profile-pop .profile-sheet-join .party-dialog-text {
-  margin: 0 0 0.75rem;
-}
-.profile-pop .profile-sheet-join .party-or {
-  margin: 0.875rem 0 0.75rem;
-}
-.profile-pop .party-join {
-  gap: 0.5rem;
-}
-.profile-pop .friends-body {
-  gap: 1rem;
-  margin-top: 0;
-}
-:root[data-touch="true"] :is(.profile-pop-row, .profile-pop-back) {
-  min-height: var(--hit);
-  min-width: var(--hit);
-}
-
-/* --- The profile menu on a phone (ProfileMenu.tsx ProfileSheet): who's watching, the profiles to switch to,
-       then the rest as rows in cards, the settings cards' look. */
-.profile-sheet {
-  display: flex;
-  flex-direction: column;
-  gap: 1.25rem;
-  padding: 0.25rem 0.25rem 0.5rem;
-}
-/* Between views: FitHeight and [data-slide] (base.css). */
-/* The view's title with its Back, in the sheet's header. */
+:root[data-touch="true"] :is(.profile-pop-row, .profile-pop-back) { min-height: var(--hit); min-width: var(--hit); }
 .profile-sheet-title {
-  display: inline-flex;
-  align-items: center;
-  gap: 0.25rem;
+  display: inline-flex; align-items: center; gap: 0.25rem;
   margin-left: -0.5rem;
 }
-.profile-sheet-back {
-  display: grid;
-  place-items: center;
-  width: 40px;
-  height: 40px;
-  border-radius: var(--r-round);
-  color: var(--text);
-  touch-action: manipulation;
-}
-.profile-sheet-back:active {
-  background: var(--fill-3);
-}
 .profile-sheet-join {
-  display: flex;
-  flex-direction: column;
+  display: flex; flex-direction: column;
   padding: 0 0.5rem;
+  & .party-dialog-text { margin-top: 0; }
+  & .party-or { margin: 0.5rem 0 0.875rem; }
 }
-.profile-sheet-join .party-dialog-text {
-  margin-top: 0;
-}
-.profile-sheet-join .party-or {
-  margin: 0.5rem 0 0.875rem;
-}
-.profile-sheet-me {
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  gap: 0.25rem;
-  padding: 1.25rem 1rem 1.125rem;
-  border-radius: var(--r-lg);
-  background: var(--fill-2);
-  text-align: center;
-}
-.profile-sheet-me .profile-sheet-face {
-  margin-bottom: 0.5rem;
-  border-radius: var(--r-md);
-}
-.profile-sheet-me .avatar {
-  width: 76px;
-  border-radius: var(--r-md);
-}
-.profile-sheet-me strong {
-  font-size: 1.375rem;
-  font-weight: 700;
-  letter-spacing: -0.014em;
-}
-.profile-sheet-me > span:last-child {
-  max-width: 100%;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  font-size: var(--fs-sm);
-  color: var(--text-3);
-}
-/* The others in a row, a tap each; more than fit scroll sideways. */
-.profile-sheet-others {
-  display: flex;
-  justify-content: center;
-  gap: 1.25rem;
-  overflow-x: auto;
-  overscroll-behavior-x: contain;
-  scrollbar-width: none;
-  padding: 0 0.5rem;
-}
-.profile-sheet-others::-webkit-scrollbar {
-  display: none;
-}
-.profile-sheet-other {
-  flex: none;
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  gap: 0.5rem;
-  width: 64px;
-  font-size: var(--fs-sm);
-  font-weight: 600;
-  color: var(--text);
-  transition: transform var(--dur-press) var(--ease-out);
-}
-.profile-sheet-other:active {
-  transform: scale(0.95);
-}
-.profile-sheet-other .avatar,
-.profile-sheet-manage {
-  width: 56px;
-  border-radius: var(--r-sm);
-}
-.profile-sheet-other .profile-sheet-face {
-  border-radius: var(--r-sm);
-}
-/* The list's profiles, the one in use and the others, as one group (Manage marks them all). */
-.profile-sheet-profiles {
-  display: flex;
-  flex-direction: column;
-  gap: 1.25rem;
-}
-/* Managing (ProfileMenu.tsx): each picture takes a pencil, fading in over it, darkened, with a fine rim, and the
-   one in use is a button to its page too. */
-.profile-sheet-face {
-  position: relative;
-  display: block;
-  line-height: 0;
-}
-.profile-sheet-lock {
-  position: absolute;
-  right: -3px;
-  bottom: -3px;
-  display: grid;
-  place-items: center;
-  width: 18px;
-  height: 18px;
-  border-radius: var(--r-round);
-  background: var(--tone-2);
-  box-shadow: 0 0 0 1.5px var(--hairline-strong);
-  color: var(--text-2);
-  transition: opacity var(--dur-fast) var(--ease-std);
-}
-:root[data-scheme="light"] .profile-sheet-lock {
-  background: var(--tone-sunk);
-}
-[data-managing] .profile-sheet-lock {
-  opacity: 0;
-}
-.profile-sheet-edit {
-  position: absolute;
-  inset: 0;
-  display: grid;
-  place-items: center;
-  border-radius: inherit;
-  background: rgb(0 0 0 / 0.5);
-  box-shadow: inset 0 0 0 1px rgb(255 255 255 / 0.35);
-  color: #fff;
-  opacity: 0;
-  pointer-events: none;
-  transition: opacity 220ms var(--ease-out);
-}
-.profile-sheet-edit > svg {
-  transform: scale(0.85);
-  transition: transform 260ms var(--ease-out);
-}
-[data-managing] .profile-sheet-edit {
-  opacity: 1;
-}
-[data-managing] .profile-sheet-edit > svg {
-  transform: none;
-}
-button.profile-sheet-me {
-  width: 100%;
-  color: inherit;
-  font: inherit;
-  touch-action: manipulation;
-}
-button.profile-sheet-me:active {
-  background: var(--fill-3);
-}
-
-/* A profile's page in the sheet (ProfileEditSheet.tsx): its picture with a pencil, its name in a labelled field,
-   then the settings that are its own and Delete, in the sheet's cards. */
-.profile-edit {
-  display: flex;
-  flex-direction: column;
-  align-items: stretch;
-  gap: 1rem;
-}
-.profile-sheet .icon-picker[data-bare] {
-  width: 100%;
-  animation: none;
-}
-.profile-sheet-manage {
-  display: grid;
-  place-items: center;
-  aspect-ratio: 1;
-  background: var(--fill-3);
-  color: var(--text-2);
-}
-.profile-sheet-other > span:last-child {
-  max-width: 100%;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-/* The same cards as Settings in this sheet (settings-overlay.css `.t3s[data-embedded]`): filled, no outline. */
-/* Filled, with no outline: the same cards as Settings shows in this sheet (settings-overlay.css, embedded), so going
-   from one to the other is one look. */
-.profile-sheet-card {
-  display: flex;
-  flex-direction: column;
-  border-radius: 14px;
-  background: rgb(var(--ink) / 0.05);
-  overflow: hidden;
-}
-.profile-sheet-card > * + * {
-  box-shadow: inset 0 1px 0 rgb(var(--ink) / 0.07);
-}
-.profile-sheet-row {
-  display: flex;
-  align-items: center;
-  gap: 0.875rem;
-  min-height: 52px;
-  padding: 0 0.875rem 0 1rem;
-  font-size: var(--fs-lg);
-  font-weight: 500;
-  color: var(--text);
-  text-align: left;
-  transition: background-color var(--dur-press) var(--ease-out);
-}
-.profile-sheet-row > svg:first-child {
-  flex: none;
-  color: var(--text-2);
-}
-.profile-sheet-row > span {
-  flex: 1;
-  min-width: 0;
-}
-.profile-sheet-row > svg:last-child {
-  flex: none;
-  color: var(--text-3);
-}
-.profile-sheet-row:active {
-  background: var(--fill-2);
-}
-.profile-sheet-other,
-.profile-sheet-row {
-  touch-action: manipulation;
-  -webkit-user-select: none;
-  user-select: none;
-}
-
-/* Sign out with unsynced changes (components/SignOutDialog.tsx, in the party dialog's look). */
 .sign-out-dialog-actions {
-  display: flex;
-  flex-direction: column;
-  gap: 0.5rem;
+  display: flex; flex-direction: column; gap: 0.5rem;
   width: 100%;
 }
-
-/* --- TV mode: the account screens at TV scale, with TV's focus. They come before the TV app
-       (src/tv), so its rules don't reach them: the bar takes the TV navbar's measures (tv.css .tv-nav),
-       and focus shows on :focus, since a controller's presses aren't keyboard use to the browser and
-       never set :focus-visible. */
-:root[data-tv="true"] .account-bar {
-  height: 6rem;
-  padding: 0 4.5vw;
+:root[data-tv="true"] {
+  & .account-bar {
+    height: 6rem;
+    padding: 0 4.5vw;
+    & .brand-logo { height: 2.1rem; }
+  }
+  & .account-shell :focus { outline: 0.2rem solid var(--text); outline-offset: 0.2rem; }
+  & .account-bar-link {
+    height: 2.35rem;
+    padding: 0 1.15rem;
+    font-size: var(--fs-lg);
+    transition: background-color var(--dur-fast) var(--ease-std), color var(--dur-fast) var(--ease-std), transform 200ms var(--ease-out);
+    &:focus {
+      outline: none;
+      background: var(--pill-light); color: var(--text-on-light);
+      transform: scale(1.06);
+    }
+  }
+  & .profiles-grid {
+    --tile: 7.5rem;
+    gap: 1rem;
+  }
+  & .profile-tile:focus { outline: none; color: var(--text); }
+  & .profile-tile-art { transition: transform 200ms var(--ease-out), box-shadow var(--dur-fast) var(--ease-std); }
+  & .profile-tile:focus .profile-tile-art { transform: scale(1.08); box-shadow: 0 0 0 0.16rem var(--bg), 0 0 0 0.36rem var(--text); }
 }
-:root[data-tv="true"] .account-bar .brand-logo {
-  height: 2.1rem;
+@media (hover: hover) and (pointer: fine) {
+  .account-shell:not([data-plain]) .auth-link:hover { color: var(--text); text-decoration-color: currentColor; }
+  .auth-back:hover { color: var(--text); background: rgb(var(--ink) / 0.08); }
+  .profile-pop-back:hover { background: var(--fill-3); color: var(--text); }
 }
-:root[data-tv="true"] .account-shell :focus {
-  outline: 0.2rem solid var(--text);
-  outline-offset: 0.2rem;
-}
-:root[data-tv="true"] .account-bar-link {
-  height: 2.35rem;
-  padding: 0 1.15rem;
-  font-size: var(--fs-lg);
-  transition:
-    background-color var(--dur-fast) var(--ease-std),
-    color var(--dur-fast) var(--ease-std),
-    transform 200ms var(--ease-out);
-}
-:root[data-tv="true"] .account-bar-link:focus {
-  outline: none;
-  background: var(--pill-light);
-  color: var(--text-on-light);
-  transform: scale(1.06);
-}
-:root[data-tv="true"] .profiles-grid {
-  --tile: 7.5rem;
-  gap: 1rem;
-}
-:root[data-tv="true"] .profile-tile:focus {
-  outline: none;
-  color: var(--text);
-}
-:root[data-tv="true"] .profile-tile-art {
-  transition:
-    transform 200ms var(--ease-out),
-    box-shadow var(--dur-fast) var(--ease-std);
-}
-:root[data-tv="true"] .profile-tile:focus .profile-tile-art {
-  transform: scale(1.08);
-  box-shadow: 0 0 0 0.16rem var(--bg), 0 0 0 0.36rem var(--text);
-}
-:root[data-tv="true"] .profile-add:focus .profile-tile-art {
-  color: var(--text);
+@media (prefers-reduced-motion: reduce) {
+  .profiles-grid li { animation: none; }
+  .auth-title, .icon-picker, .onboard, .onboard-group, .onboard-preview, .auth-error { animation-name: fade-in; }
+  .profiles[data-choosing] .profile-tile-art, .profile-tile:focus-visible .profile-tile-art,
+  .profile-tile:not(:disabled):hover .profile-tile-art, .profile-tile:not(:disabled):active .profile-tile-art {
+    transform: none;
+  }
+  .account-glow canvas { transition: none; }
 }

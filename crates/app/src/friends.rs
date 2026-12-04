@@ -28,12 +28,15 @@ pub fn format_friend_code(code: &str) -> String {
     }
 }
 
+fn net_err(e: polar_account::AccountError) -> AppError {
+    AppError::Network(e.to_string())
+}
+
 impl AppCore {
     async fn require_friends_context(
         &self,
     ) -> Result<(std::sync::Arc<polar_account::SupabaseClient>, String, String), AppError> {
-        let client = self.account.client()?;
-        let token = self.account.valid_access_token().await?;
+        let (client, token) = self.account.authed().await?;
         let profile_id = self
             .account
             .active_profile_id()
@@ -42,40 +45,21 @@ impl AppCore {
     }
 
     pub async fn friends_settings(&self) -> Result<Option<FriendSettings>, AppError> {
-        let (client, token, pid) = self.require_friends_context().await?;
-        if let Some(s) = client.friend_settings(&token, &pid).await.map_err(|e| AppError::Network(e.to_string()))? {
-            return Ok(Some(s));
+        let (c, t, p) = self.require_friends_context().await?;
+        match c.friend_settings(&t, &p).await.map_err(net_err)? {
+            Some(s) => Ok(Some(s)),
+            None => c.friend_default_on(&t, &p).await.map_err(net_err),
         }
-        client.friend_default_on(&token, &pid).await.map_err(|e| AppError::Network(e.to_string()))
     }
 
     pub async fn friends_set_enabled(&self, enabled: bool) -> Result<Option<FriendSettings>, AppError> {
-        let (client, token, pid) = self.require_friends_context().await?;
+        let (c, t, p) = self.require_friends_context().await?;
         if enabled {
-            let s = client.friend_on(&token, &pid).await.map_err(|e| AppError::Network(e.to_string()))?;
-            Ok(Some(s))
+            Ok(Some(c.friend_on(&t, &p).await.map_err(net_err)?))
         } else {
-            client.friend_off(&token, &pid).await.map_err(|e| AppError::Network(e.to_string()))?;
+            c.friend_off(&t, &p).await.map_err(net_err)?;
             Ok(None)
         }
-    }
-
-    pub async fn friends_set_privacy(&self, online: bool, watching: bool, joinable: bool) -> Result<(), AppError> {
-        let (client, token, pid) = self.require_friends_context().await?;
-        client
-            .friend_set_privacy(&token, &pid, online, watching, joinable)
-            .await
-            .map_err(|e| AppError::Network(e.to_string()))
-    }
-
-    pub async fn friends_reset_code(&self) -> Result<String, AppError> {
-        let (client, token, pid) = self.require_friends_context().await?;
-        client.friend_reset_code(&token, &pid).await.map_err(|e| AppError::Network(e.to_string()))
-    }
-
-    pub async fn friends_list(&self) -> Result<Vec<FriendEntry>, AppError> {
-        let (client, token, pid) = self.require_friends_context().await?;
-        client.friend_list(&token, &pid).await.map_err(|e| AppError::Network(e.to_string()))
     }
 
     pub async fn friends_request(&self, input_code: &str) -> Result<FriendRequestResult, AppError> {
@@ -83,28 +67,8 @@ impl AppCore {
         if code.len() != FRIEND_CODE_LENGTH {
             return Err(AppError::Invalid("Friend codes are 8 letters and numbers.".into()));
         }
-        let (client, token, pid) = self.require_friends_context().await?;
-        client.friend_request(&token, &pid, &code).await.map_err(|e| AppError::Network(e.to_string()))
-    }
-
-    pub async fn friends_respond(&self, other_id: &str, accept: bool) -> Result<(), AppError> {
-        let (client, token, pid) = self.require_friends_context().await?;
-        client.friend_respond(&token, &pid, other_id, accept).await.map_err(|e| AppError::Network(e.to_string()))
-    }
-
-    pub async fn friends_remove(&self, other_id: &str) -> Result<(), AppError> {
-        let (client, token, pid) = self.require_friends_context().await?;
-        client.friend_remove(&token, &pid, other_id).await.map_err(|e| AppError::Network(e.to_string()))
-    }
-
-    pub async fn friends_block(&self, other_id: &str) -> Result<(), AppError> {
-        let (client, token, pid) = self.require_friends_context().await?;
-        client.friend_block(&token, &pid, other_id).await.map_err(|e| AppError::Network(e.to_string()))
-    }
-
-    pub async fn friends_unblock(&self, other_id: &str) -> Result<(), AppError> {
-        let (client, token, pid) = self.require_friends_context().await?;
-        client.friend_unblock(&token, &pid, other_id).await.map_err(|e| AppError::Network(e.to_string()))
+        let (c, t, p) = self.require_friends_context().await?;
+        c.friend_request(&t, &p, &code).await.map_err(net_err)
     }
 
     pub async fn friends_invite(&self, other_id: &str, party_code: &str) -> Result<(), AppError> {
@@ -112,9 +76,30 @@ impl AppCore {
         if code.len() != polar_party::CODE_LENGTH {
             return Err(AppError::Invalid("Start or join a watch party first.".into()));
         }
-        let (client, token, pid) = self.require_friends_context().await?;
-        client.friend_invite(&token, &pid, other_id, &code).await.map_err(|e| AppError::Network(e.to_string()))
+        let (c, t, p) = self.require_friends_context().await?;
+        c.friend_invite(&t, &p, other_id, &code).await.map_err(net_err)
     }
+}
+
+macro_rules! friend_rpc {
+    ($($name:ident($($arg:ident: $ty:ty),*) -> $ret:ty => $rpc:ident;)*) => {
+        impl AppCore {$(
+            pub async fn $name(&self, $($arg: $ty),*) -> Result<$ret, AppError> {
+                let (c, t, p) = self.require_friends_context().await?;
+                c.$rpc(&t, &p $(, $arg)*).await.map_err(net_err)
+            }
+        )*}
+    };
+}
+
+friend_rpc! {
+    friends_set_privacy(online: bool, watching: bool, joinable: bool) -> () => friend_set_privacy;
+    friends_reset_code() -> String => friend_reset_code;
+    friends_list() -> Vec<FriendEntry> => friend_list;
+    friends_respond(other_id: &str, accept: bool) -> () => friend_respond;
+    friends_remove(other_id: &str) -> () => friend_remove;
+    friends_block(other_id: &str) -> () => friend_block;
+    friends_unblock(other_id: &str) -> () => friend_unblock;
 }
 
 #[cfg(test)]

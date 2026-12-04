@@ -498,9 +498,7 @@ pub async fn fan_out_subtitles(
 pub(crate) fn is_transient_error(err: &AddonError) -> bool {
     match err {
         AddonError::Http(e) => {
-            e.is_timeout()
-                || e.is_connect()
-                || e.status().is_some_and(|s| s.is_server_error() || s.as_u16() == 429)
+            e.is_timeout() || e.is_connect() || e.status().is_some_and(|s| s.is_server_error() || s.as_u16() == 429)
         }
         AddonError::Decode(msg) => msg == "addon request timed out",
     }

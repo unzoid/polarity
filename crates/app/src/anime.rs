@@ -1,19 +1,20 @@
-//! Anime hub, identity lookup, filler flags, and AniSkip fallback wired into [`crate::AppCore`].
+//! Anime hub, identity lookup, fallback metadata, filler flags, and AniSkip fallback shared
+//! across [`crate::AppCore`] and the Tauri shell.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use futures::stream::{self, StreamExt};
-use polar_addon::MetaPreview;
+use polar_addon::{Meta, MetaDetails, MetaPreview, Video};
 use polar_anime::{
-    filler_slug, AnimeBrowsePage, AnimeBrowseQuery, AnimeHome, AnimeItem, AnimeKey, AnimeLists, AnimeRichDetails,
-    AnimeShowInfo, AnimeTitle, EpisodeFlags,
+    filler_slug, AnimeBrowsePage, AnimeBrowseQuery, AnimeCatalog, AnimeHome, AnimeItem, AnimeKey, AnimeLists,
+    AnimeRichDetails, AnimeShowInfo, AnimeTitle, EpisodeFlags, JikanEpisode,
 };
-use polar_index::Indexer;
+use polar_index::{Indexer, SmartSearch};
 
 use crate::core::{AppCore, AppError};
 use crate::locks::Locked;
 
-async fn hydrate_anime_items(indexer: &Indexer, items: Vec<AnimeItem>) -> Vec<AnimeItem> {
+pub async fn hydrate_anime_items(indexer: &Indexer, items: Vec<AnimeItem>) -> Vec<AnimeItem> {
     if !indexer.has_tmdb() {
         return items;
     }
@@ -52,10 +53,17 @@ async fn hydrate_anime_items(indexer: &Indexer, items: Vec<AnimeItem>) -> Vec<An
     hydrated.into_iter().filter(|i| seen.insert(i.id.clone())).collect()
 }
 
-async fn previews_to_anime_items(previews: Vec<MetaPreview>, lists: &AnimeLists) -> Vec<AnimeItem> {
+pub async fn previews_to_anime_items(previews: Vec<MetaPreview>, lists: &AnimeLists) -> Vec<AnimeItem> {
+    let mappings: Vec<Option<polar_anime::AnimeMapping>> = lists
+        .with_lookup(|idx| {
+            previews
+                .iter()
+                .map(|p| if p.id.starts_with("tt") { idx.as_ref().and_then(|i| i.find_imdb(&p.id)) } else { None })
+                .collect()
+        })
+        .await;
     let mut out = Vec::with_capacity(previews.len());
-    for p in previews {
-        let mapped = if p.id.starts_with("tt") { lists.find(&AnimeKey::Imdb(p.id.clone())).await } else { None };
+    for (p, mapped) in previews.into_iter().zip(mappings) {
         let year = p.release_info.as_deref().and_then(|s| s.get(..4)).and_then(|y| y.parse::<u16>().ok());
         let score = p.imdb_rating.as_deref().and_then(|s| s.parse::<f32>().ok());
         let format = Some(if p.ty == "movie" { "MOVIE" } else { "TV" }.to_owned());
@@ -96,153 +104,305 @@ async fn previews_to_anime_items(previews: Vec<MetaPreview>, lists: &AnimeLists)
     out
 }
 
+pub async fn resolve_evergreen_shelf(
+    indexer: &Indexer,
+    lists: &AnimeLists,
+    catalog: &AnimeCatalog,
+    use_tmdb: bool,
+    shelf: &str,
+    genre: Option<&str>,
+    page: u32,
+) -> Result<AnimeBrowsePage, AppError> {
+    if use_tmdb {
+        if let Ok((previews, has_next_page)) = indexer.anime_discover(shelf, genre, page).await {
+            let items = previews_to_anime_items(previews, lists).await;
+            return Ok(AnimeBrowsePage { items, has_next_page });
+        }
+    }
+    let page = catalog.catalog_shelf(shelf, genre, page, lists).await.map_err(AppError::Network)?;
+    let items = hydrate_anime_items(indexer, page.items).await;
+    Ok(AnimeBrowsePage { items, has_next_page: page.has_next_page })
+}
+
+pub async fn anime_home(
+    indexer: &Indexer,
+    lists: &AnimeLists,
+    catalog: &AnimeCatalog,
+    include_evergreen: bool,
+    tmdb_anime_catalogs: bool,
+) -> Result<AnimeHome, AppError> {
+    let use_tmdb = include_evergreen && indexer.has_tmdb() && tmdb_anime_catalogs;
+    if !use_tmdb {
+        let home = catalog.home(lists, include_evergreen).await.map_err(|e| {
+            tracing::warn!("anime_home batch failed: {e}");
+            AppError::Network(e)
+        })?;
+        if indexer.has_tmdb() {
+            let (season, upcoming, trending, top, popular, movies) = tokio::join!(
+                hydrate_anime_items(indexer, home.season),
+                hydrate_anime_items(indexer, home.upcoming),
+                hydrate_anime_items(indexer, home.trending),
+                hydrate_anime_items(indexer, home.top),
+                hydrate_anime_items(indexer, home.popular),
+                hydrate_anime_items(indexer, home.movies),
+            );
+            return Ok(AnimeHome { season, trending, upcoming, top, popular, movies });
+        }
+        return Ok(home);
+    }
+
+    let (seasonal, trending, top, popular, movies) = tokio::join!(
+        async {
+            match catalog.home(lists, false).await {
+                Ok(h) => {
+                    tokio::join!(hydrate_anime_items(indexer, h.season), hydrate_anime_items(indexer, h.upcoming),)
+                }
+                Err(e) => {
+                    tracing::warn!("anime_home seasonal failed: {e}");
+                    (Vec::new(), Vec::new())
+                }
+            }
+        },
+        resolve_evergreen_shelf(indexer, lists, catalog, true, "trending", None, 1),
+        resolve_evergreen_shelf(indexer, lists, catalog, true, "top", None, 1),
+        resolve_evergreen_shelf(indexer, lists, catalog, true, "popular", None, 1),
+        resolve_evergreen_shelf(indexer, lists, catalog, true, "movies", None, 1),
+    );
+
+    let (season, upcoming) = seasonal;
+    let trending = trending.map(|p| p.items).unwrap_or_default();
+    let top = top.map(|p| p.items).unwrap_or_default();
+    let popular = popular.map(|p| p.items).unwrap_or_default();
+    let movies = movies.map(|p| p.items).unwrap_or_default();
+
+    if season.is_empty() && trending.is_empty() && top.is_empty() && popular.is_empty() {
+        return Err(AppError::Network("Could not load anime catalogs".into()));
+    }
+    Ok(AnimeHome { season, trending, upcoming, top, popular, movies })
+}
+
+pub async fn anime_schedule(
+    indexer: &Indexer,
+    lists: &AnimeLists,
+    catalog: &AnimeCatalog,
+    day: Option<&str>,
+) -> Result<Vec<AnimeItem>, AppError> {
+    let raw = catalog.schedule(day, lists).await.map_err(AppError::Network)?;
+    Ok(hydrate_anime_items(indexer, raw).await)
+}
+
+pub async fn anime_browse(
+    indexer: &Indexer,
+    lists: &AnimeLists,
+    catalog: &AnimeCatalog,
+    query: &AnimeBrowseQuery,
+    smart: Option<&SmartSearch>,
+) -> Result<AnimeBrowsePage, AppError> {
+    let search_q = Some(query.search.trim()).filter(|s| !s.is_empty());
+    if let (Some(q), true, Some(smart)) = (search_q, query.page <= 1, smart) {
+        let direct = smart.search_detailed(q, 24).await;
+        let smart_future = async {
+            if (direct.mode == "fuzzy" || direct.mode == "exact") && direct.hits.iter().any(|h| h.media_type == "anime")
+            {
+                direct.hits
+            } else {
+                smart.search(&format!("{q} anime"), 24).await
+            }
+        };
+        let (live_res, smart_hits) = tokio::join!(catalog.browse(query, lists), smart_future);
+        let smart_previews: Vec<MetaPreview> =
+            smart_hits.into_iter().filter(|h| h.media_type == "anime").map(|h| h.to_meta_preview()).collect();
+
+        let (live_items, has_next_page) = match live_res {
+            Ok(page) => (hydrate_anime_items(indexer, page.items).await, page.has_next_page),
+            Err(e) => {
+                if smart_previews.is_empty() {
+                    return Err(AppError::Network(e));
+                }
+                tracing::warn!("anime_browse upstream failed, using smart search fallback: {e}");
+                (Vec::new(), false)
+            }
+        };
+
+        if !smart_previews.is_empty() {
+            let live_as_previews: Vec<MetaPreview> = live_items.iter().map(anime_item_to_preview).collect();
+            let smart_first = polar_index::should_lead_with_smart(q, &[], &live_as_previews);
+            if smart_first || live_items.len() < 4 {
+                let smart_anime =
+                    hydrate_anime_items(indexer, previews_to_anime_items(smart_previews, lists).await).await;
+                let merged = merge_anime_lists(smart_anime, live_items, smart_first);
+                return Ok(AnimeBrowsePage { items: merged, has_next_page });
+            }
+        }
+        return Ok(AnimeBrowsePage { items: live_items, has_next_page });
+    }
+
+    let page = catalog.browse(query, lists).await.map_err(AppError::Network)?;
+    let items = hydrate_anime_items(indexer, page.items).await;
+    Ok(AnimeBrowsePage { items, has_next_page: page.has_next_page })
+}
+
+fn anime_item_to_preview(a: &AnimeItem) -> MetaPreview {
+    MetaPreview {
+        id: a.id.clone(),
+        ty: a.ty.clone(),
+        name: a.name.clone(),
+        poster: a.poster.clone(),
+        background: a.background.clone(),
+        logo: a.logo.clone(),
+        logos: a.logos.clone(),
+        description: a.description.clone(),
+        release_info: a.year.map(|y| y.to_string()),
+        imdb_rating: a.score.map(|s| format!("{s:.1}")),
+        genres: a.genres.clone(),
+        certification: a.certification.clone(),
+    }
+}
+
+fn merge_anime_lists(smart: Vec<AnimeItem>, live: Vec<AnimeItem>, smart_first: bool) -> Vec<AnimeItem> {
+    let mut seen = HashSet::new();
+    let mut out = Vec::with_capacity(live.len() + smart.len());
+    if smart_first {
+        let live_by_id: HashMap<String, AnimeItem> = live.iter().cloned().map(|i| (i.id.clone(), i)).collect();
+        for s in smart {
+            if seen.insert(s.id.clone()) {
+                out.push(live_by_id.get(&s.id).cloned().unwrap_or(s));
+            }
+        }
+        out.extend(live.into_iter().filter(|l| seen.insert(l.id.clone())));
+    } else {
+        out.extend(live.into_iter().filter(|l| seen.insert(l.id.clone())));
+        out.extend(smart.into_iter().filter(|s| seen.insert(s.id.clone())));
+    }
+    out
+}
+
+pub async fn anime_show_info(lists: &AnimeLists, id: &str, unmapped_is_anime: bool) -> AnimeShowInfo {
+    if id.starts_with("tt") {
+        let seasons = lists.find_all_for_imdb(id).await;
+        let Some(f) = seasons.first() else { return AnimeShowInfo::default() };
+        let (mal_id, anilist_id, kitsu_id) = (f.mal_id, f.anilist_id, f.kitsu_id);
+        return AnimeShowInfo { is_anime: true, mal_id, anilist_id, kitsu_id, imdb_id: Some(id.to_owned()), seasons };
+    }
+    let Some(key) = parse_prefixed_anime_key(id) else { return AnimeShowInfo::default() };
+    let mut base = match key {
+        AnimeKey::Kitsu(v) => AnimeShowInfo { is_anime: true, kitsu_id: Some(v), ..Default::default() },
+        AnimeKey::Mal(v) => AnimeShowInfo { is_anime: true, mal_id: Some(v), ..Default::default() },
+        AnimeKey::Anilist(v) => AnimeShowInfo { is_anime: true, anilist_id: Some(v), ..Default::default() },
+        AnimeKey::Imdb(_) => return AnimeShowInfo::default(),
+    };
+    let Some(m) = lists.find(&key).await else {
+        return if unmapped_is_anime { base } else { AnimeShowInfo::default() };
+    };
+    let all = match &m.imdb_id {
+        Some(imdb) => lists.find_all_for_imdb(imdb).await,
+        None => Vec::new(),
+    };
+    base.mal_id = base.mal_id.or(m.mal_id);
+    base.anilist_id = base.anilist_id.or(m.anilist_id);
+    base.kitsu_id = base.kitsu_id.or(m.kitsu_id);
+    base.imdb_id = m.imdb_id.clone();
+    base.seasons = if all.is_empty() { vec![m] } else { all };
+    base
+}
+
+pub fn parse_prefixed_anime_key(id: &str) -> Option<AnimeKey> {
+    let (prefix, rest) = id.split_once(':')?;
+    let v = rest.parse::<u32>().ok()?;
+    match prefix {
+        "kitsu" => Some(AnimeKey::Kitsu(v)),
+        "mal" => Some(AnimeKey::Mal(v)),
+        "anilist" => Some(AnimeKey::Anilist(v)),
+        _ => None,
+    }
+}
+
+/// Resolves `mal:`, `anilist:`, or `kitsu:` metadata via IMDb mapping or AniList/Jikan fallback.
+/// Returns `None` if `id` is not a handled anime id (or a kitsu id without mapping).
+pub async fn resolve_anime_meta(
+    indexer: &Indexer,
+    lists: &AnimeLists,
+    catalog: &AnimeCatalog,
+    ty: &str,
+    id: &str,
+) -> Option<Result<Meta, AppError>> {
+    let key = parse_prefixed_anime_key(id)?;
+    let mapped = lists.find(&key).await;
+    if let Some(imdb) = mapped.as_ref().and_then(|m| m.imdb_id.as_deref()).filter(|s| s.starts_with("tt")) {
+        if let Ok(meta) = indexer.meta(ty, imdb).await {
+            return Some(Ok(meta));
+        }
+    }
+    let (res, kitsu, fallback) = match key {
+        AnimeKey::Mal(mal_id) => (catalog.mal_entry(mal_id, lists).await, None, format!("mal:{mal_id}")),
+        AnimeKey::Anilist(al_id) => (catalog.anilist_entry(al_id, lists).await, None, format!("anilist:{al_id}")),
+        AnimeKey::Kitsu(kitsu_id) => {
+            let mal_id = mapped.and_then(|m| m.mal_id)?;
+            (catalog.mal_entry(mal_id, lists).await, Some(kitsu_id), format!("mal:{mal_id}"))
+        }
+        AnimeKey::Imdb(_) => return None,
+    };
+    Some(res.map(|(item, eps)| anime_item_to_fallback_meta(item, eps, kitsu, fallback)).map_err(AppError::Network))
+}
+
+fn anime_item_to_fallback_meta(
+    item: AnimeItem,
+    eps: Vec<JikanEpisode>,
+    kitsu: Option<u32>,
+    fallback_prefix: String,
+) -> Meta {
+    let prefix = kitsu.or(item.kitsu_id).map(|k| format!("kitsu:{k}")).unwrap_or(fallback_prefix);
+    let thumb = item.background.clone().or_else(|| item.poster.clone());
+    let mk_video = |episode: u32, title: String, released: Option<String>| Video {
+        id: format!("{prefix}:{episode}"),
+        title,
+        season: 1,
+        episode,
+        released,
+        thumbnail: thumb.clone(),
+        overview: None,
+        rating: None,
+    };
+    let videos: Vec<Video> = if item.ty == "movie" {
+        Vec::new()
+    } else if !eps.is_empty() {
+        eps.into_iter().map(|e| mk_video(e.number, e.title, e.aired)).collect()
+    } else {
+        (1..=item.episodes.unwrap_or(0)).map(|n| mk_video(n, format!("Episode {n}"), None)).collect()
+    };
+    Meta {
+        preview: anime_item_to_preview(&item),
+        runtime: item.duration.map(|d| format!("{d} min")),
+        cast: Vec::new(),
+        director: Vec::new(),
+        trailer_yt_id: None,
+        trailer_source: None,
+        videos,
+        people: Vec::new(),
+        details: MetaDetails::default(),
+        crew: Vec::new(),
+        extras: Vec::new(),
+    }
+}
+
 impl AppCore {
-    async fn resolve_evergreen_shelf(
-        &self,
-        indexer: &Indexer,
-        use_tmdb: bool,
-        shelf: &str,
-        genre: Option<&str>,
-        page: u32,
-    ) -> Result<AnimeBrowsePage, AppError> {
-        if use_tmdb {
-            if let Ok((previews, has_next_page)) = indexer.anime_discover(shelf, genre, page).await {
-                let items = previews_to_anime_items(previews, &self.anime_lists).await;
-                return Ok(AnimeBrowsePage { items, has_next_page });
-            }
-        }
-        let page =
-            self.anime_catalog.catalog_shelf(shelf, genre, page, &self.anime_lists).await.map_err(AppError::Network)?;
-        let items = hydrate_anime_items(indexer, page.items).await;
-        Ok(AnimeBrowsePage { items, has_next_page: page.has_next_page })
-    }
-
-    /// Fetches the Anime Home shelves (This Season, Trending, Upcoming, Top, Popular, Movies).
-    /// When a TMDB key is configured, respects `tmdb_anime_catalogs` for evergreen TMDB Discover
-    /// shelves and hydrates AniList items with localized TMDB posters, 16:9 fanart, and logos.
     pub async fn anime_home(&self, include_evergreen: bool) -> Result<AnimeHome, AppError> {
-        let indexer = self.indexer();
         let tmdb_catalogs = self.store.locked().data.settings.tmdb_anime_catalogs;
-        let use_tmdb = include_evergreen && indexer.has_tmdb() && tmdb_catalogs;
-
-        if !use_tmdb {
-            let home =
-                self.anime_catalog.home(&self.anime_lists, include_evergreen).await.map_err(AppError::Network)?;
-            if indexer.has_tmdb() {
-                let (season, upcoming, trending, top, popular, movies) = tokio::join!(
-                    hydrate_anime_items(&indexer, home.season),
-                    hydrate_anime_items(&indexer, home.upcoming),
-                    hydrate_anime_items(&indexer, home.trending),
-                    hydrate_anime_items(&indexer, home.top),
-                    hydrate_anime_items(&indexer, home.popular),
-                    hydrate_anime_items(&indexer, home.movies),
-                );
-                return Ok(AnimeHome { season, trending, upcoming, top, popular, movies });
-            }
-            return Ok(home);
-        }
-
-        let (seasonal, trending, top, popular, movies) = tokio::join!(
-            async {
-                match self.anime_catalog.home(&self.anime_lists, false).await {
-                    Ok(h) => {
-                        let (season, upcoming) = tokio::join!(
-                            hydrate_anime_items(&indexer, h.season),
-                            hydrate_anime_items(&indexer, h.upcoming),
-                        );
-                        (season, upcoming)
-                    }
-                    Err(e) => {
-                        tracing::warn!("anime_home seasonal failed: {e}");
-                        (Vec::new(), Vec::new())
-                    }
-                }
-            },
-            self.resolve_evergreen_shelf(&indexer, true, "trending", None, 1),
-            self.resolve_evergreen_shelf(&indexer, true, "top", None, 1),
-            self.resolve_evergreen_shelf(&indexer, true, "popular", None, 1),
-            self.resolve_evergreen_shelf(&indexer, true, "movies", None, 1),
-        );
-
-        let (season, upcoming) = seasonal;
-        let trending = trending.map(|p| p.items).unwrap_or_default();
-        let top = top.map(|p| p.items).unwrap_or_default();
-        let popular = popular.map(|p| p.items).unwrap_or_default();
-        let movies = movies.map(|p| p.items).unwrap_or_default();
-
-        if season.is_empty() && trending.is_empty() && top.is_empty() && popular.is_empty() {
-            return Err(AppError::Network("Could not load anime catalogs".into()));
-        }
-
-        Ok(AnimeHome { season, trending, upcoming, top, popular, movies })
+        anime_home(&self.indexer(), &self.anime_lists, &self.anime_catalog, include_evergreen, tmdb_catalogs).await
     }
 
-    /// Fetches the weekly anime airing schedule (`day`: optional `"monday"`..`"sunday"`).
     pub async fn anime_schedule(&self, day: Option<&str>) -> Result<Vec<AnimeItem>, AppError> {
-        let indexer = self.indexer();
-        let raw = self.anime_catalog.schedule(day, &self.anime_lists).await.map_err(AppError::Network)?;
-        Ok(hydrate_anime_items(&indexer, raw).await)
+        anime_schedule(&self.indexer(), &self.anime_lists, &self.anime_catalog, day).await
     }
 
-    /// Searches and filters the AniList anime catalog with pagination.
     pub async fn anime_browse(&self, query: &AnimeBrowseQuery) -> Result<AnimeBrowsePage, AppError> {
-        let indexer = self.indexer();
-        let page = self.anime_catalog.browse(query, &self.anime_lists).await.map_err(AppError::Network)?;
-        let items = hydrate_anime_items(&indexer, page.items).await;
-        Ok(AnimeBrowsePage { items, has_next_page: page.has_next_page })
+        anime_browse(&self.indexer(), &self.anime_lists, &self.anime_catalog, query, None).await
     }
 
-    /// Fast local Fribb `anime-lists` lookup identifying whether an IMDb/Kitsu/MAL/AniList ID is
-    /// an anime and listing all franchise seasons.
     pub async fn anime_show_info(&self, id: &str) -> AnimeShowInfo {
-        if id.starts_with("tt") {
-            let seasons = self.anime_lists.find_all_for_imdb(id).await;
-            if seasons.is_empty() {
-                return AnimeShowInfo::default();
-            }
-            let first = &seasons[0];
-            return AnimeShowInfo {
-                is_anime: true,
-                mal_id: first.mal_id,
-                anilist_id: first.anilist_id,
-                kitsu_id: first.kitsu_id,
-                imdb_id: Some(id.to_owned()),
-                seasons,
-            };
-        }
-
-        let key = if let Some(v) = id.strip_prefix("kitsu:").and_then(|s| s.parse::<u32>().ok()) {
-            Some(AnimeKey::Kitsu(v))
-        } else if let Some(v) = id.strip_prefix("mal:").and_then(|s| s.parse::<u32>().ok()) {
-            Some(AnimeKey::Mal(v))
-        } else {
-            id.strip_prefix("anilist:").and_then(|s| s.parse::<u32>().ok()).map(AnimeKey::Anilist)
-        };
-
-        let Some(key) = key else { return AnimeShowInfo::default() };
-        let Some(m) = self.anime_lists.find(&key).await else { return AnimeShowInfo::default() };
-        let seasons = match &m.imdb_id {
-            Some(imdb) => {
-                let all = self.anime_lists.find_all_for_imdb(imdb).await;
-                if all.is_empty() {
-                    vec![m.clone()]
-                } else {
-                    all
-                }
-            }
-            None => vec![m.clone()],
-        };
-        AnimeShowInfo {
-            is_anime: true,
-            mal_id: m.mal_id,
-            anilist_id: m.anilist_id,
-            kitsu_id: m.kitsu_id,
-            imdb_id: m.imdb_id,
-            seasons,
-        }
+        anime_show_info(&self.anime_lists, id, false).await
     }
 
-    /// Fetches lazy-loaded AniList rich details (studios, rankings, tags, characters, voice actors).
     pub async fn anime_details(
         &self,
         anilist_id: Option<u32>,
@@ -251,7 +411,6 @@ impl AppCore {
         self.anime_catalog.details(anilist_id, mal_id).await.map_err(AppError::Network)
     }
 
-    /// Fetches filler and recap episode numbers for a MAL entry (cached 24h on disk).
     pub async fn anime_episode_flags(&self, mal_id: u32, titles: &[String]) -> EpisodeFlags {
         let mut seen = HashSet::new();
         let slugs: Vec<String> =

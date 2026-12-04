@@ -22,16 +22,7 @@ pub struct Card {
 
 impl From<MetaPreview> for Card {
     fn from(m: MetaPreview) -> Self {
-        Self {
-            id: m.id,
-            kind: m.ty,
-            name: m.name,
-            poster: m.poster,
-            background: m.background,
-            logo: m.logo,
-            release_info: m.release_info,
-            rating: m.imdb_rating,
-        }
+        map_struct!(m => Self { id, name, poster, background, logo, release_info; kind: m.ty, rating: m.imdb_rating })
     }
 }
 
@@ -60,15 +51,7 @@ pub struct Episode {
 
 impl From<Video> for Episode {
     fn from(v: Video) -> Self {
-        Self {
-            id: v.id,
-            season: v.season,
-            episode: v.episode,
-            title: v.title,
-            overview: v.overview,
-            thumbnail: v.thumbnail,
-            released: v.released,
-        }
+        map_struct!(v => Self { id, season, episode, title, overview, thumbnail, released })
     }
 }
 
@@ -154,11 +137,8 @@ impl Source {
 
 /// `behaviorHints.proxyHeaders.request`, as far as playback passes them on.
 fn headers_of(stream: &polar_addon::Stream) -> Vec<Header> {
-    let Some(obj) = stream
-        .behavior_hints
-        .as_ref()
-        .and_then(|h| h.pointer("/proxyHeaders/request"))
-        .and_then(|r| r.as_object())
+    let Some(obj) =
+        stream.behavior_hints.as_ref().and_then(|h| h.pointer("/proxyHeaders/request")).and_then(|r| r.as_object())
     else {
         return Vec::new();
     };
@@ -216,41 +196,21 @@ pub struct Resume {
 
 impl From<Progress> for Resume {
     fn from(p: Progress) -> Self {
-        Self {
-            meta_id: p.meta_id,
-            video_id: p.video_id,
+        map_struct!(p => Self {
+            meta_id, video_id, name, poster, background, season, episode, episode_title, position, duration, updated_at;
             kind: p.ty,
-            name: p.name,
-            poster: p.poster,
-            background: p.background,
-            season: p.season,
-            episode: p.episode,
-            episode_title: p.episode_title,
-            position: p.position,
-            duration: p.duration,
             stream_json: p.stream.and_then(|s| serde_json::to_string(&s).ok()).unwrap_or_default(),
-            updated_at: p.updated_at,
-        }
+        })
     }
 }
 
 impl From<Resume> for Progress {
     fn from(r: Resume) -> Self {
-        Self {
-            meta_id: r.meta_id,
-            video_id: r.video_id,
+        map_struct!(r => Self {
+            meta_id, video_id, name, background, poster, season, episode, episode_title, position, duration, updated_at;
             ty: r.kind,
-            name: r.name,
-            background: r.background,
-            poster: r.poster,
-            season: r.season,
-            episode: r.episode,
-            episode_title: r.episode_title,
             stream: serde_json::from_str(&r.stream_json).ok(),
-            position: r.position,
-            duration: r.duration,
-            updated_at: r.updated_at,
-        }
+        })
     }
 }
 
@@ -297,7 +257,7 @@ pub struct CoreInfo {
 
 impl From<polar_app::CoreInfo> for CoreInfo {
     fn from(info: polar_app::CoreInfo) -> Self {
-        Self { version: info.version, target_os: info.target_os, target_arch: info.target_arch, crates: info.crates }
+        map_struct!(info => Self { version, target_os, target_arch, crates })
     }
 }
 
@@ -451,7 +411,11 @@ impl From<polar_index::SmartSearchOutput> for SmartSearchOutputFfi {
             relaxations: out
                 .relaxations
                 .into_iter()
-                .map(|r| SmartRelaxationFfi { drop_signal_id: r.drop_signal_id, label: r.label, hit_count: r.hit_count })
+                .map(|r| SmartRelaxationFfi {
+                    drop_signal_id: r.drop_signal_id,
+                    label: r.label,
+                    hit_count: r.hit_count,
+                })
                 .collect(),
             disambiguation_query: out.disambiguation_query,
             disambiguation_label: out.disambiguation_label,

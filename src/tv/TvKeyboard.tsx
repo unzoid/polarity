@@ -11,79 +11,40 @@ const LAYOUT_STORAGE = "polar.tvKeyboardLayout";
 const KEY_RE = /^[\p{L}\p{N} '&:-]$/u;
 const URL_KEY_RE = /^[\p{L}\p{N} '&:./?=_~%+,-]$/u;
 
-function readLayout(): "qwerty" | "abc" {
-  try {
-    return localStorage.getItem(LAYOUT_STORAGE) === "abc" ? "abc" : "qwerty";
-  } catch {
-    return "qwerty";
-  }
-}
+const readLayout = (): "qwerty" | "abc" => { try { return localStorage.getItem(LAYOUT_STORAGE) === "abc" ? "abc" : "qwerty"; } catch { return "qwerty"; } };
 
-/**
- * The on-screen keyboard: a text line with a caret, Space / Delete / Clear / Layout (QWERTY or ABC),
- * then letters and digits. A real keyboard types straight in too.
- *
- * `caps` is for names rather than searches: each word starts with a capital
- * (like a phone keyboard), Shift flips the case of the next letter, and a
- * real keyboard's case is kept. Without it everything is lowercase.
- */
 export function TvKeyboard({
-  text,
-  onChange,
-  onSubmit,
-  placeholder,
-  active,
-  max = 60,
-  caps = false,
-  url = false,
+  text, onChange, onSubmit, placeholder, active, max = 60, caps = false, url = false,
 }: {
-  text: string;
-  onChange: (text: string) => void;
-  /** Enter pressed in the text field (rather than on an on-screen key). */
-  onSubmit?: () => void;
-  placeholder: string;
-  /** Whether a real keyboard should type here (the screen is on top). */
-  active: boolean;
-  max?: number;
-  caps?: boolean;
-  /** Allow URL characters (:, /, ., ?, &, =, _) for entering add-on manifest URLs on TV. */
-  url?: boolean;
+  text: string; onChange: (text: string) => void; onSubmit?: () => void; placeholder: string;
+  active: boolean; max?: number; caps?: boolean; url?: boolean;
 }) {
   const field = useRef<HTMLDivElement>(null);
   const keys = useRef<HTMLDivElement>(null);
-  const submitRef = useRef(onSubmit);
-  submitRef.current = onSubmit;
+  const refs = useRef({ onSubmit, text, onChange, max });
+  refs.current = { onSubmit, text, onChange, max };
+
   const [shift, setShift] = useState(false);
   const [layout, setLayout] = useState<"qwerty" | "abc">(readLayout);
   const toggleLayout = useCallback(() => {
     setLayout((prev) => {
       const next = prev === "qwerty" ? "abc" : "qwerty";
-      try {
-        localStorage.setItem(LAYOUT_STORAGE, next);
-      } catch {}
+      try { localStorage.setItem(LAYOUT_STORAGE, next); } catch {}
       return next;
     });
   }, []);
   const toggleShift = useCallback(() => setShift((s) => !s), []);
-  const autoCap = caps && (text === "" || text.endsWith(" "));
-  const upper = caps && autoCap !== shift;
+  const upper = caps && (text === "" || text.endsWith(" ")) !== shift;
 
-  const textRef = useRef(text);
-  textRef.current = text;
-  const changeRef = useRef(onChange);
-  changeRef.current = onChange;
-  const maxRef = useRef(max);
-  maxRef.current = max;
-  const set = useCallback((t: string) => changeRef.current(t.slice(0, maxRef.current)), []);
   const type = useCallback(
     (s: string) => {
-      changeRef.current((textRef.current + s).slice(0, maxRef.current));
+      refs.current.onChange((refs.current.text + s).slice(0, refs.current.max));
       setShift(false);
     },
     [],
   );
-  const erase = useCallback(() => changeRef.current(textRef.current.slice(0, -1)), []);
-  const clear = useCallback(() => changeRef.current(""), []);
+  const erase = useCallback(() => refs.current.onChange(refs.current.text.slice(0, -1)), []);
+  const clear = useCallback(() => refs.current.onChange(""), []);
   const connected = useGamepadConnected();
 
   // Keep the end of long queries and the caret in view once past ~16 characters (avoid sync scrollWidth on short text).
@@ -96,17 +57,16 @@ export function TvKeyboard({
     return () => cancelAnimationFrame(raf);
   }, [text]);
 
-  // Controller shortcuts while focused in the keyboard pane: Y inserts Space, X deletes.
   useEffect(() => {
     if (!active) return;
     const onOsk = (e: Event) => {
       const button = (e as CustomEvent<TvOskKey>).detail;
       if (button === "y") {
-        if (textRef.current.length >= max) return playSound("edge");
+        if (refs.current.text.length >= max) return playSound("edge");
         type(" ");
         playSound("select");
       } else if (button === "x") {
-        if (!textRef.current) return playSound("edge");
+        if (!refs.current.text) return playSound("edge");
         erase();
         playSound("back");
       }
@@ -115,12 +75,6 @@ export function TvKeyboard({
     return () => window.removeEventListener(TV_OSK_EVENT, onOsk);
   }, [active, max, type, erase]);
 
-  // A physical keyboard types without visiting the on-screen keys. Capture
-  // phase, so Backspace deletes a letter before it can mean "Back" (once the
-  // field is empty, it's Back again).
-  //
-  // Typing on it moves focus off the on-screen key you were on and into the
-  // field, so Enter afterwards searches instead of pressing that key.
   useEffect(() => {
     if (!active) return;
     const toField = () => {
@@ -133,24 +87,22 @@ export function TvKeyboard({
         e.preventDefault();
         type(caps || url ? e.key : e.key.toLowerCase());
         toField();
-      } else if (e.key === "Backspace" && textRef.current) {
+      } else if (e.key === "Backspace" && refs.current.text) {
         e.preventDefault();
         erase();
         toField();
-      } else if (e.key === "Enter" && document.activeElement === field.current && submitRef.current) {
+      } else if (e.key === "Enter" && document.activeElement === field.current && refs.current.onSubmit) {
         e.preventDefault();
-        submitRef.current();
+        refs.current.onSubmit();
       }
     };
     window.addEventListener("keydown", onKey, true);
     return () => window.removeEventListener("keydown", onKey, true);
-  }, [active, caps, url, type, erase, set]);
+  }, [active, caps, url, type, erase]);
 
   return (
     <>
-      {/* Clickable (focus leaves the on-screen keys), but not a stop for the arrows: tabIndex -1. */}
       <div ref={field} className="tv-search-field" tabIndex={-1} role="textbox" aria-label={placeholder} aria-live="polite" data-nav-keep>
-        {/* Empty: the caret waits at the start, where typing begins, before the placeholder. */}
         {text ? <span>{text}</span> : <span className="tv-caret" aria-hidden />}
         {text ? <span className="tv-caret" aria-hidden /> : <span className="tv-search-placeholder">{placeholder}</span>}
       </div>

@@ -16,10 +16,54 @@ use super::{
 
 const HEADER_LEN: usize = 36;
 const STOPWORDS_V1: &[&str] = &[
-    "a", "an", "the", "and", "or", "but", "of", "in", "on", "at", "to", "for", "with", "about", "by", "from", "as",
-    "is", "are", "was", "were", "be", "been", "it", "its", "this", "that", "these", "those", "i", "me", "my", "you",
-    "your", "we", "they", "them", "something", "some", "any", "really", "very", "just", "want", "watch", "looking",
-    "find", "give",
+    "a",
+    "an",
+    "the",
+    "and",
+    "or",
+    "but",
+    "of",
+    "in",
+    "on",
+    "at",
+    "to",
+    "for",
+    "with",
+    "about",
+    "by",
+    "from",
+    "as",
+    "is",
+    "are",
+    "was",
+    "were",
+    "be",
+    "been",
+    "it",
+    "its",
+    "this",
+    "that",
+    "these",
+    "those",
+    "i",
+    "me",
+    "my",
+    "you",
+    "your",
+    "we",
+    "they",
+    "them",
+    "something",
+    "some",
+    "any",
+    "really",
+    "very",
+    "just",
+    "want",
+    "watch",
+    "looking",
+    "find",
+    "give",
 ];
 
 #[derive(Debug, Clone, Deserialize)]
@@ -733,7 +777,11 @@ impl IndexV1 {
             }
         }
         let max_dist = if has_descriptor {
-            if q_len >= 8 { 1 } else { return None }
+            if q_len >= 8 {
+                1
+            } else {
+                return None;
+            }
         } else {
             (q_len / 4).clamp(1, 3)
         };

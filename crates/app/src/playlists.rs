@@ -40,15 +40,11 @@ pub struct Playlist {
     #[serde(default)]
     pub items: Vec<PlaylistItem>,
     pub updated_at: u64,
-    #[serde(default, skip_serializing_if = "is_false")]
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub deleted: bool,
     /// Unknown future-version binary payload (Postgres `\x` hex) preserved untouched (critique H5).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub packed: Option<String>,
-}
-
-fn is_false(b: &bool) -> bool {
-    !*b
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -91,12 +87,7 @@ impl PlaylistsStore {
 
     /// Count of visible (non-deleted) playlists for `space` without cloning.
     pub fn count(&self, space: &str) -> usize {
-        self.file
-            .locked()
-            .spaces
-            .get(space)
-            .map(|s| s.playlists.iter().filter(|p| !p.deleted).count())
-            .unwrap_or(0)
+        self.file.locked().spaces.get(space).map(|s| s.playlists.iter().filter(|p| !p.deleted).count()).unwrap_or(0)
     }
 
     /// Visible (non-deleted) playlists for `space`, newest updated first.
@@ -198,21 +189,17 @@ impl PlaylistsStore {
         if space == LOCAL_SPACE {
             return Ok(());
         }
-        let snapshot = {
-            let mut file = self.file.locked();
-            file.spaces.remove(space);
-            file.clone()
-        };
-        self.save(&snapshot)
+        self.edit_and_save(|f| {
+            f.spaces.remove(space);
+            (true, ())
+        })
     }
 
     pub fn forget_non_local(&self) -> Result<(), AppError> {
-        let snapshot = {
-            let mut file = self.file.locked();
-            file.spaces.retain(|k, _| k == LOCAL_SPACE);
-            file.clone()
-        };
-        self.save(&snapshot)
+        self.edit_and_save(|f| {
+            f.spaces.retain(|k, _| k == LOCAL_SPACE);
+            (true, ())
+        })
     }
 
     // --- Sync helpers --------------------------------------------------------
@@ -250,16 +237,13 @@ impl PlaylistsStore {
         if receipt.is_empty() {
             return Ok(());
         }
-        let snapshot = {
-            let mut file = self.file.locked();
-            let Some(s) = file.spaces.get_mut(space) else { return Ok(()) };
+        self.edit_and_save(|file| {
+            let Some(s) = file.spaces.get_mut(space) else { return (false, ()) };
             s.dirty.retain(|id| {
-                let Some(p) = s.playlists.iter().find(|x| &x.id == id) else { return false };
-                receipt.get(id) != Some(&p.updated_at)
+                s.playlists.iter().find(|x| &x.id == id).is_some_and(|p| receipt.get(id) != Some(&p.updated_at))
             });
-            file.clone()
-        };
-        self.save(&snapshot)
+            (true, ())
+        })
     }
 
     pub fn apply_remote(
@@ -268,70 +252,78 @@ impl PlaylistsStore {
         remote: Vec<RemotePlaylist>,
         cursor: Option<String>,
     ) -> Result<bool, AppError> {
-        let mut changed = false;
-        let snapshot = {
-            let mut file = self.file.locked();
+        self.edit_and_save(|file| {
             if remote.is_empty() {
-                let cursor_changed = cursor.is_some()
-                    && file.spaces.get(space).is_none_or(|s| s.pulled_at != cursor);
-                if !cursor_changed {
-                    return Ok(false);
-                }
-                let s = file.spaces.entry(space.to_owned()).or_default();
-                s.pulled_at = cursor;
-                Some(file.clone())
-            } else {
-                let s = file.spaces.entry(space.to_owned()).or_default();
-                let mut by_id: HashMap<String, Playlist> = s.playlists.drain(..).map(|p| (p.id.clone(), p)).collect();
-
-                for r in remote {
-                    if by_id.get(&r.id).is_some_and(|local| local.updated_at >= r.updated_at) {
-                        continue;
-                    }
-                    let known: HashMap<String, PlaylistItem> = by_id
-                        .get(&r.id)
-                        .map(|l| l.items.iter().map(|i| (i.id.clone(), i.clone())).collect())
-                        .unwrap_or_default();
-                    let (items, packed) = if r.deleted {
-                        (Vec::new(), None)
-                    } else if let Some(refs) = decode_playlist_items(&r.items) {
-                        let mapped = refs
-                            .into_iter()
-                            .map(|rf| match known.get(&rf.id) {
-                                Some(k) => {
-                                    PlaylistItem { id: rf.id, ty: rf.ty, name: k.name.clone(), poster: k.poster.clone() }
-                                }
-                                None => PlaylistItem { id: rf.id, ty: rf.ty, name: None, poster: None },
-                            })
-                            .collect();
-                        (mapped, None)
-                    } else {
-                        (Vec::new(), Some(to_pg_hex(&r.items)))
-                    };
-                    by_id.insert(
-                        r.id.clone(),
-                        Playlist { id: r.id, name: r.name, items, updated_at: r.updated_at, deleted: r.deleted, packed },
-                    );
-                    changed = true;
-                }
-
-                s.playlists = by_id.into_values().collect();
-                let cursor_changed = cursor.is_some() && s.pulled_at != cursor;
+                let cursor_changed = cursor.is_some() && file.spaces.get(space).is_none_or(|s| s.pulled_at != cursor);
                 if cursor_changed {
-                    s.pulled_at = cursor;
+                    file.spaces.entry(space.to_owned()).or_default().pulled_at = cursor;
                 }
-                (changed || cursor_changed).then(|| file.clone())
+                return (cursor_changed, false);
             }
+            let mut changed = false;
+            let s = file.spaces.entry(space.to_owned()).or_default();
+            let mut by_id: HashMap<String, Playlist> = s.playlists.drain(..).map(|p| (p.id.clone(), p)).collect();
+            for r in remote {
+                if by_id.get(&r.id).is_some_and(|local| local.updated_at >= r.updated_at) {
+                    continue;
+                }
+                let known: HashMap<String, PlaylistItem> = by_id
+                    .get(&r.id)
+                    .map(|l| l.items.iter().map(|i| (i.id.clone(), i.clone())).collect())
+                    .unwrap_or_default();
+                let (items, packed) = if r.deleted {
+                    (Vec::new(), None)
+                } else if let Some(refs) = decode_playlist_items(&r.items) {
+                    let mapped = refs
+                        .into_iter()
+                        .map(|rf| {
+                            let k = known.get(&rf.id);
+                            PlaylistItem {
+                                id: rf.id,
+                                ty: rf.ty,
+                                name: k.and_then(|x| x.name.clone()),
+                                poster: k.and_then(|x| x.poster.clone()),
+                            }
+                        })
+                        .collect();
+                    (mapped, None)
+                } else {
+                    (Vec::new(), Some(to_pg_hex(&r.items)))
+                };
+                by_id.insert(
+                    r.id.clone(),
+                    Playlist { id: r.id, name: r.name, items, updated_at: r.updated_at, deleted: r.deleted, packed },
+                );
+                changed = true;
+            }
+            s.playlists = by_id.into_values().collect();
+            let cursor_changed = cursor.is_some() && s.pulled_at != cursor;
+            if cursor_changed {
+                s.pulled_at = cursor;
+            }
+            (changed || cursor_changed, changed)
+        })
+    }
+
+    fn edit_and_save<R>(&self, f: impl FnOnce(&mut PlaylistsFile) -> (bool, R)) -> Result<R, AppError> {
+        let (out, snap) = {
+            let mut file = self.file.locked();
+            let (save, out) = f(&mut file);
+            (out, save.then(|| file.clone()))
         };
-        if let Some(snapshot) = snapshot {
-            self.save(&snapshot)?;
+        if let Some(snap) = snap {
+            self.save(&snap)?;
         }
-        Ok(changed)
+        Ok(out)
     }
 
     /// Batched playlist import: merges all incoming `(name, items)` playlists in a single lock &
     /// single atomic disk write, returning the number of newly created playlists.
-    pub fn import_batch(&self, space: &str, incoming: Vec<(String, Vec<PlaylistItem>)>) -> Result<(u32, bool), AppError> {
+    pub fn import_batch(
+        &self,
+        space: &str,
+        incoming: Vec<(String, Vec<PlaylistItem>)>,
+    ) -> Result<(u32, bool), AppError> {
         if incoming.is_empty() {
             return Ok((0, false));
         }
@@ -344,10 +336,8 @@ impl PlaylistsStore {
             for (raw_name, items) in incoming {
                 let trimmed: String = raw_name.trim().chars().take(60).collect();
                 let final_name = if trimmed.is_empty() { "Untitled Playlist".into() } else { trimmed };
-                let existing_idx = s
-                    .playlists
-                    .iter()
-                    .position(|p| !p.deleted && p.name.eq_ignore_ascii_case(&final_name));
+                let existing_idx =
+                    s.playlists.iter().position(|p| !p.deleted && p.name.eq_ignore_ascii_case(&final_name));
                 let idx = if let Some(i) = existing_idx {
                     i
                 } else {
@@ -405,25 +395,20 @@ impl PlaylistsStore {
     }
 
     fn mutate(&self, space: &str, id: &str, f: impl FnOnce(&mut Playlist) -> bool) -> Result<bool, AppError> {
-        let mut modified = false;
-        let snapshot = {
-            let mut file = self.file.locked();
+        self.edit_and_save(|file| {
             let s = file.spaces.entry(space.to_owned()).or_default();
-            if let Some(p) = s.playlists.iter_mut().find(|x| x.id == id) {
-                if f(p) {
-                    p.updated_at = now();
-                    if !s.dirty.iter().any(|d| d == id) {
-                        s.dirty.push(id.to_owned());
-                    }
-                    modified = true;
+            let modified = s.playlists.iter_mut().find(|x| x.id == id).is_some_and(|p| {
+                if !f(p) {
+                    return false;
                 }
-            }
-            modified.then(|| file.clone())
-        };
-        if let Some(snapshot) = snapshot {
-            self.save(&snapshot)?;
-        }
-        Ok(modified)
+                p.updated_at = now();
+                if !s.dirty.iter().any(|d| d == id) {
+                    s.dirty.push(id.to_owned());
+                }
+                true
+            });
+            (modified, modified)
+        })
     }
 
     /// Imports guest (`"local"`) playlists into `target_space` without duplicates.
@@ -431,29 +416,25 @@ impl PlaylistsStore {
         if target_space == LOCAL_SPACE {
             return Ok(());
         }
-        let snapshot = {
-            let mut file = self.file.locked();
+        self.edit_and_save(|file| {
             let local_lists: Vec<Playlist> = file
                 .spaces
                 .get(LOCAL_SPACE)
                 .map(|s| s.playlists.iter().filter(|p| !p.deleted).cloned().collect())
                 .unwrap_or_default();
             if local_lists.is_empty() {
-                return Ok(());
+                return (false, ());
             }
             let target = file.spaces.entry(target_space.to_owned()).or_default();
             let existing: HashSet<String> = target.playlists.iter().map(|p| p.id.clone()).collect();
-            for p in local_lists {
-                if !existing.contains(&p.id) {
-                    if !target.dirty.contains(&p.id) {
-                        target.dirty.push(p.id.clone());
-                    }
-                    target.playlists.push(p);
+            for p in local_lists.into_iter().filter(|p| !existing.contains(&p.id)) {
+                if !target.dirty.contains(&p.id) {
+                    target.dirty.push(p.id.clone());
                 }
+                target.playlists.push(p);
             }
-            file.clone()
-        };
-        self.save(&snapshot)
+            (true, ())
+        })
     }
 }
 

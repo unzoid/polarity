@@ -1,11 +1,7 @@
 import { useEffect, useState } from "react";
 import { observeResize } from "./viewport";
 
-/** Whether `el`'s text runs past its box (a line clamp cut it off). Hidden or not laid out: no. */
-export function isClamped(el: HTMLElement | null): boolean {
-  if (!el) return false;
-  return el.scrollHeight > el.clientHeight + 1;
-}
+export const isClamped = (el: HTMLElement | null): boolean => !!el && el.scrollHeight > el.clientHeight + 1;
 
 type ClampListener = (next: boolean) => void;
 
@@ -28,9 +24,7 @@ function flushChecks() {
     results.push([subs, isClamped(el)]);
   }
   pending.clear();
-  for (const [subs, next] of results) {
-    for (const notify of subs) notify(next);
-  }
+  for (const [subs, next] of results) for (const notify of subs) notify(next);
 }
 
 function scheduleCheck(el: HTMLElement) {
@@ -45,12 +39,6 @@ function ensureFontsListener() {
     for (const el of observed.keys()) scheduleCheck(el);
   });
 }
-
-/**
- * Whether the text `find` returns is cut off, measured in a batched rAF read queue after layout and
- * again when the box changes size or the fonts arrive (a "More" shows only when there is more).
- * `key` is the text: a new one measures afresh.
- */
 export function useClamped(find: () => HTMLElement | null, key: unknown): boolean {
   const [clamped, setClamped] = useState(false);
   useEffect(() => {
@@ -77,7 +65,6 @@ export function useClamped(find: () => HTMLElement | null, key: unknown): boolea
         }
       }
     };
-    // `find` is new each render; what it finds follows `key`.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [key]);
   return clamped;

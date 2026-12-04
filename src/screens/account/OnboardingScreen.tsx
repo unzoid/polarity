@@ -22,10 +22,7 @@ function moveFocus(e: KeyboardEvent<HTMLElement>) {
   const items = [...e.currentTarget.querySelectorAll<HTMLElement>("[role=radio]")];
   const i = items.indexOf(document.activeElement as HTMLElement);
   if (i < 0) return;
-  const next =
-    e.key === "ArrowRight" || e.key === "ArrowLeft"
-      ? items[(i + step + items.length) % items.length]
-      : items[i + step];
+  const next = e.key === "ArrowRight" || e.key === "ArrowLeft" ? items[(i + step + items.length) % items.length] : items[i + step];
   if (next) {
     e.preventDefault();
     next.focus();
@@ -60,11 +57,7 @@ const OnboardingIconGroup = memo(function OnboardingIconGroup({
             onClick={() => onSelect(a.id)}
           >
             <Avatar id={a.id} />
-            {a.id === avatar && (
-              <span className="icon-choice-check">
-                <Check size={12} strokeWidth={3} />
-              </span>
-            )}
+            {a.id === avatar && <span className="icon-choice-check"><Check size={12} strokeWidth={3} /></span>}
           </button>
         ))}
       </div>
@@ -88,11 +81,6 @@ const OnboardingIconGrid = memo(function OnboardingIconGrid({
     </div>
   );
 });
-
-/**
- * Right after a new account's code is confirmed: name the first profile
- * (names don't have to be unique) and pick its icon, then straight in.
- */
 export function OnboardingScreen() {
   const account = useAccount();
   const nameId = useId();
@@ -125,41 +113,19 @@ export function OnboardingScreen() {
     >
       <form className="onboard" onSubmit={submit} noValidate>
         <div className="onboard-head">
-          <span className="onboard-preview" key={avatar}>
-            <Avatar id={avatar} />
-          </span>
+          <span className="onboard-preview" key={avatar}><Avatar id={avatar} /></span>
           <div className="onboard-intro">
             <h1 className="auth-title">Set up your profile</h1>
-            <p className="auth-sub">
-              Pick a name and an icon. You can change both later, and add profiles for others.
-            </p>
+            <p className="auth-sub">Pick a name and an icon. You can change both later, and add profiles for others.</p>
           </div>
         </div>
-
         <div className="auth-field">
           <label htmlFor={nameId}>Name</label>
-          <TextField
-            look="block"
-            id={nameId}
-            value={name}
-            onChange={setName}
-            maxLength={40}
-            autoComplete="nickname"
-            spellCheck={false}
-            autoFocus
-          />
+          <TextField look="block" id={nameId} value={name} onChange={setName} maxLength={40} autoComplete="nickname" spellCheck={false} autoFocus />
         </div>
-
         <OnboardingIconGrid avatar={avatar} onSelect={setAvatar} />
-
-        {error && (
-          <p className="auth-error" role="alert">
-            {error}
-          </p>
-        )}
-        <Button variant="accent" size="block" className="onboard-submit" type="submit" disabled={busy || !trimmed} busy={busy}>
-          Continue
-        </Button>
+        {error && <p className="auth-error" role="alert">{error}</p>}
+        <Button variant="accent" size="block" className="onboard-submit" type="submit" disabled={busy || !trimmed} busy={busy}>Continue</Button>
       </form>
     </AccountShell>
   );

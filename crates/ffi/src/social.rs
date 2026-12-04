@@ -16,8 +16,7 @@ use polar_app::trackers::{
 };
 use polar_party::{
     check_link as party_check_link, member_status, normalize_code as party_normalize_code, EngineSnapshot,
-    FollowerCommand, LinkCheck, Member, PartyChatMessage, PartyExit, PartyMedia, PartyNote, PartyReaction, PartyState,
-    PartyStatus, RoomControl, RoomRules, PARTY_REACTIONS,
+    FollowerCommand, LinkCheck, Member, PartyExit, PartyMedia, PartyState, PartyStatus, RoomControl, PARTY_REACTIONS,
 };
 
 // --- Watch Party Types ---
@@ -359,46 +358,36 @@ pub fn validate_notification_route(payload: String) -> Option<NotificationRouteI
 
 // --- Internal Mappers ---
 
-pub(crate) fn to_party_media(m: PartyMediaInfo) -> PartyMedia {
-    PartyMedia {
-        kind: m.kind,
-        meta_id: m.meta_id,
-        video_id: m.video_id,
-        label: m.label,
-        hint: m.release_hint.map(|r| polar_party::StreamHint { release: Some(r) }),
-        url: m.url,
+map_fns! {
+    to_party_media(m: PartyMediaInfo) -> PartyMedia {
+        kind, meta_id, video_id, label, url; hint: m.release_hint.map(|r| polar_party::StreamHint { release: Some(r) })
     }
-}
-
-pub(crate) fn from_party_media(m: PartyMedia) -> PartyMediaInfo {
-    PartyMediaInfo {
-        kind: m.kind,
-        meta_id: m.meta_id,
-        video_id: m.video_id,
-        label: m.label,
-        release_hint: m.hint.and_then(|h| h.release),
-        url: m.url,
+    from_party_media(m: PartyMedia) -> PartyMediaInfo {
+        kind, meta_id, video_id, label, url; release_hint: m.hint.and_then(|h| h.release)
     }
-}
-
-pub(crate) fn map_outbound(o: PartyOutbound) -> PartyOutboundFrames {
-    PartyOutboundFrames { frames: o.frames, reconnect: o.reconnect, close: o.close }
-}
-
-pub(crate) fn map_socket_plan(p: PartySocketPlan) -> PartySocketInfo {
-    PartySocketInfo { ws_url: p.ws_url, topic: p.topic, join_frame: p.join_frame }
-}
-
-pub(crate) fn to_engine_snapshot(s: PartyEngineState) -> EngineSnapshot {
-    EngineSnapshot {
-        current_time: s.current_time,
-        duration: s.duration,
-        paused: s.paused,
-        ended: s.ended,
-        playback_rate: s.playback_rate,
-        started: s.started,
-        buffering: s.buffering,
+    map_outbound(o: PartyOutbound) -> PartyOutboundFrames { frames, reconnect, close }
+    map_socket_plan(p: PartySocketPlan) -> PartySocketInfo { ws_url, topic, join_frame }
+    to_engine_snapshot(s: PartyEngineState) -> EngineSnapshot {
+        current_time, duration, paused, ended, playback_rate, started, buffering
     }
+    map_party_exit(e: PartyExit) -> PartyExitInfo { id, text }
+    map_friend_entry(e: FriendEntry) -> FriendItem {
+        id, name, avatar, incoming;
+        state: map_enum!(e.state, FriendRelationState => FriendStatusKind { Pending, Accepted, Blocked })
+    }
+    map_device_code(c: TrackerDeviceCode) -> TrackerDeviceCodeInfo {
+        device_code, user_code, verification_url, complete_url, expires_at_ms, interval_ms;
+        service: from_tracker_service(c.service)
+    }
+    map_oauth_start(o: TrackerOAuthStart) -> TrackerOAuthInfo {
+        authorize_url, callback_scheme, state; service: from_tracker_service(o.service)
+    }
+    to_scrobble_payload(s: ScrobbleInput) -> ScrobblePayload {
+        kind, meta_id, title, season, episode, progress_pct;
+        action: map_enum!(s.action, ScrobbleEventKind => ScrobbleAction { Start, Pause, Stop })
+    }
+    map_planned_note(n: PlannedNotification) -> PlannedNotificationInfo { id, title, body, payload, fire_at_ms }
+    map_immediate_note(n: ImmediateNotification) -> ImmediateNotificationInfo { id, title, body, payload }
 }
 
 pub(crate) fn map_follower_cmds(cmds: Vec<FollowerCommand>) -> Vec<PartyFollowerAction> {
@@ -428,47 +417,22 @@ pub(crate) fn map_party_state(
         is_me: m.presence.id == st.me,
         behind_seconds: behind_fn(&m.presence.id).map(|g| g.round().max(1.0) as u32),
     };
-    let members = st.members.iter().map(map_member).collect();
-    let knockers = st.knockers.iter().map(map_member).collect();
-    let playback = st.playback.map(|p| PartyPlaybackInfo {
-        version: p.timeline.v,
-        by: p.timeline.by,
-        media: from_party_media(p.timeline.media),
-        paused: p.timeline.paused,
-        held: p.timeline.held,
-        position: p.timeline.position,
-        expected_position: expected_pos.unwrap_or(p.timeline.position),
+    let (members, knockers) =
+        (st.members.iter().map(map_member).collect(), st.knockers.iter().map(map_member).collect());
+    let playback = st.playback.map(|p| {
+        let tl = p.timeline;
+        PartyPlaybackInfo {
+            version: tl.v,
+            by: tl.by,
+            media: from_party_media(tl.media),
+            paused: tl.paused,
+            held: tl.held,
+            position: tl.position,
+            expected_position: expected_pos.unwrap_or(tl.position),
+        }
     });
-    let rules = map_rules(&st.rules);
-    let notes = st.notes.into_iter().map(map_note).collect();
-    let reactions = st.reactions.into_iter().map(map_reaction).collect();
-    let chat = st.chat.into_iter().map(map_chat).collect();
-    PartySnapshot {
-        code: st.code,
-        status: match st.status {
-            PartyStatus::Connecting => PartyConnectionState::Connecting,
-            PartyStatus::Live => PartyConnectionState::Live,
-            PartyStatus::Error => PartyConnectionState::Error,
-        },
-        error: st.error,
-        me: st.me,
-        host_id: st.host_id,
-        is_host,
-        knocking: st.knocking,
-        quiet: st.quiet,
-        resync: st.resync,
-        members,
-        knockers,
-        playback,
-        rules,
-        notes,
-        reactions,
-        chat,
-    }
-}
-
-fn map_rules(r: &RoomRules) -> PartyRulesInfo {
-    PartyRulesInfo {
+    let r = &st.rules;
+    let rules = PartyRulesInfo {
         version: r.v,
         host: r.host.clone(),
         locked: r.locked,
@@ -476,104 +440,58 @@ fn map_rules(r: &RoomRules) -> PartyRulesInfo {
         wait_for_loading: r.wait,
         wait_for_stalls: r.stall,
         approve_joins: r.approve,
-    }
-}
-
-fn map_note(n: PartyNote) -> PartyNoteInfo {
-    PartyNoteInfo { id: n.id, author_name: n.who.map(|w| w.presence.name), text: n.text, system: n.system }
-}
-
-fn map_reaction(r: PartyReaction) -> PartyReactionInfo {
-    PartyReactionInfo { id: r.id, from: r.from, author_name: r.who.map(|w| w.presence.name), emoji: r.emoji }
-}
-
-fn map_chat(c: PartyChatMessage) -> PartyChatInfo {
-    PartyChatInfo {
+    };
+    let notes = crate::map_vec(st.notes, |n| PartyNoteInfo {
+        id: n.id,
+        author_name: n.who.map(|w| w.presence.name),
+        text: n.text,
+        system: n.system,
+    });
+    let reactions = crate::map_vec(st.reactions, |r| PartyReactionInfo {
+        id: r.id,
+        from: r.from,
+        author_name: r.who.map(|w| w.presence.name),
+        emoji: r.emoji,
+    });
+    let chat = crate::map_vec(st.chat, |c| PartyChatInfo {
         id: c.id,
         from: c.from,
         author_name: c.who.as_ref().map(|w| w.presence.name.clone()).unwrap_or_else(|| "Guest".into()),
         author_avatar: c.who.map(|w| w.presence.avatar).unwrap_or_else(|| "amber".into()),
         text: c.text,
         at_ms: c.at_wall_ms.max(0.0) as u64,
-    }
-}
-
-pub(crate) fn map_party_exit(e: PartyExit) -> PartyExitInfo {
-    PartyExitInfo { id: e.id, text: e.text }
+    });
+    map_struct!(st => PartySnapshot {
+        code, error, me, host_id, knocking, quiet, resync;
+        status: map_enum!(st.status, PartyStatus => PartyConnectionState { Connecting, Live, Error }),
+        is_host: is_host, members: members, knockers: knockers, playback: playback, rules: rules,
+        notes: notes, reactions: reactions, chat: chat,
+    })
 }
 
 pub(crate) fn map_friend_settings(s: FriendSettings) -> FriendSettingsInfo {
-    FriendSettingsInfo {
-        formatted_code: app_format_friend_code(&s.code),
-        code: s.code,
-        online: s.online,
-        watching: s.watching,
-        joinable: s.join,
-    }
-}
-
-pub(crate) fn map_friend_entry(e: FriendEntry) -> FriendItem {
-    FriendItem {
-        id: e.id,
-        name: e.name,
-        avatar: e.avatar,
-        state: match e.state {
-            FriendRelationState::Pending => FriendStatusKind::Pending,
-            FriendRelationState::Accepted => FriendStatusKind::Accepted,
-            FriendRelationState::Blocked => FriendStatusKind::Blocked,
-        },
-        incoming: e.incoming,
-    }
+    let formatted_code = app_format_friend_code(&s.code);
+    map_struct!(s => FriendSettingsInfo { code, online, watching; formatted_code: formatted_code, joinable: s.join })
 }
 
 pub(crate) fn map_friend_request_result(r: FriendRequestResult) -> FriendRequestOutcome {
-    match r {
-        FriendRequestResult::Sent => FriendRequestOutcome::Sent,
-        FriendRequestResult::Accepted => FriendRequestOutcome::Accepted,
-        FriendRequestResult::Already => FriendRequestOutcome::Already,
-        FriendRequestResult::Blocked => FriendRequestOutcome::Blocked,
-    }
+    map_enum!(r, FriendRequestResult => FriendRequestOutcome { Sent, Accepted, Already, Blocked })
 }
 
 pub(crate) fn to_tracker_service(k: TrackerKind) -> TrackerService {
-    match k {
-        TrackerKind::Trakt => TrackerService::Trakt,
-        TrackerKind::Simkl => TrackerService::Simkl,
-        TrackerKind::Anilist => TrackerService::Anilist,
-        TrackerKind::Mal => TrackerService::Mal,
-    }
+    map_enum!(k, TrackerKind => TrackerService { Trakt, Simkl, Anilist, Mal })
 }
 
 pub(crate) fn from_tracker_service(s: TrackerService) -> TrackerKind {
-    match s {
-        TrackerService::Trakt => TrackerKind::Trakt,
-        TrackerService::Simkl => TrackerKind::Simkl,
-        TrackerService::Anilist => TrackerKind::Anilist,
-        TrackerService::Mal => TrackerKind::Mal,
-    }
+    map_enum!(s, TrackerService => TrackerKind { Trakt, Simkl, Anilist, Mal })
 }
 
 pub(crate) fn map_tracker_status(s: TrackerStatus) -> TrackerStatusInfo {
-    TrackerStatusInfo {
-        service: from_tracker_service(s.service),
-        display_name: s.service.display_name().to_owned(),
-        configured: s.configured,
-        linked: s.linked,
-        account_name: s.account_name,
-        refused: s.refused,
-    }
-}
-
-pub(crate) fn map_device_code(c: TrackerDeviceCode) -> TrackerDeviceCodeInfo {
-    TrackerDeviceCodeInfo {
-        service: from_tracker_service(c.service),
-        device_code: c.device_code,
-        user_code: c.user_code,
-        verification_url: c.verification_url,
-        complete_url: c.complete_url,
-        expires_at_ms: c.expires_at_ms,
-        interval_ms: c.interval_ms,
-    }
+    let display_name = s.service.display_name().to_owned();
+    map_struct!(s => TrackerStatusInfo {
+        configured, linked, account_name, refused;
+        service: from_tracker_service(s.service), display_name: display_name,
+    })
 }
 
 pub(crate) fn map_device_poll(p: TrackerDevicePoll) -> TrackerDevicePollState {
@@ -586,41 +504,8 @@ pub(crate) fn map_device_poll(p: TrackerDevicePoll) -> TrackerDevicePollState {
     }
 }
 
-pub(crate) fn map_oauth_start(o: TrackerOAuthStart) -> TrackerOAuthInfo {
-    TrackerOAuthInfo {
-        service: from_tracker_service(o.service),
-        authorize_url: o.authorize_url,
-        callback_scheme: o.callback_scheme,
-        state: o.state,
-    }
-}
-
-pub(crate) fn to_scrobble_payload(s: ScrobbleInput) -> ScrobblePayload {
-    ScrobblePayload {
-        kind: s.kind,
-        meta_id: s.meta_id,
-        title: s.title,
-        season: s.season,
-        episode: s.episode,
-        progress_pct: s.progress_pct,
-        action: match s.action {
-            ScrobbleEventKind::Start => ScrobbleAction::Start,
-            ScrobbleEventKind::Pause => ScrobbleAction::Pause,
-            ScrobbleEventKind::Stop => ScrobbleAction::Stop,
-        },
-    }
-}
-
 pub(crate) fn map_import_summary(service: TrackerKind, s: TrackerImportSummary) -> TrackerImportResult {
     TrackerImportResult { service, imported: s.imported }
-}
-
-pub(crate) fn map_planned_note(n: PlannedNotification) -> PlannedNotificationInfo {
-    PlannedNotificationInfo { id: n.id, title: n.title, body: n.body, payload: n.payload, fire_at_ms: n.fire_at_ms }
-}
-
-pub(crate) fn map_immediate_note(n: ImmediateNotification) -> ImmediateNotificationInfo {
-    ImmediateNotificationInfo { id: n.id, title: n.title, body: n.body, payload: n.payload }
 }
 
 pub(crate) fn download_note_for(dl: &polar_app::downloads::DownloadItem) -> Option<ImmediateNotificationInfo> {

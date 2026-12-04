@@ -66,82 +66,51 @@ mod tests {
     }
 
     #[test]
-    fn the_list_is_copied_and_the_old_one_renamed() {
-        let dir = scratch("copy");
+    fn takeover_moves_retires_handles_failures_and_same_path() {
+        let dir = scratch("all");
         let (old, new) = (dir.join("old/downloads.json"), dir.join("new/downloads.json"));
         std::fs::write(&old, b"[1]").unwrap();
+        assert_eq!(take_over(&old, &old).unwrap(), TakeOver::Nothing);
         assert_eq!(take_over(&old, &new).unwrap(), TakeOver::Moved);
-        assert_eq!(std::fs::read(&new).unwrap(), b"[1]");
-        assert!(!old.exists());
-        assert_eq!(std::fs::read(dir.join("old/downloads.json.moved")).unwrap(), b"[1]");
+        assert_eq!(
+            (std::fs::read(&new).unwrap(), !old.exists(), std::fs::read(retired_name(&old)).unwrap()),
+            (b"[1]".to_vec(), true, b"[1]".to_vec())
+        );
         assert_eq!(take_over(&old, &new).unwrap(), TakeOver::Nothing);
-    }
 
-    #[test]
-    fn a_list_already_taken_over_keeps_the_new_one_and_retires_the_old() {
-        let dir = scratch("retire");
-        let (old, new) = (dir.join("old/downloads.json"), dir.join("new/downloads.json"));
-        std::fs::write(&old, b"[old]").unwrap();
-        std::fs::create_dir_all(dir.join("new")).unwrap();
-        std::fs::write(&new, b"[new]").unwrap();
-        assert_eq!(take_over(&old, &new).unwrap(), TakeOver::Retired);
-        assert_eq!(std::fs::read(&new).unwrap(), b"[new]");
-        assert!(!old.exists() && retired_name(&old).exists());
-    }
+        // Existing destination keeps new file and retires old.
+        let (old2, new2) = (dir.join("old/retire.json"), dir.join("new/retire.json"));
+        std::fs::write(&old2, b"[old]").unwrap();
+        std::fs::write(&new2, b"[new]").unwrap();
+        assert_eq!(take_over(&old2, &new2).unwrap(), TakeOver::Retired);
+        assert!(std::fs::read(&new2).unwrap() == b"[new]" && !old2.exists() && retired_name(&old2).exists());
 
-    #[test]
-    fn a_failed_copy_leaves_the_old_list_alone() {
-        let dir = scratch("fail");
-        let old = dir.join("old/downloads.json");
-        std::fs::write(&old, b"[1]").unwrap();
-        // The new folder's place is taken by a file, so it can't be created.
+        // Failed copy leaves old file intact and take_over_or_keep keeps old path.
+        let old3 = dir.join("old/fail.json");
+        std::fs::write(&old3, b"{}").unwrap();
         std::fs::write(dir.join("blocked"), b"").unwrap();
-        assert!(take_over(&old, &dir.join("blocked/downloads.json")).is_err());
-        assert!(old.exists() && !retired_name(&old).exists());
-    }
+        assert!(
+            take_over(&old3, &dir.join("blocked/fail.json")).is_err() && old3.exists() && !retired_name(&old3).exists()
+        );
+        let (path, done) = take_over_or_keep(&old3, &dir.join("blocked/polarity.json"));
+        assert!(done.is_err() && path == old3 && old3.exists());
 
-    #[test]
-    fn polar_json_becomes_polarity_json_owner_only() {
-        let dir = scratch("rename");
-        let (old, new) = (dir.join("old/polar.json"), dir.join("old/polarity.json"));
-        std::fs::write(&old, b"{\"version\":1}").unwrap();
-        let (path, done) = take_over_or_keep(&old, &new);
-        assert_eq!((path, done.unwrap()), (new.clone(), TakeOver::Moved));
-        assert_eq!(std::fs::read(&new).unwrap(), b"{\"version\":1}");
-        assert!(!old.exists() && retired_name(&old).exists());
+        // polar.json -> polarity.json rename + fresh dir.
+        let (old4, new4) = (dir.join("old/polar.json"), dir.join("old/polarity.json"));
+        std::fs::write(&old4, b"{\"version\":1}").unwrap();
+        let (path, done) = take_over_or_keep(&old4, &new4);
+        assert_eq!((path, done.unwrap()), (new4.clone(), TakeOver::Moved));
+        assert!(std::fs::read(&new4).unwrap() == b"{\"version\":1}" && !old4.exists() && retired_name(&old4).exists());
         #[cfg(unix)]
         assert_eq!(
-            std::os::unix::fs::PermissionsExt::mode(&std::fs::metadata(&new).unwrap().permissions()) & 0o777,
+            std::os::unix::fs::PermissionsExt::mode(&std::fs::metadata(&new4).unwrap().permissions()) & 0o777,
             0o600
         );
-        // Next start: nothing left to do.
-        assert_eq!(take_over_or_keep(&old, &new).1.unwrap(), TakeOver::Nothing);
-        // A first start: no file at all, the new name.
+        assert_eq!(take_over_or_keep(&old4, &new4).1.unwrap(), TakeOver::Nothing);
         let fresh = dir.join("fresh");
         assert_eq!(
             take_over_or_keep(&fresh.join("polar.json"), &fresh.join("polarity.json")).0,
             fresh.join("polarity.json")
         );
-    }
-
-    #[test]
-    fn a_failed_takeover_keeps_reading_the_old_file() {
-        let dir = scratch("keep");
-        let old = dir.join("old/polar.json");
-        std::fs::write(&old, b"{}").unwrap();
-        std::fs::write(dir.join("blocked"), b"").unwrap();
-        let (path, done) = take_over_or_keep(&old, &dir.join("blocked/polarity.json"));
-        assert!(done.is_err());
-        assert_eq!(path, old);
-        assert!(old.exists());
-    }
-
-    #[test]
-    fn the_same_path_is_nothing_to_do() {
-        let dir = scratch("same");
-        let old = dir.join("old/downloads.json");
-        std::fs::write(&old, b"[1]").unwrap();
-        assert_eq!(take_over(&old, &old).unwrap(), TakeOver::Nothing);
-        assert!(old.exists());
     }
 }

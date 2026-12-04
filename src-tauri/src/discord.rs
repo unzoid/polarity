@@ -133,19 +133,19 @@ fn line(text: &str) -> Option<String> {
 
 /// The `activity` of a `SET_ACTIVITY` (type 3: "Watching").
 fn payload(a: &Activity) -> serde_json::Value {
-    #[derive(Serialize)]
-    struct Timestamps {
-        #[serde(skip_serializing_if = "Option::is_none")]
-        start: Option<i64>,
-        #[serde(skip_serializing_if = "Option::is_none")]
-        end: Option<i64>,
-    }
     let mut out = serde_json::json!({ "type": 3, "details": line(&a.details).unwrap_or_else(|| "Watching".into()) });
     if let Some(state) = a.state.as_deref().and_then(line) {
         out["state"] = state.into();
     }
     if a.start.is_some() || a.end.is_some() {
-        out["timestamps"] = serde_json::to_value(Timestamps { start: a.start, end: a.end }).unwrap();
+        let mut ts = serde_json::Map::new();
+        if let Some(s) = a.start {
+            ts.insert("start".into(), s.into());
+        }
+        if let Some(e) = a.end {
+            ts.insert("end".into(), e.into());
+        }
+        out["timestamps"] = ts.into();
     }
     if let Some(image) = a.image.as_deref().filter(|u| u.starts_with("https://") && u.len() <= 256) {
         let mut assets = serde_json::json!({ "large_image": image });
@@ -716,19 +716,26 @@ mod tests {
 
     #[test]
     fn the_build_uses_polaritys_application_unless_it_names_another_or_none() {
-        assert_eq!(pick_client_id(None, false), Some(APP_ID));
-        assert_eq!(pick_client_id(Some("123456789012345678"), false), Some("123456789012345678"));
-        assert_eq!(pick_client_id(Some(""), false), None);
-        assert_eq!(pick_client_id(Some("not-an-id"), false), None);
+        for (arg, dev, want) in [
+            (None, false, Some(APP_ID)),
+            (Some("123456789012345678"), false, Some("123456789012345678")),
+            (Some(""), false, None),
+            (Some("not-an-id"), false, None),
+        ] {
+            assert_eq!(pick_client_id(arg, dev), want);
+        }
     }
 
     #[test]
     fn a_dev_build_uses_its_own_application_or_none() {
-        assert_eq!(pick_client_id(Some("123456789012345678"), true), Some("123456789012345678"));
-        // Without the variable it stays off Discord rather than speaking as the released app.
-        assert_eq!(pick_client_id(None, true), None);
-        assert_eq!(pick_client_id(Some(""), true), None);
-        assert_eq!(pick_client_id(Some("not-an-id"), true), None);
+        for (arg, want) in [
+            (Some("123456789012345678"), Some("123456789012345678")),
+            (None, None),
+            (Some(""), None),
+            (Some("not-an-id"), None),
+        ] {
+            assert_eq!(pick_client_id(arg, true), want);
+        }
     }
 
     fn activity() -> Activity {
@@ -785,8 +792,7 @@ mod tests {
             end: None,
             image: Some("http://media.example.com/poster.jpg".into()),
             image_text: None,
-            buttons: vec![],
-            join: None,
+            ..activity()
         };
         assert_eq!(payload(&a), serde_json::json!({ "type": 3, "details": "x " }));
         let long = Activity { details: "y".repeat(300), ..a };

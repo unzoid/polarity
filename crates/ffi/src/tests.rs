@@ -23,6 +23,33 @@ fn core(name: &str) -> Arc<Core> {
     Core::open(dir(name), None).unwrap()
 }
 
+fn client_paths(name: &str) -> (PathBuf, ClientPaths) {
+    let root = dir(name);
+    let paths = ClientPaths {
+        data_dir: root.join("data").to_string_lossy().into_owned(),
+        cache_dir: root.join("cache").to_string_lossy().into_owned(),
+        downloads_dir: root.join("downloads").to_string_lossy().into_owned(),
+    };
+    (root, paths)
+}
+
+fn dl_input(id: &str, name: &str, quality: &str, url: String) -> client::StartDownloadInput {
+    client::StartDownloadInput {
+        meta_id: id.into(),
+        kind: "movie".into(),
+        video_id: id.into(),
+        name: name.into(),
+        poster: None,
+        background: None,
+        season: None,
+        episode: None,
+        episode_title: None,
+        quality: quality.into(),
+        url,
+        headers: vec![],
+    }
+}
+
 const MANIFEST: &str = r#"{
   "id": "org.example.films", "version": "1.0.0", "name": "Example Films",
   "resources": ["catalog", "meta", "stream"], "types": ["movie", "series"], "idPrefixes": ["tt", "ex:"],
@@ -293,12 +320,7 @@ fn polar_client_roundtrips_library_progress_vault_and_events() {
         }
     }
 
-    let root = dir("polar-client");
-    let paths = ClientPaths {
-        data_dir: root.join("data").to_string_lossy().into_owned(),
-        cache_dir: root.join("cache").to_string_lossy().into_owned(),
-        downloads_dir: root.join("downloads").to_string_lossy().into_owned(),
-    };
+    let (_, paths) = client_paths("polar-client");
     let keychain = Arc::new(MemKeychain::default());
     let sink = Arc::new(Sink::default());
 
@@ -387,14 +409,9 @@ fn diagnostics_redaction_strips_paths_emails_tokens_and_lan_ips() {
 
 #[test]
 fn polar_client_storage_problem_redacts_sandbox_paths() {
-    let root = dir("storage-problem-redact");
+    let (root, paths) = client_paths("storage-problem-redact");
     let data_dir = root.join("data");
     std::fs::create_dir_all(data_dir.join("polarity.json")).unwrap();
-    let paths = ClientPaths {
-        data_dir: data_dir.to_string_lossy().into_owned(),
-        cache_dir: root.join("cache").to_string_lossy().into_owned(),
-        downloads_dir: root.join("downloads").to_string_lossy().into_owned(),
-    };
     let client = PolarClient::new(paths, None, None).unwrap();
     let problem = client.storage_problem().expect("directory polarity.json should report storage problem");
     assert!(!problem.contains(&data_dir.to_string_lossy().to_string()), "path leaked: {problem}");
@@ -404,12 +421,7 @@ fn polar_client_storage_problem_redacts_sandbox_paths() {
 
 #[test]
 fn secrets_status_reset_settings_and_export_import_roundtrip() {
-    let root = dir("secrets-export");
-    let paths = ClientPaths {
-        data_dir: root.join("data").to_string_lossy().into_owned(),
-        cache_dir: root.join("cache").to_string_lossy().into_owned(),
-        downloads_dir: root.join("downloads").to_string_lossy().into_owned(),
-    };
+    let (_, paths) = client_paths("secrets-export");
     let client = PolarClient::new(paths, None, None).unwrap();
     assert_eq!(client.secrets_status(), ConfiguredSecretsInfo::default());
 
@@ -446,12 +458,7 @@ fn secrets_status_reset_settings_and_export_import_roundtrip() {
         .unwrap();
     let exported = client.export_library_json().unwrap();
 
-    let root2 = dir("secrets-import");
-    let paths2 = ClientPaths {
-        data_dir: root2.join("data").to_string_lossy().into_owned(),
-        cache_dir: root2.join("cache").to_string_lossy().into_owned(),
-        downloads_dir: root2.join("downloads").to_string_lossy().into_owned(),
-    };
+    let (_, paths2) = client_paths("secrets-import");
     let client2 = PolarClient::new(paths2, None, None).unwrap();
     let summary = client2.import_library_json(exported).unwrap();
     assert_eq!(summary.library, 1);
@@ -489,62 +496,32 @@ fn download_start_pause_resume_delete_works_from_plain_os_thread_without_tokio_r
         }
     });
 
-    let root = dir("download-no-ambient-rt");
+    let (_, paths) = client_paths("download-no-ambient-rt");
     let url = format!("http://{addr}/film.mkv");
 
     // Run every download FFI call on a fresh OS thread with NO Tokio runtime entered.
     let handle = std::thread::spawn(move || {
-        let paths = ClientPaths {
-            data_dir: root.join("data").to_string_lossy().into_owned(),
-            cache_dir: root.join("cache").to_string_lossy().into_owned(),
-            downloads_dir: root.join("downloads").to_string_lossy().into_owned(),
-        };
         let client = PolarClient::new(paths, None, None).unwrap();
         let started = client
-            .download_start(client::StartDownloadInput {
-                meta_id: "tt0000100".into(),
-                kind: "movie".into(),
-                video_id: "tt0000100".into(),
-                name: "Big Buck Bunny".into(),
-                poster: None,
-                background: None,
-                season: None,
-                episode: None,
-                episode_title: None,
-                quality: "1080p".into(),
-                url: url.clone(),
-                headers: vec![],
-            })
+            .download_start(dl_input("tt0000100", "Big Buck Bunny", "1080p", url.clone()))
             .expect("download_start must enter polar-ffi Tokio runtime without panicking");
         assert_eq!(started.id, "tt0000100");
 
         // Wait briefly for the spawned transfer on the FFI runtime to complete.
         let deadline = std::time::Instant::now() + Duration::from_secs(5);
         while std::time::Instant::now() < deadline {
-            if let Some(dl) = client.download_for_video("tt0000100".into()) {
-                if dl.state == client::OfflineDownloadState::Done {
-                    break;
-                }
+            if client
+                .download_for_video("tt0000100".into())
+                .is_some_and(|d| d.state == client::OfflineDownloadState::Done)
+            {
+                break;
             }
             std::thread::sleep(Duration::from_millis(25));
         }
 
         // Also exercise pause/resume/delete on a second entry from this plain OS thread.
         let _ = client
-            .download_start(client::StartDownloadInput {
-                meta_id: "tt0000101".into(),
-                kind: "movie".into(),
-                video_id: "tt0000101".into(),
-                name: "Sintel".into(),
-                poster: None,
-                background: None,
-                season: None,
-                episode: None,
-                episode_title: None,
-                quality: "720p".into(),
-                url: "https://media.example.com/film.mkv".into(),
-                headers: vec![],
-            })
+            .download_start(dl_input("tt0000101", "Sintel", "720p", "https://media.example.com/film.mkv".into()))
             .unwrap();
         client.download_pause("tt0000101".into());
         client.download_resume("tt0000101".into());
@@ -561,7 +538,7 @@ fn download_start_pause_resume_delete_works_from_plain_os_thread_without_tokio_r
 
 #[test]
 fn anime_show_info_exposes_tmdb_tvdb_seasons_and_episode_offset() {
-    let root = dir("anime-show-info-seasons");
+    let (root, paths) = client_paths("anime-show-info-seasons");
     let cache = root.join("cache");
     std::fs::create_dir_all(&cache).unwrap();
     std::fs::write(
@@ -572,14 +549,8 @@ fn anime_show_info_exposes_tmdb_tvdb_seasons_and_episode_offset() {
         ]"#,
     )
     .unwrap();
-    let paths = ClientPaths {
-        data_dir: root.join("data").to_string_lossy().into_owned(),
-        cache_dir: cache.to_string_lossy().into_owned(),
-        downloads_dir: root.join("downloads").to_string_lossy().into_owned(),
-    };
     let client = PolarClient::new(paths, None, None).unwrap();
-    let rt = tokio::runtime::Runtime::new().unwrap();
-    let info = rt.block_on(client.anime_show_info("tt0000434".into()));
+    let info = block(client.anime_show_info("tt0000434".into()));
     assert!(info.is_anime);
     assert_eq!(info.seasons.len(), 2);
     assert_eq!(info.seasons[0].season, Some(1));

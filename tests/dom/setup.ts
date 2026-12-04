@@ -2,7 +2,7 @@ import { afterAll, afterEach } from "bun:test";
 import { GlobalWindow } from "happy-dom";
 
 /**
- * A DOM for the component tests in tests/dom (docs/plan-tests.md §3, happy-dom). Preloaded by their own
+ * A DOM for the component tests in tests/dom (happy-dom). Preloaded by their own
  * run (`bun test --preload ./tests/dom/setup.ts tests/dom`, see package.json), so it is in place before
  * React loads; the other tests run in a separate process without a DOM.
  *

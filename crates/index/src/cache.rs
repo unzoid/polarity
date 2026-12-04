@@ -317,19 +317,11 @@ mod tests {
     use super::*;
 
     #[test]
-    fn jitter_stays_within_fifteen_percent_and_varies() {
-        let base = Duration::from_secs(1000);
-        let samples: Vec<Duration> = (0..64).map(|_| jittered(base)).collect();
-        for d in &samples {
-            assert!(*d >= Duration::from_secs(850) && *d <= Duration::from_secs(1150), "{d:?}");
-        }
-        let min = *samples.iter().min().unwrap();
-        let max = *samples.iter().max().unwrap();
-        assert!(max > min, "expected jitter variation, got min={min:?} max={max:?}");
-    }
+    fn jitter_per_entry_ttl_and_lkg_guard() {
+        let samples: Vec<Duration> = (0..64).map(|_| jittered(Duration::from_secs(1000))).collect();
+        assert!(samples.iter().all(|d| *d >= Duration::from_secs(850) && *d <= Duration::from_secs(1150)));
+        assert!(samples.iter().max() > samples.iter().min());
 
-    #[test]
-    fn per_entry_ttl_overrides_default() {
         let cache = TtlCache::new(Duration::from_secs(60), 8);
         cache.insert_with_ttl("gone", 1, Duration::ZERO);
         cache.insert_with_ttl("live", 2, Duration::from_secs(60));

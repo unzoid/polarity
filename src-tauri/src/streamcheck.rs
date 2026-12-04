@@ -107,10 +107,7 @@ pub async fn stream_ready(url: String, headers: Option<HashMap<String, String>>)
             created
         }
     };
-    let result = cell
-        .get_or_init(|| async move { probe::readiness(&url, headers).await })
-        .await
-        .clone();
+    let result = cell.get_or_init(|| async move { probe::readiness(&url, headers).await }).await.clone();
     {
         let mut map = inflight_ready().locked();
         if let Some(weak) = map.get(&key) {

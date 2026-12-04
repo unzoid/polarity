@@ -124,25 +124,10 @@ pub fn curate(id: &str, pool: &[MetaPreview], day: u64) -> Vec<MetaPreview> {
 
 /// Genres whose pools feed one day's "Classics" (when no genre is asked for).
 pub fn classic_genres(ty: &str, day: u64, count: usize) -> Vec<&'static str> {
-    let mut genres: Vec<&'static str> = if ty == "series" {
-        vec!["Drama", "Comedy", "Crime", "Sci-Fi", "Animation", "Mystery", "Fantasy", "Adventure"]
-    } else {
-        vec![
-            "Crime",
-            "Drama",
-            "Comedy",
-            "Sci-Fi",
-            "Thriller",
-            "Adventure",
-            "Romance",
-            "Western",
-            "War",
-            "Mystery",
-            "Horror",
-            "Animation",
-            "Fantasy",
-        ]
-    };
+    const SERIES: &str = "Drama Comedy Crime Sci-Fi Animation Mystery Fantasy Adventure";
+    const MOVIES: &str =
+        "Crime Drama Comedy Sci-Fi Thriller Adventure Romance Western War Mystery Horror Animation Fantasy";
+    let mut genres: Vec<&'static str> = (if ty == "series" { SERIES } else { MOVIES }).split(' ').collect();
     genres.sort_by(|a, b| noise(day, a).total_cmp(&noise(day, b)));
     genres.truncate(count);
     genres
@@ -214,7 +199,12 @@ pub fn similar(seed: &MetaPreview, lists: &[Vec<MetaPreview>], day: u64) -> Vec<
     let mut doc_ranges: Vec<(u32, u32)> = Vec::with_capacity(unique.len());
     let mut summaries = 0.0f64;
 
-    let intern = |w: &str, doc_idx: u32, vocab: &mut std::collections::HashMap<String, u32>, doc_freq: &mut Vec<u32>, last_doc: &mut Vec<u32>| -> u32 {
+    let intern = |w: &str,
+                  doc_idx: u32,
+                  vocab: &mut std::collections::HashMap<String, u32>,
+                  doc_freq: &mut Vec<u32>,
+                  last_doc: &mut Vec<u32>|
+     -> u32 {
         let id = if let Some(&id) = vocab.get(w) {
             id
         } else {
@@ -260,10 +250,7 @@ pub fn similar(seed: &MetaPreview, lists: &[Vec<MetaPreview>], day: u64) -> Vec<
     }
 
     // Precompute IDF table once for all vocabulary IDs.
-    let idf_table: Vec<f64> = doc_freq
-        .iter()
-        .map(|&df| (summaries / f64::from(df.max(1))).ln().max(0.0))
-        .collect();
+    let idf_table: Vec<f64> = doc_freq.iter().map(|&df| (summaries / f64::from(df.max(1))).ln().max(0.0)).collect();
 
     // Build dense lookup for seed term weights (O(1) array index during candidate cosine!).
     seed_ids.sort_unstable();
@@ -498,28 +485,11 @@ mod tests {
             id: id.into(),
             ty: ty.into(),
             name: id.into(),
-            poster: None,
-            background: None,
-            logo: None,
-            logos: Vec::new(),
-            description: None,
             release_info: Some("2020".into()),
             imdb_rating: Some(rating.into()),
             genres: genres.iter().map(|s| (*s).into()).collect(),
-            certification: None,
+            ..Default::default()
         }
-    }
-
-    #[test]
-    fn civil_dates() {
-        assert_eq!(ymd(0), (1970, 1, 1));
-        assert_eq!(date(20_757), "2026-10-31");
-    }
-
-    #[test]
-    fn classic_genres_rotate_but_hold_within_a_day() {
-        assert_eq!(classic_genres("movie", 100, 3), classic_genres("movie", 100, 3));
-        assert!((100..110).any(|d| classic_genres("movie", d, 3) != classic_genres("movie", 100, 3)));
     }
 
     fn described(id: &str, name: &str, genres: &[&str], rating: &str, about: &str) -> MetaPreview {
@@ -527,68 +497,41 @@ mod tests {
     }
 
     #[test]
-    fn similar_leads_with_the_franchise_then_shared_subjects_over_ratings() {
-        let seed = described(
-            "tt0000001",
-            "Night Ward: Rounds",
-            &["Drama"],
-            "8.0",
-            "Doctors in a trauma ward fight to keep patients alive.",
-        );
-        let acclaimed = described(
-            "tt0000002",
-            "Crown Affairs",
-            &["Drama"],
-            "9.2",
-            "A royal family schemes over a crumbling estate.",
-        );
-        let alike = described(
-            "tt0000003",
-            "County Trauma",
-            &["Drama"],
-            "7.4",
-            "Trauma doctors and nurses save patients on the night ward.",
-        );
-        let original = described(
-            "tt0000004",
-            "Night Ward",
-            &["Drama"],
-            "7.0",
-            "A nurse joins the trauma ward of a city hospital.",
-        );
-        // Same name, other subject: a namesake, not the franchise.
-        let namesake =
-            described("tt0000020", "Night Ward", &["Drama"], "7.0", "A family keeps a secret in a small town.");
-        let filler = (5..15).map(|i| {
-            described(
-                &format!("tt00000{i:02}"),
-                &format!("Filler {i}"),
-                &["Drama"],
-                "7.5",
-                "A family keeps a secret in a small town.",
-            )
-        });
-        let list: Vec<MetaPreview> = [acclaimed, namesake, alike, original].into_iter().chain(filler).collect();
-        let ids: Vec<String> = similar(&seed, &[list], 100).into_iter().map(|m| m.id).collect();
-        assert_eq!(ids[..2], ["tt0000004", "tt0000003"]);
-        let pos = |id: &str| ids.iter().position(|i| i == id).unwrap();
-        assert!(pos("tt0000003") < pos("tt0000002"));
-        assert!(pos("tt0000020") > 2);
-    }
+    fn dates_genres_similar_and_personalized_ranking() {
+        assert_eq!((ymd(0), date(20_757).as_str()), ((1970, 1, 1), "2026-10-31"));
+        assert_eq!(classic_genres("movie", 100, 3), classic_genres("movie", 100, 3));
+        assert!((100..110).any(|d| classic_genres("movie", d, 3) != classic_genres("movie", 100, 3)));
 
-    #[test]
-    fn personalized_similar_respects_taste_and_hides_dismissed_titles() {
+        let drama = |id: &str, name: &str, r: &str, about: &str| described(id, name, &["Drama"], r, about);
+        let seed =
+            drama("tt0000001", "Night Ward: Rounds", "8.0", "Doctors in a trauma ward fight to keep patients alive.");
+        let filler = (5..15).map(|i| {
+            drama(&format!("tt00000{i:02}"), &format!("Filler {i}"), "7.5", "A family keeps a secret in a small town.")
+        });
+        let list: Vec<MetaPreview> = [
+            drama("tt0000002", "Crown Affairs", "9.2", "A royal family schemes over a crumbling estate."),
+            drama("tt0000020", "Night Ward", "7.0", "A family keeps a secret in a small town."),
+            drama("tt0000003", "County Trauma", "7.4", "Trauma doctors and nurses save patients on the night ward."),
+            drama("tt0000004", "Night Ward", "7.0", "A nurse joins the trauma ward of a city hospital."),
+        ]
+        .into_iter()
+        .chain(filler)
+        .collect();
+        let ids: Vec<String> = similar(&seed, &[list], 100).into_iter().map(|m| m.id).collect();
+        let pos = |id: &str| ids.iter().position(|i| i == id).unwrap();
+        assert_eq!(ids[..2], ["tt0000004", "tt0000003"]);
+        assert!(pos("tt0000003") < pos("tt0000002") && pos("tt0000020") > 2);
+
         let seed = mock_preview("tt0000001", "movie", &["Drama", "Sci-Fi"], "8.0");
-        let a = mock_preview("tt0000002", "movie", &["Drama", "Sci-Fi"], "7.8");
-        let b = mock_preview("tt0000003", "movie", &["Drama", "Sci-Fi", "Thriller"], "7.8");
-        let hidden = mock_preview("tt0000004", "movie", &["Drama", "Sci-Fi"], "8.5");
+        let list = vec![
+            mock_preview("tt0000004", "movie", &["Drama", "Sci-Fi"], "8.5"),
+            mock_preview("tt0000002", "movie", &["Drama", "Sci-Fi"], "7.8"),
+            mock_preview("tt0000003", "movie", &["Drama", "Sci-Fi", "Thriller"], "7.8"),
+        ];
         let mut taste = TasteBias::default();
         taste.genres.insert("thriller".into(), 1.0);
         taste.hidden.insert("tt0000004".into());
-
-        let ranked = similar_personalized(&seed, &[vec![hidden, a, b]], 100, &taste);
-        let ids: Vec<&str> = ranked.iter().map(|m| m.id.as_str()).collect();
-        assert!(!ids.contains(&"tt0000004"));
-        assert_eq!(ids[0], "tt0000003");
+        let ranked: Vec<String> = similar_personalized(&seed, &[list], 100, &taste).into_iter().map(|m| m.id).collect();
+        assert!(!ranked.iter().any(|i| i == "tt0000004") && ranked[0] == "tt0000003");
     }
 }

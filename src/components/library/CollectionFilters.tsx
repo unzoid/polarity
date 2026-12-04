@@ -29,42 +29,17 @@ import {
 const ANY = "*";
 const decadeLabel = (d: number) => `${d}s`;
 const titles = (n: number) => `${n} title${n === 1 ? "" : "s"}`;
-
-/** "A, B and C". */
 const listed = (parts: string[]) => (parts.length < 2 ? parts.join("") : `${parts.slice(0, -1).join(", ")} and ${parts[parts.length - 1]}`);
 
 function partLabel(part: FilterPart, f: LibraryFilters): string {
-  switch (part) {
-    case "kind":
-      return KIND_OPTIONS.find((o) => o.value === f.kind)!.label;
-    case "status":
-      return STATUS_LABELS[f.status];
-    case "genre":
-      return f.genre;
-    case "decade":
-      return decadeLabel(f.decade);
-    case "query":
-      return `“${f.query.trim()}”`;
-  }
+  if (part === "kind") return KIND_OPTIONS.find((o) => o.value === f.kind)!.label;
+  if (part === "status") return STATUS_LABELS[f.status];
+  if (part === "genre") return f.genre;
+  if (part === "decade") return decadeLabel(f.decade);
+  return `“${f.query.trim()}”`;
 }
 
-/**
- * Saved or Watched in full, with a search field, filters that combine (type, status, genre, decade) and
- * sorts, remembered per collection on this device. The count and Clear Filters sit under them; when
- * nothing is left the note names the filters that hide everything. Logic in `lib/library/libraryView.ts`.
- */
-export function FilteredCollection<T>({
-  collection,
-  title,
-  entries,
-  children,
-}: {
-  collection: LibraryCollectionName;
-  /** The collection's name, for the empty note ("Nothing in Saved matches …"). */
-  title: string;
-  entries: LibraryEntry<T>[] | undefined;
-  children: (items: T[] | undefined) => ReactNode;
-}) {
+export function FilteredCollection<T>({ collection, title, entries, children }: { collection: LibraryCollectionName; title: string; entries: LibraryEntry<T>[] | undefined; children: (items: T[] | undefined) => ReactNode }) {
   const [view, setView] = useState<LibraryView>(() => readLibraryView(collection));
   const [query, setQuery] = useState("");
   const deferred = useDeferredValue(query);
@@ -131,9 +106,7 @@ export function FilteredCollection<T>({
           {active.length > 0 && (
             <>
               {" · "}
-              <button className="settings-link" onClick={clear}>
-                Clear Filters
-              </button>
+              <button className="settings-link" onClick={clear}>Clear Filters</button>
             </>
           )}
         </p>

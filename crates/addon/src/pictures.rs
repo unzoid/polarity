@@ -229,16 +229,13 @@ fn looks_like_picture(body: &[u8]) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::block;
     use std::io::{Read, Write};
 
-    fn ok(url: &str) -> bool {
-        allowed(&Url::parse(url).unwrap(), false)
-    }
-
     #[test]
-    fn only_public_https_addresses_are_fetched() {
-        assert!(ok("https://media.example.com/logo.png"));
-        assert!(ok("https://93.184.216.34/logo.png"));
+    fn allowed_urls_and_magic_bytes() {
+        let ok = |u: &str| allowed(&Url::parse(u).unwrap(), false);
+        assert!(ok("https://media.example.com/logo.png") && ok("https://93.184.216.34/logo.png"));
         for refused in [
             "http://media.example.com/logo.png",
             "file:///etc/hosts",
@@ -261,27 +258,25 @@ mod tests {
         ] {
             assert!(!ok(refused), "{refused}");
         }
+        for (bytes, pic) in [
+            (&b"\x89PNG\r\n\x1a\n...."[..], true),
+            (b"\xff\xd8\xff\xe0....", true),
+            (b"RIFF\0\0\0\0WEBPVP8 ", true),
+            (b"<?xml version=\"1.0\"?><svg xmlns=\"http://www.w3.org/2000/svg\"/>", true),
+            (b"<!doctype html><html>", false),
+            (b"", false),
+        ] {
+            assert_eq!(looks_like_picture(bytes), pic);
+        }
     }
 
-    #[test]
-    fn pictures_are_known_by_their_first_bytes() {
-        assert!(looks_like_picture(b"\x89PNG\r\n\x1a\n...."));
-        assert!(looks_like_picture(b"\xff\xd8\xff\xe0...."));
-        assert!(looks_like_picture(b"RIFF\0\0\0\0WEBPVP8 "));
-        assert!(looks_like_picture(b"<?xml version=\"1.0\"?><svg xmlns=\"http://www.w3.org/2000/svg\"/>"));
-        assert!(!looks_like_picture(b"<!doctype html><html>"));
-        assert!(!looks_like_picture(b""));
-    }
-
-    /// Answers each connection with the next of `answers` (head, body), then closes.
-    fn serve(answers: Vec<(String, Vec<u8>)>) -> String {
+    fn serve(answers: Vec<(&'static str, Vec<u8>)>) -> String {
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let base = format!("http://{}", listener.local_addr().unwrap());
         std::thread::spawn(move || {
             for (head, body) in answers {
                 let (mut s, _) = listener.accept().unwrap();
-                let mut buf = [0u8; 4096];
-                let _ = s.read(&mut buf);
+                let _ = s.read(&mut [0u8; 4096]);
                 let _ = s.write_all(
                     format!("{head}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len()).as_bytes(),
                 );
@@ -291,45 +286,26 @@ mod tests {
         base
     }
 
-    fn run<T>(f: impl std::future::Future<Output = T>) -> T {
-        tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap().block_on(f)
-    }
-
-    const PNG: &[u8] = b"\x89PNG\r\n\x1a\n-not-really-";
-
     #[test]
-    fn a_picture_without_cors_headers_is_read() {
-        let base = serve(vec![("HTTP/1.1 200 OK\r\nContent-Type: image/png".into(), PNG.to_vec())]);
-        assert_eq!(run(Pictures::build(true).fetch(&format!("{base}/logo.png"))).unwrap(), PNG);
-    }
-
-    #[test]
-    fn a_picture_sent_as_octet_stream_is_known_by_its_bytes() {
+    fn fetches_images_and_rejects_pages_errors_oversize_and_local_redirects() {
+        const PNG: &[u8] = b"\x89PNG\r\n\x1a\n-not-really-";
         let base = serve(vec![
-            ("HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream".into(), PNG.to_vec()),
-            ("HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream".into(), b"MZ\x90\0".to_vec()),
+            ("HTTP/1.1 200 OK\r\nContent-Type: image/png", PNG.to_vec()),
+            ("HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream", PNG.to_vec()),
+            ("HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream", b"MZ\x90\0".to_vec()),
+            ("HTTP/1.1 200 OK\r\nContent-Type: text/html", b"<html>".to_vec()),
+            ("HTTP/1.1 404 Not Found\r\nContent-Type: image/png", Vec::new()),
+            ("HTTP/1.1 200 OK\r\nContent-Type: image/png", vec![0; PICTURE_MAX + 1]),
+            ("HTTP/1.1 302 Found\r\nLocation: https://192.168.1.1/logo.png", Vec::new()),
         ]);
         let pictures = Pictures::build(true);
-        assert!(run(pictures.fetch(&format!("{base}/a"))).is_ok());
-        assert_eq!(run(pictures.fetch(&format!("{base}/b"))).unwrap_err(), "not a picture");
-    }
-
-    #[test]
-    fn pages_errors_and_oversized_answers_are_refused() {
-        let base = serve(vec![
-            ("HTTP/1.1 200 OK\r\nContent-Type: text/html".into(), b"<html>".to_vec()),
-            ("HTTP/1.1 404 Not Found\r\nContent-Type: image/png".into(), Vec::new()),
-            ("HTTP/1.1 200 OK\r\nContent-Type: image/png".into(), vec![0; PICTURE_MAX + 1]),
-        ]);
-        let pictures = Pictures::build(true);
-        assert!(run(pictures.fetch(&format!("{base}/a"))).unwrap_err().starts_with("not a picture"));
-        assert_eq!(run(pictures.fetch(&format!("{base}/b"))).unwrap_err(), "HTTP 404");
-        assert!(run(pictures.fetch(&format!("{base}/c"))).is_err());
-    }
-
-    #[test]
-    fn a_redirect_to_the_local_network_is_refused() {
-        let base = serve(vec![("HTTP/1.1 302 Found\r\nLocation: https://192.168.1.1/logo.png".into(), Vec::new())]);
-        assert_eq!(run(Pictures::build(true).fetch(&format!("{base}/logo.png"))).unwrap_err(), "refused redirect");
+        let get = |p: &str| block(pictures.fetch(&format!("{base}/{p}")));
+        assert_eq!(get("logo.png").unwrap(), PNG);
+        assert!(get("a").is_ok());
+        assert_eq!(get("b").unwrap_err(), "not a picture");
+        assert!(get("c").unwrap_err().starts_with("not a picture"));
+        assert_eq!(get("d").unwrap_err(), "HTTP 404");
+        assert!(get("e").is_err());
+        assert_eq!(get("f").unwrap_err(), "refused redirect");
     }
 }

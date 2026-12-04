@@ -118,10 +118,7 @@ pub async fn external_players() -> Vec<ExternalPlayer> {
         return Vec::new();
     }
     tokio::task::spawn_blocking(|| {
-        installed_cached()
-            .into_iter()
-            .map(|(id, _)| ExternalPlayer { id, name: id.name() })
-            .collect()
+        installed_cached().into_iter().map(|(id, _)| ExternalPlayer { id, name: id.name() }).collect()
     })
     .await
     .unwrap_or_default()

@@ -1,11 +1,4 @@
-//! The engine: one BitTorrent session for the app, playing one stream at a
-//! time. The chosen file is fetched in the order it's read (the player's
-//! position first) and handed to the player through [`crate::serve`].
-//!
-//! Everything is kept in one cache folder, emptied when the engine starts.
-//! When playback ends the torrent is removed with its files, unless the user
-//! chose to keep sharing it; kept ones are removed oldest first whenever a new
-//! stream needs the room under the cache limit.
+//! Built-in BitTorrent session playing one add-on stream at a time over loopback.
 
 use std::collections::{HashSet, VecDeque};
 use std::ffi::OsStr;
@@ -14,7 +7,7 @@ use std::net::SocketAddr;
 use std::num::NonZeroU32;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
 use bytes::Bytes;
@@ -34,13 +27,9 @@ use crate::magnet;
 use crate::serve::{Files, OpenFuture, Opened as Served, Server};
 use crate::storage::StreamStorageFactory;
 
-/// How long to wait for peers to send the torrent's file list.
 const METADATA_TIMEOUT: Duration = Duration::from_secs(60);
-/// An open overtaken by a close or another open.
 const CLOSED: &str = "Playback closed before the torrent was ready.";
-/// A torrent whose file names would leave the cache folder.
 const UNSAFE_NAMES: &str = "This torrent's file names can't be saved safely. Choose another source.";
-/// File types a player can open, for picking a file when the add-on names none.
 const VIDEO_EXTS: &[&str] = &["mkv", "mp4", "m4v", "webm", "avi", "mov", "ts", "m2ts", "wmv", "mpg", "mpeg"];
 /// Maximum in-memory metadata entries cached across episode switches / retries.
 const META_CACHE_CAP: usize = 16;
@@ -60,65 +49,49 @@ const PEER_RW_TIMEOUT: Duration = Duration::from_secs(10);
 const LIST_CONNECT_TIMEOUT: Duration = Duration::from_secs(3);
 const LIST_RW_TIMEOUT: Duration = Duration::from_secs(5);
 
-/// The user's limits (Settings → Sources), sent with every stream.
+fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub struct Limits {
-    /// Most bytes the cache may hold; 0 = no limit.
     pub cache_bytes: u64,
-    /// Download speed cap in bytes per second; `None` = none.
     pub download_bps: Option<NonZeroU32>,
-    /// Upload speed cap in bytes per second; `None` = no rate cap (unless `disable_upload` is true).
-    /// Stays in force while a torrent is kept for sharing after its playback.
     pub upload_bps: Option<NonZeroU32>,
-    /// Disable uploading pieces to peers (0 Mbit/s upload limit).
     pub disable_upload: bool,
-    /// Keep sharing a torrent after its playback ends (until the app quits
-    /// or the room is needed). Off: it stops and its files are deleted.
     pub keep_sharing: bool,
 }
 
-/// A torrent stream as an add-on describes it.
 #[derive(Debug, Clone, Default)]
 pub struct Request {
     pub info_hash: String,
     pub file_idx: Option<usize>,
-    /// The stream's `sources` (`tracker:<url>`, `dht:<hash>`).
     pub sources: Vec<String>,
 }
 
-/// A step of opening a stream, for the player's loading screen. Says nothing
-/// about what the torrent is (no names, no hash).
 #[derive(Debug, Clone, Serialize, PartialEq)]
 #[serde(rename_all = "camelCase", rename_all_fields = "camelCase", tag = "kind")]
 pub enum Step {
-    /// Asking the DHT (and this many trackers) for peers.
     Searching { trackers: usize, dht: bool },
-    /// The file list arrived: file `chosen` (1-based) of `files`.
     Metadata { files: usize, chosen: usize, ext: Option<String>, size: u64, ms: u64 },
-    /// Periodic stats while loading/downloading.
     Peers { connected: u32, connecting: u32, down_bps: u64, have: u64, size: u64 },
 }
 
 pub type OnStep = Arc<dyn Fn(Step) + Send + Sync>;
 
-/// A stream ready to play.
 #[derive(Debug, Clone, Serialize)]
 pub struct Opened {
     pub url: String,
     pub size: u64,
 }
 
-/// Knobs tests turn; the app uses [`Options::default`].
 #[doc(hidden)]
 #[derive(Debug, Clone)]
 pub struct Options {
     pub dht: bool,
-    /// Accept incoming connections here. The app doesn't listen (no firewall
-    /// prompt); it connects out to the peers it finds.
     pub listen: Option<SocketAddr>,
     pub initial_peers: Vec<SocketAddr>,
     pub metadata_timeout: Duration,
-    /// Refuse uploading pieces to peers (used when the user sets upload limit to 0 Mbit/s).
     pub disable_upload: bool,
     /// Optional path for persisting the DHT routing table across engine restarts.
     pub dht_state: Option<PathBuf>,
@@ -164,9 +137,7 @@ struct CachedMeta {
 #[derive(Default)]
 struct State {
     next: u64,
-    /// What the player has open, by link id.
     playing: Option<(u64, Active)>,
-    /// Kept for sharing after playback, oldest first.
     kept: VecDeque<Active>,
     /// Recently resolved torrent metadata for 0 ms retries and season-pack episode switches.
     meta_cache: VecDeque<CachedMeta>,
@@ -200,10 +171,7 @@ impl Registry {
 
 impl Files for Registry {
     fn open(&self, id: u64) -> OpenFuture {
-        let found = {
-            let slot = self.0.lock().unwrap_or_else(PoisonError::into_inner);
-            slot.as_ref().filter(|r| r.id == id).map(|r| (r.torrent.clone(), r.file))
-        };
+        let found = lock(&self.0).as_ref().filter(|r| r.id == id).map(|r| (r.torrent.clone(), r.file));
         Box::pin(async move {
             let (torrent, file) = found?;
             let stream = torrent.stream(file).await.map_err(|e| tracing::warn!("stream failed to open: {e:#}")).ok()?;
@@ -221,8 +189,6 @@ pub struct Engine {
     server: Server,
     files: Arc<Registry>,
     state: Mutex<State>,
-    /// Bumped by every open and close: an open still waiting for peers when
-    /// the player closes (or another open starts) sees it and cancels immediately.
     generation: AtomicU64,
     cancel_notify: Notify,
     trash_seq: AtomicU64,
@@ -231,8 +197,6 @@ pub struct Engine {
 }
 
 impl Engine {
-    /// Start the engine with its cache in `dir` (emptied first: nothing is
-    /// kept from an earlier run).
     pub async fn start(dir: PathBuf) -> Result<Engine, String> {
         Self::start_with(dir, Options::default()).await
     }
@@ -269,8 +233,10 @@ impl Engine {
 
         let session = match dht_persistence_path {
             Some(path) => {
-                let persistence =
-                    Some(DhtPersistenceConfig { config_filename: Some(path), dump_interval: Some(Duration::from_secs(60)) });
+                let persistence = Some(DhtPersistenceConfig {
+                    config_filename: Some(path),
+                    dump_interval: Some(Duration::from_secs(60)),
+                });
                 match Session::new_with_opts(dir.clone(), make_session_opts(persistence)).await {
                     Ok(s) => s,
                     Err(e) => {
@@ -301,12 +267,10 @@ impl Engine {
         })
     }
 
-    /// Whether `url` is a link this engine handed out.
     pub fn owns(&self, url: &str) -> bool {
         self.server.owns(url)
     }
 
-    /// Whether this engine session was started with uploading disabled (0 Mbit/s).
     pub fn upload_disabled(&self) -> bool {
         self.options.disable_upload
     }
@@ -316,8 +280,6 @@ impl Engine {
         self.session.listen_addr()
     }
 
-    /// Open `request` for playback, replacing whatever was playing. Reports
-    /// its steps to `on_step` (and periodically while downloading, until closed).
     pub async fn open(&self, request: &Request, limits: Limits, on_step: OnStep) -> Result<Opened, String> {
         let hash = magnet::info_hash(&request.info_hash).ok_or("This source's torrent id isn't valid.")?;
         let id20 = parse_id20(&hash).ok_or("This source's torrent id isn't valid.")?;
@@ -341,7 +303,11 @@ impl Engine {
                             Some(i) if i < count => i,
                             Some(i) => {
                                 self.restore_kept(kept);
-                                return Err(format!("The add-on asked for file {} but this torrent has {}.", i + 1, count));
+                                return Err(format!(
+                                    "The add-on asked for file {} but this torrent has {}.",
+                                    i + 1,
+                                    count
+                                ));
                             }
                             None => pick_file(m.file_infos.iter().map(|fi| (fi.relative_filename.as_path(), fi.len))),
                         };
@@ -362,9 +328,9 @@ impl Engine {
                     if limits.cache_bytes > 0 && chosen_size > limits.cache_bytes {
                         self.restore_kept(kept);
                         return Err(format!(
-                            "This file ({}) is larger than the torrent cache limit ({}) in Settings → Sources.",
-                            gb(chosen_size),
-                            gb(limits.cache_bytes)
+                            "This file ({:.1} GB) is larger than the torrent cache limit ({:.1} GB) in Settings → Sources.",
+                            chosen_size as f64 / 1e9,
+                            limits.cache_bytes as f64 / 1e9
                         ));
                     }
                     self.make_room(chosen_size, limits.cache_bytes).await;
@@ -422,9 +388,9 @@ impl Engine {
                 });
                 if limits.cache_bytes > 0 && size > limits.cache_bytes {
                     return Err(format!(
-                        "This file ({}) is larger than the torrent cache limit ({}) in Settings → Sources.",
-                        gb(size),
-                        gb(limits.cache_bytes)
+                        "This file ({:.1} GB) is larger than the torrent cache limit ({:.1} GB) in Settings → Sources.",
+                        size as f64 / 1e9,
+                        limits.cache_bytes as f64 / 1e9
                     ));
                 }
                 self.make_room(size, limits.cache_bytes).await;
@@ -440,7 +406,7 @@ impl Engine {
         let done = Arc::new(AtomicBool::new(false));
         let done_notify = Arc::new(Notify::new());
         let id = {
-            let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+            let mut state = lock(&self.state);
             state.next += 1;
             let id = state.next;
             state.playing = Some((
@@ -474,33 +440,24 @@ impl Engine {
         Ok(Opened { url: self.server.url(id, ext.as_deref()), size })
     }
 
-    /// End playback: the torrent stops and its files go, unless
-    /// `limits.keep_sharing`. Nothing happens when nothing plays.
     pub async fn close(&self, limits: Limits) {
         self.bump_generation();
-        let Some((id, active)) = self.state.lock().unwrap_or_else(PoisonError::into_inner).playing.take() else {
-            return;
-        };
+        let Some((id, active)) = lock(&self.state).playing.take() else { return };
         active.signal_done();
         self.files.clear_if(id);
         if limits.keep_sharing {
-            self.state.lock().unwrap_or_else(PoisonError::into_inner).kept.push_back(active);
+            lock(&self.state).kept.push_back(active);
         } else {
             self.remove(active.torrent, false).await;
         }
     }
 
-    /// Stop everything and empty the cache (app exit).
     pub async fn shutdown(&self) {
         self.bump_generation();
         let (playing, kept, pending) = {
-            let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+            let mut state = lock(&self.state);
             state.meta_cache.clear();
-            (
-                state.playing.take(),
-                std::mem::take(&mut state.kept),
-                std::mem::take(&mut state.pending_deletes),
-            )
+            (state.playing.take(), std::mem::take(&mut state.kept), std::mem::take(&mut state.pending_deletes))
         };
         if let Some((id, _)) = &playing {
             self.files.clear_if(*id);
@@ -565,7 +522,6 @@ impl Engine {
         }
     }
 
-    /// Start fetching `file` of the listed torrent, from the peers that sent the list (and any others found).
     async fn add(
         &self,
         hash: &str,
@@ -600,17 +556,17 @@ impl Engine {
 
     /// A torrent kept for sharing, matched by `Id20` (reused even when switching episodes in a pack).
     fn take_kept(&self, id20: Id20) -> Option<Active> {
-        let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut state = lock(&self.state);
         let at = state.kept.iter().position(|a| a.torrent.info_hash() == id20)?;
         state.kept.remove(at)
     }
 
     fn restore_kept(&self, active: Active) {
-        self.state.lock().unwrap_or_else(PoisonError::into_inner).kept.push_back(active);
+        lock(&self.state).kept.push_back(active);
     }
 
     fn lookup_meta_cache(&self, id20: Id20) -> Option<CachedMeta> {
-        let state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        let state = lock(&self.state);
         state.meta_cache.iter().find(|c| c.info_hash == id20).map(|c| CachedMeta {
             info_hash: c.info_hash,
             torrent_bytes: c.torrent_bytes.clone(),
@@ -620,32 +576,27 @@ impl Engine {
     }
 
     fn store_meta_cache(&self, entry: CachedMeta) {
-        let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut state = lock(&self.state);
         state.meta_cache.retain(|c| c.info_hash != entry.info_hash);
         if state.meta_cache.len() >= META_CACHE_CAP {
             state.meta_cache.pop_front();
         }
         state.meta_cache.push_back(entry);
     }
-
-    /// Drop kept torrents, oldest first, until `incoming` more bytes fit under `cap`.
     async fn make_room(&self, incoming: u64, cap: u64) {
         if cap == 0 {
             return;
         }
         loop {
             let oldest = {
-                let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
-                let used: u64 = state.kept.iter().map(|a| a.size).sum();
-                if used + incoming <= cap {
+                let mut state = lock(&self.state);
+                if state.kept.iter().map(|a| a.size).sum::<u64>() + incoming <= cap {
                     return;
                 }
                 state.kept.pop_front()
             };
-            match oldest {
-                Some(active) => self.remove(active.torrent, true).await,
-                None => return,
-            }
+            let Some(active) = oldest else { return };
+            self.remove(active.torrent, true).await;
         }
     }
 
@@ -817,8 +768,6 @@ fn resolve_dht_state_path(dir: &Path, options: &Options) -> Option<PathBuf> {
     }
     None
 }
-
-/// The file to play when the add-on names none: the largest video, else the largest file.
 fn pick_file<'a>(files: impl Iterator<Item = (&'a Path, u64)>) -> usize {
     let files: Vec<_> = files.collect();
     let largest = |video: bool| {
@@ -832,18 +781,13 @@ fn pick_file<'a>(files: impl Iterator<Item = (&'a Path, u64)>) -> usize {
     largest(true).or_else(|| largest(false)).unwrap_or(0)
 }
 
-/// Whether a file of the torrent, at `path` under its folder, is written inside that folder: plain names only
-/// (no drive such as `C:name` on Windows, no root, no `..`), and on Windows none it reads as a device.
 fn stays_inside(path: &Path) -> bool {
     use std::path::Component;
-    path.components().count() > 0
-        && path.components().all(|c| match c {
-            Component::Normal(name) => !(cfg!(windows) && windows_device(&name.to_string_lossy())),
-            _ => false,
-        })
+    let mut parts = path.components().peekable();
+    parts.peek().is_some()
+        && parts.all(|c| matches!(c, Component::Normal(n) if !(cfg!(windows) && windows_device(&n.to_string_lossy()))))
 }
 
-/// Names Windows opens as a device whatever follows the first dot ("nul.mkv", "COM1 .txt").
 fn windows_device(name: &str) -> bool {
     let stem = name.split('.').next().unwrap_or_default().trim_end().to_ascii_uppercase();
     matches!(stem.as_str(), "CON" | "PRN" | "AUX" | "NUL" | "CONIN$" | "CONOUT$")
@@ -886,10 +830,6 @@ fn parse_id20(hex_str: &str) -> Option<Id20> {
     Some(Id20::new(raw))
 }
 
-fn gb(bytes: u64) -> String {
-    format!("{:.1} GB", bytes as f64 / 1e9)
-}
-
 fn empty_dir(dir: &Path) -> std::io::Result<()> {
     match std::fs::remove_dir_all(dir) {
         Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e),
@@ -899,9 +839,7 @@ fn empty_dir(dir: &Path) -> std::io::Result<()> {
 }
 
 async fn empty_dir_async(dir: PathBuf) -> std::io::Result<()> {
-    tokio::task::spawn_blocking(move || empty_dir(&dir))
-        .await
-        .map_err(|e| std::io::Error::other(e.to_string()))?
+    tokio::task::spawn_blocking(move || empty_dir(&dir)).await.map_err(|e| std::io::Error::other(e.to_string()))?
 }
 
 #[cfg(test)]
@@ -910,11 +848,13 @@ mod tests {
 
     #[test]
     fn steps_reach_the_app_in_camel_case() {
-        let step = Step::Peers { connected: 0, connecting: 2, down_bps: 0, have: 0, size: 619_000_000 };
-        let json = serde_json::to_value(step).unwrap();
-        assert_eq!(json["kind"], "peers");
-        assert_eq!(json["downBps"], 0);
-        assert!(json.get("down_bps").is_none());
+        let json =
+            serde_json::to_value(Step::Peers { connected: 0, connecting: 2, down_bps: 0, have: 0, size: 619_000_000 })
+                .unwrap();
+        assert_eq!(
+            (&json["kind"], &json["downBps"], json.get("down_bps").is_none()),
+            (&serde_json::json!("peers"), &serde_json::json!(0), true)
+        );
     }
 
     #[test]
@@ -944,19 +884,28 @@ mod tests {
 
     #[test]
     fn file_names_stay_in_the_cache_folder() {
-        assert!(stays_inside(Path::new("Show/Season 1/episode.mkv")));
-        assert!(stays_inside(Path::new("film.mkv")));
-        assert!(!stays_inside(Path::new("")));
-        assert!(!stays_inside(Path::new("a/../../b.mkv")));
-        assert!(!stays_inside(Path::new("/etc/x")));
-        #[cfg(windows)]
-        {
-            assert!(!stays_inside(Path::new("C:evil.exe")));
-            assert!(!stays_inside(Path::new("D:")));
-            assert!(!stays_inside(Path::new("Show/nul.mkv")));
-            assert!(!stays_inside(Path::new("COM1 .txt")));
+        for (p, want) in [
+            ("Show/Season 1/episode.mkv", true),
+            ("film.mkv", true),
+            ("", false),
+            ("a/../../b.mkv", false),
+            ("/etc/x", false),
+        ] {
+            assert_eq!(stays_inside(Path::new(p)), want, "{p}");
         }
-        assert!(windows_device("nul.mkv") && windows_device("COM1 .txt") && windows_device("conout$"));
-        assert!(!windows_device("console.mkv") && !windows_device("COM.mkv") && !windows_device("film.mkv"));
+        #[cfg(windows)]
+        for p in ["C:evil.exe", "D:", "Show/nul.mkv", "COM1 .txt"] {
+            assert!(!stays_inside(Path::new(p)), "{p}");
+        }
+        for (name, want) in [
+            ("nul.mkv", true),
+            ("COM1 .txt", true),
+            ("conout$", true),
+            ("console.mkv", false),
+            ("COM.mkv", false),
+            ("film.mkv", false),
+        ] {
+            assert_eq!(windows_device(name), want, "{name}");
+        }
     }
 }

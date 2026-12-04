@@ -10,8 +10,8 @@
 //! loading screen. Events name hosts only, never paths or queries: add-on and
 //! CDN links often carry account tokens or the add-on's config there.
 
-use std::collections::HashMap;
 use std::collections::hash_map::DefaultHasher;
+use std::collections::HashMap;
 use std::hash::{Hash, Hasher};
 use std::net::IpAddr;
 use std::sync::{LazyLock, Mutex, PoisonError};
@@ -577,25 +577,26 @@ pub enum SniffedContainer {
 impl SniffedContainer {
     pub fn label(&self) -> String {
         match self {
-            Self::Matroska => "matroska".into(),
-            Self::Webm => "webm".into(),
             Self::Mp4 { brand: Some(b) } => format!("mp4 ({b})"),
             Self::Mp4 { brand: None } => "mp4".into(),
-            Self::MpegTs => "mpegts".into(),
-            Self::Hls => "hls".into(),
-            Self::Dash => "dash".into(),
-            Self::Avi => "avi".into(),
-            Self::Flv => "flv".into(),
-            Self::Ogg => "ogg".into(),
             Self::ErrorPage(kind) => (*kind).into(),
+            _ => match self {
+                Self::Matroska => "matroska",
+                Self::Webm => "webm",
+                Self::MpegTs => "mpegts",
+                Self::Hls => "hls",
+                Self::Dash => "dash",
+                Self::Avi => "avi",
+                Self::Flv => "flv",
+                Self::Ogg => "ogg",
+                _ => unreachable!(),
+            }
+            .into(),
         }
     }
 
     pub fn is_video(&self) -> bool {
-        matches!(
-            self,
-            Self::Matroska | Self::Webm | Self::Mp4 { .. } | Self::MpegTs | Self::Avi | Self::Flv | Self::Ogg
-        )
+        !self.is_manifest() && !self.is_error_page()
     }
 
     pub fn is_manifest(&self) -> bool {
@@ -627,25 +628,20 @@ async fn sniff_head(
         return None;
     }
     let mut buf = Vec::with_capacity(1024);
-    let read = async {
+    let _ = tokio::time::timeout(wait, async {
         while buf.len() < 1024 {
-            match res.chunk().await {
-                Ok(Some(chunk)) => {
-                    let take = (1024 - buf.len()).min(chunk.len());
-                    buf.extend_from_slice(&chunk[..take]);
-                    if !drain_small_206 && (chunk.len() >= 1024 || buf.len() >= 32) {
-                        break;
-                    }
-                }
-                _ => break,
+            let Ok(Some(chunk)) = res.chunk().await else { break };
+            buf.extend_from_slice(&chunk[..(1024 - buf.len()).min(chunk.len())]);
+            if !drain_small_206 && (chunk.len() >= 1024 || buf.len() >= 32) {
+                break;
             }
         }
         if drain_small_206 {
             // Ensure EOF is consumed so hyper returns the HTTP/1.1 connection to the pool.
             let _ = res.chunk().await;
         }
-    };
-    let _ = tokio::time::timeout(wait, read).await;
+    })
+    .await;
     sniff_container(&buf)
 }
 
@@ -654,70 +650,49 @@ pub fn sniff_container(bytes: &[u8]) -> Option<SniffedContainer> {
     if bytes.len() < 4 {
         return None;
     }
-    // EBML (Matroska / WebM): 0x1A 0x45 0xDF 0xA3
     if bytes.starts_with(&[0x1A, 0x45, 0xDF, 0xA3]) {
-        if bytes.windows(4).any(|w| w.eq_ignore_ascii_case(b"webm")) {
-            return Some(SniffedContainer::Webm);
-        }
-        return Some(SniffedContainer::Matroska);
+        let is_webm = bytes.windows(4).any(|w| w.eq_ignore_ascii_case(b"webm"));
+        return Some(if is_webm { SniffedContainer::Webm } else { SniffedContainer::Matroska });
     }
-    // ISO BMFF / MP4 / MOV: [size:4][ftyp:4][major_brand:4][minor_ver:4][compat_brands...]
     if bytes.len() >= 12 && &bytes[4..8] == b"ftyp" {
-        let box_len = u32::from_be_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]) as usize;
-        let end = box_len.clamp(12, bytes.len());
-        let notable = ["dby1", "dvhe", "dvh1", "av01"];
-        let mut brand = None;
-        let major = &bytes[8..12];
-        if notable.iter().any(|b| b.as_bytes() == major) {
-            brand = Some(String::from_utf8_lossy(major).into_owned());
-        } else if end >= 16 {
-            for chunk in bytes[16..end].as_chunks::<4>().0 {
-                if notable.iter().any(|b| b.as_bytes() == chunk.as_slice()) {
-                    brand = Some(String::from_utf8_lossy(chunk).into_owned());
-                    break;
-                }
-            }
-        }
+        let end = (u32::from_be_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]) as usize).clamp(12, bytes.len());
+        let notable = [b"dby1", b"dvhe", b"dvh1", b"av01"];
+        let brand = std::iter::once(&bytes[8..12])
+            .chain(bytes.get(16..end).unwrap_or(&[]).as_chunks::<4>().0.iter().map(|c| c.as_slice()))
+            .find(|c| notable.iter().any(|b| b.as_slice() == *c))
+            .map(|c| String::from_utf8_lossy(c).into_owned());
         return Some(SniffedContainer::Mp4 { brand });
     }
-    // AVI (RIFF....AVI )
     if bytes.len() >= 12 && &bytes[..4] == b"RIFF" && &bytes[8..12] == b"AVI " {
         return Some(SniffedContainer::Avi);
     }
-    // FLV
     if bytes.starts_with(b"FLV") {
         return Some(SniffedContainer::Flv);
     }
-    // Ogg
     if bytes.starts_with(b"OggS") {
         return Some(SniffedContainer::Ogg);
     }
-    // MPEG-TS (188-byte sync 0x47) or BDAV M2TS (4-byte timestamp + 0x47 every 192 bytes)
     if (bytes[0] == 0x47 && (bytes.len() < 189 || bytes[188] == 0x47))
         || (bytes.len() >= 197 && bytes[4] == 0x47 && bytes[196] == 0x47)
     {
         return Some(SniffedContainer::MpegTs);
     }
-    // Text-based manifests or masquerading HTML/JSON/XML error pages.
     let trimmed = bytes.iter().position(|b| !b.is_ascii_whitespace()).map(|i| &bytes[i..]).unwrap_or(&[]);
     let head = String::from_utf8_lossy(&trimmed[..trimmed.len().min(256)]);
     let low = head.to_ascii_lowercase();
     if low.starts_with("#extm3u") {
-        return Some(SniffedContainer::Hls);
+        Some(SniffedContainer::Hls)
+    } else if low.contains("<mpd") {
+        Some(SniffedContainer::Dash)
+    } else if low.starts_with("<!doctype html") || low.starts_with("<html") || low.starts_with("<head") {
+        Some(SniffedContainer::ErrorPage("html"))
+    } else if low.starts_with("<?xml") {
+        Some(SniffedContainer::ErrorPage("xml"))
+    } else if trimmed.starts_with(b"{") && head.contains(':') && head.contains('"') {
+        Some(SniffedContainer::ErrorPage("json"))
+    } else {
+        None
     }
-    if low.contains("<mpd") {
-        return Some(SniffedContainer::Dash);
-    }
-    if low.starts_with("<!doctype html") || low.starts_with("<html") || low.starts_with("<head") {
-        return Some(SniffedContainer::ErrorPage("html"));
-    }
-    if low.starts_with("<?xml") {
-        return Some(SniffedContainer::ErrorPage("xml"));
-    }
-    if trimmed.starts_with(b"{") && head.contains(':') && head.contains('"') {
-        return Some(SniffedContainer::ErrorPage("json"));
-    }
-    None
 }
 
 fn content_type(res: &reqwest::Response) -> Option<String> {
@@ -725,16 +700,11 @@ fn content_type(res: &reqwest::Response) -> Option<String> {
     Some(t.split(';').next()?.trim().to_ascii_lowercase()).filter(|t| !t.is_empty())
 }
 
-/// The file's full size: `Content-Range: bytes 0-1023/136909`, or the length of a whole-file answer.
 fn total_size(res: &reqwest::Response) -> Option<u64> {
     if res.status() == StatusCode::PARTIAL_CONTENT {
-        let range = res.headers().get(header::CONTENT_RANGE)?.to_str().ok()?;
-        return content_range(range)?.1;
+        return content_range(res.headers().get(header::CONTENT_RANGE)?.to_str().ok()?)?.1;
     }
-    if !res.status().is_success() {
-        return None;
-    }
-    res.content_length()
+    res.status().is_success().then(|| res.content_length()).flatten()
 }
 
 /// A `Content-Range` header (`bytes 100-199/1000`): the first byte sent, and
@@ -750,49 +720,40 @@ pub fn content_range(value: &str) -> Option<(u64, Option<u64>)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::block;
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::Arc;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio::net::TcpListener;
 
-    #[test]
-    fn content_range_reads_start_and_total() {
-        assert_eq!(content_range("bytes 0-1023/136909"), Some((0, Some(136909))));
-        assert_eq!(content_range(" bytes 500-999/*"), Some((500, None)));
-        assert_eq!(content_range("bytes */136909"), None);
-        assert_eq!(content_range("bytes 9-3/10"), None);
-        assert_eq!(content_range("items 0-1/2"), None);
-    }
-
-    /// Runs a test's future. Not `#[tokio::test]`, so the crate's tokio needs no
-    /// `macros` feature: one proc macro fewer to build and load.
-    fn block<F: std::future::Future>(f: F) -> F::Output {
-        tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap().block_on(f)
-    }
-
-    /// A server on 127.0.0.1 answering each path with `respond(path, hit)`, `hit` counting from 0.
-    async fn serve(respond: impl Fn(&str, usize) -> String + Send + Sync + 'static) -> String {
+    async fn serve_raw(respond: impl Fn(&str, &str, usize) -> (Duration, Vec<u8>) + Send + Sync + 'static) -> String {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let base = format!("http://{}", listener.local_addr().unwrap());
-        let hits = Arc::new(AtomicUsize::new(0));
-        let respond = Arc::new(respond);
+        let (hits, respond) = (Arc::new(AtomicUsize::new(0)), Arc::new(respond));
         tokio::spawn(async move {
             loop {
                 let (mut sock, _) = listener.accept().await.unwrap();
-                let respond = respond.clone();
-                let hits = hits.clone();
+                let (respond, hits) = (respond.clone(), hits.clone());
                 tokio::spawn(async move {
                     let mut buf = vec![0u8; 4096];
                     let n = sock.read(&mut buf).await.unwrap_or(0);
                     let head = String::from_utf8_lossy(&buf[..n]);
                     let path = head.split_whitespace().nth(1).unwrap_or("/").to_owned();
                     let hit = if path.starts_with("/flaky") { hits.fetch_add(1, Ordering::SeqCst) } else { 0 };
-                    let _ = sock.write_all(respond(&path, hit).as_bytes()).await;
+                    let (delay, bytes) = respond(&path, &head.to_ascii_lowercase(), hit);
+                    if !delay.is_zero() {
+                        tokio::time::sleep(delay).await;
+                    }
+                    let _ = sock.write_all(&bytes).await;
                     let _ = sock.shutdown().await;
                 });
             }
         });
         base
+    }
+
+    async fn serve(respond: impl Fn(&str, usize) -> String + Send + Sync + 'static) -> String {
+        serve_raw(move |path, _, hit| (Duration::ZERO, respond(path, hit).into_bytes())).await
     }
 
     fn answer(status: &str, headers: &[(&str, &str)]) -> String {
@@ -803,8 +764,16 @@ mod tests {
         s + "\r\n"
     }
 
+    fn video_206(ctype: &str, total: &str) -> String {
+        answer("206 Partial Content", &[("Content-Type", ctype), ("Content-Range", &format!("bytes 0-1023/{total}"))])
+    }
+
     fn quick() -> Probe {
         Probe { retry_after: vec![Duration::from_millis(5); 3], ..Probe::default() }
+    }
+
+    fn no_retry() -> Probe {
+        Probe { retry_after: vec![], ..Probe::default() }
     }
 
     async fn run(url: &str) -> (Result<String, String>, Vec<ProbeEvent>) {
@@ -813,240 +782,299 @@ mod tests {
         (r, events)
     }
 
-    fn server(base: &str) -> &str {
-        base.trim_start_matches("http://")
+    fn dead_port_url(path: &str) -> String {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        format!("http://{}{path}", listener.local_addr().unwrap())
     }
 
     #[test]
-    fn sends_the_addons_headers_on_every_hop() {
-        block(async {
-            // 403 unless the request carries the Referer; the first hop redirects.
-            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-            let base = format!("http://{}", listener.local_addr().unwrap());
-            tokio::spawn(async move {
-                loop {
-                    let (mut sock, _) = listener.accept().await.unwrap();
-                    let mut buf = vec![0u8; 4096];
-                    let n = sock.read(&mut buf).await.unwrap_or(0);
-                    let head = String::from_utf8_lossy(&buf[..n]).to_ascii_lowercase();
-                    let reply = if !head.contains("\r\nreferer: https://site.example/\r\n") {
-                        answer("403 Forbidden", &[])
-                    } else if head.starts_with("get /start") {
-                        answer("302 Found", &[("Location", "/file.mkv")])
-                    } else {
-                        answer(
-                            "206 Partial Content",
-                            &[("Content-Range", "bytes 0-1023/900000000"), ("Content-Length", "0")],
-                        )
-                    };
-                    let _ = sock.write_all(reply.as_bytes()).await;
-                    let _ = sock.shutdown().await;
-                }
-            });
-            let url = format!("{base}/start");
-            let (without, _) = run(&url).await;
-            assert!(without.is_err());
-            let probe = Probe { headers: vec![("Referer".into(), "https://site.example/".into())], ..quick() };
-            let with = probe.check(Url::parse(&url).unwrap(), &mut |_| {}).await;
-            assert_eq!(with.unwrap(), format!("{base}/file.mkv"));
-        })
+    fn pure_helpers_content_range_host_labels_events_and_sniffing() {
+        for (v, exp) in [
+            ("bytes 0-1023/136909", Some((0, Some(136909)))),
+            (" bytes 500-999/*", Some((500, None))),
+            ("bytes */136909", None),
+            ("bytes 9-3/10", None),
+            ("items 0-1/2", None),
+        ] {
+            assert_eq!(content_range(v), exp, "{v}");
+        }
+
+        for (u, exp) in [
+            ("https://cdn.example.com/a/b?c=d", "cdn.example.com"),
+            ("https://user:pass@cdn.example.com:8443/x", "cdn.example.com:8443"),
+            ("http://192.168.1.20:8096/x", "a device on your network"),
+            ("http://10.0.0.5/x", "a device on your network"),
+            ("http://[fd00::1]/x", "a device on your network"),
+            ("http://localhost:11470/x", "this computer"),
+            ("http://8.8.8.8/x", "8.8.8.8"),
+        ] {
+            assert_eq!(host_label(&Url::parse(u).unwrap()), exp, "{u}");
+        }
+
+        let e = ProbeEvent::Response {
+            host: "h".into(),
+            status: 206,
+            reason: None,
+            content_type: Some("video/mp4".into()),
+            container: Some("mp4 (dvhe)".into()),
+            size: Some(1),
+            ms: 3,
+        };
+        let json = serde_json::to_value(&e).unwrap();
+        assert_eq!(
+            (&json["kind"], &json["contentType"], &json["container"]),
+            (&serde_json::json!("response"), &serde_json::json!("video/mp4"), &serde_json::json!("mp4 (dvhe)"))
+        );
+
+        let mut ts = vec![0u8; 200];
+        (ts[0], ts[188]) = (0x47, 0x47);
+        for (bytes, exp) in [
+            (&[0x1A, 0x45, 0xDF, 0xA3, 0x9F, 0x42, 0x86][..], Some(SniffedContainer::Matroska)),
+            (b"\x1A\x45\xDF\xA3\x42\x82\x84webm", Some(SniffedContainer::Webm)),
+            (
+                b"\x00\x00\x00\x18ftypisom\x00\x00\x02\x00dvheav01",
+                Some(SniffedContainer::Mp4 { brand: Some("dvhe".into()) }),
+            ),
+            (&ts, Some(SniffedContainer::MpegTs)),
+            (b"#EXTM3U\n#EXT-X-VERSION:3\n", Some(SniffedContainer::Hls)),
+            (b"<?xml version=\"1.0\"?><MPD></MPD>", Some(SniffedContainer::Dash)),
+            (b"  <!DOCTYPE html><html><body>Error 522</body></html>", Some(SniffedContainer::ErrorPage("html"))),
+            (br#"{"error":"rate limited"}"#, Some(SniffedContainer::ErrorPage("json"))),
+        ] {
+            assert_eq!(sniff_container(bytes), exp);
+        }
+
+        for c in [
+            SniffedContainer::Matroska,
+            SniffedContainer::Webm,
+            SniffedContainer::Mp4 { brand: None },
+            SniffedContainer::Mp4 { brand: Some("dvhe".into()) },
+            SniffedContainer::MpegTs,
+            SniffedContainer::Avi,
+            SniffedContainer::Flv,
+            SniffedContainer::Ogg,
+        ] {
+            assert!(c.is_video() && !c.is_manifest(), "{c:?}");
+        }
+        for c in [SniffedContainer::Hls, SniffedContainer::Dash] {
+            assert!(!c.is_video() && c.is_manifest(), "{c:?}");
+        }
+        let err = SniffedContainer::ErrorPage("html");
+        assert!(!err.is_video() && !err.is_manifest());
     }
 
     #[test]
-    fn follows_redirects_and_reports_each_hop() {
+    fn redirects_retries_headers_placeholders_and_errors() {
         block(async {
-            let base = serve(|path, _| match path {
-                "/start/secret-token/file.mkv" => answer("302 Found", &[("Location", "/cdn/file.mkv?sig=abc")]),
-                _ => answer(
-                    "206 Partial Content",
-                    &[
-                        ("Content-Type", "video/x-matroska; charset=binary"),
-                        ("Content-Range", "bytes 0-1023/4000000000"),
-                    ],
-                ),
+            // Add-on headers forwarded across redirect hops.
+            let hdr_base = serve_raw(|_, head, _| {
+                let reply = if !head.contains("\r\nreferer: https://site.example/\r\n") {
+                    answer("403 Forbidden", &[])
+                } else if head.starts_with("get /start") {
+                    answer("302 Found", &[("Location", "/file.mkv")])
+                } else {
+                    answer(
+                        "206 Partial Content",
+                        &[("Content-Range", "bytes 0-1023/900000000"), ("Content-Length", "0")],
+                    )
+                };
+                (Duration::ZERO, reply.into_bytes())
             })
             .await;
+            let url = format!("{hdr_base}/start");
+            assert!(run(&url).await.0.is_err());
+            let with = Probe { headers: vec![("Referer".into(), "https://site.example/".into())], ..quick() }
+                .check(Url::parse(&url).unwrap(), &mut |_| {})
+                .await;
+            assert_eq!(with.unwrap(), format!("{hdr_base}/file.mkv"));
+
+            // Shared multi-route server covering redirects, retries, status codes, placeholders, pages, manifests & loops.
+            let base = serve(|path, hit| match path {
+                "/start/secret-token/file.mkv" => answer("302 Found", &[("Location", "/cdn/file.mkv?sig=abc")]),
+                "/cdn/file.mkv?sig=abc" => video_206("video/x-matroska; charset=binary", "4000000000"),
+                "/flaky" if hit < 2 => answer("400 Bad Request", &[]),
+                "/flaky" => answer("200 OK", &[("Content-Type", "video/mp4")]),
+                "/gone" => answer("404 Not Found", &[]),
+                "/busy" => answer("503 Service Unavailable", &[]),
+                "/clip" => video_206("video/mp4", "136909"),
+                "/again" => answer("302 Found", &[("Location", "/again")]),
+                "/fake.mkv" => format!(
+                    "{}<!DOCTYPE html><html><body>Access denied</body></html>",
+                    answer("200 OK", &[("Content-Type", "application/octet-stream")])
+                ),
+                "/err.txt" => format!(
+                    "{}Unexpected provider response. Please try again.",
+                    answer("200 OK", &[("Content-Type", "text/plain; charset=utf-8")])
+                ),
+                "/playlist.m3u8" => format!(
+                    "{}#EXTM3U\n#EXT-X-VERSION:3\n#EXTINF:6.0,\nseg0.ts\n",
+                    answer("200 OK", &[("Content-Type", "text/plain"), ("Content-Length", "47")])
+                ),
+                "/film.mkv" => video_206("video/x-matroska", "4000000000"),
+                "/start" => answer("302 Found", &[("Location", "/film.mkv")]),
+                "/page" => answer("200 OK", &[("Content-Type", "text/html; charset=utf-8"), ("Content-Length", "0")]),
+                "/live.m3u8" => {
+                    answer("200 OK", &[("Content-Type", "application/vnd.apple.mpegurl"), ("Content-Length", "0")])
+                }
+                "/film.mpd" => answer("200 OK", &[("Content-Type", "application/dash+xml"), ("Content-Length", "0")]),
+                _ => answer("404 Not Found", &[]),
+            })
+            .await;
+
+            // Redirect + redaction + response details.
             let (r, events) = run(&format!("{base}/start/secret-token/file.mkv")).await;
             assert_eq!(r.unwrap(), format!("{base}/cdn/file.mkv?sig=abc"));
-            // Tests serve from this machine, so hosts show as "this computer"; never a path.
             let text = format!("{events:?}");
             assert!(
-                !text.contains("secret-token") && !text.contains("sig=") && !text.contains(server(&base)),
+                !text.contains("secret-token")
+                    && !text.contains("sig=")
+                    && !text.contains(base.trim_start_matches("http://")),
                 "{text}"
             );
             assert!(matches!(events[0], ProbeEvent::Request { attempt: 1, .. }));
             assert!(matches!(events[1], ProbeEvent::Redirect { status: 302, .. }));
-            match &events[2] {
-                ProbeEvent::Response { status, content_type, size, .. } => {
-                    assert_eq!(*status, 206);
-                    assert_eq!(content_type.as_deref(), Some("video/x-matroska"));
-                    assert_eq!(*size, Some(4_000_000_000));
-                }
-                e => panic!("{e:?}"),
-            }
-        })
-    }
+            assert!(
+                matches!(&events[2], ProbeEvent::Response { status: 206, content_type: Some(ct), size: Some(4_000_000_000), .. } if ct == "video/x-matroska")
+            );
 
-    #[test]
-    fn retries_a_link_that_is_not_ready_yet() {
-        block(async {
-            let base = serve(|_, hit| {
-                if hit < 2 {
-                    answer("400 Bad Request", &[])
-                } else {
-                    answer("200 OK", &[("Content-Type", "video/mp4")])
-                }
-            })
-            .await;
+            // Flaky link succeeds after 2 retries; 404 gives up at once; 503 retries all 4 attempts.
             let (r, events) = run(&format!("{base}/flaky")).await;
-            // A 200 with no size isn't a placeholder: plays.
             assert!(r.is_ok(), "{r:?}");
-            let retries = events.iter().filter(|e| matches!(e, ProbeEvent::Retry { .. })).count();
-            assert_eq!(retries, 2);
+            assert_eq!(events.iter().filter(|e| matches!(e, ProbeEvent::Retry { .. })).count(), 2);
             assert!(events.contains(&ProbeEvent::Request { host: "this computer".into(), attempt: 3 }));
-        })
-    }
 
-    #[test]
-    fn gives_up_at_once_on_not_found() {
-        block(async {
-            let base = serve(|_, _| answer("404 Not Found", &[])).await;
             let (r, events) = run(&format!("{base}/gone")).await;
             assert_eq!(r.unwrap_err(), "The source answered 404 Not Found. Choose another source.");
             assert!(!events.iter().any(|e| matches!(e, ProbeEvent::Retry { .. })));
             assert!(
                 matches!(&events[1], ProbeEvent::Response { status: 404, reason: Some(r), .. } if r == "Not Found")
             );
-        })
-    }
 
-    #[test]
-    fn keeps_trying_then_says_so() {
-        block(async {
-            let base = serve(|_, _| answer("503 Service Unavailable", &[])).await;
             let (r, events) = run(&format!("{base}/busy")).await;
             assert!(r.unwrap_err().starts_with("The source kept answering 503 Service Unavailable"));
             assert_eq!(events.iter().filter(|e| matches!(e, ProbeEvent::Request { .. })).count(), 4);
+
+            // Placeholder rejected by default, allowed when `placeholders: false`.
+            let clip_url = format!("{base}/clip");
+            assert!(run(&clip_url).await.0.unwrap_err().contains("placeholder"));
+            assert_eq!(
+                Probe { placeholders: false, ..quick() }.check(Url::parse(&clip_url).unwrap(), &mut |_| {}).await,
+                Ok(clip_url)
+            );
+
+            // Redirect loop & non-http redirects.
+            let (r, events) = run(&format!("{base}/again")).await;
+            assert!(r.unwrap_err().contains("too many redirects"));
+            assert_eq!(events.iter().filter(|e| matches!(e, ProbeEvent::Redirect { .. })).count(), MAX_REDIRECTS);
+            for to in ["file:///etc/hosts", "edl://x", "smb://192.0.2.1/share/film.mkv"] {
+                let redir = serve(move |_, _| answer("302 Found", &[("Location", to)])).await;
+                assert_eq!(
+                    run(&format!("{redir}/start")).await.0.unwrap_err(),
+                    "The source sent the player to a link it doesn't open. Choose another source."
+                );
+            }
+
+            // Masquerading HTML/text pages rejected; small text/plain HLS manifest allowed.
+            let (r, events) = run(&format!("{base}/fake.mkv")).await;
+            assert!(r.unwrap_err().contains("web page, not a video"));
+            assert!(matches!(events.last(), Some(ProbeEvent::Response { container: Some(c), .. }) if c == "html"));
+            assert!(run(&format!("{base}/err.txt")).await.0.unwrap_err().contains("web page, not a video"));
+            let hls = format!("{base}/playlist.m3u8");
+            assert_eq!(run(&hls).await.0.unwrap(), hls);
+
+            // Readiness across statuses, manifests, invalid URL, dead port, and local shortcut.
+            for path in ["/playlist.m3u8", "/start", "/live.m3u8", "/film.mpd"] {
+                assert!(
+                    matches!(no_retry().readiness(&format!("{base}{path}")).await, Readiness::Ready { .. }),
+                    "{path}"
+                );
+            }
+            for (path, reason) in [
+                ("/fake.mkv", "Answered with a page, not a video"),
+                ("/err.txt", "Answered with a page, not a video"),
+                ("/clip", "Not ready at the source"),
+                ("/gone", "The link answered 404"),
+                ("/busy", "The link answered 503"),
+                ("/page", "Answered with a page, not a video"),
+            ] {
+                assert_eq!(
+                    no_retry().readiness(&format!("{base}{path}")).await,
+                    Readiness::NotReady { reason: reason.into() },
+                    "{path}"
+                );
+            }
+            assert_eq!(Probe::default().readiness("not a link").await, Readiness::Unchecked);
+
+            // Placeholder clip served as application/octet-stream is sniffed as mp4.
+            let oct = serve_raw(|_, _, _| {
+                let mut reply = video_206("application/octet-stream", "136909").into_bytes();
+                reply.extend_from_slice(b"\x00\x00\x00\x18ftypisom\x00\x00\x02\x00isommp41");
+                (Duration::ZERO, reply)
+            })
+            .await;
+            let oct_url = format!("{oct}/placeholder.bin");
+            let (r, events) = run(&oct_url).await;
+            assert!(r.unwrap_err().contains("placeholder"));
+            assert!(matches!(events.last(), Some(ProbeEvent::Response { container: Some(c), .. }) if c == "mp4"));
+            assert_eq!(
+                no_retry().readiness(&oct_url).await,
+                Readiness::NotReady { reason: "Not ready at the source".into() }
+            );
+
+            // Unreachable port & localhost skip.
+            let dead = dead_port_url("/x?token=abc");
+            assert_eq!(Probe::default().readiness(&dead).await, Readiness::NotReady { reason: "Didn't answer".into() });
+            let (r, events) = run(&dead).await;
+            assert_eq!(r.unwrap(), dead);
+            assert!(
+                matches!(&events[1], ProbeEvent::Unreachable { error, .. } if error.starts_with("couldn't connect") && !error.contains("token") && !error.contains("127.0.0.1"))
+            );
+
+            let mut skip_ev = vec![];
+            let r = prepare("http://127.0.0.1:7878/file.mp4", Vec::new(), true, |e| skip_ev.push(e)).await;
+            assert_eq!(r.unwrap(), "http://127.0.0.1:7878/file.mp4");
+            assert!(matches!(skip_ev[..], [ProbeEvent::Skipped { .. }]));
         })
     }
 
     #[test]
-    fn a_slow_busy_server_gives_up_at_the_deadline_and_lets_the_player_try() {
+    fn timings_deadlines_and_slow_servers() {
+        let p = Probe::default();
+        assert!(p.timeout >= Duration::from_secs(15) && p.deadline > p.timeout, "{p:?}");
         block(async {
-            // A slow "503" every time: without the deadline, 4 tries of up to `timeout` each.
-            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-            let base = format!("http://{}", listener.local_addr().unwrap());
-            tokio::spawn(async move {
-                loop {
-                    let (mut sock, _) = listener.accept().await.unwrap();
-                    tokio::spawn(async move {
-                        let mut buf = vec![0u8; 4096];
-                        let _ = sock.read(&mut buf).await;
-                        tokio::time::sleep(Duration::from_millis(150)).await;
-                        let _ = sock.write_all(answer("503 Service Unavailable", &[]).as_bytes()).await;
-                        let _ = sock.shutdown().await;
-                    });
-                }
-            });
-            let probe = Probe { deadline: Duration::from_millis(400), timeout: Duration::from_secs(5), ..quick() };
-            let url = format!("{base}/busy");
+            // Slow 503 hits deadline and hands link to player.
+            let busy =
+                serve_raw(|_, _, _| (Duration::from_millis(150), answer("503 Service Unavailable", &[]).into_bytes()))
+                    .await;
+            let busy_url = format!("{busy}/busy");
             let started = Instant::now();
             let mut events = vec![];
-            let r = probe.check(Url::parse(&url).unwrap(), &mut |e| events.push(e)).await;
-            assert!(started.elapsed() < Duration::from_millis(1000), "{:?}", started.elapsed());
-            // Ran out of time mid-request: the player gets the link and reports its own error.
-            assert_eq!(r.unwrap(), url);
-            assert!(events.iter().any(|e| matches!(e, ProbeEvent::Unreachable { .. })), "{events:?}");
-        })
-    }
+            let r = Probe { deadline: Duration::from_millis(400), timeout: Duration::from_secs(5), ..quick() }
+                .check(Url::parse(&busy_url).unwrap(), &mut |e| events.push(e))
+                .await;
+            assert!(started.elapsed() < Duration::from_millis(1000) && r.unwrap() == busy_url);
+            assert!(events.iter().any(|e| matches!(e, ProbeEvent::Unreachable { .. })));
 
-    #[test]
-    fn spots_a_placeholder_clip() {
-        block(async {
-            let base = serve(|_, _| {
-                answer(
-                    "206 Partial Content",
-                    &[("Content-Type", "video/mp4"), ("Content-Range", "bytes 0-1023/136909")],
-                )
-            })
-            .await;
-            let (r, _) = run(&format!("{base}/clip")).await;
-            assert!(r.unwrap_err().contains("placeholder"));
-        })
-    }
+            // Slow first byte within timeout still plays.
+            let slow_ok =
+                serve_raw(|_, _, _| (Duration::from_millis(600), video_206("video/mp4", "3000000000").into_bytes()))
+                    .await;
+            let ok_url = format!("{slow_ok}/film.mp4");
+            let mut events = vec![];
+            let r = Probe { timeout: Duration::from_secs(2), deadline: Duration::from_secs(3), ..quick() }
+                .check(Url::parse(&ok_url).unwrap(), &mut |e| events.push(e))
+                .await;
+            assert_eq!(r.unwrap(), ok_url);
+            assert_eq!(events.iter().filter(|e| matches!(e, ProbeEvent::Request { .. })).count(), 1);
+            assert!(matches!(events.last(), Some(ProbeEvent::Response { status: 206, ms, .. }) if *ms >= 600));
 
-    #[test]
-    fn a_short_video_the_user_chose_plays() {
-        block(async {
-            let base = serve(|_, _| {
-                answer(
-                    "206 Partial Content",
-                    &[("Content-Type", "video/mp4"), ("Content-Range", "bytes 0-1023/136909")],
-                )
-            })
-            .await;
-            let url = format!("{base}/clip");
-            let link = Probe { placeholders: false, ..quick() };
-            assert_eq!(link.check(Url::parse(&url).unwrap(), &mut |_| {}).await, Ok(url.clone()));
-        })
-    }
-
-    #[test]
-    fn readiness_ready_placeholder_error_page_and_silence() {
-        block(async {
-            let base = serve(|path, _| match path {
-                "/film.mkv" => answer(
-                    "206 Partial Content",
-                    &[("Content-Type", "video/x-matroska"), ("Content-Range", "bytes 0-1023/4000000000")],
-                ),
-                "/start" => answer("302 Found", &[("Location", "/film.mkv")]),
-                "/clip" => answer(
-                    "206 Partial Content",
-                    &[("Content-Type", "video/mp4"), ("Content-Range", "bytes 0-1023/136909")],
-                ),
-                "/page" => answer("200 OK", &[("Content-Type", "text/html; charset=utf-8"), ("Content-Length", "0")]),
-                // Stream manifests are text, XML included, and play.
-                "/live.m3u8" => {
-                    answer("200 OK", &[("Content-Type", "application/vnd.apple.mpegurl"), ("Content-Length", "0")])
-                }
-                "/film.mpd" => answer("200 OK", &[("Content-Type", "application/dash+xml"), ("Content-Length", "0")]),
-                "/busy" => answer("503 Service Unavailable", &[]),
-                _ => answer("404 Not Found", &[]),
-            })
-            .await;
-            let check = |path: &str| {
-                let url = format!("{base}{path}");
-                async move { Probe { retry_after: vec![], ..Probe::default() }.readiness(&url).await }
-            };
-            assert!(matches!(check("/start").await, Readiness::Ready { .. }));
-            assert_eq!(check("/clip").await, Readiness::NotReady { reason: "Not ready at the source".into() });
-            assert_eq!(check("/gone").await, Readiness::NotReady { reason: "The link answered 404".into() });
-            assert_eq!(check("/busy").await, Readiness::NotReady { reason: "The link answered 503".into() });
-            assert!(matches!(check("/live.m3u8").await, Readiness::Ready { .. }));
-            assert!(matches!(check("/film.mpd").await, Readiness::Ready { .. }));
-            assert_eq!(
-                check("/page").await,
-                Readiness::NotReady { reason: "Answered with a page, not a video".into() }
-            );
-            assert_eq!(
-                Probe::default().readiness("not a link").await,
-                Readiness::Unchecked,
-                "not a link: nothing to check"
-            );
-        })
-    }
-
-    #[test]
-    fn readiness_of_a_link_that_doesnt_answer_in_time() {
-        block(async {
-            // Accepts and never answers.
+            // Silent server reports Readiness::Slow.
             let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-            let url = format!("http://{}/slow", listener.local_addr().unwrap());
+            let silent = format!("http://{}/slow", listener.local_addr().unwrap());
             tokio::spawn(async move {
                 let mut held = vec![];
                 loop {
-                    let (sock, _) = listener.accept().await.unwrap();
-                    held.push(sock);
+                    held.push(listener.accept().await.unwrap().0);
                 }
             });
             let short = Duration::from_millis(200);
@@ -1058,331 +1086,48 @@ mod tests {
                 headers: vec![],
                 placeholders: true,
             };
-            // Slow, not dead: a server that opens the file on demand can take this long for its first byte.
-            assert!(matches!(probe.readiness(&url).await, Readiness::Slow { .. }));
+            assert!(matches!(probe.readiness(&silent).await, Readiness::Slow { .. }));
         })
     }
 
-    #[test]
-    fn readiness_of_a_link_nothing_answers_at() {
-        block(async {
-            let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-            let url = format!("http://{}/x", listener.local_addr().unwrap());
-            drop(listener);
-            assert_eq!(Probe::default().readiness(&url).await, Readiness::NotReady { reason: "Didn't answer".into() });
-        })
-    }
-
-    /// A file server that wants Basic auth (`user:secret`), as WebDAV servers do: 401 with a
-    /// challenge without it, the file's first bytes with it. `/start` is the add-on's link,
-    /// redirecting to `to(base)`.
     async fn dav(to: impl Fn(&str) -> String + Send + Sync + 'static) -> String {
-        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let base = format!("http://{}", listener.local_addr().unwrap());
-        let location = to(&base);
-        tokio::spawn(async move {
-            loop {
-                let (mut sock, _) = listener.accept().await.unwrap();
-                let mut buf = vec![0u8; 4096];
-                let n = sock.read(&mut buf).await.unwrap_or(0);
-                let head = String::from_utf8_lossy(&buf[..n]).to_ascii_lowercase();
-                // base64("user:secret")
-                let reply = if head.starts_with("get /start") {
-                    answer("302 Found", &[("Location", location.as_str())])
-                } else if !head.contains("\r\nauthorization: basic dxnlcjpzzwnyzxq=\r\n") {
-                    answer("401 Unauthorized", &[("WWW-Authenticate", "Basic realm=\"files\"")])
-                } else {
-                    answer(
-                        "206 Partial Content",
-                        &[("Content-Type", "video/x-matroska"), ("Content-Range", "bytes 0-1023/2000000000")],
-                    )
-                };
-                let _ = sock.write_all(reply.as_bytes()).await;
-                let _ = sock.shutdown().await;
-            }
-        });
+        let loc = Arc::new(std::sync::OnceLock::<String>::new());
+        let loc_in = loc.clone();
+        let base = serve_raw(move |_, head, _| {
+            let reply = if head.starts_with("get /start") {
+                answer("302 Found", &[("Location", loc_in.get().unwrap().as_str())])
+            } else if !head.contains("\r\nauthorization: basic dxnlcjpzzwnyzxq=\r\n") {
+                answer("401 Unauthorized", &[("WWW-Authenticate", "Basic realm=\"files\"")])
+            } else {
+                video_206("video/x-matroska", "2000000000")
+            };
+            (Duration::ZERO, reply.into_bytes())
+        })
+        .await;
+        let _ = loc.set(to(&base));
         base
     }
 
     #[test]
-    fn credentials_in_the_redirect_reach_the_file_server() {
+    fn webdav_credentials_across_redirects_and_missing_auth() {
         block(async {
-            let base = dav(|base| base.replace("http://", "http://user:secret@") + "/dav/film.mkv").await;
+            let base = dav(|b| b.replace("http://", "http://user:secret@") + "/dav/film.mkv").await;
             let (r, events) = run(&format!("{base}/start")).await;
-            // The player gets the link with its credentials: mpv answers the server's challenge with them.
             assert_eq!(r.unwrap(), base.replace("http://", "http://user:secret@") + "/dav/film.mkv");
-            assert!(matches!(events.last(), Some(ProbeEvent::Response { status: 206, .. })), "{events:?}");
+            assert!(matches!(events.last(), Some(ProbeEvent::Response { status: 206, .. })));
             let text = format!("{events:?}");
             assert!(!text.contains("secret") && !text.contains("user"), "{text}");
-        })
-    }
 
-    #[test]
-    fn credentials_in_the_link_itself_stay_on_a_relative_redirect() {
-        block(async {
             let base = dav(|_| "/dav/film.mkv".into()).await;
             let start = base.replace("http://", "http://user:secret@");
-            let (r, _) = run(&format!("{start}/start")).await;
-            assert_eq!(r.unwrap(), format!("{start}/dav/film.mkv"));
-        })
-    }
+            assert_eq!(run(&format!("{start}/start")).await.0.unwrap(), format!("{start}/dav/film.mkv"));
 
-    #[test]
-    fn a_file_server_without_the_credentials_is_refused_at_once() {
-        block(async {
-            let base = dav(|base| format!("{base}/dav/film.mkv")).await;
+            let base = dav(|b| format!("{b}/dav/film.mkv")).await;
             let (r, events) = run(&format!("{base}/start")).await;
             assert_eq!(r.unwrap_err(), "The source answered 401 Unauthorized. Choose another source.");
             assert!(!events.iter().any(|e| matches!(e, ProbeEvent::Retry { .. })));
         })
     }
-
-    #[test]
-    fn a_slow_first_byte_still_plays() {
-        // A server that opens the file on demand can take ~10 s to answer: well inside the check's limits.
-        let p = Probe::default();
-        assert!(p.timeout >= Duration::from_secs(15) && p.deadline > p.timeout, "{p:?}");
-        block(async {
-            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-            let base = format!("http://{}", listener.local_addr().unwrap());
-            tokio::spawn(async move {
-                loop {
-                    let (mut sock, _) = listener.accept().await.unwrap();
-                    tokio::spawn(async move {
-                        let mut buf = vec![0u8; 4096];
-                        let _ = sock.read(&mut buf).await;
-                        tokio::time::sleep(Duration::from_millis(600)).await;
-                        let reply = answer(
-                            "206 Partial Content",
-                            &[("Content-Type", "video/mp4"), ("Content-Range", "bytes 0-1023/3000000000")],
-                        );
-                        let _ = sock.write_all(reply.as_bytes()).await;
-                        let _ = sock.shutdown().await;
-                    });
-                }
-            });
-            // The same proportions as the defaults, scaled down: first byte at 600 ms of a 2 s timeout.
-            let probe = Probe { timeout: Duration::from_secs(2), deadline: Duration::from_secs(3), ..quick() };
-            let url = format!("{base}/film.mp4");
-            let mut events = vec![];
-            let r = probe.check(Url::parse(&url).unwrap(), &mut |e| events.push(e)).await;
-            assert_eq!(r.unwrap(), url);
-            assert_eq!(events.iter().filter(|e| matches!(e, ProbeEvent::Request { .. })).count(), 1, "{events:?}");
-            assert!(matches!(events.last(), Some(ProbeEvent::Response { status: 206, ms, .. }) if *ms >= 600));
-        })
-    }
-
-    #[test]
-    fn stops_a_redirect_loop() {
-        block(async {
-            let base = serve(|_, _| answer("302 Found", &[("Location", "/again")])).await;
-            let (r, events) = run(&format!("{base}/again")).await;
-            assert!(r.unwrap_err().contains("too many redirects"));
-            assert_eq!(events.iter().filter(|e| matches!(e, ProbeEvent::Redirect { .. })).count(), MAX_REDIRECTS);
-        })
-    }
-
-    #[test]
-    fn a_redirect_off_the_web_is_refused() {
-        block(async {
-            for to in ["file:///etc/hosts", "edl://x", "smb://192.0.2.1/share/film.mkv"] {
-                let base = serve(move |_, _| answer("302 Found", &[("Location", to)])).await;
-                let (r, _) = run(&format!("{base}/start")).await;
-                assert_eq!(
-                    r.unwrap_err(),
-                    "The source sent the player to a link it doesn't open. Choose another source."
-                );
-            }
-        })
-    }
-
-    #[test]
-    fn unreachable_is_reported_and_left_to_the_player() {
-        block(async {
-            // A port nothing listens on.
-            let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-            let url = format!("http://{}/x?token=abc", listener.local_addr().unwrap());
-            drop(listener);
-            let (r, events) = run(&url).await;
-            assert_eq!(r.unwrap(), url);
-            match &events[1] {
-                ProbeEvent::Unreachable { error, .. } => {
-                    assert!(error.starts_with("couldn't connect"), "{error}");
-                    assert!(!error.contains("token") && !error.contains("127.0.0.1"), "{error}");
-                }
-                e => panic!("{e:?}"),
-            }
-        })
-    }
-
-    #[test]
-    fn a_server_on_this_machine_is_not_checked() {
-        block(async {
-            let mut events = vec![];
-            let r = prepare("http://127.0.0.1:7878/file.mp4", Vec::new(), true, |e| events.push(e)).await;
-            assert_eq!(r.unwrap(), "http://127.0.0.1:7878/file.mp4");
-            assert!(matches!(events[..], [ProbeEvent::Skipped { .. }]));
-        })
-    }
-
-    #[test]
-    fn host_labels_hide_private_addresses() {
-        let label = |u: &str| host_label(&Url::parse(u).unwrap());
-        assert_eq!(label("https://cdn.example.com/a/b?c=d"), "cdn.example.com");
-        assert_eq!(label("https://user:pass@cdn.example.com:8443/x"), "cdn.example.com:8443");
-        assert_eq!(label("http://192.168.1.20:8096/x"), "a device on your network");
-        assert_eq!(label("http://10.0.0.5/x"), "a device on your network");
-        assert_eq!(label("http://[fd00::1]/x"), "a device on your network");
-        assert_eq!(label("http://localhost:11470/x"), "this computer");
-        assert_eq!(label("http://8.8.8.8/x"), "8.8.8.8");
-    }
-
-    #[test]
-    fn events_serialize_for_the_ui() {
-        let e = ProbeEvent::Response {
-            host: "h".into(),
-            status: 206,
-            reason: None,
-            content_type: Some("video/mp4".into()),
-            container: Some("mp4 (dvhe)".into()),
-            size: Some(1),
-            ms: 3,
-        };
-        let json = serde_json::to_value(&e).unwrap();
-        assert_eq!(json["kind"], "response");
-        assert_eq!(json["contentType"], "video/mp4");
-        assert_eq!(json["container"], "mp4 (dvhe)");
-    }
-
-    #[test]
-    fn sniffs_containers_and_masquerading_html_pages() {
-        assert_eq!(sniff_container(&[0x1A, 0x45, 0xDF, 0xA3, 0x9F, 0x42, 0x86]), Some(SniffedContainer::Matroska));
-        assert_eq!(sniff_container(b"\x1A\x45\xDF\xA3\x42\x82\x84webm"), Some(SniffedContainer::Webm));
-        let mp4_dv = b"\x00\x00\x00\x18ftypisom\x00\x00\x02\x00dvheav01";
-        assert_eq!(sniff_container(mp4_dv), Some(SniffedContainer::Mp4 { brand: Some("dvhe".into()) }));
-        let mut ts = vec![0u8; 200];
-        ts[0] = 0x47;
-        ts[188] = 0x47;
-        assert_eq!(sniff_container(&ts), Some(SniffedContainer::MpegTs));
-        assert_eq!(sniff_container(b"#EXTM3U\n#EXT-X-VERSION:3\n"), Some(SniffedContainer::Hls));
-        assert_eq!(sniff_container(b"<?xml version=\"1.0\"?><MPD></MPD>"), Some(SniffedContainer::Dash));
-        assert_eq!(
-            sniff_container(b"  <!DOCTYPE html><html><body>Error 522</body></html>"),
-            Some(SniffedContainer::ErrorPage("html"))
-        );
-        assert_eq!(sniff_container(br#"{"error":"rate limited"}"#), Some(SniffedContainer::ErrorPage("json")));
-    }
-
-    #[test]
-    fn rejects_html_masquerading_as_octet_stream() {
-        block(async {
-            let base = serve(|_, _| {
-                format!(
-                    "{}<!DOCTYPE html><html><body>Access denied</body></html>",
-                    answer("200 OK", &[("Content-Type", "application/octet-stream")])
-                )
-            })
-            .await;
-            let (r, events) = run(&format!("{base}/fake.mkv")).await;
-            assert!(r.unwrap_err().contains("web page, not a video"));
-            assert!(matches!(
-                events.last(),
-                Some(ProbeEvent::Response { container: Some(c), .. }) if c == "html"
-            ));
-            let ready = Probe { retry_after: vec![], ..Probe::default() }.readiness(&format!("{base}/fake.mkv")).await;
-            assert_eq!(ready, Readiness::NotReady { reason: "Answered with a page, not a video".into() });
-        })
-    }
-
-    #[test]
-    fn sniffed_container_is_video_distinguishes_containers_from_manifests_and_pages() {
-        for c in [
-            SniffedContainer::Matroska,
-            SniffedContainer::Webm,
-            SniffedContainer::Mp4 { brand: None },
-            SniffedContainer::Mp4 { brand: Some("dvhe".into()) },
-            SniffedContainer::MpegTs,
-            SniffedContainer::Avi,
-            SniffedContainer::Flv,
-            SniffedContainer::Ogg,
-        ] {
-            assert!(c.is_video(), "{c:?} should be treated as a binary video container");
-            assert!(!c.is_manifest(), "{c:?} should not be treated as a manifest");
-        }
-        for c in [SniffedContainer::Hls, SniffedContainer::Dash] {
-            assert!(!c.is_video(), "{c:?} manifest must never be treated as a placeholder video");
-            assert!(c.is_manifest(), "{c:?} should be treated as a manifest");
-        }
-        let err = SniffedContainer::ErrorPage("html");
-        assert!(!err.is_video());
-        assert!(!err.is_manifest());
-    }
-
-    #[test]
-    fn spots_a_placeholder_clip_served_as_octet_stream() {
-        block(async {
-            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-            let base = format!("http://{}", listener.local_addr().unwrap());
-            tokio::spawn(async move {
-                loop {
-                    let (mut sock, _) = listener.accept().await.unwrap();
-                    tokio::spawn(async move {
-                        let mut buf = vec![0u8; 4096];
-                        let _ = sock.read(&mut buf).await;
-                        let mut reply = answer(
-                            "206 Partial Content",
-                            &[("Content-Type", "application/octet-stream"), ("Content-Range", "bytes 0-1023/136909")],
-                        )
-                        .into_bytes();
-                        // Small MP4 error clip served without a video/* Content-Type.
-                        reply.extend_from_slice(b"\x00\x00\x00\x18ftypisom\x00\x00\x02\x00isommp41");
-                        let _ = sock.write_all(&reply).await;
-                        let _ = sock.shutdown().await;
-                    });
-                }
-            });
-            let url = format!("{base}/placeholder.bin");
-            let (r, events) = run(&url).await;
-            assert!(r.unwrap_err().contains("placeholder"));
-            assert!(matches!(
-                events.last(),
-                Some(ProbeEvent::Response { container: Some(c), .. }) if c == "mp4"
-            ));
-            let ready = Probe { retry_after: vec![], ..Probe::default() }.readiness(&url).await;
-            assert_eq!(ready, Readiness::NotReady { reason: "Not ready at the source".into() });
-        })
-    }
-
-    #[test]
-    fn rejects_plain_text_error_response_and_allows_small_hls_manifests() {
-        block(async {
-            let base = serve(|path, _| match path {
-                "/err.txt" => format!(
-                    "{}Unexpected provider response. Please try again.",
-                    answer("200 OK", &[("Content-Type", "text/plain; charset=utf-8")])
-                ),
-                "/playlist.m3u8" => format!(
-                    "{}#EXTM3U\n#EXT-X-VERSION:3\n#EXTINF:6.0,\nseg0.ts\n",
-                    answer("200 OK", &[("Content-Type", "text/plain"), ("Content-Length", "47")])
-                ),
-                _ => answer("404 Not Found", &[]),
-            })
-            .await;
-
-            let err_url = format!("{base}/err.txt");
-            let (r, _) = run(&err_url).await;
-            assert!(r.unwrap_err().contains("web page, not a video"));
-            let ready = Probe { retry_after: vec![], ..Probe::default() }.readiness(&err_url).await;
-            assert_eq!(ready, Readiness::NotReady { reason: "Answered with a page, not a video".into() });
-
-            let hls_url = format!("{base}/playlist.m3u8");
-            let (r, _) = run(&hls_url).await;
-            assert_eq!(r.unwrap(), hls_url);
-            let ready = Probe { retry_after: vec![], ..Probe::default() }.readiness(&hls_url).await;
-            assert!(matches!(ready, Readiness::Ready { .. }), "{ready:?}");
-        })
-    }
-
     #[test]
     fn readiness_is_memoized_and_invalidated() {
         block(async {

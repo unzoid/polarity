@@ -5,13 +5,8 @@
  * The few Heroicons lack are drawn below in their style.
  *
  * Direct subpath imports avoid pulling all 900+ unused Heroicon modules through
- * the barrel indices during dev and build, and `/*#__PURE__*\/` annotations let
+ * the barrel indices during dev and build, and pure annotations let
  * the bundler drop any unused icon export cleanly.
- *
- * A number is px at the 16px root and is set in rem (`iconLength`), so an icon
- * grows with the type wherever the root is larger, as TV mode's is: the same
- * size on the desktop, in step with its label on a TV. A string is any CSS
- * length, used as given (an icon in a box that is itself sized in px).
  */
 import S16_AdjustmentsHorizontalIcon from "@heroicons/react/16/solid/AdjustmentsHorizontalIcon";
 import S16_ArrowDownCircleIcon from "@heroicons/react/16/solid/ArrowDownCircleIcon";
@@ -255,13 +250,10 @@ type HeroIcon = ComponentType<SVGProps<SVGSVGElement>>;
 export type IconProps = Omit<SVGProps<SVGSVGElement>, "ref"> & { size?: number | string };
 export type Icon = ComponentType<IconProps>;
 
-/** An icon's `size` as the length its svg is drawn at: px at the 16px root, in rem; a string as given. */
 export const iconLength = (size: number | string) => (typeof size === "number" ? `${size / 16}rem` : size);
 
 function icon(large: HeroIcon, mini: HeroIcon, micro: HeroIcon, opticalX?: string): Icon {
-  // `fill` and `strokeWidth` are accepted for call-site compatibility; solid
-  // icons are filled shapes, so neither applies.
-  function AppIcon({ size = 24, fill: _fill, strokeWidth: _stroke, style, ...rest }: IconProps) {
+  return function AppIcon({ size = 24, fill: _fill, strokeWidth: _stroke, style, ...rest }: IconProps) {
     const px = typeof size === "number" ? size : 24;
     const Cut = px <= 16 ? micro : px <= 20 ? mini : large;
     const length = iconLength(size);
@@ -269,8 +261,7 @@ function icon(large: HeroIcon, mini: HeroIcon, micro: HeroIcon, opticalX?: strin
       ? { ...style, transform: style?.transform ? `${style.transform} translateX(${opticalX})` : `translateX(${opticalX})` }
       : style;
     return <Cut width={length} height={length} style={mergedStyle} aria-hidden {...rest} />;
-  }
-  return AppIcon;
+  };
 }
 
 export const AlertCircle = /*#__PURE__*/ icon(S24_ExclamationCircleIcon, S20_ExclamationCircleIcon, S16_ExclamationCircleIcon);
@@ -281,8 +272,8 @@ export const ArrowLeft = /*#__PURE__*/ icon(S24_ArrowLeftIcon, S20_ArrowLeftIcon
 export const Backspace = /*#__PURE__*/ icon(S24_BackspaceIcon, S20_BackspaceIcon, S16_BackspaceIcon);
 export const Captions = /*#__PURE__*/ icon(S24_ChatBubbleBottomCenterTextIcon, S20_ChatBubbleBottomCenterTextIcon, S16_ChatBubbleBottomCenterTextIcon);
 export const Check = /*#__PURE__*/ icon(S24_CheckIcon, S20_CheckIcon, S16_CheckIcon);
-/** Select every item in a list (Continue Watching's selection). */
-export const CheckAll = /*#__PURE__*/ icon(S24_CheckCircleIcon, S20_CheckCircleIcon, S16_CheckCircleIcon);
+export const Watched = /*#__PURE__*/ icon(S24_CheckCircleIcon, S20_CheckCircleIcon, S16_CheckCircleIcon);
+export const CheckAll = Watched;
 export const ChevronDown = /*#__PURE__*/ icon(S24_ChevronDownIcon, S20_ChevronDownIcon, S16_ChevronDownIcon);
 export const ChevronLeft = /*#__PURE__*/ icon(S24_ChevronLeftIcon, S20_ChevronLeftIcon, S16_ChevronLeftIcon, "-3.5%");
 export const ChevronRight = /*#__PURE__*/ icon(S24_ChevronRightIcon, S20_ChevronRightIcon, S16_ChevronRightIcon, "3.5%");
@@ -299,28 +290,25 @@ export const Episodes = /*#__PURE__*/ icon(S24_RectangleStackIcon, S20_Rectangle
 export const ExitFullscreen = /*#__PURE__*/ icon(S24_ArrowsPointingInIcon, S20_ArrowsPointingInIcon, S16_ArrowsPointingInIcon);
 export const Fullscreen = /*#__PURE__*/ icon(S24_ArrowsPointingOutIcon, S20_ArrowsPointingOutIcon, S16_ArrowsPointingOutIcon);
 export const Grid = /*#__PURE__*/ icon(S24_Squares2X2Icon, S20_Squares2X2Icon, S16_Squares2X2Icon);
-/** A handle to drag a row by (the order of installed add-ons). */
 export const Grip = /*#__PURE__*/ icon(S24_Bars2Icon, S20_Bars2Icon, S16_Bars2Icon);
 export const Hidden = /*#__PURE__*/ icon(S24_EyeSlashIcon, S20_EyeSlashIcon, S16_EyeSlashIcon);
 export const Info = /*#__PURE__*/ icon(S24_InformationCircleIcon, S20_InformationCircleIcon, S16_InformationCircleIcon);
 export const Download = /*#__PURE__*/ icon(S24_ArrowDownTrayIcon, S20_ArrowDownTrayIcon, S16_ArrowDownTrayIcon);
-/** A whole season or show at once (BatchDownload), set apart from one episode's Download. */
 export const DownloadAll = /*#__PURE__*/ icon(S24_ArrowDownOnSquareStackIcon, S20_ArrowDownOnSquareStackIcon, S16_ArrowDownOnSquareStackIcon);
 export const Instant = /*#__PURE__*/ icon(S24_BoltIcon, S20_BoltIcon, S16_BoltIcon);
 export const Key = /*#__PURE__*/ icon(S24_KeyIcon, S20_KeyIcon, S16_KeyIcon);
 export const LayoutList = /*#__PURE__*/ icon(S24_ListBulletIcon, S20_ListBulletIcon, S16_ListBulletIcon);
+export const PlaylistIcon = LayoutList;
 export const LayoutRow = /*#__PURE__*/ icon(S24_ViewColumnsIcon, S20_ViewColumnsIcon, S16_ViewColumnsIcon);
 export const Lock = /*#__PURE__*/ icon(S24_LockClosedIcon, S20_LockClosedIcon, S16_LockClosedIcon);
 export const Minus = /*#__PURE__*/ icon(S24_MinusIcon, S20_MinusIcon, S16_MinusIcon);
 export const Moon = /*#__PURE__*/ icon(S24_MoonIcon, S20_MoonIcon, S16_MoonIcon);
-// Shuffle: episodes in random order.
 export const Shuffle = /*#__PURE__*/ icon(S24_ArrowsRightLeftIcon, S20_ArrowsRightLeftIcon, S16_ArrowsRightLeftIcon);
 export const Feedback = /*#__PURE__*/ icon(S24_ChatBubbleLeftEllipsisIcon, S20_ChatBubbleLeftEllipsisIcon, S16_ChatBubbleLeftEllipsisIcon);
 export const More = /*#__PURE__*/ icon(S24_EllipsisHorizontalIcon, S20_EllipsisHorizontalIcon, S16_EllipsisHorizontalIcon);
 export const Warning = /*#__PURE__*/ icon(S24_ExclamationTriangleIcon, S20_ExclamationTriangleIcon, S16_ExclamationTriangleIcon);
 export const Pause = /*#__PURE__*/ icon(S24_PauseIcon, S20_PauseIcon, S16_PauseIcon);
 export const Picture = /*#__PURE__*/ icon(S24_PhotoIcon, S20_PhotoIcon, S16_PhotoIcon);
-export const PlaylistIcon = LayoutList;
 export const Play = /*#__PURE__*/ icon(S24_PlayIcon, S20_PlayIcon, S16_PlayIcon, "7%");
 export const Plus = /*#__PURE__*/ icon(S24_PlusIcon, S20_PlusIcon, S16_PlusIcon);
 export const Power = /*#__PURE__*/ icon(S24_PowerIcon, S20_PowerIcon, S16_PowerIcon);
@@ -343,45 +331,41 @@ export const Clock = /*#__PURE__*/ icon(S24_ClockIcon, S20_ClockIcon, S16_ClockI
 export const Speed = Clock;
 export const Trash = /*#__PURE__*/ icon(S24_TrashIcon, S20_TrashIcon, S16_TrashIcon);
 export const Trailer = /*#__PURE__*/ icon(S24_FilmIcon, S20_FilmIcon, S16_FilmIcon);
-// Also AirPlay's: sending what plays to a TV (not Apple's own glyph).
 export const Tv = /*#__PURE__*/ icon(S24_TvIcon, S20_TvIcon, S16_TvIcon);
 export const Filters = /*#__PURE__*/ icon(S24_AdjustmentsHorizontalIcon, S20_AdjustmentsHorizontalIcon, S16_AdjustmentsHorizontalIcon);
+export const Adjustments = Filters;
 export const Fire = /*#__PURE__*/ icon(S24_FireIcon, S20_FireIcon, S16_FireIcon);
-export const Watched = CheckAll;
 export const Users = /*#__PURE__*/ icon(S24_UsersIcon, S20_UsersIcon, S16_UsersIcon);
 export const WatchParty = /*#__PURE__*/ icon(S24_UserGroupIcon, S20_UserGroupIcon, S16_UserGroupIcon);
 export const Volume = /*#__PURE__*/ icon(S24_SpeakerWaveIcon, S20_SpeakerWaveIcon, S16_SpeakerWaveIcon);
 export const PlayCircle = /*#__PURE__*/ icon(S24_PlayCircleIcon, S20_PlayCircleIcon, S16_PlayCircleIcon);
 export const DownloadCircle = /*#__PURE__*/ icon(S24_ArrowDownCircleIcon, S20_ArrowDownCircleIcon, S16_ArrowDownCircleIcon);
-export const Adjustments = Filters;
 export const Globe = /*#__PURE__*/ icon(S24_GlobeAltIcon, S20_GlobeAltIcon, S16_GlobeAltIcon);
 export const PaintBrush = /*#__PURE__*/ icon(S24_PaintBrushIcon, S20_PaintBrushIcon, S16_PaintBrushIcon);
 export const Home = /*#__PURE__*/ icon(S24_HomeIcon, S20_HomeIcon, S16_HomeIcon);
 export const VolumeMuted = /*#__PURE__*/ icon(S24_SpeakerXMarkIcon, S20_SpeakerXMarkIcon, S16_SpeakerXMarkIcon);
-// The screen's brightness (the player's swipe on the left half).
 export const Brightness = /*#__PURE__*/ icon(S24_SunIcon, S20_SunIcon, S16_SunIcon);
 export const Unlock = /*#__PURE__*/ icon(S24_LockOpenIcon, S20_LockOpenIcon, S16_LockOpenIcon);
 
-// The controller's body, and its D-pad and buttons (holes in the solid glyph, shapes of their own in the two-tone one).
-const PAD_BODY =
-  "M7.6 5.5h8.8a4.9 4.9 0 0 1 4.8 3.95l1.05 5.35a3.05 3.05 0 0 1-5.35 2.5L15.2 15.2H8.8l-1.7 2.1a3.05 3.05 0 0 1-5.35-2.5L2.8 9.45A4.9 4.9 0 0 1 7.6 5.5Z";
-const PAD_CONTROLS =
-  "M7.75 8.5a.75.75 0 0 0-.75.75V10.5H5.75a.75.75 0 0 0 0 1.5H7v1.25a.75.75 0 0 0 1.5 0V12h1.25a.75.75 0 0 0 0-1.5H8.5V9.25a.75.75 0 0 0-.75-.75Zm8.5.25a1 1 0 1 0 0 2 1 1 0 0 0 0-2Zm-1.75 2.5a1 1 0 1 0 0 2 1 1 0 0 0 0-2Zm3.5 0a1 1 0 1 0 0 2 1 1 0 0 0 0-2Z";
+const PAD_BODY = "M7.6 5.5h8.8a4.9 4.9 0 0 1 4.8 3.95l1.05 5.35a3.05 3.05 0 0 1-5.35 2.5L15.2 15.2H8.8l-1.7 2.1a3.05 3.05 0 0 1-5.35-2.5L2.8 9.45A4.9 4.9 0 0 1 7.6 5.5Z";
+const PAD_CONTROLS = "M7.75 8.5a.75.75 0 0 0-.75.75V10.5H5.75a.75.75 0 0 0 0 1.5H7v1.25a.75.75 0 0 0 1.5 0V12h1.25a.75.75 0 0 0 0-1.5H8.5V9.25a.75.75 0 0 0-.75-.75Zm8.5.25a1 1 0 1 0 0 2 1 1 0 0 0 0-2Zm-1.75 2.5a1 1 0 1 0 0 2 1 1 0 0 0 0-2Zm3.5 0a1 1 0 1 0 0 2 1 1 0 0 0 0-2Z";
 
-/** A game controller, drawn solid to sit with the Heroicons (which have none). */
-export function Gamepad({ size = 24, fill: _fill, strokeWidth: _stroke, ...rest }: IconProps) {
-  return (
-    <svg viewBox="0 0 24 24" width={iconLength(size)} height={iconLength(size)} fill="currentColor" aria-hidden {...rest}>
-      <path fillRule="evenodd" d={PAD_BODY + PAD_CONTROLS} />
-    </svg>
-  );
+type Cut = { grid: number; shape: ReactNode };
+
+function drawn(large: Cut, mini = large, micro = large): Icon {
+  return function DrawnIcon({ size = 24, fill: _fill, strokeWidth: _stroke, ...rest }: IconProps) {
+    const px = typeof size === "number" ? size : 24;
+    const cut = px <= 16 ? micro : px <= 20 ? mini : large;
+    return (
+      <svg viewBox={`0 0 ${cut.grid} ${cut.grid}`} width={iconLength(size)} height={iconLength(size)} fill="currentColor" aria-hidden {...rest}>
+        {cut.shape}
+      </svg>
+    );
+  };
 }
 
-/**
- * The controller in two tones, as Apple draws the devices in its Batteries widget: a solid outline, the inside a
- * toned-down fill of the same colour, the D-pad and buttons solid. For a big glyph that's the subject (the
- * controller notice).
- */
+export const Gamepad = /*#__PURE__*/ drawn({ grid: 24, shape: <path fillRule="evenodd" d={PAD_BODY + PAD_CONTROLS} /> });
+
 export function GamepadTwoTone({ size = 24, fill: _fill, strokeWidth: _stroke, ...rest }: IconProps) {
   return (
     <svg viewBox="0 0 24 24" width={iconLength(size)} height={iconLength(size)} fill="none" stroke="currentColor" aria-hidden {...rest}>
@@ -393,24 +377,6 @@ export function GamepadTwoTone({ size = 24, fill: _fill, strokeWidth: _stroke, .
   );
 }
 
-/** One cut of an icon drawn for the app: its grid (24, 20 or 16) and its filled shapes. */
-type Cut = { grid: number; shape: ReactNode };
-
-/** An icon Heroicons lacks, drawn solid in their style with a cut for each size, picked as `icon()` picks. */
-function drawn(large: Cut, mini: Cut, micro: Cut): Icon {
-  function DrawnIcon({ size = 24, fill: _fill, strokeWidth: _stroke, ...rest }: IconProps) {
-    const px = typeof size === "number" ? size : 24;
-    const cut = px <= 16 ? micro : px <= 20 ? mini : large;
-    return (
-      <svg viewBox={`0 0 ${cut.grid} ${cut.grid}`} width={iconLength(size)} height={iconLength(size)} fill="currentColor" aria-hidden {...rest}>
-        {cut.shape}
-      </svg>
-    );
-  }
-  return DrawnIcon;
-}
-
-// A pushpin, upright: its cap, the body flaring to a collar, the needle. Each grid has its own proportions.
 const PIN_24 = (
   <>
     <path d="M8.25 2.25h7.5a1.5 1.5 0 0 1 0 3h-7.5a1.5 1.5 0 0 1 0-3Z" />
@@ -432,35 +398,28 @@ const PIN_16 = (
     <path d="M7.25 10h1.5v3.75a.75.75 0 0 1-1.5 0Z" />
   </>
 );
-// Tilted a quarter turn to the right, moved down and left by `shift` so the tilted shape sits in the middle of its grid.
 const tilted = (grid: number, shape: ReactNode, shift: number): Cut => ({
   grid,
   shape: <g transform={`translate(${-shift} ${shift}) rotate(45 ${grid / 2} ${grid / 2})`}>{shape}</g>,
 });
 
-/** The player's Pin window (#266) while the window isn't pinned: a pushpin at rest, tilted. */
 export const Pin = /*#__PURE__*/ drawn(
   /*#__PURE__*/ tilted(24, PIN_24, 1.5),
   /*#__PURE__*/ tilted(20, PIN_20, 1.25),
   /*#__PURE__*/ tilted(16, PIN_16, 1),
 );
-/** The player's Pin window once the window is pinned: the pushpin upright, pushed in. */
 export const Pinned = /*#__PURE__*/ drawn({ grid: 24, shape: PIN_24 }, { grid: 20, shape: PIN_20 }, { grid: 16, shape: PIN_16 });
 
-/** One shape on the 24 grid for every size: line-drawn, at a weight that sits with the solid icons. */
-const lined = (shape: ReactNode): Icon => {
-  const cut = {
+const lined = (shape: ReactNode): Icon =>
+  drawn({
     grid: 24,
     shape: (
       <g fill="none" stroke="currentColor" strokeWidth={2} strokeLinecap="round" strokeLinejoin="round">
         {shape}
       </g>
     ),
-  };
-  return drawn(cut, cut, cut);
-};
+  });
 
-/** Cast to a TV on the network (#443): a screen whose bottom-left corner gives way to the signal. */
 export const Cast = /*#__PURE__*/ lined(
   <>
     <path d="M3 8.5V6.75A2.25 2.25 0 0 1 5.25 4.5h13.5A2.25 2.25 0 0 1 21 6.75v10.5a2.25 2.25 0 0 1-2.25 2.25H13" />
@@ -470,21 +429,7 @@ export const Cast = /*#__PURE__*/ lined(
   </>,
 );
 
-// The player's crop modes on desktop (#183), each showing itself: the screen, and the picture in it.
 const SCREEN = <rect x={2} y={4.5} width={20} height={15} rx={2.25} />;
-/** Fit: the whole picture, with room above and below it. */
-export const CropFit = /*#__PURE__*/ lined(
-  <>
-    {SCREEN}
-    <rect x={5} y={9.5} width={14} height={5} rx={0.5} fill="currentColor" strokeWidth={0} />
-  </>,
-);
-/** Crop black bars: the picture's own bars cut away, so it fills the screen. */
-export const CropBars = /*#__PURE__*/ lined(
-  <>
-    {SCREEN}
-    <rect x={5} y={7.5} width={14} height={9} rx={0.75} fill="currentColor" strokeWidth={0} />
-  </>,
-);
-/** Fill window: the picture covers the screen, edge to edge. */
+export const CropFit = /*#__PURE__*/ lined(<>{SCREEN}<rect x={5} y={9.5} width={14} height={5} rx={0.5} fill="currentColor" strokeWidth={0} /></>);
+export const CropBars = /*#__PURE__*/ lined(<>{SCREEN}<rect x={5} y={7.5} width={14} height={9} rx={0.75} fill="currentColor" strokeWidth={0} /></>);
 export const CropFill = /*#__PURE__*/ lined(<rect x={2} y={4.5} width={20} height={15} rx={2.25} fill="currentColor" />);

@@ -35,3 +35,8 @@ pub use rank::{
     StreamAccumulator, StreamFilter, StreamQuality,
 };
 pub use types::*;
+
+#[cfg(test)]
+pub(crate) fn block<F: std::future::Future>(f: F) -> F::Output {
+    tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap().block_on(f)
+}

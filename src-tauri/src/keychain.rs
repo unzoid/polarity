@@ -10,9 +10,9 @@
 //! How a value is split to fit is `polar_library::keychain`; this file only talks to the
 //! `keyring` crate on desktops, to `src/ios/keys.m` on iOS and to `PolarKeys` over JNI on Android.
 
-use std::sync::atomic::{AtomicU8, Ordering};
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 use std::sync::atomic::AtomicBool;
+use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::Mutex;
 
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
@@ -369,12 +369,8 @@ fn strip_secrets(data: &mut crate::store::Data, public_addons: &[&str]) {
 pub fn open_vault(data: &crate::store::Data) -> (Vault, Secrets) {
     let in_file = extract_secrets(data, crate::BUNDLED_ADDONS);
     let _one = LOCK.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-    let (vault, fill) = Vault::open_secrets(
-        Chunked::new(System, MAX_ENTRY),
-        data.secrets_in_keychain,
-        in_file,
-        crate::BUNDLED_ADDONS,
-    );
+    let (vault, fill) =
+        Vault::open_secrets(Chunked::new(System, MAX_ENTRY), data.secrets_in_keychain, in_file, crate::BUNDLED_ADDONS);
     store_place(vault.place());
     match vault.place() {
         Place::Unreadable => {

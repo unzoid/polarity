@@ -15,6 +15,10 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, OnceLock};
 use tauri::{AppHandle, Emitter, Manager};
 
+pub use polar_app::notifications::{clip_text as clip, MAX_PLANNED};
+
+use crate::locks::Locked;
+
 #[cfg(any(target_os = "macos", target_os = "ios"))]
 mod apple;
 #[cfg(target_os = "linux")]
@@ -52,23 +56,10 @@ pub struct PlannedNote {
 /// "granted", "denied" or "prompt" (not asked yet).
 pub type Permission = &'static str;
 
-/// Longest title and body handed to the system: names come from metadata.
-const MAX_TEXT: usize = 300;
-/// Most notes planned at once (iOS keeps 64 pending per app).
-pub const MAX_PLANNED: usize = 60;
-
 static APP: OnceLock<AppHandle> = OnceLock::new();
 static LAUNCH: Mutex<Option<String>> = Mutex::new(None);
 /// The web side has asked for the launch click, so it hears the event from then on.
 static LISTENING: AtomicBool = AtomicBool::new(false);
-
-pub(crate) fn clip(text: &str) -> String {
-    let text: String = text.chars().filter(|c| !c.is_control()).collect();
-    match text.char_indices().nth(MAX_TEXT) {
-        Some((at, _)) => format!("{}…", &text[..at]),
-        None => text,
-    }
-}
 
 /// Starts listening for clicks; called once at startup.
 pub fn manage(app: &AppHandle) {
@@ -81,7 +72,7 @@ pub fn manage(app: &AppHandle) {
 /// `notifications_take_launch` if the web side isn't listening yet.
 pub(crate) fn clicked(payload: String) {
     let Some(app) = APP.get() else {
-        *LAUNCH.lock().unwrap_or_else(|e| e.into_inner()) = Some(payload);
+        *LAUNCH.locked() = Some(payload);
         return;
     };
     #[cfg(desktop)]
@@ -94,7 +85,7 @@ pub(crate) fn clicked(payload: String) {
     let _ = app.get_webview_window("main");
     // A click that starts the app arrives before the page listens: kept until it asks.
     if !LISTENING.load(Ordering::SeqCst) {
-        *LAUNCH.lock().unwrap_or_else(|e| e.into_inner()) = Some(payload.clone());
+        *LAUNCH.locked() = Some(payload.clone());
     }
     if let Err(e) = app.emit("notification://click", payload) {
         tracing::warn!("notification click: {e}");
@@ -151,7 +142,7 @@ pub async fn notifications_plan(notes: Vec<PlannedNote>) -> Result<(), String> {
 #[tauri::command]
 pub fn notifications_take_launch() -> Option<String> {
     LISTENING.store(true, Ordering::SeqCst);
-    LAUNCH.lock().unwrap_or_else(|e| e.into_inner()).take()
+    LAUNCH.locked().take()
 }
 
 #[cfg(test)]
@@ -163,6 +154,6 @@ mod tests {
         assert_eq!(clip("S1 E2 is out"), "S1 E2 is out");
         assert_eq!(clip("a\u{0}b\nc"), "abc");
         let long = "é".repeat(400);
-        assert_eq!(clip(&long).chars().count(), MAX_TEXT + 1);
+        assert_eq!(clip(&long).chars().count(), polar_app::notifications::MAX_TEXT + 1);
     }
 }

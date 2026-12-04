@@ -1,79 +1,41 @@
-*,
-*::before,
-*::after {
-  box-sizing: border-box;
-}
-
-html {
-  -webkit-text-size-adjust: 100%;
-  overscroll-behavior: none;
-}
-
-html,
-body,
-#root {
-  height: 100%;
-  margin: 0;
-}
-
-/* Icons sized by number (phone/icons.tsx) are drawn in the desktop shell's points, as every px in the stylesheets
-   is (scripts/pointScale.ts); 1px each where no point is set. No specificity, so a stylesheet's own size wins. */
+*, *::before, *::after { box-sizing: border-box; }
+html { -webkit-text-size-adjust: 100%; overscroll-behavior: none; }
+html, body, #root { height: 100%; margin: 0; }
 :where(svg[data-pt-icon]) {
   display: block;
-  width: calc(var(--icon-size) * var(--ui-pt, 1px));
-  height: calc(var(--icon-size) * var(--ui-pt, 1px));
+  width: calc(var(--icon-size) * var(--ui-pt, 1px)); height: calc(var(--icon-size) * var(--ui-pt, 1px));
 }
-/* Prevent inline SVG baseline descent from nudging icons vertically inside buttons and icon wrappers. */
-:where(button, a) > svg,
-:where(.btn-glyph, .btn-glyph-static) > svg {
-  display: block;
-}
-
-/* Shared base primitives used before account.css loads (navbar/tab avatars and Gate loading shell). */
+:where(button, a) > svg, :where(.btn-glyph, .btn-glyph-static) > svg { display: block; }
 .avatar {
-  display: grid;
-  place-items: center;
+  display: grid; place-items: center;
   aspect-ratio: 1;
   border-radius: 14%;
   background: linear-gradient(160deg, var(--avatar-from), var(--avatar-to));
   box-shadow: inset 0 0 0 1px rgb(var(--ink) / 0.12);
   overflow: hidden;
-}
-.avatar img {
-  width: 100%;
-  height: 100%;
-  user-select: none;
+  & img { width: 100%; height: 100%; user-select: none; }
 }
 .account-shell {
-  position: fixed;
-  inset: 0;
-  display: flex;
-  flex-direction: column;
+  position: fixed; inset: 0;
+  display: flex; flex-direction: column;
   background: var(--bg);
   overflow: hidden;
   animation: fade-in var(--dur-slow) var(--ease-out);
 }
-
 body {
   overscroll-behavior: none;
-  background: var(--bg);
-  color: var(--text);
+  background: var(--bg); color: var(--text);
   font: 100%/1.5 var(--font);
   font-optical-sizing: auto;
   -webkit-font-smoothing: antialiased;
   text-rendering: auto;
   overflow: hidden;
-  -webkit-user-select: none; /* WebKit (iOS, macOS) still needs the prefix */
-  user-select: none;
+  -webkit-user-select: none; user-select: none;
   -webkit-tap-highlight-color: transparent;
 }
-/* A long press on a poster or a button opens the app's own menu, not iOS's image preview. */
-:root[data-touch="true"] :is(button, a, img) {
-  -webkit-touch-callout: none;
-}
-:root[data-form="phone"] body {
-  text-rendering: auto;
-}
+:root[data-touch="true"] :is(button, a, img) { -webkit-touch-callout: none; }
+:root[data-form="phone"] body { text-rendering: auto; }
+
 /* Polarity Sans (the default, tokens.css): bundled in five static weights (400–800), SIL Open Font License 1.1
    (assets/fonts/PolaritySans-OFL.txt, PolaritySans-FONTLOG.txt). */
 @font-face {
@@ -114,46 +76,23 @@ body {
 :root[data-font="polarity"] {
   --font: "Twemoji Country Flags", "Polarity Sans", system-ui, "Segoe UI Variable Text", sans-serif;
 }
-:root:not([data-font]) body,
-:root[data-font="polarity"] body {
+:root:not([data-font]) body, :root[data-font="polarity"] body, :root[data-font="system"] body {
   font-weight: 400;
   font-feature-settings: normal;
 }
-
-/* Light ↔ dark (lib/theme/apply.ts): the old screen and the new one cross-fade, briefly. */
-::view-transition-old(root),
-::view-transition-new(root) {
+::view-transition-old(root), ::view-transition-new(root) {
   animation-duration: 320ms;
   animation-timing-function: cubic-bezier(0.4, 0, 0.2, 1);
 }
-
-/* "System" font: Segoe UI Variable is hinted for Windows' own text rendering,
-   so it's the crispest option there; elsewhere it falls back to the OS font. */
 :root[data-font="system"] {
   --font: "Twemoji Country Flags", "Segoe UI Variable Text", "Segoe UI", system-ui, -apple-system, sans-serif;
+  & :is(.t-display, .t-title1, .t-title2) { font-family: "Twemoji Country Flags", "Segoe UI Variable Display", var(--font); }
 }
-:root[data-font="system"] body {
-  font-weight: 400;
-  font-feature-settings: normal;
-}
-:root[data-font="system"] :is(.t-display, .t-title1, .t-title2) {
-  font-family: "Twemoji Country Flags", "Segoe UI Variable Display", var(--font);
-}
-
-/* Inter, bundled with its optical sizes. Its own features: l with tail (cv05) and serifed I (cv08) so Il1
-   never blur together; round quotes (ss03). On Windows, bump weight slightly to 450 (Inter is variable,
-   so 450 is a real weight, not a jump to medium) to counter unhinted grayscale rendering on dark backgrounds. */
 :root[data-font="inter"] {
   --font: "Twemoji Country Flags", "Inter Variable", "Inter", system-ui, "Segoe UI Variable Text", sans-serif;
+  & body { font-feature-settings: "cv05", "cv08", "ss03"; }
 }
-:root[data-font="inter"] body {
-  font-feature-settings: "cv05", "cv08", "ss03";
-}
-:root[data-os="windows"][data-font="inter"] body {
-  font-weight: 450;
-}
-
-/* Local-only comparison option (git-excluded in .git/info/exclude; do not commit). */
+:root[data-os="windows"][data-font="inter"] body { font-weight: 450; }
 @font-face {
   font-family: "TestSans";
   src: url("../assets/fonts/TestSans-vendor-test.otf") format("opentype");
@@ -163,10 +102,7 @@ body {
 }
 :root[data-font="testsans"] {
   --font: "Twemoji Country Flags", "TestSans", system-ui, "Segoe UI Variable Text", sans-serif;
-}
-:root[data-font="testsans"] body {
-  font-weight: 400;
-  font-feature-settings: normal;
+  & body { font-weight: 400; font-feature-settings: normal; }
 }
 
 /* OpenDyslexic: bundled subtitle font (mpv gets the .otf files from src-tauri/fonts; the CSS preview uses
@@ -192,578 +128,275 @@ body {
   font-style: italic;
   font-display: swap;
 }
-
-img {
-  display: block;
-  max-width: 100%;
-}
-
+img { display: block; max-width: 100%; }
 button {
   font: inherit;
-  color: inherit;
-  background: none;
+  color: inherit; background: none;
   border: 0;
   padding: 0;
-  cursor: pointer;
-  touch-action: manipulation;
+  cursor: pointer; touch-action: manipulation;
+  &:disabled { cursor: default; }
 }
-button:disabled {
-  cursor: default;
-}
-a[href],
-[role="button"],
-[role="tab"],
-[role="switch"] {
-  touch-action: manipulation;
-}
-/* Native desktop feel: links show the hand; menus, options, tabs and switches keep the system arrow. */
-:is(a[href], summary, [role="slider"]):not(:disabled, [aria-disabled="true"]) {
-  cursor: pointer;
-}
-
-input {
-  font: inherit;
-  color: inherit;
-}
-
-:focus-visible {
-  outline: 2px solid var(--focus);
-  outline-offset: 2px;
-}
-
-::selection {
-  background: color-mix(in srgb, var(--focus) 35%, transparent);
-}
-
-/* Scrollbars that stay out of the way. */
-::-webkit-scrollbar {
-  width: 10px;
-  height: 10px;
-}
+a[href], [role="button"], [role="tab"], [role="switch"] { touch-action: manipulation; }
+:is(a[href], summary, [role="slider"]):not(:disabled, [aria-disabled="true"]) { cursor: pointer; }
+input { font: inherit; color: inherit; }
+:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+::selection { background: color-mix(in srgb, var(--focus) 35%, transparent); }
+::-webkit-scrollbar { width: 10px; height: 10px; }
 ::-webkit-scrollbar-thumb {
   background: rgb(var(--ink) / 0.12);
-  border: 3px solid transparent;
-  border-radius: var(--r-pill);
+  border: 3px solid transparent; border-radius: var(--r-pill);
   background-clip: padding-box;
+  &:hover { background-color: rgb(var(--ink) / 0.22); }
 }
-::-webkit-scrollbar-thumb:hover {
-  background-color: rgb(var(--ink) / 0.22);
-}
-::-webkit-scrollbar-track,
-::-webkit-scrollbar-corner {
-  background: transparent;
-}
+::-webkit-scrollbar-track, ::-webkit-scrollbar-corner { background: transparent; }
 
 /* --- Type scale: tracking tightens as size grows, leading loosens as it shrinks. */
 .t-display {
-  font-size: clamp(2.25rem, 4.2vw, 3.75rem);
-  line-height: 1.02;
-  letter-spacing: -0.028em;
-  font-weight: 700;
+  font-size: clamp(2.25rem, 4.2vw, 3.75rem); line-height: 1.02; letter-spacing: -0.028em; font-weight: 700;
   text-wrap: balance;
 }
 .t-title1 {
-  font-size: 1.875rem;
-  line-height: 1.1;
-  letter-spacing: -0.022em;
-  font-weight: 700;
+  font-size: 1.875rem; line-height: 1.1; letter-spacing: -0.022em; font-weight: 700;
 }
 .t-title2 {
-  font-size: 1.3125rem;
-  line-height: 1.2;
-  letter-spacing: -0.014em;
-  font-weight: 650;
+  font-size: 1.3125rem; line-height: 1.2; letter-spacing: -0.014em; font-weight: 650;
 }
 .t-headline {
-  font-size: var(--fs-lg);
-  line-height: 1.3;
-  letter-spacing: -0.006em;
-  font-weight: 600;
+  font-size: var(--fs-lg); line-height: 1.3; letter-spacing: -0.006em; font-weight: 600;
 }
-.t-body {
-  font-size: var(--fs-base);
-  line-height: 1.55;
-}
-.t-callout {
-  font-size: var(--fs-md);
-  line-height: 1.45;
-}
-.t-caption {
-  font-size: var(--fs-sm);
-  line-height: 1.35;
-  letter-spacing: 0.006em;
-}
+.t-body { font-size: var(--fs-base); line-height: 1.55; }
+.t-callout { font-size: var(--fs-md); line-height: 1.45; }
+.t-caption { font-size: var(--fs-sm); line-height: 1.35; letter-spacing: 0.006em; }
 .t-micro {
-  font-size: var(--fs-micro);
-  line-height: 1.3;
-  letter-spacing: 0.04em;
-  text-transform: uppercase;
-  font-weight: 600;
+  font-size: var(--fs-micro); line-height: 1.3; letter-spacing: 0.04em; text-transform: uppercase; font-weight: 600;
 }
-.muted {
-  color: var(--text-2);
-}
-.faint {
-  color: var(--text-3);
-}
-.tabular {
-  font-variant-numeric: tabular-nums;
-}
+.muted { color: var(--text-2); }
+.faint { color: var(--text-3); }
+.tabular { font-variant-numeric: tabular-nums; }
 
 /* --- Pressables: feedback lives on pointer-down, and it's instant. */
 .pressable {
   transition: transform var(--dur-press) var(--ease-out);
+  &:active { transform: scale(0.97); }
 }
-.pressable:active {
-  transform: scale(0.97);
-}
-
-/* --- State icons (Plus ↔ Check): the new glyph grows in through a slight
-       blur, so the toggle registers as one change rather than a cut. Only on
-       change, never on mount (see SwapIcon.tsx). */
 .icon-swap {
-  display: grid;
-  place-items: center;
-}
-.icon-swap[data-animate="true"] {
-  animation: icon-swap 200ms var(--ease-out);
+  display: grid; place-items: center;
+  &[data-animate="true"] { animation: icon-swap 200ms var(--ease-out); }
 }
 @keyframes icon-swap {
-  from {
-    opacity: 0;
-    transform: scale(0.72);
-  }
+  from { opacity: 0; transform: scale(0.72); }
 }
-@media (prefers-reduced-motion: reduce) {
-  :root:not([data-reduce-motion="off"]) :is(.icon-swap[data-animate="true"], .episode-watched[data-animate="true"]) {
-    animation-name: fade-in;
-  }
-}
-
-/* --- Start-up's one frame of blur shaders (lib/ui/shaderWarmup.ts): paused copies of the blur-in entrances, each
-   frozen at another blur by its delay. Drawn, so the GPU builds their shaders, but with ink too faint to see
-   (not 0, or nothing would be drawn). */
 .shader-warmup {
-  position: fixed;
-  top: 0;
-  left: 0;
-  z-index: var(--z-system);
+  position: fixed; top: 0; left: 0; z-index: var(--z-system);
   color: rgb(128 128 128 / 0.004);
   pointer-events: none;
-}
-.shader-warmup > * {
-  position: absolute;
-  width: 16px;
-  height: 16px;
-  animation-duration: 1s;
-  animation-timing-function: linear;
-  animation-fill-mode: both;
-  animation-play-state: paused;
+  & > * {
+    position: absolute;
+    width: 16px; height: 16px;
+    animation-duration: 1s;
+    animation-timing-function: linear;
+    animation-fill-mode: both;
+    animation-play-state: paused;
+  }
 }
 
 /* --- Images fade in once decoded instead of popping. */
 .img-fade {
   opacity: 0;
   transition: opacity var(--dur-base) var(--ease-std);
+  &[data-loaded="true"] { opacity: 1; }
 }
-.img-fade[data-loaded="true"] {
-  opacity: 1;
-}
-/* --- Pictures that come in together (lib/ui/together.ts): a shelf's, a grid's, a set of tiles'. While the group
-   is pending its pictures stay unseen, loaded or not, with what's drawn on them (logos, a tile's colours); once
-   it's ready they fade in as one. */
-.together-wait {
-  transition: opacity var(--dur-base) var(--ease-std);
-}
-[data-together="pending"] :is(.img-fade, .together-wait, .art-after) {
-  opacity: 0 !important;
-  animation: none !important;
-}
-/* --- A title logo or name waits for the art it sits on (#173, lib/ui/artGate.ts): hidden while the art is
-   pending, then it fades in with the art. Art that's in view and still not in after a short wait (1.2 s)
-   lets it in anyway; a logo still loading keeps waiting for itself. An element inside a ready gate (a card on a
-   page whose backdrop is still loading) isn't held back by the outer one. No script timers, nothing while idle. */
 .art-after {
-  transition:
-    opacity var(--dur-base) var(--ease-std),
-    color var(--dur-base) var(--ease-std),
-    text-shadow var(--dur-base) var(--ease-std);
+  transition: opacity var(--dur-base) var(--ease-std), color var(--dur-base) var(--ease-std), text-shadow var(--dur-base) var(--ease-std);
 }
-[data-art="pending"] .art-after.art-after:not([data-art="ready"] .art-after) {
-  opacity: 0;
-}
+[data-art="pending"] .art-after.art-after:not([data-art="ready"] .art-after) { opacity: 0; }
 [data-art="pending"][data-art-seen] .art-after:not([data-loaded="false"], [data-art="ready"] .art-after) {
   animation: art-late var(--dur-base) var(--ease-std) 1200ms forwards;
 }
 @keyframes art-late {
-  to {
-    opacity: 1;
-  }
+  to { opacity: 1; }
 }
-/* A title's name waits unseen, keeping its place, while its logo isn't known yet (TitleHeading, LogoOrName; #343).
-   Only the ink goes, so screen readers still read it; it fades in when the wait ends. */
-.art-after[data-name-wait] {
-  color: transparent;
-  text-shadow: none;
-}
-/* A name in place of a logo that didn't load fades in. */
-.name-in {
-  animation: fade-in var(--dur-base) var(--ease-std);
-}
-/* A logo waits unseen, keeping its place, until it's known to be shaped like one (#371). */
-img[data-logo-pending] {
-  visibility: hidden;
-}
-/* A logo's heading (TitleHeading) draws no box: the logo sits in the layout as if on its own. */
-.title-heading {
-  display: contents;
-}
-/* A title logo that doesn't read on the art behind it (TitleLogo, #215): one
-   dark ink becomes a white silhouette, keeping the soft shadow the logos carry;
-   a multicolour or detailed one keeps its artwork over a soft halo, light behind
-   a dark logo and dark behind a light one. Element + attribute outranks each
-   logo class's own filter. */
-img[data-logo-look="silhouette"] {
-  filter: brightness(0) invert(1) drop-shadow(0 2px 18px var(--scrim-1));
-}
-img[data-logo-look="silhouette-dark"] {
-  filter: brightness(0) opacity(0.88) drop-shadow(0 2px 14px rgb(255 255 255 / 0.55));
-}
-img[data-logo-look="halo-light"] {
-  filter: drop-shadow(0 0 1px rgb(255 255 255 / 0.85)) drop-shadow(0 0 8px rgb(255 255 255 / 0.55));
-}
-img[data-logo-look="halo-dark"] {
-  filter: drop-shadow(0 0 1px rgb(0 0 0 / 0.7)) drop-shadow(0 0 12px rgb(0 0 0 / 0.6));
-}
-
-@media (prefers-reduced-motion: reduce) {
-  :root:not([data-reduce-motion="off"]) .pressable:active {
-    transform: none;
-  }
-}
+.art-after[data-name-wait] { color: transparent; text-shadow: none; }
+.name-in { animation: fade-in var(--dur-base) var(--ease-std); }
+img[data-logo-pending] { visibility: hidden; }
+.title-heading { display: contents; }
+img[data-logo-look="silhouette"] { filter: brightness(0) invert(1) drop-shadow(0 2px 18px var(--scrim-1)); }
+img[data-logo-look="silhouette-dark"] { filter: brightness(0) opacity(0.88) drop-shadow(0 2px 14px rgb(255 255 255 / 0.55)); }
+img[data-logo-look="halo-light"] { filter: drop-shadow(0 0 1px rgb(255 255 255 / 0.85)) drop-shadow(0 0 8px rgb(255 255 255 / 0.55)); }
+img[data-logo-look="halo-dark"] { filter: drop-shadow(0 0 1px rgb(0 0 0 / 0.7)) drop-shadow(0 0 12px rgb(0 0 0 / 0.6)); }
 @keyframes fade-in {
-  from {
-    opacity: 0;
-  }
+  from { opacity: 0; }
 }
 
 /* --- Spinner (components/Spinner.tsx), after Vercel's Geist spinner. */
-.spinner {
-  position: relative;
-  display: inline-block;
-  flex: none;
-}
+.spinner { position: relative; display: inline-block; flex: none; }
 .spinner-wheel {
-  position: absolute;
-  top: 50%;
-  left: 50%;
-  width: 100%;
-  height: 100%;
+  position: absolute; top: 50%; left: 50%;
+  width: 100%; height: 100%;
 }
 .spinner-bar {
-  position: absolute;
-  top: -3.9%;
-  left: -10%;
-  width: 24%;
-  height: 8%;
+  position: absolute; top: -3.9%; left: -10%;
+  width: 24%; height: 8%;
   border-radius: var(--r-xs);
   background: currentColor;
   animation: spinner-fade 0.9s linear infinite;
+  &:nth-child(1) { animation-delay: -0.9s; transform: rotate(0.0001deg) translate(146%); }
+  &:nth-child(2) { animation-delay: -0.825s; transform: rotate(30deg) translate(146%); }
+  &:nth-child(3) { animation-delay: -0.75s; transform: rotate(60deg) translate(146%); }
+  &:nth-child(4) { animation-delay: -0.675s; transform: rotate(90deg) translate(146%); }
+  &:nth-child(5) { animation-delay: -0.6s; transform: rotate(120deg) translate(146%); }
+  &:nth-child(6) { animation-delay: -0.525s; transform: rotate(150deg) translate(146%); }
+  &:nth-child(7) { animation-delay: -0.45s; transform: rotate(180deg) translate(146%); }
+  &:nth-child(8) { animation-delay: -0.375s; transform: rotate(210deg) translate(146%); }
+  &:nth-child(9) { animation-delay: -0.3s; transform: rotate(240deg) translate(146%); }
+  &:nth-child(10) { animation-delay: -0.225s; transform: rotate(270deg) translate(146%); }
+  &:nth-child(11) { animation-delay: -0.15s; transform: rotate(300deg) translate(146%); }
+  &:nth-child(12) { animation-delay: -0.075s; transform: rotate(330deg) translate(146%); }
 }
-.spinner-bar:nth-child(1) { animation-delay: -0.9s; transform: rotate(0.0001deg) translate(146%); }
-.spinner-bar:nth-child(2) { animation-delay: -0.825s; transform: rotate(30deg) translate(146%); }
-.spinner-bar:nth-child(3) { animation-delay: -0.75s; transform: rotate(60deg) translate(146%); }
-.spinner-bar:nth-child(4) { animation-delay: -0.675s; transform: rotate(90deg) translate(146%); }
-.spinner-bar:nth-child(5) { animation-delay: -0.6s; transform: rotate(120deg) translate(146%); }
-.spinner-bar:nth-child(6) { animation-delay: -0.525s; transform: rotate(150deg) translate(146%); }
-.spinner-bar:nth-child(7) { animation-delay: -0.45s; transform: rotate(180deg) translate(146%); }
-.spinner-bar:nth-child(8) { animation-delay: -0.375s; transform: rotate(210deg) translate(146%); }
-.spinner-bar:nth-child(9) { animation-delay: -0.3s; transform: rotate(240deg) translate(146%); }
-.spinner-bar:nth-child(10) { animation-delay: -0.225s; transform: rotate(270deg) translate(146%); }
-.spinner-bar:nth-child(11) { animation-delay: -0.15s; transform: rotate(300deg) translate(146%); }
-.spinner-bar:nth-child(12) { animation-delay: -0.075s; transform: rotate(330deg) translate(146%); }
 @keyframes spinner-fade {
-  0% {
-    opacity: 1;
-  }
-  100% {
-    opacity: 0.15;
-  }
+  0% { opacity: 1; }
+  100% { opacity: 0.15; }
 }
-
-/* --- Dropdown (Base UI Select). A quiet bordered field; the menu is a blurred
-       glass panel with a soft highlight on the row under the pointer/keys. */
 .select-trigger {
-  display: inline-flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 0.5rem;
+  display: inline-flex; align-items: center; justify-content: space-between; gap: 0.5rem;
   width: 11rem;
   flex: none;
   min-height: 2rem;
   padding: 0 0.5rem 0 0.625rem;
-  border-radius: var(--r-sm);
-  border: 1px solid var(--hairline-strong);
+  border-radius: var(--r-sm); border: 1px solid var(--hairline-strong);
   background: rgb(var(--ink) / 0.035);
-  box-shadow:
-    inset 0 1px 0 var(--fill-2),
-    0 1px 2px rgb(0 0 0 / 0.05);
+  box-shadow: inset 0 1px 0 var(--fill-2), 0 1px 2px rgb(0 0 0 / 0.05);
   color: var(--text);
-  font-size: var(--fs-md);
-  font-weight: 500;
-  text-align: left;
+  font-size: var(--fs-md); font-weight: 500; text-align: left;
   cursor: pointer;
   transition: background-color var(--dur-fast) var(--ease-std);
-}
-/* The season picker: drawn as the selected season tab (light pill, dark text)
-   with a chevron, so many-season shows look like the few-season ones. */
-/* Its height, padding and chevron are in em, so they grow with its type: in px and rem they stayed
-   put while TV mode's larger type filled the pill edge to edge. */
-.select-trigger[data-size="large"] {
-  --pill-h: 1.77em;
-  --pill: calc(var(--pill-h) / 2);
-  --pill-px: 0.62em;
-  --pill-icon: 0.77em;
-  width: auto;
-  min-height: var(--pill-h);
-  padding: 0 calc((var(--pill-h) - var(--pill-icon)) / 2) 0 calc(var(--pill-px) + var(--pill) * var(--pill-curve));
-  gap: 0.23em;
-  border: none;
-  border-radius: var(--pill);
-  box-shadow: none;
-  background: var(--pill-light);
-  color: var(--text-on-light);
-  font-size: 1.625rem;
-  line-height: 1;
-  font-weight: 650;
-  letter-spacing: -0.018em;
-}
-/* The label clips its overflow (for the ellipsis), so it can't keep the pill's line height of 1: that cut the
-   line short of the font's descent and the bottom of a "g" was cut off (#353). The font's own line height holds
-   descenders and accents; the pill's min-height still sets its size. */
-.select-trigger[data-size="large"] .select-value {
-  line-height: normal;
-}
-.select-trigger[data-size="large"] .select-icon svg {
-  width: 0.77em;
-  height: 0.77em;
-}
-.select-trigger[data-size="large"] .select-icon {
-  opacity: 0.6;
-  transition: transform var(--dur-fast) var(--ease-out);
-}
-.select-trigger[data-size="large"][data-popup-open] .select-icon {
-  transform: rotate(180deg);
+  &[data-size="large"] {
+    --pill-h: 1.77em;
+    --pill: calc(var(--pill-h) / 2);
+    --pill-px: 0.62em;
+    --pill-icon: 0.77em;
+    width: auto; min-height: var(--pill-h);
+    padding: 0 calc((var(--pill-h) - var(--pill-icon)) / 2) 0 calc(var(--pill-px) + var(--pill) * var(--pill-curve));
+    gap: 0.23em;
+    border: none; border-radius: var(--pill); box-shadow: none;
+    background: var(--pill-light); color: var(--text-on-light);
+    font-size: 1.625rem; line-height: 1; font-weight: 650; letter-spacing: -0.018em;
+    & .select-value { line-height: normal; }
+    & .select-icon svg { width: 0.77em; height: 0.77em; }
+    & .select-icon { opacity: 0.6; transition: transform var(--dur-fast) var(--ease-out); }
+    &[data-popup-open] .select-icon { transform: rotate(180deg); }
+  }
 }
 @media (hover: hover) and (pointer: fine) {
-  .select-trigger:hover {
-    background: rgb(var(--ink) / 0.07);
-  }
-  .select-trigger[data-size="large"]:hover {
-    background: var(--pill-light-hover);
-  }
+  .select-trigger:hover { background: rgb(var(--ink) / 0.07); }
+  .select-trigger[data-size="large"]:hover { background: var(--pill-light-hover); }
 }
-/* Blue outline only while it's in use (open, or focused from the keyboard). */
-.select-trigger[data-popup-open],
-.select-trigger:focus-visible {
-  outline: none;
-  border-color: var(--accent);
-}
-.select-trigger[data-size="large"][data-popup-open] {
-  outline: none;
-}
-.select-trigger[data-size="large"]:focus-visible {
-  outline: 2px solid var(--text);
-  outline-offset: 3px;
-}
+.select-trigger[data-popup-open], .select-trigger:focus-visible { outline: none; border-color: var(--accent); }
+.select-trigger[data-size="large"][data-popup-open] { outline: none; }
+.select-trigger[data-size="large"]:focus-visible { outline: 2px solid var(--text); outline-offset: 3px; }
 .select-value {
   flex: 1;
   min-width: 0;
   overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  text-overflow: ellipsis; white-space: nowrap;
 }
-.select-icon {
-  display: grid;
-  flex: none;
-  opacity: 0.7;
-}
-/* Rendered in a portal; lift it above the full-window player and its overlays. */
-.select-positioner {
-  z-index: var(--z-dropdown);
-  user-select: none;
-}
-/* Base UI gives the room left on screen to the positioner as --available-height and --available-width. Once a
-   ui-sdk popover has opened (src/desk), ui-sdk registers both as not inherited (position.js `roomVariables`), so the
-   popup and its list would see neither, lose their max-height and run off the screen unscrollable. Inherit them. */
-.select-popup,
-.select-list {
+.select-icon { display: grid; flex: none; opacity: 0.7; }
+.select-positioner { z-index: var(--z-dropdown); user-select: none; }
+.select-popup, .select-list {
   --available-height: inherit;
   --available-width: inherit;
 }
-/* Native macOS Tahoe dropdown popover: 3-layer AppKit rim, concentric squircle corners, 13px rows. */
 .select-popup {
   --select-r: 15px;
   --select-pad: 5px;
   min-width: var(--anchor-width);
-  border: 0;
-  border-radius: var(--select-r);
-  corner-shape: superellipse(1.45);
+  border: 0; border-radius: var(--select-r); corner-shape: superellipse(1.45);
   background: var(--surface-menu);
   box-shadow: var(--shadow-menu);
   font-family: var(--font);
   color: var(--text);
   outline: none;
   transform-origin: var(--transform-origin);
-  transition:
-    opacity 120ms var(--ease-out),
-    transform 140ms var(--ease-out);
-}
-.select-popup[data-starting-style],
-.select-popup[data-ending-style] {
-  opacity: 0;
-  transform: scale(0.97) translateY(-2px);
-}
-.select-popup[data-ending-style] {
-  transition-duration: 90ms;
+  transition: opacity 120ms var(--ease-out), transform 140ms var(--ease-out);
+  &[data-starting-style], &[data-ending-style] { opacity: 0; transform: scale(0.97) translateY(-2px); }
+  &[data-ending-style] { transition-duration: 90ms; }
 }
 .select-list {
   max-height: min(var(--available-height), 22rem);
   overflow-y: auto;
   padding: var(--select-pad);
   outline: none;
-  /* Scrolls by wheel, keys and drag; a bar inside a menu is just clutter. */
   scrollbar-width: none;
-}
-.select-list::-webkit-scrollbar {
-  display: none;
+  &::-webkit-scrollbar { display: none; }
 }
 .select-item {
-  display: flex;
-  align-items: center;
-  gap: 0.5rem;
+  display: flex; align-items: center; gap: 0.5rem;
   min-height: 28px;
   padding: 0 10px;
-  border-radius: calc(var(--select-r) - var(--select-pad));
-  corner-shape: superellipse(1.45);
-  font-size: 13px;
-  font-weight: 450;
-  letter-spacing: -0.008em;
+  border-radius: calc(var(--select-r) - var(--select-pad)); corner-shape: superellipse(1.45);
+  font-size: 13px; font-weight: 450; letter-spacing: -0.008em;
   cursor: default;
   outline: none;
 }
-/* The season picker is the TV options menu (.tv-card-menu): a frosted glass
-   panel, tall rows, and the row under the pointer becomes a light pill that
-   lifts a touch out of the list. The current season is only a checkmark. It
-   grows out of its trigger, since it's opened by a deliberate click. */
 .select-popup[data-size="large"] {
   min-width: max(var(--anchor-width), 14rem);
-  border: none;
-  border-radius: 1.25rem;
+  border: none; border-radius: 1.25rem;
   background: var(--surface-popover);
-  -webkit-backdrop-filter: var(--blur-popover);
-  backdrop-filter: var(--blur-popover);
-  box-shadow:
-    0 0 0 1px rgb(var(--ink) / 0.08),
-    0 1.5rem 3.5rem -1rem var(--scrim-3);
+  -webkit-backdrop-filter: var(--blur-popover); backdrop-filter: var(--blur-popover);
+  box-shadow: 0 0 0 1px rgb(var(--ink) / 0.08), 0 1.5rem 3.5rem -1rem var(--scrim-3);
   transform-origin: var(--transform-origin);
-  transition:
-    opacity 200ms var(--ease-out),
-    transform 200ms var(--ease-out);
-}
-.select-popup[data-size="large"][data-starting-style],
-.select-popup[data-size="large"][data-ending-style] {
-  opacity: 0;
-  transform: scale(0.94);
-}
-.select-popup[data-size="large"][data-ending-style] {
-  transition-duration: 120ms;
-}
-.select-popup[data-size="large"] .select-list {
-  max-height: min(var(--available-height), 26rem);
-  padding: 0.5rem;
-}
-.select-popup[data-size="large"] .select-item {
-  position: relative;
-  min-height: 3rem;
-  padding: 0 1rem;
-  /* Concentric with the panel: its radius minus the list's padding. */
-  border-radius: calc(1.25rem - 0.5rem);
-  font-size: var(--fs-xl);
-  font-weight: 600;
-  color: var(--text-2);
-  transition:
-    background-color var(--dur-fast) var(--ease-std),
-    color var(--dur-fast) var(--ease-std);
-}
-.select-popup[data-size="large"] .select-item[data-selected] {
-  color: var(--text);
-}
-.select-popup[data-size="large"] .select-item[data-highlighted] {
-  z-index: 1;
-  background: var(--pill-light);
-  color: var(--text-on-light);
-  /* No lift here (unlike TV): a scaled row would break the concentric
-     corners and crowd the panel's edge at the top and bottom of the list. */
-  box-shadow: 0 0.5rem 1.25rem -0.5rem var(--scrim-2);
-}
-@media (prefers-reduced-motion: reduce) {
-  :root:not([data-reduce-motion="off"]) .select-popup {
-    transform: none !important;
+  transition: opacity 200ms var(--ease-out), transform 200ms var(--ease-out);
+  &[data-starting-style], &[data-ending-style] { opacity: 0; transform: scale(0.94); }
+  &[data-ending-style] { transition-duration: 120ms; }
+  & .select-list { max-height: min(var(--available-height), 26rem); padding: 0.5rem; }
+  & .select-item {
+    position: relative;
+    min-height: 3rem;
+    padding: 0 1rem;
+    border-radius: calc(1.25rem - 0.5rem);
+    font-size: var(--fs-xl); font-weight: 600;
+    color: var(--text-2);
+    transition: background-color var(--dur-fast) var(--ease-std), color var(--dur-fast) var(--ease-std);
+    &[data-selected] { color: var(--text); }
+    &[data-highlighted] {
+      z-index: 1;
+      background: var(--pill-light); color: var(--text-on-light);
+      box-shadow: 0 0.5rem 1.25rem -0.5rem var(--scrim-2);
+    }
   }
 }
-.select-item[data-highlighted] {
-  background: var(--selection-bg);
-  color: var(--accent-fg);
-}
-.select-item[data-selected] {
-  font-weight: 600;
-}
-.select-item-text {
-  flex: 1;
-  min-width: 0;
-}
-.select-item-check {
-  display: grid;
-  flex: none;
-  color: var(--accent);
-}
-.select-item[data-highlighted] .select-item-check {
-  color: var(--accent-fg);
-}
-
-/* A panel with views (components/ViewStack.tsx: the profile menu, the party menu). Between views its height
-   follows the content (FitHeight) while the new view comes in from the side it's on: a deeper view from the
-   right, back from the left. One movement, together. Popovers move a little faster than sheets (--fit-dur). */
-.fit-height {
-  overflow: hidden;
-  transition: height var(--fit-dur, 220ms) var(--ease-drawer);
-}
-[data-slide] {
-  animation: view-in var(--view-dur, 260ms) var(--view-ease, var(--ease-out)) both;
-}
-[data-slide="back"] {
-  --view-from: calc(var(--view-shift, 20px) * -1);
-}
+.select-item[data-highlighted] { background: var(--selection-bg); color: var(--accent-fg); }
+.select-item[data-selected] { font-weight: 600; }
+.select-item-text { flex: 1; min-width: 0; }
+.select-item-check { display: grid; flex: none; color: var(--accent); }
+.select-item[data-highlighted] .select-item-check { color: var(--accent-fg); }
+.fit-height { overflow: hidden; transition: height var(--fit-dur, 220ms) var(--ease-drawer); }
+[data-slide] { animation: view-in var(--view-dur, 260ms) var(--view-ease, var(--ease-out)) both; }
+[data-slide="back"] { --view-from: calc(var(--view-shift, 20px) * -1); }
 @keyframes view-in {
-  from {
-    opacity: 0;
-    transform: translateX(var(--view-from, var(--view-shift, 20px)));
-  }
+  from { opacity: 0; transform: translateX(var(--view-from, var(--view-shift, 20px))); }
 }
-/* A phone's sheet is a screen's worth of panel in a hand: its views push in further and at a calmer pace, as a
-   phone's own navigation does, so going into a view (Settings, then a section of it) reads as going deeper. The
-   Settings in it moves the same way (settings-overlay.css). */
 .sheet[data-edge="bottom"] {
   --view-shift: 44px;
   --view-dur: 240ms;
   --view-ease: var(--ease-out);
 }
+.app[data-card-titles="false"] .card-caption:not(.card-caption-keep), .open-files-label, .options-title[data-hidden],
+.episode-ratings-sr, .select-bar-status {
+  position: absolute;
+  width: 1px; height: 1px;
+  overflow: hidden; clip-path: inset(50%);
+  white-space: nowrap;
+}
 @media (prefers-reduced-motion: reduce) {
-  :root:not([data-reduce-motion="off"]) .fit-height {
-    transition: none;
+  :root:not([data-reduce-motion="off"]) :is(.icon-swap[data-animate="true"], .episode-watched[data-animate="true"]) {
+    animation-name: fade-in;
   }
-  :root:not([data-reduce-motion="off"]) [data-slide] {
-    --view-from: 0px !important;
+  :root:not([data-reduce-motion="off"]) {
+    & .pressable:active { transform: none; }
+    & .select-popup { transform: none !important; }
+    & .fit-height { transition: none; }
+    & [data-slide] { --view-from: 0px !important; }
   }
 }

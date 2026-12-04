@@ -4,18 +4,18 @@
 /// Fixed 128-bit Rademacher sign constants from `SPEC_V2.md §2.5`.
 pub const FWHT_SIGN_LO: u64 = 0x9E37_79B9_7F4A_7C15;
 pub const FWHT_SIGN_HI: u64 = 0xD1B5_4A32_D192_ED03;
-const INV_SQRT_128: f32 = 0.08838834764831845; // 1.0 / sqrt(128.0)
+const INV_SQRT_128: f32 = 0.088_388_346; // 1.0 / sqrt(128.0)
 
 /// Applies the exact 128-dim orthogonal Rademacher + Walsh-Hadamard transform in-place (`SPEC_V2.md §2.5`).
 pub fn fwht_128(x: &mut [f32; 128]) {
-    for k in 0..64 {
+    for (k, v) in x[..64].iter_mut().enumerate() {
         if ((FWHT_SIGN_LO >> k) & 1) == 1 {
-            x[k] = -x[k];
+            *v = -*v;
         }
     }
-    for k in 0..64 {
+    for (k, v) in x[64..].iter_mut().enumerate() {
         if ((FWHT_SIGN_HI >> k) & 1) == 1 {
-            x[64 + k] = -x[64 + k];
+            *v = -*v;
         }
     }
 
@@ -153,22 +153,38 @@ pub fn score_views_packed_i4_128(
     for &idx in cand {
         let s0 = {
             let sc = view_scales[0][idx];
-            if sc == 0.0 { 0.0 } else { (dot_i8_packed_i4_128_scalar(q, &view_packed[0][idx * 64..(idx + 1) * 64]) as f32) * (q_scale * sc) }
+            if sc == 0.0 {
+                0.0
+            } else {
+                (dot_i8_packed_i4_128_scalar(q, &view_packed[0][idx * 64..(idx + 1) * 64]) as f32) * (q_scale * sc)
+            }
         };
         let score = if n_views >= 3 {
             let s1 = {
                 let sc = view_scales[1][idx];
-                if sc == 0.0 { 0.0 } else { (dot_i8_packed_i4_128_scalar(q, &view_packed[1][idx * 64..(idx + 1) * 64]) as f32) * (q_scale * sc) }
+                if sc == 0.0 {
+                    0.0
+                } else {
+                    (dot_i8_packed_i4_128_scalar(q, &view_packed[1][idx * 64..(idx + 1) * 64]) as f32) * (q_scale * sc)
+                }
             };
             let s2 = {
                 let sc = view_scales[2][idx];
-                if sc == 0.0 { 0.0 } else { (dot_i8_packed_i4_128_scalar(q, &view_packed[2][idx * 64..(idx + 1) * 64]) as f32) * (q_scale * sc) }
+                if sc == 0.0 {
+                    0.0
+                } else {
+                    (dot_i8_packed_i4_128_scalar(q, &view_packed[2][idx * 64..(idx + 1) * 64]) as f32) * (q_scale * sc)
+                }
             };
             0.50 * s0.max(s1).max(s2) + 0.20 * s0 + 0.15 * s1 + 0.15 * s2
         } else if n_views == 2 {
             let s1 = {
                 let sc = view_scales[1][idx];
-                if sc == 0.0 { 0.0 } else { (dot_i8_packed_i4_128_scalar(q, &view_packed[1][idx * 64..(idx + 1) * 64]) as f32) * (q_scale * sc) }
+                if sc == 0.0 {
+                    0.0
+                } else {
+                    (dot_i8_packed_i4_128_scalar(q, &view_packed[1][idx * 64..(idx + 1) * 64]) as f32) * (q_scale * sc)
+                }
             };
             0.55 * s0.max(s1) + 0.25 * s0 + 0.20 * s1
         } else {
@@ -207,6 +223,7 @@ unsafe fn score_views_packed_i4_128_avx2(
 
     #[target_feature(enable = "avx2")]
     #[inline]
+    #[allow(clippy::too_many_arguments)]
     unsafe fn dot_reg(
         p: *const u8,
         q0: __m256i,
@@ -248,15 +265,27 @@ unsafe fn score_views_packed_i4_128_avx2(
             let off = idx * 64;
             let s0 = {
                 let s = sc0[idx];
-                if s == 0.0 { 0.0 } else { (dot_reg(p0.add(off), q0, q1, q2, q3, mask_lo128, bias8, ones16) as f32) * (q_scale * s) }
+                if s == 0.0 {
+                    0.0
+                } else {
+                    (dot_reg(p0.add(off), q0, q1, q2, q3, mask_lo128, bias8, ones16) as f32) * (q_scale * s)
+                }
             };
             let s1 = {
                 let s = sc1[idx];
-                if s == 0.0 { 0.0 } else { (dot_reg(p1.add(off), q0, q1, q2, q3, mask_lo128, bias8, ones16) as f32) * (q_scale * s) }
+                if s == 0.0 {
+                    0.0
+                } else {
+                    (dot_reg(p1.add(off), q0, q1, q2, q3, mask_lo128, bias8, ones16) as f32) * (q_scale * s)
+                }
             };
             let s2 = {
                 let s = sc2[idx];
-                if s == 0.0 { 0.0 } else { (dot_reg(p2.add(off), q0, q1, q2, q3, mask_lo128, bias8, ones16) as f32) * (q_scale * s) }
+                if s == 0.0 {
+                    0.0
+                } else {
+                    (dot_reg(p2.add(off), q0, q1, q2, q3, mask_lo128, bias8, ones16) as f32) * (q_scale * s)
+                }
             };
             let score = 0.50 * s0.max(s1).max(s2) + 0.20 * s0 + 0.15 * s1 + 0.15 * s2;
             sum += f64::from(score);
@@ -273,11 +302,19 @@ unsafe fn score_views_packed_i4_128_avx2(
             let off = idx * 64;
             let s0 = {
                 let s = sc0[idx];
-                if s == 0.0 { 0.0 } else { (dot_reg(p0.add(off), q0, q1, q2, q3, mask_lo128, bias8, ones16) as f32) * (q_scale * s) }
+                if s == 0.0 {
+                    0.0
+                } else {
+                    (dot_reg(p0.add(off), q0, q1, q2, q3, mask_lo128, bias8, ones16) as f32) * (q_scale * s)
+                }
             };
             let s1 = {
                 let s = sc1[idx];
-                if s == 0.0 { 0.0 } else { (dot_reg(p1.add(off), q0, q1, q2, q3, mask_lo128, bias8, ones16) as f32) * (q_scale * s) }
+                if s == 0.0 {
+                    0.0
+                } else {
+                    (dot_reg(p1.add(off), q0, q1, q2, q3, mask_lo128, bias8, ones16) as f32) * (q_scale * s)
+                }
             };
             let score = 0.55 * s0.max(s1) + 0.25 * s0 + 0.20 * s1;
             sum += f64::from(score);
@@ -542,6 +579,7 @@ unsafe fn hsum256_epi32(v: std::arch::x86_64::__m256i) -> i32 {
 
 /// 4-row-tiled quantized `i8 × i8 -> f32` matrix-vector product (hoists CPU feature check once
 /// and shares `x_i8` register loads across 4 output rows!). Both `x_i8` and `w_i8` are in `[-127, 127]`.
+#[allow(clippy::too_many_arguments)]
 pub fn matvec_i8_i8(
     x_i8: &[i8],
     x_scale: f32,
@@ -571,6 +609,7 @@ pub fn matvec_i8_i8(
 
 #[cfg(target_arch = "x86_64")]
 #[target_feature(enable = "avx2")]
+#[allow(clippy::too_many_arguments)]
 unsafe fn matvec_i8_i8_avx2(
     x_i8: &[i8],
     x_scale: f32,
@@ -720,10 +759,14 @@ unsafe fn matvec_f32_i8_avx2(
 pub fn layer_norm(x: &[f32], w: &[f32], b: &[f32], eps: f32, out: &mut [f32]) {
     let n = x.len() as f32;
     let mean = x.iter().copied().sum::<f32>() / n;
-    let var = x.iter().map(|&v| {
-        let d = v - mean;
-        d * d
-    }).sum::<f32>() / n;
+    let var = x
+        .iter()
+        .map(|&v| {
+            let d = v - mean;
+            d * d
+        })
+        .sum::<f32>()
+        / n;
     let inv_std = 1.0 / (var + eps).sqrt();
     for i in 0..x.len() {
         out[i] = (x[i] - mean) * inv_std * w[i] + b[i];
@@ -733,5 +776,5 @@ pub fn layer_norm(x: &[f32], w: &[f32], b: &[f32], eps: f32, out: &mut [f32]) {
 /// Exact `gelu_tanh` matching `SPEC_V2.md §3.9 Branch B`.
 #[inline]
 pub fn gelu_tanh(u: f32) -> f32 {
-    0.5 * u * (1.0 + (0.7978845608_f32 * (u + 0.044715_f32 * u * u * u)).tanh())
+    0.5 * u * (1.0 + (0.797_884_6_f32 * (u + 0.044715_f32 * u * u * u)).tanh())
 }

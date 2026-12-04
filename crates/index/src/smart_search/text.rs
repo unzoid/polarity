@@ -294,8 +294,8 @@ pub fn damerau_levenshtein(a: &[u8], b: &[u8], max_dist: usize) -> usize {
     let mut prev2 = [0u8; 65];
     let mut prev1 = [0u8; 65];
     let mut curr = [0u8; 65];
-    for j in 0..=lb {
-        prev1[j] = j as u8;
+    for (j, slot) in prev1.iter_mut().enumerate().take(lb + 1) {
+        *slot = j as u8;
     }
     let max_u8 = max_dist as u8;
     for i in 1..=la {

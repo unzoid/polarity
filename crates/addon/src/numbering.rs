@@ -112,35 +112,28 @@ pub fn renumber(videos: Vec<Video>, imdb: &[Video]) -> Vec<Video> {
     // TMDB seasons whose matched episodes mapped onto a different IMDb season or episode number.
     let mut misaligned_seasons: HashSet<u32> = HashSet::new();
 
+    let mut accept = |v: Video, v_day: Option<i64>, i: usize, used: &mut [bool]| {
+        used[i] = true;
+        let r = &imdb[i];
+        if r.season != v.season || r.episode != v.episode {
+            misaligned_seasons.insert(v.season);
+        }
+        out.push(merge_video(v, v_day, r, idx.days[i]));
+    };
     for v in videos {
         let v_day = v.released.as_deref().and_then(day_number);
         match pick(&v, v_day, imdb, &idx, &used) {
-            Some(i) => {
-                used[i] = true;
-                let r = &imdb[i];
-                if r.season != v.season || r.episode != v.episode {
-                    misaligned_seasons.insert(v.season);
-                }
-                out.push(merge_video(v, v_day, r, idx.days[i]));
-            }
+            Some(i) => accept(v, v_day, i, &mut used),
             None => unmatched.push((v, v_day)),
         }
     }
-
     // Pass 2: pair leftover TMDB episodes against unused IMDb episodes by normalized title.
     let mut still_unmatched: Vec<Video> = Vec::new();
     if !unmatched.is_empty() {
         let by_title = build_title_index(imdb, &used);
         for (v, v_day) in unmatched {
             match pick_by_title(&v, v_day, imdb, &idx.days, &by_title, &used) {
-                Some(i) => {
-                    used[i] = true;
-                    let r = &imdb[i];
-                    if r.season != v.season || r.episode != v.episode {
-                        misaligned_seasons.insert(v.season);
-                    }
-                    out.push(merge_video(v, v_day, r, idx.days[i]));
-                }
+                Some(i) => accept(v, v_day, i, &mut used),
                 None => still_unmatched.push(v),
             }
         }
@@ -212,8 +205,6 @@ pub fn matches(videos: &[Video], imdb: &[Video]) -> Vec<Option<usize>> {
     result
 }
 
-/// Normalized alphanumeric title for fallback pairing; `None` for blank, very short, or generic
-/// placeholder titles (`"Episode 1"`, `"TBA"`…) that would falsely pair unrelated episodes.
 fn normalized_title(title: &str) -> Option<String> {
     let mut out = String::with_capacity(title.len());
     if title.is_ascii() {
@@ -225,19 +216,15 @@ fn normalized_title(title: &str) -> Option<String> {
     } else {
         for ch in title.chars() {
             if ch.is_alphanumeric() {
-                for lc in ch.to_lowercase() {
-                    out.push(lc);
-                }
+                out.extend(ch.to_lowercase());
             }
         }
     }
-    if out.len() < 4 || out == "tba" || out == "tbd" || out == "tobeannounced" {
+    if out.len() < 4 || matches!(out.as_str(), "tba" | "tbd" | "tobeannounced") {
         return None;
     }
-    if let Some(rest) = out.strip_prefix("episode") {
-        if rest.is_empty() || rest.bytes().all(|b| b.is_ascii_digit()) {
-            return None;
-        }
+    if out.strip_prefix("episode").is_some_and(|r| r.bytes().all(|b| b.is_ascii_digit())) {
+        return None;
     }
     Some(out)
 }
@@ -251,30 +238,16 @@ fn pick_by_title(
     by_title: &HashMap<String, Bucket>,
     used: &[bool],
 ) -> Option<usize> {
-    let norm = normalized_title(&v.title)?;
-    let candidates = by_title.get(&norm)?.as_slice();
-    candidates
+    let gap = |i: usize| v_day.zip(imdb_days[i]).map(|(a, b)| (a - b).abs());
+    by_title
+        .get(&normalized_title(&v.title)?)?
+        .as_slice()
         .iter()
         .copied()
-        .filter(|&i| {
-            if used[i] {
-                return false;
-            }
-            match (v_day, imdb_days[i]) {
-                (Some(a), Some(b)) => (a - b).abs() <= TITLE_MATCH_MAX_DAYS,
-                _ => true,
-            }
-        })
-        .min_by_key(|&i| {
-            let gap = match (v_day, imdb_days[i]) {
-                (Some(a), Some(b)) => (a - b).abs(),
-                _ => i64::MAX,
-            };
-            (gap, imdb[i].season, imdb[i].episode)
-        })
+        .filter(|&i| !used[i] && gap(i).is_none_or(|g| g <= TITLE_MATCH_MAX_DAYS))
+        .min_by_key(|&i| (gap(i).unwrap_or(i64::MAX), imdb[i].season, imdb[i].episode))
 }
 
-/// Which unused IMDb episode is `v`?
 fn pick(v: &Video, v_day: Option<i64>, imdb: &[Video], idx: &ImdbIndex, used: &[bool]) -> Option<usize> {
     if let Some(day) = v_day {
         // Track best exact (season, episode) match (smallest IMDb index) and best nearby episode
@@ -376,97 +349,27 @@ mod tests {
             season,
             episode,
             released: released.map(Into::into),
-            thumbnail: None,
-            overview: None,
-            rating: None,
+            ..Default::default()
         }
     }
-
+    fn eps(rows: &[(u32, u32, Option<&str>, &str)]) -> Vec<Video> {
+        rows.iter().map(|&(s, e, d, t)| ep(s, e, d, t)).collect()
+    }
     fn ids(list: &[Video]) -> Vec<(&str, &str)> {
         list.iter().map(|v| (v.id.as_str(), v.title.as_str())).collect()
     }
 
     #[test]
-    fn days() {
-        assert_eq!(day_number("1970-01-01"), Some(0));
-        assert_eq!(day_number("2000-03-01T00:00:00.000Z"), Some(11_017));
-        assert_eq!(day_number("2024-02-29"), Some(19_782));
-        assert_eq!(day_number("soon"), None);
-        assert_eq!(day_number("2024-13-01"), None);
-    }
-
-    #[test]
-    fn same_numbering_changes_nothing_but_keeps_tmdb_text() {
-        let tmdb = vec![ep(1, 1, Some("2020-01-01"), "Pilot"), ep(1, 2, Some("2020-01-08"), "Two")];
-        let mut imdb = vec![
-            ep(1, 1, Some("2020-01-01T00:00:00.000Z"), "Episode 1"),
-            ep(1, 2, Some("2020-01-08T00:00:00.000Z"), "Episode 2"),
-        ];
-        imdb[0].thumbnail = Some("imdb.jpg".into());
-        let out = renumber(tmdb, &imdb);
-        assert_eq!(ids(&out), [("tt1:1:1", "Pilot"), ("tt1:1:2", "Two")]);
-        assert_eq!(out[0].thumbnail.as_deref(), Some("imdb.jpg"), "fills what TMDB lacks");
-    }
-
-    #[test]
-    fn tmdb_seasons_split_onto_imdb_one_long_season() {
-        // TMDB: two seasons of two; IMDb: one season of four.
-        let tmdb = vec![
-            ep(1, 1, Some("2020-01-01"), "A"),
-            ep(1, 2, Some("2020-01-08"), "B"),
-            ep(2, 1, Some("2020-07-01"), "C"),
-            ep(2, 2, Some("2020-07-08"), "D"),
-        ];
-        let imdb = vec![
-            ep(1, 1, Some("2020-01-01"), "1"),
-            ep(1, 2, Some("2020-01-08"), "2"),
-            ep(1, 3, Some("2020-07-02"), "3"), // a day later: time zones
-            ep(1, 4, Some("2020-07-08"), "4"),
-        ];
-        let out = renumber(tmdb, &imdb);
-        assert_eq!(ids(&out), [("tt1:1:1", "A"), ("tt1:1:2", "B"), ("tt1:1:3", "C"), ("tt1:1:4", "D")]);
-        assert_eq!((out[2].season, out[2].episode), (1, 3));
-    }
-
-    #[test]
-    fn double_episode_days_pair_up_in_order() {
-        let tmdb = vec![ep(1, 1, Some("2020-01-01"), "A"), ep(1, 2, Some("2020-01-01"), "B")];
-        let imdb = vec![ep(3, 7, Some("2020-01-01"), "x"), ep(3, 8, Some("2020-01-01"), "y")];
-        assert_eq!(ids(&renumber(tmdb, &imdb)), [("tt1:3:7", "A"), ("tt1:3:8", "B")]);
-    }
-
-    #[test]
-    fn undated_falls_back_to_numbers_but_dates_that_disagree_do_not() {
-        let tmdb = vec![ep(1, 1, None, "A"), ep(1, 2, Some("2020-05-01"), "B"), ep(1, 3, Some("2020-05-08"), "C")];
-        let imdb = vec![ep(1, 1, Some("2020-04-24"), "1"), ep(1, 2, Some("2020-02-01"), "2"), ep(1, 3, None, "3")];
-        let out = renumber(tmdb, &imdb);
-        // A has no date: same numbers. B's date matches nothing and IMDb's 1:2
-        // is another episode: B is left out, 1:2 listed as IMDb has it. C: IMDb's
-        // 1:3 has no date, so the numbers decide.
-        assert_eq!(ids(&out), [("tt1:1:1", "A"), ("tt1:1:2", "2"), ("tt1:1:3", "C")]);
-    }
-
-    #[test]
-    fn released_early_on_streaming_matches_the_later_tv_date_and_keeps_the_earlier() {
-        // TMDB has the Friday streaming release, IMDb the Sunday broadcast; and the other way round.
-        let tmdb = vec![ep(1, 1, Some("2020-01-03"), "A"), ep(1, 2, Some("2020-01-12"), "B")];
-        let imdb =
-            vec![ep(1, 1, Some("2020-01-05T00:00:00.000Z"), "1"), ep(1, 2, Some("2020-01-09T00:00:00.000Z"), "2")];
-        let out = renumber(tmdb, &imdb);
-        assert_eq!(ids(&out), [("tt1:1:1", "A"), ("tt1:1:2", "B")]);
-        assert_eq!(out[0].released.as_deref(), Some("2020-01-03"));
-        assert_eq!(out[1].released.as_deref(), Some("2020-01-09T00:00:00.000Z"));
-    }
-
-    #[test]
-    fn same_numbers_a_week_apart_are_different_episodes() {
-        let tmdb = vec![ep(1, 2, Some("2020-01-01"), "B")];
-        let imdb = vec![ep(1, 2, Some("2020-01-08"), "2")];
-        assert_eq!(ids(&renumber(tmdb, &imdb)), [("tt1:1:2", "2")]);
-    }
-
-    #[test]
-    fn the_earlier_date_wins() {
+    fn date_helpers_and_earliest() {
+        for (iso, expected) in [
+            ("1970-01-01", Some(0)),
+            ("2000-03-01T00:00:00.000Z", Some(11_017)),
+            ("2024-02-29", Some(19_782)),
+            ("soon", None),
+            ("2024-13-01", None),
+        ] {
+            assert_eq!(day_number(iso), expected, "{iso}");
+        }
         let s = |d: &str| Some(d.to_owned());
         assert_eq!(earliest(s("2020-01-05"), s("2020-01-03T00:00:00.000Z")), s("2020-01-03T00:00:00.000Z"));
         assert_eq!(earliest(s("2020-01-03"), s("2020-01-05")), s("2020-01-03"));
@@ -475,50 +378,99 @@ mod tests {
     }
 
     #[test]
-    fn episodes_only_one_side_has_are_kept() {
-        let tmdb = vec![ep(1, 1, Some("2020-01-01"), "A"), ep(1, 2, Some("2030-01-01"), "New")];
-        let imdb = vec![ep(0, 1, Some("2019-06-01"), "Special"), ep(1, 1, Some("2020-01-01"), "1")];
-        assert_eq!(ids(&renumber(tmdb, &imdb)), [("tt1:0:1", "Special"), ("tt1:1:1", "A"), ("tt1:1:2", "New")]);
-    }
+    fn renumber_aligns_dates_double_episodes_and_gaps() {
+        // Same numbering keeps TMDB text and fills missing thumbnail from IMDb.
+        let mut imdb = eps(&[
+            (1, 1, Some("2020-01-01T00:00:00.000Z"), "Episode 1"),
+            (1, 2, Some("2020-01-08T00:00:00.000Z"), "Episode 2"),
+        ]);
+        imdb[0].thumbnail = Some("imdb.jpg".into());
+        let out = renumber(eps(&[(1, 1, Some("2020-01-01"), "Pilot"), (1, 2, Some("2020-01-08"), "Two")]), &imdb);
+        assert_eq!(ids(&out), [("tt1:1:1", "Pilot"), ("tt1:1:2", "Two")]);
+        assert_eq!(out[0].thumbnail.as_deref(), Some("imdb.jpg"));
 
-    #[test]
-    fn matches_finds_each_episode_once() {
-        let imdb = vec![ep(1, 1, Some("2020-01-01"), "1"), ep(1, 2, Some("2020-07-02"), "2")];
-        let tmdb = vec![ep(2, 1, Some("2020-07-01"), "C"), ep(1, 1, Some("2020-01-01"), "A"), ep(1, 1, None, "again")];
-        assert_eq!(matches(&tmdb, &imdb), [Some(1), Some(0), None]);
-    }
+        // TMDB two seasons of two onto IMDb one season of four (with 1-day timezone drift).
+        let out = renumber(
+            eps(&[
+                (1, 1, Some("2020-01-01"), "A"),
+                (1, 2, Some("2020-01-08"), "B"),
+                (2, 1, Some("2020-07-01"), "C"),
+                (2, 2, Some("2020-07-08"), "D"),
+            ]),
+            &eps(&[
+                (1, 1, Some("2020-01-01"), "1"),
+                (1, 2, Some("2020-01-08"), "2"),
+                (1, 3, Some("2020-07-02"), "3"),
+                (1, 4, Some("2020-07-08"), "4"),
+            ]),
+        );
+        assert_eq!(ids(&out), [("tt1:1:1", "A"), ("tt1:1:2", "B"), ("tt1:1:3", "C"), ("tt1:1:4", "D")]);
+        assert_eq!((out[2].season, out[2].episode), (1, 3));
 
-    #[test]
-    fn nothing_from_imdb_keeps_tmdb() {
-        let tmdb = vec![ep(2, 1, Some("2020-01-01"), "A")];
-        assert_eq!(ids(&renumber(tmdb, &[])), [("tt1:2:1", "A")]);
+        // Double episode days pair up in order.
+        let out = renumber(
+            eps(&[(1, 1, Some("2020-01-01"), "A"), (1, 2, Some("2020-01-01"), "B")]),
+            &eps(&[(3, 7, Some("2020-01-01"), "x"), (3, 8, Some("2020-01-01"), "y")]),
+        );
+        assert_eq!(ids(&out), [("tt1:3:7", "A"), ("tt1:3:8", "B")]);
+
+        // Undated falls back to numbers; disagreeing dates don't; streaming vs TV keeps earlier date.
+        let out = renumber(
+            eps(&[(1, 1, None, "A"), (1, 2, Some("2020-05-01"), "B"), (1, 3, Some("2020-05-08"), "C")]),
+            &eps(&[(1, 1, Some("2020-04-24"), "1"), (1, 2, Some("2020-02-01"), "2"), (1, 3, None, "3")]),
+        );
+        assert_eq!(ids(&out), [("tt1:1:1", "A"), ("tt1:1:2", "2"), ("tt1:1:3", "C")]);
+
+        let out = renumber(
+            eps(&[(1, 1, Some("2020-01-03"), "A"), (1, 2, Some("2020-01-12"), "B")]),
+            &eps(&[(1, 1, Some("2020-01-05T00:00:00.000Z"), "1"), (1, 2, Some("2020-01-09T00:00:00.000Z"), "2")]),
+        );
+        assert_eq!(ids(&out), [("tt1:1:1", "A"), ("tt1:1:2", "B")]);
+        assert_eq!(
+            (out[0].released.as_deref(), out[1].released.as_deref()),
+            (Some("2020-01-03"), Some("2020-01-09T00:00:00.000Z"))
+        );
+
+        // Same numbers a week apart are different; one-sided episodes & empty IMDb preserved; matches once.
+        assert_eq!(
+            ids(&renumber(eps(&[(1, 2, Some("2020-01-01"), "B")]), &eps(&[(1, 2, Some("2020-01-08"), "2")]))),
+            [("tt1:1:2", "2")]
+        );
+        let out = renumber(
+            eps(&[(1, 1, Some("2020-01-01"), "A"), (1, 2, Some("2030-01-01"), "New")]),
+            &eps(&[(0, 1, Some("2019-06-01"), "Special"), (1, 1, Some("2020-01-01"), "1")]),
+        );
+        assert_eq!(ids(&out), [("tt1:0:1", "Special"), ("tt1:1:1", "A"), ("tt1:1:2", "New")]);
+        assert_eq!(ids(&renumber(eps(&[(2, 1, Some("2020-01-01"), "A")]), &[])), [("tt1:2:1", "A")]);
+        assert_eq!(
+            matches(
+                &eps(&[(2, 1, Some("2020-07-01"), "C"), (1, 1, Some("2020-01-01"), "A"), (1, 1, None, "again")]),
+                &eps(&[(1, 1, Some("2020-01-01"), "1"), (1, 2, Some("2020-07-02"), "2")]),
+            ),
+            [Some(1), Some(0), None]
+        );
     }
 
     #[test]
     fn drifted_dates_pair_by_title_and_misaligned_seasons_never_leak() {
-        // Long-running anime pattern: IMDb S4 has eps 1..13 and S7 starts a later arc,
-        // while TMDB S4 holds that later arc under absolute episode numbers (99, 100, 101, 126)
-        // with IMDb air dates off by 3..28 days on a few episodes.
-        let tmdb = vec![
-            ep(1, 59, Some("2001-02-21"), "Harbor Ambush! The Secret Strategy!"),
-            ep(1, 60, Some("2001-02-28"), "Through the Sky! The Ancient Legend!"),
-            ep(4, 99, Some("2002-02-03"), "Desert Outpost! False Courage!"),
-            ep(4, 100, Some("2002-02-10"), "Sands of Promise! The Vow!"),
-            ep(4, 101, Some("2002-02-17"), "Showdown in a Heat Haze!"),
-            ep(4, 126, Some("2002-09-15"), "Rain Falls on the Dunes!"),
-            // Even an episode with both a different title and a drifted date must never leak into IMDb S4.
-            ep(4, 127, Some("2002-09-22"), "Completely Unrelated Translation"),
-        ];
-        let imdb = vec![
-            ep(4, 12, Some("2001-02-21"), "Harbor Ambush! The Secret Strategy!"),
-            ep(4, 13, Some("2001-02-28"), "Through the Sky! The Ancient Legend!"),
-            ep(7, 8, Some("2002-02-03"), "Desert Outpost! False Courage!"),
-            ep(7, 9, Some("2002-02-19"), "Sands of Promise! The Vow!"), // 9 days off
-            ep(7, 10, Some("2002-03-17"), "Showdown in a Heat Haze!"),  // 28 days off
-            ep(7, 35, Some("2002-09-18"), "Rain Falls on the Dunes!"),  // 3 days off
-            ep(7, 36, Some("2002-10-06"), "Parting Ways at Dawn!"),
-        ];
-
+        let tmdb = eps(&[
+            (1, 59, Some("2001-02-21"), "Harbor Ambush! The Secret Strategy!"),
+            (1, 60, Some("2001-02-28"), "Through the Sky! The Ancient Legend!"),
+            (4, 99, Some("2002-02-03"), "Desert Outpost! False Courage!"),
+            (4, 100, Some("2002-02-10"), "Sands of Promise! The Vow!"),
+            (4, 101, Some("2002-02-17"), "Showdown in a Heat Haze!"),
+            (4, 126, Some("2002-09-15"), "Rain Falls on the Dunes!"),
+            (4, 127, Some("2002-09-22"), "Completely Unrelated Translation"),
+        ]);
+        let imdb = eps(&[
+            (4, 12, Some("2001-02-21"), "Harbor Ambush! The Secret Strategy!"),
+            (4, 13, Some("2001-02-28"), "Through the Sky! The Ancient Legend!"),
+            (7, 8, Some("2002-02-03"), "Desert Outpost! False Courage!"),
+            (7, 9, Some("2002-02-19"), "Sands of Promise! The Vow!"),
+            (7, 10, Some("2002-03-17"), "Showdown in a Heat Haze!"),
+            (7, 35, Some("2002-09-18"), "Rain Falls on the Dunes!"),
+            (7, 36, Some("2002-10-06"), "Parting Ways at Dawn!"),
+        ]);
         let out = renumber(tmdb, &imdb);
         assert_eq!(
             ids(&out),
@@ -532,9 +484,9 @@ mod tests {
                 ("tt1:7:36", "Parting Ways at Dawn!"),
             ]
         );
-        // Earlier TMDB dates win on the title-matched episodes.
-        assert_eq!(out[3].released.as_deref(), Some("2002-02-10"));
-        assert_eq!(out[4].released.as_deref(), Some("2002-02-17"));
-        assert_eq!(out[5].released.as_deref(), Some("2002-09-15"));
+        assert_eq!(
+            (out[3].released.as_deref(), out[4].released.as_deref(), out[5].released.as_deref()),
+            (Some("2002-02-10"), Some("2002-02-17"), Some("2002-09-15"))
+        );
     }
 }

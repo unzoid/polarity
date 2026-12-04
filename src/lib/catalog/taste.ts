@@ -7,48 +7,13 @@ import { useLibrary, useWatchHistory } from "../net/queries";
 import { isRecord, storedJson } from "../parse";
 import type { ContentType, LibraryItem, Meta, MetaPreview, Progress } from "../types";
 
-export interface TasteProfile {
-  /** Normalized genre affinity (-1..+1): positive for genres you watch/save, negative for hidden titles. */
-  genres: ReadonlyMap<string, number>;
-  /** Subtle preference between movies and series (-0.25..+0.25). */
-  typeBias: Record<ContentType, number>;
-  /** Number of titles with known genres that informed this profile (0 = cold start). */
-  sampleSize: number;
-  /** Smooth cold-start ramp `sampleSize / (sampleSize + 5)` in [0, 1). */
-  confidence: number;
-}
-
-export const EMPTY_TASTE: TasteProfile = {
-  genres: new Map(),
-  typeBias: { movie: 0, series: 0 },
-  sampleSize: 0,
-  confidence: 0,
-};
-
-/**
- * Ephemeral 4-axis session intent (Netflix #588): captures what the user is leaning toward
- * right now without mutating long-term taste, blended ~35% into live rankings.
- */
-export interface SessionIntent {
-  /** "continue" when returning to started shows, "discover" when browsing fresh catalogs. */
-  mode?: "continue" | "discover";
-  /** Genre recently opened or searched in this session. */
-  genre?: string;
-  /** Movie vs. series leaning in this session. */
-  mediaType?: ContentType;
-  /** Preferred release decade/era (e.g. [1990, 1999]). */
-  era?: [number, number];
-}
+export interface TasteProfile { genres: ReadonlyMap<string, number>; typeBias: Record<ContentType, number>; sampleSize: number; confidence: number }
+export const EMPTY_TASTE: TasteProfile = { genres: new Map(), typeBias: { movie: 0, series: 0 }, sampleSize: 0, confidence: 0 };
+export interface SessionIntent { mode?: "continue" | "discover"; genre?: string; mediaType?: ContentType; era?: [number, number] }
+export interface ImpressionEntry { count: number; lastAt: number }
 
 const DAY_MS = 86_400_000;
-/** Wall-clock half-life for watch history decay (45 days, Netflix #561/#582). */
-const HISTORY_HALF_LIFE_DAYS = 45;
-/** Grace window for <15% starts before counting them as stale abandonments (14 days). */
-const ABANDON_GRACE_DAYS = 14;
 const IMPRESSION_KEY = "polar.taste.impressions";
-const IMPRESSION_MAX = 200;
-const IMPRESSION_HALF_LIFE_DAYS = 21;
-
 const GENRE_NORM_CACHE = new Map<string, string>();
 function normGenre(g: string): string {
   const cached = GENRE_NORM_CACHE.get(g);
@@ -82,46 +47,35 @@ function parseReleaseYear(releaseInfo: string | undefined): number {
   return m ? Number(m[1]) : Number.NaN;
 }
 
-function wallClockDecay(updatedAt: number, now: number, halfLifeDays: number, floor: number): number {
-  if (!Number.isFinite(updatedAt) || updatedAt <= 0) return 0.7;
-  const ageDays = Math.max(0, (now - updatedAt) / DAY_MS);
-  return Math.max(floor, Math.pow(0.5, ageDays / halfLifeDays));
-}
+const wallClockDecay = (updatedAt: number, now: number, halfLifeDays: number, floor: number) =>
+  !Number.isFinite(updatedAt) || updatedAt <= 0 ? 0.7 : Math.max(floor, 0.5 ** (Math.max(0, (now - updatedAt) / DAY_MS) / halfLifeDays));
 
-/**
- * Pure local taste model built from watch history, library saves, hidden titles, and any known genres
- * for those titles (from cached metas/catalogs). Zero network calls, fully deterministic.
- *
- * Uses wall-clock exponential decay (45-day half-life), a 14-day grace window for <15% starts,
- * logarithmic multi-episode binge compression (`3 + ln(eps)`), and smooth cold-start confidence.
- */
 export function buildTasteProfile(input: {
-  history: readonly Progress[];
-  library: readonly LibraryItem[];
-  hidden?: ReadonlySet<string>;
-  genresOf: (id: string) => readonly string[] | undefined;
-  now?: number;
+  history: readonly Progress[]; library: readonly LibraryItem[]; hidden?: ReadonlySet<string>;
+  genresOf: (id: string) => readonly string[] | undefined; now?: number;
 }): TasteProfile {
   const now = input.now ?? Date.now();
-  const raw = new Map<string, number>();
-  const seen = new Set<string>();
-  let sampleSize = 0;
-  let movieWeight = 0;
-  let seriesWeight = 0;
+  const raw = new Map<string, number>(), seen = new Set<string>();
+  let sampleSize = 0, movieWeight = 0, seriesWeight = 0;
 
-  const addType = (type: ContentType, w: number) => {
-    if (type === "movie") movieWeight += w;
-    else seriesWeight += w;
+  const addGenres = (id: string, delta: number) => {
+    const gs = input.genresOf(id);
+    if (!gs?.length) return;
+    sampleSize++;
+    for (const g of gs) { const k = normGenre(g); raw.set(k, (raw.get(k) ?? 0) + delta); }
+  };
+  const addItem = (id: string, type: ContentType, w: number) => {
+    if (seen.has(id)) return;
+    seen.add(id);
+    if (type === "movie") movieWeight += w; else seriesWeight += w;
+    addGenres(id, w);
   };
 
-  // Group multi-episode progress per title so a 100-episode binge scales logarithmically (`3 + ln(eps)`).
   const byTitle = new Map<string, { latest: Progress; episodes: number; anyFinished: boolean }>();
   for (const p of input.history) {
-    const finished = isWatched(p.position, p.duration);
-    const cur = byTitle.get(p.metaId);
-    if (!cur) {
-      byTitle.set(p.metaId, { latest: p, episodes: 1, anyFinished: finished });
-    } else {
+    const finished = isWatched(p.position, p.duration), cur = byTitle.get(p.metaId);
+    if (!cur) byTitle.set(p.metaId, { latest: p, episodes: 1, anyFinished: finished });
+    else {
       cur.episodes++;
       if (finished) cur.anyFinished = true;
       if (p.updatedAt > cur.latest.updatedAt) cur.latest = p;
@@ -129,35 +83,12 @@ export function buildTasteProfile(input: {
   }
 
   for (const { latest: p, episodes, anyFinished } of byTitle.values()) {
-    seen.add(p.metaId);
-    const decay = wallClockDecay(p.updatedAt, now, HISTORY_HALF_LIFE_DAYS, 0.25);
     const frac = p.duration > 0 ? p.position / p.duration : 0;
     const ageDays = Math.max(0, (now - p.updatedAt) / DAY_MS);
-
-    let baseWeight: number;
-    if (anyFinished || episodes > 1) {
-      // Logarithmic binge compression: 1 finished watch = 3.0; 20 episodes ≈ 6.0 (never 60x a film).
-      baseWeight = 3 + Math.log(Math.max(1, episodes));
-    } else if (frac < 0.15) {
-      // 14-day grace window for quick samples; stale <15% starts are downweighted as abandonments.
-      baseWeight = ageDays <= ABANDON_GRACE_DAYS ? 0.75 : 0.2;
-    } else {
-      baseWeight = 2;
-    }
-
-    const w = baseWeight * decay;
-    addType(p.type, w);
-    const gs = input.genresOf(p.metaId);
-    if (!gs?.length) continue;
-    sampleSize++;
-    for (let i = 0; i < gs.length; i++) {
-      const k = normGenre(gs[i]);
-      raw.set(k, (raw.get(k) ?? 0) + w);
-    }
+    const base = anyFinished || episodes > 1 ? 3 + Math.log(Math.max(1, episodes)) : frac < 0.15 ? (ageDays <= 14 ? 0.75 : 0.2) : 2;
+    addItem(p.metaId, p.type, base * wallClockDecay(p.updatedAt, now, 45, 0.25));
   }
-
-  // Saved titles not yet in watch history: softer positive signal with wall-clock decay.
-  // Deduplicate by id keeping the newest addedAt in O(N) without sorting.
+  // Saved titles not yet in watch history: deduplicate by id keeping newest addedAt in O(N) without sorting.
   const libById = new Map<string, LibraryItem>();
   for (let i = 0; i < input.library.length; i++) {
     const l = input.library[i];
@@ -166,100 +97,50 @@ export function buildTasteProfile(input: {
     if (!prev || l.addedAt > prev.addedAt) libById.set(l.id, l);
   }
   for (const l of libById.values()) {
-    seen.add(l.id);
-    const decay = wallClockDecay(l.addedAt, now, HISTORY_HALF_LIFE_DAYS * 1.5, 0.35);
-    const w = 1.25 * decay;
-    addType(l.type, w);
-    const gs = input.genresOf(l.id);
-    if (!gs?.length) continue;
-    sampleSize++;
-    for (let i = 0; i < gs.length; i++) {
-      const k = normGenre(gs[i]);
-      raw.set(k, (raw.get(k) ?? 0) + w);
-    }
+    addItem(l.id, l.type, 1.25 * wallClockDecay(l.addedAt, now, 67.5, 0.35));
   }
+  if (input.hidden?.size) for (const id of input.hidden) addGenres(id, -1.75);
 
-  // Hidden titles: negative signal so dismissed genres sink naturally.
-  if (input.hidden?.size) {
-    for (const id of input.hidden) {
-      const gs = input.genresOf(id);
-      if (!gs?.length) continue;
-      sampleSize++;
-      for (const g of gs) {
-        const k = normGenre(g);
-        raw.set(k, (raw.get(k) ?? 0) - 1.75);
-      }
-    }
-  }
-
-  let maxAbs = 0;
-  for (const v of raw.values()) maxAbs = Math.max(maxAbs, Math.abs(v));
+  const maxAbs = Math.max(0, ...[...raw.values()].map(Math.abs));
   const genres = new Map<string, number>();
-  if (maxAbs > 0) {
-    for (const [k, v] of raw) genres.set(k, v / maxAbs);
-  }
-
+  if (maxAbs > 0) for (const [k, v] of raw) genres.set(k, v / maxAbs);
   const totalType = movieWeight + seriesWeight;
   const movieShare = totalType > 0 ? (movieWeight / totalType - 0.5) * 0.5 : 0;
-  return {
-    genres,
-    typeBias: { movie: movieShare, series: -movieShare },
-    sampleSize,
-    confidence: sampleSize / (sampleSize + 5),
-  };
-}
-
-// --- Passive impression frequency capping (Netflix #580) & Serendipity (#626) ---
-
-export interface ImpressionEntry {
-  count: number;
-  lastAt: number;
+  return { genres, typeBias: { movie: movieShare, series: -movieShare }, sampleSize, confidence: sampleSize / (sampleSize + 5) };
 }
 
 export function loadImpressions(storage: Pick<Storage, "getItem"> | undefined = globalThis.localStorage): Map<string, ImpressionEntry> {
   const out = new Map<string, ImpressionEntry>();
-  if (!storage) return out;
-  const raw = storedJson(storage, IMPRESSION_KEY);
+  const raw = storage ? storedJson(storage, IMPRESSION_KEY) : undefined;
   if (!isRecord(raw)) return out;
   for (const [id, v] of Object.entries(raw)) {
-    if (isRecord(v) && typeof v.count === "number" && typeof v.lastAt === "number") {
-      out.set(id, { count: v.count, lastAt: v.lastAt });
-    }
+    if (isRecord(v) && typeof v.count === "number" && typeof v.lastAt === "number") out.set(id, { count: v.count, lastAt: v.lastAt });
   }
   return out;
 }
 
-/** Record passive impressions (Hero / Pick for Me) in a bounded 200-ID LRU. */
 export function recordImpressions(
-  ids: readonly string[],
-  now = Date.now(),
+  ids: readonly string[], now = Date.now(),
   storage: Pick<Storage, "getItem" | "setItem"> | undefined = globalThis.localStorage,
 ) {
   if (!ids.length) return;
   const map = loadImpressions(storage);
   for (const id of ids) {
     const prev = map.get(id);
-    const decayed = prev ? prev.count * wallClockDecay(prev.lastAt, now, IMPRESSION_HALF_LIFE_DAYS, 0) : 0;
+    const decayed = prev ? prev.count * wallClockDecay(prev.lastAt, now, 21, 0) : 0;
     map.set(id, { count: Math.min(20, decayed + 1), lastAt: now });
   }
-  const trimmed = [...map.entries()].sort((a, b) => b[1].lastAt - a[1].lastAt).slice(0, IMPRESSION_MAX);
+  const trimmed = [...map.entries()].sort((a, b) => b[1].lastAt - a[1].lastAt).slice(0, 200);
   if (storage) storeLocal(IMPRESSION_KEY, JSON.stringify(Object.fromEntries(trimmed)), storage);
 }
 
-/** Fatigue penalty in [0, 0.45] for titles repeatedly surfaced and ignored without being clicked. */
-export function impressionPenalty(
-  id: string,
-  impressions?: ReadonlyMap<string, ImpressionEntry>,
-  now = Date.now(),
-): number {
+export function impressionPenalty(id: string, impressions?: ReadonlyMap<string, ImpressionEntry>, now = Date.now()): number {
   const entry = impressions?.get(id);
   if (!entry) return 0;
-  const eff = entry.count * wallClockDecay(entry.lastAt, now, IMPRESSION_HALF_LIFE_DAYS, 0);
-  if (eff < 1.5) return 0;
-  return Math.min(0.45, (eff - 1) * 0.08);
+  const eff = entry.count * wallClockDecay(entry.lastAt, now, 21, 0);
+  return eff < 1.5 ? 0 : Math.min(0.45, (eff - 1) * 0.08);
 }
 
-/** Serendipity in [0, 1]: `1 - maxJaccard(candidate, recentGenreSets)` so discovery rows stay varied. */
 export function serendipityScore(candidate: MetaPreview, recentGenreSets: readonly (readonly string[])[]): number {
   const cand = new Set((candidate.genres ?? []).map(normGenre));
   if (!cand.size || !recentGenreSets.length) return 0.5;
@@ -268,17 +149,11 @@ export function serendipityScore(candidate: MetaPreview, recentGenreSets: readon
     if (!recent.length) continue;
     let inter = 0;
     const union = new Set(cand);
-    for (const g of recent) {
-      const k = normGenre(g);
-      if (cand.has(k)) inter++;
-      union.add(k);
-    }
+    for (const g of recent) { const k = normGenre(g); if (cand.has(k)) inter++; union.add(k); }
     maxSim = Math.max(maxSim, union.size ? inter / union.size : 0);
   }
   return 1 - maxSim;
 }
-
-// --- Ephemeral session intent store ---
 
 let currentSession: SessionIntent = {};
 export const getSessionIntent = (): SessionIntent => currentSession;
@@ -308,24 +183,11 @@ function sessionBonus(item: MetaPreview, session?: SessionIntent, sessionGenreNo
   return score > 1 ? 1 : score;
 }
 
-/** Genre affinity score for a shelf (`type`, `genre`), combining personal taste with daily variety and session intent. */
-export function tasteGenreRank(
-  type: ContentType,
-  genre: string,
-  taste: TasteProfile | undefined,
-  noise: number,
-  session?: SessionIntent,
-): number {
-  const sessionLift = session
-    ? (session.genre && normGenre(session.genre) === normGenre(genre) ? 0.35 : 0) +
-      (session.mediaType === type ? 0.1 : 0)
-    : 0;
-  if (!taste || taste.sampleSize === 0) return noise - sessionLift;
+export function tasteGenreRank(type: ContentType, genre: string, taste: TasteProfile | undefined, noise: number, session?: SessionIntent): number {
+  const lift = session ? (session.genre && normGenre(session.genre) === normGenre(genre) ? 0.35 : 0) + (session.mediaType === type ? 0.1 : 0) : 0;
+  if (!taste || taste.sampleSize === 0) return noise - lift;
   const g = taste.genres.get(normGenre(genre)) ?? 0;
-  // Never let media-type bias cancel out an explicitly hidden (negative-affinity) genre.
-  const affinity = g < 0 ? g * 1.4 : g + taste.typeBias[type];
-  // Higher affinity → lower sort key; keep 0.35 weight on daily noise so Home still feels fresh each day.
-  return -affinity * 0.65 + noise * 0.35 - sessionLift;
+  return -(g < 0 ? g * 1.4 : g + taste.typeBias[type]) * 0.65 + noise * 0.35 - lift;
 }
 
 function scoreCandidateFast(
@@ -352,28 +214,15 @@ function scoreCandidateFast(
   const blended = session ? longTerm * 0.65 + sess * 0.35 : longTerm;
   return blended + artBonus - fatigue;
 }
-
-/** Score a candidate title for "Surprise Me / Pick for Me" and Steerable Discover. */
 export function scoreCandidate(
-  item: MetaPreview,
-  taste?: TasteProfile,
-  session?: SessionIntent,
-  impressions?: ReadonlyMap<string, ImpressionEntry>,
-  now = Date.now(),
+  item: MetaPreview, taste?: TasteProfile, session?: SessionIntent, impressions?: ReadonlyMap<string, ImpressionEntry>, now = Date.now(),
 ): number {
   return scoreCandidateFast(item, taste, session, session?.genre ? normGenre(session.genre) : undefined, impressions, now);
 }
 
-/**
- * Pick an unwatched, high-affinity title to solve decision paralysis ("Surprise Me").
- * Picks randomly from the top slice of scored candidates so repeated clicks stay surprising.
- */
 export function pickForMe(
-  candidates: readonly MetaPreview[],
-  exclude: ReadonlySet<string>,
-  taste?: TasteProfile,
-  rand: () => number = Math.random,
-  opts?: { session?: SessionIntent; impressions?: ReadonlyMap<string, ImpressionEntry>; now?: number },
+  candidates: readonly MetaPreview[], exclude: ReadonlySet<string>, taste?: TasteProfile,
+  rand: () => number = Math.random, opts?: { session?: SessionIntent; impressions?: ReadonlyMap<string, ImpressionEntry>; now?: number },
 ): MetaPreview | undefined {
   const seen = new Set<string>();
   const fresh: MetaPreview[] = [];
@@ -455,12 +304,6 @@ function getTasteMemo(qc: QueryClient): TasteMemo {
   });
   return memo;
 }
-
-/**
- * Builds the profile's local taste model from watch history, saved titles, hidden titles, and any
- * genres already in the React Query cache (metas, catalogs, featured, recommendations).
- * Shares an incrementally maintained genre index + memoized TasteProfile per QueryClient across Home and Discover.
- */
 export function useTasteProfile(): TasteProfile {
   const qc = useQueryClient();
   const { data: history } = useWatchHistory();

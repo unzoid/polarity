@@ -1,48 +1,47 @@
 import "../styles/screens.css";
 import { useQuery } from "@tanstack/react-query";
 import { memo, useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode, type Ref } from "react";
-import { cardArtUrl } from "../lib/ui";
+import { Search as SearchIcon } from "../components/icons";
 import { Img } from "../components/Img";
 import { PosterCard } from "../components/PosterCard";
 import { Segmented } from "../components/Segmented";
 import { Shelf } from "../components/title/Shelf";
+import { EmptyState } from "../components/ui/EmptyState";
+import { SearchField } from "../components/ui/SearchField";
 import { animeItemToPreview, useAnimeGenreArt } from "../lib/anime";
 import { api } from "../lib/api";
 import {
   addRecentSearch,
   appendQueryToken,
+  catalogBound,
   catalogKey,
   catalogTitle,
   clearRecentSearches,
   clearSearchPivot,
   FOCUS_SEARCH_EVENT,
   genreOf,
+  keepWithinLimit,
   SEARCH_ANIME,
   SEARCH_GENRES,
   searchMinLength,
   searchRows,
-  trendingPicks,
-  type SearchRow,
   setSearchText,
+  trendingPicks,
   useAddonSearches,
-  useRecentSearches,
   useListable,
+  useRecentSearches,
   useSearchPivot,
   useSearchText,
   useTrending,
   useUnifiedSearch,
-  catalogBound,
-  keepWithinLimit,
   useViewingLimit,
+  type SearchRow,
 } from "../lib/catalog";
-import { usePref } from "../lib/settings";
-import { useRouter, useNavigation } from "../lib/router";
-import { useFormFactor, useNearViewport, useTogether } from "../lib/ui";
 import { keys } from "../lib/net";
+import { useNavigation, useRouter } from "../lib/router";
+import { usePref } from "../lib/settings";
 import type { AnimeItem, ContentType, MetaPreview, PersonHit } from "../lib/types";
-import { EmptyState } from "../components/ui/EmptyState";
-import { SearchField } from "../components/ui/SearchField";
-import { Search as SearchIcon } from "../components/icons";
+import { cardArtUrl, useFormFactor, useNearViewport, useTogether } from "../lib/ui";
 import { initialsOf } from "./Person";
 
 /**
@@ -90,19 +89,16 @@ export function Search() {
   );
 }
 
-/** The phone's field (its large title is the top bar's: NavBar). The field is the page's own, so leaving the page empties it. */
 function SearchHeader() {
   const text = useSearchText();
   const animeEnabled = usePref("animeEnabled");
   const input = useRef<HTMLInputElement>(null);
 
   useEffect(() => () => setSearchText(""), []);
-
-  // The navbar's search icon and Ctrl K, while this page shows: back to the top, into the field.
   useEffect(() => {
     const onFocus = () => {
       const el = input.current;
-      if (!el?.closest('.page[data-active="true"]')) return; // a page under a title opened from here
+      if (!el?.closest('.page[data-active="true"]')) return;
       el.closest(".scroll")?.scrollTo({ top: 0, behavior: "smooth" });
       el.focus({ preventScroll: true });
       el.select();
@@ -110,7 +106,6 @@ function SearchHeader() {
     window.addEventListener(FOCUS_SEARCH_EVENT, onFocus);
     return () => window.removeEventListener(FOCUS_SEARCH_EVENT, onFocus);
   }, []);
-
   return (
     <header className="search-head">
       <SearchField
@@ -124,32 +119,28 @@ function SearchHeader() {
         autoCapitalize="none"
         autoCorrect="off"
         onKeyDown={(e) => {
-          if (e.key !== "Enter") return;
-          addRecentSearch(text);
-          e.currentTarget.blur(); // the keyboard goes, the results show
+          if (e.key === "Enter") {
+            addRecentSearch(text);
+            e.currentTarget.blur();
+          }
         }}
       />
     </header>
   );
 }
 
-/** Nothing typed on the phone's page: your last searches, then genres as tiles, one tap from their titles. */
 export function SearchStart() {
   const animeEnabled = usePref("animeEnabled");
   const recent = useRecentSearches();
-  const { data: animeArt, isPending: animeArtPending } = useAnimeGenreArt(SEARCH_ANIME, animeEnabled);
-  // The tiles come in as one, pictures and colours together (lib/ui/together.ts), not colour first and a
-  // picture here and there after.
   const together = useTogether();
+  const { data: animeArt, isPending: animeArtPending } = useAnimeGenreArt(SEARCH_ANIME, animeEnabled);
   return (
     <div className="search-start" {...together}>
       {recent.length > 0 && (
         <section className="search-start-section">
           <div className="search-start-head">
             <h2 className="t-title2">Recent</h2>
-            <button className="search-start-clear" onClick={clearRecentSearches}>
-              Clear
-            </button>
+            <button className="search-start-clear" onClick={clearRecentSearches}>Clear</button>
           </div>
           <div className="search-start-recent">
             {recent.map((r) => (
@@ -163,45 +154,22 @@ export function SearchStart() {
       )}
       <section className="search-start-section">
         <h2 className="t-title2">Genres</h2>
-        <div className="genre-tiles">
-          {SEARCH_GENRES.map((g) => (
-            <MovieGenreTile key={g} genre={g} />
-          ))}
-        </div>
+        <div className="genre-tiles">{SEARCH_GENRES.map((g) => <MovieGenreTile key={g} genre={g} />)}</div>
       </section>
       {animeEnabled && (
         <section className="search-start-section">
           <h2 className="t-title2">Anime</h2>
-          <div className="genre-tiles">
-            {SEARCH_ANIME.map((g) => (
-              <GenreTile key={g} genre={g} image={animeArt?.[g]} pending={animeArtPending} />
-            ))}
-          </div>
+          <div className="genre-tiles">{SEARCH_ANIME.map((g) => <GenreTile key={g} genre={g} image={animeArt?.[g]} pending={animeArtPending} />)}</div>
         </section>
       )}
     </div>
   );
 }
 
-/**
- * Each tile's two hues, as Apple TV's genre tiles: the picture's light parts take the first, shading across to the
- * second, and its shadows a deep shade of the second, so every tile is a pair of opposing colours of its own.
- */
 const TILE_HUES: Record<string, [number, number]> = {
-  Action: [32, 345],
-  Comedy: [95, 185],
-  Drama: [200, 250],
-  Horror: [0, 285],
-  "Sci-Fi": [175, 225],
-  Thriller: [280, 210],
-  Romance: [330, 15],
-  Documentary: [140, 45],
-  Isekai: [195, 300],
-  Shounen: [20, 50],
-  "Slice of Life": [85, 330],
-  Mecha: [220, 165],
-  Iyashikei: [160, 95],
-  Psychological: [265, 320],
+  Action: [32, 345], Comedy: [95, 185], Drama: [200, 250], Horror: [0, 285], "Sci-Fi": [175, 225], Thriller: [280, 210],
+  Romance: [330, 15], Documentary: [140, 45], Isekai: [195, 300], Shounen: [20, 50], "Slice of Life": [85, 330],
+  Mecha: [220, 165], Iyashikei: [160, 95], Psychological: [265, 320],
 };
 
 /**

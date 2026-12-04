@@ -11,8 +11,9 @@ src-tauri/vendor/
 e2e/.results/
 e2e/android/out/
 e2e/.report/
-.claude/skills/
+.claude/
 .agents/skills/
+.gemini/
 fuzz/corpus/
 fuzz/artifacts/
 fuzz/coverage/

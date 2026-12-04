@@ -32,6 +32,29 @@ pub fn party_topic(code: &str) -> String {
 struct EmptyObj {}
 
 #[derive(Serialize)]
+struct Frame<'a, P: Serialize> {
+    topic: &'a str,
+    event: &'static str,
+    payload: P,
+    #[serde(rename = "ref")]
+    ref_id: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    join_ref: Option<String>,
+}
+
+fn encode_frame<P: Serialize>(
+    topic: &str,
+    event: &'static str,
+    payload: P,
+    ref_id: u64,
+    join_ref: Option<u64>,
+) -> String {
+    let frame =
+        Frame { topic, event, payload, ref_id: ref_id.to_string(), join_ref: join_ref.map(|jr| jr.to_string()) };
+    serde_json::to_string(&frame).unwrap_or_default()
+}
+
+#[derive(Serialize)]
 struct BroadcastConfig {
     ack: bool,
     #[serde(rename = "self")]
@@ -59,61 +82,23 @@ struct JoinPayload<'a> {
 }
 
 #[derive(Serialize)]
-struct JoinFrame<'a> {
-    topic: &'a str,
-    event: &'static str,
-    payload: JoinPayload<'a>,
-    #[serde(rename = "ref")]
-    ref_id: String,
-    join_ref: String,
-}
-
-#[derive(Serialize)]
 struct AccessTokenPayload<'a> {
     access_token: &'a str,
 }
 
 #[derive(Serialize)]
-struct RefFrame<'a, P: Serialize> {
-    topic: &'a str,
-    event: &'static str,
-    payload: P,
-    #[serde(rename = "ref")]
-    ref_id: String,
-}
-
-#[derive(Serialize)]
-struct JoinRefFrame<'a, P: Serialize> {
-    topic: &'a str,
-    event: &'static str,
-    payload: P,
-    #[serde(rename = "ref")]
-    ref_id: String,
-    join_ref: String,
-}
-
-#[derive(Serialize)]
-struct BroadcastPayload<'a, M: Serialize + ?Sized> {
+struct EnvelopePayload<'a, M: Serialize + ?Sized> {
     #[serde(rename = "type")]
     ty: &'static str,
     event: &'static str,
     payload: &'a M,
 }
 
-#[derive(Serialize)]
-struct TrackPayload<'a> {
-    #[serde(rename = "type")]
-    ty: &'static str,
-    event: &'static str,
-    payload: &'a PartyPresence,
-}
-
 pub fn encode_join(topic: &str, access_token: &str, presence_key: &str, ref_id: u64) -> String {
-    let r = ref_id.to_string();
-    let frame = JoinFrame {
+    encode_frame(
         topic,
-        event: "phx_join",
-        payload: JoinPayload {
+        "phx_join",
+        JoinPayload {
             config: JoinConfig {
                 broadcast: BroadcastConfig { ack: false, self_echo: true },
                 presence: PresenceConfig { key: presence_key, enabled: true },
@@ -122,58 +107,41 @@ pub fn encode_join(topic: &str, access_token: &str, presence_key: &str, ref_id: 
             },
             access_token,
         },
-        ref_id: r.clone(),
-        join_ref: r,
-    };
-    serde_json::to_string(&frame).unwrap_or_default()
+        ref_id,
+        Some(ref_id),
+    )
 }
 
 pub fn encode_access_token(topic: &str, access_token: &str, ref_id: u64) -> String {
-    let frame = RefFrame {
-        topic,
-        event: "access_token",
-        payload: AccessTokenPayload { access_token },
-        ref_id: ref_id.to_string(),
-    };
-    serde_json::to_string(&frame).unwrap_or_default()
+    encode_frame(topic, "access_token", AccessTokenPayload { access_token }, ref_id, None)
 }
 
 pub fn encode_broadcast(topic: &str, message: &Value, ref_id: u64, join_ref: u64) -> String {
-    let frame = JoinRefFrame {
+    encode_frame(
         topic,
-        event: "broadcast",
-        payload: BroadcastPayload { ty: "broadcast", event: "m", payload: message },
-        ref_id: ref_id.to_string(),
-        join_ref: join_ref.to_string(),
-    };
-    serde_json::to_string(&frame).unwrap_or_default()
+        "broadcast",
+        EnvelopePayload { ty: "broadcast", event: "m", payload: message },
+        ref_id,
+        Some(join_ref),
+    )
 }
 
 pub fn encode_track(topic: &str, presence: &PartyPresence, ref_id: u64, join_ref: u64) -> String {
-    let frame = JoinRefFrame {
+    encode_frame(
         topic,
-        event: "presence",
-        payload: TrackPayload { ty: "presence", event: "track", payload: presence },
-        ref_id: ref_id.to_string(),
-        join_ref: join_ref.to_string(),
-    };
-    serde_json::to_string(&frame).unwrap_or_default()
+        "presence",
+        EnvelopePayload { ty: "presence", event: "track", payload: presence },
+        ref_id,
+        Some(join_ref),
+    )
 }
 
 pub fn encode_heartbeat(ref_id: u64) -> String {
-    let frame = RefFrame { topic: "phoenix", event: "heartbeat", payload: EmptyObj {}, ref_id: ref_id.to_string() };
-    serde_json::to_string(&frame).unwrap_or_default()
+    encode_frame("phoenix", "heartbeat", EmptyObj {}, ref_id, None)
 }
 
 pub fn encode_leave(topic: &str, ref_id: u64, join_ref: u64) -> String {
-    let frame = JoinRefFrame {
-        topic,
-        event: "phx_leave",
-        payload: EmptyObj {},
-        ref_id: ref_id.to_string(),
-        join_ref: join_ref.to_string(),
-    };
-    serde_json::to_string(&frame).unwrap_or_default()
+    encode_frame(topic, "phx_leave", EmptyObj {}, ref_id, Some(join_ref))
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -191,11 +159,11 @@ pub enum InboundFrame {
 
 fn is_setup_error(msg: &str) -> bool {
     let lower = msg.to_ascii_lowercase();
-    lower.contains("unauthoriz")
-        || lower.contains("unauthoris")
-        || lower.contains("permission")
-        || lower.contains("policy")
-        || lower.contains("not allowed")
+    ["unauthoriz", "unauthoris", "permission", "policy", "not allowed"].iter().any(|k| lower.contains(k))
+}
+
+fn take_msg(v: &Value, primary: &str, secondary: &str, fallback: &str) -> String {
+    v.get(primary).or_else(|| v.get(secondary)).and_then(Value::as_str).unwrap_or(fallback).chars().take(120).collect()
 }
 
 /// Decodes a single Phoenix v1 JSON text frame for `expected_topic`.
@@ -215,56 +183,28 @@ pub fn decode_frame(raw: &str, expected_topic: &str) -> Option<InboundFrame> {
     let event = event.to_owned();
     let payload = obj.remove("payload").unwrap_or(Value::Null);
     match event.as_str() {
-        "phx_reply" => {
-            let status = payload.get("status").and_then(|s| s.as_str()).unwrap_or("");
-            let is_join_reply = obj.get("ref").is_some() && obj.get("ref") == obj.get("join_ref");
-            if is_join_reply {
-                if status == "ok" {
-                    return Some(InboundFrame::Joined);
-                }
-                let reason = payload
-                    .get("response")
-                    .and_then(|r| r.get("reason").or_else(|| r.get("message")))
-                    .and_then(|s| s.as_str())
-                    .unwrap_or("Channel join rejected");
-                return Some(InboundFrame::JoinError {
-                    setup: is_setup_error(reason),
-                    message: reason.chars().take(120).collect(),
-                });
+        "phx_reply" if obj.get("ref").is_some() && obj.get("ref") == obj.get("join_ref") => {
+            if payload.get("status").and_then(Value::as_str) == Some("ok") {
+                Some(InboundFrame::Joined)
+            } else {
+                let resp = payload.get("response").unwrap_or(&Value::Null);
+                let message = take_msg(resp, "reason", "message", "Channel join rejected");
+                Some(InboundFrame::JoinError { setup: is_setup_error(&message), message })
             }
-            Some(InboundFrame::Ignored)
         }
-        "phx_close" => {
-            let msg = payload
-                .get("message")
-                .or_else(|| payload.get("reason"))
-                .and_then(|s| s.as_str())
-                .unwrap_or("")
-                .chars()
-                .take(120)
-                .collect();
-            Some(InboundFrame::Closed { message: msg })
-        }
+        "phx_close" => Some(InboundFrame::Closed { message: take_msg(&payload, "message", "reason", "") }),
         "phx_error" => {
-            let msg = payload
-                .get("message")
-                .or_else(|| payload.get("reason"))
-                .and_then(|s| s.as_str())
-                .unwrap_or("Realtime channel error");
-            Some(InboundFrame::JoinError { setup: is_setup_error(msg), message: msg.chars().take(120).collect() })
+            let message = take_msg(&payload, "message", "reason", "Realtime channel error");
+            Some(InboundFrame::JoinError { setup: is_setup_error(&message), message })
         }
-        "system" => {
-            if payload.get("status").and_then(|s| s.as_str()) == Some("error") {
-                let msg = payload.get("message").and_then(|s| s.as_str()).unwrap_or("").chars().take(120).collect();
-                return Some(InboundFrame::SystemError(msg));
-            }
-            Some(InboundFrame::Ignored)
+        "system" if payload.get("status").and_then(Value::as_str) == Some("error") => {
+            Some(InboundFrame::SystemError(take_msg(&payload, "message", "message", "")))
         }
         "broadcast" => {
             let Value::Object(mut p) = payload else {
                 return Some(InboundFrame::Ignored);
             };
-            if p.get("event").and_then(|s| s.as_str()) == Some("m") {
+            if p.get("event").and_then(Value::as_str) == Some("m") {
                 let inner = p.remove("payload")?;
                 return Some(InboundFrame::Broadcast(inner));
             }
@@ -326,17 +266,12 @@ impl PresenceTracker {
 
     pub fn apply_diff(&mut self, joins: &Map<String, Value>, leaves: &Map<String, Value>) -> Vec<PartyPresence> {
         for (k, v) in leaves {
-            let leave_refs: Vec<&str> = extract_metas_ref(v)
-                .iter()
-                .filter_map(|m| meta_ref(m))
-                .collect();
+            let leave_refs: Vec<&str> = extract_metas_ref(v).iter().filter_map(meta_ref).collect();
             if let Some(existing) = self.state.get_mut(k) {
                 if leave_refs.is_empty() {
                     existing.clear();
                 } else {
-                    existing.retain(|m| {
-                        m.phx_ref.as_deref().is_none_or(|rf| !leave_refs.contains(&rf))
-                    });
+                    existing.retain(|m| m.phx_ref.as_deref().is_none_or(|rf| !leave_refs.contains(&rf)));
                 }
                 if existing.is_empty() {
                     self.state.remove(k);
@@ -387,13 +322,7 @@ fn parse_tracked_meta(v: &Value, key: &str) -> TrackedMeta {
 }
 
 fn extract_metas_ref(v: &Value) -> &[Value] {
-    if let Some(arr) = v.as_array() {
-        return arr.as_slice();
-    }
-    if let Some(arr) = v.as_object().and_then(|o| o.get("metas")?.as_array()) {
-        return arr.as_slice();
-    }
-    &[]
+    v.as_array().or_else(|| v.as_object().and_then(|o| o.get("metas")?.as_array())).map_or(&[], Vec::as_slice)
 }
 
 #[cfg(test)]
@@ -408,8 +337,7 @@ mod tests {
         assert_eq!(ws, "wss://demo.example.com/realtime/v1/websocket?apikey=anon_tok&vsn=1.0.0");
 
         let topic = party_topic("ABCDEF");
-        let join = encode_join(&topic, "jwt_tok", "member-1", 1);
-        let parsed: Value = serde_json::from_str(&join).unwrap();
+        let parsed: Value = serde_json::from_str(&encode_join(&topic, "jwt_tok", "member-1", 1)).unwrap();
         assert_eq!(parsed["topic"], "realtime:party:ABCDEF");
         assert_eq!(parsed["event"], "phx_join");
         assert_eq!(parsed["payload"]["config"]["private"], true);
@@ -417,25 +345,19 @@ mod tests {
         assert_eq!(parsed["payload"]["config"]["presence"]["key"], "member-1");
 
         let reply = json!({
-            "topic": topic,
-            "event": "phx_reply",
-            "payload": { "status": "ok", "response": {} },
-            "ref": "1",
-            "join_ref": "1"
+            "topic": topic, "event": "phx_reply", "payload": { "status": "ok", "response": {} },
+            "ref": "1", "join_ref": "1"
         })
         .to_string();
         assert_eq!(decode_frame(&reply, &topic), Some(InboundFrame::Joined));
 
         let mut tracker = PresenceTracker::default();
-        let joins = json!({
-            "m1": { "metas": [{ "id": "m1", "name": "Ash", "avatar": "amber", "joinedAt": 10, "waiting": false, "seq": 1, "phx_ref": "r1" }] }
-        });
+        let joins = json!({ "m1": { "metas": [{ "id": "m1", "name": "Ash", "avatar": "amber", "joinedAt": 10, "waiting": false, "seq": 1, "phx_ref": "r1" }] } });
         let ms = tracker.apply_diff(joins.as_object().unwrap(), &Map::new());
         assert_eq!(ms.len(), 1);
         assert_eq!(ms[0].id, "m1");
 
         let leaves = json!({ "m1": { "metas": [{ "phx_ref": "r1" }] } });
-        let ms2 = tracker.apply_diff(&Map::new(), leaves.as_object().unwrap());
-        assert!(ms2.is_empty());
+        assert!(tracker.apply_diff(&Map::new(), leaves.as_object().unwrap()).is_empty());
     }
 }

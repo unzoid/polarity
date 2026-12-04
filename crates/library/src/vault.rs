@@ -67,11 +67,7 @@ impl Secrets {
         if let Some(addons) = file.get("addons").and_then(Value::as_array) {
             let mut seen: HashMap<&str, usize> = HashMap::with_capacity(addons.len());
             for addon in addons {
-                let id = addon
-                    .get("manifest")
-                    .and_then(|m| m.get("id"))
-                    .and_then(Value::as_str)
-                    .unwrap_or("");
+                let id = addon.get("manifest").and_then(|m| m.get("id")).and_then(Value::as_str).unwrap_or("");
                 let n = seen.entry(id).or_default();
                 let idx = *n;
                 *n += 1;
@@ -139,11 +135,7 @@ fn matches_file(last: &Secrets, file: &Value, public_addons: &[&str]) -> bool {
         let mut seen: HashMap<&str, usize> = HashMap::with_capacity(addons.len());
         let mut slot_buf = String::with_capacity(64);
         for addon in addons {
-            let id = addon
-                .get("manifest")
-                .and_then(|m| m.get("id"))
-                .and_then(Value::as_str)
-                .unwrap_or("");
+            let id = addon.get("manifest").and_then(|m| m.get("id")).and_then(Value::as_str).unwrap_or("");
             let n = seen.entry(id).or_default();
             let idx = *n;
             *n += 1;
@@ -255,18 +247,11 @@ impl<S: SecretStore> Vault<S> {
         match read(&keys) {
             Ok(stored) => {
                 let stored = stored.unwrap_or_default();
-                let mut missing = Secrets::default();
-                for (field, key) in &stored.keys {
-                    if !in_file.keys.contains_key(field) {
-                        missing.keys.insert(field.clone(), key.clone());
-                    }
-                }
-                for (slot, url) in &stored.addons {
-                    if !in_file.addons.contains_key(slot) {
-                        missing.addons.insert(slot.clone(), url.clone());
-                    }
-                }
-                // Secrets the file still holds aren't in the keychain yet: the next save writes them.
+                let diff = |src: &BTreeMap<String, String>, have: &BTreeMap<String, String>| {
+                    src.iter().filter(|(k, _)| !have.contains_key(*k)).map(|(k, v)| (k.clone(), v.clone())).collect()
+                };
+                let missing =
+                    Secrets { keys: diff(&stored.keys, &in_file.keys), addons: diff(&stored.addons, &in_file.addons) };
                 let last = in_file.is_empty().then_some(stored);
                 (Vault { keys, place: Place::Keychain, last, public_addons }, missing)
             }
@@ -358,10 +343,8 @@ mod tests {
     use super::*;
     use serde_json::json;
     use std::cell::{Cell, RefCell};
-    use std::collections::BTreeMap;
     use std::rc::Rc;
 
-    /// A keychain in memory, shared with the test, that can be told to be missing or to refuse.
     #[derive(Clone, Default)]
     struct Memory {
         entries: Rc<RefCell<BTreeMap<String, Vec<u8>>>>,
@@ -415,166 +398,136 @@ mod tests {
     const LINK: &str = "https://addon.example.com/TOKEN/manifest.json";
 
     #[test]
-    fn secrets_move_out_of_the_file_into_the_keychain() {
+    fn vault_roundtrip_precedence_slots_and_empty_cleanup() {
+        // Move secrets to keychain and strip file.
         let mem = Memory::default();
         let mut f =
             file(Some("KEY"), &[("org.example.a", LINK), ("org.example.b", "https://b.example.org/manifest.json")]);
         let (mut vault, fill) = open(&mem, &f);
-        assert!(fill.is_empty());
-        assert_eq!(vault.place(), Place::File);
+        assert!(fill.is_empty() && vault.place() == Place::File);
         vault.take(&mut f).unwrap();
-        assert_eq!(vault.place(), Place::Keychain);
-        assert_eq!(f["settings"]["tmdbKey"], Value::Null);
-        assert_eq!(f["settings"]["language"], "en-US");
-        assert_eq!(f["addons"][0]["manifestUrl"], "");
-        assert_eq!(f["addons"][1]["manifest"]["id"], "org.example.b");
-        assert_eq!(f[FLAG], true);
+        assert_eq!(
+            (
+                vault.place(),
+                &f["settings"]["tmdbKey"],
+                &f["settings"]["language"],
+                &f["addons"][0]["manifestUrl"],
+                &f["addons"][1]["manifest"]["id"],
+                &f[FLAG]
+            ),
+            (Place::Keychain, &Value::Null, &json!("en-US"), &json!(""), &json!("org.example.b"), &json!(true))
+        );
         assert!(!f.to_string().contains("KEY") && !f.to_string().contains("example.com"));
         let stored = mem.vault().unwrap();
-        assert_eq!(stored.key("tmdbKey"), Some("KEY"));
-        assert_eq!(stored.addon("org.example.a#0"), Some(LINK));
-    }
+        assert_eq!((stored.key("tmdbKey"), stored.addon("org.example.a#0")), (Some("KEY"), Some(LINK)));
 
-    #[test]
-    fn the_next_start_fills_them_back_in() {
-        let mem = Memory::default();
-        let mut f = file(Some("KEY"), &[("org.example.a", LINK)]);
-        open(&mem, &f).0.take(&mut f).unwrap();
+        // Next start fills back in and skips redundant keychain writes.
         let (mut vault, fill) = open(&mem, &f);
-        assert_eq!(vault.place(), Place::Keychain);
-        assert_eq!(fill.key("tmdbKey"), Some("KEY"));
-        assert_eq!(fill.addon("org.example.a#0"), Some(LINK));
-        // Filled in and saved again unchanged: the keychain isn't written again.
-        let mut again = file(Some("KEY"), &[("org.example.a", LINK)]);
+        assert_eq!(
+            (vault.place(), fill.key("tmdbKey"), fill.addon("org.example.a#0")),
+            (Place::Keychain, Some("KEY"), Some(LINK))
+        );
+        let mut again =
+            file(Some("KEY"), &[("org.example.a", LINK), ("org.example.b", "https://b.example.org/manifest.json")]);
         let calls = mem.calls.get();
         vault.take(&mut again).unwrap();
-        assert_eq!(mem.calls.get(), calls);
-        assert_eq!(again, f);
-    }
+        assert_eq!((mem.calls.get(), &again), (calls, &f));
 
-    #[test]
-    fn a_secret_in_the_file_wins_over_the_keychains() {
-        let mem = Memory::default();
-        let mut f = file(Some("OLD"), &[("org.example.a", LINK)]);
-        open(&mem, &f).0.take(&mut f).unwrap();
-        // An older build, or a run whose keychain refused, wrote a new key into the file.
+        // Secret in file wins over keychain and updates keychain on next save.
         f["settings"]["tmdbKey"] = json!("NEW");
         let (mut vault, fill) = open(&mem, &f);
-        assert_eq!(fill.key("tmdbKey"), None);
-        assert_eq!(fill.addon("org.example.a#0"), Some(LINK));
+        assert_eq!((fill.key("tmdbKey"), fill.addon("org.example.a#0")), (None, Some(LINK)));
         let mut saved = file(Some("NEW"), &[("org.example.a", LINK)]);
         vault.take(&mut saved).unwrap();
         assert_eq!(mem.vault().unwrap().key("tmdbKey"), Some("NEW"));
+
+        // Removing all secrets deletes keychain entry.
+        vault.take(&mut file(None, &[])).unwrap();
+        assert!(mem.entries.borrow().is_empty());
+
+        // Duplicate add-on ids get distinct slots.
+        assert_eq!(slots(["a", "b", "a", "a"]), ["a#0", "b#0", "a#1", "a#2"]);
+        let dup = file(None, &[("a", "https://one.example.com/"), ("a", "https://two.example.com/")]);
+        assert_eq!(Secrets::of(&dup).addon("a#1"), Some("https://two.example.com/"));
     }
 
     #[test]
-    fn without_a_keychain_they_stay_in_the_file_and_it_is_asked_once() {
+    fn vault_handles_missing_unreadable_refused_and_public_addons() {
+        // Nothing to keep never touches keychain.
         let mem = Memory::default();
+        let mut f = file(None, &[]);
+        open(&mem, &f).0.take(&mut f).unwrap();
+        assert_eq!((mem.calls.get(), &f[FLAG]), (0, &json!(false)));
+
+        // Missing keychain keeps secrets in file and asks only once.
         mem.broken.set(Some(true));
         let mut f = file(Some("KEY"), &[]);
         let (mut vault, _) = open(&mem, &f);
-        assert!(vault.take(&mut f).is_err());
-        assert_eq!(vault.place(), Place::File);
-        assert_eq!(f["settings"]["tmdbKey"], "KEY");
-        assert_eq!(f[FLAG], false);
+        assert!(
+            vault.take(&mut f).is_err()
+                && vault.place() == Place::File
+                && f["settings"]["tmdbKey"] == "KEY"
+                && f[FLAG] == false
+        );
         let calls = mem.calls.get();
         let mut again = file(Some("KEY"), &[]);
         vault.take(&mut again).unwrap();
-        assert_eq!(mem.calls.get(), calls);
-        assert_eq!(again["settings"]["tmdbKey"], "KEY");
-    }
+        assert_eq!((mem.calls.get(), &again["settings"]["tmdbKey"]), (calls, &json!("KEY")));
 
-    #[test]
-    fn nothing_to_keep_never_touches_the_keychain() {
-        let mem = Memory::default();
-        let mut f = file(None, &[]);
-        let (mut vault, _) = open(&mem, &f);
-        vault.take(&mut f).unwrap();
-        assert_eq!(mem.calls.get(), 0);
-        assert_eq!(f[FLAG], false);
-    }
-
-    #[test]
-    fn an_unreadable_keychain_is_never_written_over() {
+        // Unreadable keychain is never overwritten; next start merges file + keychain.
         let mem = Memory::default();
         let mut f = file(Some("KEY"), &[("org.example.a", LINK)]);
         open(&mem, &f).0.take(&mut f).unwrap();
         mem.broken.set(Some(false));
         let (mut vault, fill) = open(&mem, &f);
-        assert_eq!(vault.place(), Place::Unreadable);
-        assert!(fill.is_empty());
-        // A key entered meanwhile stays in the file, which still points at the keychain.
+        assert!(vault.place() == Place::Unreadable && fill.is_empty());
         let mut saved = file(Some("OTHER"), &[("org.example.a", "")]);
         mem.broken.set(None);
         let calls = mem.calls.get();
         vault.take(&mut saved).unwrap();
-        assert_eq!(mem.calls.get(), calls);
-        assert_eq!(saved["settings"]["tmdbKey"], "OTHER");
-        assert_eq!(saved[FLAG], true);
-        // The next start: the file's key wins, the keychain fills the link.
+        assert_eq!(
+            (mem.calls.get(), &saved["settings"]["tmdbKey"], &saved[FLAG]),
+            (calls, &json!("OTHER"), &json!(true))
+        );
         let (_, fill) = open(&mem, &saved);
-        assert_eq!(fill.key("tmdbKey"), None);
-        assert_eq!(fill.addon("org.example.a#0"), Some(LINK));
-    }
+        assert_eq!((fill.key("tmdbKey"), fill.addon("org.example.a#0")), (None, Some(LINK)));
 
-    #[test]
-    fn a_refused_write_leaves_them_in_the_file_and_unflags_it() {
+        // Refused write unflags file so older keychain secret is ignored next start.
         let mem = Memory::default();
         let mut f = file(Some("KEY"), &[]);
         let (mut vault, _) = open(&mem, &f);
         vault.take(&mut f).unwrap();
         mem.broken.set(Some(false));
         let mut changed = file(Some("NEWER"), &[]);
-        assert!(vault.take(&mut changed).is_err());
-        assert_eq!(changed["settings"]["tmdbKey"], "NEWER");
-        assert_eq!(changed[FLAG], false);
-        // Unflagged, the keychain's older key is ignored at the next start.
+        assert!(
+            vault.take(&mut changed).is_err() && changed["settings"]["tmdbKey"] == "NEWER" && changed[FLAG] == false
+        );
         mem.broken.set(None);
-        let (_, fill) = open(&mem, &changed);
-        assert!(fill.is_empty());
-    }
+        assert!(open(&mem, &changed).1.is_empty());
 
-    #[test]
-    fn removing_every_secret_empties_the_keychain() {
-        let mem = Memory::default();
-        let mut f = file(Some("KEY"), &[]);
-        let (mut vault, _) = open(&mem, &f);
-        vault.take(&mut f).unwrap();
-        let mut none = file(None, &[]);
-        vault.take(&mut none).unwrap();
-        assert!(mem.entries.borrow().is_empty());
-    }
-
-    #[test]
-    fn add_ons_with_the_same_id_get_their_own_slots() {
-        assert_eq!(slots(["a", "b", "a", "a"]), ["a#0", "b#0", "a#1", "a#2"]);
-        let f = file(None, &[("a", "https://one.example.com/"), ("a", "https://two.example.com/")]);
-        let s = Secrets::of(&f);
-        assert_eq!(s.addon("a#1"), Some("https://two.example.com/"));
-    }
-
-    #[test]
-    fn bundled_public_addons_never_touch_the_keychain_and_stay_in_the_file() {
+        // Bundled public add-ons stay in file and don't trigger keychain writes.
         const PUBLIC: &[&str] = &["https://public.example.org/manifest.json"];
         let mem = Memory::default();
         let mut f = file(None, &[("org.example.sub", PUBLIC[0])]);
         let (mut vault, _) = Vault::open_with_public(Chunked::new(mem.clone(), 1 << 20), &f, PUBLIC);
         vault.take(&mut f).unwrap();
-        assert_eq!(mem.calls.get(), 0);
-        assert_eq!(f[FLAG], false);
-        assert_eq!(f["addons"][0]["manifestUrl"], PUBLIC[0]);
-
-        // Adding a real user secret moves only the secret into the keychain; the public add-on stays readable in the file.
+        assert_eq!((mem.calls.get(), &f[FLAG], &f["addons"][0]["manifestUrl"]), (0, &json!(false), &json!(PUBLIC[0])));
         let mut with_key = file(Some("KEY"), &[("org.example.sub", PUBLIC[0]), ("org.example.user", LINK)]);
         vault.take(&mut with_key).unwrap();
-        assert_eq!(with_key[FLAG], true);
-        assert_eq!(with_key["settings"]["tmdbKey"], Value::Null);
-        assert_eq!(with_key["addons"][0]["manifestUrl"], PUBLIC[0]);
-        assert_eq!(with_key["addons"][1]["manifestUrl"], "");
+        assert_eq!(
+            (
+                &with_key[FLAG],
+                &with_key["settings"]["tmdbKey"],
+                &with_key["addons"][0]["manifestUrl"],
+                &with_key["addons"][1]["manifestUrl"]
+            ),
+            (&json!(true), &Value::Null, &json!(PUBLIC[0]), &json!(""))
+        );
         let stored = mem.vault().unwrap();
-        assert_eq!(stored.key("tmdbKey"), Some("KEY"));
-        assert_eq!(stored.addon("org.example.sub#0"), None);
-        assert_eq!(stored.addon("org.example.user#0"), Some(LINK));
+        assert_eq!(
+            (stored.key("tmdbKey"), stored.addon("org.example.sub#0"), stored.addon("org.example.user#0")),
+            (Some("KEY"), None, Some(LINK))
+        );
     }
 
     #[test]

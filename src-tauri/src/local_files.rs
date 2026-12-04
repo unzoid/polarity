@@ -9,7 +9,7 @@ use std::cmp::Ordering;
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::Duration;
 
 use polar_library::saver::Saver;
 use serde::{Deserialize, Serialize};
@@ -17,6 +17,7 @@ use tauri::{AppHandle, Emitter, Manager, State};
 
 use crate::commands::CmdError;
 use crate::locks::Locked;
+use crate::store::now as now_ms;
 
 /// What a video file can end in. Anything else dropped on the window is left out.
 pub const VIDEO_EXTENSIONS: &[&str] =
@@ -192,10 +193,6 @@ pub fn natural_cmp(a: &str, b: &str) -> Ordering {
     (ba.len() - ia).cmp(&(bb.len() - ib))
 }
 
-fn now_ms() -> u64 {
-    SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0)
-}
-
 /// The system's file dialog; the videos picked (none when it's cancelled).
 #[tauri::command]
 pub async fn local_pick(app: AppHandle, files: State<'_, Arc<LocalFiles>>) -> Result<Vec<LocalFile>, CmdError> {
@@ -272,11 +269,7 @@ pub async fn local_seen(
         return Err(CmdError::Unsupported("Only files you opened can be played.".into()));
     }
     let needs_meta = !files.recent.locked().iter().any(|r| r.path == path);
-    let size = if needs_meta {
-        tokio::fs::metadata(&path).await.map(|m| m.len()).unwrap_or(0)
-    } else {
-        0
-    };
+    let size = if needs_meta { tokio::fs::metadata(&path).await.map(|m| m.len()).unwrap_or(0) } else { 0 };
     {
         let mut recent = files.recent.locked();
         let at = recent.iter().position(|r| r.path == path);

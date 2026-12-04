@@ -14,12 +14,13 @@ export function AnimatedSwap({
   activeKey,
   dir = 1,
   slide = 16,
+  instant = false,
+  frameClass = "dk-swap-frame",
+  innerClass: _innerClass = "dk-swap-inner",
+  panelClass = "dk-swap-panel",
   children,
 }: {
-  activeKey: string | number;
-  dir?: number;
-  slide?: number;
-  children: ReactNode;
+  activeKey: string | number; dir?: number; slide?: number; instant?: boolean; frameClass?: string; innerClass?: string; panelClass?: string; children: ReactNode;
 }) {
   const panelRef = useRef<HTMLDivElement>(null);
   const prevKey = useRef(activeKey);
@@ -27,8 +28,9 @@ export function AnimatedSwap({
   useLayoutEffect(() => {
     if (prevKey.current === activeKey) return;
     prevKey.current = activeKey;
+    if (instant) return;
     const el = panelRef.current;
-    if (!el) return;
+    if (!el || typeof el.animate !== "function") return;
     if (prefersReducedMotion()) {
       el.animate([{ opacity: 0 }, { opacity: 1 }], { duration: 120, easing: "ease-out" });
       return;
@@ -41,11 +43,11 @@ export function AnimatedSwap({
       ],
       { duration: 180, easing: SWAP_EASE },
     );
-  }, [activeKey, dir, slide]);
+  }, [activeKey, dir, slide, instant]);
 
   return (
-    <div className="dk-swap-frame">
-      <div ref={panelRef} className="dk-swap-panel">
+    <div className={frameClass}>
+      <div ref={panelRef} className={panelClass}>
         {children}
       </div>
     </div>
@@ -56,24 +58,17 @@ export function AnimatedSwap({
 export function filterEpisodes<T extends Video>(episodes: readonly T[], rawQuery: string, numberOf?: (v: T) => number): T[] {
   const q = rawQuery.trim().toLowerCase();
   if (!q) return episodes as T[];
-
-  // Extract explicit episode number patterns: "42", "#42", "ep 42", "ep.42", "e42", "s2e42", "s2 e42"
-  const seMatch = q.match(/^s(\d+)\s*e(\d+)$/i);
-  const numMatch = !seMatch ? q.match(/^(?:ep\.?\s*|episode\s*|e|#)?(\d+)$/i) : null;
-  const targetSeason = seMatch ? Number(seMatch[1]) : undefined;
-  const targetNum = seMatch ? Number(seMatch[2]) : numMatch ? Number(numMatch[1]) : undefined;
-
+  const se = q.match(/^s(\d+)\s*e(\d+)$/i);
+  const numMatch = !se ? q.match(/^(?:ep\.?\s*|episode\s*|e|#)?(\d+)$/i) : null;
+  const targetSeason = se ? Number(se[1]) : undefined;
+  const targetNum = se ? Number(se[2]) : numMatch ? Number(numMatch[1]) : undefined;
   return episodes.filter((v) => {
     const num = numberOf ? numberOf(v) : v.episode;
     if (targetNum !== undefined) {
       if (targetSeason !== undefined && v.season !== targetSeason) return false;
       if (num === targetNum || v.episode === targetNum || String(num).startsWith(String(targetNum))) return true;
     }
-    const title = v.title?.toLowerCase() ?? "";
-    if (title.includes(q)) return true;
-    const overview = v.overview?.toLowerCase() ?? "";
-    if (overview.includes(q)) return true;
-    return false;
+    return (v.title?.toLowerCase().includes(q) ?? false) || (v.overview?.toLowerCase().includes(q) ?? false);
   });
 }
 
@@ -103,7 +98,6 @@ export const EpisodeSearch = memo(function EpisodeSearch({
     onChange("");
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [resetKey]);
-
   useEffect(() => {
     if (!open) return;
     const id = requestAnimationFrame(() => inputRef.current?.focus());
@@ -111,64 +105,27 @@ export const EpisodeSearch = memo(function EpisodeSearch({
   }, [open]);
 
   const expanded = open || value.length > 0;
-
   return (
     <div ref={wrapRef} className="dk-eps-search" data-open={expanded || undefined}>
       <Tip content="Search episodes" side="top" disabled={expanded}>
-        <button
-          type="button"
-          className="dk-eps-search-btn"
-          aria-label={expanded ? "Focus episode search" : "Search episodes"}
-          aria-expanded={expanded}
-          onClick={() => {
-            setOpen(true);
-            inputRef.current?.focus();
-          }}
-        >
+        <button type="button" className="dk-eps-search-btn" aria-label={expanded ? "Focus episode search" : "Search episodes"} aria-expanded={expanded} onClick={() => { setOpen(true); inputRef.current?.focus(); }}>
           <IconSearch size={15} stroke={2.1} />
         </button>
       </Tip>
       <input
-        ref={inputRef}
-        type="search"
-        className="dk-eps-search-input"
-        aria-label="Search episodes"
-        placeholder="Episode # or title"
-        autoComplete="off"
-        spellCheck={false}
-        tabIndex={expanded ? 0 : -1}
-        value={value}
-        onChange={(e) => onChange(e.target.value)}
-        onBlur={(e) => {
-          if (!value && !wrapRef.current?.contains(e.relatedTarget as Node | null)) setOpen(false);
-        }}
+        ref={inputRef} type="search" className="dk-eps-search-input" aria-label="Search episodes" placeholder="Episode # or title"
+        autoComplete="off" spellCheck={false} tabIndex={expanded ? 0 : -1} value={value} onChange={(e) => onChange(e.target.value)}
+        onBlur={(e) => { if (!value && !wrapRef.current?.contains(e.relatedTarget as Node | null)) setOpen(false); }}
         onKeyDown={(e) => {
-          if (e.key === "Escape") {
-            e.preventDefault();
-            e.stopPropagation();
-            if (value) onChange("");
-            else {
-              setOpen(false);
-              inputRef.current?.blur();
-            }
-          }
+          if (e.key !== "Escape") return;
+          e.preventDefault(); e.stopPropagation();
+          if (value) onChange(""); else { setOpen(false); inputRef.current?.blur(); }
         }}
       />
       {value && (
         <Tip content="Clear search" shortcut="Esc" side="top">
-          <button
-            type="button"
-            className="dk-eps-search-clear"
-            aria-label="Clear episode search"
-            onPointerDown={(e) => e.preventDefault()}
-            onClick={() => {
-              onChange("");
-              inputRef.current?.focus();
-            }}
-          >
-            <svg width="11" height="11" viewBox="0 0 12 12" aria-hidden>
-              <path d="M2.5 2.5l7 7M9.5 2.5l-7 7" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" />
-            </svg>
+          <button type="button" className="dk-eps-search-clear" aria-label="Clear episode search" onPointerDown={(e) => e.preventDefault()} onClick={() => { onChange(""); inputRef.current?.focus(); }}>
+            <svg width="11" height="11" viewBox="0 0 12 12" aria-hidden><path d="M2.5 2.5l7 7M9.5 2.5l-7 7" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" /></svg>
           </button>
         </Tip>
       )}

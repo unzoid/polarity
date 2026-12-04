@@ -36,7 +36,6 @@ export const DeskRatingsOverlay = memo(function DeskRatingsOverlay({
   }, [onClose, onOpen]);
 
   if (!everOpen) return null;
-
   return (
     <Dialog open={open} onOpenChange={handleOpenChange}>
       <DialogBackdrop className="dk-ratings-backdrop" />
@@ -48,9 +47,7 @@ export const DeskRatingsOverlay = memo(function DeskRatingsOverlay({
         <div className="dk-ratings-body">
           <EpisodeRatingsViews grid={grid} onOpen={handleSelect} />
         </div>
-        <DialogClose className="dk-list-close dk-ratings-close" aria-label="Close">
-          <IconClose size={28} stroke={2} />
-        </DialogClose>
+        <DialogClose className="dk-list-close dk-ratings-close" aria-label="Close"><IconClose size={28} stroke={2} /></DialogClose>
       </DialogContent>
     </Dialog>
   );

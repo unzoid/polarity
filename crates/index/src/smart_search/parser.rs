@@ -10,7 +10,7 @@
 use std::collections::HashSet;
 
 use super::text::fold_latin_to_ascii;
-use super::{CANONICAL_GENRES, SmartSignal, TONE_AXES};
+use super::{SmartSignal, CANONICAL_GENRES, TONE_AXES};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MediaConstraint {
@@ -70,9 +70,11 @@ fn genre_bit(name: &str) -> u32 {
     CANONICAL_GENRES.iter().position(|&g| g == name).map_or(0, |i| 1u32 << i)
 }
 
+type MultiwordToneCue = (&'static str, &'static str, &'static str, &'static [&'static str], &'static [&'static str]);
+
 /// Multi-word tone & idiom phrases matched BEFORE single-word lookup (covers all 64 axes!).
 /// Returns `(signal_id_suffix, label, boost_axes, soft_anti_axes)`.
-fn multiword_tone_cues() -> &'static [(&'static str, &'static str, &'static str, &'static [&'static str], &'static [&'static str])] {
+fn multiword_tone_cues() -> &'static [MultiwordToneCue] {
     &[
         ("feel good", "feel_good", "Feel-good", &["comforting", "heartwarming", "crowd_pleaser"], &["bleak", "scary"]),
         ("mind bending", "mind_bending", "Mind-bending", &["mind_bending", "psychological", "cerebral"], &[]),
@@ -92,7 +94,13 @@ fn multiword_tone_cues() -> &'static [(&'static str, &'static str, &'static str,
         ("political intrigue", "political_intrigue", "Political intrigue", &["political_intrigue"], &[]),
         ("eat the rich", "eat_the_rich", "Eat the rich", &["eat_the_rich", "satirical"], &[]),
         ("class satire", "eat_the_rich", "Eat the rich", &["eat_the_rich", "satirical"], &[]),
-        ("unreliable narrator", "unreliable_narrator", "Unreliable narrator", &["unreliable_narrator", "psychological", "mind_bending"], &[]),
+        (
+            "unreliable narrator",
+            "unreliable_narrator",
+            "Unreliable narrator",
+            &["unreliable_narrator", "psychological", "mind_bending"],
+            &[],
+        ),
         ("plot twist", "mind_bending", "Plot twist", &["mind_bending", "unreliable_narrator", "mystery_puzzle"], &[]),
         ("twist ending", "mind_bending", "Plot twist", &["mind_bending", "unreliable_narrator"], &[]),
         ("slice of life", "slice_of_life", "Slice of life", &["slice_of_life", "cozy"], &["intense_action", "gory"]),
@@ -115,7 +123,13 @@ fn multiword_tone_cues() -> &'static [(&'static str, &'static str, &'static str,
         ("mob boss", "crime_syndicate", "Crime syndicate", &["crime_syndicate"], &[]),
         ("female led", "female_led", "Female-led", &["female_led"], &[]),
         ("strong female", "female_led", "Female-led", &["female_led"], &[]),
-        ("family friendly", "family_friendly", "Family friendly", &["family_friendly", "comforting"], &["gory", "scary", "violent"]),
+        (
+            "family friendly",
+            "family_friendly",
+            "Family friendly",
+            &["family_friendly", "comforting"],
+            &["gory", "scary", "violent"],
+        ),
         ("crowd pleaser", "crowd_pleaser", "Crowd-pleaser", &["crowd_pleaser"], &["bleak"]),
         ("historical war", "historical_war", "Historical war", &["historical_war"], &[]),
         ("world war", "historical_war", "Historical war", &["historical_war"], &[]),
@@ -130,29 +144,63 @@ fn multiword_tone_cues() -> &'static [(&'static str, &'static str, &'static str,
 }
 
 /// Single-word tone cues covering every remaining axis in `TONE_AXES` (0..63).
-pub fn single_tone_cue(word: &str) -> Option<(&'static str, &'static str, &'static [&'static str], &'static [&'static str])> {
+pub fn single_tone_cue(
+    word: &str,
+) -> Option<(&'static str, &'static str, &'static [&'static str], &'static [&'static str])> {
     Some(match word {
-        "comforting" | "comfort" | "warmer" => ("comforting", "Comforting", &["comforting", "cozy", "heartwarming"], &["scary", "gory", "bleak"]),
-        "cozy" | "cosy" | "cozier" => ("cozy", "Cozy", &["cozy", "comforting", "heartwarming"], &["scary", "gory", "violent"]),
-        "heartwarming" | "uplifting" | "happier" | "wholesomer" => ("heartwarming", "Heartwarming", &["heartwarming", "comforting", "happy_ending"], &["bleak", "gory"]),
-        "wholesome" => ("wholesome", "Wholesome", &["comforting", "family_friendly", "heartwarming"], &["gory", "dark", "scary"]),
-        "feel-good" | "feelgood" => ("feel_good", "Feel-good", &["comforting", "heartwarming", "crowd_pleaser"], &["bleak", "scary"]),
-        "funny" | "funnier" | "hilarious" | "laugh" | "humorous" | "comedic" => ("funny", "Funny", &["funny"], &["bleak"]),
+        "comforting" | "comfort" | "warmer" => {
+            ("comforting", "Comforting", &["comforting", "cozy", "heartwarming"], &["scary", "gory", "bleak"])
+        }
+        "cozy" | "cosy" | "cozier" => {
+            ("cozy", "Cozy", &["cozy", "comforting", "heartwarming"], &["scary", "gory", "violent"])
+        }
+        "heartwarming" | "uplifting" | "happier" | "wholesomer" => {
+            ("heartwarming", "Heartwarming", &["heartwarming", "comforting", "happy_ending"], &["bleak", "gory"])
+        }
+        "wholesome" => {
+            ("wholesome", "Wholesome", &["comforting", "family_friendly", "heartwarming"], &["gory", "dark", "scary"])
+        }
+        "feel-good" | "feelgood" => {
+            ("feel_good", "Feel-good", &["comforting", "heartwarming", "crowd_pleaser"], &["bleak", "scary"])
+        }
+        "funny" | "funnier" | "hilarious" | "laugh" | "humorous" | "comedic" => {
+            ("funny", "Funny", &["funny"], &["bleak"])
+        }
         "fun" | "entertaining" => ("fun", "Fun", &["funny", "crowd_pleaser", "fast_paced"], &["bleak", "gory"]),
-        "lighthearted" | "lighter" | "breezy" | "chill" => ("lighthearted", "Lighthearted", &["comforting", "funny", "cozy"], &["dark", "bleak", "scary"]),
+        "lighthearted" | "lighter" | "breezy" | "chill" => {
+            ("lighthearted", "Lighthearted", &["comforting", "funny", "cozy"], &["dark", "bleak", "scary"])
+        }
         "dark" | "darker" | "brooding" => ("dark", "Dark", &["dark", "psychological"], &["cozy", "family_friendly"]),
-        "bleak" | "bleaker" | "grim" | "grimmer" | "hopeless" => ("bleak", "Bleak", &["bleak", "dark"], &["comforting", "cozy", "happy_ending"]),
-        "depressing" | "devastating" => ("depressing", "Depressing", &["bleak", "tearjerker"], &["comforting", "funny"]),
-        "scary" | "scarier" | "terrifying" | "creepy" | "creepier" | "spooky" | "chilling" => ("scary", "Scary", &["scary"], &["comforting", "cozy"]),
-        "gory" | "gorier" | "gore" | "bloody" | "bloodier" | "brutal" => ("gory", "Gory", &["gory", "violent"], &["family_friendly", "cozy"]),
-        "violent" | "violence" | "fighting" => ("violent", "Action-heavy", &["violent", "intense_action"], &["cozy", "family_friendly"]),
+        "bleak" | "bleaker" | "grim" | "grimmer" | "hopeless" => {
+            ("bleak", "Bleak", &["bleak", "dark"], &["comforting", "cozy", "happy_ending"])
+        }
+        "depressing" | "devastating" => {
+            ("depressing", "Depressing", &["bleak", "tearjerker"], &["comforting", "funny"])
+        }
+        "scary" | "scarier" | "terrifying" | "creepy" | "creepier" | "spooky" | "chilling" => {
+            ("scary", "Scary", &["scary"], &["comforting", "cozy"])
+        }
+        "gory" | "gorier" | "gore" | "bloody" | "bloodier" | "brutal" => {
+            ("gory", "Gory", &["gory", "violent"], &["family_friendly", "cozy"])
+        }
+        "violent" | "violence" | "fighting" => {
+            ("violent", "Action-heavy", &["violent", "intense_action"], &["cozy", "family_friendly"])
+        }
         "slow" | "slower" | "slow-burn" | "meditative" => ("slow_burn", "Slow burn", &["slow_burn"], &["fast_paced"]),
-        "fast" | "faster" | "fast-paced" | "kinetic" | "thrilling" => ("fast_paced", "Fast-paced", &["fast_paced"], &["slow_burn"]),
-        "mind-bending" | "mindbending" | "twisty" | "trippy" | "trippier" | "surreal" => ("mind_bending", "Mind-bending", &["mind_bending", "psychological"], &[]),
+        "fast" | "faster" | "fast-paced" | "kinetic" | "thrilling" => {
+            ("fast_paced", "Fast-paced", &["fast_paced"], &["slow_burn"])
+        }
+        "mind-bending" | "mindbending" | "twisty" | "trippy" | "trippier" | "surreal" => {
+            ("mind_bending", "Mind-bending", &["mind_bending", "psychological"], &[])
+        }
         "psychological" => ("psychological", "Psychological", &["psychological"], &[]),
         "romantic" => ("romantic", "Romantic", &["romantic"], &[]),
-        "family-friendly" | "kids" | "children" => ("family_friendly", "Family friendly", &["family_friendly"], &["gory", "scary", "violent"]),
-        "sad" | "sadder" | "tearjerker" | "cry" | "heartbreaking" => ("tearjerker", "Emotional", &["tearjerker", "melancholic"], &["funny"]),
+        "family-friendly" | "kids" | "children" => {
+            ("family_friendly", "Family friendly", &["family_friendly"], &["gory", "scary", "violent"])
+        }
+        "sad" | "sadder" | "tearjerker" | "cry" | "heartbreaking" => {
+            ("tearjerker", "Emotional", &["tearjerker", "melancholic"], &["funny"])
+        }
         "emotional" | "moving" | "touching" => ("emotional", "Emotional", &["tearjerker", "heartwarming"], &[]),
         "satirical" | "satire" | "ironic" => ("satirical", "Satirical", &["satirical"], &[]),
         "whodunit" | "whodunnit" | "detective" => ("whodunit", "Whodunit", &["whodunit", "mystery_puzzle"], &[]),
@@ -161,13 +209,19 @@ pub fn single_tone_cue(word: &str) -> Option<(&'static str, &'static str, &'stat
         "heist" | "heists" | "robbery" | "caper" => ("heist", "Heist", &["heist"], &[]),
         "revenge" | "vengeance" => ("revenge", "Revenge", &["revenge"], &[]),
         "underdog" => ("underdog", "Underdog", &["underdog"], &[]),
-        "politics" | "political" | "conspiracy" | "espionage" => ("political_intrigue", "Political", &["political_intrigue"], &[]),
+        "politics" | "political" | "conspiracy" | "espionage" => {
+            ("political_intrigue", "Political", &["political_intrigue"], &[])
+        }
         "cyberpunk" | "steampunk" => ("cyberpunk_steampunk", "Cyberpunk", &["cyberpunk_steampunk"], &[]),
         "christmas" | "holiday" | "xmas" => ("christmas_holiday", "Holiday", &["christmas_holiday"], &[]),
         "survival" | "apocalypse" | "post-apocalyptic" => ("survival", "Survival", &["survival"], &[]),
-        "absurdist" | "absurd" | "quirky" | "quirkier" | "weird" | "weirder" | "offbeat" => ("absurdist", "Absurdist", &["absurdist"], &[]),
+        "absurdist" | "absurd" | "quirky" | "quirkier" | "weird" | "weirder" | "offbeat" => {
+            ("absurdist", "Absurdist", &["absurdist"], &[])
+        }
         "bittersweet" | "poignant" => ("bittersweet", "Bittersweet", &["bittersweet", "melancholic"], &[]),
-        "cerebral" | "smart" | "smarter" | "intelligent" | "philosophical" => ("cerebral", "Cerebral", &["cerebral", "mind_bending"], &[]),
+        "cerebral" | "smart" | "smarter" | "intelligent" | "philosophical" => {
+            ("cerebral", "Cerebral", &["cerebral", "mind_bending"], &[])
+        }
         "isekai" => ("isekai", "Isekai", &["isekai"], &[]),
         "shonen" | "shounen" => ("shonen", "Shonen", &["shonen"], &[]),
         "seinen" => ("seinen", "Seinen", &["seinen"], &[]),
@@ -175,14 +229,24 @@ pub fn single_tone_cue(word: &str) -> Option<(&'static str, &'static str, &'stat
         "bingeable" | "binge" | "addictive" => ("bingeable", "Bingeable", &["bingeable"], &[]),
         "noir" => ("noir", "Noir", &["noir", "dark"], &["cozy"]),
         "supernatural" | "occult" | "paranormal" | "ghosts" => ("supernatural", "Supernatural", &["supernatural"], &[]),
-        "monsters" | "monster" | "kaiju" | "creatures" | "alien" | "aliens" | "zombies" => ("monsters_creatures", "Monsters", &["monsters_creatures"], &[]),
+        "monsters" | "monster" | "kaiju" | "creatures" | "alien" | "aliens" | "zombies" => {
+            ("monsters_creatures", "Monsters", &["monsters_creatures"], &[])
+        }
         "melancholic" | "melancholy" | "wistful" | "lonely" => ("melancholic", "Melancholic", &["melancholic"], &[]),
         "nostalgic" | "nostalgia" | "retro" => ("nostalgic", "Nostalgic", &["nostalgic"], &[]),
-        "campy" | "campier" | "camp" | "cheesy" | "cheesier" | "schlock" => ("campy", "Campy", &["campy"], &["gritty_realistic"]),
-        "gritty" | "grittier" | "realistic" | "grounded" | "raw" => ("gritty_realistic", "Gritty", &["gritty_realistic"], &["campy"]),
+        "campy" | "campier" | "camp" | "cheesy" | "cheesier" | "schlock" => {
+            ("campy", "Campy", &["campy"], &["gritty_realistic"])
+        }
+        "gritty" | "grittier" | "realistic" | "grounded" | "raw" => {
+            ("gritty_realistic", "Gritty", &["gritty_realistic"], &["campy"])
+        }
         "puzzle" | "riddle" | "labyrinthine" => ("mystery_puzzle", "Puzzle mystery", &["mystery_puzzle"], &[]),
-        "sports" | "sport" | "boxing" | "racing" | "football" | "basketball" => ("sports_competition", "Sports", &["sports_competition"], &[]),
-        "mafia" | "mob" | "cartel" | "gangster" | "yakuza" => ("crime_syndicate", "Crime syndicate", &["crime_syndicate"], &[]),
+        "sports" | "sport" | "boxing" | "racing" | "football" | "basketball" => {
+            ("sports_competition", "Sports", &["sports_competition"], &[])
+        }
+        "mafia" | "mob" | "cartel" | "gangster" | "yakuza" => {
+            ("crime_syndicate", "Crime syndicate", &["crime_syndicate"], &[])
+        }
         "arthouse" | "indie" | "avant-garde" => ("arthouse_indie", "Arthouse", &["arthouse_indie"], &[]),
         "musical" | "music" | "band" | "jazz" | "concert" => ("music_driven", "Music-driven", &["music_driven"], &[]),
         _ => return None,
@@ -384,7 +448,10 @@ fn is_setting_preposition(tokens: &[&str], idx: usize) -> bool {
     if matches!(prev, "about" | "during" | "circa") {
         return true;
     }
-    if idx >= 2 && matches!(tokens[idx - 2], "set" | "takes" | "taking" | "about") && matches!(prev, "in" | "during" | "the") {
+    if idx >= 2
+        && matches!(tokens[idx - 2], "set" | "takes" | "taking" | "about")
+        && matches!(prev, "in" | "during" | "the")
+    {
         return true;
     }
     if idx >= 3 && tokens[idx - 3] == "set" && tokens[idx - 2] == "in" && prev == "the" {
@@ -459,7 +526,19 @@ fn extract_pivot_phrase(folded: &str) -> Option<(String, String)> {
         return None;
     }
     // Split anchor from modifier at conjunctions/prepositions
-    let splitters = [" but ", " except ", " without ", " with ", " that ", " where ", " set in ", " in the ", " from the ", " under ", " not "];
+    let splitters = [
+        " but ",
+        " except ",
+        " without ",
+        " with ",
+        " that ",
+        " where ",
+        " set in ",
+        " in the ",
+        " from the ",
+        " under ",
+        " not ",
+    ];
     let mut split_at = rest.len();
     let mut mod_start = rest.len();
     for sp in splitters {
@@ -471,7 +550,8 @@ fn extract_pivot_phrase(folded: &str) -> Option<(String, String)> {
             }
         }
     }
-    let anchor = rest[..split_at].trim().trim_matches(|c: char| !c.is_ascii_alphanumeric() && c != ' ' && c != '-' && c != '\'');
+    let anchor =
+        rest[..split_at].trim().trim_matches(|c: char| !c.is_ascii_alphanumeric() && c != ' ' && c != '-' && c != '\'');
     if anchor.len() < 2 || anchor.split_whitespace().count() > 7 {
         return None;
     }
@@ -648,9 +728,8 @@ pub fn parse_query(raw: &str, exclude_signals: &[String]) -> ParsedQuery {
                     pq.max_runtime = Some(mins);
                     pq.runtime_signal_id = Some(sig_id.clone());
                     push_sig(&mut pq.signals, sig_id, "runtime", format!("Under {mins}m"), true);
-                    for k in idx..=(num_idx + usize::from(consumed_unit)).min(tokens.len() - 1) {
-                        filter_consumed[k] = true;
-                    }
+                    let end = (num_idx + usize::from(consumed_unit)).min(tokens.len() - 1);
+                    filter_consumed[idx..=end].fill(true);
                 }
             } else if is_gt && pq.min_runtime.is_none() {
                 let sig_id = format!("runtime:o{mins}");
@@ -658,9 +737,8 @@ pub fn parse_query(raw: &str, exclude_signals: &[String]) -> ParsedQuery {
                     pq.min_runtime = Some(mins);
                     pq.runtime_signal_id = Some(sig_id.clone());
                     push_sig(&mut pq.signals, sig_id, "runtime", format!("Over {mins}m"), true);
-                    for k in idx..=(num_idx + usize::from(consumed_unit)).min(tokens.len() - 1) {
-                        filter_consumed[k] = true;
-                    }
+                    let end = (num_idx + usize::from(consumed_unit)).min(tokens.len() - 1);
+                    filter_consumed[idx..=end].fill(true);
                 }
             }
         }
@@ -685,16 +763,43 @@ pub fn parse_query(raw: &str, exclude_signals: &[String]) -> ParsedQuery {
                     filter_consumed[idx] = true;
                 }
             } else if matches!(clean, "series" | "show" | "shows" | "miniseries" | "tv") {
-                let next_w = tokens.get(idx + 1).copied().unwrap_or("").trim_matches(|c: char| !c.is_ascii_alphanumeric());
-                let prev_w = if idx > 0 { tokens[idx - 1].trim_matches(|c: char| !c.is_ascii_alphanumeric()) } else { "" };
+                let next_w =
+                    tokens.get(idx + 1).copied().unwrap_or("").trim_matches(|c: char| !c.is_ascii_alphanumeric());
+                let prev_w =
+                    if idx > 0 { tokens[idx - 1].trim_matches(|c: char| !c.is_ascii_alphanumeric()) } else { "" };
                 let tv_compound_noun = clean == "tv"
                     && matches!(
                         next_w,
-                        "studio" | "news" | "host" | "anchor" | "station" | "camera" | "screen" | "set" | "network"
-                            | "producer" | "star" | "commercial" | "broadcast" | "reporter" | "personality"
+                        "studio"
+                            | "news"
+                            | "host"
+                            | "anchor"
+                            | "station"
+                            | "camera"
+                            | "screen"
+                            | "set"
+                            | "network"
+                            | "producer"
+                            | "star"
+                            | "commercial"
+                            | "broadcast"
+                            | "reporter"
+                            | "personality"
                     );
                 let show_plot_noun = clean == "show"
-                    && matches!(prev_w, "talent" | "game" | "talk" | "reality" | "stage" | "magic" | "fashion" | "cooking" | "quiz" | "tv")
+                    && matches!(
+                        prev_w,
+                        "talent"
+                            | "game"
+                            | "talk"
+                            | "reality"
+                            | "stage"
+                            | "magic"
+                            | "fashion"
+                            | "cooking"
+                            | "quiz"
+                            | "tv"
+                    )
                     && tokens.len() >= 7;
                 if !tv_compound_noun && !show_plot_noun {
                     has_series = true;
@@ -803,13 +908,8 @@ pub fn parse_query(raw: &str, exclude_signals: &[String]) -> ParsedQuery {
     }
 
     // Build positive text (excluding negated spans) & open-vocab negative text
-    pq.positive_text = tokens
-        .iter()
-        .enumerate()
-        .filter(|(k, _)| !skip_pos[*k])
-        .map(|(_, t)| *t)
-        .collect::<Vec<_>>()
-        .join(" ");
+    pq.positive_text =
+        tokens.iter().enumerate().filter(|(k, _)| !skip_pos[*k]).map(|(_, t)| *t).collect::<Vec<_>>().join(" ");
     pq.negative_text = neg_terms.join(" ");
 
     // 5. Multi-word tone & idiom phrases on positive_text
@@ -872,7 +972,21 @@ pub fn parse_query(raw: &str, exclude_signals: &[String]) -> ParsedQuery {
         // bare "family" is a plot noun, not a Family/kids genre request unless paired with a media/genre word.
         let skip_plot_family = clean == "family"
             && tokens.len() >= 6
-            && !tokens.get(k + 1).is_some_and(|&w| matches!(w, "movie" | "movies" | "film" | "films" | "friendly" | "comedy" | "night" | "show" | "shows" | "anime"));
+            && !tokens.get(k + 1).is_some_and(|&w| {
+                matches!(
+                    w,
+                    "movie"
+                        | "movies"
+                        | "film"
+                        | "films"
+                        | "friendly"
+                        | "comedy"
+                        | "night"
+                        | "show"
+                        | "shows"
+                        | "anime"
+                )
+            });
         let gm = if skip_plot_family { 0 } else { genre_cue_mask(clean) };
         if gm != 0 {
             let sig_id = format!("genre:{clean}");
@@ -988,8 +1102,7 @@ fn parse_duration_token(tok: &str, next: Option<&str>) -> Option<(u16, bool)> {
                 return Some((mins, false));
             }
         }
-    } else if let Some(h) =
-        tok.strip_suffix("hrs").or_else(|| tok.strip_suffix("hr")).or_else(|| tok.strip_suffix('h'))
+    } else if let Some(h) = tok.strip_suffix("hrs").or_else(|| tok.strip_suffix("hr")).or_else(|| tok.strip_suffix('h'))
     {
         if let Ok(hrs) = h.parse::<f32>() {
             let mins = (hrs * 60.0).round() as u16;

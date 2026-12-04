@@ -1,6 +1,5 @@
 const names = new Intl.DisplayNames(undefined, { type: "language" });
 
-/** ISO 639-2 codes addons/mpv use (`eng`, `pob`) → 639-1 where we know them. */
 export const ISO3: Record<string, string> = {
   eng: "en", spa: "es", spn: "es", fre: "fr", fra: "fr", ger: "de", deu: "de", ita: "it", por: "pt", pob: "pt-BR",
   dut: "nl", nld: "nl", pol: "pl", rus: "ru", tur: "tr", ara: "ar", heb: "he", jpn: "ja", kor: "ko", chi: "zh",
@@ -9,7 +8,6 @@ export const ISO3: Record<string, string> = {
   hrv: "hr", srp: "sr", slv: "sl", slo: "sk", slk: "sk", may: "ms", msa: "ms",
 };
 
-/** Languages offered as preferences, in the order people are most likely to look. */
 export const PREFERRED_LANGUAGES = [
   "en", "es", "fr", "de", "it", "pt", "pt-BR", "nl", "sv", "da", "no", "fi", "pl", "cs", "sk", "hu", "ro", "bg",
   "hr", "sr", "sl", "el", "tr", "ru", "uk", "ar", "he", "fa", "hi", "th", "vi", "id", "ms", "ja", "ko", "zh",
@@ -46,7 +44,6 @@ export function langBase(norm: string): string {
   return dash < 0 ? norm : norm.slice(0, dash);
 }
 
-/** Does a track/addon language code (`eng`, `en`, `pt-BR`) match a preference (`en`)? */
 export function langMatches(code: string | undefined, pref: string) {
   if (!code || !pref) return false;
   const norm = normalizeLangCode(code);
@@ -55,7 +52,5 @@ export function langMatches(code: string | undefined, pref: string) {
   return langBase(norm) === langBase(want);
 }
 
-/** Settings → Anime's "Same as other titles": the language under Subtitles & Audio (#235). */
 export const SAME_AS_OTHERS = "same";
-/** "Original language" (Settings → Anime, #235; Subtitles & Audio, #326): the one the title was made in. */
 export const ORIGINAL_LANGUAGE = "original";

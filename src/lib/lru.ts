@@ -12,14 +12,8 @@ export class LruMap<K, V> {
   private mayHaveUndefined = false;
 
   constructor(readonly max: number) {}
-
-  get size(): number {
-    return this.map.size;
-  }
-
-  has(key: K): boolean {
-    return key === this.lastKey || this.map.has(key);
-  }
+  get size(): number { return this.map.size; }
+  has(key: K): boolean { return key === this.lastKey || this.map.has(key); }
 
   get(key: K): V | undefined {
     if (key === this.lastKey) return this.lastVal;
@@ -54,7 +48,6 @@ export class LruMap<K, V> {
     this.lastVal = value;
     return this;
   }
-
   delete(key: K): boolean {
     if (key === this.lastKey) {
       this.lastKey = EMPTY;
@@ -76,14 +69,8 @@ export class LruSet<K> {
   private lastKey: K | typeof EMPTY = EMPTY;
 
   constructor(readonly max: number) {}
-
-  get size(): number {
-    return this.set.size;
-  }
-
-  has(key: K): boolean {
-    return key === this.lastKey || this.set.has(key);
-  }
+  get size(): number { return this.set.size; }
+  has(key: K): boolean { return key === this.lastKey || this.set.has(key); }
 
   add(key: K): this {
     if (key === this.lastKey) return this;

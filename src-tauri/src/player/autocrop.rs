@@ -291,6 +291,14 @@ pub(super) async fn autocrop(app: AppHandle, run: u64) {
     let osd_id = meta_id + 3;
     let fps_id = meta_id + 4;
     let panscan_id = meta_id + 5;
+    let obs = [
+        (meta_id, "vf-metadata/autocrop"),
+        (frame_id, "time-pos"),
+        (params_id, "video-params"),
+        (osd_id, "osd-dimensions"),
+        (fps_id, "container-fps"),
+        (panscan_id, "panscan"),
+    ];
     let (tx, mut rx) = mpsc::unbounded_channel();
     let mut geom = GeomState::default();
     let mut paused = false;
@@ -299,17 +307,8 @@ pub(super) async fn autocrop(app: AppHandle, run: u64) {
         *state.mpv.crop_events.locked() = Some((run, tx));
         state.mpv.crop_active.store(run, Ordering::Release);
         let guard = CropActiveGuard { active: state.mpv.crop_active.clone(), run };
-        let _ = state
-            .mpv
-            .request_batch(&[
-                json!(["observe_property", meta_id, "vf-metadata/autocrop"]),
-                json!(["observe_property", frame_id, "time-pos"]),
-                json!(["observe_property", params_id, "video-params"]),
-                json!(["observe_property", osd_id, "osd-dimensions"]),
-                json!(["observe_property", fps_id, "container-fps"]),
-                json!(["observe_property", panscan_id, "panscan"]),
-            ])
-            .await;
+        let observe_cmds: Vec<Value> = obs.iter().map(|(id, prop)| json!(["observe_property", id, prop])).collect();
+        let _ = state.mpv.request_batch(&observe_cmds).await;
         // Seed current geometry & pause state once in a single batched read.
         if let Ok(vals) = state
             .mpv
@@ -372,14 +371,14 @@ pub(super) async fn autocrop(app: AppHandle, run: u64) {
                         };
                         if next_on != auto_deband_active {
                             auto_deband_active = next_on;
-                            let _ = mpv.request(json!(["set_property", "deband", if next_on { "yes" } else { "no" }])).await;
+                            let _ = mpv.set_prop("deband", if next_on { "yes" } else { "no" }).await;
                         }
                     }
                 }
                 let Some(g) = geom.geometry().filter(|g| shot.load == load && g.size == shot.size) else {
                     if frames.give_up() {
                         paused = false;
-                        let _ = mpv.request(json!(["set_property", "pause", false])).await;
+                        let _ = mpv.set_prop("pause", false).await;
                     }
                     continue;
                 };
@@ -395,7 +394,7 @@ pub(super) async fn autocrop(app: AppHandle, run: u64) {
                 }
                 if play_on {
                     paused = false;
-                    let _ = mpv.request(json!(["set_property", "pause", false])).await;
+                    let _ = mpv.set_prop("pause", false).await;
                 }
                 continue;
             }
@@ -466,9 +465,8 @@ pub(super) async fn autocrop(app: AppHandle, run: u64) {
             if !mpv.tuned.locked().cropdetect() {
                 continue;
             }
-            let results = mpv
-                .request_batch(&[json!(["vf", "remove", "@autocrop"]), json!(["vf", "add", g.filter])])
-                .await;
+            let results =
+                mpv.request_batch(&[json!(["vf", "remove", "@autocrop"]), json!(["vf", "add", g.filter])]).await;
             if results.ok().and_then(|r| r.get(1).cloned()).is_some_and(|r| r.is_ok()) {
                 filter = g.filter;
                 reading = None;
@@ -513,7 +511,7 @@ pub(super) async fn autocrop(app: AppHandle, run: u64) {
         // A screenshot held playback for too long: play on without it.
         if frames.holding() && in_flight.is_none_or(|t| t.elapsed() >= SHOT_GIVE_UP) && frames.give_up() {
             paused = false;
-            let _ = mpv.request(json!(["set_property", "pause", false])).await;
+            let _ = mpv.set_prop("pause", false).await;
         }
         if let Some(t) = frame {
             let live = reading.filter(|_| tune.cropdetect());
@@ -553,7 +551,7 @@ pub(super) async fn autocrop(app: AppHandle, run: u64) {
                         format!("autocrop: held playback at {t:.3} s (from {from}) until a screenshot is read"),
                     );
                     mpv.held.store(true, Ordering::SeqCst);
-                    let _ = mpv.request(json!(["set_property", "pause", true])).await;
+                    let _ = mpv.set_prop("pause", true).await;
                     Some(n)
                 }
             };
@@ -584,24 +582,15 @@ pub(super) async fn autocrop(app: AppHandle, run: u64) {
             *slot = None;
         }
     }
-    let _ = state
-        .mpv
-        .request_batch(&[
-            json!(["unobserve_property", meta_id]),
-            json!(["unobserve_property", frame_id]),
-            json!(["unobserve_property", params_id]),
-            json!(["unobserve_property", osd_id]),
-            json!(["unobserve_property", fps_id]),
-            json!(["unobserve_property", panscan_id]),
-        ])
-        .await;
+    let unobserve_cmds: Vec<Value> = obs.iter().map(|(id, _)| json!(["unobserve_property", id])).collect();
+    let _ = state.mpv.request_batch(&unobserve_cmds).await;
 }
 
 /// Send the zoom for the tracker's bars, if it differs from what mpv has.
 async fn send_zoom(mpv: &Mpv, frames: &Frames, zoom: &mut CropZoom, load: u64, g: CropGeometry) {
     let target = zoom_for(frames.tracker.bars(load), g.size, g.display, g.window, g.fill);
     if let Some(z) = zoom.next(load, g.window, target, frames.tracker.changed().is_some()) {
-        if mpv.request(json!(["set_property", "video-zoom", z])).await.is_ok() {
+        if mpv.set_prop("video-zoom", z).await.is_ok() {
             mpv.zoom_nonzero.store(z != 0.0, Ordering::Relaxed);
         } else {
             zoom.unsent();

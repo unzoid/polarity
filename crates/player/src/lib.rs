@@ -1,23 +1,5 @@
-//! The player's rules, kept apart from the engines that play (mpv in
-//! src-tauri's `player/`, the webview's `<video>`) so they build and are
-//! tested on every platform:
-//!
-//!   * [`allow`]: the only mpv commands and properties the webview may use.
-//!   * [`tune`]: device-level picture and sound options as mpv settings.
-//!   * [`crop`]: which black bars to remove and the zoom that removes them.
-//!   * [`bars`]: our own per-frame bar detector, for builds without `cropdetect`.
-//!   * [`lookahead`]: bar changes read ahead of the playhead, due on their cut, and the bars of each frame by pts.
-//!   * [`png`]: the uncompressed PNG screenshots autocrop's pre-roll probe reads.
-//!   * [`frames`]: which bars the frame on screen gets: playing on, after a seek, stepping either way.
-//!   * [`sampler`]: which frames our detector reads on the desktop, and which reading feeds the tracker.
-//!   * [`headers`]: which of an add-on's request headers playback sends.
-//!   * [`certs`]: one certificate bundle from a folder of certificates (Android's mpv).
-//!   * [`turns`]: which player's load and stop count at the one mpv.
-//!   * [`now_playing`]: when the system's Now Playing controls hear where playback is (#461).
-//!   * [`video_path`]: one log line on how mpv decodes and draws the video (#416).
-//!   * [`shots`]: the file names of screenshots the viewer saves.
-//!   * [`thumbs`]: keyless native scrub thumbnail quantization, LRU cache and circuit breaker.
-//!   * [`external`]: other players a video can be handed to, and their command lines.
+//! Platform-independent player rules: mpv allowlists, tuning presets, autocrop
+//! detection/tracking/lookahead, scrub thumbnails, and playback helpers.
 
 pub mod allow;
 pub mod bars;
@@ -35,3 +17,39 @@ pub mod thumbs;
 pub mod tune;
 pub mod turns;
 pub mod video_path;
+
+#[cfg(test)]
+pub(crate) mod test_util {
+    use crate::bars::Measured;
+    use crate::crop::Rect;
+    use crate::lookahead::Schedule;
+
+    pub const HD: (i64, i64) = (1920, 1080);
+    pub const FPS24: f64 = 1.0 / 24.0;
+    pub const FULL: Rect = Rect { w: 1920, h: 1080, x: 0, y: 0 };
+    pub const SCOPE: Rect = Rect { w: 1920, h: 800, x: 0, y: 140 };
+
+    pub fn rect_v(v: i64) -> Rect {
+        Rect { w: 1920, h: 1080 - 2 * v, x: 0, y: v }
+    }
+
+    pub fn measured_v(v: i64, crisp: bool) -> Option<Measured> {
+        Some(Measured { rect: rect_v(v), crisp: [crisp, crisp, false, false] })
+    }
+
+    pub fn crisp_v(v: i64) -> Option<Measured> {
+        measured_v(v, v > 0)
+    }
+
+    pub fn resolve_searches(s: &mut Schedule, at_frame: impl Fn(usize) -> Option<Measured>) {
+        while let Some(mut srch) = s.take_search(1) {
+            while let Some(at) = srch.next(FPS24) {
+                let n = (at / FPS24 + 1e-9).floor() as usize;
+                if let Some(rest) = srch.read(at, n as f64 * FPS24, s.frame_bars(at_frame(n))) {
+                    s.push_search(1, rest);
+                }
+            }
+            s.searched(1, &srch, FPS24);
+        }
+    }
+}

@@ -4,8 +4,8 @@
 //! Cache keys are 128-bit salted hashes of the URL so add-on tokens embedded in URLs are never
 //! stored in plain text inside cache tables or debug output.
 
-use std::collections::HashMap;
 use std::collections::hash_map::DefaultHasher;
+use std::collections::HashMap;
 use std::future::Future;
 use std::hash::{Hash, Hasher};
 use std::pin::pin;
@@ -96,14 +96,7 @@ impl ResponseCache {
 
     /// Inserts or updates an entry. Oversized payloads (> 50% of cache budget) are skipped so one
     /// huge response cannot flush the entire cache.
-    pub fn put(
-        &self,
-        key: CacheKey,
-        bytes: Arc<[u8]>,
-        etag: Option<String>,
-        fresh_ttl: Duration,
-        stale_ttl: Duration,
-    ) {
+    pub fn put(&self, key: CacheKey, bytes: Arc<[u8]>, etag: Option<String>, fresh_ttl: Duration, stale_ttl: Duration) {
         if self.max_bytes == 0 || bytes.len() > self.max_bytes / 2 {
             return;
         }
@@ -268,11 +261,8 @@ pub fn resolve_ttls(
         return None;
     }
     let fresh = http_cc.max_age.or(json_hints.max_age).unwrap_or(default_fresh).min(max_fresh);
-    let stale = http_cc
-        .stale_while_revalidate
-        .or(json_hints.stale_while_revalidate)
-        .unwrap_or(default_stale)
-        .min(max_stale);
+    let stale =
+        http_cc.stale_while_revalidate.or(json_hints.stale_while_revalidate).unwrap_or(default_stale).min(max_stale);
     if fresh.is_zero() && stale.is_zero() {
         return None;
     }
@@ -421,20 +411,39 @@ mod tests {
         let k2 = CacheKey::for_url("https://addon.example.com/2");
         let k3 = CacheKey::for_url("https://addon.example.com/3");
 
-        cache.put(k1, Arc::from(&b"0123456789abcdef01234567"[..]), Some("\"v1\"".into()), Duration::from_secs(60), Duration::from_secs(60));
+        cache.put(
+            k1,
+            Arc::from(&b"0123456789abcdef01234567"[..]),
+            Some("\"v1\"".into()),
+            Duration::from_secs(60),
+            Duration::from_secs(60),
+        );
         assert!(matches!(cache.lookup(k1), CacheLookup::Fresh(b) if b.len() == 24));
 
         // Put two more 24-byte items -> exceeds 64 bytes -> oldest evicted.
-        cache.put(k2, Arc::from(&b"0123456789abcdef01234567"[..]), None, Duration::from_secs(60), Duration::from_secs(60));
+        cache.put(
+            k2,
+            Arc::from(&b"0123456789abcdef01234567"[..]),
+            None,
+            Duration::from_secs(60),
+            Duration::from_secs(60),
+        );
         // Touch k1 so k2 is now the oldest.
         let _ = cache.lookup(k1);
-        cache.put(k3, Arc::from(&b"0123456789abcdef01234567"[..]), None, Duration::from_secs(60), Duration::from_secs(60));
+        cache.put(
+            k3,
+            Arc::from(&b"0123456789abcdef01234567"[..]),
+            None,
+            Duration::from_secs(60),
+            Duration::from_secs(60),
+        );
         assert!(matches!(cache.lookup(k2), CacheLookup::Miss));
         assert!(matches!(cache.lookup(k1), CacheLookup::Fresh(_)));
         assert!(matches!(cache.lookup(k3), CacheLookup::Fresh(_)));
 
         // Revalidate 304 extends TTL.
-        let bytes = cache.revalidate_not_modified(k1, Some("\"v2\"".into()), Duration::from_secs(120), Duration::from_secs(60));
+        let bytes =
+            cache.revalidate_not_modified(k1, Some("\"v2\"".into()), Duration::from_secs(120), Duration::from_secs(60));
         assert_eq!(bytes.unwrap().len(), 24);
     }
 
@@ -447,7 +456,15 @@ mod tests {
 
         let ns = parse_cache_control(Some("no-store, max-age=60"));
         assert!(ns.no_store);
-        assert!(resolve_ttls(Duration::from_secs(60), Duration::from_secs(60), Duration::from_secs(300), Duration::from_secs(300), ns, CacheDirectives::default()).is_none());
+        assert!(resolve_ttls(
+            Duration::from_secs(60),
+            Duration::from_secs(60),
+            Duration::from_secs(300),
+            Duration::from_secs(300),
+            ns,
+            CacheDirectives::default()
+        )
+        .is_none());
 
         let hints = parse_stremio_cache_hints(br#"{"streams":[],"cacheMaxAge":90,"staleRevalidate":300}"#);
         assert_eq!(hints.max_age, Some(Duration::from_secs(90)));
@@ -509,9 +526,7 @@ mod tests {
             });
             started.notified().await;
             let sf_w = Arc::clone(&sf);
-            let waiter = tokio::spawn(async move {
-                sf_w.run(key2, || async { Ok::<u32, String>(99) }, |e| e).await
-            });
+            let waiter = tokio::spawn(async move { sf_w.run(key2, || async { Ok::<u32, String>(99) }, |e| e).await });
             tokio::time::sleep(Duration::from_millis(10)).await;
             leader.abort();
             let _ = leader.await;
