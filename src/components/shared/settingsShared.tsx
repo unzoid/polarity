@@ -1,0 +1,171 @@
+import { useMutation } from "@tanstack/react-query";
+import { useEffect, useMemo, useState, type ReactNode } from "react";
+import { useAccount } from "../../lib/account";
+import { PAGE_SECTIONS, type PageId } from "../../lib/settings";
+import { searchSettings, type SettingEntry } from "../../lib/settings/catalog";
+import { tvModeAvailable } from "../../tv/tvMode";
+import type { Icon as IconT } from "../icons";
+import { FamilyConfirmTray, FamilyWarningIcon } from "../settings/FamilyTray";
+import { PAGES } from "../settings/pages";
+import { ExpandRow, FormRow, PhoneChoiceButton, type Expandable } from "../settings/rows";
+import { Button } from "../ui/Button";
+import { Switch } from "../ui/Switch";
+
+const ROW_LABELS = ".settings-row-title, .settings-group-title, .sub-setting-label, .shortcut-label";
+const ROW_BOXES = ".settings-row, .settings-group-title, .sub-setting, .shortcut-row";
+const hitTimers = new WeakMap<HTMLElement, ReturnType<typeof setTimeout>>();
+
+export function revealSetting(root: HTMLElement, entry: SettingEntry) {
+  const marked = root.querySelector<HTMLElement>(`[data-setting="${CSS.escape(entry.id)}"]`);
+  const label = marked ?? [...root.querySelectorAll<HTMLElement>(ROW_LABELS)].find((el) => el.textContent?.trim() === entry.title);
+  if (!label) return;
+  const box = marked ?? label.closest<HTMLElement>(ROW_BOXES) ?? label;
+  const expand = box.classList.contains("settings-expand") ? box : box.closest<HTMLElement>(".settings-expand");
+  if (expand?.dataset.open === "false") expand.querySelector<HTMLButtonElement>('.settings-row-button[aria-expanded="false"]')?.click();
+  box.scrollIntoView({ block: "center" });
+  clearTimeout(hitTimers.get(box));
+  box.removeAttribute("data-search-hit");
+  void box.offsetWidth;
+  box.setAttribute("data-search-hit", "");
+  const unmark = () => {
+    clearTimeout(hitTimers.get(box));
+    box.removeEventListener("animationend", unmark);
+    box.removeEventListener("animationcancel", unmark);
+    box.removeAttribute("data-search-hit");
+  };
+  box.addEventListener("animationend", unmark);
+  box.addEventListener("animationcancel", unmark);
+  hitTimers.set(box, setTimeout(unmark, 1400));
+}
+
+const TV_ONLY = new Set(["tvMode", "showTvButton"]);
+
+/** Shared page/section/search/reveal state for both desktop SettingsOverlay and PhoneFamilySettings. */
+export function useSettingsShell({
+  visible,
+  requested,
+  transform,
+  onReset,
+}: {
+  visible: boolean;
+  requested: PageId | null | undefined;
+  transform: (entries: SettingEntry[]) => SettingEntry[];
+  onReset?: (asked: boolean) => void;
+}) {
+  const account = useAccount();
+  const pages = useMemo(() => (account.enabled ? PAGES : PAGES.filter((p) => p.id !== "account")), [account.enabled]);
+  const fallback = pages.find((p) => p.id === "playback")?.id ?? pages[0].id;
+  const [page, setPage] = useState<PageId>(fallback);
+  const [sectionId, setSectionId] = useState<string | null>(null);
+  const [query, setQuery] = useState("");
+  const [target, setTarget] = useState<{ entry: SettingEntry } | null>(null);
+
+  useEffect(() => {
+    if (!visible) return;
+    const asked = !!requested && pages.some((p) => p.id === requested);
+    if (asked) setPage(requested);
+    else if (page === "account") setPage(fallback);
+    setSectionId(null);
+    setQuery("");
+    setTarget(null);
+    onReset?.(asked);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [visible, requested]);
+
+  const pageOf = (id: PageId) => pages.find((p) => p.id === id) ?? pages[0];
+  const section = PAGE_SECTIONS[page]?.find((s) => s.id === sectionId) ?? null;
+  const current = pageOf(page);
+  const searching = query.trim() !== "";
+  const results = useMemo(
+    () =>
+      searching
+        ? transform(searchSettings(query, (id) => pageOf(id).label, new Set(pages.map((p) => p.id)))).filter((e) => tvModeAvailable || !TV_ONLY.has(e.id))
+        : [],
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [searching, query, pages, transform],
+  );
+
+  return { account, pages, page, setPage, sectionId, setSectionId, section, current, pageOf, query, setQuery, searching, results, target, setTarget };
+}
+
+export function useSyncedField(saved: string | null | undefined, fallback = "") {
+  const [value, setValue] = useState(saved ?? fallback);
+  useEffect(() => setValue(saved ?? fallback), [saved, fallback]);
+  return [value, setValue] as const;
+}
+
+export function useCopied(ms = 1600) {
+  const [copied, setCopied] = useState(false);
+  useEffect(() => {
+    if (!copied) return;
+    const t = window.setTimeout(() => setCopied(false), ms);
+    return () => window.clearTimeout(t);
+  }, [copied, ms]);
+  return { copied, copy: (text: string) => void navigator.clipboard.writeText(text).then(() => setCopied(true), () => {}) };
+}
+
+export function PhoneConfirmRow({ setting, title, value, disabled, warnIcon = true, trayTitle, description, confirmLabel, pending, error, open: controlledOpen, onOpenChange, onConfirm }: {
+  setting?: string; title: string; value?: string; disabled?: boolean; warnIcon?: boolean; trayTitle: string; description: string;
+  confirmLabel: string; pending?: boolean; error?: string | null; open?: boolean; onOpenChange?: (open: boolean) => void; onConfirm: () => void;
+}) {
+  const [innerOpen, setInnerOpen] = useState(false);
+  const open = controlledOpen ?? innerOpen;
+  const setOpen = onOpenChange ?? setInnerOpen;
+  return (
+    <>
+      <PhoneChoiceButton setting={setting} lead={<FamilyWarningIcon size={21} className={`settings-row-icon${warnIcon && !disabled ? " ft-warn-ico" : ""}`} />} title={title} value={value} open={open} disabled={disabled} dots={!disabled} onClick={() => setOpen(true)} />
+      <FamilyConfirmTray open={open} onClose={() => setOpen(false)} title={trayTitle} description={description} confirmLabel={confirmLabel} pending={pending} error={error} onConfirm={() => { onConfirm(); if (controlledOpen === undefined) setOpen(false); }} />
+    </>
+  );
+}
+
+export function SubToggleRow({ title, caption, checked, disabled, onChange }: { title: string; caption?: string; checked: boolean; disabled?: boolean; onChange: (v: boolean) => void }) {
+  return (
+    <label className="settings-subrow">
+      {caption ? <span className="settings-subrow-text"><span className="settings-subrow-title">{title}</span><span className="settings-subrow-caption">{caption}</span></span> : <span className="settings-subrow-title">{title}</span>}
+      <Switch checked={checked} disabled={disabled} onChange={onChange} />
+    </label>
+  );
+}
+
+export function LinkedServiceRow({ icon, title, setting, state, accountName, linkedNote, ready, unconfiguredNote, onUnlink, linkedContent, signedOutContent, footer, ...expand }: Expandable & {
+  icon: IconT; title: string; setting: string; state: "linked" | "none" | "expired" | "refused" | undefined; accountName?: string;
+  linkedNote: string; ready: boolean; unconfiguredNote: string; onUnlink: () => Promise<unknown>; linkedContent: ReactNode; signedOutContent: ReactNode; footer?: ReactNode;
+}) {
+  const unlink = useMutation({ mutationFn: onUnlink });
+  if (state === undefined) return null;
+  return (
+    <ExpandRow icon={icon} title={title} setting={setting} value={state === "linked" ? "Linked" : state === "none" ? "Off" : "Sign in again"} {...expand}>
+      {state === "linked" && accountName ? (
+        <>
+          <p className="settings-expand-text">Linked as <strong>{accountName}</strong>. {linkedNote}</p>
+          <div className="settings-expand-form">
+            <Button variant="danger" disabled={unlink.isPending} onClick={() => unlink.mutate()}>{unlink.isPending ? "Unlinking…" : "Unlink"}</Button>
+          </div>
+          {linkedContent}
+        </>
+      ) : !ready ? (
+        <p className="settings-expand-text">{unconfiguredNote}</p>
+      ) : (
+        signedOutContent
+      )}
+      {footer}
+      {unlink.isError && <p className="settings-expand-text settings-error">Couldn't unlink. Try again.</p>}
+    </ExpandRow>
+  );
+}
+
+export function PasteSignIn({ intro, openLabel, onOpen, placeholder, ariaLabel, onLink, formatError }: {
+  intro: string; openLabel: string; onOpen: () => void; placeholder: string; ariaLabel: string; onLink: (text: string) => Promise<unknown>; formatError: (err: unknown) => string;
+}) {
+  const [text, setText] = useState("");
+  const signIn = useMutation({ mutationFn: onLink, onSuccess: () => setText("") });
+  return (
+    <>
+      <p className="settings-expand-text">{intro}</p>
+      <div className="settings-expand-form"><Button variant="glass" onClick={onOpen}>{openLabel}</Button></div>
+      <FormRow look="expand" type="password" placeholder={placeholder} aria-label={ariaLabel} autoComplete="off" value={text} onChange={(v) => { setText(v); signIn.reset(); }} submit="Link" pending={signIn.isPending} pendingLabel="Linking…" onSubmit={(v) => signIn.mutate(v)} />
+      {signIn.error && <p className="settings-expand-text settings-error">{formatError(signIn.error)}</p>}
+    </>
+  );
+}

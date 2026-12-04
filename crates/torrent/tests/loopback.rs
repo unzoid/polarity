@@ -1,6 +1,4 @@
-//! The engine end to end over loopback: a second session shares a made-up
-//! file, the engine fetches it from that peer alone (no DHT, no trackers) and
-//! serves it, seeking included.
+//! End-to-end loopback test: one session shares a synthetic file, `Engine` fetches and serves it.
 
 use std::net::SocketAddr;
 use std::path::Path;
@@ -15,8 +13,6 @@ use polar_torrent::{Engine, Limits, Options, Request, Step};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
 
-/// A fresh folder under `POLAR_TORRENT_SCRATCH` when set (on an Android emulator, where the build's own
-/// folder doesn't exist: e2e/android/torrent-tests.sh), else under Cargo's.
 fn scratch(name: &str) -> std::path::PathBuf {
     let root = std::env::var_os("POLAR_TORRENT_SCRATCH")
         .map_or_else(|| Path::new(env!("CARGO_TARGET_TMPDIR")).to_path_buf(), Into::into);
@@ -26,7 +22,6 @@ fn scratch(name: &str) -> std::path::PathBuf {
     dir
 }
 
-/// A session sharing `pack/` (a small file and a larger "film"); its address and the torrent's hash.
 async fn sharer(root: &Path, film: &[u8]) -> (Arc<Session>, SocketAddr, String) {
     let pack = root.join("pack");
     std::fs::create_dir_all(&pack).unwrap();
@@ -39,8 +34,7 @@ async fn sharer(root: &Path, film: &[u8]) -> (Arc<Session>, SocketAddr, String) 
     )
     .await
     .unwrap();
-    let hash = created.info_hash().as_string();
-    let bytes = created.as_bytes().unwrap();
+    let (hash, bytes) = (created.info_hash().as_string(), created.as_bytes().unwrap());
     let session = Session::new_with_opts(
         root.join("session"),
         SessionOptions {
@@ -52,14 +46,12 @@ async fn sharer(root: &Path, film: &[u8]) -> (Arc<Session>, SocketAddr, String) 
     )
     .await
     .unwrap();
-    let options = AddTorrentOptions {
+    let opts = AddTorrentOptions {
         overwrite: true,
         output_folder: Some(pack.to_string_lossy().into_owned()),
         ..Default::default()
     };
-    let handle =
-        session.add_torrent(AddTorrent::from_bytes(bytes), Some(options)).await.unwrap().into_handle().unwrap();
-    // It checks the files it was given; then it has everything to share.
+    let handle = session.add_torrent(AddTorrent::from_bytes(bytes), Some(opts)).await.unwrap().into_handle().unwrap();
     for _ in 0..100 {
         if handle.stats().finished {
             break;
@@ -86,10 +78,9 @@ async fn get(url: &str, range: Option<&str>) -> (String, Vec<u8>) {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn plays_a_file_from_a_peer() {
     let film: Vec<u8> = (0..300_000u32).map(|i| (i.wrapping_mul(2654435761) >> 13) as u8).collect();
-    let root = scratch("sharer");
+    let (root, cache) = (scratch("sharer"), scratch("cache"));
     let (_sharer, peer, hash) = sharer(&root, &film).await;
 
-    let cache = scratch("cache");
     let engine = Engine::start_with(
         cache.clone(),
         Options {
@@ -108,55 +99,45 @@ async fn plays_a_file_from_a_peer() {
         engine.open(&request, Limits::default(), Arc::new(move |s| log.lock().unwrap().push(s))).await.unwrap();
 
     assert_eq!(opened.size, film.len() as u64);
-    assert!(opened.url.starts_with("http://127.0.0.1:") && opened.url.ends_with("/video.mkv"), "{}", opened.url);
-    assert!(engine.owns(&opened.url));
+    assert!(
+        opened.url.starts_with("http://127.0.0.1:") && opened.url.ends_with("/video.mkv") && engine.owns(&opened.url)
+    );
     {
         let steps = steps.lock().unwrap();
         assert_eq!(steps[0], Step::Searching { trackers: 0, dht: false });
         assert!(
-            matches!(&steps[1], Step::Metadata { files: 2, ext: Some(e), size, .. } if e == "mkv" && *size == film.len() as u64),
-            "{:?}",
-            steps[1]
+            matches!(&steps[1], Step::Metadata { files: 2, ext: Some(e), size, .. } if e == "mkv" && *size == film.len() as u64)
         );
     }
 
-    // A seek past the start first, then the whole file.
     let (head, body) = get(&opened.url, Some("bytes=200000-200999")).await;
-    assert!(head.starts_with("HTTP/1.1 206"), "{head}");
-    assert_eq!(body, &film[200_000..201_000]);
+    assert!(head.starts_with("HTTP/1.1 206") && body == film[200_000..201_000]);
     let (head, body) = get(&opened.url, None).await;
-    assert!(head.starts_with("HTTP/1.1 200"), "{head}");
-    assert_eq!(body, film);
+    assert!(head.starts_with("HTTP/1.1 200") && body == film);
 
-    // Stats arrive every second while it plays.
     tokio::time::sleep(Duration::from_millis(1500)).await;
     assert!(steps.lock().unwrap().iter().any(|s| matches!(s, Step::Peers { .. })));
 
-    // Closing (not sharing) removes the torrent and its files; the link stops working.
     engine.close(Limits::default()).await;
-    let (head, _) = get(&opened.url, None).await;
-    assert!(head.starts_with("HTTP/1.1 404"), "{head}");
-    assert!(!cache.join(&hash).exists());
+    assert!(get(&opened.url, None).await.0.starts_with("HTTP/1.1 404") && !cache.join(&hash).exists());
 
-    // Over the cache limit: refused before anything is fetched.
-    let small = Limits { cache_bytes: 1000, ..Default::default() };
-    let err = engine.open(&request, small, Arc::new(|_| {})).await.unwrap_err();
+    let err =
+        engine.open(&request, Limits { cache_bytes: 1000, ..Default::default() }, Arc::new(|_| {})).await.unwrap_err();
     assert!(err.contains("larger than the torrent cache limit"), "{err}");
 
-    // A file index the torrent doesn't have.
-    let wrong = Request { file_idx: Some(5), ..request.clone() };
-    let err = engine.open(&wrong, Limits::default(), Arc::new(|_| {})).await.unwrap_err();
+    let err = engine
+        .open(&Request { file_idx: Some(5), ..request.clone() }, Limits::default(), Arc::new(|_| {}))
+        .await
+        .unwrap_err();
     assert!(err.contains("file 6 but this torrent has 2"), "{err}");
 
-    // Kept for sharing: still there after playback, reused by the next open.
     let sharing = Limits { keep_sharing: true, ..Default::default() };
     let first = engine.open(&request, sharing, Arc::new(|_| {})).await.unwrap();
     engine.close(sharing).await;
     assert!(cache.join(&hash).exists());
     let again = engine.open(&request, sharing, Arc::new(|_| {})).await.unwrap();
     assert_ne!(first.url, again.url);
-    let (_, body) = get(&again.url, Some("bytes=0-99")).await;
-    assert_eq!(body, &film[..100]);
+    assert_eq!(get(&again.url, Some("bytes=0-99")).await.1, &film[..100]);
 
     engine.shutdown().await;
     assert!(std::fs::read_dir(&cache).unwrap().next().is_none());
@@ -180,7 +161,6 @@ async fn bad_hash_and_no_peers() {
     .unwrap();
     let bad = Request { info_hash: "nope".into(), ..Default::default() };
     assert!(engine.open(&bad, Limits::default(), Arc::new(|_| {})).await.unwrap_err().contains("isn't valid"));
-    // A peer that never answers (the discard port).
     let lonely = Request { info_hash: "0123456789abcdef0123456789abcdef01234567".into(), ..Default::default() };
     let err = engine.open(&lonely, Limits::default(), Arc::new(|_| {})).await.unwrap_err();
     assert!(err.contains("No peers sent") || err.contains("couldn't be opened"), "{err}");

@@ -204,6 +204,10 @@ impl Indexer {
         matches!(self.backend, Backend::Tmdb(_))
     }
 
+    fn cache_catalog(&self, key: String, items: Vec<MetaPreview>) -> Vec<MetaPreview> {
+        self.catalogs.insert_if_valid(key, items, Duration::from_secs(60 * 60), |old, new| catalog_valid(old, new))
+    }
+
     /// Evergreen Japanese animation catalogs from TMDB `/discover` (cached 1h per shelf/page).
     pub async fn anime_discover(
         &self,
@@ -217,9 +221,7 @@ impl Indexer {
             return Ok((hit, true));
         }
         let (items, has_next) = t.anime_discover(shelf, genre, page).await?;
-        let items =
-            self.catalogs.insert_if_valid(key, items, Duration::from_secs(60 * 60), |old, new| catalog_valid(old, new));
-        Ok((items, has_next))
+        Ok((self.cache_catalog(key, items), has_next))
     }
 
     /// Cached TMDB 16:9 fanart, logos, IMDb id and certification for an anime title.
@@ -278,9 +280,7 @@ impl Indexer {
             }
             _ => return Err(IndexError::NotFound),
         };
-        let metas =
-            self.catalogs.insert_if_valid(key, metas, Duration::from_secs(60 * 60), |old, new| catalog_valid(old, new));
-        Ok(metas)
+        Ok(self.cache_catalog(key, metas))
     }
 
     /// Titles like `id`, for "Because you watched …" shelves.
@@ -295,9 +295,7 @@ impl Indexer {
             Backend::Tmdb(_) => self.cinemeta_recommend(&self.numbering, ty, id).await?,
             Backend::Cinemeta(c) => self.cinemeta_recommend(c, ty, id).await?,
         };
-        let metas =
-            self.catalogs.insert_if_valid(key, metas, Duration::from_secs(60 * 60), |old, new| catalog_valid(old, new));
-        Ok(metas)
+        Ok(self.cache_catalog(key, metas))
     }
 
     async fn cinemeta_recommend(&self, c: &cinemeta::Cinemeta, ty: &str, id: &str) -> Result<Vec<MetaPreview>> {
@@ -351,40 +349,25 @@ impl Indexer {
             Backend::Tmdb(t) => t.search(ty, query, year).await?,
             Backend::Cinemeta(c) => c.search(ty, query).await?,
         };
-        let metas =
-            self.catalogs.insert_if_valid(key, metas, Duration::from_secs(60 * 60), |old, new| catalog_valid(old, new));
-        Ok(metas)
+        Ok(self.cache_catalog(key, metas))
     }
 
-    /// People matching `query` (TMDB); empty without a TMDB key.
     pub async fn search_people(&self, query: &str) -> Result<Vec<PersonHit>> {
         let query = query.trim();
+        let Backend::Tmdb(t) = &self.backend else { return Ok(Vec::new()) };
         if query.is_empty() {
             return Ok(Vec::new());
         }
-        let Backend::Tmdb(t) = &self.backend else { return Ok(Vec::new()) };
-        let key = query.to_lowercase();
-        if let Some(hit) = self.people_search.get(&key) {
-            return Ok(hit);
-        }
-        let found = t.search_people(query).await?;
-        self.people_search.insert(key, found.clone());
-        Ok(found)
+        self.people_search.try_get_or_insert(query.to_lowercase(), || t.search_people(query)).await
     }
 
     /// Films in a TMDB collection / franchise (`/collection/{id}`); empty without a TMDB key.
     pub async fn collection(&self, id: u64) -> Result<Vec<MetaPreview>> {
+        let Backend::Tmdb(t) = &self.backend else { return Ok(Vec::new()) };
         if !self.modules.collections {
             return Ok(Vec::new());
         }
-        let Backend::Tmdb(t) = &self.backend else { return Ok(Vec::new()) };
-        let key = format!("collection/{id}");
-        if let Some(hit) = self.catalogs.get(&key) {
-            return Ok(hit);
-        }
-        let items = t.collection(id).await?;
-        self.catalogs.insert(key, items.clone());
-        Ok(items)
+        self.catalogs.try_get_or_insert(format!("collection/{id}"), || t.collection(id)).await
     }
 
     pub async fn meta(&self, ty: &str, id: &str) -> Result<Meta> {
@@ -468,16 +451,9 @@ impl Indexer {
         result
     }
 
-    /// A person's page by their TMDB id: who they are and the titles they act in or directed. Only
-    /// TMDB names people by id; without a TMDB key there are none to ask for (not found).
     pub async fn person(&self, tmdb_id: u64) -> Result<PersonPage> {
         let Backend::Tmdb(t) = &self.backend else { return Err(IndexError::NotFound) };
-        if let Some(hit) = self.people.get(&tmdb_id) {
-            return Ok(hit);
-        }
-        let page = t.person(tmdb_id).await?;
-        self.people.insert(tmdb_id, page.clone());
-        Ok(page)
+        self.people.try_get_or_insert(tmdb_id, || t.person(tmdb_id)).await
     }
 
     /// The IMDb id of a TMDB title, for links that carry TMDB's id (#208). Only TMDB knows its own
@@ -495,19 +471,17 @@ impl Indexer {
 
     /// The addon manifest, so the index can also be mounted as a Stremio addon.
     pub fn manifest() -> Manifest {
+        let extra = &["search", "skip", "genre"]
+            .map(|name| CatalogExtra { name: name.into(), options: None, is_required: false })
+            .to_vec();
         let catalogs = ["movie", "series"]
-            .iter()
+            .into_iter()
             .flat_map(|ty| {
                 CATALOGS.iter().map(move |(id, name)| ManifestCatalog {
-                    ty: (*ty).into(),
+                    ty: ty.into(),
                     id: (*id).into(),
                     name: Some((*name).into()),
-                    extra: vec![
-                        CatalogExtra { name: "search".into(), options: None, is_required: false },
-                        CatalogExtra { name: "skip".into(), options: None, is_required: false },
-                        // The server reads it (`catalog`'s `genre`); listed so add-on clients offer it.
-                        CatalogExtra { name: "genre".into(), options: None, is_required: false },
-                    ],
+                    extra: extra.clone(),
                 })
             })
             .collect();
@@ -533,70 +507,63 @@ fn paged(list: Vec<MetaPreview>, skip: u32) -> Vec<MetaPreview> {
 /// Applies per-feature [`TmdbModules`] toggles onto a TMDB `Meta`, gracefully falling back to
 /// Cinemeta fields when a module is switched off and renumbering TMDB episodes onto IMDb ids.
 fn apply_tmdb_modules(mut meta: Meta, fallback: Option<Meta>, m: &TmdbModules) -> Meta {
-    let is_series = meta.preview.ty == "series";
+    let (is_series, fb) = (meta.preview.ty == "series", fallback.as_ref());
     if is_series {
-        if m.episodes {
-            if let Some(imdb) = &fallback {
-                meta.videos = polar_addon::numbering::renumber(meta.videos, &imdb.videos);
-            }
-        } else if let Some(imdb) = &fallback {
-            meta.videos = imdb.videos.clone();
+        if let Some(imdb) = fb {
+            meta.videos = if m.episodes {
+                polar_addon::numbering::renumber(meta.videos, &imdb.videos)
+            } else {
+                imdb.videos.clone()
+            };
         }
     }
     if !m.trailers {
-        meta.trailer_yt_id = None;
-        meta.trailer_source = None;
+        (meta.trailer_yt_id, meta.trailer_source) = (None, None);
         meta.extras.clear();
     }
     if !m.artwork {
-        if let Some(c) = &fallback {
-            meta.preview.poster = c.preview.poster.clone();
-            meta.preview.background = c.preview.background.clone();
-            meta.preview.logo = c.preview.logo.clone();
-            meta.preview.logos = c.preview.logos.clone();
+        let p = &mut meta.preview;
+        if let Some(c) = fb {
+            (p.poster, p.background, p.logo, p.logos) = (
+                c.preview.poster.clone(),
+                c.preview.background.clone(),
+                c.preview.logo.clone(),
+                c.preview.logos.clone(),
+            );
         } else {
-            let id = &meta.preview.id;
-            meta.preview.poster = Some(format!("https://images.metahub.space/poster/medium/{id}/img"));
-            meta.preview.background = Some(format!("https://images.metahub.space/background/medium/{id}/img"));
-            meta.preview.logo = Some(format!("https://images.metahub.space/logo/medium/{id}/img"));
-            meta.preview.logos = meta.preview.logo.clone().into_iter().collect();
+            let id = &p.id;
+            p.poster = Some(format!("https://images.metahub.space/poster/medium/{id}/img"));
+            p.background = Some(format!("https://images.metahub.space/background/medium/{id}/img"));
+            p.logo = Some(format!("https://images.metahub.space/logo/medium/{id}/img"));
+            p.logos = p.logo.clone().into_iter().collect();
         }
     }
     if !m.basic_info {
-        if let Some(c) = &fallback {
-            meta.preview.description = c.preview.description.clone();
-            meta.preview.genres = c.preview.genres.clone();
-            meta.preview.imdb_rating = c.preview.imdb_rating.clone();
-        } else {
-            meta.preview.description = None;
-            meta.preview.genres.clear();
-            meta.preview.imdb_rating = None;
-        }
+        let p = &mut meta.preview;
+        (p.description, p.genres, p.imdb_rating) = fb.map_or_else(Default::default, |c| {
+            (c.preview.description.clone(), c.preview.genres.clone(), c.preview.imdb_rating.clone())
+        });
     }
     if !m.details {
-        meta.runtime = fallback.as_ref().and_then(|c| c.runtime.clone());
-        meta.preview.certification = fallback.as_ref().and_then(|c| c.preview.certification.clone());
-        meta.details.tagline = None;
-        meta.details.status = None;
-        meta.details.released = None;
-        meta.details.countries.clear();
-        meta.details.languages.clear();
-        meta.details.budget = None;
-        meta.details.revenue = None;
-        meta.details.seasons = None;
-        meta.details.episodes = None;
+        meta.runtime = fb.and_then(|c| c.runtime.clone());
+        meta.preview.certification = fb.and_then(|c| c.preview.certification.clone());
+        meta.details = polar_addon::MetaDetails {
+            original_language: meta.details.original_language,
+            original_title: meta.details.original_title,
+            studios: meta.details.studios,
+            writers: meta.details.writers,
+            awards: meta.details.awards,
+            votes: meta.details.votes,
+            tmdb_id: meta.details.tmdb_id,
+            collection: meta.details.collection,
+            ..Default::default()
+        };
     }
     if !m.credits {
         meta.people.clear();
         meta.crew.clear();
         meta.details.writers.clear();
-        if let Some(c) = &fallback {
-            meta.cast = c.cast.clone();
-            meta.director = c.director.clone();
-        } else {
-            meta.cast.clear();
-            meta.director.clear();
-        }
+        (meta.cast, meta.director) = fb.map_or_else(Default::default, |c| (c.cast.clone(), c.director.clone()));
     }
     if (is_series && !m.networks) || (!is_series && !m.productions) {
         meta.details.studios.clear();
@@ -608,81 +575,53 @@ fn apply_tmdb_modules(mut meta: Meta, fallback: Option<Meta>, m: &TmdbModules) -
 }
 
 fn check_type(ty: &str) -> Result<()> {
-    match ty {
-        "movie" | "series" => Ok(()),
-        _ => Err(IndexError::NotFound),
-    }
+    matches!(ty, "movie" | "series").then_some(()).ok_or(IndexError::NotFound)
 }
 
-/// Data Canary LKG predicate for catalogs: reject HTTP-200 empty responses or >80% sudden drops
-/// when overwriting a previously populated list.
 fn catalog_valid(old: &[MetaPreview], new: &[MetaPreview]) -> bool {
-    if old.is_empty() {
-        return true;
-    }
-    if new.is_empty() {
-        return false;
-    }
-    !(old.len() >= 10 && new.len() * 5 < old.len())
+    old.is_empty() || (!new.is_empty() && !(old.len() >= 10 && new.len() * 5 < old.len()))
 }
 
-/// Data Canary LKG predicate for full metadata: never let an empty episode list overwrite a
-/// previously populated series.
 fn meta_valid(old: &Meta, new: &Meta) -> bool {
     !(old.preview.ty == "series" && !old.videos.is_empty() && new.videos.is_empty())
 }
 
-/// Parse `YYYY-MM-DD` (or ISO prefix) into Unix day count (matching [`curate::today`]).
 fn parse_day(date: &str) -> Option<u64> {
-    let prefix = date.get(..10)?;
-    let mut parts = prefix.split('-');
-    let y: i64 = parts.next()?.parse().ok()?;
-    let m: i64 = parts.next()?.parse().ok()?;
-    let d: i64 = parts.next()?.parse().ok()?;
+    let mut p = date.get(..10)?.split('-').map(|s| s.parse::<i64>().ok());
+    let (y, m, d) = (p.next()??, p.next()??, p.next()??);
     if !(1..=12).contains(&m) || !(1..=31).contains(&d) {
         return None;
     }
     let y = y - i64::from(m <= 2);
-    let era = y.div_euclid(400);
-    let yoe = y.rem_euclid(400);
+    let (era, yoe) = (y.div_euclid(400), y.rem_euclid(400));
     let doy = (153 * (m + if m > 2 { -3 } else { 9 }) + 2) / 5 + d - 1;
-    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
-    let days = era * 146_097 + doe - 719_468;
-    u64::try_from(days).ok()
+    u64::try_from(era * 146_097 + yoe * 365 + yoe / 4 - yoe / 100 + doy - 719_468).ok()
 }
 
-/// Volatility-matched TTL for title metadata (Netflix #630 / #654):
-/// - Series with an episode airing within ±2 days (live edge): 45 min
-/// - Ended/canceled series or films released >180 days ago (settled): 24 hours
-/// - Active returning series / recent releases: 6 hours
 fn meta_ttl(meta: &Meta, today_day: u64) -> Duration {
     const LIVE: Duration = Duration::from_secs(45 * 60);
     const DEFAULT: Duration = Duration::from_secs(6 * 60 * 60);
     const SETTLED: Duration = Duration::from_secs(24 * 60 * 60);
-
     if meta.preview.ty == "series" {
-        let airing_near = meta
+        if meta
             .videos
             .iter()
-            .any(|v| v.released.as_deref().and_then(parse_day).is_some_and(|d| d.abs_diff(today_day) <= 2));
-        if airing_near {
+            .any(|v| v.released.as_deref().and_then(parse_day).is_some_and(|d| d.abs_diff(today_day) <= 2))
+        {
             return LIVE;
         }
-        let ended = meta.details.status.as_deref().is_some_and(|s| {
-            s.eq_ignore_ascii_case("ended") || s.eq_ignore_ascii_case("canceled") || s.eq_ignore_ascii_case("cancelled")
-        });
-        if ended {
-            return SETTLED;
-        }
-        return DEFAULT;
+        let ended = meta
+            .details
+            .status
+            .as_deref()
+            .is_some_and(|s| ["ended", "canceled", "cancelled"].iter().any(|k| s.eq_ignore_ascii_case(k)));
+        return if ended { SETTLED } else { DEFAULT };
     }
-
-    if let Some(day) = meta.details.released.as_deref().and_then(parse_day) {
-        if today_day.saturating_sub(day) > 180 {
-            return SETTLED;
-        }
+    if meta.details.released.as_deref().and_then(parse_day).is_some_and(|d| today_day.saturating_sub(d) > 180) {
+        SETTLED
+    } else {
+        DEFAULT
     }
-    DEFAULT
 }
 
 #[cfg(test)]
@@ -691,38 +630,11 @@ mod tests {
     use polar_addon::{MetaDetails, Video};
 
     fn preview(ty: &str) -> MetaPreview {
-        MetaPreview {
-            id: "tt0000001".into(),
-            ty: ty.into(),
-            name: "Test Title".into(),
-            poster: None,
-            background: None,
-            logo: None,
-            logos: Vec::new(),
-            description: None,
-            release_info: None,
-            imdb_rating: None,
-            genres: Vec::new(),
-            certification: None,
-        }
+        MetaPreview { id: "tt0000001".into(), ty: ty.into(), name: "Test Title".into(), ..Default::default() }
     }
-
     fn test_meta(ty: &str, details: MetaDetails, videos: Vec<Video>) -> Meta {
-        Meta {
-            preview: preview(ty),
-            runtime: None,
-            cast: Vec::new(),
-            director: Vec::new(),
-            trailer_yt_id: None,
-            trailer_source: None,
-            videos,
-            people: Vec::new(),
-            details,
-            crew: Vec::new(),
-            extras: Vec::new(),
-        }
+        Meta { preview: preview(ty), details, videos, ..Default::default() }
     }
-
     fn ep(id: &str, season: u32, episode: u32, released: Option<&str>) -> Video {
         Video {
             id: id.into(),
@@ -730,9 +642,7 @@ mod tests {
             season,
             episode,
             released: released.map(str::to_owned),
-            thumbnail: None,
-            overview: None,
-            rating: None,
+            ..Default::default()
         }
     }
 
@@ -744,35 +654,26 @@ mod tests {
     }
 
     #[test]
-    fn meta_ttl_matches_title_volatility() {
+    fn meta_ttl_and_data_canary_guards() {
         let today = parse_day("2026-11-22").unwrap();
-        let ended_show =
-            test_meta("series", MetaDetails { status: Some("Ended".into()), ..Default::default() }, vec![]);
-        assert_eq!(meta_ttl(&ended_show, today), Duration::from_secs(24 * 60 * 60));
+        let d_status = |s: &str| MetaDetails { status: Some(s.into()), ..Default::default() };
+        let d_rel = |r: &str| MetaDetails { released: Some(r.into()), ..Default::default() };
+        for (meta, secs) in [
+            (test_meta("series", d_status("Ended"), vec![]), 24 * 3600),
+            (test_meta("series", MetaDetails::default(), vec![ep("tt1:1:5", 1, 5, Some("2026-11-23"))]), 45 * 60),
+            (test_meta("movie", d_rel("2024-01-10"), vec![]), 24 * 3600),
+            (test_meta("movie", d_rel("2026-10-15"), vec![]), 6 * 3600),
+        ] {
+            assert_eq!(meta_ttl(&meta, today), Duration::from_secs(secs));
+        }
 
-        let airing_show = test_meta("series", MetaDetails::default(), vec![ep("tt1:1:5", 1, 5, Some("2026-11-23"))]);
-        assert_eq!(meta_ttl(&airing_show, today), Duration::from_secs(45 * 60));
-
-        let old_film =
-            test_meta("movie", MetaDetails { released: Some("2024-01-10".into()), ..Default::default() }, vec![]);
-        assert_eq!(meta_ttl(&old_film, today), Duration::from_secs(24 * 60 * 60));
-
-        let new_film =
-            test_meta("movie", MetaDetails { released: Some("2026-10-15".into()), ..Default::default() }, vec![]);
-        assert_eq!(meta_ttl(&new_film, today), Duration::from_secs(6 * 60 * 60));
-    }
-
-    #[test]
-    fn data_canary_guards_reject_empty_overwrites() {
         let prev_show = test_meta("series", MetaDetails::default(), vec![ep("tt1:1:1", 1, 1, None)]);
         let empty_show = test_meta("series", MetaDetails::default(), vec![]);
-        assert!(!meta_valid(&prev_show, &empty_show));
-        assert!(meta_valid(&empty_show, &prev_show));
-
-        let populated: Vec<MetaPreview> = (0..12).map(|_| preview("movie")).collect();
-        assert!(!catalog_valid(&populated, &[]));
-        assert!(!catalog_valid(&populated, &[preview("movie")]));
-        assert!(catalog_valid(&populated, &populated[..5]));
+        assert!(!meta_valid(&prev_show, &empty_show) && meta_valid(&empty_show, &prev_show));
+        let pop: Vec<MetaPreview> = (0..12).map(|_| preview("movie")).collect();
+        assert!(
+            !catalog_valid(&pop, &[]) && !catalog_valid(&pop, &[preview("movie")]) && catalog_valid(&pop, &pop[..5])
+        );
     }
 
     /// Prints the keyless (Cinemeta) row for each seed, for tuning by eye:

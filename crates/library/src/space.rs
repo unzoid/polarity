@@ -166,16 +166,11 @@ impl Space {
         self.progress.values().filter(|p| aliases.canonical(&p.meta_id) == id).cloned().collect()
     }
 
-    /// Saves entries in order, the last one counting as the title's latest.
     pub fn progress_save(&mut self, entries: Vec<Progress>, at: u64) {
-        let aliases = if !self.links.is_empty() && entries.iter().any(|p| !is_imdb(&p.meta_id)) {
-            Some(self.aliases())
-        } else {
-            None
-        };
+        let aliases = (!self.links.is_empty() && entries.iter().any(|p| !is_imdb(&p.meta_id))).then(|| self.aliases());
         for (i, mut p) in entries.into_iter().enumerate() {
-            if let Some(aliases) = &aliases {
-                p.meta_id = aliases.canonical(&p.meta_id).to_owned();
+            if let Some(a) = &aliases {
+                p.meta_id = a.canonical(&p.meta_id).to_owned();
             }
             p.updated_at = at + i as u64;
             self.dirty_mut().progress.insert(p.video_id.clone());
@@ -192,26 +187,16 @@ impl Space {
     ) -> Vec<Progress> {
         let cmp =
             |a: &&Progress, b: &&Progress| b.updated_at.cmp(&a.updated_at).then_with(|| a.video_id.cmp(&b.video_id));
-        let mut refs: Vec<&Progress> = if self.links.is_empty() {
-            let mut latest: HashMap<&str, &Progress> = HashMap::new();
-            for p in self.progress.values().filter(|p| keep(p)) {
-                let slot = latest.entry(p.meta_id.as_str()).or_insert(p);
-                if (p.updated_at, &p.video_id) > (slot.updated_at, &slot.video_id) {
-                    *slot = p;
-                }
+        let aliases = (!self.links.is_empty()).then(|| self.aliases());
+        let mut latest: HashMap<&str, &Progress> = HashMap::new();
+        for p in self.progress.values().filter(|p| keep(p)) {
+            let key = aliases.as_ref().map_or(p.meta_id.as_str(), |a| a.canonical(&p.meta_id));
+            let slot = latest.entry(key).or_insert(p);
+            if (p.updated_at, &p.video_id) > (slot.updated_at, &slot.video_id) {
+                *slot = p;
             }
-            latest.into_values().filter(|p| post(p)).collect()
-        } else {
-            let aliases = self.aliases();
-            let mut latest: HashMap<&str, &Progress> = HashMap::new();
-            for p in self.progress.values().filter(|p| keep(p)) {
-                let slot = latest.entry(aliases.canonical(&p.meta_id)).or_insert(p);
-                if (p.updated_at, &p.video_id) > (slot.updated_at, &slot.video_id) {
-                    *slot = p;
-                }
-            }
-            latest.into_values().filter(|p| post(p)).collect()
-        };
+        }
+        let mut refs: Vec<&Progress> = latest.into_values().filter(|p| post(p)).collect();
         if refs.len() > limit && limit > 0 {
             refs.select_nth_unstable_by(limit - 1, cmp);
             refs.truncate(limit);
@@ -297,14 +282,12 @@ impl Space {
         self.dirty_mut().progress.extend(moved);
 
         let Some(item) = self.library.get(from).filter(|i| i.updated_at > 0) else { return };
-        let stamp = |id: &String| self.removed.get(id.as_str()).copied();
-        let (came_from, merged) = match ids.iter().find_map(|i| match stamp(i) {
+        let Some((came_from, merged)) = ids.iter().find_map(|i| match self.removed.get(i.as_str()).copied() {
             Some(gone) if gone == item.updated_at => Some((i, false)),
             Some(gone) if gone + 1 == item.updated_at => Some((i, true)),
             _ => None,
-        }) {
-            Some(found) => found,
-            None => return,
+        }) else {
+            return;
         };
         let id = aliases.canonical(came_from).to_owned();
         if id == from {
@@ -339,11 +322,9 @@ impl Space {
             return true;
         }
         let ids: Vec<String> =
-            std::iter::once(link.canonical.clone()).chain(link.aliases().into_iter().map(|(alias, _)| alias)).collect();
-        if ids.iter().any(|id| self.library.contains_key(id) || self.removed.contains_key(id)) {
-            return true;
-        }
-        self.progress.values().any(|p| ids.iter().any(|i| i == &p.meta_id))
+            std::iter::once(link.canonical.clone()).chain(link.aliases().into_iter().map(|(a, _)| a)).collect();
+        ids.iter().any(|id| self.library.contains_key(id) || self.removed.contains_key(id))
+            || self.progress.values().any(|p| ids.iter().any(|i| i == &p.meta_id))
     }
 
     /// Moves every library item and progress row kept under an alias onto
@@ -511,34 +492,57 @@ pub(crate) mod tests {
         AnimeLink { canonical: canonical.into(), anilist, mal: None, kitsu, updated_at: at, removed: false }
     }
 
-    #[test]
-    fn a_link_the_lists_already_give_is_kept_only_once_the_show_is_used() {
+    pub fn put_lib(s: &mut Space, id: &str, at: u64) {
+        s.library.insert(id.into(), item(id, at));
+    }
+
+    pub fn put_prog(s: &mut Space, meta: &str, video: &str, at: u64, pos: f64) {
+        s.progress.insert(video.into(), progress(meta, video, at, pos));
+    }
+
+    fn kitsu_show_and_another_series() -> Space {
         let mut s = Space::default();
-        let plain = link(7, "tt0000001", Some(70), 1);
-        // The lists say the same, and nothing is kept under the show's ids: nothing to store.
-        assert!(!s.needs_link(&plain, Some("tt0000001")));
-        // The lists say another title, or none (a title search, a Kitsu-only show): stored.
-        assert!(s.needs_link(&plain, Some("tt0000002")));
-        assert!(s.needs_link(&plain, None));
-        assert!(s.needs_link(&link(7, "kitsu:70", None, 1), Some("tt0000001")));
-        // In the library, with progress, or saved under one of its other ids: stored.
-        s.library_toggle(item("tt0000001", 0), 10);
-        assert!(s.needs_link(&plain, Some("tt0000001")));
-        s.library_toggle(item("tt0000001", 0), 20);
-        let mut s = Space::default();
-        s.progress_save(vec![progress("tt0000001", "tt0000001:1:1", 0, 10.0)], 30);
-        assert!(s.needs_link(&plain, Some("tt0000001")));
-        let mut s = Space::default();
-        s.library_toggle(item("kitsu:70", 0), 10);
-        assert!(s.needs_link(&plain, Some("tt0000001")));
-        // One the profile already has stays current.
-        let mut s = Space::default();
-        assert!(s.link_anime(link(7, "tt0000001", None, 1)));
-        assert!(s.needs_link(&plain, Some("tt0000001")));
+        put_lib(&mut s, "kitsu:5", 10);
+        put_prog(&mut s, "kitsu:5", "kitsu:5:1", 10, 500.0);
+        put_lib(&mut s, "tt0000002", 5);
+        put_prog(&mut s, "tt0000002", "tt0000002:1:1", 5, 300.0);
+        s
+    }
+
+    fn assert_back_on(s: &Space, id: &str) {
+        assert!(s.library.contains_key(id), "the show's item is under {id}");
+        assert_eq!(
+            (s.progress["kitsu:5:1"].meta_id.as_str(), s.progress_for(id).len(), s.library["tt0000002"].added_at),
+            (id, 1, 5)
+        );
+        assert_eq!(
+            s.progress_for("tt0000002").iter().map(|p| p.video_id.as_str()).collect::<Vec<_>>(),
+            ["tt0000002:1:1"]
+        );
     }
 
     #[test]
-    fn import_keeps_times_never_overwrites_newer_and_is_idempotent() {
+    fn needs_link_import_toggle_writes_and_history() {
+        let mut s = Space::default();
+        let plain = link(7, "tt0000001", Some(70), 1);
+        assert!(!s.needs_link(&plain, Some("tt0000001")));
+        assert!(
+            s.needs_link(&plain, Some("tt0000002"))
+                && s.needs_link(&plain, None)
+                && s.needs_link(&link(7, "kitsu:70", None, 1), Some("tt0000001"))
+        );
+        s.library_toggle(item("tt0000001", 0), 10);
+        assert!(s.needs_link(&plain, Some("tt0000001")));
+        let mut sp = Space::default();
+        sp.progress_save(vec![progress("tt0000001", "tt0000001:1:1", 0, 10.0)], 30);
+        assert!(sp.needs_link(&plain, Some("tt0000001")));
+        let mut sp = Space::default();
+        sp.library_toggle(item("kitsu:70", 0), 10);
+        assert!(sp.needs_link(&plain, Some("tt0000001")));
+        let mut sp = Space::default();
+        assert!(sp.link_anime(link(7, "tt0000001", None, 1)) && sp.needs_link(&plain, Some("tt0000001")));
+
+        // Export import keeps times, never overwrites newer, and is idempotent.
         let mut s = Space::default();
         s.library_toggle(item("tt1", 0), 50);
         s.library_toggle(item("tt2", 0), 60);
@@ -546,145 +550,118 @@ pub(crate) mod tests {
         s.progress_save(vec![progress("tt3", "tt3:1:1", 0, 10.0)], 500);
         let library = vec![item("tt1", 5), item("tt2", 40), item("tt2b", 80), item("tt4", 0)];
         let rows = vec![progress("tt3", "tt3:1:1", 400, 900.0), progress("tt3", "tt3:1:2", 450, 1000.0)];
-
         assert_eq!(s.import_exported(library.clone(), rows.clone(), 1000), (2, 1));
-        assert_eq!(s.library["tt1"].added_at, 50, "already in the library: left alone");
-        assert!(!s.library.contains_key("tt2"), "removed here after it was added there");
-        assert_eq!(s.library["tt2b"].added_at, 80);
-        assert_eq!(s.library["tt4"].added_at, 1000, "no time: the import's");
-        assert_eq!(s.progress["tt3:1:1"].position, 10.0, "newer here: kept");
-        assert_eq!(s.progress["tt3:1:2"].updated_at, 450);
-        assert!(s.dirty.as_ref().unwrap().progress.contains("tt3:1:2"));
-        assert!(s.dirty.as_ref().unwrap().library.contains("tt2b"));
-
+        assert_eq!((s.library["tt1"].added_at, s.library["tt2b"].added_at, s.library["tt4"].added_at), (50, 80, 1000));
+        assert!(!s.library.contains_key("tt2"));
+        assert_eq!((s.progress["tt3:1:1"].position, s.progress["tt3:1:2"].updated_at), (10.0, 450));
+        let d = s.dirty.as_ref().unwrap();
+        assert!(d.progress.contains("tt3:1:2") && d.library.contains("tt2b"));
         let before = (s.library.clone(), s.progress.len());
         assert_eq!(s.import_exported(library, rows, 2000), (0, 0));
         assert_eq!((s.library.clone(), s.progress.len()), before);
-    }
 
-    #[test]
-    fn toggle_adds_then_removes_and_records_the_removal() {
+        // Toggle lifecycle + canonical writes + ordered multi-save.
         let mut s = Space::default();
-        assert!(s.library_toggle(item("tt1", 0), 10));
-        assert_eq!(s.library["tt1"].added_at, 10);
-        assert!(!s.library_toggle(item("tt1", 0), 20));
-        assert_eq!(s.removed["tt1"], 20);
-        assert!(s.library_toggle(item("tt1", 0), 30));
-        assert!(!s.removed.contains_key("tt1"));
-    }
+        assert!(s.library_toggle(item("tt1", 0), 10) && s.library["tt1"].added_at == 10);
+        assert!(!s.library_toggle(item("tt1", 0), 20) && s.removed["tt1"] == 20);
+        assert!(s.library_toggle(item("tt1", 0), 30) && !s.removed.contains_key("tt1"));
 
-    #[test]
-    fn writes_use_the_canonical_id() {
         let mut s = Space::default();
         s.link_anime(link(1, "tt9", Some(5), 1));
-        assert!(s.library_toggle(item("kitsu:5", 0), 10));
-        assert!(s.library.contains_key("tt9"));
+        assert!(s.library_toggle(item("kitsu:5", 0), 10) && s.library.contains_key("tt9"));
         s.progress_save(vec![progress("anilist:1", "kitsu:5:3", 0, 100.0)], 20);
-        let p = &s.progress["kitsu:5:3"];
-        assert_eq!((p.meta_id.as_str(), p.updated_at), ("tt9", 20));
-        assert_eq!(s.progress_for("kitsu:5").len(), 1);
-        assert_eq!(s.progress_for("anilist:1").len(), 1);
-    }
-
-    #[test]
-    fn save_many_orders_entries() {
-        let mut s = Space::default();
+        assert_eq!((s.progress["kitsu:5:3"].meta_id.as_str(), s.progress["kitsu:5:3"].updated_at), ("tt9", 20));
+        assert_eq!((s.progress_for("kitsu:5").len(), s.progress_for("anilist:1").len()), (1, 1));
         s.progress_save(vec![progress("tt1", "tt1:1:1", 0, 0.0), progress("tt1", "tt1:1:2", 0, 0.0)], 100);
-        assert_eq!(s.progress["tt1:1:1"].updated_at, 100);
-        assert_eq!(s.progress["tt1:1:2"].updated_at, 101);
+        assert_eq!((s.progress["tt1:1:1"].updated_at, s.progress["tt1:1:2"].updated_at), (100, 101));
+
+        // Continue Watching & Watch History filtering + video_title.
+        let mut s = Space::default();
+        for (v, at, pos) in
+            [("tt9:1:1", 10, 990.0), ("tt9:1:2", 20, 400.0), ("tt9:2:1", 30, 12.0), ("tt9:2:2", 40, 1.0)]
+        {
+            put_prog(&mut s, "tt9", v, at, pos);
+        }
+        assert_eq!(s.continue_watching(0.92).iter().map(|p| p.video_id.as_str()).collect::<Vec<_>>(), ["tt9:1:2"]);
+        put_prog(&mut s, "tt9", "tt9:2:2", 50, 31.0);
+        assert_eq!(s.continue_watching(0.92).iter().map(|p| p.video_id.as_str()).collect::<Vec<_>>(), ["tt9:2:2"]);
+
+        let mut s = Space::default();
+        for (m, v, at, pos) in [("tt1", "a", 10, 990.0), ("tt2", "b", 20, 500.0), ("tt3", "c", 30, 5.0)] {
+            put_prog(&mut s, m, v, at, pos);
+        }
+        assert_eq!(s.continue_watching(0.92).iter().map(|p| p.video_id.as_str()).collect::<Vec<_>>(), ["b"]);
+        assert_eq!(s.watch_history(0.92).iter().map(|p| p.video_id.as_str()).collect::<Vec<_>>(), ["b", "a"]);
+        for (v, title) in [
+            ("tt0000001:1:2", "tt0000001"),
+            ("tt0000001", "tt0000001"),
+            ("kitsu:5:3", "kitsu:5"),
+            ("kitsu:5", "kitsu:5"),
+        ] {
+            assert_eq!(video_title(v), title);
+        }
     }
 
     #[test]
-    fn linking_merges_library_items_into_one() {
+    fn linking_rekeying_chains_and_determinism() {
+        // Merge library items into one.
         let mut s = Space::default();
-        s.library.insert("kitsu:5".into(), item("kitsu:5", 10));
-        s.library.insert("tt9".into(), item("tt9", 20));
+        put_lib(&mut s, "kitsu:5", 10);
+        put_lib(&mut s, "tt9", 20);
         assert!(s.link_anime(link(1, "tt9", Some(5), 40)));
-        assert_eq!(s.library.len(), 1);
-        let it = &s.library["tt9"];
-        assert_eq!((it.added_at, it.updated_at), (10, 41));
-        assert_eq!(s.removed["kitsu:5"], 40);
-    }
+        assert_eq!(
+            (s.library.len(), s.library["tt9"].added_at, s.library["tt9"].updated_at, s.removed["kitsu:5"]),
+            (1, 10, 41, 40)
+        );
 
-    #[test]
-    fn linking_moves_progress_without_touching_video_ids_or_times() {
+        // Move progress without touching video_ids or times.
         let mut s = Space::default();
-        s.progress.insert("kitsu:5:1".into(), progress("kitsu:5", "kitsu:5:1", 10, 500.0));
-        s.progress.insert("tt9:1:2".into(), progress("tt9", "tt9:1:2", 20, 100.0));
+        put_prog(&mut s, "kitsu:5", "kitsu:5:1", 10, 500.0);
+        put_prog(&mut s, "tt9", "tt9:1:2", 20, 100.0);
         s.link_anime(link(1, "tt9", Some(5), 40));
-        assert_eq!(s.progress["kitsu:5:1"].meta_id, "tt9");
-        assert_eq!(s.progress["kitsu:5:1"].updated_at, 10);
-        // One title in Continue Watching, its latest episode.
+        assert_eq!((s.progress["kitsu:5:1"].meta_id.as_str(), s.progress["kitsu:5:1"].updated_at), ("tt9", 10));
         let cw = s.continue_watching(0.92);
-        assert_eq!(cw.len(), 1);
-        assert_eq!(cw[0].video_id, "tt9:1:2");
-    }
+        assert_eq!((cw.len(), cw[0].video_id.as_str()), (1, "tt9:1:2"));
 
-    #[test]
-    fn a_brief_look_at_another_episode_keeps_the_show_in_continue_watching() {
-        // Test report 1, item 4: halfway through S1E2, then S2E1 and S2E2 opened for a few seconds.
+        // Removed under canonical stays removed; two IMDb shows never join; newer link wins.
         let mut s = Space::default();
-        s.progress.insert("tt9:1:1".into(), progress("tt9", "tt9:1:1", 10, 990.0));
-        s.progress.insert("tt9:1:2".into(), progress("tt9", "tt9:1:2", 20, 400.0));
-        s.progress.insert("tt9:2:1".into(), progress("tt9", "tt9:2:1", 30, 12.0));
-        s.progress.insert("tt9:2:2".into(), progress("tt9", "tt9:2:2", 40, 1.0));
-        let cw: Vec<_> = s.continue_watching(0.92).into_iter().map(|p| p.video_id).collect();
-        assert_eq!(cw, ["tt9:1:2"]);
-        // Watching on past 30 s makes that episode the one to resume.
-        s.progress.insert("tt9:2:2".into(), progress("tt9", "tt9:2:2", 50, 31.0));
-        let cw: Vec<_> = s.continue_watching(0.92).into_iter().map(|p| p.video_id).collect();
-        assert_eq!(cw, ["tt9:2:2"]);
-    }
-
-    #[test]
-    fn a_title_removed_under_its_canonical_id_stays_removed() {
-        let mut s = Space::default();
-        s.library.insert("kitsu:5".into(), item("kitsu:5", 10));
+        put_lib(&mut s, "kitsu:5", 10);
         s.removed.insert("tt9".into(), 20);
         s.link_anime(link(1, "tt9", Some(5), 30));
-        assert!(s.library.is_empty());
-        assert_eq!(s.removed["kitsu:5"], 30);
-    }
+        assert!(s.library.is_empty() && s.removed["kitsu:5"] == 30);
 
-    #[test]
-    fn two_imdb_shows_are_never_joined() {
         let mut s = Space::default();
-        s.library.insert("tt1".into(), item("tt1", 10));
-        s.library.insert("tt2".into(), item("tt2", 10));
-        // A bad link claiming tt2 as an alias can't be expressed: aliases come
-        // from anilist/mal/kitsu only. Re-linking an entry moves only those.
+        put_lib(&mut s, "tt1", 10);
+        put_lib(&mut s, "tt2", 10);
         s.link_anime(link(1, "tt1", None, 1));
         s.link_anime(link(1, "tt2", None, 2));
         assert!(s.library.contains_key("tt1") && s.library.contains_key("tt2"));
-    }
 
-    #[test]
-    fn newer_link_for_an_entry_wins_and_older_is_ignored() {
         let mut s = Space::default();
-        assert!(s.link_anime(link(1, "tt2", None, 20)));
-        assert!(!s.link_anime(link(1, "tt1", None, 10)));
+        assert!(
+            s.link_anime(link(1, "tt2", None, 20))
+                && !s.link_anime(link(1, "tt1", None, 10))
+                && !s.link_anime(link(1, "anilist:1", None, 30))
+        );
         assert_eq!(s.links[&1].canonical, "tt2");
-        assert!(!s.link_anime(link(1, "anilist:1", None, 30)));
-    }
 
-    #[test]
-    fn chains_move_everything_to_the_end() {
+        // Chains move everything to the end & rekeying is order-independent.
         let mut s = Space::default();
-        s.library.insert("kitsu:5".into(), item("kitsu:5", 10));
-        s.progress.insert("kitsu:5:1".into(), progress("kitsu:5", "kitsu:5:1", 10, 100.0));
+        put_lib(&mut s, "kitsu:5", 10);
+        put_prog(&mut s, "kitsu:5", "kitsu:5:1", 10, 100.0);
         s.link_anime(link(2, "kitsu:5", None, 1));
         assert!(s.library.contains_key("kitsu:5"));
         s.link_anime(link(3, "tt9", Some(5), 2));
-        assert!(s.library.contains_key("tt9") && !s.library.contains_key("kitsu:5"));
-        assert_eq!(s.progress_for("anilist:2").len(), 1);
-    }
+        assert!(
+            s.library.contains_key("tt9")
+                && !s.library.contains_key("kitsu:5")
+                && s.progress_for("anilist:2").len() == 1
+        );
 
-    #[test]
-    fn rekeying_is_deterministic() {
         let build = |order: &[(u32, &str, Option<u32>, u64)]| {
             let mut s = Space::default();
-            s.library.insert("kitsu:5".into(), item("kitsu:5", 10));
-            s.library.insert("kitsu:6".into(), item("kitsu:6", 15));
+            put_lib(&mut s, "kitsu:5", 10);
+            put_lib(&mut s, "kitsu:6", 15);
             for &(a, c, k, t) in order {
                 s.link_anime(link(a, c, k, t));
             }
@@ -693,140 +670,82 @@ pub(crate) mod tests {
             keys
         };
         let a = build(&[(1, "tt9", Some(5), 1), (2, "tt9", Some(6), 2)]);
-        let b = build(&[(2, "tt9", Some(6), 2), (1, "tt9", Some(5), 1)]);
-        assert_eq!(a, b);
+        assert_eq!(a, build(&[(2, "tt9", Some(6), 2), (1, "tt9", Some(5), 1)]));
         assert_eq!(a, vec![("tt9".to_string(), 10)]);
     }
 
-    /// An entry Polarity plays as `kitsu:5`, kept in the library with an episode watched, and the
-    /// series `tt0000002` (another show) with its own item and episode.
-    fn kitsu_show_and_another_series() -> Space {
-        let mut s = Space::default();
-        s.library.insert("kitsu:5".into(), item("kitsu:5", 10));
-        s.progress.insert("kitsu:5:1".into(), progress("kitsu:5", "kitsu:5:1", 10, 500.0));
-        s.library.insert("tt0000002".into(), item("tt0000002", 5));
-        s.progress.insert("tt0000002:1:1".into(), progress("tt0000002", "tt0000002:1:1", 5, 300.0));
-        s
-    }
-
-    fn assert_back_on(s: &Space, id: &str) {
-        assert!(s.library.contains_key(id), "the show's item is under {id}");
-        assert_eq!(s.progress["kitsu:5:1"].meta_id, id);
-        assert_eq!(s.progress_for(id).len(), 1);
-        // The other series keeps its own item and episode, and nothing of the show.
-        assert_eq!(s.library["tt0000002"].added_at, 5);
-        assert_eq!(
-            s.progress_for("tt0000002").iter().map(|p| p.video_id.as_str()).collect::<Vec<_>>(),
-            ["tt0000002:1:1"]
-        );
-    }
-
     #[test]
-    fn a_wrong_pick_moves_the_show_onto_the_picked_series() {
+    fn wrong_picks_undo_unlink_and_relink() {
+        // Standalone show moved onto wrong series, then unlinked cleanly.
         let mut s = Space::default();
-        s.library.insert("kitsu:5".into(), item("kitsu:5", 10));
-        s.progress.insert("kitsu:5:1".into(), progress("kitsu:5", "kitsu:5:1", 10, 500.0));
+        put_lib(&mut s, "kitsu:5", 10);
+        put_prog(&mut s, "kitsu:5", "kitsu:5:1", 10, 500.0);
         assert!(s.link_anime(link(1, "tt0000002", Some(5), 40)));
-        assert!(s.library.contains_key("tt0000002") && !s.library.contains_key("kitsu:5"));
-        assert_eq!(s.progress["kitsu:5:1"].meta_id, "tt0000002");
-    }
+        assert!(
+            s.library.contains_key("tt0000002")
+                && !s.library.contains_key("kitsu:5")
+                && s.progress["kitsu:5:1"].meta_id == "tt0000002"
+        );
+        assert!(s.unlink_anime(1, 50));
+        assert_eq!(s.library.keys().collect::<Vec<_>>(), ["kitsu:5"]);
+        assert_eq!(
+            (s.library["kitsu:5"].added_at, s.removed["tt0000002"], s.progress["kitsu:5:1"].meta_id.as_str()),
+            (10, 50, "kitsu:5")
+        );
+        assert!(!s.removed.contains_key("kitsu:5"));
+        let d = s.dirty.as_ref().unwrap();
+        assert!(
+            d.library.contains("kitsu:5")
+                && d.library.contains("tt0000002")
+                && d.progress.contains("kitsu:5:1")
+                && d.links.contains(&1)
+        );
 
-    #[test]
-    fn undoing_a_wrong_pick_puts_the_show_back() {
+        // Undo via older link; unlink then relink; second pick directly.
         let mut s = kitsu_show_and_another_series();
         assert!(s.link_anime(link(1, "kitsu:5", None, 20)));
         s.link_anime(link(1, "tt0000002", Some(5), 40));
-        // Undo: the link from before the pick, made again.
         assert!(s.link_anime(link(1, "kitsu:5", None, 50)));
         assert_back_on(&s, "kitsu:5");
-        assert_eq!(s.library["kitsu:5"].added_at, 5, "merged, the earlier time stays");
-    }
+        assert_eq!(s.library["kitsu:5"].added_at, 5);
 
-    #[test]
-    fn undoing_a_wrong_pick_leaves_nothing_under_the_picked_series() {
-        let mut s = Space::default();
-        s.library.insert("kitsu:5".into(), item("kitsu:5", 10));
-        s.progress.insert("kitsu:5:1".into(), progress("kitsu:5", "kitsu:5:1", 10, 500.0));
-        s.link_anime(link(1, "tt0000002", Some(5), 40));
-        assert!(s.unlink_anime(1, 50));
-        assert_eq!(s.library.keys().collect::<Vec<_>>(), ["kitsu:5"]);
-        assert_eq!(s.library["kitsu:5"].added_at, 10);
-        assert_eq!(s.removed["tt0000002"], 50, "the moved row goes from the server too");
-        assert!(!s.removed.contains_key("kitsu:5"));
-        assert_eq!(s.progress["kitsu:5:1"].meta_id, "kitsu:5");
-        let dirty = s.dirty.as_ref().unwrap();
-        assert!(dirty.library.contains("kitsu:5") && dirty.library.contains("tt0000002"));
-        assert!(dirty.progress.contains("kitsu:5:1") && dirty.links.contains(&1));
-    }
-
-    #[test]
-    fn using_polaritys_match_after_a_wrong_pick_puts_the_show_back() {
         let mut s = kitsu_show_and_another_series();
         s.link_anime(link(1, "tt0000002", Some(5), 40));
-        assert!(s.unlink_anime(1, 50));
-        assert!(s.links[&1].removed);
+        assert!(s.unlink_anime(1, 50) && s.links[&1].removed);
         assert_back_on(&s, "kitsu:5");
-        // The removed link says nothing: the show's ids lead nowhere until a new link.
         assert_eq!(s.aliases().canonical("anilist:1"), "anilist:1");
-        assert!(!s.unlink_anime(1, 60), "nothing left to take back");
-        // The title search then finds the right series, stored as a link like any other.
+        assert!(!s.unlink_anime(1, 60));
         assert!(s.link_anime(link(1, "tt0000003", Some(5), 70)));
         assert_back_on(&s, "tt0000003");
-    }
 
-    #[test]
-    fn a_second_pick_moves_the_show_from_the_wrong_series_to_the_right_one() {
         let mut s = kitsu_show_and_another_series();
         s.link_anime(link(1, "tt0000002", Some(5), 40));
         s.link_anime(link(1, "tt0000003", Some(5), 50));
         assert_back_on(&s, "tt0000003");
         assert!(!s.library.contains_key("kitsu:5"));
-    }
 
-    #[test]
-    fn a_wrong_pick_over_a_found_series_leaves_both_series_as_they_were() {
-        // The title search had found the right series. The IMDb ids never join: its item stays,
-        // and only the episode played under the show's Kitsu id follows the pick, and comes back.
+        // Wrong pick over a found IMDb series leaves both IMDb series intact.
         let mut s = Space::default();
         s.link_anime(link(1, "tt0000003", Some(5), 20));
         s.library_toggle(item("tt0000003", 0), 30);
         s.progress_save(vec![progress("tt0000003", "kitsu:5:1", 0, 500.0)], 31);
-        s.library.insert("tt0000002".into(), item("tt0000002", 5));
+        put_lib(&mut s, "tt0000002", 5);
         s.link_anime(link(1, "tt0000002", Some(5), 40));
-        assert_eq!(s.progress["kitsu:5:1"].meta_id, "tt0000002");
-        assert!(s.library.contains_key("tt0000003"));
+        assert!(s.progress["kitsu:5:1"].meta_id == "tt0000002" && s.library.contains_key("tt0000003"));
         for fix in [true, false] {
             let mut s = s.clone();
             if fix {
                 s.link_anime(link(1, "tt0000003", Some(5), 50));
             } else {
-                // Played as `kitsu:5` until the title search finds the series again and links it.
                 s.unlink_anime(1, 50);
                 assert_eq!(s.progress["kitsu:5:1"].meta_id, "kitsu:5");
                 s.link_anime(link(1, "tt0000003", Some(5), 60));
             }
-            assert!(s.library.contains_key("tt0000003") && s.library.contains_key("tt0000002"));
-            assert_eq!(s.progress["kitsu:5:1"].meta_id, "tt0000003");
+            assert!(
+                s.library.contains_key("tt0000003")
+                    && s.library.contains_key("tt0000002")
+                    && s.progress["kitsu:5:1"].meta_id == "tt0000003"
+            );
         }
-    }
-
-    #[test]
-    fn a_title_video_id_names_the_title_it_was_played_under() {
-        assert_eq!(video_title("tt0000001:1:2"), "tt0000001");
-        assert_eq!(video_title("tt0000001"), "tt0000001");
-        assert_eq!(video_title("kitsu:5:3"), "kitsu:5");
-        assert_eq!(video_title("kitsu:5"), "kitsu:5");
-    }
-
-    #[test]
-    fn history_and_continue_watching_filter_and_order() {
-        let mut s = Space::default();
-        s.progress.insert("a".into(), progress("tt1", "a", 10, 990.0)); // finished
-        s.progress.insert("b".into(), progress("tt2", "b", 20, 500.0)); // under way
-        s.progress.insert("c".into(), progress("tt3", "c", 30, 5.0)); // barely started
-        let cw: Vec<_> = s.continue_watching(0.92).into_iter().map(|p| p.video_id).collect();
-        assert_eq!(cw, ["b"]);
-        let h: Vec<_> = s.watch_history(0.92).into_iter().map(|p| p.video_id).collect();
-        assert_eq!(h, ["b", "a"]);
     }
 }

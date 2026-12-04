@@ -1,28 +1,18 @@
 import "../../styles/account.css";
 import { useEffect, useState } from "react";
 import type { Profile } from "../../lib/account/backend";
-import { waitLeft, triesOf, waitText } from "../../lib/account/pinTries";
+import { triesOf, waitLeft, waitText } from "../../lib/account/pinTries";
 import { checkPin, type PinAnswer, type PinRequest } from "../../lib/account/unlock";
 import { Avatar } from "../Avatar";
 import { AccountCheck } from "./AccountCheck";
 import { PinPad } from "./PinPad";
 
-/**
- * What a PIN prompt asks (lib/account/unlock.ts `PinRequest`): a profile's PIN (whose, first, when several
- * could do), a new PIN typed twice, or the account itself. The dialog around it is PinHost's.
- */
 export function PinFlow({ request, onDone }: { request: PinRequest; onDone: (answer: PinAnswer) => void }) {
-  switch (request.kind) {
-    case "check":
-      return <CheckPin request={request} onDone={onDone} />;
-    case "new":
-      return <NewPin onDone={onDone} />;
-    case "account":
-      return <AccountCheck reauth={request.reauth} onDone={() => onDone(true)} />;
-  }
+  if (request.kind === "check") return <CheckPin request={request} onDone={onDone} />;
+  if (request.kind === "new") return <NewPin onDone={onDone} />;
+  return <AccountCheck reauth={request.reauth} onDone={() => onDone(true)} />;
 }
 
-/** Ticks while a wait runs, so the time left stays current. */
 function useWait(profile: Profile | null) {
   const [now, setNow] = useState(() => Date.now());
   const left = profile ? waitLeft(triesOf(profile.id), now) : 0;
@@ -57,8 +47,7 @@ function CheckPin({ request, onDone }: { request: Extract<PinRequest, { kind: "c
         <div className="pin-whose-list">
           {request.profiles.map((p) => (
             <button key={p.id} type="button" className="pin-whose-profile pressable" onClick={() => setWhose(p)}>
-              <Avatar id={p.avatar} />
-              <span>{p.name}</span>
+              <Avatar id={p.avatar} /><span>{p.name}</span>
             </button>
           ))}
         </div>
@@ -78,20 +67,13 @@ function CheckPin({ request, onDone }: { request: Extract<PinRequest, { kind: "c
   return (
     <>
       {request.profiles.length > 1 && (
-        <button type="button" className="pin-whose-current pressable" onClick={() => (setWhose(null), setFailures(0))}>
-          <Avatar id={whose.avatar} />
-          <span>{whose.name}</span>
+        <button type="button" className="pin-whose-current pressable" onClick={() => { setWhose(null); setFailures(0); }}>
+          <Avatar id={whose.avatar} /><span>{whose.name}</span>
         </button>
       )}
       <PinPad label="PIN" failures={failures} onComplete={(pin) => void enter(pin)} disabled={checking || wait.left > 0} />
-      <p className="pin-error" role="alert">
-        {wait.left > 0 ? `Too many wrong PINs. ${waitText(wait.left)}` : failures > 0 ? "That PIN isn't right." : ""}
-      </p>
-      {request.forgot && (
-        <button type="button" className="auth-link" onClick={() => setForgot(true)}>
-          Forgot PIN?
-        </button>
-      )}
+      <p className="pin-error" role="alert">{wait.left > 0 ? `Too many wrong PINs. ${waitText(wait.left)}` : failures > 0 ? "That PIN isn't right." : ""}</p>
+      {request.forgot && <button type="button" className="auth-link" onClick={() => setForgot(true)}>Forgot PIN?</button>}
     </>
   );
 }
@@ -103,9 +85,7 @@ function NewPin({ onDone }: { onDone: (a: PinAnswer) => void }) {
     <>
       <p className="pin-text">{first ? "Enter it again." : "Enter a new PIN."}</p>
       <PinPad
-        key={first ? "again" : "first"}
-        label={first ? "PIN again" : "New PIN"}
-        failures={first ? 0 : failures}
+        key={first ? "again" : "first"} label={first ? "PIN again" : "New PIN"} failures={first ? 0 : failures}
         onComplete={(pin) => {
           if (!first) return setFirst(pin);
           if (pin === first) return onDone({ pin });
@@ -113,9 +93,7 @@ function NewPin({ onDone }: { onDone: (a: PinAnswer) => void }) {
           setFailures((n) => n + 1);
         }}
       />
-      <p className="pin-error" role="alert">
-        {failures > 0 && !first ? "Those didn't match. Start again." : ""}
-      </p>
+      <p className="pin-error" role="alert">{failures > 0 && !first ? "Those didn't match. Start again." : ""}</p>
     </>
   );
 }

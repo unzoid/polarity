@@ -163,12 +163,13 @@ pub async fn mpv_load(
     owner: Option<u64>,
     user_config: Option<bool>,
 ) -> Result<(), CmdError> {
+    const ONLY_ALLOWED: &str = "only http(s) streams, downloads and files you opened can be played";
     state.mpv.turns.ask(owner);
     // Web streams, a finished download, or a file the user opened - never any other path on disk.
     let downloaded = app.state::<Arc<crate::downloads::Downloads>>().owns(&url);
     let opened = app.state::<Arc<crate::local_files::LocalFiles>>().owns(&url);
     if !is_web_url(&url) && !downloaded && !opened {
-        return Err(CmdError::Unsupported("only http(s) streams, downloads and files you opened can be played".into()));
+        return Err(CmdError::Unsupported(ONLY_ALLOWED.into()));
     }
     // Ours as they are: a download, a file the user opened, or the torrent engine's loopback link.
     let torrent = crate::torrent::owns(&app, &url);
@@ -183,7 +184,7 @@ pub async fn mpv_load(
     };
     // Where the check ended up must still be a web link (it refuses redirects off the web itself).
     if !local && !is_web_url(&url) {
-        return Err(CmdError::Unsupported("only http(s) streams, downloads and files you opened can be played".into()));
+        return Err(CmdError::Unsupported(ONLY_ALLOWED.into()));
     }
     if !state.mpv.turns.wanted(owner) {
         return Ok(());
@@ -206,7 +207,7 @@ pub async fn mpv_load(
     let load = state.mpv.loads.fetch_add(1, Ordering::SeqCst) + 1;
     state.mpv.held.store(false, Ordering::SeqCst);
     state.mpv.playhead.store(f64::NAN.to_bits(), Ordering::SeqCst);
-    state.mpv.request(json!(["set_property", "video-zoom", 0])).await.ok();
+    state.mpv.set_prop("video-zoom", 0).await.ok();
     // The add-on's headers for this source, or none left over from the last one.
     let fields = polar_player::headers::mpv_fields(&headers);
     *state.mpv.source.locked() = Some(SourceInfo { load, url: url.clone(), fields: fields.clone(), torrent });
@@ -243,11 +244,11 @@ pub async fn mpv_load(
         return Ok(());
     }
     if let Some(f) = found {
-        if let Ok(osd) = state.mpv.request(json!(["get_property", "osd-dimensions"])).await {
+        if let Ok(osd) = state.mpv.get_prop("osd-dimensions").await {
             let int = |k: &str| osd.get(k).and_then(Value::as_i64).filter(|n| *n > 0);
             if let (Some(w), Some(h)) = (int("w"), int("h")) {
                 let zoom = zoom_for(f.bars, f.full, f.display, (w, h), panscan_fills(&state.mpv).await);
-                state.mpv.request(json!(["set_property", "video-zoom", zoom])).await.ok();
+                state.mpv.set_prop("video-zoom", zoom).await.ok();
             }
         }
     }
@@ -258,7 +259,7 @@ pub async fn mpv_load(
         }
     }
     loaded?;
-    state.mpv.request(json!(["set_property", "pause", false])).await.map_err(CmdError::Player)?;
+    state.mpv.set_prop("pause", false).await.map_err(CmdError::Player)?;
     state.mpv.set_visible(true).await;
     Ok(())
 }
@@ -272,9 +273,9 @@ async fn load_paused(
     options: &str,
     paused: bool,
 ) -> Result<(), CmdError> {
-    state.mpv.request(json!(["set_property", "http-header-fields", fields])).await.map_err(CmdError::Player)?;
+    state.mpv.set_prop("http-header-fields", fields).await.map_err(CmdError::Player)?;
     if paused {
-        state.mpv.request(json!(["set_property", "pause", true])).await.map_err(CmdError::Player)?;
+        state.mpv.set_prop("pause", true).await.map_err(CmdError::Player)?;
     }
     state.mpv.request(json!(["loadfile", url, "replace", -1, options])).await.map_err(CmdError::Player)?;
     Ok(())
@@ -290,7 +291,7 @@ pub async fn mpv_command(state: State<'_, AppState>, args: Vec<Value>) -> Result
 #[tauri::command]
 pub async fn mpv_set(state: State<'_, AppState>, name: String, value: Value) -> Result<(), String> {
     check_property(&name)?;
-    state.mpv.request(json!(["set_property", name, value])).await.map(|_| ())
+    state.mpv.set_prop(&name, value).await
 }
 
 /// Apply [`Tune`] to the running mpv. Takes effect immediately (audio
@@ -306,11 +307,10 @@ pub async fn mpv_tune(app: AppHandle, state: State<'_, AppState>, tune: Tune) ->
         return Ok(());
     }
     if was.audio_filters() != tune.audio_filters() {
-        mpv.request(json!(["set_property", "af", tune.audio_filters()])).await?;
+        mpv.set_prop("af", tune.audio_filters()).await?;
     }
     if was.drc_scale() != tune.drc_scale() {
-        // Native AC-3/E-AC-3 decoder DRC: best-effort so older mpv builds still succeed.
-        let _ = mpv.request(json!(["set_property", "ad-lavc-o", tune.drc_scale()])).await;
+        let _ = mpv.set_prop("ad-lavc-o", tune.drc_scale()).await;
     }
     if was.hwdec_mode() != tune.hwdec_mode() {
         #[cfg(target_os = "android")]
@@ -319,57 +319,48 @@ pub async fn mpv_tune(app: AppHandle, state: State<'_, AppState>, tune: Tune) ->
         let mode = tune.ios_hwdec();
         #[cfg(not(any(target_os = "android", target_os = "ios")))]
         let mode = tune.hwdec_mode();
-        mpv.request(json!(["set_property", "hwdec", mode])).await?;
+        mpv.set_prop("hwdec", mode).await?;
     }
-    // cropdetect runs unless our detector reads every frame (Tune::cropdetect).
     if was.cropdetect() != tune.cropdetect() {
-        if tune.cropdetect() {
-            mpv.request(json!(["vf", "add", CROPDETECT])).await?;
-        } else {
-            mpv.request(json!(["vf", "remove", "@autocrop"])).await?;
-        }
+        let cmd =
+            if tune.cropdetect() { json!(["vf", "add", CROPDETECT]) } else { json!(["vf", "remove", "@autocrop"]) };
+        mpv.request(cmd).await?;
     }
     if was.autocrop != tune.autocrop {
         if !tune.autocrop {
-            mpv.request(json!(["set_property", "video-zoom", 0])).await?;
+            mpv.set_prop("video-zoom", 0).await?;
         }
-        // Dialogue placed and sized by the window rather than the (zoomed)
-        // picture, so cropping never moves, grows or stretches it. See
-        // [`zoom_for`]. Positioned signs still follow the picture.
-        mpv.request(json!(["set_property", "sub-ass-force-margins", tune.autocrop])).await?;
-        mpv.request(json!(["set_property", "sub-ass-scale-with-window", tune.autocrop])).await?;
+        mpv.set_prop("sub-ass-force-margins", tune.autocrop).await?;
+        mpv.set_prop("sub-ass-scale-with-window", tune.autocrop).await?;
     }
     if was.deband != tune.deband {
-        mpv.request(json!(["set_property", "deband", tune.deband.mpv_deband()])).await?;
+        mpv.set_prop("deband", tune.deband.mpv_deband()).await?;
     }
     if was.spdif() != tune.spdif() {
-        mpv.request(json!(["set_property", "audio-spdif", tune.spdif()])).await?;
+        mpv.set_prop("audio-spdif", tune.spdif()).await?;
     }
     if was.hdr != tune.hdr {
         let hint = tune.hdr.colorspace_hint();
-        // "auto" is new in mpv 0.40: an older mpv (one found on PATH) is told "no", its own default.
-        if mpv.request(json!(["set_property", "target-colorspace-hint", hint])).await.is_err() && hint == "auto" {
-            mpv.request(json!(["set_property", "target-colorspace-hint", "no"])).await?;
+        if mpv.set_prop("target-colorspace-hint", hint).await.is_err() && hint == "auto" {
+            mpv.set_prop("target-colorspace-hint", "no").await?;
         }
-        // Dynamic HDR→SDR peak tracking when tone-mapping to SDR; best-effort for older mpv.
         for &(prop, val) in tune.hdr.tone_mapping_props() {
-            let _ = mpv.request(json!(["set_property", prop, val])).await;
+            let _ = mpv.set_prop(prop, val).await;
         }
     }
     if was.sub_hdr != tune.sub_hdr {
-        // An older mpv (one found on PATH) may not have it: it keeps its own.
-        let _ = mpv.request(json!(["set_property", "sub-hdr-peak", tune.sub_hdr.peak()])).await;
+        let _ = mpv.set_prop("sub-hdr-peak", tune.sub_hdr.peak()).await;
     }
     if was.frame_rate_props() != tune.frame_rate_props() {
         for &(prop, val) in tune.frame_rate_props() {
-            let _ = mpv.request(json!(["set_property", prop, val])).await;
+            let _ = mpv.set_prop(prop, val).await;
         }
     }
     #[cfg(target_os = "android")]
     if was.frame_rate_match != tune.frame_rate_match || was.fullscreen != tune.fullscreen {
         if tune.fullscreen && tune.frame_rate_match != polar_player::tune::FrameRateMatch::Off {
             let fps = mpv
-                .request(json!(["get_property", "container-fps"]))
+                .get_prop("container-fps")
                 .await
                 .ok()
                 .and_then(|v| v.as_f64())
@@ -383,8 +374,8 @@ pub async fn mpv_tune(app: AppHandle, state: State<'_, AppState>, tune: Tune) ->
     }
     if was.buffer != tune.buffer {
         let (secs, bytes) = tune.cache();
-        mpv.request(json!(["set_property", "cache-secs", secs])).await?;
-        mpv.request(json!(["set_property", "demuxer-max-bytes", bytes])).await?;
+        mpv.set_prop("cache-secs", secs).await?;
+        mpv.set_prop("demuxer-max-bytes", bytes).await?;
     }
     *mpv.tuned.locked() = tune;
     if tune.autocrop && !was.autocrop {
@@ -409,8 +400,8 @@ pub async fn mpv_stop(app: AppHandle, state: State<'_, AppState>, owner: Option<
     #[cfg(target_os = "android")]
     super::android::set_surface_frame_rate(0.0, true);
     // Reset display-resample / interpolation when stopping playback so browsing stays clean.
-    let _ = state.mpv.request(json!(["set_property", "video-sync", "audio"])).await;
-    let _ = state.mpv.request(json!(["set_property", "interpolation", "no"])).await;
+    let _ = state.mpv.set_prop("video-sync", "audio").await;
+    let _ = state.mpv.set_prop("interpolation", "no").await;
     state.mpv.schedule_idle_shutdown(&app);
     state.mpv.set_visible(false).await;
     state.mpv.request(json!(["stop"])).await.map(|_| ())
@@ -433,9 +424,9 @@ pub async fn mpv_screenshot(
     let _guard = mpv.shot_lock.lock().await;
     let path = unused_path(&dir, &shot_name(&title, at));
     // Full quality for this one; the frosted overlays' snapshots go back to their small files.
-    let _ = mpv.request(json!(["set_property", "screenshot-jpeg-quality", 95])).await;
+    let _ = mpv.set_prop("screenshot-jpeg-quality", 95).await;
     let taken = mpv.request(json!(["screenshot-to-file", path.to_string_lossy(), "subtitles"])).await;
-    let _ = mpv.request(json!(["set_property", "screenshot-jpeg-quality", 70])).await;
+    let _ = mpv.set_prop("screenshot-jpeg-quality", 70).await;
     drop(_guard);
     taken.map_err(CmdError::Player)?;
     let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();

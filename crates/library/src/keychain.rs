@@ -160,7 +160,6 @@ mod tests {
     use std::cell::{Cell, RefCell};
     use std::collections::BTreeMap;
 
-    /// A store in memory that refuses entries over `max` and can be told to fail after `n` writes.
     #[derive(Default)]
     struct Memory {
         entries: RefCell<BTreeMap<String, Vec<u8>>>,
@@ -205,40 +204,28 @@ mod tests {
     }
 
     #[test]
-    fn a_small_value_is_one_entry() {
+    fn chunked_storage_generations_failures_deletes_and_corruption() {
         let mem = Memory::new(2560);
         let keys = Chunked::new(&mem, 2560);
         keys.set("polar.auth", b"{\"a\":1}").unwrap();
         assert_eq!(mem.names(), ["polar.auth"]);
         assert_eq!(keys.get("polar.auth").unwrap().unwrap(), b"{\"a\":1}");
-    }
 
-    #[test]
-    fn a_large_value_is_split_and_read_back() {
-        let mem = Memory::new(2560);
-        let keys = Chunked::new(&mem, 2560);
         let value = session(6000);
         keys.set("polar.auth", &value).unwrap();
         assert_eq!(mem.names(), ["polar.auth", "polar.auth.0.0", "polar.auth.0.1", "polar.auth.0.2"]);
         assert_eq!(keys.get("polar.auth").unwrap().unwrap(), value);
-    }
 
-    #[test]
-    fn a_value_exactly_one_entry_long_is_split() {
-        // The head's marker byte makes it one byte too long for a single entry.
+        // Exact-size boundary, generation rollover, shrinking back to whole, and mid-write failure.
         let mem = Memory::new(100);
         let keys = Chunked::new(&mem, 100);
-        let value = session(100);
-        keys.set("k", &value).unwrap();
-        assert_eq!(keys.get("k").unwrap().unwrap(), value);
+        assert_eq!(keys.get("k").unwrap(), None);
+        let v100 = session(100);
+        keys.set("k", &v100).unwrap();
+        assert_eq!(keys.get("k").unwrap().unwrap(), v100);
         keys.set("k", &session(99)).unwrap();
         assert_eq!(mem.names(), ["k"]);
-    }
 
-    #[test]
-    fn rewriting_moves_to_a_new_generation_and_drops_the_old_chunks() {
-        let mem = Memory::new(100);
-        let keys = Chunked::new(&mem, 100);
         keys.set("k", &session(250)).unwrap();
         keys.set("k", &session(150)).unwrap();
         assert_eq!(mem.names(), ["k", "k.1.0", "k.1.1"]);
@@ -246,12 +233,7 @@ mod tests {
         keys.set("k", b"short").unwrap();
         assert_eq!(mem.names(), ["k"]);
         assert_eq!(keys.get("k").unwrap().unwrap(), b"short");
-    }
 
-    #[test]
-    fn a_write_that_fails_halfway_keeps_the_old_value() {
-        let mem = Memory::new(100);
-        let keys = Chunked::new(&mem, 100);
         keys.set("k", &session(250)).unwrap();
         mem.writes_left.set(Some(1));
         let mut newer = session(250);
@@ -261,25 +243,14 @@ mod tests {
         mem.writes_left.set(None);
         keys.set("k", &newer).unwrap();
         assert_eq!(keys.get("k").unwrap().unwrap(), newer);
-    }
 
-    #[test]
-    fn delete_removes_every_entry_and_missing_reads_as_none() {
-        let mem = Memory::new(100);
-        let keys = Chunked::new(&mem, 100);
-        assert_eq!(keys.get("k").unwrap(), None);
-        keys.set("k", &session(300)).unwrap();
+        // Delete removes chunks + head; lost chunk & foreign heads read as None.
         keys.set("other", b"x").unwrap();
         keys.delete("k").unwrap();
         assert_eq!(mem.names(), ["other"]);
         assert_eq!(keys.get("k").unwrap(), None);
         keys.delete("k").unwrap();
-    }
 
-    #[test]
-    fn a_lost_chunk_or_a_foreign_head_reads_as_none() {
-        let mem = Memory::new(100);
-        let keys = Chunked::new(&mem, 100);
         keys.set("k", &session(250)).unwrap();
         mem.entries.borrow_mut().remove("k.0.1");
         assert_eq!(keys.get("k").unwrap(), None);
@@ -287,7 +258,6 @@ mod tests {
         assert_eq!(keys.get("j").unwrap(), None);
         mem.entries.borrow_mut().insert("j".into(), vec![SPLIT, b'x']);
         assert_eq!(keys.get("j").unwrap(), None);
-        // and it can be written over.
         keys.set("j", b"ok").unwrap();
         assert_eq!(keys.get("j").unwrap().unwrap(), b"ok");
     }
@@ -296,15 +266,15 @@ mod tests {
     fn a_failing_read_stops_set_and_delete_without_a_second_call() {
         struct Denied(Cell<usize>);
         impl SecretStore for &Denied {
-            fn get(&self, _name: &str) -> Result<Option<Vec<u8>>, StoreError> {
+            fn get(&self, _: &str) -> Result<Option<Vec<u8>>, StoreError> {
                 self.0.set(self.0.get() + 1);
                 Err(StoreError::Unavailable("denied".into()))
             }
-            fn set(&self, _name: &str, _value: &[u8]) -> Result<(), StoreError> {
+            fn set(&self, _: &str, _: &[u8]) -> Result<(), StoreError> {
                 self.0.set(self.0.get() + 1);
                 Ok(())
             }
-            fn delete(&self, _name: &str) -> Result<(), StoreError> {
+            fn delete(&self, _: &str) -> Result<(), StoreError> {
                 self.0.set(self.0.get() + 1);
                 Ok(())
             }

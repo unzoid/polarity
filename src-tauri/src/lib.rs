@@ -9,14 +9,11 @@ mod dev_channel;
 mod discord;
 mod disk;
 mod downloads;
-mod episode_ratings;
 mod external_player;
-mod introdb;
 mod keychain;
 mod letterboxd;
 mod library_export;
 mod local_files;
-mod locks;
 mod logging;
 mod mal;
 mod media_session;
@@ -26,21 +23,19 @@ mod native_tabs;
 mod notifications;
 mod passkey;
 mod player;
-mod ratings;
-mod seekr;
-mod store;
 mod streamcheck;
 mod stremio_links;
 mod sync;
 mod torrent;
-mod trailers;
 mod yt_embed;
+
+pub(crate) use polar_app::{episode_ratings, introdb, locks, ratings, seekr, store, trailers};
 
 use std::sync::{Arc, Mutex, RwLock};
 
 use polar_addon::AddonClient;
-use polar_index::{IndexConfig, Indexer};
-use polar_library::saver::{write_atomic, Saver};
+use polar_index::Indexer;
+use polar_library::saver::Saver;
 use tauri::Manager;
 
 use crate::locks::{Locked, ReadWrite};
@@ -95,59 +90,14 @@ impl AppState {
     }
 
     fn change(&self, f: impl FnOnce(&mut store::Data), now: bool) -> commands::Result<()> {
-        let problem = {
-            let mut store = self.store.locked();
-            f(&mut store.data);
-            store.problem().map(str::to_owned)
-        };
-        if let Some(problem) = problem {
-            return Err(commands::CmdError::Save(format!("could not save: not saved: {problem}")));
-        }
-        if now {
-            self.saver.mark_now();
-        } else {
-            self.saver.mark();
-        }
-        match self.saver.error() {
-            Some(e) => Err(commands::CmdError::Save(format!("could not save: {e}"))),
-            None => Ok(()),
-        }
+        polar_app::core::save_store_change(&self.store, &self.saver, f, now).map_err(commands::CmdError::Save)
     }
 }
-
-/// How long changes gather before `polarity.json` is written: the player saves
-/// progress every 5 s, so at most one write each time.
-const SAVE_DELAY: std::time::Duration = std::time::Duration::from_secs(1);
 
 /// The background writer for `store`: takes a snapshot under the lock (no disk I/O
 /// there), moves its keys and add-on links into the keychain and writes it outside it.
 fn store_saver(store: Arc<Mutex<store::Store>>, vault: Arc<Mutex<keychain::Vault>>) -> Saver {
-    Saver::spawn(SAVE_DELAY, move || {
-        let (path, data) = {
-            // A panic elsewhere mid-change still leaves data worth keeping.
-            let store = store.locked();
-            (store.path().to_owned(), store.clone_data()?)
-        };
-        let mut file = serde_json::to_value(&data).map_err(|e| e.to_string())?;
-        keychain::take_secrets(&vault, &mut file);
-        let bytes = serde_json::to_vec(&file).map_err(|e| e.to_string())?;
-        write_atomic(&path, &bytes).map_err(|e| {
-            tracing::warn!("{} wasn't saved: {e}", path.display());
-            e.to_string()
-        })
-    })
-}
-
-pub fn index_config(settings: &store::Settings) -> IndexConfig {
-    IndexConfig {
-        // Turned off in Settings → Services: no TMDB at all, its key (or the environment's) left unused.
-        tmdb_key: settings
-            .tmdb_enabled
-            .then(|| settings.tmdb_key.clone().or_else(|| std::env::var("TMDB_API_KEY").ok()))
-            .flatten(),
-        language: Some(settings.language.clone()),
-        tmdb_modules: settings.tmdb_modules.clone(),
-    }
+    polar_app::core::spawn_store_saver(store, move |file| keychain::take_secrets(&vault, file))
 }
 
 /// The data file, `polarity.json` (#40): taken over once from `polar.json`, its name before. While
@@ -262,7 +212,7 @@ pub fn run() {
                 player::preload();
             }
             let http = polar_addon::shared_http_client();
-            let indexer = Indexer::with_client(index_config(&store.locked().data.settings), http.clone());
+            let indexer = Indexer::with_client(store.locked().data.settings.index_config(), http.clone());
             app.manage(AppState {
                 indexer: RwLock::new(Arc::new(indexer)),
                 addons: AddonClient::with_client(http.clone()),

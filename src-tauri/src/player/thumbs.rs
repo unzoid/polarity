@@ -19,11 +19,6 @@ pub(super) fn available() -> bool {
     imp::available()
 }
 
-/// Kill any running thumbnail worker processes immediately (app exit).
-pub(super) fn kill_all() {
-    imp::kill_all();
-}
-
 /// Per-app thumbnail engine owned by [`super::Mpv`].
 #[derive(Default)]
 pub(super) struct ThumbEngine {
@@ -62,8 +57,6 @@ mod imp {
         false
     }
 
-    pub(super) fn kill_all() {}
-
     pub(super) fn reset(_inner: &Inner, _load: u64) {}
 
     pub(super) fn stop(_inner: &Inner) {}
@@ -75,7 +68,6 @@ mod imp {
 
 #[cfg(desktop)]
 mod imp {
-    use std::path::PathBuf;
     use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
     use std::sync::{Arc, Mutex as StdMutex};
     use std::time::Duration;
@@ -86,12 +78,11 @@ mod imp {
         THUMB_MAX_WIDTH,
     };
     use serde_json::{json, Value};
-    use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader, ReadHalf, WriteHalf};
     use tokio::sync::{oneshot, Notify};
 
     use crate::locks::Locked;
-    use crate::player::ipc::{self, Stream};
-    use crate::player::{kill_process, launch, mpv_binary, shots_dir, Process, SourceInfo};
+    use crate::player::ipc::HeadlessMpv;
+    use crate::player::{mpv_binary, SourceInfo};
 
     /// Shut down the headless thumbnail mpv after this much idle time.
     const IDLE_TIMEOUT: Duration = Duration::from_secs(45);
@@ -102,17 +93,8 @@ mod imp {
     /// Maximum wait for writing one scaled JPEG screenshot.
     const SHOT_TIMEOUT: Duration = Duration::from_secs(3);
 
-    /// All live thumbnail mpv processes, so [`kill_all`] never leaves an orphan on exit.
-    static RUNNING: StdMutex<Vec<(u64, Process)>> = StdMutex::new(Vec::new());
-
     pub(super) fn available() -> bool {
         mpv_binary().is_some()
-    }
-
-    pub(super) fn kill_all() {
-        for (_, child) in RUNNING.locked().drain(..) {
-            kill_process(&child);
-        }
     }
 
     struct PendingJob {
@@ -208,6 +190,41 @@ mod imp {
         Failed,
     }
 
+    fn try_exit_worker(
+        inner: &Inner,
+        guard: &mut RunningGuard,
+        opened: &mut Option<OpenedVideo>,
+        worker: &mut Option<ThumbWorker>,
+    ) -> bool {
+        *opened = None;
+        drop(worker.take());
+        guard.armed = false;
+        inner.worker_running.store(false, Ordering::SeqCst);
+        if inner.pending.locked().is_some()
+            && !inner.stop_requested.load(Ordering::SeqCst)
+            && inner.worker_running.compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst).is_ok()
+        {
+            guard.armed = true;
+            return false;
+        }
+        true
+    }
+
+    fn finish_failure(
+        reason: Option<ThumbUnavailable>,
+        reply: oneshot::Sender<ThumbResponse>,
+        opened: &mut Option<OpenedVideo>,
+        worker: &mut Option<ThumbWorker>,
+    ) {
+        if let Some(reason) = reason {
+            *opened = None;
+            drop(worker.take());
+            let _ = reply.send(ThumbResponse::Unavailable { reason });
+        } else {
+            let _ = reply.send(ThumbResponse::Superseded);
+        }
+    }
+
     async fn worker_loop(inner: Arc<Inner>) {
         let mut guard = RunningGuard { inner: inner.clone(), armed: true };
         let mut worker: Option<ThumbWorker> = None;
@@ -216,19 +233,10 @@ mod imp {
 
         loop {
             if inner.stop_requested.load(Ordering::SeqCst) {
-                opened = None;
-                drop(worker.take());
-                // Disarm before releasing the flag so a newly spawned worker can't be clobbered.
-                guard.armed = false;
-                inner.worker_running.store(false, Ordering::SeqCst);
-                if inner.pending.locked().is_some()
-                    && !inner.stop_requested.load(Ordering::SeqCst)
-                    && inner.worker_running.compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst).is_ok()
-                {
-                    guard.armed = true;
-                    continue;
+                if try_exit_worker(&inner, &mut guard, &mut opened, &mut worker) {
+                    break;
                 }
-                break;
+                continue;
             }
 
             let job = inner.pending.locked().take();
@@ -239,26 +247,12 @@ mod imp {
                     opened = None;
                     opened_gen = cur_gen;
                     if let Some(w) = worker.as_mut() {
-                        let _ = w.command(json!(["stop"])).await;
+                        let _ = w.0.command(json!(["stop"])).await;
                     }
                 }
-                if tokio::time::timeout(IDLE_TIMEOUT, inner.notify.notified()).await.is_err() {
-                    // Idle timeout: tear down worker to release RAM and any open connection.
-                    opened = None;
-                    drop(worker.take());
-                    // Race-free exit: disarm, release flag, and re-check pending.
-                    guard.armed = false;
-                    inner.worker_running.store(false, Ordering::SeqCst);
-                    if inner.pending.locked().is_some()
-                        && !inner.stop_requested.load(Ordering::SeqCst)
-                        && inner
-                            .worker_running
-                            .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
-                            .is_ok()
-                    {
-                        guard.armed = true;
-                        continue;
-                    }
+                if tokio::time::timeout(IDLE_TIMEOUT, inner.notify.notified()).await.is_err()
+                    && try_exit_worker(&inner, &mut guard, &mut opened, &mut worker)
+                {
                     break;
                 }
                 continue;
@@ -330,53 +324,38 @@ mod imp {
             let seek_ok = if already_here {
                 Ok(true)
             } else {
-                match tokio::time::timeout(SEEK_TIMEOUT, w.seek(job.target_s)).await {
-                    Ok(res) => res,
-                    Err(_) => Ok(false),
-                }
+                tokio::time::timeout(SEEK_TIMEOUT, w.0.seek(job.target_s, "absolute+keyframes"))
+                    .await
+                    .unwrap_or(Ok(false))
             };
 
             match seek_ok {
                 Ok(true) => {}
                 Ok(false) => {
-                    if let Some(reason) = inner.breaker.locked().note_refusal(job.source.load) {
-                        opened = None;
-                        drop(worker.take());
-                        let _ = job.reply.send(ThumbResponse::Unavailable { reason });
-                    } else {
-                        let _ = job.reply.send(ThumbResponse::Superseded);
-                    }
+                    let reason = inner.breaker.locked().note_refusal(job.source.load);
+                    finish_failure(reason, job.reply, &mut opened, &mut worker);
                     continue;
                 }
                 Err(()) => {
-                    // EOF or broken pipe: drop worker and let circuit breaker decide whether to retry.
                     opened = None;
                     drop(worker.take());
-                    if let Some(reason) = inner.breaker.locked().note_reopen(job.source.load) {
-                        let _ = job.reply.send(ThumbResponse::Unavailable { reason });
-                    } else {
-                        let _ = job.reply.send(ThumbResponse::Superseded);
-                    }
+                    let reason = inner.breaker.locked().note_reopen(job.source.load);
+                    finish_failure(reason, job.reply, &mut opened, &mut worker);
                     continue;
                 }
             }
 
             // Capture the scaled JPEG frame.
-            let pts = w
-                .command(json!(["get_property", "time-pos"]))
-                .await
-                .and_then(|t| t.as_f64())
-                .filter(|t| t.is_finite())
-                .unwrap_or(job.target_s);
-            let shot = tokio::time::timeout(SHOT_TIMEOUT, w.capture_jpeg()).await.ok().flatten();
+            let pts =
+                w.0.command(json!(["get_property", "time-pos"]))
+                    .await
+                    .and_then(|t| t.as_f64())
+                    .filter(|t| t.is_finite())
+                    .unwrap_or(job.target_s);
+            let shot = tokio::time::timeout(SHOT_TIMEOUT, w.0.screenshot("jpg")).await.ok().flatten();
             let Some(bytes) = shot else {
-                if let Some(reason) = inner.breaker.locked().note_refusal(job.source.load) {
-                    opened = None;
-                    drop(worker.take());
-                    let _ = job.reply.send(ThumbResponse::Unavailable { reason });
-                } else {
-                    let _ = job.reply.send(ThumbResponse::Superseded);
-                }
+                let reason = inner.breaker.locked().note_refusal(job.source.load);
+                finish_failure(reason, job.reply, &mut opened, &mut worker);
                 continue;
             };
 
@@ -391,130 +370,27 @@ mod imp {
     }
 
     /// Dedicated headless `mpv` subprocess for keyframe JPEG grabs, torn down on drop.
-    struct ThumbWorker {
-        n: u64,
-        child: Process,
-        dir: PathBuf,
-        reader: BufReader<ReadHalf<Stream>>,
-        writer: WriteHalf<Stream>,
-        next: u64,
-        shots: u64,
-        events: Vec<String>,
-    }
-
-    impl Drop for ThumbWorker {
-        fn drop(&mut self) {
-            kill_process(&self.child);
-            RUNNING.locked().retain(|(n, _)| *n != self.n);
-            let _ = std::fs::remove_dir_all(&self.dir);
-        }
-    }
+    struct ThumbWorker(HeadlessMpv);
 
     impl ThumbWorker {
         async fn start() -> Option<Self> {
-            static NEXT: AtomicU64 = AtomicU64::new(0);
-            let n = NEXT.fetch_add(1, Ordering::Relaxed);
-            let bin = mpv_binary()?;
-            let pipe = ipc::endpoint(&format!("thumb-{n}"));
-            let dir = shots_dir().join(format!("thumb-{n}"));
-            std::fs::create_dir_all(&dir).ok()?;
-
             let scale_vf = format!("--vf=scale={THUMB_MAX_WIDTH}:-2");
-            let base: Vec<String> = vec![
-                format!("--input-ipc-server={pipe}"),
-                "--config=no".into(),
-                "--idle=yes".into(),
-                "--pause=yes".into(),
-                "--terminal=no".into(),
-                "--vo=null".into(),
-                "--ao=null".into(),
-                "--aid=no".into(),
-                "--sid=no".into(),
-                "--hr-seek=no".into(),
-                "--vd-lavc-skipframe=nonkey".into(),
-                "--hwdec=no".into(),
-                "--cache=no".into(),
-                "--demuxer-max-bytes=8MiB".into(),
-                "--demuxer-readahead-secs=1".into(),
-                "--network-timeout=10".into(),
-                "--tls-verify=yes".into(),
-                "--ytdl=no".into(),
-                "--sub-auto=no".into(),
-                "--audio-file-auto=no".into(),
-                "--screenshot-sw=yes".into(),
-                "--screenshot-format=jpg".into(),
-                "--screenshot-jpeg-quality=72".into(),
-                "--screenshot-high-bit-depth=no".into(),
-                "--screenshot-tag-colorspace=no".into(),
+            let base = [
+                "--hr-seek=no",
+                "--vd-lavc-skipframe=nonkey",
+                "--screenshot-format=jpg",
+                "--screenshot-jpeg-quality=72",
             ];
-            let mut scaled = base.clone();
-            scaled.push(scale_vf);
-
-            let (child, client) = match launch(&bin, &scaled, true, &pipe).await.ok()? {
-                Some(ok) => ok,
-                None => launch(&bin, &base, false, &pipe).await.ok()??,
-            };
-            let (reader, writer) = tokio::io::split(client);
-            let child: Process = Arc::new(StdMutex::new(child));
-            RUNNING.locked().push((n, child.clone()));
-            Some(Self { n, child, dir, reader: BufReader::new(reader), writer, next: 0, shots: 0, events: Vec::new() })
-        }
-
-        async fn command(&mut self, command: Value) -> Option<Value> {
-            self.next += 1;
-            let mut line = serde_json::to_vec(&json!({ "command": command, "request_id": self.next })).ok()?;
-            line.push(b'\n');
-            self.writer.write_all(&line).await.ok()?;
-            loop {
-                let msg = self.message().await?;
-                if msg.get("request_id").and_then(Value::as_u64) == Some(self.next) {
-                    return (msg.get("error").and_then(Value::as_str) == Some("success"))
-                        .then(|| msg.get("data").cloned().unwrap_or(Value::Null));
-                }
-            }
-        }
-
-        async fn event(&mut self, names: &[&str]) -> Option<String> {
-            loop {
-                if let Some(e) = self.events.iter().find(|e| names.contains(&e.as_str())) {
-                    return Some(e.clone());
-                }
-                self.message().await?;
-            }
-        }
-
-        fn forget(&mut self) {
-            self.events.clear();
-        }
-
-        async fn message(&mut self) -> Option<Value> {
-            let mut line = String::new();
-            loop {
-                line.clear();
-                if self.reader.read_line(&mut line).await.ok()? == 0 {
-                    return None;
-                }
-                if let Ok(msg) = serde_json::from_str::<Value>(&line) {
-                    if let Some(e) = msg.get("event").and_then(Value::as_str) {
-                        self.events.push(e.to_owned());
-                    }
-                    return Some(msg);
-                }
-            }
+            let scaled = [base[0], base[1], base[2], base[3], scale_vf.as_str()];
+            HeadlessMpv::start("thumb", &scaled, Some(&base)).await.map(Self)
         }
 
         async fn open(&mut self, load: u64, url: &str, fields: &[String]) -> OpenOutcome {
-            if self.command(json!(["set_property", "http-header-fields", fields])).await.is_none() {
-                return OpenOutcome::Failed;
-            }
-            self.forget();
-            if self.command(json!(["loadfile", url, "replace"])).await.is_none() {
-                return OpenOutcome::Failed;
-            }
-            if self.event(&["playback-restart", "end-file"]).await.as_deref() != Some("playback-restart") {
+            if !self.0.load_url(url, fields).await {
                 return OpenOutcome::Failed;
             }
             let duration = self
+                .0
                 .command(json!(["get_property", "duration"]))
                 .await
                 .and_then(|d| d.as_f64())
@@ -522,30 +398,10 @@ mod imp {
             if duration.is_none() {
                 return OpenOutcome::Live;
             }
-            let params = self.command(json!(["get_property", "video-params"])).await;
+            let params = self.0.command(json!(["get_property", "video-params"])).await;
             let int = |k: &str| params.as_ref().and_then(|p| p.get(k)).and_then(Value::as_i64).unwrap_or(0);
             let size = display_size(int("w"), int("h"), int("dw"), int("dh"));
             OpenOutcome::Ok(OpenedVideo { load, size, last_pts: None })
-        }
-
-        async fn seek(&mut self, to: f64) -> Result<bool, ()> {
-            self.forget();
-            if self.command(json!(["seek", to, "absolute+keyframes"])).await.is_none() {
-                return Ok(false);
-            }
-            match self.event(&["playback-restart", "end-file"]).await.as_deref() {
-                Some("playback-restart") => Ok(true),
-                _ => Err(()),
-            }
-        }
-
-        async fn capture_jpeg(&mut self) -> Option<Vec<u8>> {
-            self.shots += 1;
-            let path = self.dir.join(format!("{}.jpg", self.shots));
-            self.command(json!(["screenshot-to-file", path.to_string_lossy(), "video"])).await?;
-            let bytes = tokio::fs::read(&path).await.ok();
-            let _ = tokio::fs::remove_file(&path).await;
-            bytes.filter(|b| !b.is_empty())
         }
     }
 }

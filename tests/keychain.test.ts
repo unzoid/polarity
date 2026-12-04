@@ -1,11 +1,13 @@
 import { afterAll, beforeAll, expect, test } from "bun:test";
+import { memoryStorage } from "./helpers/stubs";
 import { createKeychainStorage, type KeychainDeps } from "../src/lib/platform/keychain";
 
-/** A keychain in memory behind the three commands, and a web view storage beside it. */
+const warn = console.warn;
+beforeAll(() => void (console.warn = () => {}));
+afterAll(() => void (console.warn = warn));
+
 function setup(opts: { shell?: boolean; keychain?: "ok" | "unsupported" | "other" } = {}) {
-  const kept = new Map<string, string>();
-  const local = new Map<string, string>();
-  const calls: string[] = [];
+  const kept = new Map<string, string>(), local = memoryStorage(), calls: string[] = [];
   let mode = opts.keychain ?? "ok";
   const call: KeychainDeps["call"] = async <T>(command: string, args: Record<string, unknown>) => {
     calls.push(command);
@@ -16,134 +18,73 @@ function setup(opts: { shell?: boolean; keychain?: "ok" | "unsupported" | "other
     if (command === "keychain_delete") kept.delete(name);
     return undefined as T;
   };
-  const storage = createKeychainStorage({
-    call,
-    shell: opts.shell ?? true,
-    local: {
-      getItem: (k) => local.get(k) ?? null,
-      setItem: (k, v) => void local.set(k, v),
-      removeItem: (k) => void local.delete(k),
-    },
-  });
-  return { storage, kept, local, calls, setMode: (m: typeof mode) => (mode = m) };
+  const make = (shell = opts.shell ?? true) => createKeychainStorage({ call, shell, local });
+  return { storage: make(), make, kept, local: local.m, calls, setMode: (m: typeof mode) => (mode = m) };
 }
 
-// The adapter warns in the console on each failure; keep test output quiet.
-const warn = console.warn;
-beforeAll(() => void (console.warn = () => {}));
-afterAll(() => void (console.warn = warn));
+test("stores in keychain, migrates webview copies (preferring newer local), and caches reads", async () => {
+  const a = setup();
+  await a.storage.setItem("polar.auth", "{session}");
+  expect([a.kept.get("polar.auth"), a.local.size, await a.storage.getItem("polar.auth")]).toEqual(["{session}", 0, "{session}"]);
 
-test("a session goes to the keychain, not the web view", async () => {
-  const { storage, kept, local } = setup();
-  await storage.setItem("polar.auth", "{session}");
-  expect(kept.get("polar.auth")).toBe("{session}");
-  expect(local.size).toBe(0);
-  expect(await storage.getItem("polar.auth")).toBe("{session}");
+  const b = setup();
+  b.local.set("polar.auth", "{old}");
+  expect([await b.storage.getItem("polar.auth"), b.kept.get("polar.auth"), b.local.has("polar.auth")]).toEqual(["{old}", "{old}", false]);
+
+  const c = setup();
+  c.kept.set("polar.auth", "{stale}");
+  c.local.set("polar.auth", "{newer}");
+  expect([await c.storage.getItem("polar.auth"), c.kept.get("polar.auth"), c.local.has("polar.auth")]).toEqual(["{newer}", "{newer}", false]);
+
+  const d = setup();
+  d.kept.set("polar.auth", "{s}");
+  await d.storage.getItem("polar.auth");
+  await d.storage.getItem("polar.auth");
+  expect([await d.storage.getItem("polar.auth-code-verifier"), await d.storage.getItem("polar.auth-code-verifier")]).toEqual([null, null]);
+  expect(d.calls).toEqual(["keychain_get", "keychain_get"]);
 });
 
-test("a session from before moves into the keychain on first read", async () => {
-  const { storage, kept, local } = setup();
-  local.set("polar.auth", "{old}");
-  expect(await storage.getItem("polar.auth")).toBe("{old}");
-  expect(kept.get("polar.auth")).toBe("{old}");
-  expect(local.has("polar.auth")).toBe(false);
-});
+test("handles unsupported/failing keychain, recovery on restart, sign-out, non-shell, concurrency, and absent deletes", async () => {
+  const u = setup({ keychain: "unsupported" });
+  await u.storage.setItem("polar.auth", "{s}");
+  expect(u.local.get("polar.auth")).toBe("{s}");
+  await u.storage.setItem("polar.auth", "{s2}");
+  await u.storage.removeItem("polar.auth");
+  expect([u.local.has("polar.auth"), u.calls]).toEqual([false, ["keychain_set"]]);
 
-test("the web view's copy wins over the keychain's: it was written while the keychain failed", async () => {
-  const { storage, kept, local } = setup();
-  kept.set("polar.auth", "{stale}");
-  local.set("polar.auth", "{newer}");
-  expect(await storage.getItem("polar.auth")).toBe("{newer}");
-  expect(kept.get("polar.auth")).toBe("{newer}");
-  expect(local.has("polar.auth")).toBe(false);
-});
+  const r = setup({ keychain: "other" });
+  await r.storage.setItem("polar.auth", "{s}");
+  expect(r.local.get("polar.auth")).toBe("{s}");
+  r.setMode("ok");
+  const next = r.make(true);
+  expect([await next.getItem("polar.auth"), r.kept.get("polar.auth"), r.local.has("polar.auth")]).toEqual(["{s}", "{s}", false]);
 
-test("the keychain is read once per name per run", async () => {
-  const { storage, kept, calls } = setup();
-  kept.set("polar.auth", "{s}");
-  await storage.getItem("polar.auth");
-  await storage.getItem("polar.auth");
-  expect(await storage.getItem("polar.auth-code-verifier")).toBeNull();
-  expect(await storage.getItem("polar.auth-code-verifier")).toBeNull();
-  expect(calls).toEqual(["keychain_get", "keychain_get"]);
-});
+  const out = setup();
+  await out.storage.setItem("polar.auth", "{s}");
+  out.local.set("polar.auth", "{left}");
+  await out.storage.removeItem("polar.auth");
+  expect([out.kept.has("polar.auth"), out.local.has("polar.auth"), await out.storage.getItem("polar.auth")]).toEqual([false, false, null]);
 
-test("no keychain: the web view keeps the session, and the keychain isn't asked again", async () => {
-  const { storage, local, calls } = setup({ keychain: "unsupported" });
-  await storage.setItem("polar.auth", "{s}");
-  expect(local.get("polar.auth")).toBe("{s}");
-  await storage.setItem("polar.auth", "{s2}");
-  await storage.removeItem("polar.auth");
-  expect(local.has("polar.auth")).toBe(false);
-  expect(calls).toEqual(["keychain_set"]);
-});
+  const web = setup({ shell: false });
+  web.local.set("polar.auth", "{s}");
+  expect(await web.storage.getItem("polar.auth")).toBe("{s}");
+  await web.storage.setItem("polar.auth", "{t}");
+  expect([web.local.get("polar.auth"), web.calls]).toEqual(["{t}", []]);
 
-test("a keychain that refuses a write: the session is kept in the web view, then moved once it works", async () => {
-  const t = setup({ keychain: "other" });
-  await t.storage.setItem("polar.auth", "{s}");
-  expect(t.local.get("polar.auth")).toBe("{s}");
-  // Next start, the keychain works again.
-  t.setMode("ok");
-  const next = createKeychainStorage({
-    call: async <T>(command: string, args: Record<string, unknown>) => {
-      if (command === "keychain_set") t.kept.set(String(args.name), String(args.value));
-      return (t.kept.get(String(args.name)) ?? null) as T;
-    },
-    shell: true,
-    local: {
-      getItem: (k) => t.local.get(k) ?? null,
-      setItem: (k, v) => void t.local.set(k, v),
-      removeItem: (k) => void t.local.delete(k),
-    },
-  });
-  expect(await next.getItem("polar.auth")).toBe("{s}");
-  expect(t.kept.get("polar.auth")).toBe("{s}");
-  expect(t.local.has("polar.auth")).toBe(false);
-});
-
-test("signing out removes the session from both", async () => {
-  const { storage, kept, local } = setup();
-  await storage.setItem("polar.auth", "{s}");
-  local.set("polar.auth", "{left}");
-  await storage.removeItem("polar.auth");
-  expect(kept.has("polar.auth")).toBe(false);
-  expect(local.has("polar.auth")).toBe(false);
-  expect(await storage.getItem("polar.auth")).toBeNull();
-});
-
-test("outside the shell it is the web view's storage, with no native calls", async () => {
-  const { storage, local, calls } = setup({ shell: false });
-  local.set("polar.auth", "{s}");
-  expect(await storage.getItem("polar.auth")).toBe("{s}");
-  await storage.setItem("polar.auth", "{t}");
-  expect(local.get("polar.auth")).toBe("{t}");
-  expect(calls).toEqual([]);
-});
-
-test("concurrent reads for the same key share one native call", async () => {
   let resolveGet!: (v: string | null) => void;
   const calls: string[] = [];
-  const storage = createKeychainStorage({
+  const conc = createKeychainStorage({
     shell: true,
-    call: <T>(command: string) => {
-      calls.push(command);
-      return new Promise<T>((r) => {
-        resolveGet = (v) => r(v as T);
-      });
-    },
-    local: { getItem: () => null, setItem: () => {}, removeItem: () => {} },
+    call: <T>(command: string) => (calls.push(command), new Promise<T>((res) => { resolveGet = (v) => res(v as T); })),
+    local: memoryStorage(),
   });
-  const a = storage.getItem("polar.auth");
-  const b = storage.getItem("polar.auth");
-  const c = storage.getItem("polar.auth");
+  const reads = Promise.all([conc.getItem("polar.auth"), conc.getItem("polar.auth"), conc.getItem("polar.auth")]);
   resolveGet("{session}");
-  expect(await Promise.all([a, b, c])).toEqual(["{session}", "{session}", "{session}"]);
+  expect(await reads).toEqual(["{session}", "{session}", "{session}"]);
   expect(calls).toEqual(["keychain_get"]);
-});
 
-test("removing a key already known to be absent skips keychain_delete", async () => {
-  const { storage, calls } = setup();
-  expect(await storage.getItem("polar.auth-code-verifier")).toBeNull();
-  await storage.removeItem("polar.auth-code-verifier");
-  expect(calls).toEqual(["keychain_get"]);
+  const abs = setup();
+  expect(await abs.storage.getItem("polar.auth-code-verifier")).toBeNull();
+  await abs.storage.removeItem("polar.auth-code-verifier");
+  expect(abs.calls).toEqual(["keychain_get"]);
 });

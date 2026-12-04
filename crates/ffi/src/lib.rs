@@ -7,19 +7,47 @@
 //!
 //! The Swift side is generated: `scripts/apple-tv-core.sh`.
 
+macro_rules! map_enum {
+    ($v:expr, $From:ident => $To:ident { $($var:ident),+ $(,)? }) => {
+        match $v { $($From::$var => $To::$var,)+ }
+    };
+}
+
+macro_rules! map_struct {
+    ($src:expr => $To:ident { $($f:ident),* $(,)? ; $($tf:ident : $e:expr),* $(,)? }) => {
+        $To { $($f: $src.$f,)* $($tf: $e,)* }
+    };
+    ($src:expr => $To:ident { $($f:ident),* $(,)? }) => {
+        $To { $($f: $src.$f,)* }
+    };
+}
+
+macro_rules! map_fns {
+    ($( $name:ident ($src:ident : $From:ty) -> $To:ident { $($body:tt)* } )*) => {
+        $( pub(crate) fn $name($src: $From) -> $To { map_struct!($src => $To { $($body)* }) } )*
+    };
+}
+
+pub(crate) fn map_vec<A, B>(v: Vec<A>, f: impl FnMut(A) -> B) -> Vec<B> {
+    v.into_iter().map(f).collect()
+}
+
 mod account;
 mod client;
 mod model;
 mod social;
-mod store;
 
 use std::path::PathBuf;
-use std::sync::{Arc, Mutex, PoisonError, RwLock};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::sync::{Arc, Mutex, RwLock};
+use std::time::Duration;
 
 use futures::future::join_all;
-use polar_addon::{rank_asked, AddonClient, Asked, Manifest, StreamFilter, WantedEpisode};
+use polar_addon::{AddonClient, Manifest, StreamFilter, WantedEpisode};
+use polar_app::locks::{Locked, ReadWrite};
+use polar_app::store::InstalledAddon;
 use polar_index::{IndexConfig, Indexer};
+use polar_library::opened::{open as open_file, Opened};
+use polar_library::saver::write_atomic;
 use polar_library::Space;
 
 pub use account::{account_settings, AccountSettings};
@@ -93,17 +121,15 @@ impl From<polar_addon::AddonError> for CoreError {
     }
 }
 
-#[derive(Clone)]
-struct Installed {
-    url: String,
-    manifest: Manifest,
+/// Catalogs Home can show: no extra the user must type or pick.
+fn catalog_rows(m: &Manifest) -> impl Iterator<Item = &polar_addon::ManifestCatalog> {
+    m.catalogs.iter().filter(|c| c.extra.iter().all(|e| !e.is_required))
 }
 
-impl Installed {
-    /// Catalogs Home can show: no extra the user must type or pick.
-    fn rows(&self) -> impl Iterator<Item = &polar_addon::ManifestCatalog> {
-        self.manifest.catalogs.iter().filter(|c| c.extra.iter().all(|e| !e.is_required))
-    }
+pub(crate) fn serves_resource(m: &Manifest, wanted: &str) -> bool {
+    m.resources.iter().any(|r| match r {
+        polar_addon::ManifestResource::Name(n) | polar_addon::ManifestResource::Full { name: n, .. } => n == wanted,
+    })
 }
 
 /// The app's one handle on the core. Every method can be called from any thread.
@@ -112,9 +138,42 @@ pub struct Core {
     /// `None` in tests: Home then has only the add-ons' rows.
     index: RwLock<Option<Arc<Indexer>>>,
     addons: AddonClient,
-    installed: RwLock<Vec<Installed>>,
+    installed: RwLock<Vec<InstalledAddon>>,
     space: Mutex<Space>,
-    file: store::File,
+    file: TvStoreFile,
+}
+
+struct TvStoreFile {
+    path: PathBuf,
+    problem: Option<String>,
+}
+
+impl TvStoreFile {
+    fn open(dir: PathBuf) -> Result<(Self, Space), CoreError> {
+        const NAME: &str = "polar-tv.json";
+        let err = |e: std::io::Error| CoreError::Storage { message: e.to_string() };
+        std::fs::create_dir_all(&dir).map_err(err)?;
+        let path = dir.join(NAME);
+        let (space, problem) = match open_file::<Space>(std::fs::read(&path)) {
+            Opened::Fresh => (Space::default(), None),
+            Opened::Data(space) => (space, None),
+            Opened::Corrupt(_) => {
+                let aside = dir.join(format!("{NAME}.corrupt-{}", polar_app::store::now()));
+                std::fs::copy(&path, &aside).map_err(err)?;
+                (Space::default(), None)
+            }
+            Opened::Unreadable(e) => (Space::default(), Some(e)),
+        };
+        Ok((Self { path, problem }, space))
+    }
+
+    fn save(&self, space: &Space) -> Result<(), CoreError> {
+        if self.problem.is_some() {
+            return Ok(());
+        }
+        let bytes = serde_json::to_vec(space).map_err(|e| CoreError::Storage { message: e.to_string() })?;
+        write_atomic(&self.path, &bytes).map_err(|e| CoreError::Storage { message: e.to_string() })
+    }
 }
 
 #[uniffi::export(async_runtime = "tokio")]
@@ -129,7 +188,7 @@ impl Core {
     /// The account's TMDB key and language (`en-US`), from its settings. `None` or empty: Cinemeta.
     pub fn set_tmdb(&self, key: Option<String>, language: Option<String>) {
         let indexer = Indexer::new(IndexConfig { tmdb_key: key, language, ..IndexConfig::default() });
-        *self.index.write().unwrap_or_else(PoisonError::into_inner) = Some(Arc::new(indexer));
+        *self.index.writing() = Some(Arc::new(indexer));
     }
 
     /// Where the index's rows and titles come from: "TMDB" or "Cinemeta (fallback)".
@@ -142,20 +201,20 @@ impl Core {
     pub async fn set_addons(&self, urls: Vec<String>) -> Vec<Addon> {
         let fetched = join_all(urls.iter().map(|url| async move {
             let got = tokio::time::timeout(ADDON_TIMEOUT, self.addons.manifest(url)).await;
-            got.ok()?.ok().map(|manifest| Installed { url: url.clone(), manifest })
+            got.ok()?.ok().map(|manifest| InstalledAddon { manifest_url: url.clone(), manifest, disabled: false })
         }))
         .await;
-        let installed: Vec<Installed> = fetched.into_iter().flatten().collect();
+        let installed: Vec<InstalledAddon> = fetched.into_iter().flatten().collect();
         let listed = installed
             .iter()
             .map(|a| Addon {
-                url: a.url.clone(),
+                url: a.manifest_url.clone(),
                 name: a.manifest.name.clone(),
-                streams: a.manifest.resources.iter().any(|r| resource_name(r) == "stream"),
-                rows: a.rows().count() as u32,
+                streams: serves_resource(&a.manifest, "stream"),
+                rows: catalog_rows(&a.manifest).count() as u32,
             })
             .collect();
-        *self.installed.write().unwrap_or_else(PoisonError::into_inner) = installed;
+        *self.installed.writing() = installed;
         listed
     }
 
@@ -172,8 +231,8 @@ impl Core {
         });
         let installed = self.installed();
         let addon_rows = installed.iter().enumerate().flat_map(|(n, a)| {
-            a.rows().map(move |c| async move {
-                let base = AddonClient::base_url(&a.url);
+            catalog_rows(&a.manifest).map(move |c| async move {
+                let base = AddonClient::base_url(&a.manifest_url);
                 let fetch = self.addons.catalog(base, &c.ty, &c.id, &[]);
                 let cards = tokio::time::timeout(ADDON_TIMEOUT, fetch).await.ok()?.ok()?;
                 let name = c.name.clone().unwrap_or_else(|| c.id.clone());
@@ -196,65 +255,53 @@ impl Core {
             .into_iter()
             .find(|a| a.manifest.serves("meta", &kind, &id))
             .ok_or_else(|| CoreError::Unsupported { message: format!("no add-on describes {id}") })?;
-        let meta = self.addons.meta(AddonClient::base_url(&addon.url), &kind, &id).await?;
+        let meta = self.addons.meta(AddonClient::base_url(&addon.manifest_url), &kind, &id).await?;
         Ok(meta.into())
     }
 
     /// Every add-on that serves the video is asked at once; the answers are ranked by the core
     /// and only links the TV can play are kept.
     pub async fn sources(&self, kind: String, video_id: String) -> Sources {
-        let jobs: Vec<Installed> =
-            self.installed().into_iter().filter(|a| a.manifest.serves("stream", &kind, &video_id)).collect();
-        let (ty, id) = (kind.as_str(), video_id.as_str());
-        let answers = join_all(jobs.iter().map(|a| async move {
-            let fetch = self.addons.streams(AddonClient::base_url(&a.url), ty, id);
-            (a, tokio::time::timeout(ADDON_TIMEOUT, fetch).await)
-        }))
-        .await;
-        let mut all = Vec::new();
-        let mut failed = Vec::new();
-        for (a, answer) in answers {
-            match answer {
-                Ok(Ok(streams)) => all.extend(streams.into_iter().map(|stream| Asked {
-                    addon: a.manifest.name.clone(),
-                    request: Some(video_id.clone()),
-                    stream,
-                })),
-                _ => failed.push(a.manifest.name.clone()),
-            }
-        }
+        let installed = self.installed();
         let wanted = WantedEpisode::from_ids([video_id.as_str()], &[]);
-        let (ranked, _) = rank_asked(all, &StreamFilter::default(), wanted.as_ref());
+        let res = polar_app::core::collect_streams(
+            &self.addons,
+            &installed,
+            &kind,
+            &[video_id],
+            wanted.as_ref(),
+            &StreamFilter::default(),
+            |_| {},
+        )
+        .await;
         Sources {
-            sources: ranked.into_iter().filter_map(Source::from_ranked).collect(),
-            asked: jobs.iter().map(|a| a.manifest.name.clone()).collect(),
-            failed,
+            sources: res.streams.into_iter().filter_map(Source::from_ranked).collect(),
+            asked: res.asked,
+            failed: res.failed,
         }
     }
 
     /// Saves where someone got to, now. `updated_at` is set here.
     pub fn save_progress(&self, resume: Resume) -> Result<(), CoreError> {
-        let mut space = self.space.lock().unwrap_or_else(PoisonError::into_inner);
-        space.progress_save(vec![resume.into()], now_ms());
+        let mut space = self.space.locked();
+        space.progress_save(vec![resume.into()], polar_app::store::now());
         self.file.save(&space)
     }
 
     /// The latest unfinished video per title, newest first.
     pub fn continue_watching(&self) -> Vec<Resume> {
-        let space = self.space.lock().unwrap_or_else(PoisonError::into_inner);
-        space.continue_watching(WATCHED).into_iter().map(Resume::from).collect()
+        map_vec(self.space.locked().continue_watching(WATCHED), Resume::from)
     }
 
     /// Every video of one title with progress (each episode of a show).
     pub fn progress_for(&self, meta_id: String) -> Vec<Resume> {
-        let space = self.space.lock().unwrap_or_else(PoisonError::into_inner);
-        space.progress_for(&meta_id).into_iter().map(Resume::from).collect()
+        map_vec(self.space.locked().progress_for(&meta_id), Resume::from)
     }
 
     /// Why the progress file couldn't be read at start, when it couldn't: the TV then keeps
     /// progress for this run only and never writes over the file.
     pub fn storage_problem(&self) -> Option<String> {
-        self.file.problem()
+        self.file.problem.clone()
     }
 }
 
@@ -297,26 +344,21 @@ pub fn tune_options(tune: PlayerTune) -> Vec<PlayerOption> {
     let core = Tune {
         dialogue_boost: tune.dialogue_boost,
         volume_leveling: tune.volume_leveling,
-        drc_profile: match tune.drc_profile {
-            PlayerDrcProfile::Pure => DrcProfile::Pure,
-            PlayerDrcProfile::LivingRoom => DrcProfile::LivingRoom,
-            PlayerDrcProfile::LateNight => DrcProfile::LateNight,
-        },
-        deband: match tune.deband {
-            PlayerDebandMode::Off => DebandMode::Off,
-            PlayerDebandMode::Auto => DebandMode::Auto,
-            PlayerDebandMode::On => DebandMode::On,
-        },
+        drc_profile: map_enum!(tune.drc_profile, PlayerDrcProfile => DrcProfile { Pure, LivingRoom, LateNight }),
+        deband: map_enum!(tune.deband, PlayerDebandMode => DebandMode { Off, Auto, On }),
         hwdec: tune.hwdec,
         audio_channels: tune.audio_channels,
         ..Tune::default()
     };
-    vec![
-        PlayerOption { name: "af".into(), value: core.audio_filters() },
-        PlayerOption { name: "ad-lavc-o".into(), value: core.drc_scale().to_owned() },
-        PlayerOption { name: "deband".into(), value: core.deband.mpv_deband().to_owned() },
-        PlayerOption { name: "hwdec".into(), value: if core.hwdec { "videotoolbox-copy" } else { "no" }.to_owned() },
+    [
+        ("af", core.audio_filters()),
+        ("ad-lavc-o", core.drc_scale().to_owned()),
+        ("deband", core.deband.mpv_deband().to_owned()),
+        ("hwdec", if core.hwdec { "videotoolbox-copy" } else { "no" }.to_owned()),
     ]
+    .into_iter()
+    .map(|(name, value)| PlayerOption { name: name.into(), value })
+    .collect()
 }
 
 /// mpv's `http-header-fields` for a source's headers, one `Name: value` each. Set as a list
@@ -330,7 +372,7 @@ pub fn header_fields(headers: Vec<Header>) -> Vec<String> {
 
 impl Core {
     fn open(dir: PathBuf, indexer: Option<Indexer>) -> Result<Arc<Self>, CoreError> {
-        let (file, space) = store::File::open(dir)?;
+        let (file, space) = TvStoreFile::open(dir)?;
         Ok(Arc::new(Self {
             index: RwLock::new(indexer.map(Arc::new)),
             addons: AddonClient::new(),
@@ -341,27 +383,16 @@ impl Core {
     }
 
     fn indexer(&self) -> Option<Arc<Indexer>> {
-        self.index.read().unwrap_or_else(PoisonError::into_inner).clone()
+        self.index.reading().clone()
     }
 
-    fn installed(&self) -> Vec<Installed> {
-        self.installed.read().unwrap_or_else(PoisonError::into_inner).clone()
+    fn installed(&self) -> Vec<InstalledAddon> {
+        self.installed.reading().clone()
     }
 }
 
 fn row(key: String, title: String, cards: Vec<polar_addon::MetaPreview>) -> Row {
-    Row { key, title, cards: cards.into_iter().map(Card::from).collect() }
-}
-
-fn resource_name(r: &polar_addon::ManifestResource) -> &str {
-    match r {
-        polar_addon::ManifestResource::Name(name) => name,
-        polar_addon::ManifestResource::Full { name, .. } => name,
-    }
-}
-
-fn now_ms() -> u64 {
-    SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0)
+    Row { key, title, cards: map_vec(cards, Card::from) }
 }
 
 #[cfg(test)]

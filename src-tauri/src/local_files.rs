@@ -9,13 +9,13 @@ use std::cmp::Ordering;
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
-use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Emitter, Manager, State};
 
 use crate::commands::CmdError;
 use crate::locks::Locked;
+use crate::store::now as now_ms;
 
 /// What a video file can end in. Anything else dropped on the window is left out.
 pub const VIDEO_EXTENSIONS: &[&str] =
@@ -169,10 +169,6 @@ pub fn natural_cmp(a: &str, b: &str) -> Ordering {
             }
         }
     }
-}
-
-fn now_ms() -> u64 {
-    SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0)
 }
 
 /// The system's file dialog; the videos picked (none when it's cancelled).

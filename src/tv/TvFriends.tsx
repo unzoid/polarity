@@ -5,13 +5,6 @@ import { formatFriendCode, friendRank, friends, friendStatus, joiningText, setFr
 import { getParty, joinParty, leaveParty, useParty } from "../lib/party";
 import { useBack, useFocusTrap } from "./shell";
 
-/**
- * TV mode's Friends (#135), from the side menu: a panel the remote moves down, invites first, then friends in a
- * party, watching, online, offline. OK on someone in a party joins it (the player comes up once the host lets you
- * in). Adding friends and answering requests happen on a computer or phone, where there's a keyboard: the panel
- * shows this profile's code to be added by, and says when requests are waiting. A party surface (#247): Back
- * closes it, and closing it while a host decides gives up on joining, as on the desktop.
- */
 export function TvFriendsPanel() {
   const state = useFriends();
   const party = useParty();
@@ -19,11 +12,7 @@ export function TvFriendsPanel() {
   const [note, setNote] = useState<string | null>(null);
   const ref = useRef<HTMLDivElement>(null);
   useFocusTrap(ref);
-  const close = () => {
-    if (getParty()?.knocking) leaveParty();
-    setFriendsOpen(false);
-  };
-  useBack(true, close);
+  useBack(true, () => { if (getParty()?.knocking) leaveParty(); setFriendsOpen(false); });
 
   const friendsList = state.entries
     .filter((e) => e.state === "accepted")
@@ -33,13 +22,7 @@ export function TvFriendsPanel() {
   const join = (code: string, invite?: number) => {
     if (!profile || party?.code === code) return;
     setNote(null);
-    joinParty(code, profile).then(
-      () => {
-        setNote(null);
-        if (invite !== undefined) friends.dismissInvite(invite);
-      },
-      (e: Error) => setNote(e.message),
-    );
+    joinParty(code, profile).then(() => { setNote(null); if (invite !== undefined) friends.dismissInvite(invite); }, (e: Error) => setNote(e.message));
   };
   const status = joiningText(party) ?? note;
 
@@ -53,11 +36,7 @@ export function TvFriendsPanel() {
             {requests > 0 && ` · ${requests} friend request${requests > 1 ? "s" : ""}: answer from Friends on a computer or phone`}
           </p>
         )}
-        {status && (
-          <p className="tv-friends-status" role="status">
-            {status}
-          </p>
-        )}
+        {status && <p className="tv-friends-status" role="status">{status}</p>}
       </header>
       {!state.settings ? (
         <p className="tv-friends-empty">Friends is off for this profile. Turn it on from Friends on a computer or phone.</p>
@@ -68,28 +47,15 @@ export function TvFriendsPanel() {
           {state.invites.map((i) => (
             <button key={`invite-${i.id}`} className="tv-friend" data-online onClick={() => join(i.party, i.id)}>
               <Avatar id={i.avatar} className="tv-friend-face" />
-              <span className="tv-friend-who">
-                <strong>{i.name}</strong>
-                <span>Invited you · Join</span>
-              </span>
+              <span className="tv-friend-who"><strong>{i.name}</strong><span>Invited you · Join</span></span>
             </button>
           ))}
           {friendsList.map((f) => {
             const p = state.presence[f.id];
-            const theirs = p?.party;
             return (
-              <button
-                key={f.id}
-                className="tv-friend"
-                data-online={!!p || undefined}
-                aria-disabled={!theirs || undefined}
-                onClick={() => theirs && join(theirs)}
-              >
+              <button key={f.id} className="tv-friend" data-online={!!p || undefined} aria-disabled={!p?.party || undefined} onClick={() => p?.party && join(p.party)}>
                 <Avatar id={f.avatar} className="tv-friend-face" />
-                <span className="tv-friend-who">
-                  <strong>{f.name}</strong>
-                  <span>{friendStatus(p)}</span>
-                </span>
+                <span className="tv-friend-who"><strong>{f.name}</strong><span>{friendStatus(p)}</span></span>
               </button>
             );
           })}

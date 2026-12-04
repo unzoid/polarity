@@ -2,14 +2,12 @@ import { linkSimkl, SimklReadOnly, startDeviceSignIn, waitForDeviceSignIn, type 
 import { DeviceCodeSignIn, type SignInEnd } from "./DeviceCodeSignIn";
 
 type Why = "expired" | "refused" | "readOnly";
-
 const WHY: Record<Why, string> = {
   expired: "The code ran out before it was allowed. Get a new code to try again.",
   refused: "Simkl didn't accept the sign-in. Try again later.",
   readOnly: "Simkl only allowed reading your lists, so nothing could be sent. Get a new code and allow changes too.",
 };
 
-/** Simkl's device code sign-in (#86): a short code to enter at simkl.com/pin. */
 export function SimklSignIn({ space }: { space: string | null }) {
   const finish = async (code: DeviceCode, signal: AbortSignal, linking: () => void): Promise<SignInEnd<Why>> => {
     const result = await waitForDeviceSignIn(code, { signal });

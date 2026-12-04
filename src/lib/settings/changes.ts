@@ -1,13 +1,6 @@
-/**
- * "Something the profile's synced settings cover just changed" (settings,
- * shortcuts, addons). Dependency-free so api.ts, keybinds.ts and prefs.ts can
- * all raise it; account/sync.ts listens and pushes soon.
- */
-const listeners = new Set<() => void>();
+import { createListeners } from "../store";
 
-export function onSettingsChange(l: () => void) {
-  listeners.add(l);
-  return () => void listeners.delete(l);
-}
-
-export const settingsChanged = () => listeners.forEach((l) => l());
+/** Raised whenever synced profile settings, shortcuts, or addons change. */
+const listeners = createListeners();
+export const onSettingsChange = listeners.subscribe;
+export const settingsChanged = listeners.emit;

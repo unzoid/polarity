@@ -1,9 +1,4 @@
-//! A loopback HTTP server that hands the player the file being fetched, with
-//! byte ranges so it can seek. Only this machine can reach it (127.0.0.1),
-//! and only with the random token in the link.
-//!
-//! Each connection answers one request and closes; players open a new one for
-//! every seek anyway.
+//! Token-gated loopback HTTP range server (`127.0.0.1`) for streaming the active torrent file.
 
 use std::future::Future;
 use std::io;
@@ -15,11 +10,9 @@ use std::time::Duration;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncSeek, AsyncSeekExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 
-/// A readable, seekable file body.
 pub trait Body: AsyncRead + AsyncSeek + Send + Unpin {}
 impl<T: AsyncRead + AsyncSeek + Send + Unpin> Body for T {}
 
-/// One file opened for a request.
 pub struct Opened {
     pub body: Box<dyn Body>,
     pub len: u64,
@@ -27,15 +20,12 @@ pub struct Opened {
 
 pub type OpenFuture = Pin<Box<dyn Future<Output = Option<Opened>> + Send>>;
 
-/// What the server serves: file `id`, or `None` once it's gone.
 pub trait Files: Send + Sync + 'static {
     fn open(&self, id: u64) -> OpenFuture;
 }
 
-/// The longest request head read; players send a few hundred bytes.
 const MAX_HEAD: usize = 8 * 1024;
 const HEAD_TIMEOUT: Duration = Duration::from_secs(10);
-/// Connections answered at once; a player uses one or two. Past it a new one is closed unanswered.
 const MAX_CONNECTIONS: usize = 32;
 
 pub struct Server {
@@ -44,7 +34,6 @@ pub struct Server {
 }
 
 impl Server {
-    /// Listen on a free loopback port and serve `files` until the runtime ends.
     pub async fn start(files: Arc<dyn Files>) -> io::Result<Server> {
         let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await?;
         let addr = listener.local_addr()?;
@@ -53,13 +42,9 @@ impl Server {
         let open = Arc::new(tokio::sync::Semaphore::new(MAX_CONNECTIONS));
         tokio::spawn(async move {
             loop {
-                let socket = match listener.accept().await {
-                    Ok((socket, _)) => socket,
-                    // Out of file handles, say: wait a moment rather than spin.
-                    Err(_) => {
-                        tokio::time::sleep(Duration::from_millis(100)).await;
-                        continue;
-                    }
+                let Ok((socket, _)) = listener.accept().await else {
+                    tokio::time::sleep(Duration::from_millis(100)).await;
+                    continue;
                 };
                 let Ok(permit) = open.clone().try_acquire_owned() else { continue };
                 let (files, prefix) = (files.clone(), prefix.clone());
@@ -74,14 +59,11 @@ impl Server {
         Ok(Server { addr, token })
     }
 
-    /// The link for file `id`. `ext` ("mkv") lets the player guess the format;
-    /// the file's own name stays out of the link (and so out of logs).
     pub fn url(&self, id: u64, ext: Option<&str>) -> String {
         let ext = ext.filter(|e| !e.is_empty() && e.len() <= 5 && e.bytes().all(|b| b.is_ascii_alphanumeric()));
         format!("http://{}/{}/{id}/video{}", self.addr, self.token, ext.map(|e| format!(".{e}")).unwrap_or_default())
     }
 
-    /// Whether `url` is one of this server's links.
     pub fn owns(&self, url: &str) -> bool {
         url.starts_with(&format!("http://{}/{}/", self.addr, self.token))
     }
@@ -124,16 +106,14 @@ async fn answer(mut socket: TcpStream, files: &dyn Files, prefix: &str) -> io::R
         return Ok(());
     }
     file.body.seek(io::SeekFrom::Start(start)).await?;
-    let copied = tokio::io::copy(&mut (&mut file.body).take(len), &mut socket).await?;
-    if copied < len {
+    if tokio::io::copy(&mut (&mut file.body).take(len), &mut socket).await? < len {
         return Err(io::Error::new(io::ErrorKind::UnexpectedEof, "file ended early"));
     }
     socket.flush().await
 }
 
 async fn read_head(socket: &mut TcpStream) -> io::Result<String> {
-    let mut buf = Vec::with_capacity(1024);
-    let mut chunk = [0u8; 1024];
+    let (mut buf, mut chunk) = (Vec::with_capacity(1024), [0u8; 1024]);
     loop {
         let n = socket.read(&mut chunk).await?;
         if n == 0 {
@@ -160,29 +140,24 @@ struct Request {
 
 #[derive(Debug, PartialEq, Clone, Copy)]
 enum Range {
-    /// `bytes=a-` or `bytes=a-b` (b inclusive).
     From(u64, Option<u64>),
-    /// `bytes=-n`: the last n bytes.
     Last(u64),
 }
 
-/// The request line and the Range header; an HTTP status for anything else.
 fn parse(head: &str, prefix: &str) -> Result<Request, u16> {
     let mut lines = head.split("\r\n");
     let mut first = lines.next().unwrap_or_default().split(' ');
-    let (method, target) = (first.next().unwrap_or_default(), first.next().unwrap_or_default());
-    let head = match method {
+    let head = match first.next().unwrap_or_default() {
         "GET" => false,
         "HEAD" => true,
         _ => return Err(405),
     };
-    let rest = strip_token(target, prefix).ok_or(404u16)?;
+    let rest = strip_token(first.next().unwrap_or_default(), prefix).ok_or(404u16)?;
     let (id, name) = rest.split_once('/').ok_or(404u16)?;
     let id = id.parse().map_err(|_| 404u16)?;
     let ext = name.rsplit_once('.').map(|(_, e)| e.to_ascii_lowercase()).unwrap_or_default();
     let mut range = None;
-    for line in lines {
-        let Some((name, value)) = line.split_once(':') else { continue };
+    for (name, value) in lines.filter_map(|l| l.split_once(':')) {
         if name.trim().eq_ignore_ascii_case("range") {
             range = Some(parse_range(value.trim()).ok_or(416u16)?);
         }
@@ -190,32 +165,23 @@ fn parse(head: &str, prefix: &str) -> Result<Request, u16> {
     Ok(Request { id, ext, head, range })
 }
 
-/// `target` after `prefix` (the token), compared in full so the time taken doesn't tell how much of
-/// a guess was right.
+/// Constant-time token prefix match.
 fn strip_token<'a>(target: &'a str, prefix: &str) -> Option<&'a str> {
-    let head = target.as_bytes().get(..prefix.len())?;
-    let differs = head.iter().zip(prefix.as_bytes()).fold(0u8, |acc, (a, b)| acc | (a ^ b));
-    // Equal bytes up to a char boundary: the slice below can't split a character.
+    let differs =
+        target.as_bytes().get(..prefix.len())?.iter().zip(prefix.as_bytes()).fold(0u8, |a, (x, y)| a | (x ^ y));
     (differs == 0).then(|| &target[prefix.len()..])
 }
 
 fn parse_range(value: &str) -> Option<Range> {
     let spec = value.strip_prefix("bytes=")?;
-    // One range only; players never ask for several.
-    if spec.contains(',') {
-        return None;
-    }
-    let (a, b) = spec.split_once('-')?;
+    let (a, b) = (!spec.contains(',')).then(|| spec.split_once('-'))??;
     let (a, b) = (a.trim(), b.trim());
     if a.is_empty() {
         return b.parse().ok().map(Range::Last);
     }
-    let start = a.parse().ok()?;
-    let end = if b.is_empty() { None } else { Some(b.parse().ok()?) };
-    Some(Range::From(start, end))
+    Some(Range::From(a.parse().ok()?, (!b.is_empty()).then(|| b.parse()).transpose().ok()?))
 }
 
-/// `[start, end)` within a file of `len` bytes, or `None` if it can't be served.
 fn span(range: Option<Range>, len: u64) -> Option<(u64, u64)> {
     match range {
         None => Some((0, len)),
@@ -276,37 +242,42 @@ mod tests {
     }
 
     #[test]
-    fn parses_requests() {
+    fn parses_requests_spans_links_and_tokens() {
         let p = "/tok/";
         assert_eq!(
             parse("GET /tok/7/video.MKV HTTP/1.1\r\nHost: x\r\nrange: bytes=10-", p),
             Ok(Request { id: 7, ext: "mkv".into(), head: false, range: Some(Range::From(10, None)) })
         );
         assert_eq!(parse("HEAD /tok/7/video HTTP/1.1", p).map(|r| (r.head, r.ext)), Ok((true, String::new())));
-        assert_eq!(parse("GET /other/7/video.mkv HTTP/1.1", p), Err(404));
-        assert_eq!(parse("GET /tok/x/video.mkv HTTP/1.1", p), Err(404));
-        assert_eq!(parse("POST /tok/7/video.mkv HTTP/1.1", p), Err(405));
-        assert_eq!(parse("GET /tok/7/video.mkv HTTP/1.1\r\nRange: bytes=0-1,5-6", p), Err(416));
-    }
-
-    #[test]
-    fn spans() {
-        assert_eq!(span(None, 100), Some((0, 100)));
-        assert_eq!(span(Some(Range::From(10, Some(19))), 100), Some((10, 20)));
-        assert_eq!(span(Some(Range::From(90, Some(500))), 100), Some((90, 100)));
-        assert_eq!(span(Some(Range::From(100, None)), 100), None);
-        assert_eq!(span(Some(Range::Last(30)), 100), Some((70, 100)));
-        assert_eq!(span(Some(Range::Last(300)), 100), Some((0, 100)));
-        assert_eq!(span(Some(Range::From(20, Some(10))), 100), None);
-    }
-
-    #[test]
-    fn links_carry_no_file_name() {
+        for (req, err) in [
+            ("GET /other/7/video.mkv HTTP/1.1", 404),
+            ("GET /tok/x/video.mkv HTTP/1.1", 404),
+            ("POST /tok/7/video.mkv HTTP/1.1", 405),
+            ("GET /tok/7/video.mkv HTTP/1.1\r\nRange: bytes=0-1,5-6", 416),
+        ] {
+            assert_eq!(parse(req, p), Err(err));
+        }
+        for (range, want) in [
+            (None, Some((0, 100))),
+            (Some(Range::From(10, Some(19))), Some((10, 20))),
+            (Some(Range::From(90, Some(500))), Some((90, 100))),
+            (Some(Range::From(100, None)), None),
+            (Some(Range::Last(30)), Some((70, 100))),
+            (Some(Range::Last(300)), Some((0, 100))),
+            (Some(Range::From(20, Some(10))), None),
+        ] {
+            assert_eq!(span(range, 100), want);
+        }
         let server = Server { addr: "127.0.0.1:5000".parse().unwrap(), token: "abc".into() };
         assert_eq!(server.url(3, Some("mkv")), "http://127.0.0.1:5000/abc/3/video.mkv");
         assert_eq!(server.url(3, Some("../x")), "http://127.0.0.1:5000/abc/3/video");
-        assert!(server.owns("http://127.0.0.1:5000/abc/3/video.mkv"));
-        assert!(!server.owns("http://127.0.0.1:5000/abd/3/video.mkv"));
+        assert!(
+            server.owns("http://127.0.0.1:5000/abc/3/video.mkv")
+                && !server.owns("http://127.0.0.1:5000/abd/3/video.mkv")
+        );
+        for (t, want) in [("/abc/7/video", Some("7/video")), ("/abd/7/video", None), ("/ab", None), ("", None)] {
+            assert_eq!(strip_token(t, "/abc/"), want);
+        }
     }
 
     async fn get(server: &Server, path: &str, range: Option<&str>) -> (String, Vec<u8>) {
@@ -327,25 +298,24 @@ mod tests {
         let path = &link[link.find(&format!("/{}", server.token)).unwrap()..];
 
         let (head, body) = get(&server, path, None).await;
-        assert!(head.starts_with("HTTP/1.1 200"), "{head}");
-        assert!(head.contains("Content-Type: video/x-matroska") && head.contains("Content-Length: 1000"));
+        assert!(
+            head.starts_with("HTTP/1.1 200")
+                && head.contains("Content-Type: video/x-matroska")
+                && head.contains("Content-Length: 1000")
+        );
         assert_eq!(body, data);
 
         let (head, body) = get(&server, path, Some("bytes=100-199")).await;
-        assert!(head.starts_with("HTTP/1.1 206") && head.contains("Content-Range: bytes 100-199/1000"), "{head}");
+        assert!(head.starts_with("HTTP/1.1 206") && head.contains("Content-Range: bytes 100-199/1000"));
         assert_eq!(body, &data[100..200]);
 
         let (head, body) = get(&server, path, Some("bytes=-10")).await;
-        assert!(head.contains("Content-Range: bytes 990-999/1000"));
-        assert_eq!(body, &data[990..]);
+        assert!(head.contains("Content-Range: bytes 990-999/1000") && body == data[990..]);
 
         let (head, _) = get(&server, path, Some("bytes=5000-")).await;
-        assert!(head.starts_with("HTTP/1.1 416") && head.contains("bytes */1000"), "{head}");
-
-        let (head, _) = get(&server, &path.replace("/7/", "/8/"), None).await;
-        assert!(head.starts_with("HTTP/1.1 404"));
-        let (head, _) = get(&server, "/wrong-token/7/video.mkv", None).await;
-        assert!(head.starts_with("HTTP/1.1 404"));
+        assert!(head.starts_with("HTTP/1.1 416") && head.contains("bytes */1000"));
+        assert!(get(&server, &path.replace("/7/", "/8/"), None).await.0.starts_with("HTTP/1.1 404"));
+        assert!(get(&server, "/wrong-token/7/video.mkv", None).await.0.starts_with("HTTP/1.1 404"));
     }
 
     #[tokio::test]
@@ -355,28 +325,16 @@ mod tests {
         for _ in 0..MAX_CONNECTIONS {
             held.push(TcpStream::connect(server.addr).await.unwrap());
         }
-        // Each held connection has been taken in before the next one knocks.
         tokio::time::sleep(Duration::from_millis(100)).await;
         let mut extra = TcpStream::connect(server.addr).await.unwrap();
-        let mut buf = [0u8; 16];
-        let read = tokio::time::timeout(Duration::from_secs(2), extra.read(&mut buf)).await;
+        let read = tokio::time::timeout(Duration::from_secs(2), extra.read(&mut [0u8; 16])).await;
         assert!(matches!(read, Ok(Ok(0)) | Ok(Err(_))), "{read:?}");
 
-        // One lets go: a new request is answered again.
         drop(held.pop());
         tokio::time::sleep(Duration::from_millis(100)).await;
         let link = server.url(7, None);
         let path = &link[link.find(&format!("/{}", server.token)).unwrap()..];
         let (head, body) = get(&server, path, None).await;
-        assert!(head.starts_with("HTTP/1.1 200"), "{head}");
-        assert_eq!(body, vec![1; 10]);
-    }
-
-    #[test]
-    fn the_token_is_compared_whole() {
-        assert_eq!(strip_token("/abc/7/video", "/abc/"), Some("7/video"));
-        assert_eq!(strip_token("/abd/7/video", "/abc/"), None);
-        assert_eq!(strip_token("/ab", "/abc/"), None);
-        assert_eq!(strip_token("", "/abc/"), None);
+        assert!(head.starts_with("HTTP/1.1 200") && body == vec![1; 10]);
     }
 }

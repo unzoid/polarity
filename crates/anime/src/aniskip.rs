@@ -51,28 +51,21 @@ impl AniSkip {
         if mal_id == 0 || episode == 0 {
             return AniSkipSegments::default();
         }
+        if let Some((_, seg)) =
+            self.cache.lock().await.get(&(mal_id, episode)).filter(|(at, _)| at.elapsed() < CACHE_TTL)
         {
-            let guard = self.cache.lock().await;
-            if let Some((at, seg)) = guard.get(&(mal_id, episode)) {
-                if at.elapsed() < CACHE_TTL {
-                    return seg.clone();
-                }
-            }
+            return seg.clone();
         }
-
         let url = format!(
             "{}/{mal_id}/{episode}?types=op&types=ed&types=recap&types=mixed-op&types=mixed-ed&episodeLength=0",
             self.base_url
         );
-        let parsed = match self.http.get(url).timeout(TIMEOUT).send().await {
+        let result = match self.http.get(url).timeout(TIMEOUT).send().await {
             Ok(resp) if resp.status().is_success() => {
-                resp.json::<serde_json::Value>().await.ok().map(|v| parse_aniskip_response(&v))
+                resp.json::<serde_json::Value>().await.ok().map(|v| parse_aniskip_response(&v)).unwrap_or_default()
             }
-            Ok(resp) if resp.status().as_u16() == 404 => Some(AniSkipSegments::default()),
-            _ => None,
+            _ => AniSkipSegments::default(),
         };
-
-        let result = parsed.unwrap_or_default();
         let mut guard = self.cache.lock().await;
         if guard.len() > 512 {
             guard.clear();
@@ -88,28 +81,26 @@ pub fn parse_aniskip_response(value: &serde_json::Value) -> AniSkipSegments {
     let Some(results) = value.get("results").and_then(|v| v.as_array()) else {
         return AniSkipSegments::default();
     };
-    let mut found: Vec<(&str, SkipInterval)> = Vec::new();
-    for item in results {
-        let Some(kind) = item.get("skipType").and_then(|v| v.as_str()) else { continue };
-        let Some(interval) = item.get("interval").and_then(|v| v.as_object()) else { continue };
-        let Some(start) = interval.get("startTime").and_then(|v| v.as_f64()) else { continue };
-        let Some(end) = interval.get("endTime").and_then(|v| v.as_f64()) else { continue };
-        if start.is_finite() && end.is_finite() && start >= 0.0 && end > start {
-            found.push((kind, SkipInterval { start, end }));
-        }
-    }
-    let pick = |kinds: &[&str]| -> Option<SkipInterval> {
-        found.iter().find(|(k, _)| kinds.contains(k)).map(|(_, span)| *span)
-    };
+    let found: Vec<(&str, SkipInterval)> = results
+        .iter()
+        .filter_map(|item| {
+            let kind = item.get("skipType")?.as_str()?;
+            let iv = item.get("interval")?.as_object()?;
+            let (start, end) = (iv.get("startTime")?.as_f64()?, iv.get("endTime")?.as_f64()?);
+            (start.is_finite() && end.is_finite() && start >= 0.0 && end > start)
+                .then_some((kind, SkipInterval { start, end }))
+        })
+        .collect();
+    let pick = |kinds: &[&str]| found.iter().find(|(k, _)| kinds.contains(k)).map(|(_, span)| *span);
     AniSkipSegments { intro: pick(&["op", "mixed-op"]), recap: pick(&["recap"]), outro: pick(&["ed", "mixed-ed"]) }
 }
 
 #[cfg(test)]
 mod tests {
-    use tokio::io::{AsyncReadExt, AsyncWriteExt};
-    use tokio::net::TcpListener;
+    use std::sync::atomic::Ordering;
 
     use super::*;
+    use crate::test_support::serve;
 
     #[test]
     fn parses_op_ed_recap_intervals_and_ignores_invalid() {
@@ -130,25 +121,18 @@ mod tests {
 
     #[tokio::test]
     async fn fetches_and_caches_from_mock_endpoint() {
-        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let addr = listener.local_addr().unwrap();
-        tokio::spawn(async move {
-            if let Ok((mut sock, _)) = listener.accept().await {
-                let mut buf = [0u8; 1024];
-                let _ = sock.read(&mut buf).await;
-                let body = r#"{"found":true,"results":[{"skipType":"mixed-op","interval":{"startTime":10.0,"endTime":95.0}}]}"#;
-                let resp = format!(
-                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
-                    body.len()
-                );
-                let _ = sock.write_all(resp.as_bytes()).await;
-            }
-        });
-        let client = AniSkip::with_endpoint(reqwest::Client::new(), &format!("http://{addr}"));
+        let (base, hits) = serve(|_| {
+            (
+                200,
+                r#"{"found":true,"results":[{"skipType":"mixed-op","interval":{"startTime":10.0,"endTime":95.0}}]}"#
+                    .into(),
+            )
+        })
+        .await;
+        let client = AniSkip::with_endpoint(reqwest::Client::new(), &base);
         let first = client.segments(5114, 1).await;
         assert_eq!(first.intro, Some(SkipInterval { start: 10.0, end: 95.0 }));
-        // Second call hits in-memory cache (listener only accepted once).
-        let second = client.segments(5114, 1).await;
-        assert_eq!(second, first);
+        assert_eq!(client.segments(5114, 1).await, first);
+        assert_eq!(hits.load(Ordering::SeqCst), 1);
     }
 }

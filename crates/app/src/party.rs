@@ -3,7 +3,7 @@
 //! Phoenix v1 WebSocket framing so native iOS/Swift only runs a thin `URLSessionWebSocketTask`.
 
 use std::sync::Mutex;
-use std::time::{Instant, SystemTime, UNIX_EPOCH};
+use std::time::Instant;
 
 use polar_party::{
     decode_frame, encode_broadcast, encode_heartbeat, encode_join, encode_leave, encode_track, party_topic,
@@ -15,6 +15,7 @@ use uuid::Uuid;
 use crate::core::{AppCore, AppError};
 use crate::locks::Locked;
 use crate::platform::AppEvent;
+use crate::store::now;
 
 const PHOENIX_HEARTBEAT_MS: f64 = 25_000.0;
 
@@ -75,10 +76,6 @@ impl PartyService {
         inner.epoch.elapsed().as_secs_f64() * 1000.0
     }
 
-    fn wall_ms() -> f64 {
-        SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs_f64() * 1000.0).unwrap_or(0.0)
-    }
-
     fn next_ref(inner: &mut PartyInner) -> u64 {
         inner.ref_seq += 1;
         inner.ref_seq
@@ -86,31 +83,19 @@ impl PartyService {
 
     fn translate_effects(inner: &mut PartyInner, effects: Vec<RoomEffect>) -> PartyOutbound {
         let mut out = PartyOutbound::default();
+        let push = |inner: &mut PartyInner, out: &mut PartyOutbound, encode: &dyn Fn(&str, u64, u64) -> String| {
+            if let Some(topic) = inner.topic.clone() {
+                let r = Self::next_ref(inner);
+                out.frames.push(encode(&topic, r, inner.join_ref));
+            }
+        };
         for fx in effects {
             match fx {
-                RoomEffect::Send(msg) => {
-                    if let Some(topic) = inner.topic.clone() {
-                        let r = Self::next_ref(inner);
-                        let jr = inner.join_ref;
-                        out.frames.push(encode_broadcast(&topic, &msg, r, jr));
-                    }
-                }
-                RoomEffect::Track(p) => {
-                    if let Some(topic) = inner.topic.clone() {
-                        let r = Self::next_ref(inner);
-                        let jr = inner.join_ref;
-                        out.frames.push(encode_track(&topic, &p, r, jr));
-                    }
-                }
-                RoomEffect::Reconnect => {
-                    out.reconnect = true;
-                }
+                RoomEffect::Send(msg) => push(inner, &mut out, &|t, r, jr| encode_broadcast(t, &msg, r, jr)),
+                RoomEffect::Track(p) => push(inner, &mut out, &|t, r, jr| encode_track(t, &p, r, jr)),
+                RoomEffect::Reconnect => out.reconnect = true,
                 RoomEffect::Close => {
-                    if let Some(topic) = inner.topic.clone() {
-                        let r = Self::next_ref(inner);
-                        let jr = inner.join_ref;
-                        out.frames.push(encode_leave(&topic, r, jr));
-                    }
+                    push(inner, &mut out, &encode_leave);
                     out.close = true;
                 }
                 RoomEffect::Joined | RoomEffect::JoinFailed(_) => {}
@@ -129,11 +114,6 @@ impl AppCore {
         self.party.inner.locked().room.exit().cloned()
     }
 
-    pub fn party_dismiss_exit(&self) {
-        self.party.inner.locked().room.dismiss_exit();
-        self.events.emit(AppEvent::PartyChanged);
-    }
-
     pub fn party_expected_position(&self) -> Option<f64> {
         let inner = self.party.inner.locked();
         inner.room.expected_position(PartyService::now_ms(&inner))
@@ -148,50 +128,44 @@ impl AppCore {
         self.party.inner.locked().room.party_log(about)
     }
 
-    /// Starts hosting a new watch party on `media` and returns the generated 6-character code.
-    pub fn party_start(&self, media: PartyMedia, position: f64, paused: bool) -> (String, PartyOutbound) {
-        let (name, avatar) = self.account.active_profile_display();
-        let member_id = Uuid::new_v4().to_string();
-        let (code, out) = {
+    fn party_run<R>(
+        &self,
+        emit: bool,
+        f: impl FnOnce(&mut PartyInner, f64, f64) -> (R, Vec<RoomEffect>),
+    ) -> (R, PartyOutbound) {
+        let (res, out) = {
             let mut inner = self.party.inner.locked();
-            let now = PartyService::now_ms(&inner);
-            inner.presence.clear();
-            inner.last_system_error.clear();
-            let (code, fx) = inner.room.start_party(None, member_id, name, avatar, media, position, paused, now);
-            inner.topic = Some(party_topic(&code));
-            let out = PartyService::translate_effects(&mut inner, fx);
-            (code, out)
+            let (now, wall) = (PartyService::now_ms(&inner), now() as f64);
+            let (res, fx) = f(&mut inner, now, wall);
+            (res, PartyService::translate_effects(&mut inner, fx))
         };
-        self.events.emit(AppEvent::PartyChanged);
-        (code, out)
+        if emit {
+            self.events.emit(AppEvent::PartyChanged);
+        }
+        (res, out)
     }
 
-    /// Begins joining an existing watch party by 6-character code.
-    pub fn party_join(&self, code_input: &str) -> Result<(String, PartyOutbound), AppError> {
-        let (name, avatar) = self.account.active_profile_display();
-        let member_id = Uuid::new_v4().to_string();
-        let (code, out) = {
-            let mut inner = self.party.inner.locked();
-            let now = PartyService::now_ms(&inner);
-            let wall = PartyService::wall_ms();
-            inner.presence.clear();
-            inner.last_system_error.clear();
-            let (code, fx) =
-                inner.room.join_party(code_input, member_id, name, avatar, now, wall).map_err(AppError::Invalid)?;
-            inner.topic = Some(party_topic(&code));
-            let out = PartyService::translate_effects(&mut inner, fx);
-            (code, out)
-        };
-        self.events.emit(AppEvent::PartyChanged);
-        Ok((code, out))
+    fn party_fx(&self, f: impl FnOnce(&mut PartyRoom, f64, f64) -> Vec<RoomEffect>) -> PartyOutbound {
+        self.party_run(true, |inner, now, wall| ((), f(&mut inner.room, now, wall))).1
     }
 
-    /// Leaves the active watch party immediately and returns outbound `bye` + `phx_leave` frames.
-    pub fn party_leave(&self) -> PartyOutbound {
+    fn party_bool(
+        &self,
+        emit_always: bool,
+        f: impl FnOnce(&mut PartyRoom, f64, f64) -> (bool, Vec<RoomEffect>),
+    ) -> (bool, PartyOutbound) {
+        let (ok, out) = self.party_run(false, |inner, now, wall| f(&mut inner.room, now, wall));
+        if emit_always || ok {
+            self.events.emit(AppEvent::PartyChanged);
+        }
+        (ok, out)
+    }
+
+    fn party_close(&self, f: impl FnOnce(&mut PartyRoom, f64) -> Vec<RoomEffect>) -> PartyOutbound {
         let out = {
             let mut inner = self.party.inner.locked();
             let now = PartyService::now_ms(&inner);
-            let fx = inner.room.leave_party(now);
+            let fx = f(&mut inner.room, now);
             let out = PartyService::translate_effects(&mut inner, fx);
             inner.topic = None;
             inner.follower = None;
@@ -202,11 +176,48 @@ impl AppCore {
         out
     }
 
+    /// Starts hosting a new watch party on `media` and returns the generated 6-character code.
+    pub fn party_start(&self, media: PartyMedia, position: f64, paused: bool) -> (String, PartyOutbound) {
+        let (name, avatar) = self.account.active_profile_display();
+        let member_id = Uuid::new_v4().to_string();
+        self.party_run(true, |inner, now, _| {
+            inner.presence.clear();
+            inner.last_system_error.clear();
+            let (code, fx) = inner.room.start_party(None, member_id, name, avatar, media, position, paused, now);
+            inner.topic = Some(party_topic(&code));
+            (code, fx)
+        })
+    }
+
+    /// Begins joining an existing watch party by 6-character code.
+    pub fn party_join(&self, code_input: &str) -> Result<(String, PartyOutbound), AppError> {
+        let (name, avatar) = self.account.active_profile_display();
+        let member_id = Uuid::new_v4().to_string();
+        let (res, out) = self.party_run(false, |inner, now, wall| {
+            inner.presence.clear();
+            inner.last_system_error.clear();
+            match inner.room.join_party(code_input, member_id, name, avatar, now, wall) {
+                Ok((code, fx)) => {
+                    inner.topic = Some(party_topic(&code));
+                    (Ok(code), fx)
+                }
+                Err(e) => (Err(AppError::Invalid(e)), Vec::new()),
+            }
+        });
+        let code = res?;
+        self.events.emit(AppEvent::PartyChanged);
+        Ok((code, out))
+    }
+
+    /// Leaves the active watch party immediately and returns outbound `bye` + `phx_leave` frames.
+    pub fn party_leave(&self) -> PartyOutbound {
+        self.party_close(|r, now| r.leave_party(now))
+    }
+
     /// Builds the WebSocket URL and `phx_join` frame for the active party using the signed-in
     /// Supabase session token.
     pub async fn party_socket_plan(&self) -> Result<PartySocketPlan, AppError> {
-        let client = self.account.client()?;
-        let token = self.account.valid_access_token().await?;
+        let (client, token) = self.account.authed().await?;
         let cfg = client.config();
         let ws_url = realtime_ws_url(&cfg.url, &cfg.publishable_key).map_err(AppError::Invalid)?;
         let mut inner = self.party.inner.locked();
@@ -223,15 +234,9 @@ impl AppCore {
 
     /// Processes an inbound Phoenix JSON text frame from the WebSocket and returns outbound frames.
     pub fn party_receive_frame(&self, raw_json: &str) -> PartyOutbound {
-        let out = {
-            let mut inner = self.party.inner.locked();
-            let Some(topic) = inner.topic.clone() else {
-                return PartyOutbound::default();
-            };
-            let now = PartyService::now_ms(&inner);
-            let wall = PartyService::wall_ms();
-            let Some(frame) = decode_frame(raw_json, &topic) else {
-                return PartyOutbound::default();
+        let (handled, out) = self.party_run(false, |inner, now, wall| {
+            let Some(frame) = inner.topic.as_deref().and_then(|t| decode_frame(raw_json, t)) else {
+                return (false, Vec::new());
             };
             let fx = match frame {
                 InboundFrame::Joined => inner.room.handle_connection(ConnectionEvent::Joined, None, now),
@@ -257,22 +262,17 @@ impl AppCore {
                 }
                 InboundFrame::HeartbeatAck | InboundFrame::Ignored => Vec::new(),
             };
-            PartyService::translate_effects(&mut inner, fx)
-        };
-        self.events.emit(AppEvent::PartyChanged);
+            (true, fx)
+        });
+        if handled {
+            self.events.emit(AppEvent::PartyChanged);
+        }
         out
     }
 
     /// Notifies the party room that the underlying WebSocket closed or dropped unexpectedly.
     pub fn party_transport_closed(&self, reason: Option<&str>) -> PartyOutbound {
-        let out = {
-            let mut inner = self.party.inner.locked();
-            let now = PartyService::now_ms(&inner);
-            let fx = inner.room.handle_connection(ConnectionEvent::Closed, reason, now);
-            PartyService::translate_effects(&mut inner, fx)
-        };
-        self.events.emit(AppEvent::PartyChanged);
-        out
+        self.party_fx(|r, now, _| r.handle_connection(ConnectionEvent::Closed, reason, now))
     }
 
     /// Advances periodic room timers (pings, host heartbeats, presence healing, note expiry) and
@@ -283,8 +283,7 @@ impl AppCore {
             if inner.room.state().is_none() {
                 return PartyOutbound::default();
             }
-            let now = PartyService::now_ms(&inner);
-            let wall = PartyService::wall_ms();
+            let (now, wall) = (PartyService::now_ms(&inner), now() as f64);
             let fx = inner.room.tick(now, wall);
             let mut out = PartyService::translate_effects(&mut inner, fx);
             if now - inner.last_ws_heartbeat_ms >= PHOENIX_HEARTBEAT_MS {
@@ -300,240 +299,126 @@ impl AppCore {
         out
     }
 
-    pub fn party_act(&self, patch: ActPatch) -> (bool, PartyOutbound) {
-        let (ok, out) = {
-            let mut inner = self.party.inner.locked();
-            let now = PartyService::now_ms(&inner);
-            let wall = PartyService::wall_ms();
-            let (ok, fx) = inner.room.party_act(patch, now, wall);
-            (ok, PartyService::translate_effects(&mut inner, fx))
-        };
-        self.events.emit(AppEvent::PartyChanged);
-        (ok, out)
-    }
-
-    pub fn party_set_waiting(&self, waiting: bool) -> PartyOutbound {
-        let out = {
-            let mut inner = self.party.inner.locked();
-            let now = PartyService::now_ms(&inner);
-            let fx = inner.room.set_waiting(waiting, now);
-            PartyService::translate_effects(&mut inner, fx)
-        };
-        self.events.emit(AppEvent::PartyChanged);
-        out
-    }
-
-    pub fn party_set_buffering(&self, buffering: bool) -> PartyOutbound {
-        let out = {
-            let mut inner = self.party.inner.locked();
-            let now = PartyService::now_ms(&inner);
-            let fx = inner.room.set_buffering(buffering, now);
-            PartyService::translate_effects(&mut inner, fx)
-        };
-        self.events.emit(AppEvent::PartyChanged);
-        out
-    }
-
-    pub fn party_set_away(&self, away: bool) -> PartyOutbound {
-        let out = {
-            let mut inner = self.party.inner.locked();
-            let now = PartyService::now_ms(&inner);
-            let fx = inner.room.set_away(away, now);
-            PartyService::translate_effects(&mut inner, fx)
-        };
-        self.events.emit(AppEvent::PartyChanged);
-        out
-    }
-
     pub fn party_report_position(&self, video_id: &str, position: f64, paused: bool, stalled: bool) -> PartyOutbound {
-        let mut inner = self.party.inner.locked();
-        let fx = inner.room.report_position(video_id, position, paused, stalled);
-        PartyService::translate_effects(&mut inner, fx)
-    }
-
-    pub fn party_send_reaction(&self, emoji: &str) -> (bool, PartyOutbound) {
-        let (ok, out) = {
-            let mut inner = self.party.inner.locked();
-            let now = PartyService::now_ms(&inner);
-            let (ok, fx) = inner.room.send_reaction(emoji, now);
-            (ok, PartyService::translate_effects(&mut inner, fx))
-        };
-        if ok {
-            self.events.emit(AppEvent::PartyChanged);
-        }
-        (ok, out)
+        self.party_run(false, |inner, _, _| ((), inner.room.report_position(video_id, position, paused, stalled))).1
     }
 
     pub fn party_send_chat(&self, text: &str) -> (bool, PartyOutbound) {
-        let (ok, out) = {
-            let mut inner = self.party.inner.locked();
-            let wall = PartyService::wall_ms();
-            let (ok, fx) = inner.room.send_chat(text, Uuid::new_v4().to_string(), wall);
-            (ok, PartyService::translate_effects(&mut inner, fx))
-        };
-        if ok {
-            self.events.emit(AppEvent::PartyChanged);
-        }
-        (ok, out)
-    }
-
-    pub fn party_sync_now(&self) {
-        self.party.inner.locked().room.sync_now();
-        self.events.emit(AppEvent::PartyChanged);
-    }
-
-    pub fn party_sync_everyone(&self, position: Option<f64>) -> (bool, PartyOutbound) {
-        let (ok, out) = {
-            let mut inner = self.party.inner.locked();
-            let now = PartyService::now_ms(&inner);
-            let wall = PartyService::wall_ms();
-            let (ok, fx) = inner.room.sync_everyone(position, now, wall);
-            (ok, PartyService::translate_effects(&mut inner, fx))
-        };
-        if ok {
-            self.events.emit(AppEvent::PartyChanged);
-        }
-        (ok, out)
-    }
-
-    pub fn party_set_quiet(&self, on: bool) {
-        self.party.inner.locked().room.set_quiet(on);
-        self.events.emit(AppEvent::PartyChanged);
-    }
-
-    pub fn party_set_rules(&self, patch: RulesPatch) -> PartyOutbound {
-        let out = {
-            let mut inner = self.party.inner.locked();
-            let now = PartyService::now_ms(&inner);
-            let wall = PartyService::wall_ms();
-            let fx = inner.room.set_rules(patch, now, wall);
-            PartyService::translate_effects(&mut inner, fx)
-        };
-        self.events.emit(AppEvent::PartyChanged);
-        out
-    }
-
-    pub fn party_make_host(&self, member_id: &str) -> PartyOutbound {
-        let out = {
-            let mut inner = self.party.inner.locked();
-            let now = PartyService::now_ms(&inner);
-            let wall = PartyService::wall_ms();
-            let fx = inner.room.make_host(member_id, now, wall);
-            PartyService::translate_effects(&mut inner, fx)
-        };
-        self.events.emit(AppEvent::PartyChanged);
-        out
-    }
-
-    pub fn party_kick(&self, member_id: &str) -> PartyOutbound {
-        let out = {
-            let mut inner = self.party.inner.locked();
-            let now = PartyService::now_ms(&inner);
-            let wall = PartyService::wall_ms();
-            let fx = inner.room.kick(member_id, now, wall);
-            PartyService::translate_effects(&mut inner, fx)
-        };
-        self.events.emit(AppEvent::PartyChanged);
-        out
-    }
-
-    pub fn party_admit(&self, member_id: &str) -> PartyOutbound {
-        let out = {
-            let mut inner = self.party.inner.locked();
-            let now = PartyService::now_ms(&inner);
-            let fx = inner.room.admit(member_id, now);
-            PartyService::translate_effects(&mut inner, fx)
-        };
-        self.events.emit(AppEvent::PartyChanged);
-        out
-    }
-
-    pub fn party_deny(&self, member_id: &str) -> PartyOutbound {
-        let out = {
-            let mut inner = self.party.inner.locked();
-            let now = PartyService::now_ms(&inner);
-            let fx = inner.room.deny(member_id, now);
-            PartyService::translate_effects(&mut inner, fx)
-        };
-        self.events.emit(AppEvent::PartyChanged);
-        out
+        self.party_bool(false, |r, _, wall| r.send_chat(text, Uuid::new_v4().to_string(), wall))
     }
 
     pub fn party_end(&self) -> PartyOutbound {
-        let out = {
-            let mut inner = self.party.inner.locked();
-            let now = PartyService::now_ms(&inner);
-            let fx = inner.room.end_party(now);
-            let out = PartyService::translate_effects(&mut inner, fx);
-            inner.topic = None;
-            inner.follower = None;
-            inner.presence.clear();
-            out
-        };
-        self.events.emit(AppEvent::PartyChanged);
-        out
+        self.party_close(|r, now| r.end_party(now))
     }
 
     // --- In-player Follower Sync --------------------------------------------
 
-    pub fn party_follower_attach(&self, video_id: &str) {
+    fn party_follower_with<R>(
+        &self,
+        f: impl FnOnce(&mut PartyInner, f64, f64, Option<polar_party::Playback>) -> R,
+    ) -> R {
         let mut inner = self.party.inner.locked();
-        inner.follower = Some(PartyFollower::new(video_id));
+        let (now, wall) = (PartyService::now_ms(&inner), now() as f64);
+        let pb = inner.room.state().and_then(|s| s.playback.clone());
+        f(&mut inner, now, wall, pb)
+    }
+
+    pub fn party_follower_attach(&self, video_id: &str) {
+        self.party.inner.locked().follower = Some(PartyFollower::new(video_id));
     }
 
     pub fn party_follower_detach(&self) -> Vec<FollowerCommand> {
-        let mut inner = self.party.inner.locked();
-        inner.follower.take().map(|mut f| f.stop()).unwrap_or_default()
+        self.party.inner.locked().follower.take().map(|mut f| f.stop()).unwrap_or_default()
     }
 
     pub fn party_follower_tick(&self, snapshot: EngineSnapshot) -> (Vec<FollowerCommand>, PartyOutbound) {
-        let mut inner = self.party.inner.locked();
-        let now = PartyService::now_ms(&inner);
-        let wall = PartyService::wall_ms();
-        let pb = inner.room.state().and_then(|s| s.playback.clone());
-        let cmds = inner.follower.as_mut().map(|f| f.tick(pb.as_ref(), &snapshot, now)).unwrap_or_default();
-        let mut out = PartyOutbound::default();
-        let mut local_cmds = Vec::new();
-        for cmd in cmds {
-            if let FollowerCommand::Act { paused, position } = cmd {
-                let (_, fx) = inner.room.party_act(ActPatch { paused, position, ..Default::default() }, now, wall);
-                let o = PartyService::translate_effects(&mut inner, fx);
-                out.frames.extend(o.frames);
-                out.reconnect |= o.reconnect;
-                out.close |= o.close;
-            } else {
-                local_cmds.push(cmd);
+        self.party_follower_with(|inner, now, wall, pb| {
+            let cmds = inner.follower.as_mut().map(|f| f.tick(pb.as_ref(), &snapshot, now)).unwrap_or_default();
+            let (mut out, mut local_cmds) = (PartyOutbound::default(), Vec::new());
+            for cmd in cmds {
+                if let FollowerCommand::Act { paused, position } = cmd {
+                    let (_, fx) = inner.room.party_act(ActPatch { paused, position, ..Default::default() }, now, wall);
+                    let o = PartyService::translate_effects(inner, fx);
+                    out.frames.extend(o.frames);
+                    out.reconnect |= o.reconnect;
+                    out.close |= o.close;
+                } else {
+                    local_cmds.push(cmd);
+                }
             }
-        }
-        (local_cmds, out)
+            (local_cmds, out)
+        })
     }
 
     pub fn party_follower_on_play_pause(&self, snapshot: EngineSnapshot) -> PartyOutbound {
-        let mut inner = self.party.inner.locked();
-        let now = PartyService::now_ms(&inner);
-        let wall = PartyService::wall_ms();
-        let pb = inner.room.state().and_then(|s| s.playback.clone());
-        let act = inner.follower.as_mut().and_then(|f| f.on_play_pause(pb.as_ref(), &snapshot, now));
-        if let Some(FollowerCommand::Act { paused, position }) = act {
-            let (_, fx) = inner.room.party_act(ActPatch { paused, position, ..Default::default() }, now, wall);
-            return PartyService::translate_effects(&mut inner, fx);
-        }
-        PartyOutbound::default()
+        self.party_follower_with(|inner, now, wall, pb| {
+            if let Some(FollowerCommand::Act { paused, position }) =
+                inner.follower.as_mut().and_then(|f| f.on_play_pause(pb.as_ref(), &snapshot, now))
+            {
+                let (_, fx) = inner.room.party_act(ActPatch { paused, position, ..Default::default() }, now, wall);
+                return PartyService::translate_effects(inner, fx);
+            }
+            PartyOutbound::default()
+        })
     }
 
     pub fn party_follower_on_seeking(&self, snapshot: EngineSnapshot) {
-        let mut inner = self.party.inner.locked();
-        let now = PartyService::now_ms(&inner);
-        let pb = inner.room.state().and_then(|s| s.playback.clone());
-        if let Some(f) = &mut inner.follower {
-            f.on_seeking(pb.as_ref(), &snapshot, now);
-        }
+        self.party_follower_with(|inner, now, _, pb| {
+            if let Some(f) = &mut inner.follower {
+                f.on_seeking(pb.as_ref(), &snapshot, now);
+            }
+        });
     }
 
     pub fn party_follower_jump(&self, snapshot: EngineSnapshot) -> Vec<FollowerCommand> {
-        let mut inner = self.party.inner.locked();
-        let now = PartyService::now_ms(&inner);
-        let pb = inner.room.state().and_then(|s| s.playback.clone());
-        inner.follower.as_mut().map(|f| f.jump(pb.as_ref(), &snapshot, now)).unwrap_or_default()
+        self.party_follower_with(|inner, now, _, pb| {
+            inner.follower.as_mut().map(|f| f.jump(pb.as_ref(), &snapshot, now)).unwrap_or_default()
+        })
+    }
+}
+
+macro_rules! party_delegates {
+    (fx_now { $($n1:ident($a1:ident: $t1:ty) => $m1:ident;)* }
+     fx_wall { $($n2:ident($a2:ident: $t2:ty) => $m2:ident;)* }
+     bool_wall { $($n3:ident($e3:expr, $a3:ident: $t3:ty) => $m3:ident;)* }
+     mut_emit { $($n4:ident($($a4:ident: $t4:ty),*) => $m4:ident;)* }) => {
+        impl AppCore {
+            $(pub fn $n1(&self, $a1: $t1) -> PartyOutbound { self.party_fx(|r, now, _| r.$m1($a1, now)) })*
+            $(pub fn $n2(&self, $a2: $t2) -> PartyOutbound { self.party_fx(|r, now, wall| r.$m2($a2, now, wall)) })*
+            $(pub fn $n3(&self, $a3: $t3) -> (bool, PartyOutbound) {
+                self.party_bool($e3, |r, now, wall| r.$m3($a3, now, wall))
+            })*
+            $(pub fn $n4(&self, $($a4: $t4),*) {
+                self.party.inner.locked().room.$m4($($a4),*);
+                self.events.emit(AppEvent::PartyChanged);
+            })*
+            pub fn party_send_reaction(&self, emoji: &str) -> (bool, PartyOutbound) {
+                self.party_bool(false, |r, now, _| r.send_reaction(emoji, now))
+            }
+        }
+    };
+}
+
+party_delegates! {
+    fx_now {
+        party_set_waiting(waiting: bool) => set_waiting;
+        party_set_buffering(buffering: bool) => set_buffering;
+        party_set_away(away: bool) => set_away;
+        party_admit(member_id: &str) => admit;
+        party_deny(member_id: &str) => deny;
+    }
+    fx_wall {
+        party_set_rules(patch: RulesPatch) => set_rules;
+        party_make_host(member_id: &str) => make_host;
+        party_kick(member_id: &str) => kick;
+    }
+    bool_wall {
+        party_act(true, patch: ActPatch) => party_act;
+        party_sync_everyone(false, position: Option<f64>) => sync_everyone;
+    }
+    mut_emit {
+        party_dismiss_exit() => dismiss_exit;
+        party_sync_now() => sync_now;
+        party_set_quiet(on: bool) => set_quiet;
     }
 }

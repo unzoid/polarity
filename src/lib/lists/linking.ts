@@ -1,89 +1,72 @@
+import { useSyncExternalStore } from "react";
+import { isRecord, num } from "../parse";
+import { createListeners } from "../store";
+import type { StorageSlice } from "../syncCore/http";
+import { useRefreshOn, useServiceLink } from "../syncCore/link";
 import type { Caller, EntryChange, ListEntry, Viewer } from "./entry";
-import { getLink, removeLink, renewable, saveLink, type Link, type ListService } from "./linkStore";
-import { forgetListEntries, keepEntry, syncList } from "./listSync";
+import { forgetListEntries, keepEntry, listSpace, onListEntries, seenEntry, syncList } from "./listSync";
 import { finishMalSignIn, type TokenRelay } from "./malSignIn";
-import { clearQueue, enqueue } from "./queue";
-import { listClient } from "./services";
-import { readSignIn } from "./signIn";
+import { clearQueue, enqueue, type ListOp } from "./queue";
+import { getLink, listClient, removeLink, renewable, saveLink, type Link, type ListService } from "./services";
 
-/**
- * Linking a profile's list accounts (#83 AniList, #84 MyAnimeList) and changing its entries from
- * Polarity: what the Settings rows and the anime page's list panels call. Changes go through the
- * profile's queue for the service (queue.ts), so one made offline goes out later.
- */
+export const ANILIST_CLIENT_ID = "";
+export const ANILIST_TOKEN_LIFE = 365 * 24 * 60 * 60_000;
+export const anilistAuthorizeUrl = (clientId: string = ANILIST_CLIENT_ID): string | null =>
+  /^\d+$/.test(clientId) ? `https://anilist.co/api/v2/oauth/authorize?client_id=${clientId}&response_type=token` : null;
+export interface SignIn { token: string; expiresAt: number }
 
-/** What the user pasted holds no sign-in, or one already run out. */
-export class NotASignIn extends Error {
-  constructor(service = "AniList") {
-    super(`That isn't a ${service} sign-in code`);
-    this.name = "NotASignIn";
+const JWT = /^[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}$/, MAX_TOKEN = 4096;
+
+export function readSignIn(text: string, now: number): SignIn | null {
+  const s = text.trim();
+  if (!s || s.length > MAX_TOKEN * 2) return null;
+  let token = s, expiresIn: number | undefined;
+  const hash = s.indexOf("#");
+  if (hash >= 0 || s.includes("access_token=")) {
+    const params = new URLSearchParams(hash >= 0 ? s.slice(hash + 1) : s.slice(s.indexOf("?") + 1)), found = params.get("access_token");
+    if (!found) return null;
+    token = found;
+    const seconds = Number(params.get("expires_in"));
+    if (Number.isFinite(seconds) && seconds > 0) expiresIn = seconds * 1000;
   }
+  if (token.length > MAX_TOKEN || !JWT.test(token)) return null;
+  let exp: number | undefined;
+  try {
+    const part = token.split(".")[1].replace(/-/g, "+").replace(/_/g, "/");
+    const claims: unknown = JSON.parse(atob(part.padEnd(Math.ceil(part.length / 4) * 4, "=")));
+    const raw = isRecord(claims) ? num(claims.exp) : undefined;
+    if (raw !== undefined) exp = raw * 1000;
+  } catch { /* ignore */ }
+  const expiresAt = expiresIn !== undefined ? now + expiresIn : (exp ?? now + ANILIST_TOKEN_LIFE);
+  return expiresAt > now ? { token, expiresAt } : null;
 }
 
+export class NotASignIn extends Error { constructor(service = "AniList") { super(`That isn't a ${service} sign-in code`); this.name = "NotASignIn"; } }
 export interface LinkingDeps {
-  now: () => number;
-  viewer: (caller: Caller) => Promise<Viewer>;
-  saveLink: (space: string | null, link: Link) => Promise<void>;
-  removeLink: (space: string | null) => Promise<void>;
-  storage: Pick<Storage, "getItem" | "setItem" | "removeItem">;
-  /** After a link or an unlink: the list sync and whoever shows the link. */
-  changed: (space: string | null) => void;
-  /** Tests: MyAnimeList's token requests instead of the native relay. */
-  tokenRelay?: TokenRelay;
+  now: () => number; viewer: (caller: Caller) => Promise<Viewer>; saveLink: (space: string | null, link: Link) => Promise<void>;
+  removeLink: (space: string | null) => Promise<void>; storage: StorageSlice; changed: (space: string | null) => void; tokenRelay?: TokenRelay;
 }
 
-const listeners = new Set<() => void>();
-
-/** Hear when a profile links or unlinks a list service; returns the function that stops listening. */
-export function onLinkChange(listener: () => void): () => void {
-  listeners.add(listener);
-  return () => listeners.delete(listener);
-}
-
+const listeners = createListeners();
+export const onLinkChange = listeners.subscribe;
 const realDeps = (service: ListService): LinkingDeps => ({
-  now: Date.now,
-  viewer: listClient(service).viewer,
-  saveLink: (space, link) => saveLink(service, space, link),
-  removeLink: (space) => removeLink(service, space),
-  storage: localStorage,
-  changed: () => {
-    listeners.forEach((l) => l());
-    void syncList(true);
-  },
+  now: Date.now, viewer: listClient(service).viewer, saveLink: (space, link) => saveLink(service, space, link),
+  removeLink: (space) => removeLink(service, space), storage: localStorage, changed: () => (listeners.emit(), void syncList(true)),
 });
 
-/**
- * Links the profile to the AniList account whose sign-in `pasted` holds (the PIN page's code, or
- * the link the browser opened back into the app): asks AniList who that is, keeps the link, and
- * sends what was queued meanwhile. Throws {@link NotASignIn}, or what AniList answered.
- */
-export async function linkAniList(space: string | null, pasted: string, deps: LinkingDeps = realDeps("anilist")): Promise<Link> {
-  const signIn = readSignIn(pasted, deps.now());
-  if (!signIn) throw new NotASignIn();
-  const who = await deps.viewer({ token: signIn.token });
-  const link: Link = { ...signIn, userId: who.id, userName: who.name, scoreFormat: who.scoreFormat, adult: who.adult };
+async function saveViewerLink<T extends { token: string; expiresAt: number }>(space: string | null, auth: T | null, service: string, deps: LinkingDeps): Promise<Link> {
+  if (!auth) throw new NotASignIn(service);
+  const who = await deps.viewer({ token: auth.token });
+  const link: Link = { ...auth, userId: who.id, userName: who.name, scoreFormat: who.scoreFormat, adult: who.adult };
   await deps.saveLink(space, link);
   deps.changed(space);
   return link;
 }
 
-/**
- * Links the profile to the MyAnimeList account that allowed the sign-in started from Settings
- * (malSignIn.ts): trades the code in `pasted` (the address the browser landed on) for tokens, asks
- * MAL who that is, keeps the link and sends what was queued meanwhile. Throws {@link NotASignIn},
- * NoPendingSignIn, or what MAL answered.
- */
-export async function linkMal(space: string | null, pasted: string, deps: LinkingDeps = realDeps("mal")): Promise<Link> {
-  const tokens = await finishMalSignIn(space, pasted, { storage: deps.storage, now: deps.now(), relay: deps.tokenRelay });
-  if (!tokens) throw new NotASignIn("MyAnimeList");
-  const who = await deps.viewer({ token: tokens.token });
-  const link: Link = { ...tokens, userId: who.id, userName: who.name, scoreFormat: who.scoreFormat, adult: who.adult };
-  await deps.saveLink(space, link);
-  deps.changed(space);
-  return link;
-}
+export const linkAniList = (space: string | null, pasted: string, deps: LinkingDeps = realDeps("anilist")) => saveViewerLink(space, readSignIn(pasted, deps.now()), "AniList", deps);
+export const linkMal = async (space: string | null, pasted: string, deps: LinkingDeps = realDeps("mal")) =>
+  saveViewerLink(space, await finishMalSignIn(space, pasted, { storage: deps.storage, now: deps.now(), relay: deps.tokenRelay }), "MyAnimeList", deps);
 
-/** Unlinks the profile from `service`: the token, the changes still waiting and what the device kept of the list all go. */
 export async function unlinkList(service: ListService, space: string | null, deps: LinkingDeps = realDeps(service)): Promise<void> {
   await deps.removeLink(space);
   clearQueue(service, space, deps.storage);
@@ -91,79 +74,37 @@ export async function unlinkList(service: ListService, space: string | null, dep
   deps.changed(space);
 }
 
-/**
- * Changes the profile's entry for `mediaId` (the service's id) from the anime page: queued and
- * sent, and kept on the device as the service will have it, so the page shows it at once.
- * Returns that entry.
- */
-export function changeEntry(
-  service: ListService,
-  space: string | null,
-  mediaId: number,
-  before: ListEntry | null,
-  change: EntryChange,
-  now = Date.now(),
-): ListEntry {
+const commit = (service: ListService, space: string | null, op: ListOp, entry: ListEntry | null, mediaId: number) => (enqueue(service, space, op), keepEntry(service, space, entry, mediaId), void syncList());
+export function changeEntry(service: ListService, space: string | null, mediaId: number, before: ListEntry | null, change: EntryChange, now = Date.now()): ListEntry {
   const after: ListEntry = {
-    id: before?.id ?? (service === "mal" ? mediaId : 0),
-    mediaId,
-    status: change.status ?? before?.status ?? "PLANNING",
-    progress: change.progress ?? before?.progress ?? 0,
-    score: change.score ?? before?.score ?? 0,
-    repeat: change.repeat ?? before?.repeat ?? 0,
-    updatedAt: Math.floor(now / 1000),
+    id: before?.id ?? (service === "mal" ? mediaId : 0), mediaId,
+    status: change.status ?? before?.status ?? "PLANNING", progress: change.progress ?? before?.progress ?? 0,
+    score: change.score ?? before?.score ?? 0, repeat: change.repeat ?? before?.repeat ?? 0, updatedAt: Math.floor(now / 1000),
   };
-  // The service fills in the rest of a new entry: send only what changed, with the status a new one needs.
-  enqueue(service, space, { kind: "set", mediaId, change: before ? change : { status: after.status, ...change } });
-  keepEntry(service, space, after);
-  void syncList();
+  commit(service, space, { kind: "set", mediaId, change: before ? change : { status: after.status, ...change } }, after, mediaId);
   return after;
 }
+export const removeEntry = (service: ListService, space: string | null, mediaId: number) => commit(service, space, { kind: "remove", mediaId }, null, mediaId);
 
-/** Takes the anime off the profile's list on `service`. */
-export function removeEntry(service: ListService, space: string | null, mediaId: number) {
-  enqueue(service, space, { kind: "remove", mediaId });
-  keepEntry(service, space, null, mediaId);
-  void syncList();
-}
-
-/** The link's state as the Settings row says it. */
 export type LinkState = "none" | "linked" | "expired" | "refused";
-
-export function linkState(link: Link | undefined, now: number): LinkState {
-  if (!link) return "none";
-  if (link.refused) return "refused";
-  return renewable(link, now) ? "linked" : "expired";
-}
-
-/** The profile's link to `service`, for the code that reads it once. */
+export const linkState = (link: Link | undefined, now: number): LinkState => !link ? "none" : link.refused ? "refused" : renewable(link, now) ? "linked" : "expired";
 export const listLink = (service: ListService, space: string | null) => getLink(service, space);
 
-/** The scores an account's format allows: 0 is "not scored". `labels` name each step where the format draws symbols. */
-export interface ScoreScale {
-  max: number;
-  step: number;
-  labels?: string[];
-}
+export interface ScoreScale { max: number; step: number; labels?: string[] }
+const SCALES: Record<string, ScoreScale> = {
+  POINT_100: { max: 100, step: 1 }, POINT_10_DECIMAL: { max: 10, step: 0.1 },
+  POINT_5: { max: 5, step: 1, labels: ["★", "★★", "★★★", "★★★★", "★★★★★"] }, POINT_3: { max: 3, step: 1, labels: ["Disliked", "Neutral", "Liked"] },
+};
+export const scoreScale = (format: string): ScoreScale => SCALES[format] ?? { max: 10, step: 1 };
+export const fitScore = (value: number, scale: ScoreScale): number | null =>
+  Number.isFinite(value) ? Math.round(Math.round(Math.min(Math.max(value, 0), scale.max) / scale.step) * scale.step * 10) / 10 : null;
 
-export function scoreScale(format: string): ScoreScale {
-  switch (format) {
-    case "POINT_100":
-      return { max: 100, step: 1 };
-    case "POINT_10_DECIMAL":
-      return { max: 10, step: 0.1 };
-    case "POINT_5":
-      return { max: 5, step: 1, labels: ["★", "★★", "★★★", "★★★★", "★★★★★"] };
-    case "POINT_3":
-      return { max: 3, step: 1, labels: ["Disliked", "Neutral", "Liked"] };
-    default:
-      return { max: 10, step: 1 };
-  }
+export const useListSpace = (): string | null => useSyncExternalStore(onListEntries, listSpace);
+export function useListLink(service: ListService) {
+  const space = useListSpace();
+  return useServiceLink(space, () => listLink(service, space), onLinkChange, (link) => linkState(link, Date.now()), [service]);
 }
-
-/** A typed or picked score, fitted to the scale: in range, on a step; `null` when it isn't a number. */
-export function fitScore(value: number, scale: ScoreScale): number | null {
-  if (!Number.isFinite(value)) return null;
-  const stepped = Math.round(Math.min(Math.max(value, 0), scale.max) / scale.step) * scale.step;
-  return Math.round(stepped * 10) / 10;
+export function useSeenEntry(service: ListService, mediaId: number): ListEntry | undefined {
+  useRefreshOn(onListEntries);
+  return seenEntry(service, mediaId, listSpace());
 }

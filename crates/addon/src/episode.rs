@@ -163,13 +163,16 @@ static SEASON_MARK: LazyLock<Regex> = LazyLock::new(|| {
     .unwrap()
 });
 
+fn cap_u32(m: Option<regex::Match>) -> Option<u32> {
+    m?.as_str().parse().ok()
+}
+
 /// What one line of text says about its episode, if anything.
 fn read_season(text: &str) -> Option<FileEpisode> {
-    let n = |m: Option<regex::Match>| m.and_then(|m| m.as_str().parse::<u32>().ok());
     if let Some(c) = SEASON_EP.captures(text) {
-        let (from, to) = (n(c.get(2))?, n(c.get(3)));
+        let (from, to) = (cap_u32(c.get(2))?, cap_u32(c.get(3)));
         return Some(FileEpisode {
-            season: n(c.get(1)),
+            season: cap_u32(c.get(1)),
             from,
             to: to.filter(|&t| t > from).unwrap_or(from),
             titled: false,
@@ -177,23 +180,20 @@ fn read_season(text: &str) -> Option<FileEpisode> {
     }
     [&*CROSS, &*WORDS].iter().find_map(|re| {
         let c = re.captures(text)?;
-        let e = n(c.get(2))?;
-        Some(FileEpisode { season: n(c.get(1)), from: e, to: e, titled: false })
+        let e = cap_u32(c.get(2))?;
+        Some(FileEpisode { season: cap_u32(c.get(1)), from: e, to: e, titled: false })
     })
 }
 
 fn read_number(text: &str) -> Option<FileEpisode> {
-    let n = |m: Option<regex::Match>| m.and_then(|m| m.as_str().parse::<u32>().ok());
-    // A year after the dash is a title's, not an episode.
-    let year = |v: &u32| (1900..2100).contains(v);
     let (from, to) = if let Some(c) = DASH.captures(text) {
-        let from = n(c.get(1)).filter(|v| !year(v))?;
-        (from, n(c.get(2)).filter(|&t| t > from).unwrap_or(from))
+        let from = cap_u32(c.get(1)).filter(|v| !(1900..2100).contains(v))?;
+        (from, cap_u32(c.get(2)).filter(|&t| t > from).unwrap_or(from))
     } else {
-        let e = n(EP_ONLY.captures(text)?.get(1))?;
+        let e = cap_u32(EP_ONLY.captures(text)?.get(1))?;
         (e, e)
     };
-    let season = SEASON_MARK.captures(text).and_then(|c| n(c.get(1).or(c.get(2)).or(c.get(3))));
+    let season = SEASON_MARK.captures(text).and_then(|c| cap_u32(c.get(1).or(c.get(2)).or(c.get(3))));
     Some(FileEpisode { season, from, to, titled: false })
 }
 
@@ -234,7 +234,6 @@ mod tests {
     fn named(title: &str) -> Stream {
         Stream { title: Some(title.into()), ..Default::default() }
     }
-
     fn file(name: &str) -> Stream {
         Stream {
             title: Some("Addon row".into()),
@@ -242,190 +241,167 @@ mod tests {
             ..Default::default()
         }
     }
-
     fn read(title: &str) -> Option<(Option<u32>, u32, u32)> {
         file_episode(&named(title)).map(|f| (f.season, f.from, f.to))
     }
-
-    #[test]
-    fn reads_season_and_episode_in_the_usual_spellings() {
-        assert_eq!(read("Made.Up.Show.S01E05.1080p.WEB.x264"), Some((Some(1), 5, 5)));
-        assert_eq!(read("Made Up Show s2 e7 720p"), Some((Some(2), 7, 7)));
-        assert_eq!(read("Made.Up.Show.S01E05E06.1080p"), Some((Some(1), 5, 6)));
-        assert_eq!(read("Made.Up.Show.S01E05-E06.mkv"), Some((Some(1), 5, 6)));
-        assert_eq!(read("Made.Up.Show.S01E05-06.mkv"), Some((Some(1), 5, 6)));
-        assert_eq!(read("Made Up Show 1x05 HDTV"), Some((Some(1), 5, 5)));
-        assert_eq!(read("Made Up Show Season 2 Episode 3"), Some((Some(2), 3, 3)));
-        // A resolution after the number isn't the end of a run.
-        assert_eq!(read("Made.Up.Show.S01E05-1080p"), Some((Some(1), 5, 5)));
-    }
-
-    #[test]
-    fn reads_numbers_without_a_season() {
-        assert_eq!(read("[Group] Made Up Show - 05 (1080p) [ABCD1234].mkv"), Some((None, 5, 5)));
-        assert_eq!(read("[Group] Made Up Show - 05v2 [1080p]"), Some((None, 5, 5)));
-        assert_eq!(read("[Group] Made Up Show - 01-12 [Batch]"), Some((None, 1, 12)));
-        assert_eq!(read("Made Up Show E05 1080p"), Some((None, 5, 5)));
-        assert_eq!(read("Made Up Show Ep 112"), Some((None, 112, 112)));
-        assert_eq!(read("Made Up Show - 05.mkv"), Some((None, 5, 5)));
-    }
-
-    #[test]
-    fn says_nothing_for_packs_films_and_noise() {
-        assert_eq!(read("Made.Up.Show.S01.1080p.WEB.x264"), None);
-        assert_eq!(read("Made Up Show Season 1 Complete 1080p"), None);
-        assert_eq!(read("Public Domain Film (1927) 1920x1080 H.264 5.1"), None);
-        assert_eq!(read("Made Up Film - 2024 [1080p]"), None);
-        assert_eq!(read("Made.Up.Film.2010.2160p.WEB-DL.DDP5.1.HEVC"), None);
-    }
-
-    #[test]
-    fn the_file_name_comes_before_the_rows_and_a_bare_number_only_from_the_first_line() {
-        let mut s = file("Made.Up.Show.S01E06.mkv");
-        s.title = Some("Made.Up.Show.S01E05.1080p".into());
-        assert_eq!(file_episode(&s).map(|f| f.from), Some(6));
-        // A pack's name, then the file inside it on the next line.
-        assert_eq!(read("Made.Up.Show.S01.1080p\nMade.Up.Show.S01E04.mkv"), Some((Some(1), 4, 4)));
-        // " - 12 " further down is a count, not an episode.
-        assert_eq!(read("Made Up Show 1080p\nsize 1.2 GB - 12 files"), None);
-    }
-
     fn want(ids: &[&str], absolute: &[u32]) -> WantedEpisode {
         WantedEpisode::from_ids(ids.iter().copied(), absolute).unwrap()
     }
-
-    fn fits(title: &str, w: &WantedEpisode) -> Option<bool> {
-        file_episode_for(&named(title), w).map(|f| f.fits(w))
+    fn check_fits(w: &WantedEpisode, cases: &[(&str, Option<bool>)]) {
+        for &(title, expected) in cases {
+            assert_eq!(file_episode_for(&named(title), w).map(|f| f.fits(w)), expected, "{title}");
+        }
     }
 
     #[test]
-    fn wanted_episode_from_the_ids_asked() {
+    fn parses_episode_patterns_and_ignores_noise() {
+        for (title, expected) in [
+            ("Made.Up.Show.S01E05.1080p.WEB.x264", Some((Some(1), 5, 5))),
+            ("Made Up Show s2 e7 720p", Some((Some(2), 7, 7))),
+            ("Made.Up.Show.S01E05E06.1080p", Some((Some(1), 5, 6))),
+            ("Made.Up.Show.S01E05-E06.mkv", Some((Some(1), 5, 6))),
+            ("Made.Up.Show.S01E05-06.mkv", Some((Some(1), 5, 6))),
+            ("Made Up Show 1x05 HDTV", Some((Some(1), 5, 5))),
+            ("Made Up Show Season 2 Episode 3", Some((Some(2), 3, 3))),
+            ("Made.Up.Show.S01E05-1080p", Some((Some(1), 5, 5))),
+            ("[Group] Made Up Show - 05 (1080p) [ABCD1234].mkv", Some((None, 5, 5))),
+            ("[Group] Made Up Show - 05v2 [1080p]", Some((None, 5, 5))),
+            ("[Group] Made Up Show - 01-12 [Batch]", Some((None, 1, 12))),
+            ("Made Up Show E05 1080p", Some((None, 5, 5))),
+            ("Made Up Show Ep 112", Some((None, 112, 112))),
+            ("Made Up Show - 05.mkv", Some((None, 5, 5))),
+            ("[Group] Made Up Show S2 - 06 (1080p)", Some((Some(2), 6, 6))),
+            ("[Group] Made Up Show Season 2 - 06 [1080p]", Some((Some(2), 6, 6))),
+            ("[Group] Made Up Show 2nd Season - 06 [1080p]", Some((Some(2), 6, 6))),
+            ("Made Up Show 3rd Season Ep 06", Some((Some(3), 6, 6))),
+            ("[Group] Made Up Show - 06 [x265 10bit]", Some((None, 6, 6))),
+            ("[Group] Made Up Shows - 06", Some((None, 6, 6))),
+            ("Made.Up.Show.S01.1080p.WEB.x264", None),
+            ("Made Up Show Season 1 Complete 1080p", None),
+            ("Public Domain Film (1927) 1920x1080 H.264 5.1", None),
+            ("Made Up Film - 2024 [1080p]", None),
+            ("Made.Up.Film.2010.2160p.WEB-DL.DDP5.1.HEVC", None),
+            ("Made.Up.Show.S01.1080p\nMade.Up.Show.S01E04.mkv", Some((Some(1), 4, 4))),
+            ("Made Up Show 1080p\nsize 1.2 GB - 12 files", None),
+        ] {
+            assert_eq!(read(title), expected, "{title}");
+        }
+        let mut s = file("Made.Up.Show.S01E06.mkv");
+        s.title = Some("Made.Up.Show.S01E05.1080p".into());
+        assert_eq!(file_episode(&s).map(|f| f.from), Some(6));
+    }
+
+    #[test]
+    fn wanted_episode_and_season_matching() {
         assert_eq!(WantedEpisode::from_ids(["tt0000001"], &[]), None);
         assert_eq!(WantedEpisode::from_ids(["kitsu:12"], &[]), None);
         let w = want(&["tt0000001:2:5", "kitsu:12:17"], &[29]);
         assert_eq!((w.season, w.episode, w.entry, w.absolute), (Some(2), Some(5), Some(17), vec![29]));
         assert_eq!(want(&["kitsu:12:3"], &[]).entry, Some(3));
-        // A later season: its episode 6 is the show's 176th, after 170 episodes before it.
         assert_eq!(want(&["tt0000001:2:6", "kitsu:12:6"], &[176]).earlier(), Some(170));
         assert_eq!(want(&["tt0000001:1:6", "kitsu:12:6"], &[6]).earlier(), None);
         assert_eq!(want(&["kitsu:12:6"], &[]).earlier(), None);
+
+        check_fits(
+            &want(&["tt0000001:1:5"], &[]),
+            &[
+                ("Made.Up.Show.S01E05.1080p", Some(true)),
+                ("Made.Up.Show.S01E06.1080p", Some(false)),
+                ("Made.Up.Show.S02E05.1080p", Some(false)),
+                ("Made.Up.Show.S01E04E05.1080p", Some(true)),
+                ("[Group] Made Up Show - 05 [1080p]", Some(true)),
+                ("Made Up Show E05", Some(true)),
+                ("[Group] Made Up Show - 06 [1080p]", Some(false)),
+                ("[Group] Made Up Show - 01-12 [Batch]", Some(true)),
+                ("Made.Up.Show.S01.1080p", None),
+            ],
+        );
+        check_fits(
+            &want(&["tt0000001:2:5", "kitsu:12:5"], &[17]),
+            &[
+                ("[Group] Made Up Show - 17 (1080p)", Some(true)),
+                ("[Group] Made Up Show S2 - 05 (1080p)", Some(true)),
+                ("Made.Up.Show.S02E05.1080p", Some(true)),
+                ("Made.Up.Show.S03E05.1080p", Some(true)),
+                ("[Group] Made Up Show - 18 (1080p)", Some(false)),
+                ("Made.Up.Show.S02E06.1080p", Some(false)),
+            ],
+        );
+        check_fits(
+            &want(&["kitsu:12:5"], &[]),
+            &[
+                ("Made.Up.Show.S02E05", Some(true)),
+                ("[Group] Made Up Show - 05", Some(true)),
+                ("[Group] Made Up Show - 06", Some(false)),
+            ],
+        );
+        check_fits(
+            &want(&["tt0000001:1:6", "kitsu:12:6"], &[6]),
+            &[("[Group] Made Up Show - 06", Some(true)), ("Made.Up.Show.S01E06", Some(true))],
+        );
+        check_fits(&want(&["tt0000001:2:6", "kitsu:12:6"], &[]), &[("[Group] Made Up Show - 06", Some(true))]);
     }
 
     #[test]
-    fn season_numbering_against_the_request() {
-        let w = want(&["tt0000001:1:5"], &[]);
-        assert_eq!(fits("Made.Up.Show.S01E05.1080p", &w), Some(true));
-        assert_eq!(fits("Made.Up.Show.S01E06.1080p", &w), Some(false));
-        assert_eq!(fits("Made.Up.Show.S02E05.1080p", &w), Some(false));
-        assert_eq!(fits("Made.Up.Show.S01E04E05.1080p", &w), Some(true));
-        assert_eq!(fits("[Group] Made Up Show - 05 [1080p]", &w), Some(true));
-        assert_eq!(fits("Made Up Show E05", &w), Some(true));
-        assert_eq!(fits("[Group] Made Up Show - 06 [1080p]", &w), Some(false));
-        assert_eq!(fits("[Group] Made Up Show - 01-12 [Batch]", &w), Some(true));
-        assert_eq!(fits("Made.Up.Show.S01.1080p", &w), None);
-    }
+    fn later_season_bare_numbers_titles_and_labels() {
+        let w = want(&["tt0000001:2:6", "kitsu:12:6"], &[176]);
+        check_fits(
+            &w,
+            &[
+                ("[Group] Made Up Show - Ep006 [BDRip 1080p HEVC FLAC].mkv", Some(false)),
+                ("[Group] Made Up Show - 06 (1080p)", Some(false)),
+                ("[Group] Made Up Show - 01-12 [Batch]", Some(false)),
+                ("Made.Up.Show.S01E06.1080p", Some(false)),
+                ("[Group] Made Up Show Season 1 - 06", Some(false)),
+                ("Made.Up.Show.S02E06.1080p.WEB", Some(true)),
+                ("[Group] Made Up Show S2 - 06 (1080p)", Some(true)),
+                ("[Group] Made Up Show 2nd Season - 06 [1080p]", Some(true)),
+                ("[Group] Made Up Show - 176 (1080p)", Some(true)),
+                ("[Group] Made Up Show - 171-182 [Batch]", Some(true)),
+                ("Made.Up.Show.S05E06.1080p", Some(true)),
+                ("Made.Up.Show.S02E07.1080p", Some(false)),
+                ("[Group] Made Up Show - 177 (1080p)", Some(false)),
+            ],
+        );
+        let lbl =
+            file_episode_for(&named("[Group] Made Up Show - Ep006 [BDRip 1080p].mkv"), &w).map(|f| f.label(Some(&w)));
+        assert_eq!(lbl.as_deref(), Some("Season 1, Episode 6"));
 
-    #[test]
-    fn absolute_numbering_against_season_numbering() {
-        // IMDb's season 2 episode 5 is the anime's episode 17 overall, and its Kitsu entry's episode 5.
-        let w = want(&["tt0000001:2:5", "kitsu:12:5"], &[17]);
-        assert_eq!(fits("[Group] Made Up Show - 17 (1080p)", &w), Some(true));
-        assert_eq!(fits("[Group] Made Up Show S2 - 05 (1080p)", &w), Some(true));
-        assert_eq!(fits("Made.Up.Show.S02E05.1080p", &w), Some(true));
-        // The release counts the second cour as its own season.
-        assert_eq!(fits("Made.Up.Show.S03E05.1080p", &w), Some(true));
-        assert_eq!(fits("[Group] Made Up Show - 18 (1080p)", &w), Some(false));
-        assert_eq!(fits("Made.Up.Show.S02E06.1080p", &w), Some(false));
-    }
-
-    #[test]
-    fn a_kitsu_request_matches_by_its_number_whatever_the_season() {
-        let w = want(&["kitsu:12:5"], &[]);
-        assert_eq!(fits("Made.Up.Show.S02E05", &w), Some(true));
-        assert_eq!(fits("[Group] Made Up Show - 05", &w), Some(true));
-        assert_eq!(fits("[Group] Made Up Show - 06", &w), Some(false));
-    }
-
-    #[test]
-    fn reads_a_season_named_next_to_a_bare_number() {
-        assert_eq!(read("[Group] Made Up Show S2 - 06 (1080p)"), Some((Some(2), 6, 6)));
-        assert_eq!(read("[Group] Made Up Show Season 2 - 06 [1080p]"), Some((Some(2), 6, 6)));
-        assert_eq!(read("[Group] Made Up Show 2nd Season - 06 [1080p]"), Some((Some(2), 6, 6)));
-        assert_eq!(read("Made Up Show 3rd Season Ep 06"), Some((Some(3), 6, 6)));
-        // Not a season: a codec's, a size's or a title's letters.
-        assert_eq!(read("[Group] Made Up Show - 06 [x265 10bit]"), Some((None, 6, 6)));
-        assert_eq!(read("[Group] Made Up Shows - 06"), Some((None, 6, 6)));
-    }
-
-    /// A second season airing now, after a first series of 170 episodes: its episode 6 is the show's 176th.
-    fn later_season() -> WantedEpisode {
-        want(&["tt0000001:2:6", "kitsu:12:6"], &[176])
-    }
-
-    #[test]
-    fn a_later_seasons_bare_number_within_the_earlier_seasons_is_theirs() {
-        let w = later_season();
-        assert_eq!(fits("[Group] Made Up Show - Ep006 [BDRip 1080p HEVC FLAC].mkv", &w), Some(false));
-        assert_eq!(fits("[Group] Made Up Show - 06 (1080p)", &w), Some(false));
-        assert_eq!(fits("[Group] Made Up Show - 01-12 [Batch]", &w), Some(false));
-        // Named with the first season: another season's.
-        assert_eq!(fits("Made.Up.Show.S01E06.1080p", &w), Some(false));
-        assert_eq!(fits("[Group] Made Up Show Season 1 - 06", &w), Some(false));
-        let label = |t: &str| file_episode_for(&named(t), &w).map(|f| f.label(Some(&w)));
-        assert_eq!(label("[Group] Made Up Show - Ep006 [BDRip 1080p].mkv").as_deref(), Some("Season 1, Episode 6"));
-        // Asked by the Kitsu entry alone, the season isn't known: only that it's an earlier one.
         let kitsu = want(&["kitsu:12:6"], &[176]);
-        let label = file_episode_for(&named("[Group] Made Up Show - 06"), &kitsu).map(|f| f.label(Some(&kitsu)));
-        assert_eq!(label.as_deref(), Some("Episode 6 of an earlier season"));
-    }
+        check_fits(
+            &kitsu,
+            &[
+                ("[Group] Made Up Show - 06", Some(false)),
+                ("[Group] Made Up Show S2 - 06", Some(true)),
+                ("[Group] Made Up Show - 176", Some(true)),
+            ],
+        );
+        let klbl = file_episode_for(&named("[Group] Made Up Show - 06"), &kitsu).map(|f| f.label(Some(&kitsu)));
+        assert_eq!(klbl.as_deref(), Some("Episode 6 of an earlier season"));
 
-    #[test]
-    fn a_later_seasons_file_named_with_its_season_or_absolute_number_is_kept() {
-        let w = later_season();
-        assert_eq!(fits("Made.Up.Show.S02E06.1080p.WEB", &w), Some(true));
-        assert_eq!(fits("[Group] Made Up Show S2 - 06 (1080p)", &w), Some(true));
-        assert_eq!(fits("[Group] Made Up Show 2nd Season - 06 [1080p]", &w), Some(true));
-        assert_eq!(fits("[Group] Made Up Show - 176 (1080p)", &w), Some(true));
-        assert_eq!(fits("[Group] Made Up Show - 171-182 [Batch]", &w), Some(true));
-        // A release that counts the seasons its own way still has the entry's number.
-        assert_eq!(fits("Made.Up.Show.S05E06.1080p", &w), Some(true));
-        assert_eq!(fits("Made.Up.Show.S02E07.1080p", &w), Some(false));
-        assert_eq!(fits("[Group] Made Up Show - 177 (1080p)", &w), Some(false));
-        // Asked by the Kitsu entry alone: the same.
-        let kitsu = want(&["kitsu:12:6"], &[176]);
-        assert_eq!(fits("[Group] Made Up Show - 06", &kitsu), Some(false));
-        assert_eq!(fits("[Group] Made Up Show S2 - 06", &kitsu), Some(true));
-        assert_eq!(fits("[Group] Made Up Show - 176", &kitsu), Some(true));
-    }
+        let titled = w.with_names(["Made Up Show: The Second Arc", "Arc", "Made Up Show Second Arc"]);
+        assert_eq!(titled.names.len(), 2, "a one-word title shorter than 5 letters says too little");
+        check_fits(
+            &titled,
+            &[
+                ("[Group] Made Up Show - The Second Arc - 06 (1080p)", Some(true)),
+                ("[Group] Made Up Show Second Arc - 06 [1080p]", Some(true)),
+                ("[Group] Made Up Show - 06 (1080p)", Some(false)),
+            ],
+        );
+        assert_eq!(
+            file_episode_for(&file("[Group] Made Up Show The Second Arc - 06.mkv"), &titled).map(|f| f.fits(&titled)),
+            Some(true)
+        );
 
-    #[test]
-    fn a_later_season_named_by_its_own_title() {
-        let w = later_season().with_names(["Made Up Show: The Second Arc", "Arc", "Made Up Show Second Arc"]);
-        assert_eq!(w.names.len(), 2, "a one-word title shorter than 5 letters says too little");
-        assert_eq!(fits("[Group] Made Up Show - The Second Arc - 06 (1080p)", &w), Some(true));
-        assert_eq!(fits("[Group] Made Up Show Second Arc - 06 [1080p]", &w), Some(true));
-        assert_eq!(fits("[Group] Made Up Show - 06 (1080p)", &w), Some(false));
-        let s = file("[Group] Made Up Show The Second Arc - 06.mkv");
-        assert_eq!(file_episode_for(&s, &w).map(|f| f.fits(&w)), Some(true));
-    }
-
-    #[test]
-    fn a_first_season_or_unknown_numbering_is_as_before() {
-        // The first season: no earlier episodes, a bare number is the episode.
-        let w = want(&["tt0000001:1:6", "kitsu:12:6"], &[6]);
-        assert_eq!(fits("[Group] Made Up Show - 06", &w), Some(true));
-        assert_eq!(fits("Made.Up.Show.S01E06", &w), Some(true));
-        // No absolute number known: nothing to tell the seasons apart by.
-        let w = want(&["tt0000001:2:6", "kitsu:12:6"], &[]);
-        assert_eq!(fits("[Group] Made Up Show - 06", &w), Some(true));
-    }
-
-    #[test]
-    fn labels() {
         let f = |season, from, to| FileEpisode { season, from, to, titled: false }.label(None);
-        assert_eq!(f(Some(1), 5, 5), "Season 1, Episode 5");
-        assert_eq!(f(Some(1), 5, 6), "Season 1, Episodes 5–6");
-        assert_eq!(f(None, 5, 5), "Episode 5");
-        assert_eq!(f(None, 1, 12), "Episodes 1–12");
+        for (args, expected) in [
+            ((Some(1), 5, 5), "Season 1, Episode 5"),
+            ((Some(1), 5, 6), "Season 1, Episodes 5–6"),
+            ((None, 5, 5), "Episode 5"),
+            ((None, 1, 12), "Episodes 1–12"),
+        ] {
+            assert_eq!(f(args.0, args.1, args.2), expected);
+        }
     }
 }

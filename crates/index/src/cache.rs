@@ -57,24 +57,26 @@ impl<K: Eq + Hash + Clone, V: Clone> TtlCache<K, V> {
         entries.get(key).map(|e| e.value.clone())
     }
 
-    /// The live entry for `key`, or `make()` stored as it. Checks under a shared
-    /// read lock first so hot hits don't block other readers; on a miss, acquires
-    /// the write lock and re-checks so racing callers share the value one made.
-    pub fn get_or_insert_with(&self, key: K, make: impl FnOnce() -> V) -> V {
-        let now = Instant::now();
-        {
-            let entries = self.entries.read().unwrap_or_else(PoisonError::into_inner);
-            if let Some(entry) = entries.get(&key) {
-                if now < entry.expires_at {
-                    return entry.value.clone();
-                }
-            }
+    pub async fn try_get_or_insert<E, Fut>(&self, key: K, fetch: impl FnOnce() -> Fut) -> Result<V, E>
+    where
+        Fut: std::future::Future<Output = Result<V, E>>,
+    {
+        if let Some(hit) = self.get(&key) {
+            return Ok(hit);
         }
+        let value = fetch().await?;
+        self.insert(key, value.clone());
+        Ok(value)
+    }
+
+    pub fn get_or_insert_with(&self, key: K, make: impl FnOnce() -> V) -> V {
+        if let Some(hit) = self.get(&key) {
+            return hit;
+        }
+        let now = Instant::now();
         let mut entries = self.entries.write().unwrap_or_else(PoisonError::into_inner);
-        if let Some(entry) = entries.get(&key) {
-            if now < entry.expires_at {
-                return entry.value.clone();
-            }
+        if let Some(entry) = entries.get(&key).filter(|e| now < e.expires_at) {
+            return entry.value.clone();
         }
         let value = make();
         self.make_room(&mut entries, now);
@@ -129,45 +131,28 @@ mod tests {
     use super::*;
 
     #[test]
-    fn jitter_stays_within_fifteen_percent_and_varies() {
-        let base = Duration::from_secs(1000);
-        let samples: Vec<Duration> = (0..64).map(|_| jittered(base)).collect();
-        for d in &samples {
-            assert!(*d >= Duration::from_secs(850) && *d <= Duration::from_secs(1150), "{d:?}");
-        }
-        let min = *samples.iter().min().unwrap();
-        let max = *samples.iter().max().unwrap();
-        assert!(max > min, "expected jitter variation, got min={min:?} max={max:?}");
-    }
+    fn jitter_per_entry_ttl_and_lkg_guard() {
+        let samples: Vec<Duration> = (0..64).map(|_| jittered(Duration::from_secs(1000))).collect();
+        assert!(samples.iter().all(|d| *d >= Duration::from_secs(850) && *d <= Duration::from_secs(1150)));
+        assert!(samples.iter().max() > samples.iter().min());
 
-    #[test]
-    fn per_entry_ttl_overrides_default() {
         let cache = TtlCache::new(Duration::from_secs(60), 8);
         cache.insert_with_ttl("gone", 1, Duration::ZERO);
         cache.insert_with_ttl("live", 2, Duration::from_secs(60));
-        assert_eq!(cache.get(&"gone"), None);
-        assert_eq!(cache.get(&"live"), Some(2));
-        // Even an expired entry remains accessible via get_stale until overwritten or evicted.
-        assert_eq!(cache.get_stale(&"gone"), Some(1));
-    }
+        assert_eq!((cache.get(&"gone"), cache.get(&"live"), cache.get_stale(&"gone")), (None, Some(2), Some(1)));
 
-    #[test]
-    fn lkg_guard_preserves_populated_entry_against_empty_overwrite() {
-        let cache = TtlCache::new(Duration::from_secs(60), 8);
-        cache.insert_with_ttl("show", vec!["ep1", "ep2", "ep3"], Duration::ZERO);
-        // Expired, so get() misses and caller refetches upstream.
-        assert_eq!(cache.get(&"show"), None);
-        // Upstream returns HTTP 200 with an empty list: guard rejects overwrite and restores LKG.
-        let kept = cache.insert_if_valid("show", Vec::new(), Duration::from_secs(3600), |old, new| {
-            !(!old.is_empty() && new.is_empty())
-        });
-        assert_eq!(kept, vec!["ep1", "ep2", "ep3"]);
-        assert_eq!(cache.get(&"show"), Some(vec!["ep1", "ep2", "ep3"]));
-        // A valid update still overwrites normally.
-        let updated =
-            cache.insert_if_valid("show", vec!["ep1", "ep2", "ep3", "ep4"], Duration::from_secs(3600), |old, new| {
-                !(!old.is_empty() && new.is_empty())
-            });
-        assert_eq!(updated.len(), 4);
+        let lkg = TtlCache::new(Duration::from_secs(60), 8);
+        let non_empty = |old: &Vec<&str>, new: &Vec<&str>| !(!old.is_empty() && new.is_empty());
+        lkg.insert_with_ttl("show", vec!["ep1", "ep2", "ep3"], Duration::ZERO);
+        assert_eq!(lkg.get(&"show"), None);
+        assert_eq!(
+            lkg.insert_if_valid("show", Vec::new(), Duration::from_secs(3600), non_empty),
+            vec!["ep1", "ep2", "ep3"]
+        );
+        assert_eq!(lkg.get(&"show"), Some(vec!["ep1", "ep2", "ep3"]));
+        assert_eq!(
+            lkg.insert_if_valid("show", vec!["ep1", "ep2", "ep3", "ep4"], Duration::from_secs(3600), non_empty).len(),
+            4
+        );
     }
 }

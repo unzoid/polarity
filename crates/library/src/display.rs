@@ -84,57 +84,39 @@ impl Space {
 mod tests {
     use super::*;
     use crate::space::tests::{item, progress};
-
-    fn bare(s: &mut Space) {
-        let mut i = item("tt1", 10);
-        i.name = String::new();
-        s.library.insert("tt1".into(), i);
-        let mut p = progress("tt2", "tt2:1:1", 30, 5.0);
-        p.name = String::new();
-        s.progress.insert(p.video_id.clone(), p);
-        let mut named = progress("tt3", "tt3", 40, 5.0);
-        named.name = "Three".into();
-        s.progress.insert(named.video_id.clone(), named);
-    }
+    use crate::{LibraryItem, Progress};
 
     #[test]
-    fn untitled_lists_each_title_once_newest_first() {
+    fn untitled_ordering_and_fill_display_behavior() {
         let mut s = Space::default();
-        bare(&mut s);
-        let mut also = progress("tt1", "tt1:1:1", 20, 1.0);
-        also.name = String::new();
-        s.progress.insert(also.video_id.clone(), also);
-        let ids: Vec<_> = s.untitled().into_iter().map(|u| u.id).collect();
-        assert_eq!(ids, ["tt2", "tt1"]);
-    }
+        s.library.insert("tt1".into(), LibraryItem { name: String::new(), ..item("tt1", 10) });
+        s.progress.insert("tt2:1:1".into(), Progress { name: String::new(), ..progress("tt2", "tt2:1:1", 30, 5.0) });
+        s.progress.insert("tt3".into(), Progress { name: "Three".into(), ..progress("tt3", "tt3", 40, 5.0) });
+        s.progress.insert("tt1:1:1".into(), Progress { name: String::new(), ..progress("tt1", "tt1:1:1", 20, 1.0) });
+        assert_eq!(s.untitled().iter().map(|u| u.id.as_str()).collect::<Vec<_>>(), ["tt2", "tt1"]);
+        s.progress.remove("tt1:1:1");
 
-    #[test]
-    fn filling_sets_only_what_is_missing_and_keeps_times() {
-        let mut s = Space::default();
-        bare(&mut s);
         s.library.get_mut("tt1").unwrap().poster = Some("mine".into());
-        let found = vec![
+        assert!(s.fill_display(vec![
             Display { id: "tt1".into(), name: Some("One".into()), poster: Some("theirs".into()), background: None },
             Display {
                 id: "tt2".into(),
                 name: Some("Two".into()),
                 poster: Some("p".into()),
-                background: Some("b".into()),
+                background: Some("b".into())
             },
             Display { id: "tt3".into(), name: Some("Not this".into()), ..Default::default() },
-        ];
-        assert!(s.fill_display(found));
-        assert_eq!(s.library["tt1"].name, "One");
-        assert_eq!(s.library["tt1"].poster.as_deref(), Some("mine"));
-        assert_eq!(s.library["tt1"].updated_at, 0);
+        ]));
+        assert_eq!(
+            (s.library["tt1"].name.as_str(), s.library["tt1"].poster.as_deref(), s.library["tt1"].updated_at),
+            ("One", Some("mine"), 0)
+        );
         let two = &s.progress["tt2:1:1"];
         assert_eq!(
-            (two.name.as_str(), two.poster.as_deref(), two.background.as_deref()),
-            ("Two", Some("p"), Some("b"))
+            (two.name.as_str(), two.poster.as_deref(), two.background.as_deref(), two.updated_at),
+            ("Two", Some("p"), Some("b"), 30)
         );
-        assert_eq!(two.updated_at, 30);
-        assert_eq!(s.progress["tt3"].name, "Three");
-        assert!(s.untitled().is_empty());
+        assert!(s.progress["tt3"].name == "Three" && s.untitled().is_empty());
         assert!(
             s.changes_since(31).progress.iter().all(|p| p.meta_id == "tt3") && s.changes_since(11).library.is_empty()
         );

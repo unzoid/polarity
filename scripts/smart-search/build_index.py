@@ -228,8 +228,8 @@ def main():
             if len(probs) == n_tones:
                 tone_mat[idx] = np.clip(np.round(np.asarray(probs, dtype=np.float32) * 255.0), 0, 255).astype(np.uint8)
         elif isinstance(card.get("tones"), dict) and card["tones"]:
-            from score_tones import TONE_AXES
-            for ax_i, (ax_name, _) in enumerate(TONE_AXES):
+            from generate_cards import TONE_KEYS
+            for ax_i, ax_name in enumerate(TONE_KEYS):
                 val = card["tones"].get(ax_name)
                 if isinstance(val, (int, float)) and val > 0:
                     tone_mat[idx, ax_i] = int(round(min(1.0, max(0.0, float(val))) * 255.0))

@@ -1,39 +1,20 @@
 .not-tauri {
-  display: grid;
-  place-content: center;
-  gap: 0.25rem;
+  display: grid; place-content: center; gap: 0.25rem;
   height: 100%;
   text-align: center;
 }
-
-.app {
-  position: relative;
-  height: 100%;
-}
+.app { position: relative; height: 100%; }
 
 /* --- Main: full-window; pages stack, only the top one renders. */
 .main {
-  position: absolute;
-  inset: 0;
+  position: absolute; inset: 0;
   overflow: hidden;
-}
-/* Stepped back under the profile sheet (Sheet.tsx): its own layer for the move, its corners rounded. */
-.main[data-step-back] {
-  border-radius: 18px;
-  will-change: transform;
+  &[data-step-back] { border-radius: 18px; will-change: transform; }
 }
 .page {
-  position: absolute;
-  inset: 0;
-}
-/* Focus is put on the page itself when it has nothing focused yet (lib/ui/pageFocus.ts): no ring. */
-.page:focus {
-  outline: none;
-}
-.page[data-active="false"] {
-  /* Keeps state, scroll position and decoded images, but skips rendering. */
-  visibility: hidden;
-  content-visibility: hidden;
+  position: absolute; inset: 0;
+  &:focus { outline: none; }
+  &[data-active="false"] { visibility: hidden; content-visibility: hidden; }
 }
 .page[data-active="false"]:not([data-motion]):not([data-drag]):not([data-under-player="true"]) *,
 .page[data-active="false"]:not([data-motion]):not([data-drag]):not([data-under-player="true"]) *::before,
@@ -43,88 +24,35 @@
 .tv-page[data-active="false"]:not([data-under-player="true"]) *::after {
   animation-play-state: paused !important;
 }
-/* The page the player or a pushed phone page returns to stays rendered (only not painted), so returning
-   by Back or swipe-back is ready on frame 0 with zero layout or texture-upload stall (test report 1, item 6). */
-.page[data-under-player="true"],
-.page[data-under-top="true"],
-.tv-page[data-under-player="true"] {
-  content-visibility: visible;
-}
-.scroll {
-  height: 100%;
-  overflow-y: auto;
-  overflow-x: hidden;
-  padding-bottom: 4rem;
-}
-/* iOS's Back following the finger (lib/ui/pageDrag.ts, #451): the page on top moves with the finger over the
-   one under it, dimmed by a dedicated zero-children .drag-scrim so dragging never triggers inherited CSS var
-   style recalculations on the underlying page's descendants. */
-.page[data-drag] {
-  z-index: 0;
-  isolation: isolate;
-  will-change: transform;
-}
-.page[data-drag="top"] {
-  z-index: 2;
-  background: var(--bg);
-  box-shadow: -8px 0 24px rgb(0 0 0 / 0.35);
-}
-/* A title page from a card going back with the finger (pageDrag.ts): uniform scale + constant rounded corners
-   (no per-frame border-radius mutation or heavy drop-shadow repaint), over the live page under it. */
-.page[data-drag="card"] {
-  z-index: 2;
-  overflow: hidden;
-  background: var(--bg);
-}
+.page[data-under-player="true"], .page[data-under-top="true"], .tv-page[data-under-player="true"] { content-visibility: visible; }
+.scroll { height: 100%; overflow: hidden auto; padding-bottom: 4rem; }
+.page[data-drag] { z-index: 0; isolation: isolate; will-change: transform; }
+.page[data-drag="top"] { z-index: 2; background: var(--bg); box-shadow: -8px 0 24px rgb(0 0 0 / 0.35); }
+.page[data-drag="card"] { z-index: 2; overflow: hidden; background: var(--bg); }
 .page[data-drag="under"] {
   visibility: visible;
   content-visibility: visible;
-}
-.page[data-drag="under"]:not([data-drag-scrim])::after {
-  content: "";
-  position: absolute;
-  inset: 0;
-  z-index: 1;
-  background: #000;
-  opacity: calc(0.36 * (1 - var(--drag-in, 0)));
-  pointer-events: none;
+  &:not([data-drag-scrim])::after {
+    content: "";
+    position: absolute; inset: 0; z-index: 1;
+    background: #000; opacity: calc(0.36 * (1 - var(--drag-in, 0)));
+    pointer-events: none;
+  }
 }
 .drag-scrim {
-  position: absolute;
-  inset: 0;
-  z-index: 1;
-  background: #000;
-  opacity: 0;
+  position: absolute; inset: 0; z-index: 1;
+  background: #000; opacity: 0;
   pointer-events: none;
   will-change: opacity;
-}
-.drag-scrim[data-drag-settle] {
-  transition: opacity 220ms var(--ease-out);
+  &[data-drag-settle] { transition: opacity 220ms var(--ease-out); }
 }
 .page[data-drag-settle] {
   transition: transform 220ms var(--ease-out);
+  &:not([data-drag-scrim])::after { transition: opacity 220ms var(--ease-out); }
 }
-.page[data-drag-settle]:not([data-drag-scrim])::after {
-  transition: opacity 220ms var(--ease-out);
-}
-/* Page transitions are driven by usePageMotion (lib/ui/pageMotion.ts) across all form factors.
-   will-change is scoped strictly to .page[data-motion] so idle compositor layer count stays tiny. */
-.page-pushed {
-  animation: none;
-}
-.page[data-motion] {
-  visibility: visible;
-  content-visibility: visible;
-  will-change: transform, opacity;
-}
-.page[data-motion="leave"] {
-  pointer-events: none;
-}
-
-/* Desktop & tablet spatial navigation choreography:
-   - Push/Pop: Z-depth spatial scale (0.985 + opacity + subtle elevation shadow on the top page, receding 0.988 + 0.6
-     on the under page), gated by [data-go] so the incoming page is laid out before frame 1.
-   - Tab switches: crisp asymmetric dissolve + subtle 10px directional glide. */
+.page-pushed { animation: none; }
+.page[data-motion] { visibility: visible; content-visibility: visible; will-change: transform, opacity; }
+.page[data-motion="leave"], .navbar-copy { pointer-events: none; }
 :root:not([data-form="phone"]) {
   --desk-ease: cubic-bezier(0.22, 1, 0.36, 1);
   --desk-push: 220ms;
@@ -132,232 +60,124 @@
   --desk-tab-out: 115ms;
   --desk-fade: 170ms;
   --desk-fade-out: 90ms;
+  & .page[data-over] {
+    z-index: 1;
+    background: var(--bg);
+    isolation: isolate;
+    &:not([data-tab], [data-fade]) { box-shadow: 0 0 0 1px var(--hairline), 0 24px 64px -16px var(--shadow-deep); }
+  }
 }
-:root:not([data-form="phone"]) .page[data-over] {
-  z-index: 1;
-  background: var(--bg);
-  isolation: isolate;
-}
-:root:not([data-form="phone"]) .page[data-over]:not([data-tab], [data-fade]) {
-  box-shadow:
-    0 0 0 1px var(--hairline),
-    0 24px 64px -16px var(--shadow-deep);
-}
-:root:not([data-form="phone"]) .page[data-tab] {
-  background: var(--bg);
-  isolation: isolate;
-}
+:root:not([data-form="phone"]) .page[data-tab], :root[data-form="phone"] .page[data-tab] { background: var(--bg); isolation: isolate; }
 :root:not([data-form="phone"]) .page[data-motion="enter"][data-over]:not([data-go]),
-:root:not([data-form="phone"]) .page[data-tab][data-motion="enter"]:not([data-go]) {
+:root:not([data-form="phone"]) .page[data-tab][data-motion="enter"]:not([data-go]),
+:root[data-form="phone"] .page[data-motion="enter"][data-over]:not([data-card], [data-go]) {
   opacity: 0;
   pointer-events: none;
 }
-:root:not([data-form="phone"]) .page[data-motion="enter"][data-over][data-go]:not([data-card], [data-fade], [data-tab]) {
-  animation: desk-push-in var(--desk-push) var(--desk-ease) both;
-}
-:root:not([data-form="phone"]) .page[data-motion="leave"][data-over][data-go]:not([data-card], [data-fade], [data-tab]) {
-  animation: desk-push-out var(--desk-push) var(--desk-ease) forwards;
-}
-:root:not([data-form="phone"]) .page[data-motion="leave"][data-go]:not([data-over], [data-card], [data-fade], [data-tab]) {
-  animation: desk-under-out var(--desk-push) var(--desk-ease) forwards;
-}
-:root:not([data-form="phone"]) .page[data-motion="enter"][data-go]:not([data-over], [data-card], [data-fade], [data-tab]) {
-  animation: desk-under-in var(--desk-push) var(--desk-ease) both;
-}
-:root:not([data-form="phone"]) .page[data-tab][data-motion="enter"][data-go] {
-  z-index: 2;
-  animation:
-    desk-tab-in var(--desk-tab) var(--desk-ease) both,
-    page-fade-in var(--desk-tab) var(--desk-ease) both;
-}
-:root:not([data-form="phone"]) .page[data-tab][data-motion="leave"][data-go] {
-  animation:
-    desk-tab-out var(--desk-tab) var(--desk-ease) forwards,
-    page-fade-out var(--desk-tab-out) linear forwards;
-}
-:root:not([data-form="phone"]) .page[data-fade][data-over][data-go] {
-  animation: page-fade-out var(--desk-fade-out) linear forwards;
-}
-:root:not([data-form="phone"]) .page[data-fade][data-motion="enter"][data-go]:not([data-over]) {
-  animation: page-fade-in var(--desk-fade) var(--desk-ease) both;
+:root:not([data-form="phone"]) {
+  & .page[data-motion="enter"][data-over][data-go]:not([data-card], [data-fade], [data-tab]) {
+    animation: desk-push-in var(--desk-push) var(--desk-ease) both;
+  }
+  & .page[data-motion="leave"][data-over][data-go]:not([data-card], [data-fade], [data-tab]) {
+    animation: desk-push-out var(--desk-push) var(--desk-ease) forwards;
+  }
+  & .page[data-motion="leave"][data-go]:not([data-over], [data-card], [data-fade], [data-tab]) {
+    animation: desk-under-out var(--desk-push) var(--desk-ease) forwards;
+  }
+  & .page[data-motion="enter"][data-go]:not([data-over], [data-card], [data-fade], [data-tab]) {
+    animation: desk-under-in var(--desk-push) var(--desk-ease) both;
+  }
+  & .page[data-tab][data-motion="enter"][data-go] {
+    z-index: 2;
+    animation: desk-tab-in var(--desk-tab) var(--desk-ease) both, page-fade-in var(--desk-tab) var(--desk-ease) both;
+  }
+  & .page[data-tab][data-motion="leave"][data-go] {
+    animation: desk-tab-out var(--desk-tab) var(--desk-ease) forwards, page-fade-out var(--desk-tab-out) linear forwards;
+  }
+  & .page[data-fade][data-over][data-go] { animation: page-fade-out var(--desk-fade-out) linear forwards; }
+  & .page[data-fade][data-motion="enter"][data-go]:not([data-over]) { animation: page-fade-in var(--desk-fade) var(--desk-ease) both; }
 }
 @keyframes desk-push-in {
-  from {
-    opacity: 0;
-    transform: scale(0.985);
-  }
+  from { opacity: 0; transform: scale(0.985); }
 }
 @keyframes desk-push-out {
-  to {
-    opacity: 0;
-    transform: scale(0.985);
-  }
+  to { opacity: 0; transform: scale(0.985); }
 }
 @keyframes desk-under-out {
-  to {
-    opacity: 0.6;
-    transform: scale(0.988);
-  }
+  to { opacity: 0.6; transform: scale(0.988); }
 }
 @keyframes desk-under-in {
-  from {
-    opacity: 0.6;
-    transform: scale(0.988);
-  }
+  from { opacity: 0.6; transform: scale(0.988); }
 }
 @keyframes desk-tab-in {
-  from {
-    transform: translate3d(calc(var(--page-dir, 0) * 10px), 0, 0);
-  }
+  from { transform: translate3d(calc(var(--page-dir, 0) * 10px), 0, 0); }
 }
 @keyframes desk-tab-out {
-  to {
-    transform: translate3d(calc(var(--page-dir, 0) * -10px), 0, 0);
-  }
+  to { transform: translate3d(calc(var(--page-dir, 0) * -10px), 0, 0); }
 }
-
-/* On a phone a page change moves whole screens (lib/ui/pageMotion.ts), each with its own background, so it's the
-   page that changes, not its contents over a still backdrop. Of the pair, the page drawn on top (`data-over`: the
-   page pushed, or the one going) moves. A page pushed comes in from the right fading up, and Back takes it out the
-   same way, while the page under drifts a little the other way (--page-dir: 1 forward, -1 back). Another section
-   (`data-tab`) is a pager's turn: the two pages slide across the whole width as one strip, the new one in from
-   the side its tab is on, the old one out the other, backgrounds and all; the top bar stays. A page replaced in
-   place (`data-fade`) crossfades: the old page goes in 90ms while the new one comes up over 180ms. pageMotion.ts
-   SETTLE follows these clocks. */
 :root[data-form="phone"] {
   --page-shift: 32px;
   --page-in: 320ms;
   --page-tab: 380ms;
   --page-fade: 180ms;
   --page-fade-out: 90ms;
-}
-/* Both pages of a turn are whole pages, their own background with them; each its own stacking context, so what a
-   page puts behind its content (Home's glow) stays over that background. */
-:root[data-form="phone"] .page[data-tab] {
-  background: var(--bg);
-  isolation: isolate;
-}
-/* Until the turn starts (`data-go`), the page coming in waits in place under the one going, covered, drawn already:
-   then the strip moves, nothing left to paint. */
-/* And they crossfade as they cross, as Netflix's tabs do: the old page gone by half way, the new one in by two
-   thirds. The top bar turns with them: the real one comes in with the new page, and a copy of it as it was rides
-   out on the old one (App.tsx). */
-:root[data-form="phone"] {
   --turn-ease: cubic-bezier(0.32, 0.72, 0, 1);
   --turn-fade-out: 190ms;
   --turn-fade-in: 250ms;
+  & .page[data-tab][data-motion="enter"][data-go] {
+    animation: page-turn-in var(--page-tab) var(--turn-ease) both, page-fade-in var(--turn-fade-in) linear both;
+  }
+  & .page[data-tab][data-motion="leave"][data-go] {
+    animation: page-turn-out var(--page-tab) var(--turn-ease) forwards, page-fade-out var(--turn-fade-out) linear forwards;
+  }
 }
-:root[data-form="phone"] .page[data-tab][data-motion="enter"][data-go] {
-  animation:
-    page-turn-in var(--page-tab) var(--turn-ease) both,
-    page-fade-in var(--turn-fade-in) linear both;
-}
-:root[data-form="phone"] .page[data-tab][data-motion="leave"][data-go] {
-  animation:
-    page-turn-out var(--page-tab) var(--turn-ease) forwards,
-    page-fade-out var(--turn-fade-out) linear forwards;
-}
-:root[data-form="phone"] .main[data-turn] > .navbar :is(.navbar-fade, .navbar-back, .navbar-brand, .navbar-title, .navbar-actions) {
-  animation:
-    navbar-turn-in var(--page-tab) var(--turn-ease) both,
-    page-fade-in var(--turn-fade-in) linear both;
-}
-:root[data-form="phone"] .main[data-turn] > .navbar::before {
-  animation: page-fade-in var(--turn-fade-in) linear both;
-}
-/* `translate`, not `transform`: the wordmark and actions keep their own scale (scrolled) as they move. */
 @keyframes navbar-turn-in {
-  from {
-    translate: calc(var(--turn-dir) * 100vw) 0;
-  }
+  from { translate: calc(var(--turn-dir) * 100vw) 0; }
 }
-/* The copy of the top bar on the page going: drawn only, at that page's top. */
-.navbar-copy {
-  pointer-events: none;
-}
-.navbar-copy .navbar-links {
-  display: none;
-}
+.navbar-copy .navbar-links { display: none; }
 @keyframes page-turn-in {
-  from {
-    transform: translateX(calc(var(--page-dir) * 100%));
-  }
+  from { transform: translateX(calc(var(--page-dir) * 100%)); }
 }
 @keyframes page-turn-out {
-  to {
-    transform: translateX(calc(var(--page-dir) * -100%));
+  to { transform: translateX(calc(var(--page-dir) * -100%)); }
+}
+:root[data-form="phone"] {
+  & .page[data-over] { z-index: 1; background: var(--bg); }
+  & .page[data-motion="enter"][data-over][data-go]:not([data-card], [data-fade], [data-tab]) {
+    animation: page-enter var(--page-in) var(--ease-out) both;
   }
-}
-:root[data-form="phone"] .page[data-over] {
-  z-index: 1;
-  background: var(--bg);
-}
-/* Nothing moves until a frame with both pages has been drawn (`data-go`, pageMotion.ts): a page coming in on top
-   waits unseen for it, while a page coming back under the one going is drawn already, covered, so painting it
-   (Home's rows, back from being skipped) is done before the clock starts instead of in its first frame. */
-:root[data-form="phone"] .page[data-motion="enter"][data-over]:not([data-card], [data-go]) {
-  opacity: 0;
-  pointer-events: none;
-}
-:root[data-form="phone"] .page[data-motion="enter"][data-over][data-go]:not([data-card], [data-fade], [data-tab]) {
-  animation: page-enter var(--page-in) var(--ease-out) both;
-}
-:root[data-form="phone"] .page[data-motion="leave"][data-over][data-go]:not([data-card], [data-fade], [data-tab]) {
-  animation: page-leave var(--page-in) var(--ease-out) forwards;
-}
-:root[data-form="phone"] .page[data-motion="enter"][data-go]:not([data-over], [data-card], [data-fade], [data-tab]) {
-  animation: page-under-in var(--page-in) var(--ease-out) both;
-}
-:root[data-form="phone"] .page[data-motion="leave"][data-go]:not([data-over], [data-card], [data-fade], [data-tab]) {
-  animation: page-under-out var(--page-in) var(--ease-out) forwards;
-}
-:root[data-form="phone"] .page[data-fade][data-over][data-go] {
-  animation: page-fade-out var(--page-fade-out) linear forwards;
-}
-:root[data-form="phone"] .page[data-fade][data-motion="enter"][data-go]:not([data-over]) {
-  animation: page-fade-in var(--page-fade) cubic-bezier(0.2, 0.6, 0.35, 1) both;
+  & .page[data-motion="leave"][data-over][data-go]:not([data-card], [data-fade], [data-tab]) {
+    animation: page-leave var(--page-in) var(--ease-out) forwards;
+  }
+  & .page[data-motion="enter"][data-go]:not([data-over], [data-card], [data-fade], [data-tab]) {
+    animation: page-under-in var(--page-in) var(--ease-out) both;
+  }
+  & .page[data-motion="leave"][data-go]:not([data-over], [data-card], [data-fade], [data-tab]) {
+    animation: page-under-out var(--page-in) var(--ease-out) forwards;
+  }
+  & .page[data-fade][data-over][data-go] { animation: page-fade-out var(--page-fade-out) linear forwards; }
+  & .page[data-fade][data-motion="enter"][data-go]:not([data-over]) {
+    animation: page-fade-in var(--page-fade) cubic-bezier(0.2, 0.6, 0.35, 1) both;
+  }
 }
 @keyframes page-fade-out {
-  to {
-    opacity: 0;
-  }
+  to { opacity: 0; }
 }
 @keyframes page-fade-in {
-  from {
-    opacity: 0;
-  }
+  from { opacity: 0; }
 }
 @keyframes page-enter {
-  from {
-    opacity: 0;
-    transform: translateX(calc(var(--page-dir, 0) * var(--page-shift)));
-  }
+  from { opacity: 0; transform: translateX(calc(var(--page-dir, 0) * var(--page-shift))); }
 }
 @keyframes page-leave {
-  to {
-    opacity: 0;
-    transform: translateX(calc(var(--page-dir, 0) * var(--page-shift) * -1));
-  }
+  to { opacity: 0; transform: translateX(calc(var(--page-dir, 0) * var(--page-shift) * -1)); }
 }
 @keyframes page-under-in {
-  from {
-    transform: translateX(calc(var(--page-dir, 0) * var(--page-shift) * 0.33));
-  }
+  from { transform: translateX(calc(var(--page-dir, 0) * var(--page-shift) * 0.33)); }
 }
 @keyframes page-under-out {
-  to {
-    transform: translateX(calc(var(--page-dir, 0) * var(--page-shift) * -0.33));
-  }
+  to { transform: translateX(calc(var(--page-dir, 0) * var(--page-shift) * -0.33)); }
 }
-/* The top bar stays as the pages turn under it, but takes on the page coming in on the turn's clock: the frosted
-   bar, the shade over the hero and the wordmark's size, each scrolled or not as that page is. */
-:root[data-form="phone"] .main:has(> .page[data-tab]) .navbar::before,
-:root[data-form="phone"] .main:has(> .page[data-tab]) .navbar-fade::before,
-:root[data-form="phone"] .main:has(> .page[data-tab]) :is(.navbar-brand, .navbar-title, .navbar-actions) {
-  transition-duration: var(--page-tab);
-}
-/* A title opened from a card (pageMotion.ts `card`), and back into it: Netflix / iOS 18 zoom transition
-   (lib/ui/cardMotion.ts) driven by WAAPI with uniform scale + continuous clip-path inset+round. */
 :root[data-form="phone"] .page[data-card="open"][data-motion="enter"],
 :root[data-form="phone"] .page[data-card="close"][data-motion="leave"] {
   z-index: 2;
@@ -365,395 +185,174 @@
   overflow: hidden;
   will-change: transform, clip-path;
 }
-
 .card-ghost {
-  position: absolute;
-  inset: 0;
-  z-index: 10;
+  position: absolute; inset: 0; z-index: 10;
   overflow: hidden;
   pointer-events: none;
   will-change: opacity;
 }
 .card-ghost-panel {
-  position: absolute;
-  inset: 0;
-  background: var(--bg);
-  opacity: 0;
+  position: absolute; inset: 0;
+  background: var(--bg); opacity: 0;
 }
-/* Aspect-matched poster media box scaled uniformly from the card's exact aspect ratio to full-viewport cover. */
 .card-ghost-media {
-  position: absolute;
-  top: 0;
-  left: 0;
-  width: 100%;
-  height: 100%;
+  position: absolute; top: 0; left: 0;
+  width: 100%; height: 100%;
   overflow: hidden;
-  transform-origin: 50% 0%;
-  will-change: transform;
+  transform-origin: 50% 0%; will-change: transform;
+  & > * {
+    position: absolute; inset: 0;
+    width: 100%; height: 100%;
+    object-fit: cover;
+    opacity: 0;
+  }
 }
-.card-ghost-media > * {
-  position: absolute;
-  inset: 0;
-  width: 100%;
-  height: 100%;
-  object-fit: cover;
-  opacity: 0;
-}
-/* Static GPU Gaussian blur on the full-resolution poster (opacity-only animation; zero CORS or downscale pixelation). */
-.card-ghost-soft {
-  filter: blur(18px);
-  transform: scale(1.14);
-}
-
-/* Pure compositor dim over the underlying page during the card zoom transition (no full-screen backdrop-filter
-   re-blur stall on WKWebView frame 0). */
+.card-ghost-soft { filter: blur(18px); transform: scale(1.14); }
 .card-scrim {
-  position: absolute;
-  inset: 0;
-  z-index: 1;
+  position: absolute; inset: 0; z-index: 1;
   background: var(--bg);
   pointer-events: none;
   opacity: 0;
   will-change: opacity;
 }
-/* Less motion: the pair crossfades in place (unless Settings → Reduce motion is explicitly "Off"). */
-@media (prefers-reduced-motion: reduce) {
-  :root[data-form="phone"]:not([data-reduce-motion="off"]) .page {
-    --page-shift: 0px;
-  }
-  :root[data-form="phone"]:not([data-reduce-motion="off"]) .page[data-tab][data-motion="enter"][data-go] {
-    animation-name: none, page-fade-in;
-  }
-  :root[data-form="phone"]:not([data-reduce-motion="off"]) .page[data-tab][data-motion="leave"][data-go] {
-    animation-name: none, page-fade-out;
-  }
-  :root[data-form="phone"]:not([data-reduce-motion="off"]) .main[data-turn] > .navbar :is(.navbar-fade, .navbar-back, .navbar-brand, .navbar-title, .navbar-actions) {
-    animation-name: none, page-fade-in;
-  }
-  :root:not([data-form="phone"]):not([data-reduce-motion="off"]) .page[data-motion="enter"][data-over][data-go]:not([data-card], [data-fade], [data-tab]) {
-    animation-name: page-fade-in;
-  }
-  :root:not([data-form="phone"]):not([data-reduce-motion="off"]) .page[data-motion="leave"][data-over][data-go]:not([data-card], [data-fade], [data-tab]) {
-    animation-name: page-fade-out;
-  }
-  :root:not([data-form="phone"]):not([data-reduce-motion="off"]) .page[data-motion][data-go]:not([data-over], [data-card], [data-fade], [data-tab]) {
-    animation: none;
-  }
-  :root:not([data-form="phone"]):not([data-reduce-motion="off"]) .page[data-tab][data-motion="enter"][data-go] {
-    animation-name: none, page-fade-in;
-  }
-  :root:not([data-form="phone"]):not([data-reduce-motion="off"]) .page[data-tab][data-motion="leave"][data-go] {
-    animation-name: none, page-fade-out;
-  }
-}
-
-/* --- Navbar (modern Netflix pattern), doubling as the window title bar.
-       Transparent over hero art with a soft top scrim for legibility; once
-       the page scrolls, a solid material layer fades in beneath it. */
 .navbar {
-  position: absolute;
-  inset: 0 0 auto 0;
-  z-index: var(--z-nav);
+  position: absolute; inset: 0 0 auto 0; z-index: var(--z-nav);
   height: var(--nav-h);
-  display: flex;
-  align-items: center;
-  gap: 0.25rem;
-  /* Where Back sits (--nav-start, below): the wordmark's ink lines up with the page's content edge. */
+  display: flex; align-items: center; gap: 0.25rem;
   padding-left: var(--nav-start);
+  &::before {
+    content: "";
+    position: absolute; inset: 0 0 -32px 0; z-index: -2;
+    background-color: color-mix(in srgb, var(--tone-sunk) 46%, transparent);
+    -webkit-mask-image: linear-gradient(to bottom, #000 0%, rgb(0 0 0 / 0.7) 26%, rgb(0 0 0 / 0.35) 54%, rgb(0 0 0 / 0.11) 78%, transparent 100%);
+    mask-image: linear-gradient(to bottom, #000 0%, rgb(0 0 0 / 0.7) 26%, rgb(0 0 0 / 0.35) 54%, rgb(0 0 0 / 0.11) 78%, transparent 100%);
+    pointer-events: none;
+    transition: opacity var(--dur-slow) var(--ease-std), background-color 360ms var(--ease-std);
+  }
 }
-.navbar::before {
-  content: "";
-  position: absolute;
-  inset: 0 0 -32px 0;
-  z-index: -2;
-  /* Black in dark mode; the page's near-white in light mode, so the bar's dark text reads over the art. A flat colour
-     faded by a mask (not a gradient of colours), so a change of scheme under it (a title page's dark hero scrolling
-     away, NavBar.tsx) cross-fades instead of snapping. */
-  background-color: color-mix(in srgb, var(--tone-sunk) 46%, transparent);
-  -webkit-mask-image: linear-gradient(to bottom, #000 0%, rgb(0 0 0 / 0.7) 26%, rgb(0 0 0 / 0.35) 54%, rgb(0 0 0 / 0.11) 78%, transparent 100%);
-  mask-image: linear-gradient(to bottom, #000 0%, rgb(0 0 0 / 0.7) 26%, rgb(0 0 0 / 0.35) 54%, rgb(0 0 0 / 0.11) 78%, transparent 100%);
-  pointer-events: none;
-  transition:
-    opacity var(--dur-slow) var(--ease-std),
-    background-color 360ms var(--ease-std);
-}
-/* Light mode over dark artwork needs a stronger top white wash + subtle text halo so dark navbar labels
-   and icons remain effortlessly readable. Over a title page's dark hero (.scheme-dark, NavBar.tsx) the bar stays dark. */
 :root[data-scheme="light"] .navbar:not(.scheme-dark)::before {
   background-color: color-mix(in srgb, var(--bg) 88%, transparent);
   -webkit-mask-image: linear-gradient(to bottom, #000 0%, rgb(0 0 0 / 0.82) 34%, rgb(0 0 0 / 0.48) 64%, rgb(0 0 0 / 0.16) 84%, transparent 100%);
   mask-image: linear-gradient(to bottom, #000 0%, rgb(0 0 0 / 0.82) 34%, rgb(0 0 0 / 0.48) 64%, rgb(0 0 0 / 0.16) 84%, transparent 100%);
 }
-:root[data-scheme="light"] .navbar:not([data-scrolled="true"], .scheme-dark) :is(.navbar-brand, .navbar-link, .navbar-icon, .navbar-back, .win-btn) {
-  filter: drop-shadow(0 1px 4px rgb(255 255 255 / 0.72));
+.navbar {
+  & :is(.navbar-brand, .navbar-back) {
+    transition-property: transform, opacity, margin-left, color, filter, background-color;
+    transition-duration: var(--dur-press), var(--dur-fast), var(--dur-base), 360ms, 360ms, var(--dur-fast);
+    transition-timing-function: var(--ease-out), var(--ease-std), var(--ease-out), var(--ease-std), var(--ease-std), var(--ease-std);
+  }
+  & .navbar-icon {
+    transition: transform var(--dur-press) var(--ease-out), opacity var(--dur-fast) var(--ease-std), background-color var(--dur-fast) var(--ease-std), color 360ms var(--ease-std), filter 360ms var(--ease-std);
+  }
+  & .navbar-link {
+    transition: color var(--dur-fast) var(--ease-std), background-color var(--dur-fast) var(--ease-std), filter 360ms var(--ease-std);
+  }
+  & .wordmark { transition: filter 360ms var(--ease-std); }
 }
-/* The bar's ink eases between schemes with its tint (above), rather than flipping in one frame. Added to each
-   control's own transitions: theirs stay as they are. */
-.navbar :is(.navbar-brand, .navbar-back) {
-  transition-property: transform, opacity, margin-left, color, filter, background-color;
-  transition-duration: var(--dur-press), var(--dur-fast), var(--dur-base), 360ms, 360ms, var(--dur-fast);
-  transition-timing-function: var(--ease-out), var(--ease-std), var(--ease-out), var(--ease-std), var(--ease-std), var(--ease-std);
-}
-.navbar .navbar-icon {
-  transition:
-    transform var(--dur-press) var(--ease-out),
-    opacity var(--dur-fast) var(--ease-std),
-    background-color var(--dur-fast) var(--ease-std),
-    color 360ms var(--ease-std),
-    filter 360ms var(--ease-std);
-}
-.navbar .navbar-link {
-  transition:
-    color var(--dur-fast) var(--ease-std),
-    background-color var(--dur-fast) var(--ease-std),
-    filter 360ms var(--ease-std);
-}
-.navbar .wordmark {
-  transition: filter 360ms var(--ease-std);
-}
-/* Once scrolled, the frosted edge-blur takes over; over Home's HeroGlow there's no art to shade, so don't veil the glow. */
-.navbar[data-scrolled="true"]::before,
-:root[data-hero-glow] .navbar:not([data-scrolled="true"])::before {
-  opacity: 0;
-}
-/* Once the page scrolls under it, the bar is a progressive blur, as on iOS
-   (components/EdgeBlur.tsx, pointed up): what passes beneath is most out of
-   focus at the top edge and sharpens to nothing a little below the bar, with
-   no solid fill and no hard line. A light tint keeps the tabs readable over
-   bright art. */
+.navbar[data-scrolled="true"]::before, :root[data-hero-glow] .navbar:not([data-scrolled="true"])::before { opacity: 0; }
 .edge-blur.navbar-fade {
   inset: 0 0 auto 0;
   height: calc(var(--nav-h) + 2.75rem);
   z-index: -1;
   --edge-shown: 0;
+  &::before {
+    transition: opacity var(--dur-base) var(--ease-std), background-color 360ms var(--ease-std);
+    background: color-mix(in srgb, var(--tone-sunk) var(--nav-tint), transparent);
+    -webkit-mask-image: linear-gradient(to bottom, #000 0%, rgb(0 0 0 / 0.82) 38%, rgb(0 0 0 / 0.42) 68%, rgb(0 0 0 / 0.12) 88%, transparent 100%);
+    mask-image: linear-gradient(to bottom, #000 0%, rgb(0 0 0 / 0.82) 38%, rgb(0 0 0 / 0.42) 68%, rgb(0 0 0 / 0.12) 88%, transparent 100%);
+  }
+  & i {
+    -webkit-backdrop-filter: none; backdrop-filter: none;
+    transition: opacity var(--dur-base) var(--ease-std), -webkit-backdrop-filter 0s linear var(--dur-base), backdrop-filter 0s linear var(--dur-base);
+  }
 }
-.edge-blur.navbar-fade::before {
-  transition:
-    opacity var(--dur-base) var(--ease-std),
-    background-color 360ms var(--ease-std);
-  /* A flat tint faded by a mask, so it cross-fades between schemes (above). */
-  background: color-mix(in srgb, var(--tone-sunk) var(--nav-tint), transparent);
-  -webkit-mask-image: linear-gradient(to bottom, #000 0%, rgb(0 0 0 / 0.82) 38%, rgb(0 0 0 / 0.42) 68%, rgb(0 0 0 / 0.12) 88%, transparent 100%);
-  mask-image: linear-gradient(to bottom, #000 0%, rgb(0 0 0 / 0.82) 38%, rgb(0 0 0 / 0.42) 68%, rgb(0 0 0 / 0.12) 88%, transparent 100%);
-}
-/* Like .row-paddle (#134), drop the 6 masked backdrop-filter surfaces once faded out at the top of the page. */
-.edge-blur.navbar-fade i {
-  -webkit-backdrop-filter: none;
-  backdrop-filter: none;
-  transition:
-    opacity var(--dur-base) var(--ease-std),
-    -webkit-backdrop-filter 0s linear var(--dur-base),
-    backdrop-filter 0s linear var(--dur-base);
-}
-.navbar[data-scrolled="true"] .navbar-fade {
-  --edge-shown: 1;
-}
-.navbar[data-scrolled="true"] .edge-blur.navbar-fade i {
-  -webkit-backdrop-filter: var(--edge-filter);
-  backdrop-filter: var(--edge-filter);
-  transition: opacity var(--dur-base) var(--ease-std);
+.navbar[data-scrolled="true"] {
+  & .navbar-fade { --edge-shown: 1; }
+  & .edge-blur.navbar-fade i {
+    -webkit-backdrop-filter: var(--edge-filter); backdrop-filter: var(--edge-filter);
+    transition: opacity var(--dur-base) var(--ease-std);
+  }
 }
 :root:not([data-engine="chromium"]) .navbar[data-scrolled="true"] .edge-blur.navbar-fade i {
   background: rgb(0 0 0 / 0.001);
   -webkit-transform: translateZ(0);
   transform: translateZ(0);
 }
-/* A phone: once the page scrolls, a plain frosted bar the header's own height, as phone apps have, instead of
-   the stacked blurs. Six masked blurs taken again on every frame of a scroll are more than a phone's web view
-   keeps up with over moving art; one unmasked layer is cheap. */
-:root[data-form="phone"] .edge-blur.navbar-fade {
-  height: var(--nav-h);
-}
-:root[data-form="phone"] .edge-blur.navbar-fade i {
-  display: none;
-}
-/* Light, as Netflix's is: mostly the page itself, blurred and a little more vivid, under a thin grey veil
-   (about rgb(48 48 48 / 0.37) in dark mode), rather than a near-black bar. */
-:root[data-form="phone"] .edge-blur.navbar-fade::before {
-  -webkit-mask-image: none;
-  mask-image: none;
-  background: color-mix(in srgb, var(--tone-sunk) 30%, rgb(var(--ink) / 0.1));
-  -webkit-backdrop-filter: blur(24px) saturate(180%);
-  backdrop-filter: blur(24px) saturate(180%);
-}
-/* Past the top the bar's contents settle a size smaller, each towards its own edge, as Netflix's header does
-   when the page leaves its hero: the content gets the attention, the chrome steps back.
-   Back keeps its size: it has its own press and slide (below). */
-:root[data-form="phone"] :is(.navbar-brand, .navbar-title, .navbar-actions) {
-  transition: transform 260ms var(--ease-out);
-}
-:root[data-form="phone"] :is(.navbar-brand, .navbar-title) {
-  transform-origin: left center;
-}
-:root[data-form="phone"] .navbar-actions {
-  transform-origin: right center;
-}
-:root[data-form="phone"] .navbar[data-scrolled="true"] :is(.navbar-brand, .navbar-title, .navbar-actions) {
-  transform: scale(0.9);
-}
-@media (prefers-reduced-motion: reduce) {
-  :root[data-form="phone"]:not([data-reduce-motion="off"]) :is(.navbar-brand, .navbar-title, .navbar-actions) {
-    transition: none;
-  }
-}
 .navbar-brand {
-  flex: none;
-  display: flex;
-  align-items: center;
-  gap: 0.625rem;
+  flex: none; display: flex; align-items: center; gap: 0.625rem;
   height: 44px;
-  padding: 0 0.5rem;
-  margin-right: 1.75rem;
-  font-size: 1.3125rem;
-  font-weight: 750;
-  letter-spacing: -0.02em;
+  padding: 0 0.5rem; margin-right: 1.75rem;
+  font-size: 1.3125rem; font-weight: 750; letter-spacing: -0.02em;
 }
-/* The tabs give way first: when the bar runs out of room the last ones move
-   into "More" (NavBar.tsx NavLinks) instead of pushing the actions and window
-   buttons off-screen. It takes the free width so it can tell how much there is. */
 .navbar-links {
   position: relative;
-  flex: 1 1 auto;
-  display: flex;
-  align-items: center;
-  gap: 0.25rem;
+  flex: 1 1 auto; display: flex; align-items: center; gap: 0.25rem;
   min-width: 0;
-  /* Room for .navbar-active-pill's outer ring and drop shadow so overflow: hidden never clips them. */
-  padding: 4px 2px;
-  margin: -4px -2px;
+  padding: 4px 2px; margin: -4px -2px;
   overflow: hidden;
 }
-/* Out of room: kept in the layout's measurements, but not drawn or clickable. */
-.navbar-link[data-overflow] {
-  position: absolute;
-  visibility: hidden;
-  pointer-events: none;
-}
-.navbar-more {
-  flex-direction: row;
-  gap: 0.3rem;
-}
-.navbar-links::-webkit-scrollbar {
-  display: none;
-}
-/* Sliding active pill: crisp native macOS toolbar capsule; glides smoothly between tabs. */
+.navbar-link[data-overflow] { position: absolute; visibility: hidden; pointer-events: none; }
+.navbar-more { flex-direction: row; gap: 0.3rem; }
+.navbar-links::-webkit-scrollbar, :root[data-native-tabs] .navbar-links { display: none; }
 .navbar-active-pill {
-  position: absolute;
-  left: 0;
-  top: 0;
-  z-index: 0;
+  position: absolute; left: 0; top: 0; z-index: 0;
   border-radius: var(--r-pill);
   background: rgb(255 255 255 / 0.13);
-  box-shadow:
-    inset 0 0.5px 0 rgb(255 255 255 / 0.14),
-    0 0 0 0.5px rgb(0 0 0 / 0.25);
+  box-shadow: inset 0 0.5px 0 rgb(255 255 255 / 0.14), 0 0 0 0.5px rgb(0 0 0 / 0.25);
   pointer-events: none;
   opacity: 0;
-  transition:
-    transform var(--dur-base) cubic-bezier(0.22, 1, 0.36, 1),
-    width var(--dur-base) cubic-bezier(0.22, 1, 0.36, 1),
-    height var(--dur-base) cubic-bezier(0.22, 1, 0.36, 1),
-    opacity var(--dur-fast) var(--ease-std),
-    background-color 360ms var(--ease-std),
-    box-shadow 360ms var(--ease-std);
+  transition: transform var(--dur-base) cubic-bezier(0.22, 1, 0.36, 1), width var(--dur-base) cubic-bezier(0.22, 1, 0.36, 1), height var(--dur-base) cubic-bezier(0.22, 1, 0.36, 1), opacity var(--dur-fast) var(--ease-std), background-color 360ms var(--ease-std), box-shadow 360ms var(--ease-std);
 }
 :root[data-scheme="light"] .navbar:not(.scheme-dark) .navbar-active-pill {
   background: #ffffff;
-  box-shadow:
-    0 0 0 0.5px rgb(0 0 0 / 0.1),
-    0 1px 2.5px rgb(0 0 0 / 0.08);
+  box-shadow: 0 0 0 0.5px rgb(0 0 0 / 0.1), 0 1px 2.5px rgb(0 0 0 / 0.08);
 }
-.navbar-active-pill[data-shown="true"] {
-  opacity: 1;
-}
-.navbar-active-pill[data-instant="true"] {
-  transition: none;
-}
-@media (prefers-reduced-motion: reduce) {
-  :root:not([data-reduce-motion="off"]) .navbar-active-pill {
-    transition: none;
-  }
-}
-/* Netflix-style pills: the current section sits on .navbar-active-pill, and
-   hovering any other link previews a fainter one. [data-label]::after reserves
-   650-weight metrics invisibly so switching tabs never shifts neighbour widths. */
+.navbar-active-pill[data-shown="true"] { opacity: 1; }
+.navbar-active-pill[data-instant="true"] { transition: none; }
 .navbar-link {
   --pill-h: 40px;
   --pill-px: 0.875rem;
   --pill: calc(var(--pill-h) / 2);
-  position: relative;
-  z-index: 1;
-  flex: none;
-  display: inline-flex;
-  flex-direction: column;
-  align-items: center;
-  justify-content: center;
+  position: relative; z-index: 1;
+  flex: none; display: inline-flex; flex-direction: column; align-items: center; justify-content: center;
   height: var(--pill-h);
   padding: 0 calc(var(--pill-px) + var(--pill) * var(--pill-curve));
   white-space: nowrap;
   touch-action: manipulation;
   border-radius: var(--pill);
-  font-size: var(--fs-lg);
-  font-weight: 500;
-  letter-spacing: -0.003em;
+  font-size: var(--fs-lg); font-weight: 500; letter-spacing: -0.003em;
   color: rgb(var(--ink) / 0.82);
-  transition:
-    color var(--dur-fast) var(--ease-std),
-    background-color var(--dur-fast) var(--ease-std);
-}
-.navbar-link[data-label]::after {
-  content: attr(data-label);
-  content: attr(data-label) / "";
-  height: 0;
-  visibility: hidden;
-  overflow: hidden;
-  pointer-events: none;
-  user-select: none;
-  font-weight: 650;
-}
-.navbar-link[aria-current="page"] {
-  color: var(--text);
-  font-weight: 650;
+  transition: color var(--dur-fast) var(--ease-std), background-color var(--dur-fast) var(--ease-std);
+  &[data-label]::after {
+    content: attr(data-label);
+    content: attr(data-label) / "";
+    height: 0;
+    visibility: hidden;
+    overflow: hidden;
+    pointer-events: none; user-select: none;
+    font-weight: 650;
+  }
+  &[aria-current="page"] { color: var(--text); font-weight: 650; }
 }
 .navbar-links:not(:has(> .navbar-active-pill[data-shown="true"])) .navbar-link[aria-current="page"] {
   background: rgb(var(--ink) / 0.2);
 }
 .navbar-actions {
-  flex: none;
-  display: flex;
-  align-items: center;
-  gap: 1.5rem;
-  margin-left: auto;
-  margin-right: 1.5rem;
+  flex: none; display: flex; align-items: center; gap: 1.5rem;
+  margin-inline: auto 1.5rem;
 }
-/* Right side: plain icons at rest; a soft pill when active (phone/tablet top-bar sections). */
 .navbar-icon {
-  flex: none;
-  display: grid;
-  place-items: center;
-  width: 40px;
-  height: 40px;
+  flex: none; display: grid; place-items: center;
+  width: 40px; height: 40px;
   border-radius: var(--r-round);
   color: var(--text);
-  transition:
-    transform var(--dur-press) var(--ease-out),
-    opacity var(--dur-fast) var(--ease-std),
-    background-color var(--dur-fast) var(--ease-std);
+  transition: transform var(--dur-press) var(--ease-out), opacity var(--dur-fast) var(--ease-std), background-color var(--dur-fast) var(--ease-std);
+  &[aria-current="page"] { background: rgb(var(--ink) / 0.2); box-shadow: inset 0 1px 0 rgb(var(--ink) / 0.12); }
 }
-.navbar-icon[aria-current="page"] {
-  background: rgb(var(--ink) / 0.2);
-  box-shadow: inset 0 1px 0 rgb(var(--ink) / 0.12);
-}
-/* --- Back (#348): one button (components/BackButton.tsx), on the pages in the navbar and in the player's top bar,
-   at the same spot. These say where the navbar puts it, so the player puts it there too. */
 :root {
-  /* The navbar's left padding. The wordmark's ink lines up with the page's content edge (the hero card,
-     row titles): the brand button pads its glyphs by 0.5rem. */
   --nav-start: calc(var(--content-start) - 0.5rem);
-  /* Above the navbar's row: the status bar on a phone. */
   --nav-pad-top: 0px;
   --back-size: 40px;
-  /* Its size on screen (a finger's on touch), and its top edge: centred in the navbar's row. */
   --back-box: max(var(--back-size), var(--hit));
   --back-top: calc(var(--nav-pad-top) + (var(--nav-h) - var(--nav-pad-top) - var(--back-box)) / 2);
 }
@@ -764,89 +363,33 @@
   }
 }
 :root[data-form="phone"] {
-  /* The bar's ends line up with the page's content edges (--gutter, which keeps clear of a camera cutout
-     held sideways); Back itself never reaches into the cutout. */
   --nav-start: max(calc(var(--gutter) - 0.5rem), var(--safe-left));
   --nav-pad-top: var(--safe-top);
 }
 html[data-os="mac"] {
   --nav-start: max(calc(var(--content-start) - 0.5rem), var(--traffic-lights));
+  --traffic-lights: calc(96px / var(--ui-zoom, 1));
 }
 .back-button {
-  flex: none;
-  display: grid;
-  place-items: center;
-  width: var(--back-size);
-  height: var(--back-size);
-  min-width: var(--hit);
-  min-height: var(--hit);
+  flex: none; display: grid; place-items: center;
+  width: var(--back-size); height: var(--back-size); min-width: var(--hit); min-height: var(--hit);
   color: var(--text);
-  transition:
-    transform var(--dur-press) var(--ease-out),
-    opacity var(--dur-fast) var(--ease-std);
+  transition: transform var(--dur-press) var(--ease-out), opacity var(--dur-fast) var(--ease-std);
 }
-@media (hover: hover) and (pointer: fine) {
-  .back-button:hover {
-    opacity: 0.75;
-  }
-}
-/* Hidden, Back folds away to the left so the wordmark sits at the edge; when
-   there's somewhere to go back to it slides in and the wordmark makes room.
-   One element in the bar, so animating its margin is cheap. */
 .navbar-back {
   margin-right: 0.25rem;
-  transition:
-    transform var(--dur-press) var(--ease-out),
-    opacity var(--dur-fast) var(--ease-std),
-    margin-left var(--dur-base) var(--ease-out);
+  transition: transform var(--dur-press) var(--ease-out), opacity var(--dur-fast) var(--ease-std), margin-left var(--dur-base) var(--ease-out);
+  &[data-shown="false"] { margin-left: calc(0px - var(--back-box) - 0.5rem); opacity: 0; pointer-events: none; }
 }
-.navbar-back[data-shown="false"] {
-  margin-left: calc(0px - var(--back-box) - 0.5rem);
-  opacity: 0;
-  pointer-events: none;
-}
-/* On a phone, Back comes and goes about on the page change's own clock (a pushed page's, between a card's opening
-   and its quicker close), so it and the wordmark making room for it move with the page rather than ahead of it. */
-:root[data-form="phone"] .navbar-back {
-  transition:
-    transform var(--dur-press) var(--ease-out),
-    opacity 280ms var(--ease-std),
-    margin-left 360ms var(--ease-out);
-}
-/* On iOS the system draws Back (NativeBack.tsx) over this one: it keeps its place, unseen. */
-[data-native-back] {
-  visibility: hidden;
-}
-@media (prefers-reduced-motion: reduce) {
-  :root:not([data-reduce-motion="off"]) .navbar-back {
-    transition: opacity var(--dur-fast) var(--ease-std);
-  }
-}
+[data-native-back] { visibility: hidden; }
 @media (hover: hover) and (pointer: fine) {
-  .navbar-link:not([aria-current="page"]):hover {
-    color: var(--text);
-    background: var(--fill-2);
-  }
-  .navbar-icon:hover {
-    background: var(--fill-3);
-  }
-  .navbar-search:not([data-open="true"]) .navbar-search-icon:hover {
-    background: var(--fill-3);
-  }
+  .navbar-link:not([aria-current="page"]):hover { color: var(--text); background: var(--fill-2); }
+  .navbar-icon:hover, .navbar-search:not([data-open="true"]) .navbar-search-icon:hover { background: var(--fill-3); }
 }
-
-/* Search: the icon opens into a field in place. The field always takes its
-   full width; closed, it's clipped down to the icon's circle. Opening moves
-   only clip-path and transform (no layout), and is instant from the keyboard. */
 .navbar-search {
-  /* Scales with the window. Closed, only the icon's 40px takes up room (the
-     negative margin pulls the clipped-away rest out of the layout), so it
-     never squeezes the bar; the field opens leftwards over the free space. */
   --search-w: clamp(200px, 24vw, 300px);
   position: relative;
-  flex: none;
-  display: flex;
-  align-items: center;
+  flex: none; display: flex; align-items: center;
   width: var(--search-w);
   margin-left: calc(40px - var(--search-w));
   height: 40px;
@@ -855,419 +398,147 @@ html[data-os="mac"] {
   background: transparent;
   box-shadow: inset 0 0 0 1px transparent;
   clip-path: inset(0 0 0 calc(100% - 40px) round 20px);
-  transition:
-    clip-path var(--dur-base) var(--ease-out),
-    margin-left var(--dur-base) var(--ease-out),
-    background-color var(--dur-fast) var(--ease-std),
-    box-shadow var(--dur-fast) var(--ease-std);
-}
-.navbar-search[data-open="true"] {
-  margin-left: 0;
-  clip-path: inset(0 round 20px);
-  /* Crisp solid native macOS recessed search pill (never lets hero glow bleed through). */
-  background: color-mix(in srgb, var(--tone-3) 82%, #242428);
-  box-shadow:
-    inset 0 0.5px 1px rgb(0 0 0 / 0.35),
-    inset 0 0 0 1px rgb(255 255 255 / 0.12);
+  transition: clip-path var(--dur-base) var(--ease-out), margin-left var(--dur-base) var(--ease-out), background-color var(--dur-fast) var(--ease-std), box-shadow var(--dur-fast) var(--ease-std);
+  &[data-open="true"] {
+    margin-left: 0;
+    clip-path: inset(0 round 20px);
+    background: color-mix(in srgb, var(--tone-3) 82%, #242428);
+    box-shadow: inset 0 0.5px 1px rgb(0 0 0 / 0.35), inset 0 0 0 1px rgb(255 255 255 / 0.12);
+  }
 }
 :root[data-scheme="light"] .navbar:not(.scheme-dark) .navbar-search[data-open="true"] {
   background: #efeff2;
-  box-shadow:
-    inset 0 0.5px 1.5px rgb(0 0 0 / 0.08),
-    inset 0 0 0 1px rgb(0 0 0 / 0.09);
+  box-shadow: inset 0 0.5px 1.5px rgb(0 0 0 / 0.08), inset 0 0 0 1px rgb(0 0 0 / 0.09);
 }
 .navbar-search[data-open="true"]:focus-within {
-  box-shadow:
-    inset 0 0.5px 1px rgb(0 0 0 / 0.35),
-    inset 0 0 0 1px rgb(255 255 255 / 0.22);
+  box-shadow: inset 0 0.5px 1px rgb(0 0 0 / 0.35), inset 0 0 0 1px rgb(255 255 255 / 0.22);
 }
 :root[data-scheme="light"] .navbar:not(.scheme-dark) .navbar-search[data-open="true"]:focus-within {
   background: #ececf0;
-  box-shadow:
-    inset 0 0.5px 1.5px rgb(0 0 0 / 0.1),
-    inset 0 0 0 1px rgb(0 0 0 / 0.14);
+  box-shadow: inset 0 0.5px 1.5px rgb(0 0 0 / 0.1), inset 0 0 0 1px rgb(0 0 0 / 0.14);
 }
 .navbar-search-icon {
-  position: absolute;
-  z-index: 1; /* above the (transparent) input, which would otherwise take its clicks */
-  left: 0;
-  top: 0;
-  display: grid;
-  place-items: center;
-  width: 40px;
-  height: 40px;
+  position: absolute; z-index: 1; left: 0; top: 0;
+  display: grid; place-items: center;
+  width: 40px; height: 40px;
   border-radius: var(--r-round);
   color: var(--text);
   transform: translateX(calc(var(--search-w) - 40px));
-  transition:
-    transform var(--dur-base) var(--ease-out),
-    background-color var(--dur-fast) var(--ease-std),
-    opacity var(--dur-fast) var(--ease-std);
+  transition: transform var(--dur-base) var(--ease-out), background-color var(--dur-fast) var(--ease-std), opacity var(--dur-fast) var(--ease-std);
 }
-.navbar-search[data-open="true"] .navbar-search-icon {
-  transform: none;
-}
+.navbar-search[data-open="true"] .navbar-search-icon { transform: none; }
 .navbar-search input {
   flex: 1;
-  min-width: 0;
-  height: 100%;
-  border: 0;
-  outline: 0;
+  min-width: 0; height: 100%;
+  border: 0; outline: 0;
   background: none;
-  font-size: var(--fs-base);
-  font-weight: 500;
-  color: var(--text);
-  opacity: 0;
+  font-size: var(--fs-base); font-weight: 500;
+  color: var(--text); opacity: 0;
   pointer-events: none;
   transition: opacity var(--dur-fast) var(--ease-std);
 }
-.navbar-search[data-open="true"] input {
-  opacity: 1;
-  pointer-events: auto;
-}
-.navbar-search input::placeholder {
-  color: var(--text-3);
-}
-.navbar-search[data-instant="true"],
-.navbar-search[data-instant="true"] * {
-  transition: none;
-}
+.navbar-search[data-open="true"] input { opacity: 1; pointer-events: auto; }
+.navbar-search input::placeholder { color: var(--text-3); }
+.navbar-search[data-instant="true"], .navbar-search[data-instant="true"] * { transition: none; }
 .navbar-search-clear {
-  flex: none;
-  display: grid;
-  place-items: center;
-  width: 32px;
-  height: 32px;
+  flex: none; display: grid; place-items: center;
+  width: 32px; height: 32px;
   color: var(--text-2);
 }
-/* Reduced motion: no sweep; the field and icon just appear (fades stay). */
-@media (prefers-reduced-motion: reduce) {
-  :root:not([data-reduce-motion="off"]) .navbar-search {
-    transition-property: background-color, box-shadow;
-  }
-  :root:not([data-reduce-motion="off"]) .navbar-search-icon {
-    transition-property: opacity;
-  }
-}
-/* In the navbar, the window buttons sit on the same centre line as the
-   icons beside them (rounded hovers), set off by a hairline. */
 .navbar .window-controls {
-  align-self: center;
-  align-items: center;
-  gap: 0.125rem;
-  margin: 0 0.75rem 0 0;
-  padding-left: 0.75rem;
+  align-self: center; align-items: center; gap: 0.125rem;
+  margin: 0 0.75rem 0 0; padding-left: 0.75rem;
   border-left: 1px solid var(--hairline-strong);
+  & button { width: 40px; height: 36px; border-radius: 10px; }
 }
-.navbar .window-controls button {
-  width: 40px;
-  height: 36px;
-  border-radius: 10px;
-}
-
-/* --- Smaller windows. The bar tightens in steps instead of overflowing:
-   spacing first, then the secondary buttons, then the tabs scroll. */
 @media (max-width: 1100px) {
-  .navbar-brand {
-    margin-right: 0.75rem;
-  }
-  .navbar-link {
-    padding: 0 0.875rem;
-  }
-  .navbar-actions {
-    gap: 0.75rem;
-    margin-right: 0.75rem;
-  }
+  .navbar-brand { margin-right: 0.75rem; }
+  .navbar-link { padding: 0 0.875rem; }
+  .navbar-actions { gap: 0.75rem; margin-right: 0.75rem; }
 }
 @media (max-width: 860px) {
-  .navbar-brand {
-    padding: 0 0.25rem;
-    margin-right: 0.25rem;
-  }
-  .navbar-link {
-    height: 36px;
-    padding: 0 0.75rem;
-    font-size: var(--fs-base);
-  }
-  .navbar-actions {
-    gap: 0.25rem;
-    margin-right: 0.5rem;
-  }
-  .navbar-icon,
-  .navbar-search-icon {
-    width: 36px;
-    height: 36px;
-  }
+  .navbar-brand { padding: 0 0.25rem; margin-right: 0.25rem; }
+  .navbar-link { height: 36px; padding: 0 0.75rem; font-size: var(--fs-base); }
+  .navbar-actions { gap: 0.25rem; margin-right: 0.5rem; }
+  .navbar-icon, .navbar-search-icon { width: 36px; height: 36px; }
   .navbar-search {
     --search-w: clamp(180px, 34vw, 260px);
     height: 36px;
-    padding-left: 36px;
-    margin-left: calc(36px - var(--search-w));
+    padding-left: 36px; margin-left: calc(36px - var(--search-w));
     clip-path: inset(0 0 0 calc(100% - 36px) round 18px);
+    &[data-open="true"] { margin-left: 0; clip-path: inset(0 round 18px); }
   }
-  .navbar-search[data-open="true"] {
-    margin-left: 0;
-    clip-path: inset(0 round 18px);
-  }
-  .navbar-search-icon {
-    transform: translateX(calc(var(--search-w) - 36px));
-  }
-  .navbar-search[data-open="true"] .navbar-search-icon {
-    transform: none;
-  }
+  .navbar-search-icon { transform: translateX(calc(var(--search-w) - 36px)); }
+  .navbar-search[data-open="true"] .navbar-search-icon { transform: none; }
   .navbar .window-controls {
-    margin-right: 0.25rem;
-    padding-left: 0.375rem;
-  }
-  .navbar .window-controls button {
-    width: 34px;
+    margin-right: 0.25rem; padding-left: 0.375rem;
+    & button { width: 34px; }
   }
 }
 @media (max-width: 700px) {
-  /* The wordmark and the idle Back slot make room for the tabs. */
-  .navbar-brand,
-  .navbar-back[data-shown="false"] {
-    display: none;
+  .navbar-brand, .navbar-back[data-shown="false"] { display: none; }
+}
+:root[data-native-tabs][data-form="phone"] { --tabbar-h: var(--safe-bottom); }
+:root[data-form="phone"] {
+  & .main::after {
+    content: "";
+    position: absolute; inset: auto 0 0 0; z-index: 5;
+    height: calc(var(--tabbar-h, var(--safe-bottom)) + 3.5rem);
+    background: linear-gradient( to top, color-mix(in srgb, var(--bg) 88%, transparent) 0%, color-mix(in srgb, var(--bg) 68%, transparent) 28%, color-mix(in srgb, var(--bg) 38%, transparent) 56%, color-mix(in srgb, var(--bg) 12%, transparent) 80%, transparent 100% );
+    pointer-events: none;
   }
+  & .brand-logo { height: 40px; }
 }
-
-/* --- Phone (data-form="phone"): the tabs leave the top bar for a bar along the
-   bottom edge, in reach of a thumb, as in every phone app; the top keeps Back
-   and the actions, below the status bar. NavLinks measures the bar's own width,
-   so "More" still takes what doesn't fit. */
-:root[data-form="phone"] .navbar {
-  padding-top: var(--nav-pad-top);
-}
-:root[data-form="phone"] .navbar-links {
-  position: fixed;
-  inset: auto 0 0 0;
-  z-index: var(--z-nav);
-  height: var(--tabbar-h);
-  padding: 0 0.25rem var(--safe-bottom);
-  justify-content: space-around;
-  gap: 0;
-  background: color-mix(in srgb, var(--tone-sunk) 78%, transparent);
-  -webkit-backdrop-filter: blur(24px) saturate(180%);
-  backdrop-filter: blur(24px) saturate(180%);
-  box-shadow: inset 0 1px 0 var(--hairline);
-}
-@media (prefers-reduced-transparency: reduce) {
-  :root[data-form="phone"] .navbar-links {
-    background: var(--tone-sunk);
-    -webkit-backdrop-filter: none;
-    backdrop-filter: none;
-  }
-}
-:root[data-form="phone"][data-scheme="light"] .navbar-active-pill {
-  background: rgb(0 0 0 / 0.08);
-  box-shadow: none;
-}
-:root[data-form="phone"] .navbar-link {
-  height: 44px;
-  padding: 0 0.625rem;
-  font-size: var(--fs-base);
-}
-:root[data-form="phone"] .navbar-actions {
-  gap: 0.25rem;
-  margin-right: 0.5rem;
-}
-/* The tabs are at the bottom, so the top bar has room for the wordmark again (the narrow-window
-   rule above hides it to make room for tabs). */
-:root[data-form="phone"] .navbar-brand {
-  display: flex;
-  margin-right: 0;
-  padding: 0 0.5rem;
-}
-/* The right end lines up with the page's content edge as the left does (--nav-start): the avatar pads its
-   glyph by about 0.375rem. */
-:root[data-form="phone"] .navbar {
-  padding-right: calc(var(--gutter) - 0.375rem);
-}
-:root[data-form="phone"] .navbar-actions {
-  margin-right: 0;
-}
-/* Held sideways the tab bar is far wider than its five tabs: they sit together in the middle
-   rather than spread a whole screen apart. */
-@media (orientation: landscape) {
-  :root[data-form="phone"] .navbar-links {
-    justify-content: center;
-    gap: 0.5rem;
-    padding-left: var(--safe-left);
-    padding-right: var(--safe-right);
-  }
-  :root[data-form="phone"] .navbar-link {
-    padding: 0 1.125rem;
-  }
-}
-/* iOS draws the tabs itself (components/NativeTabs.tsx): its tab bar is part of the safe area, so pages
-   pad by that alone. Search stays the top bar's button (#449). */
-:root[data-native-tabs] .navbar-links {
-  display: none;
-}
-:root[data-native-tabs][data-form="phone"] {
-  --tabbar-h: var(--safe-bottom);
-}
-/* A phone's tab bar floats over the page: the page fades towards its own background under it (dark in dark mode,
-   pale in light mode), so the bar reads cleanly over posters without a dark smudge in light mode. */
-:root[data-form="phone"] .main::after {
-  content: "";
-  position: absolute;
-  inset: auto 0 0 0;
-  z-index: 5;
-  height: calc(var(--tabbar-h, var(--safe-bottom)) + 3.5rem);
-  background: linear-gradient(
-    to top,
-    color-mix(in srgb, var(--bg) 88%, transparent) 0%,
-    color-mix(in srgb, var(--bg) 68%, transparent) 28%,
-    color-mix(in srgb, var(--bg) 38%, transparent) 56%,
-    color-mix(in srgb, var(--bg) 12%, transparent) 80%,
-    transparent 100%
-  );
-  pointer-events: none;
-}
-:root[data-form="phone"] .brand-logo {
-  height: 40px;
-}
-/* The Search page's large title, where the wordmark stands on the other pages (NavBar). Its own search
-   button goes: the field is right under it. The button stays mounted, for the search shortcut. */
 .navbar-title {
   flex: 1 1 auto;
   min-width: 0;
-  margin: 0;
-  padding: 0 0.5rem;
-  font-size: 2.125rem;
-  line-height: 44px;
-  letter-spacing: -0.022em;
-  font-weight: 700;
-  white-space: nowrap;
+  margin: 0; padding: 0 0.5rem;
+  font-size: 2.125rem; line-height: 44px; letter-spacing: -0.022em; font-weight: 700; white-space: nowrap;
 }
-:root[data-form="phone"] .navbar-search-page[aria-current="page"] {
-  display: none;
+:root[data-form="phone"] {
+  & .scroll { padding-bottom: calc(4rem + var(--tabbar-h)); }
+  & .toast-stack, & .toast:not(.toast-tv):not(.toast-stack > .toast) { bottom: calc(1rem + var(--tabbar-h)); }
+  & body:has(.downloads-selectbar) .toast-stack { bottom: calc(5.25rem + var(--tabbar-h)); }
+  & .screen-header {
+    flex-wrap: wrap;
+    padding-top: calc(var(--nav-h) + 0.5rem);
+    & h1 { margin: 0; }
+  }
+  & :is(.playlist-view, .anime[data-hero="false"] .anime-nav, .anime[data-hero="false"] .home-rows) {
+    padding-top: calc(var(--nav-h) + 0.5rem);
+  }
+  & .anime[data-hero="false"] .anime-nav + .home-rows { padding-top: 0; }
+  & .empty-state.anime-unreachable { padding-top: calc(var(--nav-h) + 3rem); }
 }
-:root[data-form="phone"] .scroll {
-  padding-bottom: calc(4rem + var(--tabbar-h));
+:root[data-touch="true"] {
+  & .navbar-icon { min-width: var(--hit); min-height: var(--hit); }
+  & .segmented:not([data-variant="large"]) .segmented-item { height: 36px; font-size: 14px; }
 }
-:root[data-form="phone"] .toast-stack,
-:root[data-form="phone"] .toast:not(.toast-tv):not(.toast-stack > .toast) {
-  bottom: calc(1rem + var(--tabbar-h));
-}
-:root[data-form="phone"] body:has(.downloads-selectbar) .toast-stack {
-  bottom: calc(5.25rem + var(--tabbar-h));
-}
-/* A screen's title gets its own line; its controls (Discover's genre and catalog)
-   go under it and scroll sideways rather than run off the edge. */
-:root[data-form="phone"] .screen-header {
-  flex-wrap: wrap;
-  /* The page starts right under the top bar, as a phone app's large title does (#450): the desktop's
-     1.75rem plus the heading's default margin left a band of nothing under the status bar and the bar. */
-  padding-top: calc(var(--nav-h) + 0.5rem);
-}
-:root[data-form="phone"] .screen-header h1 {
-  margin: 0;
-}
-:root[data-form="phone"] :is(.playlist-view, .anime[data-hero="false"] .anime-nav, .anime[data-hero="false"] .home-rows) {
-  padding-top: calc(var(--nav-h) + 0.5rem);
-}
-:root[data-form="phone"] .anime[data-hero="false"] .anime-nav + .home-rows {
-  padding-top: 0;
-}
-/* The phone's empty-state padding would otherwise put AniList's "didn't answer" under the top bar. */
-:root[data-form="phone"] .empty-state.anime-unreachable {
-  padding-top: calc(var(--nav-h) + 3rem);
-}
-/* Discover's controls on a phone (#457): Genre and Catalog as two dropdowns sharing the row, half each. With an
-   add-on's lists there's a third, List, on its own row above them. */
-:root[data-form="phone"] .discover-controls {
-  flex: 1 1 100%;
-  flex-wrap: wrap;
-  min-width: 0;
-}
-:root[data-form="phone"] .discover-controls > .select-trigger {
-  flex: 1 1 0;
-  min-width: 0;
-}
-:root[data-form="phone"] .discover-controls:has(> .select-trigger:nth-of-type(3)) > .select-trigger:first-of-type {
-  flex-basis: 100%;
-}
-/* Touch: the bar's icons, segmented controls and toolbar pickers grow to finger-friendly heights. */
-:root[data-touch="true"] .navbar-icon {
-  min-width: var(--hit);
-  min-height: var(--hit);
-}
-:root[data-touch="true"] .segmented:not([data-variant="large"]) .segmented-item {
-  height: 36px;
-  font-size: 14px;
-}
-:root[data-touch="true"] :is(
-  .discover-controls,
-  .library-toolbar,
-  .library-filters,
-  .downloads-toolbar,
-  .seasons-picker
-) .select-trigger:not([data-size="large"]) {
-  min-height: var(--hit);
-  font-size: 15px;
-}
-
-.window-controls {
-  display: flex;
-  margin-left: auto;
-  align-self: flex-start;
-}
-/* With the system's own title bar (Windows desk layout), hide in-app window buttons everywhere
-   (including AccountShell / Who's watching? before desk.css loads). */
-:root[data-native-frame] .window-controls {
-  display: none !important;
-}
+.window-controls { display: flex; margin-left: auto; align-self: flex-start; }
+:root[data-native-frame] .window-controls { display: none !important; }
 .window-controls button {
-  display: grid;
-  place-items: center;
-  width: 46px;
-  height: 32px;
+  display: grid; place-items: center;
+  width: 46px; height: 32px;
   color: var(--text-2);
-  transition:
-    background-color 80ms var(--ease-std),
-    color 80ms var(--ease-std);
+  transition: background-color 80ms var(--ease-std), color 80ms var(--ease-std);
 }
 @media (hover: hover) and (pointer: fine) {
-  .window-controls button:hover:not(:disabled) {
-    background: var(--fill-3);
-    color: var(--text);
-  }
+  .window-controls button:hover:not(:disabled) { background: var(--fill-3); color: var(--text); }
 }
-.window-controls button:active:not(:disabled) {
-  background: var(--fill-4);
-  color: var(--text);
-}
-/* The player's pinned window (#266): minimise and maximise are off. */
-.window-controls button:disabled {
-  color: var(--text-3);
-  opacity: 0.5;
+.window-controls {
+  & button:active:not(:disabled) { background: var(--fill-4); color: var(--text); }
+  & button:disabled { color: var(--text-3); opacity: 0.5; }
 }
 @media (hover: hover) and (pointer: fine) {
-  .window-controls .close:hover {
-    background: #c42b1c;
-    color: white;
-  }
+  .window-controls .close:hover { background: #c42b1c; color: white; }
 }
-.window-controls .close:active {
-  background: #a82315;
-  color: white;
-}
+.window-controls .close:active { background: #a82315; color: white; }
 
 /* --- Screen headers & grids */
 .screen-header {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 1rem;
+  display: flex; align-items: center; justify-content: space-between; gap: 1rem;
   padding: calc(var(--nav-h) + 1.75rem) var(--gutter) 1.5rem var(--content-start);
 }
-
-/* --- Segmented control. The selected state is a clipped "active" copy; the
-       clip moves with a transition, except for keyboard changes (instant).
-       Sized in rem (3px, 44px, 32px at the 16px root) so it grows with its label
-       and icons where the root is larger (TV mode). */
 .segmented {
   position: relative;
   display: inline-flex;
@@ -1282,145 +553,72 @@ html[data-os="mac"] {
   --pill-px: 0.6875rem;
   --pill: calc(var(--pill-h) / 2);
   position: relative;
-  min-width: 2.5rem;
-  height: var(--pill-h);
+  min-width: 2.5rem; height: var(--pill-h);
   padding: 0 calc(var(--pill-px) + var(--pill) * var(--pill-curve));
   border-radius: var(--pill);
-  font-size: 13px;
-  font-weight: 500;
-  letter-spacing: -0.008em;
+  font-size: 13px; font-weight: 500; letter-spacing: -0.008em;
   color: var(--text-2);
   white-space: nowrap;
-  display: grid;
-  place-items: center;
+  display: grid; place-items: center;
   cursor: default;
   transition: color var(--dur-fast) var(--ease-std);
 }
 .segmented-active {
-  position: absolute;
-  inset: 2px;
+  position: absolute; inset: 2px;
   display: flex;
   pointer-events: none;
   background: rgb(255 255 255 / 0.2);
-  box-shadow:
-    inset 0 0.5px 0 rgb(255 255 255 / 0.22),
-    0 1px 3px rgb(0 0 0 / 0.35);
-  border-radius: var(--r-pill);
+  box-shadow: inset 0 0.5px 0 rgb(255 255 255 / 0.22), 0 1px 3px rgb(0 0 0 / 0.35); border-radius: var(--r-pill);
   transition: clip-path var(--dur-base) var(--ease-in-out);
 }
 :root[data-scheme="light"] .segmented:not([data-variant="large"]) .segmented-active {
   background: #ffffff;
-  box-shadow:
-    0 0 0 0.5px rgb(0 0 0 / 0.08),
-    0 1px 3px rgb(0 0 0 / 0.12);
+  box-shadow: 0 0 0 0.5px rgb(0 0 0 / 0.08), 0 1px 3px rgb(0 0 0 / 0.12);
 }
-.segmented-active[data-instant="true"] {
-  transition: none;
-}
-.segmented-active .segmented-item {
-  color: #fff;
-  font-weight: 550;
-}
-:root[data-scheme="light"] .segmented:not([data-variant="large"]) .segmented-active .segmented-item {
-  color: var(--text);
-}
+.segmented-active[data-instant="true"] { transition: none; }
+.segmented-active .segmented-item { color: #fff; font-weight: 550; }
+:root[data-scheme="light"] .segmented:not([data-variant="large"]) .segmented-active .segmented-item { color: var(--text); }
 .segmented[data-variant="large"] .segmented-active {
   background: var(--pill-light);
   box-shadow: none;
+  inset: 0;
+  & .segmented-item { color: var(--text-on-light); }
 }
-.segmented[data-variant="large"] .segmented-active .segmented-item {
-  color: var(--text-on-light);
-}
-@media (hover: hover) and (pointer: fine) {
-  .segmented-item:hover {
-    color: var(--text);
-  }
-}
-
-/* Large, track-less variant: tvOS season tabs ("Season 1  Season 2  [Season 3]"). */
 .segmented[data-variant="large"] {
   background: none;
-  -webkit-backdrop-filter: none;
-  backdrop-filter: none;
-  box-shadow: none;
+  -webkit-backdrop-filter: none; backdrop-filter: none; box-shadow: none;
   padding: 0;
-}
-.segmented[data-variant="large"] .segmented-active {
-  inset: 0;
-}
-.segmented[data-variant="large"] .segmented-item {
-  height: 46px;
-  padding: 0 1.125rem;
-  font-size: 1.625rem;
-  line-height: 1;
-  letter-spacing: -0.018em;
-  font-weight: 650;
-}
-
-@media (prefers-reduced-motion: reduce) {
-  :root:not([data-reduce-motion="off"]) .segmented-active {
-    transition: none;
+  & .segmented-item {
+    height: 46px;
+    padding: 0 1.125rem;
+    font-size: 1.625rem; line-height: 1; letter-spacing: -0.018em; font-weight: 650;
   }
 }
-
 .brand-logo {
   display: block;
-  height: 38px;
-  width: auto;
-  user-select: none;
-  pointer-events: none;
+  height: 38px; width: auto;
+  user-select: none; pointer-events: none;
 }
-/* The wordmark is a white picture (navbar, sign-in, profiles): in light mode it's drawn in the text's
-   near-black (white again in a part kept dark). By its class, not its file name: a build inlines the small picture
-   as a data: URL. */
-:root[data-scheme="light"] .wordmark:not(.scheme-dark *) {
-  filter: brightness(0) opacity(0.88);
-}
-
-/* Under the empty search field: native macOS Tahoe floating panel — 3-layer AppKit rim,
-   20px continuous squircle corners, quiet Title Case headings, and full-pill 28px recent rows. */
+:root[data-scheme="light"] .wordmark:not(.scheme-dark *) { filter: brightness(0) opacity(0.88); }
 .search-suggest {
   --outer-r: 18px;
-  position: fixed;
-  z-index: var(--z-popover);
+  position: fixed; z-index: var(--z-popover);
   width: min(420px, calc(100vw - 2rem));
   padding: 10px 12px 12px;
-  display: grid;
-  gap: 8px;
-  border: 0;
-  border-radius: var(--outer-r);
-  corner-shape: superellipse(1.45);
+  display: grid; gap: 8px;
+  border: 0; border-radius: var(--outer-r); corner-shape: superellipse(1.45);
   background: var(--surface-menu);
   box-shadow: var(--shadow-menu);
-  transform-origin: top right;
-  animation: search-suggest-in 140ms var(--ease-out);
-  transition:
-    opacity 120ms var(--ease-out),
-    transform 130ms var(--ease-out);
-}
-.search-suggest[data-leaving] {
-  opacity: 0;
-  transform: translateY(-4px) scale(0.97);
-  pointer-events: none;
+  transform-origin: top right; animation: search-suggest-in 140ms var(--ease-out);
+  transition: opacity 120ms var(--ease-out), transform 130ms var(--ease-out);
+  &[data-leaving] { opacity: 0; transform: translateY(-4px) scale(0.97); pointer-events: none; }
 }
 @keyframes search-suggest-in {
-  from {
-    opacity: 0;
-    transform: translateY(-4px) scale(0.97);
-  }
-}
-@media (prefers-reduced-motion: reduce) {
-  :root:not([data-reduce-motion="off"]) .search-suggest {
-    animation-name: fade-in;
-  }
-  :root:not([data-reduce-motion="off"]) .search-suggest[data-leaving] {
-    transform: none;
-  }
+  from { opacity: 0; transform: translateY(-4px) scale(0.97); }
 }
 .search-suggest-title {
   padding-inline: 2px;
-  font-size: 12px;
-  font-weight: 550;
+  font-size: 12px; font-weight: 550;
   color: var(--text-3);
   letter-spacing: -0.004em;
 }
@@ -1430,223 +628,134 @@ html[data-os="mac"] {
   border: 0;
   background: var(--bezel-bg);
   box-shadow: var(--bezel-shadow);
-  font-size: 12.5px;
-  font-weight: 500;
+  font-size: 12.5px; font-weight: 500;
+  &[data-highlighted="true"] { background: var(--selection-bg); box-shadow: none; color: var(--accent-fg); }
 }
-.search-suggest .genre-chip[data-highlighted="true"] {
-  background: var(--selection-bg);
-  box-shadow: none;
-  color: var(--accent-fg);
-}
-/* Recent searches: full-pill macOS rows above the genre chips. */
-.search-suggest-head {
-  display: flex;
-  align-items: baseline;
-  justify-content: space-between;
-}
+.search-suggest-head { display: flex; align-items: baseline; justify-content: space-between; }
 .search-suggest-clear {
-  font-size: var(--fs-xs);
-  font-weight: 500;
+  font-size: var(--fs-xs); font-weight: 500;
   color: var(--text-3);
   transition: color 130ms var(--ease-out);
 }
-.search-recent {
-  display: grid;
-  gap: 1px;
-  /* 12px outer padding minus 4px pull = 8px inset, concentric with 18px panel (18 - 8 = 10px). */
-  margin: -2px -4px 2px;
-}
+.search-recent { display: grid; gap: 1px; margin: -2px -4px 2px; }
 .search-recent-item {
-  display: flex;
-  align-items: center;
-  gap: 8px;
+  display: flex; align-items: center; gap: 8px;
   height: 28px;
   padding: 0 10px;
-  border-radius: calc(var(--outer-r) - 8px);
-  corner-shape: superellipse(1.45);
+  border-radius: calc(var(--outer-r) - 8px); corner-shape: superellipse(1.45);
   color: var(--text);
-  font-size: 13px;
-  font-weight: 450;
-  letter-spacing: -0.008em;
-  text-align: left;
+  font-size: 13px; font-weight: 450; letter-spacing: -0.008em; text-align: left;
   cursor: default;
-}
-.search-recent-item[data-highlighted="true"] {
-  background: var(--selection-bg);
-  color: var(--accent-fg);
-}
-.search-recent-item[data-highlighted="true"] > svg {
-  color: inherit;
-}
-.search-recent-item > span {
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-.search-recent-item > svg {
-  flex: none;
-  width: 14px;
-  height: 14px;
-  color: var(--text-3);
-}
-.search-recent-item[data-active="true"] {
-  background: var(--fill-2);
-  color: var(--text);
-}
-@media (hover: hover) and (pointer: fine) {
-  .search-recent-item:hover {
-    background: var(--selection-bg);
-    color: var(--accent-fg);
+  &[data-highlighted="true"] {
+    background: var(--selection-bg); color: var(--accent-fg);
+    & > svg { color: inherit; }
   }
-  .search-recent-item:hover > svg {
-    color: inherit;
+  & > span {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis; white-space: nowrap;
   }
-  .search-suggest-clear:hover {
-    color: var(--text);
+  & > svg {
+    flex: none;
+    width: 14px; height: 14px;
+    color: var(--text-3);
   }
+  &[data-active="true"] { background: var(--fill-2); color: var(--text); }
 }
-.genre-wrap {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 0.375rem;
-}
-.search-rows {
-  gap: 2.5rem;
-}
-.discover-controls {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 0.75rem;
-}
-/* Series and Movies: the navbar's tab names the page, so the controls lead and the title is for screen
-   readers only. */
+.genre-wrap { display: flex; flex-wrap: wrap; gap: 0.375rem; }
+.search-rows { gap: 2.5rem; }
 .discover-header {
-  flex-direction: column;
-  align-items: stretch;
-  justify-content: flex-start;
-  gap: 0.875rem;
+  flex-direction: column; align-items: stretch; justify-content: flex-start; gap: 0.875rem;
 }
-.discover-title,
-.library-title {
+.discover-title, .library-title {
   position: absolute;
-  width: 1px;
-  height: 1px;
+  width: 1px; height: 1px;
   margin: 0;
-  overflow: hidden;
-  clip-path: inset(50%);
+  overflow: hidden; clip-path: inset(50%);
   white-space: nowrap;
 }
-/* A page toolbar's pickers: native macOS bezel pop-up pills matching the segmented control's height. */
-.discover-controls .select-trigger,
-.discover-primary .select-trigger,
-.library-toolbar .select-trigger,
-.library-filters .select-trigger,
-.downloads-toolbar .select-trigger,
+.discover-primary .select-trigger, .library-filters .select-trigger, .downloads-toolbar .select-trigger,
 .seasons-picker .select-trigger:not([data-size="large"]) {
   --pill-h: 32px;
   --pill-px: 0.6875rem;
   --pill-icon: 15px;
   --pill: calc(var(--pill-h) / 2);
-  width: auto;
-  min-width: 8.5rem;
-  min-height: var(--pill-h);
+  width: auto; min-width: 8.5rem; min-height: var(--pill-h);
   padding: 0 calc((var(--pill-h) - var(--pill-icon)) / 2) 0 calc(var(--pill-px) + var(--pill) * var(--pill-curve));
-  border: 0;
-  border-radius: var(--pill);
+  border: 0; border-radius: var(--pill);
   background: var(--bezel-bg);
   box-shadow: var(--bezel-shadow);
-  font-size: 13px;
-  font-weight: 500;
-  letter-spacing: -0.008em;
+  font-size: 13px; font-weight: 500; letter-spacing: -0.008em;
 }
-
-/* --- macOS: the window keeps its traffic lights (tauri.macos.conf.json puts
-       them at 20px from the left, centred on the navbar's 76px row), so the
-       bars that start at the top left begin after them.
-       The lights sit at a fixed place on screen, but Settings → Interface
-       size zooms the page (--ui-zoom, App.tsx): the room kept for them and
-       the rows they line up with are divided back out of the zoom, so at any
-       size the bar keeps clear of them and its row stays centred on them. In
-       fullscreen macOS hides them, and nothing makes room. */
-html[data-os="mac"] {
-  --traffic-lights: calc(96px / var(--ui-zoom, 1));
-}
-html[data-os="mac"][data-fullscreen] {
-  --traffic-lights: 0px;
-}
-/* The row the lights are centred on: 76 screen px whatever the zoom. Back (here, and the player's, which stands
-   where the navbar's does) is centred on it. */
+html[data-os="mac"][data-fullscreen] { --traffic-lights: 0px; }
 html[data-os="mac"]:not([data-fullscreen]) {
   --mac-row: max(calc(76px / var(--ui-zoom, 1)), 44px);
   --back-top: calc((var(--mac-row) - var(--back-box)) / 2);
+  & .navbar, & .account-bar, & .player-yt-bar:not([data-shown="false"]) { height: var(--mac-row); }
 }
-html[data-os="mac"]:not([data-fullscreen]) .navbar,
-html[data-os="mac"]:not([data-fullscreen]) .account-bar {
-  height: var(--mac-row);
-}
-/* The window is transparent (mpv draws under the page), which costs it the
-   native rounded corners and edge: draw them. */
 html[data-os="mac"] body {
   border-radius: var(--r-md);
   overflow: hidden;
+  &::after {
+    content: "";
+    position: fixed; inset: 0; z-index: var(--z-system);
+    border-radius: var(--r-md); box-shadow: inset 0 0 0 1px rgb(var(--ink) / 0.12);
+    pointer-events: none;
+  }
 }
-html[data-os="mac"] body::after {
-  content: "";
-  position: fixed;
-  inset: 0;
-  z-index: var(--z-system);
-  border-radius: var(--r-md);
-  box-shadow: inset 0 0 0 1px rgb(var(--ink) / 0.12);
-  pointer-events: none;
+html[data-os="mac"] .account-bar { padding-left: max(var(--gutter), var(--traffic-lights)); }
+html[data-os="mac"] .player-top { --bar-left: var(--traffic-lights); }
+html[data-os="mac"] .player-yt-bar { padding-left: max(0.75rem, var(--traffic-lights)); }
+html[data-os="mac"] .options-close { left: max(1rem, var(--traffic-lights)); }
+html[data-os="mac"][data-fullscreen] body, html[data-os="mac"][data-fullscreen] body::after,
+html[data-os="mac"]:has(.app.tv) body, html[data-os="mac"]:has(.app.tv) body::after {
+  border-radius: 0; box-shadow: none;
 }
-html[data-os="mac"] .account-bar {
-  padding-left: max(var(--gutter), var(--traffic-lights));
-}
-html[data-os="mac"] .player-top {
-  --bar-left: var(--traffic-lights);
-}
-html[data-os="mac"] .player-yt-bar {
-  padding-left: max(0.75rem, var(--traffic-lights));
-}
-html[data-os="mac"]:not([data-fullscreen]) .player-yt-bar:not([data-shown="false"]) {
-  height: var(--mac-row);
-}
-html[data-os="mac"] .options-close {
-  left: max(1rem, var(--traffic-lights));
-}
-/* Fullscreen and TV mode are edge to edge: no rounded corners or rim. */
-html[data-os="mac"][data-fullscreen] body,
-html[data-os="mac"][data-fullscreen] body::after,
-html[data-os="mac"]:has(.app.tv) body,
-html[data-os="mac"]:has(.app.tv) body::after {
-  border-radius: 0;
-  box-shadow: none;
-}
-
-/* Playback host layer (PlayerLayer.tsx): kept in shell.css so the transition layer is styled before Player's chunk loads. */
 .player-layer {
-  position: fixed;
-  inset: 0;
-  z-index: var(--z-player);
+  position: fixed; inset: 0; z-index: var(--z-player);
   transition: opacity var(--dur-slow) var(--ease-std);
   @starting-style {
     opacity: 0;
   }
 }
 .player-limit {
-  position: absolute;
-  inset: 0;
-  display: grid;
-  place-items: center;
+  position: absolute; inset: 0;
+  display: grid; place-items: center;
   background: var(--bg);
 }
-.player-layer[data-leaving="true"] {
-  opacity: 0;
-  transition-duration: 260ms; /* PLAYER_EXIT_MS */
+.player-layer[data-leaving="true"] { opacity: 0; transition-duration: 260ms; }
+html[data-player="mpv"] .app[data-player-leaving="true"] .main { visibility: visible; background: var(--bg); }
+@media (hover: hover) and (pointer: fine) {
+  .back-button:hover { opacity: 0.75; }
+  .segmented-item:hover, .search-suggest-clear:hover { color: var(--text); }
+  .search-recent-item:hover {
+    background: var(--selection-bg); color: var(--accent-fg);
+    & > svg { color: inherit; }
+  }
 }
-html[data-player="mpv"] .app[data-player-leaving="true"] .main {
-  visibility: visible;
-  background: var(--bg);
+@media (prefers-reduced-motion: reduce) {
+  :root[data-form="phone"]:not([data-reduce-motion="off"]) .page {
+    --page-shift: 0px;
+    &[data-tab][data-motion="enter"][data-go] { animation-name: none, page-fade-in; }
+    &[data-tab][data-motion="leave"][data-go] { animation-name: none, page-fade-out; }
+  }
+  :root:not([data-form="phone"]):not([data-reduce-motion="off"]) {
+    & .page[data-motion="enter"][data-over][data-go]:not([data-card], [data-fade], [data-tab]) { animation-name: page-fade-in; }
+    & .page[data-motion="leave"][data-over][data-go]:not([data-card], [data-fade], [data-tab]) { animation-name: page-fade-out; }
+    & .page[data-motion][data-go]:not([data-over], [data-card], [data-fade], [data-tab]) { animation: none; }
+    & .page[data-tab][data-motion="enter"][data-go] { animation-name: none, page-fade-in; }
+    & .page[data-tab][data-motion="leave"][data-go] { animation-name: none, page-fade-out; }
+  }
+  :root:not([data-reduce-motion="off"]) .navbar-active-pill, :root:not([data-reduce-motion="off"]) .segmented-active {
+    transition: none;
+  }
+  :root:not([data-reduce-motion="off"]) {
+    & .navbar-back { transition: opacity var(--dur-fast) var(--ease-std); }
+    & .navbar-search { transition-property: background-color, box-shadow; }
+    & .navbar-search-icon { transition-property: opacity; }
+    & .search-suggest {
+      animation-name: fade-in;
+      &[data-leaving] { transform: none; }
+    }
+  }
 }

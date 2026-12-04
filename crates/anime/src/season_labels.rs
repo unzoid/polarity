@@ -12,24 +12,21 @@ fn trim_leading_sep(s: &str) -> &str {
 
 fn is_bare_label(s: &str) -> bool {
     let lower = s.trim().to_ascii_lowercase();
-    let lower = lower.strip_prefix("the ").unwrap_or(&lower).trim();
-    let tokens: Vec<&str> = lower.split_whitespace().collect();
-    let is_num_or_roman = |t: &str| {
+    let tokens: Vec<&str> = lower.strip_prefix("the ").unwrap_or(&lower).split_whitespace().collect();
+    let is_num = |t: &str| {
         !t.is_empty() && (t.chars().all(|c| c.is_ascii_digit()) || t.chars().all(|c| matches!(c, 'i' | 'v' | 'x')))
     };
-    let is_ordinal = |t: &str| {
-        let stripped = t
-            .strip_suffix("st")
-            .or_else(|| t.strip_suffix("nd"))
-            .or_else(|| t.strip_suffix("rd"))
-            .or_else(|| t.strip_suffix("th"));
-        stripped.is_some_and(|d| !d.is_empty() && d.chars().all(|c| c.is_ascii_digit()))
+    let is_ord = |t: &str| {
+        ["st", "nd", "rd", "th"]
+            .iter()
+            .find_map(|sfx| t.strip_suffix(sfx))
+            .is_some_and(|d| !d.is_empty() && d.chars().all(|c| c.is_ascii_digit()))
     };
     let is_noun =
         |t: &str| matches!(t, "part" | "cour" | "season" | "movie" | "film" | "chapter" | "vol" | "vol." | "volume");
     match tokens.as_slice() {
-        [a] => is_num_or_roman(a) || is_noun(a),
-        [a, b] => (is_noun(a) && is_num_or_roman(b)) || (is_ordinal(a) && is_noun(b)),
+        [a] => is_num(a) || is_noun(a),
+        [a, b] => (is_noun(a) && is_num(b)) || (is_ord(a) && is_noun(b)),
         _ => false,
     }
 }
@@ -37,8 +34,7 @@ fn is_bare_label(s: &str) -> bool {
 fn strip_prefix_words(title: &str, base: &str) -> (String, usize) {
     let want: Vec<String> = base.split_whitespace().map(norm_word).filter(|w| !w.is_empty()).collect();
     let words: Vec<&str> = title.split_whitespace().collect();
-    let mut n = 0usize;
-    let mut b = 0usize;
+    let (mut n, mut b) = (0usize, 0usize);
     while n < words.len() && b < want.len() {
         let w = norm_word(words[n]);
         if w.is_empty() {
@@ -51,14 +47,13 @@ fn strip_prefix_words(title: &str, base: &str) -> (String, usize) {
         }
     }
     if b == 0 {
-        return (String::new(), 0);
+        (String::new(), 0)
+    } else {
+        (trim_leading_sep(&words[n..].join(" ")).to_owned(), b)
     }
-    let joined = words[n..].join(" ");
-    (trim_leading_sep(&joined).to_owned(), b)
 }
 
-/// Computes distinct tab labels for entries in an anime franchise, ported from
-/// `distinctLabels` in `src/lib/anime/seasonLabels.ts`.
+/// Computes distinct tab labels for entries in an anime franchise, ported from `distinctLabels`.
 pub fn distinct_labels(titles: &[Vec<Option<String>>], fallbacks: &[String]) -> Vec<String> {
     let base = titles.first().map(Vec::as_slice).unwrap_or(&[]);
     let initial: Vec<String> = titles
@@ -69,9 +64,11 @@ pub fn distinct_labels(titles: &[Vec<Option<String>>], fallbacks: &[String]) -> 
             if i == 0 {
                 return fallback;
             }
-            for (k, own_opt) in variants.iter().enumerate() {
-                let Some(own) = own_opt.as_deref().filter(|s| !s.is_empty()) else { continue };
-                let Some(first) = base.get(k).and_then(|o| o.as_deref()).filter(|s| !s.is_empty()) else {
+            for (k, own) in variants.iter().enumerate() {
+                let (Some(own), Some(first)) = (
+                    own.as_deref().filter(|s| !s.is_empty()),
+                    base.get(k).and_then(|o| o.as_deref()).filter(|s| !s.is_empty()),
+                ) else {
                     continue;
                 };
                 let (rest, shared) = strip_prefix_words(own, first);
@@ -79,7 +76,7 @@ pub fn distinct_labels(titles: &[Vec<Option<String>>], fallbacks: &[String]) -> 
                     return if rest.is_empty() { fallback } else { rest };
                 }
             }
-            variants.first().and_then(|o| o.as_deref()).filter(|s| !s.is_empty()).map(str::to_owned).unwrap_or(fallback)
+            variants.first().and_then(|o| o.as_deref()).filter(|s| !s.is_empty()).map_or(fallback, str::to_owned)
         })
         .collect();
 
@@ -91,35 +88,27 @@ pub fn distinct_labels(titles: &[Vec<Option<String>>], fallbacks: &[String]) -> 
                 .iter()
                 .filter(|p| {
                     let low = p.to_ascii_lowercase();
-                    let starts_generic = ["season", "part", "cour", "movie"]
+                    let generic = ["season", "part", "cour", "movie"]
                         .iter()
                         .any(|kw| low == *kw || low.starts_with(&format!("{kw} ")));
-                    !starts_generic && label.starts_with(&format!("{p} "))
+                    !generic && label.starts_with(&format!("{p} "))
                 })
                 .max_by_key(|p| p.len());
-
-            if let Some(arc_prefix) = arc {
-                let rest = trim_leading_sep(&label[arc_prefix.len()..]);
-                if !rest.is_empty() && !is_bare_label(rest) {
-                    return rest.to_owned();
-                }
-            }
-            label.clone()
+            arc.map(|p| trim_leading_sep(&label[p.len()..]))
+                .filter(|rest| !rest.is_empty() && !is_bare_label(rest))
+                .map_or_else(|| label.clone(), str::to_owned)
         })
         .collect()
 }
 
 /// Converts a show title into an `animefillerlist.com` slug (`"Kazeori: Arashi-hen"` → `"kazeori-arashi-hen"`).
 pub fn filler_slug(title: &str) -> String {
-    let mut out = String::with_capacity(title.len());
-    let mut prev_dash = true;
+    let (mut out, mut prev_dash) = (String::with_capacity(title.len()), true);
     for ch in title.chars() {
         if ch.is_ascii_alphanumeric() {
             out.push(ch.to_ascii_lowercase());
             prev_dash = false;
-        } else if !prev_dash && !ch.is_whitespace() && ('\u{0300}'..='\u{036f}').contains(&ch) {
-            // Skip combining diacritical marks without splitting words.
-        } else if !prev_dash {
+        } else if !prev_dash && !('\u{0300}'..='\u{036f}').contains(&ch) {
             out.push('-');
             prev_dash = true;
         }
@@ -131,24 +120,22 @@ pub fn filler_slug(title: &str) -> String {
 mod tests {
     use super::*;
 
-    fn v(items: &[&str]) -> Vec<Option<String>> {
-        items.iter().map(|s| Some((*s).into())).collect()
-    }
-
     #[test]
     fn distinct_labels_strips_shared_franchise_prefix_and_arc_subparts() {
-        let titles = vec![
-            v(&["Tower of Glass"]),
-            v(&["Tower of Glass Season 2"]),
-            v(&["Tower of Glass: Endless Keep"]),
-            v(&["Tower of Glass: Endless Keep - The Parting"]),
-            v(&["Tower of Glass: Endless Keep Part 2"]),
-            v(&["Unrelated Spin-Off"]),
-        ];
+        let titles: Vec<_> = [
+            "Tower of Glass",
+            "Tower of Glass Season 2",
+            "Tower of Glass: Endless Keep",
+            "Tower of Glass: Endless Keep - The Parting",
+            "Tower of Glass: Endless Keep Part 2",
+            "Unrelated Spin-Off",
+        ]
+        .into_iter()
+        .map(|s| vec![Some(s.into())])
+        .collect();
         let fallbacks: Vec<String> = (1..=6).map(|i| format!("Season {i}")).collect();
-        let labels = distinct_labels(&titles, &fallbacks);
         assert_eq!(
-            labels,
+            distinct_labels(&titles, &fallbacks),
             vec!["Season 1", "Season 2", "Endless Keep", "The Parting", "Endless Keep Part 2", "Unrelated Spin-Off"]
         );
     }

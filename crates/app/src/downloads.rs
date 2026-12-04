@@ -1,10 +1,9 @@
-//! Tauri-free offline downloads manager (`downloads.json`) shared by native Apple apps.
+//! Tauri-free offline downloads manager (`downloads.json`) shared by desktop, Android, and Apple apps.
 //!
-//! Ported from `src-tauri/src/downloads.rs` without Tauri dependencies:
-//! - Writes to `<file>.part` and atomically renames on completion.
-//! - Supports HTTP `Range` resume, manual redirect traversal (preserving playback headers),
-//!   and container magic-byte sniffing (`polar_addon::probe`) to reject HLS/DASH/HTML error pages.
-//! - Emits [`AppEvent::DownloadsChanged`] on state changes and throttled progress ticks.
+//! Writes to `<file>.part` and atomically renames on completion (with brief Windows antivirus retries).
+//! Supports HTTP `Range` resume, manual redirect traversal preserving playback headers, container
+//! magic-byte sniffing (`polar_addon::probe`) to reject HLS/DASH/HTML error pages, optional device-local
+//! folder overrides (`folder.json`), and throttled [`AppEvent::DownloadsChanged`] notifications.
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -41,7 +40,7 @@ pub enum DownloadState {
     Failed,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 pub struct StartDownloadRequest {
     pub meta_id: String,
     pub ty: String,
@@ -49,9 +48,11 @@ pub struct StartDownloadRequest {
     pub name: String,
     pub poster: Option<String>,
     pub background: Option<String>,
+    pub logo: Option<String>,
     pub season: Option<u32>,
     pub episode: Option<u32>,
     pub episode_title: Option<String>,
+    pub thumbnail: Option<String>,
     pub quality: String,
     pub url: String,
     pub headers: HashMap<String, String>,
@@ -67,9 +68,13 @@ pub struct DownloadItem {
     pub name: String,
     pub poster: Option<String>,
     pub background: Option<String>,
+    #[serde(default)]
+    pub logo: Option<String>,
     pub season: Option<u32>,
     pub episode: Option<u32>,
     pub episode_title: Option<String>,
+    #[serde(default)]
+    pub thumbnail: Option<String>,
     pub quality: String,
     pub url: String,
     pub file: String,
@@ -90,6 +95,8 @@ pub struct DownloadsStorageInfo {
     pub active_count: u32,
 }
 
+pub type DiskFullCheck = Arc<dyn Fn(&Path) -> bool + Send + Sync>;
+
 struct StopSignal {
     stopped: AtomicBool,
     notify: Notify,
@@ -99,25 +106,20 @@ impl StopSignal {
     fn new() -> Self {
         Self { stopped: AtomicBool::new(false), notify: Notify::new() }
     }
-
     fn trigger(&self) {
         self.stopped.store(true, Ordering::Relaxed);
         self.notify.notify_waiters();
     }
-
     fn is_stopped(&self) -> bool {
         self.stopped.load(Ordering::Relaxed)
     }
-
     async fn cancelled(&self) {
-        if self.is_stopped() {
-            return;
+        if !self.is_stopped() {
+            let notified = self.notify.notified();
+            if !self.is_stopped() {
+                notified.await;
+            }
         }
-        let notified = self.notify.notified();
-        if self.is_stopped() {
-            return;
-        }
-        notified.await;
     }
 }
 
@@ -128,15 +130,61 @@ struct Inner {
     writers: HashMap<String, Arc<tokio::sync::Mutex<()>>>,
 }
 
-pub struct DownloadsManager {
+const FOLDER_FILE: &str = "folder.json";
+
+#[derive(Serialize, Deserialize)]
+struct ChosenFolder {
     dir: PathBuf,
+}
+
+fn folder_read(state: &Path) -> Option<PathBuf> {
+    let bytes = std::fs::read(state.join(FOLDER_FILE)).ok()?;
+    serde_json::from_slice::<ChosenFolder>(&bytes).ok().map(|c| c.dir).filter(|d| d.is_absolute())
+}
+
+fn folder_write(state: &Path, dir: Option<&PathBuf>) -> Result<(), String> {
+    let path = state.join(FOLDER_FILE);
+    let save_err = |e: std::io::Error| format!("Couldn't save the choice: {e}");
+    match dir {
+        None => match std::fs::remove_file(&path) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(save_err(e)),
+            _ => Ok(()),
+        },
+        Some(dir) => {
+            let json = serde_json::to_vec(&ChosenFolder { dir: dir.clone() }).map_err(|e| e.to_string())?;
+            std::fs::create_dir_all(state).map_err(save_err)?;
+            write_atomic(&path, &json).map_err(save_err)
+        }
+    }
+}
+
+fn folder_writable(dir: &Path) -> Result<(), String> {
+    let refuse = |e: std::io::Error| format!("Downloads can't be saved in {}: {e}", dir.display());
+    std::fs::create_dir_all(dir).map_err(refuse)?;
+    let probe = dir.join(".polarity-write-check");
+    std::fs::write(&probe, b"ok").map_err(refuse)?;
+    let _ = std::fs::remove_file(&probe);
+    Ok(())
+}
+
+pub struct DownloadsManager {
+    dir: Mutex<PathBuf>,
+    default_dir: PathBuf,
+    state_dir: PathBuf,
     state_path: PathBuf,
     inner: Mutex<Inner>,
     http: reqwest::Client,
     events: Arc<dyn EventSink>,
+    problem: Option<String>,
+    is_disk_full: Option<DiskFullCheck>,
 }
 
-fn part_path(file: &str) -> PathBuf {
+/// True for a path on this machine (what a finished download plays from), not a URL.
+pub fn is_local(url: &str) -> bool {
+    !url.contains("://") && Path::new(url).is_absolute()
+}
+
+pub fn part_path(file: &str) -> PathBuf {
     PathBuf::from(format!("{file}.part"))
 }
 
@@ -145,17 +193,19 @@ fn remove_files(file: &str) {
     let _ = std::fs::remove_file(part_path(file));
 }
 
-fn extension_for(url: &str) -> &'static str {
-    let path = url.split(['?', '#']).next().unwrap_or("").to_ascii_lowercase();
-    for ext in ["mp4", "m4v", "webm", "avi", "mov", "ts"] {
-        if path.ends_with(&format!(".{ext}")) {
-            return ext;
-        }
-    }
-    "mkv"
+fn folder_present(file: &str) -> bool {
+    Path::new(file).parent().is_some_and(Path::is_dir)
 }
 
-fn file_for(dir: &Path, req: &StartDownloadRequest, others: &[String]) -> PathBuf {
+fn extension_for(url: &str) -> &'static str {
+    let path = url.split(['?', '#']).next().unwrap_or("").to_ascii_lowercase();
+    ["mp4", "m4v", "webm", "avi", "mov", "ts"]
+        .into_iter()
+        .find(|ext| path.ends_with(&format!(".{ext}")))
+        .unwrap_or("mkv")
+}
+
+pub fn file_for(dir: &Path, req: &StartDownloadRequest, others: &[String]) -> PathBuf {
     let stem = filenames::download_stem(&req.name, req.season, req.episode, req.episode_title.as_deref(), &req.quality);
     let name = filenames::free_name(&stem, extension_for(&req.url), |f| {
         let p = dir.join(f);
@@ -176,44 +226,120 @@ fn is_error_page_type(content_type: &str) -> bool {
 }
 
 fn is_retryable_status(status: StatusCode) -> bool {
-    matches!(
-        status,
-        StatusCode::BAD_REQUEST
-            | StatusCode::REQUEST_TIMEOUT
-            | StatusCode::TOO_EARLY
-            | StatusCode::TOO_MANY_REQUESTS
-            | StatusCode::INTERNAL_SERVER_ERROR
-            | StatusCode::BAD_GATEWAY
-            | StatusCode::SERVICE_UNAVAILABLE
-            | StatusCode::GATEWAY_TIMEOUT
-    ) || status.is_server_error()
+    status.is_server_error()
+        || matches!(
+            status,
+            StatusCode::BAD_REQUEST
+                | StatusCode::REQUEST_TIMEOUT
+                | StatusCode::TOO_EARLY
+                | StatusCode::TOO_MANY_REQUESTS
+        )
 }
 
 fn retry_delay(attempt: usize) -> Duration {
     if cfg!(test) {
-        return Duration::from_millis(10);
+        Duration::from_millis(10)
+    } else {
+        [Duration::from_millis(800), Duration::from_secs(2), Duration::from_secs(4)][attempt.min(2)]
     }
-    match attempt {
-        0 => Duration::from_millis(800),
-        1 => Duration::from_secs(2),
-        _ => Duration::from_secs(4),
+}
+
+fn describe_http_error(e: &reqwest::Error) -> String {
+    let kind = if e.is_timeout() {
+        "timed out"
+    } else if e.is_connect() {
+        "couldn't connect"
+    } else {
+        "connection dropped"
+    };
+    let mut inner = None;
+    let mut cause = std::error::Error::source(e);
+    while let Some(c) = cause {
+        inner = Some(c);
+        cause = c.source();
     }
+    match inner.map(|c| c.to_string()).filter(|d| !d.contains("://")) {
+        Some(detail) => format!("{kind}: {detail}"),
+        None => kind.to_owned(),
+    }
+}
+
+const ERR_DISK_FULL: &str = "Low disk space (over 95% full). Free up space to continue downloading.";
+const ERR_HLS: &str =
+    "This source is a segmented stream (HLS/DASH) and can't be saved as a single file. Choose a direct video source.";
+const ERR_WEB_PAGE: &str = "The source returned a web page instead of a video file. Choose another source.";
+
+fn write_err(e: impl std::fmt::Display) -> String {
+    format!("Couldn't write the file: {e}")
+}
+
+async fn should_retry(retries: &mut usize, stop: &StopSignal) -> bool {
+    if *retries < MAX_RETRIES && DownloadsManager::wait_or_stop(retry_delay(*retries), stop).await {
+        *retries += 1;
+        true
+    } else {
+        false
+    }
+}
+
+async fn finish(part: &Path, file: &str) -> Result<bool, String> {
+    let waits = [Duration::ZERO, Duration::from_millis(120), Duration::from_millis(300), Duration::from_millis(600)];
+    let mut last_err = None;
+    for wait in waits {
+        if !wait.is_zero() {
+            tokio::time::sleep(wait).await;
+        }
+        match tokio::fs::rename(part, file).await {
+            Ok(()) => return Ok(true),
+            Err(e) => last_err = Some(e),
+        }
+    }
+    Err(write_err(last_err.unwrap()))
 }
 
 impl DownloadsManager {
     pub fn open(data_dir: &Path, downloads_dir: PathBuf, events: Arc<dyn EventSink>) -> Arc<Self> {
-        let state_path = data_dir.join("downloads.json");
-        let mut items: Vec<DownloadItem> = match opened::open(std::fs::read(&state_path)) {
-            Opened::Data(list) => list,
-            _ => Vec::new(),
+        Self::open_with(data_dir, downloads_dir, None, events, None)
+    }
+
+    pub fn open_with(
+        state_dir: &Path,
+        default_dir: PathBuf,
+        legacy_dir: Option<&Path>,
+        events: Arc<dyn EventSink>,
+        is_disk_full: Option<DiskFullCheck>,
+    ) -> Arc<Self> {
+        let state_path = state_dir.join("downloads.json");
+        if let Some(old) = legacy_dir.map(|l| l.join("downloads.json")) {
+            if let Err(e) = polar_library::moved::take_over(&old, &state_path) {
+                tracing::warn!("couldn't move the downloads list: {e}");
+            }
+        }
+        let (mut items, problem): (Vec<DownloadItem>, _) = match opened::open(std::fs::read(&state_path)) {
+            Opened::Data(items) => (items, None),
+            Opened::Fresh => (Vec::new(), None),
+            Opened::Corrupt(e) => {
+                match std::fs::copy(&state_path, state_path.with_extension(format!("corrupt-{}.json", now()))) {
+                    Ok(_) => (Vec::new(), None),
+                    Err(copy) => (
+                        Vec::new(),
+                        Some(format!("{} is damaged ({e}) and couldn't be backed up ({copy})", state_path.display())),
+                    ),
+                }
+            }
+            Opened::Unreadable(e) => (Vec::new(), Some(format!("{} couldn't be read ({e})", state_path.display()))),
         };
+        if let Some(problem) = &problem {
+            tracing::error!("{problem}; not saving the downloads list over it");
+        }
         for d in &mut items {
             if d.state == DownloadState::Downloading {
                 d.state = DownloadState::Paused;
             }
         }
-        items.retain(|d| d.state != DownloadState::Done || Path::new(&d.file).exists());
+        items.retain(|d| d.state != DownloadState::Done || Path::new(&d.file).exists() || !folder_present(&d.file));
 
+        let chosen = folder_read(state_dir);
         let http = reqwest::Client::builder()
             .user_agent("mpv")
             .connect_timeout(Duration::from_secs(15))
@@ -224,12 +350,45 @@ impl DownloadsManager {
             .unwrap_or_default();
 
         Arc::new(Self {
-            dir: downloads_dir,
+            dir: Mutex::new(chosen.unwrap_or_else(|| default_dir.clone())),
+            default_dir,
+            state_dir: state_dir.to_owned(),
             state_path,
             inner: Mutex::new(Inner { items, ..Inner::default() }),
             http,
             events,
+            problem,
+            is_disk_full,
         })
+    }
+
+    pub fn problem(&self) -> Option<&str> {
+        self.problem.as_deref()
+    }
+
+    pub fn dir(&self) -> PathBuf {
+        self.dir.locked().clone()
+    }
+
+    pub fn is_custom_dir(&self) -> bool {
+        *self.dir.locked() != self.default_dir
+    }
+
+    pub fn set_folder(&self, dir: Option<PathBuf>) -> Result<PathBuf, String> {
+        let dir = dir.unwrap_or_else(|| self.default_dir.clone());
+        if !dir.is_absolute() {
+            return Err("Choose a folder on this device.".into());
+        }
+        if dir != self.default_dir {
+            folder_writable(&dir)?;
+        }
+        folder_write(&self.state_dir, (dir != self.default_dir).then_some(&dir))?;
+        *self.dir.locked() = dir.clone();
+        Ok(dir)
+    }
+
+    pub fn owns(&self, path: &str) -> bool {
+        is_local(path) && self.inner.locked().items.iter().any(|d| d.state == DownloadState::Done && d.file == path)
     }
 
     pub fn list(&self) -> Vec<DownloadItem> {
@@ -244,28 +403,18 @@ impl DownloadsManager {
 
     pub fn storage_info(&self) -> DownloadsStorageInfo {
         let items = self.inner.locked().items.clone();
-        let mut used = 0u64;
-        let mut completed = 0u32;
-        let mut active = 0u32;
+        let (mut used, mut completed, mut active) = (0u64, 0u32, 0u32);
         for d in &items {
+            let path = if d.state == DownloadState::Done { PathBuf::from(&d.file) } else { part_path(&d.file) };
+            used = used.saturating_add(std::fs::metadata(&path).map(|m| m.len()).unwrap_or(d.received));
             match d.state {
-                DownloadState::Done => {
-                    completed += 1;
-                    used = used.saturating_add(std::fs::metadata(&d.file).map(|m| m.len()).unwrap_or(d.received));
-                }
-                DownloadState::Downloading => {
-                    active += 1;
-                    used = used
-                        .saturating_add(std::fs::metadata(part_path(&d.file)).map(|m| m.len()).unwrap_or(d.received));
-                }
-                DownloadState::Paused | DownloadState::Failed => {
-                    used = used
-                        .saturating_add(std::fs::metadata(part_path(&d.file)).map(|m| m.len()).unwrap_or(d.received));
-                }
+                DownloadState::Done => completed += 1,
+                DownloadState::Downloading => active += 1,
+                DownloadState::Paused | DownloadState::Failed => {}
             }
         }
         DownloadsStorageInfo {
-            dir: self.dir.display().to_string(),
+            dir: self.dir().display().to_string(),
             used_bytes: used,
             completed_count: completed,
             active_count: active,
@@ -277,11 +426,12 @@ impl DownloadsManager {
             return Err(AppError::Unsupported("Only direct HTTP/HTTPS video sources can be downloaded.".into()));
         }
         self.stop(&req.video_id);
-        std::fs::create_dir_all(&self.dir)
-            .map_err(|e| AppError::Storage(format!("Couldn't create downloads folder: {e}")))?;
+        let dir = self.dir();
+        std::fs::create_dir_all(&dir)
+            .map_err(|e| AppError::Storage(format!("Couldn't create the downloads folder: {e}")))?;
 
         let others: Vec<String> = self.inner.locked().items.iter().map(|d| d.file.clone()).collect();
-        let file = file_for(&self.dir, &req, &others);
+        let file = file_for(&dir, &req, &others);
 
         let item = DownloadItem {
             id: req.video_id.clone(),
@@ -290,9 +440,11 @@ impl DownloadsManager {
             name: req.name,
             poster: req.poster,
             background: req.background,
+            logo: req.logo,
             season: req.season,
             episode: req.episode,
             episode_title: req.episode_title,
+            thumbnail: req.thumbnail,
             quality: req.quality,
             url: req.url,
             file: file.to_string_lossy().into_owned(),
@@ -322,8 +474,8 @@ impl DownloadsManager {
 
     pub fn pause(&self, video_id: &str) {
         self.stop(video_id);
-        self.update(
-            video_id,
+        self.update_matching(
+            |d| d.id == video_id,
             |d| {
                 if d.state == DownloadState::Downloading {
                     d.state = DownloadState::Paused;
@@ -362,35 +514,30 @@ impl DownloadsManager {
         }
     }
 
+    fn write_json(&self, bytes: Vec<u8>) {
+        if let Err(e) = write_atomic(&self.state_path, &bytes) {
+            tracing::warn!("the downloads list wasn't saved: {e}");
+        }
+    }
+
     fn save(&self, items: &[DownloadItem]) {
-        if let Ok(bytes) = serde_json::to_vec(items) {
-            let _ = write_atomic(&self.state_path, &bytes);
+        if self.problem.is_none() {
+            if let Ok(bytes) = serde_json::to_vec(items) {
+                self.write_json(bytes);
+            }
         }
     }
 
-    fn update(&self, id: &str, f: impl FnOnce(&mut DownloadItem), persist: bool) {
+    fn update_matching(&self, pred: impl Fn(&DownloadItem) -> bool, f: impl FnOnce(&mut DownloadItem), persist: bool) {
         let json = {
             let mut inner = self.inner.locked();
-            if let Some(d) = inner.items.iter_mut().find(|d| d.id == id) {
+            if let Some(d) = inner.items.iter_mut().find(|d| pred(d)) {
                 f(d);
             }
-            persist.then(|| serde_json::to_vec(&inner.items).ok()).flatten()
+            (persist && self.problem.is_none()).then(|| serde_json::to_vec(&inner.items).ok()).flatten()
         };
         if let Some(bytes) = json {
-            let _ = write_atomic(&self.state_path, &bytes);
-        }
-    }
-
-    fn update_file(&self, file: &str, f: impl FnOnce(&mut DownloadItem), persist: bool) {
-        let json = {
-            let mut inner = self.inner.locked();
-            if let Some(d) = inner.items.iter_mut().find(|d| d.file == file) {
-                f(d);
-            }
-            persist.then(|| serde_json::to_vec(&inner.items).ok()).flatten()
-        };
-        if let Some(bytes) = json {
-            let _ = write_atomic(&self.state_path, &bytes);
+            self.write_json(bytes);
         }
     }
 
@@ -477,11 +624,11 @@ impl DownloadsManager {
             };
             let res = match sent {
                 Ok(Ok(r)) => r,
-                Ok(Err(e)) => return Err(format!("Couldn't reach the source ({e}).")),
+                Ok(Err(e)) => return Err(format!("Couldn't reach the source ({}).", describe_http_error(&e))),
                 Err(_) => return Err("The source didn't answer in time.".into()),
             };
-            let status = res.status();
-            let next = status
+            let next = res
+                .status()
                 .is_redirection()
                 .then(|| res.headers().get(header::LOCATION)?.to_str().ok().and_then(|l| url.join(l).ok()))
                 .flatten();
@@ -489,11 +636,11 @@ impl DownloadsManager {
                 return Ok(Some(res));
             };
             if !matches!(next.scheme(), "http" | "https") {
-                return Err("The source redirected to an unsupported link.".into());
+                return Err("The source redirected to an unsupported link. Choose another source.".into());
             }
             hops += 1;
             if hops > MAX_REDIRECTS {
-                return Err("The source redirected too many times.".into());
+                return Err("The source redirected too many times. Choose another source.".into());
             }
             url = next;
         }
@@ -507,18 +654,30 @@ impl DownloadsManager {
         }
     }
 
+    async fn check_disk_full(&self, path: &Path) -> bool {
+        if cfg!(test) {
+            return false;
+        }
+        let (Some(check), Some(parent)) = (self.is_disk_full.clone(), path.parent().map(Path::to_path_buf)) else {
+            return false;
+        };
+        tokio::task::spawn_blocking(move || check(&parent)).await.unwrap_or(false)
+    }
+
     async fn transfer(&self, file: &str, stop: &StopSignal) -> Result<bool, String> {
         let Some(d) = self.inner.locked().items.iter().find(|d| d.file == file).cloned() else {
             return Ok(false);
         };
         let path = part_path(file);
-        if !path.exists() && Path::new(file).exists() {
-            tokio::fs::rename(file, &path).await.map_err(|e| format!("Couldn't write the file: {e}"))?;
+        if self.check_disk_full(&path).await {
+            return Err(ERR_DISK_FULL.into());
         }
+        if !path.exists() && Path::new(file).exists() {
+            tokio::fs::rename(file, &path).await.map_err(write_err)?;
+        }
+
         let headers = polar_player::headers::playback_headers(&d.headers);
-        let mut retries = 0usize;
-        let mut skip_range_at_zero = false;
-        let mut known_total = d.total;
+        let (mut retries, mut skip_range_at_zero, mut known_total) = (0usize, false, d.total);
 
         loop {
             if stop.is_stopped() {
@@ -531,8 +690,7 @@ impl DownloadsManager {
                 Ok(Some(r)) => r,
                 Ok(None) => return Ok(false),
                 Err(e) => {
-                    if retries < MAX_RETRIES && Self::wait_or_stop(retry_delay(retries), stop).await {
-                        retries += 1;
+                    if should_retry(&mut retries, stop).await {
                         continue;
                     }
                     return Err(e);
@@ -541,8 +699,7 @@ impl DownloadsManager {
 
             let status = res.status();
             if status == StatusCode::RANGE_NOT_SATISFIABLE && have > 0 && known_total == Some(have) {
-                tokio::fs::rename(&path, file).await.map_err(|e| format!("Couldn't finalize file: {e}"))?;
-                return Ok(true);
+                return finish(&path, file).await;
             }
             if have == 0
                 && !skip_range_at_zero
@@ -555,20 +712,31 @@ impl DownloadsManager {
                 continue;
             }
             if !status.is_success() {
-                if status == StatusCode::FORBIDDEN || status == StatusCode::GONE {
-                    return Err("The source link expired. Choose another source.".into());
+                if let Some(msg) = match status {
+                    StatusCode::FORBIDDEN | StatusCode::GONE => Some("The source link expired. Choose another source."),
+                    StatusCode::UNAUTHORIZED => Some(
+                        "The source rejected authorization (401). Check your add-on settings or choose another source.",
+                    ),
+                    StatusCode::NOT_FOUND => {
+                        Some("This file is no longer available at the source (404). Choose another source.")
+                    }
+                    _ => None,
+                } {
+                    return Err(msg.into());
                 }
-                if status == StatusCode::NOT_FOUND {
-                    return Err("This file is no longer available at the source (404).".into());
-                }
-                if is_retryable_status(status)
-                    && retries < MAX_RETRIES
-                    && Self::wait_or_stop(retry_delay(retries), stop).await
-                {
-                    retries += 1;
+                let body = res.text().await.unwrap_or_default();
+                let said: String = body.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(140).collect();
+                if is_retryable_status(status) && should_retry(&mut retries, stop).await {
                     continue;
                 }
-                return Err(format!("The source answered {status}."));
+                if status == StatusCode::TOO_MANY_REQUESTS {
+                    return Err("The source is rate-limiting downloads (429). Wait a moment and try again.".into());
+                }
+                return Err(if said.is_empty() {
+                    format!("The source answered {status}.")
+                } else {
+                    format!("The source answered {status}: {said}")
+                });
             }
 
             let ctype = res
@@ -579,13 +747,10 @@ impl DownloadsManager {
                 .map(|t| t.trim().to_ascii_lowercase())
                 .unwrap_or_default();
             if is_manifest_type(&ctype) {
-                return Err(
-                    "Segmented streams (HLS/DASH) can't be saved as a single file. Choose a direct video source."
-                        .into(),
-                );
+                return Err(ERR_HLS.into());
             }
             if is_error_page_type(&ctype) {
-                return Err("The source returned a web page instead of a video file.".into());
+                return Err(ERR_WEB_PAGE.into());
             }
 
             let range =
@@ -603,17 +768,10 @@ impl DownloadsManager {
                 known_total = total;
             }
             if !cfg!(test) && ctype.starts_with("video/") && total.is_some_and(|t| t < PLACEHOLDER_MAX_BYTES) {
-                return Err("This source isn't ready yet (placeholder clip). Choose another source.".into());
+                return Err("This source isn't ready yet (it sent a placeholder clip). Choose another source.".into());
             }
 
-            self.update_file(
-                file,
-                |item| {
-                    item.received = start;
-                    item.total = total;
-                },
-                true,
-            );
+            self.update_matching(|item| item.file == file, |item| (item.received, item.total) = (start, total), true);
 
             let raw_file = tokio::fs::OpenOptions::new()
                 .create(true)
@@ -622,7 +780,7 @@ impl DownloadsManager {
                 .truncate(!resumed)
                 .open(&path)
                 .await
-                .map_err(|e| format!("Couldn't write the file: {e}"))?;
+                .map_err(write_err)?;
             let mut out = tokio::io::BufWriter::with_capacity(256 * 1024, raw_file);
 
             let mut res = res;
@@ -663,24 +821,19 @@ impl DownloadsManager {
                             sniff_buf.extend_from_slice(&bytes[..take]);
                             if sniff_buf.len() >= 64 || total.is_some_and(|t| (sniff_buf.len() as u64) >= t) {
                                 sniffed_ok = true;
-                                match probe::sniff_container(&sniff_buf) {
-                                    Some(SniffedContainer::Hls | SniffedContainer::Dash) => {
-                                        drop(out);
-                                        let _ = std::fs::remove_file(&path);
-                                        return Err(
-                                            "Segmented streams (HLS/DASH) can't be saved as a single file.".into()
-                                        );
-                                    }
-                                    Some(SniffedContainer::ErrorPage(_)) => {
-                                        drop(out);
-                                        let _ = std::fs::remove_file(&path);
-                                        return Err("The source returned a web page instead of a video file.".into());
-                                    }
-                                    _ => {}
+                                let bad = match probe::sniff_container(&sniff_buf) {
+                                    Some(SniffedContainer::Hls | SniffedContainer::Dash) => Some(ERR_HLS),
+                                    Some(SniffedContainer::ErrorPage(_)) => Some(ERR_WEB_PAGE),
+                                    _ => None,
+                                };
+                                if let Some(msg) = bad {
+                                    drop(out);
+                                    let _ = std::fs::remove_file(&path);
+                                    return Err(msg.into());
                                 }
                             }
                         }
-                        out.write_all(&bytes).await.map_err(|e| format!("Couldn't write the file: {e}"))?;
+                        out.write_all(&bytes).await.map_err(write_err)?;
                         received += bytes.len() as u64;
                         bytes_this_attempt += bytes.len() as u64;
                         if bytes_this_attempt >= PROGRESS_RESET_BYTES {
@@ -689,43 +842,40 @@ impl DownloadsManager {
                         let persist = last_save.elapsed() > Duration::from_secs(5);
                         if persist {
                             last_save = Instant::now();
+                            if self.check_disk_full(&path).await {
+                                let _ = out.flush().await;
+                                self.update_matching(|item| item.file == file, |item| item.received = received, true);
+                                return Err(ERR_DISK_FULL.into());
+                            }
                         }
-                        if persist || last_emit.elapsed() >= Duration::from_millis(250) {
+                        if persist || last_emit.elapsed() >= Duration::from_millis(200) {
                             last_emit = Instant::now();
-                            self.update_file(file, |item| item.received = received, persist);
+                            self.update_matching(|item| item.file == file, |item| item.received = received, persist);
                             self.events.emit(AppEvent::DownloadsChanged);
                         }
                     }
                     Ok(None) => break,
                     Err(e) => {
                         let _ = out.flush().await;
-                        drop_error = Some(format!("Download interrupted ({e})."));
+                        drop_error = Some(format!("The download was interrupted ({}).", describe_http_error(&e)));
                         break;
                     }
                 }
             }
 
-            out.flush().await.map_err(|e| format!("Couldn't write the file: {e}"))?;
+            out.flush().await.map_err(write_err)?;
             drop(out);
-            self.update_file(file, |item| item.received = received, true);
+            self.update_matching(|item| item.file == file, |item| item.received = received, true);
 
-            if let Some(err) = drop_error {
-                if retries < MAX_RETRIES && Self::wait_or_stop(retry_delay(retries), stop).await {
-                    retries += 1;
+            if let Some(err) =
+                drop_error.or_else(|| total.is_some_and(|t| received < t).then(|| "The download ended early.".into()))
+            {
+                if should_retry(&mut retries, stop).await {
                     continue;
                 }
                 return Err(err);
             }
-            if total.is_some_and(|t| received < t) {
-                if retries < MAX_RETRIES && Self::wait_or_stop(retry_delay(retries), stop).await {
-                    retries += 1;
-                    continue;
-                }
-                return Err("The download ended early.".into());
-            }
-
-            tokio::fs::rename(&path, file).await.map_err(|e| format!("Couldn't finalize file: {e}"))?;
-            return Ok(true);
+            return finish(&path, file).await;
         }
     }
 }
@@ -739,60 +889,271 @@ mod tests {
 
     use super::*;
 
-    #[tokio::test]
-    async fn downloads_file_to_disk_and_reports_storage() {
-        let payload = vec![0x1Au8, 0x45, 0xDF, 0xA3, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9]; // Matroska EBML header
-        let body_len = payload.len();
+    const FILE: &[u8] = b"0123456789abcdefghijklmnopqrstuvwxyz";
+
+    #[derive(Clone, Copy)]
+    enum Answer {
+        Ranges,
+        Whole,
+        WrongPart,
+        PastEnd,
+        Status(u16),
+        DropOnceThenResume,
+        RefuseRangeZero,
+        RetryThenRanges,
+        HlsManifest,
+        HtmlErrorPage,
+    }
+
+    async fn serve(answer: Answer) -> String {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let addr = listener.local_addr().unwrap();
-        let bytes = payload.clone();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let hits = Arc::new(std::sync::atomic::AtomicUsize::new(0));
         tokio::spawn(async move {
-            if let Ok((mut sock, _)) = listener.accept().await {
-                let mut buf = [0u8; 1024];
-                let _ = sock.read(&mut buf).await;
-                let hdr = format!(
-                    "HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\nContent-Length: {body_len}\r\nConnection: close\r\n\r\n"
-                );
-                let _ = sock.write_all(hdr.as_bytes()).await;
-                let _ = sock.write_all(&bytes).await;
+            while let Ok((mut sock, _)) = listener.accept().await {
+                let hit = hits.fetch_add(1, Ordering::Relaxed);
+                let mut buf = vec![0u8; 4096];
+                let n = sock.read(&mut buf).await.unwrap_or(0);
+                let request = String::from_utf8_lossy(&buf[..n]).to_ascii_lowercase();
+                let has_range = request.lines().any(|l| l.starts_with("range: bytes="));
+                let from: usize = request
+                    .lines()
+                    .find_map(|l| l.strip_prefix("range: bytes="))
+                    .and_then(|r| r.trim_end_matches('-').parse().ok())
+                    .unwrap_or(0);
+                let len = FILE.len();
+                let range_ok = || {
+                    (
+                        format!("206 Partial Content\r\nContent-Range: bytes {from}-{}/{len}", len - 1),
+                        &FILE[from..],
+                        None,
+                    )
+                };
+                let (head, body, advertised_len): (String, &[u8], Option<usize>) = match answer {
+                    Answer::Ranges => range_ok(),
+                    Answer::Whole => ("200 OK".into(), FILE, None),
+                    Answer::WrongPart => {
+                        (format!("206 Partial Content\r\nContent-Range: bytes 3-{}/{len}", len - 1), &FILE[3..], None)
+                    }
+                    Answer::PastEnd => {
+                        (format!("416 Range Not Satisfiable\r\nContent-Range: bytes */{len}"), b"", None)
+                    }
+                    Answer::Status(code) => (format!("{code} X"), b"link gone", None),
+                    Answer::DropOnceThenResume if hit == 0 => (
+                        format!("206 Partial Content\r\nContent-Range: bytes 0-{}/{len}", len - 1),
+                        &FILE[..12],
+                        Some(len),
+                    ),
+                    Answer::DropOnceThenResume => range_ok(),
+                    Answer::RefuseRangeZero if has_range => ("400 Bad Request".into(), b"no range", None),
+                    Answer::RefuseRangeZero => ("200 OK".into(), FILE, None),
+                    Answer::RetryThenRanges if hit == 0 => ("503 Busy".into(), b"warming", None),
+                    Answer::RetryThenRanges => range_ok(),
+                    Answer::HlsManifest => (
+                        "200 OK\r\nContent-Type: application/octet-stream".into(),
+                        b"#EXTM3U\n#EXT-X-VERSION:3\n#EXTINF:6.0,\nseg0.ts\n",
+                        None,
+                    ),
+                    Answer::HtmlErrorPage => (
+                        "200 OK\r\nContent-Type: application/octet-stream".into(),
+                        b"<!doctype html><html><body>Access denied</body></html>",
+                        None,
+                    ),
+                };
+                let content_len = advertised_len.unwrap_or(body.len());
+                let response = format!("HTTP/1.1 {head}\r\nContent-Length: {content_len}\r\nConnection: close\r\n\r\n");
+                let _ = sock.write_all(response.as_bytes()).await;
+                let _ = sock.write_all(body).await;
+                let _ = sock.shutdown().await;
             }
         });
+        base
+    }
 
+    fn record(
+        id: &str,
+        url: String,
+        file: String,
+        have: u64,
+        total: Option<u64>,
+        state: DownloadState,
+    ) -> DownloadItem {
+        DownloadItem {
+            id: id.into(),
+            meta_id: "tt0000000".into(),
+            ty: "series".into(),
+            name: "The Lantern Keepers".into(),
+            poster: None,
+            background: None,
+            logo: None,
+            season: Some(1),
+            episode: Some(1),
+            episode_title: None,
+            thumbnail: None,
+            quality: "1080p".into(),
+            url,
+            file,
+            received: have,
+            total,
+            state,
+            error: None,
+            added_at: 0,
+            headers: HashMap::new(),
+        }
+    }
+
+    async fn run(
+        answer: Answer,
+        have: usize,
+        total: Option<u64>,
+    ) -> (Result<bool, String>, Arc<DownloadsManager>, String, tempfile::TempDir) {
+        let url = format!("{}/film.mp4", serve(answer).await);
         let dir = tempfile::tempdir().unwrap();
         let dl_dir = dir.path().join("downloads");
-        let mgr = DownloadsManager::open(dir.path(), dl_dir.clone(), Arc::new(NoopEventSink));
+        std::fs::create_dir_all(&dl_dir).unwrap();
+        let mgr = DownloadsManager::open(&dl_dir, dl_dir.clone(), Arc::new(NoopEventSink));
+        let file = dl_dir.join("tt1-1.mp4").to_string_lossy().into_owned();
+        if have > 0 {
+            std::fs::write(part_path(&file), &FILE[..have]).unwrap();
+        }
+        mgr.inner.locked().items.push(record("tt1", url, file.clone(), have as u64, total, DownloadState::Paused));
+        let outcome = mgr.transfer(&file, &StopSignal::new()).await;
+        (outcome, mgr, file, dir)
+    }
+
+    #[tokio::test]
+    async fn downloads_file_to_disk_and_reports_storage() {
+        let base = serve(Answer::Whole).await;
+        let dir = tempfile::tempdir().unwrap();
+        let mgr = DownloadsManager::open(dir.path(), dir.path().join("downloads"), Arc::new(NoopEventSink));
         let item = mgr
             .start(StartDownloadRequest {
                 meta_id: "tt0000001".into(),
                 ty: "movie".into(),
                 video_id: "tt0000001".into(),
                 name: "Big Buck Bunny".into(),
-                poster: None,
-                background: None,
-                season: None,
-                episode: None,
-                episode_title: None,
                 quality: "1080p".into(),
-                url: format!("http://{addr}/film.mkv"),
-                headers: HashMap::new(),
+                url: format!("{base}/film.mkv"),
+                ..StartDownloadRequest::default()
             })
             .unwrap();
-
         for _ in 0..50 {
             if mgr.get(&item.id).is_some_and(|d| d.state == DownloadState::Done) {
                 break;
             }
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
-
         let done = mgr.get(&item.id).unwrap();
         assert_eq!(done.state, DownloadState::Done);
-        assert_eq!(std::fs::read(&done.file).unwrap(), payload);
+        assert_eq!(std::fs::read(&done.file).unwrap(), FILE);
         let storage = mgr.storage_info();
-        assert_eq!(storage.completed_count, 1);
-        assert_eq!(storage.used_bytes, body_len as u64);
-
+        assert_eq!((storage.completed_count, storage.used_bytes), (1, FILE.len() as u64));
         assert!(mgr.delete(&item.id));
         assert!(!Path::new(&done.file).exists());
+    }
+
+    #[tokio::test]
+    async fn resume_whole_wrong_part_and_past_end() {
+        let (o, mgr, file, _d) = run(Answer::Ranges, 10, None).await;
+        assert_eq!(o, Ok(true));
+        assert_eq!(std::fs::read(&file).unwrap(), FILE);
+        assert!(!part_path(&file).exists());
+        let d = mgr.get("tt1").unwrap();
+        assert_eq!((d.received, d.total), (FILE.len() as u64, Some(FILE.len() as u64)));
+
+        let (o, _, file, _d) = run(Answer::Whole, 10, None).await;
+        assert_eq!(o, Ok(true));
+        assert_eq!(std::fs::read(&file).unwrap(), FILE);
+
+        let (o, _, file, _d) = run(Answer::WrongPart, 10, None).await;
+        assert!(o.unwrap_err().contains("wrong part"));
+        assert_eq!(std::fs::read(part_path(&file)).unwrap(), &FILE[..10]);
+
+        let (o, _, file, _d) = run(Answer::PastEnd, FILE.len(), Some(FILE.len() as u64)).await;
+        assert_eq!(o, Ok(true));
+        assert_eq!(std::fs::read(&file).unwrap(), FILE);
+    }
+
+    #[tokio::test]
+    async fn retries_errors_and_sniffing() {
+        let (o, _, _, _d) = run(Answer::Status(403), 0, None).await;
+        assert!(o.unwrap_err().contains("expired"));
+        let (o, _, _, _d) = run(Answer::Status(503), 0, None).await;
+        let msg = o.unwrap_err();
+        assert!(msg.contains("503") && msg.contains("link gone"), "{msg}");
+
+        for ans in [Answer::DropOnceThenResume, Answer::RetryThenRanges, Answer::RefuseRangeZero] {
+            let (o, _, file, _d) = run(ans, 0, None).await;
+            assert_eq!(o, Ok(true));
+            assert_eq!(std::fs::read(&file).unwrap(), FILE);
+        }
+        for (ans, expected) in [(Answer::HlsManifest, "HLS/DASH"), (Answer::HtmlErrorPage, "web page")] {
+            let (o, _, file, _d) = run(ans, 0, None).await;
+            assert!(o.unwrap_err().contains(expected));
+            assert!(!Path::new(&file).exists() && !part_path(&file).exists());
+        }
+    }
+
+    #[test]
+    fn custom_folder_refusal_and_missing_drive() {
+        let root = tempfile::tempdir().unwrap();
+        let (state, default, chosen) =
+            (root.path().join("state"), root.path().join("Videos"), root.path().join("Elsewhere"));
+        std::fs::create_dir_all(&default).unwrap();
+        let mgr = DownloadsManager::open(&state, default.clone(), Arc::new(NoopEventSink));
+        let old_file = default.join("tt0000000-1-1.mkv").to_string_lossy().into_owned();
+        let old = record(
+            "tt0000000:1:1",
+            "https://media.example.com/film.mkv".into(),
+            old_file.clone(),
+            3,
+            Some(3),
+            DownloadState::Done,
+        );
+        std::fs::write(&old_file, b"abc").unwrap();
+        {
+            let mut inner = mgr.inner.locked();
+            inner.items.push(old.clone());
+            mgr.save(&inner.items);
+        }
+
+        assert_eq!(mgr.set_folder(Some(chosen.clone())), Ok(chosen.clone()));
+        assert_eq!(mgr.dir(), chosen);
+        assert!(chosen.is_dir() && std::fs::read_dir(&chosen).unwrap().next().is_none());
+        assert!(mgr.owns(&old_file));
+        assert!(mgr.is_custom_dir());
+
+        let again = DownloadsManager::open(&state, default.clone(), Arc::new(NoopEventSink));
+        assert_eq!(again.dir(), chosen);
+        assert_eq!(again.get(&old.id).map(|d| d.file), Some(old_file));
+        assert_eq!(again.set_folder(None), Ok(default.clone()));
+        assert!(!state.join("folder.json").exists());
+        assert!(!again.is_custom_dir());
+
+        let blocker = root.path().join("blocker");
+        std::fs::write(&blocker, b"x").unwrap();
+        assert!(again.set_folder(Some(blocker.join("inside"))).is_err());
+        assert!(again.set_folder(Some(PathBuf::from("relative/folder"))).is_err());
+
+        let deleted_file = default.join("gone.mkv").to_string_lossy().into_owned();
+        let away_file = root.path().join("card-not-inserted/away.mkv").to_string_lossy().into_owned();
+        {
+            let mut inner = again.inner.locked();
+            inner.items.extend([
+                record(
+                    "tt0:1:1",
+                    "https://media.example.com/a.mkv".into(),
+                    deleted_file,
+                    3,
+                    Some(3),
+                    DownloadState::Done,
+                ),
+                record("tt0:1:2", "https://media.example.com/b.mkv".into(), away_file, 3, Some(3), DownloadState::Done),
+            ]);
+            again.save(&inner.items);
+        }
+        let reloaded = DownloadsManager::open(&state, default, Arc::new(NoopEventSink));
+        assert!(reloaded.get("tt0:1:1").is_none());
+        assert!(reloaded.get("tt0:1:2").is_some());
     }
 }

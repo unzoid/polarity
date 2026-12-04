@@ -63,22 +63,11 @@ static CAM: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)\b(CAM|CAMRIP|HD
 
 pub fn parse_quality(stream: &Stream) -> StreamQuality {
     // The file's name (`behaviorHints.filename`) says what the rows may leave out.
-    let hint_name = file_name(stream);
-    let cap = [stream.name.as_deref(), stream.title.as_deref(), stream.description.as_deref(), hint_name]
+    let text = [stream.name.as_deref(), stream.title.as_deref(), stream.description.as_deref(), file_name(stream)]
         .into_iter()
         .flatten()
-        .map(|s| s.len() + 1)
-        .sum();
-    let mut text = String::with_capacity(cap);
-    for part in [stream.name.as_deref(), stream.title.as_deref(), stream.description.as_deref(), hint_name]
-        .into_iter()
-        .flatten()
-    {
-        if !text.is_empty() {
-            text.push(' ');
-        }
-        text.push_str(part);
-    }
+        .collect::<Vec<_>>()
+        .join(" ");
 
     let resolution = RES.captures(&text).map(|c| match c[1].to_ascii_lowercase().as_str() {
         "2160p" | "4k" | "uhd" => 2160,
@@ -126,7 +115,7 @@ pub fn parse_quality(stream: &Stream) -> StreamQuality {
         low_quality_source: CAM.is_match(&text),
         direct: stream.url.is_some(),
         languages: languages(&text),
-        tags: TAG_SET.matches(&text).into_iter().map(|i| TAG_NAMES[i]).collect(),
+        tags: TAG_SET.matches(&text).into_iter().map(|i| TAGS[i].0).collect(),
         source: release_source(stream),
     }
 }
@@ -175,27 +164,22 @@ fn group_of(release: &str) -> Option<String> {
 }
 
 /// Release tags, in the order they're shown, matched together in one automaton pass.
-const TAG_NAMES: &[&str] = &[
-    "HDR10+", "Remux", "Atmos", "DTS:X", "TrueHD", "DTS-HD", "7.1", "5.1", "10-bit", "IMAX", "3D", "BluRay", "WEB-DL",
+const TAGS: &[(&str, &str)] = &[
+    ("HDR10+", r"(?i)\bHDR10(\+|plus)"),
+    ("Remux", r"(?i)\bremux\b"),
+    ("Atmos", r"(?i)\batmos\b"),
+    ("DTS:X", r"(?i)\bDTS[:\-. ]?X\b"),
+    ("TrueHD", r"(?i)\btrue\s?hd\b"),
+    ("DTS-HD", r"(?i)\bDTS[\-. ]?HD\b"),
+    ("7.1", r"\b7[ .]1\b"),
+    ("5.1", r"\b5[ .]1\b"),
+    ("10-bit", r"(?i)\b10[\-. ]?bit\b"),
+    ("IMAX", r"(?i)\bIMAX\b"),
+    ("3D", r"(?i)\b3D\b"),
+    ("BluRay", r"(?i)\b(blu[\-. ]?ray|bdrip|brrip|bd|bdremux)\b"),
+    ("WEB-DL", r"(?i:\bweb[\-. ]?(dl|rip)\b)|\bWEB\b"),
 ];
-static TAG_SET: LazyLock<RegexSet> = LazyLock::new(|| {
-    RegexSet::new([
-        r"(?i)\bHDR10(\+|plus)",
-        r"(?i)\bremux\b",
-        r"(?i)\batmos\b",
-        r"(?i)\bDTS[:\-. ]?X\b",
-        r"(?i)\btrue\s?hd\b",
-        r"(?i)\bDTS[\-. ]?HD\b",
-        r"\b7[ .]1\b",
-        r"\b5[ .]1\b",
-        r"(?i)\b10[\-. ]?bit\b",
-        r"(?i)\bIMAX\b",
-        r"(?i)\b3D\b",
-        r"(?i)\b(blu[\-. ]?ray|bdrip|brrip|bd|bdremux)\b",
-        r"(?i:\bweb[\-. ]?(dl|rip)\b)|\bWEB\b",
-    ])
-    .unwrap()
-});
+static TAG_SET: LazyLock<RegexSet> = LazyLock::new(|| RegexSet::new(TAGS.iter().map(|(_, re)| *re)).unwrap());
 
 /// Language codes as release names write them (whole words, any case), and
 /// full language names only in the capitals scene releases use for them —
@@ -207,78 +191,33 @@ static LANG_WORDS: LazyLock<Regex> = LazyLock::new(|| {
     .unwrap()
 });
 
-fn word_language(w: &str) -> Option<&'static str> {
-    let w = w.to_ascii_lowercase();
-    Some(match w.as_str() {
-        _ if w.starts_with("multi") || w.starts_with("dual") => "multi",
-        "eng" | "english" => "en",
-        "ita" | "italian" => "it",
-        "fre" | "french" | "truefrench" | "vff" | "vfq" | "vostfr" => "fr",
-        "ger" | "german" | "deu" => "de",
-        "spa" | "spanish" | "esp" | "castellano" | "latino" => "es",
-        "rus" | "russian" => "ru",
-        "hindi" => "hi",
-        "tamil" => "ta",
-        "telugu" => "te",
-        "jap" | "japanese" => "ja",
-        "kor" | "korean" => "ko",
-        "chi" | "chinese" => "zh",
-        "por" | "portuguese" | "dublado" => "pt",
-        "pol" | "polish" => "pl",
-        "tur" | "turkish" => "tr",
-        "dutch" => "nl",
-        "swe" | "swedish" => "sv",
-        "ukr" | "ukrainian" => "uk",
-        "arabic" => "ar",
-        "hun" | "hungarian" => "hu",
-        "cze" | "czech" => "cs",
-        _ => return None,
+const WORD_LANGS: &str = "en:eng english|it:ita italian|fr:fre french truefrench vff vfq vostfr|de:ger german deu|\
+es:spa spanish esp castellano latino|ru:rus russian|hi:hindi|ta:tamil|te:telugu|ja:jap japanese|ko:kor korean|\
+zh:chi chinese|pt:por portuguese dublado|pl:pol polish|tr:tur turkish|nl:dutch|sv:swe swedish|uk:ukr ukrainian|\
+ar:arabic|hu:hun hungarian|cs:cze czech";
+
+const FLAG_LANGS: &str = "en:GB US AU CA IE NZ|it:IT|fr:FR BE|de:DE AT CH|es:ES MX AR CO CL|pt:PT BR|ru:RU|uk:UA|\
+pl:PL|nl:NL|sv:SE|no:NO|da:DK|fi:FI|el:GR|tr:TR|cs:CZ|sk:SK|hu:HU|ro:RO|bg:BG|hr:HR|sr:RS|sl:SI|lt:LT|lv:LV|\
+et:EE|ja:JP|ko:KR|zh:CN TW HK|hi:IN|th:TH|vi:VN|id:ID|ms:MY|ar:SA AE EG|he:IL|fa:IR";
+
+fn lookup_lang(table: &'static str, key: &str) -> Option<&'static str> {
+    table.split('|').find_map(|entry| {
+        let (lang, keys) = entry.split_once(':')?;
+        keys.split(' ').any(|k| k == key).then_some(lang)
     })
 }
 
-/// Flag emoji (a pair of regional indicators) → the country's main language.
+fn word_language(w: &str) -> Option<&'static str> {
+    let w = w.to_ascii_lowercase();
+    if w.starts_with("multi") || w.starts_with("dual") {
+        Some("multi")
+    } else {
+        lookup_lang(WORD_LANGS, &w)
+    }
+}
+
 fn flag_language(country: &str) -> Option<&'static str> {
-    Some(match country {
-        "GB" | "US" | "AU" | "CA" | "IE" | "NZ" => "en",
-        "IT" => "it",
-        "FR" | "BE" => "fr",
-        "DE" | "AT" | "CH" => "de",
-        "ES" | "MX" | "AR" | "CO" | "CL" => "es",
-        "PT" | "BR" => "pt",
-        "RU" => "ru",
-        "UA" => "uk",
-        "PL" => "pl",
-        "NL" => "nl",
-        "SE" => "sv",
-        "NO" => "no",
-        "DK" => "da",
-        "FI" => "fi",
-        "GR" => "el",
-        "TR" => "tr",
-        "CZ" => "cs",
-        "SK" => "sk",
-        "HU" => "hu",
-        "RO" => "ro",
-        "BG" => "bg",
-        "HR" => "hr",
-        "RS" => "sr",
-        "SI" => "sl",
-        "LT" => "lt",
-        "LV" => "lv",
-        "EE" => "et",
-        "JP" => "ja",
-        "KR" => "ko",
-        "CN" | "TW" | "HK" => "zh",
-        "IN" => "hi",
-        "TH" => "th",
-        "VN" => "vi",
-        "ID" => "id",
-        "MY" => "ms",
-        "SA" | "AE" | "EG" => "ar",
-        "IL" => "he",
-        "IR" => "fa",
-        _ => return None,
-    })
+    lookup_lang(FLAG_LANGS, country)
 }
 
 fn languages(text: &str) -> Vec<&'static str> {
@@ -395,47 +334,26 @@ struct PreparedExclude {
 
 impl PreparedExclude {
     fn new(exclude_words: &[String]) -> Option<Self> {
-        if exclude_words.is_empty() {
-            return None;
-        }
-        let mut phrases = Vec::new();
-        let mut words = Vec::new();
-        for ex in exclude_words {
-            let ex = ex.trim().to_lowercase();
-            if ex.is_empty() {
-                continue;
-            }
-            if ex.contains(char::is_whitespace) {
-                phrases.push(ex);
-            } else {
-                words.push(ex);
-            }
-        }
-        if phrases.is_empty() && words.is_empty() {
-            None
-        } else {
-            Some(Self { phrases, words })
-        }
+        let (phrases, words): (Vec<_>, Vec<_>) = exclude_words
+            .iter()
+            .map(|e| e.trim().to_lowercase())
+            .filter(|e| !e.is_empty())
+            .partition(|e| e.contains(char::is_whitespace));
+        (!phrases.is_empty() || !words.is_empty()).then_some(Self { phrases, words })
     }
 
     fn matches(&self, stream: &Stream) -> bool {
-        let mut text = String::new();
-        for s in [&stream.name, &stream.title, &stream.description].into_iter().flatten() {
-            if !text.is_empty() {
-                text.push(' ');
-            }
-            text.push_str(&s.to_lowercase());
-        }
-        if self.phrases.iter().any(|p| text.contains(p.as_str())) {
-            return true;
-        }
-        if !self.words.is_empty() {
-            return text
-                .split(|c: char| !c.is_alphanumeric())
-                .filter(|w| !w.is_empty())
-                .any(|w| self.words.iter().any(|ex| ex == w));
-        }
-        false
+        let text = [&stream.name, &stream.title, &stream.description]
+            .into_iter()
+            .flatten()
+            .map(|s| s.to_lowercase())
+            .collect::<Vec<_>>()
+            .join(" ");
+        self.phrases.iter().any(|p| text.contains(p.as_str()))
+            || (!self.words.is_empty()
+                && text
+                    .split(|c: char| !c.is_alphanumeric())
+                    .any(|w| !w.is_empty() && self.words.iter().any(|ex| ex == w)))
     }
 }
 
@@ -445,21 +363,10 @@ impl StreamFilter {
     }
 
     fn allows_with(&self, stream: &Stream, q: &StreamQuality, exclude: Option<&PreparedExclude>) -> bool {
-        if self.max_resolution.zip(q.resolution).is_some_and(|(max, r)| r > max) {
-            return false;
-        }
-        if self.max_size_bytes.zip(q.size_bytes).is_some_and(|(max, s)| s > max) {
-            return false;
-        }
-        if self.hide_cam && q.low_quality_source {
-            return false;
-        }
-        if let Some(ex) = exclude {
-            if ex.matches(stream) {
-                return false;
-            }
-        }
-        true
+        !self.max_resolution.zip(q.resolution).is_some_and(|(max, r)| r > max)
+            && !self.max_size_bytes.zip(q.size_bytes).is_some_and(|(max, s)| s > max)
+            && !(self.hide_cam && q.low_quality_source)
+            && !exclude.is_some_and(|ex| ex.matches(stream))
     }
 }
 
@@ -559,9 +466,12 @@ mod tests {
             ..Default::default()
         }
     }
+    fn hinted(title: &str, hints: serde_json::Value) -> Stream {
+        Stream { behavior_hints: Some(hints), ..stream("Addon", title) }
+    }
 
     #[test]
-    fn sources_come_tallest_first_direct_before_the_rest_cams_last() {
+    fn ordering_dedup_torrents_and_episode_placement() {
         let q = |resolution, direct, low_quality_source| StreamQuality {
             resolution,
             direct,
@@ -575,10 +485,13 @@ mod tests {
             list,
             [q(Some(1080), true, false), q(Some(1080), false, false), q(None, true, false), q(Some(2160), true, true)]
         );
-    }
 
-    #[test]
-    fn another_episodes_file_goes_last_and_each_source_keeps_its_request() {
+        let cams = rank_streams([
+            ("a".into(), stream("Addon 1080p", "Movie.2024.HDCAM.x264")),
+            ("a".into(), stream("Addon 720p", "Movie.2024.720p.WEB")),
+        ]);
+        assert!(cams[0].label.starts_with("720p"));
+
         let asked = |request: &str, title: &str| Asked {
             addon: "a".into(),
             request: Some(request.into()),
@@ -587,7 +500,6 @@ mod tests {
         let want = WantedEpisode::from_ids(["tt0000001:1:5", "kitsu:12:5"], &[]).unwrap();
         let (ranked, _) = rank_asked(
             [
-                // The best-looking file is the next episode, found by the Kitsu request.
                 asked("kitsu:12:5", "[Group] Made Up Show - 06 (2160p)"),
                 asked("tt0000001:1:5", "Made.Up.Show.S01E05.720p.WEB"),
                 asked("tt0000001:1:5", "Made.Up.Show.S01.1080p.WEB"),
@@ -609,49 +521,39 @@ mod tests {
                 ("kitsu:12:5", Some("Episode 6"), true),
             ]
         );
-        // Without an episode to check against (a film), nothing is moved.
         let (film, _) = rank_asked([asked("tt0000002", "Made Up Film - 06 (2160p)")], &StreamFilter::default(), None);
         assert!(!film[0].other_episode && film[0].file_episode.is_none());
-    }
 
-    #[test]
-    fn the_same_file_under_two_links_is_listed_once() {
-        // An add-on asked by two ids for one episode answers twice, each with its own link.
+        // Same file under two links collapses per add-on, keeps second add-on and other size.
         let a = stream("Addon\n1080p", "Show.S01E01.1080p.WEB\n💾 1.0 GB");
-        let mut b = a.clone();
-        b.url = Some("https://example.com/other-link".into());
-        let mut other_file = a.clone();
-        other_file.url = Some("https://example.com/third".into());
-        other_file.title = Some("Show.S01E01.1080p.WEB\n💾 1.1 GB".into());
-        let mut from_b = a.clone();
-        from_b.url = Some("https://example.org/b".into());
-        let ranked =
-            rank_streams([("a".into(), a.clone()), ("a".into(), b), ("a".into(), other_file), ("b".into(), from_b)]);
-        // One per add-on and file: the second add-on's copy and the other size stay.
-        let urls: Vec<_> = ranked.iter().filter_map(|r| r.stream.url.as_deref()).collect();
+        let b = Stream { url: Some("https://example.com/other-link".into()), ..a.clone() };
+        let other = Stream {
+            url: Some("https://example.com/third".into()),
+            title: Some("Show.S01E01.1080p.WEB\n💾 1.1 GB".into()),
+            ..a.clone()
+        };
+        let from_b = Stream { url: Some("https://example.org/b".into()), ..a.clone() };
+        let urls: Vec<_> = rank_streams([("a".into(), a), ("a".into(), b), ("a".into(), other), ("b".into(), from_b)])
+            .into_iter()
+            .filter_map(|r| r.stream.url)
+            .collect();
         assert_eq!(urls.len(), 3, "{urls:?}");
-        assert!(urls.contains(&"https://example.org/b") && urls.contains(&"https://example.com/third"));
-    }
+        assert!(
+            urls.iter().any(|u| u == "https://example.org/b") && urls.iter().any(|u| u == "https://example.com/third")
+        );
 
-    #[test]
-    fn torrent_streams_are_kept_once_per_file_and_below_direct_links() {
-        let torrent = |idx: Option<u32>, title: &str| Stream {
+        // Torrents dedupe case-insensitively per file_idx and rank below direct links.
+        let torrent = |idx: Option<u32>, title: &str, hash: &str| Stream {
             name: Some("Addon\n1080p".into()),
             title: Some(title.into()),
-            info_hash: Some("0123456789ABCDEF0123456789abcdef01234567".into()),
+            info_hash: Some(hash.into()),
             file_idx: idx,
             ..Default::default()
         };
         let ranked = rank_streams([
-            ("a".into(), torrent(Some(1), "Show.S01E01.1080p.WEB")),
-            (
-                "b".into(),
-                Stream {
-                    info_hash: Some("0123456789abcdef0123456789abcdef01234567".into()),
-                    ..torrent(Some(1), "Other")
-                },
-            ),
-            ("a".into(), torrent(Some(2), "Show.S01E02.1080p.WEB")),
+            ("a".into(), torrent(Some(1), "Show.S01E01.1080p.WEB", "0123456789ABCDEF0123456789abcdef01234567")),
+            ("b".into(), torrent(Some(1), "Other", "0123456789abcdef0123456789abcdef01234567")),
+            ("a".into(), torrent(Some(2), "Show.S01E02.1080p.WEB", "0123456789ABCDEF0123456789abcdef01234567")),
             ("a".into(), stream("Addon\n1080p", "Show.S01E01.1080p.WEB.direct")),
         ]);
         assert_eq!(ranked.len(), 3);
@@ -660,115 +562,89 @@ mod tests {
     }
 
     #[test]
-    fn finds_who_made_the_file() {
-        let src = |title: &str| parse_quality(&stream("Addon\n1080p", title)).source;
-        assert_eq!(src("[Studio] Show - 47 (1080p) [A1B2C3D4].mkv\n💾 1.4 GB").as_deref(), Some("Studio"));
-        assert_eq!(src("Movie.2024.1080p.WEB-DL.DDP5.1.H.264-ACME\n💾 6 GB").as_deref(), Some("ACME"));
-        assert_eq!(src("Movie.2024.2160p.BluRay.x265-ACME[tag]").as_deref(), Some("ACME"));
-        // "-DL" ends WEB-DL, it isn't a group; nothing else to go on.
-        assert_eq!(src("Show.S01E01.1080p.WEB-DL"), None);
-        assert_eq!(src("Show S01E01 1080p WEB-DL\n💾 1 GB"), None);
-    }
-
-    fn hinted(title: &str, hints: serde_json::Value) -> Stream {
-        Stream { behavior_hints: Some(hints), ..stream("Addon", title) }
-    }
-
-    #[test]
-    fn the_file_name_and_size_hints_fill_in_what_the_row_leaves_out() {
+    fn parses_quality_hints_sources_hdr_and_codecs() {
+        for (title, expected) in [
+            ("[Studio] Show - 47 (1080p) [A1B2C3D4].mkv\n💾 1.4 GB", Some("Studio")),
+            ("Movie.2024.1080p.WEB-DL.DDP5.1.H.264-ACME\n💾 6 GB", Some("ACME")),
+            ("Movie.2024.2160p.BluRay.x265-ACME[tag]", Some("ACME")),
+            ("Show.S01E01.1080p.WEB-DL", None),
+            ("Show S01E01 1080p WEB-DL\n💾 1 GB", None),
+        ] {
+            assert_eq!(parse_quality(&stream("Addon\n1080p", title)).source.as_deref(), expected, "{title}");
+        }
         let q = parse_quality(&hinted(
             "Film (2010)",
             serde_json::json!({ "filename": "Film.2010.1080p.BluRay.x265-ACME.mkv", "videoSize": 4_512_345_678u64 }),
         ));
-        assert_eq!(q.resolution, Some(1080));
-        assert_eq!(q.codec, Some("HEVC"));
-        assert_eq!(q.size_bytes, Some(4_512_345_678));
-        assert_eq!(q.source.as_deref(), Some("ACME"));
+        assert_eq!(
+            (q.resolution, q.codec, q.size_bytes, q.source.as_deref()),
+            (Some(1080), Some("HEVC"), Some(4_512_345_678), Some("ACME"))
+        );
         assert_eq!(label(&q), "1080p · HEVC · 4.5 GB");
-    }
 
-    #[test]
-    fn the_exact_size_wins_over_the_rounded_one() {
-        let size = |hints| parse_quality(&hinted("Film.2010.720p.WEB\n💾 4.4 GB", hints)).size_bytes;
-        assert_eq!(size(serde_json::json!({ "videoSize": 4_412_345_678u64 })), Some(4_412_345_678));
-        // Nothing usable in the hint: the row's own size.
-        assert_eq!(size(serde_json::json!({ "videoSize": 0 })), Some(4_400_000_000));
-        assert_eq!(size(serde_json::json!({ "videoSize": "big" })), Some(4_400_000_000));
-        assert_eq!(size(serde_json::json!({ "videoSize": -1 })), Some(4_400_000_000));
-        assert_eq!(size(serde_json::json!({ "filename": "  " })), Some(4_400_000_000));
-    }
+        for (hints, expected) in [
+            (serde_json::json!({ "videoSize": 4_412_345_678u64 }), Some(4_412_345_678)),
+            (serde_json::json!({ "videoSize": 0 }), Some(4_400_000_000)),
+            (serde_json::json!({ "videoSize": "big" }), Some(4_400_000_000)),
+            (serde_json::json!({ "videoSize": -1 }), Some(4_400_000_000)),
+            (serde_json::json!({ "filename": "  " }), Some(4_400_000_000)),
+        ] {
+            assert_eq!(parse_quality(&hinted("Film.2010.720p.WEB\n💾 4.4 GB", hints)).size_bytes, expected);
+        }
 
-    #[test]
-    fn parses_emoji_style_rows() {
         let q = parse_quality(&stream("Addon\n4k HDR", "Show.S01E01.2160p.WEB-DL.DV.HDR.H265\n💾 12.4 GB"));
-        assert_eq!(q.resolution, Some(2160));
-        assert!(q.hdr && q.dolby_vision && q.direct);
-        assert_eq!(q.codec, Some("HEVC"));
-        assert_eq!(q.size_bytes, Some(12_400_000_000));
+        assert_eq!(
+            (q.resolution, q.hdr, q.dolby_vision, q.direct, q.codec, q.size_bytes),
+            (Some(2160), true, true, true, Some("HEVC"), Some(12_400_000_000))
+        );
         assert_eq!(label(&q), "4K · Dolby Vision · HEVC · 12.4 GB");
+
+        let q = parse_quality(&stream("Addon\n4k", "Film.2026.2160p.WEB-DL.HDR10+.AV2-GROUP\n💾 9.5 GB"));
+        assert!(q.hdr && q.hdr10_plus && !q.dolby_vision && q.codec == Some("AV2"));
+        assert_eq!(label(&q), "4K · HDR10+ · AV2 · 9.5 GB");
+        let plus = parse_quality(&stream("Addon", "Film.2026.2160p.HDR10Plus.AV1-GROUP"));
+        assert!(plus.hdr && plus.hdr10_plus && plus.codec == Some("AV1"));
     }
 
     #[test]
-    fn finds_languages_and_tags() {
+    fn finds_languages_tags_multi_subs_and_dubs() {
+        let langs = |title: &str| parse_quality(&stream("Addon\n1080p", title)).languages;
         let q = parse_quality(&stream(
             "Addon 4k",
             "Movie.2024.2160p.BluRay.REMUX.HDR10+.TrueHD.Atmos.7.1.MULTi\n💾 60 GB 🇮🇹 / 🇬🇧",
         ));
-        assert_eq!(q.languages, vec!["it", "en", "multi"]);
-        assert!(q.tags.contains(&"Remux") && q.tags.contains(&"Atmos") && q.tags.contains(&"HDR10+"));
-        assert!(q.tags.contains(&"7.1") && q.tags.contains(&"BluRay"));
+        assert_eq!(q.languages, ["it", "en", "multi"]);
+        for tag in ["Remux", "Atmos", "HDR10+", "7.1", "BluRay"] {
+            assert!(q.tags.contains(&tag), "{tag}");
+        }
+        let job = parse_quality(&stream("Addon 1080p", "The.Italian.Job.2003.1080p.WEB-DL.x264"));
+        assert!(job.languages.is_empty() && job.tags == ["WEB-DL"]);
+        assert_eq!(langs("Film.2019.ITALIAN.1080p.WEBRip"), ["it"]);
 
-        // A language in the title isn't the audio's.
-        let q = parse_quality(&stream("Addon 1080p", "The.Italian.Job.2003.1080p.WEB-DL.x264"));
-        assert!(q.languages.is_empty());
-        assert_eq!(q.tags, vec!["WEB-DL"]);
-        let q = parse_quality(&stream("Addon 1080p", "Film.2019.ITALIAN.1080p.WEBRip"));
-        assert_eq!(q.languages, vec!["it"]);
-    }
-
-    #[test]
-    fn multi_subs_isnt_multi_audio() {
-        let langs = |title: &str| parse_quality(&stream("Addon\n1080p", title)).languages;
-        // Japanese audio with many subtitle tracks: no audio language named
-        // (the app counts unlabelled anime as Japanese).
         for title in [
             "[Studio] Kurogane Rite S01 [1080p][HEVC x265 10bit][Multi-Subs]\n💾 9 GB",
             "[Studio] Elsewind - 12 [1080p HEVC x265 10Bit][AAC] (Multi Subs)\n💾 400 MB",
             "Paleblade.HNAW.S02E01.1080p.WEB.H264.MULTi.SUBS-GROUP\n💾 1.4 GB",
             "[Studio] Tontonmaru - 01 [1080p][Multiple Subtitle][ENG][POR-BR]\n💾 1.4 GB",
         ] {
-            assert!(!langs(title).contains(&"multi"), "{title}: {:?}", langs(title));
+            assert!(!langs(title).contains(&"multi"), "{title}");
         }
-        // Real multi-language audio still is.
-        assert_eq!(langs("[Studio] Ember Hunter [Dual Audio][1080p][HEVC 10bit x265][AAC][Multi Sub]"), vec!["multi"]);
-        assert_eq!(langs("Movie.2024.1080p.BluRay.MULTi.AUDIO.x264"), vec!["multi"]);
-        assert_eq!(langs("Movie.2024.2160p.REMUX.MULTi\n🇮🇹 / 🇬🇧"), vec!["it", "en", "multi"]);
-    }
-
-    #[test]
-    fn a_dub_without_a_language_is_english() {
-        let langs = |title: &str| parse_quality(&stream("Addon\n1080p", title)).languages;
-        assert_eq!(langs("[Studio] Elsewind - 01 (NF WEB 1080p AVC AAC) [English Dub]"), vec!["en"]);
-        assert_eq!(langs("Paleblade Hundred-Night Ash War S01E01 1080p WEB H264 (Dub)\n💾 1.2 GB"), vec!["en"]);
-        assert_eq!(langs("One.Piece.1089.1080p.WEB.x264-Dubbed\n💾 1.4 GB"), vec!["en"]);
-        assert_eq!(langs("[Dual Audio] Kurogane Rite S01 Dubs 1080p"), vec!["multi", "en"]);
-        // A dub that names its language is that language only.
-        assert_eq!(langs("Kazeori Arashi-hen 001 [Hindi Dub] 720p"), vec!["hi"]);
-        assert_eq!(langs("Tower of Glass S01E01 1080p Dub\n🇪🇸"), vec!["es"]);
-        // Not dubs: Portuguese "Dublado", and words that only start with "dub".
-        assert_eq!(langs("Kurogane Rite 01 1080p Dublado"), vec!["pt"]);
-        assert!(langs("Dubai Bling S01E01 1080p WEB").is_empty());
-        // Subbed releases still say nothing (and count as Japanese in the app).
-        assert!(langs("[Studio] Kurogane Rite - 47 (1080p) [A1B2C3D4].mkv\n💾 1.4 GB").is_empty());
-    }
-
-    #[test]
-    fn cams_sink_to_the_bottom() {
-        let ranked = rank_streams([
-            ("a".into(), stream("Addon 1080p", "Movie.2024.HDCAM.x264")),
-            ("a".into(), stream("Addon 720p", "Movie.2024.720p.WEB")),
-        ]);
-        assert!(ranked[0].label.starts_with("720p"));
+        for (title, expected) in [
+            ("[Studio] Ember Hunter [Dual Audio][1080p][HEVC 10bit x265][AAC][Multi Sub]", &["multi"][..]),
+            ("Movie.2024.1080p.BluRay.MULTi.AUDIO.x264", &["multi"]),
+            ("Movie.2024.2160p.REMUX.MULTi\n🇮🇹 / 🇬🇧", &["it", "en", "multi"]),
+            ("[Studio] Elsewind - 01 (NF WEB 1080p AVC AAC) [English Dub]", &["en"]),
+            ("Paleblade Hundred-Night Ash War S01E01 1080p WEB H264 (Dub)\n💾 1.2 GB", &["en"]),
+            ("One.Piece.1089.1080p.WEB.x264-Dubbed\n💾 1.4 GB", &["en"]),
+            ("[Dual Audio] Kurogane Rite S01 Dubs 1080p", &["multi", "en"]),
+            ("Kazeori Arashi-hen 001 [Hindi Dub] 720p", &["hi"]),
+            ("Tower of Glass S01E01 1080p Dub\n🇪🇸", &["es"]),
+            ("Kurogane Rite 01 1080p Dublado", &["pt"]),
+            ("Dubai Bling S01E01 1080p WEB", &[]),
+            ("[Studio] Kurogane Rite - 47 (1080p) [A1B2C3D4].mkv\n💾 1.4 GB", &[]),
+        ] {
+            assert_eq!(langs(title), expected, "{title}");
+        }
     }
 
     #[test]
@@ -781,35 +657,16 @@ mod tests {
                 ("a".to_string(), stream("Direct", "Movie")),
             ]
         };
-        let (kept, hidden) =
-            rank_streams_filtered(all(), &StreamFilter { max_resolution: Some(1080), ..Default::default() });
-        assert_eq!((kept.len(), hidden), (3, 1));
-
-        let (kept, hidden) =
-            rank_streams_filtered(all(), &StreamFilter { max_size_bytes: Some(10_000_000_000), ..Default::default() });
-        assert_eq!((kept.len(), hidden), (3, 1));
-
+        for (filter, expected) in [
+            (StreamFilter { max_resolution: Some(1080), ..Default::default() }, (3, 1)),
+            (StreamFilter { max_size_bytes: Some(10_000_000_000), ..Default::default() }, (3, 1)),
+            (StreamFilter { exclude_words: vec!["hc".into()], ..Default::default() }, (3, 1)),
+            (StreamFilter { exclude_words: vec!["ire".into()], ..Default::default() }, (4, 0)),
+        ] {
+            let (kept, hidden) = rank_streams_filtered(all(), &filter);
+            assert_eq!((kept.len(), hidden), expected);
+        }
         let (kept, _) = rank_streams_filtered(all(), &StreamFilter { hide_cam: true, ..Default::default() });
         assert!(kept.iter().all(|r| !r.quality.low_quality_source));
-
-        // Whole words only: "hc" hides the HC release but not "Direct" etc.
-        let (kept, hidden) =
-            rank_streams_filtered(all(), &StreamFilter { exclude_words: vec!["hc".into()], ..Default::default() });
-        assert_eq!((kept.len(), hidden), (3, 1));
-        let (_, hidden) =
-            rank_streams_filtered(all(), &StreamFilter { exclude_words: vec!["ire".into()], ..Default::default() });
-        assert_eq!(hidden, 0);
-    }
-
-    #[test]
-    fn recognizes_hdr10_plus_and_av2() {
-        let q = parse_quality(&stream("Addon\n4k", "Film.2026.2160p.WEB-DL.HDR10+.AV2-GROUP\n💾 9.5 GB"));
-        assert!(q.hdr && q.hdr10_plus && !q.dolby_vision);
-        assert_eq!(q.codec, Some("AV2"));
-        assert_eq!(label(&q), "4K · HDR10+ · AV2 · 9.5 GB");
-
-        let plus_word = parse_quality(&stream("Addon", "Film.2026.2160p.HDR10Plus.AV1-GROUP"));
-        assert!(plus_word.hdr && plus_word.hdr10_plus);
-        assert_eq!(plus_word.codec, Some("AV1"));
     }
 }

@@ -1,100 +1,54 @@
-/* SearchField (components/ui/SearchField.tsx): a glyph, the input, then a clear button or a key hint.
-   The looks keep the boxes they had as .market-search/.shortcut-search, .pill-search and
-   .srcf-chiprow-search; the settings overlay draws its own (.t3s-search). */
 .search-field {
-  display: flex;
-  align-items: center;
+  display: flex; align-items: center;
   cursor: text;
-}
-.search-field svg {
-  flex: none;
-}
-.search-field input {
-  flex: 1;
-  min-width: 0;
-  border: 0;
-  outline: none;
-  background: none;
-  color: var(--text);
-}
-.search-field input::-webkit-search-cancel-button {
-  display: none;
+  & svg { flex: none; }
+  & input {
+    flex: 1;
+    min-width: 0;
+    border: 0; outline: none;
+    background: none; color: var(--text);
+    &::-webkit-search-cancel-button { display: none; }
+  }
 }
 .search-field-clear {
-  flex: none;
-  display: grid;
-  place-items: center;
-  width: 20px;
-  height: 20px;
+  flex: none; display: grid; place-items: center;
+  width: 20px; height: 20px;
   border-radius: var(--r-round);
   color: var(--text-3);
   touch-action: manipulation;
 }
-@media (hover: hover) and (pointer: fine) {
-  .search-field-clear:hover {
-    color: var(--text);
-  }
-}
-
-/* Settings: a rounded box, the accent ring while typing. */
 .search-field-box {
   gap: 0.5rem;
   height: 2.25rem;
   padding: 0 0.75rem;
-  border: 1px solid var(--hairline-strong);
-  border-radius: var(--r-sm);
-  background: var(--fill-1);
-  color: var(--text-3);
-  transition:
-    border-color var(--dur-fast) var(--ease-std),
-    box-shadow var(--dur-fast) var(--ease-std);
+  border: 1px solid var(--hairline-strong); border-radius: var(--r-sm);
+  background: var(--fill-1); color: var(--text-3);
+  transition: border-color var(--dur-fast) var(--ease-std), box-shadow var(--dur-fast) var(--ease-std);
+  &:focus-within { border-color: var(--accent); box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 18%, transparent); }
+  & input {
+    height: 100%;
+    padding: 0;
+    font-size: var(--fs-md);
+    -webkit-user-select: text; user-select: text;
+    &::placeholder { color: var(--text-3); }
+  }
 }
-.search-field-box:focus-within {
-  border-color: var(--accent);
-  box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 18%, transparent);
-}
-.search-field-box input {
-  height: 100%;
-  padding: 0;
-  font-size: var(--fs-md);
-  -webkit-user-select: text;
-  user-select: text;
-}
-.search-field-box input::placeholder {
-  color: var(--text-3);
-}
-
-/* A quiet pill, the same as the pills beside it; accent ring while typing. */
 .search-field-pill {
   --pill-h: 32px;
   --pill-px: 0.625rem;
   --pill-b: 1px;
   --pill-icon: 15px;
   --pill: calc(var(--pill-h) / 2);
-  display: inline-flex;
-  gap: 0.5rem;
+  display: inline-flex; gap: 0.5rem;
   height: var(--pill-h);
   padding: 0 calc(var(--pill-px) + var(--pill) * var(--pill-curve)) 0 calc((var(--pill-h) - var(--pill-icon)) / 2 - var(--pill-b));
-  border: var(--pill-b) solid var(--hairline);
-  border-radius: var(--pill);
-  background: var(--fill-1);
-  color: var(--text-3);
-  transition:
-    border-color var(--dur-fast) var(--ease-std),
-    box-shadow var(--dur-fast) var(--ease-std);
+  border: var(--pill-b) solid var(--hairline); border-radius: var(--pill);
+  background: var(--fill-1); color: var(--text-3);
+  transition: border-color var(--dur-fast) var(--ease-std), box-shadow var(--dur-fast) var(--ease-std);
+  &:has(.search-field-clear) { padding-inline-end: calc((var(--pill-h) - 20px) / 2 - var(--pill-b)); }
+  &:focus-within { border-color: var(--accent); box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 20%, transparent); }
+  & input { font-size: var(--fs-sm); }
 }
-.search-field-pill:has(.search-field-clear) {
-  padding-inline-end: calc((var(--pill-h) - 20px) / 2 - var(--pill-b));
-}
-.search-field-pill:focus-within {
-  border-color: var(--accent);
-  box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 20%, transparent);
-}
-.search-field-pill input {
-  font-size: var(--fs-sm);
-}
-
-/* Small, in the head of a filter row. */
 .search-field-mini {
   --pill-h: 1.75rem;
   --pill-px: 0.5rem;
@@ -107,160 +61,88 @@
   background: var(--fill-2);
   box-shadow: inset 0 0 0 1px var(--hairline);
   color: var(--text-3);
-  transition:
-    box-shadow var(--dur-fast) var(--ease-std),
-    color var(--dur-fast) var(--ease-std);
+  transition: box-shadow var(--dur-fast) var(--ease-std), color var(--dur-fast) var(--ease-std);
+  &:has(.search-field-clear) { padding-inline-end: calc((var(--pill-h) - 20px) / 2); }
+  &:focus-within {
+    box-shadow: inset 0 0 0 1px var(--accent), 0 0 0 3px color-mix(in srgb, var(--accent) 20%, transparent);
+    color: var(--text-2);
+  }
+  & input { font-size: var(--fs-xs); }
 }
-.search-field-mini:has(.search-field-clear) {
-  padding-inline-end: calc((var(--pill-h) - 20px) / 2);
-}
-.search-field-mini:focus-within {
-  box-shadow:
-    inset 0 0 0 1px var(--accent),
-    0 0 0 3px color-mix(in srgb, var(--accent) 20%, transparent);
-  color: var(--text-2);
-}
-.search-field-mini input {
-  font-size: var(--fs-xs);
-}
-
-/* The phone's Search page (screens/Search.tsx): a tall filled field under the page's title. 17px text, past
-   iOS's 16px line under which focusing a field zooms the page. */
 .search-field-large {
   gap: 0.625rem;
   height: 2.875rem;
   padding: 0 0.5rem 0 0.875rem;
   border-radius: var(--r-md);
-  background: var(--fill-3);
-  color: var(--text-3);
+  background: var(--fill-3); color: var(--text-3);
   box-shadow: inset 0 0 0 1px transparent;
   transition: box-shadow var(--dur-fast) var(--ease-std);
+  &:focus-within { box-shadow: inset 0 0 0 1px var(--hairline-strong); }
+  & input {
+    height: 100%;
+    padding: 0;
+    font-size: 17px; font-weight: 500;
+    -webkit-user-select: text; user-select: text;
+    &::placeholder { color: var(--text-3); }
+  }
+  & .search-field-clear { width: 36px; height: 36px; }
 }
-.search-field-large:focus-within {
-  box-shadow: inset 0 0 0 1px var(--hairline-strong);
-}
-.search-field-large input {
-  height: 100%;
-  padding: 0;
-  font-size: 17px;
-  font-weight: 500;
-  -webkit-user-select: text;
-  user-select: text;
-}
-.search-field-large input::placeholder {
-  color: var(--text-3);
-}
-/* A finger-sized target for the clear button; the drawn circle stays small. */
-.search-field-large .search-field-clear {
-  width: 36px;
-  height: 36px;
-}
-
-/* --- ExpandingSearch: a round glass button among a toolbar's pills that opens
-       leftwards into a field, as the navbar's search does. The box always has its
-       full width; closed, clip-path cuts it down to the circle and a negative
-       margin takes the rest out of the layout, so opening moves no neighbours to
-       its right and animates only clip-path and the icon's transform. */
 .expanding-search {
   --search-w: clamp(13rem, 20vw, 17rem);
   --search-h: 38px;
   position: relative;
-  flex: none;
-  display: flex;
-  align-items: center;
-  width: var(--search-w);
-  height: var(--search-h);
-  margin-left: calc(var(--search-h) - var(--search-w));
-  padding-left: var(--search-h);
-  padding-right: 0.25rem;
+  flex: none; display: flex; align-items: center;
+  width: var(--search-w); height: var(--search-h);
+  margin-left: calc(var(--search-h) - var(--search-w)); padding-inline: var(--search-h) 0.25rem;
   border-radius: var(--r-pill);
   background: var(--glass);
-  -webkit-backdrop-filter: var(--blur-control);
-  backdrop-filter: var(--blur-control);
+  -webkit-backdrop-filter: var(--blur-control); backdrop-filter: var(--blur-control);
   box-shadow: inset 0 0 0 1px var(--glass-edge);
   clip-path: inset(0 0 0 calc(100% - var(--search-h)) round calc(var(--search-h) / 2));
-  transition:
-    clip-path var(--dur-base) var(--ease-out),
-    margin-left var(--dur-base) var(--ease-out),
-    box-shadow var(--dur-fast) var(--ease-std);
-}
-.expanding-search[data-open="true"] {
-  margin-left: 0;
-  clip-path: inset(0 round calc(var(--search-h) / 2));
-}
-.expanding-search[data-open="true"]:focus-within {
-  box-shadow:
-    inset 0 0 0 1px var(--accent),
-    0 0 0 3px color-mix(in srgb, var(--accent) 20%, transparent);
+  transition: clip-path var(--dur-base) var(--ease-out), margin-left var(--dur-base) var(--ease-out), box-shadow var(--dur-fast) var(--ease-std);
+  &[data-open="true"] {
+    margin-left: 0;
+    clip-path: inset(0 round calc(var(--search-h) / 2));
+    &:focus-within { box-shadow: inset 0 0 0 1px var(--accent), 0 0 0 3px color-mix(in srgb, var(--accent) 20%, transparent); }
+  }
 }
 .expanding-search-icon {
-  position: absolute;
-  z-index: 1;
-  left: 0;
-  top: 0;
-  display: grid;
-  place-items: center;
-  width: var(--search-h);
-  height: var(--search-h);
+  position: absolute; z-index: 1; left: 0; top: 0;
+  display: grid; place-items: center;
+  width: var(--search-h); height: var(--search-h);
   border-radius: var(--r-round);
   color: var(--text);
   transform: translateX(calc(var(--search-w) - var(--search-h)));
-  transition:
-    transform var(--dur-base) var(--ease-out),
-    background-color var(--dur-fast) var(--ease-std);
+  transition: transform var(--dur-base) var(--ease-out), background-color var(--dur-fast) var(--ease-std);
 }
-.expanding-search[data-open="true"] .expanding-search-icon {
-  transform: none;
-  color: var(--text-3);
-  pointer-events: none;
-}
-.expanding-search-icon:active {
-  background: var(--fill-3);
-}
-@media (hover: hover) and (pointer: fine) {
-  .expanding-search:not([data-open="true"]) .expanding-search-icon:hover {
-    background: var(--fill-2);
-  }
-}
-.expanding-search-icon:focus-visible {
-  outline: 2px solid var(--accent);
-  outline-offset: -2px;
-}
+.expanding-search[data-open="true"] .expanding-search-icon { transform: none; color: var(--text-3); pointer-events: none; }
+.expanding-search-icon:active { background: var(--fill-3); }
+.expanding-search-icon:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
 .expanding-search input {
   flex: 1;
-  min-width: 0;
-  height: 100%;
-  border: 0;
-  outline: 0;
+  min-width: 0; height: 100%;
+  border: 0; outline: 0;
   background: none;
-  font-size: var(--fs-md);
-  font-weight: 500;
-  color: var(--text);
-  opacity: 0;
+  font-size: var(--fs-md); font-weight: 500;
+  color: var(--text); opacity: 0;
   pointer-events: none;
   transition: opacity var(--dur-fast) var(--ease-std);
 }
-.expanding-search[data-open="true"] input {
-  opacity: 1;
-  pointer-events: auto;
-}
-.expanding-search input::placeholder {
-  color: var(--text-3);
-}
+.expanding-search[data-open="true"] input { opacity: 1; pointer-events: auto; }
+.expanding-search input::placeholder { color: var(--text-3); }
 .expanding-search-clear {
-  flex: none;
-  display: grid;
-  place-items: center;
-  width: 30px;
-  height: 30px;
+  flex: none; display: grid; place-items: center;
+  width: 30px; height: 30px;
   border-radius: var(--r-round);
   color: var(--text-2);
 }
+@media (hover: hover) and (pointer: fine) {
+  .expanding-search:not([data-open="true"]) .expanding-search-icon:hover { background: var(--fill-2); }
+  .search-field-clear:hover { color: var(--text); }
+}
 @media (prefers-reduced-motion: reduce) {
-  :root:not([data-reduce-motion="off"]) .expanding-search {
-    transition: box-shadow var(--dur-fast) var(--ease-std);
-  }
-  :root:not([data-reduce-motion="off"]) .expanding-search-icon {
-    transition-property: background-color;
+  :root:not([data-reduce-motion="off"]) {
+    & .expanding-search { transition: box-shadow var(--dur-fast) var(--ease-std); }
+    & .expanding-search-icon { transition-property: background-color; }
   }
 }

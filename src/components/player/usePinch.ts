@@ -1,21 +1,12 @@
 import { useRef } from "react";
 
-/** How far two fingers must spread (or close) from where they started before it counts: 20%. */
 const THRESHOLD = 1.2;
 
-/** A pinch's direction from the distance between two fingers at its start and now; undefined while too small. */
 export function pinchDirection(start: number, now: number): "out" | "in" | undefined {
   if (start <= 0) return undefined;
-  if (now / start >= THRESHOLD) return "out";
-  if (start / now >= THRESHOLD) return "in";
-  return undefined;
+  return now / start >= THRESHOLD ? "out" : start / now >= THRESHOLD ? "in" : undefined;
 }
 
-/**
- * Pointer handlers that report a two-finger pinch on an element once per gesture (#176): out when the
- * fingers spread, in when they close. The element needs `touch-action: none`, so the web view never
- * scales the page instead.
- */
 export function usePinch(onPinch: (direction: "out" | "in") => void) {
   const points = useRef(new Map<number, { x: number; y: number }>());
   const start = useRef<number | undefined>(undefined);

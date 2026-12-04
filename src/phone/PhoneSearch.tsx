@@ -1,52 +1,30 @@
-import { useDeferredValue, useEffect, useMemo, useRef, useState } from "react";
-import { Img } from "../components/Img";
-import { animeItemName, animeItemToPreview, useAnimeSearchCatalog, withoutAnimeItems } from "../lib/anime";
-import type { AnimeItem } from "../lib/types";
+import { useDeferredValue, useMemo, useRef, useState } from "react";
+import { AnimeSearchPoster, interleave, SearchClearButton, useBasicSearch, useDebouncedValue, useSearchInputFocus } from "../components/shared/browseSearch";
 import { addRecentSearch, searchMinLength, setSearchText, useSearchText } from "../lib/catalog";
-import { useSearch } from "../lib/net";
 import { useNavigation } from "../lib/router";
-import { usePrefs } from "../lib/settings";
 import { openSettings } from "../lib/settings";
-import { IconBell, IconDownload, IconSearch, IconSettings } from "./icons";
 import { SearchStart } from "../screens/Search";
+import { IconBell, IconDownload, IconSearch, IconSettings } from "./icons";
 import { PosterSkeletons, Row } from "./Rows";
 import { notifications } from "./store";
 
-/**
- * Search, as Netflix's: a large "Search" that scrolls away and the field that stays, pinned under the status
- * bar; while it's empty, recent searches and genres to tap into; typed into, rows of results. The field takes focus when the tab is opened, and Cancel (while it's focused) clears and lets go.
- */
 export function PhoneSearch({ active }: { active: boolean }) {
   const text = useSearchText();
   const [focused, setFocused] = useState(false);
   const input = useRef<HTMLInputElement>(null);
   const scroller = useRef<HTMLDivElement>(null);
   const { navigate } = useNavigation();
-  useEffect(() => {
-    if (active) input.current?.focus({ preventScroll: true });
-    else input.current?.blur();
-  }, [active]);
+  useSearchInputFocus(active, input);
   const query = text.trim();
   return (
     <div className="ph-tab-page ph-search">
-      <div
-        className="ph-scroll"
-        ref={scroller}
-        // A drag through the results puts the keyboard away, as iOS's lists do.
-        onTouchMove={() => document.activeElement === input.current && input.current?.blur()}
-      >
+      <div className="ph-scroll" ref={scroller} onTouchMove={() => document.activeElement === input.current && input.current?.blur()}>
         <header className="ph-search-head">
           <h1>Search</h1>
           <div className="ph-head-actions">
-            <button type="button" className="ph-icon-btn" aria-label="Downloads" onClick={() => navigate({ name: "library-collection", view: "downloads" })}>
-              <IconDownload size={26} />
-            </button>
-            <button type="button" className="ph-icon-btn" aria-label="Notifications" onClick={() => notifications.set(true)}>
-              <IconBell size={26} />
-            </button>
-            <button type="button" className="ph-icon-btn" aria-label="Settings" onClick={() => openSettings()}>
-              <IconSettings size={26} />
-            </button>
+            <button type="button" className="ph-icon-btn" aria-label="Downloads" onClick={() => navigate({ name: "library-collection", view: "downloads" })}><IconDownload size={26} /></button>
+            <button type="button" className="ph-icon-btn" aria-label="Notifications" onClick={() => notifications.set(true)}><IconBell size={26} /></button>
+            <button type="button" className="ph-icon-btn" aria-label="Settings" onClick={() => openSettings()}><IconSettings size={26} /></button>
           </div>
         </header>
         <div className="ph-search-bar">
@@ -65,30 +43,9 @@ export function PhoneSearch({ active }: { active: boolean }) {
               onChange={(e) => setSearchText(e.target.value)}
               onFocus={() => setFocused(true)}
               onBlur={() => setFocused(false)}
-              onKeyDown={(e) => {
-                if (e.key === "Enter") {
-                  if (query) addRecentSearch(query);
-                  input.current?.blur();
-                }
-              }}
+              onKeyDown={(e) => { if (e.key === "Enter") { if (query) addRecentSearch(query); input.current?.blur(); } }}
             />
-            {text && (
-              <button
-                type="button"
-                className="ph-search-clear"
-                aria-label="Clear"
-                onPointerDown={(e) => e.preventDefault()}
-                onClick={() => {
-                  setSearchText("");
-                  input.current?.focus();
-                }}
-              >
-                <svg width="18" height="18" viewBox="0 0 18 18" aria-hidden>
-                  <circle cx="9" cy="9" r="9" fill="currentColor" />
-                  <path d="M6 6l6 6M12 6l-6 6" stroke="#2d2d2d" strokeWidth="1.8" strokeLinecap="round" />
-                </svg>
-              </button>
-            )}
+            {text && <SearchClearButton className="ph-search-clear" stroke="#2d2d2d" inputRef={input} />}
           </label>
           <button
             type="button"
@@ -96,102 +53,37 @@ export function PhoneSearch({ active }: { active: boolean }) {
             data-shown={focused || undefined}
             tabIndex={focused ? 0 : -1}
             onPointerDown={(e) => e.preventDefault()}
-            onClick={() => {
-              setSearchText("");
-              input.current?.blur();
-            }}
+            onClick={() => { setSearchText(""); input.current?.blur(); }}
           >
             Cancel
           </button>
         </div>
-        {query.length >= searchMinLength(query) ? (
-          <Results text={query} />
-        ) : (
-          <>
-            {/* Polarity's own start: what you searched lately, then genres and anime kinds to tap into. */}
-            <div className="ph-search-start">
-              <SearchStart />
-            </div>
-          </>
-        )}
+        {query.length >= searchMinLength(query) ? <Results text={query} /> : <div className="ph-search-start"><SearchStart /></div>}
       </div>
     </div>
   );
 }
 
-/** Results as rows: the best matches, then shows, movies and anime; a spinner while the first answer comes. */
 function Results({ text }: { text: string }) {
-  const [query, setQuery] = useState(text);
-  useEffect(() => {
-    const t = window.setTimeout(() => setQuery(text), 220);
-    return () => window.clearTimeout(t);
-  }, [text]);
-  const deferred = useDeferredValue(query);
-  const { animeEnabled } = usePrefs();
-  const { data, isError, refetch } = useSearch(deferred);
-  const anime = useAnimeSearchCatalog(animeEnabled ? deferred : "");
-  const movies = withoutAnimeItems(data?.movies, anime.items);
-  const series = withoutAnimeItems(data?.series, anime.items);
+  const deferred = useDeferredValue(useDebouncedValue(text, 220));
+  const { data, isError, refetch, animeEnabled, anime, movies, series } = useBasicSearch(deferred);
   const top = useMemo(() => interleave(series ?? [], movies ?? []).slice(0, 12), [series, movies]);
 
-  if (isError)
-    return (
-      <div className="ph-search-state">
-        <p>Search isn't working right now.</p>
-        <button type="button" className="ph-btn ph-btn-glass" onClick={() => void refetch()}>
-          Try Again
-        </button>
-      </div>
-    );
-  if (!data)
-    return (
-      <div className="ph-search-state" aria-busy>
-        <span className="ph-spinner" aria-label="Searching" />
-      </div>
-    );
-  const nothing = !top.length && !anime.items?.length && !anime.loading;
-  if (nothing)
-    return (
-      <div className="ph-search-state">
-        <h2>Oh darn. We don't have that.</h2>
-        <p>Try searching for another show, movie or anime.</p>
-      </div>
-    );
+  if (isError) {
+    return <div className="ph-search-state"><p>Search isn't working right now.</p><button type="button" className="ph-btn ph-btn-glass" onClick={() => void refetch()}>Try Again</button></div>;
+  }
+  if (!data) return <div className="ph-search-state" aria-busy><span className="ph-spinner" aria-label="Searching" /></div>;
+  if (!top.length && !anime.items?.length && !anime.loading) {
+    return <div className="ph-search-state"><h2>Oh darn. We don't have that.</h2><p>Try searching for another show, movie or anime.</p></div>;
+  }
   return (
     <div className="ph-rows ph-results" onClickCapture={(e) => (e.target as HTMLElement).closest(".ph-poster") && addRecentSearch(deferred)}>
       {top.length > 0 && <Row title="Top Results" items={top} />}
-      {series && series.length > 0 && <Row title="Shows" items={series} />}
-      {movies && movies.length > 0 && <Row title="Movies" items={movies} />}
+      {!!series?.length && <Row title="Shows" items={series} />}
+      {!!movies?.length && <Row title="Movies" items={movies} />}
       {animeEnabled && (anime.loading || !!anime.items?.length) && (
-        <Row title={anime.title}>{anime.items ? anime.items.map((a) => <AnimePoster key={a.id} card={a} />) : <PosterSkeletons />}</Row>
+        <Row title={anime.title}>{anime.items ? anime.items.map((a) => <AnimeSearchPoster key={a.id} prefix="ph" anime={a} />) : <PosterSkeletons />}</Row>
       )}
     </div>
-  );
-}
-
-const interleave = <T,>(a: readonly T[], b: readonly T[]) => {
-  const out: T[] = [];
-  for (let i = 0; i < Math.max(a.length, b.length); i++) {
-    if (a[i]) out.push(a[i]);
-    if (b[i]) out.push(b[i]);
-  }
-  return out;
-};
-
-/** An anime result as a poster; opens directly in the unified title sheet. */
-function AnimePoster({ card }: { card: AnimeItem }) {
-  const { navigate } = useNavigation();
-  const { animeTitles } = usePrefs();
-  const name = animeItemName(card, animeTitles);
-  return (
-    <button
-      type="button"
-      className="ph-poster"
-      data-origin="4"
-      aria-label={name}
-      onClick={() => navigate({ name: "detail", type: card.type, id: card.id, preview: animeItemToPreview(card, animeTitles), season: card.seasonHint })}
-    >
-      {card.poster ? <Img src={card.poster} alt="" loading="lazy" decoding="async" /> : <span className="ph-poster-name">{name}</span>}
-    </button>
   );
 }

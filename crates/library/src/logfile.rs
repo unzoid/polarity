@@ -204,7 +204,7 @@ mod tests {
     }
 
     #[test]
-    fn appends_and_starts_over_past_the_limit() {
+    fn rotation_reopen_long_lines_and_blocked_folders() {
         let d = dir("rotate");
         let path = d.join("logs").join("polar.log");
         let mut log = LogFile::new(&path, 20);
@@ -216,81 +216,58 @@ mod tests {
         assert_eq!(fs::read_to_string(LogFile::previous(&path)).unwrap(), "0123456789\nabcdefgh\n");
         log.write_all(b"0123456789abcdef\n").unwrap();
         assert_eq!(fs::read_to_string(LogFile::previous(&path)).unwrap(), "next\n");
+
+        // Pre-existing full file moves aside first; line longer than limit still writes; blocked dir ignored.
+        let p2 = d.join("reopen.log");
+        fs::write(&p2, "x".repeat(30)).unwrap();
+        let mut log2 = LogFile::new(&p2, 20);
+        log2.clone().write_all(b"hello\n").unwrap();
+        log2.flush().unwrap();
+        assert_eq!(fs::read_to_string(&p2).unwrap(), "hello\n");
+        assert_eq!(fs::read_to_string(LogFile::previous(&p2)).unwrap().len(), 30);
+
+        let p3 = d.join("long.log");
+        LogFile::new(&p3, 4).write_all(b"longer than four\n").unwrap();
+        assert_eq!(fs::read_to_string(&p3).unwrap(), "longer than four\n");
+
+        fs::write(d.join("file"), "").unwrap();
+        LogFile::new(d.join("file").join("polar.log"), 100).write_all(b"lost\n").unwrap();
         fs::remove_dir_all(&d).unwrap();
     }
 
     #[test]
-    fn the_home_folder_is_written_as_a_tilde() {
-        let d = dir("home");
-        let path = d.join("polar.log");
+    fn redacts_home_folders_and_links() {
+        let d = dir("redact");
+        let path = d.join("home.log");
         let mut log = LogFile::new(&path, 1000).hiding_home(Path::new(r"C:\Users\Ada"));
         log.write_all(br"ERROR polar_lib::store: can't read C:\Users\Ada\AppData\Roaming\app\polar.json").unwrap();
         log.write_all(b"\nand C:/Users/Ada/x, but not C:\\Users\\Adam\n").unwrap();
         let text = fs::read_to_string(&path).unwrap();
         assert!(text.starts_with(r"ERROR polar_lib::store: can't read ~\AppData\Roaming\app\polar.json"), "{text}");
-        assert!(text.contains("and ~/x"), "{text}");
-        assert!(text.contains(r"but not C:\Users\Adam"), "{text}");
-        fs::remove_dir_all(&d).unwrap();
-    }
+        assert!(text.contains("and ~/x") && text.contains(r"but not C:\Users\Adam"), "{text}");
 
-    #[test]
-    fn links_and_the_keys_in_them_never_reach_the_file() {
-        let d = dir("links");
-        let path = d.join("polar.log");
-        let mut log = LogFile::new(&path, 10_000).hiding_home(Path::new("/home/ada"));
-        log.write_all(
-            b"WARN polar_addon: error sending request for url (https://addon.example.com/a8Fk2LmQ9xZ3pR7tY1wB/stream/movie/tt0000000.json)\n",
-        )
-        .unwrap();
-        log.write_all(b"manifest https://user:TOKEN@media.example.com/manifest.json?apikey=xxx#frag failed, then \"http://192.0.2.1:11470/x?token=xxx\"\n").unwrap();
-        log.write_all(b"a :// b, file at /home/ada/.config/app\n").unwrap();
-        log.write_all(b"server http://192.168.1.20:11470/x, http://[fd00::1]:80/ and http://localhost:3000/y\n")
-            .unwrap();
-        let text = fs::read_to_string(&path).unwrap();
+        let path2 = d.join("links.log");
+        let mut log = LogFile::new(&path2, 10_000).hiding_home(Path::new("/home/ada"));
+        for line in [
+            &b"WARN polar_addon: error sending request for url (https://addon.example.com/a8Fk2LmQ9xZ3pR7tY1wB/stream/movie/tt0000000.json)\n"[..],
+            b"manifest https://user:TOKEN@media.example.com/manifest.json?apikey=xxx#frag failed, then \"http://192.0.2.1:11470/x?token=xxx\"\n",
+            b"a :// b, file at /home/ada/.config/app\n",
+            b"server http://192.168.1.20:11470/x, http://[fd00::1]:80/ and http://localhost:3000/y\n",
+        ] {
+            log.write_all(line).unwrap();
+        }
+        let text = fs::read_to_string(&path2).unwrap();
         for secret in ["a8Fk2LmQ9xZ3pR7tY1wB", "TOKEN", "apikey", "xxx", "tt0000000", "frag", "user"] {
             assert!(!text.contains(secret), "{secret} in {text}");
         }
-        assert!(text.contains("for url (<addon.example.com>)"), "{text}");
-        assert!(text.contains("manifest <media.example.com> failed, then \"<192.0.2.1:11470>\""), "{text}");
-        assert!(text.contains("a :// b, file at ~/.config/app"), "{text}");
-        assert!(
-            text.contains("server <a device on your network>, <a device on your network> and <this computer>"),
-            "{text}"
-        );
-        fs::remove_dir_all(&d).unwrap();
-    }
-
-    #[test]
-    fn a_full_file_from_last_time_is_moved_aside_first() {
-        let d = dir("reopen");
-        let path = d.join("polar.log");
-        fs::create_dir_all(&d).unwrap();
-        fs::write(&path, "x".repeat(30)).unwrap();
-        let mut log = LogFile::new(&path, 20);
-        log.clone().write_all(b"hello\n").unwrap();
-        log.flush().unwrap();
-        assert_eq!(fs::read_to_string(&path).unwrap(), "hello\n");
-        assert_eq!(fs::read_to_string(LogFile::previous(&path)).unwrap().len(), 30);
-        fs::remove_dir_all(&d).unwrap();
-    }
-
-    #[test]
-    fn a_line_longer_than_the_limit_still_goes_in() {
-        let d = dir("long");
-        let path = d.join("polar.log");
-        let mut log = LogFile::new(&path, 4);
-        log.write_all(b"longer than four\n").unwrap();
-        assert_eq!(fs::read_to_string(&path).unwrap(), "longer than four\n");
-        fs::remove_dir_all(&d).unwrap();
-    }
-
-    #[test]
-    fn a_folder_it_cant_make_is_no_error() {
-        let d = dir("blocked");
-        fs::create_dir_all(&d).unwrap();
-        fs::write(d.join("file"), "").unwrap();
-        let mut log = LogFile::new(d.join("file").join("polar.log"), 100);
-        log.write_all(b"lost\n").unwrap();
+        for shown in [
+            "for url (<addon.example.com>)",
+            "manifest <media.example.com> failed, then \"<192.0.2.1:11470>\"",
+            "a :// b, file at ~/.config/app",
+            "server <a device on your network>, <a device on your network> and <this computer>",
+        ] {
+            assert!(text.contains(shown), "{shown} missing from {text}");
+        }
         fs::remove_dir_all(&d).unwrap();
     }
 }

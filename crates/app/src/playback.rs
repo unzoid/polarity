@@ -9,47 +9,58 @@ use polar_library::Progress;
 
 /// ISO 639-2 codes add-ons/mpv use (`eng`, `pob`) → ISO 639-1.
 pub fn normalize_language(code: &str) -> String {
+    const MAP: &[(&str, &str)] = &[
+        ("eng", "en"),
+        ("spa", "es"),
+        ("spn", "es"),
+        ("fre", "fr"),
+        ("fra", "fr"),
+        ("ger", "de"),
+        ("deu", "de"),
+        ("ita", "it"),
+        ("por", "pt"),
+        ("pob", "pt-br"),
+        ("dut", "nl"),
+        ("nld", "nl"),
+        ("pol", "pl"),
+        ("rus", "ru"),
+        ("tur", "tr"),
+        ("ara", "ar"),
+        ("heb", "he"),
+        ("jpn", "ja"),
+        ("kor", "ko"),
+        ("chi", "zh"),
+        ("zho", "zh"),
+        ("swe", "sv"),
+        ("dan", "da"),
+        ("nor", "no"),
+        ("fin", "fi"),
+        ("gre", "el"),
+        ("ell", "el"),
+        ("hun", "hu"),
+        ("cze", "cs"),
+        ("ces", "cs"),
+        ("rum", "ro"),
+        ("ron", "ro"),
+        ("ukr", "uk"),
+        ("vie", "vi"),
+        ("tha", "th"),
+        ("ind", "id"),
+        ("hin", "hi"),
+        ("per", "fa"),
+        ("fas", "fa"),
+        ("bul", "bg"),
+        ("hrv", "hr"),
+        ("srp", "sr"),
+        ("slv", "sl"),
+        ("slo", "sk"),
+        ("sk", "sk"),
+        ("slk", "sk"),
+        ("may", "ms"),
+        ("msa", "ms"),
+    ];
     let lower = code.trim().to_ascii_lowercase();
-    match lower.as_str() {
-        "eng" => "en",
-        "spa" | "spn" => "es",
-        "fre" | "fra" => "fr",
-        "ger" | "deu" => "de",
-        "ita" => "it",
-        "por" => "pt",
-        "pob" => "pt-br",
-        "dut" | "nld" => "nl",
-        "pol" => "pl",
-        "rus" => "ru",
-        "tur" => "tr",
-        "ara" => "ar",
-        "heb" => "he",
-        "jpn" => "ja",
-        "kor" => "ko",
-        "chi" | "zho" => "zh",
-        "swe" => "sv",
-        "dan" => "da",
-        "nor" => "no",
-        "fin" => "fi",
-        "gre" | "ell" => "el",
-        "hun" => "hu",
-        "cze" | "ces" => "cs",
-        "rum" | "ron" => "ro",
-        "ukr" => "uk",
-        "vie" => "vi",
-        "tha" => "th",
-        "ind" => "id",
-        "hin" => "hi",
-        "per" | "fas" => "fa",
-        "bul" => "bg",
-        "hrv" => "hr",
-        "srp" => "sr",
-        "slv" => "sl",
-        "slo" | "sk" | "slk" => "sk",
-        "may" | "msa" => "ms",
-        _ => return lower,
-    }
-    .to_owned()
+    MAP.iter().find_map(|&(k, v)| (k == lower).then(|| v.to_owned())).unwrap_or(lower)
 }
 
 /// Does a track/add-on language code (`eng`, `en`, `pt-BR`) match a preference (`en`)?
@@ -155,17 +166,12 @@ fn round1(v: f64) -> f64 {
 }
 
 fn bucket(r: &RankedStream) -> u16 {
-    let h = r.quality.resolution.unwrap_or(0);
-    if h >= 2160 {
-        2160
-    } else if h >= 1440 {
-        1440
-    } else if h >= 1080 {
-        1080
-    } else if h >= 720 {
-        720
-    } else {
-        0
+    match r.quality.resolution.unwrap_or(0) {
+        2160.. => 2160,
+        1440.. => 1440,
+        1080.. => 1080,
+        720.. => 720,
+        _ => 0,
     }
 }
 
@@ -236,17 +242,14 @@ fn group_key(g: &str) -> String {
 }
 
 fn stream_tags(r: &RankedStream) -> Vec<String> {
-    let mut tags: Vec<String> = r.quality.tags.iter().map(|t| t.to_ascii_lowercase()).collect();
-    if r.quality.dolby_vision {
-        tags.push("dv".into());
+    let q = &r.quality;
+    let mut tags: Vec<String> = q.tags.iter().map(|t| t.to_ascii_lowercase()).collect();
+    for (on, tag) in [(q.dolby_vision, "dv"), (q.hdr10_plus, "hdr10+"), (q.hdr || q.hdr10_plus, "hdr")] {
+        if on {
+            tags.push(tag.into());
+        }
     }
-    if r.quality.hdr10_plus {
-        tags.push("hdr10+".into());
-    }
-    if r.quality.hdr || r.quality.hdr10_plus {
-        tags.push("hdr".into());
-    }
-    if let Some(c) = &r.quality.codec {
+    if let Some(c) = &q.codec {
         tags.push(c.to_ascii_lowercase());
     }
     tags
@@ -374,33 +377,22 @@ fn score_one(
 
     let is_4k = h.unwrap_or(0) >= 2160;
     let codec_cap = match q.codec {
-        Some("HEVC") => {
-            if is_4k {
-                d.hevc_4k.or(d.hevc)
-            } else {
-                d.hevc
-            }
-        }
-        Some("AV1") => {
-            if is_4k {
-                d.av1_4k.or(d.av1)
-            } else {
-                d.av1
-            }
-        }
+        Some("HEVC") => is_4k.then_some(d.hevc_4k).flatten().or(d.hevc),
+        Some("AV1") => is_4k.then_some(d.av1_4k).flatten().or(d.av1),
         _ => None,
     };
-    if codec_cap == Some(true) {
-        add(format!("{} hardware decoded", q.codec.unwrap_or("Codec")), 1.0);
-    } else if codec_cap == Some(false) {
-        let penalty = if is_4k {
-            -12.0
+    if let Some(hw) = codec_cap {
+        let name = q.codec.unwrap_or("Codec");
+        let (kind, pts) = if hw {
+            ("hardware", 1.0)
+        } else if is_4k {
+            ("software", -12.0)
         } else if q.codec == Some("AV1") && d.form == DeviceForm::Desktop {
-            -2.0
+            ("software", -2.0)
         } else {
-            -6.0
+            ("software", -6.0)
         };
-        add(format!("{} software decoded", q.codec.unwrap_or("Codec")), penalty);
+        add(format!("{name} {kind} decoded"), pts);
     }
 
     let pref =
@@ -500,6 +492,20 @@ pub struct PlayTarget {
     pub label: String,
 }
 
+impl PlayTarget {
+    fn start(meta_id: &str) -> Self {
+        Self {
+            video_id: meta_id.to_owned(),
+            season: None,
+            episode: None,
+            episode_title: None,
+            resume_at: None,
+            kind: UpNextKind::Start,
+            label: "Play".to_owned(),
+        }
+    }
+}
+
 /// Episodes sorted in playback order (regular seasons ascending, specials `0` last).
 pub fn ordered_episodes(meta: &Meta) -> Vec<&Video> {
     let mut eps: Vec<&Video> = meta.videos.iter().collect();
@@ -507,20 +513,26 @@ pub fn ordered_episodes(meta: &Meta) -> Vec<&Video> {
     eps
 }
 
-/// Next episode after `video_id`, crossing season boundaries; specials stay within specials.
-pub fn next_video<'a>(meta: &'a Meta, video_id: &str) -> Option<&'a Video> {
+fn adjacent_video<'a>(meta: &'a Meta, video_id: &str, forward: bool) -> Option<&'a Video> {
     let eps = ordered_episodes(meta);
     let idx = eps.iter().position(|v| v.id == video_id)?;
-    let current = eps[idx];
-    eps[idx + 1..].iter().copied().find(|v| if current.season == 0 { v.season == 0 } else { v.season != 0 })
+    let special = eps[idx].season == 0;
+    let same_pool = |v: &&Video| (v.season == 0) == special;
+    if forward {
+        eps[idx + 1..].iter().copied().find(same_pool)
+    } else {
+        eps[..idx].iter().rev().copied().find(same_pool)
+    }
+}
+
+/// Next episode after `video_id`, crossing season boundaries; specials stay within specials.
+pub fn next_video<'a>(meta: &'a Meta, video_id: &str) -> Option<&'a Video> {
+    adjacent_video(meta, video_id, true)
 }
 
 /// Previous episode before `video_id`; specials stay within specials.
 pub fn previous_video<'a>(meta: &'a Meta, video_id: &str) -> Option<&'a Video> {
-    let eps = ordered_episodes(meta);
-    let idx = eps.iter().position(|v| v.id == video_id)?;
-    let current = eps[idx];
-    eps[..idx].iter().rev().copied().find(|v| if current.season == 0 { v.season == 0 } else { v.season != 0 })
+    adjacent_video(meta, video_id, false)
 }
 
 /// Computes the primary Play/Resume/Next button target for a movie or series.
@@ -532,36 +544,21 @@ pub fn play_target(
     watched_fraction: f64,
 ) -> PlayTarget {
     if kind != "series" {
-        let movie_p = progress.iter().find(|p| p.video_id == meta_id);
-        let resume_at = movie_p
+        let resume_at = progress
+            .iter()
+            .find(|p| p.video_id == meta_id)
             .filter(|p| p.position > 30.0 && p.duration > 0.0 && (p.position / p.duration) < watched_fraction)
             .map(|p| p.position);
-        let label = match resume_at {
-            Some(secs) => format!("Resume · {}", format_time(secs)),
-            None => "Play".to_owned(),
-        };
-        return PlayTarget {
-            video_id: meta_id.to_owned(),
-            season: None,
-            episode: None,
-            episode_title: None,
-            resume_at,
-            kind: if resume_at.is_some() { UpNextKind::Resume } else { UpNextKind::Start },
-            label,
-        };
+        let mut target = PlayTarget::start(meta_id);
+        if let Some(secs) = resume_at {
+            target.resume_at = Some(secs);
+            target.kind = UpNextKind::Resume;
+            target.label = format!("Resume · {}", format_time(secs));
+        }
+        return target;
     }
 
-    let Some(meta) = meta else {
-        return PlayTarget {
-            video_id: meta_id.to_owned(),
-            season: None,
-            episode: None,
-            episode_title: None,
-            resume_at: None,
-            kind: UpNextKind::Start,
-            label: "Play".to_owned(),
-        };
-    };
+    let Some(meta) = meta else { return PlayTarget::start(meta_id) };
 
     let eps = ordered_episodes(meta);
     let first_regular = eps.iter().copied().find(|v| v.season > 0).or_else(|| eps.first().copied());
@@ -592,13 +589,8 @@ pub fn play_target(
             let label = match up_kind {
                 UpNextKind::Resume => format!("Resume {code}"),
                 UpNextKind::Next => format!("Play {code}"),
-                UpNextKind::Start => {
-                    if v.season == 1 && v.episode == 1 {
-                        "Play First Episode".to_owned()
-                    } else {
-                        format!("Play {code}")
-                    }
-                }
+                UpNextKind::Start if v.season == 1 && v.episode == 1 => "Play First Episode".to_owned(),
+                UpNextKind::Start => format!("Play {code}"),
             };
             PlayTarget {
                 video_id: v.id.clone(),
@@ -610,15 +602,7 @@ pub fn play_target(
                 label,
             }
         }
-        None => PlayTarget {
-            video_id: meta_id.to_owned(),
-            season: None,
-            episode: None,
-            episode_title: None,
-            resume_at: None,
-            kind: UpNextKind::Start,
-            label: "Play".to_owned(),
-        },
+        None => PlayTarget::start(meta_id),
     }
 }
 
@@ -739,8 +723,7 @@ mod tests {
         assert_eq!(start.video_id, "tt0000010:1:1");
         assert_eq!(start.label, "Play First Episode");
 
-        // Mid-episode resumes S1E1.
-        let p_mid = Progress {
+        let prog = |position: f64, updated_at: u64| Progress {
             meta_id: "tt0000010".into(),
             video_id: "tt0000010:1:1".into(),
             ty: "series".into(),
@@ -751,32 +734,18 @@ mod tests {
             episode: Some(1),
             episode_title: None,
             stream: None,
-            position: 400.0,
+            position,
             duration: 1200.0,
-            updated_at: 100,
+            updated_at,
         };
-        let res = play_target("series", "tt0000010", Some(&meta), &[p_mid], 0.92);
+        // Mid-episode resumes S1E1.
+        let res = play_target("series", "tt0000010", Some(&meta), &[prog(400.0, 100)], 0.92);
         assert_eq!(res.kind, UpNextKind::Resume);
         assert_eq!(res.resume_at, Some(400.0));
         assert_eq!(res.label, "Resume S1E1");
 
         // Finished S1E1 advances to S2E1.
-        let p_done = Progress {
-            meta_id: "tt0000010".into(),
-            video_id: "tt0000010:1:1".into(),
-            ty: "series".into(),
-            name: "Open Show".into(),
-            background: None,
-            poster: None,
-            season: Some(1),
-            episode: Some(1),
-            episode_title: None,
-            stream: None,
-            position: 1150.0,
-            duration: 1200.0,
-            updated_at: 200,
-        };
-        let next = play_target("series", "tt0000010", Some(&meta), &[p_done], 0.92);
+        let next = play_target("series", "tt0000010", Some(&meta), &[prog(1150.0, 200)], 0.92);
         assert_eq!(next.kind, UpNextKind::Next);
         assert_eq!(next.video_id, "tt0000010:2:1");
         assert_eq!(next.label, "Play S2E1");

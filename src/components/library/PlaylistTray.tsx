@@ -5,12 +5,8 @@ import { Check, Plus } from "../icons";
 import { FamilyTray } from "../settings/FamilyTray";
 import { useLibraryToggle } from "../title/LibraryButton";
 import { usePlaylistChecklist } from "../title/PlaylistChecklist";
+import { PlaylistNameForm } from "./NewPlaylistTray";
 
-/**
- * Add to List on a phone's title page (docs/ui-components.md U10): My List, then the playlists, as rows to tick
- * (each playlist with how many titles it holds), and New Playlist, which asks for the name on a step of its own and
- * starts the playlist with this title in it.
- */
 export function PlaylistTray({ item, open, onClose }: { item: MetaPreview; open: boolean; onClose: () => void }) {
   const list = usePlaylistChecklist(item);
   const library = useLibraryToggle(item);
@@ -20,7 +16,6 @@ export function PlaylistTray({ item, open, onClose }: { item: MetaPreview; open:
   const fallback = freshPlaylistName(playlists.map((p) => p.name));
   const naming = step === "new";
 
-  // Each opening starts on the list, with the name field empty.
   useEffect(() => {
     if (!open) return;
     setStep("list");
@@ -43,30 +38,7 @@ export function PlaylistTray({ item, open, onClose }: { item: MetaPreview; open:
       onBack={naming ? () => setStep("list") : undefined}
     >
       {naming ? (
-        <form
-          className="ft-input-form"
-          onSubmit={(e) => {
-            e.preventDefault();
-            create();
-          }}
-        >
-          <input
-            className="text-field"
-            value={name}
-            onChange={(e) => setName(e.target.value)}
-            placeholder={fallback}
-            aria-label="Playlist name"
-            maxLength={60}
-            autoComplete="off"
-            enterKeyHint="done"
-            autoFocus
-          />
-          <div className="ft-actions">
-            <button type="submit" className="ft-pill ft-pill-cta">
-              Create Playlist
-            </button>
-          </div>
-        </form>
+        <PlaylistNameForm value={name} placeholder={fallback} onChange={setName} onSubmit={create} />
       ) : (
         <>
           <div className="ft-picker-list ft-picker-multi" role="group" aria-label="Lists">
@@ -78,9 +50,7 @@ export function PlaylistTray({ item, open, onClose }: { item: MetaPreview; open:
               onClick={library.toggle}
             >
               <span className="ft-picker-label">My List</span>
-              <span className="ft-picker-check" aria-hidden>
-                <Check size={13} strokeWidth={3.2} />
-              </span>
+              <span className="ft-picker-check" aria-hidden><Check size={13} strokeWidth={3.2} /></span>
             </button>
             {list.rows.map((row) => (
               <button
@@ -93,9 +63,7 @@ export function PlaylistTray({ item, open, onClose }: { item: MetaPreview; open:
               >
                 <span className="ft-picker-label">{row.name}</span>
                 <span className="ft-picker-meta tabular">{row.count}</span>
-                <span className="ft-picker-check" aria-hidden>
-                  <Check size={13} strokeWidth={3.2} />
-                </span>
+                <span className="ft-picker-check" aria-hidden><Check size={13} strokeWidth={3.2} /></span>
               </button>
             ))}
             {!list.full && (
@@ -106,9 +74,7 @@ export function PlaylistTray({ item, open, onClose }: { item: MetaPreview; open:
             )}
           </div>
           <div className="ft-actions ft-picker-foot">
-            <button type="button" className="ft-pill ft-pill-cta" onClick={onClose}>
-              Done
-            </button>
+            <button type="button" className="ft-pill ft-pill-cta" onClick={onClose}>Done</button>
           </div>
         </>
       )}

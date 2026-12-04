@@ -1,0 +1,51 @@
+name: Setup Android build
+inputs:
+  targets: { required: true }
+  cache-key: { default: android }
+  save-cache: { default: 'false' }
+  build-libmpv: { default: 'true' }
+runs:
+  using: composite
+  steps:
+    - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+      with: { distribution: temurin, java-version: '21' }
+    - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable branch
+      with: { toolchain: stable, targets: '${{ inputs.targets }}' }
+    - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      with: { key: '${{ inputs.cache-key }}', save-if: '${{ inputs.save-cache }}' }
+    - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+      with: { bun-version: 1.4.4 }
+    - shell: bash
+      run: bun install --frozen-lockfile
+    - name: Install Android platform and NDK
+      shell: bash
+      run: |
+        sdk="$(sed -n 's/.*compileSdk = \([0-9]*\).*/\1/p' src-tauri/gen/android/app/build.gradle.kts)"
+        pkg="platforms;android-$sdk"; [ "$sdk" -ge 37 ] && pkg="$pkg.0"
+        (yes || true) | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --install "$pkg"
+        echo "NDK_HOME=${ANDROID_NDK_LATEST_HOME:-${ANDROID_NDK_HOME:?the runner image has no Android NDK}}" >> "$GITHUB_ENV"
+    - name: Restore libmpv
+      id: libmpv
+      if: inputs.build-libmpv == 'true'
+      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ${{ runner.temp }}/libmpv/out
+        key: android-libmpv-${{ hashFiles('scripts/android-mpv.sh') }}
+    - name: Restore libmpv (read-only)
+      id: libmpv-ro
+      if: inputs.build-libmpv != 'true'
+      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ${{ runner.temp }}/libmpv/out
+        key: android-libmpv-${{ hashFiles('scripts/android-mpv.sh') }}
+    - name: Build libmpv
+      if: inputs.build-libmpv == 'true' && steps.libmpv.outputs.cache-hit != 'true'
+      shell: bash
+      run: |
+        scripts/ci-apt.sh autoconf pkgconf libtool ninja-build gperf nasm
+        pipx install meson
+        scripts/android-mpv.sh "$RUNNER_TEMP/libmpv" arm64 armv7 x86_64
+    - name: Put libmpv in the app
+      if: inputs.build-libmpv == 'true' || steps.libmpv-ro.outputs.cache-hit == 'true'
+      shell: bash
+      run: cp -R "$RUNNER_TEMP/libmpv/out/jniLibs" "$RUNNER_TEMP/libmpv/out/assets" src-tauri/gen/android/app/src/main/

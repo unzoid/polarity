@@ -3,8 +3,7 @@
 
 use std::collections::HashMap;
 use std::path::PathBuf;
-use std::sync::{Arc, OnceLock, PoisonError, RwLock};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::sync::{Arc, OnceLock};
 
 /// Process-wide Tokio runtime backing synchronous FFI calls (such as `download_start` and
 /// `download_resume`) that spawn background Tokio tasks from non-Tokio host threads (e.g. Swift's
@@ -21,23 +20,23 @@ fn ffi_runtime() -> &'static tokio::runtime::Runtime {
     })
 }
 
-use polar_account::{
-    AuthSession, AvatarGroup, Profile, ProfileLockPatch, SecretsSyncState, SupabaseClient, SupabaseConfig, AVATARS,
-};
+use polar_account::{AvatarGroup, Profile, ProfileLockPatch, SecretsSyncState, AVATARS};
 use polar_addon::probe::{ProbeEvent, Readiness};
 use polar_anime::{AnimeBrowseQuery, AnimeItem, AnimeRichDetails};
 use polar_app::account::{AccountStatus, TvClaimOutcome};
 use polar_app::calendar::CalendarEpisode;
 use polar_app::catalog::{self, CardShape as AppCardShape, ShelfKind as AppShelfKind};
 use polar_app::downloads::{DownloadItem, DownloadState, DownloadsStorageInfo, StartDownloadRequest};
+use polar_app::locks::Locked;
 use polar_app::platform::{AppEvent, ArcSecretStore, EventSink, PlatformPaths, SecretStore, StoreError};
 use polar_app::playback::{self, DeviceForm, DeviceProfile, MatchContext, UpNextKind as AppUpNextKind};
 use polar_app::playlists::{Playlist, PlaylistItem};
 use polar_app::{AppCore, AppError};
 use polar_library::export::{Export, ExportPlaylist, ExportPlaylistItem};
-use polar_library::keychain::Chunked;
 use polar_library::vault::Place;
 use polar_library::LibraryItem;
+
+use crate::map_vec;
 
 use crate::model::{Card, Header, Resume, Source, Title};
 use crate::social::{
@@ -77,28 +76,26 @@ pub trait KeychainStore: Send + Sync {
     fn delete(&self, name: String) -> Result<(), KeychainError>;
 }
 
+impl From<KeychainError> for StoreError {
+    fn from(e: KeychainError) -> Self {
+        match e {
+            KeychainError::Unavailable { message } => Self::Unavailable(message),
+            KeychainError::Failed { message } => Self::Failed(message),
+        }
+    }
+}
+
 struct ForeignSecretStore(Arc<dyn KeychainStore>);
 
 impl SecretStore for ForeignSecretStore {
     fn get(&self, name: &str) -> Result<Option<Vec<u8>>, StoreError> {
-        self.0.get(name.to_owned()).map_err(|e| match e {
-            KeychainError::Unavailable { message } => StoreError::Unavailable(message),
-            KeychainError::Failed { message } => StoreError::Failed(message),
-        })
+        Ok(self.0.get(name.to_owned())?)
     }
-
     fn set(&self, name: &str, value: &[u8]) -> Result<(), StoreError> {
-        self.0.set(name.to_owned(), value.to_vec()).map_err(|e| match e {
-            KeychainError::Unavailable { message } => StoreError::Unavailable(message),
-            KeychainError::Failed { message } => StoreError::Failed(message),
-        })
+        Ok(self.0.set(name.to_owned(), value.to_vec())?)
     }
-
     fn delete(&self, name: &str) -> Result<(), StoreError> {
-        self.0.delete(name.to_owned()).map_err(|e| match e {
-            KeychainError::Unavailable { message } => StoreError::Unavailable(message),
-            KeychainError::Failed { message } => StoreError::Failed(message),
-        })
+        Ok(self.0.delete(name.to_owned())?)
     }
 }
 
@@ -176,11 +173,7 @@ pub enum SecretsPlace {
 
 impl From<Place> for SecretsPlace {
     fn from(p: Place) -> Self {
-        match p {
-            Place::Keychain => Self::Keychain,
-            Place::File => Self::File,
-            Place::Unreadable => Self::Unreadable,
-        }
+        map_enum!(p, Place => SecretsPlace { Keychain, File, Unreadable })
     }
 }
 
@@ -455,18 +448,13 @@ pub struct SourceQualityInfo {
 
 impl From<&polar_addon::rank::StreamQuality> for SourceQualityInfo {
     fn from(q: &polar_addon::rank::StreamQuality) -> Self {
-        Self {
-            resolution: q.resolution,
-            hdr: q.hdr,
-            hdr10_plus: q.hdr10_plus,
-            dolby_vision: q.dolby_vision,
+        map_struct!(q => Self {
+            resolution, hdr, hdr10_plus, dolby_vision, size_bytes, low_quality_source;
             codec: q.codec.map(str::to_owned),
-            size_bytes: q.size_bytes,
-            low_quality_source: q.low_quality_source,
-            languages: q.languages.iter().map(|l| (*l).to_owned()).collect(),
-            tags: q.tags.iter().map(|t| (*t).to_owned()).collect(),
+            languages: q.languages.iter().map(|&l| l.to_owned()).collect(),
+            tags: q.tags.iter().map(|&t| t.to_owned()).collect(),
             source: q.source.clone(),
-        }
+        })
     }
 }
 
@@ -882,8 +870,6 @@ pub fn anime_distinct_season_labels(titles: Vec<Vec<Option<String>>>, fallbacks:
 #[derive(uniffi::Object)]
 pub struct PolarClient {
     core: Arc<AppCore>,
-    account_config: RwLock<Option<SupabaseConfig>>,
-    secret_store: ArcSecretStore,
 }
 
 #[uniffi::export(async_runtime = "tokio")]
@@ -900,16 +886,13 @@ impl PolarClient {
             PathBuf::from(paths.cache_dir),
             PathBuf::from(paths.downloads_dir),
         );
-        let secret_store = match secrets {
-            Some(s) => ArcSecretStore::new(Arc::new(ForeignSecretStore(s))),
-            None => ArcSecretStore::unavailable(),
-        };
-        let event_sink: Arc<dyn EventSink> = match events {
-            Some(e) => Arc::new(ForeignEventSink(e)),
-            None => Arc::new(polar_app::NoopEventSink),
-        };
-        let core = AppCore::open(app_paths, secret_store.clone(), event_sink)?;
-        Ok(Arc::new(Self { core, account_config: RwLock::new(None), secret_store }))
+        let secret_store = secrets
+            .map(|s| ArcSecretStore::new(Arc::new(ForeignSecretStore(s))))
+            .unwrap_or_else(ArcSecretStore::unavailable);
+        let event_sink: Arc<dyn EventSink> = events
+            .map(|e| Arc::new(ForeignEventSink(e)) as Arc<dyn EventSink>)
+            .unwrap_or_else(|| Arc::new(polar_app::NoopEventSink));
+        Ok(Arc::new(Self { core: AppCore::open(app_paths, secret_store, event_sink)? }))
     }
 
     pub fn index_source(&self) -> String {
@@ -931,33 +914,17 @@ impl PolarClient {
     // --- Catalog, Discovery & Metadata ---
 
     pub fn home_shelves(&self) -> Vec<Shelf> {
-        self.core
-            .home_shelves()
-            .into_iter()
-            .map(|s| Shelf {
-                key: s.key,
-                kind: match s.kind {
-                    AppShelfKind::Catalog => ShelfKind::Catalog,
-                    AppShelfKind::Because => ShelfKind::Because,
-                },
-                content_type: s.content_type,
-                catalog_id: s.catalog_id,
-                genre: s.genre,
-                seed_id: s.seed_id,
-                title: s.title,
-                shape: match s.shape {
-                    AppCardShape::Poster => CardShape::Poster,
-                    AppCardShape::Landscape => CardShape::Landscape,
-                },
+        map_vec(self.core.home_shelves(), |s| {
+            map_struct!(s => Shelf {
+                key, content_type, catalog_id, genre, seed_id, title;
+                kind: map_enum!(s.kind, AppShelfKind => ShelfKind { Catalog, Because }),
+                shape: map_enum!(s.shape, AppCardShape => CardShape { Poster, Landscape }),
             })
-            .collect()
+        })
     }
 
     pub fn discover_catalogs(&self, kind: String) -> Vec<CatalogInfo> {
-        catalog::discover_catalogs(&kind)
-            .into_iter()
-            .map(|c| CatalogInfo { id: c.id, kind: c.kind, title: c.title })
-            .collect()
+        map_vec(catalog::discover_catalogs(&kind), |c| map_struct!(c => CatalogInfo { id, kind, title }))
     }
 
     pub fn browse_genres(&self, kind: String) -> Vec<String> {
@@ -975,25 +942,19 @@ impl PolarClient {
         skip: u32,
         genre: Option<String>,
     ) -> Result<Vec<Card>, CoreError> {
-        let items = self.core.catalog(&kind, &id, skip, genre.as_deref()).await?;
-        Ok(items.into_iter().map(Card::from).collect())
+        Ok(map_vec(self.core.catalog(&kind, &id, skip, genre.as_deref()).await?, Card::from))
     }
 
     pub async fn recommend(&self, kind: String, id: String) -> Result<Vec<Card>, CoreError> {
-        let items = self.core.recommend(&kind, &id).await?;
-        Ok(items.into_iter().map(Card::from).collect())
+        Ok(map_vec(self.core.recommend(&kind, &id).await?, Card::from))
     }
 
     pub async fn search(&self, query: String) -> Result<SearchResponse, CoreError> {
         let res = self.core.search(&query).await?;
         Ok(SearchResponse {
-            movies: res.movies.into_iter().map(Card::from).collect(),
-            series: res.series.into_iter().map(Card::from).collect(),
-            people: res
-                .people
-                .into_iter()
-                .map(|p| PersonResult { id: p.id, name: p.name, photo: p.photo, known_for: p.known_for })
-                .collect(),
+            movies: map_vec(res.movies, Card::from),
+            series: map_vec(res.series, Card::from),
+            people: map_vec(res.people, |p| map_struct!(p => PersonResult { id, name, photo, known_for })),
         })
     }
 
@@ -1003,85 +964,40 @@ impl PolarClient {
 
     pub async fn meta_rich(&self, kind: String, id: String) -> Result<TitleRichInfo, CoreError> {
         let meta = self.core.meta(&kind, &id).await?;
-        let people = meta
-            .people
-            .iter()
-            .map(|p| TitlePersonInfo {
-                name: p.name.clone(),
-                character: p.character.clone(),
-                photo: p.photo.clone(),
-                tmdb_id: p.tmdb_id,
-            })
-            .collect();
-        let crew = meta
-            .crew
-            .iter()
-            .map(|p| TitlePersonInfo {
-                name: p.name.clone(),
-                character: p.character.clone(),
-                photo: p.photo.clone(),
-                tmdb_id: p.tmdb_id,
-            })
-            .collect();
+        let map_person = |p: &polar_addon::Person| TitlePersonInfo {
+            name: p.name.clone(),
+            character: p.character.clone(),
+            photo: p.photo.clone(),
+            tmdb_id: p.tmdb_id,
+        };
+        let (people, crew) = (meta.people.iter().map(map_person).collect(), meta.crew.iter().map(map_person).collect());
         let extras = meta
             .extras
             .iter()
             .map(|e| TitleExtraVideo { name: e.name.clone(), kind: e.kind.clone(), key: e.key.clone() })
             .collect();
-        let collection =
-            meta.details.collection.as_ref().map(|c| TitleCollectionRef { id: c.id, name: c.name.clone() });
-        let tagline = meta.details.tagline.clone();
-        let status = meta.details.status.clone();
-        let released = meta.details.released.clone();
-        let original_language = meta.details.original_language.clone();
-        let original_title = meta.details.original_title.clone();
-        let studios = meta.details.studios.clone();
-        let writers = meta.details.writers.clone();
-        let tmdb_id = meta.details.tmdb_id;
-        let trailer_yt_id = meta.trailer_yt_id.clone();
-        Ok(TitleRichInfo {
+        let (d, trailer_yt_id) = (meta.details.clone(), meta.trailer_yt_id.clone());
+        Ok(map_struct!(d => TitleRichInfo {
+            tagline, status, released, original_language, original_title, studios, writers, tmdb_id;
             title: meta.into(),
-            tagline,
-            status,
-            released,
-            original_language,
-            original_title,
-            studios,
-            writers,
-            tmdb_id,
-            collection,
-            people,
-            crew,
-            trailer_yt_id,
-            extras,
-        })
+            collection: d.collection.map(|c| map_struct!(c => TitleCollectionRef { id, name })),
+            people: people, crew: crew, trailer_yt_id: trailer_yt_id, extras: extras,
+        }))
     }
 
     pub async fn person(&self, tmdb_id: u64) -> Result<PersonPageInfo, CoreError> {
         let page = self.core.indexer().person(tmdb_id).await?;
-        Ok(PersonPageInfo {
-            id: page.id,
-            name: page.name,
-            photo: page.photo,
-            biography: page.biography,
-            born: page.born,
-            died: page.died,
-            birthplace: page.birthplace,
-            known_for: page.known_for,
-            acting: page.acting.into_iter().map(Card::from).collect(),
-            directing: page.directing.into_iter().map(Card::from).collect(),
-            writing: page.writing.into_iter().map(Card::from).collect(),
-            roles: page
-                .roles
-                .into_iter()
-                .map(|r| PersonRoleInfo { id: r.id, list: r.list, name: r.name, episodes: r.episodes })
-                .collect(),
-        })
+        Ok(map_struct!(page => PersonPageInfo {
+            id, name, photo, biography, born, died, birthplace, known_for;
+            acting: map_vec(page.acting, Card::from),
+            directing: map_vec(page.directing, Card::from),
+            writing: map_vec(page.writing, Card::from),
+            roles: map_vec(page.roles, |r| map_struct!(r => PersonRoleInfo { id, list, name, episodes })),
+        }))
     }
 
     pub async fn collection(&self, collection_id: u64) -> Result<Vec<Card>, CoreError> {
-        let items = self.core.indexer().collection(collection_id).await?;
-        Ok(items.into_iter().map(Card::from).collect())
+        Ok(map_vec(self.core.indexer().collection(collection_id).await?, Card::from))
     }
 
     pub async fn smart_search(&self, query: String, limit: u32) -> Vec<Card> {
@@ -1090,62 +1006,43 @@ impl PolarClient {
             return Vec::new();
         }
         let k = (limit as usize).clamp(1, 50);
-        self.core.smart_search.search(trimmed, k).await.into_iter().map(|h| Card::from(h.to_meta_preview())).collect()
+        map_vec(self.core.smart_search.search(trimmed, k).await, |h| Card::from(h.to_meta_preview()))
     }
 
     pub async fn episode_orders(&self, imdb_id: String) -> Result<Vec<EpisodeOrderOption>, CoreError> {
-        let list = self.core.indexer().episode_orders(&imdb_id).await?;
-        Ok(list
-            .into_iter()
-            .map(|o| EpisodeOrderOption {
-                id: o.id,
-                name: o.name,
-                kind: o.kind,
-                description: o.description,
-                episode_count: o.episode_count,
-                group_count: o.group_count,
-            })
-            .collect())
+        Ok(map_vec(
+            self.core.indexer().episode_orders(&imdb_id).await?,
+            |o| map_struct!(o => EpisodeOrderOption { id, name, kind, description, episode_count, group_count }),
+        ))
     }
 
     pub async fn episode_order(&self, imdb_id: String, group_id: String) -> Result<EpisodeOrderResult, CoreError> {
         let ord = self.core.indexer().episode_order(&imdb_id, &group_id).await?;
-        Ok(EpisodeOrderResult {
-            id: ord.id,
-            name: ord.name,
-            kind: ord.kind,
-            groups: ord
-                .groups
-                .into_iter()
-                .map(|g| EpisodeOrderGroupInfo { name: g.name, episodes: g.episodes })
-                .collect(),
-        })
+        Ok(map_struct!(ord => EpisodeOrderResult {
+            id, name, kind;
+            groups: map_vec(ord.groups, |g| map_struct!(g => EpisodeOrderGroupInfo { name, episodes })),
+        }))
     }
 
     pub fn addon_catalogs(&self) -> Vec<AddonCatalogInfo> {
-        let mut out = Vec::new();
-        for addon in self.core.addons() {
-            if addon.disabled {
-                continue;
-            }
-            for cat in &addon.manifest.catalogs {
-                if cat.extra.iter().any(|e| e.is_required) {
-                    continue;
-                }
-                let genres = cat.extra("genre").and_then(|e| e.options.clone()).unwrap_or_default();
-                let supports_skip = cat.extra("skip").is_some();
-                out.push(AddonCatalogInfo {
-                    manifest_url: addon.manifest_url.clone(),
-                    addon_name: addon.manifest.name.clone(),
-                    kind: cat.ty.clone(),
-                    catalog_id: cat.id.clone(),
-                    title: cat.name.clone().unwrap_or_else(|| cat.id.clone()),
-                    genres,
-                    supports_skip,
-                });
-            }
-        }
-        out
+        self.core
+            .addons()
+            .into_iter()
+            .filter(|a| !a.disabled)
+            .flat_map(|addon| {
+                addon.manifest.catalogs.into_iter().filter(|c| c.extra.iter().all(|e| !e.is_required)).map(move |cat| {
+                    AddonCatalogInfo {
+                        manifest_url: addon.manifest_url.clone(),
+                        addon_name: addon.manifest.name.clone(),
+                        kind: cat.ty.clone(),
+                        title: cat.name.clone().unwrap_or_else(|| cat.id.clone()),
+                        genres: cat.extra("genre").and_then(|e| e.options.clone()).unwrap_or_default(),
+                        supports_skip: cat.extra("skip").is_some(),
+                        catalog_id: cat.id,
+                    }
+                })
+            })
+            .collect()
     }
 
     pub async fn addon_catalog(
@@ -1158,48 +1055,31 @@ impl PolarClient {
     ) -> Result<Vec<Card>, CoreError> {
         let base = polar_addon::AddonClient::base_url(&manifest_url);
         let skip_str = skip.to_string();
-        let mut extra: Vec<(&str, &str)> = Vec::new();
-        if let Some(ref g) = genre {
-            let trimmed = g.trim();
-            if !trimmed.is_empty() {
-                extra.push(("genre", trimmed));
-            }
-        }
+        let mut extra: Vec<(&str, &str)> =
+            genre.as_deref().map(str::trim).filter(|g| !g.is_empty()).map(|g| ("genre", g)).into_iter().collect();
         if skip > 0 {
             extra.push(("skip", &skip_str));
         }
-        let items = self.core.addons.catalog(base, &kind, &catalog_id, &extra).await?;
-        Ok(items.into_iter().map(Card::from).collect())
+        Ok(map_vec(self.core.addons.catalog(base, &kind, &catalog_id, &extra).await?, Card::from))
     }
 
     pub async fn ratings(&self, imdb_id: String, kind: String) -> TitleRatings {
         let r = self.core.ratings(&imdb_id, &kind).await;
-        TitleRatings {
-            rotten_tomatoes: r.rotten_tomatoes,
-            audience: r.audience,
-            metacritic: r.metacritic,
-            letterboxd: r.letterboxd,
-            trakt: r.trakt,
-            imdb: r.imdb,
-            imdb_votes: r.imdb_votes,
-            tmdb: r.tmdb,
-            mal: r.mal,
-            awards: r.awards,
-            rated: r.rated,
-        }
+        map_struct!(r => TitleRatings {
+            rotten_tomatoes, audience, metacritic, letterboxd, trakt, imdb, imdb_votes, tmdb, mal, awards, rated
+        })
     }
 
     /// Every rated episode of the show `imdb_id` (IMDb's, specials left out); empty when none are known.
     pub async fn episode_ratings(&self, imdb_id: String) -> Vec<EpisodeRatingInfo> {
-        polar_app::episode_ratings::get(&imdb_id)
-            .await
-            .into_iter()
-            .map(|r| EpisodeRatingInfo { season: r.season, episode: r.episode, rating: r.rating, votes: r.votes })
-            .collect()
+        map_vec(
+            polar_app::episode_ratings::get(&imdb_id).await,
+            |r| map_struct!(r => EpisodeRatingInfo { season, episode, rating, votes }),
+        )
     }
 
     pub async fn trailer(&self, imdb_id: String) -> Option<TrailerVideo> {
-        self.core.trailer(&imdb_id).await.map(|t| TrailerVideo { name: t.name, url: t.url, quality: t.quality })
+        self.core.trailer(&imdb_id).await.map(|t| map_struct!(t => TrailerVideo { name, url, quality }))
     }
 
     // --- Streams, Subtitles, Skip Segments, Seek Previews & Playback ---
@@ -1241,12 +1121,7 @@ impl PolarClient {
                 av1: device.av1,
                 hevc_4k: device.hevc,
                 av1_4k: device.av1,
-                form: match device.form {
-                    DeviceFormFactor::Phone => DeviceForm::Phone,
-                    DeviceFormFactor::Tablet => DeviceForm::Tablet,
-                    DeviceFormFactor::Desktop => DeviceForm::Desktop,
-                    DeviceFormFactor::Tv => DeviceForm::Tv,
-                },
+                form: map_enum!(device.form, DeviceFormFactor => DeviceForm { Phone, Tablet, Desktop, Tv }),
             },
             connection_mbps,
             runtime_sec,
@@ -1274,17 +1149,15 @@ impl PolarClient {
     }
 
     pub async fn subtitles(&self, kind: String, video_id: String) -> Vec<SubtitleTrack> {
-        self.core
-            .subtitles(&kind, &video_id)
-            .await
-            .into_iter()
-            .map(|s| SubtitleTrack { addon: s.addon, id: s.id, lang: s.lang, url: s.url })
-            .collect()
+        map_vec(
+            self.core.subtitles(&kind, &video_id).await,
+            |s| map_struct!(s => SubtitleTrack { addon, id, lang, url }),
+        )
     }
 
     pub async fn skip_segments(&self, video_id: String) -> Result<SkipSegments, CoreError> {
         let seg = self.core.skip_segments(&video_id).await?;
-        let map_span = |s: polar_app::introdb::Span| SkipSpan { start: s.start, end: s.end };
+        let map_span = |s: polar_app::introdb::Span| map_struct!(s => SkipSpan { start, end });
         Ok(SkipSegments {
             intro: seg.intro.map(map_span),
             recap: seg.recap.map(map_span),
@@ -1300,19 +1173,7 @@ impl PolarClient {
     ) -> Result<Option<SeekPreviewTrack>, CoreError> {
         let track = self.core.seek_previews(&video_id, duration_ms).await?;
         Ok(track.map(|t| SeekPreviewTrack {
-            cues: t
-                .cues
-                .into_iter()
-                .map(|c| SeekCue {
-                    start_ms: c.start_ms,
-                    end_ms: c.end_ms,
-                    sheet: c.sheet,
-                    x: c.x,
-                    y: c.y,
-                    w: c.w,
-                    h: c.h,
-                })
-                .collect(),
+            cues: map_vec(t.cues, |c| map_struct!(c => SeekCue { start_ms, end_ms, sheet, x, y, w, h })),
             source_duration_ms: t.source_duration_ms,
         }))
     }
@@ -1483,10 +1344,7 @@ impl PolarClient {
 
     pub fn configure_account(&self, url: String, publishable_key: String) -> bool {
         let _rt = ffi_runtime().enter();
-        let ok = self.core.configure_account(&url, &publishable_key);
-        let cfg = if ok { SupabaseConfig::normalized(&url, &publishable_key) } else { None };
-        *self.account_config.write().unwrap_or_else(PoisonError::into_inner) = cfg;
-        ok
+        self.core.configure_account(&url, &publishable_key)
     }
 
     pub fn account_status(&self) -> AccountStatusInfo {
@@ -1584,15 +1442,11 @@ impl PolarClient {
         viewing_limit: Option<u8>,
         hide_unrated: bool,
     ) -> Result<AccountProfile, CoreError> {
-        let cfg = self.account_config.read().unwrap_or_else(PoisonError::into_inner).clone().ok_or_else(|| {
-            CoreError::Unsupported { message: "Account server is not configured in this build.".into() }
-        })?;
         let pin_hash = match pin {
             ProfilePinUpdate::Keep => None,
             ProfilePinUpdate::Clear => Some(None),
             ProfilePinUpdate::Set { pin } => {
-                let hash = polar_account::hash_pin(&pin).map_err(|message| CoreError::Unsupported { message })?;
-                Some(Some(hash))
+                Some(Some(polar_account::hash_pin(&pin).map_err(|message| CoreError::Unsupported { message })?))
             }
         };
         let normalized_limit = match viewing_limit {
@@ -1607,38 +1461,7 @@ impl PolarClient {
             viewing_limit: Some(normalized_limit),
             hide_unrated: Some(normalized_limit.is_some() && hide_unrated),
         };
-
-        let chunked = Chunked::new(self.secret_store.clone(), 1 << 20);
-        let session_bytes = chunked
-            .get("polar.account.session")
-            .ok()
-            .flatten()
-            .ok_or_else(|| CoreError::Unsupported { message: "Sign in to update profile locks.".into() })?;
-        let session: AuthSession = serde_json::from_slice(&session_bytes)
-            .map_err(|_| CoreError::Unsupported { message: "Sign in to update profile locks.".into() })?;
-
-        let client = SupabaseClient::new(cfg, polar_addon::shared_http_client());
-        let now_sec = SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
-        let access_token = if session.needs_refresh(now_sec) {
-            let refreshed = client
-                .refresh_session(&session.refresh_token)
-                .await
-                .map_err(|e| CoreError::Network { message: e.to_string() })?;
-            if let Ok(bytes) = serde_json::to_vec(&refreshed) {
-                let _ = chunked.set("polar.account.session", &bytes);
-            }
-            refreshed.access_token
-        } else {
-            session.access_token
-        };
-
-        let updated = client.update_profile_lock(&access_token, &profile_id, &patch).await.map_err(|e| match e {
-            polar_account::AccountError::Network(message) => CoreError::Network { message },
-            other => CoreError::Unsupported { message: other.to_string() },
-        })?;
-        // Refresh AppCore's cached profile list so `account_status()` and `account.json` reflect the change immediately.
-        let _ = self.core.account_refresh_profiles().await;
-        Ok(map_profile(updated))
+        Ok(map_profile(self.core.account_update_profile_lock(&profile_id, &patch).await?))
     }
 
     pub async fn account_sign_out(&self, flush_first: bool) -> Result<AccountStatusInfo, CoreError> {
@@ -1662,16 +1485,10 @@ impl PolarClient {
     }
 
     pub fn account_setup_sources(&self) -> Vec<SetupSourceInfo> {
-        self.core
-            .account_setup_sources()
-            .into_iter()
-            .map(|s| SetupSourceInfo {
-                space_id: s.space_id,
-                label: s.label,
-                key_count: s.key_count,
-                addon_count: s.addon_count,
-            })
-            .collect()
+        map_vec(
+            self.core.account_setup_sources(),
+            |s| map_struct!(s => SetupSourceInfo { space_id, label, key_count, addon_count }),
+        )
     }
 
     pub async fn account_copy_setup(&self, from_space_id: String) -> Result<Vec<String>, CoreError> {
@@ -1702,25 +1519,13 @@ impl PolarClient {
 
     /// Exports the active space's library, watch history, anime links, and playlists as JSON.
     pub fn export_library_json(&self) -> Result<String, CoreError> {
-        let playlists: Vec<ExportPlaylist> = self
-            .core
-            .playlists()
-            .into_iter()
-            .map(|p| ExportPlaylist {
-                id: p.id,
-                name: p.name,
-                items: p
-                    .items
-                    .into_iter()
-                    .map(|i| ExportPlaylistItem { id: i.id, ty: i.ty, name: i.name, poster: i.poster })
-                    .collect(),
-                updated_at: p.updated_at,
-            })
-            .collect();
-        let space = {
-            let store = self.core.store.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-            store.data.space().cloned().unwrap_or_default()
-        };
+        let playlists = map_vec(self.core.playlists(), |p| ExportPlaylist {
+            id: p.id,
+            name: p.name,
+            items: map_vec(p.items, |i| map_struct!(i => ExportPlaylistItem { id, ty, name, poster })),
+            updated_at: p.updated_at,
+        });
+        let space = self.core.store.locked().data.space().cloned().unwrap_or_default();
         let export = Export::of(&space, playlists, polar_app::store::now());
         serde_json::to_string_pretty(&export).map_err(|e| CoreError::Storage { message: e.to_string() })
     }
@@ -1731,13 +1536,12 @@ impl PolarClient {
         let playlists_to_import = export.playlists.clone();
         let at = polar_app::store::now();
         let mut counts = (0usize, 0usize, 0usize);
-        self.core.persist_now(|data| {
-            counts = export.import_into(data.space_mut(), at);
-        })?;
+        self.core.persist_now(|data| counts = export.import_into(data.space_mut(), at))?;
         let mut imported_playlists = 0u32;
         for pl in playlists_to_import {
-            let existing = self.core.playlists().into_iter().find(|p| p.name.eq_ignore_ascii_case(&pl.name));
-            let target_id = if let Some(found) = existing {
+            let target_id = if let Some(found) =
+                self.core.playlists().into_iter().find(|p| p.name.eq_ignore_ascii_case(&pl.name))
+            {
                 found.id
             } else if let Ok(created) = self.core.playlist_create(&pl.name, None) {
                 imported_playlists += 1;
@@ -1745,11 +1549,9 @@ impl PolarClient {
             } else {
                 continue;
             };
-            for item in pl.items {
-                let _ = self.core.playlist_add_item(
-                    &target_id,
-                    PlaylistItem { id: item.id, ty: item.ty, name: item.name, poster: item.poster },
-                );
+            for i in pl.items {
+                let _ =
+                    self.core.playlist_add_item(&target_id, map_struct!(i => PlaylistItem { id, ty, name, poster }));
             }
         }
         Ok(LibraryImportSummary {
@@ -1765,18 +1567,17 @@ impl PolarClient {
     pub async fn anime_home(&self, include_evergreen: bool) -> Result<AnimeHomeFeed, CoreError> {
         let h = self.core.anime_home(include_evergreen).await?;
         Ok(AnimeHomeFeed {
-            season: h.season.into_iter().map(map_anime_item).collect(),
-            trending: h.trending.into_iter().map(map_anime_item).collect(),
-            upcoming: h.upcoming.into_iter().map(map_anime_item).collect(),
-            top: h.top.into_iter().map(map_anime_item).collect(),
-            popular: h.popular.into_iter().map(map_anime_item).collect(),
-            movies: h.movies.into_iter().map(map_anime_item).collect(),
+            season: map_vec(h.season, map_anime_item),
+            trending: map_vec(h.trending, map_anime_item),
+            upcoming: map_vec(h.upcoming, map_anime_item),
+            top: map_vec(h.top, map_anime_item),
+            popular: map_vec(h.popular, map_anime_item),
+            movies: map_vec(h.movies, map_anime_item),
         })
     }
 
     pub async fn anime_schedule(&self, day: Option<String>) -> Result<Vec<AnimeCard>, CoreError> {
-        let items = self.core.anime_schedule(day.as_deref()).await?;
-        Ok(items.into_iter().map(map_anime_item).collect())
+        Ok(map_vec(self.core.anime_schedule(day.as_deref()).await?, map_anime_item))
     }
 
     pub async fn anime_browse(&self, filter: AnimeBrowseFilter) -> Result<AnimeBrowseResult, CoreError> {
@@ -1788,48 +1589,28 @@ impl PolarClient {
         filter: AnimeBrowseFilter,
         tag: String,
     ) -> Result<AnimeBrowseResult, CoreError> {
-        let q = AnimeBrowseQuery {
-            search: filter.search,
-            genre: filter.genre,
-            tag,
-            season: filter.season,
-            year: filter.year,
-            format: filter.format,
-            status: filter.status,
-            sort: filter.sort,
-            page: if filter.page == 0 { 1 } else { filter.page },
-        };
+        let page_num = filter.page.max(1);
+        let q = map_struct!(filter => AnimeBrowseQuery { search, genre, season, year, format, status, sort; tag: tag, page: page_num });
         let page = self.core.anime_browse(&q).await?;
-        Ok(AnimeBrowseResult {
-            items: page.items.into_iter().map(map_anime_item).collect(),
-            has_next_page: page.has_next_page,
-        })
+        Ok(AnimeBrowseResult { items: map_vec(page.items, map_anime_item), has_next_page: page.has_next_page })
     }
 
     pub async fn anime_show_info(&self, id: String) -> AnimeShowIdentity {
         let info = self.core.anime_show_info(&id).await;
-        AnimeShowIdentity {
-            is_anime: info.is_anime,
-            mal_id: info.mal_id,
-            anilist_id: info.anilist_id,
-            kitsu_id: info.kitsu_id,
-            imdb_id: info.imdb_id,
-            seasons: info
-                .seasons
-                .into_iter()
-                .map(|m| AnimeSeasonMapping {
-                    anilist_id: m.anilist_id,
-                    mal_id: m.mal_id,
-                    kitsu_id: m.kitsu_id,
-                    imdb_id: m.imdb_id,
-                    season: m.season.and_then(|s| s.tmdb.or(s.tvdb)),
+        map_struct!(info => AnimeShowIdentity {
+            is_anime, mal_id, anilist_id, kitsu_id, imdb_id;
+            seasons: map_vec(info.seasons, |m| {
+                let (tmdb, tvdb) = (m.season.and_then(|s| s.tmdb), m.season.and_then(|s| s.tvdb));
+                map_struct!(m => AnimeSeasonMapping {
+                    anilist_id, mal_id, kitsu_id, imdb_id;
+                    season: tmdb.or(tvdb),
                     title: m.ty,
-                    tmdb_season: m.season.and_then(|s| s.tmdb),
-                    tvdb_season: m.season.and_then(|s| s.tvdb),
+                    tmdb_season: tmdb,
+                    tvdb_season: tvdb,
                     episode_offset: m.episode_offset.and_then(|o| o.tmdb.or(o.tvdb)),
                 })
-                .collect(),
-        }
+            }),
+        })
     }
 
     pub async fn anime_details(
@@ -1898,20 +1679,13 @@ impl PolarClient {
 
     pub fn download_start(&self, input: StartDownloadInput) -> Result<OfflineDownload, CoreError> {
         let _rt = ffi_runtime().enter();
-        let req = StartDownloadRequest {
-            meta_id: input.meta_id,
+        let req = map_struct!(input => StartDownloadRequest {
+            meta_id, video_id, name, poster, background, season, episode, episode_title, quality, url;
             ty: input.kind,
-            video_id: input.video_id,
-            name: input.name,
-            poster: input.poster,
-            background: input.background,
-            season: input.season,
-            episode: input.episode,
-            episode_title: input.episode_title,
-            quality: input.quality,
-            url: input.url,
+            logo: None,
+            thumbnail: None,
             headers: input.headers.into_iter().map(|h| (h.name, h.value)).collect(),
-        };
+        });
         Ok(map_download(self.core.download_start(req)?))
     }
 
@@ -1997,8 +1771,7 @@ impl PolarClient {
         position: Option<f64>,
     ) -> PartyOutboundFrames {
         let patch = polar_party::ActPatch { media: media.map(social::to_party_media), paused, held: None, position };
-        let (_, out) = self.core.party_act(patch);
-        social::map_outbound(out)
+        social::map_outbound(self.core.party_act(patch).1)
     }
 
     pub fn party_set_waiting(&self, waiting: bool) -> PartyOutboundFrames {
@@ -2024,13 +1797,11 @@ impl PolarClient {
     }
 
     pub fn party_send_reaction(&self, emoji: String) -> PartyOutboundFrames {
-        let (_, out) = self.core.party_send_reaction(&emoji);
-        social::map_outbound(out)
+        social::map_outbound(self.core.party_send_reaction(&emoji).1)
     }
 
     pub fn party_send_chat(&self, text: String) -> PartyOutboundFrames {
-        let (_, out) = self.core.party_send_chat(&text);
-        social::map_outbound(out)
+        social::map_outbound(self.core.party_send_chat(&text).1)
     }
 
     pub fn party_sync_now(&self) {
@@ -2038,8 +1809,7 @@ impl PolarClient {
     }
 
     pub fn party_sync_everyone(&self, position: Option<f64>) -> PartyOutboundFrames {
-        let (_, out) = self.core.party_sync_everyone(position);
-        social::map_outbound(out)
+        social::map_outbound(self.core.party_sync_everyone(position).1)
     }
 
     pub fn party_set_quiet(&self, on: bool) {
@@ -2268,27 +2038,11 @@ impl PolarClient {
 /// Strictly redacts filesystem paths, emails, URL credentials/tokens, and private LAN IPs
 /// from diagnostics text before it crosses to UI / clipboard / share sheets (AGENTS.md rule 10).
 pub(crate) fn redact_diagnostics_text(input: &str, extra_paths: &[String]) -> String {
-    let mut out = input.to_owned();
-    for path in extra_paths {
-        if !path.is_empty() {
-            out = out.replace(path.as_str(), "[redacted-path]");
-        }
-    }
-    let mut result = String::with_capacity(out.len());
-    for (line_idx, line) in out.lines().enumerate() {
-        if line_idx > 0 {
-            result.push('\n');
-        }
-        let mut first_word = true;
-        for word in line.split(' ') {
-            if !first_word {
-                result.push(' ');
-            }
-            first_word = false;
-            result.push_str(&redact_token(word));
-        }
-    }
-    result
+    let out = extra_paths
+        .iter()
+        .filter(|p| !p.is_empty())
+        .fold(input.to_owned(), |acc, p| acc.replace(p.as_str(), "[redacted-path]"));
+    out.lines().map(|l| l.split(' ').map(redact_token).collect::<Vec<_>>().join(" ")).collect::<Vec<_>>().join("\n")
 }
 
 fn redact_token(token: &str) -> String {
@@ -2310,255 +2064,111 @@ fn looks_like_filesystem_path(s: &str) -> bool {
 }
 
 fn looks_like_email(s: &str) -> bool {
-    let Some((local, domain)) = s.split_once('@') else { return false };
-    !local.is_empty() && !local.contains("://") && domain.contains('.') && domain.len() >= 3
+    s.split_once('@').is_some_and(|(local, domain)| {
+        !local.is_empty() && !local.contains("://") && domain.contains('.') && domain.len() >= 3
+    })
 }
 
 fn looks_like_sensitive_url(s: &str) -> bool {
     let lower = s.to_ascii_lowercase();
-    if !(lower.starts_with("http://") || lower.starts_with("https://") || lower.starts_with("stremio://")) {
+    let Some((_, rest)) = lower.split_once("://") else { return false };
+    if !["http://", "https://", "stremio://"].iter().any(|p| lower.starts_with(p)) {
         return false;
     }
-    // Redact any URL carrying credentials, query tokens, or manifest paths.
-    if let Some((_, rest)) = lower.split_once("://") {
-        let authority = rest.split('/').next().unwrap_or("");
-        if authority.contains('@') {
-            return true;
-        }
-    }
-    lower.contains("token=")
-        || lower.contains("api_key=")
-        || lower.contains("apikey=")
-        || lower.contains("key=")
-        || lower.contains("secret=")
-        || lower.contains("manifest.json")
+    rest.split('/').next().unwrap_or("").contains('@')
+        || ["token=", "api_key=", "apikey=", "key=", "secret=", "manifest.json"].iter().any(|k| lower.contains(k))
 }
 
 fn looks_like_private_ip(s: &str) -> bool {
-    let host = s.split(':').next().unwrap_or(s);
-    let mut parts = host.split('.');
-    let (Some(a), Some(b), Some(c), Some(d), None) =
-        (parts.next(), parts.next(), parts.next(), parts.next(), parts.next())
-    else {
-        return false;
-    };
-    let (Ok(a), Ok(b), Ok(_c), Ok(_d)) = (a.parse::<u8>(), b.parse::<u8>(), c.parse::<u8>(), d.parse::<u8>()) else {
-        return false;
-    };
-    a == 10 || (a == 192 && b == 168) || (a == 172 && (16..=31).contains(&b))
+    s.split(':').next().unwrap_or(s).parse::<std::net::Ipv4Addr>().is_ok_and(|ip| ip.is_private())
 }
 
 fn map_anime_item(a: AnimeItem) -> AnimeCard {
-    AnimeCard {
-        id: a.id,
+    let airing_at = a.airing.as_ref().map(|x| x.airing_at);
+    let airing_episode = a.airing.as_ref().and_then(|x| x.episode);
+    let airing_label = a.airing.and_then(|x| x.label);
+    map_struct!(a => AnimeCard {
+        id, name, poster, background, description, year, score, genres, format, status, episodes, duration,
+        season_hint, season_label, mal_id, anilist_id, kitsu_id, mature, poster_fallback;
         kind: a.ty,
-        name: a.name,
         title_english: a.titles.english,
         title_romaji: a.titles.romaji,
         title_native: a.titles.native,
-        poster: a.poster,
-        background: a.background,
-        description: a.description,
-        year: a.year,
-        score: a.score,
-        genres: a.genres,
-        format: a.format,
-        status: a.status,
-        episodes: a.episodes,
-        duration: a.duration,
-        season_hint: a.season_hint,
-        season_label: a.season_label,
-        airing_at: a.airing.as_ref().map(|x| x.airing_at),
-        airing_episode: a.airing.as_ref().and_then(|x| x.episode),
-        airing_label: a.airing.and_then(|x| x.label),
-        mal_id: a.mal_id,
-        anilist_id: a.anilist_id,
-        kitsu_id: a.kitsu_id,
-        mature: a.mature,
-        poster_fallback: a.poster_fallback,
+        airing_at: airing_at,
+        airing_episode: airing_episode,
+        airing_label: airing_label,
         logo: a.logo.or_else(|| a.logos.into_iter().next()),
-    }
+    })
 }
 
 fn map_anime_details(d: AnimeRichDetails) -> AnimeDetailsInfo {
-    AnimeDetailsInfo {
-        anilist_id: d.anilist_id,
-        mal_id: d.mal_id,
-        format: d.format,
-        episodes: d.episodes,
-        duration: d.duration,
-        status: d.status,
-        season: d.season,
-        season_year: d.season_year,
-        source: d.source,
-        average_score: d.average_score,
-        favourites: d.favourites,
-        studios: d.studios,
+    map_struct!(d => AnimeDetailsInfo {
+        anilist_id, mal_id, format, episodes, duration, status, season, season_year, source, average_score,
+        favourites, studios;
         tags: d.tags.into_iter().filter(|t| !t.spoiler).map(|t| t.name).collect(),
-        characters: d
-            .characters
-            .into_iter()
-            .map(|c| AnimeCharacterInfo {
-                id: c.id,
-                name: c.name,
-                image: c.image,
-                role: c.role,
-                voice_ja_name: c.voice_ja.as_ref().map(|v| v.name.clone()),
-                voice_ja_image: c.voice_ja.and_then(|v| v.image),
-                voice_en_name: c.voice_en.as_ref().map(|v| v.name.clone()),
-                voice_en_image: c.voice_en.and_then(|v| v.image),
-            })
-            .collect(),
-    }
+        characters: map_vec(d.characters, |c| map_struct!(c => AnimeCharacterInfo {
+            id, name, image, role;
+            voice_ja_name: c.voice_ja.as_ref().map(|v| v.name.clone()),
+            voice_ja_image: c.voice_ja.and_then(|v| v.image),
+            voice_en_name: c.voice_en.as_ref().map(|v| v.name.clone()),
+            voice_en_image: c.voice_en.and_then(|v| v.image),
+        })),
+    })
 }
 
-fn map_playlist(p: Playlist) -> PlaylistRecord {
-    PlaylistRecord {
-        id: p.id,
-        name: p.name,
-        items: p
-            .items
-            .into_iter()
-            .map(|i| PlaylistEntry { id: i.id, kind: i.ty, name: i.name, poster: i.poster })
-            .collect(),
-        updated_at: p.updated_at,
+map_fns! {
+    map_playlist(p: Playlist) -> PlaylistRecord {
+        id, name, updated_at;
+        items: map_vec(p.items, |i| map_struct!(i => PlaylistEntry { id, name, poster; kind: i.ty }))
     }
-}
-
-fn map_download(d: DownloadItem) -> OfflineDownload {
-    OfflineDownload {
-        id: d.id,
-        meta_id: d.meta_id,
+    map_download(d: DownloadItem) -> OfflineDownload {
+        id, meta_id, name, poster, background, season, episode, episode_title, quality, url, file, received, total,
+        error, added_at;
         kind: d.ty,
-        name: d.name,
-        poster: d.poster,
-        background: d.background,
-        season: d.season,
-        episode: d.episode,
-        episode_title: d.episode_title,
-        quality: d.quality,
-        url: d.url,
-        file: d.file,
-        received: d.received,
-        total: d.total,
-        state: match d.state {
-            DownloadState::Downloading => OfflineDownloadState::Downloading,
-            DownloadState::Paused => OfflineDownloadState::Paused,
-            DownloadState::Done => OfflineDownloadState::Done,
-            DownloadState::Failed => OfflineDownloadState::Failed,
-        },
-        error: d.error,
-        added_at: d.added_at,
+        state: map_enum!(d.state, DownloadState => OfflineDownloadState { Downloading, Paused, Done, Failed })
     }
-}
-
-fn map_downloads_storage(s: DownloadsStorageInfo) -> DownloadsStorageSummary {
-    DownloadsStorageSummary {
-        dir: s.dir,
-        used_bytes: s.used_bytes,
-        completed_count: s.completed_count,
-        active_count: s.active_count,
+    map_downloads_storage(s: DownloadsStorageInfo) -> DownloadsStorageSummary {
+        dir, used_bytes, completed_count, active_count
     }
-}
-
-fn map_calendar_entry(e: CalendarEpisode) -> CalendarEntryInfo {
-    CalendarEntryInfo {
-        air_date: e.air_date,
-        day_offset: e.day_offset,
-        show_id: e.show_id,
-        show_name: e.show_name,
-        show_poster: e.show_poster,
-        show_background: e.show_background,
-        video_id: e.video_id,
-        season: e.season,
-        episode: e.episode,
-        episode_title: e.episode_title,
-        thumbnail: e.thumbnail,
+    map_calendar_entry(e: CalendarEpisode) -> CalendarEntryInfo {
+        air_date, day_offset, show_id, show_name, show_poster, show_background, video_id, season, episode,
+        episode_title, thumbnail
+    }
+    map_account_status(s: AccountStatus) -> AccountStatusInfo {
+        configured, signed_in, email, user_id, active_profile_id, active_space, has_unopened_secrets,
+        last_synced_at_ms, settings_problem;
+        profiles: map_vec(s.profiles, map_profile),
+        secrets_mode: map_enum!(s.secrets_state, SecretsSyncState => SecretsSyncMode { Plain, Sealed, Locked })
+    }
+    map_sync_summary(s: polar_account::SyncSummary) -> AccountSyncResult {
+        pulled_library, pulled_progress, pulled_links, pushed_library, pushed_progress, pushed_links,
+        settings_changed, secrets_locked, hydrated_titles, warnings
+    }
+    map_play_target(t: playback::PlayTarget) -> PlayTargetInfo {
+        video_id, season, episode, episode_title, resume_at, label;
+        kind: map_enum!(t.kind, AppUpNextKind => UpNextKind { Start, Resume, Next })
     }
 }
 
 fn map_profile(p: Profile) -> AccountProfile {
-    let has_pin = p.lock.as_ref().and_then(|l| l.pin_hash.as_ref()).is_some();
-    let viewing_limit = p.lock.as_ref().and_then(|l| l.viewing_limit);
-    let hide_unrated = p.lock.as_ref().is_some_and(|l| l.hide_unrated);
-    AccountProfile {
-        id: p.id,
-        name: p.name,
-        avatar: p.avatar,
-        position: p.position,
-        has_pin,
-        viewing_limit,
-        hide_unrated,
-    }
-}
-
-fn map_account_status(s: AccountStatus) -> AccountStatusInfo {
-    AccountStatusInfo {
-        configured: s.configured,
-        signed_in: s.signed_in,
-        email: s.email,
-        user_id: s.user_id,
-        profiles: s.profiles.into_iter().map(map_profile).collect(),
-        active_profile_id: s.active_profile_id,
-        active_space: s.active_space,
-        secrets_mode: match s.secrets_state {
-            SecretsSyncState::Plain => SecretsSyncMode::Plain,
-            SecretsSyncState::Sealed => SecretsSyncMode::Sealed,
-            SecretsSyncState::Locked => SecretsSyncMode::Locked,
-        },
-        has_unopened_secrets: s.has_unopened_secrets,
-        last_synced_at_ms: s.last_synced_at_ms,
-        settings_problem: s.settings_problem,
-    }
-}
-
-fn map_sync_summary(s: polar_account::SyncSummary) -> AccountSyncResult {
-    AccountSyncResult {
-        pulled_library: s.pulled_library,
-        pulled_progress: s.pulled_progress,
-        pulled_links: s.pulled_links,
-        pushed_library: s.pushed_library,
-        pushed_progress: s.pushed_progress,
-        pushed_links: s.pushed_links,
-        settings_changed: s.settings_changed,
-        secrets_locked: s.secrets_locked,
-        hydrated_titles: s.hydrated_titles,
-        warnings: s.warnings,
-    }
-}
-
-fn map_play_target(t: playback::PlayTarget) -> PlayTargetInfo {
-    PlayTargetInfo {
-        video_id: t.video_id,
-        season: t.season,
-        episode: t.episode,
-        episode_title: t.episode_title,
-        resume_at: t.resume_at,
-        kind: match t.kind {
-            AppUpNextKind::Start => UpNextKind::Start,
-            AppUpNextKind::Resume => UpNextKind::Resume,
-            AppUpNextKind::Next => UpNextKind::Next,
-        },
-        label: t.label,
-    }
+    let lock = p.lock.as_ref();
+    map_struct!(p => AccountProfile {
+        id, name, avatar, position;
+        has_pin: lock.and_then(|l| l.pin_hash.as_ref()).is_some(),
+        viewing_limit: lock.and_then(|l| l.viewing_limit),
+        hide_unrated: lock.is_some_and(|l| l.hide_unrated),
+    })
 }
 
 fn map_addon(a: polar_app::store::InstalledAddon) -> InstalledAddonInfo {
-    let serves = |wanted: &str| {
-        a.manifest.resources.iter().any(|r| match r {
-            polar_addon::ManifestResource::Name(n) => n == wanted,
-            polar_addon::ManifestResource::Full { name, .. } => name == wanted,
-        })
-    };
-    InstalledAddonInfo {
-        manifest_url: a.manifest_url,
-        id: a.manifest.id,
-        name: a.manifest.name,
-        version: a.manifest.version,
-        description: a.manifest.description,
-        disabled: a.disabled,
-        serves_streams: serves("stream"),
-        serves_subtitles: serves("subtitles"),
-        catalog_count: a.manifest.catalogs.len() as u32,
-    }
+    let (serves_streams, serves_subtitles, catalog_count) = (
+        crate::serves_resource(&a.manifest, "stream"),
+        crate::serves_resource(&a.manifest, "subtitles"),
+        a.manifest.catalogs.len() as u32,
+    );
+    map_struct!(a.manifest => InstalledAddonInfo {
+        id, name, version, description;
+        manifest_url: a.manifest_url, disabled: a.disabled,
+        serves_streams: serves_streams, serves_subtitles: serves_subtitles, catalog_count: catalog_count,
+    })
 }

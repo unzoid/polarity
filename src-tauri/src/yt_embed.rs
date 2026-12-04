@@ -93,37 +93,9 @@ fn valid_lang(lang: &str) -> bool {
 }
 
 fn parse_query(query: &str) -> HashMap<String, String> {
-    let mut map = HashMap::new();
-    for pair in query.split('&') {
-        if let Some((k, v)) = pair.split_once('=') {
-            map.insert(pct_decode(k), pct_decode(v));
-        }
-    }
-    map
-}
-
-fn pct_decode(s: &str) -> String {
-    let bytes = s.as_bytes();
-    let mut out = Vec::with_capacity(bytes.len());
-    let mut i = 0;
-    while i < bytes.len() {
-        if bytes[i] == b'%' && i + 2 < bytes.len() {
-            if let Ok(hex) = std::str::from_utf8(&bytes[i + 1..i + 3]) {
-                if let Ok(val) = u8::from_str_radix(hex, 16) {
-                    out.push(val);
-                    i += 3;
-                    continue;
-                }
-            }
-        } else if bytes[i] == b'+' {
-            out.push(b' ');
-            i += 1;
-            continue;
-        }
-        out.push(bytes[i]);
-        i += 1;
-    }
-    String::from_utf8_lossy(&out).into_owned()
+    reqwest::Url::parse(&format!("http://x/?{query}"))
+        .map(|u| u.query_pairs().into_owned().collect())
+        .unwrap_or_default()
 }
 
 fn build_html(video_id: &str, params: &HashMap<String, String>, origin: &str) -> String {
@@ -183,21 +155,21 @@ mod tests {
         assert!(base.starts_with("http://127.0.0.1:"));
         let addr = base.strip_prefix("http://").unwrap();
 
-        let mut s = TcpStream::connect(addr).await.unwrap();
-        s.write_all(b"GET /yt?v=TestVid0001&enablejsapi=1&autoplay=0 HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n")
-            .await
-            .unwrap();
-        let mut out = String::new();
-        s.read_to_string(&mut out).await.unwrap();
+        async fn get(addr: &str, req: &[u8]) -> String {
+            let mut s = TcpStream::connect(addr).await.unwrap();
+            s.write_all(req).await.unwrap();
+            let mut out = String::new();
+            s.read_to_string(&mut out).await.unwrap();
+            out
+        }
+        let out =
+            get(addr, b"GET /yt?v=TestVid0001&enablejsapi=1&autoplay=0 HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n").await;
         assert!(out.starts_with("HTTP/1.1 200 OK"));
         assert!(out.contains("Referrer-Policy: strict-origin-when-cross-origin"));
         assert!(out.contains("https://www.youtube-nocookie.com/embed/TestVid0001?"));
         assert!(out.contains(&format!("origin={base}")));
 
-        let mut bad = TcpStream::connect(addr).await.unwrap();
-        bad.write_all(b"GET /yt?v=bad<script> HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n").await.unwrap();
-        let mut out_bad = String::new();
-        bad.read_to_string(&mut out_bad).await.unwrap();
+        let out_bad = get(addr, b"GET /yt?v=bad<script> HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n").await;
         assert!(out_bad.starts_with("HTTP/1.1 400 Bad Request"));
     }
 }

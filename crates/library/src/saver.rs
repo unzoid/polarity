@@ -159,92 +159,69 @@ mod tests {
 
     fn counting(delay: Duration) -> (Saver, Arc<AtomicUsize>) {
         let writes = Arc::new(AtomicUsize::new(0));
-        let counter = writes.clone();
+        let c = writes.clone();
         let saver = Saver::spawn(delay, move || {
-            counter.fetch_add(1, Ordering::SeqCst);
+            c.fetch_add(1, Ordering::SeqCst);
             Ok(())
         });
         (saver, writes)
     }
 
+    fn wait_written(writes: &AtomicUsize) {
+        let until = Instant::now() + Duration::from_secs(5);
+        while writes.load(Ordering::SeqCst) == 0 && Instant::now() < until {
+            thread::sleep(Duration::from_millis(5));
+        }
+        assert_eq!(writes.load(Ordering::SeqCst), 1);
+    }
+
     #[test]
-    fn many_marks_within_the_delay_are_one_write() {
+    fn coalescing_delays_flushing_reentry_errors_and_atomic_write() {
         let (saver, writes) = counting(Duration::from_millis(200));
         for _ in 0..50 {
             saver.mark();
         }
         saver.flush();
         assert_eq!(writes.load(Ordering::SeqCst), 1);
-    }
 
-    #[test]
-    fn a_mark_is_written_after_the_delay_without_a_flush() {
         let (saver, writes) = counting(Duration::from_millis(10));
+        saver.flush();
+        assert_eq!(writes.load(Ordering::SeqCst), 0);
         saver.mark();
-        let until = Instant::now() + Duration::from_secs(5);
-        while writes.load(Ordering::SeqCst) == 0 && Instant::now() < until {
-            thread::sleep(Duration::from_millis(5));
-        }
-        assert_eq!(writes.load(Ordering::SeqCst), 1);
-    }
+        wait_written(&writes);
 
-    #[test]
-    fn flush_does_not_wait_out_the_delay() {
         let (saver, writes) = counting(Duration::from_secs(60));
         saver.mark();
         let start = Instant::now();
         saver.flush();
-        assert!(start.elapsed() < Duration::from_secs(5));
-        assert_eq!(writes.load(Ordering::SeqCst), 1);
-    }
+        assert!(start.elapsed() < Duration::from_secs(5) && writes.load(Ordering::SeqCst) == 1);
 
-    #[test]
-    fn mark_now_is_written_without_waiting_out_the_delay() {
         let (saver, writes) = counting(Duration::from_secs(60));
         saver.mark_now();
-        let until = Instant::now() + Duration::from_secs(5);
-        while writes.load(Ordering::SeqCst) == 0 && Instant::now() < until {
-            thread::sleep(Duration::from_millis(5));
-        }
-        assert_eq!(writes.load(Ordering::SeqCst), 1);
-    }
+        wait_written(&writes);
 
-    #[test]
-    fn flush_with_nothing_pending_returns_and_writes_nothing() {
-        let (saver, writes) = counting(Duration::from_millis(10));
-        saver.flush();
-        assert_eq!(writes.load(Ordering::SeqCst), 0);
-    }
-
-    #[test]
-    fn a_mark_during_a_write_gets_its_own_write() {
+        // A mark during a write triggers a second write.
         let gate = Arc::new((Mutex::new(false), Condvar::new()));
         let writes = Arc::new(AtomicUsize::new(0));
         let (g, w) = (gate.clone(), writes.clone());
         let saver = Saver::spawn(Duration::ZERO, move || {
             if w.fetch_add(1, Ordering::SeqCst) == 0 {
-                // Hold the first write until the test has marked again.
-                let (open, cv) = &*g;
-                let mut open = open.lock().unwrap();
+                let mut open = g.0.lock().unwrap();
                 while !*open {
-                    open = cv.wait(open).unwrap();
+                    open = g.1.wait(open).unwrap();
                 }
             }
             Ok(())
         });
         saver.mark();
-        while writes.load(Ordering::SeqCst) == 0 {
-            thread::sleep(Duration::from_millis(1));
-        }
+        wait_written(&writes);
         saver.mark();
         *gate.0.lock().unwrap() = true;
         gate.1.notify_all();
         saver.flush();
         assert_eq!(writes.load(Ordering::SeqCst), 2);
-    }
 
-    #[test]
-    fn an_error_stays_until_a_write_succeeds() {
+        // Error persists until next successful write.
         let fail = Arc::new(Mutex::new(true));
         let f = fail.clone();
         let saver =
@@ -256,10 +233,8 @@ mod tests {
         saver.mark();
         saver.flush();
         assert_eq!(saver.error(), None);
-    }
 
-    #[test]
-    fn write_atomic_replaces_the_file_and_leaves_no_temp() {
+        // Atomic write replaces file and leaves no temp.
         let dir = std::env::temp_dir().join(format!("polar-saver-{}", std::process::id()));
         let path = dir.join("data.json");
         write_atomic(&path, b"one").unwrap();

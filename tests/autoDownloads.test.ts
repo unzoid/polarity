@@ -1,15 +1,6 @@
 import { beforeEach, describe, expect, test } from "bun:test";
-import {
-  autoDownloadsNow,
-  autoHold,
-  MIN_FREE_BYTES,
-  episodeClosed,
-  episodeWatched,
-  nextEpisodes,
-  resetAutoDownloads,
-  type AutoDeps,
-  type AutoSettings,
-} from "../src/lib/library/autoDownloads";
+import { settle } from "./helpers/stubs";
+import { autoDownloadsNow, autoHold, MIN_FREE_BYTES, episodeClosed, episodeWatched, nextEpisodes, resetAutoDownloads, type AutoDeps, type AutoSettings } from "../src/lib/library/autoDownloads";
 import type { Batch } from "../src/lib/library/batchDownloads";
 import type { MetaPreview, Video } from "../src/lib/types";
 
@@ -19,10 +10,8 @@ const videos = [ep(1, 1), ep(1, 2), ep(0, 1), ep(1, 3), ep(2, 1), ep(2, 2, "2999
 const code = (v: Video) => `${v.season}x${v.episode}`;
 
 function fake(settings: AutoSettings, downloaded = ["tt0000001:1:1"]) {
-  const runs: string[][] = [];
-  const removed: string[] = [];
-  let finish: (() => void) | undefined;
-  let hold = false;
+  const runs: string[][] = [], removed: string[] = [];
+  let finish: (() => void) | undefined, hold = false;
   const deps: AutoDeps = {
     settings: () => settings,
     downloaded: async (id) => downloaded.includes(id),
@@ -39,66 +28,46 @@ function fake(settings: AutoSettings, downloaded = ["tt0000001:1:1"]) {
 
 beforeEach(() => resetAutoDownloads());
 
-describe("keep the next episodes downloaded", () => {
-  test("the next released episodes, specials aside, across seasons", () => {
+describe("autoDownloads", () => {
+  test("nextEpisodes, autoHold, queueing, no-op guards, and watched removal", async () => {
     expect(nextEpisodes(videos, "tt0000001:1:2", 2).map(code)).toEqual(["1x3", "2x1"]);
     expect(nextEpisodes(videos, "tt0000001:1:3", 5).map(code)).toEqual(["2x1"]);
-    expect(nextEpisodes(videos, "tt0000001:0:1", 2)).toEqual([]);
-    expect(nextEpisodes(videos, "tt0000001:1:1", 0)).toEqual([]);
-  });
+    expect([nextEpisodes(videos, "tt0000001:0:1", 2), nextEpisodes(videos, "tt0000001:1:1", 0)]).toEqual([[], []]);
+    expect(autoHold(true, null)).toMatchObject({ kind: "wait" });
+    expect(autoHold(false, MIN_FREE_BYTES - 1)).toMatchObject({ kind: "stop" });
+    expect([autoHold(false, MIN_FREE_BYTES * 10), autoHold(false, null)]).toEqual([null, null]);
 
-  test("finishing a downloaded episode queues the next ones and shows them", async () => {
-    const f = fake({ keep: 2, removeWatched: false });
-    await episodeWatched(show, videos, "tt0000001:1:1", f.deps);
-    expect(f.runs).toEqual([["auto:tt0000001", "1x2", "1x3"]]);
-    expect([...autoDownloadsNow().ids]).toEqual(["tt0000001:1:2", "tt0000001:1:3"]);
-    expect(autoDownloadsNow().runs).toEqual([]);
-  });
+    const f1 = fake({ keep: 2, removeWatched: false });
+    await episodeWatched(show, videos, "tt0000001:1:1", f1.deps);
+    expect([f1.runs, [...autoDownloadsNow().ids], autoDownloadsNow().runs]).toEqual([[["auto:tt0000001", "1x2", "1x3"]], ["tt0000001:1:2", "tt0000001:1:3"], []]);
 
-  test("nothing happens for an episode that isn't downloaded, a movie, or with the setting off", async () => {
-    const f = fake({ keep: 3, removeWatched: true }, []);
-    await episodeWatched(show, videos, "tt0000001:1:1", f.deps);
-    await episodeWatched({ ...show, type: "movie" }, videos, "tt0000001:1:1", f.deps);
+    const f2 = fake({ keep: 3, removeWatched: true }, []);
+    await episodeWatched(show, videos, "tt0000001:1:1", f2.deps);
+    await episodeWatched({ ...show, type: "movie" }, videos, "tt0000001:1:1", f2.deps);
     const off = fake({ keep: 0, removeWatched: false });
     await episodeWatched(show, videos, "tt0000001:1:1", off.deps);
-    await episodeClosed("tt0000001:1:1", f.deps);
-    expect([...f.runs, ...off.runs]).toEqual([]);
-    expect(f.removed).toEqual([]);
+    await episodeClosed("tt0000001:1:1", f2.deps);
+    expect([...f2.runs, ...off.runs, ...f2.removed]).toEqual([]);
+
+    const rm = fake({ keep: 0, removeWatched: true });
+    await episodeWatched(show, videos, "tt0000001:1:1", rm.deps);
+    expect(rm.removed).toEqual([]);
+    await episodeClosed("tt0000001:1:1", rm.deps);
+    await episodeClosed("tt0000001:1:1", rm.deps);
+    expect(rm.removed).toEqual(["tt0000001:1:1"]);
   });
 
-  test("a second finished episode while a run is going is queued after it, the newest list only", async () => {
+  test("coalesces queued runs while a run is active, keeping only the newest list", async () => {
     const f = fake({ keep: 1, removeWatched: false }, ["tt0000001:1:1", "tt0000001:1:2", "tt0000001:1:3"]);
     f.holdRuns();
     const first = episodeWatched(show, videos, "tt0000001:1:1", f.deps);
-    await Promise.resolve();
-    await Promise.resolve();
+    await Promise.resolve(); await Promise.resolve();
     expect(autoDownloadsNow().runs.map((r) => r.videos.map(code))).toEqual([["1x2"]]);
     await episodeWatched(show, videos, "tt0000001:1:2", f.deps);
     await episodeWatched(show, videos, "tt0000001:1:3", f.deps);
     expect(f.runs).toHaveLength(1);
-    f.finish();
-    await new Promise((r) => setTimeout(r, 0));
-    f.finish();
+    f.finish(); await settle(); f.finish();
     await first;
-    expect(f.runs).toEqual([
-      ["auto:tt0000001", "1x2"],
-      ["auto:tt0000001", "2x1"],
-    ]);
-  });
-
-  test("with removal on, the watched episode goes once the player closes it", async () => {
-    const f = fake({ keep: 0, removeWatched: true });
-    await episodeWatched(show, videos, "tt0000001:1:1", f.deps);
-    expect(f.removed).toEqual([]);
-    await episodeClosed("tt0000001:1:1", f.deps);
-    await episodeClosed("tt0000001:1:1", f.deps);
-    expect(f.removed).toEqual(["tt0000001:1:1"]);
-  });
-
-  test("waits on mobile data, stops when space runs low", () => {
-    expect(autoHold(true, null)).toMatchObject({ kind: "wait" });
-    expect(autoHold(false, MIN_FREE_BYTES - 1)).toMatchObject({ kind: "stop" });
-    expect(autoHold(false, MIN_FREE_BYTES * 10)).toBeNull();
-    expect(autoHold(false, null)).toBeNull();
+    expect(f.runs).toEqual([["auto:tt0000001", "1x2"], ["auto:tt0000001", "2x1"]]);
   });
 });

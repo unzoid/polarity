@@ -61,10 +61,8 @@ pub struct Lock {
 impl Lock {
     pub fn candidate_passphrases(&self) -> Vec<&str> {
         let mut out = Vec::new();
-        if let Some(p) = self.passphrase.as_deref().filter(|s| !s.is_empty()) {
-            out.push(p);
-        }
-        if let Some(p) = self.previous.as_deref().filter(|s| !s.is_empty()) {
+        for p in [self.passphrase.as_deref(), self.previous.as_deref()].into_iter().flatten().filter(|s| !s.is_empty())
+        {
             if !out.contains(&p) {
                 out.push(p);
             }
@@ -86,12 +84,10 @@ pub struct SealingDecision {
 
 /// Mirrors `sealing(lock, remote)` in `src/lib/account/settingsDoc.ts`.
 pub fn sealing(lock: &Lock, remote: Option<&Map<String, Value>>) -> SealingDecision {
-    let Some(pass) = lock.passphrase.as_deref().filter(|s| !s.is_empty()) else {
+    let Some(pass) = lock.passphrase.as_deref().filter(|s| !s.is_empty() && lock.pending != Some(LockPending::Remove))
+    else {
         return SealingDecision { seal: None, forget: false };
     };
-    if lock.pending == Some(LockPending::Remove) {
-        return SealingDecision { seal: None, forget: false };
-    }
     let remote_sealed = remote.and_then(|r| r.get("sealed")).is_some_and(Value::is_string);
     if lock.pending == Some(LockPending::Set) || remote_sealed {
         SealingDecision { seal: Some(pass.to_owned()), forget: false }
@@ -108,13 +104,9 @@ pub fn stable_json(v: &Value) -> String {
 fn canonicalize(v: &Value) -> Value {
     match v {
         Value::Object(map) => {
-            let mut entries: Vec<(&String, &Value)> = map.iter().collect();
-            entries.sort_by_key(|(a, _)| *a);
-            let mut out = Map::with_capacity(entries.len());
-            for (k, val) in entries {
-                out.insert(k.clone(), canonicalize(val));
-            }
-            Value::Object(out)
+            let mut entries: Vec<_> = map.iter().collect();
+            entries.sort_by_key(|(k, _)| *k);
+            Value::Object(entries.into_iter().map(|(k, val)| (k.clone(), canonicalize(val))).collect())
         }
         Value::Array(items) => Value::Array(items.iter().map(canonicalize).collect()),
         other => other.clone(),
@@ -135,13 +127,11 @@ pub fn changed_from(
     defaults: &BTreeMap<String, Value>,
     keep: impl Fn(&str) -> bool,
 ) -> BTreeMap<String, Value> {
-    let mut out = BTreeMap::new();
-    for (k, v) in values {
-        if keep(k) && !same_opt_value(Some(v), defaults.get(k)) {
-            out.insert(k.clone(), v.clone());
-        }
-    }
-    out
+    values
+        .iter()
+        .filter(|(k, v)| keep(k) && !same_opt_value(Some(v), defaults.get(*k)))
+        .map(|(k, v)| (k.clone(), v.clone()))
+        .collect()
 }
 
 /// Every key in `defaults` (filtered by `keep`) taken from `changed` when present, else its default.
@@ -150,14 +140,11 @@ pub fn with_defaults(
     defaults: &BTreeMap<String, Value>,
     keep: impl Fn(&str) -> bool,
 ) -> BTreeMap<String, Value> {
-    let mut out = BTreeMap::new();
-    for (k, default_val) in defaults {
-        if keep(k) {
-            let val = changed.get(k).unwrap_or(default_val).clone();
-            out.insert(k.clone(), val);
-        }
-    }
-    out
+    defaults
+        .iter()
+        .filter(|(k, _)| keep(k))
+        .map(|(k, def)| (k.clone(), changed.get(k).unwrap_or(def).clone()))
+        .collect()
 }
 
 /// Encodes `doc` into the JSON object stored in `profile_settings.data`.
@@ -186,68 +173,49 @@ pub fn from_wire(v: &Map<String, Value>, passphrases: &[&str]) -> Doc {
 }
 
 pub fn from_wire_with_rounds(v: &Map<String, Value>, passphrases: &[&str], rounds: u32) -> Doc {
-    let mut settings = BTreeMap::new();
-    if let Some(obj) = v.get("settings").and_then(Value::as_object) {
-        for (k, val) in obj {
-            if is_synced_setting(k) {
-                settings.insert(k.clone(), val.clone());
-            }
-        }
+    fn parse_opt_obj<T>(
+        v: &Map<String, Value>,
+        key: &str,
+        f: impl Fn(&str, &Value) -> Option<T>,
+    ) -> BTreeMap<String, T> {
+        v.get(key)
+            .and_then(Value::as_object)
+            .map(|obj| obj.iter().filter_map(|(k, val)| f(k, val).map(|x| (k.clone(), x))).collect())
+            .unwrap_or_default()
     }
-
-    let mut keybinds = BTreeMap::new();
-    if let Some(obj) = v.get("keybinds").and_then(Value::as_object) {
-        for (k, val) in obj {
-            if let Some(arr) = val.as_array() {
-                let list: Vec<String> = arr.iter().filter_map(|x| x.as_str().map(str::to_owned)).collect();
-                keybinds.insert(k.clone(), list);
-            }
-        }
-    }
-
-    let mut prefs = BTreeMap::new();
-    if let Some(obj) = v.get("prefs").and_then(Value::as_object) {
-        for (k, val) in obj {
-            prefs.insert(k.clone(), val.clone());
-        }
-    }
-
-    let mut doc = Doc { settings, keybinds, prefs, secrets: None, unopened: None };
-
+    let mut doc = Doc {
+        settings: parse_opt_obj(v, "settings", |k, val| is_synced_setting(k).then(|| val.clone())),
+        keybinds: parse_opt_obj(v, "keybinds", |_, val| {
+            Some(val.as_array()?.iter().filter_map(|x| x.as_str().map(str::to_owned)).collect())
+        }),
+        prefs: parse_opt_obj(v, "prefs", |_, val| Some(val.clone())),
+        ..Doc::default()
+    };
     if let Some(sealed) = v.get("sealed").and_then(Value::as_str) {
-        for pass in passphrases {
-            if let Some(opened) = secrets::open_with_rounds(pass, sealed, rounds) {
-                doc.secrets = Some(opened);
-                break;
-            }
-        }
+        doc.secrets = passphrases.iter().find_map(|p| secrets::open_with_rounds(p, sealed, rounds));
         if doc.secrets.is_none() {
             doc.unopened = Some(sealed.to_owned());
         }
     } else if let Some(sec_obj) = v.get("secrets").and_then(Value::as_object) {
         doc.secrets = Some(read_secrets(sec_obj));
     }
-
     doc
 }
 
 /// Parses a plain `secrets` JSON object leniently (strings only, add-ons deduplicated and sorted).
 pub fn read_secrets(v: &Map<String, Value>) -> Secrets {
-    let mut keys = BTreeMap::new();
-    if let Some(obj) = v.get("keys").and_then(Value::as_object) {
-        for (k, val) in obj {
-            if let Some(s) = val.as_str() {
-                keys.insert(k.clone(), s.to_owned());
-            }
-        }
-    }
-    let mut addons: Vec<String> = v
+    let keys = v
+        .get("keys")
+        .and_then(Value::as_object)
+        .map(|obj| obj.iter().filter_map(|(k, val)| val.as_str().map(|s| (k.clone(), s.to_owned()))).collect())
+        .unwrap_or_default();
+    let addons = v
         .get("addons")
         .and_then(Value::as_array)
-        .map(|arr| arr.iter().filter_map(|x| x.as_str().map(str::to_owned)).collect())
+        .map(|arr| {
+            arr.iter().filter_map(|x| x.as_str().map(str::to_owned)).collect::<BTreeSet<_>>().into_iter().collect()
+        })
         .unwrap_or_default();
-    addons.sort();
-    addons.dedup();
     Secrets { keys, addons }
 }
 
@@ -265,29 +233,27 @@ pub fn same_doc(a: &Doc, b: &Doc) -> bool {
 ///
 /// Mirrors `mergeDocs(base, local, remote)` in `src/lib/account/settingsDoc.ts`.
 pub fn merge_docs(base: &Doc, local: &Doc, remote: &Doc) -> Doc {
-    let settings = merge_value_maps(&base.settings, &local.settings, &remote.settings);
-    let keybinds = merge_keybind_maps(&base.keybinds, &local.keybinds, &remote.keybinds);
-    let prefs = merge_value_maps(&base.prefs, &local.prefs, &remote.prefs);
-
     let (secrets, unopened) = if let Some(unopened) = &remote.unopened {
         (local.secrets.clone(), Some(unopened.clone()))
     } else if let (Some(loc_sec), Some(rem_sec)) = (&local.secrets, &remote.secrets) {
         let empty = Secrets::default();
         let was = base.secrets.as_ref().unwrap_or(&empty);
-        let keys = merge_string_maps(&was.keys, &loc_sec.keys, &rem_sec.keys);
-        let added: Vec<&String> = loc_sec.addons.iter().filter(|a| !was.addons.contains(a)).collect();
+        let keys = merge_maps(&was.keys, &loc_sec.keys, &rem_sec.keys, |a, b| a == b);
+        let added = loc_sec.addons.iter().filter(|a| !was.addons.contains(a)).cloned();
         let removed: BTreeSet<&String> = was.addons.iter().filter(|a| !loc_sec.addons.contains(a)).collect();
-        let mut merged_set: BTreeSet<String> = rem_sec.addons.iter().cloned().collect();
-        for a in added {
-            merged_set.insert(a.clone());
-        }
-        let addons: Vec<String> = merged_set.into_iter().filter(|a| !removed.contains(a)).collect();
+        let merged_set: BTreeSet<String> = rem_sec.addons.iter().cloned().chain(added).collect();
+        let addons = merged_set.into_iter().filter(|a| !removed.contains(a)).collect();
         (Some(Secrets { keys, addons }), None)
     } else {
         (local.secrets.clone().or_else(|| remote.secrets.clone()), None)
     };
-
-    Doc { settings, keybinds, prefs, secrets, unopened }
+    Doc {
+        settings: merge_maps(&base.settings, &local.settings, &remote.settings, same_opt_value),
+        keybinds: merge_maps(&base.keybinds, &local.keybinds, &remote.keybinds, |a, b| a == b),
+        prefs: merge_maps(&base.prefs, &local.prefs, &remote.prefs, same_opt_value),
+        secrets,
+        unopened,
+    }
 }
 
 /// First sync round on a device: remote settings win, while local add-ons and keys absent on the
@@ -305,13 +271,18 @@ pub fn opened_doc(base: &Doc, local: &Doc, remote: &Doc) -> Doc {
         for (k, v) in &loc_sec.keys {
             merged_sec.keys.entry(k.clone()).or_insert_with(|| v.clone());
         }
-        let mut set: BTreeSet<String> = merged_sec.addons.iter().cloned().collect();
-        for a in &loc_sec.addons {
-            set.insert(a.clone());
-        }
+        let set: BTreeSet<String> = merged_sec.addons.iter().chain(&loc_sec.addons).cloned().collect();
         merged_sec.addons = set.into_iter().collect();
     }
     doc
+}
+
+fn keep_unknown<T: Clone>(out: &mut BTreeMap<String, T>, saved: &BTreeMap<String, T>, knows: impl Fn(&str) -> bool) {
+    for (k, v) in saved {
+        if !knows(k) && !out.contains_key(k) {
+            out.insert(k.clone(), v.clone());
+        }
+    }
 }
 
 /// Preserves unknown keys from `saved` (from newer Polarity versions) so older versions don't drop them.
@@ -324,85 +295,26 @@ pub fn with_unknown(
 ) -> Doc {
     let Some(saved) = saved else { return doc.clone() };
     let mut out = doc.clone();
-    for (k, v) in &saved.settings {
-        if !knows_setting(k) && !out.settings.contains_key(k) {
-            out.settings.insert(k.clone(), v.clone());
-        }
-    }
-    for (k, v) in &saved.keybinds {
-        if !knows_keybind(k) && !out.keybinds.contains_key(k) {
-            out.keybinds.insert(k.clone(), v.clone());
-        }
-    }
-    for (k, v) in &saved.prefs {
-        if !knows_pref(k) && !out.prefs.contains_key(k) {
-            out.prefs.insert(k.clone(), v.clone());
-        }
-    }
+    keep_unknown(&mut out.settings, &saved.settings, knows_setting);
+    keep_unknown(&mut out.keybinds, &saved.keybinds, knows_keybind);
+    keep_unknown(&mut out.prefs, &saved.prefs, knows_pref);
     out
 }
 
-fn merge_value_maps(
-    base: &BTreeMap<String, Value>,
-    local: &BTreeMap<String, Value>,
-    remote: &BTreeMap<String, Value>,
-) -> BTreeMap<String, Value> {
-    let mut all_keys: BTreeSet<&String> = BTreeSet::new();
-    all_keys.extend(base.keys());
-    all_keys.extend(local.keys());
-    all_keys.extend(remote.keys());
-
-    let mut out = BTreeMap::new();
-    for k in all_keys {
-        let mine = !same_opt_value(local.get(k), base.get(k));
-        let chosen = if mine { local.get(k) } else { remote.get(k) };
-        if let Some(v) = chosen {
-            out.insert(k.clone(), v.clone());
-        }
-    }
-    out
-}
-
-fn merge_keybind_maps(
-    base: &BTreeMap<String, Vec<String>>,
-    local: &BTreeMap<String, Vec<String>>,
-    remote: &BTreeMap<String, Vec<String>>,
-) -> BTreeMap<String, Vec<String>> {
-    let mut all_keys: BTreeSet<&String> = BTreeSet::new();
-    all_keys.extend(base.keys());
-    all_keys.extend(local.keys());
-    all_keys.extend(remote.keys());
-
-    let mut out = BTreeMap::new();
-    for k in all_keys {
-        let mine = local.get(k) != base.get(k);
-        let chosen = if mine { local.get(k) } else { remote.get(k) };
-        if let Some(v) = chosen {
-            out.insert(k.clone(), v.clone());
-        }
-    }
-    out
-}
-
-fn merge_string_maps(
-    base: &BTreeMap<String, String>,
-    local: &BTreeMap<String, String>,
-    remote: &BTreeMap<String, String>,
-) -> BTreeMap<String, String> {
-    let mut all_keys: BTreeSet<&String> = BTreeSet::new();
-    all_keys.extend(base.keys());
-    all_keys.extend(local.keys());
-    all_keys.extend(remote.keys());
-
-    let mut out = BTreeMap::new();
-    for k in all_keys {
-        let mine = local.get(k) != base.get(k);
-        let chosen = if mine { local.get(k) } else { remote.get(k) };
-        if let Some(v) = chosen {
-            out.insert(k.clone(), v.clone());
-        }
-    }
-    out
+fn merge_maps<T: Clone>(
+    base: &BTreeMap<String, T>,
+    local: &BTreeMap<String, T>,
+    remote: &BTreeMap<String, T>,
+    same: impl Fn(Option<&T>, Option<&T>) -> bool,
+) -> BTreeMap<String, T> {
+    let all_keys: BTreeSet<&String> = base.keys().chain(local.keys()).chain(remote.keys()).collect();
+    all_keys
+        .into_iter()
+        .filter_map(|k| {
+            let chosen = if !same(local.get(k), base.get(k)) { local.get(k) } else { remote.get(k) };
+            chosen.map(|v| (k.clone(), v.clone()))
+        })
+        .collect()
 }
 
 #[cfg(test)]
@@ -430,31 +342,19 @@ mod tests {
 
     #[test]
     fn only_changed_synced_keys_go_in() {
-        let defaults = map_of(json!({
-            "autoplayNext": true,
-            "seekStep": 10,
-            "subtitleStyle": { "size": 1, "color": "#FFFFFF" },
-            "tmdbKey": null,
-            "metadataSource": "cinemeta"
-        }));
-        let now = map_of(json!({
-            "autoplayNext": true,
-            "seekStep": 30,
-            "subtitleStyle": { "color": "#FFFFFF", "size": 1 },
-            "tmdbKey": "secret",
-            "metadataSource": "tmdb"
-        }));
+        let defaults = map_of(
+            json!({ "autoplayNext": true, "seekStep": 10, "subtitleStyle": { "size": 1, "color": "#FFFFFF" }, "tmdbKey": null, "metadataSource": "cinemeta" }),
+        );
+        let now = map_of(
+            json!({ "autoplayNext": true, "seekStep": 30, "subtitleStyle": { "color": "#FFFFFF", "size": 1 }, "tmdbKey": "secret", "metadataSource": "tmdb" }),
+        );
         assert_eq!(changed_from(&now, &defaults, is_synced_setting), map_of(json!({ "seekStep": 30 })));
     }
 
     #[test]
     fn with_defaults_fills_missing_and_ignores_unknown() {
-        let defaults = map_of(json!({
-            "autoplayNext": true,
-            "seekStep": 10,
-            "tmdbKey": null,
-            "metadataSource": "cinemeta"
-        }));
+        let defaults =
+            map_of(json!({ "autoplayNext": true, "seekStep": 10, "tmdbKey": null, "metadataSource": "cinemeta" }));
         let changed = map_of(json!({ "seekStep": 30, "unknown": 1 }));
         assert_eq!(
             with_defaults(&changed, &defaults, is_synced_setting),
@@ -464,15 +364,9 @@ mod tests {
 
     #[test]
     fn old_document_keys_and_addons_are_not_taken() {
-        let old = json!({
-            "settings": { "seekStep": 5, "tmdbKey": "k", "omdbKey": "o", "metadataSource": "tmdb" },
-            "addons": ["https://a.example/manifest.json"],
-            "keybinds": {},
-            "prefs": {}
-        });
+        let old = json!({ "settings": { "seekStep": 5, "tmdbKey": "k", "omdbKey": "o", "metadataSource": "tmdb" }, "addons": ["https://a.example/manifest.json"], "keybinds": {}, "prefs": {} });
         let doc = from_wire_with_rounds(old.as_object().unwrap(), &[], R);
-        assert_eq!(doc.settings, map_of(json!({ "seekStep": 5 })));
-        assert_eq!(doc.secrets, None);
+        assert_eq!((doc.settings, doc.secrets), (map_of(json!({ "seekStep": 5 })), None));
     }
 
     #[test]
@@ -483,8 +377,7 @@ mod tests {
             ..Doc::default()
         };
         let wire = to_wire_with_rounds(&doc, Some("pass phrase"), R).unwrap();
-        assert!(wire.contains_key("sealed"));
-        assert!(!wire.contains_key("secrets"));
+        assert!(wire.contains_key("sealed") && !wire.contains_key("secrets"));
         assert!(!serde_json::to_string(&wire).unwrap().contains("a.example"));
         assert_eq!(from_wire_with_rounds(&wire, &["pass phrase"], R), doc);
 
@@ -584,8 +477,10 @@ mod tests {
             |_| false,
         );
         assert_eq!(here.settings, map_of(json!({ "futureThing": 1, "seekStep": 10 })));
-        let merged = merge_docs(&saved, &here, &doc_with_settings(json!({ "seekStep": 5, "futureThing": 2 })));
-        assert_eq!(merged.settings, map_of(json!({ "seekStep": 10, "futureThing": 2 })));
+        assert_eq!(
+            merge_docs(&saved, &here, &doc_with_settings(json!({ "seekStep": 5, "futureThing": 2 }))).settings,
+            map_of(json!({ "seekStep": 10, "futureThing": 2 }))
+        );
     }
 
     #[test]
@@ -593,37 +488,18 @@ mod tests {
         let plain = json!({ "settings": {}, "secrets": { "keys": {}, "addons": [] } });
         let sealed = json!({ "settings": {}, "sealed": "s1.x.y.z" });
         let neither = json!({ "settings": {} });
-
-        assert_eq!(sealing(&Lock::default(), plain.as_object()), SealingDecision { seal: None, forget: false });
-        assert_eq!(
-            sealing(&Lock { passphrase: Some("p".into()), ..Default::default() }, sealed.as_object()),
-            SealingDecision { seal: Some("p".into()), forget: false }
-        );
-        assert_eq!(
-            sealing(&Lock { passphrase: Some("p".into()), ..Default::default() }, neither.as_object()),
-            SealingDecision { seal: None, forget: true }
-        );
-        assert_eq!(
-            sealing(&Lock { passphrase: Some("p".into()), ..Default::default() }, None),
-            SealingDecision { seal: None, forget: true }
-        );
-        assert_eq!(
-            sealing(
-                &Lock { passphrase: Some("p".into()), pending: Some(LockPending::Set), ..Default::default() },
-                plain.as_object()
-            ),
-            SealingDecision { seal: Some("p".into()), forget: false }
-        );
-        assert_eq!(
-            sealing(
-                &Lock { passphrase: Some("p".into()), pending: Some(LockPending::Remove), ..Default::default() },
-                sealed.as_object()
-            ),
-            SealingDecision { seal: None, forget: false }
-        );
-        assert_eq!(
-            sealing(&Lock { passphrase: Some("p".into()), ..Default::default() }, plain.as_object()),
-            SealingDecision { seal: None, forget: true }
-        );
+        let lock = |pass: Option<&str>, pending| Lock { passphrase: pass.map(str::to_owned), previous: None, pending };
+        let cases = [
+            (Lock::default(), plain.as_object(), None, false),
+            (lock(Some("p"), None), sealed.as_object(), Some("p"), false),
+            (lock(Some("p"), None), neither.as_object(), None, true),
+            (lock(Some("p"), None), None, None, true),
+            (lock(Some("p"), Some(LockPending::Set)), plain.as_object(), Some("p"), false),
+            (lock(Some("p"), Some(LockPending::Remove)), sealed.as_object(), None, false),
+            (lock(Some("p"), None), plain.as_object(), None, true),
+        ];
+        for (l, remote, want_seal, forget) in cases {
+            assert_eq!(sealing(&l, remote), SealingDecision { seal: want_seal.map(str::to_owned), forget });
+        }
     }
 }

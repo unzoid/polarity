@@ -8,6 +8,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use chrono::{DateTime, Duration as ChronoDuration};
 use polar_library::{AnimeLink, Changes, Progress, SyncLibraryItem};
 use reqwest::header::{HeaderMap, HeaderValue, AUTHORIZATION, CONTENT_TYPE};
+use reqwest::Method;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 
@@ -28,6 +29,12 @@ const PROGRESS_COLUMNS: &str = "meta_id,kind,entries,updated_at,synced_at";
 const LINK_COLUMNS: &str = "anilist,canonical,mal,kitsu,deleted,updated_at,synced_at";
 const PROFILE_COLUMNS: &str = "id,name,avatar,position";
 const PROFILE_LOCK_COLUMNS: &str = "id,name,avatar,position,pin_hash,viewing_limit,viewing_hide_unrated";
+const PREFER_UPSERT_MINIMAL: &str = "resolution=merge-duplicates,return=minimal";
+const PREFER_REPRESENTATION: &str = "return=representation";
+
+const ERR_EXPIRED: &str = "Your sign-in expired. Sign in again.";
+const ERR_RATE_LIMIT: &str = "Too many attempts. Try again in a few minutes.";
+const ERR_GENERIC: &str = "Something went wrong.";
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SupabaseConfig {
@@ -37,16 +44,11 @@ pub struct SupabaseConfig {
 
 impl SupabaseConfig {
     pub fn normalized(url: &str, publishable_key: &str) -> Option<Self> {
-        let url = url.trim().trim_end_matches('/');
-        let key = publishable_key.trim();
-        if url.is_empty() || key.is_empty() {
-            return None;
-        }
-        if !(url.starts_with("https://") || url.starts_with("http://127.0.0.1") || url.starts_with("http://localhost"))
-        {
-            return None;
-        }
-        Some(Self { url: url.to_owned(), publishable_key: key.to_owned() })
+        let (url, key) = (url.trim().trim_end_matches('/'), publishable_key.trim());
+        let valid_scheme =
+            url.starts_with("https://") || url.starts_with("http://127.0.0.1") || url.starts_with("http://localhost");
+        (!url.is_empty() && !key.is_empty() && valid_scheme)
+            .then(|| Self { url: url.to_owned(), publishable_key: key.to_owned() })
     }
 }
 
@@ -78,13 +80,12 @@ impl AuthSession {
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", default)]
 pub struct ProfileLock {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub pin_hash: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub viewing_limit: Option<u8>,
-    #[serde(default)]
     pub hide_unrated: bool,
 }
 
@@ -189,114 +190,92 @@ impl SupabaseClient {
         &self.config
     }
 
+    fn rest_url(&self, path: &str) -> String {
+        format!("{}/rest/v1/{path}", self.config.url)
+    }
+
     fn base_headers(&self, access_token: Option<&str>) -> Result<HeaderMap, AccountError> {
         let mut h = HeaderMap::new();
-        h.insert(
-            "apikey",
-            HeaderValue::from_str(&self.config.publishable_key)
-                .map_err(|e| AccountError::Unknown(format!("invalid publishable key: {e}")))?,
-        );
-        let bearer = access_token.unwrap_or(&self.config.publishable_key);
+        let hdr = |val: &str, label: &str| {
+            HeaderValue::from_str(val).map_err(|e| AccountError::Unknown(format!("invalid {label}: {e}")))
+        };
+        h.insert("apikey", hdr(&self.config.publishable_key, "publishable key")?);
         h.insert(
             AUTHORIZATION,
-            HeaderValue::from_str(&format!("Bearer {bearer}"))
-                .map_err(|e| AccountError::Unknown(format!("invalid auth header: {e}")))?,
+            hdr(&format!("Bearer {}", access_token.unwrap_or(&self.config.publishable_key)), "auth header")?,
         );
         h.insert(CONTENT_TYPE, HeaderValue::from_static("application/json"));
         Ok(h)
+    }
+
+    async fn send_http(
+        &self,
+        method: Method,
+        url: &str,
+        headers: HeaderMap,
+        body: Option<&Value>,
+    ) -> Result<reqwest::Response, AccountError> {
+        let mut req = self.http.request(method, url).headers(headers);
+        if let Some(b) = body {
+            req = req.json(b);
+        }
+        req.send().await.map_err(|_| AccountError::Network("Can't reach the server. Check your connection.".into()))
+    }
+
+    async fn send_json(
+        &self,
+        method: Method,
+        path: &str,
+        token: Option<&str>,
+        body: Option<&Value>,
+    ) -> Result<(u16, Value), AccountError> {
+        let url = format!("{}{path}", self.config.url);
+        let resp = self.send_http(method, &url, self.base_headers(token)?, body).await?;
+        Ok((resp.status().as_u16(), resp.json().await.unwrap_or(Value::Null)))
     }
 
     // --- Auth (/auth/v1) -----------------------------------------------------
 
     /// Sends a 6-digit sign-in / sign-up code to `email` via Supabase Auth OTP.
     pub async fn send_otp(&self, email: &str, captcha_token: Option<&str>) -> Result<(), AccountError> {
-        let mut body = json!({
-            "email": email.trim(),
-            "create_user": true,
-        });
+        let mut body = json!({ "email": email.trim(), "create_user": true });
         if let Some(tok) = captcha_token.filter(|s| !s.is_empty()) {
             body["gotrue_meta_security"] = json!({ "captcha_token": tok });
         }
-        let resp = self
-            .http
-            .post(format!("{}/auth/v1/otp", self.config.url))
-            .headers(self.base_headers(None)?)
-            .json(&body)
-            .send()
-            .await
-            .map_err(|_| AccountError::Network("Can't reach the server. Check your connection.".into()))?;
-        if resp.status().is_success() {
-            return Ok(());
+        let (status, payload) = self.send_json(Method::POST, "/auth/v1/otp", None, Some(&body)).await?;
+        if is_ok(status) {
+            Ok(())
+        } else {
+            Err(map_auth_error(status, &payload))
         }
-        let status = resp.status().as_u16();
-        let payload: Value = resp.json().await.unwrap_or(Value::Null);
-        Err(map_auth_error(status, &payload))
     }
 
     /// Verifies a 6-digit email OTP code and returns the authenticated [`AuthSession`].
     pub async fn verify_otp(&self, email: &str, code: &str) -> Result<AuthSession, AccountError> {
-        let clean_code: String = code.chars().filter(|c| !c.is_whitespace()).collect();
-        let body = json!({
-            "email": email.trim(),
-            "token": clean_code,
-            "type": "email",
-        });
-        let resp = self
-            .http
-            .post(format!("{}/auth/v1/verify", self.config.url))
-            .headers(self.base_headers(None)?)
-            .json(&body)
-            .send()
-            .await
-            .map_err(|_| AccountError::Network("Can't reach the server. Check your connection.".into()))?;
-        parse_session_response(resp).await
+        let clean: String = code.chars().filter(|c| !c.is_whitespace()).collect();
+        self.auth_session("/auth/v1/verify", &json!({ "email": email.trim(), "token": clean, "type": "email" })).await
     }
 
     /// Completes a TV / device-code sign-in using the one-time magic-link `token_hash`.
     pub async fn verify_magiclink(&self, token_hash: &str) -> Result<AuthSession, AccountError> {
-        let body = json!({
-            "token_hash": token_hash,
-            "type": "magiclink",
-        });
-        let resp = self
-            .http
-            .post(format!("{}/auth/v1/verify", self.config.url))
-            .headers(self.base_headers(None)?)
-            .json(&body)
-            .send()
-            .await
-            .map_err(|_| AccountError::Network("Can't reach the server. Check your connection.".into()))?;
-        parse_session_response(resp).await
+        self.auth_session("/auth/v1/verify", &json!({ "token_hash": token_hash, "type": "magiclink" })).await
     }
 
     /// Exchanges a refresh token for a fresh [`AuthSession`].
     pub async fn refresh_session(&self, refresh_token: &str) -> Result<AuthSession, AccountError> {
-        let body = json!({ "refresh_token": refresh_token });
-        let resp = self
-            .http
-            .post(format!("{}/auth/v1/token?grant_type=refresh_token", self.config.url))
-            .headers(self.base_headers(None)?)
-            .json(&body)
-            .send()
-            .await
-            .map_err(|_| AccountError::Network("Can't reach the server. Check your connection.".into()))?;
-        parse_session_response(resp).await
+        self.auth_session("/auth/v1/token?grant_type=refresh_token", &json!({ "refresh_token": refresh_token })).await
+    }
+
+    async fn auth_session(&self, path: &str, body: &Value) -> Result<AuthSession, AccountError> {
+        let (status, payload) = self.send_json(Method::POST, path, None, Some(body)).await?;
+        parse_session(status, &payload)
     }
 
     /// Fetches the latest user record from the server.
     pub async fn get_user(&self, access_token: &str) -> Result<AccountUser, AccountError> {
-        let resp = self
-            .http
-            .get(format!("{}/auth/v1/user", self.config.url))
-            .headers(self.base_headers(Some(access_token))?)
-            .send()
-            .await
-            .map_err(|_| AccountError::Network("Can't reach the server. Check your connection.".into()))?;
-        let status = resp.status().as_u16();
-        let payload: Value = resp.json().await.unwrap_or(Value::Null);
-        if (200..300).contains(&status) {
-            parse_user(&payload)
-                .ok_or_else(|| AccountError::Unauthorized("Your sign-in expired. Sign in again.".into()))
+        let (status, payload) = self.send_json(Method::GET, "/auth/v1/user", Some(access_token), None).await?;
+        if is_ok(status) {
+            parse_user(&payload).ok_or_else(|| AccountError::Unauthorized(ERR_EXPIRED.into()))
         } else {
             Err(map_auth_error(status, &payload))
         }
@@ -304,68 +283,44 @@ impl SupabaseClient {
 
     /// Signs out this device's session locally on Supabase Auth (`scope=local`).
     pub async fn sign_out(&self, access_token: &str) -> Result<(), AccountError> {
-        let resp = self
-            .http
-            .post(format!("{}/auth/v1/logout?scope=local", self.config.url))
-            .headers(self.base_headers(Some(access_token))?)
-            .send()
-            .await
-            .map_err(|_| AccountError::Network("Can't reach the server. Check your connection.".into()))?;
-        if resp.status().is_success() || resp.status().as_u16() == 401 {
-            return Ok(());
+        let (status, payload) =
+            self.send_json(Method::POST, "/auth/v1/logout?scope=local", Some(access_token), None).await?;
+        if is_ok(status) || status == 401 {
+            Ok(())
+        } else {
+            Err(map_auth_error(status, &payload))
         }
-        let status = resp.status().as_u16();
-        let payload: Value = resp.json().await.unwrap_or(Value::Null);
-        Err(map_auth_error(status, &payload))
     }
 
     // --- TV / Device Sign-In Edge Function (/functions/v1/tv-sign-in) --------
 
     async fn tv_function(&self, access_token: Option<&str>, body: Value) -> Result<Map<String, Value>, AccountError> {
-        let resp = self
-            .http
-            .post(format!("{}/functions/v1/tv-sign-in", self.config.url))
-            .headers(self.base_headers(access_token)?)
-            .json(&body)
-            .send()
-            .await
-            .map_err(|_| AccountError::Network("Can't reach the server. Check your connection.".into()))?;
-        let status = resp.status().as_u16();
-        let payload: Value = resp.json().await.unwrap_or(Value::Null);
-        if (200..300).contains(&status) {
-            return Ok(payload.as_object().cloned().unwrap_or_default());
+        let (status, payload) =
+            self.send_json(Method::POST, "/functions/v1/tv-sign-in", access_token, Some(&body)).await?;
+        if is_ok(status) {
+            Ok(payload.as_object().cloned().unwrap_or_default())
+        } else {
+            Err(map_tv_error(status, payload.get("error").and_then(Value::as_str)))
         }
-        let code = payload.get("error").and_then(Value::as_str);
-        Err(map_tv_error(status, code))
     }
 
     pub async fn tv_start(&self, device_label: &str) -> Result<TvSignInRequest, AccountError> {
         let r = self.tv_function(None, json!({ "action": "start", "device": device_label })).await?;
-        let code = r.get("code").and_then(Value::as_str).filter(|s| !s.is_empty());
-        let poll = r.get("poll").and_then(Value::as_str).filter(|s| !s.is_empty());
-        let expires_in = r.get("expiresIn").and_then(Value::as_u64);
-        match (code, poll, expires_in) {
-            (Some(code), Some(poll), Some(secs)) => {
-                let now_ms = now_epoch_ms();
-                Ok(TvSignInRequest {
-                    code: code.to_owned(),
-                    poll: poll.to_owned(),
-                    expires_at_ms: now_ms.saturating_add(secs.saturating_mul(1000)),
-                })
-            }
+        match (non_empty_str(&r, "code"), non_empty_str(&r, "poll"), r.get("expiresIn").and_then(Value::as_u64)) {
+            (Some(code), Some(poll), Some(secs)) => Ok(TvSignInRequest {
+                code: code.to_owned(),
+                poll: poll.to_owned(),
+                expires_at_ms: now_epoch_ms().saturating_add(secs.saturating_mul(1000)),
+            }),
             _ => Err(AccountError::Unknown("The server's answer didn't make sense.".into())),
         }
     }
 
     pub async fn tv_claim(&self, poll: &str) -> Result<TvClaim, AccountError> {
         let r = self.tv_function(None, json!({ "action": "claim", "poll": poll })).await?;
-        let state = r.get("state").and_then(Value::as_str).unwrap_or("expired");
-        if state == "approved" {
-            if let Some(hash) = r.get("tokenHash").and_then(Value::as_str).filter(|s| !s.is_empty()) {
-                return Ok(TvClaim::Approved { token_hash: hash.to_owned() });
-            }
-        }
-        Ok(match state {
+        Ok(match r.get("state").and_then(Value::as_str).unwrap_or("expired") {
+            "approved" => non_empty_str(&r, "tokenHash")
+                .map_or(TvClaim::Expired, |h| TvClaim::Approved { token_hash: h.to_owned() }),
             "pending" => TvClaim::Pending,
             "denied" => TvClaim::Denied,
             _ => TvClaim::Expired,
@@ -375,34 +330,40 @@ impl SupabaseClient {
     pub async fn tv_look(&self, access_token: &str, code: &str) -> Result<String, AccountError> {
         let r =
             self.tv_function(Some(access_token), json!({ "action": "look", "code": normalize_tv_code(code) })).await?;
-        Ok(r.get("device").and_then(Value::as_str).filter(|s| !s.is_empty()).unwrap_or("a device").to_owned())
+        Ok(non_empty_str(&r, "device").unwrap_or("a device").to_owned())
     }
 
     pub async fn tv_answer(&self, access_token: &str, code: &str, approve: bool) -> Result<(), AccountError> {
-        let _ = self
-            .tv_function(
-                Some(access_token),
-                json!({ "action": "answer", "code": normalize_tv_code(code), "approve": approve }),
-            )
-            .await?;
+        self.tv_function(
+            Some(access_token),
+            json!({ "action": "answer", "code": normalize_tv_code(code), "approve": approve }),
+        )
+        .await?;
         Ok(())
     }
 
     // --- Profiles (/rest/v1/profiles) ----------------------------------------
 
+    async fn pg_profiles(
+        &self,
+        method: Method,
+        access_token: &str,
+        query_extra: &str,
+        body: Option<&Value>,
+        prefer: &str,
+    ) -> Result<Value, AccountError> {
+        for cols in [PROFILE_LOCK_COLUMNS, PROFILE_COLUMNS] {
+            let url = self.rest_url(&format!("profiles?select={}{query_extra}", urlencoding::encode(cols)));
+            match self.pg_request(method.clone(), access_token, &url, body, prefer, None).await {
+                Err(AccountError::NotSetUp(_)) if cols == PROFILE_LOCK_COLUMNS => continue,
+                res => return res,
+            }
+        }
+        unreachable!()
+    }
+
     pub async fn list_profiles(&self, access_token: &str) -> Result<Vec<Profile>, AccountError> {
-        let query = |cols: &str| {
-            format!(
-                "{}/rest/v1/profiles?select={}&order=position.asc,created_at.asc",
-                self.config.url,
-                urlencoding::encode(cols)
-            )
-        };
-        let rows = match self.pg_get_json(access_token, &query(PROFILE_LOCK_COLUMNS), None).await {
-            Ok(v) => v,
-            Err(AccountError::NotSetUp(_)) => self.pg_get_json(access_token, &query(PROFILE_COLUMNS), None).await?,
-            Err(e) => return Err(e),
-        };
+        let rows = self.pg_profiles(Method::GET, access_token, "&order=position.asc,created_at.asc", None, "").await?;
         Ok(rows.as_array().map(|arr| arr.iter().filter_map(parse_profile).collect()).unwrap_or_default())
     }
 
@@ -413,26 +374,9 @@ impl SupabaseClient {
         avatar: &str,
         position: i32,
     ) -> Result<Profile, AccountError> {
-        let body = json!({
-            "name": name.trim(),
-            "avatar": normalize_avatar(avatar),
-            "position": position,
-        });
-        let url_lock =
-            format!("{}/rest/v1/profiles?select={}", self.config.url, urlencoding::encode(PROFILE_LOCK_COLUMNS));
-        let res = match self.pg_post_json(access_token, &url_lock, &body, "return=representation").await {
-            Ok(v) => v,
-            Err(AccountError::NotSetUp(_)) => {
-                let url_plain =
-                    format!("{}/rest/v1/profiles?select={}", self.config.url, urlencoding::encode(PROFILE_COLUMNS));
-                self.pg_post_json(access_token, &url_plain, &body, "return=representation").await?
-            }
-            Err(e) => return Err(e),
-        };
-        res.as_array()
-            .and_then(|arr| arr.first())
-            .and_then(parse_profile)
-            .ok_or_else(|| AccountError::Unknown("Server did not return the created profile.".into()))
+        let body = json!({ "name": name.trim(), "avatar": normalize_avatar(avatar), "position": position });
+        let res = self.pg_profiles(Method::POST, access_token, "", Some(&body), PREFER_REPRESENTATION).await?;
+        first_profile(&res, "Server did not return the created profile.")
     }
 
     pub async fn update_profile(
@@ -449,30 +393,11 @@ impl SupabaseClient {
         if let Some(a) = avatar {
             patch.insert("avatar".into(), Value::String(normalize_avatar(a).to_owned()));
         }
-        let body = Value::Object(patch);
-        let url_lock = format!(
-            "{}/rest/v1/profiles?id=eq.{}&select={}",
-            self.config.url,
-            urlencoding::encode(profile_id),
-            urlencoding::encode(PROFILE_LOCK_COLUMNS)
-        );
-        let res = match self.pg_patch_json(access_token, &url_lock, &body, "return=representation").await {
-            Ok(v) => v,
-            Err(AccountError::NotSetUp(_)) => {
-                let url_plain = format!(
-                    "{}/rest/v1/profiles?id=eq.{}&select={}",
-                    self.config.url,
-                    urlencoding::encode(profile_id),
-                    urlencoding::encode(PROFILE_COLUMNS)
-                );
-                self.pg_patch_json(access_token, &url_plain, &body, "return=representation").await?
-            }
-            Err(e) => return Err(e),
-        };
-        res.as_array()
-            .and_then(|arr| arr.first())
-            .and_then(parse_profile)
-            .ok_or_else(|| AccountError::Unknown("Profile not found.".into()))
+        let extra = format!("&id=eq.{}", urlencoding::encode(profile_id));
+        let res = self
+            .pg_profiles(Method::PATCH, access_token, &extra, Some(&Value::Object(patch)), PREFER_REPRESENTATION)
+            .await?;
+        first_profile(&res, "Profile not found.")
     }
 
     /// Updates a profile's PIN hash, viewing age limit (`1..=21`), and `viewing_hide_unrated` columns.
@@ -484,100 +409,68 @@ impl SupabaseClient {
         patch: &ProfileLockPatch,
     ) -> Result<Profile, AccountError> {
         let mut body = Map::new();
-        if let Some(pin_change) = &patch.pin_hash {
-            match pin_change {
-                Some(hash) if !hash.is_empty() => {
-                    body.insert("pin_hash".into(), Value::String(hash.clone()));
-                }
-                _ => {
-                    body.insert("pin_hash".into(), Value::Null);
-                }
-            }
+        if let Some(pin) = &patch.pin_hash {
+            body.insert(
+                "pin_hash".into(),
+                pin.as_deref().filter(|s| !s.is_empty()).map_or(Value::Null, |h| Value::String(h.into())),
+            );
         }
         let mut cleared_limit = false;
-        if let Some(limit_change) = patch.viewing_limit {
-            match limit_change {
+        if let Some(limit) = patch.viewing_limit {
+            match limit {
                 Some(age) if (1..=21).contains(&age) => {
                     body.insert("viewing_limit".into(), Value::Number(age.into()));
                 }
-                Some(_) => {
-                    return Err(AccountError::Unknown("Viewing limit must be between 1 and 21.".into()));
-                }
+                Some(_) => return Err(AccountError::Unknown("Viewing limit must be between 1 and 21.".into())),
                 None => {
                     body.insert("viewing_limit".into(), Value::Null);
                     cleared_limit = true;
                 }
             }
         }
-        if let Some(hide) = patch.hide_unrated {
-            body.insert("viewing_hide_unrated".into(), Value::Bool(if cleared_limit { false } else { hide }));
-        } else if cleared_limit {
-            body.insert("viewing_hide_unrated".into(), Value::Bool(false));
+        if patch.hide_unrated.is_some() || cleared_limit {
+            body.insert(
+                "viewing_hide_unrated".into(),
+                Value::Bool(!cleared_limit && patch.hide_unrated.unwrap_or(false)),
+            );
         }
-
-        let url = format!(
-            "{}/rest/v1/profiles?id=eq.{}&select={}",
-            self.config.url,
+        let url = self.rest_url(&format!(
+            "profiles?id=eq.{}&select={}",
             urlencoding::encode(profile_id),
             urlencoding::encode(PROFILE_LOCK_COLUMNS)
-        );
-        let res = self.pg_patch_json(access_token, &url, &Value::Object(body), "return=representation").await?;
-        res.as_array()
-            .and_then(|arr| arr.first())
-            .and_then(parse_profile)
-            .ok_or_else(|| AccountError::Unknown("Profile not found.".into()))
+        ));
+        let res = self
+            .pg_request(Method::PATCH, access_token, &url, Some(&Value::Object(body)), PREFER_REPRESENTATION, None)
+            .await?;
+        first_profile(&res, "Profile not found.")
     }
 
     pub async fn delete_profile(&self, access_token: &str, profile_id: &str) -> Result<(), AccountError> {
-        let url = format!("{}/rest/v1/profiles?id=eq.{}", self.config.url, urlencoding::encode(profile_id));
-        let resp = self
-            .http
-            .delete(url)
-            .headers(self.base_headers(Some(access_token))?)
-            .send()
-            .await
-            .map_err(|_| AccountError::Network("Can't reach the server. Check your connection.".into()))?;
-        if resp.status().is_success() {
-            return Ok(());
-        }
-        let status = resp.status().as_u16();
-        let payload: Value = resp.json().await.unwrap_or(Value::Null);
-        Err(map_pg_error(status, &payload))
+        let url = self.rest_url(&format!("profiles?id=eq.{}", urlencoding::encode(profile_id)));
+        self.pg_request(Method::DELETE, access_token, &url, None, "", None).await?;
+        Ok(())
     }
 
     // --- Space Sync (library, progress, anime_links) -------------------------
 
     pub async fn server_keeps_every_episode(&self, access_token: &str) -> bool {
-        if let Ok(guard) = self.every_episode_cache.lock() {
-            if let Some((cached, at)) = *guard {
-                if at.elapsed() < EVERY_EPISODE_TTL {
-                    return cached;
-                }
+        if let Some((cached, at)) = self.every_episode_cache.lock().ok().and_then(|g| *g) {
+            if at.elapsed() < EVERY_EPISODE_TTL {
+                return cached;
             }
         }
-        let url = format!("{}/rest/v1/rpc/polar_every_episode", self.config.url);
-        let res = self.pg_post_json(access_token, &url, &json!({}), "").await;
-        match res {
-            Ok(Value::Bool(b)) => {
-                if let Ok(mut guard) = self.every_episode_cache.lock() {
-                    *guard = Some((b, Instant::now()));
-                }
-                b
+        let next = match self.rpc(access_token, "polar_every_episode", &json!({})).await {
+            Ok(Value::Bool(b)) => Some(b),
+            Ok(_) | Err(AccountError::NotSetUp(_)) => Some(false),
+            Err(_) => None,
+        };
+        if let Some(v) = next {
+            if let Ok(mut guard) = self.every_episode_cache.lock() {
+                *guard = Some((v, Instant::now()));
             }
-            Ok(_) => {
-                if let Ok(mut guard) = self.every_episode_cache.lock() {
-                    *guard = Some((false, Instant::now()));
-                }
-                false
-            }
-            Err(AccountError::NotSetUp(_)) => {
-                if let Ok(mut guard) = self.every_episode_cache.lock() {
-                    *guard = Some((false, Instant::now()));
-                }
-                false
-            }
-            Err(_) => self.every_episode_cache.lock().ok().and_then(|g| g.map(|(v, _)| v)).unwrap_or(false),
+            return v;
         }
+        self.every_episode_cache.lock().ok().and_then(|g| g.map(|(v, _)| v)).unwrap_or(false)
     }
 
     pub async fn pull_space(
@@ -592,28 +485,18 @@ impl SupabaseClient {
             self.pull_all(access_token, "progress", "meta_id", profile_id, since.as_deref(), PROGRESS_COLUMNS),
             self.pull_all(access_token, "anime_links", "anilist", profile_id, since.as_deref(), LINK_COLUMNS),
         );
-        let lib_rows = lib_res?;
-        let prog_rows = prog_res?;
+        let (lib_rows, prog_rows) = (lib_res?, prog_res?);
         let link_rows = match links_res {
             Ok(rows) => Some(rows),
             Err(AccountError::NotSetUp(_)) => None,
             Err(e) => return Err(e),
         };
-
-        let mut next_cursor = cursor.map(str::to_owned);
-        for r in lib_rows.iter().chain(prog_rows.iter()).chain(link_rows.iter().flatten()) {
-            if let Some(at) = r.get("synced_at").and_then(Value::as_str) {
-                if next_cursor.as_deref().is_none_or(|cur| at > cur) {
-                    next_cursor = Some(at.to_owned());
-                }
-            }
-        }
-
-        let library = lib_rows.iter().filter_map(from_library_row).collect();
-        let progress = prog_rows.iter().filter_map(from_progress_row).flatten().collect();
-        let links = link_rows.map(|rows| rows.iter().filter_map(from_link_row).collect());
-
-        Ok(PulledSpace { library, progress, links, cursor: next_cursor })
+        Ok(PulledSpace {
+            cursor: max_synced_at(cursor, lib_rows.iter().chain(prog_rows.iter()).chain(link_rows.iter().flatten())),
+            library: lib_rows.iter().filter_map(from_library_row).collect(),
+            progress: prog_rows.iter().filter_map(from_progress_row).flatten().collect(),
+            links: link_rows.map(|rows| rows.iter().filter_map(from_link_row).collect()),
+        })
     }
 
     pub async fn push_space(
@@ -623,7 +506,6 @@ impl SupabaseClient {
         changes: &Changes,
     ) -> Result<PushSpaceResult, AccountError> {
         let mut out = PushSpaceResult { links_supported: true, ..Default::default() };
-
         let lib_rows = to_library_rows(profile_id, &changes.library);
         self.upsert_chunked(access_token, "library", "profile_id,meta_id", &lib_rows, "library", &mut out).await?;
 
@@ -634,7 +516,6 @@ impl SupabaseClient {
             self.upsert_chunked(access_token, "progress", "profile_id,meta_id", &prog_rows, "progress", &mut out)
                 .await?;
         }
-
         if !changes.links.is_empty() {
             let link_rows: Vec<Value> = changes.links.iter().map(|l| to_link_row(profile_id, l)).collect();
             match self
@@ -646,13 +527,25 @@ impl SupabaseClient {
                 Err(e) => return Err(e),
             }
         }
-
         Ok(out)
+    }
+
+    async fn pg_upsert_minimal(
+        &self,
+        token: &str,
+        table: &str,
+        on_conflict: &str,
+        rows: &[Value],
+    ) -> Result<(), AccountError> {
+        let url = self.rest_url(&format!("{table}?on_conflict={}", urlencoding::encode(on_conflict)));
+        self.pg_request(Method::POST, token, &url, Some(&Value::Array(rows.to_vec())), PREFER_UPSERT_MINIMAL, None)
+            .await?;
+        Ok(())
     }
 
     async fn upsert_chunked(
         &self,
-        access_token: &str,
+        token: &str,
         table: &str,
         on_conflict: &str,
         rows: &[Value],
@@ -660,22 +553,11 @@ impl SupabaseClient {
         out: &mut PushSpaceResult,
     ) -> Result<(), AccountError> {
         for chunk in rows.chunks(500) {
-            let url = format!("{}/rest/v1/{}?on_conflict={}", self.config.url, table, urlencoding::encode(on_conflict));
-            let res = self
-                .pg_post_json(
-                    access_token,
-                    &url,
-                    &Value::Array(chunk.to_vec()),
-                    "resolution=merge-duplicates,return=minimal",
-                )
-                .await;
-            match res {
-                Ok(_) => {}
+            match self.pg_upsert_minimal(token, table, on_conflict, chunk).await {
+                Ok(()) => {}
                 Err(e) if e.is_limit() => {
                     out.limit_kinds.push(kind_name);
-                    if out.limit_error.is_none() {
-                        out.limit_error = Some(e.to_string());
-                    }
+                    out.limit_error.get_or_insert_with(|| e.to_string());
                     break;
                 }
                 Err(e) => return Err(e),
@@ -691,20 +573,14 @@ impl SupabaseClient {
         access_token: &str,
         profile_id: &str,
     ) -> Result<Option<RemoteSettings>, AccountError> {
-        let url = format!(
-            "{}/rest/v1/profile_settings?profile_id=eq.{}&select=data,updated_at&limit=1",
-            self.config.url,
+        let url = self.rest_url(&format!(
+            "profile_settings?profile_id=eq.{}&select=data,updated_at&limit=1",
             urlencoding::encode(profile_id)
-        );
-        let value = self.pg_get_json(access_token, &url, None).await?;
-        let Some(row) = value.as_array().and_then(|arr| arr.first()) else {
-            return Ok(None);
-        };
-        let Some(data) = row.get("data").and_then(Value::as_object).cloned() else {
-            return Ok(None);
-        };
-        let updated_at = row.get("updated_at").and_then(Value::as_u64).unwrap_or(0);
-        Ok(Some(RemoteSettings { data, updated_at }))
+        ));
+        let value = self.pg_request(Method::GET, access_token, &url, None, "", None).await?;
+        let Some(row) = value.as_array().and_then(|arr| arr.first()) else { return Ok(None) };
+        let Some(data) = row.get("data").and_then(Value::as_object).cloned() else { return Ok(None) };
+        Ok(Some(RemoteSettings { data, updated_at: row.get("updated_at").and_then(Value::as_u64).unwrap_or(0) }))
     }
 
     /// Upserts `profile_settings` and returns the stored `updated_at`, or `None` when the LWW
@@ -716,18 +592,22 @@ impl SupabaseClient {
         data: &Map<String, Value>,
         updated_at: u64,
     ) -> Result<Option<u64>, AccountError> {
-        let url = format!("{}/rest/v1/profile_settings?on_conflict=profile_id&select=updated_at", self.config.url);
-        let body = json!({
-            "profile_id": profile_id,
-            "data": data,
-            "updated_at": updated_at,
-        });
-        let value =
-            self.pg_post_json(access_token, &url, &body, "resolution=merge-duplicates,return=representation").await?;
-        let Some(row) = value.as_array().and_then(|arr| arr.first()) else {
-            return Ok(None);
-        };
-        Ok(Some(row.get("updated_at").and_then(Value::as_u64).unwrap_or(updated_at)))
+        let url = self.rest_url("profile_settings?on_conflict=profile_id&select=updated_at");
+        let body = json!({ "profile_id": profile_id, "data": data, "updated_at": updated_at });
+        let value = self
+            .pg_request(
+                Method::POST,
+                access_token,
+                &url,
+                Some(&body),
+                "resolution=merge-duplicates,return=representation",
+                None,
+            )
+            .await?;
+        Ok(value
+            .as_array()
+            .and_then(|arr| arr.first())
+            .map(|row| row.get("updated_at").and_then(Value::as_u64).unwrap_or(updated_at)))
     }
 
     // --- Playlists (/rest/v1/playlists) --------------------------------------
@@ -740,16 +620,10 @@ impl SupabaseClient {
     ) -> Result<PulledPlaylists, AccountError> {
         let since = cursor.and_then(cursor_with_overlap);
         let rows = self.pull_all(access_token, "playlists", "id", profile_id, since.as_deref(), "*").await?;
-        let mut next_cursor = cursor.map(str::to_owned);
-        for r in &rows {
-            if let Some(at) = r.get("synced_at").and_then(Value::as_str) {
-                if next_cursor.as_deref().is_none_or(|cur| at > cur) {
-                    next_cursor = Some(at.to_owned());
-                }
-            }
-        }
-        let playlists = rows.iter().filter_map(from_playlist_row).collect();
-        Ok(PulledPlaylists { playlists, cursor: next_cursor })
+        Ok(PulledPlaylists {
+            cursor: max_synced_at(cursor, rows.iter()),
+            playlists: rows.iter().filter_map(from_playlist_row).collect(),
+        })
     }
 
     pub async fn push_playlists(
@@ -760,27 +634,10 @@ impl SupabaseClient {
     ) -> Result<(), AccountError> {
         let rows: Vec<Value> = playlists
             .iter()
-            .map(|p| {
-                json!({
-                    "id": p.id,
-                    "profile_id": profile_id,
-                    "name": p.name,
-                    "items": to_pg_hex(&p.items),
-                    "deleted": p.deleted,
-                    "updated_at": p.updated_at,
-                })
-            })
+            .map(|p| json!({ "id": p.id, "profile_id": profile_id, "name": p.name, "items": to_pg_hex(&p.items), "deleted": p.deleted, "updated_at": p.updated_at }))
             .collect();
         for chunk in rows.chunks(200) {
-            let url = format!("{}/rest/v1/playlists?on_conflict=id", self.config.url);
-            let _ = self
-                .pg_post_json(
-                    access_token,
-                    &url,
-                    &Value::Array(chunk.to_vec()),
-                    "resolution=merge-duplicates,return=minimal",
-                )
-                .await?;
+            self.pg_upsert_minimal(access_token, "playlists", "id", chunk).await?;
         }
         Ok(())
     }
@@ -788,8 +645,16 @@ impl SupabaseClient {
     // --- Friends (/rest/v1/rpc/friend_*) -------------------------------------
 
     pub async fn rpc(&self, access_token: &str, name: &str, args: &Value) -> Result<Value, AccountError> {
-        let url = format!("{}/rest/v1/rpc/{}", self.config.url, urlencoding::encode(name));
-        self.pg_post_json(access_token, &url, args, "").await
+        let url = self.rest_url(&format!("rpc/{}", urlencoding::encode(name)));
+        self.pg_request(Method::POST, access_token, &url, Some(args), "", None).await
+    }
+
+    async fn rpc_unit(&self, token: &str, name: &str, args: Value) -> Result<(), AccountError> {
+        self.rpc(token, name, &args).await.map(|_| ())
+    }
+
+    async fn rpc_peer(&self, token: &str, name: &str, profile_id: &str, other_id: &str) -> Result<(), AccountError> {
+        self.rpc_unit(token, name, json!({ "p": profile_id, "other": other_id })).await
     }
 
     pub async fn friend_settings(
@@ -802,7 +667,7 @@ impl SupabaseClient {
     }
 
     pub async fn friend_on(&self, access_token: &str, profile_id: &str) -> Result<FriendSettings, AccountError> {
-        let _ = self.rpc(access_token, "friend_on", &json!({ "p": profile_id })).await?;
+        self.rpc_unit(access_token, "friend_on", json!({ "p": profile_id })).await?;
         self.friend_settings(access_token, profile_id)
             .await?
             .ok_or_else(|| AccountError::Unknown("Friends didn't turn on. Try again.".into()))
@@ -815,15 +680,13 @@ impl SupabaseClient {
     ) -> Result<Option<FriendSettings>, AccountError> {
         match self.rpc(access_token, "friend_default_on", &json!({ "p": profile_id })).await {
             Ok(v) if v.as_str().is_some() => self.friend_settings(access_token, profile_id).await,
-            Ok(_) => Ok(None),
-            Err(AccountError::NotSetUp(_)) => Ok(None),
+            Ok(_) | Err(AccountError::NotSetUp(_)) => Ok(None),
             Err(e) => Err(e),
         }
     }
 
     pub async fn friend_off(&self, access_token: &str, profile_id: &str) -> Result<(), AccountError> {
-        let _ = self.rpc(access_token, "friend_off", &json!({ "p": profile_id })).await?;
-        Ok(())
+        self.rpc_unit(access_token, "friend_off", json!({ "p": profile_id })).await
     }
 
     pub async fn friend_reset_code(&self, access_token: &str, profile_id: &str) -> Result<String, AccountError> {
@@ -842,19 +705,8 @@ impl SupabaseClient {
         watching: bool,
         joinable: bool,
     ) -> Result<(), AccountError> {
-        let _ = self
-            .rpc(
-                access_token,
-                "friend_privacy",
-                &json!({
-                    "p": profile_id,
-                    "show_online": online,
-                    "show_watching": watching,
-                    "joinable": joinable,
-                }),
-            )
-            .await?;
-        Ok(())
+        let args = json!({ "p": profile_id, "show_online": online, "show_watching": watching, "joinable": joinable });
+        self.rpc_unit(access_token, "friend_privacy", args).await
     }
 
     pub async fn friend_list(&self, access_token: &str, profile_id: &str) -> Result<Vec<FriendEntry>, AccountError> {
@@ -885,10 +737,8 @@ impl SupabaseClient {
         other_id: &str,
         accept: bool,
     ) -> Result<(), AccountError> {
-        let _ = self
-            .rpc(access_token, "friend_respond", &json!({ "p": profile_id, "other": other_id, "accept": accept }))
-            .await?;
-        Ok(())
+        self.rpc_unit(access_token, "friend_respond", json!({ "p": profile_id, "other": other_id, "accept": accept }))
+            .await
     }
 
     pub async fn friend_remove(
@@ -897,13 +747,11 @@ impl SupabaseClient {
         profile_id: &str,
         other_id: &str,
     ) -> Result<(), AccountError> {
-        let _ = self.rpc(access_token, "friend_remove", &json!({ "p": profile_id, "other": other_id })).await?;
-        Ok(())
+        self.rpc_peer(access_token, "friend_remove", profile_id, other_id).await
     }
 
     pub async fn friend_block(&self, access_token: &str, profile_id: &str, other_id: &str) -> Result<(), AccountError> {
-        let _ = self.rpc(access_token, "friend_block", &json!({ "p": profile_id, "other": other_id })).await?;
-        Ok(())
+        self.rpc_peer(access_token, "friend_block", profile_id, other_id).await
     }
 
     pub async fn friend_unblock(
@@ -912,8 +760,7 @@ impl SupabaseClient {
         profile_id: &str,
         other_id: &str,
     ) -> Result<(), AccountError> {
-        let _ = self.rpc(access_token, "friend_unblock", &json!({ "p": profile_id, "other": other_id })).await?;
-        Ok(())
+        self.rpc_peer(access_token, "friend_unblock", profile_id, other_id).await
     }
 
     pub async fn friend_invite(
@@ -923,10 +770,8 @@ impl SupabaseClient {
         other_id: &str,
         party_code: &str,
     ) -> Result<(), AccountError> {
-        let _ = self
-            .rpc(access_token, "friend_invite", &json!({ "p": profile_id, "other": other_id, "party": party_code }))
-            .await?;
-        Ok(())
+        self.rpc_unit(access_token, "friend_invite", json!({ "p": profile_id, "other": other_id, "party": party_code }))
+            .await
     }
 
     // --- Low-level PostgREST helpers -----------------------------------------
@@ -940,24 +785,25 @@ impl SupabaseClient {
         since: Option<&str>,
         columns: &str,
     ) -> Result<Vec<Value>, AccountError> {
-        let mut out = Vec::new();
-        let mut from = 0usize;
+        let mut url = self.rest_url(&format!(
+            "{table}?select={}&profile_id=eq.{}&order=synced_at.asc,{}.asc",
+            urlencoding::encode(columns),
+            urlencoding::encode(profile_id),
+            urlencoding::encode(key),
+        ));
+        if let Some(s) = since {
+            url.push_str("&synced_at=gt.");
+            url.push_str(&urlencoding::encode(s));
+        }
+        let (mut out, mut from) = (Vec::new(), 0usize);
         loop {
-            let mut url = format!(
-                "{}/rest/v1/{}?select={}&profile_id=eq.{}&order=synced_at.asc,{}.asc",
-                self.config.url,
-                table,
-                urlencoding::encode(columns),
-                urlencoding::encode(profile_id),
-                urlencoding::encode(key),
-            );
-            if let Some(s) = since {
-                url.push_str("&synced_at=gt.");
-                url.push_str(&urlencoding::encode(s));
-            }
-            let range = format!("{}-{}", from, from + PAGE_SIZE - 1);
-            let val = self.pg_get_json(access_token, &url, Some(&range)).await?;
-            let page = val.as_array().cloned().unwrap_or_default();
+            let range = format!("{from}-{}", from + PAGE_SIZE - 1);
+            let page = self
+                .pg_request(Method::GET, access_token, &url, None, "", Some(&range))
+                .await?
+                .as_array()
+                .cloned()
+                .unwrap_or_default();
             let count = page.len();
             out.extend(page);
             if count < PAGE_SIZE {
@@ -967,198 +813,162 @@ impl SupabaseClient {
         }
     }
 
-    async fn pg_get_json(&self, access_token: &str, url: &str, range: Option<&str>) -> Result<Value, AccountError> {
+    async fn pg_request(
+        &self,
+        method: Method,
+        access_token: &str,
+        url: &str,
+        body: Option<&Value>,
+        prefer: &str,
+        range: Option<&str>,
+    ) -> Result<Value, AccountError> {
         let mut headers = self.base_headers(Some(access_token))?;
+        if !prefer.is_empty() {
+            headers.insert("Prefer", HeaderValue::from_str(prefer).map_err(|e| AccountError::Unknown(e.to_string()))?);
+        }
         if let Some(r) = range {
             headers.insert("Range-Unit", HeaderValue::from_static("items"));
             headers.insert("Range", HeaderValue::from_str(r).map_err(|e| AccountError::Unknown(e.to_string()))?);
         }
-        let resp = self
-            .http
-            .get(url)
-            .headers(headers)
-            .send()
-            .await
-            .map_err(|_| AccountError::Network("Can't reach the server. Check your connection.".into()))?;
-        parse_pg_response(resp).await
-    }
-
-    async fn pg_post_json(
-        &self,
-        access_token: &str,
-        url: &str,
-        body: &Value,
-        prefer: &str,
-    ) -> Result<Value, AccountError> {
-        let mut headers = self.base_headers(Some(access_token))?;
-        if !prefer.is_empty() {
-            headers.insert("Prefer", HeaderValue::from_str(prefer).map_err(|e| AccountError::Unknown(e.to_string()))?);
+        let resp = self.send_http(method, url, headers, body).await?;
+        let status = resp.status().as_u16();
+        let text = resp.text().await.unwrap_or_default();
+        if is_ok(status) {
+            if text.trim().is_empty() {
+                Ok(Value::Null)
+            } else {
+                serde_json::from_str(&text).map_err(|e| AccountError::Unknown(e.to_string()))
+            }
+        } else {
+            Err(map_pg_error(status, &serde_json::from_str(&text).unwrap_or(Value::Null)))
         }
-        let resp = self
-            .http
-            .post(url)
-            .headers(headers)
-            .json(body)
-            .send()
-            .await
-            .map_err(|_| AccountError::Network("Can't reach the server. Check your connection.".into()))?;
-        parse_pg_response(resp).await
-    }
-
-    async fn pg_patch_json(
-        &self,
-        access_token: &str,
-        url: &str,
-        body: &Value,
-        prefer: &str,
-    ) -> Result<Value, AccountError> {
-        let mut headers = self.base_headers(Some(access_token))?;
-        if !prefer.is_empty() {
-            headers.insert("Prefer", HeaderValue::from_str(prefer).map_err(|e| AccountError::Unknown(e.to_string()))?);
-        }
-        let resp = self
-            .http
-            .patch(url)
-            .headers(headers)
-            .json(body)
-            .send()
-            .await
-            .map_err(|_| AccountError::Network("Can't reach the server. Check your connection.".into()))?;
-        parse_pg_response(resp).await
     }
 }
 
 // --- Parsing & Error Mapping -------------------------------------------------
 
+fn is_ok(status: u16) -> bool {
+    (200..300).contains(&status)
+}
+
+fn first_profile(res: &Value, missing: &str) -> Result<Profile, AccountError> {
+    res.as_array()
+        .and_then(|arr| arr.first())
+        .and_then(parse_profile)
+        .ok_or_else(|| AccountError::Unknown(missing.into()))
+}
+
+fn max_synced_at<'a>(cursor: Option<&str>, rows: impl Iterator<Item = &'a Value>) -> Option<String> {
+    rows.filter_map(|r| r.get("synced_at").and_then(Value::as_str)).fold(cursor.map(str::to_owned), |best, at| {
+        if best.as_deref().is_none_or(|cur| at > cur) {
+            Some(at.to_owned())
+        } else {
+            best
+        }
+    })
+}
+
 fn cursor_with_overlap(cursor: &str) -> Option<String> {
-    let dt = DateTime::parse_from_rfc3339(cursor).ok()?;
-    let shifted = dt - ChronoDuration::milliseconds(PULL_OVERLAP_MS);
-    Some(shifted.to_utc().to_rfc3339_opts(chrono::SecondsFormat::Millis, true))
+    let dt = DateTime::parse_from_rfc3339(cursor).ok()? - ChronoDuration::milliseconds(PULL_OVERLAP_MS);
+    Some(dt.to_utc().to_rfc3339_opts(chrono::SecondsFormat::Millis, true))
 }
 
 fn now_epoch_secs() -> u64 {
-    SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)
+    SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs())
 }
 
 fn now_epoch_ms() -> u64 {
-    SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0)
+    SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64)
+}
+
+fn non_empty_str<'a>(obj: &'a Map<String, Value>, key: &str) -> Option<&'a str> {
+    obj.get(key).and_then(Value::as_str).filter(|s| !s.is_empty())
+}
+
+fn str_or_empty(obj: &Map<String, Value>, key: &str) -> String {
+    obj.get(key).and_then(Value::as_str).unwrap_or("").to_owned()
+}
+
+fn bool_or(obj: &Map<String, Value>, key: &str, default: bool) -> bool {
+    obj.get(key).and_then(Value::as_bool).unwrap_or(default)
 }
 
 fn parse_friend_settings(v: &Value) -> Option<FriendSettings> {
     let obj = v.as_object()?;
     let code = obj.get("code")?.as_str()?.trim();
-    if code.is_empty() {
-        return None;
-    }
-    Some(FriendSettings {
+    (!code.is_empty()).then(|| FriendSettings {
         code: code.to_owned(),
-        online: obj.get("show_online").and_then(Value::as_bool).unwrap_or(true),
-        watching: obj.get("show_watching").and_then(Value::as_bool).unwrap_or(true),
-        join: obj.get("joinable").and_then(Value::as_bool).unwrap_or(true),
+        online: bool_or(obj, "show_online", true),
+        watching: bool_or(obj, "show_watching", true),
+        join: bool_or(obj, "joinable", true),
     })
 }
 
 fn parse_friend_entry(v: &Value) -> Option<FriendEntry> {
     let obj = v.as_object()?;
     let id = obj.get("id")?.as_str()?.trim();
-    if id.is_empty() {
-        return None;
-    }
     let state = match obj.get("state")?.as_str()? {
         "pending" => FriendRelationState::Pending,
         "accepted" => FriendRelationState::Accepted,
         "blocked" => FriendRelationState::Blocked,
         _ => return None,
     };
-    Some(FriendEntry {
+    (!id.is_empty()).then(|| FriendEntry {
         id: id.to_owned(),
-        name: obj.get("name").and_then(Value::as_str).unwrap_or("").to_owned(),
-        avatar: normalize_avatar(obj.get("avatar").and_then(Value::as_str).unwrap_or("")).to_owned(),
+        name: str_or_empty(obj, "name"),
+        avatar: normalize_avatar(&str_or_empty(obj, "avatar")).to_owned(),
         state,
-        incoming: obj.get("incoming").and_then(Value::as_bool).unwrap_or(false),
+        incoming: bool_or(obj, "incoming", false),
     })
 }
 
 fn parse_user(v: &Value) -> Option<AccountUser> {
     let obj = v.as_object()?;
-    let id = obj.get("id")?.as_str()?.to_owned();
-    if id.is_empty() {
-        return None;
-    }
-    let email = obj.get("email").and_then(Value::as_str).unwrap_or("").to_owned();
-    let new_email = obj.get("new_email").and_then(Value::as_str).filter(|s| !s.is_empty()).map(str::to_owned);
-    Some(AccountUser { id, email, new_email })
+    Some(AccountUser {
+        id: non_empty_str(obj, "id")?.to_owned(),
+        email: str_or_empty(obj, "email"),
+        new_email: non_empty_str(obj, "new_email").map(str::to_owned),
+    })
 }
 
-async fn parse_session_response(resp: reqwest::Response) -> Result<AuthSession, AccountError> {
-    let status = resp.status().as_u16();
-    let payload: Value = resp.json().await.unwrap_or(Value::Null);
-    if !(200..300).contains(&status) {
-        return Err(map_auth_error(status, &payload));
+fn parse_session(status: u16, payload: &Value) -> Result<AuthSession, AccountError> {
+    if !is_ok(status) {
+        return Err(map_auth_error(status, payload));
     }
-    // Supabase `/verify` returns `{ access_token, refresh_token, expires_in, expires_at, user }`
-    // or `{ session: { ... }, user: { ... } }` depending on GoTrue version.
-    let session_obj = payload.get("session").and_then(Value::as_object).or_else(|| payload.as_object());
-    let Some(obj) = session_obj else {
-        return Err(AccountError::InvalidCode("That code is wrong or has expired.".into()));
-    };
-    let access_token = obj
-        .get("access_token")
-        .and_then(Value::as_str)
-        .filter(|s| !s.is_empty())
-        .ok_or_else(|| AccountError::InvalidCode("That code is wrong or has expired.".into()))?
-        .to_owned();
-    let refresh_token = obj
-        .get("refresh_token")
-        .and_then(Value::as_str)
-        .filter(|s| !s.is_empty())
-        .ok_or_else(|| AccountError::InvalidCode("That code is wrong or has expired.".into()))?
-        .to_owned();
+    let bad = || AccountError::InvalidCode("That code is wrong or has expired.".into());
+    let obj = payload.get("session").and_then(Value::as_object).or_else(|| payload.as_object()).ok_or_else(bad)?;
     let expires_at = obj
         .get("expires_at")
         .and_then(Value::as_u64)
-        .or_else(|| obj.get("expires_in").and_then(Value::as_u64).map(|sec| now_epoch_secs().saturating_add(sec)))
+        .or_else(|| obj.get("expires_in").and_then(Value::as_u64).map(|s| now_epoch_secs().saturating_add(s)))
         .unwrap_or_else(|| now_epoch_secs().saturating_add(3600));
-    let user_val = obj.get("user").or_else(|| payload.get("user"));
-    let user = user_val
-        .and_then(parse_user)
-        .ok_or_else(|| AccountError::InvalidCode("That code is wrong or has expired.".into()))?;
-    Ok(AuthSession { access_token, refresh_token, expires_at, user })
-}
-
-async fn parse_pg_response(resp: reqwest::Response) -> Result<Value, AccountError> {
-    let status = resp.status().as_u16();
-    let text = resp.text().await.unwrap_or_default();
-    if (200..300).contains(&status) {
-        if text.trim().is_empty() {
-            return Ok(Value::Null);
-        }
-        return serde_json::from_str(&text).map_err(|e| AccountError::Unknown(e.to_string()));
-    }
-    let payload: Value = serde_json::from_str(&text).unwrap_or(Value::Null);
-    Err(map_pg_error(status, &payload))
+    Ok(AuthSession {
+        access_token: non_empty_str(obj, "access_token").ok_or_else(bad)?.to_owned(),
+        refresh_token: non_empty_str(obj, "refresh_token").ok_or_else(bad)?.to_owned(),
+        expires_at,
+        user: obj.get("user").or_else(|| payload.get("user")).and_then(parse_user).ok_or_else(bad)?,
+    })
 }
 
 fn parse_profile(v: &Value) -> Option<Profile> {
     let obj = v.as_object()?;
-    let id = obj.get("id")?.as_str()?.to_owned();
-    if id.is_empty() {
-        return None;
-    }
-    let name = obj.get("name").and_then(Value::as_str).unwrap_or("").to_owned();
-    let avatar = normalize_avatar(obj.get("avatar").and_then(Value::as_str).unwrap_or("")).to_owned();
-    let position = obj.get("position").and_then(Value::as_i64).unwrap_or(0) as i32;
-    let lock = if obj.contains_key("pin_hash") && obj.contains_key("viewing_limit") {
-        let pin_hash = obj.get("pin_hash").and_then(Value::as_str).filter(|s| !s.is_empty()).map(str::to_owned);
+    let id = non_empty_str(obj, "id")?.to_owned();
+    let lock = (obj.contains_key("pin_hash") && obj.contains_key("viewing_limit")).then(|| {
         let viewing_limit =
             obj.get("viewing_limit").and_then(Value::as_u64).filter(|&n| (1..=21).contains(&n)).map(|n| n as u8);
-        let hide_unrated =
-            viewing_limit.is_some() && obj.get("viewing_hide_unrated").and_then(Value::as_bool).unwrap_or(false);
-        Some(ProfileLock { pin_hash, viewing_limit, hide_unrated })
-    } else {
-        None
-    };
-    Some(Profile { id, name, avatar, position, lock })
+        ProfileLock {
+            pin_hash: non_empty_str(obj, "pin_hash").map(str::to_owned),
+            viewing_limit,
+            hide_unrated: viewing_limit.is_some() && bool_or(obj, "viewing_hide_unrated", false),
+        }
+    });
+    Some(Profile {
+        id,
+        name: str_or_empty(obj, "name"),
+        avatar: normalize_avatar(&str_or_empty(obj, "avatar")).to_owned(),
+        position: obj.get("position").and_then(Value::as_i64).unwrap_or(0) as i32,
+        lock,
+    })
 }
 
 fn map_auth_error(status: u16, payload: &Value) -> AccountError {
@@ -1168,8 +978,7 @@ fn map_auth_error(status: u16, payload: &Value) -> AccountError {
         .or_else(|| payload.get("error_description"))
         .or_else(|| payload.get("message"))
         .and_then(Value::as_str)
-        .unwrap_or("Something went wrong.");
-
+        .unwrap_or(ERR_GENERIC);
     match code {
         "email_exists" => AccountError::EmailTaken("That email address is already used by another account.".into()),
         "email_address_invalid" | "validation_failed" => {
@@ -1177,14 +986,12 @@ fn map_auth_error(status: u16, payload: &Value) -> AccountError {
         }
         "otp_expired" | "invalid_credentials" => AccountError::InvalidCode("That code is wrong or has expired.".into()),
         "captcha_failed" => AccountError::CaptchaNeeded("Confirm you're a person to get a code.".into()),
-        "over_email_send_rate_limit" | "over_request_rate_limit" => {
-            AccountError::RateLimited("Too many attempts. Try again in a few minutes.".into())
-        }
+        "over_email_send_rate_limit" | "over_request_rate_limit" => AccountError::RateLimited(ERR_RATE_LIMIT.into()),
         "otp_disabled" | "signup_disabled" => AccountError::Unknown(
             "This server isn't taking sign-ins from this email. Ask whoever runs it to invite you.".into(),
         ),
-        _ if status == 401 => AccountError::Unauthorized("Your sign-in expired. Sign in again.".into()),
-        _ if status == 429 => AccountError::RateLimited("Too many attempts. Try again in a few minutes.".into()),
+        _ if status == 401 => AccountError::Unauthorized(ERR_EXPIRED.into()),
+        _ if status == 429 => AccountError::RateLimited(ERR_RATE_LIMIT.into()),
         _ => AccountError::Unknown(msg.to_owned()),
     }
 }
@@ -1194,7 +1001,7 @@ fn map_tv_error(status: u16, code: Option<&str>) -> AccountError {
         Some("invalid_code") => {
             AccountError::InvalidCode("That code is wrong or has expired. Check the code on the TV.".into())
         }
-        Some("rate_limited") => AccountError::RateLimited("Too many attempts. Try again in a few minutes.".into()),
+        Some("rate_limited") => AccountError::RateLimited(ERR_RATE_LIMIT.into()),
         Some("signed_out") => {
             AccountError::Unauthorized("Your sign-in on this device has expired. Sign in again first.".into())
         }
@@ -1207,37 +1014,27 @@ fn map_tv_error(status: u16, code: Option<&str>) -> AccountError {
 
 fn map_pg_error(status: u16, payload: &Value) -> AccountError {
     let code = payload.get("code").and_then(Value::as_str).unwrap_or("");
-    let msg = payload.get("message").and_then(Value::as_str).unwrap_or("Something went wrong.");
-
+    let msg = payload.get("message").and_then(Value::as_str).unwrap_or(ERR_GENERIC);
     if status == 401 || code == "PGRST301" {
-        return AccountError::Unauthorized("Your sign-in expired. Sign in again.".into());
+        return AccountError::Unauthorized(ERR_EXPIRED.into());
     }
     if code == "P0001" {
-        match msg {
-            "profile_limit" => return AccountError::ProfileLimit("An account can have up to 5 profiles.".into()),
-            "library_limit" => {
-                return AccountError::LibraryLimit(
-                    "The account's library is full: up to 5,000 titles a profile and 10,000 an account.".into(),
-                )
-            }
-            "progress_limit" => {
-                return AccountError::ProgressLimit(
-                    "The account's watch history is full: up to 5,000 titles a profile and 10,000 an account.".into(),
-                )
-            }
+        return match msg {
+            "profile_limit" => AccountError::ProfileLimit("An account can have up to 5 profiles.".into()),
+            "library_limit" => AccountError::LibraryLimit(
+                "The account's library is full: up to 5,000 titles a profile and 10,000 an account.".into(),
+            ),
+            "progress_limit" => AccountError::ProgressLimit(
+                "The account's watch history is full: up to 5,000 titles a profile and 10,000 an account.".into(),
+            ),
             "anime_links_limit" => {
-                return AccountError::AnimeLinksLimit(
-                    "The account's anime choices are full: up to 5,000 a profile.".into(),
-                )
+                AccountError::AnimeLinksLimit("The account's anime choices are full: up to 5,000 a profile.".into())
             }
-            "playlist_limit" => {
-                return AccountError::PlaylistLimit(
-                    "A profile can have up to 100 playlists, and keeps up to 1,000 with the ones removed lately."
-                        .into(),
-                )
-            }
-            _ => {}
-        }
+            "playlist_limit" => AccountError::PlaylistLimit(
+                "A profile can have up to 100 playlists, and keeps up to 1,000 with the ones removed lately.".into(),
+            ),
+            _ => AccountError::Unknown(msg.to_owned()),
+        };
     }
     if code == "23514" && msg.contains("profile_settings") {
         return AccountError::SettingsTooLarge("This profile's settings are too large to sync.".into());
@@ -1263,16 +1060,11 @@ mod tests {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
         tokio::spawn(async move {
-            loop {
-                let Ok((mut stream, _)) = listener.accept().await else { break };
+            while let Ok((mut stream, _)) = listener.accept().await {
                 let handler = handler.clone();
                 tokio::spawn(async move {
-                    let mut buf = Vec::new();
-                    let mut tmp = [0u8; 4096];
-                    let mut header_end = None;
-                    let mut content_len = 0usize;
-                    loop {
-                        let Ok(n) = stream.read(&mut tmp).await else { return };
+                    let (mut buf, mut tmp, mut header_end, mut content_len) = (Vec::new(), [0u8; 4096], None, 0usize);
+                    while let Ok(n) = stream.read(&mut tmp).await {
                         if n == 0 {
                             break;
                         }
@@ -1280,35 +1072,28 @@ mod tests {
                         if header_end.is_none() {
                             if let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
                                 header_end = Some(pos + 4);
-                                let hdr = String::from_utf8_lossy(&buf[..pos]);
-                                for line in hdr.lines() {
-                                    if let Some(v) = line
-                                        .strip_prefix("content-length:")
-                                        .or_else(|| line.strip_prefix("Content-Length:"))
-                                    {
-                                        content_len = v.trim().parse().unwrap_or(0);
-                                    }
-                                }
+                                content_len = String::from_utf8_lossy(&buf[..pos])
+                                    .lines()
+                                    .find_map(|l| {
+                                        let (k, v) = l.split_once(':')?;
+                                        k.eq_ignore_ascii_case("content-length").then(|| v.trim().parse().ok())?
+                                    })
+                                    .unwrap_or(0);
                             }
                         }
-                        if let Some(end) = header_end {
-                            if buf.len() >= end + content_len {
-                                break;
-                            }
+                        if header_end.is_some_and(|end| buf.len() >= end + content_len) {
+                            break;
                         }
                     }
                     let Some(end) = header_end else { return };
                     let head = String::from_utf8_lossy(&buf[..end]);
-                    let first = head.lines().next().unwrap_or("");
-                    let mut parts = first.split_whitespace();
-                    let method = parts.next().unwrap_or("GET");
-                    let path = parts.next().unwrap_or("/");
-                    let body = String::from_utf8_lossy(&buf[end..]).to_string();
-                    let (status, resp_body) = handler(method, path, &body);
-                    let resp = format!(
-                        "HTTP/1.1 {status} OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{resp_body}",
-                        resp_body.len()
+                    let mut parts = head.lines().next().unwrap_or("").split_whitespace();
+                    let (status, resp_body) = handler(
+                        parts.next().unwrap_or("GET"),
+                        parts.next().unwrap_or("/"),
+                        &String::from_utf8_lossy(&buf[end..]),
                     );
+                    let resp = format!("HTTP/1.1 {status} OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{resp_body}", resp_body.len());
                     let _ = stream.write_all(resp.as_bytes()).await;
                 });
             }
@@ -1316,167 +1101,82 @@ mod tests {
         format!("http://{addr}")
     }
 
+    fn test_client(base: &str) -> SupabaseClient {
+        SupabaseClient::new(SupabaseConfig::normalized(base, "PUBLISHABLE_KEY").unwrap(), reqwest::Client::new())
+    }
+
     #[tokio::test]
     async fn full_auth_profiles_sync_and_tv_sign_in_roundtrip() {
-        let pushed_settings: Arc<Mutex<Option<Value>>> = Arc::new(Mutex::new(None));
-        let pushed_settings_ref = pushed_settings.clone();
-
-        let base = spawn_mock_server(Arc::new(move |method, path, body| {
-            if method == "POST" && path == "/auth/v1/otp" {
-                return (200, "{}".into());
-            }
-            if method == "POST" && path == "/auth/v1/verify" {
-                return (
-                    200,
-                    json!({
-                        "access_token": "ACCESS_TOKEN",
-                        "refresh_token": "REFRESH_TOKEN",
-                        "expires_in": 3600,
-                        "user": { "id": "user-1", "email": "viewer@example.com" }
-                    })
-                    .to_string(),
-                );
-            }
-            if method == "GET" && path.starts_with("/rest/v1/profiles") {
-                if path.contains("pin_hash") {
-                    // Simulate older server missing lock columns → verify automatic fallback!
-                    return (400, json!({ "code": "PGRST204", "message": "column pin_hash missing" }).to_string());
-                }
-                return (
-                    200,
-                    json!([
-                        { "id": "prof-1", "name": "Main", "avatar": "cat", "position": 0 }
-                    ])
-                    .to_string(),
-                );
-            }
-            if method == "POST" && path.starts_with("/rest/v1/rpc/polar_every_episode") {
-                return (404, json!({ "code": "PGRST202", "message": "missing" }).to_string());
-            }
-            if method == "POST" && path.starts_with("/rest/v1/library") {
-                return (201, String::new());
-            }
-            if method == "POST" && path.starts_with("/rest/v1/progress") {
-                return (201, String::new());
-            }
-            if method == "GET" && path.starts_with("/rest/v1/library") {
-                return (
-                    200,
-                    json!([{
-                        "meta_id": "tt0000105",
-                        "kind": 1,
-                        "added_at": 1700000000,
-                        "updated_at": 1700000000123_u64,
-                        "synced_at": "2026-12-01T12:00:00.000Z"
-                    }])
-                    .to_string(),
-                );
-            }
-            if method == "GET" && path.starts_with("/rest/v1/progress") {
-                return (
-                    200,
-                    json!([{
-                        "meta_id": "tt0000105",
-                        "kind": 1,
-                        "entries": "\\x010d0102d209e41900",
-                        "updated_at": 1762000000000_u64,
-                        "synced_at": "2026-12-01T12:00:01.000Z"
-                    }])
-                    .to_string(),
-                );
-            }
-            if method == "GET" && path.starts_with("/rest/v1/anime_links") {
-                return (404, json!({ "code": "PGRST205", "message": "table missing" }).to_string());
-            }
-            if method == "POST" && path.starts_with("/rest/v1/profile_settings") {
+        let pushed_ref: Arc<Mutex<Option<Value>>> = Arc::new(Mutex::new(None));
+        let store = pushed_ref.clone();
+        let base = spawn_mock_server(Arc::new(move |method, path, body| match (method, path) {
+            ("POST", "/auth/v1/otp") => (200, "{}".into()),
+            ("POST", "/auth/v1/verify") => (200, json!({ "access_token": "ACCESS_TOKEN", "refresh_token": "REFRESH_TOKEN", "expires_in": 3600, "user": { "id": "user-1", "email": "viewer@example.com" } }).to_string()),
+            ("GET", p) if p.starts_with("/rest/v1/profiles") && p.contains("pin_hash") => (400, json!({ "code": "PGRST204", "message": "column pin_hash missing" }).to_string()),
+            ("GET", p) if p.starts_with("/rest/v1/profiles") => (200, json!([{ "id": "prof-1", "name": "Main", "avatar": "cat", "position": 0 }]).to_string()),
+            ("POST", p) if p.starts_with("/rest/v1/rpc/polar_every_episode") => (404, json!({ "code": "PGRST202", "message": "missing" }).to_string()),
+            ("POST", p) if p.starts_with("/rest/v1/library") || p.starts_with("/rest/v1/progress") => (201, String::new()),
+            ("GET", p) if p.starts_with("/rest/v1/library") => (200, json!([{ "meta_id": "tt0000105", "kind": 1, "added_at": 1700000000, "updated_at": 1700000000123_u64, "synced_at": "2026-12-01T12:00:00.000Z" }]).to_string()),
+            ("GET", p) if p.starts_with("/rest/v1/progress") => (200, json!([{ "meta_id": "tt0000105", "kind": 1, "entries": "\\x010d0102d209e41900", "updated_at": 1762000000000_u64, "synced_at": "2026-12-01T12:00:01.000Z" }]).to_string()),
+            ("GET", p) if p.starts_with("/rest/v1/anime_links") => (404, json!({ "code": "PGRST205", "message": "table missing" }).to_string()),
+            ("POST", p) if p.starts_with("/rest/v1/profile_settings") => {
                 let parsed: Value = serde_json::from_str(body).unwrap();
-                *pushed_settings_ref.lock().unwrap() = Some(parsed.clone());
-                let at = parsed.get("updated_at").and_then(Value::as_u64).unwrap();
-                return (200, json!([{ "updated_at": at }]).to_string());
+                *store.lock().unwrap() = Some(parsed.clone());
+                (200, json!([{ "updated_at": parsed["updated_at"] }]).to_string())
             }
-            if method == "GET" && path.starts_with("/rest/v1/profile_settings") {
-                let stored = pushed_settings_ref.lock().unwrap().clone();
-                return match stored {
-                    Some(s) => (200, json!([s]).to_string()),
-                    None => (200, "[]".into()),
-                };
+            ("GET", p) if p.starts_with("/rest/v1/profile_settings") => {
+                (200, store.lock().unwrap().clone().map_or_else(|| "[]".into(), |s| json!([s]).to_string()))
             }
-            if method == "POST" && path == "/functions/v1/tv-sign-in" {
-                let req: Value = serde_json::from_str(body).unwrap();
-                return match req.get("action").and_then(Value::as_str) {
-                    Some("look") => (200, json!({ "device": "Apple TV" }).to_string()),
-                    Some("answer") => (200, json!({ "ok": true }).to_string()),
-                    _ => (400, json!({ "error": "invalid_code" }).to_string()),
-                };
-            }
-            (404, json!({ "message": format!("unhandled {method} {path}") }).to_string())
+            ("POST", "/functions/v1/tv-sign-in") => match serde_json::from_str::<Value>(body).unwrap()["action"].as_str() {
+                Some("look") => (200, json!({ "device": "Apple TV" }).to_string()),
+                Some("answer") => (200, json!({ "ok": true }).to_string()),
+                _ => (400, json!({ "error": "invalid_code" }).to_string()),
+            },
+            _ => (404, json!({ "message": format!("unhandled {method} {path}") }).to_string()),
         }))
         .await;
 
-        let cfg = SupabaseConfig::normalized(&base, "PUBLISHABLE_KEY").unwrap();
-        let client = SupabaseClient::new(cfg, reqwest::Client::new());
-
+        let client = test_client(&base);
         client.send_otp("viewer@example.com", None).await.unwrap();
         let session = client.verify_otp("viewer@example.com", "123 456").await.unwrap();
-        assert_eq!(session.user.email, "viewer@example.com");
-        assert_eq!(session.access_token, "ACCESS_TOKEN");
+        assert_eq!(
+            (session.user.email.as_str(), session.access_token.as_str()),
+            ("viewer@example.com", "ACCESS_TOKEN")
+        );
 
         let profiles = client.list_profiles(&session.access_token).await.unwrap();
-        assert_eq!(profiles.len(), 1);
-        assert_eq!(profiles[0].avatar, "pip"); // legacy "cat" normalized
+        assert_eq!((profiles.len(), profiles[0].avatar.as_str()), (1, "pip"));
 
         let pulled = client.pull_space(&session.access_token, "prof-1", None).await.unwrap();
-        assert_eq!(pulled.library.len(), 1);
-        assert_eq!(pulled.library[0].id, "tt0000105");
-        assert_eq!(pulled.progress.len(), 1);
-        assert_eq!(pulled.progress[0].video_id, "tt0000105:1:2");
-        assert_eq!(pulled.progress[0].position, 1234.0);
-        assert!(pulled.links.is_none()); // missing table gracefully ignored
-        assert_eq!(pulled.cursor.as_deref(), Some("2026-12-01T12:00:01.000Z"));
+        assert_eq!((pulled.library.len(), pulled.library[0].id.as_str()), (1, "tt0000105"));
+        assert_eq!(
+            (pulled.progress.len(), pulled.progress[0].video_id.as_str(), pulled.progress[0].position),
+            (1, "tt0000105:1:2", 1234.0)
+        );
+        assert_eq!((pulled.links, pulled.cursor.as_deref()), (None, Some("2026-12-01T12:00:01.000Z")));
 
-        let mut doc_map = Map::new();
-        doc_map.insert("settings".into(), json!({ "seekStep": 15 }));
-        let stored_at = client.put_settings(&session.access_token, "prof-1", &doc_map, 9001).await.unwrap();
-        assert_eq!(stored_at, Some(9001));
+        let doc_map = Map::from_iter([("settings".into(), json!({ "seekStep": 15 }))]);
+        assert_eq!(client.put_settings(&session.access_token, "prof-1", &doc_map, 9001).await.unwrap(), Some(9001));
         let remote = client.get_settings(&session.access_token, "prof-1").await.unwrap().unwrap();
-        assert_eq!(remote.updated_at, 9001);
-        assert_eq!(remote.data.get("settings"), Some(&json!({ "seekStep": 15 })));
+        assert_eq!((remote.updated_at, remote.data.get("settings")), (9001, Some(&json!({ "seekStep": 15 }))));
 
-        let device = client.tv_look(&session.access_token, "hjkm-npqr").await.unwrap();
-        assert_eq!(device, "Apple TV");
+        assert_eq!(client.tv_look(&session.access_token, "hjkm-npqr").await.unwrap(), "Apple TV");
         client.tv_answer(&session.access_token, "hjkm-npqr", true).await.unwrap();
     }
 
     #[tokio::test]
     async fn update_profile_lock_patches_pin_and_viewing_limit() {
-        let seen_body = Arc::new(Mutex::new(None::<Value>));
-        let seen_ref = seen_body.clone();
-        let base = spawn_mock_server(Arc::new(move |method, path, body| {
+        let base = spawn_mock_server(Arc::new(|method, path, body| {
             if method == "PATCH" && path.starts_with("/rest/v1/profiles") {
-                let parsed: Value = serde_json::from_str(body).unwrap();
-                *seen_ref.lock().unwrap() = Some(parsed.clone());
-                return (
-                    200,
-                    json!([{
-                        "id": "prof-1",
-                        "name": "Kids",
-                        "avatar": "pip",
-                        "position": 0,
-                        "pin_hash": parsed.get("pin_hash").cloned().unwrap_or(Value::Null),
-                        "viewing_limit": parsed.get("viewing_limit").cloned().unwrap_or(Value::Null),
-                        "viewing_hide_unrated": parsed.get("viewing_hide_unrated").cloned().unwrap_or(Value::Bool(false))
-                    }])
-                    .to_string(),
-                );
+                let p: Value = serde_json::from_str(body).unwrap();
+                return (200, json!([{ "id": "prof-1", "name": "Kids", "avatar": "pip", "position": 0, "pin_hash": p.get("pin_hash").cloned().unwrap_or(Value::Null), "viewing_limit": p.get("viewing_limit").cloned().unwrap_or(Value::Null), "viewing_hide_unrated": p.get("viewing_hide_unrated").cloned().unwrap_or(Value::Bool(false)) }]).to_string());
             }
             (404, "{}".into())
         }))
         .await;
 
-        let cfg = SupabaseConfig::normalized(&base, "PUBLISHABLE_KEY").unwrap();
-        let client = SupabaseClient::new(cfg, reqwest::Client::new());
+        let client = test_client(&base);
         let hash = crate::secrets::hash_pin_with_params("1234", 1_000, b"0123456789abcdef").unwrap();
-
         let updated = client
             .update_profile_lock(
                 "TOKEN",
@@ -1489,9 +1189,10 @@ mod tests {
             )
             .await
             .unwrap();
-        assert_eq!(updated.lock.as_ref().and_then(|l| l.pin_hash.as_deref()), Some(hash.as_str()));
-        assert_eq!(updated.lock.as_ref().and_then(|l| l.viewing_limit), Some(12));
-        assert_eq!(updated.lock.as_ref().map(|l| l.hide_unrated), Some(true));
+        assert_eq!(
+            updated.lock,
+            Some(ProfileLock { pin_hash: Some(hash), viewing_limit: Some(12), hide_unrated: true })
+        );
 
         let cleared = client
             .update_profile_lock(
@@ -1501,8 +1202,6 @@ mod tests {
             )
             .await
             .unwrap();
-        assert_eq!(cleared.lock.as_ref().and_then(|l| l.pin_hash.as_deref()), None);
-        assert_eq!(cleared.lock.as_ref().and_then(|l| l.viewing_limit), None);
-        assert_eq!(cleared.lock.as_ref().map(|l| l.hide_unrated), Some(false));
+        assert_eq!(cleared.lock, Some(ProfileLock { pin_hash: None, viewing_limit: None, hide_unrated: false }));
     }
 }

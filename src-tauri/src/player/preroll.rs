@@ -122,11 +122,6 @@ pub(super) fn stop_ahead(mpv: &Mpv) -> u64 {
     mpv.ahead_reader.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1
 }
 
-/// Kill any probe still running (the app is closing).
-pub(super) fn kill_all() {
-    imp::kill_all();
-}
-
 #[cfg(mpv_in_app)]
 mod imp {
     use tauri::AppHandle;
@@ -149,15 +144,11 @@ mod imp {
     pub(super) async fn opening(_url: String, _fields: Vec<String>, _start: f64) -> Option<Found> {
         None
     }
-
-    pub(super) fn kill_all() {}
 }
 
 #[cfg(not(mpv_in_app))]
 mod imp {
-    use std::path::PathBuf;
-    use std::sync::atomic::{AtomicU64, Ordering};
-    use std::sync::{Arc, Mutex as StdMutex};
+    use std::sync::atomic::Ordering;
     use std::time::Duration;
 
     use polar_player::bars::{detect, levels_for, Levels, Measured};
@@ -166,13 +157,11 @@ mod imp {
     use polar_player::png::decode_stored;
     use serde_json::{json, Value};
     use tauri::{AppHandle, Manager};
-    use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader, ReadHalf, WriteHalf};
     use tokio::sync::mpsc;
 
     use super::{report, Found, Lookahead};
     use crate::locks::Locked;
-    use crate::player::ipc::{self, Stream};
-    use crate::player::{kill_process, launch, mpv_binary, shots_dir, Process};
+    use crate::player::ipc::HeadlessMpv;
     use crate::AppState;
 
     /// How long a load waits for the probe, at most; it uses what came by then.
@@ -180,15 +169,6 @@ mod imp {
 
     /// One keyframe's reading, with the sizes it belongs to.
     type Reading = ((i64, i64), (i64, i64), Option<Measured>);
-
-    /// The probes running now, by number, so the app never leaves one behind.
-    static RUNNING: StdMutex<Vec<(u64, Process)>> = StdMutex::new(Vec::new());
-
-    pub(super) fn kill_all() {
-        for (_, child) in RUNNING.locked().drain(..) {
-            kill_process(&child);
-        }
-    }
 
     pub(super) async fn opening(url: String, fields: Vec<String>, start: f64) -> Option<Found> {
         let (tx, mut rx) = mpsc::unbounded_channel();
@@ -208,128 +188,21 @@ mod imp {
         (bars != (0, 0)).then_some(Found { full, display, bars })
     }
 
-    /// The probe's mpv and its screenshot folder, gone when this is dropped.
-    struct Probe {
-        n: u64,
-        child: Process,
-        dir: PathBuf,
-        reader: BufReader<ReadHalf<Stream>>,
-        writer: WriteHalf<Stream>,
-        next: u64,
-        /// Screenshots taken, to name the next one.
-        shots: u64,
-        /// Events seen since the last [`Probe::forget`].
-        events: Vec<String>,
-    }
-
-    impl Drop for Probe {
-        fn drop(&mut self) {
-            kill_process(&self.child);
-            RUNNING.locked().retain(|(n, _)| *n != self.n);
-            let _ = std::fs::remove_dir_all(&self.dir);
-        }
-    }
-
-    impl Probe {
-        async fn command(&mut self, command: Value) -> Option<Value> {
-            self.next += 1;
-            let mut line = serde_json::to_vec(&json!({ "command": command, "request_id": self.next })).ok()?;
-            line.push(b'\n');
-            self.writer.write_all(&line).await.ok()?;
-            loop {
-                let msg = self.message().await?;
-                if msg.get("request_id").and_then(Value::as_u64) == Some(self.next) {
-                    return (msg.get("error").and_then(Value::as_str) == Some("success"))
-                        .then(|| msg.get("data").cloned().unwrap_or(Value::Null));
-                }
-            }
-        }
-
-        /// The next of `names` to happen (or to have happened since [`Probe::forget`]).
-        async fn event(&mut self, names: &[&str]) -> Option<String> {
-            loop {
-                if let Some(e) = self.events.iter().find(|e| names.contains(&e.as_str())) {
-                    return Some(e.clone());
-                }
-                self.message().await?;
-            }
-        }
-
-        fn forget(&mut self) {
-            self.events.clear();
-        }
-
-        /// Read one line, noting it if it's an event.
-        async fn message(&mut self) -> Option<Value> {
-            let mut line = String::new();
-            loop {
-                line.clear();
-                if self.reader.read_line(&mut line).await.ok()? == 0 {
-                    return None;
-                }
-                if let Ok(msg) = serde_json::from_str::<Value>(&line) {
-                    if let Some(e) = msg.get("event").and_then(Value::as_str) {
-                        self.events.push(e.to_owned());
-                    }
-                    return Some(msg);
-                }
-            }
-        }
-    }
+    struct Probe(HeadlessMpv);
 
     /// A probe's mpv, started with the IPC endpoint and folder named `tag`:
     /// reading only keyframes, or (`exact`) any frame, sought exactly.
     async fn start(tag: &str, exact: bool) -> Option<Probe> {
-        static NEXT: AtomicU64 = AtomicU64::new(0);
-        let n = NEXT.fetch_add(1, Ordering::Relaxed);
-        let bin = mpv_binary()?;
-        let pipe = ipc::endpoint(&format!("{tag}-{n}"));
-        let dir = shots_dir().join(format!("{tag}-{n}"));
-        std::fs::create_dir_all(&dir).ok()?;
-        let mut args: Vec<String> = vec![
-            format!("--input-ipc-server={pipe}"),
-            "--config=no".into(),
-            "--idle=yes".into(),
-            "--pause=yes".into(),
-            "--terminal=no".into(),
-            // No picture, sound or subtitles: frames come out as screenshots.
-            "--vo=null".into(),
-            "--ao=null".into(),
-            "--aid=no".into(),
-            "--sid=no".into(),
-            // Every seek lands on a keyframe, and only keyframes are decoded, in software.
-            "--hr-seek=no".into(),
-            "--vd-lavc-skipframe=nonkey".into(),
-            "--hwdec=no".into(),
-            "--cache=no".into(),
-            "--demuxer-max-bytes=8MiB".into(),
-            "--demuxer-readahead-secs=1".into(),
-            "--network-timeout=10".into(),
-            "--tls-verify=yes".into(),
-            "--ytdl=no".into(),
-            "--sub-auto=no".into(),
-            "--audio-file-auto=no".into(),
-            "--screenshot-sw=yes".into(),
-            "--screenshot-format=png".into(),
-            "--screenshot-png-compression=0".into(),
-            "--screenshot-png-filter=0".into(),
-            "--screenshot-high-bit-depth=no".into(),
-            "--screenshot-tag-colorspace=no".into(),
+        let mut args = vec![
+            if exact { "--hr-seek=yes" } else { "--hr-seek=no" },
+            "--screenshot-format=png",
+            "--screenshot-png-compression=0",
+            "--screenshot-png-filter=0",
         ];
-        if exact {
-            // Every frame decoded, and seeks land on the frame asked for.
-            args.retain(|a| a != "--vd-lavc-skipframe=nonkey");
-            args.retain(|a| a != "--hr-seek=no");
-            args.push("--hr-seek=yes".into());
+        if !exact {
+            args.push("--vd-lavc-skipframe=nonkey");
         }
-        let (child, client) = match launch(&bin, &args, true, &pipe).await.ok()? {
-            Some(ok) => ok,
-            None => launch(&bin, &args, false, &pipe).await.ok()??,
-        };
-        let (reader, writer) = tokio::io::split(client);
-        let child: Process = Arc::new(StdMutex::new(child));
-        RUNNING.locked().push((n, child.clone()));
-        Some(Probe { n, child, dir, reader: BufReader::new(reader), writer, next: 0, shots: 0, events: Vec::new() })
+        HeadlessMpv::start(tag, &args, None).await.map(Probe)
     }
 
     /// The video's frame size, display size and black levels, once `url` is open.
@@ -343,51 +216,35 @@ mod imp {
     }
 
     impl Probe {
+        async fn prop_f64(&mut self, name: &str) -> Option<f64> {
+            self.0.command(json!(["get_property", name])).await.and_then(|v| v.as_f64())
+        }
+
         /// Open `url` (sent with header `fields`), paused on its first frame.
         async fn open(&mut self, url: &str, fields: &[String]) -> Option<Video> {
-            self.command(json!(["set_property", "http-header-fields", fields])).await?;
-            self.forget();
-            self.command(json!(["loadfile", url, "replace"])).await?;
-            // Paused, mpv still shows the first frame: then the video's size is known.
-            if self.event(&["playback-restart", "end-file"]).await? != "playback-restart" {
+            if !self.0.load_url(url, fields).await {
                 return None;
             }
-            let duration = self.command(json!(["get_property", "duration"])).await.and_then(|d| d.as_f64());
-            let params = self.command(json!(["get_property", "video-params"])).await?;
+            let duration = self.prop_f64("duration").await;
+            let params = self.0.command(json!(["get_property", "video-params"])).await?;
             let int = |k: &str| params.get(k).and_then(Value::as_i64).filter(|n| *n > 0);
             let (full, display) = ((int("w")?, int("h")?), (int("dw")?, int("dh")?));
             let levels = levels_for(params.get("gamma").and_then(Value::as_str));
-            let fps = self.command(json!(["get_property", "container-fps"])).await.and_then(|f| f.as_f64());
-            let frame = 1.0 / fps.filter(|f| (1.0..=300.0).contains(f)).unwrap_or(24.0);
+            let frame =
+                1.0 / self.prop_f64("container-fps").await.filter(|f| (1.0..=300.0).contains(f)).unwrap_or(24.0);
             Some(Video { full, display, levels, duration, frame })
         }
 
-        /// Seek (`how`: mpv's seek flags) and wait for the frame: `Ok(true)`
-        /// once it's there, `Ok(false)` if mpv refused the seek, `Err` once
-        /// the file has ended or mpv is gone.
         async fn seek(&mut self, to: f64, how: &str) -> Result<bool, ()> {
-            self.forget();
-            if self.command(json!(["seek", to, how])).await.is_none() {
-                return Ok(false);
-            }
-            match self.event(&["playback-restart", "end-file"]).await.as_deref() {
-                Some("playback-restart") => Ok(true),
-                _ => Err(()),
-            }
+            self.0.seek(to, how).await
         }
 
         /// Our detector's reading of the frame shown now, scaled to the
         /// video's pixels: `Some(None)` for a black frame, `None` if no
         /// screenshot came.
         async fn reading(&mut self, video: &Video) -> Option<Option<Measured>> {
-            self.shots += 1;
-            let path = self.dir.join(format!("{}.png", self.shots));
-            self.command(json!(["screenshot-to-file", path.to_string_lossy(), "video"])).await?;
-            let bytes = tokio::fs::read(&path).await.ok()?;
-            let _ = tokio::fs::remove_file(&path).await;
-            let levels = video.levels;
-            let full = video.full;
-            // Offload multi-megabyte PNG decode + bar detection off the Tokio async worker thread.
+            let bytes = self.0.screenshot("png").await?;
+            let (levels, full) = (video.levels, video.full);
             tokio::task::spawn_blocking(move || {
                 let img = decode_stored(&bytes)?;
                 let shot = (img.w as i64, img.h as i64);
@@ -403,8 +260,7 @@ mod imp {
             if self.seek(at, "absolute+exact").await != Ok(true) {
                 return None;
             }
-            let pts = self.command(json!(["get_property", "time-pos"])).await.and_then(|t| t.as_f64())?;
-            Some((pts, self.reading(video).await?))
+            Some((self.prop_f64("time-pos").await?, self.reading(video).await?))
         }
     }
 
@@ -643,9 +499,7 @@ mod imp {
                 continue;
             }
             refused = 0;
-            let Some(pts) = p.command(json!(["get_property", "time-pos"])).await.and_then(|t| t.as_f64()) else {
-                continue;
-            };
+            let Some(pts) = p.prop_f64("time-pos").await else { continue };
             if !fresh && read.is_some_and(|r| pts <= r + PTS_SLACK) {
                 // The same keyframe again: step further, or wait at the end of the index.
                 if step >= MAX_STEP {

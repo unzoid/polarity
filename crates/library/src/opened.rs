@@ -43,35 +43,17 @@ mod tests {
     type Doc = BTreeMap<String, u32>;
 
     #[test]
-    fn missing_file_starts_fresh() {
+    fn opens_fresh_unreadable_corrupt_and_valid_json() {
         assert!(matches!(open::<Doc>(Err(ErrorKind::NotFound.into())), Opened::Fresh));
-    }
-
-    #[test]
-    fn any_other_read_error_is_unreadable_not_fresh() {
         for kind in [ErrorKind::PermissionDenied, ErrorKind::Interrupted, ErrorKind::Other, ErrorKind::IsADirectory] {
             assert!(matches!(open::<Doc>(Err(kind.into())), Opened::Unreadable(_)), "{kind:?}");
         }
-    }
-
-    #[test]
-    fn a_directory_in_its_place_is_unreadable() {
-        // A directory named like the data file, read without a trailing separator: on
-        // Windows `temp_dir()` ends in `\`, and reading `D:\TEMP\` is NotFound, while the
-        // real case (`...\polar.json` a directory) is PermissionDenied.
         let dir = std::env::temp_dir().join(format!("polar-opened-{}", std::process::id())).join("polar.json");
         std::fs::create_dir_all(&dir).unwrap();
         let read = std::fs::read(&dir);
         std::fs::remove_dir_all(dir.parent().unwrap()).ok();
         assert!(matches!(open::<Doc>(read), Opened::Unreadable(_)));
-    }
-
-    #[test]
-    fn bad_json_is_corrupt_and_good_json_is_data() {
         assert!(matches!(open::<Doc>(Ok(b"{\"a\": ".to_vec())), Opened::Corrupt(_)));
-        match open::<Doc>(Ok(b"{\"a\": 1}".to_vec())) {
-            Opened::Data(d) => assert_eq!(d["a"], 1),
-            other => panic!("{other:?}"),
-        }
+        assert!(matches!(open::<Doc>(Ok(b"{\"a\": 1}".to_vec())), Opened::Data(d) if d["a"] == 1));
     }
 }

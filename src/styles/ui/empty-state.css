@@ -1,13 +1,7 @@
-/* EmptyState (components/ui/EmptyState.tsx): on the content's left edge, well clear of what's above. */
-.empty-state {
-  padding: 3rem var(--gutter) 3rem var(--content-start);
-}
-/* A phone: centred in the room under the heading, as a phone app's empty screens are. */
+.empty-state { padding: 3rem var(--gutter) 3rem var(--content-start); }
 :root[data-form="phone"] .empty-state {
   max-width: 30rem;
-  margin: 0 auto;
-  padding: 4rem var(--gutter);
-  text-align: center;
-  text-wrap: balance;
+  margin: 0 auto; padding: 4rem var(--gutter);
+  text-align: center; text-wrap: balance;
   color: var(--text-2);
 }

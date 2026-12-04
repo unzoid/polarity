@@ -11,16 +11,10 @@ import { TOAST_OUT_MS, Toast } from "../ui/Toast";
 
 const FriendsPanel = lazyNamed(() => import("./FriendsPanel"), "FriendsPanel");
 
-/**
- * Friends (#135) for the profile in use: starts the friends store on it (which reads from the
- * server whether the profile has Friends on), keeps what friends may see current (the party it's
- * in, what plays), and shows invites. The Friends panel is desktop's; TV has its own, from the side menu (TvFriends.tsx).
- */
 export function FriendsHost() {
   const { status, profile } = useAccount();
   const id = status === "ready" ? (profile?.id ?? null) : null;
   useEffect(() => friends.start(id), [id]);
-  // Signing out or switching profiles remounts the app: nothing shown or listened to meanwhile.
   useEffect(() => () => friends.start(null), []);
 
   const party = useParty();
@@ -44,11 +38,6 @@ export function FriendsHost() {
   );
 }
 
-/**
- * The newest invite into a friend's party, until joined, dismissed or expired. Waits while a watch
- * party dialog or panel is up (the Friends panel lists invites itself). On TV it points to the side menu's
- * Friends, where the invite is joined.
- */
 function InviteToast({ tv }: { tv: boolean }) {
   const { invites, presence } = useFriends();
   const { profile } = useAccount();
@@ -61,28 +50,23 @@ function InviteToast({ tv }: { tv: boolean }) {
   const watchingTitle = presence[shown.from]?.watching?.title;
   const join = () => {
     if (!profile) return;
-    joinParty(shown.party, profile).then(
-      () => friends.dismissInvite(shown.id),
-      (e: Error) => setError(e.message),
-    );
-    // While the host decides, the Friends panel says so (and closing it gives up).
+    joinParty(shown.party, profile).then(() => friends.dismissInvite(shown.id), (e: Error) => setError(e.message));
     setFriendsOpen(true);
   };
-  const actions = (
-    <>
-      <Button size="sm" variant="primary" className="toast-action" onClick={join}>
-        Join
-      </Button>
-      <IconButton label="Dismiss" onClick={() => friends.dismissInvite(shown.id)}>
-        <Close size={18} />
-      </IconButton>
-    </>
-  );
   return (
     <Toast
       variant={tv ? "tv" : undefined}
       icon={<Avatar id={shown.avatar} className="toast-icon friends-toast-face" />}
-      actions={!tv && actions}
+      actions={
+        !tv && (
+          <>
+            <Button size="sm" variant="primary" className="toast-action" onClick={join}>Join</Button>
+            <IconButton label="Dismiss" onClick={() => friends.dismissInvite(shown.id)}>
+              <Close size={18} />
+            </IconButton>
+          </>
+        )
+      }
       leaving={leaving}
       className="friends-toast"
       data-kind="friend-invite"

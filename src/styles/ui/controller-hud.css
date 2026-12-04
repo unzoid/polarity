@@ -1,274 +1,122 @@
-/* --- Controller notice on a computer (components/ControllerHud.tsx) ----------------------------------------------
-   A pill at the top of the window, centred on the Mac's title row, like the one macOS shows for AirPods: what came or
-   went, a line about it, and its charge as a ring. Liquid Glass draws its body over the frosted CSS one once its
-   engine has loaded ([data-glass]); where there's no WebGL2 the frosted one is all there is. */
 .pad-hud-host {
   --pad-hud-h: 56px;
-  position: fixed;
-  z-index: var(--z-notice);
-  top: max(10px, calc((var(--mac-row, 0px) - var(--pad-hud-h)) / 2));
-  left: 0;
-  right: 0;
-  display: flex;
-  justify-content: center;
+  position: fixed; z-index: var(--z-notice); top: max(10px, calc((var(--mac-row, 0px) - var(--pad-hud-h)) / 2));
+  inset-inline: 0;
+  display: flex; justify-content: center;
   padding-inline: 16px;
   pointer-events: none;
 }
-
 .pad-hud {
   --pad-hud-bg: rgb(28 28 30 / 0.72);
   --pad-hud-edge: rgb(255 255 255 / 0.14);
-  display: grid;
-  grid-template-columns: 40px minmax(0, 1fr) 40px;
-  align-items: center;
-  gap: 12px;
-  width: max-content;
-  min-width: 300px;
-  max-width: 100%;
-  height: var(--pad-hud-h);
+  display: grid; grid-template-columns: 40px minmax(0, 1fr) 40px; align-items: center; gap: 12px;
+  width: max-content; min-width: 300px; max-width: 100%; height: var(--pad-hud-h);
   padding: 0 9px 0 14px;
-  border: 0;
-  border-radius: 999px;
+  border: 0; border-radius: 999px;
   background: var(--pad-hud-bg);
-  box-shadow:
-    0 0 0 0.5px var(--pad-hud-edge),
-    0 12px 32px -6px rgb(0 0 0 / 0.45);
-  -webkit-backdrop-filter: blur(22px) saturate(1.7);
-  backdrop-filter: blur(22px) saturate(1.7);
+  box-shadow: 0 0 0 0.5px var(--pad-hud-edge), 0 12px 32px -6px rgb(0 0 0 / 0.45);
+  -webkit-backdrop-filter: blur(22px) saturate(1.7); backdrop-filter: blur(22px) saturate(1.7);
   color: var(--text);
-  font: inherit;
-  text-align: center;
-  cursor: default;
-  pointer-events: auto;
-  /* Motion: macOS's own device pill, measured frame by frame from a recording. In, it grows from 93% about its
-     centre; its glass body fades in quickly and what's on it follows more slowly, sharpening from a blur. Out, it
-     all fades and shrinks towards 90%, unblurred. Every curve is a critically damped spring from rest (no
-     overshoot), here as CSS linear() easing sampled from one, so only the durations differ (in: size 0.54 s
-     response, body 0.34 s, content 0.62 s; out: fade 0.38 s, size 0.46 s). Transitions, so a notice coming back
-     while it leaves turns it round mid-way. The glass follows (the library copies the pill's transform and
-     opacity to its canvas while a transition runs). */
+  font: inherit; text-align: center;
+  cursor: default; pointer-events: auto;
   --pad-hud-spring: cubic-bezier(0.3, 0.6, 0.2, 1);
   transform-origin: 50% 50%;
   opacity: 0;
   transform: scale(0.93);
-}
-/* What's on the glass (not the glass's own canvas). */
-.pad-hud > :not([data-lg-canvas]) {
-  opacity: 0;
-  filter: blur(4px);
-}
-.pad-hud[data-open] > :not([data-lg-canvas]),
-.pad-hud[data-leaving] > :not([data-lg-canvas]) {
-  opacity: 1;
-  filter: none;
-}
-.pad-hud[data-open] > :not([data-lg-canvas]) {
-  transition:
-    opacity 830ms var(--pad-hud-spring),
-    filter 730ms var(--pad-hud-spring);
+  & > :not([data-lg-canvas]) { opacity: 0; filter: blur(4px); }
+  &[data-open] > :not([data-lg-canvas]), &[data-leaving] > :not([data-lg-canvas]) { opacity: 1; filter: none; }
+  &[data-open] > :not([data-lg-canvas]) { transition: opacity 830ms var(--pad-hud-spring), filter 730ms var(--pad-hud-spring); }
 }
 @supports (transition-timing-function: linear(0, 1)) {
   .pad-hud {
-    --pad-hud-spring: linear(
-      0,
-      0.049,
-      0.158,
-      0.286,
-      0.412,
-      0.527,
-      0.625,
-      0.707,
-      0.773,
-      0.826,
-      0.867,
-      0.899,
-      0.924,
-      0.943,
-      0.958,
-      0.968,
-      0.977,
-      0.983,
-      0.987,
-      0.991,
-      0.993,
-      0.995,
-      0.996,
-      0.997,
-      1
-    );
+    --pad-hud-spring: linear( 0, 0.049, 0.158, 0.286, 0.412, 0.527, 0.625, 0.707, 0.773, 0.826, 0.867, 0.899, 0.924, 0.943, 0.958, 0.968, 0.977, 0.983, 0.987, 0.991, 0.993, 0.995, 0.996, 0.997, 1 );
   }
 }
 .pad-hud[data-open] {
   opacity: 1;
-  transform: none;
-  transition:
-    opacity 400ms var(--pad-hud-spring),
-    transform 730ms var(--pad-hud-spring);
-}
-/* Pressed: gives a little, as a button does. */
-.pad-hud[data-open]:active {
-  transform: scale(0.97);
-  transition:
-    opacity 400ms var(--pad-hud-spring),
-    transform 160ms var(--ease-out);
+  transform: none; transition: opacity 400ms var(--pad-hud-spring), transform 730ms var(--pad-hud-spring);
+  &:active { transform: scale(0.97); transition: opacity 400ms var(--pad-hud-spring), transform 160ms var(--ease-out); }
 }
 .pad-hud[data-leaving] {
   pointer-events: none;
   opacity: 0;
-  transform: scale(0.9);
-  transition:
-    opacity 510ms var(--pad-hud-spring),
-    transform 620ms var(--pad-hud-spring);
+  transform: scale(0.9); transition: opacity 510ms var(--pad-hud-spring), transform 620ms var(--pad-hud-spring);
 }
 :root[data-scheme="light"] .pad-hud {
   --pad-hud-bg: rgb(246 246 248 / 0.72);
   --pad-hud-edge: rgb(0 0 0 / 0.08);
 }
-/* The glass draws its own rim and shadow. Its canvas covers the frosted background once its first frame is up, so
-   that stays under it: nothing shows through while the engine starts, nor if it fails (data-lg-fallback). */
-.pad-hud[data-glass]:not([data-lg-fallback]) {
-  box-shadow: none;
-}
-.pad-hud:focus-visible {
-  outline: 2px solid var(--accent);
-  outline-offset: 3px;
-}
-/* The controller: the app's solid glyph, still. Dimmed once it's gone. */
-.pad-hud-art {
-  justify-self: center;
-  transition: opacity 200ms var(--ease-out);
-}
-.pad-hud[data-open] > .pad-hud-art[data-off] {
-  opacity: 0.45;
-}
-
+.pad-hud[data-glass]:not([data-lg-fallback]) { box-shadow: none; }
+.pad-hud:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
+.pad-hud-art { justify-self: center; transition: opacity 200ms var(--ease-out); }
+.pad-hud[data-open] > .pad-hud-art[data-off] { opacity: 0.45; }
 .pad-hud-text {
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  gap: 1px;
+  display: flex; flex-direction: column; align-items: center; gap: 1px;
   min-width: 0;
   line-height: 1.25;
+  & strong {
+    max-width: 100%;
+    overflow: hidden;
+    font-size: 15px; font-weight: 650; letter-spacing: -0.01em; text-overflow: ellipsis; white-space: nowrap;
+  }
 }
-.pad-hud-text strong {
-  max-width: 100%;
-  overflow: hidden;
-  font-size: 15px;
-  font-weight: 650;
-  letter-spacing: -0.01em;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-/* Dimmed with opacity, not a colour of its own, so it follows the glass when its labels flip to the other tone. */
 .pad-hud-status {
-  display: inline-flex;
-  align-items: center;
-  gap: 0.3em;
-  font-size: 13px;
-  font-weight: 500;
+  display: inline-flex; align-items: center; gap: 0.3em;
+  font-size: 13px; font-weight: 500;
   opacity: 0.6;
   white-space: nowrap;
 }
-/* The Menu button's badge, outlined in the line's own colour (tv.css draws it filled, and only loads in TV mode). */
 .pad-hud .pad-glyph {
-  display: inline-grid;
-  place-items: center;
-  min-width: 1.6em;
-  height: 1.6em;
+  display: inline-grid; place-items: center;
+  min-width: 1.6em; height: 1.6em;
   padding: 0 0.3em;
-  border: 1.5px solid currentColor;
-  border-radius: 1em;
-  font-size: 0.8em;
-  font-weight: 800;
-  line-height: 1;
+  border: 1.5px solid currentColor; border-radius: 1em;
+  font-size: 0.8em; font-weight: 800; line-height: 1;
+  & svg { width: 1em; height: 1em; }
 }
-.pad-hud .pad-glyph svg {
-  width: 1em;
-  height: 1em;
-}
-
-/* Charge: a ring, green, or red when low; a new reading moves it there. Lengths are in hundredths of the ring
-   (pathLength). Charging, Apple's Batteries widget: a bolt about twice the ring's thickness at the top, slightly
-   rounded, with a thin gap cut out of the ring around it (the mask's bolt, drawn fatter). */
 .pad-hud-battery {
   --ring: #30d158;
   position: relative;
-  display: grid;
-  place-items: center;
-  width: 40px;
-  height: 40px;
+  display: grid; place-items: center;
+  width: 40px; height: 40px;
+  &[data-low] { --ring: #ff453a; }
+  & > svg {
+    position: absolute; inset: 0;
+    width: 100%; height: 100%;
+    overflow: visible;
+  }
+  & circle { fill: none; stroke-width: 3.5; stroke-linecap: round; }
 }
-.pad-hud-battery[data-low] {
-  --ring: #ff453a;
-}
-.pad-hud-battery > svg {
-  position: absolute;
-  inset: 0;
-  width: 100%;
-  height: 100%;
-  overflow: visible;
-}
-.pad-hud-battery circle {
-  fill: none;
-  stroke-width: 3.5;
-  stroke-linecap: round;
-}
-.pad-hud-track {
-  stroke: currentColor;
-  opacity: 0.16;
-}
+.pad-hud-track { stroke: currentColor; opacity: 0.16; }
 .pad-hud-fill {
   stroke: var(--ring);
   stroke-dasharray: calc(var(--level) * 100) 100;
-  transition:
-    stroke-dasharray 500ms var(--ease-out),
-    stroke 200ms var(--ease-out);
+  transition: stroke-dasharray 500ms var(--ease-out), stroke 200ms var(--ease-out);
 }
-/* In path units (the bolt is drawn at half size): its own rounding, and that plus 0.8px of gap on each side. */
 .pad-hud-bolt {
-  fill: var(--ring);
-  stroke: var(--ring);
+  fill: var(--ring); stroke: var(--ring);
   stroke-width: 1.8;
   stroke-linejoin: round;
   animation: pad-hud-bolt-in 200ms var(--ease-out);
 }
 .pad-hud-knockout {
-  fill: #000;
-  stroke: #000;
+  fill: #000; stroke: #000;
   stroke-width: 5;
   stroke-linejoin: round;
 }
 .pad-hud-level {
-  font-size: 12px;
-  font-weight: 700;
-  font-variant-numeric: tabular-nums;
+  font-size: 12px; font-weight: 700; font-variant-numeric: tabular-nums;
   opacity: 0.6;
 }
 @keyframes pad-hud-bolt-in {
-  from {
-    opacity: 0;
-  }
+  from { opacity: 0; }
 }
-.pad-hud-end {
-  width: 40px;
-}
-
+.pad-hud-end { width: 40px; }
 @media (prefers-reduced-motion: reduce) {
-  .pad-hud,
-  .pad-hud[data-open],
-  .pad-hud[data-open]:active,
-  .pad-hud[data-leaving] {
-    transform: none;
-    transition: opacity 200ms linear;
+  .pad-hud, .pad-hud[data-open], .pad-hud[data-open]:active, .pad-hud[data-leaving] {
+    transform: none; transition: opacity 200ms linear;
   }
-  .pad-hud > :not([data-lg-canvas]) {
-    filter: none;
-    transition-property: opacity;
-  }
-  .pad-hud-fill {
-    transition: none;
-  }
-  .pad-hud-bolt {
-    animation: none;
-  }
+  .pad-hud > :not([data-lg-canvas]) { filter: none; transition-property: opacity; }
+  .pad-hud-fill { transition: none; }
+  .pad-hud-bolt { animation: none; }
 }

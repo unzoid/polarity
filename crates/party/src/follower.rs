@@ -54,7 +54,7 @@ pub enum FollowerCommand {
     Act { paused: Option<bool>, position: Option<f64> },
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 pub struct PartyFollower {
     video_id: String,
     synced: bool,
@@ -69,21 +69,19 @@ pub struct PartyFollower {
     stopped: bool,
 }
 
+fn push_rate(engine: &EngineSnapshot, desired: f64, cmds: &mut Vec<FollowerCommand>) {
+    if (engine.playback_rate - desired).abs() > 1e-6 {
+        cmds.push(FollowerCommand::SetRate(desired));
+    }
+}
+
+fn is_held(p: &Playback) -> bool {
+    p.timeline.paused || p.timeline.held
+}
+
 impl PartyFollower {
     pub fn new(video_id: impl Into<String>) -> Self {
-        Self {
-            video_id: video_id.into(),
-            synced: false,
-            cmd_paused: None,
-            cmd_paused_at: 0.0,
-            cmd_seek_at: 0.0,
-            cmd_seek_to: f64::NAN,
-            seek_lag: 0.5,
-            seek_sent: None,
-            viewer_seek: None,
-            held_at: None,
-            stopped: false,
-        }
+        Self { video_id: video_id.into(), cmd_seek_to: f64::NAN, seek_lag: 0.5, ..Default::default() }
     }
 
     pub fn video_id(&self) -> &str {
@@ -91,8 +89,7 @@ impl PartyFollower {
     }
 
     fn on_room<'a>(&self, room: Option<&'a Playback>) -> Option<&'a Playback> {
-        let p = room?;
-        (p.timeline.media.video_id == self.video_id).then_some(p)
+        room.filter(|p| p.timeline.media.video_id == self.video_id)
     }
 
     pub fn restart(&mut self) {
@@ -106,34 +103,23 @@ impl PartyFollower {
     }
 
     pub fn jump(&mut self, room: Option<&Playback>, engine: &EngineSnapshot, now_ms: f64) -> Vec<FollowerCommand> {
-        let Some(p) = self.on_room(room) else {
-            return Vec::new();
-        };
-        if self.stopped || !engine.started {
-            return Vec::new();
-        }
+        let Some(p) = self.on_room(room).filter(|_| !self.stopped && engine.started) else { return Vec::new() };
         self.seek_sent = None;
         self.viewer_seek = None;
         self.held_at = None;
         let mut cmds = Vec::new();
-        if (engine.playback_rate - 1.0).abs() > 1e-6 {
-            cmds.push(FollowerCommand::SetRate(1.0));
-        }
-        let hold = p.timeline.paused || p.timeline.held;
-        let target = if hold { p.timeline.position } else { p.expected_position(now_ms) + self.seek_lag };
+        push_rate(engine, 1.0, &mut cmds);
+        let target = if is_held(p) { p.timeline.position } else { p.expected_position(now_ms) + self.seek_lag };
         self.issue_seek(target, now_ms, &mut cmds);
         cmds
     }
 
     pub fn tick(&mut self, room: Option<&Playback>, engine: &EngineSnapshot, now_ms: f64) -> Vec<FollowerCommand> {
-        let Some(p) = self.on_room(room) else {
+        let Some(p) = self.on_room(room).filter(|_| !self.stopped && engine.started && !engine.ended) else {
             return Vec::new();
         };
-        if self.stopped || !engine.started || engine.ended {
-            return Vec::new();
-        }
         let mut cmds = Vec::new();
-        let hold = p.timeline.paused || p.timeline.held;
+        let hold = is_held(p);
         if engine.paused != hold {
             self.cmd_paused = Some(hold);
             self.cmd_paused_at = now_ms;
@@ -143,12 +129,11 @@ impl PartyFollower {
         }
 
         if let Some(vs) = self.viewer_seek {
-            if now_ms - vs < SEEK_SETTLE_MS {
-                return cmds;
+            if now_ms - vs >= SEEK_SETTLE_MS {
+                self.viewer_seek = None;
+                self.seek_sent = Some(now_ms);
+                cmds.push(FollowerCommand::Act { paused: None, position: Some(engine.current_time) });
             }
-            self.viewer_seek = None;
-            self.seek_sent = Some(now_ms);
-            cmds.push(FollowerCommand::Act { paused: None, position: Some(engine.current_time) });
             return cmds;
         }
 
@@ -166,13 +151,12 @@ impl PartyFollower {
         }
 
         if hold {
-            if (engine.playback_rate - 1.0).abs() > 1e-6 {
-                cmds.push(FollowerCommand::SetRate(1.0));
-            }
-            let moved = self.held_at.is_some_and(|h| (p.timeline.position - h).abs() > f64::EPSILON);
-            self.held_at = Some(p.timeline.position);
-            let tol = if moved { EXACT } else { 0.5 };
-            if (engine.current_time - p.timeline.position).abs() > tol {
+            push_rate(engine, 1.0, &mut cmds);
+            let moved = self
+                .held_at
+                .replace(p.timeline.position)
+                .is_some_and(|h| (p.timeline.position - h).abs() > f64::EPSILON);
+            if (engine.current_time - p.timeline.position).abs() > if moved { EXACT } else { 0.5 } {
                 self.issue_seek(p.timeline.position, now_ms, &mut cmds);
             }
             return cmds;
@@ -185,19 +169,13 @@ impl PartyFollower {
         }
         let drift = engine.current_time - target;
         if drift.abs() > JUMP {
-            if (engine.playback_rate - 1.0).abs() > 1e-6 {
-                cmds.push(FollowerCommand::SetRate(1.0));
-            }
+            push_rate(engine, 1.0, &mut cmds);
             self.issue_seek(target + self.seek_lag, now_ms, &mut cmds);
         } else if drift.abs() > NUDGE {
-            let desired = if drift > 0.0 { 0.95 } else { 1.05 };
-            if (engine.playback_rate - desired).abs() > 1e-6 {
-                cmds.push(FollowerCommand::SetRate(desired));
-            }
-        } else if drift.abs() < IN_SYNC && (engine.playback_rate - 1.0).abs() > 1e-6 {
-            cmds.push(FollowerCommand::SetRate(1.0));
+            push_rate(engine, if drift > 0.0 { 0.95 } else { 1.05 }, &mut cmds);
+        } else if drift.abs() < IN_SYNC {
+            push_rate(engine, 1.0, &mut cmds);
         }
-
         cmds
     }
 
@@ -207,38 +185,22 @@ impl PartyFollower {
         engine: &EngineSnapshot,
         now_ms: f64,
     ) -> Option<FollowerCommand> {
-        if self.stopped || !self.synced || engine.ended {
-            return None;
-        }
-        let p = self.on_room(room)?;
-        if self.cmd_paused == Some(engine.paused) && now_ms - self.cmd_paused_at < ECHO_MS {
-            return None;
-        }
-        if engine.paused == p.timeline.paused {
-            return None;
-        }
-        if engine.duration.is_finite() && engine.current_time >= engine.duration - 1.0 {
-            return None;
-        }
-        Some(FollowerCommand::Act { paused: Some(engine.paused), position: Some(engine.current_time) })
+        let p = self.on_room(room).filter(|_| !self.stopped && self.synced && !engine.ended)?;
+        let is_echo = self.cmd_paused == Some(engine.paused) && now_ms - self.cmd_paused_at < ECHO_MS;
+        let near_end = engine.duration.is_finite() && engine.current_time >= engine.duration - 1.0;
+        (!is_echo && engine.paused != p.timeline.paused && !near_end)
+            .then_some(FollowerCommand::Act { paused: Some(engine.paused), position: Some(engine.current_time) })
     }
 
     pub fn on_seeking(&mut self, room: Option<&Playback>, engine: &EngineSnapshot, now_ms: f64) {
-        if self.stopped || !self.synced {
-            return;
-        }
-        let Some(p) = self.on_room(room) else {
-            return;
-        };
+        let Some(p) = self.on_room(room).filter(|_| !self.stopped && self.synced) else { return };
         if now_ms - self.cmd_seek_at < ECHO_MS && (engine.current_time - self.cmd_seek_to).abs() < PAUSED_MOVE {
             return;
         }
-        let hold = p.timeline.paused || p.timeline.held;
-        let threshold = if hold { PAUSED_MOVE } else { JUMP };
-        if self.viewer_seek.is_none() && (engine.current_time - p.expected_position(now_ms)).abs() < threshold {
-            return;
+        let threshold = if is_held(p) { PAUSED_MOVE } else { JUMP };
+        if self.viewer_seek.is_some() || (engine.current_time - p.expected_position(now_ms)).abs() >= threshold {
+            self.viewer_seek = Some(now_ms);
         }
-        self.viewer_seek = Some(now_ms);
     }
 
     pub fn on_step(&mut self, room: Option<&Playback>, now_ms: f64) {
@@ -248,12 +210,11 @@ impl PartyFollower {
     }
 
     fn issue_seek(&mut self, target: f64, now_ms: f64, cmds: &mut Vec<FollowerCommand>) {
-        if self.seek_sent.is_some() {
-            return;
+        if self.seek_sent.is_none() {
+            self.cmd_seek_at = now_ms;
+            self.seek_sent = Some(now_ms);
+            self.cmd_seek_to = target;
+            cmds.push(FollowerCommand::Seek(target));
         }
-        self.cmd_seek_at = now_ms;
-        self.seek_sent = Some(now_ms);
-        self.cmd_seek_to = target;
-        cmds.push(FollowerCommand::Seek(target));
     }
 }

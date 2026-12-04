@@ -1,0 +1,269 @@
+import "../../../styles/anime.css";
+import "../../../styles/title/episode-ratings.css";
+import { useCallback, useEffect, useMemo, useState } from "react";
+import { DownloadButton } from "../../DownloadButton";
+import { EdgeBlur } from "../../EdgeBlur";
+import { Download } from "../../icons";
+import { Img } from "../../Img";
+import { imdbUrl } from "../../RatingRing";
+import { TitleLogo } from "../../TitleLogo";
+import { SeasonPicker } from "../../title/SeasonPicker";
+import { useSourcePicker } from "../../title/SourcePicker";
+import { ScoreRow } from "../../title/TitleDetails";
+import { openTrailer } from "../../Trailer";
+import { episodeFlagsSource, playContext, useAnimeShowInfo, useEpisodeFlags, type EpisodeFlags } from "../../../lib/anime";
+import { LIMIT_NOTICE, useTitleVerdict } from "../../../lib/catalog";
+import { errorMessage } from "../../../lib/errors";
+import { episodeCode, formatRemaining, formatRuntime } from "../../../lib/format";
+import {
+  LONG_ANIME_EPISODE_THRESHOLD, absoluteEpisodeNumbers, animeChunkGroups, downloadableEpisodes,
+  isContinuousLongAnime, progressMap, resolveAnimeSeasonContext, seasonsOf, shelfGroupOf, shelfGroups, upNext, useEpisodeOrders,
+} from "../../../lib/library";
+import { useMeta, useProgress, useRatings, useStreams } from "../../../lib/net";
+import { trailerFor, useFileTrailer, usePlayTarget, type PlayRequest } from "../../../lib/playback";
+import { setPrefs, usePrefs } from "../../../lib/settings";
+import type { AnimeSeasonMapping, ContentType, ExternalRatings, Meta, MetaPreview, Progress, Video } from "../../../lib/types";
+import { detailBackdropUrl, sizedArt } from "../../../lib/ui";
+import { filterEpisodes } from "../../../desk/EpisodeTools";
+import { IconPlay, IconPlus, IconSources, IconTrailer } from "../../../phone/icons";
+import { compactRuntime, countWatched, seriesEpisodeRequest, shortCode, useOfferedEpisode, useSurfaceTabs } from "./titleModel";
+import {
+  AnimeRichDetails, SeasonDownloadGlyph, SurfaceAction, SurfaceCollectionGrid, SurfaceCredits, SurfaceEpisodesFrame,
+  SurfaceFacts, SurfaceListAction, SurfaceMoreLikeThis, SurfaceNote, SurfaceSeasonDownload, SurfaceSkeleton,
+  SurfaceSynopsis, SurfaceTrailers, TitleSurfaceShell, useSurfaceShell, type SurfaceMode,
+} from "./TitleSurfaceParts";
+
+type ShowTab = "episodes" | "collection" | "more" | "details" | "trailers";
+type Shelf = { id: number; label: string; videos: Video[] };
+
+export interface ShowTitleSurfaceProps {
+  mode: SurfaceMode; type: ContentType; id: string; preview?: MetaPreview; episode?: string; season?: number; top: boolean;
+  onClose?: () => void; onBack?: () => void;
+}
+
+const WaitDownload = () => (
+  <button type="button" className="dk-t-btn dk-t-btn-grey" disabled data-wait><span className="btn-glyph-static"><Download size={22} /></span>Download</button>
+);
+const WaitSeasonDownload = () => (
+  <SurfaceAction mode="desk" label={<>Download<br />Season</>} disabled wait onClick={() => {}}><SeasonDownloadGlyph /></SurfaceAction>
+);
+
+export function DeskTitleOutline({ preview, art: directArt }: { preview?: MetaPreview; art?: string }) {
+  const art = directArt ?? detailBackdropUrl(preview?.background ?? preview?.poster);
+  if (!preview) return <SurfaceSkeleton mode="desk" art={art} />;
+  const logo = preview.logo ? sizedArt(preview.logo, "w500") : undefined;
+  return (
+    <div className="dk-t" aria-busy>
+      <div className="dk-t-media scheme-dark">
+        {art && <Img className="dk-t-art" src={art} fallbacks={[sizedArt(preview.poster, "w780")]} alt="" loading="eager" fetchPriority="high" />}
+        <EdgeBlur className="dk-t-media-blur" edge="bottom" layers={5} step={1.2} curve={1.65} />
+        {logo && <TitleLogo key={logo} className="dk-t-logo" src={logo} logos={preview.logos?.map((u) => sizedArt(u, "w500") ?? u)} backdrop={art} alt="" loading="eager" draggable={false} />}
+      </div>
+      <div className="dk-t-info">
+        <h1 className={logo ? "dk-sr" : "dk-t-name"}>{preview.name}</h1>
+        <SurfaceFacts mode="desk" item={preview} />
+        <div className="dk-t-action-row">
+          <div className="dk-t-buttons"><button type="button" className="dk-t-btn dk-t-btn-white" disabled data-wait><IconPlay size={24} />Play</button><WaitDownload /></div>
+          <div className="dk-t-actions">
+            <SurfaceAction mode="desk" label="Add to List" disabled wait onClick={() => {}}><IconPlus size={28} stroke={1.5} /></SurfaceAction>
+            <SurfaceAction mode="desk" label="Trailer" disabled wait onClick={() => {}}><IconTrailer size={27} /></SurfaceAction>
+            <SurfaceAction mode="desk" label="Sources" disabled wait onClick={() => {}}><IconSources size={27} /></SurfaceAction>
+            {preview.type === "series" && <WaitSeasonDownload />}
+          </div>
+        </div>
+        {preview.description && <div className="dk-t-meta-grid"><div className="dk-t-meta-main"><SurfaceSynopsis mode="desk" text={preview.description} /></div></div>}
+      </div>
+    </div>
+  );
+}
+
+function defaultShelf(meta: Meta, video?: Video): Shelf | undefined {
+  const id = video?.season ?? seasonsOf(meta).find((s) => s > 0);
+  return id === undefined ? undefined : { id, label: id === 0 ? "Specials" : `Season ${id}`, videos: meta.videos.filter((v) => v.season === id) };
+}
+
+/** Unified show-first title view for Desk's dialog (`mode="desk"`) and Phone's sheet (`mode="phone"`). */
+export function ShowTitleSurface({ mode, type, id, preview, episode, season, top, onClose, onBack }: ShowTitleSurfaceProps) {
+  const desk = mode === "desk", series = type === "series";
+  const { data: meta, isError, error } = useMeta(type, id);
+  const { data: animeInfo } = useAnimeShowInfo(id, desk);
+  const verdict = useTitleVerdict(meta ?? preview, !!meta || isError);
+  const item: MetaPreview | undefined = verdict === "show" ? (meta ?? preview) : undefined;
+
+  const { onSheet, trailer, picker } = useSurfaceShell(id, top && verdict === "show");
+  const { next, videoId, resumeAt } = usePlayTarget(item ?? { id, type, name: "" }, meta);
+  useStreams(type, videoId);
+  const { data: progress } = useProgress(id);
+  const { data: fileTrailer, isFetching: trailerFetching } = useFileTrailer(id);
+  const { data: ratings, isLoading: ratingsLoading } = useRatings(type, id);
+
+  const tabs = useMemo((): { id: ShowTab; label: string }[] => [
+    ...(series ? [{ id: "episodes" as const, label: "Episodes" }] : []),
+    ...(meta?.details?.collection ? [{ id: "collection" as const, label: "Collection" }] : []),
+    { id: "more" as const, label: "More Like This" },
+    ...(desk && animeInfo?.isAnime && (animeInfo.anilistId || animeInfo.malId) ? [{ id: "details" as const, label: "Details" }] : []),
+    ...(meta?.trailerYtId || fileTrailer || meta?.extras?.length ? [{ id: "trailers" as const, label: "Trailers & More" }] : []),
+  ], [series, meta, fileTrailer, desk, animeInfo]);
+  const { shownTab, tabDir, pickTab } = useSurfaceTabs(tabs, series ? "episodes" : "more");
+  const [shelf, setShelf] = useState<Shelf>();
+
+  if (verdict === "hide") return <SurfaceNote mode={mode} text={LIMIT_NOTICE} onClose={onClose} onBack={onBack} />;
+  if (!item) {
+    if (isError) return <SurfaceNote mode={mode} text={`Couldn't load this title: ${errorMessage(error)}`} onClose={onClose} onBack={onBack} />;
+    return desk ? <DeskTitleOutline preview={preview} /> : <SurfaceSkeleton mode="phone" art={detailBackdropUrl(preview?.background ?? preview?.poster)} lines={7} onClose={onClose} onBack={onBack} />;
+  }
+
+  const video = series ? next?.video : undefined;
+  const request: PlayRequest | null = videoId
+    ? { type, metaId: id, videoId, resumable: !!resumeAt, subtitle: video ? (video.title?.trim() ? `${episodeCode(video.season, video.episode)} · ${video.title.trim()}` : episodeCode(video.season, video.episode)) : item.name }
+    : null;
+  const watched = series ? (video ? progress?.find((p) => p.videoId === video.id) : undefined) : progress?.find((p) => p.videoId === id);
+  const resuming = !!resumeAt && !!watched?.duration;
+  const isUpNext = series && next?.kind === "next" && !!video;
+  const playLabel = resumeAt ? "Resume" : isUpNext && video ? `Play ${shortCode(video)}` : "Play";
+  const videoLine = video ? `${shortCode(video)}${desk ? " · " : " "}${video.title?.trim() || `Episode ${video.episode}`}` : undefined;
+  const seasonShelf = shelf ?? (meta && series ? defaultShelf(meta, video) : undefined);
+  const waiting = !meta || progress === undefined, hasTrailer = !!(meta?.trailerYtId || fileTrailer);
+  const phoneSeason = !desk && meta && series ? seasonsOf(meta).find((s) => s > 0) : undefined;
+
+  const actionsNode = (
+    <div className={desk ? "dk-t-actions" : "ps-actions"}>
+      <SurfaceListAction mode={mode} item={item} />
+      {(desk || hasTrailer) && (
+        <SurfaceAction mode={mode} label="Trailer" disabled={!hasTrailer} wait={!hasTrailer && (!meta || trailerFetching)} onClick={() => openTrailer(trailerFor(item.name, item.id, meta))}>
+          <IconTrailer size={27} />
+        </SurfaceAction>
+      )}
+      <SurfaceAction mode={mode} label="Sources" disabled={!request} wait={!request && waiting} onClick={() => request && picker.choose(request)}><IconSources size={27} /></SurfaceAction>
+      {desk ? (
+        seasonShelf ? <SurfaceSeasonDownload mode="desk" item={item} videos={downloadableEpisodes(seasonShelf.videos)} season={seasonShelf.id} label={seasonShelf.label} />
+          : series && waiting && <WaitSeasonDownload />
+      ) : (
+        meta && phoneSeason !== undefined && <SurfaceSeasonDownload mode="phone" item={item} videos={downloadableEpisodes(meta.videos.filter((v) => v.season === phoneSeason))} season={phoneSeason} label={`Season ${phoneSeason}`} />
+      )}
+    </div>
+  );
+
+  return (
+    <TitleSurfaceShell
+      mode={mode} name={item.name} art={detailBackdropUrl(item.background ?? item.poster)}
+      artFallbacks={[sizedArt(item.poster, "w780")].filter((u): u is string => !!u)}
+      logoSrc={item.logo ? sizedArt(item.logo, "w500") : undefined} logos={item.logos?.map((u) => sizedArt(u, "w500") ?? u)}
+      trailer={trailer}
+      facts={<SurfaceFacts mode={mode} item={item} meta={meta} continuousAnime={desk && !!meta && isContinuousLongAnime(meta.videos, !!animeInfo?.isAnime, animeInfo?.seasons)} scored={ratings?.imdb != null} />}
+      scores={desk ? <TitleScores item={item} ratings={ratings} loading={ratingsLoading} /> : <div className="ps-scores"><ScoreRow ratings={ratings} /></div>}
+      playLabel={playLabel} canPlay={!!request} playWait={!request && waiting} onPlay={() => request && picker.play(request)}
+      downloadBtn={!series || video ? <DownloadButton item={item} video={video} className={desk ? "dk-t-btn dk-t-btn-grey" : "ps-btn ps-btn-grey"} size={22} text={video ? `Download ${shortCode(video)}` : "Download"} /> : desk && waiting && <WaitDownload />}
+      actions={actionsNode} synopsis={item.description} phoneSynopsis={(resuming || isUpNext) && video?.overview ? video.overview : item.description}
+      resume={resuming && watched ? { fraction: watched.position / watched.duration, remaining: formatRemaining(watched.position, watched.duration), line: videoLine, overview: video?.overview } : undefined}
+      upNext={!resuming && isUpNext ? { line: videoLine, overview: video?.overview } : undefined}
+      credits={<SurfaceCredits mode={mode} meta={meta} series={series} genres={item.genres} />}
+      tabs={tabs} shownTab={shownTab} tabDir={tabDir} onPickTab={pickTab} picker={picker} onClose={onClose} onBack={onBack}
+      tabBody={
+        <>
+          {shownTab === "episodes" && meta && (
+            <ShowEpisodesPanel mode={mode} meta={meta} progress={progress} episode={episode} initialSeason={season} isAnime={desk && !!animeInfo?.isAnime} animeSeasons={desk && animeInfo?.isAnime ? animeInfo.seasons : undefined} animeMalId={desk && animeInfo?.isAnime ? animeInfo.malId : undefined} onSheet={onSheet} onShelf={desk ? setShelf : undefined} />
+          )}
+          {shownTab === "collection" && meta?.details?.collection && <SurfaceCollectionGrid mode={mode} id={meta.details.collection.id} current={meta.id} />}
+          {shownTab === "more" && <SurfaceMoreLikeThis mode={mode} type={type} id={id} />}
+          {desk && shownTab === "details" && animeInfo && (animeInfo.anilistId || animeInfo.malId) && <AnimeRichDetails variant="desk" anilistId={animeInfo.anilistId} malId={animeInfo.malId} titleName={item.name} />}
+          {shownTab === "trailers" && <SurfaceTrailers mode={mode} item={item} meta={meta} />}
+        </>
+      }
+    />
+  );
+}
+
+function TitleScores({ item, ratings, loading = false }: { item: MetaPreview; ratings?: ExternalRatings | null; loading?: boolean }) {
+  const imdbNum = item.imdbRating?.trim() ? Number(item.imdbRating.trim()) || undefined : undefined;
+  const merged: ExternalRatings | undefined = ratings
+    ? (ratings.imdb == null && imdbNum ? { ...ratings, imdb: imdbNum, links: { ...ratings.links, imdb: imdbUrl(item.id) } } : ratings)
+    : imdbNum ? { imdb: imdbNum, links: { imdb: imdbUrl(item.id) } } : undefined;
+  const hasAny = merged && (merged.imdb ?? merged.tmdb ?? merged.trakt ?? merged.letterboxd ?? merged.rottenTomatoes ?? merged.audience ?? merged.metacritic ?? merged.mal) != null;
+  if (hasAny) return <div className="dk-t-scores"><ScoreRow ratings={merged} /></div>;
+  if (!loading) return null;
+  return <div className="dk-t-scores" aria-hidden><ul className="score-row t-callout tabular" style={{ visibility: "hidden" }}><li className="score-row-item"><span className="score-row-value">0.0</span></li></ul></div>;
+}
+
+function ShowEpisodesPanel({
+  mode, meta, progress, episode, initialSeason, isAnime = false, animeSeasons, animeMalId, onSheet, onShelf,
+}: {
+  mode: SurfaceMode; meta: Meta; progress?: Progress[]; episode?: string; initialSeason?: number;
+  isAnime?: boolean; animeSeasons?: AnimeSeasonMapping[]; animeMalId?: number; onSheet: (open: boolean) => void; onShelf?: (shelf: Shelf) => void;
+}) {
+  const desk = mode === "desk", prefs = usePrefs(), view = useEpisodeOrders(meta).view;
+  const seasons = useMemo(() => seasonsOf(meta), [meta]);
+  const regularEpisodes = useMemo(() => meta.videos.filter((v) => v.season > 0), [meta.videos]);
+  const allowGrid = desk && isAnime && regularEpisodes.length > LONG_ANIME_EPISODE_THRESHOLD;
+  const continuous = desk && !view && isContinuousLongAnime(meta.videos, isAnime, animeSeasons);
+  const absNumbers = useMemo(() => (desk ? absoluteEpisodeNumbers(meta.videos) : new Map<string, number>()), [desk, meta.videos]);
+  const chunked = useMemo(() => (continuous ? animeChunkGroups(meta.videos) : undefined), [continuous, meta.videos]);
+  const groups = useMemo(() => (view ? view.groups : chunked ? chunked.groups : shelfGroups(meta.videos, seasons)), [meta.videos, seasons, view, chunked]);
+  const displayNumbers = view?.number ?? chunked?.number;
+  const groupIdOf = useCallback((v: Video) => (view ? view.groupOf.get(v.id) : chunked ? chunked.groupOf.get(v.id) : shelfGroupOf(v)), [view, chunked]);
+  const next = useMemo(() => upNext(meta, progress ?? [], view), [meta, progress, view]);
+  const linked = episode ? meta.videos.find((v) => v.id === episode) : undefined;
+  const [season, setSeason] = useState<number | undefined>(() => (linked ? groupIdOf(linked) : initialSeason !== undefined && !continuous ? initialSeason : undefined));
+  const [query, setQuery] = useState(""), [epDir, setEpDir] = useState(1);
+  const picker = useSourcePicker(onSheet);
+
+  useEffect(() => {
+    if (season === undefined && (initialSeason === undefined || continuous) && progress !== undefined && next.video) setSeason(groupIdOf(next.video));
+  }, [next.video, season, initialSeason, continuous, progress, groupIdOf]);
+
+  const current = groups.some((g) => g.id === season) ? season! : (groups[0]?.id ?? seasons[0]);
+  const group = groups.find((g) => g.id === current), episodes = group?.videos ?? [];
+
+  const { mapping: seasonMapping, malId: activeMalId, useAbsolute: useAbsoluteFlags } = useMemo(
+    () => (desk ? resolveAnimeSeasonContext(animeSeasons, animeMalId, current, continuous) : { mapping: undefined, malId: undefined, useAbsolute: false }),
+    [desk, animeSeasons, animeMalId, current, continuous],
+  );
+  const { data: flags } = useEpisodeFlags(activeMalId, activeMalId ? [meta.name] : []);
+  const flagsUseAbsolute = useAbsoluteFlags || episodeFlagsSource(flags) === "animefillerlist";
+  const flagFor = useCallback((v: Video): EpisodeFlags | undefined => {
+    if (!flags || v.season === 0) return undefined;
+    if (flagsUseAbsolute) { const abs = absNumbers.get(v.id); return abs !== undefined ? flags.get(abs) : undefined; }
+    return flags.get(Math.max(1, v.episode - (seasonMapping?.episode_offset?.tmdb ?? seasonMapping?.episode_offset?.tvdb ?? 0)));
+  }, [flags, flagsUseAbsolute, absNumbers, seasonMapping]);
+  const hasRecaps = useMemo(() => !!flags && [...flags.values()].some((f) => f.recap), [flags]);
+
+  useEffect(() => {
+    if (!desk || (!seasonMapping && !activeMalId)) return;
+    const offset = seasonMapping?.episode_offset?.tmdb ?? seasonMapping?.episode_offset?.tvdb ?? 0;
+    const scope = flagsUseAbsolute ? regularEpisodes : episodes;
+    const lined = scope.map((v): [string, number] => [v.id, flagsUseAbsolute ? (absNumbers.get(v.id) ?? v.episode) : Math.max(1, v.episode - offset)]);
+    playContext.remember(meta.id, { mal: activeMalId, kitsu: seasonMapping?.kitsu_id, anilist: seasonMapping?.anilist_id, count: scope.length || undefined }, lined);
+    if (flags) playContext.filler(meta.id, scope.map((v) => v.id), scope.filter((v) => flagFor(v)?.filler).map((v) => v.id));
+  }, [desk, meta.id, seasonMapping, activeMalId, episodes, regularEpisodes, flags, flagsUseAbsolute, absNumbers, flagFor]);
+
+  const searching = desk && query.trim().length > 0;
+  const searchPool = searching && continuous && current !== 0 ? regularEpisodes : episodes;
+  const filteredByRecap = useMemo(() => (!desk || !flags || !prefs.animeHideRecaps ? searchPool : searchPool.filter((v) => !flagFor(v)?.recap)), [desk, searchPool, flags, prefs.animeHideRecaps, flagFor]);
+  const shownEpisodes = useMemo(() => (searching ? filterEpisodes(filteredByRecap, query, (v) => displayNumbers?.get(v.id) ?? v.episode) : filteredByRecap), [filteredByRecap, searching, query, displayNumbers]);
+  const map = useMemo(() => progressMap(progress), [progress]);
+  const watchedTotal = useMemo(() => (desk ? countWatched(regularEpisodes, map) : 0), [desk, regularEpisodes, map]);
+
+  useEffect(() => { if (group && onShelf) onShelf({ id: group.id, label: group.label, videos: group.videos }); }, [group, onShelf]);
+  const request = (v: Video): PlayRequest => seriesEpisodeRequest(meta.id, v, map.has(v.id), { displayNumber: displayNumbers?.get(v.id), continuous });
+  useOfferedEpisode(episode, meta.videos, progress !== undefined, request, picker.choose);
+
+  const upNextVideo = next.kind !== "start" ? next.video : undefined;
+  const upNextGroupId = upNextVideo ? groupIdOf(upNextVideo) : undefined;
+  const seasonOptions = useMemo(() => groups.map((g) => ({ id: g.id, label: g.label, count: g.videos.length })), [groups]);
+  const pickSeason = (nextSeason: number) => { setEpDir(groups.findIndex((g) => g.id === nextSeason) >= groups.findIndex((g) => g.id === current) ? 1 : -1); setSeason(nextSeason); };
+
+  return (
+    <SurfaceEpisodesFrame
+      picker={picker} query={query} onQueryChange={setQuery} swapKeyPrefix={String(current)} stripKey={current} epDir={epDir} setEpDir={setEpDir}
+      collection={{ mode, meta, episodes: shownEpisodes, numbers: desk ? displayNumbers : view?.number, progress: map, upNextId: upNextVideo?.id, flagFor: desk ? flagFor : undefined, runtime: desk ? compactRuntime(formatRuntime(meta.runtime)) : formatRuntime(meta.runtime), onPlay: (v) => picker.play(request(v)), onSources: (v) => picker.choose(request(v)) }}
+      season={{
+        chooserLabel: continuous ? "Episode range" : "Seasons", options: seasonOptions, value: current, label: group?.label ?? `Season ${current}`,
+        singleText: group?.label ?? meta.name, singleCount: episodes.length, onPick: pickSeason, resetKey: meta.id, searchResetKey: continuous ? meta.id : `${meta.id}:${current}`,
+        phoneControl: groups.length > 1 ? <div className="ps-season-dropdown"><SeasonPicker value={current} onChange={setSeason} options={groups.map((g) => ({ id: g.id, label: g.label }))} /></div> : <span className="ps-season-name">{group?.label ?? meta.name}</span>,
+      }}
+      grid={{ allow: allowGrid, totalCount: current === 0 ? episodes.length : regularEpisodes.length, watchedTotal, upNextNumber: upNextVideo ? (displayNumbers?.get(upNextVideo.id) ?? upNextVideo.episode) : undefined, onJumpUpNext: upNextGroupId !== undefined && upNextGroupId !== current ? () => pickSeason(upNextGroupId) : undefined }}
+      ratings={{ videos: meta.videos, title: meta.name, onOpen: (v) => picker.choose(request(v)) }}
+      deskBarExtra={hasRecaps && <button type="button" className="dk-season dk-season-range" aria-pressed={prefs.animeHideRecaps} onClick={() => setPrefs({ animeHideRecaps: !prefs.animeHideRecaps })}>{prefs.animeHideRecaps ? "Recaps hidden" : "Hide recaps"}</button>}
+    />
+  );
+}

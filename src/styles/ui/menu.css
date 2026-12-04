@@ -1,299 +1,164 @@
-/* --- Menu (components/ui/Menu.tsx): native macOS Tahoe floating NSMenu — warm-neutral/charcoal
-   surface, 3-layer AppKit outline (inner specular rim + 1px keyline + diffused shadow), continuous
-   squircle corners concentric with full-pill 27px rows, and Apple HIG 13px desktop typography. */
 .menu {
   --menu-r: 15px;
   --menu-pad: 5px;
   padding: var(--menu-pad);
-  border: 0;
-  border-radius: var(--menu-r);
-  corner-shape: superellipse(1.45);
+  border: 0; border-radius: var(--menu-r); corner-shape: superellipse(1.45);
   background: var(--surface-menu);
   box-shadow: var(--shadow-menu);
   -webkit-font-smoothing: antialiased;
   color: var(--text);
   outline: none;
   transform-origin: var(--transform-origin);
-  transition:
-    opacity 120ms var(--ease-out),
-    transform 140ms var(--ease-out);
-}
-.menu[data-starting-style],
-.menu[data-ending-style] {
-  opacity: 0;
-  transform: scale(0.97) translateY(-2px);
-}
-.menu[data-ending-style] {
-  transition-duration: 90ms;
-}
-@media (prefers-reduced-motion: reduce) {
-  :root:not([data-reduce-motion="off"]) .menu {
-    transform: none !important;
-  }
+  transition: opacity 120ms var(--ease-out), transform 140ms var(--ease-out);
+  &[data-starting-style], &[data-ending-style] { opacity: 0; transform: scale(0.97) translateY(-2px); }
+  &[data-ending-style] { transition-duration: 90ms; }
 }
 .menu-compact {
-  min-width: 216px;
-  max-width: 320px;
-  font-family: var(--font);
-  letter-spacing: -0.008em;
+  min-width: 216px; max-width: 320px;
+  font-family: var(--font); letter-spacing: -0.008em;
 }
-.menu-roomy {
-  min-width: 236px;
-}
-/* Quiet Title Case header with inset hairline separator matching .menu-sep. */
+.menu-roomy { min-width: 236px; }
 .menu-head {
   position: relative;
-  display: grid;
-  gap: 1px;
-  padding: 5px 10px 7px;
-  margin-bottom: 4px;
-}
-.menu-head::after {
-  content: "";
-  position: absolute;
-  left: 10px;
-  right: 10px;
-  bottom: 0;
-  height: 1px;
-  background: rgb(var(--ink) / 0.08);
-}
-.menu-head :is(strong, span) {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-.menu-head strong {
-  font-size: 12.5px;
-  line-height: 16px;
-  font-weight: 600;
-  letter-spacing: -0.008em;
-  color: var(--text);
-}
-.menu-head span {
-  font-size: 11px;
-  line-height: 15px;
-  color: var(--text-3);
-}
-.menu-head .menu-error {
-  white-space: normal;
-  overflow: visible;
-  text-overflow: clip;
-  color: var(--danger, #ff6b5e);
-  font-size: 11.5px;
-  line-height: 1.38;
-  margin-top: 2px;
+  display: grid; gap: 1px;
+  padding: 5px 10px 7px; margin-bottom: 4px;
+  &::after {
+    content: "";
+    position: absolute; inset-inline: 10px; bottom: 0;
+    height: 1px;
+    background: rgb(var(--ink) / 0.08);
+  }
+  & :is(strong, span) { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  & strong {
+    font-size: 12.5px; line-height: 16px; font-weight: 600; letter-spacing: -0.008em;
+    color: var(--text);
+  }
+  & span { font-size: 11px; line-height: 15px; color: var(--text-3); }
+  & .menu-error {
+    white-space: normal;
+    overflow: visible;
+    text-overflow: clip;
+    color: var(--danger, #ff6b5e);
+    font-size: 11.5px; line-height: 1.38;
+    margin-top: 2px;
+  }
 }
 .menu-item {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  width: 100%;
-  height: 28px;
+  display: flex; align-items: center; gap: 8px;
+  width: 100%; height: 28px;
   padding: 0 10px;
-  border-radius: calc(var(--menu-r, 15px) - var(--menu-pad, 5px));
-  corner-shape: superellipse(1.45);
-  font-size: 13px;
-  font-weight: 450;
-  letter-spacing: -0.008em;
-  line-height: 16px;
+  border-radius: calc(var(--menu-r, 15px) - var(--menu-pad, 5px)); corner-shape: superellipse(1.45);
+  font-size: 13px; font-weight: 450; letter-spacing: -0.008em; line-height: 16px;
   color: var(--text);
   text-align: left;
   cursor: default;
   outline: none;
   user-select: none;
+  & > span:not(.menu-check, .menu-meta) {
+    flex: 1;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis; white-space: nowrap;
+  }
+  & > svg {
+    flex: none;
+    width: 14px; height: 14px;
+    color: rgb(var(--ink-text) / 0.65);
+  }
+  &[data-highlighted] > svg, &[data-popup-open] > svg { color: inherit; }
 }
-.menu-item > span:not(.menu-check, .menu-meta) {
-  flex: 1;
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+.menu-item[data-highlighted], .menu-item[data-popup-open], :root[data-input="keyboard"] .menu-item[data-highlighted] {
+  background: var(--selection-bg); color: var(--accent-fg);
 }
-.menu-item > svg {
-  flex: none;
-  width: 14px;
-  height: 14px;
-  color: rgb(var(--ink-text) / 0.65);
-}
-.menu-item[data-highlighted] > svg,
-.menu-item[data-popup-open] > svg {
-  color: inherit;
-}
-/* Native macOS Tahoe menu highlight: crisp full-pill selection on hover and keyboard focus. */
-.menu-item[data-highlighted],
-.menu-item[data-popup-open] {
-  background: var(--selection-bg);
-  color: var(--accent-fg);
-}
-:root[data-input="keyboard"] .menu-item[data-highlighted] {
-  background: var(--selection-bg);
-  color: var(--accent-fg);
-}
-.menu-item[data-disabled] {
-  color: rgb(var(--ink-text) / 0.3);
-}
+.menu-item[data-disabled] { color: rgb(var(--ink-text) / 0.3); }
 .menu-item > .menu-chevron {
-  width: 11px;
-  height: 11px;
+  width: 11px; height: 11px;
   margin-left: auto;
   color: var(--text-3);
 }
-.menu-item[data-highlighted] > .menu-chevron,
-.menu-item[data-popup-open] > .menu-chevron {
-  color: inherit;
+.menu-item[data-highlighted] > .menu-chevron, .menu-item[data-popup-open] > .menu-chevron { color: inherit; }
+.menu-check, .menu-check svg {
+  display: grid; place-items: center; flex: none;
+  width: 14px; height: 14px;
 }
-.menu-check,
-.menu-check svg {
-  display: grid;
-  place-items: center;
-  flex: none;
-  width: 14px;
-  height: 14px;
-}
-.menu-check {
-  color: var(--accent);
-}
-.menu-item[data-highlighted] .menu-check,
-.menu-item[data-popup-open] .menu-check,
+.menu-check { color: var(--accent); }
+.menu-item[data-highlighted] .menu-check, .menu-item[data-popup-open] .menu-check,
 :root[data-input="keyboard"] .menu-item[data-highlighted] .menu-check {
   color: var(--accent-fg);
 }
-/* A check row (MenuCheckItem): unchecked, the label sits where the check would be, so it lines up with
-   the rows around it; checking slides it over to make room while the check fades in (and back). Only
-   transform and opacity move, so the row's layout never changes. The slide is the check's width plus
-   the row's gap. */
 .menu-check-item {
   --check-room: 22px;
-}
-.menu-check-item .menu-check {
-  opacity: 0;
-  transform: scale(0.85);
-  transition:
-    opacity var(--dur-fast) var(--ease-out),
-    transform var(--dur-fast) var(--ease-out);
-}
-.menu-check-item .menu-check-label {
-  transform: translateX(calc(-1 * var(--check-room)));
-  transition: transform var(--dur-base) var(--ease-in-out);
-}
-.menu-check-item[aria-checked="true"] .menu-check {
-  opacity: 1;
-  transform: none;
-}
-.menu-check-item[aria-checked="true"] .menu-check-label {
-  transform: none;
-}
-@media (prefers-reduced-motion: reduce) {
-  :root:not([data-reduce-motion="off"]) .menu-check-item :is(.menu-check, .menu-check-label) {
-    transition-property: opacity;
+  & .menu-check {
+    opacity: 0;
+    transform: scale(0.85);
+    transition: opacity var(--dur-fast) var(--ease-out), transform var(--dur-fast) var(--ease-out);
   }
+  & .menu-check-label {
+    transform: translateX(calc(-1 * var(--check-room))); transition: transform var(--dur-base) var(--ease-in-out);
+  }
+  &[aria-checked="true"] .menu-check { opacity: 1; transform: none; }
+  &[aria-checked="true"] .menu-check-label { transform: none; }
 }
 .menu-meta {
   margin-left: auto;
-  display: inline-grid;
-  place-items: center;
-  min-width: 20px;
-  height: 20px;
+  display: inline-grid; place-items: center;
+  min-width: 20px; height: 20px;
   padding: 0 5px;
-  border: 0;
-  border-radius: 5.5px;
-  corner-shape: superellipse(1.45);
+  border: 0; border-radius: 5.5px; corner-shape: superellipse(1.45);
   background: rgb(var(--ink) / 0.035);
-  box-shadow:
-    inset 0 0 0 1px rgb(var(--ink) / 0.14),
-    0 0.5px 0 rgb(0 0 0 / 0.08);
-  font-size: 11px;
-  font-weight: 500;
-  line-height: 1;
+  box-shadow: inset 0 0 0 1px rgb(var(--ink) / 0.14), 0 0.5px 0 rgb(0 0 0 / 0.08);
+  font-size: 11px; font-weight: 500; line-height: 1;
   color: var(--text-3);
 }
-.menu-item[data-highlighted] .menu-meta,
-.menu-item[data-popup-open] .menu-meta,
+.menu-item[data-highlighted] .menu-meta, .menu-item[data-popup-open] .menu-meta,
 :root[data-input="keyboard"] .menu-item[data-highlighted] .menu-meta {
   box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent-fg) 32%, transparent);
-  background: color-mix(in srgb, var(--accent-fg) 14%, transparent);
-  color: var(--accent-fg);
+  background: color-mix(in srgb, var(--accent-fg) 14%, transparent); color: var(--accent-fg);
 }
 .menu-sep {
   height: 1px;
   margin: 4px 10px;
   background: rgb(var(--ink) / 0.08);
+  &:first-child, & + .menu-sep { display: none; }
 }
-.menu-sep:first-child,
-.menu-sep + .menu-sep {
-  display: none;
-}
-
-/* Roomy rows. */
 .menu-roomy-item {
-  display: flex;
-  align-items: center;
-  gap: 0.625rem;
-  width: 100%;
-  height: 32px;
+  display: flex; align-items: center; gap: 0.625rem;
+  width: 100%; height: 32px;
   padding: 0 10px;
-  border-radius: calc(var(--menu-r, 15px) - var(--menu-pad, 5px));
-  corner-shape: superellipse(1.45);
-  font-size: 13px;
-  font-weight: 450;
-  letter-spacing: -0.008em;
+  border-radius: calc(var(--menu-r, 15px) - var(--menu-pad, 5px)); corner-shape: superellipse(1.45);
+  font-size: 13px; font-weight: 450; letter-spacing: -0.008em;
   color: var(--text);
   cursor: default;
   outline: none;
   user-select: none;
 }
-.menu-roomy-item[data-highlighted] {
-  background: var(--selection-bg);
-  color: var(--accent-fg);
+.menu-roomy-item[data-highlighted], :root[data-input="keyboard"] .menu-roomy-item[data-highlighted] {
+  background: var(--selection-bg); color: var(--accent-fg);
 }
-:root[data-input="keyboard"] .menu-roomy-item[data-highlighted] {
-  background: var(--selection-bg);
-  color: var(--accent-fg);
+.menu-roomy-item {
+  & .avatar { width: 26px; border-radius: 5px; }
+  & svg[data-slot="icon"] { width: 18px; height: 18px; margin-inline: 4px; }
 }
-.menu-roomy-item .avatar {
-  width: 26px;
-  border-radius: 5px;
+:root[data-touch="true"] {
+  & .menu {
+    --menu-pad: 6px;
+    min-width: 15rem;
+  }
+  & :is(.menu-item, .menu-roomy-item) {
+    height: auto; min-height: var(--hit);
+    padding-block: 0.375rem;
+    font-size: 16px; line-height: 20px;
+  }
+  & .menu-item > svg { width: 18px; height: 18px; }
+  & .menu-roomy-item svg[data-slot="icon"] { width: 20px; height: 20px; }
+  & .menu-roomy-item .avatar { width: 32px; border-radius: 7px; }
+  & .menu-head :is(strong, span) { font-size: 13px; line-height: 18px; }
+  & .select-popup:not([data-size="large"]) .select-item { min-height: var(--hit); padding: 0 0.75rem; font-size: 16px; }
+  & .select-trigger:not([data-size="large"]) { min-height: var(--hit); }
 }
-.menu-roomy-item svg[data-slot="icon"] {
-  width: 18px;
-  height: 18px;
-  margin-inline: 4px;
-}
-
-/* Touch: a menu's rows are sized for a mouse (24-34px, 13px type); a finger needs the full
-   --hit and type it can read at arm's length. Dropdown lists (Dropdown.tsx) likewise. */
-:root[data-touch="true"] .menu {
-  --menu-pad: 6px;
-  min-width: 15rem;
-}
-:root[data-touch="true"] :is(.menu-item, .menu-roomy-item) {
-  height: auto;
-  min-height: var(--hit);
-  padding-block: 0.375rem;
-  font-size: 16px;
-  line-height: 20px;
-}
-:root[data-touch="true"] .menu-item > svg {
-  width: 18px;
-  height: 18px;
-}
-:root[data-touch="true"] .menu-roomy-item svg[data-slot="icon"] {
-  width: 20px;
-  height: 20px;
-}
-:root[data-touch="true"] .menu-roomy-item .avatar {
-  width: 32px;
-  border-radius: 7px;
-}
-:root[data-touch="true"] .menu-head :is(strong, span) {
-  font-size: 13px;
-  line-height: 18px;
-}
-:root[data-touch="true"] .select-popup:not([data-size="large"]) .select-item {
-  min-height: var(--hit);
-  padding: 0 0.75rem;
-  font-size: 16px;
-}
-:root[data-touch="true"] .select-trigger:not([data-size="large"]) {
-  min-height: var(--hit);
+@media (prefers-reduced-motion: reduce) {
+  :root:not([data-reduce-motion="off"]) {
+    & .menu { transform: none !important; }
+    & .menu-check-item :is(.menu-check, .menu-check-label) { transition-property: opacity; }
+  }
 }

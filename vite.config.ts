@@ -1,6 +1,8 @@
 import { defineConfig, type Plugin } from "vite";
 import react from "@vitejs/plugin-react";
 import { execSync } from "node:child_process";
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
 import { pointScale } from "./scripts/pointScale";
 
 /** The commit this build is made from, shown in Settings → About. "unknown" when git isn't available. */
@@ -51,9 +53,24 @@ const APP_UI_PATTERNS = [
   "screens/(lazyScreens\\.ts|homeFeed\\.ts|account/profileHandoff\\.ts)",
 ];
 
+/** Serves `web/passkey/index.html` at `/passkey.html` in dev so root doesn't duplicate it. */
+function serveDevPasskey(): Plugin {
+  const file = resolve(import.meta.dirname, "web/passkey/index.html");
+  return {
+    name: "polar-dev-passkey",
+    configureServer(server) {
+      server.middlewares.use((req, res, next) => {
+        if (req.url?.split("?")[0] !== "/passkey.html") return next();
+        res.setHeader("Content-Type", "text/html; charset=utf-8");
+        res.end(readFileSync(file));
+      });
+    },
+  };
+}
+
 // Tauri expects a fixed dev port and must see Rust compile errors in the terminal.
 export default defineConfig({
-  plugins: [react(), preloadPrimaryFont()],
+  plugins: [react(), preloadPrimaryFont(), serveDevPasskey()],
   // px in our stylesheets is drawn in the desktop shell's points, so every rule scales with the window (scripts/pointScale.ts).
   css: { postcss: { plugins: [pointScale()] } },
   define: { __GIT_COMMIT__: JSON.stringify(gitCommit()) },

@@ -375,11 +375,7 @@ pub fn rank(seed: &Features, candidates: &[Candidate], weights: &KeywordWeights,
 mod tests {
     use super::*;
 
-    const DRAMA: u32 = 18;
-    const COMEDY: u32 = 35;
     const CRIME: u32 = 80;
-
-    /// Keyword ids of the made-up titles below: two specific subjects, a broad one and a common one.
     const WARD: u64 = 1;
     const NIGHT_SHIFT: u64 = 2;
     const CITY: u64 = 3;
@@ -388,11 +384,9 @@ mod tests {
 
     fn weights() -> KeywordWeights {
         let mut w = KeywordWeights::new(3000.0);
-        w.insert(WARD, 40);
-        w.insert(NIGHT_SHIFT, 12);
-        w.insert(CITY, 400);
-        w.insert(BASED_ON_BOOK, 3500);
-        w.insert(HEIST, 60);
+        for (k, n) in [(WARD, 40), (NIGHT_SHIFT, 12), (CITY, 400), (BASED_ON_BOOK, 3500), (HEIST, 60)] {
+            w.insert(k, n);
+        }
         w
     }
 
@@ -406,11 +400,11 @@ mod tests {
             year: Some(2020),
             language: Some("en".into()),
             full: true,
-            ..Features::default()
+            ..Default::default()
         }
     }
 
-    fn candidate(id: u64, features: Features) -> Candidate {
+    fn cand(id: u64, features: Features) -> Candidate {
         Candidate { id, features, evidence: Evidence::default() }
     }
 
@@ -419,128 +413,130 @@ mod tests {
     }
 
     #[test]
-    fn a_shared_subject_beats_a_better_rated_title_of_the_same_genre() {
-        let seed = title("Ward Nine", &[DRAMA], &[WARD, NIGHT_SHIFT, CITY], 500, 8.5);
-        let alike = candidate(1, title("Night Ward", &[DRAMA], &[WARD, NIGHT_SHIFT], 900, 7.4));
-        let acclaimed = candidate(2, title("The Long Con", &[DRAMA, COMEDY], &[HEIST, CITY], 20_000, 8.9));
-        assert_eq!(ids(&rank(&seed, &[acclaimed, alike], &weights(), 10)), [1, 2]);
-    }
-
-    #[test]
-    fn common_keywords_count_for_little() {
-        let w = weights();
-        assert!(w.weight(NIGHT_SHIFT) > 3.0 * w.weight(BASED_ON_BOOK));
-        let seed = title("Ward Nine", &[DRAMA], &[WARD, BASED_ON_BOOK], 500, 8.0);
-        let bookish = candidate(1, title("Paper Kings", &[DRAMA], &[BASED_ON_BOOK], 5000, 8.0));
-        let ward = candidate(2, title("Ward Ten", &[DRAMA], &[WARD], 500, 7.0));
-        assert_eq!(ids(&rank(&seed, &[bookish, ward], &w, 10)), [2, 1]);
-    }
-
-    #[test]
-    fn a_keyword_only_the_seed_has_weighs_nothing() {
+    fn ranking_keywords_franchises_penalties_diversity_and_shortlist() {
         let mut w = weights();
+        assert!(w.weight(NIGHT_SHIFT) > 3.0 * w.weight(BASED_ON_BOOK));
         w.insert(99, 1);
         assert_eq!(w.weight(99), 0.0);
-    }
 
-    #[test]
-    fn the_franchise_leads_most_voted_first_and_a_namesake_does_not_join_it() {
-        let mut seed = title("Night Ward: Rounds", &[CRIME, DRAMA], &[WARD, NIGHT_SHIFT], 300, 8.0);
-        seed.cast = vec![7, 8];
-        let mut original = title("Night Ward", &[CRIME, DRAMA], &[WARD, CITY], 4000, 8.2);
-        original.cast = vec![7];
-        let mut sequel = title("Night Ward: Second Shift", &[DRAMA], &[NIGHT_SHIFT], 900, 7.0);
-        sequel.cast = vec![7, 9];
-        // Same words, nothing else shared: not the franchise.
-        let namesake = title("Night Ward", &[COMEDY], &[HEIST], 100, 6.0);
-        let other = title("Ward Ten", &[CRIME, DRAMA], &[WARD, NIGHT_SHIFT], 5000, 8.9);
+        let check = |seed: &Features, cands: &[Candidate], exp: &[u64]| {
+            assert_eq!(ids(&rank(seed, cands, &w, 10)), exp);
+        };
+
+        let seed = title("Ward Nine", &[DRAMA], &[WARD, NIGHT_SHIFT, CITY], 500, 8.5);
+        check(
+            &seed,
+            &[
+                cand(2, title("The Long Con", &[DRAMA, COMEDY], &[HEIST, CITY], 20_000, 8.9)),
+                cand(1, title("Night Ward", &[DRAMA], &[WARD, NIGHT_SHIFT], 900, 7.4)),
+            ],
+            &[1, 2],
+        );
+        let seed_book = title("Ward Nine", &[DRAMA], &[WARD, BASED_ON_BOOK], 500, 8.0);
+        check(
+            &seed_book,
+            &[
+                cand(1, title("Paper Kings", &[DRAMA], &[BASED_ON_BOOK], 5000, 8.0)),
+                cand(2, title("Ward Ten", &[DRAMA], &[WARD], 500, 7.0)),
+            ],
+            &[2, 1],
+        );
+
+        let seed = Features {
+            cast: vec![7, 8],
+            ..title("Night Ward: Rounds", &[CRIME, DRAMA], &[WARD, NIGHT_SHIFT], 300, 8.0)
+        };
+        let orig = Features { cast: vec![7], ..title("Night Ward", &[CRIME, DRAMA], &[WARD, CITY], 4000, 8.2) };
+        let seq =
+            Features { cast: vec![7, 9], ..title("Night Ward: Second Shift", &[DRAMA], &[NIGHT_SHIFT], 900, 7.0) };
         let row = rank(
             &seed,
-            &[candidate(1, other), candidate(2, sequel), candidate(3, namesake), candidate(4, original)],
-            &weights(),
+            &[
+                cand(1, title("Ward Ten", &[CRIME, DRAMA], &[WARD, NIGHT_SHIFT], 5000, 8.9)),
+                cand(2, seq),
+                cand(3, title("Night Ward", &[COMEDY], &[HEIST], 100, 6.0)),
+                cand(4, orig),
+            ],
+            &w,
             10,
         );
         assert_eq!(ids(&row)[..3], [4, 2, 1]);
-        assert!(row[0].franchise && row[1].franchise && !row[2].franchise);
-        assert!(!row.iter().any(|s| s.id == 3 && s.franchise));
-    }
-
-    #[test]
-    fn film_collections_are_franchise_whatever_their_names() {
-        let mut seed = title("First Contact", &[DRAMA], &[WARD], 300, 7.0);
-        seed.collection = Some(42);
-        let mut sequel = title("Second Wave", &[DRAMA], &[HEIST], 300, 6.5);
-        sequel.collection = Some(42);
-        let row = rank(
-            &seed,
-            &[candidate(1, title("Ward", &[DRAMA], &[WARD], 900, 8.0)), candidate(2, sequel)],
-            &weights(),
-            10,
+        assert!(
+            row[0].franchise && row[1].franchise && !row[2].franchise && !row.iter().any(|s| s.id == 3 && s.franchise)
         );
-        assert_eq!(ids(&row), [2, 1]);
-        assert!(row[0].franchise);
-    }
 
-    #[test]
-    fn animation_and_kids_titles_sink_below_live_action_for_a_live_action_seed() {
+        let seed = Features { collection: Some(42), ..title("First Contact", &[DRAMA], &[WARD], 300, 7.0) };
+        let col = Features { collection: Some(42), ..title("Second Wave", &[DRAMA], &[HEIST], 300, 6.5) };
+        let row = rank(&seed, &[cand(1, title("Ward", &[DRAMA], &[WARD], 900, 8.0)), cand(2, col)], &w, 10);
+        assert!(ids(&row) == [2, 1] && row[0].franchise);
+
         let seed = title("Ward Nine", &[DRAMA], &[WARD, NIGHT_SHIFT], 500, 8.0);
-        let cartoon = candidate(1, title("Ward Toons", &[ANIMATION, DRAMA], &[WARD, NIGHT_SHIFT], 5000, 8.5));
-        let weaker = candidate(2, title("Ward Ten", &[DRAMA], &[WARD], 300, 7.0));
-        assert_eq!(ids(&rank(&seed, &[cartoon, weaker], &weights(), 10)), [2, 1]);
-    }
+        check(
+            &seed,
+            &[
+                cand(1, title("Ward Toons", &[ANIMATION, DRAMA], &[WARD, NIGHT_SHIFT], 5000, 8.5)),
+                cand(2, title("Ward Ten", &[DRAMA], &[WARD], 300, 7.0)),
+            ],
+            &[2, 1],
+        );
 
-    #[test]
-    fn talk_and_reality_and_barely_known_titles_are_left_out() {
         let seed = title("Ward Nine", &[DRAMA], &[WARD], 500, 8.0);
-        let talk = candidate(1, title("Ward Talk", &[10767], &[WARD], 500, 8.0));
-        let unknown = candidate(2, title("Ward Ten", &[DRAMA], &[WARD], 3, 9.0));
-        let fine = candidate(3, title("Ward Eleven", &[DRAMA], &[WARD], 300, 7.0));
-        assert_eq!(ids(&rank(&seed, &[talk, unknown, fine], &weights(), 10)), [3]);
-    }
+        check(
+            &seed,
+            &[
+                cand(1, title("Ward Talk", &[10767], &[WARD], 500, 8.0)),
+                cand(2, title("Ward Ten", &[DRAMA], &[WARD], 3, 9.0)),
+                cand(3, title("Ward Eleven", &[DRAMA], &[WARD], 300, 7.0)),
+            ],
+            &[3],
+        );
 
-    #[test]
-    fn the_sources_own_recommendations_count() {
-        let seed = title("Ward Nine", &[DRAMA], &[WARD], 500, 8.0);
-        let mut listed = candidate(1, title("Quiet Hours", &[DRAMA], &[], 500, 7.5));
+        let mut listed = cand(1, title("Quiet Hours", &[DRAMA], &[], 500, 7.5));
         listed.evidence.rec_rank = Some(0);
-        let unlisted = candidate(2, title("Loud Hours", &[DRAMA], &[], 500, 7.5));
-        assert_eq!(ids(&rank(&seed, &[unlisted, listed], &weights(), 10)), [1, 2]);
-    }
+        check(&seed, &[cand(2, title("Loud Hours", &[DRAMA], &[], 500, 7.5)), listed], &[1, 2]);
 
-    #[test]
-    fn near_copies_are_spread_out() {
         let seed = title("Ward Nine", &[DRAMA], &[WARD, NIGHT_SHIFT, HEIST], 500, 8.0);
-        // Two titles alike in every way, and one that matches the seed a little less but differently.
-        let a = candidate(1, title("Ward A", &[DRAMA], &[WARD, NIGHT_SHIFT], 500, 7.6));
-        let b = candidate(2, title("Ward B", &[DRAMA], &[WARD, NIGHT_SHIFT], 500, 7.5));
-        let c = candidate(3, title("Heist Ward", &[DRAMA], &[HEIST, WARD], 500, 7.4));
-        assert_eq!(ids(&rank(&seed, &[a, b, c], &weights(), 10)), [1, 3, 2]);
-    }
+        check(
+            &seed,
+            &[
+                cand(1, title("Ward A", &[DRAMA], &[WARD, NIGHT_SHIFT], 500, 7.6)),
+                cand(2, title("Ward B", &[DRAMA], &[WARD, NIGHT_SHIFT], 500, 7.5)),
+                cand(3, title("Heist Ward", &[DRAMA], &[HEIST, WARD], 500, 7.4)),
+            ],
+            &[1, 3, 2],
+        );
 
-    #[test]
-    fn the_shortlist_keeps_titles_named_like_the_seed_for_a_closer_look() {
         let seed = title("Night Ward", &[DRAMA], &[WARD], 500, 8.0);
-        let mut spin = candidate(1, title("Night Ward: Origins", &[DRAMA], &[], 30, 6.0));
-        spin.features.full = false;
-        let mut strong = candidate(2, title("Ward Ten", &[DRAMA], &[], 900, 8.0));
-        strong.features.full = false;
-        strong.evidence.keyword_hits = vec![WARD];
-        assert_eq!(shortlist(&seed, &[strong, spin], &weights(), 0, 3), [1]);
+        let spin = cand(1, Features { full: false, ..title("Night Ward: Origins", &[DRAMA], &[], 30, 6.0) });
+        let strong = Candidate {
+            id: 2,
+            features: Features { full: false, ..title("Ward Ten", &[DRAMA], &[], 900, 8.0) },
+            evidence: Evidence { keyword_hits: vec![WARD], ..Default::default() },
+        };
+        assert_eq!(shortlist(&seed, &[strong, spin], &w, 0, 3), [1]);
     }
 
     #[test]
     fn name_roots() {
-        assert_eq!(name_root("Night Ward: Second Shift"), "night ward");
-        assert_eq!(name_root("Night Ward – Origins"), "night ward");
-        assert_eq!(name_root("Night Ward"), "night ward");
-        assert!(same_root("night ward", "Night Ward: Origins"));
-        assert!(same_root("night ward", "Night Ward"));
-        assert!(!same_root("night ward", "Night Wards"));
-        assert!(!same_root("night ward", "Night Ward's Lab"));
-        assert!(!same_root("night ward", "Night Ward Mysteries"));
-        assert!(same_root("night ward", "Night Ward 2"));
-        assert!(same_root("night ward", "Night Ward III"));
-        assert!(same_root("night ward", "Night Ward - The Movie"));
-        assert!(!same_root("the", "The Anything"));
+        for (input, exp) in [
+            ("Night Ward: Second Shift", "night ward"),
+            ("Night Ward – Origins", "night ward"),
+            ("Night Ward", "night ward"),
+        ] {
+            assert_eq!(name_root(input), exp);
+        }
+        for (root, name, ok) in [
+            ("night ward", "Night Ward: Origins", true),
+            ("night ward", "Night Ward", true),
+            ("night ward", "Night Wards", false),
+            ("night ward", "Night Ward's Lab", false),
+            ("night ward", "Night Ward Mysteries", false),
+            ("night ward", "Night Ward 2", true),
+            ("night ward", "Night Ward III", true),
+            ("night ward", "Night Ward - The Movie", true),
+            ("the", "The Anything", false),
+        ] {
+            assert_eq!(same_root(root, name), ok, "{root} / {name}");
+        }
     }
 }

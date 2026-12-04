@@ -102,36 +102,23 @@ impl Space {
 
     /// These reached the server: no longer unpushed, unless changed again since.
     pub fn mark_pushed(&mut self, pushed: &Pushed) {
-        let library: Vec<_> = pushed
-            .library
-            .iter()
-            .filter(|(id, at)| {
-                let now = self.library.get(id).map(LibraryItem::changed_at).or_else(|| self.removed.get(id).copied());
-                now.is_none_or(|now| now == *at)
-            })
-            .map(|(id, _)| id.clone())
-            .collect();
-        let progress: Vec<_> = pushed
-            .progress
-            .iter()
-            .filter(|(v, at)| self.progress.get(v).is_none_or(|p| p.updated_at == *at))
-            .map(|(v, _)| v.clone())
-            .collect();
-        let links: Vec<_> = pushed
-            .links
-            .iter()
-            .filter(|(a, at)| self.links.get(a).is_none_or(|l| l.updated_at == *at))
-            .map(|(a, _)| *a)
-            .collect();
-        let dirty = self.dirty_mut();
-        for id in &library {
-            dirty.library.remove(id);
+        self.dirty_mut();
+        let dirty = self.dirty.as_mut().unwrap();
+        for (id, at) in &pushed.library {
+            let now = self.library.get(id).map(LibraryItem::changed_at).or_else(|| self.removed.get(id).copied());
+            if now.is_none_or(|now| now == *at) {
+                dirty.library.remove(id);
+            }
         }
-        for v in &progress {
-            dirty.progress.remove(v);
+        for (v, at) in &pushed.progress {
+            if self.progress.get(v).is_none_or(|p| p.updated_at == *at) {
+                dirty.progress.remove(v);
+            }
         }
-        for a in &links {
-            dirty.links.remove(a);
+        for (a, at) in &pushed.links {
+            if self.links.get(a).is_none_or(|l| l.updated_at == *at) {
+                dirty.links.remove(a);
+            }
         }
     }
 
@@ -266,103 +253,14 @@ impl Space {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::space::tests::{item, link, progress};
+    use crate::space::tests::{item, link, progress, put_lib, put_prog};
 
     fn sync_item(id: &str, at: u64, deleted: bool) -> SyncLibraryItem {
-        let mut i = SyncLibraryItem::present(&item(id, at));
-        i.deleted = deleted;
-        i
+        SyncLibraryItem { deleted, ..SyncLibraryItem::present(&item(id, at)) }
     }
-
     fn pull(s: &mut Space, library: Vec<SyncLibraryItem>, progress: Vec<Progress>) -> bool {
         s.merge(Changes { library, progress, links: vec![] })
     }
-
-    #[test]
-    fn newer_remote_add_and_remove_win() {
-        let mut s = Space::default();
-        assert!(pull(&mut s, vec![sync_item("a", 10, false)], vec![]));
-        assert!(s.library.contains_key("a"));
-        assert!(pull(&mut s, vec![sync_item("a", 20, true)], vec![]));
-        assert!(!s.library.contains_key("a"));
-        assert_eq!(s.removed.get("a"), Some(&20));
-    }
-
-    #[test]
-    fn older_remote_never_overwrites_local() {
-        let mut s = Space::default();
-        pull(&mut s, vec![sync_item("a", 30, false)], vec![progress("tt1", "v", 50, 40.0)]);
-        // A stale removal and stale progress from another device.
-        assert!(!pull(&mut s, vec![sync_item("a", 20, true)], vec![progress("tt1", "v", 40, 5.0)]));
-        assert!(s.library.contains_key("a"));
-        assert_eq!(s.progress["v"].position, 40.0);
-    }
-
-    #[test]
-    fn remote_progress_keeps_local_stream() {
-        let mut s = Space::default();
-        let mut local = progress("tt1", "v", 10, 5.0);
-        local.stream = Some(serde_json::from_str(r#"{"url":"https://example.com/a.mkv"}"#).unwrap());
-        pull(&mut s, vec![], vec![local]);
-        assert!(pull(&mut s, vec![], vec![progress("tt1", "v", 20, 30.0)]));
-        assert_eq!(s.progress["v"].position, 30.0);
-        assert!(s.progress["v"].stream.is_some());
-    }
-
-    #[test]
-    fn pulled_rows_without_names_keep_this_devices() {
-        let mut s = Space::default();
-        let mut mine = item("tt1", 10);
-        mine.name = "One".into();
-        mine.poster = Some("https://example.com/p.jpg".into());
-        let mut watched = progress("tt1", "tt1:1:1", 10, 5.0);
-        watched.name = "One".into();
-        watched.background = Some("https://example.com/b.jpg".into());
-        watched.episode_title = Some("Pilot".into());
-        pull(&mut s, vec![SyncLibraryItem::present(&mine)], vec![watched]);
-
-        let mut bare = sync_item("tt1", 20, false);
-        bare.name = String::new();
-        bare.poster = None;
-        let mut same = progress("tt1", "tt1:1:1", 20, 9.0);
-        same.name = String::new();
-        let mut next = progress("tt1", "tt1:1:2", 21, 1.0);
-        next.name = String::new();
-        let mut unknown = progress("tt2", "tt2", 21, 1.0);
-        unknown.name = String::new();
-        assert!(pull(&mut s, vec![bare], vec![same, next, unknown]));
-
-        assert_eq!(s.library["tt1"].name, "One");
-        assert_eq!(s.library["tt1"].poster.as_deref(), Some("https://example.com/p.jpg"));
-        assert_eq!(s.progress["tt1:1:1"].episode_title.as_deref(), Some("Pilot"));
-        assert_eq!(s.progress["tt1:1:1"].position, 9.0);
-        assert_eq!(s.progress["tt1:1:2"].name, "One");
-        assert_eq!(s.progress["tt1:1:2"].background.as_deref(), Some("https://example.com/b.jpg"));
-        assert_eq!(s.progress["tt1:1:2"].episode_title, None);
-        assert_eq!(s.progress["tt2"].name, "");
-    }
-
-    #[test]
-    fn local_removal_beats_older_remote_add() {
-        let mut s = Space::default();
-        s.removed.insert("a".into(), 50);
-        assert!(!pull(&mut s, vec![sync_item("a", 40, false)], vec![]));
-        assert!(!s.library.contains_key("a"));
-    }
-
-    #[test]
-    fn changes_include_moved_items_links_and_removals() {
-        let mut s = Space::default();
-        s.library.insert("kitsu:5".into(), item("kitsu:5", 10));
-        s.pushed_at = 50;
-        s.link_anime(link(1, "tt9", Some(5), 70));
-        let c = s.unpushed();
-        assert_eq!(c.links.len(), 1);
-        let mut lib: Vec<_> = c.library.iter().map(|i| (i.id.as_str(), i.deleted, i.updated_at)).collect();
-        lib.sort();
-        assert_eq!(lib, [("kitsu:5", true, 70), ("tt9", false, 70)]);
-    }
-
     fn pushed(c: &Changes) -> Pushed {
         Pushed {
             library: c.library.iter().map(|i| (i.id.clone(), i.updated_at)).collect(),
@@ -372,104 +270,138 @@ mod tests {
     }
 
     #[test]
-    fn pulled_rows_are_not_sent_back() {
+    fn merge_conflict_resolution_streams_and_display_preservation() {
+        let mut s = Space::default();
+        assert!(pull(&mut s, vec![sync_item("a", 10, false)], vec![]) && s.library.contains_key("a"));
+        assert!(
+            pull(&mut s, vec![sync_item("a", 20, true)], vec![])
+                && !s.library.contains_key("a")
+                && s.removed.get("a") == Some(&20)
+        );
+
+        let mut s = Space::default();
+        pull(&mut s, vec![sync_item("a", 30, false)], vec![progress("tt1", "v", 50, 40.0)]);
+        assert!(!pull(&mut s, vec![sync_item("a", 20, true)], vec![progress("tt1", "v", 40, 5.0)]));
+        assert!(s.library.contains_key("a") && s.progress["v"].position == 40.0);
+
+        let mut s = Space::default();
+        s.removed.insert("a".into(), 50);
+        assert!(!pull(&mut s, vec![sync_item("a", 40, false)], vec![]) && !s.library.contains_key("a"));
+
+        let mut s = Space::default();
+        let mut local = progress("tt1", "v", 10, 5.0);
+        local.stream = Some(serde_json::from_str(r#"{"url":"https://example.com/a.mkv"}"#).unwrap());
+        pull(&mut s, vec![], vec![local]);
+        assert!(pull(&mut s, vec![], vec![progress("tt1", "v", 20, 30.0)]));
+        assert!(s.progress["v"].position == 30.0 && s.progress["v"].stream.is_some());
+
+        let mut s = Space::default();
+        let mine =
+            LibraryItem { name: "One".into(), poster: Some("https://example.com/p.jpg".into()), ..item("tt1", 10) };
+        let watched = Progress {
+            name: "One".into(),
+            background: Some("https://example.com/b.jpg".into()),
+            episode_title: Some("Pilot".into()),
+            ..progress("tt1", "tt1:1:1", 10, 5.0)
+        };
+        pull(&mut s, vec![SyncLibraryItem::present(&mine)], vec![watched]);
+        let bare = SyncLibraryItem { name: String::new(), poster: None, ..sync_item("tt1", 20, false) };
+        let same = Progress { name: String::new(), ..progress("tt1", "tt1:1:1", 20, 9.0) };
+        let next = Progress { name: String::new(), ..progress("tt1", "tt1:1:2", 21, 1.0) };
+        let unknown = Progress { name: String::new(), ..progress("tt2", "tt2", 21, 1.0) };
+        assert!(pull(&mut s, vec![bare], vec![same, next, unknown]));
+        assert_eq!(
+            (s.library["tt1"].name.as_str(), s.library["tt1"].poster.as_deref()),
+            ("One", Some("https://example.com/p.jpg"))
+        );
+        assert_eq!(
+            (s.progress["tt1:1:1"].episode_title.as_deref(), s.progress["tt1:1:1"].position),
+            (Some("Pilot"), 9.0)
+        );
+        assert_eq!(
+            (
+                s.progress["tt1:1:2"].name.as_str(),
+                s.progress["tt1:1:2"].background.as_deref(),
+                &s.progress["tt1:1:2"].episode_title
+            ),
+            ("One", Some("https://example.com/b.jpg"), &None)
+        );
+        assert_eq!(s.progress["tt2"].name, "");
+    }
+
+    #[test]
+    fn dirty_tracking_clocks_legacy_stores_and_link_convergence() {
         let mut s = Space { dirty: Some(Dirty::default()), ..Space::default() };
         pull(&mut s, vec![sync_item("a", 10, false)], vec![progress("tt1", "tt1", 20, 100.0)]);
         let c = s.unpushed();
         assert!(c.library.is_empty() && c.progress.is_empty());
-    }
 
-    #[test]
-    fn an_edit_made_during_a_push_stays_unpushed() {
         let mut s = Space::default();
         s.library_toggle(item("a", 0), 10);
         s.progress_save(vec![progress("tt1", "tt1", 0, 100.0)], 10);
         let sent = s.unpushed();
         assert_eq!((sent.library.len(), sent.progress.len()), (1, 1));
-        // Watched further while the push was on its way.
         s.progress_save(vec![progress("tt1", "tt1", 0, 200.0)], 11);
         s.mark_pushed(&pushed(&sent));
         let left = s.unpushed();
-        assert!(left.library.is_empty());
-        assert_eq!(left.progress.len(), 1);
-        assert_eq!(left.progress[0].position, 200.0);
-    }
+        assert!(left.library.is_empty() && left.progress.len() == 1 && left.progress[0].position == 200.0);
 
-    #[test]
-    fn a_clock_that_steps_back_cannot_hide_an_edit() {
         let mut s = Space::default();
         s.progress_save(vec![progress("tt1", "tt1", 0, 100.0)], 1_000);
         s.mark_pushed(&pushed(&s.unpushed()));
         s.progress_save(vec![progress("tt2", "tt2", 0, 100.0)], 500);
         assert_eq!(s.unpushed().progress.len(), 1);
-    }
 
-    #[test]
-    fn a_store_from_before_dirty_starts_from_its_push_time() {
         let mut s = Space::default();
-        s.library.insert("old".into(), item("old", 10));
-        s.library.insert("new".into(), item("new", 60));
+        put_lib(&mut s, "old", 10);
+        put_lib(&mut s, "new", 60);
         s.pushed_at = 50;
         assert_eq!(s.unpushed().library.len(), 1);
-        // A pull newer than the push time isn't taken for a local edit.
         pull(&mut s, vec![sync_item("pulled", 70, false)], vec![]);
-        let ids: Vec<_> = s.unpushed().library.into_iter().map(|i| i.id).collect();
-        assert_eq!(ids, ["new"]);
-    }
+        assert_eq!(s.unpushed().library.iter().map(|i| i.id.as_str()).collect::<Vec<_>>(), ["new"]);
 
-    #[test]
-    fn removals_and_imports_are_unpushed() {
         let mut s = Space::default();
         s.library_toggle(item("a", 0), 10);
         s.mark_pushed(&pushed(&s.unpushed()));
         s.library_toggle(item("a", 0), 20);
-        let c = s.unpushed();
-        assert!(c.library[0].deleted && c.library[0].updated_at == 20);
+        assert!(s.unpushed().library[0].deleted && s.unpushed().library[0].updated_at == 20);
         s.library_toggle(item("b", 0), 30);
         let mut profile = Space::default();
         profile.import(&s);
         profile.mark_all_unpushed();
         assert_eq!(profile.unpushed().library.len(), 1);
-    }
 
-    #[test]
-    fn pulled_rows_under_an_alias_land_on_the_canonical_id() {
+        let mut s = Space::default();
+        put_lib(&mut s, "kitsu:5", 10);
+        s.pushed_at = 50;
+        s.link_anime(link(1, "tt9", Some(5), 70));
+        let c = s.unpushed();
+        let mut lib: Vec<_> = c.library.iter().map(|i| (i.id.as_str(), i.deleted, i.updated_at)).collect();
+        lib.sort();
+        assert_eq!((c.links.len(), lib), (1, vec![("kitsu:5", true, 70), ("tt9", false, 70)]));
+
         let mut s = Space::default();
         s.link_anime(link(1, "tt9", Some(5), 1));
         pull(&mut s, vec![sync_item("kitsu:5", 10, false)], vec![progress("kitsu:5", "kitsu:5:2", 10, 100.0)]);
-        assert!(s.library.contains_key("tt9") && !s.library.contains_key("kitsu:5"));
-        assert_eq!(s.progress["kitsu:5:2"].meta_id, "tt9");
-    }
+        assert!(
+            s.library.contains_key("tt9")
+                && !s.library.contains_key("kitsu:5")
+                && s.progress["kitsu:5:2"].meta_id == "tt9"
+        );
 
-    #[test]
-    fn a_pulled_link_rekeys_and_two_devices_agree() {
-        // Device A links the entry and pushes; device B still has the old ids.
         let mut a = Space::default();
-        a.library.insert("kitsu:5".into(), item("kitsu:5", 10));
-        a.progress.insert("kitsu:5:1".into(), progress("kitsu:5", "kitsu:5:1", 10, 100.0));
+        put_lib(&mut a, "kitsu:5", 10);
+        put_prog(&mut a, "kitsu:5", "kitsu:5:1", 10, 100.0);
         let mut b = a.clone();
         a.link_anime(link(1, "tt9", Some(5), 30));
         assert!(b.merge(a.changes_since(20)));
-        let ids = |s: &Space| {
-            let mut v: Vec<_> = s.library.keys().cloned().collect();
-            v.sort();
-            v
-        };
-        assert_eq!(ids(&a), ids(&b));
-        assert_eq!(b.progress["kitsu:5:1"].meta_id, "tt9");
-        assert_eq!(a.library, b.library);
-        assert_eq!(a.removed, b.removed);
-        // So B pushing what it re-keyed changes nothing on A.
+        assert_eq!((&a.library, &a.removed, b.progress["kitsu:5:1"].meta_id.as_str()), (&b.library, &b.removed, "tt9"));
         assert!(!a.merge(b.changes_since(20)));
-    }
 
-    #[test]
-    fn a_pick_taken_back_on_one_device_is_taken_back_on_the_other() {
-        // #335: device A picks the wrong series, B pulls it; A takes the pick back, B pulls that.
         let mut a = Space::default();
-        a.library.insert("kitsu:5".into(), item("kitsu:5", 10));
-        a.progress.insert("kitsu:5:1".into(), progress("kitsu:5", "kitsu:5:1", 10, 100.0));
-        a.library.insert("tt9".into(), item("tt9", 5));
+        put_lib(&mut a, "kitsu:5", 10);
+        put_prog(&mut a, "kitsu:5", "kitsu:5:1", 10, 100.0);
+        put_lib(&mut a, "tt9", 5);
         let mut b = a.clone();
         a.link_anime(link(1, "tt9", Some(5), 30));
         b.merge(a.changes_since(20));
@@ -477,24 +409,15 @@ mod tests {
         assert!(a.unlink_anime(1, 40));
         let removal = a.changes_since(35);
         assert!(removal.links.iter().any(|l| l.anilist == 1 && l.removed));
-        assert!(b.merge(removal));
-        assert!(b.links[&1].removed);
-        assert_eq!(b.progress["kitsu:5:1"].meta_id, "kitsu:5");
-        assert_eq!(a.library, b.library);
-        assert_eq!(a.removed, b.removed);
-        assert!(b.library.contains_key("kitsu:5") && b.library.contains_key("tt9"));
-        assert!(!a.merge(b.changes_since(35)));
-    }
+        assert!(b.merge(removal) && b.links[&1].removed && b.progress["kitsu:5:1"].meta_id == "kitsu:5");
+        assert_eq!((&a.library, &a.removed), (&b.library, &b.removed));
+        assert!(b.library.contains_key("kitsu:5") && b.library.contains_key("tt9") && !a.merge(b.changes_since(35)));
 
-    #[test]
-    fn import_brings_links_along() {
         let mut local = Space::default();
-        local.library.insert("tt9".into(), item("tt9", 10));
+        put_lib(&mut local, "tt9", 10);
         local.link_anime(link(1, "tt9", Some(5), 1));
         let mut profile = Space::default();
-        profile.library.insert("kitsu:5".into(), item("kitsu:5", 5));
-        assert!(profile.import(&local));
-        assert_eq!(profile.library.len(), 1);
-        assert_eq!(profile.library["tt9"].added_at, 5);
+        put_lib(&mut profile, "kitsu:5", 5);
+        assert!(profile.import(&local) && profile.library.len() == 1 && profile.library["tt9"].added_at == 5);
     }
 }

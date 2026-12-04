@@ -4,48 +4,17 @@ import type { Stream } from "../types";
 import { ISO3, langMatches } from "./languages";
 import { sourceKey } from "./savedSource";
 
-/**
- * The audio track, subtitle and their delays picked for one source of one episode (#418): the same file (its link,
- * a torrent's file, or the download). Kept on this device only, never synced. Keys and subtitle ids are stored
- * hashed, so no link, token or title id sits in storage. The least recently played go first past `MAX`.
- */
-
+/** Per-source remembered audio/subtitle tracks and delays (#418), stored hashed on-device only. */
 const KEY = "polar.sourceTracks";
-/** The most sources kept. */
 export const MAX = 500;
 
-/** What tells a track apart when the player numbers them differently next time. */
-export interface TrackTraits {
-  /** The player's id; the same file numbers its tracks the same way. */
-  id?: string;
-  lang?: string;
-  title?: string;
-  codec?: string;
-  channels?: number;
-}
+export interface TrackTraits { id?: string; lang?: string; title?: string; codec?: string; channels?: number }
+export type RememberedSubtitle = { off: true } | { embedded: TrackTraits } | { addon: { lang: string; id: string } };
+export interface RememberedTracks { audio?: TrackTraits; subtitle?: RememberedSubtitle; delay?: number; audioDelay?: number }
+interface Entry extends RememberedTracks { video: string; used: number }
 
-export type RememberedSubtitle =
-  | { off: true }
-  | { embedded: TrackTraits }
-  /** An add-on's subtitle: its language and its id (hashed), found again when the add-on offers it again. */
-  | { addon: { lang: string; id: string } };
+type TrackStorage = Pick<Storage, "getItem" | "setItem">;
 
-export interface RememberedTracks {
-  audio?: TrackTraits;
-  subtitle?: RememberedSubtitle;
-  /** Subtitle delay in seconds. */
-  delay?: number;
-  /** Audio delay in seconds: positive plays the sound later. */
-  audioDelay?: number;
-}
-
-interface Entry extends RememberedTracks {
-  /** The episode (hashed), so resetting a title's progress forgets its sources. */
-  video: string;
-  used: number;
-}
-
-/** A short, stable hash (cyrb53) for keys: tells sources apart without keeping what they are. */
 export function hashed(text: string): string {
   let h1 = 0xdeadbeef;
   let h2 = 0x41c6ce57;
@@ -59,7 +28,6 @@ export function hashed(text: string): string {
   return (4294967296 * (2097151 & h2) + (h1 >>> 0)).toString(36);
 }
 
-/** The memory's key for this source of this episode; undefined for a stream with nothing to tell it apart. */
 export function trackMemoryKey(videoId: string, stream: Stream | undefined): string | undefined {
   const source = stream && sourceKey(stream);
   return videoId && source ? hashed(`${videoId}\n${source}`) : undefined;
@@ -84,27 +52,19 @@ function subtitle(v: unknown): RememberedSubtitle | undefined {
   return undefined;
 }
 
-function read(storage: Pick<Storage, "getItem"> | undefined): Record<string, Entry> {
-  const v = storedJson(storage, KEY);
+function read(s: Pick<Storage, "getItem"> | undefined): Record<string, Entry> {
+  const v = storedJson(s, KEY);
   const out: Record<string, Entry> = {};
   if (!isRecord(v)) return out;
   for (const [k, e] of Object.entries(v)) {
-    if (!isRecord(e)) continue;
-    const video = str(e.video);
-    if (!video) continue;
-    out[k] = {
-      video,
-      used: num(e.used) ?? 0,
-      audio: traits(e.audio),
-      subtitle: subtitle(e.subtitle),
-      delay: num(e.delay),
-      audioDelay: num(e.audioDelay),
-    };
+    const video = isRecord(e) ? str(e.video) : undefined;
+    if (!video || !isRecord(e)) continue;
+    out[k] = { video, used: num(e.used) ?? 0, audio: traits(e.audio), subtitle: subtitle(e.subtitle), delay: num(e.delay), audioDelay: num(e.audioDelay) };
   }
   return out;
 }
 
-let storage: (Pick<Storage, "getItem"> & Pick<Storage, "setItem">) | undefined = globalThis.localStorage;
+let storage: TrackStorage | undefined = globalThis.localStorage;
 let entries = read(storage);
 
 function save() {
@@ -113,7 +73,6 @@ function save() {
   storeLocal(KEY, JSON.stringify(entries), storage);
 }
 
-/** What was picked for this source, if anything. */
 export function recallTracks(key: string | undefined): RememberedTracks | undefined {
   const e = key ? entries[key] : undefined;
   if (!e) return undefined;
@@ -121,37 +80,25 @@ export function recallTracks(key: string | undefined): RememberedTracks | undefi
   return tracks;
 }
 
-/** The user picked something for this source: kept with what was picked before. */
 export function rememberTracks(key: string | undefined, videoId: string, patch: RememberedTracks, now = Date.now()) {
   if (!key) return;
   entries[key] = { ...entries[key], ...patch, video: hashed(videoId), used: now };
   save();
 }
 
-/** How many sources have tracks remembered. */
 export const rememberedSources = () => Object.keys(entries).length;
 
-/** Forget the sources of these episodes, or of every episode when none are given. */
 export function forgetTracks(videoIds?: readonly string[]) {
-  if (!videoIds) entries = {};
-  else {
-    const gone = new Set(videoIds.map(hashed));
-    entries = Object.fromEntries(Object.entries(entries).filter(([, e]) => !gone.has(e.video)));
-  }
+  const gone = videoIds && new Set(videoIds.map(hashed));
+  entries = gone ? Object.fromEntries(Object.entries(entries).filter(([, e]) => !gone.has(e.video))) : {};
   save();
 }
 
-/** Start again from `from` (tests). */
-export function resetTrackMemory(from: (Pick<Storage, "getItem"> & Pick<Storage, "setItem">) | undefined = undefined) {
+export function resetTrackMemory(from: TrackStorage | undefined = undefined) {
   storage = from;
   entries = read(from);
 }
 
-/**
- * The track among `tracks` that is the remembered one. The same id wins while it still looks the same (the same
- * file numbers its tracks the same way); otherwise the closest by language, title, codec and channels. A track in
- * another language never matches one whose language was known.
- */
 export function matchTrack<T extends TrackTraits>(want: TrackTraits, tracks: readonly T[]): T | undefined {
   const differs = (a?: string | number, b?: string | number) => a !== undefined && b !== undefined && a !== b;
   const wantLang = want.lang && (ISO3[want.lang.toLowerCase()] ?? want.lang);
@@ -163,14 +110,9 @@ export function matchTrack<T extends TrackTraits>(want: TrackTraits, tracks: rea
   for (const t of tracks) {
     if (!sameLang(t)) continue;
     const score =
-      (want.lang && t.lang ? 8 : 0) +
-      (want.title !== undefined && t.title === want.title ? 4 : 0) +
-      (want.codec !== undefined && t.codec === want.codec ? 2 : 0) +
-      (want.channels !== undefined && t.channels === want.channels ? 1 : 0);
-    if (score > bestScore) {
-      best = t;
-      bestScore = score;
-    }
+      (want.lang && t.lang ? 8 : 0) + (want.title !== undefined && t.title === want.title ? 4 : 0) +
+      (want.codec !== undefined && t.codec === want.codec ? 2 : 0) + (want.channels !== undefined && t.channels === want.channels ? 1 : 0);
+    if (score > bestScore) { best = t; bestScore = score; }
   }
   return best;
 }

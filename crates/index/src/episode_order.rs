@@ -133,13 +133,10 @@ pub fn map_order(raw: RawOrder, aired: &[Video]) -> EpisodeOrder {
         .iter()
         .map(|e| Video {
             id: format!("order:{}:{}", e.season, e.episode),
-            title: String::new(),
             season: e.season,
             episode: e.episode,
             released: e.released.clone(),
-            thumbnail: None,
-            overview: None,
-            rating: None,
+            ..Default::default()
         })
         .collect();
     let found: HashMap<(u32, u32), &str> = distinct
@@ -174,16 +171,12 @@ mod tests {
             season,
             episode,
             released: Some(released.into()),
-            thumbnail: None,
-            overview: None,
-            rating: None,
+            ..Default::default()
         }
     }
-
     fn entry(season: u32, episode: u32, released: Option<&str>) -> OrderEntry {
         OrderEntry { season, episode, released: released.map(Into::into) }
     }
-
     fn raw(groups: Vec<(&str, Vec<OrderEntry>)>) -> RawOrder {
         RawOrder {
             id: "0000000000000000000000aa".into(),
@@ -192,14 +185,13 @@ mod tests {
             groups: groups.into_iter().map(|(n, e)| (n.into(), e)).collect(),
         }
     }
-
     fn ids(order: &EpisodeOrder) -> Vec<(&str, Vec<&str>)> {
         order.groups.iter().map(|g| (g.name.as_str(), g.episodes.iter().map(String::as_str).collect())).collect()
     }
 
     #[test]
-    fn maps_entries_to_aired_ids_in_the_orders_order() {
-        let list = vec![
+    fn maps_entries_and_follows_imdb_air_date_numbering() {
+        let list = [
             aired(0, 1, "2019-12-01"),
             aired(1, 1, "2020-01-01"),
             aired(1, 2, "2020-01-08"),
@@ -208,7 +200,6 @@ mod tests {
         let order = map_order(
             raw(vec![
                 ("Disc 1", vec![entry(1, 2, Some("2020-01-08")), entry(1, 1, Some("2020-01-01"))]),
-                // A special placed between episodes, a repeat, and one the list doesn't have.
                 ("Disc 2", vec![entry(0, 1, Some("2019-12-01")), entry(1, 1, None), entry(5, 9, Some("2031-01-01"))]),
                 ("Disc 3", vec![entry(7, 7, Some("2032-01-01"))]),
             ]),
@@ -216,15 +207,10 @@ mod tests {
         );
         assert_eq!(
             ids(&order),
-            [("Disc 1", vec!["tt0000001:1:2", "tt0000001:1:1"]), ("Disc 2", vec!["tt0000001:0:1", "tt0000001:1:1"]),]
+            [("Disc 1", vec!["tt0000001:1:2", "tt0000001:1:1"]), ("Disc 2", vec!["tt0000001:0:1", "tt0000001:1:1"])]
         );
-        // 1x3 isn't in the order: the app lists it after the order's groups.
-    }
 
-    #[test]
-    fn follows_the_lists_imdb_numbering_by_air_date() {
-        // TMDB: two seasons of one; the list (IMDb's numbering): one season of two.
-        let list = vec![aired(1, 1, "2020-01-01"), aired(1, 2, "2020-07-02")];
+        let list = [aired(1, 1, "2020-01-01"), aired(1, 2, "2020-07-02")];
         let order = map_order(
             raw(vec![("Story", vec![entry(2, 1, Some("2020-07-01")), entry(1, 1, Some("2020-01-01"))])]),
             &list,

@@ -15,7 +15,7 @@ bun run preview   # build, then run it in the real Workers runtime
 bun run deploy    # build and deploy to Cloudflare
 ```
 
-- Pages: `index.html`, `download/index.html`, `roadmap/index.html` (entries in `src/entries/`).
+- Pages: `index.html`, `download/index.html`, `roadmap/index.html`, `party/index.html`, `passkey/index.html`, `watch/index.html` (entries in `src/entries/`).
 - Roadmap items: `src/data/roadmap.ts`.
 - Data-source footnotes: `src/components/Footnotes.tsx`, kept in line with `docs/data-sources.md`.
 - Screenshots in `public/` follow `AGENTS.md`: no unblurred posters, key art or title logos.

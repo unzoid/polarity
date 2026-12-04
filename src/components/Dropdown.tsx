@@ -1,48 +1,21 @@
 import { Select } from "@base-ui/react/select";
 import { createContext, useContext } from "react";
 import { ChevronDown as LucideChevronDown } from "lucide-react";
-import { Check, ChevronDown } from "./icons";
-import { anchorOf, nativeDialogsAvailable, showNativeDialog } from "../lib/platform";
 import { warnFailed } from "../lib/errors";
+import { anchorOf, nativeDialogsAvailable, showNativeDialog } from "../lib/platform";
+import { Check, ChevronDown } from "./icons";
 
 interface Option<T extends string> {
   value: T;
   label: string;
 }
 
-/**
- * How dropdowns inside a surface are drawn: "t3" in a computer's Settings (settings-t3.css), T3 Code's select: a
- * bordered box with a small chevron, its list just under the trigger's end, the chosen choice shaded, no tick.
- */
 export const DropdownLook = createContext<"default" | "t3">("default");
 
-/**
- * The app's dropdown: Base UI's Select (the same primitive T3 Code's select is
- * built on), so keyboard navigation, typeahead, focus handling and screen-reader
- * semantics come for free. Styling lives in base.css (`.select-*`).
- *
- *  - "default": settings rows, sort menus.
- *  - "large": the season picker, set in the same big type as the season tabs.
- *
- * On iOS the trigger opens the system's own menu instead, the current choice ticked.
- */
-export function Dropdown<T extends string>({
-  value,
-  options,
-  onChange,
-  label,
-  size = "default",
-}: {
-  value: T;
-  options: Option<T>[];
-  onChange: (v: T) => void;
-  label: string;
-  size?: "default" | "large";
-}) {
-  const look = useContext(DropdownLook);
-  const t3 = look === "t3" && size === "default";
+export function Dropdown<T extends string>({ value, options, onChange, label, size = "default" }: { value: T; options: Option<T>[]; onChange: (v: T) => void; label: string; size?: "default" | "large" }) {
+  const t3 = useContext(DropdownLook) === "t3" && size === "default";
   const chevron = t3 ? <LucideChevronDown size={14} aria-hidden /> : <ChevronDown size={size === "large" ? 20 : 15} strokeWidth={2.25} />;
-  if (nativeDialogsAvailable)
+  if (nativeDialogsAvailable) {
     return (
       <button
         type="button"
@@ -59,7 +32,7 @@ export function Dropdown<T extends string>({
             actions: options.map((o) => ({ id: o.value, label: o.label, style: "default", checked: o.value === value })),
           })
             .then((picked) => {
-              const o = options.find((o) => o.value === picked);
+              const o = options.find((x) => x.value === picked);
               if (o && o.value !== value) onChange(o.value);
             })
             .catch(warnFailed("menu"))
@@ -69,12 +42,9 @@ export function Dropdown<T extends string>({
         <span className="select-icon">{chevron}</span>
       </button>
     );
+  }
   return (
-    <Select.Root
-      value={value}
-      onValueChange={(v) => v != null && onChange(v as T)}
-      items={options}
-    >
+    <Select.Root value={value} onValueChange={(v) => v != null && onChange(v as T)} items={options}>
       <Select.Trigger className="select-trigger" data-size={size} data-look={t3 ? "t3" : undefined} aria-label={label}>
         <Select.Value className="select-value" />
         <Select.Icon className="select-icon">{chevron}</Select.Icon>
@@ -86,7 +56,6 @@ export function Dropdown<T extends string>({
               {options.map((o) => (
                 <Select.Item key={o.value} value={o.value} className="select-item">
                   <Select.ItemText className="select-item-text">{o.label}</Select.ItemText>
-                  {/* T3's settings selects have no tick: the chosen choice is shaded instead. */}
                   {!t3 && (
                     <Select.ItemIndicator className="select-item-check">
                       <Check size={15} strokeWidth={2.5} />

@@ -56,7 +56,6 @@ struct Credit {
 }
 
 impl Credit {
-    /// The app's type for it; anything not a show is a film.
     fn ty(&self) -> &'static str {
         if self.media_type == "tv" {
             "series"
@@ -75,15 +74,9 @@ impl Credit {
         if self.ty() == "series" && self.item.genre_ids.iter().any(|g| NOT_ROLES.contains(g)) {
             return false;
         }
-        let character = self.character.as_deref().unwrap_or("").trim().to_ascii_lowercase();
-        !(character == "self"
-            || character == "himself"
-            || character == "herself"
-            || character == "themselves"
-            || character.starts_with("self ")
-            || character.starts_with("self-")
-            || character.starts_with("himself ")
-            || character.starts_with("herself "))
+        let c = self.character.as_deref().unwrap_or("").trim().to_ascii_lowercase();
+        !matches!(c.as_str(), "self" | "himself" | "herself" | "themselves")
+            && !["self ", "self-", "himself ", "herself "].iter().any(|p| c.starts_with(p))
     }
 
     fn directs(&self) -> bool {
@@ -296,57 +289,29 @@ mod tests {
     use serde_json::json;
 
     #[test]
-    fn extras_are_youtube_official_first_without_the_trailer() {
+    fn extras_crew_roles_and_writing_credits() {
         let v = |key: &str, ty: &str, official: bool| json!({ "site": "YouTube", "key": key, "type": ty, "official": official, "name": format!("{ty} {key}") });
         let videos = json!([
-            v("fanclip", "Clip", false),
-            v("main", "Trailer", true),
-            v("making", "Behind the Scenes", true),
-            v("clip", "Clip", true),
-            v("feat", "Featurette", true),
-            v("second", "Trailer", true),
+            v("fanclip", "Clip", false), v("main", "Trailer", true), v("making", "Behind the Scenes", true),
+            v("clip", "Clip", true), v("feat", "Featurette", true), v("second", "Trailer", true),
             { "site": "Vimeo", "key": "elsewhere", "type": "Featurette", "official": true },
             v("main", "Trailer", true),
         ]);
-        let keys: Vec<String> = extras(&videos, Some("main")).into_iter().map(|e| e.key).collect();
-        assert_eq!(keys, ["second", "feat", "making", "clip", "fanclip"]);
-        let first = &extras(&videos, Some("main"))[0];
-        assert_eq!((first.name.as_str(), first.kind.as_str()), ("Trailer second", "Trailer"));
+        let found = extras(&videos, Some("main"));
+        assert_eq!(
+            found.iter().map(|e| e.key.as_str()).collect::<Vec<_>>(),
+            ["second", "feat", "making", "clip", "fanclip"]
+        );
+        assert_eq!((found[0].name.as_str(), found[0].kind.as_str()), ("Trailer second", "Trailer"));
         assert!(extras(&json!(null), None).is_empty());
-    }
 
-    #[test]
-    fn writing_credits_match_writer_jobs() {
-        let mk = |job: &str| Credit {
-            media_type: "movie".into(),
-            vote_count: Some(100.0),
-            character: None,
-            job: Some(job.into()),
-            episode_count: None,
-            item: Item {
-                id: 1,
-                title: Some("Example".into()),
-                name: None,
-                poster_path: None,
-                backdrop_path: None,
-                overview: None,
-                release_date: None,
-                first_air_date: None,
-                vote_average: None,
-                vote_count: None,
-                original_language: None,
-                genre_ids: vec![],
-            },
-        };
-        assert!(mk("Screenplay").writes());
-        assert!(mk("Writer").writes());
-        assert!(mk("Story").writes());
-        assert!(mk("Teleplay").writes());
-        assert!(!mk("Director").writes());
-    }
+        let credit = |v: Value| serde_json::from_value::<Credit>(v).unwrap();
+        for (job, ok) in
+            [("Screenplay", true), ("Writer", true), ("Story", true), ("Teleplay", true), ("Director", false)]
+        {
+            assert_eq!(credit(json!({ "id": 1, "media_type": "movie", "job": job })).writes(), ok, "{job}");
+        }
 
-    #[test]
-    fn crew_names_directors_and_writers_by_id_once() {
         let d = json!({
             "created_by": [{ "id": 7, "name": "Ines Marchetti", "profile_path": "/im.jpg" }],
             "credits": { "crew": [
@@ -357,37 +322,40 @@ mod tests {
             ]},
         });
         let series = crew(&d, true);
-        let named: Vec<(u64, &str)> =
-            series.iter().map(|p| (p.tmdb_id.unwrap(), p.character.as_deref().unwrap())).collect();
-        assert_eq!(named, [(7, "Creator"), (8, "Writer")]);
-        assert_eq!(series[0].photo.as_deref(), Some("https://image.tmdb.org/t/p/w185/im.jpg"));
-        // A film's director comes from the credits.
-        assert_eq!(crew(&d, false)[0].character.as_deref(), Some("Director"));
-    }
+        assert_eq!(
+            series.iter().map(|p| (p.tmdb_id.unwrap(), p.character.as_deref().unwrap())).collect::<Vec<_>>(),
+            [(7, "Creator"), (8, "Writer")]
+        );
+        assert_eq!(
+            (series[0].photo.as_deref(), crew(&d, false)[0].character.as_deref()),
+            (Some("https://image.tmdb.org/t/p/w185/im.jpg"), Some("Director"))
+        );
 
-    #[test]
-    fn a_role_is_the_character_or_the_job_with_a_shows_episodes() {
-        let credit = |v: Value| serde_json::from_value::<Credit>(v).unwrap();
-        let show = credit(json!({ "id": 1, "media_type": "tv", "character": " Nora ", "episode_count": 12 }));
-        let r = role(&show, "acting", "tt0000001");
+        let r = role(
+            &credit(json!({ "id": 1, "media_type": "tv", "character": " Nora ", "episode_count": 12 })),
+            "acting",
+            "tt0000001",
+        );
         assert_eq!(
             (r.id.as_str(), r.list.as_str(), r.name.as_deref(), r.episodes),
             ("tt0000001", "acting", Some("Nora"), Some(12))
         );
         let film =
             credit(json!({ "id": 2, "media_type": "movie", "character": "", "job": "Director", "episode_count": 3 }));
-        let r = role(&film, "acting", "tt0000002");
-        assert_eq!((r.name, r.episodes), (None, None));
+        assert_eq!(
+            (role(&film, "acting", "tt0000002").name, role(&film, "acting", "tt0000002").episodes),
+            (None, None)
+        );
         assert_eq!(role(&film, "directing", "tt0000002").name.as_deref(), Some("Director"));
-    }
 
-    #[test]
-    fn roles_leave_out_appearances_as_oneself() {
-        let credit = |v: Value| serde_json::from_value::<Credit>(v).unwrap();
-        assert!(credit(json!({ "id": 1, "media_type": "movie", "character": "Nora" })).is_role());
-        assert!(!credit(json!({ "id": 1, "media_type": "movie", "character": "Self - Host" })).is_role());
-        assert!(!credit(json!({ "id": 1, "media_type": "movie", "character": "Herself" })).is_role());
-        assert!(!credit(json!({ "id": 1, "media_type": "tv", "character": "Guest", "genre_ids": [10767] })).is_role());
-        assert!(credit(json!({ "id": 1, "media_type": "tv", "character": "Elias", "genre_ids": [18] })).is_role());
+        for (v, ok) in [
+            (json!({ "id": 1, "media_type": "movie", "character": "Nora" }), true),
+            (json!({ "id": 1, "media_type": "movie", "character": "Self - Host" }), false),
+            (json!({ "id": 1, "media_type": "movie", "character": "Herself" }), false),
+            (json!({ "id": 1, "media_type": "tv", "character": "Guest", "genre_ids": [10767] }), false),
+            (json!({ "id": 1, "media_type": "tv", "character": "Elias", "genre_ids": [18] }), true),
+        ] {
+            assert_eq!(credit(v).is_role(), ok);
+        }
     }
 }

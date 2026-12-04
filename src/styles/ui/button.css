@@ -1,7 +1,3 @@
-/* Button and IconButton (components/ui/Button.tsx). Pill geometry gives text ends
-   π-compensated optical padding and centers leading/trailing icons concentrically
-   inside the semicircular caps. Screens add layout through their own class; the
-   settings pages and the settings overlay restyle .btn by scope. */
 .btn {
   --pill-h: 46px;
   --pill-px: 1.125rem;
@@ -12,140 +8,66 @@
   --pill-opt: calc(var(--pill) * var(--pill-curve));
   --pill-text-pad: calc(var(--pill-px) + var(--pill-opt));
   --pill-icon-pad: calc((var(--pill-h) - var(--pill-icon)) / 2 - var(--pill-b));
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
+  display: inline-flex; align-items: center; justify-content: center;
   gap: max(0.5rem, calc(var(--pill-px) - (1lh - 1cap) / 2));
   height: var(--pill-h);
   padding: 0 var(--pill-text-pad);
   border-radius: var(--r);
-  font-weight: 600;
-  font-size: var(--fs-lg);
-  letter-spacing: -0.008em;
-  white-space: nowrap;
+  font-weight: 600; font-size: var(--fs-lg); letter-spacing: -0.008em; white-space: nowrap;
   flex: none;
-  transition:
-    transform var(--dur-press) var(--ease-out),
-    background-color var(--dur-fast) var(--ease-std);
+  transition: transform var(--dur-press) var(--ease-out), background-color var(--dur-fast) var(--ease-std);
 }
 @supports (padding-inline: calc(1px * 1px / 1px)) {
-  .btn {
-    --pill-opt: calc(var(--r) * var(--pill-curve) * var(--r) / var(--pill));
-  }
+  .btn { --pill-opt: calc(var(--r) * var(--pill-curve) * var(--r) / var(--pill)); }
 }
-.btn:not(.btn-block, .btn-icon)[data-edge-start="icon"] {
-  padding-inline-start: var(--pill-icon-pad);
-}
-.btn:not(.btn-block, .btn-icon)[data-edge-end="icon"] {
-  padding-inline-end: var(--pill-icon-pad);
-}
-.btn:active {
-  transform: scale(0.97);
-}
-.btn:disabled {
-  opacity: 0.5;
-}
-.btn svg {
-  flex: none;
-}
-/* Primary: solid crisp high-contrast pill ("▶ Resume S2, E3"). One per screen. */
+.btn:not(.btn-block, .btn-icon)[data-edge-start="icon"] { padding-inline-start: var(--pill-icon-pad); }
+.btn:not(.btn-block, .btn-icon)[data-edge-end="icon"] { padding-inline-end: var(--pill-icon-pad); }
+.btn:active { transform: scale(0.97); }
+.btn:disabled { opacity: 0.5; }
+.btn svg { flex: none; }
 .btn-primary {
-  background: var(--pill-light);
-  color: var(--text-on-light);
+  background: var(--pill-light); color: var(--text-on-light);
   box-shadow: 0 2px 10px -2px rgb(0 0 0 / 0.28);
-  transition:
-    transform var(--dur-press) var(--ease-out),
-    background-color var(--dur-fast) var(--ease-out);
+  transition: transform var(--dur-press) var(--ease-out), background-color var(--dur-fast) var(--ease-out);
 }
-/* Secondary: clean solid matte surface with crisp hairline border (no murky web blur). */
-.btn-glass {
-  background: var(--glass-control);
-  box-shadow: var(--glass-highlight);
-}
-/* Icon-only buttons: clean glyph at rest, crisp circle on hover/press. */
+.btn-glass { background: var(--glass-control); box-shadow: var(--glass-highlight); }
 .btn.btn-icon {
   width: var(--pill-h);
   padding: 0;
   background: transparent;
   box-shadow: none;
-  transition:
-    transform var(--dur-press) var(--ease-out),
-    background-color var(--dur-fast) var(--ease-out);
+  transition: transform var(--dur-press) var(--ease-out), background-color var(--dur-fast) var(--ease-out);
+  & svg { filter: drop-shadow(0 1px 1.5px var(--text-halo)); }
+  &:active { background: rgb(var(--ink) / 0.16); }
 }
-.btn.btn-icon svg {
-  filter: drop-shadow(0 1px 1.5px var(--text-halo));
-}
-.btn.btn-icon:active {
-  background: rgb(var(--ink) / 0.16);
-}
-@media (hover: hover) and (pointer: fine) {
-  .btn-primary:hover {
-    background: var(--pill-light-hover);
-  }
-  .btn-glass:hover {
-    background: var(--glass-control-hover);
-  }
-  .btn.btn-icon:hover {
-    background: var(--fill-3);
-  }
-}
-
-/* Accent: the user's accent colour, for the step that commits a form (sign in, set up a profile). */
-.btn-accent {
-  background: var(--accent);
-  color: var(--accent-fg, #fff);
-}
-/* Outline: a hairline ring, quieter than glass, for the side actions next to a primary (Manage, Cancel). */
+.btn-accent { background: var(--accent); color: var(--accent-fg, #fff); }
 .btn-outline {
   --pill-b: 1px;
   border: 1px solid var(--hairline-strong);
   color: var(--text-2);
 }
-/* Danger: destructive step at default md size (and refined by sm / block / settings scopes). */
 .btn-danger {
   --pill-b: 1px;
   border: 1px solid color-mix(in srgb, var(--danger) 45%, transparent);
-  background: color-mix(in srgb, var(--danger) 10%, transparent);
-  color: var(--danger);
+  background: color-mix(in srgb, var(--danger) 10%, transparent); color: var(--danger);
 }
 @media (hover: hover) and (pointer: fine) {
-  .btn-accent:not(:disabled):hover {
-    background: color-mix(in srgb, var(--accent) 88%, white);
-  }
-  .btn-outline:not(:disabled):hover {
-    color: var(--text);
-    border-color: var(--text-2);
-  }
+  .btn-accent:not(:disabled):hover { background: color-mix(in srgb, var(--accent) 88%, white); }
+  .btn-outline:not(:disabled):hover { color: var(--text); border-color: var(--text-2); }
   .btn-danger:not(:disabled):hover {
     background: color-mix(in srgb, var(--danger) 18%, transparent);
     border-color: color-mix(in srgb, var(--danger) 70%, transparent);
   }
-  .btn-sm.btn-danger:not(:disabled):hover {
-    color: var(--text);
-    border-color: var(--text-2);
-    background: transparent;
-  }
+  .btn-sm.btn-danger:not(:disabled):hover { color: var(--text); border-color: var(--text-2); background: transparent; }
 }
-
-/* Sizes. Doubled selectors so a size beats a variant's padding whatever the order.
-   sm: the profile screens' row of actions (44px, at least 7rem wide). */
 .btn.btn-sm {
   --pill-h: 2.75rem;
   --pill-px: 1.0625rem;
   --pill-icon: 16px;
   min-width: 7rem;
-  font-size: var(--fs-base);
-  letter-spacing: normal;
-  transition:
-    transform var(--dur-press) var(--ease-out),
-    background-color var(--dur-fast) var(--ease-std),
-    color var(--dur-fast) var(--ease-std),
-    border-color var(--dur-fast) var(--ease-std);
-}
-/* While saving, keep full opacity; a genuinely disabled button still dims via .btn:disabled. */
-.btn.btn-sm[aria-busy="true"] {
-  opacity: 1;
-  cursor: progress;
+  font-size: var(--fs-base); letter-spacing: normal;
+  transition: transform var(--dur-press) var(--ease-out), background-color var(--dur-fast) var(--ease-std), color var(--dur-fast) var(--ease-std), border-color var(--dur-fast) var(--ease-std);
+  &[aria-busy="true"] { opacity: 1; cursor: progress; }
 }
 .btn-sm.btn-danger {
   --pill-b: 1px;
@@ -153,64 +75,34 @@
   border: 1px solid rgb(255 107 94 / 0.5);
   color: var(--danger);
 }
-/* block: full width, a soft fill unless accent; the account screens' single column (after Linear's). */
 .btn.btn-block {
   --pill-h: 2.75rem;
   --pill-px: 1rem;
   --pill-b: 0px;
-  display: grid;
-  place-items: center;
+  display: grid; place-items: center;
   width: 100%;
   border: 0;
   background: var(--fill-2);
   box-shadow: inset 0 0 0 1px var(--fill-1);
   color: var(--text);
-  font-size: var(--fs-md);
-  font-weight: 500;
-  letter-spacing: normal;
-  transition:
-    background-color 150ms var(--ease-std),
-    box-shadow 150ms var(--ease-std),
-    transform var(--dur-press) var(--ease-out),
-    opacity 150ms var(--ease-std);
-}
-.btn.btn-block.btn-accent {
-  background: var(--accent);
-  box-shadow: inset 0 1px 0 rgb(255 255 255 / 0.12);
-  color: var(--accent-fg, #fff);
+  font-size: var(--fs-md); font-weight: 500; letter-spacing: normal;
+  transition: background-color 150ms var(--ease-std), box-shadow 150ms var(--ease-std), transform var(--dur-press) var(--ease-out), opacity 150ms var(--ease-std);
+  &.btn-accent { background: var(--accent); box-shadow: inset 0 1px 0 rgb(255 255 255 / 0.12); color: var(--accent-fg, #fff); }
+  &:active {
+    transform: none;
+    &:not(:disabled) { transform: scale(0.98); }
+  }
+  &:focus-visible { outline: none; box-shadow: 0 0 0 2px rgb(var(--ink) / 0.35); }
+  &:disabled { opacity: 0.55; }
+  &.btn-danger { color: var(--danger); }
+  &[aria-busy="true"] { opacity: 1; cursor: progress; }
 }
 @media (hover: hover) and (pointer: fine) {
-  .btn.btn-block:not(:disabled):hover {
-    background: var(--fill-3);
-  }
-  .btn.btn-block.btn-accent:not(:disabled):hover {
-    background: color-mix(in srgb, var(--accent) 88%, white);
-  }
+  .btn-primary:hover { background: var(--pill-light-hover); }
+  .btn-glass:hover { background: var(--glass-control-hover); }
+  .btn.btn-icon:hover, .btn.btn-block:not(:disabled):hover { background: var(--fill-3); }
+  .btn.btn-block.btn-accent:not(:disabled):hover { background: color-mix(in srgb, var(--accent) 88%, white); }
 }
-.btn.btn-block:active {
-  transform: none;
-}
-.btn.btn-block:active:not(:disabled) {
-  transform: scale(0.98);
-}
-.btn.btn-block:focus-visible {
-  outline: none;
-  box-shadow: 0 0 0 2px rgb(var(--ink) / 0.35);
-}
-.btn.btn-block:disabled {
-  opacity: 0.55;
-}
-/* A red label for the step that loses something (sign out with unsynced changes). */
-.btn.btn-block.btn-danger {
-  color: var(--danger);
-}
-.btn.btn-block[aria-busy="true"] {
-  opacity: 1;
-  cursor: progress;
-}
-
 @media (prefers-reduced-motion: reduce) {
-  :root:not([data-reduce-motion="off"]) .btn:active {
-    transform: none;
-  }
+  :root:not([data-reduce-motion="off"]) .btn:active { transform: none; }
 }
