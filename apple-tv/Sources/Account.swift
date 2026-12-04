@@ -1,11 +1,11 @@
 import Foundation
-import Supabase
+import PolarKit
 
-/// The account on this Apple TV: signing in with a code approved on a phone or computer ("Sign in a
-/// TV", #133: supabase/functions/tv-sign-in), who's watching, and what that profile's settings give
-/// the core (its add-ons, TMDB key and language). The session stays in the keychain, where
-/// supabase-swift keeps it; the TV gets one of its own, so signing out here leaves the other device
-/// signed in.
+/// The account on this Apple TV, powered directly by `PolarClient` (`crates/account` + `crates/app`
+/// via `PolarKit`) with zero third-party Swift dependencies.
+///
+/// Handles TV code sign-in ("Sign in a TV"), profile switching, encrypted sync (including optional
+/// passphrase unlock), and signing out. Sessions stay in Keychain via `KeychainSecretStore`.
 @MainActor
 final class Account: ObservableObject {
     enum State: Equatable {
@@ -20,55 +20,50 @@ final class Account: ObservableObject {
         /// Showing `code` until it's approved on another device or `expires`.
         case waiting(code: String, expires: Date)
         /// Signed in, with more than one profile to pick from.
-        case choosing([Profile])
+        case choosing([AccountProfile])
         /// Signed in, or not signing in at all (`profile` nil): Home.
-        case watching(Profile?)
+        case watching(AccountProfile?)
     }
 
     @Published private(set) var state: State = .starting
-    /// A profile's settings the TV can't use, said once Home shows (sealed keys, no add-ons).
+    /// A profile's settings the TV can't use yet (locked passphrase, no add-ons, or offline).
     @Published private(set) var notice: String?
+    /// True when the active profile's synced keys/add-ons are sealed with a passphrase.
+    @Published private(set) var secretsLocked = false
+    @Published private(set) var syncing = false
 
-    private let client: SupabaseClient?
     private let library: Library
     private var waiting: Task<Void, Never>?
 
     /// How often the TV asks whether its code was approved (`TV_POLL_MS` in src/lib/account/tvSignIn.ts).
     private static let poll: Duration = .seconds(3)
-    private static let profileKey = "polar.profile"
     private static let skippedKey = "polar.signInSkipped"
 
     init(library: Library) {
         self.library = library
-        client = Account.makeClient()
     }
 
-    /// The account server this build was made for (Info.plist, from the build settings
-    /// `POLAR_SUPABASE_URL` and `POLAR_SUPABASE_KEY`), or nil when it names none.
-    private static func makeClient() -> SupabaseClient? {
-        let info = Bundle.main.infoDictionary ?? [:]
-        let url = (info["PolaritySupabaseURL"] as? String)?.trimmingCharacters(in: .whitespaces) ?? ""
-        let key = (info["PolaritySupabaseKey"] as? String)?.trimmingCharacters(in: .whitespaces) ?? ""
-        guard !key.isEmpty, let server = URL(string: url), server.scheme == "https" else { return nil }
-        return SupabaseClient(
-            supabaseURL: server,
-            supabaseKey: key,
-            options: SupabaseClientOptions(auth: .init(emitLocalSessionAsInitialSession: true))
-        )
+    private var client: PolarClient? { library.client }
+
+    /// Whether a session is kept on this Apple TV.
+    var signedIn: Bool {
+        client?.accountStatus().signedIn ?? false
     }
 
-    /// Whether a session is kept on this Apple TV (it may still have ended on the server).
-    var signedIn: Bool { client?.auth.currentSession != nil }
-
-    /// At launch: the kept session and profile, else the sign-in screen (unless it was skipped before).
+    /// At launch: the kept session and profile, else the sign-in screen (unless skipped before).
     func start() async {
         guard state == .starting else { return }
         guard let client else {
             state = .unavailable
             return
         }
-        if client.auth.currentSession != nil {
-            await loadProfiles()
+        let status = client.accountStatus()
+        guard status.configured else {
+            state = .unavailable
+            return
+        }
+        if status.signedIn {
+            await loadProfiles(pickSaved: true)
         } else if UserDefaults.standard.bool(forKey: Account.skippedKey) {
             state = .watching(nil)
         } else {
@@ -78,7 +73,7 @@ final class Account: ObservableObject {
 
     /// Asks the server for a code and waits for it to be approved on another device.
     func signIn() {
-        guard client != nil else { return }
+        guard let client, client.accountStatus().configured else { return }
         waiting?.cancel()
         state = .requesting
         waiting = Task { await self.requestAndWait() }
@@ -98,56 +93,67 @@ final class Account: ObservableObject {
 
     /// Who's watching again, from Home.
     func switchProfile() async {
-        UserDefaults.standard.removeObject(forKey: Account.profileKey)
         await loadProfiles(pickSaved: false)
     }
 
-    func choose(_ profile: Profile) async {
-        UserDefaults.standard.set(profile.id, forKey: Account.profileKey)
+    func choose(_ profile: AccountProfile) async {
+        guard let client else { return }
+        do {
+            _ = try await client.accountSelectProfile(profileId: profile.id, importLocal: false)
+        } catch {
+            notice = "This profile couldn't be selected right now. \(Account.describe(error))"
+            state = .watching(profile)
+            return
+        }
         state = .watching(profile)
-        await applySettings(of: profile)
+        await syncAndApply()
     }
 
-    /// Signs this Apple TV out (only this one) and forgets its profile, add-ons and key.
+    /// Manually triggers a full account sync (library, watch progress, settings, add-ons).
+    func syncNow() async {
+        await syncAndApply()
+    }
+
+    /// Unlocks a passphrase-sealed profile directly on Apple TV, then reloads Home.
+    func unlockPassphrase(_ passphrase: String) async throws {
+        guard let client else {
+            throw CoreError.Unsupported(message: "Core is unavailable.")
+        }
+        syncing = true
+        defer { syncing = false }
+        _ = try await client.accountUnlockPassphrase(passphrase: passphrase)
+        updateNotice(from: client.accountStatus())
+        await library.reloadHome()
+    }
+
+    /// Signs this Apple TV out (only this one) and forgets its profile, add-ons and keys.
     func signOut() async {
         waiting?.cancel()
-        try? await client?.auth.signOut(scope: .local)
-        UserDefaults.standard.removeObject(forKey: Account.profileKey)
+        if let client {
+            _ = try? await client.accountSignOut(flushFirst: true)
+        }
         UserDefaults.standard.removeObject(forKey: Account.skippedKey)
         notice = nil
+        secretsLocked = false
         state = .signedOut(problem: nil)
-        await library.useSettings(AccountSettings(addons: [], tmdbKey: nil, language: nil, sealed: false))
+        await library.reloadHome()
     }
 
     // MARK: - Signing in
 
-    private struct StartAnswer: Decodable {
-        let code: String
-        let poll: String
-        let expiresIn: Double
-    }
-
-    private struct ClaimAnswer: Decodable {
-        let state: String
-        let tokenHash: String?
-    }
-
     private func requestAndWait() async {
         guard let client else { return }
-        let started: StartAnswer
+        let started: TvCodeRequest
         do {
             // What the other device asks: "Sign in on Apple TV?". The kind of device, never a name.
-            started = try await client.functions.invoke(
-                "tv-sign-in",
-                options: FunctionInvokeOptions(body: ["action": "start", "device": "Apple TV"])
-            )
+            started = try await client.accountTvStart(deviceLabel: "Apple TV")
         } catch {
             if !Task.isCancelled { state = .signedOut(problem: Account.describe(error)) }
             return
         }
-        // Counted on this clock: the server says how long, not until when.
-        let expires = Date().addingTimeInterval(started.expiresIn)
-        state = .waiting(code: Account.format(started.code), expires: expires)
+
+        let expires = Date(timeIntervalSince1970: Double(started.expiresAtMs) / 1000.0)
+        state = .waiting(code: started.formattedCode, expires: expires)
 
         while !Task.isCancelled {
             try? await Task.sleep(for: Account.poll)
@@ -158,60 +164,49 @@ final class Account: ObservableObject {
                 return
             }
             // A failed ask (offline for a moment) is just tried again.
-            guard let answer: ClaimAnswer = try? await client.functions.invoke(
-                "tv-sign-in",
-                options: FunctionInvokeOptions(body: ["action": "claim", "poll": started.poll])
-            ) else { continue }
+            guard let claim = try? await client.accountTvClaim(poll: started.poll) else { continue }
             if Task.isCancelled { return }
-            switch answer.state {
-            case "pending":
+            switch claim {
+            case .pending:
                 continue
-            case "approved":
-                guard let tokenHash = answer.tokenHash else { break }
-                do {
-                    _ = try await client.auth.verifyOTP(tokenHash: tokenHash, type: .magiclink)
-                    UserDefaults.standard.removeObject(forKey: Account.skippedKey)
-                    await loadProfiles()
-                } catch {
-                    state = .signedOut(problem: Account.describe(error))
-                }
+            case .approved:
+                UserDefaults.standard.removeObject(forKey: Account.skippedKey)
+                await loadProfiles(pickSaved: true)
                 return
-            case "denied":
+            case .denied:
                 state = .signedOut(problem: "The sign-in was declined on the other device.")
                 return
-            default:
-                break
+            case .expired:
+                state = .signedOut(problem: "The code expired. Get a new one to try again.")
+                return
             }
-            state = .signedOut(problem: "The code expired. Get a new one to try again.")
-            return
         }
     }
 
     // MARK: - Profiles and settings
 
-    /// The account's profiles: the kept one, the only one, or Who's watching.
-    private func loadProfiles(pickSaved: Bool = true) async {
+    /// The account's profiles: the active one, the only one, or Who's watching.
+    private func loadProfiles(pickSaved: Bool) async {
         guard let client else { return }
-        let profiles: [Profile]
+        let profiles: [AccountProfile]
         do {
-            profiles = try await client.from("profiles")
-                .select("id, name, avatar")
-                .order("position")
-                .order("created_at")
-                .execute()
-                .value
+            profiles = try await client.accountRefreshProfiles()
         } catch {
-            if client.auth.currentSession == nil {
+            let status = client.accountStatus()
+            if !status.signedIn {
                 state = .signedOut(problem: "Your sign-in on this Apple TV has ended. Sign in again.")
             } else {
-                // Offline at launch: Home works without the account, which is tried again next time.
-                state = .watching(nil)
-                notice = "Your account couldn't be reached, so your add-ons aren't here this time. \(Account.describe(error))"
+                // Offline at launch: Home works with cached data, synced again next time.
+                let cached = status.activeProfileId.flatMap { id in status.profiles.first { $0.id == id } }
+                state = .watching(cached)
+                notice = "Your account couldn't be reached right now. \(Account.describe(error))"
+                await library.reloadHome()
             }
             return
         }
-        let saved = UserDefaults.standard.string(forKey: Account.profileKey)
-        if pickSaved, let kept = profiles.first(where: { $0.id == saved }) {
+
+        let activeId = client.accountStatus().activeProfileId
+        if pickSaved, let kept = profiles.first(where: { $0.id == activeId }) {
             await choose(kept)
         } else if profiles.count == 1 {
             await choose(profiles[0])
@@ -223,69 +218,44 @@ final class Account: ObservableObject {
         }
     }
 
-    /// The profile's add-ons, TMDB key and language, read by the core from its settings document.
-    private func applySettings(of profile: Profile) async {
+    private func syncAndApply() async {
         guard let client else { return }
-        let settings: AccountSettings
+        syncing = true
+        defer { syncing = false }
         do {
-            let answer = try await client.from("profile_settings")
-                .select("data")
-                .eq("profile_id", value: profile.id)
-                .limit(1)
-                .execute()
-            settings = accountSettings(answer: String(decoding: answer.data, as: UTF8.self))
+            _ = try await client.accountSyncNow()
+            updateNotice(from: client.accountStatus())
         } catch {
-            notice = "This profile's settings couldn't be read, so its add-ons aren't here this time. \(Account.describe(error))"
-            return
+            notice = "This profile's settings couldn't be synced right now. \(Account.describe(error))"
         }
-        if settings.sealed {
-            notice = "This profile's add-ons and keys are sealed with a passphrase, which the Apple TV can't open yet. Home shows the standard rows until then."
-        } else if settings.addons.isEmpty {
+        await library.reloadHome()
+    }
+
+    private func updateNotice(from status: AccountStatusInfo) {
+        let locked = status.secretsMode == .locked || status.hasUnopenedSecrets
+        secretsLocked = locked
+        if locked {
+            notice = "This profile's add-ons and keys are sealed with a passphrase. Unlock it in Account to sync them here."
+        } else if let problem = status.settingsProblem, !problem.isEmpty {
+            notice = problem
+        } else if (client?.addons().isEmpty ?? true) {
             notice = "This profile has no add-ons, so there are no sources to play. Add-ons are added on another device, in Settings → Add-ons."
         } else {
             notice = nil
         }
-        await library.useSettings(settings)
     }
 
     // MARK: - Words
 
-    /// "ABCD-EFGH", as the other device's field formats it.
-    static func format(_ code: String) -> String {
-        code.count > 4 ? "\(code.prefix(4))-\(code.dropFirst(4))" : code
-    }
-
-    /// What a failed call means for the user (as `tvSignInError` in src/lib/account/supabase.ts).
+    /// What a failed call means for the user.
     static func describe(_ error: Error) -> String {
-        if let error = error as? FunctionsError {
-            switch error {
-            case .relayError:
-                return "Can't reach the server. Check the Apple TV's network connection."
-            case let .httpError(code, data):
-                let answer = try? JSONDecoder().decode([String: String].self, from: data)
-                switch answer?["error"] ?? "" {
-                case "rate_limited": return "Too many attempts. Try again in a few minutes."
-                case "invalid_code": return "That code is wrong or has expired."
-                // No answer of the function's own: it isn't deployed on this server.
-                case "" where code == 404: return "Signing in with a code isn't set up on this account server yet."
-                default: return "Something went wrong. Try again."
-                }
-            }
+        let raw = error.localizedDescription.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !raw.isEmpty {
+            return raw
         }
         if error is URLError {
             return "Can't reach the server. Check the Apple TV's network connection."
         }
-        if error is AuthError {
-            return "The sign-in didn't go through. Get a new code to try again."
-        }
         return "Something went wrong. Try again."
     }
-}
-
-/// One of the account's profiles (the `profiles` table).
-struct Profile: Decodable, Hashable, Identifiable {
-    let id: String
-    let name: String
-    /// The other apps' avatar id (src/lib/account/avatars.ts); the TV shows the name's first letter for now.
-    let avatar: String?
 }

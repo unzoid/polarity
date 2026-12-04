@@ -1,32 +1,29 @@
-//! The sign-in session, API keys and add-on links in the system's keychain: Keychain on macOS
-//! and iOS, Credential Manager on Windows, the Secret Service on Linux, values sealed with an
-//! Android Keystore key on Android (`PolarKeys.kt`). The web view's auth client stores its
-//! session through these commands (src/lib/platform/keychain.ts); where there is no keychain, or
-//! it refuses, the commands fail and the web view keeps the session itself, as before; settings
-//! sync keeps its copy of the keys the same way (`polar.sync.<profile>`). Keys and links are
-//! taken out of polarity.json by the saver ([`open_vault`], [`take_secrets`], laid out by
-//! `polar_library::vault`); the web view can't read them here.
+//! The sign-in session, API keys and add-on links in the system's keychain: Keychain on macOS,
+//! Credential Manager on Windows, the Secret Service on Linux, and values sealed with an Android
+//! Keystore key on Android (`PolarKeys.kt`). The web view's auth client stores its session through
+//! these commands (src/lib/platform/keychain.ts); where there is no keychain, or it refuses, the
+//! commands fail and the web view keeps the session itself, as before; settings sync keeps its copy
+//! of the keys the same way (`polar.sync.<profile>`). Keys and links are managed through
+//! [`polar_app::AppCore`]'s vault ([`secret_store`]); the web view can't read them here.
 //!
 //! How a value is split to fit is `polar_library::keychain`; this file only talks to the
-//! `keyring` crate on desktops, to `src/ios/keys.m` on iOS and to `PolarKeys` over JNI on Android.
+//! `keyring` crate on desktops and to `PolarKeys` over JNI on Android.
 
-#[cfg(not(any(target_os = "android", target_os = "ios")))]
+#[cfg(not(target_os = "android"))]
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 
-#[cfg(not(any(target_os = "android", target_os = "ios")))]
-use polar_library::keychain::SecretStore;
-use polar_library::keychain::{Chunked, StoreError};
-use polar_library::vault::{self, Place, Secrets};
+use polar_app::platform::ArcSecretStore;
+use polar_library::keychain::{Chunked, SecretStore, StoreError};
+use polar_library::vault::Place;
 use tauri::State;
 
 use crate::commands::{CmdError, Result};
-use crate::locks::Locked;
 use crate::AppState;
 
-/// The service every entry is filed under: the app id, so it stays when the name changes
-/// (`src/ios/keys.m` files its entries under the same one), and a dev build's are its own.
-#[cfg(not(any(target_os = "android", target_os = "ios")))]
+/// The service every entry is filed under: the app id, so it stays when the name changes,
+/// and a dev build's are its own.
+#[cfg(not(target_os = "android"))]
 const SERVICE: &str = crate::dev_channel::IDENTIFIER;
 
 /// What the web view may keep here: the auth client's own keys, settings sync's copy of the
@@ -56,7 +53,7 @@ pub struct System;
 
 /// Once the OS keychain is known to be unavailable or denied for this process run, stop asking it
 /// so concurrent or follow-up reads never queue up a loop of system password modals.
-#[cfg(not(any(target_os = "android", target_os = "ios")))]
+#[cfg(not(target_os = "android"))]
 static UNAVAILABLE: AtomicBool = AtomicBool::new(false);
 
 /// Ad-hoc signed macOS builds change CDHash on every install/update, causing macOS's legacy login
@@ -78,7 +75,7 @@ fn macos_keychain_allowed() -> bool {
     })
 }
 
-#[cfg(not(any(target_os = "android", target_os = "ios")))]
+#[cfg(not(target_os = "android"))]
 impl System {
     fn check_available() -> std::result::Result<(), StoreError> {
         if UNAVAILABLE.load(Ordering::Relaxed) {
@@ -98,7 +95,7 @@ impl System {
     }
 }
 
-#[cfg(not(any(target_os = "android", target_os = "ios")))]
+#[cfg(not(target_os = "android"))]
 fn to_store_error(e: keyring::Error) -> StoreError {
     use keyring::Error;
     let err = match e {
@@ -115,7 +112,7 @@ fn to_store_error(e: keyring::Error) -> StoreError {
     err
 }
 
-#[cfg(not(any(target_os = "android", target_os = "ios")))]
+#[cfg(not(target_os = "android"))]
 impl SecretStore for System {
     fn get(&self, name: &str) -> std::result::Result<Option<Vec<u8>>, StoreError> {
         match Self::entry(name)?.get_secret() {
@@ -135,81 +132,20 @@ impl SecretStore for System {
     }
 }
 
-#[cfg(target_os = "ios")]
-mod ios {
-    use std::ffi::{c_char, c_int, CString};
-
-    use polar_library::keychain::{SecretStore, StoreError};
-
-    extern "C" {
-        fn polar_keys_get(name: *const c_char, out: *mut *mut u8, len: *mut usize) -> c_int;
-        fn polar_keys_free(bytes: *mut u8);
-        fn polar_keys_set(name: *const c_char, value: *const u8, len: usize) -> c_int;
-        fn polar_keys_delete(name: *const c_char) -> c_int;
-    }
-
-    /// errSecItemNotFound, Security/SecBase.h.
-    const NOT_FOUND: c_int = -25300;
-    /// errSecInteractionNotAllowed: asked before the first unlock since the phone started.
-    const LOCKED: c_int = -25308;
-
-    fn c_name(name: &str) -> Result<CString, StoreError> {
-        CString::new(name).map_err(|_| StoreError::Failed("not a key name".into()))
-    }
-
-    fn failed(status: c_int) -> StoreError {
-        if status == LOCKED {
-            StoreError::Failed("the keychain is locked until the phone is unlocked".into())
-        } else {
-            StoreError::Failed(format!("the keychain answered {status}"))
-        }
-    }
-
-    impl SecretStore for super::System {
-        fn get(&self, name: &str) -> Result<Option<Vec<u8>>, StoreError> {
-            let name = c_name(name)?;
-            let (mut out, mut len) = (std::ptr::null_mut(), 0usize);
-            // SAFETY: keys.m fills `out`/`len` only when it returns 0, with a malloc'd buffer
-            // of `len` bytes that polar_keys_free releases.
-            let status = unsafe { polar_keys_get(name.as_ptr(), &mut out, &mut len) };
-            match status {
-                0 => {
-                    let bytes = unsafe { std::slice::from_raw_parts(out, len) }.to_vec();
-                    unsafe { polar_keys_free(out) };
-                    Ok(Some(bytes))
-                }
-                NOT_FOUND => Ok(None),
-                other => Err(failed(other)),
-            }
-        }
-        fn set(&self, name: &str, value: &[u8]) -> Result<(), StoreError> {
-            let name = c_name(name)?;
-            // SAFETY: keys.m copies the bytes before returning.
-            match unsafe { polar_keys_set(name.as_ptr(), value.as_ptr(), value.len()) } {
-                0 => Ok(()),
-                other => Err(failed(other)),
-            }
-        }
-        fn delete(&self, name: &str) -> Result<(), StoreError> {
-            let name = c_name(name)?;
-            match unsafe { polar_keys_delete(name.as_ptr()) } {
-                0 => Ok(()),
-                other => Err(failed(other)),
-            }
-        }
-    }
-}
-
 #[cfg(target_os = "android")]
 mod android {
-    use jni::objects::{JByteArray, JClass, JObject, JValue};
+    use std::sync::OnceLock;
+
+    use jni::objects::{GlobalRef, JByteArray, JClass, JObject, JValue};
     use jni::JNIEnv;
     use polar_library::keychain::{SecretStore, StoreError};
 
+    static POLAR_KEYS_CLASS: OnceLock<Option<GlobalRef>> = OnceLock::new();
+
     /// Calls `PolarKeys.<method>(context, name, …)` (PolarKeys.kt) on this thread, attached to
-    /// the app's VM for the call. The class comes from the app's class loader: a thread Rust
-    /// started can't find it by name. An exception reads as a failure, with no detail: it may
-    /// name the value's file.
+    /// the app's VM for the call. The class comes from the app's class loader (cached in a
+    /// `GlobalRef` once loaded): a thread Rust started can't find it by name. An exception reads
+    /// as a failure, with no detail: it may name the value's file.
     fn call<T>(
         f: impl for<'l> FnOnce(&mut JNIEnv<'l>, &JClass<'l>, &JObject<'l>) -> jni::errors::Result<T>,
     ) -> Result<T, StoreError> {
@@ -220,18 +156,31 @@ mod android {
         let mut env = vm.attach_current_thread().map_err(|e| StoreError::Unavailable(e.to_string()))?;
         let found = env.with_local_frame(16, |env| -> jni::errors::Result<std::result::Result<T, bool>> {
             let context = unsafe { JObject::from_raw(ctx.context().cast()) };
-            let loader = env.call_method(&context, "getClassLoader", "()Ljava/lang/ClassLoader;", &[])?.l()?;
-            let class_name = env.new_string("app.getpolar.desktop.PolarKeys")?;
-            let class = match env.call_method(
-                &loader,
-                "loadClass",
-                "(Ljava/lang/String;)Ljava/lang/Class;",
-                &[JValue::Object(&class_name)],
-            ) {
-                Ok(c) => JClass::from(c.l()?),
-                Err(jni::errors::Error::JavaException) => return Ok(Err(false)),
-                Err(e) => return Err(e),
+            let class_ref = if let Some(cached) = POLAR_KEYS_CLASS.get() {
+                cached.as_ref()
+            } else {
+                let loader = env.call_method(&context, "getClassLoader", "()Ljava/lang/ClassLoader;", &[])?.l()?;
+                let class_name = env.new_string("app.getpolar.desktop.PolarKeys")?;
+                let loaded = match env.call_method(
+                    &loader,
+                    "loadClass",
+                    "(Ljava/lang/String;)Ljava/lang/Class;",
+                    &[JValue::Object(&class_name)],
+                ) {
+                    Ok(c) => Some(env.new_global_ref(c.l()?)?),
+                    Err(jni::errors::Error::JavaException) => {
+                        let _ = env.exception_clear();
+                        None
+                    }
+                    Err(e) => return Err(e),
+                };
+                let _ = POLAR_KEYS_CLASS.set(loaded);
+                POLAR_KEYS_CLASS.get().and_then(|c| c.as_ref())
             };
+            let Some(class_ref) = class_ref else {
+                return Ok(Err(false));
+            };
+            let class = JClass::from(env.new_local_ref(class_ref.as_obj())?);
             match f(env, &class, &context) {
                 Ok(v) => Ok(Ok(v)),
                 Err(jni::errors::Error::JavaException) => Ok(Err(true)),
@@ -284,38 +233,36 @@ mod android {
     }
 }
 
-/// The keychain side of `polarity.json` for this run.
-pub type Vault = vault::Vault<System>;
+/// Serialized [`SecretStore`] adapter injected into [`polar_app::AppCore`] so `AppCore`'s vault
+/// and Tauri's `keychain_*` commands share [`LOCK`] and never interleave OS keychain operations.
+struct TauriSecretStore;
 
-/// Reads the keychain's secrets when `data`'s file says they are there; returns them to fill in.
-/// Blocks: called once at start-up, before anything needs a key.
-pub fn open_vault(data: &crate::store::Data) -> (Vault, Secrets) {
-    let file = serde_json::to_value(data).unwrap_or_default();
-    let _one = LOCK.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-    let (vault, fill) = Vault::open_with_public(Chunked::new(System, MAX_ENTRY), &file, crate::BUNDLED_ADDONS);
-    match vault.place() {
-        Place::Unreadable => {
-            tracing::warn!("the keychain couldn't be read: keys and add-on links kept there aren't loaded")
-        }
-        Place::Keychain => tracing::info!("keys and add-on links read from the keychain"),
-        Place::File => {}
+impl SecretStore for TauriSecretStore {
+    fn get(&self, name: &str) -> std::result::Result<Option<Vec<u8>>, StoreError> {
+        let _one = LOCK.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        System.get(name)
     }
-    (vault, fill)
+
+    fn set(&self, name: &str, value: &[u8]) -> std::result::Result<(), StoreError> {
+        let _one = LOCK.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        System.set(name, value)
+    }
+
+    fn delete(&self, name: &str) -> std::result::Result<(), StoreError> {
+        let _one = LOCK.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        System.delete(name)
+    }
 }
 
-/// Moves `file`'s secrets into the keychain before the saver writes it (on the saver's thread).
-pub fn take_secrets(vault: &Mutex<Vault>, file: &mut serde_json::Value) {
-    let _one = LOCK.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-    if let Err(e) = vault.locked().take(file) {
-        // Says which kind of failure, never a value.
-        tracing::warn!("keys and add-on links stay in polarity.json: {e}");
-    }
+/// Returns the platform keychain store for [`polar_app::AppCore`].
+pub fn secret_store() -> ArcSecretStore {
+    ArcSecretStore::new(Arc::new(TauriSecretStore))
 }
 
 /// Where this device keeps its keys and add-on links: `keychain`, `file` or `unreadable`.
 #[tauri::command]
 pub fn secrets_place(state: State<'_, AppState>) -> Place {
-    state.vault.locked().place()
+    state.core().secrets_place()
 }
 
 /// Runs `f` on the keychain off the async runtime: a keychain call can wait on a prompt or D-Bus.

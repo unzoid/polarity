@@ -7,11 +7,10 @@ import { ErrorBoundary } from "./components/ui/ErrorBoundary";
 import { api } from "./lib/api";
 import { keys, queryClient } from "./lib/net";
 import { AccountProvider, startAccountBackend } from "./lib/account";
-import { installKeepFieldInView, mirrorFormFactor } from "./lib/ui";
+import { installKeepFieldInView, mirrorFormFactor, whenIdle } from "./lib/ui";
 import { inShell, os } from "./lib/platform";
 
-// Inter with weight + optical-size axes (Settings → Appearance → Font; files load when chosen).
-import "@fontsource-variable/inter/opsz.css";
+// Critical first-paint stylesheets only; off-boot modal/overlay/font stylesheets load lazily in App.tsx.
 import "./styles/tokens.css";
 import "./styles/base.css";
 import "./styles/ui/button.css";
@@ -20,32 +19,19 @@ import "./styles/ui/switch.css";
 import "./styles/ui/search-field.css";
 import "./styles/ui/text-field.css";
 import "./styles/ui/empty-state.css";
-import "./styles/ui/empty-scene.css";
 import "./styles/ui/skeleton.css";
 import "./styles/ui/toast.css";
-import "./styles/ui/menu.css";
-import "./styles/ui/tooltip.css";
 import "./styles/ui/layer.css";
-import "./styles/title/poster-grid.css";
-import "./styles/title/playlist-checklist.css";
-import "./styles/title/more-text.css";
 import "./styles/shell.css";
 import "./styles/cards.css";
-import "./styles/sheet.css";
-import "./styles/party.css";
-import "./styles/friends.css";
-import "./styles/open-files.css";
-import "./styles/import-playlist.css";
-import "./styles/pin.css";
-import "./styles/updates.css";
-import { installGamepad } from "./tv/gamepad";
 
 // Windows has no flag emoji: 🇬🇧 shows as the letters "GB". Where flags don't draw (checked on a
 // canvas, so macOS, Linux and Android keep their own), a flags-only font is added, bundled with the
 // app; its @font-face covers only the flag characters, so every other glyph keeps the app's font.
 // Twemoji's flags, CC-BY 4.0; the polyfill MIT (docs/licensing.md).
-// Loaded lazily only on Windows so macOS, Linux, iOS and Android never download or parse the polyfill.
-if (os === "windows") {
+// Deferred until after first paint and loaded only on Windows so cold start never stalls on it.
+function installWindowsFlagFont() {
+  if (os !== "windows") return;
   const FLAG_FONT = "Twemoji Country Flags";
   const key = "polar.flagFont";
   const ua = navigator.userAgent;
@@ -100,7 +86,6 @@ if (!inShell) {
     </div>,
   );
 } else {
-  installGamepad();
   // Start fetching the active UI shell chunk right away in parallel with boot init so there is no waterfall,
   // without holding back root.render() (so theme application, account state and launch effects start immediately).
   void preloadActiveShell();
@@ -119,4 +104,11 @@ if (!inShell) {
       </ErrorBoundary>
     </StrictMode>,
   );
+  // Defer non-critical boot listeners/fonts off the first-paint critical path.
+  whenIdle(() => {
+    installWindowsFlagFont();
+    void import("./tv/gamepad")
+      .then((m) => m.installGamepad())
+      .catch(() => {});
+  }, 500);
 }

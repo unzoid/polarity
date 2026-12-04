@@ -2,7 +2,6 @@
 //! 403 without the web client's name. Here: one title's fields by IMDb id.
 //! "Not known" is `None`, never an error.
 
-use std::sync::OnceLock;
 use std::time::Duration;
 
 use serde::de::DeserializeOwned;
@@ -10,6 +9,7 @@ use serde::Deserialize;
 use serde_json::json;
 
 const API: &str = "https://api.graphql.imdb.com/";
+const USER_AGENT: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64)";
 
 #[derive(Deserialize)]
 struct Resp<T> {
@@ -35,10 +35,12 @@ pub async fn title_with<T: DeserializeOwned>(
     if !valid {
         return None;
     }
-    let http = client()?;
+    let http = polar_addon::shared_http_client();
     vars.insert("id".into(), json!(imdb_id));
     let answer = async {
         http.post(API)
+            .timeout(Duration::from_secs(10))
+            .header(reqwest::header::USER_AGENT, USER_AGENT)
             .header("x-imdb-client-name", "imdb-web-next-localized")
             .json(&json!({ "query": query, "variables": vars }))
             .send()
@@ -50,18 +52,4 @@ pub async fn title_with<T: DeserializeOwned>(
     // Which title isn't logged: that would say what someone looked at.
     let resp = answer.await.map_err(|e| tracing::warn!("IMDb lookup failed: {}", e.without_url())).ok()?;
     resp.data?.title
-}
-
-/// One client for every lookup (connection reuse); `None` if TLS couldn't start.
-fn client() -> Option<&'static reqwest::Client> {
-    static HTTP: OnceLock<Option<reqwest::Client>> = OnceLock::new();
-    HTTP.get_or_init(|| {
-        reqwest::Client::builder()
-            .connect_timeout(Duration::from_secs(5))
-            .timeout(Duration::from_secs(10))
-            .user_agent("Mozilla/5.0 (Windows NT 10.0; Win64; x64)")
-            .build()
-            .ok()
-    })
-    .as_ref()
 }

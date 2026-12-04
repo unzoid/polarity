@@ -1,0 +1,590 @@
+//! Tail-latency resilience & bounded progressive fan-out for remote Stremio addons.
+//!
+//! Provides:
+//! * [`AddonHealth`] — per-origin EWMA latency + variance tracker, adaptive per-addon timeouts,
+//!   3-state circuit breaker (`Closed` → `Open` → `HalfOpen`) with exponential cooldown, and a
+//!   token-bucket rate limiter for tail-latency hedging.
+//! * [`execute_hedged`] — races a single hedged duplicate when a healthy addon exceeds its
+//!   adaptive tail threshold, cancelling the slower leg immediately.
+//! * [`fan_out_streams`] & [`fan_out_subtitles`] — concurrency-capped (`Semaphore`), progressive
+//!   (`FuturesUnordered`) fan-out backed by [`StreamAccumulator`] so callers never block on the
+//!   slowest addon or pay `O(K² · N)` deep clones on partial updates.
+
+use std::collections::HashMap;
+use std::future::Future;
+use std::pin::pin;
+use std::sync::{Arc, Mutex, PoisonError};
+use std::time::{Duration, Instant};
+
+use futures::future::{select, Either};
+use futures::stream::{FuturesUnordered, StreamExt};
+use tokio::sync::Semaphore;
+
+use crate::client::{AddonClient, AddonError};
+use crate::episode::WantedEpisode;
+use crate::rank::{Asked, RankedStream, StreamAccumulator, StreamFilter};
+use crate::types::{Subtitle, VideoFile};
+
+/// Configuration for [`AddonHealth`] circuit breaking, adaptive timeouts, and hedging.
+#[derive(Debug, Clone)]
+pub struct HealthConfig {
+    /// Consecutive transient failures (timeouts, connect errors, 5xx) before opening the circuit.
+    pub failure_threshold: u32,
+    /// Initial open-circuit cooldown before allowing a half-open probe.
+    pub base_cooldown: Duration,
+    /// Maximum exponential backoff cooldown.
+    pub max_cooldown: Duration,
+    /// Lower clamp for adaptive timeouts once EWMA is warm.
+    pub min_adaptive_timeout: Duration,
+    /// Default timeout for cold hosts (fewer than 3 latency samples).
+    pub default_timeout: Duration,
+    /// Tight timeout applied to half-open recovery probes.
+    pub half_open_timeout: Duration,
+    /// Lower/upper bounds for firing a hedged duplicate on a healthy slow tail.
+    pub min_hedge_delay: Duration,
+    pub max_hedge_delay: Duration,
+    /// Maximum stored hedge tokens per host (each success refills 0.1 tokens → ≤10% hedge rate).
+    pub max_hedge_tokens: f64,
+}
+
+impl Default for HealthConfig {
+    fn default() -> Self {
+        Self {
+            failure_threshold: 3,
+            base_cooldown: Duration::from_secs(15),
+            max_cooldown: Duration::from_secs(120),
+            min_adaptive_timeout: Duration::from_millis(2_500),
+            default_timeout: Duration::from_secs(8),
+            half_open_timeout: Duration::from_secs(3),
+            min_hedge_delay: Duration::from_millis(800),
+            max_hedge_delay: Duration::from_secs(3),
+            max_hedge_tokens: 3.0,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CircuitStateKind {
+    Closed,
+    Open,
+    HalfOpen,
+}
+
+#[derive(Debug, Clone)]
+enum CircuitState {
+    Closed,
+    Open { until: Instant, cooldown: Duration },
+    HalfOpen { probe_in_flight: bool, cooldown: Duration },
+}
+
+#[derive(Debug, Clone)]
+struct HostHealth {
+    ewma_ms: f64,
+    ewma_var_ms: f64,
+    samples: u32,
+    consecutive_failures: u32,
+    circuit: CircuitState,
+    hedge_tokens: f64,
+}
+
+impl Default for HostHealth {
+    fn default() -> Self {
+        Self {
+            ewma_ms: 0.0,
+            ewma_var_ms: 0.0,
+            samples: 0,
+            consecutive_failures: 0,
+            circuit: CircuitState::Closed,
+            hedge_tokens: 0.5,
+        }
+    }
+}
+
+/// Snapshot of timing parameters granted by [`AddonHealth::before_request`].
+#[derive(Debug, Clone, Copy)]
+pub struct RequestBudget {
+    pub timeout: Duration,
+    pub hedge_after: Option<Duration>,
+    pub half_open_probe: bool,
+}
+
+/// Per-origin health tracker: EWMA latency, adaptive timeouts, 3-state circuit breaker, and
+/// rate-limited hedge budget. Keys are normalized origins (scheme + host + port) so tokens in
+/// addon URL paths are never stored.
+pub struct AddonHealth {
+    cfg: HealthConfig,
+    hosts: Mutex<HashMap<String, HostHealth>>,
+}
+
+impl Default for AddonHealth {
+    fn default() -> Self {
+        Self::new(HealthConfig::default())
+    }
+}
+
+impl AddonHealth {
+    pub fn new(cfg: HealthConfig) -> Self {
+        Self { cfg, hosts: Mutex::new(HashMap::new()) }
+    }
+
+    /// Normalizes a URL into its origin key (`https://host:port`) without paths/queries/tokens.
+    pub fn origin_key(url: &str) -> String {
+        if let Ok(parsed) = reqwest::Url::parse(url) {
+            let scheme = parsed.scheme();
+            let host = parsed.host_str().unwrap_or("unknown");
+            match parsed.port() {
+                Some(p) => format!("{scheme}://{host}:{p}"),
+                None => format!("{scheme}://{host}"),
+            }
+        } else {
+            "unknown".into()
+        }
+    }
+
+    /// Checks whether a request to `origin` is permitted, returning its adaptive timeout and
+    /// optional hedge delay, or `None` if the circuit is currently open (0 ms fail-fast).
+    pub fn before_request(&self, origin: &str, max_budget: Duration) -> Option<RequestBudget> {
+        let now = Instant::now();
+        let mut hosts = self.hosts.lock().unwrap_or_else(PoisonError::into_inner);
+        let h = hosts.entry(origin.to_owned()).or_default();
+
+        match &mut h.circuit {
+            CircuitState::Closed => {
+                let timeout = self.compute_timeout(h, max_budget);
+                let hedge_after = self.compute_hedge_delay(h, timeout);
+                Some(RequestBudget { timeout, hedge_after, half_open_probe: false })
+            }
+            CircuitState::Open { until, cooldown } => {
+                if now < *until {
+                    return None;
+                }
+                let cd = *cooldown;
+                h.circuit = CircuitState::HalfOpen { probe_in_flight: true, cooldown: cd };
+                Some(RequestBudget {
+                    timeout: self.cfg.half_open_timeout.min(max_budget),
+                    hedge_after: None,
+                    half_open_probe: true,
+                })
+            }
+            CircuitState::HalfOpen { probe_in_flight, .. } => {
+                if *probe_in_flight {
+                    return None;
+                }
+                *probe_in_flight = true;
+                Some(RequestBudget {
+                    timeout: self.cfg.half_open_timeout.min(max_budget),
+                    hedge_after: None,
+                    half_open_probe: true,
+                })
+            }
+        }
+    }
+
+    /// Records a successful response and its RTT, closing any half-open circuit and updating EWMA.
+    pub fn record_success(&self, origin: &str, elapsed: Duration) {
+        let ms = elapsed.as_secs_f64() * 1000.0;
+        let mut hosts = self.hosts.lock().unwrap_or_else(PoisonError::into_inner);
+        let h = hosts.entry(origin.to_owned()).or_default();
+        if h.samples == 0 {
+            h.ewma_ms = ms;
+            h.ewma_var_ms = (ms * 0.25).powi(2);
+        } else {
+            const ALPHA: f64 = 0.25;
+            let diff = ms - h.ewma_ms;
+            h.ewma_ms += ALPHA * diff;
+            h.ewma_var_ms = (1.0 - ALPHA) * (h.ewma_var_ms + ALPHA * diff * diff);
+        }
+        h.samples = h.samples.saturating_add(1);
+        h.consecutive_failures = 0;
+        h.circuit = CircuitState::Closed;
+        h.hedge_tokens = (h.hedge_tokens + 0.1).min(self.cfg.max_hedge_tokens);
+    }
+
+    /// Records a transient failure (timeout, connect error, 5xx). Non-transient errors (e.g. 404,
+    /// JSON decode error) should pass `transient = false` so they don't trip the circuit breaker.
+    pub fn record_failure(&self, origin: &str, transient: bool) {
+        let now = Instant::now();
+        let mut hosts = self.hosts.lock().unwrap_or_else(PoisonError::into_inner);
+        let h = hosts.entry(origin.to_owned()).or_default();
+
+        if !transient {
+            if let CircuitState::HalfOpen { probe_in_flight, .. } = &mut h.circuit {
+                *probe_in_flight = false;
+            }
+            return;
+        }
+
+        h.consecutive_failures = h.consecutive_failures.saturating_add(1);
+        match &h.circuit {
+            CircuitState::HalfOpen { cooldown, .. } => {
+                let next_cd = (*cooldown * 2).min(self.cfg.max_cooldown);
+                h.circuit = CircuitState::Open { until: now + next_cd, cooldown: next_cd };
+            }
+            CircuitState::Closed if h.consecutive_failures >= self.cfg.failure_threshold => {
+                let cd = self.cfg.base_cooldown;
+                h.circuit = CircuitState::Open { until: now + cd, cooldown: cd };
+            }
+            _ => {}
+        }
+    }
+
+    /// Releases a `HalfOpen` probe slot if the probing task was cancelled before recording a
+    /// success or failure, preventing permanent circuit lockout.
+    pub fn release_half_open_probe(&self, origin: &str) {
+        let mut hosts = self.hosts.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(h) = hosts.get_mut(origin) {
+            if let CircuitState::HalfOpen { probe_in_flight, .. } = &mut h.circuit {
+                *probe_in_flight = false;
+            }
+        }
+    }
+
+    /// Consumes one hedge token if this host has enough healthy history and budget (≤10% extra load).
+    pub fn try_acquire_hedge_token(&self, origin: &str) -> bool {
+        let mut hosts = self.hosts.lock().unwrap_or_else(PoisonError::into_inner);
+        let Some(h) = hosts.get_mut(origin) else { return false };
+        if !matches!(h.circuit, CircuitState::Closed) || h.samples < 5 || h.hedge_tokens < 1.0 {
+            return false;
+        }
+        h.hedge_tokens -= 1.0;
+        true
+    }
+
+    pub fn circuit_state(&self, origin: &str) -> CircuitStateKind {
+        let hosts = self.hosts.lock().unwrap_or_else(PoisonError::into_inner);
+        match hosts.get(origin).map(|h| &h.circuit) {
+            Some(CircuitState::Open { until, .. }) if Instant::now() < *until => CircuitStateKind::Open,
+            Some(CircuitState::Open { .. }) | Some(CircuitState::HalfOpen { .. }) => CircuitStateKind::HalfOpen,
+            _ => CircuitStateKind::Closed,
+        }
+    }
+
+    fn compute_timeout(&self, h: &HostHealth, max_budget: Duration) -> Duration {
+        let ceiling = max_budget.min(self.cfg.default_timeout.max(max_budget));
+        if h.samples < 3 {
+            return ceiling;
+        }
+        let std_ms = h.ewma_var_ms.max(0.0).sqrt();
+        let target_ms = (h.ewma_ms * 3.0).max(h.ewma_ms + 4.0 * std_ms);
+        let adaptive = Duration::from_secs_f64((target_ms / 1000.0).max(0.0));
+        adaptive.clamp(self.cfg.min_adaptive_timeout.min(ceiling), ceiling)
+    }
+
+    fn compute_hedge_delay(&self, h: &HostHealth, timeout: Duration) -> Option<Duration> {
+        if h.samples < 5 || h.ewma_ms <= 0.0 || h.hedge_tokens < 1.0 {
+            return None;
+        }
+        let raw = Duration::from_secs_f64((h.ewma_ms * 2.5) / 1000.0);
+        let delay = raw.clamp(self.cfg.min_hedge_delay, self.cfg.max_hedge_delay);
+        (delay < timeout).then_some(delay)
+    }
+}
+
+/// Runs an idempotent request with a hard `timeout` and optional tail-latency hedging.
+///
+/// If the primary attempt has not finished by `hedge_after` and `allow_hedge()` returns `true`,
+/// a second attempt is raced concurrently via `futures::future::select` (executor-agnostic, no
+/// `tokio::spawn` needed). The first `Ok` wins immediately and cancels the other attempt.
+pub async fn execute_hedged<T, E, F, Fut>(
+    timeout: Duration,
+    hedge_after: Option<Duration>,
+    allow_hedge: impl FnOnce() -> bool,
+    mut make_req: F,
+    timeout_err: impl Fn() -> E,
+) -> Result<T, E>
+where
+    F: FnMut() -> Fut,
+    Fut: Future<Output = Result<T, E>>,
+{
+    let work = async {
+        let mut primary = pin!(make_req());
+        let Some(delay) = hedge_after else {
+            return primary.await;
+        };
+        let timer = pin!(tokio::time::sleep(delay));
+        match select(primary.as_mut(), timer).await {
+            Either::Left((res, _)) => res,
+            Either::Right(((), _)) => {
+                if !allow_hedge() {
+                    return primary.await;
+                }
+                let mut secondary = pin!(make_req());
+                match select(primary.as_mut(), secondary.as_mut()).await {
+                    Either::Left((Ok(v), _)) | Either::Right((Ok(v), _)) => Ok(v),
+                    Either::Left((Err(_), _)) => secondary.await,
+                    Either::Right((Err(_), _)) => primary.await,
+                }
+            }
+        }
+    };
+    tokio::time::timeout(timeout, work).await.unwrap_or_else(|_| Err(timeout_err()))
+}
+
+// --- Bounded progressive fan-out ------------------------------------------
+
+/// Controls bounded concurrency and timeouts for multi-addon fan-out.
+#[derive(Debug, Clone)]
+pub struct FanOutConfig {
+    /// Maximum simultaneous in-flight addon requests across the fan-out.
+    pub max_concurrency: usize,
+    /// Upper timeout bound per addon request (adaptive timeouts may tighten this per host).
+    pub per_request_timeout: Duration,
+}
+
+impl Default for FanOutConfig {
+    fn default() -> Self {
+        Self { max_concurrency: 12, per_request_timeout: Duration::from_secs(8) }
+    }
+}
+
+/// One stream fetch task in a multi-addon fan-out.
+#[derive(Debug, Clone)]
+pub struct StreamJob {
+    pub addon_name: String,
+    pub manifest_url: String,
+    pub kind: String,
+    pub video_id: String,
+}
+
+/// Progressive snapshot emitted as addons complete during [`fan_out_streams`].
+#[derive(Debug, Clone)]
+pub struct StreamFanOutSnapshot {
+    pub streams: Vec<Arc<RankedStream>>,
+    pub hidden: usize,
+    pub completed: usize,
+    pub total: usize,
+    pub failed_addons: Vec<String>,
+}
+
+/// Final result of [`fan_out_streams`].
+#[derive(Debug, Clone)]
+pub struct StreamFanOutResult {
+    pub streams: Vec<RankedStream>,
+    pub hidden: usize,
+    pub failed_addons: Vec<String>,
+}
+
+/// Fetches streams across many `(addon, video_id)` jobs concurrently with a semaphore cap,
+/// per-host circuit breakers, adaptive timeouts, optional hedging, and incremental zero-clone
+/// [`StreamAccumulator`] ranking. Emits progressive snapshots via `on_progress` as slots arrive.
+pub async fn fan_out_streams(
+    client: &AddonClient,
+    jobs: &[StreamJob],
+    filter: StreamFilter,
+    wanted: Option<WantedEpisode>,
+    cfg: &FanOutConfig,
+    mut on_progress: impl FnMut(StreamFanOutSnapshot),
+) -> StreamFanOutResult {
+    let total = jobs.len();
+    if total == 0 {
+        return StreamFanOutResult { streams: Vec::new(), hidden: 0, failed_addons: Vec::new() };
+    }
+    let sem = Arc::new(Semaphore::new(cfg.max_concurrency.max(1)));
+    let timeout = cfg.per_request_timeout;
+
+    let mut pending: FuturesUnordered<_> = jobs
+        .iter()
+        .enumerate()
+        .map(|(slot, job)| {
+            let sem = Arc::clone(&sem);
+            async move {
+                let _permit = sem.acquire_owned().await.ok();
+                let res = client.streams_with_budget(&job.manifest_url, &job.kind, &job.video_id, timeout).await;
+                (slot, res)
+            }
+        })
+        .collect();
+
+    let mut acc = StreamAccumulator::new(total, filter, wanted);
+    let mut completed = 0usize;
+    let mut failed_addons = Vec::new();
+
+    while let Some((slot, res)) = pending.next().await {
+        completed += 1;
+        let job = &jobs[slot];
+        match res {
+            Ok(streams) => {
+                acc.set_slot_asked(
+                    slot,
+                    streams.into_iter().map(|stream| Asked {
+                        addon: job.addon_name.clone(),
+                        request: Some(job.video_id.clone()),
+                        stream,
+                    }),
+                );
+            }
+            Err(_) => {
+                if !failed_addons.contains(&job.addon_name) {
+                    failed_addons.push(job.addon_name.clone());
+                }
+            }
+        }
+        if completed < total {
+            let (streams, hidden) = acc.snapshot_arcs();
+            on_progress(StreamFanOutSnapshot {
+                streams,
+                hidden,
+                completed,
+                total,
+                failed_addons: failed_addons.clone(),
+            });
+        }
+    }
+
+    let (streams, hidden) = acc.finish();
+    StreamFanOutResult { streams, hidden, failed_addons }
+}
+
+/// One subtitle fetch task in a multi-addon fan-out.
+#[derive(Debug, Clone)]
+pub struct SubtitleJob {
+    pub addon_name: String,
+    pub manifest_url: String,
+    pub kind: String,
+    pub video_id: String,
+}
+
+/// One addon's subtitle batch emitted progressively by [`fan_out_subtitles`].
+#[derive(Debug, Clone)]
+pub struct SubtitleBatch {
+    pub addon_name: String,
+    pub subtitles: Vec<Subtitle>,
+}
+
+/// Fetches subtitles across addons concurrently with bounded concurrency, adaptive timeouts,
+/// circuit breakers, and progressive per-addon emission via `on_batch` (never stalling on a
+/// hanging addon before delivering fast addons' tracks). Returns all collected batches in addon order.
+pub async fn fan_out_subtitles(
+    client: &AddonClient,
+    jobs: &[SubtitleJob],
+    file: &VideoFile,
+    cfg: &FanOutConfig,
+    mut on_batch: impl FnMut(&SubtitleBatch),
+) -> Vec<SubtitleBatch> {
+    let total = jobs.len();
+    if total == 0 {
+        return Vec::new();
+    }
+    let sem = Arc::new(Semaphore::new(cfg.max_concurrency.max(1)));
+    let timeout = cfg.per_request_timeout;
+
+    let mut pending: FuturesUnordered<_> = jobs
+        .iter()
+        .enumerate()
+        .map(|(slot, job)| {
+            let sem = Arc::clone(&sem);
+            async move {
+                let _permit = sem.acquire_owned().await.ok();
+                let res =
+                    client.subtitles_with_budget(&job.manifest_url, &job.kind, &job.video_id, file, timeout).await;
+                (slot, res)
+            }
+        })
+        .collect();
+
+    let mut slots: Vec<Option<SubtitleBatch>> = vec![None; total];
+    while let Some((slot, res)) = pending.next().await {
+        if let Ok(subtitles) = res {
+            let batch = SubtitleBatch { addon_name: jobs[slot].addon_name.clone(), subtitles };
+            on_batch(&batch);
+            slots[slot] = Some(batch);
+        }
+    }
+    slots.into_iter().flatten().collect()
+}
+
+/// Whether an [`AddonError`] indicates a transient upstream/network outage that should count
+/// toward opening an addon's circuit breaker.
+pub(crate) fn is_transient_error(err: &AddonError) -> bool {
+    match err {
+        AddonError::Http(e) => {
+            e.is_timeout() || e.is_connect() || e.status().is_some_and(|s| s.is_server_error() || s.as_u16() == 429)
+        }
+        AddonError::Decode(msg) => msg == "addon request timed out",
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    #[test]
+    fn circuit_breaker_opens_on_transient_failures_and_recovers_via_half_open() {
+        let health = AddonHealth::new(HealthConfig {
+            failure_threshold: 2,
+            base_cooldown: Duration::from_millis(40),
+            max_cooldown: Duration::from_millis(160),
+            ..HealthConfig::default()
+        });
+        let origin = "https://addon.example.com";
+        let budget = Duration::from_secs(8);
+
+        assert!(health.before_request(origin, budget).is_some());
+        // Non-transient (e.g. 404/decode) must not trip circuit.
+        health.record_failure(origin, false);
+        health.record_failure(origin, false);
+        assert_eq!(health.circuit_state(origin), CircuitStateKind::Closed);
+
+        // Two transient failures open the circuit.
+        health.record_failure(origin, true);
+        health.record_failure(origin, true);
+        assert_eq!(health.circuit_state(origin), CircuitStateKind::Open);
+        assert!(health.before_request(origin, budget).is_none(), "open circuit must fail fast");
+
+        std::thread::sleep(Duration::from_millis(50));
+        // Cooldown elapsed: 1 half-open probe allowed, concurrent second caller rejected.
+        let probe = health.before_request(origin, budget).expect("half-open probe");
+        assert!(probe.half_open_probe);
+        assert!(health.before_request(origin, budget).is_none(), "only 1 probe at a time");
+
+        // Cancelling the probe releases the slot so the origin is never permanently locked out.
+        health.release_half_open_probe(origin);
+        let probe2 = health.before_request(origin, budget).expect("re-acquired after cancel");
+        assert!(probe2.half_open_probe);
+
+        health.record_success(origin, Duration::from_millis(120));
+        assert_eq!(health.circuit_state(origin), CircuitStateKind::Closed);
+        assert!(health.before_request(origin, budget).is_some());
+    }
+
+    #[test]
+    fn adaptive_timeout_tightens_for_fast_hosts() {
+        let health = AddonHealth::default();
+        let origin = "https://fast.example.com";
+        for _ in 0..6 {
+            health.record_success(origin, Duration::from_millis(150));
+        }
+        let permit = health.before_request(origin, Duration::from_secs(8)).unwrap();
+        assert_eq!(permit.timeout, Duration::from_millis(2_500), "fast host tightens to min adaptive timeout");
+    }
+
+    #[test]
+    fn hedged_execution_returns_fast_secondary_on_slow_primary() {
+        let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        rt.block_on(async {
+            let calls = Arc::new(AtomicUsize::new(0));
+            let res = execute_hedged(
+                Duration::from_secs(2),
+                Some(Duration::from_millis(30)),
+                || true,
+                || {
+                    let n = calls.fetch_add(1, Ordering::SeqCst);
+                    async move {
+                        if n == 0 {
+                            tokio::time::sleep(Duration::from_secs(5)).await;
+                            Ok::<&str, &str>("slow")
+                        } else {
+                            tokio::time::sleep(Duration::from_millis(10)).await;
+                            Ok::<&str, &str>("fast-hedge")
+                        }
+                    }
+                },
+                || "timeout",
+            )
+            .await;
+            assert_eq!(res, Ok("fast-hedge"));
+            assert_eq!(calls.load(Ordering::SeqCst), 2);
+        });
+    }
+}

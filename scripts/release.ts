@@ -1,75 +1,36 @@
-// Builds a signed Windows release and publishes it on GitHub, with the
-// `latest.json` feed the in-app updater reads
-// (https://github.com/unzoid/polarity/releases/latest/download/latest.json).
-//
-//   bun scripts/release.ts 0.1.3 notes.md            build, then publish
-//   bun scripts/release.ts 0.1.3 notes.md --draft    build, upload as a draft (apps won't see it until published)
-//   bun scripts/release.ts 0.1.3 notes.md --no-build reuse the installers already in target/
-//   bun scripts/release.ts 0.1.3 notes.md --no-account  build without accounts (no sign-in)
-//
-// Accounts need VITE_SUPABASE_URL and VITE_SUPABASE_PUBLISHABLE_KEY (environment
-// or .env); without them and without --no-account the build stops.
-//
-// notes.md is the "What's new" list: Markdown bullets, shown in the app's
-// update toast and in the "Updated to …" sheet after installing.
-//
-// Signing key: ~/.tauri/polar.key (or TAURI_SIGNING_PRIVATE_KEY). Back it up:
-// without it, installed copies can't verify — and so won't take — new builds.
+// Builds a signed Windows release and publishes it on GitHub with latest.json.
+// Usage: bun scripts/release.ts <x.y.z> <notes.md> [--draft] [--no-build] [--no-account]
 import { copyFileSync, existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { homedir } from "node:os";
 import { basename, join } from "node:path";
 import { spawnSync } from "node:child_process";
 import { requireAccountEnv } from "./accountEnv";
-import { feedPlatforms, releaseFile, releaseNotes } from "./releaseAssets";
+import { feedPlatforms, parseReleaseCli, releaseFile, releaseNotes, REPO, runCmd, signingEnv } from "./releaseAssets";
 import { mpvVersion, vendoredMpvVersion } from "./windowsMpv";
 
-const REPO = "unzoid/polarity";
 const root = join(import.meta.dir, "..");
-const args = process.argv.slice(2);
-const flags = new Set(args.filter((a) => a.startsWith("--")));
-const [version, notesFile] = args.filter((a) => !a.startsWith("--"));
+const { version, notes, flags } = parseReleaseCli(
+  "Usage: bun scripts/release.ts <x.y.z> <notes.md> [--draft] [--no-build] [--no-account]",
+  /^\d+\.\d+\.\d+$/,
+);
+const run = (cmd: string, args: string[], env?: Record<string, string>) => runCmd(root, cmd, args, env, process.platform === "win32");
 
-if (!version || !/^\d+\.\d+\.\d+$/.test(version) || !notesFile) {
-  console.error("Usage: bun scripts/release.ts <x.y.z> <notes.md> [--draft] [--no-build] [--no-account]");
-  process.exit(1);
-}
-const notes = readFileSync(notesFile, "utf8").trim();
-
-function run(cmd: string, cmdArgs: string[], env?: Record<string, string>) {
-  console.log(`> ${cmd} ${cmdArgs.join(" ")}`);
-  const r = spawnSync(cmd, cmdArgs, { cwd: root, stdio: "inherit", shell: process.platform === "win32", env: { ...process.env, ...env } });
-  if (r.status !== 0) process.exit(r.status ?? 1);
-}
-
-// Accounts are built in: without their settings nobody could sign in (#14).
 if (!flags.has("--no-build")) requireAccountEnv(root, flags);
 
 // 1. One version everywhere.
-function bump(file: string, pattern: RegExp, replacement: string) {
+for (const [file, pattern] of [
+  ["Cargo.toml", /(\[workspace\.package\][^[]*?\nversion = )"[^"]+"/],
+  ["package.json", /("version": )"[^"]+"/],
+  ["src-tauri/tauri.conf.json", /("version": )"[^"]+"/],
+] as const) {
   const path = join(root, file);
   const before = readFileSync(path, "utf8");
-  const after = before.replace(pattern, replacement);
+  const after = before.replace(pattern, `$1"${version}"`);
   if (after === before && !before.includes(version)) throw new Error(`Couldn't set the version in ${file}`);
   writeFileSync(path, after);
 }
-bump("Cargo.toml", /(\[workspace\.package\][^[]*?\nversion = )"[^"]+"/, `$1"${version}"`);
-bump("package.json", /("version": )"[^"]+"/, `$1"${version}"`);
-bump("src-tauri/tauri.conf.json", /("version": )"[^"]+"/, `$1"${version}"`);
 
 // 2. Build and sign.
-if (!flags.has("--no-build")) {
-  const env: Record<string, string> = { VITE_POLAR_CHANNEL: "release" }; // updates from the releases (src/lib/platform/build.ts)
-  if (!process.env.TAURI_SIGNING_PRIVATE_KEY) {
-    const keyPath = join(homedir(), ".tauri", "polar.key");
-    if (!existsSync(keyPath)) {
-      console.error(`No signing key: set TAURI_SIGNING_PRIVATE_KEY or put it at ${keyPath}`);
-      process.exit(1);
-    }
-    env.TAURI_SIGNING_PRIVATE_KEY = readFileSync(keyPath, "utf8").trim();
-    env.TAURI_SIGNING_PRIVATE_KEY_PASSWORD = process.env.TAURI_SIGNING_PRIVATE_KEY_PASSWORD ?? "";
-  }
-  run("bunx", ["tauri", "build"], env);
-}
+if (!flags.has("--no-build")) run("bunx", ["tauri", "build"], signingEnv());
 
 // 3. The update feed.
 const bundle = join(root, "target", "release", "bundle");
@@ -81,8 +42,6 @@ for (const f of [setup, `${setup}.sig`, msi, `${msi}.sig`]) {
     process.exit(1);
   }
 }
-// The bundled mpv.exe must be the build of this checkout's scripts/windows-mpv.lock, with the exact
-// sources it was built from beside it (scripts/fetch-mpv.ts): those are attached to the release.
 const mpv = vendoredMpvVersion(root);
 if (mpv !== mpvVersion(root)) {
   console.error(
@@ -93,7 +52,6 @@ if (mpv !== mpvVersion(root)) {
   process.exit(1);
 }
 const sourcesFrom = join(root, "src-tauri", "vendor", "mpv-sources", "polarity-windows-mpv-sources.tar");
-// Every file under its release name (scripts/releaseAssets.ts).
 const named = (from: string, built = basename(from)) => join(bundle, releaseFile(built, version)!.name);
 const setupOut = named(setup);
 const msiOut = named(msi);
@@ -101,31 +59,23 @@ copyFileSync(setup, setupOut);
 copyFileSync(msi, msiOut);
 const sources = named(sourcesFrom, `Polarity_${version}_x64_mpv-sources.tar`);
 copyFileSync(sourcesFrom, sources);
-// The player with its licence texts, for development builds without a signed-in gh (scripts/fetch-mpv.ts, #186).
 const playerZip = named(join(bundle, `Polarity_${version}_x64_mpv.zip`));
 rmSync(playerZip, { force: true });
 const zipped = spawnSync(join(process.env.SystemRoot ?? "C:\\Windows", "System32", "tar.exe"), ["-a", "-cf", playerZip, "-C", join(root, "src-tauri", "vendor", "mpv"), "."], { stdio: "inherit" });
 if (zipped.status !== 0) throw new Error("couldn't pack the player's zip");
 const sig = (file: string) => readFileSync(`${file}.sig`, "utf8");
 const signatures: Record<string, string> = { [basename(setupOut)]: sig(setup), [basename(msiOut)]: sig(msi) };
-const feed = {
-  version,
-  notes,
-  pub_date: new Date().toISOString(),
-  platforms: feedPlatforms(Object.keys(signatures), version, (name) => signatures[name]),
-};
 const feedPath = join(bundle, "latest.json");
-writeFileSync(feedPath, JSON.stringify(feed, null, 2));
+writeFileSync(
+  feedPath,
+  JSON.stringify({ version, notes, pub_date: new Date().toISOString(), platforms: feedPlatforms(Object.keys(signatures), version, (n) => signatures[n]) }, null, 2),
+);
 
 // 4. Publish.
-const body = releaseNotes(version, [setupOut, msiOut, sources, playerZip].map((f) => basename(f)), notes);
 const bodyPath = join(bundle, "release-body.md");
-writeFileSync(bodyPath, body);
+writeFileSync(bodyPath, releaseNotes(version, [setupOut, msiOut, sources, playerZip].map((f) => basename(f)), notes));
 run("gh", [
-  "release", "create", `v${version}`,
-  "-R", REPO,
-  "--title", `"Polarity ${version}"`,
-  "--notes-file", `"${bodyPath}"`,
+  "release", "create", `v${version}`, "-R", REPO, "--title", `"Polarity ${version}"`, "--notes-file", `"${bodyPath}"`,
   ...(flags.has("--draft") ? ["--draft"] : []),
   `"${setupOut}"`, `"${msiOut}"`, `"${feedPath}"`, `"${sources}"`, `"${playerZip}"`,
 ]);

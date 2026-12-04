@@ -1,9 +1,22 @@
-import type { CSSProperties } from "react";
+import { memo, type CSSProperties } from "react";
 
 export type Edge = "top" | "right" | "bottom" | "left";
 
 /** The gradient angle that runs from the clear side toward `edge`. */
 const ANGLE: Record<Edge, number> = { top: 0, right: 90, bottom: 180, left: 270 };
+
+const styleCache = new Map<string, readonly CSSProperties[]>();
+
+function cachedLayerStyles(edge: Edge, n: number, step: number, curve: number, strength: number): readonly CSSProperties[] {
+  const key = `${edge}|${n}|${step}|${curve}|${strength}`;
+  let styles = styleCache.get(key);
+  if (!styles) {
+    styles = Array.from({ length: n }, (_, i) => layerStyle(edge, i, n, step, curve, strength));
+    if (styleCache.size > 64) styleCache.clear();
+    styleCache.set(key, styles);
+  }
+  return styles;
+}
 
 /**
  * A progressive blur: what's beneath goes out of focus toward `edge`, with no hard line. The technique of
@@ -15,10 +28,10 @@ const ANGLE: Record<Edge, number> = { top: 0, right: 90, bottom: 180, left: 270 
  * Layer `i`'s radius is `step × (i + 1)^curve`: 1 grows evenly; above 1 starts barely blurred and gathers toward the
  * edge, so a tall band reads as one gradual blur rather than a smeared strip.
  */
-export function EdgeBlur({
+export const EdgeBlur = memo(function EdgeBlur({
   className,
   edge = "bottom",
-  layers = 6,
+  layers = 4,
   step = 3,
   curve = 1,
   strength = 1,
@@ -31,14 +44,15 @@ export function EdgeBlur({
   strength?: number;
 }) {
   const n = Math.max(2, layers);
+  const styles = cachedLayerStyles(edge, n, step, curve, strength);
   return (
     <span className={className ? `edge-blur ${className}` : "edge-blur"} data-edge={edge} aria-hidden>
-      {Array.from({ length: n }, (_, i) => (
-        <i key={i} style={layerStyle(edge, i, n, step, curve, strength)} />
+      {styles.map((style, i) => (
+        <i key={i} style={style} />
       ))}
     </span>
   );
-}
+});
 
 /** Layer `i` of `n`: opaque over its two segments of the run toward the edge, fading over the ones either side. */
 export function layerStyle(edge: Edge, i: number, n: number, step: number, curve = 1, strength = 1): CSSProperties {

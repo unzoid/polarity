@@ -9,12 +9,15 @@
 //! joined into one.
 
 use std::collections::HashMap;
+use std::sync::{Arc, OnceLock};
 
 use serde::{Deserialize, Serialize};
 
 /// `tt` followed by digits.
+#[inline]
 pub fn is_imdb(id: &str) -> bool {
-    id.len() > 2 && id.starts_with("tt") && id[2..].bytes().all(|b| b.is_ascii_digit())
+    let b = id.as_bytes();
+    b.len() > 2 && b[0] == b't' && b[1] == b't' && b[2..].iter().all(u8::is_ascii_digit)
 }
 
 /// `kitsu:N`.
@@ -60,17 +63,25 @@ impl AnimeLink {
             == (other.anilist, &other.canonical, other.mal, other.kitsu, other.removed)
     }
 
-    /// The alias → canonical pairs the link stands for.
-    pub fn aliases(&self) -> Vec<(String, String)> {
-        let mut out = vec![(format!("anilist:{}", self.anilist), self.canonical.clone())];
+    /// Calls `f` for each alias → canonical pair this link stands for, without allocating a `Vec`.
+    #[inline]
+    pub fn for_each_alias(&self, mut f: impl FnMut(String, &str)) {
+        f(format!("anilist:{}", self.anilist), &self.canonical);
         if let Some(mal) = self.mal {
-            out.push((format!("mal:{mal}"), self.canonical.clone()));
+            f(format!("mal:{mal}"), &self.canonical);
         }
-        if let Some(kitsu) = self.kitsu.map(|k| format!("kitsu:{k}")) {
+        if let Some(kitsu) = self.kitsu {
+            let kitsu = format!("kitsu:{kitsu}");
             if kitsu != self.canonical {
-                out.push((kitsu, self.canonical.clone()));
+                f(kitsu, &self.canonical);
             }
         }
+    }
+
+    /// The alias → canonical pairs the link stands for.
+    pub fn aliases(&self) -> Vec<(String, String)> {
+        let mut out = Vec::with_capacity(3);
+        self.for_each_alias(|from, to| out.push((from, to.to_owned())));
         out
     }
 }
@@ -79,9 +90,20 @@ impl AnimeLink {
 /// left as it is.
 const MAX_STEPS: usize = 4;
 
-/// Alias → target, built from a set of links.
-#[derive(Debug, Default, Clone)]
-pub struct Aliases(HashMap<String, String>);
+fn empty_table() -> Arc<HashMap<String, String>> {
+    static EMPTY: OnceLock<Arc<HashMap<String, String>>> = OnceLock::new();
+    Arc::clone(EMPTY.get_or_init(|| Arc::new(HashMap::new())))
+}
+
+/// Alias → target, built from a set of links. Cheap to clone (`Arc`).
+#[derive(Debug, Clone)]
+pub struct Aliases(Arc<HashMap<String, String>>);
+
+impl Default for Aliases {
+    fn default() -> Self {
+        Self(empty_table())
+    }
+}
 
 impl Aliases {
     /// When two links claim the same alias, the newer one wins (an AniList
@@ -90,19 +112,23 @@ impl Aliases {
     /// links say nothing.
     pub fn from_links<'a>(links: impl IntoIterator<Item = &'a AnimeLink>) -> Self {
         let mut sorted: Vec<_> = links.into_iter().filter(|l| l.is_valid() && !l.removed).collect();
-        sorted.sort_by_key(|l| (l.updated_at, l.anilist));
-        let mut table = HashMap::new();
-        for link in sorted {
-            for (from, to) in link.aliases() {
-                if !is_imdb(&from) {
-                    table.insert(from, to);
-                }
-            }
+        if sorted.is_empty() {
+            return Self::default();
         }
-        Self(table)
+        sorted.sort_unstable_by_key(|l| (l.updated_at, l.anilist));
+        let mut table = HashMap::with_capacity(sorted.len() * 3);
+        for link in sorted {
+            link.for_each_alias(|from, to| {
+                if !is_imdb(&from) {
+                    table.insert(from, to.to_owned());
+                }
+            });
+        }
+        Self(Arc::new(table))
     }
 
     /// The canonical id for any title id: itself if nothing points elsewhere.
+    #[inline]
     pub fn canonical<'a>(&'a self, id: &'a str) -> &'a str {
         let mut cur = id;
         for _ in 0..MAX_STEPS {
@@ -117,6 +143,7 @@ impl Aliases {
         id
     }
 
+    #[inline]
     pub fn is_empty(&self) -> bool {
         self.0.is_empty()
     }
@@ -126,7 +153,7 @@ impl Aliases {
 mod tests {
     use super::*;
 
-    pub fn link(anilist: u32, canonical: &str, kitsu: Option<u32>, at: u64) -> AnimeLink {
+    fn link(anilist: u32, canonical: &str, kitsu: Option<u32>, at: u64) -> AnimeLink {
         AnimeLink {
             canonical: canonical.into(),
             anilist,
@@ -138,63 +165,51 @@ mod tests {
     }
 
     #[test]
-    fn same_target_ignores_the_time() {
+    fn identity_validation_aliases_chains_and_precedence() {
         assert!(link(1, "tt1", Some(2), 10).same_target(&link(1, "tt1", Some(2), 99)));
         assert!(!link(1, "tt1", Some(2), 10).same_target(&link(1, "tt1", None, 10)));
         assert!(!link(1, "tt1", None, 10).same_target(&link(1, "tt2", None, 10)));
-        let removed = AnimeLink { removed: true, ..link(1, "tt1", None, 10) };
-        assert!(!removed.same_target(&link(1, "tt1", None, 10)));
-    }
+        assert!(!AnimeLink { removed: true, ..link(1, "tt1", None, 10) }.same_target(&link(1, "tt1", None, 10)));
 
-    #[test]
-    fn id_kinds() {
-        assert!(is_imdb("tt0000103"));
-        assert!(!is_imdb("tt") && !is_imdb("tt12a") && !is_imdb("kitsu:1"));
-        assert!(is_canonical_kind("kitsu:7442"));
-        assert!(!is_canonical_kind("anilist:1") && !is_canonical_kind("kitsu:") && !is_canonical_kind("kitsu:1:2"));
-    }
+        assert!(is_imdb("tt0000103") && !is_imdb("tt") && !is_imdb("tt12a") && !is_imdb("kitsu:1"));
+        assert!(
+            is_canonical_kind("kitsu:7442")
+                && !is_canonical_kind("anilist:1")
+                && !is_canonical_kind("kitsu:")
+                && !is_canonical_kind("kitsu:1:2")
+        );
 
-    #[test]
-    fn aliases_lead_to_the_canonical_id() {
         let a = Aliases::from_links(&[link(1, "tt100", Some(7), 10)]);
-        assert_eq!(a.canonical("anilist:1"), "tt100");
-        assert_eq!(a.canonical("mal:1001"), "tt100");
-        assert_eq!(a.canonical("kitsu:7"), "tt100");
-        assert_eq!(a.canonical("tt100"), "tt100");
-        assert_eq!(a.canonical("kitsu:8"), "kitsu:8");
-    }
+        for (id, exp) in [
+            ("anilist:1", "tt100"),
+            ("mal:1001", "tt100"),
+            ("kitsu:7", "tt100"),
+            ("tt100", "tt100"),
+            ("kitsu:8", "kitsu:8"),
+        ] {
+            assert_eq!(a.canonical(id), exp);
+        }
 
-    #[test]
-    fn chains_resolve_and_loops_stop() {
-        // anilist:2 → kitsu:5 (no IMDb page yet), and kitsu:5 → tt9 from another entry.
-        let a = Aliases::from_links(&[link(2, "kitsu:5", None, 10), link(3, "tt9", Some(5), 20)]);
-        assert_eq!(a.canonical("anilist:2"), "tt9");
+        let chained = Aliases::from_links(&[link(2, "kitsu:5", None, 10), link(3, "tt9", Some(5), 20)]);
+        assert_eq!(chained.canonical("anilist:2"), "tt9");
         let looped = Aliases::from_links(&[link(4, "kitsu:6", Some(7), 1), link(5, "kitsu:7", Some(6), 2)]);
         assert_eq!(looped.canonical("kitsu:6"), "kitsu:6");
-    }
 
-    #[test]
-    fn newest_link_wins_and_imdb_ids_are_never_aliases() {
-        let a = Aliases::from_links(&[link(1, "tt100", None, 10), link(1, "tt200", None, 20)]);
-        assert_eq!(a.canonical("anilist:1"), "tt200");
-        // Even a link that names a `tt` id as its Kitsu side can't join two IMDb shows.
-        assert_eq!(a.canonical("tt100"), "tt100");
-    }
+        let newest = Aliases::from_links(&[link(1, "tt100", None, 10), link(1, "tt200", None, 20)]);
+        assert_eq!((newest.canonical("anilist:1"), newest.canonical("tt100")), ("tt200", "tt100"));
 
-    #[test]
-    fn removed_links_say_nothing() {
-        let a = Aliases::from_links(&[
+        let with_removed = Aliases::from_links(&[
             link(1, "tt100", Some(7), 10),
             AnimeLink { removed: true, ..link(2, "tt200", Some(8), 20) },
         ]);
-        assert_eq!(a.canonical("anilist:1"), "tt100");
-        assert_eq!(a.canonical("anilist:2"), "anilist:2");
-        assert_eq!(a.canonical("kitsu:8"), "kitsu:8");
-    }
-
-    #[test]
-    fn invalid_links_are_ignored() {
-        let a = Aliases::from_links(&[link(1, "anilist:1", None, 10)]);
-        assert!(a.is_empty());
+        assert_eq!(
+            (
+                with_removed.canonical("anilist:1"),
+                with_removed.canonical("anilist:2"),
+                with_removed.canonical("kitsu:8")
+            ),
+            ("tt100", "anilist:2", "kitsu:8")
+        );
+        assert!(Aliases::from_links(&[link(1, "anilist:1", None, 10)]).is_empty());
     }
 }

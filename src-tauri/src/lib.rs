@@ -11,12 +11,10 @@ mod disk;
 mod downloads;
 mod episode_ratings;
 mod external_player;
-mod introdb;
 mod keychain;
 mod letterboxd;
 mod library_export;
 mod local_files;
-mod locks;
 mod logging;
 mod mal;
 mod media_session;
@@ -26,146 +24,145 @@ mod native_tabs;
 mod notifications;
 mod passkey;
 mod player;
-mod ratings;
-mod seekr;
-mod store;
 mod streamcheck;
 mod stremio_links;
 mod sync;
 mod torrent;
 mod trailers;
+mod ttl_cache;
 mod yt_embed;
 
-use std::sync::{Arc, Mutex, RwLock};
+pub(crate) use polar_app::{introdb, locks, ratings, seekr, store};
 
-use polar_addon::AddonClient;
-use polar_index::{IndexConfig, Indexer};
-use polar_library::saver::{write_atomic, Saver};
-use tauri::Manager;
+use std::ops::Deref;
+use std::sync::{Arc, OnceLock};
 
-use crate::locks::{Locked, ReadWrite};
+use polar_app::{AppCore, AppEvent, EventSink, PlatformPaths};
+use serde::Serialize;
+use tauri::{AppHandle, Emitter, Manager};
+
+use crate::locks::Locked;
+
+/// Bridges [`polar_app::AppEvent`] notifications from the shared [`AppCore`] to the Tauri WebView.
+struct TauriEventSink(AppHandle);
+
+#[derive(Clone, Serialize)]
+struct ProbePayload<'a> {
+    id: u32,
+    event: &'a polar_addon::probe::ProbeEvent,
+}
+
+#[derive(Clone, Serialize)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+#[allow(clippy::enum_variant_names)]
+enum CoreEventPayload<'a> {
+    LibraryChanged,
+    ProgressChanged { meta_id: &'a str },
+    AddonsChanged,
+    SettingsChanged,
+    AccountChanged,
+    PlaylistsChanged,
+    DownloadsChanged,
+    PartyChanged,
+    TrackersChanged,
+}
+
+impl EventSink for TauriEventSink {
+    fn emit(&self, event: AppEvent) {
+        match event {
+            AppEvent::Probe { id, event } => {
+                let _ = self.0.emit("player://probe", ProbePayload { id, event: &event });
+            }
+            AppEvent::LibraryChanged => {
+                let _ = self.0.emit("core://event", CoreEventPayload::LibraryChanged);
+            }
+            AppEvent::ProgressChanged { meta_id } => {
+                let _ = self.0.emit("core://event", CoreEventPayload::ProgressChanged { meta_id: &meta_id });
+            }
+            AppEvent::AddonsChanged => {
+                let _ = self.0.emit("core://event", CoreEventPayload::AddonsChanged);
+            }
+            AppEvent::SettingsChanged => {
+                let _ = self.0.emit("core://event", CoreEventPayload::SettingsChanged);
+            }
+            AppEvent::AccountChanged => {
+                let _ = self.0.emit("core://event", CoreEventPayload::AccountChanged);
+            }
+            AppEvent::PlaylistsChanged => {
+                let _ = self.0.emit("core://event", CoreEventPayload::PlaylistsChanged);
+            }
+            AppEvent::DownloadsChanged => {
+                let _ = self.0.emit("core://event", CoreEventPayload::DownloadsChanged);
+            }
+            AppEvent::PartyChanged => {
+                let _ = self.0.emit("core://event", CoreEventPayload::PartyChanged);
+            }
+            AppEvent::TrackersChanged => {
+                let _ = self.0.emit("core://event", CoreEventPayload::TrackersChanged);
+            }
+        }
+    }
+}
 
 pub struct AppState {
-    /// Swapped wholesale when the TMDB key changes.
-    pub indexer: RwLock<Arc<Indexer>>,
-    pub addons: AddonClient,
-    /// Subtitle URLs the addons listed: the only ones `subtitle_vtt` fetches.
-    pub subtitle_urls: polar_addon::offered::Offered,
-    /// Change it through [`AppState::persist`], which gets it written.
-    pub store: Arc<Mutex<store::Store>>,
-    /// Writes `store` to disk in the background.
-    pub saver: Saver,
-    /// Where `store`'s API keys and add-on links are kept (#195).
-    pub vault: Arc<Mutex<keychain::Vault>>,
-    pub seekr: seekr::Seekr,
+    /// Unified Tauri-free application core shared with `crates/ffi` (`PolarKit`).
+    pub core: Arc<AppCore>,
     pub mpv: player::Mpv,
-    pub introdb: introdb::IntroDb,
     /// A linked MyAnimeList list's requests (#84).
     pub mal: mal::Mal,
-    pub ratings: ratings::RatingsClient,
-    /// Filler and recap episodes, cached in the app's cache folder.
-    pub fillers: polar_anime::Fillers,
-    /// Local O(1) cross-id and franchise index (Fribb/anime-lists), in the same folder.
-    pub anime_lists: polar_anime::AnimeLists,
-    /// Show-first anime catalog, seasonal feeds, schedules and characters (Jikan + disk cache).
-    pub anime_catalog: polar_anime::AnimeCatalog,
-    /// Local <2 ms hybrid natural-language search index (`polar-search-v1.bin` in cache).
-    pub smart_search: polar_index::SmartSearch,
-    /// Logos and backdrops fetched for measuring where CORS refuses them (#354).
-    pub pictures: polar_addon::pictures::Pictures,
+    /// Logos and backdrops fetched for measuring where CORS refuses them (#354); built lazily on first use.
+    pictures: OnceLock<polar_addon::pictures::Pictures>,
+}
+
+impl Deref for AppState {
+    type Target = AppCore;
+
+    fn deref(&self) -> &Self::Target {
+        &self.core
+    }
 }
 
 impl AppState {
-    pub fn indexer(&self) -> Arc<Indexer> {
-        self.indexer.reading().clone()
+    /// Returns the shared [`polar_app::AppCore`] engine backing this Tauri shell.
+    pub fn core(&self) -> &Arc<AppCore> {
+        &self.core
     }
 
-    /// Changes the store and has it written within [`SAVE_DELAY`]. The change
+    pub fn pictures(&self) -> &polar_addon::pictures::Pictures {
+        self.pictures.get_or_init(polar_addon::pictures::Pictures::default)
+    }
+
+    /// Changes the store and has it written after `AppCore`'s debounce delay. The change
     /// stays in memory either way; the error says it may not reach the disk
     /// (read-only session, or the last write failed).
     pub fn persist(&self, f: impl FnOnce(&mut store::Data)) -> commands::Result<()> {
-        self.change(f, false)
+        self.core.persist(f).map_err(Into::into)
+    }
+
+    /// Like [`Self::persist`], but skips scheduling a disk write when `f` returns `false`.
+    pub fn persist_if(&self, f: impl FnOnce(&mut store::Data) -> bool) -> commands::Result<bool> {
+        self.core.persist_if(f).map_err(Into::into)
     }
 
     /// [`Self::persist`] for a change someone made (a setting, the library, an
-    /// add-on): written at once instead of within [`SAVE_DELAY`], so it isn't
+    /// add-on): written at once instead of debounced, so it isn't
     /// lost if the app is ended right after. Progress and sync keep the delay.
     pub fn persist_now(&self, f: impl FnOnce(&mut store::Data)) -> commands::Result<()> {
-        self.change(f, true)
+        self.core.persist_now(f).map_err(Into::into)
     }
 
-    fn change(&self, f: impl FnOnce(&mut store::Data), now: bool) -> commands::Result<()> {
-        let problem = {
-            let mut store = self.store.locked();
-            f(&mut store.data);
-            store.problem().map(str::to_owned)
-        };
-        if let Some(problem) = problem {
-            return Err(commands::CmdError::Save(format!("could not save: not saved: {problem}")));
-        }
-        if now {
-            self.saver.mark_now();
-        } else {
-            self.saver.mark();
-        }
-        match self.saver.error() {
-            Some(e) => Err(commands::CmdError::Save(format!("could not save: {e}"))),
-            None => Ok(()),
-        }
+    /// Like [`Self::persist_now`], but skips scheduling a disk write when `f` returns `false`.
+    pub fn persist_now_if(&self, f: impl FnOnce(&mut store::Data) -> bool) -> commands::Result<bool> {
+        self.core.persist_now_if(f).map_err(Into::into)
     }
-}
-
-/// How long changes gather before `polarity.json` is written: the player saves
-/// progress every 5 s, so at most one write each time.
-const SAVE_DELAY: std::time::Duration = std::time::Duration::from_secs(1);
-
-/// The background writer for `store`: takes a snapshot under the lock (no disk I/O
-/// there), moves its keys and add-on links into the keychain and writes it outside it.
-fn store_saver(store: Arc<Mutex<store::Store>>, vault: Arc<Mutex<keychain::Vault>>) -> Saver {
-    Saver::spawn(SAVE_DELAY, move || {
-        let (path, data) = {
-            // A panic elsewhere mid-change still leaves data worth keeping.
-            let store = store.locked();
-            (store.path().to_owned(), store.clone_data()?)
-        };
-        let mut file = serde_json::to_value(&data).map_err(|e| e.to_string())?;
-        keychain::take_secrets(&vault, &mut file);
-        let bytes = serde_json::to_vec(&file).map_err(|e| e.to_string())?;
-        write_atomic(&path, &bytes).map_err(|e| {
-            tracing::warn!("{} wasn't saved: {e}", path.display());
-            e.to_string()
-        })
-    })
-}
-
-pub fn index_config(settings: &store::Settings) -> IndexConfig {
-    IndexConfig {
-        // Turned off in Settings → Services: no TMDB at all, its key (or the environment's) left unused.
-        tmdb_key: settings
-            .tmdb_enabled
-            .then(|| settings.tmdb_key.clone().or_else(|| std::env::var("TMDB_API_KEY").ok()))
-            .flatten(),
-        language: Some(settings.language.clone()),
-        tmdb_modules: settings.tmdb_modules.clone(),
-    }
-}
-
-/// The data file, `polarity.json` (#40): taken over once from `polar.json`, its name before. While
-/// that can't be done (the old file can't be read, the disk is full), the old one stays in use.
-fn data_file(dir: &std::path::Path) -> std::path::PathBuf {
-    let (path, done) = polar_library::moved::take_over_or_keep(&dir.join("polar.json"), &dir.join("polarity.json"));
-    match done {
-        Ok(polar_library::moved::TakeOver::Nothing) => {}
-        Ok(_) => tracing::info!("polar.json is now polarity.json"),
-        Err(e) => tracing::warn!("couldn't rename polar.json to polarity.json, next start tries again: {e}"),
-    }
-    path
 }
 
 /// The app used to be called Rustio (identifier `app.rustio.desktop`); bring
 /// its data file over the first time Polarity starts.
-fn migrate_legacy_store(dir: &std::path::Path, path: &std::path::Path) {
-    if path.exists() {
+fn migrate_legacy_store(dir: &std::path::Path) {
+    let polar_json = dir.join("polar.json");
+    let polarity_json = dir.join("polarity.json");
+    if polarity_json.exists() || polar_json.exists() {
         return;
     }
     let Some(old) = dir.parent().map(|p| p.join("app.rustio.desktop").join("rustio.json")) else {
@@ -173,12 +170,12 @@ fn migrate_legacy_store(dir: &std::path::Path, path: &std::path::Path) {
     };
     if old.exists() {
         let _ = std::fs::create_dir_all(dir);
-        let _ = std::fs::copy(old, path);
+        let _ = std::fs::copy(old, polarity_json);
     }
 }
 
 /// Addons that come with the app: subtitles work out of the box.
-pub(crate) const BUNDLED_ADDONS: &[&str] = &["https://opensubtitles-v3.strem.io/manifest.json"];
+pub(crate) use polar_app::store::BUNDLED_ADDONS;
 
 /// Install each bundled addon the first time the app runs with it. Offline
 /// launches try again next time; one the user has removed stays removed.
@@ -245,41 +242,25 @@ pub fn run() {
                 deep_link::init(app);
             }
             let dir = app.path().app_data_dir()?;
-            let path = data_file(&dir);
-            migrate_legacy_store(&dir, &path);
-            downloads::manage(app.handle(), &dir)?;
+            migrate_legacy_store(&dir);
+            let events: Arc<dyn EventSink> = Arc::new(TauriEventSink(app.handle().clone()));
+            let downloads_mgr = downloads::manage(app.handle(), &dir, events.clone())?;
             local_files::manage(app.handle())?;
             notifications::manage(app.handle());
-            let mut store = store::Store::load(path);
-            let (vault, secrets) = keychain::open_vault(&store.data);
-            store.data.fill_secrets(&secrets);
-            let store = Arc::new(Mutex::new(store));
-            let vault = Arc::new(Mutex::new(vault));
             let cache = app.path().app_cache_dir()?;
             #[cfg(target_os = "android")]
             {
                 player::set_scratch_dir(cache.join("mpv"));
                 player::preload();
             }
-            let http = polar_addon::shared_http_client();
-            let indexer = Indexer::with_client(index_config(&store.locked().data.settings), http.clone());
+            let paths = PlatformPaths::new(dir, cache.clone(), downloads_mgr.dir());
+            let core = AppCore::open_with_downloads(paths, keychain::secret_store(), events, downloads_mgr)
+                .map_err(|e| Box::new(e) as Box<dyn std::error::Error>)?;
             app.manage(AppState {
-                indexer: RwLock::new(Arc::new(indexer)),
-                addons: AddonClient::with_client(http.clone()),
-                subtitle_urls: Default::default(),
-                saver: store_saver(store.clone(), vault.clone()),
-                vault,
-                store,
-                seekr: seekr::Seekr::with_client(http.clone()),
+                core,
                 mpv: player::Mpv::default(),
-                introdb: introdb::IntroDb::with_client(http.clone()),
                 mal: mal::Mal::default(),
-                ratings: ratings::RatingsClient::with_client(http.clone()),
-                fillers: polar_anime::Fillers::with_client(cache.clone(), http.clone()),
-                anime_lists: polar_anime::AnimeLists::with_client(cache.clone(), http.clone()),
-                anime_catalog: polar_anime::AnimeCatalog::with_client(cache.clone(), http.clone()),
-                smart_search: polar_index::SmartSearch::with_client(cache.clone(), http),
-                pictures: polar_addon::pictures::Pictures::default(),
+                pictures: OnceLock::new(),
             });
             // Warm the local anime id/franchise index and smart search index off the UI thread.
             let warm_handle = app.handle().clone();
@@ -287,7 +268,6 @@ pub fn run() {
                 let st = warm_handle.state::<AppState>();
                 tokio::join!(st.anime_lists.warm(), st.smart_search.warm());
             });
-            #[cfg(not(target_os = "ios"))]
             torrent::manage(app.handle(), cache);
             // The system's Now Playing controls reach mpv through it (player/background.rs).
             player::background::set_app(app.handle());
@@ -313,6 +293,8 @@ pub fn run() {
             commands::collection,
             commands::search,
             commands::smart_search,
+            commands::smart_search_v2,
+            commands::hydrate_smart_hits,
             commands::search_movies,
             commands::meta,
             commands::meta_display,
@@ -453,20 +435,17 @@ pub fn run() {
         .build(tauri::generate_context!())
         .expect("error while building polar")
         .run(|app, event| {
-            // iOS takes the hardware decoder away in the background: back in the foreground, it's asked for again.
-            #[cfg(target_os = "ios")]
-            if let tauri::RunEvent::WindowEvent { event, .. } = &event {
-                match event {
-                    tauri::WindowEvent::Suspended => player::note_decoder(app),
-                    tauri::WindowEvent::Resumed => player::hardware_decoding_back(app),
-                    _ => {}
-                }
-            }
             // Never leave an orphaned mpv behind, nor a change unwritten, nor a torrent cache.
             if let tauri::RunEvent::Exit = event {
                 let state = app.state::<AppState>();
                 state.mpv.kill();
-                state.saver.flush();
+                let _ = state.core().flush();
+                if let Some(d) = app.try_state::<Arc<downloads::Downloads>>() {
+                    d.flush();
+                }
+                if let Some(lf) = app.try_state::<Arc<local_files::LocalFiles>>() {
+                    lf.flush();
+                }
                 torrent::shutdown(app);
             }
         });

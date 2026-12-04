@@ -20,7 +20,7 @@ function Home() {
       <Features />
       <OpenSource />
       <Faq />
-      <section ref={reveal} class="reveal mx-auto mt-24 max-w-[1200px] px-2 sm:mt-32 sm:px-8">
+      <section ref={reveal} class="cv-auto reveal mx-auto mt-24 max-w-[1200px] px-2 sm:mt-32 sm:px-8">
         {/* Rings rise from below the card, like a horizon. */}
         <Smooth radius={28} class="text-center">
           <Flutes shape="rings" count={5} origin={[0.5, 1.2]} drift={0.04} followPointer={false} class="absolute inset-0" />

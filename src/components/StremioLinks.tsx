@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
-import { api } from "../lib/api";
 import { linkHasKey } from "../lib/account";
+import { api } from "../lib/api";
 import { clearLinkNote, confirmAddon, dismissAddonOffer, showLinkNote, useAddonOffer, useLinkNote, type AddonOffer } from "../lib/deepLink";
 import { keys } from "../lib/net";
 import { useLayer, usePresence } from "../lib/ui";
@@ -10,14 +10,8 @@ import { Button } from "./ui/Button";
 import { TOAST_OUT_MS, Toast } from "./ui/Toast";
 
 const NOTE_MS = 8000;
-/** Install waits this long once the add-on shows: a link that replaces the card just as the user clicks can't take the click. */
 const INSTALL_ARM_MS = 1000;
 
-/**
- * What a stremio:// link leaves on screen (#163): the add-on an install link points at, with Install
- * and Cancel (in the watch-party link card's style, TV remotes included), and the short note of a
- * link Polarity couldn't open.
- */
 export function StremioLinks({ tv }: { tv: boolean }) {
   const offer = useAddonOffer();
   return (
@@ -51,31 +45,16 @@ function OfferCard({ offer }: { offer: AddonOffer }) {
   return (
     <div className="party-link-confirm" role="dialog" aria-modal="true" aria-labelledby="addon-offer-title" ref={root} tabIndex={-1} data-layer data-nav-scope data-testid="addon-offer">
       <div className="party-link-card">
-        <h2 id="addon-offer-title" className="t-title2">
-          {title}
-        </h2>
+        <h2 id="addon-offer-title" className="t-title2">{title}</h2>
         {(offer.step === "confirm" || offer.step === "installing") && offer.description && <p className="t-callout">{offer.description}</p>}
-        {offer.step === "error" && (
-          <p className="t-callout" role="alert">
-            {offer.error}
-          </p>
-        )}
+        {offer.step === "error" && <p className="t-callout" role="alert">{offer.error}</p>}
         <p className="t-callout">A link asks to install this add-on. Add-ons are made by others: install only the ones you trust.</p>
-        <p className="party-link-url" data-testid="addon-offer-url">
-          {offer.manifestUrl}
-        </p>
+        <p className="party-link-url" data-testid="addon-offer-url">{offer.manifestUrl}</p>
         {gate.warning}
         <div className="player-status-actions">
-          {/* Cancel holds the focus: Enter never installs by accident. */}
-          <Button variant="glass" onClick={dismissAddonOffer} autoFocus>
-            {offer.step === "error" ? "Close" : "Cancel"}
-          </Button>
+          <Button variant="glass" onClick={dismissAddonOffer} autoFocus>{offer.step === "error" ? "Close" : "Cancel"}</Button>
           {offer.step !== "error" && (
-            <Button
-              variant="primary"
-              onClick={() => gate.guard(linkHasKey(offer.manifestUrl) ? "link" : null, install)}
-              disabled={!asking || !armed}
-            >
+            <Button variant="primary" onClick={() => gate.guard(linkHasKey(offer.manifestUrl) ? "link" : null, install)} disabled={!asking || !armed}>
               {offer.step === "installing" ? "Installing…" : "Install"}
             </Button>
           )}

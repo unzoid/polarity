@@ -12,14 +12,25 @@ export type Origin = Rect & { src?: string; el?: HTMLElement; radius: number; ob
 const FRESH_MS = 900;
 let last: { origin: Origin; at: number } | undefined;
 
+function inlineObjectPosition(img: HTMLImageElement | undefined): string | undefined {
+  if (!img) return undefined;
+  const direct = img.style.objectPosition;
+  if (direct && direct !== "50% 50%") return direct;
+  const artX = img.style.getPropertyValue("--art-x").trim();
+  if (artX && artX !== "50%") return `${artX} 50%`;
+  return undefined;
+}
+
 function originOf(target: Element | null): Origin | undefined {
   const own = target?.closest<HTMLElement>("[data-origin]");
   if (own) {
+    // Ignore clicks on nested interactive controls (e.g. Play / My List inside the hero card).
+    const interactive = target?.closest("button, a");
+    if (interactive && interactive !== own && own.contains(interactive)) return undefined;
     const r = own.getBoundingClientRect();
     if (r.width <= 0) return undefined;
     const img = own.querySelector("img");
     const loaded = img?.complete && img.naturalWidth > 0 ? img : undefined;
-    const objPos = loaded ? getComputedStyle(loaded).objectPosition : undefined;
     return {
       x: r.left,
       y: r.top,
@@ -27,9 +38,9 @@ function originOf(target: Element | null): Origin | undefined {
       h: r.height,
       src: loaded ? loaded.currentSrc || loaded.src : undefined,
       el: own,
-      // The corners it's drawn with (the sheet lands on exactly these), else the ones it says.
-      radius: parseFloat(getComputedStyle(own).borderTopLeftRadius) || Number(own.dataset.origin) || 4,
-      objectPosition: objPos && objPos !== "50% 50%" ? objPos : undefined,
+      // Read radius from the declared attribute instead of triggering getComputedStyle on every click.
+      radius: Number(own.dataset.origin) || 4,
+      objectPosition: inlineObjectPosition(loaded),
     };
   }
   const card = cardAt(target);
@@ -68,15 +79,14 @@ export function liveOrigin(origin: Origin | undefined): Origin | undefined {
   const h = oh > 0 && Math.abs(oh - r.height) > 0.5 ? oh : r.height;
   const x = r.left + (r.width - w) / 2;
   const y = r.top + (r.height - h) / 2;
-  const img = origin.el.querySelector("img");
-  const objPos = img ? getComputedStyle(img).objectPosition : origin.objectPosition;
+  const img = origin.el.querySelector("img") ?? undefined;
   return {
     ...origin,
     x,
     y,
     w,
     h,
-    radius: parseFloat(getComputedStyle(origin.el).borderTopLeftRadius) || origin.radius,
-    objectPosition: objPos && objPos !== "50% 50%" ? objPos : origin.objectPosition,
+    radius: origin.radius,
+    objectPosition: inlineObjectPosition(img) ?? origin.objectPosition,
   };
 }

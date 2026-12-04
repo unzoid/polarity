@@ -1,4 +1,4 @@
-import { useEffect, useState, type CSSProperties } from "react";
+import { memo, useEffect, useMemo, useState, type CSSProperties } from "react";
 import { avatarDef } from "../lib/account";
 import { LruMap } from "../lib/lru";
 import { GLASS_AVATARS } from "./glassAvatars";
@@ -7,6 +7,7 @@ import { GLASS_AVATARS } from "./glassAvatars";
 const STORAGE_PREFIX = "polar.avatar:v1:";
 const cache = new LruMap<string, string>(128);
 const inFlight = new Map<string, Promise<string>>();
+const baseStyleCache = new Map<string, CSSProperties>();
 let art: Promise<typeof import("./avatarArt")> | undefined;
 
 function readCachedAvatar(key: string): string | undefined {
@@ -35,13 +36,22 @@ function writeCachedAvatar(key: string, uri: string) {
   }
 }
 
-/** The art for `id`: at once when it's been drawn before, else once DiceBear's chunk has loaded. */
-function useAvatarUri(id: string) {
-  const key = avatarDef(id).id;
-  const [uri, setUri] = useState(() => readCachedAvatar(key));
+function tileStyle(from: string, to: string): CSSProperties {
+  const key = `${from}|${to}`;
+  let s = baseStyleCache.get(key);
+  if (!s) {
+    s = { "--avatar-from": from, "--avatar-to": to } as CSSProperties;
+    baseStyleCache.set(key, s);
+  }
+  return s;
+}
+
+/** The art for `key`: at once when it's been drawn before, else once DiceBear's chunk has loaded. */
+function useAvatarUri(key: string) {
+  const syncUri = readCachedAvatar(key);
+  const [asyncState, setAsyncState] = useState<{ key: string; uri: string } | undefined>();
   useEffect(() => {
-    const known = readCachedAvatar(key);
-    if (known) return setUri(known);
+    if (syncUri) return;
     let live = true;
     let job = inFlight.get(key);
     if (!job) {
@@ -54,7 +64,7 @@ function useAvatarUri(id: string) {
     }
     job.then(
       (rendered) => {
-        if (live) setUri(rendered);
+        if (live) setAsyncState({ key, uri: rendered });
       },
       // The chunk didn't load (offline, or the page is going away mid-load, which WebKit
       // reports as a failed import): the tile shows its colours only, and the next avatar tries again.
@@ -66,22 +76,21 @@ function useAvatarUri(id: string) {
     return () => {
       live = false;
     };
-  }, [key]);
-  return uri;
+  }, [key, syncUri]);
+  return syncUri ?? (asyncState?.key === key ? asyncState.uri : undefined);
 }
 
 /** A profile avatar: a colour tile with DiceBear art. Scales with its box. */
-export function Avatar({ id, className, style }: { id: string; className?: string; style?: CSSProperties }) {
+export const Avatar = memo(function Avatar({ id, className, style }: { id: string; className?: string; style?: CSSProperties }) {
   const a = avatarDef(id);
-  const uri = useAvatarUri(id);
+  const uri = useAvatarUri(a.id);
+  const mergedStyle = useMemo(
+    () => (style ? ({ ...style, "--avatar-from": a.from, "--avatar-to": a.to } as CSSProperties) : tileStyle(a.from, a.to)),
+    [style, a.from, a.to],
+  );
   return (
-    <span
-      className={className ? `avatar ${className}` : "avatar"}
-      data-style={a.style}
-      style={{ ...style, "--avatar-from": a.from, "--avatar-to": a.to } as CSSProperties}
-      aria-hidden
-    >
-      {uri && <img src={uri} alt="" draggable={false} />}
+    <span className={className ? `avatar ${className}` : "avatar"} data-style={a.style} style={mergedStyle} aria-hidden>
+      {uri && <img src={uri} alt="" decoding="async" draggable={false} />}
     </span>
   );
-}
+});

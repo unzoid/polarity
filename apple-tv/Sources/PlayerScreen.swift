@@ -1,6 +1,7 @@
 import AVFoundation
 import AVKit
 import CoreMedia
+import PolarKit
 import SwiftUI
 import UIKit
 
@@ -99,6 +100,7 @@ private struct PlayerStage: View {
             save()
             player.close()
             library.refreshProgress()
+            Task { await library.syncIfSignedIn() }
         }
     }
 
@@ -178,10 +180,10 @@ private struct PlayerStage: View {
 
     /// Saves where it got to, once it's known how long the video is.
     private func save() {
-        guard let core = library.core, player.duration > 0, player.position > 0 else { return }
+        guard let client = library.client, player.duration > 0, player.position > 0 else { return }
         let resume = playing.resume(position: player.position, duration: player.duration, streamJson: source.streamJson)
         do {
-            try core.saveProgress(resume: resume)
+            try client.saveProgress(resume: resume)
         } catch {
             NSLog("polar: progress not saved: %@", error.localizedDescription)
         }

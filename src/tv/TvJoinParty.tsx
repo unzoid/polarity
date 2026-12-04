@@ -7,10 +7,6 @@ import { CODE_LENGTH, setJoinPartyOpen } from "../lib/party";
 import { useBack, useFocusTrap } from "./shell";
 import { TvKeyboard } from "./TvKeyboard";
 
-/**
- * TV mode's "Join a Watch Party": the code on the on-screen keyboard (or a
- * real one). Joins as soon as the sixth character is in; Back cancels.
- */
 export function TvJoinParty() {
   const { profile } = useAccount();
   const ref = useRef<HTMLDivElement>(null);
@@ -27,9 +23,7 @@ export function TvJoinParty() {
       </header>
       <div className="tv-osk tv-name-osk">
         <TvKeyboard text={code} onChange={change} onSubmit={() => submit()} placeholder="Party code" active max={CODE_LENGTH} />
-        <p className="tv-join-error" role="alert" data-shown={!!error}>
-          {error}
-        </p>
+        <p className="tv-join-error" role="alert" data-shown={!!error}>{error}</p>
         <button className="tv-pill tv-name-save" onClick={() => submit()} disabled={busy || !code} aria-busy={busy}>
           <WatchParty size={20} />
           <BusyLabel busy={busy}>Join</BusyLabel>

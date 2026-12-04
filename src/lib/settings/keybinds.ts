@@ -1,115 +1,39 @@
 import { storeLocal } from "../errors";
-import { useSyncExternalStore } from "react";
-import { settingsChanged } from "./changes";
 import { isRecord, strings, storedJson } from "../parse";
 import { isMac, MOD } from "../platform/device";
-
-/**
- * Keyboard shortcuts, rebindable in Settings → Controls. A binding is a combo
- * string like "k", "ArrowLeft", "Space" or "Ctrl+Shift+T"; each action has up
- * to two. Saved locally and synced with the profile (account/settingsSync.ts).
- *
- * A controller drives the same actions: gamepad.ts presses an action's first
- * key, so rebinding never strands a controller button.
- */
-export type Action =
-  | "playPause"
-  | "seekBack"
-  | "seekForward"
-  | "frameBack"
-  | "frameForward"
-  | "volumeUp"
-  | "volumeDown"
-  | "mute"
-  | "fullscreen"
-  | "pinWindow"
-  | "miniPlayer"
-  | "fill"
-  | "skip"
-  | "nextEpisode"
-  | "tracks"
-  | "episodes"
-  | "sources"
-  | "speed"
-  | "screenshot"
-  | "toggleTv"
-  | "search"
-  | "openFile";
+import { createStore } from "../store";
+import { settingsChanged } from "./changes";
 
 export type ActionGroup = "player" | "app";
 
-export const ACTIONS: { id: Action; label: string; group: ActionGroup }[] = [
-  { id: "playPause", label: "Play / pause", group: "player" },
-  { id: "seekBack", label: "Skip back", group: "player" },
-  { id: "seekForward", label: "Skip forward", group: "player" },
-  { id: "frameBack", label: "Back one frame", group: "player" },
-  { id: "frameForward", label: "Forward one frame", group: "player" },
-  { id: "volumeUp", label: "Volume up", group: "player" },
-  { id: "volumeDown", label: "Volume down", group: "player" },
-  { id: "mute", label: "Mute", group: "player" },
-  { id: "fullscreen", label: "Fullscreen", group: "player" },
-  { id: "pinWindow", label: "Pin window on top", group: "player" },
-  { id: "miniPlayer", label: "Picture in Picture", group: "player" },
-  { id: "fill", label: "Crop mode", group: "player" },
-  { id: "skip", label: "Skip intro / recap", group: "player" },
-  { id: "nextEpisode", label: "Next episode", group: "player" },
-  { id: "tracks", label: "Subtitles & audio", group: "player" },
-  { id: "episodes", label: "Episodes", group: "player" },
-  { id: "sources", label: "Sources", group: "player" },
-  { id: "speed", label: "Playback speed", group: "player" },
-  { id: "screenshot", label: "Save a screenshot", group: "player" },
-  { id: "toggleTv", label: "Switch TV / desktop mode", group: "app" },
-  { id: "search", label: "Search", group: "app" },
-  { id: "openFile", label: "Open file", group: "app" },
-];
+const ACTION_SPECS = [
+  ["playPause", "Play / pause", "player", ["Space", "k"]], ["seekBack", "Skip back", "player", ["ArrowLeft", "j"]],
+  ["seekForward", "Skip forward", "player", ["ArrowRight", "l"]], ["frameBack", "Back one frame", "player", [","]],
+  ["frameForward", "Forward one frame", "player", ["."]], ["volumeUp", "Volume up", "player", ["ArrowUp"]],
+  ["volumeDown", "Volume down", "player", ["ArrowDown"]], ["mute", "Mute", "player", ["m"]],
+  ["fullscreen", "Fullscreen", "player", ["f"]], ["pinWindow", "Pin window on top", "player", ["p"]],
+  ["miniPlayer", "Picture in Picture", "player", ["i"]], ["fill", "Crop mode", "player", ["z"]],
+  ["skip", "Skip intro / recap", "player", ["s"]], ["nextEpisode", "Next episode", "player", ["n"]],
+  ["tracks", "Subtitles & audio", "player", ["c"]], ["episodes", "Episodes", "player", ["e"]],
+  ["sources", "Sources", "player", ["o"]], ["speed", "Playback speed", "player", ["r"]],
+  ["screenshot", "Save a screenshot", "player", [`${MOD}+s`]], ["toggleTv", "Switch TV / desktop mode", "app", ["F10"]],
+  ["search", "Search", "app", ["/", `${MOD}+k`]], ["openFile", "Open file", "app", [`${MOD}+o`]],
+] as const;
 
-export const GROUPS: { id: ActionGroup; label: string }[] = [
-  { id: "player", label: "Player" },
-  { id: "app", label: "App" },
-];
-
-export const DEFAULT_BINDINGS: Record<Action, string[]> = {
-  playPause: ["Space", "k"],
-  seekBack: ["ArrowLeft", "j"],
-  seekForward: ["ArrowRight", "l"],
-  frameBack: [","],
-  frameForward: ["."],
-  volumeUp: ["ArrowUp"],
-  volumeDown: ["ArrowDown"],
-  mute: ["m"],
-  fullscreen: ["f"],
-  pinWindow: ["p"],
-  miniPlayer: ["i"],
-  fill: ["z"],
-  skip: ["s"],
-  nextEpisode: ["n"],
-  tracks: ["c"],
-  episodes: ["e"],
-  sources: ["o"],
-  speed: ["r"],
-  screenshot: [`${MOD}+s`],
-  toggleTv: ["F10"],
-  // Letters are stored lower-case (see comboOf); they're shown upper-case.
-  search: ["/", `${MOD}+k`],
-  openFile: [`${MOD}+o`],
-};
-
-/** Keys that keep their meaning everywhere and can't be bound: Back, and typing into fields. */
+export type Action = (typeof ACTION_SPECS)[number][0];
+export const ACTIONS: { id: Action; label: string; group: ActionGroup }[] = ACTION_SPECS.map(([id, label, group]) => ({ id, label, group }));
+export const GROUPS: { id: ActionGroup; label: string }[] = [{ id: "player", label: "Player" }, { id: "app", label: "App" }];
+export const DEFAULT_BINDINGS = Object.fromEntries(ACTION_SPECS.map(([id, , , keys]) => [id, [...keys]])) as Record<Action, string[]>;
 export const RESERVED = new Set(["Escape", "Tab", "Enter", "Backspace"]);
 export const MAX_BINDINGS = 2;
 
 const STORAGE = "polar.keybinds";
+const swapMod = (combo: string, from: string, to: string) =>
+  combo.split("+").map((k, i, all) => (i < all.length - 1 && k === from ? to : k)).join("+");
 
-const load = (): Record<Action, string[]> => ({ ...DEFAULT_BINDINGS, ...readBindings(storedJson(localStorage, STORAGE)) });
+export const toPortable = (combo: string, mod = MOD) => swapMod(combo, mod, "Mod");
+export const fromPortable = (combo: string, mod = MOD) => swapMod(combo, "Mod", mod);
 
-/**
- * Stored and synced combos write this OS's shortcut modifier (Ctrl, or ⌘ on a Mac) as "Mod", so
- * Ctrl+K set on Windows arrives on a Mac as ⌘K and back (critique L5). Other modifiers stay as they are.
- */
-export const toPortable = (combo: string, mod = MOD) => combo.split("+").map((k, i, all) => (i < all.length - 1 && k === mod ? "Mod" : k)).join("+");
-export const fromPortable = (combo: string, mod = MOD) => combo.split("+").map((k, i, all) => (i < all.length - 1 && k === "Mod" ? mod : k)).join("+");
-
-/** Stored or synced overrides: known actions only, each a list of combos (critique M9). */
 export function readBindings(v: unknown): Partial<Record<Action, string[]>> {
   if (!isRecord(v)) return {};
   return Object.fromEntries(
@@ -119,47 +43,54 @@ export function readBindings(v: unknown): Partial<Record<Action, string[]>> {
   );
 }
 
-let bindings = load();
-const listeners = new Set<() => void>();
+const store = createStore<Record<Action, string[]>>({ ...DEFAULT_BINDINGS, ...readBindings(storedJson(localStorage, STORAGE)) });
+const actionGroupById = new Map<Action, ActionGroup>(ACTIONS.map((a) => [a.id, a.group]));
+let comboIndex = new Map<string, Action[]>();
 
-/** Only what differs from the defaults is stored (and synced), so new defaults reach everyone else. */
+function rebuildComboIndex(bindings: Record<Action, string[]>) {
+  const next = new Map<string, Action[]>();
+  for (const a of ACTIONS) {
+    for (const combo of bindings[a.id]) {
+      let list = next.get(combo);
+      if (!list) next.set(combo, (list = []));
+      list.push(a.id);
+    }
+  }
+  comboIndex = next;
+}
+rebuildComboIndex(store.get());
+
 export const bindingOverrides = (): Partial<Record<Action, string[]>> =>
   Object.fromEntries(
-    Object.entries(bindings)
+    Object.entries(store.get())
       .filter(([a, combos]) => combos.join() !== DEFAULT_BINDINGS[a as Action].join())
       .map(([a, combos]) => [a, combos.map((k) => toPortable(k))]),
   );
 
+function sameBindings(a: Record<Action, string[]>, b: Record<Action, string[]>): boolean {
+  for (const { id } of ACTIONS) {
+    const ca = a[id];
+    const cb = b[id];
+    if (ca.length !== cb.length) return false;
+    for (let i = 0; i < ca.length; i++) if (ca[i] !== cb[i]) return false;
+  }
+  return true;
+}
+
 function commit(next: Record<Action, string[]>, { quiet = false } = {}) {
-  bindings = next;
+  if (sameBindings(store.get(), next)) return;
+  store.set(next);
+  rebuildComboIndex(next);
   storeLocal(STORAGE, JSON.stringify(bindingOverrides()));
-  listeners.forEach((l) => l());
   if (!quiet) settingsChanged();
 }
 
-/** Replace every binding with the defaults plus `overrides` (a synced profile's). */
-export function applyBindingOverrides(overrides: unknown) {
-  commit({ ...DEFAULT_BINDINGS, ...readBindings(overrides) }, { quiet: true });
-}
+export const applyBindingOverrides = (overrides: unknown) => commit({ ...DEFAULT_BINDINGS, ...readBindings(overrides) }, { quiet: true });
+export const useBindings = store.use;
 
-export function useBindings() {
-  return useSyncExternalStore(
-    (l) => {
-      listeners.add(l);
-      return () => listeners.delete(l);
-    },
-    () => bindings,
-  );
-}
-
-/**
- * Bind `combo` to `action` in slot `index` (append if past the end). A combo
- * belongs to one action at a time; it's taken off any other action, which is
- * returned so the UI can say so.
- */
 export function bind(action: Action, index: number, combo: string): Action | null {
   let stolenFrom: Action | null = null;
-  const next = { ...bindings };
+  const next = { ...store.get() };
   for (const a of Object.keys(next) as Action[]) {
     if (a !== action && next[a].includes(combo)) {
       next[a] = next[a].filter((c) => c !== combo);
@@ -173,20 +104,13 @@ export function bind(action: Action, index: number, combo: string): Action | nul
   return stolenFrom;
 }
 
-export function unbind(action: Action, index: number) {
-  commit({ ...bindings, [action]: bindings[action].filter((_, i) => i !== index) });
-}
-
-export function resetBindings(action?: Action) {
-  commit(action ? { ...bindings, [action]: DEFAULT_BINDINGS[action] } : { ...DEFAULT_BINDINGS });
-}
+export const unbind = (action: Action, index: number) =>
+  commit({ ...store.get(), [action]: store.get()[action].filter((_, i) => i !== index) });
+export const resetBindings = (action?: Action) =>
+  commit(action ? { ...store.get(), [action]: DEFAULT_BINDINGS[action] } : { ...DEFAULT_BINDINGS });
 
 const MODIFIER_KEYS = new Set(["Control", "Shift", "Alt", "Meta", "AltGraph", "CapsLock"]);
 
-/**
- * The combo a key press makes, or null for a lone modifier. Shift only counts
- * with named keys: for characters it's already in the key ("?" not "Shift+/").
- */
 export function comboOf(e: Pick<KeyboardEvent, "key" | "ctrlKey" | "altKey" | "shiftKey" | "metaKey">): string | null {
   if (MODIFIER_KEYS.has(e.key)) return null;
   const key = e.key === " " ? "Space" : e.key.length === 1 ? e.key.toLowerCase() : e.key;
@@ -194,53 +118,37 @@ export function comboOf(e: Pick<KeyboardEvent, "key" | "ctrlKey" | "altKey" | "s
   return [...mods.filter(Boolean), key].join("+");
 }
 
-/** The action a key press triggers, among `group`'s (all groups if omitted). */
 export function actionFor(e: KeyboardEvent, group?: ActionGroup): Action | null {
   const combo = comboOf(e);
   if (!combo) return null;
-  for (const a of ACTIONS) {
-    if ((!group || a.group === group) && bindings[a.id].includes(combo)) return a.id;
-  }
+  const matched = comboIndex.get(combo);
+  if (!matched) return null;
+  if (!group) return matched[0] ?? null;
+  for (const id of matched) if (actionGroupById.get(id) === group) return id;
   return null;
 }
 
-/** A synthetic key press for `action`'s first binding (how the controller triggers it). */
 export function keyEventFor(action: Action): KeyboardEventInit | null {
-  const combo = bindings[action][0];
+  const combo = store.get()[action][0];
   if (!combo) return null;
-  const parts = combo.split("+");
-  const key = parts.pop()!;
+  const parts = combo.split("+"), key = parts.pop()!;
   return {
     key: key === "Space" ? " " : key,
-    ctrlKey: parts.includes("Ctrl"),
-    altKey: parts.includes("Alt"),
-    shiftKey: parts.includes("Shift"),
-    metaKey: parts.includes("Meta"),
+    ctrlKey: parts.includes("Ctrl"), altKey: parts.includes("Alt"), shiftKey: parts.includes("Shift"), metaKey: parts.includes("Meta"),
   };
 }
 
 const KEY_LABELS: Record<string, string> = {
-  ArrowLeft: "←",
-  ArrowRight: "→",
-  ArrowUp: "↑",
-  ArrowDown: "↓",
-  Space: "Space",
-  " ": "Space",
+  ArrowLeft: "←", ArrowRight: "→", ArrowUp: "↑", ArrowDown: "↓", Space: "Space", " ": "Space",
   ...(isMac ? { Meta: "⌘", Alt: "⌥", Shift: "⇧", Ctrl: "⌃" } : { Meta: "Win" }),
 };
 
-/** "Ctrl+Shift+T" → ["Ctrl", "Shift", "T"], keys as people read them (⌘ ⌥ ⇧ on a Mac). */
-export function comboLabel(combo: string): string[] {
-  return combo.split("+").map((k) => KEY_LABELS[k] ?? (k.length === 1 ? k.toUpperCase() : k));
-}
-
-/** The first shortcut for `action`, written out ("F10"), for menus and tooltips. */
+export const comboLabel = (combo: string): string[] =>
+  combo.split("+").map((k) => KEY_LABELS[k] ?? (k.length === 1 ? k.toUpperCase() : k));
 export const shortcutText = (action: Action) => {
-  const combo = bindings[action][0];
+  const combo = store.get()[action][0];
   return combo ? comboLabel(combo).join("+") : null;
 };
-
-/** A tooltip with its shortcut: "Mute (M)". */
 export const withShortcut = (label: string, action: Action) => {
   const s = shortcutText(action);
   return s ? `${label} (${s})` : label;

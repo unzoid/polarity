@@ -25,7 +25,7 @@
 //! `polarity://discord-join`, and Polarity connects to Discord ([`listen`]) to take the join that
 //! Discord holds for it.
 // The phone apps have no Discord IPC: there the commands do nothing.
-#![cfg_attr(any(target_os = "android", target_os = "ios"), allow(dead_code))]
+#![cfg_attr(target_os = "android", allow(dead_code))]
 
 use serde::{Deserialize, Serialize};
 
@@ -133,19 +133,19 @@ fn line(text: &str) -> Option<String> {
 
 /// The `activity` of a `SET_ACTIVITY` (type 3: "Watching").
 fn payload(a: &Activity) -> serde_json::Value {
-    #[derive(Serialize)]
-    struct Timestamps {
-        #[serde(skip_serializing_if = "Option::is_none")]
-        start: Option<i64>,
-        #[serde(skip_serializing_if = "Option::is_none")]
-        end: Option<i64>,
-    }
     let mut out = serde_json::json!({ "type": 3, "details": line(&a.details).unwrap_or_else(|| "Watching".into()) });
     if let Some(state) = a.state.as_deref().and_then(line) {
         out["state"] = state.into();
     }
     if a.start.is_some() || a.end.is_some() {
-        out["timestamps"] = serde_json::to_value(Timestamps { start: a.start, end: a.end }).unwrap();
+        let mut ts = serde_json::Map::new();
+        if let Some(s) = a.start {
+            ts.insert("start".into(), s.into());
+        }
+        if let Some(e) = a.end {
+            ts.insert("end".into(), e.into());
+        }
+        out["timestamps"] = ts.into();
     }
     if let Some(image) = a.image.as_deref().filter(|u| u.starts_with("https://") && u.len() <= 256) {
         let mut assets = serde_json::json!({ "large_image": image });
@@ -183,7 +183,7 @@ fn frame(op: u32, body: &serde_json::Value) -> Vec<u8> {
     out
 }
 
-#[cfg(not(any(target_os = "android", target_os = "ios")))]
+#[cfg(not(target_os = "android"))]
 mod ipc {
     use std::io::{Read, Write};
     use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
@@ -555,7 +555,7 @@ mod ipc {
     }
 }
 
-#[cfg(any(target_os = "android", target_os = "ios"))]
+#[cfg(target_os = "android")]
 mod ipc {
     pub fn available() -> bool {
         false
@@ -716,19 +716,26 @@ mod tests {
 
     #[test]
     fn the_build_uses_polaritys_application_unless_it_names_another_or_none() {
-        assert_eq!(pick_client_id(None, false), Some(APP_ID));
-        assert_eq!(pick_client_id(Some("123456789012345678"), false), Some("123456789012345678"));
-        assert_eq!(pick_client_id(Some(""), false), None);
-        assert_eq!(pick_client_id(Some("not-an-id"), false), None);
+        for (arg, dev, want) in [
+            (None, false, Some(APP_ID)),
+            (Some("123456789012345678"), false, Some("123456789012345678")),
+            (Some(""), false, None),
+            (Some("not-an-id"), false, None),
+        ] {
+            assert_eq!(pick_client_id(arg, dev), want);
+        }
     }
 
     #[test]
     fn a_dev_build_uses_its_own_application_or_none() {
-        assert_eq!(pick_client_id(Some("123456789012345678"), true), Some("123456789012345678"));
-        // Without the variable it stays off Discord rather than speaking as the released app.
-        assert_eq!(pick_client_id(None, true), None);
-        assert_eq!(pick_client_id(Some(""), true), None);
-        assert_eq!(pick_client_id(Some("not-an-id"), true), None);
+        for (arg, want) in [
+            (Some("123456789012345678"), Some("123456789012345678")),
+            (None, None),
+            (Some(""), None),
+            (Some("not-an-id"), None),
+        ] {
+            assert_eq!(pick_client_id(arg, true), want);
+        }
     }
 
     fn activity() -> Activity {
@@ -785,8 +792,7 @@ mod tests {
             end: None,
             image: Some("http://media.example.com/poster.jpg".into()),
             image_text: None,
-            buttons: vec![],
-            join: None,
+            ..activity()
         };
         assert_eq!(payload(&a), serde_json::json!({ "type": 3, "details": "x " }));
         let long = Activity { details: "y".repeat(300), ..a };
@@ -887,7 +893,7 @@ mod tests {
     }
 
     /// A stand-in for Discord on the other end of a socket pair.
-    #[cfg(all(unix, not(any(target_os = "android", target_os = "ios"))))]
+    #[cfg(all(unix, not(target_os = "android")))]
     mod stand_in {
         use super::*;
         use std::io::{Read, Write};
@@ -945,7 +951,7 @@ mod tests {
         }
     }
 
-    #[cfg(all(unix, not(any(target_os = "android", target_os = "ios"))))]
+    #[cfg(all(unix, not(target_os = "android")))]
     #[test]
     fn sends_the_latest_activity_and_keeps_to_the_rate() {
         // Both queued before the thread starts, so it can only ever see them together.
@@ -967,7 +973,7 @@ mod tests {
         assert!(asked.elapsed() >= std::time::Duration::from_secs(3), "Discord's rate limit kept");
     }
 
-    #[cfg(all(unix, not(any(target_os = "android", target_os = "ios"))))]
+    #[cfg(all(unix, not(target_os = "android")))]
     #[test]
     fn a_join_from_discord_is_passed_on_also_with_nothing_shown() {
         let (tx, mut discord, joins) = stand_in::start(Vec::new());
@@ -986,7 +992,7 @@ mod tests {
         assert_eq!(discord.read(), (4, serde_json::json!({ "x": 1 })));
     }
 
-    #[cfg(all(unix, not(any(target_os = "android", target_os = "ios"))))]
+    #[cfg(all(unix, not(target_os = "android")))]
     #[test]
     fn a_request_to_join_is_accepted_only_while_the_activity_offers_a_join() {
         let (tx, mut discord, _) = stand_in::start(Vec::new());

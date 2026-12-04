@@ -2,7 +2,7 @@
 
 use std::collections::HashMap;
 use std::sync::Mutex;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 
@@ -11,6 +11,8 @@ use crate::locks::Locked;
 const API: &str = "https://api.seekr.tv";
 /// Largest thumbnail index read; a long film's is well under 1 MB.
 const VTT_MAX: usize = 4 << 20;
+const CACHE_TTL: Duration = Duration::from_secs(6 * 60 * 60);
+const CACHE_MAX: usize = 64;
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -50,7 +52,7 @@ struct Validation {
 
 pub struct Seekr {
     http: reqwest::Client,
-    cache: Mutex<HashMap<String, Option<PreviewTrack>>>,
+    cache: Mutex<HashMap<String, (Instant, Option<PreviewTrack>)>>,
 }
 
 impl Default for Seekr {
@@ -67,8 +69,10 @@ impl Seekr {
     /// `video_id` is a movie `tt…` or an episode `tt…:season:episode`.
     pub async fn track(&self, key: &str, video_id: &str, duration_ms: u64) -> Result<Option<PreviewTrack>, String> {
         let cache_key = format!("{video_id}@{}", duration_ms / 1000);
-        if let Some(hit) = self.cache.locked().get(&cache_key) {
-            return Ok(hit.clone());
+        if let Some((at, hit)) = self.cache.locked().get(&cache_key) {
+            if at.elapsed() < CACHE_TTL {
+                return Ok(hit.clone());
+            }
         }
 
         let mut parts = video_id.split(':');
@@ -113,7 +117,18 @@ impl Seekr {
             }
             _ => None,
         };
-        self.cache.locked().insert(cache_key, track.clone());
+        {
+            let mut cache = self.cache.locked();
+            if cache.len() >= CACHE_MAX && !cache.contains_key(&cache_key) {
+                cache.retain(|_, (at, _)| at.elapsed() < CACHE_TTL);
+                if cache.len() >= CACHE_MAX {
+                    if let Some(oldest) = cache.iter().min_by_key(|(_, (at, _))| *at).map(|(k, _)| k.clone()) {
+                        cache.remove(&oldest);
+                    }
+                }
+            }
+            cache.insert(cache_key, (Instant::now(), track.clone()));
+        }
         Ok(track)
     }
 
@@ -142,18 +157,18 @@ fn parse_vtt(vtt: &str) -> Vec<Cue> {
         let Some((start, end)) = line.split_once("-->") else { continue };
         let Some(payload) = lines.by_ref().find(|l| !l.is_empty()) else { break };
         let Some((sheet, frag)) = payload.rsplit_once("#xywh=") else { continue };
-        let n: Vec<u32> = frag.split(',').filter_map(|v| v.trim().parse().ok()).collect();
-        if n.len() < 4 {
+        let mut nums = frag.split(',').filter_map(|v| v.trim().parse::<u32>().ok());
+        let (Some(x), Some(y), Some(w), Some(h)) = (nums.next(), nums.next(), nums.next(), nums.next()) else {
             continue;
-        }
+        };
         cues.push(Cue {
             start_ms: parse_time(start.trim()),
             end_ms: parse_time(end.trim()),
             sheet: sheet.to_owned(),
-            x: n[0],
-            y: n[1],
-            w: n[2],
-            h: n[3],
+            x,
+            y,
+            w,
+            h,
         });
     }
     cues.sort_by_key(|c| c.start_ms);
@@ -162,10 +177,10 @@ fn parse_vtt(vtt: &str) -> Vec<Cue> {
 
 /// `HH:MM:SS.mmm` or `MM:SS.mmm` → ms.
 fn parse_time(t: &str) -> u64 {
-    let parts: Vec<f64> = t.split(':').filter_map(|p| p.parse().ok()).collect();
-    let secs = match parts.as_slice() {
-        [h, m, s] => h * 3600.0 + m * 60.0 + s,
-        [m, s] => m * 60.0 + s,
+    let mut parts = t.split(':').filter_map(|p| p.parse::<f64>().ok());
+    let secs = match (parts.next(), parts.next(), parts.next(), parts.next()) {
+        (Some(h), Some(m), Some(s), None) => h * 3600.0 + m * 60.0 + s,
+        (Some(m), Some(s), None, None) => m * 60.0 + s,
         _ => 0.0,
     };
     (secs * 1000.0).round() as u64

@@ -1,46 +1,47 @@
 import "../styles/screens.css";
 import { useQuery } from "@tanstack/react-query";
-import { memo, useCallback, useDeferredValue, useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from "react";
-import { cardArtUrl } from "../lib/ui";
+import { memo, useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode, type Ref } from "react";
+import { Search as SearchIcon } from "../components/icons";
 import { Img } from "../components/Img";
 import { PosterCard } from "../components/PosterCard";
 import { Segmented } from "../components/Segmented";
 import { Shelf } from "../components/title/Shelf";
-import { animeItemToPreview, useAnimeGenreArt, useAnimeSearchCatalog, withoutAnimeItems } from "../lib/anime";
+import { EmptyState } from "../components/ui/EmptyState";
+import { SearchField } from "../components/ui/SearchField";
+import { animeItemToPreview, useAnimeGenreArt } from "../lib/anime";
 import { api } from "../lib/api";
 import {
   addRecentSearch,
-  applySmartFilters,
+  appendQueryToken,
+  catalogBound,
   catalogKey,
   catalogTitle,
   clearRecentSearches,
+  clearSearchPivot,
   FOCUS_SEARCH_EVENT,
   genreOf,
-  parseSmartQuery,
+  keepWithinLimit,
   SEARCH_ANIME,
   SEARCH_GENRES,
   searchMinLength,
   searchRows,
-  trendingPicks,
-  type SearchRow,
   setSearchText,
+  trendingPicks,
   useAddonSearches,
-  useRecentSearches,
   useListable,
+  useRecentSearches,
+  useSearchPivot,
   useSearchText,
   useTrending,
-  catalogBound,
-  keepWithinLimit,
+  useUnifiedSearch,
   useViewingLimit,
+  type SearchRow,
 } from "../lib/catalog";
-import { usePrefs } from "../lib/settings";
-import { useRouter, useNavigation } from "../lib/router";
-import { useFormFactor, useTogether } from "../lib/ui";
-import { keys, useSearch, useSmartSearch } from "../lib/net";
+import { keys } from "../lib/net";
+import { useNavigation, useRouter } from "../lib/router";
+import { usePref } from "../lib/settings";
 import type { AnimeItem, ContentType, MetaPreview, PersonHit } from "../lib/types";
-import { EmptyState } from "../components/ui/EmptyState";
-import { SearchField } from "../components/ui/SearchField";
-import { Search as SearchIcon } from "../components/icons";
+import { cardArtUrl, useFormFactor, useNearViewport, useTogether } from "../lib/ui";
 import { initialsOf } from "./Person";
 
 /**
@@ -52,23 +53,33 @@ import { initialsOf } from "./Person";
  * On a desktop or tablet the field is the navbar's. On a phone this is a page of its own, as in phone apps: a
  * title, the field, and with nothing typed your recent searches and genres to start from.
  */
+const ADDON_DEBOUNCE_MS = 320;
+
+function pickSearch(q: string) {
+  clearSearchPivot();
+  setSearchText(q);
+}
+
+const renderPosterCard = (item: MetaPreview) => <PosterCard key={item.id} item={item} />;
+
 export function Search() {
   const text = useSearchText().trim();
-  const { animeEnabled } = usePrefs();
+  const pivot = useSearchPivot();
+  const animeEnabled = usePref("animeEnabled");
   const alone = useRouter().stack.length === 1;
   const phone = useFormFactor().form === "phone";
 
   return (
     <div className="scroll search-page" data-phone={phone || undefined}>
       {phone && <SearchHeader />}
-      {!text ? (
+      {!text && !pivot ? (
         phone ? (
           <SearchStart />
         ) : (
           // The stack's root with nothing typed yet: say what the field above is for.
           alone && <EmptyState>{animeEnabled ? "Search for movies, series and anime." : "Search for movies and series."}</EmptyState>
         )
-      ) : text.length < searchMinLength(text) ? (
+      ) : !pivot && text.length < searchMinLength(text) ? (
         // One Latin letter matches half the catalog: ask for another rather than show an empty page.
         <EmptyState>Type another letter to search.</EmptyState>
       ) : (
@@ -78,19 +89,16 @@ export function Search() {
   );
 }
 
-/** The phone's field (its large title is the top bar's: NavBar). The field is the page's own, so leaving the page empties it. */
 function SearchHeader() {
   const text = useSearchText();
-  const { animeEnabled } = usePrefs();
+  const animeEnabled = usePref("animeEnabled");
   const input = useRef<HTMLInputElement>(null);
 
   useEffect(() => () => setSearchText(""), []);
-
-  // The navbar's search icon and Ctrl K, while this page shows: back to the top, into the field.
   useEffect(() => {
     const onFocus = () => {
       const el = input.current;
-      if (!el?.closest('.page[data-active="true"]')) return; // a page under a title opened from here
+      if (!el?.closest('.page[data-active="true"]')) return;
       el.closest(".scroll")?.scrollTo({ top: 0, behavior: "smooth" });
       el.focus({ preventScroll: true });
       el.select();
@@ -98,7 +106,6 @@ function SearchHeader() {
     window.addEventListener(FOCUS_SEARCH_EVENT, onFocus);
     return () => window.removeEventListener(FOCUS_SEARCH_EVENT, onFocus);
   }, []);
-
   return (
     <header className="search-head">
       <SearchField
@@ -112,36 +119,32 @@ function SearchHeader() {
         autoCapitalize="none"
         autoCorrect="off"
         onKeyDown={(e) => {
-          if (e.key !== "Enter") return;
-          addRecentSearch(text);
-          e.currentTarget.blur(); // the keyboard goes, the results show
+          if (e.key === "Enter") {
+            addRecentSearch(text);
+            e.currentTarget.blur();
+          }
         }}
       />
     </header>
   );
 }
 
-/** Nothing typed on the phone's page: your last searches, then genres as tiles, one tap from their titles. */
 export function SearchStart() {
-  const { animeEnabled } = usePrefs();
+  const animeEnabled = usePref("animeEnabled");
   const recent = useRecentSearches();
-  const { data: animeArt, isPending: animeArtPending } = useAnimeGenreArt(SEARCH_ANIME, animeEnabled);
-  // The tiles come in as one, pictures and colours together (lib/ui/together.ts), not colour first and a
-  // picture here and there after.
   const together = useTogether();
+  const { data: animeArt, isPending: animeArtPending } = useAnimeGenreArt(SEARCH_ANIME, animeEnabled);
   return (
     <div className="search-start" {...together}>
       {recent.length > 0 && (
         <section className="search-start-section">
           <div className="search-start-head">
             <h2 className="t-title2">Recent</h2>
-            <button className="search-start-clear" onClick={clearRecentSearches}>
-              Clear
-            </button>
+            <button className="search-start-clear" onClick={clearRecentSearches}>Clear</button>
           </div>
           <div className="search-start-recent">
             {recent.map((r) => (
-              <button key={r} className="search-recent-item" onClick={() => setSearchText(r)}>
+              <button key={r} className="search-recent-item" onClick={() => pickSearch(r)}>
                 <SearchIcon size={18} aria-hidden />
                 <span>{r}</span>
               </button>
@@ -151,67 +154,62 @@ export function SearchStart() {
       )}
       <section className="search-start-section">
         <h2 className="t-title2">Genres</h2>
-        <div className="genre-tiles">
-          {SEARCH_GENRES.map((g) => (
-            <MovieGenreTile key={g} genre={g} />
-          ))}
-        </div>
+        <div className="genre-tiles">{SEARCH_GENRES.map((g) => <MovieGenreTile key={g} genre={g} />)}</div>
       </section>
       {animeEnabled && (
         <section className="search-start-section">
           <h2 className="t-title2">Anime</h2>
-          <div className="genre-tiles">
-            {SEARCH_ANIME.map((g) => (
-              <GenreTile key={g} genre={g} image={animeArt?.[g]} pending={animeArtPending} />
-            ))}
-          </div>
+          <div className="genre-tiles">{SEARCH_ANIME.map((g) => <GenreTile key={g} genre={g} image={animeArt?.[g]} pending={animeArtPending} />)}</div>
         </section>
       )}
     </div>
   );
 }
 
-/**
- * Each tile's two hues, as Apple TV's genre tiles: the picture's light parts take the first, shading across to the
- * second, and its shadows a deep shade of the second, so every tile is a pair of opposing colours of its own.
- */
 const TILE_HUES: Record<string, [number, number]> = {
-  Action: [32, 345],
-  Comedy: [95, 185],
-  Drama: [200, 250],
-  Horror: [0, 285],
-  "Sci-Fi": [175, 225],
-  Thriller: [280, 210],
-  Romance: [330, 15],
-  Documentary: [140, 45],
-  Isekai: [195, 300],
-  Shounen: [20, 50],
-  "Slice of Life": [85, 330],
-  Mecha: [220, 165],
-  Iyashikei: [160, 95],
-  Psychological: [265, 320],
+  Action: [32, 345], Comedy: [95, 185], Drama: [200, 250], Horror: [0, 285], "Sci-Fi": [175, 225], Thriller: [280, 210],
+  Romance: [330, 15], Documentary: [140, 45], Isekai: [195, 300], Shounen: [20, 50], "Slice of Life": [85, 330],
+  Mecha: [220, 165], Iyashikei: [160, 95], Psychological: [265, 320],
 };
 
 /**
  * A movie genre's tile: the backdrop of its most popular movie, from the same request the genre's results lead
  * with, so a tap finds them already loaded.
  */
-function MovieGenreTile({ genre }: { genre: string }) {
-  const { data, isPending } = useGenreRow("movie", genre);
-  return <GenreTile genre={genre} image={cardArtUrl(data?.find((m) => m.background)?.background, "landscape")} pending={isPending} />;
-}
+const MovieGenreTile = memo(function MovieGenreTile({ genre }: { genre: string }) {
+  const [ref, near] = useNearViewport<HTMLButtonElement>(false);
+  const { data, isPending } = useGenreRow("movie", genre, near);
+  const image = useMemo(() => cardArtUrl(data?.find((m) => m.background)?.background, "landscape"), [data]);
+  return <GenreTile tileRef={ref} genre={genre} image={image} pending={!near || isPending} />;
+});
 
 /**
  * A genre to search by: its name over its picture in the genre's two colours. Until its picture is in (and the
  * set's, screens.css) it's a placeholder; a genre with no picture to be had shows its two colours alone.
  */
-function GenreTile({ genre, image, pending }: { genre: string; image?: string; pending: boolean }) {
+const GenreTile = memo(function GenreTile({
+  genre,
+  image,
+  pending,
+  tileRef,
+}: {
+  genre: string;
+  image?: string;
+  pending: boolean;
+  tileRef?: Ref<HTMLButtonElement>;
+}) {
   const [loaded, setLoaded] = useState<string>();
   const [failed, setFailed] = useState<string>();
   const [a, b] = TILE_HUES[genre] ?? [220, 280];
   const art = image && failed !== image ? (loaded === image ? "ready" : "loading") : pending ? "loading" : "none";
   return (
-    <button className="genre-tile pressable" data-art={art} style={{ "--tile-a": a, "--tile-b": b } as CSSProperties} onClick={() => setSearchText(genre)}>
+    <button
+      ref={tileRef}
+      className="genre-tile pressable"
+      data-art={art}
+      style={{ "--tile-a": a, "--tile-b": b } as CSSProperties}
+      onClick={() => pickSearch(genre)}
+    >
       {image && failed !== image && (
         <img
           src={image}
@@ -227,7 +225,7 @@ function GenreTile({ genre, image, pending }: { genre: string; image?: string; p
       <span>{genre}</span>
     </button>
   );
-}
+});
 
 function useGenreRow(type: ContentType, genre: string, enabled = true) {
   const viewing = useViewingLimit();
@@ -243,63 +241,76 @@ function useGenreRow(type: ContentType, genre: string, enabled = true) {
 type SearchFilter = "all" | "movies" | "series" | "people" | "anime";
 
 function Results({ text }: { text: string }) {
-  const [query, setQuery] = useState(text);
-  const deferred = useDeferredValue(query);
-
-  // Keystrokes update the field instantly; the network and result shelves wait for a pause.
+  const [addonQuery, setAddonQuery] = useState(text);
   useEffect(() => {
-    const t = window.setTimeout(() => setQuery(text), 180);
+    const t = window.setTimeout(() => setAddonQuery(text), ADDON_DEBOUNCE_MS);
     return () => window.clearTimeout(t);
   }, [text]);
-
-  return <ResultsBody query={deferred} typing={text !== deferred} />;
+  return <ResultsBody text={text} addonQuery={addonQuery} />;
 }
 
-const ResultsBody = memo(function ResultsBody({ query: deferred, typing }: { query: string; typing: boolean }) {
-  const [filter, setFilter] = useState<SearchFilter>("all");
-  const [dismissedChips, setDismissedChips] = useState<Set<string>>(() => new Set());
-  const { animeEnabled } = usePrefs();
+const ResultsBody = memo(function ResultsBody({ text, addonQuery }: { text: string; addonQuery: string }) {
   const { navigate } = useNavigation();
-  useEffect(() => {
-    setFilter("all");
-    setDismissedChips(new Set());
-  }, [deferred]);
+  const search = useUnifiedSearch({ text });
+  const {
+    query: deferred,
+    isSemanticMode,
+    ready,
+    isError,
+    refetch,
+    signals,
+    dismissSignal,
+    relaxations,
+    applyRelaxation,
+    quickRefiners,
+    correctedTitle,
+    pivot,
+    unifiedTop,
+    movies: movieEntries,
+    series: seriesEntries,
+    animeItems: animeEntries,
+    people,
+    neighbors,
+    neighborsTitle,
+    allowAnime,
+    animeLoading,
+    animeFailed,
+    animeTitle,
+    animeGenre,
+    animeBrowse,
+  } = search;
 
-  const parsed = useMemo(() => parseSmartQuery(deferred), [deferred]);
-  const activeChips = useMemo(
-    () => parsed.chips.filter((c) => !dismissedChips.has(c.id)),
-    [parsed.chips, dismissedChips],
-  );
-  // Keep the full natural-language query for Rust's smart search so genre/type context isn't lost before ranking.
-  const effectiveQuery = deferred;
-  const activeTypeChip = activeChips.find((c) => c.kind === "type")?.mediaType;
-  const activeGenreChip = activeChips.find((c) => c.kind === "genre")?.genre;
+  const [localFilter, setLocalFilter] = useState<{ query: string; value: SearchFilter }>({ query: deferred, value: "all" });
+  const filter: SearchFilter = localFilter.query === deferred ? localFilter.value : "all";
+  const setFilter = useCallback((value: SearchFilter) => setLocalFilter({ query: deferred, value }), [deferred]);
 
-  const { data, isPlaceholderData, isError, refetch } = useSearch(effectiveQuery);
-  const hasQuery = deferred.length >= searchMinLength(deferred);
-  const smartInstant = useSmartSearch(hasQuery ? effectiveQuery : "");
-  const genre = hasQuery ? (genreOf(deferred) ?? activeGenreChip) : undefined;
-  // Show-first anime search backed by Rust/Jikan (zero AniList calls).
-  const anime = useAnimeSearchCatalog(animeEnabled && hasQuery ? effectiveQuery : "");
-  const animeLeads = animeEnabled && smartInstant.data?.hits[0]?.mediaType === "anime";
-  const fromAddons = useAddonSearches(hasQuery ? effectiveQuery : "");
+  const animeEnabled = usePref("animeEnabled");
   const viewing = useViewingLimit();
+  const hasAddonQuery = !isSemanticMode && addonQuery.length >= searchMinLength(addonQuery);
+  const fromAddons = useAddonSearches(hasAddonQuery ? addonQuery : "");
+  const genre = !isSemanticMode && deferred.length >= searchMinLength(deferred) ? genreOf(deferred) : undefined;
 
-  // An anime shows once, in the Anime row, not duplicated in Movies or Series.
-  const movies = useMemo(
-    () => applySmartFilters(withoutAnimeItems(data?.movies, anime.items), parsed, dismissedChips),
-    [data?.movies, anime.items, parsed, dismissedChips],
+  const movies = useMemo(() => movieEntries.filter((e) => e.kind === "meta").map((e) => e.item), [movieEntries]);
+  const series = useMemo(() => seriesEntries.filter((e) => e.kind === "meta").map((e) => e.item), [seriesEntries]);
+  const animeItems = useMemo(() => animeEntries.filter((e) => e.kind === "anime").map((e) => e.anime), [animeEntries]);
+  const topPreviews = useMemo(
+    () =>
+      unifiedTop.map((e) =>
+        e.kind === "anime" ? animeItemToPreview(e.anime, "english") : e.item,
+      ),
+    [unifiedTop],
   );
-  const series = useMemo(
-    () => applySmartFilters(withoutAnimeItems(data?.series, anime.items), parsed, dismissedChips),
-    [data?.series, anime.items, parsed, dismissedChips],
+  const neighborPreviews = useMemo(
+    () =>
+      neighbors.map((e) =>
+        e.kind === "anime" ? animeItemToPreview(e.anime, "english") : e.item,
+      ),
+    [neighbors],
   );
-  const people = data?.people ?? [];
-  const waiting = !hasQuery || (!data && !isError);
-  const stale = !waiting && !isError && (typing || isPlaceholderData);
+
   const mainIds = useMemo(
-    () => new Set([...(movies ?? []).map((m) => m.id), ...(series ?? []).map((s) => s.id)]),
-    [movies, series],
+    () => new Set([...movies.map((m) => m.id), ...series.map((s) => s.id), ...animeItems.map((a) => a.id)]),
+    [movies, series, animeItems],
   );
   const dedupedAddons = useMemo(
     () =>
@@ -309,83 +320,117 @@ const ResultsBody = memo(function ResultsBody({ query: deferred, typing }: { que
       })),
     [fromAddons, viewing, mainIds],
   );
-  const addonsBusy = dedupedAddons.some((r) => !r.items && !r.failed);
+  const addonsBusy = hasAddonQuery && dedupedAddons.some((r) => !r.items && !r.failed);
   const addonsFound = dedupedAddons.some((r) => r.items?.length);
 
   const filterOptions = useMemo(() => {
     const opts: { id: SearchFilter; label: string }[] = [{ id: "all", label: "All" }];
-    if (movies?.length || (genre && filter === "movies")) opts.push({ id: "movies", label: "Movies" });
-    if (series?.length || (genre && filter === "series")) opts.push({ id: "series", label: "Series" });
+    if (movies.length || (genre && filter === "movies")) opts.push({ id: "movies", label: "Movies" });
+    if (series.length || (genre && filter === "series")) opts.push({ id: "series", label: "Series" });
     if (people.length) opts.push({ id: "people", label: "People" });
-    if (animeEnabled && anime.items?.length) opts.push({ id: "anime", label: "Anime" });
+    if (allowAnime && animeItems.length) opts.push({ id: "anime", label: "Anime" });
     return opts;
-  }, [movies?.length, series?.length, people.length, animeEnabled, anime.items?.length, genre, filter]);
-
-  const effectiveFilter: SearchFilter =
-    filter !== "all"
-      ? filter
-      : activeTypeChip === "movie"
-        ? "movies"
-        : activeTypeChip === "series"
-          ? "series"
-          : activeTypeChip === "anime"
-            ? "anime"
-            : "all";
+  }, [movies.length, series.length, people.length, allowAnime, animeItems.length, genre, filter]);
 
   const showRow = (row: SearchRow) => {
-    if (effectiveFilter === "all") return true;
-    if (effectiveFilter === "movies") return row === "movies" || row === "movieGenre";
-    if (effectiveFilter === "series") return row === "series" || row === "seriesGenre";
-    if (effectiveFilter === "anime") return row === "anime";
+    if (filter === "all") return true;
+    if (filter === "movies") return row === "movies" || row === "movieGenre";
+    if (filter === "series") return row === "series" || row === "seriesGenre";
+    if (filter === "anime") return row === "anime";
     return false;
   };
-  const rows: Record<SearchRow, ReactNode> = {
-    movieGenre: genre && <GenreRow key="movieGenre" type="movie" genre={genre} />,
-    seriesGenre: genre && <GenreRow key="seriesGenre" type="series" genre={genre} />,
-    movies: !isError && <ResultRow key="movies" title={genre ? "Movies Named Like It" : "Movies"} items={waiting ? undefined : movies} />,
-    series: !isError && <ResultRow key="series" title={genre ? "Series Named Like It" : "Series"} items={waiting ? undefined : series} />,
-    anime: animeEnabled && (
-      <AnimeRow
-        key="anime"
-        title={anime.title}
-        items={anime.items}
-        loading={anime.loading}
-        failed={anime.failed}
-        retry={anime.retry}
-        // A genre or kind of show: the heading opens it in Anime → Browse.
-        onOpen={anime.browse && (() => navigate({ name: "anime-browse", ...anime.browse }))}
-      />
-    ),
+  const renderRow = (row: SearchRow): ReactNode => {
+    switch (row) {
+      case "movieGenre":
+        return genre && <GenreRow key="movieGenre" type="movie" genre={genre} />;
+      case "seriesGenre":
+        return genre && <GenreRow key="seriesGenre" type="series" genre={genre} />;
+      case "movies":
+        return !isError && <ResultRow key="movies" title={genre ? "Movies Named Like It" : "Movies"} items={!ready ? undefined : movies} />;
+      case "series":
+        return !isError && <ResultRow key="series" title={genre ? "Series Named Like It" : "Series"} items={!ready ? undefined : series} />;
+      case "anime":
+        return (
+          allowAnime && (
+            <AnimeRow
+              key="anime"
+              title={animeTitle}
+              items={animeItems}
+              loading={animeLoading}
+              failed={animeFailed}
+              retry={refetch}
+              onOpen={animeBrowse ? () => navigate({ name: "anime-browse", ...animeBrowse }) : undefined}
+            />
+          )
+        );
+    }
   };
+  const onResultClick = useCallback(
+    (e: React.MouseEvent<HTMLDivElement>) => {
+      if ((e.target as HTMLElement).closest(".card, .search-person-card") && deferred) addRecentSearch(deferred);
+    },
+    [deferred],
+  );
   const nothing =
-    !waiting &&
-    !stale &&
+    ready &&
     !isError &&
     !genre &&
-    !(movies?.length) &&
-    !(series?.length) &&
+    !animeGenre &&
+    !unifiedTop.length &&
     !people.length &&
-    !anime.items?.length &&
-    !anime.loading &&
+    !animeLoading &&
     !addonsBusy &&
     !addonsFound;
 
+  const animeLeads = animeEnabled && (!!animeGenre || unifiedTop[0]?.kind === "anime");
+
   return (
     <>
-      {activeChips.length > 0 && (
+      {correctedTitle && (
+        <div className="search-filters">
+          <span>Showing results for </span>
+          <button type="button" className="search-recent-item" onClick={() => pickSearch(correctedTitle)}>
+            {correctedTitle}
+          </button>
+        </div>
+      )}
+      {(signals.length > 0 || !!pivot || (isSemanticMode && quickRefiners.length > 0)) && (
         <div className="search-filters" role="group" aria-label="Detected search filters">
-          {activeChips.map((chip) => (
-            <button
-              key={chip.id}
-              type="button"
-              className="search-recent-item"
-              onClick={() => setDismissedChips((prev) => new Set(prev).add(chip.id))}
-              title={`Remove filter "${chip.label}" and search literally`}
-            >
-              <span>{chip.label}</span>
+          {pivot && !signals.some((s) => s.kind === "pivot") && (
+            <button type="button" className="search-recent-item" onClick={() => clearSearchPivot()}>
+              <span>Like: {pivot.anchorTitle ?? "Title"}</span>
               <span aria-hidden>×</span>
             </button>
-          ))}
+          )}
+          {signals.map((sig) =>
+            sig.removable ? (
+              <button
+                key={sig.id}
+                type="button"
+                className="search-recent-item"
+                onClick={() => dismissSignal(sig.id)}
+                title={`Remove filter "${sig.label}"`}
+              >
+                <span>{sig.label}</span>
+                <span aria-hidden>×</span>
+              </button>
+            ) : (
+              <span key={sig.id} className="search-recent-item">
+                <span>{sig.label}</span>
+              </span>
+            ),
+          )}
+          {isSemanticMode &&
+            quickRefiners.map((r) => (
+              <button
+                key={r.id}
+                type="button"
+                className="search-recent-item"
+                onClick={() => setSearchText(appendQueryToken(deferred, r.append))}
+              >
+                <span>{r.label}</span>
+              </button>
+            ))}
         </div>
       )}
       {filterOptions.length > 2 && (
@@ -394,21 +439,22 @@ const ResultsBody = memo(function ResultsBody({ query: deferred, typing }: { que
         </div>
       )}
       {isError && (
-        <EmptyState action={{ label: "Try Again", onClick: () => void refetch() }}>
+        <EmptyState action={{ label: "Try Again", onClick: refetch }}>
           Couldn't load search results. Check your connection and try again.
         </EmptyState>
       )}
-      {/* Opening a result counts as running the search (Recent, in the search field). */}
-      <div
-        className="rows search-rows"
-        data-stale={stale || undefined}
-        onClickCapture={(e) => (e.target as HTMLElement).closest(".card, .search-person-card") && addRecentSearch(deferred)}
-      >
-        {searchRows(genre, !!anime.genre || animeLeads)
-          .filter(showRow)
-          .map((row) => rows[row])}
+      <div className="rows search-rows" onClickCapture={onResultClick}>
+        {isSemanticMode && filter === "all" && topPreviews.length > 0 && (
+          <ResultRow title={pivot?.anchorTitle ? `Similar to ${pivot.anchorTitle}` : "Top Results"} items={topPreviews} />
+        )}
+        {(!isSemanticMode || filter !== "all") &&
+          searchRows(genre, animeLeads)
+            .filter(showRow)
+            .map(renderRow)}
         {!isError && people.length > 0 && (filter === "all" || filter === "people") && <PeopleRow people={people} />}
-        {/* A failing add-on leaves its row out; Polarity's results above never wait for one. */}
+        {neighborPreviews.length > 0 && neighborsTitle && filter === "all" && (
+          <ResultRow title={neighborsTitle} items={neighborPreviews} />
+        )}
         {filter === "all" &&
           dedupedAddons.map(
             (r) => !r.failed && <ResultRow key={catalogKey(r.catalog)} title={catalogTitle(r.catalog)} items={r.items} />,
@@ -416,7 +462,16 @@ const ResultsBody = memo(function ResultsBody({ query: deferred, typing }: { que
       </div>
       {nothing && (
         <>
-          <EmptyState>Nothing found for “{deferred}”.</EmptyState>
+          <EmptyState>Nothing found for “{deferred || pivot?.anchorTitle}”.</EmptyState>
+          {relaxations.length > 0 && (
+            <div className="search-filters">
+              {relaxations.map((rel) => (
+                <button key={rel.dropSignalId} type="button" className="search-recent-item" onClick={() => applyRelaxation(rel.dropSignalId)}>
+                  <span>{rel.label}</span>
+                </button>
+              ))}
+            </div>
+          )}
           <TrendingRecovery />
         </>
       )}
@@ -424,27 +479,25 @@ const ResultsBody = memo(function ResultsBody({ query: deferred, typing }: { que
   );
 });
 
-function PeopleRow({ people }: { people: PersonHit[] }) {
-  const { navigate } = useRouter();
-  return (
-    <Shelf
-      title="People"
-      items={people}
-      card={(p) => (
-        <button key={p.id} className="search-person-card pressable" onClick={() => navigate({ name: "person", id: p.id, title: p.name })}>
-          <span className="search-person-photo">
-            {p.photo ? <Img src={p.photo} alt="" /> : <span aria-hidden>{initialsOf(p.name)}</span>}
-          </span>
-          <span className="search-person-name">{p.name}</span>
-          {p.knownFor && <span className="search-person-role">{p.knownFor}</span>}
-        </button>
-      )}
-    />
+const PeopleRow = memo(function PeopleRow({ people }: { people: PersonHit[] }) {
+  const { navigate } = useNavigation();
+  const renderPerson = useCallback(
+    (p: PersonHit) => (
+      <button key={p.id} className="search-person-card pressable" onClick={() => navigate({ name: "person", id: p.id, title: p.name })}>
+        <span className="search-person-photo">
+          {p.photo ? <Img src={p.photo} alt="" /> : <span aria-hidden>{initialsOf(p.name)}</span>}
+        </span>
+        <span className="search-person-name">{p.name}</span>
+        {p.knownFor && <span className="search-person-role">{p.knownFor}</span>}
+      </button>
+    ),
+    [navigate],
   );
-}
+  return <Shelf title="People" items={people} card={renderPerson} />;
+});
 
 /** Recovery shelf when a search returns zero hits so the user never hits a dead end. */
-function TrendingRecovery() {
+const TrendingRecovery = memo(function TrendingRecovery() {
   const trending = useTrending();
   const picks = useMemo(() => trendingPicks(trending.series, trending.movies, [], 14), [trending.series, trending.movies]);
   if (!picks.length) return null;
@@ -453,29 +506,24 @@ function TrendingRecovery() {
       <ResultRow title="Trending Right Now" items={picks} />
     </div>
   );
-}
+});
 
-function GenreRow({ type, genre }: { type: ContentType; genre: string }) {
+const GenreRow = memo(function GenreRow({ type, genre }: { type: ContentType; genre: string }) {
   const { data } = useGenreRow(type, genre);
   const { navigate } = useNavigation();
+  const onOpen = useCallback(() => navigate({ name: "discover", type, genre }), [navigate, type, genre]);
   // The heading opens the genre's whole list in Movies or Series.
-  return (
-    <ResultRow
-      title={`Popular ${genre} ${type === "movie" ? "Movies" : "Series"}`}
-      items={data}
-      onOpen={() => navigate({ name: "discover", type, genre })}
-    />
-  );
-}
+  return <ResultRow title={`Popular ${genre} ${type === "movie" ? "Movies" : "Series"}`} items={data} onOpen={onOpen} />;
+});
 
 /** Leaves out what can't play and has nothing to show (#337): a stub whose poster and backdrop don't load. */
-function ResultRow({ title, items: found, onOpen }: { title: string; items?: MetaPreview[]; onOpen?: () => void }) {
+const ResultRow = memo(function ResultRow({ title, items: found, onOpen }: { title: string; items?: MetaPreview[]; onOpen?: () => void }) {
   const items = useListable(found);
   if (items && !items.length) return null;
-  return <Shelf title={title} onOpen={onOpen} items={items} card={(item) => <PosterCard key={item.id} item={item} />} />;
-}
+  return <Shelf title={title} onOpen={onOpen} items={items} card={renderPosterCard} />;
+});
 
-function AnimeRow({
+const AnimeRow = memo(function AnimeRow({
   title,
   items,
   loading,
@@ -490,12 +538,15 @@ function AnimeRow({
   retry: () => void;
   onOpen?: () => void;
 }) {
-  const { animeTitles } = usePrefs();
-  const kept = useRef<AnimeItem[]>(undefined);
-  if (items) kept.current = items;
-  const shown = items ?? (loading ? kept.current : undefined);
+  const animeTitles = usePref("animeTitles");
+  const [kept, setKept] = useState<AnimeItem[] | undefined>(items);
+  useEffect(() => {
+    if (items) setKept(items);
+  }, [items]);
+  const shown = items ?? (loading ? kept : undefined);
+  const previews = useMemo(() => shown?.map((a) => animeItemToPreview(a, animeTitles)), [shown, animeTitles]);
   // A failed search isn't "no anime": it says so, with a way to try again (test report 1, item 28).
-  if (failed && !shown?.length)
+  if (failed && !previews?.length)
     return (
       <section className="row">
         <div className="row-header">
@@ -504,13 +555,6 @@ function AnimeRow({
         <EmptyState action={{ label: "Try Again", onClick: retry }}>Anime results couldn't load.</EmptyState>
       </section>
     );
-  if (!loading && !shown?.length) return null;
-  return (
-    <Shelf
-      title={title}
-      onOpen={onOpen}
-      items={shown}
-      card={(a) => <PosterCard key={a.id} item={animeItemToPreview(a, animeTitles)} />}
-    />
-  );
-}
+  if (!loading && !previews?.length) return null;
+  return <Shelf title={title} onOpen={onOpen} items={previews} card={renderPosterCard} />;
+});

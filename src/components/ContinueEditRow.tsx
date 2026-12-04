@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from "react";
+import { memo, useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from "react";
 import { removeFromContinueWatching } from "../lib/library/titleActions";
 import type { Progress } from "../lib/types";
 import { TrashLid, useConfirmDelete } from "./ConfirmDeleteButton";
@@ -7,6 +7,54 @@ import { useFormFactor } from "../lib/ui";
 import { Row } from "./Row";
 import { Button, buttonClass } from "./ui/Button";
 import { Tip } from "./ui/Tooltip";
+
+const EMPTY_SET: ReadonlySet<string> = new Set();
+const BTN_STYLE_0 = { "--i": 0 } as CSSProperties;
+const BTN_STYLE_1 = { "--i": 1 } as CSSProperties;
+const BTN_STYLE_2 = { "--i": 2 } as CSSProperties;
+const SLOT_STYLES: readonly CSSProperties[] = Array.from({ length: 9 }, (_, i) => ({ "--i": i }) as CSSProperties);
+
+const ContinueEditCardSlot = memo(function ContinueEditCardSlot({ p, card }: { p: Progress; card: (p: Progress) => ReactNode }) {
+  return <>{card(p)}</>;
+});
+
+const ContinueEditItem = memo(function ContinueEditItem({
+  p,
+  index,
+  editing,
+  selected,
+  onToggle,
+  card,
+}: {
+  p: Progress;
+  index: number;
+  editing: boolean;
+  selected: boolean;
+  onToggle: (id: string) => void;
+  card: (p: Progress) => ReactNode;
+}) {
+  const handleToggle = useCallback(() => onToggle(p.videoId), [onToggle, p.videoId]);
+  return (
+    <div className="cw-select" data-selected={selected || undefined} style={SLOT_STYLES[Math.min(index, 8)]}>
+      <div className="cw-select-card" inert={editing}>
+        <ContinueEditCardSlot p={p} card={card} />
+      </div>
+      <button
+        type="button"
+        role="checkbox"
+        aria-checked={selected}
+        aria-label={p.season != null ? `${p.name}, season ${p.season} episode ${p.episode}` : p.name}
+        className="cw-select-toggle"
+        inert={!editing}
+        onClick={handleToggle}
+      >
+        <span className="cw-select-mark" aria-hidden>
+          <Check size={16} />
+        </span>
+      </button>
+    </div>
+  );
+});
 
 /**
  * Home's Continue Watching row, with a way to remove several at once: the cards become checkboxes (the card
@@ -32,14 +80,18 @@ export function ContinueEditRow({
   const shift = useShiftHeld();
   const touch = useCoarsePointer();
   const phone = useFormFactor().form === "phone";
-  const [picked, setPicked] = useState<ReadonlySet<string>>(new Set());
+  const [picked, setPicked] = useState<ReadonlySet<string>>(EMPTY_SET);
   // What's picked and still in the row (a card can leave it while editing: played elsewhere, synced).
-  const selected = useMemo(() => items.filter((p) => picked.has(p.videoId)), [items, picked]);
+  const selected = useMemo(() => (picked.size ? items.filter((p) => picked.has(p.videoId)) : []), [items, picked]);
   const editing = opened || shift || selected.length > 0;
   const all = selected.length === items.length;
   const box = useRef<HTMLDivElement>(null);
   const editButton = useRef<HTMLButtonElement>(null);
   const wasEditing = useRef(false);
+  const selectedRef = useRef(selected);
+  selectedRef.current = selected;
+  const removeRef = useRef(remove);
+  removeRef.current = remove;
 
   // Leaving Edit puts focus back on its button (touch), so the keyboard isn't dropped at the top of the page: when
   // focus was in the row, or fell out of it with the bar it was on. Letting go of Shift elsewhere moves nothing.
@@ -50,21 +102,41 @@ export function ContinueEditRow({
     wasEditing.current = editing;
   }, [editing]);
 
-  const done = () => {
+  const done = useCallback(() => {
     setOpened(false);
-    setPicked(new Set());
-  };
-  const toggle = (id: string) =>
-    setPicked((s) => {
-      const next = new Set(s);
-      if (!next.delete(id)) next.add(id);
-      return next;
-    });
-  const removeSelected = () => {
-    if (!selected.length) return;
-    void remove(selected);
+    setPicked(EMPTY_SET);
+  }, []);
+  const toggle = useCallback(
+    (id: string) =>
+      setPicked((s) => {
+        const next = new Set(s);
+        if (!next.delete(id)) next.add(id);
+        return next;
+      }),
+    [],
+  );
+  const removeSelected = useCallback(() => {
+    const cur = selectedRef.current;
+    if (!cur.length) return;
+    void removeRef.current(cur);
     done();
-  };
+  }, [done]);
+
+  const openEdit = useCallback(() => setOpened(true), []);
+  const toggleAll = useCallback(
+    () => setPicked(all ? EMPTY_SET : new Set(items.map((p) => p.videoId))),
+    [all, items],
+  );
+  const handleKeyDown = useCallback(
+    (e: ReactKeyboardEvent<HTMLDivElement>) => {
+      if (editing && e.key === "Escape") {
+        e.preventDefault();
+        e.stopPropagation();
+        done();
+      }
+    },
+    [editing, done],
+  );
 
   const { armed, props: confirm } = useConfirmDelete(removeSelected, `Remove ${selected.length === 1 ? "1 Title" : `${selected.length} Titles`}`);
   const n = selected.length;
@@ -75,11 +147,11 @@ export function ContinueEditRow({
     <div className="cw-edit-actions" data-editing={editing || undefined}>
       {touch && phone ? (
         // A phone: the pencil alone, no button around it.
-        <button ref={editButton} type="button" className="cw-edit-open cw-edit-icon" inert={editing} onClick={() => setOpened(true)} aria-label="Edit Continue Watching">
+        <button ref={editButton} type="button" className="cw-edit-open cw-edit-icon" inert={editing} onClick={openEdit} aria-label="Edit Continue Watching">
           <Edit size={20} />
         </button>
       ) : touch ? (
-        <Button ref={editButton} size="sm" variant="glass" className="cw-edit-open" inert={editing} onClick={() => setOpened(true)} aria-label="Edit Continue Watching">
+        <Button ref={editButton} size="sm" variant="glass" className="cw-edit-open" inert={editing} onClick={openEdit} aria-label="Edit Continue Watching">
           Edit
         </Button>
       ) : (
@@ -95,10 +167,10 @@ export function ContinueEditRow({
           <button
             type="button"
             className={buttonClass("glass", true, "cw-edit-btn pressable")}
-            style={{ "--i": 0 } as CSSProperties}
+            style={BTN_STYLE_0}
             aria-label={all ? "Deselect All" : "Select All"}
             aria-pressed={all}
-            onClick={() => setPicked(all ? new Set() : new Set(items.map((p) => p.videoId)))}
+            onClick={toggleAll}
           >
             <CheckAll size={18} />
           </button>
@@ -107,7 +179,7 @@ export function ContinueEditRow({
           <button
             type="button"
             className={buttonClass("glass", true, "cw-edit-btn confirm-delete pressable")}
-            style={{ "--i": 1 } as CSSProperties}
+            style={BTN_STYLE_1}
             disabled={!n}
             aria-label={armed ? "Click again to remove" : `Remove ${n} from Continue Watching`}
             {...confirm}
@@ -119,7 +191,7 @@ export function ContinueEditRow({
           <button
             type="button"
             className={buttonClass("glass", true, "cw-edit-btn pressable")}
-            style={{ "--i": 2 } as CSSProperties}
+            style={BTN_STYLE_2}
             aria-label="Done"
             onClick={done}
           >
@@ -131,39 +203,19 @@ export function ContinueEditRow({
   );
 
   return (
-    <div
-      ref={box}
-      className="cw-edit"
-      data-editing={editing || undefined}
-      onKeyDown={(e) => {
-        if (editing && e.key === "Escape") {
-          e.preventDefault();
-          e.stopPropagation();
-          done();
-        }
-      }}
-    >
+    <div ref={box} className="cw-edit" data-editing={editing || undefined} onKeyDown={handleKeyDown}>
       <Row title="Continue Watching" shape="landscape" order={order} action={action}>
         {/* Each card is wrapped the same way selecting or not, so nothing is remounted when Shift goes down. */}
         {items.map((p, i) => (
-          <div key={p.videoId} className="cw-select" data-selected={picked.has(p.videoId) || undefined} style={{ "--i": Math.min(i, 8) } as CSSProperties}>
-            <div className="cw-select-card" inert={editing}>
-              {card(p)}
-            </div>
-            <button
-              type="button"
-              role="checkbox"
-              aria-checked={picked.has(p.videoId)}
-              aria-label={p.season != null ? `${p.name}, season ${p.season} episode ${p.episode}` : p.name}
-              className="cw-select-toggle"
-              inert={!editing}
-              onClick={() => toggle(p.videoId)}
-            >
-              <span className="cw-select-mark" aria-hidden>
-                <Check size={16} />
-              </span>
-            </button>
-          </div>
+          <ContinueEditItem
+            key={p.videoId}
+            p={p}
+            index={i}
+            editing={editing}
+            selected={picked.has(p.videoId)}
+            onToggle={toggle}
+            card={card}
+          />
         ))}
       </Row>
     </div>

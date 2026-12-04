@@ -17,4 +17,5 @@ export * from "./searchQuery";
 export * from "./searchRows";
 export * from "./shelves";
 export * from "./smartSearch";
+export * from "./useUnifiedSearch";
 export * from "./taste";

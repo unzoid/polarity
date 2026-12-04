@@ -1,11 +1,12 @@
-/* PosterGrid (components/title/PosterGrid.tsx). Dimmed while it still shows the previous query's cards. */
 .poster-grid {
-  display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(var(--poster-w), 1fr));
-  gap: 2rem 0.625rem;
+  display: grid; grid-template-columns: repeat(auto-fill, minmax(var(--poster-w), 1fr)); gap: 2rem 0.625rem;
   padding: 0 var(--gutter) 0 var(--content-start);
   transition: opacity 150ms var(--ease-std);
+  &[data-stale="true"] { opacity: 0.5; }
+  & > * { contain: layout style; }
 }
-.poster-grid[data-stale="true"] {
-  opacity: 0.5;
+:root[data-engine="chromium"] .poster-grid > * {
+  content-visibility: auto;
+  contain-intrinsic-size: auto 16rem;
+  overflow-clip-margin: 32px;
 }

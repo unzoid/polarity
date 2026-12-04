@@ -1,27 +1,68 @@
 //! Fribb/anime-lists (https://github.com/Fribb/anime-lists): one JSON file
 //! mapping each anime's AniList, MyAnimeList, Kitsu and AniDB ids to its
-//! IMDb, TMDB and TVDB ids. It is the fallback for when ani.zip, which the
-//! app asks first, can't be reached: with it a show can still be told apart
-//! as anime and found on IMDb or Kitsu.
-//!
-//! The file (`anime-list-mini.json`, about 6 MB) is downloaded only the first
-//! time the fallback is needed, kept in the app's cache folder and replaced
-//! when it is over a week old. It is fetched at runtime, not bundled
-//! (docs/data-sources.md, Decisions).
+//! IMDb, TMDB and TVDB ids. Downloaded at runtime, cached locally, refreshed weekly.
 
+use std::borrow::{Borrow, Cow};
 use std::collections::HashMap;
+use std::fmt;
+use std::hash::{BuildHasherDefault, Hash, Hasher};
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, RwLock as StdRwLock};
 use std::time::{Duration, SystemTime};
 
+use serde::de::{self, Deserializer, IgnoredAny, SeqAccess, Visitor};
 use serde::{Deserialize, Serialize};
-use tokio::sync::RwLock;
+use tokio::sync::Mutex;
 
 /// How long the file is used before downloading it again.
 pub const TTL: Duration = Duration::from_secs(7 * 24 * 60 * 60);
 /// After a failed download, how long to keep the old file before trying again.
 const RETRY: Duration = Duration::from_secs(60 * 60);
+const DOWNLOAD_TIMEOUT: Duration = Duration::from_secs(60);
 const FILE: &str = "anime-list-mini.json";
+const META_EXT: &str = "json.meta";
 const URL: &str = "https://raw.githubusercontent.com/Fribb/anime-lists/master/anime-list-mini.json";
+
+static TMP_SEQ: AtomicU64 = AtomicU64::new(0);
+
+/// Fast non-cryptographic hasher for trusted local ID maps (`u32` and compact IMDb IDs).
+#[derive(Default)]
+struct FxHasher(u64);
+
+impl Hasher for FxHasher {
+    #[inline]
+    fn write(&mut self, mut bytes: &[u8]) {
+        const K: u64 = 0x517cc1b727220a95;
+        while bytes.len() >= 8 {
+            let v =
+                u64::from_ne_bytes([bytes[0], bytes[1], bytes[2], bytes[3], bytes[4], bytes[5], bytes[6], bytes[7]]);
+            self.0 = (self.0.rotate_left(5) ^ v).wrapping_mul(K);
+            bytes = &bytes[8..];
+        }
+        if bytes.len() >= 4 {
+            let v = u32::from_ne_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]) as u64;
+            self.0 = (self.0.rotate_left(5) ^ v).wrapping_mul(K);
+            bytes = &bytes[4..];
+        }
+        for &b in bytes {
+            self.0 = (self.0.rotate_left(5) ^ u64::from(b)).wrapping_mul(K);
+        }
+    }
+
+    #[inline]
+    fn write_u32(&mut self, i: u32) {
+        const K: u64 = 0x517cc1b727220a95;
+        self.0 = (self.0.rotate_left(5) ^ u64::from(i)).wrapping_mul(K);
+    }
+
+    #[inline]
+    fn finish(&self) -> u64 {
+        self.0
+    }
+}
+
+type FxHashMap<K, V> = HashMap<K, V, BuildHasherDefault<FxHasher>>;
 
 /// What to look a show up by.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -29,13 +70,11 @@ pub enum AnimeKey {
     Anilist(u32),
     Mal(u32),
     Kitsu(u32),
-    /// `tt…`. Several entries (a show's seasons) can share one; the TV
-    /// entry for its first season is chosen.
+    /// `tt…`. Several entries (a show's seasons) can share one; the TV entry for its first season is chosen.
     Imdb(String),
 }
 
-/// One anime's ids, named as ani.zip names them in its `mappings`, so the
-/// app can use either answer the same way.
+/// One anime's ids, named as ani.zip names them in its `mappings`.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct AnimeMapping {
     #[serde(rename = "type", skip_serializing_if = "Option::is_none")]
@@ -54,8 +93,6 @@ pub struct AnimeMapping {
     pub themoviedb_id: Option<u32>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub thetvdb_id: Option<u32>,
-    /// The TVDB/TMDB season this entry is, and how many episodes into it
-    /// it starts; ani.zip gives per-episode numbers instead.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub season: Option<SeasonNumbers>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -64,30 +101,259 @@ pub struct AnimeMapping {
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
 pub struct SeasonNumbers {
-    #[serde(default, deserialize_with = "first", skip_serializing_if = "Option::is_none")]
+    #[serde(default, deserialize_with = "first_u32", skip_serializing_if = "Option::is_none")]
     pub tvdb: Option<u32>,
-    #[serde(default, deserialize_with = "first", skip_serializing_if = "Option::is_none")]
+    #[serde(default, deserialize_with = "first_u32", skip_serializing_if = "Option::is_none")]
     pub tmdb: Option<u32>,
+}
+
+/// Borrowed view of the fields needed to construct a catalog card without allocating an [`AnimeMapping`].
+#[derive(Debug, Clone, Copy)]
+pub struct CardMapping<'a> {
+    pub imdb_id: Option<&'a str>,
+    pub kitsu_id: Option<u32>,
+    pub mal_id: Option<u32>,
+    pub themoviedb_id: Option<u32>,
+    pub season: Option<SeasonNumbers>,
+}
+
+/// Compact representation of known Fribb `type` values with zero heap allocation for standard kinds.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+enum EntryType {
+    #[default]
+    None,
+    Tv,
+    Movie,
+    Ova,
+    Ona,
+    Special,
+    Music,
+    Unknown,
+    Other(Box<str>),
+}
+
+impl EntryType {
+    #[inline]
+    fn from_str_val(s: &str) -> Self {
+        match s {
+            "TV" => Self::Tv,
+            "MOVIE" => Self::Movie,
+            "OVA" => Self::Ova,
+            "ONA" => Self::Ona,
+            "SPECIAL" => Self::Special,
+            "MUSIC" => Self::Music,
+            "UNKNOWN" => Self::Unknown,
+            other => Self::Other(other.into()),
+        }
+    }
+
+    #[inline]
+    fn as_str(&self) -> Option<&str> {
+        match self {
+            Self::None => None,
+            Self::Tv => Some("TV"),
+            Self::Movie => Some("MOVIE"),
+            Self::Ova => Some("OVA"),
+            Self::Ona => Some("ONA"),
+            Self::Special => Some("SPECIAL"),
+            Self::Music => Some("MUSIC"),
+            Self::Unknown => Some("UNKNOWN"),
+            Self::Other(s) => Some(s),
+        }
+    }
+
+    #[inline]
+    fn is_tv(&self) -> bool {
+        matches!(self, Self::Tv)
+    }
+
+    #[inline]
+    fn is_movie(&self) -> bool {
+        matches!(self, Self::Movie)
+    }
+}
+
+fn deserialize_entry_type<'de, D: Deserializer<'de>>(d: D) -> Result<EntryType, D::Error> {
+    struct EntryTypeVisitor;
+    impl<'de> Visitor<'de> for EntryTypeVisitor {
+        type Value = EntryType;
+        fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+            f.write_str("optional anime type string")
+        }
+        fn visit_none<E: de::Error>(self) -> Result<Self::Value, E> {
+            Ok(EntryType::None)
+        }
+        fn visit_unit<E: de::Error>(self) -> Result<Self::Value, E> {
+            Ok(EntryType::None)
+        }
+        fn visit_some<D2: Deserializer<'de>>(self, d: D2) -> Result<Self::Value, D2::Error> {
+            d.deserialize_str(self)
+        }
+        fn visit_str<E: de::Error>(self, v: &str) -> Result<Self::Value, E> {
+            Ok(EntryType::from_str_val(v))
+        }
+    }
+    d.deserialize_option(EntryTypeVisitor)
+}
+
+/// Inline compact IMDb ID (`"tt..."`, 100% inline for IDs up to 15 bytes -> zero heap allocs).
+#[derive(Debug, Clone)]
+enum CompactImdb {
+    Inline { len: u8, buf: [u8; 15] },
+    Heap(Box<str>),
+}
+
+impl CompactImdb {
+    #[inline]
+    fn from_tt(s: &str) -> Option<Self> {
+        Self::from_tt_bytes(s.as_bytes())
+    }
+
+    #[inline]
+    fn from_tt_bytes(b: &[u8]) -> Option<Self> {
+        if b.len() < 2 || b[0] != b't' || b[1] != b't' {
+            return None;
+        }
+        if b.len() <= 15 {
+            // Fast check for ASCII (all real IMDb IDs are ASCII `"tt" + digits`).
+            if b.is_ascii() {
+                let mut buf = [0u8; 15];
+                buf[..b.len()].copy_from_slice(b);
+                return Some(Self::Inline { len: b.len() as u8, buf });
+            }
+            let s = std::str::from_utf8(b).ok()?;
+            let mut buf = [0u8; 15];
+            buf[..s.len()].copy_from_slice(s.as_bytes());
+            Some(Self::Inline { len: s.len() as u8, buf })
+        } else {
+            let s = std::str::from_utf8(b).ok()?;
+            Some(Self::Heap(s.into()))
+        }
+    }
+
+    #[inline]
+    fn as_str(&self) -> &str {
+        match self {
+            Self::Inline { len, buf } => {
+                // SAFETY: `CompactImdb::from_tt` only copies valid UTF-8 `&str` bytes.
+                unsafe { std::str::from_utf8_unchecked(&buf[..usize::from(*len)]) }
+            }
+            Self::Heap(s) => s,
+        }
+    }
+}
+
+impl PartialEq for CompactImdb {
+    #[inline]
+    fn eq(&self, other: &Self) -> bool {
+        self.as_str() == other.as_str()
+    }
+}
+
+impl Eq for CompactImdb {}
+
+impl Hash for CompactImdb {
+    #[inline]
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        self.as_str().hash(state);
+    }
+}
+
+impl Borrow<str> for CompactImdb {
+    #[inline]
+    fn borrow(&self) -> &str {
+        self.as_str()
+    }
+}
+
+/// Zero-allocation serde deserializer accepting `null`, `u32`, or `[u32, ...]` and keeping the first `u32`.
+fn first_u32<'de, D: Deserializer<'de>>(d: D) -> Result<Option<u32>, D::Error> {
+    struct FirstU32Visitor;
+    impl<'de> Visitor<'de> for FirstU32Visitor {
+        type Value = Option<u32>;
+        fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+            f.write_str("null, u32, or sequence of u32")
+        }
+        #[inline]
+        fn visit_none<E: de::Error>(self) -> Result<Self::Value, E> {
+            Ok(None)
+        }
+        #[inline]
+        fn visit_unit<E: de::Error>(self) -> Result<Self::Value, E> {
+            Ok(None)
+        }
+        #[inline]
+        fn visit_u64<E: de::Error>(self, v: u64) -> Result<Self::Value, E> {
+            u32::try_from(v).map(Some).map_err(|_| E::custom("u32 overflow"))
+        }
+        #[inline]
+        fn visit_i64<E: de::Error>(self, v: i64) -> Result<Self::Value, E> {
+            u32::try_from(v).map(Some).map_err(|_| E::custom("negative or overflow u32"))
+        }
+        fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
+            let first = seq.next_element::<u32>()?;
+            while seq.next_element::<IgnoredAny>()?.is_some() {}
+            Ok(first)
+        }
+    }
+    d.deserialize_any(FirstU32Visitor)
+}
+
+/// Zero-allocation serde deserializer accepting `null`, `"tt..."`, or `["tt...", ...]` and keeping the first `"tt..."`.
+fn first_imdb<'de, D: Deserializer<'de>>(d: D) -> Result<Option<CompactImdb>, D::Error> {
+    struct FirstImdbVisitor;
+    impl<'de> Visitor<'de> for FirstImdbVisitor {
+        type Value = Option<CompactImdb>;
+        fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+            f.write_str("null, IMDb string, or sequence of IMDb strings")
+        }
+        #[inline]
+        fn visit_none<E: de::Error>(self) -> Result<Self::Value, E> {
+            Ok(None)
+        }
+        #[inline]
+        fn visit_unit<E: de::Error>(self) -> Result<Self::Value, E> {
+            Ok(None)
+        }
+        #[inline]
+        fn visit_str<E: de::Error>(self, v: &str) -> Result<Self::Value, E> {
+            Ok(CompactImdb::from_tt(v))
+        }
+        fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
+            let mut found = None;
+            while let Some(s) = seq.next_element::<Cow<'de, str>>()? {
+                if let Some(id) = CompactImdb::from_tt(&s) {
+                    found = Some(id);
+                    break;
+                }
+            }
+            if found.is_some() {
+                while seq.next_element::<IgnoredAny>()?.is_some() {}
+            }
+            Ok(found)
+        }
+    }
+    d.deserialize_any(FirstImdbVisitor)
 }
 
 /// An entry as the file has it. Any id may come as one value or a list
 /// (a film's TMDB id is a list, a show's a number); a list gives its first.
 #[derive(Deserialize)]
 struct Raw {
-    #[serde(rename = "type")]
-    ty: Option<String>,
-    #[serde(default, deserialize_with = "first")]
+    #[serde(rename = "type", default, deserialize_with = "deserialize_entry_type")]
+    ty: EntryType,
+    #[serde(default, deserialize_with = "first_u32")]
     anilist_id: Option<u32>,
-    #[serde(default, deserialize_with = "first")]
+    #[serde(default, deserialize_with = "first_u32")]
     mal_id: Option<u32>,
-    #[serde(default, deserialize_with = "first")]
+    #[serde(default, deserialize_with = "first_u32")]
     kitsu_id: Option<u32>,
-    #[serde(default, deserialize_with = "first")]
+    #[serde(default, deserialize_with = "first_u32")]
     anidb_id: Option<u32>,
-    #[serde(default, deserialize_with = "all")]
-    imdb_id: Option<Vec<String>>,
+    #[serde(default, deserialize_with = "first_imdb")]
+    imdb_id: Option<CompactImdb>,
     themoviedb_id: Option<RawTmdb>,
-    #[serde(default, deserialize_with = "first")]
+    #[serde(default, deserialize_with = "first_u32")]
     tvdb_id: Option<u32>,
     season: Option<SeasonNumbers>,
     episode_offset: Option<SeasonNumbers>,
@@ -95,194 +361,659 @@ struct Raw {
 
 #[derive(Deserialize)]
 struct RawTmdb {
-    #[serde(default, deserialize_with = "first")]
+    #[serde(default, deserialize_with = "first_u32")]
     tv: Option<u32>,
-    #[serde(default, deserialize_with = "first")]
+    #[serde(default, deserialize_with = "first_u32")]
     movie: Option<u32>,
 }
 
-#[derive(Deserialize)]
-#[serde(untagged)]
-enum OneOrMany<T> {
-    One(T),
-    Many(Vec<T>),
+/// Compact internal entry stored in [`Index::entries`], avoiding heap `String`s for standard types and IMDb IDs.
+struct CompactEntry {
+    ty: EntryType,
+    anilist_id: Option<u32>,
+    mal_id: Option<u32>,
+    kitsu_id: Option<u32>,
+    anidb_id: Option<u32>,
+    imdb_id: Option<CompactImdb>,
+    themoviedb_id: Option<u32>,
+    thetvdb_id: Option<u32>,
+    season: Option<SeasonNumbers>,
+    episode_offset: Option<SeasonNumbers>,
 }
 
-impl<T> OneOrMany<T> {
-    fn into_vec(self) -> Vec<T> {
+impl CompactEntry {
+    #[inline]
+    fn to_mapping(&self) -> AnimeMapping {
+        AnimeMapping {
+            ty: self.ty.as_str().map(str::to_owned),
+            anilist_id: self.anilist_id,
+            mal_id: self.mal_id,
+            kitsu_id: self.kitsu_id,
+            anidb_id: self.anidb_id,
+            imdb_id: self.imdb_id.as_ref().map(|s| s.as_str().to_owned()),
+            themoviedb_id: self.themoviedb_id,
+            thetvdb_id: self.thetvdb_id,
+            season: self.season,
+            episode_offset: self.episode_offset,
+        }
+    }
+
+    #[inline]
+    fn to_card_mapping(&self) -> CardMapping<'_> {
+        CardMapping {
+            imdb_id: self.imdb_id.as_ref().map(CompactImdb::as_str),
+            kitsu_id: self.kitsu_id,
+            mal_id: self.mal_id,
+            themoviedb_id: self.themoviedb_id,
+            season: self.season,
+        }
+    }
+}
+
+/// Inline 4-entry / heap multi-entry index list (same 24-byte size as `Vec<u32>`, eliminating ~98% of
+/// heap `Vec` allocations during Fribb index construction!).
+enum IndexList {
+    Inline { len: u8, items: [u32; 4] },
+    Many(Vec<u32>),
+}
+
+impl IndexList {
+    #[inline]
+    fn one(idx: u32) -> Self {
+        Self::Inline { len: 1, items: [idx, 0, 0, 0] }
+    }
+
+    #[inline]
+    fn push(&mut self, idx: u32) {
         match self {
-            OneOrMany::One(v) => vec![v],
-            OneOrMany::Many(v) => v,
+            Self::Inline { len, items } => {
+                let n = usize::from(*len);
+                if n < 4 {
+                    items[n] = idx;
+                    *len += 1;
+                } else {
+                    let mut v = Vec::with_capacity(8);
+                    v.extend_from_slice(items);
+                    v.push(idx);
+                    *self = Self::Many(v);
+                }
+            }
+            Self::Many(v) => v.push(idx),
+        }
+    }
+
+    #[inline]
+    fn first(&self) -> u32 {
+        match self {
+            Self::Inline { items, .. } => items[0],
+            Self::Many(v) => v[0],
+        }
+    }
+
+    #[inline]
+    fn as_slice(&self) -> &[u32] {
+        match self {
+            Self::Inline { len, items } => &items[..usize::from(*len)],
+            Self::Many(v) => v.as_slice(),
+        }
+    }
+
+    #[inline]
+    fn sort_by_rank(&mut self, entries: &[CompactEntry]) {
+        match self {
+            Self::Inline { len, items } => {
+                let n = usize::from(*len);
+                if n > 1 {
+                    items[..n].sort_unstable_by_key(|&i| (rank(&entries[i as usize]), i));
+                }
+            }
+            Self::Many(v) => {
+                if v.len() > 1 {
+                    v.sort_unstable_by_key(|&i| (rank(&entries[i as usize]), i));
+                }
+            }
         }
     }
 }
 
-fn first<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<u32>, D::Error> {
-    Ok(all(d)?.and_then(|v| v.into_iter().next()))
-}
-
-fn all<'de, D: serde::Deserializer<'de>, T: Deserialize<'de>>(d: D) -> Result<Option<Vec<T>>, D::Error> {
-    Ok(Option::<OneOrMany<T>>::deserialize(d)?.map(OneOrMany::into_vec))
-}
-
-impl From<Raw> for AnimeMapping {
-    fn from(r: Raw) -> Self {
-        Self {
-            ty: r.ty,
-            anilist_id: r.anilist_id,
-            mal_id: r.mal_id,
-            kitsu_id: r.kitsu_id,
-            anidb_id: r.anidb_id,
-            imdb_id: r.imdb_id.and_then(|v| v.into_iter().find(|id| id.starts_with("tt"))),
-            themoviedb_id: r.themoviedb_id.and_then(|t| t.tv.or(t.movie)),
-            thetvdb_id: r.tvdb_id,
-            season: r.season,
-            episode_offset: r.episode_offset,
-        }
-    }
-}
-
-/// The file, parsed and indexed.
 #[derive(Default)]
 struct Index {
-    entries: Vec<AnimeMapping>,
-    anilist: HashMap<u32, usize>,
-    mal: HashMap<u32, usize>,
-    kitsu: HashMap<u32, usize>,
-    imdb: HashMap<String, usize>,
+    entries: Vec<CompactEntry>,
+    anilist: FxHashMap<u32, u32>,
+    mal: FxHashMap<u32, u32>,
+    kitsu: FxHashMap<u32, u32>,
     /// All entries sharing an IMDb id, sorted by [`rank`] (TV seasons in order first).
-    imdb_all: HashMap<String, Vec<usize>>,
+    /// `imdb_all.get(id).map(IndexList::first)` also serves single-entry `AnimeKey::Imdb` lookups.
+    imdb_all: FxHashMap<CompactImdb, IndexList>,
     /// All TV entries sharing a TMDB TV id, sorted by [`rank`].
-    tmdb_tv_all: HashMap<u32, Vec<usize>>,
+    tmdb_tv_all: FxHashMap<u32, IndexList>,
     /// All movie entries sharing a TMDB movie id, sorted by [`rank`].
-    tmdb_movie_all: HashMap<u32, Vec<usize>>,
+    tmdb_movie_all: FxHashMap<u32, IndexList>,
     /// Entries that didn't parse.
     skipped: usize,
 }
 
-/// Splits a JSON array byte slice into zero-copy slices per top-level element, or `None` if not a valid array wrapper.
-fn json_array_elements(bytes: &[u8]) -> Option<Vec<&[u8]>> {
-    let trimmed = bytes.trim_ascii();
-    if trimmed.first() != Some(&b'[') || trimmed.last() != Some(&b']') {
-        return None;
-    }
-    let inner = trimmed[1..trimmed.len() - 1].trim_ascii();
-    if inner.is_empty() {
-        return Some(Vec::new());
-    }
-    let mut out = Vec::with_capacity(inner.len() / 160 + 1);
-    let mut depth = 0usize;
-    let mut in_str = false;
-    let mut escape = false;
-    let mut start = 0usize;
-    for (i, &b) in inner.iter().enumerate() {
-        if in_str {
-            if escape {
-                escape = false;
-            } else if b == b'\\' {
-                escape = true;
-            } else if b == b'"' {
-                in_str = false;
-            }
-            continue;
+enum FastErr {
+    /// Escaped string or unexpected value type: fall back to `serde_json` for this single element.
+    Fallback,
+    /// Hard JSON syntax error (unterminated array/object).
+    Syntax,
+}
+
+/// Single-pass zero-copy JSON byte scanner for Fribb `anime-list-mini.json` objects.
+struct FastParser<'a> {
+    b: &'a [u8],
+    i: usize,
+}
+
+type OptU32Pair = (Option<u32>, Option<u32>);
+
+impl<'a> FastParser<'a> {
+    #[inline]
+    fn skip_ws(&mut self) {
+        let b = self.b;
+        let mut i = self.i;
+        while i < b.len() && b[i].is_ascii_whitespace() {
+            i += 1;
         }
-        match b {
-            b'"' => in_str = true,
-            b'{' | b'[' => depth += 1,
-            b'}' | b']' => {
-                if depth == 0 {
-                    return None;
-                }
-                depth -= 1;
+        self.i = i;
+    }
+
+    #[inline]
+    fn peek(&self) -> Option<u8> {
+        self.b.get(self.i).copied()
+    }
+
+    #[inline]
+    fn parse_plain_str(&mut self) -> Result<&'a [u8], FastErr> {
+        if self.peek() != Some(b'"') {
+            return Err(FastErr::Fallback);
+        }
+        let b = self.b;
+        let start = self.i + 1;
+        let mut i = start;
+        while i < b.len() {
+            let c = b[i];
+            if c == b'"' {
+                self.i = i + 1;
+                return Ok(&b[start..i]);
             }
-            b',' if depth == 0 => {
-                let slice = inner[start..i].trim_ascii();
-                if slice.is_empty() {
-                    return None;
-                }
-                out.push(slice);
-                start = i + 1;
+            if c == b'\\' || c < 0x20 {
+                return Err(FastErr::Fallback);
             }
-            _ => {}
+            i += 1;
+        }
+        Err(FastErr::Syntax)
+    }
+
+    #[inline]
+    fn expect_null(&mut self) -> Result<(), FastErr> {
+        if self.b.get(self.i..self.i + 4) == Some(b"null") {
+            self.i += 4;
+            Ok(())
+        } else {
+            Err(FastErr::Fallback)
         }
     }
-    if in_str || depth != 0 {
-        return None;
+
+    #[inline]
+    fn parse_u32_lit(&mut self) -> Result<u32, FastErr> {
+        let b = self.b;
+        let start = self.i;
+        let mut i = start;
+        let mut val: u64 = 0;
+        while i < b.len() {
+            let d = b[i].wrapping_sub(b'0');
+            if d > 9 {
+                break;
+            }
+            val = val * 10 + u64::from(d);
+            if val > u64::from(u32::MAX) {
+                return Err(FastErr::Fallback);
+            }
+            i += 1;
+        }
+        if i == start {
+            return Err(FastErr::Fallback);
+        }
+        // Reject floats / exponents cleanly via fallback.
+        if i < b.len() && matches!(b[i], b'.' | b'e' | b'E') {
+            return Err(FastErr::Fallback);
+        }
+        self.i = i;
+        Ok(val as u32)
     }
-    let tail = inner[start..].trim_ascii();
-    if tail.is_empty() {
-        return None;
+
+    #[inline]
+    fn parse_first_u32(&mut self) -> Result<Option<u32>, FastErr> {
+        self.skip_ws();
+        match self.peek() {
+            Some(b'0'..=b'9') => Ok(Some(self.parse_u32_lit()?)),
+            Some(b'n') => {
+                self.expect_null()?;
+                Ok(None)
+            }
+            Some(b'[') => {
+                self.i += 1;
+                self.skip_ws();
+                if self.peek() == Some(b']') {
+                    self.i += 1;
+                    return Ok(None);
+                }
+                let first = self.parse_u32_lit()?;
+                loop {
+                    self.skip_ws();
+                    match self.peek() {
+                        Some(b']') => {
+                            self.i += 1;
+                            return Ok(Some(first));
+                        }
+                        Some(b',') => {
+                            self.i += 1;
+                            self.skip_ws();
+                            self.skip_value()?;
+                        }
+                        _ => return Err(FastErr::Fallback),
+                    }
+                }
+            }
+            _ => Err(FastErr::Fallback),
+        }
     }
-    out.push(tail);
-    Some(out)
+
+    #[inline]
+    fn parse_first_imdb(&mut self) -> Result<Option<CompactImdb>, FastErr> {
+        self.skip_ws();
+        match self.peek() {
+            Some(b'n') => {
+                self.expect_null()?;
+                Ok(None)
+            }
+            Some(b'"') => {
+                let s = self.parse_plain_str()?;
+                Ok(CompactImdb::from_tt_bytes(s))
+            }
+            Some(b'[') => {
+                self.i += 1;
+                self.skip_ws();
+                if self.peek() == Some(b']') {
+                    self.i += 1;
+                    return Ok(None);
+                }
+                let mut found = None;
+                loop {
+                    self.skip_ws();
+                    if found.is_none() {
+                        let s = self.parse_plain_str()?;
+                        found = CompactImdb::from_tt_bytes(s);
+                    } else {
+                        self.skip_value()?;
+                    }
+                    self.skip_ws();
+                    match self.peek() {
+                        Some(b']') => {
+                            self.i += 1;
+                            return Ok(found);
+                        }
+                        Some(b',') => self.i += 1,
+                        _ => return Err(FastErr::Fallback),
+                    }
+                }
+            }
+            _ => Err(FastErr::Fallback),
+        }
+    }
+
+    #[inline]
+    fn parse_two_u32_obj(&mut self, k1: &[u8], k2: &[u8]) -> Result<Option<OptU32Pair>, FastErr> {
+        self.skip_ws();
+        match self.peek() {
+            Some(b'n') => {
+                self.expect_null()?;
+                Ok(None)
+            }
+            Some(b'{') => {
+                self.i += 1;
+                self.skip_ws();
+                let (mut v1, mut v2) = (None, None);
+                if self.peek() == Some(b'}') {
+                    self.i += 1;
+                    return Ok(Some((None, None)));
+                }
+                loop {
+                    self.skip_ws();
+                    let key = self.parse_plain_str()?;
+                    self.skip_ws();
+                    if self.peek() != Some(b':') {
+                        return Err(FastErr::Fallback);
+                    }
+                    self.i += 1;
+                    if key == k1 {
+                        v1 = self.parse_first_u32()?;
+                    } else if key == k2 {
+                        v2 = self.parse_first_u32()?;
+                    } else {
+                        self.skip_ws();
+                        self.skip_value()?;
+                    }
+                    self.skip_ws();
+                    match self.peek() {
+                        Some(b',') => self.i += 1,
+                        Some(b'}') => {
+                            self.i += 1;
+                            return Ok(Some((v1, v2)));
+                        }
+                        _ => return Err(FastErr::Fallback),
+                    }
+                }
+            }
+            _ => Err(FastErr::Fallback),
+        }
+    }
+
+    fn skip_value(&mut self) -> Result<(), FastErr> {
+        self.skip_ws();
+        let b = self.b;
+        match self.peek() {
+            Some(b'"') => {
+                let mut i = self.i + 1;
+                let mut escape = false;
+                while i < b.len() {
+                    let c = b[i];
+                    if escape {
+                        escape = false;
+                    } else if c == b'\\' {
+                        escape = true;
+                    } else if c == b'"' {
+                        self.i = i + 1;
+                        return Ok(());
+                    }
+                    i += 1;
+                }
+                Err(FastErr::Syntax)
+            }
+            Some(b'{') | Some(b'[') => {
+                let mut depth = 0usize;
+                let mut in_str = false;
+                let mut escape = false;
+                let mut i = self.i;
+                while i < b.len() {
+                    let c = b[i];
+                    if in_str {
+                        if escape {
+                            escape = false;
+                        } else if c == b'\\' {
+                            escape = true;
+                        } else if c == b'"' {
+                            in_str = false;
+                        }
+                        i += 1;
+                        continue;
+                    }
+                    match c {
+                        b'"' => in_str = true,
+                        b'{' | b'[' => depth += 1,
+                        b'}' | b']' => {
+                            depth = depth.checked_sub(1).ok_or(FastErr::Syntax)?;
+                            if depth == 0 {
+                                self.i = i + 1;
+                                return Ok(());
+                            }
+                        }
+                        _ => {}
+                    }
+                    i += 1;
+                }
+                Err(FastErr::Syntax)
+            }
+            Some(_) => {
+                let start = self.i;
+                let mut i = start;
+                while i < b.len() && !matches!(b[i], b',' | b'}' | b']' | b' ' | b'\t' | b'\r' | b'\n') {
+                    i += 1;
+                }
+                if i == start {
+                    return Err(FastErr::Syntax);
+                }
+                self.i = i;
+                Ok(())
+            }
+            None => Err(FastErr::Syntax),
+        }
+    }
+
+    /// Parses one Fribb JSON object directly into `(CompactEntry, is_movie)` with zero heap allocations.
+    #[inline]
+    fn parse_entry_object(&mut self) -> Result<(CompactEntry, bool), FastErr> {
+        if self.peek() != Some(b'{') {
+            return Err(FastErr::Fallback);
+        }
+        self.i += 1;
+        let mut ty = EntryType::None;
+        let mut anilist_id = None;
+        let mut mal_id = None;
+        let mut kitsu_id = None;
+        let mut anidb_id = None;
+        let mut imdb_id = None;
+        let mut tmdb: Option<(Option<u32>, Option<u32>)> = None;
+        let mut thetvdb_id = None;
+        let mut season: Option<SeasonNumbers> = None;
+        let mut episode_offset: Option<SeasonNumbers> = None;
+
+        self.skip_ws();
+        if self.peek() == Some(b'}') {
+            self.i += 1;
+            let entry = CompactEntry {
+                ty,
+                anilist_id,
+                mal_id,
+                kitsu_id,
+                anidb_id,
+                imdb_id,
+                themoviedb_id: None,
+                thetvdb_id,
+                season,
+                episode_offset,
+            };
+            return Ok((entry, false));
+        }
+
+        loop {
+            self.skip_ws();
+            let key = self.parse_plain_str()?;
+            self.skip_ws();
+            if self.peek() != Some(b':') {
+                return Err(FastErr::Fallback);
+            }
+            self.i += 1;
+            match key {
+                b"type" => {
+                    self.skip_ws();
+                    match self.peek() {
+                        Some(b'n') => {
+                            self.expect_null()?;
+                            ty = EntryType::None;
+                        }
+                        Some(b'"') => {
+                            let s = self.parse_plain_str()?;
+                            ty = match s {
+                                b"TV" => EntryType::Tv,
+                                b"MOVIE" => EntryType::Movie,
+                                b"OVA" => EntryType::Ova,
+                                b"ONA" => EntryType::Ona,
+                                b"SPECIAL" => EntryType::Special,
+                                b"MUSIC" => EntryType::Music,
+                                b"UNKNOWN" => EntryType::Unknown,
+                                other => {
+                                    let utf8 = std::str::from_utf8(other).map_err(|_| FastErr::Fallback)?;
+                                    EntryType::Other(utf8.into())
+                                }
+                            };
+                        }
+                        _ => return Err(FastErr::Fallback),
+                    }
+                }
+                b"anilist_id" => anilist_id = self.parse_first_u32()?,
+                b"mal_id" => mal_id = self.parse_first_u32()?,
+                b"kitsu_id" => kitsu_id = self.parse_first_u32()?,
+                b"anidb_id" => anidb_id = self.parse_first_u32()?,
+                b"imdb_id" => imdb_id = self.parse_first_imdb()?,
+                b"themoviedb_id" => tmdb = self.parse_two_u32_obj(b"tv", b"movie")?,
+                b"tvdb_id" => thetvdb_id = self.parse_first_u32()?,
+                b"season" => {
+                    season = self.parse_two_u32_obj(b"tvdb", b"tmdb")?.map(|(tvdb, tmdb)| SeasonNumbers { tvdb, tmdb });
+                }
+                b"episode_offset" => {
+                    episode_offset =
+                        self.parse_two_u32_obj(b"tvdb", b"tmdb")?.map(|(tvdb, tmdb)| SeasonNumbers { tvdb, tmdb });
+                }
+                _ => {
+                    self.skip_ws();
+                    self.skip_value()?;
+                }
+            }
+            self.skip_ws();
+            match self.peek() {
+                Some(b',') => self.i += 1,
+                Some(b'}') => {
+                    self.i += 1;
+                    let is_movie = ty.is_movie() || tmdb.is_some_and(|(tv, movie)| tv.is_none() && movie.is_some());
+                    let themoviedb_id = tmdb.and_then(|(tv, movie)| tv.or(movie));
+                    let entry = CompactEntry {
+                        ty,
+                        anilist_id,
+                        mal_id,
+                        kitsu_id,
+                        anidb_id,
+                        imdb_id,
+                        themoviedb_id,
+                        thetvdb_id,
+                        season,
+                        episode_offset,
+                    };
+                    return Ok((entry, is_movie));
+                }
+                _ => return Err(FastErr::Fallback),
+            }
+        }
+    }
 }
 
 impl Index {
+    #[inline]
+    fn push_entry(&mut self, entry: CompactEntry, is_movie: bool) -> Option<()> {
+        let i = u32::try_from(self.entries.len()).ok()?;
+        if let Some(id) = entry.anilist_id {
+            self.anilist.entry(id).or_insert(i);
+        }
+        if let Some(id) = entry.mal_id {
+            self.mal.entry(id).or_insert(i);
+        }
+        if let Some(id) = entry.kitsu_id {
+            self.kitsu.entry(id).or_insert(i);
+        }
+        if let Some(imdb) = &entry.imdb_id {
+            if let Some(group) = self.imdb_all.get_mut(imdb.as_str()) {
+                group.push(i);
+            } else {
+                self.imdb_all.insert(imdb.clone(), IndexList::one(i));
+            }
+        }
+        if let Some(tmdb) = entry.themoviedb_id {
+            let map = if is_movie { &mut self.tmdb_movie_all } else { &mut self.tmdb_tv_all };
+            match map.get_mut(&tmdb) {
+                Some(group) => group.push(i),
+                None => {
+                    map.insert(tmdb, IndexList::one(i));
+                }
+            }
+        }
+        self.entries.push(entry);
+        Some(())
+    }
+
     /// Entries that don't parse are skipped, so one odd entry can't cost
     /// the rest, and counted in a warning, so a change of format can't
     /// empty the index unnoticed. `None` if the file isn't a JSON list at all.
     fn parse(bytes: &[u8]) -> Option<Self> {
-        let slices = json_array_elements(bytes)?;
-        let cap = slices.len();
+        let trimmed = bytes.trim_ascii();
+        if trimmed.first() != Some(&b'[') || trimmed.last() != Some(&b']') {
+            return None;
+        }
+        let inner = trimmed[1..trimmed.len() - 1].trim_ascii();
+        if inner.is_empty() {
+            return None;
+        }
+        let cap = inner.len() / 160 + 1;
         let mut index = Index {
             entries: Vec::with_capacity(cap),
-            anilist: HashMap::with_capacity(cap),
-            mal: HashMap::with_capacity(cap),
-            kitsu: HashMap::with_capacity(cap),
-            imdb: HashMap::with_capacity(cap / 2),
-            imdb_all: HashMap::with_capacity(cap / 2),
-            tmdb_tv_all: HashMap::with_capacity(cap / 3),
-            tmdb_movie_all: HashMap::with_capacity(cap / 6),
+            anilist: FxHashMap::with_capacity_and_hasher(cap, Default::default()),
+            mal: FxHashMap::with_capacity_and_hasher(cap, Default::default()),
+            kitsu: FxHashMap::with_capacity_and_hasher(cap, Default::default()),
+            imdb_all: FxHashMap::with_capacity_and_hasher(cap / 2, Default::default()),
+            tmdb_tv_all: FxHashMap::with_capacity_and_hasher(cap / 3, Default::default()),
+            tmdb_movie_all: FxHashMap::with_capacity_and_hasher(cap / 6, Default::default()),
             skipped: 0,
         };
-        for elem in slices {
-            let raw = match serde_json::from_slice::<Raw>(elem) {
-                Ok(r) => r,
-                Err(_) => {
-                    serde_json::from_slice::<serde::de::IgnoredAny>(elem).ok()?;
-                    index.skipped += 1;
-                    continue;
+        let mut p = FastParser { b: inner, i: 0 };
+        loop {
+            p.skip_ws();
+            let elem_start = p.i;
+            match p.parse_entry_object() {
+                Ok((entry, is_movie)) => {
+                    index.push_entry(entry, is_movie)?;
                 }
-            };
-            let is_movie = raw.ty.as_deref() == Some("MOVIE")
-                || raw.themoviedb_id.as_ref().is_some_and(|t| t.tv.is_none() && t.movie.is_some());
-            let m = AnimeMapping::from(raw);
-            let i = index.entries.len();
-            for (map, id) in
-                [(&mut index.anilist, m.anilist_id), (&mut index.mal, m.mal_id), (&mut index.kitsu, m.kitsu_id)]
-            {
-                if let Some(id) = id {
-                    map.entry(id).or_insert(i);
+                Err(FastErr::Fallback) => {
+                    p.i = elem_start;
+                    p.skip_value().ok()?;
+                    let elem = inner[elem_start..p.i].trim_ascii();
+                    match serde_json::from_slice::<Raw>(elem) {
+                        Ok(raw) => {
+                            let is_movie = raw.ty.is_movie()
+                                || raw.themoviedb_id.as_ref().is_some_and(|t| t.tv.is_none() && t.movie.is_some());
+                            let themoviedb_id = raw.themoviedb_id.and_then(|t| t.tv.or(t.movie));
+                            let entry = CompactEntry {
+                                ty: raw.ty,
+                                anilist_id: raw.anilist_id,
+                                mal_id: raw.mal_id,
+                                kitsu_id: raw.kitsu_id,
+                                anidb_id: raw.anidb_id,
+                                imdb_id: raw.imdb_id,
+                                themoviedb_id,
+                                thetvdb_id: raw.tvdb_id,
+                                season: raw.season,
+                                episode_offset: raw.episode_offset,
+                            };
+                            index.push_entry(entry, is_movie)?;
+                        }
+                        Err(_) => {
+                            serde_json::from_slice::<IgnoredAny>(elem).ok()?;
+                            index.skipped += 1;
+                        }
+                    }
                 }
+                Err(FastErr::Syntax) => return None,
             }
-            if let Some(imdb) = &m.imdb_id {
-                let better = match index.imdb.get(imdb) {
-                    Some(&j) => rank(&m) < rank(&index.entries[j]),
-                    None => true,
-                };
-                if better {
-                    index.imdb.insert(imdb.clone(), i);
-                }
-                index.imdb_all.entry(imdb.clone()).or_default().push(i);
+            p.skip_ws();
+            if p.i >= inner.len() {
+                break;
             }
-            if let Some(tmdb) = m.themoviedb_id {
-                if is_movie {
-                    index.tmdb_movie_all.entry(tmdb).or_default().push(i);
-                } else {
-                    index.tmdb_tv_all.entry(tmdb).or_default().push(i);
-                }
+            if p.peek() != Some(b',') {
+                return None;
             }
-            index.entries.push(m);
+            p.i += 1;
+            p.skip_ws();
+            if p.i >= inner.len() {
+                // Reject trailing comma.
+                return None;
+            }
         }
+
         let entries = &index.entries;
-        for group in index.imdb_all.values_mut() {
-            group.sort_by_key(|&i| rank(&entries[i]));
-        }
-        for group in index.tmdb_tv_all.values_mut() {
-            group.sort_by_key(|&i| rank(&entries[i]));
-        }
-        for group in index.tmdb_movie_all.values_mut() {
-            group.sort_by_key(|&i| rank(&entries[i]));
+        for group in
+            index.imdb_all.values_mut().chain(index.tmdb_tv_all.values_mut()).chain(index.tmdb_movie_all.values_mut())
+        {
+            group.sort_by_rank(entries);
         }
         if index.skipped > 0 {
             tracing::warn!("anime lists: {} entries skipped", index.skipped);
@@ -290,55 +1021,155 @@ impl Index {
         (!index.entries.is_empty()).then_some(index)
     }
 
-    fn find(&self, key: &AnimeKey) -> Option<&AnimeMapping> {
-        let i = match key {
-            AnimeKey::Anilist(id) => self.anilist.get(id),
-            AnimeKey::Mal(id) => self.mal.get(id),
-            AnimeKey::Kitsu(id) => self.kitsu.get(id),
-            AnimeKey::Imdb(id) => self.imdb.get(id),
-        }?;
-        self.entries.get(*i)
+    #[inline]
+    fn get_entry(&self, idx: u32) -> Option<&CompactEntry> {
+        self.entries.get(idx as usize)
+    }
+
+    #[inline]
+    fn find_entry(&self, key: &AnimeKey) -> Option<&CompactEntry> {
+        let idx = match key {
+            AnimeKey::Anilist(id) => *self.anilist.get(id)?,
+            AnimeKey::Mal(id) => *self.mal.get(id)?,
+            AnimeKey::Kitsu(id) => *self.kitsu.get(id)?,
+            AnimeKey::Imdb(id) => self.imdb_all.get(id.as_str())?.first(),
+        };
+        self.get_entry(idx)
+    }
+
+    #[inline]
+    fn find_imdb_entry(&self, imdb_id: &str) -> Option<&CompactEntry> {
+        let idx = self.imdb_all.get(imdb_id)?.first();
+        self.get_entry(idx)
+    }
+
+    #[inline]
+    fn find_anilist_or_mal_entry(&self, anilist_id: u32, mal_id: Option<u32>) -> Option<&CompactEntry> {
+        if let Some(&idx) = self.anilist.get(&anilist_id) {
+            return self.get_entry(idx);
+        }
+        if let Some(mal) = mal_id {
+            if let Some(&idx) = self.mal.get(&mal) {
+                return self.get_entry(idx);
+            }
+        }
+        None
+    }
+
+    fn find(&self, key: &AnimeKey) -> Option<AnimeMapping> {
+        self.find_entry(key).map(CompactEntry::to_mapping)
     }
 
     fn find_all_for_imdb(&self, imdb_id: &str) -> Vec<AnimeMapping> {
         self.imdb_all
             .get(imdb_id)
-            .map(|idxs| idxs.iter().filter_map(|&i| self.entries.get(i).cloned()).collect())
+            .map(|idxs| {
+                idxs.as_slice().iter().filter_map(|&i| self.get_entry(i).map(CompactEntry::to_mapping)).collect()
+            })
             .unwrap_or_default()
+    }
+
+    fn find_for_season(&self, imdb_id: &str, season: u32) -> Option<AnimeMapping> {
+        let idxs = self.imdb_all.get(imdb_id)?.as_slice();
+        let chosen = idxs
+            .iter()
+            .filter_map(|&i| self.get_entry(i))
+            .find(|e| e.season.and_then(|s| s.tmdb.or(s.tvdb)) == Some(season))
+            .or_else(|| idxs.first().and_then(|&i| self.get_entry(i)))?;
+        Some(chosen.to_mapping())
     }
 
     fn find_all_for_tmdb(&self, ty: &str, tmdb_id: u32) -> Vec<AnimeMapping> {
         let map = if ty == "movie" { &self.tmdb_movie_all } else { &self.tmdb_tv_all };
         map.get(&tmdb_id)
-            .map(|idxs| idxs.iter().filter_map(|&i| self.entries.get(i).cloned()).collect())
+            .map(|idxs| {
+                idxs.as_slice().iter().filter_map(|&i| self.get_entry(i).map(CompactEntry::to_mapping)).collect()
+            })
             .unwrap_or_default()
     }
 
+    #[inline]
     fn is_anime_imdb(&self, imdb_id: &str) -> bool {
         self.imdb_all.contains_key(imdb_id)
     }
 }
 
+/// Scoped read-only handle into the loaded Fribb index for batched zero-lock-churn lookups.
+#[derive(Clone, Copy)]
+pub struct AnimeIndexRef<'a>(&'a Index);
+
+impl<'a> AnimeIndexRef<'a> {
+    #[inline]
+    pub fn find(&self, key: &AnimeKey) -> Option<AnimeMapping> {
+        self.0.find(key)
+    }
+
+    #[inline]
+    pub fn find_imdb(&self, imdb_id: &str) -> Option<AnimeMapping> {
+        self.0.find_imdb_entry(imdb_id).map(CompactEntry::to_mapping)
+    }
+
+    #[inline]
+    pub fn find_anilist_or_mal(&self, anilist_id: u32, mal_id: Option<u32>) -> Option<AnimeMapping> {
+        self.0.find_anilist_or_mal_entry(anilist_id, mal_id).map(CompactEntry::to_mapping)
+    }
+
+    /// Zero-allocation lookup of card mapping fields by AniList id (with MAL fallback).
+    #[inline]
+    pub fn card_mapping(&self, anilist_id: u32, mal_id: Option<u32>) -> Option<CardMapping<'a>> {
+        self.0.find_anilist_or_mal_entry(anilist_id, mal_id).map(CompactEntry::to_card_mapping)
+    }
+
+    #[inline]
+    pub fn is_anime_imdb(&self, imdb_id: &str) -> bool {
+        self.0.is_anime_imdb(imdb_id)
+    }
+}
+
 /// Which of the entries sharing an IMDb id stands for the show: TV before
 /// anything else, then the earliest TVDB season, then the oldest AniList id.
-fn rank(m: &AnimeMapping) -> (bool, u32, u32) {
+#[inline]
+fn rank(m: &CompactEntry) -> (bool, u32, u32) {
     let season = m.season.and_then(|s| s.tvdb.or(s.tmdb)).unwrap_or(1);
-    (m.ty.as_deref() != Some("TV"), season, m.anilist_id.unwrap_or(u32::MAX))
+    (!m.ty.is_tv(), season, m.anilist_id.unwrap_or(u32::MAX))
 }
 
+#[derive(Default, Serialize, Deserialize)]
+struct HttpMeta {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    etag: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    last_modified: Option<String>,
+}
+
+enum DownloadOutcome {
+    Updated { index: Arc<Index>, meta: HttpMeta },
+    NotModified,
+    Failed,
+}
+
+#[derive(Default)]
 struct State {
-    index: Option<Index>,
-    /// When the file in use was downloaded.
+    index: Option<Arc<Index>>,
+    /// When the file in use was downloaded or revalidated.
     fetched: Option<SystemTime>,
-    /// The last download attempt, so a failing one isn't retried at once.
     tried: Option<SystemTime>,
+    meta: HttpMeta,
 }
 
-pub struct AnimeLists {
+struct Inner {
     path: PathBuf,
     url: String,
     http: reqwest::Client,
-    state: RwLock<State>,
+    state: StdRwLock<State>,
+    /// Serializes cold-start disk load and network refreshes without holding `state.write()`.
+    refresh_lock: Mutex<()>,
+    /// Deduplicates background stale-while-revalidate tasks.
+    refreshing: AtomicBool,
+}
+
+pub struct AnimeLists {
+    inner: Arc<Inner>,
 }
 
 impl AnimeLists {
@@ -349,165 +1180,345 @@ impl AnimeLists {
 
     /// Reuses an existing shared HTTP connection pool.
     pub fn with_client(cache_dir: PathBuf, http: reqwest::Client) -> Self {
-        Self {
-            path: cache_dir.join(FILE),
-            url: URL.into(),
-            http,
-            state: RwLock::new(State { index: None, fetched: None, tried: None }),
-        }
+        Self::build(cache_dir, URL, http)
     }
 
     fn with_url(cache_dir: PathBuf, url: &str) -> Self {
         let http = reqwest::Client::builder()
             .connect_timeout(Duration::from_secs(5))
-            .timeout(Duration::from_secs(60))
+            .timeout(DOWNLOAD_TIMEOUT)
             .http2_adaptive_window(true)
+            .pool_idle_timeout(Duration::from_secs(90))
             .user_agent(concat!("polarity/", env!("CARGO_PKG_VERSION")))
             .build()
             .unwrap_or_default();
+        Self::build(cache_dir, url, http)
+    }
+
+    fn build(cache_dir: PathBuf, url: &str, http: reqwest::Client) -> Self {
         Self {
-            path: cache_dir.join(FILE),
-            url: url.into(),
-            http,
-            state: RwLock::new(State { index: None, fetched: None, tried: None }),
+            inner: Arc::new(Inner {
+                path: cache_dir.join(FILE),
+                url: url.into(),
+                http,
+                state: StdRwLock::new(State::default()),
+                refresh_lock: Mutex::new(()),
+                refreshing: AtomicBool::new(false),
+            }),
         }
     }
 
-    /// The cache file's path.
     pub fn path(&self) -> &PathBuf {
-        &self.path
+        &self.inner.path
     }
 
-    /// A show's ids, from the kept file, downloading it first if there is
-    /// none or it is over a week old (the old one is used if that fails).
     pub async fn find(&self, key: &AnimeKey) -> Option<AnimeMapping> {
-        self.find_at(key, SystemTime::now()).await
+        self.with_lookup(|idx| idx?.find(key)).await
     }
 
-    fn needs_refresh(state: &State, now: SystemTime) -> bool {
-        if state.index.is_none() {
-            return true;
-        }
-        let stale = state.fetched.is_none_or(|t| age(now, t) >= TTL);
-        let may_try = state.tried.is_none_or(|t| age(now, t) >= RETRY);
-        stale && may_try
+    /// Zero-key-allocation lookup by IMDb id (`"tt..."`).
+    pub async fn find_imdb(&self, imdb_id: &str) -> Option<AnimeMapping> {
+        self.with_lookup(|idx| idx?.find_imdb(imdb_id)).await
     }
 
-    /// Runs `f` with a shared read guard once the index is loaded and fresh, taking a write lock only on cold load or weekly refresh.
-    async fn with_index<T>(&self, now: SystemTime, f: impl FnOnce(Option<&Index>) -> T) -> T {
+    /// Runs `f` with a shared read view of the loaded index (single `RwLock` acquisition for batch callers).
+    /// When the index is already loaded in memory but stale (≥ 7 days), serves the stale index immediately
+    /// and triggers a single background refresh (stale-while-revalidate) so callers never stall on GitHub I/O.
+    pub async fn with_lookup<T>(&self, f: impl FnOnce(Option<AnimeIndexRef<'_>>) -> T) -> T {
+        let now = SystemTime::now();
+        // Fast synchronous path: borrow directly under `std::sync::RwLock::read` with zero `Arc` refcount churn!
         {
-            let state = self.state.read().await;
-            if !Self::needs_refresh(&state, now) {
-                return f(state.index.as_ref());
+            let state = self.inner.state.read().unwrap_or_else(|e| e.into_inner());
+            if let Some(idx) = state.index.as_deref() {
+                if Inner::is_stale_and_retryable(&state, now) {
+                    self.inner.spawn_background_refresh(now);
+                }
+                return f(Some(AnimeIndexRef(idx)));
+            }
+            if state.tried.is_some_and(|t| age(now, t) < RETRY) {
+                return f(None);
             }
         }
-        let mut state = self.state.write().await;
-        self.ensure_loaded(&mut state, now).await;
-        f(state.index.as_ref())
+        let idx = self.cold_load_swr(now).await;
+        f(idx.as_deref().map(AnimeIndexRef))
     }
 
     /// Ensures the local index is loaded/downloaded so subsequent lookups are instant.
     pub async fn warm(&self) {
-        self.with_index(SystemTime::now(), |_| ()).await;
+        self.with_lookup(|_| ()).await;
     }
 
     /// All entries (seasons, cours, movies) sharing an IMDb id, sorted by rank (TV seasons in order first).
     pub async fn find_all_for_imdb(&self, imdb_id: &str) -> Vec<AnimeMapping> {
-        self.with_index(SystemTime::now(), |idx| idx.map(|i| i.find_all_for_imdb(imdb_id)).unwrap_or_default()).await
+        self.with_lookup(|idx| idx.map(|i| i.0.find_all_for_imdb(imdb_id)).unwrap_or_default()).await
     }
 
     /// All entries sharing a TMDB id (`"series"` or `"movie"`).
     pub async fn find_all_for_tmdb(&self, ty: &str, tmdb_id: u32) -> Vec<AnimeMapping> {
-        self.with_index(SystemTime::now(), |idx| idx.map(|i| i.find_all_for_tmdb(ty, tmdb_id)).unwrap_or_default())
-            .await
+        self.with_lookup(|idx| idx.map(|i| i.0.find_all_for_tmdb(ty, tmdb_id)).unwrap_or_default()).await
     }
 
     /// Whether an IMDb id is known as an anime in the local index.
     pub async fn is_anime_imdb(&self, imdb_id: &str) -> bool {
-        self.with_index(SystemTime::now(), |idx| idx.is_some_and(|i| i.is_anime_imdb(imdb_id))).await
+        self.with_lookup(|idx| idx.is_some_and(|i| i.is_anime_imdb(imdb_id))).await
     }
 
     /// Best mapping for a specific TMDB/TVDB season of an IMDb show (for fillers, AniSkip, MAL/AniList sync).
     pub async fn find_for_season(&self, imdb_id: &str, season: u32) -> Option<AnimeMapping> {
-        let all = self.find_all_for_imdb(imdb_id).await;
-        all.iter().find(|m| m.season.and_then(|s| s.tmdb.or(s.tvdb)) == Some(season)).or_else(|| all.first()).cloned()
+        self.with_lookup(|idx| idx?.0.find_for_season(imdb_id, season)).await
     }
 
-    async fn ensure_loaded(&self, state: &mut State, now: SystemTime) {
-        if state.index.is_none() {
-            self.load(state).await;
-        }
-        let stale = state.fetched.is_none_or(|t| age(now, t) >= TTL);
-        let may_try = state.tried.is_none_or(|t| age(now, t) >= RETRY);
-        if stale && may_try {
-            state.tried = Some(now);
-            if let Some(index) = self.download().await {
-                *state = State { index: Some(index), fetched: Some(now), tried: Some(now) };
-            }
-        }
-    }
-
+    /// Deterministic lookup at `now` (awaits any due refresh, without holding `state.write()` across I/O).
+    #[cfg_attr(not(test), allow(dead_code))]
     async fn find_at(&self, key: &AnimeKey, now: SystemTime) -> Option<AnimeMapping> {
-        self.with_index(now, |idx| idx?.find(key).cloned()).await
+        let idx = self.get_index_sync(now).await;
+        idx.as_deref()?.find(key)
     }
 
     /// Forgets the list and deletes the file; it is downloaded again when next needed.
     pub async fn clear(&self) {
-        let mut state = self.state.write().await;
-        *state = State { index: None, fetched: None, tried: None };
-        let _ = tokio::fs::remove_file(&self.path).await;
+        let _guard = self.inner.refresh_lock.lock().await;
+        {
+            let mut state = self.inner.state.write().unwrap_or_else(|e| e.into_inner());
+            *state = State::default();
+        }
+        let _ = tokio::fs::remove_file(&self.inner.path).await;
+        let _ = tokio::fs::remove_file(meta_path(&self.inner.path)).await;
     }
 
     /// Size of the cache file in bytes (0 when there is none).
     pub async fn size(&self) -> u64 {
-        tokio::fs::metadata(&self.path).await.map(|m| m.len()).unwrap_or(0)
+        tokio::fs::metadata(&self.inner.path).await.map_or(0, |m| m.len())
     }
 
-    /// The kept file, if there is a readable one; its age is its modified time.
-    async fn load(&self, state: &mut State) {
-        let Ok(bytes) = tokio::fs::read(&self.path).await else { return };
-        let modified = tokio::fs::metadata(&self.path).await.and_then(|m| m.modified()).ok();
-        if let Some(index) = parse(bytes).await {
-            state.index = Some(index);
-            state.fetched = modified;
+    /// Cold-start load path (serialized via `refresh_lock`, never holding `state.write()` across I/O).
+    async fn cold_load_swr(&self, now: SystemTime) -> Option<Arc<Index>> {
+        let _guard = self.inner.refresh_lock.lock().await;
+        {
+            let state = self.inner.state.read().unwrap_or_else(|e| e.into_inner());
+            if let Some(idx) = state.index.clone() {
+                if Inner::is_stale_and_retryable(&state, now) {
+                    self.inner.spawn_background_refresh(now);
+                }
+                return Some(idx);
+            }
+            // Prevent offline thundering herd: if another cold-start waiter already attempted
+            // and failed within `RETRY`, return immediately without re-trying disk + network.
+            if state.tried.is_some_and(|t| age(now, t) < RETRY) {
+                return None;
+            }
+        }
+        // Try loading from disk first; if present (even if stale), publish immediately and refresh in background!
+        if let Some((index, fetched, meta)) = self.inner.load_from_disk().await {
+            let stale = fetched.is_none_or(|t| age(now, t) >= TTL);
+            {
+                let mut state = self.inner.state.write().unwrap_or_else(|e| e.into_inner());
+                state.index = Some(index.clone());
+                state.fetched = fetched;
+                state.meta = meta;
+            }
+            if stale {
+                self.inner.spawn_background_refresh(now);
+            }
+            return Some(index);
+        }
+        // Nothing on disk: must download synchronously for the first time (outside `state.write()`).
+        self.inner.run_download_under_lock(now).await;
+        self.inner.state.read().unwrap_or_else(|e| e.into_inner()).index.clone()
+    }
+
+    /// Test helper for SWR verification at arbitrary `now`.
+    #[cfg(test)]
+    async fn get_index_swr(&self, now: SystemTime) -> Option<Arc<Index>> {
+        {
+            let state = self.inner.state.read().unwrap_or_else(|e| e.into_inner());
+            if let Some(idx) = state.index.clone() {
+                if Inner::is_stale_and_retryable(&state, now) {
+                    self.inner.spawn_background_refresh(now);
+                }
+                return Some(idx);
+            }
+        }
+        self.cold_load_swr(now).await
+    }
+
+    /// Synchronous refresh variant used by deterministic tests (`find_at`): still never holds `state.write()`
+    /// across disk/network/parse I/O so concurrent readers are never blocked.
+    #[cfg_attr(not(test), allow(dead_code))]
+    async fn get_index_sync(&self, now: SystemTime) -> Option<Arc<Index>> {
+        {
+            let state = self.inner.state.read().unwrap_or_else(|e| e.into_inner());
+            if state.index.is_some() && !Inner::is_stale_and_retryable(&state, now) {
+                return state.index.clone();
+            }
+        }
+        let _guard = self.inner.refresh_lock.lock().await;
+        let need_disk = self.inner.state.read().unwrap_or_else(|e| e.into_inner()).index.is_none();
+        if need_disk {
+            if let Some((index, fetched, meta)) = self.inner.load_from_disk().await {
+                let mut state = self.inner.state.write().unwrap_or_else(|e| e.into_inner());
+                state.index = Some(index);
+                state.fetched = fetched;
+                state.meta = meta;
+            }
+        }
+        let should_download = {
+            let state = self.inner.state.read().unwrap_or_else(|e| e.into_inner());
+            Inner::is_stale_and_retryable(&state, now)
+        };
+        if should_download {
+            self.inner.run_download_under_lock(now).await;
+        }
+        self.inner.state.read().unwrap_or_else(|e| e.into_inner()).index.clone()
+    }
+}
+
+impl Inner {
+    #[inline]
+    fn is_stale_and_retryable(state: &State, now: SystemTime) -> bool {
+        state.fetched.is_none_or(|t| age(now, t) >= TTL) && state.tried.is_none_or(|t| age(now, t) >= RETRY)
+    }
+
+    fn spawn_background_refresh(self: &Arc<Self>, now: SystemTime) {
+        if self.refreshing.compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire).is_err() {
+            return;
+        }
+        let inner = Arc::clone(self);
+        tokio::spawn(async move {
+            let _reset = ResetBool(&inner.refreshing);
+            let _guard = inner.refresh_lock.lock().await;
+            let should_download = {
+                let state = inner.state.read().unwrap_or_else(|e| e.into_inner());
+                Inner::is_stale_and_retryable(&state, now)
+            };
+            if should_download {
+                inner.run_download_under_lock(now).await;
+            }
+        });
+    }
+
+    /// Performs a conditional download + parse outside `state.write()`, swapping state under a microsecond write lock.
+    /// Caller must hold `self.refresh_lock`.
+    async fn run_download_under_lock(&self, now: SystemTime) {
+        let (etag, last_modified, has_index) = {
+            let mut state = self.state.write().unwrap_or_else(|e| e.into_inner());
+            state.tried = Some(now);
+            (state.meta.etag.clone(), state.meta.last_modified.clone(), state.index.is_some())
+        };
+        let cond_etag = has_index.then_some(etag).flatten();
+        let cond_lm = has_index.then_some(last_modified).flatten();
+
+        match self.download(cond_etag.as_deref(), cond_lm.as_deref()).await {
+            DownloadOutcome::Updated { index, meta } => {
+                let mut state = self.state.write().unwrap_or_else(|e| e.into_inner());
+                state.index = Some(index);
+                state.fetched = Some(now);
+                state.tried = Some(now);
+                state.meta = meta;
+            }
+            DownloadOutcome::NotModified => {
+                let mut state = self.state.write().unwrap_or_else(|e| e.into_inner());
+                state.fetched = Some(now);
+                state.tried = Some(now);
+            }
+            DownloadOutcome::Failed => {}
         }
     }
 
-    /// Downloads the list and, if it parses, replaces the file with it.
-    async fn download(&self) -> Option<Index> {
-        let res = self.http.get(&self.url).send().await.ok()?.error_for_status().ok()?;
-        let bytes = res.bytes().await.ok()?.to_vec();
-        let (index, bytes) = parse_keep(bytes).await?;
+    /// Reads and parses the kept file + optional sidecar HTTP metadata in ONE `spawn_blocking` call
+    /// (eliminating chunked `tokio::fs` thread-pool hops).
+    async fn load_from_disk(&self) -> Option<(Arc<Index>, Option<SystemTime>, HttpMeta)> {
+        let path = self.path.clone();
+        tokio::task::spawn_blocking(move || {
+            use std::io::Read;
+            let mut file = std::fs::File::open(&path).ok()?;
+            let meta_fs = file.metadata().ok();
+            let modified = meta_fs.as_ref().and_then(|m| m.modified().ok());
+            let cap = meta_fs.as_ref().map(|m| m.len() as usize).unwrap_or(0);
+            let mut bytes = Vec::with_capacity(cap);
+            file.read_to_end(&mut bytes).ok()?;
+            let index = Index::parse(&bytes)?;
+            let http_meta = std::fs::read(meta_path(&path))
+                .ok()
+                .and_then(|b| serde_json::from_slice::<HttpMeta>(&b).ok())
+                .unwrap_or_default();
+            Some((Arc::new(index), modified, http_meta))
+        })
+        .await
+        .ok()?
+    }
+
+    /// Downloads the list (sending `If-None-Match` / `If-Modified-Since` when cached) and, if it parses,
+    /// atomically replaces the file without an extra 6 MB `.to_vec()` copy.
+    async fn download(&self, etag: Option<&str>, last_modified: Option<&str>) -> DownloadOutcome {
+        let mut req = self.http.get(&self.url).timeout(DOWNLOAD_TIMEOUT);
+        if let Some(tag) = etag {
+            req = req.header("If-None-Match", tag);
+        }
+        if let Some(lm) = last_modified {
+            req = req.header("If-Modified-Since", lm);
+        }
+        let Ok(res) = req.send().await else { return DownloadOutcome::Failed };
+        if res.status().as_u16() == 304 {
+            return DownloadOutcome::NotModified;
+        }
+        let Ok(res) = res.error_for_status() else { return DownloadOutcome::Failed };
+        let meta = HttpMeta {
+            etag: res.headers().get("etag").and_then(|v| v.to_str().ok()).map(str::to_owned),
+            last_modified: res.headers().get("last-modified").and_then(|v| v.to_str().ok()).map(str::to_owned),
+        };
+        let Ok(bytes) = res.bytes().await else { return DownloadOutcome::Failed };
+        let Some((index, bytes)) = parse_keep(bytes).await else { return DownloadOutcome::Failed };
         if let Some(dir) = self.path.parent() {
             let _ = tokio::fs::create_dir_all(dir).await;
         }
-        let tmp = self.path.with_extension("json.tmp");
-        if tokio::fs::write(&tmp, &bytes).await.is_ok() {
-            let _ = tokio::fs::rename(&tmp, &self.path).await;
+        let seq = TMP_SEQ.fetch_add(1, Ordering::Relaxed);
+        let tmp = self.path.with_extension(format!("json.tmp.{}.{seq}", std::process::id()));
+        if tokio::fs::write(&tmp, bytes.as_ref()).await.is_err() || tokio::fs::rename(&tmp, &self.path).await.is_err() {
+            let _ = tokio::fs::remove_file(&tmp).await;
         }
-        Some(index)
+        if meta.etag.is_some() || meta.last_modified.is_some() {
+            if let Ok(meta_bytes) = serde_json::to_vec(&meta) {
+                let mpath = meta_path(&self.path);
+                let mtmp = mpath.with_extension(format!("meta.tmp.{}.{seq}", std::process::id()));
+                if tokio::fs::write(&mtmp, &meta_bytes).await.is_err()
+                    || tokio::fs::rename(&mtmp, &mpath).await.is_err()
+                {
+                    let _ = tokio::fs::remove_file(&mtmp).await;
+                }
+            }
+        }
+        DownloadOutcome::Updated { index: Arc::new(index), meta }
     }
+}
+
+struct ResetBool<'a>(&'a AtomicBool);
+impl Drop for ResetBool<'_> {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::Release);
+    }
+}
+
+fn meta_path(path: &std::path::Path) -> PathBuf {
+    path.with_extension(META_EXT)
 }
 
 fn age(now: SystemTime, then: SystemTime) -> Duration {
     now.duration_since(then).unwrap_or_default()
 }
 
-/// Parsing 6 MB of JSON takes a moment: off the async threads.
-async fn parse(bytes: Vec<u8>) -> Option<Index> {
-    tokio::task::spawn_blocking(move || Index::parse(&bytes)).await.ok()?
-}
-
-async fn parse_keep(bytes: Vec<u8>) -> Option<(Index, Vec<u8>)> {
-    tokio::task::spawn_blocking(move || Index::parse(&bytes).map(|i| (i, bytes))).await.ok()?
+/// Parses `bytes` directly without copying into a `Vec<u8>` and returns the buffer for disk persistence.
+async fn parse_keep<B: AsRef<[u8]> + Send + 'static>(bytes: B) -> Option<(Index, B)> {
+    tokio::task::spawn_blocking(move || Index::parse(bytes.as_ref()).map(|i| (i, bytes))).await.ok()?
 }
 
 #[cfg(test)]
 mod tests {
-    use super::*;
     use std::sync::atomic::{AtomicUsize, Ordering};
-    use std::sync::Arc;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    use super::*;
+    use crate::test_support::{serve, temp_dir};
 
     const LIST: &str = r#"[
         {"type":"TV","anidb_id":69,"anilist_id":21,"imdb_id":["tt0000102"],"kitsu_id":12,"mal_id":21,"themoviedb_id":{"tv":37854},"tvdb_id":81797},
@@ -518,31 +1529,9 @@ mod tests {
         {"type":"ONA","kitsu_id":46000,"mal_id":50000}
     ]"#;
 
-    /// A local server answering every request with `body` (status 200, or
-    /// 500 when `body` is empty); returns its URL and a request counter.
-    async fn serve(body: &'static str) -> (String, Arc<AtomicUsize>) {
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let url = format!("http://{}/list.json", listener.local_addr().unwrap());
-        let hits = Arc::new(AtomicUsize::new(0));
-        let counter = hits.clone();
-        tokio::spawn(async move {
-            while let Ok((mut sock, _)) = listener.accept().await {
-                counter.fetch_add(1, Ordering::SeqCst);
-                let mut buf = vec![0; 4096];
-                let _ = sock.read(&mut buf).await;
-                let status = if body.is_empty() { 500 } else { 200 };
-                let res =
-                    format!("HTTP/1.1 {status} X\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}", body.len());
-                let _ = sock.write_all(res.as_bytes()).await;
-            }
-        });
-        (url, hits)
-    }
-
-    fn dir(name: &str) -> PathBuf {
-        let d = std::env::temp_dir().join(format!("polar-anime-lists-{name}-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&d);
-        d
+    async fn serve_list(body: &'static str) -> (String, std::sync::Arc<std::sync::atomic::AtomicUsize>) {
+        let (base, hits) = serve(move |_| (if body.is_empty() { 500 } else { 200 }, body.to_owned())).await;
+        (format!("{base}/list.json"), hits)
     }
 
     #[test]
@@ -554,29 +1543,24 @@ mod tests {
             (one_piece.imdb_id.as_deref(), one_piece.themoviedb_id, one_piece.thetvdb_id, one_piece.kitsu_id),
             (Some("tt0000102"), Some(37854), Some(81797), Some(12))
         );
-        assert_eq!(index.find(&AnimeKey::Mal(21)), Some(one_piece));
+        assert_eq!(index.find(&AnimeKey::Mal(21)), Some(one_piece.clone()));
         assert_eq!(index.find(&AnimeKey::Kitsu(12)), Some(one_piece));
         assert_eq!(index.find(&AnimeKey::Kitsu(46000)).unwrap().mal_id, Some(50000));
         assert_eq!(index.find(&AnimeKey::Anilist(999)), None);
-        // Three entries share tt0000109: the TV entry for season 1.
         assert_eq!(index.find(&AnimeKey::Imdb("tt0000109".into())).unwrap().anilist_id, Some(20623));
         assert_eq!(index.find(&AnimeKey::Anilist(1)).unwrap().themoviedb_id, Some(9));
         assert!(Index::parse(b"{}").is_none() && Index::parse(b"[]").is_none());
 
         // 1-to-many franchise lookups return all seasons in rank order (TV seasons first).
         let group = index.find_all_for_imdb("tt0000109");
-        assert_eq!(group.len(), 3);
-        assert_eq!(group[0].anilist_id, Some(20623)); // TV season 1
-        assert_eq!(group[1].anilist_id, Some(21087)); // TV season 2
-        assert_eq!(group[2].anilist_id, Some(1)); // MOVIE
-        assert!(index.is_anime_imdb("tt0000109"));
-        assert!(!index.is_anime_imdb("tt9999999"));
+        assert_eq!(group.iter().map(|m| m.anilist_id).collect::<Vec<_>>(), vec![Some(20623), Some(21087), Some(1)]);
+        assert!(index.is_anime_imdb("tt0000109") && !index.is_anime_imdb("tt9999999"));
         assert_eq!(index.find_all_for_tmdb("series", 65844).len(), 2);
         assert_eq!(index.find_all_for_tmdb("movie", 9).len(), 1);
+        assert_eq!(index.find_for_season("tt0000109", 2).unwrap().anilist_id, Some(21087));
+        assert_eq!(index.find_for_season("tt0000109", 99).unwrap().anilist_id, Some(20623));
     }
 
-    /// Entries in the shape the live file has them: a film's TMDB id is a
-    /// list, a show's a number.
     const LIVE: &str = r#"[
         {"type":"MOVIE","anidb_id":9001,"anilist_id":90001,"imdb_id":["tt0000201"],"kitsu_id":9101,"mal_id":90101,"themoviedb_id":{"movie":[900201]}},
         {"type":"MOVIE","anilist_id":90002,"imdb_id":["tt0000202","tt0000203"],"themoviedb_id":{"movie":[900202,900203]}},
@@ -600,17 +1584,16 @@ mod tests {
     #[test]
     fn named_like_anizip() {
         let index = Index::parse(LIST.as_bytes()).unwrap();
-        let json = serde_json::to_string(index.find(&AnimeKey::Anilist(21087)).unwrap()).unwrap();
         assert_eq!(
-            json,
+            serde_json::to_string(&index.find(&AnimeKey::Anilist(21087)).unwrap()).unwrap(),
             r#"{"type":"TV","anilist_id":21087,"mal_id":31240,"imdb_id":"tt0000109","themoviedb_id":65844,"thetvdb_id":305089,"season":{"tvdb":2,"tmdb":2},"episode_offset":{"tvdb":12}}"#
         );
     }
 
     #[tokio::test]
     async fn downloaded_once_then_weekly() {
-        let (url, hits) = serve(LIST).await;
-        let d = dir("weekly");
+        let (url, hits) = serve_list(LIST).await;
+        let d = temp_dir("lists-weekly");
         let lists = AnimeLists::with_url(d.clone(), &url);
         let t0 = SystemTime::now();
         assert!(lists.find_at(&AnimeKey::Anilist(21), t0).await.is_some());
@@ -618,15 +1601,11 @@ mod tests {
         assert_eq!(hits.load(Ordering::SeqCst), 1);
         assert!(lists.size().await > 0);
 
-        // A restart reads the file.
         let again = AnimeLists::with_url(d.clone(), &url);
         assert!(again.find_at(&AnimeKey::Anilist(21), t0 + Duration::from_secs(60)).await.is_some());
         assert_eq!(hits.load(Ordering::SeqCst), 1);
-
-        // A week on, it is downloaded again.
         again.find_at(&AnimeKey::Anilist(21), t0 + TTL + Duration::from_secs(60)).await;
         assert_eq!(hits.load(Ordering::SeqCst), 2);
-
         again.clear().await;
         assert_eq!(again.size().await, 0);
         let _ = std::fs::remove_dir_all(d);
@@ -634,29 +1613,213 @@ mod tests {
 
     #[tokio::test]
     async fn old_file_kept_when_download_fails() {
-        let (good, _) = serve(LIST).await;
-        let d = dir("stale");
+        let (good, _) = serve_list(LIST).await;
+        let d = temp_dir("lists-stale");
         let t0 = SystemTime::now();
         AnimeLists::with_url(d.clone(), &good).find_at(&AnimeKey::Anilist(21), t0).await;
 
-        let (bad, hits) = serve("").await;
+        let (bad, hits) = serve_list("").await;
         let lists = AnimeLists::with_url(d.clone(), &bad);
         let later = t0 + TTL + Duration::from_secs(60);
         assert!(lists.find_at(&AnimeKey::Anilist(21), later).await.is_some());
-        // Not retried for an hour.
         assert!(lists.find_at(&AnimeKey::Anilist(21), later + Duration::from_secs(60)).await.is_some());
         assert_eq!(hits.load(Ordering::SeqCst), 1);
         lists.find_at(&AnimeKey::Anilist(21), later + RETRY).await;
         assert_eq!(hits.load(Ordering::SeqCst), 2);
-        // The failed downloads didn't replace the file.
         assert!(AnimeLists::with_url(d.clone(), &bad).find_at(&AnimeKey::Mal(21), t0).await.is_some());
         let _ = std::fs::remove_dir_all(d);
     }
 
     #[tokio::test]
+    async fn stale_while_revalidate_does_not_block_readers_and_uses_etag() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/list.json", listener.local_addr().unwrap());
+        let hits = Arc::new(AtomicUsize::new(0));
+        let got_if_none_match = Arc::new(AtomicUsize::new(0));
+        let c_hits = hits.clone();
+        let c_etag = got_if_none_match.clone();
+        tokio::spawn(async move {
+            while let Ok((mut sock, _)) = listener.accept().await {
+                let n = c_hits.fetch_add(1, Ordering::SeqCst);
+                let mut buf = vec![0; 4096];
+                let r = sock.read(&mut buf).await.unwrap_or(0);
+                let req = String::from_utf8_lossy(&buf[..r]).to_ascii_lowercase();
+                if n > 0 {
+                    // Simulate slow upstream on refresh to prove SWR returns immediately.
+                    tokio::time::sleep(Duration::from_millis(250)).await;
+                }
+                let res = if req.contains("if-none-match: \"v1\"") {
+                    c_etag.fetch_add(1, Ordering::SeqCst);
+                    "HTTP/1.1 304 Not Modified\r\ncontent-length: 0\r\nconnection: close\r\n\r\n".to_string()
+                } else {
+                    format!(
+                        "HTTP/1.1 200 OK\r\netag: \"v1\"\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{LIST}",
+                        LIST.len()
+                    )
+                };
+                let _ = sock.write_all(res.as_bytes()).await;
+            }
+        });
+
+        let d = temp_dir("lists-swr");
+        let lists = AnimeLists::with_url(d.clone(), &url);
+        let t0 = SystemTime::now();
+        assert!(lists.find_at(&AnimeKey::Anilist(21), t0).await.is_some());
+        assert_eq!(hits.load(Ordering::SeqCst), 1);
+
+        // Stale-while-revalidate must return immediately (< 100ms despite 250ms server delay).
+        let start = std::time::Instant::now();
+        let stale_hit = lists.get_index_swr(t0 + TTL + Duration::from_secs(60)).await;
+        assert!(stale_hit.is_some());
+        assert!(start.elapsed() < Duration::from_millis(120), "SWR blocked reader: {:?}", start.elapsed());
+
+        // Wait for background refresh to complete and verify conditional ETag 304 was sent.
+        tokio::time::sleep(Duration::from_millis(350)).await;
+        assert_eq!(hits.load(Ordering::SeqCst), 2);
+        assert_eq!(got_if_none_match.load(Ordering::SeqCst), 1);
+        let _ = std::fs::remove_dir_all(d);
+    }
+
+    #[tokio::test]
     async fn nothing_without_file_or_network() {
-        let (bad, _) = serve("").await;
-        let lists = AnimeLists::with_url(dir("none"), &bad);
-        assert_eq!(lists.find(&AnimeKey::Anilist(21)).await, None);
+        let (bad, hits) = serve_list("").await;
+        let dir_path = temp_dir("lists-none");
+        let lists = Arc::new(AnimeLists::with_url(dir_path.clone(), &bad));
+        // Concurrent cold-start callers while offline must coalesce into ONE attempt (no thundering herd).
+        let (a, b, c, d) = tokio::join!(
+            lists.find(&AnimeKey::Anilist(21)),
+            lists.find(&AnimeKey::Anilist(22)),
+            lists.find(&AnimeKey::Anilist(23)),
+            lists.find(&AnimeKey::Anilist(24)),
+        );
+        assert!(a.is_none() && b.is_none() && c.is_none() && d.is_none());
+        assert_eq!(hits.load(Ordering::SeqCst), 1);
+        let _ = std::fs::remove_dir_all(dir_path);
+    }
+
+    #[tokio::test]
+    #[ignore]
+    async fn bench_20k_cold_parse_and_warm_lookups() {
+        use std::hint::black_box;
+        use std::time::Instant;
+
+        let mut s = String::with_capacity(4 * 1024 * 1024);
+        s.push('[');
+        for i in 0..20_000u32 {
+            if i > 0 {
+                s.push(',');
+            }
+            let ty = match i % 5 {
+                0 => "MOVIE",
+                1 => "OVA",
+                _ => "TV",
+            };
+            let anilist = 10_000 + i;
+            let mal = 20_000 + i;
+            let kitsu = 30_000 + i;
+            let imdb_group = i / 3;
+            let season = (i % 3) + 1;
+            if ty == "MOVIE" {
+                s.push_str(&format!(
+                    r#"{{"type":"MOVIE","anidb_id":{},"anilist_id":{anilist},"imdb_id":["tt{:07}"],"kitsu_id":{kitsu},"mal_id":{mal},"themoviedb_id":{{"movie":[{}]}}}}"#,
+                    5000 + i,
+                    500_000 + imdb_group,
+                    800_000 + i
+                ));
+            } else {
+                s.push_str(&format!(
+                    r#"{{"type":"{ty}","anidb_id":{},"anilist_id":{anilist},"imdb_id":["tt{:07}"],"kitsu_id":{kitsu},"mal_id":{mal},"themoviedb_id":{{"tv":{}}},"tvdb_id":{},"season":{{"tvdb":{season},"tmdb":{season}}},"episode_offset":{{"tvdb":{}}}}}"#,
+                    5000 + i,
+                    500_000 + imdb_group,
+                    700_000 + imdb_group,
+                    900_000 + imdb_group,
+                    (season - 1) * 12
+                ));
+            }
+        }
+        s.push(']');
+        let bytes = s.into_bytes();
+        let d = temp_dir("bench20k");
+        std::fs::create_dir_all(&d).unwrap();
+        let probe = AnimeLists::new(d.clone());
+        std::fs::write(probe.path(), &bytes).unwrap();
+
+        let mut cold_us = Vec::new();
+        for iter in 0..14 {
+            let lists = AnimeLists::new(d.clone());
+            let t0 = Instant::now();
+            let hit = lists.find(&AnimeKey::Anilist(15_000)).await;
+            let dt = t0.elapsed().as_secs_f64() * 1e6;
+            assert!(hit.is_some());
+            if iter >= 2 {
+                cold_us.push(dt);
+            }
+        }
+        cold_us.sort_by(|a, b| a.partial_cmp(b).unwrap());
+        let cold_p50 = cold_us[cold_us.len() / 2];
+
+        let warm = AnimeLists::new(d.clone());
+        assert!(warm.find(&AnimeKey::Anilist(10_000)).await.is_some());
+        let mut warm_us = Vec::new();
+        for iter in 0..45 {
+            let t0 = Instant::now();
+            let mut found = 0usize;
+            for j in 0..250usize {
+                if warm.find(&AnimeKey::Anilist((10_000 + j * 17) as u32)).await.is_some() {
+                    found += 1;
+                }
+                let imdb = format!("tt{:07}", 500_000 + (j * 13) % 6000);
+                found += warm.find_all_for_imdb(&imdb).await.len();
+                if warm.find_for_season(&imdb, ((j % 3) + 1) as u32).await.is_some() {
+                    found += 1;
+                }
+                if warm.is_anime_imdb(&imdb).await {
+                    found += 1;
+                }
+            }
+            let dt = t0.elapsed().as_secs_f64() * 1e6;
+            black_box(found);
+            if iter >= 5 {
+                warm_us.push(dt);
+            }
+        }
+        warm_us.sort_by(|a, b| a.partial_cmp(b).unwrap());
+        let warm_p50 = warm_us[warm_us.len() / 2];
+
+        let titles: Vec<Vec<Option<String>>> = (1..=20)
+            .map(|s| {
+                vec![
+                    Some(format!("Chronicle of the Harbor Season {s}: Arc {s}")),
+                    Some(format!("Harbor Chronicle Part {s}")),
+                ]
+            })
+            .collect();
+        let fallbacks: Vec<String> = (1..=20).map(|s| format!("Season {s}")).collect();
+        let mut lbl_us = Vec::new();
+        for iter in 0..520 {
+            let t0 = Instant::now();
+            let labels = crate::season_labels::distinct_labels(&titles, &fallbacks);
+            let mut acc = 0usize;
+            for l in &labels {
+                acc += crate::season_labels::filler_slug(l).len();
+            }
+            black_box(acc);
+            let dt = t0.elapsed().as_secs_f64() * 1e6;
+            if iter >= 20 {
+                lbl_us.push(dt);
+            }
+        }
+        lbl_us.sort_by(|a, b| a.partial_cmp(b).unwrap());
+        let lbl_p50 = lbl_us[lbl_us.len() / 2];
+
+        eprintln!(
+            "BENCH RESULTS ({:.2} MiB): cold_load_parse_20k p50 = {:.2} ms (min {:.2} ms) | 1000_warm_lookups p50 = {:.1} us | season_labels_20 p50 = {:.1} us",
+            bytes.len() as f64 / (1024.0 * 1024.0),
+            cold_p50 / 1000.0,
+            cold_us[0] / 1000.0,
+            warm_p50,
+            lbl_p50
+        );
+        let _ = std::fs::remove_dir_all(&d);
     }
 }

@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useMemo, useState } from "react";
 import { Img } from "../components/Img";
 import { EmptyState } from "../components/ui/EmptyState";
 import { bioPreview, filmography, lifeFacts } from "../lib/catalog";
@@ -14,8 +14,9 @@ export function TvPerson({ id, name }: { id: number; name?: string }) {
   const { data: person, isError } = usePerson(id);
   const [whole, setWhole] = useState(false);
   const shownName = person?.name || name || "";
-  const bio = bioPreview(person?.biography, 300);
-  const facts = person ? lifeFacts(person) : [];
+  const bio = useMemo(() => bioPreview(person?.biography, 300), [person?.biography]);
+  const facts = useMemo(() => (person ? lifeFacts(person) : []), [person]);
+  const rows = useMemo(() => (person ? filmography(person) : []), [person]);
 
   return (
     <div className="tv-person tv-scroll" data-nav-scroll="start">
@@ -36,8 +37,7 @@ export function TvPerson({ id, name }: { id: number; name?: string }) {
       </header>
       {isError && <EmptyState variant="tv">Couldn't load this page.</EmptyState>}
       {!person && !isError && <TvSkeletonRail shape="poster" />}
-      {person &&
-        filmography(person).map((row) => (
+      {rows.map((row) => (
           <TvRail key={row.key} title={row.title}>
             {row.items.map((item) => (
               <TvCard key={item.id} item={item} shape="poster" />

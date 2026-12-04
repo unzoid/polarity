@@ -373,30 +373,24 @@ pub struct Store {
 
 impl Store {
     pub fn load(path: PathBuf) -> Self {
+        let backup = |tag: &str, what: &str| {
+            let dst = path.with_extension(format!("{tag}-{}.json", now()));
+            match std::fs::copy(&path, &dst) {
+                Ok(_) => None,
+                Err(copy) => Some(format!("{} {what} and couldn't be backed up ({copy})", path.display())),
+            }
+        };
         let (mut data, problem) = match opened::open::<Data>(std::fs::read(&path)) {
             Opened::Data(data) if data.version > VERSION => {
-                let backup = path.with_extension(format!("v{}-{}.json", data.version, now()));
-                tracing::warn!("{} is from a newer version; keeping it as {}", path.display(), backup.display());
-                match std::fs::copy(&path, &backup) {
-                    Ok(_) => (data, None),
-                    Err(copy) => (
-                        data,
-                        Some(format!("{} is from a newer Polarity and couldn't be backed up ({copy})", path.display())),
-                    ),
-                }
+                tracing::warn!("{} is from a newer version (v{}); backing up", path.display(), data.version);
+                let prob = backup(&format!("v{}", data.version), "is from a newer Polarity");
+                (data, prob)
             }
             Opened::Data(data) => (data, None),
             Opened::Fresh => (Data::default(), None),
             Opened::Corrupt(e) => {
-                let backup = path.with_extension(format!("corrupt-{}.json", now()));
-                tracing::error!("{} is unreadable ({e}); keeping it as {}", path.display(), backup.display());
-                match std::fs::copy(&path, &backup) {
-                    Ok(_) => (Data::default(), None),
-                    Err(copy) => (
-                        Data::default(),
-                        Some(format!("{} is damaged and couldn't be backed up ({copy})", path.display())),
-                    ),
-                }
+                tracing::error!("{} is unreadable ({e}); backing up", path.display());
+                (Data::default(), backup("corrupt", "is damaged"))
             }
             Opened::Unreadable(e) => {
                 tracing::error!("can't read {} ({e}); not saving over it", path.display());

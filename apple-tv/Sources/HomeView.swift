@@ -1,6 +1,7 @@
+import PolarKit
 import SwiftUI
 
-/// Home: the account, Continue Watching, then the core's rows, each a shelf the remote moves along.
+/// Home: the account bar, Continue Watching, My Library, then PolarClient's shelves and add-on rows.
 struct HomeView: View {
     @EnvironmentObject private var library: Library
 
@@ -12,17 +13,27 @@ struct HomeView: View {
                     TvShelf(title: "Continue Watching") {
                         ForEach(library.continueWatching, id: \.videoId) { resume in
                             NavigationLink(value: resume.playing) {
-                                ResumeCard(resume: resume)
+                                TvResumeCard(resume: resume)
                             }
                             .buttonStyle(.borderless)
                         }
                     }
                 }
-                ForEach(library.rows, id: \.key) { row in
+                if !library.savedLibrary.isEmpty {
+                    TvShelf(title: "My Library") {
+                        ForEach(library.savedLibrary, id: \.id) { saved in
+                            NavigationLink(value: saved.asCard) {
+                                TvPosterCard(card: saved.asCard)
+                            }
+                            .buttonStyle(.borderless)
+                        }
+                    }
+                }
+                ForEach(library.rows, id: \.id) { row in
                     TvShelf(title: row.title) {
                         ForEach(row.cards, id: \.id) { card in
                             NavigationLink(value: card) {
-                                PosterCard(card: card)
+                                TvPosterCard(card: card)
                             }
                             .buttonStyle(.borderless)
                         }
@@ -53,6 +64,9 @@ struct AccountBar: View {
 
     var body: some View {
         HStack(spacing: 40) {
+            NavigationLink(value: SearchPage()) {
+                Label("Search", systemImage: "magnifyingglass")
+            }
             NavigationLink(value: AccountPage()) {
                 Label(label, systemImage: "person.crop.circle")
             }
@@ -106,12 +120,12 @@ struct TvShelf<Content: View>: View {
 }
 
 /// A title's poster lockup: rounded artwork lifts cleanly above its label.
-struct PosterCard: View {
+struct TvPosterCard: View {
     let card: Card
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
-            Artwork(url: card.poster, label: card.name)
+            TvArtwork(url: card.poster, label: card.name)
                 .frame(width: 240, height: 360)
                 .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
             Text(card.name)
@@ -123,12 +137,12 @@ struct PosterCard: View {
 }
 
 /// A Continue Watching lockup: rounded widescreen artwork lifts above its subtitle.
-struct ResumeCard: View {
+struct TvResumeCard: View {
     let resume: Resume
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
-            Artwork(url: resume.background ?? resume.poster, label: resume.name)
+            TvArtwork(url: resume.background ?? resume.poster, label: resume.name)
                 .frame(width: 480, height: 270)
                 .overlay(alignment: .bottom) {
                     LinearGradient(colors: [.clear, .black.opacity(0.65)], startPoint: .top, endPoint: .bottom)
@@ -139,7 +153,7 @@ struct ResumeCard: View {
                         .padding(16)
                 }
                 .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
-            Text(resume.subtitle)
+            Text(resume.tvSubtitle)
                 .font(.caption)
                 .lineLimit(1)
                 .frame(width: 480, alignment: .leading)
@@ -149,14 +163,14 @@ struct ResumeCard: View {
 
 extension Resume {
     /// "Name" for a movie, "Name · S1 E5" for an episode.
-    var subtitle: String {
+    var tvSubtitle: String {
         guard let season, let episode else { return name }
         return "\(name) · S\(season) E\(episode)"
     }
 }
 
 /// A picture from the web, or the title's name on a plain card while there's none.
-struct Artwork: View {
+struct TvArtwork: View {
     let url: String?
     let label: String
 

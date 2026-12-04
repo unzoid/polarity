@@ -6,7 +6,7 @@ installed by the user.
 
 | Part | Licence | Where |
 |---|---|---|
-| Polarity itself | MIT | `LICENSE` |
+| Polarity itself (including `crates/player/src/bars.rs`, an independent MIT black-bar detector not ported from FFmpeg's GPL `vf_cropdetect.c`) | MIT | `LICENSE` |
 | OpenDyslexic font | SIL Open Font License 1.1 | `src/assets/fonts/OFL.txt`, `src-tauri/fonts/OFL.txt`, `apple/Polarity/Resources/Fonts/OpenDyslexic-OFL.txt` |
 | App fonts: Polarity Sans, Inter (Settings → Appearance → Font) | SIL Open Font License 1.1 | Polarity Sans (modified version of TikTok Sans) is bundled in `src/assets/fonts/PolaritySans-*.woff2` with `PolaritySans-OFL.txt` and `PolaritySans-FONTLOG.txt`, copied to `src-tauri/fonts/` and shipped in desktop builds as `licenses/Polarity Sans/` (`src-tauri/tauri.conf.json` resources); the native iOS app bundles the same five weights converted to TTF (outlines unchanged) in `apple/Polarity/Resources/Fonts/` beside `PolaritySans-OFL.txt` and `PolaritySans-FONTLOG.txt`; Inter is `@fontsource-variable/inter` in `package.json` |
 | Avatars (DiceBear) | Designs CC0, code MIT | `@dicebear/*` in `package.json` |

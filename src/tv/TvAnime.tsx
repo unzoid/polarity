@@ -1,108 +1,63 @@
-import { useEffect, useMemo, useRef, useState } from "react";
-import { EmptyState } from "../components/ui/EmptyState";
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useAnimeHub } from "../components/shared/browseAnime";
 import {
   ANIME_GENRES,
-  SEASON_LABEL,
   animeItemToPreview,
   countdown,
   formatAnimeItemScore,
-  nextSeason,
-  seasonOf,
   untilAiring,
   useAnimeGenreShelf,
-  useAnimeHomeCatalog,
-  useAnimeToday,
-  useShelfVisible,
 } from "../lib/anime";
 import type { Shape } from "../lib/catalog";
 import { useMatureContent } from "../lib/catalog";
 import { call } from "../lib/platform/bridge";
 import { useNavigation } from "../lib/router";
-import { usePrefs } from "../lib/settings";
+import { usePref } from "../lib/settings";
 import type { AnimeItem, AnimeSeasonMapping } from "../lib/types";
 import { TvBrowse, TvCard, TvRail, TvSkeletonRail, type RailRow } from "./TvRails";
+import { TvNote } from "./TvScreens";
 import { useStage } from "./TvStage";
 
-const NO_SOURCE = "Not available from your sources yet";
+const todayChip = (a: AnimeItem) =>
+  a.airing ? new Date(a.airing.airingAt * 1000).toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" }) : "Today";
 
-/**
- * Show-first Anime on the 10-foot screen: powered by the Rust backend (zero per-card AniList calls).
- * Every card already carries its canonical show id, 16:9 fanart, logo, and optional season hint.
- */
 export function TvAnime() {
-  const { data, isError } = useAnimeHomeCatalog();
-  const visible = useShelfVisible();
-  const today = useAnimeToday(visible("today"));
-  const now = seasonOf();
-  const next = nextSeason(now);
+  const hub = useAnimeHub("tv");
 
-  if (isError && !data) {
-    return (
-      <div className="tv-note">
-        <h1 className="tv-heading">Anime</h1>
-        <EmptyState variant="tv">Couldn't load anime right now. Check your connection and try again.</EmptyState>
-      </div>
-    );
-  }
+  const todayRow = useMemo<RailRow[]>(
+    () => (hub.showToday ? [{ key: "today", render: () => <TvAnimeRail title="Airing Today" shape="landscape" items={hub.today.data} chip={todayChip} /> }] : []),
+    [hub.showToday, hub.today.data],
+  );
+  const shelfRows = useMemo<RailRow[]>(
+    () => hub.on.map((s) => ({ key: s.id, render: () => <TvAnimeRail title={s.title} items={s.items} shape={s.shape} /> })),
+    [hub.on],
+  );
+  const genreRows = useMemo<RailRow[]>(
+    () =>
+      hub.showGenres
+        ? ANIME_GENRES.map((g, i) => ({
+            key: `genre/${g}`,
+            render: (near: boolean) => <TvGenreRail genre={g} near={near} shape={i % 3 === 0 ? "landscape" : "poster"} />,
+          }))
+        : [],
+    [hub.showGenres],
+  );
+  const rows = useMemo<RailRow[]>(
+    () => [...shelfRows.slice(0, hub.todayAt), ...todayRow, ...shelfRows.slice(hub.todayAt), ...genreRows],
+    [shelfRows, hub.todayAt, todayRow, genreRows],
+  );
 
-  const rail = (id: Parameters<typeof visible>[0], title: string, shape: Shape, items?: AnimeItem[]): RailRow[] =>
-    visible(id) ? [{ key: id, render: () => <TvAnimeRail title={title} items={items} shape={shape} /> }] : [];
-
-  const todayRows: RailRow[] = [
-    ...(visible("today") && !today.isError
-      ? [
-          {
-            key: "today",
-            render: () => (
-              <TvAnimeRail
-                title="Airing Today"
-                shape="landscape"
-                items={today.data}
-                chip={(a) =>
-                  a.airing
-                    ? new Date(a.airing.airingAt * 1000).toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" })
-                    : "Today"
-                }
-              />
-            ),
-          },
-        ]
-      : []),
-  ];
-
-  const rows: RailRow[] = [
-    ...rail("season", `Airing This ${SEASON_LABEL[now.season]}`, "poster", data?.season),
-    ...rail("trending", "Trending Now", "poster", data?.trending),
-    ...todayRows,
-    ...rail("upcoming", `Coming in ${SEASON_LABEL[next.season]} ${next.year}`, "poster", data?.upcoming),
-    ...rail("top", "Highest Rated", "landscape", data?.top),
-    ...rail("popular", "Most Popular", "poster", data?.popular),
-    ...rail("movies", "Movies", "landscape", data?.movies),
-    ...(visible("genres")
-      ? ANIME_GENRES.map((g, i) => ({
-          key: `genre/${g}`,
-          render: (near: boolean) => <TvGenreRail genre={g} near={near} shape={i % 3 === 0 ? "landscape" : "poster"} />,
-        }))
-      : []),
-  ];
-
-  if (!rows.length) {
-    return (
-      <div className="tv-note">
-        <h1 className="tv-heading">Anime</h1>
-        <EmptyState variant="tv">Every shelf is turned off in Settings.</EmptyState>
-      </div>
-    );
-  }
-  return <TvBrowse rows={rows} />;
+  if (hub.isError && !hub.data) return <TvNote title="Anime">Couldn't load anime right now. Check your connection and try again.</TvNote>;
+  return rows.length ? <TvBrowse rows={rows} /> : <TvNote title="Anime">Every shelf is turned off in Settings.</TvNote>;
 }
 
-function TvGenreRail({ genre, near, shape }: { genre: string; near: boolean; shape: Shape }) {
+const TvGenreRail = memo(function TvGenreRail({ genre, near, shape }: { genre: string; near: boolean; shape: Shape }) {
   const { data } = useAnimeGenreShelf(genre, near);
+  if (!near && !data) return <TvSkeletonRail title={genre} shape={shape} idle />;
   return <TvAnimeRail title={genre} items={data} shape={shape} />;
-}
+});
 
-export function TvAnimeRail({
+export const TvAnimeRail = memo(function TvAnimeRail({
   title,
   items,
   shape,
@@ -114,8 +69,11 @@ export function TvAnimeRail({
   chip?: (a: AnimeItem) => string | undefined;
 }) {
   const matureContent = useMatureContent();
-  if (!items) return <TvSkeletonRail title={title} shape={shape} />;
-  const kept = matureContent === "show" ? items : items.filter((a) => !a.mature);
+  const kept = useMemo(() => {
+    if (!items) return undefined;
+    return matureContent === "show" ? items : items.filter((a) => !a.mature);
+  }, [items, matureContent]);
+  if (!kept) return <TvSkeletonRail title={title} shape={shape} />;
   if (!kept.length) return null;
   return (
     <TvRail title={title}>
@@ -124,26 +82,38 @@ export function TvAnimeRail({
       ))}
     </TvRail>
   );
-}
+});
 
-function TvAnimeCard({ item, shape, chip }: { item: AnimeItem; shape: Shape; chip?: string }) {
+const TvAnimeCard = memo(function TvAnimeCard({ item, shape, chip }: { item: AnimeItem; shape: Shape; chip?: string }) {
   const { navigate } = useNavigation();
   const stage = useStage();
-  const prefs = usePrefs();
-  const score = prefs.animeCardScores ? formatAnimeItemScore(item.score, prefs.animeScoreFormat) : undefined;
+  const animeTitles = usePref("animeTitles");
+  const animeCardScores = usePref("animeCardScores");
+  const animeScoreFormat = usePref("animeScoreFormat");
+  const animeCardCountdown = usePref("animeCardCountdown");
+  const score = animeCardScores ? formatAnimeItemScore(item.score, animeScoreFormat) : undefined;
   const focused = useRef(false);
 
-  const preview = useMemo(() => animeItemToPreview(item, prefs.animeTitles), [item, prefs.animeTitles]);
+  const preview = useMemo(() => animeItemToPreview(item, animeTitles), [item, animeTitles]);
   const fallbacks = useMemo(
-    () => (shape === "landscape" ? [item.poster].filter((u): u is string => !!u) : [item.background].filter((u): u is string => !!u)),
+    () => (shape === "landscape" ? [item.poster] : [item.background]).filter((u): u is string => !!u),
     [shape, item.poster, item.background],
   );
-  const nextText = prefs.animeCardCountdown && item.airing ? `in ${countdown(untilAiring(item.airing.airingAt))}` : undefined;
+  const nextText = animeCardCountdown && item.airing ? `in ${countdown(untilAiring(item.airing.airingAt))}` : undefined;
   const kicker = [item.seasonLabel, score && `★ ${score}`, chip ?? nextText].filter(Boolean).join(" · ") || undefined;
 
   useEffect(() => {
     if (focused.current) stage({ item: preview, kicker });
   }, [preview, kicker, stage]);
+
+  const onOpen = useCallback(
+    () => navigate({ name: "detail", type: item.type, id: item.id, preview, season: item.seasonHint }),
+    [navigate, item.type, item.id, preview, item.seasonHint],
+  );
+  // TvCard.onFocus already calls stage(); only track focus ref here so prop updates re-stage while focused.
+  const onFocusChange = useCallback((f: boolean) => {
+    focused.current = f;
+  }, []);
 
   return (
     <TvCard
@@ -153,16 +123,12 @@ function TvAnimeCard({ item, shape, chip }: { item: AnimeItem; shape: Shape; chi
       kicker={kicker}
       localOnly
       staged={preview}
-      onOpen={() => navigate({ name: "detail", type: item.type, id: item.id, preview, season: item.seasonHint })}
-      onFocusChange={(f) => {
-        focused.current = f;
-        if (f) stage({ item: preview, kicker });
-      }}
+      onOpen={onOpen}
+      onFocusChange={onFocusChange}
     />
   );
-}
+});
 
-/** Compatibility redirect for legacy `anime-detail` links in TV mode: resolves via local Fribb in 0ms. */
 export function TvAnimeDetail({ id }: { id: number }) {
   const { replace } = useNavigation();
   const [missing, setMissing] = useState(false);
@@ -173,22 +139,10 @@ export function TvAnimeDetail({ id }: { id: number }) {
       .then((m) => {
         if (!live) return;
         const target = m?.imdb_id ?? (m?.kitsu_id ? `kitsu:${m.kitsu_id}` : m?.mal_id ? `mal:${m.mal_id}` : null);
-        if (target) {
-          const movie = m?.type?.toLowerCase() === "movie";
-          replace({ name: "detail", type: movie ? "movie" : "series", id: target, season: m?.season?.tmdb ?? m?.season?.tvdb });
-        } else {
-          setMissing(true);
-        }
+        if (target) replace({ name: "detail", type: m?.type?.toLowerCase() === "movie" ? "movie" : "series", id: target, season: m?.season?.tmdb ?? m?.season?.tvdb });
+        else setMissing(true);
       });
-    return () => {
-      live = false;
-    };
+    return () => { live = false; };
   }, [id, replace]);
-  if (!missing) return null;
-  return (
-    <div className="tv-note">
-      <h1 className="tv-heading">Anime</h1>
-      <EmptyState variant="tv">{NO_SOURCE}. Press Back to return.</EmptyState>
-    </div>
-  );
+  return missing ? <TvNote title="Anime">Not available from your sources yet. Press Back to return.</TvNote> : null;
 }

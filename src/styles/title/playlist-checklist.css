@@ -1,4 +1,3 @@
-/* The add-to-playlist checklist in its popover on a title's page (components/title/PlaylistChecklist.tsx, U10). */
 .playlist-menu {
   --outer-r: var(--r-md);
   --outer-p: 0.375rem;
@@ -6,26 +5,17 @@
   padding: var(--outer-p);
   border-radius: var(--outer-r);
   background: var(--glass-heavy);
-  -webkit-backdrop-filter: var(--blur-glass);
-  backdrop-filter: var(--blur-glass);
-  box-shadow: 0 0 0 1px var(--glass-edge), var(--glass-highlight), 0 18px 48px var(--scrim-2);
-  outline: none;
+  -webkit-backdrop-filter: var(--blur-glass); backdrop-filter: var(--blur-glass);
+  box-shadow: 0 0 0 1px var(--glass-edge), var(--glass-highlight), 0 18px 48px var(--scrim-2); outline: none;
 }
 .playlist-menu-title {
-  margin: 0;
-  padding: 0.5rem 0.625rem 0.375rem;
-  font-size: var(--fs-xs);
-  font-weight: 600;
+  margin: 0; padding: 0.5rem 0.625rem 0.375rem;
+  font-size: var(--fs-xs); font-weight: 600;
   color: var(--text-3);
 }
-.playlist-menu-list {
-  max-height: 260px;
-  overflow-y: auto;
-}
+.playlist-menu-list { max-height: 260px; overflow-y: auto; }
 .playlist-menu-item {
-  display: flex;
-  align-items: center;
-  gap: 0.625rem;
+  display: flex; align-items: center; gap: 0.625rem;
   width: 100%;
   padding: 0.5rem 0.625rem;
   border-radius: calc(var(--outer-r) - var(--outer-p));
@@ -33,74 +23,40 @@
   color: var(--text-2);
   text-align: left;
   outline: none;
-}
-.playlist-menu-item:focus-visible {
-  background: var(--fill-3);
-  color: var(--text);
+  &:focus-visible { background: var(--fill-3); color: var(--text); }
 }
 @media (hover: hover) and (pointer: fine) {
-  .playlist-menu-item:hover {
-    background: var(--fill-3);
-    color: var(--text);
-  }
+  .playlist-menu-item:hover { background: var(--fill-3); color: var(--text); }
 }
 .playlist-menu-check {
-  display: grid;
-  place-items: center;
-  flex: none;
-  width: 18px;
-  height: 18px;
-  border-radius: 5px;
-  box-shadow: inset 0 0 0 1.5px var(--hairline-strong);
+  display: grid; place-items: center; flex: none;
+  width: 18px; height: 18px;
+  border-radius: 5px; box-shadow: inset 0 0 0 1.5px var(--hairline-strong);
   color: #fff;
 }
-.playlist-menu-item[aria-checked="true"] .playlist-menu-check {
-  background: var(--accent);
-  box-shadow: none;
-  color: var(--accent-fg);
-}
-.playlist-menu-new .playlist-menu-check {
-  box-shadow: none;
-  color: var(--text-2);
-}
+.playlist-menu-item[aria-checked="true"] .playlist-menu-check { background: var(--accent); box-shadow: none; color: var(--accent-fg); }
+.playlist-menu-new .playlist-menu-check { box-shadow: none; color: var(--text-2); }
 .playlist-menu-name {
   flex: 1;
   min-width: 0;
   overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  text-overflow: ellipsis; white-space: nowrap;
 }
-.playlist-menu-count {
-  font-size: var(--fs-xs);
-  color: var(--text-3);
-}
-.playlist-menu-list + .playlist-menu-item,
-.playlist-menu-list + .playlist-menu-form {
+.playlist-menu-count { font-size: var(--fs-xs); color: var(--text-3); }
+.playlist-menu-list + .playlist-menu-item, .playlist-menu-list + .playlist-menu-form {
   margin-top: 0.25rem;
   border-top: 1px solid var(--hairline);
 }
 .playlist-menu-form {
-  display: flex;
-  gap: 0.375rem;
+  display: flex; gap: 0.375rem;
   padding: 0.5rem 0 0;
+  & .text-field { height: 2rem; border-radius: calc(var(--outer-r) - var(--outer-p)); }
+  & .btn {
+    --pill-h: 2rem;
+    --pill-px: 0.75rem;
+    --r: calc(var(--outer-r) - var(--outer-p));
+    font-size: var(--fs-sm); font-weight: 600;
+  }
 }
-.playlist-menu-form .text-field {
-  height: 2rem;
-  border-radius: calc(var(--outer-r) - var(--outer-p));
-}
-.playlist-menu-form .btn {
-  --pill-h: 2rem;
-  --pill-px: 0.75rem;
-  --r: calc(var(--outer-r) - var(--outer-p));
-  font-size: var(--fs-sm);
-  font-weight: 600;
-}
-/* Add to List on a title page: My List first, set apart from the playlists under it. */
-.playlist-menu-library {
-  padding-bottom: 0.25rem;
-  margin-bottom: 0.125rem;
-  border-bottom: 1px solid var(--hairline);
-}
-.playlist-menu-subtitle {
-  padding-top: 0.375rem;
-}
+.playlist-menu-library { padding-bottom: 0.25rem; margin-bottom: 0.125rem; border-bottom: 1px solid var(--hairline); }
+.playlist-menu-subtitle { padding-top: 0.375rem; }

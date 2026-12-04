@@ -142,8 +142,9 @@ private final class MpvRenderer: @unchecked Sendable {
     /// Queues a draw when there's something new and none is queued.
     func drawIfNeeded(on layer: CAEAGLLayer) {
         guard flags.active, flags.frame || flags.redraw, flags.startDrawing() else { return }
+        let box = UncheckedLayer(layer: layer)
         queue.async {
-            self.draw(on: layer)
+            self.draw(on: box.layer)
             self.flags.drawing = false
         }
     }
@@ -297,7 +298,11 @@ private func glProcAddress(_ ctx: UnsafeMutableRawPointer?, _ name: UnsafePointe
     return dlsym(gl, name)
 }
 
-private let openGLES: UnsafeMutableRawPointer? = dlopen("/System/Library/Frameworks/OpenGLES.framework/OpenGLES", RTLD_LAZY | RTLD_LOCAL)
+private struct UncheckedLayer: @unchecked Sendable {
+    let layer: CAEAGLLayer
+}
+
+private nonisolated(unsafe) let openGLES: UnsafeMutableRawPointer? = dlopen("/System/Library/Frameworks/OpenGLES.framework/OpenGLES", RTLD_LAZY | RTLD_LOCAL)
 
 /// The player's video for SwiftUI.
 struct MpvVideo: UIViewRepresentable {

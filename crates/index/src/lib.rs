@@ -14,6 +14,7 @@
 mod cache;
 mod cinemeta;
 pub mod curate;
+pub mod delta;
 mod episode_order;
 mod tmdb;
 
@@ -24,12 +25,12 @@ pub mod smart_search;
 
 pub use person::{PersonHit, PersonPage, Role};
 pub use smart_search::{
-    should_lead_with_smart, SmartHit, SmartSearch, SmartSearchIndex, SmartSearchOutput, SmartSignal,
+    cert_bucket_label, should_lead_with_smart, SmartHit, SmartIntent, SmartPivot, SmartRelaxation, SmartSearch,
+    SmartSearchIndex, SmartSearchOutput, SmartSearchRequest, SmartSignal, CANONICAL_GENRES, TONE_AXES,
 };
 pub use tmdb::TmdbArt;
 
-use std::collections::HashMap;
-use std::sync::{Arc, Mutex, PoisonError, Weak};
+use std::sync::Arc;
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
@@ -37,7 +38,7 @@ use tokio::sync::OnceCell;
 
 use polar_addon::{CatalogExtra, Manifest, ManifestCatalog, ManifestResource, Meta, MetaPreview};
 
-use cache::TtlCache;
+use cache::{CacheHit, SingleFlight, TtlCache};
 
 /// Titles per page of a TMDB catalog (`skip` counts titles, not pages).
 pub const PAGE_SIZE: u32 = 20;
@@ -56,6 +57,11 @@ pub const CATALOGS: &[(&str, &str)] = &[
 const CURATED_PAGE: usize = 30;
 /// Genres mixed into one day's "Classics".
 const CLASSIC_GENRES: usize = 3;
+/// Short TTL for negative (`404 NotFound`) cache entries.
+const NEGATIVE_TTL: Duration = Duration::from_secs(15 * 60);
+/// Soft deadline on optional Cinemeta episode-renumbering / fallback in TMDB mode so Cinemeta
+/// outages never stall TMDB series pages for the full 20s HTTP client timeout.
+const CINEMETA_SOFT_TIMEOUT: Duration = Duration::from_millis(3_500);
 
 #[derive(Debug, thiserror::Error)]
 pub enum IndexError {
@@ -143,27 +149,39 @@ enum Backend {
     Cinemeta(cinemeta::Cinemeta),
 }
 
-pub struct Indexer {
-    backend: Backend,
+pub(crate) struct IndexerInner {
+    pub(crate) backend: Backend,
     modules: TmdbModules,
-    catalogs: TtlCache<String, Vec<MetaPreview>>,
-    metas: TtlCache<String, Meta>,
+    /// `Arc`-backed catalog/recommend/search/collection cache (zero deep clone under RwLock).
+    catalogs: TtlCache<String, Arc<Vec<MetaPreview>>>,
+    catalog_sf: SingleFlight<String, Arc<Vec<MetaPreview>>>,
+    /// Dedicated anime discover cache preserving `(items, has_next)` (fixes `has_next=true` bug).
+    anime_catalogs: TtlCache<String, Arc<(Vec<MetaPreview>, bool)>>,
+    anime_sf: SingleFlight<String, Arc<(Vec<MetaPreview>, bool)>>,
+    /// Full `Meta` cache (`None` = short-lived negative 404 entry).
+    metas: TtlCache<String, Option<Arc<Meta>>>,
     /// Lightweight `MetaMask::Display` / `Overview` cache so `fillUntitled` never pollutes full `metas`.
-    display_metas: TtlCache<String, Meta>,
-    /// Single-flight deduplication for in-flight `meta_with` fetches so concurrent hover-prefetch + click
-    /// or simultaneous component mounts share one upstream TMDB/Cinemeta fan-out instead of duplicating it.
-    inflight_metas: Mutex<HashMap<String, Weak<OnceCell<Meta>>>>,
+    display_metas: TtlCache<String, Option<Arc<Meta>>>,
+    /// Cancellation-safe single-flight deduplication for `meta_with`.
+    meta_sf: SingleFlight<String, Option<Arc<Meta>>>,
     /// Candidate pools (several upstream pages each), shared by curated shelves.
-    /// One fetch per pool however many shelves ask for it at once.
     pools: TtlCache<String, Arc<OnceCell<Vec<MetaPreview>>>>,
     /// IMDb's episode numbering for TMDB series.
     numbering: cinemeta::Cinemeta,
     /// Other episode orders (TMDB's episode groups), listed and mapped onto `metas`' episodes.
-    orders: episode_order::Cache,
-    /// People's pages by TMDB id.
-    people: TtlCache<u64, PersonPage>,
+    pub(crate) orders: episode_order::Cache,
+    /// People's pages by TMDB id (`None` = negative 404 cache).
+    people: TtlCache<u64, Option<Arc<PersonPage>>>,
+    people_sf: SingleFlight<u64, Option<Arc<PersonPage>>>,
     /// People search hits by normalized query.
-    people_search: TtlCache<String, Vec<PersonHit>>,
+    people_search: TtlCache<String, Arc<Vec<PersonHit>>>,
+    people_search_sf: SingleFlight<String, Arc<Vec<PersonHit>>>,
+    /// Optional on-device Smart Search index for O(1) local crosswalks, display hydration & kNN fallback.
+    smart_search: Option<SmartSearch>,
+}
+
+pub struct Indexer {
+    pub(crate) inner: Arc<IndexerInner>,
 }
 
 impl Indexer {
@@ -177,23 +195,44 @@ impl Indexer {
             None => Backend::Cinemeta(cinemeta::Cinemeta::with_client(http.clone())),
         };
         Self {
-            backend,
-            modules: config.tmdb_modules,
-            catalogs: TtlCache::new(Duration::from_secs(60 * 60), 256),
-            metas: TtlCache::new(Duration::from_secs(6 * 60 * 60), 2048),
-            display_metas: TtlCache::new(Duration::from_secs(12 * 60 * 60), 2048),
-            inflight_metas: Mutex::new(HashMap::new()),
-            pools: TtlCache::new(Duration::from_secs(3 * 60 * 60), 64),
-            numbering: cinemeta::Cinemeta::with_client(http),
-            orders: episode_order::Cache::new(),
-            people: TtlCache::new(Duration::from_secs(6 * 60 * 60), 256),
-            people_search: TtlCache::new(Duration::from_secs(60 * 60), 128),
+            inner: Arc::new(IndexerInner {
+                backend,
+                modules: config.tmdb_modules,
+                catalogs: TtlCache::new(Duration::from_secs(60 * 60), 256),
+                catalog_sf: SingleFlight::new(),
+                anime_catalogs: TtlCache::new(Duration::from_secs(60 * 60), 128),
+                anime_sf: SingleFlight::new(),
+                metas: TtlCache::new(Duration::from_secs(6 * 60 * 60), 1024),
+                display_metas: TtlCache::new(Duration::from_secs(12 * 60 * 60), 2048),
+                meta_sf: SingleFlight::new(),
+                pools: TtlCache::new(Duration::from_secs(3 * 60 * 60), 64),
+                numbering: cinemeta::Cinemeta::with_client(http),
+                orders: episode_order::Cache::new(),
+                people: TtlCache::new(Duration::from_secs(6 * 60 * 60), 256),
+                people_sf: SingleFlight::new(),
+                people_search: TtlCache::new(Duration::from_secs(60 * 60), 128),
+                people_search_sf: SingleFlight::new(),
+                smart_search: None,
+            }),
         }
+    }
+
+    /// Attaches the local on-device [`SmartSearch`] index so ID crosswalks (`imdb <-> tmdb`),
+    /// `MetaMask::Display` hydration (`fillUntitled`), and offline recommendations short-circuit
+    /// locally before touching TMDB/Cinemeta.
+    pub fn with_smart_search(mut self, smart_search: SmartSearch) -> Self {
+        if let Some(inner) = Arc::get_mut(&mut self.inner) {
+            if let Backend::Tmdb(t) = &mut inner.backend {
+                t.set_smart_search(smart_search.clone());
+            }
+            inner.smart_search = Some(smart_search);
+        }
+        self
     }
 
     /// Human name of the active data source, shown in settings.
     pub fn source(&self) -> &'static str {
-        match self.backend {
+        match self.inner.backend {
             Backend::Tmdb(_) => "TMDB",
             Backend::Cinemeta(_) => "Cinemeta (fallback)",
         }
@@ -201,33 +240,52 @@ impl Indexer {
 
     /// Whether a TMDB API key is configured.
     pub fn has_tmdb(&self) -> bool {
-        matches!(self.backend, Backend::Tmdb(_))
+        matches!(self.inner.backend, Backend::Tmdb(_))
     }
 
-    /// Evergreen Japanese animation catalogs from TMDB `/discover` (cached 1h per shelf/page).
+    /// Evergreen Japanese animation catalogs from TMDB `/discover` (cached 1h per shelf/page,
+    /// with single-flight coalescing, SWR background refresh, and accurate `has_next`).
     pub async fn anime_discover(
         &self,
         shelf: &str,
         genre: Option<&str>,
         page: u32,
     ) -> Result<(Vec<MetaPreview>, bool)> {
-        let Backend::Tmdb(t) = &self.backend else { return Err(IndexError::NotFound) };
-        let key = format!("anime/{shelf}/{}/{page}", genre.unwrap_or(""));
-        if let Some(hit) = self.catalogs.get(&key) {
-            return Ok((hit, true));
+        if !matches!(self.inner.backend, Backend::Tmdb(_)) {
+            return Err(IndexError::NotFound);
         }
-        let (items, has_next) = t.anime_discover(shelf, genre, page).await?;
-        let items =
-            self.catalogs.insert_if_valid(key, items, Duration::from_secs(60 * 60), |old, new| catalog_valid(old, new));
-        Ok((items, has_next))
+        let key = format!("anime/{shelf}/{}/{page}", genre.unwrap_or(""));
+        match self.inner.anime_catalogs.get_with_freshness(&key) {
+            CacheHit::Fresh(hit) => return Ok((*hit).clone()),
+            CacheHit::Stale(hit) => {
+                if !self.inner.anime_sf.is_inflight(&key) {
+                    let inner = Arc::clone(&self.inner);
+                    let k = key.clone();
+                    let shelf = shelf.to_owned();
+                    let genre = genre.map(str::to_owned);
+                    tokio::spawn(async move {
+                        let _ = fetch_anime_discover(&inner, k, &shelf, genre.as_deref(), page).await;
+                    });
+                }
+                return Ok((*hit).clone());
+            }
+            CacheHit::Miss => {}
+        }
+        match fetch_anime_discover(&self.inner, key.clone(), shelf, genre, page).await {
+            Ok(arc) => Ok((*arc).clone()),
+            Err(IndexError::Upstream(_)) if self.inner.anime_catalogs.get_stale(&key).is_some() => {
+                Ok((*self.inner.anime_catalogs.get_stale(&key).unwrap()).clone())
+            }
+            Err(e) => Err(e),
+        }
     }
 
     /// Cached TMDB 16:9 fanart, logos, IMDb id and certification for an anime title.
     pub async fn anime_art(&self, ty: &str, tmdb_id: Option<u64>, imdb_id: Option<&str>) -> Option<TmdbArt> {
-        if !self.modules.artwork {
+        if !self.inner.modules.artwork {
             return None;
         }
-        let Backend::Tmdb(t) = &self.backend else { return None };
+        let Backend::Tmdb(t) = &self.inner.backend else { return None };
         t.art_for(ty, tmdb_id, imdb_id).await
     }
 
@@ -248,83 +306,64 @@ impl Indexer {
     ) -> Result<Vec<MetaPreview>> {
         check_type(ty)?;
         let genre = genre.map(str::trim).filter(|g| !g.is_empty());
-        let c = match &self.backend {
+        if let Backend::Tmdb(t) = &self.inner.backend {
             // Its own cache: one growing list per catalog, sliced by `skip`.
-            Backend::Tmdb(t) => return t.catalog_within(ty, id, skip, genre, bound).await,
-            Backend::Cinemeta(c) => c,
-        };
-        let key = format!("{ty}/{id}/{}/{skip}", genre.unwrap_or(""));
-        if let Some(hit) = self.catalogs.get(&key) {
-            return Ok(hit);
+            return t.catalog_within(ty, id, skip, genre, bound).await;
         }
-        let metas = match id {
-            "trending" => c.top(ty, skip, genre).await?,
-            "classics" => {
-                let day = curate::today();
-                let genres = match genre {
-                    Some(g) => vec![g],
-                    None => curate::classic_genres(ty, day, CLASSIC_GENRES),
-                };
-                let lists = futures::future::join_all(
-                    genres.iter().map(|g| self.pooled(format!("{ty}/{g}"), c.pool(ty, Some(g)))),
-                )
-                .await;
-                let lists: Vec<Vec<MetaPreview>> = lists.into_iter().filter_map(|l| l.ok()).collect();
-                paged(curate::classics(&lists, day), skip)
+        let key = format!("{ty}/{id}/{}/{skip}", genre.unwrap_or(""));
+        match self.inner.catalogs.get_with_freshness(&key) {
+            CacheHit::Fresh(hit) => return Ok((*hit).clone()),
+            CacheHit::Stale(hit) => {
+                if !self.inner.catalog_sf.is_inflight(&key) {
+                    let inner = Arc::clone(&self.inner);
+                    let k = key.clone();
+                    let ty = ty.to_owned();
+                    let id = id.to_owned();
+                    let genre = genre.map(str::to_owned);
+                    tokio::spawn(async move {
+                        let _ = fetch_cinemeta_catalog(&inner, k, &ty, &id, skip, genre.as_deref()).await;
+                    });
+                }
+                return Ok((*hit).clone());
             }
-            id if curate::is_curated(id) => {
-                let pool = self.pooled(format!("{ty}/{}", genre.unwrap_or("")), c.pool(ty, genre)).await?;
-                paged(curate::curate(id, &pool, curate::today()), skip)
+            CacheHit::Miss => {}
+        }
+        match fetch_cinemeta_catalog(&self.inner, key.clone(), ty, id, skip, genre).await {
+            Ok(arc) => Ok((*arc).clone()),
+            Err(IndexError::Upstream(_)) if self.inner.catalogs.get_stale(&key).is_some() => {
+                Ok((*self.inner.catalogs.get_stale(&key).unwrap()).clone())
             }
-            _ => return Err(IndexError::NotFound),
-        };
-        let metas =
-            self.catalogs.insert_if_valid(key, metas, Duration::from_secs(60 * 60), |old, new| catalog_valid(old, new));
-        Ok(metas)
+            Err(e) => Err(e),
+        }
     }
 
-    /// Titles like `id`, for "Because you watched …" shelves.
+    /// Titles like `id`, for "Because you watched …" shelves. Coalesced via single-flight with SWR + LKG.
     pub async fn recommend(&self, ty: &str, id: &str) -> Result<Vec<MetaPreview>> {
         check_type(ty)?;
         let key = format!("{ty}/recommend/{id}");
-        if let Some(hit) = self.catalogs.get(&key) {
-            return Ok(hit);
+        match self.inner.catalogs.get_with_freshness(&key) {
+            CacheHit::Fresh(hit) => return Ok((*hit).clone()),
+            CacheHit::Stale(hit) => {
+                if !self.inner.catalog_sf.is_inflight(&key) {
+                    let inner = Arc::clone(&self.inner);
+                    let k = key.clone();
+                    let ty = ty.to_owned();
+                    let id = id.to_owned();
+                    tokio::spawn(async move {
+                        let _ = fetch_recommend(&inner, k, &ty, &id).await;
+                    });
+                }
+                return Ok((*hit).clone());
+            }
+            CacheHit::Miss => {}
         }
-        let metas = match &self.backend {
-            Backend::Tmdb(t) if self.modules.more_like_this => t.recommendations(ty, id).await?,
-            Backend::Tmdb(_) => self.cinemeta_recommend(&self.numbering, ty, id).await?,
-            Backend::Cinemeta(c) => self.cinemeta_recommend(c, ty, id).await?,
-        };
-        let metas =
-            self.catalogs.insert_if_valid(key, metas, Duration::from_secs(60 * 60), |old, new| catalog_valid(old, new));
-        Ok(metas)
-    }
-
-    async fn cinemeta_recommend(&self, c: &cinemeta::Cinemeta, ty: &str, id: &str) -> Result<Vec<MetaPreview>> {
-        // Pools for the seed's two main genres, plus the general one
-        // so close matches outside those genres still surface.
-        let seed = self.meta(ty, id).await?.preview;
-        let genres: Vec<Option<String>> = seed.genres.iter().take(2).cloned().map(Some).chain([None]).collect();
-        let pools = futures::future::join_all(genres.iter().map(|g| {
-            let g = g.as_deref();
-            self.pooled(format!("{ty}/{}", g.unwrap_or("")), c.pool(ty, g))
-        }));
-        // Its sequels and spin-offs, which the popularity pools may not reach.
-        let root = similar::name_root(&seed.name);
-        let (pools, named) = futures::join!(pools, c.search(ty, &root));
-        let mut lists: Vec<Vec<MetaPreview>> = pools.into_iter().filter_map(|l| l.ok()).collect();
-        lists.extend(named.ok().map(|n| n.into_iter().filter(|m| similar::same_root(&root, &m.name)).collect()));
-        Ok(curate::similar(&seed, &lists, curate::today()).into_iter().take(CURATED_PAGE).collect())
-    }
-
-    async fn pooled(
-        &self,
-        key: String,
-        fetch: impl std::future::Future<Output = Result<Vec<MetaPreview>>>,
-    ) -> Result<Vec<MetaPreview>> {
-        // A failed fetch leaves the cell empty, so the next ask tries again.
-        let cell = self.pools.get_or_insert_with(key, || Arc::new(OnceCell::new()));
-        cell.get_or_try_init(|| fetch).await.cloned()
+        match fetch_recommend(&self.inner, key.clone(), ty, id).await {
+            Ok(arc) => Ok((*arc).clone()),
+            Err(IndexError::Upstream(_)) if self.inner.catalogs.get_stale(&key).is_some() => {
+                Ok((*self.inner.catalogs.get_stale(&key).unwrap()).clone())
+            }
+            Err(e) => Err(e),
+        }
     }
 
     pub async fn search(&self, ty: &str, query: &str) -> Result<Vec<MetaPreview>> {
@@ -339,52 +378,123 @@ impl Indexer {
         if query.is_empty() {
             return Ok(Vec::new());
         }
-        let year = year.filter(|_| matches!(self.backend, Backend::Tmdb(_)));
+        let year = year.filter(|_| matches!(self.inner.backend, Backend::Tmdb(_)));
         let key = match year {
             Some(y) => format!("{ty}/search/{y}/{}", query.to_lowercase()),
             None => format!("{ty}/search/{}", query.to_lowercase()),
         };
-        if let Some(hit) = self.catalogs.get(&key) {
-            return Ok(hit);
+        if let Some(hit) = self.inner.catalogs.get(&key) {
+            return Ok((*hit).clone());
         }
-        let metas = match &self.backend {
-            Backend::Tmdb(t) => t.search(ty, query, year).await?,
-            Backend::Cinemeta(c) => c.search(ty, query).await?,
-        };
-        let metas =
-            self.catalogs.insert_if_valid(key, metas, Duration::from_secs(60 * 60), |old, new| catalog_valid(old, new));
-        Ok(metas)
+        let res = self
+            .inner
+            .catalog_sf
+            .run(key.clone(), || async {
+                if let Some(hit) = self.inner.catalogs.get(&key) {
+                    return Ok(hit);
+                }
+                let metas = match &self.inner.backend {
+                    Backend::Tmdb(t) => t.search(ty, query, year).await?,
+                    Backend::Cinemeta(c) => c.search(ty, query).await?,
+                };
+                let kept = self.inner.catalogs.insert_if_valid(
+                    key.clone(),
+                    Arc::new(metas),
+                    Duration::from_secs(60 * 60),
+                    |old, new| catalog_valid(old, new),
+                );
+                Ok(kept)
+            })
+            .await;
+        match res {
+            Ok(arc) => Ok((*arc).clone()),
+            Err(IndexError::Upstream(_)) if self.inner.catalogs.get_stale(&key).is_some() => {
+                Ok((*self.inner.catalogs.get_stale(&key).unwrap()).clone())
+            }
+            Err(e) => Err(e),
+        }
     }
 
-    /// People matching `query` (TMDB); empty without a TMDB key.
     pub async fn search_people(&self, query: &str) -> Result<Vec<PersonHit>> {
         let query = query.trim();
         if query.is_empty() {
             return Ok(Vec::new());
         }
-        let Backend::Tmdb(t) = &self.backend else { return Ok(Vec::new()) };
+        let Backend::Tmdb(t) = &self.inner.backend else { return Ok(Vec::new()) };
         let key = query.to_lowercase();
-        if let Some(hit) = self.people_search.get(&key) {
-            return Ok(hit);
+        if let Some(hit) = self.inner.people_search.get(&key) {
+            return Ok((*hit).clone());
         }
-        let found = t.search_people(query).await?;
-        self.people_search.insert(key, found.clone());
-        Ok(found)
+        let res = self
+            .inner
+            .people_search_sf
+            .run(key.clone(), || async {
+                if let Some(hit) = self.inner.people_search.get(&key) {
+                    return Ok(hit);
+                }
+                let found = Arc::new(t.search_people(query).await?);
+                self.inner.people_search.insert(key.clone(), found.clone());
+                Ok(found)
+            })
+            .await;
+        match res {
+            Ok(arc) => Ok((*arc).clone()),
+            Err(IndexError::Upstream(_)) if self.inner.people_search.get_stale(&key).is_some() => {
+                Ok((*self.inner.people_search.get_stale(&key).unwrap()).clone())
+            }
+            Err(e) => Err(e),
+        }
     }
 
     /// Films in a TMDB collection / franchise (`/collection/{id}`); empty without a TMDB key.
     pub async fn collection(&self, id: u64) -> Result<Vec<MetaPreview>> {
-        if !self.modules.collections {
+        if !self.inner.modules.collections {
             return Ok(Vec::new());
         }
-        let Backend::Tmdb(t) = &self.backend else { return Ok(Vec::new()) };
+        let Backend::Tmdb(t) = &self.inner.backend else { return Ok(Vec::new()) };
         let key = format!("collection/{id}");
-        if let Some(hit) = self.catalogs.get(&key) {
-            return Ok(hit);
+        match self.inner.catalogs.get_with_freshness(&key) {
+            CacheHit::Fresh(hit) => return Ok((*hit).clone()),
+            CacheHit::Stale(hit) => {
+                if !self.inner.catalog_sf.is_inflight(&key) {
+                    let inner = Arc::clone(&self.inner);
+                    let k = key.clone();
+                    tokio::spawn(async move {
+                        if let Backend::Tmdb(t) = &inner.backend {
+                            let _ = inner
+                                .catalog_sf
+                                .run(k.clone(), || async {
+                                    let items = Arc::new(t.collection(id).await?);
+                                    inner.catalogs.insert(k.clone(), items.clone());
+                                    Ok::<Arc<Vec<MetaPreview>>, IndexError>(items)
+                                })
+                                .await;
+                        }
+                    });
+                }
+                return Ok((*hit).clone());
+            }
+            CacheHit::Miss => {}
         }
-        let items = t.collection(id).await?;
-        self.catalogs.insert(key, items.clone());
-        Ok(items)
+        let res = self
+            .inner
+            .catalog_sf
+            .run(key.clone(), || async {
+                if let Some(hit) = self.inner.catalogs.get(&key) {
+                    return Ok(hit);
+                }
+                let items = Arc::new(t.collection(id).await?);
+                self.inner.catalogs.insert(key.clone(), items.clone());
+                Ok(items)
+            })
+            .await;
+        match res {
+            Ok(arc) => Ok((*arc).clone()),
+            Err(IndexError::Upstream(_)) if self.inner.catalogs.get_stale(&key).is_some() => {
+                Ok((*self.inner.catalogs.get_stale(&key).unwrap()).clone())
+            }
+            Err(e) => Err(e),
+        }
     }
 
     pub async fn meta(&self, ty: &str, id: &str) -> Result<Meta> {
@@ -393,98 +503,125 @@ impl Indexer {
 
     /// Fetch title metadata projected to `mask` ([`MetaMask::Display`] skips Cinemeta episode
     /// renumbering and per-season TMDB fan-out). Always serves from the full cache when warm,
-    /// and coalesces concurrent misses for the same `(ty, id, mask)` into one upstream fetch.
+    /// coalesces concurrent misses, supports SWR + LKG fallback, and negatively caches 404s.
     pub async fn meta_with(&self, ty: &str, id: &str, mask: MetaMask) -> Result<Meta> {
         check_type(ty)?;
         if !id.starts_with("tt") {
             return Err(IndexError::UnsupportedId(id.into()));
         }
         let key = format!("{ty}/{id}");
-        if let Some(hit) = self.metas.get(&key) {
-            return Ok(hit);
+        match self.inner.metas.get_with_freshness(&key) {
+            CacheHit::Fresh(hit) => return hit.map(|m| (*m).clone()).ok_or(IndexError::NotFound),
+            CacheHit::Stale(Some(hit)) if mask == MetaMask::Full => {
+                let sf_key = format!("f/{key}");
+                if !self.inner.meta_sf.is_inflight(&sf_key) {
+                    let inner = Arc::clone(&self.inner);
+                    let ty_s = ty.to_owned();
+                    let id_s = id.to_owned();
+                    tokio::spawn(async move {
+                        let _ = fetch_meta_full(&inner, &ty_s, &id_s, key).await;
+                    });
+                }
+                return Ok((*hit).clone());
+            }
+            _ => {}
         }
         if mask != MetaMask::Full {
-            let proj_key = format!("{}/{key}", if mask == MetaMask::Display { "d" } else { "o" });
-            if let Some(hit) = self.display_metas.get(&proj_key) {
-                return Ok(hit);
+            // Display can also be satisfied by a warm Overview entry.
+            let overview_key = format!("o/{key}");
+            if let Some(hit) = self.inner.display_metas.get(&overview_key) {
+                return hit.map(|m| (*m).clone()).ok_or(IndexError::NotFound);
             }
-            return self
-                .singleflight_meta(proj_key.clone(), || async {
-                    let meta = match &self.backend {
-                        Backend::Tmdb(t) => t.meta_projection(ty, id, mask == MetaMask::Overview).await?,
-                        Backend::Cinemeta(c) => c.meta(ty, id).await?,
-                    };
-                    let ttl = meta_ttl(&meta, curate::today());
-                    Ok(self.display_metas.insert_if_valid(proj_key, meta, ttl, meta_valid))
-                })
-                .await;
-        }
-        self.singleflight_meta(format!("f/{key}"), || async {
-            let meta = match &self.backend {
-                Backend::Tmdb(t) => {
-                    let need_fallback = ty == "series"
-                        || !self.modules.artwork
-                        || !self.modules.basic_info
-                        || !self.modules.credits
-                        || !self.modules.details;
-                    let fetch_tmdb_eps = ty == "series" && self.modules.episodes;
-                    let (meta, imdb) = if need_fallback {
-                        let (m, c) =
-                            futures::join!(t.meta_with_episodes(ty, id, fetch_tmdb_eps), self.numbering.meta(ty, id));
-                        (m?, c.ok())
-                    } else {
-                        (t.meta_with_episodes(ty, id, fetch_tmdb_eps).await?, None)
-                    };
-                    apply_tmdb_modules(meta, imdb, &self.modules)
+            let proj_key = if mask == MetaMask::Display { format!("d/{key}") } else { overview_key };
+            match self.inner.display_metas.get_with_freshness(&proj_key) {
+                CacheHit::Fresh(hit) => return hit.map(|m| (*m).clone()).ok_or(IndexError::NotFound),
+                CacheHit::Stale(Some(hit)) => {
+                    if !self.inner.meta_sf.is_inflight(&proj_key) {
+                        let inner = Arc::clone(&self.inner);
+                        let ty_s = ty.to_owned();
+                        let id_s = id.to_owned();
+                        tokio::spawn(async move {
+                            let _ = fetch_meta_proj(&inner, &ty_s, &id_s, key, proj_key, mask).await;
+                        });
+                    }
+                    return Ok((*hit).clone());
                 }
-                Backend::Cinemeta(c) => c.meta(ty, id).await?,
-            };
-            let ttl = meta_ttl(&meta, curate::today());
-            Ok(self.metas.insert_if_valid(key, meta, ttl, meta_valid))
-        })
-        .await
-    }
-
-    async fn singleflight_meta<F, Fut>(&self, inflight_key: String, fetch: F) -> Result<Meta>
-    where
-        F: FnOnce() -> Fut,
-        Fut: std::future::Future<Output = Result<Meta>>,
-    {
-        let cell = {
-            let mut map = self.inflight_metas.lock().unwrap_or_else(PoisonError::into_inner);
-            if let Some(existing) = map.get(&inflight_key).and_then(Weak::upgrade) {
-                existing
-            } else {
-                let fresh = Arc::new(OnceCell::new());
-                map.insert(inflight_key.clone(), Arc::downgrade(&fresh));
-                fresh
+                _ => {}
             }
-        };
-        let result = cell.get_or_try_init(fetch).await.cloned();
-        let mut map = self.inflight_metas.lock().unwrap_or_else(PoisonError::into_inner);
-        if map.get(&inflight_key).is_some_and(|w| w.strong_count() <= 1) {
-            map.remove(&inflight_key);
+            // Zero-network local Display hydration from the already-loaded 40k Smart Search pack
+            // (eliminates `fillUntitled` 1,000+ HTTP call storms on fresh sign-in).
+            if mask == MetaMask::Display {
+                if let Some(ss) = &self.inner.smart_search {
+                    if let Some(local) = ss.display_meta_for_imdb(ty, id).await {
+                        let arc = Arc::new(local.clone());
+                        self.inner.display_metas.insert_with_ttl(
+                            proj_key,
+                            Some(arc),
+                            Duration::from_secs(12 * 60 * 60),
+                        );
+                        return Ok(local);
+                    }
+                }
+            }
+            return match fetch_meta_proj(&self.inner, ty, id, key, proj_key.clone(), mask).await {
+                Ok(Some(m)) => Ok((*m).clone()),
+                Ok(None) => Err(IndexError::NotFound),
+                Err(IndexError::Upstream(msg)) => self
+                    .inner
+                    .display_metas
+                    .get_stale(&proj_key)
+                    .flatten()
+                    .map(|m| (*m).clone())
+                    .ok_or(IndexError::Upstream(msg)),
+                Err(e) => Err(e),
+            };
         }
-        result
+        match fetch_meta_full(&self.inner, ty, id, key.clone()).await {
+            Ok(Some(m)) => Ok((*m).clone()),
+            Ok(None) => Err(IndexError::NotFound),
+            Err(IndexError::Upstream(msg)) => {
+                self.inner.metas.get_stale(&key).flatten().map(|m| (*m).clone()).ok_or(IndexError::Upstream(msg))
+            }
+            Err(e) => Err(e),
+        }
     }
 
-    /// A person's page by their TMDB id: who they are and the titles they act in or directed. Only
-    /// TMDB names people by id; without a TMDB key there are none to ask for (not found).
     pub async fn person(&self, tmdb_id: u64) -> Result<PersonPage> {
-        let Backend::Tmdb(t) = &self.backend else { return Err(IndexError::NotFound) };
-        if let Some(hit) = self.people.get(&tmdb_id) {
-            return Ok(hit);
+        let Backend::Tmdb(_) = &self.inner.backend else { return Err(IndexError::NotFound) };
+        match self.inner.people.get_with_freshness(&tmdb_id) {
+            CacheHit::Fresh(hit) => return hit.map(|p| (*p).clone()).ok_or(IndexError::NotFound),
+            CacheHit::Stale(Some(hit)) => {
+                if !self.inner.people_sf.is_inflight(&tmdb_id) {
+                    let inner = Arc::clone(&self.inner);
+                    tokio::spawn(async move {
+                        let _ = fetch_person(&inner, tmdb_id).await;
+                    });
+                }
+                return Ok((*hit).clone());
+            }
+            _ => {}
         }
-        let page = t.person(tmdb_id).await?;
-        self.people.insert(tmdb_id, page.clone());
-        Ok(page)
+        match fetch_person(&self.inner, tmdb_id).await {
+            Ok(Some(p)) => Ok((*p).clone()),
+            Ok(None) => Err(IndexError::NotFound),
+            Err(IndexError::Upstream(msg)) => {
+                self.inner.people.get_stale(&tmdb_id).flatten().map(|p| (*p).clone()).ok_or(IndexError::Upstream(msg))
+            }
+            Err(e) => Err(e),
+        }
     }
 
-    /// The IMDb id of a TMDB title, for links that carry TMDB's id (#208). Only TMDB knows its own
-    /// ids: without a TMDB key this is `None`, and so is a title TMDB lists no IMDb id for.
+    /// The IMDb id of a TMDB title, for links that carry TMDB's id (#208). Checks the local
+    /// 40k Smart Search crosswalk first (0 network calls; works even without a TMDB key),
+    /// then falls back to TMDB when configured.
     pub async fn imdb_for_tmdb(&self, ty: &str, tmdb_id: u64) -> Result<Option<String>> {
         check_type(ty)?;
-        match &self.backend {
+        if let Some(ss) = &self.inner.smart_search {
+            if let Some(id) = ss.imdb_id_for_tmdb(ty, tmdb_id).await {
+                return Ok(Some(id));
+            }
+        }
+        match &self.inner.backend {
             Backend::Tmdb(t) => match t.imdb_of(ty, tmdb_id).await {
                 Err(IndexError::NotFound) => Ok(None),
                 found => found,
@@ -495,19 +632,17 @@ impl Indexer {
 
     /// The addon manifest, so the index can also be mounted as a Stremio addon.
     pub fn manifest() -> Manifest {
+        let extra = &["search", "skip", "genre"]
+            .map(|name| CatalogExtra { name: name.into(), options: None, is_required: false })
+            .to_vec();
         let catalogs = ["movie", "series"]
-            .iter()
+            .into_iter()
             .flat_map(|ty| {
                 CATALOGS.iter().map(move |(id, name)| ManifestCatalog {
-                    ty: (*ty).into(),
+                    ty: ty.into(),
                     id: (*id).into(),
                     name: Some((*name).into()),
-                    extra: vec![
-                        CatalogExtra { name: "search".into(), options: None, is_required: false },
-                        CatalogExtra { name: "skip".into(), options: None, is_required: false },
-                        // The server reads it (`catalog`'s `genre`); listed so add-on clients offer it.
-                        CatalogExtra { name: "genre".into(), options: None, is_required: false },
-                    ],
+                    extra: extra.clone(),
                 })
             })
             .collect();
@@ -526,6 +661,270 @@ impl Indexer {
     }
 }
 
+async fn pooled(
+    inner: &IndexerInner,
+    key: String,
+    fetch: impl std::future::Future<Output = Result<Vec<MetaPreview>>>,
+) -> Result<Vec<MetaPreview>> {
+    // A failed fetch leaves the cell empty, so the next ask tries again.
+    let cell = inner.pools.get_or_insert_with(key, || Arc::new(OnceCell::new()));
+    cell.get_or_try_init(|| fetch).await.cloned()
+}
+
+async fn fetch_anime_discover(
+    inner: &IndexerInner,
+    key: String,
+    shelf: &str,
+    genre: Option<&str>,
+    page: u32,
+) -> Result<Arc<(Vec<MetaPreview>, bool)>> {
+    let Backend::Tmdb(t) = &inner.backend else { return Err(IndexError::NotFound) };
+    inner
+        .anime_sf
+        .run(key.clone(), || async {
+            let (items, has_next) = t.anime_discover(shelf, genre, page).await?;
+            let kept = inner.anime_catalogs.insert_if_valid(
+                key.clone(),
+                Arc::new((items, has_next)),
+                Duration::from_secs(60 * 60),
+                |old, new| catalog_valid(&old.0, &new.0),
+            );
+            Ok(kept)
+        })
+        .await
+}
+
+async fn fetch_cinemeta_catalog(
+    inner: &IndexerInner,
+    key: String,
+    ty: &str,
+    id: &str,
+    skip: u32,
+    genre: Option<&str>,
+) -> Result<Arc<Vec<MetaPreview>>> {
+    let Backend::Cinemeta(c) = &inner.backend else { return Err(IndexError::NotFound) };
+    inner
+        .catalog_sf
+        .run(key.clone(), || async {
+            let metas = match id {
+                "trending" => c.top(ty, skip, genre).await?,
+                "classics" => {
+                    let day = curate::today();
+                    let genres = match genre {
+                        Some(g) => vec![g],
+                        None => curate::classic_genres(ty, day, CLASSIC_GENRES),
+                    };
+                    let lists = futures::future::join_all(
+                        genres.iter().map(|g| pooled(inner, format!("{ty}/{g}"), c.pool(ty, Some(g)))),
+                    )
+                    .await;
+                    let lists: Vec<Vec<MetaPreview>> = lists.into_iter().filter_map(|l| l.ok()).collect();
+                    paged(curate::classics(&lists, day), skip)
+                }
+                id if curate::is_curated(id) => {
+                    let pool = pooled(inner, format!("{ty}/{}", genre.unwrap_or("")), c.pool(ty, genre)).await?;
+                    paged(curate::curate(id, &pool, curate::today()), skip)
+                }
+                _ => return Err(IndexError::NotFound),
+            };
+            let kept = inner.catalogs.insert_if_valid(
+                key.clone(),
+                Arc::new(metas),
+                Duration::from_secs(60 * 60),
+                |old, new| catalog_valid(old, new),
+            );
+            Ok(kept)
+        })
+        .await
+}
+
+async fn fetch_recommend(inner: &IndexerInner, key: String, ty: &str, id: &str) -> Result<Arc<Vec<MetaPreview>>> {
+    inner
+        .catalog_sf
+        .run(key.clone(), || async {
+            let local_knn = match &inner.smart_search {
+                Some(ss) => ss.knn_previews(ty, id, CURATED_PAGE).await,
+                None => Vec::new(),
+            };
+            let metas = match &inner.backend {
+                Backend::Tmdb(t) if inner.modules.more_like_this => match t.recommendations(ty, id).await {
+                    Ok(v) if !v.is_empty() => v,
+                    Ok(_) if !local_knn.is_empty() => local_knn,
+                    Err(_) if !local_knn.is_empty() => local_knn,
+                    other => other?,
+                },
+                Backend::Tmdb(_) => {
+                    if local_knn.len() >= 6 {
+                        local_knn
+                    } else {
+                        cinemeta_recommend(inner, &inner.numbering, ty, id).await?
+                    }
+                }
+                Backend::Cinemeta(c) => {
+                    if local_knn.len() >= 6 {
+                        local_knn
+                    } else {
+                        match cinemeta_recommend(inner, c, ty, id).await {
+                            Ok(v) if !v.is_empty() => v,
+                            Err(_) if !local_knn.is_empty() => local_knn,
+                            other => other?,
+                        }
+                    }
+                }
+            };
+            let kept = inner.catalogs.insert_if_valid(
+                key.clone(),
+                Arc::new(metas),
+                Duration::from_secs(60 * 60),
+                |old, new| catalog_valid(old, new),
+            );
+            Ok(kept)
+        })
+        .await
+}
+
+async fn cinemeta_recommend(
+    inner: &IndexerInner,
+    c: &cinemeta::Cinemeta,
+    ty: &str,
+    id: &str,
+) -> Result<Vec<MetaPreview>> {
+    // Only needs `.preview` (name + genres), NOT full per-season episode lists!
+    let key = format!("{ty}/{id}");
+    let seed = if let Some(Some(m)) = inner.metas.get(&key) {
+        m.preview.clone()
+    } else {
+        let proj_key = format!("d/{key}");
+        let m = fetch_meta_proj(inner, ty, id, key, proj_key, MetaMask::Display).await?.ok_or(IndexError::NotFound)?;
+        m.preview.clone()
+    };
+    let genres: Vec<Option<String>> = seed.genres.iter().take(2).cloned().map(Some).chain([None]).collect();
+    let pools = futures::future::join_all(genres.iter().map(|g| {
+        let g = g.as_deref();
+        pooled(inner, format!("{ty}/{}", g.unwrap_or("")), c.pool(ty, g))
+    }));
+    // Its sequels and spin-offs, which the popularity pools may not reach.
+    let root = similar::name_root(&seed.name);
+    let (pools, named) = futures::join!(pools, c.search(ty, &root));
+    let mut lists: Vec<Vec<MetaPreview>> = pools.into_iter().filter_map(|l| l.ok()).collect();
+    lists.extend(named.ok().map(|n| n.into_iter().filter(|m| similar::same_root(&root, &m.name)).collect()));
+    Ok(curate::similar(&seed, &lists, curate::today()).into_iter().take(CURATED_PAGE).collect())
+}
+
+async fn fetch_meta_proj(
+    inner: &IndexerInner,
+    ty: &str,
+    id: &str,
+    full_key: String,
+    proj_key: String,
+    mask: MetaMask,
+) -> Result<Option<Arc<Meta>>> {
+    inner
+        .meta_sf
+        .run(proj_key.clone(), || async {
+            let fetched = match &inner.backend {
+                Backend::Tmdb(t) => t.meta_projection(ty, id, mask == MetaMask::Overview).await,
+                Backend::Cinemeta(c) => c.meta(ty, id).await,
+            };
+            match fetched {
+                Ok(meta) => {
+                    let ttl = meta_ttl(&meta, curate::today());
+                    let arc = Arc::new(meta);
+                    // Cinemeta already returns full Meta (with episodes): populate `metas` too so
+                    // opening the title right after `fillUntitled` hits cache with 0 network calls!
+                    if matches!(inner.backend, Backend::Cinemeta(_)) {
+                        let kept = inner.metas.insert_if_valid(full_key, Some(arc.clone()), ttl, |old, new| {
+                            match (old, new) {
+                                (Some(o), Some(n)) => meta_valid(o, n),
+                                _ => true,
+                            }
+                        });
+                        inner.display_metas.insert_with_ttl(proj_key, kept.clone(), ttl);
+                        return Ok(kept);
+                    }
+                    let kept =
+                        inner.display_metas.insert_if_valid(proj_key, Some(arc), ttl, |old, new| match (old, new) {
+                            (Some(o), Some(n)) => meta_valid(o, n),
+                            _ => true,
+                        });
+                    Ok(kept)
+                }
+                Err(IndexError::NotFound) => {
+                    inner.display_metas.insert_with_ttl(proj_key, None, NEGATIVE_TTL);
+                    Ok(None)
+                }
+                Err(e) => Err(e),
+            }
+        })
+        .await
+}
+
+async fn fetch_meta_full(inner: &IndexerInner, ty: &str, id: &str, key: String) -> Result<Option<Arc<Meta>>> {
+    inner
+        .meta_sf
+        .run(format!("f/{key}"), || async {
+            let fetched: Result<Meta> = match &inner.backend {
+                Backend::Tmdb(t) => {
+                    let need_fallback = ty == "series"
+                        || !inner.modules.artwork
+                        || !inner.modules.basic_info
+                        || !inner.modules.credits
+                        || !inner.modules.details;
+                    let fetch_tmdb_eps = ty == "series" && inner.modules.episodes;
+                    let (meta, imdb) = if need_fallback {
+                        // Cap optional Cinemeta renumbering/fallback with a soft 3.5s deadline so
+                        // Cinemeta slowness never blocks TMDB series pages for the full 20s HTTP timeout.
+                        let cinemeta_fut = tokio::time::timeout(CINEMETA_SOFT_TIMEOUT, inner.numbering.meta(ty, id));
+                        let (m, c) = futures::join!(t.meta_with_episodes(ty, id, fetch_tmdb_eps), cinemeta_fut);
+                        (m?, c.ok().and_then(Result::ok))
+                    } else {
+                        (t.meta_with_episodes(ty, id, fetch_tmdb_eps).await?, None)
+                    };
+                    Ok(apply_tmdb_modules(meta, imdb, &inner.modules))
+                }
+                Backend::Cinemeta(c) => c.meta(ty, id).await,
+            };
+            match fetched {
+                Ok(meta) => {
+                    let ttl = meta_ttl(&meta, curate::today());
+                    let kept =
+                        inner.metas.insert_if_valid(key, Some(Arc::new(meta)), ttl, |old, new| match (old, new) {
+                            (Some(o), Some(n)) => meta_valid(o, n),
+                            _ => true,
+                        });
+                    Ok(kept)
+                }
+                Err(IndexError::NotFound) => {
+                    inner.metas.insert_with_ttl(key, None, NEGATIVE_TTL);
+                    Ok(None)
+                }
+                Err(e) => Err(e),
+            }
+        })
+        .await
+}
+
+async fn fetch_person(inner: &IndexerInner, tmdb_id: u64) -> Result<Option<Arc<PersonPage>>> {
+    let Backend::Tmdb(t) = &inner.backend else { return Err(IndexError::NotFound) };
+    inner
+        .people_sf
+        .run(tmdb_id, || async {
+            match t.person(tmdb_id).await {
+                Ok(page) => {
+                    let arc = Arc::new(page);
+                    inner.people.insert(tmdb_id, Some(arc.clone()));
+                    Ok(Some(arc))
+                }
+                Err(IndexError::NotFound) => {
+                    inner.people.insert_with_ttl(tmdb_id, None, NEGATIVE_TTL);
+                    Ok(None)
+                }
+                Err(e) => Err(e),
+            }
+        })
+        .await
+}
+
 fn paged(list: Vec<MetaPreview>, skip: u32) -> Vec<MetaPreview> {
     list.into_iter().skip(skip as usize).take(CURATED_PAGE).collect()
 }
@@ -533,70 +932,63 @@ fn paged(list: Vec<MetaPreview>, skip: u32) -> Vec<MetaPreview> {
 /// Applies per-feature [`TmdbModules`] toggles onto a TMDB `Meta`, gracefully falling back to
 /// Cinemeta fields when a module is switched off and renumbering TMDB episodes onto IMDb ids.
 fn apply_tmdb_modules(mut meta: Meta, fallback: Option<Meta>, m: &TmdbModules) -> Meta {
-    let is_series = meta.preview.ty == "series";
+    let (is_series, fb) = (meta.preview.ty == "series", fallback.as_ref());
     if is_series {
-        if m.episodes {
-            if let Some(imdb) = &fallback {
-                meta.videos = polar_addon::numbering::renumber(meta.videos, &imdb.videos);
-            }
-        } else if let Some(imdb) = &fallback {
-            meta.videos = imdb.videos.clone();
+        if let Some(imdb) = fb {
+            meta.videos = if m.episodes {
+                polar_addon::numbering::renumber(meta.videos, &imdb.videos)
+            } else {
+                imdb.videos.clone()
+            };
         }
     }
     if !m.trailers {
-        meta.trailer_yt_id = None;
-        meta.trailer_source = None;
+        (meta.trailer_yt_id, meta.trailer_source) = (None, None);
         meta.extras.clear();
     }
     if !m.artwork {
-        if let Some(c) = &fallback {
-            meta.preview.poster = c.preview.poster.clone();
-            meta.preview.background = c.preview.background.clone();
-            meta.preview.logo = c.preview.logo.clone();
-            meta.preview.logos = c.preview.logos.clone();
+        let p = &mut meta.preview;
+        if let Some(c) = fb {
+            (p.poster, p.background, p.logo, p.logos) = (
+                c.preview.poster.clone(),
+                c.preview.background.clone(),
+                c.preview.logo.clone(),
+                c.preview.logos.clone(),
+            );
         } else {
-            let id = &meta.preview.id;
-            meta.preview.poster = Some(format!("https://images.metahub.space/poster/medium/{id}/img"));
-            meta.preview.background = Some(format!("https://images.metahub.space/background/medium/{id}/img"));
-            meta.preview.logo = Some(format!("https://images.metahub.space/logo/medium/{id}/img"));
-            meta.preview.logos = meta.preview.logo.clone().into_iter().collect();
+            let id = &p.id;
+            p.poster = Some(format!("https://images.metahub.space/poster/medium/{id}/img"));
+            p.background = Some(format!("https://images.metahub.space/background/medium/{id}/img"));
+            p.logo = Some(format!("https://images.metahub.space/logo/medium/{id}/img"));
+            p.logos = p.logo.clone().into_iter().collect();
         }
     }
     if !m.basic_info {
-        if let Some(c) = &fallback {
-            meta.preview.description = c.preview.description.clone();
-            meta.preview.genres = c.preview.genres.clone();
-            meta.preview.imdb_rating = c.preview.imdb_rating.clone();
-        } else {
-            meta.preview.description = None;
-            meta.preview.genres.clear();
-            meta.preview.imdb_rating = None;
-        }
+        let p = &mut meta.preview;
+        (p.description, p.genres, p.imdb_rating) = fb.map_or_else(Default::default, |c| {
+            (c.preview.description.clone(), c.preview.genres.clone(), c.preview.imdb_rating.clone())
+        });
     }
     if !m.details {
-        meta.runtime = fallback.as_ref().and_then(|c| c.runtime.clone());
-        meta.preview.certification = fallback.as_ref().and_then(|c| c.preview.certification.clone());
-        meta.details.tagline = None;
-        meta.details.status = None;
-        meta.details.released = None;
-        meta.details.countries.clear();
-        meta.details.languages.clear();
-        meta.details.budget = None;
-        meta.details.revenue = None;
-        meta.details.seasons = None;
-        meta.details.episodes = None;
+        meta.runtime = fb.and_then(|c| c.runtime.clone());
+        meta.preview.certification = fb.and_then(|c| c.preview.certification.clone());
+        meta.details = polar_addon::MetaDetails {
+            original_language: meta.details.original_language,
+            original_title: meta.details.original_title,
+            studios: meta.details.studios,
+            writers: meta.details.writers,
+            awards: meta.details.awards,
+            votes: meta.details.votes,
+            tmdb_id: meta.details.tmdb_id,
+            collection: meta.details.collection,
+            ..Default::default()
+        };
     }
     if !m.credits {
         meta.people.clear();
         meta.crew.clear();
         meta.details.writers.clear();
-        if let Some(c) = &fallback {
-            meta.cast = c.cast.clone();
-            meta.director = c.director.clone();
-        } else {
-            meta.cast.clear();
-            meta.director.clear();
-        }
+        (meta.cast, meta.director) = fb.map_or_else(Default::default, |c| (c.cast.clone(), c.director.clone()));
     }
     if (is_series && !m.networks) || (!is_series && !m.productions) {
         meta.details.studios.clear();
@@ -608,81 +1000,53 @@ fn apply_tmdb_modules(mut meta: Meta, fallback: Option<Meta>, m: &TmdbModules) -
 }
 
 fn check_type(ty: &str) -> Result<()> {
-    match ty {
-        "movie" | "series" => Ok(()),
-        _ => Err(IndexError::NotFound),
-    }
+    matches!(ty, "movie" | "series").then_some(()).ok_or(IndexError::NotFound)
 }
 
-/// Data Canary LKG predicate for catalogs: reject HTTP-200 empty responses or >80% sudden drops
-/// when overwriting a previously populated list.
 fn catalog_valid(old: &[MetaPreview], new: &[MetaPreview]) -> bool {
-    if old.is_empty() {
-        return true;
-    }
-    if new.is_empty() {
-        return false;
-    }
-    !(old.len() >= 10 && new.len() * 5 < old.len())
+    old.is_empty() || (!new.is_empty() && !(old.len() >= 10 && new.len() * 5 < old.len()))
 }
 
-/// Data Canary LKG predicate for full metadata: never let an empty episode list overwrite a
-/// previously populated series.
 fn meta_valid(old: &Meta, new: &Meta) -> bool {
     !(old.preview.ty == "series" && !old.videos.is_empty() && new.videos.is_empty())
 }
 
-/// Parse `YYYY-MM-DD` (or ISO prefix) into Unix day count (matching [`curate::today`]).
 fn parse_day(date: &str) -> Option<u64> {
-    let prefix = date.get(..10)?;
-    let mut parts = prefix.split('-');
-    let y: i64 = parts.next()?.parse().ok()?;
-    let m: i64 = parts.next()?.parse().ok()?;
-    let d: i64 = parts.next()?.parse().ok()?;
+    let mut p = date.get(..10)?.split('-').map(|s| s.parse::<i64>().ok());
+    let (y, m, d) = (p.next()??, p.next()??, p.next()??);
     if !(1..=12).contains(&m) || !(1..=31).contains(&d) {
         return None;
     }
     let y = y - i64::from(m <= 2);
-    let era = y.div_euclid(400);
-    let yoe = y.rem_euclid(400);
+    let (era, yoe) = (y.div_euclid(400), y.rem_euclid(400));
     let doy = (153 * (m + if m > 2 { -3 } else { 9 }) + 2) / 5 + d - 1;
-    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
-    let days = era * 146_097 + doe - 719_468;
-    u64::try_from(days).ok()
+    u64::try_from(era * 146_097 + yoe * 365 + yoe / 4 - yoe / 100 + doy - 719_468).ok()
 }
 
-/// Volatility-matched TTL for title metadata (Netflix #630 / #654):
-/// - Series with an episode airing within ±2 days (live edge): 45 min
-/// - Ended/canceled series or films released >180 days ago (settled): 24 hours
-/// - Active returning series / recent releases: 6 hours
 fn meta_ttl(meta: &Meta, today_day: u64) -> Duration {
     const LIVE: Duration = Duration::from_secs(45 * 60);
     const DEFAULT: Duration = Duration::from_secs(6 * 60 * 60);
     const SETTLED: Duration = Duration::from_secs(24 * 60 * 60);
-
     if meta.preview.ty == "series" {
-        let airing_near = meta
+        if meta
             .videos
             .iter()
-            .any(|v| v.released.as_deref().and_then(parse_day).is_some_and(|d| d.abs_diff(today_day) <= 2));
-        if airing_near {
+            .any(|v| v.released.as_deref().and_then(parse_day).is_some_and(|d| d.abs_diff(today_day) <= 2))
+        {
             return LIVE;
         }
-        let ended = meta.details.status.as_deref().is_some_and(|s| {
-            s.eq_ignore_ascii_case("ended") || s.eq_ignore_ascii_case("canceled") || s.eq_ignore_ascii_case("cancelled")
-        });
-        if ended {
-            return SETTLED;
-        }
-        return DEFAULT;
+        let ended = meta
+            .details
+            .status
+            .as_deref()
+            .is_some_and(|s| ["ended", "canceled", "cancelled"].iter().any(|k| s.eq_ignore_ascii_case(k)));
+        return if ended { SETTLED } else { DEFAULT };
     }
-
-    if let Some(day) = meta.details.released.as_deref().and_then(parse_day) {
-        if today_day.saturating_sub(day) > 180 {
-            return SETTLED;
-        }
+    if meta.details.released.as_deref().and_then(parse_day).is_some_and(|d| today_day.saturating_sub(d) > 180) {
+        SETTLED
+    } else {
+        DEFAULT
     }
-    DEFAULT
 }
 
 #[cfg(test)]
@@ -691,38 +1055,11 @@ mod tests {
     use polar_addon::{MetaDetails, Video};
 
     fn preview(ty: &str) -> MetaPreview {
-        MetaPreview {
-            id: "tt0000001".into(),
-            ty: ty.into(),
-            name: "Test Title".into(),
-            poster: None,
-            background: None,
-            logo: None,
-            logos: Vec::new(),
-            description: None,
-            release_info: None,
-            imdb_rating: None,
-            genres: Vec::new(),
-            certification: None,
-        }
+        MetaPreview { id: "tt0000001".into(), ty: ty.into(), name: "Test Title".into(), ..Default::default() }
     }
-
     fn test_meta(ty: &str, details: MetaDetails, videos: Vec<Video>) -> Meta {
-        Meta {
-            preview: preview(ty),
-            runtime: None,
-            cast: Vec::new(),
-            director: Vec::new(),
-            trailer_yt_id: None,
-            trailer_source: None,
-            videos,
-            people: Vec::new(),
-            details,
-            crew: Vec::new(),
-            extras: Vec::new(),
-        }
+        Meta { preview: preview(ty), details, videos, ..Default::default() }
     }
-
     fn ep(id: &str, season: u32, episode: u32, released: Option<&str>) -> Video {
         Video {
             id: id.into(),
@@ -730,9 +1067,7 @@ mod tests {
             season,
             episode,
             released: released.map(str::to_owned),
-            thumbnail: None,
-            overview: None,
-            rating: None,
+            ..Default::default()
         }
     }
 
@@ -743,36 +1078,40 @@ mod tests {
         assert!(ix.imdb_for_tmdb("anime", 603).await.is_err());
     }
 
-    #[test]
-    fn meta_ttl_matches_title_volatility() {
-        let today = parse_day("2026-11-22").unwrap();
-        let ended_show =
-            test_meta("series", MetaDetails { status: Some("Ended".into()), ..Default::default() }, vec![]);
-        assert_eq!(meta_ttl(&ended_show, today), Duration::from_secs(24 * 60 * 60));
-
-        let airing_show = test_meta("series", MetaDetails::default(), vec![ep("tt1:1:5", 1, 5, Some("2026-11-23"))]);
-        assert_eq!(meta_ttl(&airing_show, today), Duration::from_secs(45 * 60));
-
-        let old_film =
-            test_meta("movie", MetaDetails { released: Some("2024-01-10".into()), ..Default::default() }, vec![]);
-        assert_eq!(meta_ttl(&old_film, today), Duration::from_secs(24 * 60 * 60));
-
-        let new_film =
-            test_meta("movie", MetaDetails { released: Some("2026-10-15".into()), ..Default::default() }, vec![]);
-        assert_eq!(meta_ttl(&new_film, today), Duration::from_secs(6 * 60 * 60));
+    #[tokio::test]
+    async fn local_smart_search_crosswalk_and_display_meta_skip_network() {
+        let ss = SmartSearch::from_loaded(smart_search::tests::build_synthetic_v2(1));
+        let ix = Indexer::new(IndexConfig::default()).with_smart_search(ss);
+        // Resolves TMDB -> IMDb locally even without a TMDB API key!
+        assert_eq!(ix.imdb_for_tmdb("movie", 100).await.unwrap().as_deref(), Some("tt0000001"));
+        assert_eq!(ix.imdb_for_tmdb("series", 100).await.unwrap(), None);
+        // Resolves MetaMask::Display (`fillUntitled`) locally with 0 HTTP calls!
+        let meta = ix.meta_with("movie", "tt0000001", MetaMask::Display).await.unwrap();
+        assert_eq!(meta.preview.name, "Dream Vault");
+        assert_eq!(meta.details.tmdb_id, Some(100));
     }
 
     #[test]
-    fn data_canary_guards_reject_empty_overwrites() {
+    fn meta_ttl_and_data_canary_guards() {
+        let today = parse_day("2026-11-22").unwrap();
+        let d_status = |s: &str| MetaDetails { status: Some(s.into()), ..Default::default() };
+        let d_rel = |r: &str| MetaDetails { released: Some(r.into()), ..Default::default() };
+        for (meta, secs) in [
+            (test_meta("series", d_status("Ended"), vec![]), 24 * 3600),
+            (test_meta("series", MetaDetails::default(), vec![ep("tt1:1:5", 1, 5, Some("2026-11-23"))]), 45 * 60),
+            (test_meta("movie", d_rel("2024-01-10"), vec![]), 24 * 3600),
+            (test_meta("movie", d_rel("2026-10-15"), vec![]), 6 * 3600),
+        ] {
+            assert_eq!(meta_ttl(&meta, today), Duration::from_secs(secs));
+        }
+
         let prev_show = test_meta("series", MetaDetails::default(), vec![ep("tt1:1:1", 1, 1, None)]);
         let empty_show = test_meta("series", MetaDetails::default(), vec![]);
-        assert!(!meta_valid(&prev_show, &empty_show));
-        assert!(meta_valid(&empty_show, &prev_show));
-
-        let populated: Vec<MetaPreview> = (0..12).map(|_| preview("movie")).collect();
-        assert!(!catalog_valid(&populated, &[]));
-        assert!(!catalog_valid(&populated, &[preview("movie")]));
-        assert!(catalog_valid(&populated, &populated[..5]));
+        assert!(!meta_valid(&prev_show, &empty_show) && meta_valid(&empty_show, &prev_show));
+        let pop: Vec<MetaPreview> = (0..12).map(|_| preview("movie")).collect();
+        assert!(
+            !catalog_valid(&pop, &[]) && !catalog_valid(&pop, &[preview("movie")]) && catalog_valid(&pop, &pop[..5])
+        );
     }
 
     /// Prints the keyless (Cinemeta) row for each seed, for tuning by eye:

@@ -1,167 +1,81 @@
 /* --- Side sheet: a thick material panel anchored to the right edge. */
 .sheet-scrim {
-  position: fixed;
-  inset: 0;
-  z-index: var(--z-sheet);
+  position: fixed; inset: 0; z-index: var(--z-sheet);
   background: rgb(0 0 0 / 0.45);
-  will-change: opacity;
-}
-/* A phone's sheet rises over the page dimmed, not blurred: a blur of the whole screen behind a sheet still moving
-   is taken again every frame, which is what made it lag. */
-.sheet-scrim[data-edge="bottom"] {
-  background: rgb(0 0 0 / 0.6);
-}
-.sheet-scrim[data-edge="bottom"][data-full] {
-  background: rgb(0 0 0 / 0.82);
+  &[data-edge="bottom"] {
+    background: rgb(0 0 0 / 0.6);
+    &[data-full] { background: rgb(0 0 0 / 0.82); }
+  }
 }
 .sheet {
-  position: fixed;
-  top: 10px;
-  right: 10px;
-  bottom: 10px;
-  z-index: calc(var(--z-sheet) + 1);
+  position: fixed; top: 10px; right: 10px; bottom: 10px; z-index: calc(var(--z-sheet) + 1);
   width: min(420px, calc(100vw - 20px));
-  display: flex;
-  flex-direction: column;
-  border: 0;
-  border-radius: 22px;
+  display: flex; flex-direction: column;
+  border: 0; border-radius: 22px;
   background: var(--surface-menu);
   box-shadow: var(--shadow-menu);
   touch-action: pan-y;
   overflow: hidden;
-  will-change: transform;
 }
 .sheet-header {
-  display: flex;
-  align-items: center;
-  gap: 0.875rem;
+  display: flex; align-items: center; gap: 0.875rem;
   padding: 1.125rem 1.25rem 0.875rem;
   cursor: grab;
+  & h2, & p:not(:only-child) {
+    display: -webkit-box;
+    -webkit-box-orient: vertical; -webkit-line-clamp: 2;
+    line-clamp: 2;
+    overflow: hidden;
+  }
 }
-.sheet-header h2,
-.sheet-header p:not(:only-child) {
-  /* The title's name under the heading: two lines at most. */
-  display: -webkit-box;
-  -webkit-box-orient: vertical;
-  -webkit-line-clamp: 2;
-  line-clamp: 2;
-  overflow: hidden;
-}
-.sheet-header p {
-  margin: 0;
-}
-/* Only a bottom sheet has one (a side sheet's drag needs no handle). */
-.sheet-grabber {
-  border-radius: var(--r-pill);
-  background: rgb(var(--ink) / 0.18);
-  flex: none;
-}
+.sheet-header p, .source-info-card h2, .source-info-card p, .source-info dl, .stream-empty p { margin: 0; }
+.sheet-grabber { border-radius: var(--r-pill); background: rgb(var(--ink) / 0.18); flex: none; }
 .sheet-body {
   flex: 1;
-  overflow-x: hidden;
-  overflow-y: auto;
-  overscroll-behavior: contain;
+  overflow: hidden auto; overscroll-behavior: contain;
   padding: 0 0.75rem 1rem;
-  /* Soft scroll edge under the header instead of a divider line. */
   mask-image: linear-gradient(to bottom, transparent 0, black 14px);
 }
-/* The source filters wrap rather than run past the sheet's edge, where a touch
-   couldn't reach them (the sheet only pans vertically). */
-.sheet .srcf-bar {
-  flex-wrap: wrap;
-  row-gap: 0.5rem;
-  max-width: 100%;
+.sheet .srcf-bar { flex-wrap: wrap; row-gap: 0.5rem; max-width: 100%; }
+.sheet[data-edge="right"] {
+  & .srcf-bar > .segmented {
+    display: flex; flex: 1 1 100%;
+    & .segmented-item { flex: 1 1 0; }
+  }
+  & .srcf-addon { flex: 1 1 0; max-width: none; margin-left: 0; }
+  & .srcf-bar > .srcf-filters { margin-left: auto; }
 }
-/* The side sheet is too narrow for the three on one line: the quality switch takes the first row edge to edge,
-   its choices sharing the width; the add-on dropdown fills the second, Filters at its end. */
-.sheet[data-edge="right"] .srcf-bar > .segmented {
-  display: flex;
-  flex: 1 1 100%;
-}
-/* The buttons and the selection's copy of them alike, so the pill stays on its label. */
-.sheet[data-edge="right"] .srcf-bar > .segmented .segmented-item {
-  flex: 1 1 0;
-}
-.sheet[data-edge="right"] .srcf-addon {
-  flex: 1 1 0;
-  max-width: none;
-  margin-left: 0;
-}
-.sheet[data-edge="right"] .srcf-bar > .srcf-filters {
-  margin-left: auto;
-}
-
-/* --- On a phone: a bottom sheet (Sheet.tsx), clear of the status bar, over the
-   home indicator with room for it, pulled down by its header. */
 .sheet[data-edge="bottom"] {
-  top: auto;
-  left: 0;
-  right: 0;
-  bottom: 0;
-  width: auto;
-  max-height: calc(100dvh - var(--safe-top) - 2.5rem);
+  inset: auto 0 0;
+  width: auto; max-height: calc(100dvh - var(--safe-top) - 2.5rem);
   border-radius: var(--r-panel) var(--r-panel) 0 0;
-  /* The screen's own bottom inset as it is, not the one held for the pages while a sheet covers them
-     (NativeTabs.tsx): that one still counts iOS's tab bar, hidden under the sheet, and cut its list short. */
   padding-bottom: env(safe-area-inset-bottom, 0px);
   touch-action: auto;
-  /* Solid, like the phone's own sheets: the page behind is dimmed by the scrim, not seen through the sheet. */
   background: var(--surface-1);
-  -webkit-backdrop-filter: none;
-  backdrop-filter: none;
-  box-shadow: 0 0 0 1px var(--hairline);
+  -webkit-backdrop-filter: none; backdrop-filter: none; box-shadow: 0 0 0 1px var(--hairline);
   contain: layout style;
   overflow: visible;
+  &::after {
+    content: "";
+    position: absolute; inset-inline: 0; top: 100%;
+    height: 100px;
+    background: var(--surface-1);
+    pointer-events: none;
+  }
+  & .sheet-body { mask-image: none; contain: layout style; -webkit-overflow-scrolling: touch; }
+  & .sheet-header { position: relative; padding-top: 1.5rem; touch-action: none; }
+  & .sheet-grabber {
+    position: absolute; top: 0.5rem; left: 50%;
+    translate: -50% 0;
+    width: 36px; height: 4px;
+  }
 }
-/* Pulled up past its height, its bottom edge would lift off the screen's: a cheap skirt fills below the bottom
-   edge without inflating the sheet's box-shadow raster bounds on WKWebView. */
-.sheet[data-edge="bottom"]::after {
-  content: "";
-  position: absolute;
-  left: 0;
-  right: 0;
-  top: 100%;
-  height: 100px;
-  background: var(--surface-1);
-  pointer-events: none;
-}
-/* No fade under the header: at rest it shaded the first card's top edge. */
-.sheet[data-edge="bottom"] .sheet-body {
-  mask-image: none;
-  contain: layout style;
-  -webkit-overflow-scrolling: touch;
-}
-.sheet[data-edge="bottom"] .sheet-header {
-  position: relative;
-  padding-top: 1.5rem;
-  touch-action: none;
-}
-.sheet[data-edge="bottom"] .sheet-grabber {
-  position: absolute;
-  top: 0.5rem;
-  left: 50%;
-  translate: -50% 0;
-  width: 36px;
-  height: 4px;
-}
-
-/* On an iPhone the sheet is laid out at its large detent, nearly the screen's
-   height, and Sheet.tsx moves it down to rest at half (lib/ui/detents.ts). */
-.sheet[data-detent] {
-  height: calc(100dvh - var(--safe-top) - var(--sheet-gap));
-  max-height: none;
-}
-/* A sheet that is a place of its own (the profile sheet, with Settings inside it): the full height from the
-   start, just under the status bar, as Netflix's account sheet is, whatever its view holds. */
-.sheet[data-edge="bottom"][data-full] {
-  height: calc(100dvh - var(--safe-top) - var(--sheet-gap));
-  max-height: none;
+.sheet[data-detent], .sheet[data-edge="bottom"][data-full] {
+  height: calc(100dvh - var(--safe-top) - var(--sheet-gap)); max-height: none;
 }
 .sheet[data-detent] .sheet-grabber {
-  /* A button here (it toggles the detent): a wider target than the bar it draws. */
   padding: 0;
-  border: solid transparent;
-  border-width: 0.5rem 1.5rem;
+  border: solid transparent; border-width: 0.5rem 1.5rem;
   background-clip: content-box;
   box-sizing: content-box;
   top: 0;
@@ -170,466 +84,237 @@
 
 /* --- Stream list */
 .stream-list {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
+  display: flex; flex-direction: column; gap: 2px;
   padding-top: 0.25rem;
 }
 .stream-group-label {
-  display: flex;
-  align-items: center;
-  gap: 0.375rem;
+  display: flex; align-items: center; gap: 0.375rem;
   padding: 1rem 0.625rem 0.375rem;
-  font-size: var(--fs-sm);
-  font-weight: 550;
-  letter-spacing: -0.005em;
-  text-transform: none;
+  font-size: var(--fs-sm); font-weight: 550; letter-spacing: -0.005em; text-transform: none;
   color: var(--text-3);
 }
-/* A source row: [⚡/✓] picture + quiet feature tags, then where it's from;
-   the size on its own, right-aligned, so a column of rows reads like a table. */
 .stream-row {
   width: 100%;
-  display: flex;
-  align-items: center;
-  gap: 0.625rem;
+  display: flex; align-items: center; gap: 0.625rem;
   padding: 0.6875rem 0.875rem 0.6875rem 0.5rem;
   border-radius: var(--r-md);
   text-align: left;
-  transition:
-    transform var(--dur-press) var(--ease-out),
-    background-color var(--dur-fast) var(--ease-std),
-    box-shadow var(--dur-fast) var(--ease-std);
+  contain: layout style;
+  transition: transform var(--dur-press) var(--ease-out), background-color var(--dur-fast) var(--ease-std);
+  &[data-featured="true"] {
+    padding-block: 0.75rem;
+    border-radius: 14px;
+    background: rgb(var(--ink) / 0.055);
+    box-shadow: inset 0 0 0 1px rgb(var(--ink) / 0.09);
+  }
 }
-.stream-row[data-featured="true"] {
-  padding-top: 0.75rem;
-  padding-bottom: 0.75rem;
-  border-radius: 14px;
-  background: rgb(var(--ink) / 0.055);
-  box-shadow: inset 0 0 0 1px rgb(var(--ink) / 0.09);
-}
-/* Skip layout and paint for off-screen source rows inside the Sources drawer on mobile. */
-.stream-row-wrap {
-  content-visibility: auto;
-  contain-intrinsic-size: auto 66px;
-}
-.stream-more {
-  display: flex;
-  justify-content: center;
-  padding: 0.5rem 0 0.25rem;
-}
+.stream-row-wrap { content-visibility: auto; contain-intrinsic-size: auto 66px; position: relative; }
+.stream-more { display: flex; justify-content: center; padding: 0.5rem 0 0.25rem; }
 :root[data-scheme="light"] .stream-row[data-featured="true"] {
   background: #ffffff;
-  box-shadow:
-    0 0 0 0.5px rgb(0 0 0 / 0.1),
-    0 1px 3px rgb(0 0 0 / 0.05);
+  box-shadow: 0 0 0 0.5px rgb(0 0 0 / 0.1), 0 1px 3px rgb(0 0 0 / 0.05);
 }
-.stream-row:active {
-  background: var(--fill-3);
-  transform: scale(0.99);
-}
-@media (hover: hover) and (pointer: fine) {
-  .stream-row:hover {
-    background: var(--fill-2);
-  }
-  .stream-row[data-featured="true"]:hover {
-    background: rgb(var(--ink) / 0.1);
-  }
-  :root[data-scheme="light"] .stream-row[data-featured="true"]:hover {
-    background: #ececf0;
-  }
-}
+.stream-row:active { background: var(--fill-3); transform: scale(0.99); }
 .stream-lead {
-  display: grid;
-  place-items: center;
-  flex: none;
+  display: grid; place-items: center; flex: none;
   width: 1.25rem;
   color: var(--text-2);
 }
-.stream-row[data-current="true"] .stream-lead {
-  color: var(--text);
-}
-/* Checked ahead of time (#21): ready shows the bolt, not ready is dimmed and says why. */
-.stream-row[data-ready="yes"] .stream-lead {
-  color: var(--text);
-}
-.stream-row[data-ready="no"] :is(.stream-text, .stream-size) {
-  opacity: 0.5;
-}
+.stream-row[data-current="true"] .stream-lead, .stream-row[data-ready="yes"] .stream-lead { color: var(--text); }
+.stream-row[data-ready="no"] :is(.stream-text, .stream-size) { opacity: 0.5; }
 .stream-text {
   flex: 1;
   min-width: 0;
-  display: flex;
-  flex-direction: column;
-  gap: 0.1875rem;
+  display: flex; flex-direction: column; gap: 0.1875rem;
 }
 .stream-main {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 0.375rem;
-  row-gap: 4px;
+  display: flex; flex-wrap: wrap; align-items: center; gap: 0.375rem; row-gap: 4px;
   min-width: 0;
 }
-/* The picture is the row's lead: many feature tags wrap under it rather than squeeze it to "4.". */
+.stream-title, .stream-match-pill, .stream-sub, .srcf-addon .select-value {
+  overflow: hidden;
+  text-overflow: ellipsis; white-space: nowrap;
+}
 .stream-title {
   flex-shrink: 0;
   max-width: 100%;
-  overflow: hidden;
-  white-space: nowrap;
-  text-overflow: ellipsis;
-  font-size: var(--fs-base);
-  font-weight: 600;
-  letter-spacing: -0.01em;
+  font-size: var(--fs-base); font-weight: 600; letter-spacing: -0.01em;
 }
-/* Feature tags in a row: outlined and crisp, the picture title stays the lead. */
-.stream-main .badge {
-  flex: none;
-  height: 18px;
-  padding: 0 0.375rem;
-  border-radius: 5px;
-  background: none;
-  box-shadow: inset 0 0 0 1px rgb(var(--ink) / 0.2);
-  color: var(--text-2);
-  font-size: 0.625rem;
-}
-.stream-main .badge[data-kind="range"] {
-  background: rgb(var(--ink) / 0.06);
-  box-shadow: inset 0 0 0 1px rgb(var(--ink) / 0.28);
-  color: var(--text);
-}
-.stream-main .badge[data-kind="audio"] {
-  box-shadow: inset 0 0 0 1px rgb(var(--ink) / 0.23);
-  color: rgb(var(--ink-text) / 0.84);
-}
-.stream-main .badge-bad {
-  box-shadow: inset 0 0 0 1px rgb(255 107 94 / 0.5);
-  color: var(--danger);
+.stream-main {
+  & .badge {
+    flex: none;
+    height: 18px;
+    padding: 0 0.375rem;
+    border-radius: 5px;
+    background: none;
+    box-shadow: inset 0 0 0 1px rgb(var(--ink) / 0.2);
+    color: var(--text-2);
+    font-size: 0.625rem;
+    &[data-kind="range"] {
+      background: rgb(var(--ink) / 0.06);
+      box-shadow: inset 0 0 0 1px rgb(var(--ink) / 0.28);
+      color: var(--text);
+    }
+    &[data-kind="audio"] { box-shadow: inset 0 0 0 1px rgb(var(--ink) / 0.23); color: rgb(var(--ink-text) / 0.84); }
+  }
+  & .badge-bad { box-shadow: inset 0 0 0 1px rgb(255 107 94 / 0.5); color: var(--danger); }
 }
 .stream-match-pill {
-  align-self: flex-start;
-  display: inline-flex;
-  align-items: center;
-  gap: 0.25rem;
-  margin-top: 0.1875rem;
-  padding: 0.125rem 0.5rem;
+  align-self: flex-start; display: inline-flex; align-items: center; gap: 0.25rem;
+  margin-top: 0.1875rem; padding: 0.125rem 0.5rem;
   border-radius: var(--r-pill);
   background: rgb(var(--ink) / 0.08);
   box-shadow: inset 0 0 0 1px rgb(var(--ink) / 0.1);
   color: var(--text-2);
-  font-size: var(--fs-micro);
-  font-weight: 600;
-  line-height: 1.35;
+  font-size: var(--fs-micro); font-weight: 600; line-height: 1.35;
   max-width: 100%;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
 }
 .stream-size {
   flex: none;
-  font-size: var(--fs-md);
-  font-weight: 550;
+  font-size: var(--fs-md); font-weight: 550;
   color: var(--text-2);
-}
-/* A source's "i" (#229): dedicated trailing slot on desktop so `.stream-size` and `.stream-info`
-   never collide with `.stream-text` or badges. Hidden (`opacity: 0`) on touch screens (long press opens it). */
-.stream-row-wrap {
-  position: relative;
 }
 .stream-info {
-  position: absolute;
-  top: 50%;
-  right: 0.4375rem;
-  display: grid;
-  place-items: center;
-  width: 1.75rem;
-  height: 1.75rem;
+  position: absolute; top: 50%; right: 0.4375rem;
+  display: grid; place-items: center;
+  width: 1.75rem; height: 1.75rem;
   border-radius: var(--r-pill);
-  color: var(--text-2);
-  opacity: 0;
+  color: var(--text-2); opacity: 0;
   pointer-events: none;
-  transform: translateY(-50%);
-  transition: opacity var(--dur-fast) var(--ease-std);
-}
-.stream-info:focus-visible {
-  color: var(--text);
-  background: var(--fill-3);
+  transform: translateY(-50%); transition: opacity var(--dur-fast) var(--ease-std);
+  &:focus-visible { color: var(--text); background: var(--fill-3); }
 }
 @media (hover: hover) and (pointer: fine) {
-  .stream-info:hover {
-    color: var(--text);
-    background: var(--fill-3);
-  }
-  .stream-row-wrap > .stream-row {
-    padding-right: 2.5rem;
-  }
-  .stream-row-wrap:hover .stream-info {
-    opacity: 1;
-    pointer-events: auto;
-  }
+  .stream-info:hover { color: var(--text); background: var(--fill-3); }
+  .stream-row-wrap > .stream-row { padding-right: 2.5rem; }
+  .stream-row-wrap:hover .stream-info { opacity: 1; pointer-events: auto; }
 }
-.stream-row-wrap:has(:focus-visible) > .stream-row {
-  padding-right: 2.5rem;
-}
-.stream-row-wrap:has(:focus-visible) .stream-info {
-  opacity: 1;
-  pointer-events: auto;
+.stream-row-wrap:has(:focus-visible) {
+  & > .stream-row { padding-right: 2.5rem; }
+  & .stream-info { opacity: 1; pointer-events: auto; }
 }
 
 /* --- Source info (#229): a card over everything, its rows a two-column list. */
 .source-info:not(.tv-panel) {
-  position: fixed;
-  inset: 0;
-  z-index: var(--z-modal);
-  display: grid;
-  place-items: center;
+  position: fixed; inset: 0; z-index: var(--z-modal);
+  display: grid; place-items: center;
   padding: 1rem;
   background: var(--scrim-2);
   outline: none;
   animation: fade-in var(--dur-base) var(--ease-out);
 }
 .source-info-card {
-  display: flex;
-  flex-direction: column;
-  gap: 0.875rem;
+  display: flex; flex-direction: column; gap: 0.875rem;
   width: min(40rem, 100%);
-  /* The grid's row grows with its content: the card is held to the window itself, Close always in reach. */
   max-height: min(44rem, calc(100dvh - 2rem - env(safe-area-inset-top) - env(safe-area-inset-bottom)));
   padding: 1.5rem;
   border-radius: var(--r-panel);
   background: var(--surface-popover);
-  backdrop-filter: var(--blur-popover);
-  -webkit-backdrop-filter: var(--blur-popover);
+  backdrop-filter: var(--blur-popover); -webkit-backdrop-filter: var(--blur-popover);
 }
-.source-info-card h2,
-.source-info-card p {
-  margin: 0;
-}
-/* Copy and Close as icons in the top right corner, level with the title. */
 .source-info-head {
-  display: flex;
-  align-items: flex-start;
-  justify-content: space-between;
-  gap: 0.75rem;
+  display: flex; align-items: flex-start; justify-content: space-between; gap: 0.75rem;
 }
-.source-info-tools {
-  display: flex;
-  gap: 0.25rem;
-  margin: -0.375rem -0.5rem 0 0;
-}
+.source-info-tools { display: flex; gap: 0.25rem; margin: -0.375rem -0.5rem 0 0; }
 .source-info-card .source-info-body {
   flex: 1;
   min-height: 0;
-  overflow-y: auto;
-  overscroll-behavior: contain;
-  margin: 0 -0.5rem;
-  padding: 0 0.5rem;
+  overflow-y: auto; overscroll-behavior: contain;
+  margin: 0 -0.5rem; padding: 0 0.5rem;
 }
-.source-info-section + .source-info-section {
-  margin-top: 1rem;
-}
+.source-info-section + .source-info-section { margin-top: 1rem; }
 .source-info-heading {
   margin: 0 0 0.375rem;
-  font-size: var(--fs-xs);
-  font-weight: 650;
-  letter-spacing: 0.04em;
-  text-transform: uppercase;
+  font-size: var(--fs-xs); font-weight: 650; letter-spacing: 0.04em; text-transform: uppercase;
   color: var(--text-3);
 }
-.source-info dl {
-  margin: 0;
-}
 .source-info-row {
-  display: grid;
-  grid-template-columns: minmax(7rem, 11rem) 1fr;
-  gap: 0.75rem;
+  display: grid; grid-template-columns: minmax(7rem, 11rem) 1fr; gap: 0.75rem;
   padding: 0.3125rem 0;
   font-size: var(--fs-sm);
+  & dt { color: var(--text-2); overflow-wrap: anywhere; }
+  & dd {
+    margin: 0;
+    color: var(--text);
+    white-space: pre-wrap; overflow-wrap: anywhere;
+    user-select: text; -webkit-user-select: text;
+  }
 }
-.source-info-row dt {
-  color: var(--text-2);
-  overflow-wrap: anywhere;
-}
-.source-info-row dd {
-  margin: 0;
-  color: var(--text);
-  white-space: pre-wrap;
-  overflow-wrap: anywhere;
-  user-select: text;
-  -webkit-user-select: text;
-}
-.source-info-actions {
-  display: flex;
-  justify-content: flex-end;
-  gap: 0.5rem;
-}
-:root[data-form="phone"] .source-info-row {
-  grid-template-columns: 1fr;
-  gap: 0.125rem;
-}
-/* Best Match's factors (#274): Factor, This source, Points; factors that don't apply are dimmed.
-   Wider than a phone's card, it scrolls sideways inside it, never the page. */
-.source-info-table-wrap {
-  overflow-x: auto;
-  overscroll-behavior-x: contain;
-}
+.source-info-actions { display: flex; justify-content: flex-end; gap: 0.5rem; }
+:root[data-form="phone"] .source-info-row { grid-template-columns: 1fr; gap: 0.125rem; }
+.source-info-table-wrap { overflow-x: auto; overscroll-behavior-x: contain; }
 .source-info-table {
   width: 100%;
   border-collapse: collapse;
   font-size: var(--fs-sm);
-}
-.source-info-table :is(th, td) {
-  padding: 0.3125rem 0.75rem 0.3125rem 0;
-  text-align: left;
-  vertical-align: top;
-  font-weight: inherit;
-}
-.source-info-table :is(th, td):last-child {
-  padding-right: 0;
-  text-align: right;
-  white-space: nowrap;
-  font-variant-numeric: tabular-nums;
-}
-.source-info-table thead th {
-  color: var(--text-3);
-  font-size: var(--fs-xs);
-  border-bottom: 1px solid var(--hairline);
-}
-.source-info-table tbody th {
-  color: var(--text-2);
-}
-.source-info-table td {
-  color: var(--text);
-  user-select: text;
-  -webkit-user-select: text;
-}
-.source-info-table tr[data-na] :is(th, td) {
-  color: var(--text-3);
-}
-.source-info-table tfoot :is(th, td) {
-  font-weight: 650;
-  color: var(--text);
-  border-top: 1px solid var(--hairline);
+  & :is(th, td) {
+    padding: 0.3125rem 0.75rem 0.3125rem 0;
+    text-align: left;
+    vertical-align: top;
+    font-weight: inherit;
+    &:last-child {
+      padding-right: 0;
+      text-align: right; white-space: nowrap; font-variant-numeric: tabular-nums;
+    }
+  }
+  & thead th { color: var(--text-3); font-size: var(--fs-xs); border-bottom: 1px solid var(--hairline); }
+  & tbody th { color: var(--text-2); }
+  & td { color: var(--text); user-select: text; -webkit-user-select: text; }
+  & tr[data-na] :is(th, td) { color: var(--text-3); }
+  & tfoot :is(th, td) { font-weight: 650; color: var(--text); border-top: 1px solid var(--hairline); }
 }
 :root[data-form="phone"] .source-info-table :is(th, td) {
   min-width: 7rem;
+  &:last-child { min-width: 0; }
 }
-:root[data-form="phone"] .source-info-table :is(th, td):last-child {
-  min-width: 0;
-}
-
 .badge {
-  display: inline-flex;
-  align-items: center;
-  gap: 0.25rem;
+  display: inline-flex; align-items: center; gap: 0.25rem;
   height: 20px;
   padding: 0 0.5rem;
   border-radius: var(--r-pill);
-  font-size: var(--fs-micro);
-  font-weight: 650;
-  letter-spacing: 0.02em;
+  font-size: var(--fs-micro); font-weight: 650; letter-spacing: 0.02em;
   background: rgb(var(--ink) / 0.12);
   white-space: nowrap;
 }
-.badge-bad {
-  background: rgb(255 107 94 / 0.16);
-  color: var(--danger);
-}
-.stream-sub {
-  min-width: 0;
-  overflow: hidden;
-  white-space: nowrap;
-  text-overflow: ellipsis;
-  color: var(--text-3);
-}
-/* --- Source filters (SourceFilters.tsx): over the title page's sheet, TV
-       mode's panel and the player's picker. */
+.badge-bad { background: rgb(255 107 94 / 0.16); color: var(--danger); }
+.stream-sub { min-width: 0; color: var(--text-3); }
 .srcf {
-  display: flex;
-  flex-direction: column;
-  gap: 0.625rem;
-  flex: 1 1 auto;
+  display: flex; flex-direction: column; gap: 0.625rem; flex: 1 1 auto;
   min-width: 0;
   padding: 0.25rem 0.375rem 0.75rem;
 }
-/* One line: the picture choice on the left, everything else behind Filters. */
 .srcf-bar {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 0.75rem;
+  display: flex; align-items: center; justify-content: space-between; gap: 0.75rem;
   min-width: 0;
 }
-/* Beside Filters, at the bar's far end. */
 .srcf-addon {
   margin-left: auto;
-}
-/* A phone: the quality switch has the first row; the add-on dropdown and Filters share the
-   second, the dropdown taking what Filters leaves, rather than drifting to the right on their own. */
-:root[data-form="phone"] .srcf-bar {
-  flex-wrap: wrap;
-  justify-content: flex-start;
-  gap: 0.625rem;
-}
-:root[data-form="phone"] .srcf-bar > :first-child {
   flex: 0 1 auto;
-  min-width: 0;
-  max-width: calc(100% - 36px - 0.625rem);
+  min-width: 9.25rem; max-width: 14rem;
 }
-:root[data-form="phone"] .srcf-bar > :first-child:empty {
-  display: none;
+:root[data-form="phone"] {
+  & .srcf-bar {
+    flex-wrap: wrap; justify-content: flex-start; gap: 0.625rem;
+    & > :first-child { flex: 0 1 auto; min-width: 0; max-width: calc(100% - 36px - 0.625rem); }
+  }
+  & .srcf-bar > :first-child:empty, & .srcf-filters-label { display: none; }
+  & .srcf-bar > .srcf-filters { order: 1; }
+  & .srcf-addon { order: 2; margin-left: 0; }
+  & .srcf-filters { justify-content: center; width: 36px; padding: 0; }
 }
-:root[data-form="phone"] .srcf-bar > .srcf-filters {
-  order: 1;
+.srcf-addon .select-value { min-width: 0; }
+.srcf-bar {
+  & .segmented { padding: 2px; box-shadow: inset 0 0 0 1px var(--hairline-strong); }
+  & .segmented-item { height: 32px; }
+  & .segmented-active { inset: 2px; }
 }
-/* The add-on picker follows them where there's room (the player, held sideways), else takes the next row. */
-:root[data-form="phone"] .srcf-addon {
-  order: 2;
-  margin-left: 0;
-}
-/* Filters is its glyph alone on a phone, right after the quality switch on its row. */
-:root[data-form="phone"] .srcf-filters {
-  justify-content: center;
-  width: 36px;
-  padding: 0;
-}
-:root[data-form="phone"] .srcf-filters-label {
-  display: none;
-}
-/* As wide as its label (up to a point), never so narrow "All add-ons" is cut. */
-.srcf-addon {
-  flex: 0 1 auto;
-  min-width: 9.25rem;
-  max-width: 14rem;
-}
-.srcf-addon .select-value {
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-/* One height and one edge for the bar's three controls: the quality switch,
-   the add-on dropdown and Filters line up as a set. */
-.srcf-bar .segmented {
-  padding: 2px;
-  box-shadow: inset 0 0 0 1px var(--hairline-strong);
-}
-.srcf-bar .segmented-item {
-  height: 32px; /* + 2px padding each side = 36px */
-}
-.srcf-bar .segmented-active {
-  inset: 2px;
-}
-/* Pill-shaped and as tall as Filters beside it. */
 .srcf-addon .select-trigger {
   --pill-h: 36px;
   --pill-px: 0.75rem;
   --pill-icon: 15px;
   --pill: calc(var(--pill-h) / 2);
-  width: 100%;
-  height: var(--pill-h);
-  border: 0;
-  box-shadow: inset 0 0 0 1px var(--hairline-strong);
+  width: 100%; height: var(--pill-h);
+  border: 0; box-shadow: inset 0 0 0 1px var(--hairline-strong);
   padding: 0 calc((var(--pill-h) - var(--pill-icon)) / 2) 0 calc(var(--pill-px) + var(--pill) * var(--pill-curve));
   border-radius: var(--pill);
 }
@@ -638,152 +323,67 @@
   --pill-px: 0.75rem;
   --pill-icon: 16px;
   --pill: calc(var(--pill-h) / 2);
-  display: inline-flex;
-  align-items: center;
-  gap: 0.4375rem;
-  flex: none;
+  display: inline-flex; align-items: center; gap: 0.4375rem; flex: none;
   height: var(--pill-h);
   padding: 0 calc(var(--pill-px) + var(--pill) * var(--pill-curve)) 0 calc((var(--pill-h) - var(--pill-icon)) / 2);
   border-radius: var(--pill);
   background: rgb(var(--ink) / 0.08);
   box-shadow: inset 0 0 0 1px var(--hairline-strong);
   color: var(--text);
-  font-size: var(--fs-md);
-  font-weight: 600;
-  transition:
-    background-color var(--dur-fast) var(--ease-std),
-    transform var(--dur-press) var(--ease-out);
-}
-.srcf-filters[data-popup-open] {
-  background: rgb(var(--ink) / 0.16);
-}
-@media (hover: hover) and (pointer: fine) {
-  .srcf-filters:hover {
-    background: var(--fill-4);
-  }
-}
-/* On the button's corner, like an app badge: the button stays one width
-   whether filters are on or not, so the bar never reflows. */
-.srcf-filters {
+  font-size: var(--fs-md); font-weight: 600;
+  transition: background-color var(--dur-fast) var(--ease-std), transform var(--dur-press) var(--ease-out);
   position: relative;
+  &[data-popup-open] { background: rgb(var(--ink) / 0.16); }
 }
 .srcf-filters-count {
-  position: absolute;
-  top: -4px;
-  right: -4px;
-  display: grid;
-  place-items: center;
-  min-width: 1.125rem;
-  height: 1.125rem;
+  position: absolute; top: -4px; right: -4px;
+  display: grid; place-items: center;
+  min-width: 1.125rem; height: 1.125rem;
   padding: 0 0.3rem;
-  box-shadow: 0 0 0 2px var(--scrim-1);
-  border-radius: var(--r-pill);
-  background: var(--pill-light);
-  color: var(--text-on-light);
-  font-size: var(--fs-micro);
-  font-weight: 700;
+  box-shadow: 0 0 0 2px var(--scrim-1); border-radius: var(--r-pill);
+  background: var(--pill-light); color: var(--text-on-light);
+  font-size: var(--fs-micro); font-weight: 700;
 }
-/* What's narrowing the list, quiet and white - not the accent: these are
-   facts about the list, not switches calling for attention. */
 .srcf-active {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 0.375rem;
+  display: flex; flex-wrap: wrap; align-items: center; gap: 0.375rem;
+  & .srcf-tag[aria-pressed="true"] { background: rgb(var(--ink) / 0.12); color: var(--text); box-shadow: none; }
+  & .srcf-tag svg { opacity: 0.6; }
+  & .srcf-clear { margin-left: 0.25rem; font-size: var(--fs-xs); color: var(--text-2); }
 }
-.srcf-active .srcf-tag[aria-pressed="true"] {
-  background: rgb(var(--ink) / 0.12);
-  color: var(--text);
-  box-shadow: none;
-}
-.srcf-active .srcf-tag svg {
-  opacity: 0.6;
-}
-@media (hover: hover) and (pointer: fine) {
-  .srcf-active .srcf-tag[aria-pressed="true"]:hover {
-    background: rgb(var(--ink) / 0.2);
-  }
-}
-.srcf-active .srcf-clear {
-  margin-left: 0.25rem;
-  font-size: var(--fs-xs);
-  color: var(--text-2);
-}
-/* The popover: the rest of the choices as labelled chip rows, on the same
-   frosted glass as the season menu. Grows from the button. */
 .srcf-popover {
-  width: min(26rem, calc(100vw - 2rem));
-  max-height: min(var(--available-height), 32rem);
+  width: min(26rem, calc(100vw - 2rem)); max-height: min(var(--available-height), 32rem);
   overflow-y: auto;
-  display: flex;
-  flex-direction: column;
-  gap: 1rem;
+  display: flex; flex-direction: column; gap: 1rem;
   padding: 1rem 1.125rem 1.125rem;
   border-radius: 1.25rem;
   background: var(--surface-popover);
-  -webkit-backdrop-filter: var(--blur-popover);
-  backdrop-filter: var(--blur-popover);
-  box-shadow:
-    var(--menu-highlight),
-    0 0 0 1px var(--ring-outer),
-    0 1.5rem 3.5rem -1rem var(--shadow-deep);
+  -webkit-backdrop-filter: var(--blur-popover); backdrop-filter: var(--blur-popover);
+  box-shadow: var(--menu-highlight), 0 0 0 1px var(--ring-outer), 0 1.5rem 3.5rem -1rem var(--shadow-deep);
   font-family: var(--font);
   color: var(--text);
   outline: none;
   scrollbar-width: none;
   transform-origin: var(--transform-origin);
-  transition:
-    opacity 200ms var(--ease-out),
-    transform 200ms var(--ease-out);
+  transition: opacity 200ms var(--ease-out), transform 200ms var(--ease-out);
+  &[data-starting-style], &[data-ending-style] { opacity: 0; transform: scale(0.96); }
+  &[data-ending-style] { transition-duration: 120ms; }
+  & .srcf-chiprow { flex-direction: column; align-items: stretch; gap: 0.5rem; }
+  & .srcf-chiprow-label { width: auto; font-size: var(--fs-xs); }
 }
-.srcf-popover[data-starting-style],
-.srcf-popover[data-ending-style] {
-  opacity: 0;
-  transform: scale(0.96);
-}
-.srcf-popover[data-ending-style] {
-  transition-duration: 120ms;
-}
-.srcf-popover .srcf-chiprow {
-  flex-direction: column;
-  align-items: stretch;
-  gap: 0.5rem;
-}
-.srcf-popover .srcf-chiprow-label {
-  width: auto;
-  font-size: var(--fs-xs);
-}
-/* The label, and a search on the right when the row is long. Elsewhere (TV)
-   the header box steps aside and the label sits in the row as before. */
-.srcf-chiprow-head {
-  display: contents;
-}
+.srcf-chiprow-head { display: contents; }
 .srcf-popover .srcf-chiprow-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 0.75rem;
+  display: flex; align-items: center; justify-content: space-between; gap: 0.75rem;
   min-height: 1.75rem;
 }
-.srcf-chiprow-search {
-  width: 9.5rem;
-  animation: srcf-search-open var(--dur-base) var(--ease-out);
-}
+.srcf-chiprow-search { width: 9.5rem; animation: srcf-search-open var(--dur-base) var(--ease-out); }
 @keyframes srcf-search-open {
-  from {
-    opacity: 0;
-    transform: scaleX(0.6);
-    transform-origin: right center;
-  }
+  from { opacity: 0; transform: scaleX(0.6); transform-origin: right center; }
 }
-/* Folded into its glyph, the row's head keeps the field's height, so opening it moves nothing under it. */
 .srcf-chiprow-search-open {
-  width: 1.75rem;
-  height: 1.75rem;
+  width: 1.75rem; height: 1.75rem;
   margin: -0.25rem -0.25rem -0.25rem 0;
   color: var(--text-2);
 }
-/* Past three rows: the rest folds away, fading out at the cut. */
 .srcf-chips[data-folded] {
   max-height: var(--fold-height);
   overflow: hidden;
@@ -791,216 +391,126 @@
 }
 .srcf-chiprow-more {
   align-self: flex-start;
-  font-size: var(--fs-xs);
-  font-weight: 600;
+  font-size: var(--fs-xs); font-weight: 600;
   color: var(--text-2);
 }
-@media (hover: hover) and (pointer: fine) {
-  .srcf-chiprow-more:hover {
-    color: var(--text);
-  }
-}
-.srcf-chiprow-empty {
-  margin: 0;
-  font-size: var(--fs-xs);
-  color: var(--text-3);
-}
-.srcf-popover .source-chip {
-  height: 30px;
-}
+.srcf-chiprow-empty { margin: 0; font-size: var(--fs-xs); color: var(--text-3); }
+.srcf-popover .source-chip { height: 30px; }
 .srcf-popover-note {
-  margin: 0;
-  padding-top: 0.75rem;
+  margin: 0; padding-top: 0.75rem;
   border-top: 1px solid var(--hairline);
   font-size: var(--fs-xs);
   color: var(--text-3);
 }
-@media (prefers-reduced-motion: reduce) {
-  .srcf-popover {
-    transform: none !important;
-  }
-}
 .srcf-slider-control {
-  display: flex;
-  align-items: center;
+  display: flex; align-items: center;
   height: 1.5rem;
-  touch-action: none;
-  cursor: pointer;
+  touch-action: none; cursor: pointer;
 }
 .srcf-slider-track {
   position: relative;
-  width: 100%;
-  height: 4px;
+  width: 100%; height: 4px;
   border-radius: var(--r-pill);
   background: var(--fill-4);
 }
-.srcf-slider-fill {
-  border-radius: inherit;
-  background: var(--accent);
-}
+.srcf-slider-fill { border-radius: inherit; background: var(--accent); }
 .srcf-slider-thumb {
-  width: 16px;
-  height: 16px;
+  width: 16px; height: 16px;
   border-radius: var(--r-round);
   background: #fff;
   box-shadow: 0 1px 4px var(--scrim-2);
   cursor: grab;
   outline: none;
+  &:active { cursor: grabbing; }
+  &:has(:focus-visible) { outline: 2px solid var(--focus); outline-offset: 2px; }
 }
-.srcf-slider-thumb:active {
-  cursor: grabbing;
-}
-.srcf-slider-thumb:has(:focus-visible) {
-  outline: 2px solid var(--focus);
-  outline-offset: 2px;
-}
-.srcf-tags {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 0.375rem;
-}
-.srcf-count {
-  font-size: var(--fs-micro);
-  font-weight: 600;
-  opacity: 0.6;
-}
-.srcf-clear {
-  color: var(--accent);
-  font-weight: 600;
-}
-/* TV: a labelled row of chips per choice. */
+.srcf-tags { display: flex; flex-wrap: wrap; gap: 0.375rem; }
+.srcf-count { font-size: var(--fs-micro); font-weight: 600; opacity: 0.6; }
+.srcf-clear { color: var(--accent); font-weight: 600; }
 .srcf-chiprow {
-  display: flex;
-  align-items: center;
-  gap: 1rem;
+  display: flex; align-items: center; gap: 1rem;
   min-width: 0;
 }
 .srcf-chiprow-label {
   flex: none;
   width: 5.5em;
-  font-size: 0.875em;
-  font-weight: 600;
+  font-size: 0.875em; font-weight: 600;
   color: var(--text-3);
 }
 .srcf-chips {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 0.5rem;
+  display: flex; flex-wrap: wrap; gap: 0.5rem;
   min-width: 0;
 }
-/* TV folds each row to one line (TvChipRow): the chips get the row's whole width, which is what it measures. */
-.srcf-tv .srcf-chips {
-  flex: 1;
-}
-.srcf-chips .source-chip {
-  display: inline-flex;
-  align-items: center;
-  gap: 0.5em;
-}
-
-/* Nothing to list: the message and what to do about it in the middle of the sheet, not tucked in its corner. */
+.srcf-tv .srcf-chips { flex: 1; }
+.srcf-chips .source-chip { display: inline-flex; align-items: center; gap: 0.5em; }
 .stream-empty {
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  justify-content: center;
-  gap: 1rem;
+  display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 1rem;
   min-height: min(22rem, 45dvh);
   padding: 1rem 0.625rem;
   text-align: center;
 }
-.stream-empty p {
-  margin: 0;
-}
 .stream-empty-actions {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: center;
-  gap: 0.5rem;
+  display: flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: 0.5rem;
 }
-/* Anatomical loading skeletons (never `.stream-row`, so E2E row selectors only match real sources). */
 .stream-skeleton-row {
-  display: flex;
-  align-items: center;
-  gap: 0.625rem;
+  display: flex; align-items: center; gap: 0.625rem;
   padding: 0.75rem 0.875rem 0.75rem 0.5rem;
   border-radius: var(--r-md);
   background: rgb(var(--ink) / 0.025);
-}
-.stream-skeleton-row[data-featured="true"] {
-  padding-top: 0.875rem;
-  padding-bottom: 0.875rem;
-  margin-bottom: 0.375rem;
-  background: rgb(var(--ink) / 0.055);
-  box-shadow: inset 0 0 0 1px var(--hairline);
+  &[data-featured="true"] {
+    padding-block: 0.875rem; margin-bottom: 0.375rem;
+    background: rgb(var(--ink) / 0.055);
+    box-shadow: inset 0 0 0 1px var(--hairline);
+  }
 }
 .stream-skeleton-lead {
   flex: none;
-  width: 1rem;
-  height: 1rem;
+  width: 1rem; height: 1rem;
   border-radius: var(--r-round);
 }
 .stream-skeleton-text {
   flex: 1;
   min-width: 0;
-  display: flex;
-  flex-direction: column;
-  gap: 0.4rem;
+  display: flex; flex-direction: column; gap: 0.4rem;
 }
-.stream-skeleton-main {
-  display: flex;
-  align-items: center;
-  gap: 0.375rem;
-}
-.stream-skeleton-badge {
-  width: 2.25rem;
-  height: 18px;
-  border-radius: 5px;
-}
+.stream-skeleton-main { display: flex; align-items: center; gap: 0.375rem; }
+.stream-skeleton-badge { width: 2.25rem; height: 18px; border-radius: 5px; }
 .stream-footer {
-  display: flex;
-  flex-direction: column;
-  gap: 0.375rem;
+  display: flex; flex-direction: column; gap: 0.375rem;
   min-height: 1.5rem;
   padding: 0.625rem 0.625rem 0;
-}
-.stream-footer:empty {
-  display: none;
+  &:empty { display: none; }
 }
 .stream-status {
-  display: inline-flex;
-  align-items: center;
-  gap: 0.4375rem;
+  display: inline-flex; align-items: center; gap: 0.4375rem;
   margin: 0;
   color: var(--text-2);
   animation: fade-in var(--dur-base) var(--ease-out);
 }
 .stream-status-dot {
   flex: none;
-  width: 6px;
-  height: 6px;
+  width: 6px; height: 6px;
   border-radius: var(--r-round);
   background: var(--accent);
   animation: stream-pulse 1.2s var(--ease-in-out) infinite alternate;
 }
 @keyframes stream-pulse {
-  from {
-    opacity: 0.35;
-  }
-  to {
-    opacity: 1;
-  }
-}
-@media (prefers-reduced-motion: reduce) {
-  .stream-status-dot {
-    animation: none;
-  }
+  from { opacity: 0.35; }
+  to { opacity: 1; }
 }
 .stream-failed {
-  display: flex;
-  align-items: center;
-  gap: 0.375rem;
-  padding: 0.25rem 0 0;
-  margin: 0;
+  display: flex; align-items: center; gap: 0.375rem;
+  padding: 0.25rem 0 0; margin: 0;
+}
+@media (hover: hover) and (pointer: fine) {
+  .stream-row:hover { background: var(--fill-2); }
+  .stream-row[data-featured="true"]:hover { background: rgb(var(--ink) / 0.1); }
+  :root[data-scheme="light"] .stream-row[data-featured="true"]:hover { background: #ececf0; }
+  .srcf-filters:hover { background: var(--fill-4); }
+  .srcf-active .srcf-tag[aria-pressed="true"]:hover { background: rgb(var(--ink) / 0.2); }
+  .srcf-chiprow-more:hover { color: var(--text); }
+}
+@media (prefers-reduced-motion: reduce) {
+  .srcf-popover { transform: none !important; }
+  .stream-status-dot { animation: none; }
 }

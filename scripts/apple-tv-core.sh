@@ -1,56 +1,24 @@
 #!/usr/bin/env bash
-# Builds the core (crates/ffi) for the Apple TV app and writes its Swift side with UniFFI.
-# Runs on macOS with Xcode and rustup; elsewhere it writes only the Swift side, to check it.
-#
-#   scripts/apple-tv-core.sh [out dir]      default: apple-tv/Core
-#
-# Writes into the out dir:
-#   PolarCoreFFI.xcframework    the static library for Apple TV and its simulator, with its C header
-#                               and module map (macOS only)
-#   PolarCore.swift             the Swift API the app calls (`Core`, `playerOptions()`, ...)
-#
-# Written for the bash 3.2 macOS ships, too.
+# Builds crates/ffi for Apple TV into apple/PolarKit: scripts/apple-tv-core.sh [sim|device|all|out_dir]
 set -euo pipefail
 
 root=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
-out=${1:-$root/apple-tv/Core}
-mkdir -p "$out"
-out=$(cd "$out" && pwd)
-cd "$root"
-target_dir=${CARGO_TARGET_DIR:-$root/target}
-
-# The oldest tvOS the Apple TV app runs on.
-export TVOS_DEPLOYMENT_TARGET=17.0
-TARGETS="aarch64-apple-tvos aarch64-apple-tvos-sim"
-
-# The Swift side, read from a build of the library for this machine: the interface is the same on
-# every target.
-cargo build -p polar-ffi --features bindgen --bin uniffi-bindgen --locked
-cargo build -p polar-ffi --lib --locked
-case "$(uname -s)" in
-Darwin) host_lib="$target_dir/debug/libpolar_ffi.dylib" ;;
-*) host_lib="$target_dir/debug/libpolar_ffi.so" ;;
+arg=${1:-all}
+core_out="$root/apple/PolarKit/Core"
+swift_out="$root/apple/PolarKit/Sources/PolarFFI"
+case "$arg" in
+	sim) targets="aarch64-apple-tvos-sim" ;;
+	device) targets="aarch64-apple-tvos" ;;
+	all) targets="aarch64-apple-tvos aarch64-apple-tvos-sim" ;;
+	*)
+		mkdir -p "$arg"
+		core_out=$(cd "$arg" && pwd)
+		swift_out="$core_out"
+		targets="aarch64-apple-tvos aarch64-apple-tvos-sim"
+		;;
 esac
-gen=$(mktemp -d)
-trap 'rm -rf "$gen"' EXIT
-"$target_dir/debug/uniffi-bindgen" generate --library "$host_lib" --language swift --out-dir "$gen"
-cp "$gen/PolarCore.swift" "$out/"
 
-if [ "$(uname -s)" != Darwin ]; then
-	echo "Wrote $out/PolarCore.swift. The library for Apple TV needs a Mac with Xcode." >&2
-	exit 0
-fi
-
+export TVOS_DEPLOYMENT_TARGET=17.0
 # shellcheck disable=SC2086
-rustup target add $TARGETS
-args=()
-mkdir -p "$gen/headers"
-cp "$gen/PolarCoreFFI.h" "$gen/headers/"
-cp "$gen/PolarCoreFFI.modulemap" "$gen/headers/module.modulemap"
-for t in $TARGETS; do
-	cargo build -p polar-ffi --lib --release --locked --target "$t"
-	args+=(-library "$target_dir/$t/release/libpolar_ffi.a" -headers "$gen/headers")
-done
-rm -rf "$out/PolarCoreFFI.xcframework"
-xcodebuild -create-xcframework "${args[@]}" -output "$out/PolarCoreFFI.xcframework"
-echo "Wrote $out/PolarCoreFFI.xcframework and $out/PolarCore.swift." >&2
+bash "$root/scripts/apple-core.sh" "$core_out" "$swift_out" $targets
+echo "Wrote $core_out/PolarCoreFFI.xcframework and $swift_out/PolarCore.swift ($arg)." >&2

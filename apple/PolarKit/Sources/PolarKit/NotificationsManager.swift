@@ -1,7 +1,9 @@
 import Foundation
 import Observation
 import PolarFFI
+#if os(iOS)
 import UserNotifications
+#endif
 
 /// Native iOS/iPadOS `UNUserNotificationCenter` manager for upcoming episode reminders (capped
 /// at 60 pending items to respect iOS's 64-item limit), immediate download completion alerts, and
@@ -34,7 +36,9 @@ public final class NotificationsManager {
     private let pacingKey = "polarity.notifications.pacing.v1"
     private let downloadsKey = "polarity.notifications.downloads.v1"
     private let readIDsKey = "polarity.notifications.readIDs.v1"
+    #if os(iOS)
     private let delegateProxy = NotificationCenterProxy()
+    #endif
     private var scheduleGeneration: UInt64 = 0
 
     /// Reads the live season-premiere preference written by `NotificationsSettingsView` (`polarity.notifications.seasons.v1`).
@@ -60,6 +64,7 @@ public final class NotificationsManager {
         self.episodesEnabled = defaults.object(forKey: episodesKey) as? Bool ?? true
         self.downloadsEnabled = defaults.object(forKey: downloadsKey) as? Bool ?? true
         self.readIDs = Set(defaults.stringArray(forKey: readIDsKey) ?? [])
+        #if os(iOS)
         delegateProxy.onPayload = { [weak self] payload in
             Task { @MainActor in
                 self?.handleTapPayload(payload)
@@ -69,6 +74,7 @@ public final class NotificationsManager {
         Task {
             await refreshStatus()
         }
+        #endif
     }
 
     public func isRead(_ id: String) -> Bool {
@@ -97,14 +103,20 @@ public final class NotificationsManager {
     }
 
     public func refreshStatus() async {
+        #if os(iOS)
         let settings = await UNUserNotificationCenter.current().notificationSettings()
         permission = mapStatus(settings.authorizationStatus)
         let pending = await UNUserNotificationCenter.current().pendingNotificationRequests()
         scheduledCount = pending.count
+        #else
+        permission = .denied
+        scheduledCount = 0
+        #endif
     }
 
     @discardableResult
     public func requestPermission() async -> PermissionState {
+        #if os(iOS)
         do {
             let granted = try await UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound, .badge])
             permission = granted ? .granted : .denied
@@ -112,6 +124,10 @@ public final class NotificationsManager {
             permission = .denied
         }
         return permission
+        #else
+        permission = .denied
+        return permission
+        #endif
     }
 
     /// Pure deterministic filter applying episode/season toggles, scope (`library` vs `started`),
@@ -198,6 +214,7 @@ public final class NotificationsManager {
     /// Replaces all pending episode notifications with up to 60 upcoming airings from Rust,
     /// honoring `episodesEnabled`, `seasonsEnabled`, `scope`, and `pacing`.
     public func refreshUpcomingSchedule(using client: PolarClient) async {
+        #if os(iOS)
         scheduleGeneration &+= 1
         let generation = scheduleGeneration
         let center = UNUserNotificationCenter.current()
@@ -259,10 +276,15 @@ public final class NotificationsManager {
         if generation == scheduleGeneration {
             scheduledCount = added
         }
+        #else
+        _ = client
+        scheduledCount = 0
+        #endif
     }
 
     /// Posts an immediate local notification when an offline download finishes or fails.
     public func postDownloadAlert(videoId: String, using client: PolarClient) async {
+        #if os(iOS)
         guard downloadsEnabled else { return }
         await refreshStatus()
         guard permission == .granted else { return }
@@ -274,10 +296,15 @@ public final class NotificationsManager {
         content.userInfo = ["payload": note.payload]
         let req = UNNotificationRequest(identifier: note.id, content: content, trigger: nil)
         try? await UNUserNotificationCenter.current().add(req)
+        #else
+        _ = (videoId, client)
+        #endif
     }
 
     public func clearPending() {
+        #if os(iOS)
         UNUserNotificationCenter.current().removeAllPendingNotificationRequests()
+        #endif
         scheduledCount = 0
     }
 
@@ -287,6 +314,7 @@ public final class NotificationsManager {
         onRouteTap?(route)
     }
 
+    #if os(iOS)
     private func mapStatus(_ status: UNAuthorizationStatus) -> PermissionState {
         switch status {
         case .notDetermined: .notDetermined
@@ -294,8 +322,10 @@ public final class NotificationsManager {
         default: .granted
         }
     }
+    #endif
 }
 
+#if os(iOS)
 private final class NotificationCenterProxy: NSObject, UNUserNotificationCenterDelegate, @unchecked Sendable {
     var onPayload: ((String) -> Void)?
 
@@ -316,3 +346,4 @@ private final class NotificationCenterProxy: NSObject, UNUserNotificationCenterD
         }
     }
 }
+#endif

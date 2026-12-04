@@ -136,8 +136,10 @@ public enum PolarFont {
     }
 
     /// The system bars and controls SwiftUI draws with UIKit: navigation titles, tab labels, segmented controls.
+    /// Gated to iOS so tvOS keeps its native 10-foot UI typography scale.
     @MainActor
     static func applyUIKitAppearance() {
+        #if os(iOS)
         let nav = UINavigationBar.appearance()
         nav.titleTextAttributes = [.font: uiFont(size: 17, weight: .semibold, relativeTo: .headline, maximumPointSize: 22)]
         nav.largeTitleTextAttributes = [.font: uiFont(size: 34, weight: .bold, relativeTo: .largeTitle, maximumPointSize: 44)]
@@ -153,6 +155,7 @@ public enum PolarFont {
         let barButtonFont = uiFont(size: 17, weight: .regular, relativeTo: .body, maximumPointSize: 22)
         UIBarButtonItem.appearance().setTitleTextAttributes([.font: barButtonFont], for: .normal)
         UIBarButtonItem.appearance().setTitleTextAttributes([.font: barButtonFont], for: .highlighted)
+        #endif
     }
 }
 

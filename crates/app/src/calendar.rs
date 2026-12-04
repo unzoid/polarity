@@ -7,6 +7,7 @@ use futures::stream::{self, StreamExt};
 use polar_addon::Meta;
 
 use crate::core::AppCore;
+use crate::locks::Locked;
 
 pub const PAST_DAYS: u64 = 7;
 pub const FUTURE_DAYS: u64 = 90;
@@ -85,23 +86,30 @@ impl AppCore {
     /// Collects upcoming & recently aired episodes for series in Continue Watching, Library, and
     /// Watch History (matching `src/lib/catalog/calendar.ts`).
     pub async fn calendar_episodes(&self, include_all: bool) -> Vec<CalendarEpisode> {
-        let mut seen = HashSet::new();
-        let mut ids = Vec::new();
-        let mut push_series = |id: String, ty: &str| {
-            if ty == "series" && ids.len() < MAX_CALENDAR_SHOWS && seen.insert(id.clone()) {
-                ids.push(id);
+        let ids = {
+            let store = self.store.locked();
+            let Some(space) = store.data.space() else {
+                return Vec::new();
+            };
+            let watched_frac = store.data.settings.watched_fraction();
+            let mut seen = HashSet::new();
+            let mut ids = Vec::new();
+            let mut push_series = |id: &str, ty: &str| {
+                if ty == "series" && ids.len() < MAX_CALENDAR_SHOWS && seen.insert(id.to_owned()) {
+                    ids.push(id.to_owned());
+                }
+            };
+            for p in space.continue_watching(watched_frac) {
+                push_series(&p.meta_id, &p.ty);
             }
+            for l in space.library.values() {
+                push_series(&l.id, &l.ty);
+            }
+            for p in space.watch_history(watched_frac) {
+                push_series(&p.meta_id, &p.ty);
+            }
+            ids
         };
-
-        for p in self.continue_watching() {
-            push_series(p.meta_id, &p.ty);
-        }
-        for l in self.library() {
-            push_series(l.id, &l.ty);
-        }
-        for p in self.watch_history() {
-            push_series(p.meta_id, &p.ty);
-        }
 
         if ids.is_empty() {
             return Vec::new();

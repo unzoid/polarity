@@ -145,7 +145,7 @@ pub struct CatalogExtra {
 }
 
 /// A catalog row item.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct MetaPreview {
     pub id: String,
@@ -177,7 +177,7 @@ pub struct MetaPreview {
 }
 
 /// Full detail for one title, including its episodes.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Meta {
     #[serde(flatten)]
@@ -297,7 +297,7 @@ pub struct MetaDetails {
 
 /// One episode. `id` follows the Stremio convention `tt…:season:episode`,
 /// which is what stream addons key on.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Video {
     pub id: String,
@@ -387,67 +387,52 @@ pub struct SubtitlesResponse {
 mod tests {
     use super::*;
 
-    fn catalogs(json: &str) -> Vec<ManifestCatalog> {
-        let manifest: Manifest =
-            serde_json::from_str(&format!(r#"{{"id":"a","version":"1","name":"A","catalogs":{json}}}"#)).unwrap();
-        manifest.catalogs
+    fn catalog(json: &str) -> ManifestCatalog {
+        let m: Manifest =
+            serde_json::from_str(&format!(r#"{{"id":"a","version":"1","name":"A","catalogs":[{json}]}}"#)).unwrap();
+        m.catalogs.into_iter().next().unwrap()
     }
 
     #[test]
-    fn catalog_extras_keep_options_and_required() {
-        let [c] = &catalogs(
-            r#"[{"type":"movie","id":"picks","name":"Picks","extra":[
-                {"name":"genre","options":["Drama","Comedy"],"isRequired":true},{"name":"skip"}]}]"#,
-        )[..] else {
-            panic!("one catalog")
-        };
+    fn catalog_extras_and_legacy_lists_normalise() {
+        let c = catalog(
+            r#"{"type":"movie","id":"picks","name":"Picks","extra":[{"name":"genre","options":["Drama","Comedy"],"isRequired":true},{"name":"skip"}]}"#,
+        );
         let genre = c.extra("genre").unwrap();
         assert!(genre.is_required);
         assert_eq!(genre.options.as_deref(), Some(&["Drama".to_string(), "Comedy".to_string()][..]));
-        assert!(!c.extra("skip").unwrap().is_required);
-        assert!(c.extra("search").is_none());
-    }
+        assert!(!c.extra("skip").unwrap().is_required && c.extra("search").is_none());
 
-    #[test]
-    fn older_extra_lists_become_extras() {
-        let [c] =
-            &catalogs(r#"[{"type":"series","id":"s","extraSupported":["search","skip"],"extraRequired":["search"]}]"#)
-                [..]
-        else {
-            panic!("one catalog")
-        };
-        let names: Vec<_> = c.extra.iter().map(|e| (e.name.as_str(), e.is_required)).collect();
+        let legacy =
+            catalog(r#"{"type":"series","id":"s","extraSupported":["search","skip"],"extraRequired":["search"]}"#);
+        let names: Vec<_> = legacy.extra.iter().map(|e| (e.name.as_str(), e.is_required)).collect();
         assert_eq!(names, [("search", true), ("skip", false)]);
-        assert!(c.name.is_none());
-    }
+        assert!(legacy.name.is_none());
 
-    #[test]
-    fn extra_wins_over_the_older_lists() {
-        let [c] = &catalogs(r#"[{"type":"movie","id":"m","extra":[{"name":"skip"}],"extraRequired":["search"]}]"#)[..]
-        else {
-            panic!("one catalog")
-        };
-        assert_eq!(c.extra.len(), 1);
-        assert_eq!(c.extra[0].name, "skip");
+        let both = catalog(r#"{"type":"movie","id":"m","extra":[{"name":"skip"}],"extraRequired":["search"]}"#);
+        assert_eq!(both.extra.len(), 1);
+        assert_eq!(both.extra[0].name, "skip");
+
+        let ser = catalog(r#"{"type":"movie","id":"m","extraSupported":["skip"]}"#);
+        assert_eq!(
+            serde_json::to_value(&ser).unwrap(),
+            serde_json::json!({"type":"movie","id":"m","name":null,"extra":[{"name":"skip"}]})
+        );
     }
 
     #[test]
     fn a_request_takes_only_declared_extras_and_every_required_one() {
-        let c =
-            &catalogs(r#"[{"type":"movie","id":"m","extra":[{"name":"genre","isRequired":true},{"name":"skip"}]}]"#)[0];
+        let c = catalog(r#"{"type":"movie","id":"m","extra":[{"name":"genre","isRequired":true},{"name":"skip"}]}"#);
         let args =
             |pairs: &[(&str, &str)]| pairs.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect::<Vec<_>>();
-        assert!(c.accepts(&args(&[("genre", "Drama")])));
-        assert!(c.accepts(&args(&[("genre", "Drama"), ("skip", "100")])));
-        assert!(!c.accepts(&args(&[])), "genre is required");
-        assert!(!c.accepts(&args(&[("genre", "Drama"), ("search", "x")])), "search isn't declared");
-        assert!(!c.accepts(&args(&[("genre", "Drama"), ("genre", "Comedy")])), "each name once");
-    }
-
-    #[test]
-    fn a_catalog_serialises_as_extra_only() {
-        let c = &catalogs(r#"[{"type":"movie","id":"m","extraSupported":["skip"]}]"#)[0];
-        let out = serde_json::to_value(c).unwrap();
-        assert_eq!(out, serde_json::json!({"type":"movie","id":"m","name":null,"extra":[{"name":"skip"}]}));
+        for (pairs, ok, msg) in [
+            (&[("genre", "Drama")][..], true, "required given"),
+            (&[("genre", "Drama"), ("skip", "100")], true, "required + optional"),
+            (&[], false, "genre is required"),
+            (&[("genre", "Drama"), ("search", "x")], false, "search isn't declared"),
+            (&[("genre", "Drama"), ("genre", "Comedy")], false, "each name once"),
+        ] {
+            assert_eq!(c.accepts(&args(pairs)), ok, "{msg}");
+        }
     }
 }

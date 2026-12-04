@@ -1,8 +1,3 @@
-/* --- A title's right-click menu (components/CardMenu.tsx), drawn as a Mac's context menu is: one sheet of frosted
-   material (what's behind shows through, blurred and a little more saturated), a hairline edge and a soft shadow; the
-   title it's about at the top, small; the choices in groups parted by hairlines, not in boxes of their own; compact
-   rows in regular weight, one outline glyph each; the row under the pointer filled in the accent, white on it, and
-   red for what takes something away. It's as wide as its longest choice, and it grows quickly out of the pointer. */
 .menu.fam-menu {
   --fam-m-panel: rgb(40 40 43 / 0.72);
   --fam-m-solid: #28282b;
@@ -16,28 +11,16 @@
   --fam-m-danger: #ff453a;
   --menu-r: 14px;
   --menu-pad: 5px;
-  display: flex;
-  flex-direction: column;
-  width: max-content;
-  min-width: 228px;
-  max-width: min(320px, calc(100vw - 24px));
+  display: flex; flex-direction: column;
+  width: max-content; min-width: 228px; max-width: min(320px, calc(100vw - 24px));
   padding: var(--menu-pad);
-  border-radius: var(--menu-r);
-  corner-shape: superellipse(1.5);
+  border-radius: var(--menu-r); corner-shape: superellipse(1.5);
   background: var(--fam-m-panel);
-  -webkit-backdrop-filter: blur(36px) saturate(1.8);
-  backdrop-filter: blur(36px) saturate(1.8);
-  box-shadow:
-    inset 0 0 0 0.5px var(--fam-m-rim),
-    0 0 0 0.5px rgb(0 0 0 / 0.5),
-    0 10px 30px rgb(0 0 0 / 0.32),
-    0 2px 6px rgb(0 0 0 / 0.2);
+  -webkit-backdrop-filter: blur(16px) saturate(1.4); backdrop-filter: blur(16px) saturate(1.4);
+  box-shadow: inset 0 0 0 0.5px var(--fam-m-rim), 0 0 0 0.5px rgb(0 0 0 / 0.5), 0 10px 30px rgb(0 0 0 / 0.32), 0 2px 6px rgb(0 0 0 / 0.2);
   color: var(--fam-m-text);
-  font-family: var(--font);
-  letter-spacing: -0.006em;
-  transition:
-    opacity 120ms var(--ease-out),
-    transform 180ms var(--ease-out);
+  font-family: var(--font); letter-spacing: -0.006em;
+  transition: opacity 110ms var(--ease-out), transform 140ms var(--ease-out);
 }
 :root[data-scheme="light"] .menu.fam-menu {
   --fam-m-panel: rgb(246 246 248 / 0.8);
@@ -48,77 +31,40 @@
   --fam-m-text-2: rgb(60 60 67 / 0.6);
   --fam-m-icon: rgb(60 60 67 / 0.75);
   --fam-m-danger: #e5322b;
-  box-shadow:
-    inset 0 0 0 0.5px var(--fam-m-rim),
-    0 0 0 0.5px rgb(0 0 0 / 0.12),
-    0 10px 30px rgb(0 0 0 / 0.14),
-    0 2px 6px rgb(0 0 0 / 0.06);
+  box-shadow: inset 0 0 0 0.5px var(--fam-m-rim), 0 0 0 0.5px rgb(0 0 0 / 0.12), 0 10px 30px rgb(0 0 0 / 0.14), 0 2px 6px rgb(0 0 0 / 0.06);
 }
-/* Where the frosting can't be drawn, the sheet is solid rather than see-through. */
 @supports not ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
-  .menu.fam-menu {
-    background: var(--fam-m-solid);
-  }
+  .menu.fam-menu { background: var(--fam-m-solid); }
 }
-/* Out of the pointer: from a little smaller, quickly; going, a quick fade. No blur: it would fight the frosting. */
-.menu.fam-menu[data-starting-style] {
-  opacity: 0;
-  transform: scale(0.94);
-}
-.menu.fam-menu[data-ending-style] {
-  opacity: 0;
-  transform: none;
-  transition-duration: 100ms;
-}
-
-/* What the menu is about: the poster small, the name, the year (or the episode), then a hairline. */
+.menu.fam-menu[data-starting-style] { opacity: 0; transform: scale(0.94); }
+.menu.fam-menu[data-ending-style] { opacity: 0; transform: none; transition-duration: 80ms; }
 .fam-menu-head {
-  display: flex;
-  align-items: center;
-  gap: 10px;
+  display: flex; align-items: center; gap: 10px;
   padding: 5px 9px 9px;
 }
 .fam-menu-art {
   flex: none;
-  width: 26px;
-  height: 39px;
+  width: 26px; height: 39px;
   overflow: hidden;
   border-radius: 4px;
   background: var(--fam-m-rule);
   box-shadow: 0 0 0 0.5px rgb(255 255 255 / 0.1);
-}
-.fam-menu-art img {
-  display: block;
-  width: 100%;
-  height: 100%;
-  object-fit: cover;
+  & img {
+    display: block;
+    width: 100%; height: 100%;
+    object-fit: cover;
+  }
 }
 .fam-menu-name {
-  display: grid;
-  gap: 1px;
+  display: grid; gap: 1px;
   min-width: 0;
+  & :is(strong, span) { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  & strong {
+    font-size: 13.5px; font-weight: 600; line-height: 18px; letter-spacing: -0.012em;
+  }
+  & span { font-size: 12px; line-height: 16px; color: var(--fam-m-text-2); }
 }
-.fam-menu-name :is(strong, span) {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-.fam-menu-name strong {
-  font-size: 13.5px;
-  font-weight: 600;
-  line-height: 18px;
-  letter-spacing: -0.012em;
-}
-.fam-menu-name span {
-  font-size: 12px;
-  line-height: 16px;
-  color: var(--fam-m-text-2);
-}
-
-/* Groups: parted by an inset hairline, nothing round them. */
-.fam-menu-group {
-  display: grid;
-}
+.fam-menu-group { display: grid; }
 :is(.fam-menu-head, .fam-menu-group) + .fam-menu-group::before {
   content: "";
   display: block;
@@ -126,89 +72,46 @@
   margin: 5px 9px;
   background: var(--fam-m-rule);
 }
-
-/* Rows: concentric with the sheet (its 14 less its 5px inset), regular weight, the glyph secondary. */
 .menu.fam-menu .menu-item {
   gap: 9px;
   height: 28px;
   padding: 0 10px 0 9px;
-  border-radius: calc(var(--menu-r) - var(--menu-pad));
-  corner-shape: superellipse(1.5);
-  font-size: 13.5px;
-  font-weight: 450;
-  line-height: 18px;
-  letter-spacing: -0.006em;
+  border-radius: calc(var(--menu-r) - var(--menu-pad)); corner-shape: superellipse(1.5);
+  font-size: 13.5px; font-weight: 450; line-height: 18px; letter-spacing: -0.006em;
   color: var(--fam-m-text);
   white-space: nowrap;
+  & > svg { width: 16px; height: 16px; color: var(--fam-m-icon); }
 }
-.menu.fam-menu .menu-item > svg {
-  width: 16px;
-  height: 16px;
-  color: var(--fam-m-icon);
-}
-.menu.fam-menu .menu-item[data-highlighted],
-.menu.fam-menu .menu-item[data-popup-open],
+.menu.fam-menu .menu-item[data-highlighted], .menu.fam-menu .menu-item[data-popup-open],
 :root[data-input="keyboard"] .menu.fam-menu .menu-item[data-highlighted] {
-  background: var(--fam-m-hi);
-  color: var(--fam-m-hi-text);
+  background: var(--fam-m-hi); color: var(--fam-m-hi-text);
 }
-.menu.fam-menu .menu-item[data-highlighted] > svg,
-.menu.fam-menu .menu-item[data-popup-open] > svg {
-  color: var(--fam-m-hi-text);
+.menu.fam-menu .menu-item[data-highlighted] > svg, .menu.fam-menu .menu-item[data-popup-open] > svg { color: var(--fam-m-hi-text); }
+.menu.fam-menu {
+  & .menu-item[data-disabled] { opacity: 0.35; background: none; color: var(--fam-m-text); }
+  & .menu-item > .menu-chevron {
+    width: 11px; height: 11px;
+    margin-left: 16px;
+    color: var(--fam-m-text-2);
+  }
+  & .menu-item:is([data-highlighted], [data-popup-open]) > .menu-chevron { color: var(--fam-m-hi-text); }
+  & .menu-item:has(.fam-menu-danger), & .menu-item:has(.fam-menu-danger) > svg { color: var(--fam-m-danger); }
+  & .menu-item:has(.fam-menu-danger)[data-highlighted] { background: var(--fam-m-danger); }
+  & .menu-item:has(.fam-menu-danger)[data-highlighted], & .menu-item:has(.fam-menu-danger)[data-highlighted] > svg { color: #fff; }
+  &.fam-menu-sub { min-width: 212px; }
 }
-.menu.fam-menu .menu-item[data-disabled] {
-  opacity: 0.35;
-  background: none;
-  color: var(--fam-m-text);
-}
-.menu.fam-menu .menu-item > .menu-chevron {
-  width: 11px;
-  height: 11px;
-  margin-left: 16px;
-  color: var(--fam-m-text-2);
-}
-.menu.fam-menu .menu-item:is([data-highlighted], [data-popup-open]) > .menu-chevron {
-  color: var(--fam-m-hi-text);
-}
-/* What takes something away: red, its glyph too; under the pointer, white on red. */
-.menu.fam-menu .menu-item:has(.fam-menu-danger),
-.menu.fam-menu .menu-item:has(.fam-menu-danger) > svg {
-  color: var(--fam-m-danger);
-}
-.menu.fam-menu .menu-item:has(.fam-menu-danger)[data-highlighted] {
-  background: var(--fam-m-danger);
-}
-.menu.fam-menu .menu-item:has(.fam-menu-danger)[data-highlighted],
-.menu.fam-menu .menu-item:has(.fam-menu-danger)[data-highlighted] > svg {
-  color: #fff;
-}
-
-/* The playlists submenu: the same sheet. */
-.menu.fam-menu.fam-menu-sub {
-  min-width: 212px;
-}
-.menu.fam-menu .menu-check {
-  color: var(--fam-m-hi);
-}
-.menu.fam-menu .menu-item[data-highlighted] .menu-check {
-  color: var(--fam-m-hi-text);
-}
-.menu.fam-menu .menu-meta {
-  background: none;
-  box-shadow: none;
-  font-size: 12px;
-  color: var(--fam-m-text-2);
-}
-.menu.fam-menu .menu-item[data-highlighted] .menu-meta {
-  color: var(--fam-m-hi-text);
-}
-.menu.fam-menu .menu-sep {
-  height: 1px;
-  margin: 5px 9px;
-  background: var(--fam-m-rule);
+.menu.fam-menu {
+  & .menu-check { color: var(--fam-m-hi); }
+  & .menu-item[data-highlighted] .menu-check { color: var(--fam-m-hi-text); }
+  & .menu-meta {
+    background: none;
+    box-shadow: none;
+    font-size: 12px;
+    color: var(--fam-m-text-2);
+  }
+  & .menu-item[data-highlighted] .menu-meta { color: var(--fam-m-hi-text); }
+  & .menu-sep { height: 1px; margin: 5px 9px; background: var(--fam-m-rule); }
 }
 @media (prefers-reduced-motion: reduce) {
-  :root:not([data-reduce-motion="off"]) .menu.fam-menu[data-starting-style] {
-    transform: none;
-  }
+  :root:not([data-reduce-motion="off"]) .menu.fam-menu[data-starting-style] { transform: none; }
 }

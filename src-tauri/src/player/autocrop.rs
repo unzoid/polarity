@@ -24,6 +24,79 @@ use crate::AppState;
 /// Property-change ids from here up are autocrop's own observations: the
 /// reader hands them to the running [`autocrop`] task instead of the UI.
 pub(super) const CROP_OBSERVE_BASE: u64 = 1 << 32;
+/// Sentinel IDs for the primary player observations (`pause`, `seeking`) shared with
+/// autocrop by `read_loop`. `time-pos` keeps its own observation registered immediately after
+/// `vf-metadata/autocrop` so each frame's cropdetect reading arrives strictly before its tick.
+pub(super) const CROP_SHARED_PAUSE: u64 = 2;
+pub(super) const CROP_SHARED_SEEKING: u64 = 3;
+
+/// Cached event-driven geometry state updated via `observe_property` (eliminates 16 req/s polling).
+#[derive(Default)]
+struct GeomState {
+    size: Option<(i64, i64)>,
+    display: Option<(i64, i64)>,
+    window: Option<(i64, i64)>,
+    fill: bool,
+    filter: Option<&'static str>,
+    levels: Option<Levels>,
+    frame: f64,
+}
+
+impl GeomState {
+    fn update_params(&mut self, params: &Value) {
+        let int = |k: &str| params.get(k).and_then(Value::as_i64).filter(|n| *n > 0);
+        match (int("w"), int("h"), int("dw"), int("dh")) {
+            (Some(w), Some(h), Some(dw), Some(dh)) => {
+                self.size = Some((w, h));
+                self.display = Some((dw, dh));
+                let gamma = params.get("gamma").and_then(Value::as_str);
+                self.filter = Some(cropdetect_for(gamma));
+                self.levels = Some(levels_for(gamma));
+            }
+            _ => {
+                self.size = None;
+                self.display = None;
+            }
+        }
+    }
+
+    fn update_osd(&mut self, osd: &Value) {
+        let int = |k: &str| osd.get(k).and_then(Value::as_i64).filter(|n| *n > 0);
+        self.window = int("w").zip(int("h"));
+    }
+
+    fn update_fps(&mut self, fps: &Value) {
+        let f = fps.as_f64().filter(|f| (1.0..=300.0).contains(f)).unwrap_or(24.0);
+        self.frame = 1.0 / f;
+    }
+
+    fn update_panscan(&mut self, val: &Value) {
+        self.fill = val.as_f64().is_some_and(|p| p > 0.5);
+    }
+
+    fn geometry(&self) -> Option<CropGeometry> {
+        Some(CropGeometry {
+            size: self.size?,
+            display: self.display?,
+            window: self.window?,
+            fill: self.fill,
+            filter: self.filter.unwrap_or(CROPDETECT),
+            levels: self.levels.unwrap_or_else(|| levels_for(None)),
+            frame: if self.frame > 0.0 { self.frame } else { 1.0 / 24.0 },
+        })
+    }
+}
+
+/// Ensures `Mpv::crop_active` is cleared on exit without clobbering a newer autocrop run.
+struct CropActiveGuard {
+    active: std::sync::Arc<std::sync::atomic::AtomicU64>,
+    run: u64,
+}
+impl Drop for CropActiveGuard {
+    fn drop(&mut self) {
+        let _ = self.active.compare_exchange(self.run, 0, Ordering::AcqRel, Ordering::Relaxed);
+    }
+}
 
 /// What [`autocrop`] needs to know about the video and the window.
 #[derive(Debug, Clone, Copy)]
@@ -40,33 +113,6 @@ struct CropGeometry {
     levels: Levels,
     /// How long a frame lasts, in seconds (1/24 when mpv doesn't say).
     frame: f64,
-}
-
-/// Whether the player's Fill is on: the UI sets `panscan` to 1 for Fill and 0 for Fit.
-pub(super) async fn panscan_fills(mpv: &Mpv) -> bool {
-    mpv.request(json!(["get_property", "panscan"])).await.ok().and_then(|p| p.as_f64()).is_some_and(|p| p > 0.5)
-}
-
-async fn crop_geometry(mpv: &Mpv) -> Option<CropGeometry> {
-    let (params, osd, fps, fill) = tokio::join!(
-        mpv.request(json!(["get_property", "video-params"])),
-        mpv.request(json!(["get_property", "osd-dimensions"])),
-        mpv.request(json!(["get_property", "container-fps"])),
-        panscan_fills(mpv),
-    );
-    let params = params.ok()?;
-    let osd = osd.ok()?;
-    let fps = fps.ok().and_then(|f| f.as_f64());
-    let int = |v: &Value, k: &str| v.get(k).and_then(Value::as_i64).filter(|n| *n > 0);
-    Some(CropGeometry {
-        size: (int(&params, "w")?, int(&params, "h")?),
-        display: (int(&params, "dw")?, int(&params, "dh")?),
-        window: (int(&osd, "w")?, int(&osd, "h")?),
-        fill,
-        filter: cropdetect_for(params.get("gamma").and_then(Value::as_str)),
-        levels: levels_for(params.get("gamma").and_then(Value::as_str)),
-        frame: 1.0 / fps.filter(|f| (1.0..=300.0).contains(f)).unwrap_or(24.0),
-    })
 }
 
 /// A screenshot read by our detector, for the load and frame size it was taken in.
@@ -237,25 +283,66 @@ impl Cost {
 /// it. While paused no frames come and nothing changes, except keeping the
 /// zoom right for the window.
 pub(super) async fn autocrop(app: AppHandle, run: u64) {
-    let meta_id = CROP_OBSERVE_BASE + run * 4;
+    // Register `vf-metadata/autocrop` immediately before `time-pos` so mpv delivers each frame's
+    // cropdetect reading before its tick. `pause` and `seeking` are shared from `read_loop`.
+    let meta_id = CROP_OBSERVE_BASE + run * 8;
     let frame_id = meta_id + 1;
-    let pause_id = meta_id + 2;
-    let seeking_id = meta_id + 3;
+    let params_id = meta_id + 2;
+    let osd_id = meta_id + 3;
+    let fps_id = meta_id + 4;
+    let panscan_id = meta_id + 5;
+    let obs = [
+        (meta_id, "vf-metadata/autocrop"),
+        (frame_id, "time-pos"),
+        (params_id, "video-params"),
+        (osd_id, "osd-dimensions"),
+        (fps_id, "container-fps"),
+        (panscan_id, "panscan"),
+    ];
     let (tx, mut rx) = mpsc::unbounded_channel();
-    {
+    let mut geom = GeomState::default();
+    let mut paused = false;
+    let _active_guard = {
         let state = app.state::<AppState>();
         *state.mpv.crop_events.locked() = Some((run, tx));
-        let _ = state.mpv.request(json!(["observe_property", meta_id, "vf-metadata/autocrop"])).await;
-        let _ = state.mpv.request(json!(["observe_property", frame_id, "time-pos"])).await;
-        let _ = state.mpv.request(json!(["observe_property", pause_id, "pause"])).await;
-        let _ = state.mpv.request(json!(["observe_property", seeking_id, "seeking"])).await;
-    }
+        state.mpv.crop_active.store(run, Ordering::Release);
+        let guard = CropActiveGuard { active: state.mpv.crop_active.clone(), run };
+        let observe_cmds: Vec<Value> = obs.iter().map(|(id, prop)| json!(["observe_property", id, prop])).collect();
+        let _ = state.mpv.request_batch(&observe_cmds).await;
+        // Seed current geometry & pause state once in a single batched read.
+        if let Ok(vals) = state
+            .mpv
+            .request_batch(&[
+                json!(["get_property", "video-params"]),
+                json!(["get_property", "osd-dimensions"]),
+                json!(["get_property", "container-fps"]),
+                json!(["get_property", "panscan"]),
+                json!(["get_property", "pause"]),
+            ])
+            .await
+        {
+            if let Some(Ok(v)) = vals.first() {
+                geom.update_params(v);
+            }
+            if let Some(Ok(v)) = vals.get(1) {
+                geom.update_osd(v);
+            }
+            if let Some(Ok(v)) = vals.get(2) {
+                geom.update_fps(v);
+            }
+            if let Some(Ok(v)) = vals.get(3) {
+                geom.update_panscan(v);
+            }
+            if let Some(Ok(v)) = vals.get(4) {
+                paused = v.as_bool().unwrap_or(false);
+            }
+        }
+        guard
+    };
     let mut frames = Frames::new(app.state::<AppState>().mpv.tuned.locked().sampling());
     let mut reading: Option<Rect> = None;
-    let mut paused = false;
     // Which jumps may hold playback: those mpv sought to (#424).
     let mut jumps = Jumps::default();
-    let mut geometry: Option<(CropGeometry, Instant)> = None;
     let mut zoom = CropZoom::default();
     // Fit and Fill switch at once (panscan does): the zoom follows at once too.
     let mut filled: Option<bool> = None;
@@ -284,14 +371,14 @@ pub(super) async fn autocrop(app: AppHandle, run: u64) {
                         };
                         if next_on != auto_deband_active {
                             auto_deband_active = next_on;
-                            let _ = mpv.request(json!(["set_property", "deband", if next_on { "yes" } else { "no" }])).await;
+                            let _ = mpv.set_prop("deband", if next_on { "yes" } else { "no" }).await;
                         }
                     }
                 }
-                let Some((g, _)) = geometry.filter(|(g, _)| shot.load == load && g.size == shot.size) else {
+                let Some(g) = geom.geometry().filter(|g| shot.load == load && g.size == shot.size) else {
                     if frames.give_up() {
                         paused = false;
-                        let _ = mpv.request(json!(["set_property", "pause", false])).await;
+                        let _ = mpv.set_prop("pause", false).await;
                     }
                     continue;
                 };
@@ -307,7 +394,7 @@ pub(super) async fn autocrop(app: AppHandle, run: u64) {
                 }
                 if play_on {
                     paused = false;
-                    let _ = mpv.request(json!(["set_property", "pause", false])).await;
+                    let _ = mpv.set_prop("pause", false).await;
                 }
                 continue;
             }
@@ -323,22 +410,43 @@ pub(super) async fn autocrop(app: AppHandle, run: u64) {
             frames.sampler = Sampler::new(tune.sampling());
             (filter, reading) = (CROPDETECT, None);
         }
-        // mpv was shut down (idle, or it exited): the next start turns autocrop on afresh.
-        if mpv.conn.lock().await.is_none() {
+        // Lock-free connection check (eliminates 60 Hz `conn.lock()` contention).
+        if !mpv.connected.load(Ordering::Acquire) {
             break;
         }
+        let mut geom_changed = false;
         let frame = match event {
             Ok(None) => break, // a newer run took over
             Ok(Some((id, data))) if id == meta_id => {
                 reading = cropdetect_reading(&data);
                 continue;
             }
-            Ok(Some((id, data))) if id == pause_id => {
+            Ok(Some((id, data))) if id == params_id => {
+                geom.update_params(&data);
+                geom_changed = true;
+                None
+            }
+            Ok(Some((id, data))) if id == osd_id => {
+                geom.update_osd(&data);
+                geom_changed = true;
+                None
+            }
+            Ok(Some((id, data))) if id == fps_id => {
+                geom.update_fps(&data);
+                continue;
+            }
+            Ok(Some((id, data))) if id == panscan_id => {
+                geom.update_panscan(&data);
+                geom_changed = true;
+                None
+            }
+            Ok(Some((id, data))) if id == CROP_SHARED_PAUSE => {
                 paused = data.as_bool().unwrap_or(false);
                 continue;
             }
-            Ok(Some((id, data))) if id == seeking_id => {
+            Ok(Some((id, data))) if id == CROP_SHARED_SEEKING => {
                 jumps.seeking(data.as_bool() == Some(true));
+                mpv.ahead_notify.notify_one();
                 continue;
             }
             Ok(Some((id, data))) if id == frame_id => data.as_f64(),
@@ -346,15 +454,10 @@ pub(super) async fn autocrop(app: AppHandle, run: u64) {
             Err(_) => None, // nothing for 500 ms: paused
         };
         let load = mpv.loads.load(Ordering::SeqCst);
-        // The window changes size (fullscreen) and the video rarely does:
-        // re-read them 4 times a second, and on every idle tick.
         if let Some(t) = frame {
             mpv.playhead.store(t.to_bits(), Ordering::SeqCst);
         }
-        if frame.is_none() || geometry.is_none_or(|(_, at)| at.elapsed() >= Duration::from_millis(250)) {
-            geometry = crop_geometry(mpv).await.map(|g| (g, Instant::now()));
-        }
-        let Some((g, _)) = geometry else {
+        let Some(g) = geom.geometry() else {
             continue; // between files: nothing to measure
         };
         // HDR and SDR need different thresholds: swap the filter when the video's changes.
@@ -362,8 +465,9 @@ pub(super) async fn autocrop(app: AppHandle, run: u64) {
             if !mpv.tuned.locked().cropdetect() {
                 continue;
             }
-            mpv.request(json!(["vf", "remove", "@autocrop"])).await.ok();
-            if mpv.request(json!(["vf", "add", g.filter])).await.is_ok() {
+            let results =
+                mpv.request_batch(&[json!(["vf", "remove", "@autocrop"]), json!(["vf", "add", g.filter])]).await;
+            if results.ok().and_then(|r| r.get(1).cloned()).is_some_and(|r| r.is_ok()) {
                 filter = g.filter;
                 reading = None;
             }
@@ -390,7 +494,8 @@ pub(super) async fn autocrop(app: AppHandle, run: u64) {
         }
         // The lookahead starts with the load (from its opening bars), or
         // later when its setting turns on mid-video (from the bars shown
-        // then), and stops when it turns off.
+        // then), and stops when it turns off. Skip torrents so random remote
+        // seeks never starve sequential piece buffering.
         if !tune.lookahead {
             if reading_ahead.take().is_some() {
                 stop_ahead(mpv);
@@ -398,7 +503,7 @@ pub(super) async fn autocrop(app: AppHandle, run: u64) {
         } else if reading_ahead != Some(load) {
             reading_ahead = Some(load);
             let bars = frames.tracker.bars(load);
-            let source = mpv.source.locked().clone().filter(|s| s.load == load);
+            let source = mpv.source.locked().clone().filter(|s| s.load == load && !s.torrent);
             if let Some(s) = source {
                 tauri::async_runtime::spawn(ahead(app.clone(), run, load, s.url, s.fields, bars));
             }
@@ -406,14 +511,14 @@ pub(super) async fn autocrop(app: AppHandle, run: u64) {
         // A screenshot held playback for too long: play on without it.
         if frames.holding() && in_flight.is_none_or(|t| t.elapsed() >= SHOT_GIVE_UP) && frames.give_up() {
             paused = false;
-            let _ = mpv.request(json!(["set_property", "pause", false])).await;
+            let _ = mpv.set_prop("pause", false).await;
         }
         if let Some(t) = frame {
             let live = reading.filter(|_| tune.cropdetect());
             let (may_hold, before) = jumps.frame(t);
             let ask = {
                 let mut ahead = mpv.ahead.locked();
-                frames.frame(
+                let ask = frames.frame(
                     load,
                     (g.size, g.display),
                     t,
@@ -422,7 +527,11 @@ pub(super) async fn autocrop(app: AppHandle, run: u64) {
                     live,
                     ahead.as_mut(),
                     tune.lookahead && may_hold,
-                )
+                );
+                if paused || may_hold {
+                    mpv.ahead_notify.notify_one();
+                }
+                ask
             };
             if let Some(why) = frames.tracker.changed() {
                 let (v, h) = frames.tracker.bars(load);
@@ -442,7 +551,7 @@ pub(super) async fn autocrop(app: AppHandle, run: u64) {
                         format!("autocrop: held playback at {t:.3} s (from {from}) until a screenshot is read"),
                     );
                     mpv.held.store(true, Ordering::SeqCst);
-                    let _ = mpv.request(json!(["set_property", "pause", true])).await;
+                    let _ = mpv.set_prop("pause", true).await;
                     Some(n)
                 }
             };
@@ -457,10 +566,14 @@ pub(super) async fn autocrop(app: AppHandle, run: u64) {
         }
         let switched = filled.is_some_and(|f| f != g.fill);
         filled = Some(g.fill);
-        if switched {
-            zoom.unsent();
+        if switched || geom_changed {
+            if switched {
+                zoom.unsent();
+            }
+            send_zoom(mpv, &frames, &mut zoom, load, g).await;
+        } else if frame.is_some() {
+            send_zoom(mpv, &frames, &mut zoom, load, g).await;
         }
-        send_zoom(mpv, &frames, &mut zoom, load, g).await;
     }
     let state = app.state::<AppState>();
     {
@@ -469,17 +582,17 @@ pub(super) async fn autocrop(app: AppHandle, run: u64) {
             *slot = None;
         }
     }
-    let _ = state.mpv.request(json!(["unobserve_property", meta_id])).await;
-    let _ = state.mpv.request(json!(["unobserve_property", frame_id])).await;
-    let _ = state.mpv.request(json!(["unobserve_property", pause_id])).await;
-    let _ = state.mpv.request(json!(["unobserve_property", seeking_id])).await;
+    let unobserve_cmds: Vec<Value> = obs.iter().map(|(id, _)| json!(["unobserve_property", id])).collect();
+    let _ = state.mpv.request_batch(&unobserve_cmds).await;
 }
 
 /// Send the zoom for the tracker's bars, if it differs from what mpv has.
 async fn send_zoom(mpv: &Mpv, frames: &Frames, zoom: &mut CropZoom, load: u64, g: CropGeometry) {
     let target = zoom_for(frames.tracker.bars(load), g.size, g.display, g.window, g.fill);
     if let Some(z) = zoom.next(load, g.window, target, frames.tracker.changed().is_some()) {
-        if mpv.request(json!(["set_property", "video-zoom", z])).await.is_err() {
+        if mpv.set_prop("video-zoom", z).await.is_ok() {
+            mpv.zoom_nonzero.store(z != 0.0, Ordering::Relaxed);
+        } else {
             zoom.unsent();
         }
     }

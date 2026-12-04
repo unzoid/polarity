@@ -661,7 +661,11 @@ public final class AppModel {
 
     public func startTvSignIn() async throws -> TvCodeRequest {
         guard let client else { throw CoreError.Unsupported(message: "Core is unavailable.") }
+        #if os(tvOS)
+        let label = "Apple TV"
+        #else
         let label = UIDevice.current.userInterfaceIdiom == .pad ? "iPad" : "iPhone"
+        #endif
         return try await client.accountTvStart(deviceLabel: label)
     }
 
@@ -1106,11 +1110,21 @@ public final class AppModel {
 
     public func currentDeviceCapabilities() -> DeviceCapabilities {
         let idiom = UIDevice.current.userInterfaceIdiom
-        let form: DeviceFormFactor = idiom == .pad ? .tablet : .phone
+        let form: DeviceFormFactor
+        switch idiom {
+        case .tv: form = .tv
+        case .pad: form = .tablet
+        default: form = .phone
+        }
         let activeScreen = UIApplication.shared.connectedScenes
             .compactMap { $0 as? UIWindowScene }
             .first?.screen
-        let nativeBounds = activeScreen?.nativeBounds ?? CGRect(x: 0, y: 0, width: 1179, height: 2556)
+        #if os(tvOS)
+        let fallbackBounds = CGRect(x: 0, y: 0, width: 3840, height: 2160)
+        #else
+        let fallbackBounds = CGRect(x: 0, y: 0, width: 1179, height: 2556)
+        #endif
+        let nativeBounds = activeScreen?.nativeBounds ?? fallbackBounds
         let shortSide = min(nativeBounds.width, nativeBounds.height)
         let screenHeight = UInt16(min(max(Int(shortSide.rounded()), 720), 4320))
         let hevcSupported = VTIsHardwareDecodeSupported(kCMVideoCodecType_HEVC)

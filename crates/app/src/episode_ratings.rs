@@ -6,8 +6,8 @@ use std::collections::HashMap;
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
-use serde::{Deserialize, Serialize};
-use serde_json::json;
+use serde::Serialize;
+use serde_json::{json, Value};
 
 use crate::locks::Locked;
 
@@ -39,58 +39,9 @@ pub struct EpisodeRating {
     pub votes: Option<u64>,
 }
 
-#[derive(Deserialize)]
-struct Title {
-    episodes: Option<Episodes>,
-}
-#[derive(Deserialize)]
-struct Episodes {
-    episodes: Connection,
-}
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct Connection {
-    edges: Vec<Edge>,
-    page_info: PageInfo,
-}
-#[derive(Deserialize)]
-struct Edge {
-    node: Node,
-}
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct Node {
-    series: Option<Series>,
-    ratings_summary: Option<Summary>,
-}
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct Series {
-    episode_number: Option<Number>,
-}
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct Number {
-    season_number: Option<u32>,
-    episode_number: Option<u32>,
-}
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct Summary {
-    aggregate_rating: Option<f64>,
-    vote_count: Option<u64>,
-}
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct PageInfo {
-    has_next_page: bool,
-    end_cursor: Option<String>,
-}
-
 /// Every rated episode of the show `imdb_id`, specials (season 0) left out. Cached for [`TTL`]; a failed
 /// lookup isn't cached, so the next visit asks again.
 pub async fn get(imdb_id: &str) -> Vec<EpisodeRating> {
-    /// Each show's episodes, and when they were fetched.
     type Cache = Mutex<HashMap<String, (Instant, Vec<EpisodeRating>)>>;
     static CACHE: OnceLock<Cache> = OnceLock::new();
     let cache = CACHE.get_or_init(Default::default);
@@ -105,33 +56,46 @@ pub async fn get(imdb_id: &str) -> Vec<EpisodeRating> {
         let mut vars = serde_json::Map::new();
         vars.insert("first".into(), json!(PAGE));
         vars.insert("after".into(), json!(after));
-        let Some(title) = crate::imdb::title_with::<Title>(QUERY, imdb_id, vars).await else {
-            // The first page failing is "don't know"; a later one keeps what came in.
+        let Some(title) = crate::imdb::title_with::<Value>(QUERY, imdb_id, vars).await else {
             if out.is_empty() {
                 return out;
             }
             break;
         };
-        let Some(Episodes { episodes: page }) = title.episodes else { break };
-        out.extend(page.edges.into_iter().filter_map(|e| rated(e.node)));
-        match page.page_info.end_cursor {
-            Some(cursor) if page.page_info.has_next_page => after = Some(cursor),
-            _ => break,
+        let Some(page) = title.pointer("/episodes/episodes") else { break };
+        if let Some(edges) = page.get("edges").and_then(Value::as_array) {
+            out.extend(edges.iter().filter_map(|e| rated(e.get("node")?)));
+        }
+        let has_next = page.pointer("/pageInfo/hasNextPage").and_then(Value::as_bool).unwrap_or(false);
+        match page.pointer("/pageInfo/endCursor").and_then(Value::as_str).filter(|_| has_next) {
+            Some(cursor) => after = Some(cursor.to_owned()),
+            None => break,
         }
     }
-    cache.locked().insert(imdb_id.to_owned(), (Instant::now(), out.clone()));
+    {
+        let mut guard = cache.locked();
+        if guard.len() >= 256 && !guard.contains_key(imdb_id) {
+            guard.retain(|_, (at, _)| at.elapsed() < TTL);
+            if guard.len() >= 256 {
+                if let Some(oldest) = guard.iter().min_by_key(|(_, (at, _))| *at).map(|(k, _)| k.clone()) {
+                    guard.remove(&oldest);
+                }
+            }
+        }
+        guard.insert(imdb_id.to_owned(), (Instant::now(), out.clone()));
+    }
     out
 }
 
-fn rated(node: Node) -> Option<EpisodeRating> {
-    let n = node.series?.episode_number?;
-    let summary = node.ratings_summary?;
-    let rating = summary.aggregate_rating.filter(|r| *r > 0.0 && *r <= 10.0)?;
+fn rated(node: &Value) -> Option<EpisodeRating> {
+    let ep = node.pointer("/series/episodeNumber")?;
+    let summary = node.get("ratingsSummary")?;
+    let rating = summary.get("aggregateRating")?.as_f64().filter(|&r| r > 0.0 && r <= 10.0)?;
     Some(EpisodeRating {
-        season: n.season_number.filter(|s| *s > 0)?,
-        episode: n.episode_number?,
+        season: ep.get("seasonNumber")?.as_u64().filter(|&s| s > 0)? as u32,
+        episode: ep.get("episodeNumber")?.as_u64()? as u32,
         rating,
-        votes: summary.vote_count,
+        votes: summary.get("voteCount").and_then(Value::as_u64),
     })
 }
 
@@ -139,23 +103,15 @@ fn rated(node: Node) -> Option<EpisodeRating> {
 mod tests {
     use super::*;
 
-    fn node(v: serde_json::Value) -> Node {
-        serde_json::from_value(v).unwrap()
-    }
-
     #[test]
     fn keeps_rated_numbered_episodes_only() {
-        let ep = |s: u32, e: u32, r: serde_json::Value| {
-            node(
-                json!({ "series": { "episodeNumber": { "seasonNumber": s, "episodeNumber": e } }, "ratingsSummary": { "aggregateRating": r, "voteCount": 12 } }),
-            )
-        };
+        let ep = |s: u32, e: u32, r: Value| json!({ "series": { "episodeNumber": { "seasonNumber": s, "episodeNumber": e } }, "ratingsSummary": { "aggregateRating": r, "voteCount": 12 } });
         assert_eq!(
-            rated(ep(1, 2, json!(8.6))),
+            rated(&ep(1, 2, json!(8.6))),
             Some(EpisodeRating { season: 1, episode: 2, rating: 8.6, votes: Some(12) })
         );
-        assert_eq!(rated(ep(1, 3, json!(null))), None, "unrated");
-        assert_eq!(rated(ep(0, 1, json!(7.0))), None, "a special");
-        assert_eq!(rated(node(json!({ "series": null, "ratingsSummary": { "aggregateRating": 7.0 } }))), None);
+        assert_eq!(rated(&ep(1, 3, json!(null))), None, "unrated");
+        assert_eq!(rated(&ep(0, 1, json!(7.0))), None, "a special");
+        assert_eq!(rated(&json!({ "series": null, "ratingsSummary": { "aggregateRating": 7.0 } })), None);
     }
 }

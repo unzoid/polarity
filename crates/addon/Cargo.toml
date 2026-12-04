@@ -11,9 +11,10 @@ serde_json.workspace = true
 reqwest.workspace = true
 thiserror.workspace = true
 urlencoding.workspace = true
+futures.workspace = true
 regex = "1"
-# Only the timer (retry waits). Not the workspace's tokio: see the tests in probe.rs.
-tokio = { version = "1", features = ["time"] }
+# Timer + sync primitives (retry waits, singleflight, bounded fan-out). Not the workspace's full tokio.
+tokio = { version = "1", features = ["time", "sync"] }
 
 [dev-dependencies]
 tokio = { version = "1", features = ["rt", "net", "io-util"] }

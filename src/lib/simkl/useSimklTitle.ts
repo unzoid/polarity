@@ -1,52 +1,46 @@
-import { useEffect, useState } from "react";
+import { useMemo, useSyncExternalStore } from "react";
 import type { ContentType } from "../types";
-import { simklAppVersion } from "./api";
-import { simklRefOf, type SimklKind, type SimklStatus } from "./items";
-import { simklPageUrl } from "./page";
-import { onSimklItems, simklItems } from "./pull";
-import { onSimklRatings, simklRatings } from "./ratings";
+import { SIMKL_CLIENT_ID, simklAppVersion, simklUrl } from "./api";
+import { simklKindOf, simklRefOf, type SimklKind, type SimklStatus } from "./items";
+import { useSimklLink } from "./linking";
+import { onSimklItems, onSimklRatings, simklItems, simklRatings, type SimklItem } from "./pull";
 import { rateSimkl, setSimklStatus } from "./simklSync";
-import { useSimklLink } from "./useSimklLink";
 
-export interface SimklTitle {
-  kind: SimklKind;
-  /** The list the title is on, `null` when on none. */
-  status: SimklStatus | null;
-  /** 1–10, `null` when the profile hasn't rated it. */
-  rating: number | null;
-  setStatus: (status: SimklStatus | null) => void;
-  rate: (rating: number | null) => void;
-  /** The title's page on Simkl (page.ts). */
-  pageUrl: () => Promise<string | undefined>;
+const PATH = { movies: "movies", shows: "tv", anime: "anime" } as const;
+
+export function simklPageUrl(item: { id: string; type: ContentType }, listed: SimklItem | undefined, appVersion: string, clientId = SIMKL_CLIENT_ID) {
+  const ref = simklRefOf(item.id, item.type);
+  if (!ref || ref.kind === "episode") return undefined;
+  if (listed?.simkl && Number.isSafeInteger(listed.simkl) && listed.simkl > 0) return `https://simkl.com/${PATH[listed.kind]}/${listed.simkl}`;
+  const query: Record<string, string> = "kitsu" in ref.ids ? { kitsu: String(ref.ids.kitsu), type: "anime" } : { imdb: ref.ids.imdb, type: ref.kind === "movie" ? "movie" : "show" };
+  return simklUrl("/redirect", clientId, appVersion, { to: "simkl", ...query });
 }
 
-/**
- * A title's place on the profile's Simkl lists for its page (#86): `undefined` unless the active
- * profile has a usable Simkl link and Simkl can be told about the title (a `tt…` or `kitsu:N` film
- * or show). What it shows is what the device keeps (pull.ts, ratings.ts); changes go out through
- * the queue.
- */
+export interface SimklTitle {
+  kind: SimklKind; status: SimklStatus | null; rating: number | null;
+  setStatus: (status: SimklStatus | null) => void; rate: (rating: number | null) => void; pageUrl: () => Promise<string | undefined>;
+}
+
 export function useSimklTitle(item: { id: string; type: ContentType }): SimklTitle | undefined {
   const { space, state } = useSimklLink();
-  const [, setVersion] = useState(0);
-  useEffect(() => {
-    const again = () => setVersion((v) => v + 1);
-    const offItems = onSimklItems(again);
-    const offRatings = onSimklRatings(again);
-    return () => {
-      offItems();
-      offRatings();
-    };
-  }, []);
   const ref = simklRefOf(item.id, item.type);
-  if (state !== "linked" || !ref || ref.kind === "episode") return undefined;
-  const listed = simklItems(space)[item.id];
-  return {
-    kind: ref.kind === "movie" ? "movies" : "kitsu" in ref.ids ? "anime" : "shows",
-    status: listed?.status ?? null,
-    rating: simklRatings(space)?.[item.id] ?? null,
-    setStatus: (status) => void setSimklStatus(item, status),
-    rate: (rating) => void rateSimkl(item, rating),
-    pageUrl: async () => simklPageUrl(item, listed, await simklAppVersion()),
-  };
+  const active = state === "linked" && !!ref && ref.kind !== "episode";
+  const listed = useSyncExternalStore(onSimklItems, () => (active ? simklItems(space)[item.id] : undefined));
+  const rating = useSyncExternalStore(onSimklRatings, () => (active ? (simklRatings(space)?.[item.id] ?? null) : null));
+  const kind = ref && ref.kind !== "episode" ? simklKindOf(ref) : undefined;
+  const itemId = item.id;
+  const itemType = item.type;
+
+  return useMemo(() => {
+    if (!active || !kind) return undefined;
+    const target = { id: itemId, type: itemType };
+    return {
+      kind,
+      status: listed?.status ?? null,
+      rating,
+      setStatus: (status) => void setSimklStatus(target, status),
+      rate: (r) => void rateSimkl(target, r),
+      pageUrl: async () => simklPageUrl(target, listed, await simklAppVersion()),
+    };
+  }, [active, kind, itemId, itemType, listed, rating]);
 }

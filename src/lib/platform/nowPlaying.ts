@@ -2,10 +2,10 @@ import { call, inShell } from "./bridge";
 import { os } from "./device";
 
 /**
- * iOS and Android show what mpv plays on their lock screens and media controls, and play its sound on with the
+ * Android shows what mpv plays on its lock screen and media controls, and plays its sound on with the
  * app in the background or the screen locked (#461, src-tauri/src/player/background.rs). Elsewhere nothing shows.
  */
-export const nowPlayingAvailable = inShell && (os === "ios" || os === "android");
+export const nowPlayingAvailable = inShell && os === "android";
 
 export interface NowPlayingInfo {
   title: string;

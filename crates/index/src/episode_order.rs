@@ -7,13 +7,14 @@
 //! names that the list doesn't have are left out; the app adds the ones an order leaves out
 //! (src/lib/library/episodeOrder.ts), so none becomes unreachable.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
 use std::time::Duration;
 
 use polar_addon::{numbering, Video};
 use serde::Serialize;
 
-use crate::cache::TtlCache;
+use crate::cache::{SingleFlight, TtlCache};
 use crate::{Backend, IndexError, Indexer, Result};
 
 /// One order TMDB lists for a show.
@@ -68,8 +69,10 @@ pub struct RawOrder {
 
 /// Orders listed and read, kept as long as the episode lists they map onto.
 pub(crate) struct Cache {
-    lists: TtlCache<String, Vec<EpisodeOrderInfo>>,
-    orders: TtlCache<String, EpisodeOrder>,
+    lists: TtlCache<String, Arc<Vec<EpisodeOrderInfo>>>,
+    orders: TtlCache<String, Arc<EpisodeOrder>>,
+    lists_sf: SingleFlight<String, Arc<Vec<EpisodeOrderInfo>>>,
+    orders_sf: SingleFlight<String, Arc<EpisodeOrder>>,
 }
 
 impl Cache {
@@ -77,6 +80,8 @@ impl Cache {
         Self {
             lists: TtlCache::new(Duration::from_secs(6 * 60 * 60), 512),
             orders: TtlCache::new(Duration::from_secs(6 * 60 * 60), 256),
+            lists_sf: SingleFlight::new(),
+            orders_sf: SingleFlight::new(),
         }
     }
 }
@@ -87,16 +92,34 @@ impl Indexer {
         if !imdb_id.starts_with("tt") {
             return Err(IndexError::UnsupportedId(imdb_id.into()));
         }
-        let Backend::Tmdb(t) = &self.backend else { return Ok(Vec::new()) };
-        if let Some(hit) = self.orders.lists.get(&imdb_id.to_owned()) {
-            return Ok(hit);
+        let Backend::Tmdb(t) = &self.inner.backend else { return Ok(Vec::new()) };
+        if let Some(hit) = self.inner.orders.lists.get(imdb_id) {
+            return Ok((*hit).clone());
         }
-        let list = match t.episode_groups(imdb_id).await {
-            Err(IndexError::NotFound) => Vec::new(),
-            found => found?,
-        };
-        self.orders.lists.insert(imdb_id.to_owned(), list.clone());
-        Ok(list)
+        let res = self
+            .inner
+            .orders
+            .lists_sf
+            .run(imdb_id.to_owned(), || async {
+                if let Some(hit) = self.inner.orders.lists.get(imdb_id) {
+                    return Ok(hit);
+                }
+                let list = match t.episode_groups(imdb_id).await {
+                    Err(IndexError::NotFound) => Vec::new(),
+                    found => found?,
+                };
+                let arc = Arc::new(list);
+                self.inner.orders.lists.insert(imdb_id.to_owned(), arc.clone());
+                Ok(arc)
+            })
+            .await;
+        match res {
+            Ok(arc) => Ok((*arc).clone()),
+            Err(IndexError::Upstream(_)) if self.inner.orders.lists.get_stale(imdb_id).is_some() => {
+                Ok((*self.inner.orders.lists.get_stale(imdb_id).unwrap()).clone())
+            }
+            Err(e) => Err(e),
+        }
     }
 
     /// Order `group_id` of the show `imdb_id`, its episodes as ids of the show's episode list.
@@ -104,15 +127,32 @@ impl Indexer {
         if !imdb_id.starts_with("tt") {
             return Err(IndexError::UnsupportedId(imdb_id.into()));
         }
-        let Backend::Tmdb(t) = &self.backend else { return Err(IndexError::NotFound) };
+        let Backend::Tmdb(t) = &self.inner.backend else { return Err(IndexError::NotFound) };
         let key = format!("{imdb_id}/{group_id}");
-        if let Some(hit) = self.orders.orders.get(&key) {
-            return Ok(hit);
+        if let Some(hit) = self.inner.orders.orders.get(&key) {
+            return Ok((*hit).clone());
         }
-        let (raw, meta) = futures::join!(t.episode_group(group_id), self.meta("series", imdb_id));
-        let order = map_order(raw?, &meta?.videos);
-        self.orders.orders.insert(key, order.clone());
-        Ok(order)
+        let res = self
+            .inner
+            .orders
+            .orders_sf
+            .run(key.clone(), || async {
+                if let Some(hit) = self.inner.orders.orders.get(&key) {
+                    return Ok(hit);
+                }
+                let (raw, meta) = futures::join!(t.episode_group(group_id), self.meta("series", imdb_id));
+                let order = Arc::new(map_order(raw?, &meta?.videos));
+                self.inner.orders.orders.insert(key.clone(), order.clone());
+                Ok(order)
+            })
+            .await;
+        match res {
+            Ok(arc) => Ok((*arc).clone()),
+            Err(IndexError::Upstream(_)) if self.inner.orders.orders.get_stale(&key).is_some() => {
+                Ok((*self.inner.orders.orders.get_stale(&key).unwrap()).clone())
+            }
+            Err(e) => Err(e),
+        }
     }
 }
 
@@ -120,26 +160,25 @@ impl Indexer {
 /// was renumbered by. An entry nothing matches is left out, and so is a group left empty.
 pub fn map_order(raw: RawOrder, aired: &[Video]) -> EpisodeOrder {
     // Each distinct episode once, in aired order, so episodes sharing a day pair up in order.
-    let mut distinct: Vec<&OrderEntry> = Vec::new();
+    let total_entries: usize = raw.groups.iter().map(|(_, e)| e.len()).sum();
+    let mut seen: HashSet<(u32, u32)> = HashSet::with_capacity(total_entries);
+    let mut distinct: Vec<&OrderEntry> = Vec::with_capacity(total_entries);
     for (_, entries) in &raw.groups {
         for e in entries {
-            if !distinct.iter().any(|d| (d.season, d.episode) == (e.season, e.episode)) {
+            if seen.insert((e.season, e.episode)) {
                 distinct.push(e);
             }
         }
     }
-    distinct.sort_by_key(|e| (e.season, e.episode));
+    distinct.sort_unstable_by_key(|e| (e.season, e.episode));
     let probes: Vec<Video> = distinct
         .iter()
         .map(|e| Video {
             id: format!("order:{}:{}", e.season, e.episode),
-            title: String::new(),
             season: e.season,
             episode: e.episode,
             released: e.released.clone(),
-            thumbnail: None,
-            overview: None,
-            rating: None,
+            ..Default::default()
         })
         .collect();
     let found: HashMap<(u32, u32), &str> = distinct
@@ -174,16 +213,12 @@ mod tests {
             season,
             episode,
             released: Some(released.into()),
-            thumbnail: None,
-            overview: None,
-            rating: None,
+            ..Default::default()
         }
     }
-
     fn entry(season: u32, episode: u32, released: Option<&str>) -> OrderEntry {
         OrderEntry { season, episode, released: released.map(Into::into) }
     }
-
     fn raw(groups: Vec<(&str, Vec<OrderEntry>)>) -> RawOrder {
         RawOrder {
             id: "0000000000000000000000aa".into(),
@@ -192,14 +227,13 @@ mod tests {
             groups: groups.into_iter().map(|(n, e)| (n.into(), e)).collect(),
         }
     }
-
     fn ids(order: &EpisodeOrder) -> Vec<(&str, Vec<&str>)> {
         order.groups.iter().map(|g| (g.name.as_str(), g.episodes.iter().map(String::as_str).collect())).collect()
     }
 
     #[test]
-    fn maps_entries_to_aired_ids_in_the_orders_order() {
-        let list = vec![
+    fn maps_entries_and_follows_imdb_air_date_numbering() {
+        let list = [
             aired(0, 1, "2019-12-01"),
             aired(1, 1, "2020-01-01"),
             aired(1, 2, "2020-01-08"),
@@ -208,7 +242,6 @@ mod tests {
         let order = map_order(
             raw(vec![
                 ("Disc 1", vec![entry(1, 2, Some("2020-01-08")), entry(1, 1, Some("2020-01-01"))]),
-                // A special placed between episodes, a repeat, and one the list doesn't have.
                 ("Disc 2", vec![entry(0, 1, Some("2019-12-01")), entry(1, 1, None), entry(5, 9, Some("2031-01-01"))]),
                 ("Disc 3", vec![entry(7, 7, Some("2032-01-01"))]),
             ]),
@@ -216,15 +249,10 @@ mod tests {
         );
         assert_eq!(
             ids(&order),
-            [("Disc 1", vec!["tt0000001:1:2", "tt0000001:1:1"]), ("Disc 2", vec!["tt0000001:0:1", "tt0000001:1:1"]),]
+            [("Disc 1", vec!["tt0000001:1:2", "tt0000001:1:1"]), ("Disc 2", vec!["tt0000001:0:1", "tt0000001:1:1"])]
         );
-        // 1x3 isn't in the order: the app lists it after the order's groups.
-    }
 
-    #[test]
-    fn follows_the_lists_imdb_numbering_by_air_date() {
-        // TMDB: two seasons of one; the list (IMDb's numbering): one season of two.
-        let list = vec![aired(1, 1, "2020-01-01"), aired(1, 2, "2020-07-02")];
+        let list = [aired(1, 1, "2020-01-01"), aired(1, 2, "2020-07-02")];
         let order = map_order(
             raw(vec![("Story", vec![entry(2, 1, Some("2020-07-01")), entry(1, 1, Some("2020-01-01"))])]),
             &list,

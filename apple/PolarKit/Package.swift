@@ -5,6 +5,7 @@ let package = Package(
     name: "PolarKit",
     platforms: [
         .iOS(.v17),
+        .tvOS(.v17),
     ],
     products: [
         .library(

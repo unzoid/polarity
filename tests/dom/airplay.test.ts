@@ -2,20 +2,13 @@ import { expect, test } from "bun:test";
 import { AirPlayCast, airPlaySupported } from "../../src/components/player/airplay";
 import type { MediaLike } from "../../src/components/player/mpvMedia";
 
-/** What the app plays (mpv's stand-in): a position, playing or paused. */
 class FakePlayer extends EventTarget {
   currentTime = 0;
   paused = true;
-  play() {
-    this.paused = false;
-    return Promise.resolve();
-  }
-  pause() {
-    this.paused = true;
-  }
+  play() { this.paused = false; return Promise.resolve(); }
+  pause() { this.paused = true; }
 }
 
-/** A <video> with WebKit's AirPlay additions, driven by the test as WebKit would. */
 function airPlayVideo() {
   const el = document.createElement("video");
   const s = { wireless: false, picker: 0, time: 0, paused: true };
@@ -32,38 +25,30 @@ function airPlayVideo() {
   return { el, s, fire, available: () => fire("webkitplaybacktargetavailabilitychanged", { availability: "available" }) };
 }
 
-test("#19: no AirPlay where the webview has none", () => {
+test("#19: AirPlay support, mpv availability & error gating, and picker", () => {
   expect(airPlaySupported()).toBe(false);
+
+  const v1 = airPlayVideo();
+  const c1 = new AirPlayCast(new FakePlayer() as unknown as MediaLike, v1.el, "https://media.example.com/film.mp4");
+  expect([v1.el.getAttribute("x-webkit-airplay"), v1.el.getAttribute("src")]).toEqual(["allow", "https://media.example.com/film.mp4"]);
+  v1.available();
+  expect(c1.current.available).toBe(false);
+  v1.fire("loadedmetadata");
+  expect(c1.current.available).toBe(true);
+  c1.pick();
+  expect(v1.s.picker).toBe(1);
+  c1.dispose();
+
+  const v2 = airPlayVideo();
+  const c2 = new AirPlayCast(new FakePlayer() as unknown as MediaLike, v2.el, "https://media.example.com/film.mkv");
+  v2.available();
+  v2.fire("error");
+  expect(c2.current.available).toBe(false);
+  c2.dispose();
 });
 
-test("#19: with mpv, the button shows once a receiver is there and the file opens in the hidden element", () => {
-  const mpv = new FakePlayer();
-  const v = airPlayVideo();
-  const cast = new AirPlayCast(mpv as unknown as MediaLike, v.el, "https://media.example.com/film.mp4");
-  expect(v.el.getAttribute("x-webkit-airplay")).toBe("allow");
-  expect(v.el.getAttribute("src")).toBe("https://media.example.com/film.mp4");
-  v.available();
-  expect(cast.current.available).toBe(false);
-  v.fire("loadedmetadata");
-  expect(cast.current.available).toBe(true);
-  cast.pick();
-  expect(v.s.picker).toBe(1);
-  cast.dispose();
-});
-
-test("#19: a format the receiver can't open never shows the button", () => {
-  const v = airPlayVideo();
-  const cast = new AirPlayCast(new FakePlayer() as unknown as MediaLike, v.el, "https://media.example.com/film.mkv");
-  v.available();
-  v.fire("error");
-  expect(cast.current.available).toBe(false);
-  cast.dispose();
-});
-
-test("#19: picking a receiver hands playback over at mpv's position, and coming back resumes mpv at the receiver's", () => {
-  const mpv = new FakePlayer();
-  mpv.currentTime = 754;
-  mpv.paused = false;
+test("#19: mpv handoff (playing & paused) and built-in element pass-through", () => {
+  const mpv = Object.assign(new FakePlayer(), { currentTime: 754, paused: false });
   const v = airPlayVideo();
   const cast = new AirPlayCast(mpv as unknown as MediaLike, v.el, "https://media.example.com/film.mp4");
   let changes = 0;
@@ -73,49 +58,32 @@ test("#19: picking a receiver hands playback over at mpv's position, and coming 
 
   v.s.wireless = true;
   v.fire("webkitcurrentplaybacktargetiswirelesschanged");
-  expect(cast.current.casting).toBe(true);
-  expect(cast.media).toBe(v.el as unknown as MediaLike);
-  expect(mpv.paused).toBe(true);
-  expect(v.s.time).toBe(754);
-  expect(v.s.paused).toBe(false);
+  expect([cast.current.casting, cast.media, mpv.paused, v.s.time, v.s.paused]).toEqual([true, v.el as unknown as MediaLike, true, 754, false]);
 
-  // Watched on the TV for a while, then this computer picked again.
   v.s.time = 1500;
   v.s.wireless = false;
   v.fire("webkitcurrentplaybacktargetiswirelesschanged");
-  expect(cast.current.casting).toBe(false);
-  expect(cast.media).toBe(null);
-  expect(mpv.currentTime).toBe(1500);
-  expect(mpv.paused).toBe(false);
-  expect(v.s.paused).toBe(true);
+  expect([cast.current.casting, cast.media, mpv.currentTime, mpv.paused, v.s.paused]).toEqual([false, null, 1500, false, true]);
   expect(changes).toBeGreaterThanOrEqual(3);
   cast.dispose();
   expect(v.el.getAttribute("src")).toBe(null);
-});
 
-test("#19: paused when sent, it stays paused on the receiver", () => {
-  const mpv = new FakePlayer();
-  mpv.currentTime = 30;
-  const v = airPlayVideo();
-  const cast = new AirPlayCast(mpv as unknown as MediaLike, v.el, "https://media.example.com/film.mp4");
-  v.s.wireless = true;
-  v.fire("webkitcurrentplaybacktargetiswirelesschanged");
-  expect(v.s.time).toBe(30);
-  expect(v.s.paused).toBe(true);
-  cast.dispose();
-});
+  const mpv2 = Object.assign(new FakePlayer(), { currentTime: 30 });
+  const v2 = airPlayVideo();
+  const c2 = new AirPlayCast(mpv2 as unknown as MediaLike, v2.el, "https://media.example.com/film.mp4");
+  v2.s.wireless = true;
+  v2.fire("webkitcurrentplaybacktargetiswirelesschanged");
+  expect([v2.s.time, v2.s.paused]).toEqual([30, true]);
+  c2.dispose();
 
-test("#19: the built-in player's own element is sent as it is, nothing handed over", () => {
-  const v = airPlayVideo();
-  v.s.time = 99;
-  const cast = new AirPlayCast(v.el as unknown as MediaLike, v.el);
-  expect(v.el.getAttribute("src")).toBe(null); // the player sets its own source
-  v.available();
-  expect(cast.current.available).toBe(true);
-  v.s.wireless = true;
-  v.fire("webkitcurrentplaybacktargetiswirelesschanged");
-  expect(cast.current.casting).toBe(true);
-  expect(cast.media).toBe(null);
-  expect(v.s.time).toBe(99);
-  cast.dispose();
+  const v3 = airPlayVideo();
+  v3.s.time = 99;
+  const c3 = new AirPlayCast(v3.el as unknown as MediaLike, v3.el);
+  expect(v3.el.getAttribute("src")).toBe(null);
+  v3.available();
+  expect(c3.current.available).toBe(true);
+  v3.s.wireless = true;
+  v3.fire("webkitcurrentplaybacktargetiswirelesschanged");
+  expect([c3.current.casting, c3.media, v3.s.time]).toEqual([true, null, 99]);
+  c3.dispose();
 });

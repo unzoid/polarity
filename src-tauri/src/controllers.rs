@@ -119,10 +119,12 @@ pub fn watch(app: AppHandle) {
                     match ev.event {
                         EventType::Connected => {
                             let c = info(&gilrs, ev.id);
-                            let mut list = state.connected.locked();
-                            let list = list.get_or_insert_with(Vec::new);
-                            list.retain(|x| x.id != c.id);
-                            list.push(c.clone());
+                            {
+                                let mut list = state.connected.locked();
+                                let list = list.get_or_insert_with(Vec::new);
+                                list.retain(|x| x.id != c.id);
+                                list.push(c.clone());
+                            }
                             let _ = app.emit("controller-connected", c);
                             watch_battery = Some(Instant::now() + BATTERY_WATCH);
                             battery_read = Instant::now();

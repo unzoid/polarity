@@ -123,16 +123,26 @@ public extension PolarClient {
         }
     }
 
-    /// Standard sandbox directories for the iOS/iPadOS Polarity app.
+    /// Standard sandbox directories for the iOS/iPadOS/tvOS Polarity app.
     static func defaultPaths(fileManager: FileManager = .default) throws -> ClientPaths {
-        let support = try fileManager.url(
-            for: .applicationSupportDirectory,
+        let caches = try fileManager.url(
+            for: .cachesDirectory,
             in: .userDomainMask,
             appropriateFor: nil,
             create: true
         )
-        let caches = try fileManager.url(
-            for: .cachesDirectory,
+        #if os(tvOS)
+        // tvOS restricts writes to Library/Application Support on physical Apple TV hardware;
+        // Library/Caches is the Apple-sanctioned writable sandbox directory (credentials stay in Keychain).
+        let dataDir = caches.appendingPathComponent("PolarityData", isDirectory: true)
+        let cacheDir = caches.appendingPathComponent("Polarity", isDirectory: true)
+        let downloadsDir = caches.appendingPathComponent("PolarityDownloads", isDirectory: true)
+        try fileManager.createDirectory(at: dataDir, withIntermediateDirectories: true)
+        try fileManager.createDirectory(at: cacheDir, withIntermediateDirectories: true)
+        try fileManager.createDirectory(at: downloadsDir, withIntermediateDirectories: true)
+        #else
+        let support = try fileManager.url(
+            for: .applicationSupportDirectory,
             in: .userDomainMask,
             appropriateFor: nil,
             create: true
@@ -141,6 +151,7 @@ public extension PolarClient {
         let cacheDir = caches.appendingPathComponent("Polarity", isDirectory: true)
         let downloadsDir = dataDir.appendingPathComponent("downloads", isDirectory: true)
         _ = excludeFromBackup(downloadsDir, fileManager: fileManager)
+        #endif
         return ClientPaths(
             dataDir: dataDir.path,
             cacheDir: cacheDir.path,

@@ -139,23 +139,9 @@ public struct PolarToastOverlay: View {
         VStack {
             if let toast = center.current {
                 toastCard(toast)
-                    .offset(y: min(0, dragY))
-                    .gesture(
-                        DragGesture(minimumDistance: 8)
-                            .onChanged { value in
-                                dragY = value.translation.height
-                            }
-                            .onEnded { value in
-                                if value.translation.height < -24 || value.predictedEndTranslation.height < -48 {
-                                    withAnimation(reduceMotion ? .easeOut(duration: 0.16) : PolarMotion.quick) {
-                                        center.dismiss()
-                                    }
-                                }
-                                withAnimation(reduceMotion ? nil : PolarMotion.quick) {
-                                    dragY = 0
-                                }
-                            }
-                    )
+                    .modifier(ToastSwipeDismissModifier(dragY: $dragY, reduceMotion: reduceMotion) {
+                        center.dismiss()
+                    })
                     .transition(
                         reduceMotion
                             ? .opacity
@@ -201,6 +187,37 @@ public struct PolarToastOverlay: View {
         .polarGlass(in: RoundedRectangle(cornerRadius: 16, style: .continuous))
         .shadow(color: Color.black.opacity(0.22), radius: 16, y: 6)
         .modifier(ToastAccessibilityModifier(toast: toast, onDismiss: { center.dismiss() }))
+    }
+}
+
+private struct ToastSwipeDismissModifier: ViewModifier {
+    @Binding var dragY: CGFloat
+    let reduceMotion: Bool
+    let onDismiss: () -> Void
+
+    func body(content: Content) -> some View {
+        #if os(tvOS)
+        content
+        #else
+        content
+            .offset(y: min(0, dragY))
+            .gesture(
+                DragGesture(minimumDistance: 8)
+                    .onChanged { value in
+                        dragY = value.translation.height
+                    }
+                    .onEnded { value in
+                        if value.translation.height < -24 || value.predictedEndTranslation.height < -48 {
+                            withAnimation(reduceMotion ? .easeOut(duration: 0.16) : PolarMotion.quick) {
+                                onDismiss()
+                            }
+                        }
+                        withAnimation(reduceMotion ? nil : PolarMotion.quick) {
+                            dragY = 0
+                        }
+                    }
+            )
+        #endif
     }
 }
 

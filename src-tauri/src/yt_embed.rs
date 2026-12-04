@@ -39,6 +39,7 @@ pub async fn origin() -> Result<String, String> {
 }
 
 async fn handle(mut stream: TcpStream, origin: &str) -> std::io::Result<()> {
+    let _ = stream.set_nodelay(true);
     let mut buf = [0u8; 4096];
     let n = match tokio::time::timeout(std::time::Duration::from_secs(5), stream.read(&mut buf)).await {
         Ok(Ok(n)) if n > 0 => n,
@@ -69,18 +70,17 @@ async fn handle(mut stream: TcpStream, origin: &str) -> std::io::Result<()> {
 }
 
 async fn write_response(stream: &mut TcpStream, status: &str, content_type: &str, body: &str) -> std::io::Result<()> {
-    let headers = format!(
+    let response = format!(
         "HTTP/1.1 {status}\r\n\
          Content-Type: {content_type}\r\n\
          Content-Length: {}\r\n\
          Cache-Control: no-store\r\n\
          Referrer-Policy: strict-origin-when-cross-origin\r\n\
          Content-Security-Policy: default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; frame-src https://www.youtube-nocookie.com https://www.youtube.com\r\n\
-         Connection: close\r\n\r\n",
+         Connection: close\r\n\r\n{body}",
         body.len()
     );
-    stream.write_all(headers.as_bytes()).await?;
-    stream.write_all(body.as_bytes()).await?;
+    stream.write_all(response.as_bytes()).await?;
     stream.shutdown().await
 }
 
@@ -93,37 +93,9 @@ fn valid_lang(lang: &str) -> bool {
 }
 
 fn parse_query(query: &str) -> HashMap<String, String> {
-    let mut map = HashMap::new();
-    for pair in query.split('&') {
-        if let Some((k, v)) = pair.split_once('=') {
-            map.insert(pct_decode(k), pct_decode(v));
-        }
-    }
-    map
-}
-
-fn pct_decode(s: &str) -> String {
-    let bytes = s.as_bytes();
-    let mut out = Vec::with_capacity(bytes.len());
-    let mut i = 0;
-    while i < bytes.len() {
-        if bytes[i] == b'%' && i + 2 < bytes.len() {
-            if let Ok(hex) = std::str::from_utf8(&bytes[i + 1..i + 3]) {
-                if let Ok(val) = u8::from_str_radix(hex, 16) {
-                    out.push(val);
-                    i += 3;
-                    continue;
-                }
-            }
-        } else if bytes[i] == b'+' {
-            out.push(b' ');
-            i += 1;
-            continue;
-        }
-        out.push(bytes[i]);
-        i += 1;
-    }
-    String::from_utf8_lossy(&out).into_owned()
+    reqwest::Url::parse(&format!("http://x/?{query}"))
+        .map(|u| u.query_pairs().into_owned().collect())
+        .unwrap_or_default()
 }
 
 fn build_html(video_id: &str, params: &HashMap<String, String>, origin: &str) -> String {
@@ -183,21 +155,21 @@ mod tests {
         assert!(base.starts_with("http://127.0.0.1:"));
         let addr = base.strip_prefix("http://").unwrap();
 
-        let mut s = TcpStream::connect(addr).await.unwrap();
-        s.write_all(b"GET /yt?v=TestVid0001&enablejsapi=1&autoplay=0 HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n")
-            .await
-            .unwrap();
-        let mut out = String::new();
-        s.read_to_string(&mut out).await.unwrap();
+        async fn get(addr: &str, req: &[u8]) -> String {
+            let mut s = TcpStream::connect(addr).await.unwrap();
+            s.write_all(req).await.unwrap();
+            let mut out = String::new();
+            s.read_to_string(&mut out).await.unwrap();
+            out
+        }
+        let out =
+            get(addr, b"GET /yt?v=TestVid0001&enablejsapi=1&autoplay=0 HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n").await;
         assert!(out.starts_with("HTTP/1.1 200 OK"));
         assert!(out.contains("Referrer-Policy: strict-origin-when-cross-origin"));
         assert!(out.contains("https://www.youtube-nocookie.com/embed/TestVid0001?"));
         assert!(out.contains(&format!("origin={base}")));
 
-        let mut bad = TcpStream::connect(addr).await.unwrap();
-        bad.write_all(b"GET /yt?v=bad<script> HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n").await.unwrap();
-        let mut out_bad = String::new();
-        bad.read_to_string(&mut out_bad).await.unwrap();
+        let out_bad = get(addr, b"GET /yt?v=bad<script> HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n").await;
         assert!(out_bad.starts_with("HTTP/1.1 400 Bad Request"));
     }
 }

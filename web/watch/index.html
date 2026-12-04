@@ -9,7 +9,28 @@
     <meta name="referrer" content="no-referrer" />
     <meta name="theme-color" content="#fbfbff" media="(prefers-color-scheme: light)" />
     <meta name="theme-color" content="#07070d" media="(prefers-color-scheme: dark)" />
-    <link rel="icon" href="/icon.png" />
+    <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
+    <link rel="apple-touch-icon" href="/icon.png" />
+    <script>
+      (function () {
+        var q = new URLSearchParams(location.search), t = q.get("type"), id = q.get("id") || "", link = null;
+        if ((t === "movie" || t === "series") && /^(tt\d{1,10}|kitsu:\d{1,9}|tmdb:[1-9]\d{0,9})$/.test(id))
+          link = "polarity://title/" + t + "/" + encodeURIComponent(id);
+        else if (t === "anime") {
+          var m = /^(anilist|mal):([1-9]\d{0,9})$/.exec(id);
+          if (m) link = "polarity://anime/" + m[1] + "/" + m[2];
+        }
+        if (!link) return;
+        var st = { link: link, left: false, startedAt: Date.now() };
+        var away = function () { st.left = st.left || document.visibilityState === "hidden"; };
+        var blur = function () { st.left = true; };
+        document.addEventListener("visibilitychange", away);
+        window.addEventListener("blur", blur);
+        st.cleanup = function () { document.removeEventListener("visibilitychange", away); window.removeEventListener("blur", blur); };
+        window.__polarityHandover = st;
+        location.href = link;
+      })();
+    </script>
   </head>
   <body>
     <div id="root"></div>

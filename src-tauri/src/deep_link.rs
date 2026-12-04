@@ -18,7 +18,7 @@
 //! Polarity (stremio_links.rs). The plugin only reads the schemes in tauri.conf.json from a launch's
 //! arguments, so Windows and Linux hand those over through [`from_args`].
 // The phone apps don't register the scheme yet: nothing arrives there.
-#![cfg_attr(any(target_os = "android", target_os = "ios"), allow(dead_code))]
+#![cfg_attr(target_os = "android", allow(dead_code))]
 
 use std::sync::Mutex;
 
@@ -57,12 +57,15 @@ pub fn init<R: tauri::Runtime>(app: &tauri::App<R>) {
     use tauri_plugin_deep_link::DeepLinkExt;
 
     let links = app.deep_link();
-    // An AppImage has no installer to register the scheme: it registers itself when it runs.
+    // An AppImage has no installer to register the scheme: it registers itself off the main thread.
     #[cfg(target_os = "linux")]
     if std::env::var_os("APPIMAGE").is_some() {
-        if let Err(e) = links.register(SCHEME) {
-            tracing::warn!("deep link: scheme not registered: {e}");
-        }
+        let reg_handle = app.handle().clone();
+        let _ = std::thread::Builder::new().name("deep-link-register".into()).spawn(move || {
+            if let Err(e) = reg_handle.deep_link().register(SCHEME) {
+                tracing::warn!("deep link: scheme not registered: {e}");
+            }
+        });
     }
     if let Ok(Some(urls)) = links.get_current() {
         arrived(app.handle(), urls.iter().map(|u| u.as_str()));

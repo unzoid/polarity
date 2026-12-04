@@ -21,7 +21,10 @@ pub const STALL_HOLDS_MAX: usize = 3;
 pub const STALL_WINDOW_MS: f64 = 120_000.0;
 pub const STALL_REWIND_MAX: f64 = 10.0;
 pub const HEARTBEAT_MS: f64 = 10_000.0;
+pub const PAUSED_HEARTBEAT_MS: f64 = 30_000.0;
+pub const RULES_HEARTBEAT_MS: f64 = 60_000.0;
 pub const PING_MS: f64 = 5_000.0;
+pub const STEADY_PING_MS: f64 = 8_000.0;
 pub const LIVE_MS: f64 = 12_000.0;
 pub const GHOST_MS: f64 = 20_000.0;
 pub const ECHO_MISSES: u32 = 3;
@@ -56,28 +59,26 @@ pub fn normalize_code(input: &str) -> String {
 
 pub fn generate_code() -> String {
     let mut buf = [0u8; CODE_LENGTH];
-    let rng = SystemRandom::new();
-    let _ = rng.fill(&mut buf);
+    let _ = SystemRandom::new().fill(&mut buf);
     buf.iter().map(|b| ALPHABET[(*b as usize) % ALPHABET.len()] as char).collect()
 }
 
 fn tag(id: Option<&str>) -> String {
-    match id {
-        Some(s) if !s.is_empty() => s.chars().take(6).collect(),
-        _ => "?".into(),
-    }
+    id.filter(|s| !s.is_empty()).map_or_else(|| "?".into(), |s| s.chars().take(6).collect())
 }
 
 fn format_time(sec: f64) -> String {
     let total = sec.max(0.0).round() as u64;
-    let h = total / 3600;
-    let m = (total % 3600) / 60;
-    let s = total % 60;
+    let (h, m, s) = (total / 3600, (total % 3600) / 60, total % 60);
     if h > 0 {
         format!("{h}:{m:02}:{s:02}")
     } else {
         format!("{m}:{s:02}")
     }
+}
+
+fn since(at: Option<f64>, now_ms: f64) -> f64 {
+    at.map_or(f64::INFINITY, |t| now_ms - t)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -143,34 +144,29 @@ pub enum MemberStatus {
 impl MemberStatus {
     pub fn as_str(&self) -> &'static str {
         match self {
-            MemberStatus::Disconnected => "Disconnected",
-            MemberStatus::Reconnecting => "Reconnecting",
-            MemberStatus::Away => "Away",
-            MemberStatus::Loading => "Loading",
-            MemberStatus::Buffering => "Buffering",
-            MemberStatus::Paused => "Paused",
-            MemberStatus::Watching => "Watching",
+            Self::Disconnected => "Disconnected",
+            Self::Reconnecting => "Reconnecting",
+            Self::Away => "Away",
+            Self::Loading => "Loading",
+            Self::Buffering => "Buffering",
+            Self::Paused => "Paused",
+            Self::Watching => "Watching",
         }
     }
 }
 
 pub fn member_status(m: &Member, playback: Option<&Playback>) -> MemberStatus {
     if m.lost {
-        return MemberStatus::Disconnected;
-    }
-    if m.reconnecting {
-        return MemberStatus::Reconnecting;
-    }
-    if m.presence.away {
-        return MemberStatus::Away;
-    }
-    if m.presence.waiting {
-        return MemberStatus::Loading;
-    }
-    if m.presence.buffering {
-        return MemberStatus::Buffering;
-    }
-    if playback.is_some_and(|p| p.timeline.paused) {
+        MemberStatus::Disconnected
+    } else if m.reconnecting {
+        MemberStatus::Reconnecting
+    } else if m.presence.away {
+        MemberStatus::Away
+    } else if m.presence.waiting {
+        MemberStatus::Loading
+    } else if m.presence.buffering {
+        MemberStatus::Buffering
+    } else if playback.is_some_and(|p| p.timeline.paused) {
         MemberStatus::Paused
     } else {
         MemberStatus::Watching
@@ -280,20 +276,14 @@ struct AnsweredEntry {
     refuse: Option<Refusal>,
 }
 
-/// Pure deterministic Watch Party room state machine.
-pub struct PartyRoom {
-    state: Option<PartyState>,
-    self_member: Option<PartyPresence>,
-    rtts: VecDeque<f64>,
+#[derive(Default)]
+struct RoomRuntime {
+    rtts: Vec<f64>,
     place_in_line: bool,
     waiting_since: HashMap<String, f64>,
     stall_since: HashMap<String, f64>,
     stall_holds: HashMap<String, Vec<f64>>,
-    pending_join: bool,
     join_timeout_at: Option<f64>,
-    note_id: u64,
-    reaction_id: u64,
-    last_reaction_at: f64,
     presence_seen: bool,
     early_relay: Option<Value>,
     listed: Vec<Member>,
@@ -305,17 +295,13 @@ pub struct PartyRoom {
     heard: HashMap<String, f64>,
     pinged: HashMap<String, u64>,
     asked: HashMap<String, f64>,
-    last_renew: f64,
+    last_renew: Option<f64>,
     unanswered: u32,
-    last_hello: f64,
+    last_hello: Option<f64>,
     join_started: f64,
-    last_answer: f64,
+    last_answer: Option<f64>,
     answered: HashMap<String, AnsweredEntry>,
-    quiet: bool,
-    exit: Option<PartyExit>,
-    exit_id: u64,
     rules_by: String,
-    last_control_note: f64,
     entry_sent: Vec<f64>,
     pending_entry_at: Option<f64>,
     unconfirmed: u32,
@@ -323,69 +309,45 @@ pub struct PartyRoom {
     refused_v: u64,
     admitted: HashSet<String>,
     known: HashMap<String, Member>,
-    next_ping_at: f64,
-    next_heartbeat_at: f64,
-    next_duty_at: f64,
-    logs: VecDeque<String>,
-    log_start_ms: f64,
+    next_ping_at: Option<f64>,
+    next_heartbeat_at: Option<f64>,
+    next_rules_heartbeat_at: Option<f64>,
+    last_rules_sent_v: u64,
+    paused_hb_sent_v: Option<u64>,
+    next_duty_at: Option<f64>,
 }
 
-impl Default for PartyRoom {
-    fn default() -> Self {
-        Self::new()
-    }
+/// Pure deterministic Watch Party room state machine.
+#[derive(Default)]
+pub struct PartyRoom {
+    state: Option<PartyState>,
+    self_member: Option<PartyPresence>,
+    pending_join: bool,
+    note_id: u64,
+    reaction_id: u64,
+    last_reaction_at: Option<f64>,
+    quiet: bool,
+    exit: Option<PartyExit>,
+    exit_id: u64,
+    last_control_note: Option<f64>,
+    state_rev: u64,
+    logs: VecDeque<String>,
+    log_start_ms: f64,
+    rt: RoomRuntime,
 }
 
 impl PartyRoom {
     pub fn new() -> Self {
-        Self {
-            state: None,
-            self_member: None,
-            rtts: VecDeque::new(),
-            place_in_line: false,
-            waiting_since: HashMap::new(),
-            stall_since: HashMap::new(),
-            stall_holds: HashMap::new(),
-            pending_join: false,
-            join_timeout_at: None,
-            note_id: 0,
-            reaction_id: 0,
-            last_reaction_at: f64::NEG_INFINITY,
-            presence_seen: false,
-            early_relay: None,
-            listed: Vec::new(),
-            missing: HashMap::new(),
-            stale_since: None,
-            ghosts: HashSet::new(),
-            left: HashSet::new(),
-            room_seen: false,
-            heard: HashMap::new(),
-            pinged: HashMap::new(),
-            asked: HashMap::new(),
-            last_renew: f64::NEG_INFINITY,
-            unanswered: 0,
-            last_hello: f64::NEG_INFINITY,
-            join_started: 0.0,
-            last_answer: f64::NEG_INFINITY,
-            answered: HashMap::new(),
-            quiet: false,
-            exit: None,
-            exit_id: 0,
-            rules_by: String::new(),
-            last_control_note: f64::NEG_INFINITY,
-            entry_sent: Vec::new(),
-            pending_entry_at: None,
-            unconfirmed: 0,
-            sent_seq: 0,
-            refused_v: 0,
-            admitted: HashSet::new(),
-            known: HashMap::new(),
-            next_ping_at: f64::INFINITY,
-            next_heartbeat_at: f64::INFINITY,
-            next_duty_at: f64::INFINITY,
-            logs: VecDeque::new(),
-            log_start_ms: 0.0,
-        }
+        Self::default()
+    }
+
+    /// Monotonic revision bumped whenever user-visible [`PartyState`] or [`PartyExit`] mutates.
+    pub fn state_rev(&self) -> u64 {
+        self.state_rev
+    }
+
+    fn bump_rev(&mut self) {
+        self.state_rev = self.state_rev.wrapping_add(1);
     }
 
     pub fn state(&self) -> Option<&PartyState> {
@@ -397,7 +359,9 @@ impl PartyRoom {
     }
 
     pub fn dismiss_exit(&mut self) {
-        self.exit = None;
+        if self.exit.take().is_some() {
+            self.bump_rev();
+        }
     }
 
     pub fn expected_position(&self, now_ms: f64) -> Option<f64> {
@@ -412,10 +376,7 @@ impl PartyRoom {
     pub fn behind(&self, member_id: &str, now_ms: f64) -> Option<f64> {
         let st = self.state.as_ref()?;
         let p = st.playback.as_ref()?;
-        let at = st.positions.get(member_id)?;
-        if at.video_id != p.timeline.media.video_id {
-            return None;
-        }
+        let at = st.positions.get(member_id).filter(|a| a.video_id == p.timeline.media.video_id)?;
         let theirs = if at.paused || p.timeline.paused || p.timeline.held {
             at.position
         } else {
@@ -426,24 +387,23 @@ impl PartyRoom {
     }
 
     fn say(&mut self, now_ms: f64, line: impl Into<String>) {
-        let elapsed = ((now_ms - self.log_start_ms).max(0.0)) / 1000.0;
-        let entry = format!("[{elapsed:6.1}s] {}", line.into());
+        let elapsed = (now_ms - self.log_start_ms).max(0.0) / 1000.0;
         if self.logs.len() >= 250 {
             self.logs.pop_front();
         }
-        self.logs.push_back(entry);
+        self.logs.push_back(format!("[{elapsed:6.1}s] {}", line.into()));
     }
 
     pub fn party_log(&self, about: &[String]) -> String {
-        let mut lines: Vec<String> = about.to_vec();
+        let mut lines = about.to_vec();
         if let Some(st) = &self.state {
             let rtt = self
+                .rt
                 .rtts
                 .iter()
                 .copied()
                 .reduce(f64::min)
-                .map(|r| format!("{} ms", r.round() as i64))
-                .unwrap_or_else(|| "not measured".into());
+                .map_or_else(|| "not measured".into(), |r| format!("{} ms", r.round() as i64));
             lines.push(format!(
                 "Now: me {}, host {}, {:?}{}; round trip {rtt}",
                 tag(Some(&st.me)),
@@ -463,25 +423,93 @@ impl PartyRoom {
         } else {
             lines.push("Now: not in a party".into());
         }
-        for l in &self.logs {
-            lines.push(l.clone());
-        }
+        lines.extend(self.logs.iter().cloned());
         lines.join("\n")
     }
 
     fn my_lag(&self) -> f64 {
-        self.rtts.iter().copied().reduce(f64::min).map(|m| m / 2000.0).unwrap_or(0.08)
+        self.rt.rtts.iter().copied().reduce(f64::min).map_or(0.08, |m| m / 2000.0)
     }
 
     fn is_host(&self) -> bool {
-        let (Some(st), Some(me)) = (&self.state, &self.self_member) else {
-            return false;
-        };
-        !st.knocking && st.host_id.as_deref() == Some(me.id.as_str())
+        matches!((&self.state, &self.self_member), (Some(st), Some(me)) if !st.knocking && st.host_id.as_deref() == Some(me.id.as_str()))
+    }
+
+    fn is_host_id(&self, id: &str) -> bool {
+        self.state.as_ref().and_then(|s| s.host_id.as_deref()) == Some(id)
+    }
+
+    fn is_live(&self) -> bool {
+        self.state.as_ref().is_some_and(|s| s.status == PartyStatus::Live)
+    }
+
+    fn is_out(&self, id: &str) -> bool {
+        self.state.as_ref().is_some_and(|s| s.rules.out.iter().any(|o| o == id))
     }
 
     fn in_room(&self, id: &str) -> bool {
         self.state.as_ref().is_some_and(|st| st.members.iter().any(|m| m.id() == id))
+    }
+
+    fn active_me_id(&self) -> Option<String> {
+        let (st, me) = (self.state.as_ref()?, self.self_member.as_ref()?);
+        (!st.knocking).then(|| me.id.clone())
+    }
+
+    fn host_me_id(&self) -> Option<String> {
+        self.is_host().then(|| self.self_member.as_ref().map(|m| m.id.clone())).flatten()
+    }
+
+    fn state_member(&self, id: &str) -> Option<Member> {
+        self.state.as_ref().and_then(|s| s.members.iter().find(|m| m.id() == id).cloned())
+    }
+
+    fn find_member(&self, id: &str) -> Option<Member> {
+        self.state_member(id)
+            .or_else(|| self.self_member.as_ref().filter(|m| m.id == id).cloned().map(Member::from_presence))
+    }
+
+    fn init_session(
+        &mut self,
+        code: String,
+        me: PartyPresence,
+        playback: Option<Playback>,
+        now_ms: f64,
+        log_line: String,
+    ) {
+        let knocking = me.knock;
+        let me_id = me.id.clone();
+        self.self_member = Some(me.clone());
+        self.rt.sent_seq = 0;
+        self.logs.clear();
+        self.log_start_ms = now_ms;
+        self.say(now_ms, log_line);
+        self.state = Some(PartyState {
+            code,
+            status: PartyStatus::Connecting,
+            error: None,
+            me: me_id.clone(),
+            host_id: (!knocking).then_some(me_id),
+            members: vec![Member::from_presence(me)],
+            playback,
+            notes: Vec::new(),
+            reactions: Vec::new(),
+            chat: Vec::new(),
+            rules: RoomRules { v: u64::from(!knocking), ..RoomRules::default() },
+            knocking,
+            knockers: Vec::new(),
+            positions: HashMap::new(),
+            quiet: self.quiet,
+            resync: 0,
+        });
+        self.rt.unanswered = 0;
+        self.rt.next_ping_at = Some(now_ms + PING_MS);
+        self.rt.next_heartbeat_at = Some(now_ms + HEARTBEAT_MS);
+        self.rt.next_rules_heartbeat_at = Some(now_ms + RULES_HEARTBEAT_MS);
+        self.rt.last_rules_sent_v = 0;
+        self.rt.paused_hb_sent_v = None;
+        self.rt.next_duty_at = Some(now_ms + DUTY_MS);
+        self.bump_rev();
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -498,43 +526,11 @@ impl PartyRoom {
     ) -> (String, Vec<RoomEffect>) {
         let mut effects = self.leave_party(now_ms);
         let code = code.map(|c| normalize_code(&c)).filter(|c| c.len() == CODE_LENGTH).unwrap_or_else(generate_code);
-        let me = PartyPresence {
-            id: member_id.clone(),
-            name,
-            avatar,
-            joined_at: 0.0,
-            waiting: false,
-            away: false,
-            buffering: false,
-            knock: false,
-            seq: 1,
-        };
         let tl = Timeline { v: 1, by: member_id.clone(), media, paused, held: false, position, lag: 0.0 };
-        self.self_member = Some(me.clone());
-        self.sent_seq = 0;
-        self.rules_by = member_id.clone();
-        self.logs.clear();
-        self.log_start_ms = now_ms;
-        self.say(now_ms, format!("started a party as {}; {}", tag(Some(&member_id)), describe_timeline(&tl)));
-        self.state = Some(PartyState {
-            code: code.clone(),
-            status: PartyStatus::Connecting,
-            error: None,
-            me: member_id.clone(),
-            host_id: Some(member_id),
-            members: vec![Member::from_presence(me)],
-            playback: Some(Playback { timeline: tl, at_ms: now_ms }),
-            notes: Vec::new(),
-            reactions: Vec::new(),
-            chat: Vec::new(),
-            rules: RoomRules { v: 1, ..RoomRules::default() },
-            knocking: false,
-            knockers: Vec::new(),
-            positions: HashMap::new(),
-            quiet: self.quiet,
-            resync: 0,
-        });
-        self.arm_timers(now_ms);
+        self.rt.rules_by = member_id.clone();
+        let log_line = format!("started a party as {}; {}", tag(Some(&member_id)), describe_timeline(&tl));
+        let me = new_presence(member_id, name, avatar, 0.0, false);
+        self.init_session(code.clone(), me, Some(Playback { timeline: tl, at_ms: now_ms }), now_ms, log_line);
         effects.shrink_to_fit();
         (code, effects)
     }
@@ -556,45 +552,13 @@ impl PartyRoom {
             return Ok((code, Vec::new()));
         }
         let effects = self.leave_party(now_ms);
-        let me = PartyPresence {
-            id: member_id.clone(),
-            name,
-            avatar,
-            joined_at: wall_ms,
-            waiting: true,
-            away: false,
-            buffering: false,
-            knock: true,
-            seq: 1,
-        };
-        self.self_member = Some(me.clone());
-        self.sent_seq = 0;
-        self.logs.clear();
-        self.log_start_ms = now_ms;
-        self.say(now_ms, format!("joining as {}", tag(Some(&member_id))));
-        self.state = Some(PartyState {
-            code: code.clone(),
-            status: PartyStatus::Connecting,
-            error: None,
-            me: member_id,
-            host_id: None,
-            members: vec![Member::from_presence(me)],
-            playback: None,
-            notes: Vec::new(),
-            reactions: Vec::new(),
-            chat: Vec::new(),
-            rules: RoomRules::default(),
-            knocking: true,
-            knockers: Vec::new(),
-            positions: HashMap::new(),
-            quiet: self.quiet,
-            resync: 0,
-        });
-        self.place_in_line = true;
+        let log_line = format!("joining as {}", tag(Some(&member_id)));
+        let me = new_presence(member_id, name, avatar, wall_ms, true);
+        self.init_session(code.clone(), me, None, now_ms, log_line);
+        self.rt.place_in_line = true;
         self.pending_join = true;
-        self.join_started = now_ms;
-        self.join_timeout_at = Some(now_ms + JOIN_TIMEOUT_MS);
-        self.arm_timers(now_ms);
+        self.rt.join_started = now_ms;
+        self.rt.join_timeout_at = Some(now_ms + JOIN_TIMEOUT_MS);
         Ok((code, effects))
     }
 
@@ -605,56 +569,14 @@ impl PartyRoom {
             effects.push(RoomEffect::Send(json!({ "t": "bye", "from": me.id })));
             effects.push(RoomEffect::Close);
         }
-        self.clear_runtime();
-        if self.pending_join {
-            self.pending_join = false;
+        self.rt = RoomRuntime::default();
+        if std::mem::take(&mut self.pending_join) {
             effects.push(RoomEffect::JoinFailed("Left the party.".into()));
         }
-        self.state = None;
+        if self.state.take().is_some() {
+            self.bump_rev();
+        }
         effects
-    }
-
-    fn clear_runtime(&mut self) {
-        self.rtts.clear();
-        self.place_in_line = false;
-        self.waiting_since.clear();
-        self.stall_since.clear();
-        self.stall_holds.clear();
-        self.join_timeout_at = None;
-        self.presence_seen = false;
-        self.early_relay = None;
-        self.listed.clear();
-        self.missing.clear();
-        self.stale_since = None;
-        self.ghosts.clear();
-        self.left.clear();
-        self.room_seen = false;
-        self.heard.clear();
-        self.pinged.clear();
-        self.asked.clear();
-        self.last_renew = f64::NEG_INFINITY;
-        self.unanswered = 0;
-        self.last_hello = f64::NEG_INFINITY;
-        self.last_answer = f64::NEG_INFINITY;
-        self.answered.clear();
-        self.rules_by.clear();
-        self.entry_sent.clear();
-        self.pending_entry_at = None;
-        self.unconfirmed = 0;
-        self.sent_seq = 0;
-        self.refused_v = 0;
-        self.admitted.clear();
-        self.known.clear();
-        self.next_ping_at = f64::INFINITY;
-        self.next_heartbeat_at = f64::INFINITY;
-        self.next_duty_at = f64::INFINITY;
-    }
-
-    fn arm_timers(&mut self, now_ms: f64) {
-        self.unanswered = 0;
-        self.next_ping_at = now_ms + PING_MS;
-        self.next_heartbeat_at = now_ms + HEARTBEAT_MS;
-        self.next_duty_at = now_ms + DUTY_MS;
     }
 
     fn exit_with(&mut self, text: &str, now_ms: f64, effects: &mut Vec<RoomEffect>) {
@@ -662,6 +584,7 @@ impl PartyRoom {
         effects.extend(self.leave_party(now_ms));
         self.exit_id += 1;
         self.exit = Some(PartyExit { id: self.exit_id, text: text.to_owned() });
+        self.bump_rev();
     }
 
     pub fn handle_connection(&mut self, event: ConnectionEvent, detail: Option<&str>, now_ms: f64) -> Vec<RoomEffect> {
@@ -671,16 +594,8 @@ impl PartyRoom {
         }
         match event {
             ConnectionEvent::Closed => {
-                let msg = detail.unwrap_or("");
-                self.reopen(
-                    &format!(
-                        "connection: closed by the server{}: reconnecting",
-                        if msg.is_empty() { String::new() } else { format!(" ({msg})") }
-                    ),
-                    now_ms,
-                    &mut effects,
-                );
-                return effects;
+                let suffix = detail.filter(|s| !s.is_empty()).map_or(String::new(), |m| format!(" ({m})"));
+                self.reopen(&format!("connection: closed by the server{suffix}: reconnecting"), now_ms, &mut effects);
             }
             ConnectionEvent::Error { setup } => {
                 self.say(
@@ -694,28 +609,42 @@ impl PartyRoom {
                 if setup {
                     effects.push(RoomEffect::Close);
                 }
+                let mut changed = false;
                 if let Some(st) = &mut self.state {
-                    st.status = PartyStatus::Error;
-                    st.error = setup.then(|| NOT_SET_UP.to_owned());
+                    let next_err = setup.then(|| NOT_SET_UP.to_owned());
+                    if st.status != PartyStatus::Error || st.error != next_err {
+                        st.status = PartyStatus::Error;
+                        st.error = next_err;
+                        changed = true;
+                    }
                 }
-                return effects;
+                if changed {
+                    self.bump_rev();
+                }
             }
             ConnectionEvent::Joined => {
                 self.say(now_ms, "connection: joined");
-                self.unanswered = 0;
-                self.unconfirmed = 0;
+                self.rt.unanswered = 0;
+                self.rt.unconfirmed = 0;
                 self.schedule_entry(0.0, now_ms);
-                for m in &self.listed {
-                    let prev = self.heard.get(m.id()).copied().unwrap_or(0.0);
-                    self.heard.insert(m.id().to_owned(), prev.max(now_ms));
+                for m in &self.rt.listed {
+                    let entry = self.rt.heard.entry(m.id().to_owned()).or_insert(0.0);
+                    *entry = entry.max(now_ms);
                 }
-                if !self.ghosts.is_empty() {
-                    self.ghosts.clear();
+                if !self.rt.ghosts.is_empty() {
+                    self.rt.ghosts.clear();
                     self.refresh_members(now_ms);
                 }
+                let mut changed = false;
                 if let Some(st) = &mut self.state {
-                    st.status = PartyStatus::Live;
-                    st.error = None;
+                    if st.status != PartyStatus::Live || st.error.is_some() {
+                        st.status = PartyStatus::Live;
+                        st.error = None;
+                        changed = true;
+                    }
+                }
+                if changed {
+                    self.bump_rev();
                 }
                 self.flush_pending_entry(now_ms, &mut effects);
                 self.send_ping(now_ms, &mut effects);
@@ -727,27 +656,20 @@ impl PartyRoom {
 
     pub fn party_act(&mut self, patch: ActPatch, now_ms: f64, wall_ms: f64) -> (bool, Vec<RoomEffect>) {
         let mut effects = Vec::new();
-        let (Some(st), Some(me)) = (&self.state, &self.self_member) else {
-            return (false, effects);
-        };
-        let Some(cur) = &st.playback else {
-            return (false, effects);
-        };
-        if st.knocking {
-            return (false, effects);
-        }
+        let (Some(st), Some(me)) = (&self.state, &self.self_member) else { return (false, effects) };
+        let Some(cur) = st.playback.as_ref().filter(|_| !st.knocking) else { return (false, effects) };
         if st.rules.control == RoomControl::Host && st.host_id.as_deref() != Some(me.id.as_str()) {
             let tried = patch.paused.is_some()
                 || patch.position.is_some()
                 || patch.media.as_ref().is_some_and(|m| m.video_id != cur.timeline.media.video_id);
-            if tried && now_ms - self.last_control_note > NOTE_MS {
-                self.last_control_note = now_ms;
+            if tried && since(self.last_control_note, now_ms) > NOTE_MS {
+                self.last_control_note = Some(now_ms);
                 self.push_note(None, "Only the host controls playback in this party.", true, now_ms);
             }
             return (false, effects);
         }
         let next = Timeline {
-            v: cur.timeline.v.max(self.refused_v) + 1,
+            v: cur.timeline.v.max(self.rt.refused_v) + 1,
             by: me.id.clone(),
             media: patch.media.unwrap_or_else(|| cur.timeline.media.clone()),
             paused: patch.paused.unwrap_or(cur.timeline.paused),
@@ -759,17 +681,18 @@ impl PartyRoom {
         if let Some(st) = &mut self.state {
             st.playback = Some(Playback { timeline: next.clone(), at_ms: now_ms });
         }
+        self.rt.paused_hb_sent_v = None;
+        self.bump_rev();
         self.say(now_ms, format!("sent {}", describe_timeline(&next)));
         effects.push(RoomEffect::Send(json!({ "t": "state", "from": me_id, "tl": next })));
         self.host_duty(now_ms, wall_ms, &mut effects);
         (true, effects)
     }
 
-    pub fn set_waiting(&mut self, waiting: bool, now_ms: f64) -> Vec<RoomEffect> {
+    fn set_presence(&mut self, now_ms: f64, update: impl FnOnce(&mut PartyPresence) -> bool) -> Vec<RoomEffect> {
         let mut effects = Vec::new();
-        if self.self_member.as_ref().is_some_and(|m| m.waiting != waiting) {
+        if self.self_member.as_mut().is_some_and(update) {
             if let Some(m) = &mut self.self_member {
-                m.waiting = waiting;
                 m.seq += 1;
             }
             self.schedule_entry(SETTLE_MS, now_ms);
@@ -777,85 +700,48 @@ impl PartyRoom {
             self.flush_pending_entry(now_ms, &mut effects);
         }
         effects
+    }
+
+    pub fn set_waiting(&mut self, waiting: bool, now_ms: f64) -> Vec<RoomEffect> {
+        self.set_presence(now_ms, |m| std::mem::replace(&mut m.waiting, waiting) != waiting)
     }
 
     pub fn set_buffering(&mut self, buffering: bool, now_ms: f64) -> Vec<RoomEffect> {
-        let mut effects = Vec::new();
-        if self.self_member.as_ref().is_some_and(|m| m.buffering != buffering) {
-            if let Some(m) = &mut self.self_member {
-                m.buffering = buffering;
-                m.seq += 1;
-            }
-            self.schedule_entry(SETTLE_MS, now_ms);
-            self.refresh_members(now_ms);
-            self.flush_pending_entry(now_ms, &mut effects);
-        }
-        effects
+        self.set_presence(now_ms, |m| std::mem::replace(&mut m.buffering, buffering) != buffering)
     }
 
     pub fn set_away(&mut self, away: bool, now_ms: f64) -> Vec<RoomEffect> {
-        let mut effects = Vec::new();
-        if self.self_member.as_ref().is_some_and(|m| m.away != away) {
-            if let Some(m) = &mut self.self_member {
-                m.away = away;
-                if away {
-                    m.waiting = false;
-                    m.buffering = false;
-                }
-                m.seq += 1;
+        self.set_presence(now_ms, |m| {
+            let changed = std::mem::replace(&mut m.away, away) != away;
+            if changed && away {
+                m.waiting = false;
+                m.buffering = false;
             }
-            self.schedule_entry(SETTLE_MS, now_ms);
-            self.refresh_members(now_ms);
-            self.flush_pending_entry(now_ms, &mut effects);
-        }
-        effects
+            changed
+        })
     }
 
     pub fn report_position(&self, video_id: &str, position: f64, paused: bool, stalled: bool) -> Vec<RoomEffect> {
-        let (Some(st), Some(me)) = (&self.state, &self.self_member) else {
-            return Vec::new();
-        };
-        if st.knocking {
-            return Vec::new();
-        }
+        let Some(me_id) = self.active_me_id() else { return Vec::new() };
         vec![RoomEffect::Send(json!({
-            "t": "at",
-            "from": me.id,
-            "videoId": video_id,
-            "position": position,
-            "paused": paused,
-            "lag": self.my_lag(),
-            "stalled": stalled
+            "t": "at", "from": me_id, "videoId": video_id, "position": position,
+            "paused": paused, "lag": self.my_lag(), "stalled": stalled
         }))]
     }
 
     pub fn send_reaction(&mut self, emoji: &str, now_ms: f64) -> (bool, Vec<RoomEffect>) {
-        let (Some(st), Some(me)) = (&self.state, &self.self_member) else {
-            return (false, Vec::new());
-        };
-        if st.knocking || !PARTY_REACTIONS.contains(&emoji) {
+        let Some(from) = self.active_me_id() else { return (false, Vec::new()) };
+        if !PARTY_REACTIONS.contains(&emoji) || since(self.last_reaction_at, now_ms) < REACTION_COOLDOWN_MS {
             return (false, Vec::new());
         }
-        if now_ms - self.last_reaction_at < REACTION_COOLDOWN_MS {
-            return (false, Vec::new());
-        }
-        self.last_reaction_at = now_ms;
-        let from = me.id.clone();
+        self.last_reaction_at = Some(now_ms);
         self.push_reaction(&from, emoji, now_ms);
         (true, vec![RoomEffect::Send(json!({ "t": "react", "from": from, "emoji": emoji }))])
     }
 
     pub fn send_chat(&mut self, raw: &str, msg_id: String, wall_ms: f64) -> (bool, Vec<RoomEffect>) {
-        let (Some(st), Some(me)) = (&self.state, &self.self_member) else {
-            return (false, Vec::new());
-        };
-        if st.knocking {
-            return (false, Vec::new());
-        }
-        let Some(text) = clean_text(raw, 240) else {
-            return (false, Vec::new());
-        };
-        let from = me.id.clone();
+        let Some(from) = self.active_me_id() else { return (false, Vec::new()) };
+        let Some(text) = clean_text(raw, 240) else { return (false, Vec::new()) };
         self.push_chat(msg_id.clone(), &from, text.clone(), wall_ms);
         (true, vec![RoomEffect::Send(json!({ "t": "chat", "from": from, "id": msg_id, "text": text }))])
     }
@@ -863,6 +749,7 @@ impl PartyRoom {
     pub fn sync_now(&mut self) {
         if let Some(st) = &mut self.state {
             st.resync += 1;
+            self.bump_rev();
         }
     }
 
@@ -870,8 +757,8 @@ impl PartyRoom {
         if !self.is_host() {
             return (false, Vec::new());
         }
-        let pos = position.filter(|p| p.is_finite());
-        let (ok, effects) = self.party_act(ActPatch { position: pos, ..Default::default() }, now_ms, wall_ms);
+        let patch = ActPatch { position: position.filter(|p| p.is_finite()), ..Default::default() };
+        let (ok, effects) = self.party_act(patch, now_ms, wall_ms);
         if ok {
             let who = self.self_member.clone().map(Member::from_presence);
             self.push_note(who, "synced everyone", false, now_ms);
@@ -880,48 +767,35 @@ impl PartyRoom {
     }
 
     pub fn set_quiet(&mut self, on: bool) {
+        let changed = self.quiet != on;
         self.quiet = on;
         if let Some(st) = &mut self.state {
             st.quiet = on;
         }
+        if changed {
+            self.bump_rev();
+        }
     }
 
     pub fn set_rules(&mut self, patch: RulesPatch, now_ms: f64, wall_ms: f64) -> Vec<RoomEffect> {
-        let mut effects = Vec::new();
-        if !self.is_host() {
-            return effects;
-        }
-        let (Some(st), Some(me)) = (&mut self.state, &self.self_member) else {
-            return effects;
-        };
+        let Some(me_id) = self.host_me_id() else { return Vec::new() };
+        let Some(st) = &mut self.state else { return Vec::new() };
         let mut next = st.rules.clone();
         next.v += 1;
-        if let Some(h) = patch.host {
-            next.host = h;
-        }
-        if let Some(v) = patch.locked {
-            next.locked = v;
-        }
-        if let Some(v) = patch.control {
-            next.control = v;
-        }
-        if let Some(v) = patch.wait {
-            next.wait = v;
-        }
-        if let Some(v) = patch.stall {
-            next.stall = v;
-        }
-        if let Some(v) = patch.approve {
-            next.approve = v;
-        }
-        if let Some(v) = patch.out {
-            next.out = v;
-        }
-        let me_id = me.id.clone();
-        self.rules_by = me_id.clone();
+        next.host = patch.host.unwrap_or(next.host);
+        next.locked = patch.locked.unwrap_or(next.locked);
+        next.control = patch.control.unwrap_or(next.control);
+        next.wait = patch.wait.unwrap_or(next.wait);
+        next.stall = patch.stall.unwrap_or(next.stall);
+        next.approve = patch.approve.unwrap_or(next.approve);
+        next.out = patch.out.unwrap_or(next.out);
+        self.rt.rules_by = me_id.clone();
+        self.rt.last_rules_sent_v = next.v;
+        self.rt.next_rules_heartbeat_at = Some(now_ms + RULES_HEARTBEAT_MS);
         st.rules = next.clone();
+        self.bump_rev();
         self.say(now_ms, format!("rules v{} by {}", next.v, tag(Some(&me_id))));
-        effects.push(RoomEffect::Send(json!({ "t": "rules", "from": me_id, "rules": next })));
+        let mut effects = vec![RoomEffect::Send(json!({ "t": "rules", "from": me_id, "rules": next }))];
         self.refresh_members(now_ms);
         self.host_duty(now_ms, wall_ms, &mut effects);
         effects
@@ -936,13 +810,8 @@ impl PartyRoom {
     }
 
     pub fn kick(&mut self, id: &str, now_ms: f64, wall_ms: f64) -> Vec<RoomEffect> {
-        if !self.is_host() || self.self_member.as_ref().is_some_and(|m| m.id == id) {
-            return Vec::new();
-        }
-        let Some(me_id) = self.self_member.as_ref().map(|m| m.id.clone()) else {
-            return Vec::new();
-        };
-        let who = self.state.as_ref().and_then(|st| st.members.iter().find(|m| m.id() == id).cloned());
+        let Some(me_id) = self.host_me_id().filter(|me| me != id) else { return Vec::new() };
+        let who = self.state_member(id);
         let mut out: Vec<String> = self
             .state
             .as_ref()
@@ -961,38 +830,23 @@ impl PartyRoom {
     }
 
     pub fn admit(&mut self, id: &str, now_ms: f64) -> Vec<RoomEffect> {
-        if !self.is_host() {
-            return Vec::new();
-        }
-        let Some(me_id) = self.self_member.as_ref().map(|m| m.id.clone()) else {
-            return Vec::new();
-        };
-        self.answered.insert(id.to_owned(), AnsweredEntry { at: now_ms, refuse: None });
-        self.admitted.insert(id.to_owned());
+        let Some(me_id) = self.host_me_id() else { return Vec::new() };
+        self.rt.answered.insert(id.to_owned(), AnsweredEntry { at: now_ms, refuse: None });
+        self.rt.admitted.insert(id.to_owned());
         self.say(now_ms, format!("let {} in", tag(Some(id))));
         vec![RoomEffect::Send(json!({ "t": "admit", "from": me_id, "to": id }))]
     }
 
     pub fn deny(&mut self, id: &str, now_ms: f64) -> Vec<RoomEffect> {
-        if !self.is_host() {
-            return Vec::new();
-        }
-        let Some(me_id) = self.self_member.as_ref().map(|m| m.id.clone()) else {
-            return Vec::new();
-        };
-        self.answered.insert(id.to_owned(), AnsweredEntry { at: now_ms, refuse: Some(Refusal::Denied) });
+        let Some(me_id) = self.host_me_id() else { return Vec::new() };
+        self.rt.answered.insert(id.to_owned(), AnsweredEntry { at: now_ms, refuse: Some(Refusal::Denied) });
         self.say(now_ms, format!("turned {} away", tag(Some(id))));
         self.refresh_members(now_ms);
         vec![RoomEffect::Send(json!({ "t": "refuse", "from": me_id, "to": id, "why": "denied" }))]
     }
 
     pub fn end_party(&mut self, now_ms: f64) -> Vec<RoomEffect> {
-        if !self.is_host() {
-            return Vec::new();
-        }
-        let Some(me_id) = self.self_member.as_ref().map(|m| m.id.clone()) else {
-            return Vec::new();
-        };
+        let Some(me_id) = self.host_me_id() else { return Vec::new() };
         let mut effects = vec![RoomEffect::Send(json!({ "t": "end", "from": me_id }))];
         effects.extend(self.leave_party(now_ms));
         effects
@@ -1000,322 +854,289 @@ impl PartyRoom {
 
     pub fn handle_message(&mut self, raw: &Value, now_ms: f64, wall_ms: f64) -> Vec<RoomEffect> {
         let mut effects = Vec::new();
-        let Some(msg) = parse_message(raw) else {
-            return effects;
-        };
-        let Some(me_id) = self.self_member.as_ref().map(|m| m.id.clone()) else {
-            return effects;
-        };
-        let Some(st) = &self.state else {
+        let (Some(msg), Some(me_id), Some(_)) =
+            (parse_message(raw), self.self_member.as_ref().map(|m| m.id.clone()), &self.state)
+        else {
             return effects;
         };
         let from = msg.from().to_owned();
-        if st.rules.out.iter().any(|o| o == &from) && from != me_id {
-            return effects;
-        }
         if from != me_id {
-            if self.left.contains(&from) {
+            if self.is_out(&from) || self.rt.left.contains(&from) {
                 return effects;
             }
-            self.room_seen = true;
-            let was_ghost = self.ghosts.remove(&from);
+            self.rt.room_seen = true;
+            let was_ghost = self.rt.ghosts.remove(&from);
             if was_ghost {
                 self.say(now_ms, format!("{} heard from again", tag(Some(&from))));
             }
             let was_lost = self.is_lost(&from, now_ms) || was_ghost;
-            self.heard.insert(from.clone(), now_ms);
+            self.rt.heard.insert(from.clone(), now_ms);
             if was_lost {
                 self.refresh_members(now_ms);
             }
         } else {
-            self.unanswered = 0;
+            self.rt.unanswered = 0;
         }
 
         match msg {
             PartyMessage::Ping { from, sent, seq } => {
                 if from == me_id {
                     if let Some(rtt) = round_trip(sent, now_ms) {
-                        if self.rtts.len() >= 5 {
-                            self.rtts.pop_front();
-                        }
-                        self.rtts.push_back(rtt);
+                        push_capped(&mut self.rt.rtts, 5, rtt);
                     }
                 } else if let Some(s) = seq {
-                    self.pinged.insert(from.clone(), s);
+                    self.rt.pinged.insert(from.clone(), s);
                     self.ask_if_stale(&from, now_ms, &mut effects);
                 }
             }
-            PartyMessage::Presence { from, to } => {
-                if to == me_id && from != me_id {
-                    self.renew(&format!("{} asked", tag(Some(&from))), now_ms, &mut effects);
-                }
+            PartyMessage::Presence { from, to } if to == me_id && from != me_id => {
+                self.renew(&format!("{} asked", tag(Some(&from))), now_ms, &mut effects);
             }
-            PartyMessage::Hello { from } => {
-                if from != me_id && self.state.as_ref().is_some_and(|s| !s.knocking) {
-                    self.send_rules(&mut effects);
-                    self.send_timeline(None, now_ms, &mut effects);
-                }
+            PartyMessage::Hello { from } if from != me_id && self.active_me_id().is_some() => {
+                self.send_rules(&mut effects);
+                self.send_timeline(None, now_ms, &mut effects);
             }
-            PartyMessage::Bye { from } => {
-                if from == me_id {
-                    return effects;
-                }
-                let who = self.state.as_ref().and_then(|s| s.members.iter().find(|m| m.id() == from).cloned());
-                self.left.insert(from.clone());
-                self.known.remove(&from);
-                self.heard.remove(&from);
-                self.pinged.remove(&from);
-                self.listed.retain(|m| m.id() != from);
-                self.missing.remove(&from);
+            PartyMessage::Bye { from } if from != me_id => {
+                let who = self.state_member(&from);
+                self.rt.left.insert(from.clone());
+                self.rt.known.remove(&from);
+                self.rt.heard.remove(&from);
+                self.rt.pinged.remove(&from);
+                self.rt.listed.retain(|m| m.id() != from);
+                self.rt.missing.remove(&from);
                 if let Some(w) = who {
-                    if self.state.as_ref().is_some_and(|s| !s.quiet) {
-                        self.push_note(Some(w), "left", false, now_ms);
-                    }
+                    self.note_left(w, now_ms);
                 }
                 self.refresh_members(now_ms);
             }
-            PartyMessage::Rules { from, rules } => {
-                let Some(st) = &self.state else {
-                    return effects;
-                };
-                let cur = st.rules.clone();
-                let from_host = st.host_id.as_deref() == Some(from.as_str())
-                    || rules.host.as_deref() == Some(from.as_str())
-                    || cur.v == 0;
-                let handed_over =
-                    st.host_id.as_deref() == Some(from.as_str()) && from != self.rules_by && self.presence_seen;
-                if !handed_over && (rules.v < cur.v || (rules.v == cur.v && from <= self.rules_by)) {
-                    return effects;
-                }
-                if !from_host || (self.presence_seen && !self.in_room(&from) && from != me_id) {
-                    return effects;
-                }
-                if rules.out.iter().any(|o| o == &me_id) {
-                    self.exit_with(KICKED, now_ms, &mut effects);
-                    return effects;
-                }
-                let removed: Vec<Member> = st
-                    .members
-                    .iter()
-                    .filter(|m| rules.out.iter().any(|o| o == m.id()) && !cur.out.iter().any(|o| o == m.id()))
-                    .cloned()
-                    .collect();
-                self.rules_by = from;
-                if let Some(st) = &mut self.state {
-                    st.rules = rules.clone();
-                    if st.knocking && rules.approve {
-                        self.join_timeout_at = None;
-                    }
-                }
-                for m in removed {
-                    self.push_note(Some(m), "was removed by the host", false, now_ms);
-                }
-                self.refresh_members(now_ms);
-                self.host_duty(now_ms, wall_ms, &mut effects);
-            }
+            PartyMessage::Rules { from, rules } => self.on_rules(&me_id, from, rules, now_ms, wall_ms, &mut effects),
             PartyMessage::Admit { from, to } => {
-                let host_id = self.state.as_ref().and_then(|s| s.host_id.clone());
-                if from != me_id
-                    && host_id.as_deref() == Some(from.as_str())
-                    && to != me_id
-                    && self.admitted.insert(to.clone())
-                {
+                if from != me_id && self.is_host_id(&from) && to != me_id && self.rt.admitted.insert(to.clone()) {
                     self.refresh_members(now_ms);
                 }
-                if to != me_id || !self.in_room(&from) || from == me_id {
-                    return effects;
+                if to == me_id && self.in_room(&from) && from != me_id {
+                    if self.active_me_id().is_some() {
+                        self.renew("the host still has me knocking", now_ms, &mut effects);
+                    }
+                    self.let_in(now_ms, &mut effects);
                 }
-                if self.state.as_ref().is_some_and(|s| !s.knocking) {
-                    self.renew("the host still has me knocking", now_ms, &mut effects);
-                }
-                self.let_in(now_ms, &mut effects);
             }
-            PartyMessage::Refuse { from, to, why } => {
+            PartyMessage::Refuse { from, to, why }
                 if to == me_id
                     && self.state.as_ref().is_some_and(|s| s.knocking)
                     && self.in_room(&from)
-                    && from != me_id
-                {
-                    let msg = match why {
-                        Refusal::Locked => "This watch party is locked. Ask the host to unlock it.",
-                        Refusal::Denied => "The host didn't let you in.",
-                    };
-                    self.fail_join(msg, now_ms, &mut effects);
-                }
+                    && from != me_id =>
+            {
+                let msg = match why {
+                    Refusal::Locked => "This watch party is locked. Ask the host to unlock it.",
+                    Refusal::Denied => "The host didn't let you in.",
+                };
+                self.fail_join(msg, now_ms, &mut effects);
             }
-            PartyMessage::Kick { from, to } => {
-                if to == me_id
-                    && self.state.as_ref().and_then(|s| s.host_id.as_deref()) == Some(from.as_str())
-                    && from != me_id
-                {
-                    self.exit_with(KICKED, now_ms, &mut effects);
-                }
+            PartyMessage::Kick { from, to } if to == me_id && from != me_id && self.is_host_id(&from) => {
+                self.exit_with(KICKED, now_ms, &mut effects);
             }
-            PartyMessage::End { from } => {
-                if self.state.as_ref().and_then(|s| s.host_id.as_deref()) == Some(from.as_str()) && from != me_id {
-                    self.exit_with(ENDED, now_ms, &mut effects);
-                }
+            PartyMessage::End { from } if from != me_id && self.is_host_id(&from) => {
+                self.exit_with(ENDED, now_ms, &mut effects);
             }
-            PartyMessage::At { from, video_id, position, paused, lag, stalled } => {
-                if !self.in_room(&from) {
-                    return effects;
-                }
+            PartyMessage::At { from, video_id, position, paused, lag, stalled } if self.in_room(&from) => {
                 let at_ms = now_ms - (lag + self.my_lag()) * 1000.0;
                 let was = self.state.as_ref().and_then(|s| s.positions.get(&from)).and_then(|p| p.stalled);
                 if let Some(st) = &mut self.state {
                     st.positions.insert(from, MemberPosition { video_id, position, paused, stalled, at_ms });
                 }
+                self.bump_rev();
                 if stalled != was {
                     self.host_duty(now_ms, wall_ms, &mut effects);
                 }
             }
-            PartyMessage::React { from, emoji } => {
-                if from != me_id && self.in_room(&from) {
-                    self.push_reaction(&from, &emoji, now_ms);
-                }
+            PartyMessage::React { from, emoji } if from != me_id && self.in_room(&from) => {
+                self.push_reaction(&from, &emoji, now_ms);
             }
-            PartyMessage::Chat { from, id, text } => {
-                if from != me_id && self.in_room(&from) {
-                    self.push_chat(id, &from, text, wall_ms);
-                }
+            PartyMessage::Chat { from, id, text } if from != me_id && self.in_room(&from) => {
+                self.push_chat(id, &from, text, wall_ms);
             }
-            PartyMessage::State { from, tl, no } => {
-                if from == me_id {
-                    return effects;
-                }
-                let relay = tl.by != from;
-                if relay && !self.presence_seen {
-                    self.early_relay = Some(raw.clone());
-                    return effects;
-                }
-                let cur = self.state.as_ref().and_then(|s| s.playback.clone());
-                let host_id = self.state.as_ref().and_then(|s| s.host_id.clone());
-                let refused = no.as_ref().is_some_and(|n| {
-                    cur.as_ref().is_some_and(|c| {
-                        host_id.as_deref() == Some(from.as_str()) && n.v == c.timeline.v && n.by == c.timeline.by
-                    })
-                });
-                if refused {
-                    if let Some(c) = &cur {
-                        if c.timeline.by == me_id {
-                            self.refused_v = self.refused_v.max(c.timeline.v);
-                        }
-                    }
-                }
-                let member_ids: Option<Vec<String>> = if self.presence_seen {
-                    self.state.as_ref().map(|s| s.members.iter().map(|m| m.id().to_owned()).collect())
-                } else {
-                    None
-                };
-                let cur_ref = cur.as_ref().map(|c| TimelineRef { v: c.timeline.v, by: c.timeline.by.clone() });
-                let host_only = self.state.as_ref().is_some_and(|s| s.rules.control == RoomControl::Host);
-                let takes = refused
-                    || if relay {
-                        self.relay_takes(&from, cur.as_ref(), &tl)
-                    } else {
-                        takes_over(cur_ref.as_ref(), &tl, member_ids.as_deref(), host_id.as_deref(), host_only)
-                    };
-                if !takes {
-                    let ahead = cur
-                        .as_ref()
-                        .is_some_and(|c| c.timeline.v > tl.v || (c.timeline.v == tl.v && c.timeline.by > tl.by));
-                    let knocking = self.state.as_ref().is_some_and(|s| s.knocking);
-                    if ahead && !knocking && now_ms - self.last_answer >= ANSWER_MS {
-                        self.last_answer = now_ms;
-                        self.send_timeline(None, now_ms, &mut effects);
-                    } else if !ahead
-                        && cur.is_some()
-                        && self.is_host()
-                        && !relay
-                        && now_ms - self.last_answer >= ANSWER_MS
-                    {
-                        self.last_answer = now_ms;
-                        self.send_timeline(Some(TimelineRef { v: tl.v, by: tl.by }), now_ms, &mut effects);
-                    }
-                    return effects;
-                }
-                let next = Playback { at_ms: now_ms - (tl.lag + self.my_lag()) * 1000.0, timeline: tl.clone() };
-                if let Some(c) = &cur {
-                    if tl.v != c.timeline.v || tl.by != c.timeline.by {
-                        self.describe_change(c, &next, now_ms);
-                    }
-                }
-                if let Some(st) = &mut self.state {
-                    st.playback = Some(next);
-                }
-                if self.state.as_ref().is_some_and(|s| s.knocking && s.rules.v == 0) {
-                    self.let_in(now_ms, &mut effects);
-                }
-                self.check_joined(&mut effects);
-                self.host_duty(now_ms, wall_ms, &mut effects);
+            PartyMessage::State { from, tl, no } if from != me_id => {
+                self.on_state(&me_id, &from, tl, no, raw, now_ms, wall_ms, &mut effects);
             }
+            _ => {}
         }
         effects
     }
 
+    fn on_rules(
+        &mut self,
+        me_id: &str,
+        from: String,
+        rules: RoomRules,
+        now_ms: f64,
+        wall_ms: f64,
+        effects: &mut Vec<RoomEffect>,
+    ) {
+        let Some(st) = &self.state else { return };
+        let cur = st.rules.clone();
+        let from_host = self.is_host_id(&from) || rules.host.as_deref() == Some(from.as_str()) || cur.v == 0;
+        let handed_over = self.is_host_id(&from) && from != self.rt.rules_by && self.rt.presence_seen;
+        if (!handed_over && (rules.v < cur.v || (rules.v == cur.v && from <= self.rt.rules_by)))
+            || !from_host
+            || (self.rt.presence_seen && !self.in_room(&from) && from != me_id)
+        {
+            return;
+        }
+        if rules.out.iter().any(|o| o == me_id) {
+            self.exit_with(KICKED, now_ms, effects);
+            return;
+        }
+        let removed: Vec<Member> = st
+            .members
+            .iter()
+            .filter(|m| rules.out.iter().any(|o| o == m.id()) && !cur.out.iter().any(|o| o == m.id()))
+            .cloned()
+            .collect();
+        self.rt.rules_by = from;
+        if let Some(st) = &mut self.state {
+            st.rules = rules.clone();
+            if st.knocking && rules.approve {
+                self.rt.join_timeout_at = None;
+            }
+        }
+        self.bump_rev();
+        for m in removed {
+            self.push_note(Some(m), "was removed by the host", false, now_ms);
+        }
+        self.refresh_members(now_ms);
+        self.host_duty(now_ms, wall_ms, effects);
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn on_state(
+        &mut self,
+        me_id: &str,
+        from: &str,
+        tl: Timeline,
+        no: Option<TimelineRef>,
+        raw: &Value,
+        now_ms: f64,
+        wall_ms: f64,
+        effects: &mut Vec<RoomEffect>,
+    ) {
+        let relay = tl.by != from;
+        if relay && !self.rt.presence_seen {
+            self.rt.early_relay = Some(raw.clone());
+            return;
+        }
+        let cur = self.state.as_ref().and_then(|s| s.playback.clone());
+        let host_id = self.state.as_ref().and_then(|s| s.host_id.clone());
+        let refused = no.as_ref().is_some_and(|n| {
+            cur.as_ref()
+                .is_some_and(|c| host_id.as_deref() == Some(from) && n.v == c.timeline.v && n.by == c.timeline.by)
+        });
+        if refused {
+            if let Some(c) = cur.as_ref().filter(|c| c.timeline.by == me_id) {
+                self.rt.refused_v = self.rt.refused_v.max(c.timeline.v);
+            }
+        }
+        let member_ids: Option<Vec<String>> = self
+            .rt
+            .presence_seen
+            .then(|| self.state.as_ref().map(|s| s.members.iter().map(|m| m.id().to_owned()).collect()))
+            .flatten();
+        let cur_ref = cur.as_ref().map(|c| TimelineRef { v: c.timeline.v, by: c.timeline.by.clone() });
+        let host_only = self.state.as_ref().is_some_and(|s| s.rules.control == RoomControl::Host);
+        let takes = refused
+            || if relay {
+                self.relay_takes(from, cur.as_ref(), &tl)
+            } else {
+                takes_over(cur_ref.as_ref(), &tl, member_ids.as_deref(), host_id.as_deref(), host_only)
+            };
+        if !takes {
+            let ahead =
+                cur.as_ref().is_some_and(|c| c.timeline.v > tl.v || (c.timeline.v == tl.v && c.timeline.by > tl.by));
+            if since(self.rt.last_answer, now_ms) >= ANSWER_MS {
+                if ahead && self.active_me_id().is_some() {
+                    self.rt.last_answer = Some(now_ms);
+                    self.send_timeline(None, now_ms, effects);
+                } else if !ahead && cur.is_some() && self.is_host() && !relay {
+                    self.rt.last_answer = Some(now_ms);
+                    self.send_timeline(Some(TimelineRef { v: tl.v, by: tl.by }), now_ms, effects);
+                }
+            }
+            return;
+        }
+        let next = Playback { at_ms: now_ms - (tl.lag + self.my_lag()) * 1000.0, timeline: tl.clone() };
+        if let Some(c) = cur.as_ref().filter(|c| tl.v != c.timeline.v || tl.by != c.timeline.by) {
+            self.describe_change(c, &next, now_ms);
+        }
+        if let Some(st) = &mut self.state {
+            st.playback = Some(next);
+        }
+        self.rt.paused_hb_sent_v = None;
+        self.bump_rev();
+        if self.state.as_ref().is_some_and(|s| s.knocking && s.rules.v == 0) {
+            self.let_in(now_ms, effects);
+        }
+        self.check_joined(effects);
+        self.host_duty(now_ms, wall_ms, effects);
+    }
+
     pub fn handle_presence(&mut self, list: Vec<PartyPresence>, now_ms: f64, wall_ms: f64) -> Vec<RoomEffect> {
         let mut effects = Vec::new();
-        let Some(me_id) = self.self_member.as_ref().map(|m| m.id.clone()) else {
+        let (Some(me_id), Some(_)) = (self.self_member.as_ref().map(|m| m.id.clone()), &self.state) else {
             return effects;
         };
-        if self.state.is_none() {
-            return effects;
-        }
         let filtered: Vec<Member> =
-            list.into_iter().filter(|m| !self.left.contains(&m.id)).map(Member::from_presence).collect();
+            list.into_iter().filter(|m| !self.rt.left.contains(&m.id)).map(Member::from_presence).collect();
         if filtered.iter().any(|m| m.id() != me_id) {
-            self.room_seen = true;
+            self.rt.room_seen = true;
         }
-        if self.place_in_line {
-            self.place_in_line = false;
+        if std::mem::take(&mut self.rt.place_in_line) {
             let last =
                 filtered.iter().filter(|m| m.id() != me_id).map(|m| m.presence.joined_at).fold(0.0_f64, f64::max);
-            if let Some(me) = &mut self.self_member {
-                if me.joined_at <= last {
-                    me.joined_at = last + 1.0;
-                    me.seq += 1;
-                    self.schedule_entry(SETTLE_MS, now_ms);
-                }
+            if let Some(me) = self.self_member.as_mut().filter(|me| me.joined_at <= last) {
+                me.joined_at = last + 1.0;
+                me.seq += 1;
+                self.schedule_entry(SETTLE_MS, now_ms);
             }
         }
         for m in &filtered {
-            self.known.insert(m.id().to_owned(), m.clone());
-            if m.id() != me_id && !self.heard.contains_key(m.id()) {
-                self.heard.insert(m.id().to_owned(), now_ms);
+            self.rt.known.insert(m.id().to_owned(), m.clone());
+            if m.id() != me_id {
+                self.rt.heard.entry(m.id().to_owned()).or_insert(now_ms);
             }
         }
-        let before: HashMap<String, Member> = self.listed.iter().map(|m| (m.id().to_owned(), m.clone())).collect();
         let after: HashSet<String> = filtered.iter().map(|m| m.id().to_owned()).collect();
-        let out = self.state.as_ref().map(|s| s.rules.out.clone()).unwrap_or_default();
-        if self.presence_seen {
+        if self.rt.presence_seen {
+            let before_in: HashSet<String> =
+                self.rt.listed.iter().filter(|m| !m.presence.knock).map(|m| m.id().to_owned()).collect();
             let quiet = self.state.as_ref().is_some_and(|s| s.quiet);
             if !quiet {
                 for m in &filtered {
-                    let was_in = before.get(m.id()).is_some_and(|b| !b.presence.knock);
                     if !m.presence.knock
-                        && !was_in
-                        && !self.missing.contains_key(m.id())
+                        && !before_in.contains(m.id())
+                        && !self.rt.missing.contains_key(m.id())
                         && m.id() != me_id
-                        && !out.iter().any(|o| o == m.id())
+                        && !self.is_out(m.id())
                     {
                         self.push_note(Some(m.clone()), "joined", false, now_ms);
                     }
                 }
             }
-            for m in &self.listed {
-                if !after.contains(m.id()) && !m.presence.knock && m.id() != me_id && !self.missing.contains_key(m.id())
-                {
-                    self.missing.insert(m.id().to_owned(), MissingEntry { member: m.clone(), since: now_ms });
+            for m in &self.rt.listed {
+                if !after.contains(m.id()) && !m.presence.knock && m.id() != me_id {
+                    self.rt
+                        .missing
+                        .entry(m.id().to_owned())
+                        .or_insert(MissingEntry { member: m.clone(), since: now_ms });
                 }
             }
         }
         for id in &after {
-            self.missing.remove(id);
+            self.rt.missing.remove(id);
         }
-        self.presence_seen = true;
-        self.listed = filtered;
+        self.rt.presence_seen = true;
+        self.rt.listed = filtered;
         self.refresh_members(now_ms);
-        if let Some(raw) = self.early_relay.take() {
+        if let Some(raw) = self.rt.early_relay.take() {
             effects.extend(self.handle_message(&raw, now_ms, wall_ms));
         }
         self.host_duty(now_ms, wall_ms, &mut effects);
@@ -1330,94 +1151,96 @@ impl PartyRoom {
             return effects;
         }
         // Expire transient notes and reactions.
+        let mut expired_ui = false;
         if let Some(st) = &mut self.state {
+            let notes_before = st.notes.len();
+            let reactions_before = st.reactions.len();
             st.notes.retain(|n| now_ms < n.expires_at);
             st.reactions.retain(|r| now_ms < r.expires_at);
+            expired_ui = st.notes.len() != notes_before || st.reactions.len() != reactions_before;
+        }
+        if expired_ui {
+            self.bump_rev();
         }
         self.flush_pending_entry(now_ms, &mut effects);
-
-        if let Some(at) = self.join_timeout_at {
-            if now_ms >= at {
-                self.join_timeout_at = None;
-                self.join_timed_out(now_ms, &mut effects);
-                if self.state.is_none() {
-                    return effects;
-                }
+        if self.rt.join_timeout_at.is_some_and(|at| now_ms >= at) {
+            self.rt.join_timeout_at = None;
+            self.join_timed_out(now_ms, &mut effects);
+            if self.state.is_none() {
+                return effects;
             }
         }
-
-        if now_ms >= self.next_ping_at {
-            while self.next_ping_at <= now_ms {
-                self.next_ping_at += PING_MS;
-            }
+        let steady =
+            self.rt.rtts.len() >= 3 && self.rt.missing.is_empty() && self.rt.stale_since.is_none() && self.is_live();
+        if advance_timer(&mut self.rt.next_ping_at, now_ms, if steady { STEADY_PING_MS } else { PING_MS }) {
             self.send_ping(now_ms, &mut effects);
         }
-
-        if now_ms >= self.next_heartbeat_at {
-            while self.next_heartbeat_at <= now_ms {
-                self.next_heartbeat_at += HEARTBEAT_MS;
-            }
-            if self.is_host() {
+        let paused_v =
+            self.state.as_ref().and_then(|s| s.playback.as_ref()).filter(|p| p.timeline.paused).map(|p| p.timeline.v);
+        let hb_step =
+            if paused_v.is_some() && paused_v == self.rt.paused_hb_sent_v { PAUSED_HEARTBEAT_MS } else { HEARTBEAT_MS };
+        if advance_timer(&mut self.rt.next_heartbeat_at, now_ms, hb_step) && self.is_host() {
+            let rules_v = self.state.as_ref().map_or(0, |s| s.rules.v);
+            if rules_v > 0
+                && (rules_v != self.rt.last_rules_sent_v
+                    || self.rt.next_rules_heartbeat_at.is_none_or(|at| now_ms >= at))
+            {
+                self.rt.last_rules_sent_v = rules_v;
+                self.rt.next_rules_heartbeat_at = Some(now_ms + RULES_HEARTBEAT_MS);
                 self.send_rules(&mut effects);
-                self.send_timeline(None, now_ms, &mut effects);
             }
+            self.send_timeline(None, now_ms, &mut effects);
+            self.rt.paused_hb_sent_v = paused_v;
         }
-
-        if now_ms >= self.next_duty_at {
-            while self.next_duty_at <= now_ms {
-                self.next_duty_at += DUTY_MS;
-            }
+        if advance_timer(&mut self.rt.next_duty_at, now_ms, DUTY_MS) {
             self.duty(now_ms, wall_ms, &mut effects);
         }
-
         effects
     }
 
-    fn entry_free(&mut self, now_ms: f64) -> f64 {
-        self.entry_sent.retain(|t| now_ms - *t < PRESENCE_WINDOW_MS);
-        if self.entry_sent.len() < PRESENCE_MAX {
-            now_ms
-        } else {
-            self.entry_sent[self.entry_sent.len() - PRESENCE_MAX] + PRESENCE_WINDOW_MS
-        }
-    }
-
     fn schedule_entry(&mut self, wait_ms: f64, now_ms: f64) {
-        if self.pending_entry_at.is_some() {
+        if self.rt.pending_entry_at.is_some() {
             return;
         }
-        let at = (now_ms + wait_ms).max(self.entry_free(now_ms));
-        self.pending_entry_at = Some(at);
+        self.rt.entry_sent.retain(|t| now_ms - *t < PRESENCE_WINDOW_MS);
+        let free = if self.rt.entry_sent.len() < PRESENCE_MAX {
+            now_ms
+        } else {
+            self.rt.entry_sent[self.rt.entry_sent.len() - PRESENCE_MAX] + PRESENCE_WINDOW_MS
+        };
+        self.rt.pending_entry_at = Some((now_ms + wait_ms).max(free));
     }
 
     fn flush_pending_entry(&mut self, now_ms: f64, effects: &mut Vec<RoomEffect>) {
-        let Some(at) = self.pending_entry_at else {
-            return;
-        };
-        if now_ms < at {
+        if !self.rt.pending_entry_at.is_some_and(|at| now_ms >= at) {
             return;
         }
-        self.pending_entry_at = None;
-        if self.state.as_ref().is_none_or(|s| s.status != PartyStatus::Live) {
+        self.rt.pending_entry_at = None;
+        if !self.is_live() {
             return;
         }
-        let Some(me) = self.self_member.clone() else {
-            return;
-        };
-        self.entry_sent.push(now_ms);
-        self.unconfirmed += 1;
-        if self.stale_since.is_some() {
-            self.stale_since = Some(now_ms);
+        let Some(me) = self.self_member.clone() else { return };
+        self.rt.entry_sent.push(now_ms);
+        self.rt.unconfirmed += 1;
+        if self.rt.stale_since.is_some() {
+            self.rt.stale_since = Some(now_ms);
         }
-        self.sent_seq = me.seq;
+        self.rt.sent_seq = me.seq;
         effects.push(RoomEffect::Track(me));
     }
 
     fn reopen(&mut self, why: &str, now_ms: f64, effects: &mut Vec<RoomEffect>) {
         self.say(now_ms, why);
-        self.unanswered = 0;
+        self.rt.unanswered = 0;
+        let mut changed = false;
         if let Some(st) = &mut self.state {
-            st.status = PartyStatus::Error;
+            if st.status != PartyStatus::Error {
+                st.status = PartyStatus::Error;
+                changed = true;
+            }
+        }
+        if changed {
+            self.bump_rev();
         }
         effects.push(RoomEffect::Reconnect);
     }
@@ -1426,31 +1249,26 @@ impl PartyRoom {
         if self.state.as_ref().is_some_and(|s| !s.knocking && s.playback.is_some()) {
             return;
         }
-        let someone = self.room_seen;
-        if someone && now_ms - self.join_started < JOIN_GIVE_UP_MS {
-            self.join_timeout_at = Some(now_ms + JOIN_TIMEOUT_MS);
+        if self.rt.room_seen && now_ms - self.rt.join_started < JOIN_GIVE_UP_MS {
+            self.rt.join_timeout_at = Some(now_ms + JOIN_TIMEOUT_MS);
             return;
         }
-        let live = self.state.as_ref().is_some_and(|s| s.status == PartyStatus::Live);
-        let msg = if someone || !live { UNREACHABLE } else { "There's no watch party with that code." };
+        let msg =
+            if self.rt.room_seen || !self.is_live() { UNREACHABLE } else { "There's no watch party with that code." };
         self.fail_join(msg, now_ms, effects);
     }
 
     fn fail_join(&mut self, msg: &str, now_ms: f64, effects: &mut Vec<RoomEffect>) {
-        if !self.pending_join {
+        if !std::mem::take(&mut self.pending_join) {
             return;
         }
         self.say(now_ms, format!("join failed: {msg}"));
-        self.pending_join = false;
         effects.extend(self.leave_party(now_ms));
         effects.push(RoomEffect::JoinFailed(msg.to_owned()));
     }
 
     fn check_joined(&mut self, effects: &mut Vec<RoomEffect>) {
-        if !self.pending_join {
-            return;
-        }
-        if self.state.as_ref().is_some_and(|s| !s.knocking && s.playback.is_some()) {
+        if self.pending_join && self.state.as_ref().is_some_and(|s| !s.knocking && s.playback.is_some()) {
             self.pending_join = false;
             effects.push(RoomEffect::Joined);
         }
@@ -1460,11 +1278,12 @@ impl PartyRoom {
         if self.state.as_ref().is_none_or(|s| !s.knocking) {
             return;
         }
-        self.join_timeout_at = None;
+        self.rt.join_timeout_at = None;
         self.say(now_ms, "let in");
         if let Some(st) = &mut self.state {
             st.knocking = false;
         }
+        self.bump_rev();
         if let Some(m) = &mut self.self_member {
             m.knock = false;
             m.seq += 1;
@@ -1475,47 +1294,33 @@ impl PartyRoom {
     }
 
     fn send_hello(&mut self, now_ms: f64, effects: &mut Vec<RoomEffect>) {
-        let Some(me_id) = self.self_member.as_ref().map(|m| m.id.clone()) else {
-            return;
-        };
-        self.last_hello = now_ms;
+        let Some(me_id) = self.self_member.as_ref().map(|m| m.id.clone()) else { return };
+        self.rt.last_hello = Some(now_ms);
         effects.push(RoomEffect::Send(json!({ "t": "hello", "from": me_id })));
     }
 
     fn send_ping(&mut self, now_ms: f64, effects: &mut Vec<RoomEffect>) {
-        let (Some(st), Some(me)) = (&self.state, &self.self_member) else {
-            return;
-        };
-        if st.status == PartyStatus::Live && self.unanswered >= ECHO_MISSES {
-            let n = self.unanswered;
+        let Some(me_id) = self.self_member.as_ref().map(|m| m.id.clone()) else { return };
+        if self.is_live() && self.rt.unanswered >= ECHO_MISSES {
+            let n = self.rt.unanswered;
             self.reopen(&format!("my last {n} pings haven't come back: reconnecting"), now_ms, effects);
             return;
         }
-        effects.push(RoomEffect::Send(json!({
-            "t": "ping",
-            "from": me.id,
-            "sent": now_ms,
-            "seq": self.sent_seq
-        })));
-        self.unanswered += 1;
+        effects.push(RoomEffect::Send(json!({ "t": "ping", "from": me_id, "sent": now_ms, "seq": self.rt.sent_seq })));
+        self.rt.unanswered += 1;
     }
 
     fn send_rules(&self, effects: &mut Vec<RoomEffect>) {
-        let (Some(st), Some(me)) = (&self.state, &self.self_member) else {
-            return;
-        };
-        if st.rules.v > 0 {
-            effects.push(RoomEffect::Send(json!({ "t": "rules", "from": me.id, "rules": st.rules })));
+        if let (Some(st), Some(me)) = (&self.state, &self.self_member) {
+            if st.rules.v > 0 {
+                effects.push(RoomEffect::Send(json!({ "t": "rules", "from": me.id, "rules": st.rules })));
+            }
         }
     }
 
     fn send_timeline(&self, no: Option<TimelineRef>, now_ms: f64, effects: &mut Vec<RoomEffect>) {
-        let (Some(st), Some(me)) = (&self.state, &self.self_member) else {
-            return;
-        };
-        let Some(p) = &st.playback else {
-            return;
-        };
+        let (Some(st), Some(me)) = (&self.state, &self.self_member) else { return };
+        let Some(p) = &st.playback else { return };
         let mut tl = p.timeline.clone();
         tl.position = p.expected_position(now_ms);
         tl.lag = self.my_lag();
@@ -1527,51 +1332,40 @@ impl PartyRoom {
     }
 
     fn renew(&mut self, why: &str, now_ms: f64, effects: &mut Vec<RoomEffect>) {
-        if self.self_member.is_none() || now_ms - self.last_renew < HEAL_MS {
+        if self.self_member.is_none() || since(self.rt.last_renew, now_ms) < HEAL_MS {
             return;
         }
-        self.last_renew = now_ms;
+        self.rt.last_renew = Some(now_ms);
         self.say(now_ms, format!("sending my entry again: {why}"));
         self.schedule_entry(0.0, now_ms);
         self.flush_pending_entry(now_ms, effects);
     }
 
     fn ask_for_entry(&mut self, id: &str, why: &str, now_ms: f64, effects: &mut Vec<RoomEffect>) {
-        let Some(me_id) = self.self_member.as_ref().map(|m| m.id.clone()) else {
-            return;
-        };
-        let prev = self.asked.get(id).copied().unwrap_or(f64::NEG_INFINITY);
-        if now_ms - prev < HEAL_MS {
+        let Some(me_id) = self.self_member.as_ref().map(|m| m.id.clone()) else { return };
+        if since(self.rt.asked.get(id).copied(), now_ms) < HEAL_MS {
             return;
         }
-        self.asked.insert(id.to_owned(), now_ms);
+        self.rt.asked.insert(id.to_owned(), now_ms);
         self.say(now_ms, format!("asked {} for its entry: {why}", tag(Some(id))));
         effects.push(RoomEffect::Send(json!({ "t": "presence", "from": me_id, "to": id })));
     }
 
     fn ask_if_stale(&mut self, id: &str, now_ms: f64, effects: &mut Vec<RoomEffect>) {
-        let entry_seq = self.listed.iter().find(|m| m.id() == id).map(|m| m.presence.seq);
-        let theirs = self.pinged.get(id).copied().unwrap_or(0);
-        if let Some(es) = entry_seq {
-            if es < theirs {
-                self.ask_for_entry(id, &format!("stale #{es} < #{theirs}"), now_ms, effects);
-            }
+        let theirs = self.rt.pinged.get(id).copied().unwrap_or(0);
+        if let Some(es) = self.rt.listed.iter().find(|m| m.id() == id).map(|m| m.presence.seq).filter(|&es| es < theirs)
+        {
+            self.ask_for_entry(id, &format!("stale #{es} < #{theirs}"), now_ms, effects);
         }
     }
 
     fn is_lost(&self, id: &str, now_ms: f64) -> bool {
-        let quiet = now_ms - self.heard.get(id).copied().unwrap_or(f64::NEG_INFINITY);
-        if self.missing.contains_key(id) {
-            quiet >= LIVE_MS
-        } else {
-            quiet >= GHOST_MS
-        }
+        let quiet = since(self.rt.heard.get(id).copied(), now_ms);
+        quiet >= if self.rt.missing.contains_key(id) { LIVE_MS } else { GHOST_MS }
     }
 
     fn relay_takes(&self, from: &str, cur: Option<&Playback>, tl: &Timeline) -> bool {
-        let Some(st) = &self.state else {
-            return false;
-        };
+        let Some(st) = &self.state else { return false };
         if !self.in_room(from) {
             return false;
         }
@@ -1579,9 +1373,7 @@ impl PartyRoom {
         if !host && (st.rules.control != RoomControl::Everyone || self.in_room(&tl.by)) {
             return false;
         }
-        let Some(c) = cur else {
-            return true;
-        };
+        let Some(c) = cur else { return true };
         if tl.v < c.timeline.v || (tl.v == c.timeline.v && tl.by < c.timeline.by) {
             return false;
         }
@@ -1589,97 +1381,74 @@ impl PartyRoom {
     }
 
     fn talking_unlisted(&self, now_ms: f64) -> Vec<String> {
-        let (Some(st), Some(me)) = (&self.state, &self.self_member) else {
-            return Vec::new();
-        };
-        self.heard
+        let Some(me) = &self.self_member else { return Vec::new() };
+        self.rt
+            .heard
             .iter()
-            .filter(|(id, at)| {
-                now_ms - **at < LIVE_MS
+            .filter(|(id, &at)| {
+                now_ms - at < LIVE_MS
                     && id.as_str() != me.id
-                    && self.known.contains_key(*id)
-                    && !self.missing.contains_key(*id)
-                    && !self.listed.iter().any(|m| m.id() == id.as_str())
-                    && !st.rules.out.iter().any(|o| o == *id)
-                    && self.known.get(*id).is_some_and(|k| !k.presence.knock || self.admitted.contains(*id))
+                    && !self.rt.missing.contains_key(*id)
+                    && !self.rt.listed.iter().any(|m| m.id() == id.as_str())
+                    && !self.is_out(id)
+                    && self.rt.known.get(*id).is_some_and(|k| !k.presence.knock || self.rt.admitted.contains(*id))
             })
             .map(|(id, _)| id.clone())
             .collect()
     }
 
     fn refresh_members(&mut self, now_ms: f64) {
-        let (Some(st), Some(me)) = (&self.state, &self.self_member) else {
-            return;
-        };
-        let mine = self.listed.iter().find(|m| m.id() == me.id);
-        let up_to_date = mine.is_some_and(|m| m.presence.seq >= me.seq);
-        if !self.presence_seen || up_to_date {
-            self.stale_since = None;
-        } else if self.stale_since.is_none() {
-            self.stale_since = Some(now_ms);
+        let (Some(st), Some(me)) = (&self.state, &self.self_member) else { return };
+        let up_to_date = self.rt.listed.iter().find(|m| m.id() == me.id).is_some_and(|m| m.presence.seq >= me.seq);
+        if !self.rt.presence_seen || up_to_date {
+            self.rt.stale_since = None;
+        } else {
+            self.rt.stale_since.get_or_insert(now_ms);
         }
-        if self.presence_seen && up_to_date {
-            self.unconfirmed = 0;
+        if self.rt.presence_seen && up_to_date {
+            self.rt.unconfirmed = 0;
         }
-        let out = st.rules.out.clone();
         let mut others: Vec<Member> = self
+            .rt
             .listed
             .iter()
             .filter(|m| {
                 m.id() != me.id
-                    && !self.missing.contains_key(m.id())
-                    && !self.ghosts.contains(m.id())
-                    && !out.iter().any(|o| o == m.id())
+                    && !self.rt.missing.contains_key(m.id())
+                    && !self.rt.ghosts.contains(m.id())
+                    && !self.is_out(m.id())
             })
             .cloned()
             .map(|mut m| {
-                if m.presence.knock && self.admitted.contains(m.id()) {
+                if m.presence.knock && self.rt.admitted.contains(m.id()) {
                     m.presence.knock = false;
                 }
-                if self.is_lost(m.id(), now_ms) {
-                    m.lost = true;
-                }
+                m.lost = self.is_lost(m.id(), now_ms);
                 m
             })
             .collect();
         let knockers: Vec<Member> = others
             .iter()
-            .filter(|m| m.presence.knock && self.answered.get(m.id()).and_then(|a| a.refuse).is_none())
+            .filter(|m| m.presence.knock && self.rt.answered.get(m.id()).and_then(|a| a.refuse).is_none())
             .cloned()
             .collect();
         others.retain(|m| !m.presence.knock);
 
-        let lost: Vec<Member> = self
-            .missing
-            .values()
-            .filter(|x| !out.iter().any(|o| o == x.member.id()))
-            .map(|x| {
-                let mut m = x.member.clone();
-                if self.is_lost(m.id(), now_ms) {
-                    m.lost = true;
-                    m.reconnecting = false;
-                } else {
-                    m.lost = false;
-                    m.reconnecting = true;
-                }
-                m
-            })
-            .collect();
+        let lost = self.rt.missing.values().filter(|x| !self.is_out(x.member.id())).map(|x| {
+            let mut m = x.member.clone();
+            m.lost = self.is_lost(m.id(), now_ms);
+            m.reconnecting = !m.lost;
+            m
+        });
+        let unlisted = self.talking_unlisted(now_ms).into_iter().filter_map(|id| {
+            let mut m = self.rt.known.get(&id)?.clone();
+            m.presence.knock = false;
+            m.reconnecting = true;
+            m.lost = false;
+            Some(m)
+        });
 
-        let unlisted: Vec<Member> = self
-            .talking_unlisted(now_ms)
-            .into_iter()
-            .filter_map(|id| {
-                let mut m = self.known.get(&id)?.clone();
-                m.presence.knock = false;
-                m.reconnecting = true;
-                m.lost = false;
-                Some(m)
-            })
-            .collect();
-
-        let mut members = Vec::new();
-        members.extend(others);
+        let mut members = others;
         members.extend(lost);
         members.extend(unlisted);
         members.push(Member::from_presence(me.clone()));
@@ -1690,114 +1459,117 @@ impl PartyRoom {
         let host_id = named.or_else(|| present.first().copied()).map(|m| m.id().to_owned());
         let before = st.host_id.clone();
 
+        let mut changed = false;
         if let Some(st) = &mut self.state {
-            st.members = members.clone();
-            st.knockers = knockers;
-            st.host_id = host_id.clone();
+            if st.members != members || st.knockers != knockers || st.host_id != host_id {
+                st.members = members.clone();
+                st.knockers = knockers;
+                st.host_id = host_id.clone();
+                changed = true;
+            }
         }
-        if self.presence_seen && before.is_some() && host_id.is_some() && before != host_id {
+        if changed {
+            self.bump_rev();
+        }
+        if self.rt.presence_seen && before.is_some() && host_id.is_some() && before != host_id {
             let who = host_id.as_deref().and_then(|h| members.iter().find(|m| m.id() == h).cloned());
             self.push_note(who, "is now the host", false, now_ms);
         }
     }
 
     fn duty(&mut self, now_ms: f64, wall_ms: f64, effects: &mut Vec<RoomEffect>) {
-        let Some(st) = &self.state else {
-            return;
-        };
-        let Some(me_id) = self.self_member.as_ref().map(|m| m.id.clone()) else {
-            return;
-        };
-        if st.playback.is_none() && st.status == PartyStatus::Live && now_ms - self.last_hello >= HEAL_MS {
+        let (Some(st), Some(me_id)) = (&self.state, self.self_member.as_ref().map(|m| m.id.clone())) else { return };
+        let live = st.status == PartyStatus::Live;
+        if st.playback.is_none() && live && since(self.rt.last_hello, now_ms) >= HEAL_MS {
             self.send_hello(now_ms, effects);
         }
-        if let Some(stale) = self.stale_since {
-            if now_ms - stale >= HEAL_MS
-                && self.pending_entry_at.is_none()
-                && self.state.as_ref().is_some_and(|s| s.status == PartyStatus::Live)
-            {
-                self.stale_since = Some(now_ms);
-                if self.unconfirmed >= 2 {
-                    self.reopen("presence entry stayed stale: reconnecting", now_ms, effects);
-                } else {
-                    self.schedule_entry(0.0, now_ms);
-                    self.flush_pending_entry(now_ms, effects);
-                }
+        if self.rt.stale_since.is_some_and(|s| now_ms - s >= HEAL_MS) && self.rt.pending_entry_at.is_none() && live {
+            self.rt.stale_since = Some(now_ms);
+            if self.rt.unconfirmed >= 2 {
+                self.reopen("presence entry stayed stale: reconnecting", now_ms, effects);
+            } else {
+                self.schedule_entry(0.0, now_ms);
+                self.flush_pending_entry(now_ms, effects);
             }
         }
 
         let mut gone = false;
-        let out = self.state.as_ref().map(|s| s.rules.out.clone()).unwrap_or_default();
-        let quiet = self.state.as_ref().is_some_and(|s| s.quiet);
-
-        let missing_ids: Vec<String> = self.missing.keys().cloned().collect();
-        for id in missing_ids {
-            let since = self.missing[&id].since;
-            let last_heard = self.heard.get(&id).copied().unwrap_or(f64::NEG_INFINITY);
-            let deadline = since.max(last_heard + LIVE_MS);
-            if !self.is_lost(&id, now_ms) || now_ms - deadline < GONE_MS {
-                continue;
+        if !self.rt.missing.is_empty() {
+            let missing_ids: Vec<String> = self.rt.missing.keys().cloned().collect();
+            for id in missing_ids {
+                let deadline = self.rt.missing[&id]
+                    .since
+                    .max(self.rt.heard.get(&id).copied().unwrap_or(f64::NEG_INFINITY) + LIVE_MS);
+                if self.is_lost(&id, now_ms) && now_ms - deadline >= GONE_MS {
+                    if let Some(entry) = self.rt.missing.remove(&id) {
+                        self.rt.heard.remove(&id);
+                        if !self.is_out(&id) {
+                            self.note_left(entry.member, now_ms);
+                        }
+                        gone = true;
+                    }
+                }
             }
-            if let Some(entry) = self.missing.remove(&id) {
-                self.heard.remove(&id);
-                if !quiet && !out.iter().any(|o| o == &id) {
-                    self.push_note(Some(entry.member), "left", false, now_ms);
+        }
+        if self.is_live() && !self.rt.listed.is_empty() {
+            let newly_ghosted: Vec<Member> = self
+                .rt
+                .listed
+                .iter()
+                .filter(|m| {
+                    m.id() != me_id
+                        && !self.rt.missing.contains_key(m.id())
+                        && !self.rt.ghosts.contains(m.id())
+                        && now_ms - self.rt.heard.get(m.id()).copied().unwrap_or(now_ms) >= GHOST_MS + GONE_MS
+                })
+                .cloned()
+                .collect();
+            for m in newly_ghosted {
+                self.rt.ghosts.insert(m.id().to_owned());
+                if !m.presence.knock && !self.is_out(m.id()) {
+                    self.note_left(m, now_ms);
                 }
                 gone = true;
             }
         }
-
-        if self.state.as_ref().is_some_and(|s| s.status == PartyStatus::Live) {
-            let listed_copy = self.listed.clone();
-            for m in listed_copy {
-                if m.id() == me_id || self.missing.contains_key(m.id()) || self.ghosts.contains(m.id()) {
-                    continue;
-                }
-                let last_heard = self.heard.get(m.id()).copied().unwrap_or(now_ms);
-                if now_ms - last_heard < GHOST_MS + GONE_MS {
-                    continue;
-                }
-                self.ghosts.insert(m.id().to_owned());
-                if !quiet && !m.presence.knock && !out.iter().any(|o| o == m.id()) {
-                    self.push_note(Some(m), "left", false, now_ms);
-                }
-                gone = true;
+        if !self.rt.pinged.is_empty() {
+            for id in self.rt.pinged.keys().cloned().collect::<Vec<_>>() {
+                self.ask_if_stale(&id, now_ms, effects);
             }
         }
-
-        let pinged_ids: Vec<String> = self.pinged.keys().cloned().collect();
-        for id in pinged_ids {
-            self.ask_if_stale(&id, now_ms, effects);
-        }
-        let heard_ids: Vec<(String, f64)> = self.heard.iter().map(|(k, v)| (k.clone(), *v)).collect();
-        for (id, at) in heard_ids {
-            if now_ms - at >= LIVE_MS || out.iter().any(|o| o == &id) || id == me_id {
-                continue;
+        if !self.rt.heard.is_empty() {
+            let need_ask: Vec<String> = self
+                .rt
+                .heard
+                .iter()
+                .filter(|(id, at)| {
+                    now_ms - **at < LIVE_MS
+                        && id.as_str() != me_id
+                        && !self.is_out(id)
+                        && (!self.rt.listed.iter().any(|m| m.id() == id.as_str())
+                            || self.rt.missing.contains_key(id.as_str()))
+                })
+                .map(|(id, _)| id.clone())
+                .collect();
+            for id in need_ask {
+                self.ask_for_entry(&id, "talking, missing from presence", now_ms, effects);
             }
-            if self.listed.iter().any(|m| m.id() == id) && !self.missing.contains_key(&id) {
-                continue;
-            }
-            self.ask_for_entry(&id, "talking, missing from presence", now_ms, effects);
         }
 
         let changed = self.state.as_ref().is_some_and(|st| {
-            let mut shown_lost: Vec<&str> = st.members.iter().filter(|m| m.lost).map(|m| m.id()).collect();
-            let mut now_lost: Vec<&str> =
-                st.members.iter().filter(|m| m.id() != me_id && self.is_lost(m.id(), now_ms)).map(|m| m.id()).collect();
-            shown_lost.sort_unstable();
-            now_lost.sort_unstable();
+            let shown_lost: HashSet<&str> = st.members.iter().filter(|m| m.lost).map(Member::id).collect();
+            let now_lost: HashSet<&str> =
+                st.members.iter().filter(|m| m.id() != me_id && self.is_lost(m.id(), now_ms)).map(Member::id).collect();
             if shown_lost != now_lost {
                 return true;
             }
-            let mut shown_unlisted: Vec<String> = st
+            let shown_unlisted: HashSet<String> = st
                 .members
                 .iter()
-                .filter(|m| m.reconnecting && !self.missing.contains_key(m.id()))
+                .filter(|m| m.reconnecting && !self.rt.missing.contains_key(m.id()))
                 .map(|m| m.id().to_owned())
                 .collect();
-            let mut cur_unlisted = self.talking_unlisted(now_ms);
-            shown_unlisted.sort();
-            cur_unlisted.sort();
+            let cur_unlisted: HashSet<String> = self.talking_unlisted(now_ms).into_iter().collect();
             shown_unlisted != cur_unlisted
         });
         if gone || changed {
@@ -1807,17 +1579,10 @@ impl PartyRoom {
     }
 
     fn host_duty(&mut self, now_ms: f64, wall_ms: f64, effects: &mut Vec<RoomEffect>) {
-        if !self.is_host() {
-            return;
-        }
-        let (Some(st), Some(me)) = (&self.state, &self.self_member) else {
-            return;
-        };
-        let Some(p) = st.playback.clone() else {
-            return;
-        };
-        if st.rules.host.as_deref().is_some_and(|h| h != me.id) {
-            let me_id = me.id.clone();
+        let Some(me_id) = self.host_me_id() else { return };
+        let Some(st) = &self.state else { return };
+        let Some(p) = st.playback.clone() else { return };
+        if st.rules.host.as_deref().is_some_and(|h| h != me_id) {
             effects.extend(self.set_rules(
                 RulesPatch { host: Some(Some(me_id)), ..Default::default() },
                 now_ms,
@@ -1830,68 +1595,52 @@ impl PartyRoom {
             return;
         }
 
-        let out = st.rules.out.clone();
-        let locked = st.rules.locked;
-        let approve = st.rules.approve;
-        let me_id = me.id.clone();
-        let knocking: Vec<Member> = self
+        let (locked, approve, wait_rule, stall_rule) =
+            (st.rules.locked, st.rules.approve, st.rules.wait, st.rules.stall && !p.timeline.paused);
+        let members = st.members.clone();
+        let knocking: Vec<String> = self
+            .rt
             .listed
             .iter()
             .filter(|m| {
                 m.presence.knock
-                    && !out.iter().any(|o| o == m.id())
-                    && self.answered.get(m.id()).and_then(|a| a.refuse) != Some(Refusal::Denied)
+                    && !self.is_out(m.id())
+                    && self.rt.answered.get(m.id()).and_then(|a| a.refuse) != Some(Refusal::Denied)
             })
-            .cloned()
+            .map(|m| m.id().to_owned())
             .collect();
-        for k in knocking {
-            let prev = self.answered.get(k.id()).cloned();
+        for id in knocking {
+            let prev = self.rt.answered.get(&id).cloned();
             if prev.as_ref().is_some_and(|a| now_ms - a.at < DUTY_MS) {
                 continue;
             }
             if locked {
-                self.answered.insert(k.id().to_owned(), AnsweredEntry { at: now_ms, refuse: Some(Refusal::Locked) });
-                effects.push(RoomEffect::Send(json!({
-                    "t": "refuse",
-                    "from": me_id,
-                    "to": k.id(),
-                    "why": "locked"
-                })));
+                self.rt.answered.insert(id.clone(), AnsweredEntry { at: now_ms, refuse: Some(Refusal::Locked) });
+                effects.push(RoomEffect::Send(json!({ "t": "refuse", "from": me_id, "to": id, "why": "locked" })));
             } else if prev.is_some() || !approve {
-                effects.extend(self.admit(k.id(), now_ms));
+                effects.extend(self.admit(&id, now_ms));
             }
         }
 
-        let members = self.state.as_ref().map(|s| s.members.clone()).unwrap_or_default();
-        let wait_rule = self.state.as_ref().is_some_and(|s| s.rules.wait);
         for m in &members {
             if wait_rule && m.presence.waiting && !m.presence.away && !m.lost {
-                self.waiting_since.entry(m.id().to_owned()).or_insert(wall_ms);
+                self.rt.waiting_since.entry(m.id().to_owned()).or_insert(wall_ms);
             } else {
-                self.waiting_since.remove(m.id());
+                self.rt.waiting_since.remove(m.id());
             }
         }
-        self.waiting_since.retain(|id, _| members.iter().any(|m| m.id() == id));
+        self.rt.waiting_since.retain(|id, _| members.iter().any(|m| m.id() == id));
         let loading =
-            members.iter().any(|m| self.waiting_since.get(m.id()).is_some_and(|s| wall_ms - *s < HOLD_MAX_MS));
+            members.iter().any(|m| self.rt.waiting_since.get(m.id()).is_some_and(|s| wall_ms - *s < HOLD_MAX_MS));
 
-        let stall_rule = self.state.as_ref().is_some_and(|s| s.rules.stall && !p.timeline.paused);
         let stalled = self.stalls_held(&members, stall_rule, now_ms);
         let hold = loading || !stalled.is_empty();
         if hold == p.timeline.held {
             return;
         }
-        let patch = if hold && !loading {
-            ActPatch {
-                held: Some(true),
-                position: Some(self.stall_position(&stalled, &p, now_ms)),
-                ..Default::default()
-            }
-        } else {
-            ActPatch { held: Some(hold), ..Default::default() }
-        };
-        let (_, act_fx) = self.party_act(patch, now_ms, wall_ms);
-        effects.extend(act_fx);
+        let position = (hold && !loading).then(|| self.stall_position(&stalled, &p, now_ms));
+        effects
+            .extend(self.party_act(ActPatch { held: Some(hold), position, ..Default::default() }, now_ms, wall_ms).1);
     }
 
     fn stalls_held(&mut self, members: &[Member], on: bool, now_ms: f64) -> Vec<Member> {
@@ -1904,25 +1653,25 @@ impl PartyRoom {
         } else {
             Vec::new()
         };
-        self.stall_since.retain(|id, _| stalling.iter().any(|m| m.id() == id));
-        self.stall_holds.retain(|_, holds| {
+        self.rt.stall_since.retain(|id, _| stalling.iter().any(|m| m.id() == id));
+        self.rt.stall_holds.retain(|_, holds| {
             holds.retain(|t| now_ms - *t < STALL_WINDOW_MS);
             !holds.is_empty()
         });
         let mut out = Vec::new();
         for m in stalling {
-            let Some(&since) = self.stall_since.get(m.id()) else {
-                self.stall_since.insert(m.id().to_owned(), now_ms);
+            let Some(&since) = self.rt.stall_since.get(m.id()) else {
+                self.rt.stall_since.insert(m.id().to_owned(), now_ms);
                 continue;
             };
             if now_ms - since < STALL_SETTLE_MS || now_ms - since >= STALL_HOLD_MAX_MS {
                 continue;
             }
-            let holds = self.stall_holds.entry(m.id().to_owned()).or_default();
-            if holds.contains(&since) {
-                out.push(m);
-            } else if holds.len() < STALL_HOLDS_MAX {
-                holds.push(since);
+            let holds = self.rt.stall_holds.entry(m.id().to_owned()).or_default();
+            if holds.contains(&since) || holds.len() < STALL_HOLDS_MAX {
+                if !holds.contains(&since) {
+                    holds.push(since);
+                }
                 out.push(m);
             }
         }
@@ -1930,60 +1679,57 @@ impl PartyRoom {
     }
 
     fn is_stalled(&self, m: &Member, now_ms: f64) -> bool {
-        if let Some(at) = self.state.as_ref().and_then(|s| s.positions.get(m.id())) {
-            if let Some(stalled) = at.stalled {
-                if now_ms - at.at_ms < LIVE_MS {
-                    return stalled;
-                }
-            }
-        }
-        m.presence.buffering
+        self.state
+            .as_ref()
+            .and_then(|s| s.positions.get(m.id()))
+            .filter(|at| now_ms - at.at_ms < LIVE_MS)
+            .and_then(|at| at.stalled)
+            .unwrap_or(m.presence.buffering)
     }
 
     fn stall_position(&self, stalled: &[Member], p: &Playback, now_ms: f64) -> f64 {
         let room = p.expected_position(now_ms);
-        let mut best: Option<f64> = None;
-        if let Some(st) = &self.state {
-            for m in stalled {
-                if let Some(at) = st.positions.get(m.id()) {
-                    if at.video_id == p.timeline.media.video_id
-                        && at.paused
-                        && room - at.position > 0.0
-                        && room - at.position <= STALL_REWIND_MAX
-                    {
-                        best = Some(best.map_or(at.position, |b| b.min(at.position)));
-                    }
-                }
-            }
-        }
-        best.unwrap_or(room)
+        let Some(st) = &self.state else { return room };
+        stalled
+            .iter()
+            .filter_map(|m| st.positions.get(m.id()))
+            .filter(|at| {
+                at.video_id == p.timeline.media.video_id
+                    && at.paused
+                    && room - at.position > 0.0
+                    && room - at.position <= STALL_REWIND_MAX
+            })
+            .map(|at| at.position)
+            .reduce(f64::min)
+            .unwrap_or(room)
     }
 
     fn describe_change(&mut self, prev: &Playback, next: &Playback, now_ms: f64) {
         if next.timeline.held != prev.timeline.held {
             return;
         }
-        let who = self.state.as_ref().and_then(|s| s.members.iter().find(|m| m.id() == next.timeline.by).cloned());
-        if prev.timeline.media.video_id != next.timeline.media.video_id {
-            let txt = next
-                .timeline
+        let who = self.state_member(&next.timeline.by);
+        let msg = if prev.timeline.media.video_id != next.timeline.media.video_id {
+            next.timeline
                 .media
                 .label
                 .as_ref()
-                .map(|l| format!("put on {l}"))
-                .unwrap_or_else(|| "changed what's playing".into());
-            self.push_note(who, &txt, false, now_ms);
+                .map_or_else(|| "changed what's playing".into(), |l| format!("put on {l}"))
+        } else if prev.timeline.media != next.timeline.media {
             return;
-        }
-        if prev.timeline.media != next.timeline.media {
+        } else if prev.timeline.paused != next.timeline.paused {
+            if next.timeline.paused { "paused" } else { "resumed" }.into()
+        } else if (next.timeline.position - prev.expected_position(now_ms)).abs() > 3.0 {
+            format!("jumped to {}", format_time(next.timeline.position))
+        } else {
             return;
-        }
-        if prev.timeline.paused != next.timeline.paused {
-            self.push_note(who, if next.timeline.paused { "paused" } else { "resumed" }, false, now_ms);
-            return;
-        }
-        if (next.timeline.position - prev.expected_position(now_ms)).abs() > 3.0 {
-            self.push_note(who, &format!("jumped to {}", format_time(next.timeline.position)), false, now_ms);
+        };
+        self.push_note(who, &msg, false, now_ms);
+    }
+
+    fn note_left(&mut self, member: Member, now_ms: f64) {
+        if self.state.as_ref().is_some_and(|s| !s.quiet) {
+            self.push_note(Some(member), "left", false, now_ms);
         }
     }
 
@@ -1991,32 +1737,31 @@ impl PartyRoom {
         self.note_id += 1;
         let id = self.note_id;
         if let Some(st) = &mut self.state {
-            if st.notes.len() >= 3 {
-                st.notes.remove(0);
-            }
-            st.notes.push(PartyNote { id, who, text: text.to_owned(), system, expires_at: now_ms + NOTE_MS });
+            push_capped(
+                &mut st.notes,
+                3,
+                PartyNote { id, who, text: text.to_owned(), system, expires_at: now_ms + NOTE_MS },
+            );
+            self.bump_rev();
         }
     }
 
     fn push_reaction(&mut self, from: &str, emoji: &str, now_ms: f64) {
         self.reaction_id += 1;
-        let id = self.reaction_id;
-        let who = self
-            .state
-            .as_ref()
-            .and_then(|s| s.members.iter().find(|m| m.id() == from).cloned())
-            .or_else(|| self.self_member.as_ref().filter(|m| m.id == from).cloned().map(Member::from_presence));
+        let (id, who) = (self.reaction_id, self.find_member(from));
         if let Some(st) = &mut self.state {
-            if st.reactions.len() >= REACTION_MAX {
-                st.reactions.remove(0);
-            }
-            st.reactions.push(PartyReaction {
-                id,
-                from: from.to_owned(),
-                who,
-                emoji: emoji.to_owned(),
-                expires_at: now_ms + REACTION_MS,
-            });
+            push_capped(
+                &mut st.reactions,
+                REACTION_MAX,
+                PartyReaction {
+                    id,
+                    from: from.to_owned(),
+                    who,
+                    emoji: emoji.to_owned(),
+                    expires_at: now_ms + REACTION_MS,
+                },
+            );
+            self.bump_rev();
         }
     }
 
@@ -2024,18 +1769,38 @@ impl PartyRoom {
         if self.state.as_ref().is_some_and(|s| s.chat.iter().any(|c| c.id == id)) {
             return;
         }
-        let who = self
-            .state
-            .as_ref()
-            .and_then(|s| s.members.iter().find(|m| m.id() == from).cloned())
-            .or_else(|| self.self_member.as_ref().filter(|m| m.id == from).cloned().map(Member::from_presence));
+        let who = self.find_member(from);
         if let Some(st) = &mut self.state {
-            if st.chat.len() >= CHAT_MAX {
-                st.chat.remove(0);
-            }
-            st.chat.push(PartyChatMessage { id, from: from.to_owned(), who, text, at_wall_ms: wall_ms });
+            push_capped(
+                &mut st.chat,
+                CHAT_MAX,
+                PartyChatMessage { id, from: from.to_owned(), who, text, at_wall_ms: wall_ms },
+            );
+            self.bump_rev();
         }
     }
+}
+
+fn new_presence(id: String, name: String, avatar: String, joined_at: f64, knock: bool) -> PartyPresence {
+    PartyPresence { id, name, avatar, joined_at, waiting: knock, away: false, buffering: false, knock, seq: 1 }
+}
+
+fn push_capped<T>(v: &mut Vec<T>, max: usize, item: T) {
+    if v.len() >= max {
+        v.remove(0);
+    }
+    v.push(item);
+}
+
+fn advance_timer(slot: &mut Option<f64>, now_ms: f64, step: f64) -> bool {
+    let Some(t) = slot.as_mut() else { return false };
+    if now_ms < *t {
+        return false;
+    }
+    while *t <= now_ms {
+        *t += step;
+    }
+    true
 }
 
 fn describe_timeline(tl: &Timeline) -> String {

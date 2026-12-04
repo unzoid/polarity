@@ -1,407 +1,189 @@
-/* --- Anime tab (screens/Anime.tsx) and an anime's page (screens/AnimeDetail.tsx).
-       Same cards, rows and title page as the rest of the app; anime adds its
-       cover's key colour (--cover), airing countdowns and episode badges. */
-
 /* --- Cards ------------------------------------------------------------------ */
-.anime-card .anime-card-frame {
-  background: color-mix(in srgb, var(--cover, var(--tone-5)) 55%, var(--tone-1));
-}
-.anime-card:disabled {
-  cursor: default;
-  opacity: 0.75;
-}
-/* The score pill itself is shared with IMDb ratings (.card-score, cards.css). */
+.anime-card .anime-card-frame { background: color-mix(in srgb, var(--cover, var(--tone-5)) 55%, var(--tone-1)); }
+.anime-card:disabled { cursor: default; opacity: 0.75; }
 .anime-card-score {
-  position: absolute;
-  top: 0.4rem;
-  right: 0.4rem;
-  z-index: 1;
+  position: absolute; top: 0.4rem; right: 0.4rem; z-index: 1;
   font-size: var(--fs-micro);
 }
-/* Settings → Browsing → Mature content: blurred. Dark frosted glass over the
-   whole picture (nothing of it reads through), a warning and "18+". */
 .card-mature {
-  position: absolute;
-  inset: 0;
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  justify-content: center;
-  gap: 0.375rem;
+  position: absolute; inset: 0;
+  display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 0.375rem;
   border-radius: inherit;
-  background: color-mix(in srgb, var(--tone-0) 62%, transparent);
-  -webkit-backdrop-filter: blur(40px) saturate(120%);
-  backdrop-filter: blur(40px) saturate(120%);
+  background: color-mix(in srgb, var(--tone-0) 92%, transparent);
   color: rgb(var(--ink) / 0.6);
 }
-.card-mature-label {
-  font-size: var(--fs-xs);
-  font-weight: 700;
-  letter-spacing: 0.04em;
-}
-/* A franchise entry that's read, not watched: opens on MyAnimeList. */
+.card-mature-label { font-size: var(--fs-xs); font-weight: 700; letter-spacing: 0.04em; }
 .card-kind-badge {
-  position: absolute;
-  top: 0.4rem;
-  left: 0.4rem;
-  z-index: 1;
+  position: absolute; top: 0.4rem; left: 0.4rem; z-index: 1;
   padding: 0.36em 0.55em;
   border-radius: var(--r-xs);
-  background: rgb(0 0 0 / 0.72);
-  color: #fff;
-  font-size: var(--fs-micro);
-  font-weight: 650;
-  line-height: 1;
-  letter-spacing: 0.02em;
-  text-transform: uppercase;
+  background: rgb(0 0 0 / 0.72); color: #fff;
+  font-size: var(--fs-micro); font-weight: 650; line-height: 1; letter-spacing: 0.02em; text-transform: uppercase;
   pointer-events: none;
 }
-/* A landscape card whose show has no banner gets its portrait cover cropped, not a taller card. */
-.card-landscape.anime-card .card-img {
-  position: absolute;
-  inset: 0;
-}
+.card-landscape.anime-card .card-img { position: absolute; inset: 0; }
 
 /* --- The tab: Home's layout (.home), plus the way to Schedule and Browse ------ */
-.anime[data-hero="false"] .home-rows {
-  margin-top: 0;
-  padding-top: calc(var(--nav-h) + 1.5rem);
-}
-.anime-unreachable {
-  padding-top: calc(var(--nav-h) + 3rem);
-}
-/* Under the carousel: Schedule and Browse, then a way in by genre or kind of show. */
+.anime[data-hero="false"] .home-rows { margin-top: 0; padding-top: calc(var(--nav-h) + 1.5rem); }
+.anime-unreachable { padding-top: calc(var(--nav-h) + 3rem); }
 .anime-nav {
-  position: relative;
-  z-index: 1;
-  display: flex;
-  align-items: center;
-  gap: 0.5rem;
-  margin-top: 2rem;
-  padding: 0.25rem var(--content-start);
-  overflow-x: auto;
-  scrollbar-width: none;
+  position: relative; z-index: 1;
+  display: flex; align-items: center; gap: 0.5rem;
+  margin-top: 2rem; padding: 0.25rem var(--content-start);
+  overflow-x: auto; scrollbar-width: none;
   mask-image: linear-gradient(to right, #000 calc(100% - 4rem), transparent);
 }
-.anime-nav::-webkit-scrollbar {
-  display: none;
-}
+.anime-nav::-webkit-scrollbar, .anime-cast-content[hidden] { display: none; }
 .anime[data-hero="false"] .anime-nav {
   padding-top: calc(var(--nav-h) + 1.5rem);
+  & + .home-rows { padding-top: 0; }
 }
-.anime[data-hero="false"] .anime-nav + .home-rows {
-  padding-top: 0;
-}
-.anime-nav-main {
-  color: var(--text);
-}
+.anime-nav-main, .anime-pick-item[aria-current="true"], .anime-episodes-tools .segmented-active .segmented-item { color: var(--text); }
 .anime-nav-sep {
   flex: none;
-  width: 1px;
-  height: 1.5rem;
+  width: 1px; height: 1.5rem;
   margin: 0 0.5rem;
   background: var(--hairline-strong);
 }
 .anime-row-link {
-  display: inline-flex;
-  align-items: center;
-  gap: 0.125rem;
-  font-size: var(--fs-base);
-  font-weight: 550;
+  display: inline-flex; align-items: center; gap: 0.125rem;
+  font-size: var(--fs-base); font-weight: 550;
   color: var(--text-2);
-}
-@media (hover: hover) and (pointer: fine) {
-  .anime-row-link:hover {
-    color: var(--text);
-  }
 }
 
 /* --- Shared bits ---------------------------------------------------------------- */
 .anime-meta-line {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 0.5rem;
+  display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem;
   margin: 0;
   color: var(--text-2);
 }
 .anime-score {
-  display: inline-flex;
-  align-items: center;
-  gap: 0.25rem;
+  display: inline-flex; align-items: center; gap: 0.25rem;
   font-weight: 650;
   color: var(--text);
+  & svg { color: var(--brand-imdb); }
 }
-.anime-score svg {
-  color: var(--brand-imdb);
-}
-/* Next episode: a plain line of type, as tvOS prints "New episode Monday" -
-   no chip, no tint. The episode leads in full white, the when follows in the
-   secondary grey; a soft shadow is all it needs to read over bright art. */
 .anime-next {
   margin: 0;
   font-weight: 500;
   color: rgb(var(--ink-text) / 0.68);
   text-shadow: 0 1px 8px var(--text-halo);
 }
-.anime-next-ep {
-  font-weight: 650;
-  color: var(--text);
-}
+.anime-next-ep { font-weight: 650; color: var(--text); }
 
 /* --- Schedule ------------------------------------------------------------------ */
-.anime-schedule {
-  padding: 0 var(--gutter) 0 var(--content-start);
-}
+.anime-schedule { padding: 0 var(--gutter) 0 var(--content-start); }
 .anime-days {
-  display: flex;
-  gap: 0.5rem;
+  display: flex; gap: 0.5rem;
   margin-bottom: 1.5rem;
-  overflow-x: auto;
-  scrollbar-width: none;
+  overflow-x: auto; scrollbar-width: none;
 }
 .anime-day {
-  flex: none;
-  display: flex;
-  flex-direction: column;
-  align-items: flex-start;
-  gap: 0.125rem;
+  flex: none; display: flex; flex-direction: column; align-items: flex-start; gap: 0.125rem;
   min-width: 6.5rem;
   padding: 0.625rem 0.875rem;
-  border: 1px solid var(--hairline);
-  border-radius: var(--r-md);
+  border: 1px solid var(--hairline); border-radius: var(--r-md);
   background: rgb(var(--ink) / 0.03);
   text-align: left;
   transition: background-color var(--dur-fast) var(--ease-std);
 }
-.anime-day-name {
-  font-size: var(--fs-base);
-  font-weight: 650;
-}
-.anime-day-date {
-  font-size: var(--fs-xs);
-  color: var(--text-3);
-}
+.anime-day-name { font-size: var(--fs-base); font-weight: 650; }
+.anime-day-date { font-size: var(--fs-xs); color: var(--text-3); }
 .anime-day[aria-checked="true"] {
   border-color: transparent;
-  background: var(--pill-light);
-  color: var(--text-on-light);
+  background: var(--pill-light); color: var(--text-on-light);
+  & .anime-day-date { color: inherit; opacity: 0.65; }
 }
-.anime-day[aria-checked="true"] .anime-day-date {
-  color: inherit;
-  opacity: 0.65;
-}
-@media (hover: hover) and (pointer: fine) {
-  .anime-day[aria-checked="false"]:hover {
-    background: rgb(var(--ink) / 0.07);
-  }
-}
-.anime-slots {
-  display: grid;
-  gap: 0.5rem;
-}
+.anime-slots { display: grid; gap: 0.5rem; }
 .anime-slot {
-  display: grid;
-  grid-template-columns: 5.5rem 3.5rem minmax(0, 1fr) auto;
-  align-items: center;
-  gap: 1rem;
+  display: grid; grid-template-columns: 5.5rem 3.5rem minmax(0, 1fr) auto; align-items: center; gap: 1rem;
   padding: 0.5rem 1rem 0.5rem 0.75rem;
   border-radius: var(--r-md);
   background: var(--fill-1);
   text-align: left;
   transition: background-color var(--dur-fast) var(--ease-std);
+  &[data-aired="true"] { opacity: 0.6; }
 }
-.anime-slot[data-aired="true"] {
-  opacity: 0.6;
-}
-@media (hover: hover) and (pointer: fine) {
-  .anime-slot:hover {
-    background: rgb(var(--ink) / 0.09);
-    opacity: 1;
-  }
-}
-.anime-slot-time {
-  font-size: var(--fs-lg);
-  font-weight: 650;
-}
+.anime-slot-time { font-size: var(--fs-lg); font-weight: 650; }
 .anime-slot-cover {
-  width: 3.5rem;
-  aspect-ratio: 2 / 3;
+  width: 3.5rem; aspect-ratio: 2 / 3;
   border-radius: var(--r-xs);
   object-fit: cover;
   background: var(--fill-2);
 }
 .anime-slot-text {
-  display: flex;
-  flex-direction: column;
-  gap: 0.2rem;
+  display: flex; flex-direction: column; gap: 0.2rem;
   min-width: 0;
 }
-.anime-slot-title {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-.anime-slot-when {
-  font-size: var(--fs-sm);
-  font-weight: 600;
-  color: var(--text-2);
-}
+.anime-slot-title, .film-card-title { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.anime-slot-when { font-size: var(--fs-sm); font-weight: 600; color: var(--text-2); }
 
 /* --- Browse ------------------------------------------------------------------ */
 .anime-filters {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 0.5rem;
+  display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem;
   padding: 0 var(--gutter) 1.75rem var(--content-start);
 }
-.anime-search {
-  flex: 1 1 16rem;
-  max-width: 24rem;
-}
-/* Round, shaded like the dropdowns beside it; a count sits on its shoulder once filters are on. */
+.anime-search { flex: 1 1 16rem; max-width: 24rem; }
 .anime-filter-button {
   position: relative;
-  display: grid;
-  place-items: center;
-  flex: none;
-  width: 2.25rem;
-  height: 2.25rem;
-  border-radius: var(--r-round);
-  border: 1px solid var(--hairline-strong);
+  display: grid; place-items: center; flex: none;
+  width: 2.25rem; height: 2.25rem;
+  border-radius: var(--r-round); border: 1px solid var(--hairline-strong);
   background: rgb(var(--ink) / 0.035);
-  box-shadow:
-    inset 0 1px 0 var(--fill-2),
-    0 1px 2px rgb(0 0 0 / 0.05);
+  box-shadow: inset 0 1px 0 var(--fill-2), 0 1px 2px rgb(0 0 0 / 0.05);
   color: var(--text-2);
 }
-@media (hover: hover) and (pointer: fine) {
-  .anime-filter-button:hover {
-    background: rgb(var(--ink) / 0.07);
-    color: var(--text);
-  }
-}
 .anime-filter-count {
-  position: absolute;
-  top: -0.25rem;
-  right: -0.25rem;
-  display: grid;
-  place-items: center;
-  min-width: 1.05rem;
-  height: 1.05rem;
+  position: absolute; top: -0.25rem; right: -0.25rem;
+  display: grid; place-items: center;
+  min-width: 1.05rem; height: 1.05rem;
   padding: 0 0.25rem;
   border-radius: var(--r-pill);
-  background: linear-gradient(180deg, var(--accent-hi), var(--accent));
-  color: var(--accent-fg, #fff);
-  font-size: 0.625rem;
-  font-weight: 700;
+  background: linear-gradient(180deg, var(--accent-hi), var(--accent)); color: var(--accent-fg, #fff);
+  font-size: 0.625rem; font-weight: 700;
 }
 .anime-sort {
   margin-left: auto;
+  & .select-trigger { width: 9.5rem; }
 }
-.anime-sort .select-trigger {
-  width: 9.5rem;
-}
-/* The Filters sheet: every filter, labelled, one under another. */
-.anime-filter-panel {
-  display: grid;
-  gap: 1.125rem;
-  justify-items: start;
-}
-.anime-filter-panel .anime-filter-field {
-  width: 100%;
-}
-.anime-filter-field {
-  display: grid;
-  gap: 0.375rem;
-}
-.anime-filter-label {
-  font-size: var(--fs-xs);
-  font-weight: 600;
-  color: var(--text-3);
-}
-.anime-filter-field .select-trigger {
-  width: 100%;
-}
+.anime-filter-panel { display: grid; gap: 1.125rem; justify-items: start; }
+.anime-filter-panel .anime-filter-field, .anime-filter-field .select-trigger { width: 100%; }
+.anime-filter-field { display: grid; gap: 0.375rem; }
+.anime-filter-label { font-size: var(--fs-xs); font-weight: 600; color: var(--text-3); }
 .anime-active-filters {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 0.5rem;
+  display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem;
   margin: -0.75rem var(--gutter) 1.75rem var(--content-start);
 }
-.anime-clear {
-  margin-left: 0.25rem;
-  font-size: var(--fs-sm);
-}
+.anime-clear, .anime-spoilers { margin-left: 0.25rem; font-size: var(--fs-sm); }
 
 /* --- Title page ------------------------------------------------------------------ */
-.anime-hero .detail-hero-main {
-  gap: 0.75rem;
-}
-.anime-native {
-  margin: -0.25rem 0 0;
-  color: var(--text-2);
-}
-.anime-genres {
-  margin: 0;
-  color: var(--text-2);
-  font-weight: 550;
-}
+.anime-hero .detail-hero-main, .anime-pick-item { gap: 0.75rem; }
+.anime-native { margin: -0.25rem 0 0; color: var(--text-2); }
+.anime-genres { margin: 0; color: var(--text-2); font-weight: 550; }
 .anime-unavailable {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 0.25rem 0.75rem;
+  display: flex; flex-wrap: wrap; align-items: center; gap: 0.25rem 0.75rem;
   margin: 0;
   color: var(--text-3);
 }
-/* A grouped page's pick, for the selected part: under its season tabs (#327). */
-.anime-part-pick {
-  margin: -0.5rem 0 1rem;
-  padding: 0 var(--gutter) 0 var(--content-start);
-}
-/* Choosing the series an anime plays from by hand (components/anime/AnimeSeriesPick.tsx, #189). */
+.anime-part-pick { margin: -0.5rem 0 1rem; padding: 0 var(--gutter) 0 var(--content-start); }
 .anime-pick-trigger {
-  /* A link in the caption line, lined up with the text around it. */
-  margin-inline: -0.25rem;
-  padding: 0.25rem;
+  margin-inline: -0.25rem; padding: 0.25rem;
   border-radius: var(--r-xs);
   font: inherit;
   color: var(--text-2);
   text-decoration: underline;
   text-underline-offset: 3px;
   outline: none;
-}
-.anime-pick-trigger:focus-visible {
-  box-shadow: 0 0 0 2px var(--accent);
-}
-@media (hover: hover) and (pointer: fine) {
-  .anime-pick-trigger:hover {
-    color: var(--text);
-  }
+  &:focus-visible { box-shadow: 0 0 0 2px var(--accent); }
 }
 .anime-pick {
   width: min(320px, calc(100vw - 24px));
+  & .search-field { margin: 0 0.25rem 0.375rem; }
 }
-.anime-pick .search-field {
-  margin: 0 0.25rem 0.375rem;
-}
-/* "Use Polarity's match" (#335): above the search, apart from the results. */
-.anime-pick-automatic {
-  margin-bottom: 0.375rem;
-}
-.anime-pick-item {
-  gap: 0.75rem;
-}
-.anime-pick-item[aria-current="true"] {
-  color: var(--text);
-}
+.anime-pick-automatic { margin-bottom: 0.375rem; }
 .anime-pick-poster {
   flex: none;
-  width: 32px;
-  height: 48px;
+  width: 32px; height: 48px;
   border-radius: var(--r-xs);
   background: var(--fill-2);
   object-fit: cover;
@@ -410,159 +192,67 @@
   flex: 1;
   min-width: 0;
   overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  text-overflow: ellipsis; white-space: nowrap;
 }
-.anime-pick-year {
-  flex: none;
-  color: var(--text-3);
-  font-size: var(--fs-xs);
-}
-.anime-pick-note {
-  margin: 0;
-  padding: 0.5rem 0.625rem;
-  color: var(--text-3);
-}
-
-.anime-characters-wrap {
-  padding: 0 var(--gutter) 3rem var(--content-start);
-}
+.anime-pick-year { flex: none; color: var(--text-3); font-size: var(--fs-xs); }
+.anime-pick-note { margin: 0; padding: 0.5rem 0.625rem; color: var(--text-3); }
+.anime-characters-wrap, .anime-no-episodes { padding: 0 var(--gutter) 3rem var(--content-start); }
 .anime-characters-wrap[data-expanded="false"] {
   padding-bottom: 0.5rem;
-}
-.anime-characters-wrap[data-expanded="false"] .anime-cast-heading {
-  margin-bottom: 0;
+  & .anime-cast-heading { margin-bottom: 0; }
 }
 .anime-cast-heading {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 1rem;
+  display: flex; align-items: center; justify-content: space-between; gap: 1rem;
   margin: 1.5rem 0 1rem;
 }
-.anime-cast-heading h2 {
-  margin: 0;
-}
+.anime-cast-heading h2, .anime-episode-count { margin: 0; }
 .anime-cast-toggle {
-  display: inline-flex;
-  align-items: center;
-  gap: 0.375rem;
+  display: inline-flex; align-items: center; gap: 0.375rem;
   min-height: 2rem;
   cursor: pointer;
   transition: background-color var(--dur-fast) var(--ease-std);
-}
-@media (hover: hover) and (pointer: fine) {
-  .anime-cast-toggle:hover {
-    background: rgb(var(--ink) / 0.08);
-  }
-}
-.anime-cast-toggle[aria-expanded="true"] svg {
-  transform: rotate(180deg);
-}
-.anime-cast-content[hidden] {
-  display: none;
+  &[aria-expanded="true"] svg { transform: rotate(180deg); }
 }
 .anime-episodes-bar {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: space-between;
-  gap: 1rem;
+  display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 1rem;
   margin-bottom: 1rem;
 }
-/* Switching seasons: the last season's episodes and details stay, dimmed, until
-   the new one's arrive (the tabs stay live, to pick again). */
-.anime-body > :not(.seasons),
-.anime-body .seasons > :not(.seasons-tabs) {
-  transition: opacity var(--dur-base) var(--ease-std);
-}
-.anime-body[data-switching] > :not(.seasons),
-.anime-body[data-switching] .seasons > :not(.seasons-tabs) {
-  opacity: 0.4;
-}
-.anime-section-title {
-  margin: 1.5rem 0 1rem;
-  padding: 0 var(--gutter) 0 var(--content-start);
-}
-.anime-episode-count {
-  margin: 0;
-}
-.anime-no-episodes {
-  padding: 0 var(--gutter) 3rem var(--content-start);
-}
-/* The actions are 38px glass pills (the search's circle, Skip Filler, Download
-   Season); the layout switch beside them is a view option, so it stays bare. */
+.anime-body > :not(.seasons), .anime-body .seasons > :not(.seasons-tabs) { transition: opacity var(--dur-base) var(--ease-std); }
+.anime-body[data-switching] > :not(.seasons), .anime-body[data-switching] .seasons > :not(.seasons-tabs) { opacity: 0.4; }
+.anime-section-title { margin: 1.5rem 0 1rem; padding: 0 var(--gutter) 0 var(--content-start); }
 .anime-episodes-tools {
-  display: flex;
-  align-items: center;
-  gap: 0.625rem;
-  flex: none;
-}
-.anime-episodes-tools .btn {
-  min-width: 0;
-  height: 38px;
-  padding: 0 1rem 0 0.875rem;
-  gap: 0.4375rem;
-  background: var(--glass);
-  -webkit-backdrop-filter: var(--blur-control);
-  backdrop-filter: var(--blur-control);
-  box-shadow: 0 0 0 1px var(--glass-edge);
-  font-size: var(--fs-md);
-}
-@media (hover: hover) and (pointer: fine) {
-  .anime-episodes-tools .btn:not(:disabled):hover {
-    background: var(--glass-control-hover);
+  display: flex; align-items: center; gap: 0.625rem; flex: none;
+  & .btn {
+    min-width: 0; height: 38px;
+    padding: 0 1rem 0 0.875rem;
+    gap: 0.4375rem;
+    background: var(--glass);
+    -webkit-backdrop-filter: var(--blur-control); backdrop-filter: var(--blur-control);
+    box-shadow: 0 0 0 1px var(--glass-edge);
+    font-size: var(--fs-md);
   }
+  & .segmented {
+    background: transparent;
+    -webkit-backdrop-filter: none; backdrop-filter: none; box-shadow: none;
+  }
+  & .segmented-active { background: rgb(var(--ink) / 0.08); }
 }
-.anime-episodes-tools .segmented {
-  background: transparent;
-  -webkit-backdrop-filter: none;
-  backdrop-filter: none;
-  box-shadow: none;
-}
-.anime-episodes-tools .segmented-active {
-  background: rgb(var(--ink) / 0.08);
-}
-.anime-episodes-tools .segmented-active .segmented-item {
-  color: var(--text);
-}
-/* The toolbar under the season tabs (#426): one height whatever it holds (Download Season is the
-   tallest), so it stays put from tab to tab; the episode ranges keep their whole width, and the tools
-   give way instead (they move under the ranges), so nothing is cut off. */
 @media (min-width: 601px) {
   .anime-seasons-bar {
-    flex-wrap: wrap;
-    row-gap: 0.75rem;
-  }
-  /* Exactly, not at least: whatever a season's tab adds (the search, Skip Filler) centres in it. */
-  .anime-seasons-bar > .seasons-picker,
-  .anime-seasons-bar > .anime-episodes-tools {
-    height: 2.75rem;
-  }
-  .anime-seasons-bar > .seasons-picker {
-    flex: 0 0 auto;
-    display: flex;
-    align-items: center;
-    overflow: visible;
-  }
-  .anime-seasons-bar .anime-ranges {
-    padding-bottom: 0;
-  }
-  /* From nothing, so the row breaks only at the tools' own width (the search a circle until opened). */
-  .anime-seasons-bar > .anime-episodes-tools {
-    flex: 1 1 0%;
-    justify-content: flex-end;
-  }
-  .anime-seasons-bar .anime-episodes-tools > * {
-    flex: none;
-    white-space: nowrap;
+    flex-wrap: wrap; row-gap: 0.75rem;
+    & > .seasons-picker, & > .anime-episodes-tools { height: 2.75rem; }
+    & > .seasons-picker {
+      flex: 0 0 auto; display: flex; align-items: center;
+      overflow: visible;
+    }
+    & .anime-ranges { padding-bottom: 0; }
+    & > .anime-episodes-tools { flex: 1 1 0%; justify-content: flex-end; }
+    & .anime-episodes-tools > * { flex: none; white-space: nowrap; }
   }
 }
 .anime-ranges {
-  display: flex;
-  gap: 0.375rem;
-  overflow-x: auto;
-  scrollbar-width: none;
+  display: flex; gap: 0.375rem;
+  overflow-x: auto; scrollbar-width: none;
 }
 .anime-range {
   --pill-h: 2rem;
@@ -573,19 +263,10 @@
   padding: 0 calc(var(--pill-px) + var(--pill) * var(--pill-curve));
   border-radius: var(--pill);
   background: var(--fill-2);
-  font-size: var(--fs-sm);
-  font-weight: 600;
+  font-size: var(--fs-sm); font-weight: 600;
   color: var(--text-2);
+  &[aria-checked="true"] { background: var(--pill-light); color: var(--text-on-light); }
 }
-.anime-range[aria-checked="true"] {
-  background: var(--pill-light);
-  color: var(--text-on-light);
-}
-/* Skip Filler: a toggle chip at the toolbar's height, moving as ToggleChip does
-   (chip.css): the light pill grows in under the label from a ::before while the
-   check's track opens and the label slides over; the tick lands 40ms after.
-   Off is quicker than on. The glass stays underneath in both states, so only
-   the fill changes. */
 .genre-chip.anime-filler-chip {
   position: relative;
   isolation: isolate;
@@ -594,69 +275,38 @@
   padding: 0 1rem;
   border: 0;
   background: var(--glass);
-  -webkit-backdrop-filter: var(--blur-control);
-  backdrop-filter: var(--blur-control);
+  -webkit-backdrop-filter: var(--blur-control); backdrop-filter: var(--blur-control);
   box-shadow: 0 0 0 1px var(--glass-edge);
   color: var(--text);
   font-size: var(--fs-md);
-  transition:
-    transform var(--dur-press) var(--ease-out),
-    color 150ms var(--ease-out);
-}
-.genre-chip.anime-filler-chip[aria-pressed="true"] {
-  background: var(--glass);
-  color: var(--text-on-light);
-  transition-duration: var(--dur-press), var(--dur-base);
-}
-.genre-chip.anime-filler-chip:active {
-  transform: scale(0.97);
-}
-.anime-filler-chip.toggle-chip::before {
-  background: var(--text);
-  box-shadow: none;
-}
-@media (hover: hover) and (pointer: fine) {
-  .genre-chip.anime-filler-chip:not([aria-pressed="true"]):hover {
-    background: var(--glass-control-hover);
-    color: var(--text);
+  transition: transform var(--dur-press) var(--ease-out), color 150ms var(--ease-out);
+  &[aria-pressed="true"] {
+    background: var(--glass); color: var(--text-on-light);
+    transition-duration: var(--dur-press), var(--dur-base);
   }
+  &:active { transform: scale(0.97); }
 }
-
-/* Characters: the character on the left, their voice on the right, like AniList. */
-.anime-characters {
-  display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(min(100%, 26rem), 1fr));
-  gap: 0.625rem;
-}
+.anime-filler-chip.toggle-chip::before { background: var(--text); box-shadow: none; }
+.anime-characters { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 26rem), 1fr)); gap: 0.625rem; }
 .anime-character {
-  display: flex;
-  justify-content: space-between;
-  gap: 0.75rem;
+  display: flex; justify-content: space-between; gap: 0.75rem;
   overflow: hidden;
   border-radius: var(--r-md);
   background: var(--fill-1);
 }
 .anime-character-side {
-  display: flex;
-  align-items: stretch;
-  gap: 0.75rem;
+  display: flex; align-items: stretch; gap: 0.75rem;
   min-width: 0;
 }
-.anime-character-va {
-  text-align: right;
-}
+.anime-character-va { text-align: right; }
 .anime-character-img {
   flex: none;
-  width: 4rem;
-  height: 5.5rem;
+  width: 4rem; height: 5.5rem;
   object-fit: cover;
   background: rgb(var(--ink) / 0.05);
 }
 .anime-character-text {
-  display: flex;
-  flex-direction: column;
-  justify-content: space-between;
-  gap: 0.25rem;
+  display: flex; flex-direction: column; justify-content: space-between; gap: 0.25rem;
   min-width: 0;
   padding: 0.625rem 0;
 }
@@ -665,140 +315,55 @@
   overflow: hidden;
   text-overflow: ellipsis;
   display: -webkit-box;
-  -webkit-line-clamp: 2;
-  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2; -webkit-box-orient: vertical;
 }
-.anime-staff-label {
-  margin: 2rem 0 0.75rem;
+.anime-staff-label { margin: 2rem 0 0.75rem; }
+.anime-staff { display: grid; grid-template-columns: repeat(auto-fill, minmax(14rem, 1fr)); gap: 0.75rem 1.5rem; }
+.anime-staff-item { display: flex; flex-direction: column; gap: 0.125rem; }
+:root[data-form="phone"] {
+  & .anime-staff {
+    grid-template-columns: none; grid-template-rows: repeat(2, auto); grid-auto-flow: column;
+    grid-auto-columns: minmax(10rem, 46%); gap: 0.875rem 1.25rem;
+    margin-right: calc(-1 * var(--gutter)); padding-right: var(--gutter);
+    overflow-x: auto; scrollbar-width: none;
+    &::-webkit-scrollbar { display: none; }
+  }
+  & .anime-staff-item > * { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 }
-.anime-staff {
-  display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(14rem, 1fr));
-  gap: 0.75rem 1.5rem;
-}
-.anime-staff-item {
-  display: flex;
-  flex-direction: column;
-  gap: 0.125rem;
-}
-/* A phone: the staff in a sideways strip of two rows, as the cast is, instead of one long column
-   (a show credits dozens) that pushed the details screens away. */
-:root[data-form="phone"] .anime-staff {
-  grid-template-columns: none;
-  grid-template-rows: repeat(2, auto);
-  grid-auto-flow: column;
-  grid-auto-columns: minmax(10rem, 46%);
-  gap: 0.875rem 1.25rem;
-  margin-right: calc(-1 * var(--gutter));
-  padding-right: var(--gutter);
-  overflow-x: auto;
-  scrollbar-width: none;
-}
-:root[data-form="phone"] .anime-staff::-webkit-scrollbar {
-  display: none;
-}
-:root[data-form="phone"] .anime-staff-item > * {
-  overflow: hidden;
-  white-space: nowrap;
-  text-overflow: ellipsis;
-}
-
-/* Details */
-.anime-rankings {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 0.5rem;
-}
+.anime-rankings { display: flex; flex-wrap: wrap; gap: 0.5rem; }
 .anime-tags {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 0.375rem;
+  display: flex; flex-wrap: wrap; align-items: center; gap: 0.375rem;
 }
-.anime-spoilers {
-  margin-left: 0.25rem;
-  font-size: var(--fs-sm);
-}
-.anime-link-icon {
-  width: 15px;
-  height: 15px;
-  border-radius: 3px;
-}
-.anime-related {
-  padding-bottom: 3rem;
-}
-/* Side by side, each as wide as its cards: a one-title Watch Order doesn't
-   hold half the page open. The longer list gives way (and scrolls) first. */
-.anime-franchise-grid {
-  display: flex;
-  gap: 3rem;
-  padding: 0 var(--gutter) 0 var(--content-start);
-}
-/* Never squeezed below two cards (or its one). */
-.anime-franchise-col {
-  flex: 0 1 auto;
-  min-width: calc(var(--cards) * var(--poster-w) + (var(--cards) - 1) * 0.875rem);
-}
+.anime-link-icon { width: 15px; height: 15px; border-radius: 3px; }
+.anime-related { padding-bottom: 3rem; }
+.anime-franchise-grid { display: flex; gap: 3rem; padding: 0 var(--gutter) 0 var(--content-start); }
+.anime-franchise-col { flex: 0 1 auto; min-width: calc(var(--cards) * var(--poster-w) + (var(--cards) - 1) * 0.875rem); }
 @media (max-width: 900px) {
-  .anime-franchise-grid {
-    flex-direction: column;
-  }
+  .anime-franchise-grid { flex-direction: column; }
 }
-.anime-franchise-grid .row-header {
-  padding: 0;
+.anime-franchise-grid {
+  & .row-header { padding: 0; }
+  & .row-scroller { gap: 0.875rem; padding: 14px 0 10px; scroll-padding-inline: 0; }
 }
-.anime-franchise-grid .row-scroller {
-  gap: 0.875rem;
-  padding: 14px 0 10px;
-  scroll-padding-inline: 0;
-}
-
 @media (max-width: 760px) {
-  .anime-slot {
-    grid-template-columns: 4.25rem 3rem minmax(0, 1fr);
-  }
-  .anime-slot-when {
-    display: none;
-  }
+  .anime-slot { grid-template-columns: 4.25rem 3rem minmax(0, 1fr); }
+  .anime-slot-when { display: none; }
 }
-
-/* Long shows: the capped list's way to the rest. */
-.anime-show-all {
-  display: flex;
-  margin: 1.25rem auto 0;
-}
-
-/* The anime's entry on the profile's linked AniList list (#83). */
+.anime-show-all { display: flex; margin: 1.25rem auto 0; }
 .anime-list {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: flex-end;
-  gap: 1rem 2rem;
+  display: flex; flex-wrap: wrap; align-items: flex-end; gap: 1rem 2rem;
   padding: 0 var(--gutter) 0 var(--content-start);
 }
 .anime-list-field {
-  display: flex;
-  flex-direction: column;
-  gap: 0.375rem;
+  display: flex; flex-direction: column; gap: 0.375rem;
   margin: 0;
 }
 .anime-list-stepper {
-  display: flex;
-  align-items: center;
-  gap: 0.5rem;
+  display: flex; align-items: center; gap: 0.5rem;
   min-height: 2.25rem;
 }
-.anime-list-score {
-  width: 4.5rem;
-  text-align: center;
-}
-.anime-list-note {
-  margin: 0.75rem 0 0;
-  padding: 0 var(--gutter) 0 var(--content-start);
-}
-
-/* --- A film's season tab (#352): the film as one wide card where a season's episodes go, its
-       still on the left, its details beside it, and Sources and Download under the details. */
+.anime-list-score { width: 4.5rem; text-align: center; }
+.anime-list-note { margin: 0.75rem 0 0; padding: 0 var(--gutter) 0 var(--content-start); }
 .film-card {
   --film-still: clamp(18rem, 38vw, 34rem);
   --film-gap: 1.75rem;
@@ -806,70 +371,45 @@
   padding: 0.25rem var(--gutter) 1rem var(--content-start);
 }
 .film-card-main {
-  display: grid;
-  grid-template-columns: var(--film-still) minmax(0, 1fr);
-  align-items: start;
-  gap: var(--film-gap);
+  display: grid; grid-template-columns: var(--film-still) minmax(0, 1fr); align-items: start; gap: var(--film-gap);
   width: 100%;
+  &:disabled { opacity: 0.5; }
 }
-.film-card-main:disabled {
-  opacity: 0.5;
-}
-/* A card this size lifts less than a shelf's. */
 @media (hover: hover) and (pointer: fine) {
-  .film-card-main:hover .card-frame {
-    transform: scale(1.015);
-  }
+  .film-card-main:hover .card-frame { transform: scale(1.015); }
 }
-.film-card-main:focus-visible .card-frame {
-  transform: scale(1.015);
-}
+.film-card-main:focus-visible .card-frame { transform: scale(1.015); }
 .film-card-text {
-  display: flex;
-  flex-direction: column;
-  gap: 0.5rem;
+  display: flex; flex-direction: column; gap: 0.5rem;
   min-width: 0;
-  /* Room under the story for the buttons, which can't sit inside the card's own button. */
   padding: 0.25rem 0 3.5rem;
 }
-.film-card-title {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
 .film-card-facts {
-  display: flex;
-  align-items: center;
-  gap: 0.75rem;
+  display: flex; align-items: center; gap: 0.75rem;
   color: var(--text-2);
 }
 .film-card-overview {
   margin: 0;
   color: var(--text-2);
   display: -webkit-box;
-  -webkit-line-clamp: 4;
-  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 4; -webkit-box-orient: vertical;
   overflow: hidden;
 }
 .film-card-actions {
-  position: absolute;
-  left: calc(var(--content-start) + var(--film-still) + var(--film-gap));
-  bottom: 1rem;
-  display: flex;
-  align-items: center;
-  gap: 0.5rem;
+  position: absolute; left: calc(var(--content-start) + var(--film-still) + var(--film-gap)); bottom: 1rem;
+  display: flex; align-items: center; gap: 0.5rem;
 }
-/* A phone, or a narrow window: the details under the still, then the buttons. */
 @media (max-width: 720px) {
-  .film-card-main {
-    grid-template-columns: minmax(0, 1fr);
-    gap: 0.75rem;
-  }
-  .film-card-text {
-    padding-bottom: 0;
-  }
-  .film-card-actions {
-    position: static;
-    margin-top: 0.75rem;
-  }
+  .film-card-main { grid-template-columns: minmax(0, 1fr); gap: 0.75rem; }
+  .film-card-text { padding-bottom: 0; }
+  .film-card-actions { position: static; margin-top: 0.75rem; }
+}
+@media (hover: hover) and (pointer: fine) {
+  .anime-episodes-tools .btn:not(:disabled):hover { background: var(--glass-control-hover); }
+  .anime-row-link:hover, .anime-pick-trigger:hover { color: var(--text); }
+  .anime-day[aria-checked="false"]:hover { background: rgb(var(--ink) / 0.07); }
+  .anime-slot:hover { background: rgb(var(--ink) / 0.09); opacity: 1; }
+  .anime-filter-button:hover { background: rgb(var(--ink) / 0.07); color: var(--text); }
+  .anime-cast-toggle:hover { background: rgb(var(--ink) / 0.08); }
+  .genre-chip.anime-filler-chip:not([aria-pressed="true"]):hover { background: var(--glass-control-hover); color: var(--text); }
 }

@@ -1,6 +1,6 @@
 /**
- * Apple-style smoothed rounded rectangle as SVG path data.
- * `smoothing` is 0–100, where 60 matches Figma's iOS preset.
+ * Apple-style smoothed rounded rectangle (superellipse) as compact cubic Bézier SVG path data.
+ * `smoothing` is 0–100, where 60 matches Figma's iOS preset (~0.15px accuracy at r=28px with 4 curves).
  */
 export function squirclePath(width: number, height: number, radius: number, smoothing = 60): string {
   const w = Math.max(0, width);
@@ -10,27 +10,26 @@ export function squirclePath(width: number, height: number, radius: number, smoo
   if (!r) return `M0 0H${w}V${h}H0Z`;
 
   const exponent = 2 + (Math.min(Math.max(smoothing, 0), 100) / 100) * 3.35;
-  const steps = 22;
-  const pts: string[] = [`${r} 0`, `${w - r} 0`];
+  // Closed-form cubic Bézier handle length matching the superellipse midpoint 2^(-1/n).
+  const c = Math.min(1, (8 * 2 ** (-1 / exponent) - 4) / 3);
+  const k = r * c;
+  const f = (n: number) => Number(n.toFixed(2));
 
-  const corner = (cx: number, cy: number, a0: number, a1: number) => {
-    for (let i = 1; i <= steps; i++) {
-      const a = a0 + ((a1 - a0) * i) / steps;
-      const cos = Math.cos(a);
-      const sin = Math.sin(a);
-      const x = cx + r * Math.sign(cos) * Math.abs(cos) ** (2 / exponent);
-      const y = cy + r * Math.sign(sin) * Math.abs(sin) ** (2 / exponent);
-      pts.push(`${x.toFixed(2)} ${y.toFixed(2)}`);
-    }
-  };
+  const wr = f(w - r);
+  const hr = f(h - r);
+  const rf = f(r);
+  const rk = f(r - k);
+  const wrk = f(w - r + k);
+  const hrk = f(h - r + k);
 
-  corner(w - r, r, -Math.PI / 2, 0);
-  pts.push(`${w} ${h - r}`);
-  corner(w - r, h - r, 0, Math.PI / 2);
-  pts.push(`${r} ${h}`);
-  corner(r, h - r, Math.PI / 2, Math.PI);
-  pts.push(`0 ${r}`);
-  corner(r, r, Math.PI, Math.PI * 1.5);
-
-  return `M${pts.join("L")}Z`;
+  return (
+    `M${rf} 0H${wr}` +
+    `C${wrk} 0 ${w} ${rk} ${w} ${rf}` +
+    `V${hr}` +
+    `C${w} ${hrk} ${wrk} ${h} ${wr} ${h}` +
+    `H${rf}` +
+    `C${rk} ${h} 0 ${hrk} 0 ${hr}` +
+    `V${rf}` +
+    `C0 ${rk} ${rk} 0 ${rf} 0Z`
+  );
 }

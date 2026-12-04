@@ -2,12 +2,20 @@
 //! untrusted message validation (`messages`), pasted-link handling (`links`), and Supabase Realtime
 //! Phoenix WebSocket framing (`phoenix`).
 
+pub mod anchor;
+pub mod edge_client;
 pub mod follower;
 pub mod links;
 pub mod messages;
 pub mod phoenix;
 pub mod room;
 
+pub use anchor::{media_id_hash, NtpClock, PllAction, PllController, TimelineAnchor, ANCHOR_VERSION, ANCHOR_WIRE_LEN};
+pub use edge_client::{
+    decode_control_message, decode_ntp_packet, encode_control_message, encode_ntp_packet, is_valid_edge_room_code,
+    EdgeControlMessage, EdgeControlMode, EdgeInboundEvent, EdgeOutboundControl, EdgePartyClient, EdgePeer,
+    EdgePlayerDirective, NtpPacket, MSG_KIND_NTP, NTP_WIRE_LEN,
+};
 pub use follower::{EngineSnapshot, FollowerCommand, PartyFollower, FOLLOW_MS};
 pub use links::{
     check_link, is_link_id, is_stream_link, link_id, link_label, link_media, short_hash, youtube_id, youtube_link,
@@ -49,6 +57,27 @@ mod sync_tests {
         }
     }
 
+    fn drain_due<T>(queue: &mut Vec<(f64, T)>, now_ms: f64) -> Vec<T> {
+        let (mut ready, mut rest) = (Vec::new(), Vec::new());
+        for item in queue.drain(..) {
+            if item.0 <= now_ms {
+                ready.push(item.1)
+            } else {
+                rest.push(item)
+            }
+        }
+        *queue = rest;
+        ready
+    }
+
+    #[derive(Clone, Copy)]
+    enum MediaEvent {
+        Report(bool),
+        FinishSeek,
+        FinishLoad,
+    }
+
+    #[derive(Default)]
     struct FakeMedia {
         duration: f64,
         ended: bool,
@@ -65,29 +94,17 @@ mod sync_tests {
         extra_start_report: bool,
     }
 
-    #[derive(Clone, Copy)]
-    enum MediaEvent {
-        Report(bool),
-        FinishSeek,
-        FinishLoad,
-    }
-
     impl FakeMedia {
         fn new(now_ms: f64, skew: f64, engine_lag: f64, seek_ms: f64) -> Self {
             Self {
                 duration: 3600.0,
-                ended: false,
                 playback_rate: 1.0,
-                started: false,
                 buffering: true,
-                playing: false,
-                pos: 0.0,
                 last_ms: now_ms,
                 skew,
                 engine_lag,
                 seek_ms,
-                pending_events: Vec::new(),
-                extra_start_report: false,
+                ..Default::default()
             }
         }
 
@@ -104,9 +121,9 @@ mod sync_tests {
         }
 
         fn snapshot(&mut self, now_ms: f64) -> EngineSnapshot {
-            let ct = self.current_time(now_ms);
+            let current_time = self.current_time(now_ms);
             EngineSnapshot {
-                current_time: ct,
+                current_time,
                 duration: self.duration,
                 paused: !self.playing,
                 ended: self.ended,
@@ -122,12 +139,8 @@ mod sync_tests {
             self.pending_events.push((now_ms + load_ms, MediaEvent::FinishLoad));
         }
 
-        fn play(&mut self, now_ms: f64) {
-            self.pending_events.push((now_ms + self.engine_lag, MediaEvent::Report(true)));
-        }
-
-        fn pause(&mut self, now_ms: f64) {
-            self.pending_events.push((now_ms + self.engine_lag, MediaEvent::Report(false)));
+        fn set_playing(&mut self, playing: bool, now_ms: f64) {
+            self.pending_events.push((now_ms + self.engine_lag, MediaEvent::Report(playing)));
         }
 
         fn seek(&mut self, target: f64, now_ms: f64) {
@@ -156,6 +169,7 @@ mod sync_tests {
         next_follow_at: f64,
     }
 
+    #[derive(Default)]
     struct SimWorld {
         now_ms: f64,
         peers: Vec<Peer>,
@@ -168,15 +182,7 @@ mod sync_tests {
 
     impl SimWorld {
         fn new() -> Self {
-            Self {
-                now_ms: 1000.0,
-                peers: Vec::new(),
-                connected: HashSet::new(),
-                metas: HashMap::new(),
-                queue: Vec::new(),
-                drop_tracks: HashSet::new(),
-                drop_messages: HashSet::new(),
-            }
+            Self { now_ms: 1000.0, ..Default::default() }
         }
 
         fn add_peer(&mut self, id: &str, lag_ms: f64) -> usize {
@@ -194,8 +200,7 @@ mod sync_tests {
 
         fn connect_peer(&mut self, idx: usize) {
             self.connected.insert(idx);
-            let lag = self.peers[idx].lag_ms;
-            self.queue.push((self.now_ms + lag * 2.0, Delivery::Joined(idx)));
+            self.queue.push((self.now_ms + self.peers[idx].lag_ms * 2.0, Delivery::Joined(idx)));
         }
 
         fn watch(&mut self, idx: usize, start: f64, skew: f64, engine_lag: f64, seek_ms: f64) {
@@ -218,37 +223,35 @@ mod sync_tests {
             self.dispatch_effects(idx, fx);
         }
 
-        fn lose_presence(&mut self, member_id: &str) {
-            self.metas.remove(member_id);
-            self.broadcast_presence();
-        }
-
         fn broadcast_presence(&mut self) {
             let list: Vec<PartyPresence> = self.metas.values().cloned().collect();
-            let clients: Vec<usize> = self.connected.iter().copied().collect();
-            for c in clients {
-                let lag = self.peers[c].lag_ms;
-                self.queue.push((self.now_ms + lag, Delivery::Presence(c, list.clone())));
+            for c in self.connected.iter().copied().collect::<Vec<_>>() {
+                self.queue.push((self.now_ms + self.peers[c].lag_ms, Delivery::Presence(c, list.clone())));
             }
         }
 
         fn dispatch_effects(&mut self, idx: usize, effects: Vec<RoomEffect>) {
             let lag = self.peers[idx].lag_ms;
             for fx in effects {
-                match fx {
-                    RoomEffect::Send(msg) => {
-                        self.queue.push((self.now_ms + lag, Delivery::ServerBroadcast(idx, msg)));
-                    }
-                    RoomEffect::Track(p) => {
-                        self.queue.push((self.now_ms + lag, Delivery::ServerTrack(idx, p)));
-                    }
-                    RoomEffect::Reconnect => {
-                        self.queue.push((self.now_ms + lag * 2.0, Delivery::Joined(idx)));
-                    }
-                    RoomEffect::Close => {
-                        self.queue.push((self.now_ms + lag, Delivery::ServerClose(idx)));
-                    }
-                    RoomEffect::Joined | RoomEffect::JoinFailed(_) => {}
+                let ev = match fx {
+                    RoomEffect::Send(msg) => (lag, Delivery::ServerBroadcast(idx, msg)),
+                    RoomEffect::Track(p) => (lag, Delivery::ServerTrack(idx, p)),
+                    RoomEffect::Reconnect => (lag * 2.0, Delivery::Joined(idx)),
+                    RoomEffect::Close => (lag, Delivery::ServerClose(idx)),
+                    RoomEffect::Joined | RoomEffect::JoinFailed(_) => continue,
+                };
+                self.queue.push((self.now_ms + ev.0, ev.1));
+            }
+        }
+
+        fn seek_peer(&mut self, idx: usize, target: f64) {
+            let peer = &mut self.peers[idx];
+            if let Some(m) = &mut peer.media {
+                m.seek(target, self.now_ms);
+                let snap = m.snapshot(self.now_ms);
+                let pb = peer.room.state().and_then(|s| s.playback.as_ref());
+                if let Some(f) = &mut peer.follower {
+                    f.on_seeking(pb, &snap, self.now_ms);
                 }
             }
         }
@@ -256,27 +259,12 @@ mod sync_tests {
         fn apply_follower_cmds(&mut self, idx: usize, cmds: Vec<FollowerCommand>) {
             for cmd in cmds {
                 match cmd {
-                    FollowerCommand::Play => {
+                    FollowerCommand::Play | FollowerCommand::Pause => {
                         if let Some(m) = &mut self.peers[idx].media {
-                            m.play(self.now_ms);
+                            m.set_playing(matches!(cmd, FollowerCommand::Play), self.now_ms);
                         }
                     }
-                    FollowerCommand::Pause => {
-                        if let Some(m) = &mut self.peers[idx].media {
-                            m.pause(self.now_ms);
-                        }
-                    }
-                    FollowerCommand::Seek(t) => {
-                        let peer = &mut self.peers[idx];
-                        if let Some(m) = &mut peer.media {
-                            m.seek(t, self.now_ms);
-                            let snap = m.snapshot(self.now_ms);
-                            let room_pb = peer.room.state().and_then(|s| s.playback.as_ref());
-                            if let Some(f) = &mut peer.follower {
-                                f.on_seeking(room_pb, &snap, self.now_ms);
-                            }
-                        }
-                    }
+                    FollowerCommand::Seek(t) => self.seek_peer(idx, t),
                     FollowerCommand::SetRate(r) => {
                         if let Some(m) = &mut self.peers[idx].media {
                             m.settle(self.now_ms);
@@ -295,56 +283,55 @@ mod sync_tests {
             }
         }
 
-        fn user_pause(&mut self, idx: usize) {
-            if let Some(m) = &mut self.peers[idx].media {
-                m.pause(self.now_ms);
+        fn peer_time(&mut self, idx: usize) -> f64 {
+            self.peers[idx].media.as_mut().unwrap().current_time(self.now_ms)
+        }
+
+        fn peer_playing(&self, idx: usize) -> bool {
+            self.peers[idx].media.as_ref().unwrap().playing
+        }
+
+        fn room_paused(&self, idx: usize) -> bool {
+            self.peers[idx].room.state().unwrap().playback.as_ref().unwrap().timeline.paused
+        }
+
+        fn tick_follower(&mut self, idx: usize) {
+            if let Some(snap) = self.peers[idx].media.as_mut().map(|m| m.snapshot(self.now_ms)) {
+                let pb = self.peers[idx].room.state().and_then(|s| s.playback.clone());
+                if let Some(cmds) = self.peers[idx].follower.as_mut().map(|f| f.tick(pb.as_ref(), &snap, self.now_ms)) {
+                    self.apply_follower_cmds(idx, cmds);
+                }
             }
         }
 
-        fn user_play(&mut self, idx: usize) {
+        fn user_playing(&mut self, idx: usize, playing: bool) {
             if let Some(m) = &mut self.peers[idx].media {
-                m.play(self.now_ms);
+                m.set_playing(playing, self.now_ms);
             }
         }
 
         fn user_seek(&mut self, idx: usize, delta: f64) {
-            let target = self.peers[idx].media.as_mut().unwrap().current_time(self.now_ms) + delta;
-            self.peers[idx].media.as_mut().unwrap().seek(target, self.now_ms);
-            let snap = self.peers[idx].media.as_mut().unwrap().snapshot(self.now_ms);
-            let room_pb = self.peers[idx].room.state().and_then(|s| s.playback.clone());
-            if let Some(f) = &mut self.peers[idx].follower {
-                f.on_seeking(room_pb.as_ref(), &snap, self.now_ms);
-            }
+            let target = self.peer_time(idx) + delta;
+            self.seek_peer(idx, target);
         }
 
         fn step(&mut self, dt_ms: f64) {
             let target = self.now_ms + dt_ms;
             while self.now_ms < target {
                 self.now_ms = (self.now_ms + 50.0).min(target);
-                // 1. Deliver due network events
-                let mut ready = Vec::new();
-                let mut rest = Vec::new();
-                for item in self.queue.drain(..) {
-                    if item.0 <= self.now_ms {
-                        ready.push(item);
-                    } else {
-                        rest.push(item);
-                    }
-                }
-                self.queue = rest;
-                for (_, ev) in ready {
+                for ev in drain_due(&mut self.queue, self.now_ms) {
                     match ev {
                         Delivery::Joined(idx) => {
                             let fx = self.peers[idx].room.handle_connection(ConnectionEvent::Joined, None, self.now_ms);
                             self.dispatch_effects(idx, fx);
                         }
                         Delivery::ServerBroadcast(idx, msg) => {
-                            let id = self.peers[idx].id.clone();
-                            if !self.drop_messages.contains(&id) {
-                                let clients: Vec<usize> = self.connected.iter().copied().collect();
-                                for c in clients {
-                                    let lag = self.peers[c].lag_ms;
-                                    self.queue.push((self.now_ms + lag, Delivery::Broadcast(c, msg.clone())));
+                            if !self.drop_messages.contains(&self.peers[idx].id) {
+                                for c in self.connected.iter().copied().collect::<Vec<_>>() {
+                                    self.queue.push((
+                                        self.now_ms + self.peers[c].lag_ms,
+                                        Delivery::Broadcast(c, msg.clone()),
+                                    ));
                                 }
                             }
                         }
@@ -358,7 +345,8 @@ mod sync_tests {
                         Delivery::ServerClose(idx) => {
                             self.connected.remove(&idx);
                             let id = self.peers[idx].id.clone();
-                            self.lose_presence(&id);
+                            self.metas.remove(&id);
+                            self.broadcast_presence();
                         }
                         Delivery::Broadcast(idx, msg) => {
                             let fx = self.peers[idx].room.handle_message(&msg, self.now_ms, self.now_ms);
@@ -371,42 +359,27 @@ mod sync_tests {
                     }
                 }
 
-                // 2. Deliver media events
                 for idx in 0..self.peers.len() {
-                    let mut due_media = Vec::new();
-                    if let Some(m) = &mut self.peers[idx].media {
-                        let mut keep = Vec::new();
-                        for ev in m.pending_events.drain(..) {
-                            if ev.0 <= self.now_ms {
-                                due_media.push(ev.1);
-                            } else {
-                                keep.push(ev);
-                            }
-                        }
-                        m.pending_events = keep;
-                    }
-                    for ev in due_media {
+                    let due = self.peers[idx]
+                        .media
+                        .as_mut()
+                        .map(|m| drain_due(&mut m.pending_events, self.now_ms))
+                        .unwrap_or_default();
+                    for ev in due {
                         match ev {
                             MediaEvent::FinishLoad => {
-                                let extra = self.peers[idx].media.as_ref().is_some_and(|m| m.extra_start_report);
                                 if let Some(m) = &mut self.peers[idx].media {
                                     m.settle(self.now_ms);
                                     m.buffering = false;
                                     m.playing = true;
                                     m.started = true;
-                                    if extra {
+                                    if m.extra_start_report {
                                         m.pending_events.push((self.now_ms + 100.0, MediaEvent::Report(true)));
                                     }
                                 }
                                 let fx = self.peers[idx].room.set_waiting(false, self.now_ms);
                                 self.dispatch_effects(idx, fx);
-                                if let Some(snap) = self.peers[idx].media.as_mut().map(|m| m.snapshot(self.now_ms)) {
-                                    let pb = self.peers[idx].room.state().and_then(|s| s.playback.clone());
-                                    if let Some(f) = &mut self.peers[idx].follower {
-                                        let cmds = f.tick(pb.as_ref(), &snap, self.now_ms);
-                                        self.apply_follower_cmds(idx, cmds);
-                                    }
-                                }
+                                self.tick_follower(idx);
                             }
                             MediaEvent::FinishSeek => {
                                 if let Some(m) = &mut self.peers[idx].media {
@@ -415,25 +388,18 @@ mod sync_tests {
                                 }
                             }
                             MediaEvent::Report(playing) => {
-                                let changed = if let Some(m) = &mut self.peers[idx].media {
+                                let changed = self.peers[idx].media.as_mut().is_some_and(|m| {
                                     m.settle(self.now_ms);
-                                    if m.playing == playing {
-                                        false
-                                    } else {
-                                        m.playing = playing;
-                                        true
-                                    }
-                                } else {
-                                    false
-                                };
+                                    std::mem::replace(&mut m.playing, playing) != playing
+                                });
                                 if changed {
                                     let snap = self.peers[idx].media.as_mut().unwrap().snapshot(self.now_ms);
                                     let pb = self.peers[idx].room.state().and_then(|s| s.playback.clone());
-                                    let act = self.peers[idx]
+                                    if let Some(cmd) = self.peers[idx]
                                         .follower
                                         .as_mut()
-                                        .and_then(|f| f.on_play_pause(pb.as_ref(), &snap, self.now_ms));
-                                    if let Some(cmd) = act {
+                                        .and_then(|f| f.on_play_pause(pb.as_ref(), &snap, self.now_ms))
+                                    {
                                         self.apply_follower_cmds(idx, vec![cmd]);
                                     }
                                 }
@@ -442,42 +408,37 @@ mod sync_tests {
                     }
                 }
 
-                // 3. Tick rooms & followers
                 for idx in 0..self.peers.len() {
                     let fx = self.peers[idx].room.tick(self.now_ms, self.now_ms);
                     self.dispatch_effects(idx, fx);
                     if self.now_ms >= self.peers[idx].next_follow_at {
                         self.peers[idx].next_follow_at += FOLLOW_MS as f64;
-                        if let Some(snap) = self.peers[idx].media.as_mut().map(|m| m.snapshot(self.now_ms)) {
-                            let pb = self.peers[idx].room.state().and_then(|s| s.playback.clone());
-                            if let Some(f) = &mut self.peers[idx].follower {
-                                let cmds = f.tick(pb.as_ref(), &snap, self.now_ms);
-                                self.apply_follower_cmds(idx, cmds);
-                            }
-                        }
+                        self.tick_follower(idx);
                     }
                 }
             }
         }
 
         fn status_of(&self, viewer: usize, member_id: &str) -> &'static str {
-            let Some(st) = self.peers[viewer].room.state() else {
-                return "gone";
-            };
-            match st.members.iter().find(|m| m.id() == member_id) {
-                Some(m) => member_status(m, st.playback.as_ref()).as_str(),
-                None => "gone",
-            }
+            self.peers[viewer]
+                .room
+                .state()
+                .and_then(|st| {
+                    st.members
+                        .iter()
+                        .find(|m| m.id() == member_id)
+                        .map(|m| member_status(m, st.playback.as_ref()).as_str())
+                })
+                .unwrap_or("gone")
         }
     }
 
     fn party_of_two(skew_b: f64, lag_b: f64, seek_b: f64, pause_first: bool) -> (SimWorld, usize, usize) {
         let mut sim = SimWorld::new();
-        let a = sim.add_peer("member-1", 55.0);
-        let b = sim.add_peer("member-2", 80.0);
+        let (a, b) = (sim.add_peer("member-1", 55.0), sim.add_peer("member-2", 80.0));
         sim.watch(a, 100.0, 1.0, 60.0, 400.0);
         sim.step(2000.0);
-        let pos = sim.peers[a].media.as_mut().unwrap().current_time(sim.now_ms);
+        let pos = sim.peer_time(a);
         let (code, fx) = sim.peers[a].room.start_party(
             Some("SYNC22".into()),
             "member-1".into(),
@@ -492,7 +453,7 @@ mod sync_tests {
         sim.connect_peer(a);
         sim.step(1000.0);
         if pause_first {
-            sim.user_pause(a);
+            sim.user_playing(a, false);
             sim.step(2000.0);
         }
         let (_, fx_b) = sim.peers[b]
@@ -515,21 +476,12 @@ mod sync_tests {
         let mut ever_played_a = false;
         for _ in 0..300 {
             sim.step(50.0);
-            let room_playing = !sim.peers[a].room.state().unwrap().playback.as_ref().unwrap().timeline.paused;
-            let media_playing = sim.peers[a].media.as_ref().unwrap().playing;
-            if room_playing || media_playing {
-                ever_played_a = true;
-            }
+            ever_played_a |= !sim.room_paused(a) || sim.peer_playing(a);
         }
-        assert!(!ever_played_a);
-        assert!(sim.peers[b].room.state().unwrap().playback.as_ref().unwrap().timeline.paused);
-        assert!(!sim.peers[a].media.as_ref().unwrap().playing);
-        assert!(!sim.peers[b].media.as_ref().unwrap().playing);
-        let ta = sim.peers[a].media.as_mut().unwrap().current_time(sim.now_ms);
-        let tb = sim.peers[b].media.as_mut().unwrap().current_time(sim.now_ms);
+        assert!(!ever_played_a && sim.room_paused(b) && !sim.peer_playing(a) && !sim.peer_playing(b));
+        let (ta, tb) = (sim.peer_time(a), sim.peer_time(b));
         assert!((ta - tb).abs() < 0.5, "ta={ta} tb={tb}");
-        assert_eq!(sim.status_of(a, "member-2"), "Paused");
-        assert_eq!(sim.status_of(b, "member-1"), "Paused");
+        assert_eq!((sim.status_of(a, "member-2"), sim.status_of(b, "member-1")), ("Paused", "Paused"));
     }
 
     #[test]
@@ -537,55 +489,46 @@ mod sync_tests {
         let (mut sim, a, b) = party_of_two(1.01, 120.0, 900.0, false);
         sim.peers[a].media.as_mut().unwrap().skew = 0.998;
         sim.step(10_000.0);
-        let mut worst = 0.0_f64;
-        let mut quiet_until = 0_u32;
+        let (mut worst, mut quiet_until) = (0.0_f64, 0_u32);
         for s in 1..=600_u32 {
-            match s {
+            let acted = match s {
                 60 => {
-                    sim.user_pause(a);
-                    quiet_until = s + 6;
+                    sim.user_playing(a, false);
+                    true
                 }
                 70 => {
-                    sim.user_play(b);
-                    quiet_until = s + 6;
+                    sim.user_playing(b, true);
+                    true
                 }
                 150 => {
                     sim.user_seek(b, 300.0);
-                    quiet_until = s + 6;
+                    true
                 }
-                260 => {
-                    sim.user_pause(b);
-                    quiet_until = s + 6;
+                260 | 470 => {
+                    sim.user_playing(b, false);
+                    true
                 }
-                275 => {
-                    sim.user_play(a);
-                    quiet_until = s + 6;
+                275 | 480 => {
+                    sim.user_playing(a, true);
+                    true
                 }
                 380 => {
                     sim.user_seek(a, -120.0);
-                    quiet_until = s + 6;
+                    true
                 }
-                470 => {
-                    sim.user_pause(b);
-                    quiet_until = s + 6;
-                }
-                480 => {
-                    sim.user_play(a);
-                    quiet_until = s + 6;
-                }
-                _ => {}
+                _ => false,
+            };
+            if acted {
+                quiet_until = s + 6;
             }
             sim.step(1000.0);
             if s > quiet_until {
-                let ta = sim.peers[a].media.as_mut().unwrap().current_time(sim.now_ms);
-                let tb = sim.peers[b].media.as_mut().unwrap().current_time(sim.now_ms);
-                worst = worst.max((ta - tb).abs());
+                worst = worst.max((sim.peer_time(a) - sim.peer_time(b)).abs());
             }
         }
         assert!(worst < 1.0, "worst drift was {worst}s");
-        let ta = sim.peers[a].media.as_mut().unwrap().current_time(sim.now_ms);
-        let tb = sim.peers[b].media.as_mut().unwrap().current_time(sim.now_ms);
-        assert!((ta - tb).abs() < 0.65, "final diff was {}", (ta - tb).abs());
+        let diff = (sim.peer_time(a) - sim.peer_time(b)).abs();
+        assert!(diff < 0.65, "final diff was {diff}");
     }
 
     #[test]
@@ -593,16 +536,12 @@ mod sync_tests {
         let (mut sim, a, b) = party_of_two(1.0, 60.0, 400.0, false);
         sim.step(5000.0);
         sim.drop_messages.insert("member-2".into());
-        sim.user_pause(b);
+        sim.user_playing(b, false);
         sim.step(300.0);
         sim.drop_messages.clear();
         sim.step(15_000.0);
-        assert!(sim.peers[b].room.state().unwrap().playback.as_ref().unwrap().timeline.paused);
-        assert!(!sim.peers[a].media.as_ref().unwrap().playing);
-        assert!(!sim.peers[b].media.as_ref().unwrap().playing);
-        let ta = sim.peers[a].media.as_mut().unwrap().current_time(sim.now_ms);
-        let tb = sim.peers[b].media.as_mut().unwrap().current_time(sim.now_ms);
-        assert!((ta - tb).abs() < 0.5);
+        assert!(sim.room_paused(b) && !sim.peer_playing(a) && !sim.peer_playing(b));
+        assert!((sim.peer_time(a) - sim.peer_time(b)).abs() < 0.5);
     }
 
     #[test]
@@ -612,22 +551,19 @@ mod sync_tests {
         assert_eq!(sim.status_of(a, "member-2"), "Watching");
         sim.stop_watching(b);
         sim.step(SETTLE_MS + 1000.0);
-        assert_eq!(sim.status_of(a, "member-2"), "Away");
-        assert_eq!(sim.status_of(b, "member-2"), "Away");
+        assert_eq!((sim.status_of(a, "member-2"), sim.status_of(b, "member-2")), ("Away", "Away"));
 
-        sim.lose_presence("member-2");
+        sim.metas.remove("member-2");
+        sim.broadcast_presence();
         let mut saw_left = false;
         for _ in 0..((GONE_MS * 3.0) as u32 / 100) {
             sim.step(100.0);
-            if sim.peers[a].room.state().unwrap().notes.iter().any(|n| n.text == "left") {
-                saw_left = true;
-            }
+            saw_left |= sim.peers[a].room.state().unwrap().notes.iter().any(|n| n.text == "left");
         }
         assert!(!saw_left);
         assert_eq!(sim.status_of(a, "member-2"), "Away");
-        let ids_a: Vec<&str> = sim.peers[a].room.state().unwrap().members.iter().map(|m| m.id()).collect();
-        let ids_b: Vec<&str> = sim.peers[b].room.state().unwrap().members.iter().map(|m| m.id()).collect();
-        assert_eq!(ids_a, ids_b);
+        let ids = |idx: usize| sim.peers[idx].room.state().unwrap().members.iter().map(Member::id).collect::<Vec<_>>();
+        assert_eq!(ids(a), ids(b));
     }
 
     #[test]

@@ -50,29 +50,39 @@ fn is_bare_episode(t: &str) -> bool {
 /// `name` as a file name anywhere: no characters Windows, macOS or Linux refuse, no trailing dots
 /// or spaces, not a reserved device name, at most [`MAX_CHARS`] characters and [`MAX_BYTES`] bytes.
 pub fn safe_name(name: &str) -> String {
-    let mut out: String = name
-        .chars()
-        .map(|c| match c {
+    let mut out = String::with_capacity(name.len().min(MAX_BYTES));
+    let mut chars = 0usize;
+    let mut pending_space = false;
+    for c in name.chars() {
+        let mapped = match c {
             '<' | '>' | ':' | '"' | '/' | '\\' | '|' | '?' | '*' => ' ',
             c if c.is_control() => ' ',
             c => c,
-        })
-        .collect();
-    // One space where characters were taken out.
-    while out.contains("  ") {
-        out = out.replace("  ", " ");
+        };
+        if mapped == ' ' {
+            if !out.is_empty() {
+                pending_space = true;
+            }
+            continue;
+        }
+        // Leading whitespace other than ASCII space (e.g. Unicode whitespace) is trimmed at start.
+        if out.is_empty() && mapped.is_whitespace() {
+            continue;
+        }
+        let space_chars = usize::from(pending_space);
+        let need_bytes = space_chars + mapped.len_utf8();
+        if chars + space_chars + 1 > MAX_CHARS || out.len() + need_bytes > MAX_BYTES {
+            break;
+        }
+        if pending_space {
+            out.push(' ');
+            chars += 1;
+            pending_space = false;
+        }
+        out.push(mapped);
+        chars += 1;
     }
-    let mut bytes = 0;
-    let mut out: String = out
-        .trim()
-        .chars()
-        .take(MAX_CHARS)
-        .take_while(|c| {
-            bytes += c.len_utf8();
-            bytes <= MAX_BYTES
-        })
-        .collect();
-    while out.ends_with(['.', ' ']) {
+    while out.ends_with(|c: char| c == '.' || c.is_whitespace()) {
         out.pop();
     }
     const RESERVED: [&str; 24] = [
@@ -102,33 +112,32 @@ mod tests {
     use super::*;
 
     #[test]
-    fn movies_and_episodes_get_names_people_read() {
-        assert_eq!(download_stem("Late Edition", None, None, None, "720p · HEVC"), "Late Edition 720p");
-        assert_eq!(
-            download_stem("Harbor Watch: Return", Some(1), Some(2), Some("Paper Lanterns"), "1080p"),
-            "Harbor Watch Return - S01E02 - Paper Lanterns"
-        );
-        assert_eq!(download_stem("Elsewind", Some(1), Some(4), Some("Episode 4"), ""), "Elsewind - S01E04");
-        assert_eq!(download_stem("???", None, None, None, ""), "Download");
-    }
-
-    #[test]
-    fn names_are_safe_everywhere() {
-        assert_eq!(safe_name("AC/DC: Live at <River> Plate?"), "AC DC Live at River Plate");
-        assert_eq!(safe_name("Ends with dots..."), "Ends with dots");
-        assert_eq!(safe_name("con"), "con_");
+    fn download_stems_safe_names_and_free_names() {
+        for (args, exp) in [
+            (("Late Edition", None, None, None, "720p · HEVC"), "Late Edition 720p"),
+            (
+                ("Harbor Watch: Return", Some(1), Some(2), Some("Paper Lanterns"), "1080p"),
+                "Harbor Watch Return - S01E02 - Paper Lanterns",
+            ),
+            (("Elsewind", Some(1), Some(4), Some("Episode 4"), ""), "Elsewind - S01E04"),
+            (("???", None, None, None, ""), "Download"),
+        ] {
+            assert_eq!(download_stem(args.0, args.1, args.2, args.3, args.4), exp);
+        }
+        for (raw, exp) in [
+            ("AC/DC: Live at <River> Plate?", "AC DC Live at River Plate"),
+            ("Ends with dots...", "Ends with dots"),
+            ("con", "con_"),
+            ("Nul. The Sequel", "Nul_. The Sequel"),
+            ("aux .x", "aux_ .x"),
+            ("conout$", "conout$_"),
+            ("Connections", "Connections"),
+        ] {
+            assert_eq!(safe_name(raw), exp, "{raw}");
+        }
         assert_eq!(safe_name(&"x".repeat(300)).chars().count(), MAX_CHARS);
-        // Windows takes "NUL.anything" as the device too, and CONIN$ / CONOUT$.
-        assert_eq!(safe_name("Nul. The Sequel"), "Nul_. The Sequel");
-        assert_eq!(safe_name("aux .x"), "aux_ .x");
-        assert_eq!(safe_name("conout$"), "conout$_");
-        assert_eq!(safe_name("Connections"), "Connections");
-        // Folders hold names of 255 bytes at most, whatever the script.
         assert!(safe_name(&"字".repeat(300)).len() <= MAX_BYTES);
-    }
 
-    #[test]
-    fn a_name_in_use_gets_a_number() {
         let used = ["Show - S01E01.mkv", "Show - S01E01 (2).mkv"];
         assert_eq!(free_name("Show - S01E01", "mkv", |f| used.contains(&f)), "Show - S01E01 (3).mkv");
         assert_eq!(free_name("Other", "mp4", |f| used.contains(&f)), "Other.mp4");

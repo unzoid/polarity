@@ -13,8 +13,9 @@ function flag<T>(initial: T) {
     listeners.add(l);
     return () => listeners.delete(l);
   };
-  const use = () => useSyncExternalStore(subscribe, () => value);
-  return { set, use, get: () => value };
+  const get = () => value;
+  const use = () => useSyncExternalStore(subscribe, get);
+  return { set, use, get };
 }
 
 /** The bell's Notifications sheet. */

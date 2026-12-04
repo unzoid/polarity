@@ -3,12 +3,10 @@ import SwiftUI
 /// Account's link to the licences of the libraries in the app.
 struct LicencesPage: Hashable {}
 
-/// The licence texts that come with the app: libmpv's and its libraries' (`licenses/`, written by
-/// scripts/ios-mpv.sh; BUNDLED.txt first, naming each library's version and where its sources are)
-/// and the Swift packages' (`Notices/`, PACKAGES.txt first).
+/// The licence texts bundled with the app: libmpv's and its LGPL libraries' (`licenses/`, written by
+/// `scripts/ios-mpv.sh`; `BUNDLED.txt` first, naming each library's version and where its sources are).
 struct LicencesView: View {
     private let player: [URL] = LicencesView.files(in: "licenses", first: "BUNDLED.txt")
-    private let packages: [URL] = LicencesView.files(in: "Notices", first: "PACKAGES.txt")
 
     var body: some View {
         List {
@@ -18,8 +16,10 @@ struct LicencesView: View {
                 }
                 ForEach(player, id: \.self) { file in link(file) }
             }
-            Section("Swift packages") {
-                ForEach(packages, id: \.self) { file in link(file) }
+            Section("App Core") {
+                Text("Polarity for Apple TV uses Polarity's own PolarKit and Rust core with no third-party Swift packages.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
             }
         }
         .navigationTitle("Licences")

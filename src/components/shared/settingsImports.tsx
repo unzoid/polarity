@@ -1,0 +1,91 @@
+import { useQueryClient, type QueryClient } from "@tanstack/react-query";
+import { useState, type RefObject } from "react";
+import { sync } from "../../lib/account";
+import { concurrency, keys } from "../../lib/net";
+import { Button } from "../ui/Button";
+import { Switch } from "../ui/Switch";
+
+export const count = (n: number, one: string, many = `${one}s`) => `${n.toLocaleString()} ${n === 1 ? one : many}`;
+
+export const watchedSummaryText = (added: { library: number; progress: number }) =>
+  `Added ${count(added.library, "title")} to your library and ${count(added.progress, "watched film or episode", "watched films and episodes")}.`;
+
+export const simpleServiceCounts = (p: { library: unknown[]; progress: unknown[] }) => ({
+  library: p.library.length,
+  watched: p.progress.length,
+  empty: !p.library.length && !p.progress.length,
+  nothing: (c: ServiceImportChoice) => !(c.library && p.library.length) && !(c.watched && p.progress.length),
+});
+
+export function invalidateLibrary(qc: QueryClient, extra: readonly (readonly unknown[])[] = []) {
+  for (const key of [keys.library, keys.progressAll, keys.continue, keys.history, ...extra]) void qc.invalidateQueries({ queryKey: key });
+  sync.schedule();
+}
+
+export async function runConcurrent<T>(items: T[], limit: number, prefix: string, setStep: (s: string) => void, fn: (item: T) => Promise<void>) {
+  const work = concurrency(limit);
+  let done = 0;
+  const total = items.length.toLocaleString();
+  setStep(`${prefix} 0 of ${total}`);
+  await Promise.all(items.map((item) => work(async () => { await fn(item); setStep(`${prefix} ${(++done).toLocaleString()} of ${total}`); })));
+}
+
+export function HiddenFileInput({ inputRef, accept, multiple, ariaLabel, onFiles }: {
+  inputRef: RefObject<HTMLInputElement | null>; accept: string; multiple?: boolean; ariaLabel?: string; onFiles: (files: FileList | null) => void;
+}) {
+  return <input ref={inputRef} type="file" accept={accept} multiple={multiple} hidden aria-label={ariaLabel} onChange={(e) => { onFiles(e.target.files); e.target.value = ""; }} />;
+}
+
+export interface ServiceImportChoice { library: boolean; watched: boolean; }
+
+export interface ServiceImportProps<P> {
+  intro: string; readLabel: string; readStep: string; libraryLabel: string; watchedLabel: string; failImport: string;
+  previewText: (preview: P) => string; read: () => Promise<P>; readError: (error: unknown) => string;
+  run: (preview: P, choice: ServiceImportChoice, setStep: (s: string) => void) => Promise<string>;
+  counts: (preview: P) => { library: number; watched: number; empty: boolean; nothing: (choice: ServiceImportChoice) => boolean };
+}
+
+export function ServiceImport<P>(p: ServiceImportProps<P>) {
+  const qc = useQueryClient();
+  const [preview, setPreview] = useState<P | null>(null);
+  const [choice, setChoice] = useState<ServiceImportChoice>({ library: true, watched: true });
+  const [step, setStep] = useState<string | null>(null);
+  const [summary, setSummary] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const busy = step !== null;
+
+  const read = async () => {
+    setError(null); setSummary(null); setStep(p.readStep);
+    try { setPreview(await p.read()); } catch (e) { setError(p.readError(e)); } finally { setStep(null); }
+  };
+  const run = async () => {
+    if (!preview) return;
+    setError(null); setStep("Importing…");
+    try { const done = await p.run(preview, choice, setStep); invalidateLibrary(qc); setSummary(done); setPreview(null); }
+    catch { setError(p.failImport); } finally { setStep(null); }
+  };
+
+  const info = preview ? p.counts(preview) : null;
+  const ready = !!(preview && info && !info.empty);
+  return (
+    <>
+      <p className="settings-expand-text">{preview ? p.previewText(preview) : p.intro}</p>
+      {ready && info && (
+        <>
+          <label className="settings-expand-toggle"><span>{p.libraryLabel}</span><Switch checked={choice.library && !!info.library} disabled={busy || !info.library} onChange={(on) => setChoice((c) => ({ ...c, library: on }))} /></label>
+          <label className="settings-expand-toggle"><span>{p.watchedLabel}</span><Switch checked={choice.watched && !!info.watched} disabled={busy || !info.watched} onChange={(on) => setChoice((c) => ({ ...c, watched: on }))} /></label>
+        </>
+      )}
+      <div className="settings-expand-form">
+        {ready && info ? (
+          <Button variant="primary" disabled={busy || info.nothing(choice)} onClick={() => void run()}>{busy ? "Importing…" : "Import"}</Button>
+        ) : (
+          <Button variant="glass" disabled={busy} onClick={() => void read()}>{busy ? "Reading…" : p.readLabel}</Button>
+        )}
+      </div>
+      {step && <p className="settings-expand-text" role="status">{step}</p>}
+      {summary && <p className="settings-expand-text" role="status">{summary}</p>}
+      {error && <p className="settings-expand-text settings-error">{error}</p>}
+    </>
+  );
+}

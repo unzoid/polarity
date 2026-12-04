@@ -66,6 +66,7 @@ public extension AnyTransition {
 
 // MARK: - Netflix-Exact 300ms Directional Slide + Dual-Alpha Tab Transition (iOS 17–27)
 
+#if os(iOS)
 /// Exact Netflix iOS tab transition measured frame-by-frame at 60fps:
 /// - Directional horizontal slide `±30pt` (`fromView: 0 → -dir*30pt`, `toView: +dir*30pt → 0`)
 /// - Simultaneous dual-alpha crossfade (`fromView: 1 → 0`, `toView: 0 → 1`) over OLED `#000000` / `#F4F4F6`
@@ -329,17 +330,23 @@ private struct NetflixTabCrossfadeHook<Selection: Equatable>: UIViewControllerRe
         uiViewController.detach()
     }
 }
+#endif
 
 public extension View {
     /// Installs Netflix's exact 300ms critically damped `±30pt` directional slide + dual-alpha crossfade
-    /// on the enclosing `UITabBarController` (pure fade in iPad sidebar mode or when `reduceMotion` is true).
+    /// on the enclosing `UITabBarController` (pure fade in iPad sidebar mode or when `reduceMotion` is true;
+    /// no-op on tvOS).
     func polarNetflixTabCrossfade<Selection: Equatable>(selection: Selection, reduceMotion: Bool) -> some View {
+        #if os(iOS)
         background(
             NetflixTabCrossfadeHook(selection: selection, reduceMotion: reduceMotion)
                 .frame(width: 0, height: 0)
                 .allowsHitTesting(false)
                 .accessibilityHidden(true)
         )
+        #else
+        self
+        #endif
     }
 
     func polarNetflixTabCrossfade(reduceMotion: Bool) -> some View {

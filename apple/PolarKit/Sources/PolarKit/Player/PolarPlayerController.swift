@@ -993,8 +993,13 @@ public final class PolarPlayerController {
         let label = activeRequest?.source.label ?? "unknown"
         let kind = activeRequest?.card.kind ?? "unknown"
         let err = errorMessage ?? "none"
+        #if os(tvOS)
+        let header = "Polarity tvOS Playback Report"
+        #else
+        let header = "Polarity iOS Playback Report"
+        #endif
         let lines = [
-            "Polarity iOS Playback Report",
+            header,
             "Engine: \(engineKind.rawValue)",
             "Kind: \(kind)",
             "Source: \(addon) (\(label))",
@@ -1068,7 +1073,9 @@ public final class PolarPlayerController {
         }
         if let pip = AVPictureInPictureController(playerLayer: avSurface.playerLayer) {
             pip.delegate = pipProxy
+            #if os(iOS)
             pip.canStartPictureInPictureAutomaticallyFromInline = true
+            #endif
             pipController = pip
             isPiPSupported = true
         } else {

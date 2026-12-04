@@ -26,7 +26,7 @@ export function Ref(props: { n: 1 | 2 | 3 }) {
 
 export function Footnotes() {
   return (
-    <section aria-label="Notes" class="mx-auto mt-24 max-w-[1200px] px-6 sm:mt-32 sm:px-8">
+    <section aria-label="Notes" class="cv-auto mx-auto mt-24 max-w-[1200px] px-6 sm:mt-32 sm:px-8">
       <ol class="space-y-2 border-t border-hair pt-8 text-xs leading-relaxed text-faint">
         <For each={NOTES}>
           {(text, i) => (

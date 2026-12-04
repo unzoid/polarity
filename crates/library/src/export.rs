@@ -8,6 +8,8 @@
 //! written, and a picture is kept only as a plain web address (no query, fragment or sign-in
 //! part), so neither file carries add-on links, stream links or tokens.
 
+use std::fmt::Write as _;
+
 use serde::{Deserialize, Serialize};
 
 use crate::{AnimeLink, LibraryItem, Progress, Space};
@@ -129,17 +131,25 @@ impl From<ExportProgress> for Progress {
 /// Every progress entry, newest first.
 fn progress_newest_first(space: &Space) -> Vec<&Progress> {
     let mut all: Vec<&Progress> = space.progress.values().collect();
-    all.sort_by(|a, b| b.updated_at.cmp(&a.updated_at).then_with(|| a.video_id.cmp(&b.video_id)));
+    all.sort_unstable_by(|a, b| b.updated_at.cmp(&a.updated_at).then_with(|| a.video_id.cmp(&b.video_id)));
     all
 }
 
 impl Export {
     /// The document for `space` at `at` (ms), with the playlists the front end keeps.
     pub fn of(space: &Space, playlists: Vec<ExportPlaylist>, at: u64) -> Export {
-        let library = space
-            .library_list()
+        let mut lib_refs: Vec<&LibraryItem> = space.library.values().collect();
+        lib_refs.sort_unstable_by(|a, b| b.added_at.cmp(&a.added_at).then_with(|| a.id.cmp(&b.id)));
+        let library = lib_refs
             .into_iter()
-            .map(|item| LibraryItem { poster: clean_image(item.poster), ..item })
+            .map(|item| LibraryItem {
+                id: item.id.clone(),
+                ty: item.ty.clone(),
+                name: item.name.clone(),
+                poster: clean_image(item.poster.clone()),
+                added_at: item.added_at,
+                updated_at: item.updated_at,
+            })
             .collect();
         let playlists = playlists
             .into_iter()
@@ -161,18 +171,33 @@ impl Export {
 
     /// Reads a document back; fails on another app's file or a newer version.
     pub fn read(json: &str) -> Result<Export, String> {
-        let value: serde_json::Value = serde_json::from_str(json).map_err(|_| "This isn't a JSON file.".to_owned())?;
-        if value.get("app").and_then(|a| a.as_str()) != Some(EXPORT_APP) {
-            return Err("This isn't a Polarity export.".into());
-        }
-        match value.get("version").and_then(|v| v.as_u64()) {
-            Some(v) if v > EXPORT_VERSION as u64 => {
-                return Err("This export is from a newer version of Polarity.".into());
+        // Fast single-pass typed parse on valid exports (zero `serde_json::Value` DOM allocation).
+        match serde_json::from_str::<Export>(json) {
+            Ok(doc) => {
+                if doc.app != EXPORT_APP {
+                    return Err("This isn't a Polarity export.".into());
+                }
+                if doc.version > EXPORT_VERSION {
+                    return Err("This export is from a newer version of Polarity.".into());
+                }
+                Ok(doc)
             }
-            Some(_) => {}
-            None => return Err("This export has no version.".into()),
+            Err(parse_err) => {
+                // Error path: classify why it failed (not JSON, wrong app, newer version, missing version).
+                let value: serde_json::Value =
+                    serde_json::from_str(json).map_err(|_| "This isn't a JSON file.".to_owned())?;
+                if value.get("app").and_then(|a| a.as_str()) != Some(EXPORT_APP) {
+                    return Err("This isn't a Polarity export.".into());
+                }
+                match value.get("version").and_then(|v| v.as_u64()) {
+                    Some(v) if v > EXPORT_VERSION as u64 => {
+                        Err("This export is from a newer version of Polarity.".into())
+                    }
+                    Some(_) => Err(format!("This export can't be read: {parse_err}")),
+                    None => Err("This export has no version.".into()),
+                }
+            }
         }
-        serde_json::from_value(value).map_err(|e| format!("This export can't be read: {e}"))
     }
 
     /// Adds the document to `space`: links first, so titles land under the ids they lead to.
@@ -187,47 +212,84 @@ impl Export {
 
 /// The watch history as CSV: one row per progress entry, newest first. "Watched on" is UTC.
 pub fn history_csv(space: &Space) -> String {
-    let mut out = String::from("Title,Type,Season,Episode,Episode title,Watched on (UTC),Progress\r\n");
-    for p in progress_newest_first(space) {
+    let entries = progress_newest_first(space);
+    let mut out = String::with_capacity(64 + entries.len() * 88);
+    out.push_str("Title,Type,Season,Episode,Episode title,Watched on (UTC),Progress\r\n");
+    for p in entries {
         let ty = match p.ty.as_str() {
             "movie" => "Movie",
             "series" => "Series",
             other => other,
         };
-        let number = |n: Option<u32>| n.map(|n| n.to_string()).unwrap_or_default();
-        let percent = format!("{}%", (p.fraction() * 100.0).round() as u32);
-        let row = [
-            p.name.as_str(),
-            ty,
-            &number(p.season),
-            &number(p.episode),
-            p.episode_title.as_deref().unwrap_or_default(),
-            &utc_minute(p.updated_at),
-            &percent,
-        ];
-        out.push_str(&row.iter().map(|c| csv_cell(c)).collect::<Vec<_>>().join(","));
-        out.push_str("\r\n");
+        write_csv_cell(&mut out, &p.name);
+        out.push(',');
+        write_csv_cell(&mut out, ty);
+        out.push(',');
+        if let Some(s) = p.season {
+            let _ = write!(out, "{s}");
+        }
+        out.push(',');
+        if let Some(e) = p.episode {
+            let _ = write!(out, "{e}");
+        }
+        out.push(',');
+        if let Some(title) = p.episode_title.as_deref() {
+            write_csv_cell(&mut out, title);
+        }
+        out.push(',');
+        write_utc_minute(&mut out, p.updated_at);
+        out.push(',');
+        let pct = (p.fraction() * 100.0).round() as u32;
+        let _ = write!(out, "{pct}%\r\n");
     }
     out
+}
+
+/// Appends one CSV cell directly to `out` without intermediate `String` allocations.
+fn write_csv_cell(out: &mut String, text: &str) {
+    let formula = matches!(text.as_bytes().first(), Some(b'=' | b'+' | b'-' | b'@' | b'\t' | b'\r'));
+    let quote = text.bytes().any(|b| matches!(b, b',' | b'"' | b'\n' | b'\r'));
+    if !quote {
+        if formula {
+            out.push('\'');
+        }
+        out.push_str(text);
+        return;
+    }
+    out.push('"');
+    if formula {
+        out.push('\'');
+    }
+    let mut rest = text;
+    while let Some(pos) = rest.find('"') {
+        out.push_str(&rest[..pos]);
+        out.push_str("\"\"");
+        rest = &rest[pos + 1..];
+    }
+    out.push_str(rest);
+    out.push('"');
 }
 
 /// One CSV cell: quoted when it holds a comma, quote or line break, and a leading `=`, `+`,
 /// `-`, `@`, tab or carriage return made plain text (a `'` before it) so a spreadsheet
 /// doesn't read it as a formula.
 pub fn csv_cell(text: &str) -> String {
-    let text = if text.starts_with(['=', '+', '-', '@', '\t', '\r']) { format!("'{text}") } else { text.to_owned() };
-    if text.contains([',', '"', '\n', '\r']) {
-        format!("\"{}\"", text.replace('"', "\"\""))
-    } else {
-        text
-    }
+    let mut out = String::with_capacity(text.len() + 4);
+    write_csv_cell(&mut out, text);
+    out
+}
+
+fn write_utc_minute(out: &mut String, ms: u64) {
+    let (y, m, d) = civil_date(ms / 86_400_000);
+    let minutes = (ms / 60_000) % 1440;
+    let _ = write!(out, "{y:04}-{m:02}-{d:02} {:02}:{:02}", minutes / 60, minutes % 60);
 }
 
 /// `2026-11-14 09:05` for a time in ms since 1970, UTC.
 pub fn utc_minute(ms: u64) -> String {
-    let (y, m, d) = civil_date(ms / 86_400_000);
-    let minutes = (ms / 60_000) % 1440;
-    format!("{y:04}-{m:02}-{d:02} {:02}:{:02}", minutes / 60, minutes % 60)
+    let mut out = String::with_capacity(16);
+    write_utc_minute(&mut out, ms);
+    out
 }
 
 /// `2026-11-14` for a time in ms since 1970, UTC: what export file names carry.
@@ -267,7 +329,7 @@ mod tests {
         }
     }
 
-    fn space() -> Space {
+    fn sample_space() -> Space {
         let mut s = Space::default();
         s.library_toggle(item("tt0000001", 0), 100);
         s.library_toggle(
@@ -283,8 +345,8 @@ mod tests {
     }
 
     #[test]
-    fn a_round_trip_keeps_every_entry_and_its_time_and_no_stream() {
-        let original = space();
+    fn export_roundtrip_precedence_and_validation() {
+        let original = sample_space();
         let playlists = vec![ExportPlaylist {
             id: "p1".into(),
             name: "Weekend".into(),
@@ -297,106 +359,113 @@ mod tests {
             }],
         }];
         let json = serde_json::to_string(&Export::of(&original, playlists, 1_000)).unwrap();
-        assert!(!json.contains("stream") && !json.contains("media.example.com") && !json.contains("TOKEN"));
-        assert!(!json.contains("xxx"), "pictures with a key or sign-in part are left out");
+        assert!(
+            !json.contains("stream")
+                && !json.contains("media.example.com")
+                && !json.contains("TOKEN")
+                && !json.contains("xxx")
+        );
         assert!(json.contains("https://images.example.com/p/poster.jpg"));
 
         let doc = Export::read(&json).unwrap();
-        assert_eq!((doc.app.as_str(), doc.version, doc.exported_at), ("polarity", 1, 1_000));
-        assert_eq!(doc.progress.len(), 3, "every entry, not only the latest per title");
-        assert_eq!(doc.anime_links.len(), 1, "a removed link isn't exported");
-        assert_eq!(doc.playlists[0].items[0].poster, None);
+        assert_eq!(
+            (
+                doc.app.as_str(),
+                doc.version,
+                doc.exported_at,
+                doc.progress.len(),
+                doc.anime_links.len(),
+                &doc.playlists[0].items[0].poster
+            ),
+            ("polarity", 1, 1_000, 3, 1, &None)
+        );
 
         let mut copy = Space::default();
         assert_eq!(doc.clone().import_into(&mut copy, 9_999), (2, 3, 1));
         for (id, p) in &original.progress {
             let q = &copy.progress[id];
-            assert_eq!((q.updated_at, q.position, &q.meta_id), (p.updated_at, p.position, &p.meta_id));
-            assert!(q.stream.is_none());
+            assert_eq!(
+                (q.updated_at, q.position, &q.meta_id, q.stream.is_none()),
+                (p.updated_at, p.position, &p.meta_id, true)
+            );
         }
         for (id, i) in &original.library {
             assert_eq!(copy.library[id].added_at, i.added_at);
         }
         assert_eq!(copy.links[&7].updated_at, 50);
-
-        // Again: nothing new. Into the original: nothing there is older, so nothing changes.
         assert_eq!(doc.clone().import_into(&mut copy, 9_999), (0, 0, 0));
         let mut same = original.clone();
-        assert_eq!(doc.import_into(&mut same, 9_999), (0, 0, 0));
-        assert!(same.progress["tt0000001:1:1"].stream.is_some(), "what's here keeps its source");
-    }
+        assert_eq!(doc.clone().import_into(&mut same, 9_999), (0, 0, 0));
+        assert!(same.progress["tt0000001:1:1"].stream.is_some());
 
-    #[test]
-    fn newer_entries_here_win_over_the_export() {
-        let doc = Export::of(&space(), vec![], 1_000);
         let mut here = Space::default();
         here.progress_save(vec![progress("tt0000003", "tt0000003", 0, 5.0)], 900);
-        assert_eq!(doc.import_into(&mut here, 9_999).1, 2);
-        assert_eq!(here.progress["tt0000003"].position, 5.0);
-    }
+        assert_eq!((doc.import_into(&mut here, 9_999).1, here.progress["tt0000003"].position), (2, 5.0));
 
-    #[test]
-    fn another_apps_file_or_a_newer_version_is_refused() {
         assert!(Export::read("not json").is_err());
         assert!(Export::read(r#"{"app":"other","version":1}"#).unwrap_err().contains("isn't a Polarity export"));
         assert!(Export::read(r#"{"app":"polarity","version":2}"#).unwrap_err().contains("newer version"));
-        assert!(Export::read(r#"{"app":"polarity"}"#).is_err());
-        assert!(Export::read(r#"{"app":"polarity","version":1,"exportedAt":1}"#).is_err());
-        let empty = r#"{"app":"polarity","version":1,"exportedAt":1,"library":[],"progress":[],"animeLinks":[]}"#;
-        assert_eq!(Export::read(empty).unwrap().playlists, vec![]);
-    }
-
-    #[test]
-    fn csv_cells_are_quoted_and_formulas_neutralised() {
-        assert_eq!(csv_cell("Plain"), "Plain");
-        assert_eq!(csv_cell("One, Two"), "\"One, Two\"");
-        assert_eq!(csv_cell("Say \"hi\""), "\"Say \"\"hi\"\"\"");
-        assert_eq!(csv_cell("Line\nbreak"), "\"Line\nbreak\"");
-        assert_eq!(csv_cell("=1+1"), "'=1+1");
-        assert_eq!(csv_cell("+cmd"), "'+cmd");
-        assert_eq!(csv_cell("-2"), "'-2");
-        assert_eq!(csv_cell("@sum"), "'@sum");
-        assert_eq!(csv_cell("=A1,\"x\""), "\"'=A1,\"\"x\"\"\"");
-        assert_eq!(csv_cell("A = B"), "A = B");
-    }
-
-    #[test]
-    fn the_history_csv_has_a_row_per_entry_newest_first() {
-        let mut s = Space::default();
-        let mut ep = progress("tt0000001", "tt0000001:1:2", 0, 500.0);
-        ep.name = "=Show, the \"Series\"".into();
-        ep.season = Some(1);
-        ep.episode = Some(2);
-        ep.episode_title = Some("Two\nLines".into());
-        s.progress_save(vec![ep], 1_763_111_100_000);
-        let mut film = progress("tt0000002", "tt0000002", 0, 1000.0);
-        film.ty = "movie".into();
-        film.name = "Film".into();
-        s.progress_save(vec![film], 1_763_111_160_000);
-        let csv = history_csv(&s);
+        assert!(
+            Export::read(r#"{"app":"polarity"}"#).is_err()
+                && Export::read(r#"{"app":"polarity","version":1,"exportedAt":1}"#).is_err()
+        );
         assert_eq!(
-            csv,
-            "Title,Type,Season,Episode,Episode title,Watched on (UTC),Progress\r\n\
-             Film,Movie,,,,2025-11-14 09:06,100%\r\n\
-             \"'=Show, the \"\"Series\"\"\",Series,1,2,\"Two\nLines\",2025-11-14 09:05,50%\r\n"
+            Export::read(r#"{"app":"polarity","version":1,"exportedAt":1,"library":[],"progress":[],"animeLinks":[]}"#)
+                .unwrap()
+                .playlists,
+            vec![]
         );
     }
 
     #[test]
-    fn dates_are_utc_calendar_days() {
-        assert_eq!(utc_minute(0), "1970-01-01 00:00");
-        assert_eq!(utc_day(951_782_400_000), "2000-02-29");
-        assert_eq!(utc_minute(1_763_111_100_000), "2025-11-14 09:05");
-    }
+    fn csv_dates_and_clean_image_filters() {
+        for (raw, expected) in [
+            ("Plain", "Plain"),
+            ("One, Two", "\"One, Two\""),
+            ("Say \"hi\"", "\"Say \"\"hi\"\"\""),
+            ("Line\nbreak", "\"Line\nbreak\""),
+            ("=1+1", "'=1+1"),
+            ("+cmd", "'+cmd"),
+            ("-2", "'-2"),
+            ("@sum", "'@sum"),
+            ("=A1,\"x\"", "\"'=A1,\"\"x\"\"\""),
+            ("A = B", "A = B"),
+        ] {
+            assert_eq!(csv_cell(raw), expected, "{raw}");
+        }
 
-    #[test]
-    fn only_plain_picture_addresses_are_kept() {
-        let keep = |u: &str| clean_image(Some(u.into()));
-        assert!(keep("https://images.example.com/a.jpg").is_some());
-        assert!(keep("http://images.example.com/a.jpg").is_some());
-        assert!(keep("https://images.example.com/a.jpg?api_key=xxx").is_none());
-        assert!(keep("https://u:p@images.example.com/a.jpg").is_none());
-        assert!(keep("file:///a.jpg").is_none());
-        assert!(keep("data:image/png;base64,xxx").is_none());
+        let mut s = Space::default();
+        let ep = Progress {
+            name: "=Show, the \"Series\"".into(),
+            season: Some(1),
+            episode: Some(2),
+            episode_title: Some("Two\nLines".into()),
+            ..progress("tt0000001", "tt0000001:1:2", 0, 500.0)
+        };
+        let film =
+            Progress { ty: "movie".into(), name: "Film".into(), ..progress("tt0000002", "tt0000002", 0, 1000.0) };
+        s.progress_save(vec![ep], 1_763_111_100_000);
+        s.progress_save(vec![film], 1_763_111_160_000);
+        assert_eq!(
+            history_csv(&s),
+            "Title,Type,Season,Episode,Episode title,Watched on (UTC),Progress\r\n\
+             Film,Movie,,,,2025-11-14 09:06,100%\r\n\
+             \"'=Show, the \"\"Series\"\"\",Series,1,2,\"Two\nLines\",2025-11-14 09:05,50%\r\n"
+        );
+        assert_eq!(
+            (utc_minute(0).as_str(), utc_day(951_782_400_000).as_str(), utc_minute(1_763_111_100_000).as_str()),
+            ("1970-01-01 00:00", "2000-02-29", "2025-11-14 09:05")
+        );
+
+        for (url, ok) in [
+            ("https://images.example.com/a.jpg", true),
+            ("http://images.example.com/a.jpg", true),
+            ("https://images.example.com/a.jpg?api_key=xxx", false),
+            ("https://u:p@images.example.com/a.jpg", false),
+            ("file:///a.jpg", false),
+            ("data:image/png;base64,xxx", false),
+        ] {
+            assert_eq!(clean_image(Some(url.into())).is_some(), ok, "{url}");
+        }
     }
 }

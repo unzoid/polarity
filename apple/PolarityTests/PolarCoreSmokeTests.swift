@@ -23,15 +23,21 @@ struct PolarCoreSmokeTests {
         #expect(opts["ytdl"] == "no")
     }
 
-    @Test("Core persists and reloads watch progress in a temp directory")
-    func corePersistsProgressInTempDir() throws {
+    @Test("PolarClient persists and reloads watch progress in a temp directory")
+    func clientPersistsProgressInTempDir() throws {
         let tempDir = FileManager.default.temporaryDirectory
             .appendingPathComponent("polarity-ios-test-\(UUID().uuidString)", isDirectory: true)
         defer { try? FileManager.default.removeItem(at: tempDir) }
 
-        let core = try Core(dataDir: tempDir.path)
-        #expect(core.storageProblem() == nil)
-        #expect(core.continueWatching().isEmpty)
+        let paths = ClientPaths(
+            dataDir: tempDir.appendingPathComponent("data", isDirectory: true).path,
+            cacheDir: tempDir.appendingPathComponent("cache", isDirectory: true).path,
+            downloadsDir: tempDir.appendingPathComponent("downloads", isDirectory: true).path
+        )
+        let secrets = InMemoryKeychainStore()
+        let client = try PolarClient(paths: paths, secrets: secrets, events: nil)
+        #expect(client.storageProblem() == nil)
+        #expect(client.continueWatching().isEmpty)
 
         let entry = Resume(
             metaId: "tt0000001",
@@ -48,9 +54,10 @@ struct PolarCoreSmokeTests {
             streamJson: "",
             updatedAt: 0
         )
-        try core.saveProgress(resume: entry)
+        try client.saveProgress(resume: entry)
+        try client.flush()
 
-        let reopened = try Core(dataDir: tempDir.path)
+        let reopened = try PolarClient(paths: paths, secrets: secrets, events: nil)
         let items = reopened.continueWatching()
         #expect(items.count == 1)
         #expect(items.first?.metaId == "tt0000001")

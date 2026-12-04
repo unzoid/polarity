@@ -30,7 +30,7 @@ pub struct Back {
 }
 
 /// One step of the swipe in from the left edge, in CSS pixels of the web view.
-#[cfg_attr(not(target_os = "ios"), allow(dead_code))]
+#[allow(dead_code)]
 #[derive(Debug, Clone, Copy, PartialEq, Serialize)]
 pub struct Swipe {
     pub phase: &'static str,
@@ -40,10 +40,9 @@ pub struct Swipe {
     pub velocity: f64,
 }
 
-#[cfg_attr(not(target_os = "ios"), allow(dead_code))]
+#[allow(dead_code)]
 impl Swipe {
-    /// ios/back.m's step: 0 began, 1 moved, 2 lifted, anything else cancelled. A number that isn't one
-    /// (NaN, infinite) is 0.
+    /// Swipe step: 0 began, 1 moved, 2 lifted, anything else cancelled. Non-finite values clamp to 0.
     pub fn new(phase: u32, x: f64, width: f64, velocity: f64) -> Self {
         let finite = |v: f64| if v.is_finite() { v } else { 0.0 };
         let phase = match phase {
@@ -56,51 +55,10 @@ impl Swipe {
     }
 }
 
-#[cfg(target_os = "ios")]
-static APP: std::sync::OnceLock<AppHandle> = std::sync::OnceLock::new();
-
-/// Show, move or hide the back button.
+/// Show, move or hide the native back button (no-op on desktop and Android; native iOS lives in `apple/`).
 #[tauri::command]
 pub fn native_back(app: AppHandle, back: Back) {
-    #[cfg(target_os = "ios")]
-    {
-        extern "C" {
-            fn polar_back_set(json: *const std::ffi::c_char);
-        }
-        APP.get_or_init(|| app);
-        let json = serde_json::to_string(&back).ok().and_then(|j| std::ffi::CString::new(j).ok());
-        match json {
-            Some(json) => unsafe { polar_back_set(json.as_ptr()) },
-            None => tracing::warn!("back button: couldn't encode it"),
-        }
-    }
-    #[cfg(not(target_os = "ios"))]
     let _ = (app, back);
-}
-
-/// ios/back.m calls this on the main thread when the button is tapped (1) or a page is picked
-/// from its menu (how many steps back).
-#[cfg(target_os = "ios")]
-#[no_mangle]
-pub extern "C" fn polar_back_pressed(steps: u32) {
-    use tauri::Emitter;
-    if let Some(app) = APP.get() {
-        if let Err(e) = app.emit("native://back", steps.max(1)) {
-            tracing::warn!("back button: {e}");
-        }
-    }
-}
-
-/// ios/back.m calls this on the main thread for each step of the swipe in from the left edge.
-#[cfg(target_os = "ios")]
-#[no_mangle]
-pub extern "C" fn polar_back_swipe(phase: u32, x: f64, width: f64, velocity: f64) {
-    use tauri::Emitter;
-    if let Some(app) = APP.get() {
-        if let Err(e) = app.emit("native://back-swipe", Swipe::new(phase, x, width, velocity)) {
-            tracing::warn!("back swipe: {e}");
-        }
-    }
 }
 
 #[cfg(test)]

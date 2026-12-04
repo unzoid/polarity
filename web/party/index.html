@@ -9,7 +9,36 @@
     <meta name="referrer" content="no-referrer" />
     <meta name="theme-color" content="#fbfbff" media="(prefers-color-scheme: light)" />
     <meta name="theme-color" content="#07070d" media="(prefers-color-scheme: dark)" />
-    <link rel="icon" href="/icon.png" />
+    <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
+    <link rel="apple-touch-icon" href="/icon.png" />
+    <script>
+      (function () {
+        var link = null;
+        if (!location.search && location.hash) {
+          var h = new URLSearchParams(location.hash.replace(/^#/, ""));
+          var rawT = h.get("t"), u = h.get("u") || "", t = rawT != null ? rawT : "0", n = (h.get("n") || "").slice(0, 200);
+          try {
+            var url = new URL(u);
+            if ((url.protocol === "https:" || url.protocol === "http:") && !url.username && !url.password && u.length <= 2048 && /^\d{1,6}$/.test(t)) {
+              var p = new URLSearchParams(n ? { u: u, t: t, n: n } : { u: u, t: t });
+              link = "polarity://together?" + p.toString();
+            }
+          } catch (_e) {}
+        } else {
+          var tok = new URLSearchParams(location.search).get("t") || "";
+          if (/^[A-Za-z0-9_-]{43}$/.test(tok)) link = "polarity://party/" + tok;
+        }
+        if (!link) return;
+        var st = { link: link, left: false, startedAt: Date.now() };
+        var away = function () { st.left = st.left || document.visibilityState === "hidden"; };
+        var blur = function () { st.left = true; };
+        document.addEventListener("visibilitychange", away);
+        window.addEventListener("blur", blur);
+        st.cleanup = function () { document.removeEventListener("visibilitychange", away); window.removeEventListener("blur", blur); };
+        window.__polarityHandover = st;
+        location.href = link;
+      })();
+    </script>
   </head>
   <body>
     <div id="root"></div>

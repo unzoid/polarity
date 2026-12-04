@@ -1,3 +1,4 @@
+#if os(iOS)
 import AuthenticationServices
 import Foundation
 import UIKit
@@ -84,3 +85,19 @@ public final class OAuthSessionRunner: NSObject, ASWebAuthenticationPresentation
         return ASPresentationAnchor()
     }
 }
+#else
+import Foundation
+
+/// tvOS stub: web-browser OAuth is unavailable on tvOS; tvOS uses device-code flows instead.
+@MainActor
+public final class OAuthSessionRunner {
+    public static let shared = OAuthSessionRunner()
+
+    public func cancelActiveSession() {}
+
+    public func authenticate(url: URL, callbackScheme: String) async throws -> URL {
+        _ = (url, callbackScheme)
+        throw URLError(.unsupportedURL)
+    }
+}
+#endif

@@ -70,23 +70,39 @@ public enum PlayerSceneUtilities {
     }
 
     public static var isLandscape: Bool {
+        #if os(iOS)
         activeWindowScene?.interfaceOrientation.isLandscape ?? false
+        #else
+        true
+        #endif
     }
 
     /// Requests a native window scene rotation between landscape and portrait (works even when Control Center lock is on).
     public static func requestOrientation(landscape: Bool) {
+        #if os(iOS)
         guard let scene = activeWindowScene else { return }
         let mask: UIInterfaceOrientationMask = landscape ? .landscape : .portrait
         let prefs = UIWindowScene.GeometryPreferences.iOS(interfaceOrientations: mask)
         scene.requestGeometryUpdate(prefs, errorHandler: nil)
+        #else
+        _ = landscape
+        #endif
     }
 
     public static var screenBrightness: Double {
+        #if os(iOS)
         Double((activeWindowScene?.screen ?? UIScreen.main).brightness)
+        #else
+        1.0
+        #endif
     }
 
     public static func setScreenBrightness(_ value: Double) {
+        #if os(iOS)
         let clamped = CGFloat(min(max(value, 0.0), 1.0))
         (activeWindowScene?.screen ?? UIScreen.main).brightness = clamped
+        #else
+        _ = value
+        #endif
     }
 }

@@ -3,16 +3,36 @@
 //!
 //! Env: `PORT` (default 7000), `TMDB_API_KEY` (optional), `TMDB_LANGUAGE`.
 
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
+use axum::body::Bytes;
 use axum::extract::{Path, State};
-use axum::http::StatusCode;
+use axum::http::{header, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::get;
 use axum::{Json, Router};
+use polar_addon::{Meta, MetaPreview};
 use polar_index::{IndexConfig, IndexError, Indexer, PAGE_SIZE};
-use serde_json::json;
+use serde::Serialize;
+use tower_http::compression::CompressionLayer;
 use tower_http::cors::CorsLayer;
+
+static MANIFEST_JSON: OnceLock<Bytes> = OnceLock::new();
+
+#[derive(Serialize)]
+struct MetasEnvelope {
+    metas: Vec<MetaPreview>,
+}
+
+#[derive(Serialize)]
+struct MetaEnvelope {
+    meta: Meta,
+}
+
+#[derive(Serialize)]
+struct ErrorEnvelope {
+    error: String,
+}
 
 #[tokio::main]
 async fn main() {
@@ -25,10 +45,14 @@ async fn main() {
     }));
     tracing::info!(source = indexer.source(), "polar-index starting");
 
+    // Pre-serialize `/manifest.json` once at startup.
+    let _ = MANIFEST_JSON.set(Bytes::from(serde_json::to_vec(&Indexer::manifest()).expect("serialize manifest")));
+
     let app = Router::new()
-        .route("/manifest.json", get(|| async { Json(Indexer::manifest()) }))
+        .route("/manifest.json", get(manifest))
         .route("/catalog/{ty}/{*rest}", get(catalog))
         .route("/meta/{ty}/{*rest}", get(meta))
+        .layer(CompressionLayer::new())
         .layer(CorsLayer::permissive())
         .with_state(indexer);
 
@@ -47,15 +71,33 @@ async fn main() {
     }
 }
 
+async fn manifest() -> Response {
+    let body = MANIFEST_JSON
+        .get_or_init(|| Bytes::from(serde_json::to_vec(&Indexer::manifest()).expect("serialize manifest")))
+        .clone();
+    (
+        [
+            (header::CONTENT_TYPE, HeaderValue::from_static("application/json")),
+            (header::CACHE_CONTROL, HeaderValue::from_static("public, max-age=86400")),
+        ],
+        body,
+    )
+        .into_response()
+}
+
 /// `top.json` or `top/search=sandglass&skip=20.json` → (id, extras)
 fn parse_rest(rest: &str) -> (String, Vec<(String, String)>) {
     let rest = rest.trim_end_matches(".json");
     let (id, extra) = rest.split_once('/').unwrap_or((rest, ""));
-    let extras = extra
-        .split('&')
-        .filter_map(|kv| kv.split_once('='))
-        .map(|(k, v)| (k.to_owned(), urlencoding::decode(v).map(|v| v.into_owned()).unwrap_or_default()))
-        .collect();
+    let extras = if extra.is_empty() {
+        Vec::new()
+    } else {
+        extra
+            .split('&')
+            .filter_map(|kv| kv.split_once('='))
+            .map(|(k, v)| (k.to_owned(), urlencoding::decode(v).map(|v| v.into_owned()).unwrap_or_default()))
+            .collect()
+    };
     (urlencoding::decode(id).map(|i| i.into_owned()).unwrap_or_default(), extras)
 }
 
@@ -70,7 +112,11 @@ async fn catalog(State(ix): State<Arc<Indexer>>, Path((ty, rest)): Path<(String,
         }
     };
     match result {
-        Ok(metas) => Json(json!({ "metas": metas })).into_response(),
+        Ok(metas) => (
+            [(header::CACHE_CONTROL, HeaderValue::from_static("public, max-age=300, stale-while-revalidate=3600"))],
+            Json(MetasEnvelope { metas }),
+        )
+            .into_response(),
         Err(e) => error(e),
     }
 }
@@ -78,7 +124,11 @@ async fn catalog(State(ix): State<Arc<Indexer>>, Path((ty, rest)): Path<(String,
 async fn meta(State(ix): State<Arc<Indexer>>, Path((ty, rest)): Path<(String, String)>) -> Response {
     let (id, _) = parse_rest(&rest);
     match ix.meta(&ty, &id).await {
-        Ok(meta) => Json(json!({ "meta": meta })).into_response(),
+        Ok(meta) => (
+            [(header::CACHE_CONTROL, HeaderValue::from_static("public, max-age=1800, stale-while-revalidate=21600"))],
+            Json(MetaEnvelope { meta }),
+        )
+            .into_response(),
         Err(e) => error(e),
     }
 }
@@ -88,5 +138,5 @@ fn error(e: IndexError) -> Response {
         IndexError::NotFound | IndexError::UnsupportedId(_) => StatusCode::NOT_FOUND,
         IndexError::Upstream(_) => StatusCode::BAD_GATEWAY,
     };
-    (status, Json(json!({ "error": e.to_string() }))).into_response()
+    (status, Json(ErrorEnvelope { error: e.to_string() })).into_response()
 }

@@ -7,12 +7,21 @@ import { prefersReducedMotion, splitComposited } from "../lib/ui";
  * sampled into Web Animations keyframes so it runs on the compositor, whatever the main thread
  * is doing (the sheet's content mounts while it opens).
  */
-export const OPEN_OMEGA = 16.2;
-/** Where the spring above is within half a percent of rest. */
-export const OPEN_MS = 460;
-/** Closing back into the poster: an ease-out (easeOutSamples) with a long, soft landing. */
-export const CLOSE_TAU = 118;
-export const CLOSE_MS = 620;
+export const OPEN_OMEGA = 20.5;
+/** Where the open motion is within half a percent of rest. */
+export const OPEN_MS = 340;
+/** Immediate-launch exponential ease-out time constant for the title sheet open (zero dead startup). */
+export const OPEN_TAU = 72;
+/** Closing back into the poster: an exponential ease-out that launches swiftly and settles softly. */
+export const CLOSE_TAU = 62;
+export const CLOSE_MS = 260;
+
+/** Velocity- and distance-scaled close duration when dismissed via drag/flick, clamped for a crisp settle. */
+export function closeDuration(remainFraction: number, velocityPxPerMs: number): number {
+  const remain = Math.max(0.2, Math.min(1, remainFraction));
+  const speedBoost = Math.min(0.32, Math.max(0, velocityPxPerMs) / 2.2);
+  return Math.round(Math.max(150, Math.min(CLOSE_MS, CLOSE_MS * (0.55 + 0.45 * remain) * (1 - speedBoost))));
+}
 
 /** Progress of a critically damped spring released from rest, `t` in ms. */
 export function spring(omega: number, t: number) {

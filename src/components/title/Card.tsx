@@ -1,4 +1,4 @@
-import { cloneElement, useMemo, useState, type HTMLAttributes, type KeyboardEvent, type ReactElement, type ReactNode, type Ref } from "react";
+import { cloneElement, memo, useCallback, useMemo, useState, type HTMLAttributes, type KeyboardEvent, type ReactElement, type ReactNode, type Ref } from "react";
 import { cardArtUrl, cardLogoUrl, useArtGate, useNameWait } from "../../lib/ui";
 import { Img } from "../Img";
 import { TitleLogo } from "../TitleLogo";
@@ -41,7 +41,7 @@ type CardProps = Omit<HTMLAttributes<HTMLElement>, "title"> & {
  * A title card (docs/ui-components.md U1): art in a 2:3 or 16:9 frame with what goes on it, and the caption
  * under it. Callers add the opening, intent and menu handlers. The `card-*` classes are in styles/cards.css.
  */
-export function Card({
+export const Card = memo(function Card({
   shape,
   art,
   artFallbacks,
@@ -60,9 +60,11 @@ export function Card({
   ...root
 }: CardProps) {
   const sizedArtUrl = cardArtUrl(art, shape);
+  const fallbacksKey = artFallbacks?.length ? artFallbacks.join("\n") : "";
   const sizedFallbacks = useMemo(
-    () => artFallbacks?.map((u) => cardArtUrl(u, shape)).filter((u): u is string => !!u),
-    [artFallbacks, shape],
+    () => (fallbacksKey ? artFallbacks!.map((u) => cardArtUrl(u, shape)).filter((u): u is string => !!u) : undefined),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [fallbacksKey, shape],
   );
   const gate = useArtGate(sizedArtUrl, sizedFallbacks);
   const body = (
@@ -98,7 +100,7 @@ export function Card({
       {body}
     </div>
   );
-}
+});
 
 /**
  * The art to draw: `src` until it fails to load (then undefined, so the caller draws its fallback); a new
@@ -107,11 +109,12 @@ export function Card({
 export function useCardArt(src?: string) {
   const [failed, setFailed] = useState<string>();
   const shown = src && failed !== src ? src : undefined;
-  return { shown, onError: () => setFailed(shown) };
+  const onError = useCallback(() => setFailed(shown), [shown]);
+  return { shown, onError };
 }
 
 /** The art (or the first of `fallbacks` that loads), or `fallback` while there's none or none loaded; a new `src` gets a fresh try. */
-export function CardArt({ src, fallbacks, fallback }: { src?: string; fallbacks?: string[]; fallback?: ReactNode }) {
+export const CardArt = memo(function CardArt({ src, fallbacks, fallback }: { src?: string; fallbacks?: string[]; fallback?: ReactNode }) {
   const { shown, onError } = useCardArt(src);
   return (
     <>
@@ -119,14 +122,14 @@ export function CardArt({ src, fallbacks, fallback }: { src?: string; fallbacks?
       {!shown && fallback}
     </>
   );
-}
+});
 
 /**
  * The scrim and the title on landscape art: the logo when there is one and it loads, else the name. Both wait for the art.
  * `logos` are the title's other logos, `logo` first: the first shaped like a logo that reads is drawn (TitleLogo).
  * While `pending` (the logo isn't known yet) neither shows, for at most `NAME_WAIT` (#343).
  */
-export function ArtTitle({
+export const ArtTitle = memo(function ArtTitle({
   name,
   logo,
   logos,
@@ -158,13 +161,13 @@ export function ArtTitle({
       />
     </>
   );
-}
+});
 
 /**
  * A card's logo, or `name` while there's none or it doesn't load; a new `logo` gets a fresh try. The logo waits for the art (`art-after`).
  * While `pending` (the logo isn't known yet) the name keeps its place unseen, for at most `NAME_WAIT` (#343).
  */
-export function LogoOrName({
+export const LogoOrName = memo(function LogoOrName({
   logo,
   logos,
   pending = false,
@@ -183,9 +186,11 @@ export function LogoOrName({
 }) {
   const isCardLogo = logoClass === "card-logo" || logoClass === "tv-card-logo";
   const sizedLogo = isCardLogo ? cardLogoUrl(logo) : logo;
+  const logosKey = logos?.length ? logos.join("\n") : "";
   const sizedLogos = useMemo(
-    () => (isCardLogo ? logos?.map((u) => cardLogoUrl(u) ?? u) : logos),
-    [isCardLogo, logos],
+    () => (logosKey ? (isCardLogo ? logos!.map((u) => cardLogoUrl(u) ?? u) : logos) : undefined),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [isCardLogo, logosKey],
   );
   const { shown, onError } = useCardArt(sizedLogo);
   const waiting = useNameWait(pending && !sizedLogo, alt);
@@ -201,17 +206,17 @@ export function LogoOrName({
       />
     );
   return waiting ? cloneElement(name, { "data-name-wait": "" } as HTMLAttributes<HTMLElement>) : name;
-}
+});
 
 /** A stripe along the bottom of the art for how far in you are (0–1). */
-export function ProgressBar({ fraction }: { fraction: number }) {
+export const ProgressBar = memo(function ProgressBar({ fraction }: { fraction: number }) {
   const clamped = Number.isFinite(fraction) ? Math.min(1, Math.max(0, fraction)) : 0;
   return (
     <div className="progress-track">
       <div className="progress-fill" style={{ transform: `scaleX(${clamped})` }} />
     </div>
   );
-}
+});
 
 export function CardSkeleton({ shape = "poster" }: { shape?: CardShape }) {
   return (

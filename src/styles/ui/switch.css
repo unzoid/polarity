@@ -1,80 +1,37 @@
-/* The switch (components/ui/Switch.tsx, docs/ui-components.md U17). Moved here
-   from screens.css; switch.css is imported after chip.css. No rule in the files
-   in between matches the input, so the cascade is unchanged. The settings
-   overlay restyles it under .t3s (settings-overlay.css). */
-
-/* Toggle switch on a native checkbox (accessible by default), styled like
-   macOS: a blue gradient track with a lit top edge, and a white thumb that
-   sits on a soft shadow. */
 .switch {
-  -webkit-appearance: none;
-  appearance: none;
+  -webkit-appearance: none; appearance: none;
   position: relative;
-  width: 46px;
-  height: 28px;
+  width: 46px; height: 28px;
   border-radius: var(--r-pill);
   flex: none;
   background: rgb(122 122 122 / 0.36);
-  box-shadow:
-    inset 0 0 0 0.5px rgb(0 0 0 / 0.25),
-    inset 0 1px 2px rgb(0 0 0 / 0.25);
-  transition: box-shadow var(--dur-base) var(--ease-std);
-}
-/* The "on" track is a gradient, which can't be transitioned: it's a layer of
-   its own that fades in, instead of the track snapping from grey to blue. */
-.switch::before {
-  content: "";
-  position: absolute;
-  inset: 0;
-  border-radius: inherit;
-  background: linear-gradient(180deg, var(--accent-hi) 0%, var(--accent) 100%);
-  opacity: 0;
-  transition: opacity var(--dur-base) var(--ease-std);
-}
-.switch:checked::before {
-  opacity: 1;
-}
-.switch::after {
-  content: "";
-  position: absolute;
-  top: 2px;
-  left: 2px;
-  width: 24px;
-  height: 24px;
-  border-radius: var(--r-round);
-  background: linear-gradient(180deg, #ffffff 0%, #f1f1f4 100%);
-  box-shadow:
-    0 0 0 0.5px rgb(0 0 0 / 0.08),
-    0 3px 6px rgb(0 0 0 / 0.3),
-    0 1px 1px rgb(0 0 0 / 0.2);
-  /* Width and position move together: the press stretch and the slide are
-     one motion, not a snap followed by a glide. */
-  transition:
-    transform var(--dur-base) var(--ease-out),
-    width var(--dur-base) var(--ease-out);
-}
-.switch:checked {
-  box-shadow:
-    inset 0 0 0 0.5px color-mix(in srgb, var(--accent) 50%, var(--scrim-2)),
-    inset 0 1px 1px rgb(255 255 255 / 0.4),
-    inset 0 -1px 2px color-mix(in srgb, var(--accent) 30%, rgb(0 0 0 / 0.2));
-}
-.switch:checked::after {
-  transform: translateX(18px);
-}
-/* Pressing stretches the thumb, like the real thing. */
-.switch:active::after {
-  width: 28px;
-}
-.switch:active:checked::after {
-  transform: translateX(14px);
-}
-.switch:disabled {
-  opacity: 0.4;
-}
-/* Reduced motion: the thumb jumps, but the track still crossfades its colour. */
-@media (prefers-reduced-motion: reduce) {
-  .switch::after {
-    transition: none;
+  box-shadow: inset 0 0 0 0.5px rgb(0 0 0 / 0.25), inset 0 1px 2px rgb(0 0 0 / 0.25);
+  &::before {
+    content: "";
+    position: absolute; inset: 0;
+    border-radius: inherit;
+    background: linear-gradient(180deg, var(--accent-hi) 0%, var(--accent) 100%); opacity: 0;
+    transition: opacity var(--dur-base) var(--ease-std);
   }
+  &:checked::before { opacity: 1; }
+  &::after {
+    content: "";
+    position: absolute; top: 2px; left: 2px;
+    width: 24px; height: 24px;
+    border-radius: var(--r-round);
+    background: linear-gradient(180deg, #ffffff 0%, #f1f1f4 100%);
+    box-shadow: 0 0 0 0.5px rgb(0 0 0 / 0.08), 0 3px 6px rgb(0 0 0 / 0.3), 0 1px 1px rgb(0 0 0 / 0.2);
+    transform-origin: left center;
+    transition: transform var(--dur-base) var(--ease-out);
+  }
+  &:checked {
+    box-shadow: inset 0 0 0 0.5px color-mix(in srgb, var(--accent) 50%, var(--scrim-2)), inset 0 1px 1px rgb(255 255 255 / 0.4), inset 0 -1px 2px color-mix(in srgb, var(--accent) 30%, rgb(0 0 0 / 0.2));
+    &::after { transform-origin: right center; transform: translateX(18px); }
+  }
+  &:active::after { transform: scaleX(1.16); }
+  &:active:checked::after { transform: translateX(18px) scaleX(1.16); }
+  &:disabled { opacity: 0.4; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .switch::after { transition: none; }
 }

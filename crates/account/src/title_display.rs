@@ -7,23 +7,23 @@ pub struct BuiltPictures {
     pub background: Option<String>,
 }
 
+fn is_digits(s: &str) -> bool {
+    !s.is_empty() && s.len() <= 10 && s.bytes().all(|b| b.is_ascii_digit())
+}
+
 /// Pictures whose URL follows deterministically from the title's ID alone (never TMDB paths).
 pub fn built_pictures(id: &str) -> BuiltPictures {
-    if let Some(digits) = id.strip_prefix("tt") {
-        if !digits.is_empty() && digits.len() <= 10 && digits.bytes().all(|b| b.is_ascii_digit()) {
-            return BuiltPictures {
-                poster: Some(format!("https://images.metahub.space/poster/medium/{id}/img")),
-                background: Some(format!("https://images.metahub.space/background/large/{id}/img")),
-            };
-        }
+    if id.strip_prefix("tt").is_some_and(is_digits) {
+        return BuiltPictures {
+            poster: Some(format!("https://images.metahub.space/poster/medium/{id}/img")),
+            background: Some(format!("https://images.metahub.space/background/large/{id}/img")),
+        };
     }
-    if let Some(digits) = id.strip_prefix("kitsu:") {
-        if !digits.is_empty() && digits.len() <= 10 && digits.bytes().all(|b| b.is_ascii_digit()) {
-            return BuiltPictures {
-                poster: Some(format!("https://media.kitsu.app/anime/poster_images/{digits}/medium.jpg")),
-                background: None,
-            };
-        }
+    if let Some(digits) = id.strip_prefix("kitsu:").filter(|s| is_digits(s)) {
+        return BuiltPictures {
+            poster: Some(format!("https://media.kitsu.app/anime/poster_images/{digits}/medium.jpg")),
+            background: None,
+        };
     }
     BuiltPictures::default()
 }

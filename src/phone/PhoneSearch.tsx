@@ -1,40 +1,89 @@
-import { useDeferredValue, useEffect, useMemo, useRef, useState } from "react";
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Img } from "../components/Img";
-import { animeItemName, animeItemToPreview, useAnimeSearchCatalog, withoutAnimeItems } from "../lib/anime";
-import type { AnimeItem } from "../lib/types";
-import { addRecentSearch, searchMinLength, setSearchText, useSearchText } from "../lib/catalog";
-import { useSearch } from "../lib/net";
+import { animeItemName, animeItemToPreview } from "../lib/anime";
+import type { AnimeItem, PersonHit } from "../lib/types";
+import {
+  addRecentSearch,
+  appendQueryToken,
+  clearSearchPivot,
+  formatHitReasons,
+  formatHitSubtitle,
+  launchSimilarSearch,
+  setSearchText,
+  useSearchPivot,
+  useSearchText,
+  useUnifiedSearch,
+  VIBE_PROMPTS,
+  type UnifiedSearchEntry,
+} from "../lib/catalog";
 import { useNavigation } from "../lib/router";
-import { usePrefs } from "../lib/settings";
-import { openSettings } from "../lib/settings";
-import { IconBell, IconDownload, IconSearch, IconSettings } from "./icons";
+import { openSettings, usePrefs } from "../lib/settings";
+import { prefersReducedMotion } from "../lib/ui";
+import { initialsOf } from "../screens/Person";
 import { SearchStart } from "../screens/Search";
-import { PosterSkeletons, Row } from "./Rows";
+import { IconBell, IconDownload, IconSearch, IconSettings } from "./icons";
+import { Poster, PosterSkeletons, Row } from "./Rows";
 import { notifications } from "./store";
 
 /**
- * Search, as Netflix's: a large "Search" that scrolls away and the field that stays, pinned under the status
- * bar; while it's empty, recent searches and genres to tap into; typed into, rows of results. The field takes focus when the tab is opened, and Cancel (while it's focused) clears and lets go.
+ * Phone Smart Search v2:
+ * - Idle: recent searches, vibe prompts, and genres.
+ * - Active: instant (< 5 ms) Phase A local semantic/fuzzy results via `useUnifiedSearch`,
+ *   with removable Rust `signals` pills, 1-tap refiners, actionable `relaxations`, People row,
+ *   semantic "why it matched" captions, and preserved "More Like <Title>" shelf.
  */
-export function PhoneSearch({ active }: { active: boolean }) {
+export const PhoneSearch = memo(function PhoneSearch({ active }: { active: boolean }) {
   const text = useSearchText();
+  const pivot = useSearchPivot();
   const [focused, setFocused] = useState(false);
   const input = useRef<HTMLInputElement>(null);
   const scroller = useRef<HTMLDivElement>(null);
   const { navigate } = useNavigation();
+  const { animeEnabled } = usePrefs();
+
+  const search = useUnifiedSearch({ text, pivot });
+
   useEffect(() => {
-    if (active) input.current?.focus({ preventScroll: true });
-    else input.current?.blur();
+    if (!active) {
+      input.current?.blur();
+      return;
+    }
+    if (prefersReducedMotion()) {
+      input.current?.focus({ preventScroll: true });
+      return;
+    }
+    // Wait for PhoneApp's 240ms tab slide to land so the soft keyboard doesn't resize the viewport mid-slide.
+    const t = window.setTimeout(() => input.current?.focus({ preventScroll: true }), 250);
+    return () => window.clearTimeout(t);
   }, [active]);
-  const query = text.trim();
+
+  // Dismiss keyboard on touch-scroll only while focused (zero touchmove work while browsing results).
+  useEffect(() => {
+    const el = scroller.current;
+    if (!focused || !el) return;
+    const onTouchMove = () => {
+      if (document.activeElement === input.current) input.current?.blur();
+    };
+    el.addEventListener("touchmove", onTouchMove, { passive: true });
+    return () => el.removeEventListener("touchmove", onTouchMove);
+  }, [focused]);
+
+  const blurOnPick = useCallback(() => {
+    if (document.activeElement === input.current) input.current?.blur();
+  }, []);
+
+  const vibePrompts = useMemo(
+    () => (animeEnabled ? VIBE_PROMPTS : VIBE_PROMPTS.filter((p) => !p.includes("anime"))),
+    [animeEnabled],
+  );
+
+  const placeholder = pivot?.anchorTitle
+    ? `Refine like ${pivot.anchorTitle}…`
+    : "Titles, vibes, or describe a plot…";
+
   return (
     <div className="ph-tab-page ph-search">
-      <div
-        className="ph-scroll"
-        ref={scroller}
-        // A drag through the results puts the keyboard away, as iOS's lists do.
-        onTouchMove={() => document.activeElement === input.current && input.current?.blur()}
-      >
+      <div className="ph-scroll" ref={scroller}>
         <header className="ph-search-head">
           <h1>Search</h1>
           <div className="ph-head-actions">
@@ -49,7 +98,7 @@ export function PhoneSearch({ active }: { active: boolean }) {
             </button>
           </div>
         </header>
-        <div className="ph-search-bar">
+        <div className="ph-search-bar" data-focused={focused || undefined}>
           <label className="ph-search-field">
             <IconSearch size={22} />
             <input
@@ -60,19 +109,19 @@ export function PhoneSearch({ active }: { active: boolean }) {
               autoComplete="off"
               autoCorrect="off"
               spellCheck={false}
-              placeholder="Search shows, movies, anime…"
+              placeholder={placeholder}
               value={text}
               onChange={(e) => setSearchText(e.target.value)}
               onFocus={() => setFocused(true)}
               onBlur={() => setFocused(false)}
               onKeyDown={(e) => {
                 if (e.key === "Enter") {
-                  if (query) addRecentSearch(query);
+                  if (search.query) addRecentSearch(search.query);
                   input.current?.blur();
                 }
               }}
             />
-            {text && (
+            {(text || pivot) && (
               <button
                 type="button"
                 className="ph-search-clear"
@@ -80,6 +129,7 @@ export function PhoneSearch({ active }: { active: boolean }) {
                 onPointerDown={(e) => e.preventDefault()}
                 onClick={() => {
                   setSearchText("");
+                  clearSearchPivot();
                   input.current?.focus();
                 }}
               >
@@ -98,100 +148,349 @@ export function PhoneSearch({ active }: { active: boolean }) {
             onPointerDown={(e) => e.preventDefault()}
             onClick={() => {
               setSearchText("");
+              clearSearchPivot();
               input.current?.blur();
             }}
           >
             Cancel
           </button>
         </div>
-        {query.length >= searchMinLength(query) ? (
-          <Results text={query} />
+        {search.hasQuery ? (
+          <ResultsList search={search} onPick={blurOnPick} />
         ) : (
-          <>
-            {/* Polarity's own start: what you searched lately, then genres and anime kinds to tap into. */}
-            <div className="ph-search-start">
-              <SearchStart />
-            </div>
-          </>
+          <div className="ph-search-start">
+            <section className="ph-vibe-prompts">
+              <h2 className="t-title2">Try Searching by Vibe</h2>
+              <div className="ph-search-chips">
+                {vibePrompts.map((prompt) => (
+                  <button
+                    key={prompt}
+                    type="button"
+                    className="ph-search-chip"
+                    onClick={() => {
+                      clearSearchPivot();
+                      setSearchText(prompt);
+                    }}
+                  >
+                    {prompt}
+                  </button>
+                ))}
+              </div>
+            </section>
+            <SearchStart />
+          </div>
         )}
       </div>
     </div>
   );
-}
+});
 
-/** Results as rows: the best matches, then shows, movies and anime; a spinner while the first answer comes. */
-function Results({ text }: { text: string }) {
-  const [query, setQuery] = useState(text);
-  useEffect(() => {
-    const t = window.setTimeout(() => setQuery(text), 220);
-    return () => window.clearTimeout(t);
-  }, [text]);
-  const deferred = useDeferredValue(query);
-  const { animeEnabled } = usePrefs();
-  const { data, isError, refetch } = useSearch(deferred);
-  const anime = useAnimeSearchCatalog(animeEnabled ? deferred : "");
-  const movies = withoutAnimeItems(data?.movies, anime.items);
-  const series = withoutAnimeItems(data?.series, anime.items);
-  const top = useMemo(() => interleave(series ?? [], movies ?? []).slice(0, 12), [series, movies]);
+const ResultsList = memo(function ResultsList({
+  search,
+  onPick,
+}: {
+  search: ReturnType<typeof useUnifiedSearch>;
+  onPick: () => void;
+}) {
+  const { navigate } = useNavigation();
+  const {
+    query,
+    intent,
+    isSemanticMode,
+    peopleLeads,
+    ready,
+    isError,
+    refetch,
+    signals,
+    dismissSignal,
+    relaxations,
+    applyRelaxation,
+    quickRefiners,
+    correctedTitle,
+    disambiguation,
+    pivot,
+    unifiedTop,
+    movies,
+    series,
+    animeItems,
+    people,
+    neighbors,
+    neighborsTitle,
+    allowAnime,
+    animeLoading,
+  } = search;
 
-  if (isError)
-    return (
-      <div className="ph-search-state">
-        <p>Search isn't working right now.</p>
-        <button type="button" className="ph-btn ph-btn-glass" onClick={() => void refetch()}>
-          Try Again
+  const hasPivotChipAlready = signals.some((s) => s.kind === "pivot");
+  const showSignalsBar = signals.length > 0 || !!pivot || (isSemanticMode && quickRefiners.length > 0);
+  const signalsBar = showSignalsBar && (
+    <div className="ph-search-chips ph-search-signals" role="group" aria-label="Detected search intent">
+      {pivot && !hasPivotChipAlready && (
+        <button type="button" className="ph-search-chip" data-kind="pivot" onClick={() => clearSearchPivot()}>
+          <span>Like: {pivot.anchorTitle ?? "Title"}</span>
+          <span aria-hidden>×</span>
         </button>
-      </div>
-    );
-  if (!data)
+      )}
+      {signals.map((sig) =>
+        sig.removable ? (
+          <button
+            key={sig.id}
+            type="button"
+            className="ph-search-chip"
+            data-kind={sig.kind}
+            onClick={() => dismissSignal(sig.id)}
+          >
+            <span>{sig.label}</span>
+            <span aria-hidden>×</span>
+          </button>
+        ) : (
+          <span key={sig.id} className="ph-search-chip" data-kind={sig.kind}>
+            {sig.label}
+          </span>
+        ),
+      )}
+      {isSemanticMode &&
+        quickRefiners.map((r) => (
+          <button
+            key={r.id}
+            type="button"
+            className="ph-search-chip ph-refiner-chip"
+            onClick={() => setSearchText(appendQueryToken(query, r.append))}
+          >
+            {r.label}
+          </button>
+        ))}
+    </div>
+  );
+
+  const typoLine = correctedTitle && (
+    <p className="ph-search-correction" role="status">
+      <span>Showing results for </span>
+      <button
+        type="button"
+        onClick={() => {
+          clearSearchPivot();
+          setSearchText(correctedTitle);
+        }}
+      >
+        {correctedTitle}
+      </button>
+    </p>
+  );
+
+  const disambigLine = disambiguation && (
+    <p className="ph-search-correction">
+      <button
+        type="button"
+        onClick={() => {
+          clearSearchPivot();
+          setSearchText(disambiguation.query);
+        }}
+      >
+        {disambiguation.label}
+      </button>
+    </p>
+  );
+
+  if (isError && !unifiedTop.length && !people.length) {
     return (
-      <div className="ph-search-state" aria-busy>
-        <span className="ph-spinner" aria-label="Searching" />
-      </div>
+      <>
+        {typoLine}
+        {signalsBar}
+        <div className="ph-search-state">
+          <p>Search isn't working right now.</p>
+          <button type="button" className="ph-btn ph-btn-glass" onClick={refetch}>
+            Try Again
+          </button>
+        </div>
+      </>
     );
-  const nothing = !top.length && !anime.items?.length && !anime.loading;
-  if (nothing)
+  }
+
+  if (!ready) {
     return (
-      <div className="ph-search-state">
-        <h2>Oh darn. We don't have that.</h2>
-        <p>Try searching for another show, movie or anime.</p>
-      </div>
+      <>
+        {typoLine}
+        {signalsBar}
+        <div className="ph-rows ph-results" aria-busy>
+          <Row title="Top Results">
+            <PosterSkeletons />
+          </Row>
+        </div>
+      </>
     );
+  }
+
+  const nothing = !unifiedTop.length && !people.length && !animeLoading;
+  if (nothing) {
+    return (
+      <>
+        {typoLine}
+        {signalsBar}
+        <div className="ph-search-state">
+          <h2>No matches for “{query || pivot?.anchorTitle}”</h2>
+          <p>
+            {relaxations.length
+              ? "Try relaxing one of these constraints:"
+              : "Try searching for another title, mood, or plot description."}
+          </p>
+          {relaxations.length > 0 && (
+            <div className="ph-search-chips ph-search-chips-center">
+              {relaxations.map((rel) => (
+                <button
+                  key={rel.dropSignalId}
+                  type="button"
+                  className="ph-search-chip"
+                  data-kind="relax"
+                  onClick={() => applyRelaxation(rel.dropSignalId)}
+                >
+                  {rel.label}
+                </button>
+              ))}
+            </div>
+          )}
+        </div>
+      </>
+    );
+  }
+
+  const exactAnchor =
+    intent?.kind === "exactTitle"
+      ? { id: intent.anchorId, title: intent.anchorTitle }
+      : intent?.kind === "fuzzyTitle"
+        ? { id: intent.anchorId, title: intent.correctedTitle }
+        : null;
+
+  const peopleRow = people.length > 0 && (
+    <Row title="People">
+      {people.slice(0, 12).map((p: PersonHit) => (
+        <button
+          key={p.id}
+          type="button"
+          className="ph-search-person"
+          onClick={() => {
+            onPick();
+            if (query) addRecentSearch(query);
+            navigate({ name: "person", id: p.id, title: p.name });
+          }}
+        >
+          <span className="ph-search-person-photo">
+            {p.photo ? <Img src={p.photo} alt="" loading="lazy" decoding="async" /> : <span aria-hidden>{initialsOf(p.name)}</span>}
+          </span>
+          <span className="ph-search-person-name">{p.name}</span>
+          {p.knownFor && <span className="ph-search-person-role">{p.knownFor}</span>}
+        </button>
+      ))}
+    </Row>
+  );
+
   return (
-    <div className="ph-rows ph-results" onClickCapture={(e) => (e.target as HTMLElement).closest(".ph-poster") && addRecentSearch(deferred)}>
-      {top.length > 0 && <Row title="Top Results" items={top} />}
-      {series && series.length > 0 && <Row title="Shows" items={series} />}
-      {movies && movies.length > 0 && <Row title="Movies" items={movies} />}
-      {animeEnabled && (anime.loading || !!anime.items?.length) && (
-        <Row title={anime.title}>{anime.items ? anime.items.map((a) => <AnimePoster key={a.id} card={a} />) : <PosterSkeletons />}</Row>
+    <div
+      className="ph-rows ph-results"
+      onClickCapture={(e) => {
+        if ((e.target as HTMLElement).closest(".ph-poster")) {
+          onPick();
+          if (query) addRecentSearch(query);
+        }
+      }}
+    >
+      {typoLine}
+      {disambigLine}
+      {signalsBar}
+      {relaxations.length > 0 && unifiedTop.length < 6 && (
+        <div className="ph-search-chips ph-search-signals">
+          {relaxations.map((rel) => (
+            <button
+              key={rel.dropSignalId}
+              type="button"
+              className="ph-search-chip"
+              data-kind="relax"
+              onClick={() => applyRelaxation(rel.dropSignalId)}
+            >
+              {rel.label}
+            </button>
+          ))}
+        </div>
+      )}
+      {peopleLeads && peopleRow}
+      {unifiedTop.length > 0 && (
+        <Row title={pivot?.anchorTitle ? `Similar to ${pivot.anchorTitle}` : "Top Results"}>
+          {unifiedTop.slice(0, 18).map((entry) => (
+            <PhoneSearchCard key={entry.kind === "anime" ? `anime:${entry.id}` : entry.id} entry={entry} semantic={isSemanticMode} />
+          ))}
+        </Row>
+      )}
+      {!peopleLeads && peopleRow}
+      {series.length > 0 && !isSemanticMode && (
+        <Row title="Shows">
+          {series.map((entry) => (
+            <PhoneSearchCard key={entry.id} entry={entry} semantic={false} />
+          ))}
+        </Row>
+      )}
+      {movies.length > 0 && !isSemanticMode && (
+        <Row title="Movies">
+          {movies.map((entry) => (
+            <PhoneSearchCard key={entry.id} entry={entry} semantic={false} />
+          ))}
+        </Row>
+      )}
+      {allowAnime && (animeLoading || animeItems.length > 0) && !isSemanticMode && (
+        <Row title="Anime">
+          {animeItems.length ? animeItems.map((entry) => <PhoneSearchCard key={`anime:${entry.id}`} entry={entry} semantic={false} />) : <PosterSkeletons />}
+        </Row>
+      )}
+      {neighbors.length > 0 && neighborsTitle && (
+        <Row
+          title={neighborsTitle}
+          onMore={exactAnchor ? () => launchSimilarSearch(exactAnchor.id, exactAnchor.title) : undefined}
+        >
+          {neighbors.map((entry) => (
+            <PhoneSearchCard key={`nb:${entry.id}`} entry={entry} semantic />
+          ))}
+        </Row>
       )}
     </div>
   );
-}
+});
 
-const interleave = <T,>(a: readonly T[], b: readonly T[]) => {
-  const out: T[] = [];
-  for (let i = 0; i < Math.max(a.length, b.length); i++) {
-    if (a[i]) out.push(a[i]);
-    if (b[i]) out.push(b[i]);
-  }
-  return out;
-};
+const PhoneSearchCard = memo(function PhoneSearchCard({
+  entry,
+  semantic,
+}: {
+  entry: UnifiedSearchEntry;
+  semantic: boolean;
+}) {
+  const poster =
+    entry.kind === "anime" ? <AnimePoster card={entry.anime} /> : <Poster item={entry.item} />;
+
+  if (!semantic || !entry.hit) return poster;
+  const sub = formatHitSubtitle(entry.hit, entry.hydrated);
+  const reasons = formatHitReasons(entry.hit, 2);
+  const title = entry.kind === "anime" ? entry.anime.name : entry.item.name;
+  return (
+    <div className="ph-search-card">
+      {poster}
+      <div className="ph-search-meta">
+        <span className="ph-search-meta-title">{title}</span>
+        {sub && <span className="ph-search-meta-sub">{sub}</span>}
+        {reasons.length > 0 && <span className="ph-search-meta-tags">{reasons.join(" · ")}</span>}
+      </div>
+    </div>
+  );
+});
 
 /** An anime result as a poster; opens directly in the unified title sheet. */
-function AnimePoster({ card }: { card: AnimeItem }) {
+const AnimePoster = memo(function AnimePoster({ card }: { card: AnimeItem }) {
   const { navigate } = useNavigation();
   const { animeTitles } = usePrefs();
   const name = animeItemName(card, animeTitles);
+  const onClick = useCallback(
+    () => navigate({ name: "detail", type: card.type, id: card.id, preview: animeItemToPreview(card, animeTitles), season: card.seasonHint }),
+    [navigate, card, animeTitles],
+  );
   return (
-    <button
-      type="button"
-      className="ph-poster"
-      data-origin="4"
-      aria-label={name}
-      onClick={() => navigate({ name: "detail", type: card.type, id: card.id, preview: animeItemToPreview(card, animeTitles), season: card.seasonHint })}
-    >
+    <button type="button" className="ph-poster" data-origin="4" aria-label={name} onClick={onClick}>
       {card.poster ? <Img src={card.poster} alt="" loading="lazy" decoding="async" /> : <span className="ph-poster-name">{name}</span>}
     </button>
   );
-}
+});

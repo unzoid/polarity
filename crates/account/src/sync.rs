@@ -18,31 +18,27 @@ pub struct SavedSettingsState {
 
 /// Sensitive per-profile sync state stored exclusively in the OS Keychain.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", default)]
 pub struct ProfilePrivate {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub secrets: Option<Secrets>,
-    #[serde(default)]
     pub lock: Lock,
-    #[serde(default)]
     pub missing_addons: Vec<String>,
 }
 
 /// Public account state cached on disk (profiles list, active profile id, settings owner,
 /// per-profile saved sync docs without secrets). Session tokens & passphrases NEVER live here.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", default)]
 pub struct AccountCache {
-    #[serde(default)]
     pub profiles: Vec<Profile>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub active_profile_id: Option<String>,
     /// Whose settings the global store currently holds (`"local"` or a profile id).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub settings_owner: Option<String>,
-    #[serde(default)]
     pub saved_settings: std::collections::HashMap<String, SavedSettingsState>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub last_synced_at_ms: Option<u64>,
 }
 

@@ -1,6 +1,6 @@
 # Contributing
 
-How to build, test and check a change: the README's Contributing section and `docs/testing.md`.
+How to build, test and check a change: see the README's Building from source and Contributing sections.
 Coding agents read `AGENTS.md` first; its rules apply to every contribution.
 
 ## Taking an issue
@@ -8,24 +8,6 @@ Coding agents read `AGENTS.md` first; its rules apply to every contribution.
 Comment `/assign` on an open issue to take it; you don't need access to the repository. An issue that is
 already assigned to someone stays theirs: ask them in the issue whether you can help. One person can
 hold up to three open issues this way. Comment `/unassign` if you stop working on it.
-
-## Agent skills
-
-The design and motion skills the project's UI work follows (`animate`, `emil-design-eng`, `apple-design`,
-`break-ui`, `mobile-native` and the rest) aren't kept in the repository. `skills-lock.json` lists each one with
-its source and hash; to install the same versions, run this in the repository root:
-
-```sh
-npx skills experimental_install
-```
-
-It restores them into `.agents/skills/` and `.claude/skills/`, which git ignores. That command is marked
-experimental by the `skills` tool; if it changes, `npx skills add emilkowalski/skills` adds the same set
-(every entry in the lock file comes from that source).
-
-A clone made before the skill folders left the repository loses them when it's updated past that change:
-git removes the files it used to track. After updating, run `npx skills experimental_install` again to get
-them back from `skills-lock.json`.
 
 ## What this project won't accept
 

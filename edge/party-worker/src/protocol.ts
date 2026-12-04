@@ -1,0 +1,98 @@
+/**
+ * Binary wire codecs for Polarity's Zero-Heartbeat Edge Watch Party.
+ * Exact byte-for-byte match with `crates/party/src/anchor.rs`.
+ */
+
+export const ANCHOR_WIRE_LEN = 48;
+export const ANCHOR_VERSION = 1;
+export const NTP_WIRE_LEN = 25; // [u8 kind=0x02, f64 t1, f64 t2, f64 t3]
+export const MSG_KIND_NTP = 0x02;
+
+const FLAG_PLAYING = 1 << 0;
+const FLAG_BUFFERING_HOLD = 1 << 1;
+
+export const ROOM_CODE_RE = /^[A-Z0-9]{6}$/;
+
+export interface TimelineAnchor {
+  playing: boolean;
+  bufferingHold: boolean;
+  rate: number;
+  anchorPosS: number;
+  anchorWallMs: number;
+  epoch: bigint;
+  mediaHash: bigint;
+  seq: bigint;
+}
+
+export function encodeTimelineAnchor(a: TimelineAnchor): Uint8Array {
+  const buf = new ArrayBuffer(ANCHOR_WIRE_LEN);
+  const view = new DataView(buf);
+  let header = (ANCHOR_VERSION << 24) >>> 0;
+  if (a.playing) header |= FLAG_PLAYING;
+  if (a.bufferingHold) header |= FLAG_BUFFERING_HOLD;
+  view.setUint32(0, header, true);
+  view.setFloat32(4, a.rate, true);
+  view.setFloat64(8, a.anchorPosS, true);
+  view.setFloat64(16, a.anchorWallMs, true);
+  view.setBigUint64(24, a.epoch, true);
+  view.setBigUint64(32, a.mediaHash, true);
+  view.setBigUint64(40, a.seq, true);
+  return new Uint8Array(buf);
+}
+
+export function decodeTimelineAnchor(bytes: Uint8Array): TimelineAnchor | null {
+  if (bytes.byteLength !== ANCHOR_WIRE_LEN) return null;
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  const header = view.getUint32(0, true);
+  if ((header >>> 24) !== ANCHOR_VERSION) return null;
+  const rate = view.getFloat32(4, true);
+  const anchorPosS = view.getFloat64(8, true);
+  const anchorWallMs = view.getFloat64(16, true);
+  if (!Number.isFinite(rate) || rate <= 0 || !Number.isFinite(anchorPosS) || anchorPosS < 0 || !Number.isFinite(anchorWallMs)) {
+    return null;
+  }
+  return {
+    playing: (header & FLAG_PLAYING) !== 0,
+    bufferingHold: (header & FLAG_BUFFERING_HOLD) !== 0,
+    rate,
+    anchorPosS,
+    anchorWallMs,
+    epoch: view.getBigUint64(24, true),
+    mediaHash: view.getBigUint64(32, true),
+    seq: view.getBigUint64(40, true),
+  };
+}
+
+export function isSupersededBy(cur: TimelineAnchor | null, cand: TimelineAnchor): boolean {
+  if (!cur) return true;
+  return cand.epoch > cur.epoch || (cand.epoch === cur.epoch && cand.seq > cur.seq);
+}
+
+export function encodeNtpPacket(t1: number, t2: number, t3: number): Uint8Array {
+  const buf = new ArrayBuffer(NTP_WIRE_LEN);
+  const view = new DataView(buf);
+  view.setUint8(0, MSG_KIND_NTP);
+  view.setFloat64(1, t1, true);
+  view.setFloat64(9, t2, true);
+  view.setFloat64(17, t3, true);
+  return new Uint8Array(buf);
+}
+
+export function decodeNtpPacket(bytes: Uint8Array): { t1: number; t2: number; t3: number } | null {
+  if (bytes.byteLength !== NTP_WIRE_LEN) return null;
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  if (view.getUint8(0) !== MSG_KIND_NTP) return null;
+  const [t1, t2, t3] = [view.getFloat64(1, true), view.getFloat64(9, true), view.getFloat64(17, true)];
+  if (!Number.isFinite(t1) || !Number.isFinite(t2) || !Number.isFinite(t3)) return null;
+  return { t1, t2, t3 };
+}
+
+export function mediaIdHash(videoId: string): bigint {
+  let h = 0xcbf29ce484222325n;
+  const enc = new TextEncoder().encode(videoId);
+  for (const b of enc) {
+    h ^= BigInt(b);
+    h = (h * 0x0100000001b3n) & 0xffffffffffffffffn;
+  }
+  return h;
+}

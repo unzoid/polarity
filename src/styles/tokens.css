@@ -1,117 +1,131 @@
-/*
- * Design tokens — modelled on the Apple TV app (tvOS 26 / macOS Tahoe):
- * full-bleed artwork under a floating top navbar, light pill for the primary
- * action, round glass buttons for the rest.
- *
- * Every timing/curve below is chosen, not guessed:
- *  - --ease-out:     entering/exiting UI (strong ease-out, never ease-in)
- *  - --ease-in-out:  things moving on screen (season pill)
- *  - --ease-drawer:  sheets and panels (iOS drawer curve)
- * UI motion stays under 300ms; springs (src/lib/motion.ts) handle gestures.
- */
-
-/*
- * Theme (src/lib/theme). The inputs, set on the page by applyTheme; these are Polar's:
- *  - --accent:      switches, selections, highlights
- *  - --theme-base:  the near-black (dark) or near-white (light) everything is built on
- *  - --theme-tint:  how much of the accent shows in the greys
- *  - data-scheme:   "light" or "dark" (the default), on <html>
- */
 :root {
   --accent: #5e5ce6;
-  /* Text on an accent fill; applyTheme flips it to dark for light accents (yellow, teal). */
   --accent-fg: #fff;
   --theme-base: #0a0a0a;
   --theme-tint: 0%;
+  --font: "Twemoji Country Flags", "Polarity Sans", system-ui, "Segoe UI Variable Text", sans-serif;
+  --frame-bg: var(--surface-1);
+  --page-focus-ring: var(--text);
+  --progress: #f5f5f7;
+  --danger: #ff6b5e;
+  --online: #30d158;
+  --good: #5ed39a;
+  --blur-glass: none;
+  --blur-control: none;
+  --ease-out: cubic-bezier(0.23, 1, 0.32, 1);
+  --ease-in-out: cubic-bezier(0.77, 0, 0.175, 1);
+  --ease-drawer: cubic-bezier(0.32, 0.72, 0, 1);
+  --dur-press: 140ms;
+  --dur-fast: 160ms;
+  --dur-base: 220ms;
+  --dur-slow: 300ms;
+  --dur-reveal: 240ms;
+  --ease-reveal: cubic-bezier(0.33, 1, 0.68, 1);
+  --stagger: 50ms;
+  --r-xs: 6px;
+  --r-sm: 8px;
+  --r-md: 12px;
+  --r-card: 14px;
+  --r-lg: 18px;
+  --r-panel: 22px;
+  --r-pill: 999px;
+  --r-round: 50%;
+  --pill-curve: calc(1 - pi / 4);
+  --scrim-1: rgb(0 0 0 / 0.35);
+  --scrim-2: rgb(0 0 0 / 0.5);
+  --scrim-3: rgb(0 0 0 / 0.7);
+  --blur-menu: none;
+  --edge-menu: 0;
+  --blur-popover: none;
+  --brand-imdb: #f5c518;
+  --brand-rt: #fa320a;
+  --brand-letterboxd: #00e054;
+  --brand-tmdb: #01b4e4;
+  --brand-trakt: #ed1c24;
+  --brand-metacritic: #ffcc34;
+  --ease-std: ease;
+  --fs-micro: 0.6875rem;
+  --fs-xs: 0.75rem;
+  --fs-sm: 0.8125rem;
+  --fs-md: 0.875rem;
+  --fs-base: 0.9375rem;
+  --fs-lg: 1rem;
+  --fs-xl: 1.0625rem;
+  --z-nav: 20;
+  --z-player: 30;
+  --z-toast: 35;
+  --z-sheet: 40;
+  --z-overlay: 50;
+  --z-popover: 60;
+  --z-modal: 900;
+  --z-notice: 950;
+  --z-dropdown: 1000;
+  --z-system: 2147483647;
+  --nav-h: 76px;
+  --gutter: clamp(2rem, 4vw, 4.5rem);
+  --content-start: var(--gutter);
+  --card-scale: 1;
+  --poster-w: calc(clamp(136px, 10.5vw, 176px) * var(--card-scale));
+  --landscape-w: calc(clamp(240px, 20vw, 340px) * var(--card-scale));
+  --episode-w: calc(clamp(260px, 24vw, 380px) * var(--card-scale));
+  --tabbar-h: 0px;
+  --safe-top: 0px;
+  --safe-bottom: 0px;
+  --safe-left: 0px;
+  --safe-right: 0px;
+  --hit: 0px;
+  --sheet-gap: 0.625rem;
+  --rating-0: #6c3fa3;
+  --rating-1: #d9443a;
+  --rating-2: #f0961c;
+  --rating-3: #f2cf3c;
+  --rating-4: #2bb05b;
+  --rating-5: #18703f;
+  --rating-6: #1e9bf0;
+  --rating-ink-light: #fff;
+  --rating-ink-dark: #161616;
 }
-
-/*
- * The scheme: which way surfaces step away from the page, the ink that text, fills and lines are drawn
- * in, and the floating surfaces. Dark is the default; .scheme-dark keeps a part dark in light mode
- * (the player sits on video).
- */
-:root,
-.scheme-dark,
-.player,
-.hero-card,
-.card-frame:not(.frame-page) {
+:root, .scheme-dark, .player, .hero-card, .card-frame:not(.frame-page) {
   color-scheme: dark;
-  /* Text, fills and hairlines: white ink. */
   --ink: 255 255 255;
   --ink-text: 245 245 247;
-  /* Surfaces step toward white from the page. */
   --step: #fff;
   --step-1: 3%;
   --step-2: 4%;
   --step-3: 5%;
   --step-4: 7.5%;
   --step-5: 11.5%;
-  /* Below the page: toward black. */
   --sink: #000;
   --sink-by: 60%;
-
   --pill-light: rgb(240 240 242 / 0.94);
   --pill-light-hover: #fff;
   --text-on-light: #0b0b0b;
-  /* A soft shadow behind text on artwork, so it reads over bright spots. */
   --text-halo: var(--scrim-2);
-  /* A text field floating over content (the navbar's search). */
-  --field-glass: rgb(0 0 0 / 0.55);
-  --field-edge: rgb(255 255 255 / 0.28);
-  /* How strongly the navbar tints what scrolls under it. */
   --nav-tint: 50%;
-  /* A floating surface's outer line and its drop shadow (menus, the settings window). */
   --ring-outer: rgb(0 0 0 / 0.6);
   --shadow-deep: rgb(0 0 0 / 0.85);
   --focus: color-mix(in srgb, var(--accent) 65%, white);
-
-  /* Native macOS solid/matte surfaces (3-layer AppKit rim + diffused elevation, no murky blur). */
   --selection-bg: var(--accent);
   --glass: var(--tone-2);
   --glass-heavy: var(--tone-2);
-  /* Menus, popovers, search suggestions, profile menu, side sheets: rich macOS dark graphite. */
   --surface-menu: color-mix(in srgb, var(--tone-4) 76%, #28282c);
   --surface-popover: color-mix(in srgb, var(--tone-4) 76%, #28282c);
   --surface-float: color-mix(in srgb, var(--tone-3) 96%, transparent);
-  --surface-float-glass: color-mix(in srgb, var(--tone-3) 92%, transparent);
   --menu-highlight: inset 0 0 0 1px rgb(255 255 255 / 0.14);
-  /* Native macOS bezel controls & recessed wells (dark). */
   --bezel-bg: rgb(255 255 255 / 0.1);
   --bezel-bg-hover: rgb(255 255 255 / 0.15);
-  --bezel-shadow:
-    inset 0 0.5px 0 rgb(255 255 255 / 0.16),
-    0 0 0 0.5px rgb(0 0 0 / 0.55),
-    0 1px 2px rgb(0 0 0 / 0.28);
+  --bezel-shadow: inset 0 0.5px 0 rgb(255 255 255 / 0.16), 0 0 0 0.5px rgb(0 0 0 / 0.55), 0 1px 2px rgb(0 0 0 / 0.28);
   --well-bg: rgb(255 255 255 / 0.075);
-  --well-shadow:
-    inset 0 0.5px 1px rgb(0 0 0 / 0.36),
-    0 0 0 0.5px rgb(255 255 255 / 0.08);
-  /* Player dock menus: crisp solid native macOS dark HUD charcoal with 3-layer AppKit edge. */
+  --well-shadow: inset 0 0.5px 1px rgb(0 0 0 / 0.36), 0 0 0 0.5px rgb(255 255 255 / 0.08);
   --dock-surface: color-mix(in srgb, var(--tone-3) 78%, #242428);
-  --dock-shadow:
-    inset 0 0 0 1px rgb(255 255 255 / 0.14),
-    0 0 0 1px rgb(0 0 0 / 0.8),
-    0 2px 6px rgb(0 0 0 / 0.44),
-    0 18px 46px -6px rgb(0 0 0 / 0.68),
-    0 30px 72px -12px rgb(0 0 0 / 0.5);
-  --shadow-menu:
-    inset 0 0 0 1px rgb(255 255 255 / 0.14),
-    0 0 0 1px rgb(0 0 0 / 0.78),
-    0 2px 6px rgb(0 0 0 / 0.42),
-    0 14px 36px -4px rgb(0 0 0 / 0.58),
-    0 28px 64px -10px rgb(0 0 0 / 0.45);
+  --dock-shadow: inset 0 0 0 1px rgb(255 255 255 / 0.14), 0 0 0 1px rgb(0 0 0 / 0.8), 0 2px 6px rgb(0 0 0 / 0.44), 0 18px 46px -6px rgb(0 0 0 / 0.68), 0 30px 72px -12px rgb(0 0 0 / 0.5);
+  --shadow-menu: inset 0 0 0 1px rgb(255 255 255 / 0.14), 0 0 0 1px rgb(0 0 0 / 0.78), 0 2px 6px rgb(0 0 0 / 0.42), 0 14px 36px -4px rgb(0 0 0 / 0.58), 0 28px 64px -10px rgb(0 0 0 / 0.45);
 }
-/* A part that stays dark is built on the theme's own near-black, whatever the scheme: the player (on
-   video), Home's featured card and every poster or still's frame (what's drawn on artwork). A frame with no
-   artwork in it (.frame-page: Library's New Playlist) follows the page instead. */
 :root[data-scheme="light"] :is(.scheme-dark, .player, .hero-card, .card-frame:not(.frame-page)) {
   --theme-base: var(--theme-base-dark, #0a0a0a);
   color: var(--text);
 }
-/* Light: dark ink; surfaces step toward black from a near-white page, and float in white. .scheme-light
-   shows a part in light mode on a dark page (the colour scheme's previews). */
-:root[data-scheme="light"],
-.scheme-light {
+:root[data-scheme="light"], .scheme-light {
   color-scheme: light;
   --ink: 0 0 0;
   --ink-text: 29 29 31;
@@ -123,97 +137,53 @@
   --step-5: 12%;
   --sink: #fff;
   --sink-by: 75%;
-
-  /* The "light pill" (the primary action, TV focus) inverts: dark, with light text. */
   --pill-light: rgb(29 29 31 / 0.92);
   --pill-light-hover: rgb(52 52 56);
   --text-on-light: #fff;
   --text-halo: rgb(255 255 255 / 0.6);
-  --field-glass: rgb(255 255 255 / 0.82);
-  --field-edge: rgb(0 0 0 / 0.12);
   --nav-tint: 78%;
-  /* Clean matte light controls with crisp hairline border (no murky web blur). */
   --glass-control: rgb(255 255 255 / 0.92);
   --glass-control-hover: #ffffff;
   --glass-edge: rgb(0 0 0 / 0.1);
   --glass-highlight: inset 0 0 0 1px rgb(0 0 0 / 0.08);
   --menu-highlight: inset 0 0 0 0 transparent;
-  /* Native macOS light elevation: warm ceramic off-white surface, crisp white inner rim,
-     sharp 1px dark outer keyline, and 3-tier AppKit shadow. */
   --selection-bg: color-mix(in oklab, var(--accent) 82%, #12121a);
   --ring-outer: rgb(0 0 0 / 0.17);
   --shadow-deep: rgb(0 0 0 / 0.16);
   --focus: var(--accent);
-
   --glass: #f2f2f5;
   --glass-heavy: #f8f8f9;
   --surface-menu: #f8f8f9;
   --surface-popover: #f8f8f9;
   --surface-float: #f8f8f9;
-  --surface-float-glass: #f8f8f9;
   --menu-highlight: inset 0 0 0 1px rgb(255 255 255 / 0.96);
   --bezel-bg: #ffffff;
   --bezel-bg-hover: #fbfbfc;
-  --bezel-shadow:
-    0 0 0 0.5px rgb(0 0 0 / 0.16),
-    0 1px 1.5px rgb(0 0 0 / 0.08),
-    inset 0 0.5px 0 rgb(255 255 255 / 0.95);
+  --bezel-shadow: 0 0 0 0.5px rgb(0 0 0 / 0.16), 0 1px 1.5px rgb(0 0 0 / 0.08), inset 0 0.5px 0 rgb(255 255 255 / 0.95);
   --well-bg: rgb(0 0 0 / 0.055);
-  --well-shadow:
-    inset 0 0.5px 1.5px rgb(0 0 0 / 0.08),
-    0 0.5px 0 rgb(255 255 255 / 0.85);
-  --shadow-menu:
-    inset 0 0 0 1px rgb(255 255 255 / 0.96),
-    0 0 0 1px rgb(0 0 0 / 0.17),
-    0 1px 3px rgb(0 0 0 / 0.08),
-    0 10px 28px -4px rgb(0 0 0 / 0.15),
-    0 24px 56px -10px rgb(0 0 0 / 0.11);
+  --well-shadow: inset 0 0.5px 1.5px rgb(0 0 0 / 0.08), 0 0.5px 0 rgb(255 255 255 / 0.85);
+  --shadow-menu: inset 0 0 0 1px rgb(255 255 255 / 0.96), 0 0 0 1px rgb(0 0 0 / 0.17), 0 1px 3px rgb(0 0 0 / 0.08), 0 10px 28px -4px rgb(0 0 0 / 0.15), 0 24px 56px -10px rgb(0 0 0 / 0.11);
 }
-
-/*
- * Every surface colour, derived from the inputs and the scheme: the base stepped away from the page,
- * then tinted. Surfaces use these (or the named tokens around them), never a grey of their own, so
- * they follow the theme and the scheme. Declared on .themed too: an element that sets the inputs
- * inline (a theme's tile, the Create theme preview) gets the whole ramp in its colours.
- */
-:root,
-.themed,
-.scheme-dark,
-.player,
-.hero-card,
-.card-frame:not(.frame-page) {
+:root, .themed, .scheme-dark, .player, .hero-card, .card-frame:not(.frame-page) {
   --tint-lo: var(--theme-tint);
   --tint-hi: calc(var(--theme-tint) * 1.4);
-  /* Below the page: the settings window's page, menus (whiter than the page in light mode). */
   --tone-sunk: color-mix(in oklab, var(--accent) var(--tint-lo), color-mix(in srgb, var(--sink) var(--sink-by), var(--theme-base)));
-  /* The page (#0a0a0a on Polar). */
   --tone-0: color-mix(in oklab, var(--accent) var(--tint-lo), var(--theme-base));
-  /* Cards on the page (#111). */
   --tone-1: color-mix(in oklab, var(--accent) var(--tint-lo), color-mix(in srgb, var(--step) var(--step-1), var(--theme-base)));
-  /* Raised surfaces (#141414). */
   --tone-2: color-mix(in oklab, var(--accent) var(--tint-lo), color-mix(in srgb, var(--step) var(--step-2), var(--theme-base)));
-  /* Floating panels (#161616). */
   --tone-3: color-mix(in oklab, var(--accent) var(--tint-hi), color-mix(in srgb, var(--step) var(--step-3), var(--theme-base)));
-  /* (#1c1c1c) */
   --tone-4: color-mix(in oklab, var(--accent) var(--tint-hi), color-mix(in srgb, var(--step) var(--step-4), var(--theme-base)));
-  /* Popovers and glass (#262626). */
   --tone-5: color-mix(in oklab, var(--accent) var(--tint-hi), color-mix(in srgb, var(--step) var(--step-5), var(--theme-base)));
-
   --bg: var(--tone-0);
   --surface-1: var(--tone-2);
   --surface-2: var(--tone-4);
   --surface-3: var(--tone-5);
-
-  /* Lighter top stop for accent gradients. */
   --accent-hi: color-mix(in srgb, var(--accent) 78%, white);
-
-  /* Text and lines in the scheme's ink. */
   --text: rgb(var(--ink-text));
   --text-2: rgb(var(--ink-text) / 0.7);
   --text-3: rgb(var(--ink-text) / 0.5);
   --hairline: rgb(var(--ink) / 0.08);
   --hairline-strong: rgb(var(--ink) / 0.16);
-  /* Fills on surfaces (rows, chips, inputs), lightest to strongest. */
   --fill-1: rgb(var(--ink) / 0.04);
   --fill-2: rgb(var(--ink) / 0.06);
   --fill-3: rgb(var(--ink) / 0.1);
@@ -229,134 +199,9 @@
   --glass-edge: rgb(0 0 0 / 0.1);
   --glass-highlight: inset 0 0 0 1px rgb(0 0 0 / 0.08);
 }
-
-:root {
-  /* "Twemoji Country Flags" first: it covers only flag emoji, and only exists where the system draws
-     none (Windows, main.tsx); every other character skips it. Polarity Sans is the app's default font;
-     Inter and System are a setting away (base.css, data-font). */
-  --font: "Twemoji Country Flags", "Polarity Sans", system-ui, "Segoe UI Variable Text", sans-serif;
-
-  /* A poster or still's frame before its picture is in: the page's own surface (the frame itself is
-     dark-styled, for what's drawn on the picture, so it can't use --surface-1). */
-  --frame-bg: var(--surface-1);
-  /* Focus ring around a card's frame on the page: resolved on :root (#f5f5f7 in dark, #1d1d1f in light)
-     before .card-frame rebinds --ink-text. */
-  --page-focus-ring: var(--text);
-  /* Progress over artwork and video: always white. */
-  --progress: #f5f5f7;
-  --danger: #ff6b5e;
-  --online: #30d158; /* system green: a friend online (#135) */
-  --good: #5ed39a;
-
-  --blur-glass: none;
-  --blur-control: none;
-
-  --ease-out: cubic-bezier(0.23, 1, 0.32, 1);
-  --ease-in-out: cubic-bezier(0.77, 0, 0.175, 1);
-  --ease-drawer: cubic-bezier(0.32, 0.72, 0, 1);
-
-  --dur-press: 140ms;
-  --dur-fast: 160ms;
-  --dur-base: 220ms;
-  --dur-slow: 300ms;
-
-  /* Blur-fade reveals (content coming into focus). Slower, with a softer
-     ease-out than --ease-out, so the blur visibly clears instead of snapping. */
-  --dur-reveal: 420ms;
-  --ease-reveal: cubic-bezier(0.33, 1, 0.68, 1);
-  --stagger: 50ms;
-
-  --r-xs: 6px;
-  --r-sm: 8px;
-  --r-md: 12px;
-  --r-card: 14px;
-  --r-lg: 18px;
-  --r-panel: 22px;
-  --r-pill: 999px;
-  --r-round: 50%;
-  /* Fraction of a rounded corner's square cut away by the arc (1 - pi/4 ≈ 0.2146):
-     added to a pill's text-edge padding so optical space matches flat controls. */
-  --pill-curve: calc(1 - pi / 4);
-
-  /* Black scrims over artwork and behind overlays. */
-  --scrim-1: rgb(0 0 0 / 0.35);
-  --scrim-2: rgb(0 0 0 / 0.5);
-  --scrim-3: rgb(0 0 0 / 0.7);
-
-  --blur-menu: none;
-  --edge-menu: 0;
-  --blur-popover: none;
-
-  /* Rating sites, in their own colours. */
-  --brand-imdb: #f5c518;
-  --brand-rt: #fa320a;
-  --brand-letterboxd: #00e054;
-  --brand-tmdb: #01b4e4;
-  --brand-trakt: #ed1c24;
-  --brand-metacritic: #ffcc34;
-
-  /* The plain CSS curve, named so it can be tuned in one place. */
-  --ease-std: ease;
-
-  /* Type scale for UI text (display sizes are the .t-* classes). */
-  --fs-micro: 0.6875rem;
-  --fs-xs: 0.75rem;
-  --fs-sm: 0.8125rem;
-  --fs-md: 0.875rem;
-  --fs-base: 0.9375rem;
-  --fs-lg: 1rem;
-  --fs-xl: 1.0625rem;
-
-  /* Stacking order of app layers (local stacking inside a component stays 1-5). Watch party dialogs and
-     panels never stack on each other, whatever their layer: one is up at a time (lib/party/surface.ts). */
-  --z-nav: 20;
-  --z-player: 30;
-  --z-toast: 35;
-  --z-sheet: 40;
-  --z-overlay: 50;
-  --z-popover: 60;
-  --z-modal: 900;
-  --z-notice: 950; /* saved-data problems: above Settings, under dropdowns */
-  --z-dropdown: 1000;
-  --z-system: 2147483647;
-
-  /* Top navbar height; pages pad their content below it. */
-  --nav-h: 76px;
-  --gutter: clamp(2rem, 4vw, 4.5rem);
-  --content-start: var(--gutter);
-
-  /* Settings → Appearance → Card size scales these (data-card-size below). */
-  --card-scale: 1;
-  --poster-w: calc(clamp(136px, 10.5vw, 176px) * var(--card-scale));
-  --landscape-w: calc(clamp(240px, 20vw, 340px) * var(--card-scale));
-  --episode-w: calc(clamp(260px, 24vw, 380px) * var(--card-scale));
-}
-
-:root[data-card-size="small"] {
-  --card-scale: 0.84;
-}
-:root[data-card-size="large"] {
-  --card-scale: 1.2;
-}
-
-/* Phone and tablet (data-form, data-touch: lib/platform/formFactor.ts). Desktop keeps
-   every value above; a narrow desktop window tightens by width instead (shell.css). */
-:root {
-  /* The bottom tab bar's height on a phone, safe area included; pages pad by it. */
-  --tabbar-h: 0px;
-  /* The notch / status bar and the home indicator, where the system draws over us. */
-  --safe-top: 0px;
-  --safe-bottom: 0px;
-  /* The camera cutout's side in landscape. */
-  --safe-left: 0px;
-  --safe-right: 0px;
-  /* The smallest target a finger hits reliably (Apple 44pt, Material 48dp): 0 = no minimum. */
-  --hit: 0px;
-  /* What a bottom sheet at its full height leaves between its top and the status bar (sheet.css). */
-  --sheet-gap: 0.625rem;
-}
-:root[data-form="phone"],
-:root[data-form="tablet"] {
+:root[data-card-size="small"] { --card-scale: 0.84; }
+:root[data-card-size="large"] { --card-scale: 1.2; }
+:root[data-form="phone"], :root[data-form="tablet"] {
   --safe-top: env(safe-area-inset-top, 0px);
   --safe-bottom: env(safe-area-inset-bottom, 0px);
   --safe-left: env(safe-area-inset-left, 0px);
@@ -366,10 +211,7 @@
 :root[data-form="phone"] {
   --nav-h: calc(56px + var(--safe-top));
   --tabbar-h: calc(56px + var(--safe-bottom));
-  /* In landscape the content stays clear of the camera cutout, on either side. */
   --gutter: max(1rem, var(--safe-left), var(--safe-right));
-  /* A phone's cards start from the small size (Settings → Appearance → Card size still scales them): three and
-     a half posters across a 390px screen, as phone apps show them. */
   --poster-w: calc(104px * var(--card-scale));
   --landscape-w: calc(208px * var(--card-scale));
   --episode-w: calc(248px * var(--card-scale));
@@ -378,82 +220,51 @@
   --hit: 44px;
   -webkit-tap-highlight-color: transparent;
 }
-/* A phone in landscape: the hero fits the screen between the bars instead of
-   running 480px tall into a 390px screen, and the tab bar slims down. */
 @media (orientation: landscape) {
   :root[data-form="phone"] {
     --tabbar-h: calc(44px + var(--safe-bottom));
-  }
-  :root[data-form="phone"] .hero {
-    --hero-h: max(240px, calc(100svh - var(--nav-h) - var(--tabbar-h) - 1.5rem));
+    & .hero { --hero-h: max(240px, calc(100svh - var(--nav-h) - var(--tabbar-h) - 1.5rem)); }
   }
 }
-/* iOS zooms into a field whose text is under 16px when it takes focus. */
-:root[data-touch="true"] :is(input, textarea, select) {
-  font-size: max(16px, 1em);
+:root[data-touch="true"] {
+  & :is(input, textarea, select) { font-size: max(16px, 1em); }
+  & .navbar-profile {
+    min-width: var(--hit);
+    min-height: var(--hit);
+  }
+  & :is(.navbar-link, .player-remaining) { min-height: var(--hit); }
+  & :is(.navbar-link, .genre-chip, .srcf-tag, .source-chip, .segmented-item, .select-trigger):active {
+    transform: scale(0.97);
+    transition: transform var(--dur-press) var(--ease-out);
+  }
 }
-/* Reached with a finger: at least --hit, whatever the desktop size is. */
-/* (The search icon stays 40px: the search field's layout is built on it.) */
-:root[data-touch="true"] .navbar-profile {
-  min-width: var(--hit);
-  min-height: var(--hit);
-}
-:root[data-touch="true"] :is(.navbar-link, .player-remaining) {
-  min-height: var(--hit);
-}
-/* Feedback the moment a finger lands, where hover (gated to a mouse) gives none. */
-:root[data-touch="true"] :is(.navbar-link, .genre-chip, .srcf-tag, .source-chip, .segmented-item, .select-trigger):active {
-  transform: scale(0.97);
-  transition: transform var(--dur-press) var(--ease-out);
-}
-
-/* Settings → Appearance → Reduce motion: "On" regardless of Windows. Motion's
-   springs follow via <MotionConfig>; this covers CSS transitions and keyframes. */
-:root[data-reduce-motion="on"] *:not(.skip-countdown, .next-up-countdown),
-:root[data-reduce-motion="on"] *::before,
+:root[data-reduce-motion="on"] *:not(.skip-countdown, .next-up-countdown), :root[data-reduce-motion="on"] *::before,
 :root[data-reduce-motion="on"] *::after {
   animation-duration: 1ms !important;
   animation-iteration-count: 1 !important;
   transition-duration: 1ms !important;
   scroll-behavior: auto !important;
 }
-/* Functional player countdowns keep their real seconds so auto-skip / Next Up
-   still wait for the viewer; they brighten in place instead of sweeping. */
-:root[data-reduce-motion="on"] :is(.skip-countdown, .next-up-countdown) {
-  animation-name: countdown-fade !important;
+:root[data-reduce-motion="on"] {
+  & :is(.skip-countdown, .next-up-countdown) { animation-name: countdown-fade !important; }
+  & .spinner-bar, & .navbar-update[data-busy] .navbar-update-dot {
+    animation-duration: 0.9s !important;
+    animation-iteration-count: infinite !important;
+  }
+  & .hero-dot-fill { animation: none !important; }
 }
-/* Except what says work is going on: the spinner's bars and the update dot only
-   fade (no movement), and stopped after one turn they read as stuck. */
-:root[data-reduce-motion="on"] .spinner-bar,
-:root[data-reduce-motion="on"] .navbar-update[data-busy] .navbar-update-dot {
-  animation-duration: 0.9s !important;
-  animation-iteration-count: infinite !important;
-}
-:root[data-reduce-motion="on"] .hero-dot-fill {
-  animation: none !important;
-}
-
-/* Settings → Browsing → Spoilers: unwatched episodes keep their stills and
-   synopses to themselves. */
-:root[data-hide-thumbs="true"] :is(.episode-card, .tv-episode)[data-unwatched="true"] :is(.card-frame, .tv-episode-still) img {
-  filter: blur(22px) brightness(0.7);
-  transform: scale(1.15);
-}
-:root[data-hide-thumbs="true"] .episode-card[data-unwatched="true"] .card-frame {
-  overflow: hidden;
+:root[data-hide-thumbs="true"] {
+  & :is(.episode-card, .tv-episode)[data-unwatched="true"] :is(.card-frame, .tv-episode-still) img {
+    filter: blur(14px) brightness(0.7);
+    transform: scale(1.15);
+  }
+  & .episode-card[data-unwatched="true"] .card-frame { overflow: hidden; }
 }
 :root[data-hide-overviews="true"] :is(.episode-card, .tv-episode)[data-unwatched="true"] :is(.episode-card-overview, .tv-episode-overview) {
   display: none;
 }
-
 @media (prefers-reduced-transparency: reduce) {
-  :root,
-  :root[data-scheme="light"],
-  .themed,
-  .scheme-dark,
-  .player,
-  .hero-card,
-  .card-frame:not(.frame-page) {
+  :root, :root[data-scheme="light"], .themed, .scheme-dark, .player, .hero-card, .card-frame:not(.frame-page) {
     --glass: var(--tone-4);
     --glass-heavy: var(--tone-3);
     --glass-control: color-mix(in srgb, rgb(var(--ink)) 22%, var(--tone-0));
@@ -466,15 +277,8 @@
     --blur-popover: none;
   }
 }
-
 @media (prefers-contrast: more) {
-  :root,
-  :root[data-scheme="light"],
-  .themed,
-  .scheme-dark,
-  .player,
-  .hero-card,
-  .card-frame:not(.frame-page) {
+  :root, :root[data-scheme="light"], .themed, .scheme-dark, .player, .hero-card, .card-frame:not(.frame-page) {
     --text-2: rgb(var(--ink-text) / 0.88);
     --text-3: rgb(var(--ink-text) / 0.72);
     --hairline: rgb(var(--ink) / 0.3);
@@ -483,20 +287,4 @@
     --glass-heavy: var(--tone-0);
     --glass-edge: rgb(var(--ink) / 0.45);
   }
-}
-
-/* Episode Ratings (components/title/EpisodeRatings.tsx): a colour per RATING_STEPS step
-   (lib/library/episodeRatings.ts), from Garbage (purple) through Bad, Average, Good and Great to Awesome
-   (deep green) and Absolute Cinema (blue). The same in both schemes; Average and Good are written in dark
-   ink, the rest in white. */
-:root {
-  --rating-0: #6c3fa3;
-  --rating-1: #d9443a;
-  --rating-2: #f0961c;
-  --rating-3: #f2cf3c;
-  --rating-4: #2bb05b;
-  --rating-5: #18703f;
-  --rating-6: #1e9bf0;
-  --rating-ink-light: #fff;
-  --rating-ink-dark: #161616;
 }

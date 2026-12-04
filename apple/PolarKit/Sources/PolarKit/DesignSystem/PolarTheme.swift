@@ -368,24 +368,34 @@ public struct PolarGlassBackground<S: InsettableShape>: ViewModifier {
             content
                 .background(onArtwork ? PolarColors.onArtworkCanvas.opacity(0.94) : PolarColors.surfaceElevated, in: shape)
                 .overlay(shape.strokeBorder(stroke, lineWidth: 1))
-        } else if #available(iOS 26.0, *) {
-            if interactive {
-                content.glassEffect(.regular.interactive(), in: shape)
-            } else {
-                content.glassEffect(.regular, in: shape)
-            }
         } else {
-            content
-                .background {
-                    shape.fill(.ultraThinMaterial)
-                        .overlay {
-                            if onArtwork || colorScheme == .dark {
-                                shape.fill(Color.black.opacity(0.45))
-                            }
-                        }
+            #if os(iOS)
+            if #available(iOS 26.0, *) {
+                if interactive {
+                    content.glassEffect(.regular.interactive(), in: shape)
+                } else {
+                    content.glassEffect(.regular, in: shape)
                 }
-                .overlay(shape.strokeBorder(stroke, lineWidth: 0.5))
+            } else {
+                materialFallback(content, stroke: stroke)
+            }
+            #else
+            materialFallback(content, stroke: stroke)
+            #endif
         }
+    }
+
+    private func materialFallback(_ content: Content, stroke: Color) -> some View {
+        content
+            .background {
+                shape.fill(.ultraThinMaterial)
+                    .overlay {
+                        if onArtwork || colorScheme == .dark {
+                            shape.fill(Color.black.opacity(0.45))
+                        }
+                    }
+            }
+            .overlay(shape.strokeBorder(stroke, lineWidth: 0.5))
     }
 }
 
@@ -397,10 +407,16 @@ public extension View {
     /// Replaces iOS's washed-out `#1C1C1E` grouped list gray with true OLED `#000000` canvas
     /// and deep `#0B0B0D` grouped rows in Dark Mode (preserving `#F4F4F6`/`#FFFFFF` in Light Mode).
     func polarGroupedList() -> some View {
+        #if os(tvOS)
+        self
+            .background(PolarColors.canvas.ignoresSafeArea())
+            .listRowBackground(PolarColors.surface)
+        #else
         self
             .scrollContentBackground(.hidden)
             .background(PolarColors.canvas.ignoresSafeArea())
             .listRowBackground(PolarColors.surface)
+        #endif
     }
 
     /// Explicit deep `#0B0B0D` grouped list row background (`#FFFFFF` in Light Mode).

@@ -7,57 +7,132 @@
 //! [`PICTURE_MAX`] bytes; no cookies or credentials are sent.
 
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
+use std::sync::{Arc, LazyLock};
 use std::time::Duration;
 
 use reqwest::{redirect, Url};
 
+use crate::cache::{CacheKey, CacheLookup, ResponseCache, Singleflight};
 use crate::client::read_capped;
 
 /// Largest picture read: a logo or backdrop at full size is a few MB at most.
 pub const PICTURE_MAX: usize = 8 << 20;
 
 const MAX_REDIRECTS: usize = 5;
+const PICTURE_CACHE_BYTES: usize = 16 << 20;
+const PICTURE_CACHE_ENTRIES: usize = 128;
+const PICTURE_FRESH_TTL: Duration = Duration::from_secs(30 * 60);
+const PICTURE_STALE_TTL: Duration = Duration::from_secs(2 * 60 * 60);
+
+fn build_http(local: bool) -> reqwest::Client {
+    let policy = redirect::Policy::custom(move |attempt| {
+        if attempt.previous().len() >= MAX_REDIRECTS {
+            attempt.error("too many redirects")
+        } else if allowed(attempt.url(), local) {
+            attempt.follow()
+        } else {
+            attempt.error("redirected to an address that isn't public")
+        }
+    });
+    reqwest::Client::builder()
+        .connect_timeout(Duration::from_secs(5))
+        .timeout(Duration::from_secs(15))
+        .tcp_nodelay(true)
+        .tcp_keepalive(Duration::from_secs(30))
+        .http2_adaptive_window(true)
+        .http2_keep_alive_interval(Duration::from_secs(25))
+        .http2_keep_alive_timeout(Duration::from_secs(10))
+        .http2_keep_alive_while_idle(true)
+        .pool_idle_timeout(Duration::from_secs(60))
+        .pool_max_idle_per_host(6)
+        .redirect(policy)
+        .user_agent(concat!("polarity/", env!("CARGO_PKG_VERSION")))
+        .build()
+        .expect("http client")
+}
+
+/// Shared picture HTTP/2 + rustls pool reused across all `Pictures::default()` instances.
+static PICTURES_HTTP: LazyLock<reqwest::Client> = LazyLock::new(|| build_http(false));
 
 #[derive(Clone)]
 pub struct Pictures {
     http: reqwest::Client,
     /// Lets loopback addresses through, for tests against a local server.
     local: bool,
+    cache: Arc<ResponseCache>,
+    singleflight: Arc<Singleflight<Arc<[u8]>>>,
 }
 
 impl Default for Pictures {
     fn default() -> Self {
-        Self::build(false)
+        Self {
+            http: PICTURES_HTTP.clone(),
+            local: false,
+            cache: Arc::new(ResponseCache::new(PICTURE_CACHE_BYTES, PICTURE_CACHE_ENTRIES)),
+            singleflight: Arc::new(Singleflight::new()),
+        }
     }
 }
 
 impl Pictures {
+    #[cfg(test)]
     fn build(local: bool) -> Self {
-        let policy = redirect::Policy::custom(move |attempt| {
-            if attempt.previous().len() >= MAX_REDIRECTS {
-                attempt.error("too many redirects")
-            } else if allowed(attempt.url(), local) {
-                attempt.follow()
-            } else {
-                attempt.error("redirected to an address that isn't public")
-            }
-        });
-        let http = reqwest::Client::builder()
-            .connect_timeout(Duration::from_secs(5))
-            .timeout(Duration::from_secs(15))
-            .redirect(policy)
-            .user_agent(concat!("polarity/", env!("CARGO_PKG_VERSION")))
-            .build()
-            .expect("http client");
-        Self { http, local }
+        Self {
+            http: if local { build_http(true) } else { PICTURES_HTTP.clone() },
+            local,
+            cache: Arc::new(ResponseCache::new(PICTURE_CACHE_BYTES, PICTURE_CACHE_ENTRIES)),
+            singleflight: Arc::new(Singleflight::new()),
+        }
     }
 
     /// The picture's bytes, or why it couldn't be had (never with the URL, which may name the title).
     pub async fn fetch(&self, url: &str) -> Result<Vec<u8>, String> {
-        let url = Url::parse(url).map_err(|_| "not a link".to_owned())?;
-        if !allowed(&url, self.local) {
+        let parsed = Url::parse(url).map_err(|_| "not a link".to_owned())?;
+        if !allowed(&parsed, self.local) {
             return Err("not a public https address".into());
         }
+        let key = CacheKey::for_url(parsed.as_str());
+        if let CacheLookup::Fresh(bytes) = self.cache.lookup(key) {
+            return Ok(bytes.to_vec());
+        }
+        let stale = match self.cache.lookup(key) {
+            CacheLookup::Stale { bytes, .. } => Some(bytes),
+            _ => None,
+        };
+        let bytes = self
+            .singleflight
+            .run(
+                key,
+                || {
+                    let parsed = parsed.clone();
+                    let stale = stale.clone();
+                    async move {
+                        if let CacheLookup::Fresh(bytes) = self.cache.lookup(key) {
+                            return Ok(bytes);
+                        }
+                        match self.fetch_uncached(parsed).await {
+                            Ok(body) => {
+                                let arc: Arc<[u8]> = Arc::from(body);
+                                self.cache.put(key, Arc::clone(&arc), None, PICTURE_FRESH_TTL, PICTURE_STALE_TTL);
+                                Ok(arc)
+                            }
+                            Err(e) => {
+                                if let Some(s) = stale {
+                                    Ok(s)
+                                } else {
+                                    Err(e)
+                                }
+                            }
+                        }
+                    }
+                },
+                |e| e,
+            )
+            .await?;
+        Ok(bytes.to_vec())
+    }
+
+    async fn fetch_uncached(&self, url: Url) -> Result<Vec<u8>, String> {
         let res = self.http.get(url).send().await.map_err(|e| reason(&e))?;
         let status = res.status();
         if !status.is_success() {
@@ -113,7 +188,7 @@ fn public_name(name: &str) -> bool {
         };
     }
     const LOCAL: [&str; 6] = ["localhost", "local", "lan", "home", "internal", "home.arpa"];
-    name.contains('.') && !LOCAL.iter().any(|l| name == *l || name.ends_with(&format!(".{l}")))
+    name.contains('.') && !LOCAL.iter().any(|l| name == *l || name.strip_suffix(l).is_some_and(|p| p.ends_with('.')))
 }
 
 fn public_v4(ip: Ipv4Addr) -> bool {
@@ -154,16 +229,13 @@ fn looks_like_picture(body: &[u8]) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::block;
     use std::io::{Read, Write};
 
-    fn ok(url: &str) -> bool {
-        allowed(&Url::parse(url).unwrap(), false)
-    }
-
     #[test]
-    fn only_public_https_addresses_are_fetched() {
-        assert!(ok("https://media.example.com/logo.png"));
-        assert!(ok("https://93.184.216.34/logo.png"));
+    fn allowed_urls_and_magic_bytes() {
+        let ok = |u: &str| allowed(&Url::parse(u).unwrap(), false);
+        assert!(ok("https://media.example.com/logo.png") && ok("https://93.184.216.34/logo.png"));
         for refused in [
             "http://media.example.com/logo.png",
             "file:///etc/hosts",
@@ -186,27 +258,25 @@ mod tests {
         ] {
             assert!(!ok(refused), "{refused}");
         }
+        for (bytes, pic) in [
+            (&b"\x89PNG\r\n\x1a\n...."[..], true),
+            (b"\xff\xd8\xff\xe0....", true),
+            (b"RIFF\0\0\0\0WEBPVP8 ", true),
+            (b"<?xml version=\"1.0\"?><svg xmlns=\"http://www.w3.org/2000/svg\"/>", true),
+            (b"<!doctype html><html>", false),
+            (b"", false),
+        ] {
+            assert_eq!(looks_like_picture(bytes), pic);
+        }
     }
 
-    #[test]
-    fn pictures_are_known_by_their_first_bytes() {
-        assert!(looks_like_picture(b"\x89PNG\r\n\x1a\n...."));
-        assert!(looks_like_picture(b"\xff\xd8\xff\xe0...."));
-        assert!(looks_like_picture(b"RIFF\0\0\0\0WEBPVP8 "));
-        assert!(looks_like_picture(b"<?xml version=\"1.0\"?><svg xmlns=\"http://www.w3.org/2000/svg\"/>"));
-        assert!(!looks_like_picture(b"<!doctype html><html>"));
-        assert!(!looks_like_picture(b""));
-    }
-
-    /// Answers each connection with the next of `answers` (head, body), then closes.
-    fn serve(answers: Vec<(String, Vec<u8>)>) -> String {
+    fn serve(answers: Vec<(&'static str, Vec<u8>)>) -> String {
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let base = format!("http://{}", listener.local_addr().unwrap());
         std::thread::spawn(move || {
             for (head, body) in answers {
                 let (mut s, _) = listener.accept().unwrap();
-                let mut buf = [0u8; 4096];
-                let _ = s.read(&mut buf);
+                let _ = s.read(&mut [0u8; 4096]);
                 let _ = s.write_all(
                     format!("{head}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len()).as_bytes(),
                 );
@@ -216,45 +286,26 @@ mod tests {
         base
     }
 
-    fn run<T>(f: impl std::future::Future<Output = T>) -> T {
-        tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap().block_on(f)
-    }
-
-    const PNG: &[u8] = b"\x89PNG\r\n\x1a\n-not-really-";
-
     #[test]
-    fn a_picture_without_cors_headers_is_read() {
-        let base = serve(vec![("HTTP/1.1 200 OK\r\nContent-Type: image/png".into(), PNG.to_vec())]);
-        assert_eq!(run(Pictures::build(true).fetch(&format!("{base}/logo.png"))).unwrap(), PNG);
-    }
-
-    #[test]
-    fn a_picture_sent_as_octet_stream_is_known_by_its_bytes() {
+    fn fetches_images_and_rejects_pages_errors_oversize_and_local_redirects() {
+        const PNG: &[u8] = b"\x89PNG\r\n\x1a\n-not-really-";
         let base = serve(vec![
-            ("HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream".into(), PNG.to_vec()),
-            ("HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream".into(), b"MZ\x90\0".to_vec()),
+            ("HTTP/1.1 200 OK\r\nContent-Type: image/png", PNG.to_vec()),
+            ("HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream", PNG.to_vec()),
+            ("HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream", b"MZ\x90\0".to_vec()),
+            ("HTTP/1.1 200 OK\r\nContent-Type: text/html", b"<html>".to_vec()),
+            ("HTTP/1.1 404 Not Found\r\nContent-Type: image/png", Vec::new()),
+            ("HTTP/1.1 200 OK\r\nContent-Type: image/png", vec![0; PICTURE_MAX + 1]),
+            ("HTTP/1.1 302 Found\r\nLocation: https://192.168.1.1/logo.png", Vec::new()),
         ]);
         let pictures = Pictures::build(true);
-        assert!(run(pictures.fetch(&format!("{base}/a"))).is_ok());
-        assert_eq!(run(pictures.fetch(&format!("{base}/b"))).unwrap_err(), "not a picture");
-    }
-
-    #[test]
-    fn pages_errors_and_oversized_answers_are_refused() {
-        let base = serve(vec![
-            ("HTTP/1.1 200 OK\r\nContent-Type: text/html".into(), b"<html>".to_vec()),
-            ("HTTP/1.1 404 Not Found\r\nContent-Type: image/png".into(), Vec::new()),
-            ("HTTP/1.1 200 OK\r\nContent-Type: image/png".into(), vec![0; PICTURE_MAX + 1]),
-        ]);
-        let pictures = Pictures::build(true);
-        assert!(run(pictures.fetch(&format!("{base}/a"))).unwrap_err().starts_with("not a picture"));
-        assert_eq!(run(pictures.fetch(&format!("{base}/b"))).unwrap_err(), "HTTP 404");
-        assert!(run(pictures.fetch(&format!("{base}/c"))).is_err());
-    }
-
-    #[test]
-    fn a_redirect_to_the_local_network_is_refused() {
-        let base = serve(vec![("HTTP/1.1 302 Found\r\nLocation: https://192.168.1.1/logo.png".into(), Vec::new())]);
-        assert_eq!(run(Pictures::build(true).fetch(&format!("{base}/logo.png"))).unwrap_err(), "refused redirect");
+        let get = |p: &str| block(pictures.fetch(&format!("{base}/{p}")));
+        assert_eq!(get("logo.png").unwrap(), PNG);
+        assert!(get("a").is_ok());
+        assert_eq!(get("b").unwrap_err(), "not a picture");
+        assert!(get("c").unwrap_err().starts_with("not a picture"));
+        assert_eq!(get("d").unwrap_err(), "HTTP 404");
+        assert!(get("e").is_err());
+        assert_eq!(get("f").unwrap_err(), "refused redirect");
     }
 }

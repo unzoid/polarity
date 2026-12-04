@@ -1,3 +1,4 @@
+import { useCallback, useMemo, useRef } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { getPrefs, setPrefs, usePref } from "./prefs";
 import { useSettings, useUpdateSettings } from "../net/queries";
@@ -22,16 +23,21 @@ export function useSetting(id: string): { def: SettingDef; value: Value | undefi
       : data
         ? readSetting(def, data, getPrefs())
         : undefined;
-  const stale = () => def.invalidates?.forEach((queryKey) => qc.invalidateQueries({ queryKey }));
 
-  const set = (v: Value) => {
-    const patch = patchFor(def, v);
-    if (patch.prefs) {
-      setPrefs(patch.prefs);
-      stale();
-    } else if (patch.settings) update.mutate(patch.settings, { onSuccess: stale });
-  };
-  return { def, value, set };
+  const updateRef = useRef(update.mutate);
+  updateRef.current = update.mutate;
+  const set = useCallback(
+    (v: Value) => {
+      const stale = () => def.invalidates?.forEach((queryKey) => qc.invalidateQueries({ queryKey }));
+      const patch = patchFor(def, v);
+      if (patch.prefs) {
+        setPrefs(patch.prefs);
+        stale();
+      } else if (patch.settings) updateRef.current(patch.settings, { onSuccess: stale });
+    },
+    [def, qc],
+  );
+  return useMemo(() => ({ def, value, set }), [def, value, set]);
 }
 
 /**
@@ -41,6 +47,9 @@ export function useSetting(id: string): { def: SettingDef; value: Value | undefi
 export function useEpisodeLayout(): [EpisodeLayout, (layout: EpisodeLayout) => void] {
   const { data } = useSettings();
   const update = useUpdateSettings();
+  const updateRef = useRef(update.mutate);
+  updateRef.current = update.mutate;
   const value: EpisodeLayout = data?.episodeLayout === "list" ? "list" : data?.episodeLayout === "grid" ? "grid" : "row";
-  return [value, (episodeLayout: EpisodeLayout) => update.mutate({ episodeLayout })];
+  const setLayout = useCallback((episodeLayout: EpisodeLayout) => updateRef.current({ episodeLayout }), []);
+  return [value, setLayout];
 }

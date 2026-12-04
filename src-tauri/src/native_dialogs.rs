@@ -69,73 +69,16 @@ pub struct Share {
     pub anchor: Option<Rect>,
 }
 
-#[cfg(target_os = "ios")]
-mod ios {
-    use crate::locks::Locked;
-    use std::collections::HashMap;
-    use std::ffi::{c_char, CStr, CString};
-    use std::sync::atomic::{AtomicU64, Ordering};
-    use std::sync::{LazyLock, Mutex};
-    use tokio::sync::oneshot;
-
-    extern "C" {
-        fn polar_dialog_show(json: *const c_char, request: u64);
-        fn polar_share_show(json: *const c_char);
-    }
-
-    type Answer = oneshot::Sender<Option<String>>;
-    static PENDING: LazyLock<Mutex<HashMap<u64, Answer>>> = LazyLock::new(Default::default);
-    static NEXT: AtomicU64 = AtomicU64::new(1);
-
-    fn json(value: &impl serde::Serialize) -> Option<CString> {
-        serde_json::to_string(value).ok().and_then(|j| CString::new(j).ok())
-    }
-
-    pub async fn dialog(dialog: &super::Dialog) -> Option<String> {
-        let json = json(dialog)?;
-        let request = NEXT.fetch_add(1, Ordering::Relaxed);
-        let (tx, rx) = oneshot::channel();
-        PENDING.locked().insert(request, tx);
-        unsafe { polar_dialog_show(json.as_ptr(), request) };
-        rx.await.ok().flatten()
-    }
-
-    pub fn share(share: &super::Share) {
-        match json(share) {
-            Some(json) => unsafe { polar_share_show(json.as_ptr()) },
-            None => tracing::warn!("share sheet: couldn't encode what to share"),
-        }
-    }
-
-    /// ios/dialogs.m calls this on the main thread once dialog `request` closes: with the id of
-    /// the action picked, or null when it went away without one.
-    #[no_mangle]
-    pub extern "C" fn polar_dialog_done(request: u64, action: *const c_char) {
-        let action = (!action.is_null()).then(|| unsafe { CStr::from_ptr(action) }.to_string_lossy().into_owned());
-        if let Some(tx) = PENDING.locked().remove(&request) {
-            let _ = tx.send(action);
-        }
-    }
-}
-
-/// Show `dialog`; answers with the id of the action picked.
+/// Show `dialog`; answers with the id of the action picked (no-op on desktop and Android).
 #[tauri::command]
 pub async fn native_dialog(dialog: Dialog) -> Option<String> {
-    #[cfg(target_os = "ios")]
-    return ios::dialog(&dialog).await;
-    #[cfg(not(target_os = "ios"))]
-    {
-        let _ = dialog;
-        None
-    }
+    let _ = dialog;
+    None
 }
 
-/// Open the share sheet with `share`.
+/// Open the share sheet with `share` (no-op on desktop and Android).
 #[tauri::command]
 pub fn native_share(share: Share) {
-    #[cfg(target_os = "ios")]
-    ios::share(&share);
-    #[cfg(not(target_os = "ios"))]
     let _ = share;
 }
 

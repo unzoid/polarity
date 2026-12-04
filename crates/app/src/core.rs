@@ -1,20 +1,25 @@
 //! Unified Tauri-free [`AppCore`] shared by Polarity's native Apple apps and desktop/mobile shells.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
+use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::Duration;
 
-use futures::future::join_all;
+use futures::stream::{FuturesUnordered, StreamExt};
 use polar_addon::offered::Offered;
 use polar_addon::probe::{self, Readiness};
-use polar_addon::{rank_asked, AddonClient, Asked, Manifest, Meta, MetaPreview, RankedStream, Subtitle, WantedEpisode};
+use polar_addon::{
+    prepare_asked, rank_prepared, AddonClient, Asked, Manifest, Meta, MetaPreview, RankedStream, StreamFilter,
+    Subtitle, VideoFile, WantedEpisode,
+};
 use polar_anime::{AniSkip, AnimeCatalog, AnimeLists, Fillers};
 use polar_index::{IndexError, Indexer, PersonHit, SmartSearch};
 use polar_library::keychain::Chunked;
 use polar_library::moved;
 use polar_library::saver::{write_atomic, Saver};
-use polar_library::vault::{Place, Vault};
+use polar_library::vault::{Place, Secrets, Vault};
 use polar_library::{LibraryItem, Progress};
+use serde::Serialize;
 
 use crate::account::AccountState;
 use crate::catalog::{self, Seed, SeedSource, ShelfDescriptor};
@@ -33,7 +38,31 @@ use crate::trailers::{self, Trailer};
 
 const SAVE_DELAY: Duration = Duration::from_secs(1);
 const ADDON_TIMEOUT: Duration = Duration::from_secs(8);
+/// After the first playable stream arrives, wait at most this long for slower tail addons.
+const STREAM_TAIL_CAP: Duration = Duration::from_millis(2_000);
+/// After the first subtitle addon responds with results, wait at most this long for slower tails.
+const SUBTITLE_TAIL_CAP: Duration = Duration::from_millis(1_500);
+/// Windows Credential Manager refuses entries over 2,560 bytes; other platforms allow large entries.
+#[cfg(windows)]
+const MAX_SECRET_ENTRY: usize = 2048;
+#[cfg(not(windows))]
 const MAX_SECRET_ENTRY: usize = 1 << 20;
+
+fn encode_place(place: Place) -> u8 {
+    match place {
+        Place::File => 0,
+        Place::Keychain => 1,
+        Place::Unreadable => 2,
+    }
+}
+
+fn decode_place(raw: u8) -> Place {
+    match raw {
+        1 => Place::Keychain,
+        2 => Place::Unreadable,
+        _ => Place::File,
+    }
+}
 
 #[derive(Debug, thiserror::Error)]
 pub enum AppError {
@@ -67,27 +96,268 @@ impl From<polar_addon::AddonError> for AppError {
     }
 }
 
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, Serialize)]
 pub struct SearchResults {
     pub movies: Vec<MetaPreview>,
     pub series: Vec<MetaPreview>,
     pub people: Vec<PersonHit>,
 }
 
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct StreamsResult {
     pub streams: Vec<RankedStream>,
-    pub asked: Vec<String>,
     pub failed: Vec<String>,
     pub hidden: u32,
+    pub asked: Vec<String>,
+    pub ids: Vec<String>,
+    pub waiting: Vec<String>,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct SubtitleOption {
-    pub addon: String,
     pub id: String,
-    pub lang: String,
     pub url: String,
+    pub lang: String,
+    pub addon: String,
+}
+
+/// Filters `Ratings` in-place according to the user's enabled provider flags.
+pub fn filter_ratings(r: &mut Ratings, p: &crate::store::RatingsProviders) {
+    if !p.imdb {
+        r.imdb = None;
+        r.imdb_votes = None;
+        r.links.remove("imdb");
+    }
+    macro_rules! drop_if_off {
+        ($flag:expr, $field:ident, $key:literal) => {
+            if !$flag {
+                r.$field = None;
+                r.links.remove($key);
+            }
+        };
+    }
+    drop_if_off!(p.tmdb, tmdb, "tmdb");
+    drop_if_off!(p.rotten_tomatoes, rotten_tomatoes, "rottenTomatoes");
+    drop_if_off!(p.audience, audience, "audience");
+    drop_if_off!(p.metacritic, metacritic, "metacritic");
+    drop_if_off!(p.trakt, trakt, "trakt");
+    drop_if_off!(p.letterboxd, letterboxd, "letterboxd");
+    drop_if_off!(p.mal, mal, "mal");
+}
+
+pub fn merge_smart_and_live(smart: Vec<MetaPreview>, live: Vec<MetaPreview>, smart_first: bool) -> Vec<MetaPreview> {
+    if smart.is_empty() {
+        return live;
+    }
+    let live_by_id: HashMap<String, MetaPreview> = live.iter().cloned().map(|m| (m.id.clone(), m)).collect();
+    let mut seen = HashSet::new();
+    let mut out = Vec::with_capacity(live.len() + smart.len());
+    if smart_first {
+        for s in smart {
+            if seen.insert(s.id.clone()) {
+                out.push(live_by_id.get(&s.id).cloned().unwrap_or(s));
+            }
+        }
+        out.extend(live.into_iter().filter(|l| seen.insert(l.id.clone())));
+    } else {
+        let live_len = live.len();
+        out.extend(live.into_iter().filter(|l| seen.insert(l.id.clone())));
+        if live_len < 6 {
+            out.extend(smart.into_iter().filter(|s| seen.insert(s.id.clone())));
+        }
+    }
+    out
+}
+
+pub async fn search_combined(ix: &Indexer, smart: &SmartSearch, query: &str) -> Result<SearchResults, IndexError> {
+    let (movies, series, people, smart_hits) = tokio::join!(
+        ix.search("movie", query),
+        ix.search("series", query),
+        ix.search_people(query),
+        smart.search(query, 36)
+    );
+    let (mut smart_movies, mut smart_series) = (Vec::new(), Vec::new());
+    for hit in smart_hits {
+        match hit.media_type.as_str() {
+            "movie" => smart_movies.push(hit.to_meta_preview()),
+            "series" => smart_series.push(hit.to_meta_preview()),
+            _ => {}
+        }
+    }
+    let (live_movies, live_series) = match (movies, series) {
+        (Ok(m), Ok(s)) => (m, s),
+        (Ok(m), Err(e)) => {
+            tracing::warn!("series search failed, returning movies only: {e}");
+            (m, Vec::new())
+        }
+        (Err(e), Ok(s)) => {
+            tracing::warn!("movie search failed, returning series only: {e}");
+            (Vec::new(), s)
+        }
+        (Err(e), Err(_)) => {
+            if smart_movies.is_empty() && smart_series.is_empty() {
+                return Err(e);
+            }
+            tracing::warn!("upstream search failed, serving local smart search hits: {e}");
+            (Vec::new(), Vec::new())
+        }
+    };
+    let smart_first = polar_index::should_lead_with_smart(query, &live_movies, &live_series);
+    Ok(SearchResults {
+        movies: merge_smart_and_live(smart_movies, live_movies, smart_first),
+        series: merge_smart_and_live(smart_series, live_series, smart_first),
+        people: people.unwrap_or_else(|e| {
+            tracing::warn!("people search failed: {e}");
+            Vec::new()
+        }),
+    })
+}
+
+pub type PreparedAnswer = Option<Vec<RankedStream>>;
+
+pub fn summarize_streams(
+    jobs: &[(InstalledAddon, String)],
+    slots: &[Option<PreparedAnswer>],
+    filter: &StreamFilter,
+    ids: &[String],
+) -> StreamsResult {
+    let (mut all, mut answered, mut out) = (Vec::new(), HashSet::new(), HashSet::new());
+    for ((a, _), slot) in jobs.iter().zip(slots) {
+        match slot {
+            Some(Some(streams)) => {
+                answered.insert(&a.manifest_url);
+                all.extend(streams.iter().cloned());
+            }
+            None => {
+                out.insert(&a.manifest_url);
+            }
+            Some(None) => {}
+        }
+    }
+    let named = |keep: &dyn Fn(&String, &Option<PreparedAnswer>) -> bool| {
+        let mut seen = HashSet::new();
+        jobs.iter()
+            .zip(slots)
+            .filter(|((a, _), slot)| keep(&a.manifest_url, slot) && seen.insert(&a.manifest_url))
+            .map(|((a, _), _)| a.manifest.name.clone())
+            .collect::<Vec<_>>()
+    };
+    let failed = named(&|url, slot| matches!(slot, Some(None)) && !answered.contains(url) && !out.contains(url));
+    let waiting = named(&|url, slot| slot.is_none() && !answered.contains(url));
+    let asked = named(&|_, _| true);
+    let (streams, hidden) = rank_prepared(all, filter);
+    StreamsResult { streams, failed, hidden: hidden as u32, asked, ids: ids.to_vec(), waiting }
+}
+
+pub async fn collect_streams(
+    client: &AddonClient,
+    active: &[InstalledAddon],
+    ty: &str,
+    ids: &[String],
+    wanted: Option<&WantedEpisode>,
+    filter: &StreamFilter,
+    mut on_partial: impl FnMut(StreamsResult),
+) -> StreamsResult {
+    let jobs: Vec<(InstalledAddon, String)> = active
+        .iter()
+        .flat_map(|a| {
+            ids.iter()
+                .filter(|id| a.manifest.serves("stream", ty, id))
+                .map(|id| (a.clone(), id.clone()))
+                .collect::<Vec<_>>()
+        })
+        .collect();
+    let mut pending: FuturesUnordered<_> = jobs
+        .iter()
+        .enumerate()
+        .map(|(at, (a, id))| async move {
+            let fetch = client.streams(&a.manifest_url, ty, id);
+            (at, tokio::time::timeout(ADDON_TIMEOUT, fetch).await.ok().and_then(|r| r.ok()))
+        })
+        .collect();
+    let mut slots: Vec<Option<PreparedAnswer>> = vec![None; jobs.len()];
+    let mut tail_deadline: Option<tokio::time::Instant> = None;
+    loop {
+        let next = match tail_deadline {
+            Some(deadline) => match tokio::time::timeout_at(deadline, pending.next()).await {
+                Ok(item) => item,
+                Err(_) => break,
+            },
+            None => pending.next().await,
+        };
+        let Some((at, answer)) = next else { break };
+        let (addon, req_id) = &jobs[at];
+        let had_streams = answer.as_ref().is_some_and(|s| !s.is_empty());
+        slots[at] = Some(answer.map(|streams| {
+            prepare_asked(
+                streams.into_iter().map(|stream| Asked {
+                    addon: addon.manifest.name.clone(),
+                    request: Some(req_id.clone()),
+                    stream,
+                }),
+                wanted,
+            )
+        }));
+        if had_streams && tail_deadline.is_none() {
+            tail_deadline = Some(tokio::time::Instant::now() + STREAM_TAIL_CAP);
+        }
+        if !pending.is_empty() {
+            on_partial(summarize_streams(&jobs, &slots, filter, ids));
+        }
+    }
+    // Mark any unfinished tail jobs as timed-out so callers never see stale `waiting` entries.
+    for slot in &mut slots {
+        if slot.is_none() {
+            *slot = Some(None);
+        }
+    }
+    summarize_streams(&jobs, &slots, filter, ids)
+}
+
+pub async fn fetch_subtitles(
+    client: &AddonClient,
+    active: &[InstalledAddon],
+    offered: &Offered,
+    ty: &str,
+    video_id: &str,
+    file: &VideoFile,
+    web_urls_only: bool,
+) -> Vec<SubtitleOption> {
+    let addons: Vec<&InstalledAddon> = active.iter().filter(|a| a.manifest.serves("subtitles", ty, video_id)).collect();
+    let mut pending: FuturesUnordered<_> = addons
+        .iter()
+        .map(|a| async move {
+            let res = tokio::time::timeout(ADDON_TIMEOUT, client.subtitles(&a.manifest_url, ty, video_id, file)).await;
+            (a.manifest.name.clone(), res)
+        })
+        .collect();
+    let mut options: Vec<SubtitleOption> = Vec::new();
+    let mut tail_deadline: Option<tokio::time::Instant> = None;
+    loop {
+        let next = match tail_deadline {
+            Some(deadline) => match tokio::time::timeout_at(deadline, pending.next()).await {
+                Ok(item) => item,
+                Err(_) => break,
+            },
+            None => pending.next().await,
+        };
+        let Some((addon, res)) = next else { break };
+        if let Ok(Ok(subs)) = res {
+            let before = options.len();
+            options.extend(
+                subs.into_iter()
+                    .filter(|s| !web_urls_only || polar_player::allow::is_web_url(&s.url))
+                    .map(|Subtitle { id, url, lang }| SubtitleOption { id, url, lang, addon: addon.clone() }),
+            );
+            if options.len() > before && tail_deadline.is_none() {
+                tail_deadline = Some(tokio::time::Instant::now() + SUBTITLE_TAIL_CAP);
+            }
+        }
+    }
+    offered.offer(options.iter().map(|o| o.url.as_str()));
+    options
 }
 
 pub struct AppCore {
@@ -98,6 +368,7 @@ pub struct AppCore {
     pub store: Arc<Mutex<Store>>,
     pub saver: Saver,
     pub vault: Arc<Mutex<Vault<ArcSecretStore>>>,
+    vault_place: Arc<AtomicU8>,
     pub seekr: Seekr,
     pub introdb: IntroDb,
     pub ratings: RatingsClient,
@@ -122,33 +393,61 @@ impl AppCore {
         secrets: ArcSecretStore,
         events: Arc<dyn EventSink>,
     ) -> Result<Arc<Self>, AppError> {
-        std::fs::create_dir_all(&paths.data_dir).map_err(|e| AppError::Storage(e.to_string()))?;
-        std::fs::create_dir_all(&paths.cache_dir).map_err(|e| AppError::Storage(e.to_string()))?;
-        std::fs::create_dir_all(&paths.downloads_dir).map_err(|e| AppError::Storage(e.to_string()))?;
+        for dir in [&paths.data_dir, &paths.cache_dir, &paths.downloads_dir] {
+            std::fs::create_dir_all(dir).map_err(|e| AppError::Storage(e.to_string()))?;
+        }
+        let downloads = DownloadsManager::open(&paths.data_dir, paths.downloads_dir.clone(), events.clone());
+        Self::open_with_downloads(paths, secrets, events, downloads)
+    }
+
+    /// Like [`Self::open`], but injects a host-configured [`DownloadsManager`] (e.g. Tauri's
+    /// deferred desktop/Android manager with custom local data paths and disk-full checks).
+    pub fn open_with_downloads(
+        paths: PlatformPaths,
+        secrets: ArcSecretStore,
+        events: Arc<dyn EventSink>,
+        downloads: Arc<DownloadsManager>,
+    ) -> Result<Arc<Self>, AppError> {
+        for dir in [&paths.data_dir, &paths.cache_dir, &paths.downloads_dir] {
+            std::fs::create_dir_all(dir).map_err(|e| AppError::Storage(e.to_string()))?;
+        }
 
         let (data_path, _) =
             moved::take_over_or_keep(&paths.data_dir.join("polar.json"), &paths.data_dir.join("polarity.json"));
         let mut store = Store::load(data_path);
         let account = AccountState::open(&paths.data_dir, secrets.clone());
         let playlists = PlaylistsStore::open(&paths.data_dir);
-        let downloads = DownloadsManager::open(&paths.data_dir, paths.downloads_dir.clone(), events.clone());
         let tracker_secrets = secrets.clone();
         let vault_lock = Arc::new(Mutex::new(()));
         let (vault, loaded_secrets) = {
-            let file = serde_json::to_value(&store.data).unwrap_or_default();
+            let in_file = extract_secrets(&store.data);
             let _guard = vault_lock.locked();
-            Vault::open_with_public(Chunked::new(secrets, MAX_SECRET_ENTRY), &file, BUNDLED_ADDONS)
+            Vault::open_secrets(
+                Chunked::new(secrets, MAX_SECRET_ENTRY),
+                store.data.secrets_in_keychain,
+                in_file,
+                BUNDLED_ADDONS,
+            )
         };
+        let vault_place = Arc::new(AtomicU8::new(encode_place(vault.place())));
+        match vault.place() {
+            Place::Unreadable => {
+                tracing::warn!("the keychain couldn't be read: keys and add-on links kept there aren't loaded")
+            }
+            Place::Keychain => tracing::info!("keys and add-on links read from the keychain"),
+            Place::File => {}
+        }
         store.data.fill_secrets(&loaded_secrets);
 
         let initial_index_cfg = store.data.settings.index_config();
         let store = Arc::new(Mutex::new(store));
         let vault = Arc::new(Mutex::new(vault));
-        let saver = spawn_saver(store.clone(), vault.clone(), vault_lock.clone());
+        let saver = spawn_store_saver(store.clone(), vault.clone(), vault_lock, vault_place.clone());
 
         let http = polar_addon::shared_http_client();
-        let indexer = Indexer::with_client(initial_index_cfg, http.clone());
         let cache = paths.cache_dir.clone();
+        let smart_search = SmartSearch::with_client(cache.clone(), http.clone());
+        let indexer = Indexer::with_client(initial_index_cfg, http.clone()).with_smart_search(smart_search.clone());
 
         Ok(Arc::new(Self {
             paths,
@@ -158,6 +457,7 @@ impl AppCore {
             store,
             saver,
             vault,
+            vault_place,
             seekr: Seekr::with_client(http.clone()),
             introdb: IntroDb::with_client(http.clone()),
             ratings: RatingsClient::with_client(http.clone()),
@@ -165,7 +465,7 @@ impl AppCore {
             anime_lists: AnimeLists::with_client(cache.clone(), http.clone()),
             anime_catalog: AnimeCatalog::with_client(cache.clone(), http.clone()),
             aniskip: AniSkip::with_client(http.clone()),
-            smart_search: SmartSearch::with_client(cache, http.clone()),
+            smart_search,
             account,
             playlists,
             downloads,
@@ -188,7 +488,7 @@ impl AppCore {
     }
 
     pub fn secrets_place(&self) -> Place {
-        self.vault.locked().place()
+        decode_place(self.vault_place.load(Ordering::Acquire))
     }
 
     /// Flushes pending writes to disk synchronously.
@@ -201,31 +501,27 @@ impl AppCore {
     }
 
     pub fn persist(&self, f: impl FnOnce(&mut Data)) -> Result<(), AppError> {
-        self.change(f, false)
+        self.persist_if(|d| {
+            f(d);
+            true
+        })
+        .map(|_| ())
+    }
+
+    pub fn persist_if(&self, f: impl FnOnce(&mut Data) -> bool) -> Result<bool, AppError> {
+        save_store_change_if(&self.store, &self.saver, f, false).map_err(AppError::Storage)
     }
 
     pub fn persist_now(&self, f: impl FnOnce(&mut Data)) -> Result<(), AppError> {
-        self.change(f, true)
+        self.persist_now_if(|d| {
+            f(d);
+            true
+        })
+        .map(|_| ())
     }
 
-    fn change(&self, f: impl FnOnce(&mut Data), immediate: bool) -> Result<(), AppError> {
-        let problem = {
-            let mut store = self.store.locked();
-            f(&mut store.data);
-            store.problem().map(str::to_owned)
-        };
-        if let Some(problem) = problem {
-            return Err(AppError::Storage(format!("could not save: not saved: {problem}")));
-        }
-        if immediate {
-            self.saver.mark_now();
-        } else {
-            self.saver.mark();
-        }
-        match self.saver.error() {
-            Some(e) => Err(AppError::Storage(format!("could not save: {e}"))),
-            None => Ok(()),
-        }
+    pub fn persist_now_if(&self, f: impl FnOnce(&mut Data) -> bool) -> Result<bool, AppError> {
+        save_store_change_if(&self.store, &self.saver, f, true).map_err(AppError::Storage)
     }
 
     // --- Catalog, Discovery & Metadata ---
@@ -241,36 +537,62 @@ impl AppCore {
         let Some(space) = store.data.space() else {
             return Vec::new();
         };
-        let watched_frac = store.data.settings.watched_fraction();
-        let mut activity = space.continue_watching(watched_frac);
-        activity.extend(space.watch_history(watched_frac));
-        activity.sort_by_key(|p| std::cmp::Reverse(p.updated_at));
-
-        let mut saved: Vec<&LibraryItem> = space.library.values().collect();
-        saved.sort_by_key(|l| std::cmp::Reverse(l.added_at));
-
-        let mut seen = std::collections::HashSet::new();
-        let mut seeds = Vec::with_capacity(2);
-        for p in activity {
-            if seen.insert(p.meta_id.clone()) {
-                seeds.push(Seed { content_type: p.ty, id: p.meta_id, name: p.name, source: SeedSource::Watched });
-                if seeds.len() == 2 {
-                    return seeds;
+        // Find top 2 most recent distinct meta_ids from progress without cloning/sorting the whole space.
+        let mut best_prog: Vec<&Progress> = Vec::with_capacity(2);
+        for p in space.progress.values() {
+            if p.position <= 30.0 {
+                continue;
+            }
+            if let Some(slot) = best_prog.iter_mut().find(|x| x.meta_id == p.meta_id) {
+                if p.updated_at > slot.updated_at {
+                    *slot = p;
+                }
+            } else if best_prog.len() < 2 {
+                best_prog.push(p);
+            } else if let Some((min_idx, min_p)) = best_prog.iter().enumerate().min_by_key(|(_, x)| x.updated_at) {
+                if p.updated_at > min_p.updated_at {
+                    best_prog[min_idx] = p;
                 }
             }
         }
-        for l in saved {
-            if seen.insert(l.id.clone()) {
-                seeds.push(Seed {
-                    content_type: l.ty.clone(),
-                    id: l.id.clone(),
-                    name: l.name.clone(),
-                    source: SeedSource::Saved,
-                });
-                if seeds.len() == 2 {
-                    return seeds;
+        best_prog.sort_by_key(|p| std::cmp::Reverse(p.updated_at));
+
+        let mut seeds: Vec<Seed> = best_prog
+            .into_iter()
+            .map(|p| Seed {
+                content_type: p.ty.clone(),
+                id: p.meta_id.clone(),
+                name: p.name.clone(),
+                source: SeedSource::Watched,
+            })
+            .collect();
+        if seeds.len() == 2 {
+            return seeds;
+        }
+
+        // Fill remaining slots (at most 2) from library items newest by added_at.
+        let need = 2 - seeds.len();
+        let mut best_lib: Vec<&LibraryItem> = Vec::with_capacity(need);
+        for l in space.library.values() {
+            if seeds.iter().any(|s| s.id == l.id) {
+                continue;
+            }
+            if best_lib.len() < need {
+                best_lib.push(l);
+            } else if let Some((min_idx, min_l)) = best_lib.iter().enumerate().min_by_key(|(_, x)| x.added_at) {
+                if l.added_at > min_l.added_at {
+                    best_lib[min_idx] = l;
                 }
             }
+        }
+        best_lib.sort_by_key(|l| std::cmp::Reverse(l.added_at));
+        for l in best_lib {
+            seeds.push(Seed {
+                content_type: l.ty.clone(),
+                id: l.id.clone(),
+                name: l.name.clone(),
+                source: SeedSource::Saved,
+            });
         }
         seeds
     }
@@ -302,6 +624,32 @@ impl AppCore {
             series: series.unwrap_or_default(),
             people: people.unwrap_or_default(),
         })
+    }
+
+    pub async fn smart_search_v2(&self, req: &polar_index::SmartSearchRequest) -> polar_index::SmartSearchOutput {
+        self.smart_search.search_request(req).await
+    }
+
+    /// Hydrates up to 24 smart-search hits in bounded parallel (`buffer_unordered(8)`)
+    /// using `MetaMask::Display` so artwork, IMDb ratings, and certifications upgrade in-place.
+    pub async fn hydrate_smart_hits(&self, items: Vec<(String, String)>) -> Vec<MetaPreview> {
+        use futures::stream::{self, StreamExt};
+        let idx = self.indexer();
+        stream::iter(items.into_iter().take(24))
+            .map(move |(id, media_type)| {
+                let idx = idx.clone();
+                async move {
+                    if !id.starts_with("tt") {
+                        return None;
+                    }
+                    let ty = if media_type == "movie" { "movie" } else { "series" };
+                    idx.meta_with(ty, &id, polar_index::MetaMask::Display).await.ok().map(|m| m.preview)
+                }
+            })
+            .buffer_unordered(8)
+            .filter_map(|x| async move { x })
+            .collect()
+            .await
     }
 
     pub async fn meta(&self, kind: &str, id: &str) -> Result<Meta, AppError> {
@@ -336,34 +684,10 @@ impl AppCore {
 
     pub async fn streams(&self, kind: &str, video_id: &str) -> StreamsResult {
         let filter = self.store.locked().data.settings.stream_filter(kind);
-        let jobs: Vec<InstalledAddon> =
-            self.enabled_addons().into_iter().filter(|a| a.manifest.serves("stream", kind, video_id)).collect();
-        let answers = join_all(jobs.iter().map(|a| async move {
-            let fetch = self.addons.streams(AddonClient::base_url(&a.manifest_url), kind, video_id);
-            (a, tokio::time::timeout(ADDON_TIMEOUT, fetch).await)
-        }))
-        .await;
-
-        let mut all = Vec::new();
-        let mut failed = Vec::new();
-        for (a, answer) in answers {
-            match answer {
-                Ok(Ok(streams)) => all.extend(streams.into_iter().map(|stream| Asked {
-                    addon: a.manifest.name.clone(),
-                    request: Some(video_id.to_owned()),
-                    stream,
-                })),
-                _ => failed.push(a.manifest.name.clone()),
-            }
-        }
+        let active = self.enabled_addons();
+        let ids = [video_id.to_owned()];
         let wanted = WantedEpisode::from_ids([video_id], &[]);
-        let (ranked, hidden) = rank_asked(all, &filter, wanted.as_ref());
-        StreamsResult {
-            streams: ranked,
-            asked: jobs.into_iter().map(|a| a.manifest.name).collect(),
-            failed,
-            hidden: hidden as u32,
-        }
+        collect_streams(&self.addons, &active, kind, &ids, wanted.as_ref(), &filter, |_| {}).await
     }
 
     pub async fn scored_sources(
@@ -379,35 +703,29 @@ impl AppCore {
     }
 
     pub async fn subtitles(&self, kind: &str, video_id: &str) -> Vec<SubtitleOption> {
-        let jobs: Vec<InstalledAddon> =
-            self.enabled_addons().into_iter().filter(|a| a.manifest.serves("subtitles", kind, video_id)).collect();
-        let file = polar_addon::VideoFile::default();
-        let answers = join_all(jobs.iter().map(|a| {
-            let file = &file;
-            async move {
-                let fetch = self.addons.subtitles(AddonClient::base_url(&a.manifest_url), kind, video_id, file);
-                (a.manifest.name.clone(), tokio::time::timeout(ADDON_TIMEOUT, fetch).await)
-            }
-        }))
-        .await;
-
-        let mut out = Vec::new();
-        for (addon_name, answer) in answers {
-            if let Ok(Ok(subs)) = answer {
-                for Subtitle { id, url, lang } in subs {
-                    if polar_player::allow::is_web_url(&url) {
-                        self.subtitle_urls.offer([url.as_str()]);
-                        out.push(SubtitleOption { addon: addon_name.clone(), id, lang, url });
-                    }
-                }
-            }
-        }
-        out
+        let active = self.enabled_addons();
+        fetch_subtitles(&self.addons, &active, &self.subtitle_urls, kind, video_id, &VideoFile::default(), true).await
     }
 
     pub async fn skip_segments(&self, video_id: &str) -> Result<Segments, AppError> {
-        let base = self.introdb.segments(video_id).await.unwrap_or_default();
-        Ok(self.merge_aniskip_segments(video_id, base).await)
+        let (intro_res, mal_ep) = tokio::join!(self.introdb.segments(video_id), self.resolve_mal_episode(video_id));
+        let mut base = intro_res.unwrap_or_default();
+        if base.intro.is_some() && base.outro.is_some() && base.recap.is_some() {
+            return Ok(base);
+        }
+        if let Some((mal_id, episode)) = mal_ep {
+            let ani = self.aniskip.segments(mal_id, episode).await;
+            if base.intro.is_none() {
+                base.intro = ani.intro.map(|s| crate::introdb::Span { start: s.start, end: s.end });
+            }
+            if base.recap.is_none() {
+                base.recap = ani.recap.map(|s| crate::introdb::Span { start: s.start, end: s.end });
+            }
+            if base.outro.is_none() {
+                base.outro = ani.outro.map(|s| crate::introdb::Span { start: s.start, end: s.end });
+            }
+        }
+        Ok(base)
     }
 
     pub async fn seek_previews(&self, video_id: &str, duration_ms: u64) -> Result<Option<PreviewTrack>, AppError> {
@@ -533,6 +851,31 @@ impl AppCore {
         }
     }
 
+    /// Resets all progress entries for `meta_id` in a single atomic store update and UI event.
+    pub fn remove_from_continue_watching(&self, meta_id: &str) -> Result<bool, AppError> {
+        let ts = now();
+        let mut changed = false;
+        self.persist(|data| {
+            let space = data.space_mut();
+            let resets: Vec<Progress> = space
+                .progress_for(meta_id)
+                .into_iter()
+                .map(|mut p| {
+                    p.position = 0.0;
+                    p
+                })
+                .collect();
+            if !resets.is_empty() {
+                space.progress_save(resets, ts);
+                changed = true;
+            }
+        })?;
+        if changed {
+            self.events.emit(AppEvent::ProgressChanged { meta_id: meta_id.to_owned() });
+        }
+        Ok(changed)
+    }
+
     // --- Playlists ---
 
     fn active_space_id(&self) -> String {
@@ -549,76 +892,21 @@ impl AppCore {
         Ok(p)
     }
 
-    pub fn playlist_rename(&self, id: &str, name: &str) -> Result<bool, AppError> {
-        let changed = self.playlists.rename(&self.active_space_id(), id, name)?;
+    fn playlist_edit(&self, f: impl FnOnce(&str) -> Result<bool, AppError>) -> Result<bool, AppError> {
+        let changed = f(&self.active_space_id())?;
         if changed {
             self.events.emit(AppEvent::PlaylistsChanged);
         }
         Ok(changed)
     }
 
-    pub fn playlist_delete(&self, id: &str) -> Result<bool, AppError> {
-        let changed = self.playlists.delete(&self.active_space_id(), id)?;
+    pub fn playlists_import_batch(&self, incoming: Vec<(String, Vec<PlaylistItem>)>) -> Result<u32, AppError> {
+        let (created, changed) = self.playlists.import_batch(&self.active_space_id(), incoming)?;
         if changed {
             self.events.emit(AppEvent::PlaylistsChanged);
         }
-        Ok(changed)
+        Ok(created)
     }
-
-    pub fn playlist_add_item(&self, id: &str, item: PlaylistItem) -> Result<bool, AppError> {
-        let changed = self.playlists.add_item(&self.active_space_id(), id, item)?;
-        if changed {
-            self.events.emit(AppEvent::PlaylistsChanged);
-        }
-        Ok(changed)
-    }
-
-    pub fn playlist_remove_item(&self, id: &str, item_id: &str) -> Result<bool, AppError> {
-        let changed = self.playlists.remove_item(&self.active_space_id(), id, item_id)?;
-        if changed {
-            self.events.emit(AppEvent::PlaylistsChanged);
-        }
-        Ok(changed)
-    }
-
-    pub fn playlist_move_item(&self, id: &str, from: usize, to: usize) -> Result<bool, AppError> {
-        let changed = self.playlists.move_item(&self.active_space_id(), id, from, to)?;
-        if changed {
-            self.events.emit(AppEvent::PlaylistsChanged);
-        }
-        Ok(changed)
-    }
-
-    // --- Offline Downloads ---
-
-    pub fn downloads(&self) -> Vec<DownloadItem> {
-        self.downloads.list()
-    }
-
-    pub fn download_for_video(&self, video_id: &str) -> Option<DownloadItem> {
-        self.downloads.get(video_id)
-    }
-
-    pub fn download_start(&self, req: StartDownloadRequest) -> Result<DownloadItem, AppError> {
-        self.downloads.start(req)
-    }
-
-    pub fn download_pause(&self, video_id: &str) {
-        self.downloads.pause(video_id);
-    }
-
-    pub fn download_resume(&self, video_id: &str) {
-        self.downloads.resume(video_id);
-    }
-
-    pub fn download_delete(&self, video_id: &str) -> bool {
-        self.downloads.delete(video_id)
-    }
-
-    pub fn downloads_storage(&self) -> DownloadsStorageInfo {
-        self.downloads.storage_info()
-    }
-
     // --- Add-ons ---
 
     pub fn addons(&self) -> Vec<InstalledAddon> {
@@ -694,7 +982,8 @@ impl AppCore {
             data.settings = next;
         })?;
         if rebuild_index {
-            let idx = Indexer::with_client(new_cfg, polar_addon::shared_http_client());
+            let idx = Indexer::with_client(new_cfg, polar_addon::shared_http_client())
+                .with_smart_search(self.smart_search.clone());
             *self.indexer.writing() = Arc::new(idx);
         }
         self.events.emit(AppEvent::SettingsChanged);
@@ -738,49 +1027,77 @@ impl AppCore {
     /// Produces a strictly redacted support/diagnostics summary containing zero API keys, tokens,
     /// add-on URLs, email addresses, local paths, or LAN addresses.
     pub fn redacted_diagnostics_report(&self) -> String {
-        let info = crate::core_info();
-        let acct = self.account_status();
-        let dl = self.downloads_storage();
+        let (info, acct, dl) = (crate::core_info(), self.account_status(), self.downloads_storage());
         let cache_bytes = self.cache_size_bytes();
-        let library_count = self.library().len();
-        let watching_count = self.continue_watching().len();
-        let history_count = self.watch_history().len();
-        let playlists_count = self.playlists().len();
-        let addons_count = self.addons().len();
-        let trackers_linked: Vec<&str> =
+        let (library_count, watching_count, history_count, addons_count) = {
+            let store = self.store.locked();
+            let watched_frac = store.data.settings.watched_fraction();
+            let (lib, cw, hist) = store
+                .data
+                .space()
+                .map(|s| {
+                    (s.library.len(), s.continue_watching(watched_frac).len(), s.watch_history(watched_frac).len())
+                })
+                .unwrap_or((0, 0, 0));
+            (lib, cw, hist, store.data.addons.len())
+        };
+        let playlists_count = self.playlists.count(&self.active_space_id());
+        let trackers: Vec<&str> =
             self.trackers_status().into_iter().filter(|t| t.linked).map(|t| t.service.display_name()).collect();
-        let secrets_place = match self.secrets_place() {
+        let secrets = match self.secrets_place() {
             Place::Keychain => "Keychain",
             Place::File => "File",
             Place::Unreadable => "Unreadable",
         };
-        let storage_status = self.storage_problem().unwrap_or_else(|| "OK".into());
-        let party_status = if self.party_state().is_some() { "Active" } else { "Idle" };
-
         [
             format!("Polarity {}", info.version),
             format!("Platform: {}/{}", info.target_os, info.target_arch),
             format!("Index: {}", self.index_source()),
-            format!("Secrets Vault: {secrets_place}"),
-            format!("Storage: {storage_status}"),
+            format!("Secrets Vault: {secrets}"),
+            format!("Storage: {}", self.storage_problem().as_deref().unwrap_or("OK")),
             format!("Account Signed In: {}", if acct.signed_in { "Yes" } else { "No" }),
             format!("Profiles: {}", acct.profiles.len()),
             format!(
-                "Library: {library_count} saved · {watching_count} watching · {history_count} history · {playlists_count} playlists"
+                "Library: {library_count} saved · {watching_count} watching · {history_count} history · {playlists_count} playlists",
             ),
             format!("Installed Add-ons: {addons_count} (URLs redacted)"),
-            format!(
-                "Linked Trackers: {}",
-                if trackers_linked.is_empty() { "None".to_owned() } else { trackers_linked.join(", ") }
-            ),
-            format!("Watch Party: {party_status}"),
-            format!(
-                "Downloads: {} ready · {} active · {} bytes",
-                dl.completed_count, dl.active_count, dl.used_bytes
-            ),
+            format!("Linked Trackers: {}", if trackers.is_empty() { "None".into() } else { trackers.join(", ") }),
+            format!("Watch Party: {}", if self.party_state().is_some() { "Active" } else { "Idle" }),
+            format!("Downloads: {} ready · {} active · {} bytes", dl.completed_count, dl.active_count, dl.used_bytes),
             format!("Cache: {cache_bytes} bytes"),
         ]
         .join("\n")
+    }
+}
+
+macro_rules! core_delegates {
+    (playlist { $($pn:ident($($pa:ident: $pt:ty),*) => $pm:ident;)* }
+     download { $($dn:ident($($da:ident: $dt:ty),*) -> $dr:ty => $dm:ident;)* }) => {
+        impl AppCore {
+            $(pub fn $pn(&self, $($pa: $pt),*) -> Result<bool, AppError> {
+                self.playlist_edit(|space| self.playlists.$pm(space $(, $pa)*))
+            })*
+            $(pub fn $dn(&self, $($da: $dt),*) -> $dr { self.downloads.$dm($($da),*) })*
+        }
+    };
+}
+
+core_delegates! {
+    playlist {
+        playlist_rename(id: &str, name: &str) => rename;
+        playlist_delete(id: &str) => delete;
+        playlist_add_item(id: &str, item: PlaylistItem) => add_item;
+        playlist_remove_item(id: &str, item_id: &str) => remove_item;
+        playlist_move_item(id: &str, from: usize, to: usize) => move_item;
+    }
+    download {
+        downloads() -> Vec<DownloadItem> => list;
+        download_for_video(video_id: &str) -> Option<DownloadItem> => get;
+        download_start(req: StartDownloadRequest) -> Result<DownloadItem, AppError> => start;
+        download_pause(video_id: &str) -> () => pause;
+        download_resume(video_id: &str) -> () => resume;
+        download_delete(video_id: &str) -> bool => delete;
+        downloads_storage() -> DownloadsStorageInfo => storage_info;
     }
 }
 
@@ -800,24 +1117,121 @@ fn dir_size_bytes(path: &std::path::Path) -> u64 {
     total
 }
 
-fn spawn_saver(
+/// Extracts only the non-public secrets stored in `Data` (the 4 API keys and non-bundled add-on URLs)
+/// directly into `polar_library::vault::Secrets`, completely eliminating `serde_json::Value` DOM allocation.
+fn extract_secrets(data: &Data) -> Secrets {
+    let mut secrets = Secrets::default();
+    for (field, value) in [
+        ("tmdbKey", data.settings.tmdb_key.as_deref()),
+        ("seekrKey", data.settings.seekr_key.as_deref()),
+        ("mdblistKey", data.settings.mdblist_key.as_deref()),
+        ("omdbKey", data.settings.omdb_key.as_deref()),
+    ] {
+        if let Some(key) = value {
+            if !key.is_empty() {
+                secrets.keys.insert(field.into(), key.into());
+            }
+        }
+    }
+    if !data.addons.is_empty() {
+        let mut seen: HashMap<&str, usize> = HashMap::with_capacity(data.addons.len());
+        for addon in &data.addons {
+            let n = seen.entry(addon.manifest.id.as_str()).or_default();
+            let idx = *n;
+            *n += 1;
+            let url = addon.manifest_url.as_str();
+            if !url.is_empty() && !BUNDLED_ADDONS.contains(&url) {
+                secrets.addons.insert(format!("{}#{idx}", addon.manifest.id), url.into());
+            }
+        }
+    }
+    secrets
+}
+
+pub fn save_store_change(
+    store: &Mutex<Store>,
+    saver: &Saver,
+    f: impl FnOnce(&mut Data),
+    immediate: bool,
+) -> Result<(), String> {
+    save_store_change_if(
+        store,
+        saver,
+        |d| {
+            f(d);
+            true
+        },
+        immediate,
+    )
+    .map(|_| ())
+}
+
+pub fn save_store_change_if(
+    store: &Mutex<Store>,
+    saver: &Saver,
+    f: impl FnOnce(&mut Data) -> bool,
+    immediate: bool,
+) -> Result<bool, String> {
+    let (changed, problem) = {
+        let mut s = store.locked();
+        let changed = f(&mut s.data);
+        (changed, s.problem().map(str::to_owned))
+    };
+    if !changed {
+        return Ok(false);
+    }
+    if let Some(problem) = problem {
+        return Err(format!("could not save: not saved: {problem}"));
+    }
+    if immediate {
+        saver.mark_now();
+    } else {
+        saver.mark();
+    }
+    match saver.error() {
+        Some(e) => Err(format!("could not save: {e}")),
+        None => Ok(true),
+    }
+}
+
+fn spawn_store_saver(
     store: Arc<Mutex<Store>>,
     vault: Arc<Mutex<Vault<ArcSecretStore>>>,
     vault_lock: Arc<Mutex<()>>,
+    vault_place: Arc<AtomicU8>,
 ) -> Saver {
     Saver::spawn(SAVE_DELAY, move || {
-        let (path, data) = {
+        let (path, mut data) = {
             let store = store.locked();
             (store.path().to_owned(), store.clone_data()?)
         };
-        let mut file = serde_json::to_value(&data).map_err(|e| e.to_string())?;
-        {
+        let secrets = extract_secrets(&data);
+        let plan = {
             let _guard = vault_lock.locked();
-            if let Err(e) = vault.locked().take(&mut file) {
-                tracing::warn!("keys and add-on links stay in polarity.json: {e}");
+            let mut v = vault.locked();
+            let res = v.sync_secrets(secrets);
+            vault_place.store(encode_place(v.place()), Ordering::Release);
+            match res {
+                Ok(plan) => plan,
+                Err(e) => {
+                    tracing::warn!("keys and add-on links stay in polarity.json: {e}");
+                    polar_library::vault::TakePlan { strip: false, flag: false }
+                }
+            }
+        };
+        data.secrets_in_keychain = plan.flag;
+        if plan.strip {
+            data.settings.tmdb_key = None;
+            data.settings.seekr_key = None;
+            data.settings.mdblist_key = None;
+            data.settings.omdb_key = None;
+            for addon in &mut data.addons {
+                if !BUNDLED_ADDONS.contains(&addon.manifest_url.as_str()) {
+                    addon.manifest_url.clear();
+                }
             }
         }
-        let bytes = serde_json::to_vec(&file).map_err(|e| e.to_string())?;
+        let bytes = serde_json::to_vec(&data).map_err(|e| e.to_string())?;
         write_atomic(&path, &bytes).map_err(|e| {
             tracing::warn!("{} wasn't saved: {e}", path.display());
             e.to_string()
@@ -826,7 +1240,7 @@ fn spawn_saver(
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use std::collections::HashMap;
     use std::sync::{Arc, Mutex};
 
@@ -835,7 +1249,7 @@ mod tests {
     use super::*;
 
     #[derive(Default)]
-    struct MemSecrets(Mutex<HashMap<String, Vec<u8>>>);
+    pub(crate) struct MemSecrets(Mutex<HashMap<String, Vec<u8>>>);
 
     impl SecretStore for MemSecrets {
         fn get(&self, name: &str) -> Result<Option<Vec<u8>>, StoreError> {
@@ -955,5 +1369,33 @@ mod tests {
         let freed = core.clear_cache();
         assert!(freed >= 4096);
         assert_eq!(core.cache_size_bytes(), 0);
+    }
+
+    #[test]
+    fn open_with_downloads_and_conditional_persist_share_one_core() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = PlatformPaths::under(dir.path().to_path_buf());
+        let secrets = Arc::new(MemSecrets::default());
+        let sink: Arc<dyn EventSink> = Arc::new(RecordingSink::default());
+        let dl = DownloadsManager::open_deferred(
+            &paths.data_dir.join("downloads-state"),
+            paths.downloads_dir.clone(),
+            None,
+            sink.clone(),
+            None,
+        );
+        let core = AppCore::open_with_downloads(paths.clone(), ArcSecretStore::new(secrets), sink, dl.clone()).unwrap();
+        assert!(Arc::ptr_eq(&core.downloads, &dl));
+        assert_eq!(core.secrets_place(), Place::File);
+        assert!(!core.persist_if(|_| false).unwrap());
+        assert!(!core.persist_now_if(|_| false).unwrap());
+        assert!(core
+            .persist_now_if(|d| {
+                d.settings.language = "fr-FR".into();
+                true
+            })
+            .unwrap());
+        core.flush().unwrap();
+        assert_eq!(core.settings().language, "fr-FR");
     }
 }

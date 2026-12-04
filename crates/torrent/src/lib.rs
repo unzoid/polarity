@@ -4,7 +4,15 @@
 //! player over a loopback link that supports seeking.
 
 mod engine;
+pub mod hls;
 pub mod magnet;
+pub mod relay;
 pub mod serve;
+mod storage;
 
 pub use engine::{Engine, Limits, OnStep, Opened, Options, Request, Step};
+pub use hls::{
+    ByteRange, HlsDescriptor, InitMap, MasterPlaylist, MediaPlaylist, MediaSegment, PlaylistType, VariantStream,
+    VideoRange,
+};
+pub use relay::{LanGrant, MediaRelay, RelaySource, UpstreamClient, UpstreamRequest, UpstreamResponse};

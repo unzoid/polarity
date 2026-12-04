@@ -1,52 +1,57 @@
 //! The IPC surface the UI talks to. Every command is async and never blocks
-//! the UI thread; network fan-out happens concurrently.
+//! the UI thread; shared orchestration lives in [`polar_app`].
 
 use std::sync::Arc;
 use std::time::Duration;
 
-use futures::future::join_all;
 use futures::stream::{FuturesUnordered, StreamExt};
-use polar_addon::{
-    prepare_asked, rank_prepared, Asked, Manifest, Meta, MetaPreview, RankedStream, Stream, WantedEpisode,
-};
+use polar_addon::{Asked, Manifest, Meta, MetaPreview, RankedStream, Stream, StreamAccumulator, WantedEpisode};
+use polar_app::anime as app_anime;
+use polar_app::core::{fetch_subtitles, filter_ratings, SearchResults, SubtitleOption};
 use polar_index::Indexer;
 use polar_library::AnimeLink;
 use serde::Serialize;
 use tauri::State;
 
 use crate::downloads::Downloads;
-use crate::locks::{Locked, ReadWrite};
+use crate::locks::Locked;
 use crate::store::{now, InstalledAddon, LibraryItem, Progress, Settings};
 use crate::AppState;
 
-/// How a command fails. It crosses IPC as `{ code, message }` (src/lib/errors.ts):
-/// `code` for the UI to act on, `message` for people.
+/// How a command fails. It crosses IPC as `{ code, message }` (src/lib/errors.ts).
 #[derive(Debug, thiserror::Error)]
 pub enum CmdError {
     #[error(transparent)]
     Index(#[from] polar_index::IndexError),
     #[error(transparent)]
     Addon(#[from] polar_addon::AddonError),
-    /// What was asked for isn't there (any more).
     #[error("{0}")]
     NotFound(String),
-    /// Not something Polarity does: an id it doesn't key by, a link it won't open.
     #[error("{0}")]
     Unsupported(String),
-    /// A web service (Seekr, IntroDB) failed or said no.
     #[error("{0}")]
     Upstream(String),
-    /// Writing to disk failed.
     #[error("{0}")]
     Save(String),
-    /// The link check found the source won't play; the reason says why.
     #[error("{0}")]
     Source(String),
-    /// The player (mpv) didn't start or answer.
     #[error("{0}")]
     Player(String),
     #[error("{0}")]
     Other(String),
+}
+
+impl From<polar_app::core::AppError> for CmdError {
+    fn from(e: polar_app::core::AppError) -> Self {
+        match e {
+            polar_app::core::AppError::NotFound => Self::NotFound(e.to_string()),
+            polar_app::core::AppError::Unsupported(m) => Self::Unsupported(m),
+            polar_app::core::AppError::Storage(m) => Self::Save(m),
+            polar_app::core::AppError::Source(m) => Self::Source(m),
+            polar_app::core::AppError::Network(m) => Self::Upstream(m),
+            polar_app::core::AppError::Invalid(m) => Self::Other(m),
+        }
+    }
 }
 
 impl CmdError {
@@ -79,7 +84,6 @@ impl Serialize for CmdError {
 
 pub type Result<T> = std::result::Result<T, CmdError>;
 
-/// Per-addon budget. A slow addon must never hold the whole list hostage.
 const ADDON_TIMEOUT: Duration = Duration::from_secs(8);
 
 // --- Discovery -----------------------------------------------------------
@@ -91,7 +95,6 @@ pub async fn catalog(
     id: String,
     skip: Option<u32>,
     genre: Option<String>,
-    // An age limit's bound for TMDB's film lists: the country and its highest certification allowed.
     cert_country: Option<String>,
     cert_max: Option<String>,
 ) -> Result<Vec<MetaPreview>> {
@@ -99,9 +102,6 @@ pub async fn catalog(
     Ok(state.indexer().catalog_within(&ty, &id, skip.unwrap_or(0), genre.as_deref(), bound).await?)
 }
 
-/// One page of an installed addon's catalog (#206), its extra arguments
-/// (`genre`, `skip`, `search`) as the manifest declares them. A catalog the
-/// manifest doesn't list, or an argument it doesn't take, is refused.
 #[tauri::command]
 pub async fn addon_catalog(
     state: State<'_, AppState>,
@@ -110,38 +110,30 @@ pub async fn addon_catalog(
     id: String,
     extra: Vec<(String, String)>,
 ) -> Result<Vec<MetaPreview>> {
-    let found = active(&state).into_iter().find(|a| a.manifest.id == addon);
-    let addon = found.ok_or_else(|| CmdError::NotFound("that add-on isn't installed".into()))?;
+    let addon = active(&state)
+        .into_iter()
+        .find(|a| a.manifest.id == addon)
+        .ok_or_else(|| CmdError::NotFound("that add-on isn't installed".into()))?;
     let declared = addon.manifest.catalogs.iter().find(|c| c.ty == ty && c.id == id);
     if !declared.is_some_and(|c| c.accepts(&extra)) || extra.iter().any(|(_, v)| v.len() > 200) {
         return Err(CmdError::Unsupported("the add-on doesn't offer that list".into()));
     }
     let args: Vec<(&str, &str)> = extra.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
-    let fetch = state.addons.catalog(&addon.manifest_url, &ty, &id, &args);
-    match tokio::time::timeout(ADDON_TIMEOUT, fetch).await {
+    match tokio::time::timeout(ADDON_TIMEOUT, state.addons.catalog(&addon.manifest_url, &ty, &id, &args)).await {
         Ok(page) => Ok(page?),
         Err(_) => Err(CmdError::Upstream(format!("{} took too long to answer", addon.manifest.name))),
     }
 }
 
-/// Titles like `id` ("Because you watched …").
 #[tauri::command]
 pub async fn recommend(state: State<'_, AppState>, ty: String, id: String) -> Result<Vec<MetaPreview>> {
     Ok(state.indexer().recommend(&ty, &id).await?)
 }
 
 #[derive(Serialize)]
-pub struct SearchResults {
-    movies: Vec<MetaPreview>,
-    series: Vec<MetaPreview>,
-    people: Vec<polar_index::PersonHit>,
-}
-
-#[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SmartSearchItem {
     pub preview: MetaPreview,
-    /// `"movie"`, `"series"`, or `"anime"`.
     pub media_type: String,
     pub score: f32,
     pub exact_title: bool,
@@ -151,22 +143,72 @@ pub struct SmartSearchItem {
 #[serde(rename_all = "camelCase")]
 pub struct SmartSearchResponse {
     pub hits: Vec<SmartSearchItem>,
-    /// `"exact"`, `"fuzzy"`, or `"semantic"`.
     pub mode: String,
     pub corrected_title: Option<String>,
     pub signals: Vec<polar_index::SmartSignal>,
     pub elapsed_ms: f32,
 }
 
-/// Instant (< 3 ms, zero network) local semantic + typo-tolerant search across movies, series, and anime.
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SmartSearchItemV2 {
+    pub preview: MetaPreview,
+    pub hit: polar_index::SmartHit,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SmartSearchResponseV2 {
+    pub query: String,
+    pub intent: polar_index::SmartIntent,
+    pub confidence: f32,
+    pub should_fetch_live_text: bool,
+    pub mode: String,
+    pub corrected_title: Option<String>,
+    pub signals: Vec<polar_index::SmartSignal>,
+    pub relaxations: Vec<polar_index::SmartRelaxation>,
+    pub disambiguation_query: Option<String>,
+    pub disambiguation_label: Option<String>,
+    pub hits: Vec<SmartSearchItemV2>,
+    pub neighbors: Vec<SmartSearchItemV2>,
+    pub elapsed_ms: f32,
+}
+
+/// Smart Search v2 (`SPEC_V2.md §4.2`): Rust-authoritative intent, removable signals, relaxations,
+/// match reasons, parental certification filtering, and preserved exact-title neighbors.
+#[tauri::command]
+pub async fn smart_search_v2(
+    state: State<'_, AppState>,
+    req: polar_index::SmartSearchRequest,
+) -> Result<SmartSearchResponseV2> {
+    let out = state.core().smart_search_v2(&req).await;
+    let wrap = |h: polar_index::SmartHit| SmartSearchItemV2 { preview: h.to_meta_preview(), hit: h };
+    Ok(SmartSearchResponseV2 {
+        query: out.query,
+        intent: out.intent,
+        confidence: out.confidence,
+        should_fetch_live_text: out.should_fetch_live_text,
+        mode: out.mode,
+        corrected_title: out.corrected_title,
+        signals: out.signals,
+        relaxations: out.relaxations,
+        disambiguation_query: out.disambiguation_query,
+        disambiguation_label: out.disambiguation_label,
+        hits: out.hits.into_iter().map(wrap).collect(),
+        neighbors: out.neighbors.into_iter().map(wrap).collect(),
+        elapsed_ms: out.elapsed_ms,
+    })
+}
+
+/// Legacy compatibility command delegating to Smart Search v2.
 #[tauri::command]
 pub async fn smart_search(
     state: State<'_, AppState>,
     query: String,
     limit: Option<usize>,
 ) -> Result<SmartSearchResponse> {
-    let top_k = limit.unwrap_or(36).clamp(1, 60);
-    let out = state.smart_search.search_detailed(&query, top_k).await;
+    let req = polar_index::SmartSearchRequest::simple(query, limit.unwrap_or(36).clamp(1, 60));
+    let out = state.smart_search.search_request(&req).await;
     let hits = out
         .hits
         .into_iter()
@@ -184,65 +226,114 @@ pub async fn smart_search(
     })
 }
 
-fn merge_smart_and_live(smart: Vec<MetaPreview>, live: Vec<MetaPreview>, smart_first: bool) -> Vec<MetaPreview> {
-    use std::collections::{HashMap, HashSet};
-    if smart.is_empty() {
-        return live;
-    }
-    let live_by_id: HashMap<String, MetaPreview> = live.iter().cloned().map(|m| (m.id.clone(), m)).collect();
-    let mut seen = HashSet::new();
-    let mut out = Vec::with_capacity(live.len() + smart.len());
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HydrateRequestItem {
+    pub id: String,
+    pub media_type: String,
+    #[serde(default)]
+    pub tmdb_id: Option<u64>,
+    #[serde(default)]
+    pub anilist_id: Option<u32>,
+}
 
-    if smart_first {
-        for s in smart {
-            if seen.insert(s.id.clone()) {
-                // Prefer live TMDB/Cinemeta artwork & ratings when the same IMDb id came back.
-                out.push(live_by_id.get(&s.id).cloned().unwrap_or(s));
-            }
-        }
-        for l in live {
-            if seen.insert(l.id.clone()) {
-                out.push(l);
-            }
-        }
-    } else {
-        let live_len = live.len();
-        for l in live {
-            if seen.insert(l.id.clone()) {
-                out.push(l);
-            }
-        }
-        if live_len < 6 {
-            for s in smart {
-                if seen.insert(s.id.clone()) {
-                    out.push(s);
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HydratedMeta {
+    pub id: String,
+    pub poster: Option<String>,
+    pub background: Option<String>,
+    pub logo: Option<String>,
+    pub imdb_rating: Option<String>,
+    pub certification: Option<String>,
+    pub runtime: Option<u16>,
+    pub description: Option<String>,
+}
+
+fn parse_runtime_mins(raw: Option<&str>) -> Option<u16> {
+    let s = raw?;
+    let digits: String = s.chars().skip_while(|c| !c.is_ascii_digit()).take_while(|c| c.is_ascii_digit()).collect();
+    digits.parse::<u16>().ok().filter(|&n| n > 0)
+}
+
+/// Lightweight in-place metadata/artwork hydration for up to 24 visible Phase A smart-search hits.
+/// Uses cached TMDB/Cinemeta `MetaMask::Display` projections in bounded parallel (zero reordering).
+#[tauri::command]
+pub async fn hydrate_smart_hits(
+    state: State<'_, AppState>,
+    items: Vec<HydrateRequestItem>,
+) -> Result<Vec<HydratedMeta>> {
+    use futures::stream::{self, StreamExt};
+
+    let ix = state.indexer();
+    let lists = &state.anime_lists;
+    let capped: Vec<HydrateRequestItem> = items.into_iter().take(24).collect();
+
+    let hydrated: Vec<HydratedMeta> = stream::iter(capped)
+        .map(|item| {
+            let ix = ix.clone();
+            async move {
+                let ty = if item.media_type == "movie" { "movie" } else { "series" };
+                let resolved_imdb = if item.id.starts_with("tt") {
+                    Some(item.id.clone())
+                } else if let Some(al_id) =
+                    item.anilist_id.or_else(|| item.id.strip_prefix("anilist:").and_then(|s| s.parse::<u32>().ok()))
+                {
+                    lists
+                        .find(&polar_anime::AnimeKey::Anilist(al_id))
+                        .await
+                        .and_then(|m| m.imdb_id.filter(|s| s.starts_with("tt")))
+                } else {
+                    None
+                };
+
+                if let Some(imdb) = resolved_imdb.as_deref() {
+                    if let Ok(meta) = ix.meta_with(ty, imdb, polar_index::MetaMask::Display).await {
+                        return Some(HydratedMeta {
+                            id: item.id,
+                            poster: meta.preview.poster,
+                            background: meta.preview.background,
+                            logo: meta.preview.logo.or_else(|| meta.preview.logos.into_iter().next()),
+                            imdb_rating: meta.preview.imdb_rating,
+                            certification: meta.preview.certification,
+                            runtime: parse_runtime_mins(meta.runtime.as_deref()),
+                            description: meta.preview.description,
+                        });
+                    }
                 }
+
+                if ix.has_tmdb() && (item.tmdb_id.is_some() || resolved_imdb.is_some()) {
+                    if let Some(art) = ix.anime_art(ty, item.tmdb_id, resolved_imdb.as_deref()).await {
+                        return Some(HydratedMeta {
+                            id: item.id,
+                            poster: art.poster,
+                            background: art.background,
+                            logo: art.logo.or_else(|| art.logos.into_iter().next()),
+                            imdb_rating: None,
+                            certification: art.certification,
+                            runtime: None,
+                            description: None,
+                        });
+                    }
+                }
+                None
             }
-        }
-    }
-    out
+        })
+        .buffer_unordered(8)
+        .filter_map(|x| async move { x })
+        .collect()
+        .await;
+
+    Ok(hydrated)
 }
 
 #[tauri::command]
 pub async fn search(state: State<'_, AppState>, query: String) -> Result<SearchResults> {
     let ix: Arc<Indexer> = state.indexer();
-    let (movies, series, people, smart_hits) = tokio::join!(
-        ix.search("movie", &query),
-        ix.search("series", &query),
-        ix.search_people(&query),
-        state.smart_search.search(&query, 36),
-    );
-    let mut smart_movies = Vec::new();
-    let mut smart_series = Vec::new();
-    for hit in smart_hits {
-        match hit.media_type.as_str() {
-            "movie" => smart_movies.push(hit.to_meta_preview()),
-            "series" => smart_series.push(hit.to_meta_preview()),
-            _ => {}
-        }
-    }
-    // Partial results beat a dead search: only fail when neither live nor local smart search answered.
-    let (live_movies, live_series) = match (movies, series) {
+    let (movies, series, people) =
+        tokio::join!(ix.search("movie", &query), ix.search("series", &query), ix.search_people(&query),);
+    // Partial results beat a dead search: only fail when both movie & series live searches fail.
+    let (movies, series) = match (movies, series) {
         (Ok(m), Ok(s)) => (m, s),
         (Ok(m), Err(e)) => {
             tracing::warn!("series search failed, returning movies only: {e}");
@@ -252,17 +343,8 @@ pub async fn search(state: State<'_, AppState>, query: String) -> Result<SearchR
             tracing::warn!("movie search failed, returning series only: {e}");
             (Vec::new(), s)
         }
-        (Err(e), Err(_)) => {
-            if smart_movies.is_empty() && smart_series.is_empty() {
-                return Err(e.into());
-            }
-            tracing::warn!("upstream search failed, serving local smart search hits: {e}");
-            (Vec::new(), Vec::new())
-        }
+        (Err(e), Err(_)) => return Err(e.into()),
     };
-    let smart_first = polar_index::should_lead_with_smart(&query, &live_movies, &live_series);
-    let movies = merge_smart_and_live(smart_movies, live_movies, smart_first);
-    let series = merge_smart_and_live(smart_series, live_series, smart_first);
     let people = people.unwrap_or_else(|e| {
         tracing::warn!("people search failed: {e}");
         Vec::new()
@@ -270,14 +352,11 @@ pub async fn search(state: State<'_, AppState>, query: String) -> Result<SearchR
     Ok(SearchResults { movies, series, people })
 }
 
-/// Films in a TMDB collection / franchise (`/collection/{id}`); empty without a TMDB key.
 #[tauri::command]
 pub async fn collection(state: State<'_, AppState>, id: u64) -> Result<Vec<MetaPreview>> {
     Ok(state.indexer().collection(id).await?)
 }
 
-/// Films only, narrowed to a release year where the catalog can: what an
-/// import matching titles by name and year asks (#87).
 #[tauri::command]
 pub async fn search_movies(state: State<'_, AppState>, query: String, year: Option<u16>) -> Result<Vec<MetaPreview>> {
     Ok(state.indexer().search_in("movie", &query, year).await?)
@@ -285,48 +364,14 @@ pub async fn search_movies(state: State<'_, AppState>, query: String, year: Opti
 
 #[tauri::command]
 pub async fn meta(state: State<'_, AppState>, ty: String, id: String) -> Result<Meta> {
+    let indexer = state.indexer();
     if id.starts_with("tt") {
-        return Ok(state.indexer().meta(&ty, &id).await?);
+        return Ok(indexer.meta(&ty, &id).await?);
     }
-    if let Some(mal_str) = id.strip_prefix("mal:") {
-        if let Ok(mal_id) = mal_str.parse::<u32>() {
-            if let Some(m) = state.anime_lists.find(&polar_anime::AnimeKey::Mal(mal_id)).await {
-                if let Some(imdb) = m.imdb_id.filter(|s| s.starts_with("tt")) {
-                    if let Ok(meta) = state.indexer().meta(&ty, &imdb).await {
-                        return Ok(meta);
-                    }
-                }
-            }
-            return mal_fallback_meta(&state, mal_id, None).await;
-        }
+    if let Some(res) = app_anime::resolve_anime_meta(&indexer, &state.anime_lists, &state.anime_catalog, &ty, &id).await
+    {
+        return Ok(res?);
     }
-    if let Some(al_str) = id.strip_prefix("anilist:") {
-        if let Ok(al_id) = al_str.parse::<u32>() {
-            if let Some(m) = state.anime_lists.find(&polar_anime::AnimeKey::Anilist(al_id)).await {
-                if let Some(imdb) = m.imdb_id.filter(|s| s.starts_with("tt")) {
-                    if let Ok(meta) = state.indexer().meta(&ty, &imdb).await {
-                        return Ok(meta);
-                    }
-                }
-            }
-            return anilist_fallback_meta(&state, al_id).await;
-        }
-    }
-    if let Some(kitsu_str) = id.strip_prefix("kitsu:") {
-        if let Ok(kitsu_id) = kitsu_str.parse::<u32>() {
-            if let Some(m) = state.anime_lists.find(&polar_anime::AnimeKey::Kitsu(kitsu_id)).await {
-                if let Some(imdb) = m.imdb_id.filter(|s| s.starts_with("tt")) {
-                    if let Ok(meta) = state.indexer().meta(&ty, &imdb).await {
-                        return Ok(meta);
-                    }
-                }
-                if let Some(mal_id) = m.mal_id {
-                    return mal_fallback_meta(&state, mal_id, Some(kitsu_id)).await;
-                }
-            }
-        }
-    }
-    // Non-IMDb ids belong to whichever installed addon claims them.
     let addon = active(&state)
         .into_iter()
         .find(|a| a.manifest.serves("meta", &ty, &id))
@@ -334,84 +379,6 @@ pub async fn meta(state: State<'_, AppState>, ty: String, id: String) -> Result<
     Ok(state.addons.meta(&addon.manifest_url, &ty, &id).await?)
 }
 
-async fn mal_fallback_meta(state: &AppState, mal_id: u32, kitsu: Option<u32>) -> Result<Meta> {
-    let (item, eps) = state.anime_catalog.mal_entry(mal_id, &state.anime_lists).await.map_err(CmdError::Upstream)?;
-    Ok(anime_item_to_fallback_meta(item, eps, kitsu, format!("mal:{mal_id}")))
-}
-
-async fn anilist_fallback_meta(state: &AppState, anilist_id: u32) -> Result<Meta> {
-    let (item, eps) =
-        state.anime_catalog.anilist_entry(anilist_id, &state.anime_lists).await.map_err(CmdError::Upstream)?;
-    Ok(anime_item_to_fallback_meta(item, eps, None, format!("anilist:{anilist_id}")))
-}
-
-fn anime_item_to_fallback_meta(
-    item: polar_anime::AnimeItem,
-    eps: Vec<polar_anime::JikanEpisode>,
-    kitsu: Option<u32>,
-    fallback_prefix: String,
-) -> Meta {
-    let kitsu = kitsu.or(item.kitsu_id);
-    let prefix = kitsu.map(|k| format!("kitsu:{k}")).unwrap_or(fallback_prefix);
-    let videos: Vec<polar_addon::Video> = if item.ty == "movie" {
-        Vec::new()
-    } else if !eps.is_empty() {
-        eps.into_iter()
-            .map(|e| polar_addon::Video {
-                id: format!("{prefix}:{}", e.number),
-                title: e.title,
-                season: 1,
-                episode: e.number,
-                released: e.aired,
-                thumbnail: item.background.clone().or_else(|| item.poster.clone()),
-                overview: None,
-                rating: None,
-            })
-            .collect()
-    } else {
-        (1..=item.episodes.unwrap_or(0))
-            .map(|n| polar_addon::Video {
-                id: format!("{prefix}:{n}"),
-                title: format!("Episode {n}"),
-                season: 1,
-                episode: n,
-                released: None,
-                thumbnail: item.background.clone().or_else(|| item.poster.clone()),
-                overview: None,
-                rating: None,
-            })
-            .collect()
-    };
-    Meta {
-        preview: MetaPreview {
-            id: item.id,
-            ty: item.ty,
-            name: item.name,
-            poster: item.poster,
-            background: item.background,
-            logo: item.logo,
-            logos: item.logos,
-            description: item.description,
-            release_info: item.year.map(|y| y.to_string()),
-            imdb_rating: item.score.map(|s| format!("{s:.1}")),
-            genres: item.genres,
-            certification: item.certification,
-        },
-        runtime: item.duration.map(|d| format!("{d} min")),
-        cast: Vec::new(),
-        director: Vec::new(),
-        trailer_yt_id: None,
-        trailer_source: None,
-        videos,
-        people: Vec::new(),
-        details: polar_addon::MetaDetails::default(),
-        crew: Vec::new(),
-        extras: Vec::new(),
-    }
-}
-
-/// Lightweight metadata projection for background library hydration (`fillUntitled`): skips
-/// Cinemeta episode renumbering and per-season TMDB fan-out (`MetaMask::Display`).
 #[tauri::command]
 pub async fn meta_display(state: State<'_, AppState>, ty: String, id: String) -> Result<Meta> {
     if id.starts_with("tt") {
@@ -420,25 +387,21 @@ pub async fn meta_display(state: State<'_, AppState>, ty: String, id: String) ->
     meta(state, ty, id).await
 }
 
-/// The IMDb id of a TMDB title (a TMDB page opened in Polarity, #208); `None` without a TMDB key.
 #[tauri::command]
 pub async fn imdb_for_tmdb(state: State<'_, AppState>, ty: String, id: u64) -> Result<Option<String>> {
     Ok(state.indexer().imdb_for_tmdb(&ty, id).await?)
 }
 
-/// The orders a show can be watched in besides as aired (TMDB's episode groups); empty without a TMDB key.
 #[tauri::command]
 pub async fn episode_orders(state: State<'_, AppState>, id: String) -> Result<Vec<polar_index::EpisodeOrderInfo>> {
     Ok(state.indexer().episode_orders(&id).await?)
 }
 
-/// One of those orders, its episodes as ids of the show's episode list.
 #[tauri::command]
 pub async fn episode_order(state: State<'_, AppState>, id: String, order: String) -> Result<polar_index::EpisodeOrder> {
     Ok(state.indexer().episode_order(&id, &order).await?)
 }
 
-/// A person's page by TMDB id: who they are and their titles; not found without a TMDB key.
 #[tauri::command]
 pub async fn person(state: State<'_, AppState>, id: u64) -> Result<polar_index::PersonPage> {
     Ok(state.indexer().person(id).await?)
@@ -449,7 +412,7 @@ pub async fn person(state: State<'_, AppState>, id: u64) -> Result<polar_index::
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct StreamsResult {
-    streams: Vec<RankedStream>,
+    streams: Vec<Arc<RankedStream>>,
     /// Addons that failed or timed out, so the UI can say so instead of
     /// silently showing fewer results.
     failed: Vec<String>,
@@ -472,139 +435,171 @@ pub async fn streams(
     state: State<'_, AppState>,
     ty: String,
     video_id: String,
-    // Other ids for the same episode (an anime's Kitsu id): asked of every addon that serves them, results merged.
     alt_ids: Option<Vec<String>>,
-    // The episode's absolute number(s), when the app knows them (an anime's): a file numbered that way is this episode.
     absolute: Option<Vec<u32>>,
-    // A later anime season's own titles: a file named by one without a season number is that season's.
     season_names: Option<Vec<String>>,
     partial: tauri::ipc::Channel<StreamsResult>,
 ) -> Result<StreamsResult> {
     let mut ids = vec![video_id];
     ids.extend(alt_ids.unwrap_or_default());
-    // What every file is checked against: another episode's file is listed last and never picked by itself.
     let names = season_names.unwrap_or_default();
     let wanted = WantedEpisode::from_ids(ids.iter().map(String::as_str), &absolute.unwrap_or_default())
         .map(|w| w.with_names(names.iter().map(String::as_str)));
 
-    // One request per (addon, id) the addon claims to serve.
-    let jobs: Vec<(InstalledAddon, String)> = active(&state)
-        .into_iter()
-        .flat_map(|a| {
-            ids.iter()
-                .filter(|id| a.manifest.serves("stream", &ty, id))
-                .map(|id| (a.clone(), id.clone()))
-                .collect::<Vec<_>>()
-        })
-        .collect();
+    // Lightweight job descriptors extracted under a single lock (no full `Manifest` clones).
+    let (jobs, filter) = {
+        let store = state.store.locked();
+        let jobs: Vec<StreamJob> = store
+            .data
+            .addons
+            .iter()
+            .filter(|a| !a.disabled)
+            .flat_map(|a| {
+                ids.iter()
+                    .filter(|id| a.manifest.serves("stream", &ty, id))
+                    .map(|id| StreamJob {
+                        manifest_url: a.manifest_url.clone(),
+                        addon_name: a.manifest.name.clone(),
+                        req_id: id.clone(),
+                    })
+                    .collect::<Vec<_>>()
+            })
+            .collect();
+        let filter = store.data.settings.stream_filter(&ty);
+        (jobs, filter)
+    };
 
+    let asked = unique_addon_names(&jobs);
     let client = &state.addons;
     let kind = ty.as_str();
-    let filter = state.store.locked().data.settings.stream_filter(&ty);
     let mut pending: FuturesUnordered<_> = jobs
         .iter()
         .enumerate()
-        .map(|(at, (a, id))| async move {
-            let fetch = client.streams(&a.manifest_url, kind, id);
+        .map(|(at, job)| async move {
+            let fetch = client.streams(&job.manifest_url, kind, &job.req_id);
             (at, tokio::time::timeout(ADDON_TIMEOUT, fetch).await.ok().and_then(|r| r.ok()))
         })
         .collect();
     // Each job's answer in the add-ons' order, whatever order they come in: ties in the ranking keep that order.
-    // Quality and episode regexes run once when a slot arrives instead of re-parsing earlier add-ons on each update.
-    let mut slots: Vec<Option<PreparedAnswer>> = vec![None; jobs.len()];
+    // `StreamAccumulator` parses each slot once and produces `Arc`-shared partial snapshots with zero deep clones.
+    let mut statuses: Vec<SlotState> = vec![SlotState::Pending; jobs.len()];
+    let mut acc = StreamAccumulator::new(jobs.len(), filter, wanted);
+    let mut ranked_cache: (Vec<Arc<RankedStream>>, usize) = (Vec::new(), 0);
     while let Some((at, answer)) = pending.next().await {
-        let (addon, req_id) = &jobs[at];
-        slots[at] = Some(answer.map(|streams| {
-            prepare_asked(
-                streams.into_iter().map(|stream| Asked {
-                    addon: addon.manifest.name.clone(),
-                    request: Some(req_id.clone()),
-                    stream,
-                }),
-                wanted.as_ref(),
-            )
-        }));
-        if !pending.is_empty() {
-            // The page may have moved on: nothing to do about a list nobody listens to.
-            let _ = partial.send(summarize(&jobs, &slots, &filter, &ids));
-        }
-    }
-    Ok(summarize(&jobs, &slots, &filter, &ids))
-}
-
-/// One request's pre-parsed answer: the add-on's parsed sources, or none when it failed or ran out of time.
-type PreparedAnswer = Option<Vec<RankedStream>>;
-
-/// The sources the add-ons answered with so far, ranked, and who failed, answered or is still out. `slots` are
-/// `jobs`' answers, `None` while one is out.
-fn summarize(
-    jobs: &[(InstalledAddon, String)],
-    slots: &[Option<PreparedAnswer>],
-    filter: &polar_addon::StreamFilter,
-    ids: &[String],
-) -> StreamsResult {
-    use std::collections::HashSet;
-    // Add-ons go by their manifest URL here: two may share a name (L22).
-    let mut all = Vec::new();
-    let mut answered = HashSet::new();
-    let mut out = HashSet::new();
-    for ((a, _), slot) in jobs.iter().zip(slots) {
-        match slot {
-            Some(Some(streams)) => {
-                answered.insert(&a.manifest_url);
-                all.extend(streams.iter().cloned());
+        let job = &jobs[at];
+        let got_streams = match answer {
+            Some(streams) => {
+                statuses[at] = SlotState::Answered;
+                let non_empty = !streams.is_empty();
+                if non_empty {
+                    acc.set_slot_asked(
+                        at,
+                        streams.into_iter().map(|stream| Asked {
+                            addon: job.addon_name.clone(),
+                            request: Some(job.req_id.clone()),
+                            stream,
+                        }),
+                    );
+                }
+                non_empty
             }
             None => {
-                out.insert(&a.manifest_url);
+                statuses[at] = SlotState::Failed;
+                false
             }
-            Some(None) => {}
+        };
+        if got_streams {
+            ranked_cache = acc.snapshot_arcs();
+        }
+        if !pending.is_empty() {
+            let (failed, waiting) = status_lists(&jobs, &statuses);
+            // The page may have moved on: nothing to do about a list nobody listens to.
+            let _ = partial.send(StreamsResult {
+                streams: ranked_cache.0.clone(),
+                failed,
+                hidden: ranked_cache.1,
+                asked: asked.clone(),
+                ids: ids.clone(),
+                waiting,
+            });
         }
     }
-    // An addon that answered for one of the ids isn't "failed" because it timed out on another, one still
-    // out for an id isn't failed yet, and each is named once.
-    let named = |keep: &dyn Fn(&String, &Option<PreparedAnswer>) -> bool| {
-        let mut seen = HashSet::new();
-        jobs.iter()
-            .zip(slots)
-            .filter(|((a, _), slot)| keep(&a.manifest_url, slot) && seen.insert(&a.manifest_url))
-            .map(|((a, _), _)| a.manifest.name.clone())
-            .collect::<Vec<_>>()
-    };
-    let failed = named(&|url, slot| matches!(slot, Some(None)) && !answered.contains(url) && !out.contains(url));
-    let waiting = named(&|url, slot| slot.is_none() && !answered.contains(url));
-    let asked = named(&|_, _| true);
-    let (streams, hidden) = rank_prepared(all, filter);
-    StreamsResult { streams, failed, hidden, asked, ids: ids.to_vec(), waiting }
+    let (failed, waiting) = status_lists(&jobs, &statuses);
+    Ok(StreamsResult { streams: ranked_cache.0, failed, hidden: ranked_cache.1, asked, ids, waiting })
+}
+
+struct StreamJob {
+    manifest_url: String,
+    addon_name: String,
+    req_id: String,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum SlotState {
+    Pending,
+    Answered,
+    Failed,
+}
+
+fn unique_addon_names(jobs: &[StreamJob]) -> Vec<String> {
+    use std::collections::HashSet;
+    let mut seen = HashSet::with_capacity(jobs.len());
+    jobs.iter().filter(|j| seen.insert(j.manifest_url.as_str())).map(|j| j.addon_name.clone()).collect()
+}
+
+/// Who failed and who is still out, in one pass over `jobs` and `statuses`.
+fn status_lists(jobs: &[StreamJob], statuses: &[SlotState]) -> (Vec<String>, Vec<String>) {
+    use std::collections::HashSet;
+    // Add-ons go by their manifest URL here: two may share a name (L22).
+    let mut answered = HashSet::new();
+    let mut out = HashSet::new();
+    for (j, &st) in jobs.iter().zip(statuses) {
+        match st {
+            SlotState::Answered => {
+                answered.insert(j.manifest_url.as_str());
+            }
+            SlotState::Pending => {
+                out.insert(j.manifest_url.as_str());
+            }
+            SlotState::Failed => {}
+        }
+    }
+    let mut seen_failed = HashSet::new();
+    let mut seen_waiting = HashSet::new();
+    let mut failed = Vec::new();
+    let mut waiting = Vec::new();
+    for (j, &st) in jobs.iter().zip(statuses) {
+        let url = j.manifest_url.as_str();
+        if st == SlotState::Failed && !answered.contains(url) && !out.contains(url) && seen_failed.insert(url) {
+            failed.push(j.addon_name.clone());
+        }
+        if st == SlotState::Pending && !answered.contains(url) && seen_waiting.insert(url) {
+            waiting.push(j.addon_name.clone());
+        }
+    }
+    (failed, waiting)
 }
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase", tag = "kind")]
 pub enum Playable {
-    /// Plays in the built-in player.
-    Url {
-        url: String,
-    },
-    /// A torrent from the user's add-on: the player opens it with `torrent_open`.
+    Url { url: String },
     Torrent {},
-    /// Needs a browser (e.g. YouTube trailers, "watch on" links).
-    External {
-        url: String,
-    },
-    Unsupported {
-        reason: String,
-    },
+    External { url: String },
+    Unsupported { reason: String },
 }
 
 /// Turn a stream into something playable: a link, a torrent, or a YouTube video opened outside.
-#[tauri::command(async)]
-pub fn resolve_stream(stream: Stream) -> Result<Playable> {
+#[tauri::command]
+pub async fn resolve_stream(stream: Stream) -> Result<Playable> {
+    if stream.url.as_deref().is_some_and(crate::downloads::is_local) {
+        return tokio::task::spawn_blocking(move || resolve(stream)).await.map_err(|e| CmdError::Other(e.to_string()));
+    }
     Ok(resolve(stream))
 }
 
-/// Shared by playback and downloads.
 pub fn resolve(stream: Stream) -> Playable {
     if let Some(url) = stream.url {
-        // A download played back: a path on this machine, which may have been deleted since.
         if crate::downloads::is_local(&url) && !std::path::Path::new(&url).exists() {
             return Playable::Unsupported { reason: "This download is no longer on this device.".into() };
         }
@@ -614,7 +609,6 @@ pub fn resolve(stream: Stream) -> Playable {
         return Playable::Torrent {};
     }
     if let Some(yt) = stream.yt_id {
-        // An add-on's id goes into a link the system opens: only a real video id gets through (L13).
         if !is_youtube_id(&yt) {
             return Playable::Unsupported { reason: "This stream's YouTube id isn't valid.".into() };
         }
@@ -628,10 +622,6 @@ pub fn resolve(stream: Stream) -> Playable {
 
 // --- Addons --------------------------------------------------------------
 
-fn installed(state: &State<'_, AppState>) -> Vec<InstalledAddon> {
-    state.store.locked().data.addons.clone()
-}
-
 /// The add-ons that are on, in the user's order: the ones asked for sources, subtitles, titles and lists.
 fn active(state: &State<'_, AppState>) -> Vec<InstalledAddon> {
     state.store.locked().data.addons.iter().filter(|a| !a.disabled).cloned().collect()
@@ -639,18 +629,14 @@ fn active(state: &State<'_, AppState>) -> Vec<InstalledAddon> {
 
 #[tauri::command(async)]
 pub fn addons_list(state: State<'_, AppState>) -> Vec<InstalledAddon> {
-    installed(&state)
+    state.core().addons()
 }
 
-/// The manifest URLs of the add-ons the app installs itself: a profile new to this device keeps
-/// them when it starts without anyone else's add-ons (#80).
 #[tauri::command]
 pub fn addons_bundled() -> Vec<String> {
     crate::BUNDLED_ADDONS.iter().map(|u| u.to_string()).collect()
 }
 
-/// An add-on's manifest, read but not installed: what an install link from outside asks the user
-/// to confirm (#163). Only `https://` addresses, the only kind those links stand for.
 #[tauri::command]
 pub async fn addon_preview(state: State<'_, AppState>, url: String) -> Result<Manifest> {
     if !url.starts_with("https://") || !(url.ends_with("/manifest.json") || url.contains("/manifest.json?")) {
@@ -667,32 +653,31 @@ pub async fn addon_install(state: State<'_, AppState>, url: String) -> Result<In
     let mut manifest = state.addons.manifest(&manifest_url).await?;
     manifest.behavior_hints.get_or_insert_with(Default::default);
     let mut addon = InstalledAddon { manifest_url, manifest, disabled: false };
-    state.persist_now(|d| {
-        // Reinstalling (or reconfiguring) keeps the addon's place in the order, and whether it's on.
-        match d.addons.iter_mut().find(|a| a.manifest.id == addon.manifest.id) {
-            Some(slot) => {
-                addon.disabled = slot.disabled;
-                *slot = addon.clone();
-            }
-            None => d.addons.push(addon.clone()),
+    state.persist_now(|d| match d.addons.iter_mut().find(|a| a.manifest.id == addon.manifest.id) {
+        Some(slot) => {
+            addon.disabled = slot.disabled;
+            *slot = addon.clone();
         }
+        None => d.addons.push(addon.clone()),
     })?;
     Ok(addon)
 }
 
-/// Switch an installed add-on off (kept, asked for nothing) or back on.
 #[tauri::command(async)]
 pub fn addon_set_enabled(state: State<'_, AppState>, id: String, enabled: bool) -> Result<()> {
-    state.persist_now(|d| {
+    state.persist_now_if(|d| {
         if let Some(a) = d.addons.iter_mut().find(|a| a.manifest.id == id) {
-            a.disabled = !enabled;
+            let next = !enabled;
+            if a.disabled != next {
+                a.disabled = next;
+                return true;
+            }
         }
-    })
+        false
+    })?;
+    Ok(())
 }
 
-/// Put the installed add-ons in the order of `ids` (a drag on Settings → Add-ons): the order titles,
-/// subtitles and lists are asked in, and ties between sources are broken by. Add-ons `ids` leaves out
-/// keep their order after the listed ones; ids of add-ons not installed are ignored.
 #[tauri::command(async)]
 pub fn addon_reorder(state: State<'_, AppState>, ids: Vec<String>) -> Result<()> {
     state.persist_now(|d| {
@@ -702,51 +687,43 @@ pub fn addon_reorder(state: State<'_, AppState>, ids: Vec<String>) -> Result<()>
 
 #[tauri::command(async)]
 pub fn addon_remove(state: State<'_, AppState>, id: String) -> Result<()> {
-    state.persist_now(|d| d.addons.retain(|a| a.manifest.id != id))
+    state.persist_now_if(|d| {
+        let before = d.addons.len();
+        d.addons.retain(|a| a.manifest.id != id);
+        d.addons.len() != before
+    })?;
+    Ok(())
 }
 
 // --- Library & progress --------------------------------------------------
 
-// Everything here acts on the active space (the signed-out "local" space or
-// the selected profile), see `store::Space`.
-
 #[tauri::command(async)]
 pub fn library_list(state: State<'_, AppState>) -> Vec<LibraryItem> {
-    let store = state.store.locked();
-    store.data.space().map(|s| s.library_list()).unwrap_or_default()
+    state.core().library()
 }
 
-/// Returns whether the item is in the library afterwards.
 #[tauri::command(async)]
 pub fn library_toggle(state: State<'_, AppState>, item: MetaPreview) -> Result<bool> {
     let item =
         LibraryItem { id: item.id, ty: item.ty, name: item.name, poster: item.poster, added_at: 0, updated_at: 0 };
-    let mut added = false;
-    state.persist_now(|d| added = d.space_mut().library_toggle(item, now()))?;
-    Ok(added)
+    Ok(state.core().toggle_library(item)?)
 }
 
-/// All progress entries for one title (every episode of a series), under
-/// any of its ids.
 #[tauri::command(async)]
 pub fn progress_for(state: State<'_, AppState>, meta_id: String) -> Vec<Progress> {
-    let store = state.store.locked();
-    store.data.space().map(|s| s.progress_for(&meta_id)).unwrap_or_default()
+    state.core().progress_for(&meta_id)
 }
 
 #[tauri::command(async)]
 pub fn progress_save(state: State<'_, AppState>, progress: Progress) -> Result<()> {
-    state.persist(|d| d.space_mut().progress_save(vec![progress], now()))
+    Ok(state.core().progress_save(progress)?)
 }
 
-/// Several entries in one save (marking a whole show watched). They count as
-/// touched in the order given, so the last one is the title's latest.
 #[tauri::command(async)]
 pub fn progress_save_many(state: State<'_, AppState>, progress: Vec<Progress>) -> Result<()> {
     state.persist(|d| d.space_mut().progress_save(progress, now()))
 }
 
-/// What was added by [`library_import`].
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Imported {
@@ -754,9 +731,6 @@ pub struct Imported {
     pub progress: usize,
 }
 
-/// Library items and progress exported by another app, with their own times
-/// (`Space::import_exported`): nothing newer here is overwritten, and importing the same
-/// file again adds nothing.
 #[tauri::command(async)]
 pub fn library_import(
     state: State<'_, AppState>,
@@ -768,30 +742,16 @@ pub fn library_import(
     Ok(Imported { library: added.0, progress: added.1 })
 }
 
-/// Latest unfinished video per title, newest first.
 #[tauri::command(async)]
 pub fn continue_watching(state: State<'_, AppState>) -> Vec<Progress> {
-    let store = state.store.locked();
-    let watched = store.data.settings.watched_fraction();
-    store.data.space().map(|s| s.continue_watching(watched)).unwrap_or_default()
+    state.core().continue_watching()
 }
 
-/// Everything you've watched: the latest video per title — finished or well
-/// under way — newest first. The Library's "Watched" shelf.
 #[tauri::command(async)]
 pub fn watch_history(state: State<'_, AppState>) -> Vec<Progress> {
-    let store = state.store.locked();
-    let watched = store.data.settings.watched_fraction();
-    store.data.space().map(|s| s.watch_history(watched)).unwrap_or_default()
+    state.core().watch_history()
 }
 
-/// Records which id an anime is played from, and moves library items and
-/// progress kept under its other ids onto that one (docs/anime-identity.md).
-/// `updatedAt` is set here. Returns whether anything changed: the anime
-/// pages call this on every visit, and a link that says what the stored one
-/// already does keeps the stored one's time (so sync has nothing to send).
-/// A link the anime id lists already give, for a show with nothing kept
-/// under its ids yet, isn't stored at all (#102, `Space::needs_link`).
 #[tauri::command]
 pub async fn link_anime(state: State<'_, AppState>, mut link: AnimeLink) -> Result<bool> {
     if !link.is_valid() {
@@ -804,7 +764,6 @@ pub async fn link_anime(state: State<'_, AppState>, mut link: AnimeLink) -> Resu
     if already_same {
         return Ok(false);
     }
-    // What the anime id lists say (none when they can't be read: then the link is kept).
     let listed = state.anime_lists.find(&polar_anime::AnimeKey::Anilist(link.anilist)).await.and_then(|m| m.imdb_id);
     let skip = {
         let store = state.store.locked();
@@ -817,36 +776,30 @@ pub async fn link_anime(state: State<'_, AppState>, mut link: AnimeLink) -> Resu
         return Ok(false);
     }
     link.updated_at = now();
-    let mut changed = false;
-    state.persist(|d| changed = d.space_mut().link_anime(link))?;
-    Ok(changed)
+    state.persist_if(|d| d.space_mut().link_anime(link))
 }
 
-/// Takes back the link stored for an anime (#335, "Use Polarity's match"): it plays from what the
-/// id lists or the title search find again, and what the link moved goes back. The removal syncs.
-/// Returns whether there was a link to take back.
 #[tauri::command]
 pub async fn unlink_anime(state: State<'_, AppState>, anilist: u32) -> Result<bool> {
-    let mut changed = false;
-    state.persist(|d| changed = d.space_mut().unlink_anime(anilist, now()))?;
-    Ok(changed)
+    state.persist_if(|d| d.space_mut().unlink_anime(anilist, now()))
 }
 
-/// The anime links of the active space; removed ones say nothing, so they're left out.
 #[tauri::command(async)]
 pub fn anime_links(state: State<'_, AppState>) -> Vec<AnimeLink> {
-    let store = state.store.locked();
-    store.data.space().map(|s| s.links.values().filter(|l| !l.removed).cloned().collect()).unwrap_or_default()
+    state
+        .store
+        .locked()
+        .data
+        .space()
+        .map(|s| s.links.values().filter(|l| !l.removed).cloned().collect())
+        .unwrap_or_default()
 }
 
 // --- Settings ------------------------------------------------------------
 
-/// Why a data file couldn't be read at start-up, if one couldn't: changes
-/// then last only until the app quits, and the app says so (critique C1).
 #[tauri::command(async)]
 pub fn store_problem(state: State<'_, AppState>, downloads: State<'_, Arc<Downloads>>) -> Option<String> {
-    let store = state.store.locked().problem().map(str::to_owned);
-    store.or_else(|| downloads.problem().map(str::to_owned))
+    state.core().storage_problem().or_else(|| downloads.problem().map(str::to_owned))
 }
 
 #[derive(Serialize)]
@@ -859,64 +812,39 @@ pub struct SettingsView {
 
 #[tauri::command(async)]
 pub fn settings_get(state: State<'_, AppState>) -> SettingsView {
-    let settings = state.store.locked().data.settings.clone();
-    SettingsView { settings, metadata_source: state.indexer().source() }
+    SettingsView { settings: state.core().settings(), metadata_source: state.indexer().source() }
 }
 
 #[tauri::command(async)]
 pub fn settings_set(state: State<'_, AppState>, mut settings: Settings) -> Result<SettingsView> {
     settings.bound_custom_themes();
-    let rebuild = {
-        let store = state.store.locked();
-        store.data.settings.tmdb_key != settings.tmdb_key
-            || store.data.settings.tmdb_enabled != settings.tmdb_enabled
-            || store.data.settings.language != settings.language
-            || store.data.settings.tmdb_modules != settings.tmdb_modules
-    };
-    if rebuild {
-        *state.indexer.writing() = Arc::new(Indexer::new(crate::index_config(&settings)));
-    }
-    let next = settings.clone();
-    state.persist_now(|d| d.settings = next)?;
+    state.core().update_settings(settings.clone())?;
     Ok(SettingsView { settings, metadata_source: state.indexer().source() })
 }
 
-/// What every setting is until someone changes it: settings sync sends only
-/// the ones that differ (docs/supabase-storage.md §3.3).
 #[tauri::command]
 pub fn settings_defaults() -> Settings {
     Settings::default()
 }
 
-/// Everything back to the defaults, except what took effort to set up: API
-/// keys and the metadata language.
 #[tauri::command(async)]
 pub fn settings_reset(state: State<'_, AppState>) -> Result<SettingsView> {
-    let current = state.store.locked().data.settings.clone();
-    let fresh = Settings {
-        tmdb_key: current.tmdb_key,
-        seekr_key: current.seekr_key,
-        mdblist_key: current.mdblist_key,
-        omdb_key: current.omdb_key,
-        language: current.language,
-        ..Settings::default()
-    };
-    settings_set(state, fresh)
+    let current = state.core().settings();
+    settings_set(
+        state,
+        Settings {
+            tmdb_key: current.tmdb_key,
+            seekr_key: current.seekr_key,
+            mdblist_key: current.mdblist_key,
+            omdb_key: current.omdb_key,
+            language: current.language,
+            ..Settings::default()
+        },
+    )
 }
 
-// --- Subtitles -----------------------------------------------------------
+// --- Subtitles & Pictures ------------------------------------------------
 
-#[derive(Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct SubtitleOption {
-    id: String,
-    url: String,
-    lang: String,
-    addon: String,
-}
-
-/// External subtitles from every installed addon that serves them. `video_size` and `filename`
-/// are the playing stream's hints, when it has them: add-ons match subtitles to the file by them.
 #[tauri::command]
 pub async fn subtitles(
     state: State<'_, AppState>,
@@ -925,48 +853,24 @@ pub async fn subtitles(
     video_size: Option<u64>,
     filename: Option<String>,
 ) -> Result<Vec<SubtitleOption>> {
-    let addons: Vec<InstalledAddon> =
-        active(&state).into_iter().filter(|a| a.manifest.serves("subtitles", &ty, &video_id)).collect();
-    let client = &state.addons;
     let file = polar_addon::VideoFile {
         size: video_size.filter(|n| *n > 0),
         name: filename.map(|n| n.trim().to_owned()).filter(|n| !n.is_empty()),
     };
-    let file = &file;
-    let results = join_all(addons.iter().map(|a| async {
-        let res = tokio::time::timeout(ADDON_TIMEOUT, client.subtitles(&a.manifest_url, &ty, &video_id, file)).await;
-        (a.manifest.name.clone(), res)
-    }))
-    .await;
-    let options: Vec<SubtitleOption> = results
-        .into_iter()
-        .filter_map(|(addon, res)| Some((addon, res.ok()?.ok()?)))
-        .flat_map(|(addon, subs)| {
-            subs.into_iter().map(move |s| SubtitleOption { id: s.id, url: s.url, lang: s.lang, addon: addon.clone() })
-        })
-        .collect();
-    state.subtitle_urls.offer(options.iter().map(|o| o.url.as_str()));
-    Ok(options)
+    Ok(fetch_subtitles(&state.addons, &active(&state), &state.subtitle_urls, &ty, &video_id, &file, false).await)
 }
 
-/// Download a subtitle file and return it as WebVTT. Done in Rust so CORS and
-/// SRT/encoding quirks never reach the UI; for that same reason only a URL
-/// `subtitles` listed, so the page can't read the LAN or this machine (M13).
 #[tauri::command]
 pub async fn subtitle_vtt(state: State<'_, AppState>, url: String) -> Result<String> {
     if !state.subtitle_urls.was_offered(&url) {
         return Err(CmdError::Unsupported("not a subtitle an addon offered".into()));
     }
-    let bytes = state.addons.fetch_bytes(&url).await?;
-    Ok(polar_addon::subs::to_vtt(&bytes))
+    Ok(polar_addon::subs::to_vtt(&state.addons.fetch_bytes(&url).await?))
 }
 
-/// A logo's or backdrop's bytes for the app to measure (#354), for hosts whose
-/// pictures the web view can't read (no CORS headers). Public `https` pictures
-/// only (`polar_addon::pictures`); a failure is logged with the host alone.
 #[tauri::command]
 pub async fn picture_bytes(state: State<'_, AppState>, url: String) -> Result<tauri::ipc::Response> {
-    match state.pictures.fetch(&url).await {
+    match state.pictures().fetch(&url).await {
         Ok(bytes) => Ok(tauri::ipc::Response::new(bytes)),
         Err(reason) => {
             let host = reqwest::Url::parse(&url).ok().and_then(|u| u.host_str().map(str::to_owned)).unwrap_or_default();
@@ -976,10 +880,8 @@ pub async fn picture_bytes(state: State<'_, AppState>, url: String) -> Result<ta
     }
 }
 
-// --- Seek previews (Seekr) -------------------------------------------------
+// --- Seekr, IntroDB, MAL, Ratings, Letterboxd, Trailers ------------------
 
-/// Thumbnail track for the seek bar, or `None` when the feature is off, no key
-/// is set, or the title has no previews.
 #[tauri::command]
 pub async fn seek_previews(
     state: State<'_, AppState>,
@@ -987,31 +889,24 @@ pub async fn seek_previews(
     duration_ms: u64,
 ) -> Result<Option<crate::seekr::PreviewTrack>> {
     let key = {
-        let settings = &state.store.locked().data.settings;
-        settings.seekr_key.clone().filter(|k| settings.seek_previews && !k.trim().is_empty())
+        let store = state.store.locked();
+        let s = &store.data.settings;
+        s.seekr_key.clone().filter(|k| s.seek_previews && !k.trim().is_empty())
     };
     let Some(key) = key else { return Ok(None) };
     state.seekr.track(key.trim(), &video_id, duration_ms).await.map_err(CmdError::Upstream)
 }
 
-/// The key's tier (e.g. `free_preview`) if Seekr accepts it, else `None`.
 #[tauri::command]
 pub async fn seekr_validate(state: State<'_, AppState>, key: String) -> Result<Option<String>> {
     state.seekr.validate(key.trim()).await.map_err(CmdError::Upstream)
 }
 
-// --- Skip segments (IntroDB) -------------------------------------------------
-
-/// Intro / recap / credits timings for a movie (`tt…`) or episode (`tt…:s:e`).
 #[tauri::command]
 pub async fn skip_segments(state: State<'_, AppState>, video_id: String) -> Result<crate::introdb::Segments> {
     state.introdb.segments(&video_id).await.map_err(CmdError::Upstream)
 }
 
-// --- MyAnimeList (#84) -----------------------------------------------------
-
-/// A request to a linked MyAnimeList list, with the profile's token: only the
-/// list paths and fields src-tauri/src/mal.rs lets through.
 #[tauri::command]
 pub async fn mal_api(
     state: State<'_, AppState>,
@@ -1024,93 +919,59 @@ pub async fn mal_api(
     state.mal.api(&method, &path, &query, &form, &token).await.map_err(CmdError::Upstream)
 }
 
-/// A MyAnimeList sign-in code, or refresh token, traded for new tokens.
 #[tauri::command]
 pub async fn mal_token(state: State<'_, AppState>, form: Vec<(String, String)>) -> Result<crate::mal::Answer> {
     state.mal.token(&form).await.map_err(CmdError::Upstream)
 }
 
-// --- Ratings (MDBList / OMDb) ----------------------------------------------
-
-/// Rotten Tomatoes, Metacritic, Letterboxd… scores for a title, from whichever
-/// ratings services have a key in Settings → Services. Empty without one.
 #[tauri::command]
 pub async fn ratings(state: State<'_, AppState>, ty: String, id: String) -> Result<crate::ratings::Ratings> {
     let (mdblist, omdb, providers) = {
-        let s = &state.store.locked().data.settings;
-        // Turned off in Settings → Services: no keys, so no scores (the keys themselves stay saved).
+        let store = state.store.locked();
+        let s = &store.data.settings;
         let key = |k: &Option<String>| {
             k.as_deref().map(str::trim).filter(|k| s.ratings_enabled && !k.is_empty()).map(str::to_owned)
         };
         (key(&s.mdblist_key), key(&s.omdb_key), s.ratings_providers.clone())
     };
+    let any_provider = providers.imdb
+        || providers.tmdb
+        || providers.rotten_tomatoes
+        || providers.audience
+        || providers.metacritic
+        || providers.trakt
+        || providers.letterboxd
+        || providers.mal;
+    if !any_provider {
+        return Ok(crate::ratings::Ratings::default());
+    }
     let mut r = state.ratings.get(&id, &ty, mdblist.as_deref(), omdb.as_deref()).await;
-    if !providers.imdb {
-        r.imdb = None;
-        r.imdb_votes = None;
-        r.links.remove("imdb");
-    }
-    if !providers.tmdb {
-        r.tmdb = None;
-        r.links.remove("tmdb");
-    }
-    if !providers.rotten_tomatoes {
-        r.rotten_tomatoes = None;
-        r.links.remove("rottenTomatoes");
-    }
-    if !providers.audience {
-        r.audience = None;
-        r.links.remove("audience");
-    }
-    if !providers.metacritic {
-        r.metacritic = None;
-        r.links.remove("metacritic");
-    }
-    if !providers.trakt {
-        r.trakt = None;
-        r.links.remove("trakt");
-    }
-    if !providers.letterboxd {
-        r.letterboxd = None;
-        r.links.remove("letterboxd");
-    }
-    if !providers.mal {
-        r.mal = None;
-        r.links.remove("mal");
-    }
+    filter_ratings(&mut r, &providers);
     Ok(r)
 }
 
-/// A show's IMDb rating for each episode (the Episode Ratings chart), or none known.
 #[tauri::command]
 pub async fn episode_ratings(imdb_id: String) -> Vec<crate::episode_ratings::EpisodeRating> {
     crate::episode_ratings::get(&imdb_id).await
 }
 
-/// A public Letterboxd list's name and films, from a pasted link (Import Playlist).
 #[tauri::command]
 pub async fn letterboxd_list(url: String) -> Result<crate::letterboxd::LetterboxdList> {
     crate::letterboxd::read_list(&url).await
 }
 
-// --- External links ------------------------------------------------------
-
-/// A title's trailer as a playable file (IMDb), or none.
 #[tauri::command]
 pub async fn trailer(imdb_id: String) -> Option<crate::trailers::Trailer> {
     crate::trailers::imdb_trailer(&imdb_id).await
 }
 
-/// Loopback HTTP origin (`http://127.0.0.1:<port>`) for embedding YouTube on non-HTTP(S)
-/// webview origins (`tauri://localhost` on macOS/Linux) so WKWebView sends a valid HTTP Referer
-/// and avoids YouTube Error 153.
 #[tauri::command]
 pub async fn youtube_embed_origin() -> Result<String> {
     crate::yt_embed::origin().await.map_err(CmdError::Other)
 }
 
-/// An anime's filler and recap episodes by MAL id (Jikan, then
-/// animefillerlist.com by `slugs`), cached on disk for a day.
+// --- Anime ---------------------------------------------------------------
+
 #[tauri::command]
 pub async fn anime_episode_flags(
     state: State<'_, AppState>,
@@ -1120,8 +981,6 @@ pub async fn anime_episode_flags(
     Ok(state.fillers.get(mal_id, &slugs).await)
 }
 
-/// An anime's ids from Fribb/anime-lists, for when ani.zip can't be reached:
-/// `key` is `anilist_id`, `mal_id`, `kitsu_id` or `imdb_id`, as ani.zip takes them.
 #[tauri::command]
 pub async fn anime_ids(
     state: State<'_, AppState>,
@@ -1147,201 +1006,35 @@ pub struct CacheInfo {
     bytes: u64,
 }
 
-/// The anime cache folder and the size of what the app keeps there, for Settings.
 #[tauri::command]
 pub async fn anime_cache(state: State<'_, AppState>) -> Result<CacheInfo> {
-    let dir = state.fillers.path().parent().map(|d| d.display().to_string()).unwrap_or_default();
-    Ok(CacheInfo {
-        path: dir,
-        bytes: state.fillers.size().await
-            + state.anime_lists.size().await
-            + state.anime_catalog.size().await
-            + state.smart_search.size().await,
-    })
+    let path = state.fillers.path().parent().map(|d| d.display().to_string()).unwrap_or_default();
+    let (a, b, c, d) = tokio::join!(
+        state.fillers.size(),
+        state.anime_lists.size(),
+        state.anime_catalog.size(),
+        state.smart_search.size(),
+    );
+    Ok(CacheInfo { path, bytes: a + b + c + d })
 }
 
-/// Deletes the anime cache files; they are fetched again when next needed.
 #[tauri::command]
 pub async fn anime_cache_clear(state: State<'_, AppState>) -> Result<()> {
-    state.fillers.clear().await;
-    state.anime_lists.clear().await;
-    state.anime_catalog.clear().await;
-    state.smart_search.clear().await;
+    tokio::join!(
+        state.fillers.clear(),
+        state.anime_lists.clear(),
+        state.anime_catalog.clear(),
+        state.smart_search.clear(),
+    );
     Ok(())
 }
 
-// --- Show-First Anime Catalog (TMDB Discover + Jikan + Local Fribb) --------
-
-async fn hydrate_anime_items(
-    indexer: &polar_index::Indexer,
-    items: Vec<polar_anime::AnimeItem>,
-) -> Vec<polar_anime::AnimeItem> {
-    use futures::stream::{self, StreamExt};
-    use std::collections::HashSet;
-
-    if !indexer.has_tmdb() {
-        return items;
-    }
-    let hydrated: Vec<polar_anime::AnimeItem> = stream::iter(items)
-        .map(|mut item| async move {
-            let imdb = item.id.starts_with("tt").then_some(item.id.as_str());
-            if let Some(art) = indexer.anime_art(&item.ty, item.tmdb_id.map(u64::from), imdb).await {
-                if let Some(tt) = art.imdb_id.filter(|s| s.starts_with("tt")) {
-                    item.id = tt;
-                }
-                item.tmdb_id = Some(art.tmdb_id as u32);
-                if let Some(bg) = art.background {
-                    item.background = Some(bg);
-                }
-                if let Some(poster) = art.poster {
-                    item.poster = Some(poster);
-                }
-                if !art.logos.is_empty() {
-                    item.logo = art.logo.or_else(|| art.logos.first().cloned());
-                    item.logos = art.logos;
-                }
-                if art.certification.is_some() {
-                    item.certification = art.certification;
-                }
-            }
-            item
-        })
-        .buffered(12)
-        .collect()
-        .await;
-
-    let mut seen = HashSet::new();
-    hydrated.into_iter().filter(|i| seen.insert(i.id.clone())).collect()
-}
-
-async fn previews_to_anime_items(
-    previews: Vec<MetaPreview>,
-    lists: &polar_anime::AnimeLists,
-) -> Vec<polar_anime::AnimeItem> {
-    let mut out = Vec::with_capacity(previews.len());
-    for p in previews {
-        let mapped =
-            if p.id.starts_with("tt") { lists.find(&polar_anime::AnimeKey::Imdb(p.id.clone())).await } else { None };
-        let year = p.release_info.as_deref().and_then(|s| s.get(..4)).and_then(|y| y.parse::<u16>().ok());
-        let score = p.imdb_rating.as_deref().and_then(|s| s.parse::<f32>().ok());
-        let format = Some(if p.ty == "movie" { "MOVIE" } else { "TV" }.to_owned());
-        out.push(polar_anime::AnimeItem {
-            id: p.id,
-            ty: p.ty,
-            titles: polar_anime::AnimeTitle { english: Some(p.name.clone()), romaji: None, native: None },
-            name: p.name,
-            poster: p.poster,
-            poster_fallback: None,
-            background: p.background,
-            logo: p.logo,
-            logos: p.logos,
-            description: p.description,
-            year,
-            score,
-            genres: p.genres,
-            format,
-            status: None,
-            episodes: None,
-            duration: None,
-            certification: p.certification,
-            season_hint: None,
-            season_label: None,
-            airing: None,
-            mal_id: mapped.as_ref().and_then(|m| m.mal_id),
-            anilist_id: mapped.as_ref().and_then(|m| m.anilist_id),
-            kitsu_id: mapped.as_ref().and_then(|m| m.kitsu_id),
-            tmdb_id: mapped.as_ref().and_then(|m| m.themoviedb_id),
-            start_date: None,
-            mature: false,
-        });
-    }
-    out
-}
-
-async fn resolve_evergreen_shelf(
-    state: &AppState,
-    indexer: &polar_index::Indexer,
-    use_tmdb: bool,
-    shelf: &str,
-    genre: Option<&str>,
-    page: u32,
-) -> Result<polar_anime::AnimeBrowsePage> {
-    if use_tmdb {
-        if let Ok((previews, has_next_page)) = indexer.anime_discover(shelf, genre, page).await {
-            let items = previews_to_anime_items(previews, &state.anime_lists).await;
-            return Ok(polar_anime::AnimeBrowsePage { items, has_next_page });
-        }
-    }
-    let page =
-        state.anime_catalog.catalog_shelf(shelf, genre, page, &state.anime_lists).await.map_err(CmdError::Upstream)?;
-    let items = hydrate_anime_items(indexer, page.items).await;
-    Ok(polar_anime::AnimeBrowsePage { items, has_next_page: page.has_next_page })
-}
-
-/// All primary shelves for the Anime tab in one fast parallel Rust call (TMDB Discover for
-/// evergreen shelves when enabled + single batched AniList query for seasonal shelves, hydrated
-/// with 16:9 art & logos). Without TMDB, all 6 shelves come from one single batched AniList POST.
 #[tauri::command]
 pub async fn anime_home(state: State<'_, AppState>) -> Result<polar_anime::AnimeHome> {
-    let indexer = state.indexer();
-    let use_tmdb = indexer.has_tmdb() && state.store.locked().data.settings.tmdb_anime_catalogs;
-
-    if !use_tmdb {
-        let home = state.anime_catalog.home(&state.anime_lists, true).await.map_err(|e| {
-            tracing::warn!("anime_home batch failed: {e}");
-            CmdError::Upstream(e)
-        })?;
-        // When a TMDB key is set (just with TMDB anime catalogs toggled off), still hydrate 16:9 art & logos.
-        if indexer.has_tmdb() {
-            let (season, upcoming, trending, top, popular, movies) = tokio::join!(
-                hydrate_anime_items(&indexer, home.season),
-                hydrate_anime_items(&indexer, home.upcoming),
-                hydrate_anime_items(&indexer, home.trending),
-                hydrate_anime_items(&indexer, home.top),
-                hydrate_anime_items(&indexer, home.popular),
-                hydrate_anime_items(&indexer, home.movies),
-            );
-            return Ok(polar_anime::AnimeHome { season, trending, upcoming, top, popular, movies });
-        }
-        return Ok(home);
-    }
-
-    let (seasonal, trending, top, popular, movies) = tokio::join!(
-        async {
-            match state.anime_catalog.home(&state.anime_lists, false).await {
-                Ok(h) => {
-                    let (season, upcoming) = tokio::join!(
-                        hydrate_anime_items(&indexer, h.season),
-                        hydrate_anime_items(&indexer, h.upcoming),
-                    );
-                    (season, upcoming)
-                }
-                Err(e) => {
-                    tracing::warn!("anime_home seasonal failed: {e}");
-                    (Vec::new(), Vec::new())
-                }
-            }
-        },
-        resolve_evergreen_shelf(&state, &indexer, true, "trending", None, 1),
-        resolve_evergreen_shelf(&state, &indexer, true, "top", None, 1),
-        resolve_evergreen_shelf(&state, &indexer, true, "popular", None, 1),
-        resolve_evergreen_shelf(&state, &indexer, true, "movies", None, 1),
-    );
-
-    let (season, upcoming) = seasonal;
-    let trending = trending.map(|p| p.items).unwrap_or_default();
-    let top = top.map(|p| p.items).unwrap_or_default();
-    let popular = popular.map(|p| p.items).unwrap_or_default();
-    let movies = movies.map(|p| p.items).unwrap_or_default();
-
-    if season.is_empty() && trending.is_empty() && top.is_empty() && popular.is_empty() {
-        return Err(CmdError::Upstream("Could not load anime catalogs".into()));
-    }
-
-    Ok(polar_anime::AnimeHome { season, trending, upcoming, top, popular, movies })
+    let use_tmdb = state.store.locked().data.settings.tmdb_anime_catalogs;
+    Ok(app_anime::anime_home(&state.indexer(), &state.anime_lists, &state.anime_catalog, true, use_tmdb).await?)
 }
 
-/// One anime shelf or genre shelf, paged.
 #[tauri::command]
 pub async fn anime_shelf(
     state: State<'_, AppState>,
@@ -1351,195 +1044,42 @@ pub async fn anime_shelf(
 ) -> Result<polar_anime::AnimeBrowsePage> {
     let indexer = state.indexer();
     let use_tmdb = indexer.has_tmdb() && state.store.locked().data.settings.tmdb_anime_catalogs;
-    resolve_evergreen_shelf(&state, &indexer, use_tmdb, &shelf, genre.as_deref(), page.unwrap_or(1)).await
+    Ok(app_anime::resolve_evergreen_shelf(
+        &indexer,
+        &state.anime_lists,
+        &state.anime_catalog,
+        use_tmdb,
+        &shelf,
+        genre.as_deref(),
+        page.unwrap_or(1),
+    )
+    .await?)
 }
 
-/// Airing schedule for one weekday (`"monday"`..`"sunday"`) or all days when omitted.
 #[tauri::command]
 pub async fn anime_schedule(state: State<'_, AppState>, day: Option<String>) -> Result<Vec<polar_anime::AnimeItem>> {
-    let indexer = state.indexer();
-    let raw = state.anime_catalog.schedule(day.as_deref(), &state.anime_lists).await.map_err(CmdError::Upstream)?;
-    Ok(hydrate_anime_items(&indexer, raw).await)
+    Ok(app_anime::anime_schedule(&state.indexer(), &state.anime_lists, &state.anime_catalog, day.as_deref()).await?)
 }
 
-/// Filterable/searchable anime browse grid.
+/// Filterable/searchable anime browse grid (clean live catalog; smart search runs separately via `smart_search_v2`).
 #[tauri::command]
 pub async fn anime_browse(
     state: State<'_, AppState>,
     query: polar_anime::AnimeBrowseQuery,
 ) -> Result<polar_anime::AnimeBrowsePage> {
-    let indexer = state.indexer();
-    let search_q = Some(query.search.trim()).filter(|s| !s.is_empty());
-    let is_first_page = query.page <= 1;
-
-    if let (Some(q), true) = (search_q, is_first_page) {
-        // Check direct query first so typos like "atark on titan" match via fuzzy title guard
-        // before falling back to an anime-scoped semantic search.
-        let direct = state.smart_search.search_detailed(q, 24).await;
-        let smart_future = async {
-            if (direct.mode == "fuzzy" || direct.mode == "exact") && direct.hits.iter().any(|h| h.media_type == "anime")
-            {
-                direct.hits
-            } else {
-                let anime_q = format!("{q} anime");
-                state.smart_search.search(&anime_q, 24).await
-            }
-        };
-        let (live_res, smart_hits) =
-            tokio::join!(state.anime_catalog.browse(&query, &state.anime_lists), smart_future,);
-        let smart_previews: Vec<MetaPreview> =
-            smart_hits.into_iter().filter(|h| h.media_type == "anime").map(|h| h.to_meta_preview()).collect();
-
-        let (live_items, has_next_page) = match live_res {
-            Ok(page) => (hydrate_anime_items(&indexer, page.items).await, page.has_next_page),
-            Err(e) => {
-                if smart_previews.is_empty() {
-                    return Err(CmdError::Upstream(e));
-                }
-                tracing::warn!("anime_browse upstream failed, using smart search fallback: {e}");
-                (Vec::new(), false)
-            }
-        };
-
-        if !smart_previews.is_empty() {
-            let live_as_previews: Vec<MetaPreview> = live_items
-                .iter()
-                .map(|a| MetaPreview {
-                    id: a.id.clone(),
-                    ty: a.ty.clone(),
-                    name: a.name.clone(),
-                    poster: a.poster.clone(),
-                    background: a.background.clone(),
-                    logo: a.logo.clone(),
-                    logos: a.logos.clone(),
-                    description: a.description.clone(),
-                    release_info: a.year.map(|y| y.to_string()),
-                    imdb_rating: a.score.map(|s| format!("{s:.1}")),
-                    genres: a.genres.clone(),
-                    certification: a.certification.clone(),
-                })
-                .collect();
-            let smart_first = polar_index::should_lead_with_smart(q, &[], &live_as_previews);
-            if smart_first || live_items.len() < 4 {
-                let smart_anime = previews_to_anime_items(smart_previews, &state.anime_lists).await;
-                let smart_anime = hydrate_anime_items(&indexer, smart_anime).await;
-                let live_by_id: std::collections::HashMap<String, polar_anime::AnimeItem> =
-                    live_items.iter().cloned().map(|i| (i.id.clone(), i)).collect();
-                let mut seen = std::collections::HashSet::new();
-                let mut merged = Vec::with_capacity(live_items.len() + smart_anime.len());
-                if smart_first {
-                    for s in smart_anime {
-                        if seen.insert(s.id.clone()) {
-                            merged.push(live_by_id.get(&s.id).cloned().unwrap_or(s));
-                        }
-                    }
-                    for l in live_items {
-                        if seen.insert(l.id.clone()) {
-                            merged.push(l);
-                        }
-                    }
-                } else {
-                    for l in live_items {
-                        if seen.insert(l.id.clone()) {
-                            merged.push(l);
-                        }
-                    }
-                    for s in smart_anime {
-                        if seen.insert(s.id.clone()) {
-                            merged.push(s);
-                        }
-                    }
-                }
-                return Ok(polar_anime::AnimeBrowsePage { items: merged, has_next_page });
-            }
-        }
-        return Ok(polar_anime::AnimeBrowsePage { items: live_items, has_next_page });
-    }
-
-    let page = state.anime_catalog.browse(&query, &state.anime_lists).await.map_err(CmdError::Upstream)?;
-    let items = hydrate_anime_items(&indexer, page.items).await;
-    Ok(polar_anime::AnimeBrowsePage { items, has_next_page: page.has_next_page })
+    Ok(app_anime::anime_browse(&state.indexer(), &state.anime_lists, &state.anime_catalog, &query, None).await?)
 }
 
-/// Instant 0ms local lookup returning anime cross-IDs and season mappings for any `tt…`, `kitsu:…`, or `mal:…` id.
 #[tauri::command]
 pub async fn anime_show_info(state: State<'_, AppState>, id: String) -> Result<polar_anime::AnimeShowInfo> {
-    use polar_anime::AnimeKey;
-    if id.starts_with("tt") {
-        let seasons = state.anime_lists.find_all_for_imdb(&id).await;
-        if let Some(first) = seasons.first() {
-            return Ok(polar_anime::AnimeShowInfo {
-                is_anime: true,
-                mal_id: first.mal_id,
-                anilist_id: first.anilist_id,
-                kitsu_id: first.kitsu_id,
-                imdb_id: Some(id),
-                seasons,
-            });
-        }
-        return Ok(polar_anime::AnimeShowInfo::default());
-    }
-    if let Some(kitsu) = id.strip_prefix("kitsu:").and_then(|s| s.parse::<u32>().ok()) {
-        if let Some(m) = state.anime_lists.find(&AnimeKey::Kitsu(kitsu)).await {
-            let seasons = match &m.imdb_id {
-                Some(imdb) => state.anime_lists.find_all_for_imdb(imdb).await,
-                None => vec![m.clone()],
-            };
-            return Ok(polar_anime::AnimeShowInfo {
-                is_anime: true,
-                mal_id: m.mal_id,
-                anilist_id: m.anilist_id,
-                kitsu_id: Some(kitsu),
-                imdb_id: m.imdb_id,
-                seasons,
-            });
-        }
-        return Ok(polar_anime::AnimeShowInfo { is_anime: true, kitsu_id: Some(kitsu), ..Default::default() });
-    }
-    if let Some(mal) = id.strip_prefix("mal:").and_then(|s| s.parse::<u32>().ok()) {
-        if let Some(m) = state.anime_lists.find(&AnimeKey::Mal(mal)).await {
-            let seasons = match &m.imdb_id {
-                Some(imdb) => state.anime_lists.find_all_for_imdb(imdb).await,
-                None => vec![m.clone()],
-            };
-            return Ok(polar_anime::AnimeShowInfo {
-                is_anime: true,
-                mal_id: Some(mal),
-                anilist_id: m.anilist_id,
-                kitsu_id: m.kitsu_id,
-                imdb_id: m.imdb_id,
-                seasons,
-            });
-        }
-        return Ok(polar_anime::AnimeShowInfo { is_anime: true, mal_id: Some(mal), ..Default::default() });
-    }
-    if let Some(al) = id.strip_prefix("anilist:").and_then(|s| s.parse::<u32>().ok()) {
-        if let Some(m) = state.anime_lists.find(&AnimeKey::Anilist(al)).await {
-            let seasons = match &m.imdb_id {
-                Some(imdb) => state.anime_lists.find_all_for_imdb(imdb).await,
-                None => vec![m.clone()],
-            };
-            return Ok(polar_anime::AnimeShowInfo {
-                is_anime: true,
-                mal_id: m.mal_id,
-                anilist_id: Some(al),
-                kitsu_id: m.kitsu_id,
-                imdb_id: m.imdb_id,
-                seasons,
-            });
-        }
-        return Ok(polar_anime::AnimeShowInfo { is_anime: true, anilist_id: Some(al), ..Default::default() });
-    }
-    Ok(polar_anime::AnimeShowInfo::default())
+    Ok(app_anime::anime_show_info(&state.anime_lists, &id, true).await)
 }
 
-/// Lazy-loaded characters & voice actors for an anime (cached 7 days on disk).
 #[tauri::command]
 pub async fn anime_characters(state: State<'_, AppState>, mal_id: u32) -> Result<Vec<polar_anime::AnimeCharacter>> {
     state.anime_catalog.characters(mal_id).await.map_err(CmdError::Upstream)
 }
 
-/// Lazy-loaded rich anime details (rankings, studios, facts, tags, official links & characters) in one request.
 #[tauri::command]
 pub async fn anime_details(
     state: State<'_, AppState>,
@@ -1549,20 +1089,22 @@ pub async fn anime_details(
     state.anime_catalog.details(anilist_id, mal_id).await.map_err(CmdError::Upstream)
 }
 
+// --- Shell ---------------------------------------------------------------
+
 /// Opens a web page (e.g. a title on IMDb) in the default browser. Only
 /// https links, so the webview can't use this to launch anything else.
-#[tauri::command(async)]
-pub fn open_external(app: tauri::AppHandle, url: String) -> Result<()> {
+#[tauri::command]
+pub async fn open_external(app: tauri::AppHandle, url: String) -> Result<()> {
     use tauri_plugin_opener::OpenerExt;
     if !url.starts_with("https://") {
         return Err(CmdError::Unsupported("only https links can be opened".into()));
     }
-    app.opener().open_url(url, None::<&str>).map_err(|e| CmdError::Other(e.to_string()))
+    tokio::task::spawn_blocking(move || app.opener().open_url(url, None::<&str>))
+        .await
+        .map_err(|e| CmdError::Other(e.to_string()))?
+        .map_err(|e| CmdError::Other(e.to_string()))
 }
 
-/// Whether the window can be pinned on top of the others (the player's Pin
-/// window, #266). Not on Wayland, where most compositors don't let an app
-/// keep itself on top; through XWayland (`GDK_BACKEND=x11`) it can.
 #[tauri::command]
 pub fn window_can_pin() -> bool {
     #[cfg(target_os = "linux")]
@@ -1578,19 +1120,17 @@ pub fn window_can_pin() -> bool {
     }
 }
 
-// Inside this module so it can build the result types above, whose fields are private.
 #[cfg(test)]
 #[path = "contract.rs"]
 mod contract;
 
-/// YouTube video ids: 11 characters of letters, digits, `-` and `_`.
 fn is_youtube_id(id: &str) -> bool {
     id.len() == 11 && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
 }
 
 #[cfg(test)]
-mod youtube_tests {
-    use super::is_youtube_id;
+mod tests {
+    use super::*;
 
     #[test]
     fn only_real_video_ids_pass() {
@@ -1600,11 +1140,6 @@ mod youtube_tests {
         assert!(!is_youtube_id("dQw4w9WgXcQ&list=x"));
         assert!(!is_youtube_id("dQw4w9WgX/Q"));
     }
-}
-
-#[cfg(test)]
-mod streams_tests {
-    use super::*;
 
     fn addon(name: &str) -> InstalledAddon {
         let manifest = Manifest {
@@ -1631,25 +1166,43 @@ mod streams_tests {
     }
 
     fn summary(jobs: &[(InstalledAddon, String)], slots: &[Option<Option<Vec<Stream>>>]) -> StreamsResult {
-        let prepared: Vec<Option<PreparedAnswer>> = jobs
+        let stream_jobs: Vec<StreamJob> = jobs
             .iter()
-            .zip(slots)
-            .map(|((a, id), slot)| {
-                slot.as_ref().map(|ans| {
-                    ans.as_ref().map(|streams| {
-                        prepare_asked(
-                            streams.iter().cloned().map(|stream| Asked {
-                                addon: a.manifest.name.clone(),
-                                request: Some(id.clone()),
-                                stream,
-                            }),
-                            None,
-                        )
-                    })
-                })
+            .map(|(a, id)| StreamJob {
+                manifest_url: a.manifest_url.clone(),
+                addon_name: a.manifest.name.clone(),
+                req_id: id.clone(),
             })
             .collect();
-        summarize(jobs, &prepared, &Settings::default().stream_filter("movie"), &["tt0000000".into()])
+        let mut acc = StreamAccumulator::new(stream_jobs.len(), Settings::default().stream_filter("movie"), None);
+        let mut statuses = vec![SlotState::Pending; stream_jobs.len()];
+        for (at, (j, slot)) in stream_jobs.iter().zip(slots).enumerate() {
+            match slot {
+                Some(Some(streams)) => {
+                    statuses[at] = SlotState::Answered;
+                    acc.set_slot_asked(
+                        at,
+                        streams.iter().cloned().map(|stream| Asked {
+                            addon: j.addon_name.clone(),
+                            request: Some(j.req_id.clone()),
+                            stream,
+                        }),
+                    );
+                }
+                Some(None) => statuses[at] = SlotState::Failed,
+                None => statuses[at] = SlotState::Pending,
+            }
+        }
+        let (streams, hidden) = acc.snapshot_arcs();
+        let (failed, waiting) = status_lists(&stream_jobs, &statuses);
+        StreamsResult {
+            streams,
+            failed,
+            hidden,
+            asked: unique_addon_names(&stream_jobs),
+            ids: vec!["tt0000000".into()],
+            waiting,
+        }
     }
 
     #[test]

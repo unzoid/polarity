@@ -1,174 +1,17 @@
 import PolarKit
 import SwiftUI
 
-// MARK: - Smart Query Parser (Deterministic port of `src/lib/catalog/smartSearch.ts`)
+// MARK: - Smart Search v2 Helpers (Rust-authoritative via `PolarClient.smartSearchV2`)
 
-private enum SmartChipKind: Hashable {
-    case genre(String)
-    case mediaType(String) // "movie", "series", "anime"
-    case decade(Int, Int)
-    case rating(Double)
-    case runtime(Int)
-}
-
-private struct SmartFilterChip: Identifiable, Hashable {
-    let id: String
-    let label: String
-    let kind: SmartChipKind
-}
-
-private struct ParsedSmartQuery {
-    let raw: String
-    let textQuery: String
-    let chips: [SmartFilterChip]
-
-    private static let genreAKAs: [(pattern: String, genres: [String])] = [
-        (#"\brom-?coms?\b"#, ["Romance", "Comedy"]),
-        (#"\bsci-?fi\b|\bscience\s+fiction\b"#, ["Sci-Fi"]),
-        (#"\bdocs?\b|\bdocumentar(?:y|ies)\b"#, ["Documentary"]),
-        (#"\bthrillers?\b|\bsuspense\b"#, ["Thriller"]),
-        (#"\bhorrors?\b|\bscary\b|\bspooky\b"#, ["Horror"]),
-        (#"\bcomed(?:y|ies)\b|\bfunny\b"#, ["Comedy"]),
-        (#"\baction\b"#, ["Action"]),
-        (#"\bdramas?\b"#, ["Drama"]),
-        (#"\bromance\b|\bromantic\b"#, ["Romance"]),
-        (#"\bmyster(?:y|ies)\b|\bwhodunit\b"#, ["Mystery"]),
-        (#"\bfantasy\b"#, ["Fantasy"]),
-        (#"\bcrime\b|\bnoir\b|\bheist\b"#, ["Crime"]),
-        (#"\banimated\b|\banimation\b"#, ["Animation"]),
-        (#"\badventure\b"#, ["Adventure"]),
-        (#"\bwesterns?\b"#, ["Western"]),
+private enum SmartSearchHelpers {
+    static let vibePrompts: [String] = [
+        "comforting christmas movie",
+        "cozy anime without fighting",
+        "slow burn korean revenge thriller",
+        "like inception but funnier",
+        "a24 slow burn horror",
+        "fun sci-fi movie not depressing",
     ]
-
-    static func parse(_ rawInput: String) -> ParsedSmartQuery {
-        let trimmed = rawInput.trimmingCharacters(in: .whitespacesAndNewlines)
-        var working = trimmed
-        var chips: [SmartFilterChip] = []
-        var seenGenres = Set<String>()
-
-        func strip(_ range: Range<String.Index>) {
-            working.replaceSubrange(range, with: " ")
-        }
-
-        // 1. Decade ("90s", "1990s", "2010s")
-        if let regex = try? NSRegularExpression(pattern: #"\b(19[5-9]0|20[0-2]0)['’]?s\b|(?:['’]|\b)([5-9]0)['’]?s\b"#, options: [.caseInsensitive]),
-           let match = regex.firstMatch(in: working, range: NSRange(working.startIndex..., in: working)),
-           let fullRange = Range(match.range, in: working) {
-            var startYear: Int?
-            if let r1 = Range(match.range(at: 1), in: working), let y = Int(working[r1]) {
-                startYear = y
-            } else if let r2 = Range(match.range(at: 2), in: working), let y = Int(working[r2]) {
-                startYear = 1900 + y
-            }
-            if let start = startYear {
-                chips.append(SmartFilterChip(id: "decade:\(start)", label: "\(start)s", kind: .decade(start, start + 9)))
-                strip(fullRange)
-            }
-        }
-
-        // 2. Rating floor ("8+", "7.5+", "rated 8", "highly rated")
-        if let regex = try? NSRegularExpression(pattern: #"\b([5-9](?:\.\d)?)\s*\+|\b(?:rated|rating)\s*(?:>=?|above|over)?\s*([5-9](?:\.\d)?)\b|\bhigh(?:ly)?[\s-]rated\b"#, options: [.caseInsensitive]),
-           let match = regex.firstMatch(in: working, range: NSRange(working.startIndex..., in: working)),
-           let fullRange = Range(match.range, in: working) {
-            let numStr: String
-            if let r1 = Range(match.range(at: 1), in: working) {
-                numStr = String(working[r1])
-            } else if let r2 = Range(match.range(at: 2), in: working) {
-                numStr = String(working[r2])
-            } else {
-                numStr = "7.5"
-            }
-            if let num = Double(numStr), (5.0...9.9).contains(num) {
-                let formatted = num.truncatingRemainder(dividingBy: 1) == 0 ? "\(Int(num))" : String(format: "%.1f", num)
-                chips.append(SmartFilterChip(id: "rating:\(formatted)", label: "\(formatted)+ rating", kind: .rating(num)))
-                strip(fullRange)
-            }
-        }
-
-        // 3. Runtime cap ("under 95m", "< 100 mins", "short movie")
-        if let regex = try? NSRegularExpression(pattern: #"\b(?:under|<|<=|max|less\s+than)\s*(\d{2,3})\s*(?:m|min|mins|minutes)\b|\b(quick|short)\s+(?:watch|watches|movie|movies|film|films)\b"#, options: [.caseInsensitive]),
-           let match = regex.firstMatch(in: working, range: NSRange(working.startIndex..., in: working)),
-           let fullRange = Range(match.range, in: working) {
-            let mins: Int
-            if let r1 = Range(match.range(at: 1), in: working), let parsed = Int(working[r1]) {
-                mins = parsed
-            } else {
-                mins = 95
-            }
-            if (20...300).contains(mins) {
-                chips.append(SmartFilterChip(id: "runtime:\(mins)", label: "Under \(mins)m", kind: .runtime(mins)))
-                strip(fullRange)
-            }
-        }
-
-        // 4. Media type (only when query has 2+ words)
-        let wordCount = trimmed.split(whereSeparator: \.isWhitespace).count
-        if wordCount >= 2 {
-            let typePatterns: [(String, String, String)] = [
-                (#"\banime\b"#, "anime", "Anime"),
-                (#"\b(?:movies?|films?)\b"#, "movie", "Movies"),
-                (#"\b(?:series|shows?|tv\s+shows?|miniseries)\b"#, "series", "Series"),
-            ]
-            for (pattern, kind, label) in typePatterns {
-                if let range = working.range(of: pattern, options: [.regularExpression, .caseInsensitive]) {
-                    chips.append(SmartFilterChip(id: "type:\(kind)", label: label, kind: .mediaType(kind)))
-                    strip(range)
-                    break
-                }
-            }
-        }
-
-        // 5. Genres (skipping negated phrases)
-        let negationPattern = #"\b(?:not|no|without|avoid|avoiding|non)\s+$"#
-        for (pattern, mappedGenres) in Self.genreAKAs {
-            if let range = working.range(of: pattern, options: [.regularExpression, .caseInsensitive]) {
-                let prefix = String(working[..<range.lowerBound])
-                if prefix.range(of: negationPattern, options: [.regularExpression, .caseInsensitive]) != nil {
-                    continue
-                }
-                for g in mappedGenres where seenGenres.insert(g).inserted {
-                    chips.append(SmartFilterChip(id: "genre:\(g.lowercased())", label: g, kind: .genre(g)))
-                }
-                strip(range)
-            }
-        }
-
-        let cleaned = working
-            .split(whereSeparator: \.isWhitespace)
-            .joined(separator: " ")
-
-        return ParsedSmartQuery(raw: trimmed, textQuery: cleaned, chips: chips)
-    }
-
-    static func looksLikeTitle(_ raw: String, in cards: [Card]) -> Bool {
-        let foldedWords = raw
-            .folding(options: [.diacriticInsensitive, .caseInsensitive], locale: .current)
-            .split(whereSeparator: \.isWhitespace)
-            .map(String.init)
-            .filter { $0.count > 1 }
-        guard foldedWords.count >= 2, !cards.isEmpty else { return false }
-        return cards.prefix(5).contains { card in
-            let name = card.name.folding(options: [.diacriticInsensitive, .caseInsensitive], locale: .current)
-            return foldedWords.allSatisfy { name.contains($0) }
-        }
-    }
-
-    static func matches(card: Card, activeChips: [SmartFilterChip]) -> Bool {
-        for chip in activeChips {
-            switch chip.kind {
-            case .mediaType(let kind):
-                if kind != "anime", card.kind != kind { return false }
-            case .decade(let start, let end):
-                guard let year = DiscoverEra.releaseYear(from: card.releaseInfo) else { return false }
-                if !(start...end).contains(year) { return false }
-            case .rating(let min):
-                guard let raw = card.rating, let value = Double(raw), value >= min else { return false }
-            case .genre, .runtime:
-                break
-            }
-        }
-        return true
-    }
 
     /// Two chars for Latin scripts; one char for CJK (`searchMinLength` in `searchQuery.ts`).
     static func minLength(for text: String) -> Int {
@@ -179,6 +22,30 @@ private struct ParsedSmartQuery {
             }
         }
         return 2
+    }
+
+    static func subtitle(for hit: SmartHitFfi, hydrated: Card?) -> String {
+        var parts: [String] = []
+        if hit.year > 0 { parts.append("\(hit.year)") }
+        if hit.runtime > 0 { parts.append("\(hit.runtime)m") }
+        if let rating = hydrated?.rating, !rating.isEmpty {
+            parts.append("★ \(rating)")
+        }
+        return parts.joined(separator: " · ")
+    }
+
+    static func reasons(for hit: SmartHitFfi, limit: Int = 2) -> [String] {
+        var out: [String] = []
+        var seen = Set<String>()
+        for raw in hit.matchReasons + hit.whyTags {
+            let clean = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !clean.isEmpty else { continue }
+            if seen.insert(clean.lowercased()).inserted {
+                out.append(clean)
+                if out.count >= limit { break }
+            }
+        }
+        return out
     }
 }
 
@@ -201,13 +68,16 @@ struct SearchView: View {
     @State private var query = ""
     @State private var committedQuery = ""
     @State private var results: SearchResponse?
-    @State private var smartHits: [Card] = []
+    @State private var smartOutput: SmartSearchOutputFfi?
+    @State private var hydratedById: [String: Card] = [:]
     @State private var animeResults: [AnimeCard] = []
-    @State private var searching = false
+    @State private var searchingPhaseA = false
+    @State private var searchingPhaseB = false
     @State private var searchError: String?
     @State private var retryNonce = 0
     @State private var scope: ResultScope = .all
-    @State private var dismissedChipIDs: Set<String> = []
+    @State private var excludedSignalIDs: [String] = []
+    @State private var activePivot: SmartPivotInput?
     @State private var trendingPicks: [Card] = []
     @State private var loadingTrending = true
     @State private var selectedPerson: SelectedPersonItem?
@@ -226,23 +96,46 @@ struct SearchView: View {
         query.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
-    private var parsedQuery: ParsedSmartQuery {
-        ParsedSmartQuery.parse(committedQuery.isEmpty ? trimmedQuery : committedQuery)
+    private var hasActiveSearch: Bool {
+        activePivot != nil || trimmedQuery.count >= SmartSearchHelpers.minLength(for: trimmedQuery)
     }
 
-    private var activeChips: [SmartFilterChip] {
-        let base = parsedQuery.chips.filter { !dismissedChipIDs.contains($0.id) }
-        guard !base.isEmpty else { return [] }
-        let literalPool = (results?.movies ?? []) + (results?.series ?? [])
-        if ParsedSmartQuery.looksLikeTitle(parsedQuery.raw, in: literalPool) {
-            return base.filter {
-                if case .decade = $0.kind { return true }
-                if case .rating = $0.kind { return true }
-                if case .runtime = $0.kind { return true }
-                return false
-            }
+    private var smartHits: [SmartHitFfi] {
+        smartOutput?.hits ?? []
+    }
+
+    private var smartNeighbors: [SmartHitFfi] {
+        smartOutput?.neighbors ?? []
+    }
+
+    private var activeSignals: [SmartSignalFfi] {
+        smartOutput?.signals ?? []
+    }
+
+    private var activeRelaxations: [SmartRelaxationFfi] {
+        smartOutput?.relaxations ?? []
+    }
+
+    private var isSemanticMode: Bool {
+        if activePivot != nil { return true }
+        guard let kind = smartOutput?.intentKind else { return false }
+        return kind == "semanticVibe" || kind == "filterBrowse" || kind == "pivotLike"
+    }
+
+    private var hitById: [String: SmartHitFfi] {
+        var map: [String: SmartHitFfi] = [:]
+        for h in smartHits { map[h.card.id] = h }
+        for h in smartNeighbors where map[h.card.id] == nil { map[h.card.id] = h }
+        return map
+    }
+
+    private func upgradedCard(_ hit: SmartHitFfi) -> Card {
+        if let hydrated = hydratedById[hit.card.id] { return hydrated }
+        if let live = results?.movies.first(where: { $0.id == hit.card.id })
+            ?? results?.series.first(where: { $0.id == hit.card.id }) {
+            return live
         }
-        return base
+        return hit.card
     }
 
     private var animeIdSet: Set<String> {
@@ -250,32 +143,21 @@ struct SearchView: View {
     }
 
     private var filteredMovies: [Card] {
-        let raw = (results?.movies ?? []).filter { !animeIdSet.contains($0.id) }
-        return raw.filter { ParsedSmartQuery.matches(card: $0, activeChips: activeChips) }
+        if let out = smartOutput, !out.shouldFetchLiveText || results == nil {
+            return smartHits.filter { $0.mediaType == "movie" }.map(upgradedCard)
+        }
+        return (results?.movies ?? []).filter { !animeIdSet.contains($0.id) }
     }
 
     private var filteredSeries: [Card] {
-        let raw = (results?.series ?? []).filter { !animeIdSet.contains($0.id) }
-        return raw.filter { ParsedSmartQuery.matches(card: $0, activeChips: activeChips) }
+        if let out = smartOutput, !out.shouldFetchLiveText || results == nil {
+            return smartHits.filter { $0.mediaType == "series" }.map(upgradedCard)
+        }
+        return (results?.series ?? []).filter { !animeIdSet.contains($0.id) }
     }
 
     private var filteredAnime: [AnimeCard] {
-        let active = activeChips
-        return animeResults.filter { card in
-            for chip in active {
-                switch chip.kind {
-                case .mediaType(let kind) where kind != "anime":
-                    return false
-                case .decade(let start, let end):
-                    guard let y = card.year.map(Int.init), (start...end).contains(y) else { return false }
-                case .rating(let min):
-                    guard let s = card.score, Double(s) >= min else { return false }
-                default:
-                    break
-                }
-            }
-            return true
-        }
+        animeResults
     }
 
     private var filteredPeople: [PersonResult] {
@@ -285,20 +167,32 @@ struct SearchView: View {
     private var topInterleaved: [Card] {
         var out: [Card] = []
         var seen = Set<String>()
-        let filteredSmart = smartHits
-            .filter { !animeIdSet.contains($0.id) }
-            .filter { ParsedSmartQuery.matches(card: $0, activeChips: activeChips) }
-        for card in filteredSmart {
+        // In local semantic/filter/pivot/fuzzy mode, strictly preserve Rust ranking with zero reordering.
+        if let outV2 = smartOutput, !outV2.shouldFetchLiveText || results == nil {
+            for hit in smartHits {
+                let card = upgradedCard(hit)
+                if seen.insert(card.id).inserted { out.append(card) }
+            }
+            return out
+        }
+        // Navigational mode: pin confirmed ExactTitle/FuzzyTitle anchor #1, then interleave live results.
+        if let anchorId = smartOutput?.anchorId,
+           let anchor = smartHits.first(where: { $0.card.id == anchorId }) {
+            let card = upgradedCard(anchor)
             if seen.insert(card.id).inserted { out.append(card) }
-            if out.count >= 12 { return out }
         }
         let s = filteredSeries
         let m = filteredMovies
         for i in 0..<max(s.count, m.count) {
             if i < s.count, seen.insert(s[i].id).inserted { out.append(s[i]) }
-            if out.count >= 12 { break }
+            if out.count >= 24 { break }
             if i < m.count, seen.insert(m[i].id).inserted { out.append(m[i]) }
-            if out.count >= 12 { break }
+            if out.count >= 24 { break }
+        }
+        for hit in smartHits {
+            let card = upgradedCard(hit)
+            if seen.insert(card.id).inserted { out.append(card) }
+            if out.count >= 24 { break }
         }
         return out
     }
@@ -313,26 +207,19 @@ struct SearchView: View {
     }
 
     private var effectiveScope: ResultScope {
-        if scope != .all { return scope }
-        for chip in activeChips {
-            if case .mediaType(let kind) = chip.kind {
-                switch kind {
-                case "movie": return .movies
-                case "series": return .series
-                case "anime": return .anime
-                default: break
-                }
-            }
-        }
-        return .all
+        scope
+    }
+
+    private var searching: Bool {
+        searchingPhaseA || (searchingPhaseB && topInterleaved.isEmpty && filteredPeople.isEmpty)
     }
 
     var body: some View {
         ScrollView {
             LazyVStack(alignment: .leading, spacing: PolarSpacing.lg) {
-                if trimmedQuery.isEmpty {
+                if trimmedQuery.isEmpty && activePivot == nil {
                     idleContent
-                } else if trimmedQuery.count < ParsedSmartQuery.minLength(for: trimmedQuery) {
+                } else if !hasActiveSearch {
                     PolarEmptyState(
                         icon: "magnifyingglass",
                         title: "Keep Typing",
@@ -353,7 +240,7 @@ struct SearchView: View {
         .searchable(
             text: $query,
             placement: .navigationBarDrawer(displayMode: .always),
-            prompt: "Shows, movies, anime, people"
+            prompt: activePivot?.anchorTitle.map { "Refine like \($0)…" } ?? "Titles, vibes, or describe a plot…"
         )
         .sheet(item: $selectedPerson, onDismiss: {
             if let card = pendingDrawerCard {
@@ -377,81 +264,126 @@ struct SearchView: View {
             SourcesOverlayView(request: request, model: model)
         }
         .onSubmit(of: .search) {
-            if trimmedQuery.count >= ParsedSmartQuery.minLength(for: trimmedQuery) {
+            if trimmedQuery.count >= SmartSearchHelpers.minLength(for: trimmedQuery) {
                 model.recordSearch(trimmedQuery)
             }
         }
-        .task(id: "\(query)|\(retryNonce)") {
+        .onChange(of: trimmedQuery) { oldVal, newVal in
+            if oldVal != newVal {
+                excludedSignalIDs = []
+                scope = .all
+            }
+        }
+        // Phase A: Instant local Rust `smartSearchV2` (65ms debounce) — paints results immediately without waiting for network!
+        .task(id: "\(trimmedQuery)|\(excludedSignalIDs.joined(separator: ","))|\(activePivot?.anchorId ?? "")|\(retryNonce)") {
             let trimmed = trimmedQuery
-            guard !trimmed.isEmpty else {
+            guard hasActiveSearch else {
                 committedQuery = ""
                 results = nil
-                smartHits = []
+                smartOutput = nil
+                hydratedById = [:]
                 animeResults = []
                 searchError = nil
-                searching = false
+                searchingPhaseA = false
+                searchingPhaseB = false
                 scope = .all
-                dismissedChipIDs = []
-                return
-            }
-            guard trimmed.count >= ParsedSmartQuery.minLength(for: trimmed) else {
-                searching = false
+                excludedSignalIDs = []
                 return
             }
 
-            searching = true
+            searchingPhaseA = true
             searchError = nil
-            try? await Task.sleep(for: .milliseconds(220))
+            if excludedSignalIDs.isEmpty && activePivot == nil {
+                try? await Task.sleep(for: .milliseconds(65))
+            }
             guard !Task.isCancelled, let client = model.client else { return }
 
             committedQuery = trimmed
-            scope = .all
-            dismissedChipIDs = []
-
-            let parsed = ParsedSmartQuery.parse(trimmed)
-            let searchTerm = parsed.textQuery.count >= 2 ? parsed.textQuery : trimmed
-
-            async let mainSearch: Result<SearchResponse, Error> = {
-                do { return .success(try await client.search(query: searchTerm)) }
-                catch { return .failure(error) }
-            }()
-
-            async let smartSearchTask: [Card] = await client.smartSearch(query: trimmed, limit: 12)
-
-            async let animeSearch: [AnimeCard] = {
-                let filter = AnimeBrowseFilter(
-                    search: searchTerm,
-                    genre: "",
-                    season: "",
-                    year: 0,
-                    format: "",
-                    status: "",
-                    sort: "POPULARITY_DESC",
-                    page: 1
-                )
-                return (try? await client.animeBrowse(filter: filter).items) ?? []
-            }()
-
-            let mainOutcome = await mainSearch
-            let fetchedSmart = await smartSearchTask
-            let fetchedAnime = await animeSearch
+            let pivotReq = activePivot.map {
+                SmartPivotInput(anchorId: $0.anchorId, anchorTitle: $0.anchorTitle, modifier: trimmed)
+            }
+            let req = SmartSearchRequestFfi(
+                query: trimmed,
+                limit: 36,
+                excludeSignals: excludedSignalIDs,
+                allowAnime: true,
+                certMax: nil,
+                hideUnrated: false,
+                pivot: pivotReq
+            )
+            let out = await client.smartSearchV2(req: req)
             guard !Task.isCancelled else { return }
 
-            switch mainOutcome {
-            case .success(let response):
-                results = response
-                searchError = nil
-            case .failure(let error):
-                if fetchedAnime.isEmpty && fetchedSmart.isEmpty {
-                    searchError = error.localizedDescription
-                } else {
-                    results = SearchResponse(movies: [], series: [], people: [])
-                    searchError = nil
+            smartOutput = out
+            searchingPhaseA = false
+
+            // Phase B (non-blocking): intent-gated in-place hydration OR live text search.
+            searchingPhaseB = true
+            if !out.shouldFetchLiveText || activePivot != nil {
+                // High-confidence local semantic/filter/pivot/fuzzy mode: hydrate visible IDs strictly in-place.
+                results = nil
+                animeResults = []
+                let hydrateReq = Array((out.hits + out.neighbors.prefix(6)).prefix(24)).map { hit in
+                    HydrateItemFfi(
+                        id: hit.card.id,
+                        mediaType: hit.mediaType,
+                        tmdbId: nil,
+                        anilistId: nil
+                    )
                 }
+                if !hydrateReq.isEmpty {
+                    let upgraded = await client.hydrateSmartHits(ids: hydrateReq)
+                    if !Task.isCancelled {
+                        var map = hydratedById
+                        for c in upgraded { map[c.id] = c }
+                        hydratedById = map
+                    }
+                }
+                if !Task.isCancelled { searchingPhaseB = false }
+            } else {
+                // Navigational / Person / Low-confidence mode: fetch live TMDB + AniList after short coalesce.
+                try? await Task.sleep(for: .milliseconds(150))
+                guard !Task.isCancelled else { return }
+
+                let excludeAnime = out.signals.contains { $0.kind == "media" && !$0.id.hasPrefix("media:anime") }
+                async let mainSearch: Result<SearchResponse, Error> = {
+                    do { return .success(try await client.search(query: trimmed)) }
+                    catch { return .failure(error) }
+                }()
+                async let animeSearch: [AnimeCard] = {
+                    guard !excludeAnime, out.intentKind != "person" else { return [] }
+                    let filter = AnimeBrowseFilter(
+                        search: trimmed,
+                        genre: "",
+                        season: "",
+                        year: 0,
+                        format: "",
+                        status: "",
+                        sort: "POPULARITY_DESC",
+                        page: 1
+                    )
+                    return (try? await client.animeBrowse(filter: filter).items) ?? []
+                }()
+
+                let mainOutcome = await mainSearch
+                let fetchedAnime = await animeSearch
+                guard !Task.isCancelled else { return }
+
+                switch mainOutcome {
+                case .success(let response):
+                    results = response
+                    searchError = nil
+                case .failure(let error):
+                    if fetchedAnime.isEmpty && out.hits.isEmpty {
+                        searchError = error.localizedDescription
+                    } else {
+                        results = SearchResponse(movies: [], series: [], people: [])
+                        searchError = nil
+                    }
+                }
+                animeResults = fetchedAnime
+                searchingPhaseB = false
             }
-            smartHits = fetchedSmart
-            animeResults = fetchedAnime
-            searching = false
         }
         .task(id: model.indexSource) {
             await loadTrendingPicks()
@@ -517,6 +449,35 @@ struct SearchView: View {
                     }
                     .padding(.horizontal, PolarSpacing.md)
                 }
+            }
+        }
+
+        // Vibe Prompts row (one-tap natural language discovery)
+        VStack(alignment: .leading, spacing: PolarSpacing.xs) {
+            Text("Try Searching by Vibe")
+                .font(.polar(.headline, weight: .bold))
+                .foregroundStyle(PolarColors.ink)
+                .padding(.horizontal, PolarSpacing.md)
+
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 8) {
+                    ForEach(SmartSearchHelpers.vibePrompts, id: \.self) { prompt in
+                        Button {
+                            activePivot = nil
+                            query = prompt
+                        } label: {
+                            Text(prompt)
+                                .font(.polar(.subheadline, weight: .medium))
+                                .foregroundStyle(PolarColors.ink)
+                                .padding(.horizontal, 14)
+                                .frame(minHeight: 40)
+                                .background(PolarColors.surfaceElevated, in: Capsule())
+                                .overlay(Capsule().strokeBorder(PolarColors.hairline, lineWidth: 0.5))
+                        }
+                        .buttonStyle(PolarPressStyle())
+                    }
+                }
+                .padding(.horizontal, PolarSpacing.md)
             }
         }
 
@@ -665,18 +626,32 @@ struct SearchView: View {
 
     @ViewBuilder
     private var searchResultsContent: some View {
-        // Subtle plain dismissible smart filter chips (only when smart filters match)
-        if !activeChips.isEmpty {
+        // Inline typo correction ("Showing results for Attack on Titan")
+        if let corrected = smartOutput?.correctedTitle, !corrected.isEmpty {
+            HStack(spacing: 4) {
+                Text("Showing results for")
+                    .font(.polar(.subheadline))
+                    .foregroundStyle(PolarColors.inkSecondary)
+                Button(corrected) {
+                    activePivot = nil
+                    query = corrected
+                }
+                .font(.polar(.subheadline, weight: .semibold))
+                .foregroundStyle(PolarColors.ink)
+            }
+            .padding(.horizontal, PolarSpacing.md)
+        }
+
+        // Interactive Rust-authoritative intent signal pills (clicking × re-queries Rust < 5ms)
+        if !activeSignals.isEmpty || activePivot != nil {
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 8) {
-                    ForEach(activeChips) { chip in
+                    if let pivot = activePivot, !activeSignals.contains(where: { $0.kind == "pivot" }) {
                         Button {
-                            withAnimation(reduceMotion ? nil : PolarMotion.quick) {
-                                _ = dismissedChipIDs.insert(chip.id)
-                            }
+                            withAnimation(reduceMotion ? nil : PolarMotion.quick) { activePivot = nil }
                         } label: {
                             HStack(spacing: 6) {
-                                Text(chip.label)
+                                Text("Like: \(pivot.anchorTitle ?? "Title")")
                                     .font(.polar(.caption, weight: .semibold))
                                 Image(systemName: "xmark")
                                     .font(.polar(9, weight: .bold))
@@ -685,13 +660,51 @@ struct SearchView: View {
                             .foregroundStyle(PolarColors.ink)
                             .padding(.horizontal, 12)
                             .padding(.vertical, 8)
-                            .background(PolarColors.surfaceElevated, in: Capsule())
+                            .background(PolarColors.accent.opacity(0.22), in: Capsule())
+                            .overlay(Capsule().strokeBorder(PolarColors.accent.opacity(0.5), lineWidth: 0.75))
+                            .frame(minHeight: 44)
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(PolarPressStyle())
+                    }
+                    ForEach(activeSignals, id: \.id) { sig in
+                        Button {
+                            guard sig.removable else { return }
+                            withAnimation(reduceMotion ? nil : PolarMotion.quick) {
+                                if sig.id.hasPrefix("pivot:"), activePivot != nil {
+                                    activePivot = nil
+                                } else if !excludedSignalIDs.contains(sig.id) {
+                                    excludedSignalIDs.append(sig.id)
+                                }
+                            }
+                        } label: {
+                            HStack(spacing: 6) {
+                                Text(sig.label)
+                                    .font(.polar(.caption, weight: .semibold))
+                                if sig.removable {
+                                    Image(systemName: "xmark")
+                                        .font(.polar(9, weight: .bold))
+                                        .foregroundStyle(PolarColors.inkSecondary)
+                                }
+                            }
+                            .foregroundStyle(PolarColors.ink)
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 8)
+                            .background(
+                                sig.kind == "exclude"
+                                    ? Color.red.opacity(0.14)
+                                    : (sig.kind == "tone" || sig.kind == "pivot")
+                                        ? PolarColors.accent.opacity(0.18)
+                                        : PolarColors.surfaceElevated,
+                                in: Capsule()
+                            )
                             .overlay(Capsule().strokeBorder(PolarColors.hairline, lineWidth: 0.75))
                             .frame(minHeight: 44)
                             .contentShape(Rectangle())
                         }
                         .buttonStyle(PolarPressStyle())
-                        .accessibilityLabel("Remove \(chip.label) filter and search literally")
+                        .disabled(!sig.removable)
+                        .accessibilityLabel(sig.removable ? "Remove \(sig.label) filter" : sig.label)
                     }
                 }
                 .padding(.horizontal, PolarSpacing.md)
@@ -731,7 +744,7 @@ struct SearchView: View {
             .sensoryFeedback(.selection, trigger: scope)
         }
 
-        if let searchError, results == nil && animeResults.isEmpty {
+        if let searchError, topInterleaved.isEmpty && animeResults.isEmpty {
             PolarErrorState(
                 title: "Search Unavailable",
                 message: searchError,
@@ -742,7 +755,7 @@ struct SearchView: View {
                 }
             )
             .padding(.top, 28)
-        } else if searching && results == nil && animeResults.isEmpty {
+        } else if searching && topInterleaved.isEmpty && animeResults.isEmpty {
             searchSkeletonView
         } else {
             let hasAny = !topInterleaved.isEmpty || !filteredMovies.isEmpty || !filteredSeries.isEmpty || !filteredAnime.isEmpty || !filteredPeople.isEmpty
@@ -750,19 +763,34 @@ struct SearchView: View {
                 VStack(spacing: PolarSpacing.lg) {
                     PolarEmptyState(
                         icon: "magnifyingglass",
-                        title: "No Results for “\(trimmedQuery)”",
-                        message: activeChips.isEmpty
-                            ? "Try searching for another show, movie, anime, or person."
-                            : "Try removing a filter chip above to search literally.",
-                        compact: true,
-                        actionTitle: activeChips.isEmpty ? nil : "Search Literally",
-                        action: activeChips.isEmpty ? nil : {
-                            withAnimation(reduceMotion ? nil : PolarMotion.quick) {
-                                for c in parsedQuery.chips { _ = dismissedChipIDs.insert(c.id) }
-                            }
-                        }
+                        title: "No Results for “\(trimmedQuery.isEmpty ? (activePivot?.anchorTitle ?? "") : trimmedQuery)”",
+                        message: activeRelaxations.isEmpty
+                            ? "Try searching for another title, mood, or plot description."
+                            : "Try relaxing a constraint below:",
+                        compact: true
                     )
                     .padding(.top, 12)
+
+                    if !activeRelaxations.isEmpty {
+                        ScrollView(.horizontal, showsIndicators: false) {
+                            HStack(spacing: 8) {
+                                ForEach(activeRelaxations, id: \.dropSignalId) { rel in
+                                    Button(rel.label) {
+                                        if !excludedSignalIDs.contains(rel.dropSignalId) {
+                                            excludedSignalIDs.append(rel.dropSignalId)
+                                        }
+                                    }
+                                    .font(.polar(.caption, weight: .semibold))
+                                    .foregroundStyle(PolarColors.ink)
+                                    .padding(.horizontal, 14)
+                                    .frame(minHeight: 40)
+                                    .background(PolarColors.surfaceElevated, in: Capsule())
+                                    .overlay(Capsule().strokeBorder(PolarColors.accent.opacity(0.45), lineWidth: 0.75))
+                                }
+                            }
+                            .padding(.horizontal, PolarSpacing.md)
+                        }
+                    }
 
                     if !trendingPicks.isEmpty {
                         horizontalCardShelf("Trending Right Now", cards: trendingPicks, onSeeAll: nil)
@@ -770,44 +798,58 @@ struct SearchView: View {
                 }
             } else {
                 VStack(alignment: .leading, spacing: PolarSpacing.lg) {
-                    if searching {
-                        HStack(spacing: 8) {
-                            ProgressView().controlSize(.small)
-                            Text("Searching…")
-                                .font(.polar(.caption, weight: .medium))
-                                .foregroundStyle(PolarColors.inkSecondary)
-                        }
-                        .padding(.horizontal, PolarSpacing.md)
-                    }
-
                     switch effectiveScope {
                     case .all:
-                        if !topInterleaved.isEmpty && (!smartHits.isEmpty || (!filteredMovies.isEmpty && !filteredSeries.isEmpty)) {
-                            horizontalCardShelf("Top Results", cards: topInterleaved, onSeeAll: nil)
-                        }
-                        if !filteredSeries.isEmpty {
-                            horizontalCardShelf(
-                                "Series",
-                                cards: filteredSeries,
-                                onSeeAll: filteredSeries.count > 6 ? { scope = .series } : nil
-                            )
-                        }
-                        if !filteredMovies.isEmpty {
-                            horizontalCardShelf(
-                                "Movies",
-                                cards: filteredMovies,
-                                onSeeAll: filteredMovies.count > 6 ? { scope = .movies } : nil
-                            )
-                        }
-                        if !filteredAnime.isEmpty {
-                            animeShelf(
-                                title: "Anime",
-                                items: filteredAnime,
-                                onSeeAll: filteredAnime.count > 6 ? { scope = .anime } : nil
-                            )
-                        }
-                        if !filteredPeople.isEmpty {
+                        if !filteredPeople.isEmpty && smartOutput?.intentKind == "person" {
                             peopleSection(filteredPeople)
+                        }
+                        if !topInterleaved.isEmpty {
+                            let title = activePivot?.anchorTitle.map { "Similar to \($0)" } ?? "Top Results"
+                            if isSemanticMode {
+                                semanticGridSection(title, cards: topInterleaved)
+                            } else {
+                                horizontalCardShelf(title, cards: topInterleaved, onSeeAll: nil)
+                            }
+                        }
+                        if !isSemanticMode {
+                            if !filteredSeries.isEmpty {
+                                horizontalCardShelf(
+                                    "Series",
+                                    cards: filteredSeries,
+                                    onSeeAll: filteredSeries.count > 6 ? { scope = .series } : nil
+                                )
+                            }
+                            if !filteredMovies.isEmpty {
+                                horizontalCardShelf(
+                                    "Movies",
+                                    cards: filteredMovies,
+                                    onSeeAll: filteredMovies.count > 6 ? { scope = .movies } : nil
+                                )
+                            }
+                            if !filteredAnime.isEmpty {
+                                animeShelf(
+                                    title: "Anime",
+                                    items: filteredAnime,
+                                    onSeeAll: filteredAnime.count > 6 ? { scope = .anime } : nil
+                                )
+                            }
+                        }
+                        if !filteredPeople.isEmpty && smartOutput?.intentKind != "person" {
+                            peopleSection(filteredPeople)
+                        }
+                        if !smartNeighbors.isEmpty,
+                           let anchorTitle = smartOutput?.anchorTitle ?? smartOutput?.correctedTitle {
+                            let anchorId = smartOutput?.anchorId
+                            horizontalCardShelf(
+                                "More Like \(anchorTitle)",
+                                cards: smartNeighbors.map(upgradedCard),
+                                onSeeAll: anchorId.map { aid in
+                                    {
+                                        activePivot = SmartPivotInput(anchorId: aid, anchorTitle: anchorTitle, modifier: "")
+                                        query = ""
+                                    }
+                                }
+                            )
                         }
 
                     case .movies:
@@ -823,9 +865,54 @@ struct SearchView: View {
                         peopleGridSection(filteredPeople)
                     }
                 }
-                .opacity(searching ? 0.6 : 1.0)
-                .animation(reduceMotion ? nil : .easeOut(duration: 0.18), value: searching)
             }
+        }
+    }
+
+    private func semanticGridSection(_ title: String, cards: [Card]) -> some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text(title)
+                .font(.polar(19, weight: .bold))
+                .foregroundStyle(PolarColors.ink)
+                .padding(.horizontal, 12)
+
+            LazyVGrid(columns: columns, spacing: 14) {
+                ForEach(cards, id: \.id) { card in
+                    let hit = hitById[card.id]
+                    let sub = hit.map { SmartSearchHelpers.subtitle(for: $0, hydrated: hydratedById[card.id]) } ?? ""
+                    let tags = hit.map { SmartSearchHelpers.reasons(for: $0, limit: 2) } ?? []
+                    VStack(alignment: .leading, spacing: 4) {
+                        TitleDrawerButton(card: card, imageURL: card.poster ?? card.background, cornerRadius: PolarRadii.poster) {
+                            PosterCard(card: card, isSaved: model.isSaved(card.id))
+                        }
+                        .accessibilityLabel(cardAccessibilityLabel(card))
+                        .simultaneousGesture(TapGesture().onEnded {
+                            dismissKeyboard()
+                            if !trimmedQuery.isEmpty { model.recordSearch(trimmedQuery) }
+                        })
+                        .contextMenu {
+                            CardContextMenu(card: card, model: model)
+                        }
+                        Text(card.name)
+                            .font(.polar(.caption, weight: .semibold))
+                            .foregroundStyle(PolarColors.ink)
+                            .lineLimit(1)
+                        if !sub.isEmpty {
+                            Text(sub)
+                                .font(.polar(.caption2))
+                                .foregroundStyle(PolarColors.inkSecondary)
+                                .lineLimit(1)
+                        }
+                        if !tags.isEmpty {
+                            Text(tags.joined(separator: " · "))
+                                .font(.polar(10, weight: .medium))
+                                .foregroundStyle(PolarColors.inkSecondary.opacity(0.85))
+                                .lineLimit(1)
+                        }
+                    }
+                }
+            }
+            .padding(.horizontal, 12)
         }
     }
 

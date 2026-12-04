@@ -106,7 +106,6 @@ and on Linux as an AppImage, the app updates itself when a new version is out.
         <li>Watchlist, history and your own playlists</li>
         <li>Search, filter and sort your saved and watched titles by type, status, genre, year and rating</li>
         <li>Export your library and history to a file, and import it on another device or profile</li>
-        <li>Downloads to watch later, a single episode or a whole season</li>
         <li>Downloads to watch later, a single episode or a whole season, in the folder you choose</li>
         <li>Keep the next episodes of a show downloaded as you watch (while the app is open)</li>
         <li>A right-click menu on any card for quick actions</li>
@@ -291,8 +290,7 @@ Notifications (Settings → Notifications) show only from an installed or bundle
 (`bunx tauri build --debug --bundles app`), not the bare binary `bun run app` starts; on Windows the installed app,
 whose Start menu shortcut carries the app's id.
 
-Accounts and watch parties need a Supabase project: copy `.env.example` to `.env` and fill it in
-([docs/supabase-storage.md](docs/supabase-storage.md)). Leave it out and the app runs without accounts.
+Accounts and watch parties need a Supabase project: copy `.env.example` to `.env` and fill it in. Leave it out and the app runs without accounts.
 
 To run the optional catalog add-on locally:
 
@@ -312,12 +310,7 @@ flowchart LR
   UI -->|sign-in, sync,<br>watch parties| Supabase["Supabase<br>optional"]
 ```
 
-How the code is put together, and where each feature above lives: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
-The interface's components and conventions: [docs/ui-components.md](docs/ui-components.md). What could only be
-read, not run, before release, and how to check it: [docs/unverified.md](docs/unverified.md). Checks to run before
-a pull request: `bun run typecheck`, `bun run test`, and `cargo test --workspace`; CI runs these and the Playwright
-tests (`bun run e2e`) on every push, and a smoke test of the built app nightly. How to run and add each kind of test:
-[docs/testing.md](docs/testing.md).
+Checks to run before a pull request: `bun run typecheck`, `bun run test`, and `cargo test --workspace`; CI runs these and the Playwright tests (`bun run e2e`) on every push, and a smoke test of the built app nightly.
 
 To take an issue, comment `/assign` on it (no access to the repository needed); `/unassign` gives it back.
 What the project won't accept, and the rules coding agents follow: [CONTRIBUTING.md](CONTRIBUTING.md),

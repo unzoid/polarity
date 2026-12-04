@@ -1,0 +1,17 @@
+name = "polarity-sync-edge"
+main = "src/index.ts"
+compatibility_date = "2026-10-01"
+
+[[r2_buckets]]
+binding = "SYNC_BLOBS"
+bucket_name = "polarity-sync-blobs"
+
+[[d1_databases]]
+binding = "SYNC_DB"
+database_name = "polarity-sync-cursors"
+# Bind the deployed D1 database UUID via Cloudflare dashboard or local wrangler override.
+database_id = "00000000-0000-0000-0000-000000000000"
+
+[vars]
+# Set SUPABASE_JWKS_URL to https://<project>.supabase.co/auth/v1/.well-known/jwks.json
+SUPABASE_JWKS_URL = ""

@@ -1,287 +1,130 @@
-@import "tailwindcss";
-@import "@fontsource-variable/inter";
+@import "tailwindcss" source("./");
 
-/* Theme follows the system. Indigo-tinted neutrals around Polarity's two accents: the app's
-   #5E5CE6 (light) and the logo star's #A7ABFF (dark). The --flute-* tokens color the fluted-glass
-   panels (components/Flutes.tsx) and must stay plain #rrggbb. */
+/* Latin-only Inter Variable: avoids emitting 6 unused script subsets (170 kB) and prevents
+   an 85 kB latin-ext download if a GitHub issue title includes an accented glyph. */
+@font-face {
+  font-family: "Inter Variable";
+  font-style: normal;
+  font-display: swap;
+  font-weight: 100 900;
+  src: url("@fontsource-variable/inter/files/inter-latin-wght-normal.woff2") format("woff2-variations");
+  unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329,
+    U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD;
+}
+
+/* Metric-matched fallback eliminates FOUT layout shift while Inter Variable downloads. */
+@font-face {
+  font-family: "Inter Fallback";
+  src: local("Arial");
+  size-adjust: 107%;
+  ascent-override: 90%;
+  descent-override: 22%;
+  line-gap-override: 0%;
+}
+
+/* System theme tokens; --flute-* must stay plain #rrggbb for Flutes.tsx WebGL parser. */
 :root {
   color-scheme: light dark;
-  --canvas: #fbfbff;
-  --tile: #f1f1f9;
-  --tile-2: #e8e8f5;
-  --ink: #14152e;
-  --mute: #5c5e7c;
-  --faint: #8587a3;
-  --hair: rgb(20 21 46 / 0.08);
-  --edge: rgb(20 21 46 / 0.1);
-  --accent: #5e5ce6;
-  --accent-hover: #6a68f0;
-  --accent-ink: #ffffff;
-  --icon: #5e5ce6;
-  --flute-top: #f5f5ff;
-  --flute-bottom: #bcbefe;
-  --flute-glow: #9194ff;
-  --flute-light: #ffffff;
-  --flute-grain: 0.025;
-  --glass-btn: rgb(255 255 255 / 0.55);
-  --beta-bg: #e3f1fd;
-  --beta-ink: #0a6fc2;
-  --progress-bg: #ecedff;
-  --progress-ink: #4d52cc;
-  --planned-bg: #ececf0;
-  --planned-ink: #5c5c63;
-  --shadow: rgb(0 0 0 / 0.2);
+  --canvas: #fbfbff; --tile: #f1f1f9; --tile-2: #e8e8f5;
+  --ink: #14152e; --mute: #5c5e7c; --faint: #8587a3;
+  --hair: rgb(20 21 46 / 0.08); --edge: rgb(20 21 46 / 0.1);
+  --accent: #5e5ce6; --accent-hover: #6a68f0; --accent-ink: #ffffff; --icon: #5e5ce6; --logo-star: currentColor;
+  --flute-top: #f5f5ff; --flute-bottom: #bcbefe; --flute-glow: #9194ff; --flute-light: #ffffff; --flute-grain: 0.025;
+  --glass-btn: rgb(255 255 255 / 0.55); --shadow: rgb(0 0 0 / 0.2);
+  --beta-bg: #e3f1fd; --beta-ink: #0a6fc2; --progress-bg: #ecedff; --progress-ink: #4d52cc; --planned-bg: #ececf0; --planned-ink: #5c5c63;
 }
 @media (prefers-color-scheme: dark) {
   :root {
-    --canvas: #07070d;
-    --tile: #10111c;
-    --tile-2: #171829;
-    --ink: #f3f3ff;
-    --mute: #a3a5c2;
-    --faint: #6f7192;
-    --hair: rgb(255 255 255 / 0.08);
-    --edge: rgb(255 255 255 / 0.1);
-    --accent: #a7abff;
-    --accent-hover: #babdff;
-    --accent-ink: #0d0e24;
-    --icon: #a7abff;
-    --flute-top: #0b0c1d;
-    --flute-bottom: #282a70;
-    --flute-glow: #5e5ce6;
-    --flute-light: #a7abff;
-    --flute-grain: 0.04;
-    --glass-btn: rgb(255 255 255 / 0.12);
-    --beta-bg: #0e2a40;
-    --beta-ink: #4fb0ff;
-    --progress-bg: #23244d;
-    --progress-ink: #a7abff;
-    --planned-bg: #222225;
-    --planned-ink: #a1a1a6;
-    --shadow: rgb(0 0 0 / 0.6);
+    --canvas: #07070d; --tile: #10111c; --tile-2: #171829;
+    --ink: #f3f3ff; --mute: #a3a5c2; --faint: #6f7192;
+    --hair: rgb(255 255 255 / 0.08); --edge: rgb(255 255 255 / 0.1);
+    --accent: #a7abff; --accent-hover: #babdff; --accent-ink: #0d0e24; --icon: #a7abff; --logo-star: #a7abff;
+    --flute-top: #0b0c1d; --flute-bottom: #282a70; --flute-glow: #5e5ce6; --flute-light: #a7abff; --flute-grain: 0.04;
+    --glass-btn: rgb(255 255 255 / 0.12); --shadow: rgb(0 0 0 / 0.6);
+    --beta-bg: #0e2a40; --beta-ink: #4fb0ff; --progress-bg: #23244d; --progress-ink: #a7abff; --planned-bg: #222225; --planned-ink: #a1a1a6;
   }
 }
 
 @theme inline {
-  --font-sans: "Inter Variable", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
-  --color-canvas: var(--canvas);
-  --color-tile: var(--tile);
-  --color-tile-2: var(--tile-2);
-  --color-ink: var(--ink);
-  --color-mute: var(--mute);
-  --color-faint: var(--faint);
-  --color-hair: var(--hair);
-  --color-accent: var(--accent);
-  --color-accent-hover: var(--accent-hover);
-  --color-accent-ink: var(--accent-ink);
-  --color-icon: var(--icon);
+  --font-sans: "Inter Variable", "Inter Fallback", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  --color-canvas: var(--canvas); --color-tile: var(--tile); --color-tile-2: var(--tile-2);
+  --color-ink: var(--ink); --color-mute: var(--mute); --color-faint: var(--faint); --color-hair: var(--hair);
+  --color-accent: var(--accent); --color-accent-hover: var(--accent-hover); --color-accent-ink: var(--accent-ink); --color-icon: var(--icon);
   --ease-out-strong: cubic-bezier(0.23, 1, 0.32, 1);
 }
 
 @layer base {
-  html {
-    scroll-padding-top: 4rem;
-    -webkit-text-size-adjust: 100%;
-    /* Theme changes ease instead of flashing. */
-    transition: background-color 300ms ease;
-  }
-  body {
-    @apply bg-canvas text-ink font-sans antialiased;
-    font-size: 1.0625rem;
-    line-height: 1.5;
-    letter-spacing: -0.012em;
-    -webkit-tap-highlight-color: transparent;
-  }
-  :focus-visible {
-    outline: 2px solid var(--accent);
-    outline-offset: 3px;
-    border-radius: 6px;
-  }
-  ::selection {
-    background: color-mix(in srgb, var(--accent) 35%, transparent);
-  }
+  html { scroll-padding-top: 4rem; -webkit-text-size-adjust: 100%; transition: background-color 300ms ease; }
+  body { @apply bg-canvas text-ink font-sans antialiased; font-size: 1.0625rem; line-height: 1.5; letter-spacing: -0.012em; -webkit-tap-highlight-color: transparent; }
+  :focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; border-radius: 6px; }
+  ::selection { background: color-mix(in srgb, var(--accent) 35%, transparent); }
 }
 
-/* Type scale: tracking tightens as size grows; leading tightens with it. */
-@utility text-display {
-  font-size: clamp(2.5rem, 5.6vw, 4.5rem);
-  line-height: 1;
-  letter-spacing: -0.045em;
-  font-weight: 600;
-}
-@utility text-headline {
-  font-size: clamp(2rem, 4vw, 3.25rem);
-  line-height: 1.04;
-  letter-spacing: -0.036em;
-  font-weight: 600;
-}
-/* Fluted-glass panel: the plain gradient shows until (or unless) WebGL draws over it. In the
-   components layer so utilities (absolute inset-0) still place it. */
-@layer components {
-  .flutes {
-    overflow: hidden;
-    background: linear-gradient(180deg, var(--flute-top), var(--flute-bottom));
-  }
-  .flutes canvas {
-    opacity: 0;
-    transition: opacity 700ms ease;
-  }
-  .flutes canvas[data-ready] {
-    opacity: 1;
-  }
-}
-
-/* FAQ accordion (phones): the answer's height opens and closes where ::details-content and
-   interpolate-size are supported; elsewhere it toggles instantly. */
-.faq-item {
-  interpolate-size: allow-keywords;
-}
-.faq-item::details-content {
-  block-size: 0;
-  overflow: hidden;
-  opacity: 0;
-  transition:
-    block-size 250ms var(--ease-out-strong),
-    opacity 200ms ease,
-    content-visibility 250ms allow-discrete;
-}
-.faq-item[open]::details-content {
-  block-size: auto;
-  opacity: 1;
-}
-
-/* Phone menu: rows grow 0fr → 1fr inside the nav bar, the links fade and settle 6px. */
-.nav-menu {
-  display: grid;
-  grid-template-rows: 0fr;
-  transition: grid-template-rows 220ms var(--ease-out-strong);
-}
-.nav-menu[data-open] {
-  grid-template-rows: 1fr;
-}
-.nav-menu > * {
-  min-height: 0;
-  overflow: hidden;
-  opacity: 0;
-  transform: translateY(-6px);
-  transition:
-    opacity 160ms ease,
-    transform 220ms var(--ease-out-strong);
-}
-.nav-menu[data-open] > * {
-  opacity: 1;
-  transform: none;
-}
-/* Menu ↔ close icons crossfade in place with a small turn. */
-.nav-icon {
-  grid-area: 1 / 1;
-  transition:
-    opacity 150ms ease,
-    transform 200ms var(--ease-out-strong);
-}
-.nav-icon[data-hidden] {
-  opacity: 0;
-  transform: rotate(-45deg) scale(0.9);
-}
-
-/* Showcase pager: the active dot fills over --slide, then advances (onAnimationEnd). */
-@keyframes fill {
-  from {
-    transform: scaleX(0);
-  }
-}
-.pager-fill {
-  transform-origin: left;
-  animation: fill var(--slide, 7s) linear both;
-}
-.pager-paused .pager-fill {
-  animation-play-state: paused;
-}
-@utility text-title {
-  font-size: clamp(1.625rem, 2.6vw, 2.25rem);
-  line-height: 1.12;
-  letter-spacing: -0.028em;
-  font-weight: 620;
-}
-@utility text-lede {
-  font-size: clamp(1.1875rem, 1.7vw, 1.4375rem);
-  line-height: 1.38;
-  letter-spacing: -0.019em;
-  font-weight: 450;
-}
-
-/* Pressables answer on pointer-down. */
+@utility text-display { font-size: clamp(2.5rem, 5.6vw, 4.5rem); line-height: 1; letter-spacing: -0.045em; font-weight: 600; }
+@utility text-headline { font-size: clamp(2rem, 4vw, 3.25rem); line-height: 1.04; letter-spacing: -0.036em; font-weight: 600; }
+@utility text-title { font-size: clamp(1.625rem, 2.6vw, 2.25rem); line-height: 1.12; letter-spacing: -0.028em; font-weight: 620; }
+@utility text-lede { font-size: clamp(1.1875rem, 1.7vw, 1.4375rem); line-height: 1.38; letter-spacing: -0.019em; font-weight: 450; }
+/* Below-the-fold sections skip initial offscreen layout and paint work. */
+@utility cv-auto { content-visibility: auto; contain-intrinsic-size: auto 560px; }
 @utility press {
   transition: transform 160ms var(--ease-out-strong), background-color 200ms ease;
-  &:active {
-    transform: scale(0.97);
-    transition-duration: 80ms;
+  &:active { transform: scale(0.97); transition-duration: 80ms; }
+}
+
+@layer components {
+  .flutes {
+    overflow: hidden; background: linear-gradient(180deg, var(--flute-top), var(--flute-bottom));
+    & canvas { opacity: 0; transition: opacity 700ms ease; }
+    & canvas[data-ready] { opacity: 1; }
   }
 }
 
-/* One-shot hero entrance. `backwards` keeps delayed items hidden until their turn, and lets the
-   animation go once it ends: a filled filter/opacity animation makes the element its own backdrop
-   root, so backdrop-filter inside it (the glass GitHub button) would only see the empty wrapper. */
-@keyframes enter {
-  from {
-    opacity: 0;
-    transform: translateY(var(--rise, 12px)) scale(var(--from-scale, 1));
-    filter: blur(var(--blur, 0px));
+.faq-item {
+  interpolate-size: allow-keywords;
+  &::details-content {
+    block-size: 0; overflow: hidden; opacity: 0;
+    transition: block-size 250ms var(--ease-out-strong), opacity 200ms ease, content-visibility 250ms allow-discrete;
   }
-}
-.enter {
-  animation: enter var(--dur, 700ms) var(--ease-out-strong) var(--delay, 0ms) backwards;
+  &[open]::details-content { block-size: auto; opacity: 1; }
 }
 
-/* Scroll reveal: a section heading block or tile arrives as one unit. */
+.nav-menu {
+  display: grid; grid-template-rows: 0fr; transition: grid-template-rows 220ms var(--ease-out-strong);
+  &[data-open] { grid-template-rows: 1fr; }
+  & > * {
+    min-height: 0; overflow: hidden; opacity: 0; transform: translateY(-6px);
+    transition: opacity 160ms ease, transform 220ms var(--ease-out-strong);
+  }
+  &[data-open] > * { opacity: 1; transform: none; }
+}
+.nav-icon {
+  grid-area: 1 / 1; transition: opacity 150ms ease, transform 200ms var(--ease-out-strong);
+  &[data-hidden] { opacity: 0; transform: rotate(-45deg) scale(0.9); }
+}
+
+@keyframes fill { from { transform: scaleX(0); } }
+.pager-fill { transform-origin: left; animation: fill var(--slide, 7s) linear both; }
+.pager-paused .pager-fill { animation-play-state: paused; }
+
+/* One-shot hero entrance (composite-only: opacity + transform; no animated filter layers). */
+@keyframes enter { from { opacity: 0; transform: translateY(var(--rise, 12px)) scale(var(--from-scale, 1)); } }
+.enter { animation: enter var(--dur, 700ms) var(--ease-out-strong) var(--delay, 0ms) backwards; }
+
 .reveal {
-  transition:
-    opacity 700ms var(--ease-out-strong),
-    transform 900ms var(--ease-out-strong);
-}
-.reveal:not([data-in]) {
-  opacity: 0;
-  transform: translateY(16px);
+  transition: opacity 700ms var(--ease-out-strong), transform 900ms var(--ease-out-strong);
+  &:not([data-in]) { opacity: 0; transform: translateY(16px); }
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .enter {
-    animation-name: fade;
-    animation-duration: 300ms;
-    animation-delay: 0ms;
-  }
-  .reveal {
-    transition: opacity 300ms ease;
-  }
-  .reveal:not([data-in]) {
-    transform: none;
-  }
-  .press:active {
-    transform: none;
-  }
-  /* Keep the fades; drop the size and position changes. */
-  .faq-item::details-content,
-  .nav-menu {
-    transition-property: opacity, content-visibility;
-  }
-  .nav-menu > *,
-  .nav-icon {
-    transform: none !important;
-  }
-  /* No auto-advance: the pager only moves when a dot is pressed. */
-  .pager-fill {
-    animation: none;
-  }
+  .enter { animation-name: fade; animation-duration: 300ms; animation-delay: 0ms; }
+  .reveal { transition: opacity 300ms ease; }
+  .reveal:not([data-in]), .press:active { transform: none; }
+  .faq-item::details-content, .nav-menu { transition-property: opacity, content-visibility; }
+  .nav-menu > *, .nav-icon { transform: none !important; }
+  .pager-fill { animation: none; }
 }
-@keyframes fade {
-  from {
-    opacity: 0;
-  }
-}
+@keyframes fade { from { opacity: 0; } }
 
 @media (prefers-reduced-transparency: reduce) {
-  .material {
-    background: var(--color-canvas) !important;
-    backdrop-filter: none !important;
-  }
+  .material { background: var(--color-canvas) !important; backdrop-filter: none !important; }
 }
