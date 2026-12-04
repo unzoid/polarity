@@ -77,25 +77,37 @@ jobs:
         with: { name: polarity-Android, path: 'out/*', if-no-files-found: error, compression-level: 0, retention-days: 14 }
 
   ios:
-    name: Build (iOS)
+    name: Build (iOS — Native SwiftUI)
     runs-on: macos-latest
-    timeout-minutes: 150
+    timeout-minutes: 120
     env:
-      VITE_POLAR_CHANNEL: release
-      VITE_SUPABASE_URL: ${{ secrets.VITE_SUPABASE_URL }}
-      VITE_SUPABASE_PUBLISHABLE_KEY: ${{ secrets.VITE_SUPABASE_PUBLISHABLE_KEY }}
+      POLAR_SUPABASE_URL: ${{ secrets.VITE_SUPABASE_URL }}
+      POLAR_SUPABASE_KEY: ${{ secrets.VITE_SUPABASE_PUBLISHABLE_KEY }}
+      POLAR_REQUIRE_MPV: '1'
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with: { persist-credentials: false }
       - uses: ./.github/actions/setup-apple
-        with: { targets: aarch64-apple-ios, cache-key: ios, libmpv: device, init-tauri: 'true' }
-      - name: Build and collect IPA
+        with: { targets: aarch64-apple-ios, cache-key: ios-swift-release, bun: 'false', libmpv: device }
+      - name: Build the iOS core (UniFFI)
+        run: scripts/ios-core.sh device
+      - name: Build native SwiftUI app and package unsigned IPA
+        working-directory: apple
         run: |
-          bun run tauri ios build --ci --no-sign
-          mkdir out
-          find src-tauri/gen/apple/build -name '*.ipa' -exec cp {} out/ \;
-          cp "$RUNNER_TEMP/ios-libmpv/out/polarity-ios-mpv-sources.tar.xz" out/
-          ls -la out
+          set -euo pipefail
+          xcodegen generate
+          xcodebuild -project Polarity.xcodeproj -scheme Polarity -configuration Release \
+            -destination 'generic/platform=iOS' -derivedDataPath build/DerivedData \
+            ARCHS=arm64 ONLY_ACTIVE_ARCH=NO CODE_SIGNING_ALLOWED=NO \
+            POLAR_SUPABASE_URL="$POLAR_SUPABASE_URL" POLAR_SUPABASE_KEY="$POLAR_SUPABASE_KEY" \
+            POLAR_REQUIRE_MPV=1 build
+          app=build/DerivedData/Build/Products/Release-iphoneos/Polarity.app
+          test -f "$app/Polarity"
+          rm -rf build/ipa-stage && mkdir -p build/ipa-stage/Payload ../out
+          cp -R "$app" build/ipa-stage/Payload/Polarity.app
+          (cd build/ipa-stage && zip -qry ../../out/Polarity.ipa Payload)
+          cp "$RUNNER_TEMP/ios-libmpv/out/polarity-ios-mpv-sources.tar.xz" ../out/
+          ls -la ../out
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with: { name: polarity-iOS, path: 'out/*', if-no-files-found: error, compression-level: 0, retention-days: 14 }
 

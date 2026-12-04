@@ -9,7 +9,7 @@ import {
   type Profile, type PushResult, type RemotePlaylist, type SyncChanges,
 } from "./backend";
 import { parsePresence } from "../party/messages";
-import { friendFromState, isProfileId, parseInvite } from "../friends/messages";
+import { isProfileId, parseFriendPresence, parseInvite } from "../friends/messages";
 import { normalizeAvatar } from "./avatars";
 import { lockFromRow, lockToRow, type LockRow } from "./profileLock";
 import { fromHex, toHex } from "../library/playlistCodec";
@@ -191,8 +191,8 @@ export function createSupabaseBackend(url: string, key: string): AccountBackend 
       invite: (p, other, party) => call("friend_invite", { p, other, party }),
       connect(profileId, { onPresence, onInvite, onChanged }) {
         let closed = false;
-        let joined = false;
         let wish: FriendPresence | null | undefined;
+        let followedIds = new Set<string>();
         const ready = db.realtime.setAuth();
         const sub = (c: RealtimeChannel, onJoined?: () => void) =>
           subCh(ready, c, (status, e) => {
@@ -200,37 +200,67 @@ export function createSupabaseBackend(url: string, key: string): AccountBackend 
             if (status === "SUBSCRIBED") onJoined?.();
             else if (status === "CHANNEL_ERROR" || status === "TIMED_OUT") console.warn("[friends] realtime:", e?.message ?? status);
           }, warnFailed("friends realtime"));
+        // Single multiplexed private channel per online user (replaces up to 52 per-friend channels).
         const inbox = db.channel(`invites:${profileId}`, { config: { private: true } });
         inbox.on("broadcast", { event: "invite" }, ({ payload }) => { const inv = parseInvite(payload); if (inv && !closed) onInvite(inv); });
         inbox.on("broadcast", { event: "changed" }, () => !closed && onChanged());
-        sub(inbox);
-        const own = db.channel(`friends:${profileId}`, { config: { private: true, presence: { key: profileId } } });
-        const show = (p: FriendPresence | null) => void (p ? own.track(p) : own.untrack()).catch(warnFailed("friends presence"));
-        sub(own, () => { joined = true; if (wish !== undefined) show(wish); });
-        const followed = new Map<string, RealtimeChannel>();
-        return {
-          track(p) { wish = p; if (joined) show(p); },
-          follow(ids) {
-            for (const [id, c] of followed) {
-              if (ids.includes(id)) continue;
-              followed.delete(id);
-              void dropCh(c);
-              onPresence(id, null);
+        inbox.on("broadcast", { event: "presence" }, ({ payload }) => {
+          if (closed || !isRecord(payload) || typeof payload.from !== "string" || !isProfileId(payload.from)) return;
+          if (!followedIds.has(payload.from)) return;
+          const next = payload.presence == null ? null : (parseFriendPresence(payload.presence, payload.from) ?? null);
+          onPresence(payload.from, next);
+        });
+        const pushPresence = (p: FriendPresence | null) => {
+          void db.rpc("friend_set_presence", { p: profileId, state: p }).then(({ error }) => {
+            if (error && !isMissingFunction(error)) warnFailed("friends presence")(error);
+          });
+        };
+        const pullPresence = (ids: readonly string[]) => {
+          if (closed || !ids.length) return;
+          void db.rpc("friend_list_presence", { p: profileId }).then(({ data, error }) => {
+            if (closed) return;
+            if (error) {
+              if (!isMissingFunction(error)) warnFailed("friends presence")(error);
+              return;
+            }
+            const seen = new Set<string>();
+            for (const row of listOf(data, (r) => (isRecord(r) ? r : undefined))) {
+              const id = str(row.id);
+              if (!id || !followedIds.has(id)) continue;
+              seen.add(id);
+              onPresence(id, parseFriendPresence(row.presence, id) ?? null);
             }
             for (const id of ids) {
-              if (followed.has(id) || !isProfileId(id)) continue;
-              const c = db.channel(`friends:${id}`, { config: { private: true } });
-              followed.set(id, c);
-              c.on("presence", { event: "sync" }, () =>
-                !closed && followed.get(id) === c && onPresence(id, friendFromState(c.presenceState() as Record<string, unknown[]>, id)),
-              );
-              sub(c);
+              if (!seen.has(id) && followedIds.has(id)) onPresence(id, null);
             }
+          });
+        };
+        const keepalive = setInterval(() => {
+          if (!closed && wish) pushPresence(wish);
+        }, 3 * 60_000);
+        sub(inbox, () => {
+          if (wish !== undefined) pushPresence(wish);
+          if (followedIds.size) pullPresence([...followedIds]);
+        });
+        return {
+          track(p) {
+            wish = p;
+            pushPresence(p);
+          },
+          follow(ids) {
+            const next = new Set(ids.filter(isProfileId));
+            for (const old of followedIds) {
+              if (!next.has(old)) onPresence(old, null);
+            }
+            followedIds = next;
+            pullPresence([...next]);
           },
           close() {
             closed = true;
-            for (const c of [inbox, own, ...followed.values()]) void dropCh(c);
-            followed.clear();
+            clearInterval(keepalive);
+            if (wish) pushPresence(null);
+            followedIds.clear();
+            void dropCh(inbox);
           },
         };
       },

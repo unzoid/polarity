@@ -1,4 +1,4 @@
-//! Pure-Rust on-device Smart Search engine (`PSRC v2` + legacy `PSRC v1` fallback).
+//! Pure-Rust on-device Smart Search engine (`PSRC v2`).
 //!
 //! Runs identically across desktop, mobile, 32-bit Android TV, and Apple TV (`crates/ffi`)
 //! with zero ONNX or C++ ML dependencies.
@@ -9,7 +9,6 @@ mod parser;
 mod qenc;
 mod simd;
 mod text;
-mod v1;
 mod v2;
 
 use std::collections::HashMap;
@@ -17,17 +16,15 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
-use polar_addon::MetaPreview;
+use polar_addon::{Meta, MetaPreview};
 use serde::{Deserialize, Serialize};
 use tokio::sync::{Mutex, RwLock};
 
 use self::parser::{country_cue, parse_decade, single_tone_cue};
 use self::text::norm_title_v2;
-use self::v1::IndexV1;
 use self::v2::IndexV2;
 
 const FILE_V2: &str = "polar-search-v2.bin";
-const FILE_V1: &str = "polar-search-v1.bin";
 
 /// Default hosted index bundle on GitHub Releases (`smart-search-v2` data release).
 /// Override with `POLAR_SMART_SEARCH_URL` or disable remote fetches with `POLAR_SMART_SEARCH_URL=off`.
@@ -330,12 +327,8 @@ pub(crate) fn genres_from_mask(mask: u32) -> Vec<String> {
         .collect()
 }
 
-/// Loaded in-memory `PSRC` index (auto-detects `v2` and legacy `v1`).
-#[allow(clippy::large_enum_variant)]
-pub enum SmartSearchIndex {
-    V2(IndexV2),
-    V1(IndexV1),
-}
+/// Loaded in-memory `PSRC v2` index.
+pub struct SmartSearchIndex(IndexV2);
 
 impl SmartSearchIndex {
     pub fn from_bytes(raw: &[u8]) -> Result<Self, String> {
@@ -347,31 +340,21 @@ impl SmartSearchIndex {
         }
         let version = u32::from_le_bytes(raw[4..8].try_into().unwrap());
         match version {
-            2 => Ok(Self::V2(IndexV2::from_bytes(raw)?)),
-            1 => Ok(Self::V1(IndexV1::from_bytes(raw)?)),
+            2 => Ok(Self(IndexV2::from_bytes(raw)?)),
             other => Err(format!("unsupported PSRC version {other}")),
         }
     }
 
     pub fn version(&self) -> u32 {
-        match self {
-            Self::V2(_) => 2,
-            Self::V1(_) => 1,
-        }
+        2
     }
 
     pub fn encoder_kind(&self) -> u16 {
-        match self {
-            Self::V2(idx) => idx.encoder_kind(),
-            Self::V1(_) => 0,
-        }
+        self.0.encoder_kind()
     }
 
     pub fn len(&self) -> usize {
-        match self {
-            Self::V2(idx) => idx.len(),
-            Self::V1(idx) => idx.len(),
-        }
+        self.0.len()
     }
 
     pub fn is_empty(&self) -> bool {
@@ -387,26 +370,33 @@ impl SmartSearchIndex {
     }
 
     pub fn search_request(&self, req: &SmartSearchRequest) -> SmartSearchOutput {
-        match self {
-            Self::V2(idx) => idx.search_request(req),
-            Self::V1(idx) => idx.search_request(req),
-        }
+        self.0.search_request(req)
     }
 
     /// Encodes a query into the index's vector space (used by `polar-search-eval --dump-query-vecs`).
     pub fn encode_query_vec(&self, query: &str) -> Vec<f32> {
-        match self {
-            Self::V2(idx) => idx.encode_query_vec(query),
-            Self::V1(idx) => idx.encode_query_vec(query),
-        }
+        self.0.encode_query_vec(query)
     }
 
     /// Returns non-zero calibrated tone probabilities for a title ID (used by `polar-search-eval`).
     pub fn hit_tones(&self, id: &str) -> HashMap<String, f32> {
-        match self {
-            Self::V2(idx) => idx.hit_tones(id),
-            Self::V1(idx) => idx.hit_tones(id),
-        }
+        self.0.hit_tones(id)
+    }
+
+    pub fn tmdb_id_for_imdb(&self, ty: &str, imdb_id: &str) -> Option<u64> {
+        self.0.tmdb_id_for_imdb(ty, imdb_id)
+    }
+
+    pub fn imdb_id_for_tmdb(&self, ty: &str, tmdb_id: u64) -> Option<String> {
+        self.0.imdb_id_for_tmdb(ty, tmdb_id)
+    }
+
+    pub fn display_meta_for_imdb(&self, ty: &str, imdb_id: &str) -> Option<Meta> {
+        self.0.display_meta_for_imdb(ty, imdb_id)
+    }
+
+    pub fn knn_previews(&self, ty: &str, imdb_id: &str, limit: usize) -> Vec<MetaPreview> {
+        self.0.knn_previews(ty, imdb_id, limit)
     }
 }
 
@@ -462,7 +452,7 @@ fn resolve_remote_url(override_env: Option<&str>) -> Option<String> {
     }
 }
 
-/// Async handle to the cached local `polar-search-v2.bin` (or fallback `polar-search-v1.bin`) index.
+/// Async handle to the cached local `polar-search-v2.bin` index.
 #[derive(Clone)]
 pub struct SmartSearch {
     cache_dir: PathBuf,
@@ -485,6 +475,23 @@ impl SmartSearch {
         }
     }
 
+    /// Builds an in-memory `SmartSearch` pre-seeded with an already-parsed index (zero disk/network I/O).
+    #[cfg(test)]
+    pub(crate) fn from_loaded(index: SmartSearchIndex) -> Self {
+        Self {
+            cache_dir: PathBuf::new(),
+            http: polar_addon::shared_http_client(),
+            remote_url: None,
+            state: Arc::new(RwLock::new(State {
+                index: Some(Arc::new(index)),
+                loaded_path: None,
+                loaded_from: None,
+                failed_at: None,
+            })),
+            download_lock: Arc::new(Mutex::new(())),
+        }
+    }
+
     pub fn path(&self) -> PathBuf {
         if let Ok(override_path) = std::env::var("POLAR_SMART_SEARCH_INDEX") {
             let p = PathBuf::from(override_path.trim());
@@ -492,15 +499,34 @@ impl SmartSearch {
                 return p;
             }
         }
-        let v2 = self.cache_dir.join(FILE_V2);
-        if v2.exists() {
-            return v2;
-        }
-        let v1 = self.cache_dir.join(FILE_V1);
-        if v1.exists() {
-            return v1;
-        }
-        v2
+        self.cache_dir.join(FILE_V2)
+    }
+
+    /// Non-blocking snapshot of the already-loaded local index (never triggers a network fetch).
+    pub fn loaded_snapshot(&self) -> Option<Arc<SmartSearchIndex>> {
+        self.state.try_read().ok().and_then(|st| st.index.clone())
+    }
+
+    pub async fn tmdb_id_for_imdb(&self, ty: &str, imdb_id: &str) -> Option<u64> {
+        let idx = self.state.read().await.index.clone()?;
+        idx.tmdb_id_for_imdb(ty, imdb_id)
+    }
+
+    pub async fn imdb_id_for_tmdb(&self, ty: &str, tmdb_id: u64) -> Option<String> {
+        let idx = self.state.read().await.index.clone()?;
+        idx.imdb_id_for_tmdb(ty, tmdb_id)
+    }
+
+    pub async fn display_meta_for_imdb(&self, ty: &str, imdb_id: &str) -> Option<Meta> {
+        let idx = self.state.read().await.index.clone()?;
+        idx.display_meta_for_imdb(ty, imdb_id)
+    }
+
+    pub async fn knn_previews(&self, ty: &str, imdb_id: &str, limit: usize) -> Vec<MetaPreview> {
+        let Some(idx) = self.state.read().await.index.clone() else {
+            return Vec::new();
+        };
+        idx.knn_previews(ty, imdb_id, limit)
     }
 
     /// Loads the cached index into memory if present, downloads if missing, and refreshes when older than [`TTL`].
@@ -701,7 +727,7 @@ async fn load_index_blocking(path: PathBuf) -> Result<SmartSearchIndex, String> 
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::smart_search::simd::{dot_f32, dot_i8_packed_i4_128, fwht_128, l2_normalize, quantize_i8_128};
     use crate::smart_search::text::{bm25_tokenize_v2, fold_latin_to_ascii, norm_title_v2, stem_v2};
@@ -755,7 +781,7 @@ mod tests {
     }
 
     /// Builds a complete synthetic `PSRC v2` binary (`encoder_kind == 1` or `2`) using synthetic titles.
-    fn build_synthetic_v2(encoder_kind: u16) -> SmartSearchIndex {
+    pub(crate) fn build_synthetic_v2(encoder_kind: u16) -> SmartSearchIndex {
         let n_docs = 6usize;
         let why_tags = ["Dream heist", "Cozy holiday", "Time loop", "Studio A24"];
 
@@ -862,7 +888,7 @@ mod tests {
 
         let mut pool = Vec::new();
         let mut records = Vec::new();
-        for d in &docs {
+        for (idx, d) in docs.iter().enumerate() {
             let id_off = pool.len() as u32;
             pool.extend_from_slice(d.0.as_bytes());
             let title_off = pool.len() as u32;
@@ -876,7 +902,7 @@ mod tests {
             records.extend_from_slice(&(d.1.len() as u16).to_le_bytes());
             records.extend_from_slice(&alt_off.to_le_bytes());
             records.extend_from_slice(&(d.2.len() as u16).to_le_bytes());
-            records.extend_from_slice(&0u32.to_le_bytes()); // tmdb
+            records.extend_from_slice(&((100 + idx) as u32).to_le_bytes()); // tmdb
             records.extend_from_slice(&0u32.to_le_bytes()); // anilist
             records.extend_from_slice(&d.3.to_le_bytes()); // gmask
             records.extend_from_slice(&d.4.to_le_bytes()); // year
@@ -1362,5 +1388,24 @@ mod tests {
         for off in ["off", "OFF", "none", "false", "0"] {
             assert_eq!(resolve_remote_url(Some(off)), None);
         }
+    }
+
+    #[test]
+    fn v2_local_crosswalk_display_meta_and_knn_work() {
+        let idx = build_synthetic_v2(1);
+        assert_eq!(idx.tmdb_id_for_imdb("movie", "tt0000001"), Some(100));
+        assert_eq!(idx.tmdb_id_for_imdb("series", "tt0000001"), None);
+        assert_eq!(idx.imdb_id_for_tmdb("movie", 100).as_deref(), Some("tt0000001"));
+        assert_eq!(idx.imdb_id_for_tmdb("series", 100), None);
+
+        let meta = idx.display_meta_for_imdb("movie", "tt0000001").expect("display meta");
+        assert_eq!(meta.preview.name, "Dream Vault");
+        assert_eq!(meta.preview.release_info.as_deref(), Some("2010"));
+        assert_eq!(meta.details.tmdb_id, Some(100));
+        assert!(meta.preview.poster.as_deref().unwrap().contains("tt0000001"));
+
+        let knn = idx.knn_previews("movie", "tt0000001", 10);
+        assert_eq!(knn.len(), 1);
+        assert_eq!(knn[0].id, "tt0000002");
     }
 }

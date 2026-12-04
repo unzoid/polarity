@@ -283,7 +283,9 @@ pub fn run() {
                 player::preload();
             }
             let http = polar_addon::shared_http_client();
-            let indexer = Indexer::with_client(store.reading().data.settings.index_config(), http.clone());
+            let smart_search = polar_index::SmartSearch::with_client(cache.clone(), http.clone());
+            let indexer = Indexer::with_client(store.reading().data.settings.index_config(), http.clone())
+                .with_smart_search(smart_search.clone());
             app.manage(AppState {
                 indexer: RwLock::new(Arc::new(indexer)),
                 addons: AddonClient::with_client(http.clone()),
@@ -299,7 +301,7 @@ pub fn run() {
                 fillers: polar_anime::Fillers::with_client(cache.clone(), http.clone()),
                 anime_lists: polar_anime::AnimeLists::with_client(cache.clone(), http.clone()),
                 anime_catalog: polar_anime::AnimeCatalog::with_client(cache.clone(), http.clone()),
-                smart_search: polar_index::SmartSearch::with_client(cache.clone(), http),
+                smart_search,
                 pictures: OnceLock::new(),
             });
             // Warm the local anime id/franchise index and smart search index off the UI thread.

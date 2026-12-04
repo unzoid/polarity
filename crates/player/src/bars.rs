@@ -94,6 +94,12 @@ const BAR_LIT_PERMILLE: usize = 10;
 pub const CRISP_LINES: usize = 3;
 const CRISP_LIT_PERCENT: usize = 25;
 
+/// Zero-copy black-bar detection directly over a decoded NV12 / YUV420p Y-plane buffer
+/// (avoiding PNG encoding, temp-disk I/O, and RGB conversion).
+pub fn detect_luma_plane(y_plane: &[u8], w: usize, h: usize, stride: usize, levels: Levels) -> Option<Measured> {
+    detect(&Frame { w, h, stride, format: PixelFormat::Luma8, data: y_plane }, levels)
+}
+
 pub fn detect(frame: &Frame, levels: Levels) -> Option<Measured> {
     if !frame.fits() {
         return None;
@@ -440,5 +446,20 @@ pub(crate) mod tests {
 
         let banded = letterboxed(w, h, (0, 0), |x, _| 16 + ((x / 16) as u8).saturating_mul(4));
         assert!(banding_score(&luma(w, h, &banded)) >= DEBAND_ON_SCORE && needs_deband(&luma(w, h, &banded)));
+    }
+
+    #[test]
+    fn detect_luma_plane_with_padded_stride_matches_rgb8_exactly() {
+        let (w, h, stride) = (640, 360, 704); // 64-byte aligned NV12 stride padding
+        let gray = letterboxed(w, h, (45, 20), scene);
+        let mut padded_y = vec![0xAAu8; stride * h];
+        for y in 0..h {
+            padded_y[y * stride..y * stride + w].copy_from_slice(&gray[y * w..(y + 1) * w]);
+        }
+        let rgb: Vec<u8> = gray.iter().flat_map(|&v| [v, v, v]).collect();
+        let from_y = detect_luma_plane(&padded_y, w, h, stride, SDR).unwrap();
+        let from_rgb = detect(&Frame { w, h, stride: w * 3, format: PixelFormat::Rgb8, data: &rgb }, SDR).unwrap();
+        assert_eq!(from_y, from_rgb);
+        assert_eq!(from_y.rect, Rect { w: 600, h: 270, x: 20, y: 45 });
     }
 }

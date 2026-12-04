@@ -832,7 +832,8 @@ pub fn settings_set(state: State<'_, AppState>, mut settings: Settings) -> Resul
             || prev.tmdb_modules != settings.tmdb_modules
     };
     if rebuild {
-        *state.indexer.writing() = Arc::new(Indexer::new(settings.index_config()));
+        *state.indexer.writing() =
+            Arc::new(Indexer::new(settings.index_config()).with_smart_search(state.smart_search.clone()));
     }
     let next = settings.clone();
     state.persist_now(|d| d.settings = next)?;

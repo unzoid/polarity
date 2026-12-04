@@ -163,69 +163,6 @@ jobs:
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with: { name: android-mpv-sources, path: '${{ runner.temp }}/libmpv/out/polarity-android-mpv-sources.tar.xz', compression-level: 0, retention-days: 14 }
 
-  ios:
-    name: iOS build (unsigned)
-    runs-on: macos-latest
-    timeout-minutes: 150
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with: { persist-credentials: false }
-      - uses: ./.github/actions/setup-apple
-        with:
-          targets: aarch64-apple-ios
-          cache-key: ios
-          save-cache: ${{ github.ref == 'refs/heads/master' }}
-          libmpv: device
-          init-tauri: 'true'
-      - name: Build
-        env:
-          VITE_SUPABASE_URL: ${{ (github.ref == 'refs/heads/master' || startsWith(github.ref, 'refs/tags/')) && secrets.VITE_SUPABASE_URL || '' }}
-          VITE_SUPABASE_PUBLISHABLE_KEY: ${{ (github.ref == 'refs/heads/master' || startsWith(github.ref, 'refs/tags/')) && secrets.VITE_SUPABASE_PUBLISHABLE_KEY || '' }}
-          VITE_POLAR_CHANNEL: ${{ github.ref == 'refs/heads/ui/mobile-polish' && 'dev' || '' }}
-        run: bun run tauri ios build --ci --no-sign
-      - name: Keep the IPA
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with: { name: ios-unsigned-ipa, path: 'src-tauri/gen/apple/build/**/*.ipa', retention-days: 14 }
-      - name: Keep libmpv's sources
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with: { name: ios-mpv-sources, path: '${{ runner.temp }}/ios-libmpv/out/polarity-ios-mpv-sources.tar.xz', compression-level: 0, retention-days: 14 }
-
-  ios-simulator:
-    name: iOS Simulator build (arm64, debug)
-    if: github.ref == 'refs/heads/ui/mobile-polish'
-    runs-on: macos-latest
-    timeout-minutes: 150
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with: { persist-credentials: false }
-      - uses: ./.github/actions/setup-apple
-        with:
-          targets: aarch64-apple-ios-sim
-          cache-key: ios-simulator
-          save-cache: 'true'
-          sdk: iphonesimulator
-          libmpv: simulator
-          init-tauri: 'true'
-      - name: Build simulator app
-        env: { VITE_SUPABASE_URL: '', VITE_SUPABASE_PUBLISHABLE_KEY: '' }
-        run: bun run tauri ios build --ci --no-sign --debug --target aarch64-sim
-      - name: Verify and package simulator app
-        shell: bash
-        run: |
-          set -euo pipefail
-          app=src-tauri/gen/apple/build/arm64-sim/Polarity.app
-          test -d "$app" && test -f "$app/Polarity"
-          archs=$(lipo -archs "$app/Polarity")
-          [[ " $archs " == *" arm64 "* ]]
-          xcrun vtool -show-build "$app/Polarity" | grep -q 'platform IOSSIMULATOR'
-          ditto -c -k --keepParent "$app" Polarity-iOS-simulator-arm64.app.zip
-      - name: Keep simulator app
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with: { name: ios-simulator-app, path: Polarity-iOS-simulator-arm64.app.zip, retention-days: 14 }
-      - name: Keep libmpv's simulator sources
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with: { name: ios-simulator-mpv-sources, path: '${{ runner.temp }}/ios-libmpv/out/polarity-ios-mpv-sources.tar.xz', compression-level: 0, retention-days: 14 }
-
   apple-tv:
     name: Apple TV build (simulator, unsigned)
     if: github.ref != 'refs/heads/ui/mobile-polish'

@@ -8,6 +8,8 @@ use std::io::Read;
 
 use flate2::read::ZlibDecoder;
 
+use polar_addon::{Meta, MetaDetails, MetaPreview};
+
 use super::parser::{parse_query, MediaConstraint, ParsedQuery};
 use super::qenc::{BinReader, QueryEncoder};
 use super::simd::{
@@ -18,8 +20,8 @@ use super::text::{
     stem_v2, STOPWORDS_V2,
 };
 use super::{
-    genres_from_mask, SmartHit, SmartIntent, SmartRelaxation, SmartSearchOutput, SmartSearchRequest, SmartSignal,
-    TONE_AXES,
+    cert_bucket_label, genres_from_mask, SmartHit, SmartIntent, SmartRelaxation, SmartSearchOutput, SmartSearchRequest,
+    SmartSignal, TONE_AXES,
 };
 
 const FLAG_FWHT_VECS: u32 = 1 << 3;
@@ -622,6 +624,8 @@ pub struct IndexV2 {
     title_masks: Vec<u32>,
     /// Compact FNV-1a hash of canonical ID -> `doc_id` (verified against `string_pool`).
     id_lookup: HashMap<u64, u32>,
+    /// O(1) `(is_series, tmdb_id) -> doc_id` crosswalk built at load time for local ID resolution.
+    tmdb_lookup: HashMap<(u8, u32), u32>,
 }
 
 impl IndexV2 {
@@ -825,10 +829,19 @@ impl IndexV2 {
         norm_offsets.push(0u32);
         let mut title_masks = Vec::with_capacity(n_docs);
         let mut id_lookup: HashMap<u64, u32> = HashMap::with_capacity(n_docs);
+        let mut tmdb_lookup: HashMap<(u8, u32), u32> = HashMap::with_capacity(n_docs);
 
         for (i, rec) in meta.iter().enumerate() {
             let id_str = pool_str(&string_pool, rec.id_off, rec.id_len);
             id_lookup.insert(fnv1a_64(id_str.as_bytes()), i as u32);
+            if rec.tmdb_id > 0 && id_str.starts_with("tt") {
+                if rec.is_movie() {
+                    tmdb_lookup.entry((0, rec.tmdb_id)).or_insert(i as u32);
+                }
+                if rec.is_series() {
+                    tmdb_lookup.entry((1, rec.tmdb_id)).or_insert(i as u32);
+                }
+            }
 
             let title_str = pool_str(&string_pool, rec.title_off, rec.title_len);
             let nt = norm_title_v2(title_str);
@@ -862,6 +875,7 @@ impl IndexV2 {
         }
         title_lookup.shrink_to_fit();
         id_lookup.shrink_to_fit();
+        tmdb_lookup.shrink_to_fit();
 
         Ok(Self {
             n_docs,
@@ -884,6 +898,7 @@ impl IndexV2 {
             norm_offsets,
             title_masks,
             id_lookup,
+            tmdb_lookup,
         })
     }
 
@@ -909,6 +924,106 @@ impl IndexV2 {
     fn lookup_id(&self, id: &str) -> Option<usize> {
         let idx = *self.id_lookup.get(&fnv1a_64(id.as_bytes()))? as usize;
         (self.doc_id_str(idx) == id).then_some(idx)
+    }
+
+    #[inline]
+    fn matches_type(rec: MetaRecord, ty: &str) -> bool {
+        match ty {
+            "movie" => rec.is_movie(),
+            "series" => rec.is_series(),
+            _ => true,
+        }
+    }
+
+    fn doc_to_preview(&self, doc_id: usize, fallback_ty: &str) -> Option<MetaPreview> {
+        let rec = self.meta[doc_id];
+        let id = self.doc_id_str(doc_id);
+        if !id.starts_with("tt") {
+            return None;
+        }
+        let ty = if fallback_ty == "series" && rec.is_series() {
+            "series"
+        } else if fallback_ty == "movie" && rec.is_movie() {
+            "movie"
+        } else if rec.is_series() && !rec.is_movie() {
+            "series"
+        } else {
+            "movie"
+        };
+        let logo = Some(format!("https://images.metahub.space/logo/medium/{id}/img"));
+        Some(MetaPreview {
+            id: id.to_owned(),
+            ty: ty.to_owned(),
+            name: self.doc_title(doc_id).to_owned(),
+            poster: Some(format!("https://images.metahub.space/poster/medium/{id}/img")),
+            background: Some(format!("https://images.metahub.space/background/medium/{id}/img")),
+            logos: logo.iter().cloned().collect(),
+            logo,
+            description: None,
+            release_info: (rec.year > 0).then(|| rec.year.to_string()),
+            imdb_rating: None,
+            genres: genres_from_mask(rec.gmask),
+            certification: cert_bucket_label(rec.cert_bucket()).map(str::to_owned),
+        })
+    }
+
+    /// O(1) local IMDb -> TMDB id crosswalk (`0` network calls for 95.3% of the 40k index).
+    pub fn tmdb_id_for_imdb(&self, ty: &str, imdb_id: &str) -> Option<u64> {
+        let doc_id = self.lookup_id(imdb_id)?;
+        let rec = self.meta[doc_id];
+        (rec.tmdb_id > 0 && Self::matches_type(rec, ty)).then_some(u64::from(rec.tmdb_id))
+    }
+
+    /// O(1) local TMDB -> IMDb id crosswalk (`0` network calls; works even without a TMDB key).
+    pub fn imdb_id_for_tmdb(&self, ty: &str, tmdb_id: u64) -> Option<String> {
+        let tid = u32::try_from(tmdb_id).ok()?;
+        let kind = u8::from(ty == "series");
+        let doc_id = *self.tmdb_lookup.get(&(kind, tid))? as usize;
+        let id = self.doc_id_str(doc_id);
+        id.starts_with("tt").then(|| id.to_owned())
+    }
+
+    /// O(1) local display projection for `MetaMask::Display` (`fillUntitled` library hydration).
+    pub fn display_meta_for_imdb(&self, ty: &str, imdb_id: &str) -> Option<Meta> {
+        let doc_id = self.lookup_id(imdb_id)?;
+        let rec = self.meta[doc_id];
+        if !Self::matches_type(rec, ty) {
+            return None;
+        }
+        let preview = self.doc_to_preview(doc_id, ty)?;
+        Some(Meta {
+            preview,
+            runtime: (rec.runtime > 0).then(|| format!("{} min", rec.runtime)),
+            details: MetaDetails {
+                tmdb_id: (rec.tmdb_id > 0).then(|| u64::from(rec.tmdb_id)),
+                ..MetaDetails::default()
+            },
+            ..Meta::default()
+        })
+    }
+
+    /// O(1) local Top-K semantic+franchise recommendations from the precomputed `GRPH` section.
+    pub fn knn_previews(&self, ty: &str, imdb_id: &str, limit: usize) -> Vec<MetaPreview> {
+        let Some(doc_id) = self.lookup_id(imdb_id) else {
+            return Vec::new();
+        };
+        let mut out = Vec::with_capacity(limit);
+        for (nid, _sim, _same_franchise) in self.graph.neighbors(doc_id) {
+            if out.len() >= limit {
+                break;
+            }
+            if nid >= self.n_docs || nid == doc_id {
+                continue;
+            }
+            let rec = self.meta[nid];
+            if !Self::matches_type(rec, ty) {
+                continue;
+            }
+            if let Some(preview) = self.doc_to_preview(nid, ty) {
+                out.push(preview);
+            }
+        }
+        out
     }
 
     fn lookup_title(&self, norm: &str) -> Option<Vec<u32>> {

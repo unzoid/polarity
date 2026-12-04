@@ -175,6 +175,8 @@ pub(crate) struct IndexerInner {
     /// People search hits by normalized query.
     people_search: TtlCache<String, Arc<Vec<PersonHit>>>,
     people_search_sf: SingleFlight<String, Arc<Vec<PersonHit>>>,
+    /// Optional on-device Smart Search index for O(1) local crosswalks, display hydration & kNN fallback.
+    smart_search: Option<SmartSearch>,
 }
 
 pub struct Indexer {
@@ -209,8 +211,22 @@ impl Indexer {
                 people_sf: SingleFlight::new(),
                 people_search: TtlCache::new(Duration::from_secs(60 * 60), 128),
                 people_search_sf: SingleFlight::new(),
+                smart_search: None,
             }),
         }
+    }
+
+    /// Attaches the local on-device [`SmartSearch`] index so ID crosswalks (`imdb <-> tmdb`),
+    /// `MetaMask::Display` hydration (`fillUntitled`), and offline recommendations short-circuit
+    /// locally before touching TMDB/Cinemeta.
+    pub fn with_smart_search(mut self, smart_search: SmartSearch) -> Self {
+        if let Some(inner) = Arc::get_mut(&mut self.inner) {
+            if let Backend::Tmdb(t) = &mut inner.backend {
+                t.set_smart_search(smart_search.clone());
+            }
+            inner.smart_search = Some(smart_search);
+        }
+        self
     }
 
     /// Human name of the active data source, shown in settings.
@@ -531,6 +547,21 @@ impl Indexer {
                 }
                 _ => {}
             }
+            // Zero-network local Display hydration from the already-loaded 40k Smart Search pack
+            // (eliminates `fillUntitled` 1,000+ HTTP call storms on fresh sign-in).
+            if mask == MetaMask::Display {
+                if let Some(ss) = &self.inner.smart_search {
+                    if let Some(local) = ss.display_meta_for_imdb(ty, id).await {
+                        let arc = Arc::new(local.clone());
+                        self.inner.display_metas.insert_with_ttl(
+                            proj_key,
+                            Some(arc),
+                            Duration::from_secs(12 * 60 * 60),
+                        );
+                        return Ok(local);
+                    }
+                }
+            }
             return match fetch_meta_proj(&self.inner, ty, id, key, proj_key.clone(), mask).await {
                 Ok(Some(m)) => Ok((*m).clone()),
                 Ok(None) => Err(IndexError::NotFound),
@@ -579,10 +610,16 @@ impl Indexer {
         }
     }
 
-    /// The IMDb id of a TMDB title, for links that carry TMDB's id (#208). Only TMDB knows its own
-    /// ids: without a TMDB key this is `None`, and so is a title TMDB lists no IMDb id for.
+    /// The IMDb id of a TMDB title, for links that carry TMDB's id (#208). Checks the local
+    /// 40k Smart Search crosswalk first (0 network calls; works even without a TMDB key),
+    /// then falls back to TMDB when configured.
     pub async fn imdb_for_tmdb(&self, ty: &str, tmdb_id: u64) -> Result<Option<String>> {
         check_type(ty)?;
+        if let Some(ss) = &self.inner.smart_search {
+            if let Some(id) = ss.imdb_id_for_tmdb(ty, tmdb_id).await {
+                return Ok(Some(id));
+            }
+        }
         match &self.inner.backend {
             Backend::Tmdb(t) => match t.imdb_of(ty, tmdb_id).await {
                 Err(IndexError::NotFound) => Ok(None),
@@ -704,10 +741,35 @@ async fn fetch_recommend(inner: &IndexerInner, key: String, ty: &str, id: &str) 
     inner
         .catalog_sf
         .run(key.clone(), || async {
+            let local_knn = match &inner.smart_search {
+                Some(ss) => ss.knn_previews(ty, id, CURATED_PAGE).await,
+                None => Vec::new(),
+            };
             let metas = match &inner.backend {
-                Backend::Tmdb(t) if inner.modules.more_like_this => t.recommendations(ty, id).await?,
-                Backend::Tmdb(_) => cinemeta_recommend(inner, &inner.numbering, ty, id).await?,
-                Backend::Cinemeta(c) => cinemeta_recommend(inner, c, ty, id).await?,
+                Backend::Tmdb(t) if inner.modules.more_like_this => match t.recommendations(ty, id).await {
+                    Ok(v) if !v.is_empty() => v,
+                    Ok(_) if !local_knn.is_empty() => local_knn,
+                    Err(_) if !local_knn.is_empty() => local_knn,
+                    other => other?,
+                },
+                Backend::Tmdb(_) => {
+                    if local_knn.len() >= 6 {
+                        local_knn
+                    } else {
+                        cinemeta_recommend(inner, &inner.numbering, ty, id).await?
+                    }
+                }
+                Backend::Cinemeta(c) => {
+                    if local_knn.len() >= 6 {
+                        local_knn
+                    } else {
+                        match cinemeta_recommend(inner, c, ty, id).await {
+                            Ok(v) if !v.is_empty() => v,
+                            Err(_) if !local_knn.is_empty() => local_knn,
+                            other => other?,
+                        }
+                    }
+                }
             };
             let kept = inner.catalogs.insert_if_valid(
                 key.clone(),
@@ -1013,6 +1075,19 @@ mod tests {
         let ix = Indexer::new(IndexConfig::default());
         assert_eq!(ix.imdb_for_tmdb("movie", 603).await.unwrap(), None);
         assert!(ix.imdb_for_tmdb("anime", 603).await.is_err());
+    }
+
+    #[tokio::test]
+    async fn local_smart_search_crosswalk_and_display_meta_skip_network() {
+        let ss = SmartSearch::from_loaded(smart_search::tests::build_synthetic_v2(1));
+        let ix = Indexer::new(IndexConfig::default()).with_smart_search(ss);
+        // Resolves TMDB -> IMDb locally even without a TMDB API key!
+        assert_eq!(ix.imdb_for_tmdb("movie", 100).await.unwrap().as_deref(), Some("tt0000001"));
+        assert_eq!(ix.imdb_for_tmdb("series", 100).await.unwrap(), None);
+        // Resolves MetaMask::Display (`fillUntitled`) locally with 0 HTTP calls!
+        let meta = ix.meta_with("movie", "tt0000001", MetaMask::Display).await.unwrap();
+        assert_eq!(meta.preview.name, "Dream Vault");
+        assert_eq!(meta.details.tmdb_id, Some(100));
     }
 
     #[test]

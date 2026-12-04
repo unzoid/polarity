@@ -2,12 +2,14 @@
 //! untrusted message validation (`messages`), pasted-link handling (`links`), and Supabase Realtime
 //! Phoenix WebSocket framing (`phoenix`).
 
+pub mod anchor;
 pub mod follower;
 pub mod links;
 pub mod messages;
 pub mod phoenix;
 pub mod room;
 
+pub use anchor::{media_id_hash, NtpClock, PllAction, PllController, TimelineAnchor, ANCHOR_VERSION, ANCHOR_WIRE_LEN};
 pub use follower::{EngineSnapshot, FollowerCommand, PartyFollower, FOLLOW_MS};
 pub use links::{
     check_link, is_link_id, is_stream_link, link_id, link_label, link_media, short_hash, youtube_id, youtube_link,

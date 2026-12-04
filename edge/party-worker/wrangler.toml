@@ -1,0 +1,17 @@
+name = "polarity-party-edge"
+main = "src/index.ts"
+compatibility_date = "2026-10-01"
+
+[durable_objects]
+bindings = [
+  { name = "PARTY_ROOMS", class_name = "PartyRoomDO" },
+]
+
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["PartyRoomDO"]
+
+[vars]
+# Set SUPABASE_JWKS_URL to https://<project>.supabase.co/auth/v1/.well-known/jwks.json
+# and bind GUEST_TOKEN_SECRET via `wrangler secret put GUEST_TOKEN_SECRET`.
+SUPABASE_JWKS_URL = ""

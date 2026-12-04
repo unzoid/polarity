@@ -3,8 +3,6 @@
 
 use std::collections::HashMap;
 
-use serde::Deserialize;
-
 /// Exact `STOPWORDS_V2` from `SPEC_V2.md §2.6`.
 pub const STOPWORDS_V2: &[&str] = &[
     "a",
@@ -322,22 +320,8 @@ pub fn damerau_levenshtein(a: &[u8], b: &[u8], max_dist: usize) -> usize {
 }
 
 // ---------------------------------------------------------------------------
-// WordPiece Tokenizer (shared by v1 JSON vocab and v2 compact binary vocab)
+// WordPiece Tokenizer (compact binary vocab for PSRC v2)
 // ---------------------------------------------------------------------------
-
-#[derive(Deserialize)]
-struct RawTokenizer {
-    model: RawWordPieceModel,
-}
-
-#[derive(Deserialize)]
-struct RawWordPieceModel {
-    vocab: HashMap<String, u32>,
-    #[serde(default)]
-    unk_token: Option<String>,
-    #[serde(default)]
-    continuing_subword_prefix: Option<String>,
-}
 
 /// Fast 64-bit FNV-1a hash for zero-allocation string-pool hash maps.
 #[inline]
@@ -351,7 +335,6 @@ pub fn fnv1a_64(bytes: &[u8]) -> u64 {
 }
 
 pub struct WordPiece {
-    vocab_json: Option<HashMap<String, u32>>,
     vocab_pool: Vec<u8>,
     vocab_offsets: Vec<u32>,
     vocab_hash: HashMap<u64, u32>,
@@ -363,25 +346,6 @@ pub struct WordPiece {
 }
 
 impl WordPiece {
-    pub fn from_json_str(s: &str) -> Result<Self, String> {
-        let raw: RawTokenizer = serde_json::from_str(s).map_err(|e| format!("tokenizer json: {e}"))?;
-        let unk_id = raw.model.unk_token.as_deref().and_then(|u| raw.model.vocab.get(u).copied()).unwrap_or(100);
-        let cls_id = raw.model.vocab.get("[CLS]").copied().unwrap_or(101);
-        let sep_id = raw.model.vocab.get("[SEP]").copied().unwrap_or(102);
-        let prefix = raw.model.continuing_subword_prefix.unwrap_or_else(|| "##".to_string());
-        Ok(Self {
-            vocab_json: Some(raw.model.vocab),
-            vocab_pool: Vec::new(),
-            vocab_offsets: Vec::new(),
-            vocab_hash: HashMap::new(),
-            unk_id,
-            cls_id,
-            sep_id,
-            prefix,
-            fold_diacritics: false,
-        })
-    }
-
     pub fn from_binary_pool(
         pool: &[u8],
         offsets: &[u32],
@@ -400,7 +364,6 @@ impl WordPiece {
             vocab_hash.insert(fnv1a_64(&pool[s..e]), id as u32);
         }
         Ok(Self {
-            vocab_json: None,
             vocab_pool: pool.to_vec(),
             vocab_offsets: offsets.to_vec(),
             vocab_hash,
@@ -414,9 +377,6 @@ impl WordPiece {
 
     #[inline]
     fn lookup(&self, token: &str) -> Option<u32> {
-        if let Some(map) = &self.vocab_json {
-            return map.get(token).copied();
-        }
         let id = *self.vocab_hash.get(&fnv1a_64(token.as_bytes()))?;
         let s = self.vocab_offsets[id as usize] as usize;
         let e = self.vocab_offsets[id as usize + 1] as usize;

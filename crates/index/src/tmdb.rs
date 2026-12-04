@@ -76,6 +76,8 @@ pub struct Tmdb {
     /// Per kind and set of genres: the most voted-on titles with all of them.
     genre_lists: TtlCache<String, Arc<Vec<Item>>>,
     genre_sf: SingleFlight<String, Arc<Vec<Item>>>,
+    /// Optional on-device Smart Search index used for zero-network `imdb_id <-> tmdb_id` crosswalks.
+    smart_search: Option<crate::SmartSearch>,
 }
 
 type Query = Vec<(String, String)>;
@@ -131,7 +133,12 @@ impl Tmdb {
             work_sf: SingleFlight::new(),
             genre_lists: TtlCache::new(day, 200),
             genre_sf: SingleFlight::new(),
+            smart_search: None,
         }
+    }
+
+    pub fn set_smart_search(&mut self, smart_search: crate::SmartSearch) {
+        self.smart_search = Some(smart_search);
     }
 
     #[inline]
@@ -299,6 +306,12 @@ impl Tmdb {
         let key = (ty.chars().next().unwrap_or('m'), imdb_id.to_owned());
         if let Some(hit) = self.imdb_ids.get(&key) {
             return hit.ok_or(IndexError::NotFound);
+        }
+        if let Some(ss) = &self.smart_search {
+            if let Some(id) = ss.tmdb_id_for_imdb(ty, imdb_id).await {
+                self.imdb_ids.insert(key, Some(id));
+                return Ok(id);
+            }
         }
         let res = self
             .find_sf

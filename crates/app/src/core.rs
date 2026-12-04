@@ -4,7 +4,6 @@ use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::Duration;
 
-use futures::future::join_all;
 use futures::stream::{FuturesUnordered, StreamExt};
 use polar_addon::offered::Offered;
 use polar_addon::probe::{self, Readiness};
@@ -38,6 +37,10 @@ use crate::trailers::{self, Trailer};
 
 const SAVE_DELAY: Duration = Duration::from_secs(1);
 const ADDON_TIMEOUT: Duration = Duration::from_secs(8);
+/// After the first playable stream arrives, wait at most this long for slower tail addons.
+const STREAM_TAIL_CAP: Duration = Duration::from_millis(2_000);
+/// After the first subtitle addon responds with results, wait at most this long for slower tails.
+const SUBTITLE_TAIL_CAP: Duration = Duration::from_millis(1_500);
 const MAX_SECRET_ENTRY: usize = 1 << 20;
 
 #[derive(Debug, thiserror::Error)]
@@ -254,8 +257,18 @@ pub async fn collect_streams(
         })
         .collect();
     let mut slots: Vec<Option<PreparedAnswer>> = vec![None; jobs.len()];
-    while let Some((at, answer)) = pending.next().await {
+    let mut tail_deadline: Option<tokio::time::Instant> = None;
+    loop {
+        let next = match tail_deadline {
+            Some(deadline) => match tokio::time::timeout_at(deadline, pending.next()).await {
+                Ok(item) => item,
+                Err(_) => break,
+            },
+            None => pending.next().await,
+        };
+        let Some((at, answer)) = next else { break };
         let (addon, req_id) = &jobs[at];
+        let had_streams = answer.as_ref().is_some_and(|s| !s.is_empty());
         slots[at] = Some(answer.map(|streams| {
             prepare_asked(
                 streams.into_iter().map(|stream| Asked {
@@ -266,8 +279,17 @@ pub async fn collect_streams(
                 wanted,
             )
         }));
+        if had_streams && tail_deadline.is_none() {
+            tail_deadline = Some(tokio::time::Instant::now() + STREAM_TAIL_CAP);
+        }
         if !pending.is_empty() {
             on_partial(summarize_streams(&jobs, &slots, filter, ids));
+        }
+    }
+    // Mark any unfinished tail jobs as timed-out so callers never see stale `waiting` entries.
+    for slot in &mut slots {
+        if slot.is_none() {
+            *slot = Some(None);
         }
     }
     summarize_streams(&jobs, &slots, filter, ids)
@@ -283,20 +305,36 @@ pub async fn fetch_subtitles(
     web_urls_only: bool,
 ) -> Vec<SubtitleOption> {
     let addons: Vec<&InstalledAddon> = active.iter().filter(|a| a.manifest.serves("subtitles", ty, video_id)).collect();
-    let results = join_all(addons.iter().map(|a| async move {
-        let res = tokio::time::timeout(ADDON_TIMEOUT, client.subtitles(&a.manifest_url, ty, video_id, file)).await;
-        (a.manifest.name.clone(), res)
-    }))
-    .await;
-    let options: Vec<SubtitleOption> = results
-        .into_iter()
-        .filter_map(|(addon, res)| Some((addon, res.ok()?.ok()?)))
-        .flat_map(|(addon, subs)| {
-            subs.into_iter()
-                .filter(move |s| !web_urls_only || polar_player::allow::is_web_url(&s.url))
-                .map(move |Subtitle { id, url, lang }| SubtitleOption { id, url, lang, addon: addon.clone() })
+    let mut pending: FuturesUnordered<_> = addons
+        .iter()
+        .map(|a| async move {
+            let res = tokio::time::timeout(ADDON_TIMEOUT, client.subtitles(&a.manifest_url, ty, video_id, file)).await;
+            (a.manifest.name.clone(), res)
         })
         .collect();
+    let mut options: Vec<SubtitleOption> = Vec::new();
+    let mut tail_deadline: Option<tokio::time::Instant> = None;
+    loop {
+        let next = match tail_deadline {
+            Some(deadline) => match tokio::time::timeout_at(deadline, pending.next()).await {
+                Ok(item) => item,
+                Err(_) => break,
+            },
+            None => pending.next().await,
+        };
+        let Some((addon, res)) = next else { break };
+        if let Ok(Ok(subs)) = res {
+            let before = options.len();
+            options.extend(
+                subs.into_iter()
+                    .filter(|s| !web_urls_only || polar_player::allow::is_web_url(&s.url))
+                    .map(|Subtitle { id, url, lang }| SubtitleOption { id, url, lang, addon: addon.clone() }),
+            );
+            if options.len() > before && tail_deadline.is_none() {
+                tail_deadline = Some(tokio::time::Instant::now() + SUBTITLE_TAIL_CAP);
+            }
+        }
+    }
     offered.offer(options.iter().map(|o| o.url.as_str()));
     options
 }
@@ -363,8 +401,9 @@ impl AppCore {
         let saver = spawn_store_saver(store.clone(), vault.clone(), vault_lock);
 
         let http = polar_addon::shared_http_client();
-        let indexer = Indexer::with_client(initial_index_cfg, http.clone());
         let cache = paths.cache_dir.clone();
+        let smart_search = SmartSearch::with_client(cache.clone(), http.clone());
+        let indexer = Indexer::with_client(initial_index_cfg, http.clone()).with_smart_search(smart_search.clone());
 
         Ok(Arc::new(Self {
             paths,
@@ -381,7 +420,7 @@ impl AppCore {
             anime_lists: AnimeLists::with_client(cache.clone(), http.clone()),
             anime_catalog: AnimeCatalog::with_client(cache.clone(), http.clone()),
             aniskip: AniSkip::with_client(http.clone()),
-            smart_search: SmartSearch::with_client(cache, http.clone()),
+            smart_search,
             account,
             playlists,
             downloads,
@@ -886,7 +925,8 @@ impl AppCore {
             data.settings = next;
         })?;
         if rebuild_index {
-            let idx = Indexer::with_client(new_cfg, polar_addon::shared_http_client());
+            let idx = Indexer::with_client(new_cfg, polar_addon::shared_http_client())
+                .with_smart_search(self.smart_search.clone());
             *self.indexer.writing() = Arc::new(idx);
         }
         self.events.emit(AppEvent::SettingsChanged);
