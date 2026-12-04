@@ -1,9 +1,18 @@
 name: Setup Android build
+description: Set up Java, Rust Android targets, Bun, Android SDK/NDK, and libmpv.
 inputs:
-  targets: { required: true }
-  cache-key: { default: android }
-  save-cache: { default: 'false' }
-  build-libmpv: { default: 'true' }
+  targets:
+    description: Comma-separated Rust target triples to install.
+    required: true
+  cache-key:
+    description: Rust cache key suffix.
+    default: android
+  save-cache:
+    description: Whether to save the Rust cache.
+    default: 'false'
+  build-libmpv:
+    description: Whether to build Android libmpv on cache miss.
+    default: 'true'
 runs:
   using: composite
   steps:

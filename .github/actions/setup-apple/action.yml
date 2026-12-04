@@ -1,13 +1,30 @@
 name: Setup Apple build
+description: Select Xcode, install Rust Apple targets, Homebrew build tools, optional Bun, and optional libmpv.
 inputs:
-  targets: { required: true }
-  cache-key: { required: true }
-  save-cache: { default: 'false' }
-  bun: { default: 'true' }
-  brew: { default: meson ninja pkgconf xcodegen }
-  sdk: { default: iphoneos }
-  libmpv: { default: none }
-  init-tauri: { default: 'false' }
+  targets:
+    description: Comma-separated Rust target triples to install.
+    required: true
+  cache-key:
+    description: Rust cache key suffix.
+    required: true
+  save-cache:
+    description: Whether to save the Rust cache.
+    default: 'false'
+  bun:
+    description: Whether to install Bun and run bun install.
+    default: 'true'
+  brew:
+    description: Space-separated Homebrew packages to install.
+    default: meson ninja pkgconf xcodegen
+  sdk:
+    description: Apple SDK name used for version reporting.
+    default: iphoneos
+  libmpv:
+    description: Which libmpv variant to restore/build (none, device, simulator, tv-simulator).
+    default: none
+  init-tauri:
+    description: Whether to initialize the Tauri iOS Xcode project and icons.
+    default: 'false'
 runs:
   using: composite
   steps:

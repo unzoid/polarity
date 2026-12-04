@@ -1,9 +1,18 @@
 name: Build and collect desktop installers
+description: Build Tauri desktop bundles for Windows, macOS, or Linux and collect installers into out/.
 inputs:
-  channel: { required: true }
-  version: { required: true }
-  extra-conf: { default: '' }
-  gh-token: { required: true }
+  channel:
+    description: Build channel (dev or release).
+    required: true
+  version:
+    description: App version string for artifact filenames.
+    required: true
+  extra-conf:
+    description: Optional extra Tauri config file or JSON passed via -c.
+    default: ''
+  gh-token:
+    description: GitHub token used during Windows build.
+    required: true
 runs:
   using: composite
   steps:
