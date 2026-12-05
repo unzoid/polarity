@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type CSSProperties, type ReactNode } from "react";
-import { MenuCheckItem, MenuItem, MenuPopup, MenuRoot, MenuTrigger } from "../../ui/Menu";
+import { MenuCheckItem, MenuItem, MenuPopup, MenuRoot, MenuSeparator, MenuTrigger } from "../../ui/Menu";
 import { Tip } from "../../ui/Tooltip";
 import type { CastDevice } from "../../player/chromecast";
 import { sleepLabel } from "../../../lib/playback/sleepTimer";
@@ -38,9 +38,10 @@ export function usePagedOptions<T extends { id: string }>(options: T[], selected
 }
 
 export function PlayerMenuButton({
-  label, tipSide, triggerClass, triggerDataPanel, pressed, icon, open, onOpenChange, sideOffset, popupProps, children,
+  label, tipSide, triggerClass, triggerDataPanel, pressed, activeDot, icon, open, onOpenChange, sideOffset, popupProps, children,
 }: {
   label: string; tipSide: "top" | "bottom"; triggerClass: string; triggerDataPanel?: string; pressed?: boolean;
+  activeDot?: boolean;
   icon: ReactNode; open?: boolean; onOpenChange: (o: boolean) => void; sideOffset: number;
   popupProps: { className: string; style?: CSSProperties; backdrop?: ReactNode }; children: ReactNode;
 }) {
@@ -49,7 +50,7 @@ export function PlayerMenuButton({
   return (
     <MenuRoot modal={false} open={open} onOpenChange={(o) => { setInnerOpen(o); onOpenChange(o); }}>
       <Tip content={label} side={tipSide} disabled={isOpen}>
-        <MenuTrigger className={triggerClass} aria-label={label} aria-pressed={pressed} data-panel={triggerDataPanel}>{icon}</MenuTrigger>
+        <MenuTrigger className={triggerClass} aria-label={label} aria-pressed={pressed} data-panel={triggerDataPanel} data-dot={activeDot ? "true" : undefined}>{icon}</MenuTrigger>
       </Tip>
       <MenuPopup sideOffset={sideOffset} align="end" collisionPadding={12} aria-label={label} {...popupProps}>{children}</MenuPopup>
     </MenuRoot>
@@ -74,6 +75,11 @@ export function MoreMenuItems({
   showParty, partyMembers, onParty, showMini, mini, onToggleMini,
   canShoot, shotSaved, onScreenshot, onRevealScreenshot,
   canHandOff, otherPlayers, onHandOff, watchLog, onCopyWatchLog,
+  showBookmarks, bookmarksMeta, onBookmarks,
+  showChapters, chaptersCount, onChapters,
+  showPicture, pictureModified, onPicture,
+  showStats, statsOpen, onToggleStats,
+  showShortcuts, onShortcuts,
 }: {
   showPin?: boolean; pinned: boolean; onTogglePin: () => void;
   showCrop?: boolean; crop?: CropMode; onCycleCrop?: () => void;
@@ -83,9 +89,41 @@ export function MoreMenuItems({
   canShoot: boolean; shotSaved: boolean; onScreenshot: () => void; onRevealScreenshot: () => void;
   canHandOff: boolean; otherPlayers: { id: string; name: string }[]; onHandOff: (p: { id: string; name: string }) => void;
   watchLog: boolean; onCopyWatchLog: () => void;
+  showBookmarks?: boolean; bookmarksMeta?: string; onBookmarks?: () => void;
+  showChapters?: boolean; chaptersCount?: number; onChapters?: () => void;
+  showPicture?: boolean; pictureModified?: boolean; onPicture?: () => void;
+  showStats?: boolean; statsOpen?: boolean; onToggleStats?: () => void;
+  showShortcuts?: boolean; onShortcuts?: () => void;
 }) {
+  const hasTools = Boolean((showBookmarks && onBookmarks) || (showChapters && onChapters) || (showPicture && onPicture));
+  const hasActions = Boolean(
+    showPin ||
+      (showCrop && crop && onCycleCrop) ||
+      showSleep ||
+      (showParty && onParty) ||
+      (showMini && onToggleMini) ||
+      canShoot ||
+      (canHandOff && otherPlayers.length > 0),
+  );
+  const hasInfo = Boolean((showStats && onToggleStats) || (showShortcuts && onShortcuts) || (WATCH_LOG && watchLog));
   return (
     <>
+      {showBookmarks && onBookmarks && (
+        <MenuItem onClick={onBookmarks} meta={bookmarksMeta ?? "B"}>
+          Bookmarks &amp; A-B Loop
+        </MenuItem>
+      )}
+      {showChapters && onChapters && (
+        <MenuItem onClick={onChapters} meta={chaptersCount ? `${chaptersCount}` : undefined}>
+          Chapters
+        </MenuItem>
+      )}
+      {showPicture && onPicture && (
+        <MenuItem onClick={onPicture} meta={pictureModified ? "Adjusted" : undefined}>
+          Picture Adjustments
+        </MenuItem>
+      )}
+      {hasTools && (hasActions || hasInfo) && <MenuSeparator />}
       {showPin && <MenuCheckItem checked={pinned} onCheckedChange={onTogglePin} meta={shortcutText("pinWindow")}>Pin window on top</MenuCheckItem>}
       {showCrop && crop && onCycleCrop && <MenuCheckItem checked={crop !== "fit"} onCheckedChange={onCycleCrop} meta={shortcutText("fill")}>{`Crop: ${cropModeLabel(crop)}`}</MenuCheckItem>}
       {showSleep && <MenuItem onClick={onSleep} meta={sleepLeft != null ? sleepLabel(sleepLeft) : undefined}>Sleep Timer</MenuItem>}
@@ -94,6 +132,17 @@ export function MoreMenuItems({
       {canShoot && <MenuItem onClick={onScreenshot} meta={shortcutText("screenshot")}>Save Screenshot</MenuItem>}
       {canShoot && shotSaved && <MenuItem onClick={onRevealScreenshot}>Show Last Screenshot</MenuItem>}
       {canHandOff && otherPlayers.map((pl) => <MenuItem key={pl.id} onClick={() => onHandOff(pl)}>{`Play in ${pl.name}`}</MenuItem>)}
+      {hasActions && hasInfo && <MenuSeparator />}
+      {showStats && onToggleStats && (
+        <MenuCheckItem checked={!!statsOpen} onCheckedChange={onToggleStats} meta="Shift+I">
+          Playback Info
+        </MenuCheckItem>
+      )}
+      {showShortcuts && onShortcuts && (
+        <MenuItem onClick={onShortcuts} meta="?">
+          Keyboard Shortcuts
+        </MenuItem>
+      )}
       {WATCH_LOG && watchLog && <MenuItem onClick={onCopyWatchLog}>Copy Watch Log</MenuItem>}
     </>
   );

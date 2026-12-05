@@ -10,6 +10,7 @@ import { SwapIcon } from "../components/SwapIcon";
 import { Tip } from "../components/ui/Tooltip";
 import { WindowControls } from "../components/WindowControls";
 import type { LivePreviewProvider } from "../lib/playback";
+import { abLoopStatusLabel, isAbLoopActive, type AbLoopState, type VideoBookmark } from "../lib/playback/bookmarks";
 import { sleepLabel } from "../lib/playback/sleepTimer";
 import { WATCH_LOG } from "../lib/playback/watchLog";
 import { cropModeLabel, shortcutText, type CropMode } from "../lib/settings";
@@ -18,7 +19,7 @@ import { useTraktRating } from "../lib/trakt";
 import type { ContentType, SeekTrack, SkipSegments, Video } from "../lib/types";
 import type { PlayerPadAction } from "../tv/padBindings";
 import {
-  IconAirPlay, IconAudioSubs, IconCast, IconEpisodes, IconExitFullscreen, IconFullscreen, IconLock, IconMoon, IconMore,
+  IconAirPlay, IconAudioSubs, IconCast, IconChapters, IconEpisodes, IconExitFullscreen, IconFullscreen, IconLock, IconLoop, IconMoon, IconMore,
   IconNextEpisode, IconParty, IconPauseSolid, IconPip, IconPlayerClose, IconPlaySolid, IconSources, IconSpeed, IconSun,
   IconThumbDown, IconThumbLove, IconThumbUp, IconVolume, IconVolumeMuted, IconWindowExitFullscreen, IconWindowFullscreen,
 } from "./DeskPlayerIcons";
@@ -33,6 +34,10 @@ export interface DeskPlayerChromeProps {
   onExit: () => void; onTogglePlay: () => void; seekStep: number; kicks: { back: number; forward: number };
   onSeekBack: () => void; onSeekForward: () => void;
   media: MediaLike | null; seekTrack?: SeekTrack | null; livePreview?: LivePreviewProvider | null; segments?: SkipSegments | null;
+  abLoop?: AbLoopState | null; onClearAbLoop?: () => void; bookmarks?: readonly VideoBookmark[] | null;
+  chaptersCount?: number; pictureModified?: boolean;
+  statsOpen?: boolean; onToggleStats?: () => void; onOpenShortcuts?: () => void;
+  queuedNextTitle?: string;
   onSeekTo: (t: number) => void; onScrubChange: (scrubbing: boolean) => void;
   timeDisplay: TimeDisplay; playRate: number; onCycleClock: () => void; steppingFps: number | null;
   sleepLeft: number | null; systemVolume: boolean; volume: number; volumeTop: number; muted: boolean;
@@ -52,6 +57,7 @@ export interface DeskPlayerChromeProps {
 
 const ICON_SPEED = <IconSpeed size={20} />;
 const ICON_EPISODES = <IconEpisodes size={20} />;
+const ICON_CHAPTERS = <IconChapters size={20} />;
 const ICON_AUDIO_SUBS = <IconAudioSubs size={20} />;
 const ICON_SOURCES = <IconSources size={20} />;
 const ICON_NEXT_EPISODE = <IconNextEpisode size={20} />;
@@ -87,7 +93,16 @@ const RATING_PILLS = [
 
 export const DeskPlayerChrome = memo(function DeskPlayerChrome(p: DeskPlayerChromeProps) {
   const episodeHeading = !p.local && p.current ? `S${p.current.season}:E${p.current.episode}${p.current.title?.trim() ? ` “${p.current.title.trim()}”` : ""}` : p.current?.title || p.title;
-  const hasMoreItems = p.canPin || p.canShoot || p.canHandOff || p.watchLog;
+  const showBookmarks = !p.ytId;
+  const showPicture = !p.ytId;
+  const showStats = !!p.onToggleStats;
+  const showShortcuts = !!p.onOpenShortcuts;
+  const hasMoreItems = p.canPin || p.canShoot || p.canHandOff || p.watchLog || showBookmarks || showPicture || showStats || showShortcuts;
+  const moreActiveDot = Boolean(p.pictureModified || p.statsOpen);
+  const abLoopActive = isAbLoopActive(p.abLoop);
+  const abLabel = abLoopStatusLabel(p.abLoop);
+  const hasAbLoop = Boolean(abLabel);
+  const bookmarksMeta = abLoopActive ? "A-B" : (p.bookmarks?.length ?? 0) > 0 ? `${p.bookmarks!.length}` : "B";
   // Pause scrubber & clock completely when chrome is hidden or a sheet covers/dims the HUD;
   // when `tracks` top sheet is open, bottom bar stays visible so keep Scrubber in passive (no-rAF) mode.
   const activeTimeline = p.chromeVisible && (!p.options || p.options === "tracks");
@@ -100,8 +115,11 @@ export const DeskPlayerChrome = memo(function DeskPlayerChrome(p: DeskPlayerChro
   const openParty = useCallback(() => onOpenSheet("party"), [onOpenSheet]);
   const openSpeed = useCallback(() => onOpenSheet("speed"), [onOpenSheet]);
   const openEpisodes = useCallback(() => onOpenSheet("episodes"), [onOpenSheet]);
+  const openChapters = useCallback(() => onOpenSheet("chapters"), [onOpenSheet]);
   const openTracks = useCallback(() => onOpenSheet("tracks"), [onOpenSheet]);
   const openSources = useCallback(() => onOpenSheet("sources"), [onOpenSheet]);
+  const openBookmarks = useCallback(() => onOpenSheet("bookmarks"), [onOpenSheet]);
+  const openPicture = useCallback(() => onOpenSheet("picture"), [onOpenSheet]);
 
   return (
     <>
@@ -141,13 +159,17 @@ export const DeskPlayerChrome = memo(function DeskPlayerChrome(p: DeskPlayerChro
             </TopIconBtn>
           )}
           {hasMoreItems && (
-            <PlayerMenuButton label="More" tipSide="bottom" triggerClass="dk-pl-icon" icon={<IconMore size={22} />} onOpenChange={p.onMoreOpenChange} sideOffset={8} popupProps={MENU_POPUP_PROPS}>
+            <PlayerMenuButton label="More" tipSide="bottom" triggerClass="dk-pl-icon" activeDot={moreActiveDot} icon={<IconMore size={22} />} onOpenChange={p.onMoreOpenChange} sideOffset={8} popupProps={MENU_POPUP_PROPS}>
               <MoreMenuItems
                 showPin={p.canPin && !p.fullscreen} pinned={p.pinned} onTogglePin={p.onTogglePin}
                 showSleep sleepLeft={p.sleepLeft} onSleep={openSleep}
                 canShoot={p.canShoot} shotSaved={p.shotSaved} onScreenshot={p.onScreenshot} onRevealScreenshot={p.onRevealScreenshot}
                 canHandOff={p.canHandOff} otherPlayers={p.otherPlayers} onHandOff={p.onHandOff}
                 watchLog={!!WATCH_LOG && p.watchLog} onCopyWatchLog={p.onCopyWatchLog}
+                showBookmarks={showBookmarks} bookmarksMeta={bookmarksMeta} onBookmarks={openBookmarks}
+                showPicture={showPicture} pictureModified={p.pictureModified} onPicture={openPicture}
+                showStats={showStats} statsOpen={p.statsOpen} onToggleStats={p.onToggleStats}
+                showShortcuts={showShortcuts} onShortcuts={p.onOpenShortcuts}
               />
             </PlayerMenuButton>
           )}
@@ -173,7 +195,23 @@ export const DeskPlayerChrome = memo(function DeskPlayerChrome(p: DeskPlayerChro
 
       <div className="dk-pl-bottom" {...p.controlHover}>
         <div className="dk-pl-timeline" inert={!p.started || undefined}>
-          <Scrubber media={p.media} previews={p.seekTrack} livePreview={p.livePreview} span={p.segments?.intro} segments={p.segments} active={activeTimeline} passive={!!p.options} onSeek={p.onSeekTo} onScrubChange={p.onScrubChange} />
+          <Scrubber media={p.media} previews={p.seekTrack} livePreview={p.livePreview} span={p.segments?.intro} segments={p.segments} abLoop={p.abLoop} bookmarks={p.bookmarks} active={activeTimeline} passive={!!p.options} onSeek={p.onSeekTo} onScrubChange={p.onScrubChange} />
+          {hasAbLoop && (
+            <div className="dk-pl-loop-pill tabular" role="status" data-active={abLoopActive || undefined} aria-label={`Loop ${abLabel}`}>
+              <button type="button" className="dk-pl-loop-pill-main" onClick={openBookmarks} aria-label={`Loop ${abLabel}, open loop and bookmarks`}>
+                <IconLoop size={13} />
+                <span>{`Loop ${abLabel}`}</span>
+              </button>
+              {p.onClearAbLoop && (
+                <>
+                  <span className="dk-pl-loop-pill-sep" aria-hidden>·</span>
+                  <button type="button" className="dk-pl-loop-pill-clear" onClick={p.onClearAbLoop} aria-label="Clear A-B loop">
+                    Clear
+                  </button>
+                </>
+              )}
+            </div>
+          )}
           {p.sleepLeft != null && (
             <button type="button" className="dk-pl-sleep-pill tabular" role="timer" aria-label={`Sleep timer: ${sleepLabel(p.sleepLeft)} left`} onClick={openSleep}>
               <IconMoon size={14} /><span>{sleepLabel(p.sleepLeft)}</span>
@@ -184,9 +222,19 @@ export const DeskPlayerChrome = memo(function DeskPlayerChrome(p: DeskPlayerChro
         <div className="dk-pl-actions">
           {!p.inParty && <DeskAction icon={ICON_SPEED} label={`Speed (${p.rate}x)`} active={p.options === "speed"} shortcut={shortcutText("speed")} glyph={p.pad?.("speed")} onClick={openSpeed} />}
           {p.type === "series" && <DeskAction icon={ICON_EPISODES} label={p.local ? "In this folder" : "Episodes"} active={p.options === "episodes"} shortcut={shortcutText("episodes")} glyph={p.pad?.("episodes")} onClick={openEpisodes} />}
+          {(p.chaptersCount ?? 0) > 0 && <DeskAction icon={ICON_CHAPTERS} label="Chapters" active={p.options === "chapters"} onClick={openChapters} />}
           {!p.ytId && <DeskAction icon={ICON_AUDIO_SUBS} label="Audio & Subtitles" active={p.options === "tracks"} shortcut={shortcutText("tracks")} glyph={p.pad?.("tracks")} onClick={openTracks} />}
           {!p.link && !p.local && <DeskAction icon={ICON_SOURCES} label="Sources" active={p.options === "sources"} shortcut={shortcutText("sources")} glyph={p.pad?.("sources")} onClick={openSources} />}
-          {p.next && <DeskAction icon={ICON_NEXT_EPISODE} label={p.local ? "Next video" : "Next Episode"} shortcut={shortcutText("nextEpisode")} glyph={p.skipActive ? null : p.pad?.("skipOrNext", "nextEpisode")} onClick={p.onPlayNext} />}
+          {(p.next || p.queuedNextTitle) && (
+            <DeskAction
+              icon={ICON_NEXT_EPISODE}
+              label={p.queuedNextTitle ? "Play Next" : p.local ? "Next video" : "Next Episode"}
+              tip={p.queuedNextTitle ? `Up Next: ${p.queuedNextTitle}` : undefined}
+              shortcut={shortcutText("nextEpisode")}
+              glyph={p.skipActive ? null : p.pad?.("skipOrNext", "nextEpisode")}
+              onClick={p.onPlayNext}
+            />
+          )}
           {p.showFill && <DeskAction icon={p.crop !== "fit" ? ICON_EXIT_FULLSCREEN : ICON_FULLSCREEN} label={cropActionLabel} active={p.crop !== "fit"} tip={`Crop: ${cropModeLabel(p.crop)}`} shortcut={shortcutText("fill")} glyph={p.pad?.("fill")} onClick={p.onCycleCrop} />}
         </div>
       </div>

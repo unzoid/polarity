@@ -2,9 +2,13 @@ import { Fragment, memo, useCallback, useEffect, useLayoutEffect, useRef, useSta
 import { DownloadButton } from "../components/DownloadButton";
 import { Info, Instant } from "../components/icons";
 import { Img } from "../components/Img";
-import { isMpv, type MediaLike } from "../components/player/mpvMedia";
+import { BookmarksPopover } from "../components/player/BookmarksPopover";
+import { ChapterList } from "../components/player/ChapterList";
+import { isMpv, type MediaLike, type MpvChapter } from "../components/player/mpvMedia";
 import type { OptionItem } from "../components/player/OptionsOverlay";
 import { useStepSlider } from "../components/player/SpeedLine";
+import { useMediaTime } from "../components/player/useMediaTime";
+import { VideoAdjustSettings } from "../components/player/VideoAdjustSettings";
 import { VideoBackdrop } from "../components/player/VideoBackdrop";
 import { usePagedOptions } from "../components/shared/player/playerUi";
 import { SourceFilterBar } from "../components/SourceFilters";
@@ -15,8 +19,10 @@ import { airLabel, formatRemaining, shortRuntime } from "../lib/format";
 import { episodeState, watchedFraction } from "../lib/library";
 import { os } from "../lib/platform";
 import type { useSourceFilters } from "../lib/playback";
+import { EMPTY_AB_LOOP, type AbLoopState, type VideoBookmark } from "../lib/playback/bookmarks";
 import { SLEEP_CHOICES, type SleepChoice } from "../lib/playback/sleepTimer";
-import type { ContentType, Meta, Progress, SubtitleStyle, Video } from "../lib/types";
+import { DEFAULT_VIDEO_ADJUST, type VideoAdjust } from "../lib/playback/videoFilters";
+import type { ContentType, Meta, Progress, SkipSegments, SubtitleStyle, Video } from "../lib/types";
 import { useLayer } from "../lib/ui";
 import { appleCornerPath } from "../lib/ui/cornerSmoothing";
 import { IconPlayRing } from "../phone/icons";
@@ -27,7 +33,10 @@ import { IconCheck, IconPlayerClose, IconShuffle, IconTune } from "./DeskPlayerI
 import { DeskSoundSettings, DeskSubtitleStyle } from "./DeskSubtitleStyle";
 import { SeasonChooser, type SeasonOption } from "./SeasonChooser";
 
-export type DeskSheetKind = "speed" | "sleep" | "tracks" | "episodes" | "sources" | "party";
+export type DeskSheetKind = "speed" | "sleep" | "tracks" | "episodes" | "sources" | "party" | "bookmarks" | "chapters" | "picture";
+
+const EMPTY_CHAPTERS: readonly MpvChapter[] = [];
+const NOOP = () => {};
 
 const EXIT_MS = 180;
 const EP_WINDOW_THRESHOLD = 24;
@@ -61,6 +70,19 @@ export interface DeskPlayerSheetsProps {
   sourceFilters: ReturnType<typeof useSourceFilters>; hiddenSources: number; sourceOptions: OptionItem[];
   currentSource?: string; sourcesEmpty?: string; onSelectSource: (id: string) => void;
   canParty: boolean; partyPanel: ReactNode;
+  videoId?: string;
+  abLoop?: AbLoopState;
+  onSetAbA?: (time?: number) => void;
+  onSetAbB?: (time?: number) => void;
+  onClearAbLoop?: () => void;
+  onSeekTo?: (t: number) => void;
+  onBookmarkAdded?: (bookmark: VideoBookmark) => void;
+  chapters?: readonly MpvChapter[];
+  segments?: SkipSegments | null;
+  videoAdjust?: VideoAdjust;
+  onVideoAdjustChange?: (next: VideoAdjust) => void;
+  videoAdjustRemember?: boolean;
+  onVideoAdjustRememberChange?: (remember: boolean) => void;
 }
 
 function DeskSheet({ open, side, kind, label, media, onClose, instant = false, expanded = false, children }: {
@@ -503,6 +525,79 @@ const DeskSourceRow = memo(function DeskSourceRow({ item: o, selected, onSelect 
   );
 });
 
+function DeskBookmarksSheet({ p, open }: { p: DeskPlayerSheetsProps; open: boolean }) {
+  const currentTime = useMediaTime(p.media, (t) => Math.floor(t.current));
+  const duration = useMediaTime(p.media, (t) => (Number.isFinite(t.duration) && t.duration > 0 ? Math.floor(t.duration) : 0));
+  const getCurrentTime = useCallback(() => p.media?.currentTime ?? 0, [p.media]);
+
+  return (
+    <DeskSheet open={open} side="right" kind="bookmarks" label="Loop & Bookmarks" media={p.media} instant={p.instant} onClose={p.onClose}>
+      {() => (
+        <div className="dk-pl-sheet-bm-wrap">
+          <BookmarksPopover
+            className="dk-pl-bm-popover"
+            videoId={p.videoId ?? p.playing}
+            currentTime={currentTime}
+            getCurrentTime={getCurrentTime}
+            duration={duration}
+            abLoop={p.abLoop ?? EMPTY_AB_LOOP}
+            onSetA={p.onSetAbA ?? NOOP}
+            onSetB={p.onSetAbB ?? NOOP}
+            onClearLoop={p.onClearAbLoop ?? NOOP}
+            onSeek={(t) => p.onSeekTo?.(t)}
+            onBookmarkAdded={p.onBookmarkAdded}
+          />
+        </div>
+      )}
+    </DeskSheet>
+  );
+}
+
+function DeskChaptersSheet({ p, open }: { p: DeskPlayerSheetsProps; open: boolean }) {
+  const currentTime = useMediaTime(p.media, (t) => Math.floor(t.current));
+  const duration = useMediaTime(p.media, (t) => (Number.isFinite(t.duration) && t.duration > 0 ? Math.floor(t.duration) : 0));
+
+  return (
+    <DeskSheet open={open} side="right" kind="chapters" label="Chapters" media={p.media} instant={p.instant} onClose={p.onClose}>
+      {() => (
+        <>
+          <div className="dk-pl-drawer-head"><h2 className="dk-pl-drawer-title">Chapters</h2></div>
+          <div className="dk-pl-ep-scroll dk-pl-chapters-scroll" data-nav-scroll="center" data-nav-group>
+            <ChapterList
+              chapters={p.chapters ?? EMPTY_CHAPTERS}
+              currentTime={currentTime}
+              duration={duration}
+              segments={p.segments}
+              open={open}
+              onSeek={(t) => p.onSeekTo?.(t)}
+            />
+          </div>
+        </>
+      )}
+    </DeskSheet>
+  );
+}
+
+function DeskPictureSheet({ p, open }: { p: DeskPlayerSheetsProps; open: boolean }) {
+  return (
+    <DeskSheet open={open} side="right" kind="picture" label="Picture Adjustments" media={p.media} instant={p.instant} onClose={p.onClose}>
+      {() => (
+        <>
+          <div className="dk-pl-drawer-head"><h2 className="dk-pl-drawer-title">Picture Adjustments</h2></div>
+          <div className="dk-pl-ep-scroll dk-pl-picture-scroll" data-nav-scroll="center" data-nav-group>
+            <VideoAdjustSettings
+              value={p.videoAdjust ?? DEFAULT_VIDEO_ADJUST}
+              onChange={p.onVideoAdjustChange ?? NOOP}
+              remember={p.videoAdjustRemember}
+              onRememberChange={p.onVideoAdjustRememberChange}
+            />
+          </div>
+        </>
+      )}
+    </DeskSheet>
+  );
+}
+
 export const DeskPlayerSheets = memo(function DeskPlayerSheets(p: DeskPlayerSheetsProps) {
   const { media, options, instant, onClose } = p;
   // Mount ONLY the active (or briefly exiting) sheet so closed sheets allocate zero hooks, arrays, or JSX.
@@ -558,5 +653,11 @@ export const DeskPlayerSheets = memo(function DeskPlayerSheets(p: DeskPlayerShee
           )}
         </DeskSheet>
       ) : null;
+    case "bookmarks":
+      return <DeskBookmarksSheet p={p} open={options === "bookmarks"} />;
+    case "chapters":
+      return <DeskChaptersSheet p={p} open={options === "chapters"} />;
+    case "picture":
+      return <DeskPictureSheet p={p} open={options === "picture"} />;
   }
 });
