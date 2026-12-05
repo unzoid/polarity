@@ -6,6 +6,7 @@ import type { EmptyArtName } from "../components/ui/EmptyArt";
 import { EmptyScene } from "../components/ui/EmptyScene";
 import { progressFraction, progressItem } from "../lib/catalog";
 import { createPlaylist, MAX_PLAYLISTS, useDownloads, watchedFraction } from "../lib/library";
+import { openPickForMe } from "../lib/library/picker";
 import { computeWatchStats, type TopShow } from "../lib/library/watchStats";
 import { lazyNamed } from "../lib/ui";
 import { IconDownload, IconPlus } from "../phone/icons";
@@ -56,6 +57,7 @@ export const DeskMy = memo(function DeskMy({ chrome }: { chrome: Chrome }) {
     [history],
   );
   const openSaved = useCallback(() => navigate({ name: "library-collection", view: "saved" }), [navigate]);
+  const handlePickForMe = useCallback(() => openPickForMe(), []);
   const openWatched = useCallback(() => navigate({ name: "library-collection", view: "watched" }), [navigate]);
   const openPlaylists = useCallback(() => navigate({ name: "library-collection", view: "playlists" }), [navigate]);
   const makePlaylist = useCallback(() => {
@@ -72,7 +74,18 @@ export const DeskMy = memo(function DeskMy({ chrome }: { chrome: Chrome }) {
         <div className="dk-rows">
           {watching.length > 0 && <ContinueRow />}
           {saved?.length ? (
-            <Row title="My List" count={saved.length} onMore={openSaved}>
+            <Row
+              title="My List"
+              count={saved.length}
+              onMore={openSaved}
+              action={
+                saved.length >= 2 ? (
+                  <button type="button" className="dk-text-btn" onClick={handlePickForMe}>
+                    Pick for me
+                  </button>
+                ) : undefined
+              }
+            >
               {saved.slice(0, 30).map((item) => <Poster key={item.id} item={item} />)}
             </Row>
           ) : saved && (

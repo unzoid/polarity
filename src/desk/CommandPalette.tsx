@@ -10,11 +10,13 @@ import {
   Flame,
   FolderOpen,
   Home,
+  Keyboard,
   ListVideo,
   Monitor,
   Play,
   Search,
   Settings,
+  Shuffle,
   Sparkles,
   SunMoon,
   Tv,
@@ -38,6 +40,7 @@ import {
   nextColorScheme,
   nextReduceMotion,
   nextScope,
+  openAppShortcuts,
   PALETTE_SCOPES,
   queryPaletteCommands,
   readRecentCommands,
@@ -47,8 +50,10 @@ import {
   type PaletteScope,
 } from "../lib/commands/palette";
 import { localStream, useDownloads, usePlaylists } from "../lib/library";
+import { openPickForMe } from "../lib/library/picker";
 import { canOpenFiles, setOpenFilesOpen } from "../lib/localFiles";
 import { useContinueWatching, useLibrary, useSettings, useUpdateSettings } from "../lib/net";
+import { consumeNextQueuedItem, queueItemToPreview, usePlayQueue } from "../lib/playback/playQueue";
 import { useRouter } from "../lib/router";
 import { comboLabel, openSettings, setPrefs, useBindings, usePrefs } from "../lib/settings";
 import { useLayer } from "../lib/ui";
@@ -74,6 +79,8 @@ const ICONS: Record<CommandIcon, LucideIcon> = {
   fastForward: FastForward,
   sparkles: Sparkles,
   folder: FolderOpen,
+  shuffle: Shuffle,
+  keyboard: Keyboard,
 };
 
 function HighlightedTitle({ title, matches }: { title: string; matches: readonly number[] }) {
@@ -121,6 +128,7 @@ export interface CommandPaletteProps {
   onClose: () => void;
   onHomeView: (view: HomeView) => void;
   onSearch: () => void;
+  onShortcuts?: () => void;
 }
 
 export const CommandPalette = memo(function CommandPalette({
@@ -128,6 +136,7 @@ export const CommandPalette = memo(function CommandPalette({
   onClose,
   onHomeView,
   onSearch,
+  onShortcuts,
 }: CommandPaletteProps) {
   const panelRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLInputElement>(null);
@@ -149,6 +158,7 @@ export const CommandPalette = memo(function CommandPalette({
       onClose={onClose}
       onHomeView={onHomeView}
       onSearch={onSearch}
+      onShortcuts={onShortcuts}
     />
   );
 });
@@ -159,18 +169,21 @@ function CommandPaletteContent({
   onClose,
   onHomeView,
   onSearch,
+  onShortcuts,
 }: {
   panelRef: React.RefObject<HTMLDivElement | null>;
   inputRef: React.RefObject<HTMLInputElement | null>;
   onClose: () => void;
   onHomeView: (view: HomeView) => void;
   onSearch: () => void;
+  onShortcuts?: () => void;
 }) {
   const { stack, navigate, tab, backTo } = useRouter();
   const { data: continueWatching } = useContinueWatching();
   const { data: library } = useLibrary();
   const playlists = usePlaylists();
   const { data: downloads } = useDownloads();
+  const playQueue = usePlayQueue();
   const { data: settings } = useSettings();
   const updateSettings = useUpdateSettings();
   const prefs = usePrefs();
@@ -201,13 +214,14 @@ function CommandPaletteContent({
         library,
         playlists,
         downloads,
+        playQueue,
         settings,
         prefs,
         tvModeAvailable,
         canOpenFiles,
         shortcuts,
       }),
-    [continueWatching, library, playlists, downloads, settings, prefs, shortcuts],
+    [continueWatching, library, playlists, downloads, playQueue, settings, prefs, shortcuts],
   );
 
   const { flat, sections } = useMemo(
@@ -294,9 +308,26 @@ function CommandPaletteContent({
         case "openFile":
           setOpenFilesOpen(true);
           break;
+        case "pickForMe":
+          openPickForMe();
+          break;
+        case "openShortcuts":
+          if (onShortcuts) onShortcuts();
+          else openAppShortcuts();
+          break;
+        case "playQueue": {
+          const first = consumeNextQueuedItem();
+          if (!first) break;
+          if (first.videoId || first.type === "movie") {
+            navigate({ name: "player", type: first.type, metaId: first.metaId, videoId: first.videoId ?? first.metaId });
+          } else {
+            navigate({ name: "detail", type: first.type, id: first.metaId, preview: queueItemToPreview(first) });
+          }
+          break;
+        }
       }
     },
-    [backTo, navigate, onClose, onHomeView, onSearch, prefs.animeSkipFiller, prefs.hideWatched, root, settings?.colorScheme, settings?.hideEpisodeThumbs, settings?.reduceMotion, stack.length, tab, updateSettings],
+    [backTo, navigate, onClose, onHomeView, onSearch, onShortcuts, prefs.animeSkipFiller, prefs.hideWatched, root, settings?.colorScheme, settings?.hideEpisodeThumbs, settings?.reduceMotion, stack.length, tab, updateSettings],
   );
 
   const handleKeyDown = (e: ReactKeyboardEvent<HTMLDivElement>) => {

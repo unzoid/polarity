@@ -22,6 +22,10 @@ import { canPreloadChunks, lazyNamed, watchInputModality, whenIdle } from "../li
 import { IconBack } from "../phone/icons";
 import { reduced } from "../phone/motion";
 import { watchOrigins } from "../phone/origin";
+import { closePickForMe, isPickForMeOpen } from "../lib/library/picker";
+import { APP_SHORTCUTS_EVENT, openAppShortcuts } from "../lib/commands/palette";
+import { ShortcutsHud } from "../components/player/ShortcutsHud";
+import { PickForMeDialog } from "./PickForMeDialog";
 import { BarActions, TabBar, TopBar } from "./Bar";
 import { CommandPalette } from "./CommandPalette";
 import "./desk.css";
@@ -42,6 +46,8 @@ let dialogWarmed = false;
 const UNUSED_HOME_VIEW: HomeView = { kind: "all" };
 const NOOP_HOME_VIEW = () => {};
 
+export { openAppShortcuts };
+
 export function DeskApp({ Screen, Settings }: { Screen: ComponentType<{ route: Route }>; Settings: ComponentType }) {
   const { stack, kept, current, back, backTo, tab } = useRouter();
   const { playing, player, leaving: playerLeaving } = usePlayerLayer(current);
@@ -54,21 +60,56 @@ export function DeskApp({ Screen, Settings }: { Screen: ComponentType<{ route: R
   const paletteOpenRef = useRef(false);
   paletteOpenRef.current = paletteOpen;
   const closePalette = useCallback(() => setPaletteOpen(false), []);
+  const [shortcutsOpen, setShortcutsOpen] = useState(false);
+  const shortcutsOpenRef = useRef(false);
+  shortcutsOpenRef.current = shortcutsOpen;
+  const openShortcuts = useCallback(() => {
+    if (playing || isSettingsOpen()) return;
+    setShortcutsOpen(true);
+  }, [playing]);
+  const closeShortcuts = useCallback(() => setShortcutsOpen(false), []);
   const chrome = useChrome();
 
   useEffect(() => {
-    if (playing) setPaletteOpen(false);
+    if (playing) {
+      setPaletteOpen(false);
+      setShortcutsOpen(false);
+      closePickForMe();
+    }
   }, [playing]);
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (playing || isSettingsOpen() || e.defaultPrevented) return;
-      if (actionFor(e, "app") !== "commandPalette") return;
-      e.preventDefault();
-      setPaletteOpen((open) => !open);
+      if (actionFor(e, "app") === "commandPalette") {
+        e.preventDefault();
+        setPaletteOpen((open) => {
+          if (!open) setShortcutsOpen(false);
+          return !open;
+        });
+        return;
+      }
+      if (e.key === "?" && !e.ctrlKey && !e.metaKey && !e.altKey && !e.repeat && !e.isComposing) {
+        if (paletteOpenRef.current || shortcutsOpenRef.current) return;
+        const target = e.target as HTMLElement | null;
+        const tag = target?.tagName;
+        if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || target?.isContentEditable) return;
+        e.preventDefault();
+        setShortcutsOpen(true);
+      }
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
+  }, [playing]);
+
+  useEffect(() => {
+    const onOpenShortcuts = () => {
+      if (playing || isSettingsOpen()) return;
+      setPaletteOpen(false);
+      setShortcutsOpen(true);
+    };
+    window.addEventListener(APP_SHORTCUTS_EVENT, onOpenShortcuts);
+    return () => window.removeEventListener(APP_SHORTCUTS_EVENT, onOpenShortcuts);
   }, [playing]);
 
   useLayoutEffect(() => {
@@ -109,9 +150,9 @@ export function DeskApp({ Screen, Settings }: { Screen: ComponentType<{ route: R
   useShellKeydown({
     playing: !!playing,
     back,
-    escapeSkip: (t) => !!t?.closest(".dk-dlg-frame, .dk-cmd-panel, [data-slot='dialog-content'], [data-slot='popover-content']"),
+    escapeSkip: (t) => !!t?.closest(".dk-dlg-frame, .dk-cmd-panel, .shud-dialog, [data-slot='dialog-content'], [data-slot='popover-content']"),
     onSearch: () => {
-      if (!paletteOpenRef.current) openSearch();
+      if (!paletteOpenRef.current && !shortcutsOpenRef.current && !isPickForMeOpen()) openSearch();
     },
   });
   useShellSystemBack({ playing: !!playing, stack, tab });
@@ -260,7 +301,9 @@ export function DeskApp({ Screen, Settings }: { Screen: ComponentType<{ route: R
       </div>
       <div className="sheet-host" />
       <Profiles />
-      <CommandPalette open={paletteOpen && !playing} onClose={closePalette} onHomeView={setHomeView} onSearch={openSearch} />
+      <PickForMeDialog />
+      <ShortcutsHud open={shortcutsOpen && !playing} onClose={closeShortcuts} />
+      <CommandPalette open={paletteOpen && !playing} onClose={closePalette} onHomeView={setHomeView} onSearch={openSearch} onShortcuts={openShortcuts} />
       <ShellToasts playing={!!playing} controllerHud />
       <ShellOverlays playing={!!playing} player={player} playerLeaving={playerLeaving} settings={<Settings />} />
     </div>

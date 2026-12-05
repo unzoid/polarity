@@ -5,7 +5,14 @@ import { SETTINGS } from "../settings/schema";
 import type { Prefs } from "../settings/prefs";
 import type { Download } from "../library/downloads";
 import type { Playlist } from "../library/playlists";
+import type { QueueItem } from "../playback/playQueue";
 import type { ContentType, LibraryItem, MetaPreview, Progress, Settings } from "../types";
+
+export const APP_SHORTCUTS_EVENT = "dk-shortcuts";
+
+export function openAppShortcuts(): void {
+  if (typeof window !== "undefined") window.dispatchEvent(new Event(APP_SHORTCUTS_EVENT));
+}
 
 export type PaletteScope = "all" | "library" | "navigate" | "settings" | "actions";
 
@@ -45,7 +52,9 @@ export type CommandIcon =
   | "check"
   | "fastForward"
   | "sparkles"
-  | "folder";
+  | "folder"
+  | "shuffle"
+  | "keyboard";
 
 export type CommandPayload =
   | { kind: "resume"; type: ContentType; metaId: string; videoId: string; name: string }
@@ -63,7 +72,10 @@ export type CommandPayload =
   | { kind: "toggleHideWatched" }
   | { kind: "toggleSkipFiller" }
   | { kind: "cycleReduceMotion" }
-  | { kind: "openFile" };
+  | { kind: "openFile" }
+  | { kind: "pickForMe" }
+  | { kind: "openShortcuts" }
+  | { kind: "playQueue" };
 
 export interface CommandItem {
   id: string;
@@ -106,6 +118,7 @@ export interface PaletteDataInput {
   library?: readonly LibraryItem[];
   playlists?: readonly Playlist[];
   downloads?: readonly Download[];
+  playQueue?: readonly QueueItem[];
   settings?: Partial<Settings>;
   prefs?: Partial<Prefs>;
   tvModeAvailable?: boolean;
@@ -410,6 +423,7 @@ export function buildPaletteCommands(input: PaletteDataInput): CommandItem[] {
     library = [],
     playlists = [],
     downloads = [],
+    playQueue = [],
     settings = {},
     prefs = {},
     tvModeAvailable = false,
@@ -571,7 +585,46 @@ export function buildPaletteCommands(input: PaletteDataInput): CommandItem[] {
   const skipFiller = !!prefs.animeSkipFiller;
   const reduceMotion = settings.reduceMotion ?? "system";
 
+  if (playQueue.length > 0) {
+    const first = playQueue[0];
+    commands.push({
+      id: "action:play-queue",
+      title: "Play Up Next Queue",
+      subtitle: `Start with ${first.name}`,
+      meta: `${playQueue.length} queued`,
+      icon: "play",
+      scope: "actions",
+      group: "actions",
+      keywords: `play queue up next watch next ${first.name}`,
+      priority: 81,
+      payload: { kind: "playQueue" },
+    });
+  }
+
   commands.push(
+    {
+      id: "action:pick-for-me",
+      title: "Pick Something to Watch",
+      subtitle: "Choose one title from your library",
+      icon: "shuffle",
+      scope: "actions",
+      group: "actions",
+      keywords: "random roulette decide watchlist pick for me",
+      priority: 80,
+      payload: { kind: "pickForMe" },
+    },
+    {
+      id: "action:keyboard-shortcuts",
+      title: "Keyboard Shortcuts",
+      subtitle: "View app & player hotkeys",
+      shortcut: ["?"],
+      icon: "keyboard",
+      scope: "actions",
+      group: "actions",
+      keywords: "keys hotkeys keybinds cheat sheet help ?",
+      priority: 79,
+      payload: { kind: "openShortcuts" },
+    },
     {
       id: "action:cycle-appearance",
       title: "Toggle Appearance",
