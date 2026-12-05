@@ -275,14 +275,27 @@ describe("reorderPlaylist persistence", () => {
     expect(pl.unpushedPlaylists("reorder-test")).toBe(1);
     expect(changes).toBe(changesBeforeNoop + 1);
 
-    // Deduplicates and caps at MAX_PLAYLIST_ITEMS
+    // Deduplicates duplicate entries when the underlying ID set matches current items
+    pl.reorderPlaylist(created.id, [item("tt2", "Two"), item("tt2", "Two Dup"), item("tt3", "Three"), item("tt1", "One")]);
+    const deduped = savedSpace("reorder-test").playlists.find((p: { id: string }) => p.id === created.id);
+    expect(deduped.items.map((i: PlaylistItem) => i.id)).toEqual(["tt2", "tt3", "tt1"]);
+
+    // Rejects mismatched ID sets so concurrent remote sync adds/deletes cannot be clobbered during drag
+    const beforeReject = savedSpace("reorder-test").playlists.find((p: { id: string }) => p.id === created.id);
+    const changesBeforeReject = changes;
+    // Missing an item (e.g. concurrent add happened before drop)
+    pl.reorderPlaylist(created.id, [item("tt1", "One"), item("tt2", "Two")]);
+    // Extra item (e.g. concurrent delete happened before drop, trying to revive tt4)
+    pl.reorderPlaylist(created.id, [item("tt1", "One"), item("tt2", "Two"), item("tt3", "Three"), item("tt4", "Four")]);
+    // Same length but unknown item ID
+    pl.reorderPlaylist(created.id, [item("tt1", "One"), item("tt2", "Two"), item("tt999", "Other")]);
+    // Oversized unrelated list
     const oversized = Array.from({ length: pl.MAX_PLAYLIST_ITEMS + 20 }, (_, i) => item(`tt_cap_${i}`, `T${i}`));
-    oversized.unshift(item("tt_cap_0", "Dup"));
     pl.reorderPlaylist(created.id, oversized);
-    const capped = savedSpace("reorder-test").playlists.find((p: { id: string }) => p.id === created.id);
-    expect(capped.items).toHaveLength(pl.MAX_PLAYLIST_ITEMS);
-    expect(capped.items[0].id).toBe("tt_cap_0");
-    expect(capped.items[1].id).toBe("tt_cap_1");
+    const afterReject = savedSpace("reorder-test").playlists.find((p: { id: string }) => p.id === created.id);
+    expect(afterReject.items.map((i: PlaylistItem) => i.id)).toEqual(["tt2", "tt3", "tt1"]);
+    expect(afterReject.updatedAt).toBe(beforeReject.updatedAt);
+    expect(changes).toBe(changesBeforeReject);
 
     // Ignores packed playlists
     pl.applyRemotePlaylists("reorder-test", [{ id: "packed1", name: "Future", items: Uint8Array.from([9, 9, 9]), deleted: false, updatedAt: 50 }], "c1");

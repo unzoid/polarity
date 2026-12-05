@@ -74,6 +74,32 @@ describe("watchedIdSet and resolvePickPool", () => {
     expect(watched.has("tt0000004")).toBe(true);
   });
 
+  test("watchedIdSet marks series watched only when facts.lastEpisode matches videoId", () => {
+    const history: Pick<Progress, "metaId" | "videoId" | "type" | "position" | "duration">[] = [
+      { metaId: "tt0000010", videoId: "tt0000010", type: "movie", position: 5400, duration: 5400 },
+      { metaId: "tt0000011", videoId: "tt0000011:1:1", type: "series", position: 3000, duration: 3000 },
+      { metaId: "tt0000012", videoId: "tt0000012:1:6", type: "series", position: 3000, duration: 3000 },
+      { metaId: "tt0000013", videoId: "tt0000013:1:1", type: "series", position: 3000, duration: 3000 },
+    ];
+    const facts = new Map([
+      ["tt0000011", { lastEpisode: "tt0000011:1:8" }],
+      ["tt0000012", { lastEpisode: "tt0000012:1:6" }],
+    ]);
+
+    const watched = watchedIdSet(history, 0.92, facts);
+    expect(watched.has("tt0000010")).toBe(true);  // movie completed
+    expect(watched.has("tt0000011")).toBe(false); // only ep 1 of 8 watched
+    expect(watched.has("tt0000012")).toBe(true);  // final episode watched
+    expect(watched.has("tt0000013")).toBe(false); // unknown lastEpisode -> not falsely marked watched
+
+    // Also supports 2-argument watchedIdSet(history, facts) overload with default threshold.
+    const watchedShort = watchedIdSet(history, facts);
+    expect(watchedShort.has("tt0000010")).toBe(true);
+    expect(watchedShort.has("tt0000011")).toBe(false);
+    expect(watchedShort.has("tt0000012")).toBe(true);
+    expect(watchedShort.has("tt0000013")).toBe(false);
+  });
+
   test("resolvePickPool resolves saved items and fills missing playlist fields from saved", () => {
     const saved: LibraryItem[] = [
       { id: "tt0000001", type: "movie", name: "Harbour Lights", poster: "https://art.example/1.jpg", addedAt: 10 },

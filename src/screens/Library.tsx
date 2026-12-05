@@ -448,7 +448,8 @@ function PlaylistView({ id, fresh, onClose, backLabel }: { id: string; fresh: bo
   );
 
   const needsYearFacts = sortMode === "year-desc" || sortMode === "year-asc";
-  const titleFacts = useTitleFacts(items, needsYearFacts);
+  const hasSeries = useMemo(() => items.some((i) => i.type === "series"), [items]);
+  const titleFacts = useTitleFacts(items, needsYearFacts || hasSeries);
 
   const { mergedFacts, runtimesById } = useMemo(() => {
     const facts = new Map(titleFacts);
@@ -458,7 +459,7 @@ function PlaylistView({ id, fresh, onClose, backLabel }: { id: string; fresh: bo
       const cached = queryClient.getQueryData<Meta>(keys.meta(item.type, item.id));
       if (cached) {
         const existing = facts.get(item.id);
-        if (!existing || existing.year === undefined) {
+        if (!existing || existing.year === undefined || (item.type === "series" && existing.lastEpisode === undefined)) {
           const derived = factsOf(cached);
           facts.set(item.id, existing ? { ...existing, ...derived, genres: derived.genres.length ? derived.genres : existing.genres } : derived);
         }
@@ -482,7 +483,7 @@ function PlaylistView({ id, fresh, onClose, backLabel }: { id: string; fresh: bo
         out.add(p.metaId);
       } else {
         const lastEp = mergedFacts.get(p.metaId)?.lastEpisode;
-        if (!lastEp || lastEp === p.videoId) out.add(p.metaId);
+        if (lastEp && lastEp === p.videoId) out.add(p.metaId);
       }
     }
     return out;

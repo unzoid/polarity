@@ -10,6 +10,7 @@ import {
   applyRemotePlaylists, markPlaylistsPushed, onPlaylistChange, playlistChanges,
   playlistsPulledAt, setPlaylistSpace, unpushedPlaylists,
 } from "../library/playlists";
+import { setPlayQueueSpace } from "../playback/playQueue";
 import { setListSpace } from "../lists/listSync";
 import { setSimklSpace } from "../simkl/simklSync";
 import { setTraktSpace } from "../trakt/traktSync";
@@ -21,7 +22,7 @@ const PERIOD_MS = 3 * 60_000;
 const AFTER_CHANGE_MS = 5_000;
 const RETRY_MS = [15_000, 60_000, 5 * 60_000];
 const LOCAL_VIEW_KEYS = [keys.library, keys.continue, keys.history, keys.progressAll, keys.animeLinks];
-const SPACE_SETTERS = [setPlaylistSpace, setListSpace, setTraktSpace, setSimklSpace];
+const SPACE_SETTERS = [setPlaylistSpace, setPlayQueueSpace, setListSpace, setTraktSpace, setSimklSpace];
 
 let active: string | null = null;
 let running: Promise<void> | null = null;

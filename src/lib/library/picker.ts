@@ -109,17 +109,34 @@ export function formatPickMinutes(minutes?: number): string | undefined {
   return m ? `${h}h ${m}m` : `${h}h`;
 }
 
-/** Build the set of watched title ids from watch history using a completion ratio threshold. */
+export type WatchedProgressLike = Pick<Progress, "metaId" | "position" | "duration"> &
+  Partial<Pick<Progress, "type" | "videoId">>;
+
+export type WatchedFactsMap = ReadonlyMap<string, { lastEpisode?: string }>;
+
+/**
+ * Build the set of watched title ids from watch history using a completion ratio threshold.
+ * Series are only marked watched when `facts?.get(p.metaId)?.lastEpisode` exists and equals `p.videoId`.
+ */
 export function watchedIdSet(
-  history?: readonly Pick<Progress, "metaId" | "position" | "duration">[],
-  threshold = 0.92,
+  history?: readonly WatchedProgressLike[],
+  thresholdOrFacts: number | WatchedFactsMap = 0.92,
+  facts?: WatchedFactsMap,
 ): Set<string> {
   const out = new Set<string>();
   if (!history?.length) return out;
+  const threshold = typeof thresholdOrFacts === "number" ? thresholdOrFacts : 0.92;
+  const resolvedFacts = typeof thresholdOrFacts === "number" ? facts : thresholdOrFacts;
   const minRatio = Math.min(1, Math.max(0.5, threshold));
   for (let i = 0; i < history.length; i++) {
     const p = history[i];
-    if (p.duration > 0 && p.position / p.duration >= minRatio) out.add(p.metaId);
+    if (!(p.duration > 0 && p.position / p.duration >= minRatio)) continue;
+    if (p.type === "series") {
+      const lastEp = resolvedFacts?.get(p.metaId)?.lastEpisode;
+      if (lastEp && p.videoId && lastEp === p.videoId) out.add(p.metaId);
+    } else {
+      out.add(p.metaId);
+    }
   }
   return out;
 }

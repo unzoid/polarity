@@ -138,7 +138,10 @@ export const reorderPlaylist = (id: string, items: readonly PlaylistItem[]) =>
         ...(name && { name }),
         ...(poster && { poster }),
       }));
-    if (next.length === p.items.length && next.every((item, i) => item.id === p.items[i].id)) return null;
+    const currentIds = new Set(p.items.map((i) => i.id));
+    if (next.length !== p.items.length || next.length !== currentIds.size) return null;
+    if (next.some((item) => !currentIds.has(item.id))) return null;
+    if (next.every((item, i) => item.id === p.items[i].id)) return null;
     return { ...p, items: next };
   });
 

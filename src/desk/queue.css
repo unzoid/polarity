@@ -411,7 +411,7 @@
   }
 }
 
-.dk-queue-toast-stack {
+.toast-stack.dk-queue-toast-stack {
   z-index: calc(var(--z-toast, 35) + 1);
 }
 

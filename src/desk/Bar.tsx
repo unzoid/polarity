@@ -13,6 +13,7 @@ import { useCollapse } from "../phone/Header";
 import { BrandMark, IconAnime, IconBell, IconDownload, IconHome, IconSearch } from "../phone/icons";
 import { setTvMode, tvModeAvailable } from "../tv/tvMode";
 import { ProfileButton } from "./Profiles";
+import { QueueButton } from "./QueueDrawer";
 
 /**
  * A tab's bar, over its page as Netflix's iPad app has it: Polarity's mark and the page's name on the left, Downloads,
@@ -38,6 +39,7 @@ export const TopBar = memo(function TopBar({ title, lead, scroller, profile, log
 export const BarActions = memo(function BarActions({ profile = true }: { profile?: boolean }) {
   return (
     <div className="dk-bar-actions">
+      <QueueButton />
       <DownloadsButton />
       <Notifications />
       <TvModeButton />

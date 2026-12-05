@@ -22,6 +22,7 @@ import {
   type QueueItem,
 } from "../lib/playback/playQueue";
 import { useNavigation } from "../lib/router";
+import { createStore } from "../lib/store";
 import { sizedArt } from "../lib/ui";
 import { IconPlay } from "../phone/icons";
 import "./queue.css";
@@ -49,11 +50,28 @@ function GripDots() {
   );
 }
 
+// Ensure only one toast portal mounts even when QueueButton / QueueDrawer lives in multiple kept tabs.
+const queueToastHostsStore = createStore<readonly number[]>([]);
+let queueToastHostSeq = 0;
+
+function usePrimaryQueueToastHost(): boolean {
+  const [id] = useState(() => ++queueToastHostSeq);
+  useEffect(() => {
+    queueToastHostsStore.set((prev) => [...prev, id]);
+    return () => {
+      queueToastHostsStore.set((prev) => prev.filter((h) => h !== id));
+    };
+  }, [id]);
+  const hosts = queueToastHostsStore.use();
+  return hosts[0] === id;
+}
+
 /** Subtle floating feedback pill for queue additions and saved playlists. */
 export const QueueToast = memo(function QueueToast() {
+  const isPrimary = usePrimaryQueueToastHost();
   const [toast, setToast] = useState<PlayQueueToast | null>(null);
   useEffect(() => onPlayQueueToast(setToast), []);
-  if (typeof document === "undefined") return null;
+  if (!isPrimary || typeof document === "undefined") return null;
   return createPortal(
     <div className="toast-stack dk-queue-toast-stack">
       <NoticeToast
@@ -283,3 +301,6 @@ export const QueueDrawer = memo(function QueueDrawer() {
     </>
   );
 });
+
+/** Alias for mounting the Up Next queue button + drawer in compact/tabs bar chrome. */
+export const QueueButton = QueueDrawer;

@@ -51,7 +51,7 @@ export const DeskDownloads = memo(function DeskDownloads({ onBack, chrome }: { o
     else groupRefs.current.delete(key);
   }, []);
 
-  const breakdown = useMemo(() => computeStorageBreakdown(dl.all), [dl.all]);
+  const breakdown = useMemo(() => computeStorageBreakdown(dl.done), [dl.done]);
   const showBreakdown = breakdown.totalBytes > 0 && dl.finished.length > 0;
   const reclaim = useMemo(() => reclaimableWatched(dl.done, dl.watched), [dl.done, dl.watched]);
   const sortedTitles = useMemo(() => sortDownloadTitles(dl.shownTitles, sort), [dl.shownTitles, sort]);

@@ -714,15 +714,15 @@
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .dk-ws-scrim,
-  .dk-ws-dialog {
+  :root:not([data-reduce-motion="off"]) .dk-ws-scrim,
+  :root:not([data-reduce-motion="off"]) .dk-ws-dialog {
     animation: none;
   }
-  .dk-ws-strip,
-  .dk-ws-show,
-  .dk-ws-close,
-  .dk-ws-cell,
-  .dk-ws-split-bar {
+  :root:not([data-reduce-motion="off"]) .dk-ws-strip,
+  :root:not([data-reduce-motion="off"]) .dk-ws-show,
+  :root:not([data-reduce-motion="off"]) .dk-ws-close,
+  :root:not([data-reduce-motion="off"]) .dk-ws-cell,
+  :root:not([data-reduce-motion="off"]) .dk-ws-split-bar {
     transition: none;
   }
 }

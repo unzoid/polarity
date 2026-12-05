@@ -1,10 +1,15 @@
 import "./watchStats.css";
+import { useQueries } from "@tanstack/react-query";
 import { Fragment, memo, useMemo, useRef } from "react";
 import { createPortal } from "react-dom";
 import { Img } from "../components/Img";
 import { Tip } from "../components/ui/Tooltip";
+import { api } from "../lib/api";
 import { formatBytes } from "../lib/format";
-import { formatWatchDuration, HEATMAP_WEEKS, type HeatmapDay, type TopShow, type WatchStats } from "../lib/library/watchStats";
+import type { Download } from "../lib/library/downloads";
+import { computeWatchStats, formatWatchDuration, HEATMAP_WEEKS, type HeatmapDay, type TopShow, type WatchStats } from "../lib/library/watchStats";
+import { keys } from "../lib/net/queryKeys";
+import type { LibraryItem, Progress } from "../lib/types";
 import { cardArtUrl, useLayer } from "../lib/ui";
 import { IconChevronRight, IconClose, IconDownload } from "../phone/icons";
 
@@ -28,19 +33,36 @@ function InsightsGlyph() {
  */
 export const WatchStatsStrip = memo(function WatchStatsStrip({
   stats,
+  titleLevel = false,
   onOpen,
 }: {
   stats: WatchStats;
+  /** True when series stats only reflect latest-per-title history rather than full per-episode progress. */
+  titleLevel?: boolean;
   onOpen: () => void;
 }) {
   if (!stats.hasActivity) return null;
 
   const segments: string[] = [];
-  if (stats.totalSeconds > 0) segments.push(`${formatWatchDuration(stats.totalSeconds)} watched`);
-  if (stats.moviesCompleted > 0) segments.push(plural(stats.moviesCompleted, "movie"));
-  if (stats.episodesCompleted > 0) segments.push(plural(stats.episodesCompleted, "episode"));
-  if (segments.length === 0) {
-    segments.push(`${plural(stats.trackedEntries, "title")} in progress`);
+  if (titleLevel && stats.showsStarted > 0) {
+    if (stats.moviesCompleted > 0) {
+      segments.push(`${plural(stats.moviesCompleted + stats.showsStarted, "title")} watched`);
+      segments.push(plural(stats.moviesCompleted, "movie"));
+      segments.push(plural(stats.showsStarted, "show"));
+    } else {
+      segments.push(
+        stats.episodesCompleted > 0
+          ? `${plural(stats.showsStarted, "show")} watched`
+          : `${plural(stats.showsStarted, "show")} in progress`,
+      );
+    }
+  } else {
+    if (stats.totalSeconds > 0) segments.push(`${formatWatchDuration(stats.totalSeconds)} watched`);
+    if (stats.moviesCompleted > 0) segments.push(plural(stats.moviesCompleted, "movie"));
+    if (stats.episodesCompleted > 0) segments.push(plural(stats.episodesCompleted, "episode"));
+    if (segments.length === 0) {
+      segments.push(`${plural(stats.trackedEntries, "title")} in progress`);
+    }
   }
 
   return (
@@ -112,19 +134,69 @@ function showSubtitle(show: TopShow): string {
  */
 export const WatchStatsSheet = memo(function WatchStatsSheet({
   open,
-  stats,
+  stats: statsProp,
+  history,
+  watching,
+  saved,
+  downloads,
+  watchedThreshold,
   profileName,
   onClose,
   onOpenShow,
 }: {
   open: boolean;
-  stats: WatchStats;
+  stats?: WatchStats;
+  history?: readonly Progress[];
+  watching?: readonly Progress[];
+  saved?: readonly LibraryItem[];
+  downloads?: readonly Download[];
+  watchedThreshold?: number;
   profileName?: string | null;
   onClose: () => void;
   onOpenShow: (show: TopShow) => void;
 }) {
   const layerRef = useRef<HTMLDivElement>(null);
   useLayer(layerRef, open, onClose, { modal: true });
+
+  const seriesIds = useMemo(() => {
+    if (!open || (history === undefined && watching === undefined)) return [] as string[];
+    const ids = new Set<string>();
+    for (const p of history ?? []) if (p.type === "series" && p.metaId) ids.add(p.metaId);
+    for (const p of watching ?? []) if (p.type === "series" && p.metaId) ids.add(p.metaId);
+    return [...ids];
+  }, [open, history, watching]);
+
+  const episodeQueries = useQueries({
+    queries: seriesIds.map((metaId) => ({
+      queryKey: keys.progress(metaId),
+      queryFn: () => api.progressFor(metaId).then((rows) => (Array.isArray(rows) ? rows : [])),
+      staleTime: 30_000,
+      enabled: open,
+    })),
+  });
+
+  const episodeStamp = episodeQueries
+    .map((q) => (Array.isArray(q.data) ? `${q.dataUpdatedAt}:${q.data.length}` : "-"))
+    .join("|");
+
+  const stats = useMemo(() => {
+    if (history === undefined && watching === undefined && statsProp) return statsProp;
+    const combinedHistory: Progress[] = [...(history ?? [])];
+    for (let i = 0; i < episodeQueries.length; i++) {
+      const rows = episodeQueries[i]?.data;
+      if (Array.isArray(rows) && rows.length > 0) {
+        for (let j = 0; j < rows.length; j++) combinedHistory.push(rows[j]);
+      }
+    }
+    return computeWatchStats({
+      history: combinedHistory,
+      watching,
+      saved,
+      downloads,
+      watchedThreshold,
+    });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [statsProp, history, watching, saved, downloads, watchedThreshold, episodeStamp]);
 
   const cols = useMemo(() => weekColumns(stats.heatmap), [stats.heatmap]);
   const months = useMemo(() => monthHeaders(cols), [cols]);

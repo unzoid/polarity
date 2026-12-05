@@ -287,6 +287,11 @@ button.dk-dl-legend-pill:active {
   font-variant-numeric: tabular-nums;
 }
 
+.dk-dl-pill,
+.dk-dl-link {
+  transition: background-color 150ms ease, color 150ms ease, transform var(--dur-press) var(--ease-out);
+}
+
 .dk-dl-pill:active:not(:disabled),
 .dk-dl-link:active:not(:disabled) {
   transform: scale(0.97);

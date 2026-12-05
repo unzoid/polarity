@@ -4,7 +4,7 @@ import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { Img } from "../components/Img";
 import { ChevronDown, Shuffle, Star } from "../components/icons";
-import { usePlaylists, useTitleFacts, watchedFraction, yearOf } from "../lib/library";
+import { factsOf, usePlaylists, useTitleFacts, watchedFraction, yearOf } from "../lib/library";
 import {
   closePickForMe,
   createPickDeck,
@@ -41,7 +41,6 @@ const TYPE_OPTIONS: readonly { value: PickType; label: string }[] = [
 ];
 
 interface DeckView {
-  deck: PickDeck<PickCandidate>;
   pick: PickCandidate | null;
   position: number;
   size: number;
@@ -52,7 +51,6 @@ interface DeckView {
 
 function snapshotDeck(deck: PickDeck<PickCandidate>, transitionTick: number): DeckView {
   return {
-    deck,
     pick: deck.current(),
     position: deck.position(),
     size: deck.size,
@@ -133,7 +131,30 @@ function PickForMeContent({
     [effectiveFilters.source, effectiveFilters.playlistId, saved, playlists],
   );
 
-  const watchedIds = useMemo(() => watchedIdSet(history, watchedFraction()), [history]);
+  const factRefs = useMemo(
+    () => rawPool.map((c) => ({ id: c.id, type: c.type })),
+    [rawPool],
+  );
+  const loadedFacts = useTitleFacts(factRefs, true);
+  const facts = useMemo(() => {
+    const merged = new Map(loadedFacts);
+    for (let i = 0; i < rawPool.length; i++) {
+      const item = rawPool[i];
+      const cached = qc.getQueryData<Meta>(keys.meta(item.type, item.id));
+      if (!cached) continue;
+      const existing = merged.get(item.id);
+      if (!existing || existing.year === undefined || (item.type === "series" && existing.lastEpisode === undefined)) {
+        const derived = factsOf(cached);
+        merged.set(
+          item.id,
+          existing ? { ...existing, ...derived, genres: derived.genres.length ? derived.genres : existing.genres } : derived,
+        );
+      }
+    }
+    return merged;
+  }, [loadedFacts, rawPool, qc]);
+
+  const watchedIds = useMemo(() => watchedIdSet(history, watchedFraction(), facts), [history, facts]);
 
   const runtimesById = useMemo(() => {
     const out = new Map<string, number>();
@@ -158,12 +179,6 @@ function PickForMeContent({
     [rawPool, effectiveFilters, watchedIds, runtimesById],
   );
 
-  const factRefs = useMemo(
-    () => candidates.map((c) => ({ id: c.id, type: c.type })),
-    [candidates],
-  );
-  const facts = useTitleFacts(factRefs, true);
-
   const poolKey = useMemo(
     () =>
       `${effectiveFilters.source}|${effectiveFilters.playlistId ?? ""}|${effectiveFilters.type}|${effectiveFilters.maxMinutes ?? ""}|${candidates.map((c) => c.id).join("\0")}`,
@@ -181,21 +196,28 @@ function PickForMeContent({
     return createPickDeck(candidates, rng ?? Math.random, weightOf);
   }, [candidates, effectiveFilters.maxMinutes, rng, runtimesById]);
 
-  const [view, setView] = useState<DeckView>(() => snapshotDeck(buildDeck(), 0));
+  const deckRef = useRef<PickDeck<PickCandidate> | null>(null);
+  if (!deckRef.current) {
+    deckRef.current = buildDeck();
+  }
+  const [view, setView] = useState<DeckView>(() => snapshotDeck(deckRef.current!, 0));
   const lastPoolKey = useRef(poolKey);
 
   useEffect(() => {
     if (lastPoolKey.current === poolKey) return;
     lastPoolKey.current = poolKey;
-    setView((prev) => snapshotDeck(buildDeck(), prev.transitionTick + 1));
+    const nextDeck = buildDeck();
+    deckRef.current = nextDeck;
+    const nextSnap = snapshotDeck(nextDeck, 0);
+    setView((prev) => ({ ...nextSnap, transitionTick: prev.transitionTick + 1 }));
   }, [poolKey, buildDeck]);
 
   const pickAnother = useCallback(() => {
-    setView((prev) => {
-      if (prev.deck.size <= 1) return prev;
-      prev.deck.next();
-      return snapshotDeck(prev.deck, prev.transitionTick + 1);
-    });
+    const deck = deckRef.current;
+    if (!deck || deck.size <= 1) return;
+    deck.next();
+    const nextSnap = snapshotDeck(deck, 0);
+    setView((prev) => ({ ...nextSnap, transitionTick: prev.transitionTick + 1 }));
   }, []);
 
   const currentPick = view.pick;

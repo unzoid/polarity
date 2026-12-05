@@ -115,6 +115,18 @@ describe("DeskDownloads insights & bulk queue controls", () => {
     expect(container.querySelector(".dk-dl-storage")).toBeNull();
   });
 
+  test("excludes in-progress downloads from storage breakdown so every segment targets a completed title", async () => {
+    const downloads: Download[] = [
+      makeDownload({ id: "m1", metaId: "m1", name: "Completed Film", type: "movie", state: "done", total: 2 * GB, addedAt: 200 }),
+      makeDownload({ id: "a1", metaId: "a1", name: "Still Downloading", type: "movie", state: "downloading", received: 1 * GB, total: 4 * GB, addedAt: 300 }),
+    ];
+    const { container } = await mountDownloads(downloads);
+    const segments = [...container.querySelectorAll(".dk-dl-storage-seg")];
+    expect(segments).toHaveLength(1);
+    expect(segments[0].getAttribute("data-key")).toBe("m1");
+    expect(container.querySelector(".dk-dl-storage")?.textContent).not.toContain("Still Downloading");
+  });
+
   test("switches sort order between Recent, Largest, and A-Z and persists to localStorage", async () => {
     const downloads: Download[] = [
       makeDownload({ id: "m1", metaId: "m1", name: "Zeta", type: "movie", total: 2.5 * GB, addedAt: 300 }),

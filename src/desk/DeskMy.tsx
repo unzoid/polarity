@@ -70,9 +70,9 @@ export const DeskMy = memo(function DeskMy({ chrome }: { chrome: Chrome }) {
       {chrome === "tabs" && <TopBar scroller={scroller} profile={false} lead={<MyProfileButton prefix="dk" me={me} onClick={openProfiles} />} />}
       <div className="dk-scroll" ref={scroller}>
         <DownloadsSummaryCard variant="desk" />
-        <WatchStatsStrip stats={stats} onOpen={openInsights} />
+        <WatchStatsStrip stats={stats} titleLevel onOpen={openInsights} />
         <div className="dk-rows">
-          {watching.length > 0 && <ContinueRow />}
+          <ContinueRow />
           {saved?.length ? (
             <Row
               title="My List"
@@ -140,7 +140,11 @@ export const DeskMy = memo(function DeskMy({ chrome }: { chrome: Chrome }) {
       {insightsOpen && (
         <WatchStatsSheet
           open={insightsOpen}
-          stats={stats}
+          history={history}
+          watching={inProgress}
+          saved={saved}
+          downloads={downloads}
+          watchedThreshold={watchedFraction()}
           profileName={me?.name}
           onClose={closeInsights}
           onOpenShow={openShowFromInsights}

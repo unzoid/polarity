@@ -7,7 +7,7 @@ import { keys } from "../../src/lib/net/queryKeys";
 import { useRouter, type Route } from "../../src/lib/router";
 import type { LibraryItem, Progress } from "../../src/lib/types";
 import { renderWithQuery } from "./helpers";
-import { click, press, stubTauriInvoke } from "./render";
+import { click, press, stubTauriInvoke, tick } from "./render";
 
 let restoreTauri: (() => void) | undefined;
 
@@ -145,13 +145,14 @@ describe("DeskMy Watch Insights", () => {
 
     const strip = container.querySelector<HTMLButtonElement>(".dk-ws-strip");
     expect(strip).not.toBeNull();
-    // 7200 + 3600 + 3000 + 1800 = 15600s = 4h 20m
-    expect(strip!.textContent).toContain("4h 20m watched");
+    // Before opening the sheet, series only have latest-per-title history, so the strip shows truthful title-level wording.
+    expect(strip!.textContent).toContain("3 titles watched");
     expect(strip!.textContent).toContain("1 movie");
-    expect(strip!.textContent).toContain("2 episodes");
+    expect(strip!.textContent).toContain("2 shows");
+    expect(strip!.textContent).not.toContain("2 episodes");
     expect(strip!.textContent).toContain("View Insights");
 
-    // Open WatchStatsSheet
+    // Open WatchStatsSheet (falls back gracefully to history + watching when progress_for returns null/empty)
     await click(strip);
     const dialog = document.querySelector<HTMLElement>(".dk-ws-layer");
     expect(dialog).not.toBeNull();
@@ -248,5 +249,67 @@ describe("DeskMy Watch Insights", () => {
 
     await click(dialog!.querySelector(".dk-ws-close"));
     expect(closed).toBe(1);
+  });
+
+  test("WatchStatsSheet fetches per-episode progress via progress_for for every series when opened", async () => {
+    const requestedMetaIds: string[] = [];
+    restoreTauri?.();
+    restoreTauri = stubTauriInvoke((cmd, args) => {
+      if (cmd === "downloads_list") return [];
+      if (cmd === "watch_history") return sampleHistory;
+      if (cmd === "continue_watching") return sampleWatching;
+      if (cmd === "library_list") return sampleSaved;
+      if (cmd === "progress_for") {
+        const metaId = String(args?.metaId ?? "");
+        requestedMetaIds.push(metaId);
+        if (metaId === "tt9200001") {
+          return [
+            { metaId: "tt9200001", videoId: "tt9200001:1:1", type: "series", name: "Low Water Station", poster: "https://art.example/low-water.jpg", season: 1, episode: 1, position: 3600, duration: 3600, updatedAt: now - 3 * day },
+            { metaId: "tt9200001", videoId: "tt9200001:1:2", type: "series", name: "Low Water Station", poster: "https://art.example/low-water.jpg", season: 1, episode: 2, position: 3600, duration: 3600, updatedAt: now - 2 * day },
+            { metaId: "tt9200001", videoId: "tt9200001:1:3", type: "series", name: "Low Water Station", poster: "https://art.example/low-water.jpg", season: 1, episode: 3, position: 3600, duration: 3600, updatedAt: now - day },
+          ];
+        }
+        if (metaId === "tt9200002") {
+          return [
+            { metaId: "tt9200002", videoId: "tt9200002:1:1", type: "series", name: "Blue Hour", season: 1, episode: 1, position: 3000, duration: 3000, updatedAt: now - 4 * day },
+            { metaId: "tt9200002", videoId: "tt9200002:1:2", type: "series", name: "Blue Hour", season: 1, episode: 2, position: 3000, duration: 3000, updatedAt: now - 3 * day },
+          ];
+        }
+        return [];
+      }
+      return null;
+    });
+
+    const { container } = await renderWithQuery(<DeskMy chrome="nav" />, {
+      account: "signed-out",
+      router: true,
+      seed: [
+        [keys.history, sampleHistory],
+        [keys.continue, []],
+        [keys.library, sampleSaved],
+        [["downloads"], sampleDownloads],
+      ],
+    });
+
+    // Does not query progress_for until WatchStatsSheet is actually opened.
+    expect(requestedMetaIds).toEqual([]);
+
+    await click(container.querySelector<HTMLButtonElement>(".dk-ws-strip")!);
+    await tick(30);
+
+    expect(requestedMetaIds.sort()).toEqual(["tt9200001", "tt9200002"]);
+
+    const dialog = document.querySelector<HTMLElement>(".dk-ws-layer")!;
+    expect(dialog).not.toBeNull();
+    // Movie (7200s) + Low Water Station (3 × 3600s = 10800s) + Blue Hour (2 × 3000s = 6000s) = 24000s = 6h 40m
+    expect(dialog.textContent).toContain("6h 40m");
+    // 5 completed episodes across 2 shows
+    const showButtons = [...dialog.querySelectorAll<HTMLButtonElement>(".dk-ws-show")];
+    expect(showButtons[0].textContent).toContain("Low Water Station");
+    expect(showButtons[0].textContent).toContain("3 episodes");
+    expect(showButtons[0].textContent).toContain("3h");
+    expect(showButtons[1].textContent).toContain("Blue Hour");
+    expect(showButtons[1].textContent).toContain("2 episodes");
+    expect(showButtons[1].textContent).toContain("1h 40m");
   });
 });

@@ -5,6 +5,7 @@ import { warnFailed } from "../errors";
 import { readProfile, type Authenticator } from "./backend";
 import { backend, type AccountUser, type Profile, type ProfileInput } from ".";
 import { forgetPlaylists, importLocalPlaylists } from "../library/playlists";
+import { forgetPlayQueue } from "../playback/playQueue";
 import { clearRecentSearches } from "../catalog/recentSearches";
 import { forgetSettings, keepDeviceSettings, markDeviceSettings, restoreDeviceSettings, restoreSettings, startProfile } from "./settingsSync";
 import { refreshLocalViews, sync } from "./sync";
@@ -197,7 +198,7 @@ export function AccountProvider({ children }: { children: ReactNode }) {
   const value = useMemo<Account>(() => {
     const need = () => { if (!backend) throw new Error("Accounts aren't configured."); return backend; };
     const requireUser = () => { if (!user) throw new Error("Not signed in."); return user; };
-    const forgetProfile = (id: string) => { forgetSettings(id); forgetPlaylists(id); };
+    const forgetProfile = (id: string) => { forgetSettings(id); forgetPlaylists(id); forgetPlayQueue(id); };
     const patchProfile = (u: AccountUser, id: string, updated: Profile) => {
       setProfiles(u.id, profiles.map((p) => (p.id === id ? updated : p)));
       if (profile?.id === id) setProfile(updated);

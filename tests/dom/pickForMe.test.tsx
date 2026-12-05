@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, test } from "bun:test";
-import { act } from "react";
+import { act, StrictMode } from "react";
 import { PickForMeDialog } from "../../src/desk/PickForMeDialog";
 import { createPlaylistOf, deletePlaylists, usePlaylists } from "../../src/lib/library";
 import { closePickForMe, isPickForMeOpen, openPickForMe } from "../../src/lib/library/picker";
@@ -11,10 +11,10 @@ import { byText, click, press, unmountRendered } from "./render";
 
 // Made-up titles & art URLs (per AGENTS.md).
 const SAVED: LibraryItem[] = [
-  { id: "tt0000101", type: "movie", name: "Harbour Lights", poster: "https://image.tmdb.org/t/p/original/harbour.jpg", addedAt: 400 },
-  { id: "tt0000102", type: "movie", name: "Glass Meridian", poster: "https://image.tmdb.org/t/p/original/meridian.jpg", addedAt: 300 },
-  { id: "tt0000103", type: "series", name: "The Long Orbit", poster: "https://image.tmdb.org/t/p/original/orbit.jpg", addedAt: 200 },
-  { id: "tt0000104", type: "movie", name: "Watched Classic", poster: "https://image.tmdb.org/t/p/original/classic.jpg", addedAt: 100 },
+  { id: "tt0000101", type: "movie", name: "Harbour Lights", poster: "https://art.example/harbour.jpg", addedAt: 400 },
+  { id: "tt0000102", type: "movie", name: "Glass Meridian", poster: "https://art.example/meridian.jpg", addedAt: 300 },
+  { id: "tt0000103", type: "series", name: "The Long Orbit", poster: "https://art.example/orbit.jpg", addedAt: 200 },
+  { id: "tt0000104", type: "movie", name: "Watched Classic", poster: "https://art.example/classic.jpg", addedAt: 100 },
 ];
 
 const HISTORY: Progress[] = [
@@ -143,9 +143,9 @@ describe("PickForMeDialog", () => {
     const pickedTitle = document.querySelector("[data-testid='pick-title']")?.textContent ?? "";
     expect(["Harbour Lights", "Glass Meridian", "The Long Orbit"]).toContain(pickedTitle);
 
-    // Poster uses sizedArt (w342).
+    // Poster renders using configured art URL.
     const img = document.querySelector<HTMLImageElement>(".dk-pick-poster-img");
-    expect(img?.getAttribute("src")).toContain("/t/p/w342/");
+    expect(img?.getAttribute("src")).toMatch(/^https:\/\/art\.example\//);
   });
 
   test("cycles non-repeating via Pick Another button and Space / R keyboard shortcuts", async () => {
@@ -284,5 +284,92 @@ describe("PickForMeDialog", () => {
     await click(document.querySelector("button[aria-label='Close']"));
     expect(isPickForMeOpen()).toBe(false);
     expect(document.querySelector("[role='dialog']")).toBeNull();
+  });
+
+  test("StrictMode does not double-skip when clicking Pick Another", async () => {
+    await renderWithQuery(
+      <StrictMode>
+        <PickForMeDialog rng={makeRng(17)} />
+      </StrictMode>,
+      {
+        seed: [
+          [keys.library, SAVED],
+          [keys.history, HISTORY],
+          ...METAS,
+        ],
+        router: true,
+      },
+    );
+
+    await act(async () => openPickForMe());
+    const first = document.querySelector("[data-testid='pick-title']")!.textContent!;
+    expect(document.querySelector("[data-testid='pick-counter']")?.textContent).toBe("1 of 3 matching");
+
+    const getPickAnotherBtn = () =>
+      [...document.querySelectorAll<HTMLButtonElement>("button")].find((b) =>
+        b.textContent?.includes("Pick Another"),
+      )!;
+    await click(getPickAnotherBtn());
+
+    const second = document.querySelector("[data-testid='pick-title']")!.textContent!;
+    expect(second).not.toBe(first);
+    expect(document.querySelector("[data-testid='pick-counter']")?.textContent).toBe("2 of 3 matching");
+    expect(document.querySelector("[data-testid='pick-skips']")?.textContent).toContain("1 skipped");
+
+    await click(getPickAnotherBtn());
+    const third = document.querySelector("[data-testid='pick-title']")!.textContent!;
+    expect(new Set([first, second, third]).size).toBe(3);
+    expect(document.querySelector("[data-testid='pick-counter']")?.textContent).toBe("3 of 3 matching");
+    expect(document.querySelector("[data-testid='pick-skips']")?.textContent).toContain("2 skipped");
+  });
+
+  test("Unwatched keeps partially watched series and excludes series whose final episode is watched", async () => {
+    const seriesSaved: LibraryItem[] = [
+      { id: "tt9908201", type: "series", name: "In Progress Show", addedAt: 200 },
+      { id: "tt9908202", type: "series", name: "Finished Show", addedAt: 100 },
+    ];
+    const seriesHistory: Progress[] = [
+      { metaId: "tt9908201", videoId: "tt9908201:1:1", type: "series", name: "In Progress Show", season: 1, episode: 1, position: 3000, duration: 3000, updatedAt: 400 },
+      { metaId: "tt9908202", videoId: "tt9908202:1:2", type: "series", name: "Finished Show", season: 1, episode: 2, position: 3000, duration: 3000, updatedAt: 500 },
+    ];
+    const seriesMetas: [readonly unknown[], Meta][] = [
+      [
+        keys.meta("series", "tt9908201"),
+        {
+          id: "tt9908201",
+          type: "series",
+          name: "In Progress Show",
+          videos: [
+            { id: "tt9908201:1:1", title: "Ep 1", season: 1, episode: 1, released: "2020-01-01" },
+            { id: "tt9908201:1:2", title: "Ep 2", season: 1, episode: 2, released: "2020-01-08" },
+          ],
+        },
+      ],
+      [
+        keys.meta("series", "tt9908202"),
+        {
+          id: "tt9908202",
+          type: "series",
+          name: "Finished Show",
+          videos: [
+            { id: "tt9908202:1:1", title: "Ep 1", season: 1, episode: 1, released: "2020-01-01" },
+            { id: "tt9908202:1:2", title: "Ep 2", season: 1, episode: 2, released: "2020-01-08" },
+          ],
+        },
+      ],
+    ];
+
+    await renderWithQuery(<PickForMeDialog rng={makeRng(17)} />, {
+      seed: [
+        [keys.library, seriesSaved],
+        [keys.history, seriesHistory],
+        ...seriesMetas,
+      ],
+      router: true,
+    });
+
+    await act(async () => openPickForMe({ source: "unwatched" }));
+    expect(document.querySelector("[data-testid='pick-counter']")?.textContent).toBe("1 of 1 matching");
+    expect(document.querySelector("[data-testid='pick-title']")?.textContent).toBe("In Progress Show");
   });
 });

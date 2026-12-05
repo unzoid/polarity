@@ -30,15 +30,15 @@ afterAll(async () => {
 });
 
 const films: MetaPreview[] = [
-  { id: "tt0000101", type: "movie", name: "Zephyr Run", poster: "https://art.example/z.jpg" },
-  { id: "tt0000102", type: "movie", name: "Alpha Drift", poster: "https://art.example/a.jpg" },
-  { id: "tt0000103", type: "movie", name: "Harbour Nocturne", poster: "https://art.example/h.jpg" },
+  { id: "tt9907101", type: "movie", name: "Zephyr Run", poster: "https://art.example/z.jpg" },
+  { id: "tt9907102", type: "movie", name: "Alpha Drift", poster: "https://art.example/a.jpg" },
+  { id: "tt9907103", type: "movie", name: "Harbour Nocturne", poster: "https://art.example/h.jpg" },
 ];
 
 const metas: Record<string, Meta> = {
-  tt0000101: { id: "tt0000101", type: "movie", name: "Zephyr Run", releaseInfo: "2018", runtime: "100 min", poster: "https://art.example/z.jpg" },
-  tt0000102: { id: "tt0000102", type: "movie", name: "Alpha Drift", releaseInfo: "2024", runtime: "90 min", poster: "https://art.example/a.jpg" },
-  tt0000103: { id: "tt0000103", type: "movie", name: "Harbour Nocturne", releaseInfo: "2010", runtime: "120 min", poster: "https://art.example/h.jpg" },
+  tt9907101: { id: "tt9907101", type: "movie", name: "Zephyr Run", releaseInfo: "2018", runtime: "100 min", poster: "https://art.example/z.jpg" },
+  tt9907102: { id: "tt9907102", type: "movie", name: "Alpha Drift", releaseInfo: "2024", runtime: "90 min", poster: "https://art.example/a.jpg" },
+  tt9907103: { id: "tt9907103", type: "movie", name: "Harbour Nocturne", releaseInfo: "2010", runtime: "120 min", poster: "https://art.example/h.jpg" },
 };
 
 function Harness({ playlistId, onRoute }: { playlistId: string; onRoute?: (r: Route) => void }) {
@@ -90,8 +90,8 @@ async function mountPlaylist(opts: {
 test("renders completion progress bar + remaining runtime, and hides tools when empty", async () => {
   const history: Progress[] = [
     {
-      metaId: "tt0000101",
-      videoId: "tt0000101",
+      metaId: "tt9907101",
+      videoId: "tt9907101",
       type: "movie",
       name: "Zephyr Run",
       position: 5800,
@@ -118,8 +118,8 @@ test("renders completion progress bar + remaining runtime, and hides tools when 
 test("switches sort order and persists via Apply order", async () => {
   const history: Progress[] = [
     {
-      metaId: "tt0000101",
-      videoId: "tt0000101",
+      metaId: "tt9907101",
+      videoId: "tt9907101",
       type: "movie",
       name: "Zephyr Run",
       position: 6000,
@@ -146,7 +146,7 @@ test("switches sort order and persists via Apply order", async () => {
   await tick(20);
 
   // Persisted to playlist store and returned to Custom mode
-  expect(storedOrder()).toBe("tt0000102,tt0000103,tt0000101");
+  expect(storedOrder()).toBe("tt9907102,tt9907103,tt9907101");
   expect(container.querySelector(".playlist-apply-order")).toBeNull();
   expect(container.querySelectorAll(".playlist-reorder").length).toBe(3);
 
@@ -179,25 +179,25 @@ test("reorders items via Up/Down buttons and Alt+ArrowUp / Alt+ArrowDown keyboar
   await click(container.querySelector<HTMLButtonElement>("[aria-label='Move Alpha Drift up']")!);
   await tick(20);
   expect(cardTitles()).toEqual(["Alpha Drift", "Zephyr Run", "Harbour Nocturne"]);
-  expect(storedOrder()).toBe("tt0000102,tt0000101,tt0000103");
+  expect(storedOrder()).toBe("tt9907102,tt9907101,tt9907103");
 
   // Move Alpha Drift down via button
   await click(container.querySelector<HTMLButtonElement>("[aria-label='Move Alpha Drift down']")!);
   await tick(20);
   expect(cardTitles()).toEqual(["Zephyr Run", "Alpha Drift", "Harbour Nocturne"]);
-  expect(storedOrder()).toBe("tt0000101,tt0000102,tt0000103");
+  expect(storedOrder()).toBe("tt9907101,tt9907102,tt9907103");
 
   // Move Harbour Nocturne up via Alt+ArrowUp on its card
-  const thirdCard = container.querySelector<HTMLElement>("[data-trash-key='tt0000103'] .card")!;
+  const thirdCard = container.querySelector<HTMLElement>("[data-trash-key='tt9907103'] .card")!;
   await act(async () => {
     thirdCard.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowUp", altKey: true, bubbles: true, cancelable: true }));
   });
   await tick(20);
   expect(cardTitles()).toEqual(["Zephyr Run", "Harbour Nocturne", "Alpha Drift"]);
-  expect(storedOrder()).toBe("tt0000101,tt0000103,tt0000102");
+  expect(storedOrder()).toBe("tt9907101,tt9907103,tt9907102");
 
   // Move Harbour Nocturne back down via Alt+ArrowDown
-  const movedCard = container.querySelector<HTMLElement>("[data-trash-key='tt0000103'] .card")!;
+  const movedCard = container.querySelector<HTMLElement>("[data-trash-key='tt9907103'] .card")!;
   await act(async () => {
     movedCard.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", altKey: true, bubbles: true, cancelable: true }));
   });
@@ -206,27 +206,27 @@ test("reorders items via Up/Down buttons and Alt+ArrowUp / Alt+ArrowDown keyboar
 });
 
 test("Shuffle prefers unwatched titles and Play All navigates cleanly to title detail", async () => {
-  // Mark 2 of 3 watched so Shuffle MUST pick the single remaining unwatched title (tt0000103)
+  // Mark 2 of 3 watched so Shuffle MUST pick the single remaining unwatched title (tt9907103)
   const history: Progress[] = [
-    { metaId: "tt0000101", videoId: "tt0000101", type: "movie", name: "Zephyr Run", position: 6000, duration: 6000, updatedAt: 100 },
-    { metaId: "tt0000102", videoId: "tt0000102", type: "movie", name: "Alpha Drift", position: 5400, duration: 5400, updatedAt: 101 },
+    { metaId: "tt9907101", videoId: "tt9907101", type: "movie", name: "Zephyr Run", position: 6000, duration: 6000, updatedAt: 100 },
+    { metaId: "tt9907102", videoId: "tt9907102", type: "movie", name: "Alpha Drift", position: 5400, duration: 5400, updatedAt: 101 },
   ];
   const { container, getRoute } = await mountPlaylist({ history });
 
   await click(byText(container, "button", "Shuffle"));
   await tick(20);
-  expect(getRoute()).toMatchObject({ name: "detail", type: "movie", id: "tt0000103" });
+  expect(getRoute()).toMatchObject({ name: "detail", type: "movie", id: "tt9907103" });
 
   // Play All also picks the first unwatched item
   const view2 = await mountPlaylist({ history });
   await click(byText(view2.container, "button", "Play All"));
   await tick(20);
-  expect(view2.getRoute()).toMatchObject({ name: "detail", type: "movie", id: "tt0000103" });
+  expect(view2.getRoute()).toMatchObject({ name: "detail", type: "movie", id: "tt9907103" });
 });
 
 test("Copy Markdown copies checklist to clipboard with confirmation and Export JSON exports valid JSON", async () => {
   const history: Progress[] = [
-    { metaId: "tt0000102", videoId: "tt0000102", type: "movie", name: "Alpha Drift", position: 5400, duration: 5400, updatedAt: 100 },
+    { metaId: "tt9907102", videoId: "tt9907102", type: "movie", name: "Alpha Drift", position: 5400, duration: 5400, updatedAt: 100 },
   ];
   const copied: string[] = [];
   const prevClipboard = Object.getOwnPropertyDescriptor(navigator, "clipboard");
@@ -268,7 +268,7 @@ test("Copy Markdown copies checklist to clipboard with confirmation and Export J
     const parsed = JSON.parse(jsonText);
     expect(parsed.version).toBe(1);
     expect(parsed.name).toBe("Late Night Sci-Fi");
-    expect(parsed.items.map((i: { id: string }) => i.id)).toEqual(["tt0000101", "tt0000102", "tt0000103"]);
+    expect(parsed.items.map((i: { id: string }) => i.id)).toEqual(["tt9907101", "tt9907102", "tt9907103"]);
     expect(exportBtn.textContent?.trim()).toBe("Exported");
 
     // When clipboard is unavailable, Copy Markdown falls back to downloading a .md file
@@ -286,4 +286,51 @@ test("Copy Markdown copies checklist to clipboard with confirmation and Export J
     URL.createObjectURL = prevCreateUrl;
     URL.revokeObjectURL = prevRevokeUrl;
   }
+});
+
+test("series in playlist only count as watched when lastEpisode is completed", async () => {
+  const showItems: MetaPreview[] = [
+    { id: "tt9907201", type: "series", name: "Mid Season Show" },
+    { id: "tt9907202", type: "series", name: "Completed Series" },
+  ];
+  const showHistory: Progress[] = [
+    { metaId: "tt9907201", videoId: "tt9907201:1:1", type: "series", name: "Mid Season Show", season: 1, episode: 1, position: 3000, duration: 3000, updatedAt: 100 },
+    { metaId: "tt9907202", videoId: "tt9907202:1:2", type: "series", name: "Completed Series", season: 1, episode: 2, position: 3000, duration: 3000, updatedAt: 101 },
+  ];
+  await resetSpace();
+  const created = createPlaylistOf("Series Watch Check", showItems)!;
+  const qc = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: Infinity } } });
+  qc.setQueryData(keys.history, showHistory);
+  qc.setQueryData(keys.library, []);
+  qc.setQueryData(keys.settings, { watchedThreshold: 92 });
+  qc.setQueryData(keys.meta("series", "tt9907201"), {
+    id: "tt9907201",
+    type: "series",
+    name: "Mid Season Show",
+    videos: [
+      { id: "tt9907201:1:1", title: "Ep 1", season: 1, episode: 1, released: "2022-01-01" },
+      { id: "tt9907201:1:2", title: "Ep 2", season: 1, episode: 2, released: "2022-01-08" },
+    ],
+  } satisfies Meta);
+  qc.setQueryData(keys.meta("series", "tt9907202"), {
+    id: "tt9907202",
+    type: "series",
+    name: "Completed Series",
+    videos: [
+      { id: "tt9907202:1:1", title: "Ep 1", season: 1, episode: 1, released: "2022-01-01" },
+      { id: "tt9907202:1:2", title: "Ep 2", season: 1, episode: 2, released: "2022-01-08" },
+    ],
+  } satisfies Meta);
+
+  const view = await render(
+    <QueryClientProvider client={qc}>
+      <RouterProvider initial={[{ name: "library" }, { name: "playlist", id: created.id, fresh: false }]}>
+        <Harness playlistId={created.id} />
+      </RouterProvider>
+    </QueryClientProvider>,
+  );
+  await tick(20);
+
+  const metaText = view.container.querySelector(".playlist-progress-meta")?.textContent ?? "";
+  expect(metaText).toContain("1 of 2 watched · 50%");
 });
