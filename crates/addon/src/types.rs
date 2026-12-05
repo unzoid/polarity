@@ -42,19 +42,24 @@ impl Manifest {
     pub fn serves(&self, resource: &str, ty: &str, id: &str) -> bool {
         self.resources.iter().any(|r| match r {
             ManifestResource::Name(name) => {
-                name == resource && self.types.iter().any(|t| t == ty) && prefix_match(self.id_prefixes.as_deref(), id)
+                name == resource
+                    && self.types.iter().any(|t| t == ty)
+                    && prefix_match(self.id_prefixes.as_deref(), id)
             }
             ManifestResource::Full { name, types, id_prefixes } => {
+                let effective_types = types.as_deref().filter(|t| !t.is_empty()).unwrap_or(&self.types);
+                let effective_prefixes =
+                    id_prefixes.as_deref().filter(|p| !p.is_empty()).or(self.id_prefixes.as_deref());
                 name == resource
-                    && types.as_ref().unwrap_or(&self.types).iter().any(|t| t == ty)
-                    && prefix_match(id_prefixes.as_deref().or(self.id_prefixes.as_deref()), id)
+                    && effective_types.iter().any(|t| t == ty)
+                    && prefix_match(effective_prefixes, id)
             }
         })
     }
 }
 
 fn prefix_match(prefixes: Option<&[String]>, id: &str) -> bool {
-    prefixes.is_none_or(|p| p.iter().any(|p| id.starts_with(p.as_str())))
+    prefixes.is_none_or(|p| p.is_empty() || p.iter().any(|p| id.starts_with(p.as_str())))
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -314,7 +319,7 @@ pub struct Video {
     pub rating: Option<String>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[derive(Debug, Clone, Serialize, Default)]
 #[serde(rename_all = "camelCase")]
 pub struct Stream {
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -341,6 +346,397 @@ pub struct Stream {
     pub behavior_hints: Option<serde_json::Value>,
 }
 
+#[derive(Deserialize)]
+#[serde(field_identifier, rename_all = "camelCase")]
+enum StreamField {
+    Url,
+    YtId,
+    ExternalUrl,
+    InfoHash,
+    FileIdx,
+    Sources,
+    Name,
+    Title,
+    Description,
+    BehaviorHints,
+    #[serde(other)]
+    Ignore,
+}
+
+fn trim_non_empty(v: String) -> Option<String> {
+    let trimmed = v.trim();
+    if trimmed.is_empty() {
+        None
+    } else if trimmed.len() == v.len() {
+        Some(v)
+    } else {
+        Some(trimmed.to_owned())
+    }
+}
+
+struct TrimmedOptString(Option<String>);
+
+impl<'de> Deserialize<'de> for TrimmedOptString {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct V;
+        impl<'de> serde::de::Visitor<'de> for V {
+            type Value = TrimmedOptString;
+            fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+                f.write_str("an optional string")
+            }
+            fn visit_str<E: serde::de::Error>(self, v: &str) -> Result<Self::Value, E> {
+                let t = v.trim();
+                Ok(TrimmedOptString((!t.is_empty()).then(|| t.to_owned())))
+            }
+            fn visit_string<E: serde::de::Error>(self, v: String) -> Result<Self::Value, E> {
+                Ok(TrimmedOptString(trim_non_empty(v)))
+            }
+            fn visit_unit<E: serde::de::Error>(self) -> Result<Self::Value, E> {
+                Ok(TrimmedOptString(None))
+            }
+            fn visit_none<E: serde::de::Error>(self) -> Result<Self::Value, E> {
+                Ok(TrimmedOptString(None))
+            }
+            fn visit_some<D: serde::Deserializer<'de>>(self, d: D) -> Result<Self::Value, D::Error> {
+                TrimmedOptString::deserialize(d)
+            }
+            fn visit_bool<E: serde::de::Error>(self, _: bool) -> Result<Self::Value, E> {
+                Ok(TrimmedOptString(None))
+            }
+            fn visit_i64<E: serde::de::Error>(self, _: i64) -> Result<Self::Value, E> {
+                Ok(TrimmedOptString(None))
+            }
+            fn visit_u64<E: serde::de::Error>(self, _: u64) -> Result<Self::Value, E> {
+                Ok(TrimmedOptString(None))
+            }
+            fn visit_f64<E: serde::de::Error>(self, _: f64) -> Result<Self::Value, E> {
+                Ok(TrimmedOptString(None))
+            }
+            fn visit_seq<A: serde::de::SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
+                while seq.next_element::<serde::de::IgnoredAny>()?.is_some() {}
+                Ok(TrimmedOptString(None))
+            }
+            fn visit_map<A: serde::de::MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
+                while map.next_entry::<serde::de::IgnoredAny, serde::de::IgnoredAny>()?.is_some() {}
+                Ok(TrimmedOptString(None))
+            }
+        }
+        deserializer.deserialize_any(V)
+    }
+}
+
+struct LooseOptString(Option<String>);
+
+impl<'de> Deserialize<'de> for LooseOptString {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct V;
+        impl<'de> serde::de::Visitor<'de> for V {
+            type Value = LooseOptString;
+            fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+                f.write_str("a string, number, or null")
+            }
+            fn visit_str<E: serde::de::Error>(self, v: &str) -> Result<Self::Value, E> {
+                Ok(LooseOptString((!v.is_empty()).then(|| v.to_owned())))
+            }
+            fn visit_string<E: serde::de::Error>(self, v: String) -> Result<Self::Value, E> {
+                Ok(LooseOptString((!v.is_empty()).then_some(v)))
+            }
+            fn visit_i64<E: serde::de::Error>(self, v: i64) -> Result<Self::Value, E> {
+                Ok(LooseOptString(Some(v.to_string())))
+            }
+            fn visit_u64<E: serde::de::Error>(self, v: u64) -> Result<Self::Value, E> {
+                Ok(LooseOptString(Some(v.to_string())))
+            }
+            fn visit_f64<E: serde::de::Error>(self, v: f64) -> Result<Self::Value, E> {
+                Ok(LooseOptString(v.is_finite().then(|| v.to_string())))
+            }
+            fn visit_unit<E: serde::de::Error>(self) -> Result<Self::Value, E> {
+                Ok(LooseOptString(None))
+            }
+            fn visit_none<E: serde::de::Error>(self) -> Result<Self::Value, E> {
+                Ok(LooseOptString(None))
+            }
+            fn visit_some<D: serde::Deserializer<'de>>(self, d: D) -> Result<Self::Value, D::Error> {
+                LooseOptString::deserialize(d)
+            }
+            fn visit_bool<E: serde::de::Error>(self, _: bool) -> Result<Self::Value, E> {
+                Ok(LooseOptString(None))
+            }
+            fn visit_seq<A: serde::de::SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
+                while seq.next_element::<serde::de::IgnoredAny>()?.is_some() {}
+                Ok(LooseOptString(None))
+            }
+            fn visit_map<A: serde::de::MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
+                while map.next_entry::<serde::de::IgnoredAny, serde::de::IgnoredAny>()?.is_some() {}
+                Ok(LooseOptString(None))
+            }
+        }
+        deserializer.deserialize_any(V)
+    }
+}
+
+struct LenientFileIdx(Option<u32>);
+
+fn parse_non_neg_u32_f64(v: f64) -> Option<u32> {
+    if v.is_finite() && v >= 0.0 && v <= u32::MAX as f64 && v.fract() == 0.0 {
+        Some(v as u32)
+    } else {
+        None
+    }
+}
+
+impl<'de> Deserialize<'de> for LenientFileIdx {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct V;
+        impl<'de> serde::de::Visitor<'de> for V {
+            type Value = LenientFileIdx;
+            fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+                f.write_str("a non-negative integer, numeric string, or null")
+            }
+            fn visit_u64<E: serde::de::Error>(self, v: u64) -> Result<Self::Value, E> {
+                Ok(LenientFileIdx(u32::try_from(v).ok()))
+            }
+            fn visit_i64<E: serde::de::Error>(self, v: i64) -> Result<Self::Value, E> {
+                Ok(LenientFileIdx(u32::try_from(v).ok()))
+            }
+            fn visit_f64<E: serde::de::Error>(self, v: f64) -> Result<Self::Value, E> {
+                Ok(LenientFileIdx(parse_non_neg_u32_f64(v)))
+            }
+            fn visit_str<E: serde::de::Error>(self, v: &str) -> Result<Self::Value, E> {
+                let t = v.trim();
+                let parsed = t.parse::<u32>().ok().or_else(|| t.parse::<f64>().ok().and_then(parse_non_neg_u32_f64));
+                Ok(LenientFileIdx(parsed))
+            }
+            fn visit_unit<E: serde::de::Error>(self) -> Result<Self::Value, E> {
+                Ok(LenientFileIdx(None))
+            }
+            fn visit_none<E: serde::de::Error>(self) -> Result<Self::Value, E> {
+                Ok(LenientFileIdx(None))
+            }
+            fn visit_some<D: serde::Deserializer<'de>>(self, d: D) -> Result<Self::Value, D::Error> {
+                LenientFileIdx::deserialize(d)
+            }
+            fn visit_bool<E: serde::de::Error>(self, _: bool) -> Result<Self::Value, E> {
+                Ok(LenientFileIdx(None))
+            }
+            fn visit_seq<A: serde::de::SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
+                while seq.next_element::<serde::de::IgnoredAny>()?.is_some() {}
+                Ok(LenientFileIdx(None))
+            }
+            fn visit_map<A: serde::de::MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
+                while map.next_entry::<serde::de::IgnoredAny, serde::de::IgnoredAny>()?.is_some() {}
+                Ok(LenientFileIdx(None))
+            }
+        }
+        deserializer.deserialize_any(V)
+    }
+}
+
+struct LenientSources(Option<Vec<String>>);
+
+impl<'de> Deserialize<'de> for LenientSources {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct V;
+        impl<'de> serde::de::Visitor<'de> for V {
+            type Value = LenientSources;
+            fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+                f.write_str("an optional array of strings")
+            }
+            fn visit_seq<A: serde::de::SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
+                let mut out = Vec::with_capacity(seq.size_hint().unwrap_or(0).min(64));
+                while let Some(item) = seq.next_element::<TrimmedOptString>()? {
+                    if let Some(s) = item.0 {
+                        out.push(s);
+                    }
+                }
+                Ok(LenientSources((!out.is_empty()).then_some(out)))
+            }
+            fn visit_unit<E: serde::de::Error>(self) -> Result<Self::Value, E> {
+                Ok(LenientSources(None))
+            }
+            fn visit_none<E: serde::de::Error>(self) -> Result<Self::Value, E> {
+                Ok(LenientSources(None))
+            }
+            fn visit_some<D: serde::Deserializer<'de>>(self, d: D) -> Result<Self::Value, D::Error> {
+                LenientSources::deserialize(d)
+            }
+            fn visit_bool<E: serde::de::Error>(self, _: bool) -> Result<Self::Value, E> {
+                Ok(LenientSources(None))
+            }
+            fn visit_i64<E: serde::de::Error>(self, _: i64) -> Result<Self::Value, E> {
+                Ok(LenientSources(None))
+            }
+            fn visit_u64<E: serde::de::Error>(self, _: u64) -> Result<Self::Value, E> {
+                Ok(LenientSources(None))
+            }
+            fn visit_f64<E: serde::de::Error>(self, _: f64) -> Result<Self::Value, E> {
+                Ok(LenientSources(None))
+            }
+            fn visit_str<E: serde::de::Error>(self, _: &str) -> Result<Self::Value, E> {
+                Ok(LenientSources(None))
+            }
+            fn visit_map<A: serde::de::MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
+                while map.next_entry::<serde::de::IgnoredAny, serde::de::IgnoredAny>()?.is_some() {}
+                Ok(LenientSources(None))
+            }
+        }
+        deserializer.deserialize_any(V)
+    }
+}
+
+fn deserialize_stream_map<'de, A: serde::de::MapAccess<'de>>(mut map: A) -> Result<Stream, A::Error> {
+    let mut s = Stream::default();
+    while let Some(field) = map.next_key::<StreamField>()? {
+        match field {
+            StreamField::Url => s.url = map.next_value::<TrimmedOptString>()?.0,
+            StreamField::YtId => s.yt_id = map.next_value::<TrimmedOptString>()?.0,
+            StreamField::ExternalUrl => s.external_url = map.next_value::<TrimmedOptString>()?.0,
+            StreamField::InfoHash => s.info_hash = map.next_value::<TrimmedOptString>()?.0,
+            StreamField::FileIdx => s.file_idx = map.next_value::<LenientFileIdx>()?.0,
+            StreamField::Sources => s.sources = map.next_value::<LenientSources>()?.0,
+            StreamField::Name => s.name = map.next_value::<LooseOptString>()?.0,
+            StreamField::Title => s.title = map.next_value::<LooseOptString>()?.0,
+            StreamField::Description => s.description = map.next_value::<LooseOptString>()?.0,
+            StreamField::BehaviorHints => s.behavior_hints = map.next_value::<Option<serde_json::Value>>()?,
+            StreamField::Ignore => {
+                let _ = map.next_value::<serde::de::IgnoredAny>()?;
+            }
+        }
+    }
+    Ok(s)
+}
+
+impl<'de> Deserialize<'de> for Stream {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct V;
+        impl<'de> serde::de::Visitor<'de> for V {
+            type Value = Stream;
+            fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+                f.write_str("a stream object")
+            }
+            fn visit_map<A: serde::de::MapAccess<'de>>(self, map: A) -> Result<Self::Value, A::Error> {
+                deserialize_stream_map(map)
+            }
+        }
+        deserializer.deserialize_map(V)
+    }
+}
+
+struct LenientStreamEntry(Option<Stream>);
+
+impl<'de> Deserialize<'de> for LenientStreamEntry {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct V;
+        impl<'de> serde::de::Visitor<'de> for V {
+            type Value = LenientStreamEntry;
+            fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+                f.write_str("a stream object or ignorable value")
+            }
+            fn visit_map<A: serde::de::MapAccess<'de>>(self, map: A) -> Result<Self::Value, A::Error> {
+                Ok(LenientStreamEntry(Some(deserialize_stream_map(map)?)))
+            }
+            fn visit_unit<E: serde::de::Error>(self) -> Result<Self::Value, E> {
+                Ok(LenientStreamEntry(None))
+            }
+            fn visit_none<E: serde::de::Error>(self) -> Result<Self::Value, E> {
+                Ok(LenientStreamEntry(None))
+            }
+            fn visit_bool<E: serde::de::Error>(self, _: bool) -> Result<Self::Value, E> {
+                Ok(LenientStreamEntry(None))
+            }
+            fn visit_i64<E: serde::de::Error>(self, _: i64) -> Result<Self::Value, E> {
+                Ok(LenientStreamEntry(None))
+            }
+            fn visit_u64<E: serde::de::Error>(self, _: u64) -> Result<Self::Value, E> {
+                Ok(LenientStreamEntry(None))
+            }
+            fn visit_f64<E: serde::de::Error>(self, _: f64) -> Result<Self::Value, E> {
+                Ok(LenientStreamEntry(None))
+            }
+            fn visit_str<E: serde::de::Error>(self, _: &str) -> Result<Self::Value, E> {
+                Ok(LenientStreamEntry(None))
+            }
+            fn visit_seq<A: serde::de::SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
+                while seq.next_element::<serde::de::IgnoredAny>()?.is_some() {}
+                Ok(LenientStreamEntry(None))
+            }
+        }
+        deserializer.deserialize_any(V)
+    }
+}
+
+fn de_lenient_streams<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Vec<Stream>, D::Error> {
+    struct V;
+    impl<'de> serde::de::Visitor<'de> for V {
+        type Value = Vec<Stream>;
+        fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+            f.write_str("an array of streams or null")
+        }
+        fn visit_seq<A: serde::de::SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
+            let mut out = Vec::with_capacity(seq.size_hint().unwrap_or(0).min(1024));
+            while let Some(entry) = seq.next_element::<LenientStreamEntry>()? {
+                if let Some(stream) = entry.0 {
+                    out.push(stream);
+                }
+            }
+            Ok(out)
+        }
+        fn visit_unit<E: serde::de::Error>(self) -> Result<Self::Value, E> {
+            Ok(Vec::new())
+        }
+        fn visit_none<E: serde::de::Error>(self) -> Result<Self::Value, E> {
+            Ok(Vec::new())
+        }
+        fn visit_some<D: serde::Deserializer<'de>>(self, d: D) -> Result<Self::Value, D::Error> {
+            de_lenient_streams(d)
+        }
+    }
+    deserializer.deserialize_any(V)
+}
+
+fn de_opt_u64<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Option<u64>, D::Error> {
+    struct V;
+    impl<'de> serde::de::Visitor<'de> for V {
+        type Value = Option<u64>;
+        fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+            f.write_str("an optional unsigned integer")
+        }
+        fn visit_u64<E: serde::de::Error>(self, v: u64) -> Result<Self::Value, E> {
+            Ok(Some(v))
+        }
+        fn visit_i64<E: serde::de::Error>(self, v: i64) -> Result<Self::Value, E> {
+            Ok(u64::try_from(v).ok())
+        }
+        fn visit_f64<E: serde::de::Error>(self, v: f64) -> Result<Self::Value, E> {
+            Ok((v.is_finite() && v >= 0.0 && v <= u64::MAX as f64 && v.fract() == 0.0).then_some(v as u64))
+        }
+        fn visit_str<E: serde::de::Error>(self, v: &str) -> Result<Self::Value, E> {
+            Ok(v.trim().parse::<u64>().ok())
+        }
+        fn visit_unit<E: serde::de::Error>(self) -> Result<Self::Value, E> {
+            Ok(None)
+        }
+        fn visit_none<E: serde::de::Error>(self) -> Result<Self::Value, E> {
+            Ok(None)
+        }
+        fn visit_some<D: serde::Deserializer<'de>>(self, d: D) -> Result<Self::Value, D::Error> {
+            de_opt_u64(d)
+        }
+        fn visit_bool<E: serde::de::Error>(self, _: bool) -> Result<Self::Value, E> {
+            Ok(None)
+        }
+        fn visit_seq<A: serde::de::SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
+            while seq.next_element::<serde::de::IgnoredAny>()?.is_some() {}
+            Ok(None)
+        }
+        fn visit_map<A: serde::de::MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
+            while map.next_entry::<serde::de::IgnoredAny, serde::de::IgnoredAny>()?.is_some() {}
+            Ok(None)
+        }
+    }
+    deserializer.deserialize_any(V)
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct CatalogResponse {
     pub metas: Vec<MetaPreview>,
@@ -351,10 +747,15 @@ pub struct MetaResponse {
     pub meta: Meta,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct StreamsResponse {
-    #[serde(default)]
+    #[serde(default, deserialize_with = "de_lenient_streams")]
     pub streams: Vec<Stream>,
+    #[serde(default, deserialize_with = "de_opt_u64", skip_serializing_if = "Option::is_none")]
+    pub cache_max_age: Option<u64>,
+    #[serde(default, deserialize_with = "de_opt_u64", skip_serializing_if = "Option::is_none")]
+    pub stale_revalidate: Option<u64>,
 }
 
 /// An external subtitle file offered by a `subtitles` addon (e.g. OpenSubtitles).
@@ -434,5 +835,103 @@ mod tests {
         ] {
             assert_eq!(c.accepts(&args(pairs)), ok, "{msg}");
         }
+    }
+
+    #[test]
+    fn manifest_serves_treats_empty_id_prefixes_and_resource_types_as_unrestricted_or_inherited() {
+        let m: Manifest = serde_json::from_str(
+            r#"{
+                "id": "org.example.addona",
+                "version": "1.0.0",
+                "name": "AddonA",
+                "types": ["movie", "series"],
+                "idPrefixes": [],
+                "resources": [
+                    "stream",
+                    {"name": "meta", "types": [], "idPrefixes": []}
+                ]
+            }"#,
+        )
+        .unwrap();
+        assert!(m.serves("stream", "movie", "tt0000001"));
+        assert!(m.serves("stream", "series", "kitsu:12:5"));
+        assert!(m.serves("meta", "series", "custom:99"));
+        assert!(!m.serves("meta", "channel", "tt0000001"));
+
+        let inherited: Manifest = serde_json::from_str(
+            r#"{
+                "id": "org.example.addonb",
+                "version": "1.0.0",
+                "name": "AddonB",
+                "types": ["movie"],
+                "idPrefixes": ["tt"],
+                "resources": [{"name": "stream", "types": [], "idPrefixes": []}]
+            }"#,
+        )
+        .unwrap();
+        assert!(inherited.serves("stream", "movie", "tt0000001"));
+        assert!(!inherited.serves("stream", "movie", "kitsu:12"));
+        assert!(!inherited.serves("stream", "series", "tt0000001"));
+    }
+
+    #[test]
+    fn lenient_streams_response_tolerates_nulls_bad_items_loose_fields_and_cache_hints() {
+        let null_streams: StreamsResponse = serde_json::from_str(r#"{"streams": null}"#).unwrap();
+        assert!(null_streams.streams.is_empty());
+
+        let missing_streams: StreamsResponse = serde_json::from_str(r#"{}"#).unwrap();
+        assert!(missing_streams.streams.is_empty());
+
+        let mixed = r#"{
+            "cacheMaxAge": 180,
+            "staleRevalidate": 1200,
+            "streams": [
+                null,
+                "not-an-object",
+                42,
+                [1, 2],
+                {
+                    "url": "   ",
+                    "infoHash": "0123456789abcdef0123456789abcdef01234567",
+                    "fileIdx": "0",
+                    "sources": [null, "tracker:udp://tracker.example.invalid:1337/announce", 123],
+                    "name": 1080,
+                    "title": "Silver.Harbor.S01E01.1080p.mkv"
+                },
+                {
+                    "url": "https://cdn.example.invalid/video.mkv",
+                    "fileIdx": -1,
+                    "externalUrl": "  ",
+                    "ytId": "",
+                    "title": 2160
+                },
+                {
+                    "infoHash": "abcdef0123456789abcdef0123456789abcdef01",
+                    "fileIdx": 2.0,
+                    "name": "AddonA"
+                }
+            ]
+        }"#;
+        let parsed: StreamsResponse = serde_json::from_str(mixed).unwrap();
+        assert_eq!(parsed.cache_max_age, Some(180));
+        assert_eq!(parsed.stale_revalidate, Some(1200));
+        assert_eq!(parsed.streams.len(), 3);
+
+        assert_eq!(parsed.streams[0].url, None);
+        assert_eq!(parsed.streams[0].info_hash.as_deref(), Some("0123456789abcdef0123456789abcdef01234567"));
+        assert_eq!(parsed.streams[0].file_idx, Some(0));
+        assert_eq!(
+            parsed.streams[0].sources.as_deref(),
+            Some(&["tracker:udp://tracker.example.invalid:1337/announce".to_string()][..])
+        );
+        assert_eq!(parsed.streams[0].name.as_deref(), Some("1080"));
+
+        assert_eq!(parsed.streams[1].url.as_deref(), Some("https://cdn.example.invalid/video.mkv"));
+        assert_eq!(parsed.streams[1].file_idx, None);
+        assert_eq!(parsed.streams[1].external_url, None);
+        assert_eq!(parsed.streams[1].yt_id, None);
+        assert_eq!(parsed.streams[1].title.as_deref(), Some("2160"));
+
+        assert_eq!(parsed.streams[2].file_idx, Some(2));
     }
 }

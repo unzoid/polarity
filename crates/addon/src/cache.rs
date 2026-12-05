@@ -8,10 +8,13 @@ use std::collections::hash_map::DefaultHasher;
 use std::collections::{BTreeMap, HashMap};
 use std::future::Future;
 use std::hash::{Hash, Hasher};
+use std::path::PathBuf;
 use std::pin::pin;
-use std::sync::{Arc, Mutex, PoisonError};
-use std::time::{Duration, Instant};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, PoisonError, RwLock};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+use bytes::Bytes;
 use tokio::sync::Notify;
 
 /// 128-bit opaque key derived from a URL (never retains raw URL tokens).
@@ -31,9 +34,14 @@ impl CacheKey {
 
         Self(h1.finish(), h2.finish())
     }
+
+    /// Lowercase 32-character hex representation of the salted 128-bit key (zero raw URL/token info).
+    pub fn to_hex(self) -> String {
+        format!("{:016x}{:016x}", self.0, self.1)
+    }
 }
 
-/// Result of looking up a URL in [`ResponseCache`].
+/// Result of looking up a URL in [`ResponseCache`] (legacy `Arc<[u8]>` view).
 #[derive(Debug, Clone)]
 pub enum CacheLookup {
     /// Entry is within its fresh TTL: serve immediately with zero network I/O.
@@ -46,12 +54,192 @@ pub enum CacheLookup {
     Miss,
 }
 
+/// Zero-copy [`Bytes`] result of looking up a URL in [`ResponseCache`].
+#[derive(Debug, Clone)]
+pub enum BytesCacheLookup {
+    /// Entry is within its fresh TTL: serve immediately with zero network I/O.
+    Fresh(Bytes),
+    /// Entry passed fresh TTL but is within its stale-while-revalidate window.
+    Stale { bytes: Bytes, etag: Option<String> },
+    /// Entry expired past SWR, but we still retain an ETag for conditional `If-None-Match` (`304`).
+    Expired { etag: Option<String> },
+    /// Not present.
+    Miss,
+}
+
 /// Maximum expired body size retained solely for conditional ETag (`304`) revalidation.
 /// Larger expired payloads are dropped immediately to avoid pinning the cache byte budget.
 const MAX_EXPIRED_RETAIN_BYTES: usize = 256 << 10;
 
+const DISK_MAGIC: [u8; 4] = *b"PLRC";
+const DISK_VERSION: u8 = 1;
+const DISK_HEADER_LEN: usize = 26;
+const DISK_MAX_ETAG_LEN: usize = 512;
+const DEFAULT_DISK_MAX_BYTES: usize = 32 << 20;
+const DEFAULT_DISK_MAX_ENTRIES: usize = 512;
+
+fn unix_now_secs() -> u64 {
+    SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_secs()
+}
+
+struct DiskCache {
+    dir: PathBuf,
+    max_bytes: usize,
+    max_entries: usize,
+    writes: AtomicU64,
+}
+
+struct DiskEntry {
+    bytes: Bytes,
+    etag: Option<String>,
+    fresh_unix_s: u64,
+    stale_unix_s: u64,
+}
+
+impl DiskCache {
+    fn new(dir: PathBuf, max_bytes: usize, max_entries: usize) -> Self {
+        let _ = std::fs::create_dir_all(&dir);
+        Self { dir, max_bytes, max_entries: max_entries.max(1), writes: AtomicU64::new(0) }
+    }
+
+    fn path_for(&self, key: CacheKey) -> PathBuf {
+        self.dir.join(format!("{}.bin", key.to_hex()))
+    }
+
+    fn read(&self, key: CacheKey) -> Option<DiskEntry> {
+        let path = self.path_for(key);
+        let raw = std::fs::read(&path).ok()?;
+        if raw.len() < DISK_HEADER_LEN || raw[0..4] != DISK_MAGIC || raw[4] != DISK_VERSION {
+            let _ = std::fs::remove_file(&path);
+            return None;
+        }
+        let fresh_unix_s = u64::from_le_bytes(raw[8..16].try_into().ok()?);
+        let stale_unix_s = u64::from_le_bytes(raw[16..24].try_into().ok()?);
+        let etag_len = u16::from_le_bytes(raw[24..26].try_into().ok()?) as usize;
+        if etag_len > DISK_MAX_ETAG_LEN || DISK_HEADER_LEN + etag_len > raw.len() {
+            let _ = std::fs::remove_file(&path);
+            return None;
+        }
+        let etag = if etag_len == 0 {
+            None
+        } else {
+            let s = std::str::from_utf8(&raw[DISK_HEADER_LEN..DISK_HEADER_LEN + etag_len]).ok()?;
+            Some(s.to_owned())
+        };
+        let body = Bytes::from(raw).slice(DISK_HEADER_LEN + etag_len..);
+        Some(DiskEntry { bytes: body, etag, fresh_unix_s, stale_unix_s })
+    }
+
+    fn write_sync(&self, key: CacheKey, bytes: &Bytes, etag: Option<&str>, fresh_unix_s: u64, stale_unix_s: u64) {
+        if bytes.is_empty() || self.max_bytes == 0 || bytes.len() > self.max_bytes / 2 {
+            return;
+        }
+        let etag_bytes = etag.map(str::as_bytes).filter(|b| b.len() <= DISK_MAX_ETAG_LEN).unwrap_or(&[]);
+        let mut buf = Vec::with_capacity(DISK_HEADER_LEN + etag_bytes.len() + bytes.len());
+        buf.extend_from_slice(&DISK_MAGIC);
+        buf.push(DISK_VERSION);
+        buf.extend_from_slice(&[0u8; 3]);
+        buf.extend_from_slice(&fresh_unix_s.to_le_bytes());
+        buf.extend_from_slice(&stale_unix_s.to_le_bytes());
+        buf.extend_from_slice(&(etag_bytes.len() as u16).to_le_bytes());
+        buf.extend_from_slice(etag_bytes);
+        buf.extend_from_slice(bytes);
+
+        let _ = std::fs::create_dir_all(&self.dir);
+        let seq = self.writes.fetch_add(1, Ordering::Relaxed);
+        let hex = key.to_hex();
+        let tmp = self.dir.join(format!(".tmp-{hex}-{seq}.tmp"));
+        let final_path = self.dir.join(format!("{hex}.bin"));
+        if std::fs::write(&tmp, &buf).is_ok() {
+            if std::fs::rename(&tmp, &final_path).is_err() {
+                let _ = std::fs::remove_file(&final_path);
+                if std::fs::rename(&tmp, &final_path).is_err() {
+                    let _ = std::fs::remove_file(&tmp);
+                }
+            }
+        } else {
+            let _ = std::fs::remove_file(&tmp);
+        }
+
+        let prune_every = if self.max_entries <= 32 { 1 } else { 32 };
+        if seq.is_multiple_of(prune_every) {
+            self.prune_sync();
+        }
+    }
+
+    fn write_async(self: &Arc<Self>, key: CacheKey, bytes: Bytes, etag: Option<String>, fresh_unix_s: u64, stale_unix_s: u64) {
+        if bytes.is_empty() || self.max_bytes == 0 || bytes.len() > self.max_bytes / 2 {
+            return;
+        }
+        if let Ok(handle) = tokio::runtime::Handle::try_current() {
+            let disk = Arc::clone(self);
+            handle.spawn_blocking(move || {
+                disk.write_sync(key, &bytes, etag.as_deref(), fresh_unix_s, stale_unix_s);
+            });
+        } else {
+            self.write_sync(key, &bytes, etag.as_deref(), fresh_unix_s, stale_unix_s);
+        }
+    }
+
+    fn remove(&self, key: CacheKey) {
+        let _ = std::fs::remove_file(self.path_for(key));
+    }
+
+    fn clear(&self) {
+        if let Ok(entries) = std::fs::read_dir(&self.dir) {
+            for entry in entries.flatten() {
+                let p = entry.path();
+                if p.extension().is_some_and(|e| e == "bin" || e == "tmp") {
+                    let _ = std::fs::remove_file(p);
+                }
+            }
+        }
+    }
+
+    fn prune_sync(&self) {
+        let Ok(entries) = std::fs::read_dir(&self.dir) else { return };
+        let mut files: Vec<(SystemTime, u64, PathBuf)> = Vec::new();
+        let mut total_bytes: u64 = 0;
+        let now = SystemTime::now();
+        for entry in entries.flatten() {
+            let path = entry.path();
+            let Ok(meta) = entry.metadata() else { continue };
+            if !meta.is_file() {
+                continue;
+            }
+            let modified = meta.modified().unwrap_or(UNIX_EPOCH);
+            if path.extension().is_some_and(|e| e == "tmp") {
+                if now.duration_since(modified).unwrap_or_default() > Duration::from_secs(60) {
+                    let _ = std::fs::remove_file(&path);
+                }
+                continue;
+            }
+            if !path.extension().is_some_and(|e| e == "bin") {
+                continue;
+            }
+            let len = meta.len();
+            total_bytes = total_bytes.saturating_add(len);
+            files.push((modified, len, path));
+        }
+        if total_bytes <= self.max_bytes as u64 && files.len() <= self.max_entries {
+            return;
+        }
+        files.sort_by_key(|(mtime, _, _)| *mtime);
+        let mut count = files.len();
+        for (_, len, path) in files {
+            if total_bytes <= self.max_bytes as u64 && count <= self.max_entries {
+                break;
+            }
+            if std::fs::remove_file(&path).is_ok() {
+                total_bytes = total_bytes.saturating_sub(len);
+                count = count.saturating_sub(1);
+            }
+        }
+    }
+}
+
 struct CacheEntry {
-    bytes: Arc<[u8]>,
+    bytes: Bytes,
     etag: Option<String>,
     fresh_until: Instant,
     stale_until: Instant,
@@ -66,11 +254,22 @@ struct CacheState {
     tick: u64,
 }
 
-/// Bounded byte-weight + entry-count LRU cache with SWR and ETag `304 Not Modified` support.
+/// Bounded byte-weight + entry-count LRU cache with SWR, ETag `304 Not Modified`, and optional
+/// salted-hash disk persistence.
 pub struct ResponseCache {
     max_bytes: usize,
     max_entries: usize,
     state: Mutex<CacheState>,
+    disk: RwLock<Option<Arc<DiskCache>>>,
+}
+
+/// Zero-copy [`Bytes`] lookup result including remaining TTLs for L1 parsed-cache promotion.
+#[derive(Debug, Clone)]
+pub enum BytesCacheLookupTtl {
+    Fresh { bytes: Bytes, fresh_rem: Duration, stale_rem: Duration },
+    Stale { bytes: Bytes, etag: Option<String>, stale_rem: Duration },
+    Expired { etag: Option<String> },
+    Miss,
 }
 
 impl ResponseCache {
@@ -79,14 +278,71 @@ impl ResponseCache {
             max_bytes,
             max_entries: max_entries.max(1),
             state: Mutex::new(CacheState { entries: HashMap::new(), lru: BTreeMap::new(), total_bytes: 0, tick: 0 }),
+            disk: RwLock::new(None),
         }
     }
 
-    pub fn lookup(&self, key: CacheKey) -> CacheLookup {
+    /// Enables salted-hash disk persistence under `dir` (bounded to 32 MiB / 512 entries).
+    pub fn set_disk_cache(&self, dir: PathBuf) {
+        self.set_disk_cache_bounded(dir, DEFAULT_DISK_MAX_BYTES, DEFAULT_DISK_MAX_ENTRIES);
+    }
+
+    /// Enables salted-hash disk persistence under `dir` with custom byte and entry bounds.
+    pub fn set_disk_cache_bounded(&self, dir: PathBuf, max_bytes: usize, max_entries: usize) {
+        let mut guard = self.disk.write().unwrap_or_else(PoisonError::into_inner);
+        *guard = Some(Arc::new(DiskCache::new(dir, max_bytes, max_entries)));
+    }
+
+    fn disk_store(&self) -> Option<Arc<DiskCache>> {
+        self.disk.read().unwrap_or_else(PoisonError::into_inner).clone()
+    }
+
+    /// Zero-copy [`Bytes`] lookup (RAM first, falling back to salted-hash disk cache if enabled).
+    pub fn lookup_bytes(&self, key: CacheKey) -> BytesCacheLookup {
+        match self.lookup_bytes_with_ttls(key) {
+            BytesCacheLookupTtl::Fresh { bytes, .. } => BytesCacheLookup::Fresh(bytes),
+            BytesCacheLookupTtl::Stale { bytes, etag, .. } => BytesCacheLookup::Stale { bytes, etag },
+            BytesCacheLookupTtl::Expired { etag } => BytesCacheLookup::Expired { etag },
+            BytesCacheLookupTtl::Miss => BytesCacheLookup::Miss,
+        }
+    }
+
+    /// Zero-copy [`Bytes`] lookup returning remaining fresh/stale durations for L1 cache promotion.
+    pub fn lookup_bytes_with_ttls(&self, key: CacheKey) -> BytesCacheLookupTtl {
+        let ram = self.lookup_ram_bytes_with_ttls(key);
+        if !matches!(ram, BytesCacheLookupTtl::Miss) {
+            return ram;
+        }
+        let Some(disk) = self.disk_store() else {
+            return BytesCacheLookupTtl::Miss;
+        };
+        let Some(entry) = disk.read(key) else {
+            return BytesCacheLookupTtl::Miss;
+        };
+        let now_s = unix_now_secs();
+        if now_s < entry.fresh_unix_s {
+            let fresh_rem = Duration::from_secs(entry.fresh_unix_s - now_s);
+            let stale_rem = Duration::from_secs(entry.stale_unix_s.saturating_sub(entry.fresh_unix_s));
+            self.put_ram_bytes(key, entry.bytes.clone(), entry.etag, fresh_rem, stale_rem);
+            BytesCacheLookupTtl::Fresh { bytes: entry.bytes, fresh_rem, stale_rem }
+        } else if now_s < entry.stale_unix_s {
+            let stale_rem = Duration::from_secs(entry.stale_unix_s - now_s);
+            self.put_ram_bytes(key, entry.bytes.clone(), entry.etag.clone(), Duration::ZERO, stale_rem);
+            BytesCacheLookupTtl::Stale { bytes: entry.bytes, etag: entry.etag, stale_rem }
+        } else if entry.etag.is_some() && entry.bytes.len() <= MAX_EXPIRED_RETAIN_BYTES {
+            self.put_ram_bytes(key, entry.bytes, entry.etag.clone(), Duration::ZERO, Duration::ZERO);
+            BytesCacheLookupTtl::Expired { etag: entry.etag }
+        } else {
+            disk.remove(key);
+            BytesCacheLookupTtl::Miss
+        }
+    }
+
+    fn lookup_ram_bytes_with_ttls(&self, key: CacheKey) -> BytesCacheLookupTtl {
         let now = Instant::now();
         let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
         let expired_drop = match state.entries.get(&key) {
-            None => return CacheLookup::Miss,
+            None => return BytesCacheLookupTtl::Miss,
             Some(entry) if now >= entry.stale_until => {
                 entry.etag.is_none() || entry.bytes.len() > MAX_EXPIRED_RETAIN_BYTES
             }
@@ -97,7 +353,7 @@ impl ResponseCache {
                 state.lru.remove(&old.last_access);
                 state.total_bytes = state.total_bytes.saturating_sub(old.bytes.len());
             }
-            return CacheLookup::Miss;
+            return BytesCacheLookupTtl::Miss;
         }
         state.tick = state.tick.wrapping_add(1);
         let tick = state.tick;
@@ -111,17 +367,27 @@ impl ResponseCache {
         state.lru.insert(tick, key);
         let entry = &state.entries[&key];
         if now < entry.fresh_until {
-            CacheLookup::Fresh(Arc::clone(&entry.bytes))
+            let fresh_rem = entry.fresh_until.saturating_duration_since(now);
+            let stale_rem = entry.stale_until.saturating_duration_since(entry.fresh_until);
+            BytesCacheLookupTtl::Fresh { bytes: entry.bytes.clone(), fresh_rem, stale_rem }
         } else if now < entry.stale_until {
-            CacheLookup::Stale { bytes: Arc::clone(&entry.bytes), etag: entry.etag.clone() }
+            let stale_rem = entry.stale_until.saturating_duration_since(now);
+            BytesCacheLookupTtl::Stale { bytes: entry.bytes.clone(), etag: entry.etag.clone(), stale_rem }
         } else {
-            CacheLookup::Expired { etag: entry.etag.clone() }
+            BytesCacheLookupTtl::Expired { etag: entry.etag.clone() }
         }
     }
 
-    /// Inserts or updates an entry. Oversized payloads (> 50% of cache budget) are skipped so one
-    /// huge response cannot flush the entire cache.
-    pub fn put(&self, key: CacheKey, bytes: Arc<[u8]>, etag: Option<String>, fresh_ttl: Duration, stale_ttl: Duration) {
+    pub fn lookup(&self, key: CacheKey) -> CacheLookup {
+        match self.lookup_bytes(key) {
+            BytesCacheLookup::Fresh(b) => CacheLookup::Fresh(Arc::from(b.as_ref())),
+            BytesCacheLookup::Stale { bytes, etag } => CacheLookup::Stale { bytes: Arc::from(bytes.as_ref()), etag },
+            BytesCacheLookup::Expired { etag } => CacheLookup::Expired { etag },
+            BytesCacheLookup::Miss => CacheLookup::Miss,
+        }
+    }
+
+    fn put_ram_bytes(&self, key: CacheKey, bytes: Bytes, etag: Option<String>, fresh_ttl: Duration, stale_ttl: Duration) {
         if self.max_bytes == 0 || bytes.len() > self.max_bytes / 2 {
             return;
         }
@@ -158,6 +424,84 @@ impl ResponseCache {
         }
     }
 
+    /// Inserts or updates a zero-copy [`Bytes`] entry (in RAM and asynchronously on disk if enabled).
+    pub fn put_bytes(&self, key: CacheKey, bytes: Bytes, etag: Option<String>, fresh_ttl: Duration, stale_ttl: Duration) {
+        self.put_bytes_with_persist(key, bytes, etag, fresh_ttl, stale_ttl, true);
+    }
+
+    /// Inserts or updates a zero-copy [`Bytes`] entry, controlling whether to also persist to disk.
+    pub fn put_bytes_with_persist(
+        &self,
+        key: CacheKey,
+        bytes: Bytes,
+        etag: Option<String>,
+        fresh_ttl: Duration,
+        stale_ttl: Duration,
+        persist_disk: bool,
+    ) {
+        if self.max_bytes == 0 || bytes.len() > self.max_bytes / 2 {
+            return;
+        }
+        if persist_disk && !bytes.is_empty() && (!fresh_ttl.is_zero() || !stale_ttl.is_zero()) {
+            if let Some(disk) = self.disk_store() {
+                let now_s = unix_now_secs();
+                let fresh_unix_s = now_s.saturating_add(fresh_ttl.as_secs());
+                let stale_unix_s = fresh_unix_s.saturating_add(stale_ttl.as_secs());
+                disk.write_async(key, bytes.clone(), etag.clone(), fresh_unix_s, stale_unix_s);
+            }
+        }
+        self.put_ram_bytes(key, bytes, etag, fresh_ttl, stale_ttl);
+    }
+
+    /// Inserts or updates an entry. Oversized payloads (> 50% of cache budget) are skipped so one
+    /// huge response cannot flush the entire cache.
+    pub fn put(&self, key: CacheKey, bytes: Arc<[u8]>, etag: Option<String>, fresh_ttl: Duration, stale_ttl: Duration) {
+        self.put_bytes(key, Bytes::from_owner(bytes), etag, fresh_ttl, stale_ttl);
+    }
+
+    /// Extends TTL on an HTTP `304 Not Modified` answer and returns the cached [`Bytes`].
+    pub fn revalidate_not_modified_bytes(
+        &self,
+        key: CacheKey,
+        new_etag: Option<String>,
+        fresh_ttl: Duration,
+        stale_ttl: Duration,
+    ) -> Option<Bytes> {
+        let now = Instant::now();
+        let (bytes, etag) = {
+            let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+            if !state.entries.contains_key(&key) {
+                return None;
+            }
+            state.tick = state.tick.wrapping_add(1);
+            let tick = state.tick;
+            let old_access = {
+                let entry = state.entries.get_mut(&key)?;
+                let prev = entry.last_access;
+                entry.fresh_until = now + fresh_ttl;
+                entry.stale_until = entry.fresh_until + stale_ttl;
+                entry.last_access = tick;
+                if let Some(et) = new_etag {
+                    entry.etag = Some(et);
+                }
+                prev
+            };
+            state.lru.remove(&old_access);
+            state.lru.insert(tick, key);
+            let entry = &state.entries[&key];
+            (entry.bytes.clone(), entry.etag.clone())
+        };
+        if !bytes.is_empty() && (!fresh_ttl.is_zero() || !stale_ttl.is_zero()) {
+            if let Some(disk) = self.disk_store() {
+                let now_s = unix_now_secs();
+                let fresh_unix_s = now_s.saturating_add(fresh_ttl.as_secs());
+                let stale_unix_s = fresh_unix_s.saturating_add(stale_ttl.as_secs());
+                disk.write_async(key, bytes.clone(), etag, fresh_unix_s, stale_unix_s);
+            }
+        }
+        Some(bytes)
+    }
+
     /// Extends TTL on an HTTP `304 Not Modified` answer and returns the cached bytes.
     pub fn revalidate_not_modified(
         &self,
@@ -166,27 +510,8 @@ impl ResponseCache {
         fresh_ttl: Duration,
         stale_ttl: Duration,
     ) -> Option<Arc<[u8]>> {
-        let now = Instant::now();
-        let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
-        if !state.entries.contains_key(&key) {
-            return None;
-        }
-        state.tick = state.tick.wrapping_add(1);
-        let tick = state.tick;
-        let old_access = {
-            let entry = state.entries.get_mut(&key)?;
-            let prev = entry.last_access;
-            entry.fresh_until = now + fresh_ttl;
-            entry.stale_until = entry.fresh_until + stale_ttl;
-            entry.last_access = tick;
-            if let Some(et) = new_etag {
-                entry.etag = Some(et);
-            }
-            prev
-        };
-        state.lru.remove(&old_access);
-        state.lru.insert(tick, key);
-        Some(Arc::clone(&state.entries[&key].bytes))
+        self.revalidate_not_modified_bytes(key, new_etag, fresh_ttl, stale_ttl)
+            .map(|b| Arc::from(b.as_ref()))
     }
 
     pub fn remove(&self, key: CacheKey) {
@@ -195,6 +520,10 @@ impl ResponseCache {
             state.lru.remove(&old.last_access);
             state.total_bytes = state.total_bytes.saturating_sub(old.bytes.len());
         }
+        drop(state);
+        if let Some(disk) = self.disk_store() {
+            disk.remove(key);
+        }
     }
 
     pub fn clear(&self) {
@@ -202,6 +531,10 @@ impl ResponseCache {
         state.entries.clear();
         state.lru.clear();
         state.total_bytes = 0;
+        drop(state);
+        if let Some(disk) = self.disk_store() {
+            disk.clear();
+        }
     }
 
     #[cfg(test)]
@@ -483,15 +816,23 @@ pub fn resolve_ttls(
 
 // --- Drop-safe async Singleflight -----------------------------------------
 
+enum FlightState<V> {
+    Running,
+    Cancelled,
+    Done(Result<V, String>),
+}
+
 struct Flight<V> {
     notify: Notify,
-    outcome: Mutex<Option<Result<V, String>>>,
+    state: Mutex<FlightState<V>>,
 }
 
 /// Coalesces concurrent identical async requests into one network flight.
 ///
-/// If the leader task is dropped/cancelled mid-flight, its `Drop` guard cleans up the slot
-/// (checked via `Arc::ptr_eq`) and wakes waiters so they transparently retry instead of hanging.
+/// If the leader task is dropped/cancelled mid-flight, its `Drop` guard records
+/// `FlightState::Cancelled` under the lock, cleans up the slot (checked via `Arc::ptr_eq`), and
+/// wakes waiters so they transparently retry instead of hanging — even if cancellation raced with
+/// a waiter registering its `Notified` handle.
 pub struct Singleflight<V> {
     flights: Arc<Mutex<HashMap<CacheKey, Arc<Flight<V>>>>>,
 }
@@ -518,11 +859,18 @@ struct FlightGuard<V> {
 impl<V> Drop for FlightGuard<V> {
     fn drop(&mut self) {
         if !self.completed {
-            let mut map = self.flights.lock().unwrap_or_else(PoisonError::into_inner);
-            if map.get(&self.key).is_some_and(|f| Arc::ptr_eq(f, &self.flight)) {
-                map.remove(&self.key);
+            {
+                let mut state = self.flight.state.lock().unwrap_or_else(PoisonError::into_inner);
+                if matches!(*state, FlightState::Running) {
+                    *state = FlightState::Cancelled;
+                }
             }
-            drop(map);
+            {
+                let mut map = self.flights.lock().unwrap_or_else(PoisonError::into_inner);
+                if map.get(&self.key).is_some_and(|f| Arc::ptr_eq(f, &self.flight)) {
+                    map.remove(&self.key);
+                }
+            }
             self.flight.notify.notify_waiters();
         }
     }
@@ -548,7 +896,7 @@ impl<V: Clone> Singleflight<V> {
                 if let Some(existing) = map.get(&key) {
                     Role::Wait(Arc::clone(existing))
                 } else {
-                    let flight = Arc::new(Flight { notify: Notify::new(), outcome: Mutex::new(None) });
+                    let flight = Arc::new(Flight { notify: Notify::new(), state: Mutex::new(FlightState::Running) });
                     map.insert(key, Arc::clone(&flight));
                     Role::Lead(flight)
                 }
@@ -556,29 +904,27 @@ impl<V: Clone> Singleflight<V> {
 
             match role {
                 Role::Wait(existing) => {
-                    // Pin and `.enable()` the waiter BEFORE checking `outcome` so a wakeup sent
-                    // between checking `outcome` and `.await` can never be lost.
+                    // Pin and `.enable()` the waiter BEFORE checking `state` so a wakeup sent
+                    // between checking `state` and `.await` can never be lost, and if the leader
+                    // already cancelled before `.enable()`, `FlightState::Cancelled` is observed.
                     let mut notified = pin!(existing.notify.notified());
                     notified.as_mut().enable();
                     {
-                        let guard = existing.outcome.lock().unwrap_or_else(PoisonError::into_inner);
-                        if let Some(res) = guard.as_ref() {
-                            return match res {
-                                Ok(v) => Ok(v.clone()),
-                                Err(msg) => Err(from_err(msg.clone())),
-                            };
+                        let guard = existing.state.lock().unwrap_or_else(PoisonError::into_inner);
+                        match &*guard {
+                            FlightState::Done(Ok(v)) => return Ok(v.clone()),
+                            FlightState::Done(Err(msg)) => return Err(from_err(msg.clone())),
+                            FlightState::Cancelled => continue,
+                            FlightState::Running => {}
                         }
                     }
                     notified.await;
-                    let guard = existing.outcome.lock().unwrap_or_else(PoisonError::into_inner);
-                    if let Some(res) = guard.as_ref() {
-                        return match res {
-                            Ok(v) => Ok(v.clone()),
-                            Err(msg) => Err(from_err(msg.clone())),
-                        };
+                    let guard = existing.state.lock().unwrap_or_else(PoisonError::into_inner);
+                    match &*guard {
+                        FlightState::Done(Ok(v)) => return Ok(v.clone()),
+                        FlightState::Done(Err(msg)) => return Err(from_err(msg.clone())),
+                        FlightState::Cancelled | FlightState::Running => continue,
                     }
-                    // Leader was cancelled before setting an outcome: loop to elect a new leader.
-                    continue;
                 }
                 Role::Lead(flight) => {
                     let mut guard = FlightGuard {
@@ -590,8 +936,8 @@ impl<V: Clone> Singleflight<V> {
 
                     let res = work().await;
                     {
-                        let mut out = flight.outcome.lock().unwrap_or_else(PoisonError::into_inner);
-                        *out = Some(match &res {
+                        let mut st = flight.state.lock().unwrap_or_else(PoisonError::into_inner);
+                        *st = FlightState::Done(match &res {
                             Ok(v) => Ok(v.clone()),
                             Err(e) => Err(e.to_string()),
                         });
@@ -768,5 +1114,102 @@ mod tests {
             let got = tokio::time::timeout(Duration::from_secs(2), waiter).await.unwrap().unwrap().unwrap();
             assert_eq!(got, 99);
         });
+    }
+
+    #[test]
+    fn singleflight_cancel_before_waiter_enables_notified_never_deadlocks() {
+        let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        rt.block_on(async {
+            let sf: Arc<Singleflight<u32>> = Arc::new(Singleflight::new());
+            for iter in 0..64u32 {
+                let key = CacheKey::for_url(&format!("https://addon.example.invalid/race/{iter}"));
+                let sf_l = Arc::clone(&sf);
+                let leader = tokio::spawn(async move {
+                    sf_l.run(
+                        key,
+                        || async {
+                            tokio::time::sleep(Duration::from_secs(10)).await;
+                            Ok::<u32, String>(1)
+                        },
+                        |e| e,
+                    )
+                    .await
+                });
+                // Yield once so leader registers in `flights`, then launch waiter and abort leader concurrently.
+                tokio::task::yield_now().await;
+                let sf_w = Arc::clone(&sf);
+                let waiter = tokio::spawn(async move { sf_w.run(key, || async { Ok::<u32, String>(iter) }, |e| e).await });
+                leader.abort();
+                let _ = leader.await;
+                let got = tokio::time::timeout(Duration::from_secs(1), waiter)
+                    .await
+                    .expect("waiter must never deadlock on cancelled leader")
+                    .unwrap()
+                    .unwrap();
+                assert_eq!(got, iter);
+            }
+        });
+    }
+
+    #[test]
+    fn disk_swr_cache_roundtrip_salted_filenames_and_eviction() {
+        let dir = std::env::temp_dir().join(format!(
+            "polar-addon-disk-cache-test-{}-{}",
+            std::process::id(),
+            unix_now_secs()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+
+        let secret_url = "https://addon.example.invalid/secret-token-xyz/stream/movie/tt0000001.json";
+        let key = CacheKey::for_url(secret_url);
+        let payload = Bytes::from_static(br#"{"streams":[{"url":"https://cdn.example.invalid/a.mkv"}]}"#);
+
+        // Writer instance persists fresh + SWR entry to disk.
+        {
+            let cache = ResponseCache::new(1 << 20, 32);
+            cache.set_disk_cache_bounded(dir.clone(), 1 << 20, 8);
+            cache.put_bytes(
+                key,
+                payload.clone(),
+                Some("\"etag-1\"".into()),
+                Duration::from_secs(60),
+                Duration::from_secs(300),
+            );
+        }
+
+        // Verify disk filenames & contents contain ZERO raw URLs or secret tokens.
+        let entries: Vec<_> = std::fs::read_dir(&dir).unwrap().flatten().collect();
+        assert_eq!(entries.len(), 1);
+        let fname = entries[0].file_name().to_string_lossy().to_string();
+        assert_eq!(fname, format!("{}.bin", key.to_hex()));
+        assert!(!fname.contains("secret-token-xyz") && !fname.contains("example.invalid"));
+        let raw_disk = std::fs::read(entries[0].path()).unwrap();
+        assert!(!String::from_utf8_lossy(&raw_disk).contains("secret-token-xyz"));
+
+        // Fresh cold-start ResponseCache (empty RAM) serves Fresh directly from disk!
+        let cold = ResponseCache::new(1 << 20, 32);
+        cold.set_disk_cache_bounded(dir.clone(), 1 << 20, 8);
+        match cold.lookup_bytes(key) {
+            BytesCacheLookup::Fresh(b) => assert_eq!(b, payload),
+            other => panic!("expected Fresh from disk, got {other:?}"),
+        }
+
+        // Stale entry (fresh=0s, stale=120s) restores as Stale with ETag on cold restart.
+        let stale_key = CacheKey::for_url("https://addon.example.invalid/stale-entry");
+        cold.put_bytes(stale_key, payload.clone(), Some("\"v2\"".into()), Duration::ZERO, Duration::from_secs(120));
+        let cold2 = ResponseCache::new(1 << 20, 32);
+        cold2.set_disk_cache_bounded(dir.clone(), 1 << 20, 8);
+        match cold2.lookup_bytes(stale_key) {
+            BytesCacheLookup::Stale { bytes, etag } => {
+                assert_eq!(bytes, payload);
+                assert_eq!(etag.as_deref(), Some("\"v2\""));
+            }
+            other => panic!("expected Stale from disk, got {other:?}"),
+        }
+
+        // clear() wipes disk files too.
+        cold2.clear();
+        assert_eq!(std::fs::read_dir(&dir).unwrap().flatten().count(), 0);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

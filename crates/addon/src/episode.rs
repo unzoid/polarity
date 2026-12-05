@@ -202,15 +202,6 @@ static CROSS: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"(?i)(?:^|[^a-z0-9])(\d{1,2})x(\d{1,3})(?:[^a-z0-9]|$)").unwrap());
 static WORDS: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"(?i)\bseason[ ._]?(\d{1,2})[ ._-]*(?:episode|ep)[ ._]?(\d{1,4})\b").unwrap());
-// Without a season: "E05", "E-05", "Ep 5", "Ep-06", "Episode 05".
-static EP_ONLY: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"(?i)(?:^|[^a-z0-9])(?:episode|ep|e)[ ._-]?(\d{1,4})(?:v\d)?(?:[^a-z0-9]|$)").unwrap());
-// Anime style: "[Group] Show - 05 (1080p).mkv", "Show_-_06.mkv", "Show - 05v2 [x]", batches "Show - 01-12", "01 ~ 12".
-// Note: spaced ` - ` separates title tokens (e.g. "Show - 2024 - 06", "Show - 2 - 05"), not episode ranges.
-// Trailing boundary is validated in Rust so a skipped match (like "- 2024") never consumes the space before "- 06".
-static DASH: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"(?i)(?:\s-\s|_-_)\s*(\d{1,4})(?:v\d)?(?:(?:-|(?:\s?~\s?))(\d{1,4})(?:v\d)?)?").unwrap()
-});
 // Dot-separated anime absolute numbers (2–4 digits) bounded before a quality/source/codec token: "Show.324.1080p.WEB.x264".
 static DOT_ABS: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(
@@ -222,21 +213,35 @@ static DOT_ABS: LazyLock<Regex> = LazyLock::new(|| {
 static SPECIAL_EP: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"(?i)(?:^|[^a-z0-9])(?:ova|oad|special|sp)[ ._-]?(\d{1,3})(?:v\d)?(?:[^a-z0-9]|$)").unwrap());
 
-// A season named next to a bare number or season-only pack: "Show S2 - 05", "Show Season 2 - 05", "Show 2nd Season - 05".
-static SEASON_MARK: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(
-        r"(?i)(?:^|[^a-z0-9])(?:s(\d{1,2})|season[ ._-]?(\d{1,2})|(\d{1,2})(?:st|nd|rd|th)[ ._-]season)(?:[^a-z0-9]|$)",
-    )
-    .unwrap()
-});
-// Multi-season pack range: "S01-S04", "S01-04", "Seasons 1-4".
-static SEASON_RANGE: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"(?i)(?:^|[^a-z0-9])(?:s(\d{1,2})\s?[-~]\s?s?(\d{1,2})|seasons?[ ._-]?(\d{1,2})\s?[-~]\s?(\d{1,2}))(?:[^a-z0-9]|$)")
-        .unwrap()
-});
-// Split-cour / part marker: "Part 2", "Cour 2", "Pt 2".
-static PART_MARK: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"(?i)(?:^|[^a-z0-9])(?:part|cour|pt)[ ._-]?(\d{1,2})(?:[^a-z0-9]|$)").unwrap());
+#[inline]
+fn is_ascii_sep(b: u8) -> bool {
+    matches!(b, b' ' | b'.' | b'_' | b'-')
+}
+
+#[inline]
+fn consume_one_ws(text: &str, pos: usize) -> Option<usize> {
+    let bytes = text.as_bytes();
+    if pos >= bytes.len() {
+        return None;
+    }
+    let b = bytes[pos];
+    if b < 0x80 {
+        b.is_ascii_whitespace().then_some(pos + 1)
+    } else if text.is_char_boundary(pos) {
+        let ch = text[pos..].chars().next()?;
+        ch.is_whitespace().then_some(pos + ch.len_utf8())
+    } else {
+        None
+    }
+}
+
+#[inline]
+fn skip_ws(text: &str, mut pos: usize) -> usize {
+    while let Some(next) = consume_one_ws(text, pos) {
+        pos = next;
+    }
+    pos
+}
 
 #[inline]
 fn is_year(v: u32) -> bool {
@@ -281,8 +286,10 @@ fn at_ep_boundary(text: &str, pos: usize) -> bool {
     let b = bytes[pos];
     if b < 0x80 {
         !b.is_ascii_alphanumeric() && b != b'_'
-    } else {
+    } else if text.is_char_boundary(pos) {
         !text[pos..].chars().next().is_some_and(|c| c.is_alphanumeric() || c == '_')
+    } else {
+        false
     }
 }
 
@@ -385,38 +392,314 @@ fn cap_u32(m: Option<regex::Match>) -> Option<u32> {
     m?.as_str().parse().ok()
 }
 
+/// Zero-regex scanner for `(?i)(?:^|[^a-z0-9])(?:part|cour|pt)[ ._-]?(\d{1,2})(?:[^a-z0-9]|$)`.
 fn has_part_marker(text: &str) -> bool {
     let bytes = text.as_bytes();
     let len = bytes.len();
-    let mut candidate = false;
     let mut i = 0;
-    while i + 2 <= len {
-        match bytes[i] {
-            b'p' | b'P' => {
-                if bytes[i + 1].eq_ignore_ascii_case(&b't')
-                    || (i + 4 <= len && bytes[i..i + 4].eq_ignore_ascii_case(b"part"))
-                {
-                    candidate = true;
-                    break;
+    while i + 3 <= len {
+        let b = bytes[i];
+        let kw_len = if (b == b'p' || b == b'P') && (i == 0 || !bytes[i - 1].is_ascii_alphanumeric()) {
+            if i + 4 <= len && bytes[i..i + 4].eq_ignore_ascii_case(b"part") {
+                4
+            } else if bytes[i + 1].eq_ignore_ascii_case(&b't') {
+                2
+            } else {
+                0
+            }
+        } else if (b == b'c' || b == b'C')
+            && (i == 0 || !bytes[i - 1].is_ascii_alphanumeric())
+            && i + 4 <= len
+            && bytes[i..i + 4].eq_ignore_ascii_case(b"cour")
+        {
+            4
+        } else {
+            0
+        };
+        if kw_len > 0 {
+            let mut p = i + kw_len;
+            if p < len && is_ascii_sep(bytes[p]) {
+                p += 1;
+            }
+            if let Some((_, end)) = parse_ascii_digits(bytes, p, 2) {
+                if end == len || !bytes[end].is_ascii_alphanumeric() {
+                    return true;
                 }
             }
-            b'c' | b'C' if i + 4 <= len && bytes[i..i + 4].eq_ignore_ascii_case(b"cour") => {
-                candidate = true;
-                break;
-            }
-            _ => {}
         }
         i += 1;
     }
-    candidate && PART_MARK.is_match(text)
+    false
 }
 
+/// Zero-regex scanner for `(?i)(?:^|[^a-z0-9])(?:s(\d{1,2})|season[ ._-]?(\d{1,2})|(\d{1,2})(?:st|nd|rd|th)[ ._-]season)(?:[^a-z0-9]|$)`.
 fn extract_season_mark(text: &str) -> Option<u32> {
     let bytes = text.as_bytes();
+    let len = bytes.len();
     if !bytes.iter().any(|&b| b == b's' || b == b'S') {
         return None;
     }
-    SEASON_MARK.captures(text).and_then(|c| cap_u32(c.get(1).or(c.get(2)).or(c.get(3))))
+    let mut i = 0;
+    while i < len {
+        if i > 0 && bytes[i - 1].is_ascii_alphanumeric() {
+            i += 1;
+            continue;
+        }
+        let b = bytes[i];
+        if b == b's' || b == b'S' {
+            // `season[ ._-]?(\d{1,2})`
+            if i + 6 < len && bytes[i..i + 6].eq_ignore_ascii_case(b"season") {
+                let mut p = i + 6;
+                if p < len && is_ascii_sep(bytes[p]) {
+                    p += 1;
+                }
+                if let Some((n, end)) = parse_ascii_digits(bytes, p, 2) {
+                    if end == len || !bytes[end].is_ascii_alphanumeric() {
+                        return Some(n);
+                    }
+                }
+            }
+            // `s(\d{1,2})`
+            if let Some((n, end)) = parse_ascii_digits(bytes, i + 1, 2) {
+                if end == len || !bytes[end].is_ascii_alphanumeric() {
+                    return Some(n);
+                }
+            }
+        } else if b.is_ascii_digit() {
+            // `(\d{1,2})(?:st|nd|rd|th)[ ._-]season`
+            if let Some((n, p)) = parse_ascii_digits(bytes, i, 2) {
+                if p + 9 <= len
+                    && is_ascii_sep(bytes[p + 2])
+                    && bytes[p + 3..p + 9].eq_ignore_ascii_case(b"season")
+                    && (p + 9 == len || !bytes[p + 9].is_ascii_alphanumeric())
+                {
+                    let ord = &bytes[p..p + 2];
+                    if ord.eq_ignore_ascii_case(b"st")
+                        || ord.eq_ignore_ascii_case(b"nd")
+                        || ord.eq_ignore_ascii_case(b"rd")
+                        || ord.eq_ignore_ascii_case(b"th")
+                    {
+                        return Some(n);
+                    }
+                }
+            }
+        }
+        i += 1;
+    }
+    None
+}
+
+/// Zero-regex scanner for `(?i)(?:^|[^a-z0-9])(?:s(\d{1,2})\s?[-~]\s?s?(\d{1,2})|seasons?[ ._-]?(\d{1,2})\s?[-~]\s?(\d{1,2}))(?:[^a-z0-9]|$)`.
+fn scan_season_range(text: &str) -> Option<(u32, u32)> {
+    let bytes = text.as_bytes();
+    let len = bytes.len();
+    if !(bytes.contains(&b'-') || bytes.contains(&b'~')) || !bytes.iter().any(|&b| b == b's' || b == b'S') {
+        return None;
+    }
+    let mut i = 0;
+    while i + 3 < len {
+        let b = bytes[i];
+        if (b == b's' || b == b'S') && (i == 0 || !bytes[i - 1].is_ascii_alphanumeric()) {
+            // `s(\d{1,2})\s?[-~]\s?s?(\d{1,2})`
+            if let Some((s1, mut p)) = parse_ascii_digits(bytes, i + 1, 2) {
+                if let Some(after_ws) = consume_one_ws(text, p) {
+                    p = after_ws;
+                }
+                if p < len && (bytes[p] == b'-' || bytes[p] == b'~') {
+                    p += 1;
+                    if let Some(after_ws) = consume_one_ws(text, p) {
+                        p = after_ws;
+                    }
+                    if p < len && (bytes[p] == b's' || bytes[p] == b'S') {
+                        p += 1;
+                    }
+                    if let Some((s2, end)) = parse_ascii_digits(bytes, p, 2) {
+                        if end == len || !bytes[end].is_ascii_alphanumeric() {
+                            return Some((s1, s2));
+                        }
+                    }
+                }
+            }
+            // `seasons?[ ._-]?(\d{1,2})\s?[-~]\s?(\d{1,2})`
+            if i + 6 < len && bytes[i..i + 6].eq_ignore_ascii_case(b"season") {
+                let mut p = i + 6;
+                if p < len && (bytes[p] == b's' || bytes[p] == b'S') {
+                    p += 1;
+                }
+                if p < len && is_ascii_sep(bytes[p]) {
+                    p += 1;
+                }
+                if let Some((s1, mut p)) = parse_ascii_digits(bytes, p, 2) {
+                    if let Some(after_ws) = consume_one_ws(text, p) {
+                        p = after_ws;
+                    }
+                    if p < len && (bytes[p] == b'-' || bytes[p] == b'~') {
+                        p += 1;
+                        if let Some(after_ws) = consume_one_ws(text, p) {
+                            p = after_ws;
+                        }
+                        if let Some((s2, end)) = parse_ascii_digits(bytes, p, 2) {
+                            if end == len || !bytes[end].is_ascii_alphanumeric() {
+                                return Some((s1, s2));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        i += 1;
+    }
+    None
+}
+
+/// Zero-regex scanner for `(?i)(?:^|[^a-z0-9])(?:episode|ep|e)[ ._-]?(\d{1,4})(?:v\d)?(?:[^a-z0-9]|$)`.
+fn scan_ep_only(text: &str) -> Option<u32> {
+    let bytes = text.as_bytes();
+    let len = bytes.len();
+    let mut i = 0;
+    while i + 1 < len {
+        let b = bytes[i];
+        if (b == b'e' || b == b'E') && (i == 0 || !bytes[i - 1].is_ascii_alphanumeric()) {
+            let kw_len = if i + 7 <= len && bytes[i..i + 7].eq_ignore_ascii_case(b"episode") {
+                7
+            } else if i + 2 <= len && bytes[i + 1].eq_ignore_ascii_case(&b'p') {
+                2
+            } else {
+                1
+            };
+            let mut p = i + kw_len;
+            if p < len && is_ascii_sep(bytes[p]) {
+                p += 1;
+            }
+            if let Some((e, mut end)) = parse_ascii_digits(bytes, p, 4) {
+                if end + 2 <= len && (bytes[end] == b'v' || bytes[end] == b'V') && bytes[end + 1].is_ascii_digit() {
+                    end += 2;
+                }
+                if (end == len || !bytes[end].is_ascii_alphanumeric()) && !is_year(e) {
+                    return Some(e);
+                }
+            }
+        }
+        i += 1;
+    }
+    None
+}
+
+/// Zero-alloc scanner replacing `DASH` (`(?i)(?:\s-\s|_-_)\s*(\d{1,4})(?:v\d)?(?:(?:-|(?:\s?~\s?))(\d{1,4})(?:v\d)?)?`).
+fn scan_dash_episodes(text: &str) -> (Option<(u32, u32)>, Option<u32>) {
+    let bytes = text.as_bytes();
+    let len = bytes.len();
+    let mut count = 0usize;
+    let mut first = (0u32, 0u32, 0usize, 0usize, 0usize);
+    let mut last = (0u32, 0u32, 0usize, 0usize, 0usize);
+    let mut i = 0usize;
+    while i + 3 < len {
+        let full_start = i;
+        let after_sep = if &bytes[i..i + 3] == b"_-_" {
+            Some(i + 3)
+        } else if let Some(w1_end) = consume_one_ws(text, i) {
+            if w1_end < len && bytes[w1_end] == b'-' {
+                consume_one_ws(text, w1_end + 1)
+            } else {
+                None
+            }
+        } else {
+            None
+        };
+        let Some(after_sep) = after_sep else {
+            i += 1;
+            continue;
+        };
+        let d_start = skip_ws(text, after_sep);
+        let Some((from, m1_end)) = parse_ascii_digits(bytes, d_start, 4) else {
+            i += 1;
+            continue;
+        };
+        let raw_first_len = m1_end - d_start;
+        let mut after_m1 = m1_end;
+        if after_m1 + 2 <= len
+            && (bytes[after_m1] == b'v' || bytes[after_m1] == b'V')
+            && bytes[after_m1 + 1].is_ascii_digit()
+        {
+            after_m1 += 2;
+        }
+        let mut full_end = after_m1;
+        let mut opt_to: Option<u32> = None;
+        if after_m1 < len {
+            let range_start = if bytes[after_m1] == b'-' {
+                Some(after_m1 + 1)
+            } else {
+                let mut r = after_m1;
+                if let Some(after_ws) = consume_one_ws(text, r) {
+                    r = after_ws;
+                }
+                if r < len && bytes[r] == b'~' {
+                    r += 1;
+                    if let Some(after_ws) = consume_one_ws(text, r) {
+                        r = after_ws;
+                    }
+                    Some(r)
+                } else {
+                    None
+                }
+            };
+            if let Some(rs) = range_start {
+                if let Some((to_raw, mut m2_end)) = parse_ascii_digits(bytes, rs, 4) {
+                    if m2_end + 2 <= len
+                        && (bytes[m2_end] == b'v' || bytes[m2_end] == b'V')
+                        && bytes[m2_end + 1].is_ascii_digit()
+                    {
+                        m2_end += 2;
+                    }
+                    opt_to = Some(to_raw);
+                    full_end = m2_end;
+                }
+            }
+        }
+        let tail = &text[full_end..];
+        let valid_tail = tail.is_empty()
+            || tail.starts_with(|ch: char| ch.is_whitespace() || matches!(ch, '[' | '(' | '_' | '-'))
+            || (tail.starts_with('.')
+                && (2..=4).contains(&(tail.len() - 1))
+                && tail[1..].bytes().all(|b| b.is_ascii_alphanumeric()));
+        if valid_tail && !is_year(from) && !is_res_or_codec(from) {
+            let to = opt_to.filter(|&t| t > from && !is_year(t) && !is_res_or_codec(t)).unwrap_or(from);
+            let entry = (from, to, raw_first_len, full_start, full_end);
+            if count == 0 {
+                first = entry;
+            }
+            last = entry;
+            count += 1;
+        }
+        i = full_end;
+    }
+
+    let mut dash_season = None;
+    let found = if count == 2 {
+        let (f0, t0, len0, _, end0) = first;
+        let (f1, t1, _, start1, _) = last;
+        if f0 == t0 && f1 == t1 && start1 == end0 && f1 > f0 && len0 >= 2 {
+            // Spaced-dash batch range like "Show - 01 - 12 (1080p)" or "Show - 13 - 24".
+            Some((f0, f1))
+        } else {
+            if f0 == t0 && (1..=20).contains(&f0) {
+                dash_season = Some(f0);
+            }
+            Some((f1, t1))
+        }
+    } else if count > 2 {
+        let (f0, t0, _, _, _) = first;
+        let (fl, tl, _, _, _) = last;
+        if f0 == t0 && (1..=20).contains(&f0) {
+            dash_season = Some(f0);
+        }
+        Some((fl, tl))
+    } else if count == 1 {
+        Some((first.0, first.1))
+    } else {
+        None
+    };
+    (found, dash_season)
 }
 
 /// What one line of text says about its episode, if anything.
@@ -493,58 +776,14 @@ fn read_number(text: &str) -> Option<FileEpisode> {
     let mut found: Option<(u32, u32)> = None;
 
     if has_dash {
-        // (from, to, raw_first_len, match_start, match_end)
-        let mut valid_dashes: Vec<(u32, u32, usize, usize, usize)> = Vec::new();
-        for c in DASH.captures_iter(text) {
-            let Some(full) = c.get(0) else { continue };
-            let full_start = full.start();
-            let full_end = full.end();
-            let tail = &text[full_end..];
-            let valid_tail = tail.is_empty()
-                || tail.starts_with(|ch: char| ch.is_whitespace() || matches!(ch, '[' | '(' | '_' | '-'))
-                || (tail.starts_with('.')
-                    && (2..=4).contains(&(tail.len() - 1))
-                    && tail[1..].bytes().all(|b| b.is_ascii_alphanumeric()));
-            if !valid_tail {
-                continue;
-            }
-            let Some(m1) = c.get(1) else { continue };
-            let Some(from) = cap_u32(Some(m1)).filter(|&v| !is_year(v) && !is_res_or_codec(v)) else {
-                continue;
-            };
-            let to = cap_u32(c.get(2)).filter(|&t| t > from && !is_year(t) && !is_res_or_codec(t)).unwrap_or(from);
-            valid_dashes.push((from, to, m1.as_str().len(), full_start, full_end));
-        }
-        if valid_dashes.len() == 2 {
-            let (f0, t0, len0, _, end0) = valid_dashes[0];
-            let (f1, t1, _, start1, _) = valid_dashes[1];
-            if f0 == t0 && f1 == t1 && start1 == end0 && f1 > f0 && len0 >= 2 {
-                // Spaced-dash batch range like "Show - 01 - 12 (1080p)" or "Show - 13 - 24".
-                found = Some((f0, f1));
-            } else {
-                if f0 == t0 && (1..=20).contains(&f0) {
-                    dash_season = Some(f0);
-                }
-                found = Some((f1, t1));
-            }
-        } else if valid_dashes.len() > 2 {
-            let (f0, t0, _, _, _) = valid_dashes[0];
-            let &(fl, tl, _, _, _) = valid_dashes.last().unwrap();
-            if f0 == t0 && (1..=20).contains(&f0) {
-                dash_season = Some(f0);
-            }
-            found = Some((fl, tl));
-        } else if let Some(&(f0, t0, _, _, _)) = valid_dashes.first() {
-            found = Some((f0, t0));
-        }
+        let (f, s) = scan_dash_episodes(text);
+        found = f;
+        dash_season = s;
     }
 
     if found.is_none() && bytes.iter().any(|&b| b == b'e' || b == b'E') {
-        for c in EP_ONLY.captures_iter(text) {
-            if let Some(e) = cap_u32(c.get(1)).filter(|&v| !is_year(v)) {
-                found = Some((e, e));
-                break;
-            }
+        if let Some(e) = scan_ep_only(text) {
+            found = Some((e, e));
         }
     }
 
@@ -575,9 +814,9 @@ fn file_name(stream: &Stream) -> Option<&str> {
 }
 
 fn looks_like_video_file(line: &str) -> bool {
-    let t = line.trim();
-    const EXTS: &[&str] = &[".mkv", ".mp4", ".avi", ".webm", ".m2ts", ".mov", ".ts", ".flv"];
-    EXTS.iter().any(|ext| t.len() > ext.len() && t[t.len() - ext.len()..].eq_ignore_ascii_case(ext))
+    let bytes = line.trim().as_bytes();
+    const EXTS: &[&[u8]] = &[b".mkv", b".mp4", b".avi", b".webm", b".m2ts", b".mov", b".ts", b".flv"];
+    EXTS.iter().any(|ext| bytes.len() > ext.len() && bytes[bytes.len() - ext.len()..].eq_ignore_ascii_case(ext))
 }
 
 fn parse_filename_path(path: &str) -> Option<FileEpisode> {
@@ -598,17 +837,18 @@ fn parse_filename_path(path: &str) -> Option<FileEpisode> {
     read_season(parent).or_else(|| read_number(parent))
 }
 
-/// The episode a stream's file names: `behaviorHints.filename` first, else the
-/// rows the add-on wrote. A season and episode anywhere in them counts; a bare
-/// number only in the file's name, the first non-empty line, or a filename-like line.
-pub fn file_episode(stream: &Stream) -> Option<FileEpisode> {
-    if let Some(found) = file_name(stream).and_then(parse_filename_path) {
-        return Some(found);
+/// Internal variant returning `(episode, title_text_checked_for_part)` so `file_episode_for` skips
+/// duplicate `has_part_marker` scans when `title_text` was already checked.
+fn file_episode_inner(stream: &Stream) -> Option<(FileEpisode, bool)> {
+    let fname = file_name(stream);
+    if let Some(found) = fname.and_then(parse_filename_path) {
+        return Some((found, true));
     }
+    let part_checked = fname.is_none();
     let mut first_line: Option<&str> = None;
     let mut first_season_range: Option<FileEpisode> = None;
-    let mut pack_season: Option<u32> = None;
-    let mut pack_has_part = false;
+    let mut pack_season: Option<Option<u32>> = None;
+    let mut pack_has_part: Option<bool> = None;
     let mut file_line_ep: Option<FileEpisode> = None;
 
     for line in [stream.title.as_deref(), stream.description.as_deref()]
@@ -621,17 +861,24 @@ pub fn file_episode(stream: &Stream) -> Option<FileEpisode> {
         let is_first = first_line.is_none();
         if is_first {
             first_line = Some(line);
-            pack_season = extract_season_mark(line);
-            pack_has_part = has_part_marker(line);
         }
         if let Some(mut found) = read_season(line) {
             if found.from == found.to {
-                if !found.has_part && pack_has_part {
-                    found.has_part = true;
+                if !is_first && !found.has_part {
+                    let first_has_part = *pack_has_part.get_or_insert_with(|| first_line.is_some_and(has_part_marker));
+                    if first_has_part {
+                        found.has_part = true;
+                    }
                 }
-                return Some(found);
+                return Some((found, part_checked));
             }
             if first_season_range.is_none() {
+                if !is_first && !found.has_part {
+                    let first_has_part = *pack_has_part.get_or_insert_with(|| first_line.is_some_and(has_part_marker));
+                    if first_has_part {
+                        found.has_part = true;
+                    }
+                }
                 first_season_range = Some(found);
             }
             continue;
@@ -639,57 +886,97 @@ pub fn file_episode(stream: &Stream) -> Option<FileEpisode> {
         if !is_first && file_line_ep.is_none() && looks_like_video_file(line) {
             if let Some(mut found) = read_number(line) {
                 if found.season.is_none() {
-                    found.season = pack_season.or_else(|| first_season_range.and_then(|r| r.season));
+                    let first_season = *pack_season.get_or_insert_with(|| first_line.and_then(extract_season_mark));
+                    found.season = first_season.or_else(|| first_season_range.and_then(|r| r.season));
                 }
-                if !found.has_part && pack_has_part {
-                    found.has_part = true;
+                if !found.has_part {
+                    let first_has_part = *pack_has_part.get_or_insert_with(|| first_line.is_some_and(has_part_marker));
+                    if first_has_part {
+                        found.has_part = true;
+                    }
                 }
                 file_line_ep = Some(found);
             }
         }
     }
     if let Some(ep) = file_line_ep {
-        return Some(ep);
+        return Some((ep, part_checked));
     }
     if let Some(range) = first_season_range {
-        return Some(range);
+        return Some((range, part_checked));
     }
-    first_line.and_then(read_number)
+    first_line.and_then(read_number).map(|ep| (ep, part_checked))
+}
+
+/// The episode a stream's file names: `behaviorHints.filename` first, else the
+/// rows the add-on wrote. A season and episode anywhere in them counts; a bare
+/// number only in the file's name, the first non-empty line, or a filename-like line.
+pub fn file_episode(stream: &Stream) -> Option<FileEpisode> {
+    file_episode_inner(stream).map(|(ep, _)| ep)
 }
 
 fn first_non_empty_line(s: Option<&str>) -> Option<&str> {
     s?.lines().map(str::trim).find(|l| !l.is_empty())
 }
 
-fn text_matches_names(text: &str, names: &[Vec<String>]) -> bool {
-    if text.is_empty() {
+fn text_matches_names_with_buf(text: &str, names: &[Vec<String>], spans: &mut Vec<(usize, usize)>) -> bool {
+    if text.is_empty() || names.is_empty() {
         return false;
     }
     if text.is_ascii() {
-        let have: Vec<&str> = text.split(|c: char| !c.is_ascii_alphanumeric()).filter(|w| !w.is_empty()).collect();
+        spans.clear();
+        let bytes = text.as_bytes();
+        let len = bytes.len();
+        let mut i = 0;
+        while i < len {
+            if !bytes[i].is_ascii_alphanumeric() {
+                i += 1;
+                continue;
+            }
+            let start = i;
+            while i < len && bytes[i].is_ascii_alphanumeric() {
+                i += 1;
+            }
+            spans.push((start, i));
+        }
         names.iter().any(|name| {
-            have.windows(name.len()).any(|w| w.iter().zip(name.iter()).all(|(a, b)| a.eq_ignore_ascii_case(b)))
+            !name.is_empty()
+                && spans.windows(name.len()).any(|w| {
+                    w.iter()
+                        .zip(name.iter())
+                        .all(|(&(s, e), b)| e - s == b.len() && bytes[s..e].eq_ignore_ascii_case(b.as_bytes()))
+                })
         })
     } else {
         let have = words(text);
-        names.iter().any(|name| have.windows(name.len()).any(|w| w == name.as_slice()))
+        names.iter().any(|name| !name.is_empty() && have.windows(name.len()).any(|w| w == name.as_slice()))
     }
 }
 
-/// [`file_episode`], with the season's own titles (`want.names`) looked for in the file name or release line.
-pub fn file_episode_for(stream: &Stream, want: &WantedEpisode) -> Option<FileEpisode> {
-    let mut found = file_episode(stream)?;
+/// [`file_episode_for`] reusing `name_spans` across calls to avoid per-stream allocations.
+pub(crate) fn file_episode_for_with_buf(
+    stream: &Stream,
+    want: &WantedEpisode,
+    name_spans: &mut Vec<(usize, usize)>,
+) -> Option<FileEpisode> {
+    let (mut found, part_checked) = file_episode_inner(stream)?;
     let title_text = file_name(stream)
         .or_else(|| first_non_empty_line(stream.title.as_deref()))
         .or_else(|| first_non_empty_line(stream.description.as_deref()))
         .unwrap_or_default();
     if !want.names.is_empty() && (found.season.is_none() || want.entry.is_some_and(|e| want.episode != Some(e))) {
-        found.titled = text_matches_names(title_text, &want.names);
+        found.titled = text_matches_names_with_buf(title_text, &want.names, name_spans);
     }
-    if !found.has_part && has_part_marker(title_text) {
+    if !found.has_part && !part_checked && has_part_marker(title_text) {
         found.has_part = true;
     }
     Some(found)
+}
+
+/// [`file_episode`], with the season's own titles (`want.names`) looked for in the file name or release line.
+pub fn file_episode_for(stream: &Stream, want: &WantedEpisode) -> Option<FileEpisode> {
+    let mut name_spans = Vec::new();
+    file_episode_for_with_buf(stream, want, &mut name_spans)
 }
 
 /// Detects a season-only pack (no episode number) whose explicit season disagrees with `want`.
@@ -700,9 +987,7 @@ pub fn wrong_season_pack(stream: &Stream, want: &WantedEpisode) -> Option<String
         .or_else(|| first_non_empty_line(stream.title.as_deref()))
         .or_else(|| first_non_empty_line(stream.description.as_deref()))?;
     // Multi-season pack (e.g., "S01-S04", "Seasons 1-4"): check whether any wanted season falls in range.
-    if let Some(c) = SEASON_RANGE.captures(text) {
-        let s1 = cap_u32(c.get(1).or(c.get(3)))?;
-        let s2 = cap_u32(c.get(2).or(c.get(4)))?;
+    if let Some((s1, s2)) = scan_season_range(text) {
         let (lo, hi) = if s1 <= s2 { (s1, s2) } else { (s2, s1) };
         let fits_any = want.season.is_some_and(|ws| (lo..=hi).contains(&ws))
             || want.seasons.iter().any(|&ws| (lo..=hi).contains(&ws))
@@ -1046,6 +1331,33 @@ mod tests {
         assert_eq!(
             wrong_season_pack(&named("Silver.Harbor.S02-S04.Complete.1080p"), &s1e5).as_deref(),
             Some("Seasons 2–4")
+        );
+    }
+
+    #[test]
+    fn utf8_emoji_lines_and_empty_wanted_names_never_panic() {
+        // C1 regression: multi-byte emoji/CJK/Cyrillic lines checked by `looks_like_video_file` must not panic.
+        for title in [
+            "Silver.Harbor.S01.1080p\n💾 60 GB 🇮🇹 / 🇬🇧",
+            "Silver.Harbor.S01.1080p\n👤 85 💾 1.4 GB 🇬🇧",
+            "Silver Harbor - 05\n💾 1.4 GB 🔥",
+            "Silver.Harbor.S01\n日本語テスト⚙️",
+            "Silver.Harbor.S01\nКириллица тест",
+        ] {
+            let _ = file_episode(&named(title));
+        }
+
+        // C12 regression: an empty entry inside `WantedEpisode.names` must not panic `windows(0)`.
+        let mut w = want(&["tt0000001:2:5", "kitsu:12:5"], &[17]);
+        w.names.push(Vec::new());
+        w.names.push(vec!["northern".into(), "arc".into()]);
+        assert_eq!(
+            file_episode_for(&named("[GrpA] Silver Harbor Northern Arc - 05 (1080p)"), &w).map(|f| f.titled),
+            Some(true)
+        );
+        assert_eq!(
+            file_episode_for(&named("[GrpA] Silver Harbor 日本語 - 05 (1080p)"), &w).map(|f| f.titled),
+            Some(false)
         );
     }
 }
