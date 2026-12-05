@@ -214,12 +214,12 @@ test("autoplay order, deviceCaps, factor table, ties, explainDifference and sour
   const kind = { addon: "Open Films", group: "MADEUP" };
   recordTry(kind, 1); recordStart(kind, 2500, 2); recordPlayedThrough(kind, 3); recordTry(kind, 4); recordFail(kind, 5);
   const want = { tries: 2, starts: 1, fails: 1, through: 1, startMs: 2500, lastFail: 5 };
-  expect(sourceRecord("addon", "open films")).toEqual(want);
-  expect(sourceRecord("group", "MADEUP")).toEqual(want);
+  expect(sourceRecord("addon", "open films", 5)).toEqual(want);
+  expect(sourceRecord("group", "MADEUP", 5)).toEqual(want);
   recordTry({}, 6); recordThroughput(20); recordThroughput(10);
   expect(connectionMbps()).toBe(17);
   resetSourceHistory(localStorage);
-  expect(sourceRecord("addon", "Open Films")).toEqual(want);
+  expect(sourceRecord("addon", "Open Films", 5)).toEqual(want);
   expect(connectionMbps()).toBe(17);
   expect(localStorage.getItem("polar.sourceHistory")).not.toContain("http");
 
@@ -227,14 +227,14 @@ test("autoplay order, deviceCaps, factor table, ties, explainDifference and sour
   resetSourceHistory(localStorage);
   const t0 = 1_700_000_000_000, outage = { addon: "TuesdayOutage" };
   for (let i = 0; i < 4; i++) { recordTry(outage, t0 + i * 60_000); recordFail(outage, t0 + i * 60_000 + 1000, { offline: false }); }
-  const during = sourceRecord("addon", "TuesdayOutage")!;
+  const during = sourceRecord("addon", "TuesdayOutage", t0 + 4 * 60_000)!;
   expect(during.recentFails).toBe(4);
   recordFail(outage, t0 + 5 * 60_000, { offline: true });
   recordFail(outage, t0 + 6 * 60_000, { offline: false, kind: "content" });
-  expect(sourceRecord("addon", "TuesdayOutage")!.fails).toBe(during.fails);
+  expect(sourceRecord("addon", "TuesdayOutage", t0 + 4 * 60_000)!.fails).toBe(during.fails);
   const later = t0 + 21 * 86_400_000;
   recordTry(outage, later); recordStart(outage, 1500, later + 1000); recordPlayedThrough(outage, later + 2000);
-  const healed = sourceRecord("addon", "TuesdayOutage")!;
+  const healed = sourceRecord("addon", "TuesdayOutage", later + 2000)!;
   expect(healed.fails).toBeLessThan(0.6);
   expect(healed.recentFails).toBeUndefined();
 });

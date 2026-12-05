@@ -67,17 +67,20 @@ export const cachedLookup = (qc: QueryClient) => ({
   meta: (type: ContentType, id: string) => qc.fetchQuery(metaQuery(type, id)),
 });
 
+export function applyAnimeStreamsTransform(d: StreamsResult, anime: boolean, animeNo4k: boolean): StreamsResult {
+  if (!anime) return d;
+  const kept = animeNo4k ? d.streams.filter((r) => (r.quality.resolution ?? 0) < 2160) : d.streams;
+  return {
+    ...d,
+    hidden: (d.hidden ?? 0) + d.streams.length - kept.length,
+    streams: kept.map((r) => (r.quality.languages?.length ? r : { ...r, quality: { ...r.quality, languages: ["ja"] } })),
+  };
+}
+
 function useStreamsSelect(videoId: string | undefined) {
   const anime = useIsAnime(videoId);
   const animeNo4k = usePref("animeNo4k");
-  const no4k = anime && animeNo4k;
-  const select = useCallback((d: StreamsResult): StreamsResult => {
-    const kept = no4k ? d.streams.filter((r) => (r.quality.resolution ?? 0) < 2160) : d.streams;
-    return {
-      ...d, hidden: (d.hidden ?? 0) + d.streams.length - kept.length,
-      streams: kept.map((r) => (r.quality.languages?.length ? r : { ...r, quality: { ...r.quality, languages: ["ja"] } })),
-    };
-  }, [no4k]);
+  const select = useCallback((d: StreamsResult): StreamsResult => applyAnimeStreamsTransform(d, true, animeNo4k), [animeNo4k]);
   return anime ? select : undefined;
 }
 
@@ -89,7 +92,7 @@ export const streamsQuery = (type: ContentType, videoId: string) => ({
     try { return await api.streams(type, videoId, (so) => void (!done && queryClient.setQueryData(partial, so))); }
     finally { done = true; queryClient.removeQueries({ queryKey: partial }); }
   },
-  staleTime: ({ state }: { state: { data?: StreamsResult } }) => (state.data && state.data.streams.length + (state.data.hidden ?? 0) > 0 ? 10 * 60_000 : 0),
+  staleTime: ({ state }: { state: { data?: StreamsResult } }) => (state.data && state.data.streams.length + (state.data.hidden ?? 0) > 0 ? 20 * 60_000 : 0),
 });
 
 export const useStreams = (type: ContentType, videoId: string | undefined) =>

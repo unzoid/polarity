@@ -19,6 +19,9 @@ export interface MpvTrack {
 export interface StepDetail { text: string; tone?: StepTone; stage?: StartStage; key?: string; }
 
 const SEEK_STALE_MS = 1000, SEEK_LANDED_S = 1, STEP_TIMEOUT_MS = 1500, STEP_POLL_MS = 25;
+const REMOTE_HTTP_RE = /^https?:\/\//i;
+const LOOPBACK_RE = /^https?:\/\/(?:127\.0\.0\.1|localhost|\[::1\])(?::\d+)?(?:\/|$)/i;
+const needsProbe = (url: string) => REMOTE_HTTP_RE.test(url) && !LOOPBACK_RE.test(url);
 let made = 0;
 const newOwner = () => Date.now() * 1000 + (made++ % 1000);
 const FRAME_COUNTS: Record<string, string> = {
@@ -29,8 +32,10 @@ const FRAME_COUNTS: Record<string, string> = {
 
 export class MpvMedia extends MediaAdapter {
   private isPaused = true; private buffering = false; private isEnded = false; private cacheEnd = 0;
-  private loaded = false; private staleAudio = false; private running = false; private stepping = false;
+  private loaded = false; private fileLoaded = false; private playbackStarted = false;
+  private staleAudio = false; private running = false; private ipcReady = false; private stepping = false;
   private held = false; private reportedTracks = false; private turn = 0; private seekAt = 0;
+  private seenLoad = 0;
   private early = new Map<string, unknown>();
   private seekTarget: number | null = null;
   private frameCounts: Record<string, number> = {};
@@ -46,15 +51,22 @@ export class MpvMedia extends MediaAdapter {
 
   attach(): Promise<() => void> {
     const p = Promise.all([
-      on<{ name: string; data: unknown; held?: boolean }>("mpv://property", (e) => this.onProperty(e.name, e.data, e.held)),
-      on<{ event: string; reason?: string; file_error?: string }>("mpv://event", (e) => this.onEvent(e)),
+      on<{ name: string; data: unknown; held?: boolean; owner?: number; load?: number }>("mpv://property", (e) => this.onProperty(e)),
+      on<{ event: string; reason?: string; file_error?: string; owner?: number; load?: number }>("mpv://event", (e) => this.onEvent(e)),
       ...(WATCH_LOG ? [on<{ text: string }>("mpv://watch", (e) => this.note(e.text))] : []),
     ]);
     this.listening = p.then(() => undefined);
     return p.then((fns) => () => fns.forEach((u) => u()));
   }
 
-  stop() { this.turn++; void call("mpv_stop", { owner: this.owner }).catch(() => {}); }
+  stop() {
+    this.turn++;
+    this.running = false;
+    this.ipcReady = false;
+    this.fileLoaded = false;
+    this.playbackStarted = false;
+    void call("mpv_stop", { owner: this.owner }).catch(() => {});
+  }
 
   private enqueue<T>(fn: () => Promise<T>) {
     const next = this.queue.then(fn, fn);
@@ -62,8 +74,9 @@ export class MpvMedia extends MediaAdapter {
     return next;
   }
 
-  load(url: string, start?: number, headers: Record<string, string> | null = null, link = false) {
-    this.loaded = this.isEnded = this.held = this.reportedTracks = false;
+  load(url: string, start?: number, headers: Record<string, string> | null = null, link = false, startPaused = false) {
+    this.loaded = this.fileLoaded = this.playbackStarted = this.isEnded = this.held = this.reportedTracks = false;
+    this.ipcReady = false;
     this.seekTarget = this.error = null;
     this.frameCounts = {};
     this.time = start ?? 0; this.stamp = performance.now(); this.dur = NaN;
@@ -71,29 +84,48 @@ export class MpvMedia extends MediaAdapter {
     const probeId = nextProbeId(), turn = ++this.turn;
     this.enqueue(async () => {
       await this.listening;
-      const unlisten = await listenProbe(probeId, (e) => this.step(...probeStep(e)));
-      try { await call("mpv_load", { url, start, probeId, headers, link, owner: this.owner, userConfig: getPrefs().mpvUserConfig }); }
-      finally { unlisten(); }
       if (turn !== this.turn) return;
+      const pausedEarly = startPaused || this.early.get("pause") === true;
+      const initialProps: Record<string, unknown> = {};
+      for (const [name, value] of this.early) {
+        if (name !== "pause") initialProps[name] = value;
+      }
+      this.early.clear();
       this.running = true;
-      const pausedEarly = this.early.get("pause") === true;
+      this.isPaused = pausedEarly;
+      this.stamp = performance.now();
+      const unlisten = needsProbe(url) ? await listenProbe(probeId, (e) => this.step(...probeStep(e))) : null;
+      try {
+        await call("mpv_load", {
+          url, start, probeId, headers, link, owner: this.owner, userConfig: getPrefs().mpvUserConfig,
+          ...(Object.keys(initialProps).length ? { initialProps } : {}),
+          ...(pausedEarly ? { startPaused: true } : {}),
+        });
+      } finally {
+        unlisten?.();
+      }
+      if (turn !== this.turn || !this.running) return;
+      this.ipcReady = true;
+      const pausedNow = this.early.has("pause") ? this.early.get("pause") === true : pausedEarly;
       for (const [name, value] of this.early) void this.set(name, value);
       this.early.clear();
       this.step("Handed to mpv, opening the file", "info", "player");
-      this.isPaused = pausedEarly; this.stamp = performance.now();
-      this.emit(pausedEarly ? "pause" : "play");
+      this.isPaused = pausedNow; this.stamp = performance.now();
+      this.emit(pausedNow ? "pause" : "play");
     }).catch((e) => {
       if (turn !== this.turn) return;
+      this.running = false;
+      this.ipcReady = false;
       const message = errorMessage(e), code = errorCode(e);
       this.step(message, "fail", code === "source" ? "server" : "player");
       this.fail(message, code === "player" && /couldn't load libmpv|libmpv lacks|this build has no libmpv|mpv_create failed|mpv_initialize/i.test(message));
     });
   }
 
-  command(...args: unknown[]) { return call("mpv_command", { args }); }
+  command(...args: unknown[]) { return call("mpv_command", { args, owner: this.owner }); }
   set(name: string, value: unknown) {
-    if (!this.running) { this.early.set(name, value); return Promise.resolve(); }
-    return call("mpv_set", { name, value }).catch(warnFailed(`mpv_set ${name}`));
+    if (!this.ipcReady) { this.early.set(name, value); return Promise.resolve(); }
+    return call("mpv_set", { name, value, owner: this.owner }).catch(warnFailed(`mpv_set ${name}`));
   }
 
   async frameStep(direction: 1 | -1) {
@@ -149,7 +181,23 @@ export class MpvMedia extends MediaAdapter {
   private step(text: string, tone?: StepTone, stage?: StartStage, key?: string) { this.dispatchEvent(new CustomEvent<StepDetail>("step", { detail: { text, tone, stage, key } })); }
   private fail(message: string, playerExited = false) { this.error = { code: 4, message, playerExited }; this.emit("error"); }
 
-  private onProperty(name: string, data: unknown, held = false) {
+  private canEmitPlaying() {
+    return this.running && this.fileLoaded && this.playbackStarted && !this.isPaused && !this.buffering;
+  }
+
+  private acceptMessage(owner?: number, load?: number): boolean {
+    if (!this.running) return false;
+    if (owner !== undefined && owner !== this.owner) return false;
+    if (load !== undefined) {
+      if (load < this.seenLoad) return false;
+      this.seenLoad = load;
+    }
+    return true;
+  }
+
+  private onProperty(e: { name: string; data: unknown; held?: boolean; owner?: number; load?: number }) {
+    if (!this.acceptMessage(e.owner, e.load)) return;
+    const { name, data, held = false } = e;
     switch (name) {
       case "time-pos":
         if (typeof data !== "number") break;
@@ -157,7 +205,12 @@ export class MpvMedia extends MediaAdapter {
           if (Math.abs(data - this.seekTarget) > SEEK_LANDED_S && performance.now() - this.seekAt < SEEK_STALE_MS) break;
           this.seekTarget = null;
         }
-        this.time = data; this.stamp = performance.now(); this.emit("timeupdate"); break;
+        this.time = data; this.stamp = performance.now();
+        if (this.fileLoaded && !this.playbackStarted && data > 0) {
+          this.playbackStarted = true;
+          if (this.canEmitPlaying()) this.emit("playing");
+        }
+        this.emit("timeupdate"); break;
       case "duration":
         if (typeof data === "number" && data > 0) {
           this.dur = data;
@@ -175,10 +228,17 @@ export class MpvMedia extends MediaAdapter {
         if (this.stepping && data !== true) break;
         this.time = this.currentTime; this.stamp = performance.now(); this.isPaused = data === true;
         this.emit(this.isPaused ? "pause" : "play");
-        if (!this.isPaused && !this.buffering) this.emit("playing");
+        if (this.canEmitPlaying()) this.emit("playing");
         break;
-      case "paused-for-cache": this.buffering = data === true; this.stamp = performance.now(); this.emit(this.buffering ? "waiting" : "playing"); break;
-      case "seeking": if (data === true) this.emit("waiting"); else if (!this.buffering) this.emit("playing"); break;
+      case "paused-for-cache":
+        this.buffering = data === true; this.stamp = performance.now();
+        if (this.buffering) this.emit("waiting");
+        else if (this.canEmitPlaying()) this.emit("playing");
+        break;
+      case "seeking":
+        if (data === true) this.emit("waiting");
+        else if (this.canEmitPlaying()) this.emit("playing");
+        break;
       case "eof-reached": if (data === true && this.loaded) { this.isEnded = true; this.emit("ended"); } else if (data === false) this.isEnded = false; break;
       case "demuxer-cache-time": if (typeof data === "number") this.cacheEnd = data; break;
       case "cache-buffering-state": if (typeof data === "number" && (data < 100 || this.buffering)) this.step(`Buffering ${Math.round(data)}%`, "info", "player", "buffer"); break;
@@ -201,9 +261,28 @@ export class MpvMedia extends MediaAdapter {
     }
   }
 
-  private onEvent(e: { event: string; reason?: string; file_error?: string }) {
+  private onEvent(e: { event: string; reason?: string; file_error?: string; owner?: number; load?: number }) {
+    if (!this.acceptMessage(e.owner, e.load)) return;
     if (WATCH_LOG) this.note(`mpv: ${e.event}${e.reason ? ` (${e.reason})` : ""}`);
-    if (e.event === "file-loaded") this.step("mpv opened the file", "ok", "player");
+    if (e.event === "file-loaded") {
+      this.fileLoaded = true;
+      this.step("mpv opened the file", "ok", "player");
+      if (!this.loaded) {
+        this.loaded = true;
+        this.emit("loadedmetadata");
+        this.emit("canplay");
+      }
+    }
+    if (e.event === "playback-restart") {
+      this.fileLoaded = true;
+      this.playbackStarted = true;
+      if (!this.loaded) {
+        this.loaded = true;
+        this.emit("loadedmetadata");
+      }
+      this.emit("canplay");
+      if (this.canEmitPlaying()) this.emit("playing");
+    }
     if (e.event === "end-file" && e.reason === "error") {
       this.step(`mpv couldn't play it: ${e.file_error ?? "unknown error"}`, "fail", "player");
       this.fail(e.file_error ?? "mpv couldn't open this file");

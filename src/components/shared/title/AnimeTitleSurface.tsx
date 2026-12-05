@@ -1,5 +1,5 @@
 import "../../../styles/anime.css";
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { AnimeCharacters } from "../../anime/AnimeCharacters";
 import { AnimeDetails } from "../../anime/AnimeDetails";
 import { AnimeSeriesPick } from "../../anime/AnimeSeriesPick";
@@ -16,9 +16,9 @@ import {
 } from "../../../lib/anime";
 import { LIMIT_NOTICE } from "../../../lib/catalog";
 import { formatRemaining, isOpenable } from "../../../lib/format";
-import { LONG_ANIME_EPISODE_THRESHOLD } from "../../../lib/library";
-import { useRatings } from "../../../lib/net";
-import type { PlayRequest } from "../../../lib/playback";
+import { LONG_ANIME_EPISODE_THRESHOLD, watchedFraction } from "../../../lib/library";
+import { prefetchStreams, useRatings } from "../../../lib/net";
+import { isResumable, type PlayRequest } from "../../../lib/playback";
 import { setPrefs, usePrefs } from "../../../lib/settings";
 import type { Meta } from "../../../lib/types";
 import { sizedArt } from "../../../lib/ui";
@@ -60,6 +60,10 @@ export function AnimeTitleSurface({ mode, id, preview, episode, top = true, fall
   const pb = f.franchiseParts?.following && firstPb.next.finished ? afterPb : firstPb;
   const activePb = useAnimePlayback(f.loaded ?? f.shown ?? dummyCard);
   const { data: extRatings } = useRatings(pb.isMovie ? "movie" : "series", pb.metaId ?? "");
+  const heroTarget = pb.isMovie ? pb.metaId : pb.next.ep?.video?.id;
+  useEffect(() => {
+    if (heroTarget) void prefetchStreams(pb.isMovie ? "movie" : "series", heroTarget);
+  }, [pb.isMovie, heroTarget]);
 
   const summary = useMemo(() => (f.franchiseParts ? franchiseSummary(f.franchiseParts.parts) : undefined), [f.franchiseParts]);
   const formatScore = useAnimeScore();
@@ -189,7 +193,7 @@ function AnimeEpisodesPanel({
   );
   const seasonLabel = seasonChoices.find((s) => s.id === activeSeasonId)?.label ?? anime.title.english ?? anime.title.romaji ?? "Episodes";
   const isMoviePart = anime.format === "MOVIE";
-  const movieReq: PlayRequest | undefined = isMoviePart && pb.metaId ? { type: "movie", metaId: pb.metaId, videoId: pb.metaId, resumable: !!pb.next.resumeAt, subtitle: seasonLabel } : undefined;
+  const movieReq: PlayRequest | undefined = isMoviePart && pb.metaId ? { type: "movie", metaId: pb.metaId, videoId: pb.metaId, resumable: isResumable(pb.byVideo.get(pb.metaId), watchedFraction()), subtitle: seasonLabel } : undefined;
   const runtime = anime.duration ? `${anime.duration}m` : undefined;
   const watchedTotal = useMemo(() => (desk ? countWatched(core.list, pb.byVideo) : 0), [desk, core.list, pb.byVideo]);
   const upNextEp = core.upNextId ? core.list.find((v) => v.id === core.upNextId) : undefined;
@@ -214,7 +218,7 @@ function AnimeEpisodesPanel({
       }}
       ratings={{
         videos: pb.meta?.videos, title: seasonLabel,
-        onOpen: (v) => { const r = core.request(v) ?? (pb.metaId ? { type: "series" as const, metaId: pb.metaId, videoId: v.id, resumable: pb.byVideo.has(v.id), subtitle: `Episode ${v.episode}${v.title ? ` · ${v.title}` : ""}` } : undefined); if (r) picker.choose(r); },
+        onOpen: (v) => { const r = core.request(v) ?? (pb.metaId ? { type: "series" as const, metaId: pb.metaId, videoId: v.id, resumable: isResumable(pb.byVideo.get(v.id), watchedFraction()), subtitle: `Episode ${v.episode}${v.title ? ` · ${v.title}` : ""}` } : undefined); if (r) picker.choose(r); },
       }}
       deskBarExtra={<>{core.pages > 1 && !searching && <button type="button" className="dk-season dk-season-range" onClick={() => setChoosing("range")}>{core.rangeOptions[core.currentPage]?.label}<PhoneChevron /></button>}{core.hasFiller && <button type="button" className="dk-season dk-season-range" aria-pressed={core.prefs.animeHideRecaps} onClick={toggleRecaps}>{recapLabel}</button>}</>}
       phoneTools={!isMoviePart && (core.pages > 1 || core.hasFiller) && <div className="ps-ep-tools">{core.pages > 1 && <button type="button" className="ps-chip" onClick={() => setChoosing("range")}>{core.rangeOptions[core.currentPage]?.label}<PhoneChevron /></button>}{core.hasFiller && <button type="button" className="ps-chip" aria-pressed={core.prefs.animeHideRecaps} onClick={toggleRecaps}>{recapLabel}</button>}</div>}

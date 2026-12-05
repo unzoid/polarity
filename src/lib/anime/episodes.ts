@@ -9,14 +9,14 @@ export interface AnimeEpisode {
 }
 export interface UpNext { ep?: AnimeEpisode; resumeAt?: number; kind: "resume" | "next" | "start"; finished?: boolean }
 
-export function animeEpisodes({ anime, zip, videos, imdb, titles, now = Date.now(), kitsu = zip?.mappings.kitsu_id }: {
+export function animeEpisodes({ anime, zip, videos, imdb, titles, now = Date.now(), kitsu = zip?.mappings.kitsu_id, metaLoading = false }: {
   anime: AnimeCard | Anime; zip: AniZip | null | undefined; videos: Video[];
-  imdb?: string; titles: "romaji" | "english" | "native"; now?: number; kitsu?: number;
+  imdb?: string; titles: "romaji" | "english" | "native"; now?: number; kitsu?: number; metaLoading?: boolean;
 }): AnimeEpisode[] {
   if (anime.format === "MOVIE") return [];
   const byImdb = episodeMatcher(zip, videos, imdb, now);
   const byEpNum = !imdb && videos.length ? new Map<number, Video>() : undefined;
-  if (byEpNum) for (const v of videos) if (!byEpNum.has(v.episode)) byEpNum.set(v.episode, v);
+  if (byEpNum) for (const v of videos) if (v.season > 0 && !byEpNum.has(v.episode)) byEpNum.set(v.episode, v);
   const videoFor = (e: AniZipEpisode) => (!videos.length ? undefined : imdb ? byImdb(e) : byEpNum?.get(Number(e.episode)));
   const fromZip: AnimeEpisode[] = [];
   for (const e of regularEpisodes(zip)) {
@@ -47,7 +47,7 @@ export function animeEpisodes({ anime, zip, videos, imdb, titles, now = Date.now
   }
   list.sort((a, b) => a.number - b.number);
   if (videos.length) oneVideoEach(list, videos);
-  if (kitsu !== undefined && videos.length)
+  if (kitsu !== undefined && !metaLoading)
     for (const e of list) if (!e.video && !e.upcoming) e.video = { id: `kitsu:${kitsu}:${e.number}`, title: e.title ?? `Episode ${e.number}`, season: 1, episode: e.number, released: e.airDate };
   return list;
 }
@@ -82,7 +82,7 @@ export function sharedAnimeEpisodes(args: Parameters<typeof animeEpisodes>[0]): 
   const { anime, zip, videos, imdb, titles, now = Date.now() } = args;
   let byEntry = shared.get(videos);
   if (!byEntry) shared.set(videos, (byEntry = new Map()));
-  const key = `${anime.id}|${imdb ?? ""}|${titles}|${args.kitsu ?? ""}`;
+  const key = `${anime.id}|${imdb ?? ""}|${titles}|${args.kitsu ?? ""}|${args.metaLoading ? 1 : 0}`;
   const kept = byEntry.get(key);
   if (kept && kept.anime === anime && kept.zip === zip && now - kept.at < 60_000) return kept.episodes;
   const episodes = animeEpisodes({ ...args, now });

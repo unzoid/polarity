@@ -63,6 +63,7 @@ export function SourcePicker({ picker }: { picker: SourcePickerState }) {
     <Sheet open={open} onClose={close} title="Sources" subtitle={request?.subtitle} forgiveMisses>
       {request && (
         <StreamList
+          key={request.videoId}
           type={request.type}
           videoId={request.videoId}
           onPick={(s) => {

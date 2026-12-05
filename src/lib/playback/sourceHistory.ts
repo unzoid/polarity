@@ -27,9 +27,10 @@ function read(storage: Pick<Storage, "getItem"> | undefined): Stored {
     for (const [k, r] of Object.entries(v.records)) {
       if (!isRecord(r)) continue;
       const streak = num(r.failStreak);
+      const used = num(r.used);
       out.records[k] = {
         tries: n(r.tries), starts: n(r.starts), fails: n(r.fails), through: n(r.through),
-        startMs: n(r.startMs), lastFail: num(r.lastFail), used: n(r.used),
+        startMs: n(r.startMs), lastFail: num(r.lastFail), used: used != null ? Math.max(0, used) : -1,
         ...(streak != null && streak > 0 ? { failStreak: streak } : {}),
       };
     }
@@ -47,7 +48,7 @@ function save() {
 }
 
 function decayRecord(r: StoredRecord, now: number) {
-  if (!r.used || now - r.used < DECAY_MIN_GAP_MS) return;
+  if (r.used < 0 || now - r.used < DECAY_MIN_GAP_MS) return;
   const factor = Math.pow(0.5, (now - r.used) / HISTORY_HALF_LIFE_MS);
   for (const field of DECAY_FIELDS) r[field] = Math.round(r[field] * factor * 1000) / 1000;
 }
@@ -56,7 +57,7 @@ function update(kind: SourceKind, now: number, change: (r: StoredRecord) => void
   const keys = [kind.addon && keyOf("addon", kind.addon), kind.group && keyOf("group", kind.group)].filter((k): k is string => !!k);
   if (!keys.length) return;
   for (const k of keys) {
-    const r: StoredRecord = state.records[k] ?? { tries: 0, starts: 0, fails: 0, through: 0, startMs: 0, used: 0 };
+    const r: StoredRecord = state.records[k] ?? { tries: 0, starts: 0, fails: 0, through: 0, startMs: 0, used: -1 };
     decayRecord(r, now);
     change(r);
     r.used = now;
@@ -87,10 +88,12 @@ export function recordFail(kind: SourceKind, now = Date.now(), opts?: FailOption
 
 export const recordPlayedThrough = (kind: SourceKind, now = Date.now()) => update(kind, now, (r) => r.through++);
 
-export function sourceRecord(kind: "addon" | "group", name: string): SourceRecord | undefined {
+export function sourceRecord(kind: "addon" | "group", name: string, now = Date.now()): SourceRecord | undefined {
   const r = state.records[keyOf(kind, name)];
   if (!r) return undefined;
-  const { used: _, failStreak, ...rec } = r;
+  const copy: StoredRecord = { ...r };
+  decayRecord(copy, now);
+  const { used: _, failStreak, ...rec } = copy;
   if (failStreak != null && failStreak >= 2) rec.recentFails = failStreak;
   return rec;
 }

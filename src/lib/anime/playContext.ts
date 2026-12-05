@@ -85,22 +85,38 @@ export function playContextStore(storage: KeyValue | undefined, now: () => numbe
   return {
     remember(titleId: string, ids: { mal?: number; kitsu?: number; anilist?: number; count?: number; names?: string[] }, episodes: LinedEpisode[]) {
       const all = load();
-      const old = all[titleId];
-      const sameEntry = (e: EpisodeIds) => (ids.kitsu !== undefined ? e.kitsu === ids.kitsu : ids.mal !== undefined && e.kitsu === undefined && e.mal === ids.mal);
-      const eps: TitleContext["eps"] = {};
-      for (const [video, e] of Object.entries(old?.eps ?? {})) if (typeof e === "object" && !sameEntry(e)) eps[video] = e;
-      for (const [videoId, n, abs] of fitting(episodes, ids.count)) eps[videoId] = { n, ...defined({ mal: ids.mal, kitsu: ids.kitsu, abs, al: ids.anilist, of: ids.count }) };
-      const next: TitleContext = { ...defined({ mal: ids.mal, kitsu: ids.kitsu }), eps, at: now() };
-      const names = { ...old?.names };
-      if (ids.anilist !== undefined) delete names[ids.anilist];
-      if (ids.anilist !== undefined && ids.names?.length && episodes.some(([, n, abs]) => abs !== undefined && abs > n)) names[ids.anilist] = ids.names.slice(0, MAX_NAMES);
-      const entries = new Set(Object.values(eps).flatMap((e) => (typeof e === "object" && e.al !== undefined ? [String(e.al)] : [])));
-      for (const al of Object.keys(names)) if (!entries.has(al)) delete names[al];
-      if (Object.keys(names).length) next.names = names;
-      if (old?.fillers) next.fillers = old.fillers;
-      if (sameWithinDay(old, next, now())) return;
-      all[titleId] = next;
-      save();
+      const storeOne = (targetId: string, targetEps: LinedEpisode[]) => {
+        const old = all[targetId];
+        const sameEntry = (e: EpisodeIds) => (ids.kitsu !== undefined ? e.kitsu === ids.kitsu : ids.mal !== undefined && e.kitsu === undefined && e.mal === ids.mal);
+        const eps: TitleContext["eps"] = {};
+        for (const [video, e] of Object.entries(old?.eps ?? {})) if (typeof e === "object" && !sameEntry(e)) eps[video] = e;
+        for (const [videoId, n, abs] of fitting(targetEps, ids.count)) eps[videoId] = { n, ...defined({ mal: ids.mal, kitsu: ids.kitsu, abs, al: ids.anilist, of: ids.count }) };
+        const next: TitleContext = { ...defined({ mal: ids.mal, kitsu: ids.kitsu }), eps, at: now() };
+        const names = { ...old?.names };
+        if (ids.anilist !== undefined) delete names[ids.anilist];
+        if (ids.anilist !== undefined && ids.names?.length && targetEps.some(([, n, abs]) => abs !== undefined && abs > n)) names[ids.anilist] = ids.names.slice(0, MAX_NAMES);
+        const entries = new Set(Object.values(eps).flatMap((e) => (typeof e === "object" && e.al !== undefined ? [String(e.al)] : [])));
+        for (const al of Object.keys(names)) if (!entries.has(al)) delete names[al];
+        if (Object.keys(names).length) next.names = names;
+        if (old?.fillers) next.fillers = old.fillers;
+        if (sameWithinDay(old, next, now())) return false;
+        all[targetId] = next;
+        return true;
+      };
+      let dirty = storeOne(titleId, episodes);
+      const foreign = new Map<string, LinedEpisode[]>();
+      for (const ep of episodes) {
+        const vt = titleOfVideo(ep[0]);
+        if (vt !== titleId) {
+          let bucket = foreign.get(vt);
+          if (!bucket) foreign.set(vt, (bucket = []));
+          bucket.push(ep);
+        }
+      }
+      for (const [vt, bucket] of foreign) {
+        if (storeOne(vt, bucket)) dirty = true;
+      }
+      if (dirty) save();
     },
     filler(titleId: string, shown: string[], filler: string[]) {
       const ctx = (load()[titleId] ??= { eps: {}, at: now() });

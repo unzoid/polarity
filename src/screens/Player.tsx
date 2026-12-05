@@ -146,7 +146,7 @@ import { Segmented } from "../components/Segmented";
 import { api } from "../lib/api";
 import { useAccount } from "../lib/account";
 import { airLabel, episodeCode, formatRemaining, formatTime, runtimeSeconds } from "../lib/format";
-import { cachedStreams, keys, loadCoordinator, prefetchStreams, useMeta, useProgress, useStreams, useUpdateSettings } from "../lib/net";
+import { applyAnimeStreamsTransform, cachedStreams, keys, loadCoordinator, prefetchStreams, useMeta, useProgress, useStreams, useUpdateSettings } from "../lib/net";
 import { useNavigation } from "../lib/router";
 import type { ContentType, Meta, Progress, RankedStream, Settings, Stream, SubtitleStyle, Video, VideoFile } from "../lib/types";
 import { playContext, stillFor } from "../lib/anime";
@@ -715,6 +715,7 @@ export function Player({
   // --- mpv lifecycle ----------------------------------------------------------
   useEffect(() => {
     if (engine !== "mpv") return;
+    void api.mpvWarm(getPrefs().mpvUserConfig);
     let alive = true;
     let dispose: (() => void) | undefined;
     void mpv.attach().then((d) => {
@@ -727,6 +728,25 @@ export function Player({
       mpv.stop();
     };
   }, [engine, mpv]);
+
+  // Leaving the player: silence playback right away instead of playing audio through the 260 ms fade-out.
+  useEffect(() => {
+    if (!leaving) return;
+    const v = baseRef.current;
+    if (!v) return;
+    if (v instanceof MpvMedia) v.stop();
+    else v.pause();
+  }, [leaving]);
+
+  // Release any active network socket immediately when the built-in <video> unmounts.
+  useEffect(() => {
+    if (!videoEl) return;
+    return () => {
+      videoEl.pause();
+      videoEl.removeAttribute("src");
+      videoEl.load();
+    };
+  }, [videoEl]);
 
   // mpv draws in the native window *under* the page, so the page must be
   // see-through — but only once mpv has a picture. Until then the player is
@@ -775,8 +795,16 @@ export function Player({
         v.src = src;
         v.play().catch(() => setPaused(true));
       };
+      const release = () => {
+        v.pause();
+        v.removeAttribute("src");
+        v.load();
+      };
       linkError.current = null;
-      if (isLocalFile(url)) return play(url);
+      if (isLocalFile(url)) {
+        play(url);
+        return release;
+      }
       // The same link check mpv_load runs, so this player gets the warmed link and the same steps.
       let cancelled = false;
       const id = nextProbeId();
@@ -795,6 +823,7 @@ export function Player({
         .finally(() => void unlisten.then((f) => f()));
       return () => {
         cancelled = true;
+        release();
       };
     }
     // Volume is applied by its own effect; only a new source reloads.
@@ -851,7 +880,9 @@ export function Player({
         "warn",
         "player",
       );
+      recordFail(source.kind);
       if (sourceNext()) flashNotice("That source was slow to start. Trying the next best one.", 3500);
+      else setError("This source timed out before video started.");
     }, limit);
     return () => window.clearTimeout(t);
     // eslint-disable-next-line react-hooks/exhaustive-deps -- a new attempt is a new source.state
@@ -1009,9 +1040,9 @@ export function Player({
     },
     canplay: () => {
       setBuffering(false);
-      // YouTube's player stopped with the video loaded (held by the party, or its autoplay refused) has its
-      // picture up: the loading screen goes and the party can count it in. Its first frame may never "play" (#383).
-      if (videoRef.current instanceof YouTubeMedia && videoRef.current.paused) {
+      // When playback starts intentionally paused (Watch Party hold, early pause, or autoplay blocked),
+      // its first frame is ready on screen: dismiss the loading overlay and cancel startup failover.
+      if (videoRef.current?.paused) {
         if (!startedRef.current) logStep("Ready, paused", "ok", "player");
         setStarted(true);
       }
@@ -1450,15 +1481,20 @@ export function Player({
     },
   );
 
-  // Warm the next episode's sources well before the credits.
-  const prefetchedNext = useRef(false);
-  const pastThreeQuarters = useMediaTime(media, (t) => t.duration > 0 && t.current / t.duration > 0.75);
+  // Warm the next episode's sources within the final 8 minutes (or past 75% for short episodes) so they stay fresh at EOF.
+  const prefetchedNext = useRef<string | null>(null);
+  const [nextPrefetchTick, setNextPrefetchTick] = useState(0);
+  const readyToPrefetchNext = useMediaTime(media, (t) => t.duration > 0 && t.current / t.duration > 0.75 && t.duration - t.current <= 8 * 60);
   useEffect(() => {
-    if (next && !prefetchedNext.current && pastThreeQuarters) {
-      prefetchedNext.current = true;
-      prefetchStreams(type, next.id);
-    }
-  }, [next, pastThreeQuarters, type]);
+    if (!next || !readyToPrefetchNext || prefetchedNext.current === next.id) return;
+    const id = next.id;
+    prefetchedNext.current = id;
+    let alive = true;
+    void prefetchStreams(type, id)
+      .then(() => { if (alive) setNextPrefetchTick((n) => n + 1); })
+      .catch(() => { if (prefetchedNext.current === id) prefetchedNext.current = null; });
+    return () => { alive = false; };
+  }, [next, readyToPrefetchNext, type]);
 
   // With IntroDB / chapter credit timings, "Up next" arrives as soon as credits
   // roll (Netflix-style) and counts down immediately unless there's a post-credits
@@ -1511,16 +1547,22 @@ export function Player({
   // servers have the file open by the time it starts (its sources were fetched at three quarters).
   const nextId = next?.id;
   useEffect(() => {
-    if (!nextId || local || link || nearEnd !== "yes") return;
-    const streams = cachedStreams(type, nextId);
-    if (!streams?.length) return;
-    return warmLinks(autoPickOrder(streams, settings, metaId, source.match.current).slice(0, 2));
+    if (!nextId || local || link || nearEnd !== "yes" || buffering) return;
+    const raw = cachedStreams(type, nextId);
+    if (!raw?.length) return;
+    const transformed = applyAnimeStreamsTransform({ streams: raw, failed: [] }, anime, getPrefs().animeNo4k).streams;
+    const nextCtx = {
+      ...source.match.current,
+      aired: airedAt(meta, nextId),
+      wantedTitle: wantedTitleOf(meta, nextId),
+    };
+    return warmLinks(autoPickOrder(transformed, settings, metaId, nextCtx).slice(0, 2));
     // The settings at that moment: a change later doesn't need another look.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [nextId, nearEnd, local, link, type, metaId]);
+  }, [nextId, nearEnd, local, link, type, metaId, meta, anime, buffering, nextPrefetchTick]);
   // What Best Match learns from this try (#230): how long it took to start, whether it played through, and
   // what the connection carried (links only: not a file here or the torrent engine's own link on this machine).
-  useSourceRecord(source.kind, source.state.status === "resolving", started, ended || nearEnd === "yes");
+  useSourceRecord(source.kind, source.state.status === "resolving", started, ended || nearEnd === "yes", source.attempt);
   const remoteLink = !!playingUrl && /^https?:\/\//i.test(playingUrl.url) && !/^https?:\/\/(127\.|localhost[:/]|\[::1\])/i.test(playingUrl.url);
   useThroughput(media, started && !paused, remoteLink);
 

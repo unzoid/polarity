@@ -2,11 +2,11 @@ import { useEffect, useRef } from "react";
 import { recordPlayedThrough, recordStart, recordThroughput, type SourceKind } from "../../lib/playback";
 import { isMpv, type MediaLike } from "./mpvMedia";
 
-export function useSourceRecord(kind: SourceKind, resolving: boolean, started: boolean, finished: boolean) {
+export function useSourceRecord(kind: SourceKind, resolving: boolean, started: boolean, finished: boolean, attemptKey?: unknown) {
   const tried = useRef({ at: 0, started: false, through: false });
   const kindRef = useRef(kind);
   kindRef.current = kind;
-  useEffect(() => { if (resolving) tried.current = { at: performance.now(), started: false, through: false }; }, [resolving]);
+  useEffect(() => { if (resolving) tried.current = { at: performance.now(), started: false, through: false }; }, [resolving, attemptKey]);
   useEffect(() => {
     const t = tried.current;
     if (started && !t.started && t.at) { t.started = true; recordStart(kindRef.current, performance.now() - t.at); }

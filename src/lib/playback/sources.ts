@@ -6,7 +6,7 @@ import { preferredGroups } from "../anime/shelves";
 import { usePref } from "../settings/prefs";
 import { languageName, langMatches } from "./languages";
 import { formatBytes } from "../format";
-import { NEUTRAL, scorePoolNumbers, scoreSources, type Match, type MatchContext } from "./bestMatch";
+import { NEUTRAL, scorePoolWithPenalties, scoreSources, type Match, type MatchContext } from "./bestMatch";
 import { detectDeviceForm, useDeviceCaps } from "./device";
 import { knownReadiness } from "./readiness";
 import { connectionMbps, sourceRecord } from "./sourceHistory";
@@ -275,22 +275,8 @@ export function matches(r: RankedStream, f: SourceFilter, skip?: keyof SourceFil
 }
 
 export function defaultFilter(streams: RankedStream[], settings?: Settings): SourceFilter {
-  const autoTags = settings?.sourceAutoTags;
-  const kept: string[] = [];
-  if (autoTags && autoTags.length > 0 && streams.length > 0) {
-    let remaining: RankedStream[] = streams;
-    for (let ti = 0; ti < autoTags.length; ti++) {
-      const t = autoTags[ti];
-      const next: RankedStream[] = [];
-      for (let i = 0; i < remaining.length; i++) {
-        if (tagsOf(remaining[i]).includes(t)) next.push(remaining[i]);
-      }
-      if (next.length > 0) {
-        kept.push(t);
-        remaining = next;
-      }
-    }
-  }
+  if (!streams.length) return NO_FILTER;
+  let remaining: RankedStream[] = streams;
   const pref = settings?.audioLanguage;
   let lang: string | null = null;
   if (pref && !langMatches("en", pref)) {
@@ -304,61 +290,100 @@ export function defaultFilter(streams: RankedStream[], settings?: Settings): Sou
         }
       }
     }
+    if (lang !== null) {
+      const matchedLang = streams.filter((s) => hasLanguage(s, lang!));
+      if (matchedLang.length > 0) remaining = matchedLang;
+      else lang = null;
+    }
+  }
+  const autoTags = settings?.sourceAutoTags;
+  const kept: string[] = [];
+  if (autoTags && autoTags.length > 0) {
+    for (let ti = 0; ti < autoTags.length; ti++) {
+      const t = autoTags[ti];
+      const next: RankedStream[] = [];
+      for (let i = 0; i < remaining.length; i++) {
+        if (tagsOf(remaining[i]).includes(t)) next.push(remaining[i]);
+      }
+      if (next.length > 0) {
+        kept.push(t);
+        remaining = next;
+      }
+    }
   }
   return kept.length === 0 && lang === null ? NO_FILTER : { ...NO_FILTER, tags: kept, lang };
 }
 
-export function autoPickOrder(streams: RankedStream[], settings?: Settings, show?: string, ctx: MatchContext = NEUTRAL) {
-  const wrongTitles = findWrongTitles(streams, ctx.wantedTitle);
+export const BINGE_GROUP_BONUS = 12;
+
+export interface AutoPickOptions {
+  torrentsBlocked?: boolean;
+  wrongTitles?: ReadonlyMap<RankedStream, string>;
+}
+
+export function autoPickOrder(
+  streams: RankedStream[],
+  settings?: Settings,
+  show?: string,
+  ctx: MatchContext = NEUTRAL,
+  opts?: AutoPickOptions,
+) {
+  const wrongTitles = opts?.wrongTitles ?? findWrongTitles(streams, ctx.wantedTitle);
   const playable: RankedStream[] = [];
   for (let i = 0; i < streams.length; i++) {
     const s = streams[i];
     if (!s.quality.lowQualitySource && !s.otherEpisode && !wrongTitles.has(s)) playable.push(s);
   }
   if (playable.length <= 1) return playable;
+  const torrentsBlocked = !!opts?.torrentsBlocked;
+  const eligible = torrentsBlocked ? playable.filter((r) => !r.stream.infoHash) : playable;
+  const activePool = eligible.length > 0 ? eligible : playable;
+
   const kept = show ? playerChoices.get(show) : undefined;
-  const yours = kept ? playable.filter((r) => matches(r, kept.filter)) : [];
+  const yours = kept ? activePool.filter((r) => matches(r, kept.filter)) : [];
   let pool: RankedStream[];
   if (yours.length) {
     pool = yours;
   } else {
-    const f = defaultFilter(playable, settings);
-    const preferred = f === NO_FILTER ? playable : playable.filter((r) => matches(r, f));
-    pool = preferred.length ? preferred : playable;
+    const f = defaultFilter(activePool, settings);
+    const preferred = f === NO_FILTER ? activePool : activePool.filter((r) => matches(r, f));
+    pool = preferred.length ? preferred : activePool;
   }
-  const sort = kept?.sort ?? "best";
+  const sort: SourceSort = kept?.sort ?? (settings?.sourceSort && settings.sourceSort in SORTS ? settings.sourceSort : "best");
   const group = show ? bingeGroups.get(show) : undefined;
   const n = pool.length;
   if (sort === "best") {
-    const scores = scorePoolNumbers(playable, pool, ctx);
-    const wrapped = new Array<{ r: RankedStream; i: number; dead: number; binge: number; score: number }>(n);
+    const { scores, penalized } = scorePoolWithPenalties(playable, pool, ctx);
+    const wrapped = new Array<{ r: RankedStream; i: number; blocked: number; dead: number; score: number }>(n);
     for (let i = 0; i < n; i++) {
       const r = pool[i];
       const url = r.stream.url;
+      const bingeBonus = !penalized[i] && group && r.stream.behaviorHints?.bingeGroup === group ? BINGE_GROUP_BONUS : 0;
       wrapped[i] = {
         r, i,
+        blocked: torrentsBlocked && r.stream.infoHash ? 1 : 0,
         dead: url && knownReadiness(url)?.state === "notReady" ? 1 : 0,
-        binge: group && r.stream.behaviorHints?.bingeGroup === group ? 1 : 0,
-        score: scores[i],
+        score: scores[i] + bingeBonus,
       };
     }
-    wrapped.sort((a, b) => a.dead - b.dead || b.binge - a.binge || b.score - a.score || a.i - b.i);
+    wrapped.sort((a, b) => a.blocked - b.blocked || a.dead - b.dead || b.score - a.score || a.i - b.i);
     const out = new Array<RankedStream>(n);
     for (let i = 0; i < n; i++) out[i] = wrapped[i].r;
     return out;
   }
   const cmp = compareBy(sort, EMPTY_SCORES);
-  const wrapped = new Array<{ r: RankedStream; i: number; dead: number; binge: number }>(n);
+  const wrapped = new Array<{ r: RankedStream; i: number; blocked: number; dead: number; binge: number }>(n);
   for (let i = 0; i < n; i++) {
     const r = pool[i];
     const url = r.stream.url;
     wrapped[i] = {
       r, i,
+      blocked: torrentsBlocked && r.stream.infoHash ? 1 : 0,
       dead: url && knownReadiness(url)?.state === "notReady" ? 1 : 0,
       binge: group && r.stream.behaviorHints?.bingeGroup === group ? 1 : 0,
     };
   }
-  wrapped.sort((a, b) => a.dead - b.dead || b.binge - a.binge || cmp(a.r, b.r) || a.i - b.i);
+  wrapped.sort((a, b) => a.blocked - b.blocked || a.dead - b.dead || cmp(a.r, b.r) || b.binge - a.binge || a.i - b.i);
   const out = new Array<RankedStream>(n);
   for (let i = 0; i < n; i++) out[i] = wrapped[i].r;
   return out;
@@ -369,6 +394,10 @@ const playerChoices = new Map<string, { filter: SourceFilter; sort: SourceSort }
 const bingeGroups = new Map<string, string>();
 export const rememberBingeGroup = (show: string, group?: unknown) => {
   if (typeof group === "string" && group.trim()) bingeGroups.set(show, group);
+};
+export const clearBingeGroup = (show: string, group?: unknown) => {
+  if (group === undefined) bingeGroups.delete(show);
+  else if (typeof group === "string" && bingeGroups.get(show) === group) bingeGroups.delete(show);
 };
 export const forgetPlayerSourceChoices = () => { playerChoices.clear(); bingeGroups.clear(); };
 
@@ -392,7 +421,7 @@ export function useSourceFilters(
   original?: string | null,
   wantedTitle?: WantedTitle | null,
 ) {
-  const seeded = useRef<RankedStream[] | null>(streams?.length ? streams : null);
+  const touched = useRef(false);
   const [filter, setFilter] = useState<SourceFilter>(() =>
     streams?.length ? seedFilter(streams, settings, show) : NO_FILTER,
   );
@@ -400,15 +429,22 @@ export function useSourceFilters(
     () => (show && playerChoices.get(show)?.sort) || (settings?.sourceSort && settings.sourceSort in SORTS ? settings.sourceSort : "best"),
   );
   useEffect(() => {
-    if (!streams?.length || seeded.current === streams) return;
-    const first = seeded.current == null;
-    seeded.current = streams;
-    if (!first) return;
+    if (touched.current || !streams?.length) return;
     const next = seedFilter(streams, settings, show);
-    if (next !== NO_FILTER) setFilter(next);
+    setFilter((prev) =>
+      prev.addon === next.addon && prev.res === next.res && prev.lang === next.lang &&
+      prev.source === next.source && prev.size === next.size &&
+      prev.tags.length === next.tags.length && prev.tags.every((t, i) => t === next.tags[i])
+        ? prev
+        : next,
+    );
   }, [streams, settings, show]);
+  useEffect(() => {
+    if (touched.current) return;
+    const nextSort: SourceSort = (show && playerChoices.get(show)?.sort) || (settings?.sourceSort && settings.sourceSort in SORTS ? settings.sourceSort : "best");
+    setSortState((prev) => (prev === nextSort ? prev : nextSort));
+  }, [settings?.sourceSort, show]);
 
-  const touched = useRef(false);
   useEffect(() => { if (show && touched.current) playerChoices.set(show, { filter, sort }); }, [show, filter, sort]);
   const change = (next: (f: SourceFilter) => SourceFilter) => { touched.current = true; setFilter(next); };
   const setSort = (s: SourceSort) => { touched.current = true; setSortState(s); };
@@ -485,7 +521,7 @@ export function useSourceFilters(
     if (multiCount > 0) for (const c of langs.keys()) inc(langs, c, multiCount);
 
     const tagCounts = new Map<string, number>();
-    for (const { r, match } of view) if (match) for (const t of tagsOf(r)) inc(tagCounts, t);
+    for (const { r, match, other } of view) if (!other && match) for (const t of tagsOf(r)) inc(tagCounts, t);
     return {
       addons: toFacets(addons),
       sources: toFacets(sources).sort(byCountThenLabel),

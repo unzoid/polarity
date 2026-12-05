@@ -16,11 +16,12 @@ import { LIMIT_NOTICE, useTitleVerdict } from "../../../lib/catalog";
 import { errorMessage } from "../../../lib/errors";
 import { episodeCode, formatRemaining, formatRuntime } from "../../../lib/format";
 import {
-  LONG_ANIME_EPISODE_THRESHOLD, absoluteEpisodeNumbers, animeChunkGroups, downloadableEpisodes,
-  isContinuousLongAnime, progressMap, resolveAnimeSeasonContext, seasonsOf, shelfGroupOf, shelfGroups, upNext, useEpisodeOrders,
+  LONG_ANIME_EPISODE_THRESHOLD, absoluteEpisodeNumbers, animeChunkGroups, animeSeasonSlices, downloadableEpisodes,
+  isContinuousLongAnime, progressMap, resolveAnimeSeasonContext, seasonsOf, shelfGroupOf, shelfGroups, upNext,
+  useEpisodeOrders, watchedFraction,
 } from "../../../lib/library";
 import { useMeta, useProgress, useRatings, useStreams } from "../../../lib/net";
-import { trailerFor, useFileTrailer, usePlayTarget, type PlayRequest } from "../../../lib/playback";
+import { isResumable, trailerFor, useFileTrailer, usePlayTarget, type PlayRequest } from "../../../lib/playback";
 import { setPrefs, usePrefs } from "../../../lib/settings";
 import type { AnimeSeasonMapping, ContentType, ExternalRatings, Meta, MetaPreview, Progress, Video } from "../../../lib/types";
 import { detailBackdropUrl, sizedArt } from "../../../lib/ui";
@@ -86,7 +87,7 @@ function defaultShelf(meta: Meta, video?: Video): Shelf | undefined {
 export function ShowTitleSurface({ mode, type, id, preview, episode, season, top, onClose, onBack }: ShowTitleSurfaceProps) {
   const desk = mode === "desk", series = type === "series";
   const { data: meta, isError, error } = useMeta(type, id);
-  const { data: animeInfo } = useAnimeShowInfo(id, desk);
+  const { data: animeInfo } = useAnimeShowInfo(id, series);
   const verdict = useTitleVerdict(meta ?? preview, !!meta || isError);
   const item: MetaPreview | undefined = verdict === "show" ? (meta ?? preview) : undefined;
 
@@ -114,10 +115,10 @@ export function ShowTitleSurface({ mode, type, id, preview, episode, season, top
   }
 
   const video = series ? next?.video : undefined;
-  const request: PlayRequest | null = videoId
-    ? { type, metaId: id, videoId, resumable: !!resumeAt, subtitle: video ? (video.title?.trim() ? `${episodeCode(video.season, video.episode)} · ${video.title.trim()}` : episodeCode(video.season, video.episode)) : item.name }
-    : null;
   const watched = series ? (video ? progress?.find((p) => p.videoId === video.id) : undefined) : progress?.find((p) => p.videoId === id);
+  const request: PlayRequest | null = videoId
+    ? { type, metaId: id, videoId, resumable: isResumable(watched, watchedFraction()), subtitle: video ? (video.title?.trim() ? `${episodeCode(video.season, video.episode)} · ${video.title.trim()}` : episodeCode(video.season, video.episode)) : item.name }
+    : null;
   const resuming = !!resumeAt && !!watched?.duration;
   const isUpNext = series && next?.kind === "next" && !!video;
   const playLabel = resumeAt ? "Resume" : isUpNext && video ? `Play ${shortCode(video)}` : "Play";
@@ -162,7 +163,7 @@ export function ShowTitleSurface({ mode, type, id, preview, episode, season, top
       tabBody={
         <>
           {shownTab === "episodes" && meta && (
-            <ShowEpisodesPanel mode={mode} meta={meta} progress={progress} episode={episode} initialSeason={season} isAnime={desk && !!animeInfo?.isAnime} animeSeasons={desk && animeInfo?.isAnime ? animeInfo.seasons : undefined} animeMalId={desk && animeInfo?.isAnime ? animeInfo.malId : undefined} onSheet={onSheet} onShelf={desk ? setShelf : undefined} />
+            <ShowEpisodesPanel mode={mode} meta={meta} progress={progress} episode={episode} initialSeason={season} isAnime={!!animeInfo?.isAnime} animeSeasons={animeInfo?.isAnime ? animeInfo.seasons : undefined} animeMalId={animeInfo?.isAnime ? animeInfo.malId : undefined} onSheet={onSheet} onShelf={desk ? setShelf : undefined} />
           )}
           {shownTab === "collection" && meta?.details?.collection && <SurfaceCollectionGrid mode={mode} id={meta.details.collection.id} current={meta.id} />}
           {shownTab === "more" && <SurfaceMoreLikeThis mode={mode} type={type} id={id} />}
@@ -196,7 +197,7 @@ function ShowEpisodesPanel({
   const regularEpisodes = useMemo(() => meta.videos.filter((v) => v.season > 0), [meta.videos]);
   const allowGrid = desk && isAnime && regularEpisodes.length > LONG_ANIME_EPISODE_THRESHOLD;
   const continuous = desk && !view && isContinuousLongAnime(meta.videos, isAnime, animeSeasons);
-  const absNumbers = useMemo(() => (desk ? absoluteEpisodeNumbers(meta.videos) : new Map<string, number>()), [desk, meta.videos]);
+  const absNumbers = useMemo(() => (isAnime ? absoluteEpisodeNumbers(meta.videos) : new Map<string, number>()), [isAnime, meta.videos]);
   const chunked = useMemo(() => (continuous ? animeChunkGroups(meta.videos) : undefined), [continuous, meta.videos]);
   const groups = useMemo(() => (view ? view.groups : chunked ? chunked.groups : shelfGroups(meta.videos, seasons)), [meta.videos, seasons, view, chunked]);
   const displayNumbers = view?.number ?? chunked?.number;
@@ -223,18 +224,31 @@ function ShowEpisodesPanel({
   const flagFor = useCallback((v: Video): EpisodeFlags | undefined => {
     if (!flags || v.season === 0) return undefined;
     if (flagsUseAbsolute) { const abs = absNumbers.get(v.id); return abs !== undefined ? flags.get(abs) : undefined; }
-    return flags.get(Math.max(1, v.episode - (seasonMapping?.episode_offset?.tmdb ?? seasonMapping?.episode_offset?.tvdb ?? 0)));
+    const offset = seasonMapping?.episode_offset?.tmdb ?? seasonMapping?.episode_offset?.tvdb ?? 0;
+    return v.episode > offset ? flags.get(v.episode - offset) : undefined;
   }, [flags, flagsUseAbsolute, absNumbers, seasonMapping]);
   const hasRecaps = useMemo(() => !!flags && [...flags.values()].some((f) => f.recap), [flags]);
 
+  const seasonSlices = useMemo(
+    () => (isAnime ? animeSeasonSlices(regularEpisodes, animeSeasons, animeMalId) : []),
+    [isAnime, regularEpisodes, animeSeasons, animeMalId],
+  );
   useEffect(() => {
-    if (!desk || (!seasonMapping && !activeMalId)) return;
-    const offset = seasonMapping?.episode_offset?.tmdb ?? seasonMapping?.episode_offset?.tvdb ?? 0;
+    if (!seasonSlices.length) return;
+    for (const s of seasonSlices) {
+      const existingNames = s.episodes.length ? playContext.seasonNames(s.episodes[0][0]) : undefined;
+      playContext.remember(
+        meta.id,
+        { mal: s.malId, kitsu: s.kitsuId, anilist: s.anilistId, count: s.episodes.length || undefined, names: existingNames },
+        s.episodes,
+      );
+    }
+  }, [meta.id, seasonSlices]);
+  useEffect(() => {
+    if (!desk || !flags) return;
     const scope = flagsUseAbsolute ? regularEpisodes : episodes;
-    const lined = scope.map((v): [string, number] => [v.id, flagsUseAbsolute ? (absNumbers.get(v.id) ?? v.episode) : Math.max(1, v.episode - offset)]);
-    playContext.remember(meta.id, { mal: activeMalId, kitsu: seasonMapping?.kitsu_id, anilist: seasonMapping?.anilist_id, count: scope.length || undefined }, lined);
-    if (flags) playContext.filler(meta.id, scope.map((v) => v.id), scope.filter((v) => flagFor(v)?.filler).map((v) => v.id));
-  }, [desk, meta.id, seasonMapping, activeMalId, episodes, regularEpisodes, flags, flagsUseAbsolute, absNumbers, flagFor]);
+    playContext.filler(meta.id, scope.map((v) => v.id), scope.filter((v) => flagFor(v)?.filler).map((v) => v.id));
+  }, [desk, meta.id, flags, flagsUseAbsolute, regularEpisodes, episodes, flagFor]);
 
   const searching = desk && query.trim().length > 0;
   const searchPool = searching && continuous && current !== 0 ? regularEpisodes : episodes;
@@ -244,7 +258,7 @@ function ShowEpisodesPanel({
   const watchedTotal = useMemo(() => (desk ? countWatched(regularEpisodes, map) : 0), [desk, regularEpisodes, map]);
 
   useEffect(() => { if (group && onShelf) onShelf({ id: group.id, label: group.label, videos: group.videos }); }, [group, onShelf]);
-  const request = (v: Video): PlayRequest => seriesEpisodeRequest(meta.id, v, map.has(v.id), { displayNumber: displayNumbers?.get(v.id), continuous });
+  const request = (v: Video): PlayRequest => seriesEpisodeRequest(meta.id, v, isResumable(map.get(v.id), watchedFraction()), { displayNumber: displayNumbers?.get(v.id), continuous });
   useOfferedEpisode(episode, meta.videos, progress !== undefined, request, picker.choose);
 
   const upNextVideo = next.kind !== "start" ? next.video : undefined;

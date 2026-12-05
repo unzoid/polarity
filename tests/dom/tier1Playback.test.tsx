@@ -23,9 +23,9 @@ afterEach(() => {
   jest.useRealTimers();
 });
 
-test("useSource automatically falls over to candidate #2 when candidate #1 fails to resolve", async () => {
-  const [broken, good] = ["https://media.example.com/broken.mkv", "https://media.example.com/good.mkv"];
-  const result: StreamsResult = { streams: [makeStream(broken, { resolution: 1080 }), makeStream(good, { resolution: 720 })], failed: [], asked: ["Example Add-on"], ids: ["tt0000010:1:1"] };
+test("useSource automatically falls over to candidate #2 when candidate #1 fails to resolve, and resolves HTTP URLs synchronously", async () => {
+  const [brokenLocal, good] = ["/downloads/missing.mkv", "https://media.example.com/good.mkv"];
+  const result: StreamsResult = { streams: [makeStream(brokenLocal, { resolution: 1080 }), makeStream(good, { resolution: 720 })], failed: [], asked: ["Example Add-on"], ids: ["tt0000010:1:1"] };
   const resolved: string[] = [];
   const restore = stubTauriInvoke(async (cmd, args) => {
     if (cmd === "streams") return result;
@@ -33,7 +33,7 @@ test("useSource automatically falls over to candidate #2 when candidate #1 fails
     if (cmd === "resolve_stream") {
       const url = args.stream?.url ?? "";
       resolved.push(url);
-      return url === broken ? { kind: "unsupported", reason: "Broken source" } : { kind: "url", url };
+      return url === brokenLocal ? { kind: "unsupported", reason: "Broken source" } : { kind: "url", url };
     }
     return null;
   });
@@ -43,7 +43,8 @@ test("useSource automatically falls over to candidate #2 when candidate #1 fails
     const Probe = () => ((state = useSource("series", "tt0000010", "tt0000010:1:1", undefined, undefined, noop).state), null);
     await renderWithQuery(<Probe />);
     await tick(60);
-    expect(resolved).toEqual([broken, good]);
+    // Only the local file path invokes resolve_stream IPC; the non-local HTTP candidate resolves synchronously.
+    expect(resolved).toEqual([brokenLocal]);
     expect(state).toMatchObject({ status: "ready", url: good });
   } finally {
     restore();

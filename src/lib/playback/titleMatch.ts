@@ -1,7 +1,8 @@
+import { playContext } from "../anime/playContext";
 import type { Meta, RankedStream, Stream } from "../types";
 
 export interface WantedTitle {
-  names: string[]; episodeTitle?: string | null; originalLanguage?: string | null; isSeries?: boolean;
+  names: string[]; episodeTitle?: string | null; originalLanguage?: string | null; isSeries?: boolean; isAnime?: boolean;
 }
 
 export function wantedTitleOf(
@@ -9,13 +10,16 @@ export function wantedTitleOf(
   videoId?: string,
   fallbackName?: string | null,
 ): WantedTitle | undefined {
-  const names = [...new Set([meta?.name, meta?.details?.originalTitle, fallbackName].map((s) => s?.trim()).filter((s): s is string => !!s))];
+  const seasonNames = videoId ? (playContext.seasonNames(videoId) ?? []) : [];
+  const names = [...new Set([meta?.name, meta?.details?.originalTitle, fallbackName, ...seasonNames].map((s) => s?.trim()).filter((s): s is string => !!s))];
   if (!names.length) return undefined;
+  const isAnime = !!videoId && (videoId.startsWith("kitsu:") || !!playContext.episode(videoId) || seasonNames.length > 0);
   return {
     names,
     episodeTitle: (videoId ? meta?.videos?.find((v) => v.id === videoId)?.title : undefined) || null,
     originalLanguage: meta?.details?.originalLanguage ?? null,
     isSeries: meta ? meta.type === "series" : videoId?.includes(":") ?? false,
+    ...(isAnime ? { isAnime: true } : {}),
   };
 }
 
@@ -38,6 +42,11 @@ const CLEAN_TAIL_RE = /[\s\-:(\[【]+$/;
 const CLEAN_SPACES_RE = /\s+/g;
 const HAS_ASCII_ALNUM_OR_AMP = /[a-zA-Z0-9&]/;
 const HAS_UNI_ALNUM = /[\p{L}\p{N}]/u;
+const HAS_LETTER_RE = /\p{L}/u;
+const NUMERIC_ONLY_RE = /^\d+$/;
+const PATH_SPLIT_RE = /[\\/]+/;
+const FANSUB_CUE_RE = /^[\[【]|(?:\s+-\s+\d{1,4}(?:v\d)?(?:\s|$|[\[(]))/;
+const SEASON_QUALIFIER_WORDS = new Set("final season seasons part pt cour arc chapter chapters ii iii iv v 2nd 3rd 4th 5th 1 2 3 4 5".split(" "));
 const BILINGUAL_SPLIT_RE = /\s+\/\s+|\s+\|\s+/;
 const LINE_SPLIT_RE = /\r?\n/;
 const STAT_LINE_RE = /^[👤💾🔎⚙️📹🔊⭐🏷️🌎🌍🌏]/u;
@@ -50,6 +59,7 @@ const PRIMARY_CUT_RE = new RegExp(
     "s\\d{1,2}(?=$|[\\s._\\-\\])])|" +
     "\\d{1,2}x\\d{2,3}\\b|" +
     "\\d{1,2}(?:st|nd|rd|th)?[\\s._-]*(?:season|temporada|saison|staffel|stagione|sezon|сезон)\\b|" +
+    "(?:(?:the[\\s._-]+)?final[\\s._-]+(?:season|chapters?|arc)\\b)|" +
     "(?:season|temporada|saison|staffel|stagione|sezon|сезон|complete|integrale|intégrale)(?=$|[\\s._\\-\\]):])|" +
     "(?:episode|ep\\.?)\\s*\\d{1,4}\\b|" +
     "(?:2160p|1440p|1080[pi]|720p|576p|480p|360p|4k|uhd|" +
@@ -63,7 +73,7 @@ const PRIMARY_CUT_RE = new RegExp(
 );
 
 const YEAR_CUT_RE = /(?:^|[\s._\-\[(])(?:19|20)\d{2}(?=$|[\s._\-\])])/g;
-const SERIES_SECONDARY_CUT_RE = /(?:^|[\s._\-\[(])(?:(?:19|20)\d{2}(?=$|[\s._\-\])])|(?:part|pt\.?)\s*\d+\b)/gi;
+const SERIES_SECONDARY_CUT_RE = /(?:^|[\s._\-\[(])(?:(?:19|20)\d{2}(?=$|[\s._\-\])])|(?:part|pt\.?|cour)\s*(?:\d+|[ivx]+)\b)/gi;
 
 function isAscii(s: string): boolean {
   for (let i = 0; i < s.length; i++) if (s.charCodeAt(i) > 127) return false;
@@ -184,7 +194,7 @@ function stripLeadingTags(s: string): string {
   }
   return start === 0 ? s : s.slice(start);
 }
-export function extractTitlePrefix(raw: string, opts: ExtractOptions = {}): string | null {
+function extractSegmentPrefix(raw: string, opts: ExtractOptions): string | null {
   let s = raw.trim();
   if (!s) return null;
   const c0 = s.charCodeAt(0);
@@ -192,12 +202,6 @@ export function extractTitlePrefix(raw: string, opts: ExtractOptions = {}): stri
   if (!startsClean) {
     s = s.replace(LEADING_DECOR, "").trim();
     if (!s) return null;
-  }
-
-  const slash = s.lastIndexOf("/");
-  if (slash >= 0 && !s.includes(" / ")) {
-    const base = s.slice(slash + 1).trim();
-    if (base) s = base;
   }
 
   const len = s.length;
@@ -240,7 +244,24 @@ export function extractTitlePrefix(raw: string, opts: ExtractOptions = {}): stri
     }
     break;
   }
-  return prefix && hasTitleToken(prefix) ? prefix : null;
+  if (!prefix || !hasTitleToken(prefix)) return null;
+  if ((NUMERIC_ONLY_RE.test(prefix) || !HAS_LETTER_RE.test(prefix)) && !wanted?.has(prefix.toLowerCase())) return null;
+  return prefix;
+}
+
+export function extractTitlePrefix(raw: string, opts: ExtractOptions = {}): string | null {
+  const s = raw.trim();
+  if (!s) return null;
+  if ((s.includes("/") || s.includes("\\")) && !s.includes(" / ")) {
+    const segs = s.split(PATH_SPLIT_RE);
+    for (let i = segs.length - 1; i >= 0; i--) {
+      if (!segs[i]) continue;
+      const hit = extractSegmentPrefix(segs[i], opts);
+      if (hit) return hit;
+    }
+    return null;
+  }
+  return extractSegmentPrefix(s, opts);
 }
 
 function splitBilingual(line: string, opts: ExtractOptions): string[] {
@@ -364,6 +385,7 @@ function compareCandidate(
   variants: WantedVariant[],
   wantedScripts: Set<ScriptKind>,
   episodeWords: Set<string>,
+  isSeries = false,
 ): CandidateEval {
   const ascii = isAscii(cand);
   const fileAll = tokenize(cand, ascii);
@@ -399,12 +421,13 @@ function compareCandidate(
         if (fileContent[i] !== w.content[i]) { prefixOk = false; break; }
       }
       if (prefixOk) {
-        if (episodeWords.size > 0) {
-          let allEp = true;
+        if (episodeWords.size > 0 || isSeries) {
+          let allAllowed = true;
           for (let i = w.content.length; i < fileContent.length; i++) {
-            if (!episodeWords.has(fileContent[i])) { allEp = false; break; }
+            const tok = fileContent[i];
+            if (!episodeWords.has(tok) && !(isSeries && SEASON_QUALIFIER_WORDS.has(tok))) { allAllowed = false; break; }
           }
-          if (allEp) return { kind: "match", key: null };
+          if (allAllowed) return { kind: "match", key: null };
         }
         sawSpinoff = true;
         continue;
@@ -445,7 +468,7 @@ export function findWrongTitles(streams: readonly RankedStream[], wanted?: Wante
   const evalCand = (c: string): CandidateEval => {
     let hit = candCache.get(c);
     if (!hit) {
-      hit = compareCandidate(c, variants, scripts, episodeWords);
+      hit = compareCandidate(c, variants, scripts, episodeWords, !!wanted.isSeries);
       candCache.set(c, hit);
     }
     return hit;
@@ -486,6 +509,7 @@ export function findWrongTitles(streams: readonly RankedStream[], wanted?: Wante
   let matchCount = 0;
   let titledCount = 0;
   let mismatchCounts: Map<string, number> | undefined;
+  let mismatchFansub: Map<string, boolean> | undefined;
 
   for (let i = 0; i < n; i++) {
     const stream = streams[i];
@@ -521,12 +545,19 @@ export function findWrongTitles(streams: readonly RankedStream[], wanted?: Wante
       if (kind === "mismatch" && key) {
         mismatchCounts ??= new Map();
         mismatchCounts.set(key, (mismatchCounts.get(key) ?? 0) + 1);
+        const sample = rawFile || stream.stream.title || stream.stream.description || "";
+        if (FANSUB_CUE_RE.test(sample.trim())) {
+          mismatchFansub ??= new Map();
+          mismatchFansub.set(key, true);
+        }
       }
     }
   }
 
   if (matchCount === 0) return out;
   const nonEnglishOriginal = !!wanted.originalLanguage && !wanted.originalLanguage.toLowerCase().startsWith("en");
+  const nonEnglishOrAnime = nonEnglishOriginal || scripts.has("other") || !!wanted.isAnime;
+  const unknownOriginalLang = !wanted.originalLanguage;
 
   for (let i = 0; i < n; i++) {
     const c = classified[i];
@@ -535,6 +566,8 @@ export function findWrongTitles(streams: readonly RankedStream[], wanted?: Wante
       out.set(c.stream, c.display);
     } else if (c.kind === "mismatch") {
       const count = c.key && mismatchCounts ? (mismatchCounts.get(c.key) ?? 0) : 0;
+      if (nonEnglishOrAnime && count >= 2) continue;
+      if (unknownOriginalLang && count >= 2 && c.key && mismatchFansub?.get(c.key)) continue;
       if (nonEnglishOriginal && count >= 3 && titledCount > 0 && count / titledCount >= 0.2) continue;
       out.set(c.stream, c.display);
     }
