@@ -9,7 +9,7 @@ use librqbit::spawn_utils::BlockingSpawner;
 use librqbit::{
     create_torrent, AddTorrent, AddTorrentOptions, CreateTorrentOptions, ListenerOptions, Session, SessionOptions,
 };
-use polar_torrent::{Engine, Limits, Options, Request, Step};
+use polar_torrent::{Engine, EpisodeHint, Limits, Options, Request, Step};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 
@@ -68,7 +68,10 @@ async fn get(url: &str, range: Option<&str>) -> (String, Vec<u8>) {
     let (host, path) = rest.split_at(rest.find('/').unwrap());
     let mut socket = TcpStream::connect(host).await.unwrap();
     let range = range.map(|r| format!("Range: {r}\r\n")).unwrap_or_default();
-    socket.write_all(format!("GET {path} HTTP/1.1\r\nHost: {host}\r\n{range}\r\n").as_bytes()).await.unwrap();
+    socket
+        .write_all(format!("GET {path} HTTP/1.1\r\nHost: {host}\r\nConnection: close\r\n{range}\r\n").as_bytes())
+        .await
+        .unwrap();
     let mut all = Vec::new();
     tokio::time::timeout(Duration::from_secs(30), socket.read_to_end(&mut all)).await.unwrap().unwrap();
     let split = all.windows(4).position(|w| w == b"\r\n\r\n").unwrap();
@@ -94,7 +97,7 @@ async fn plays_a_file_from_a_peer() {
     .unwrap();
     let steps = Arc::new(Mutex::new(Vec::new()));
     let log = steps.clone();
-    let request = Request { info_hash: hash.clone(), file_idx: None, sources: vec![] };
+    let request = Request { info_hash: hash.clone(), file_idx: None, sources: vec![], ..Default::default() };
     let opened =
         engine.open(&request, Limits::default(), Arc::new(move |s| log.lock().unwrap().push(s))).await.unwrap();
 
@@ -251,7 +254,7 @@ async fn lazy_storage_kept_episode_switch_and_rapid_scrub() {
 
     // 1. Open ep1 with keep_sharing: lazy storage must NOT create the unselected c_unused.mkv.
     let sharing = Limits { keep_sharing: true, ..Default::default() };
-    let req1 = Request { info_hash: hash.clone(), file_idx: Some(ep1_idx), sources: vec![] };
+    let req1 = Request { info_hash: hash.clone(), file_idx: Some(ep1_idx), sources: vec![], ..Default::default() };
     let opened1 = engine.open(&req1, sharing, Arc::new(|_| {})).await.unwrap();
     let (_, body1) = get(&opened1.url, None).await;
     assert_eq!(body1, ep1);
@@ -261,7 +264,7 @@ async fn lazy_storage_kept_episode_switch_and_rapid_scrub() {
     engine.close(sharing).await;
     let steps = Arc::new(Mutex::new(Vec::new()));
     let log = steps.clone();
-    let req2 = Request { info_hash: hash.clone(), file_idx: Some(ep2_idx), sources: vec![] };
+    let req2 = Request { info_hash: hash.clone(), file_idx: Some(ep2_idx), sources: vec![], ..Default::default() };
     let opened2 = engine.open(&req2, sharing, Arc::new(move |s| log.lock().unwrap().push(s))).await.unwrap();
     let expected_chosen = ep2_idx + 1;
     assert!(
@@ -334,4 +337,318 @@ async fn close_cancels_in_flight_metadata_lookup_immediately() {
     engine.shutdown().await;
     silent_task.abort();
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Helper: build a multi-file season pack and start a seeding `Session` on loopback.
+async fn season_pack_sharer(
+    root: &Path,
+    files: &[(&str, &[u8])],
+) -> (Arc<Session>, Arc<librqbit::ManagedTorrent>, SocketAddr, String) {
+    let pack = root.join("pack");
+    std::fs::create_dir_all(&pack).unwrap();
+    for (rel, data) in files {
+        let p = pack.join(rel);
+        if let Some(parent) = p.parent() {
+            std::fs::create_dir_all(parent).unwrap();
+        }
+        std::fs::write(&p, data).unwrap();
+    }
+    let created = create_torrent(
+        &pack,
+        CreateTorrentOptions { piece_length: Some(16 * 1024), ..Default::default() },
+        &BlockingSpawner::new(2),
+    )
+    .await
+    .unwrap();
+    let hash = created.info_hash().as_string();
+    let bytes = created.as_bytes().unwrap();
+    let session = Session::new_with_opts(
+        root.join("session"),
+        SessionOptions {
+            dht: None,
+            listen: Some(ListenerOptions { listen_addr: "127.0.0.1:0".parse().unwrap(), ..Default::default() }),
+            disable_local_service_discovery: true,
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
+    let handle = session
+        .add_torrent(
+            AddTorrent::from_bytes(bytes),
+            Some(AddTorrentOptions {
+                overwrite: true,
+                output_folder: Some(pack.to_string_lossy().into_owned()),
+                ..Default::default()
+            }),
+        )
+        .await
+        .unwrap()
+        .into_handle()
+        .unwrap();
+    for _ in 0..100 {
+        if handle.stats().finished {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert!(handle.stats().finished);
+    let addr = session.listen_addr().unwrap();
+    (session, handle, addr, hash)
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn close_if_generation_and_same_pack_switch_without_keep_sharing() {
+    const PIECE: u32 = 16 * 1024;
+    let ep1: Vec<u8> = (0..(12 * PIECE)).map(|i| (i.wrapping_mul(2654435761) >> 13) as u8).collect();
+    let ep2: Vec<u8> = (0..(12 * PIECE)).map(|i| (i.wrapping_mul(2246822519) >> 11) as u8).collect();
+    let root = scratch("switch-noshare");
+    let cache = scratch("switch-noshare-cache");
+    let (_sharer, handle, peer, hash) = season_pack_sharer(&root, &[("ep1.mkv", &ep1), ("ep2.mkv", &ep2)]).await;
+
+    let file_idx_of = |name: &str| {
+        let meta = handle.metadata.load();
+        meta.as_ref()
+            .unwrap()
+            .file_infos
+            .iter()
+            .position(|fi| fi.relative_filename.file_name().and_then(|n| n.to_str()) == Some(name))
+            .unwrap()
+    };
+    let ep1_idx = file_idx_of("ep1.mkv");
+    let ep2_idx = file_idx_of("ep2.mkv");
+
+    let engine = Engine::start_with(
+        cache.clone(),
+        Options {
+            dht: false,
+            initial_peers: vec![peer],
+            metadata_timeout: Duration::from_secs(20),
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
+
+    // 1. Single-pass cold open for ep1 (keep_sharing = false, known file_idx).
+    let req1 = Request { info_hash: hash.clone(), file_idx: Some(ep1_idx), ..Default::default() };
+    let opened1 = engine.open(&req1, Limits::default(), Arc::new(|_| {})).await.unwrap();
+    let gen1 = engine.current_generation();
+    let (_, body1) = get(&opened1.url, Some("bytes=0-16383")).await;
+    assert_eq!(body1, &ep1[..16_384]);
+
+    // 2. Switch immediately to ep2 WITHOUT keep_sharing: reuses live torrent (0 ms metadata!).
+    let steps = Arc::new(Mutex::new(Vec::new()));
+    let log = steps.clone();
+    let req2 = Request { info_hash: hash.clone(), file_idx: Some(ep2_idx), ..Default::default() };
+    let opened2 = engine.open(&req2, Limits::default(), Arc::new(move |s| log.lock().unwrap().push(s))).await.unwrap();
+    let gen2 = engine.current_generation();
+    assert!(gen2 > gen1);
+    assert!(
+        steps.lock().unwrap().iter().any(|s| matches!(s, Step::Metadata { ms: 0, .. })),
+        "same-pack switch must reuse live torrent with 0 ms metadata: {:?}",
+        steps.lock().unwrap()
+    );
+
+    // 3. Stale close_if_generation(gen1) must be ignored and leave ep2 playing!
+    assert!(!engine.close_if_generation(gen1, Limits::default()).await);
+    let (head2, body2) = get(&opened2.url, None).await;
+    assert!(head2.starts_with("HTTP/1.1 200"), "{head2}");
+    assert_eq!(body2, ep2);
+
+    // 4. Switch back to ep1 under a tight cache_bytes cap (fits 1 episode, not 2 cumulative):
+    //    must still succeed cleanly by reclaiming old pack space instead of exceeding cache_bytes.
+    let tight = Limits { cache_bytes: ep1.len() as u64 + 32 * 1024, ..Default::default() };
+    let opened1_again = engine.open(&req1, tight, Arc::new(|_| {})).await.unwrap();
+    let gen3 = engine.current_generation();
+    assert_eq!(get(&opened1_again.url, None).await.1, ep1);
+
+    // 5. Matching close_if_generation(gen3) closes cleanly and returns 404.
+    assert!(engine.close_if_generation(gen3, Limits::default()).await);
+    assert!(get(&opened1_again.url, None).await.0.starts_with("HTTP/1.1 404"));
+
+    engine.shutdown().await;
+    let _ = std::fs::remove_dir_all(&cache);
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn concurrent_same_pack_opens_never_delete_winning_episode() {
+    const PIECE: u32 = 16 * 1024;
+    let ep1: Vec<u8> = (0..(8 * PIECE)).map(|i| (i.wrapping_mul(1103515245) >> 9) as u8).collect();
+    let ep2: Vec<u8> = (0..(8 * PIECE)).map(|i| (i.wrapping_mul(214013) >> 7) as u8).collect();
+    let root = scratch("concurrent-open");
+    let cache = scratch("concurrent-open-cache");
+    let (_sharer, handle, peer, hash) = season_pack_sharer(&root, &[("ep1.mkv", &ep1), ("ep2.mkv", &ep2)]).await;
+
+    let file_idx_of = |name: &str| {
+        let meta = handle.metadata.load();
+        meta.as_ref()
+            .unwrap()
+            .file_infos
+            .iter()
+            .position(|fi| fi.relative_filename.file_name().and_then(|n| n.to_str()) == Some(name))
+            .unwrap()
+    };
+    let ep1_idx = file_idx_of("ep1.mkv");
+    let ep2_idx = file_idx_of("ep2.mkv");
+
+    let engine = Arc::new(
+        Engine::start_with(
+            cache.clone(),
+            Options {
+                dht: false,
+                initial_peers: vec![peer],
+                metadata_timeout: Duration::from_secs(20),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap(),
+    );
+
+    for keep_sharing in [false, true] {
+        let limits = Limits { keep_sharing, ..Default::default() };
+        let req1 = Request { info_hash: hash.clone(), file_idx: Some(ep1_idx), ..Default::default() };
+        let req2 = Request { info_hash: hash.clone(), file_idx: Some(ep2_idx), ..Default::default() };
+
+        let e1 = engine.clone();
+        let e2 = engine.clone();
+        let t1 = tokio::spawn(async move { e1.open(&req1, limits, Arc::new(|_| {})).await });
+        // Slight stagger so t2 overtakes t1 mid-open (or right after t1 adds).
+        tokio::time::sleep(Duration::from_millis(10)).await;
+        let t2 = tokio::spawn(async move { e2.open(&req2, limits, Arc::new(|_| {})).await });
+
+        let (r1, r2) = tokio::join!(t1, t2);
+        let r1 = r1.unwrap();
+        let r2 = r2.unwrap();
+        // Whichever call won last MUST remain live and serve exact bytes!
+        let (winning_url, expected) = match (r1, r2) {
+            (_, Ok(opened2)) => (opened2.url, &ep2),
+            (Ok(opened1), Err(_)) => (opened1.url, &ep1),
+            (Err(e1), Err(e2)) => panic!("both concurrent opens failed: e1={e1}, e2={e2}"),
+        };
+        let (head, body) = get(&winning_url, None).await;
+        assert!(head.starts_with("HTTP/1.1 200"), "keep_sharing={keep_sharing}: {head}");
+        assert_eq!(&body, expected);
+        engine.close(Limits::default()).await;
+    }
+
+    engine.shutdown().await;
+    let _ = std::fs::remove_dir_all(&cache);
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn close_aborts_parked_http_reader_on_undownloaded_piece() {
+    const PIECE: u32 = 16 * 1024;
+    let film: Vec<u8> = (0..(16 * PIECE)).map(|i| (i % 251) as u8).collect();
+    let root = scratch("abort-parked");
+    let cache = scratch("abort-parked-cache");
+    let (sharer_session, sharer_handle, peer, hash) = season_pack_sharer(&root, &[("film.mkv", &film)]).await;
+
+    let engine = Engine::start_with(
+        cache.clone(),
+        Options {
+            dht: false,
+            initial_peers: vec![peer],
+            metadata_timeout: Duration::from_secs(20),
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
+
+    // First open resolves metadata and populates meta_cache, then we pause the sharer so no
+    // pieces can be downloaded on the second open.
+    let req = Request { info_hash: hash.clone(), file_idx: Some(0), ..Default::default() };
+    let first = engine.open(&req, Limits::default(), Arc::new(|_| {})).await.unwrap();
+    let _ = get(&first.url, Some("bytes=0-15")).await;
+    engine.close(Limits::default()).await;
+
+    // Stop the sharer so pieces are unavailable and HTTP GET parks in `FileStream::poll_read`.
+    sharer_session.pause(&sharer_handle).await.unwrap();
+    sharer_session.stop().await;
+
+    let stalled = engine.open(&req, Limits::default(), Arc::new(|_| {})).await.unwrap();
+    let rest = stalled.url.strip_prefix("http://").unwrap();
+    let (host, path) = rest.split_at(rest.find('/').unwrap());
+    let mut sock = TcpStream::connect(host).await.unwrap();
+    sock.write_all(format!("GET {path} HTTP/1.1\r\nHost: {host}\r\nRange: bytes=131072-\r\n\r\n").as_bytes())
+        .await
+        .unwrap();
+    let mut hdr = [0u8; 512];
+    let n = tokio::time::timeout(Duration::from_secs(5), sock.read(&mut hdr)).await.unwrap().unwrap();
+    assert!(std::str::from_utf8(&hdr[..n]).unwrap().starts_with("HTTP/1.1 206"));
+
+    // Close engine WITHOUT closing `sock`: parked FileStream must abort & client sees EOF quickly.
+    let t0 = std::time::Instant::now();
+    engine.close(Limits::default()).await;
+    let mut buf = [0u8; 64];
+    let read = tokio::time::timeout(Duration::from_millis(500), sock.read(&mut buf)).await;
+    assert!(matches!(read, Ok(Ok(0))), "client must receive EOF promptly on close(), got {read:?}");
+    assert!(t0.elapsed() < Duration::from_millis(500));
+
+    engine.shutdown().await;
+    let _ = std::fs::remove_dir_all(&cache);
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn filename_and_episode_hint_select_exact_episode_without_file_idx() {
+    const PIECE: u32 = 16 * 1024;
+    let ep1: Vec<u8> = (0..(4 * PIECE)).map(|i| (i % 199) as u8).collect();
+    let ep2: Vec<u8> = (0..(6 * PIECE)).map(|i| (i % 211) as u8).collect();
+    let sample: Vec<u8> = (0..(8 * PIECE)).map(|i| (i % 239) as u8).collect();
+    let root = scratch("ep-hint");
+    let cache = scratch("ep-hint-cache");
+    let (_sharer, _handle, peer, hash) = season_pack_sharer(
+        &root,
+        &[
+            ("Season 2/Silver.Harbor.S02E01.mkv", &ep1),
+            ("Season 2/Silver.Harbor.S02E02.mkv", &ep2),
+            ("Sample/Silver.Harbor.S02E01.sample.mkv", &sample),
+        ],
+    )
+    .await;
+
+    let engine = Engine::start_with(
+        cache.clone(),
+        Options {
+            dht: false,
+            initial_peers: vec![peer],
+            metadata_timeout: Duration::from_secs(20),
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
+
+    // 1. EpisodeHint S02E01 picks ep1 (4 pieces) even though ep2 (6) and sample (8) are larger!
+    let req_hint = Request {
+        info_hash: hash.clone(),
+        file_idx: None,
+        sources: vec![],
+        filename: None,
+        episode_hint: Some(EpisodeHint { season: Some(2), episode: Some(1), absolute: vec![] }),
+    };
+    let opened1 = engine.open(&req_hint, Limits::default(), Arc::new(|_| {})).await.unwrap();
+    assert_eq!(opened1.size, ep1.len() as u64);
+    assert_eq!(get(&opened1.url, None).await.1, ep1);
+
+    // 2. Filename hint picks ep2 cleanly when file_idx is None.
+    let req_name = Request {
+        info_hash: hash.clone(),
+        file_idx: None,
+        sources: vec![],
+        filename: Some("Silver.Harbor.S02E02.mkv".into()),
+        episode_hint: None,
+    };
+    let opened2 = engine.open(&req_name, Limits::default(), Arc::new(|_| {})).await.unwrap();
+    assert_eq!(opened2.size, ep2.len() as u64);
+    assert_eq!(get(&opened2.url, None).await.1, ep2);
+
+    engine.shutdown().await;
+    let _ = std::fs::remove_dir_all(&cache);
+    let _ = std::fs::remove_dir_all(&root);
 }
