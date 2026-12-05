@@ -1,11 +1,13 @@
 import { useLayoutEffect, useState, type RefObject } from "react";
 import { useTitleActions } from "../../lib/library";
+import { addToQueue, playNext, queueItemFromCard, queueKeyOf, removeFromQueue, usePlayQueue } from "../../lib/playback/playQueue";
 import { useNavigation } from "../../lib/router";
 import type { MetaPreview, Progress } from "../../lib/types";
 
 export type CardActionIcon =
   | "play" | "info" | "trailer" | "watched" | "reset" | "close"
-  | "plus" | "minus" | "check" | "playlist" | "hidden" | "shown" | "external" | "similar";
+  | "plus" | "minus" | "check" | "playlist" | "hidden" | "shown" | "external" | "similar"
+  | "playNext" | "queueAdd" | "queueRemove";
 
 export interface CardMenuChoice {
   id: string;
@@ -35,7 +37,10 @@ export function useCardMenuActions({
 }) {
   const { navigate } = useNavigation();
   const a = useTitleActions(item, entry);
+  const queue = usePlayQueue();
   const wrap = wrapAction ?? ((fn: () => void) => fn);
+  const queueCandidate = queueItemFromCard(item, entry);
+  const queued = !tv ? queue.find((q) => queueKeyOf(q) === queueKeyOf(queueCandidate)) : undefined;
 
   const play: CardMenuChoice[] = [
     ...(!tv && entry ? [{
@@ -48,6 +53,34 @@ export function useCardMenuActions({
     },
     ...(extraPlay ? extraPlay(a) : []),
   ];
+
+  const queueActions: CardMenuChoice[] = !tv
+    ? [
+        {
+          id: "play-next",
+          label: "Play Next",
+          icon: "playNext",
+          symbol: "text.insert",
+          run: wrap(() => void playNext(queueCandidate)),
+        },
+        queued
+          ? {
+              id: "queue-remove",
+              label: "Remove from Queue",
+              icon: "queueRemove",
+              symbol: "minus.circle",
+              destructive: true,
+              run: wrap(() => void removeFromQueue(queued.uid)),
+            }
+          : {
+              id: "queue-add",
+              label: "Add to Queue",
+              icon: "queueAdd",
+              symbol: "text.append",
+              run: wrap(() => void addToQueue(queueCandidate)),
+            },
+      ]
+    : [];
 
   const watched: CardMenuChoice[] = [];
   if (a.episodeUnwatched) watched.push({ id: "episode-watched", label: `Mark ${a.episodeLabel} as Watched`, icon: "watched", symbol: "checkmark.circle", run: wrap(a.markEpisodeWatched) });
@@ -77,7 +110,7 @@ export function useCardMenuActions({
   const out = extraGroup?.() ?? [];
   return {
     detail: a.episodeLabel && entry ? `${a.episodeLabel}${entry.episodeTitle ? ` · ${entry.episodeTitle}` : ""}` : undefined,
-    groups: [play, watched, keep, out].filter((g) => g.length),
+    groups: [play, queueActions, watched, keep, out].filter((g) => g.length),
     settled: a.settled,
   };
 }

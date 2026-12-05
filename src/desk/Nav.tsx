@@ -12,6 +12,7 @@ import { IconSearch } from "../phone/icons";
 import { DownloadsButton, Notifications, TvModeButton } from "./Bar";
 import type { HomeView } from "./DeskHome";
 import { ProfileButton } from "./Profiles";
+import { QueueDrawer } from "./QueueDrawer";
 
 export type Chrome = "nav" | "tabs";
 export const useChrome = (): Chrome => (useFormFactor().form === "desktop" ? "nav" : "tabs");
@@ -74,6 +75,7 @@ export const NavBar = memo(function NavBar({ root, pages, homeView, onHomeView, 
       <span className="dk-flex" data-tauri-drag-region />
       <div className="dk-nav-actions">
         <NavSearch onSearch={at === "search"} />
+        <QueueDrawer />
         <DownloadsButton />
         <Notifications />
         <TvModeButton />

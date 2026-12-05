@@ -1,5 +1,7 @@
 import ArrowTopRightOnSquareIcon from "@heroicons/react/24/outline/ArrowTopRightOnSquareIcon";
 import ArrowUturnLeftIcon from "@heroicons/react/24/outline/ArrowUturnLeftIcon";
+import BarsArrowDownIcon from "@heroicons/react/24/outline/BarsArrowDownIcon";
+import BarsArrowUpIcon from "@heroicons/react/24/outline/BarsArrowUpIcon";
 import CheckCircleIcon from "@heroicons/react/24/outline/CheckCircleIcon";
 import CheckIcon from "@heroicons/react/24/outline/CheckIcon";
 import EyeIcon from "@heroicons/react/24/outline/EyeIcon";
@@ -96,6 +98,7 @@ const ICONS: Record<CardActionIcon, ComponentType<SVGProps<SVGSVGElement>>> = {
   reset: ArrowUturnLeftIcon, close: XMarkIcon, plus: PlusIcon, minus: MinusCircleIcon,
   check: CheckIcon, playlist: QueueListIcon, hidden: EyeSlashIcon, shown: EyeIcon,
   external: ArrowTopRightOnSquareIcon, similar: SparklesIcon,
+  playNext: BarsArrowUpIcon, queueAdd: BarsArrowDownIcon, queueRemove: MinusCircleIcon,
 };
 
 const iconOf = (k: CardActionIcon) => { const Icon = ICONS[k]; return <Icon aria-hidden strokeWidth={1.6} />; };
