@@ -186,7 +186,8 @@ async fn install_bundled_addons(app: tauri::AppHandle) {
         BUNDLED_ADDONS.iter().copied().filter(|url| !store.data.bundled_addons.iter().any(|u| u == url)).collect()
     };
     for url in pending {
-        let manifest = match state.addons.manifest(url).await {
+        let manifest_url = polar_addon::normalize_manifest_url(url);
+        let manifest = match state.addons.manifest(&manifest_url).await {
             Ok(m) => m,
             Err(e) => {
                 tracing::info!("bundled add-on not installed yet, next launch tries again: {e}");
@@ -195,7 +196,7 @@ async fn install_bundled_addons(app: tauri::AppHandle) {
         };
         let saved = state.persist(|data| {
             if !data.addons.iter().any(|a| a.manifest.id == manifest.id) {
-                data.addons.push(store::InstalledAddon { manifest_url: url.into(), manifest, disabled: false });
+                data.addons.push(store::InstalledAddon { manifest_url, manifest, disabled: false });
             }
             data.bundled_addons.push(url.into());
         });
@@ -262,11 +263,15 @@ pub fn run() {
                 mal: mal::Mal::default(),
                 pictures: OnceLock::new(),
             });
-            // Warm the local anime id/franchise index and smart search index off the UI thread.
+            // Warm the local anime id/franchise index, smart search index, and stream addon sockets off the UI thread.
             let warm_handle = app.handle().clone();
             tauri::async_runtime::spawn(async move {
                 let st = warm_handle.state::<AppState>();
-                tokio::join!(st.anime_lists.warm(), st.smart_search.warm());
+                tokio::join!(
+                    st.anime_lists.warm(),
+                    st.smart_search.warm(),
+                    st.core.preconnect_stream_addons(),
+                );
             });
             torrent::manage(app.handle(), cache);
             // The system's Now Playing controls reach mpv through it (player/background.rs).
@@ -348,6 +353,7 @@ pub fn run() {
             commands::window_can_pin,
             commands::anime_episode_flags,
             commands::anime_ids,
+            commands::is_anime,
             commands::anime_home,
             commands::anime_shelf,
             commands::anime_schedule,
