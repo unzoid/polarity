@@ -1008,16 +1008,6 @@
   font-size: 1.0625rem; font-weight: 650; letter-spacing: -0.015em; line-height: 1.2;
   color: var(--text);
 }
-.calendar-day[data-today="true"] .calendar-date-name {
-  display: inline-flex; align-items: center; gap: 0.5rem;
-  &::before {
-    content: "";
-    flex: none;
-    width: 6px; height: 6px;
-    border-radius: 50%;
-    background: var(--accent);
-  }
-}
 .calendar-date-day {
   font-size: var(--fs-sm); font-weight: 500;
   font-variant-numeric: tabular-nums;
