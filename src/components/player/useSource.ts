@@ -27,7 +27,7 @@ export type SourceState =
   | { status: "failed"; reason: string; settings?: "sources" | "addons" };
 
 interface Candidate { stream: Stream; label?: string; addon?: string; group?: string | null; }
-let torrentSteps = 0;
+let torrentSteps = (Math.floor(Date.now() / 1000) & 0x3fffff) * 256;
 
 export const META_WAIT_MS = 150;
 export const PARTIAL_GRACE_MS = 700;
@@ -59,6 +59,14 @@ export function episodeHintFor(videoId: string): { season?: number; episode?: nu
   if (parsed?.episode !== undefined) hint.episode = parsed.episode;
   if (abs !== undefined) hint.absolute = [abs];
   return hint.season !== undefined || hint.episode !== undefined || hint.absolute !== undefined ? hint : undefined;
+}
+
+function sameCandidateStream(a: Stream, b: Stream): boolean {
+  if (a === b) return true;
+  if (a.url && b.url) return a.url === b.url;
+  if (a.infoHash && b.infoHash) return a.infoHash.toLowerCase() === b.infoHash.toLowerCase() && (a.fileIdx ?? null) === (b.fileIdx ?? null);
+  if (a.ytId && b.ytId) return a.ytId === b.ytId;
+  return false;
 }
 
 function orderCandidates(
@@ -114,27 +122,32 @@ export function useSource(
   const [state, setState] = useState<SourceState>({ status: "searching" });
   const startedNow = useRef(started); startedNow.current = started;
   const none = useRef<{ reason: string; settings?: "sources" | "addons" } | undefined>(undefined);
-  const pickedFrom = useRef<{ answer: StreamsResult; hadMeta: boolean } | null>(null);
+  const pickedFrom = useRef<{ answer: StreamsResult; hadMeta: boolean; fromPartial: boolean } | null>(null);
   const answer = streams.isStale && streams.isFetching ? undefined : streams.data;
 
   // P1: Allow a fast partial addon batch to start playback after a short grace window instead of blocking on an 8s dead addon.
   const [partialReady, setPartialReady] = useState(false);
   const partialTimer = useRef<number | undefined>(undefined);
-  const hasPlayablePartial = useMemo(() => {
-    if (candidates || answer || !partial?.streams.length) return false;
+  const partialAnalysis = useMemo(() => {
+    if (candidates || answer || !partial?.streams.length) return null;
     const isBlocked = !!torrentBlocked(getPrefs(), onMobileData(), torrentsPlayHere);
-    const wt = findWrongTitles(partial.streams, matchRef.current.wantedTitle);
-    const ranked = autoPickOrder(partial.streams, settings, metaId, matchRef.current, { torrentsBlocked: isBlocked, wrongTitles: wt });
-    return ranked.some((r) => !isBlocked || !r.stream.infoHash);
-  }, [candidates, answer, partial, settings, metaId]);
+    const wrongTitles = findWrongTitles(partial.streams, match.wantedTitle);
+    const ranked = autoPickOrder(partial.streams, settings, metaId, match, { torrentsBlocked: isBlocked, wrongTitles });
+    const playable = ranked.some((r) => !isBlocked || !r.stream.infoHash);
+    return { playable, wrongTitles };
+  }, [candidates, answer, partial, settings, metaId, match]);
+  const hasPlayablePartial = partialAnalysis?.playable ?? false;
 
   const partialImmediate = useMemo(() => {
-    if (!hasPlayablePartial || !partial) return false;
+    if (!hasPlayablePartial || !partial || !partialAnalysis) return false;
+    const { wrongTitles } = partialAnalysis;
     if (partial.waiting && partial.waiting.length === 0) return true;
     if (prefer && partial.streams.some((r) => sameFile(r.stream, prefer))) return true;
-    if (!prefer && saved?.stream && savedSource(saved, { metaId, videoId }, partial.streams)) return true;
-    return partial.streams.some((r) => !r.otherEpisode && !r.quality.lowQualitySource && r.stream.url && knownReadiness(r.stream.url)?.state === "ready");
-  }, [hasPlayablePartial, partial, prefer, saved, metaId, videoId]);
+    if (!prefer && saved?.stream && savedSource(saved, { metaId, videoId }, partial.streams, wrongTitles)) return true;
+    return partial.streams.some(
+      (r) => !r.otherEpisode && !wrongTitles.has(r) && !r.quality.lowQualitySource && r.stream.url && knownReadiness(r.stream.url)?.state === "ready",
+    );
+  }, [hasPlayablePartial, partial, partialAnalysis, prefer, saved, metaId, videoId]);
 
   useEffect(() => {
     if (candidates || answer || !hasPlayablePartial) {
@@ -188,7 +201,7 @@ export function useSource(
       const resume = prefer ? undefined : savedSource(saved, { metaId, videoId }, all, wrongTitles);
       if (saved?.stream && !prefer) logRef.current(resume ? `Resuming with the source this was last played from (${videoId})` : `The source this was last played from isn't among the sources for ${videoId}: choosing again`, resume ? "info" : "warn", "sources");
       const first = same ?? resume;
-      pickedFrom.current = { answer: effectiveAnswer, hadMeta: !!meta };
+      pickedFrom.current = { answer: effectiveAnswer, hadMeta: !!meta, fromPartial: effectiveAnswer !== answer };
       setCandidates(orderCandidates(ranked, first, isBlocked));
     } else if (streams.isError && !streams.isFetching) {
       logRef.current(`Couldn't ask the add-ons: ${errorMessage(streams.error)}`, "fail", "sources");
@@ -200,12 +213,39 @@ export function useSource(
     titled, meta, metaPending, metaWaitDone, metaId, videoId,
   ]);
 
+  // Merge full `answer` into candidates when playback started from an early `partial` batch,
+  // preserving active/tried attempts while appending newly arrived healthy failover candidates.
+  useEffect(() => {
+    const snap = pickedFrom.current;
+    if (!snap || !snap.fromPartial || !answer || !candidates) return;
+    const isBlocked = !!torrentBlocked(getPrefs(), onMobileData(), torrentsPlayHere);
+    const all = answer.streams;
+    const wrongTitles = findWrongTitles(all, matchRef.current.wantedTitle);
+    const ranked = autoPickOrder(all, settings, metaId, matchRef.current, { torrentsBlocked: isBlocked, wrongTitles });
+    const same = prefer ? all.find((r) => sameFile(r.stream, prefer)) : undefined;
+    const resume = prefer ? undefined : savedSource(saved, { metaId, videoId }, all, wrongTitles);
+    const fresh = orderCandidates(ranked, same ?? resume, isBlocked);
+    pickedFrom.current = { answer, hadMeta: snap.hadMeta || !!meta, fromPartial: false };
+    setCandidates((prev) => {
+      if (!prev) return fresh;
+      const kept = prev.slice(0, attempt + 1);
+      const merged = [...kept];
+      for (const c of fresh) {
+        if (merged.length >= 5) break;
+        if (!merged.some((k) => sameCandidateStream(k.stream, c.stream))) merged.push(c);
+      }
+      return merged;
+    });
+  }, [answer, candidates, attempt, settings, metaId, prefer, saved, videoId, meta]);
+
   // C6 fallback: if meta arrived after the 150ms grace window while playback hasn't started yet, re-rank unstarted candidates cleanly.
   useEffect(() => {
     const snap = pickedFrom.current;
     if (!snap || snap.hadMeta || !meta || !candidates || startedNow.current()) return;
     snap.hadMeta = true;
-    const all = snap.answer.streams;
+    const sourceAnswer = answer ?? snap.answer;
+    if (answer) snap.answer = answer;
+    const all = sourceAnswer.streams;
     const wrongTitles = findWrongTitles(all, matchRef.current.wantedTitle);
     const currentStream = candidates[attempt]?.stream;
     const currentIsWrong = !!currentStream && all.some((r) => r.stream === currentStream && wrongTitles.has(r));
@@ -216,7 +256,7 @@ export function useSource(
     const resume = prefer ? undefined : savedSource(saved, { metaId, videoId }, all, wrongTitles);
     setAttempt(0);
     setCandidates(orderCandidates(ranked, same ?? resume, isBlocked));
-  }, [meta, candidates, attempt, settings, metaId, prefer, saved, videoId]);
+  }, [meta, answer, candidates, attempt, settings, metaId, prefer, saved, videoId]);
 
   const noticeAnswer = useRef<((play: boolean) => void) | undefined>(undefined);
   const halted = useRef(false);

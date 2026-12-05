@@ -539,7 +539,15 @@ impl Engine {
                                         return Err("The torrent couldn't be opened.".into());
                                     };
                                     let files_count = files.len();
-                                    let file = resolve_file_idx(request, &files)?;
+                                    let file = match resolve_file_idx(request, &files) {
+                                        Ok(file) => file,
+                                        Err(e) => {
+                                            if was_added && !self.is_managed_by_state(&torrent) {
+                                                self.remove_with_folder(torrent, folder, false).await;
+                                            }
+                                            return Err(e);
+                                        }
+                                    };
                                     let (size, ext) = (files[file].1, extension(&files[file].0));
                                     on_step(Step::Metadata {
                                         files: files_count,
@@ -1539,7 +1547,9 @@ fn match_episode_hint(path: &Path, hint: &EpisodeHint) -> Option<u8> {
             if hint.season.is_none() && hint.episode == Some(e) {
                 return Some(3);
             }
-            if hint.absolute.contains(&e) && (hint.season.is_none() || hint.season == Some(s)) {
+            if hint.absolute.contains(&e)
+                && (hint.season.is_none() || hint.season == Some(s) || (s == 1 && hint.season.is_some_and(|ws| ws > 1)))
+            {
                 return Some(2);
             }
         }
@@ -1899,6 +1909,14 @@ mod tests {
 
         let e_prefixed = [(Path::new("Titan.Vanguard.E323.mkv"), 900), (Path::new("Titan.Vanguard.E324.mkv"), 400)];
         assert_eq!(pick_file(&e_prefixed, None, Some(&abs324)), Some(1));
+
+        // 4b. Season-1 absolute-numbered anime packs (`S01E26` for S02E01 abs=26).
+        let s1_abs_pack = [
+            (Path::new("Titan.Vanguard.S01E25.1080p.mkv"), 900),
+            (Path::new("Titan.Vanguard.S01E26.1080p.mkv"), 400),
+        ];
+        let s2e1_abs26 = EpisodeHint { season: Some(2), episode: Some(1), absolute: vec![26] };
+        assert_eq!(pick_file(&s1_abs_pack, None, Some(&s2e1_abs26)), Some(1));
 
         // 5. Fallback skips larger sample/junk video when a clean video exists.
         let movie_pack = [(Path::new("Sample/feature.sample.mkv"), 900), (Path::new("feature.mkv"), 600)];

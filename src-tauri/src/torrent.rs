@@ -372,11 +372,12 @@ pub async fn torrent_open(
         let _ = emitter.emit("player://torrent", engine::StepEvent { id: step_id, step });
     });
     let opened = engine.open(&request, parsed_limits, on_step).await.map_err(CmdError::Source)?;
+    let eng_gen = engine.current_generation();
     // Serialize commit check with `torrent_close`: if `step_id` was closed while `open()` was in flight
-    // (HIGH-2) and no newer open started, close it immediately so the torrent never leaks.
+    // (HIGH-2) and no newer open started, close only this engine generation so a concurrent successor is safe.
     let cancelled = engine::with_op_lock(&app, || async {
         if engine::closed_without_successor(&app, gen, step_id) {
-            engine.close(parsed_limits).await;
+            engine.close_if_generation(eng_gen, parsed_limits).await;
             true
         } else {
             engine::is_open_cancelled(&app, gen, step_id)
@@ -403,12 +404,13 @@ pub async fn torrent_close(app: AppHandle, limits: TorrentLimits, step_id: Optio
         return;
     }
     let closed_gen = engine::with_op_lock(&app, || async {
+        let eng_and_gen = engine::started(&app).map(|eng| (eng.current_generation(), eng));
         if !engine::should_close(&app, step_id, snap_gen) {
             return None;
         }
         let close_gen = engine::current_gen(&app)?;
-        if let Some(eng) = engine::started(&app) {
-            eng.close(engine::limits(limits)).await;
+        if let Some((eng_gen, eng)) = eng_and_gen {
+            eng.close_if_generation(eng_gen, engine::limits(limits)).await;
         }
         Some(close_gen)
     })

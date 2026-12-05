@@ -400,11 +400,9 @@ fn has_part_marker(text: &str) -> bool {
                     break;
                 }
             }
-            b'c' | b'C' => {
-                if i + 4 <= len && bytes[i..i + 4].eq_ignore_ascii_case(b"cour") {
-                    candidate = true;
-                    break;
-                }
+            b'c' | b'C' if i + 4 <= len && bytes[i..i + 4].eq_ignore_ascii_case(b"cour") => {
+                candidate = true;
+                break;
             }
             _ => {}
         }
@@ -495,9 +493,12 @@ fn read_number(text: &str) -> Option<FileEpisode> {
     let mut found: Option<(u32, u32)> = None;
 
     if has_dash {
-        let mut valid_dashes: Vec<(u32, u32)> = Vec::new();
+        // (from, to, raw_first_len, match_start, match_end)
+        let mut valid_dashes: Vec<(u32, u32, usize, usize, usize)> = Vec::new();
         for c in DASH.captures_iter(text) {
-            let full_end = c.get(0).map_or(0, |m| m.end());
+            let Some(full) = c.get(0) else { continue };
+            let full_start = full.start();
+            let full_end = full.end();
             let tail = &text[full_end..];
             let valid_tail = tail.is_empty()
                 || tail.starts_with(|ch: char| ch.is_whitespace() || matches!(ch, '[' | '(' | '_' | '-'))
@@ -507,22 +508,34 @@ fn read_number(text: &str) -> Option<FileEpisode> {
             if !valid_tail {
                 continue;
             }
-            let Some(from) = cap_u32(c.get(1)).filter(|&v| !is_year(v) && !is_res_or_codec(v)) else {
+            let Some(m1) = c.get(1) else { continue };
+            let Some(from) = cap_u32(Some(m1)).filter(|&v| !is_year(v) && !is_res_or_codec(v)) else {
                 continue;
             };
             let to = cap_u32(c.get(2)).filter(|&t| t > from && !is_year(t) && !is_res_or_codec(t)).unwrap_or(from);
-            valid_dashes.push((from, to));
+            valid_dashes.push((from, to, m1.as_str().len(), full_start, full_end));
         }
-        if valid_dashes.len() >= 2 {
-            // Pattern like "Show - 2 - 05 (1080p)": first small single-number dash is season, last is episode.
-            let (first_from, first_to) = valid_dashes[0];
-            let last = *valid_dashes.last().unwrap();
-            if first_from == first_to && (1..=20).contains(&first_from) {
-                dash_season = Some(first_from);
+        if valid_dashes.len() == 2 {
+            let (f0, t0, len0, _, end0) = valid_dashes[0];
+            let (f1, t1, _, start1, _) = valid_dashes[1];
+            if f0 == t0 && f1 == t1 && start1 == end0 && f1 > f0 && len0 >= 2 {
+                // Spaced-dash batch range like "Show - 01 - 12 (1080p)" or "Show - 13 - 24".
+                found = Some((f0, f1));
+            } else {
+                if f0 == t0 && (1..=20).contains(&f0) {
+                    dash_season = Some(f0);
+                }
+                found = Some((f1, t1));
             }
-            found = Some(last);
-        } else if let Some(&pair) = valid_dashes.first() {
-            found = Some(pair);
+        } else if valid_dashes.len() > 2 {
+            let (f0, t0, _, _, _) = valid_dashes[0];
+            let &(fl, tl, _, _, _) = valid_dashes.last().unwrap();
+            if f0 == t0 && (1..=20).contains(&f0) {
+                dash_season = Some(f0);
+            }
+            found = Some((fl, tl));
+        } else if let Some(&(f0, t0, _, _, _)) = valid_dashes.first() {
+            found = Some((f0, t0));
         }
     }
 
@@ -1010,6 +1023,8 @@ mod tests {
         assert_eq!(read("Silver Harbor - 2024 - 06 (1080p)"), Some((None, 6, 6)));
         assert_eq!(read("Silver Harbor - 2024 E06 (1080p)"), Some((None, 6, 6)));
         assert_eq!(read("Silver Harbor - 2 - 05 (1080p)"), Some((Some(2), 5, 5)));
+        assert_eq!(read("[GrpA] Silver Harbor - 01 - 12 (1080p)"), Some((None, 1, 12)));
+        assert_eq!(read("[GrpA] Silver Harbor - 13 - 24 (1080p)"), Some((None, 13, 24)));
         assert_eq!(read("Silver Harbor - 1080 [x265]"), None);
         assert_eq!(read("Silver Harbor - 720 (HD)"), None);
         assert_eq!(read("Silver Harbor - 264 [HEVC]"), None);

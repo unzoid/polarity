@@ -36,6 +36,7 @@ export class MpvMedia extends MediaAdapter {
   private staleAudio = false; private running = false; private ipcReady = false; private stepping = false;
   private held = false; private reportedTracks = false; private turn = 0; private seekAt = 0;
   private seenLoad = 0;
+  private minLoad = 0;
   private early = new Map<string, unknown>();
   private seekTarget: number | null = null;
   private frameCounts: Record<string, number> = {};
@@ -77,11 +78,13 @@ export class MpvMedia extends MediaAdapter {
   load(url: string, start?: number, headers: Record<string, string> | null = null, link = false, startPaused = false) {
     this.loaded = this.fileLoaded = this.playbackStarted = this.isEnded = this.held = this.reportedTracks = false;
     this.ipcReady = false;
+    this.minLoad = this.seenLoad > 0 ? this.seenLoad + 1 : 0;
     this.seekTarget = this.error = null;
     this.frameCounts = {};
     this.time = start ?? 0; this.stamp = performance.now(); this.dur = NaN;
     this.tracks = []; this.chapters = []; this.emit("chapters");
     const probeId = nextProbeId(), turn = ++this.turn;
+    let sentEarly: Map<string, unknown> | null = null;
     this.enqueue(async () => {
       await this.listening;
       if (turn !== this.turn) return;
@@ -90,6 +93,7 @@ export class MpvMedia extends MediaAdapter {
       for (const [name, value] of this.early) {
         if (name !== "pause") initialProps[name] = value;
       }
+      sentEarly = new Map(this.early);
       this.early.clear();
       this.running = true;
       this.isPaused = pausedEarly;
@@ -106,14 +110,21 @@ export class MpvMedia extends MediaAdapter {
       }
       if (turn !== this.turn || !this.running) return;
       this.ipcReady = true;
+      sentEarly = null;
       const pausedNow = this.early.has("pause") ? this.early.get("pause") === true : pausedEarly;
       for (const [name, value] of this.early) void this.set(name, value);
       this.early.clear();
       this.step("Handed to mpv, opening the file", "info", "player");
       this.isPaused = pausedNow; this.stamp = performance.now();
       this.emit(pausedNow ? "pause" : "play");
+      if (this.loaded && pausedNow) this.emit("canplay");
     }).catch((e) => {
       if (turn !== this.turn) return;
+      if (sentEarly && !this.ipcReady) {
+        for (const [k, v] of sentEarly) {
+          if (!this.early.has(k)) this.early.set(k, v);
+        }
+      }
       this.running = false;
       this.ipcReady = false;
       const message = errorMessage(e), code = errorCode(e);
@@ -189,7 +200,7 @@ export class MpvMedia extends MediaAdapter {
     if (!this.running) return false;
     if (owner !== undefined && owner !== this.owner) return false;
     if (load !== undefined) {
-      if (load < this.seenLoad) return false;
+      if (load < this.minLoad || load < this.seenLoad) return false;
       this.seenLoad = load;
     }
     return true;
@@ -214,8 +225,11 @@ export class MpvMedia extends MediaAdapter {
       case "duration":
         if (typeof data === "number" && data > 0) {
           this.dur = data;
-          if (!this.loaded) { this.loaded = true; this.emit("loadedmetadata"); this.emit("canplay"); }
-          else this.emit("durationchange");
+          if (!this.loaded) {
+            this.loaded = true;
+            this.emit("loadedmetadata");
+            if (this.ipcReady || !this.isPaused) this.emit("canplay");
+          } else this.emit("durationchange");
         }
         break;
       case "pause":
@@ -224,6 +238,8 @@ export class MpvMedia extends MediaAdapter {
           if (WATCH_LOG) this.note(this.held ? "autocrop held playback" : "autocrop played on");
           break;
         }
+        // Ignore mpv's internal pre-probe pause while mpv_load is still running autocrop opening probe.
+        if (!this.ipcReady && data === true && !this.isPaused) break;
         this.held = false;
         if (this.stepping && data !== true) break;
         this.time = this.currentTime; this.stamp = performance.now(); this.isPaused = data === true;
@@ -270,7 +286,7 @@ export class MpvMedia extends MediaAdapter {
       if (!this.loaded) {
         this.loaded = true;
         this.emit("loadedmetadata");
-        this.emit("canplay");
+        if (this.ipcReady || !this.isPaused) this.emit("canplay");
       }
     }
     if (e.event === "playback-restart") {
@@ -280,7 +296,7 @@ export class MpvMedia extends MediaAdapter {
         this.loaded = true;
         this.emit("loadedmetadata");
       }
-      this.emit("canplay");
+      if (this.ipcReady || !this.isPaused) this.emit("canplay");
       if (this.canEmitPlaying()) this.emit("playing");
     }
     if (e.event === "end-file" && e.reason === "error") {

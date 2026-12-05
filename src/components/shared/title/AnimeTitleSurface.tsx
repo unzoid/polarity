@@ -62,8 +62,8 @@ export function AnimeTitleSurface({ mode, id, preview, episode, top = true, fall
   const { data: extRatings } = useRatings(pb.isMovie ? "movie" : "series", pb.metaId ?? "");
   const heroTarget = pb.isMovie ? pb.metaId : pb.next.ep?.video?.id;
   useEffect(() => {
-    if (heroTarget) void prefetchStreams(pb.isMovie ? "movie" : "series", heroTarget);
-  }, [pb.isMovie, heroTarget]);
+    if (f.verdict === "show" && !pb.loading && heroTarget) void prefetchStreams(pb.isMovie ? "movie" : "series", heroTarget);
+  }, [f.verdict, pb.loading, pb.isMovie, heroTarget]);
 
   const summary = useMemo(() => (f.franchiseParts ? franchiseSummary(f.franchiseParts.parts) : undefined), [f.franchiseParts]);
   const formatScore = useAnimeScore();

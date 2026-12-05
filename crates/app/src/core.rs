@@ -1546,8 +1546,8 @@ pub(crate) mod tests {
         let ids = vec!["tt0000001".to_owned()];
         let filter = StreamFilter::default();
 
-        let _ = collect_streams(&client, &[addon.clone()], "movie", &ids, None, &filter, |_| {}).await;
-        let _ = collect_streams(&client, &[addon.clone()], "movie", &ids, None, &filter, |_| {}).await;
+        let _ = collect_streams(&client, std::slice::from_ref(&addon), "movie", &ids, None, &filter, |_| {}).await;
+        let _ = collect_streams(&client, std::slice::from_ref(&addon), "movie", &ids, None, &filter, |_| {}).await;
         assert_eq!(client.health().circuit_state(&hang_base), CircuitStateKind::Open);
 
         let t0 = std::time::Instant::now();

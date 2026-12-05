@@ -1208,7 +1208,8 @@ fn compute_keep_mask<T: AsRef<RankedStream>>(
     let mut keep = vec![false; n];
     let mut seen_urls: HashSet<&str> = HashSet::with_capacity(n);
     let mut seen_torrents: HashSet<TorrentKey<'_>> = HashSet::new();
-    let mut seen_rows: HashSet<(&str, Option<&str>, &str, Option<u32>, Option<&str>)> = HashSet::with_capacity(n);
+    type RowKey<'a> = (&'a str, Option<&'a str>, &'a str, Option<u32>, Option<&'a str>);
+    let mut seen_rows: HashSet<RowKey<'_>> = HashSet::with_capacity(n);
     let mut exclude_buf = String::new();
     let mut hidden = 0usize;
 

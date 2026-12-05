@@ -568,7 +568,6 @@ export function findWrongTitles(streams: readonly RankedStream[], wanted?: Wante
       const count = c.key && mismatchCounts ? (mismatchCounts.get(c.key) ?? 0) : 0;
       if (nonEnglishOrAnime && count >= 2) continue;
       if (unknownOriginalLang && count >= 2 && c.key && mismatchFansub?.get(c.key)) continue;
-      if (nonEnglishOriginal && count >= 3 && titledCount > 0 && count / titledCount >= 0.2) continue;
       out.set(c.stream, c.display);
     }
   }

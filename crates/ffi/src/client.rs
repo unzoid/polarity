@@ -1113,6 +1113,7 @@ impl PolarClient {
         self.sources_for_options(kind, video_id, device, runtime_sec, connection_mbps, is_anime, is_anime).await
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub async fn sources_for_options(
         &self,
         kind: String,

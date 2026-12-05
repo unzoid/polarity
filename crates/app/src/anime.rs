@@ -435,7 +435,7 @@ impl AppCore {
             let imdb = parts.next()?;
             let season: u32 = parts.next()?.parse().ok()?;
             let ep: u32 = parts.next()?.parse().ok()?;
-            let mal = self.anime_lists.find_for_season(imdb, season).await?.mal_id?;
+            let mal = self.anime_lists.find_for_episode(imdb, season, ep).await?.mal_id?;
             return Some((mal, ep));
         }
         None

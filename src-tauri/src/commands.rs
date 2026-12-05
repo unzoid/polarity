@@ -5,7 +5,6 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex as StdMutex, OnceLock};
 use std::time::Duration;
 
-use futures::future::FutureExt;
 use futures::stream::{FuturesUnordered, StreamExt};
 use polar_addon::{Asked, Manifest, Meta, MetaPreview, RankedStream, Stream, StreamAccumulator, WantedEpisode};
 use polar_app::anime as app_anime;
@@ -157,6 +156,9 @@ fn parse_season_ep(video_id: &str) -> Option<(u32, u32)> {
 }
 
 fn absolute_from_episode_list(episodes: &[(String, u32, u32)], video_id: &str) -> Option<u32> {
+    if episodes.first().is_none_or(|(_, s, _)| *s != 1) {
+        return None;
+    }
     if let Some(pos) = episodes.iter().position(|(id, _, _)| id == video_id) {
         return Some((pos + 1) as u32);
     }
@@ -180,9 +182,7 @@ fn cached_fallback_absolute(state: &AppState, ty: &str, video_id: &str) -> Optio
         }
     }
     if base_id.starts_with("tt") {
-        // `Indexer::meta` resolves synchronously on the first poll when warm in cache,
-        // without blocking on any network request when cold.
-        if let Some(Ok(meta)) = state.indexer().meta(ty, base_id).now_or_never() {
+        if let Some(meta) = state.indexer().cached_meta(ty, base_id) {
             record_meta_videos(ty, base_id, &meta);
             return fallback_absolute_from_videos(&meta.videos, video_id);
         }
