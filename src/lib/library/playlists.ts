@@ -127,6 +127,21 @@ export const removeManyFromPlaylist = (id: string, itemIds: readonly string[]) =
     return items.length === p.items.length ? null : { ...p, items };
   });
 
+export const reorderPlaylist = (id: string, items: readonly PlaylistItem[]) =>
+  change(id, (p) => {
+    if (p.packed || p.deleted) return null;
+    const next = uniqueBy(items, (i) => i.id)
+      .slice(0, MAX_PLAYLIST_ITEMS)
+      .map(({ id: itemId, type, name, poster }) => ({
+        id: itemId,
+        type,
+        ...(name && { name }),
+        ...(poster && { poster }),
+      }));
+    if (next.length === p.items.length && next.every((item, i) => item.id === p.items[i].id)) return null;
+    return { ...p, items: next };
+  });
+
 export const deletePlaylist = (id: string) => deletePlaylists([id]);
 
 export function deletePlaylists(ids: readonly string[]) {
