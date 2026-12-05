@@ -2,6 +2,7 @@ import { errorCode, errorMessage, warnFailed } from "../../lib/errors";
 import { call, on } from "../../lib/platform";
 import { mpvVolume, type StartStage, type StepTone } from "../../lib/playback";
 import { WATCH_LOG } from "../../lib/playback/watchLog";
+import type { MpvStatsSnapshot } from "../../lib/playback/statsHud";
 import { getPrefs } from "../../lib/settings/prefs";
 import { MediaAdapter, type MediaLike } from "../shared/player/mediaAdapter";
 import { playingTrack } from "./trackChoice";
@@ -40,6 +41,7 @@ export class MpvMedia extends MediaAdapter {
   private early = new Map<string, unknown>();
   private seekTarget: number | null = null;
   private frameCounts: Record<string, number> = {};
+  private fileFormat: string | undefined;
   private listening: Promise<void> = Promise.resolve();
   private queue: Promise<unknown> = Promise.resolve();
   private readonly owner = newOwner();
@@ -81,6 +83,7 @@ export class MpvMedia extends MediaAdapter {
     this.minLoad = this.seenLoad > 0 ? this.seenLoad + 1 : 0;
     this.seekTarget = this.error = null;
     this.frameCounts = {};
+    this.fileFormat = undefined;
     this.time = start ?? 0; this.stamp = performance.now(); this.dur = NaN;
     this.tracks = []; this.chapters = []; this.emit("chapters");
     const probeId = nextProbeId(), turn = ++this.turn;
@@ -160,6 +163,113 @@ export class MpvMedia extends MediaAdapter {
       if (typeof fps === "number" && fps > 1 && fps < 500) return fps;
     }
     return null;
+  }
+
+  /** Reads a safe, non-invasive telemetry snapshot from cached state and mpv properties. */
+  async getStatsSnapshot(): Promise<MpvStatsSnapshot> {
+    const posNum = (v: unknown) => (typeof v === "number" && Number.isFinite(v) && v > 0 ? v : undefined);
+    const nonNegNum = (v: unknown) => (typeof v === "number" && Number.isFinite(v) && v >= 0 ? v : undefined);
+    const str = (v: unknown) => (typeof v === "string" && v.trim() ? v.trim() : undefined);
+
+    const videoTrack = this.tracks.find((t) => t.type === "video" && t.selected) ?? this.tracks.find((t) => t.type === "video");
+    const audioTrack = this.playing("audio");
+    const cachedBufferAhead = this.loaded && this.cacheEnd > this.currentTime ? Math.max(0, this.cacheEnd - this.currentTime) : undefined;
+
+    const base: MpvStatsSnapshot = {
+      engine: "mpv",
+      videoCodec: str(videoTrack?.codec),
+      dolbyVision: posNum(videoTrack?.["dolby-vision-profile"]),
+      droppedFrames: nonNegNum(this.frameCounts["frame-drop-count"]),
+      decoderDroppedFrames: nonNegNum(this.frameCounts["decoder-frame-drop-count"]),
+      audioCodec: str(audioTrack?.codec),
+      audioProfile: str(audioTrack?.["codec-profile"]),
+      audioChannels: posNum(audioTrack?.["demux-channel-count"]),
+      bufferAheadSec: cachedBufferAhead,
+      playbackRate: this.rate,
+      readyState: this.readyState,
+      container: this.fileFormat,
+      currentTime: this.currentTime,
+      duration: Number.isFinite(this.dur) ? this.dur : undefined,
+      paused: this.isPaused,
+    };
+
+    if (!this.running || !this.ipcReady) return base;
+
+    const get = (prop: string) => this.command("get_property", prop).catch(() => undefined);
+    const [
+      videoParamsRaw,
+      estFps,
+      containerFps,
+      videoCodec,
+      hwdec,
+      frameDrop,
+      decoderDrop,
+      audioCodecName,
+      audioParamsRaw,
+      demuxerCacheDur,
+      cacheSpeed,
+      videoBitrate,
+      audioBitrate,
+    ] = await Promise.all([
+      get("video-params"),
+      get("estimated-vf-fps"),
+      get("container-fps"),
+      get("video-codec"),
+      get("hwdec-current"),
+      get("frame-drop-count"),
+      get("decoder-frame-drop-count"),
+      get("audio-codec-name"),
+      get("audio-params"),
+      get("demuxer-cache-duration"),
+      get("cache-speed"),
+      get("video-bitrate"),
+      get("audio-bitrate"),
+    ]);
+
+    const vp = (videoParamsRaw && typeof videoParamsRaw === "object" ? videoParamsRaw : null) as {
+      w?: unknown; h?: unknown; colormatrix?: unknown; primaries?: unknown; gamma?: unknown;
+    } | null;
+    const ap = (audioParamsRaw && typeof audioParamsRaw === "object" ? audioParamsRaw : null) as {
+      samplerate?: unknown; "channel-count"?: unknown;
+    } | null;
+
+    let width = posNum(vp?.w);
+    let height = posNum(vp?.h);
+    if (width == null || height == null) {
+      const [wFallback, hFallback] = await Promise.all([
+        width == null ? get("video-params/w") : undefined,
+        height == null ? get("video-params/h") : undefined,
+      ]);
+      width = width ?? posNum(wFallback);
+      height = height ?? posNum(hFallback);
+    }
+
+    let bufferAheadSec = nonNegNum(demuxerCacheDur);
+    if (bufferAheadSec == null) {
+      bufferAheadSec = nonNegNum(await get("cache-duration")) ?? base.bufferAheadSec;
+    }
+
+    return {
+      ...base,
+      width,
+      height,
+      fps: posNum(estFps),
+      containerFps: posNum(containerFps),
+      videoCodec: str(videoCodec) ?? base.videoCodec,
+      hwdec: typeof hwdec === "string" ? hwdec.trim() : undefined,
+      colormatrix: str(vp?.colormatrix),
+      primaries: str(vp?.primaries),
+      gamma: str(vp?.gamma),
+      droppedFrames: nonNegNum(frameDrop) ?? base.droppedFrames,
+      decoderDroppedFrames: nonNegNum(decoderDrop) ?? base.decoderDroppedFrames,
+      audioCodec: str(audioCodecName) ?? base.audioCodec,
+      audioChannels: posNum(ap?.["channel-count"]) ?? base.audioChannels,
+      audioSampleRate: posNum(ap?.samplerate),
+      bufferAheadSec,
+      cacheSpeedBps: nonNegNum(cacheSpeed),
+      videoBitrateBps: posNum(videoBitrate),
+      audioBitrateBps: posNum(audioBitrate),
+    };
   }
 
   playing(type: "audio" | "sub") { return playingTrack(this.tracks, type, type === "audio" ? this.aid : this.sid); }
@@ -258,17 +368,17 @@ export class MpvMedia extends MediaAdapter {
       case "eof-reached": if (data === true && this.loaded) { this.isEnded = true; this.emit("ended"); } else if (data === false) this.isEnded = false; break;
       case "demuxer-cache-time": if (typeof data === "number") this.cacheEnd = data; break;
       case "cache-buffering-state": if (typeof data === "number" && (data < 100 || this.buffering)) this.step(`Buffering ${Math.round(data)}%`, "info", "player", "buffer"); break;
-      case "file-format": if (typeof data === "string" && data) this.step(`Container: ${data}`, "info", "player"); break;
+      case "file-format": if (typeof data === "string" && data) { this.fileFormat = data; this.step(`Container: ${data}`, "info", "player"); } break;
       case "track-list":
         this.tracks = Array.isArray(data) ? (data as MpvTrack[]) : [];
         if (this.tracks.length && !this.reportedTracks) { this.reportedTracks = true; this.step(describeTracks(this.tracks), "info", "player"); }
         this.emit("tracks"); break;
       case "chapter-list": this.chapters = Array.isArray(data) ? (data as MpvChapter[]) : []; this.emit("chapters"); break;
       case "frame-drop-count": case "decoder-frame-drop-count": case "vo-delayed-frame-count":
-        if (WATCH_LOG && typeof data === "number") {
+        if (typeof data === "number") {
           const was = this.frameCounts[name] ?? 0;
           this.frameCounts[name] = data;
-          if (data > was) this.note(`${FRAME_COUNTS[name]}: ${data - was} more (${data} in all)`);
+          if (WATCH_LOG && data > was) this.note(`${FRAME_COUNTS[name]}: ${data - was} more (${data} in all)`);
         }
         break;
       case "aid": case "sid":
