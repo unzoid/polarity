@@ -31,9 +31,19 @@ function walked(ep: AniZipEpisode, videos: Video[]): Video | undefined {
   }
   if (ep.seasonNumber && ep.episodeNumber) {
     const exact = regular.find((v) => v.season === ep.seasonNumber && v.episode === ep.episodeNumber);
-    if (exact) return exact;
+    if (exact) {
+      if (!Number.isFinite(aired)) return exact;
+      const vt = time(exact.released);
+      if (!Number.isFinite(vt) || Math.abs(vt - aired) <= 30 * DAY) return exact;
+    }
   }
-  if (ep.absoluteEpisodeNumber) return [...regular].sort((a, b) => a.season - b.season || a.episode - b.episode)[ep.absoluteEpisodeNumber - 1];
+  if (ep.absoluteEpisodeNumber) {
+    const byAbs = [...regular].sort((a, b) => a.season - b.season || a.episode - b.episode)[ep.absoluteEpisodeNumber - 1];
+    if (!byAbs) return undefined;
+    if (!Number.isFinite(aired)) return byAbs;
+    const vt = time(byAbs.released);
+    return !Number.isFinite(vt) || Math.abs(vt - aired) <= 5 * DAY ? byAbs : undefined;
+  }
   return undefined;
 }
 

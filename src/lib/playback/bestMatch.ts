@@ -50,7 +50,7 @@ export interface MatchContext {
   device: Device; connectionMbps: number | null; runtimeSec: number | null;
   audioLanguage: string; ownLanguage?: { code: string; from: "title" | "device" };
   preferredTags: string[]; preferredGroups: string[];
-  history: (kind: "addon" | "group", name: string) => SourceRecord | undefined;
+  history: (kind: "addon" | "group", name: string, now?: number) => SourceRecord | undefined;
   now: number; aired?: number | null; wantedTitle?: WantedTitle | null;
 }
 export interface FactorRow { factor: Factor; label: string; input: string | null; points: number }
@@ -219,7 +219,7 @@ function prepareContext(ctx: MatchContext, preferredGroupIdx?: ReadonlyMap<strin
 function getAddonHist(p: PreparedMatchContext, addon: string): HistorySummary | null {
   let hit = p.addonHistory.get(addon);
   if (hit === undefined) {
-    hit = summarizeHistory(p.ctx.history("addon", addon));
+    hit = summarizeHistory(p.ctx.history("addon", addon, p.ctx.now > 0 ? p.ctx.now : undefined));
     p.addonHistory.set(addon, hit);
   }
   return hit;
@@ -228,7 +228,7 @@ function getAddonHist(p: PreparedMatchContext, addon: string): HistorySummary | 
 function getGroupHist(p: PreparedMatchContext, source: string): HistorySummary | null {
   let hit = p.groupHistory.get(source);
   if (hit === undefined) {
-    hit = summarizeHistory(p.ctx.history("group", source));
+    hit = summarizeHistory(p.ctx.history("group", source, p.ctx.now > 0 ? p.ctx.now : undefined));
     p.groupHistory.set(source, hit);
   }
   return hit;
@@ -250,12 +250,19 @@ function langMatchesPre(code: string, prefNorm: string, prefBase: string): boole
 }
 
 /** Zero-allocation numeric scoring matching `explainOne` bit-for-bit. */
-function scoreNumeric(r: RankedStream, p: PreparedMatchContext, middle: number | null, wrongTitle: string | null): number {
+function scoreNumeric(
+  r: RankedStream,
+  p: PreparedMatchContext,
+  middle: number | null,
+  wrongTitle: string | null,
+  heavyOut?: { flag: boolean },
+): number {
   const W = WEIGHTS;
   const q = r.quality;
   const ctx = p.ctx;
   const d = ctx.device;
   let sum = 0;
+  let heavy = false;
 
   let hasBluRay = false;
   let hasRemux = false;
@@ -271,11 +278,11 @@ function scoreNumeric(r: RankedStream, p: PreparedMatchContext, middle: number |
   }
 
   // Tier 1: Safety & Compatibility Guardrails
-  if (q.lowQualitySource) sum += W.cam;
-  if (r.otherEpisode) sum += W.otherEpisode;
-  if (wrongTitle) sum += W.wrongTitle;
-  if (p.isNewEpisode && hasBluRay) sum += W.notOutYet;
-  if (q.dolbyVision && !(q.hdr || hdr10p) && d.dolbyVision === false) sum += W.dolbyVisionUnsupported;
+  if (q.lowQualitySource) { sum += W.cam; heavy = true; }
+  if (r.otherEpisode) { sum += W.otherEpisode; heavy = true; }
+  if (wrongTitle) { sum += W.wrongTitle; heavy = true; }
+  if (p.isNewEpisode && hasBluRay) { sum += W.notOutYet; heavy = true; }
+  if (q.dolbyVision && !(q.hdr || hdr10p) && d.dolbyVision === false) { sum += W.dolbyVisionUnsupported; heavy = true; }
 
   // Tier 2: User, Device & Connection Constraints
   const h = q.resolution;
@@ -294,7 +301,7 @@ function scoreNumeric(r: RankedStream, p: PreparedMatchContext, middle: number |
     else if (middle != null && eff < middle * 0.5) sum += W.bitrateBelowOthers;
     else if (middle != null && eff >= middle * 1.3 && fits) sum += W.bitrateAboveOthers;
     if (conn != null) {
-      if (peak >= conn * 0.9) sum += W.connectionTooSlow;
+      if (peak >= conn * 0.9) { sum += W.connectionTooSlow; heavy = true; }
       else if (peak >= conn * 0.6) sum += W.connectionTight;
     }
   }
@@ -319,7 +326,7 @@ function scoreNumeric(r: RankedStream, p: PreparedMatchContext, middle: number |
       }
       if (matchedPref) sum += W.audioLanguage;
       else if (hasMulti) sum += W.audioMulti;
-      else sum += W.audioOtherLanguage;
+      else { sum += W.audioOtherLanguage; heavy = true; }
     }
   }
 
@@ -328,14 +335,14 @@ function scoreNumeric(r: RankedStream, p: PreparedMatchContext, middle: number |
   let lastFail = 0;
   let burstFails = 0;
   if (addonH) {
-    if (addonH.failPts) sum += addonH.failPts;
+    if (addonH.failPts) { sum += addonH.failPts; heavy = true; }
     if (addonH.throughPts) sum += addonH.throughPts;
     if (addonH.slowPts) sum += addonH.slowPts;
     lastFail = addonH.lastFail;
     burstFails = addonH.burstFails;
   }
   if (groupH) {
-    if (groupH.failPts) sum += groupH.failPts;
+    if (groupH.failPts) { sum += groupH.failPts; heavy = true; }
     if (groupH.throughPts) sum += groupH.throughPts;
     if (groupH.slowPts) sum += groupH.slowPts;
     if (groupH.lastFail > lastFail) lastFail = groupH.lastFail;
@@ -346,7 +353,7 @@ function scoreNumeric(r: RankedStream, p: PreparedMatchContext, middle: number |
     if (hours >= 0 && hours < RECENT_FAIL_HOURS) {
       const burstScale = burstFails >= 2 && hours < 0.5 ? Math.min(1.5, 1 + 0.25 * (burstFails - 1)) : 1;
       const pts = W.recentFail * (1 - hours / RECENT_FAIL_HOURS) * burstScale;
-      if (pts) sum += round1(pts);
+      if (pts) { sum += round1(pts); heavy = true; }
     }
   }
 
@@ -371,6 +378,7 @@ function scoreNumeric(r: RankedStream, p: PreparedMatchContext, middle: number |
     if (group >= 0) sum += W.preferredGroup[Math.min(group, W.preferredGroup.length - 1)];
   }
 
+  if (heavyOut) heavyOut.flag = heavy;
   return round1(sum);
 }
 
@@ -546,14 +554,27 @@ function computeMiddles(streams: readonly RankedStream[], runtimeSec: number | n
 
 /** Fast numeric-only scoring for auto-pick ordering: computes medians over `playable`, scores only `pool`. */
 export function scorePoolNumbers(playable: readonly RankedStream[], pool: readonly RankedStream[], ctx: MatchContext = NEUTRAL): Float64Array {
+  return scorePoolWithPenalties(playable, pool, ctx).scores;
+}
+
+/** Numeric scores plus a flag per stream indicating whether any heavy safety/reliability/language penalty fired. */
+export function scorePoolWithPenalties(
+  playable: readonly RankedStream[],
+  pool: readonly RankedStream[],
+  ctx: MatchContext = NEUTRAL,
+): { scores: Float64Array; penalized: Uint8Array } {
   const middle = computeMiddles(playable, ctx.runtimeSec);
   const prepared = prepareContext(ctx);
-  const out = new Float64Array(pool.length);
+  const scores = new Float64Array(pool.length);
+  const penalized = new Uint8Array(pool.length);
+  const heavyOut = { flag: false };
   for (let i = 0; i < pool.length; i++) {
     const r = pool[i];
-    out[i] = scoreNumeric(r, prepared, middle.get(bucket(r)) ?? null, null);
+    heavyOut.flag = false;
+    scores[i] = scoreNumeric(r, prepared, middle.get(bucket(r)) ?? null, null, heavyOut);
+    if (heavyOut.flag) penalized[i] = 1;
   }
-  return out;
+  return { scores, penalized };
 }
 
 /** Each source's score and its reasons, the list taken together (codec-normalized bitrates compare within it). */

@@ -76,7 +76,7 @@ export function entryMeta<M extends { name: string; poster?: string; background?
   const videos = meta.videos.flatMap((v) => {
     const ref = parseVideoId(v.id);
     const run = ref?.episode !== undefined ? matchRun(entry.runs, ref.season ?? 0, ref.episode) : undefined;
-    return run ? [{ ...v, season: 1, episode: run[3] + ref!.episode! - run[1] }] : [];
+    return run ? [{ ...v, season: v.season || 1, episode: run[3] + ref!.episode! - run[1] }] : [];
   });
   return { ...meta, name, poster: entry.cover ?? meta.poster, background: entry.banner ?? meta.background, logo: undefined, videos };
 }

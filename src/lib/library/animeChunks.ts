@@ -66,3 +66,91 @@ export function resolveAnimeSeasonContext(
     (currentGroupId === 1 ? first : undefined);
   return { mapping, malId: mapping?.mal_id ?? (currentGroupId === 1 ? fallbackMalId : undefined), useAbsolute: false };
 }
+
+export interface AnimeSeasonSlice {
+  mapping?: AnimeSeasonMapping;
+  malId?: number;
+  kitsuId?: number;
+  anilistId?: number;
+  episodes: [videoId: string, n: number, absolute?: number][];
+}
+
+/**
+ * Partitions regular episodes strictly across each AnimeSeasonMapping's own season & offset slice,
+ * carrying 3-tuples `[videoId, localEp, absoluteEp]` without clamping `v.episode <= offset` to 1
+ * or collapsing multi-season shows onto a single season's Kitsu ID.
+ */
+export function animeSeasonSlices(
+  videos: readonly Video[],
+  animeSeasons: readonly AnimeSeasonMapping[] | undefined,
+  fallbackMalId?: number,
+): AnimeSeasonSlice[] {
+  const regular = regularSorted(videos);
+  if (!regular.length) return [];
+  const absNumbers = absoluteEpisodeNumbers(regular);
+  const tvEntries = tvEntriesOf(animeSeasons);
+  if (tvEntries.length === 0) {
+    if (fallbackMalId === undefined) return [];
+    return [{
+      malId: fallbackMalId,
+      episodes: regular.map((v) => {
+        const abs = absNumbers.get(v.id);
+        return [v.id, abs ?? v.episode, abs];
+      }),
+    }];
+  }
+  if (tvEntries.length === 1) {
+    const m = tvEntries[0];
+    const seasonNum = m.season?.tmdb ?? m.season?.tvdb;
+    const offset = m.episode_offset?.tmdb ?? m.episode_offset?.tvdb ?? 0;
+    const scoped = seasonNum !== undefined && offset > 0
+      ? regular.filter((v) => v.season === seasonNum && v.episode > offset)
+      : regular;
+    if (!scoped.length) return [];
+    return [{
+      mapping: m,
+      malId: m.mal_id ?? fallbackMalId,
+      kitsuId: m.kitsu_id,
+      anilistId: m.anilist_id,
+      episodes: scoped.map((v) => {
+        const abs = absNumbers.get(v.id);
+        const n = seasonNum !== undefined && offset > 0 ? v.episode - offset : (abs ?? v.episode);
+        return [v.id, n, abs];
+      }),
+    }];
+  }
+  const bySeason = new Map<number, AnimeSeasonMapping[]>();
+  for (const m of tvEntries) {
+    const s = m.season?.tmdb ?? m.season?.tvdb;
+    if (typeof s !== "number" || s <= 0) continue;
+    let list = bySeason.get(s);
+    if (!list) bySeason.set(s, (list = []));
+    list.push(m);
+  }
+  const out: AnimeSeasonSlice[] = [];
+  for (const [seasonNum, list] of [...bySeason.entries()].sort((a, b) => a[0] - b[0])) {
+    const seasonEps = regular.filter((v) => v.season === seasonNum);
+    if (!seasonEps.length) continue;
+    const byOffset = new Map<number, AnimeSeasonMapping>();
+    for (const m of list) {
+      const offset = m.episode_offset?.tmdb ?? m.episode_offset?.tvdb ?? 0;
+      const existing = byOffset.get(offset);
+      if (!existing || (existing.kitsu_id === undefined && m.kitsu_id !== undefined)) byOffset.set(offset, m);
+    }
+    const sorted = [...byOffset.entries()].sort((a, b) => a[0] - b[0]);
+    for (let i = 0; i < sorted.length; i++) {
+      const [offset, m] = sorted[i];
+      const nextOffset = i + 1 < sorted.length ? sorted[i + 1][0] : Infinity;
+      const slice = seasonEps.filter((v) => v.episode > offset && v.episode <= nextOffset);
+      if (!slice.length) continue;
+      out.push({
+        mapping: m,
+        malId: m.mal_id ?? (seasonNum === 1 && i === 0 ? fallbackMalId : undefined),
+        kitsuId: m.kitsu_id,
+        anilistId: m.anilist_id,
+        episodes: slice.map((v) => [v.id, v.episode - offset, absNumbers.get(v.id)]),
+      });
+    }
+  }
+  return out;
+}

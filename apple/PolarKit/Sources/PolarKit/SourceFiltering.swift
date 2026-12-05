@@ -153,10 +153,16 @@ public struct SourceFilterState: Sendable, Equatable {
             kept = items.filter { matches($0) }
         } else {
             let pool = items.filter { matchesStrict($0) }
-            kept = sortedKeepingOrder(pool.filter { matches($0) }) + sortedKeepingOrder(pool.filter { !matches($0) })
-            return kept
+            let exact = pool.filter { !$0.source.otherEpisode }
+            let other = pool.filter { $0.source.otherEpisode }
+            return sortedKeepingOrder(exact.filter { matches($0) })
+                + sortedKeepingOrder(exact.filter { !matches($0) })
+                + sortedKeepingOrder(other.filter { matches($0) })
+                + sortedKeepingOrder(other.filter { !matches($0) })
         }
-        return sortedKeepingOrder(kept)
+        let exact = kept.filter { !$0.source.otherEpisode }
+        let other = kept.filter { $0.source.otherEpisode }
+        return sortedKeepingOrder(exact) + sortedKeepingOrder(other)
     }
 
     private func sortedKeepingOrder(_ kept: [ScoredSourceItem]) -> [ScoredSourceItem] {
@@ -283,8 +289,8 @@ public struct SourceFacets: Sendable {
             .map { Option(key: $0, label: $0, count: originCounts[$0] ?? 0) }
             .sorted { ($0.count, $1.label) > ($1.count, $0.label) }
 
-        // Tags narrow together: count within what's shown. A tag every listed source has filters nothing.
-        let shown = items.filter { filter.matches($0) }
+        // Tags narrow together: count within what's shown (excluding other episodes). A tag every listed source has filters nothing.
+        let shown = items.filter { !$0.source.otherEpisode && filter.matches($0) }
         var tagCounts: [String: Int] = [:]
         for item in shown { for t in SourceFilterState.tagsOf(item.quality) { tagCounts[t, default: 0] += 1 } }
         tags = SourceFilterState.tagLabels.compactMap { key, label in

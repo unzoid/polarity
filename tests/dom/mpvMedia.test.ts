@@ -3,12 +3,20 @@ import { emit } from "@tauri-apps/api/event";
 import { clearMocks, mockIPC } from "@tauri-apps/api/mocks";
 import { MpvMedia } from "../../src/components/player/mpvMedia";
 
-const property = (name: string, data: unknown, held?: boolean) => emit("mpv://property", { name, data, ...(held ? { held } : {}) });
+const property = (name: string, data: unknown, held?: boolean, extra?: { owner?: number; load?: number }) =>
+  emit("mpv://property", { name, data, ...(held ? { held } : {}), ...extra });
+const mpvEvent = (event: string, extra?: { reason?: string; file_error?: string; owner?: number; load?: number }) =>
+  emit("mpv://event", { event, ...extra });
 const tick = () => new Promise((r) => setTimeout(r, 0));
 
 async function mountMpv(paused = true) {
   const m = new MpvMedia();
   await m.attach();
+  m.load("http://127.0.0.1:1/test.mkv");
+  await tick();
+  await tick();
+  await mpvEvent("file-loaded");
+  await mpvEvent("playback-restart");
   await property("duration", 600);
   await property("time-pos", 100);
   await property("pause", paused);
@@ -174,5 +182,79 @@ describe("which player an mpv call is for", () => {
       await tick();
       expect(played).toBe(stopFirst ? 0 : 1);
     }
+  });
+
+  test("CRITICAL-3/4 & PERF-4: owner scoping, no premature playing, file-loaded fallback, initialProps, startPaused, loopback skip", async () => {
+    const a = new MpvMedia();
+    await a.attach();
+    const events: string[] = [];
+    for (const t of ["loadedmetadata", "canplay", "play", "pause", "playing", "waiting", "ended", "error"]) {
+      a.addEventListener(t, () => events.push(t));
+    }
+
+    // Before load() (not running): all property & event traffic must be ignored.
+    await property("duration", 1400);
+    await property("pause", false);
+    await property("eof-reached", true);
+    await mpvEvent("end-file", { reason: "error", file_error: "stale" });
+    expect(events).toEqual([]);
+    expect(a.ended).toBe(false);
+
+    // Queue early props including pause=true before load(): flushed into mpv_load initialProps & startPaused (0 mpv_set IPCs).
+    void a.set("volume", 80);
+    void a.set("sub-pos", 92);
+    void a.set("pause", true);
+    const localUrl = "http://127.0.0.1:4242/stream.mkv";
+    a.load(localUrl);
+    await until("mpv_load", 1);
+    const [, loadArgs] = seen("mpv_load")[0];
+    const ownerA = loadArgs.owner as number;
+    expect(loadArgs.initialProps).toEqual({ volume: 80, "sub-pos": 92 });
+    expect(loadArgs.startPaused).toBe(true);
+    expect(seen("mpv_set")).toHaveLength(0);
+    // Loopback URLs skip stream probe listener IPC.
+    expect(calls.some(([c]) => c === "plugin:event|listen" && JSON.stringify(calls).includes("probe"))).toBe(false);
+
+    resolvers[0]();
+    await tick();
+    await tick();
+    expect(events).toEqual(["pause"]);
+    events.length = 0;
+
+    // Events from another owner are dropped completely.
+    await property("pause", false, false, { owner: ownerA + 999 });
+    await property("eof-reached", true, false, { owner: ownerA + 999 });
+    await mpvEvent("file-loaded", { owner: ownerA + 999 });
+    await mpvEvent("playback-restart", { owner: ownerA + 999 });
+    expect(events).toEqual([]);
+
+    // Premature pause:false / paused-for-cache:false / seeking:false before file-loaded + playback-restart MUST NOT emit "playing".
+    await property("pause", false, false, { owner: ownerA });
+    await property("paused-for-cache", false, false, { owner: ownerA });
+    await property("seeking", false, false, { owner: ownerA });
+    expect(events).not.toContain("playing");
+
+    // file-loaded without duration still fires loadedmetadata + canplay so missing-duration streams never wedge.
+    await mpvEvent("file-loaded", { owner: ownerA });
+    expect(events).toContain("loadedmetadata");
+    expect(events).toContain("canplay");
+    expect(events).not.toContain("playing");
+
+    // playback-restart triggers "playing" once unpaused and not buffering.
+    await mpvEvent("playback-restart", { owner: ownerA });
+    expect(events).toContain("playing");
+
+    // mpv_set and mpv_command include owner.
+    await a.set("speed", 1.25);
+    await a.command("get_property", "time-pos");
+    expect(seen("mpv_set").at(-1)?.[1].owner).toBe(ownerA);
+    expect(seen("mpv_command").at(-1)?.[1].owner).toBe(ownerA);
+
+    // After stop(), running is false immediately and trailing events are ignored.
+    events.length = 0;
+    a.stop();
+    await property("eof-reached", true, false, { owner: ownerA });
+    await mpvEvent("end-file", { reason: "error", file_error: "late", owner: ownerA });
+    expect(events).toEqual([]);
   });
 });

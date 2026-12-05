@@ -136,8 +136,14 @@ export const api = {
     return promise;
   },
   resolveStream: (stream: Stream) => call<Playable>("resolve_stream", { stream }),
-  torrentOpen: (stream: Stream, limits: TorrentLimits, stepId: number) => call<TorrentLink>("torrent_open", { stream, limits, stepId }),
-  torrentClose: (limits: TorrentLimits) => call<void>("torrent_close", { limits }),
+  torrentOpen: (
+    stream: Stream,
+    limits: TorrentLimits,
+    stepId: number,
+    episodeHint?: { season?: number; episode?: number; absolute?: number[] },
+  ) => call<TorrentLink>("torrent_open", { stream, limits, stepId, episodeHint: episodeHint ?? null }),
+  torrentClose: (limits: TorrentLimits, stepId?: number) =>
+    call<void>("torrent_close", { limits, stepId: stepId ?? null }),
   streamProbe: (url: string, probeId: number, headers: Record<string, string> | null = null, link = false) =>
     call<string>("stream_probe", { url, probeId, headers, link }),
   streamReady: (url: string, headers: Record<string, string> | null = null) =>
@@ -193,6 +199,7 @@ export const api = {
   settingsDefaults: () => dedupe("settings_defaults", () => call<Settings>("settings_defaults")),
   resetSettings: () => call<Settings>("settings_reset").then(changed),
   mpvAvailable: () => dedupe("mpv_available", () => call<boolean>("mpv_available")),
+  mpvWarm: (userConfig?: boolean) => call<void>("mpv_warm", { userConfig: userConfig ?? false }).catch(() => {}),
   mpvThumbsAvailable: () => dedupe("mpv_thumbs_available", () => call<boolean>("mpv_thumbs_available").catch(() => false)),
   mpvThumb: (timeS: number, durationS: number) =>
     call<ThumbResponse>("mpv_thumb", { timeS, durationS }).catch((): ThumbResponse => ({ status: "unavailable", reason: "no-reader" })),

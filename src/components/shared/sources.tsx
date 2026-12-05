@@ -5,6 +5,7 @@ import { createTooltipController, Tooltip, TooltipArrow, TooltipContent, Tooltip
 import { useTvMode } from "../../tv/tvMode";
 import { errorMessage } from "../../lib/errors";
 import { runtimeSeconds } from "../../lib/format";
+import { titleOfVideo } from "../../lib/library";
 import { useMeta, usePartialStreams, useStreams } from "../../lib/net";
 import {
   airedAt,
@@ -52,7 +53,7 @@ export function useSourcesController({
   const isLoading = whole.isLoading && !data;
 
   const { settings } = useTitleSettings(type, videoId);
-  const baseId = useMemo(() => videoId.replace(/:\d+:\d+$/, ""), [videoId]);
+  const baseId = useMemo(() => titleOfVideo(videoId), [videoId]);
   const { data: meta } = useMeta(type, baseId);
   const wantedTitle = useMemo(() => wantedTitleOf(meta, videoId), [meta, videoId]);
   const runtimeSec = useMemo(() => runtimeSeconds(meta?.runtime), [meta?.runtime]);

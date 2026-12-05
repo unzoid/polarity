@@ -19,7 +19,7 @@ export function shelfEpisodes(episodes: AnimeEpisode[], flags: Map<number, Episo
       return {
         id: e.video?.id ?? `${PENDING_EPISODE}${e.number}`,
         title: e.title ?? ownEpisodeName(e.video?.title) ?? `Episode ${e.number}`,
-        season: 1,
+        season: e.video?.season ?? 1,
         episode: e.number,
         released: e.airDate ?? e.video?.released,
         thumbnail: e.image ?? e.video?.thumbnail ?? (e.video && stillFor(e.video.id)),
