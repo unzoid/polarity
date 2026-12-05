@@ -1926,10 +1926,10 @@ mod tests {
         fast.extend_from_slice(&box_bytes(32, b"mdat"));
         assert!(is_mp4_faststart(&fast));
 
-        // ftyp (16) + free (8) + mdat (32) + moov (24) -> NOT faststart!
+        // ftyp (16) + skip (8) + mdat (32) + moov (24) -> NOT faststart!
         let mut slow = Vec::new();
         slow.extend_from_slice(&box_bytes(16, b"ftyp"));
-        slow.extend_from_slice(&box_bytes(8, b"free"));
+        slow.extend_from_slice(&box_bytes(8, b"skip"));
         slow.extend_from_slice(&box_bytes(32, b"mdat"));
         slow.extend_from_slice(&box_bytes(24, b"moov"));
         assert!(!is_mp4_faststart(&slow));
