@@ -411,7 +411,7 @@ pub(super) async fn autocrop(app: AppHandle, run: u64) {
             (filter, reading) = (CROPDETECT, None);
         }
         // Lock-free connection check (eliminates 60 Hz `conn.lock()` contention).
-        if !mpv.connected.load(Ordering::Acquire) {
+        if !mpv.is_connected() {
             break;
         }
         let mut geom_changed = false;
@@ -491,6 +491,7 @@ pub(super) async fn autocrop(app: AppHandle, run: u64) {
             jumps.reset();
             frames.reset();
             reading_ahead = None;
+            auto_deband_active = false;
         }
         // The lookahead starts with the load (from its opening bars), or
         // later when its setting turns on mid-video (from the bars shown

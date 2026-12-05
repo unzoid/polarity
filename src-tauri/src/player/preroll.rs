@@ -90,7 +90,7 @@ pub(super) struct Found {
 
 /// The opening bars of `url` (sent with header `fields`, played from
 /// `start` s), or `None` when the probe can't run here or finds none clear
-/// within 1.5 s.
+/// within 700 ms.
 pub(super) async fn opening(url: String, fields: Vec<String>, start: f64) -> Option<Found> {
     imp::opening(url, fields, start).await
 }
@@ -169,7 +169,7 @@ mod imp {
     const PROBE_SCALE_WIDTH: u32 = 640;
 
     /// How long a load waits for the probe, at most; it uses what came by then.
-    const BUDGET: Duration = Duration::from_millis(1500);
+    const BUDGET: Duration = Duration::from_millis(700);
 
     /// One keyframe's reading, with the sizes it belongs to.
     type Reading = ((i64, i64), (i64, i64), Option<Measured>);
