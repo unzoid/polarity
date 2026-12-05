@@ -63,6 +63,7 @@ import {
   type PaintDragSession,
   type SelectableEpisode,
 } from "../lib/library/episodeSelection";
+import { loadCoordinator, prefetchStreams, TIER } from "../lib/net";
 import type { EpisodeLayout, Meta, Progress, Video } from "../lib/types";
 import { cardArtUrl, sizedArt } from "../lib/ui";
 import { SCROLLER_SELECTOR } from "../lib/ui/viewport";
@@ -231,6 +232,8 @@ function EpisodeGridInner({
   const suppressClickRef = useRef(false);
   const suppressTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const dragCleanupRef = useRef<(() => void) | null>(null);
+  const prefetchTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const prefetchIdRef = useRef<string | null>(null);
 
   const fallbackStill = fallbackBg ?? cardArtUrl(meta?.background, "landscape");
 
@@ -361,6 +364,7 @@ function EpisodeGridInner({
       if (jumpHighlightTimerRef.current) clearTimeout(jumpHighlightTimerRef.current);
       if (jumpMissTimerRef.current) clearTimeout(jumpMissTimerRef.current);
       if (jumpHintTimerRef.current) clearTimeout(jumpHintTimerRef.current);
+      if (prefetchTimerRef.current) clearTimeout(prefetchTimerRef.current);
       dragCleanupRef.current?.();
     };
   }, []);
@@ -456,11 +460,38 @@ function EpisodeGridInner({
     pendingDragRef.current = null;
   }, []);
 
+  const warmEpisodeStreams = useCallback((videoId: string) => {
+    if (loadCoordinator.shouldShed(TIER.bestEffort)) return;
+    void prefetchStreams("series", videoId).catch(() => {});
+  }, []);
+
+  const scheduleEpisodePrefetch = useCallback((videoId: string) => {
+    if (prefetchIdRef.current === videoId && prefetchTimerRef.current) return;
+    if (prefetchTimerRef.current) clearTimeout(prefetchTimerRef.current);
+    prefetchIdRef.current = videoId;
+    prefetchTimerRef.current = setTimeout(() => {
+      prefetchTimerRef.current = null;
+      warmEpisodeStreams(videoId);
+    }, 90);
+  }, [warmEpisodeStreams]);
+
+  const cancelEpisodePrefetch = useCallback(() => {
+    if (prefetchTimerRef.current) {
+      clearTimeout(prefetchTimerRef.current);
+      prefetchTimerRef.current = null;
+    }
+    prefetchIdRef.current = null;
+  }, []);
+
   const handleTilePointerDown = useCallback(
     (e: ReactPointerEvent<HTMLButtonElement>, tile: TilePayload) => {
       if (tile.s.unreleased || e.button !== 0) return;
       const curSelecting = isSelecting(selectionRef.current);
       const ctrlOnly = (e.ctrlKey || e.metaKey) && !e.shiftKey;
+      if (!e.shiftKey && !curSelecting && !ctrlOnly && e.pointerType !== "touch") {
+        cancelEpisodePrefetch();
+        warmEpisodeStreams(tile.video.id);
+      }
       if (e.shiftKey) e.preventDefault();
       if ((!e.shiftKey && !curSelecting) || ctrlOnly) return;
 
@@ -510,22 +541,33 @@ function EpisodeGridInner({
       window.addEventListener("pointerup", finish);
       window.addEventListener("pointercancel", finish);
     },
-    [advanceDrag, finishPendingDrag],
+    [advanceDrag, finishPendingDrag, cancelEpisodePrefetch, warmEpisodeStreams],
   );
 
   const handleTilePointerEnter = useCallback(
     (e: ReactPointerEvent<HTMLButtonElement>, tile: TilePayload) => {
       const pending = pendingDragRef.current;
-      if (!pending || pending.pointerId !== (e.pointerId ?? 0)) return;
-      if ((e.buttons & 1) === 0) {
-        finishPendingDrag(e.pointerId ?? 0, false);
+      if (pending && pending.pointerId === (e.pointerId ?? 0)) {
+        if ((e.buttons & 1) === 0) {
+          finishPendingDrag(e.pointerId ?? 0, false);
+          return;
+        }
+        if (tile.s.unreleased) return;
+        advanceDrag(tile.video.id);
         return;
       }
-      if (tile.s.unreleased) return;
-      advanceDrag(tile.video.id);
+      if (!tile.s.unreleased && !isSelecting(selectionRef.current)) {
+        scheduleEpisodePrefetch(tile.video.id);
+      }
     },
-    [advanceDrag, finishPendingDrag],
+    [advanceDrag, finishPendingDrag, scheduleEpisodePrefetch],
   );
+
+  const handleTileFocus = useCallback((tile: TilePayload) => {
+    if (!tile.s.unreleased && !isSelecting(selectionRef.current)) {
+      scheduleEpisodePrefetch(tile.video.id);
+    }
+  }, [scheduleEpisodePrefetch]);
 
   const handleTileClick = useCallback((e: ReactMouseEvent<HTMLButtonElement>, tile: TilePayload) => {
     if (tile.s.unreleased) return;
@@ -892,6 +934,8 @@ function EpisodeGridInner({
               onTileClick={handleTileClick}
               onTilePointerDown={handleTilePointerDown}
               onTilePointerEnter={handleTilePointerEnter}
+              onTilePointerLeave={cancelEpisodePrefetch}
+              onTileFocus={handleTileFocus}
               onContextMenu={handleContextMenu}
             />
           ) : (
@@ -907,6 +951,8 @@ function EpisodeGridInner({
                   onTileClick={handleTileClick}
                   onTilePointerDown={handleTilePointerDown}
                   onTilePointerEnter={handleTilePointerEnter}
+                  onTilePointerLeave={cancelEpisodePrefetch}
+                  onTileFocus={handleTileFocus}
                 />
               ))}
             </ol>
@@ -1107,6 +1153,8 @@ const VirtualizedTileGrid = memo(function VirtualizedTileGrid({
   onTileClick,
   onTilePointerDown,
   onTilePointerEnter,
+  onTilePointerLeave,
+  onTileFocus,
   onContextMenu,
 }: {
   visible: readonly TilePayload[];
@@ -1118,6 +1166,8 @@ const VirtualizedTileGrid = memo(function VirtualizedTileGrid({
   onTileClick: (e: ReactMouseEvent<HTMLButtonElement>, tile: TilePayload) => void;
   onTilePointerDown: (e: ReactPointerEvent<HTMLButtonElement>, tile: TilePayload) => void;
   onTilePointerEnter: (e: ReactPointerEvent<HTMLButtonElement>, tile: TilePayload) => void;
+  onTilePointerLeave: () => void;
+  onTileFocus: (tile: TilePayload) => void;
   onContextMenu: (e: ReactMouseEvent<HTMLElement>) => void;
 }) {
   const rowsRef = useRef<HTMLDivElement>(null);
@@ -1199,6 +1249,8 @@ const VirtualizedTileGrid = memo(function VirtualizedTileGrid({
                 onTileClick={onTileClick}
                 onTilePointerDown={onTilePointerDown}
                 onTilePointerEnter={onTilePointerEnter}
+                onTilePointerLeave={onTilePointerLeave}
+                onTileFocus={onTileFocus}
               />
             ))}
           </ol>
@@ -1218,6 +1270,8 @@ const EpisodeTile = memo(function EpisodeTile({
   onTileClick,
   onTilePointerDown,
   onTilePointerEnter,
+  onTilePointerLeave,
+  onTileFocus,
 }: {
   index: number;
   tile: TilePayload;
@@ -1227,6 +1281,8 @@ const EpisodeTile = memo(function EpisodeTile({
   onTileClick: (e: ReactMouseEvent<HTMLButtonElement>, tile: TilePayload) => void;
   onTilePointerDown: (e: ReactPointerEvent<HTMLButtonElement>, tile: TilePayload) => void;
   onTilePointerEnter: (e: ReactPointerEvent<HTMLButtonElement>, tile: TilePayload) => void;
+  onTilePointerLeave: () => void;
+  onTileFocus: (tile: TilePayload) => void;
 }) {
   const { video: v, number, flag, s, isUpNext, downloaded, downloading } = tile;
   const label = [
@@ -1260,6 +1316,9 @@ const EpisodeTile = memo(function EpisodeTile({
         data-unreleased={s.unreleased || undefined}
         onPointerDown={(e) => onTilePointerDown(e, tile)}
         onPointerEnter={(e) => onTilePointerEnter(e, tile)}
+        onPointerLeave={onTilePointerLeave}
+        onFocus={() => onTileFocus(tile)}
+        onBlur={onTilePointerLeave}
         onClick={(e) => onTileClick(e, tile)}
       >
         {isUpNext ? <span className="dk-epg-next-num"><IconPlay size={10} /><span>{number}</span></span> : <span className="dk-epg-num">{number}</span>}

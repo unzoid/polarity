@@ -8,7 +8,7 @@ import { Img } from "../../Img";
 import { imdbUrl } from "../../RatingRing";
 import { TitleLogo } from "../../TitleLogo";
 import { SeasonPicker } from "../../title/SeasonPicker";
-import { useSourcePicker } from "../../title/SourcePicker";
+import { preloadSourcesOverlay, useSourcePicker } from "../../title/SourcePicker";
 import { ScoreRow } from "../../title/TitleDetails";
 import { openTrailer } from "../../Trailer";
 import { episodeFlagsSource, playContext, useAnimeShowInfo, useEpisodeFlags, type EpisodeFlags } from "../../../lib/anime";
@@ -17,14 +17,14 @@ import { errorMessage } from "../../../lib/errors";
 import { episodeCode, formatRemaining, formatRuntime } from "../../../lib/format";
 import {
   LONG_ANIME_EPISODE_THRESHOLD, absoluteEpisodeNumbers, animeChunkGroups, animeSeasonSlices, downloadableEpisodes,
-  isContinuousLongAnime, progressMap, resolveAnimeSeasonContext, seasonsOf, shelfGroupOf, shelfGroups, upNext,
+  isContinuousLongAnime, nextVideo, progressMap, resolveAnimeSeasonContext, seasonsOf, shelfGroupOf, shelfGroups, upNext,
   useEpisodeOrders, watchedFraction,
 } from "../../../lib/library";
-import { useMeta, useProgress, useRatings, useStreams } from "../../../lib/net";
-import { isResumable, trailerFor, useFileTrailer, usePlayTarget, type PlayRequest } from "../../../lib/playback";
+import { cachedStreams, loadCoordinator, prefetchStreams, TIER, useMeta, useProgress, useRatings } from "../../../lib/net";
+import { isResumable, trailerFor, useFileTrailer, usePlayTarget, warmLinks, type PlayRequest } from "../../../lib/playback";
 import { setPrefs, usePrefs } from "../../../lib/settings";
-import type { AnimeSeasonMapping, ContentType, ExternalRatings, Meta, MetaPreview, Progress, Video } from "../../../lib/types";
-import { detailBackdropUrl, sizedArt } from "../../../lib/ui";
+import type { AnimeSeasonMapping, ContentType, ExternalRatings, Meta, MetaPreview, Progress, RankedStream, Video } from "../../../lib/types";
+import { detailBackdropUrl, sizedArt, useCardIntent } from "../../../lib/ui";
 import { filterEpisodes } from "../../../desk/EpisodeTools";
 import { IconPlay, IconPlus, IconSources, IconTrailer } from "../../../phone/icons";
 import { compactRuntime, countWatched, seriesEpisodeRequest, shortCode, useOfferedEpisode, useSurfaceTabs } from "./titleModel";
@@ -78,6 +78,28 @@ export function DeskTitleOutline({ preview, art: directArt }: { preview?: MetaPr
   );
 }
 
+const HTTP_URL_RE = /^https?:\/\//i;
+
+/** Computes episode count upper bound for a season slice so trailing episodes on gapped seasons aren't dropped by `playContext`. */
+export function sliceEpisodeCount(episodes: readonly [videoId: string, n: number, absolute?: number][]): number {
+  let max = episodes.length;
+  for (let i = 0; i < episodes.length; i++) {
+    const n = episodes[i][1];
+    if (n > max) max = n;
+  }
+  return max;
+}
+
+function topWarmCandidates(streams: readonly RankedStream[] | undefined): RankedStream[] {
+  if (!streams?.length) return [];
+  const out: RankedStream[] = [];
+  for (let i = 0; i < streams.length && out.length < 2; i++) {
+    const s = streams[i];
+    if (!s.otherEpisode && !s.quality.lowQualitySource && s.stream.url && HTTP_URL_RE.test(s.stream.url)) out.push(s);
+  }
+  return out;
+}
+
 function defaultShelf(meta: Meta, video?: Video): Shelf | undefined {
   const id = video?.season ?? seasonsOf(meta).find((s) => s > 0);
   return id === undefined ? undefined : { id, label: id === 0 ? "Specials" : `Season ${id}`, videos: meta.videos.filter((v) => v.season === id) };
@@ -87,16 +109,71 @@ function defaultShelf(meta: Meta, video?: Video): Shelf | undefined {
 export function ShowTitleSurface({ mode, type, id, preview, episode, season, top, onClose, onBack }: ShowTitleSurfaceProps) {
   const desk = mode === "desk", series = type === "series";
   const { data: meta, isError, error } = useMeta(type, id);
-  const { data: animeInfo } = useAnimeShowInfo(id, series);
+  const { data: animeInfo, isPending: animeInfoPending } = useAnimeShowInfo(id, series);
   const verdict = useTitleVerdict(meta ?? preview, !!meta || isError);
   const item: MetaPreview | undefined = verdict === "show" ? (meta ?? preview) : undefined;
 
   const { onSheet, trailer, picker } = useSurfaceShell(id, top && verdict === "show");
   const { next, videoId, resumeAt } = usePlayTarget(item ?? { id, type, name: "" }, meta);
-  useStreams(type, videoId);
-  const { data: progress } = useProgress(id);
+  const { data: progress, isPending: progressPending } = useProgress(id);
   const { data: fileTrailer, isFetching: trailerFetching } = useFileTrailer(id);
   const { data: ratings, isLoading: ratingsLoading } = useRatings(type, id);
+
+  const regularEpisodes = useMemo(() => (series && meta ? meta.videos.filter((v) => v.season > 0) : []), [series, meta]);
+  const seasonSlices = useMemo(
+    () => (series && animeInfo?.isAnime && regularEpisodes.length ? animeSeasonSlices(regularEpisodes, animeInfo.seasons, animeInfo.malId) : []),
+    [series, animeInfo, regularEpisodes],
+  );
+
+  // Remember anime season context in one batched write before prefetching streams for the settled target episode.
+  const canPrefetch = verdict === "show" && !!videoId && !progressPending && (!series || (!!meta && !animeInfoPending));
+  useEffect(() => {
+    if (meta && seasonSlices.length) {
+      playContext.rememberMany(
+        meta.id,
+        seasonSlices.map((s) => ({
+          ids: {
+            mal: s.malId,
+            kitsu: s.kitsuId,
+            anilist: s.anilistId,
+            count: sliceEpisodeCount(s.episodes) || undefined,
+            names: s.episodes.length ? playContext.seasonNames(s.episodes[0][0]) : undefined,
+          },
+          episodes: s.episodes,
+        })),
+      );
+    }
+    if (!canPrefetch || !videoId || loadCoordinator.shouldShed(TIER.bestEffort)) return;
+    let live = true;
+    let releaseWarm: (() => void) | undefined;
+    void prefetchStreams(type, videoId)
+      .then(() => {
+        if (!live) return;
+        const top2 = topWarmCandidates(cachedStreams(type, videoId));
+        if (top2.length) releaseWarm = warmLinks(top2);
+        if (series && meta && !loadCoordinator.shouldShed(TIER.bestEffort)) {
+          const following = nextVideo(meta, videoId);
+          if (following) void prefetchStreams("series", following.id).catch(() => {});
+        }
+      })
+      .catch(() => {});
+    return () => {
+      live = false;
+      releaseWarm?.();
+    };
+  }, [canPrefetch, type, videoId, series, meta, seasonSlices]);
+
+  const targetVideoId = series && progressPending ? undefined : videoId;
+  const warmTarget = useCallback(() => {
+    if (!targetVideoId) return;
+    const top2 = topWarmCandidates(cachedStreams(type, targetVideoId));
+    if (top2.length) warmLinks(top2);
+    else if (!loadCoordinator.shouldShed(TIER.bestEffort)) void prefetchStreams(type, targetVideoId).catch(() => {});
+  }, [type, targetVideoId]);
+  const sourcesIntent = useCardIntent(() => {
+    preloadSourcesOverlay();
+    warmTarget();
+  }, 90);
 
   const tabs = useMemo((): { id: ShowTab; label: string }[] => [
     ...(series ? [{ id: "episodes" as const, label: "Episodes" }] : []),
@@ -116,8 +193,8 @@ export function ShowTitleSurface({ mode, type, id, preview, episode, season, top
 
   const video = series ? next?.video : undefined;
   const watched = series ? (video ? progress?.find((p) => p.videoId === video.id) : undefined) : progress?.find((p) => p.videoId === id);
-  const request: PlayRequest | null = videoId
-    ? { type, metaId: id, videoId, resumable: isResumable(watched, watchedFraction()), subtitle: video ? (video.title?.trim() ? `${episodeCode(video.season, video.episode)} · ${video.title.trim()}` : episodeCode(video.season, video.episode)) : item.name }
+  const request: PlayRequest | null = targetVideoId
+    ? { type, metaId: id, videoId: targetVideoId, resumable: isResumable(watched, watchedFraction()), subtitle: video ? (video.title?.trim() ? `${episodeCode(video.season, video.episode)} · ${video.title.trim()}` : episodeCode(video.season, video.episode)) : item.name }
     : null;
   const resuming = !!resumeAt && !!watched?.duration;
   const isUpNext = series && next?.kind === "next" && !!video;
@@ -135,7 +212,7 @@ export function ShowTitleSurface({ mode, type, id, preview, episode, season, top
           <IconTrailer size={27} />
         </SurfaceAction>
       )}
-      <SurfaceAction mode={mode} label="Sources" disabled={!request} wait={!request && waiting} onClick={() => request && picker.choose(request)}><IconSources size={27} /></SurfaceAction>
+      <SurfaceAction mode={mode} label="Sources" disabled={!request} wait={!request && waiting} intent={sourcesIntent} onClick={() => request && picker.choose(request)}><IconSources size={27} /></SurfaceAction>
       {desk ? (
         seasonShelf ? <SurfaceSeasonDownload mode="desk" item={item} videos={downloadableEpisodes(seasonShelf.videos)} season={seasonShelf.id} label={seasonShelf.label} />
           : series && waiting && <WaitSeasonDownload />
@@ -153,7 +230,7 @@ export function ShowTitleSurface({ mode, type, id, preview, episode, season, top
       trailer={trailer}
       facts={<SurfaceFacts mode={mode} item={item} meta={meta} continuousAnime={desk && !!meta && isContinuousLongAnime(meta.videos, !!animeInfo?.isAnime, animeInfo?.seasons)} scored={ratings?.imdb != null} />}
       scores={desk ? <TitleScores item={item} ratings={ratings} loading={ratingsLoading} /> : <div className="ps-scores"><ScoreRow ratings={ratings} /></div>}
-      playLabel={playLabel} canPlay={!!request} playWait={!request && waiting} onPlay={() => request && picker.play(request)}
+      playLabel={playLabel} canPlay={!!request} playWait={!request && waiting} onPlay={() => request && picker.play(request)} onPlayIntent={warmTarget}
       downloadBtn={!series || video ? <DownloadButton item={item} video={video} className={desk ? "dk-t-btn dk-t-btn-grey" : "ps-btn ps-btn-grey"} size={22} text={video ? `Download ${shortCode(video)}` : "Download"} /> : desk && waiting && <WaitDownload />}
       actions={actionsNode} synopsis={item.description} phoneSynopsis={(resuming || isUpNext) && video?.overview ? video.overview : item.description}
       resume={resuming && watched ? { fraction: watched.position / watched.duration, remaining: formatRemaining(watched.position, watched.duration), line: videoLine, overview: video?.overview } : undefined}
@@ -229,21 +306,6 @@ function ShowEpisodesPanel({
   }, [flags, flagsUseAbsolute, absNumbers, seasonMapping]);
   const hasRecaps = useMemo(() => !!flags && [...flags.values()].some((f) => f.recap), [flags]);
 
-  const seasonSlices = useMemo(
-    () => (isAnime ? animeSeasonSlices(regularEpisodes, animeSeasons, animeMalId) : []),
-    [isAnime, regularEpisodes, animeSeasons, animeMalId],
-  );
-  useEffect(() => {
-    if (!seasonSlices.length) return;
-    for (const s of seasonSlices) {
-      const existingNames = s.episodes.length ? playContext.seasonNames(s.episodes[0][0]) : undefined;
-      playContext.remember(
-        meta.id,
-        { mal: s.malId, kitsu: s.kitsuId, anilist: s.anilistId, count: s.episodes.length || undefined, names: existingNames },
-        s.episodes,
-      );
-    }
-  }, [meta.id, seasonSlices]);
   useEffect(() => {
     if (!desk || !flags) return;
     const scope = flagsUseAbsolute ? regularEpisodes : episodes;

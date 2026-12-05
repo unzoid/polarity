@@ -11,7 +11,7 @@ const HTTP_RE = /^https?:\/\//i;
 const known = new Map<string, { readiness: Readiness; at: number }>();
 const asking = new Map<string, Promise<Readiness>>();
 const wanting = new Map<string, number>();
-const queue = new ExclusivePriorityQueue<string>(2);
+const queue = new ExclusivePriorityQueue<string>(4);
 
 const want = (url: string, by: number) => {
   const n = (wanting.get(url) ?? 0) + by;
@@ -48,7 +48,8 @@ export function checkReadiness(s: RankedStream, priority = 0, tier: ShedTier = T
     .run(hostKey(url), async (): Promise<Readiness> => {
       if (!wanting.has(url) || loadCoordinator.shouldShed(tier)) return { state: "unchecked" };
       const started = Date.now();
-      const readiness = await api.streamReady(url, requestHeaders(s.stream)).catch((): Readiness => ({ state: "unchecked" }));
+      const raw = await api.streamReady(url, requestHeaders(s.stream)).catch((): Readiness => ({ state: "unchecked" }));
+      const readiness: Readiness = raw && typeof raw === "object" && "state" in raw ? raw : { state: "unchecked" };
       loadCoordinator.recordLatency(Date.now() - started);
       if (readiness.state !== "unchecked") known.set(url, { readiness, at: Date.now() });
       return readiness;
@@ -68,6 +69,7 @@ export function warmLinks(streams: RankedStream[]): () => void {
 export async function firstReady(
   streams: RankedStream[],
   signal?: AbortSignal,
+  tier: ShedTier = TIER.bestEffort,
 ): Promise<{ stream: RankedStream; readiness: Extract<Readiness, { state: "ready" }> } | null> {
   const candidates = streams.filter((s) => !!s.stream.url && HTTP_RE.test(s.stream.url));
   if (!candidates.length || signal?.aborted) return null;
@@ -86,7 +88,7 @@ export async function firstReady(
     const onAbort = () => finish(null);
     signal?.addEventListener("abort", onAbort, { once: true });
     candidates.forEach((s, idx) => {
-      void checkReadiness(s, idx).then((r) => {
+      void checkReadiness(s, idx, tier).then((r) => {
         if (settled) return;
         if (r.state === "ready") finish({ stream: s, readiness: r });
         else if (--remaining <= 0) finish(null);

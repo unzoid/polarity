@@ -1,11 +1,15 @@
 import "../styles/detail.css";
 import "./title-family.css";
 import { Dialog, DialogClose, DialogContent, DialogTitle } from "@ui-sdk/react/dialog";
-import { memo, useLayoutEffect, useRef } from "react";
+import { memo, useEffect, useLayoutEffect, useRef } from "react";
 import { rectOf, reduced, useAnimationTracker, useStackedEntryTransition, type Rect } from "../components/shared/title/cardMotion";
 import { ErrorBoundary } from "../components/ui/ErrorBoundary";
 import { Tip } from "../components/ui/Tooltip";
+import { getViewingLimit, withinLimit } from "../lib/catalog";
+import { upNext } from "../lib/library";
+import { isAnimeQuery, keys, loadCoordinator, prefetchStreams, queryClient, TIER } from "../lib/net";
 import type { Entry } from "../lib/router";
+import type { Meta, Progress } from "../lib/types";
 import { IconBack, IconClose } from "../phone/icons";
 import { liveOrigin, type Origin } from "../phone/origin";
 import { contentScale, easeOutSamples, ghostFrame, lerpRect, play, ramp, samples } from "./motion";
@@ -52,6 +56,25 @@ export const TitleDialog = memo(function TitleDialog({
   const top = entries[entries.length - 1];
   const stage = () => document.querySelector<HTMLElement>(".dk-stage");
   const clearRecede = () => { const p = stage(); if (p && !document.querySelector(".dk-layer:not([data-leaving])")) p.removeAttribute("data-recede"); };
+
+  // Frame-0 speculative stream prefetch while the dialog opening animation runs (movies immediately; series when cached upNext is known).
+  useEffect(() => {
+    if (leaving || top.route.name !== "detail" || loadCoordinator.shouldShed(TIER.bestEffort)) return;
+    const r = top.route;
+    const limit = getViewingLimit();
+    if (limit.limit !== null && (!r.preview || !withinLimit(r.preview, limit))) return;
+    if (r.type === "movie") {
+      void prefetchStreams("movie", r.id).catch(() => {});
+      return;
+    }
+    const cachedMeta = queryClient.getQueryData<Meta>(keys.meta("series", r.id));
+    const cachedProgress = queryClient.getQueryData<Progress[]>(keys.progress(r.id));
+    if (!cachedMeta || !cachedProgress) return;
+    // Defer anime series to ShowTitleSurface until playContext.rememberMany populates Kitsu/absolute IDs.
+    if (queryClient.getQueryData<boolean>(isAnimeQuery(r.id).queryKey) === true) return;
+    const target = upNext(cachedMeta, cachedProgress).video?.id;
+    if (target) void prefetchStreams("series", target).catch(() => {});
+  }, [top.key, top.route, leaving]);
 
   useLayoutEffect(() => {
     const el = box.current;

@@ -14,7 +14,7 @@ import { useEpisodeRatings } from "../../title/EpisodeRatings";
 import { playExtra } from "../../title/ExtrasShelf";
 import { useLibraryToggle } from "../../title/LibraryButton";
 import { PlaylistChecklist, usePlaylistChecklist } from "../../title/PlaylistChecklist";
-import { SourcePicker, useSourcePicker, type SourcePickerState } from "../../title/SourcePicker";
+import { preloadSourcesOverlay, SourcePicker, useSourcePicker, type SourcePickerState } from "../../title/SourcePicker";
 import { AgeRatingBadge } from "../../title/TitleDetails";
 import { openTrailer, useTrailerOpen } from "../../Trailer";
 import { EmptyState } from "../../ui/EmptyState";
@@ -25,12 +25,12 @@ import { api } from "../../../lib/api";
 import { extraKind, extraStills, useBrowseVisible, useListable } from "../../../lib/catalog";
 import { formatRemaining, formatRuntime } from "../../../lib/format";
 import { episodeEntry, seasonsOf } from "../../../lib/library";
-import { useCollection, useRecommend } from "../../../lib/net";
+import { loadCoordinator, prefetchStreams, TIER, useCollection, useRecommend } from "../../../lib/net";
 import { trailerFor } from "../../../lib/playback";
 import { useNavigation } from "../../../lib/router";
 import { setPrefs, useEpisodeLayout, usePrefs } from "../../../lib/settings";
 import type { ContentType, EpisodeLayout, Extra, Meta, MetaPreview, Progress, Video } from "../../../lib/types";
-import { cardArtUrl, sizedArt } from "../../../lib/ui";
+import { cardArtUrl, sizedArt, useCardIntent } from "../../../lib/ui";
 import { useHorizontalWindow, useVerticalWindow } from "../../../lib/ui/windowing";
 import { EpisodeGrid, EpisodeLayoutSwitch } from "../../../desk/EpisodeGrid";
 import { AnimatedSwap, EpisodeSearch } from "../../../desk/EpisodeTools";
@@ -134,7 +134,7 @@ const PhoneProgress = ({ fraction, className = "ph-progress" }: { fraction: numb
 export interface TitleSurfaceShellProps<T extends string> {
   mode: SurfaceMode; name: string; subtitle?: string; art?: string; artFallbacks?: string[]; logoSrc?: string; logos?: string[];
   trailer: { node: ReactNode; state: string; muted: boolean; replay: () => void; toggleMute: () => void };
-  facts: ReactNode; scores?: ReactNode; airing?: ReactNode; playLabel: string; canPlay: boolean; playWait?: boolean; onPlay: () => void;
+  facts: ReactNode; scores?: ReactNode; airing?: ReactNode; playLabel: string; canPlay: boolean; playWait?: boolean; onPlay: () => void; onPlayIntent?: () => void;
   downloadBtn?: ReactNode; actions: ReactNode; synopsis?: string; phoneSynopsis?: string;
   resume?: { fraction: number; remaining: string; line?: string; overview?: string }; upNext?: { line?: string; overview?: string };
   credits: ReactNode; tabs: { id: T; label: string }[]; shownTab: T; tabDir: number; onPickTab: (tab: T) => void; tabBody: ReactNode;
@@ -147,8 +147,12 @@ export function TitleSurfaceShell<T extends string>(p: TitleSurfaceShellProps<T>
   useEffect(() => setLogoFailed(false), [p.logoSrc]);
   const logoShown = desk && !!p.logoSrc && !logoFailed;
 
+  const warmPlay = useCallback(() => {
+    preloadPlayerNow();
+    p.onPlayIntent?.();
+  }, [p.onPlayIntent]);
   const playBtn = (
-    <button type="button" className={desk ? "dk-t-btn dk-t-btn-white" : "ps-btn ps-btn-white"} disabled={!p.canPlay} data-wait={desk && p.playWait ? true : undefined} onPointerEnter={desk ? preloadPlayerNow : undefined} onPointerDown={preloadPlayerNow} onClick={p.onPlay}>
+    <button type="button" className={desk ? "dk-t-btn dk-t-btn-white" : "ps-btn ps-btn-white"} disabled={!p.canPlay} data-wait={desk && p.playWait ? true : undefined} onPointerEnter={desk ? warmPlay : undefined} onPointerDown={warmPlay} onClick={p.onPlay}>
       <IconPlay size={desk ? 24 : 27} />{p.playLabel}
     </button>
   );
@@ -207,7 +211,7 @@ export function TitleSurfaceShell<T extends string>(p: TitleSurfaceShellProps<T>
   return (
     <SurfaceModeCtx.Provider value={p.mode}>
       <div className={desk ? "dk-t" : "ps-body"}>
-        {desk && <PinnedBar anchor={actionRow} name={p.name}><CompactPlay label={p.playLabel} disabled={!p.canPlay} onPlay={p.onPlay} onPreload={preloadPlayerNow} /></PinnedBar>}
+        {desk && <PinnedBar anchor={actionRow} name={p.name}><CompactPlay label={p.playLabel} disabled={!p.canPlay} onPlay={p.onPlay} onPreload={warmPlay} /></PinnedBar>}
         {media}
         {desk ? <>{info}{tabsNode}</> : <div className="ps-scroll">{info}{p.actions}{tabsNode}</div>}
         <SourcePicker picker={p.picker} />
@@ -216,9 +220,9 @@ export function TitleSurfaceShell<T extends string>(p: TitleSurfaceShellProps<T>
   );
 }
 
-export function SurfaceAction({ mode: m, label, onClick, pressed, disabled, wait, title, children }: { mode?: SurfaceMode; label: ReactNode; onClick: () => void; pressed?: boolean; disabled?: boolean; wait?: boolean; title?: string; children: ReactNode }) {
+export function SurfaceAction({ mode: m, label, onClick, pressed, disabled, wait, title, intent, children }: { mode?: SurfaceMode; label: ReactNode; onClick: () => void; pressed?: boolean; disabled?: boolean; wait?: boolean; title?: string; intent?: ReturnType<typeof useCardIntent>; children: ReactNode }) {
   const mode = useMode(m), cls = mode === "desk" ? "dk-t-action" : "ps-action";
-  const btn = <button type="button" className={cls} aria-pressed={pressed} disabled={disabled} data-wait={(mode === "desk" && wait) || undefined} onClick={onClick}><span className={`${cls}-glyph`}>{children}</span><span className={`${cls}-label`}>{label}</span></button>;
+  const btn = <button type="button" className={cls} aria-pressed={pressed} disabled={disabled} data-wait={(mode === "desk" && wait) || undefined} {...(!disabled ? intent : undefined)} onClick={onClick}><span className={`${cls}-glyph`}>{children}</span><span className={`${cls}-label`}>{label}</span></button>;
   return mode === "desk" ? <Tip content={title} multiline side="top" disabled={disabled}>{btn}</Tip> : btn;
 }
 
@@ -365,12 +369,22 @@ export const PhoneLayoutSwitch = ({ layout, onChange }: { layout: EpisodeLayout;
   </div>
 );
 
-const DeskEpTools = ({ meta, video, slotCls, size, label, onSources }: { meta: Meta; video?: Video; slotCls?: string; size: number; label: string; onSources?: () => void }) => (
-  <span className={slotCls ? `dk-ep-dl-slot ${slotCls}` : "dk-ep-dl-slot"}>
-    <DownloadButton item={meta} video={video} className="dk-ep-dl" size={size} />
-    {onSources && <Tip content="Choose source" side="top"><button type="button" className="dk-ep-src" aria-label={label} onClick={onSources}><IconSources size={size} /></button></Tip>}
-  </span>
-);
+const DeskEpTools = ({ meta, video, slotCls, size, label, onSources }: { meta: Meta; video?: Video; slotCls?: string; size: number; label: string; onSources?: () => void }) => {
+  const srcIntent = useCardIntent(() => {
+    preloadSourcesOverlay();
+    if (!loadCoordinator.shouldShed(TIER.bestEffort)) {
+      const ty = video ? "series" : meta.type;
+      const vid = video ? video.id : meta.id;
+      void prefetchStreams(ty, vid).catch(() => {});
+    }
+  }, 90);
+  return (
+    <span className={slotCls ? `dk-ep-dl-slot ${slotCls}` : "dk-ep-dl-slot"}>
+      <DownloadButton item={meta} video={video} className="dk-ep-dl" size={size} />
+      {onSources && <Tip content="Choose source" side="top"><button type="button" className="dk-ep-src" aria-label={label} {...srcIntent} onClick={onSources}><IconSources size={size} /></button></Tip>}
+    </span>
+  );
+};
 const EpBadges = ({ desk, flag }: { desk: boolean; flag?: EpisodeFlags }) => (
   <>{flag?.filler && <span className={desk ? "dk-ep-badge" : "ps-ep-badge"} data-kind={desk ? "filler" : undefined}>Filler</span>}{flag?.recap && <span className={desk ? "dk-ep-badge" : "ps-ep-badge"} data-kind={desk ? "recap" : undefined}>Recap</span>}</>
 );
@@ -485,6 +499,12 @@ const SurfaceEpisodeItem = memo(function SurfaceEpisodeItem({
   const fallback = fallbackBg ?? (meta ? cardArtUrl(meta.background, "landscape") : undefined);
   const menuProps = meta && s.playable ? cardMenu(meta, episodeEntry(meta, v, p), { episode: true }) : {};
   const title = v.title?.trim() || `Episode ${desk ? number : v.episode}`;
+  const epIntent = useCardIntent(() => {
+    if (!s.playable) return;
+    preloadPlayerNow();
+    preloadSourcesOverlay();
+    if (!loadCoordinator.shouldShed(TIER.bestEffort)) void prefetchStreams("series", v.id).catch(() => {});
+  }, 90);
   const stillImg = card || (still && !failed)
     ? <Img src={still} fallbacks={fallback ? [fallback] : undefined} alt="" loading="lazy" onFail={!card && !fallbackBg ? () => setFailed(true) : undefined} />
     : <span className={desk ? "dk-ep-blank" : "ps-episode-blank"} />;
@@ -492,7 +512,7 @@ const SurfaceEpisodeItem = memo(function SurfaceEpisodeItem({
   if (card) {
     return (
       <li className={desk ? "dk-ep-card" : "ps-ep-card"} data-up-next={isUpNext || undefined} data-unreleased={(desk && s.unreleased) || undefined} {...menuProps}>
-        <button type="button" className={desk ? "dk-ep-still scheme-dark" : "ps-ep-still scheme-dark"} data-progress={(desk && s.inProgress) || undefined} aria-label={`Play episode ${number}`} disabled={!s.playable} onClick={() => onPlay(v)}>
+        <button type="button" className={desk ? "dk-ep-still scheme-dark" : "ps-ep-still scheme-dark"} data-progress={(desk && s.inProgress) || undefined} aria-label={`Play episode ${number}`} disabled={!s.playable} {...(s.playable ? epIntent : undefined)} onClick={() => onPlay(v)}>
           {stillImg}
           {desk ? <DeskStillOverlay s={s} card /> : <>{s.playable ? <span className="ps-ep-play" aria-hidden><IconPlay size={18} /></span> : <span className="ps-ep-soon">{s.shortDate ?? "Soon"}</span>}<PhoneProgress fraction={s.fraction} /></>}
         </button>
@@ -531,7 +551,7 @@ const SurfaceEpisodeItem = memo(function SurfaceEpisodeItem({
   }
   return (
     <li className="dk-ep" data-up-next={isUpNext || undefined} data-unreleased={s.unreleased || undefined} {...menuProps}>
-      <button type="button" className="dk-ep-main" aria-label={`Play episode ${number}: ${v.title?.trim() || `Episode ${v.episode}`}`} disabled={!s.playable} onClick={() => s.playable && onPlay(v)}>
+      <button type="button" className="dk-ep-main" aria-label={`Play episode ${number}: ${v.title?.trim() || `Episode ${v.episode}`}`} disabled={!s.playable} {...(s.playable ? epIntent : undefined)} onClick={() => s.playable && onPlay(v)}>
         <span className="dk-ep-row-num tabular">{number}</span>
         <span className="dk-ep-row-still scheme-dark" data-progress={s.inProgress || undefined}>{stillImg}<DeskStillOverlay s={s} card={false} /></span>
         <span className="dk-ep-body">

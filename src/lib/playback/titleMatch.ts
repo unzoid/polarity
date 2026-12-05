@@ -448,13 +448,55 @@ function compareCandidate(
   return { kind: sawSpinoff ? "spinoff" : "mismatch", key: fileContent.join(" ") };
 }
 
+interface DecidedResult {
+  kind: MatchKind;
+  display: string | null;
+  key: string | null;
+}
+
+const TITLE_MATCH_CACHE_MAX = 512;
+const WANTED_CACHE_MAX = 32;
+const titleMatchLru = new Map<string, DecidedResult | null>();
+const wantedLru = new Map<string, { variants: WantedVariant[]; wantedWords: Set<string>; scripts: Set<ScriptKind>; episodeWords: Set<string> }>();
+
+function lruGet<V>(map: Map<string, V>, key: string): V | undefined {
+  const val = map.get(key);
+  if (val !== undefined) {
+    map.delete(key);
+    map.set(key, val);
+  }
+  return val;
+}
+
+function lruSet<V>(map: Map<string, V>, key: string, val: V, max: number) {
+  if (map.has(key)) map.delete(key);
+  else if (map.size >= max) {
+    const oldest = map.keys().next().value;
+    if (oldest !== undefined) map.delete(oldest);
+  }
+  map.set(key, val);
+}
+
+/** Testing helper: clear the cross-snapshot titleMatch LRU caches. */
+export function clearTitleMatchCache() {
+  titleMatchLru.clear();
+  wantedLru.clear();
+}
+
 export function findWrongTitles(streams: readonly RankedStream[], wanted?: WantedTitle | null): Map<RankedStream, string> {
   const out = new Map<RankedStream, string>();
   if (!wanted?.names.length || !streams.length) return out;
-  const { variants, wantedWords, scripts } = expandWanted(wanted.names);
+  const wantedKey = `${wanted.isSeries ? "1" : "0"}\u0001${wanted.names.join("\u0002")}\u0001${wanted.episodeTitle ?? ""}`;
+  let expanded = lruGet(wantedLru, wantedKey);
+  if (!expanded) {
+    const exp = expandWanted(wanted.names);
+    const episodeWords = new Set(wanted.episodeTitle ? contentTokens(tokenize(wanted.episodeTitle)) : []);
+    expanded = { ...exp, episodeWords };
+    lruSet(wantedLru, wantedKey, expanded, WANTED_CACHE_MAX);
+  }
+  const { variants, wantedWords, scripts, episodeWords } = expanded;
   if (!variants.length) return out;
 
-  const episodeWords = new Set(wanted.episodeTitle ? contentTokens(tokenize(wanted.episodeTitle)) : []);
   const opts: ExtractOptions = { isSeries: wanted.isSeries, wantedWords };
 
   interface Classified {
@@ -473,13 +515,6 @@ export function findWrongTitles(streams: readonly RankedStream[], wanted?: Wante
     }
     return hit;
   };
-
-  interface DecidedResult {
-    kind: MatchKind;
-    display: string | null;
-    key: string | null;
-  }
-  const fileResultCache = new Map<string, DecidedResult | null>();
 
   const decidePool = (cands: string[]): DecidedResult | null => {
     let spinoffDisplay: string | null = null;
@@ -507,7 +542,6 @@ export function findWrongTitles(streams: readonly RankedStream[], wanted?: Wante
   const n = streams.length;
   const classified: Classified[] = new Array(n);
   let matchCount = 0;
-  let titledCount = 0;
   let mismatchCounts: Map<string, number> | undefined;
   let mismatchFansub: Map<string, boolean> | undefined;
 
@@ -517,19 +551,29 @@ export function findWrongTitles(streams: readonly RankedStream[], wanted?: Wante
 
     let res: DecidedResult | null = null;
     if (rawFile) {
-      const cached = fileResultCache.get(rawFile);
-      if (cached !== undefined) {
-        res = cached;
+      const fKey = `f\u0000${wantedKey}\u0000${rawFile}`;
+      if (titleMatchLru.has(fKey)) {
+        res = lruGet(titleMatchLru, fKey) ?? null;
       } else {
         const fromFile = splitBilingual(rawFile, opts);
         res = fromFile.length ? decidePool(fromFile) : null;
-        fileResultCache.set(rawFile, res);
+        lruSet(titleMatchLru, fKey, res, TITLE_MATCH_CACHE_MAX);
       }
     }
 
     if (res === null) {
-      const fromRows = streamRowCandidates(stream.stream, opts);
-      res = fromRows.length ? decidePool(fromRows) : null;
+      const sTitle = stream.stream.title ?? "";
+      const sDesc = stream.stream.description ?? "";
+      if (sTitle || sDesc) {
+        const rKey = `r\u0000${wantedKey}\u0000${sTitle}\u0000${sDesc}`;
+        if (titleMatchLru.has(rKey)) {
+          res = lruGet(titleMatchLru, rKey) ?? null;
+        } else {
+          const fromRows = streamRowCandidates(stream.stream, opts);
+          res = fromRows.length ? decidePool(fromRows) : null;
+          lruSet(titleMatchLru, rKey, res, TITLE_MATCH_CACHE_MAX);
+        }
+      }
     }
 
     const kind: MatchKind = res ? res.kind : "unknown";
@@ -538,10 +582,8 @@ export function findWrongTitles(streams: readonly RankedStream[], wanted?: Wante
     classified[i] = { stream, kind, display, key };
 
     if (kind === "match") {
-      titledCount++;
       if (!stream.otherEpisode) matchCount++;
     } else if (kind !== "unknown") {
-      titledCount++;
       if (kind === "mismatch" && key) {
         mismatchCounts ??= new Map();
         mismatchCounts.set(key, (mismatchCounts.get(key) ?? 0) + 1);

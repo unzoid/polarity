@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { api } from "../api";
 import { keys } from "../net/queryKeys";
@@ -6,7 +6,7 @@ import { preferredGroups } from "../anime/shelves";
 import { usePref } from "../settings/prefs";
 import { languageName, langMatches } from "./languages";
 import { formatBytes } from "../format";
-import { NEUTRAL, scorePoolWithPenalties, scoreSources, type Match, type MatchContext } from "./bestMatch";
+import { bestScoredMatch, NEUTRAL, scorePoolWithPenalties, scoreSources, type Match, type MatchContext } from "./bestMatch";
 import { detectDeviceForm, useDeviceCaps } from "./device";
 import { knownReadiness } from "./readiness";
 import { connectionMbps, sourceRecord } from "./sourceHistory";
@@ -408,10 +408,118 @@ const seed = <K,>(m: Map<K, number>, k: K) => { if (!m.has(k)) m.set(k, 0); };
 const toFacets = (m: Map<string, number>, label = (k: string) => k): Facet[] => [...m].map(([key, count]) => ({ key, label: label(key), count }));
 const byCountThenLabel = (a: Facet, b: Facet) => b.count - a.count || a.label.localeCompare(b.label);
 
-function seedFilter(streams: RankedStream[], settings: Settings | undefined, show: string | undefined): SourceFilter {
+function seedFilter(
+  streams: RankedStream[],
+  settings: Settings | undefined,
+  show: string | undefined,
+  wrongTitles?: ReadonlyMap<RankedStream, string>,
+): SourceFilter {
+  const valid = streams.filter((s) => !s.otherEpisode && !wrongTitles?.has(s));
+  const pool = valid.length > 0 ? valid : streams;
   const kept = show ? playerChoices.get(show)?.filter : undefined;
-  return kept && streams.some((r) => matches(r, kept)) ? kept : defaultFilter(streams, settings);
+  return kept && pool.some((r) => matches(r, kept)) ? kept : defaultFilter(pool, settings);
 }
+
+const FAIL_ADDON = 1;
+const FAIL_SOURCE = 2;
+const FAIL_RES = 4;
+const FAIL_LANG = 8;
+
+/** Single-pass 5-bit match mask facet computation, exact equivalent to calling `matches(r, filter, skip)` 4x per stream. */
+export function computeFacets(
+  all: readonly RankedStream[],
+  filter: SourceFilter,
+  view: readonly { r: RankedStream; match: boolean; other: boolean }[],
+  matched: number,
+) {
+  const addons = new Map<string, number>();
+  const sources = new Map<string, number>();
+  const resCounts = new Map<ResKey, number>();
+  const langs = new Map<string, number>();
+  let multiCount = 0;
+  let maxBytes = 0;
+
+  const fAddon = filter.addon;
+  const fSource = filter.source;
+  const fRes = filter.res;
+  const fLang = filter.lang;
+  const fSize = filter.size;
+  const sizeLo = fSize ? fSize[0] - 0.05 : 0;
+  const sizeHi = fSize ? fSize[1] + 0.05 : 0;
+  const fTags = filter.tags;
+  const fTagsLen = fTags.length;
+
+  for (let i = 0; i < all.length; i++) {
+    const r = all[i];
+    const rk = resKey(r);
+    const rl = langsOf(r);
+    seed(addons, r.addon);
+    const src = r.quality.source;
+    if (src) seed(sources, src);
+    seed(resCounts, rk);
+    for (let j = 0; j < rl.length; j++) seed(langs, rl[j]);
+    const b = r.quality.sizeBytes ?? 0;
+    if (b > maxBytes) maxBytes = b;
+
+    // Bit 4 (FAIL_OTHER): size & tags apply to every facet dimension; short-circuit immediately if failed.
+    if (fSize && b) {
+      const gb = b / GB;
+      if (gb < sizeLo || gb > sizeHi) continue;
+    }
+    if (fTagsLen > 0) {
+      const rt = tagsOf(r);
+      let ok = true;
+      for (let t = 0; t < fTagsLen; t++) {
+        if (!rt.includes(fTags[t])) { ok = false; break; }
+      }
+      if (!ok) continue;
+    }
+
+    let failMask = 0;
+    if (fAddon && r.addon !== fAddon) failMask |= FAIL_ADDON;
+    if (fSource && src !== fSource) failMask |= FAIL_SOURCE;
+    if (fRes && rk !== fRes) failMask |= FAIL_RES;
+    if (fLang && !rl.includes(fLang) && (fLang === "multi" || !rl.includes("multi"))) failMask |= FAIL_LANG;
+
+    if ((failMask & ~FAIL_ADDON) === 0) inc(addons, r.addon);
+    if (src && (failMask & ~FAIL_SOURCE) === 0) inc(sources, src);
+    if ((failMask & ~FAIL_RES) === 0) inc(resCounts, rk);
+    if ((failMask & ~FAIL_LANG) === 0) {
+      if (rl.length === 1) {
+        if (rl[0] === "multi") multiCount++;
+        else inc(langs, rl[0]);
+      } else if (rl.includes("multi")) {
+        multiCount++;
+      } else {
+        for (let j = 0; j < rl.length; j++) {
+          const c = rl[j];
+          if (rl.indexOf(c) === j) inc(langs, c);
+        }
+      }
+    }
+  }
+  if (multiCount > 0) for (const c of langs.keys()) inc(langs, c, multiCount);
+
+  const tagCounts = new Map<string, number>();
+  for (let i = 0; i < view.length; i++) {
+    const item = view[i];
+    if (!item.other && item.match) {
+      const rt = tagsOf(item.r);
+      for (let t = 0; t < rt.length; t++) inc(tagCounts, rt[t]);
+    }
+  }
+  return {
+    addons: toFacets(addons),
+    sources: toFacets(sources).sort(byCountThenLabel),
+    res: (["2160", "1080", "720", "other"] as ResKey[]).filter((k) => resCounts.has(k)).map((key) => ({ key, label: RES_LABELS[key], count: resCounts.get(key)! })),
+    langs: toFacets(langs, languageLabel).sort(byCountThenLabel),
+    tags: Object.keys(TAG_LABELS)
+      .filter((k) => fTags.includes(k) || ((tagCounts.get(k) ?? 0) > 0 && (tagCounts.get(k) ?? 0) < matched))
+      .map((key) => ({ key, label: TAG_LABELS[key], count: tagCounts.get(key) ?? 0 })),
+    maxGb: maxBytes > 0 ? Math.ceil(maxBytes / GB) : 0,
+  };
+}
+
 export function useSourceFilters(
   streams: RankedStream[] | undefined,
   settings: Settings | undefined,
@@ -421,16 +529,22 @@ export function useSourceFilters(
   original?: string | null,
   wantedTitle?: WantedTitle | null,
 ) {
+  const screenRes = useMemo(screenResKey, []);
+  const ctx = useMatchContext(settings, runtimeSec, aired, original, wantedTitle);
+  const hide = settings?.sourceFiltersHide ?? false;
+  const all = useMemo(() => streams ?? [], [streams]);
+  const wrongTitles = useMemo(() => findWrongTitles(all, ctx.wantedTitle), [all, ctx.wantedTitle]);
+
   const touched = useRef(false);
   const [filter, setFilter] = useState<SourceFilter>(() =>
-    streams?.length ? seedFilter(streams, settings, show) : NO_FILTER,
+    all.length ? seedFilter(all, settings, show, wrongTitles) : NO_FILTER,
   );
   const [sort, setSortState] = useState<SourceSort>(
     () => (show && playerChoices.get(show)?.sort) || (settings?.sourceSort && settings.sourceSort in SORTS ? settings.sourceSort : "best"),
   );
   useEffect(() => {
-    if (touched.current || !streams?.length) return;
-    const next = seedFilter(streams, settings, show);
+    if (touched.current || !all.length) return;
+    const next = seedFilter(all, settings, show, wrongTitles);
     setFilter((prev) =>
       prev.addon === next.addon && prev.res === next.res && prev.lang === next.lang &&
       prev.source === next.source && prev.size === next.size &&
@@ -438,7 +552,7 @@ export function useSourceFilters(
         ? prev
         : next,
     );
-  }, [streams, settings, show]);
+  }, [all, settings, show, wrongTitles]);
   useEffect(() => {
     if (touched.current) return;
     const nextSort: SourceSort = (show && playerChoices.get(show)?.sort) || (settings?.sourceSort && settings.sourceSort in SORTS ? settings.sourceSort : "best");
@@ -446,25 +560,36 @@ export function useSourceFilters(
   }, [settings?.sourceSort, show]);
 
   useEffect(() => { if (show && touched.current) playerChoices.set(show, { filter, sort }); }, [show, filter, sort]);
-  const change = (next: (f: SourceFilter) => SourceFilter) => { touched.current = true; setFilter(next); };
-  const setSort = (s: SourceSort) => { touched.current = true; setSortState(s); };
+  const change = useCallback((next: (f: SourceFilter) => SourceFilter) => { touched.current = true; setFilter(next); }, []);
+  const setSort = useCallback((s: SourceSort) => { touched.current = true; setSortState(s); }, []);
+  const set = useCallback((patch: Partial<SourceFilter>) => change((f) => ({ ...f, ...patch })), [change]);
+  const toggleTag = useCallback((t: string) => change((f) => ({ ...f, tags: f.tags.includes(t) ? f.tags.filter((x) => x !== t) : [...f.tags, t] })), [change]);
+  const clear = useCallback(() => change(() => NO_FILTER), [change]);
 
-  const screenRes = useMemo(screenResKey, []);
-  const ctx = useMatchContext(settings, runtimeSec, aired, original, wantedTitle);
-  const hide = settings?.sourceFiltersHide ?? false;
-  const all = useMemo(() => streams ?? [], [streams]);
-  const wrongTitles = useMemo(() => findWrongTitles(all, ctx.wantedTitle), [all, ctx.wantedTitle]);
-  const scores = useMemo(() => scoreSources(all, ctx, wrongTitles), [all, ctx, wrongTitles]);
+  // Skip scoreSources completely when sort !== "best"; lazily compute on demand if Source Info opens.
+  const eagerScores = useMemo(
+    () => (sort === "best" ? scoreSources(all, ctx, wrongTitles) : null),
+    [sort, all, ctx, wrongTitles],
+  );
+  const lazyScoresRef = useRef<{ all: RankedStream[]; ctx: MatchContext; wrongTitles: ReadonlyMap<RankedStream, string>; map: Map<RankedStream, Match> } | null>(null);
+  const getScores = useCallback((): ReadonlyMap<RankedStream, Match> => {
+    if (eagerScores) return eagerScores;
+    const cur = lazyScoresRef.current;
+    if (cur && cur.all === all && cur.ctx === ctx && cur.wrongTitles === wrongTitles) return cur.map;
+    const map = scoreSources(all, ctx, wrongTitles);
+    lazyScoresRef.current = { all, ctx, wrongTitles, map };
+    return map;
+  }, [eagerScores, all, ctx, wrongTitles]);
 
   const view = useMemo(() => {
     const isBest = sort === "best";
-    const cmp = isBest ? null : compareBy(sort, scores);
+    const cmp = isBest ? null : compareBy(sort, EMPTY_SCORES);
     const items: { r: RankedStream; i: number; match: boolean; other: boolean; score: number }[] = [];
     for (let i = 0; i < all.length; i++) {
       const r = all[i];
       const match = matches(r, filter);
       if (hide && !match) continue;
-      items.push({ r, i, match, other: !!r.otherEpisode || wrongTitles.has(r), score: isBest ? (scores.get(r)?.score ?? 0) : 0 });
+      items.push({ r, i, match, other: !!r.otherEpisode || wrongTitles.has(r), score: isBest ? (eagerScores?.get(r)?.score ?? 0) : 0 });
     }
     items.sort((a, b) =>
       Number(a.other) - Number(b.other) ||
@@ -473,78 +598,54 @@ export function useSourceFilters(
       a.i - b.i,
     );
     return items;
-  }, [all, filter, sort, scores, hide, wrongTitles]);
+  }, [all, filter, sort, eagerScores, hide, wrongTitles]);
 
-  const otherEpisodes = useMemo(() => {
-    const idx = view.findIndex((x) => x.other);
-    return idx < 0 ? view.length : idx;
-  }, [view]);
-  const matched = useMemo(() => view.filter((x) => !x.other && x.match).length, [view]);
-  const bestMatch = useMemo(() => [...scores.values()].find((m) => m.rank?.position === 1), [scores]);
-
-  const facets = useMemo(() => {
-    const addons = new Map<string, number>();
-    const sources = new Map<string, number>();
-    const resCounts = new Map<ResKey, number>();
-    const langs = new Map<string, number>();
-    let multiCount = 0;
-    let maxBytes = 0;
-
-    for (let i = 0; i < all.length; i++) {
-      const r = all[i];
-      const rk = resKey(r);
-      const rl = langsOf(r);
-      seed(addons, r.addon);
-      if (r.quality.source) seed(sources, r.quality.source);
-      seed(resCounts, rk);
-      for (let j = 0; j < rl.length; j++) seed(langs, rl[j]);
-      const b = r.quality.sizeBytes ?? 0;
-      if (b > maxBytes) maxBytes = b;
-
-      if (matches(r, filter, "addon")) inc(addons, r.addon);
-      if (r.quality.source && matches(r, filter, "source")) inc(sources, r.quality.source);
-      if (matches(r, filter, "res")) inc(resCounts, rk);
-      if (matches(r, filter, "lang")) {
-        if (rl.length === 1) {
-          if (rl[0] === "multi") multiCount++;
-          else inc(langs, rl[0]);
-        } else if (rl.includes("multi")) {
-          multiCount++;
-        } else {
-          for (let j = 0; j < rl.length; j++) {
-            const c = rl[j];
-            if (rl.indexOf(c) === j) inc(langs, c);
-          }
-        }
+  const { matched, otherEpisodes } = useMemo(() => {
+    let m = 0;
+    let firstOther = view.length;
+    for (let i = 0; i < view.length; i++) {
+      const x = view[i];
+      if (x.other) {
+        if (firstOther === view.length) firstOther = i;
+      } else if (x.match) {
+        m++;
       }
     }
-    if (multiCount > 0) for (const c of langs.keys()) inc(langs, c, multiCount);
+    return { matched: m, otherEpisodes: firstOther };
+  }, [view]);
 
-    const tagCounts = new Map<string, number>();
-    for (const { r, match, other } of view) if (!other && match) for (const t of tagsOf(r)) inc(tagCounts, t);
-    return {
-      addons: toFacets(addons),
-      sources: toFacets(sources).sort(byCountThenLabel),
-      res: (["2160", "1080", "720", "other"] as ResKey[]).filter((k) => resCounts.has(k)).map((key) => ({ key, label: RES_LABELS[key], count: resCounts.get(key)! })),
-      langs: toFacets(langs, languageLabel).sort(byCountThenLabel),
-      tags: Object.keys(TAG_LABELS)
-        .filter((k) => filter.tags.includes(k) || ((tagCounts.get(k) ?? 0) > 0 && (tagCounts.get(k) ?? 0) < matched))
-        .map((key) => ({ key, label: TAG_LABELS[key], count: tagCounts.get(key) ?? 0 })),
-      maxGb: maxBytes > 0 ? Math.ceil(maxBytes / GB) : 0,
-    };
-  }, [all, filter, view, matched]);
+  const eagerBestMatch = useMemo(() => (eagerScores ? bestScoredMatch(eagerScores) : undefined), [eagerScores]);
+  const facets = useMemo(() => computeFacets(all, filter, view, matched), [all, filter, view, matched]);
+  const matchFn = useCallback((r: RankedStream) => getScores().get(r), [getScores]);
+  const wrongTitleFn = useCallback((r: RankedStream) => wrongTitles.get(r), [wrongTitles]);
+  const active = !!filter.addon || !!filter.res || !!filter.lang || !!filter.size || !!filter.source || filter.tags.length > 0;
+  const total = all.length;
+  const soft = !hide;
 
-  return {
-    filter,
-    set: (patch: Partial<SourceFilter>) => change((f) => ({ ...f, ...patch })),
-    toggleTag: (t: string) => change((f) => ({ ...f, tags: f.tags.includes(t) ? f.tags.filter((x) => x !== t) : [...f.tags, t] })),
-    clear: () => change(() => NO_FILTER),
-    active: !!filter.addon || !!filter.res || !!filter.lang || !!filter.size || !!filter.source || filter.tags.length > 0,
-    sort, setSort, view, matched, otherEpisodes, soft: !hide, total: all.length,
-    match: (r: RankedStream) => scores.get(r),
-    wrongTitle: (r: RankedStream) => wrongTitles.get(r),
-    bestMatch, facets, screenRes,
-  };
+  return useMemo(
+    () => ({
+      filter,
+      set,
+      toggleTag,
+      clear,
+      active,
+      sort,
+      setSort,
+      view,
+      matched,
+      otherEpisodes,
+      soft,
+      total,
+      match: matchFn,
+      wrongTitle: wrongTitleFn,
+      get bestMatch(): Match | undefined {
+        return eagerScores ? eagerBestMatch : bestScoredMatch(getScores());
+      },
+      facets,
+      screenRes,
+    }),
+    [filter, set, toggleTag, clear, active, sort, setSort, view, matched, otherEpisodes, soft, total, matchFn, wrongTitleFn, eagerScores, eagerBestMatch, getScores, facets, screenRes],
+  );
 }
 
 export type SourceFilters = ReturnType<typeof useSourceFilters>;

@@ -76,6 +76,7 @@ export function SourcesOverlay({
       tabIndex={-1}
     >
       <SourcesOverlayBody
+        key={request.videoId}
         type={request.type}
         videoId={request.videoId}
         title={title}

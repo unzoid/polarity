@@ -38,6 +38,7 @@ export function detectDeviceForm(): DeviceForm {
 }
 
 let probed: Promise<System> | undefined;
+let resolvedSystem: System | undefined;
 const probe = () =>
   (probed ??= Promise.all([
     decodesPreferred(spec("hvc1.2.4.L120.B0"), spec("hvc1.1.6.L120.90")),
@@ -45,11 +46,16 @@ const probe = () =>
     decodesPreferred(spec("hvc1.2.4.L150.B0", 3840, 2160, 20_000_000)),
     decodesPreferred(spec("av01.0.12M.10", 3840, 2160, 15_000_000)),
     decodes(spec("dvh1.05.06")),
-  ]).then(([hevc, av1, hevc4k, av14k, dv]) => ({
-    hevc: hevc?.hardware ?? null, av1: av1?.hardware ?? null,
-    hevc4k: hevc4k?.hardware ?? null, av14k: av14k?.hardware ?? null,
-    dolbyVision: dv?.supported ?? null,
-  })));
+  ]).then(([hevc, av1, hevc4k, av14k, dv]) => {
+    resolvedSystem = {
+      hevc: hevc?.hardware ?? null, av1: av1?.hardware ?? null,
+      hevc4k: hevc4k?.hardware ?? null, av14k: av14k?.hardware ?? null,
+      dolbyVision: dv?.supported ?? null,
+    };
+    return resolvedSystem;
+  }));
+
+if (typeof navigator !== "undefined") void probe();
 
 export function deviceCaps(engine: Engine | null, hwdec: boolean, system: System, hdr: boolean | null): Caps {
   const hw = (v: boolean | null) => (engine === "mpv" && !hwdec ? false : v);
@@ -66,9 +72,13 @@ export function deviceCaps(engine: Engine | null, hwdec: boolean, system: System
 const UNKNOWN: System = { hevc: null, av1: null, hevc4k: null, av14k: null, dolbyVision: null };
 
 export function useDeviceCaps(engine: Engine | null, hwdec: boolean): Caps {
-  const [system, setSystem] = useState(UNKNOWN);
+  const [system, setSystem] = useState<System>(() => resolvedSystem ?? UNKNOWN);
   const [hdr, setHdr] = useState<boolean | null>(hdrScreen);
   useEffect(() => {
+    if (resolvedSystem) {
+      setSystem((prev) => (prev === resolvedSystem ? prev : resolvedSystem!));
+      return;
+    }
     let live = true;
     void probe().then((s) => live && setSystem(s));
     return () => void (live = false);
@@ -76,7 +86,7 @@ export function useDeviceCaps(engine: Engine | null, hwdec: boolean): Caps {
   useEffect(() => {
     if (typeof matchMedia !== "function") return;
     const mq = matchMedia("(dynamic-range: high)");
-    setHdr(mq.matches);
+    setHdr((prev) => (prev === mq.matches ? prev : mq.matches));
     const onChange = (e: MediaQueryListEvent) => setHdr(e.matches);
     mq.addEventListener?.("change", onChange);
     return () => mq.removeEventListener?.("change", onChange);

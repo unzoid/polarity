@@ -15,7 +15,7 @@ import { animeEntries, entryMeta, pickTitle, stillFor } from "../lib/anime";
 import { LIMIT_NOTICE, useBrowseVisible, useTitleVerdict } from "../lib/catalog";
 import { airLabel, episodeCode, formatDate, formatRemaining, formatRuntime, isReleased, shortRuntime } from "../lib/format";
 import { episodeState, hideTitle, renamePlaylist, unhideTitle, useIsHidden, usePlaylists, watchedFraction } from "../lib/library";
-import { useCollection, useLibrary, useMeta, useRatings, useRecommend, useStreams, useToggleLibrary } from "../lib/net";
+import { loadCoordinator, prefetchStreams, TIER, useCollection, useLibrary, useMeta, useProgress, useRatings, useRecommend, useToggleLibrary } from "../lib/net";
 import { usePlayTarget, useTitlePlayback } from "../lib/playback";
 import { usePrefs } from "../lib/settings";
 import type { ContentType, Meta, MetaPreview, RankedStream, Video } from "../lib/types";
@@ -133,9 +133,13 @@ function Actions({ item, meta, target, trailer, play, push, pop, swap }: {
   play: (videoId: string, subtitle: string, opts?: { resumable?: boolean }) => void; push: (p: Panel) => void; pop: () => void; swap: (p: Panel) => void;
 }) {
   const { next, videoId, resumeAt, label } = target, inLibrary = useLibrary().data?.some((l) => l.id === item.id);
+  const { isPending: progressPending } = useProgress(item.id);
   const toggle = useToggleLibrary(), inPlaylist = usePlaylistChecklist(item).inAny, hidden = useIsHidden(item.id);
   const subtitle = item.type === "series" && next?.video ? episodeLine(next.video) : item.name;
-  useStreams(item.type, videoId);
+  useEffect(() => {
+    if (!videoId || progressPending || loadCoordinator.shouldShed(TIER.bestEffort)) return;
+    void prefetchStreams(item.type, videoId).catch(() => {});
+  }, [item.type, videoId, progressPending]);
   const ratings = useHasEpisodeRatings(meta?.videos ?? NO_VIDEOS), moreRef = useRef<HTMLButtonElement>(null);
   const then = (fn: () => void) => () => { pop(); fn(); };
   const options: OptionItem[] = [

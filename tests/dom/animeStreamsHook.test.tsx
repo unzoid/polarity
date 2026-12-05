@@ -1,6 +1,5 @@
 import { expect, test } from "bun:test";
-import { aniZipLookup } from "../../src/lib/anime/anizip";
-import { keys, useStreams } from "../../src/lib/net";
+import { isAnimeQuery, keys, useStreams } from "../../src/lib/net";
 import { makeQueryClient, renderWithQuery } from "./helpers";
 import { tick } from "./render";
 
@@ -27,11 +26,11 @@ test("useStreams keeps stable hook order when an anime resolves from uncached to
 
   const { unmount } = await renderWithQuery(<Probe />, { qc });
   await tick(10);
-  // Before ani.zip resolves, the title is not yet classified as anime.
+  // Before local is_anime resolves, the title is not yet classified as anime.
   expect(languages).toBeUndefined();
 
-  // Once ani.zip resolves for this IMDb ID, useIsAnime flips false -> true on the next render.
-  qc.setQueryData(aniZipLookup({ imdb_id: imdb }).queryKey, { mappings: { imdb_id: imdb }, episodes: {}, images: [] });
+  // Once local is_anime resolves true for this IMDb ID, useIsAnime flips false -> true on the next render.
+  qc.setQueryData(isAnimeQuery(imdb).queryKey, true);
   await tick(20);
   expect(languages).toEqual(["ja"]);
 

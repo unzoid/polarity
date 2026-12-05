@@ -495,21 +495,52 @@ function explainOne(r: RankedStream, p: PreparedMatchContext, middle: number | n
   return { score: total(reasons), reasons, factors };
 }
 
+interface RankPool {
+  matches: LazyMatch[];
+  resolved: boolean;
+}
+
 class LazyMatch implements Match {
   score: number;
-  rank?: { position: number; of: number };
+  _rank?: { position: number; of: number };
   private _resolved?: { reasons: ScoreReason[]; factors: FactorRow[] };
   private readonly _r: RankedStream;
   private readonly _p: PreparedMatchContext;
   private readonly _middle: number | null;
   private readonly _wrongTitle: string | null;
+  private readonly _pool: RankPool;
 
-  constructor(score: number, r: RankedStream, p: PreparedMatchContext, middle: number | null, wrongTitle: string | null) {
+  constructor(
+    score: number,
+    r: RankedStream,
+    p: PreparedMatchContext,
+    middle: number | null,
+    wrongTitle: string | null,
+    pool: RankPool,
+  ) {
     this.score = score;
     this._r = r;
     this._p = p;
     this._middle = middle;
     this._wrongTitle = wrongTitle;
+    this._pool = pool;
+  }
+
+  get rank(): { position: number; of: number } | undefined {
+    if (!this._pool.resolved) {
+      this._pool.resolved = true;
+      const list = this._pool.matches;
+      const of = list.length;
+      if (of > 0) {
+        list.sort((a, b) => b.score - a.score);
+        let pos = 1;
+        for (let i = 0; i < of; i++) {
+          if (i > 0 && list[i].score < list[i - 1].score) pos = i + 1;
+          list[i]._rank = { position: pos, of };
+        }
+      }
+    }
+    return this._rank;
   }
 
   private _ensure() {
@@ -589,26 +620,27 @@ export function scoreSources(
 
   const of = streams.length;
   const matches: LazyMatch[] = new Array(of);
+  const pool: RankPool = { matches, resolved: false };
   const out = new Map<RankedStream, Match>();
   for (let i = 0; i < of; i++) {
     const r = streams[i];
     const mid = middle.get(bucket(r)) ?? null;
     const wt = wrongTitles.get(r) ?? null;
     const score = scoreNumeric(r, prepared, mid, wt);
-    const m = new LazyMatch(score, r, prepared, mid, wt);
+    const m = new LazyMatch(score, r, prepared, mid, wt, pool);
     matches[i] = m;
     out.set(r, m);
   }
-  // Compute dense competition ranks (1 + count strictly greater) in O(N log N) instead of O(N²).
-  if (of > 0) {
-    matches.sort((a, b) => b.score - a.score);
-    let pos = 1;
-    for (let i = 0; i < of; i++) {
-      if (i > 0 && matches[i].score < matches[i - 1].score) pos = i + 1;
-      matches[i].rank = { position: pos, of };
-    }
-  }
   return out;
+}
+
+/** O(N) highest-scored match without triggering lazy dense rank sorting or copying Map values. */
+export function bestScoredMatch(scores: ReadonlyMap<RankedStream, Match>): Match | undefined {
+  let best: Match | undefined;
+  for (const m of scores.values()) {
+    if (!best || m.score > best.score) best = m;
+  }
+  return best;
 }
 
 export function explainDifference(candidate: Match, best: Match, maxReasons = 3): FactorDelta[] {

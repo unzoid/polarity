@@ -4,7 +4,7 @@ type SavedRef = Pick<Progress, "metaId" | "videoId" | "stream"> | null | undefin
 type WantRef = { metaId: string; videoId: string };
 
 export const sourceKey = (st: Stream): string =>
-  st.url ?? (st.infoHash ? `${st.infoHash.toLowerCase()}#${st.fileIdx ?? 0}` : st.ytId) ?? "";
+  st.url ?? (st.infoHash ? `${st.infoHash.toLowerCase()}#${st.fileIdx ?? 0}` : st.ytId ?? st.externalUrl) ?? "";
 
 const savedKey = (saved: SavedRef, want: WantRef) =>
   saved?.stream && saved.metaId === want.metaId && saved.videoId === want.videoId ? sourceKey(saved.stream) || undefined : undefined;

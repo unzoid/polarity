@@ -6,11 +6,11 @@ import { errorMessage } from "../../lib/errors";
 import { runtimeSeconds } from "../../lib/format";
 import { downloadedStream, isLocalFile, parseVideoId, useDownloads } from "../../lib/library";
 import { isFileId } from "../../lib/localFiles";
-import { keys, useMeta, usePartialStreams, useProgress, useSettings, useStreams } from "../../lib/net";
+import { refreshStreams, TIER, useMeta, usePartialStreams, useProgress, useSettings, useStreams } from "../../lib/net";
 import { isLinkId, sameFile, type StreamHint } from "../../lib/party";
 import { batterySaver, on, onMobileData, torrentsPlayHere } from "../../lib/platform";
 import {
-  airedAt, askedLine, autoPickOrder, clearBingeGroup, describeStream, describeTorrent, findWrongTitles,
+  airedAt, askedLine, autoPickOrder, clearBingeGroup, describeStream, describeTorrent, findWrongTitles, firstReady,
   knownReadiness, noneFound, noSources, recordFail, recordTry, rememberBingeGroup, savedDownload, savedSource,
   torrentBlocked, torrentLimits, useMatchContext, useTitleSettings, wantedTitleOf,
   type SourceKind, type TorrentStep,
@@ -34,6 +34,7 @@ export const PARTIAL_GRACE_MS = 700;
 export const TORRENT_OPEN_NO_PEERS_MS = 15_000;
 
 const YOUTUBE_ID_RE = /^[A-Za-z0-9_-]{11}$/;
+const HTTP_URL_RE = /^https?:\/\//i;
 
 /** Mirrors `src-tauri/src/commands.rs::resolve` for non-local streams, avoiding an IPC round-trip. */
 export function resolveStreamSync(stream: Stream): Playable | null {
@@ -94,8 +95,15 @@ export function useSource(
   }, [progress.data, progress.isError, saved, videoId]);
 
   const downloads = useDownloads();
+  const [skipPicked, setSkipPicked] = useState(false);
+  const skippedPickedRef = useRef<Stream | undefined>(undefined);
+  useEffect(() => {
+    setSkipPicked(false);
+    skippedPickedRef.current = undefined;
+  }, [picked, videoId]);
+  const activePicked = skipPicked ? undefined : picked;
   const resumeLocal = useMemo(() => savedDownload(saved, { metaId, videoId }, downloadedStream(downloads.data, videoId)), [saved, metaId, videoId, downloads.data]);
-  const needsRanking = !picked && !resumeLocal;
+  const needsRanking = !activePicked && !resumeLocal;
   const titled = !isLinkId(metaId) && !isFileId(metaId);
   const streams = useStreams(type, needsRanking ? videoId : undefined);
   const partial = usePartialStreams(type, needsRanking ? videoId : undefined);
@@ -118,6 +126,8 @@ export function useSource(
   }, [titled, metaPending, meta, videoId]);
 
   const [candidates, setCandidates] = useState<Candidate[] | null>(null);
+  const candidatesRef = useRef<Candidate[] | null>(candidates);
+  candidatesRef.current = candidates;
   const [attempt, setAttempt] = useState(0);
   const [state, setState] = useState<SourceState>({ status: "searching" });
   const startedNow = useRef(started); startedNow.current = started;
@@ -134,7 +144,10 @@ export function useSource(
     const wrongTitles = findWrongTitles(partial.streams, match.wantedTitle);
     const ranked = autoPickOrder(partial.streams, settings, metaId, match, { torrentsBlocked: isBlocked, wrongTitles });
     const playable = ranked.some((r) => !isBlocked || !r.stream.infoHash);
-    return { playable, wrongTitles };
+    const topDirect = ranked.find(
+      (r) => !r.otherEpisode && !wrongTitles.has(r) && !r.quality.lowQualitySource && !!r.stream.url && HTTP_URL_RE.test(r.stream.url),
+    );
+    return { playable, wrongTitles, ranked, isBlocked, topDirect };
   }, [candidates, answer, partial, settings, metaId, match]);
   const hasPlayablePartial = partialAnalysis?.playable ?? false;
 
@@ -148,6 +161,26 @@ export function useSource(
       (r) => !r.otherEpisode && !wrongTitles.has(r) && !r.quality.lowQualitySource && r.stream.url && knownReadiness(r.stream.url)?.state === "ready",
     );
   }, [hasPlayablePartial, partial, partialAnalysis, prefer, saved, metaId, videoId]);
+
+  // O15: Probe top playable direct partial candidate during the grace window so readiness confirmation fires immediately (<200ms).
+  const topDirectCandidate = !candidates && !answer && !partialImmediate && !partialReady ? partialAnalysis?.topDirect : undefined;
+  const topDirectRef = useRef<RankedStream | undefined>(topDirectCandidate);
+  topDirectRef.current = topDirectCandidate;
+  const topDirectUrl = topDirectCandidate?.stream.url;
+  useEffect(() => {
+    if (!topDirectUrl || !topDirectRef.current) return;
+    if (knownReadiness(topDirectUrl)) return;
+    const ac = new AbortController();
+    void firstReady([topDirectRef.current], ac.signal, TIER.critical).then((hit) => {
+      if (ac.signal.aborted || !hit) return;
+      if (partialTimer.current !== undefined) {
+        window.clearTimeout(partialTimer.current);
+        partialTimer.current = undefined;
+      }
+      setPartialReady(true);
+    });
+    return () => ac.abort();
+  }, [topDirectUrl]);
 
   useEffect(() => {
     if (candidates || answer || !hasPlayablePartial) {
@@ -168,14 +201,17 @@ export function useSource(
   }, [candidates, answer, hasPlayablePartial, partialImmediate, partialReady]);
 
   useEffect(() => () => {
-    if (partialTimer.current !== undefined) window.clearTimeout(partialTimer.current);
+    if (partialTimer.current !== undefined) {
+      window.clearTimeout(partialTimer.current);
+      partialTimer.current = undefined;
+    }
   }, []);
 
   const effectiveAnswer = answer ?? (partialReady && partial?.streams.length ? partial : undefined);
 
   useEffect(() => {
     if (candidates) return;
-    if (picked) { logRef.current("Using the source you picked", "info", "sources"); return setCandidates([{ stream: picked }]); }
+    if (activePicked) { logRef.current("Using the source you picked", "info", "sources"); return setCandidates([{ stream: activePicked }]); }
     if (!prefer) {
       if (saved === undefined || (saved?.stream && downloads.isPending)) return;
       if (resumeLocal) { logRef.current("Resuming with this episode's download, the source it was last played from", "info", "sources"); return setCandidates([{ stream: resumeLocal }]); }
@@ -183,10 +219,11 @@ export function useSource(
     if (effectiveAnswer) {
       if (settingsQuery.isPending && !settings) return;
       if (titled && metaPending && !meta && !metaWaitDone) return;
-      const isBlocked = !!torrentBlocked(getPrefs(), onMobileData(), torrentsPlayHere);
+      const reusePartial = effectiveAnswer === partial && partialAnalysis !== null;
+      const isBlocked = reusePartial ? partialAnalysis.isBlocked : !!torrentBlocked(getPrefs(), onMobileData(), torrentsPlayHere);
       const { streams: all, failed, hidden = 0, asked, ids } = effectiveAnswer;
-      const wrongTitles = findWrongTitles(all, matchRef.current.wantedTitle);
-      const ranked = autoPickOrder(all, settings, metaId, matchRef.current, { torrentsBlocked: isBlocked, wrongTitles });
+      const wrongTitles = reusePartial ? partialAnalysis.wrongTitles : findWrongTitles(all, matchRef.current.wantedTitle);
+      const ranked = reusePartial ? partialAnalysis.ranked : autoPickOrder(all, settings, metaId, matchRef.current, { torrentsBlocked: isBlocked, wrongTitles });
       const same = prefer ? all.find((r) => sameFile(r.stream, prefer)) : undefined;
       const addons = new Set(all.map((r) => r.addon)).size, filtered = all.length - ranked.length + hidden, found = all.length + hidden;
       if (asked) logRef.current(askedLine(asked, ids ?? [videoId]), asked.length ? "info" : "warn", "sources");
@@ -200,15 +237,18 @@ export function useSource(
       if (same) logRef.current("Using the watch party's file", "info", "sources");
       const resume = prefer ? undefined : savedSource(saved, { metaId, videoId }, all, wrongTitles);
       if (saved?.stream && !prefer) logRef.current(resume ? `Resuming with the source this was last played from (${videoId})` : `The source this was last played from isn't among the sources for ${videoId}: choosing again`, resume ? "info" : "warn", "sources");
-      const first = same ?? resume;
+      const skipped = skippedPickedRef.current;
+      const nonSkipped = skipped ? ranked.filter((r) => !sameCandidateStream(r.stream, skipped)) : ranked;
+      const pickPool = nonSkipped.length > 0 ? nonSkipped : ranked;
+      const first = same ?? (resume && (!skipped || !sameCandidateStream(resume.stream, skipped)) ? resume : undefined);
       pickedFrom.current = { answer: effectiveAnswer, hadMeta: !!meta, fromPartial: effectiveAnswer !== answer };
-      setCandidates(orderCandidates(ranked, first, isBlocked));
+      setCandidates(orderCandidates(pickPool, first, isBlocked));
     } else if (streams.isError && !streams.isFetching) {
       logRef.current(`Couldn't ask the add-ons: ${errorMessage(streams.error)}`, "fail", "sources");
       setCandidates([]);
     }
   }, [
-    candidates, picked, prefer, saved, resumeLocal, downloads.isPending, effectiveAnswer,
+    candidates, activePicked, prefer, saved, resumeLocal, downloads.isPending, effectiveAnswer, partial, partialAnalysis,
     streams.isError, streams.isFetching, streams.error, settings, settingsQuery.isPending,
     titled, meta, metaPending, metaWaitDone, metaId, videoId,
   ]);
@@ -234,6 +274,7 @@ export function useSource(
         if (merged.length >= 5) break;
         if (!merged.some((k) => sameCandidateStream(k.stream, c.stream))) merged.push(c);
       }
+      if (merged.length === prev.length && merged.every((c, i) => c === prev[i])) return prev;
       return merged;
     });
   }, [answer, candidates, attempt, settings, metaId, prefer, saved, videoId, meta]);
@@ -261,23 +302,27 @@ export function useSource(
   const noticeAnswer = useRef<((play: boolean) => void) | undefined>(undefined);
   const halted = useRef(false);
 
+  const candidatesReady = candidates !== null;
+  const activeCandidate = candidates?.[attempt];
+
   useEffect(() => {
-    if (!candidates) return;
-    const candidate = candidates[attempt];
+    if (!candidatesReady) return;
+    const candidate = activeCandidate;
+    const total = candidatesRef.current?.length ?? 0;
     if (!candidate) {
       const empty = none.current ?? noSources({ found: 0, filtered: 0 });
-      const reason = candidates.length ? "None of the sources could be played." : empty.reason;
-      if (!candidates.length) logRef.current(reason, "fail", "sources");
-      return setState({ status: "failed", reason, ...(!candidates.length && empty.settings && { settings: empty.settings }) });
+      const reason = total ? "None of the sources could be played." : empty.reason;
+      if (!total) logRef.current(reason, "fail", "sources");
+      return setState({ status: "failed", reason, ...(!total && empty.settings && { settings: empty.settings }) });
     }
     let cancelled = false, torrent = false;
     let activeStepId: number | undefined;
     let openTimer: number | undefined;
     const name = [candidate.label, candidate.addon].filter(Boolean).join(" · ");
-    logRef.current(`Source ${attempt + 1} of ${candidates.length}${name ? `: ${name}` : ""}`, "info", "link");
+    logRef.current(`Source ${attempt + 1} of ${total}${name ? `: ${name}` : ""}`, "info", "link");
     const blocked = candidate.stream.infoHash ? torrentBlocked(getPrefs(), onMobileData(), torrentsPlayHere) : null;
     if (blocked) {
-      if (attempt + 1 < candidates.length) {
+      if (attempt + 1 < (candidatesRef.current?.length ?? 0)) {
         logRef.current(blocked.settings ? "A torrent on mobile data: passed over (Settings → Sources)" : `${blocked.reason} Passed over.`, "warn", "link");
         return setAttempt(attempt + 1);
       }
@@ -290,7 +335,7 @@ export function useSource(
       recordFail(candidate);
       clearBingeGroup(metaId, candidate.stream.behaviorHints?.bingeGroup);
       logRef.current(reason, "fail", "link");
-      if (!halted.current && attempt + 1 < candidates.length) { logRef.current("Trying the next source", "warn", "link"); setAttempt(attempt + 1); }
+      if (!halted.current && attempt + 1 < (candidatesRef.current?.length ?? 0)) { logRef.current("Trying the next source", "warn", "link"); setAttempt(attempt + 1); }
       else setState({ status: "failed", reason });
     };
     let unlisten: Promise<() => void> | undefined, unlistenStop: Promise<() => void> | undefined;
@@ -356,7 +401,7 @@ export function useSource(
       void unlisten?.then((f) => f()); void unlistenStop?.then((f) => f());
       if (torrent) void api.torrentClose(torrentLimits(getPrefs(), batterySaver()), activeStepId).catch(() => {});
     };
-  }, [candidates, attempt, metaId, videoId]);
+  }, [candidatesReady, activeCandidate, attempt, metaId, videoId]);
 
   return {
     state, attempt, resume: saved ?? undefined, kind: (candidates?.[attempt] ?? {}) as SourceKind, match: matchRef, halted: () => halted.current,
@@ -364,10 +409,17 @@ export function useSource(
     retry: () => {
       halted.current = false;
       pickedFrom.current = null;
+      none.current = undefined;
       setPartialReady(false);
       if (partialTimer.current !== undefined) { window.clearTimeout(partialTimer.current); partialTimer.current = undefined; }
+      if (picked) {
+        skippedPickedRef.current = picked;
+        setSkipPicked(true);
+      }
+      setAttempt(0);
+      setCandidates(null);
       setState({ status: "searching" }); log("Asking your add-ons again", "info", "sources");
-      void qc.invalidateQueries({ queryKey: keys.streams(type, videoId), refetchType: "all" }).then(() => { none.current = undefined; setAttempt(0); setCandidates(null); });
+      void refreshStreams(qc, type, videoId);
     },
     next: () => {
       const current = candidates?.[attempt];

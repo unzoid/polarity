@@ -156,7 +156,7 @@ import { Segmented } from "../components/Segmented";
 import { api } from "../lib/api";
 import { useAccount } from "../lib/account";
 import { airLabel, episodeCode, formatRemaining, formatTime, runtimeSeconds } from "../lib/format";
-import { applyAnimeStreamsTransform, cachedStreams, keys, loadCoordinator, prefetchStreams, useMeta, useProgress, useStreams, useUpdateSettings } from "../lib/net";
+import { applyAnimeStreamsTransform, cachedStreams, keys, loadCoordinator, prefetchStreams, useMeta, usePartialStreams, useProgress, useStreams, useUpdateSettings } from "../lib/net";
 import { useNavigation } from "../lib/router";
 import type { ContentType, Meta, Progress, RankedStream, Settings, Stream, SubtitleStyle, Video, VideoFile } from "../lib/types";
 import { playContext, stillFor } from "../lib/anime";
@@ -3959,12 +3959,16 @@ function usePlayerSources({
   setSourceMenu: React.Dispatch<React.SetStateAction<{ r: RankedStream; anchor: HTMLElement } | null>>;
 }) {
   const streams = useStreams(type, active ? videoId : undefined);
-  const rankedStreams = useMemo(() => streams.data?.streams ?? EMPTY_RANKED, [streams.data]);
+  const partial = usePartialStreams(type, active ? videoId : undefined);
+  const staleRefetch = streams.isFetching && (streams.isStale || !streams.data?.streams.length);
+  const freshWhole = staleRefetch ? undefined : streams.data;
+  const effectiveStreams = freshWhole ?? (streams.isFetching && partial?.streams.length ? partial : undefined);
+  const rankedStreams = useMemo(() => effectiveStreams?.streams ?? EMPTY_RANKED, [effectiveStreams]);
   const { data: downloads } = useDownloads();
   const downloaded = useMemo(() => downloadedStream(downloads, videoId), [downloads, videoId]);
   const wantedTitle = useMemo(() => wantedTitleOf(meta, videoId), [meta, videoId]);
   const sourceFilters = useSourceFilters(
-    active ? streams.data?.streams : undefined,
+    active ? effectiveStreams?.streams : undefined,
     settings,
     metaId,
     runtimeSeconds(meta?.runtime),
@@ -3972,7 +3976,7 @@ function usePlayerSources({
     meta?.details?.originalLanguage,
     wantedTitle,
   );
-  const hiddenSources = streams.data?.hidden ?? 0;
+  const hiddenSources = effectiveStreams?.hidden ?? 0;
   const readinessTargets = useMemo(
     () => (active ? sourceFilters.view.slice(0, Math.min(sourceFilters.matched, READY_CHECKS)).map(({ r }) => r) : EMPTY_RANKED),
     [active, sourceFilters.view, sourceFilters.matched],
@@ -4037,7 +4041,8 @@ function usePlayerSources({
   );
   const currentSourceIndex = useMemo(() => rankedStreams.findIndex((r) => streamKey(r) === currentKey), [rankedStreams, currentKey]);
   const currentSource = downloaded && currentKey === downloaded.url ? DOWNLOADED : currentSourceIndex >= 0 ? String(currentSourceIndex) : undefined;
-  const sourcesEmpty = streams.isLoading
+  const sourcesLoading = (streams.isLoading || staleRefetch) && !effectiveStreams;
+  const sourcesEmpty = sourcesLoading
     ? "Finding sources…"
     : streams.isError
       ? "Couldn't load sources."

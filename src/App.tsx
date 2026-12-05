@@ -368,16 +368,19 @@ function MainApp() {
     };
   }, []);
 
-  // Warm the player chunk and mpv probe once the app is idle so pressing Play never waits on them.
+  // Warm the mpv probe early (~500ms idle) so Sources/Player never wait on it; defer the player chunk preload.
   useEffect(() => {
+    const cancelMpvIdle = whenIdle(() => {
+      void queryClient.prefetchQuery({ queryKey: keys.mpv, queryFn: api.mpvAvailable, staleTime: Infinity }).catch(() => {});
+    }, 500);
     let cancelIdle: (() => void) | undefined;
     const later = window.setTimeout(() => {
       cancelIdle = whenIdle(() => {
-        void queryClient.prefetchQuery({ queryKey: keys.mpv, queryFn: api.mpvAvailable, staleTime: Infinity }).catch(() => {});
         if (canPreloadChunks()) void import("./screens/Player").catch(() => {});
       }, 5000);
     }, 4000);
     return () => {
+      cancelMpvIdle();
       window.clearTimeout(later);
       cancelIdle?.();
     };
