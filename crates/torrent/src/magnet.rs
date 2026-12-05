@@ -1,6 +1,9 @@
 //! Validates add-on torrent hashes and tracker sources and builds magnet links.
 
 const MAX_TRACKERS: usize = 20;
+/// Minimum slots reserved for `https://`/`http://` trackers when present, so UDP-blocked networks
+/// or VPNs never lose all HTTP(S) trackers when an add-on lists >= 20 UDP trackers.
+const RESERVED_HTTP_TRACKERS: usize = 4;
 
 const HEX_LOWER: &[u8; 16] = b"0123456789abcdef";
 const HEX_UPPER: &[u8; 16] = b"0123456789ABCDEF";
@@ -51,13 +54,16 @@ pub fn trackers(sources: &[String]) -> Vec<String> {
         if bucket.len() < MAX_TRACKERS && !bucket.contains(&url) {
             bucket.push(url);
         }
-        if udp.len() == MAX_TRACKERS {
+        if udp.len() == MAX_TRACKERS && https.len() >= RESERVED_HTTP_TRACKERS {
             break;
         }
     }
-    let total = (udp.len() + https.len() + http.len()).min(MAX_TRACKERS);
-    let mut out = Vec::with_capacity(total);
-    for url in udp.into_iter().chain(https).chain(http).take(MAX_TRACKERS) {
+    let http_all: Vec<&str> = https.into_iter().chain(http).collect();
+    let http_reserved = http_all.len().min(RESERVED_HTTP_TRACKERS);
+    let udp_take = udp.len().min(MAX_TRACKERS - http_reserved);
+    let http_take = (MAX_TRACKERS - udp_take).min(http_all.len());
+    let mut out = Vec::with_capacity(udp_take + http_take);
+    for url in udp.into_iter().take(udp_take).chain(http_all.into_iter().take(http_take)) {
         out.push(url.to_owned());
     }
     out
@@ -127,5 +133,32 @@ mod tests {
             magnet(want, &["udp://tracker.example.org:1337/announce".into()]),
             format!("magnet:?xt=urn:btih:{want}&tr=udp%3A%2F%2Ftracker.example.org%3A1337%2Fannounce")
         );
+    }
+
+    #[test]
+    fn reserves_http_and_https_trackers_when_udp_list_exceeds_cap() {
+        let mut sources: Vec<String> =
+            (0..25).map(|i| format!("tracker:udp://u{i}.example.invalid:1337/announce")).collect();
+        sources.extend((0..3).map(|i| format!("tracker:https://s{i}.example.invalid/announce")));
+        sources.extend((0..2).map(|i| format!("tracker:http://h{i}.example.invalid/announce")));
+
+        let picked = trackers(&sources);
+        assert_eq!(picked.len(), MAX_TRACKERS);
+        let udp_count = picked.iter().filter(|t| t.starts_with("udp://")).count();
+        let https_count = picked.iter().filter(|t| t.starts_with("https://")).count();
+        let http_count = picked.iter().filter(|t| t.starts_with("http://")).count();
+        assert_eq!(udp_count, 16);
+        assert_eq!(https_count, 3);
+        assert_eq!(http_count, 1);
+
+        // When fewer than RESERVED_HTTP_TRACKERS HTTP(S) trackers exist, UDP fills the rest.
+        let mut mostly_udp: Vec<String> =
+            (0..25).map(|i| format!("tracker:udp://u{i}.example.invalid:1337/announce")).collect();
+        mostly_udp.push("tracker:https://only1.example.invalid/announce".into());
+        mostly_udp.push("tracker:https://only2.example.invalid/announce".into());
+        let picked2 = trackers(&mostly_udp);
+        assert_eq!(picked2.len(), MAX_TRACKERS);
+        assert_eq!(picked2.iter().filter(|t| t.starts_with("udp://")).count(), 18);
+        assert_eq!(picked2.iter().filter(|t| t.starts_with("https://")).count(), 2);
     }
 }

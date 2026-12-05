@@ -17,19 +17,19 @@ use std::io;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr, UdpSocket};
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use bytes::Bytes;
 use tokio::fs::File;
-use tokio::io::{AsyncRead, AsyncReadExt, AsyncSeekExt, AsyncWriteExt};
+use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncSeekExt, AsyncWriteExt, BufReader};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::Semaphore;
 use tokio::task::JoinHandle;
 
 use crate::hls::{HlsDescriptor, HLS_CONTENT_TYPE};
-use crate::serve::{Body, Files};
+use crate::serve::{Body, CancelSignal, Files};
 
 const MAX_HEAD: usize = 16 * 1024;
 const HEAD_TIMEOUT: Duration = Duration::from_secs(10);
@@ -135,6 +135,8 @@ impl LanGrant {
 struct RegisteredEntry {
     source: RelaySource,
     filename: String,
+    /// Relative sibling filenames routed under this entry's ID/LAN token (e.g. HLS `media.m3u8`).
+    siblings: HashMap<String, u64>,
 }
 
 struct StoredGrant {
@@ -182,15 +184,20 @@ struct RelayInner {
     lan_listener: tokio::sync::Mutex<Option<LanListener>>,
     lan_addr_cache: Mutex<Option<SocketAddr>>,
     lan_bind_ip: IpAddr,
+    shutdown: AtomicBool,
     next_id: AtomicU64,
     pool: Arc<BufPool>,
     upstream: Option<Arc<dyn UpstreamClient>>,
 }
 
 impl RelayInner {
-    fn get_entry(&self, id: u64) -> Option<RelaySource> {
+    fn get_entry(&self, id: u64, filename: &str) -> Option<RelaySource> {
         let entries = self.entries.lock().unwrap_or_else(PoisonError::into_inner);
-        entries.get(&id).map(|e| e.source.clone())
+        let entry = entries.get(&id)?;
+        if let Some(&sibling_id) = entry.siblings.get(filename) {
+            return entries.get(&sibling_id).map(|e| e.source.clone());
+        }
+        Some(entry.source.clone())
     }
 
     fn resolve_lan_token(&self, presented: &str) -> Option<u64> {
@@ -261,6 +268,7 @@ impl MediaRelay {
             lan_listener: tokio::sync::Mutex::new(None),
             lan_addr_cache: Mutex::new(None),
             lan_bind_ip,
+            shutdown: AtomicBool::new(false),
             next_id: AtomicU64::new(1),
             pool: Arc::new(BufPool::default()),
             upstream,
@@ -291,12 +299,15 @@ impl MediaRelay {
         let resolved_name = filename.and_then(sanitize_filename).unwrap_or_else(|| default_filename(&source));
         let id = self.inner.next_id.fetch_add(1, Ordering::Relaxed);
         let mut entries = self.inner.entries.lock().unwrap_or_else(PoisonError::into_inner);
-        entries.insert(id, RegisteredEntry { source, filename: resolved_name });
+        entries.insert(id, RegisteredEntry { source, filename: resolved_name, siblings: HashMap::new() });
         id
     }
 
     /// Registers an [`HlsDescriptor`] (`master.m3u8` + `media.m3u8`) in memory and returns
     /// `(master_id, media_id)`.
+    ///
+    /// Relative requests for `media.m3u8` resolved against the `master.m3u8` URL are routed
+    /// transparently to `media_id` on both loopback and LAN listeners.
     pub fn register_hls(&self, descriptor: &HlsDescriptor) -> (u64, u64) {
         let media_id = self.register_with_name(
             RelaySource::Memory {
@@ -305,12 +316,20 @@ impl MediaRelay {
             },
             Some("media.m3u8"),
         );
-        let master_id = self.register_with_name(
-            RelaySource::Memory {
-                data: Bytes::from(descriptor.render_master()),
-                content_type: HLS_CONTENT_TYPE.to_owned(),
+        let master_id = self.inner.next_id.fetch_add(1, Ordering::Relaxed);
+        let mut siblings = HashMap::new();
+        siblings.insert("media.m3u8".to_owned(), media_id);
+        let mut entries = self.inner.entries.lock().unwrap_or_else(PoisonError::into_inner);
+        entries.insert(
+            master_id,
+            RegisteredEntry {
+                source: RelaySource::Memory {
+                    data: Bytes::from(descriptor.render_master()),
+                    content_type: HLS_CONTENT_TYPE.to_owned(),
+                },
+                filename: "master.m3u8".to_owned(),
+                siblings,
             },
-            Some("master.m3u8"),
         );
         (master_id, media_id)
     }
@@ -342,6 +361,9 @@ impl MediaRelay {
         if ttl.is_zero() {
             return Err(io::Error::new(io::ErrorKind::InvalidInput, "LAN grant TTL must be positive"));
         }
+        if self.inner.shutdown.load(Ordering::SeqCst) {
+            return Err(io::Error::new(io::ErrorKind::BrokenPipe, "relay shut down"));
+        }
         let filename = {
             let entries = self.inner.entries.lock().unwrap_or_else(PoisonError::into_inner);
             entries
@@ -352,10 +374,17 @@ impl MediaRelay {
 
         let lan_addr = {
             let mut guard = self.inner.lan_listener.lock().await;
+            if self.inner.shutdown.load(Ordering::SeqCst) {
+                return Err(io::Error::new(io::ErrorKind::BrokenPipe, "relay shut down"));
+            }
             if let Some(existing) = guard.as_ref() {
                 existing.addr
             } else {
                 let listener = TcpListener::bind((self.inner.lan_bind_ip, 0)).await?;
+                if self.inner.shutdown.load(Ordering::SeqCst) {
+                    drop(listener);
+                    return Err(io::Error::new(io::ErrorKind::BrokenPipe, "relay shut down"));
+                }
                 let addr = listener.local_addr()?;
                 let task = spawn_accept_loop(listener, self.inner.clone(), ListenerMode::Lan);
                 *self.inner.lan_addr_cache.lock().unwrap_or_else(PoisonError::into_inner) = Some(addr);
@@ -364,11 +393,19 @@ impl MediaRelay {
             }
         };
 
+        if self.inner.shutdown.load(Ordering::SeqCst) {
+            self.shutdown();
+            return Err(io::Error::new(io::ErrorKind::BrokenPipe, "relay shut down"));
+        }
+
         let token = generate_token()?;
         let now = Instant::now();
         let expires_at = now + ttl;
         {
             let mut grants = self.inner.lan_grants.lock().unwrap_or_else(PoisonError::into_inner);
+            if self.inner.shutdown.load(Ordering::SeqCst) {
+                return Err(io::Error::new(io::ErrorKind::BrokenPipe, "relay shut down"));
+            }
             grants.retain(|_, g| g.expires_at > now);
             grants.insert(token.clone(), StoredGrant { media_id: id, expires_at });
         }
@@ -400,6 +437,7 @@ impl MediaRelay {
 
     /// Shuts down all listeners, revokes all LAN grants, and clears registered media entries.
     pub fn shutdown(&self) {
+        self.inner.shutdown.store(true, Ordering::SeqCst);
         if let Some(task) = self.loopback_task.lock().unwrap_or_else(PoisonError::into_inner).take() {
             task.abort();
         }
@@ -528,7 +566,7 @@ async fn serve_connection(mut socket: TcpStream, inner: &RelayInner, mode: Liste
             continue;
         }
 
-        let Some(source) = inner.get_entry(req.media_id) else {
+        let Some(source) = inner.get_entry(req.media_id, &req.filename) else {
             return reply_error(&mut socket, &mut resp_buf, 404, None, mode == ListenerMode::Lan).await;
         };
 
@@ -619,7 +657,7 @@ async fn serve_file(
     reply_ok(socket, resp_buf, &ct, req.keep_alive, req.range.is_some(), file_len, start, end, cors).await?;
     if len > 0 {
         let mut transfer = pool.take();
-        let completed = copy_exact_stream(&mut file, socket, len, &mut transfer.buf).await?;
+        let completed = copy_exact_stream(&mut file, socket, len, &mut transfer.buf, None).await?;
         if !completed {
             return Ok(false);
         }
@@ -682,6 +720,10 @@ async fn serve_seekable(
         reply_error(socket, resp_buf, 404, None, cors).await?;
         return Ok(false);
     };
+    if opened.cancel.as_ref().is_some_and(CancelSignal::is_cancelled) {
+        reply_error(socket, resp_buf, 404, None, cors).await?;
+        return Ok(false);
+    }
     let Some((start, end)) = span(req.range, opened.len) else {
         reply_error(socket, resp_buf, 416, Some(opened.len), cors).await?;
         return Ok(false);
@@ -693,13 +735,72 @@ async fn serve_seekable(
     reply_ok(socket, resp_buf, content_type, req.keep_alive, req.range.is_some(), opened.len, start, end, cors).await?;
     if len > 0 {
         let mut transfer = pool.take();
-        let completed = copy_body(&mut *opened.body, socket, len, &mut transfer.buf).await?;
+        let completed = copy_body(&mut *opened.body, socket, len, &mut transfer.buf, opened.cancel.as_ref()).await?;
         drop(opened);
         if !completed {
             return Ok(false);
         }
     }
     Ok(req.keep_alive)
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn serve_via_upstream_client(
+    socket: &mut TcpStream,
+    resp_buf: &mut String,
+    req: &HttpRequest,
+    url: &str,
+    headers: Vec<(String, String)>,
+    content_type_override: Option<&str>,
+    upstream_client: Option<&dyn UpstreamClient>,
+    pool: &Arc<BufPool>,
+    cors: bool,
+) -> io::Result<bool> {
+    let Some(client) = upstream_client else {
+        reply_error(socket, resp_buf, 502, None, cors).await?;
+        return Ok(false);
+    };
+    let up_req = UpstreamRequest {
+        url: url.to_owned(),
+        head: req.method == Method::Head,
+        range: req.raw_range.clone(),
+        headers,
+    };
+    let Ok(mut resp) = client.send(up_req).await else {
+        reply_error(socket, resp_buf, 502, None, cors).await?;
+        return Ok(false);
+    };
+    let ct =
+        content_type_override.map(str::to_owned).or(resp.content_type).unwrap_or_else(|| mime_for_url(url).to_owned());
+    let can_keep_alive = req.keep_alive && (req.method == Method::Head || resp.content_length.is_some());
+    write_proxied_head(
+        socket,
+        resp_buf,
+        resp.status,
+        &resp.reason,
+        &ct,
+        resp.content_length,
+        resp.content_range.as_deref(),
+        resp.accept_ranges.as_deref(),
+        can_keep_alive,
+        cors,
+    )
+    .await?;
+    if req.method != Method::Head {
+        let mut transfer = pool.take();
+        match resp.content_length {
+            Some(len) => {
+                if !copy_exact_stream(&mut resp.body, socket, len, &mut transfer.buf, None).await? {
+                    return Ok(false);
+                }
+            }
+            None => {
+                copy_to_eof(&mut resp.body, socket, &mut transfer.buf).await?;
+                return Ok(false);
+            }
+        }
+    }
+    Ok(can_keep_alive)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -723,53 +824,18 @@ async fn serve_remote(
     };
 
     if parsed.is_https {
-        let Some(client) = upstream_client else {
-            reply_error(socket, resp_buf, 502, None, cors).await?;
-            return Ok(false);
-        };
-        let up_req = UpstreamRequest {
-            url: url.to_owned(),
-            head: req.method == Method::Head,
-            range: req.raw_range.clone(),
-            headers: sanitize_upstream_headers(headers),
-        };
-        let Ok(mut resp) = client.send(up_req).await else {
-            reply_error(socket, resp_buf, 502, None, cors).await?;
-            return Ok(false);
-        };
-        let ct = content_type_override
-            .map(str::to_owned)
-            .or(resp.content_type)
-            .unwrap_or_else(|| mime_for_url(url).to_owned());
-        let can_keep_alive = req.keep_alive && (req.method == Method::Head || resp.content_length.is_some());
-        write_proxied_head(
+        return serve_via_upstream_client(
             socket,
             resp_buf,
-            resp.status,
-            &resp.reason,
-            &ct,
-            resp.content_length,
-            resp.content_range.as_deref(),
-            resp.accept_ranges.as_deref(),
-            can_keep_alive,
+            req,
+            url,
+            sanitize_upstream_headers(headers),
+            content_type_override,
+            upstream_client,
+            pool,
             cors,
         )
-        .await?;
-        if req.method != Method::Head {
-            let mut transfer = pool.take();
-            match resp.content_length {
-                Some(len) => {
-                    if !copy_exact_stream(&mut resp.body, socket, len, &mut transfer.buf).await? {
-                        return Ok(false);
-                    }
-                }
-                None => {
-                    copy_to_eof(&mut resp.body, socket, &mut transfer.buf).await?;
-                    return Ok(false);
-                }
-            }
-        }
-        return Ok(can_keep_alive);
+        .await;
     }
 
     // Native HTTP/1.1 upstream proxy over `tokio::net::TcpStream` with redirect & origin-scoped auth handling.
@@ -832,13 +898,26 @@ async fn serve_remote(
         if matches!(up_head.status, 301 | 302 | 303 | 307 | 308) {
             if let Some(loc) = up_head.location.as_deref() {
                 if let Some(next_url) = resolve_redirect(&current_url, loc) {
-                    if !next_url.is_https {
-                        if !current_url.same_origin(&next_url) {
-                            strip_sensitive_headers(&mut current_headers);
-                        }
-                        current_url = next_url;
-                        continue;
+                    if !current_url.same_origin(&next_url) {
+                        strip_sensitive_headers(&mut current_headers);
                     }
+                    if next_url.is_https {
+                        let next_url_str = next_url.to_url_string();
+                        return serve_via_upstream_client(
+                            socket,
+                            resp_buf,
+                            req,
+                            &next_url_str,
+                            current_headers,
+                            content_type_override,
+                            upstream_client,
+                            pool,
+                            cors,
+                        )
+                        .await;
+                    }
+                    current_url = next_url;
+                    continue;
                 }
             }
         }
@@ -880,7 +959,7 @@ async fn serve_remote(
                 socket.write_all(&leftover[..init_n]).await?;
             }
             let remaining = total - init_n as u64;
-            if remaining > 0 && !copy_exact_stream(&mut upstream, socket, remaining, &mut transfer.buf).await? {
+            if remaining > 0 && !copy_exact_stream(&mut upstream, socket, remaining, &mut transfer.buf, None).await? {
                 return Ok(false);
             }
             return Ok(can_keep_alive);
@@ -897,8 +976,14 @@ async fn serve_remote(
     Ok(false)
 }
 
-async fn copy_body(body: &mut dyn Body, socket: &mut TcpStream, remaining: u64, buf: &mut [u8]) -> io::Result<bool> {
-    copy_exact_stream(body, socket, remaining, buf).await
+async fn copy_body(
+    body: &mut dyn Body,
+    socket: &mut TcpStream,
+    remaining: u64,
+    buf: &mut [u8],
+    cancel: Option<&CancelSignal>,
+) -> io::Result<bool> {
+    copy_exact_stream(body, socket, remaining, buf, cancel).await
 }
 
 async fn copy_exact_stream<R: AsyncRead + Unpin + ?Sized>(
@@ -906,12 +991,23 @@ async fn copy_exact_stream<R: AsyncRead + Unpin + ?Sized>(
     socket: &mut TcpStream,
     mut remaining: u64,
     buf: &mut [u8],
+    cancel: Option<&CancelSignal>,
 ) -> io::Result<bool> {
     let mut peek_byte = [0u8; 1];
     while remaining > 0 {
+        if cancel.is_some_and(CancelSignal::is_cancelled) {
+            return Ok(false);
+        }
         let want = remaining.min(buf.len() as u64) as usize;
+        let cancel_fut = async {
+            match cancel {
+                Some(c) => c.cancelled().await,
+                None => std::future::pending().await,
+            }
+        };
         let n = tokio::select! {
             biased;
+            _ = cancel_fut => return Ok(false),
             res = src.read(&mut buf[..want]) => res?,
             closed = wait_peer_closed(socket, &mut peek_byte) => {
                 return match closed {
@@ -959,7 +1055,7 @@ async fn stream_chunked_upstream(
     downstream: &mut TcpStream,
     buf: &mut [u8],
 ) -> io::Result<()> {
-    let mut reader = io::Cursor::new(leftover.to_vec()).chain(upstream);
+    let mut reader = BufReader::with_capacity(8 * 1024, io::Cursor::new(leftover.to_vec()).chain(upstream));
     let mut line = Vec::with_capacity(64);
     loop {
         line.clear();
@@ -972,7 +1068,7 @@ async fn stream_chunked_upstream(
         if chunk_len == 0 {
             return Ok(());
         }
-        if !copy_exact_stream(&mut reader, downstream, chunk_len, buf).await? {
+        if !copy_exact_stream(&mut reader, downstream, chunk_len, buf, None).await? {
             return Ok(());
         }
         let mut crlf = [0u8; 2];
@@ -983,21 +1079,31 @@ async fn stream_chunked_upstream(
     }
 }
 
-async fn read_crlf_line<R: AsyncRead + Unpin>(reader: &mut R, out: &mut Vec<u8>) -> io::Result<()> {
-    let mut b = [0u8; 1];
+async fn read_crlf_line<R: AsyncBufRead + Unpin>(reader: &mut R, out: &mut Vec<u8>) -> io::Result<()> {
     loop {
-        if out.len() >= 1024 {
-            return Err(io::Error::new(io::ErrorKind::InvalidData, "chunk header too long"));
-        }
-        let n = reader.read(&mut b).await?;
-        if n == 0 {
+        let avail = reader.fill_buf().await?;
+        if avail.is_empty() {
             return Err(io::Error::new(io::ErrorKind::UnexpectedEof, "eof in chunk header"));
         }
-        out.push(b[0]);
-        if out.ends_with(b"\r\n") {
+        if let Some(pos) = avail.iter().position(|&b| b == b'\n') {
+            let take = pos + 1;
+            if out.len() + take > 1024 {
+                return Err(io::Error::new(io::ErrorKind::InvalidData, "chunk header too long"));
+            }
+            out.extend_from_slice(&avail[..take]);
+            reader.consume(take);
+            if !out.ends_with(b"\r\n") {
+                return Err(io::Error::new(io::ErrorKind::InvalidData, "missing chunk CRLF"));
+            }
             out.truncate(out.len() - 2);
             return Ok(());
         }
+        let take = avail.len();
+        if out.len() + take >= 1024 {
+            return Err(io::Error::new(io::ErrorKind::InvalidData, "chunk header too long"));
+        }
+        out.extend_from_slice(avail);
+        reader.consume(take);
     }
 }
 
@@ -1049,6 +1155,7 @@ enum ByteRangeSpec {
 #[derive(Debug)]
 struct HttpRequest {
     media_id: u64,
+    filename: String,
     method: Method,
     keep_alive: bool,
     range: Option<ByteRangeSpec>,
@@ -1068,16 +1175,16 @@ fn parse_request(head: &str, mode: ListenerMode, inner: &RelayInner) -> Result<H
     let version = first.next().unwrap_or("HTTP/1.1");
     let target = raw_target.split('?').next().unwrap_or(raw_target);
 
-    let media_id = match mode {
+    let (media_id, filename) = match mode {
         ListenerMode::Loopback => {
             let rest = strip_const_time(target, &inner.loopback_prefix).ok_or(404u16)?;
-            let (id_str, _name) = rest.split_once('/').ok_or(404u16)?;
-            id_str.parse::<u64>().map_err(|_| 404u16)?
+            let (id_str, name) = rest.split_once('/').ok_or(404u16)?;
+            (id_str.parse::<u64>().map_err(|_| 404u16)?, name.to_owned())
         }
         ListenerMode::Lan => {
             let rest = target.strip_prefix("/lan/").ok_or(403u16)?;
-            let (tok, _name) = rest.split_once('/').ok_or(403u16)?;
-            inner.resolve_lan_token(tok).ok_or(403u16)?
+            let (tok, name) = rest.split_once('/').ok_or(403u16)?;
+            (inner.resolve_lan_token(tok).ok_or(403u16)?, name.to_owned())
         }
     };
 
@@ -1099,7 +1206,7 @@ fn parse_request(head: &str, mode: ListenerMode, inner: &RelayInner) -> Result<H
         }
     }
 
-    Ok(HttpRequest { media_id, method, keep_alive, range, raw_range })
+    Ok(HttpRequest { media_id, filename, method, keep_alive, range, raw_range })
 }
 
 fn parse_range(value: &str) -> Option<ByteRangeSpec> {
@@ -1253,6 +1360,11 @@ impl ParsedHttpUrl {
 
     fn same_origin(&self, other: &Self) -> bool {
         self.is_https == other.is_https && self.port == other.port && self.host.eq_ignore_ascii_case(&other.host)
+    }
+
+    fn to_url_string(&self) -> String {
+        let scheme = if self.is_https { "https" } else { "http" };
+        format!("{scheme}://{}{}", self.host_header(), self.path_and_query)
     }
 }
 
@@ -2014,8 +2126,11 @@ mod tests {
             fn open(&self, id: u64) -> crate::serve::OpenFuture {
                 let data = self.0.clone();
                 Box::pin(async move {
-                    (id == 9)
-                        .then(|| crate::serve::Opened { len: data.len() as u64, body: Box::new(io::Cursor::new(data)) })
+                    (id == 9).then(|| crate::serve::Opened {
+                        len: data.len() as u64,
+                        body: Box::new(io::Cursor::new(data)),
+                        cancel: None,
+                    })
                 })
             }
             fn len(&self, id: u64) -> Option<u64> {
@@ -2050,5 +2165,219 @@ mod tests {
             http_exchange(lan_addr, &format!("GET {} HTTP/1.1\r\nHost: lan\r\nConnection: close\r\n\r\n", grant.path))
                 .await;
         assert!(after_head.starts_with("HTTP/1.1 403 Forbidden"), "{after_head}");
+    }
+
+    #[tokio::test]
+    async fn http_to_https_redirect_hands_off_to_upstream_client_and_strips_auth() {
+        let redir_listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+        let redir_addr = redir_listener.local_addr().unwrap();
+        let redir_task = tokio::spawn(async move {
+            loop {
+                let Ok((mut sock, _)) = redir_listener.accept().await else { break };
+                tokio::spawn(async move {
+                    let mut buf = [0u8; 2048];
+                    let _ = sock.read(&mut buf).await;
+                    let resp = "HTTP/1.1 302 Found\r\nLocation: https://cdn.example.invalid/final.mp4\r\nContent-Length: 0\r\n\r\n";
+                    let _ = sock.write_all(resp.as_bytes()).await;
+                });
+            }
+        });
+
+        struct CaptureHttpsClient {
+            seen_url: Arc<Mutex<Option<String>>>,
+            seen_headers: Arc<Mutex<Vec<(String, String)>>>,
+        }
+        impl UpstreamClient for CaptureHttpsClient {
+            fn send(&self, req: UpstreamRequest) -> Pin<Box<dyn Future<Output = io::Result<UpstreamResponse>> + Send>> {
+                *self.seen_url.lock().unwrap() = Some(req.url);
+                *self.seen_headers.lock().unwrap() = req.headers;
+                Box::pin(async move {
+                    let body = b"https-redirect-ok".to_vec();
+                    Ok(UpstreamResponse {
+                        status: 200,
+                        reason: "OK".into(),
+                        content_type: Some("video/mp4".into()),
+                        content_length: Some(body.len() as u64),
+                        content_range: None,
+                        accept_ranges: Some("bytes".into()),
+                        body: Box::new(io::Cursor::new(body)),
+                    })
+                })
+            }
+        }
+
+        let seen_url = Arc::new(Mutex::new(None));
+        let seen_headers = Arc::new(Mutex::new(Vec::new()));
+        let relay = MediaRelay::start_with_upstream(Arc::new(CaptureHttpsClient {
+            seen_url: seen_url.clone(),
+            seen_headers: seen_headers.clone(),
+        }))
+        .await
+        .unwrap();
+
+        let id = relay.register(RelaySource::Remote {
+            url: format!("http://{redir_addr}/start.mp4"),
+            headers: vec![
+                ("Authorization".into(), "Bearer secret-origin-a".into()),
+                ("Cookie".into(), "sid=abc".into()),
+                ("User-Agent".into(), "Polarity".into()),
+            ],
+            content_type: None,
+        });
+        let (head, body) = http_exchange(
+            relay.loopback_addr(),
+            &format!(
+                "GET {} HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n",
+                path_from_url(&relay.loopback_url(id).unwrap())
+            ),
+        )
+        .await;
+        assert!(head.starts_with("HTTP/1.1 200 OK"), "{head}");
+        assert_eq!(body, b"https-redirect-ok");
+        assert_eq!(seen_url.lock().unwrap().as_deref(), Some("https://cdn.example.invalid/final.mp4"));
+        {
+            let hdrs = seen_headers.lock().unwrap();
+            assert!(!hdrs.iter().any(|(k, _)| k.eq_ignore_ascii_case("authorization")));
+            assert!(!hdrs.iter().any(|(k, _)| k.eq_ignore_ascii_case("cookie")));
+            assert!(hdrs.iter().any(|(k, v)| k == "User-Agent" && v == "Polarity"));
+        }
+
+        // Without an UpstreamClient, HTTP -> HTTPS redirect cleanly returns 502 (never a broken 302).
+        let plain_relay = MediaRelay::start().await.unwrap();
+        let pid = plain_relay.register(RelaySource::Remote {
+            url: format!("http://{redir_addr}/start.mp4"),
+            headers: vec![],
+            content_type: None,
+        });
+        let (err_head, _) = http_exchange(
+            plain_relay.loopback_addr(),
+            &format!(
+                "GET {} HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n",
+                path_from_url(&plain_relay.loopback_url(pid).unwrap())
+            ),
+        )
+        .await;
+        assert!(err_head.starts_with("HTTP/1.1 502 Bad Gateway"), "{err_head}");
+
+        redir_task.abort();
+    }
+
+    #[tokio::test]
+    async fn register_hls_routes_relative_media_playlist_and_shutdown_blocks_lan_grant() {
+        let relay = MediaRelay::start_with_lan_bind(None, IpAddr::V4(Ipv4Addr::LOCALHOST)).await.unwrap();
+        let media = MediaPlaylist::vod(
+            InitMap::new("http://127.0.0.1:9999/init.mp4", Some(ByteRange::new(0, 64))),
+            vec![MediaSegment::new("http://127.0.0.1:9999/seg.mp4", 4.0, Some(ByteRange::new(64, 128)))],
+        );
+        let master = MasterPlaylist::new(vec![VariantStream::dolby_vision_p8_1(
+            "media.m3u8",
+            20_000_000,
+            (3840, 2160),
+            23.976,
+            Some(codecs::EAC3),
+        )]);
+        let desc = HlsDescriptor::new(master, media);
+        let (master_id, _media_id) = relay.register_hls(&desc);
+
+        // Resolving relative "media.m3u8" against master_url hits `/<token>/<master_id>/media.m3u8`.
+        let master_url = relay.loopback_url(master_id).unwrap();
+        let relative_media_path = path_from_url(&master_url).replace("master.m3u8", "media.m3u8");
+        let (head, body) = http_exchange(
+            relay.loopback_addr(),
+            &format!("GET {relative_media_path} HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n"),
+        )
+        .await;
+        assert!(head.starts_with("HTTP/1.1 200 OK"), "{head}");
+        let text = String::from_utf8(body).unwrap();
+        assert!(text.contains("#EXT-X-BYTERANGE:128@64"), "expected media playlist, got:\n{text}");
+        assert!(!text.contains("#EXT-X-STREAM-INF"), "must not recursively return master playlist");
+
+        // Relative "media.m3u8" also works via a LAN grant for master_id.
+        let grant = relay.lan_grant(master_id, Duration::from_secs(30)).await.unwrap();
+        let lan_media_path = grant.path.replace("master.m3u8", "media.m3u8");
+        let (l_head, l_body) = http_exchange(
+            relay.lan_addr().unwrap(),
+            &format!("GET {lan_media_path} HTTP/1.1\r\nHost: lan\r\nConnection: close\r\n\r\n"),
+        )
+        .await;
+        assert!(l_head.starts_with("HTTP/1.1 200 OK"), "{l_head}");
+        assert!(String::from_utf8(l_body).unwrap().contains("#EXT-X-BYTERANGE:128@64"));
+
+        // After shutdown(), lan_grant() must fail and leave no LAN listener or grants.
+        let relay2 = MediaRelay::start_with_lan_bind(None, IpAddr::V4(Ipv4Addr::LOCALHOST)).await.unwrap();
+        let id =
+            relay2.register(RelaySource::Memory { data: Bytes::from_static(b"ok"), content_type: "video/mp4".into() });
+        relay2.shutdown();
+        assert!(relay2.lan_grant(id, Duration::from_secs(30)).await.is_err());
+        assert!(relay2.lan_addr().is_none());
+        assert_eq!(relay2.active_lan_grants(), 0);
+    }
+
+    #[tokio::test]
+    async fn seekable_cancel_signal_aborts_parked_relay_transfer() {
+        use std::task::{Context, Poll};
+        struct PendingBody(Arc<AtomicBool>);
+        impl Drop for PendingBody {
+            fn drop(&mut self) {
+                self.0.store(true, Ordering::SeqCst);
+            }
+        }
+        impl AsyncRead for PendingBody {
+            fn poll_read(
+                self: Pin<&mut Self>,
+                _cx: &mut Context<'_>,
+                _buf: &mut tokio::io::ReadBuf<'_>,
+            ) -> Poll<io::Result<()>> {
+                Poll::Pending
+            }
+        }
+        impl tokio::io::AsyncSeek for PendingBody {
+            fn start_seek(self: Pin<&mut Self>, _pos: io::SeekFrom) -> io::Result<()> {
+                Ok(())
+            }
+            fn poll_complete(self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<io::Result<u64>> {
+                Poll::Ready(Ok(0))
+            }
+        }
+        struct StalledFiles {
+            dropped: Arc<AtomicBool>,
+            cancel: CancelSignal,
+        }
+        impl Files for StalledFiles {
+            fn open(&self, id: u64) -> crate::serve::OpenFuture {
+                let dropped = self.dropped.clone();
+                let cancel = self.cancel.clone();
+                Box::pin(async move {
+                    (id == 1).then(|| crate::serve::Opened {
+                        len: 4096,
+                        body: Box::new(PendingBody(dropped)),
+                        cancel: Some(cancel),
+                    })
+                })
+            }
+        }
+
+        let dropped = Arc::new(AtomicBool::new(false));
+        let cancel = CancelSignal::new();
+        let relay = MediaRelay::start().await.unwrap();
+        let id = relay.register(RelaySource::Seekable {
+            files: Arc::new(StalledFiles { dropped: dropped.clone(), cancel: cancel.clone() }),
+            file_id: 1,
+            content_type: "video/x-matroska".into(),
+        });
+        let path = path_from_url(&relay.loopback_url(id).unwrap()).to_owned();
+
+        let mut sock = TcpStream::connect(relay.loopback_addr()).await.unwrap();
+        sock.write_all(format!("GET {path} HTTP/1.1\r\nHost: localhost\r\n\r\n").as_bytes()).await.unwrap();
+        let mut hdr = [0u8; 256];
+        let n = sock.read(&mut hdr).await.unwrap();
+        assert!(std::str::from_utf8(&hdr[..n]).unwrap().starts_with("HTTP/1.1 200"));
+        assert!(!dropped.load(Ordering::SeqCst));
+
+        cancel.cancel();
+        let mut eof = [0u8; 32];
+        let res = tokio::time::timeout(Duration::from_millis(500), sock.read(&mut eof)).await;
+        assert!(matches!(res, Ok(Ok(0))), "expected EOF on relay cancel, got {res:?}");
+        assert!(dropped.load(Ordering::SeqCst));
     }
 }
