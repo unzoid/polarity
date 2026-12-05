@@ -1,12 +1,15 @@
+import "./abLoop.css";
 import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { formatTime } from "../../lib/format";
 import { preloadImage } from "../../lib/net";
 import type { LivePreviewProvider, LivePreviewState } from "../../lib/playback";
+import type { AbLoopState, VideoBookmark } from "../../lib/playback/bookmarks";
 import type { SeekCue, SeekTrack, SkipSegments, Span } from "../../lib/types";
 import { bindMediaEvents } from "../shared/player/playerUi";
 import { isMpv, type MediaLike, type MpvChapter } from "./mpvMedia";
 
 const PREVIEW_W = 240;
+const BOOKMARK_HIT_PX = 10;
 const SEGMENT_KINDS = ["recap", "intro", "outro", "postCredits"] as const;
 type SegmentKind = (typeof SEGMENT_KINDS)[number];
 const SEGMENT_LABEL: Record<SegmentKind, string> = { recap: "Recap", intro: "Intro", outro: "Credits", postCredits: "Post-Credits" };
@@ -20,6 +23,8 @@ export const Scrubber = memo(function Scrubber({
   livePreview,
   span,
   segments,
+  abLoop,
+  bookmarks,
   active = true,
   passive = false,
   onSeek,
@@ -27,6 +32,8 @@ export const Scrubber = memo(function Scrubber({
 }: {
   span?: Span | null;
   segments?: SkipSegments | null;
+  abLoop?: AbLoopState | null;
+  bookmarks?: readonly VideoBookmark[] | null;
   media: MediaLike | null;
   previews?: SeekTrack | null;
   livePreview?: LivePreviewProvider | null;
@@ -276,8 +283,13 @@ export const Scrubber = memo(function Scrubber({
       hover.current.style.transform = `scaleX(${f})`;
     }
     placeTip(f);
-    const t = f * (video?.duration || 0);
-    const label = segmentLabelAt(resolvedSegments, t) ?? chapterTitleAt(chapters, t);
+    const d = video?.duration || 0;
+    const t = f * d;
+    const w = barWidth.current || bar.current?.clientWidth || 0;
+    const label =
+      bookmarkLabelNear(bookmarks, t, d, w) ??
+      segmentLabelAt(resolvedSegments, t) ??
+      chapterTitleAt(chapters, t);
     const nextText = label ? `${formatTime(t)} · ${label}` : formatTime(t);
     if (tipTextRef.current !== nextText) {
       tipTextRef.current = nextText;
@@ -351,6 +363,11 @@ export const Scrubber = memo(function Scrubber({
     [firstCue],
   );
 
+  const abA = dur > 0 && abLoop?.a != null ? Math.min(dur, Math.max(0, abLoop.a)) : null;
+  const abB = dur > 0 && abLoop?.b != null ? Math.min(dur, Math.max(0, abLoop.b)) : null;
+  const hasAbRange = abA != null && abB != null && abB > abA;
+  const hasPins = dur > 0 && (abA != null || abB != null || (bookmarks != null && bookmarks.length > 0));
+
   return (
     <div
       className="scrubber" ref={bar} role="slider" aria-label="Seek" aria-valuemin={0}
@@ -417,8 +434,31 @@ export const Scrubber = memo(function Scrubber({
           const start = Math.max(0, sp.start), end = Math.min(dur, sp.end);
           return end > start ? <div key={kind} className={kind === "intro" ? "scrubber-segment scrubber-intro" : "scrubber-segment"} data-kind={kind} title={SEGMENT_LABEL[kind]} style={{ left: `${(start / dur) * 100}%`, width: `${((end - start) / dur) * 100}%` }} /> : null;
         })}
+        {hasAbRange && (
+          <div
+            className="scrubber-ab-range"
+            style={{ left: `${(abA / dur) * 100}%`, width: `${((abB - abA) / dur) * 100}%` }}
+          />
+        )}
         {dur > 0 && chapters.map((c, i) => (c.time > 0.5 && c.time < dur - 0.5 ? <div key={i} className="scrubber-chapter" style={{ left: `${(c.time / dur) * 100}%` }} /> : null))}
       </div>
+      {hasPins && (
+        <div className="scrubber-pins" aria-hidden="true">
+          {abA != null && <div className="scrubber-ab-tick" data-point="a" style={{ left: `${(abA / dur) * 100}%` }} />}
+          {abB != null && <div className="scrubber-ab-tick" data-point="b" style={{ left: `${(abB / dur) * 100}%` }} />}
+          {bookmarks?.map((bm) => {
+            const clamped = Math.min(dur, Math.max(0, bm.time));
+            return (
+              <div
+                key={bm.id}
+                className="scrubber-bookmark"
+                data-bookmark-id={bm.id}
+                style={{ left: `${(clamped / dur) * 100}%` }}
+              />
+            );
+          })}
+        </div>
+      )}
       <div className="scrubber-knob" ref={knob} />
       <div className="scrubber-tip" data-preview={hasPreview} ref={tip}>
         {hasPreview && (
@@ -432,6 +472,26 @@ export const Scrubber = memo(function Scrubber({
   );
 });
 
+function bookmarkLabelNear(
+  bookmarks: readonly VideoBookmark[] | null | undefined,
+  t: number,
+  dur: number,
+  barW: number,
+): string | undefined {
+  if (!bookmarks?.length || !(dur > 0)) return undefined;
+  const threshold = barW > 0 ? Math.max(0.5, (BOOKMARK_HIT_PX / barW) * dur) : Math.max(1, dur * 0.01);
+  let closest: VideoBookmark | undefined;
+  let bestDist = threshold;
+  for (let i = 0; i < bookmarks.length; i++) {
+    const bm = bookmarks[i];
+    const dist = Math.abs(bm.time - t);
+    if (dist <= bestDist) {
+      bestDist = dist;
+      closest = bm;
+    }
+  }
+  return closest ? (closest.label.trim() || "Bookmark") : undefined;
+}
 function segmentLabelAt(segments: SkipSegments | undefined, t: number): string | undefined {
   if (!segments) return undefined;
   for (const kind of SEGMENT_KINDS) { const sp = segments[kind]; if (sp && t >= sp.start && t < sp.end) return SEGMENT_LABEL[kind]; }
