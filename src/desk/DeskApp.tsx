@@ -17,12 +17,13 @@ import { Tip } from "../components/ui/Tooltip";
 import { animeLinks } from "../lib/anime";
 import { keys, queryClient, useSettings } from "../lib/net";
 import { rootTab, useRouter, type Entry, type Route } from "../lib/router";
-import { getPrefs } from "../lib/settings";
+import { actionFor, getPrefs, isSettingsOpen } from "../lib/settings";
 import { canPreloadChunks, lazyNamed, watchInputModality, whenIdle } from "../lib/ui";
 import { IconBack } from "../phone/icons";
 import { reduced } from "../phone/motion";
 import { watchOrigins } from "../phone/origin";
 import { BarActions, TabBar, TopBar } from "./Bar";
+import { CommandPalette } from "./CommandPalette";
 import "./desk.css";
 import { DeskHome, type HomeView } from "./DeskHome";
 import { focusNavSearch, NavBar, useChrome, type Chrome } from "./Nav";
@@ -49,7 +50,26 @@ export function DeskApp({ Screen, Settings }: { Screen: ComponentType<{ route: R
   const root = pages[0];
   const { runs, shown, origins, finish } = useOverlayRuns(pages, root, "dialog");
   const [homeView, setHomeView] = useState<HomeView>({ kind: "all" });
+  const [paletteOpen, setPaletteOpen] = useState(false);
+  const paletteOpenRef = useRef(false);
+  paletteOpenRef.current = paletteOpen;
+  const closePalette = useCallback(() => setPaletteOpen(false), []);
   const chrome = useChrome();
+
+  useEffect(() => {
+    if (playing) setPaletteOpen(false);
+  }, [playing]);
+
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (playing || isSettingsOpen() || e.defaultPrevented) return;
+      if (actionFor(e, "app") !== "commandPalette") return;
+      e.preventDefault();
+      setPaletteOpen((open) => !open);
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [playing]);
 
   useLayoutEffect(() => {
     const html = document.documentElement;
@@ -81,14 +101,17 @@ export function DeskApp({ Screen, Settings }: { Screen: ComponentType<{ route: R
   );
 
   const keyedTab = useRef(false);
+  const openSearch = useCallback(() => {
+    if (chrome === "nav") focusNavSearch();
+    else if (rootTab(stackRef.current).name !== "search") ((keyedTab.current = true), tab({ name: "search" }));
+    else document.querySelector<HTMLInputElement>(".dk-search .dk-field input")?.focus();
+  }, [chrome, tab]);
   useShellKeydown({
     playing: !!playing,
     back,
-    escapeSkip: (t) => !!t?.closest(".dk-dlg-frame, [data-slot='dialog-content'], [data-slot='popover-content']"),
+    escapeSkip: (t) => !!t?.closest(".dk-dlg-frame, .dk-cmd-panel, [data-slot='dialog-content'], [data-slot='popover-content']"),
     onSearch: () => {
-      if (chrome === "nav") focusNavSearch();
-      else if (rootTab(stackRef.current).name !== "search") ((keyedTab.current = true), tab({ name: "search" }));
-      else document.querySelector<HTMLInputElement>(".dk-search .dk-field input")?.focus();
+      if (!paletteOpenRef.current) openSearch();
     },
   });
   useShellSystemBack({ playing: !!playing, stack, tab });
@@ -237,6 +260,7 @@ export function DeskApp({ Screen, Settings }: { Screen: ComponentType<{ route: R
       </div>
       <div className="sheet-host" />
       <Profiles />
+      <CommandPalette open={paletteOpen && !playing} onClose={closePalette} onHomeView={setHomeView} onSearch={openSearch} />
       <ShellToasts playing={!!playing} controllerHud />
       <ShellOverlays playing={!!playing} player={player} playerLeaving={playerLeaving} settings={<Settings />} />
     </div>

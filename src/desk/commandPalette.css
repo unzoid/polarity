@@ -1,0 +1,413 @@
+/*
+ * Global Command Palette & Quick Switcher (Ctrl/Cmd+P, Ctrl/Cmd+Shift+K).
+ * Zero open/close animation (0ms) for instant keyboard response.
+ * Strict Polarity monochrome design with full dark & light scheme support.
+ */
+
+.dk-cmd-backdrop {
+  position: fixed;
+  z-index: calc(var(--z-modal) + 20);
+  inset: 0;
+  display: flex;
+  justify-content: center;
+  align-items: flex-start;
+  padding: min(14vh, 128px) 16px 24px;
+  background: rgb(0 0 0 / 0.56);
+}
+
+:root[data-scheme="light"] .dk-cmd-backdrop {
+  background: rgb(0 0 0 / 0.28);
+}
+
+.dk-cmd-panel {
+  --cmd-bg: var(--surface-menu, var(--fam-card, #1d1d20));
+  --cmd-line: var(--fam-line, var(--hairline));
+  --cmd-hover: rgb(var(--ink) / 0.055);
+  --cmd-active: rgb(var(--ink) / 0.1);
+  --cmd-active-ring: rgb(var(--ink) / 0.1);
+  --cmd-pill-bg: rgb(var(--ink) / 0.05);
+  --cmd-pill-active: rgb(var(--ink) / 0.13);
+  --cmd-kbd-bg: rgb(var(--ink) / 0.055);
+  --cmd-kbd-ring: rgb(var(--ink) / 0.15);
+  --cmd-badge-bg: rgb(var(--ink) / 0.075);
+  --cmd-thumb-bg: rgb(var(--ink) / 0.06);
+
+  width: min(620px, calc(100vw - 32px));
+  max-height: min(540px, calc(100dvh - min(14vh, 128px) - 32px));
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  border: 0;
+  border-radius: var(--r-lg, 18px);
+  background: var(--cmd-bg);
+  color: var(--text);
+  font-family: var(--font);
+  font-size: 14px;
+  line-height: 1.4;
+  box-shadow: var(--shadow-menu);
+  outline: none;
+  -webkit-font-smoothing: antialiased;
+}
+
+:root[data-scheme="light"] .dk-cmd-panel {
+  --cmd-bg: var(--surface-menu, #f8f8f9);
+  --cmd-line: var(--fam-line, rgb(0 0 0 / 0.08));
+  --cmd-hover: rgb(0 0 0 / 0.04);
+  --cmd-active: rgb(0 0 0 / 0.07);
+  --cmd-active-ring: rgb(0 0 0 / 0.08);
+  --cmd-pill-bg: rgb(0 0 0 / 0.045);
+  --cmd-pill-active: rgb(0 0 0 / 0.1);
+  --cmd-kbd-bg: #ffffff;
+  --cmd-kbd-ring: rgb(0 0 0 / 0.16);
+  --cmd-badge-bg: rgb(0 0 0 / 0.065);
+  --cmd-thumb-bg: rgb(0 0 0 / 0.06);
+}
+
+/* Search input header */
+.dk-cmd-head {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  height: 54px;
+  padding: 0 16px;
+  border-bottom: 1px solid var(--cmd-line);
+}
+
+.dk-cmd-search-icon {
+  flex: none;
+  color: var(--text-3);
+}
+
+.dk-cmd-input {
+  flex: 1;
+  min-width: 0;
+  height: 100%;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--text);
+  font-family: var(--font);
+  font-size: 15px;
+  font-weight: 450;
+  letter-spacing: -0.01em;
+  outline: none;
+  -webkit-user-select: text;
+  user-select: text;
+}
+
+.dk-cmd-input::placeholder {
+  color: var(--text-3);
+}
+
+.dk-cmd-clear {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text-3);
+  cursor: pointer;
+}
+
+.dk-cmd-clear:hover {
+  background: var(--cmd-hover);
+  color: var(--text);
+}
+
+/* Scope filter pills */
+.dk-cmd-scopes {
+  flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 14px;
+  border-bottom: 1px solid var(--cmd-line);
+}
+
+.dk-cmd-scope-list {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+
+.dk-cmd-scope-list::-webkit-scrollbar {
+  display: none;
+}
+
+.dk-cmd-scope {
+  flex: none;
+  height: 26px;
+  padding: 0 10px;
+  border: 0;
+  border-radius: var(--r-pill, 999px);
+  background: transparent;
+  color: var(--text-3);
+  font-family: var(--font);
+  font-size: 12px;
+  font-weight: 500;
+  letter-spacing: -0.005em;
+  cursor: pointer;
+}
+
+.dk-cmd-scope:hover {
+  background: var(--cmd-pill-bg);
+  color: var(--text-2);
+}
+
+.dk-cmd-scope[aria-selected="true"] {
+  background: var(--cmd-pill-active);
+  color: var(--text);
+  box-shadow: inset 0 0 0 1px var(--cmd-active-ring);
+}
+
+.dk-cmd-scope-hint {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  color: var(--text-3);
+  font-size: 11px;
+}
+
+/* Results list */
+.dk-cmd-list {
+  flex: 1;
+  min-height: 120px;
+  overflow-y: auto;
+  overflow-x: hidden;
+  padding: 8px;
+  scrollbar-width: thin;
+  scrollbar-color: rgb(var(--ink) / 0.16) transparent;
+}
+
+.dk-cmd-section + .dk-cmd-section {
+  margin-top: 8px;
+}
+
+.dk-cmd-section-title {
+  margin: 0;
+  padding: 6px 10px 4px;
+  color: var(--text-3);
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.03em;
+  text-transform: uppercase;
+}
+
+.dk-cmd-item {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 11px;
+  min-height: 44px;
+  padding: 7px 10px;
+  border: 0;
+  border-radius: 10px;
+  background: transparent;
+  color: var(--text);
+  text-align: left;
+  cursor: pointer;
+  user-select: none;
+}
+
+.dk-cmd-item[aria-selected="true"] {
+  background: var(--cmd-active);
+  box-shadow: inset 0 0 0 1px var(--cmd-active-ring);
+}
+
+.dk-cmd-leading {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  border-radius: 7px;
+  background: var(--cmd-thumb-bg);
+  color: var(--text-2);
+  overflow: hidden;
+}
+
+.dk-cmd-item[aria-selected="true"] .dk-cmd-leading {
+  color: var(--text);
+}
+
+.dk-cmd-poster {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+
+.dk-cmd-body {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+
+.dk-cmd-title {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 13.5px;
+  font-weight: 500;
+  letter-spacing: -0.01em;
+  color: var(--text);
+}
+
+.dk-cmd-mark {
+  background: transparent;
+  color: var(--text);
+  font-weight: 700;
+  text-decoration: underline;
+  text-decoration-color: rgb(var(--ink) / 0.35);
+  text-underline-offset: 2px;
+}
+
+.dk-cmd-subtitle {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 12px;
+  color: var(--text-3);
+}
+
+.dk-cmd-item[aria-selected="true"] .dk-cmd-subtitle {
+  color: var(--text-2);
+}
+
+.dk-cmd-trailing {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-left: 8px;
+}
+
+.dk-cmd-meta {
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--text-2);
+  white-space: nowrap;
+}
+
+.dk-cmd-badge {
+  display: inline-flex;
+  align-items: center;
+  height: 20px;
+  padding: 0 7px;
+  border-radius: var(--r-pill, 999px);
+  background: var(--cmd-badge-bg);
+  color: var(--text-2);
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: -0.005em;
+  white-space: nowrap;
+}
+
+.dk-cmd-item[aria-selected="true"] .dk-cmd-badge {
+  color: var(--text);
+}
+
+/* Native shortcut keycaps */
+.dk-cmd-keys {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+}
+
+.dk-cmd-kbd {
+  display: inline-grid;
+  place-items: center;
+  min-width: 20px;
+  height: 20px;
+  padding: 0 5px;
+  border: 0;
+  border-radius: 5.5px;
+  background: var(--cmd-kbd-bg);
+  box-shadow: inset 0 0 0 1px var(--cmd-kbd-ring), 0 0.5px 0 rgb(0 0 0 / 0.12);
+  color: var(--text-2);
+  font-family: var(--font);
+  font-size: 11px;
+  font-weight: 500;
+  line-height: 1;
+}
+
+/* Empty search state */
+.dk-cmd-empty {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  padding: 40px 20px;
+  text-align: center;
+}
+
+.dk-cmd-empty-title {
+  margin: 0;
+  font-size: 14px;
+  font-weight: 500;
+  color: var(--text-2);
+}
+
+.dk-cmd-empty-sub {
+  margin: 0;
+  font-size: 12.5px;
+  color: var(--text-3);
+}
+
+/* Keyboard footer bar */
+.dk-cmd-foot {
+  flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  height: 36px;
+  padding: 0 14px;
+  border-top: 1px solid var(--cmd-line);
+  color: var(--text-3);
+  font-size: 11.5px;
+}
+
+.dk-cmd-hints {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+}
+
+.dk-cmd-hint {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  white-space: nowrap;
+}
+
+.dk-cmd-count {
+  color: var(--text-3);
+  font-size: 11.5px;
+}
+
+@media (max-width: 600px) {
+  .dk-cmd-backdrop {
+    padding: 16px 10px;
+  }
+  .dk-cmd-panel {
+    width: calc(100vw - 20px);
+    max-height: calc(100dvh - 32px);
+  }
+  .dk-cmd-scope-hint {
+    display: none;
+  }
+}

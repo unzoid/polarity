@@ -17,7 +17,7 @@ const ACTION_SPECS = [
   ["tracks", "Subtitles & audio", "player", ["c"]], ["episodes", "Episodes", "player", ["e"]],
   ["sources", "Sources", "player", ["o"]], ["speed", "Playback speed", "player", ["r"]],
   ["screenshot", "Save a screenshot", "player", [`${MOD}+s`]], ["toggleTv", "Switch TV / desktop mode", "app", ["F10"]],
-  ["search", "Search", "app", ["/", `${MOD}+k`]], ["openFile", "Open file", "app", [`${MOD}+o`]],
+  ["search", "Search", "app", ["/", `${MOD}+k`]], ["commandPalette", "Command palette", "app", [`${MOD}+p`, `${MOD}+Shift+k`]], ["openFile", "Open file", "app", [`${MOD}+o`]],
 ] as const;
 
 export type Action = (typeof ACTION_SPECS)[number][0];
@@ -114,7 +114,8 @@ const MODIFIER_KEYS = new Set(["Control", "Shift", "Alt", "Meta", "AltGraph", "C
 export function comboOf(e: Pick<KeyboardEvent, "key" | "ctrlKey" | "altKey" | "shiftKey" | "metaKey">): string | null {
   if (MODIFIER_KEYS.has(e.key)) return null;
   const key = e.key === " " ? "Space" : e.key.length === 1 ? e.key.toLowerCase() : e.key;
-  const mods = [e.ctrlKey && "Ctrl", e.altKey && "Alt", e.shiftKey && key.length > 1 && "Shift", e.metaKey && "Meta"];
+  const chord = e.ctrlKey || e.altKey || e.metaKey;
+  const mods = [e.ctrlKey && "Ctrl", e.altKey && "Alt", e.shiftKey && (key.length > 1 || chord) && "Shift", e.metaKey && "Meta"];
   return [...mods.filter(Boolean), key].join("+");
 }
 
