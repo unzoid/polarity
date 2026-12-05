@@ -77,6 +77,8 @@ const DISK_HEADER_LEN: usize = 26;
 const DISK_MAX_ETAG_LEN: usize = 512;
 const DEFAULT_DISK_MAX_BYTES: usize = 32 << 20;
 const DEFAULT_DISK_MAX_ENTRIES: usize = 512;
+/// Upper bound on restored disk TTLs (24 hours) so corrupted files can never overflow `Instant`.
+const MAX_DISK_TTL_SECS: u64 = 24 * 60 * 60;
 
 fn unix_now_secs() -> u64 {
     SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_secs()
@@ -87,6 +89,8 @@ struct DiskCache {
     max_bytes: usize,
     max_entries: usize,
     writes: AtomicU64,
+    generation: AtomicU64,
+    io_lock: Mutex<()>,
 }
 
 struct DiskEntry {
@@ -99,7 +103,14 @@ struct DiskEntry {
 impl DiskCache {
     fn new(dir: PathBuf, max_bytes: usize, max_entries: usize) -> Self {
         let _ = std::fs::create_dir_all(&dir);
-        Self { dir, max_bytes, max_entries: max_entries.max(1), writes: AtomicU64::new(0) }
+        Self {
+            dir,
+            max_bytes,
+            max_entries: max_entries.max(1),
+            writes: AtomicU64::new(0),
+            generation: AtomicU64::new(0),
+            io_lock: Mutex::new(()),
+        }
     }
 
     fn path_for(&self, key: CacheKey) -> PathBuf {
@@ -123,15 +134,30 @@ impl DiskCache {
         let etag = if etag_len == 0 {
             None
         } else {
-            let s = std::str::from_utf8(&raw[DISK_HEADER_LEN..DISK_HEADER_LEN + etag_len]).ok()?;
+            let Ok(s) = std::str::from_utf8(&raw[DISK_HEADER_LEN..DISK_HEADER_LEN + etag_len]) else {
+                let _ = std::fs::remove_file(&path);
+                return None;
+            };
             Some(s.to_owned())
         };
         let body = Bytes::from(raw).slice(DISK_HEADER_LEN + etag_len..);
         Some(DiskEntry { bytes: body, etag, fresh_unix_s, stale_unix_s })
     }
 
-    fn write_sync(&self, key: CacheKey, bytes: &Bytes, etag: Option<&str>, fresh_unix_s: u64, stale_unix_s: u64) {
+    fn write_sync(
+        &self,
+        expected_gen: u64,
+        key: CacheKey,
+        bytes: &Bytes,
+        etag: Option<&str>,
+        fresh_unix_s: u64,
+        stale_unix_s: u64,
+    ) {
         if bytes.is_empty() || self.max_bytes == 0 || bytes.len() > self.max_bytes / 2 {
+            return;
+        }
+        let _io = self.io_lock.lock().unwrap_or_else(PoisonError::into_inner);
+        if self.generation.load(Ordering::SeqCst) != expected_gen {
             return;
         }
         let etag_bytes = etag.map(str::as_bytes).filter(|b| b.len() <= DISK_MAX_ETAG_LEN).unwrap_or(&[]);
@@ -147,8 +173,9 @@ impl DiskCache {
 
         let _ = std::fs::create_dir_all(&self.dir);
         let seq = self.writes.fetch_add(1, Ordering::Relaxed);
+        let pid = std::process::id();
         let hex = key.to_hex();
-        let tmp = self.dir.join(format!(".tmp-{hex}-{seq}.tmp"));
+        let tmp = self.dir.join(format!(".tmp-{hex}-{pid}-{seq}.tmp"));
         let final_path = self.dir.join(format!("{hex}.bin"));
         if std::fs::write(&tmp, &buf).is_ok() {
             if std::fs::rename(&tmp, &final_path).is_err() {
@@ -171,21 +198,26 @@ impl DiskCache {
         if bytes.is_empty() || self.max_bytes == 0 || bytes.len() > self.max_bytes / 2 {
             return;
         }
+        let expected_gen = self.generation.load(Ordering::SeqCst);
         if let Ok(handle) = tokio::runtime::Handle::try_current() {
             let disk = Arc::clone(self);
             handle.spawn_blocking(move || {
-                disk.write_sync(key, &bytes, etag.as_deref(), fresh_unix_s, stale_unix_s);
+                disk.write_sync(expected_gen, key, &bytes, etag.as_deref(), fresh_unix_s, stale_unix_s);
             });
         } else {
-            self.write_sync(key, &bytes, etag.as_deref(), fresh_unix_s, stale_unix_s);
+            self.write_sync(expected_gen, key, &bytes, etag.as_deref(), fresh_unix_s, stale_unix_s);
         }
     }
 
     fn remove(&self, key: CacheKey) {
+        let _io = self.io_lock.lock().unwrap_or_else(PoisonError::into_inner);
+        self.generation.fetch_add(1, Ordering::SeqCst);
         let _ = std::fs::remove_file(self.path_for(key));
     }
 
     fn clear(&self) {
+        let _io = self.io_lock.lock().unwrap_or_else(PoisonError::into_inner);
+        self.generation.fetch_add(1, Ordering::SeqCst);
         if let Ok(entries) = std::fs::read_dir(&self.dir) {
             for entry in entries.flatten() {
                 let p = entry.path();
@@ -266,7 +298,7 @@ pub struct ResponseCache {
 /// Zero-copy [`Bytes`] lookup result including remaining TTLs for L1 parsed-cache promotion.
 #[derive(Debug, Clone)]
 pub enum BytesCacheLookupTtl {
-    Fresh { bytes: Bytes, fresh_rem: Duration, stale_rem: Duration },
+    Fresh { bytes: Bytes, etag: Option<String>, fresh_rem: Duration, stale_rem: Duration },
     Stale { bytes: Bytes, etag: Option<String>, stale_rem: Duration },
     Expired { etag: Option<String> },
     Miss,
@@ -320,11 +352,18 @@ impl ResponseCache {
             return BytesCacheLookupTtl::Miss;
         };
         let now_s = unix_now_secs();
+        if entry.stale_unix_s < entry.fresh_unix_s
+            || entry.fresh_unix_s.saturating_sub(now_s) > MAX_DISK_TTL_SECS
+            || entry.stale_unix_s.saturating_sub(now_s) > MAX_DISK_TTL_SECS.saturating_mul(2)
+        {
+            disk.remove(key);
+            return BytesCacheLookupTtl::Miss;
+        }
         if now_s < entry.fresh_unix_s {
             let fresh_rem = Duration::from_secs(entry.fresh_unix_s - now_s);
             let stale_rem = Duration::from_secs(entry.stale_unix_s.saturating_sub(entry.fresh_unix_s));
-            self.put_ram_bytes(key, entry.bytes.clone(), entry.etag, fresh_rem, stale_rem);
-            BytesCacheLookupTtl::Fresh { bytes: entry.bytes, fresh_rem, stale_rem }
+            self.put_ram_bytes(key, entry.bytes.clone(), entry.etag.clone(), fresh_rem, stale_rem);
+            BytesCacheLookupTtl::Fresh { bytes: entry.bytes, etag: entry.etag, fresh_rem, stale_rem }
         } else if now_s < entry.stale_unix_s {
             let stale_rem = Duration::from_secs(entry.stale_unix_s - now_s);
             self.put_ram_bytes(key, entry.bytes.clone(), entry.etag.clone(), Duration::ZERO, stale_rem);
@@ -369,7 +408,7 @@ impl ResponseCache {
         if now < entry.fresh_until {
             let fresh_rem = entry.fresh_until.saturating_duration_since(now);
             let stale_rem = entry.stale_until.saturating_duration_since(entry.fresh_until);
-            BytesCacheLookupTtl::Fresh { bytes: entry.bytes.clone(), fresh_rem, stale_rem }
+            BytesCacheLookupTtl::Fresh { bytes: entry.bytes.clone(), etag: entry.etag.clone(), fresh_rem, stale_rem }
         } else if now < entry.stale_until {
             let stale_rem = entry.stale_until.saturating_duration_since(now);
             BytesCacheLookupTtl::Stale { bytes: entry.bytes.clone(), etag: entry.etag.clone(), stale_rem }
@@ -392,8 +431,8 @@ impl ResponseCache {
             return;
         }
         let now = Instant::now();
-        let fresh_until = now + fresh_ttl;
-        let stale_until = fresh_until + stale_ttl;
+        let Some(fresh_until) = now.checked_add(fresh_ttl) else { return };
+        let Some(stale_until) = fresh_until.checked_add(stale_ttl) else { return };
         let size = bytes.len();
 
         let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
@@ -467,7 +506,21 @@ impl ResponseCache {
         fresh_ttl: Duration,
         stale_ttl: Duration,
     ) -> Option<Bytes> {
+        self.revalidate_not_modified_bytes_with_persist(key, new_etag, fresh_ttl, stale_ttl, true)
+    }
+
+    /// Extends TTL on an HTTP `304 Not Modified` answer, controlling disk persistence.
+    pub fn revalidate_not_modified_bytes_with_persist(
+        &self,
+        key: CacheKey,
+        new_etag: Option<String>,
+        fresh_ttl: Duration,
+        stale_ttl: Duration,
+        persist_disk: bool,
+    ) -> Option<Bytes> {
         let now = Instant::now();
+        let fresh_until = now.checked_add(fresh_ttl)?;
+        let stale_until = fresh_until.checked_add(stale_ttl)?;
         let (bytes, etag) = {
             let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
             if !state.entries.contains_key(&key) {
@@ -478,8 +531,8 @@ impl ResponseCache {
             let old_access = {
                 let entry = state.entries.get_mut(&key)?;
                 let prev = entry.last_access;
-                entry.fresh_until = now + fresh_ttl;
-                entry.stale_until = entry.fresh_until + stale_ttl;
+                entry.fresh_until = fresh_until;
+                entry.stale_until = stale_until;
                 entry.last_access = tick;
                 if let Some(et) = new_etag {
                     entry.etag = Some(et);
@@ -491,7 +544,7 @@ impl ResponseCache {
             let entry = &state.entries[&key];
             (entry.bytes.clone(), entry.etag.clone())
         };
-        if !bytes.is_empty() && (!fresh_ttl.is_zero() || !stale_ttl.is_zero()) {
+        if persist_disk && !bytes.is_empty() && (!fresh_ttl.is_zero() || !stale_ttl.is_zero()) {
             if let Some(disk) = self.disk_store() {
                 let now_s = unix_now_secs();
                 let fresh_unix_s = now_s.saturating_add(fresh_ttl.as_secs());
@@ -500,6 +553,22 @@ impl ResponseCache {
             }
         }
         Some(bytes)
+    }
+
+    /// Returns the cached [`Bytes`] (if present in RAM) and removes the key from RAM + disk.
+    pub fn take_and_remove_bytes(&self, key: CacheKey) -> Option<Bytes> {
+        let removed = {
+            let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+            state.entries.remove(&key).map(|old| {
+                state.lru.remove(&old.last_access);
+                state.total_bytes = state.total_bytes.saturating_sub(old.bytes.len());
+                old.bytes
+            })
+        };
+        if let Some(disk) = self.disk_store() {
+            disk.remove(key);
+        }
+        removed
     }
 
     /// Extends TTL on an HTTP `304 Not Modified` answer and returns the cached bytes.
@@ -552,11 +621,12 @@ impl ResponseCache {
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct CacheDirectives {
     pub no_store: bool,
+    pub private: bool,
     pub max_age: Option<Duration>,
     pub stale_while_revalidate: Option<Duration>,
 }
 
-/// Parses `Cache-Control` directives (`no-store`, `max-age`, `stale-while-revalidate`).
+/// Parses `Cache-Control` directives (`no-store`, `private`, `max-age`, `stale-while-revalidate`).
 pub fn parse_cache_control(header: Option<&str>) -> CacheDirectives {
     let Some(header) = header else { return CacheDirectives::default() };
     let mut out = CacheDirectives::default();
@@ -564,6 +634,8 @@ pub fn parse_cache_control(header: Option<&str>) -> CacheDirectives {
         let part = raw.trim();
         if part.eq_ignore_ascii_case("no-store") {
             out.no_store = true;
+        } else if part.eq_ignore_ascii_case("private") {
+            out.private = true;
         } else if let Some((k, v)) = part.split_once('=') {
             let k = k.trim();
             let v = v.trim().trim_matches('"');

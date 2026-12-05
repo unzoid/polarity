@@ -1,6 +1,6 @@
 import "../../../styles/anime.css";
 import "../../../styles/title/episode-ratings.css";
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { DownloadButton } from "../../DownloadButton";
 import { EdgeBlur } from "../../EdgeBlur";
 import { Download } from "../../icons";
@@ -109,7 +109,7 @@ function defaultShelf(meta: Meta, video?: Video): Shelf | undefined {
 export function ShowTitleSurface({ mode, type, id, preview, episode, season, top, onClose, onBack }: ShowTitleSurfaceProps) {
   const desk = mode === "desk", series = type === "series";
   const { data: meta, isError, error } = useMeta(type, id);
-  const { data: animeInfo, isPending: animeInfoPending } = useAnimeShowInfo(id, series);
+  const { data: animeInfo, isLoading: animeInfoLoading } = useAnimeShowInfo(id, series);
   const verdict = useTitleVerdict(meta ?? preview, !!meta || isError);
   const item: MetaPreview | undefined = verdict === "show" ? (meta ?? preview) : undefined;
 
@@ -126,7 +126,7 @@ export function ShowTitleSurface({ mode, type, id, preview, episode, season, top
   );
 
   // Remember anime season context in one batched write before prefetching streams for the settled target episode.
-  const canPrefetch = verdict === "show" && !!videoId && !progressPending && (!series || (!!meta && !animeInfoPending));
+  const canPrefetch = verdict === "show" && !!videoId && !progressPending && (!series || (!!meta && !animeInfoLoading));
   useEffect(() => {
     if (meta && seasonSlices.length) {
       playContext.rememberMany(
@@ -164,11 +164,17 @@ export function ShowTitleSurface({ mode, type, id, preview, episode, season, top
   }, [canPrefetch, type, videoId, series, meta, seasonSlices]);
 
   const targetVideoId = series && progressPending ? undefined : videoId;
+  const releaseIntentWarmRef = useRef<(() => void) | undefined>(undefined);
+  useEffect(() => () => { releaseIntentWarmRef.current?.(); releaseIntentWarmRef.current = undefined; }, [type, targetVideoId]);
   const warmTarget = useCallback(() => {
     if (!targetVideoId) return;
     const top2 = topWarmCandidates(cachedStreams(type, targetVideoId));
-    if (top2.length) warmLinks(top2);
-    else if (!loadCoordinator.shouldShed(TIER.bestEffort)) void prefetchStreams(type, targetVideoId).catch(() => {});
+    if (top2.length) {
+      releaseIntentWarmRef.current?.();
+      releaseIntentWarmRef.current = warmLinks(top2);
+    } else if (!loadCoordinator.shouldShed(TIER.bestEffort)) {
+      void prefetchStreams(type, targetVideoId).catch(() => {});
+    }
   }, [type, targetVideoId]);
   const sourcesIntent = useCardIntent(() => {
     preloadSourcesOverlay();

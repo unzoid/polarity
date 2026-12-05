@@ -71,9 +71,25 @@ export const TitleDialog = memo(function TitleDialog({
     const cachedProgress = queryClient.getQueryData<Progress[]>(keys.progress(r.id));
     if (!cachedMeta || !cachedProgress) return;
     // Defer anime series to ShowTitleSurface until playContext.rememberMany populates Kitsu/absolute IDs.
-    if (queryClient.getQueryData<boolean>(isAnimeQuery(r.id).queryKey) === true) return;
-    const target = upNext(cachedMeta, cachedProgress).video?.id;
-    if (target) void prefetchStreams("series", target).catch(() => {});
+    const cachedAnime = queryClient.getQueryData<boolean>(isAnimeQuery(r.id).queryKey);
+    if (cachedAnime === true) return;
+    if (cachedAnime === false) {
+      const target = upNext(cachedMeta, cachedProgress).video?.id;
+      if (target) void prefetchStreams("series", target).catch(() => {});
+      return;
+    }
+    let live = true;
+    void queryClient
+      .fetchQuery(isAnimeQuery(r.id))
+      .then((anime) => {
+        if (!live || anime) return;
+        const target = upNext(cachedMeta, cachedProgress).video?.id;
+        if (target) void prefetchStreams("series", target).catch(() => {});
+      })
+      .catch(() => {});
+    return () => {
+      live = false;
+    };
   }, [top.key, top.route, leaving]);
 
   useLayoutEffect(() => {

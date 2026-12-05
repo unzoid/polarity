@@ -289,6 +289,41 @@ impl AddonHealth {
         }
     }
 
+    /// Forces a manual probe even when the circuit is currently `Open` (used for explicit
+    /// user-triggered `bypass_cache` refresh so a broken/recovered addon can be re-checked).
+    pub fn before_request_forced(&self, origin: &str, max_budget: Duration) -> RequestBudget {
+        let pol = self.effective_policy(origin);
+        let mut hosts = self.hosts.lock().unwrap_or_else(PoisonError::into_inner);
+        let h = hosts.entry(origin.to_owned()).or_default();
+        match &mut h.circuit {
+            CircuitState::Closed => {
+                let timeout = Self::compute_timeout(h, pol, max_budget);
+                let hedge_after = Self::compute_hedge_delay(h, pol, timeout);
+                RequestBudget { timeout, hedge_after, half_open_probe: false }
+            }
+            CircuitState::Open { cooldown, .. } => {
+                let cd = *cooldown;
+                h.circuit = CircuitState::HalfOpen { probe_in_flight: true, cooldown: cd };
+                RequestBudget {
+                    timeout: pol.default_timeout.min(max_budget),
+                    hedge_after: None,
+                    half_open_probe: true,
+                }
+            }
+            CircuitState::HalfOpen { probe_in_flight, .. } => {
+                let took_slot = !*probe_in_flight;
+                if took_slot {
+                    *probe_in_flight = true;
+                }
+                RequestBudget {
+                    timeout: pol.default_timeout.min(max_budget),
+                    hedge_after: None,
+                    half_open_probe: took_slot,
+                }
+            }
+        }
+    }
+
     /// Records a successful response and its RTT, closing any half-open circuit and updating EWMA.
     pub fn record_success(&self, origin: &str, elapsed: Duration) {
         let ms = elapsed.as_secs_f64() * 1000.0;

@@ -1,5 +1,5 @@
 import "../../../styles/anime.css";
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { AnimeCharacters } from "../../anime/AnimeCharacters";
 import { AnimeDetails } from "../../anime/AnimeDetails";
 import { AnimeSeriesPick } from "../../anime/AnimeSeriesPick";
@@ -86,6 +86,8 @@ export function AnimeTitleSurface({ mode, id, preview, episode, top = true, fall
     };
   }, [f.verdict, pb.loading, heroType, heroTarget]);
 
+  const releaseHeroWarmRef = useRef<(() => void) | undefined>(undefined);
+  useEffect(() => () => { releaseHeroWarmRef.current?.(); releaseHeroWarmRef.current = undefined; }, [heroType, heroTarget]);
   const warmHero = useCallback(() => {
     if (!heroTarget) return;
     const list = cachedStreams(heroType, heroTarget);
@@ -96,8 +98,12 @@ export function AnimeTitleSurface({ mode, id, preview, episode, top = true, fall
         if (!s.otherEpisode && !s.quality.lowQualitySource && s.stream.url && /^https?:\/\//i.test(s.stream.url)) top2.push(s);
       }
     }
-    if (top2.length) warmLinks(top2);
-    else if (!loadCoordinator.shouldShed(TIER.bestEffort)) void prefetchStreams(heroType, heroTarget).catch(() => {});
+    if (top2.length) {
+      releaseHeroWarmRef.current?.();
+      releaseHeroWarmRef.current = warmLinks(top2);
+    } else if (!loadCoordinator.shouldShed(TIER.bestEffort)) {
+      void prefetchStreams(heroType, heroTarget).catch(() => {});
+    }
   }, [heroType, heroTarget]);
 
   const summary = useMemo(() => (f.franchiseParts ? franchiseSummary(f.franchiseParts.parts) : undefined), [f.franchiseParts]);
@@ -203,6 +209,8 @@ function AnimeActionBar({ mode, meta, name, imdbId, ytTrailerId, request, onSour
   const { animeHideRecaps } = usePrefs();
   const { data: flags } = useEpisodeFlags(activePb.malId, activeAnime ? [activeAnime.title.english, activeAnime.title.romaji] : []);
   const downloads = useMemo(() => partDownloads(shelfEpisodes(activePb.episodes, flags, animeHideRecaps)), [activePb.episodes, flags, animeHideRecaps]);
+  const releaseSourcesWarmRef = useRef<(() => void) | undefined>(undefined);
+  useEffect(() => () => { releaseSourcesWarmRef.current?.(); releaseSourcesWarmRef.current = undefined; }, [request?.type, request?.videoId]);
   const sourcesIntent = useCardIntent(() => {
     preloadSourcesOverlay();
     if (!request) return;
@@ -214,8 +222,12 @@ function AnimeActionBar({ mode, meta, name, imdbId, ytTrailerId, request, onSour
         if (!s.otherEpisode && !s.quality.lowQualitySource && s.stream.url && /^https?:\/\//i.test(s.stream.url)) top2.push(s);
       }
     }
-    if (top2.length) warmLinks(top2);
-    else if (!loadCoordinator.shouldShed(TIER.bestEffort)) void prefetchStreams(request.type, request.videoId).catch(() => {});
+    if (top2.length) {
+      releaseSourcesWarmRef.current?.();
+      releaseSourcesWarmRef.current = warmLinks(top2);
+    } else if (!loadCoordinator.shouldShed(TIER.bestEffort)) {
+      void prefetchStreams(request.type, request.videoId).catch(() => {});
+    }
   }, 90);
   return (
     <div className={mode === "desk" ? "dk-t-actions" : "ps-actions"}>

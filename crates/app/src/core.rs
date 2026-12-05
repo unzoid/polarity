@@ -890,7 +890,7 @@ impl AppCore {
             .into_iter()
             .find(|a| a.manifest.serves("meta", kind, id))
             .ok_or_else(|| AppError::Unsupported(format!("no add-on describes {id}")))?;
-        Ok(self.addons.meta(AddonClient::base_url(&addon.manifest_url), kind, id).await?)
+        Ok(self.addons.meta(&addon.manifest_url, kind, id).await?)
     }
 
     pub async fn ratings(&self, imdb_id: &str, kind: &str) -> Ratings {

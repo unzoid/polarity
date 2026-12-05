@@ -766,7 +766,7 @@ fn parse_quality_from_text(stream: &Stream, text: &str) -> StreamQuality {
         codec,
         size_bytes,
         low_quality_source,
-        direct: stream.url.is_some(),
+        direct: stream.url.as_deref().is_some_and(|s| !s.trim().is_empty()),
         languages: langs,
         tags,
         source: release_source(stream),

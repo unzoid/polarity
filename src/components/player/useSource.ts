@@ -264,19 +264,28 @@ export function useSource(
     const ranked = autoPickOrder(all, settings, metaId, matchRef.current, { torrentsBlocked: isBlocked, wrongTitles });
     const same = prefer ? all.find((r) => sameFile(r.stream, prefer)) : undefined;
     const resume = prefer ? undefined : savedSource(saved, { metaId, videoId }, all, wrongTitles);
-    const fresh = orderCandidates(ranked, same ?? resume, isBlocked);
+    const skipped = skippedPickedRef.current;
+    const nonSkipped = skipped ? ranked.filter((r) => !sameCandidateStream(r.stream, skipped)) : ranked;
+    const pickPool = nonSkipped.length > 0 ? nonSkipped : ranked;
+    const first = same ?? (resume && (!skipped || !sameCandidateStream(resume.stream, skipped)) ? resume : undefined);
+    const fresh = orderCandidates(pickPool, first, isBlocked);
     pickedFrom.current = { answer, hadMeta: snap.hadMeta || !!meta, fromPartial: false };
-    setCandidates((prev) => {
-      if (!prev) return fresh;
-      const kept = prev.slice(0, attempt + 1);
-      const merged = [...kept];
-      for (const c of fresh) {
-        if (merged.length >= 5) break;
-        if (!merged.some((k) => sameCandidateStream(k.stream, c.stream))) merged.push(c);
-      }
-      if (merged.length === prev.length && merged.every((c, i) => c === prev[i])) return prev;
-      return merged;
-    });
+    const prev = candidates;
+    const kept = prev.slice(0, attempt + 1);
+    const merged = [...kept];
+    for (const c of fresh) {
+      if (merged.length >= 5) break;
+      if (!merged.some((k) => sameCandidateStream(k.stream, c.stream))) merged.push(c);
+    }
+    const changed = merged.length !== prev.length || !merged.every((c, i) => c === prev[i]);
+    if (changed) {
+      candidatesRef.current = merged;
+      setCandidates(merged);
+    }
+    if (!halted.current && failedTailRef.current && merged.length > prev.length) {
+      failedTailRef.current = false;
+      setAttempt(prev.length);
+    }
   }, [answer, candidates, attempt, settings, metaId, prefer, saved, videoId, meta]);
 
   // C6 fallback: if meta arrived after the 150ms grace window while playback hasn't started yet, re-rank unstarted candidates cleanly.
@@ -295,24 +304,32 @@ export function useSource(
     const ranked = autoPickOrder(all, settings, metaId, matchRef.current, { torrentsBlocked: isBlocked, wrongTitles });
     const same = prefer ? all.find((r) => sameFile(r.stream, prefer)) : undefined;
     const resume = prefer ? undefined : savedSource(saved, { metaId, videoId }, all, wrongTitles);
+    const skipped = skippedPickedRef.current;
+    const nonSkipped = skipped ? ranked.filter((r) => !sameCandidateStream(r.stream, skipped)) : ranked;
+    const pickPool = nonSkipped.length > 0 ? nonSkipped : ranked;
+    const first = same ?? (resume && (!skipped || !sameCandidateStream(resume.stream, skipped)) ? resume : undefined);
+    failedTailRef.current = false;
     setAttempt(0);
-    setCandidates(orderCandidates(ranked, same ?? resume, isBlocked));
+    setCandidates(orderCandidates(pickPool, first, isBlocked));
   }, [meta, answer, candidates, attempt, settings, metaId, prefer, saved, videoId]);
 
   const noticeAnswer = useRef<((play: boolean) => void) | undefined>(undefined);
   const halted = useRef(false);
+  const failedTailRef = useRef(false);
 
   const candidatesReady = candidates !== null;
   const activeCandidate = candidates?.[attempt];
 
   useEffect(() => {
     if (!candidatesReady) return;
+    failedTailRef.current = false;
     const candidate = activeCandidate;
     const total = candidatesRef.current?.length ?? 0;
     if (!candidate) {
       const empty = none.current ?? noSources({ found: 0, filtered: 0 });
       const reason = total ? "None of the sources could be played." : empty.reason;
       if (!total) logRef.current(reason, "fail", "sources");
+      failedTailRef.current = true;
       return setState({ status: "failed", reason, ...(!total && empty.settings && { settings: empty.settings }) });
     }
     let cancelled = false, torrent = false;
@@ -327,6 +344,7 @@ export function useSource(
         return setAttempt(attempt + 1);
       }
       logRef.current(blocked.reason, "fail", "link");
+      failedTailRef.current = true;
       return setState({ status: "failed", reason: blocked.reason, ...(blocked.settings && { settings: "sources" as const }) });
     }
     setState({ status: "resolving", ...candidate });
@@ -336,7 +354,7 @@ export function useSource(
       clearBingeGroup(metaId, candidate.stream.behaviorHints?.bingeGroup);
       logRef.current(reason, "fail", "link");
       if (!halted.current && attempt + 1 < (candidatesRef.current?.length ?? 0)) { logRef.current("Trying the next source", "warn", "link"); setAttempt(attempt + 1); }
-      else setState({ status: "failed", reason });
+      else { failedTailRef.current = true; setState({ status: "failed", reason }); }
     };
     let unlisten: Promise<() => void> | undefined, unlistenStop: Promise<() => void> | undefined;
     const ready = (url: string) => { rememberBingeGroup(metaId, candidate.stream.behaviorHints?.bingeGroup); setState({ status: "ready", url, ...candidate }); };
@@ -408,6 +426,7 @@ export function useSource(
     answerNotice: (play: boolean) => { if (play) setPrefs({ torrentNotice: false }); noticeAnswer.current?.(play); },
     retry: () => {
       halted.current = false;
+      failedTailRef.current = false;
       pickedFrom.current = null;
       none.current = undefined;
       setPartialReady(false);

@@ -125,9 +125,11 @@ export const streamsQuery = (type: ContentType, videoId: string, opts?: { bypass
     const targetClient = ctx?.client ?? queryClient;
     const partial = keys.streamsPartial(type, videoId);
     const tokenKey = `${type}\0${videoId}`;
+    const hadActiveToken = partialTokens.has(tokenKey);
     const token = ++partialSeq;
     partialTokens.set(tokenKey, token);
     const bypassCache = bypassNextStreams.delete(tokenKey) || !!opts?.bypassCache;
+    if (bypassCache || hadActiveToken) targetClient.removeQueries({ queryKey: partial });
     let done = false;
     let sawFirstNonEmpty = false;
     try {

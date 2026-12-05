@@ -368,13 +368,13 @@ function useSourcesWindow(
   const rowHRef = useRef(estimateRowHeight);
   const initEnd = active ? Math.min(count, overscan * 2 + 12) : count;
   const [range, setRange] = useState<{ start: number; end: number }>(() => ({ start: 0, end: initEnd }));
-  const prevCount = useRef(count);
   const prevActive = useRef(active);
-  if (prevCount.current !== count || prevActive.current !== active) {
-    prevCount.current = count;
+  if (prevActive.current !== active) {
     prevActive.current = active;
     const nextEnd = active ? Math.min(count, overscan * 2 + 12) : count;
     if (range.start !== 0 || range.end !== nextEnd) setRange({ start: 0, end: nextEnd });
+  } else if (active && range.start >= count && count > 0) {
+    setRange({ start: 0, end: Math.min(count, overscan * 2 + 12) });
   }
 
   useEffect(() => {
@@ -383,7 +383,7 @@ function useSourcesWindow(
     if (!list) return;
     const scroller = scrollRef?.current ?? list.closest<HTMLElement>(SOURCE_SCROLLER_SELECTOR);
     if (!scroller) return;
-    const rows = list.querySelectorAll<HTMLElement>(".ph-src-row, .stream-row-wrap, .stream-row");
+    const rows = list.querySelectorAll<HTMLElement>(":scope > .ph-src-row, :scope > .stream-row-wrap, :scope > .stream-row");
     if (rows.length >= 4) {
       const n = Math.min(rows.length, 10);
       let sum = 0;

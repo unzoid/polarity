@@ -563,7 +563,11 @@ fn local_anime_alt_ids(lists: &polar_anime::AnimeLists, ty: &str, video_id: &str
             return Vec::new();
         };
         let Some(kid) = mapped.kitsu_id else { return Vec::new() };
-        let offset = mapped.episode_offset.and_then(|o| o.tvdb.or(o.tmdb)).unwrap_or(0);
+        let prefer_tvdb = mapped.season.and_then(|s| s.tvdb) == Some(season);
+        let offset = mapped
+            .episode_offset
+            .and_then(|o| if prefer_tvdb { o.tvdb.or(o.tmdb) } else { o.tmdb.or(o.tvdb) })
+            .unwrap_or(0);
         let kitsu_ep = if ep > offset { ep - offset } else { ep };
         return vec![format!("kitsu:{kid}:{kitsu_ep}")];
     }
