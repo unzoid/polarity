@@ -59,7 +59,6 @@ fn stream_filename(stream: &Stream) -> Option<String> {
         .map(str::to_owned)
 }
 
-#[allow(unused_variables)]
 fn build_request(
     info_hash: String,
     file_idx: Option<usize>,
@@ -67,7 +66,12 @@ fn build_request(
     filename: Option<String>,
     episode_hint: Option<TorrentEpisodeHint>,
 ) -> polar_torrent::Request {
-    polar_torrent::Request { info_hash, file_idx, sources }
+    let episode_hint = episode_hint.map(|h| polar_torrent::EpisodeHint {
+        season: h.season,
+        episode: h.episode,
+        absolute: h.absolute.unwrap_or_default(),
+    });
+    polar_torrent::Request { info_hash, file_idx, sources, filename, episode_hint }
 }
 
 mod engine {
