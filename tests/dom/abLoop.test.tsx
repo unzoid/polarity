@@ -51,6 +51,7 @@ beforeEach(() => {
 describe("useAbLoop hook", () => {
   test("enforces A-B loop on HTML5/MediaLike and resets on videoKey change", async () => {
     const media = new FakeMedia(300);
+    media.paused = false;
     const hints: string[] = [];
     let latest!: UseAbLoopResult;
 
@@ -94,6 +95,76 @@ describe("useAbLoop hook", () => {
     media.currentTime = 50;
     await act(async () => media.emit("timeupdate"));
     expect(media.currentTime).toBe(50);
+  });
+
+  test("seeking past B stays past B while normal playback crossing B loops back to A", async () => {
+    const media = new FakeMedia(300);
+    media.paused = false;
+    let latest!: UseAbLoopResult;
+
+    function Harness() {
+      latest = useAbLoop(media, "ep-seek");
+      return null;
+    }
+
+    await render(<Harness />);
+    await act(async () => {
+      latest.setA(30);
+      latest.setB(45);
+    });
+
+    // Normal playback crossing B loops back to A
+    media.currentTime = 44.6;
+    await act(async () => media.emit("timeupdate"));
+    expect(media.currentTime).toBe(44.6);
+
+    media.currentTime = 45.2;
+    await act(async () => media.emit("timeupdate"));
+    expect(media.currentTime).toBe(30);
+
+    // Seeking past B updates prevT without trapping the user inside A-B
+    media.currentTime = 120;
+    await act(async () => media.emit("seeked"));
+    expect(media.currentTime).toBe(120);
+
+    // Continuing playback past B stays past B
+    media.currentTime = 120.5;
+    await act(async () => media.emit("timeupdate"));
+    expect(media.currentTime).toBe(120.5);
+
+    // Large jump past B before `seeked` fires also does not trap
+    media.currentTime = 44.5;
+    await act(async () => media.emit("seeked"));
+    media.currentTime = 60;
+    await act(async () => media.emit("timeupdate"));
+    expect(media.currentTime).toBe(60);
+
+    // Seeking back into [A, B) and playing across B resumes looping to A
+    media.currentTime = 44.7;
+    await act(async () => media.emit("seeked"));
+    media.currentTime = 45.1;
+    await act(async () => media.emit("timeupdate"));
+    expect(media.currentTime).toBe(30);
+
+    // While paused, crossing B does not force a loop-back
+    media.paused = true;
+    media.currentTime = 44.8;
+    await act(async () => media.emit("pause"));
+    media.currentTime = 45.1;
+    await act(async () => media.emit("timeupdate"));
+    expect(media.currentTime).toBe(45.1);
+
+    // When B is at the end of the file, `ended` loops back to A and resumes playback
+    await act(async () => {
+      latest.setA(290);
+      latest.setB(300);
+    });
+    media.paused = false;
+    media.ended = true;
+    media.currentTime = 300;
+    await act(async () => media.emit("ended"));
+    expect(media.currentTime).toBe(290);
+    expect(media.playCalls).toBe(1);
   });
 
   test("syncs native ab-loop-a and ab-loop-b properties on MpvMedia", async () => {

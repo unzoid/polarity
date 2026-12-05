@@ -31,13 +31,14 @@ function keyEv(
 }
 
 describe("stepPlaybackSpeed & formatPlaybackSpeed", () => {
-  test("steps playback speed by ±0.25x and clamps to [0.25, 4]", () => {
+  test("steps playback speed by ±0.25x and clamps to [0.25, 3]", () => {
+    expect(MAX_PLAYBACK_SPEED).toBe(3);
     expect(stepPlaybackSpeed(1, 1)).toBe(1.25);
     expect(stepPlaybackSpeed(1, -1)).toBe(0.75);
     expect(stepPlaybackSpeed(0.25, -1)).toBe(MIN_PLAYBACK_SPEED);
     expect(stepPlaybackSpeed(0.3, -1)).toBe(MIN_PLAYBACK_SPEED);
-    expect(stepPlaybackSpeed(4, 1)).toBe(MAX_PLAYBACK_SPEED);
-    expect(stepPlaybackSpeed(3.9, 1)).toBe(MAX_PLAYBACK_SPEED);
+    expect(stepPlaybackSpeed(3, 1)).toBe(MAX_PLAYBACK_SPEED);
+    expect(stepPlaybackSpeed(2.9, 1)).toBe(MAX_PLAYBACK_SPEED);
   });
 
   test("handles non-finite or non-positive current speeds safely", () => {
@@ -71,15 +72,19 @@ describe("clampSubDelay, stepSubDelay & formatSubDelay", () => {
     expect(formatSubDelayLabel(delay)).toBe("Subtitle delay 0.00s");
   });
 
-  test("clamps subtitle delay to [-10, +10] and sanitizes non-finite values", () => {
-    expect(clampSubDelay(12.5)).toBe(MAX_SUB_DELAY);
-    expect(clampSubDelay(-15)).toBe(MIN_SUB_DELAY);
+  test("clamps subtitle delay to [-30, +30] and sanitizes non-finite values", () => {
+    expect(MIN_SUB_DELAY).toBe(-30);
+    expect(MAX_SUB_DELAY).toBe(30);
+    expect(clampSubDelay(15)).toBe(15);
+    expect(clampSubDelay(-22.5)).toBe(-22.5);
+    expect(clampSubDelay(32.5)).toBe(MAX_SUB_DELAY);
+    expect(clampSubDelay(-35)).toBe(MIN_SUB_DELAY);
     expect(clampSubDelay(Number.NaN)).toBe(0);
     expect(clampSubDelay(Number.POSITIVE_INFINITY)).toBe(0);
     expect(clampSubDelay(-0)).toBe(0);
     expect(Object.is(clampSubDelay(-0), -0)).toBe(false);
-    expect(stepSubDelay(10, 1)).toBe(10);
-    expect(stepSubDelay(-10, -1)).toBe(-10);
+    expect(stepSubDelay(30, 1)).toBe(30);
+    expect(stepSubDelay(-30, -1)).toBe(-30);
   });
 
   test("formats positive, negative, zero, and near-zero values cleanly", () => {
@@ -162,6 +167,14 @@ describe("parseQuickPlayerKey", () => {
     expect(parseQuickPlayerKey(keyEv("p"))).toBeNull();
     expect(parseQuickPlayerKey(keyEv("PageUp"))).toEqual({ type: "prevChapter" });
     expect(parseQuickPlayerKey(keyEv("PageDown"))).toEqual({ type: "nextChapter" });
+  });
+
+  test("allows AltGr (Ctrl+Alt without Meta) for [ and ] on European layouts", () => {
+    expect(parseQuickPlayerKey(keyEv("[", { ctrlKey: true, altKey: true }))).toEqual({ type: "speedStep", delta: -1 });
+    expect(parseQuickPlayerKey(keyEv("]", { ctrlKey: true, altKey: true }))).toEqual({ type: "speedStep", delta: 1 });
+    expect(parseQuickPlayerKey(keyEv("[", { ctrlKey: true, altKey: true, metaKey: true }))).toBeNull();
+    expect(parseQuickPlayerKey(keyEv("g", { ctrlKey: true, altKey: true }))).toBeNull();
+    expect(parseQuickPlayerKey(keyEv("5", { ctrlKey: true, altKey: true }))).toBeNull();
   });
 
   test("ignores Ctrl, Alt, Meta modifiers and IME composition", () => {

@@ -256,17 +256,19 @@
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .stats-overlay {
-    transition: opacity 120ms ease;
+  :root:not([data-reduce-motion="off"]) {
+    & .stats-overlay {
+      transition: opacity 120ms ease;
 
-    @starting-style {
-      opacity: 0;
+      @starting-style {
+        opacity: 0;
+        transform: none;
+      }
+    }
+
+    & .stats-overlay-btn:active {
       transform: none;
     }
-  }
-
-  .stats-overlay-btn:active {
-    transform: none;
   }
 }
 

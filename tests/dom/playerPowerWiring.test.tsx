@@ -470,6 +470,8 @@ describe("Player end-to-end power wiring", () => {
       [keys.progress("tt555111"), []],
     ]);
 
+    // Queue the currently playing title ahead of the next title to prove Player removes it on start and never replays it
+    addToQueue({ metaId: "tt555111", type: "movie", name: "Arrival" }, { silent: true });
     addToQueue({ metaId: "tt555222", type: "movie", name: "Blade Runner 2049" }, { silent: true });
 
     let latestRoute: Route | null = null;
@@ -509,6 +511,8 @@ describe("Player end-to-end power wiring", () => {
         video.dispatchEvent(new Event("playing"));
       });
       await tick(20);
+      // Playback start removed the currently playing item from the Play Queue so it won't replay
+      expect(getPlayQueue().map((it) => it.metaId)).toEqual(["tt555222"]);
 
       // `b` sets point A, then sets point B and shows OSD pill + timeline loop pill
       await act(async () => {
@@ -556,12 +560,14 @@ describe("Player end-to-end power wiring", () => {
       expect(container.querySelector(".pl-osd-pill")?.textContent).toContain("+0.05s");
       expect(container.querySelector(".pl-osd-action")?.textContent).toContain("Reset");
 
-      // `?` opens ShortcutsHud and `?` closes it
+      // `?` opens ShortcutsHud (hiding Command palette inside Player) and `?` closes it
       expect(container.querySelector(".shud-dialog")).toBeNull();
       await act(async () => {
         window.dispatchEvent(new KeyboardEvent("keydown", { key: "?", shiftKey: true, cancelable: true }));
       });
-      expect(container.querySelector(".shud-dialog")).not.toBeNull();
+      const shortcutsDialog = container.querySelector(".shud-dialog");
+      expect(shortcutsDialog).not.toBeNull();
+      expect(shortcutsDialog?.textContent).not.toContain("Command palette");
       await act(async () => {
         window.dispatchEvent(new KeyboardEvent("keydown", { key: "?", shiftKey: true, cancelable: true }));
       });

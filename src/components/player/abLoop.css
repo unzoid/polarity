@@ -481,7 +481,9 @@
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .bm-popover {
-    animation: none;
+  :root:not([data-reduce-motion="off"]) {
+    & .bm-popover {
+      animation: none;
+    }
   }
 }

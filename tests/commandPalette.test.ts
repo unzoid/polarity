@@ -17,8 +17,8 @@ import {
   scoreCommand,
   type PaletteDataInput,
 } from "../src/lib/commands/palette";
-import { MOD } from "../src/lib/platform/device";
-import { actionFor, ACTIONS, comboOf, DEFAULT_BINDINGS } from "../src/lib/settings/keybinds";
+import { isMac, MOD } from "../src/lib/platform/device";
+import { actionFor, ACTIONS, comboOf, DEFAULT_BINDINGS, fromPortable, toPortable } from "../src/lib/settings/keybinds";
 import { SETTINGS } from "../src/lib/settings/schema";
 import type { Download } from "../src/lib/library/downloads";
 import type { Playlist } from "../src/lib/library/playlists";
@@ -104,14 +104,24 @@ describe("command palette keybinds", () => {
   const key = (k: string, mods: Partial<KeyboardEvent> = {}) =>
     ({ key: k, ctrlKey: false, altKey: false, shiftKey: false, metaKey: false, ...mods }) as KeyboardEvent;
 
-  test("registers commandPalette under app group with Mod+p and Mod+Shift+k without clashing with search", () => {
+  test("registers commandPalette under app group with Mod+p and normalized Mod+Shift+k without clashing with search", () => {
+    const modShiftK = isMac ? "Shift+Meta+k" : "Ctrl+Shift+k";
     expect(ACTIONS.some((a) => a.id === "commandPalette" && a.group === "app")).toBe(true);
-    expect(DEFAULT_BINDINGS.commandPalette).toEqual([`${MOD}+p`, `${MOD}+Shift+k`]);
+    expect(DEFAULT_BINDINGS.commandPalette).toEqual([`${MOD}+p`, modShiftK]);
 
     const modFlag = MOD === "Meta" ? { metaKey: true } : { ctrlKey: true };
     expect(comboOf(key("p", modFlag))).toBe(`${MOD}+p`);
-    expect(comboOf(key("K", { ...modFlag, shiftKey: true }))).toBe(`${MOD}+Shift+k`);
+    expect(comboOf(key("K", { ...modFlag, shiftKey: true }))).toBe(modShiftK);
     expect(comboOf(key("k", modFlag))).toBe(`${MOD}+k`);
+
+    // macOS Shift+Meta ordering matches comboOf and portable round-trips cleanly across platforms
+    expect(comboOf(key("K", { metaKey: true, shiftKey: true }))).toBe("Shift+Meta+k");
+    expect(toPortable("Shift+Meta+k", "Meta")).toBe("Mod+Shift+k");
+    expect(toPortable("Ctrl+Shift+k", "Ctrl")).toBe("Mod+Shift+k");
+    expect(fromPortable("Mod+Shift+k", "Meta")).toBe("Shift+Meta+k");
+    expect(fromPortable("Shift+Mod+k", "Meta")).toBe("Shift+Meta+k");
+    expect(fromPortable("Mod+Shift+k", "Ctrl")).toBe("Ctrl+Shift+k");
+    expect(fromPortable("Shift+Mod+k", "Ctrl")).toBe("Ctrl+Shift+k");
 
     expect(actionFor(key("p", modFlag), "app")).toBe("commandPalette");
     expect(actionFor(key("K", { ...modFlag, shiftKey: true }), "app")).toBe("commandPalette");

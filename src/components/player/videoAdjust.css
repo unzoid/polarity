@@ -579,14 +579,20 @@
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .va-preset,
-  .va-slider-reset,
-  .va-slider-input::-webkit-slider-thumb,
-  .va-slider-input::-moz-range-thumb,
-  .va-reset-all,
-  .va-ch-nav-btn,
-  .va-ch-row,
-  .va-ch-bar {
-    transition: none;
+  :root:not([data-reduce-motion="off"]) {
+    & .va-preset,
+    & .va-slider-reset,
+    & .va-reset-all,
+    & .va-ch-nav-btn,
+    & .va-ch-row,
+    & .va-ch-bar {
+      transition: none;
+    }
+    & .va-slider-input::-webkit-slider-thumb {
+      transition: none;
+    }
+    & .va-slider-input::-moz-range-thumb {
+      transition: none;
+    }
   }
 }

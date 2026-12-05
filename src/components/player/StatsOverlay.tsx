@@ -117,6 +117,8 @@ export function StatsOverlay(props: StatsOverlayProps) {
 
 interface RollingDrops {
   baselineDrops: number | null;
+  lastTotalDrops: number | null;
+  lastDuration: number | undefined;
   lastAt: number;
   observedFrames: number;
   observedDrops: number;
@@ -135,13 +137,27 @@ function StatsOverlayPanel({ media, onClose, sourceInfo, pollMs = DEFAULT_POLL_M
 
   const throughputRing = useRef(new StatsRingBuffer(DEFAULT_RING_CAPACITY));
   const bufferRing = useRef(new StatsRingBuffer(DEFAULT_RING_CAPACITY));
-  const rollingRef = useRef<RollingDrops>({ baselineDrops: null, lastAt: 0, observedFrames: 0, observedDrops: 0 });
+  const rollingRef = useRef<RollingDrops>({
+    baselineDrops: null,
+    lastTotalDrops: null,
+    lastDuration: undefined,
+    lastAt: 0,
+    observedFrames: 0,
+    observedDrops: 0,
+  });
   const copyTimerRef = useRef<number | null>(null);
 
   useEffect(() => {
     throughputRing.current.clear();
     bufferRing.current.clear();
-    rollingRef.current = { baselineDrops: null, lastAt: 0, observedFrames: 0, observedDrops: 0 };
+    rollingRef.current = {
+      baselineDrops: null,
+      lastTotalDrops: null,
+      lastDuration: undefined,
+      lastAt: 0,
+      observedFrames: 0,
+      observedDrops: 0,
+    };
     setThroughputSeries([]);
     setBufferSeries([]);
     setRollingDropRate(undefined);
@@ -176,13 +192,29 @@ function StatsOverlayPanel({ media, onClose, sourceInfo, pollMs = DEFAULT_POLL_M
           const totalDrops = (snap.droppedFrames ?? 0) + (snap.decoderDroppedFrames ?? 0);
           const fps = snap.fps ?? snap.containerFps ?? 0;
           const r = rollingRef.current;
-          if (r.baselineDrops == null) {
+          const nextDuration = snap.duration != null && Number.isFinite(snap.duration) ? snap.duration : undefined;
+          const durationChanged =
+            r.lastDuration != null &&
+            nextDuration != null &&
+            Math.abs(nextDuration - r.lastDuration) > 1;
+          const dropsReset =
+            (r.baselineDrops != null && totalDrops < r.baselineDrops) ||
+            (r.lastTotalDrops != null && totalDrops < r.lastTotalDrops);
+          if (r.baselineDrops == null || dropsReset || durationChanged) {
             r.baselineDrops = totalDrops;
+            r.lastTotalDrops = totalDrops;
+            r.lastDuration = nextDuration;
             r.lastAt = now;
+            r.observedFrames = 0;
+            r.observedDrops = 0;
             setRollingDropRate(undefined);
           } else {
+            if (r.lastDuration == null && nextDuration != null) {
+              r.lastDuration = nextDuration;
+            }
             const dtSec = Math.max(0, (now - r.lastAt) / 1000);
             r.lastAt = now;
+            r.lastTotalDrops = totalDrops;
             if (!snap.paused && fps > 0 && dtSec > 0) {
               r.observedFrames += dtSec * fps * (snap.playbackRate ?? 1);
             }

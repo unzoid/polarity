@@ -17,7 +17,7 @@ const ACTION_SPECS = [
   ["tracks", "Subtitles & audio", "player", ["c"]], ["episodes", "Episodes", "player", ["e"]],
   ["sources", "Sources", "player", ["o"]], ["speed", "Playback speed", "player", ["r"]],
   ["screenshot", "Save a screenshot", "player", [`${MOD}+s`]], ["toggleTv", "Switch TV / desktop mode", "app", ["F10"]],
-  ["search", "Search", "app", ["/", `${MOD}+k`]], ["commandPalette", "Command palette", "app", [`${MOD}+p`, `${MOD}+Shift+k`]], ["openFile", "Open file", "app", [`${MOD}+o`]],
+  ["search", "Search", "app", ["/", `${MOD}+k`]], ["commandPalette", "Command palette", "app", [`${MOD}+p`, isMac ? "Shift+Meta+k" : "Ctrl+Shift+k"]], ["openFile", "Open file", "app", [`${MOD}+o`]],
 ] as const;
 
 export type Action = (typeof ACTION_SPECS)[number][0];
@@ -28,11 +28,29 @@ export const RESERVED = new Set(["Escape", "Tab", "Enter", "Backspace"]);
 export const MAX_BINDINGS = 2;
 
 const STORAGE = "polar.keybinds";
+const COMBO_MOD_ORDER = ["Ctrl", "Alt", "Shift", "Meta"] as const;
+const PORTABLE_MOD_ORDER = ["Mod", "Ctrl", "Alt", "Shift", "Meta"] as const;
+
+function normalizeMods(combo: string, order: readonly string[]): string {
+  const parts = combo.split("+");
+  if (parts.length <= 2) return combo;
+  const key = parts.pop()!;
+  parts.sort((a, b) => {
+    const ia = order.indexOf(a);
+    const ib = order.indexOf(b);
+    if (ia === -1 && ib === -1) return 0;
+    if (ia === -1) return 1;
+    if (ib === -1) return -1;
+    return ia - ib;
+  });
+  return [...parts, key].join("+");
+}
+
 const swapMod = (combo: string, from: string, to: string) =>
   combo.split("+").map((k, i, all) => (i < all.length - 1 && k === from ? to : k)).join("+");
 
-export const toPortable = (combo: string, mod = MOD) => swapMod(combo, mod, "Mod");
-export const fromPortable = (combo: string, mod = MOD) => swapMod(combo, "Mod", mod);
+export const toPortable = (combo: string, mod = MOD) => normalizeMods(swapMod(combo, mod, "Mod"), PORTABLE_MOD_ORDER);
+export const fromPortable = (combo: string, mod = MOD) => normalizeMods(swapMod(combo, "Mod", mod), COMBO_MOD_ORDER);
 
 export function readBindings(v: unknown): Partial<Record<Action, string[]>> {
   if (!isRecord(v)) return {};

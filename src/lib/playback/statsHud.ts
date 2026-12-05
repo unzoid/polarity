@@ -423,39 +423,50 @@ export function formatSourceKind(kind?: StatsSourceKind): string | undefined {
 }
 
 // Strict redaction patterns per AGENTS.md (no URLs, tokens, secrets, PII, IPs, or local home paths).
-const SCHEME_URL_RE = /\b(?:https?|rtsp|rtmp|ws|wss|ftp|file|blob|data):\/\/[^\s"'<>()]+/gi;
+const SCHEME_URL_RE = /\b[a-z][a-z0-9+.-]{1,15}:\/\/[^\s"'<>]+/gi;
 const MAGNET_RE = /\bmagnet:\?[^\s"'<>()]+/gi;
 const AUTH_SCHEME_RE = /\b(Bearer|Basic|Token)\s+[A-Za-z0-9\-._~+/]+=*/gi;
 const JWT_RE = /\beyJ[A-Za-z0-9_-]{4,}\.eyJ[A-Za-z0-9_-]{4,}\.[A-Za-z0-9_-]{4,}\b/g;
-const SECRET_PARAM_RE = /\b(api[_-]?key|access[_-]?token|refresh[_-]?token|auth(?:_?token)?|token|secret|password|passwd|sig(?:nature)?|session(?:_?id)?|key)\s*([=:])\s*(?!Bearer\b|Basic\b|Token\b|\[redacted\])[^\s&;,"')]+/gi;
+const SECRET_PARAM_RE =
+  /\b((?:[A-Za-z0-9]+[_-])*(?:api[_-]?key|access[_-]?token|refresh[_-]?token|auth(?:[_-]?token)?|token|secret|password|passwd|sig(?:nature)?|session(?:[_-]?id)?|key))\s*([=:])\s*(?!Bearer\b|Basic\b|Token\b|\[redacted\])[^\s&;,"')]+/gi;
 const EMAIL_RE = /\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b/g;
+const LOCAL_HOST_RE = /\b(?:[A-Za-z0-9-]+\.)+local(?::\d{1,5})?\b/gi;
 const IPV4_RE = /\b(?:(?:25[0-5]|2[0-4]\d|1?\d?\d)\.){3}(?:25[0-5]|2[0-4]\d|1?\d?\d)(?::\d{1,5})?\b/g;
-const IPV6_BRACKET_RE = /\[(?:[0-9a-f]{0,4}:){2,7}[0-9a-f]{0,4}\](?::\d{1,5})?/gi;
-const IPV6_BARE_RE = /(?<![A-Za-z0-9:])(?:[0-9a-f]{0,4}:){2,7}[0-9a-f]{0,4}(?![A-Za-z0-9:])/gi;
-const UNIX_HOME_RE = /(?:\/Users\/|\/home\/)[^\s"'<>)]+/g;
-const WIN_PATH_RE = /\b[A-Za-z]:\\[^\s"'<>)]+/g;
-const UNC_PATH_RE = /\\\\[^\s\\"'<>)]+\\[^\s"'<>)]+/g;
+const IPV6_BRACKET_RE = /\[(?:[0-9a-f]{0,4}:){2,7}[0-9a-f]{0,4}(?:%[A-Za-z0-9._-]+)?\](?::\d{1,5})?/gi;
+const IPV6_BARE_RE =
+  /(?<![A-Za-z0-9:])(?:[0-9a-f]{0,4}:){2,7}[0-9a-f]{0,4}(?:%[A-Za-z0-9._-]+)?(?![A-Za-z0-9:])/gi;
+const UNIX_HOME_RE =
+  /(?:\/Users\/|\/home\/)(?:[^\s\\/\r\n:"'<>)]+(?: [^\s\\/\r\n:"'<>)]+)*\/)*[^\s"'<>)]+/g;
+const WIN_PATH_RE =
+  /\b[A-Za-z]:\\(?:[^\s\\/\r\n:"'<>)]+(?: [^\s\\/\r\n:"'<>)]+)*\\)*[^\s"'<>)]+/g;
+const UNC_PATH_RE =
+  /\\\\[^\s\\"'<>)]+\\(?:[^\s\\/\r\n:"'<>)]+(?: [^\s\\/\r\n:"'<>)]+)*\\)*[^\s"'<>)]+/g;
 const HEX_HASH_RE = /\b[0-9a-f]{32,}\b/gi;
 
 /**
  * Strictly redacts URLs, magnet links, tokens/JWTs/credentials, IPv4/IPv6 addresses,
- * emails, hashes, and local file/home paths from diagnostic strings.
+ * local `.local` hostnames, emails, hashes, and local file/home paths from diagnostic strings.
  */
 export function redactDiagnosticsText(input: string): string {
   return input
-    .replace(SCHEME_URL_RE, "[redacted-url]")
+    .replace(SCHEME_URL_RE, (match) => {
+      const trimmed = match.replace(/[),.;:!?]+$/, "");
+      return `[redacted-url]${match.slice(trimmed.length)}`;
+    })
     .replace(MAGNET_RE, "[redacted-url]")
     .replace(AUTH_SCHEME_RE, "$1 [redacted]")
     .replace(JWT_RE, "[redacted-token]")
     .replace(SECRET_PARAM_RE, "$1$2[redacted]")
     .replace(EMAIL_RE, "[redacted-email]")
+    .replace(LOCAL_HOST_RE, "[redacted-host]")
     .replace(IPV6_BRACKET_RE, "[redacted-ip]")
     .replace(IPV4_RE, "[redacted-ip]")
-    .replace(IPV6_BARE_RE, (match) =>
-      (match.includes("::") && /[0-9a-f]/i.test(match)) || match.split(":").filter(Boolean).length >= 4
+    .replace(IPV6_BARE_RE, (match) => {
+      const addr = match.split("%", 1)[0];
+      return (addr.includes("::") && /[0-9a-f]/i.test(addr)) || addr.split(":").filter(Boolean).length >= 4
         ? "[redacted-ip]"
-        : match,
-    )
+        : match;
+    })
     .replace(UNC_PATH_RE, "[redacted-path]")
     .replace(WIN_PATH_RE, "[redacted-path]")
     .replace(UNIX_HOME_RE, "[redacted-path]")

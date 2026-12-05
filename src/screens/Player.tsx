@@ -199,7 +199,14 @@ import {
   type AbLoopState,
   type VideoBookmark,
 } from "../lib/playback/bookmarks";
-import { consumeNextQueuedItem, queueEpisodeBadge, queueItemToPreview, usePlayQueue } from "../lib/playback/playQueue";
+import {
+  consumeNextQueuedItem,
+  queueEpisodeBadge,
+  queueItemToPreview,
+  queueKeyOf,
+  removeFromQueueByKey,
+  usePlayQueue,
+} from "../lib/playback/playQueue";
 import {
   activeChapterIndex,
   adjacentChapterTime,
@@ -537,12 +544,35 @@ export function Player({
   // Settings → Playback → "Remember playback speed" (settings may arrive after the player opens).
   const [picked, setPicked] = useState<number>();
   const rate = picked ?? (settings?.rememberSpeed && settings.playbackSpeed > 0 ? settings.playbackSpeed : 1);
+  const pendingSpeedRef = useRef<number | null>(null);
+  const speedPersistTimerRef = useRef<number | undefined>(undefined);
+  const flushSpeedPersist = useCallback(() => {
+    if (speedPersistTimerRef.current !== undefined) {
+      window.clearTimeout(speedPersistTimerRef.current);
+      speedPersistTimerRef.current = undefined;
+    }
+    if (pendingSpeedRef.current !== null) {
+      const next = pendingSpeedRef.current;
+      pendingSpeedRef.current = null;
+      updateSettingsMutate({ playbackSpeed: next });
+    }
+  }, [updateSettingsMutate]);
+  useEffect(() => {
+    window.addEventListener("pagehide", flushSpeedPersist);
+    return () => {
+      window.removeEventListener("pagehide", flushSpeedPersist);
+      flushSpeedPersist();
+    };
+  }, [flushSpeedPersist]);
   const setRate = useCallback(
     (r: number) => {
       setPicked(r);
-      if (rememberSpeed) updateSettingsMutate({ playbackSpeed: r });
+      if (!rememberSpeed) return;
+      pendingSpeedRef.current = r;
+      if (speedPersistTimerRef.current !== undefined) window.clearTimeout(speedPersistTimerRef.current);
+      speedPersistTimerRef.current = window.setTimeout(flushSpeedPersist, VOLUME_PERSIST_DEBOUNCE_MS);
     },
-    [rememberSpeed, updateSettingsMutate],
+    [rememberSpeed, flushSpeedPersist],
   );
   const seekStep = settings?.seekStep ?? 10;
   // Each seek from the centre buttons, a double-tap, or the seek keys (and so the controller): SkipTransport shows the jump.
@@ -557,13 +587,38 @@ export function Player({
   const playingStream = source.state.status === "ready" ? source.state.stream : undefined;
   const memoryKey = trackMemoryKey(videoId, playingStream);
   const [subDelay, setSubDelay] = useState(0);
-  useEffect(() => setSubDelay(recallTracks(memoryKey)?.delay ?? 0), [memoryKey]);
+  const pendingSubDelayRef = useRef<{ key: string | undefined; videoId: string; delay: number } | null>(null);
+  const subDelayPersistTimerRef = useRef<number | undefined>(undefined);
+  const flushSubDelayPersist = useCallback(() => {
+    if (subDelayPersistTimerRef.current !== undefined) {
+      window.clearTimeout(subDelayPersistTimerRef.current);
+      subDelayPersistTimerRef.current = undefined;
+    }
+    if (pendingSubDelayRef.current !== null) {
+      const { key, videoId: vid, delay } = pendingSubDelayRef.current;
+      pendingSubDelayRef.current = null;
+      rememberTracks(key, vid, { delay });
+    }
+  }, []);
+  useEffect(() => {
+    flushSubDelayPersist();
+    setSubDelay(recallTracks(memoryKey)?.delay ?? 0);
+  }, [memoryKey, flushSubDelayPersist]);
+  useEffect(() => {
+    window.addEventListener("pagehide", flushSubDelayPersist);
+    return () => {
+      window.removeEventListener("pagehide", flushSubDelayPersist);
+      flushSubDelayPersist();
+    };
+  }, [flushSubDelayPersist]);
   const changeSubDelay = useCallback(
     (delay: number) => {
       setSubDelay(delay);
-      rememberTracks(memoryKey, videoId, { delay });
+      pendingSubDelayRef.current = { key: memoryKey, videoId, delay };
+      if (subDelayPersistTimerRef.current !== undefined) window.clearTimeout(subDelayPersistTimerRef.current);
+      subDelayPersistTimerRef.current = window.setTimeout(flushSubDelayPersist, VOLUME_PERSIST_DEBOUNCE_MS);
     },
-    [memoryKey, videoId],
+    [memoryKey, videoId, flushSubDelayPersist],
   );
   // --- Picture adjustments (per-video by default, persisted only if "Remember for all videos" is enabled) ---
   const [storedVideoAdjust] = useState(() => loadStoredVideoAdjust());
@@ -1440,9 +1495,20 @@ export function Player({
   );
   // Up Next Play Queue handoff: consume queued items cleanly without regressing empty-queue nextVideo autoplay.
   const playQueue = usePlayQueue();
-  const queuedNext = !inParty && !ytFramed ? playQueue[0] : undefined;
+  const currentQueueKey = videoId || metaId;
+  useEffect(() => {
+    if (!started || local || link) return;
+    removeFromQueueByKey(metaId, videoId);
+  }, [started, local, link, metaId, videoId]);
+  const queuedNext = useMemo(
+    () => (!inParty && !ytFramed ? playQueue.find((it) => queueKeyOf(it) !== currentQueueKey) : undefined),
+    [inParty, ytFramed, playQueue, currentQueueKey],
+  );
   const playQueuedNext = useCallback(() => {
-    const item = consumeNextQueuedItem();
+    let item = consumeNextQueuedItem();
+    while (item && queueKeyOf(item) === currentQueueKey) {
+      item = consumeNextQueuedItem();
+    }
     if (!item) return false;
     save();
     if (item.videoId || item.type === "movie") {
@@ -1451,7 +1517,7 @@ export function Player({
       replace({ name: "detail", type: item.type, id: item.metaId, preview: queueItemToPreview(item) });
     }
     return true;
-  }, [save, replace]);
+  }, [currentQueueKey, save, replace]);
   const onPlayNext = useCallback(() => {
     if (queuedNext && playQueuedNext()) return;
     if (next) playVideo(next.id);
@@ -1502,9 +1568,12 @@ export function Player({
   // and handle b (A-B loop), Shift+B (instant bookmark), and Shift+I (Playback Info stats HUD) cleanly.
   const lastKeyShiftRef = useRef(false);
   useEffect(() => {
-    if (!powerKeysActive) return;
+    if (!powerKeysActive) {
+      lastKeyShiftRef.current = false;
+      return;
+    }
     const onCaptureKeyDown = (e: KeyboardEvent) => {
-      lastKeyShiftRef.current = e.shiftKey;
+      lastKeyShiftRef.current = e.shiftKey && e.key.length === 1 && !e.ctrlKey && !e.altKey && !e.metaKey;
       if (e.defaultPrevented || e.repeat || e.isComposing) return;
       if (e.ctrlKey || e.altKey || e.metaKey) return;
       if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement || e.target instanceof HTMLSelectElement) return;
@@ -2852,7 +2921,7 @@ export function Player({
 
       <StatsOverlay open={statsOpen} media={media} sourceInfo={statsSourceInfo} onClose={closeStats} />
       <PlayerOsdPill message={quickKeys.osd} onDismiss={quickKeys.clearOsd} />
-      <ShortcutsHud open={shortcutsOpen} onClose={closeShortcuts} onCustomize={onCustomizeShortcuts} surface="dark" />
+      <ShortcutsHud open={shortcutsOpen} onClose={closeShortcuts} onCustomize={onCustomizeShortcuts} surface="dark" inPlayer />
 
       {sourceMenu && (
         <TvSourceMenu

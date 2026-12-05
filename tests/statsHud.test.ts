@@ -198,40 +198,57 @@ describe("telemetry formatters", () => {
 });
 
 describe("strict diagnostics redaction", () => {
-  test("redacts URLs, magnets, tokens, JWTs, IPs, emails, hashes, and local paths", () => {
+  test("redacts generic URLs, tokens, prefixed secret params, JWTs, IPs, .local hosts, emails, hashes, and spaced home paths", () => {
     const dirty = [
-      "URL: https://cdn.example.invalid/stream/movie.mkv?token=supersecret123&sig=abcdef",
-      "Magnet: magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567&dn=test",
+      "URL: (https://cdn.example.invalid/stream/movie.mkv?token=supersecret123&sig=abcdef).",
+      "Schemes: rtsp://stream.example.invalid/live sftp://files.example.invalid/clip.mkv smb://server.example.invalid/media/clip.mkv ipfs://bafybeigdyrzt5sfp7udm7hu76uh7y26nf3efuylqabf3oclgtqy55fbzdi rtsps://live.example.invalid/a rtmps://live.example.invalid/b srt://live.example.invalid:9000",
       "Auth: Bearer eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJ1c2VyMSJ9.signaturePart123",
-      "Params: api_key=sk_live_999999 password=hunter2",
-      "LAN: 192.168.1.42:8080 and 10.0.0.5 and [::1]:4242 and fe80::1",
-      "Email: alice@example.com",
-      "Paths: C:\\Users\\alice\\Videos\\movie.mkv /Users/alice/Movies/clip.mp4 \\\\nas\\share\\clip.mkv",
+      "Params: api_key=sk_test_999999 password=examplepass client_secret=sec_test_123 my_api_key=key_test_456 id_token=tok_test_789",
+      "Net: 203.0.113.42:8080 and 198.51.100.5 and [::1]:4242 and fe80::1%eth0 and [fe80::1%eth0]:8080 and nas.local:8096",
+      "Email: user@example.invalid",
+      "Paths: C:\\Users\\user\\Videos\\movie.mkv C:\\Users\\Test User\\Videos\\clip.mkv /Users/user/Movies/clip.mp4 /home/Test User/Videos/clip.mkv \\\\fileserver\\share\\clip.mkv",
       "Hash: deadbeef0123456789abcdef0123456789abcdef",
     ].join("\n");
 
     const clean = redactDiagnosticsText(dirty);
     expect(clean).not.toContain("cdn.example.invalid");
     expect(clean).not.toContain("supersecret123");
-    expect(clean).not.toContain("magnet:");
+    expect(clean).not.toContain("rtsp://");
+    expect(clean).not.toContain("sftp://");
+    expect(clean).not.toContain("smb://");
+    expect(clean).not.toContain("ipfs://");
+    expect(clean).not.toContain("rtsps://");
+    expect(clean).not.toContain("rtmps://");
+    expect(clean).not.toContain("srt://");
     expect(clean).not.toContain("eyJhbGciOiJIUzI1NiJ9");
-    expect(clean).not.toContain("sk_live_999999");
-    expect(clean).not.toContain("hunter2");
-    expect(clean).not.toContain("192.168.1.42");
-    expect(clean).not.toContain("10.0.0.5");
+    expect(clean).not.toContain("sk_test_999999");
+    expect(clean).not.toContain("examplepass");
+    expect(clean).not.toContain("sec_test_123");
+    expect(clean).not.toContain("key_test_456");
+    expect(clean).not.toContain("tok_test_789");
+    expect(clean).not.toContain("203.0.113.42");
+    expect(clean).not.toContain("198.51.100.5");
     expect(clean).not.toContain("::1");
     expect(clean).not.toContain("fe80::1");
-    expect(clean).not.toContain("alice@example.com");
-    expect(clean).not.toContain("C:\\Users\\alice");
-    expect(clean).not.toContain("/Users/alice");
-    expect(clean).not.toContain("\\\\nas\\share");
+    expect(clean).not.toContain("%eth0");
+    expect(clean).not.toContain("nas.local");
+    expect(clean).not.toContain("user@example.invalid");
+    expect(clean).not.toContain("C:\\Users\\user");
+    expect(clean).not.toContain("Test User");
+    expect(clean).not.toContain("/Users/user");
+    expect(clean).not.toContain("/home/");
+    expect(clean).not.toContain("\\\\fileserver\\share");
     expect(clean).not.toContain("deadbeef0123456789");
 
-    expect(clean).toContain("[redacted-url]");
+    expect(clean).toContain("([redacted-url]).");
     expect(clean).toContain("Bearer [redacted]");
     expect(clean).toContain("api_key=[redacted]");
     expect(clean).toContain("password=[redacted]");
+    expect(clean).toContain("client_secret=[redacted]");
+    expect(clean).toContain("my_api_key=[redacted]");
+    expect(clean).toContain("id_token=[redacted]");
     expect(clean).toContain("[redacted-ip]");
+    expect(clean).toContain("[redacted-host]");
     expect(clean).toContain("[redacted-email]");
     expect(clean).toContain("[redacted-path]");
     expect(clean).toContain("[redacted-token]");
@@ -264,7 +281,7 @@ describe("strict diagnostics redaction", () => {
       },
       {
         kind: "http",
-        label: "https://secret.example.com/file.mkv?token=abc 192.168.1.9",
+        label: "https://secret.example.invalid/file.mkv?token=abc 203.0.113.9",
         audioDelay: 0.05,
         subDelay: -0.1,
         cropMode: "Auto-crop",
@@ -285,9 +302,9 @@ describe("strict diagnostics redaction", () => {
     expect(out).toContain("Audio +0.05s · Sub -0.10s · Crop Auto-crop");
 
     // Sensitive source label values are redacted
-    expect(out).not.toContain("secret.example.com");
+    expect(out).not.toContain("secret.example.invalid");
     expect(out).not.toContain("token=abc");
-    expect(out).not.toContain("192.168.1.9");
+    expect(out).not.toContain("203.0.113.9");
     expect(out).toContain("[redacted-url]");
     expect(out).toContain("[redacted-ip]");
   });

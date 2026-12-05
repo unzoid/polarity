@@ -240,7 +240,7 @@ describe("StatsOverlay", () => {
           onClose={() => closed++}
           sourceInfo={{
             kind: "http",
-            label: "https://private.example.invalid/stream.mkv?token=secret999 192.168.1.50",
+            label: "https://private.example.invalid/stream.mkv?token=secret999 203.0.113.50",
           }}
         />
       </div>,
@@ -251,7 +251,7 @@ describe("StatsOverlay", () => {
     // Label rendered in UI is also redacted
     expect(container.textContent).not.toContain("private.example.invalid");
     expect(container.textContent).not.toContain("secret999");
-    expect(container.textContent).not.toContain("192.168.1.50");
+    expect(container.textContent).not.toContain("203.0.113.50");
 
     // Clicking inside the card does not bubble to video surface
     const card = container.querySelector(".stats-overlay");
@@ -268,7 +268,7 @@ describe("StatsOverlay", () => {
     expect(copiedText).toContain("3840 × 2160 (4K)");
     expect(copiedText).not.toContain("private.example.invalid");
     expect(copiedText).not.toContain("secret999");
-    expect(copiedText).not.toContain("192.168.1.50");
+    expect(copiedText).not.toContain("203.0.113.50");
     expect(copiedText).toContain("[redacted-url]");
     expect(copiedText).toContain("[redacted-ip]");
     expect(parentClicks).toBe(0);
@@ -279,5 +279,56 @@ describe("StatsOverlay", () => {
     await click(closeBtn);
     expect(closed).toBe(1);
     expect(parentClicks).toBe(0);
+  });
+
+  test("resets rolling dropped-frame baseline when next episode loads on reused mpv media", async () => {
+    let currentSnap: PlaybackStatsSnapshot = {
+      engine: "mpv",
+      width: 1920,
+      height: 1080,
+      fps: 60,
+      droppedFrames: 10,
+      decoderDroppedFrames: 0,
+      duration: 1440,
+      paused: false,
+      playbackRate: 1,
+    };
+
+    const reusedMpvLike = Object.assign(new EventTarget(), {
+      currentTime: 20,
+      duration: 1440,
+      paused: false,
+      ended: false,
+      readyState: 4,
+      buffered: { length: 0, start: () => 0, end: () => 0 } as TimeRanges,
+      volume: 1,
+      muted: false,
+      playbackRate: 1,
+      play: async () => {},
+      pause: () => {},
+      getStatsSnapshot: async () => ({ ...currentSnap }),
+    }) as unknown as MediaLike;
+
+    const { container } = await render(
+      <StatsOverlay open media={reusedMpvLike} onClose={() => {}} pollMs={100} />,
+    );
+
+    await waitFor(() => container.textContent?.includes("1920 × 1080 (1080p)"));
+
+    // Episode 1 drops many frames -> rolling drop rate > 1% sets data-warn="true"
+    currentSnap = { ...currentSnap, droppedFrames: 25 };
+    await waitFor(() => container.querySelector('.stats-overlay-val[data-warn="true"]') !== null);
+
+    // Episode 2 loads on the SAME media instance with a new duration and steady drops -> baseline resets, warning clears
+    currentSnap = { ...currentSnap, droppedFrames: 25, duration: 2700 };
+    await waitFor(() => container.querySelector('.stats-overlay-val[data-warn="true"]') === null);
+
+    // Episode 2 drops frames again -> warning returns
+    currentSnap = { ...currentSnap, droppedFrames: 45, duration: 2700 };
+    await waitFor(() => container.querySelector('.stats-overlay-val[data-warn="true"]') !== null);
+
+    // Episode 3 loads with the same duration (2700s) but mpv resets frame-drop-count below baseline -> baseline resets, warning clears
+    currentSnap = { ...currentSnap, droppedFrames: 1, duration: 2700 };
+    await waitFor(() => container.querySelector('.stats-overlay-val[data-warn="true"]') === null);
   });
 });

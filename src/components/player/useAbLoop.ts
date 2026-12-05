@@ -80,6 +80,7 @@ export function useAbLoop(
   const onHintRef = useRef(options?.onHint);
   const prevVideoKeyRef = useRef(videoKey);
   const mpvSyncedRef = useRef<MpvSyncedLoop | null>(null);
+  const prevTRef = useRef(0);
 
   loopRef.current = loop;
   mediaRef.current = media;
@@ -115,15 +116,24 @@ export function useAbLoop(
     const pointA = loop.a!;
     const pointB = loop.b!;
     let raf = 0;
+    prevTRef.current = Number.isFinite(media.currentTime) ? media.currentTime : 0;
 
     const enforce = (fromEnded = false) => {
       const t = media.currentTime;
-      const hitEnd = fromEnded && Number.isFinite(media.duration) && media.duration > 0 && pointB >= media.duration - 0.5;
-      if (shouldLoopBack(loop, t) || hitEnd) {
+      if (!Number.isFinite(t)) return;
+      const prevT = prevTRef.current;
+      const hitEnd =
+        fromEnded && Number.isFinite(media.duration) && media.duration > 0 && pointB >= media.duration - 0.5;
+      const crossedB =
+        prevT < pointB && shouldLoopBack(loop, t) && !media.paused && t - prevT < 1.5;
+      if (crossedB || hitEnd) {
         const wasEnded = media.ended || fromEnded;
         media.currentTime = pointA;
+        prevTRef.current = pointA;
         if (wasEnded) void media.play().catch(() => {});
+        return;
       }
+      prevTRef.current = t;
     };
 
     const stopRaf = () => {
@@ -149,7 +159,13 @@ export function useAbLoop(
 
     const onMediaEvent = (e: Event) => {
       if (e.type === "pause") {
+        if (Number.isFinite(media.currentTime)) prevTRef.current = media.currentTime;
         stopRaf();
+        return;
+      }
+      if (e.type === "seeked") {
+        if (Number.isFinite(media.currentTime)) prevTRef.current = media.currentTime;
+        startRaf();
         return;
       }
       if (e.type === "ended") {
@@ -161,7 +177,6 @@ export function useAbLoop(
       startRaf();
     };
 
-    enforce();
     startRaf();
     const unbind = bindMediaEvents(media, LOOP_EVENTS, onMediaEvent);
     return () => {

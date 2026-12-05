@@ -1,15 +1,15 @@
 import "./shortcutsHud.css";
 import { Fragment, useEffect, useRef } from "react";
-import { MOD } from "../../lib/platform/device";
+import { isMac, MOD } from "../../lib/platform/device";
 import { comboLabel, openSettings, useBindings, type Action } from "../../lib/settings";
 import { useLayer } from "../../lib/ui";
 import { Close, Controls } from "../icons";
 
 type ShortcutRowSpec =
-  | { kind: "action"; label: string; action: Action }
-  | { kind: "pair"; label: string; actions: [Action, Action] }
-  | { kind: "optionalAction"; label: string; actionKey: string; fallbackCombos: readonly string[] }
-  | { kind: "static"; label: string; combos: readonly string[]; joiner?: "/" | "–" | "or" | "space" };
+  | { kind: "action"; label: string; action: Action; hideInPlayer?: boolean }
+  | { kind: "pair"; label: string; actions: [Action, Action]; hideInPlayer?: boolean }
+  | { kind: "optionalAction"; label: string; actionKey: string; fallbackCombos: readonly string[]; hideInPlayer?: boolean }
+  | { kind: "static"; label: string; combos: readonly string[]; joiner?: "/" | "–" | "or" | "space"; hideInPlayer?: boolean };
 
 interface ShortcutGroupSpec {
   id: string;
@@ -71,7 +71,8 @@ const RIGHT_GROUPS: readonly ShortcutGroupSpec[] = [
         kind: "optionalAction",
         label: "Command palette",
         actionKey: "commandPalette",
-        fallbackCombos: [`${MOD}+p`, `${MOD}+Shift+k`],
+        fallbackCombos: [`${MOD}+p`, isMac ? "Shift+Meta+k" : "Ctrl+Shift+k"],
+        hideInPlayer: true,
       },
       { kind: "action", label: "Search", action: "search" },
     ],
@@ -122,13 +123,15 @@ export interface ShortcutsHudProps {
   onCustomize?: () => void;
   /** `"auto"` adapts to app light/dark theme or parent `.player`; `"dark"` forces dark player scheme. */
   surface?: "auto" | "dark";
+  /** When true (opened inside the Player), hides app-only shortcuts that are inactive during playback. */
+  inPlayer?: boolean;
 }
 
 /**
  * Instant (`0ms` open/close) Keyboard Shortcuts Cheat Sheet Overlay (`?`).
  * Reads live remapped bindings via `useBindings()` so keycaps always reflect the user's actual bindings.
  */
-export function ShortcutsHud({ open, onClose, onCustomize, surface = "auto" }: ShortcutsHudProps) {
+export function ShortcutsHud({ open, onClose, onCustomize, surface = "auto", inPlayer = false }: ShortcutsHudProps) {
   const dialogRef = useRef<HTMLDivElement>(null);
   const bindings = useBindings();
   const bindingsMap = bindings as Record<string, readonly string[] | undefined>;
@@ -180,21 +183,24 @@ export function ShortcutsHud({ open, onClose, onCustomize, surface = "auto" }: S
     }
   };
 
-  const renderGroup = (group: ShortcutGroupSpec) => (
-    <section key={group.id} className="shud-group" aria-labelledby={`shud-group-${group.id}`}>
-      <h3 id={`shud-group-${group.id}`} className="shud-group-title">
-        {group.title}
-      </h3>
-      <ul className="shud-list">
-        {group.rows.map((row) => (
-          <li key={row.label} className="shud-row">
-            <span className="shud-action">{row.label}</span>
-            {renderRowKeys(row)}
-          </li>
-        ))}
-      </ul>
-    </section>
-  );
+  const renderGroup = (group: ShortcutGroupSpec) => {
+    const rows = inPlayer ? group.rows.filter((row) => !row.hideInPlayer) : group.rows;
+    return (
+      <section key={group.id} className="shud-group" aria-labelledby={`shud-group-${group.id}`}>
+        <h3 id={`shud-group-${group.id}`} className="shud-group-title">
+          {group.title}
+        </h3>
+        <ul className="shud-list">
+          {rows.map((row) => (
+            <li key={row.label} className="shud-row">
+              <span className="shud-action">{row.label}</span>
+              {renderRowKeys(row)}
+            </li>
+          ))}
+        </ul>
+      </section>
+    );
+  };
 
   return (
     <div

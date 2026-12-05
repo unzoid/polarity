@@ -378,18 +378,20 @@
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .pl-osd-pill {
-    @starting-style {
-      opacity: 0;
+  :root:not([data-reduce-motion="off"]) {
+    & .pl-osd-pill {
+      @starting-style {
+        opacity: 0;
+        transform: none;
+      }
+    }
+    & .pl-osd-pill[data-visible="false"] {
       transform: none;
     }
-  }
-  .pl-osd-pill[data-visible="false"] {
-    transform: none;
-  }
-  .shud-close:active,
-  .shud-customize:active,
-  .pl-osd-action:active {
-    transform: none;
+    & .shud-close:active,
+    & .shud-customize:active,
+    & .pl-osd-action:active {
+      transform: none;
+    }
   }
 }

@@ -1,11 +1,11 @@
 import { formatTime } from "../format";
 
 export const MIN_PLAYBACK_SPEED = 0.25;
-export const MAX_PLAYBACK_SPEED = 4;
+export const MAX_PLAYBACK_SPEED = 3;
 export const SPEED_STEP = 0.25;
 
-export const MIN_SUB_DELAY = -10;
-export const MAX_SUB_DELAY = 10;
+export const MIN_SUB_DELAY = -30;
+export const MAX_SUB_DELAY = 30;
 export const SUB_DELAY_STEP = 0.05;
 
 export type QuickKeyEvent = Pick<KeyboardEvent, "key" | "ctrlKey" | "altKey" | "metaKey" | "shiftKey"> & {
@@ -36,7 +36,7 @@ export const REPEATABLE_QUICK_COMMANDS: ReadonlySet<QuickPlayerCommand["type"]> 
   "subDelay",
 ]);
 
-/** Steps playback speed by `direction * step` (default ±0.25x), clamped to [0.25x, 4x]. */
+/** Steps playback speed by `direction * step` (default ±0.25x), clamped to [0.25x, 3x]. */
 export function stepPlaybackSpeed(
   current: number,
   direction: -1 | 1,
@@ -56,7 +56,7 @@ export function formatPlaybackSpeed(speed: number): string {
   return `${Number(rounded.toFixed(2))}x`;
 }
 
-/** Clamps subtitle delay to [-10s, +10s] and eliminates floating-point drift and `-0`. */
+/** Clamps subtitle delay to [-30s, +30s] and eliminates floating-point drift and `-0`. */
 export function clampSubDelay(seconds: number, min = MIN_SUB_DELAY, max = MAX_SUB_DELAY): number {
   if (!Number.isFinite(seconds)) return 0;
   const clamped = Math.max(min, Math.min(max, seconds));
@@ -107,6 +107,12 @@ export function formatPercentSeek(digit: number, targetSeconds: number): string 
  */
 export function parseQuickPlayerKey(e: QuickKeyEvent, opts: ParseQuickKeyOptions = {}): QuickPlayerCommand | null {
   if (e.isComposing) return null;
+  // Allow AltGr (Ctrl+Alt without Meta) for `[` / `]` on European keyboard layouts.
+  if (e.ctrlKey && e.altKey && !e.metaKey) {
+    if (e.key === "[") return { type: "speedStep", delta: -1 };
+    if (e.key === "]") return { type: "speedStep", delta: 1 };
+    return null;
+  }
   if (e.ctrlKey || e.altKey || e.metaKey) return null;
 
   if (e.key === "?") return { type: "toggleShortcuts" };
