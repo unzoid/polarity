@@ -59,6 +59,9 @@ const CURATED_PAGE: usize = 30;
 const CLASSIC_GENRES: usize = 3;
 /// Short TTL for negative (`404 NotFound`) cache entries.
 const NEGATIVE_TTL: Duration = Duration::from_secs(15 * 60);
+/// Short TTL for series metadata when Cinemeta renumbering timed out/failed transiently so raw
+/// TMDB Season 1 numbering never poisons the cache for hours.
+const DEGRADED_META_TTL: Duration = Duration::from_secs(60);
 /// Soft deadline on optional Cinemeta episode-renumbering / fallback in TMDB mode so Cinemeta
 /// outages never stall TMDB series pages for the full 20s HTTP client timeout.
 const CINEMETA_SOFT_TIMEOUT: Duration = Duration::from_millis(3_500);
@@ -501,6 +504,18 @@ impl Indexer {
         self.meta_with(ty, id, MetaMask::Full).await
     }
 
+    /// Synchronous zero-network RAM cache lookup for previously loaded metadata.
+    pub fn cached_meta(&self, ty: &str, id: &str) -> Option<Arc<Meta>> {
+        let key = format!("{ty}/{id}");
+        if let Some(Some(m)) = self.inner.metas.get_stale(&key) {
+            return Some(m);
+        }
+        if let Some(Some(m)) = self.inner.display_metas.get_stale(&format!("o/{key}")) {
+            return Some(m);
+        }
+        None
+    }
+
     /// Fetch title metadata projected to `mask` ([`MetaMask::Display`] skips Cinemeta episode
     /// renumbering and per-season TMDB fan-out). Always serves from the full cache when warm,
     /// coalesces concurrent misses, supports SWR + LKG fallback, and negatively caches 404s.
@@ -863,7 +878,7 @@ async fn fetch_meta_full(inner: &IndexerInner, ty: &str, id: &str, key: String) 
     inner
         .meta_sf
         .run(format!("f/{key}"), || async {
-            let fetched: Result<Meta> = match &inner.backend {
+            let fetched: Result<(Meta, bool)> = match &inner.backend {
                 Backend::Tmdb(t) => {
                     let need_fallback = ty == "series"
                         || !inner.modules.artwork
@@ -880,13 +895,14 @@ async fn fetch_meta_full(inner: &IndexerInner, ty: &str, id: &str, key: String) 
                     } else {
                         (t.meta_with_episodes(ty, id, fetch_tmdb_eps).await?, None)
                     };
-                    Ok(apply_tmdb_modules(meta, imdb, &inner.modules))
+                    let degraded = ty == "series" && imdb.is_none();
+                    Ok((apply_tmdb_modules(meta, imdb, &inner.modules), degraded))
                 }
-                Backend::Cinemeta(c) => c.meta(ty, id).await,
+                Backend::Cinemeta(c) => c.meta(ty, id).await.map(|m| (m, false)),
             };
             match fetched {
-                Ok(meta) => {
-                    let ttl = meta_ttl(&meta, curate::today());
+                Ok((meta, degraded)) => {
+                    let ttl = effective_meta_ttl(&meta, curate::today(), degraded);
                     let kept =
                         inner.metas.insert_if_valid(key, Some(Arc::new(meta)), ttl, |old, new| match (old, new) {
                             (Some(o), Some(n)) => meta_valid(o, n),
@@ -1023,6 +1039,14 @@ fn parse_day(date: &str) -> Option<u64> {
     u64::try_from(era * 146_097 + yoe * 365 + yoe / 4 - yoe / 100 + doy - 719_468).ok()
 }
 
+fn effective_meta_ttl(meta: &Meta, today_day: u64, degraded: bool) -> Duration {
+    if degraded {
+        DEGRADED_META_TTL
+    } else {
+        meta_ttl(meta, today_day)
+    }
+}
+
 fn meta_ttl(meta: &Meta, today_day: u64) -> Duration {
     const LIVE: Duration = Duration::from_secs(45 * 60);
     const DEFAULT: Duration = Duration::from_secs(6 * 60 * 60);
@@ -1104,6 +1128,10 @@ mod tests {
         ] {
             assert_eq!(meta_ttl(&meta, today), Duration::from_secs(secs));
         }
+        // Degraded series fetch (Cinemeta soft-timeout/failure) uses a short 60s TTL instead of hours.
+        let ended_series = test_meta("series", d_status("Ended"), vec![]);
+        assert_eq!(effective_meta_ttl(&ended_series, today, true), Duration::from_secs(60));
+        assert_eq!(effective_meta_ttl(&ended_series, today, false), Duration::from_secs(24 * 3600));
 
         let prev_show = test_meta("series", MetaDetails::default(), vec![ep("tt1:1:1", 1, 1, None)]);
         let empty_show = test_meta("series", MetaDetails::default(), vec![]);

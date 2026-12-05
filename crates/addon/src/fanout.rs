@@ -10,8 +10,10 @@
 //!   (`FuturesUnordered`) fan-out backed by [`StreamAccumulator`] so callers never block on the
 //!   slowest addon or pay `O(K² · N)` deep clones on partial updates.
 
+use std::collections::hash_map::DefaultHasher;
 use std::collections::HashMap;
 use std::future::Future;
+use std::hash::{Hash, Hasher};
 use std::pin::pin;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
@@ -127,14 +129,26 @@ impl AddonHealth {
         Self { cfg, hosts: Mutex::new(HashMap::new()) }
     }
 
-    /// Normalizes a URL into its origin key (`https://host:port`) without paths/queries/tokens.
+    /// Normalizes a URL into its health key: `scheme://host[:port]` for root-hosted addons, or
+    /// `scheme://host[:port]#<hashed_manifest_base>` for path-scoped addons on a shared host so
+    /// one broken addon never trips the circuit breaker for healthy addons sharing a proxy/worker
+    /// host, while never retaining raw tokens in memory or logs.
     pub fn origin_key(url: &str) -> String {
         if let Ok(parsed) = reqwest::Url::parse(url) {
             let scheme = parsed.scheme();
             let host = parsed.host_str().unwrap_or("unknown");
-            match parsed.port() {
+            let origin = match parsed.port() {
                 Some(p) => format!("{scheme}://{host}:{p}"),
                 None => format!("{scheme}://{host}"),
+            };
+            let base_path = manifest_base_path(parsed.path());
+            if base_path.is_empty() {
+                origin
+            } else {
+                let mut h = DefaultHasher::new();
+                0x9e37_79b9_7f4a_7c15u64.hash(&mut h);
+                base_path.hash(&mut h);
+                format!("{origin}#{:016x}", h.finish())
             }
         } else {
             "unknown".into()
@@ -252,7 +266,14 @@ impl AddonHealth {
 
     pub fn circuit_state(&self, origin: &str) -> CircuitStateKind {
         let hosts = self.hosts.lock().unwrap_or_else(PoisonError::into_inner);
-        match hosts.get(origin).map(|h| &h.circuit) {
+        let entry = hosts.get(origin).or_else(|| {
+            if origin.contains("://") && !origin.contains('#') {
+                hosts.get(&Self::origin_key(origin))
+            } else {
+                None
+            }
+        });
+        match entry.map(|h| &h.circuit) {
             Some(CircuitState::Open { until, .. }) if Instant::now() < *until => CircuitStateKind::Open,
             Some(CircuitState::Open { .. }) | Some(CircuitState::HalfOpen { .. }) => CircuitStateKind::HalfOpen,
             _ => CircuitStateKind::Closed,
@@ -260,7 +281,7 @@ impl AddonHealth {
     }
 
     fn compute_timeout(&self, h: &HostHealth, max_budget: Duration) -> Duration {
-        let ceiling = max_budget.min(self.cfg.default_timeout.max(max_budget));
+        let ceiling = max_budget.min(self.cfg.default_timeout);
         if h.samples < 3 {
             return ceiling;
         }
@@ -278,6 +299,17 @@ impl AddonHealth {
         let delay = raw.clamp(self.cfg.min_hedge_delay, self.cfg.max_hedge_delay);
         (delay < timeout).then_some(delay)
     }
+}
+
+/// Extracts the addon's manifest base path preceding a Stremio resource segment, or empty for root.
+fn manifest_base_path(path: &str) -> &str {
+    const MARKERS: &[&str] = &["/manifest.json", "/stream/", "/meta/", "/catalog/", "/subtitles/"];
+    for marker in MARKERS {
+        if let Some(idx) = path.find(marker) {
+            return path[..idx].trim_end_matches('/');
+        }
+    }
+    ""
 }
 
 /// Runs an idempotent request with a hard `timeout` and optional tail-latency hedging.
@@ -552,11 +584,35 @@ mod tests {
     fn adaptive_timeout_tightens_for_fast_hosts() {
         let health = AddonHealth::default();
         let origin = "https://fast.example.com";
+        // Cold host respects default_timeout (8s) even when caller passes a larger max_budget (20s).
+        let cold = health.before_request(origin, Duration::from_secs(20)).unwrap();
+        assert_eq!(cold.timeout, Duration::from_secs(8));
         for _ in 0..6 {
             health.record_success(origin, Duration::from_millis(150));
         }
         let permit = health.before_request(origin, Duration::from_secs(8)).unwrap();
         assert_eq!(permit.timeout, Duration::from_millis(2_500), "fast host tightens to min adaptive timeout");
+    }
+
+    #[test]
+    fn shared_host_addons_have_isolated_health_keys_without_exposing_tokens() {
+        let a_manifest = "https://proxy.example.invalid/addon-a/secret-tok-1/manifest.json";
+        let a_stream = "https://proxy.example.invalid/addon-a/secret-tok-1/stream/series/tt1%3A1%3A1.json";
+        let b_stream = "https://proxy.example.invalid/addon-b/secret-tok-2/stream/series/tt1%3A1%3A1.json";
+        let root_stream = "https://proxy.example.invalid/stream/series/tt1%3A1%3A1.json";
+
+        let ka = AddonHealth::origin_key(a_manifest);
+        assert_eq!(ka, AddonHealth::origin_key(a_stream));
+        let kb = AddonHealth::origin_key(b_stream);
+        assert_ne!(ka, kb);
+        assert!(!ka.contains("secret-tok-1") && !kb.contains("secret-tok-2"));
+        assert_eq!(AddonHealth::origin_key(root_stream), "https://proxy.example.invalid");
+
+        let health = AddonHealth::new(HealthConfig { failure_threshold: 2, ..HealthConfig::default() });
+        health.record_failure(&ka, true);
+        health.record_failure(&ka, true);
+        assert_eq!(health.circuit_state(a_manifest), CircuitStateKind::Open);
+        assert_eq!(health.circuit_state(b_stream), CircuitStateKind::Closed);
     }
 
     #[test]

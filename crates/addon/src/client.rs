@@ -313,11 +313,40 @@ impl AddonClient {
         let (stale_bytes, cached_etag) = match self.cache.lookup(key) {
             CacheLookup::Fresh(bytes) if !policy.bypass_fresh => return Ok(bytes),
             CacheLookup::Fresh(bytes) => (Some(bytes), None),
+            CacheLookup::Stale { bytes, etag } if !policy.bypass_fresh => {
+                // True Stale-While-Revalidate: serve immediately (< 1 ms) and refresh asynchronously,
+                // deduplicated via `singleflight`.
+                if let Ok(handle) = tokio::runtime::Handle::try_current() {
+                    let client = self.clone();
+                    let url_owned = url.to_owned();
+                    let stale_for_bg = Arc::clone(&bytes);
+                    handle.spawn(async move {
+                        let _ = client
+                            .revalidate_cached(&url_owned, key, max_bytes, policy, budget, Some(stale_for_bg), etag)
+                            .await;
+                    });
+                }
+                return Ok(bytes);
+            }
             CacheLookup::Stale { bytes, etag } => (Some(bytes), etag),
             CacheLookup::Expired { etag } => (None, etag),
             CacheLookup::Miss => (None, None),
         };
 
+        self.revalidate_cached(url, key, max_bytes, policy, budget, stale_bytes, cached_etag).await
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn revalidate_cached(
+        &self,
+        url: &str,
+        key: CacheKey,
+        max_bytes: usize,
+        policy: CachePolicy,
+        budget: Duration,
+        stale_bytes: Option<Arc<[u8]>>,
+        cached_etag: Option<String>,
+    ) -> Result<Arc<[u8]>, AddonError> {
         self.singleflight
             .run(
                 key,
@@ -369,27 +398,22 @@ impl AddonClient {
                                 if let Some(stale) = stale_bytes {
                                     return Ok(stale);
                                 }
-                                Err(AddonError::Decode("304 Not Modified without cached body".into()))
+                                // Cached body was evicted while conditional request was in flight:
+                                // retry once unconditionally without If-None-Match.
+                                match self.raw_get(url, max_bytes, None, req_budget.timeout).await {
+                                    Ok(RawFetch::Body { bytes, etag, cc }) => {
+                                        self.store_body(key, &bytes, etag, cc, policy);
+                                        Ok(bytes)
+                                    }
+                                    Ok(RawFetch::NotModified { .. }) => {
+                                        Err(AddonError::Decode("304 Not Modified without cached body".into()))
+                                    }
+                                    Err(e) => Err(e),
+                                }
                             }
                             Ok(RawFetch::Body { bytes, etag, cc }) => {
                                 self.health.record_success(&origin, started.elapsed());
-                                let json_hints = if policy.is_json {
-                                    parse_stremio_cache_hints(&bytes)
-                                } else {
-                                    CacheDirectives::default()
-                                };
-                                if let Some((fresh, stale)) = resolve_ttls(
-                                    policy.default_fresh,
-                                    policy.default_stale,
-                                    policy.max_fresh,
-                                    policy.max_stale,
-                                    cc,
-                                    json_hints,
-                                ) {
-                                    self.cache.put(key, Arc::clone(&bytes), etag, fresh, stale);
-                                } else {
-                                    self.cache.remove(key);
-                                }
+                                self.store_body(key, &bytes, etag, cc, policy);
                                 Ok(bytes)
                             }
                             Err(e) => {
@@ -405,6 +429,24 @@ impl AddonClient {
                 AddonError::Decode,
             )
             .await
+    }
+
+    fn store_body(
+        &self,
+        key: CacheKey,
+        bytes: &Arc<[u8]>,
+        etag: Option<String>,
+        cc: CacheDirectives,
+        policy: CachePolicy,
+    ) {
+        let json_hints = if policy.is_json { parse_stremio_cache_hints(bytes) } else { CacheDirectives::default() };
+        if let Some((fresh, stale)) =
+            resolve_ttls(policy.default_fresh, policy.default_stale, policy.max_fresh, policy.max_stale, cc, json_hints)
+        {
+            self.cache.put(key, Arc::clone(bytes), etag, fresh, stale);
+        } else {
+            self.cache.remove(key);
+        }
     }
 
     async fn raw_get(
@@ -770,8 +812,8 @@ impl RawMeta {
 
 impl RawVideo {
     fn normalise(self, meta_id: &str) -> Option<Video> {
-        let season = self.season?;
         let episode = self.episode.or(self.number)?;
+        let season = self.season.unwrap_or(1);
         Some(Video {
             id: self.id.unwrap_or_else(|| format!("{meta_id}:{season}:{episode}")),
             // IMDb names an episode it knows nothing about yet "Episode #1.9": that says no more than "Episode 9" (#360).
@@ -822,6 +864,11 @@ mod tests {
         for kept in ["Episode #1", "Episode #1.9: The Return", "The Episode #1.9", "Episode 9", "Pilot"] {
             assert_eq!(norm(kept), kept);
         }
+        // Missing season defaults to 1 when episode/number is present (e.g. Kitsu-style meta payloads).
+        let seasonless = RawVideo { season: None, number: Some(4), name: Some("Fourth".into()), ..Default::default() }
+            .normalise("kitsu:12")
+            .unwrap();
+        assert_eq!((seasonless.season, seasonless.episode, seasonless.id.as_str()), (1, 4, "kitsu:12:1:4"));
     }
 
     fn serve_once(body: Vec<u8>) -> String {

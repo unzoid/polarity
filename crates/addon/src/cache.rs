@@ -5,7 +5,7 @@
 //! stored in plain text inside cache tables or debug output.
 
 use std::collections::hash_map::DefaultHasher;
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::future::Future;
 use std::hash::{Hash, Hasher};
 use std::pin::pin;
@@ -46,6 +46,10 @@ pub enum CacheLookup {
     Miss,
 }
 
+/// Maximum expired body size retained solely for conditional ETag (`304`) revalidation.
+/// Larger expired payloads are dropped immediately to avoid pinning the cache byte budget.
+const MAX_EXPIRED_RETAIN_BYTES: usize = 256 << 10;
+
 struct CacheEntry {
     bytes: Arc<[u8]>,
     etag: Option<String>,
@@ -56,6 +60,8 @@ struct CacheEntry {
 
 struct CacheState {
     entries: HashMap<CacheKey, CacheEntry>,
+    /// Monotonic `last_access` -> `CacheKey` index for `O(log N)` LRU eviction.
+    lru: BTreeMap<u64, CacheKey>,
     total_bytes: usize,
     tick: u64,
 }
@@ -72,19 +78,38 @@ impl ResponseCache {
         Self {
             max_bytes,
             max_entries: max_entries.max(1),
-            state: Mutex::new(CacheState { entries: HashMap::new(), total_bytes: 0, tick: 0 }),
+            state: Mutex::new(CacheState { entries: HashMap::new(), lru: BTreeMap::new(), total_bytes: 0, tick: 0 }),
         }
     }
 
     pub fn lookup(&self, key: CacheKey) -> CacheLookup {
         let now = Instant::now();
         let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        let expired_drop = match state.entries.get(&key) {
+            None => return CacheLookup::Miss,
+            Some(entry) if now >= entry.stale_until => {
+                entry.etag.is_none() || entry.bytes.len() > MAX_EXPIRED_RETAIN_BYTES
+            }
+            Some(_) => false,
+        };
+        if expired_drop {
+            if let Some(old) = state.entries.remove(&key) {
+                state.lru.remove(&old.last_access);
+                state.total_bytes = state.total_bytes.saturating_sub(old.bytes.len());
+            }
+            return CacheLookup::Miss;
+        }
         state.tick = state.tick.wrapping_add(1);
         let tick = state.tick;
-        let Some(entry) = state.entries.get_mut(&key) else {
-            return CacheLookup::Miss;
+        let old_access = {
+            let entry = state.entries.get_mut(&key).unwrap();
+            let prev = entry.last_access;
+            entry.last_access = tick;
+            prev
         };
-        entry.last_access = tick;
+        state.lru.remove(&old_access);
+        state.lru.insert(tick, key);
+        let entry = &state.entries[&key];
         if now < entry.fresh_until {
             CacheLookup::Fresh(Arc::clone(&entry.bytes))
         } else if now < entry.stale_until {
@@ -110,14 +135,15 @@ impl ResponseCache {
         let tick = state.tick;
 
         if let Some(old) = state.entries.remove(&key) {
+            state.lru.remove(&old.last_access);
             state.total_bytes = state.total_bytes.saturating_sub(old.bytes.len());
         }
 
-        // Evict least-recently-used entries until we fit within both byte and count caps.
+        // Evict least-recently-used entries in O(log N) until we fit within both byte and count caps.
         while (state.total_bytes + size > self.max_bytes || state.entries.len() >= self.max_entries)
             && !state.entries.is_empty()
         {
-            let Some((&victim_key, _)) = state.entries.iter().min_by_key(|(_, e)| e.last_access) else {
+            let Some((_, victim_key)) = state.lru.pop_first() else {
                 break;
             };
             if let Some(removed) = state.entries.remove(&victim_key) {
@@ -127,6 +153,7 @@ impl ResponseCache {
 
         if state.total_bytes + size <= self.max_bytes {
             state.total_bytes += size;
+            state.lru.insert(tick, key);
             state.entries.insert(key, CacheEntry { bytes, etag, fresh_until, stale_until, last_access: tick });
         }
     }
@@ -141,21 +168,31 @@ impl ResponseCache {
     ) -> Option<Arc<[u8]>> {
         let now = Instant::now();
         let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        if !state.entries.contains_key(&key) {
+            return None;
+        }
         state.tick = state.tick.wrapping_add(1);
         let tick = state.tick;
-        let entry = state.entries.get_mut(&key)?;
-        entry.fresh_until = now + fresh_ttl;
-        entry.stale_until = entry.fresh_until + stale_ttl;
-        entry.last_access = tick;
-        if let Some(et) = new_etag {
-            entry.etag = Some(et);
-        }
-        Some(Arc::clone(&entry.bytes))
+        let old_access = {
+            let entry = state.entries.get_mut(&key)?;
+            let prev = entry.last_access;
+            entry.fresh_until = now + fresh_ttl;
+            entry.stale_until = entry.fresh_until + stale_ttl;
+            entry.last_access = tick;
+            if let Some(et) = new_etag {
+                entry.etag = Some(et);
+            }
+            prev
+        };
+        state.lru.remove(&old_access);
+        state.lru.insert(tick, key);
+        Some(Arc::clone(&state.entries[&key].bytes))
     }
 
     pub fn remove(&self, key: CacheKey) {
         let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
         if let Some(old) = state.entries.remove(&key) {
+            state.lru.remove(&old.last_access);
             state.total_bytes = state.total_bytes.saturating_sub(old.bytes.len());
         }
     }
@@ -163,6 +200,7 @@ impl ResponseCache {
     pub fn clear(&self) {
         let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
         state.entries.clear();
+        state.lru.clear();
         state.total_bytes = 0;
     }
 
@@ -208,43 +246,217 @@ pub fn parse_cache_control(header: Option<&str>) -> CacheDirectives {
     out
 }
 
-/// Extracts optional Stremio protocol JSON cache hints (`cacheMaxAge`, `staleRevalidate`)
-/// without running a full second JSON parse.
+/// Extracts optional top-level Stremio protocol JSON cache hints (`cacheMaxAge`, `staleRevalidate`)
+/// without scanning multi-megabyte payloads or false-matching inside string values/nested objects.
 pub fn parse_stremio_cache_hints(bytes: &[u8]) -> CacheDirectives {
     let mut out = CacheDirectives::default();
     if bytes.len() < 16 {
         return out;
     }
-    if let Some(secs) = find_json_u64_field(bytes, b"\"cacheMaxAge\"") {
-        out.max_age = Some(Duration::from_secs(secs));
+    if bytes.len() <= 4096 {
+        scan_top_level_hints(bytes, &mut out);
+        return out;
     }
-    if let Some(secs) = find_json_u64_field(bytes, b"\"staleRevalidate\"") {
-        out.stale_while_revalidate = Some(Duration::from_secs(secs));
-    }
+    // For large payloads (e.g. multi-MB series metadata), scan only top-level scalar fields
+    // before the first nested container and after the last nested container.
+    scan_head_top_level_hints(bytes, &mut out);
+    scan_tail_top_level_hints(bytes, &mut out);
     out
 }
 
-fn find_json_u64_field(bytes: &[u8], key: &[u8]) -> Option<u64> {
-    let pos = bytes.windows(key.len()).position(|w| w == key)?;
-    let mut i = pos + key.len();
+fn skip_ws(bytes: &[u8], mut i: usize) -> usize {
     while i < bytes.len() && bytes[i].is_ascii_whitespace() {
         i += 1;
     }
-    if i >= bytes.len() || bytes[i] != b':' {
+    i
+}
+
+fn skip_json_string(bytes: &[u8], mut i: usize) -> usize {
+    // Assumes `bytes[i] == b'"'`.
+    i += 1;
+    while i < bytes.len() {
+        match bytes[i] {
+            b'\\' => i += 2,
+            b'"' => return i + 1,
+            _ => i += 1,
+        }
+    }
+    bytes.len()
+}
+
+fn parse_u64_at(bytes: &[u8], i: usize) -> Option<(u64, usize)> {
+    let mut end = i;
+    while end < bytes.len() && bytes[end].is_ascii_digit() {
+        end += 1;
+    }
+    if end == i {
         return None;
+    }
+    let val = std::str::from_utf8(&bytes[i..end]).ok()?.parse::<u64>().ok()?;
+    Some((val, end))
+}
+
+fn apply_hint_key(key: &[u8], bytes: &[u8], val_start: usize, out: &mut CacheDirectives) -> Option<usize> {
+    if key == b"cacheMaxAge" {
+        if let Some((secs, end)) = parse_u64_at(bytes, val_start) {
+            out.max_age = Some(Duration::from_secs(secs));
+            return Some(end);
+        }
+    } else if key == b"staleRevalidate" {
+        if let Some((secs, end)) = parse_u64_at(bytes, val_start) {
+            out.stale_while_revalidate = Some(Duration::from_secs(secs));
+            return Some(end);
+        }
+    }
+    None
+}
+
+/// Exact single-pass depth-1 JSON scanner for small responses (`<= 4 KB`).
+fn scan_top_level_hints(bytes: &[u8], out: &mut CacheDirectives) {
+    let mut i = skip_ws(bytes, 0);
+    if i >= bytes.len() || bytes[i] != b'{' {
+        return;
     }
     i += 1;
-    while i < bytes.len() && bytes[i].is_ascii_whitespace() {
-        i += 1;
+    let mut depth: usize = 1;
+    let mut expect_key = true;
+    while i < bytes.len() && depth > 0 {
+        i = skip_ws(bytes, i);
+        if i >= bytes.len() {
+            break;
+        }
+        match bytes[i] {
+            b'"' => {
+                let end = skip_json_string(bytes, i);
+                if depth == 1 && expect_key && end > i + 1 {
+                    let key = &bytes[i + 1..end - 1];
+                    let colon = skip_ws(bytes, end);
+                    if colon < bytes.len() && bytes[colon] == b':' {
+                        let val_start = skip_ws(bytes, colon + 1);
+                        if let Some(after_val) = apply_hint_key(key, bytes, val_start, out) {
+                            i = after_val;
+                            expect_key = false;
+                            continue;
+                        }
+                        i = val_start;
+                        expect_key = false;
+                        continue;
+                    }
+                }
+                i = end;
+            }
+            b'{' | b'[' => {
+                depth += 1;
+                i += 1;
+            }
+            b'}' | b']' => {
+                depth -= 1;
+                i += 1;
+            }
+            b',' if depth == 1 => {
+                expect_key = true;
+                i += 1;
+            }
+            _ => i += 1,
+        }
     }
-    let start = i;
-    while i < bytes.len() && bytes[i].is_ascii_digit() {
-        i += 1;
+}
+
+/// Scans top-level scalar fields at the start of a large JSON object, stopping at the first nested container.
+fn scan_head_top_level_hints(bytes: &[u8], out: &mut CacheDirectives) {
+    let limit = bytes.len().min(1024);
+    let mut i = skip_ws(bytes, 0);
+    if i >= limit || bytes[i] != b'{' {
+        return;
     }
-    if i == start {
-        return None;
+    i += 1;
+    while i < limit {
+        i = skip_ws(bytes, i);
+        if i >= limit || bytes[i] != b'"' {
+            break;
+        }
+        let end = skip_json_string(bytes, i);
+        if end > limit || end <= i + 1 {
+            break;
+        }
+        let key = &bytes[i + 1..end - 1];
+        let colon = skip_ws(bytes, end);
+        if colon >= limit || bytes[colon] != b':' {
+            break;
+        }
+        let val_start = skip_ws(bytes, colon + 1);
+        if val_start >= limit || matches!(bytes[val_start], b'{' | b'[') {
+            break;
+        }
+        if let Some(after) = apply_hint_key(key, bytes, val_start, out) {
+            i = skip_ws(bytes, after);
+        } else if bytes[val_start] == b'"' {
+            i = skip_ws(bytes, skip_json_string(bytes, val_start));
+        } else {
+            i = val_start;
+            while i < limit && !matches!(bytes[i], b',' | b'}') {
+                i += 1;
+            }
+        }
+        if i < limit && bytes[i] == b',' {
+            i += 1;
+        } else {
+            break;
+        }
     }
-    std::str::from_utf8(&bytes[start..i]).ok()?.parse::<u64>().ok()
+}
+
+/// Scans trailing top-level scalar fields at the end of a large JSON object (after the last `]`/`}`).
+fn scan_tail_top_level_hints(bytes: &[u8], out: &mut CacheDirectives) {
+    let mut end = bytes.len();
+    while end > 0 && bytes[end - 1].is_ascii_whitespace() {
+        end -= 1;
+    }
+    if end == 0 || bytes[end - 1] != b'}' {
+        return;
+    }
+    let body_end = end - 1;
+    let start = body_end.saturating_sub(512);
+    // Find the last closing container (`]` or `}`) in the tail window; anything after it up to the
+    // final `}` is guaranteed to be top-level scalar fields (outside all nested arrays/objects).
+    let mut scan_from = start;
+    for pos in (start..body_end).rev() {
+        if bytes[pos] == b']' || bytes[pos] == b'}' {
+            scan_from = pos + 1;
+            break;
+        }
+    }
+    let mut i = scan_from;
+    while i < body_end {
+        i = skip_ws(bytes, i);
+        if i < body_end && bytes[i] == b',' {
+            i += 1;
+            i = skip_ws(bytes, i);
+        }
+        if i >= body_end || bytes[i] != b'"' {
+            break;
+        }
+        let key_end = skip_json_string(bytes, i);
+        if key_end > body_end || key_end <= i + 1 {
+            break;
+        }
+        let key = &bytes[i + 1..key_end - 1];
+        let colon = skip_ws(bytes, key_end);
+        if colon >= body_end || bytes[colon] != b':' {
+            break;
+        }
+        let val_start = skip_ws(bytes, colon + 1);
+        if let Some(after) = apply_hint_key(key, bytes, val_start, out) {
+            i = after;
+        } else if val_start < body_end && bytes[val_start] == b'"' {
+            i = skip_json_string(bytes, val_start);
+        } else {
+            i = val_start;
+            while i < body_end && bytes[i] != b',' {
+                i += 1;
+            }
+        }
+    }
 }
 
 /// Resolves effective `(fresh_ttl, stale_ttl)` honoring HTTP `Cache-Control` and Stremio JSON
@@ -469,6 +681,29 @@ mod tests {
         let hints = parse_stremio_cache_hints(br#"{"streams":[],"cacheMaxAge":90,"staleRevalidate":300}"#);
         assert_eq!(hints.max_age, Some(Duration::from_secs(90)));
         assert_eq!(hints.stale_while_revalidate, Some(Duration::from_secs(300)));
+
+        // Must never false-match cacheMaxAge mentioned inside nested episode/stream description strings.
+        let nested = br#"{"streams":[{"description":"mentions \"cacheMaxAge\": 99999 inside text"}]}"#;
+        assert_eq!(parse_stremio_cache_hints(nested), CacheDirectives::default());
+
+        // Large payload (> 4 KB) finds trailing and leading top-level hints without false positives.
+        let filler = "x".repeat(5000);
+        let large_tail = format!(r#"{{"meta":{{"overview":"{filler}"}},"cacheMaxAge":180,"staleRevalidate":600}}"#);
+        let tail_hints = parse_stremio_cache_hints(large_tail.as_bytes());
+        assert_eq!(tail_hints.max_age, Some(Duration::from_secs(180)));
+        assert_eq!(tail_hints.stale_while_revalidate, Some(Duration::from_secs(600)));
+
+        let large_head = format!(r#"{{"cacheMaxAge":240,"meta":{{"overview":"{filler}"}}}}"#);
+        assert_eq!(parse_stremio_cache_hints(large_head.as_bytes()).max_age, Some(Duration::from_secs(240)));
+    }
+
+    #[test]
+    fn expired_huge_entries_are_dropped_instead_of_pinning_ram() {
+        let cache = ResponseCache::new(4 << 20, 16);
+        let k = CacheKey::for_url("https://addon.example.invalid/huge");
+        cache.put(k, Arc::from(vec![b'a'; 300 << 10]), Some("\"v1\"".into()), Duration::ZERO, Duration::ZERO);
+        assert!(matches!(cache.lookup(k), CacheLookup::Miss));
+        assert_eq!(cache.len(), 0);
     }
 
     #[test]

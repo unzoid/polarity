@@ -9,7 +9,7 @@ use std::hash::{BuildHasherDefault, Hash, Hasher};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, RwLock as StdRwLock};
-use std::time::{Duration, SystemTime};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use serde::de::{self, Deserializer, IgnoredAny, SeqAccess, Visitor};
 use serde::{Deserialize, Serialize};
@@ -163,8 +163,8 @@ impl EntryType {
     }
 
     #[inline]
-    fn is_tv(&self) -> bool {
-        matches!(self, Self::Tv)
+    fn is_series(&self) -> bool {
+        matches!(self, Self::Tv | Self::Ona)
     }
 
     #[inline]
@@ -1074,8 +1074,67 @@ impl Index {
         let chosen = idxs
             .iter()
             .filter_map(|&i| self.get_entry(i))
-            .find(|e| e.season.and_then(|s| s.tmdb.or(s.tvdb)) == Some(season))
-            .or_else(|| idxs.first().and_then(|&i| self.get_entry(i)))?;
+            .find(|e| e.season.and_then(|s| s.tvdb) == Some(season))
+            .or_else(|| {
+                idxs.iter()
+                    .filter_map(|&i| self.get_entry(i))
+                    .find(|e| e.season.and_then(|s| s.tmdb) == Some(season))
+            })
+            .or_else(|| {
+                if season == 1 {
+                    idxs.iter()
+                        .filter_map(|&i| self.get_entry(i))
+                        .find(|e| e.season.is_none())
+                        .or_else(|| idxs.first().and_then(|&i| self.get_entry(i)))
+                } else {
+                    None
+                }
+            })?;
+        Some(chosen.to_mapping())
+    }
+
+    fn find_for_episode(&self, imdb_id: &str, season: u32, episode: u32) -> Option<AnimeMapping> {
+        let idxs = self.imdb_all.get(imdb_id)?.as_slice();
+        let tvdb_matches: Vec<&CompactEntry> = idxs
+            .iter()
+            .filter_map(|&i| self.get_entry(i))
+            .filter(|e| e.season.and_then(|s| s.tvdb) == Some(season))
+            .collect();
+        let (candidates, prefer_tvdb) = if !tvdb_matches.is_empty() {
+            (tvdb_matches, true)
+        } else {
+            let tmdb_matches: Vec<&CompactEntry> = idxs
+                .iter()
+                .filter_map(|&i| self.get_entry(i))
+                .filter(|e| e.season.and_then(|s| s.tmdb) == Some(season))
+                .collect();
+            if !tmdb_matches.is_empty() {
+                (tmdb_matches, false)
+            } else if season == 1 {
+                let fallback: Vec<&CompactEntry> = idxs
+                    .iter()
+                    .filter_map(|&i| self.get_entry(i))
+                    .filter(|e| e.season.is_none())
+                    .collect();
+                if !fallback.is_empty() {
+                    (fallback, true)
+                } else {
+                    return idxs.first().and_then(|&i| self.get_entry(i)).map(CompactEntry::to_mapping);
+                }
+            } else {
+                return None;
+            }
+        };
+        let offset_of = |e: &CompactEntry| -> u32 {
+            let Some(o) = e.episode_offset else { return 0 };
+            (if prefer_tvdb { o.tvdb.or(o.tmdb) } else { o.tmdb.or(o.tvdb) }).unwrap_or(0)
+        };
+        let chosen = candidates
+            .iter()
+            .copied()
+            .filter(|e| offset_of(e) < episode)
+            .max_by_key(|e| offset_of(e))
+            .or_else(|| candidates.iter().copied().min_by_key(|e| offset_of(e)))?;
         Some(chosen.to_mapping())
     }
 
@@ -1124,22 +1183,29 @@ impl<'a> AnimeIndexRef<'a> {
     pub fn is_anime_imdb(&self, imdb_id: &str) -> bool {
         self.0.is_anime_imdb(imdb_id)
     }
+
+    #[inline]
+    pub fn find_for_episode(&self, imdb_id: &str, season: u32, episode: u32) -> Option<AnimeMapping> {
+        self.0.find_for_episode(imdb_id, season, episode)
+    }
 }
 
-/// Which of the entries sharing an IMDb id stands for the show: TV before
-/// anything else, then the earliest TVDB season, then the oldest AniList id.
+/// Which of the entries sharing an IMDb id stands for the show: TV/ONA series before
+/// specials/movies, then the earliest TVDB season, then the oldest AniList id.
 #[inline]
 fn rank(m: &CompactEntry) -> (bool, u32, u32) {
     let season = m.season.and_then(|s| s.tvdb.or(s.tmdb)).unwrap_or(1);
-    (!m.ty.is_tv(), season, m.anilist_id.unwrap_or(u32::MAX))
+    (!m.ty.is_series(), season, m.anilist_id.unwrap_or(u32::MAX))
 }
 
-#[derive(Default, Serialize, Deserialize)]
+#[derive(Default, Clone, Serialize, Deserialize)]
 struct HttpMeta {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     etag: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     last_modified: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    fetched_epoch_secs: Option<u64>,
 }
 
 enum DownloadOutcome {
@@ -1263,9 +1329,15 @@ impl AnimeLists {
         self.with_lookup(|idx| idx.is_some_and(|i| i.is_anime_imdb(imdb_id))).await
     }
 
-    /// Best mapping for a specific TMDB/TVDB season of an IMDb show (for fillers, AniSkip, MAL/AniList sync).
+    /// Best mapping for a specific TVDB/TMDB season of an IMDb show (for fillers, AniSkip, MAL/AniList sync).
     pub async fn find_for_season(&self, imdb_id: &str, season: u32) -> Option<AnimeMapping> {
         self.with_lookup(|idx| idx?.0.find_for_season(imdb_id, season)).await
+    }
+
+    /// Best mapping for a specific `(season, episode)` of an IMDb show, respecting `episode_offset`
+    /// for split-cour seasons sharing one IMDb/TVDB season number.
+    pub async fn find_for_episode(&self, imdb_id: &str, season: u32, episode: u32) -> Option<AnimeMapping> {
+        self.with_lookup(|idx| idx?.0.find_for_episode(imdb_id, season, episode)).await
     }
 
     /// Deterministic lookup at `now` (awaits any due refresh, without holding `state.write()` across I/O).
@@ -1408,7 +1480,7 @@ impl Inner {
         let cond_etag = has_index.then_some(etag).flatten();
         let cond_lm = has_index.then_some(last_modified).flatten();
 
-        match self.download(cond_etag.as_deref(), cond_lm.as_deref()).await {
+        match self.download(cond_etag.as_deref(), cond_lm.as_deref(), now).await {
             DownloadOutcome::Updated { index, meta } => {
                 let mut state = self.state.write().unwrap_or_else(|e| e.into_inner());
                 state.index = Some(index);
@@ -1417,9 +1489,14 @@ impl Inner {
                 state.meta = meta;
             }
             DownloadOutcome::NotModified => {
-                let mut state = self.state.write().unwrap_or_else(|e| e.into_inner());
-                state.fetched = Some(now);
-                state.tried = Some(now);
+                let updated_meta = {
+                    let mut state = self.state.write().unwrap_or_else(|e| e.into_inner());
+                    state.fetched = Some(now);
+                    state.tried = Some(now);
+                    state.meta.fetched_epoch_secs = epoch_secs(now);
+                    state.meta.clone()
+                };
+                self.write_http_meta(&updated_meta).await;
             }
             DownloadOutcome::Failed => {}
         }
@@ -1442,15 +1519,31 @@ impl Inner {
                 .ok()
                 .and_then(|b| serde_json::from_slice::<HttpMeta>(&b).ok())
                 .unwrap_or_default();
-            Some((Arc::new(index), modified, http_meta))
+            let meta_fetched = http_meta.fetched_epoch_secs.map(|s| UNIX_EPOCH + Duration::from_secs(s));
+            let fetched = match (meta_fetched, modified) {
+                (Some(a), Some(b)) => Some(a.max(b)),
+                (a, b) => a.or(b),
+            };
+            Some((Arc::new(index), fetched, http_meta))
         })
         .await
         .ok()?
     }
 
+    async fn write_http_meta(&self, meta: &HttpMeta) {
+        if let Ok(meta_bytes) = serde_json::to_vec(meta) {
+            let seq = TMP_SEQ.fetch_add(1, Ordering::Relaxed);
+            let mpath = meta_path(&self.path);
+            let mtmp = mpath.with_extension(format!("meta.tmp.{}.{seq}", std::process::id()));
+            if tokio::fs::write(&mtmp, &meta_bytes).await.is_err() || tokio::fs::rename(&mtmp, &mpath).await.is_err() {
+                let _ = tokio::fs::remove_file(&mtmp).await;
+            }
+        }
+    }
+
     /// Downloads the list (sending `If-None-Match` / `If-Modified-Since` when cached) and, if it parses,
     /// atomically replaces the file without an extra 6 MB `.to_vec()` copy.
-    async fn download(&self, etag: Option<&str>, last_modified: Option<&str>) -> DownloadOutcome {
+    async fn download(&self, etag: Option<&str>, last_modified: Option<&str>, now: SystemTime) -> DownloadOutcome {
         let mut req = self.http.get(&self.url).timeout(DOWNLOAD_TIMEOUT);
         if let Some(tag) = etag {
             req = req.header("If-None-Match", tag);
@@ -1466,6 +1559,7 @@ impl Inner {
         let meta = HttpMeta {
             etag: res.headers().get("etag").and_then(|v| v.to_str().ok()).map(str::to_owned),
             last_modified: res.headers().get("last-modified").and_then(|v| v.to_str().ok()).map(str::to_owned),
+            fetched_epoch_secs: epoch_secs(now),
         };
         let Ok(bytes) = res.bytes().await else { return DownloadOutcome::Failed };
         let Some((index, bytes)) = parse_keep(bytes).await else { return DownloadOutcome::Failed };
@@ -1477,17 +1571,7 @@ impl Inner {
         if tokio::fs::write(&tmp, bytes.as_ref()).await.is_err() || tokio::fs::rename(&tmp, &self.path).await.is_err() {
             let _ = tokio::fs::remove_file(&tmp).await;
         }
-        if meta.etag.is_some() || meta.last_modified.is_some() {
-            if let Ok(meta_bytes) = serde_json::to_vec(&meta) {
-                let mpath = meta_path(&self.path);
-                let mtmp = mpath.with_extension(format!("meta.tmp.{}.{seq}", std::process::id()));
-                if tokio::fs::write(&mtmp, &meta_bytes).await.is_err()
-                    || tokio::fs::rename(&mtmp, &mpath).await.is_err()
-                {
-                    let _ = tokio::fs::remove_file(&mtmp).await;
-                }
-            }
-        }
+        self.write_http_meta(&meta).await;
         DownloadOutcome::Updated { index: Arc::new(index), meta }
     }
 }
@@ -1501,6 +1585,10 @@ impl Drop for ResetBool<'_> {
 
 fn meta_path(path: &std::path::Path) -> PathBuf {
     path.with_extension(META_EXT)
+}
+
+fn epoch_secs(t: SystemTime) -> Option<u64> {
+    t.duration_since(UNIX_EPOCH).ok().map(|d| d.as_secs())
 }
 
 fn age(now: SystemTime, then: SystemTime) -> Duration {
@@ -1558,7 +1646,31 @@ mod tests {
         assert_eq!(index.find_all_for_tmdb("series", 65844).len(), 2);
         assert_eq!(index.find_all_for_tmdb("movie", 9).len(), 1);
         assert_eq!(index.find_for_season("tt0000109", 2).unwrap().anilist_id, Some(21087));
-        assert_eq!(index.find_for_season("tt0000109", 99).unwrap().anilist_id, Some(20623));
+        assert_eq!(index.find_for_season("tt0000109", 99), None);
+    }
+
+    #[test]
+    fn c4_tvdb_season_preference_split_cour_episode_offset_and_ona_rank() {
+        let json = r#"[
+            {"type":"TV","anilist_id":1001,"mal_id":101,"imdb_id":["tt0000900"],"season":{"tvdb":1,"tmdb":1}},
+            {"type":"TV","anilist_id":1015,"mal_id":115,"imdb_id":["tt0000900"],"season":{"tvdb":15,"tmdb":1}},
+            {"type":"TV","anilist_id":2001,"mal_id":201,"imdb_id":["tt0000901"],"season":{"tvdb":3,"tmdb":3},"episode_offset":{"tvdb":0}},
+            {"type":"TV","anilist_id":2002,"mal_id":202,"imdb_id":["tt0000901"],"season":{"tvdb":3,"tmdb":3},"episode_offset":{"tvdb":12}},
+            {"type":"ONA","anilist_id":3001,"mal_id":301,"imdb_id":["tt0000902"],"season":{"tvdb":1,"tmdb":1}},
+            {"type":"OVA","anilist_id":3002,"mal_id":302,"imdb_id":["tt0000902"],"season":{"tvdb":1,"tmdb":1}}
+        ]"#;
+        let idx = Index::parse(json.as_bytes()).unwrap();
+        // TVDB season 15 matches even when TMDB season is 1.
+        assert_eq!(idx.find_for_season("tt0000900", 15).unwrap().anilist_id, Some(1015));
+        // Missing season > 1 returns None instead of silently returning Season 1.
+        assert_eq!(idx.find_for_season("tt0000900", 9), None);
+        // Split-cour disambiguation via episode_offset.
+        assert_eq!(idx.find_for_episode("tt0000901", 3, 5).unwrap().anilist_id, Some(2001));
+        assert_eq!(idx.find_for_episode("tt0000901", 3, 12).unwrap().anilist_id, Some(2001));
+        assert_eq!(idx.find_for_episode("tt0000901", 3, 13).unwrap().anilist_id, Some(2002));
+        assert_eq!(idx.find_for_episode("tt0000901", 3, 17).unwrap().anilist_id, Some(2002));
+        // ONA main series is not demoted behind OVA.
+        assert_eq!(idx.find(&AnimeKey::Imdb("tt0000902".into())).unwrap().anilist_id, Some(3001));
     }
 
     const LIVE: &str = r#"[
@@ -1677,6 +1789,13 @@ mod tests {
         tokio::time::sleep(Duration::from_millis(350)).await;
         assert_eq!(hits.load(Ordering::SeqCst), 2);
         assert_eq!(got_if_none_match.load(Ordering::SeqCst), 1);
+
+        // Fresh AnimeLists instance after a 304 restart must NOT re-hit the network because
+        // fetched_epoch_secs was persisted to the sidecar meta file on 304.
+        let restarted = AnimeLists::with_url(d.clone(), &url);
+        let t_after = t0 + TTL + Duration::from_secs(120);
+        assert!(restarted.find_at(&AnimeKey::Anilist(21), t_after).await.is_some());
+        assert_eq!(hits.load(Ordering::SeqCst), 2, "304 timestamp must persist across restarts");
         let _ = std::fs::remove_dir_all(d);
     }
 

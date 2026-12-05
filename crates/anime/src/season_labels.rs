@@ -160,7 +160,12 @@ pub fn distinct_labels(titles: &[Vec<Option<String>>], fallbacks: &[String]) -> 
             let start = 1.min(i);
             let arc = (start..i)
                 .filter(|&j| {
-                    !is_generic[j] && label.strip_prefix(initial[j].as_str()).is_some_and(|rest| rest.starts_with(' '))
+                    !is_generic[j]
+                        && label.strip_prefix(initial[j].as_str()).is_some_and(|rest| {
+                            rest.starts_with(|c: char| {
+                                c.is_whitespace() || matches!(c, ':' | '-' | '–' | '—' | '~' | '|' | ',' | '.')
+                            })
+                        })
                 })
                 .map(|j| initial[j].as_str())
                 .max_by_key(|p| p.len());
@@ -171,12 +176,39 @@ pub fn distinct_labels(titles: &[Vec<Option<String>>], fallbacks: &[String]) -> 
         .collect()
 }
 
+fn fold_latin_char(ch: char) -> Option<char> {
+    Some(match ch {
+        'à' | 'á' | 'â' | 'ã' | 'ä' | 'å' | 'ā' | 'ă' | 'ą' | 'À' | 'Á' | 'Â' | 'Ã' | 'Ä' | 'Å' | 'Ā' | 'Ă' | 'Ą' => {
+            'a'
+        }
+        'ç' | 'ć' | 'č' | 'Ç' | 'Ć' | 'Č' => 'c',
+        'è' | 'é' | 'ê' | 'ë' | 'ē' | 'ĕ' | 'ė' | 'ę' | 'ě' | 'È' | 'É' | 'Ê' | 'Ë' | 'Ē' | 'Ĕ' | 'Ė' | 'Ę' | 'Ě' => {
+            'e'
+        }
+        'ì' | 'í' | 'î' | 'ï' | 'ĩ' | 'ī' | 'ĭ' | 'Ì' | 'Í' | 'Î' | 'Ï' | 'Ĩ' | 'Ī' | 'Ĭ' => 'i',
+        'ñ' | 'ń' | 'ň' | 'Ñ' | 'Ń' | 'Ň' => 'n',
+        'ò' | 'ó' | 'ô' | 'õ' | 'ö' | 'ø' | 'ō' | 'ŏ' | 'ő' | 'Ò' | 'Ó' | 'Ô' | 'Õ' | 'Ö' | 'Ø' | 'Ō' | 'Ŏ' | 'Ő' => {
+            'o'
+        }
+        'ù' | 'ú' | 'û' | 'ü' | 'ũ' | 'ū' | 'ŭ' | 'ů' | 'ű' | 'Ù' | 'Ú' | 'Û' | 'Ü' | 'Ũ' | 'Ū' | 'Ŭ' | 'Ů' | 'Ű' => {
+            'u'
+        }
+        'ý' | 'ÿ' | 'Ý' | 'Ÿ' => 'y',
+        'š' | 'ś' | 'Š' | 'Ś' => 's',
+        'ž' | 'ź' | 'ż' | 'Ž' | 'Ź' | 'Ż' => 'z',
+        _ => return None,
+    })
+}
+
 /// Converts a show title into an `animefillerlist.com` slug (`"Kazeori: Arashi-hen"` → `"kazeori-arashi-hen"`).
 pub fn filler_slug(title: &str) -> String {
     let (mut out, mut prev_dash) = (String::with_capacity(title.len()), true);
     for ch in title.chars() {
         if ch.is_ascii_alphanumeric() {
             out.push(ch.to_ascii_lowercase());
+            prev_dash = false;
+        } else if let Some(folded) = fold_latin_char(ch) {
+            out.push(folded);
             prev_dash = false;
         } else if !prev_dash && !('\u{0300}'..='\u{036f}').contains(&ch) {
             out.push('-');
@@ -238,5 +270,21 @@ mod tests {
         assert_eq!(filler_slug("Kazeori: Arashi-hen"), "kazeori-arashi-hen");
         assert_eq!(filler_slug("  Show!! 2026  "), "show-2026");
         assert_eq!(filler_slug("   ---   "), "");
+        assert_eq!(filler_slug("Café Shōnen"), "cafe-shonen");
+        assert_eq!(filler_slug("Kūgō: Duel"), "kugo-duel");
+    }
+
+    #[test]
+    fn distinct_labels_strips_arc_prefix_followed_by_colon_separator() {
+        let titles: Vec<_> = [
+            "Tower of Glass",
+            "Tower of Glass: Endless Keep",
+            "Tower of Glass: Endless Keep: Parting",
+        ]
+        .into_iter()
+        .map(|s| vec![Some(s.into())])
+        .collect();
+        let fallbacks: Vec<String> = (1..=3).map(|i| format!("Season {i}")).collect();
+        assert_eq!(distinct_labels(&titles, &fallbacks), vec!["Season 1", "Endless Keep", "Parting"]);
     }
 }

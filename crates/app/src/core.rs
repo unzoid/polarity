@@ -9,8 +9,8 @@ use futures::stream::{FuturesUnordered, StreamExt};
 use polar_addon::offered::Offered;
 use polar_addon::probe::{self, Readiness};
 use polar_addon::{
-    prepare_asked, rank_prepared, AddonClient, Asked, Manifest, Meta, MetaPreview, RankedStream, StreamFilter,
-    Subtitle, VideoFile, WantedEpisode,
+    rank_prepared, AddonClient, Asked, Manifest, Meta, MetaPreview, RankedStream, StreamAccumulator, StreamFilter,
+    Subtitle, Video, VideoFile, WantedEpisode,
 };
 use polar_anime::{AniSkip, AnimeCatalog, AnimeLists, Fillers};
 use polar_index::{IndexError, Indexer, PersonHit, SmartSearch};
@@ -251,6 +251,58 @@ pub fn summarize_streams(
     StreamsResult { streams, failed, hidden: hidden as u32, asked, ids: ids.to_vec(), waiting }
 }
 
+const STREAM_FANOUT_CONCURRENCY: usize = 12;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum SlotState {
+    Pending,
+    Answered,
+    Failed,
+}
+
+fn slot_addon_lists(jobs: &[(InstalledAddon, String)], states: &[SlotState]) -> (Vec<String>, Vec<String>, Vec<String>) {
+    let mut answered = HashSet::new();
+    let mut pending = HashSet::new();
+    for ((a, _), st) in jobs.iter().zip(states) {
+        match st {
+            SlotState::Answered => {
+                answered.insert(&a.manifest_url);
+            }
+            SlotState::Pending => {
+                pending.insert(&a.manifest_url);
+            }
+            SlotState::Failed => {}
+        }
+    }
+    let collect_names = |keep: &dyn Fn(&String, SlotState) -> bool| {
+        let mut seen = HashSet::new();
+        jobs.iter()
+            .zip(states)
+            .filter(|((a, _), &st)| keep(&a.manifest_url, st) && seen.insert(&a.manifest_url))
+            .map(|((a, _), _)| a.manifest.name.clone())
+            .collect::<Vec<_>>()
+    };
+    let failed = collect_names(&|url, st| st == SlotState::Failed && !answered.contains(url) && !pending.contains(url));
+    let waiting = collect_names(&|url, st| st == SlotState::Pending && !answered.contains(url));
+    let asked = collect_names(&|_, _| true);
+    (failed, waiting, asked)
+}
+
+/// Computes the fallback 1-based absolute episode number of `video_id` from cumulative regular
+/// episodes (`season > 0`) in `videos`, when AniZip hasn't populated an explicit absolute mapping.
+pub fn fallback_absolute_episode(videos: &[Video], video_id: &str) -> Vec<u32> {
+    let mut regular: Vec<&Video> = videos.iter().filter(|v| v.season > 0).collect();
+    if regular.is_empty() {
+        return Vec::new();
+    }
+    regular.sort_by_key(|v| (v.season, v.episode));
+    regular.dedup_by_key(|v| (v.season, v.episode));
+    if regular.first().is_none_or(|v| v.season != 1) {
+        return Vec::new();
+    }
+    regular.iter().position(|v| v.id == video_id).map(|idx| vec![(idx + 1) as u32]).unwrap_or_default()
+}
+
 pub async fn collect_streams(
     client: &AddonClient,
     active: &[InstalledAddon],
@@ -269,15 +321,25 @@ pub async fn collect_streams(
                 .collect::<Vec<_>>()
         })
         .collect();
+    if jobs.is_empty() {
+        return StreamsResult { ids: ids.to_vec(), ..StreamsResult::default() };
+    }
+    let sem = Arc::new(tokio::sync::Semaphore::new(STREAM_FANOUT_CONCURRENCY));
     let mut pending: FuturesUnordered<_> = jobs
         .iter()
         .enumerate()
-        .map(|(at, (a, id))| async move {
-            let fetch = client.streams(&a.manifest_url, ty, id);
-            (at, tokio::time::timeout(ADDON_TIMEOUT, fetch).await.ok().and_then(|r| r.ok()))
+        .map(|(at, (a, id))| {
+            let sem = Arc::clone(&sem);
+            async move {
+                let _permit = sem.acquire_owned().await.ok();
+                // Pass ADDON_TIMEOUT directly into AddonClient so timeouts record failures in AddonHealth.
+                let res = client.streams_with_budget(&a.manifest_url, ty, id, ADDON_TIMEOUT).await.ok();
+                (at, res)
+            }
         })
         .collect();
-    let mut slots: Vec<Option<PreparedAnswer>> = vec![None; jobs.len()];
+    let mut acc = StreamAccumulator::new(jobs.len(), filter.clone(), wanted.cloned());
+    let mut states = vec![SlotState::Pending; jobs.len()];
     let mut tail_deadline: Option<tokio::time::Instant> = None;
     loop {
         let next = match tail_deadline {
@@ -290,30 +352,40 @@ pub async fn collect_streams(
         let Some((at, answer)) = next else { break };
         let (addon, req_id) = &jobs[at];
         let had_streams = answer.as_ref().is_some_and(|s| !s.is_empty());
-        slots[at] = Some(answer.map(|streams| {
-            prepare_asked(
-                streams.into_iter().map(|stream| Asked {
-                    addon: addon.manifest.name.clone(),
-                    request: Some(req_id.clone()),
-                    stream,
-                }),
-                wanted,
-            )
-        }));
+        match answer {
+            Some(streams) => {
+                states[at] = SlotState::Answered;
+                acc.set_slot_asked(
+                    at,
+                    streams.into_iter().map(|stream| Asked {
+                        addon: addon.manifest.name.clone(),
+                        request: Some(req_id.clone()),
+                        stream,
+                    }),
+                );
+            }
+            None => {
+                states[at] = SlotState::Failed;
+            }
+        }
         if had_streams && tail_deadline.is_none() {
             tail_deadline = Some(tokio::time::Instant::now() + STREAM_TAIL_CAP);
         }
         if !pending.is_empty() {
-            on_partial(summarize_streams(&jobs, &slots, filter, ids));
+            let (streams, hidden) = acc.snapshot();
+            let (failed, waiting, asked) = slot_addon_lists(&jobs, &states);
+            on_partial(StreamsResult { streams, failed, hidden: hidden as u32, asked, ids: ids.to_vec(), waiting });
         }
     }
     // Mark any unfinished tail jobs as timed-out so callers never see stale `waiting` entries.
-    for slot in &mut slots {
-        if slot.is_none() {
-            *slot = Some(None);
+    for st in &mut states {
+        if *st == SlotState::Pending {
+            *st = SlotState::Failed;
         }
     }
-    summarize_streams(&jobs, &slots, filter, ids)
+    let (streams, hidden) = acc.finish();
+    let (failed, waiting, asked) = slot_addon_lists(&jobs, &states);
+    StreamsResult { streams, failed, hidden: hidden as u32, asked, ids: ids.to_vec(), waiting }
 }
 
 pub async fn fetch_subtitles(
@@ -326,11 +398,16 @@ pub async fn fetch_subtitles(
     web_urls_only: bool,
 ) -> Vec<SubtitleOption> {
     let addons: Vec<&InstalledAddon> = active.iter().filter(|a| a.manifest.serves("subtitles", ty, video_id)).collect();
+    let sem = Arc::new(tokio::sync::Semaphore::new(STREAM_FANOUT_CONCURRENCY));
     let mut pending: FuturesUnordered<_> = addons
         .iter()
-        .map(|a| async move {
-            let res = tokio::time::timeout(ADDON_TIMEOUT, client.subtitles(&a.manifest_url, ty, video_id, file)).await;
-            (a.manifest.name.clone(), res)
+        .map(|a| {
+            let sem = Arc::clone(&sem);
+            async move {
+                let _permit = sem.acquire_owned().await.ok();
+                let res = client.subtitles_with_budget(&a.manifest_url, ty, video_id, file, ADDON_TIMEOUT).await;
+                (a.manifest.name.clone(), res)
+            }
         })
         .collect();
     let mut options: Vec<SubtitleOption> = Vec::new();
@@ -344,7 +421,7 @@ pub async fn fetch_subtitles(
             None => pending.next().await,
         };
         let Some((addon, res)) = next else { break };
-        if let Ok(Ok(subs)) = res {
+        if let Ok(subs) = res {
             let before = options.len();
             options.extend(
                 subs.into_iter()
@@ -686,7 +763,15 @@ impl AppCore {
         let filter = self.store.locked().data.settings.stream_filter(kind);
         let active = self.enabled_addons();
         let ids = [video_id.to_owned()];
-        let wanted = WantedEpisode::from_ids([video_id], &[]);
+        let mut absolute = Vec::new();
+        if kind == "series" {
+            if let Some(imdb_id) = video_id.split(':').next().filter(|s| s.starts_with("tt")) {
+                if let Some(meta) = self.indexer().cached_meta("series", imdb_id) {
+                    absolute = fallback_absolute_episode(&meta.videos, video_id);
+                }
+            }
+        }
+        let wanted = WantedEpisode::from_ids([video_id], &absolute);
         collect_streams(&self.addons, &active, kind, &ids, wanted.as_ref(), &filter, |_| {}).await
     }
 
@@ -1397,5 +1482,77 @@ pub(crate) mod tests {
             .unwrap());
         core.flush().unwrap();
         assert_eq!(core.settings().language, "fr-FR");
+    }
+
+    #[test]
+    fn fallback_absolute_episode_counts_regular_episodes_and_skips_specials() {
+        let ep = |season: u32, episode: u32| Video {
+            id: format!("tt0000100:{season}:{episode}"),
+            title: format!("Ep {episode}"),
+            season,
+            episode,
+            ..Default::default()
+        };
+        let videos = vec![ep(0, 1), ep(1, 1), ep(1, 2), ep(1, 3), ep(2, 1), ep(2, 2)];
+        assert_eq!(fallback_absolute_episode(&videos, "tt0000100:1:2"), vec![2]);
+        assert_eq!(fallback_absolute_episode(&videos, "tt0000100:2:1"), vec![4]);
+        assert_eq!(fallback_absolute_episode(&videos, "tt0000100:2:2"), vec![5]);
+        assert!(fallback_absolute_episode(&videos, "tt0000100:0:1").is_empty());
+        // Missing Season 1 refuses to fabricate an absolute number.
+        let no_s1 = vec![ep(2, 1), ep(2, 2)];
+        assert!(fallback_absolute_episode(&no_s1, "tt0000100:2:1").is_empty());
+    }
+
+    #[tokio::test]
+    async fn collect_streams_records_timeouts_into_circuit_breaker() {
+        use polar_addon::{CircuitStateKind, HealthConfig, ManifestResource};
+        use tokio::net::TcpListener;
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let hang_base = format!("http://{}", listener.local_addr().unwrap());
+        tokio::spawn(async move {
+            let mut held = Vec::new();
+            loop {
+                let Ok((sock, _)) = listener.accept().await else { return };
+                held.push(sock);
+            }
+        });
+
+        let client = AddonClient::with_health_config(
+            polar_addon::shared_http_client(),
+            HealthConfig {
+                failure_threshold: 2,
+                default_timeout: Duration::from_millis(80),
+                base_cooldown: Duration::from_secs(30),
+                ..HealthConfig::default()
+            },
+        );
+        let addon = InstalledAddon {
+            manifest_url: format!("{hang_base}/manifest.json"),
+            manifest: Manifest {
+                id: "org.example.hanging".into(),
+                version: "1.0.0".into(),
+                name: "Hanging".into(),
+                description: None,
+                logo: None,
+                resources: vec![ManifestResource::Name("stream".into())],
+                types: vec!["movie".into()],
+                catalogs: Vec::new(),
+                id_prefixes: Some(vec!["tt".into()]),
+                behavior_hints: None,
+            },
+            disabled: false,
+        };
+        let ids = vec!["tt0000001".to_owned()];
+        let filter = StreamFilter::default();
+
+        let _ = collect_streams(&client, &[addon.clone()], "movie", &ids, None, &filter, |_| {}).await;
+        let _ = collect_streams(&client, &[addon.clone()], "movie", &ids, None, &filter, |_| {}).await;
+        assert_eq!(client.health().circuit_state(&hang_base), CircuitStateKind::Open);
+
+        let t0 = std::time::Instant::now();
+        let res = collect_streams(&client, &[addon], "movie", &ids, None, &filter, |_| {}).await;
+        assert_eq!(res.failed, vec!["Hanging".to_string()]);
+        assert!(t0.elapsed() < Duration::from_millis(40), "open circuit should fail fast, took {:?}", t0.elapsed());
     }
 }

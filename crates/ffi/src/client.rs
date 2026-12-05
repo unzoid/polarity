@@ -1110,13 +1110,33 @@ impl PolarClient {
         connection_mbps: Option<f64>,
         is_anime: bool,
     ) -> ScoredSourcesResponse {
+        self.sources_for_options(kind, video_id, device, runtime_sec, connection_mbps, is_anime, is_anime).await
+    }
+
+    pub async fn sources_for_options(
+        &self,
+        kind: String,
+        video_id: String,
+        device: DeviceCapabilities,
+        runtime_sec: Option<f64>,
+        connection_mbps: Option<f64>,
+        is_anime: bool,
+        anime_no_4k: bool,
+    ) -> ScoredSourcesResponse {
         let settings = self.core.settings();
-        let effective_audio =
-            if is_anime && !settings.anime_audio_language.is_empty() && settings.anime_audio_language != "same" {
-                settings.anime_audio_language.clone()
-            } else {
-                settings.audio_language.clone()
-            };
+        let title_id = video_id.split(':').next().unwrap_or(video_id.as_str());
+        let original_language = if title_id.starts_with("tt") {
+            self.core.indexer().cached_meta(&kind, title_id).and_then(|m| m.details.original_language.clone())
+        } else {
+            None
+        };
+        let effective_audio = resolve_audio_language(
+            &settings.audio_language,
+            &settings.anime_audio_language,
+            is_anime,
+            original_language.as_deref(),
+        );
+        let own_language = original_language.or_else(|| is_anime.then(|| "ja".to_owned()));
         let ctx = MatchContext {
             device: DeviceProfile {
                 screen: device.screen,
@@ -1132,11 +1152,17 @@ impl PolarClient {
             connection_mbps,
             runtime_sec,
             audio_language: effective_audio,
+            own_language,
             preferred_tags: settings.source_auto_tags,
             now_ms: polar_app::store::now(),
             ..MatchContext::default()
         };
-        let (scored, meta) = self.core.scored_sources(&kind, &video_id, &ctx).await;
+        let mut meta = self.core.streams(&kind, &video_id).await;
+        let mut streams = std::mem::take(&mut meta.streams);
+        if is_anime {
+            meta.hidden = meta.hidden.saturating_add(apply_anime_stream_rules(&mut streams, anime_no_4k));
+        }
+        let scored = playback::score_sources(streams, &ctx);
         let sources = scored
             .into_iter()
             .filter_map(|item| {
@@ -2139,4 +2165,90 @@ fn map_addon(a: polar_app::store::InstalledAddon) -> InstalledAddonInfo {
         manifest_url: a.manifest_url, disabled: a.disabled,
         serves_streams: serves_streams, serves_subtitles: serves_subtitles, catalog_count: catalog_count,
     })
+}
+
+/// Resolves `"original"` and `"same"` audio language settings to a concrete ISO code (or empty)
+/// matching Desktop's `titleLanguages` (`src/lib/playback/titleLanguages.ts`).
+fn resolve_audio_language(
+    audio_language: &str,
+    anime_audio_language: &str,
+    is_anime: bool,
+    original_language: Option<&str>,
+) -> String {
+    let orig = original_language.map(str::trim).filter(|s| !s.is_empty());
+    if is_anime {
+        let raw = if !anime_audio_language.is_empty() && anime_audio_language != "same" {
+            anime_audio_language
+        } else {
+            audio_language
+        };
+        if raw.eq_ignore_ascii_case("original") {
+            orig.unwrap_or("ja").to_owned()
+        } else {
+            raw.to_owned()
+        }
+    } else if audio_language.eq_ignore_ascii_case("original") {
+        orig.unwrap_or("").to_owned()
+    } else {
+        audio_language.to_owned()
+    }
+}
+
+/// Applies Desktop anime stream rules (`src/lib/net/queries.ts`): optionally filters 4K (`>= 2160p`)
+/// streams and defaults unlabeled anime streams' audio language to `"ja"`.
+fn apply_anime_stream_rules(streams: &mut Vec<polar_addon::RankedStream>, anime_no_4k: bool) -> u32 {
+    let before = streams.len();
+    if anime_no_4k {
+        streams.retain(|r| r.quality.resolution.unwrap_or(0) < 2160);
+    }
+    let extra_hidden = (before - streams.len()) as u32;
+    for r in streams.iter_mut() {
+        if r.quality.languages.is_empty() {
+            r.quality.languages.push("ja");
+        }
+    }
+    extra_hidden
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use polar_addon::{RankedStream, Stream, StreamQuality};
+
+    #[test]
+    fn resolves_original_audio_language_for_anime_and_non_anime() {
+        assert_eq!(resolve_audio_language("original", "same", true, Some("ja")), "ja");
+        assert_eq!(resolve_audio_language("original", "same", true, None), "ja");
+        assert_eq!(resolve_audio_language("en", "original", true, Some("zh")), "zh");
+        assert_eq!(resolve_audio_language("en", "original", true, None), "ja");
+        assert_eq!(resolve_audio_language("en", "same", true, Some("ja")), "en");
+        assert_eq!(resolve_audio_language("original", "same", false, Some("fr")), "fr");
+        assert_eq!(resolve_audio_language("original", "same", false, None), "");
+        assert_eq!(resolve_audio_language("en", "ja", false, Some("fr")), "en");
+    }
+
+    #[test]
+    fn anime_stream_rules_filter_4k_and_default_unlabeled_to_ja() {
+        let mk = |res: Option<u16>, langs: Vec<&'static str>| RankedStream {
+            stream: Stream { url: Some("https://media.example.invalid/ep.mkv".into()), ..Default::default() },
+            addon: "Addon".into(),
+            quality: StreamQuality { resolution: res, languages: langs, direct: true, ..Default::default() },
+            label: String::new(),
+            request_id: None,
+            file_episode: None,
+            other_episode: false,
+        };
+        let mut streams = vec![mk(Some(2160), vec![]), mk(Some(1080), vec![]), mk(Some(1080), vec!["en"])];
+        let hidden = apply_anime_stream_rules(&mut streams, true);
+        assert_eq!(hidden, 1);
+        assert_eq!(streams.len(), 2);
+        assert_eq!(streams[0].quality.languages, vec!["ja"]);
+        assert_eq!(streams[1].quality.languages, vec!["en"]);
+
+        let mut streams_keep_4k = vec![mk(Some(2160), vec![]), mk(Some(1080), vec![])];
+        let hidden2 = apply_anime_stream_rules(&mut streams_keep_4k, false);
+        assert_eq!(hidden2, 0);
+        assert_eq!(streams_keep_4k.len(), 2);
+        assert_eq!(streams_keep_4k[0].quality.languages, vec!["ja"]);
+    }
 }

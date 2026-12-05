@@ -53,7 +53,7 @@ pub(crate) fn shared_client(connect_timeout: Duration) -> Option<reqwest::Client
 
 /// How long a successful probe/readiness resolution is memoized so pressing Play right after
 /// `readiness()` skips repeating the full redirect + range chain (0 extra RTTs).
-pub const PROBE_CACHE_TTL: Duration = Duration::from_secs(45);
+pub const PROBE_CACHE_TTL: Duration = Duration::from_secs(180);
 const PROBE_CACHE_MAX: usize = 64;
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
@@ -189,8 +189,8 @@ pub struct Probe {
 impl Default for Probe {
     fn default() -> Self {
         Self {
-            // About 5 s in all.
-            retry_after: [600, 1500, 3000].map(Duration::from_millis).to_vec(),
+            // About 2.6 s in all for faster failover while still tolerating CDN warm-up.
+            retry_after: [300, 800, 1500].map(Duration::from_millis).to_vec(),
             connect_timeout: Duration::from_secs(8),
             timeout: Duration::from_secs(20),
             deadline: Duration::from_secs(25),
@@ -305,8 +305,8 @@ fn is_page(content_type: &str) -> bool {
 /// What [`ProbeEvent::Unreachable`] says when the check's deadline passed before an answer.
 const LATE: &str = "no answer in time";
 
-/// Smaller than any real episode; the addons' status clips are ~100 KB.
-const PLACEHOLDER_MAX_BYTES: u64 = 10 * 1024 * 1024;
+/// Smaller than real shorts/episodes (status clips are ~100 KB; 3–5 min shorts are 4–9 MB).
+const PLACEHOLDER_MAX_BYTES: u64 = 2 * 1024 * 1024;
 const MAX_REDIRECTS: usize = 10;
 
 /// The URL the player should open, or why this source won't play (in plain words).
@@ -377,6 +377,7 @@ impl Probe {
             let mut url = start.clone();
             on(ProbeEvent::Request { host: host_label(&url), attempt: attempt as u32 + 1 });
             let mut hops = 0;
+            let mut send_range = true;
             let (res, took) = loop {
                 let sent = Instant::now();
                 let Some(left) = until.checked_duration_since(sent).filter(|d| !d.is_zero()) else {
@@ -384,8 +385,15 @@ impl Probe {
                 };
                 // Enforce the tighter of remaining deadline and per-request timeout.
                 let req_timeout = left.min(self.timeout);
-                let mut req = http.get(url.clone()).header(header::RANGE, "bytes=0-1023").timeout(req_timeout);
+                let mut req = http.get(url.clone()).timeout(req_timeout);
+                if send_range {
+                    req = req.header(header::RANGE, "bytes=0-1023");
+                }
+                let cross_origin = !same_origin(&start, &url);
                 for (k, v) in &self.headers {
+                    if cross_origin && is_sensitive_auth_header(k) {
+                        continue;
+                    }
                     req = req.header(k.as_str(), v.as_str());
                 }
                 let mut res = match req.send().await {
@@ -397,6 +405,11 @@ impl Probe {
                     }
                 };
                 let status = res.status();
+                if status == StatusCode::RANGE_NOT_SATISFIABLE && send_range {
+                    // Server rejected byte-range on a dynamic stream: retry once without Range.
+                    send_range = false;
+                    continue;
+                }
                 let next = status
                     .is_redirection()
                     .then(|| res.headers().get(header::LOCATION)?.to_str().ok().and_then(|l| url.join(l).ok()))
@@ -504,6 +517,18 @@ impl Probe {
 
 fn ms(since: Instant) -> u64 {
     since.elapsed().as_millis() as u64
+}
+
+fn same_origin(a: &Url, b: &Url) -> bool {
+    a.scheme() == b.scheme()
+        && a.host_str() == b.host_str()
+        && a.port_or_known_default() == b.port_or_known_default()
+}
+
+fn is_sensitive_auth_header(name: &str) -> bool {
+    name.eq_ignore_ascii_case("authorization")
+        || name.eq_ignore_ascii_case("cookie")
+        || name.eq_ignore_ascii_case("proxy-authorization")
 }
 
 fn is_this_machine(url: &Url) -> bool {
@@ -672,7 +697,7 @@ pub fn sniff_container(bytes: &[u8]) -> Option<SniffedContainer> {
     if bytes.starts_with(b"OggS") {
         return Some(SniffedContainer::Ogg);
     }
-    if (bytes[0] == 0x47 && (bytes.len() < 189 || bytes[188] == 0x47))
+    if (bytes.len() >= 189 && bytes[0] == 0x47 && bytes[188] == 0x47)
         || (bytes.len() >= 197 && bytes[4] == 0x47 && bytes[196] == 0x47)
     {
         return Some(SniffedContainer::MpegTs);
@@ -1200,5 +1225,68 @@ mod tests {
             let key = probe_cache_key(&url, &probe.headers, probe.placeholders);
             assert!(cache_get(key).is_none());
         })
+    }
+
+    #[test]
+    fn c5_sniffing_416_retry_cross_origin_auth_strip_and_short_video_threshold() {
+        // Short text starting with 'G' (0x47) must NOT sniff as MPEG-TS.
+        assert_eq!(sniff_container(b"Gateway Timeout"), None);
+        assert_eq!(sniff_container(b"Gone"), None);
+        let mut bdav = vec![0u8; 200];
+        (bdav[4], bdav[196]) = (0x47, 0x47);
+        assert_eq!(sniff_container(&bdav), Some(SniffedContainer::MpegTs));
+
+        block(async {
+            // 5 MB anime short passes PLACEHOLDER_MAX_BYTES (2 MB), while 500 KB clip still fails.
+            let sizes = serve(|path, _| match path {
+                "/short.mp4" => video_206("video/mp4", "5242880"),
+                "/tiny.mp4" => video_206("video/mp4", "500000"),
+                _ => answer("404 Not Found", &[]),
+            })
+            .await;
+            let short_url = format!("{sizes}/short.mp4");
+            assert_eq!(run(&short_url).await.0.unwrap(), short_url);
+            assert!(run(&format!("{sizes}/tiny.mp4")).await.0.unwrap_err().contains("placeholder"));
+
+            // HTTP 416 retries once without Range header and succeeds.
+            let no_range = serve_raw(|_, head, _| {
+                let reply = if head.contains("\r\nrange:") {
+                    answer("416 Range Not Satisfiable", &[])
+                } else {
+                    answer("200 OK", &[("Content-Type", "video/mp4"), ("Content-Length", "5242880")])
+                };
+                (Duration::ZERO, reply.into_bytes())
+            })
+            .await;
+            let nr_url = format!("{no_range}/dynamic.mp4");
+            assert_eq!(no_retry().check(Url::parse(&nr_url).unwrap(), &mut |_| {}).await.unwrap(), nr_url);
+
+            // Cross-origin redirect strips Authorization / Cookie / Proxy-Authorization headers.
+            let target = serve_raw(|_, head, _| {
+                let leaked = head.contains("\r\nauthorization:")
+                    || head.contains("\r\ncookie:")
+                    || head.contains("\r\nproxy-authorization:");
+                let reply = if leaked {
+                    answer("400 Bad Request", &[])
+                } else {
+                    video_206("video/x-matroska", "4000000000")
+                };
+                (Duration::ZERO, reply.into_bytes())
+            })
+            .await;
+            let target_file = format!("{target}/signed.mkv");
+            let origin = serve(move |_, _| answer("302 Found", &[("Location", target_file.as_str())])).await;
+            let p = Probe {
+                headers: vec![
+                    ("Authorization".into(), "Bearer secret".into()),
+                    ("Cookie".into(), "sid=abc".into()),
+                    ("Proxy-Authorization".into(), "Basic xyz".into()),
+                    ("Referer".into(), "https://site.example/".into()),
+                ],
+                ..no_retry()
+            };
+            let resolved = p.check(Url::parse(&format!("{origin}/go")).unwrap(), &mut |_| {}).await.unwrap();
+            assert_eq!(resolved, format!("{target}/signed.mkv"));
+        });
     }
 }

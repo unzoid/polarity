@@ -11,7 +11,7 @@ use std::sync::Arc;
 
 use serde::Serialize;
 
-use crate::episode::{file_episode_for, WantedEpisode};
+use crate::episode::{file_episode_for, wrong_season_pack, WantedEpisode};
 use crate::types::Stream;
 
 #[derive(Debug, Clone, Default, Serialize, PartialEq)]
@@ -164,7 +164,7 @@ fn contains_ci(haystack: &[u8], needle_lower: &[u8]) -> bool {
         && haystack.windows(needle_lower.len()).any(|w| w.eq_ignore_ascii_case(needle_lower))
 }
 
-/// Fast zero-allocation scanner for `(?i)(\d+(?:[.,]\d+)?)\s?(TB|GB|MB)\b`.
+/// Fast zero-allocation scanner for `(?i)(\d+(?:[.,]\d+)?)\s?(TiB|GiB|MiB|TB|GB|MB)\b`.
 fn scan_size_bytes(text: &str) -> Option<u64> {
     let bytes = text.as_bytes();
     let len = bytes.len();
@@ -201,29 +201,46 @@ fn scan_size_bytes(text: &str) -> Option<u64> {
                 }
             }
         }
-        if u + 2 <= len && (bytes[u + 1] == b'b' || bytes[u + 1] == b'B') && is_word_boundary_after(text, u + 2) {
-            let unit = match bytes[u].to_ascii_uppercase() {
+        let unit = if u + 3 <= len
+            && (bytes[u + 1] == b'i' || bytes[u + 1] == b'I')
+            && (bytes[u + 2] == b'b' || bytes[u + 2] == b'B')
+            && is_word_boundary_after(text, u + 3)
+        {
+            match bytes[u].to_ascii_uppercase() {
+                b'T' => Some(1_099_511_627_776.0),
+                b'G' => Some(1_073_741_824.0),
+                b'M' => Some(1_048_576.0),
+                _ => None,
+            }
+        } else if u + 2 <= len && (bytes[u + 1] == b'b' || bytes[u + 1] == b'B') && is_word_boundary_after(text, u + 2)
+        {
+            match bytes[u].to_ascii_uppercase() {
                 b'T' => Some(1e12),
                 b'G' => Some(1e9),
                 b'M' => Some(1e6),
                 _ => None,
-            };
-            if let Some(unit) = unit {
-                let parsed: Option<f64> = if let Some(rel) = comma_at {
-                    let nlen = num_end - start;
-                    if nlen <= 32 {
-                        let mut buf = [0u8; 32];
-                        buf[..nlen].copy_from_slice(&bytes[start..num_end]);
-                        buf[rel] = b'.';
-                        std::str::from_utf8(&buf[..nlen]).ok().and_then(|s| s.parse().ok())
-                    } else {
-                        text[start..num_end].replace(',', ".").parse().ok()
-                    }
+            }
+        } else {
+            None
+        };
+        if let Some(unit) = unit {
+            let parsed: Option<f64> = if let Some(rel) = comma_at {
+                let nlen = num_end - start;
+                if nlen <= 32 {
+                    let mut buf = [0u8; 32];
+                    buf[..nlen].copy_from_slice(&bytes[start..num_end]);
+                    buf[rel] = b'.';
+                    std::str::from_utf8(&buf[..nlen]).ok().and_then(|s| s.parse().ok())
                 } else {
-                    text[start..num_end].parse().ok()
-                };
-                if let Some(n) = parsed {
-                    return Some((n * unit) as u64);
+                    text[start..num_end].replace(',', ".").parse().ok()
+                }
+            } else {
+                text[start..num_end].parse().ok()
+            };
+            if let Some(n) = parsed.filter(|&v| v.is_finite() && v > 0.0) {
+                let total = (n * unit) as u64;
+                if total > 0 {
+                    return Some(total);
                 }
             }
         }
@@ -231,10 +248,20 @@ fn scan_size_bytes(text: &str) -> Option<u64> {
     None
 }
 
+fn strip_video_extension(name: &str) -> &str {
+    const EXTS: &[&str] = &[".mkv", ".mp4", ".avi", ".ts", ".m2ts", ".webm", ".mov", ".flv"];
+    for ext in EXTS {
+        if name.len() > ext.len() && name[name.len() - ext.len()..].eq_ignore_ascii_case(ext) {
+            return &name[..name.len() - ext.len()];
+        }
+    }
+    name
+}
+
 pub fn parse_quality(stream: &Stream) -> StreamQuality {
-    // The file's name (`behaviorHints.filename`) says what the rows may leave out.
-    let hint_name = file_name(stream);
-    let parts = [stream.name.as_deref(), stream.title.as_deref(), stream.description.as_deref(), hint_name];
+    // Prefer filename/title/description over stream.name so addon labels like "Addon 4K" don't override a 720p file.
+    let hint_name = file_name(stream).map(strip_video_extension);
+    let parts = [hint_name, stream.title.as_deref(), stream.description.as_deref(), stream.name.as_deref()];
     let needed: usize = parts.into_iter().flatten().map(|s| s.len() + 1).sum();
     if needed <= 512 {
         let mut stack = [0u8; 512];
@@ -265,8 +292,8 @@ pub fn parse_quality(stream: &Stream) -> StreamQuality {
 
 fn parse_quality_with_buf(stream: &Stream, text: &mut String) -> StreamQuality {
     text.clear();
-    let hint_name = file_name(stream);
-    let parts = [stream.name.as_deref(), stream.title.as_deref(), stream.description.as_deref(), hint_name];
+    let hint_name = file_name(stream).map(strip_video_extension);
+    let parts = [hint_name, stream.title.as_deref(), stream.description.as_deref(), stream.name.as_deref()];
     let needed: usize = parts.into_iter().flatten().map(|s| s.len() + 1).sum();
     if text.capacity() < needed {
         text.reserve(needed - text.len());
@@ -333,9 +360,8 @@ fn parse_quality_from_text(stream: &Stream, text: &str) -> StreamQuality {
         let tok = &bytes[start..end];
         let wlen = end - start;
 
-        // 1. Substring codec checks (`av2`, `av1`, `hevc`/`x265`/`h265`/`h.265`, `x264`/`h264`/`h.264`/`avc`).
+        // 1. Codec checks (`av2`, `av1`/`av01`, `hevc`/`x265`/`h265`/`h.265`/`h 265`, `x264`/`h264`/`h.264`/`h 264`/`avc`).
         if wlen >= 3 && codec_bits != (CODEC_AV2 | CODEC_AV1 | CODEC_HEVC | CODEC_H264) {
-            // Fast exact checks cover >95% of real stream rows without substring window scans.
             if wlen == 3 {
                 if tok.eq_ignore_ascii_case(b"av2") {
                     codec_bits |= CODEC_AV2;
@@ -350,40 +376,35 @@ fn parse_quality_from_text(stream: &Stream, text: &str) -> StreamQuality {
                     || tok.eq_ignore_ascii_case(b"h265")
                 {
                     codec_bits |= CODEC_HEVC;
-                } else if tok.eq_ignore_ascii_case(b"x264") || tok.eq_ignore_ascii_case(b"h264") {
+                } else if tok.eq_ignore_ascii_case(b"x264")
+                    || tok.eq_ignore_ascii_case(b"h264")
+                    || tok.eq_ignore_ascii_case(b"avc1")
+                {
                     codec_bits |= CODEC_H264;
-                } else {
-                    if contains_ci(tok, b"av2") {
-                        codec_bits |= CODEC_AV2;
-                    }
-                    if contains_ci(tok, b"av1") {
-                        codec_bits |= CODEC_AV1;
-                    }
-                    if contains_ci(tok, b"avc") {
-                        codec_bits |= CODEC_H264;
-                    }
-                }
-            } else {
-                if codec_bits & CODEC_AV2 == 0 && contains_ci(tok, b"av2") {
-                    codec_bits |= CODEC_AV2;
-                }
-                if codec_bits & CODEC_AV1 == 0 && contains_ci(tok, b"av1") {
+                } else if tok.eq_ignore_ascii_case(b"av01") {
                     codec_bits |= CODEC_AV1;
                 }
+            } else {
                 if codec_bits & CODEC_HEVC == 0
                     && (contains_ci(tok, b"hevc") || contains_ci(tok, b"x265") || contains_ci(tok, b"h265"))
                 {
                     codec_bits |= CODEC_HEVC;
                 }
                 if codec_bits & CODEC_H264 == 0
-                    && (contains_ci(tok, b"x264") || contains_ci(tok, b"h264") || contains_ci(tok, b"avc"))
+                    && (contains_ci(tok, b"x264")
+                        || contains_ci(tok, b"h264")
+                        || tok.eq_ignore_ascii_case(b"h264avc"))
                 {
                     codec_bits |= CODEC_H264;
                 }
             }
         }
-        // Dotted codecs: `h.265` / `h.264`
-        if end + 4 <= len && bytes[end] == b'.' && (bytes[end - 1] == b'h' || bytes[end - 1] == b'H') {
+        // Dotted / spaced / dashed codecs: `h.265`, `h 265`, `h-265`, `h.264`, `h 264`, `h-264`
+        if end + 4 <= len
+            && (bytes[end - 1] == b'h' || bytes[end - 1] == b'H')
+            && (bytes[end] == b'.' || (wlen == 1 && matches!(bytes[end], b' ' | b'-')))
+            && is_word_boundary_after(text, end + 4)
+        {
             let after = &bytes[end + 1..end + 4];
             if after == b"265" {
                 codec_bits |= CODEC_HEVC;
@@ -397,7 +418,7 @@ fn parse_quality_from_text(stream: &Stream, text: &str) -> StreamQuality {
             continue;
         }
 
-        // 2. Numeric-start tokens: resolutions, 7.1, 5.1, 10-bit, 3D.
+        // 2. Numeric-start tokens: resolutions (incl. WxH, 1080i, 4320p, 8k), 7.1, 5.1, 10-bit, 3D.
         let first = tok[0];
         if first.is_ascii_digit() {
             match wlen {
@@ -409,7 +430,9 @@ fn parse_quality_from_text(stream: &Stream, text: &str) -> StreamQuality {
                     }
                 }
                 2 => {
-                    if tok.eq_ignore_ascii_case(b"4k") {
+                    if tok.eq_ignore_ascii_case(b"8k") {
+                        resolution.get_or_insert(4320);
+                    } else if tok.eq_ignore_ascii_case(b"4k") {
                         resolution.get_or_insert(2160);
                     } else if tok == b"10" && match_next_word(text, end, b"-. ", b"bit").is_some() {
                         tag_bits |= BIT_10BIT;
@@ -419,11 +442,11 @@ fn parse_quality_from_text(stream: &Stream, text: &str) -> StreamQuality {
                 }
                 4 => {
                     if resolution.is_none() {
-                        if tok.eq_ignore_ascii_case(b"720p") {
+                        if tok.eq_ignore_ascii_case(b"720p") || tok.eq_ignore_ascii_case(b"720i") {
                             resolution = Some(720);
-                        } else if tok.eq_ignore_ascii_case(b"576p") {
+                        } else if tok.eq_ignore_ascii_case(b"576p") || tok.eq_ignore_ascii_case(b"576i") {
                             resolution = Some(576);
-                        } else if tok.eq_ignore_ascii_case(b"480p") {
+                        } else if tok.eq_ignore_ascii_case(b"480p") || tok.eq_ignore_ascii_case(b"480i") {
                             resolution = Some(480);
                         }
                     }
@@ -432,13 +455,41 @@ fn parse_quality_from_text(stream: &Stream, text: &str) -> StreamQuality {
                     if tok.eq_ignore_ascii_case(b"10bit") {
                         tag_bits |= BIT_10BIT;
                     } else if resolution.is_none() {
-                        if tok.eq_ignore_ascii_case(b"2160p") {
+                        if tok.eq_ignore_ascii_case(b"4320p") {
+                            resolution = Some(4320);
+                        } else if tok.eq_ignore_ascii_case(b"2160p") {
                             resolution = Some(2160);
                         } else if tok.eq_ignore_ascii_case(b"1440p") {
                             resolution = Some(1440);
-                        } else if tok.eq_ignore_ascii_case(b"1080p") {
+                        } else if tok.eq_ignore_ascii_case(b"1080p") || tok.eq_ignore_ascii_case(b"1080i") {
                             resolution = Some(1080);
                         }
+                    }
+                }
+                7 if resolution.is_none() => {
+                    if tok.eq_ignore_ascii_case(b"854x480")
+                        || tok.eq_ignore_ascii_case(b"720x480")
+                        || tok.eq_ignore_ascii_case(b"640x480")
+                    {
+                        resolution = Some(480);
+                    } else if tok.eq_ignore_ascii_case(b"720x576") {
+                        resolution = Some(576);
+                    }
+                }
+                8 if resolution.is_none() => {
+                    if tok.eq_ignore_ascii_case(b"1280x720") {
+                        resolution = Some(720);
+                    }
+                }
+                9 if resolution.is_none() => {
+                    if tok.eq_ignore_ascii_case(b"7680x4320") {
+                        resolution = Some(4320);
+                    } else if tok.eq_ignore_ascii_case(b"3840x2160") {
+                        resolution = Some(2160);
+                    } else if tok.eq_ignore_ascii_case(b"2560x1440") {
+                        resolution = Some(1440);
+                    } else if tok.eq_ignore_ascii_case(b"1920x1080") {
+                        resolution = Some(1080);
                     }
                 }
                 _ => {}
@@ -456,6 +507,39 @@ fn parse_quality_from_text(stream: &Stream, text: &str) -> StreamQuality {
                 hdr = true;
             }
             continue;
+        }
+
+        // Handle attached channel layouts like `DDP5.1`, `DD5.1`, `AAC5.1`, `DDP7.1`, `DTS5.1`, `TrueHD7.1`.
+        if wlen >= 3
+            && (tok[wlen - 1] == b'5' || tok[wlen - 1] == b'7')
+            && match_next_word(text, end, b". ", b"1").is_some()
+        {
+            let prefix = &tok[..wlen - 1];
+            let is_audio_prefix = prefix.eq_ignore_ascii_case(b"ddp")
+                || prefix.eq_ignore_ascii_case(b"dd")
+                || prefix.eq_ignore_ascii_case(b"aac")
+                || prefix.eq_ignore_ascii_case(b"ac3")
+                || prefix.eq_ignore_ascii_case(b"eac3")
+                || prefix.eq_ignore_ascii_case(b"dts")
+                || prefix.eq_ignore_ascii_case(b"dtshd")
+                || prefix.eq_ignore_ascii_case(b"truehd")
+                || prefix.eq_ignore_ascii_case(b"flac")
+                || prefix.eq_ignore_ascii_case(b"opus")
+                || prefix.eq_ignore_ascii_case(b"lpcm")
+                || prefix.eq_ignore_ascii_case(b"pcm");
+            if is_audio_prefix {
+                if tok[wlen - 1] == b'7' {
+                    tag_bits |= BIT_71;
+                } else {
+                    tag_bits |= BIT_51;
+                }
+                if prefix.eq_ignore_ascii_case(b"dtshd") {
+                    tag_bits |= BIT_DTSHD;
+                } else if prefix.eq_ignore_ascii_case(b"truehd") {
+                    tag_bits |= BIT_TRUEHD;
+                }
+                continue;
+            }
         }
 
         if wlen > 11 || !tok.iter().all(u8::is_ascii_alphabetic) {
@@ -491,7 +575,24 @@ fn parse_quality_from_text(stream: &Stream, text: &str) -> StreamQuality {
                     dolby_vision = true;
                 }
             }
-            "cam" | "camrip" | "hdcam" | "ts" | "telesync" | "hdts" | "tc" => low_quality_source = true,
+            "cam" | "camrip" | "hdcam" | "telesync" | "hdts" => low_quality_source = true,
+            "ts" => {
+                // Ignore `.ts` transport-stream file extension (e.g. `Show.S01E01.1080p.HDTV.ts`).
+                let is_ts_ext = start > 0
+                    && bytes[start - 1] == b'.'
+                    && tok == b"ts"
+                    && (end == len || bytes[end].is_ascii_whitespace());
+                if !is_ts_ext {
+                    low_quality_source = true;
+                }
+            }
+            "tc" => {
+                // Ignore bracketed `[TC]` Traditional Chinese subtitle tag on anime releases.
+                let is_bracketed_sub = start > 0 && end < len && bytes[start - 1] == b'[' && bytes[end] == b']';
+                if !is_bracketed_sub {
+                    low_quality_source = true;
+                }
+            }
             "dub" | "dubs" | "dubbed" => has_dub = true,
             // Release tags
             "remux" => tag_bits |= BIT_REMUX,
@@ -679,22 +780,27 @@ fn word_language_ci(lower: &str) -> Option<&'static str> {
     Some(match lower {
         "eng" => "en",
         "ita" => "it",
-        "fre" | "truefrench" | "vff" | "vfq" | "vostfr" => "fr",
+        "fre" | "fra" | "truefrench" | "vff" | "vfq" => "fr",
         "ger" | "deu" => "de",
         "spa" | "esp" | "castellano" | "latino" => "es",
         "rus" => "ru",
         "hindi" => "hi",
         "tamil" => "ta",
         "telugu" => "te",
-        "jap" => "ja",
+        "jap" | "jpn" => "ja",
         "kor" => "ko",
+        "chi" | "zho" => "zh",
+        "dut" | "nld" => "nl",
+        "ara" => "ar",
+        "heb" => "he",
         "por" | "dublado" => "pt",
         "pol" => "pl",
         "tur" => "tr",
         "swe" => "sv",
         "ukr" => "uk",
         "hun" => "hu",
-        "cze" => "cs",
+        "cze" | "ces" => "cs",
+        "slk" => "sk",
         _ => return None,
     })
 }
@@ -892,7 +998,7 @@ impl PreparedExclude {
     }
 
     fn matches(&self, stream: &Stream, buf: &mut String) -> bool {
-        let fields = [stream.name.as_deref(), stream.title.as_deref(), stream.description.as_deref()];
+        let fields = [stream.name.as_deref(), stream.title.as_deref(), stream.description.as_deref(), file_name(stream)];
         if self.all_ascii {
             // Zero-allocation ASCII fast path: scan each field directly.
             if !self.words.is_empty() {
@@ -989,11 +1095,11 @@ impl StreamFilter {
     }
 }
 
-/// Borrowed torrent dedup key: ASCII case-insensitive info hash + file index, zero heap allocation.
+/// Borrowed torrent dedup key: ASCII case-insensitive info hash + optional file index, zero heap allocation.
 #[derive(Clone, Copy)]
 struct TorrentKey<'a> {
     hash: &'a str,
-    file_idx: u32,
+    file_idx: Option<u32>,
 }
 
 impl PartialEq for TorrentKey<'_> {
@@ -1050,13 +1156,22 @@ pub fn prepare_asked(streams: impl IntoIterator<Item = Asked>, wanted: Option<&W
         }
         let quality = parse_quality_with_buf(&stream, &mut text_buf);
         let file = wanted.and_then(|w| file_episode_for(&stream, w));
+        let (file_episode, other_episode) = match (file, wanted) {
+            (Some(f), Some(w)) => (Some(f.label(Some(w))), !f.fits(w)),
+            (Some(f), None) => (Some(f.label(None)), false),
+            (None, Some(w)) => match wrong_season_pack(&stream, w) {
+                Some(label) => (Some(label), true),
+                None => (None, false),
+            },
+            (None, None) => (None, false),
+        };
         out.push(RankedStream {
             label: label(&quality),
             quality,
             addon,
             request_id: request,
-            file_episode: file.map(|f| f.label(wanted)),
-            other_episode: matches!((file, wanted), (Some(f), Some(w)) if !f.fits(w)),
+            file_episode,
+            other_episode,
             stream,
         });
     }
@@ -1090,7 +1205,7 @@ fn compute_keep_mask<T: AsRef<RankedStream>>(
     let mut keep = vec![false; n];
     let mut seen_urls: HashSet<&str> = HashSet::with_capacity(n);
     let mut seen_torrents: HashSet<TorrentKey<'_>> = HashSet::new();
-    let mut seen_rows: HashSet<(&str, Option<&str>, &str)> = HashSet::with_capacity(n);
+    let mut seen_rows: HashSet<(&str, Option<&str>, &str, Option<u32>, Option<&str>)> = HashSet::with_capacity(n);
     let mut exclude_buf = String::new();
     let mut hidden = 0usize;
 
@@ -1104,7 +1219,7 @@ fn compute_keep_mask<T: AsRef<RankedStream>>(
                 }
             }
             (None, Some(hash)) => {
-                let key = TorrentKey { hash: hash.as_str(), file_idx: r.stream.file_idx.unwrap_or(0) };
+                let key = TorrentKey { hash: hash.as_str(), file_idx: r.stream.file_idx };
                 if !seen_torrents.insert(key) {
                     continue;
                 }
@@ -1113,7 +1228,7 @@ fn compute_keep_mask<T: AsRef<RankedStream>>(
         }
         // 2. Same file from the same add-on under another link (asked by two ids for one episode)
         if let Some(title) = r.stream.title.as_deref().or(r.stream.description.as_deref()) {
-            if !seen_rows.insert((r.addon.as_str(), r.stream.name.as_deref(), title)) {
+            if !seen_rows.insert((r.addon.as_str(), r.stream.name.as_deref(), title, r.stream.file_idx, file_name(&r.stream))) {
                 continue;
             }
         }
@@ -1167,13 +1282,22 @@ impl StreamAccumulator {
             }
             let quality = parse_quality_with_buf(&stream, &mut self.text_buf);
             let file = wanted.and_then(|w| file_episode_for(&stream, w));
+            let (file_episode, other_episode) = match (file, wanted) {
+                (Some(f), Some(w)) => (Some(f.label(Some(w))), !f.fits(w)),
+                (Some(f), None) => (Some(f.label(None)), false),
+                (None, Some(w)) => match wrong_season_pack(&stream, w) {
+                    Some(label) => (Some(label), true),
+                    None => (None, false),
+                },
+                (None, None) => (None, false),
+            };
             parsed.push(Arc::new(RankedStream {
                 label: label(&quality),
                 quality,
                 addon,
                 request_id: request,
-                file_episode: file.map(|f| f.label(wanted)),
-                other_episode: matches!((file, wanted), (Some(f), Some(w)) if !f.fits(w)),
+                file_episode,
+                other_episode,
                 stream,
             }));
         }
@@ -1305,8 +1429,8 @@ mod tests {
         assert_eq!(
             rows,
             [
-                ("tt0000001:1:5", Some("Season 1, Episode 5"), false),
                 ("tt0000001:1:5", None, false),
+                ("tt0000001:1:5", Some("Season 1, Episode 5"), false),
                 ("kitsu:12:5", Some("Episode 5"), false),
                 ("kitsu:12:5", Some("Episode 6"), true),
             ]
@@ -1556,5 +1680,92 @@ mod tests {
             final_streams.iter().map(|r| (&r.addon, &r.stream.url, r.other_episode)).collect::<Vec<_>>(),
             expected.iter().map(|r| (&r.addon, &r.stream.url, r.other_episode)).collect::<Vec<_>>()
         );
+    }
+
+    #[test]
+    fn c6_ts_tc_resolutions_iec_sizes_dedup_languages_channels_codecs_and_excludes() {
+        // .ts file extension and [TC] bracketed sub tag are NOT CAM/TS; actual TS/TC still are.
+        let ts_file = parse_quality(&hinted(
+            "Silver.Harbor.S01E01.1080p.HDTV.ts",
+            serde_json::json!({ "filename": "Silver.Harbor.S01E01.1080p.HDTV.ts" }),
+        ));
+        assert!(!ts_file.low_quality_source);
+        let tc_anime = parse_quality(&stream("Addon", "[GrpA] Silver Harbor - 05 [1080p][TC].mkv"));
+        assert!(!tc_anime.low_quality_source);
+        let real_ts = parse_quality(&stream("Addon", "Film.2025.1080p.TS.x264.mkv"));
+        assert!(real_ts.low_quality_source);
+        let real_tc = parse_quality(&stream("Addon", "Film.2025.1080p.TC.x264.mkv"));
+        assert!(real_tc.low_quality_source);
+
+        // WxH, 1080i, 4320p, 8k and preferring filename/title over stream.name.
+        assert_eq!(parse_quality(&stream("Addon", "[GrpA] Silver Harbor - 05 (1920x1080 HEVC FLAC).mkv")).resolution, Some(1080));
+        assert_eq!(parse_quality(&stream("Addon", "[GrpA] Silver Harbor - 05 (1280x720).mkv")).resolution, Some(720));
+        assert_eq!(parse_quality(&stream("Addon", "Film.3840x2160.HEVC.mkv")).resolution, Some(2160));
+        assert_eq!(parse_quality(&stream("Addon", "Broadcast.1080i.H 264.mkv")).resolution, Some(1080));
+        assert_eq!(parse_quality(&stream("Addon", "Demo.4320p.AV01.mkv")).resolution, Some(4320));
+        assert_eq!(parse_quality(&stream("Addon", "Demo.8K.AV01.mkv")).resolution, Some(4320));
+        // Addon named "Addon 4K" must not override a 720p title/filename.
+        assert_eq!(parse_quality(&stream("Addon 4K", "Silver.Harbor.S01E05.720p.WEB.mkv")).resolution, Some(720));
+
+        // IEC sizes (GiB/MiB/TiB) and rejecting 0 MB.
+        assert_eq!(parse_quality(&stream("Addon", "Show.1080p 💾 1.42 GiB")).size_bytes, Some((1.42 * 1_073_741_824.0) as u64));
+        assert_eq!(parse_quality(&stream("Addon", "Show.720p 💾 450 MiB")).size_bytes, Some(450 * 1_048_576));
+        assert_eq!(parse_quality(&stream("Addon", "Show.720p 💾 0 MB")).size_bytes, None);
+
+        // TorrentKey distinguishes file_idx None vs Some(0); seen_rows distinguishes file_idx/filename.
+        let pack_none = Stream {
+            name: Some("Addon 1080p".into()),
+            title: Some("Silver.Harbor.S01.Complete".into()),
+            info_hash: Some("abcdef0123456789abcdef0123456789abcdef01".into()),
+            file_idx: None,
+            ..Default::default()
+        };
+        let pack_zero = Stream { file_idx: Some(0), ..pack_none.clone() };
+        let pack_one = Stream {
+            file_idx: Some(1),
+            behavior_hints: Some(serde_json::json!({ "filename": "Silver.Harbor.S01E02.mkv" })),
+            ..pack_none.clone()
+        };
+        let ranked = rank_streams([("a".into(), pack_none), ("a".into(), pack_zero), ("a".into(), pack_one)]);
+        assert_eq!(ranked.len(), 3);
+
+        // ISO 639-2 codes and VOSTFR not mapped to French audio.
+        assert_eq!(parse_quality(&stream("Addon", "Show.S01E01.JPN.1080p")).languages, ["ja"]);
+        assert_eq!(parse_quality(&stream("Addon", "Show.S01E01.FRA.1080p")).languages, ["fr"]);
+        assert_eq!(parse_quality(&stream("Addon", "Show.S01E01.DUT.NLD.1080p")).languages, ["nl"]);
+        assert_eq!(parse_quality(&stream("Addon", "Show.S01E01.CHI.ZHO.ARA.1080p")).languages, ["zh", "ar"]);
+        assert!(parse_quality(&stream("Addon", "Show.S01E01.VOSTFR.1080p")).languages.is_empty());
+
+        // Attached channel layouts (DDP5.1, DD5.1, AAC5.1, DDP7.1) and codec fixes (av01, H 264, H 265, no avc false positive).
+        assert!(parse_quality(&stream("Addon", "Film.1080p.DDP5.1.H 265")).tags.contains(&"5.1"));
+        assert_eq!(parse_quality(&stream("Addon", "Film.1080p.DDP5.1.H 265")).codec, Some("HEVC"));
+        assert!(parse_quality(&stream("Addon", "Film.1080p.DD5.1.H 264")).tags.contains(&"5.1"));
+        assert_eq!(parse_quality(&stream("Addon", "Film.1080p.DD5.1.H 264")).codec, Some("H.264"));
+        assert!(parse_quality(&stream("Addon", "Film.1080p.AAC5.1")).tags.contains(&"5.1"));
+        assert!(parse_quality(&stream("Addon", "Film.1080p.DDP7.1.AV01")).tags.contains(&"7.1"));
+        assert_eq!(parse_quality(&stream("Addon", "Film.1080p.DDP7.1.AV01")).codec, Some("AV1"));
+        assert_eq!(parse_quality(&stream("Addon", "Traveller.Cavcreek.1080p")).codec, None);
+
+        // PreparedExclude checks behaviorHints.filename.
+        let ex_stream = hinted("Generic Title", serde_json::json!({ "filename": "Show.S01E01.HARDCODED.mkv" }));
+        let (kept, hidden) = rank_streams_filtered(
+            [("a".into(), ex_stream)],
+            &StreamFilter { exclude_words: vec!["hardcoded".into()], ..Default::default() },
+        );
+        assert_eq!((kept.len(), hidden), (0, 1));
+
+        // Wrong-season-only pack is flagged as other_episode = true while same-season pack stays false.
+        let want = WantedEpisode::from_ids(["tt0000001:1:5"], &[]).unwrap();
+        let (ranked, _) = rank_asked(
+            [
+                Asked { addon: "a".into(), request: Some("tt0000001:1:5".into()), stream: stream("A", "Silver.Harbor.S04.1080p.WEB-DL") },
+                Asked { addon: "a".into(), request: Some("tt0000001:1:5".into()), stream: stream("A", "Silver.Harbor.S01.1080p.WEB-DL") },
+            ],
+            &StreamFilter::default(),
+            Some(&want),
+        );
+        assert_eq!(ranked.len(), 2);
+        assert!(!ranked[0].other_episode && ranked[0].file_episode.is_none());
+        assert!(ranked[1].other_episode && ranked[1].file_episode.as_deref() == Some("Season 4"));
     }
 }

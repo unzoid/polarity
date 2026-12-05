@@ -173,8 +173,8 @@ fn caches_responses_revalidates_etag_304_and_coalesces_singleflight() {
                     let has_etag = req.to_ascii_lowercase().contains("if-none-match: \"v1\"");
                     hits_srv.fetch_add(1, Ordering::SeqCst);
 
-                    if path.contains("slow-sf") {
-                        tokio::time::sleep(Duration::from_millis(40)).await;
+                    if path.contains("slow-sf") || (path.contains("etag") && has_etag) {
+                        tokio::time::sleep(Duration::from_millis(80)).await;
                     }
                     let reply = if path.contains("etag") && has_etag {
                         etag_srv.fetch_add(1, Ordering::SeqCst);
@@ -216,11 +216,17 @@ fn caches_responses_revalidates_etag_304_and_coalesces_singleflight() {
         let _ = client.streams(&base, "movie", "slow-sf").await.unwrap();
         assert_eq!(hits.load(Ordering::SeqCst), 1);
 
-        // 3. ETag 304 revalidation: max-age=0 -> first call caches with ETag, second sends If-None-Match -> 304.
+        // 3. True SWR + ETag 304 revalidation: max-age=0, stale-while-revalidate=60 ->
+        // first call caches with ETag; second call serves stale immediately (< 30 ms despite
+        // 80 ms server delay) and triggers background If-None-Match -> 304 revalidation.
         let s1 = client.streams(&base, "movie", "etag").await.unwrap();
         assert_eq!(s1[0].url.as_deref(), Some("https://media.example.com/cached.mkv"));
+        let t_swr = Instant::now();
         let s2 = client.streams(&base, "movie", "etag").await.unwrap();
         assert_eq!(s2[0].url.as_deref(), Some("https://media.example.com/cached.mkv"));
+        assert!(t_swr.elapsed() < Duration::from_millis(40), "SWR must return immediately, took {:?}", t_swr.elapsed());
+        // Wait for background revalidation to finish and confirm 304 upgraded entry back to Fresh.
+        tokio::time::sleep(Duration::from_millis(160)).await;
         assert_eq!(etag_304s.load(Ordering::SeqCst), 1);
     });
 }
@@ -367,5 +373,51 @@ fn cancelling_half_open_probe_releases_slot_for_recovery() {
         let recovered = client.streams(&base, "movie", "tt0001").await.unwrap();
         assert_eq!(recovered.len(), 1);
         assert_eq!(client.health().circuit_state(&base), CircuitStateKind::Closed);
+    });
+}
+
+#[test]
+fn shared_host_broken_addon_does_not_trip_healthy_sibling_addon() {
+    block(async {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        tokio::spawn(async move {
+            loop {
+                let Ok((mut sock, _)) = listener.accept().await else { return };
+                tokio::spawn(async move {
+                    let mut buf = vec![0u8; 4096];
+                    let n = sock.read(&mut buf).await.unwrap_or(0);
+                    let req = String::from_utf8_lossy(&buf[..n]);
+                    let path = req.split_whitespace().nth(1).unwrap_or("/");
+                    let reply = if path.starts_with("/broken/") {
+                        "HTTP/1.1 503 Service Unavailable\r\nConnection: close\r\nContent-Length: 0\r\n\r\n".to_string()
+                    } else {
+                        let body = r#"{"streams":[{"url":"https://media.example.invalid/ok.mkv","title":"1080p"}]}"#;
+                        format!(
+                            "HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{}",
+                            body.len(),
+                            body
+                        )
+                    };
+                    let _ = sock.write_all(reply.as_bytes()).await;
+                    let _ = sock.shutdown().await;
+                });
+            }
+        });
+
+        let client = AddonClient::with_health_config(
+            polar_addon::shared_http_client(),
+            HealthConfig { failure_threshold: 2, base_cooldown: Duration::from_secs(30), ..HealthConfig::default() },
+        );
+        let broken_manifest = format!("{base}/broken/manifest.json");
+        let healthy_manifest = format!("{base}/healthy/manifest.json");
+
+        assert!(client.streams(&broken_manifest, "movie", "tt0001").await.is_err());
+        assert!(client.streams(&broken_manifest, "movie", "tt0001").await.is_err());
+        assert_eq!(client.health().circuit_state(&broken_manifest), CircuitStateKind::Open);
+        assert_eq!(client.health().circuit_state(&healthy_manifest), CircuitStateKind::Closed);
+
+        let ok = client.streams(&healthy_manifest, "movie", "tt0001").await.unwrap();
+        assert_eq!(ok.len(), 1);
     });
 }
