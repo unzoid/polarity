@@ -473,6 +473,19 @@
   color: var(--fam-text-2, var(--text-2));
   & strong { color: var(--text); font-weight: 650; }
 }
+.dk-epg-binge {
+  display: inline-flex; flex-wrap: wrap; align-items: center; gap: calc(6 * var(--pt));
+  font-size: calc(12 * var(--pt)); font-weight: 500;
+  color: var(--fam-text-2, var(--text-2));
+  white-space: nowrap;
+}
+.dk-epg-binge-sep {
+  opacity: 0.45;
+}
+.dk-epg-binge-saved {
+  display: inline-flex; align-items: center; gap: calc(6 * var(--pt));
+  color: var(--fam-text-2, var(--text-2));
+}
 .dk-epg-bar {
   position: relative;
   display: block;
@@ -506,6 +519,60 @@
 }
 .dk-epg-tools {
   display: flex; flex-wrap: wrap; align-items: center; gap: calc(6 * var(--pt));
+}
+.dk-epg-goto {
+  position: relative;
+  display: inline-flex; align-items: center; gap: calc(3 * var(--pt));
+  width: calc(76 * var(--pt)); height: calc(30 * var(--pt));
+  padding: 0 calc(9 * var(--pt));
+  border-radius: 999px;
+  background: var(--fam-fill, rgb(var(--ink) / 0.1));
+  box-shadow: inset 0 0 0 1px var(--fam-line, rgb(var(--ink) / 0.08));
+  color: var(--fam-text-2, var(--text-2));
+  transition: background-color 140ms ease, box-shadow 140ms ease, color 140ms ease;
+  &:focus-within {
+    background: var(--fam-fill-hover, rgb(var(--ink) / 0.14));
+    box-shadow: inset 0 0 0 1.5px var(--dk-accent, var(--text));
+    color: var(--text);
+  }
+  &[data-miss] {
+    box-shadow: inset 0 0 0 1.5px rgb(255 107 94 / 0.72);
+    animation: epg-goto-shake 280ms var(--ease-out);
+  }
+}
+:root[data-scheme="light"] .dk-epg-goto[data-miss] {
+  box-shadow: inset 0 0 0 1.5px rgb(220 38 38 / 0.65);
+}
+@media (hover: hover) and (pointer: fine) {
+  .dk-epg-goto:hover {
+    background: var(--fam-fill-hover, rgb(var(--ink) / 0.16));
+    color: var(--text);
+  }
+}
+.dk-epg-goto-hash {
+  flex: none;
+  font-size: calc(11.5 * var(--pt)); font-weight: 650; line-height: 1;
+  opacity: 0.6;
+  pointer-events: none;
+}
+.dk-epg-goto-input {
+  width: 100%; min-width: 0; height: 100%;
+  padding: 0; border: 0; outline: 0;
+  background: transparent;
+  color: var(--text);
+  font-size: calc(12 * var(--pt)); font-weight: 600; letter-spacing: -0.01em;
+  &::placeholder { color: var(--fam-text-3, var(--text-3)); font-weight: 500; }
+}
+.dk-epg-goto-hint {
+  font-size: calc(11.5 * var(--pt)); font-weight: 500;
+  color: var(--fam-text-2, var(--text-2));
+  white-space: nowrap;
+}
+@keyframes epg-goto-shake {
+  0%, 100% { transform: translateX(0); }
+  22% { transform: translateX(-3px); }
+  48% { transform: translateX(3px); }
+  74% { transform: translateX(-2px); }
 }
 .dk-epg-toggle {
   --pill-h: calc(30 * var(--pt));
@@ -705,6 +772,50 @@
 .dk-epg-tile[data-selected] .dk-epg-check {
   color: var(--text);
   opacity: 0.72;
+}
+.dk-epg-tile[data-jumped="true"] {
+  z-index: 2;
+  background: color-mix(in srgb, var(--dk-accent, var(--text)) 22%, var(--fam-card, #141416));
+  box-shadow:
+    inset 0 0 0 2px var(--dk-accent, var(--text)),
+    0 0 0 3px rgb(var(--ink) / 0.18);
+  color: var(--text);
+  font-weight: 700;
+  animation: epg-jump-pulse 1.2s var(--ease-out);
+}
+:root[data-scheme="light"] .dk-epg-tile[data-jumped="true"] {
+  background: color-mix(in srgb, var(--dk-accent, var(--text)) 14%, var(--fam-card, #f4f4f6));
+  box-shadow:
+    inset 0 0 0 2px var(--dk-accent, var(--text)),
+    0 0 0 3px rgb(0 0 0 / 0.12);
+}
+.dk-epg-tile[data-up-next][data-jumped="true"] {
+  background: var(--text);
+  color: var(--fam-page, var(--bg));
+  box-shadow:
+    0 0 0 2px var(--fam-page, var(--bg)),
+    0 0 0 4px var(--dk-accent, var(--text));
+}
+@keyframes epg-jump-pulse {
+  0% { transform: scale(1.06); }
+  25% { transform: scale(0.99); }
+  55% { transform: scale(1.02); }
+  100% { transform: scale(1); }
+}
+.dk-epg-toast-stack {
+  z-index: var(--z-notice, 950);
+}
+.toast[data-kind="episode-batch-watched"] .dk-epg-toast-msg {
+  max-width: min(44ch, calc(100vw - 14rem));
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.toast[data-kind="episode-batch-watched"] .toast-action {
+  transition: background-color 150ms var(--ease-out), transform var(--dur-press, 120ms) var(--ease-out);
+}
+.toast[data-kind="episode-batch-watched"] .toast-action:active {
+  transform: scale(0.97);
 }
 .dk-epg-dl-dot {
   position: absolute; right: calc(5 * var(--pt)); bottom: calc(5 * var(--pt));
@@ -1021,5 +1132,7 @@
     & .dk-epg-dock { transition: opacity 140ms ease; transform: none; }
     & .dk-epg-pick:active:not(:disabled), & .dk-epg-act:active:not(:disabled) { transform: none; }
     & .dk-epg-dl-dot[data-state="downloading"] { animation: none; opacity: 0.85; }
+    & .dk-epg-goto[data-miss], & .dk-epg-tile[data-jumped="true"] { animation: none; }
+    & .toast[data-kind="episode-batch-watched"] .toast-action { transition: none; }
   }
 }

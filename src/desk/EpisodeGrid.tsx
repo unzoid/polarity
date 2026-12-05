@@ -10,6 +10,8 @@ import {
   useMemo,
   useRef,
   useState,
+  type FormEvent as ReactFormEvent,
+  type KeyboardEvent as ReactKeyboardEvent,
   type MouseEvent as ReactMouseEvent,
   type PointerEvent as ReactPointerEvent,
 } from "react";
@@ -19,6 +21,15 @@ import { Img } from "../components/Img";
 import { episodeTiming } from "../components/shared/title/titleModel";
 import { Tip } from "../components/ui/Tooltip";
 import type { EpisodeFlags } from "../lib/anime";
+import {
+  buildRestoreRows,
+  computeBingeEstimate,
+  episodesUpTo,
+  formatBingeMinutes,
+  formatMarkUpToLabel,
+  parseRuntimeMinutes,
+  rememberEpisodeBatchUndo,
+} from "../lib/anime/bingePlan";
 import { isReleased } from "../lib/format";
 import {
   batchFraction,
@@ -54,11 +65,25 @@ import {
 } from "../lib/library/episodeSelection";
 import type { EpisodeLayout, Meta, Progress, Video } from "../lib/types";
 import { cardArtUrl, sizedArt } from "../lib/ui";
+import { SCROLLER_SELECTOR } from "../lib/ui/viewport";
 import { useVerticalWindow } from "../lib/ui/windowing";
 import { IconCheck, IconClose, IconDownload, IconPlay } from "../phone/icons";
+import { EpisodeBatchUndoToast } from "./EpisodeBatchUndoToast";
 
 const WINDOW_THRESHOLD = 100;
+const JUMP_HIGHLIGHT_MS = 1_200;
+const JUMP_MISS_MS = 420;
+const JUMP_HINT_MS = 2_400;
 const EMPTY_DOWNLOADS: readonly Download[] = [];
+
+function findTileButton(root: HTMLElement | null, id: string): HTMLButtonElement | null {
+  if (!root) return null;
+  const tiles = root.querySelectorAll<HTMLButtonElement>("button.dk-epg-tile[data-ep-id]");
+  for (let i = 0; i < tiles.length; i++) {
+    if (tiles[i].dataset.epId === id) return tiles[i];
+  }
+  return null;
+}
 
 function colsForDialogWidth(width: number): number {
   if (width <= 0) return 10;
@@ -185,7 +210,18 @@ function EpisodeGridInner({
   const [busyWatched, setBusyWatched] = useState(false);
   const [busyRemove, setBusyRemove] = useState(false);
   const [feedback, setFeedback] = useState<string | null>(null);
+  const [jumpValue, setJumpValue] = useState("");
+  const [jumpMiss, setJumpMiss] = useState(false);
+  const [jumpHint, setJumpHint] = useState<string | null>(null);
+  const [jumpedId, setJumpedId] = useState<string | null>(null);
+  const [jumpTarget, setJumpTarget] = useState<{ id: string; index: number; seq: number } | null>(null);
 
+  const gridRootRef = useRef<HTMLDivElement>(null);
+  const jumpInputRef = useRef<HTMLInputElement>(null);
+  const jumpSeqRef = useRef(0);
+  const jumpHighlightTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const jumpMissTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const jumpHintTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const feedbackTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const pendingDragRef = useRef<PendingDrag | null>(null);
   const suppressClickRef = useRef(false);
@@ -315,6 +351,9 @@ function EpisodeGridInner({
     return () => {
       if (feedbackTimerRef.current) clearTimeout(feedbackTimerRef.current);
       if (suppressTimerRef.current) clearTimeout(suppressTimerRef.current);
+      if (jumpHighlightTimerRef.current) clearTimeout(jumpHighlightTimerRef.current);
+      if (jumpMissTimerRef.current) clearTimeout(jumpMissTimerRef.current);
+      if (jumpHintTimerRef.current) clearTimeout(jumpHintTimerRef.current);
       dragCleanupRef.current?.();
     };
   }, []);
@@ -351,6 +390,14 @@ function EpisodeGridInner({
   }, [selecting]);
 
   // Refs for stable event callbacks so EpisodeTile memoization holds across 1,000+ tiles.
+  const episodesRef = useRef(episodes);
+  episodesRef.current = episodes;
+  const progressRef = useRef(progress);
+  progressRef.current = progress;
+  const numbersRef = useRef(numbers);
+  numbersRef.current = numbers;
+  const isPlayableRef = useRef(isPlayable);
+  isPlayableRef.current = isPlayable;
   const visibleRef = useRef(visible);
   visibleRef.current = visible;
   const selectableVisibleRef = useRef(selectableVisible);
@@ -485,6 +532,28 @@ function EpisodeGridInner({
     onPlayRef.current(tile.video);
   }, []);
 
+  const handleMarkUpToHere = useCallback(
+    async (tile: TilePayload) => {
+      if (!meta) return;
+      const plan = episodesUpTo(episodesRef.current, tile.video.id, progressRef.current, {
+        isPlayable: isPlayableRef.current,
+        numbers: numbersRef.current,
+      });
+      if (plan.episodes.length === 0) return;
+      const entries = plan.episodes.map((v) => episodeEntry(meta, v, progressRef.current.get(v.id)));
+      const restoreRows = buildRestoreRows(meta, plan.snapshots);
+      await markWatched(entries, true);
+      rememberEpisodeBatchUndo({
+        metaId: meta.id,
+        metaName: meta.name,
+        count: entries.length,
+        targetEpisodeNumber: tile.number,
+        restoreRows,
+      });
+    },
+    [meta],
+  );
+
   // Single delegated context-menu handler instead of allocating 100-1,100 closures + episodeEntry objects per render.
   const handleContextMenu = useCallback(
     (e: ReactMouseEvent<HTMLElement>) => {
@@ -502,9 +571,22 @@ function EpisodeGridInner({
               stopPropagation: () => e.stopPropagation(),
             } as ReactMouseEvent<HTMLElement>)
           : e;
-      cardMenu(meta, episodeEntry(meta, tile.video, tile.progress), { episode: true }).onContextMenu(evt);
+      const plan = episodesUpTo(episodesRef.current, tile.video.id, progressRef.current, {
+        isPlayable: isPlayableRef.current,
+        numbers: numbersRef.current,
+      });
+      const markUpToOpts =
+        plan.hasEarlierUnwatched && plan.episodes.length > 0
+          ? {
+              markUpToLabel: formatMarkUpToLabel(plan.firstSliceNumber, tile.number),
+              onMarkUpToHere: () => {
+                void handleMarkUpToHere(tile);
+              },
+            }
+          : undefined;
+      cardMenu(meta, episodeEntry(meta, tile.video, tile.progress), { episode: true, ...markUpToOpts }).onContextMenu(evt);
     },
-    [meta],
+    [meta, handleMarkUpToHere],
   );
 
   const handleToggleSelectMode = useCallback((pressed: boolean) => {
@@ -543,8 +625,96 @@ function EpisodeGridInner({
     }
   }, [downloadedSelectedIds, busyRemove, showFeedback]);
 
+  const triggerJumpMiss = useCallback((hint: string) => {
+    if (jumpMissTimerRef.current) clearTimeout(jumpMissTimerRef.current);
+    if (jumpHintTimerRef.current) clearTimeout(jumpHintTimerRef.current);
+    setJumpMiss(true);
+    setJumpHint(hint);
+    jumpMissTimerRef.current = setTimeout(() => {
+      jumpMissTimerRef.current = null;
+      setJumpMiss(false);
+    }, JUMP_MISS_MS);
+    jumpHintTimerRef.current = setTimeout(() => {
+      jumpHintTimerRef.current = null;
+      setJumpHint(null);
+    }, JUMP_HINT_MS);
+  }, []);
+
+  const scheduleJumpHighlightClear = useCallback((id: string) => {
+    if (jumpHighlightTimerRef.current) clearTimeout(jumpHighlightTimerRef.current);
+    setJumpedId(id);
+    jumpHighlightTimerRef.current = setTimeout(() => {
+      jumpHighlightTimerRef.current = null;
+      setJumpedId((cur) => (cur === id ? null : cur));
+    }, JUMP_HIGHLIGHT_MS);
+  }, []);
+
+  const handleJumpFocused = useCallback(
+    (id: string) => {
+      scheduleJumpHighlightClear(id);
+    },
+    [scheduleJumpHighlightClear],
+  );
+
+  const handleJumpSubmit = useCallback(
+    (e: ReactFormEvent<HTMLFormElement>) => {
+      e.preventDefault();
+      const raw = jumpValue.trim();
+      if (!raw) return;
+      const targetNum = Number.parseInt(raw, 10);
+      if (!Number.isFinite(targetNum) || targetNum <= 0) {
+        triggerJumpMiss("Enter a valid episode number");
+        return;
+      }
+      const list = visibleRef.current;
+      let idx = list.findIndex((t) => t.number === targetNum);
+      if (idx < 0) idx = list.findIndex((t) => t.video.episode === targetNum);
+      if (idx < 0) {
+        const hiddenByFilter = tiles.some((t) => t.number === targetNum || t.video.episode === targetNum);
+        triggerJumpMiss(hiddenByFilter ? `Ep ${targetNum} hidden by filters` : `Ep ${targetNum} not in this range`);
+        return;
+      }
+      const found = list[idx];
+      setJumpMiss(false);
+      setJumpHint(null);
+      const seq = ++jumpSeqRef.current;
+      setJumpTarget({ id: found.video.id, index: idx, seq });
+      scheduleJumpHighlightClear(found.video.id);
+
+      if (list.length <= WINDOW_THRESHOLD) {
+        const btn = findTileButton(gridRootRef.current, found.video.id);
+        if (btn) {
+          btn.scrollIntoView?.({ block: "center", behavior: "smooth" });
+          btn.focus({ preventScroll: true });
+        }
+      }
+    },
+    [jumpValue, tiles, triggerJumpMiss, scheduleJumpHighlightClear],
+  );
+
+  const handleJumpKeyDown = useCallback((e: ReactKeyboardEvent<HTMLInputElement>) => {
+    if (e.key !== "Escape") return;
+    e.preventDefault();
+    e.stopPropagation();
+    e.nativeEvent.stopPropagation();
+    e.nativeEvent.stopImmediatePropagation?.();
+    setJumpValue("");
+    setJumpMiss(false);
+    setJumpHint(null);
+    e.currentTarget.blur();
+  }, []);
+
   const total = totalCount ?? episodes.length;
   const pct = total > 0 ? Math.min(100, Math.round((watchedTotal / total) * 100)) : 0;
+  const showJumpInput = visible.length > 50 || total > 100;
+  const minutesPerEpisode = useMemo(
+    () => parseRuntimeMinutes(runtime) || parseRuntimeMinutes(meta?.runtime),
+    [runtime, meta?.runtime],
+  );
+  const binge = useMemo(
+    () => computeBingeEstimate(episodes, progress, { minutesPerEpisode, hideFiller, flagFor, isPlayable }),
+    [episodes, progress, minutesPerEpisode, hideFiller, flagFor, isPlayable],
+  );
   const upNextInSlice = !!upNextId && tiles.some((t) => t.isUpNext);
   const upNextProg = upNextId ? progress.get(upNextId) : undefined;
   const upNextFrac = upNextProg && upNextProg.duration > 0 ? upNextProg.position / upNextProg.duration : 0;
@@ -579,6 +749,7 @@ function EpisodeGridInner({
 
   return (
     <div
+      ref={gridRootRef}
       className="dk-epg"
       data-selecting={selecting || undefined}
       data-shift={shiftHeld || undefined}
@@ -592,11 +763,54 @@ function EpisodeGridInner({
               <span className="dk-epg-bar" aria-hidden><i style={{ transform: `scaleX(${pct / 100})` }} /></span>
             </>
           ) : <span className="dk-epg-stat tabular">{total.toLocaleString()} episodes</span>}
+          {binge.remainingEpisodes > 0 && minutesPerEpisode > 0 && (
+            <span className="dk-epg-binge tabular" data-testid="binge-estimate">
+              <span className="dk-epg-binge-sep" aria-hidden>·</span>
+              <span>~{formatBingeMinutes(binge.remainingMinutes)} left</span>
+              {hideFiller && binge.fillerSkippedCount > 0 && binge.fillerMinutesSaved > 0 && (
+                <span className="dk-epg-binge-saved" data-testid="binge-filler-saved">
+                  <span className="dk-epg-binge-sep" aria-hidden>·</span>
+                  <span>{formatBingeMinutes(binge.fillerMinutesSaved)} filler skipped</span>
+                </span>
+              )}
+            </span>
+          )}
           {onJumpUpNext && upNextNumber != null && !upNextInSlice && (
             <button type="button" className="dk-epg-jump" onClick={onJumpUpNext}><IconPlay size={10} /><span>{activeLabel} · Ep {upNextNumber}</span></button>
           )}
         </div>
         <div className="dk-epg-tools">
+          {showJumpInput && (
+            <form
+              className="dk-epg-goto"
+              data-miss={jumpMiss || undefined}
+              onSubmit={handleJumpSubmit}
+            >
+              <span className="dk-epg-goto-hash" aria-hidden>#</span>
+              <input
+                ref={jumpInputRef}
+                type="text"
+                inputMode="numeric"
+                pattern="[0-9]*"
+                className="dk-epg-goto-input tabular"
+                placeholder="Ep"
+                aria-label="Jump to episode number"
+                value={jumpValue}
+                onChange={(e) => {
+                  const clean = e.target.value.replace(/[^\d]/g, "").slice(0, 5);
+                  setJumpValue(clean);
+                  if (jumpMiss) setJumpMiss(false);
+                  if (jumpHint) setJumpHint(null);
+                }}
+                onKeyDown={handleJumpKeyDown}
+              />
+            </form>
+          )}
+          {jumpHint && (
+            <span className="dk-epg-goto-hint" role="status" aria-live="polite">
+              {jumpHint}
+            </span>
+          )}
           {playableCount > 0 && (
             <Tip content="Select episodes (or Shift+click a range)" side="top">
               <Toggle
@@ -645,6 +859,9 @@ function EpisodeGridInner({
               visible={visible}
               selected={selection.selected}
               selecting={selecting}
+              jumpedId={jumpedId}
+              jumpTarget={jumpTarget}
+              onJumpFocused={handleJumpFocused}
               onTileClick={handleTileClick}
               onTilePointerDown={handleTilePointerDown}
               onTilePointerEnter={handleTilePointerEnter}
@@ -659,6 +876,7 @@ function EpisodeGridInner({
                   tile={tile}
                   selected={selection.selected.has(tile.video.id)}
                   selecting={selecting}
+                  jumped={jumpedId === tile.video.id}
                   onTileClick={handleTileClick}
                   onTilePointerDown={handleTilePointerDown}
                   onTilePointerEnter={handleTilePointerEnter}
@@ -792,6 +1010,8 @@ function EpisodeGridInner({
           </div>
         </div>
       )}
+
+      <EpisodeBatchUndoToast />
     </div>
   );
 }
@@ -854,6 +1074,9 @@ const VirtualizedTileGrid = memo(function VirtualizedTileGrid({
   visible,
   selected,
   selecting,
+  jumpedId,
+  jumpTarget,
+  onJumpFocused,
   onTileClick,
   onTilePointerDown,
   onTilePointerEnter,
@@ -862,17 +1085,23 @@ const VirtualizedTileGrid = memo(function VirtualizedTileGrid({
   visible: readonly TilePayload[];
   selected: ReadonlySet<string>;
   selecting: boolean;
+  jumpedId: string | null;
+  jumpTarget: { id: string; index: number; seq: number } | null;
+  onJumpFocused: (id: string) => void;
   onTileClick: (e: ReactMouseEvent<HTMLButtonElement>, tile: TilePayload) => void;
   onTilePointerDown: (e: ReactPointerEvent<HTMLButtonElement>, tile: TilePayload) => void;
   onTilePointerEnter: (e: ReactPointerEvent<HTMLButtonElement>, tile: TilePayload) => void;
   onContextMenu: (e: ReactMouseEvent<HTMLElement>) => void;
 }) {
   const rowsRef = useRef<HTMLDivElement>(null);
+  const lastFocusedSeqRef = useRef(0);
   const [cols, setCols] = useState(10);
+  const [hasScroller, setHasScroller] = useState(false);
 
   useEffect(() => {
     const el = rowsRef.current;
     if (!el) return;
+    setHasScroller(!!el.closest(SCROLLER_SELECTOR));
     const host = el.closest<HTMLElement>(".dk-dlg") ?? el;
     const sync = (w: number) => {
       const next = colsForDialogWidth(w);
@@ -887,11 +1116,42 @@ const VirtualizedTileGrid = memo(function VirtualizedTileGrid({
 
   const rowCount = Math.ceil(visible.length / cols);
   const win = useVerticalWindow(rowsRef, rowCount, { estimateRowHeight: 48, overscan: 6, threshold: 10 });
+  const targetRow = jumpTarget && jumpTarget.index >= 0 && jumpTarget.index < visible.length ? Math.floor(jumpTarget.index / cols) : -1;
+
+  // Scroll the virtualized container to the jumped row when inside a scrollable dialog.
+  useEffect(() => {
+    if (!jumpTarget || targetRow < 0) return;
+    const rowsEl = rowsRef.current;
+    if (!rowsEl) return;
+    const scroller = rowsEl.closest<HTMLElement>(SCROLLER_SELECTOR);
+    if (!scroller) return;
+    const sampleRow = rowsEl.querySelector<HTMLElement>(".dk-epg-row");
+    const rowH = sampleRow && sampleRow.offsetHeight > 30 ? sampleRow.offsetHeight : 48;
+    const listTop = rowsEl.getBoundingClientRect().top - scroller.getBoundingClientRect().top + scroller.scrollTop;
+    const nextTop = Math.max(0, listTop + targetRow * rowH - (scroller.clientHeight || 600) / 2 + rowH / 2);
+    scroller.scrollTo?.({ top: nextTop, behavior: "smooth" });
+  }, [jumpTarget, targetRow]);
+
   const rowIndices = useMemo(() => {
     const out: number[] = [];
     for (let r = win.start; r < win.end; r++) out.push(r);
+    if (!hasScroller && targetRow >= 0 && targetRow < rowCount && (targetRow < win.start || targetRow >= win.end)) {
+      out.push(targetRow);
+      out.sort((a, b) => a - b);
+    }
     return out;
-  }, [win.start, win.end]);
+  }, [win.start, win.end, hasScroller, targetRow, rowCount]);
+
+  // Focus the jumped tile as soon as its row is mounted in the DOM.
+  useEffect(() => {
+    if (!jumpTarget || lastFocusedSeqRef.current === jumpTarget.seq) return;
+    const btn = findTileButton(rowsRef.current, jumpTarget.id);
+    if (!btn) return;
+    lastFocusedSeqRef.current = jumpTarget.seq;
+    if (!hasScroller) btn.scrollIntoView?.({ block: "center", behavior: "smooth" });
+    btn.focus({ preventScroll: true });
+    onJumpFocused(jumpTarget.id);
+  }, [jumpTarget, rowIndices, hasScroller, onJumpFocused]);
 
   return (
     <div ref={rowsRef} className="dk-epg-rows" role="list" aria-label="Episodes" onContextMenu={onContextMenu}>
@@ -908,6 +1168,7 @@ const VirtualizedTileGrid = memo(function VirtualizedTileGrid({
                 tile={tile}
                 selected={selected.has(tile.video.id)}
                 selecting={selecting}
+                jumped={jumpedId === tile.video.id}
                 onTileClick={onTileClick}
                 onTilePointerDown={onTilePointerDown}
                 onTilePointerEnter={onTilePointerEnter}
@@ -926,6 +1187,7 @@ const EpisodeTile = memo(function EpisodeTile({
   tile,
   selected,
   selecting,
+  jumped,
   onTileClick,
   onTilePointerDown,
   onTilePointerEnter,
@@ -934,6 +1196,7 @@ const EpisodeTile = memo(function EpisodeTile({
   tile: TilePayload;
   selected: boolean;
   selecting: boolean;
+  jumped: boolean;
   onTileClick: (e: ReactMouseEvent<HTMLButtonElement>, tile: TilePayload) => void;
   onTilePointerDown: (e: ReactPointerEvent<HTMLButtonElement>, tile: TilePayload) => void;
   onTilePointerEnter: (e: ReactPointerEvent<HTMLButtonElement>, tile: TilePayload) => void;
@@ -959,6 +1222,7 @@ const EpisodeTile = memo(function EpisodeTile({
         disabled={s.unreleased}
         data-ep-id={v.id}
         data-selected={selected || undefined}
+        data-jumped={jumped ? "true" : undefined}
         data-up-next={isUpNext || undefined}
         data-watched={s.watched || undefined}
         data-downloaded={downloaded || undefined}

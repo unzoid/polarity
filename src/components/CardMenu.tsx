@@ -34,6 +34,8 @@ interface Target {
   entry?: Progress;
   episode?: boolean;
   onRemoveContinue?: () => void;
+  onMarkUpToHere?: () => void;
+  markUpToLabel?: string;
   open?: () => void;
   linked?: boolean;
   x: number;
@@ -57,12 +59,19 @@ export function menuPoint(e: ReactMouseEvent<HTMLElement>) {
 export const openCardMenu = (item: MetaPreview, at: { x: number; y: number }, open?: () => void, { linked = true } = {}) =>
   targetStore.set({ item, open, linked, ...at, key: ++opened });
 
+export interface CardMenuOptions {
+  episode?: boolean;
+  onRemoveContinue?: () => void;
+  onMarkUpToHere?: () => void;
+  markUpToLabel?: string;
+}
+
 /** Spread on a card: `<button {...cardMenu(item)}>`. */
-export const cardMenu = (item: MetaPreview, entry?: Progress, { episode = false, onRemoveContinue }: { episode?: boolean; onRemoveContinue?: () => void } = {}) => ({
+export const cardMenu = (item: MetaPreview, entry?: Progress, { episode = false, onRemoveContinue, onMarkUpToHere, markUpToLabel }: CardMenuOptions = {}) => ({
   onContextMenu: (e: ReactMouseEvent<HTMLElement>) => {
     e.preventDefault();
     e.stopPropagation();
-    targetStore.set({ item, entry, episode, onRemoveContinue, ...menuPoint(e), key: ++opened });
+    targetStore.set({ item, entry, episode, onRemoveContinue, onMarkUpToHere, markUpToLabel, ...menuPoint(e), key: ++opened });
   },
 });
 
@@ -70,7 +79,7 @@ export const cardMenu = (item: MetaPreview, entry?: Progress, { episode = false,
 export function useCardMenu(
   item: MetaPreview,
   entry?: Progress,
-  opts?: { episode?: boolean; onRemoveContinue?: () => void },
+  opts?: CardMenuOptions,
 ) {
   const latest = useRef({ item, entry, opts });
   latest.current = { item, entry, opts };
@@ -80,7 +89,16 @@ export function useCardMenu(
         e.preventDefault();
         e.stopPropagation();
         const { item: it, entry: en, opts: o } = latest.current;
-        targetStore.set({ item: it, entry: en, episode: o?.episode ?? false, onRemoveContinue: o?.onRemoveContinue, ...menuPoint(e), key: ++opened });
+        targetStore.set({
+          item: it,
+          entry: en,
+          episode: o?.episode ?? false,
+          onRemoveContinue: o?.onRemoveContinue,
+          onMarkUpToHere: o?.onMarkUpToHere,
+          markUpToLabel: o?.markUpToLabel,
+          ...menuPoint(e),
+          key: ++opened,
+        });
       },
     }),
     [],
@@ -151,6 +169,8 @@ function OpenMenu({ target }: { target: Target }) {
     episode: target.episode,
     open: target.open,
     onRemoveContinue: target.onRemoveContinue,
+    onMarkUpToHere: target.onMarkUpToHere,
+    markUpToLabel: target.markUpToLabel,
     extraPlay: (a) => [
       {
         id: "similar",

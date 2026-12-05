@@ -22,7 +22,7 @@ export interface CardMenuChoice {
 }
 
 export function useCardMenuActions({
-  item, entry, episode = false, tv = false, open, onRemoveContinue, onOpenPlaylists, onNavigate, wrapAction, extraPlay, extraGroup,
+  item, entry, episode = false, tv = false, open, onRemoveContinue, onMarkUpToHere, markUpToLabel, onOpenPlaylists, onNavigate, wrapAction, extraPlay, extraGroup,
 }: {
   item: MetaPreview;
   entry?: Progress;
@@ -30,6 +30,8 @@ export function useCardMenuActions({
   tv?: boolean;
   open?: () => void;
   onRemoveContinue?: () => void;
+  onMarkUpToHere?: () => void;
+  markUpToLabel?: string;
   onOpenPlaylists?: () => void;
   onNavigate?: () => void;
   wrapAction?: (fn: () => void) => () => void;
@@ -87,6 +89,15 @@ export function useCardMenuActions({
   const watched: CardMenuChoice[] = [];
   if (a.episodeUnwatched) watched.push({ id: "episode-watched", label: `Mark ${a.episodeLabel} as Watched`, icon: "watched", symbol: "checkmark.circle", run: wrap(a.markEpisodeWatched) });
   if (!tv && a.episodeWatched) watched.push({ id: "episode-unwatched", label: `Mark ${a.episodeLabel} as Unwatched`, icon: "reset", symbol: "arrow.uturn.backward.circle", run: wrap(a.markEpisodeUnwatched) });
+  if (!tv && episode && onMarkUpToHere) {
+    watched.push({
+      id: "episode-watched-up-to",
+      label: markUpToLabel ?? "Mark Up to Here as Watched",
+      icon: "watched",
+      symbol: "checkmark.circle",
+      run: wrap(onMarkUpToHere),
+    });
+  }
   watched.push({
     id: "watched", label: `Mark ${a.isSeries ? "Show " : ""}as ${a.allWatched ? "Unwatched" : "Watched"}`,
     icon: a.allWatched ? "reset" : "watched", symbol: a.allWatched ? "arrow.uturn.backward.circle" : "checkmark.circle",
