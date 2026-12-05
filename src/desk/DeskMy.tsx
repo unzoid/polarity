@@ -5,13 +5,15 @@ import { DownloadsSummaryCard, MyProfileButton, PlaylistTrashFlow, useMyLibrary 
 import type { EmptyArtName } from "../components/ui/EmptyArt";
 import { EmptyScene } from "../components/ui/EmptyScene";
 import { progressFraction, progressItem } from "../lib/catalog";
-import { createPlaylist, MAX_PLAYLISTS } from "../lib/library";
+import { createPlaylist, MAX_PLAYLISTS, useDownloads, watchedFraction } from "../lib/library";
+import { computeWatchStats, type TopShow } from "../lib/library/watchStats";
 import { lazyNamed } from "../lib/ui";
 import { IconDownload, IconPlus } from "../phone/icons";
 import { TopBar } from "./Bar";
 import type { Chrome } from "./Nav";
 import { openProfiles } from "./Profiles";
 import { ContinueRow, Poster, Row } from "./Rows";
+import { WatchStatsSheet, WatchStatsStrip } from "./WatchStatsSheet";
 
 const ImportPlaylistDialog = lazyNamed(() => import("../components/library/ImportPlaylist"), "ImportPlaylistDialog");
 
@@ -23,8 +25,29 @@ const ImportPlaylistDialog = lazyNamed(() => import("../components/library/Impor
 export const DeskMy = memo(function DeskMy({ chrome }: { chrome: Chrome }) {
   const scroller = useRef<HTMLDivElement>(null);
   const { me, saved, history, playlists, watching, importing, setImporting, navigate, tab } = useMyLibrary();
+  const { data: downloads } = useDownloads();
+  const [insightsOpen, setInsightsOpen] = useState(false);
   const [everImported, setEverImported] = useState(false);
   if (importing && !everImported) setEverImported(true);
+  const inProgress = useMemo(() => watching.filter((e) => !e.upNext).map((e) => e.progress), [watching]);
+  const stats = useMemo(
+    () => computeWatchStats({ history, saved, watching: inProgress, downloads, watchedThreshold: watchedFraction() }),
+    [history, saved, inProgress, downloads],
+  );
+  const openInsights = useCallback(() => setInsightsOpen(true), []);
+  const closeInsights = useCallback(() => setInsightsOpen(false), []);
+  const openShowFromInsights = useCallback(
+    (show: TopShow) => {
+      setInsightsOpen(false);
+      navigate({
+        name: "detail",
+        type: "series",
+        id: show.metaId,
+        preview: { id: show.metaId, type: "series", name: show.name, poster: show.poster, background: show.background },
+      });
+    },
+    [navigate],
+  );
   const playlistIds = useMemo(() => playlists.map((p) => p.id), [playlists]);
   const selection = useSelection(playlistIds);
   const playlistRow = useRef<HTMLDivElement>(null);
@@ -45,6 +68,7 @@ export const DeskMy = memo(function DeskMy({ chrome }: { chrome: Chrome }) {
       {chrome === "tabs" && <TopBar scroller={scroller} profile={false} lead={<MyProfileButton prefix="dk" me={me} onClick={openProfiles} />} />}
       <div className="dk-scroll" ref={scroller}>
         <DownloadsSummaryCard variant="desk" />
+        <WatchStatsStrip stats={stats} onOpen={openInsights} />
         <div className="dk-rows">
           {watching.length > 0 && <ContinueRow />}
           {saved?.length ? (
@@ -100,6 +124,15 @@ export const DeskMy = memo(function DeskMy({ chrome }: { chrome: Chrome }) {
           )}
         </div>
       </div>
+      {insightsOpen && (
+        <WatchStatsSheet
+          open={insightsOpen}
+          stats={stats}
+          profileName={me?.name}
+          onClose={closeInsights}
+          onOpenShow={openShowFromInsights}
+        />
+      )}
       {everImported && (
         <Suspense fallback={null}>
           <ImportPlaylistDialog open={importing} onClose={() => setImporting(false)} onCreated={(id) => navigate({ name: "playlist", id })} />

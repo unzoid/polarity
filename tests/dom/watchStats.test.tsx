@@ -1,0 +1,252 @@
+import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { DeskMy } from "../../src/desk/DeskMy";
+import { WatchStatsSheet } from "../../src/desk/WatchStatsSheet";
+import type { Download } from "../../src/lib/library/downloads";
+import { computeWatchStats, type TopShow } from "../../src/lib/library/watchStats";
+import { keys } from "../../src/lib/net/queryKeys";
+import { useRouter, type Route } from "../../src/lib/router";
+import type { LibraryItem, Progress } from "../../src/lib/types";
+import { renderWithQuery } from "./helpers";
+import { click, press, stubTauriInvoke } from "./render";
+
+let restoreTauri: (() => void) | undefined;
+
+beforeEach(() => {
+  restoreTauri = stubTauriInvoke((cmd) => {
+    if (cmd === "downloads_list") return [];
+    if (cmd === "watch_history") return [];
+    if (cmd === "continue_watching") return [];
+    if (cmd === "library_list") return [];
+    return null;
+  });
+});
+
+afterEach(() => {
+  restoreTauri?.();
+  restoreTauri = undefined;
+});
+
+function RouteProbe({ onRoute }: { onRoute: (r: Route) => void }) {
+  const { current } = useRouter();
+  onRoute(current);
+  return null;
+}
+
+const now = Date.now();
+const day = 86_400_000;
+
+const sampleHistory: Progress[] = [
+  {
+    metaId: "tt9100001",
+    videoId: "tt9100001",
+    type: "movie",
+    name: "The Glass Orchard",
+    position: 7200,
+    duration: 7200,
+    updatedAt: now - 2 * 3_600_000,
+  },
+  {
+    metaId: "tt9200001",
+    videoId: "tt9200001:1:1",
+    type: "series",
+    name: "Low Water Station",
+    poster: "https://art.example/low-water.jpg",
+    season: 1,
+    episode: 1,
+    position: 3600,
+    duration: 3600,
+    updatedAt: now - day,
+  },
+  {
+    metaId: "tt9200002",
+    videoId: "tt9200002:1:1",
+    type: "series",
+    name: "Blue Hour",
+    season: 1,
+    episode: 1,
+    position: 3000,
+    duration: 3000,
+    updatedAt: now - 4 * day,
+  },
+];
+
+const sampleWatching: Progress[] = [
+  {
+    metaId: "tt9200001",
+    videoId: "tt9200001:1:2",
+    type: "series",
+    name: "Low Water Station",
+    poster: "https://art.example/low-water.jpg",
+    season: 1,
+    episode: 2,
+    position: 1800,
+    duration: 3600,
+    updatedAt: now - 30 * 60_000,
+  },
+];
+
+const sampleSaved: LibraryItem[] = [
+  { id: "tt9100001", type: "movie", name: "The Glass Orchard", addedAt: now - 10 * day },
+  { id: "tt9100002", type: "movie", name: "Northbound", addedAt: now - 8 * day },
+  { id: "tt9100003", type: "movie", name: "Paper Lanterns", addedAt: now - 6 * day },
+];
+
+const sampleDownloads: Download[] = [
+  {
+    id: "tt9100001",
+    metaId: "tt9100001",
+    type: "movie",
+    name: "The Glass Orchard",
+    quality: "1080p",
+    file: "/downloads/tt9100001.mkv",
+    received: 2_400_000_000,
+    total: 2_400_000_000,
+    state: "done",
+    addedAt: now - day,
+  },
+];
+
+describe("DeskMy Watch Insights", () => {
+  test("hides the watch insights summary strip when watch history and watching are empty", async () => {
+    const { container } = await renderWithQuery(<DeskMy chrome="nav" />, {
+      account: "signed-out",
+      router: true,
+      seed: [
+        [keys.history, []],
+        [keys.continue, []],
+        [keys.library, sampleSaved],
+        [["downloads"], sampleDownloads],
+      ],
+    });
+
+    expect(container.querySelector(".dk-ws-strip")).toBeNull();
+    expect(document.querySelector(".dk-ws-layer")).toBeNull();
+  });
+
+  test("renders summary strip, opens insights modal with metrics & 84-day heatmap, navigates to top show, and dismisses on Escape", async () => {
+    let latestRoute: Route | null = null;
+
+    const { container } = await renderWithQuery(
+      <>
+        <DeskMy chrome="nav" />
+        <RouteProbe onRoute={(r) => { latestRoute = r; }} />
+      </>,
+      {
+        account: "signed-out",
+        router: true,
+        seed: [
+          [keys.history, sampleHistory],
+          [keys.continue, sampleWatching],
+          [keys.library, sampleSaved],
+          [["downloads"], sampleDownloads],
+        ],
+      },
+    );
+
+    const strip = container.querySelector<HTMLButtonElement>(".dk-ws-strip");
+    expect(strip).not.toBeNull();
+    // 7200 + 3600 + 3000 + 1800 = 15600s = 4h 20m
+    expect(strip!.textContent).toContain("4h 20m watched");
+    expect(strip!.textContent).toContain("1 movie");
+    expect(strip!.textContent).toContain("2 episodes");
+    expect(strip!.textContent).toContain("View Insights");
+
+    // Open WatchStatsSheet
+    await click(strip);
+    const dialog = document.querySelector<HTMLElement>(".dk-ws-layer");
+    expect(dialog).not.toBeNull();
+    expect(dialog!.getAttribute("role")).toBe("dialog");
+    expect(dialog!.getAttribute("aria-modal")).toBe("true");
+    expect(dialog!.textContent).toContain("Watch Insights");
+    expect(dialog!.textContent).toContain("4h 20m");
+    expect(dialog!.textContent).toContain("2 in backlog");
+    expect(dialog!.textContent).toContain("Offline library");
+    expect(dialog!.textContent).toContain("2.4 GB");
+
+    // 84 heatmap cells with tooltips and active levels
+    const cells = [...dialog!.querySelectorAll<HTMLElement>(".dk-ws-cell")];
+    expect(cells).toHaveLength(84);
+    const activeCells = cells.filter((c) => Number(c.dataset.level) > 0);
+    expect(activeCells.length).toBeGreaterThanOrEqual(3);
+    expect(activeCells[0].getAttribute("title")).toContain("item");
+
+    // Movie vs series proportion bar (7200 vs 8400 => 46% vs 54%)
+    expect(dialog!.textContent).toContain("Movies");
+    expect(dialog!.textContent).toContain("46%");
+    expect(dialog!.textContent).toContain("Series");
+    expect(dialog!.textContent).toContain("54%");
+
+    // Top Watched Shows: Low Water Station (1 ep + 5400s) beats Blue Hour (1 ep + 3000s)
+    const showButtons = [...dialog!.querySelectorAll<HTMLButtonElement>(".dk-ws-show")];
+    expect(showButtons).toHaveLength(2);
+    expect(showButtons[0].textContent).toContain("Low Water Station");
+    expect(showButtons[0].textContent).toContain("1 episode");
+    expect(showButtons[0].textContent).toContain("1h 30m");
+    expect(showButtons[1].textContent).toContain("Blue Hour");
+
+    // Dismiss via Escape
+    await press("Escape", dialog!);
+    expect(document.querySelector(".dk-ws-layer")).toBeNull();
+
+    // Reopen and dismiss via scrim click
+    await click(strip);
+    const scrim = document.querySelector<HTMLElement>(".dk-ws-scrim");
+    expect(scrim).not.toBeNull();
+    await click(scrim);
+    expect(document.querySelector(".dk-ws-layer")).toBeNull();
+
+    // Reopen and click Top Watched Show -> navigates to detail and closes modal
+    await click(strip);
+    const firstShow = document.querySelector<HTMLButtonElement>(".dk-ws-show");
+    expect(firstShow).not.toBeNull();
+    await click(firstShow);
+    expect(document.querySelector(".dk-ws-layer")).toBeNull();
+    expect(latestRoute).toMatchObject({
+      name: "detail",
+      type: "series",
+      id: "tt9200001",
+      preview: { id: "tt9200001", type: "series", name: "Low Water Station" },
+    });
+  });
+
+  test("WatchStatsSheet renders multi-episode ranking and fires onOpenShow / onClose cleanly", async () => {
+    const stats = computeWatchStats({
+      history: [
+        ...Array.from({ length: 4 }, (_, i) => ({
+          metaId: "tt9200010",
+          videoId: `tt9200010:1:${i + 1}`,
+          type: "series" as const,
+          name: "Kingsbridge",
+          position: 3000,
+          duration: 3000,
+          updatedAt: now - (i + 1) * day,
+        })),
+      ],
+      now,
+    });
+    let opened: TopShow | null = null;
+    let closed = 0;
+
+    await renderWithQuery(
+      <WatchStatsSheet
+        open
+        stats={stats}
+        profileName="Alex"
+        onClose={() => { closed += 1; }}
+        onOpenShow={(show) => { opened = show; }}
+      />,
+    );
+
+    const dialog = document.querySelector<HTMLElement>(".dk-ws-layer");
+    expect(dialog).not.toBeNull();
+    expect(dialog!.textContent).toContain("Alex · Local viewing summary");
+    expect(dialog!.textContent).toContain("Kingsbridge");
+    expect(dialog!.textContent).toContain("4 episodes");
+
+    await click(dialog!.querySelector(".dk-ws-show"));
+    expect(opened).toMatchObject({ metaId: "tt9200010", name: "Kingsbridge", episodes: 4 });
+
+    await click(dialog!.querySelector(".dk-ws-close"));
+    expect(closed).toBe(1);
+  });
+});
