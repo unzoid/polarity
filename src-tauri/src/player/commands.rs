@@ -2,13 +2,14 @@
 //! allow-listed commands and properties, picture/sound presets, stop, and a
 //! snapshot of the frame for blurred overlays.
 
+use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 
 use polar_player::allow::{check_command, check_property, is_web_url};
 use polar_player::crop::{zoom_for, CROPDETECT};
 use polar_player::thumbs::{ThumbResponse, ThumbUnavailable};
-use polar_player::tune::Tune;
+use polar_player::tune::{FrameRateMatch, Tune};
 use serde_json::{json, Value};
 use tauri::{AppHandle, Manager, State, WebviewWindow};
 
@@ -18,7 +19,7 @@ use super::mpv_binary;
 #[cfg(mpv_apple)]
 use super::mpv_library;
 use super::preroll::{opening, Lookahead, Opening};
-use super::{thumbs, Mpv, SourceInfo, REQUEST_TIMEOUT, SLOW_REQUEST_TIMEOUT};
+use super::{invalidate_probe, thumbs, Mpv, SourceInfo, REQUEST_TIMEOUT, SLOW_REQUEST_TIMEOUT};
 use crate::commands::CmdError;
 use crate::locks::Locked;
 use crate::AppState;
@@ -103,6 +104,30 @@ pub fn player_set_brightness(level: Option<f64>) {
     let _ = level;
 }
 
+/// Pre-warm mpv (spawn process / init libmpv and subscribe to observed properties) so cold start
+/// overlaps with stream fetching or `torrent_open` instead of blocking first-frame startup serially.
+#[tauri::command]
+pub async fn mpv_warm(
+    app: AppHandle,
+    window: WebviewWindow,
+    state: State<'_, AppState>,
+    user_config: Option<bool>,
+) -> Result<(), CmdError> {
+    state.mpv.touch();
+    state.mpv.ensure(&app, &window, user_config.unwrap_or(false)).await.map_err(CmdError::Player)?;
+    if state.mpv.active_owner.load(Ordering::Acquire) == 0 {
+        state.mpv.schedule_idle_shutdown(&app);
+    }
+    Ok(())
+}
+
+/// Schedule idle shutdown if mpv was started/warmed and nobody currently owns playback (MEDIUM-1).
+fn maybe_schedule_idle_on_abort(app: &AppHandle, mpv: &Mpv) {
+    if mpv.is_connected() && mpv.active_owner.load(Ordering::Acquire) == 0 {
+        mpv.schedule_idle_shutdown(app);
+    }
+}
+
 /// Load `url` (optionally starting at `start` seconds) and play. With `probe_id`,
 /// the link check reports its steps as `player://probe` events. `headers` are
 /// the stream's `behaviorHints.proxyHeaders.request`; only those
@@ -110,6 +135,8 @@ pub fn player_set_brightness(level: Option<f64>) {
 /// (Watch a Link), checked without the placeholder rule for add-on streams (#474).
 /// `owner`: the page's player that asks, so a load it no longer wants is dropped (`polar_player::turns`).
 /// `user_config`: mpv reads the user's own mpv folder (desktop; restarted with or without it when that changes).
+/// `initial_props`: optional allow-listed mpv properties pipelined into the `loadfile` IPC batch.
+/// `start_paused`: optional flag to start paused without an unpause-then-repause flash.
 #[tauri::command]
 // The webview's arguments, plus the three Tauri hands in.
 #[allow(clippy::too_many_arguments)]
@@ -120,13 +147,31 @@ pub async fn mpv_load(
     url: String,
     start: Option<f64>,
     probe_id: Option<u32>,
-    headers: Option<std::collections::HashMap<String, String>>,
+    headers: Option<HashMap<String, String>>,
     link: Option<bool>,
     owner: Option<u64>,
     user_config: Option<bool>,
+    initial_props: Option<HashMap<String, Value>>,
+    start_paused: Option<bool>,
 ) -> Result<(), CmdError> {
     const ONLY_ALLOWED: &str = "only http(s) streams, downloads and files you opened can be played";
     state.mpv.turns.ask(owner);
+    // Validate any pipelined initial properties against the allowlist up front.
+    let mut validated_props = Vec::new();
+    let mut initial_pause_prop = None;
+    if let Some(props) = initial_props {
+        for (name, val) in props {
+            check_property(&name).map_err(CmdError::Unsupported)?;
+            if name == "pause" {
+                initial_pause_prop = val.as_bool();
+                continue;
+            }
+            validated_props.push((name, val));
+        }
+        validated_props.sort_by(|a, b| a.0.cmp(&b.0));
+    }
+    let final_pause = start_paused.unwrap_or(false) || initial_pause_prop == Some(true);
+
     // Web streams, a finished download, or a file the user opened - never any other path on disk.
     let downloaded = app.state::<Arc<crate::downloads::Downloads>>().owns(&url);
     let opened = app.state::<Arc<crate::local_files::LocalFiles>>().owns(&url);
@@ -136,12 +181,14 @@ pub async fn mpv_load(
     // Ours as they are: a download, a file the user opened, or the torrent engine's loopback link.
     let torrent = crate::torrent::owns(&app, &url);
     let local = downloaded || opened || torrent;
+    let orig_url = url.clone();
     // A link that's not ready yet, or a placeholder clip in place of the video.
     let headers =
         if local { Vec::new() } else { polar_player::headers::playback_headers(&headers.unwrap_or_default()) };
     state.mpv.touch();
     let user_config = user_config.unwrap_or(false);
-    // Run the link check and mpv cold-start concurrently so process/libmpv init hides behind the first RTT.
+    // Run the link check and mpv cold-start concurrently OUTSIDE `lifecycle_lock` so process/libmpv
+    // init hides behind the first RTT and never blocks a concurrent `mpv_stop`.
     let url = if local {
         state.mpv.ensure(&app, &window, user_config).await.map_err(CmdError::Player)?;
         url
@@ -155,7 +202,7 @@ pub async fn mpv_load(
             Err(err) => {
                 // Don't leave a cold-started mpv running indefinitely when the link check fails.
                 if ensured.is_ok() {
-                    state.mpv.schedule_idle_shutdown(&app);
+                    maybe_schedule_idle_on_abort(&app, &state.mpv);
                 }
                 return Err(err);
             }
@@ -165,18 +212,15 @@ pub async fn mpv_load(
     };
     // Where the check ended up must still be a web link (it refuses redirects off the web itself).
     if !local && !is_web_url(&url) {
+        maybe_schedule_idle_on_abort(&app, &state.mpv);
         return Err(CmdError::Unsupported(ONLY_ALLOWED.into()));
     }
     // The link check and starting mpv took a while: a player picked since then is the one to load.
     if !state.mpv.turns.wanted(owner) {
+        maybe_schedule_idle_on_abort(&app, &state.mpv);
         return Ok(());
     }
-    // Apply any known user `Tune` BEFORE `loadfile` so audio/video filters, HDR and autocrop are
-    // active from the very first frame (no mid-stream decoder reinit).
-    let desired = *state.mpv.desired_tune.locked();
-    if let Some(desired) = desired {
-        let _ = apply_tune(&app, &state.mpv, desired).await;
-    }
+
     let mut options = String::new();
     if let Some(s) = start.filter(|s| *s > 1.0) {
         options = format!("start={s:.2}");
@@ -185,35 +229,97 @@ pub async fn mpv_load(
     if opened {
         options = if options.is_empty() { "sub-auto=fuzzy".into() } else { format!("{options},sub-auto=fuzzy") };
     }
-    if !state.mpv.turns.wanted(owner) {
-        return Ok(());
-    }
-    // A new file is measured afresh (autocrop): drop the last one's crop.
-    let load = state.mpv.loads.fetch_add(1, Ordering::SeqCst) + 1;
-    state.mpv.held.store(false, Ordering::SeqCst);
-    state.mpv.playhead.store(f64::NAN.to_bits(), Ordering::SeqCst);
-    // The add-on's headers for this source, or none left over from the last one.
     let fields = polar_player::headers::mpv_fields(&headers);
-    *state.mpv.source.locked() = Some(SourceInfo { load, url: url.clone(), fields: fields.clone(), torrent });
-    state.mpv.thumbs.reset(load);
-    // Autocrop: probe the opening while this load buffers, and start paused
-    // until the probe is done or out of time (docs/autocrop.md §3).
-    // Never probe torrents: random remote seeks starve sequential piece startup.
-    let probe = (!torrent && state.mpv.tuned.locked().autocrop).then(|| {
-        *state.mpv.opening.locked() = Some(Opening::Probing(load));
-        tauri::async_runtime::spawn(opening(url.clone(), fields.clone(), start.unwrap_or(0.0)))
-    });
-    if !state.mpv.turns.wanted(owner) {
-        return Ok(());
-    }
-    state.mpv.turns.opened(owner);
-    let loaded = load_paused(&state, &url, fields, &options, probe.is_some()).await;
-    let found = match probe {
-        Some(task) if loaded.is_ok() => task.await.ok().flatten(),
-        // The probe stops by itself once its wait is over.
-        _ => None,
+
+    // Phase 1 commit (serialized with `mpv_stop` via `lifecycle_lock`, CRITICAL-1).
+    let (load, probe) = {
+        let _life = state.mpv.lifecycle_lock.lock().await;
+        if !state.mpv.turns.wanted(owner) {
+            maybe_schedule_idle_on_abort(&app, &state.mpv);
+            return Ok(());
+        }
+        state.mpv.touch();
+        // Apply any known user `Tune` BEFORE `loadfile` (and after any prior `mpv_stop` cadence reset)
+        // so audio/video filters, HDR, Frame Rate Match and autocrop are active from frame 1.
+        let desired = *state.mpv.desired_tune.locked();
+        if let Some(desired) = desired {
+            let _ = apply_tune(&app, &state.mpv, desired).await;
+        }
+        if !state.mpv.turns.wanted(owner) {
+            maybe_schedule_idle_on_abort(&app, &state.mpv);
+            return Ok(());
+        }
+        // A new file is measured afresh (autocrop): drop the last one's crop.
+        let load = state.mpv.loads.fetch_add(1, Ordering::SeqCst) + 1;
+        state.mpv.held.store(false, Ordering::SeqCst);
+        state.mpv.playhead.store(f64::NAN.to_bits(), Ordering::SeqCst);
+        *state.mpv.source.locked() = Some(SourceInfo {
+            load,
+            url: url.clone(),
+            fields: fields.clone(),
+            probe_url: (!local).then(|| orig_url.clone()),
+            probe_headers: headers.clone(),
+            torrent,
+        });
+        state.mpv.thumbs.reset(load);
+        let tuned_now = *state.mpv.tuned.locked();
+        // Autocrop: probe the opening while this load buffers, and start paused
+        // until the probe is done or out of time (docs/autocrop.md §3).
+        // Never probe torrents: random remote seeks starve sequential piece startup.
+        let probe = (!torrent && tuned_now.autocrop).then(|| {
+            *state.mpv.opening.locked() = Some(Opening::Probing(load));
+            tauri::async_runtime::spawn(opening(url.clone(), fields.clone(), start.unwrap_or(0.0)))
+        });
+
+        state.mpv.turns.opened(owner);
+        state.mpv.set_active_owner(owner);
+        let loaded = load_paused(
+            &state,
+            &url,
+            fields,
+            &options,
+            tuned_now.deband.mpv_deband(),
+            &validated_props,
+            probe.is_some(),
+            final_pause,
+        )
+        .await;
+
+        if let Err(err) = loaded {
+            if !local {
+                invalidate_probe(&orig_url, Some(&url), &headers);
+            }
+            if probe.is_some() {
+                let mut slot = state.mpv.opening.locked();
+                if matches!(*slot, Some(Opening::Probing(l)) if l == load) {
+                    *slot = None;
+                }
+            }
+            if state.mpv.turns.may_stop(owner) {
+                state.mpv.turns.stopped_by(owner);
+                state.mpv.clear_active_owner(owner);
+            }
+            maybe_schedule_idle_on_abort(&app, &state.mpv);
+            return Err(err);
+        }
+
+        // Fast path (no autocrop opening probe): `pause=final_pause` was already pipelined in
+        // `load_paused`'s single batch, so show the video layer under the same `lifecycle_lock` and finish!
+        if probe.is_none() {
+            state.mpv.set_visible(true).await;
+            return Ok(());
+        }
+        (load, probe)
     };
-    // Stopped or superseded while loading paused or probing the opening: don't zoom, unpause or show mpv.
+
+    // Await slow network opening probe OUTSIDE `lifecycle_lock` so stop/supersede never stalls.
+    let found = match probe {
+        Some(task) => task.await.ok().flatten(),
+        None => None,
+    };
+
+    // Phase 2 commit (re-acquire `lifecycle_lock` and re-check ownership).
+    let _life = state.mpv.lifecycle_lock.lock().await;
     if !state.mpv.turns.wanted(owner) {
         {
             let mut slot = state.mpv.opening.locked();
@@ -222,9 +328,11 @@ pub async fn mpv_load(
             }
         }
         if state.mpv.turns.may_stop(owner) {
+            state.mpv.turns.stopped_by(owner);
+            state.mpv.clear_active_owner(owner);
+            state.mpv.schedule_idle_shutdown(&app);
             state.mpv.set_visible(false).await;
             let _ = state.mpv.request(json!(["stop"])).await;
-            state.mpv.turns.stopped_by(owner);
         }
         return Ok(());
     }
@@ -254,65 +362,129 @@ pub async fn mpv_load(
             *slot = found.map(|f| Opening::Ready { load, full: f.full, bars: f.bars });
         }
     }
-    loaded?;
-    if let Some(z) = initial_zoom {
+    state.mpv.touch();
+    let finish_res = if let Some(z) = initial_zoom {
         state.mpv.zoom_nonzero.store(true, Ordering::Relaxed);
-        let results = state
+        state
             .mpv
-            .request_batch(&[json!(["set_property", "video-zoom", z]), json!(["set_property", "pause", false])])
+            .request_batch(&[json!(["set_property", "video-zoom", z]), json!(["set_property", "pause", final_pause])])
             .await
-            .map_err(CmdError::Player)?;
-        if let Some(Err(e)) = results.get(1) {
-            return Err(CmdError::Player(e.clone()));
-        }
+            .map_err(CmdError::Player)
+            .and_then(|results| match results.get(1) {
+                Some(Err(e)) => Err(CmdError::Player(e.clone())),
+                _ => Ok(()),
+            })
     } else {
-        state.mpv.set_prop("pause", false).await.map_err(CmdError::Player)?;
+        state.mpv.set_prop("pause", final_pause).await.map_err(CmdError::Player)
+    };
+    if let Err(err) = finish_res {
+        if !local {
+            invalidate_probe(&orig_url, Some(&url), &headers);
+        }
+        return Err(err);
     }
     state.mpv.set_visible(true).await;
     Ok(())
 }
 
-/// Send the headers, reset zoom if needed, and load `url` in a single pipelined IPC batch.
+/// Builds the single pipelined IPC batch for `load_paused`: returns `(command, required)` pairs.
+#[allow(clippy::too_many_arguments)]
+fn build_load_batch(
+    zoom_nonzero: bool,
+    url: &str,
+    fields: Vec<String>,
+    options: &str,
+    deband: &str,
+    initial_props: &[(String, Value)],
+    probing_opening: bool,
+    start_paused: bool,
+) -> Vec<(Value, bool)> {
+    let mut batch = Vec::with_capacity(8 + initial_props.len());
+    if zoom_nonzero {
+        batch.push((json!(["set_property", "video-zoom", 0]), false));
+    }
+    let has_prop = |name: &str| initial_props.iter().any(|(k, _)| k == name);
+    // Reset persistent per-file track/deband state so Episode N's track selection or Auto deband
+    // never leaks onto Episode N+1 (HIGH-5).
+    if !has_prop("aid") {
+        batch.push((json!(["set_property", "aid", "auto"]), false));
+    }
+    if !has_prop("sid") {
+        batch.push((json!(["set_property", "sid", "auto"]), false));
+    }
+    if !has_prop("secondary-sid") {
+        batch.push((json!(["set_property", "secondary-sid", "no"]), false));
+    }
+    batch.push((json!(["set_property", "deband", deband]), false));
+    for (name, value) in initial_props {
+        batch.push((json!(["set_property", name, value]), false));
+    }
+    batch.push((json!(["set_property", "http-header-fields", fields]), true));
+    let load_paused_before = probing_opening || start_paused;
+    if load_paused_before {
+        batch.push((json!(["set_property", "pause", true]), true));
+    }
+    batch.push((json!(["loadfile", url, "replace", -1, options]), true));
+    if !load_paused_before {
+        batch.push((json!(["set_property", "pause", false]), true));
+    }
+    batch
+}
+
+/// Send headers, reset per-file track/zoom/deband state, apply initial props, and load `url`
+/// in a single pipelined IPC batch.
+#[allow(clippy::too_many_arguments)]
 async fn load_paused(
     state: &AppState,
     url: &str,
     fields: Vec<String>,
     options: &str,
-    paused: bool,
+    deband: &str,
+    initial_props: &[(String, Value)],
+    probing_opening: bool,
+    start_paused: bool,
 ) -> Result<(), CmdError> {
-    let mut cmds = Vec::with_capacity(4);
-    let mut zoom_idx = None;
-    if state.mpv.zoom_nonzero.swap(false, Ordering::Relaxed) {
-        zoom_idx = Some(cmds.len());
-        cmds.push(json!(["set_property", "video-zoom", 0]));
-    }
-    cmds.push(json!(["set_property", "http-header-fields", fields]));
-    if paused {
-        cmds.push(json!(["set_property", "pause", true]));
-    }
-    cmds.push(json!(["loadfile", url, "replace", -1, options]));
+    let zoom_nonzero = state.mpv.zoom_nonzero.swap(false, Ordering::Relaxed);
+    let batch = build_load_batch(zoom_nonzero, url, fields, options, deband, initial_props, probing_opening, start_paused);
+    let cmds: Vec<Value> = batch.iter().map(|(c, _)| c.clone()).collect();
     let results = state.mpv.request_batch(&cmds).await.map_err(CmdError::Player)?;
-    for (i, res) in results.into_iter().enumerate() {
-        if Some(i) == zoom_idx {
-            continue; // best-effort zoom reset
+    for (res, (_, required)) in results.into_iter().zip(batch.iter()) {
+        if *required {
+            res.map_err(CmdError::Player)?;
         }
-        res.map_err(CmdError::Player)?;
     }
     Ok(())
 }
 
 /// An allow-listed mpv command, e.g. `["seek", 10, "relative"]`.
+/// When `owner` is provided and no longer owns playback, silently returns `Ok(Null)` so stale
+/// unmounted `MpvMedia` calls never mutate the new episode (CRITICAL-4).
 #[tauri::command]
-pub async fn mpv_command(state: State<'_, AppState>, args: Vec<Value>) -> Result<Value, String> {
+pub async fn mpv_command(
+    state: State<'_, AppState>,
+    args: Vec<Value>,
+    owner: Option<u64>,
+) -> Result<Value, String> {
     check_command(&args)?;
+    if !state.mpv.owns(owner) {
+        return Ok(Value::Null);
+    }
     let timeout =
         if args.first().and_then(Value::as_str) == Some("sub-add") { SLOW_REQUEST_TIMEOUT } else { REQUEST_TIMEOUT };
     state.mpv.request_with_timeout(Value::Array(args), timeout).await
 }
 
 #[tauri::command]
-pub async fn mpv_set(state: State<'_, AppState>, name: String, value: Value) -> Result<(), String> {
+pub async fn mpv_set(
+    state: State<'_, AppState>,
+    name: String,
+    value: Value,
+    owner: Option<u64>,
+) -> Result<(), String> {
     check_property(&name)?;
+    if !state.mpv.owns(owner) {
+        return Ok(());
+    }
     state.mpv.set_prop(&name, value).await
 }
 
@@ -322,7 +494,7 @@ pub async fn mpv_set(state: State<'_, AppState>, name: String, value: Value) -> 
 pub async fn mpv_tune(app: AppHandle, state: State<'_, AppState>, tune: Tune) -> Result<(), String> {
     // Always record the latest desired tune so cold-start `Mpv::ensure` launches with it directly.
     *state.mpv.desired_tune.locked() = Some(tune);
-    if !state.mpv.connected.load(Ordering::Acquire) {
+    if !state.mpv.is_connected() {
         return Ok(());
     }
     apply_tune(&app, &state.mpv, tune).await
@@ -331,7 +503,7 @@ pub async fn mpv_tune(app: AppHandle, state: State<'_, AppState>, tune: Tune) ->
 /// Serialized, batched application of `tune` onto a live `mpv` instance.
 async fn apply_tune(app: &AppHandle, mpv: &Mpv, tune: Tune) -> Result<(), String> {
     let _guard = mpv.tune_lock.lock().await;
-    if !mpv.connected.load(Ordering::Acquire) {
+    if !mpv.is_connected() {
         return Ok(());
     }
     let was = *mpv.tuned.locked();
@@ -450,23 +622,38 @@ async fn apply_tune(app: &AppHandle, mpv: &Mpv, tune: Tune) -> Result<(), String
     Ok(())
 }
 
+/// Resets `tuned.frame_rate_match` to `Off` when cadence is active and returns whether
+/// `video-sync=audio` / `interpolation=no` must be sent to mpv. Keeping `tuned` in sync
+/// ensures `apply_tune` re-applies Frame Rate Match on the next episode (HIGH-5).
+fn clear_cadence_in_tuned(tuned: &mut Tune) -> bool {
+    if tuned.frame_rate_match != FrameRateMatch::Off {
+        tuned.frame_rate_match = FrameRateMatch::Off;
+        true
+    } else {
+        false
+    }
+}
+
 /// Stop playback but keep mpv alive (idle) for the next title.
 #[tauri::command]
 pub async fn mpv_stop(app: AppHandle, state: State<'_, AppState>, owner: Option<u64>) -> Result<(), String> {
+    let _life = state.mpv.lifecycle_lock.lock().await;
     // A player that was left: mpv has its successor's file by now, which isn't its to stop.
     if !state.mpv.turns.may_stop(owner) {
         return Ok(());
     }
     state.mpv.turns.stopped_by(owner);
+    state.mpv.clear_active_owner(owner);
     state.mpv.thumbs.stop();
-    if !state.mpv.connected.load(Ordering::Acquire) {
+    if !state.mpv.is_connected() {
         return Ok(());
     }
     #[cfg(target_os = "android")]
     super::android::set_surface_frame_rate(0.0, true);
     state.mpv.schedule_idle_shutdown(&app);
     state.mpv.set_visible(false).await;
-    let reset_cadence = state.mpv.tuned.locked().frame_rate_match != polar_player::tune::FrameRateMatch::Off;
+    let _tune_guard = state.mpv.tune_lock.lock().await;
+    let reset_cadence = clear_cadence_in_tuned(&mut state.mpv.tuned.locked());
     if reset_cadence {
         let results = state
             .mpv
@@ -573,4 +760,125 @@ pub async fn mpv_snapshot(state: State<'_, AppState>) -> Result<String, String> 
     })
     .await
     .map_err(|e| e.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn load_batch_resets_tracks_deband_and_pipelines_initial_props_and_unpause() {
+        let initial = vec![("sub-scale".into(), json!(1.15)), ("volume".into(), json!(85))];
+        let batch = build_load_batch(
+            true,
+            "https://media.example.invalid/ep2.mkv",
+            vec!["Referer: https://example.invalid".into()],
+            "start=12.50",
+            "no",
+            &initial,
+            false,
+            false,
+        );
+        let cmds: Vec<Value> = batch.iter().map(|(c, _)| c.clone()).collect();
+        assert_eq!(cmds[0], json!(["set_property", "video-zoom", 0]));
+        assert!(cmds.contains(&json!(["set_property", "aid", "auto"])));
+        assert!(cmds.contains(&json!(["set_property", "sid", "auto"])));
+        assert!(cmds.contains(&json!(["set_property", "secondary-sid", "no"])));
+        assert!(cmds.contains(&json!(["set_property", "deband", "no"])));
+        assert!(cmds.contains(&json!(["set_property", "volume", 85])));
+        assert!(cmds.contains(&json!(["set_property", "sub-scale", 1.15])));
+        // When !probing_opening && !start_paused, `pause=false` is pipelined right after `loadfile`.
+        let load_pos = cmds.iter().position(|c| c[0] == "loadfile").unwrap();
+        assert_eq!(cmds[load_pos + 1], json!(["set_property", "pause", false]));
+    }
+
+    #[test]
+    fn load_batch_starts_paused_before_loadfile_when_probing_or_start_paused() {
+        let initial = vec![("aid".into(), json!(2))];
+        let batch = build_load_batch(
+            false,
+            "https://media.example.invalid/ep2.mkv",
+            vec![],
+            "",
+            "yes",
+            &initial,
+            false,
+            true,
+        );
+        let cmds: Vec<Value> = batch.iter().map(|(c, _)| c.clone()).collect();
+        // Explicit `aid` in initial_props suppresses the default `aid=auto`.
+        assert!(!cmds.contains(&json!(["set_property", "aid", "auto"])));
+        assert!(cmds.contains(&json!(["set_property", "aid", 2])));
+        assert!(cmds.contains(&json!(["set_property", "deband", "yes"])));
+        let pause_pos = cmds.iter().position(|c| *c == json!(["set_property", "pause", true])).unwrap();
+        let load_pos = cmds.iter().position(|c| c[0] == "loadfile").unwrap();
+        assert!(pause_pos < load_pos);
+        assert!(!cmds.contains(&json!(["set_property", "pause", false])));
+    }
+
+    #[test]
+    fn stop_cadence_reset_keeps_tuned_in_sync_for_next_episode() {
+        let desired = Tune { frame_rate_match: FrameRateMatch::Seamless, fullscreen: true, ..Tune::default() };
+        let mut active = desired;
+        assert_eq!(active.frame_rate_props(), desired.frame_rate_props());
+        assert!(clear_cadence_in_tuned(&mut active));
+        assert_ne!(active.frame_rate_props(), desired.frame_rate_props());
+        assert!(!clear_cadence_in_tuned(&mut active));
+    }
+
+    #[tokio::test]
+    async fn lifecycle_lock_prevents_old_stop_from_killing_new_episode() {
+        let mpv = Arc::new(Mpv::default());
+        mpv.turns.ask(Some(1));
+        mpv.turns.opened(Some(1));
+        mpv.set_active_owner(Some(1));
+
+        let log = Arc::new(std::sync::Mutex::new(Vec::<&'static str>::new()));
+
+        let stop_task = {
+            let mpv = Arc::clone(&mpv);
+            let log = Arc::clone(&log);
+            tokio::spawn(async move {
+                let _life = mpv.lifecycle_lock.lock().await;
+                if !mpv.turns.may_stop(Some(1)) {
+                    return;
+                }
+                mpv.turns.stopped_by(Some(1));
+                mpv.clear_active_owner(Some(1));
+                // Inject async yield where pre-fix `mpv_stop` lost the race to `mpv_load`.
+                tokio::task::yield_now().await;
+                log.locked().push("visible:false");
+                tokio::task::yield_now().await;
+                log.locked().push("stop");
+            })
+        };
+
+        let load_task = {
+            let mpv = Arc::clone(&mpv);
+            let log = Arc::clone(&log);
+            tokio::spawn(async move {
+                mpv.turns.ask(Some(2));
+                let _life = mpv.lifecycle_lock.lock().await;
+                if !mpv.turns.wanted(Some(2)) {
+                    return;
+                }
+                mpv.turns.opened(Some(2));
+                mpv.set_active_owner(Some(2));
+                log.locked().push("loadfile:ep2");
+                log.locked().push("visible:true");
+            })
+        };
+
+        let (r1, r2) = tokio::join!(stop_task, load_task);
+        r1.unwrap();
+        r2.unwrap();
+
+        let events = log.locked().clone();
+        // Either stop finished completely before loadfile, OR load ran first and stop was skipped:
+        // in NEITHER interleaving may `stop` or `visible:false` follow `loadfile:ep2`.
+        let load_idx = events.iter().position(|&e| e == "loadfile:ep2").expect("ep2 must load");
+        assert!(!events[load_idx + 1..].contains(&"stop"), "stop ran after loadfile: {events:?}");
+        assert!(!events[load_idx + 1..].contains(&"visible:false"), "visible:false ran after loadfile: {events:?}");
+        assert_eq!(mpv.active_owner.load(Ordering::Acquire), 2);
+    }
 }

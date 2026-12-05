@@ -1,5 +1,6 @@
 //! Device-level picture and sound options, mapped to safe mpv presets.
 
+use crate::crop::CROPDETECT;
 use crate::sampler::Sampling;
 
 #[derive(Debug, Clone, Copy, PartialEq, serde::Deserialize)]
@@ -308,6 +309,79 @@ impl Tune {
             "no"
         }
     }
+
+    /// Universally supported mpv CLI flags representing `self`, applied at cold start so
+    /// the first playback needs zero extra `apply_tune` IPC round-trips.
+    pub fn launch_args(&self, android: bool) -> Vec<String> {
+        let hwdec = if android { self.android_hwdec() } else { self.hwdec_mode() };
+        let (secs, bytes) = self.cache_with(android || SMALL_MEMORY);
+        let hyst = self.cache_hysteresis_with(android || SMALL_MEMORY);
+        let mut args = vec![
+            format!("--hwdec={hwdec}"),
+            format!("--cache-secs={secs}"),
+            format!("--demuxer-max-bytes={bytes}"),
+            format!("--demuxer-hysteresis-secs={hyst}"),
+        ];
+        let af = self.audio_filters();
+        if !af.is_empty() {
+            args.push(format!("--af={af}"));
+        }
+        let drc = self.drc_scale();
+        if !drc.is_empty() && drc != Tune::default().drc_scale() {
+            args.push(format!("--ad-lavc-o={drc}"));
+        }
+        if self.cropdetect_on(if android { false } else { FRAMES_IN_MEMORY }) {
+            args.push(format!("--vf-add={CROPDETECT}"));
+        }
+        if self.autocrop {
+            args.push("--sub-ass-force-margins=yes".into());
+            args.push("--sub-ass-scale-with-window=yes".into());
+        }
+        if self.deband == DebandMode::On {
+            args.push("--deband=yes".into());
+        }
+        let spdif = self.spdif();
+        if !spdif.is_empty() {
+            args.push(format!("--audio-spdif={spdif}"));
+        }
+        if self.fullscreen && !self.passthrough && self.frame_rate_match != FrameRateMatch::Off {
+            for &(prop, val) in self.frame_rate_props() {
+                args.push(format!("--{prop}={val}"));
+            }
+        }
+        args
+    }
+
+    /// Newer/best-effort mpv CLI flags (HDR target hints, tone mapping, subtitle HDR peak).
+    /// Passed alongside `MODERN_ARGS` and omitted if an older mpv binary on PATH rejects them.
+    pub fn modern_launch_args(&self) -> Vec<String> {
+        let mut args = Vec::new();
+        if self.hdr != HdrOutput::Auto {
+            args.push(format!("--target-colorspace-hint={}", self.hdr.colorspace_hint()));
+            for &(prop, val) in self.hdr.tone_mapping_props() {
+                args.push(format!("--{prop}={val}"));
+            }
+        }
+        if self.sub_hdr != SubtitleHdr::Auto {
+            let peak = match self.sub_hdr {
+                SubtitleHdr::Auto => "auto",
+                SubtitleHdr::Sdr => "sdr",
+                SubtitleHdr::Dim => "100",
+            };
+            args.push(format!("--sub-hdr-peak={peak}"));
+        }
+        args
+    }
+
+    /// The effective [`Tune`] active in mpv immediately after launch with `launch_args`
+    /// (and `modern_launch_args` when `modern` is true).
+    pub fn applied_at_launch(&self, modern: bool) -> Tune {
+        if modern {
+            *self
+        } else {
+            Tune { hdr: HdrOutput::Auto, sub_hdr: SubtitleHdr::Auto, ..*self }
+        }
+    }
 }
 
 #[cfg(test)]
@@ -448,5 +522,49 @@ mod tests {
         assert_eq!(def.ios_hwdec(), "videotoolbox-copy");
         assert!(IOS_ARGS.contains(&format!("--hwdec={}", def.ios_hwdec()).as_str()));
         assert_eq!((on.ios_hwdec(), Tune { hwdec: false, ..def }.ios_hwdec()), ("videotoolbox-copy", "no"));
+    }
+
+    #[test]
+    fn launch_args_cover_full_desired_tune_without_extra_ipc() {
+        let full = Tune {
+            dialogue_boost: true,
+            volume_leveling: true,
+            drc_profile: DrcProfile::LateNight,
+            hwdec: true,
+            deband: DebandMode::On,
+            buffer: BufferSize::Large,
+            autocrop: true,
+            lookahead: true,
+            every_frame: false,
+            passthrough: false,
+            hdr: HdrOutput::Sdr,
+            sub_hdr: SubtitleHdr::Dim,
+            frame_rate_match: FrameRateMatch::Seamless,
+            audio_channels: 2,
+            fullscreen: true,
+        };
+        let base = full.launch_args(false);
+        assert!(base.iter().any(|a| a == "--cache-secs=300"));
+        assert!(base.iter().any(|a| a.starts_with("--af=")));
+        assert!(base.iter().any(|a| a == "--ad-lavc-o=drc_scale=1"));
+        assert!(base.iter().any(|a| a == "--sub-ass-force-margins=yes"));
+        assert!(base.iter().any(|a| a == "--sub-ass-scale-with-window=yes"));
+        assert!(base.iter().any(|a| a == "--deband=yes"));
+        assert!(base.iter().any(|a| a == "--video-sync=display-resample"));
+        assert!(base.iter().any(|a| a == "--interpolation=yes"));
+        assert!(base.iter().any(|a| a == "--tscale=oversample"));
+
+        let modern = full.modern_launch_args();
+        assert!(modern.iter().any(|a| a == "--target-colorspace-hint=no"));
+        assert!(modern.iter().any(|a| a == "--hdr-compute-peak=auto"));
+        assert!(modern.iter().any(|a| a == "--tone-mapping=spline"));
+        assert!(modern.iter().any(|a| a == "--sub-hdr-peak=100"));
+
+        assert_eq!(full.applied_at_launch(true), full);
+        let fallback = full.applied_at_launch(false);
+        assert_eq!(fallback.hdr, HdrOutput::Auto);
+        assert_eq!(fallback.sub_hdr, SubtitleHdr::Auto);
+        assert_eq!(fallback.deband, DebandMode::On);
+        assert_eq!(fallback.frame_rate_match, FrameRateMatch::Seamless);
     }
 }

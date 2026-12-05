@@ -151,8 +151,11 @@ const BASE_MPV_ARGS: &[&str] = &[
     // the page never sends more than its own limit.
     "--volume-max=200",
     "--cache=yes",
+    "--cache-pause-initial=no",
     "--demuxer-max-back-bytes=32MiB",
     "--demuxer-seekable-cache=yes",
+    "--demuxer-lavf-analyzeduration=1.5",
+    "--demuxer-lavf-probesize=2097152",
     // Transparently resume HTTP/1.1 CDN drops mid-stream via Range requests.
     "--stream-lavf-o=reconnect=1,reconnect_streamed=1,reconnect_on_network_error=1,reconnect_delay_max=2",
     "--network-timeout=15",
@@ -259,23 +262,48 @@ struct Conn {
 /// An autocrop run's number and the channel its observed properties go to.
 type CropSink = (u64, mpsc::UnboundedSender<(u64, Value)>);
 
-/// Active playback source details shared with autocrop's lookahead and the
-/// keyless native thumbnail worker.
+/// Active playback source details shared with autocrop's lookahead, the
+/// keyless native thumbnail worker, and probe-cache invalidation on error.
 #[derive(Debug, Clone)]
 pub(super) struct SourceInfo {
     pub load: u64,
     pub url: String,
     pub fields: Vec<String>,
+    /// Original pre-redirect URL for probed HTTP streams, used to invalidate `PROBE_CACHE` on failure.
+    pub probe_url: Option<String>,
+    /// Original headers passed to `polar_addon::probe` for cache invalidation.
+    pub probe_headers: Vec<(String, String)>,
     #[cfg_attr(not(desktop), allow(dead_code))]
     pub torrent: bool,
+}
+
+/// Drops any memoized `polar_addon::probe` cache entries for a failed HTTP stream.
+pub(super) fn invalidate_probe(url: &str, final_url: Option<&str>, headers: &[(String, String)]) {
+    polar_addon::probe::invalidate(url, headers);
+    if let Ok(parsed) = reqwest::Url::parse(url) {
+        if parsed.as_str() != url {
+            polar_addon::probe::invalidate(parsed.as_str(), headers);
+        }
+    }
+    if let Some(f) = final_url.filter(|f| *f != url) {
+        polar_addon::probe::invalidate(f, headers);
+    }
 }
 
 #[derive(Default)]
 pub struct Mpv {
     conn: Mutex<Option<Conn>>,
-    /// Lock-free view of whether `conn` is live, so hot paths (autocrop, `mpv_tune`, `mpv_stop`)
-    /// never contend on `conn` just to check `is_none()`.
-    pub(super) connected: Arc<AtomicBool>,
+    /// Serializes `mpv_stop` and `mpv_load` commit sections so an old episode's `stop` /
+    /// `set_visible(false)` / `schedule_idle_shutdown` can never interleave after a new `loadfile`.
+    pub(super) lifecycle_lock: Mutex<()>,
+    /// Monotonic connection generation (`0` = disconnected, non-zero = active connection).
+    /// `read_loop` clears via `compare_exchange(my_gen, 0)` so an exiting old reader never
+    /// clobbers a newer connection.
+    pub(super) conn_gen: Arc<AtomicU64>,
+    conn_seq: AtomicU64,
+    /// Active owner id (`0` = none), updated on `opened(owner)` / `stopped_by(owner)` and
+    /// attached to every `mpv://property` and `mpv://event` emission.
+    pub(super) active_owner: Arc<AtomicU64>,
     next_id: AtomicU64,
     /// Bumped on every load/stop; an idle-shutdown timer only fires if it's unchanged.
     idle_gen: AtomicU64,
@@ -293,8 +321,8 @@ pub struct Mpv {
     /// Whether `video-zoom` may currently be non-zero (avoids redundant `set_property video-zoom 0` on load).
     pub(super) zoom_nonzero: AtomicBool,
     /// Bumped on every `mpv_load`, so autocrop measures each load afresh
-    /// (the same URL played again included).
-    loads: AtomicU64,
+    /// (the same URL played again included) and `read_loop` tags events with the active load.
+    pub(super) loads: Arc<AtomicU64>,
     /// Which player asked for a load last and whose file mpv has, so a player
     /// that was left can't load over or stop its successor (`polar_player::turns`).
     turns: polar_player::turns::Turns,
@@ -505,9 +533,38 @@ pub(super) fn ensure_user_config_dir(app: &AppHandle) -> Option<PathBuf> {
 }
 
 impl Mpv {
+    pub(super) fn is_connected(&self) -> bool {
+        self.conn_gen.load(Ordering::Acquire) != 0
+    }
+
+    pub(super) fn set_active_owner(&self, owner: Option<u64>) {
+        self.active_owner.store(owner.unwrap_or(0), Ordering::Release);
+    }
+
+    pub(super) fn clear_active_owner(&self, owner: Option<u64>) {
+        match owner {
+            Some(o) => {
+                let _ = self.active_owner.compare_exchange(o, 0, Ordering::AcqRel, Ordering::Relaxed);
+            }
+            None => self.active_owner.store(0, Ordering::Release),
+        }
+    }
+
+    /// Whether `owner` is allowed to mutate mpv (`mpv_set` / `mpv_command`).
+    /// `None` is always allowed (legacy callers); `Some(o)` must still be wanted and not
+    /// superseded by another active owner.
+    pub(super) fn owns(&self, owner: Option<u64>) -> bool {
+        let Some(o) = owner else { return true };
+        if !self.turns.wanted(Some(o)) {
+            return false;
+        }
+        let active = self.active_owner.load(Ordering::Acquire);
+        active == 0 || active == o
+    }
+
     /// Start mpv embedded in `window` if it isn't running yet, or again if it runs with the user's own
     /// mpv folder and `user_config` asks for none, or the other way round.
-    async fn ensure(&self, app: &AppHandle, window: &WebviewWindow, user_config: bool) -> Result<(), String> {
+    pub(super) async fn ensure(&self, app: &AppHandle, window: &WebviewWindow, user_config: bool) -> Result<(), String> {
         // Phones and TV boxes: there's no folder there a user could put things in.
         let user_config = user_config && cfg!(not(target_os = "android"));
         let mut guard = self.conn.lock().await;
@@ -517,16 +574,14 @@ impl Mpv {
             }
         }
         if let Some(stale) = guard.take() {
-            self.connected.store(false, Ordering::Release);
+            self.conn_gen.store(0, Ordering::Release);
             stale.quiet.store(true, Ordering::Relaxed);
             stale.engine.kill();
         }
 
-        // Launch with the user's known `Tune` (if `mpv_tune` already ran on mount) so cold start
-        // avoids mid-stream `hwdec`/`af`/cache reinitialization.
+        // Launch with the user's full known `Tune` (if `mpv_tune` already ran on mount) so cold start
+        // needs 0 extra `apply_tune` IPC round-trips and avoids mid-stream `hwdec`/`af`/cache reinit.
         let desired = self.desired_tune.locked().unwrap_or_default();
-        let (cache_secs, cache_bytes) = desired.cache();
-        let cache_hyst = desired.cache_hysteresis_secs();
         #[cfg(target_os = "android")]
         let hwdec = desired.android_hwdec();
         #[cfg(not(target_os = "android"))]
@@ -548,12 +603,9 @@ impl Mpv {
         };
         let mut base = vec![format!("--input-ipc-server={pipe}"), "--profile=libmpv".into(), config[0].clone()];
         base.extend(BASE_MPV_ARGS.iter().map(|&s| s.to_owned()));
+        base.extend(desired.launch_args(cfg!(target_os = "android")));
         base.extend([
-            format!("--hwdec={hwdec}"),
             format!("--gpu-shader-cache-dir={}", shader_cache.display()),
-            format!("--cache-secs={cache_secs}"),
-            format!("--demuxer-max-bytes={cache_bytes}"),
-            format!("--demuxer-hysteresis-secs={cache_hyst}"),
             format!("--screenshot-directory={}", shots.display()),
         ]);
         base.extend(config.iter().skip(1).cloned());
@@ -565,7 +617,8 @@ impl Mpv {
         // Phones and TV boxes: smaller back buffer to fit inside tight memory budgets.
         #[cfg(target_os = "android")]
         base.extend(["--demuxer-max-back-bytes=16MiB".into()]);
-        let (engine, client) = start_engine(window, base, &pipe).await?;
+        let modern_extra = desired.modern_launch_args();
+        let (engine, client, used_modern) = start_engine(window, base, &modern_extra, &pipe).await?;
         *self.process.locked() = match &engine {
             Engine::Process(child) => Some(child.clone()),
             #[cfg(mpv_in_app)]
@@ -575,8 +628,10 @@ impl Mpv {
         let pending: Pending = Arc::default();
         let quiet = Arc::new(AtomicBool::new(false));
         let closed = Arc::new(AtomicBool::new(false));
-        // Publish `conn` and baseline tune state BEFORE flipping `connected = true` and starting
-        // `read_loop`, so a concurrent `mpv_tune` can never observe `connected == true` with stale state.
+        let applied_tune = desired.applied_at_launch(used_modern);
+        let my_gen = self.conn_seq.fetch_add(1, Ordering::Relaxed) + 1;
+        // Publish `conn` and baseline tune state BEFORE publishing `conn_gen` and starting
+        // `read_loop`, so a concurrent `mpv_tune` can never observe connected state with stale tune.
         *guard = Some(Conn {
             user_config: config[0] == "--config=yes",
             engine,
@@ -585,18 +640,21 @@ impl Mpv {
             quiet: quiet.clone(),
             closed: closed.clone(),
         });
-        *self.tuned.locked() = Tune { buffer: desired.buffer, hwdec: desired.hwdec, ..Tune::default() };
+        *self.tuned.locked() = applied_tune;
         *self.hwdec_active.locked() = hwdec;
         self.zoom_nonzero.store(false, Ordering::Relaxed);
-        self.connected.store(true, Ordering::Release);
+        self.conn_gen.store(my_gen, Ordering::Release);
         tokio::spawn(read_loop(
             app.clone(),
             BufReader::with_capacity(32 * 1024, reader),
             pending,
             quiet,
             closed,
-            self.connected.clone(),
+            self.conn_gen.clone(),
+            my_gen,
             self.crop_active.clone(),
+            self.active_owner.clone(),
+            self.loads.clone(),
         ));
         drop(guard);
 
@@ -609,6 +667,10 @@ impl Mpv {
             .collect();
         for res in self.request_batch(&observe_cmds).await? {
             res?;
+        }
+        if applied_tune.autocrop {
+            let run = self.autocrop_run.fetch_add(1, Ordering::SeqCst) + 1;
+            tauri::async_runtime::spawn(autocrop::autocrop(app.clone(), run));
         }
         Ok(())
     }
@@ -711,7 +773,8 @@ impl Mpv {
     /// Stop mpv for good (the app is closing). The connection may be busy with a request, so
     /// the process is killed directly then: it must never outlive the app.
     pub fn kill(&self) {
-        self.connected.store(false, Ordering::Release);
+        self.conn_gen.store(0, Ordering::Release);
+        self.active_owner.store(0, Ordering::Release);
         match self.conn.try_lock() {
             Ok(mut guard) => {
                 if let Some(conn) = guard.take() {
@@ -759,7 +822,8 @@ impl Mpv {
                 return;
             }
             if let Some(conn) = guard.take() {
-                mpv.connected.store(false, Ordering::Release);
+                mpv.conn_gen.store(0, Ordering::Release);
+                mpv.active_owner.store(0, Ordering::Release);
                 conn.quiet.store(true, Ordering::Relaxed);
                 conn.engine.kill();
             }
@@ -768,41 +832,53 @@ impl Mpv {
 }
 
 /// Start mpv for `window` with `base` options and connect to its IPC.
+/// Returns `(engine, stream, used_modern)`.
 #[cfg(not(mpv_in_app))]
 async fn start_engine(
     window: &WebviewWindow,
     mut base: Vec<String>,
+    modern_extra: &[String],
     pipe: &str,
-) -> Result<(Engine, IpcStream), String> {
+) -> Result<(Engine, IpcStream, bool), String> {
     let bin = mpv_binary().ok_or("mpv isn't installed")?;
     base.push(format!("--wid={}", window_id(window)?));
     base.push("--vo=gpu-next".into());
     base.extend(gpu_args());
-    let (child, client) = if try_modern_args() {
-        match launch(&bin, &base, true, pipe).await? {
-            Some(ok) => {
+    let (child, client, used_modern) = if try_modern_args() {
+        match launch_with_extra(&bin, &base, true, modern_extra, pipe).await? {
+            Some((child, client)) => {
                 note_modern_args(true);
-                ok
+                (child, client, true)
             }
             // Exited during startup: most likely an older mpv that rejects a newer option.
             None => {
                 note_modern_args(false);
-                launch(&bin, &base, false, pipe).await?.ok_or("mpv exited during startup")?
+                let (child, client) =
+                    launch_with_extra(&bin, &base, false, &[], pipe).await?.ok_or("mpv exited during startup")?;
+                (child, client, false)
             }
         }
     } else {
-        launch(&bin, &base, false, pipe).await?.ok_or("mpv exited during startup")?
+        let (child, client) =
+            launch_with_extra(&bin, &base, false, &[], pipe).await?.ok_or("mpv exited during startup")?;
+        (child, client, false)
     };
-    Ok((Engine::Process(Arc::new(StdMutex::new(child))), client))
+    Ok((Engine::Process(Arc::new(StdMutex::new(child))), client, used_modern))
 }
 
 /// "--name=value" → (name, value) for in-app libmpv engines.
 #[cfg(mpv_in_app)]
-fn parse_mpv_options<'a>(base: &'a [String], skip_ipc_server: bool, extra: &[&'a str]) -> Vec<(String, String)> {
+fn parse_mpv_options<'a>(
+    base: &'a [String],
+    modern_extra: &'a [String],
+    skip_ipc_server: bool,
+    extra: &[&'a str],
+) -> Vec<(String, String)> {
     base.iter()
         .map(String::as_str)
         .filter(|a| !skip_ipc_server || !a.starts_with("--input-ipc-server="))
         .chain(MODERN_ARGS.iter().copied())
+        .chain(modern_extra.iter().map(String::as_str))
         .chain(extra.iter().copied())
         .filter_map(|a| a.strip_prefix("--")?.split_once('='))
         .map(|(k, v)| (k.to_owned(), v.to_owned()))
@@ -811,25 +887,35 @@ fn parse_mpv_options<'a>(base: &'a [String], skip_ipc_server: bool, extra: &[&'a
 
 /// macOS: libmpv in-process, drawing through its render API (`vo=libmpv`).
 #[cfg(target_os = "macos")]
-async fn start_engine(window: &WebviewWindow, base: Vec<String>, pipe: &str) -> Result<(Engine, IpcStream), String> {
+async fn start_engine(
+    window: &WebviewWindow,
+    base: Vec<String>,
+    modern_extra: &[String],
+    pipe: &str,
+) -> Result<(Engine, IpcStream, bool), String> {
     let lib = mpv_library().ok_or("mpv isn't installed")?;
     let nswindow = window.ns_window().map_err(|e| e.to_string())? as usize;
-    let options = parse_mpv_options(&base, false, &["--vo=libmpv"]);
+    let options = parse_mpv_options(&base, modern_extra, false, &["--vo=libmpv"]);
     let player = tokio::task::spawn_blocking(move || apple::Player::start(&lib, nswindow, &options))
         .await
         .map_err(|e| e.to_string())??;
-    Ok((Engine::InApp(player), connect_in_app(pipe).await?))
+    Ok((Engine::InApp(player), connect_in_app(pipe).await?, true))
 }
 
 /// Android: libmpv in-process, drawing into the surface behind the webview ([`android`]).
 #[cfg(target_os = "android")]
-async fn start_engine(window: &WebviewWindow, base: Vec<String>, pipe: &str) -> Result<(Engine, IpcStream), String> {
+async fn start_engine(
+    window: &WebviewWindow,
+    base: Vec<String>,
+    modern_extra: &[String],
+    pipe: &str,
+) -> Result<(Engine, IpcStream, bool), String> {
     let config = window.app_handle().path().app_data_dir().map_err(|e| e.to_string())?.join("mpv");
-    let options = parse_mpv_options(&base, false, &[]);
+    let options = parse_mpv_options(&base, modern_extra, false, &[]);
     let player = tokio::task::spawn_blocking(move || android::Player::start(&config, &options))
         .await
         .map_err(|e| e.to_string())??;
-    Ok((Engine::InApp(player), connect_in_app(pipe).await?))
+    Ok((Engine::InApp(player), connect_in_app(pipe).await?, true))
 }
 
 /// Connect to the IPC socket of a libmpv running in the app. It's up once mpv_initialize has
@@ -860,10 +946,22 @@ async fn launch(
     modern: bool,
     pipe: &str,
 ) -> Result<Option<(Child, IpcStream)>, String> {
+    launch_with_extra(bin, base, modern, &[], pipe).await
+}
+
+#[cfg(desktop)]
+async fn launch_with_extra(
+    bin: &PathBuf,
+    base: &[String],
+    modern: bool,
+    modern_extra: &[String],
+    pipe: &str,
+) -> Result<Option<(Child, IpcStream)>, String> {
     let mut cmd = Command::new(bin);
     cmd.args(base);
     if modern {
         cmd.args(MODERN_ARGS);
+        cmd.args(modern_extra);
     }
     cmd.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
     #[cfg(windows)]
@@ -940,19 +1038,153 @@ fn project_track_list(data: &Value) -> Value {
     )
 }
 
+/// Stateful throttle, dedup, and duration-transition guard for `read_loop`.
+#[derive(Default)]
+struct IpcFilter {
+    last_emit: HashMap<&'static str, Instant>,
+    positive_duration_emitted: bool,
+    last_tracks: Option<Value>,
+    buffering: bool,
+    last_cache_pct: Option<i64>,
+}
+
+impl IpcFilter {
+    /// Pre-parse fast-path check to drop high-frequency throttled properties without JSON parsing.
+    /// Never skips `time-pos` while autocrop is active, and never skips `duration` before a
+    /// positive finite duration has been emitted for the current file (HIGH-1).
+    fn fast_skip(&self, line: &str, crop_on: bool, now: Instant) -> bool {
+        if !line.contains("\"event\":\"property-change\"") || line.contains("\"request_id\"") {
+            return false;
+        }
+        for &(prop, every) in THROTTLED {
+            if (crop_on && prop == "time-pos") || (!self.positive_duration_emitted && prop == "duration") {
+                continue;
+            }
+            if line.contains(prop)
+                && self.last_emit.get(prop).is_some_and(|t| now.saturating_duration_since(*t) < Duration::from_millis(every))
+            {
+                if let Some(i) = line.find("\"name\":") {
+                    let tail = line[i + 7..].trim_start();
+                    if tail.starts_with('"')
+                        && tail[1..].starts_with(prop)
+                        && tail.as_bytes().get(1 + prop.len()) == Some(&b'"')
+                    {
+                        return true;
+                    }
+                }
+            }
+        }
+        false
+    }
+
+    /// Returns `true` if a parsed property update should be emitted to the UI.
+    fn accept_property(&mut self, name: &str, data: Option<&Value>, now: Instant) -> bool {
+        // Flush `time-pos` throttle on seek landing or pause so the UI receives the exact
+        // trailing position immediately instead of waiting up to 250 ms.
+        if (name == "seeking" && data.and_then(Value::as_bool) == Some(false))
+            || (name == "pause" && data.and_then(Value::as_bool) == Some(true))
+        {
+            self.last_emit.remove("time-pos");
+        }
+        if name == "paused-for-cache" {
+            self.buffering = data.and_then(Value::as_bool).unwrap_or(false);
+        }
+        if name == "cache-buffering-state" {
+            let pct = data.and_then(Value::as_f64).map(|v| v.round() as i64);
+            if !self.buffering && pct == Some(100) && self.last_cache_pct == Some(100) {
+                return false;
+            }
+            self.last_cache_pct = pct;
+        }
+        if name == "duration" {
+            let is_positive = data.and_then(Value::as_f64).is_some_and(|d| d.is_finite() && d > 0.0);
+            if !self.positive_duration_emitted {
+                if is_positive {
+                    self.positive_duration_emitted = true;
+                    self.last_emit.insert("duration", now);
+                }
+                return true;
+            }
+            if self.last_emit.get("duration").is_some_and(|t| now.saturating_duration_since(*t) < Duration::from_millis(1000)) {
+                return false;
+            }
+            self.last_emit.insert("duration", now);
+            return true;
+        }
+        if let Some(&(prop, every)) = THROTTLED.iter().find(|(n, _)| *n == name) {
+            if self.last_emit.get(prop).is_some_and(|t| now.saturating_duration_since(*t) < Duration::from_millis(every)) {
+                return false;
+            }
+            self.last_emit.insert(prop, now);
+        }
+        true
+    }
+
+    /// Deduplicates projected `track-list` updates; returns `Some(projected)` only when changed.
+    fn accept_tracks(&mut self, data: Option<&Value>) -> Option<Value> {
+        let projected = data.map(project_track_list).unwrap_or(Value::Null);
+        if self.last_tracks.as_ref() == Some(&projected) {
+            return None;
+        }
+        self.last_tracks = Some(projected.clone());
+        Some(projected)
+    }
+
+    fn on_event(&mut self, event: &str) {
+        match event {
+            "playback-restart" => {
+                self.last_emit.remove("time-pos");
+            }
+            "start-file" => {
+                self.positive_duration_emitted = false;
+                self.last_emit.remove("duration");
+                self.last_emit.remove("time-pos");
+                self.last_tracks = None;
+                self.last_cache_pct = None;
+            }
+            "file-loaded" => {
+                self.last_emit.remove("duration");
+                self.last_emit.remove("time-pos");
+                self.last_tracks = None;
+                self.last_cache_pct = None;
+            }
+            _ => {}
+        }
+    }
+}
+
+fn should_forward_event(event: &str, msg: &Value, watch_log: bool) -> bool {
+    watch_log
+        || matches!(event, "file-loaded" | "playback-restart" | "shutdown")
+        || (event == "end-file" && msg.get("reason").and_then(Value::as_str) == Some("error"))
+}
+
+fn tag_event(mut msg: Value, owner: u64, load: u64) -> Value {
+    if let Some(obj) = msg.as_object_mut() {
+        obj.insert("owner".into(), json!(owner));
+        obj.insert("load".into(), json!(load));
+    }
+    msg
+}
+
+fn clear_conn_gen(conn_gen: &AtomicU64, my_gen: u64) -> bool {
+    conn_gen.compare_exchange(my_gen, 0, Ordering::AcqRel, Ordering::Relaxed).is_ok()
+}
+
+#[allow(clippy::too_many_arguments)]
 async fn read_loop(
     app: AppHandle,
     mut reader: BufReader<tokio::io::ReadHalf<IpcStream>>,
     pending: Pending,
     quiet: Arc<AtomicBool>,
     closed: Arc<AtomicBool>,
-    connected: Arc<AtomicBool>,
+    conn_gen: Arc<AtomicU64>,
+    my_gen: u64,
     crop_active: Arc<AtomicU64>,
+    active_owner: Arc<AtomicU64>,
+    loads: Arc<AtomicU64>,
 ) {
-    let mut last_emit: HashMap<&'static str, Instant> = HashMap::new();
-    let mut last_tracks: Option<Value> = None;
-    let mut buffering = false;
-    let mut last_cache_pct: Option<i64> = None;
+    let mut filter = IpcFilter::default();
     let mut line = String::new();
     loop {
         line.clear();
@@ -961,33 +1193,9 @@ async fn read_loop(
             Ok(_) => {}
         }
         let crop_on = crop_active.load(Ordering::Relaxed) != 0;
-        // Fast path: drop throttled high-frequency property updates (e.g. 60 fps time-pos) before parsing JSON.
-        // Never skip `time-pos` when autocrop is active — autocrop needs every displayed frame's timestamp.
-        if line.contains("\"event\":\"property-change\"") && !line.contains("\"request_id\"") {
-            let mut skip = false;
-            for &(prop, every) in THROTTLED {
-                if crop_on && prop == "time-pos" {
-                    continue;
-                }
-                // Match `"name":"<prop>"` directly without heap allocation.
-                if line.contains(prop)
-                    && last_emit.get(prop).is_some_and(|t| t.elapsed() < Duration::from_millis(every))
-                {
-                    if let Some(i) = line.find("\"name\":") {
-                        let tail = line[i + 7..].trim_start();
-                        if tail.starts_with('"')
-                            && tail[1..].starts_with(prop)
-                            && tail.as_bytes().get(1 + prop.len()) == Some(&b'"')
-                        {
-                            skip = true;
-                            break;
-                        }
-                    }
-                }
-            }
-            if skip {
-                continue;
-            }
+        let now = Instant::now();
+        if filter.fast_skip(&line, crop_on, now) {
+            continue;
         }
         let Ok(msg) = serde_json::from_str::<Value>(&line) else { continue };
 
@@ -1003,6 +1211,9 @@ async fn read_loop(
             }
             continue;
         }
+
+        let owner = active_owner.load(Ordering::Acquire);
+        let load = loads.load(Ordering::Acquire);
 
         match msg.get("event").and_then(Value::as_str) {
             Some("property-change") => {
@@ -1029,36 +1240,18 @@ async fn read_loop(
                         }
                     }
                 }
-                // Flush `time-pos` throttle on seek landing or pause so the UI receives the exact
-                // trailing position immediately instead of waiting up to 250 ms.
-                if (name == "seeking" && data.and_then(Value::as_bool) == Some(false))
-                    || (name == "pause" && data.and_then(Value::as_bool) == Some(true))
-                {
-                    last_emit.remove("time-pos");
-                }
-                if name == "paused-for-cache" {
-                    buffering = data.and_then(Value::as_bool).unwrap_or(false);
-                }
-                if name == "cache-buffering-state" {
-                    let pct = data.and_then(Value::as_f64).map(|v| v.round() as i64);
-                    if !buffering && pct == Some(100) && last_cache_pct == Some(100) {
-                        continue;
-                    }
-                    last_cache_pct = pct;
-                }
-                if let Some(&(prop, every)) = THROTTLED.iter().find(|(n, _)| *n == name) {
-                    let now = Instant::now();
-                    if last_emit.get(prop).is_some_and(|t| now.duration_since(*t) < Duration::from_millis(every)) {
-                        continue;
-                    }
-                    last_emit.insert(prop, now);
+                if !filter.accept_property(name, data, now) {
+                    continue;
                 }
                 if name == "pause" && app.state::<AppState>().mpv.held.load(Ordering::SeqCst) {
                     // Playing on ends the hold; the user's pause would come as a change to true, after it.
                     if data.and_then(Value::as_bool) != Some(true) {
                         app.state::<AppState>().mpv.held.store(false, Ordering::SeqCst);
                     }
-                    let _ = app.emit("mpv://property", json!({ "name": name, "data": data, "held": true }));
+                    let _ = app.emit(
+                        "mpv://property",
+                        json!({ "name": name, "data": data, "held": true, "owner": owner, "load": load }),
+                    );
                     continue;
                 }
                 #[cfg(target_os = "android")]
@@ -1070,60 +1263,53 @@ async fn read_loop(
                     continue;
                 }
                 if name == "track-list" {
-                    let projected = data.map(project_track_list).unwrap_or(Value::Null);
-                    if last_tracks.as_ref() == Some(&projected) {
-                        continue;
+                    if let Some(projected) = filter.accept_tracks(data) {
+                        let _ = app.emit(
+                            "mpv://property",
+                            json!({ "name": name, "data": projected, "owner": owner, "load": load }),
+                        );
                     }
-                    last_tracks = Some(projected.clone());
-                    let _ = app.emit("mpv://property", json!({ "name": name, "data": projected }));
                     continue;
                 }
-                let _ = app.emit("mpv://property", json!({ "name": name, "data": data }));
+                let _ = app.emit("mpv://property", json!({ "name": name, "data": data, "owner": owner, "load": load }));
             }
             Some(event) => {
-                match event {
-                    "video-reconfig" => {
-                        if !VIDEO_PATH_PENDING.swap(true, Ordering::AcqRel) {
-                            tokio::spawn(log_video_path(app.clone()));
+                if event == "video-reconfig" && !VIDEO_PATH_PENDING.swap(true, Ordering::AcqRel) {
+                    tokio::spawn(log_video_path(app.clone()));
+                }
+                if event == "end-file" && msg.get("reason").and_then(Value::as_str) == Some("error") {
+                    if let Some(src) = app.state::<AppState>().mpv.source.locked().clone() {
+                        if let Some(orig) = src.probe_url.as_deref() {
+                            invalidate_probe(orig, Some(&src.url), &src.probe_headers);
                         }
                     }
-                    "playback-restart" => {
-                        last_emit.remove("time-pos");
-                    }
-                    "start-file" | "file-loaded" => {
-                        last_emit.remove("duration");
-                        last_emit.remove("time-pos");
-                        last_tracks = None;
-                        last_cache_pct = None;
-                    }
-                    _ => {}
                 }
-                // In release builds (`!WATCH_LOG`), only forward the 3 lifecycle events `mpvMedia.ts` handles.
-                let emit_event = WATCH_LOG
-                    || matches!(event, "file-loaded" | "shutdown")
-                    || (event == "end-file" && msg.get("reason").and_then(Value::as_str) == Some("error"));
-                if emit_event {
-                    let _ = app.emit("mpv://event", &msg);
+                filter.on_event(event);
+                if should_forward_event(event, &msg, WATCH_LOG) {
+                    let payload = tag_event(msg, owner, load);
+                    let _ = app.emit("mpv://event", &payload);
                 }
             }
             None => {}
         }
     }
     closed.store(true, Ordering::Relaxed);
-    connected.store(false, Ordering::Release);
+    // Only clear `conn_gen` if this reader still owns the active connection generation (CRITICAL-5).
+    clear_conn_gen(&conn_gen, my_gen);
     #[cfg(target_os = "android")]
     background::stopped();
     // Nothing will answer now: dropping the senders fails every waiting request at once.
     pending.locked().clear();
     if !quiet.load(Ordering::Relaxed) {
-        let _ = app.emit("mpv://event", json!({ "event": "shutdown" }));
+        let owner = active_owner.load(Ordering::Acquire);
+        let load = loads.load(Ordering::Acquire);
+        let _ = app.emit("mpv://event", json!({ "event": "shutdown", "owner": owner, "load": load }));
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::project_track_list;
-    use serde_json::json;
+    use super::*;
 
     #[test]
     fn project_track_list_keeps_only_ui_fields() {
@@ -1148,5 +1334,113 @@ mod tests {
         assert!(!obj.contains_key("decoder-desc"));
         assert!(!obj.contains_key("ff-index"));
         assert!(!obj.contains_key("albumart"));
+    }
+
+    #[test]
+    fn conn_gen_old_read_loop_cannot_clobber_newer_connection() {
+        let mpv = Mpv::default();
+        assert!(!mpv.is_connected());
+
+        let gen1 = mpv.conn_seq.fetch_add(1, Ordering::Relaxed) + 1;
+        mpv.conn_gen.store(gen1, Ordering::Release);
+        assert!(mpv.is_connected());
+
+        // Restart spawns gen2 before gen1's read_loop observes EOF.
+        let gen2 = mpv.conn_seq.fetch_add(1, Ordering::Relaxed) + 1;
+        mpv.conn_gen.store(gen2, Ordering::Release);
+        assert!(mpv.is_connected());
+
+        // Exiting gen1 reader must NOT clear gen2!
+        assert!(!clear_conn_gen(&mpv.conn_gen, gen1));
+        assert!(mpv.is_connected());
+
+        // Exiting gen2 reader cleanly disconnects.
+        assert!(clear_conn_gen(&mpv.conn_gen, gen2));
+        assert!(!mpv.is_connected());
+    }
+
+    #[test]
+    fn duration_transition_from_null_or_zero_to_positive_is_never_throttled() {
+        let mut filter = IpcFilter::default();
+        let t0 = Instant::now();
+        filter.on_event("start-file");
+
+        // Initial null and 0 duration updates arrive within 50 ms before real duration.
+        let line_null = r#"{"event":"property-change","name":"duration","data":null}"#;
+        assert!(!filter.fast_skip(line_null, false, t0));
+        assert!(filter.accept_property("duration", Some(&Value::Null), t0));
+
+        let t1 = t0 + Duration::from_millis(20);
+        let line_zero = r#"{"event":"property-change","name":"duration","data":0.0}"#;
+        assert!(!filter.fast_skip(line_zero, false, t1));
+        assert!(filter.accept_property("duration", Some(&json!(0.0)), t1));
+
+        // 50 ms later, real positive duration arrives: MUST NOT be throttled!
+        let t2 = t0 + Duration::from_millis(50);
+        let line_real = r#"{"event":"property-change","name":"duration","data":1440.0}"#;
+        assert!(!filter.fast_skip(line_real, false, t2));
+        assert!(filter.accept_property("duration", Some(&json!(1440.0)), t2));
+
+        // Subsequent update 100 ms later (growing live stream) IS throttled.
+        let t3 = t2 + Duration::from_millis(100);
+        assert!(filter.fast_skip(line_real, false, t3));
+        assert!(!filter.accept_property("duration", Some(&json!(1445.0)), t3));
+
+        // After 1000 ms, update passes again.
+        let t4 = t2 + Duration::from_millis(1001);
+        assert!(!filter.fast_skip(line_real, false, t4));
+        assert!(filter.accept_property("duration", Some(&json!(1446.0)), t4));
+
+        // Next episode start-file resets the positive-duration latch.
+        filter.on_event("start-file");
+        let t5 = t4 + Duration::from_millis(10);
+        assert!(!filter.fast_skip(line_real, false, t5));
+        assert!(filter.accept_property("duration", Some(&json!(1420.0)), t5));
+    }
+
+    #[test]
+    fn event_forwarding_includes_playback_restart_and_tags_owner_and_load() {
+        assert!(should_forward_event("playback-restart", &json!({"event":"playback-restart"}), false));
+        assert!(should_forward_event("file-loaded", &json!({"event":"file-loaded"}), false));
+        assert!(should_forward_event("shutdown", &json!({"event":"shutdown"}), false));
+        assert!(should_forward_event("end-file", &json!({"event":"end-file","reason":"error"}), false));
+        assert!(!should_forward_event("end-file", &json!({"event":"end-file","reason":"stop"}), false));
+
+        let tagged = tag_event(json!({"event": "playback-restart"}), 42, 7);
+        assert_eq!(tagged.get("owner"), Some(&json!(42)));
+        assert_eq!(tagged.get("load"), Some(&json!(7)));
+        assert_eq!(tagged.get("event"), Some(&json!("playback-restart")));
+    }
+
+    #[test]
+    fn owner_control_blocks_stale_unmounted_player() {
+        let mpv = Mpv::default();
+        assert!(mpv.owns(None));
+        mpv.turns.ask(Some(101));
+        mpv.turns.opened(Some(101));
+        mpv.set_active_owner(Some(101));
+        assert!(mpv.owns(Some(101)));
+        assert!(!mpv.owns(Some(99)));
+
+        // Episode 2 takes over intent: Episode 1 immediately loses control.
+        mpv.turns.ask(Some(202));
+        assert!(!mpv.owns(Some(101)));
+        mpv.turns.opened(Some(202));
+        mpv.set_active_owner(Some(202));
+        assert!(mpv.owns(Some(202)));
+        assert!(!mpv.owns(Some(101)));
+
+        // Stopping Episode 2 revokes Episode 2's control.
+        mpv.turns.stopped_by(Some(202));
+        mpv.clear_active_owner(Some(202));
+        assert!(!mpv.owns(Some(202)));
+        assert!(mpv.owns(None));
+    }
+
+    #[test]
+    fn base_mpv_args_include_fast_startup_flags() {
+        assert!(BASE_MPV_ARGS.contains(&"--demuxer-lavf-analyzeduration=1.5"));
+        assert!(BASE_MPV_ARGS.contains(&"--demuxer-lavf-probesize=2097152"));
+        assert!(BASE_MPV_ARGS.contains(&"--cache-pause-initial=no"));
     }
 }
