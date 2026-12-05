@@ -1,6 +1,6 @@
 import ArrowUturnLeftIcon from "@heroicons/react/24/outline/ArrowUturnLeftIcon";
-import { useQueryClient } from "@tanstack/react-query";
-import { memo, useEffect, useState } from "react";
+import { QueryClientContext } from "@tanstack/react-query";
+import { memo, useContext, useEffect, useState } from "react";
 import { createPortal } from "react-dom";
 import { NoticeToast } from "../components/shared/notice";
 import {
@@ -33,7 +33,7 @@ function usePrimaryToastHost(): boolean {
 export const ContinueUndoToast = memo(function ContinueUndoToast() {
   const isPrimary = usePrimaryToastHost();
   const dismissed = useDismissedContinue();
-  const qc = useQueryClient();
+  const qc = useContext(QueryClientContext) ?? undefined;
 
   if (!isPrimary || typeof document === "undefined") return null;
 

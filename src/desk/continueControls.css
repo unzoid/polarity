@@ -109,7 +109,7 @@
 }
 
 /* Undo dismiss toast polish */
-.dk-cw-toast-stack {
+.toast-stack.dk-cw-toast-stack {
   z-index: calc(var(--z-toast, 35) + 2);
 }
 

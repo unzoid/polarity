@@ -5,7 +5,6 @@ import type { ContinueEntry } from "../src/lib/library/continueWatching";
 import {
   CONTINUE_PIN_LIMIT,
   CONTINUE_PREFS_KEY,
-  CONTINUE_UNDO_TTL_MS,
   clearDismissedContinue,
   getContinuePrefs,
   getDismissedContinue,
@@ -19,6 +18,7 @@ import {
   togglePinContinue,
   undoLastContinueDismiss,
 } from "../src/lib/library/continuePrefs";
+import { sync } from "../src/lib/account/sync";
 import { keys, queryClient } from "../src/lib/net/queries";
 import type { Progress } from "../src/lib/types";
 
@@ -205,7 +205,7 @@ describe("orderContinueItems", () => {
 });
 
 describe("Undo dismiss state", () => {
-  test("rememberDismissedContinue stores progress and undoLastContinueDismiss restores via api.saveProgress and invalidates keys.continue", async () => {
+  test("rememberDismissedContinue stores progress and undoLastContinueDismiss restores via api.saveProgress, invalidates queries, and schedules sync", async () => {
     const entry: Progress = {
       metaId: "tt-restore",
       videoId: "tt-restore:1:4",
@@ -220,33 +220,37 @@ describe("Undo dismiss state", () => {
 
     const saveSpy = spyOn(api, "saveProgress").mockResolvedValue(undefined);
     const invSpy = spyOn(queryClient, "invalidateQueries").mockResolvedValue(undefined);
+    const syncSpy = spyOn(sync, "schedule").mockImplementation(() => {});
     try {
       const remembered = rememberDismissedContinue(entry, 10_000);
       expect(getDismissedContinue()?.entry).toEqual(entry);
       expect(remembered.dismissedAt).toBe(10_000);
 
-      // Undo within 7s window restores progress and invalidates keys.continue
-      const restored = await undoLastContinueDismiss(undefined, 14_000);
+      // Undo succeeds whenever the toast is still active (even if hovered past the nominal timeout)
+      const restored = await undoLastContinueDismiss();
       expect(restored).toEqual(entry);
       expect(getDismissedContinue()).toBeNull();
       expect(saveSpy).toHaveBeenCalledTimes(1);
       expect(saveSpy).toHaveBeenCalledWith(entry);
       expect(invSpy).toHaveBeenCalledWith({ queryKey: keys.continue });
       expect(invSpy).toHaveBeenCalledWith({ queryKey: keys.progress(entry.metaId) });
+      expect(invSpy).toHaveBeenCalledWith({ queryKey: keys.history });
+      expect(syncSpy).toHaveBeenCalledTimes(1);
 
       // Second undo is a no-op
-      expect(await undoLastContinueDismiss(undefined, 14_100)).toBeNull();
+      expect(await undoLastContinueDismiss()).toBeNull();
       expect(saveSpy).toHaveBeenCalledTimes(1);
     } finally {
       saveSpy.mockRestore();
       invSpy.mockRestore();
+      syncSpy.mockRestore();
     }
   });
 
-  test("undoLastContinueDismiss expires cleanly after 7 seconds", async () => {
+  test("clearDismissedContinue (toast onDismiss) clears state so subsequent undo is a no-op", async () => {
     const entry: Progress = {
-      metaId: "tt-expired",
-      videoId: "tt-expired",
+      metaId: "tt-dismissed",
+      videoId: "tt-dismissed",
       type: "movie",
       name: "Arrival",
       position: 1200,
@@ -256,9 +260,11 @@ describe("Undo dismiss state", () => {
     const saveSpy = spyOn(api, "saveProgress").mockResolvedValue(undefined);
     try {
       rememberDismissedContinue(entry, 1_000);
-      const restored = await undoLastContinueDismiss(undefined, 1_000 + CONTINUE_UNDO_TTL_MS + 1);
-      expect(restored).toBeNull();
+      expect(getDismissedContinue()?.entry).toEqual(entry);
+      clearDismissedContinue();
       expect(getDismissedContinue()).toBeNull();
+      const restored = await undoLastContinueDismiss();
+      expect(restored).toBeNull();
       expect(saveSpy).not.toHaveBeenCalled();
     } finally {
       saveSpy.mockRestore();

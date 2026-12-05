@@ -5,7 +5,6 @@ import {
   buildRestoreRows,
   clearEpisodeBatchUndo,
   computeBingeEstimate,
-  EPISODE_BATCH_UNDO_TTL_MS,
   episodesUpTo,
   formatBingeMinutes,
   formatMarkUpToLabel,
@@ -15,7 +14,20 @@ import {
   undoLastEpisodeBatch,
 } from "../src/lib/anime/bingePlan";
 import { api } from "../src/lib/api";
+import { pendingSimklOps, simklQueueKey } from "../src/lib/simkl/queue";
+import { setSimklSpace, setSimklSyncDeps } from "../src/lib/simkl/simklSync";
+import { pendingTraktOps, traktQueueKey } from "../src/lib/trakt/queue";
+import { setTraktSpace, setTraktSyncDeps } from "../src/lib/trakt/traktSync";
 import type { Meta, Progress, Video } from "../src/lib/types";
+
+function memoryStorage() {
+  const m = new Map<string, string>();
+  return {
+    getItem: (k: string) => m.get(k) ?? null,
+    setItem: (k: string, v: string) => void m.set(k, v),
+    removeItem: (k: string) => void m.delete(k),
+  };
+}
 
 const makeVideos = (count: number, unreleasedIndices: number[] = []): Video[] =>
   Array.from({ length: count }, (_, i) => ({
@@ -190,7 +202,7 @@ describe("episodesUpTo and Undo snapshots", () => {
     expect(formatMarkUpToLabel(5, 5)).toBe("Mark up to Ep 5 as Watched");
   });
 
-  test("undoLastEpisodeBatch restores exact prior progress and unwatched reset rows via saveProgressMany", async () => {
+  test("undoLastEpisodeBatch restores exact prior progress, notifies Trakt/Simkl unwatched, and clears only on explicit dismiss or undo", async () => {
     const episodes = makeVideos(4);
     const meta: Meta = {
       id: "tt9901200",
@@ -217,6 +229,39 @@ describe("episodesUpTo and Undo snapshots", () => {
       saved.push(rows);
     });
 
+    const traktStorage = memoryStorage();
+    const simklStorage = memoryStorage();
+    const traktSent: unknown[] = [];
+    const simklSent: unknown[] = [];
+    const traktLink = { access: "tok", refresh: "ref", expiresAt: Number.MAX_SAFE_INTEGER, user: "u" };
+    const simklLink = { access: "tok", user: "u" };
+    setTraktSyncDeps({
+      storage: traktStorage,
+      getLink: async () => traktLink,
+      liveLink: async () => traktLink,
+      flush: async (space) => {
+        traktSent.push(...pendingTraktOps(space, traktStorage));
+        traktStorage.removeItem(traktQueueKey(space));
+        return "done";
+      },
+      pull: async () => null,
+      now: () => 1_000_000,
+    });
+    setTraktSpace("p");
+    setSimklSyncDeps({
+      storage: simklStorage,
+      getLink: async () => simklLink,
+      liveLink: async () => simklLink,
+      flush: async (space) => {
+        simklSent.push(...pendingSimklOps(space, simklStorage));
+        simklStorage.removeItem(simklQueueKey(space));
+        return "done";
+      },
+      pull: async () => null,
+      now: () => 1_000_000,
+    });
+    setSimklSpace("p");
+
     try {
       const t0 = 1_000_000;
       rememberEpisodeBatchUndo(
@@ -231,13 +276,26 @@ describe("episodesUpTo and Undo snapshots", () => {
       );
       expect(getEpisodeBatchUndo()?.count).toBe(3);
 
-      const undone = await undoLastEpisodeBatch(undefined, t0 + 1_500);
+      const undone = await undoLastEpisodeBatch();
       expect(undone?.count).toBe(3);
       expect(getEpisodeBatchUndo()).toBeNull();
       expect(saveSpy).toHaveBeenCalledTimes(1);
       expect(saved[0]).toEqual(restoreRows);
 
-      // Expired undo does not call saveProgressMany
+      // Wait for fire-and-forget tracker notifications to enqueue and flush
+      await new Promise((r) => setTimeout(r, 0));
+      expect(traktSent).toEqual([
+        { list: "history", remove: true, ref: { kind: "episode", imdb: "tt9901200", season: 1, number: 1 } },
+        { list: "history", remove: true, ref: { kind: "episode", imdb: "tt9901200", season: 1, number: 2 } },
+        { list: "history", remove: true, ref: { kind: "episode", imdb: "tt9901200", season: 1, number: 3 } },
+      ]);
+      expect(simklSent).toEqual([
+        { list: "history", remove: true, ref: { kind: "episode", ids: { imdb: "tt9901200" }, season: 1, number: 1 } },
+        { list: "history", remove: true, ref: { kind: "episode", ids: { imdb: "tt9901200" }, season: 1, number: 2 } },
+        { list: "history", remove: true, ref: { kind: "episode", ids: { imdb: "tt9901200" }, season: 1, number: 3 } },
+      ]);
+
+      // Explicit toast dismissal clears pending undo so undoLastEpisodeBatch becomes a no-op
       rememberEpisodeBatchUndo(
         {
           metaId: meta.id,
@@ -248,10 +306,13 @@ describe("episodesUpTo and Undo snapshots", () => {
         },
         t0,
       );
-      const expired = await undoLastEpisodeBatch(undefined, t0 + EPISODE_BATCH_UNDO_TTL_MS + 10);
-      expect(expired).toBeNull();
+      clearEpisodeBatchUndo();
+      expect(getEpisodeBatchUndo()).toBeNull();
+      expect(await undoLastEpisodeBatch()).toBeNull();
       expect(saveSpy).toHaveBeenCalledTimes(1);
     } finally {
+      setTraktSyncDeps(undefined);
+      setSimklSyncDeps(undefined);
       saveSpy.mockRestore();
     }
   });

@@ -4,7 +4,10 @@ import { api } from "../api";
 import { keys, queryClient } from "../net/queries";
 import { isRecord } from "../parse";
 import { createStore, createStoredState } from "../store";
+import { noteSimklWatched } from "../simkl/simklSync";
+import { noteTraktWatched } from "../trakt/traktSync";
 import type { Progress } from "../types";
+import { isWatched } from "./watched";
 
 export type ContinueSort = "recent" | "almost-done" | "alpha";
 
@@ -159,51 +162,32 @@ export function orderContinueItems<T extends { progress: Progress; upNext?: bool
   return [...pinned, ...unpinned].map((e) => e.item);
 }
 
-// --- Transient Undo-dismiss state (kept for CONTINUE_UNDO_TTL_MS = 7s) ---
+// --- Transient Undo-dismiss state (cleared by ContinueUndoToast onDismiss, respecting pauseOnHover) ---
 
 const dismissedStore = createStore<DismissedContinue | null>(null);
 let dismissSeq = 0;
-let dismissTimer: ReturnType<typeof setTimeout> | null = null;
-
-function clearDismissTimer() {
-  if (dismissTimer !== null) {
-    clearTimeout(dismissTimer);
-    dismissTimer = null;
-  }
-}
 
 export const getDismissedContinue = (): DismissedContinue | null => dismissedStore.get();
 export const useDismissedContinue = (): DismissedContinue | null => dismissedStore.use();
 
 export function clearDismissedContinue(): void {
-  clearDismissTimer();
   dismissedStore.set(null);
 }
 
 export function rememberDismissedContinue(entry: Progress, now = Date.now()): DismissedContinue {
-  clearDismissTimer();
   const record: DismissedContinue = {
     entry: { ...entry },
     dismissedAt: now,
     key: ++dismissSeq,
   };
   dismissedStore.set(record);
-  dismissTimer = setTimeout(() => {
-    dismissTimer = null;
-    if (dismissedStore.get()?.key === record.key) dismissedStore.set(null);
-  }, CONTINUE_UNDO_TTL_MS);
-  if (typeof dismissTimer === "object" && dismissTimer !== null && "unref" in dismissTimer) {
-    (dismissTimer as { unref?: () => void }).unref?.();
-  }
   return record;
 }
 
-export async function undoLastContinueDismiss(qc?: QueryClient, now = Date.now()): Promise<Progress | null> {
+export async function undoLastContinueDismiss(qc?: QueryClient): Promise<Progress | null> {
   const current = dismissedStore.get();
   if (!current) return null;
-  clearDismissTimer();
   dismissedStore.set(null);
-  if (now - current.dismissedAt > CONTINUE_UNDO_TTL_MS) return null;
 
   await api.saveProgress(current.entry);
   const targets = qc && qc !== queryClient ? [qc, queryClient] : [queryClient];
@@ -213,5 +197,10 @@ export async function undoLastContinueDismiss(qc?: QueryClient, now = Date.now()
     void client.invalidateQueries({ queryKey: keys.history });
   }
   sync.schedule();
+  if (isWatched(current.entry.position, current.entry.duration)) {
+    const videos = [{ videoId: current.entry.videoId, type: current.entry.type }];
+    void noteTraktWatched(videos, true);
+    void noteSimklWatched(videos, true);
+  }
   return current.entry;
 }

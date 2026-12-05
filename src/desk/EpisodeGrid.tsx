@@ -75,6 +75,10 @@ const JUMP_HIGHLIGHT_MS = 1_200;
 const JUMP_MISS_MS = 420;
 const JUMP_HINT_MS = 2_400;
 const EMPTY_DOWNLOADS: readonly Download[] = [];
+const ESCAPE_OVERLAY_TARGET =
+  '[role="menu"], [role="listbox"], [data-slot="menu-popup"], [data-slot="popover-content"], .shud-dialog, .cmdp-dialog, .dk-cmd-panel, .dk-pick-dialog';
+const ESCAPE_OPEN_OVERLAY =
+  '[role="menu"]:not([hidden]), [data-slot="menu-popup"]:not([hidden]), [data-slot="popover-content"]:not([hidden]), .shud-dialog:not([hidden]), .cmdp-dialog:not([hidden]), .dk-cmd-panel:not([hidden]), .dk-pick-dialog:not([hidden])';
 
 function findTileButton(root: HTMLElement | null, id: string): HTMLButtonElement | null {
   if (!root) return null;
@@ -281,31 +285,34 @@ function EpisodeGridInner({
     return reversed ? [...out].reverse() : out;
   }, [tiles, hideFiller, fillerCount, hideWatched, watchedInSlice, reversed]);
 
-  const selectableAll: readonly SelectableEpisode[] = useMemo(
-    () => tiles.map((t) => ({ id: t.video.id, selectable: !t.s.unreleased, watched: t.s.watched, downloaded: t.downloaded })),
-    [tiles],
-  );
   const selectableVisible: readonly SelectableEpisode[] = useMemo(
     () => visible.map((t) => ({ id: t.video.id, selectable: !t.s.unreleased, watched: t.s.watched, downloaded: t.downloaded })),
     [visible],
   );
 
-  // Prune any selected IDs if the episodes list changes (e.g. search filter or season swap without remount).
+  // Prune any selected IDs whenever visible selectable episodes change (filters, watched state, or season swap).
   useEffect(() => {
     const valid = new Set<string>();
-    for (let i = 0; i < tiles.length; i++) if (!tiles[i].s.unreleased) valid.add(tiles[i].video.id);
+    for (let i = 0; i < selectableVisible.length; i++) {
+      if (selectableVisible[i].selectable) valid.add(selectableVisible[i].id);
+    }
     setSelection((prev) => pruneSelection(prev, valid));
-  }, [tiles]);
+  }, [selectableVisible]);
+
+  // Clear stale jumpTarget whenever the visible episode list changes so resizes never scroll to an old index.
+  useEffect(() => {
+    setJumpTarget(null);
+  }, [visible]);
 
   const selecting = isSelecting(selection);
   const summary = useMemo(
-    () => summarizeSelection(selection.selected, selectableAll, selectableVisible),
-    [selection.selected, selectableAll, selectableVisible],
+    () => summarizeSelection(selection.selected, selectableVisible),
+    [selection.selected, selectableVisible],
   );
 
   const selectedTiles = useMemo(
-    () => (selection.selected.size === 0 ? [] : tiles.filter((t) => !t.s.unreleased && selection.selected.has(t.video.id))),
-    [tiles, selection.selected],
+    () => (selection.selected.size === 0 ? [] : visible.filter((t) => !t.s.unreleased && selection.selected.has(t.video.id))),
+    [visible, selection.selected],
   );
   const downloadableSelected = useMemo(
     () => selectedTiles.filter((t) => !t.downloaded && !t.downloading),
@@ -373,13 +380,16 @@ function EpisodeGridInner({
     };
   }, []);
 
-  // Escape exits selection mode in capture phase before the parent TitleDialog can close.
+  // Escape exits selection mode in capture phase before the parent TitleDialog can close,
+  // unless another higher overlay (menu, popover, palette, HUD, picker) is open above it.
   useEffect(() => {
     if (!selecting) return;
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key !== "Escape") return;
+      if (e.key !== "Escape" || e.defaultPrevented) return;
       const target = e.target as HTMLElement | null;
       if (target && (target.tagName === "INPUT" || target.tagName === "TEXTAREA" || target.isContentEditable)) return;
+      if (target?.closest?.(ESCAPE_OVERLAY_TARGET)) return;
+      if (document.querySelector(ESCAPE_OPEN_OVERLAY)) return;
       e.preventDefault();
       e.stopPropagation();
       e.stopImmediatePropagation();
@@ -428,6 +438,24 @@ function EpisodeGridInner({
     setSelection((prev) => updatePaintDrag(prev, pending.session!, targetId, selectableVisibleRef.current));
   }, []);
 
+  const finishPendingDrag = useCallback((pointerId: number, suppressClick: boolean) => {
+    const pending = pendingDragRef.current;
+    if (!pending || pointerId !== pending.pointerId) return;
+    dragCleanupRef.current?.();
+    if (pending.session) {
+      if (suppressClick) {
+        suppressClickRef.current = true;
+        if (suppressTimerRef.current) clearTimeout(suppressTimerRef.current);
+        suppressTimerRef.current = setTimeout(() => {
+          suppressClickRef.current = false;
+          suppressTimerRef.current = null;
+        }, 80);
+      }
+      setDragPainting(false);
+    }
+    pendingDragRef.current = null;
+  }, []);
+
   const handleTilePointerDown = useCallback(
     (e: ReactPointerEvent<HTMLButtonElement>, tile: TilePayload) => {
       if (tile.s.unreleased || e.button !== 0) return;
@@ -448,24 +476,16 @@ function EpisodeGridInner({
       };
 
       const finish = (ev: PointerEvent) => {
-        const pending = pendingDragRef.current;
-        if (!pending || (ev.pointerId ?? 0) !== pending.pointerId) return;
-        cleanup();
-        if (pending.session) {
-          suppressClickRef.current = true;
-          if (suppressTimerRef.current) clearTimeout(suppressTimerRef.current);
-          suppressTimerRef.current = setTimeout(() => {
-            suppressClickRef.current = false;
-            suppressTimerRef.current = null;
-          }, 80);
-          setDragPainting(false);
-        }
-        pendingDragRef.current = null;
+        finishPendingDrag(ev.pointerId ?? 0, true);
       };
 
       const onMove = (ev: PointerEvent) => {
         const pending = pendingDragRef.current;
         if (!pending || (ev.pointerId ?? 0) !== pending.pointerId) return;
+        if ((ev.buttons & 1) === 0) {
+          finishPendingDrag(ev.pointerId ?? 0, false);
+          return;
+        }
         let hit: HTMLElement | null = null;
         if (typeof document.elementFromPoint === "function") {
           hit = document.elementFromPoint(ev.clientX, ev.clientY)?.closest<HTMLElement>("[data-ep-id]") ?? null;
@@ -490,17 +510,21 @@ function EpisodeGridInner({
       window.addEventListener("pointerup", finish);
       window.addEventListener("pointercancel", finish);
     },
-    [advanceDrag],
+    [advanceDrag, finishPendingDrag],
   );
 
   const handleTilePointerEnter = useCallback(
     (e: ReactPointerEvent<HTMLButtonElement>, tile: TilePayload) => {
-      if (tile.s.unreleased) return;
       const pending = pendingDragRef.current;
       if (!pending || pending.pointerId !== (e.pointerId ?? 0)) return;
+      if ((e.buttons & 1) === 0) {
+        finishPendingDrag(e.pointerId ?? 0, false);
+        return;
+      }
+      if (tile.s.unreleased) return;
       advanceDrag(tile.video.id);
     },
-    [advanceDrag],
+    [advanceDrag, finishPendingDrag],
   );
 
   const handleTileClick = useCallback((e: ReactMouseEvent<HTMLButtonElement>, tile: TilePayload) => {
@@ -652,6 +676,7 @@ function EpisodeGridInner({
   const handleJumpFocused = useCallback(
     (id: string) => {
       scheduleJumpHighlightClear(id);
+      setJumpTarget(null);
     },
     [scheduleJumpHighlightClear],
   );
@@ -677,16 +702,18 @@ function EpisodeGridInner({
       const found = list[idx];
       setJumpMiss(false);
       setJumpHint(null);
-      const seq = ++jumpSeqRef.current;
-      setJumpTarget({ id: found.video.id, index: idx, seq });
       scheduleJumpHighlightClear(found.video.id);
 
       if (list.length <= WINDOW_THRESHOLD) {
+        setJumpTarget(null);
         const btn = findTileButton(gridRootRef.current, found.video.id);
         if (btn) {
           btn.scrollIntoView?.({ block: "center", behavior: "smooth" });
           btn.focus({ preventScroll: true });
         }
+      } else {
+        const seq = ++jumpSeqRef.current;
+        setJumpTarget({ id: found.video.id, index: idx, seq });
       }
     },
     [jumpValue, tiles, triggerJumpMiss, scheduleJumpHighlightClear],

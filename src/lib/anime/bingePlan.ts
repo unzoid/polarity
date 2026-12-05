@@ -4,6 +4,8 @@ import { api } from "../api";
 import { isOpenable, runtimeSeconds } from "../format";
 import { keys, queryClient } from "../net/queries";
 import { createStore } from "../store";
+import { noteSimklWatched } from "../simkl/simklSync";
+import { noteTraktWatched } from "../trakt/traktSync";
 import type { Meta, Progress, Settings, Video } from "../types";
 import type { EpisodeFlags } from "./episodeFlags";
 
@@ -258,20 +260,11 @@ export interface EpisodeBatchUndoRecord {
 
 const batchUndoStore = createStore<EpisodeBatchUndoRecord | null>(null);
 let batchUndoSeq = 0;
-let batchUndoTimer: ReturnType<typeof setTimeout> | null = null;
-
-function clearBatchUndoTimer() {
-  if (batchUndoTimer !== null) {
-    clearTimeout(batchUndoTimer);
-    batchUndoTimer = null;
-  }
-}
 
 export const getEpisodeBatchUndo = (): EpisodeBatchUndoRecord | null => batchUndoStore.get();
 export const useEpisodeBatchUndo = (): EpisodeBatchUndoRecord | null => batchUndoStore.use();
 
 export function clearEpisodeBatchUndo(): void {
-  clearBatchUndoTimer();
   batchUndoStore.set(null);
 }
 
@@ -279,7 +272,6 @@ export function rememberEpisodeBatchUndo(
   input: Omit<EpisodeBatchUndoRecord, "key" | "createdAt">,
   now = Date.now(),
 ): EpisodeBatchUndoRecord {
-  clearBatchUndoTimer();
   const record: EpisodeBatchUndoRecord = {
     ...input,
     restoreRows: input.restoreRows.map((r) => ({ ...r })),
@@ -287,25 +279,15 @@ export function rememberEpisodeBatchUndo(
     key: ++batchUndoSeq,
   };
   batchUndoStore.set(record);
-  batchUndoTimer = setTimeout(() => {
-    batchUndoTimer = null;
-    if (batchUndoStore.get()?.key === record.key) batchUndoStore.set(null);
-  }, EPISODE_BATCH_UNDO_TTL_MS);
-  if (typeof batchUndoTimer === "object" && batchUndoTimer !== null && "unref" in batchUndoTimer) {
-    (batchUndoTimer as { unref?: () => void }).unref?.();
-  }
   return record;
 }
 
 export async function undoLastEpisodeBatch(
   qc?: QueryClient,
-  now = Date.now(),
 ): Promise<EpisodeBatchUndoRecord | null> {
   const current = batchUndoStore.get();
   if (!current) return null;
-  clearBatchUndoTimer();
   batchUndoStore.set(null);
-  if (now - current.createdAt > EPISODE_BATCH_UNDO_TTL_MS) return null;
 
   await api.saveProgressMany(current.restoreRows);
   const targets = qc && qc !== queryClient ? [qc, queryClient] : [queryClient];
@@ -315,5 +297,13 @@ export async function undoLastEpisodeBatch(
     void client.invalidateQueries({ queryKey: keys.history });
   }
   sync.schedule();
+  const threshold = defaultWatchedFraction();
+  const unwatchedVideos = current.restoreRows
+    .filter((r) => !(r.duration > 0 && r.position / r.duration >= threshold))
+    .map(({ videoId, type }) => ({ videoId, type }));
+  if (unwatchedVideos.length > 0) {
+    void noteTraktWatched(unwatchedVideos, false);
+    void noteSimklWatched(unwatchedVideos, false);
+  }
   return current;
 }

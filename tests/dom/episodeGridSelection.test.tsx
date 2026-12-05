@@ -152,7 +152,7 @@ test("Select toggle pill enables click-to-toggle, quick pills (Unwatched/All/Non
   }
 });
 
-test("pointer drag-paint with Shift selects contiguous range and suppresses play on release", async () => {
+test("pointer drag-paint with Shift selects contiguous range, ends when buttons released outside window, and suppresses play on release", async () => {
   const meta = sampleMeta(8);
   const played: string[] = [];
   await render(
@@ -160,16 +160,137 @@ test("pointer drag-paint with Shift selects contiguous range and suppresses play
   );
 
   const tiles = tileEls();
-  await firePointer(tiles[1]!, "pointerdown", { shiftKey: true, pointerId: 1 });
-  await firePointer(tiles[2]!, "pointermove", { shiftKey: true, pointerId: 1 });
-  await firePointer(tiles[3]!, "pointermove", { shiftKey: true, pointerId: 1 });
-  await firePointer(tiles[5]!, "pointermove", { shiftKey: true, pointerId: 1 });
-  await firePointer(window, "pointerup", { pointerId: 1 });
+  await firePointer(tiles[1]!, "pointerdown", { shiftKey: true, pointerId: 1, buttons: 1 });
+  await firePointer(tiles[2]!, "pointermove", { shiftKey: true, pointerId: 1, buttons: 1 });
+  await firePointer(tiles[3]!, "pointermove", { shiftKey: true, pointerId: 1, buttons: 1 });
+  await firePointer(tiles[5]!, "pointermove", { shiftKey: true, pointerId: 1, buttons: 1 });
+  await firePointer(window, "pointerup", { pointerId: 1, buttons: 0 });
   // Synthetic browser click after mouseup should be suppressed
   await fireMouseClick(tiles[5]!);
 
   expect(played).toEqual([]);
   expect(selectedNums()).toEqual(["2", "3", "4", "6"]);
+
+  // Starting a drag then releasing mouse outside the window (next move/enter has buttons=0) ends drag without painting
+  await firePointer(tiles[0]!, "pointerdown", { shiftKey: true, pointerId: 2, buttons: 1 });
+  await firePointer(tiles[1]!, "pointermove", { shiftKey: true, pointerId: 2, buttons: 1 });
+  expect(selectedNums()).toEqual(["1", "2"]);
+  await firePointer(tiles[3]!, "pointermove", { shiftKey: true, pointerId: 2, buttons: 0 });
+  await firePointer(tiles[6]!, "pointerenter", { pointerId: 2, buttons: 0 });
+  expect(selectedNums()).toEqual(["1", "2"]);
+});
+
+test("Escape does not clear selection or swallow event when a menu, popover, or stacked dialog is open", async () => {
+  const meta = sampleMeta(6);
+  let menuEscapes = 0;
+  const onMenuEscape = (e: KeyboardEvent) => {
+    if (e.key === "Escape") menuEscapes++;
+  };
+  document.addEventListener("keydown", onMenuEscape);
+
+  const overlay = document.createElement("div");
+  overlay.setAttribute("role", "menu");
+  const item = document.createElement("button");
+  item.textContent = "Menu action";
+  overlay.appendChild(item);
+
+  try {
+    await render(
+      <EpisodeGrid meta={meta} episodes={meta.videos} progress={new Map()} onPlay={() => {}} />,
+    );
+
+    // Enter selection mode
+    await fireMouseClick(tileEls()[0]!, { shiftKey: true });
+    expect(selectedNums()).toEqual(["1"]);
+    expect(document.querySelector(".dk-epg-dock")).not.toBeNull();
+
+    // Open a stacked menu overlay; Escape must pass through to it without clearing selection
+    document.body.appendChild(overlay);
+    const ev = await press("Escape");
+    expect(ev.defaultPrevented).toBe(false);
+    expect(menuEscapes).toBe(1);
+    expect(selectedNums()).toEqual(["1"]);
+    expect(document.querySelector(".dk-epg-dock")).not.toBeNull();
+
+    // Also verify Escape originating from inside a stacked dialog (.shud-dialog) is not swallowed
+    overlay.remove();
+    const hud = document.createElement("div");
+    hud.className = "shud-dialog";
+    const hudBtn = document.createElement("button");
+    hud.appendChild(hudBtn);
+    document.body.appendChild(hud);
+    try {
+      await act(async () => {
+        hudBtn.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+      });
+      expect(menuEscapes).toBe(2);
+      expect(selectedNums()).toEqual(["1"]);
+    } finally {
+      hud.remove();
+    }
+
+    // Once overlays are closed, Escape exits selection normally
+    const exitEv = await press("Escape");
+    expect(exitEv.defaultPrevented).toBe(true);
+    expect(menuEscapes).toBe(2);
+    expect(document.querySelector(".dk-epg-dock")).toBeNull();
+  } finally {
+    overlay.remove();
+    document.removeEventListener("keydown", onMenuEscape);
+  }
+});
+
+test("filtering out watched or filler tiles immediately prunes hidden episodes from selection so batch actions never hit invisible tiles", async () => {
+  const meta = sampleMeta(6);
+  const progress = new Map<string, Progress>([
+    ["tt9990001:1:1", { metaId: meta.id, videoId: "tt9990001:1:1", type: "series", name: meta.name, position: 1440, duration: 1440, updatedAt: 1 }],
+  ]);
+  const savedBatches: Progress[][] = [];
+  const restore = stubTauriInvoke((cmd, args) => {
+    if (cmd === "progress_save_many") {
+      savedBatches.push(args.progress);
+      return null;
+    }
+    return [];
+  });
+
+  try {
+    await render(
+      <EpisodeGrid
+        meta={meta}
+        episodes={meta.videos}
+        progress={progress}
+        flagFor={(v) => (v.episode === 2 ? { filler: true, recap: false } : undefined)}
+        onPlay={() => {}}
+      />,
+    );
+
+    // Select Ep 1 (watched), Ep 2 (filler), Ep 3 (unwatched canon)
+    await fireMouseClick(tileEls()[0]!, { shiftKey: true });
+    await fireMouseClick(tileEls()[2]!, { shiftKey: true });
+    expect(selectedNums()).toEqual(["1", "2", "3"]);
+    expect(document.querySelector(".dk-epg-dock-count")?.textContent).toBe("3 selected");
+
+    // Turn on Hide watched -> Ep 1 is pruned immediately
+    await click(document.querySelector<HTMLButtonElement>("[aria-label='Hide watched episodes']")!);
+    expect(selectedNums()).toEqual(["2", "3"]);
+    expect(document.querySelector(".dk-epg-dock-count")?.textContent).toBe("2 selected");
+
+    // Turn on Hide filler -> Ep 2 is pruned immediately, leaving only Ep 3
+    await click(document.querySelector<HTMLButtonElement>("[aria-label='Hide filler episodes']")!);
+    expect(selectedNums()).toEqual(["3"]);
+    expect(document.querySelector(".dk-epg-dock-count")?.textContent).toBe("1 selected");
+
+    // Batch Mark watched must ONLY send visible Ep 3, never hidden Ep 1 or Ep 2
+    const watchBtn = [...document.querySelectorAll<HTMLButtonElement>(".dk-epg-act")].find((b) =>
+      b.textContent?.includes("Mark watched"),
+    )!;
+    await click(watchBtn);
+    await waitFor(() => savedBatches.length === 1);
+    expect(savedBatches[0]!.map((r) => r.videoId)).toEqual(["tt9990001:1:3"]);
+  } finally {
+    restore();
+  }
 });
 
 test("batch Mark watched / Mark unwatched invokes save_progress_many in one batch", async () => {
