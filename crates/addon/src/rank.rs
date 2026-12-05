@@ -385,12 +385,15 @@ fn parse_quality_from_text(stream: &Stream, text: &str) -> StreamQuality {
                     codec_bits |= CODEC_AV1;
                 }
             } else {
+                let has_two = tok.contains(&b'2');
                 if codec_bits & CODEC_HEVC == 0
-                    && (contains_ci(tok, b"hevc") || contains_ci(tok, b"x265") || contains_ci(tok, b"h265"))
+                    && ((has_two && (contains_ci(tok, b"x265") || contains_ci(tok, b"h265")))
+                        || (tok.iter().any(|&b| b == b'v' || b == b'V') && contains_ci(tok, b"hevc")))
                 {
                     codec_bits |= CODEC_HEVC;
                 }
-                if codec_bits & CODEC_H264 == 0
+                if has_two
+                    && codec_bits & CODEC_H264 == 0
                     && (contains_ci(tok, b"x264")
                         || contains_ci(tok, b"h264")
                         || tok.eq_ignore_ascii_case(b"h264avc"))

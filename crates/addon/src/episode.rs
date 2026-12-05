@@ -387,8 +387,30 @@ fn cap_u32(m: Option<regex::Match>) -> Option<u32> {
 
 fn has_part_marker(text: &str) -> bool {
     let bytes = text.as_bytes();
-    (contains_ascii_ci(bytes, b"part") || contains_ascii_ci(bytes, b"cour") || contains_ascii_ci(bytes, b"pt"))
-        && PART_MARK.is_match(text)
+    let len = bytes.len();
+    let mut candidate = false;
+    let mut i = 0;
+    while i + 2 <= len {
+        match bytes[i] {
+            b'p' | b'P' => {
+                if bytes[i + 1].eq_ignore_ascii_case(&b't')
+                    || (i + 4 <= len && bytes[i..i + 4].eq_ignore_ascii_case(b"part"))
+                {
+                    candidate = true;
+                    break;
+                }
+            }
+            b'c' | b'C' => {
+                if i + 4 <= len && bytes[i..i + 4].eq_ignore_ascii_case(b"cour") {
+                    candidate = true;
+                    break;
+                }
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+    candidate && PART_MARK.is_match(text)
 }
 
 fn extract_season_mark(text: &str) -> Option<u32> {
