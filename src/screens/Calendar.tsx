@@ -88,14 +88,16 @@ const CalendarItem = memo(function CalendarItem({ entry: { show, video }, isAire
     () => [cardArtUrl(show.background, "landscape"), cardArtUrl(show.poster, "poster")],
     [show.background, show.poster],
   );
+  const epTitle = useMemo(() => ownEpisodeName(video.title), [video.title]);
   return (
-    <button className="calendar-item" onClick={onClick} {...menu}>
+    <button type="button" className="calendar-item" onClick={onClick} {...menu}>
       <span className="calendar-art">
         <Img src={src} fallbacks={fallbacks} alt="" />
       </span>
       <span className="calendar-text">
         <span className="calendar-show">{show.name}</span>
-        <span className="calendar-episode t-callout">S{video.season} E{video.episode}{ownEpisodeName(video.title) ? ` · ${video.title}` : ""}</span>
+        <span className="calendar-code tabular">S{video.season} E{video.episode}</span>
+        {epTitle && <span className="calendar-ep-title">{epTitle}</span>}
       </span>
     </button>
   );
