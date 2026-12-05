@@ -1,5 +1,6 @@
 import { useLayoutEffect, useState, type RefObject } from "react";
 import { useTitleActions } from "../../lib/library";
+import { togglePinContinue, useContinuePrefs } from "../../lib/library/continuePrefs";
 import { addToQueue, playNext, queueItemFromCard, queueKeyOf, removeFromQueue, usePlayQueue } from "../../lib/playback/playQueue";
 import { useNavigation } from "../../lib/router";
 import type { MetaPreview, Progress } from "../../lib/types";
@@ -7,7 +8,7 @@ import type { MetaPreview, Progress } from "../../lib/types";
 export type CardActionIcon =
   | "play" | "info" | "trailer" | "watched" | "reset" | "close"
   | "plus" | "minus" | "check" | "playlist" | "hidden" | "shown" | "external" | "similar"
-  | "playNext" | "queueAdd" | "queueRemove";
+  | "playNext" | "queueAdd" | "queueRemove" | "pin" | "unpin";
 
 export interface CardMenuChoice {
   id: string;
@@ -38,6 +39,7 @@ export function useCardMenuActions({
   const { navigate } = useNavigation();
   const a = useTitleActions(item, entry);
   const queue = usePlayQueue();
+  const continuePrefs = useContinuePrefs();
   const wrap = wrapAction ?? ((fn: () => void) => fn);
   const queueCandidate = queueItemFromCard(item, entry);
   const queued = !tv ? queue.find((q) => queueKeyOf(q) === queueKeyOf(queueCandidate)) : undefined;
@@ -90,6 +92,18 @@ export function useCardMenuActions({
     icon: a.allWatched ? "reset" : "watched", symbol: a.allWatched ? "arrow.uturn.backward.circle" : "checkmark.circle",
     disabled: !a.canToggleWatched, run: wrap(a.toggleWatched),
   });
+  const continueMetaId = entry?.metaId ?? item.id;
+  const isContinueItem = !tv && !episode && (a.entryInProgress || !!onRemoveContinue);
+  const pinned = isContinueItem && continuePrefs.pinnedIds.includes(continueMetaId);
+  if (isContinueItem) {
+    watched.push({
+      id: "continue-pin",
+      label: pinned ? "Unpin" : "Pin to Front",
+      icon: pinned ? "unpin" : "pin",
+      symbol: pinned ? "pin.slash" : "pin",
+      run: wrap(() => { togglePinContinue(continueMetaId); }),
+    });
+  }
   if (a.entryInProgress || (!tv && onRemoveContinue)) {
     watched.push({
       id: "reset-entry", label: episode ? `Reset ${a.episodeLabel} Progress` : "Remove from Continue Watching",

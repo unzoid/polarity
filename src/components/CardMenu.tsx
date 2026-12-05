@@ -93,12 +93,33 @@ export const CardMenuHost = memo(function CardMenuHost() {
   return target.linked === false ? <UnlinkedMenu key={target.key} target={target} /> : <OpenMenu key={target.key} target={target} />;
 });
 
+function PinIcon(props: SVGProps<SVGSVGElement>) {
+  return (
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeLinecap="round" strokeLinejoin="round" {...props}>
+      <path d="M12 17v5" />
+      <path d="M9 10.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24V16a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-.76a2 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 10.76V7a1 1 0 0 1 1-1 2 2 0 0 0 0-4H8a2 2 0 0 0 0 4 1 1 0 0 1 1 1z" />
+    </svg>
+  );
+}
+
+function UnpinIcon(props: SVGProps<SVGSVGElement>) {
+  return (
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeLinecap="round" strokeLinejoin="round" {...props}>
+      <path d="M12 17v5" />
+      <path d="M15 9.34V7a1 1 0 0 1 1-1 2 2 0 0 0 0-4H7.89" />
+      <path d="M2 2l20 20" />
+      <path d="M9 9v1.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24V16a1 1 0 0 0 1 1h11" />
+    </svg>
+  );
+}
+
 const ICONS: Record<CardActionIcon, ComponentType<SVGProps<SVGSVGElement>>> = {
   play: PlayIcon, info: InformationCircleIcon, trailer: FilmIcon, watched: CheckCircleIcon,
   reset: ArrowUturnLeftIcon, close: XMarkIcon, plus: PlusIcon, minus: MinusCircleIcon,
   check: CheckIcon, playlist: QueueListIcon, hidden: EyeSlashIcon, shown: EyeIcon,
   external: ArrowTopRightOnSquareIcon, similar: SparklesIcon,
   playNext: BarsArrowUpIcon, queueAdd: BarsArrowDownIcon, queueRemove: MinusCircleIcon,
+  pin: PinIcon, unpin: UnpinIcon,
 };
 
 const iconOf = (k: CardActionIcon) => { const Icon = ICONS[k]; return <Icon aria-hidden strokeWidth={1.6} />; };
