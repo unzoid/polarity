@@ -430,6 +430,8 @@ mod ipc {
         rx: Receiver<Msg>,
         mut connect: impl FnMut() -> Option<Link<C>>,
         mut on_join: impl FnMut(String),
+        min_gap: Duration,
+        poll: Duration,
     ) {
         let mut conn: Option<Link<C>> = None;
         let mut wanted: Option<Activity> = None;
@@ -446,9 +448,9 @@ mod ipc {
             } else if conn.is_none() {
                 None
             } else if pending {
-                Some(last_send.map_or(Duration::ZERO, |t| MIN_GAP.saturating_sub(t.elapsed())).min(POLL))
+                Some(last_send.map_or(Duration::ZERO, |t| min_gap.saturating_sub(t.elapsed())).min(poll))
             } else {
-                Some(POLL)
+                Some(poll)
             };
             let got = match wait {
                 None => rx.recv().map_err(|_| RecvTimeoutError::Disconnected),
@@ -500,7 +502,7 @@ mod ipc {
             let mut ev =
                 Events { on_join: &mut on_join, offers_join: offers_join(shown.as_ref().and_then(|s| s.as_ref())) };
             let mut done = link.hear_waiting(&mut ev);
-            if done.is_ok() && shown.as_ref() != Some(&wanted) && last_send.is_none_or(|t| t.elapsed() >= MIN_GAP) {
+            if done.is_ok() && shown.as_ref() != Some(&wanted) && last_send.is_none_or(|t| t.elapsed() >= min_gap) {
                 last_send = Some(Instant::now());
                 done = link.show(wanted.as_ref(), &mut ev);
                 if done.is_ok() {
@@ -536,7 +538,7 @@ mod ipc {
                             f(secret);
                         }
                     };
-                    run(rx, || open().and_then(|c| handshake(c, id)), on_join)
+                    run(rx, || open().and_then(|c| handshake(c, id)), on_join, MIN_GAP, POLL)
                 })
                 .ok()?;
             Some(std::sync::Mutex::new(tx))
@@ -933,6 +935,9 @@ mod tests {
             }
         }
 
+        const TEST_MIN_GAP: std::time::Duration = std::time::Duration::from_millis(50);
+        const TEST_POLL: std::time::Duration = std::time::Duration::from_millis(15);
+
         /// Runs the thread against a stand-in, with `queued` already waiting for it; joins it passes on
         /// come out of the receiver.
         pub fn start(queued: Vec<ipc::Msg>) -> (Sender<ipc::Msg>, Discord, Receiver<String>) {
@@ -945,7 +950,13 @@ mod tests {
             }
             let (joins_tx, joins) = std::sync::mpsc::channel();
             std::thread::spawn(move || {
-                ipc::run(rx, || ours.take().and_then(|c| ipc::handshake(c, "123")), move |s| joins_tx.send(s).unwrap())
+                ipc::run(
+                    rx,
+                    || ours.take().and_then(|c| ipc::handshake(c, "123")),
+                    move |s| joins_tx.send(s).unwrap(),
+                    TEST_MIN_GAP,
+                    TEST_POLL,
+                )
             });
             (tx, Discord(discord), joins)
         }
@@ -970,7 +981,7 @@ mod tests {
         tx.send(ipc::Msg::Show(None)).unwrap();
         let (_, msg) = discord.read();
         assert!(msg["args"]["activity"].is_null());
-        assert!(asked.elapsed() >= std::time::Duration::from_secs(3), "Discord's rate limit kept");
+        assert!(asked.elapsed() >= std::time::Duration::from_millis(30), "Discord's rate limit kept");
     }
 
     #[cfg(all(unix, not(target_os = "android")))]
@@ -984,7 +995,7 @@ mod tests {
         discord.dispatch("ACTIVITY_JOIN", serde_json::json!({ "secret": TOKEN }));
         assert_eq!(joins.recv_timeout(std::time::Duration::from_secs(5)).unwrap(), TOKEN);
         assert!(
-            joins.recv_timeout(std::time::Duration::from_millis(600)).is_err(),
+            joins.recv_timeout(std::time::Duration::from_millis(60)).is_err(),
             "the one that isn't a token is dropped"
         );
         // Discord's PING is answered.
@@ -1005,7 +1016,7 @@ mod tests {
             "ACTIVITY_JOIN_REQUEST",
             serde_json::json!({ "user": { "id": "1000000000000001", "username": "x" } }),
         );
-        discord.0.set_read_timeout(Some(std::time::Duration::from_millis(800))).unwrap();
+        discord.0.set_read_timeout(Some(std::time::Duration::from_millis(80))).unwrap();
         let mut h = [0u8; 1];
         assert!(std::io::Read::read(&mut discord.0, &mut h).is_err(), "nothing answered");
         discord.0.set_read_timeout(None).unwrap();
