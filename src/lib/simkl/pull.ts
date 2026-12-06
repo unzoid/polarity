@@ -11,7 +11,7 @@ export interface SimklSeen { all: string; kinds: Partial<Record<SimklKind, { lis
 export interface SimklItem { kind: SimklKind; status: SimklStatus; simkl?: number }
 export type SimklItems = Record<string, SimklItem>;
 export interface SimklEntry { id: string; type: ContentType; name: string; item: SimklItem; raw: Record<string, unknown> }
-export interface SimklPullDeps { storage: StorageSlice; get: (path: string, query: Record<string, string>, caller: SimklCaller) => Promise<unknown>; importLibrary: (library: LibraryItem[], progress: Progress[]) => Promise<unknown>; quotaLow: () => boolean }
+export interface SimklPullDeps { storage: StorageSlice; get: (path: string, query: Record<string, string>, caller: SimklCaller) => Promise<unknown>; importLibrary: (library: LibraryItem[], progress: Progress[], space?: string | null) => Promise<unknown>; quotaLow: () => boolean; isActive?: () => boolean }
 export type SimklPullResult = PullResult;
 export type SimklRatings = ServiceRatings;
 export const validSimklRating = validRating10;
@@ -107,25 +107,29 @@ export function watchedSince(entry: SimklEntry, since: number): Progress[] {
 export const entriesOf = (kind: SimklKind, answer: unknown): SimklEntry[] => listOfKind(kind, answer).map((v) => readEntry(kind, v)).filter((e): e is SimklEntry => !!e);
 const watchlistRow = (e: SimklEntry): LibraryItem => { const added = readTs(e.raw.added_to_watchlist_at); return { id: e.id, type: e.type, name: e.name, addedAt: Number.isFinite(added) ? added : 0 }; };
 const simklGet = (path: string, query: Record<string, string>, caller: SimklCaller) => simkl("GET", path, undefined, caller, query);
-export const realSimklPullDeps = (importLibrary: SimklPullDeps["importLibrary"]): SimklPullDeps => ({ storage: localStorage, get: simklGet, importLibrary, quotaLow: () => simklQuotaLow() });
+export const realSimklPullDeps = (importLibrary: SimklPullDeps["importLibrary"], isActive?: () => boolean): SimklPullDeps => ({ storage: localStorage, get: simklGet, importLibrary, quotaLow: () => simklQuotaLow(), isActive });
 export const realSimklImportDeps = (): SimklImportDeps => ({ get: simklGet });
 
 export async function pullSimkl(space: string | null, link: SimklLink, deps: SimklPullDeps): Promise<SimklPullResult | null> {
   const LOW = Symbol(), caller = { token: link.token };
+  const active = () => !deps.isActive || deps.isActive();
   const check = () => { if (deps.quotaLow()) throw LOW; };
   const getItems = (kind: SimklKind, query: Record<string, string>) => (check(), deps.get(`/sync/all-items/${kind}`, query, caller));
   try {
     check();
     const now = readActivities(await deps.get("/sync/activities", {}, caller));
+    if (!active()) return null;
     if (!now) return { watched: 0, listed: 0 };
     const seen = readSeen(storedJson(deps.storage, simklSeenKey(space)));
     const keep = () => storeLocal(simklSeenKey(space), JSON.stringify(now), deps.storage);
     if (!seen) {
       const items: SimklItems = {};
       for (const kind of SIMKL_KINDS) for (const e of entriesOf(kind, await getItems(kind, { extended: "ids_only" }))) items[e.id] = e.item;
+      if (!active()) return null;
       itemStore.write(deps.storage, items, space);
       check();
       await pullSimklRatings(space, caller, deps.get, deps.storage);
+      if (!active()) return null;
       return (keep(), null);
     }
     const ratingsRead = simklRatings(space, deps.storage) !== undefined;
@@ -147,7 +151,9 @@ export async function pullSimkl(space: string | null, link: SimklLink, deps: Sim
     }
     const rated = SIMKL_KINDS.filter((kind) => timeMoved(now.kinds[kind]?.rated, seen.kinds[kind]?.rated));
     if (!ratingsRead || rated.length) { check(); await pullSimklRatings(space, caller, deps.get, deps.storage, ratingsRead ? { all: seen.all, kinds: rated } : undefined); }
-    if (progress.length || library.length) await deps.importLibrary(library, progress);
+    if (!active()) return null;
+    if (progress.length || library.length) await deps.importLibrary(library, progress, space);
+    if (!active()) return null;
     itemStore.write(deps.storage, items, space);
     keep();
     return { watched: progress.length, listed: library.length };

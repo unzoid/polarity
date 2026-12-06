@@ -28,6 +28,7 @@ export function readMediaOp<Ref>(
 export async function flushSyncQueue<Op, Link extends { token: string; refused?: boolean }>(opts: {
   storage: StorageSlice; key: string; maxOps: number; readOp: (v: unknown) => Op | undefined;
   liveLink: (renew: boolean) => Promise<Link | undefined>; saveLink: (link: Link) => Promise<void>;
+  getLink?: () => Promise<Link | undefined>; onLinkRefused?: () => void;
   nextBatch: (ops: Op[]) => Op[]; sendBatch: (batch: Op[], link: Link) => Promise<void>;
   isSignedOut: (e: unknown) => boolean; isOffline: (e: unknown) => boolean; onRefused: (e: unknown, batch: Op[]) => void;
 }): Promise<FlushResult> {
@@ -44,7 +45,11 @@ export async function flushSyncQueue<Op, Link extends { token: string; refused?:
         if (fresh === null) return "offline";
         renewed = true;
         if (fresh) { link = fresh; continue; }
-        await opts.saveLink({ ...link, refused: true });
+        const cur = opts.getLink ? await opts.getLink().catch(() => undefined) : link;
+        if (cur && cur.token === link.token) {
+          await opts.saveLink({ ...cur, refused: true });
+          opts.onLinkRefused?.();
+        }
         return "signed-out";
       }
       if (opts.isOffline(e)) return "offline";
@@ -60,6 +65,7 @@ export async function flushSyncQueue<Op, Link extends { token: string; refused?:
 export interface ListQueueDeps<Link, Caller = TokenCaller> {
   storage: StorageSlice; liveLink: (space: Space, renew: boolean) => Promise<Link | undefined>;
   saveLink: (space: Space, link: Link) => Promise<void>; send: (path: string, body: unknown, caller: Caller) => Promise<unknown>;
+  getLink?: (space: Space) => Promise<Link | undefined>; onLinkRefused?: () => void;
 }
 
 export function createListSyncQueue<
@@ -69,11 +75,17 @@ export function createListSyncQueue<
   service: string; readOp: (v: unknown) => Op | undefined; sameRef: (a: Ref, b: Ref) => boolean;
   pathOf: (list: List, remove: boolean) => string; bodyOf: (batch: Op[], remove: boolean) => unknown;
   isSignedOut: (e: unknown) => boolean; isOffline: (e: unknown) => boolean; onRefused: (e: unknown, batch: Op[], deps: Deps) => void;
-  liveLink: Deps["liveLink"]; saveLink: Deps["saveLink"]; send: Deps["send"]; extraDeps?: () => Partial<Deps>;
+  liveLink: Deps["liveLink"]; saveLink: Deps["saveLink"]; send: Deps["send"];
+  getLink?: Deps["getLink"]; onLinkRefused?: Deps["onLinkRefused"]; extraDeps?: () => Partial<Deps>;
 }) {
   const key = spaceKey(`polar.${cfg.service}.queue`);
   const pending = (space: Space, storage: Pick<Storage, "getItem"> = localStorage): Op[] => readQueue(storage, key(space), cfg.readOp);
-  const defaults = (): Deps => ({ storage: localStorage, liveLink: cfg.liveLink, saveLink: cfg.saveLink, send: cfg.send, ...cfg.extraDeps?.() }) as Deps;
+  const defaults = (): Deps => ({
+    storage: localStorage, liveLink: cfg.liveLink, saveLink: cfg.saveLink, send: cfg.send,
+    ...(cfg.getLink ? { getLink: cfg.getLink } : {}),
+    ...(cfg.onLinkRefused ? { onLinkRefused: cfg.onLinkRefused } : {}),
+    ...cfg.extraDeps?.(),
+  }) as Deps;
   return {
     key, pending,
     enqueue: (space: Space, add: Op[], storage: StorageSlice = localStorage) => {
@@ -86,6 +98,7 @@ export function createListSyncQueue<
     flush: (space: Space, deps: Deps = defaults()) => flushSyncQueue<Op, Link>({
       storage: deps.storage, key: key(space), maxOps: 500, readOp: cfg.readOp,
       liveLink: (renew) => deps.liveLink(space, renew), saveLink: (link) => deps.saveLink(space, link),
+      getLink: deps.getLink ? () => deps.getLink!(space) : undefined, onLinkRefused: deps.onLinkRefused,
       nextBatch: (ops) => { let n = 1; while (n < ops.length && n < 100 && ops[n].list === ops[0].list && !!ops[n].remove === !!ops[0].remove) n++; return ops.slice(0, n); },
       sendBatch: async (batch, link) => void (await deps.send(cfg.pathOf(batch[0].list, !!batch[0].remove), cfg.bodyOf(batch, !!batch[0].remove), { token: link.token })),
       isSignedOut: cfg.isSignedOut, isOffline: cfg.isOffline, onRefused: (e, batch) => cfg.onRefused(e, batch, deps),

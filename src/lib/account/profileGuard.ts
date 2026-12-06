@@ -50,8 +50,12 @@ export async function guardManage(ctx: GuardContext): Promise<boolean> {
   return true;
 }
 
-export const guardLockChange = async (target: Profile, ctx: GuardContext): Promise<boolean> =>
-  (await guardManage(ctx)) && !!(await askFor(unlockToChangeLock(target), ctx, { title: `Enter ${named(target)}'s current PIN` }, true));
+export async function guardLockChange(target: Profile, ctx: GuardContext): Promise<boolean> {
+  if (!(await guardManage(ctx))) return false;
+  const got = await askFor(unlockToChangeLock(target), ctx, { title: `Enter ${named(target)}'s current PIN` }, true);
+  if (got === "account") await ctx.setLock(target.id, { pin: null });
+  return !!got;
+}
 
 export async function setNewPin(target: Profile, ctx: GuardContext): Promise<boolean> {
   const answer = await askPin({ kind: "new", title: `A PIN for ${named(target)}`, text: "Four digits, asked before this profile opens on any of your devices." });

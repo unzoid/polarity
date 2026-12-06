@@ -19,23 +19,50 @@ const midnight = (t: number) => {
   return d.getTime();
 };
 
+const shiftDays = (base: number, delta: number) => {
+  const d = new Date(base);
+  d.setDate(d.getDate() + delta);
+  return d.getTime();
+};
+
 const nameCollator = new Intl.Collator();
 const airDayCache = new Map<string, number>();
+const BARE_DATE_RE = /^(\d{4})-(\d{2})-(\d{2})$/;
 
-/** "2024-05-03" (or a full timestamp) → that calendar day, local time. */
-function airDay(released?: string) {
-  if (!released || released.length < 10) return null;
-  if (released.charCodeAt(4) !== 45 || released.charCodeAt(7) !== 45) return null;
-  const prefix = released.slice(0, 10);
-  const cached = airDayCache.get(prefix);
+/** "2024-05-03" (bare local date) or a full timestamp → that calendar day, local time. */
+export function airDay(released?: string): number | null {
+  if (!released) return null;
+  const trimmed = released.trim();
+  if (trimmed.length < 10) return null;
+  const cached = airDayCache.get(trimmed);
   if (cached !== undefined) return cached;
-  const y = Number(prefix.slice(0, 4));
-  const m = Number(prefix.slice(5, 7));
-  const d = Number(prefix.slice(8, 10));
-  if (!Number.isInteger(y) || !Number.isInteger(m) || !Number.isInteger(d)) return null;
-  const ts = new Date(y, m - 1, d).getTime();
-  if (airDayCache.size < 2048) airDayCache.set(prefix, ts);
+
+  let ts: number;
+  const bare = BARE_DATE_RE.exec(trimmed);
+  if (bare) {
+    const y = Number(bare[1]);
+    const m = Number(bare[2]);
+    const d = Number(bare[3]);
+    const dt = new Date(y, m - 1, d);
+    if (dt.getFullYear() !== y || dt.getMonth() !== m - 1 || dt.getDate() !== d) return null;
+    ts = dt.getTime();
+  } else {
+    const ms = Date.parse(trimmed);
+    if (Number.isNaN(ms)) return null;
+    ts = midnight(ms);
+  }
+  if (airDayCache.size < 2048) airDayCache.set(trimmed, ts);
   return ts;
+}
+
+/** Whether a calendar entry has aired as of `now` (exact instant for timestamps, local day for bare dates). */
+export function isEntryAired(entry: CalendarEntry, now = Date.now()): boolean {
+  const released = entry.video.released?.trim();
+  if (released && !BARE_DATE_RE.test(released)) {
+    const ms = Date.parse(released);
+    if (!Number.isNaN(ms)) return ms <= now;
+  }
+  return entry.day <= midnight(now);
 }
 
 export function useCalendar(enabled = true, all = false) {
@@ -69,16 +96,24 @@ export function useCalendar(enabled = true, all = false) {
   const metas = useQueries({ queries });
 
   const loading = !library || metas.some((q) => q.isLoading);
-  const shows = metas.map((q) => q.data).filter((m): m is Meta => !!m);
+  const shows: Meta[] = [];
+  const stampParts: string[] = [];
+  for (let i = 0; i < metas.length; i++) {
+    const q = metas[i];
+    if (q.data) {
+      shows.push(q.data);
+      stampParts.push(`${q.data.id}:${q.dataUpdatedAt}:${q.data.videos.length}`);
+    }
+  }
   // Defer intermediate streaming updates while shows resolve so 60 meta responses coalesce cleanly.
-  const rawStamp = shows.map((s) => s.id).join(",");
+  const rawStamp = stampParts.join(",");
   const deferredStamp = useDeferredValue(rawStamp);
   const stamp = loading ? deferredStamp : rawStamp;
 
   const entries = useMemo(() => {
     const today = midnight(Date.now());
-    const from = all ? -Infinity : today - PAST_DAYS * DAY;
-    const to = all ? Infinity : today + FUTURE_DAYS * DAY;
+    const from = all ? -Infinity : shiftDays(today, -PAST_DAYS);
+    const to = all ? Infinity : shiftDays(today, FUTURE_DAYS);
     const out: CalendarEntry[] = [];
     for (let i = 0; i < shows.length; i++) {
       const show = shows[i];

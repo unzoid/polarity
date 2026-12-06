@@ -36,19 +36,19 @@ final class MpvPlayer: ObservableObject {
     private(set) var video: MpvVideoView?
 
     private var handle: OpaquePointer?
-    private var pump: Unmanaged<EventPump>?
+    private let lifetime = MpvLifetime()
     private var loaded = false
     private var waitingForCache = false
 
     /// Starts mpv with the core's options and the source's headers, and opens `url` at `start` seconds.
     init(url: String, headers: [String], start: Double) {
         // Sound plays as a film's does, over other apps' audio.
-        let session = AVAudioSession.sharedInstance()
-        try? session.setCategory(.playback, mode: .moviePlayback)
-        try? session.setActive(true)
+        AudioSessionLease.shared.acquire()
+        lifetime.markAudioRegistered()
 
         guard let h = mpv_create() else {
             problem = "The player couldn't start (mpv_create failed)."
+            lifetime.teardown()
             return
         }
         for option in playerOptions() {
@@ -61,9 +61,11 @@ final class MpvPlayer: ObservableObject {
         if r < 0 {
             problem = "The player couldn't start: \(String(cString: mpv_error_string(r)))."
             mpv_terminate_destroy(h)
+            lifetime.teardown()
             return
         }
         handle = h
+        lifetime.setHandle(h)
         mpv_observe_property(h, 0, "time-pos", MPV_FORMAT_DOUBLE)
         mpv_observe_property(h, 0, "duration", MPV_FORMAT_DOUBLE)
         mpv_observe_property(h, 0, "pause", MPV_FORMAT_FLAG)
@@ -74,19 +76,26 @@ final class MpvPlayer: ObservableObject {
 
         let pump = EventPump(handle: h) { [weak self] events in self?.apply(events) }
         let retained = Unmanaged.passRetained(pump)
-        self.pump = retained
+        lifetime.setPump(retained)
         mpv_set_wakeup_callback(h, { ctx in
             guard let ctx else { return }
             Unmanaged<EventPump>.fromOpaque(ctx).takeUnretainedValue().wake()
         }, retained.toOpaque())
 
         do {
-            video = try MpvVideoView(handle: h)
+            let videoView = try MpvVideoView(handle: h)
+            video = videoView
+            lifetime.setRenderTeardown(videoView.rendererTeardown)
         } catch {
             problem = "The player couldn't draw: \(error.localizedDescription)"
+            close()
             return
         }
         command(["loadfile", url, "replace"])
+    }
+
+    deinit {
+        lifetime.teardown()
     }
 
     // MARK: Controls
@@ -109,16 +118,9 @@ final class MpvPlayer: ObservableObject {
     /// Stops drawing, frees the render context, then the core (off the main thread: terminating
     /// waits for mpv's threads).
     func close() {
-        guard let h = handle else { return }
         handle = nil
         video?.invalidate()
-        mpv_set_wakeup_callback(h, nil, nil)
-        let box = MpvTeardownBox(handle: h, pump: self.pump)
-        self.pump = nil
-        DispatchQueue.global(qos: .utility).async {
-            box.teardown()
-        }
-        try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
+        lifetime.teardown()
     }
 
     // MARK: mpv
@@ -171,7 +173,9 @@ final class MpvPlayer: ObservableObject {
                 buffering = waitingForCache
             case let .tracks(json): tracks = MpvPlayer.tracks(fromJSON: json)
             case let .frameRate(value): frameRate = value
-            case .ended: ended = true
+            case .ended:
+                if duration.isFinite && duration > 0 { position = duration }
+                ended = true
             case let .failed(reason): problem = reason
             }
         }
@@ -196,15 +200,110 @@ final class MpvPlayer: ObservableObject {
     }
 }
 
+/// Reference-counted coordinator for `AVAudioSession` so a closing player never deactivates audio
+/// while mpv's AudioUnit is still shutting down or a replacement player has already started.
+private final class AudioSessionLease: @unchecked Sendable {
+    static let shared = AudioSessionLease()
+
+    private let lock = NSLock()
+    private var activePlayers = 0
+
+    func acquire() {
+        lock.lock()
+        defer { lock.unlock() }
+        activePlayers += 1
+        let session = AVAudioSession.sharedInstance()
+        try? session.setCategory(.playback, mode: .moviePlayback)
+        try? session.setActive(true)
+    }
+
+    func release() {
+        lock.lock()
+        defer { lock.unlock() }
+        if activePlayers > 0 { activePlayers -= 1 }
+        if activePlayers == 0 {
+            try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
+        }
+    }
+}
+
+/// Owns teardown resources so both `@MainActor close()` and nonisolated `deinit` are idempotent
+/// and Swift 6 data-race safe.
+private final class MpvLifetime: @unchecked Sendable {
+    private let lock = NSLock()
+    private var handle: OpaquePointer?
+    private var pump: Unmanaged<EventPump>?
+    private var renderTeardown: (@Sendable () -> Void)?
+    private var audioRegistered = false
+
+    func markAudioRegistered() {
+        lock.lock()
+        audioRegistered = true
+        lock.unlock()
+    }
+
+    func setHandle(_ handle: OpaquePointer) {
+        lock.lock()
+        self.handle = handle
+        lock.unlock()
+    }
+
+    func setPump(_ pump: Unmanaged<EventPump>) {
+        lock.lock()
+        self.pump = pump
+        lock.unlock()
+    }
+
+    func setRenderTeardown(_ teardown: @escaping @Sendable () -> Void) {
+        lock.lock()
+        self.renderTeardown = teardown
+        lock.unlock()
+    }
+
+    func teardown() {
+        lock.lock()
+        let h = handle
+        let p = pump
+        let render = renderTeardown
+        let releaseAudio = audioRegistered
+        handle = nil
+        pump = nil
+        renderTeardown = nil
+        audioRegistered = false
+        lock.unlock()
+
+        if let h {
+            mpv_set_wakeup_callback(h, nil, nil)
+            let box = MpvTeardownBox(handle: h, pump: p, renderTeardown: render, releaseAudio: releaseAudio)
+            DispatchQueue.global(qos: .utility).async {
+                box.teardown()
+            }
+        } else {
+            render?()
+            p?.takeUnretainedValue().stop()
+            p?.release()
+            if releaseAudio {
+                AudioSessionLease.shared.release()
+            }
+        }
+    }
+}
+
 /// Wraps non-Sendable C pointers for off-main-thread mpv teardown under Swift 6.
 private struct MpvTeardownBox: @unchecked Sendable {
     let handle: OpaquePointer
     let pump: Unmanaged<EventPump>?
+    let renderTeardown: (@Sendable () -> Void)?
+    let releaseAudio: Bool
 
     func teardown() {
+        renderTeardown?()
         pump?.takeUnretainedValue().stop()
         mpv_terminate_destroy(handle)
         pump?.release()
+        if releaseAudio {
+            AudioSessionLease.shared.release()
+        }
     }
 }
 

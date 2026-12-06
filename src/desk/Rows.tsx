@@ -10,12 +10,22 @@ import { prefetchTitlePage, useEntryShown } from "../lib/anime";
 import { api } from "../lib/api";
 import { progressItem } from "../lib/catalog";
 import { formatRemaining } from "../lib/format";
-import { dismissUpNext, useUpNextContinueWatching, type ContinueEntry } from "../lib/library";
+import { dismissUpNext, removeFromContinueWatching, useUpNextContinueWatching, type ContinueEntry } from "../lib/library";
+import {
+  CONTINUE_SORT_THRESHOLD,
+  orderContinueItems,
+  rememberDismissedContinue,
+  setContinueSort,
+  useContinuePrefs,
+  type ContinueSort,
+} from "../lib/library/continuePrefs";
 import { keys } from "../lib/net";
 import { useNavigation } from "../lib/router";
 import type { MetaPreview, Progress } from "../lib/types";
 import { cardArtUrl, useNearViewport } from "../lib/ui";
 import { IconChevronRight, IconPlay } from "../phone/icons";
+import { ContinueUndoToast } from "./ContinueUndoToast";
+import "./continueControls.css";
 
 export const Poster = memo(function Poster({ item, entry, progress }: { item: MetaPreview; entry?: Progress; progress?: number }) {
   return <SurfacePoster prefix="dk" item={item} entry={entry} progress={progress} />;
@@ -147,18 +157,62 @@ export function Strip({ children, className = "dk-strip", itemCount }: { childre
   );
 }
 
+const CONTINUE_SORT_OPTIONS: readonly { id: ContinueSort; label: string }[] = [
+  { id: "recent", label: "Recent" },
+  { id: "almost-done", label: "Almost done" },
+  { id: "alpha", label: "A-Z" },
+];
+
+function PinBadgeGlyph() {
+  return (
+    <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden>
+      <path d="M16 4a1 1 0 0 1 1 1 1 1 0 0 1-.29.71L15 7.41v3.35l1.82.91A1.5 1.5 0 0 1 17.65 13v1a1 1 0 0 1-1 1H13v5.5a1 1 0 1 1-2 0V15H7.35a1 1 0 0 1-1-1v-1a1.5 1.5 0 0 1 .83-1.34L9 10.76V7.41L7.29 5.71A1 1 0 0 1 8 4h8Z" />
+    </svg>
+  );
+}
+
 export const ContinueRow = memo(function ContinueRow() {
   const entries = useUpNextContinueWatching();
-  if (!entries.length) return null;
+  const prefs = useContinuePrefs();
+  const ordered = useMemo(
+    () => orderContinueItems(entries, prefs.pinnedIds, prefs.sort),
+    [entries, prefs.pinnedIds, prefs.sort],
+  );
+  const pinnedSet = useMemo(() => new Set(prefs.pinnedIds), [prefs.pinnedIds]);
+  if (!ordered.length) return <ContinueUndoToast />;
   return (
-    <section className="dk-row dk-row-cw">
-      <h2 className="dk-row-title"><span className="dk-row-name">Continue Watching</span></h2>
-      <Strip className="dk-strip dk-strip-cw">{entries.map((e) => <ContinueCard key={e.progress.videoId} entry={e} />)}</Strip>
-    </section>
+    <>
+      <ContinueUndoToast />
+      <section className="dk-row dk-row-cw">
+        <div className="dk-cw-head">
+          <h2 className="dk-row-title"><span className="dk-row-name">Continue Watching</span></h2>
+          {entries.length >= CONTINUE_SORT_THRESHOLD && (
+            <div className="dk-cw-sort" role="group" aria-label="Sort Continue Watching">
+              {CONTINUE_SORT_OPTIONS.map((opt) => (
+                <button
+                  key={opt.id}
+                  type="button"
+                  className="dk-cw-sort-btn"
+                  aria-pressed={prefs.sort === opt.id}
+                  onClick={() => setContinueSort(opt.id)}
+                >
+                  {opt.label}
+                </button>
+              ))}
+            </div>
+          )}
+        </div>
+        <Strip className="dk-strip dk-strip-cw" itemCount={ordered.length}>
+          {ordered.map((e) => (
+            <ContinueCard key={e.progress.videoId} entry={e} pinned={pinnedSet.has(e.progress.metaId)} />
+          ))}
+        </Strip>
+      </section>
+    </>
   );
 });
 
-const ContinueCard = memo(function ContinueCard({ entry: cw }: { entry: ContinueEntry }) {
+const ContinueCard = memo(function ContinueCard({ entry: cw, pinned }: { entry: ContinueEntry; pinned: boolean }) {
   const { progress: p, upNext } = cw;
   const { navigate } = useNavigation();
   const [cardRef, near] = useNearViewport<HTMLDivElement>();
@@ -181,13 +235,21 @@ const ContinueCard = memo(function ContinueCard({ entry: cw }: { entry: Continue
   const fraction = p.duration ? Math.min(1, Math.max(0, p.position / p.duration)) : 0;
   const remaining = formatRemaining(p.position, p.duration);
   const playLabel = upNext ? `Play next episode of ${item.name}` : `Resume ${item.name}`;
-  const menu = cardMenu(stored, p, upNext ? { onRemoveContinue: () => dismissUpNext([cw]) } : undefined);
+  const onRemoveContinue = useCallback(() => {
+    if (upNext) {
+      dismissUpNext([cw]);
+      return;
+    }
+    rememberDismissedContinue(p);
+    void removeFromContinueWatching([p]);
+  }, [upNext, cw, p]);
+  const menu = cardMenu(stored, p, { onRemoveContinue });
   const [failed, setFailed] = useState(false);
   const left = (remaining ?? "").replace(/\s+left$/i, "");
   const epLabel = entry ? `Episode ${entry.number}` : p.season != null && p.episode != null ? `S${p.season}, E${p.episode}` : undefined;
   const footText = upNext ? (epLabel ? `Up Next · ${epLabel}` : "Up Next") : [epLabel, left].filter(Boolean).join(" · ");
   return (
-    <div ref={cardRef} className="dk-cw scheme-dark" data-origin="12" {...menu}>
+    <div ref={cardRef} className="dk-cw scheme-dark" data-origin="12" data-pinned={pinned || undefined} {...menu}>
       <button type="button" className="dk-cw-art" aria-label={`About ${item.name}`} onClick={open}>
         {!failed && artChain.length > 0 ? (
           <Img className="dk-cw-img" src={artChain[0]} fallbacks={artChain.slice(1)} alt="" loading="lazy" decoding="async" draggable={false} onFail={() => setFailed(true)} />
@@ -205,6 +267,11 @@ const ContinueCard = memo(function ContinueCard({ entry: cw }: { entry: Continue
           {footText && <span className="dk-cw-label tabular">{footText}</span>}
         </div>
       </button>
+      {pinned && (
+        <span className="dk-cw-pin-badge" title="Pinned" role="img" aria-label="Pinned">
+          <PinBadgeGlyph />
+        </span>
+      )}
       <span className="dk-cw-play">
         <Tip content={upNext ? "Play next episode" : "Resume"} side="top">
           <button type="button" className="dk-cw-play-btn" aria-label={playLabel} onClick={resume}><IconPlay size={22} /></button>

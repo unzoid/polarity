@@ -533,3 +533,82 @@ fn anime_show_info_exposes_tmdb_tvdb_seasons_and_episode_offset() {
     assert_eq!(info.seasons[1].tvdb_season, Some(17));
     assert_eq!(info.seasons[1].episode_offset, Some(12));
 }
+
+#[test]
+fn addon_move_refresh_and_library_import_emit_events_and_preserve_disabled() {
+    #[derive(Default)]
+    struct CollectSink(std::sync::Mutex<Vec<ClientEvent>>);
+    impl ClientEventSink for CollectSink {
+        fn on_event(&self, event: ClientEvent) {
+            self.0.lock().unwrap().push(event);
+        }
+    }
+
+    block(async {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        tokio::spawn(async move {
+            while let Ok((mut stream, _)) = listener.accept().await {
+                tokio::spawn(async move {
+                    let mut buf = [0u8; 2048];
+                    let n = stream.read(&mut buf).await.unwrap_or(0);
+                    let head = String::from_utf8_lossy(&buf[..n]);
+                    let path = head.lines().next().and_then(|l| l.split_whitespace().nth(1)).unwrap_or("/");
+                    let body = if path.contains("/a/") {
+                        r#"{"id":"org.test.a","version":"1.0.0","name":"Addon A","resources":["stream"],"types":["movie"]}"#
+                    } else {
+                        r#"{"id":"org.test.b","version":"1.0.0","name":"Addon B","resources":["stream"],"types":["movie"]}"#
+                    };
+                    let resp = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                        body.len()
+                    );
+                    let _ = stream.write_all(resp.as_bytes()).await;
+                });
+            }
+        });
+
+        let (_, paths_a) = client_paths("ffi-events-a");
+        let sink = Arc::new(CollectSink::default());
+        let client = PolarClient::new(paths_a, None, Some(sink.clone())).unwrap();
+
+        let url_a = format!("{base}/a/manifest.json");
+        let url_b = format!("{base}/b/manifest.json");
+        client.addon_install(url_a.clone()).await.unwrap();
+        client.addon_install(url_b.clone()).await.unwrap();
+        assert!(client.addon_set_disabled(url_a.clone(), true).unwrap());
+
+        // addon_refresh with trailing whitespace still preserves disabled state using normalized manifest_url.
+        let refreshed = client.addon_refresh(format!("  {url_a}  ")).await.unwrap();
+        assert!(refreshed.disabled);
+        assert!(client.addons().into_iter().find(|a| a.manifest_url == url_a).unwrap().disabled);
+
+        // addon_move emits ClientEvent::AddonsChanged.
+        sink.0.lock().unwrap().clear();
+        assert!(client.addon_move(0, 1).unwrap());
+        assert!(sink.0.lock().unwrap().contains(&ClientEvent::AddonsChanged));
+
+        // Build backup JSON from client, then import into a fresh client and verify LibraryChanged + ProgressChanged.
+        client
+            .toggle_library(SavedTitle {
+                id: "tt0000001".into(),
+                kind: "movie".into(),
+                name: "Big Buck Bunny".into(),
+                poster: None,
+                added_at: 100,
+            })
+            .unwrap();
+        client.save_progress(resume("tt0000002:1:1", 240.0)).unwrap();
+        let backup = client.export_library_json().unwrap();
+
+        let (_, paths_b) = client_paths("ffi-events-b");
+        let sink_b = Arc::new(CollectSink::default());
+        let client_b = PolarClient::new(paths_b, None, Some(sink_b.clone())).unwrap();
+        let summary = client_b.import_library_json(backup).unwrap();
+        assert_eq!(summary.library, 1);
+        assert_eq!(summary.progress, 1);
+        let events = sink_b.0.lock().unwrap();
+        assert!(events.contains(&ClientEvent::LibraryChanged));
+        assert!(events.iter().any(|e| matches!(e, ClientEvent::ProgressChanged { .. })));
+    });
+}

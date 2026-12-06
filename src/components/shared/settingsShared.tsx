@@ -1,8 +1,8 @@
 import { useMutation } from "@tanstack/react-query";
 import { useEffect, useMemo, useState, type ReactNode } from "react";
 import { useAccount } from "../../lib/account";
-import { PAGE_SECTIONS, type PageId } from "../../lib/settings";
-import { searchSettings, type SettingEntry } from "../../lib/settings/catalog";
+import { PAGE_SECTIONS, sectionOf, type PageId } from "../../lib/settings";
+import { searchSettings, SETTINGS, type SettingEntry } from "../../lib/settings/catalog";
 import { tvModeAvailable } from "../../tv/tvMode";
 import type { Icon as IconT } from "../icons";
 import { FamilyConfirmTray, FamilyWarningIcon } from "../settings/FamilyTray";
@@ -44,12 +44,14 @@ const TV_ONLY = new Set(["tvMode", "showTvButton"]);
 export function useSettingsShell({
   visible,
   requested,
+  requestedSettingId,
   initialPage,
   transform,
   onReset,
 }: {
   visible: boolean;
   requested: PageId | null | undefined;
+  requestedSettingId?: string | null;
   initialPage?: PageId;
   transform: (entries: SettingEntry[]) => SettingEntry[];
   onReset?: (asked: boolean) => void;
@@ -69,14 +71,25 @@ export function useSettingsShell({
   useEffect(() => {
     if (!visible) return;
     const asked = !!requested && pages.some((p) => p.id === requested);
+    const nextPage = asked ? requested : page === "account" ? fallback : page;
     if (asked) setPage(requested);
     else if (page === "account") setPage(fallback);
-    setSectionId(null);
+    const nextSection = requestedSettingId ? (sectionOf(nextPage, requestedSettingId)?.id ?? null) : null;
+    setSectionId(nextSection);
     setQuery("");
-    setTarget(null);
-    onReset?.(asked);
+    if (requestedSettingId) {
+      const def = SETTINGS.find((d) => d.id === requestedSettingId);
+      setTarget({
+        entry: def
+          ? { id: def.id, title: def.title, page: def.page, keywords: def.keywords }
+          : { id: requestedSettingId, title: requestedSettingId, page: nextPage },
+      });
+    } else {
+      setTarget(null);
+    }
+    onReset?.(asked || !!requestedSettingId);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [visible, requested]);
+  }, [visible, requested, requestedSettingId]);
 
   const pageOf = (id: PageId) => pages.find((p) => p.id === id) ?? pages[0];
   const section = PAGE_SECTIONS[page]?.find((s) => s.id === sectionId) ?? null;

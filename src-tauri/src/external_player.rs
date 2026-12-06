@@ -155,14 +155,17 @@ pub async fn external_play(
             .or_else(|| find(player))
             .ok_or_else(|| CmdError::NotFound(format!("{} isn't installed", player.name())))?;
         let line = args(player, &Handoff { url: &url, title: &title, start, headers: &fields });
-        std::process::Command::new(program)
+        let mut child = std::process::Command::new(program)
             .args(line)
             .stdin(std::process::Stdio::null())
             .stdout(std::process::Stdio::null())
             .stderr(std::process::Stdio::null())
             .spawn()
-            .map(|_| ())
-            .map_err(|e| CmdError::Other(format!("{} didn't start: {e}", player.name())))
+            .map_err(|e| CmdError::Other(format!("{} didn't start: {e}", player.name())))?;
+        std::thread::spawn(move || {
+            let _ = child.wait();
+        });
+        Ok(())
     })
     .await
     .map_err(|e| CmdError::Other(e.to_string()))?

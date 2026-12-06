@@ -43,10 +43,17 @@ struct HomeView: View {
                     if library.loading {
                         ProgressView().frame(maxWidth: .infinity)
                     } else {
-                        Notice(
-                            title: "Nothing to show yet",
-                            message: "Home's rows couldn't be loaded. Check the Apple TV's network connection."
-                        )
+                        VStack(spacing: 28) {
+                            Notice(
+                                title: "Nothing to show yet",
+                                message: "Home's rows couldn't be loaded. Check the Apple TV's network connection."
+                            )
+                            Button("Try Again") {
+                                Task { await library.reloadHome() }
+                            }
+                        }
+                        .frame(maxWidth: .infinity)
+                        .focusSection()
                     }
                 }
             }

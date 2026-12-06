@@ -827,7 +827,7 @@ video.trailer-video { display: block; object-fit: contain; }
   .cw-edit-count { display: none; }
 }
 
-/* --- Discover, Search, Empty Playlist & Calendar polish */
+/* --- Discover, Search & Empty Playlist polish */
 .search-rows {
   transition: opacity 150ms var(--ease-std);
   &[data-stale="true"] { opacity: 0.58; }
@@ -841,12 +841,6 @@ video.trailer-video { display: block; object-fit: contain; }
   }
   & .playlist-cover-name { text-shadow: none; }
   & .playlist-cover-meta { color: var(--text-2); }
-}
-.calendar-day[data-today="true"] {
-  border-top-color: color-mix(in srgb, var(--accent) 42%, var(--hairline));
-  background: linear-gradient(90deg, color-mix(in srgb, var(--accent) 7%, transparent), transparent 60%);
-  padding-inline: 0.75rem; margin-inline: -0.75rem;
-  border-radius: var(--r-md);
 }
 @media (hover: hover) and (pointer: fine) {
   .hero-card:hover .hero-dot-fill { animation-play-state: paused; }

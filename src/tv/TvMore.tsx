@@ -36,7 +36,7 @@ export function TvTextPanel({ heading, sub, text }: { heading: string; sub?: str
   const ref = useRef<HTMLDivElement>(null);
   useFocusTrap(ref);
   return (
-    <div className="tv-panel tv-sources tv-text" ref={ref} data-nav-scope role="dialog" aria-label={heading}>
+    <div className="tv-panel tv-sources tv-text" ref={ref} tabIndex={-1} data-nav-scope role="dialog" aria-label={heading}>
       <header className="tv-sources-head">
         <h2 className="tv-heading">{heading}</h2>
         {sub && <p className="tv-sources-sub">{sub}</p>}
@@ -55,7 +55,7 @@ export function TvRatingsPanel({ title, videos, onOpen }: { title: string; video
   useFocusTrap(ref);
   const grid = useEpisodeRatings(videos);
   return (
-    <div className="tv-panel tv-sources tv-ratings" ref={ref} data-nav-scope role="dialog" aria-label="Episode Ratings">
+    <div className="tv-panel tv-sources tv-ratings" ref={ref} tabIndex={-1} data-nav-scope role="dialog" aria-label="Episode Ratings">
       <header className="tv-sources-head">
         <h2 className="tv-heading">Episode Ratings</h2>
         <p className="tv-sources-sub">{title}</p>

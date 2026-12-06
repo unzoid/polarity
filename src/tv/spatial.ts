@@ -28,7 +28,7 @@
  *  - `data-nav-keep`    A new page leaves focus here (focusWhenReady's
  *                       `respectKeep`): the section tabs, the search field.
  */
-import { glideScroll, glideTarget } from "./follow";
+import { glideScroll, glideTarget, stopGlide } from "./follow";
 
 export type Dir = "up" | "down" | "left" | "right";
 export const KEY_DIRS: Record<string, Dir> = { ArrowUp: "up", ArrowDown: "down", ArrowLeft: "left", ArrowRight: "right" };
@@ -435,7 +435,10 @@ function planReveal(el: HTMLElement): RevealStep[] {
 function applyReveal(steps: RevealStep[], smooth: boolean) {
   for (const s of steps) {
     if (smooth) glideScroll(s.box, s.axis, s.to, s.max, s.from);
-    else s.box[s.axis === "x" ? "scrollLeft" : "scrollTop"] = Math.max(0, Math.min(s.to, s.max));
+    else {
+      stopGlide(s.box, s.axis);
+      s.box[s.axis === "x" ? "scrollLeft" : "scrollTop"] = Math.max(0, Math.min(s.to, s.max));
+    }
   }
 }
 
@@ -540,7 +543,11 @@ export function installFocusMemory() {
   return () => document.removeEventListener("focusin", onFocus);
 }
 
-const isTextInput = (el: Element) => el instanceof HTMLTextAreaElement || (el instanceof HTMLInputElement && !["button", "checkbox", "radio", "submit"].includes(el.type));
+const NON_TEXT_INPUTS = new Set(["button", "checkbox", "radio", "submit", "reset", "image", "file", "color"]);
+const ARROW_INPUTS = new Set(["range", "number", "date", "time", "datetime-local", "month", "week"]);
+
+export const isTextInput = (el: Element): el is HTMLInputElement | HTMLTextAreaElement =>
+  el instanceof HTMLTextAreaElement || (el instanceof HTMLInputElement && !NON_TEXT_INPUTS.has(el.type));
 
 export function installPointerFocus() {
   let pendingTarget: EventTarget | null = null;
@@ -585,5 +592,18 @@ export function installPointerFocus() {
   };
 }
 
-export const ownsArrows = (target: EventTarget | null) =>
-  target instanceof HTMLElement && (!!target.closest("[data-nav-own]") || target instanceof HTMLSelectElement || isTextInput(target));
+export function ownsArrows(target: EventTarget | null, dir?: Dir): boolean {
+  if (!(target instanceof HTMLElement)) return false;
+  if (target.closest("[data-nav-own]") || target instanceof HTMLSelectElement) return true;
+  if (!isTextInput(target)) return false;
+  if (!dir) return true;
+  if (target instanceof HTMLInputElement && ARROW_INPUTS.has(target.type)) return true;
+  if (target instanceof HTMLInputElement && (dir === "up" || dir === "down")) return false;
+  const len = target.value.length;
+  if (len === 0) return false;
+  const start = target.selectionStart;
+  const end = target.selectionEnd;
+  if (start == null || end == null) return false;
+  if (dir === "left" || dir === "up") return !(start === 0 && end === 0);
+  return !(start === len && end === len);
+}

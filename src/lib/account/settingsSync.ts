@@ -6,7 +6,7 @@ import { queryClient } from "../net/queries";
 import { applyBindingOverrides, bindingOverrides, DEFAULT_BINDINGS } from "../settings/keybinds";
 import { isRecord, likeTemplate, storedJson, strings } from "../parse";
 import { getPrefs, PREF_DEFAULTS, readPrefs, setPrefs, SYNCED_PREFS } from "../settings/prefs";
-import { createStore } from "../store";
+import { createListeners, createStore } from "../store";
 import type { Settings } from "../types";
 import { AccountError, type AccountBackend } from "./backend";
 import { keys } from "../net/queryKeys";
@@ -19,12 +19,15 @@ import { forgetNotices, noteFirstPlainSync, secretsExposed } from "./secretsNoti
 import { forgetPrivate, privateOf, ready, setPrivate } from "./localSecrets";
 
 type Rec = Record<string, unknown>;
-type Saved = { doc: Doc; at: number; missing: string[] };
+type Saved = { doc: Doc; at: number; missing: string[]; draft?: Doc };
 
 const asRec = (v: unknown) => v as Rec;
 const storageKey = (space: string) => `polar.settingsSync.${space}`;
 const readLock = (space: string): Lock => privateOf(space).lock;
-const writeLock = (space: string, lock: Lock) => setPrivate(space, { ...privateOf(space), lock: lock.passphrase ? lock : {} });
+const writeLock = (space: string, lock: Lock) => {
+  setPrivate(space, { ...privateOf(space), lock: lock.passphrase || lock.pending ? lock : {} });
+  secretsListeners.emit();
+};
 const installedUrls = async () => (await api.addons()).map((a) => a.manifestUrl);
 
 export const setSecretsPassphrase = (space: string, value: string) => {
@@ -33,10 +36,15 @@ export const setSecretsPassphrase = (space: string, value: string) => {
 };
 export const unlockSecrets = (space: string, value: string) => writeLock(space, { passphrase: value });
 export const removeSecretsPassphrase = (space: string) => writeLock(space, { ...readLock(space), pending: "remove" });
+export const resetSecrets = (space: string) => writeLock(space, { pending: "reset" });
 
+const secretsListeners = createListeners();
 const locked = createStore<ReadonlySet<string>>(new Set());
-const setLocked = (space: string, yes: boolean) =>
-  locked.set((s) => (s.has(space) === yes ? s : new Set(yes ? [...s, space] : [...s].filter((x) => x !== space))));
+const setLocked = (space: string, yes: boolean) => {
+  if (locked.get().has(space) === yes) return;
+  locked.set((s) => new Set(yes ? [...s, space] : [...s].filter((x) => x !== space)));
+  secretsListeners.emit();
+};
 
 export const onSecretsLockedChange = locked.subscribe;
 export const useSecretsLocked = (space: string | null | undefined): boolean =>
@@ -47,17 +55,38 @@ export function secretsState(space: string): "plain" | "sealed" | "locked" {
   const lock = readLock(space);
   return lock.passphrase && lock.pending !== "remove" ? "sealed" : "plain";
 }
+export const onSecretsStateChange = secretsListeners.subscribe;
+export const useSecretsState = (space: string | null | undefined): "plain" | "sealed" | "locked" =>
+  useSyncExternalStore(secretsListeners.subscribe, () => (space ? secretsState(space) : "plain"));
 
-let refused: string | null = null;
+const refused = new Map<string, string>();
+const lastError = new Map<string, unknown>();
+const seeded = new Set<string>();
 let notSetUp = false;
-const problem = createStore<"not_set_up" | "too_large" | null>(null);
-export const settingsSyncProblem = problem.get;
-export const useSettingsSyncProblem = problem.use;
+const problem = createStore<{ notSetUp: boolean; tooLarge: ReadonlySet<string> }>({ notSetUp: false, tooLarge: new Set() });
 
-function setProblem(next: { notSetUp?: boolean; refused?: string | null }) {
+function problemFor(space?: string | null): "not_set_up" | "too_large" | null {
+  const p = problem.get();
+  if (p.notSetUp) return "not_set_up";
+  if (space) return p.tooLarge.has(space) ? "too_large" : null;
+  return p.tooLarge.size > 0 ? "too_large" : null;
+}
+
+export const settingsSyncProblem = (space?: string | null) => problemFor(space);
+export const useSettingsSyncProblem = (space?: string | null) =>
+  useSyncExternalStore(problem.subscribe, () => problemFor(space));
+export const settingsSyncError = (space: string): unknown => lastError.get(space);
+
+function setProblem(next: { notSetUp?: boolean; refused?: { space: string; sent: string | null } }) {
   if (next.notSetUp !== undefined) notSetUp = next.notSetUp;
-  if (next.refused !== undefined) refused = next.refused;
-  problem.set(notSetUp ? "not_set_up" : refused !== null ? "too_large" : null);
+  if (next.refused) {
+    if (next.refused.sent === null) refused.delete(next.refused.space);
+    else refused.set(next.refused.space, next.refused.sent);
+  }
+  problem.set((cur) => {
+    const sameSet = cur.tooLarge.size === refused.size && [...refused.keys()].every((k) => cur.tooLarge.has(k));
+    return cur.notSetUp === notSetUp && sameSet ? cur : { notSetUp, tooLarge: new Set(refused.keys()) };
+  });
 }
 
 const knows = {
@@ -81,12 +110,19 @@ function load(space: string): Saved | null {
   const [doc, own] = [readDoc(v.doc), privateOf(space)];
   if (own.secrets) doc.secrets = own.secrets;
   if (typeof v.doc.unopened === "string") doc.unopened = v.doc.unopened;
-  return { doc, at: typeof v.at === "number" ? v.at : 0, missing: own.missing };
+  let draft: Doc | undefined;
+  if (isRecord(v.draft)) {
+    draft = readDoc(v.draft);
+    if (own.draftSecrets) draft.secrets = own.draftSecrets;
+    if (typeof v.draft.unopened === "string") draft.unopened = v.draft.unopened;
+  }
+  return { doc, at: typeof v.at === "number" ? v.at : 0, missing: own.missing, ...(draft && { draft }) };
 }
 
-function save(space: string, { doc: { secrets, ...doc }, at, missing }: Saved) {
-  setPrivate(space, { ...privateOf(space), secrets, missing });
-  storeLocal(storageKey(space), JSON.stringify({ doc, at }));
+function save(space: string, { doc: { secrets, ...doc }, at, missing, draft }: Saved) {
+  const { secrets: draftSecrets, ...draftRest } = draft ?? {};
+  setPrivate(space, { ...privateOf(space), secrets, draftSecrets, missing });
+  storeLocal(storageKey(space), JSON.stringify({ doc, at, ...(draft && { draft: draftRest }) }));
 }
 
 export function forgetSettings(space: string) {
@@ -94,6 +130,11 @@ export function forgetSettings(space: string) {
   localStorage.removeItem(`polar.secretsPassphrase.${space}`);
   forgetPrivate(space);
   forgetNotices(space);
+  seeded.delete(space);
+  lastError.delete(space);
+  setLocked(space, false);
+  setProblem({ refused: { space, sent: null } });
+  secretsListeners.emit();
 }
 
 export let applying = false;
@@ -162,15 +203,28 @@ async function saveSynced(changed: Rec, secrets: Secrets | undefined): Promise<S
   }
 }
 
+const resetNonSecretSettings = () =>
+  withApplying(async () => {
+    queryClient.setQueryData(["settings"], await saveSynced({}, undefined));
+    applyBindingOverrides({});
+    setPrefs(syncedPrefsFrom(asRec(PREF_DEFAULTS)), { quiet: true });
+  });
+
 const restoring = new Map<string, Promise<void>>();
 
 export function restoreSettings(space: string, before: string | null = null): Promise<void> {
   const run = (async () => {
     await ready(space);
+    secretsListeners.emit();
     const saved = load(space);
-    if (!saved) return;
-    setLocked(space, !!saved.doc.unopened);
-    if (before !== space) save(space, { ...saved, missing: await apply(saved.doc) });
+    if (!saved) {
+      setLocked(space, false);
+      if (before !== space) await resetNonSecretSettings();
+      return;
+    }
+    const target = saved.draft ?? saved.doc;
+    setLocked(space, !!target.unopened);
+    if (before !== space) save(space, { ...saved, missing: await apply(target) });
   })().finally(() => restoring.get(space) === run && restoring.delete(space));
   restoring.set(space, run);
   return run;
@@ -180,11 +234,24 @@ const [OWNER_KEY, DEVICE] = ["polar.settingsOwner", "local"];
 export const markDeviceSettings = () => localStorage.getItem(OWNER_KEY) === null && storeLocal(OWNER_KEY, DEVICE);
 
 export async function keepDeviceSettings(space: string): Promise<string | null> {
-  await Promise.all([ready(DEVICE), ready(space)]);
   const before = localStorage.getItem(OWNER_KEY);
-  if (before === DEVICE) {
-    const missing = load(DEVICE)?.missing ?? [];
-    save(DEVICE, { doc: await current(null, missing), at: 0, missing });
+  const readyIds = before && before !== space ? [DEVICE, space, before] : [DEVICE, space];
+  await Promise.all(readyIds.map(ready));
+  if (before && before !== space) {
+    const prev = load(before);
+    if (before === DEVICE) {
+      const missing = prev?.missing ?? [];
+      save(DEVICE, { doc: await current(null, missing), at: 0, missing });
+    } else if (prev || !seeded.has(before)) {
+      const missing = prev?.missing ?? [];
+      const cur = await current(prev, missing);
+      if (prev) {
+        const draft = sameDoc(cur, prev.doc) ? undefined : cur;
+        save(before, { ...prev, missing, draft });
+      } else {
+        save(before, { doc: { settings: {}, keybinds: {}, prefs: {} }, at: 0, missing, draft: cur });
+      }
+    }
   }
   storeLocal(OWNER_KEY, space);
   return before;
@@ -200,13 +267,17 @@ export async function startProfile(space: string, before: string | null = null, 
   const share = getPrefs().shareSetup;
   if (load(space) || share === "device") return false;
   const mine = siblings.filter((id) => id !== space && id !== DEVICE);
-  if (share === "account" && before !== null && mine.includes(before)) return false;
+  if (share === "account" && before !== null && mine.includes(before)) {
+    seeded.add(space);
+    return false;
+  }
   const cleared = await clearSetup();
   if (share !== "account") return cleared;
   await setupSourcesReady(space, mine);
   const from = setupSources(space, mine).find((s) => s.id !== DEVICE);
   if (!from) return cleared;
   await copySetup(from.id);
+  seeded.add(space);
   return true;
 }
 
@@ -226,7 +297,8 @@ export interface SetupSource { id: string; keys: number; addons: number; }
 
 export const setupSources = (space: string, others: string[]): SetupSource[] =>
   [DEVICE, ...others.filter((id) => id !== space && id !== DEVICE)].flatMap((id) => {
-    const secrets = load(id)?.doc.secrets;
+    const saved = load(id);
+    const secrets = (saved?.draft ?? saved?.doc)?.secrets;
     const [keys, addons] = [secrets ? Object.values(secrets.keys).filter(Boolean).length : 0, secrets?.addons.length ?? 0];
     return keys || addons ? [{ id, keys, addons }] : [];
   });
@@ -236,7 +308,8 @@ export const setupSourcesReady = async (space: string, others: string[]): Promis
 
 export async function copySetup(from: string): Promise<string[]> {
   await ready(from);
-  const secrets = load(from)?.doc.secrets;
+  const saved = load(from);
+  const secrets = (saved?.draft ?? saved?.doc)?.secrets;
   if (!secrets) return [];
   const settings = await api.settings();
   const fill = Object.fromEntries(SECRET_KEYS.flatMap((k) => (!asRec(settings)[k] && secrets.keys[k] ? [[k, secrets.keys[k]]] : [])));
@@ -247,10 +320,12 @@ export async function copySetup(from: string): Promise<string[]> {
 export async function syncSettings(space: string, backend: AccountBackend, isActive: () => boolean) {
   await restoring.get(space)?.catch(() => {});
   await ready(space);
+  lastError.delete(space);
   for (let tries = 0; tries < 3; tries++) {
     let remote;
     try { remote = await backend.settings.get(space); }
     catch (e) {
+      lastError.set(space, e);
       if (e instanceof AccountError && e.code === "not_set_up") {
         if (!notSetUp) console.warn("sync: the server has no profile_settings table; settings and add-ons stay on this device");
         return setProblem({ notSetUp: true });
@@ -259,27 +334,42 @@ export async function syncSettings(space: string, backend: AccountBackend, isAct
     }
     setProblem({ notSetUp: false });
     if (!isActive()) return;
-    const [saved, local] = [load(space), await current(load(space))];
+    const saved = load(space);
+    const local = await current(saved);
     if (!isActive()) return;
     let lock = readLock(space);
+    const resetting = lock.pending === "reset";
+    if (resetting) delete local.unopened;
     const theirs = remote && (await fromWire(remote.data, [lock.passphrase, lock.previous].filter((p): p is string => !!p), readDoc));
     if (!isActive()) return;
     const { seal, forget } = sealing(lock, remote?.data ?? null);
     if (forget) writeLock(space, (lock = {}));
 
-    const next = !remote || !theirs ? local
-      : !saved ? firstDoc(local, theirs)
+    const fromSeed = !saved && seeded.has(space);
+    const next = resetting
+      ? (remote && theirs ? mergeDocs(saved?.doc ?? local, local, { ...theirs, unopened: undefined }) : local)
+      : !remote || !theirs ? local
+      : !saved ? (fromSeed ? theirs : firstDoc(local, theirs))
       : saved.doc.unopened && !theirs.unopened ? openedDoc(saved.doc, local, theirs)
       : remote.updatedAt > saved.at ? mergeDocs(saved.doc, local, theirs)
       : !sameDoc(local, saved.doc) || lock.pending ? local
       : null;
-    if (!next) return;
+    if (!next) {
+      seeded.delete(space);
+      return;
+    }
 
-    if (!saved && !seal && !next.unopened && secretsExposed(local.secrets)) noteFirstPlainSync(space);
-    const missing = theirs && !sameDoc(next, local) ? await apply(next) : (saved?.missing ?? []);
+    if (!saved && !seal && !next.unopened && secretsExposed(next.secrets)) noteFirstPlainSync(space);
+    let missing = saved?.missing ?? [];
+    if (theirs && (fromSeed || !sameDoc(next, local))) {
+      if (fromSeed && !next.secrets) await clearSetup();
+      if (!isActive()) return;
+      missing = await apply(next);
+    }
     if (!isActive()) return;
     setLocked(space, !!next.unopened);
     const finish = (at: number) => {
+      seeded.delete(space);
       save(space, { doc: next, at, missing });
       if (lock.pending) writeLock(space, lock.pending === "set" ? { passphrase: lock.passphrase } : {});
     };
@@ -291,12 +381,16 @@ export async function syncSettings(space: string, backend: AccountBackend, isAct
     const data = await toWire(next, seal);
     if (!isActive()) return;
     const sent = stable(data);
-    if (sent === refused) return;
+    if (sent === refused.get(space)) return;
     let stored;
     try { stored = await backend.settings.put(space, { data, updatedAt: Math.max(Date.now(), (remote?.updatedAt ?? 0) + 1) }); }
-    catch (e) { if (e instanceof AccountError && e.code === "settings_too_large") return setProblem({ refused: sent }); throw e; }
+    catch (e) {
+      lastError.set(space, e);
+      if (e instanceof AccountError && e.code === "settings_too_large") return setProblem({ refused: { space, sent } });
+      throw e;
+    }
     if (!isActive()) return;
-    setProblem({ refused: null });
+    setProblem({ refused: { space, sent: null } });
     if (stored !== null) return finish(stored);
   }
 }

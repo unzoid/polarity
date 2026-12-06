@@ -5,14 +5,27 @@ import { warnFailed } from "../errors";
 import { readProfile, type Authenticator } from "./backend";
 import { backend, type AccountUser, type Profile, type ProfileInput } from ".";
 import { forgetPlaylists, importLocalPlaylists } from "../library/playlists";
-import { clearRecentSearches } from "../catalog/recentSearches";
+import { forgetPlayQueue } from "../playback/playQueue";
+import { forgetRecentSearches } from "../catalog/recentSearches";
+import { friends } from "../friends";
+import { forgetListEntries } from "../lists/listSync";
+import { pendingKey as malPendingKey } from "../lists/malSignIn";
+import { clearQueue as clearListQueue } from "../lists/queue";
+import { LIST_SERVICES, removeLink as removeListLink } from "../lists/services";
+import { removeSimklLink, simklLinkChanged } from "../simkl/linking";
+import { forgetSimklSeen } from "../simkl/pull";
+import { clearSimklQueue } from "../simkl/queue";
+import { removeTraktLink, traktLinkChanged } from "../trakt/linking";
+import { forgetTraktRatings, forgetTraktSeen } from "../trakt/pull";
+import { clearTraktQueue } from "../trakt/queue";
+import { clearTries } from "./pinTries";
 import { forgetSettings, keepDeviceSettings, markDeviceSettings, restoreDeviceSettings, restoreSettings, startProfile } from "./settingsSync";
 import { refreshLocalViews, sync } from "./sync";
 import { deviceLabel, waitForApproval, type TvSignInRequest, type TvWaitResult } from "./tvSignIn";
 import { isTvDevice, os } from "../platform/device";
 import { formFactor } from "../platform/formFactor";
 import type { ProfileLock } from "./profileLock";
-import { hasPin } from "./profileRules";
+import { hasPin, heldBack } from "./profileRules";
 import { guardEnter, guardLockChange, guardManage, type GuardContext } from "./profileGuard";
 import { endUnlocks, setActiveLock } from "./unlock";
 import { accountSecurity, forgetSignedInByDevice, markSignedInByDevice, secondStepFor, tidyCode, type AccountSecurity } from "./twoStep";
@@ -75,8 +88,9 @@ export function AccountProvider({ children }: { children: ReactNode }) {
   const [signOutBlocked, setSignOutBlocked] = useState<number | null>(null);
   const [twoStep, setTwoStep] = useState<Authenticator[] | null>(null);
   const [passkeyPromptUser, setPasskeyPromptUser] = useState<AccountUser | null>(null);
-  const [twoStepOnLaunch, statusRef, siblings, listedAt] = [useRef(false), useRef(status), useRef<string[]>([]), useRef(0)];
+  const [twoStepOnLaunch, statusRef, profileRef, leavingRef, siblings, listedAt] = [useRef(false), useRef(status), useRef(profile), useRef(false), useRef<string[]>([]), useRef(0)];
   statusRef.current = status;
+  profileRef.current = profile;
   const lastProfilesJson = useRef<{ key: string; json: string } | null>(null);
 
   const mergeUser = useCallback((u: AccountUser) => setUser((cur) => (cur && cur.id === u.id && !sameUser(cur, u) ? u : cur)), []);
@@ -85,6 +99,7 @@ export function AccountProvider({ children }: { children: ReactNode }) {
     sync.stop();
     sync.setProfiles([]);
     setUser(null);
+    profileRef.current = null;
     setProfile(null);
     setActiveLock(null);
     endUnlocks();
@@ -92,7 +107,6 @@ export function AccountProvider({ children }: { children: ReactNode }) {
 
   const setProfiles = useCallback((userId: string, list: Profile[]) => {
     setProfilesState(list);
-    setProfile((cur) => (cur && list.find((p) => p.id === cur.id)) ?? cur);
     const ids = list.map((p) => p.id);
     siblings.current = ids;
     sync.setProfiles(ids);
@@ -101,6 +115,26 @@ export function AccountProvider({ children }: { children: ReactNode }) {
     if (lastProfilesJson.current?.key !== key || lastProfilesJson.current.json !== json) {
       lastProfilesJson.current = { key, json };
       localStorage.setItem(key, json);
+    }
+    const cur = profileRef.current;
+    if (cur) {
+      const next = list.find((p) => p.id === cur.id);
+      if (next) {
+        profileRef.current = next;
+        setProfile(next);
+      } else {
+        sync.stop();
+        setActiveLock(null);
+        endUnlocks();
+        profileRef.current = null;
+        setProfile(null);
+        if (localStorage.getItem(LAST_PROFILE_KEY) === cur.id) {
+          localStorage.removeItem(LAST_PROFILE_KEY);
+          setLastProfileId(null);
+        }
+        setProfilesView("pick");
+        setStatus(list.length ? "profiles" : "onboarding");
+      }
     }
   }, []);
 
@@ -115,6 +149,7 @@ export function AccountProvider({ children }: { children: ReactNode }) {
     setLastProfileId(p.id);
     setActiveLock(p.lock);
     endUnlocks();
+    profileRef.current = p;
     setProfile(p);
     refreshLocalViews();
     setStatus("ready");
@@ -182,6 +217,7 @@ export function AccountProvider({ children }: { children: ReactNode }) {
     if (!backend) return;
     return backend.auth.onChange((u) => {
       if (u) return mergeUser(u);
+      if (leavingRef.current) return;
       setTwoStep(null);
       setPasskeyPromptUser(null);
       if (!["ready", "profiles", "onboarding"].includes(statusRef.current)) return;
@@ -197,7 +233,30 @@ export function AccountProvider({ children }: { children: ReactNode }) {
   const value = useMemo<Account>(() => {
     const need = () => { if (!backend) throw new Error("Accounts aren't configured."); return backend; };
     const requireUser = () => { if (!user) throw new Error("Not signed in."); return user; };
-    const forgetProfile = (id: string) => { forgetSettings(id); forgetPlaylists(id); };
+    const forgetProfile = async (id: string) => {
+      forgetSettings(id);
+      forgetPlaylists(id);
+      forgetPlayQueue(id);
+      forgetRecentSearches(id);
+      clearTries(id);
+      clearTraktQueue(id);
+      forgetTraktSeen(id);
+      forgetTraktRatings(id);
+      clearSimklQueue(id);
+      forgetSimklSeen(id);
+      for (const s of LIST_SERVICES) {
+        clearListQueue(s, id);
+        forgetListEntries(s, id);
+      }
+      try { localStorage.removeItem(malPendingKey(id)); } catch { /* ignore */ }
+      await Promise.allSettled([
+        removeTraktLink(id),
+        removeSimklLink(id),
+        ...LIST_SERVICES.map((s) => removeListLink(s, id)),
+      ]);
+      traktLinkChanged();
+      simklLinkChanged();
+    };
     const patchProfile = (u: AccountUser, id: string, updated: Profile) => {
       setProfiles(u.id, profiles.map((p) => (p.id === id ? updated : p)));
       if (profile?.id === id) setProfile(updated);
@@ -231,26 +290,37 @@ export function AccountProvider({ children }: { children: ReactNode }) {
         if (!u) throw new Error("Your sign-in expired. Sign in again.");
         await b.passkeys.register(thisDevice());
       }
-      setPasskeyPromptUser(null);
       if (u) await afterSignIn(u, { launch: false });
+      setPasskeyPromptUser(null);
     };
-    const leaveAccount = async (action: (b: NonNullable<typeof backend>) => Promise<unknown>, clearCancel: boolean) => {
+    const leaveAccount = async (
+      action: (b: NonNullable<typeof backend>) => Promise<unknown>,
+      clearCancel: boolean,
+      beforeAction?: () => Promise<unknown>,
+    ) => {
       const b = need();
-      sync.stop();
-      sync.setProfiles([]);
-      await action(b);
-      if (user) localStorage.removeItem(profilesKey(user.id));
-      lastProfilesJson.current = null;
-      localStorage.removeItem(LAST_PROFILE_KEY);
-      setLastProfileId(null);
-      profiles.forEach((p) => forgetProfile(p.id));
-      clearRecentSearches();
-      await api.forgetSpace(null);
-      await restoreLocalSpace();
-      resetSyncAndState();
-      setProfilesState([]);
-      if (clearCancel) setCanCancel(false);
-      setStatus("signed-out");
+      leavingRef.current = true;
+      try {
+        await beforeAction?.();
+        await action(b);
+        sync.stop();
+        sync.setProfiles([]);
+        await Promise.race([friends.disconnect(), delay(2000)]);
+        if (user) localStorage.removeItem(profilesKey(user.id));
+        lastProfilesJson.current = null;
+        localStorage.removeItem(LAST_PROFILE_KEY);
+        setLastProfileId(null);
+        await Promise.all(profiles.map((p) => forgetProfile(p.id)));
+        await api.forgetSpace(null);
+        await restoreLocalSpace();
+        resetSyncAndState();
+        setProfilesState([]);
+        if (clearCancel) setCanCancel(false);
+        statusRef.current = "signed-out";
+        setStatus("signed-out");
+      } finally {
+        leavingRef.current = false;
+      }
     };
 
     return {
@@ -289,8 +359,9 @@ export function AccountProvider({ children }: { children: ReactNode }) {
         const u = await need().auth.current();
         if (!u) throw new Error("Your sign-in expired. Request a new code.");
         await afterSignIn(u, { launch: false });
+        setPasskeyPromptUser(null);
       },
-      continueAsGuest: () => { localStorage.setItem(GUEST_KEY, "1"); void api.activateSpace(null).then(refreshLocalViews); setStatus("guest"); },
+      continueAsGuest: () => { localStorage.setItem(GUEST_KEY, "1"); sync.useLocal(); void api.activateSpace(null).then(refreshLocalViews); setStatus("guest"); },
       showSignIn: () => { setCanCancel(true); setStatus("signed-out"); },
       cancelSignIn: () => { setCanCancel(false); setStatus("guest"); },
       chooseProfile: async (p) => { if (await guardEnter(p, guardContext())) await enter(p); },
@@ -320,20 +391,41 @@ export function AccountProvider({ children }: { children: ReactNode }) {
         if (profiles.length <= 1) throw new Error("An account needs at least one profile.");
         const target = profiles.find((p) => p.id === id);
         if (target && !(await guardLockChange(target, guardContext()))) throw refused();
+        const wasActive = profile?.id === id;
         await need().profiles.remove(id);
+        if (wasActive) {
+          sync.stop();
+          setActiveLock(null);
+          endUnlocks();
+          profileRef.current = null;
+          setProfile(null);
+        }
         await api.forgetSpace(id);
-        forgetProfile(id);
-        setProfiles(u.id, profiles.filter((p) => p.id !== id));
-        if (profile?.id === id) setProfile(null);
+        await forgetProfile(id);
+        if (localStorage.getItem(LAST_PROFILE_KEY) === id) {
+          localStorage.removeItem(LAST_PROFILE_KEY);
+          setLastProfileId(null);
+        }
+        const remaining = profiles.filter((p) => p.id !== id);
+        setProfiles(u.id, remaining);
+        if (wasActive) {
+          setProfilesView("pick");
+          setStatus(remaining.length ? "profiles" : "onboarding");
+        }
       },
       cancelSignOut: () => setSignOutBlocked(null),
       async signOut(opts) {
+        if (heldBack(profile, profiles) && !(await guardManage(guardContext()))) return;
         if (!opts?.discard) {
           const left = await sync.pushEverything(profiles.map((p) => p.id), SIGN_OUT_PUSH_MS);
           if (left > 0) return setSignOutBlocked(left);
         }
         setSignOutBlocked(null);
-        await leaveAccount((b) => b.auth.signOut().catch(warnFailed("Signing out on the server")), true);
+        await leaveAccount(
+          (b) => b.auth.signOut().catch(warnFailed("Signing out on the server")),
+          true,
+          () => Promise.race([friends.disconnect(), delay(2000)]),
+        );
       },
       deleteAccount: () => leaveAccount((b) => b.auth.deleteAccount(), false),
     };

@@ -91,20 +91,29 @@ export function createRatingsStore(service: string, idRe: RegExp) {
   };
 }
 
-export async function importLibraryChanges(library: LibraryItem[], progress: Progress[]) {
-  await api.importLibrary(library, progress);
+export async function importLibraryChanges(library: LibraryItem[], progress: Progress[], space?: Space) {
+  await api.importLibrary(library, progress, space === undefined ? undefined : (space ?? "local"));
   for (const key of [keys.history, keys.continue, keys.progressAll, keys.library]) queryClient.invalidateQueries({ queryKey: key });
 }
 
 export function createSyncRunner(
-  run: (space: Space, looking: boolean) => Promise<void>,
+  run: (space: Space, looking: boolean, isActive: () => boolean) => Promise<void>,
   opts: { onSpaceChange?: (next: Space) => void; onFocusLook?: (lookedAt: number) => boolean; initialDelayMs?: number } = {},
 ) {
   let space: Space = null, sending: Promise<void> | null = null, again: false | true | "look" = false, lookedAt = -Infinity;
+  let paused = false, gen = 0;
   const sync = (look = false): Promise<void> => {
+    if (paused) return Promise.resolve();
     if (sending) return (again = look || again === "look" ? "look" : true, sending);
     again = look ? "look" : true;
-    sending = (async () => { while (again) { const looking = again === "look"; again = false; await run(space, looking); } })().finally(() => { sending = null; });
+    sending = (async () => {
+      while (again && !paused) {
+        const looking = again === "look";
+        again = false;
+        const runSpace = space, runGen = gen;
+        await run(runSpace, looking, () => !paused && gen === runGen && space === runSpace);
+      }
+    })().finally(() => { sending = null; });
     return sending;
   };
   if (typeof window !== "undefined") {
@@ -113,14 +122,18 @@ export function createSyncRunner(
     if (opts.initialDelayMs !== undefined) window.setTimeout(() => void sync(true), opts.initialDelayMs);
   }
   return {
-    space: () => space, setSpace: (next: Space) => ((space = next), opts.onSpaceChange?.(next), void sync(true)),
-    sync, reset: () => ((space = null), (sending = null), (again = false), (lookedAt = -Infinity)), markLooked: (at: number) => { lookedAt = at; },
+    space: () => space,
+    setSpace: (next: Space) => { if (next !== space || paused) gen++; paused = false; space = next; opts.onSpaceChange?.(next); void sync(true); },
+    pause: () => { gen++; paused = true; again = false; space = null; opts.onSpaceChange?.(null); },
+    sync,
+    reset: () => { gen++; paused = false; space = null; sending = null; again = false; lookedAt = -Infinity; },
+    markLooked: (at: number) => { lookedAt = at; },
   };
 }
 
 export interface MediaSyncDeps<L, R, F = unknown> {
   storage: StorageSlice; getLink: (space: Space) => Promise<L | undefined>; liveLink: (space: Space) => Promise<L | undefined>;
-  flush: (space: Space) => Promise<F>; pull: (space: Space, link: L) => Promise<R | null>; now: () => number;
+  flush: (space: Space) => Promise<F>; pull: (space: Space, link: L, isActive?: () => boolean) => Promise<R | null>; now: () => number;
 }
 
 export function createMediaSyncCoordinator<
@@ -138,15 +151,15 @@ export function createMediaSyncCoordinator<
   let deps: D | undefined;
   const use = (): D => (deps ??= { storage: localStorage, getLink: cfg.getLink, liveLink: cfg.liveLink, flush: cfg.flush, pull: cfg.pull, now: Date.now });
   const usable = (link: L | undefined): link is L => !!link && !link.refused;
-  const runner = createSyncRunner(async (of, looking) => {
+  const runner = createSyncRunner(async (of, looking, isActive) => {
     const d = use();
-    if (!usable(await d.getLink(of))) return;
+    if (!usable(await d.getLink(of)) || !isActive()) return;
     try {
       if (cfg.pendingCount(of, d.storage)) await d.flush(of);
-      if (!looking) return;
+      if (!looking || !isActive()) return;
       runner.markLooked(d.now());
       const link = await d.liveLink(of);
-      if (link && of === runner.space()) await d.pull(of, link);
+      if (link && isActive()) await d.pull(of, link, isActive);
     } catch (e) { console.warn(`${cfg.name}: could not be brought up to date`, e instanceof Error ? e.name : ""); }
   }, { onFocusLook: (at) => use().now() - at > cfg.lookEvery });
   const queue = async (ops: Op[]) => {
@@ -158,7 +171,7 @@ export function createMediaSyncCoordinator<
   cfg.onLinked((of, linked) => (linked ? void runner.sync(true) : cfg.onUnlink(of, use().storage)));
   onLibraryToggle((item, inLibrary) => void cfg.onLibrary(item, inLibrary));
   return {
-    use, usable, space: runner.space, setSpace: runner.setSpace, sync: runner.sync, queue, setDeps: (d: D | undefined) => ((deps = d), runner.reset()),
+    use, usable, space: runner.space, setSpace: runner.setSpace, pause: runner.pause, sync: runner.sync, queue, setDeps: (d: D | undefined) => ((deps = d), runner.reset()),
     noteWatched: async (videos: { videoId: string; type: ContentType }[], watched: boolean) => {
       const at = new Date(use().now()).toISOString();
       await queue(videos.flatMap(({ videoId, type }) => { const ref = cfg.refOf(videoId, type); return ref ? [(watched ? { list: "history", ref, extra: { watched_at: at } } : { list: "history", remove: true, ref }) as Op] : []; }));

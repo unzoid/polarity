@@ -135,6 +135,7 @@ struct HomeView: View {
     /// Direction-gated Netflix header collapse state (44pt hysteresis).
     @State private var isHeaderCollapsed = false
     @State private var showingNotifications = false
+    @State private var openSettingsOnDismiss = false
 
     /// Exact Netflix tall portrait hero proportion (`345 : 499`), inset 24 pt,
     /// capped in compact landscape so it never blows up to 2× viewport height.
@@ -359,11 +360,18 @@ struct HomeView: View {
             )
         }
         .toolbar(.hidden, for: .navigationBar)
-        .sheet(isPresented: $showingNotifications) {
-            NotificationsSheetView(model: model)
-                .presentationDetents([.large])
-                .presentationDragIndicator(.visible)
-                .preferredColorScheme(model.settings.resolvedColorScheme)
+        .sheet(isPresented: $showingNotifications, onDismiss: {
+            if openSettingsOnDismiss {
+                openSettingsOnDismiss = false
+                model.showingSettings = true
+            }
+        }) {
+            NotificationsSheetView(model: model) {
+                openSettingsOnDismiss = true
+            }
+            .presentationDetents([.large])
+            .presentationDragIndicator(.visible)
+            .preferredColorScheme(model.settings.resolvedColorScheme)
         }
         .refreshable {
             refreshNonce += 1

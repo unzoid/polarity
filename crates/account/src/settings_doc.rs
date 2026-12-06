@@ -101,6 +101,39 @@ pub fn stable_json(v: &Value) -> String {
     serde_json::to_string(&canonicalize(v)).unwrap_or_else(|_| "null".into())
 }
 
+#[derive(PartialEq)]
+enum CanonicalNumber {
+    Unsigned(u64),
+    Signed(i64),
+    Float(f64),
+}
+
+fn canonical_number(n: &serde_json::Number) -> CanonicalNumber {
+    const U64_UPPER_BOUND: f64 = 18_446_744_073_709_551_616.0;
+    const I64_MIN_F64: f64 = -9_223_372_036_854_775_808.0;
+
+    if let Some(u) = n.as_u64() {
+        CanonicalNumber::Unsigned(u)
+    } else if let Some(i) = n.as_i64() {
+        CanonicalNumber::Signed(i)
+    } else if let Some(f) = n.as_f64() {
+        if f.is_finite() && f.fract() == 0.0 {
+            if f == 0.0 {
+                return CanonicalNumber::Unsigned(0);
+            }
+            if f > 0.0 && f < U64_UPPER_BOUND {
+                return CanonicalNumber::Unsigned(f as u64);
+            }
+            if (I64_MIN_F64..0.0).contains(&f) {
+                return CanonicalNumber::Signed(f as i64);
+            }
+        }
+        CanonicalNumber::Float(f)
+    } else {
+        CanonicalNumber::Float(f64::NAN)
+    }
+}
+
 fn canonicalize(v: &Value) -> Value {
     match v {
         Value::Object(map) => {
@@ -109,16 +142,21 @@ fn canonicalize(v: &Value) -> Value {
             Value::Object(entries.into_iter().map(|(k, val)| (k.clone(), canonicalize(val))).collect())
         }
         Value::Array(items) => Value::Array(items.iter().map(canonicalize).collect()),
+        Value::Number(n) => match canonical_number(n) {
+            CanonicalNumber::Unsigned(u) => Value::Number(u.into()),
+            CanonicalNumber::Signed(i) => Value::Number(i.into()),
+            CanonicalNumber::Float(_) => Value::Number(n.clone()),
+        },
         other => other.clone(),
     }
 }
 
-/// Zero-allocation key-order-independent JSON equality.
+/// Zero-allocation key-order-independent JSON equality (normalizing integral floats to integers).
 fn values_equal(a: &Value, b: &Value) -> bool {
     match (a, b) {
         (Value::Null, Value::Null) => true,
         (Value::Bool(x), Value::Bool(y)) => x == y,
-        (Value::Number(x), Value::Number(y)) => x == y,
+        (Value::Number(x), Value::Number(y)) => canonical_number(x) == canonical_number(y),
         (Value::String(x), Value::String(y)) => x == y,
         (Value::Array(x), Value::Array(y)) => {
             x.len() == y.len() && x.iter().zip(y.iter()).all(|(a, b)| values_equal(a, b))
@@ -524,5 +562,30 @@ mod tests {
         for (l, remote, want_seal, forget) in cases {
             assert_eq!(sealing(&l, remote), SealingDecision { seal: want_seal.map(str::to_owned), forget });
         }
+    }
+
+    #[test]
+    fn integral_floats_equal_integers_in_values_stable_json_and_merge_docs() {
+        assert!(values_equal(&json!(5), &json!(5.0)));
+        assert!(values_equal(&json!(-5), &json!(-5.0)));
+        assert!(values_equal(&json!(0), &json!(0.0)));
+        assert!(values_equal(&json!(0), &json!(-0.0)));
+        assert!(values_equal(&json!({ "a": [5, -2, 0] }), &json!({ "a": [5.0, -2.0, -0.0] })));
+        assert!(!values_equal(&json!(5), &json!(5.5)));
+        assert!(!values_equal(&json!(9_007_199_254_740_993_u64), &json!(9_007_199_254_740_992.0_f64)));
+
+        assert_eq!(stable_json(&json!(5)), "5");
+        assert_eq!(stable_json(&json!(5.0)), "5");
+        assert_eq!(stable_json(&json!(-5.0)), "-5");
+        assert_eq!(stable_json(&json!(-0.0)), "0");
+        assert_eq!(stable_json(&json!(1.25)), "1.25");
+        assert_eq!(stable_json(&json!({ "b": -0.0, "a": 5.0 })), stable_json(&json!({ "a": 5, "b": 0 })));
+
+        let base = doc_with_settings(json!({ "seekStep": 5 }));
+        let local = doc_with_settings(json!({ "seekStep": 5.0 }));
+        let remote = doc_with_settings(json!({ "seekStep": 15 }));
+        assert!(same_doc(&base, &local));
+        assert!(changed_from(&local.settings, &base.settings, is_synced_setting).is_empty());
+        assert_eq!(merge_docs(&base, &local, &remote), doc_with_settings(json!({ "seekStep": 15 })));
     }
 }

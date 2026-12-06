@@ -39,6 +39,41 @@ pub struct TorrentLink {
     pub size: u64,
 }
 
+/// Optional episode context passed from the player for season-pack file selection when `fileIdx` is omitted.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct TorrentEpisodeHint {
+    pub season: Option<u32>,
+    pub episode: Option<u32>,
+    pub absolute: Option<Vec<u32>>,
+}
+
+fn stream_filename(stream: &Stream) -> Option<String> {
+    stream
+        .behavior_hints
+        .as_ref()
+        .and_then(|h| h.get("filename"))
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned)
+}
+
+fn build_request(
+    info_hash: String,
+    file_idx: Option<usize>,
+    sources: Vec<String>,
+    filename: Option<String>,
+    episode_hint: Option<TorrentEpisodeHint>,
+) -> polar_torrent::Request {
+    let episode_hint = episode_hint.map(|h| polar_torrent::EpisodeHint {
+        season: h.season,
+        episode: h.episode,
+        absolute: h.absolute.unwrap_or_default(),
+    });
+    polar_torrent::Request { info_hash, file_idx, sources, filename, episode_hint }
+}
+
 mod engine {
     use std::num::NonZeroU32;
     use std::path::PathBuf;
@@ -58,16 +93,96 @@ mod engine {
         pub step: polar_torrent::Step,
     }
 
+    /// Monotonic step and generation guard serializing `torrent_open` commits and `torrent_close`
+    /// so a stale or fire-and-forget close never tears down a newer episode and a cancelled open
+    /// never leaks a running download.
+    pub struct StepTracker {
+        generation: AtomicU64,
+        last_step_id: AtomicU32,
+        closed_through_step: AtomicU32,
+        op_lock: tokio::sync::Mutex<()>,
+    }
+
+    impl Default for StepTracker {
+        fn default() -> Self {
+            Self {
+                generation: AtomicU64::new(0),
+                last_step_id: AtomicU32::new(0),
+                closed_through_step: AtomicU32::new(0),
+                op_lock: tokio::sync::Mutex::new(()),
+            }
+        }
+    }
+
+    impl StepTracker {
+        fn is_step_closed(&self, step_id: u32) -> bool {
+            let closed = self.closed_through_step.load(Ordering::Acquire);
+            closed > 0 && step_id <= closed
+        }
+
+        /// Marks a new `torrent_open` generation and records its `step_id`.
+        /// Returns `None` if `step_id` was already closed or superseded by a newer `step_id`.
+        pub fn begin_open(&self, step_id: u32) -> Option<u64> {
+            if self.is_step_closed(step_id) {
+                return None;
+            }
+            let prev = self.last_step_id.fetch_max(step_id, Ordering::AcqRel);
+            if prev > step_id {
+                return None;
+            }
+            let gen = self.generation.fetch_add(1, Ordering::AcqRel) + 1;
+            if self.is_step_closed(step_id) {
+                return None;
+            }
+            Some(gen)
+        }
+
+        pub fn current_gen(&self) -> u64 {
+            self.generation.load(Ordering::Acquire)
+        }
+
+        pub fn is_open_cancelled(&self, gen: u64, step_id: u32) -> bool {
+            self.generation.load(Ordering::Acquire) != gen || self.is_step_closed(step_id)
+        }
+
+        /// True when `step_id` was cancelled by a close and no newer `torrent_open` started,
+        /// meaning this task should close any torrent it just opened without affecting a successor.
+        pub fn closed_without_successor(&self, gen: u64, step_id: u32) -> bool {
+            self.generation.load(Ordering::Acquire) == gen && self.is_step_closed(step_id)
+        }
+
+        /// Records a `torrent_close` for `step_id`. Returns `true` if stale (`last_step_id > s`).
+        pub fn record_close(&self, step_id: Option<u32>) -> bool {
+            if let Some(s) = step_id {
+                self.closed_through_step.fetch_max(s, Ordering::AcqRel);
+                self.last_step_id.load(Ordering::Acquire) > s
+            } else {
+                false
+            }
+        }
+
+        /// Re-checks under `op_lock` whether `torrent_close` should proceed.
+        pub fn should_close(&self, step_id: Option<u32>, snap_gen: u64) -> bool {
+            if let Some(s) = step_id {
+                self.last_step_id.load(Ordering::Acquire) <= s
+            } else {
+                snap_gen != 0 && self.generation.load(Ordering::Acquire) == snap_gen
+            }
+        }
+
+        pub async fn lock_op(&self) -> tokio::sync::MutexGuard<'_, ()> {
+            self.op_lock.lock().await
+        }
+    }
+
     /// The engine while it runs. Starting and stopping take `turn`, so a new
     /// engine never starts while the last one is still emptying the cache.
     pub struct Torrents {
         dir: PathBuf,
         engine: std::sync::Mutex<Option<Arc<Engine>>>,
         turn: tokio::sync::Mutex<()>,
-        /// Bumped on every `torrent_open` so a stale fire-and-forget `torrent_close` or
-        /// deferred Android teardown never kills a newly opened stream.
-        generation: AtomicU64,
-        last_step_id: AtomicU32,
+        /// Monotonic generation, step tracking, and `op_lock` for open/close coordination.
+        tracker: StepTracker,
     }
 
     pub fn manage(app: &AppHandle, cache: PathBuf) {
@@ -75,27 +190,45 @@ mod engine {
             dir: cache.join("torrent-cache"),
             engine: std::sync::Mutex::new(None),
             turn: tokio::sync::Mutex::new(()),
-            generation: AtomicU64::new(0),
-            last_step_id: AtomicU32::new(0),
+            tracker: StepTracker::default(),
         });
         #[cfg(target_os = "android")]
         let _ = super::android::APP.set(app.clone());
     }
 
-    /// Marks a new `torrent_open` generation and records its `step_id`.
-    pub fn begin_open(app: &AppHandle, step_id: u32) -> u64 {
-        let Some(torrents) = app.try_state::<Torrents>() else { return 0 };
-        torrents.last_step_id.store(step_id, Ordering::Release);
-        torrents.generation.fetch_add(1, Ordering::AcqRel) + 1
+    pub fn begin_open(app: &AppHandle, step_id: u32) -> Option<u64> {
+        let torrents = app.try_state::<Torrents>()?;
+        torrents.tracker.begin_open(step_id)
     }
 
     pub fn current_gen(app: &AppHandle) -> Option<u64> {
-        app.try_state::<Torrents>().map(|t| t.generation.load(Ordering::Acquire))
+        app.try_state::<Torrents>().map(|t| t.tracker.current_gen())
     }
 
-    pub fn is_stale_step(app: &AppHandle, step_id: Option<u32>) -> bool {
-        let Some(step_id) = step_id else { return false };
-        app.try_state::<Torrents>().is_some_and(|t| t.last_step_id.load(Ordering::Acquire) != step_id)
+    pub fn is_open_cancelled(app: &AppHandle, gen: u64, step_id: u32) -> bool {
+        app.try_state::<Torrents>().is_none_or(|t| t.tracker.is_open_cancelled(gen, step_id))
+    }
+
+    pub fn closed_without_successor(app: &AppHandle, gen: u64, step_id: u32) -> bool {
+        app.try_state::<Torrents>().is_some_and(|t| t.tracker.closed_without_successor(gen, step_id))
+    }
+
+    pub fn record_close(app: &AppHandle, step_id: Option<u32>) -> bool {
+        app.try_state::<Torrents>().is_none_or(|t| t.tracker.record_close(step_id))
+    }
+
+    pub fn should_close(app: &AppHandle, step_id: Option<u32>, snap_gen: u64) -> bool {
+        app.try_state::<Torrents>().is_some_and(|t| t.tracker.should_close(step_id, snap_gen))
+    }
+
+    pub async fn with_op_lock<F, Fut, R>(app: &AppHandle, f: F) -> Option<R>
+    where
+        F: FnOnce() -> Fut,
+        Fut: std::future::Future<Output = R>,
+    {
+        let torrents = app.try_state::<Torrents>()?;
+        let _guard = torrents.tracker.lock_op().await;
+        Some(f().await)
     }
 
     /// The running engine, started if it isn't (or restarted when `disable_upload` changed).
@@ -140,11 +273,11 @@ mod engine {
 
     async fn stop_inner(app: &AppHandle, expected_gen: Option<u64>) -> bool {
         let Some(torrents) = app.try_state::<Torrents>() else { return false };
-        if expected_gen.is_some_and(|g| torrents.generation.load(Ordering::Acquire) != g) {
+        if expected_gen.is_some_and(|g| torrents.tracker.current_gen() != g) {
             return false;
         }
         let _turn = torrents.turn.lock().await;
-        if expected_gen.is_some_and(|g| torrents.generation.load(Ordering::Acquire) != g) {
+        if expected_gen.is_some_and(|g| torrents.tracker.current_gen() != g) {
             return false;
         }
         let engine = torrents.engine.locked().take();
@@ -211,20 +344,27 @@ pub async fn torrent_open(
     stream: Stream,
     limits: TorrentLimits,
     step_id: u32,
+    episode_hint: Option<TorrentEpisodeHint>,
 ) -> Result<TorrentLink, CmdError> {
     use std::sync::Arc;
     use tauri::Emitter;
 
-    let info_hash = stream.info_hash.ok_or_else(|| CmdError::Unsupported("This source isn't a torrent.".into()))?;
-    let request = polar_torrent::Request {
+    let info_hash =
+        stream.info_hash.clone().ok_or_else(|| CmdError::Unsupported("This source isn't a torrent.".into()))?;
+    let filename = stream_filename(&stream);
+    let request = build_request(
         info_hash,
-        file_idx: stream.file_idx.map(|i| i as usize),
-        sources: stream.sources.unwrap_or_default(),
-    };
+        stream.file_idx.map(|i| i as usize),
+        stream.sources.unwrap_or_default(),
+        filename,
+        episode_hint,
+    );
     let parsed_limits = engine::limits(limits);
-    let gen = engine::begin_open(&app, step_id);
+    let Some(gen) = engine::begin_open(&app, step_id) else {
+        return Err(CmdError::Source("Cancelled by a newer source.".into()));
+    };
     let engine = engine::engine(&app, parsed_limits.disable_upload).await.map_err(CmdError::Source)?;
-    if engine::current_gen(&app) != Some(gen) {
+    if engine::is_open_cancelled(&app, gen, step_id) {
         return Err(CmdError::Source("Cancelled by a newer source.".into()));
     }
     let emitter = app.clone();
@@ -232,6 +372,22 @@ pub async fn torrent_open(
         let _ = emitter.emit("player://torrent", engine::StepEvent { id: step_id, step });
     });
     let opened = engine.open(&request, parsed_limits, on_step).await.map_err(CmdError::Source)?;
+    let eng_gen = engine.current_generation();
+    // Serialize commit check with `torrent_close`: if `step_id` was closed while `open()` was in flight
+    // (HIGH-2) and no newer open started, close only this engine generation so a concurrent successor is safe.
+    let cancelled = engine::with_op_lock(&app, || async {
+        if engine::closed_without_successor(&app, gen, step_id) {
+            engine.close_if_generation(eng_gen, parsed_limits).await;
+            true
+        } else {
+            engine::is_open_cancelled(&app, gen, step_id)
+        }
+    })
+    .await
+    .unwrap_or(true);
+    if cancelled {
+        return Err(CmdError::Source("Cancelled by a newer source.".into()));
+    }
     Ok(TorrentLink { url: opened.url, size: opened.size })
 }
 
@@ -240,17 +396,27 @@ pub async fn torrent_open(
 /// fire-and-forget close arriving after a newer `torrent_open`.
 #[tauri::command]
 pub async fn torrent_close(app: AppHandle, limits: TorrentLimits, step_id: Option<u32>) {
-    if engine::is_stale_step(&app, step_id) {
+    if engine::record_close(&app, step_id) {
         return;
     }
-    let Some(gen) = engine::current_gen(&app) else { return };
-    if let Some(eng) = engine::started(&app) {
-        // Re-check generation right before closing so a racing `torrent_open` is never killed.
-        if engine::current_gen(&app) != Some(gen) {
-            return;
-        }
-        eng.close(engine::limits(limits)).await;
+    let Some(snap_gen) = engine::current_gen(&app) else { return };
+    if step_id.is_none() && snap_gen == 0 {
+        return;
     }
+    let closed_gen = engine::with_op_lock(&app, || async {
+        let eng_and_gen = engine::started(&app).map(|eng| (eng.current_generation(), eng));
+        if !engine::should_close(&app, step_id, snap_gen) {
+            return None;
+        }
+        let close_gen = engine::current_gen(&app)?;
+        if let Some((eng_gen, eng)) = eng_and_gen {
+            eng.close_if_generation(eng_gen, engine::limits(limits)).await;
+        }
+        Some(close_gen)
+    })
+    .await
+    .flatten();
+    let Some(_close_gen) = closed_gen else { return };
     #[cfg(target_os = "android")]
     if !limits.keep_sharing {
         // Defer full engine shutdown briefly so rapid source switching reuses the warm
@@ -259,7 +425,7 @@ pub async fn torrent_close(app: AppHandle, limits: TorrentLimits, step_id: Optio
         let handle = app.clone();
         tauri::async_runtime::spawn(async move {
             tokio::time::sleep(std::time::Duration::from_millis(600)).await;
-            let _ = engine::stop_if_gen(&handle, gen).await;
+            let _ = engine::stop_if_gen(&handle, _close_gen).await;
         });
     }
 }
@@ -303,5 +469,72 @@ mod tests {
             ),
             (0, None, None, true, false)
         );
+    }
+
+    #[test]
+    fn stale_step_close_never_kills_newer_episode() {
+        let tracker = engine::StepTracker::default();
+        let g1 = tracker.begin_open(1).expect("ep1 open");
+        let g2 = tracker.begin_open(2).expect("ep2 open");
+        assert_ne!(g1, g2);
+        // Late close for ep1 must be recognized as stale and rejected.
+        assert!(tracker.record_close(Some(1)));
+        assert!(!tracker.should_close(Some(1), g2));
+        // ep2 remains live and uncancelled.
+        assert!(!tracker.is_open_cancelled(g2, 2));
+        // Closing ep2 itself succeeds.
+        assert!(!tracker.record_close(Some(2)));
+        assert!(tracker.should_close(Some(2), g2));
+    }
+
+    #[test]
+    fn close_before_or_during_open_aborts_open_without_leak() {
+        let tracker = engine::StepTracker::default();
+        // Close arrives before open starts: open is rejected immediately.
+        assert!(!tracker.record_close(Some(1)));
+        assert!(tracker.begin_open(1).is_none());
+
+        // Close arrives while open(2) is in flight: open detects cancellation without successor.
+        let g2 = tracker.begin_open(2).expect("ep2 open");
+        assert!(!tracker.record_close(Some(2)));
+        assert!(tracker.is_open_cancelled(g2, 2));
+        assert!(tracker.closed_without_successor(g2, 2));
+
+        // Once ep3 starts, ep2 is cancelled WITH a successor so ep2 must NOT close ep3.
+        let g3 = tracker.begin_open(3).expect("ep3 open");
+        assert!(tracker.is_open_cancelled(g2, 2));
+        assert!(!tracker.closed_without_successor(g2, 2));
+        assert!(!tracker.is_open_cancelled(g3, 3));
+    }
+
+    #[test]
+    fn legacy_none_close_aborts_if_newer_open_started() {
+        let tracker = engine::StepTracker::default();
+        assert!(!tracker.should_close(None, 0));
+        let g1 = tracker.begin_open(1).expect("ep1");
+        assert!(tracker.should_close(None, g1));
+        let _g2 = tracker.begin_open(2).expect("ep2");
+        assert!(!tracker.should_close(None, g1));
+    }
+
+    #[test]
+    fn episode_hint_deserializes_camel_case_and_partial_fields() {
+        let full: TorrentEpisodeHint = serde_json::from_str(r#"{"season":3,"episode":17,"absolute":[54]}"#).unwrap();
+        assert_eq!(full, TorrentEpisodeHint { season: Some(3), episode: Some(17), absolute: Some(vec![54]) });
+        let partial: TorrentEpisodeHint = serde_json::from_str(r#"{"season":2}"#).unwrap();
+        assert_eq!(partial, TorrentEpisodeHint { season: Some(2), episode: None, absolute: None });
+        let nulls: TorrentEpisodeHint =
+            serde_json::from_str(r#"{"season":null,"episode":null,"absolute":null}"#).unwrap();
+        assert_eq!(nulls, TorrentEpisodeHint::default());
+    }
+
+    #[test]
+    fn extracts_trimmed_filename_from_behavior_hints() {
+        let mut s = Stream::default();
+        assert_eq!(stream_filename(&s), None);
+        s.behavior_hints = Some(serde_json::json!({ "filename": "  Silver.Harbor.S02E05.1080p.mkv  " }));
+        assert_eq!(stream_filename(&s).as_deref(), Some("Silver.Harbor.S02E05.1080p.mkv"));
+        s.behavior_hints = Some(serde_json::json!({ "filename": "   " }));
+        assert_eq!(stream_filename(&s), None);
     }
 }

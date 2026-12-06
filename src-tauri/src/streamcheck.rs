@@ -5,9 +5,13 @@
 //!
 //! `polar_addon::probe` memoizes successful probes for 45 s so `prepare()` reuses
 //! `stream_ready()` results in 0 ms; this layer adds singleflight coalescing across
-//! concurrent `stream_ready()` calls for the same `(url, headers)`.
+//! concurrent `stream_ready()` calls AND lets `prepare()` await an in-flight
+//! `stream_ready()` for the same `(url, headers)` (when `placeholders == true`) so
+//! pressing Play while readiness is in flight never fires a duplicate HTTP request.
 
 use std::collections::HashMap;
+use std::future::Future;
+use std::net::IpAddr;
 use std::sync::{Arc, Mutex, OnceLock, Weak};
 
 use polar_addon::probe::{self, ProbeEvent, Readiness};
@@ -44,6 +48,51 @@ struct Step<'a> {
     event: &'a ProbeEvent,
 }
 
+/// If a `stream_ready()` check is currently in flight for `(url, headers)` and `placeholders`
+/// matches its check mode (`true`), wait for it to finish so it can populate `polar_addon::probe`'s
+/// 45 s cache before `prepare()` runs.
+async fn await_inflight_ready(url: &str, headers: &[(String, String)], placeholders: bool) -> Option<Readiness> {
+    if !placeholders {
+        return None;
+    }
+    let key = ReadyKey::new(url, headers);
+    let existing = inflight_ready().locked().get(&key).and_then(Weak::upgrade)?;
+    let u = url.to_owned();
+    let h = headers.to_vec();
+    Some(existing.get_or_init(|| async move { probe::readiness(&u, h).await }).await.clone())
+}
+
+async fn run_ready_coalesced<F, Fut>(url: &str, headers: &[(String, String)], run: F) -> Readiness
+where
+    F: FnOnce() -> Fut,
+    Fut: Future<Output = Readiness>,
+{
+    let key = ReadyKey::new(url, headers);
+    let cell = {
+        let mut map = inflight_ready().locked();
+        if let Some(existing) = map.get(&key).and_then(Weak::upgrade) {
+            existing
+        } else {
+            if map.len() >= 128 {
+                map.retain(|_, w| w.strong_count() > 0);
+            }
+            let created = Arc::new(OnceCell::new());
+            map.insert(key.clone(), Arc::downgrade(&created));
+            created
+        }
+    };
+    let result = cell.get_or_init(run).await.clone();
+    {
+        let mut map = inflight_ready().locked();
+        if let Some(weak) = map.get(&key) {
+            if weak.strong_count() <= 1 && weak.as_ptr() == Arc::as_ptr(&cell) {
+                map.remove(&key);
+            }
+        }
+    }
+    result
+}
+
 /// The URL the player should open, or why this source won't play.
 /// With `id`, every step is reported to the webview. `headers` are the ones
 /// the player sends (`polar_player::headers::playback_headers`). `link`: a link the user chose
@@ -55,13 +104,62 @@ pub async fn prepare(
     id: Option<u32>,
     link: bool,
 ) -> Result<String, CmdError> {
-    probe::prepare(url, headers, !link, |event| {
+    prepare_with(url, headers, !link, |event| {
         if let Some(id) = id {
             let _ = app.emit("player://probe", Step { id, event: &event });
         }
     })
     .await
-    .map_err(CmdError::Source)
+}
+
+fn is_blocked_ip(ip: IpAddr) -> bool {
+    match ip {
+        IpAddr::V4(v4) => v4.is_link_local() || v4.is_unspecified() || v4.is_multicast() || v4.is_broadcast(),
+        IpAddr::V6(v6) => {
+            if let Some(v4) = v6.to_ipv4_mapped() {
+                return is_blocked_ip(IpAddr::V4(v4));
+            }
+            v6.is_unspecified() || v6.is_multicast() || (v6.segments()[0] & 0xffc0) == 0xfe80
+        }
+    }
+}
+
+/// Validates that `url` is a well-formed `http(s)` URL and does not target link-local/metadata
+/// or unspecified addresses (defense-in-depth alongside `polar_addon::probe`'s redirect guard).
+fn validate_probe_url(url: &str) -> Result<(), String> {
+    if !polar_player::allow::is_web_url(url) {
+        return Err("Only http(s) links can be probed.".into());
+    }
+    let parsed = reqwest::Url::parse(url).map_err(|_| "Invalid stream URL.".to_owned())?;
+    if !matches!(parsed.scheme(), "http" | "https") {
+        return Err("Only http(s) links can be probed.".into());
+    }
+    let Some(host) = parsed.host_str() else {
+        return Err("Invalid stream URL.".into());
+    };
+    let bare = host.trim_matches(['[', ']']).trim_end_matches('.');
+    if bare.eq_ignore_ascii_case("metadata.google.internal")
+        || bare.eq_ignore_ascii_case("metadata.goog")
+        || bare.parse::<IpAddr>().is_ok_and(is_blocked_ip)
+    {
+        return Err("The source pointed to a blocked address. Choose another source.".into());
+    }
+    Ok(())
+}
+
+async fn prepare_with(
+    url: &str,
+    headers: Vec<(String, String)>,
+    placeholders: bool,
+    on: impl FnMut(ProbeEvent),
+) -> Result<String, CmdError> {
+    validate_probe_url(url).map_err(CmdError::Source)?;
+    // Coalesce with an in-flight `stream_ready()` for the same `(url, headers)` (C9) so pressing
+    // Play while readiness is still running reuses its cached resolution instead of firing a 2nd RTT.
+    let _ = await_inflight_ready(url, &headers, placeholders).await;
+    let final_url = probe::prepare(url, headers, placeholders, on).await.map_err(CmdError::Source)?;
+    validate_probe_url(&final_url).map_err(CmdError::Source)?;
+    Ok(final_url)
 }
 
 /// The same check for the built-in (WebView) player; `mpv_load` runs it itself.
@@ -89,32 +187,127 @@ pub async fn stream_probe(
 /// 45 s cache so pressing Play reuses the resolved CDN URL in 0 ms.
 #[tauri::command]
 pub async fn stream_ready(url: String, headers: Option<HashMap<String, String>>) -> Readiness {
-    if !polar_player::allow::is_web_url(&url) {
+    if validate_probe_url(&url).is_err() {
         return Readiness::Unchecked;
     }
     let headers = polar_player::headers::playback_headers(&headers.unwrap_or_default());
-    let key = ReadyKey::new(&url, &headers);
-    let cell = {
-        let mut map = inflight_ready().locked();
-        if let Some(existing) = map.get(&key).and_then(Weak::upgrade) {
-            existing
-        } else {
-            if map.len() >= 128 {
-                map.retain(|_, w| w.strong_count() > 0);
-            }
-            let created = Arc::new(OnceCell::new());
-            map.insert(key.clone(), Arc::downgrade(&created));
-            created
-        }
-    };
-    let result = cell.get_or_init(|| async move { probe::readiness(&url, headers).await }).await.clone();
-    {
-        let mut map = inflight_ready().locked();
-        if let Some(weak) = map.get(&key) {
-            if weak.strong_count() <= 1 && weak.as_ptr() == Arc::as_ptr(&cell) {
-                map.remove(&key);
-            }
-        }
+    let u = url.clone();
+    let h = headers.clone();
+    run_ready_coalesced(&url, &headers, || async move { probe::readiness(&u, h).await }).await
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::time::Duration;
+
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpListener;
+
+    use super::*;
+
+    #[tokio::test]
+    async fn prepare_coalesces_with_inflight_stream_ready_when_placeholders_enabled() {
+        let url = "https://streamcheck-coalesce.example.invalid/video.mkv";
+        let headers = vec![("Referer".to_owned(), "https://example.invalid".to_owned())];
+        let hits = Arc::new(AtomicUsize::new(0));
+        let started = Arc::new(tokio::sync::Notify::new());
+        let release = Arc::new(tokio::sync::Notify::new());
+
+        let ready_task = {
+            let headers = headers.clone();
+            let hits = Arc::clone(&hits);
+            let started = Arc::clone(&started);
+            let release = Arc::clone(&release);
+            tokio::spawn(async move {
+                run_ready_coalesced(url, &headers, || async move {
+                    hits.fetch_add(1, Ordering::SeqCst);
+                    started.notify_one();
+                    release.notified().await;
+                    Readiness::Ready { ms: 42 }
+                })
+                .await
+            })
+        };
+
+        started.notified().await;
+        // With placeholders == false (Watch a Link), does not coalesce onto stream_ready.
+        assert!(await_inflight_ready(url, &headers, false).await.is_none());
+
+        // With placeholders == true, waits for the in-flight stream_ready without starting a 2nd probe.
+        let waiter = {
+            let headers = headers.clone();
+            tokio::spawn(async move { await_inflight_ready(url, &headers, true).await })
+        };
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        assert!(!waiter.is_finished(), "prepare should wait for in-flight stream_ready");
+
+        release.notify_one();
+        let (r1, r2) = tokio::join!(ready_task, waiter);
+        assert_eq!(r1.unwrap(), Readiness::Ready { ms: 42 });
+        assert_eq!(r2.unwrap(), Some(Readiness::Ready { ms: 42 }));
+        assert_eq!(hits.load(Ordering::SeqCst), 1);
     }
-    result
+
+    #[tokio::test]
+    async fn stream_ready_and_prepare_issue_single_http_request() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let requests = Arc::new(AtomicUsize::new(0));
+        let req_count = Arc::clone(&requests);
+
+        let server = tokio::spawn(async move {
+            loop {
+                let Ok((mut sock, _)) = listener.accept().await else { break };
+                let req_count = Arc::clone(&req_count);
+                tokio::spawn(async move {
+                    let mut buf = [0u8; 1024];
+                    let _ = sock.read(&mut buf).await;
+                    req_count.fetch_add(1, Ordering::SeqCst);
+                    tokio::time::sleep(Duration::from_millis(120)).await;
+                    let body = b"\x1a\x45\xdf\xa3"; // EBML Matroska header
+                    let resp = format!(
+                        "HTTP/1.1 206 Partial Content\r\nContent-Type: video/x-matroska\r\nContent-Range: bytes 0-3/50000000\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                        body.len()
+                    );
+                    let _ = sock.write_all(resp.as_bytes()).await;
+                    let _ = sock.write_all(body).await;
+                });
+            }
+        });
+
+        let url = format!("http://{addr}/silver-harbor.mkv");
+        let ready = tokio::spawn({
+            let url = url.clone();
+            async move { stream_ready(url, None).await }
+        });
+        tokio::time::sleep(Duration::from_millis(30)).await;
+        let prepared = prepare_with(&url, Vec::new(), true, |_| {}).await.unwrap();
+
+        let readiness = ready.await.unwrap();
+        assert!(matches!(readiness, Readiness::Ready { .. }), "expected Ready, got {readiness:?}");
+        assert_eq!(prepared, url);
+        assert_eq!(requests.load(Ordering::SeqCst), 1);
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn blocks_metadata_unspecified_and_non_web_urls() {
+        for bad in [
+            "file:///etc/passwd",
+            "http://169.254.169.254/latest/meta-data/",
+            "http://[::ffff:169.254.169.254]/latest/meta-data/",
+            "http://[fe80::1]/video.mkv",
+            "http://0.0.0.0:8080/video.mkv",
+            "http://[::]:8080/video.mkv",
+            "http://metadata.google.internal/computeMetadata/v1/",
+            "http://",
+        ] {
+            assert!(validate_probe_url(bad).is_err(), "expected {bad} to be rejected");
+            assert_eq!(stream_ready(bad.to_owned(), None).await, Readiness::Unchecked, "{bad}");
+            assert!(prepare_with(bad, Vec::new(), true, |_| {}).await.is_err(), "{bad}");
+        }
+        assert!(validate_probe_url("https://media.example.invalid/video.mkv").is_ok());
+        assert!(validate_probe_url("http://127.0.0.1:8080/video.mkv").is_ok());
+    }
 }

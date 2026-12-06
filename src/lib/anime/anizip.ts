@@ -152,7 +152,16 @@ export function matchVideo(ep: AniZipEpisode, videos: Video[]): Video | undefine
     }
   }
   const exact = ep.seasonNumber && ep.episodeNumber ? bySeason.get(`${ep.seasonNumber}:${ep.episodeNumber}`) : undefined;
-  return exact ?? (ep.absoluteEpisodeNumber ? ordered()[ep.absoluteEpisodeNumber - 1] : undefined);
+  if (exact) {
+    if (!Number.isFinite(aired)) return exact;
+    const vt = time(exact.released);
+    if (!Number.isFinite(vt) || Math.abs(vt - aired) <= 30 * DAY) return exact;
+  }
+  const byAbs = ep.absoluteEpisodeNumber ? ordered()[ep.absoluteEpisodeNumber - 1] : undefined;
+  if (!byAbs) return undefined;
+  if (!Number.isFinite(aired)) return byAbs;
+  const vt = time(byAbs.released);
+  return !Number.isFinite(vt) || Math.abs(vt - aired) <= 5 * DAY ? byAbs : undefined;
 }
 
 export const airedEpisodes = (z: AniZip | null | undefined, now = Date.now()): AniZipEpisode[] => regularEpisodes(z).filter((e) => airTime(e) <= now);

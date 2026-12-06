@@ -1,0 +1,137 @@
+/* Continue Watching power controls: quiet sort pill, subtle corner pin badge, and Undo dismiss toast */
+
+.dk-cw-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: calc(12 * var(--pt));
+  padding: 0 var(--dk-gutter) calc(12 * var(--pt));
+}
+
+.dk-cw-head > .dk-row-title {
+  padding: 0;
+  min-width: 0;
+}
+
+.dk-cw-sort {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 3px;
+  border-radius: var(--r-pill);
+  background: var(--fill-2);
+  box-shadow: inset 0 0 0 1px var(--hairline);
+}
+
+:root[data-scheme="light"] .dk-cw-sort {
+  background: rgb(0 0 0 / 0.05);
+  box-shadow: inset 0 0 0 1px rgb(0 0 0 / 0.08);
+}
+
+.dk-cw-sort-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: calc(26 * var(--pt));
+  padding: 0 calc(10 * var(--pt));
+  border: 0;
+  border-radius: var(--r-pill);
+  background: transparent;
+  color: var(--text-2);
+  font-size: calc(12.5 * var(--pt));
+  font-weight: 600;
+  letter-spacing: -0.008em;
+  line-height: 1;
+  white-space: nowrap;
+  cursor: pointer;
+  transition:
+    background-color 150ms var(--ease-out),
+    color 150ms var(--ease-out),
+    box-shadow 150ms var(--ease-out),
+    transform var(--dur-press) var(--ease-out);
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .dk-cw-sort-btn:not([aria-pressed="true"]):hover {
+    color: var(--text);
+    background: var(--fill-2);
+  }
+}
+
+.dk-cw-sort-btn:active {
+  transform: scale(0.97);
+}
+
+.dk-cw-sort-btn:focus-visible {
+  outline: 2px solid var(--dk-accent, var(--accent));
+  outline-offset: 2px;
+}
+
+.dk-cw-sort-btn[aria-pressed="true"] {
+  background: rgb(255 255 255 / 0.14);
+  color: var(--text);
+  box-shadow:
+    inset 0 0.5px 0 rgb(255 255 255 / 0.14),
+    0 1px 2px rgb(0 0 0 / 0.28);
+}
+
+:root[data-scheme="light"] .dk-cw-sort-btn[aria-pressed="true"] {
+  background: #fff;
+  color: var(--text);
+  box-shadow:
+    0 1px 2px rgb(0 0 0 / 0.1),
+    0 0 0 0.5px rgb(0 0 0 / 0.08);
+}
+
+/* Subtle monochrome corner pin indicator on pinned Continue Watching cards */
+.dk-cw-pin-badge {
+  position: absolute;
+  top: 8px;
+  left: 8px;
+  z-index: 3;
+  display: grid;
+  place-items: center;
+  width: 24px;
+  height: 24px;
+  border: 1px solid rgb(255 255 255 / 0.16);
+  border-radius: var(--r-pill);
+  background: rgb(18 18 20 / 0.72);
+  color: rgb(255 255 255 / 0.92);
+  box-shadow: 0 2px 6px rgb(0 0 0 / 0.35);
+  pointer-events: none;
+}
+
+.dk-cw-pin-badge svg {
+  width: 12px;
+  height: 12px;
+  transform: rotate(35deg);
+}
+
+/* Undo dismiss toast polish */
+.toast-stack.dk-cw-toast-stack {
+  z-index: calc(var(--z-toast, 35) + 2);
+}
+
+.toast[data-kind="continue-dismissed"] .dk-cw-toast-msg {
+  max-width: min(44ch, calc(100vw - 14rem));
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.toast[data-kind="continue-dismissed"] .toast-action {
+  transition:
+    background-color 150ms var(--ease-out),
+    transform var(--dur-press) var(--ease-out);
+}
+
+.toast[data-kind="continue-dismissed"] .toast-action:active {
+  transform: scale(0.97);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  :root:not([data-reduce-motion="off"]) :is(.dk-cw-sort-btn, .toast[data-kind="continue-dismissed"] .toast-action) {
+    transition: none;
+  }
+}

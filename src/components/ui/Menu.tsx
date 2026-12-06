@@ -33,12 +33,12 @@ export function MenuHeader({ title, detail }: { title: ReactNode; detail?: React
   );
 }
 
-export type MenuItemProps = { icon?: ReactNode; children: ReactNode; onClick: () => void; disabled?: boolean; meta?: ReactNode };
+export type MenuItemProps = { icon?: ReactNode; children: ReactNode; onClick: () => void; disabled?: boolean; meta?: ReactNode; closeOnClick?: boolean; danger?: boolean };
 
-export function MenuItem({ icon, children, onClick, disabled, meta }: MenuItemProps) {
+export function MenuItem({ icon, children, onClick, disabled, meta, closeOnClick, danger }: MenuItemProps) {
   const roomy = useContext(LookContext) === "roomy";
   return (
-    <Base.Item className={roomy ? "menu-roomy-item" : "menu-item"} disabled={disabled} onClick={onClick}>
+    <Base.Item className={roomy ? "menu-roomy-item" : "menu-item"} disabled={disabled} onClick={onClick} closeOnClick={closeOnClick} data-danger={danger || undefined}>
       {icon}
       {roomy ? children : <span>{children}</span>}
       {!roomy && meta != null && <span className="menu-meta tabular">{meta}</span>}

@@ -150,7 +150,7 @@ function TvAddonsRows({ active, onHelp }: { active: boolean; onHelp: (text: stri
         <span className="tv-settings-label">{adding ? "Hide Add-on URL Keyboard" : "Install Add-on by URL"}</span><ChevronRight size={18} className="tv-settings-chevron" />
       </button>
       {adding && (
-        <div className="tv-addons-install">
+        <div className="tv-osk tv-addons-install">
           <TvKeyboard text={url} onChange={setUrl} onSubmit={submit} placeholder="https://addon.example.com/manifest.json" active={active} max={300} url />
           <button className="tv-settings-row" disabled={!url.trim() || install.isPending} onClick={submit} onFocus={() => onHelp("Fetch the manifest and install this add-on.")}>
             <span className="tv-settings-label">{install.isPending ? "Installing…" : "Install Add-on"}</span>

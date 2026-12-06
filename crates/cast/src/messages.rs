@@ -96,6 +96,7 @@ pub struct App {
 #[derive(Debug, Clone, PartialEq)]
 pub struct MediaState {
     pub session: i64,
+    pub request_id: Option<u64>,
     pub player: String,
     pub position: f64,
     pub duration: Option<f64>,
@@ -138,15 +139,19 @@ pub fn parse(namespace: &str, payload: &str) -> Incoming {
         (NS_RECEIVER, "LAUNCH_ERROR" | "INVALID_REQUEST") | (NS_MEDIA, "INVALID_REQUEST" | "INVALID_PLAYER_STATE") => {
             Incoming::Refused(v["reason"].as_str().unwrap_or(kind).to_owned())
         }
-        (NS_MEDIA, "MEDIA_STATUS") => Incoming::Media(v["status"].as_array().and_then(|a| a.first()).and_then(|s| {
-            Some(MediaState {
-                session: s["mediaSessionId"].as_i64()?,
-                player: s["playerState"].as_str().unwrap_or("IDLE").to_owned(),
-                position: s["currentTime"].as_f64().unwrap_or(0.0),
-                duration: s["media"]["duration"].as_f64().filter(|d| *d > 0.0),
-                idle_reason: s["idleReason"].as_str().map(str::to_owned),
-            })
-        })),
+        (NS_MEDIA, "MEDIA_STATUS") => {
+            let request_id = v["requestId"].as_u64().filter(|&id| id > 0);
+            Incoming::Media(v["status"].as_array().and_then(|a| a.first()).and_then(|s| {
+                Some(MediaState {
+                    session: s["mediaSessionId"].as_i64()?,
+                    request_id,
+                    player: s["playerState"].as_str().unwrap_or("IDLE").to_owned(),
+                    position: s["currentTime"].as_f64().unwrap_or(0.0),
+                    duration: s["media"]["duration"].as_f64().filter(|d| *d > 0.0),
+                    idle_reason: s["idleReason"].as_str().map(str::to_owned),
+                })
+            }))
+        }
         (NS_MEDIA, "LOAD_FAILED" | "LOAD_CANCELLED") => Incoming::LoadFailed,
         _ => Incoming::Other,
     }
@@ -194,6 +199,7 @@ mod tests {
                 r#"{"type":"MEDIA_STATUS","status":[{"mediaSessionId":1,"playerState":"PLAYING","currentTime":12.5,"media":{"duration":3600}}]}"#,
                 Incoming::Media(Some(MediaState {
                     session: 1,
+                    request_id: None,
                     player: "PLAYING".into(),
                     position: 12.5,
                     duration: Some(3600.0),

@@ -29,12 +29,19 @@ export function TvFriendsPanel() {
   const join = (code: string, invite?: number) => {
     if (!profile || party?.code === code) return;
     setNote(null);
-    joinParty(code, profile).then(() => { setNote(null); if (invite !== undefined) friends.dismissInvite(invite); }, (e: Error) => setNote(e.message));
+    joinParty(code, profile).then(
+      () => {
+        setNote(null);
+        if (invite !== undefined) friends.dismissInvite(invite);
+        setFriendsOpen(false);
+      },
+      (e: Error) => setNote(e.message),
+    );
   };
   const status = joiningText(party) ?? note;
 
   return (
-    <div className="tv-panel tv-sources tv-friends" ref={ref} data-nav-scope role="dialog" aria-label="Friends">
+    <div className="tv-panel tv-sources tv-friends" ref={ref} tabIndex={-1} data-nav-scope role="dialog" aria-label="Friends">
       <header className="tv-sources-head">
         <h2 className="tv-heading">Friends</h2>
         {state.settings && (

@@ -285,6 +285,7 @@ const ResultsBody = memo(function ResultsBody({ text, addonQuery }: { text: stri
   const setFilter = useCallback((value: SearchFilter) => setLocalFilter({ query: deferred, value }), [deferred]);
 
   const animeEnabled = usePref("animeEnabled");
+  const animeTitles = usePref("animeTitles");
   const viewing = useViewingLimit();
   const hasAddonQuery = !isSemanticMode && addonQuery.length >= searchMinLength(addonQuery);
   const fromAddons = useAddonSearches(hasAddonQuery ? addonQuery : "");
@@ -296,16 +297,16 @@ const ResultsBody = memo(function ResultsBody({ text, addonQuery }: { text: stri
   const topPreviews = useMemo(
     () =>
       unifiedTop.map((e) =>
-        e.kind === "anime" ? animeItemToPreview(e.anime, "english") : e.item,
+        e.kind === "anime" ? animeItemToPreview(e.anime, animeTitles) : e.item,
       ),
-    [unifiedTop],
+    [unifiedTop, animeTitles],
   );
   const neighborPreviews = useMemo(
     () =>
       neighbors.map((e) =>
-        e.kind === "anime" ? animeItemToPreview(e.anime, "english") : e.item,
+        e.kind === "anime" ? animeItemToPreview(e.anime, animeTitles) : e.item,
       ),
-    [neighbors],
+    [neighbors, animeTitles],
   );
 
   const mainIds = useMemo(

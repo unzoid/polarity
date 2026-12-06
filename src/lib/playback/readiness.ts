@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { api } from "../api";
-import { ExclusivePriorityQueue, loadCoordinator, TIER } from "../net/limiter";
+import { ExclusivePriorityQueue, loadCoordinator, TIER, type ShedTier } from "../net/limiter";
 import type { RankedStream, Readiness } from "../types";
 import { requestHeaders } from "./headers";
 
@@ -11,7 +11,7 @@ const HTTP_RE = /^https?:\/\//i;
 const known = new Map<string, { readiness: Readiness; at: number }>();
 const asking = new Map<string, Promise<Readiness>>();
 const wanting = new Map<string, number>();
-const queue = new ExclusivePriorityQueue<string>(2);
+const queue = new ExclusivePriorityQueue<string>(4);
 
 const want = (url: string, by: number) => {
   const n = (wanting.get(url) ?? 0) + by;
@@ -36,19 +36,20 @@ const metered = () => {
   return c?.saveData === true || c?.type === "cellular";
 };
 
-export function checkReadiness(s: RankedStream, priority = 0): Promise<Readiness> {
+export function checkReadiness(s: RankedStream, priority = 0, tier: ShedTier = TIER.bestEffort): Promise<Readiness> {
   const url = s.stream.url;
   if (!url || !HTTP_RE.test(url)) return Promise.resolve({ state: "unchecked" });
   const have = knownReadiness(url);
   if (have) return Promise.resolve(have);
-  if (loadCoordinator.shouldShed(TIER.bestEffort)) return Promise.resolve({ state: "unchecked" });
+  if (loadCoordinator.shouldShed(tier)) return Promise.resolve({ state: "unchecked" });
   const pending = asking.get(url);
   if (pending) return pending;
   const job = queue
     .run(hostKey(url), async (): Promise<Readiness> => {
-      if (!wanting.has(url) || loadCoordinator.shouldShed(TIER.bestEffort)) return { state: "unchecked" };
+      if (!wanting.has(url) || loadCoordinator.shouldShed(tier)) return { state: "unchecked" };
       const started = Date.now();
-      const readiness = await api.streamReady(url, requestHeaders(s.stream)).catch((): Readiness => ({ state: "unchecked" }));
+      const raw = await api.streamReady(url, requestHeaders(s.stream)).catch((): Readiness => ({ state: "unchecked" }));
+      const readiness: Readiness = raw && typeof raw === "object" && "state" in raw ? raw : { state: "unchecked" };
       loadCoordinator.recordLatency(Date.now() - started);
       if (readiness.state !== "unchecked") known.set(url, { readiness, at: Date.now() });
       return readiness;
@@ -68,6 +69,7 @@ export function warmLinks(streams: RankedStream[]): () => void {
 export async function firstReady(
   streams: RankedStream[],
   signal?: AbortSignal,
+  tier: ShedTier = TIER.bestEffort,
 ): Promise<{ stream: RankedStream; readiness: Extract<Readiness, { state: "ready" }> } | null> {
   const candidates = streams.filter((s) => !!s.stream.url && HTTP_RE.test(s.stream.url));
   if (!candidates.length || signal?.aborted) return null;
@@ -86,7 +88,7 @@ export async function firstReady(
     const onAbort = () => finish(null);
     signal?.addEventListener("abort", onAbort, { once: true });
     candidates.forEach((s, idx) => {
-      void checkReadiness(s, idx).then((r) => {
+      void checkReadiness(s, idx, tier).then((r) => {
         if (settled) return;
         if (r.state === "ready") finish({ stream: s, readiness: r });
         else if (--remaining <= 0) finish(null);
@@ -95,18 +97,56 @@ export async function firstReady(
   });
 }
 
+const MAX_FOUND_MAP = 64;
+
 export function useReadiness(streams: RankedStream[], enabled = true): ReadonlyMap<string, Readiness> {
   const urls = streams.map((s) => s.stream.url ?? "").filter(Boolean);
   const wanted = urls.join("\n");
-  const [found, setFound] = useState<ReadonlyMap<string, Readiness>>(() => new Map());
+  const [found, setFound] = useState<ReadonlyMap<string, Readiness>>(() => {
+    const init = new Map<string, Readiness>();
+    for (const u of urls) {
+      const k = knownReadiness(u);
+      if (k) init.set(u, k);
+    }
+    return init;
+  });
   useEffect(() => {
     if (!enabled || !wanted || metered()) return;
     let open = true;
+    const currentSet = new Set(urls);
+    setFound((prev) => {
+      const next = new Map<string, Readiness>();
+      for (const [k, v] of prev) if (currentSet.has(k)) next.set(k, v);
+      for (const u of urls) {
+        if (!next.has(u)) {
+          const cached = knownReadiness(u);
+          if (cached) next.set(u, cached);
+        }
+      }
+      if (next.size === prev.size) {
+        let same = true;
+        for (const [k, v] of next) if (prev.get(k) !== v) { same = false; break; }
+        if (same) return prev;
+      }
+      return next;
+    });
     const release = hold(urls.slice());
-    for (const s of streams) {
+    streams.forEach((s, idx) => {
       const url = s.stream.url;
-      if (url) void checkReadiness(s).then((r) => open && r.state !== "unchecked" && setFound((m) => new Map(m).set(url, r)));
-    }
+      if (!url) return;
+      void checkReadiness(s, idx, TIER.degraded).then((r) => {
+        if (!open || r.state === "unchecked") return;
+        setFound((m) => {
+          const next = new Map(m);
+          next.set(url, r);
+          if (next.size > MAX_FOUND_MAP) {
+            const first = next.keys().next().value;
+            if (first !== undefined) next.delete(first);
+          }
+          return next;
+        });
+      });
+    });
     return () => { open = false; release(); };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [wanted, enabled]);

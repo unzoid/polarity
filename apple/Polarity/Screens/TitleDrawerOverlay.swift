@@ -438,7 +438,7 @@ private struct DrawerMotion: ViewModifier, Animatable {
         let w = rest.width * s
         let h = rest.height * s
         return Pose(
-            rect: CGRect(x: (rest.width - w) / 2, y: rest.minY + dy * 0.62, width: w, height: h),
+            rect: CGRect(x: rest.minX + (rest.width - w) / 2, y: rest.minY + dy * 0.62, width: w, height: h),
             radius: sheetRadius,
             bottomRadius: dy > 0 ? sheetRadius : 0,
             scrim: dim * (1 - 0.85 * away),
@@ -518,6 +518,7 @@ private struct DrawerPage: View, Equatable {
             anime: entry.anime,
             model: model,
             inDrawer: true,
+            isTop: isTop,
             onClose: { drawer.requestClose() },
             onBack: canGoBack && isTop ? { drawer.pop() } : nil,
             onDragChanged: onDragChanged,

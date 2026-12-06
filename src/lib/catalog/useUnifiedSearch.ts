@@ -284,7 +284,7 @@ export function useUnifiedSearch({ text, pivot: pivotOverride, publishPhase = fa
   // Hit AniList/Jikan anime catalog search for pure genre queries or navigational live text searches.
   const wantLiveAnime = allowAnime && hasQuery && !hasPivot && deferredNet.length >= searchMinLength(deferredNet) && (isPureGenreQuery || (wantLiveText && intent?.kind !== "person"));
   const animeLive = useAnimeSearchCatalog(wantLiveAnime ? deferredNet : "");
-  const liveAnimeItems = wantLiveAnime ? animeLive.items : undefined;
+  const liveAnimeItems = wantLiveAnime && deferredNet.trim() === activeFastQuery.trim() ? animeLive.items : undefined;
 
   // In-place hydration for visible Phase A hits (+ top neighbors) when NOT doing full live text merge,
   // or to upgrade Phase A semantic/neighbor items that live search didn't return.

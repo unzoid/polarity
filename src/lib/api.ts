@@ -46,7 +46,9 @@ interface InFlightStream {
 }
 const inFlightStreams = new Map<string, InFlightStream>();
 
-const changed = <T>(value: T): T => { settingsChanged(); return value; };
+const changed = <T>(value: T): T => { inFlightStreams.clear(); settingsChanged(); return value; };
+const clearInFlight = <T>(value: T): T => { inFlightStreams.clear(); return value; };
+export const clearInFlightStreams = () => inFlightStreams.clear();
 const metaCall = (cmd: string, type: ContentType, id: string) =>
   dedupe(`${cmd}\0${type}\0${id}`, () =>
     call<Meta>(cmd, { ty: type, id }).catch((e) => (isKitsuId(id) ? kitsuMeta(type, id) : Promise.reject(e))),
@@ -68,6 +70,7 @@ export const api = {
   animeBrowse: (query: AnimeBrowseQuery) =>
     dedupe(`anime_browse\0${JSON.stringify(query)}`, () => call<AnimeBrowsePage>("anime_browse", { query })),
   animeShowInfo: (id: string) => dedupe(`anime_show_info\0${id}`, () => call<AnimeShowInfo>("anime_show_info", { id })),
+  isAnime: (id: string) => dedupe(`is_anime\0${id}`, () => call<boolean>("is_anime", { id }).then(Boolean).catch(() => false)),
   animeCharacters: (malId: number) => dedupe(`anime_characters\0${malId}`, () => call<AnimeCharacter[]>("anime_characters", { malId })),
   animeDetails: (anilistId?: number, malId?: number) =>
     dedupe(`anime_details\0${anilistId ?? ""}\0${malId ?? ""}`, () =>
@@ -102,18 +105,26 @@ export const api = {
   episodeOrder: (id: string, order: string) =>
     dedupe(`episode_order\0${id}\0${order}`, () => call<EpisodeOrder>("episode_order", { id, order })),
   person: (id: number) => dedupe(`person\0${id}`, () => call<PersonPage>("person", { id })),
-  streams: (type: ContentType, videoId: string, onPartial?: (partial: StreamsResult) => void) => {
+  streams: (
+    type: ContentType,
+    videoId: string,
+    onPartial?: (partial: StreamsResult) => void,
+    opts?: { bypassCache?: boolean },
+  ) => {
+    const bypassCache = !!opts?.bypassCache;
     const altIds = playContext.altIds(videoId) ?? null;
     const absolute = playContext.absolute(videoId);
     const seasonNames = playContext.seasonNames(videoId) ?? null;
     const key = `${type}\0${videoId}\0${altIds ? altIds.join(",") : ""}\0${absolute ?? ""}\0${seasonNames ? seasonNames.join(",") : ""}`;
-    const existing = inFlightStreams.get(key);
-    if (existing) {
-      if (onPartial) {
-        existing.listeners.add(onPartial);
-        if (existing.latest) onPartial(existing.latest);
+    if (!bypassCache) {
+      const existing = inFlightStreams.get(key);
+      if (existing) {
+        if (onPartial) {
+          existing.listeners.add(onPartial);
+          if (existing.latest) onPartial(existing.latest);
+        }
+        return existing.promise;
       }
-      return existing.promise;
     }
     const listeners = new Set<(partial: StreamsResult) => void>();
     if (onPartial) listeners.add(onPartial);
@@ -124,6 +135,7 @@ export const api = {
       altIds,
       absolute: absolute === undefined ? null : [absolute],
       seasonNames,
+      bypassCache,
       partial: channel((partial: StreamsResult) => {
         entry.latest = partial;
         for (const fn of entry.listeners) fn(partial);
@@ -136,8 +148,14 @@ export const api = {
     return promise;
   },
   resolveStream: (stream: Stream) => call<Playable>("resolve_stream", { stream }),
-  torrentOpen: (stream: Stream, limits: TorrentLimits, stepId: number) => call<TorrentLink>("torrent_open", { stream, limits, stepId }),
-  torrentClose: (limits: TorrentLimits) => call<void>("torrent_close", { limits }),
+  torrentOpen: (
+    stream: Stream,
+    limits: TorrentLimits,
+    stepId: number,
+    episodeHint?: { season?: number; episode?: number; absolute?: number[] },
+  ) => call<TorrentLink>("torrent_open", { stream, limits, stepId, episodeHint: episodeHint ?? null }),
+  torrentClose: (limits: TorrentLimits, stepId?: number) =>
+    call<void>("torrent_close", { limits, stepId: stepId ?? null }),
   streamProbe: (url: string, probeId: number, headers: Record<string, string> | null = null, link = false) =>
     call<string>("stream_probe", { url, probeId, headers, link }),
   streamReady: (url: string, headers: Record<string, string> | null = null) =>
@@ -164,14 +182,15 @@ export const api = {
   previewAddon: (url: string) => dedupe(`addon_preview\0${url}`, () => call<Manifest>("addon_preview", { url })),
   installAddon: (url: string) => call<InstalledAddon>("addon_install", { url }).then(changed),
   removeAddon: (id: string) => call<void>("addon_remove", { id }).then(changed),
-  setAddonEnabled: (id: string, enabled: boolean) => call<void>("addon_set_enabled", { id, enabled }),
-  reorderAddons: (ids: string[]) => call<void>("addon_reorder", { ids }),
+  setAddonEnabled: (id: string, enabled: boolean) => call<void>("addon_set_enabled", { id, enabled }).then(clearInFlight),
+  reorderAddons: (ids: string[]) => call<void>("addon_reorder", { ids }).then(clearInFlight),
   library: () => dedupe("library_list", () => call<LibraryItem[]>("library_list")),
   toggleLibrary: (item: MetaPreview) => call<boolean>("library_toggle", { item }),
   progressFor: (metaId: string) => dedupe(`progress_for\0${metaId}`, () => call<Progress[]>("progress_for", { metaId })),
   saveProgress: (progress: Progress) => call<void>("progress_save", { progress }),
   saveProgressMany: (progress: Progress[]) => call<void>("progress_save_many", { progress }),
-  importLibrary: (library: LibraryItem[], progress: Progress[]) => call<Imported>("library_import", { library, progress }),
+  importLibrary: (library: LibraryItem[], progress: Progress[], space?: string) =>
+    call<Imported>("library_import", space === undefined ? { library, progress } : { library, progress, space }),
   exportLibrary: (format: "json" | "csv", playlists: ExportPlaylist[]) => call<string | null>("library_export", { format, playlists }),
   importAnimeLinks: (links: AnimeLink[]) => call<number>("anime_links_import", { links }),
   continueWatching: () => dedupe("continue_watching", () => call<Progress[]>("continue_watching")),
@@ -193,6 +212,7 @@ export const api = {
   settingsDefaults: () => dedupe("settings_defaults", () => call<Settings>("settings_defaults")),
   resetSettings: () => call<Settings>("settings_reset").then(changed),
   mpvAvailable: () => dedupe("mpv_available", () => call<boolean>("mpv_available")),
+  mpvWarm: (userConfig?: boolean) => call<void>("mpv_warm", { userConfig: userConfig ?? false }).catch(() => {}),
   mpvThumbsAvailable: () => dedupe("mpv_thumbs_available", () => call<boolean>("mpv_thumbs_available").catch(() => false)),
   mpvThumb: (timeS: number, durationS: number) =>
     call<ThumbResponse>("mpv_thumb", { timeS, durationS }).catch((): ThumbResponse => ({ status: "unavailable", reason: "no-reader" })),

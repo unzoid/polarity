@@ -1,10 +1,12 @@
 //! The IPC surface the UI talks to. Every command is async and never blocks
 //! the UI thread; shared orchestration lives in [`polar_app`].
 
-use std::sync::Arc;
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex as StdMutex, OnceLock};
 use std::time::Duration;
 
 use futures::stream::{FuturesUnordered, StreamExt};
+use futures::FutureExt;
 use polar_addon::{Asked, Manifest, Meta, MetaPreview, RankedStream, Stream, StreamAccumulator, WantedEpisode};
 use polar_app::anime as app_anime;
 use polar_app::core::{fetch_subtitles, filter_ratings, SearchResults, SubtitleOption};
@@ -84,7 +86,113 @@ impl Serialize for CmdError {
 
 pub type Result<T> = std::result::Result<T, CmdError>;
 
-const ADDON_TIMEOUT: Duration = Duration::from_secs(8);
+const ADDON_TIMEOUT: Duration = Duration::from_secs(10);
+/// After at least one playable, unfiltered, matching-episode stream arrives, wait at least this
+/// long for slower tail addons before finishing (matches `polar_app::core::STREAM_TAIL_CAP`).
+const STREAM_TAIL_CAP: Duration = Duration::from_millis(3_500);
+/// Minimum total elapsed time from request start before the soft stream tail cap can fire, so an
+/// instant 0 ms cache hit never cuts off slower uncached addons (matches `polar_app::core::STREAM_TAIL_FLOOR`).
+const STREAM_TAIL_FLOOR: Duration = Duration::from_millis(5_000);
+/// Coalesces rapid bursts of addon responses after the first playable partial emit so the UI
+/// isn't flooded with 20-40 full-list re-sorts and JSON IPC serializations.
+const PARTIAL_DEBOUNCE: Duration = Duration::from_millis(60);
+/// Upper bound on concurrent in-flight stream addon fetches.
+const STREAM_MAX_CONCURRENCY: usize = 12;
+
+/// Cached `(video_id, season, episode)` lists for series metas already fetched via `meta()`,
+/// used to compute fallback absolute episode numbers when the caller omits `absolute`.
+const SERIES_EPISODE_CACHE_MAX: usize = 64;
+type SeriesEpisodeList = Vec<(String, u32, u32)>;
+static SERIES_EPISODE_CACHE: OnceLock<StdMutex<HashMap<String, SeriesEpisodeList>>> = OnceLock::new();
+
+fn normalize_regular_episodes(videos: &[polar_addon::Video]) -> Vec<(String, u32, u32)> {
+    let mut eps: Vec<(String, u32, u32)> =
+        videos.iter().filter(|v| v.season > 0 && v.episode > 0).map(|v| (v.id.clone(), v.season, v.episode)).collect();
+    eps.sort_by_key(|(_, s, e)| (*s, *e));
+    eps.dedup_by_key(|(_, s, e)| (*s, *e));
+    eps
+}
+
+fn record_meta_videos(ty: &str, id: &str, meta: &Meta) {
+    if ty != "series" || meta.videos.is_empty() {
+        return;
+    }
+    let eps = normalize_regular_episodes(&meta.videos);
+    if eps.is_empty() {
+        return;
+    }
+    let mut cache = SERIES_EPISODE_CACHE.get_or_init(|| StdMutex::new(HashMap::new())).locked();
+    if cache.len() >= SERIES_EPISODE_CACHE_MAX && !cache.contains_key(id) {
+        if let Some(evict) = cache.keys().next().cloned() {
+            cache.remove(&evict);
+        }
+    }
+    if meta.preview.id != id && !meta.preview.id.is_empty() {
+        cache.insert(meta.preview.id.clone(), eps.clone());
+    }
+    cache.insert(id.to_owned(), eps);
+}
+
+fn series_base_id(video_id: &str) -> Option<&str> {
+    if video_id.starts_with("kitsu:") {
+        let mut colons = video_id.match_indices(':');
+        let _first = colons.next()?;
+        let (second, _) = colons.next()?;
+        if colons.next().is_none() && video_id[second + 1..].parse::<u32>().is_ok() {
+            return Some(&video_id[..second]);
+        }
+        return None;
+    }
+    let (rest, ep) = video_id.rsplit_once(':')?;
+    ep.parse::<u32>().ok()?;
+    let (base, season) = rest.rsplit_once(':')?;
+    season.parse::<u32>().ok()?;
+    (!base.is_empty()).then_some(base)
+}
+
+fn parse_season_ep(video_id: &str) -> Option<(u32, u32)> {
+    if video_id.starts_with("kitsu:") {
+        return None;
+    }
+    let (rest, ep) = video_id.rsplit_once(':')?;
+    let (_, season) = rest.rsplit_once(':')?;
+    Some((season.parse().ok()?, ep.parse().ok()?))
+}
+
+fn absolute_from_episode_list(episodes: &[(String, u32, u32)], video_id: &str) -> Option<u32> {
+    if episodes.first().is_none_or(|(_, s, _)| *s != 1) {
+        return None;
+    }
+    if let Some(pos) = episodes.iter().position(|(id, _, _)| id == video_id) {
+        return Some((pos + 1) as u32);
+    }
+    let (s, e) = parse_season_ep(video_id)?;
+    episodes.iter().position(|(_, vs, ve)| *vs == s && *ve == e).map(|pos| (pos + 1) as u32)
+}
+
+fn fallback_absolute_from_videos(videos: &[polar_addon::Video], video_id: &str) -> Option<u32> {
+    let eps = normalize_regular_episodes(videos);
+    absolute_from_episode_list(&eps, video_id)
+}
+
+fn cached_fallback_absolute(state: &AppState, ty: &str, video_id: &str) -> Option<u32> {
+    if ty != "series" {
+        return None;
+    }
+    let base_id = series_base_id(video_id)?;
+    if let Some(eps) = SERIES_EPISODE_CACHE.get().and_then(|c| c.locked().get(base_id).cloned()) {
+        if let Some(abs) = absolute_from_episode_list(&eps, video_id) {
+            return Some(abs);
+        }
+    }
+    if base_id.starts_with("tt") {
+        if let Some(meta) = state.indexer().cached_meta(ty, base_id) {
+            record_meta_videos(ty, base_id, &meta);
+            return fallback_absolute_from_videos(&meta.videos, video_id);
+        }
+    }
+    None
+}
 
 // --- Discovery -----------------------------------------------------------
 
@@ -362,26 +470,40 @@ pub async fn search_movies(state: State<'_, AppState>, query: String, year: Opti
     Ok(state.indexer().search_in("movie", &query, year).await?)
 }
 
+/// Fire-and-forget TCP/TLS/HTTP2 pre-warm for enabled stream addon origins (internally throttled
+/// per origin to once every 60 s in `AddonClient::preconnect_addons`).
+fn spawn_preconnect_stream_addons(state: &State<'_, AppState>) {
+    let core = Arc::clone(state.core());
+    tokio::spawn(async move {
+        core.preconnect_stream_addons().await;
+    });
+}
+
 #[tauri::command]
 pub async fn meta(state: State<'_, AppState>, ty: String, id: String) -> Result<Meta> {
+    spawn_preconnect_stream_addons(&state);
     let indexer = state.indexer();
-    if id.starts_with("tt") {
-        return Ok(indexer.meta(&ty, &id).await?);
-    }
-    if let Some(res) = app_anime::resolve_anime_meta(&indexer, &state.anime_lists, &state.anime_catalog, &ty, &id).await
+    let result = if id.starts_with("tt") {
+        indexer.meta(&ty, &id).await?
+    } else if let Some(res) =
+        app_anime::resolve_anime_meta(&indexer, &state.anime_lists, &state.anime_catalog, &ty, &id).await
     {
-        return Ok(res?);
-    }
-    let addon = active(&state)
-        .into_iter()
-        .find(|a| a.manifest.serves("meta", &ty, &id))
-        .ok_or_else(|| CmdError::Unsupported(format!("no addon provides metadata for {id}")))?;
-    Ok(state.addons.meta(&addon.manifest_url, &ty, &id).await?)
+        res?
+    } else {
+        let addon = active(&state)
+            .into_iter()
+            .find(|a| a.manifest.serves("meta", &ty, &id))
+            .ok_or_else(|| CmdError::Unsupported(format!("no addon provides metadata for {id}")))?;
+        state.addons.meta(&addon.manifest_url, &ty, &id).await?
+    };
+    record_meta_videos(&ty, &id, &result);
+    Ok(result)
 }
 
 #[tauri::command]
 pub async fn meta_display(state: State<'_, AppState>, ty: String, id: String) -> Result<Meta> {
     if id.starts_with("tt") {
+        spawn_preconnect_stream_addons(&state);
         return Ok(state.indexer().meta_with(&ty, &id, polar_index::MetaMask::Display).await?);
     }
     meta(state, ty, id).await
@@ -427,9 +549,66 @@ pub struct StreamsResult {
     waiting: Vec<String>,
 }
 
-/// Query every installed stream addon concurrently, then rank and dedupe. The ranking so far goes to `partial`
-/// each time an add-on answers before the last (with `waiting` naming the rest), so a list can show sources
-/// as they come; what's returned is the whole answer.
+/// Non-blocking in-RAM anime `alt_ids` enrichment when the caller didn't supply `alt_ids` yet
+/// (e.g. `ShowTitleSurface` firing `streams` before `animeInfo` finishes populating `playContext`).
+fn local_anime_alt_ids(lists: &polar_anime::AnimeLists, ty: &str, video_id: &str) -> Vec<String> {
+    if !video_id.starts_with("tt") {
+        return Vec::new();
+    }
+    if ty == "series" {
+        let Some((season, ep)) = parse_season_ep(video_id) else { return Vec::new() };
+        let Some(base) = series_base_id(video_id) else { return Vec::new() };
+        let Some(mapped) = lists.with_lookup(|idx| idx?.find_for_episode(base, season, ep)).now_or_never().flatten()
+        else {
+            return Vec::new();
+        };
+        let Some(kid) = mapped.kitsu_id else { return Vec::new() };
+        let prefer_tvdb = mapped.season.and_then(|s| s.tvdb) == Some(season);
+        let offset = mapped
+            .episode_offset
+            .and_then(|o| if prefer_tvdb { o.tvdb.or(o.tmdb) } else { o.tmdb.or(o.tvdb) })
+            .unwrap_or(0);
+        let kitsu_ep = if ep > offset { ep - offset } else { ep };
+        return vec![format!("kitsu:{kid}:{kitsu_ep}")];
+    }
+    if ty == "movie" && !video_id.contains(':') {
+        let Some(mapped) = lists.with_lookup(|idx| idx?.find_imdb(video_id)).now_or_never().flatten() else {
+            return Vec::new();
+        };
+        if let Some(kid) = mapped.kitsu_id {
+            return vec![format!("kitsu:{kid}")];
+        }
+    }
+    Vec::new()
+}
+
+/// Optional Tauri IPC [`Channel`](tauri::ipc::Channel) command argument: accepts a frontend
+/// `Channel`, `null`, or an omitted parameter without failing command deserialization.
+pub struct OptionalChannel<TSend>(pub Option<tauri::ipc::Channel<TSend>>);
+
+impl<'de, R: tauri::Runtime, TSend> tauri::ipc::CommandArg<'de, R> for OptionalChannel<TSend> {
+    fn from_command(command: tauri::ipc::CommandItem<'de, R>) -> std::result::Result<Self, tauri::ipc::InvokeError> {
+        let name = command.name;
+        let arg = command.key;
+        let webview = command.message.webview();
+        let value: Option<String> =
+            serde::Deserialize::deserialize(command).map_err(|e| tauri::Error::InvalidArgs(name, arg, e))?;
+        match value {
+            None => Ok(Self(None)),
+            Some(raw) => raw
+                .parse::<tauri::ipc::JavaScriptChannelId>()
+                .map(|id| Self(Some(id.channel_on(webview))))
+                .map_err(|_| tauri::ipc::InvokeError::from(format!("invalid channel value `{raw}`"))),
+        }
+    }
+}
+
+/// Query every installed stream addon concurrently (with cache-hit fast lane, open-circuit skip,
+/// health-prioritized scheduling, bounded concurrency, and a soft tail cap that detaches slower
+/// addons instead of cancelling them), then rank and dedupe. Partial snapshots go to `partial`
+/// immediately on cache hits or the first playable arrival and debounced for subsequent bursts;
+/// what's returned is the whole answer.
+#[allow(clippy::too_many_arguments)]
 #[tauri::command]
 pub async fn streams(
     state: State<'_, AppState>,
@@ -438,12 +617,24 @@ pub async fn streams(
     alt_ids: Option<Vec<String>>,
     absolute: Option<Vec<u32>>,
     season_names: Option<Vec<String>>,
-    partial: tauri::ipc::Channel<StreamsResult>,
+    partial: OptionalChannel<StreamsResult>,
+    bypass_cache: Option<bool>,
 ) -> Result<StreamsResult> {
+    let partial = partial.0;
+    let mut abs = absolute.unwrap_or_default();
+    if abs.is_empty() {
+        if let Some(fallback) = cached_fallback_absolute(&state, &ty, &video_id) {
+            abs.push(fallback);
+        }
+    }
+    let extra_ids = match alt_ids {
+        Some(v) if !v.is_empty() => v,
+        _ => local_anime_alt_ids(&state.anime_lists, &ty, &video_id),
+    };
     let mut ids = vec![video_id];
-    ids.extend(alt_ids.unwrap_or_default());
+    ids.extend(extra_ids);
     let names = season_names.unwrap_or_default();
-    let wanted = WantedEpisode::from_ids(ids.iter().map(String::as_str), &absolute.unwrap_or_default())
+    let wanted = WantedEpisode::from_ids(ids.iter().map(String::as_str), &abs)
         .map(|w| w.with_names(names.iter().map(String::as_str)));
 
     // Lightweight job descriptors extracted under a single lock (no full `Manifest` clones).
@@ -453,7 +644,7 @@ pub async fn streams(
             .data
             .addons
             .iter()
-            .filter(|a| !a.disabled)
+            .filter(|a| !a.disabled && !a.manifest_url.trim().is_empty())
             .flat_map(|a| {
                 ids.iter()
                     .filter(|id| a.manifest.serves("stream", &ty, id))
@@ -469,63 +660,332 @@ pub async fn streams(
         (jobs, filter)
     };
 
-    let asked = unique_addon_names(&jobs);
-    let client = &state.addons;
-    let kind = ty.as_str();
-    let mut pending: FuturesUnordered<_> = jobs
-        .iter()
-        .enumerate()
-        .map(|(at, job)| async move {
-            let fetch = client.streams(&job.manifest_url, kind, &job.req_id);
-            (at, tokio::time::timeout(ADDON_TIMEOUT, fetch).await.ok().and_then(|r| r.ok()))
-        })
-        .collect();
+    let bypass_cache = bypass_cache.unwrap_or(false);
+    let client = state.addons.clone();
+    let ty_arc: Arc<str> = Arc::from(ty.as_str());
+    let result = run_streams_fanout(
+        &jobs,
+        ids,
+        filter,
+        wanted,
+        FanoutOptions {
+            max_concurrency: STREAM_MAX_CONCURRENCY,
+            tail_cap: STREAM_TAIL_CAP,
+            tail_floor: STREAM_TAIL_FLOOR,
+            partial_debounce: PARTIAL_DEBOUNCE,
+            bypass_cache,
+        },
+        |job| client.try_cached_streams(&job.manifest_url, &ty_arc, &job.req_id),
+        |job| client.is_stream_circuit_open(&job.manifest_url),
+        |job| client.stream_health_priority(&job.manifest_url),
+        |job| {
+            let client = client.clone();
+            let manifest_url = job.manifest_url.clone();
+            let addon_name = job.addon_name.clone();
+            let req_id = job.req_id.clone();
+            let ty = Arc::clone(&ty_arc);
+            async move {
+                // Pass `ADDON_TIMEOUT` directly into `streams_with_options` so `AddonClient`'s own
+                // hedged timeout triggers first and records timeout failures into its circuit breaker.
+                let res = client.streams_with_options(&manifest_url, &ty, &req_id, ADDON_TIMEOUT, bypass_cache).await;
+                if let Err(ref e) = res {
+                    tracing::warn!(addon = %addon_name, "stream fetch failed: {e}");
+                }
+                res.ok()
+            }
+        },
+        |snap| {
+            // The page may have moved on or caller omitted the channel: nothing to do.
+            if let Some(ch) = partial.as_ref() {
+                let _ = ch.send(snap);
+            }
+        },
+    )
+    .await;
+    Ok(result)
+}
+
+#[derive(Clone, Copy)]
+struct FanoutOptions {
+    max_concurrency: usize,
+    tail_cap: Duration,
+    tail_floor: Duration,
+    partial_debounce: Duration,
+    bypass_cache: bool,
+}
+
+fn apply_slot_answer(
+    at: usize,
+    answer: Option<Arc<[Stream]>>,
+    jobs: &[StreamJob],
+    statuses: &mut [SlotState],
+    acc: &mut StreamAccumulator,
+) -> bool {
+    let job = &jobs[at];
+    match answer {
+        Some(streams) => {
+            statuses[at] = SlotState::Answered;
+            if streams.is_empty() {
+                false
+            } else {
+                acc.set_slot_asked(
+                    at,
+                    streams.iter().cloned().map(|stream| Asked {
+                        addon: job.addon_name.clone(),
+                        request: Some(job.req_id.clone()),
+                        stream,
+                    }),
+                );
+                true
+            }
+        }
+        None => {
+            statuses[at] = SlotState::Failed;
+            false
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn run_streams_fanout<TC, CO, PR, F, Fut>(
+    jobs: &[StreamJob],
+    ids: Vec<String>,
+    filter: polar_addon::StreamFilter,
+    wanted: Option<WantedEpisode>,
+    opts: FanoutOptions,
+    try_cache: TC,
+    is_circuit_open: CO,
+    health_priority: PR,
+    fetch_job: F,
+    mut on_partial: impl FnMut(StreamsResult),
+) -> StreamsResult
+where
+    TC: Fn(&StreamJob) -> Option<Arc<[Stream]>>,
+    CO: Fn(&StreamJob) -> bool,
+    PR: Fn(&StreamJob) -> (bool, f64),
+    F: Fn(&StreamJob) -> Fut,
+    Fut: std::future::Future<Output = Option<Arc<[Stream]>>> + Send + 'static,
+{
+    let asked = unique_addon_names(jobs);
+    if jobs.is_empty() {
+        return StreamsResult { streams: Vec::new(), failed: Vec::new(), hidden: 0, asked, ids, waiting: Vec::new() };
+    }
+
+    let started = tokio::time::Instant::now();
     // Each job's answer in the add-ons' order, whatever order they come in: ties in the ranking keep that order.
     // `StreamAccumulator` parses each slot once and produces `Arc`-shared partial snapshots with zero deep clones.
     let mut statuses: Vec<SlotState> = vec![SlotState::Pending; jobs.len()];
     let mut acc = StreamAccumulator::new(jobs.len(), filter, wanted);
     let mut ranked_cache: (Vec<Arc<RankedStream>>, usize) = (Vec::new(), 0);
-    while let Some((at, answer)) = pending.next().await {
-        let job = &jobs[at];
-        let got_streams = match answer {
-            Some(streams) => {
-                statuses[at] = SlotState::Answered;
-                let non_empty = !streams.is_empty();
-                if non_empty {
-                    acc.set_slot_asked(
-                        at,
-                        streams.into_iter().map(|stream| Asked {
-                            addon: job.addon_name.clone(),
-                            request: Some(job.req_id.clone()),
-                            stream,
-                        }),
-                    );
+    let mut tail_deadline: Option<tokio::time::Instant> = None;
+    let mut flush_at: Option<tokio::time::Instant> = None;
+    let mut first_playable_sent = false;
+    let mut dirty_streams = false;
+    let mut dirty_partial = false;
+
+    // Fast lane: serve instant L1/L2 cache hits and skip open circuits BEFORE semaphore slots.
+    let mut net_slots: Vec<usize> = Vec::with_capacity(jobs.len());
+    let mut had_cache_hit = false;
+    for (at, job) in jobs.iter().enumerate() {
+        if !opts.bypass_cache {
+            if let Some(cached) = try_cache(job) {
+                if apply_slot_answer(at, Some(cached), jobs, &mut statuses, &mut acc) {
+                    dirty_streams = true;
                 }
-                non_empty
+                had_cache_hit = true;
+                continue;
             }
-            None => {
+            if is_circuit_open(job) {
                 statuses[at] = SlotState::Failed;
-                false
+                continue;
             }
-        };
-        if got_streams {
-            ranked_cache = acc.snapshot_arcs();
         }
-        if !pending.is_empty() {
-            let (failed, waiting) = status_lists(&jobs, &statuses);
-            // The page may have moved on: nothing to do about a list nobody listens to.
-            let _ = partial.send(StreamsResult {
-                streams: ranked_cache.0.clone(),
-                failed,
-                hidden: ranked_cache.1,
-                asked: asked.clone(),
-                ids: ids.clone(),
-                waiting,
-            });
+        net_slots.push(at);
+    }
+
+    if acc.has_playable_match() {
+        let now = tokio::time::Instant::now();
+        tail_deadline = Some((now + opts.tail_cap).max(started + opts.tail_floor));
+    }
+    if had_cache_hit && !net_slots.is_empty() {
+        if dirty_streams {
+            ranked_cache = acc.snapshot_arcs();
+            dirty_streams = false;
+        }
+        if acc.has_playable_match() {
+            first_playable_sent = true;
+        }
+        let (failed, waiting) = status_lists(jobs, &statuses);
+        on_partial(StreamsResult {
+            streams: ranked_cache.0.clone(),
+            failed,
+            hidden: ranked_cache.1,
+            asked: asked.clone(),
+            ids: ids.clone(),
+            waiting,
+        });
+    }
+
+    if !net_slots.is_empty() {
+        // Prioritize primary ID first, then healthy (circuit-allowing) addons, then lowest EWMA ms,
+        // preserving original `slot` indices for tie-breaks and ranking order.
+        let primary_id = ids.first().map(String::as_str);
+        net_slots.sort_by(|&a, &b| {
+            let ja = &jobs[a];
+            let jb = &jobs[b];
+            let pa = primary_id.is_some_and(|p| ja.req_id == p);
+            let pb = primary_id.is_some_and(|p| jb.req_id == p);
+            let (ca, ea) = health_priority(ja);
+            let (cb, eb) = health_priority(jb);
+            pb.cmp(&pa).then(cb.cmp(&ca)).then(ea.total_cmp(&eb)).then(a.cmp(&b))
+        });
+
+        let sem = Arc::new(tokio::sync::Semaphore::new(opts.max_concurrency.max(1)));
+        // Spawn each fetch onto Tokio so dropping remaining JoinHandles on soft tail expiration
+        // DETACHES slow addons instead of cancelling them, letting them warm caches & health and
+        // keep HTTP/2 sockets alive. Top-priority slots claim initial permits synchronously in order.
+        let mut pending: FuturesUnordered<_> = net_slots
+            .into_iter()
+            .map(|at| {
+                let sem = Arc::clone(&sem);
+                let permit = sem.clone().try_acquire_owned().ok();
+                let fut = fetch_job(&jobs[at]);
+                tokio::spawn(async move {
+                    let _permit = match permit {
+                        Some(p) => Some(p),
+                        None => sem.acquire_owned().await.ok(),
+                    };
+                    (at, fut.await)
+                })
+            })
+            .collect();
+
+        type FetchItem = (usize, Option<Arc<[Stream]>>);
+        enum Event {
+            Done(Option<std::result::Result<FetchItem, tokio::task::JoinError>>),
+            Flush,
+            TailExpired,
+        }
+
+        loop {
+            if pending.is_empty() {
+                break;
+            }
+            let event = match (tail_deadline, flush_at) {
+                (Some(tail), Some(flush)) => {
+                    tokio::select! {
+                        biased;
+                        item = pending.next() => Event::Done(item),
+                        () = tokio::time::sleep_until(flush) => Event::Flush,
+                        () = tokio::time::sleep_until(tail) => Event::TailExpired,
+                    }
+                }
+                (Some(tail), None) => {
+                    tokio::select! {
+                        biased;
+                        item = pending.next() => Event::Done(item),
+                        () = tokio::time::sleep_until(tail) => Event::TailExpired,
+                    }
+                }
+                (None, Some(flush)) => {
+                    tokio::select! {
+                        biased;
+                        item = pending.next() => Event::Done(item),
+                        () = tokio::time::sleep_until(flush) => Event::Flush,
+                    }
+                }
+                (None, None) => Event::Done(pending.next().await),
+            };
+            match event {
+                Event::Done(None) => break,
+                Event::Done(Some(joined)) => {
+                    match joined {
+                        Ok((at, answer)) => {
+                            if apply_slot_answer(at, answer, jobs, &mut statuses, &mut acc) {
+                                dirty_streams = true;
+                            }
+                        }
+                        Err(e) => {
+                            tracing::warn!("stream fetch task failed: {e}");
+                        }
+                    }
+                    // Batch-drain all immediately-ready completions in this tick before snapshotting.
+                    while let Some(Some(more)) = pending.next().now_or_never() {
+                        match more {
+                            Ok((at, answer)) => {
+                                if apply_slot_answer(at, answer, jobs, &mut statuses, &mut acc) {
+                                    dirty_streams = true;
+                                }
+                            }
+                            Err(e) => {
+                                tracing::warn!("stream fetch task failed: {e}");
+                            }
+                        }
+                    }
+                    dirty_partial = true;
+                    let has_playable = acc.has_playable_match();
+                    if has_playable && tail_deadline.is_none() {
+                        let now = tokio::time::Instant::now();
+                        tail_deadline = Some((now + opts.tail_cap).max(started + opts.tail_floor));
+                    }
+                    if !pending.is_empty() {
+                        if has_playable && !first_playable_sent {
+                            first_playable_sent = true;
+                            if dirty_streams {
+                                ranked_cache = acc.snapshot_arcs();
+                                dirty_streams = false;
+                            }
+                            dirty_partial = false;
+                            flush_at = None;
+                            let (failed, waiting) = status_lists(jobs, &statuses);
+                            on_partial(StreamsResult {
+                                streams: ranked_cache.0.clone(),
+                                failed,
+                                hidden: ranked_cache.1,
+                                asked: asked.clone(),
+                                ids: ids.clone(),
+                                waiting,
+                            });
+                        } else if flush_at.is_none() {
+                            flush_at = Some(tokio::time::Instant::now() + opts.partial_debounce);
+                        }
+                    }
+                }
+                Event::Flush => {
+                    flush_at = None;
+                    if dirty_partial && !pending.is_empty() {
+                        if dirty_streams {
+                            ranked_cache = acc.snapshot_arcs();
+                            dirty_streams = false;
+                        }
+                        dirty_partial = false;
+                        let (failed, waiting) = status_lists(jobs, &statuses);
+                        on_partial(StreamsResult {
+                            streams: ranked_cache.0.clone(),
+                            failed,
+                            hidden: ranked_cache.1,
+                            asked: asked.clone(),
+                            ids: ids.clone(),
+                            waiting,
+                        });
+                    }
+                }
+                Event::TailExpired => break,
+            }
         }
     }
-    let (failed, waiting) = status_lists(&jobs, &statuses);
-    Ok(StreamsResult { streams: ranked_cache.0, failed, hidden: ranked_cache.1, asked, ids, waiting })
+
+    // Mark any unfinished tail jobs as timed-out so callers never see stale `waiting` entries.
+    for st in &mut statuses {
+        if *st == SlotState::Pending {
+            *st = SlotState::Failed;
+        }
+    }
+    if dirty_streams {
+        ranked_cache = acc.snapshot_arcs();
+    }
+    let (failed, waiting) = status_lists(jobs, &statuses);
+    StreamsResult { streams: ranked_cache.0, failed, hidden: ranked_cache.1, asked, ids, waiting }
 }
 
 struct StreamJob {
@@ -542,39 +1002,60 @@ enum SlotState {
 }
 
 fn unique_addon_names(jobs: &[StreamJob]) -> Vec<String> {
-    use std::collections::HashSet;
-    let mut seen = HashSet::with_capacity(jobs.len());
-    jobs.iter().filter(|j| seen.insert(j.manifest_url.as_str())).map(|j| j.addon_name.clone()).collect()
+    let mut seen: Vec<&str> = Vec::with_capacity(jobs.len());
+    let mut names: Vec<String> = Vec::with_capacity(jobs.len());
+    for j in jobs {
+        let url = j.manifest_url.as_str();
+        if !seen.contains(&url) {
+            seen.push(url);
+            names.push(j.addon_name.clone());
+        }
+    }
+    names
 }
 
 /// Who failed and who is still out, in one pass over `jobs` and `statuses`.
+/// Uses a stack-backed linear scan (zero temporary heap allocations for up to 16 distinct addons).
 fn status_lists(jobs: &[StreamJob], statuses: &[SlotState]) -> (Vec<String>, Vec<String>) {
-    use std::collections::HashSet;
     // Add-ons go by their manifest URL here: two may share a name (L22).
-    let mut answered = HashSet::new();
-    let mut out = HashSet::new();
-    for (j, &st) in jobs.iter().zip(statuses) {
-        match st {
-            SlotState::Answered => {
-                answered.insert(j.manifest_url.as_str());
-            }
-            SlotState::Pending => {
-                out.insert(j.manifest_url.as_str());
-            }
-            SlotState::Failed => {}
-        }
-    }
-    let mut seen_failed = HashSet::new();
-    let mut seen_waiting = HashSet::new();
-    let mut failed = Vec::new();
-    let mut waiting = Vec::new();
+    const ANSWERED: u8 = 1 << 0;
+    const PENDING: u8 = 1 << 1;
+    const FAILED: u8 = 1 << 2;
+    const STACK_CAP: usize = 16;
+
+    let mut stack: [(&str, &str, u8); STACK_CAP] = [("", "", 0); STACK_CAP];
+    let mut stack_len = 0usize;
+    let mut overflow: Vec<(&str, &str, u8)> = Vec::new();
+
     for (j, &st) in jobs.iter().zip(statuses) {
         let url = j.manifest_url.as_str();
-        if st == SlotState::Failed && !answered.contains(url) && !out.contains(url) && seen_failed.insert(url) {
-            failed.push(j.addon_name.clone());
+        let bit = match st {
+            SlotState::Answered => ANSWERED,
+            SlotState::Pending => PENDING,
+            SlotState::Failed => FAILED,
+        };
+        if let Some(entry) = stack[..stack_len].iter_mut().find(|(u, _, _)| *u == url) {
+            entry.2 |= bit;
+        } else if let Some(entry) = overflow.iter_mut().find(|(u, _, _)| *u == url) {
+            entry.2 |= bit;
+        } else if stack_len < STACK_CAP {
+            stack[stack_len] = (url, j.addon_name.as_str(), bit);
+            stack_len += 1;
+        } else {
+            overflow.push((url, j.addon_name.as_str(), bit));
         }
-        if st == SlotState::Pending && !answered.contains(url) && seen_waiting.insert(url) {
-            waiting.push(j.addon_name.clone());
+    }
+
+    let mut failed = Vec::new();
+    let mut waiting = Vec::new();
+    for &(_, name, bits) in stack[..stack_len].iter().chain(overflow.iter()) {
+        if (bits & ANSWERED) != 0 {
+            continue;
+        }
+        if (bits & PENDING) != 0 {
+            waiting.push(name.to_owned());
+        } else if (bits & FAILED) != 0 {
+            failed.push(name.to_owned());
         }
     }
     (failed, waiting)
@@ -599,22 +1080,22 @@ pub async fn resolve_stream(stream: Stream) -> Result<Playable> {
 }
 
 pub fn resolve(stream: Stream) -> Playable {
-    if let Some(url) = stream.url {
+    if let Some(url) = stream.url.filter(|u| !u.trim().is_empty()) {
         if crate::downloads::is_local(&url) && !std::path::Path::new(&url).exists() {
             return Playable::Unsupported { reason: "This download is no longer on this device.".into() };
         }
         return Playable::Url { url };
     }
-    if stream.info_hash.is_some() {
+    if stream.info_hash.as_deref().is_some_and(|h| !h.trim().is_empty()) {
         return Playable::Torrent {};
     }
-    if let Some(yt) = stream.yt_id {
+    if let Some(yt) = stream.yt_id.filter(|y| !y.trim().is_empty()) {
         if !is_youtube_id(&yt) {
             return Playable::Unsupported { reason: "This stream's YouTube id isn't valid.".into() };
         }
         return Playable::External { url: format!("https://www.youtube.com/watch?v={yt}") };
     }
-    if let Some(url) = stream.external_url {
+    if let Some(url) = stream.external_url.filter(|u| !u.trim().is_empty()) {
         return Playable::External { url };
     }
     Playable::Unsupported { reason: "This stream has no playable source.".into() }
@@ -647,10 +1128,8 @@ pub async fn addon_preview(state: State<'_, AppState>, url: String) -> Result<Ma
 
 #[tauri::command]
 pub async fn addon_install(state: State<'_, AppState>, url: String) -> Result<InstalledAddon> {
-    let url = url.trim().replace("stremio://", "https://");
-    let manifest_url =
-        if url.ends_with("/manifest.json") { url } else { format!("{}/manifest.json", url.trim_end_matches('/')) };
-    let mut manifest = state.addons.manifest(&manifest_url).await?;
+    let manifest_url = polar_addon::normalize_manifest_url(&url);
+    let mut manifest = state.addons.manifest_fresh(&manifest_url).await?;
     manifest.behavior_hints.get_or_insert_with(Default::default);
     let mut addon = InstalledAddon { manifest_url, manifest, disabled: false };
     state.persist_now(|d| match d.addons.iter_mut().find(|a| a.manifest.id == addon.manifest.id) {
@@ -660,12 +1139,13 @@ pub async fn addon_install(state: State<'_, AppState>, url: String) -> Result<In
         }
         None => d.addons.push(addon.clone()),
     })?;
+    state.addons.clear_cache();
     Ok(addon)
 }
 
 #[tauri::command(async)]
 pub fn addon_set_enabled(state: State<'_, AppState>, id: String, enabled: bool) -> Result<()> {
-    state.persist_now_if(|d| {
+    let changed = state.persist_now_if(|d| {
         if let Some(a) = d.addons.iter_mut().find(|a| a.manifest.id == id) {
             let next = !enabled;
             if a.disabled != next {
@@ -675,6 +1155,9 @@ pub fn addon_set_enabled(state: State<'_, AppState>, id: String, enabled: bool) 
         }
         false
     })?;
+    if changed {
+        state.addons.clear_cache();
+    }
     Ok(())
 }
 
@@ -682,16 +1165,21 @@ pub fn addon_set_enabled(state: State<'_, AppState>, id: String, enabled: bool) 
 pub fn addon_reorder(state: State<'_, AppState>, ids: Vec<String>) -> Result<()> {
     state.persist_now(|d| {
         d.addons.sort_by_key(|a| ids.iter().position(|id| *id == a.manifest.id).unwrap_or(usize::MAX));
-    })
+    })?;
+    state.addons.clear_cache();
+    Ok(())
 }
 
 #[tauri::command(async)]
 pub fn addon_remove(state: State<'_, AppState>, id: String) -> Result<()> {
-    state.persist_now_if(|d| {
+    let removed = state.persist_now_if(|d| {
         let before = d.addons.len();
         d.addons.retain(|a| a.manifest.id != id);
         d.addons.len() != before
     })?;
+    if removed {
+        state.addons.clear_cache();
+    }
     Ok(())
 }
 
@@ -736,9 +1224,19 @@ pub fn library_import(
     state: State<'_, AppState>,
     library: Vec<LibraryItem>,
     progress: Vec<Progress>,
+    space: Option<String>,
 ) -> Result<Imported> {
     let mut added = (0, 0);
-    state.persist_now(|d| added = d.space_mut().import_exported(library, progress, now()))?;
+    state.persist_now_if(|d| {
+        let target = match space.as_deref() {
+            Some(crate::store::LOCAL_SPACE) => Some(d.spaces.entry(crate::store::LOCAL_SPACE.into()).or_default()),
+            Some(id) => d.spaces.get_mut(id),
+            None => Some(d.space_mut()),
+        };
+        let Some(s) = target else { return false };
+        added = s.import_exported(library, progress, now());
+        true
+    })?;
     Ok(Imported { library: added.0, progress: added.1 })
 }
 
@@ -815,10 +1313,23 @@ pub fn settings_get(state: State<'_, AppState>) -> SettingsView {
     SettingsView { settings: state.core().settings(), metadata_source: state.indexer().source() }
 }
 
+fn stream_filter_settings_changed(prev: &Settings, next: &Settings) -> bool {
+    prev.max_resolution != next.max_resolution
+        || prev.max_movie_size_gb.to_bits() != next.max_movie_size_gb.to_bits()
+        || prev.max_episode_size_gb.to_bits() != next.max_episode_size_gb.to_bits()
+        || prev.hide_cam != next.hide_cam
+        || prev.exclude_keywords != next.exclude_keywords
+}
+
 #[tauri::command(async)]
 pub fn settings_set(state: State<'_, AppState>, mut settings: Settings) -> Result<SettingsView> {
     settings.bound_custom_themes();
+    let prev = state.core().settings();
+    let clear_streams = stream_filter_settings_changed(&prev, &settings);
     state.core().update_settings(settings.clone())?;
+    if clear_streams {
+        state.addons.clear_cache();
+    }
     Ok(SettingsView { settings, metadata_source: state.indexer().source() })
 }
 
@@ -998,6 +1509,54 @@ pub async fn anime_ids(
     };
     let Some(key) = key else { return Ok(None) };
     Ok(state.anime_lists.find(&key).await)
+}
+
+/// Instant local-only check whether an IMDb, TMDB, Kitsu, AniList, or MAL id (optionally
+/// episode-suffixed) corresponds to an anime in the local index. Never blocks on network I/O.
+#[tauri::command]
+pub async fn is_anime(state: State<'_, AppState>, id: String) -> Result<bool> {
+    Ok(check_is_anime_local(&state.anime_lists, &id).await)
+}
+
+async fn check_is_anime_local(lists: &polar_anime::AnimeLists, id: &str) -> bool {
+    let raw = id.trim();
+    if raw.is_empty() {
+        return false;
+    }
+    if let Some((prefix, rest)) = raw.split_once(':') {
+        let first_seg = rest.split(':').next().unwrap_or("");
+        if matches!(prefix, "kitsu" | "anilist" | "mal") && first_seg.parse::<u32>().is_ok() {
+            return true;
+        }
+    }
+    if raw.starts_with("tt") {
+        let base = raw.split(':').next().unwrap_or(raw);
+        if base.len() <= 2 || !base[2..].bytes().all(|b| b.is_ascii_digit()) {
+            return false;
+        }
+        return lists.with_local_lookup(|idx| idx.is_some_and(|i| i.is_anime_imdb(base))).await;
+    }
+    if let Some(rest) = raw.strip_prefix("tmdb:") {
+        let (ty_hint, num_str) = if let Some(r) = rest.strip_prefix("movie:") {
+            (Some("movie"), r.split(':').next().unwrap_or(""))
+        } else if let Some(r) = rest.strip_prefix("series:").or_else(|| rest.strip_prefix("tv:")) {
+            (Some("series"), r.split(':').next().unwrap_or(""))
+        } else {
+            (None, rest.split(':').next().unwrap_or(""))
+        };
+        let Ok(tmdb_id) = num_str.parse::<u32>() else {
+            return false;
+        };
+        return lists
+            .with_local_lookup(|idx| {
+                idx.is_some_and(|i| match ty_hint {
+                    Some(ty) => i.is_anime_tmdb(ty, tmdb_id),
+                    None => i.is_anime_tmdb("series", tmdb_id) || i.is_anime_tmdb("movie", tmdb_id),
+                })
+            })
+            .await;
+    }
+    false
 }
 
 #[derive(Serialize)]
@@ -1235,5 +1794,553 @@ mod tests {
         let so_far = summary(&jobs, &[Some(None), None]);
         assert!(so_far.failed.is_empty());
         assert_eq!(so_far.waiting, vec!["both".to_string()]);
+    }
+
+    fn no_cache(_: &StreamJob) -> Option<Arc<[Stream]>> {
+        None
+    }
+
+    fn no_open_circuit(_: &StreamJob) -> bool {
+        false
+    }
+
+    fn equal_priority(_: &StreamJob) -> (bool, f64) {
+        (true, 100.0)
+    }
+
+    #[tokio::test]
+    async fn streams_tail_cap_cuts_off_hanging_addon_after_first_streams() {
+        let jobs = vec![
+            StreamJob {
+                manifest_url: "https://fast.example.invalid/manifest.json".into(),
+                addon_name: "FastAddon".into(),
+                req_id: "tt0000001:1:1".into(),
+            },
+            StreamJob {
+                manifest_url: "https://hanging.example.invalid/manifest.json".into(),
+                addon_name: "HangingAddon".into(),
+                req_id: "tt0000001:1:1".into(),
+            },
+        ];
+        let started = tokio::time::Instant::now();
+        let mut partials = Vec::new();
+        let res = run_streams_fanout(
+            &jobs,
+            vec!["tt0000001:1:1".into()],
+            Settings::default().stream_filter("series"),
+            None,
+            FanoutOptions {
+                max_concurrency: 4,
+                tail_cap: Duration::from_millis(120),
+                tail_floor: Duration::from_millis(120),
+                partial_debounce: Duration::from_millis(40),
+                bypass_cache: false,
+            },
+            no_cache,
+            no_open_circuit,
+            equal_priority,
+            |job| {
+                let name = job.addon_name.clone();
+                async move {
+                    if name == "FastAddon" {
+                        tokio::time::sleep(Duration::from_millis(10)).await;
+                        Some(Arc::from([source("Silver Harbor S01E01 1080p")]))
+                    } else {
+                        tokio::time::sleep(Duration::from_secs(10)).await;
+                        Some(Arc::from([source("Never Reached 1080p")]))
+                    }
+                }
+            },
+            |snap| partials.push(snap),
+        )
+        .await;
+
+        assert!(started.elapsed() < Duration::from_secs(1), "tail cap did not cut off hanging addon");
+        assert_eq!(partials.len(), 1, "first playable arrival should emit immediately");
+        assert_eq!(partials[0].waiting, vec!["HangingAddon".to_string()]);
+        assert_eq!(res.streams.len(), 1);
+        assert!(res.waiting.is_empty());
+        assert_eq!(res.failed, vec!["HangingAddon".to_string()]);
+    }
+
+    #[tokio::test]
+    async fn streams_partial_emits_coalesce_bursts_and_bound_concurrency() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        let jobs: Vec<StreamJob> = (0..10)
+            .map(|i| StreamJob {
+                manifest_url: format!("https://addon-{i}.example.invalid/manifest.json"),
+                addon_name: format!("Addon{i}"),
+                req_id: "tt0000002".into(),
+            })
+            .collect();
+        let in_flight = Arc::new(AtomicUsize::new(0));
+        let max_seen = Arc::new(AtomicUsize::new(0));
+        let mut partials = 0usize;
+
+        let res = run_streams_fanout(
+            &jobs,
+            vec!["tt0000002".into()],
+            Settings::default().stream_filter("movie"),
+            None,
+            FanoutOptions {
+                max_concurrency: 3,
+                tail_cap: Duration::from_secs(2),
+                tail_floor: Duration::from_secs(2),
+                partial_debounce: Duration::from_millis(80),
+                bypass_cache: false,
+            },
+            no_cache,
+            no_open_circuit,
+            equal_priority,
+            |job| {
+                let title = format!("Titan Vanguard {} 1080p", job.addon_name);
+                let in_flight = Arc::clone(&in_flight);
+                let max_seen = Arc::clone(&max_seen);
+                async move {
+                    let cur = in_flight.fetch_add(1, Ordering::SeqCst) + 1;
+                    max_seen.fetch_max(cur, Ordering::SeqCst);
+                    tokio::time::sleep(Duration::from_millis(8)).await;
+                    in_flight.fetch_sub(1, Ordering::SeqCst);
+                    Some(Arc::from([source(&title)]))
+                }
+            },
+            |_| partials += 1,
+        )
+        .await;
+
+        assert!(max_seen.load(Ordering::SeqCst) <= 3, "concurrency exceeded cap: {}", max_seen.load(Ordering::SeqCst));
+        assert_eq!(res.streams.len(), 10);
+        assert!(res.waiting.is_empty());
+        assert!((1..=3).contains(&partials), "expected coalesced partial emits, got {partials}");
+    }
+
+    #[tokio::test]
+    async fn cache_hit_fast_lane_emits_instant_partial_without_starving_slow_addons() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        let jobs = vec![
+            StreamJob {
+                manifest_url: "https://cached.example.invalid/manifest.json".into(),
+                addon_name: "CachedAddon".into(),
+                req_id: "tt0000003".into(),
+            },
+            StreamJob {
+                manifest_url: "https://slow.example.invalid/manifest.json".into(),
+                addon_name: "SlowAddon".into(),
+                req_id: "tt0000003".into(),
+            },
+        ];
+        let network_calls = Arc::new(AtomicUsize::new(0));
+        let started = tokio::time::Instant::now();
+        let mut partial_times = Vec::new();
+        let mut partials = Vec::new();
+
+        let res = run_streams_fanout(
+            &jobs,
+            vec!["tt0000003".into()],
+            Settings::default().stream_filter("movie"),
+            None,
+            FanoutOptions {
+                max_concurrency: 4,
+                tail_cap: Duration::from_millis(60),
+                tail_floor: Duration::from_millis(350),
+                partial_debounce: Duration::from_millis(40),
+                bypass_cache: false,
+            },
+            |job| (job.addon_name == "CachedAddon").then(|| Arc::from([source("Northwind Chronicle Cached 1080p")])),
+            no_open_circuit,
+            equal_priority,
+            |job| {
+                let name = job.addon_name.clone();
+                let calls = Arc::clone(&network_calls);
+                async move {
+                    calls.fetch_add(1, Ordering::SeqCst);
+                    assert_eq!(name, "SlowAddon", "cached addon must never hit network fetch");
+                    // Longer than `tail_cap` (60ms) but inside `tail_floor` (350ms): must NOT be starved!
+                    tokio::time::sleep(Duration::from_millis(120)).await;
+                    Some(Arc::from([source("Northwind Chronicle Fresh 2160p")]))
+                }
+            },
+            |snap| {
+                partial_times.push(started.elapsed());
+                partials.push(snap);
+            },
+        )
+        .await;
+
+        assert_eq!(network_calls.load(Ordering::SeqCst), 1);
+        assert_eq!(partials.len(), 1, "cache fast lane should emit one combined instant partial");
+        assert!(partial_times[0] < Duration::from_millis(60), "instant partial took {:?}", partial_times[0]);
+        assert_eq!(partials[0].streams.len(), 1);
+        assert_eq!(partials[0].waiting, vec!["SlowAddon".to_string()]);
+        assert_eq!(res.streams.len(), 2, "tail_floor must let slow uncached addon finish");
+        assert!(res.waiting.is_empty());
+        assert!(res.failed.is_empty());
+    }
+
+    #[tokio::test]
+    async fn soft_tail_cap_ignores_filtered_and_other_episode_and_detaches_slow_addon() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+
+        let jobs = vec![
+            StreamJob {
+                manifest_url: "https://cam.example.invalid/manifest.json".into(),
+                addon_name: "CamAddon".into(),
+                req_id: "tt0000010:1:5".into(),
+            },
+            StreamJob {
+                manifest_url: "https://wrong-ep.example.invalid/manifest.json".into(),
+                addon_name: "WrongEpAddon".into(),
+                req_id: "tt0000010:1:5".into(),
+            },
+            StreamJob {
+                manifest_url: "https://real.example.invalid/manifest.json".into(),
+                addon_name: "RealAddon".into(),
+                req_id: "tt0000010:1:5".into(),
+            },
+            StreamJob {
+                manifest_url: "https://slow-tail.example.invalid/manifest.json".into(),
+                addon_name: "SlowTailAddon".into(),
+                req_id: "tt0000010:1:5".into(),
+            },
+        ];
+
+        let settings = Settings { hide_cam: true, ..Default::default() };
+        let filter = settings.stream_filter("series");
+        let wanted = WantedEpisode::from_ids(["tt0000010:1:5"], &[]);
+        let slow_completed = Arc::new(AtomicBool::new(false));
+        let slow_completed_ref = Arc::clone(&slow_completed);
+
+        let started = tokio::time::Instant::now();
+        let res = run_streams_fanout(
+            &jobs,
+            vec!["tt0000010:1:5".into()],
+            filter,
+            wanted,
+            FanoutOptions {
+                max_concurrency: 4,
+                tail_cap: Duration::from_millis(70),
+                tail_floor: Duration::from_millis(70),
+                partial_debounce: Duration::from_millis(200),
+                bypass_cache: false,
+            },
+            no_cache,
+            no_open_circuit,
+            equal_priority,
+            |job| {
+                let name = job.addon_name.clone();
+                let slow_completed = Arc::clone(&slow_completed_ref);
+                async move {
+                    match name.as_str() {
+                        "CamAddon" => {
+                            tokio::time::sleep(Duration::from_millis(10)).await;
+                            Some(Arc::from([source("Starlight Drift S01E05 CAM")]))
+                        }
+                        "WrongEpAddon" => {
+                            tokio::time::sleep(Duration::from_millis(15)).await;
+                            Some(Arc::from([source("Starlight Drift S01E02 1080p")]))
+                        }
+                        "RealAddon" => {
+                            // Arrives well after `tail_cap` (70ms) from CamAddon/WrongEpAddon:
+                            // must NOT be cut off because neither armed `has_playable_match()`.
+                            tokio::time::sleep(Duration::from_millis(150)).await;
+                            Some(Arc::from([source("Starlight Drift S01E05 1080p")]))
+                        }
+                        _ => {
+                            // Past `RealAddon` (150ms) + `tail_cap` (70ms) = 220ms, so cut off by soft tail cap,
+                            // yet detached so it MUST still finish in background.
+                            tokio::time::sleep(Duration::from_millis(320)).await;
+                            slow_completed.store(true, Ordering::SeqCst);
+                            Some(Arc::from([source("Starlight Drift S01E05 2160p")]))
+                        }
+                    }
+                }
+            },
+            |_| {},
+        )
+        .await;
+
+        let elapsed = started.elapsed();
+        assert!(elapsed >= Duration::from_millis(200), "real addon + tail cap returned too early: {elapsed:?}");
+        assert!(elapsed < Duration::from_millis(300), "soft tail cap did not cut off SlowTailAddon: {elapsed:?}");
+        assert!(
+            res.streams.iter().any(|s| s.addon == "RealAddon" && !s.other_episode),
+            "expected playable match from RealAddon"
+        );
+        assert_eq!(res.failed, vec!["SlowTailAddon".to_string()]);
+        assert!(res.waiting.is_empty());
+        assert!(!slow_completed.load(Ordering::SeqCst), "SlowTailAddon should still be running in background");
+
+        // Wait for the detached SlowTailAddon task to finish warming cache/health in background.
+        tokio::time::sleep(Duration::from_millis(160)).await;
+        assert!(slow_completed.load(Ordering::SeqCst), "detached SlowTailAddon task was aborted instead of completing");
+    }
+
+    #[tokio::test]
+    async fn soft_tail_cap_enforces_floor_from_request_start() {
+        let jobs = vec![
+            StreamJob {
+                manifest_url: "https://cached.example.invalid/manifest.json".into(),
+                addon_name: "CachedFast".into(),
+                req_id: "tt0000011".into(),
+            },
+            StreamJob {
+                manifest_url: "https://hanging.example.invalid/manifest.json".into(),
+                addon_name: "Hanging".into(),
+                req_id: "tt0000011".into(),
+            },
+        ];
+        let started = tokio::time::Instant::now();
+        let res = run_streams_fanout(
+            &jobs,
+            vec!["tt0000011".into()],
+            Settings::default().stream_filter("movie"),
+            None,
+            FanoutOptions {
+                max_concurrency: 2,
+                tail_cap: Duration::from_millis(40),
+                tail_floor: Duration::from_millis(200),
+                partial_debounce: Duration::from_millis(40),
+                bypass_cache: false,
+            },
+            |job| (job.addon_name == "CachedFast").then(|| Arc::from([source("Solaris Drift 1080p")])),
+            no_open_circuit,
+            equal_priority,
+            |_| async move {
+                tokio::time::sleep(Duration::from_secs(5)).await;
+                Some(Arc::from([source("Never 1080p")]))
+            },
+            |_| {},
+        )
+        .await;
+
+        let elapsed = started.elapsed();
+        assert!(elapsed >= Duration::from_millis(180), "tail_floor was not respected: {elapsed:?}");
+        assert!(elapsed < Duration::from_secs(1), "tail cap failed to expire: {elapsed:?}");
+        assert_eq!(res.streams.len(), 1);
+        assert_eq!(res.failed, vec!["Hanging".to_string()]);
+    }
+
+    #[tokio::test]
+    async fn health_prioritized_scheduling_and_open_circuit_skip() {
+        let jobs = vec![
+            StreamJob {
+                manifest_url: "https://open.example.invalid/manifest.json".into(),
+                addon_name: "OpenCircuit".into(),
+                req_id: "tt0000020:1:1".into(),
+            },
+            StreamJob {
+                manifest_url: "https://slow-primary.example.invalid/manifest.json".into(),
+                addon_name: "SlowPrimary".into(),
+                req_id: "tt0000020:1:1".into(),
+            },
+            StreamJob {
+                manifest_url: "https://fast-alt.example.invalid/manifest.json".into(),
+                addon_name: "FastAlt".into(),
+                req_id: "kitsu:99:1".into(),
+            },
+            StreamJob {
+                manifest_url: "https://fast-primary.example.invalid/manifest.json".into(),
+                addon_name: "FastPrimary".into(),
+                req_id: "tt0000020:1:1".into(),
+            },
+        ];
+
+        let launch_order: Arc<StdMutex<Vec<String>>> = Arc::new(StdMutex::new(Vec::new()));
+        let launch_order_ref = Arc::clone(&launch_order);
+
+        let res = run_streams_fanout(
+            &jobs,
+            vec!["tt0000020:1:1".into(), "kitsu:99:1".into()],
+            Settings::default().stream_filter("series"),
+            None,
+            FanoutOptions {
+                max_concurrency: 1,
+                tail_cap: Duration::from_secs(2),
+                tail_floor: Duration::from_secs(2),
+                partial_debounce: Duration::from_millis(40),
+                bypass_cache: false,
+            },
+            no_cache,
+            |job| job.addon_name == "OpenCircuit",
+            |job| match job.addon_name.as_str() {
+                "SlowPrimary" => (true, 1200.0),
+                "FastAlt" => (true, 40.0),
+                "FastPrimary" => (true, 80.0),
+                _ => (false, 5000.0),
+            },
+            |job| {
+                let name = job.addon_name.clone();
+                let order = Arc::clone(&launch_order_ref);
+                async move {
+                    order.locked().push(name.clone());
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                    Some(Arc::from([source(&format!("Horizon {name} 1080p"))]))
+                }
+            },
+            |_| {},
+        )
+        .await;
+
+        assert_eq!(
+            *launch_order.locked(),
+            vec!["FastPrimary".to_string(), "SlowPrimary".to_string(), "FastAlt".to_string()],
+            "primary healthy lowest-EWMA addon must launch first and open-circuit addon must be skipped"
+        );
+        assert_eq!(res.failed, vec!["OpenCircuit".to_string()]);
+        assert!(res.waiting.is_empty());
+        // Original user addon slot order must still govern ranking tie-breaks!
+        let ranked_addons: Vec<&str> = res.streams.iter().map(|s| s.addon.as_str()).collect();
+        assert_eq!(ranked_addons, vec!["SlowPrimary", "FastAlt", "FastPrimary"]);
+    }
+
+    #[tokio::test]
+    async fn bypass_cache_skips_fast_lane_cache_and_open_circuit_skip() {
+        let jobs = vec![StreamJob {
+            manifest_url: "https://addon.example.invalid/manifest.json".into(),
+            addon_name: "RefreshAddon".into(),
+            req_id: "tt0000030".into(),
+        }];
+
+        let res = run_streams_fanout(
+            &jobs,
+            vec!["tt0000030".into()],
+            Settings::default().stream_filter("movie"),
+            None,
+            FanoutOptions {
+                max_concurrency: 2,
+                tail_cap: Duration::from_secs(2),
+                tail_floor: Duration::from_secs(2),
+                partial_debounce: Duration::from_millis(40),
+                bypass_cache: true,
+            },
+            |_| Some(Arc::from([source("Stale Cached 720p")])),
+            |_| true,
+            equal_priority,
+            |_| async move { Some(Arc::from([source("Fresh Network 1080p")])) },
+            |_| {},
+        )
+        .await;
+
+        assert_eq!(res.streams.len(), 1);
+        assert_eq!(res.streams[0].stream.title.as_deref(), Some("Fresh Network 1080p"));
+        assert!(res.failed.is_empty());
+    }
+
+    #[tokio::test]
+    async fn is_anime_local_resolution_never_blocks_on_network() {
+        let dir = std::env::temp_dir().join(format!("polar-cmd-is-anime-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let fixture = r#"[
+            {"type":"TV","anilist_id":21,"mal_id":21,"kitsu_id":12,"imdb_id":"tt0388629","themoviedb_id":{"tv":37854}},
+            {"type":"MOVIE","anilist_id":199,"mal_id":199,"kitsu_id":176,"imdb_id":"tt0245429","themoviedb_id":{"movie":129}}
+        ]"#;
+        std::fs::write(dir.join("anime-list-mini.json"), fixture).unwrap();
+
+        let lists = polar_anime::AnimeLists::new(dir.clone());
+        assert!(check_is_anime_local(&lists, "tt0388629").await);
+        assert!(check_is_anime_local(&lists, "tt0388629:1:5").await);
+        assert!(check_is_anime_local(&lists, "tt0245429").await);
+        assert!(!check_is_anime_local(&lists, "tt0111161").await);
+        assert!(!check_is_anime_local(&lists, "tt0111161:1:1").await);
+
+        assert!(check_is_anime_local(&lists, "tmdb:37854").await);
+        assert!(check_is_anime_local(&lists, "tmdb:series:37854").await);
+        assert!(check_is_anime_local(&lists, "tmdb:tv:37854").await);
+        assert!(!check_is_anime_local(&lists, "tmdb:movie:37854").await);
+        assert!(check_is_anime_local(&lists, "tmdb:movie:129").await);
+        assert!(check_is_anime_local(&lists, "tmdb:129").await);
+        assert!(!check_is_anime_local(&lists, "tmdb:999999").await);
+
+        assert!(check_is_anime_local(&lists, "kitsu:12").await);
+        assert!(check_is_anime_local(&lists, "kitsu:12:5").await);
+        assert!(check_is_anime_local(&lists, "anilist:21").await);
+        assert!(check_is_anime_local(&lists, "mal:21").await);
+        assert!(!check_is_anime_local(&lists, "kitsu:abc").await);
+        assert!(!check_is_anime_local(&lists, "").await);
+        assert!(!check_is_anime_local(&lists, "tt").await);
+
+        // Local RAM enrichment of Kitsu alt_ids from the already-loaded index.
+        assert_eq!(local_anime_alt_ids(&lists, "series", "tt0388629:1:5"), vec!["kitsu:12:5".to_string()]);
+        assert_eq!(local_anime_alt_ids(&lists, "movie", "tt0245429"), vec!["kitsu:176".to_string()]);
+        assert!(local_anime_alt_ids(&lists, "series", "tt0111161:1:1").is_empty());
+
+        // Cold empty directory (no disk cache): must return false immediately without blocking on network.
+        let cold_dir = std::env::temp_dir().join(format!("polar-cmd-is-anime-cold-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&cold_dir);
+        let cold_lists = polar_anime::AnimeLists::new(cold_dir);
+        let t0 = tokio::time::Instant::now();
+        assert!(!check_is_anime_local(&cold_lists, "tt0388629").await);
+        assert!(t0.elapsed() < Duration::from_millis(100), "cold is_anime blocked on network: {:?}", t0.elapsed());
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn resolve_skips_empty_url_and_falls_back_to_torrent() {
+        let s = Stream {
+            url: Some("   ".into()),
+            info_hash: Some("0123456789abcdef0123456789abcdef01234567".into()),
+            ..Default::default()
+        };
+        assert!(matches!(resolve(s), Playable::Torrent {}));
+    }
+
+    #[test]
+    fn status_lists_handles_overflow_above_stack_cap() {
+        let jobs: Vec<StreamJob> = (0..20)
+            .map(|i| StreamJob {
+                manifest_url: format!("https://a{i}.example.invalid/manifest.json"),
+                addon_name: format!("A{i}"),
+                req_id: "tt0000040".into(),
+            })
+            .collect();
+        let statuses: Vec<SlotState> = (0..20)
+            .map(|i| match i % 3 {
+                0 => SlotState::Answered,
+                1 => SlotState::Pending,
+                _ => SlotState::Failed,
+            })
+            .collect();
+        let (failed, waiting) = status_lists(&jobs, &statuses);
+        let expected_failed: Vec<String> = (0..20).filter(|i| i % 3 == 2).map(|i| format!("A{i}")).collect();
+        let expected_waiting: Vec<String> = (0..20).filter(|i| i % 3 == 1).map(|i| format!("A{i}")).collect();
+        assert_eq!(failed, expected_failed);
+        assert_eq!(waiting, expected_waiting);
+    }
+
+    #[test]
+    fn fallback_absolute_skips_specials_and_computes_cumulative_index() {
+        let mk = |id: &str, season: u32, episode: u32| polar_addon::Video {
+            id: id.into(),
+            season,
+            episode,
+            title: String::new(),
+            released: None,
+            thumbnail: None,
+            overview: None,
+            rating: None,
+        };
+        let mut videos = vec![mk("tt9000001:0:1", 0, 1), mk("tt9000001:0:2", 0, 2)];
+        // Season 1: 25 eps, Season 2: 12 eps, Season 3: 22 eps -> S3E17 = 25 + 12 + 17 = 54
+        for ep in (1..=25).rev() {
+            videos.push(mk(&format!("tt9000001:1:{ep}"), 1, ep));
+        }
+        for ep in 1..=12 {
+            videos.push(mk(&format!("tt9000001:2:{ep}"), 2, ep));
+        }
+        for ep in 1..=22 {
+            videos.push(mk(&format!("tt9000001:3:{ep}"), 3, ep));
+        }
+        assert_eq!(fallback_absolute_from_videos(&videos, "tt9000001:1:1"), Some(1));
+        assert_eq!(fallback_absolute_from_videos(&videos, "tt9000001:2:1"), Some(26));
+        assert_eq!(fallback_absolute_from_videos(&videos, "tt9000001:3:17"), Some(54));
+        assert_eq!(fallback_absolute_from_videos(&videos, "tt9000001:0:1"), None);
+
+        assert_eq!(series_base_id("tt9000001:3:17"), Some("tt9000001"));
+        assert_eq!(series_base_id("kitsu:12345:6"), Some("kitsu:12345"));
+        assert_eq!(series_base_id("tt9000001"), None);
     }
 }

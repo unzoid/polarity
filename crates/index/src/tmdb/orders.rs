@@ -49,6 +49,7 @@ struct Entry {
     season_number: Option<u32>,
     episode_number: Option<u32>,
     air_date: Option<String>,
+    name: Option<String>,
     order: u32,
 }
 
@@ -112,6 +113,7 @@ impl Tmdb {
                             season: e.season_number?,
                             episode: e.episode_number?,
                             released: e.air_date.filter(|d| !d.is_empty()),
+                            title: e.name.filter(|n| !n.is_empty()),
                         })
                     })
                     .collect();

@@ -24,7 +24,7 @@ pub mod rank;
 pub mod subs;
 pub mod types;
 
-pub use client::{shared_http_client, AddonClient, AddonError};
+pub use client::{normalize_manifest_url, shared_http_client, AddonClient, AddonError};
 pub use episode::WantedEpisode;
 pub use fanout::{
     fan_out_streams, fan_out_subtitles, AddonHealth, CircuitStateKind, FanOutConfig, HealthConfig, StreamFanOutResult,

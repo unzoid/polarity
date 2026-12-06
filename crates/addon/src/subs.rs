@@ -6,7 +6,9 @@ use std::borrow::Cow;
 pub fn to_vtt(bytes: &[u8]) -> String {
     let decoded = decode(bytes);
     let stripped = decoded.trim_start_matches('\u{feff}');
-    let is_vtt = stripped.trim_start().starts_with("WEBVTT");
+    let trimmed = stripped.trim_start();
+    let is_vtt = trimmed.starts_with("WEBVTT");
+    let stripped = if is_vtt { trimmed } else { stripped };
     let bytes_s = stripped.as_bytes();
     let has_cr = bytes_s.contains(&b'\r');
     if is_vtt && !has_cr {
@@ -136,6 +138,9 @@ mod tests {
     #[test]
     fn keeps_vtt_and_decodes_latin1() {
         assert_eq!(to_vtt(b"WEBVTT\n\nx"), "WEBVTT\n\nx");
+        assert_eq!(to_vtt(b"\n  WEBVTT\n\nx"), "WEBVTT\n\nx");
+        assert_eq!(to_vtt(b"\r\n\tWEBVTT\r\n\r\nx"), "WEBVTT\n\nx");
+        assert_eq!(to_vtt("\u{feff}\n  WEBVTT\n\nx".as_bytes()), "WEBVTT\n\nx");
         assert!(to_vtt(&[b'c', b'a', b'f', 0xE9]).ends_with("caf\u{e9}\n"));
     }
 

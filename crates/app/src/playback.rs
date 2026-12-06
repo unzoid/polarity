@@ -2,65 +2,82 @@
 //! and `src/lib/library/episodes.ts` so iOS, Desktop, Android, and Apple TV score sources and pick
 //! next episodes identically.
 
+use std::borrow::Cow;
 use std::collections::HashMap;
 
-use polar_addon::{Meta, RankedStream, Video};
+use polar_addon::{Meta, RankedStream, StreamQuality, Video};
 use polar_library::Progress;
+
+fn map_iso3_ci(trimmed: &str) -> Option<&'static str> {
+    let b = trimmed.as_bytes();
+    if b.len() != 3 || !b.is_ascii() {
+        return None;
+    }
+    let low = [b[0].to_ascii_lowercase(), b[1].to_ascii_lowercase(), b[2].to_ascii_lowercase()];
+    Some(match &low {
+        b"eng" => "en",
+        b"spa" | b"spn" => "es",
+        b"fre" | b"fra" => "fr",
+        b"ger" | b"deu" => "de",
+        b"ita" => "it",
+        b"por" => "pt",
+        b"pob" => "pt-br",
+        b"dut" | b"nld" => "nl",
+        b"pol" => "pl",
+        b"rus" => "ru",
+        b"tur" => "tr",
+        b"ara" => "ar",
+        b"heb" => "he",
+        b"jpn" => "ja",
+        b"kor" => "ko",
+        b"chi" | b"zho" => "zh",
+        b"swe" => "sv",
+        b"dan" => "da",
+        b"nor" => "no",
+        b"fin" => "fi",
+        b"gre" | b"ell" => "el",
+        b"hun" => "hu",
+        b"cze" | b"ces" => "cs",
+        b"rum" | b"ron" => "ro",
+        b"ukr" => "uk",
+        b"vie" => "vi",
+        b"tha" => "th",
+        b"ind" => "id",
+        b"hin" => "hi",
+        b"per" | b"fas" => "fa",
+        b"bul" => "bg",
+        b"hrv" => "hr",
+        b"srp" => "sr",
+        b"slv" => "sl",
+        b"slo" | b"slk" => "sk",
+        b"may" | b"msa" => "ms",
+        _ => return None,
+    })
+}
+
+fn normalize_language_cow(code: &str) -> Cow<'_, str> {
+    let trimmed = code.trim();
+    if let Some(mapped) = map_iso3_ci(trimmed) {
+        return Cow::Borrowed(mapped);
+    }
+    if trimmed.bytes().all(|b| !b.is_ascii_uppercase()) {
+        Cow::Borrowed(trimmed)
+    } else {
+        Cow::Owned(trimmed.to_ascii_lowercase())
+    }
+}
 
 /// ISO 639-2 codes add-ons/mpv use (`eng`, `pob`) → ISO 639-1.
 pub fn normalize_language(code: &str) -> String {
-    const MAP: &[(&str, &str)] = &[
-        ("eng", "en"),
-        ("spa", "es"),
-        ("spn", "es"),
-        ("fre", "fr"),
-        ("fra", "fr"),
-        ("ger", "de"),
-        ("deu", "de"),
-        ("ita", "it"),
-        ("por", "pt"),
-        ("pob", "pt-br"),
-        ("dut", "nl"),
-        ("nld", "nl"),
-        ("pol", "pl"),
-        ("rus", "ru"),
-        ("tur", "tr"),
-        ("ara", "ar"),
-        ("heb", "he"),
-        ("jpn", "ja"),
-        ("kor", "ko"),
-        ("chi", "zh"),
-        ("zho", "zh"),
-        ("swe", "sv"),
-        ("dan", "da"),
-        ("nor", "no"),
-        ("fin", "fi"),
-        ("gre", "el"),
-        ("ell", "el"),
-        ("hun", "hu"),
-        ("cze", "cs"),
-        ("ces", "cs"),
-        ("rum", "ro"),
-        ("ron", "ro"),
-        ("ukr", "uk"),
-        ("vie", "vi"),
-        ("tha", "th"),
-        ("ind", "id"),
-        ("hin", "hi"),
-        ("per", "fa"),
-        ("fas", "fa"),
-        ("bul", "bg"),
-        ("hrv", "hr"),
-        ("srp", "sr"),
-        ("slv", "sl"),
-        ("slo", "sk"),
-        ("sk", "sk"),
-        ("slk", "sk"),
-        ("may", "ms"),
-        ("msa", "ms"),
-    ];
-    let lower = code.trim().to_ascii_lowercase();
-    MAP.iter().find_map(|&(k, v)| (k == lower).then(|| v.to_owned())).unwrap_or(lower)
+    normalize_language_cow(code).into_owned()
+}
+
+fn lang_matches_normalized(code: &str, want: &str, want_base: &str) -> bool {
+    if code.is_empty() || want.is_empty() {
+        return false;
+    }
+    let norm = normalize_language_cow(code);
+    norm.as_ref() == want || norm.split('-').next() == Some(want_base)
 }
 
 /// Does a track/add-on language code (`eng`, `en`, `pt-BR`) match a preference (`en`)?
@@ -68,9 +85,9 @@ pub fn lang_matches(code: &str, pref: &str) -> bool {
     if code.is_empty() || pref.is_empty() {
         return false;
     }
-    let norm = normalize_language(code);
-    let want = normalize_language(pref);
-    norm == want || norm.split('-').next() == want.split('-').next()
+    let want = normalize_language_cow(pref);
+    let want_base = want.split('-').next().unwrap_or(want.as_ref());
+    lang_matches_normalized(code, want.as_ref(), want_base)
 }
 
 /// Viewing distance / screen class (mirrors `bestMatch.ts`).
@@ -203,6 +220,30 @@ pub fn bitrate_mbps(r: &RankedStream, runtime_sec: Option<f64>) -> Option<f64> {
     Some((size as f64 * 8.0) / runtime / 1e6)
 }
 
+fn has_exact_video_size(r: &RankedStream) -> bool {
+    r.stream.behavior_hints.as_ref().and_then(|h| h.get("videoSize")).and_then(|v| v.as_u64()).is_some_and(|n| n > 0)
+}
+
+/// Bitrate for a single file, filtering out absurd season-pack total sizes when `behaviorHints.videoSize`
+/// is absent so pack totals neither trigger false connection penalties nor skew the peer median.
+fn single_file_bitrate_mbps(r: &RankedStream, runtime_sec: Option<f64>) -> Option<f64> {
+    let rate = bitrate_mbps(r, runtime_sec)?;
+    if has_exact_video_size(r) {
+        return Some(rate);
+    }
+    let cap = match bucket(r) {
+        2160 => 120.0,
+        1440 => 75.0,
+        1080 => 55.0,
+        _ => 25.0,
+    };
+    let is_multi_ep_range = r.file_episode.as_deref().is_some_and(|e| e.contains('–'));
+    if rate > cap || (is_multi_ep_range && rate > 25.0) {
+        return None;
+    }
+    Some(rate)
+}
+
 fn has_hdr10_plus(r: &RankedStream) -> bool {
     r.quality.hdr10_plus
         || r.quality.tags.iter().any(|t| t.eq_ignore_ascii_case("hdr10+") || t.eq_ignore_ascii_case("hdr10plus"))
@@ -241,18 +282,24 @@ fn group_key(g: &str) -> String {
     g.chars().filter(|c| c.is_alphanumeric()).flat_map(char::to_lowercase).collect()
 }
 
-fn stream_tags(r: &RankedStream) -> Vec<String> {
-    let q = &r.quality;
-    let mut tags: Vec<String> = q.tags.iter().map(|t| t.to_ascii_lowercase()).collect();
-    for (on, tag) in [(q.dolby_vision, "dv"), (q.hdr10_plus, "hdr10+"), (q.hdr || q.hdr10_plus, "hdr")] {
-        if on {
-            tags.push(tag.into());
-        }
+fn addon_key(name: &str) -> String {
+    name.trim().to_ascii_lowercase()
+}
+
+fn stream_has_tag(q: &StreamQuality, tag: &str) -> bool {
+    if tag.eq_ignore_ascii_case("dv") && q.dolby_vision {
+        return true;
     }
-    if let Some(c) = &q.codec {
-        tags.push(c.to_ascii_lowercase());
+    if (tag.eq_ignore_ascii_case("hdr10+") || tag.eq_ignore_ascii_case("hdr10plus")) && q.hdr10_plus {
+        return true;
     }
-    tags
+    if tag.eq_ignore_ascii_case("hdr") && (q.hdr || q.hdr10_plus) {
+        return true;
+    }
+    if q.codec.is_some_and(|c| c.eq_ignore_ascii_case(tag)) {
+        return true;
+    }
+    q.tags.iter().any(|t| t.eq_ignore_ascii_case(tag))
 }
 
 fn median(mut xs: Vec<f64>) -> f64 {
@@ -265,12 +312,20 @@ fn median(mut xs: Vec<f64>) -> f64 {
     }
 }
 
+struct PreparedContext<'a> {
+    preferred_group_idx: HashMap<String, usize>,
+    addon_hist: HashMap<String, &'a SourceRecord>,
+    group_hist: HashMap<String, &'a SourceRecord>,
+    pref_raw: Option<&'a str>,
+    pref_norm: Option<(String, String)>,
+}
+
 /// Scores and sorts a list of ranked streams using Polarity's 3-tier Best Match rules.
 pub fn score_sources(streams: Vec<RankedStream>, ctx: &MatchContext) -> Vec<ScoredSource> {
     let mut rates: HashMap<u16, Vec<f64>> = HashMap::new();
     for r in &streams {
         if !r.quality.low_quality_source && !r.other_episode {
-            if let Some(b) = bitrate_mbps(r, ctx.runtime_sec) {
+            if let Some(b) = single_file_bitrate_mbps(r, ctx.runtime_sec) {
                 let eff = b * codec_efficiency(r.quality.codec);
                 rates.entry(bucket(r)).or_default().push(eff);
             }
@@ -279,16 +334,32 @@ pub fn score_sources(streams: Vec<RankedStream>, ctx: &MatchContext) -> Vec<Scor
     let middle: HashMap<u16, f64> =
         rates.into_iter().filter(|(_, xs)| xs.len() >= 3).map(|(k, xs)| (k, median(xs))).collect();
 
-    let mut preferred_group_idx: HashMap<String, usize> = HashMap::new();
+    let mut preferred_group_idx: HashMap<String, usize> = HashMap::with_capacity(ctx.preferred_groups.len());
     for (i, g) in ctx.preferred_groups.iter().enumerate() {
         preferred_group_idx.entry(group_key(g)).or_insert(i);
     }
+    let mut addon_hist: HashMap<String, &SourceRecord> = HashMap::with_capacity(ctx.addon_history.len());
+    for (k, v) in &ctx.addon_history {
+        addon_hist.entry(addon_key(k)).or_insert(v);
+    }
+    let mut group_hist: HashMap<String, &SourceRecord> = HashMap::with_capacity(ctx.group_history.len());
+    for (k, v) in &ctx.group_history {
+        group_hist.entry(group_key(k)).or_insert(v);
+    }
+    let pref_raw =
+        if !ctx.audio_language.is_empty() { Some(ctx.audio_language.as_str()) } else { ctx.own_language.as_deref() };
+    let pref_norm = pref_raw.map(|p| {
+        let norm = normalize_language_cow(p).into_owned();
+        let base = norm.split('-').next().unwrap_or(norm.as_str()).to_owned();
+        (norm, base)
+    });
+    let prep = PreparedContext { preferred_group_idx, addon_hist, group_hist, pref_raw, pref_norm };
 
     let mut scored: Vec<ScoredSource> = streams
         .into_iter()
         .map(|r| {
             let mid = middle.get(&bucket(&r)).copied();
-            let (score, reasons) = score_one(&r, ctx, mid, &preferred_group_idx);
+            let (score, reasons) = score_one(&r, ctx, mid, &prep);
             ScoredSource { stream: r, score, reasons, rank_position: 1 }
         })
         .collect();
@@ -309,7 +380,7 @@ fn score_one(
     r: &RankedStream,
     ctx: &MatchContext,
     middle: Option<f64>,
-    preferred_group_idx: &HashMap<String, usize>,
+    prep: &PreparedContext<'_>,
 ) -> (f64, Vec<ScoreReason>) {
     let q = &r.quality;
     let d = &ctx.device;
@@ -328,10 +399,12 @@ fn score_one(
         let ep = r.file_episode.as_deref().unwrap_or("another episode");
         add(format!("The file says {ep}"), -200.0);
     }
-    if let Some(aired_ms) = ctx.aired_ms {
-        let days = (ctx.now_ms as f64 - aired_ms as f64) / 86_400_000.0;
-        if days < NEW_EPISODE_DAYS && q.tags.contains(&"BluRay") {
-            add("Disc release of a new episode".into(), -40.0);
+    if ctx.now_ms > 0 {
+        if let Some(aired_ms) = ctx.aired_ms {
+            let days = (ctx.now_ms as f64 - aired_ms as f64) / 86_400_000.0;
+            if days < NEW_EPISODE_DAYS && q.tags.contains(&"BluRay") {
+                add("Disc release of a new episode".into(), -40.0);
+            }
         }
     }
     let hdr10p = has_hdr10_plus(r);
@@ -347,7 +420,7 @@ fn score_one(
     }
 
     if !q.low_quality_source {
-        if let Some(rate) = bitrate_mbps(r, ctx.runtime_sec) {
+        if let Some(rate) = single_file_bitrate_mbps(r, ctx.runtime_sec) {
             let b = bucket(r);
             let eff = rate * codec_efficiency(q.codec);
             let burst = burst_multiplier(r);
@@ -395,10 +468,8 @@ fn score_one(
         add(format!("{name} {kind} decoded"), pts);
     }
 
-    let pref =
-        if !ctx.audio_language.is_empty() { Some(ctx.audio_language.as_str()) } else { ctx.own_language.as_deref() };
-    if let Some(pref) = pref {
-        if q.languages.iter().any(|l| lang_matches(l, pref)) {
+    if let (Some(pref), Some((want, want_base))) = (prep.pref_raw, prep.pref_norm.as_ref()) {
+        if q.languages.iter().any(|l| lang_matches_normalized(l, want, want_base)) {
             add(format!("Audio in {pref}"), 8.0);
         } else if q.languages.contains(&"multi") {
             add("Multi-audio".into(), 5.0);
@@ -407,13 +478,14 @@ fn score_one(
         }
     }
 
-    let mut last_fail: u64 = 0;
-    let mut burst_fails: u32 = 0;
-    let history_entries = [
-        ("Add-on", ctx.addon_history.get(&r.addon)),
-        ("Release group", q.source.as_ref().and_then(|g| ctx.group_history.get(g))),
-    ];
-    for (who, rec) in history_entries {
+    let addon_rec = (!prep.addon_hist.is_empty()).then(|| prep.addon_hist.get(&addon_key(&r.addon)).copied()).flatten();
+    let group_rec = if !prep.group_hist.is_empty() {
+        q.source.as_deref().and_then(|g| prep.group_hist.get(&group_key(g)).copied())
+    } else {
+        None
+    };
+    let mut worst_recent_penalty = 0.0_f64;
+    for (who, rec) in [("Add-on", addon_rec), ("Release group", group_rec)] {
         let Some(rec) = rec else { continue };
         if rec.tries >= MIN_TRIES && rec.fails > 0.0 {
             add(format!("{who} failed before"), -12.0 * (rec.fails / rec.tries));
@@ -424,16 +496,23 @@ fn score_one(
         if rec.starts >= MIN_TRIES && (rec.start_ms / rec.starts) > SLOW_START_MS {
             add(format!("{who} slow to start"), -3.0);
         }
-        last_fail = last_fail.max(rec.last_fail.unwrap_or(0));
-        burst_fails = burst_fails.max(rec.recent_fails.unwrap_or(0));
-    }
-    if last_fail > 0 && ctx.now_ms >= last_fail {
-        let hours = (ctx.now_ms - last_fail) as f64 / 3_600_000.0;
-        if hours < RECENT_FAIL_HOURS {
-            let burst_scale =
-                if burst_fails >= 2 && hours < 0.5 { (1.0 + 0.25 * (burst_fails - 1) as f64).min(1.5) } else { 1.0 };
-            add("Failed recently".into(), -15.0 * (1.0 - hours / RECENT_FAIL_HOURS) * burst_scale);
+        if ctx.now_ms > 0 {
+            if let Some(lf) = rec.last_fail.filter(|&t| t > 0 && ctx.now_ms >= t) {
+                let hours = (ctx.now_ms - lf) as f64 / 3_600_000.0;
+                if hours < RECENT_FAIL_HOURS {
+                    let rf = rec.recent_fails.unwrap_or(0);
+                    let burst_scale =
+                        if rf >= 2 && hours < 0.5 { (1.0 + 0.25 * (rf - 1) as f64).min(1.5) } else { 1.0 };
+                    let pen = -15.0 * (1.0 - hours / RECENT_FAIL_HOURS) * burst_scale;
+                    if pen < worst_recent_penalty {
+                        worst_recent_penalty = pen;
+                    }
+                }
+            }
         }
+    }
+    if worst_recent_penalty < 0.0 {
+        add("Failed recently".into(), worst_recent_penalty);
     }
 
     // Tier 3: Quality tie-breakers & preferences
@@ -456,16 +535,19 @@ fn score_one(
         add("HDR on HDR screen".into(), 2.0);
     }
 
-    let tags = stream_tags(r);
-    for t in &ctx.preferred_tags {
-        if tags.iter().any(|st| st.eq_ignore_ascii_case(t)) {
-            add(format!("Preferred tag {t}"), 3.0);
+    if !ctx.preferred_tags.is_empty() {
+        for t in &ctx.preferred_tags {
+            if stream_has_tag(q, t) {
+                add(format!("Preferred tag {t}"), 3.0);
+            }
         }
     }
-    if let Some(src) = &q.source {
-        if let Some(&idx) = preferred_group_idx.get(&group_key(src)) {
-            let pts = PREFERRED_GROUP_WEIGHTS[idx.min(PREFERRED_GROUP_WEIGHTS.len() - 1)];
-            add(format!("Preferred group {src}"), pts);
+    if !prep.preferred_group_idx.is_empty() {
+        if let Some(src) = &q.source {
+            if let Some(&idx) = prep.preferred_group_idx.get(&group_key(src)) {
+                let pts = PREFERRED_GROUP_WEIGHTS[idx.min(PREFERRED_GROUP_WEIGHTS.len() - 1)];
+                add(format!("Preferred group {src}"), pts);
+            }
         }
     }
 
@@ -702,6 +784,54 @@ mod tests {
         let scored = score_sources(vec![flaky, reliable], &ctx);
         assert_eq!(scored[0].stream.addon, "Good");
         assert!(scored[0].score > scored[1].score + 20.0);
+    }
+
+    #[test]
+    fn c7_now_ms_zero_paired_fail_history_case_insensitive_and_season_pack_sizes() {
+        // now_ms == 0 with an old aired_ms must NOT trigger NEW_EPISODE_DAYS (-40) on BluRay.
+        let mut bd = stream(Some(1080), Some(4.0), true);
+        bd.quality.tags = vec!["BluRay"];
+        let ctx_zero = MatchContext { now_ms: 0, aired_ms: Some(1_000_000_000_000), ..MatchContext::default() };
+        let scored = score_sources(vec![bd], &ctx_zero);
+        assert!(!scored[0].reasons.iter().any(|r| r.reason.contains("new episode")));
+
+        // Paired (last_fail, recent_fails) per entity: addon failed 1x recently (no burst),
+        // group failed 5x 10 days ago (outside 24h) -> must NOT combine into a 1.5x burst penalty.
+        let mut s = stream(Some(1080), None, true);
+        s.addon = "AddonOne".into();
+        s.quality.source = Some("GrpA".into());
+        let now_ms = 1_700_000_000_000u64;
+        let mut ctx_hist = MatchContext { now_ms, ..MatchContext::default() };
+        // Also tests case-insensitive lookup ("addonone" / "grpa").
+        ctx_hist.addon_history.insert(
+            "addonone".into(),
+            SourceRecord { last_fail: Some(now_ms - 60_000), recent_fails: Some(1), ..Default::default() },
+        );
+        ctx_hist.group_history.insert(
+            "grpa".into(),
+            SourceRecord { last_fail: Some(now_ms - 10 * 86_400_000), recent_fails: Some(5), ..Default::default() },
+        );
+        let scored_h = score_sources(vec![s], &ctx_hist);
+        let recent_pen = scored_h[0].reasons.iter().find(|r| r.reason == "Failed recently").unwrap().points;
+        assert!(recent_pen > -16.0, "must not apply ancient group's burst_scale to addon fail: {recent_pen}");
+
+        // Season-pack total size (48 GB for 24-min episode, no videoSize) must not trigger
+        // connection penalty or skew median against normal 1.4 GB episodes.
+        let pack = stream(Some(1080), Some(48.0), true);
+        let ep1 = stream(Some(1080), Some(1.4), true);
+        let ep2 = stream(Some(1080), Some(1.5), true);
+        let ep3 = stream(Some(1080), Some(1.6), true);
+        let ctx_conn =
+            MatchContext { runtime_sec: Some(1440.0), connection_mbps: Some(25.0), ..MatchContext::default() };
+        let scored_pack = score_sources(vec![pack, ep1, ep2, ep3], &ctx_conn);
+        assert!(
+            scored_pack.iter().all(|x| !x.reasons.iter().any(|r| r.reason.contains("connection"))),
+            "absurd season-pack size must not trigger connection penalty"
+        );
+        assert!(
+            scored_pack.iter().all(|x| !x.reasons.iter().any(|r| r.reason.contains("well below"))),
+            "absurd season-pack size must not skew median upward"
+        );
     }
 
     #[test]

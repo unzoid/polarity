@@ -76,6 +76,10 @@ export const IconPlayRing = filled(
   "0 0 36 36",
 );
 export const BrandMark = filled(
-  <path fill="currentColor" d="M12 1.2c.5 5.6 2.6 9.2 10.8 10.8C14.6 13.6 12.5 17.2 12 22.8 11.5 17.2 9.4 13.6 1.2 12 9.4 10.4 11.5 6.8 12 1.2z" />,
+  <path
+    fill="currentColor"
+    fillRule="evenodd"
+    d="M5.61 2H17.97V5.19H10.69L16.29 9.99A6.67 6.81 0 1 1 9.92 8.74L5.61 5.06ZM8.94 15.19a3.06 3.47 0 1 0 6.12 0a3.06 3.47 0 1 0 -6.12 0Z"
+  />,
   26,
 );

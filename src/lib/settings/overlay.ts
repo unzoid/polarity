@@ -3,14 +3,19 @@ import { createStore } from "../store";
 import type { PageId } from "./pages";
 
 /** The settings overlay: open from anywhere, on a given page, or with none where it was left. */
-const store = createStore<{ open: boolean; page: PageId | null; embedded: boolean }>({ open: false, page: null, embedded: false });
+const store = createStore<{ open: boolean; page: PageId | null; embedded: boolean; settingId: string | null }>({
+  open: false,
+  page: null,
+  embedded: false,
+  settingId: null,
+});
 
-export function openSettings(page?: string, opts?: { embedded?: boolean }) {
-  store.set({ open: true, page: (page as PageId) ?? null, embedded: !!opts?.embedded });
+export function openSettings(page?: string, opts?: { embedded?: boolean; settingId?: string }) {
+  store.set({ open: true, page: (page as PageId) ?? null, embedded: !!opts?.embedded, settingId: opts?.settingId ?? null });
 }
 
 export function closeSettings() {
-  if (store.get().open) store.set((s) => ({ ...s, open: false, embedded: false }));
+  if (store.get().open) store.set((s) => ({ ...s, open: false, embedded: false, settingId: null }));
 }
 
 export const isSettingsOpen = () => store.get().open;

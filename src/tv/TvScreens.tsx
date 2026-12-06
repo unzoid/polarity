@@ -233,7 +233,7 @@ export function TvLibrary() {
     [downloadsRow, arrangeRow, savedRow, watchedRow, playlistRows],
   );
 
-  if (saved?.length === 0 && history?.length === 0 && playlists.length === 0 && !downloads?.length) {
+  if (saved?.length === 0 && history?.length === 0 && playlistRows.length === 0 && !downloads?.length) {
     return <TvNote title="Library">Titles you save, watch or put in a playlist appear here.</TvNote>;
   }
   return <TvBrowse rows={rows} layout="shelves" />;

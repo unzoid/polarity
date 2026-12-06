@@ -20,6 +20,7 @@ struct TitleDetailView: View {
     var anime: AnimeCard? = nil
     @Bindable var model: AppModel
     var inDrawer: Bool = false
+    var isTop: Bool = true
     var onClose: (() -> Void)? = nil
     var onBack: (() -> Void)? = nil
     var onDragChanged: ((CGFloat) -> Void)? = nil
@@ -86,6 +87,7 @@ struct TitleDetailView: View {
     @State private var backdropTrailerMuted = true
     @State private var backdropTrailerEnded = false
     @State private var trailerEndObserver: NSObjectProtocol?
+    @State private var isDisappeared = false
 
     private var activeCard: Card {
         title?.card ?? card
@@ -170,10 +172,7 @@ struct TitleDetailView: View {
     }
 
     private var estimatedRuntimeSeconds: Double? {
-        guard let raw = title?.runtime else { return nil }
-        let digits = raw.components(separatedBy: CharacterSet.decimalDigits.inverted).joined()
-        guard let mins = Double(digits), mins > 0 else { return nil }
-        return mins * 60.0
+        polarParseRuntimeSeconds(title?.runtime)
     }
 
     private var runtimeLabel: String? {
@@ -344,14 +343,33 @@ struct TitleDetailView: View {
         .onChange(of: model.watchHistory) { _, _ in
             Task { await refreshProgressAndPlayTarget() }
         }
+        .onAppear {
+            isDisappeared = false
+        }
+        .onChange(of: isTop) { _, nowTop in
+            if !nowTop {
+                teardownBackdropTrailer()
+            } else if !isDisappeared,
+                      !anyModalPresented,
+                      !backdropTrailerEnded,
+                      model.settings.trailerAutoplay,
+                      !motionReduced {
+                if let backdropPlayer {
+                    backdropPlayer.play()
+                } else if let trailer {
+                    startBackdropTrailer(trailer)
+                }
+            }
+        }
         .onChange(of: anyModalPresented) { _, modalOpen in
             if modalOpen {
                 backdropPlayer?.pause()
-            } else if !backdropTrailerEnded && model.settings.trailerAutoplay && !motionReduced {
+            } else if isTop && !isDisappeared && !backdropTrailerEnded && model.settings.trailerAutoplay && !motionReduced {
                 backdropPlayer?.play()
             }
         }
         .onDisappear {
+            isDisappeared = true
             teardownBackdropTrailer()
         }
     }
@@ -1771,7 +1789,13 @@ struct TitleDetailView: View {
         collectionCards = await collectionTask
         episodeOrderOptions = await episodeOrdersTask
 
-        if let loadedTrailer, model.settings.trailerAutoplay, !motionReduced, !anyModalPresented {
+        if let loadedTrailer,
+           !Task.isCancelled,
+           !isDisappeared,
+           isTop,
+           model.settings.trailerAutoplay,
+           !motionReduced,
+           !anyModalPresented {
             startBackdropTrailer(loadedTrailer)
         }
     }
@@ -1788,6 +1812,7 @@ struct TitleDetailView: View {
     }
 
     private func startBackdropTrailer(_ video: TrailerVideo) {
+        guard !isDisappeared, isTop else { return }
         guard let url = URL(string: video.url), url.scheme == "https" || url.scheme == "http" else { return }
         teardownBackdropTrailer()
         let item = AVPlayerItem(url: url)

@@ -1,3 +1,4 @@
+import AuthenticationServices
 import PolarKit
 import SwiftUI
 import UIKit
@@ -280,7 +281,10 @@ struct TrackersSettingsView: View {
             model.reloadLocalState()
             statusBanner = "Linked \(updated.displayName) as \(updated.accountName ?? "User")."
         } catch {
-            if (error as NSError).code != 1 { // Ignore ASWebAuthenticationSession canceledLogin
+            let ns = error as NSError
+            let isCanceled = ns.domain == ASWebAuthenticationSessionError.errorDomain
+                && ns.code == ASWebAuthenticationSessionError.canceledLogin.rawValue
+            if !isCanceled {
                 errorMessage = error.localizedDescription
             }
         }

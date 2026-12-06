@@ -1,11 +1,13 @@
-import { memo, useCallback, useEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from "react";
+import { useQueryClient } from "@tanstack/react-query";
+import { memo, useCallback, useEffect, useMemo, useRef, useState, type MouseEvent as ReactMouseEvent, type ReactNode, type RefObject } from "react";
 import { AlertCircle, Check, Filters, Info, Instant, Puzzle, Reset } from "../icons";
 import { useSourceInfo, useSourceRowPress } from "../SourceInfo";
 import { createTooltipController, Tooltip, TooltipArrow, TooltipContent, TooltipTrigger } from "../ui/Tooltip";
 import { useTvMode } from "../../tv/tvMode";
 import { errorMessage } from "../../lib/errors";
 import { runtimeSeconds } from "../../lib/format";
-import { useMeta, usePartialStreams, useStreams } from "../../lib/net";
+import { titleOfVideo } from "../../lib/library";
+import { refreshStreams, useMeta, usePartialStreams, useStreams } from "../../lib/net";
 import {
   airedAt,
   NO_TORRENT_ENGINE,
@@ -22,11 +24,21 @@ import { featuredMatchSummary, sourceBadges } from "../../lib/playback/sources";
 import { torrentsPlayHere } from "../../lib/platform";
 import type { PageId } from "../../lib/settings";
 import type { ContentType, RankedStream, Readiness } from "../../lib/types";
+import { observeResize, SCROLLER_SELECTOR } from "../../lib/ui/viewport";
 
 export const INITIAL_SOURCES = 24;
 export const SOURCES_STEP = 24;
+export const VIRTUALIZE_SOURCES_THRESHOLD = 40;
+const SOURCE_SCROLLER_SELECTOR = `.ph-src-scroll, .sheet-body, .tv-scroll, ${SCROLLER_SELECTOR}`;
 
 export const streamKey = (s: RankedStream | { stream: RankedStream["stream"] }) => sourceKey(s.stream);
+
+/** Collision-free React row key incorporating stream identity, addon, requestId, and duplicate disambiguator. */
+export function streamRowKey(s: RankedStream, occurrence = 0): string {
+  const base = sourceKey(s.stream);
+  const id = `${base}\0${s.addon}\0${s.requestId ?? ""}`;
+  return occurrence > 0 ? `${id}\0${occurrence}` : id;
+}
 
 export function useSourcesController({
   type,
@@ -45,14 +57,18 @@ export function useSourcesController({
   scrollRef?: RefObject<HTMLDivElement | null>;
   paginate?: boolean;
 }) {
+  const qc = useQueryClient();
   const whole = useStreams(type, videoId);
   const partial = usePartialStreams(type, videoId);
   const { isError, error } = whole;
-  const data = whole.data ?? (whole.isLoading && partial?.streams.length ? partial : undefined);
-  const isLoading = whole.isLoading && !data;
+  const staleRefetch = whole.isFetching && (whole.isStale || !whole.data?.streams.length);
+  const freshWhole = staleRefetch ? undefined : whole.data;
+  const data = freshWhole ?? (whole.isFetching && partial?.streams.length ? partial : undefined);
+  const isLoading = (whole.isLoading || staleRefetch) && !data;
+  const retry = useCallback(() => void refreshStreams(qc, type, videoId), [qc, type, videoId]);
 
   const { settings } = useTitleSettings(type, videoId);
-  const baseId = useMemo(() => videoId.replace(/:\d+:\d+$/, ""), [videoId]);
+  const baseId = useMemo(() => titleOfVideo(videoId), [videoId]);
   const { data: meta } = useMeta(type, baseId);
   const wantedTitle = useMemo(() => wantedTitleOf(meta, videoId), [meta, videoId]);
   const runtimeSec = useMemo(() => runtimeSeconds(meta?.runtime), [meta?.runtime]);
@@ -88,14 +104,16 @@ export function useSourcesController({
   const filterSig = `${videoId}|${f.sort}|${flt.res ?? ""}|${flt.addon ?? ""}|${flt.lang ?? ""}|${flt.source ?? ""}|${flt.size ? `${flt.size[0]}-${flt.size[1]}` : ""}|${flt.tags.join(",")}`;
   useEffect(() => {
     setVisible(INITIAL_SOURCES);
-    scrollRef?.current?.scrollTo({ top: 0 });
+    scrollRef?.current?.scrollTo?.({ top: 0 });
   }, [filterSig, scrollRef]);
 
   const totalCount = f.view.length;
-  const remaining = Math.max(0, totalCount - visible);
+  const virtualize = paginate && totalCount > VIRTUALIZE_SOURCES_THRESHOLD;
+  const remaining = virtualize ? 0 : Math.max(0, totalCount - visible);
+  const hasMore = remaining > 0;
   useEffect(() => {
     const node = moreRef.current;
-    if (!paginate || !node || remaining <= 0 || typeof IntersectionObserver === "undefined") return;
+    if (!paginate || virtualize || !node || !hasMore || typeof IntersectionObserver === "undefined") return;
     const root = scrollRef ? scrollRef.current : (node.closest<HTMLElement>(".sheet-body") ?? null);
     const io = new IntersectionObserver(
       (entries) => entries.some((e) => e.isIntersecting) && setVisible((n) => Math.min(totalCount, n + SOURCES_STEP)),
@@ -103,7 +121,7 @@ export function useSourcesController({
     );
     io.observe(node);
     return () => io.disconnect();
-  }, [paginate, remaining, totalCount, visible, scrollRef]);
+  }, [paginate, virtualize, hasMore, totalCount, scrollRef]);
 
   const grouped = f.sort === "best";
   // Scan f.view directly without allocating a full N-element copy.
@@ -120,7 +138,7 @@ export function useSourcesController({
     const view = f.view;
     const matched = f.matched;
     const otherEpStart = f.otherEpisodes;
-    let budget = visible;
+    let budget = virtualize ? view.length : visible;
     const best = matched > 0 ? view[pickAt]?.r : undefined;
     const showBest = grouped && !!best && budget > 0;
     if (showBest) budget--;
@@ -166,13 +184,13 @@ export function useSourcesController({
 
     const bestSummary = showBest && best ? featuredMatchSummary(f.match(best)) : null;
     return { best, showBest, bestSummary, visibleRest, visibleFlat, visibleOthers, visibleOtherEpisodes, otherHeading };
-  }, [f.view, f.matched, f.otherEpisodes, f.match, f.wrongTitle, grouped, pickAt, visible]);
+  }, [f.view, f.matched, f.otherEpisodes, f.match, f.wrongTitle, grouped, pickAt, visible, virtualize]);
 
   const loadMore = useCallback(() => setVisible((n) => Math.min(totalCount, n + SOURCES_STEP)), [totalCount]);
 
   return {
     whole, data, isLoading, isError, error, hidden: data?.hidden ?? 0, f, ready, info, handlePick, showInfo, moreRef,
-    grouped, ...sliced, remaining, loadMore,
+    grouped, ...sliced, remaining, loadMore, retry, virtualize, scrollRef,
   };
 }
 
@@ -181,8 +199,8 @@ export type SourcesController = ReturnType<typeof useSourcesController>;
 export function sourcesEmptyInfo(
   ctrl: SourcesController, tv: boolean, iconSize: number, showSettings: (page: PageId) => void,
 ): { message: string; actions: { label: string; icon: ReactNode; muted?: boolean; onClick: () => void }[] } | null {
-  const { whole, data, isError, error, hidden } = ctrl;
-  const retry = { label: "Try Again", icon: <Reset size={iconSize} />, onClick: () => void whole.refetch() };
+  const { data, isError, error, hidden, retry: onRetry } = ctrl;
+  const retry = { label: "Try Again", icon: <Reset size={iconSize} />, onClick: onRetry };
   const addons = (muted = false) => ({ label: "Manage Add-ons", icon: <Puzzle size={iconSize} />, muted, onClick: () => showSettings("addons") });
   if (isError) return { message: `Couldn't load sources: ${errorMessage(error)}`, actions: [retry] };
   if (!data || data.streams.length) return null;
@@ -197,7 +215,7 @@ export function sourcesEmptyInfo(
   }
   return {
     message: tv ? "No sources found. Manage stream add-ons in desktop mode, or try again." : "No sources found.",
-    actions: [tv ? retry : addons()],
+    actions: tv ? [retry] : [retry, addons(true)],
   };
 }
 
@@ -291,6 +309,23 @@ export const SharedStreamRow = memo(function SharedStreamRow({
     </>
   );
 
+  const handleClick = useCallback(() => onPick(s), [onPick, s]);
+  const handleInfoClick = useCallback(() => onInfo(s, ref.current ?? document.body), [onInfo, s]);
+  const handleContextMenu = useCallback((e: ReactMouseEvent<HTMLButtonElement>) => {
+    e.preventDefault();
+    e.stopPropagation();
+    onInfo(s, e.currentTarget);
+  }, [onInfo, s]);
+
+  const infoBtn = useMemo(
+    () => (
+      <button className="stream-info" aria-label="Source info" onClick={handleInfoClick}>
+        <Info size={18} />
+      </button>
+    ),
+    [handleInfoClick],
+  );
+
   if (overlay || onMenu) {
     return (
       <PressStreamRowButton s={s} overlay={overlay} featured={featured} current={current} readyAttr={readyAttr} titleAttr={titleAttr} onPick={onPick} onInfo={onInfo} onMenu={onMenu}>
@@ -298,12 +333,6 @@ export const SharedStreamRow = memo(function SharedStreamRow({
       </PressStreamRowButton>
     );
   }
-
-  const infoBtn = (
-    <button className="stream-info" aria-label="Source info" onClick={() => onInfo(s, ref.current ?? document.body)}>
-      <Info size={18} />
-    </button>
-  );
 
   return (
     <div className="stream-row-wrap">
@@ -313,12 +342,8 @@ export const SharedStreamRow = memo(function SharedStreamRow({
         data-featured={featured || undefined}
         data-current={current || undefined}
         data-ready={readyAttr}
-        onClick={() => onPick(s)}
-        onContextMenu={(e) => {
-          e.preventDefault();
-          e.stopPropagation();
-          onInfo(s, e.currentTarget);
-        }}
+        onClick={handleClick}
+        onContextMenu={handleContextMenu}
         title={titleAttr}
       >
         {inner}
@@ -327,6 +352,81 @@ export const SharedStreamRow = memo(function SharedStreamRow({
     </div>
   );
 });
+
+type FlatSourceItem =
+  | { kind: "kicker"; key: string; text: string }
+  | { kind: "row"; key: string; s: RankedStream; lookupKey: string; featured?: boolean; matchSummary?: string | null };
+
+function useSourcesWindow(
+  listRef: RefObject<HTMLElement | null>,
+  scrollRef: RefObject<HTMLElement | null> | undefined,
+  count: number,
+  active: boolean,
+  estimateRowHeight: number,
+  overscan = 8,
+) {
+  const rowHRef = useRef(estimateRowHeight);
+  const initEnd = active ? Math.min(count, overscan * 2 + 12) : count;
+  const [range, setRange] = useState<{ start: number; end: number }>(() => ({ start: 0, end: initEnd }));
+  const prevActive = useRef(active);
+  if (prevActive.current !== active) {
+    prevActive.current = active;
+    const nextEnd = active ? Math.min(count, overscan * 2 + 12) : count;
+    if (range.start !== 0 || range.end !== nextEnd) setRange({ start: 0, end: nextEnd });
+  } else if (active && range.start >= count && count > 0) {
+    setRange({ start: 0, end: Math.min(count, overscan * 2 + 12) });
+  }
+
+  useEffect(() => {
+    if (!active) return;
+    const list = listRef.current;
+    if (!list) return;
+    const scroller = scrollRef?.current ?? list.closest<HTMLElement>(SOURCE_SCROLLER_SELECTOR);
+    if (!scroller) return;
+    const rows = list.querySelectorAll<HTMLElement>(":scope > .ph-src-row, :scope > .stream-row-wrap, :scope > .stream-row");
+    if (rows.length >= 4) {
+      const n = Math.min(rows.length, 10);
+      let sum = 0;
+      for (let i = 0; i < n; i++) sum += rows[i].offsetHeight;
+      if (sum / n > 30) rowHRef.current = sum / n;
+    }
+
+    let raf = 0;
+    const compute = () => {
+      raf = 0;
+      const listTop = list.getBoundingClientRect().top - scroller.getBoundingClientRect().top + scroller.scrollTop;
+      const relTop = Math.max(0, scroller.scrollTop - listTop);
+      const rowH = Math.max(36, rowHRef.current);
+      const viewportH = scroller.clientHeight || 800;
+      const visStart = Math.floor(relTop / rowH);
+      const visCount = Math.ceil(viewportH / rowH);
+      const start = Math.max(0, visStart - overscan);
+      const end = Math.min(count, visStart + visCount + overscan);
+      setRange((prev) => {
+        if (prev.start === start && prev.end === end) return prev;
+        if (start > 0 && end < count && Math.abs(prev.start - start) < 2 && Math.abs(prev.end - end) < 2) return prev;
+        return { start, end };
+      });
+    };
+    compute();
+    const onScroll = () => {
+      if (!raf) raf = requestAnimationFrame(compute);
+    };
+    scroller.addEventListener("scroll", onScroll, { passive: true });
+    const unobserve = observeResize(scroller, onScroll);
+    return () => {
+      cancelAnimationFrame(raf);
+      scroller.removeEventListener("scroll", onScroll);
+      unobserve();
+    };
+  }, [active, count, listRef, scrollRef, overscan]);
+
+  if (!active) return { active: false, start: 0, end: count, topPx: 0, bottomPx: 0 };
+  const rowH = rowHRef.current;
+  const start = Math.min(range.start, count);
+  const end = Math.min(range.end, count);
+  return { active: true, start, end, topPx: Math.round(start * rowH), bottomPx: Math.round((count - end) * rowH) };
+}
 
 export function StreamResultsBody({
   ctrl,
@@ -354,49 +454,71 @@ export function StreamResultsBody({
   const tvMode = useTvMode();
   const [infoTip] = useState(() => createTooltipController<string>());
   const rowInfoTip = variant === "list" && !onMenu && !tvMode ? infoTip : undefined;
+  const vlistRef = useRef<HTMLDivElement>(null);
 
-  const row = (s: RankedStream, featured?: boolean, matchSummary?: string | null) => {
-    const key = streamKey(s);
-    return (
+  const flatItems = useMemo((): FlatSourceItem[] => {
+    const out: FlatSourceItem[] = [];
+    const seen = new Map<string, number>();
+    const pushRow = (s: RankedStream, featured?: boolean, matchSummary?: string | null) => {
+      const lookupKey = streamKey(s);
+      const baseId = `${lookupKey}\0${s.addon}\0${s.requestId ?? ""}`;
+      const occ = seen.get(baseId) ?? 0;
+      seen.set(baseId, occ + 1);
+      out.push({ kind: "row", key: streamRowKey(s, occ), s, lookupKey, featured, matchSummary });
+    };
+    if (ctrl.showBest && ctrl.best) {
+      out.push({ kind: "kicker", key: "kicker:best", text: "Best Match" });
+      pushRow(ctrl.best, true, ctrl.bestSummary);
+      if (ctrl.visibleRest.length > 0) out.push({ kind: "kicker", key: "kicker:more", text: "More Sources" });
+      for (let i = 0; i < ctrl.visibleRest.length; i++) pushRow(ctrl.visibleRest[i]);
+    }
+    if (!ctrl.grouped) {
+      for (let i = 0; i < ctrl.visibleFlat.length; i++) pushRow(ctrl.visibleFlat[i]);
+    }
+    if (ctrl.visibleOthers.length > 0) {
+      out.push({ kind: "kicker", key: "kicker:other", text: "Other Sources" });
+      for (let i = 0; i < ctrl.visibleOthers.length; i++) pushRow(ctrl.visibleOthers[i]);
+    }
+    if (ctrl.visibleOtherEpisodes.length > 0) {
+      out.push({ kind: "kicker", key: "kicker:other-eps", text: ctrl.otherHeading });
+      for (let i = 0; i < ctrl.visibleOtherEpisodes.length; i++) pushRow(ctrl.visibleOtherEpisodes[i]);
+    }
+    return out;
+  }, [ctrl.showBest, ctrl.best, ctrl.bestSummary, ctrl.visibleRest, ctrl.grouped, ctrl.visibleFlat, ctrl.visibleOthers, ctrl.visibleOtherEpisodes, ctrl.otherHeading]);
+
+  const win = useSourcesWindow(vlistRef, ctrl.scrollRef, flatItems.length, ctrl.virtualize, variant === "overlay" ? 60 : 64);
+  const shownItems = win.active ? flatItems.slice(win.start, win.end) : flatItems;
+
+  const renderItem = (item: FlatSourceItem) =>
+    item.kind === "kicker" ? (
+      <div key={item.key} className={kickerClass}>{item.text}</div>
+    ) : (
       <SharedStreamRow
-        key={key}
+        key={item.key}
         variant={variant}
-        s={s}
-        featured={featured}
-        matchSummary={matchSummary}
-        current={currentKey === key}
-        readiness={ctrl.ready.get(key)}
+        s={item.s}
+        featured={item.featured}
+        matchSummary={item.matchSummary}
+        current={currentKey === item.lookupKey}
+        readiness={ctrl.ready.get(item.lookupKey)}
         onPick={ctrl.handlePick}
         onInfo={ctrl.showInfo}
         onMenu={onMenu}
         infoTip={rowInfoTip}
       />
     );
-  };
 
   return (
     <>
       {ctrl.f.matched === 0 && emptyNoMatch}
-      {ctrl.showBest && ctrl.best && (
-        <>
-          <div className={kickerClass}>Best Match</div>
-          {row(ctrl.best, true, ctrl.bestSummary)}
-          {ctrl.visibleRest.length > 0 && <div className={kickerClass}>More Sources</div>}
-          {ctrl.visibleRest.map((s) => row(s))}
-        </>
-      )}
-      {!ctrl.grouped && ctrl.visibleFlat.map((s) => row(s))}
-      {ctrl.visibleOthers.length > 0 && (
-        <>
-          <div className={kickerClass}>Other Sources</div>
-          {ctrl.visibleOthers.map((s) => row(s))}
-        </>
-      )}
-      {ctrl.visibleOtherEpisodes.length > 0 && (
-        <>
-          <div className={kickerClass}>{ctrl.otherHeading}</div>
-          {ctrl.visibleOtherEpisodes.map((s) => row(s))}
-        </>
+      {win.active ? (
+        <div ref={vlistRef} className={variant === "overlay" ? "ph-src-vlist" : "stream-vlist"}>
+          {win.topPx > 0 && <div data-spacer aria-hidden style={{ height: win.topPx }} />}
+          {shownItems.map(renderItem)}
+          {win.bottomPx > 0 && <div data-spacer aria-hidden style={{ height: win.bottomPx }} />}
+        </div>
+      ) : (
+        shownItems.map(renderItem)
       )}
       {ctrl.remaining > 0 && <div ref={ctrl.moreRef} className={variant === "overlay" ? "ph-src-more" : "stream-more"}>{renderMore(ctrl.remaining, ctrl.loadMore)}</div>}
       <div className={footerClass} aria-live="polite">

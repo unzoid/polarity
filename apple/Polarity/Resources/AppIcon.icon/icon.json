@@ -1,0 +1,133 @@
+{
+  "fill-specializations": [
+    {
+      "value": {
+        "automatic-gradient": "display-p3:0.70,0.36,0.94,1.0"
+      }
+    },
+    {
+      "appearance": "dark",
+      "value": {
+        "linear-gradient": [
+          "display-p3:0.15,0.09,0.23,1.0",
+          "display-p3:0.05,0.03,0.09,1.0"
+        ],
+        "orientation": {
+          "start": {
+            "x": 0.5,
+            "y": 0.0
+          },
+          "stop": {
+            "x": 0.5,
+            "y": 1.0
+          }
+        }
+      }
+    }
+  ],
+  "groups": [
+    {
+      "name": "Foreground",
+      "layers": [
+        {
+          "name": "delta",
+          "image-name": "delta.svg",
+          "glass": true,
+          "fill-specializations": [
+            {
+              "value": {
+                "linear-gradient": [
+                  "display-p3:1.0,0.985,0.955,1.0",
+                  "display-p3:0.96,0.92,1.0,0.6"
+                ],
+                "orientation": {
+                  "start": {
+                    "x": 0.82,
+                    "y": 0.14
+                  },
+                  "stop": {
+                    "x": 0.18,
+                    "y": 0.9
+                  }
+                }
+              }
+            },
+            {
+              "appearance": "dark",
+              "value": {
+                "linear-gradient": [
+                  "display-p3:1.0,0.82,0.42,1.0",
+                  "display-p3:0.76,0.46,1.0,1.0"
+                ],
+                "orientation": {
+                  "start": {
+                    "x": 0.78,
+                    "y": 0.06
+                  },
+                  "stop": {
+                    "x": 0.22,
+                    "y": 0.96
+                  }
+                }
+              }
+            }
+          ]
+        }
+      ],
+      "shadow": {
+        "kind": "layer-color",
+        "opacity": 0.48
+      },
+      "translucency": {
+        "enabled": true,
+        "value": 0.24
+      },
+      "specular": true,
+      "lighting": "combined"
+    },
+    {
+      "name": "Background",
+      "layers": [
+        {
+          "name": "Gradient",
+          "image-name": "background.png",
+          "glass": false,
+          "position": {
+            "scale": 1.0,
+            "translation-in-points": [
+              0,
+              0
+            ]
+          },
+          "hidden-specializations": [
+            {
+              "value": false
+            },
+            {
+              "appearance": "dark",
+              "value": true
+            },
+            {
+              "appearance": "tinted",
+              "value": true
+            }
+          ]
+        }
+      ],
+      "shadow": {
+        "kind": "none",
+        "opacity": 0.5
+      },
+      "translucency": {
+        "enabled": false,
+        "value": 0.5
+      }
+    }
+  ],
+  "supported-platforms": {
+    "circles": [
+      "watchOS"
+    ],
+    "squares": "shared"
+  }
+}

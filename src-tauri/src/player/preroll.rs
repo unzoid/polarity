@@ -90,7 +90,7 @@ pub(super) struct Found {
 
 /// The opening bars of `url` (sent with header `fields`, played from
 /// `start` s), or `None` when the probe can't run here or finds none clear
-/// within 1.5 s.
+/// within 700 ms.
 pub(super) async fn opening(url: String, fields: Vec<String>, start: f64) -> Option<Found> {
     imp::opening(url, fields, start).await
 }
@@ -119,7 +119,9 @@ pub(super) fn ahead(
 pub(super) fn stop_ahead(mpv: &Mpv) -> u64 {
     let mut slot = mpv.lookahead.locked();
     *slot = None;
-    mpv.ahead_reader.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1
+    let next = mpv.ahead_reader.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
+    mpv.ahead_notify.notify_one();
+    next
 }
 
 #[cfg(mpv_in_app)]
@@ -169,7 +171,7 @@ mod imp {
     const PROBE_SCALE_WIDTH: u32 = 640;
 
     /// How long a load waits for the probe, at most; it uses what came by then.
-    const BUDGET: Duration = Duration::from_millis(1500);
+    const BUDGET: Duration = Duration::from_millis(700);
 
     /// One keyframe's reading, with the sizes it belongs to.
     type Reading = ((i64, i64), (i64, i64), Option<Measured>);
@@ -493,7 +495,13 @@ mod imp {
                             return Err(Lookahead::Stopped);
                         }
                         tracing::info!("autocrop lookahead: the source stopped answering, opening it again ({reopens} of {REOPENS})");
-                        tokio::time::sleep(Duration::from_secs(2 * u64::from(reopens))).await;
+                        tokio::select! {
+                            _ = tokio::time::sleep(Duration::from_secs(2 * u64::from(reopens))) => {}
+                            _ = mpv.ahead_notify.notified() => {}
+                        }
+                        if !wanted(app, run, reader, load) {
+                            return Ok(());
+                        }
                     }
                     if p.open(url, fields).await.is_none() {
                         // mpv itself is gone: another one.
@@ -512,7 +520,10 @@ mod imp {
                 if refused >= REFUSALS {
                     return Err(Lookahead::NoSeeking);
                 }
-                tokio::time::sleep(Duration::from_millis(500)).await;
+                tokio::select! {
+                    _ = tokio::time::sleep(Duration::from_millis(500)) => {}
+                    _ = mpv.ahead_notify.notified() => {}
+                }
                 continue;
             }
             refused = 0;
@@ -520,7 +531,10 @@ mod imp {
             if !fresh && read.is_some_and(|r| pts <= r + PTS_SLACK) {
                 // The same keyframe again: step further, or wait at the end of the index.
                 if step >= MAX_STEP {
-                    tokio::time::sleep(Duration::from_millis(500)).await;
+                    tokio::select! {
+                        _ = tokio::time::sleep(Duration::from_millis(500)) => {}
+                        _ = mpv.ahead_notify.notified() => {}
+                    }
                 }
                 step = (step * 2.0).min(MAX_STEP);
                 continue;

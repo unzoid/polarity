@@ -192,8 +192,20 @@ const InstallAddonCard = memo(function InstallAddonCard({ phone, onInstalled }: 
         emptyValue="Paste link"
         placeholder="https://…/manifest.json"
         value={url}
-        onChange={setUrl}
-        onSubmit={(u) => gate.guard(linkHasKey(u) ? "link" : null, () => install.mutate(u))}
+        onChange={(v) => {
+          setUrl(v);
+          if (install.isError) install.reset();
+        }}
+        onSubmit={(u) =>
+          new Promise<boolean>((resolve) => {
+            gate.guard(linkHasKey(u) ? "link" : null, () => {
+              void install.mutateAsync(u).then(
+                () => resolve(true),
+                () => resolve(false),
+              );
+            });
+          })
+        }
         submit="Install"
         glyph={<Plus size={16} />}
         pending={install.isPending}

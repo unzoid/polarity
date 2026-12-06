@@ -206,32 +206,54 @@ impl AppCore {
     pub fn party_start(&self, media: PartyMedia, position: f64, paused: bool) -> (String, PartyOutbound) {
         let (name, avatar) = self.account.active_profile_display();
         let member_id = Uuid::new_v4().to_string();
-        self.party_run(true, |inner, now, _| {
+        let (code, out, changed) = {
+            let mut inner = self.party.inner.locked();
+            let now = PartyService::now_ms(&inner);
+            let rev_before = inner.room.state_rev();
+            let (code, fx) = inner.room.start_party(None, member_id, name, avatar, media, position, paused, now);
+            // Translate leave_party effects (bye + phx_leave) while inner.topic still addresses the previous room.
+            let out = PartyService::translate_effects(&mut inner, fx);
             inner.presence.clear();
             inner.last_system_error.clear();
-            let (code, fx) = inner.room.start_party(None, member_id, name, avatar, media, position, paused, now);
             inner.topic = Some(party_topic(&code));
-            (code, fx)
-        })
+            let changed = inner.room.state_rev() != rev_before;
+            (code, out, changed)
+        };
+        if changed {
+            self.events.emit(AppEvent::PartyChanged);
+        }
+        (code, out)
     }
 
     /// Begins joining an existing watch party by 6-character code.
     pub fn party_join(&self, code_input: &str) -> Result<(String, PartyOutbound), AppError> {
         let (name, avatar) = self.account.active_profile_display();
         let member_id = Uuid::new_v4().to_string();
-        let (res, out) = self.party_run(false, |inner, now, wall| {
-            inner.presence.clear();
-            inner.last_system_error.clear();
+        let (res, out, changed) = {
+            let mut inner = self.party.inner.locked();
+            let (now, wall) = (PartyService::now_ms(&inner), now() as f64);
+            let prev_code = inner.room.state().map(|s| s.code.clone());
+            let rev_before = inner.room.state_rev();
             match inner.room.join_party(code_input, member_id, name, avatar, now, wall) {
                 Ok((code, fx)) => {
-                    inner.topic = Some(party_topic(&code));
-                    (Ok(code), fx)
+                    let transitioned = prev_code.as_deref() != Some(code.as_str());
+                    // Translate leave_party effects (bye + phx_leave) against the previous room's topic.
+                    let out = PartyService::translate_effects(&mut inner, fx);
+                    if transitioned {
+                        inner.presence.clear();
+                        inner.last_system_error.clear();
+                        inner.topic = Some(party_topic(&code));
+                    }
+                    let changed = inner.room.state_rev() != rev_before;
+                    (Ok(code), out, changed)
                 }
-                Err(e) => (Err(AppError::Invalid(e)), Vec::new()),
+                Err(e) => (Err(AppError::Invalid(e)), PartyOutbound::default(), false),
             }
-        });
+        };
         let code = res?;
-        self.events.emit(AppEvent::PartyChanged);
+        if changed {
+            self.events.emit(AppEvent::PartyChanged);
+        }
         Ok((code, out))
     }
 
@@ -261,7 +283,8 @@ impl AppCore {
     /// Processes an inbound Phoenix JSON text frame from the WebSocket and returns outbound frames.
     pub fn party_receive_frame(&self, raw_json: &str) -> PartyOutbound {
         self.party_run(true, |inner, now, wall| {
-            let Some(frame) = inner.topic.as_deref().and_then(|t| decode_frame(raw_json, t)) else {
+            let join_ref = (inner.join_ref != 0).then_some(inner.join_ref);
+            let Some(frame) = inner.topic.as_deref().and_then(|t| decode_frame(raw_json, t, join_ref)) else {
                 return ((), Vec::new());
             };
             let fx = match frame {
@@ -342,10 +365,19 @@ impl AppCore {
         &self,
         f: impl FnOnce(&mut PartyInner, f64, f64, Option<polar_party::Playback>) -> R,
     ) -> R {
-        let mut inner = self.party.inner.locked();
-        let (now, wall) = (PartyService::now_ms(&inner), now() as f64);
-        let pb = inner.room.state().and_then(|s| s.playback.clone());
-        f(&mut inner, now, wall, pb)
+        let (res, changed) = {
+            let mut inner = self.party.inner.locked();
+            let (now, wall) = (PartyService::now_ms(&inner), now() as f64);
+            let rev_before = inner.room.state_rev();
+            let pb = inner.room.state().and_then(|s| s.playback.clone());
+            let res = f(&mut inner, now, wall, pb);
+            let changed = inner.room.state_rev() != rev_before;
+            (res, changed)
+        };
+        if changed {
+            self.events.emit(AppEvent::PartyChanged);
+        }
+        res
     }
 
     pub fn party_follower_attach(&self, video_id: &str) {
@@ -505,5 +537,101 @@ mod tests {
         let snap = core.party_snapshot_data().expect("active party snapshot");
         assert_eq!(snap.state.code, code);
         assert!(snap.expected_position.is_some());
+    }
+
+    #[test]
+    fn party_v1_join_reply_presence_preservation_topic_switching_and_follower_events() {
+        let dir = tempfile::tempdir().unwrap();
+        let sink = Arc::new(CountPartyEvents(AtomicUsize::new(0)));
+        let core =
+            AppCore::open(PlatformPaths::under(dir.path().to_path_buf()), ArcSecretStore::unavailable(), sink.clone())
+                .unwrap();
+
+        let media = PartyMedia {
+            kind: "movie".into(),
+            meta_id: "tt0000001".into(),
+            video_id: "tt0000001".into(),
+            label: Some("Big Buck Bunny".into()),
+            hint: None,
+            url: None,
+        };
+        let (code_a, _) = core.party_start(media.clone(), 10.0, false);
+        let topic_a = party_topic(&code_a);
+
+        // Simulate Phoenix v1 join_ref tracking and v1 phx_reply without `join_ref` field.
+        {
+            let mut inner = core.party.inner.locked();
+            inner.join_ref = 7;
+        }
+        let v1_join_ok = serde_json::json!({
+            "topic": topic_a,
+            "event": "phx_reply",
+            "payload": { "status": "ok", "response": {} },
+            "ref": "7"
+        })
+        .to_string();
+        let _ = core.party_receive_frame(&v1_join_ok);
+        assert_eq!(core.party_state().unwrap().status, polar_party::PartyStatus::Live);
+
+        // Populate PresenceTracker with a peer and verify invalid/same-room party_join preserves it.
+        let presence_state = serde_json::json!({
+            "topic": topic_a,
+            "event": "presence_state",
+            "payload": {
+                "peer-1": { "metas": [{ "id": "peer-1", "name": "Bea", "avatar": "jade", "joinedAt": 10, "waiting": false, "seq": 1, "phx_ref": "r1" }] }
+            }
+        })
+        .to_string();
+        let _ = core.party_receive_frame(&presence_state);
+        assert_eq!(core.party.inner.locked().presence.members().len(), 1);
+
+        assert!(core.party_join("bad").is_err());
+        assert_eq!(core.party.inner.locked().presence.members().len(), 1);
+
+        let events_before_same = sink.0.load(Ordering::SeqCst);
+        let (same_code, same_out) = core.party_join(&code_a).unwrap();
+        assert_eq!(same_code, code_a);
+        assert!(same_out.frames.is_empty());
+        assert_eq!(core.party.inner.locked().presence.members().len(), 1);
+        assert_eq!(sink.0.load(Ordering::SeqCst), events_before_same);
+
+        // Follower play/pause mutation must emit AppEvent::PartyChanged.
+        core.party_follower_attach("tt0000001");
+        let playing_snap = EngineSnapshot {
+            current_time: 10.0,
+            duration: 600.0,
+            paused: false,
+            ended: false,
+            playback_rate: 1.0,
+            started: true,
+            buffering: false,
+        };
+        let _ = core.party_follower_tick(playing_snap);
+        let events_before_pause = sink.0.load(Ordering::SeqCst);
+        let paused_snap = EngineSnapshot { paused: true, ..playing_snap };
+        let pause_out = core.party_follower_on_play_pause(paused_snap);
+        assert!(!pause_out.frames.is_empty());
+        assert!(sink.0.load(Ordering::SeqCst) > events_before_pause);
+
+        // Switching to a different room must address bye + phx_leave to the PREVIOUS room's topic.
+        let other_code = if code_a == "XYZ789" { "ABC234" } else { "XYZ789" };
+        let (code_b, switch_out) = core.party_join(other_code).unwrap();
+        assert_eq!(code_b, other_code);
+        assert!(switch_out.close);
+        assert!(switch_out.frames.len() >= 2);
+        for raw in &switch_out.frames {
+            let v: serde_json::Value = serde_json::from_str(raw).unwrap();
+            assert_eq!(v["topic"].as_str(), Some(topic_a.as_str()));
+        }
+        assert!(core.party.inner.locked().presence.members().is_empty());
+
+        // Switching via party_start must likewise address leave frames to the previous topic (`code_b`).
+        let topic_b = party_topic(&code_b);
+        let (_code_c, start_out) = core.party_start(media, 0.0, false);
+        assert!(start_out.close);
+        for raw in &start_out.frames {
+            let v: serde_json::Value = serde_json::from_str(raw).unwrap();
+            assert_eq!(v["topic"].as_str(), Some(topic_b.as_str()));
+        }
     }
 }

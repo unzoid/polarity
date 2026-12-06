@@ -10,9 +10,11 @@ import {
   applyRemotePlaylists, markPlaylistsPushed, onPlaylistChange, playlistChanges,
   playlistsPulledAt, setPlaylistSpace, unpushedPlaylists,
 } from "../library/playlists";
+import { setRecentSearchesSpace } from "../catalog/recentSearches";
+import { setPlayQueueSpace } from "../playback/playQueue";
 import { setListSpace } from "../lists/listSync";
-import { setSimklSpace } from "../simkl/simklSync";
-import { setTraktSpace } from "../trakt/traktSync";
+import { pauseSimkl, setSimklSpace } from "../simkl/simklSync";
+import { pauseTrakt, setTraktSpace } from "../trakt/traktSync";
 import { keys } from "../net/queryKeys";
 import { pushEach, pushSpace, unpushedCount, type PushDeps } from "./spacePush";
 import { fillUntitled, type DisplayDeps } from "./titleDisplay";
@@ -21,7 +23,8 @@ const PERIOD_MS = 3 * 60_000;
 const AFTER_CHANGE_MS = 5_000;
 const RETRY_MS = [15_000, 60_000, 5 * 60_000];
 const LOCAL_VIEW_KEYS = [keys.library, keys.continue, keys.history, keys.progressAll, keys.animeLinks];
-const SPACE_SETTERS = [setPlaylistSpace, setListSpace, setTraktSpace, setSimklSpace];
+const LOCAL_SPACES = [setPlaylistSpace, setPlayQueueSpace, setRecentSearchesSpace];
+const SPACE_SETTERS = [...LOCAL_SPACES, setListSpace, setTraktSpace, setSimklSpace];
 
 let active: string | null = null;
 let running: Promise<void> | null = null;
@@ -34,6 +37,12 @@ let others: string[] = [];
 const onWake = () => void run();
 const onHide = () => document.visibilityState === "hidden" && pending !== undefined && void sync.flush().catch(() => {});
 const setAllSpaces = (id: string | null) => SPACE_SETTERS.forEach((fn) => fn(id));
+const pauseAllSpaces = () => {
+  LOCAL_SPACES.forEach((fn) => fn(null));
+  pauseTrakt();
+  pauseSimkl();
+  setListSpace(null);
+};
 const bindListeners = (on: boolean) => {
   const m = on ? "addEventListener" : "removeEventListener";
   window[m]("focus", onWake);
@@ -125,11 +134,14 @@ export const sync = {
   },
   stop() {
     active = null;
-    setAllSpaces(null);
+    pauseAllSpaces();
     window.clearInterval(interval);
     window.clearTimeout(pending);
     pending = undefined;
     bindListeners(false);
+  },
+  useLocal() {
+    setAllSpaces(null);
   },
   schedule: () => later(AFTER_CHANGE_MS),
   async flush() {

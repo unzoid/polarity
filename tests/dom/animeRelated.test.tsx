@@ -1,7 +1,7 @@
 import { expect, spyOn, test } from "bun:test";
 import { act } from "react";
 import { AnimeRelated } from "../../src/components/anime/AnimeRelated";
-import { useTrailerOpen } from "../../src/components/Trailer";
+import { closeTrailer, useTrailerOpen } from "../../src/components/Trailer";
 import { api } from "../../src/lib/api";
 import { aniZipQuery, type Anime, type AnimeCard as Media } from "../../src/lib/anime";
 import { keys } from "../../src/lib/net";
@@ -88,7 +88,10 @@ test("Also in This Franchise: manga/novels open externally, music/YouTube shorts
     await act(async () => setPrefs({ animeHideUnplayable: true }, { quiet: true }));
     expect([...row().querySelectorAll(".card-title")].map((t) => t.textContent)).toEqual(["Harbour Lights Kitchen"]);
   } finally {
-    await act(async () => setPrefs({ animeReadOn: "myanimelist", animeHideUnplayable: false }, { quiet: true }));
+    await act(async () => {
+      closeTrailer();
+      setPrefs({ animeReadOn: "myanimelist", animeHideUnplayable: false }, { quiet: true });
+    });
     external.mockRestore();
   }
 });

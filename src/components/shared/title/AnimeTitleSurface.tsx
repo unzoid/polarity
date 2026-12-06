@@ -1,11 +1,11 @@
 import "../../../styles/anime.css";
-import { useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { AnimeCharacters } from "../../anime/AnimeCharacters";
 import { AnimeDetails } from "../../anime/AnimeDetails";
 import { AnimeSeriesPick } from "../../anime/AnimeSeriesPick";
 import { useAnimePlayback } from "../../anime/useAnimePlayback";
 import { DownloadButton } from "../../DownloadButton";
-import { useSourcePicker } from "../../title/SourcePicker";
+import { preloadSourcesOverlay, useSourcePicker } from "../../title/SourcePicker";
 import { ScoreRow } from "../../title/TitleDetails";
 import { openTrailer } from "../../Trailer";
 import { Tip } from "../../ui/Tooltip";
@@ -16,12 +16,12 @@ import {
 } from "../../../lib/anime";
 import { LIMIT_NOTICE } from "../../../lib/catalog";
 import { formatRemaining, isOpenable } from "../../../lib/format";
-import { LONG_ANIME_EPISODE_THRESHOLD } from "../../../lib/library";
-import { useRatings } from "../../../lib/net";
-import type { PlayRequest } from "../../../lib/playback";
+import { LONG_ANIME_EPISODE_THRESHOLD, watchedFraction } from "../../../lib/library";
+import { cachedStreams, loadCoordinator, prefetchStreams, TIER, useRatings } from "../../../lib/net";
+import { isResumable, warmLinks, type PlayRequest } from "../../../lib/playback";
 import { setPrefs, usePrefs } from "../../../lib/settings";
-import type { Meta } from "../../../lib/types";
-import { sizedArt } from "../../../lib/ui";
+import type { Meta, RankedStream } from "../../../lib/types";
+import { sizedArt, useCardIntent } from "../../../lib/ui";
 import { filterEpisodes } from "../../../desk/EpisodeTools";
 import { ListDialog } from "../../../desk/ListDialog";
 import type { SeasonOption } from "../../../desk/SeasonChooser";
@@ -60,6 +60,51 @@ export function AnimeTitleSurface({ mode, id, preview, episode, top = true, fall
   const pb = f.franchiseParts?.following && firstPb.next.finished ? afterPb : firstPb;
   const activePb = useAnimePlayback(f.loaded ?? f.shown ?? dummyCard);
   const { data: extRatings } = useRatings(pb.isMovie ? "movie" : "series", pb.metaId ?? "");
+  const heroTarget = pb.isMovie ? pb.metaId : pb.next.ep?.video?.id;
+  const heroType = pb.isMovie ? "movie" : "series";
+  useEffect(() => {
+    if (f.verdict !== "show" || pb.loading || !heroTarget || loadCoordinator.shouldShed(TIER.bestEffort)) return;
+    let live = true;
+    let releaseWarm: (() => void) | undefined;
+    void prefetchStreams(heroType, heroTarget)
+      .then(() => {
+        if (!live) return;
+        const list = cachedStreams(heroType, heroTarget);
+        const top2: RankedStream[] = [];
+        if (list) {
+          for (let i = 0; i < list.length && top2.length < 2; i++) {
+            const s = list[i];
+            if (!s.otherEpisode && !s.quality.lowQualitySource && s.stream.url && /^https?:\/\//i.test(s.stream.url)) top2.push(s);
+          }
+        }
+        if (top2.length) releaseWarm = warmLinks(top2);
+      })
+      .catch(() => {});
+    return () => {
+      live = false;
+      releaseWarm?.();
+    };
+  }, [f.verdict, pb.loading, heroType, heroTarget]);
+
+  const releaseHeroWarmRef = useRef<(() => void) | undefined>(undefined);
+  useEffect(() => () => { releaseHeroWarmRef.current?.(); releaseHeroWarmRef.current = undefined; }, [heroType, heroTarget]);
+  const warmHero = useCallback(() => {
+    if (!heroTarget) return;
+    const list = cachedStreams(heroType, heroTarget);
+    const top2: RankedStream[] = [];
+    if (list) {
+      for (let i = 0; i < list.length && top2.length < 2; i++) {
+        const s = list[i];
+        if (!s.otherEpisode && !s.quality.lowQualitySource && s.stream.url && /^https?:\/\//i.test(s.stream.url)) top2.push(s);
+      }
+    }
+    if (top2.length) {
+      releaseHeroWarmRef.current?.();
+      releaseHeroWarmRef.current = warmLinks(top2);
+    } else if (!loadCoordinator.shouldShed(TIER.bestEffort)) {
+      void prefetchStreams(heroType, heroTarget).catch(() => {});
+    }
+  }, [heroType, heroTarget]);
 
   const summary = useMemo(() => (f.franchiseParts ? franchiseSummary(f.franchiseParts.parts) : undefined), [f.franchiseParts]);
   const formatScore = useAnimeScore();
@@ -136,7 +181,7 @@ export function AnimeTitleSurface({ mode, id, preview, episode, top = true, fall
       trailer={trailer}
       facts={<p className={desk ? "dk-t-facts" : "ps-facts"}>{score && <span className={desk ? "dk-t-score" : "ps-fact-badge"}>★ {score}</span>}{facts.map((x, i) => <span key={`${x}-${i}`}>{x}</span>)}</p>}
       scores={extRatings && <div className={desk ? "dk-t-scores" : "ps-scores"}><ScoreRow ratings={extRatings} /></div>}
-      airing={airingNode} playLabel={upNextLabel(pb.next, pb.isMovie)} canPlay={!!request} onPlay={() => request && picker.play(request)}
+      airing={airingNode} playLabel={upNextLabel(pb.next, pb.isMovie)} canPlay={!!request} onPlay={() => request && picker.play(request)} onPlayIntent={warmHero}
       downloadBtn={pb.meta && (pb.isMovie || playVideo) && <DownloadButton item={pb.meta} video={pb.isMovie ? undefined : playVideo} className={desk ? "dk-t-btn dk-t-btn-grey" : "ps-btn ps-btn-grey"} size={22} text={pb.isMovie ? "Download" : `Download Ep ${pb.next.ep?.number ?? playVideo?.episode ?? 1}`} />}
       actions={<AnimeActionBar mode={mode} meta={pb.meta} name={displayName} imdbId={imdbId} ytTrailerId={ytTrailerId} request={request} onSources={() => request && picker.choose(request)} activeAnime={f.loaded} activePb={activePb} />}
       synopsis={synopsis || undefined} phoneSynopsis={nextEp?.overview || synopsis}
@@ -164,11 +209,31 @@ function AnimeActionBar({ mode, meta, name, imdbId, ytTrailerId, request, onSour
   const { animeHideRecaps } = usePrefs();
   const { data: flags } = useEpisodeFlags(activePb.malId, activeAnime ? [activeAnime.title.english, activeAnime.title.romaji] : []);
   const downloads = useMemo(() => partDownloads(shelfEpisodes(activePb.episodes, flags, animeHideRecaps)), [activePb.episodes, flags, animeHideRecaps]);
+  const releaseSourcesWarmRef = useRef<(() => void) | undefined>(undefined);
+  useEffect(() => () => { releaseSourcesWarmRef.current?.(); releaseSourcesWarmRef.current = undefined; }, [request?.type, request?.videoId]);
+  const sourcesIntent = useCardIntent(() => {
+    preloadSourcesOverlay();
+    if (!request) return;
+    const list = cachedStreams(request.type, request.videoId);
+    const top2: RankedStream[] = [];
+    if (list) {
+      for (let i = 0; i < list.length && top2.length < 2; i++) {
+        const s = list[i];
+        if (!s.otherEpisode && !s.quality.lowQualitySource && s.stream.url && /^https?:\/\//i.test(s.stream.url)) top2.push(s);
+      }
+    }
+    if (top2.length) {
+      releaseSourcesWarmRef.current?.();
+      releaseSourcesWarmRef.current = warmLinks(top2);
+    } else if (!loadCoordinator.shouldShed(TIER.bestEffort)) {
+      void prefetchStreams(request.type, request.videoId).catch(() => {});
+    }
+  }, 90);
   return (
     <div className={mode === "desk" ? "dk-t-actions" : "ps-actions"}>
       {meta && <SurfaceListAction mode={mode} item={meta} />}
       {ytTrailerId && <SurfaceAction mode={mode} label="Trailer" onClick={() => openTrailer({ name, imdbId, ytId: ytTrailerId, ytFrom: "AniList" })}><IconTrailer size={27} /></SurfaceAction>}
-      <SurfaceAction mode={mode} label="Sources" disabled={!request} onClick={onSources}><IconSources size={27} /></SurfaceAction>
+      <SurfaceAction mode={mode} label="Sources" disabled={!request} intent={sourcesIntent} onClick={onSources}><IconSources size={27} /></SurfaceAction>
       {meta && activeAnime && !activePb.isMovie && downloads.length > 0 && <SurfaceSeasonDownload mode={mode} item={meta} videos={downloads} part={activeAnime.id} label="Season" />}
     </div>
   );
@@ -189,7 +254,7 @@ function AnimeEpisodesPanel({
   );
   const seasonLabel = seasonChoices.find((s) => s.id === activeSeasonId)?.label ?? anime.title.english ?? anime.title.romaji ?? "Episodes";
   const isMoviePart = anime.format === "MOVIE";
-  const movieReq: PlayRequest | undefined = isMoviePart && pb.metaId ? { type: "movie", metaId: pb.metaId, videoId: pb.metaId, resumable: !!pb.next.resumeAt, subtitle: seasonLabel } : undefined;
+  const movieReq: PlayRequest | undefined = isMoviePart && pb.metaId ? { type: "movie", metaId: pb.metaId, videoId: pb.metaId, resumable: isResumable(pb.byVideo.get(pb.metaId), watchedFraction()), subtitle: seasonLabel } : undefined;
   const runtime = anime.duration ? `${anime.duration}m` : undefined;
   const watchedTotal = useMemo(() => (desk ? countWatched(core.list, pb.byVideo) : 0), [desk, core.list, pb.byVideo]);
   const upNextEp = core.upNextId ? core.list.find((v) => v.id === core.upNextId) : undefined;
@@ -214,7 +279,7 @@ function AnimeEpisodesPanel({
       }}
       ratings={{
         videos: pb.meta?.videos, title: seasonLabel,
-        onOpen: (v) => { const r = core.request(v) ?? (pb.metaId ? { type: "series" as const, metaId: pb.metaId, videoId: v.id, resumable: pb.byVideo.has(v.id), subtitle: `Episode ${v.episode}${v.title ? ` · ${v.title}` : ""}` } : undefined); if (r) picker.choose(r); },
+        onOpen: (v) => { const r = core.request(v) ?? (pb.metaId ? { type: "series" as const, metaId: pb.metaId, videoId: v.id, resumable: isResumable(pb.byVideo.get(v.id), watchedFraction()), subtitle: `Episode ${v.episode}${v.title ? ` · ${v.title}` : ""}` } : undefined); if (r) picker.choose(r); },
       }}
       deskBarExtra={<>{core.pages > 1 && !searching && <button type="button" className="dk-season dk-season-range" onClick={() => setChoosing("range")}>{core.rangeOptions[core.currentPage]?.label}<PhoneChevron /></button>}{core.hasFiller && <button type="button" className="dk-season dk-season-range" aria-pressed={core.prefs.animeHideRecaps} onClick={toggleRecaps}>{recapLabel}</button>}</>}
       phoneTools={!isMoviePart && (core.pages > 1 || core.hasFiller) && <div className="ps-ep-tools">{core.pages > 1 && <button type="button" className="ps-chip" onClick={() => setChoosing("range")}>{core.rangeOptions[core.currentPage]?.label}<PhoneChevron /></button>}{core.hasFiller && <button type="button" className="ps-chip" aria-pressed={core.prefs.animeHideRecaps} onClick={toggleRecaps}>{recapLabel}</button>}</div>}

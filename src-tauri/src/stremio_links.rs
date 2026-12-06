@@ -75,7 +75,7 @@ mod imp {
             CURRENT_USER.create(command_key()).and_then(|k| k.set_string("", &ours)).map_err(e)?;
             return Ok(());
         }
-        let Ok(key) = CURRENT_USER.open(KEY) else { return Ok(()) };
+        let Ok(key) = CURRENT_USER.options().read().write().open(KEY) else { return Ok(()) };
         let kept = key.get_string(KEPT_COMMAND).ok();
         let kept_icon = key.get_string(KEPT_ICON).ok();
         let _ = key.remove_value(KEPT_COMMAND);

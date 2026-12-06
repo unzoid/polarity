@@ -31,12 +31,20 @@ final class Account: ObservableObject {
     /// True when the active profile's synced keys/add-ons are sealed with a passphrase.
     @Published private(set) var secretsLocked = false
     @Published private(set) var syncing = false
+    /// True while a profile selection, switch, passphrase unlock, or sign-out is in flight.
+    @Published private(set) var busy = false
+    /// True when "Who's watching?" was opened via Switch Profile and Menu can return to the prior profile.
+    @Published private(set) var canCancelProfileChoice = false
 
     private let library: Library
     private var waiting: Task<Void, Never>?
+    private var operationGeneration: UInt64 = 0
+    private var signingOut = false
+    private var previousProfile: AccountProfile?
 
     /// How often the TV asks whether its code was approved (`TV_POLL_MS` in src/lib/account/tvSignIn.ts).
     private static let poll: Duration = .seconds(3)
+    private static let maxTransientClaimErrors = 5
     private static let skippedKey = "polar.signInSkipped"
 
     init(library: Library) {
@@ -48,6 +56,22 @@ final class Account: ObservableObject {
     /// Whether a session is kept on this Apple TV.
     var signedIn: Bool {
         client?.accountStatus().signedIn ?? false
+    }
+
+    private func setPreviousProfile(_ profile: AccountProfile?) {
+        previousProfile = profile
+        canCancelProfileChoice = profile != nil
+    }
+
+    private func beginOperation() -> UInt64 {
+        operationGeneration &+= 1
+        waiting?.cancel()
+        waiting = nil
+        return operationGeneration
+    }
+
+    private func isCurrent(_ generation: UInt64) -> Bool {
+        !Task.isCancelled && generation == operationGeneration
     }
 
     /// At launch: the kept session and profile, else the sign-in screen (unless skipped before).
@@ -62,8 +86,11 @@ final class Account: ObservableObject {
             state = .unavailable
             return
         }
+        let generation = beginOperation()
         if status.signedIn {
-            await loadProfiles(pickSaved: true)
+            busy = true
+            defer { if generation == operationGeneration { busy = false } }
+            await loadProfiles(pickSaved: true, generation: generation)
         } else if UserDefaults.standard.bool(forKey: Account.skippedKey) {
             state = .watching(nil)
         } else {
@@ -74,44 +101,88 @@ final class Account: ObservableObject {
     /// Asks the server for a code and waits for it to be approved on another device.
     func signIn() {
         guard let client, client.accountStatus().configured else { return }
-        waiting?.cancel()
+        let generation = beginOperation()
+        busy = false
+        syncing = false
+        signingOut = false
+        setPreviousProfile(nil)
+        notice = nil
         state = .requesting
-        waiting = Task { await self.requestAndWait() }
+        waiting = Task { await self.requestAndWait(generation: generation) }
     }
 
     /// Home without an account: the index's rows, no add-ons. Remembered until the next sign-in.
     func skip() {
-        waiting?.cancel()
+        _ = beginOperation()
+        busy = false
+        syncing = false
+        signingOut = false
+        setPreviousProfile(nil)
         UserDefaults.standard.set(true, forKey: Account.skippedKey)
         state = .watching(nil)
     }
 
     /// Back to the sign-in screen from Home (after skipping it).
     func showSignIn() {
+        _ = beginOperation()
+        busy = false
+        syncing = false
+        signingOut = false
+        setPreviousProfile(nil)
         state = .signedOut(problem: nil)
     }
 
     /// Who's watching again, from Home.
     func switchProfile() async {
-        await loadProfiles(pickSaved: false)
+        guard !busy else { return }
+        let remembered: AccountProfile?
+        if case let .watching(profile?) = state {
+            remembered = profile
+        } else {
+            remembered = nil
+        }
+        let generation = beginOperation()
+        setPreviousProfile(remembered)
+        busy = true
+        defer { if generation == operationGeneration { busy = false } }
+        await loadProfiles(pickSaved: false, generation: generation)
     }
 
-    func choose(_ profile: AccountProfile) async {
-        guard let client else { return }
-        do {
-            _ = try await client.accountSelectProfile(profileId: profile.id, importLocal: false)
-        } catch {
-            notice = "This profile couldn't be selected right now. \(Account.describe(error))"
-            state = .watching(profile)
-            return
+    /// Returns from "Who's watching?" to the previous active profile when opened via Switch Profile.
+    func cancelProfileChoice() {
+        guard !busy, let previous = previousProfile else { return }
+        setPreviousProfile(nil)
+        notice = nil
+        state = .watching(previous)
+    }
+
+    /// Verifies a 4-digit PIN for `profileId` off the main thread.
+    func verifyProfilePin(profileId: String, pin: String) async -> Bool {
+        guard let client else { return false }
+        return await client.accountVerifyProfilePinAsync(profileId: profileId, pin: pin)
+    }
+
+    func choose(_ profile: AccountProfile, pin: String? = nil) async {
+        guard !busy, let client else { return }
+        let generation = beginOperation()
+        busy = true
+        defer { if generation == operationGeneration { busy = false } }
+        if profile.hasPin {
+            guard let pin, await client.accountVerifyProfilePinAsync(profileId: profile.id, pin: pin) else {
+                guard isCurrent(generation) else { return }
+                notice = "Incorrect PIN. Try again."
+                return
+            }
+            guard isCurrent(generation) else { return }
         }
-        state = .watching(profile)
-        await syncAndApply()
+        await selectProfile(profile, generation: generation)
     }
 
     /// Manually triggers a full account sync (library, watch progress, settings, add-ons).
     func syncNow() async {
-        await syncAndApply()
+        guard !syncing, !busy else { return }
+        let generation = operationGeneration
+        await syncAndApply(generation: generation)
     }
 
     /// Unlocks a passphrase-sealed profile directly on Apple TV, then reloads Home.
@@ -119,20 +190,41 @@ final class Account: ObservableObject {
         guard let client else {
             throw CoreError.Unsupported(message: "Core is unavailable.")
         }
+        guard !busy, !syncing else { return }
+        let generation = operationGeneration
+        busy = true
         syncing = true
-        defer { syncing = false }
+        defer {
+            if generation == operationGeneration {
+                busy = false
+                syncing = false
+            }
+        }
         _ = try await client.accountUnlockPassphrase(passphrase: passphrase)
+        guard isCurrent(generation) else { return }
         updateNotice(from: client.accountStatus())
         await library.reloadHome()
     }
 
     /// Signs this Apple TV out (only this one) and forgets its profile, add-ons and keys.
     func signOut() async {
-        waiting?.cancel()
+        guard !signingOut else { return }
+        let generation = beginOperation()
+        signingOut = true
+        busy = true
+        syncing = false
+        defer {
+            if generation == operationGeneration {
+                signingOut = false
+                busy = false
+            }
+        }
         if let client {
             _ = try? await client.accountSignOut(flushFirst: true)
         }
+        guard isCurrent(generation) else { return }
         UserDefaults.standard.removeObject(forKey: Account.skippedKey)
+        setPreviousProfile(nil)
         notice = nil
         secretsLocked = false
         state = .signedOut(problem: nil)
@@ -141,37 +233,57 @@ final class Account: ObservableObject {
 
     // MARK: - Signing in
 
-    private func requestAndWait() async {
+    private func requestAndWait(generation: UInt64) async {
         guard let client else { return }
         let started: TvCodeRequest
         do {
             // What the other device asks: "Sign in on Apple TV?". The kind of device, never a name.
             started = try await client.accountTvStart(deviceLabel: "Apple TV")
         } catch {
-            if !Task.isCancelled { state = .signedOut(problem: Account.describe(error)) }
+            if isCurrent(generation) { state = .signedOut(problem: Account.describe(error)) }
             return
         }
+        guard isCurrent(generation) else { return }
 
         let expires = Date(timeIntervalSince1970: Double(started.expiresAtMs) / 1000.0)
         state = .waiting(code: started.formattedCode, expires: expires)
 
-        while !Task.isCancelled {
+        var consecutiveErrors = 0
+        while isCurrent(generation) {
             try? await Task.sleep(for: Account.poll)
-            if Task.isCancelled { return }
+            guard isCurrent(generation) else { return }
             // A little after the expiry: the server's clock decides, and it says "expired" itself.
             if Date() > expires.addingTimeInterval(6) {
                 state = .signedOut(problem: "The code expired. Get a new one to try again.")
                 return
             }
-            // A failed ask (offline for a moment) is just tried again.
-            guard let claim = try? await client.accountTvClaim(poll: started.poll) else { continue }
-            if Task.isCancelled { return }
+            let claim: TvClaimStatus
+            do {
+                claim = try await client.accountTvClaim(poll: started.poll)
+                consecutiveErrors = 0
+            } catch {
+                guard isCurrent(generation) else { return }
+                if client.accountStatus().signedIn {
+                    UserDefaults.standard.removeObject(forKey: Account.skippedKey)
+                    await loadProfiles(pickSaved: false, generation: generation)
+                    return
+                }
+                if Account.isTransientClaimError(error) {
+                    consecutiveErrors += 1
+                    if consecutiveErrors <= Account.maxTransientClaimErrors {
+                        continue
+                    }
+                }
+                state = .signedOut(problem: Account.describe(error))
+                return
+            }
+            guard isCurrent(generation) else { return }
             switch claim {
             case .pending:
                 continue
             case .approved:
                 UserDefaults.standard.removeObject(forKey: Account.skippedKey)
-                await loadProfiles(pickSaved: true)
+                await loadProfiles(pickSaved: false, generation: generation)
                 return
             case .denied:
                 state = .signedOut(problem: "The sign-in was declined on the other device.")
@@ -183,51 +295,99 @@ final class Account: ObservableObject {
         }
     }
 
+    private static func isTransientClaimError(_ error: Error) -> Bool {
+        if error is URLError { return true }
+        if case CoreError.Network(message: _) = error { return true }
+        return false
+    }
+
     // MARK: - Profiles and settings
 
     /// The account's profiles: the active one, the only one, or Who's watching.
-    private func loadProfiles(pickSaved: Bool) async {
+    private func loadProfiles(pickSaved: Bool, generation: UInt64) async {
         guard let client else { return }
         let profiles: [AccountProfile]
         do {
             profiles = try await client.accountRefreshProfiles()
         } catch {
+            guard isCurrent(generation) else { return }
             let status = client.accountStatus()
             if !status.signedIn {
+                setPreviousProfile(nil)
                 state = .signedOut(problem: "Your sign-in on this Apple TV has ended. Sign in again.")
             } else {
-                // Offline at launch: Home works with cached data, synced again next time.
-                let cached = status.activeProfileId.flatMap { id in status.profiles.first { $0.id == id } }
+                // Offline at launch or switch: Home works with cached data, synced again next time.
+                let cached = previousProfile ?? status.activeProfileId.flatMap { id in status.profiles.first { $0.id == id } }
+                setPreviousProfile(nil)
                 state = .watching(cached)
                 notice = "Your account couldn't be reached right now. \(Account.describe(error))"
                 await library.reloadHome()
             }
             return
         }
+        guard isCurrent(generation) else { return }
 
         let activeId = client.accountStatus().activeProfileId
         if pickSaved, let kept = profiles.first(where: { $0.id == activeId }) {
-            await choose(kept)
-        } else if profiles.count == 1 {
-            await choose(profiles[0])
+            await selectProfile(kept, generation: generation)
+        } else if profiles.count == 1, !profiles[0].hasPin {
+            await selectProfile(profiles[0], generation: generation)
         } else if profiles.isEmpty {
+            setPreviousProfile(nil)
             state = .watching(nil)
             notice = "This account has no profiles yet. Make one on another device, then pick it here from Account."
         } else {
+            notice = nil
             state = .choosing(profiles)
         }
     }
 
-    private func syncAndApply() async {
+    private func selectProfile(_ profile: AccountProfile, generation: UInt64) async {
+        guard let client else { return }
+        do {
+            _ = try await client.accountSelectProfile(profileId: profile.id, importLocal: false)
+        } catch {
+            guard isCurrent(generation) else { return }
+            notice = "This profile couldn't be selected right now. \(Account.describe(error))"
+            if case .choosing = state {
+                return
+            }
+            let status = client.accountStatus()
+            if !status.signedIn {
+                setPreviousProfile(nil)
+                state = .signedOut(problem: "Your sign-in on this Apple TV has ended. Sign in again.")
+            } else if let activeId = status.activeProfileId,
+                      let actual = status.profiles.first(where: { $0.id == activeId }) {
+                setPreviousProfile(nil)
+                state = .watching(actual)
+            } else if !status.profiles.isEmpty {
+                state = .choosing(status.profiles)
+            } else {
+                setPreviousProfile(nil)
+                state = .watching(nil)
+            }
+            return
+        }
+        guard isCurrent(generation) else { return }
+        setPreviousProfile(nil)
+        notice = nil
+        state = .watching(profile)
+        await syncAndApply(generation: generation)
+    }
+
+    private func syncAndApply(generation: UInt64) async {
         guard let client else { return }
         syncing = true
-        defer { syncing = false }
+        defer { if generation == operationGeneration { syncing = false } }
         do {
             _ = try await client.accountSyncNow()
+            guard isCurrent(generation) else { return }
             updateNotice(from: client.accountStatus())
         } catch {
+            guard isCurrent(generation) else { return }
             notice = "This profile's settings couldn't be synced right now. \(Account.describe(error))"
         }
+        guard isCurrent(generation) else { return }
         await library.reloadHome()
     }
 
@@ -249,12 +409,12 @@ final class Account: ObservableObject {
 
     /// What a failed call means for the user.
     static func describe(_ error: Error) -> String {
+        if error is URLError {
+            return "Can't reach the server. Check the Apple TV's network connection."
+        }
         let raw = error.localizedDescription.trimmingCharacters(in: .whitespacesAndNewlines)
         if !raw.isEmpty {
             return raw
-        }
-        if error is URLError {
-            return "Can't reach the server. Check the Apple TV's network connection."
         }
         return "Something went wrong. Try again."
     }

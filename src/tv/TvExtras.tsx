@@ -14,7 +14,7 @@ export function TvExtrasPanel({ meta }: { meta: Meta }) {
   const ref = useRef<HTMLDivElement>(null);
   useFocusTrap(ref);
   return (
-    <div className="tv-panel tv-sources tv-extras" ref={ref} data-nav-scope role="dialog" aria-label="Extras">
+    <div className="tv-panel tv-sources tv-extras" ref={ref} tabIndex={-1} data-nav-scope role="dialog" aria-label="Extras">
       <header className="tv-sources-head">
         <h2 className="tv-heading">{meta.name}</h2>
         <p className="tv-sources-sub">Extras</p>

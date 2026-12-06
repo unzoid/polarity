@@ -440,10 +440,51 @@ static void polar_mpv_render_update_cb(void *ctx) {
 
 // --- PolarMpvEngine ---
 
+@interface PolarMpvEngine (PolarInternal)
+- (void)wakeEvents;
+@end
+
+/// Heap-allocated, ARC-managed wakeup trampoline passed to `mpv_set_wakeup_callback`.
+/// Retained until `mpv_terminate_destroy` finishes so mpv's background thread never
+/// dereferences a deallocating `PolarMpvEngine`.
+@interface PolarMpvWakeupContext : NSObject
+- (instancetype)initWithEngine:(PolarMpvEngine *)engine;
+- (void)markStopped;
+- (void)wake;
+@end
+
+@implementation PolarMpvWakeupContext {
+    __weak PolarMpvEngine *_engine;
+    atomic_bool _stopped;
+}
+
+- (instancetype)initWithEngine:(PolarMpvEngine *)engine {
+    if ((self = [super init])) {
+        _engine = engine;
+        atomic_store(&_stopped, false);
+    }
+    return self;
+}
+
+- (void)markStopped {
+    atomic_store(&_stopped, true);
+}
+
+- (void)wake {
+    if (atomic_load(&_stopped)) return;
+    PolarMpvEngine *engine = _engine;
+    if (!engine) return;
+    [engine wakeEvents];
+}
+
+@end
+
 @implementation PolarMpvEngine {
     mpv_handle *_mpv;
     PolarMpvSurfaceView *_surface;
     dispatch_queue_t _eventQueue;
+    PolarMpvWakeupContext *_wakeupCtx;
+    void *_retainedWakeupCtx;
     atomic_bool _stopped;
     BOOL _loaded;
     BOOL _waitingForCache;
@@ -462,8 +503,10 @@ static void polar_mpv_render_update_cb(void *ctx) {
 }
 
 static void polar_mpv_wakeup_cb(void *ctx) {
-    PolarMpvEngine *engine = (__bridge PolarMpvEngine *)ctx;
-    [engine wakeEvents];
+    @autoreleasepool {
+        PolarMpvWakeupContext *wakeup = (__bridge PolarMpvWakeupContext *)ctx;
+        [wakeup wake];
+    }
 }
 
 - (nullable instancetype)initWithLibmpvPath:(NSString *)path
@@ -538,7 +581,9 @@ static void polar_mpv_wakeup_cb(void *ctx) {
         g_mpv.observe_property(h, 0, "chapter-list", MPV_FORMAT_STRING);
         g_mpv.observe_property(h, 0, "seeking", MPV_FORMAT_FLAG);
 
-        g_mpv.set_wakeup_callback(h, polar_mpv_wakeup_cb, (__bridge void *)self);
+        _wakeupCtx = [[PolarMpvWakeupContext alloc] initWithEngine:self];
+        _retainedWakeupCtx = (__bridge_retained void *)_wakeupCtx;
+        g_mpv.set_wakeup_callback(h, polar_mpv_wakeup_cb, _retainedWakeupCtx);
 
         NSNotificationCenter *nc = NSNotificationCenter.defaultCenter;
         [nc addObserver:self selector:@selector(onDidEnterBackground) name:UIApplicationDidEnterBackgroundNotification object:nil];
@@ -634,6 +679,13 @@ static void polar_mpv_wakeup_cb(void *ctx) {
     [self runCommand:@[@"loadfile", url, @"replace"]];
 }
 
+- (void)stop {
+    if (atomic_load(&_stopped) || !_mpv) return;
+    _loaded = NO;
+    _waitingForCache = NO;
+    [self runCommand:@[@"stop"]];
+}
+
 - (void)setPaused:(BOOL)paused {
     [self runCommand:@[@"set", @"pause", paused ? @"yes" : @"no"]];
 }
@@ -712,10 +764,11 @@ static void polar_mpv_wakeup_cb(void *ctx) {
 }
 
 - (void)drainEvents {
-    if (atomic_load(&_stopped) || !_mpv) return;
+    mpv_handle *h = _mpv;
+    if (atomic_load(&_stopped) || !h) return;
     __weak PolarMpvEngine *weakSelf = self;
     while (!atomic_load(&_stopped)) {
-        mpv_event *ev = g_mpv.wait_event(_mpv, 0);
+        mpv_event *ev = g_mpv.wait_event(h, 0);
         if (!ev || ev->event_id == MPV_EVENT_NONE) break;
 
         if (ev->event_id == MPV_EVENT_FILE_LOADED) {
@@ -830,22 +883,34 @@ static void polar_mpv_wakeup_cb(void *ctx) {
 
 - (void)close {
     if (atomic_exchange(&_stopped, true)) return;
+    [_wakeupCtx markStopped];
     [NSNotificationCenter.defaultCenter removeObserver:self];
 
     mpv_handle *h = _mpv;
-    _mpv = NULL;
+    void *retainedWakeupCtx = _retainedWakeupCtx;
+    _retainedWakeupCtx = NULL;
     if (h) {
         g_mpv.set_wakeup_callback(h, NULL, NULL);
     }
 
     [_surface invalidate];
 
-    if (!h) return;
+    if (!h) {
+        if (retainedWakeupCtx) {
+            (void)CFBridgingRelease(retainedWakeupCtx);
+        }
+        return;
+    }
 
     dispatch_queue_t eq = _eventQueue;
+    // Keep `_mpv` non-NULL while `_eventQueue` drains so an in-flight `drainEvents`
+    // never passes NULL to `mpv_wait_event`; `_stopped` already blocks all new calls.
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
         dispatch_sync(eq, ^{});
         g_mpv.terminate_destroy(h);
+        if (retainedWakeupCtx) {
+            (void)CFBridgingRelease(retainedWakeupCtx);
+        }
     });
 }
 

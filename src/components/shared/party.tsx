@@ -88,9 +88,10 @@ export function PartyChatPanel({ party, variant }: { party: PartyState; variant:
   const [draft, setDraft] = useState("");
   const listRef = useRef<HTMLUListElement>(null);
   const chat = party.chat ?? [];
+  const lastChatId = chat[chat.length - 1]?.id;
   useEffect(() => {
     if (listRef.current) listRef.current.scrollTop = listRef.current.scrollHeight;
-  }, [chat.length]);
+  }, [lastChatId]);
 
   if (party.knocking) return null;
   const desk = variant === "desk";
@@ -138,7 +139,6 @@ export function PartyCodeField({ me, onJoined, variant, slots = false }: { me: P
       placeholder={useSlots ? undefined : "Party code"}
       autoComplete="off"
       spellCheck={false}
-      maxLength={CODE_LENGTH + 8}
       value={code}
       aria-invalid={desk ? !!error : undefined}
       data-invalid={desk ? undefined : !!error}

@@ -28,7 +28,7 @@
   --canvas: #fbfbff; --tile: #f1f1f9; --tile-2: #e8e8f5;
   --ink: #14152e; --mute: #5c5e7c; --faint: #8587a3;
   --hair: rgb(20 21 46 / 0.08); --edge: rgb(20 21 46 / 0.1);
-  --accent: #5e5ce6; --accent-hover: #6a68f0; --accent-ink: #ffffff; --icon: #5e5ce6; --logo-star: currentColor;
+  --accent: #5e5ce6; --accent-hover: #6a68f0; --accent-ink: #ffffff; --icon: #5e5ce6;
   --flute-top: #f5f5ff; --flute-bottom: #bcbefe; --flute-glow: #9194ff; --flute-light: #ffffff; --flute-grain: 0.025;
   --glass-btn: rgb(255 255 255 / 0.55); --shadow: rgb(0 0 0 / 0.2);
   --beta-bg: #e3f1fd; --beta-ink: #0a6fc2; --progress-bg: #ecedff; --progress-ink: #4d52cc; --planned-bg: #ececf0; --planned-ink: #5c5c63;
@@ -38,7 +38,7 @@
     --canvas: #07070d; --tile: #10111c; --tile-2: #171829;
     --ink: #f3f3ff; --mute: #a3a5c2; --faint: #6f7192;
     --hair: rgb(255 255 255 / 0.08); --edge: rgb(255 255 255 / 0.1);
-    --accent: #a7abff; --accent-hover: #babdff; --accent-ink: #0d0e24; --icon: #a7abff; --logo-star: #a7abff;
+    --accent: #a7abff; --accent-hover: #babdff; --accent-ink: #0d0e24; --icon: #a7abff;
     --flute-top: #0b0c1d; --flute-bottom: #282a70; --flute-glow: #5e5ce6; --flute-light: #a7abff; --flute-grain: 0.04;
     --glass-btn: rgb(255 255 255 / 0.12); --shadow: rgb(0 0 0 / 0.6);
     --beta-bg: #0e2a40; --beta-ink: #4fb0ff; --progress-bg: #23244d; --progress-ink: #a7abff; --planned-bg: #222225; --planned-ink: #a1a1a6;

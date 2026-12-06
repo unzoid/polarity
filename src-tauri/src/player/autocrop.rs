@@ -128,24 +128,46 @@ struct Shot {
     measured: Option<Option<Measured>>,
     /// CAMBI-inspired banding score computed on the same decoded frame (for `DebandMode::Auto`).
     banding: Option<f32>,
+    /// True when the shot was taken solely for periodic auto-deband sampling (do not feed autocrop).
+    deband_only: bool,
     /// Bytes mpv wrote for it (none on macOS, where it comes in memory).
     written: u64,
     /// Time spent reading it here (the file and our detector).
     ours: Duration,
 }
 
+/// How often `DebandMode::Auto` samples a frame when autocrop is off or settled (`AroundChanges`).
+const AUTO_DEBAND_EVERY: Duration = Duration::from_secs(4);
+
+fn next_deband_state(currently_on: bool, score: f32) -> bool {
+    if currently_on {
+        score >= DEBAND_OFF_SCORE
+    } else {
+        score >= DEBAND_ON_SCORE
+    }
+}
+
 /// Take a screenshot of the frame shown now and read it with our detector:
 /// an uncompressed PNG mpv writes to this app's folder, read and deleted.
 #[cfg(not(mpv_apple))]
-async fn take_shot(app: AppHandle, load: u64, g: CropGeometry, still: Option<u64>) -> Shot {
+async fn take_shot(app: AppHandle, load: u64, g: CropGeometry, still: Option<u64>, deband_only: bool) -> Shot {
     use std::sync::atomic::AtomicU64;
 
     use polar_player::bars::detect;
     use polar_player::png::decode_stored;
 
     static NEXT: AtomicU64 = AtomicU64::new(0);
-    let mut shot =
-        Shot { load, size: g.size, still, pts: None, measured: None, banding: None, written: 0, ours: Duration::ZERO };
+    let mut shot = Shot {
+        load,
+        size: g.size,
+        still,
+        pts: None,
+        measured: None,
+        banding: None,
+        deband_only,
+        written: 0,
+        ours: Duration::ZERO,
+    };
     let path = super::shots_dir().join(format!("autocrop-{}.png", NEXT.fetch_add(1, Ordering::Relaxed)));
     let mpv = &app.state::<AppState>().mpv;
     let taken = mpv.request(json!(["screenshot-to-file", path.to_string_lossy(), "video"])).await;
@@ -154,11 +176,15 @@ async fn take_shot(app: AppHandle, load: u64, g: CropGeometry, still: Option<u64
     let _ = tokio::fs::remove_file(&path).await;
     let Some(bytes) = bytes.filter(|_| taken.is_ok()) else { return shot };
     shot.written = bytes.len() as u64;
-    let check_banding = mpv.tuned.locked().deband.is_auto();
+    let check_banding = deband_only || mpv.tuned.locked().deband.is_auto();
     let parsed = tokio::task::spawn_blocking(move || {
         let img = decode_stored(&bytes)?;
         let frame = img.frame();
-        let measured = detect(&frame, g.levels).map(|m| m.scaled((img.w as i64, img.h as i64), g.size));
+        let measured = if deband_only {
+            None
+        } else {
+            Some(detect(&frame, g.levels).map(|m| m.scaled((img.w as i64, img.h as i64), g.size)))
+        };
         let banding = check_banding.then(|| banding_score(&frame));
         Some((measured, banding))
     })
@@ -166,54 +192,95 @@ async fn take_shot(app: AppHandle, load: u64, g: CropGeometry, still: Option<u64
     .ok()
     .flatten();
     if let Some((m, b)) = parsed {
-        shot.measured = Some(m);
+        shot.measured = m;
         shot.banding = b;
     }
     shot.ours = started.elapsed();
     shot
 }
 
+/// Lightweight banding-only frame sample for standalone `DebandMode::Auto` (when autocrop is off).
+#[cfg(not(mpv_apple))]
+async fn take_banding_shot(app: &AppHandle) -> Option<f32> {
+    use std::sync::atomic::AtomicU64;
+
+    use polar_player::png::decode_stored;
+
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    let path = super::shots_dir().join(format!("deband-{}.png", NEXT.fetch_add(1, Ordering::Relaxed)));
+    let mpv = &app.state::<AppState>().mpv;
+    let taken = mpv.request(json!(["screenshot-to-file", path.to_string_lossy(), "video"])).await;
+    let bytes = tokio::fs::read(&path).await.ok();
+    let _ = tokio::fs::remove_file(&path).await;
+    let bytes = bytes.filter(|_| taken.is_ok())?;
+    tokio::task::spawn_blocking(move || {
+        let img = decode_stored(&bytes)?;
+        Some(banding_score(&img.frame()))
+    })
+    .await
+    .ok()
+    .flatten()
+}
+
+/// Shared cached reader of the running in-app Apple player's frames, keyed by player address.
+#[cfg(mpv_apple)]
+static APPLE_FRAMES: std::sync::Mutex<Option<(usize, std::sync::Arc<super::apple::Frames>)>> =
+    std::sync::Mutex::new(None);
+
+#[cfg(mpv_apple)]
+async fn apple_frames(app: &AppHandle) -> Option<std::sync::Arc<super::apple::Frames>> {
+    use std::sync::Arc;
+
+    use super::{Conn, Engine};
+
+    let state = app.state::<AppState>();
+    let guard = state.mpv.conn.lock().await;
+    let Conn { engine: Engine::InApp(player), .. } = guard.as_ref()? else { return None };
+    let key = player as *const _ as usize;
+    let mut cached = APPLE_FRAMES.locked();
+    match cached.as_ref() {
+        Some((k, f)) if *k == key => Some(f.clone()),
+        _ => {
+            let f = Arc::new(player.frames()?);
+            *cached = Some((key, f.clone()));
+            Some(f)
+        }
+    }
+}
+
 /// Read the frame shown now with our detector, in memory: libmpv runs in
 /// the app here ([`super::apple::Frames`]).
 #[cfg(mpv_apple)]
-async fn take_shot(app: AppHandle, load: u64, g: CropGeometry, still: Option<u64>) -> Shot {
-    use std::sync::{Arc, Mutex as StdMutex};
-
+async fn take_shot(app: AppHandle, load: u64, g: CropGeometry, still: Option<u64>, deband_only: bool) -> Shot {
     use polar_player::bars::detect;
     use polar_player::lookahead::PTS_SLACK;
 
-    use super::{apple::Frames, Conn, Engine};
-
-    /// The reader of the running player's frames, by the player it reads.
-    static FRAMES: StdMutex<Option<(usize, Arc<Frames>)>> = StdMutex::new(None);
-
-    let mut shot =
-        Shot { load, size: g.size, still, pts: None, measured: None, banding: None, written: 0, ours: Duration::ZERO };
+    let mut shot = Shot {
+        load,
+        size: g.size,
+        still,
+        pts: None,
+        measured: None,
+        banding: None,
+        deband_only,
+        written: 0,
+        ours: Duration::ZERO,
+    };
     let time_pos = || async {
         let mpv = &app.state::<AppState>().mpv;
         mpv.request(json!(["get_property", "time-pos"])).await.ok().and_then(|t| t.as_f64())
     };
-    let check_banding = app.state::<AppState>().mpv.tuned.locked().deband.is_auto();
-    let frames = {
-        let state = app.state::<AppState>();
-        let guard = state.mpv.conn.lock().await;
-        let Some(Conn { engine: Engine::InApp(player), .. }) = guard.as_ref() else { return shot };
-        let key = player as *const _ as usize;
-        let mut cached = FRAMES.locked();
-        match cached.as_ref() {
-            Some((k, f)) if *k == key => f.clone(),
-            _ => {
-                let Some(f) = player.frames().map(Arc::new) else { return shot };
-                *cached = Some((key, f.clone()));
-                f
-            }
-        }
-    };
+    let check_banding = deband_only || app.state::<AppState>().mpv.tuned.locked().deband.is_auto();
+    let Some(frames) = apple_frames(&app).await else { return shot };
     let started = Instant::now();
-    let before = time_pos().await;
+    let before = if deband_only { None } else { time_pos().await };
     let read = tokio::task::spawn_blocking(move || {
         frames.read(|frame| {
-            let measured = detect(&frame, g.levels).map(|m| m.scaled((frame.w as i64, frame.h as i64), g.size));
+            let measured = if deband_only {
+                None
+            } else {
+                Some(detect(&frame, g.levels).map(|m| m.scaled((frame.w as i64, frame.h as i64), g.size)))
+            };
             let banding = check_banding.then(|| banding_score(&frame));
             (measured, banding)
         })
@@ -223,17 +290,88 @@ async fn take_shot(app: AppHandle, load: u64, g: CropGeometry, still: Option<u64
     .flatten();
     if read.is_none() {
         // The player may have gone: open a reader of the next one.
-        *FRAMES.locked() = None;
+        *APPLE_FRAMES.locked() = None;
     }
     // A new frame shown meanwhile: which of the two was read isn't sure.
-    let after = time_pos().await;
-    shot.pts = before.zip(after).filter(|(b, a)| (a - b).abs() <= PTS_SLACK).map(|(b, _)| b);
+    if !deband_only {
+        let after = time_pos().await;
+        shot.pts = before.zip(after).filter(|(b, a)| (a - b).abs() <= PTS_SLACK).map(|(b, _)| b);
+    }
     if let Some((m, b)) = read {
-        shot.measured = Some(m);
+        shot.measured = m;
         shot.banding = b;
     }
     shot.ours = started.elapsed();
     shot
+}
+
+/// Lightweight in-memory banding-only frame sample for standalone `DebandMode::Auto` on Apple.
+#[cfg(mpv_apple)]
+async fn take_banding_shot(app: &AppHandle) -> Option<f32> {
+    let frames = apple_frames(app).await?;
+    let score = tokio::task::spawn_blocking(move || frames.read(|frame| banding_score(&frame))).await.ok().flatten();
+    if score.is_none() {
+        *APPLE_FRAMES.locked() = None;
+    }
+    score
+}
+
+/// Periodic banding detector for `DebandMode::Auto` when `autocrop` is off.
+pub(super) async fn auto_deband(app: AppHandle, run: u64) {
+    let mut last_load = 0u64;
+    let mut auto_deband_active = false;
+    let mut delay = Duration::from_secs(1);
+    loop {
+        tokio::time::sleep(delay).await;
+        delay = AUTO_DEBAND_EVERY;
+        let state = app.state::<AppState>();
+        let mpv = &state.mpv;
+        let tune = *mpv.tuned.locked();
+        if !tune.deband.is_auto()
+            || tune.autocrop
+            || !mpv.is_connected()
+            || mpv.deband_run.load(Ordering::SeqCst) != run
+        {
+            break;
+        }
+        let load = mpv.loads.load(Ordering::SeqCst);
+        if load == 0 {
+            auto_deband_active = false;
+            last_load = 0;
+            continue;
+        }
+        if load != last_load {
+            auto_deband_active = false;
+            last_load = load;
+        }
+        let Ok(vals) =
+            mpv.request_batch(&[json!(["get_property", "pause"]), json!(["get_property", "idle-active"])]).await
+        else {
+            continue;
+        };
+        let paused = vals.first().and_then(|r| r.as_ref().ok()).and_then(Value::as_bool).unwrap_or(true);
+        let idle = vals.get(1).and_then(|r| r.as_ref().ok()).and_then(Value::as_bool).unwrap_or(true);
+        if paused || idle {
+            continue;
+        }
+        let Some(score) = take_banding_shot(&app).await else {
+            continue;
+        };
+        let tune_now = *mpv.tuned.locked();
+        if !tune_now.deband.is_auto()
+            || tune_now.autocrop
+            || !mpv.is_connected()
+            || mpv.deband_run.load(Ordering::SeqCst) != run
+            || mpv.loads.load(Ordering::SeqCst) != load
+        {
+            continue;
+        }
+        let next_on = next_deband_state(auto_deband_active, score);
+        if next_on != auto_deband_active {
+            auto_deband_active = next_on;
+            let _ = mpv.set_prop("deband", if next_on { "yes" } else { "no" }).await;
+        }
+    }
 }
 
 /// A screenshot that hasn't come back after this long no longer holds up the next.
@@ -352,6 +490,7 @@ pub(super) async fn autocrop(app: AppHandle, run: u64) {
     let (shot_tx, mut shot_rx) = mpsc::unbounded_channel::<Shot>();
     let mut in_flight: Option<Instant> = None; // the screenshot on its way, since when
     let mut auto_deband_active = false;
+    let mut last_deband_check: Option<Instant> = None;
     let mut cost = Cost::default();
     loop {
         let event = tokio::select! {
@@ -363,17 +502,17 @@ pub(super) async fn autocrop(app: AppHandle, run: u64) {
                 let mpv = &state.mpv;
                 let load = mpv.loads.load(Ordering::SeqCst);
                 if let Some(score) = shot.banding {
-                    if mpv.tuned.locked().deband.is_auto() {
-                        let next_on = if auto_deband_active {
-                            score >= DEBAND_OFF_SCORE
-                        } else {
-                            score >= DEBAND_ON_SCORE
-                        };
+                    last_deband_check = Some(Instant::now());
+                    if shot.load == load && mpv.tuned.locked().deband.is_auto() {
+                        let next_on = next_deband_state(auto_deband_active, score);
                         if next_on != auto_deband_active {
                             auto_deband_active = next_on;
                             let _ = mpv.set_prop("deband", if next_on { "yes" } else { "no" }).await;
                         }
                     }
+                }
+                if shot.deband_only {
+                    continue;
                 }
                 let Some(g) = geom.geometry().filter(|g| shot.load == load && g.size == shot.size) else {
                     if frames.give_up() {
@@ -405,13 +544,17 @@ pub(super) async fn autocrop(app: AppHandle, run: u64) {
         if !tune.autocrop || mpv.autocrop_run.load(Ordering::SeqCst) != run {
             break;
         }
+        if !tune.deband.is_auto() {
+            auto_deband_active = false;
+            last_deband_check = None;
+        }
         // The setting changed (mpv_tune may have added or removed cropdetect): read afresh.
         if tune.sampling() != frames.sampler.sampling() {
             frames.sampler = Sampler::new(tune.sampling());
             (filter, reading) = (CROPDETECT, None);
         }
         // Lock-free connection check (eliminates 60 Hz `conn.lock()` contention).
-        if !mpv.connected.load(Ordering::Acquire) {
+        if !mpv.is_connected() {
             break;
         }
         let mut geom_changed = false;
@@ -491,6 +634,8 @@ pub(super) async fn autocrop(app: AppHandle, run: u64) {
             jumps.reset();
             frames.reset();
             reading_ahead = None;
+            auto_deband_active = false;
+            last_deband_check = None;
         }
         // The lookahead starts with the load (from its opening bars), or
         // later when its setting turns on mid-video (from the bars shown
@@ -555,12 +700,22 @@ pub(super) async fn autocrop(app: AppHandle, run: u64) {
                     Some(n)
                 }
             };
-            let wanted = still.is_some() || frames.sampler.wants_shot();
-            if wanted && (still.is_some() || in_flight.is_none_or(|t| t.elapsed() >= SHOT_GIVE_UP)) {
+            let wanted_crop = still.is_some() || frames.sampler.wants_shot();
+            let wanted_deband = !wanted_crop
+                && tune.deband.is_auto()
+                && !paused
+                && last_deband_check.is_none_or(|t| t.elapsed() >= AUTO_DEBAND_EVERY);
+            if (wanted_crop || wanted_deband)
+                && (still.is_some() || in_flight.is_none_or(|t| t.elapsed() >= SHOT_GIVE_UP))
+            {
                 in_flight = Some(Instant::now());
+                let deband_only = !wanted_crop;
+                if deband_only {
+                    last_deband_check = Some(Instant::now());
+                }
                 let (app, tx) = (app.clone(), shot_tx.clone());
                 tauri::async_runtime::spawn(async move {
-                    let _ = tx.send(take_shot(app, load, g, still).await);
+                    let _ = tx.send(take_shot(app, load, g, still, deband_only).await);
                 });
             }
         }
@@ -576,11 +731,19 @@ pub(super) async fn autocrop(app: AppHandle, run: u64) {
         }
     }
     let state = app.state::<AppState>();
+    let mut is_current_run = false;
     {
         let mut slot = state.mpv.crop_events.locked();
         if slot.as_ref().is_some_and(|(r, _)| *r == run) {
             *slot = None;
+            is_current_run = true;
         }
+    }
+    if is_current_run {
+        stop_ahead(&state.mpv);
+    }
+    if state.mpv.held.swap(false, Ordering::SeqCst) {
+        let _ = state.mpv.set_prop("pause", false).await;
     }
     let unobserve_cmds: Vec<Value> = obs.iter().map(|(id, _)| json!(["unobserve_property", id])).collect();
     let _ = state.mpv.request_batch(&unobserve_cmds).await;
@@ -595,5 +758,20 @@ async fn send_zoom(mpv: &Mpv, frames: &Frames, zoom: &mut CropZoom, load: u64, g
         } else {
             zoom.unsent();
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn auto_deband_hysteresis_requires_on_and_off_thresholds() {
+        assert!(!next_deband_state(false, DEBAND_ON_SCORE - 0.1));
+        assert!(next_deband_state(false, DEBAND_ON_SCORE));
+        // Stays enabled in the hysteresis band between OFF and ON thresholds.
+        assert!(next_deband_state(true, DEBAND_OFF_SCORE));
+        assert!(next_deband_state(true, (DEBAND_OFF_SCORE + DEBAND_ON_SCORE) * 0.5));
+        assert!(!next_deband_state(true, DEBAND_OFF_SCORE - 0.1));
     }
 }

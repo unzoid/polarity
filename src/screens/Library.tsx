@@ -1,9 +1,10 @@
 import "../styles/screens.css";
-import { memo, useCallback, useEffect, useMemo, useRef, useState, type FormEvent, type ReactNode, type SyntheticEvent } from "react";
-import { ConfirmDeleteButton } from "../components/ConfirmDeleteButton";
+import { memo, useCallback, useEffect, useMemo, useRef, useState, type DragEvent, type FormEvent, type KeyboardEvent, type ReactNode, type SyntheticEvent } from "react";
+import { useQueryClient } from "@tanstack/react-query";
 import { DownloadGlyph } from "../components/DownloadButton";
 import { DownloadsPage, downloadLine } from "../components/downloads/DownloadsPage";
-import { ChevronLeft, ChevronRight, Close, Download, Play, Plus, Trailer } from "../components/icons";
+import { Dropdown } from "../components/Dropdown";
+import { ArrowDown, ArrowUp, Check, ChevronLeft, ChevronRight, Close, Copy, Download, More, Play, Plus, Shuffle, Trailer, Trash } from "../components/icons";
 import { FilteredCollection } from "../components/library/CollectionFilters";
 import { NewPlaylistTray } from "../components/library/NewPlaylistTray";
 import { Selectable, SelectButton, TrashFlow, useSelection, type Selection } from "../components/library/Trash";
@@ -17,28 +18,48 @@ import { PosterGrid } from "../components/title/PosterGrid";
 import { buttonClass } from "../components/ui/Button";
 import { EmptyScene } from "../components/ui/EmptyScene";
 import { EmptyState } from "../components/ui/EmptyState";
+import { MenuItem, MenuPopup, MenuRoot, MenuSeparator, MenuTrigger } from "../components/ui/Menu";
 import { progressFraction, progressItem } from "../lib/catalog";
 import { errorMessage } from "../lib/errors";
-import { formatBytes, formatRemaining } from "../lib/format";
+import { formatBytes, formatRemaining, runtimeSeconds } from "../lib/format";
 import {
-  createPlaylist, deletePlaylist, localStream, MAX_PLAYLISTS, needsFacts, readLibraryView,
-  removeFromPlaylist, removeManyFromPlaylist, renamePlaylist, useLeaving, usePlaylists,
-  useSavedEntries, useWatchedEntries, watchedFraction,
+  createPlaylist, deletePlaylist, factsOf, isWatched, localStream, MAX_PLAYLISTS, needsFacts, readLibraryView,
+  removeFromPlaylist, removeManyFromPlaylist, renamePlaylist, reorderPlaylist, useLeaving, usePlaylists,
+  useSavedEntries, useTitleFacts, useWatchedEntries, watchedFraction,
   type Download as DownloadRecord, type LibraryCollectionName, type PlaylistItem,
 } from "../lib/library";
+import {
+  computePlaylistProgress, formatPlaylistJson, formatPlaylistMarkdown, formatRemainingMinutes,
+  movePlaylistItem, PLAYLIST_SORT_OPTIONS, playlistFileSlug, samePlaylistOrder,
+  shuffleUnwatchedFirst, sortPlaylistItems, type PlaylistSortMode,
+} from "../lib/library/playlistTools";
 import { fileKind, fileTitle, forgetRecent, playRecent, useRecentFiles, type RecentFile } from "../lib/localFiles";
-import { useLibrary, useWatchHistory } from "../lib/net";
+import { keys, useLibrary, useWatchHistory } from "../lib/net";
 import { useNavigation, useRouter, type Route } from "../lib/router";
-import type { LibraryItem, MetaPreview, Progress } from "../lib/types";
+import type { LibraryItem, Meta, MetaPreview, Progress } from "../lib/types";
 import { useFormFactor } from "../lib/ui";
 
 type Collection = Extract<Route, { name: "library-collection" }>["view"];
 type Open = { view: Collection } | { view: "playlist"; id: string; fresh: boolean };
 
-const EMPTY_IDS: string[] = [];
 const EMPTY_DOWNLOADS: DownloadRecord[] = [];
+const EMPTY_PLAYLIST_ITEMS: PlaylistItem[] = [];
 const GRID_INITIAL = 48;
 const GRID_STEP = 48;
+
+function downloadTextFile(filename: string, content: string, mime: string): boolean {
+  if (typeof Blob === "undefined" || typeof URL === "undefined" || typeof URL.createObjectURL !== "function") return false;
+  const url = URL.createObjectURL(new Blob([content], { type: mime }));
+  const link = document.createElement("a");
+  link.href = url;
+  link.download = filename;
+  link.style.display = "none";
+  document.body.append(link);
+  link.click();
+  link.remove();
+  window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+  return true;
+}
 
 const progressPreviewCache = new WeakMap<Progress, MetaPreview>();
 function memoProgressItem(p: Progress): MetaPreview {
@@ -50,33 +71,44 @@ function memoProgressItem(p: Progress): MetaPreview {
   return hit;
 }
 
+function serializeLibraryView(collection: LibraryCollectionName, query: string): string {
+  const v = readLibraryView(collection);
+  return `${collection}\0${v.kind}\0${v.status}\0${v.genre}\0${v.decade}\0${v.sort}\0${query.trim()}`;
+}
+
 /** Progressively reveals a large grid so opening Saved/Watched with 200+ titles doesn't mount every card on frame 0. */
-function useProgressiveLimit(items: readonly unknown[] | undefined) {
-  const [limit, setLimit] = useState(GRID_INITIAL);
+function useProgressiveLimit(items: readonly unknown[] | undefined, viewKey: string) {
+  const [state, setState] = useState({ viewKey, limit: GRID_INITIAL });
   const sentinelRef = useRef<HTMLDivElement>(null);
   const total = items?.length ?? 0;
+  const limit = state.viewKey === viewKey ? state.limit : GRID_INITIAL;
 
   useEffect(() => {
-    setLimit(GRID_INITIAL);
-  }, [items]);
+    setState((prev) => (prev.viewKey === viewKey ? prev : { viewKey, limit: GRID_INITIAL }));
+  }, [viewKey]);
 
   const hasMore = total > limit;
   useEffect(() => {
     if (!hasMore) return;
     const el = sentinelRef.current;
     if (!el || typeof IntersectionObserver === "undefined") {
-      setLimit(total);
+      setState({ viewKey, limit: total });
       return;
     }
     const io = new IntersectionObserver(
       (entries) => {
-        if (entries.some((e) => e.isIntersecting)) setLimit((n) => Math.min(total, n + GRID_STEP));
+        if (entries.some((e) => e.isIntersecting)) {
+          setState((prev) => ({
+            viewKey,
+            limit: Math.min(total, (prev.viewKey === viewKey ? prev.limit : GRID_INITIAL) + GRID_STEP),
+          }));
+        }
       },
       { rootMargin: "400px 0px" },
     );
     io.observe(el);
     return () => io.disconnect();
-  }, [hasMore, total]);
+  }, [hasMore, total, viewKey]);
 
   return { limit, hasMore, sentinelRef };
 }
@@ -88,6 +120,8 @@ function useProgressiveLimit(items: readonly unknown[] | undefined) {
  */
 function useCollectionFacts(collection: LibraryCollectionName) {
   const [facts, setFacts] = useState(() => needsFacts(readLibraryView(collection)));
+  const [query, setQuery] = useState("");
+  const rootRef = useRef<HTMLDivElement>(null);
   const timerRef = useRef<number | undefined>(undefined);
 
   useEffect(() => () => window.clearTimeout(timerRef.current), []);
@@ -103,22 +137,25 @@ function useCollectionFacts(collection: LibraryCollectionName) {
 
   const onInputCapture = useCallback(
     (e: FormEvent<HTMLDivElement>) => {
-      if (facts) return;
       const target = e.target;
-      if (target instanceof HTMLInputElement && target.value.trim()) setFacts(true);
+      if (target instanceof HTMLInputElement) {
+        if (target.closest(".library-search")) setQuery(target.value);
+        if (!facts && target.value.trim()) setFacts(true);
+      }
     },
     [facts],
   );
 
   const onInteractCapture = useCallback(() => {
-    if (facts) return;
     window.clearTimeout(timerRef.current);
     timerRef.current = window.setTimeout(() => {
-      if (needsFacts(readLibraryView(collection))) setFacts(true);
+      const input = rootRef.current?.querySelector<HTMLInputElement>(".library-search input");
+      if (input) setQuery(input.value);
+      if (!facts && needsFacts(readLibraryView(collection))) setFacts(true);
     }, 0);
   }, [facts, collection]);
 
-  return { facts, onFilterIntentCapture, onInputCapture, onInteractCapture };
+  return { facts, query, rootRef, onFilterIntentCapture, onInputCapture, onInteractCapture };
 }
 function useOpen() {
   const { navigate } = useNavigation();
@@ -300,11 +337,13 @@ function useWatching(): ReadonlyMap<string, string> {
 const SavedPosterGrid = memo(function SavedPosterGrid({
   items,
   watching,
+  viewKey,
 }: {
   items: LibraryItem[] | undefined;
   watching: ReadonlyMap<string, string>;
+  viewKey: string;
 }) {
-  const { limit, hasMore, sentinelRef } = useProgressiveLimit(items);
+  const { limit, hasMore, sentinelRef } = useProgressiveLimit(items, viewKey);
   const shown = items && items.length > limit ? items.slice(0, limit) : items;
   return (
     <>
@@ -318,8 +357,14 @@ const SavedPosterGrid = memo(function SavedPosterGrid({
   );
 });
 
-const WatchedPosterGrid = memo(function WatchedPosterGrid({ items }: { items: Progress[] | undefined }) {
-  const { limit, hasMore, sentinelRef } = useProgressiveLimit(items);
+const WatchedPosterGrid = memo(function WatchedPosterGrid({
+  items,
+  viewKey,
+}: {
+  items: Progress[] | undefined;
+  viewKey: string;
+}) {
+  const { limit, hasMore, sentinelRef } = useProgressiveLimit(items, viewKey);
   const shown = items && items.length > limit ? items.slice(0, limit) : items;
   return (
     <>
@@ -334,16 +379,19 @@ const WatchedPosterGrid = memo(function WatchedPosterGrid({ items }: { items: Pr
 });
 
 function Saved() {
-  const { facts, onFilterIntentCapture, onInputCapture, onInteractCapture } = useCollectionFacts("saved");
+  const { facts, query, rootRef, onFilterIntentCapture, onInputCapture, onInteractCapture } = useCollectionFacts("saved");
   const entries = useSavedEntries(facts);
   const watching = useWatching();
   const renderGrid = useCallback(
-    (items: LibraryItem[] | undefined) => <SavedPosterGrid items={items} watching={watching} />,
-    [watching],
+    (items: LibraryItem[] | undefined) => (
+      <SavedPosterGrid items={items} watching={watching} viewKey={serializeLibraryView("saved", query)} />
+    ),
+    [watching, query],
   );
   if (entries?.length === 0) return <EmptyScene art="shelf" title="Nothing saved yet">Titles you save with + on their page appear here.</EmptyScene>;
   return (
     <div
+      ref={rootRef}
       style={{ display: "contents" }}
       onPointerOverCapture={onFilterIntentCapture}
       onFocusCapture={onFilterIntentCapture}
@@ -357,12 +405,18 @@ function Saved() {
 }
 
 function WatchedGrid() {
-  const { facts, onFilterIntentCapture, onInputCapture, onInteractCapture } = useCollectionFacts("watched");
+  const { facts, query, rootRef, onFilterIntentCapture, onInputCapture, onInteractCapture } = useCollectionFacts("watched");
   const entries = useWatchedEntries(facts);
-  const renderGrid = useCallback((items: Progress[] | undefined) => <WatchedPosterGrid items={items} />, []);
+  const renderGrid = useCallback(
+    (items: Progress[] | undefined) => (
+      <WatchedPosterGrid items={items} viewKey={serializeLibraryView("watched", query)} />
+    ),
+    [query],
+  );
   if (entries?.length === 0) return <EmptyScene art="tv" title="Nothing watched yet">Movies and shows you watch appear here.</EmptyScene>;
   return (
     <div
+      ref={rootRef}
       style={{ display: "contents" }}
       onPointerOverCapture={onFilterIntentCapture}
       onFocusCapture={onFilterIntentCapture}
@@ -397,29 +451,233 @@ function Playlists({ onBack, onOpen }: { onBack: () => void; onOpen: (id: string
 
 function PlaylistView({ id, fresh, onClose, backLabel }: { id: string; fresh: boolean; onClose: () => void; backLabel: string }) {
   const playlist = usePlaylists().find((p) => p.id === id);
-  const itemIds = useMemo(() => playlist?.items.map((i) => i.id) ?? EMPTY_IDS, [playlist?.items]);
-  const selection = useSelection(itemIds);
+  const items = playlist?.items ?? EMPTY_PLAYLIST_ITEMS;
+  const { navigate } = useNavigation();
+  const { data: history } = useWatchHistory();
+  const queryClient = useQueryClient();
+
+  const [sortMode, setSortMode] = useState<PlaylistSortMode>("custom");
+  const [toolStatus, setToolStatus] = useState<"Copied" | "Saved .md" | "Exported" | null>(null);
+  const [dragIndex, setDragIndex] = useState<number | null>(null);
+  const [dropIndex, setDropIndex] = useState<number | null>(null);
+
+  const statusTimer = useRef<number | undefined>(undefined);
   const scope = useRef<HTMLDivElement>(null);
+  const flashStatus = useCallback((status: "Copied" | "Saved .md" | "Exported") => {
+    setToolStatus(status);
+    window.clearTimeout(statusTimer.current);
+    statusTimer.current = window.setTimeout(() => setToolStatus(null), 2000);
+  }, []);
+
+  useEffect(() => {
+    setSortMode("custom");
+    setDragIndex(null);
+    setDropIndex(null);
+  }, [id]);
+
+  useEffect(() => () => window.clearTimeout(statusTimer.current), []);
+
+  const needsYearFacts = sortMode === "year-desc" || sortMode === "year-asc";
+  const hasSeries = useMemo(() => items.some((i) => i.type === "series"), [items]);
+  const titleFacts = useTitleFacts(items, needsYearFacts || hasSeries);
+
+  const { mergedFacts, runtimesById } = useMemo(() => {
+    const facts = new Map(titleFacts);
+    const runtimes = new Map<string, number>();
+    const historyById = new Map((history ?? []).map((p) => [p.metaId, p]));
+    for (const item of items) {
+      const cached = queryClient.getQueryData<Meta>(keys.meta(item.type, item.id));
+      if (cached) {
+        const existing = facts.get(item.id);
+        if (!existing || existing.year === undefined || (item.type === "series" && existing.lastEpisode === undefined)) {
+          const derived = factsOf(cached);
+          facts.set(item.id, existing ? { ...existing, ...derived, genres: derived.genres.length ? derived.genres : existing.genres } : derived);
+        }
+        const secs = runtimeSeconds(cached.runtime);
+        if (secs > 0) runtimes.set(item.id, Math.round(secs / 60));
+      }
+      if (!runtimes.has(item.id) && item.type === "movie") {
+        const hp = historyById.get(item.id);
+        if (hp && hp.duration > 60) runtimes.set(item.id, Math.round(hp.duration / 60));
+      }
+    }
+    return { mergedFacts: facts, runtimesById: runtimes };
+  }, [items, titleFacts, history, queryClient]);
+
+  const watchedIds = useMemo(() => {
+    const out = new Set<string>();
+    if (!history) return out;
+    for (const p of history) {
+      if (!isWatched(p.position, p.duration)) continue;
+      if (p.type === "movie") {
+        out.add(p.metaId);
+      } else {
+        const lastEp = mergedFacts.get(p.metaId)?.lastEpisode;
+        if (lastEp && lastEp === p.videoId) out.add(p.metaId);
+      }
+    }
+    return out;
+  }, [history, mergedFacts]);
+
+  const progress = useMemo(() => computePlaylistProgress(items, watchedIds, runtimesById), [items, watchedIds, runtimesById]);
+  const remainingLabel = useMemo(() => formatRemainingMinutes(progress.remainingMinutes), [progress.remainingMinutes]);
+  const displayedItems = useMemo(() => sortPlaylistItems(items, sortMode, mergedFacts, watchedIds), [items, sortMode, mergedFacts, watchedIds]);
+  const itemIds = useMemo(() => displayedItems.map((i) => i.id), [displayedItems]);
+  const selection = useSelection(itemIds);
+  const orderDiffers = sortMode !== "custom" && !samePlaylistOrder(displayedItems, items);
+  const canReorder = sortMode === "custom" && !selection.selecting && items.length > 1;
+
+  const openItem = useCallback(
+    (item: PlaylistItem) => {
+      const preview: MetaPreview = {
+        id: item.id,
+        type: item.type,
+        name: item.name ?? "",
+        ...(item.poster ? { poster: item.poster } : {}),
+      };
+      navigate({ name: "detail", type: item.type, id: item.id, preview });
+    },
+    [navigate],
+  );
+
+  const onPlayAll = useCallback(() => {
+    if (!displayedItems.length) return;
+    const target = displayedItems.find((item) => !watchedIds.has(item.id)) ?? displayedItems[0];
+    openItem(target);
+  }, [displayedItems, watchedIds, openItem]);
+
+  const onShuffle = useCallback(() => {
+    if (!displayedItems.length) return;
+    const shuffled = shuffleUnwatchedFirst(displayedItems, watchedIds);
+    if (shuffled[0]) openItem(shuffled[0]);
+  }, [displayedItems, watchedIds, openItem]);
+
+  const onApplyOrder = useCallback(() => {
+    reorderPlaylist(id, displayedItems);
+    setSortMode("custom");
+  }, [id, displayedItems]);
+
+  const onMoveItem = useCallback(
+    (fromIndex: number, toIndex: number, refocusId?: string) => {
+      const next = movePlaylistItem(items, fromIndex, toIndex);
+      if (samePlaylistOrder(next, items)) return;
+      reorderPlaylist(id, next);
+      if (refocusId) {
+        window.requestAnimationFrame(() => {
+          const entry = scope.current?.querySelector<HTMLElement>(`[data-trash-key="${CSS.escape(refocusId)}"] .card`);
+          entry?.focus({ preventScroll: true });
+        });
+      }
+    },
+    [id, items],
+  );
+
+  const onCopyMarkdown = useCallback(() => {
+    if (!playlist) return;
+    const markdown = formatPlaylistMarkdown({ name: playlist.name, items: displayedItems }, mergedFacts, watchedIds);
+    const fallbackDownload = () => {
+      if (downloadTextFile(`${playlistFileSlug(playlist.name)}.md`, markdown, "text/markdown;charset=utf-8")) flashStatus("Saved .md");
+    };
+    if (typeof navigator !== "undefined" && typeof navigator.clipboard?.writeText === "function") {
+      void navigator.clipboard.writeText(markdown).then(() => flashStatus("Copied"), fallbackDownload);
+    } else {
+      fallbackDownload();
+    }
+  }, [playlist, displayedItems, mergedFacts, watchedIds, flashStatus]);
+
+  const onExportJson = useCallback(() => {
+    if (!playlist) return;
+    const json = formatPlaylistJson({ name: playlist.name, items: displayedItems });
+    const finish = () => flashStatus("Exported");
+    if (downloadTextFile(`${playlistFileSlug(playlist.name)}.json`, json, "application/json;charset=utf-8")) {
+      finish();
+    } else if (typeof navigator !== "undefined" && typeof navigator.clipboard?.writeText === "function") {
+      void navigator.clipboard.writeText(json).then(finish, () => {});
+    }
+  }, [playlist, displayedItems, flashStatus]);
+
+  const onDragStartItem = useCallback((index: number) => {
+    setDragIndex(index);
+    setDropIndex(index);
+  }, []);
+
+  const onDragOverItem = useCallback((index: number) => {
+    setDropIndex((prev) => (prev === index ? prev : index));
+  }, []);
+
+  const onDropItem = useCallback(
+    (targetIndex: number) => {
+      if (dragIndex !== null && dragIndex !== targetIndex) onMoveItem(dragIndex, targetIndex);
+      setDragIndex(null);
+      setDropIndex(null);
+    },
+    [dragIndex, onMoveItem],
+  );
+
+  const onDragEndItem = useCallback(() => {
+    setDragIndex(null);
+    setDropIndex(null);
+  }, []);
+
   if (!playlist) return null;
-  const n = playlist.items.length;
+  const n = items.length;
+  const hasItems = n > 0 && !playlist.packed;
   return (
     <div className="playlist-view">
       <div className="playlist-view-head">
         <BackLink label={backLabel} onClick={onClose} />
-        <div className="playlist-view-title">
-          <input
-            key={playlist.name} className="playlist-name-input t-title2" defaultValue={playlist.name} maxLength={60} aria-label="Playlist name" autoFocus={fresh}
-            onFocus={(e) => fresh && e.currentTarget.select()}
-            onBlur={(e) => { if (e.target.value.trim()) renamePlaylist(id, e.target.value); else e.target.value = playlist.name; }}
-            onKeyDown={(e) => {
-              if (e.key === "Enter") e.currentTarget.blur();
-              if (e.key === "Escape") { e.stopPropagation(); e.currentTarget.value = playlist.name; e.currentTarget.blur(); }
-            }}
+        <input
+          key={playlist.name} className="playlist-name-input t-title1" defaultValue={playlist.name} maxLength={60} aria-label="Playlist name" autoFocus={fresh}
+          onFocus={(e) => fresh && e.currentTarget.select()}
+          onBlur={(e) => { if (e.target.value.trim()) renamePlaylist(id, e.target.value); else e.target.value = playlist.name; }}
+          onKeyDown={(e) => {
+            if (e.key === "Enter") e.currentTarget.blur();
+            if (e.key === "Escape") { e.stopPropagation(); e.currentTarget.value = playlist.name; e.currentTarget.blur(); }
+          }}
+        />
+        <div className="playlist-meta t-callout tabular">
+          <span>{n} {n === 1 ? "title" : "titles"}</span>
+          {hasItems && progress.watched > 0 && <span>{progress.watched} watched</span>}
+          {hasItems && remainingLabel && <span>{remainingLabel}</span>}
+        </div>
+        {hasItems && progress.watched > 0 && (
+          <div className="playlist-progress" role="progressbar" aria-label="Playlist completion" aria-valuemin={0} aria-valuemax={100} aria-valuenow={progress.percent}>
+            <span style={{ width: `${progress.percent}%` }} />
+          </div>
+        )}
+        <div className="playlist-actions" role="toolbar" aria-label="Playlist tools">
+          {hasItems && (
+            <>
+              <button type="button" className="playlist-act playlist-act-primary" onClick={onPlayAll}>
+                <Play size={16} />
+                <span>Play</span>
+              </button>
+              <button type="button" className="playlist-act" onClick={onShuffle}>
+                <Shuffle size={16} />
+                <span>Shuffle</span>
+              </button>
+            </>
+          )}
+          <span className="playlist-actions-gap" />
+          {hasItems && (
+            <>
+              {orderDiffers && (
+                <button type="button" className="playlist-act playlist-act-quiet" onClick={onApplyOrder}>
+                  <Check size={16} />
+                  <span>Save Order</span>
+                </button>
+              )}
+              <Dropdown<PlaylistSortMode> label="Sort playlist" value={sortMode} onChange={setSortMode} options={PLAYLIST_SORT_OPTIONS} />
+              <SelectButton selection={selection} className="playlist-act" />
+            </>
+          )}
+          <PlaylistMoreMenu
+            hasItems={hasItems}
+            status={toolStatus}
+            onCopyMarkdown={onCopyMarkdown}
+            onExportJson={onExportJson}
+            onDelete={() => (deletePlaylist(id), onClose())}
           />
-          <span className="t-callout faint tabular">{n} {n === 1 ? "title" : "titles"}</span>
-          <span className="playlist-view-spacer" />
-          {n > 0 && !playlist.packed && <SelectButton selection={selection} className={buttonClass("glass", false, undefined, "sm")} />}
-          <ConfirmDeleteButton label="playlist" onConfirm={() => (deletePlaylist(id), onClose())} />
         </div>
       </div>
       {playlist.packed ? (
@@ -428,7 +686,26 @@ function PlaylistView({ id, fresh, onClose, backLabel }: { id: string; fresh: bo
         <EmptyScene art="cards" title="This playlist is empty">Add titles with the playlist button on their page.</EmptyScene>
       ) : (
         <div ref={scope} style={{ display: "contents" }}>
-          <PosterGrid>{playlist.items.map((item) => <PlaylistEntry key={item.id} playlistId={id} item={item} selection={selection} />)}</PosterGrid>
+          <PosterGrid>
+            {displayedItems.map((item, index) => (
+              <PlaylistEntry
+                key={item.id}
+                playlistId={id}
+                item={item}
+                index={index}
+                total={displayedItems.length}
+                selection={selection}
+                canReorder={canReorder}
+                isDragging={dragIndex === index}
+                isDragOver={dragIndex !== null && dropIndex === index && dragIndex !== index}
+                onMove={onMoveItem}
+                onDragStart={onDragStartItem}
+                onDragOver={onDragOverItem}
+                onDrop={onDropItem}
+                onDragEnd={onDragEndItem}
+              />
+            ))}
+          </PosterGrid>
         </div>
       )}
       <TrashFlow
@@ -441,25 +718,155 @@ function PlaylistView({ id, fresh, onClose, backLabel }: { id: string; fresh: bo
   );
 }
 
+function PlaylistMoreMenu({ hasItems, status, onCopyMarkdown, onExportJson, onDelete }: {
+  hasItems: boolean; status: string | null; onCopyMarkdown: () => void; onExportJson: () => void; onDelete: () => void;
+}) {
+  const [open, setOpen] = useState(false);
+  const [armed, setArmed] = useState(false);
+  return (
+    <MenuRoot modal={false} open={open} onOpenChange={(next) => { setOpen(next); if (!next) setArmed(false); }}>
+      <MenuTrigger className="playlist-act playlist-act-icon" aria-label="More playlist actions">
+        <span className="btn-glyph" key={status ? "done" : "more"}>{status ? <Check size={16} /> : <More size={18} />}</span>
+        <span className="playlist-status" role="status">{status}</span>
+      </MenuTrigger>
+      <MenuPopup side="bottom" align="end" sideOffset={8} collisionPadding={12} aria-label="Playlist actions">
+        {hasItems && (
+          <>
+            <MenuItem icon={<Copy />} onClick={onCopyMarkdown}>Copy as Markdown</MenuItem>
+            <MenuItem icon={<Download />} onClick={onExportJson}>Export as JSON</MenuItem>
+            <MenuSeparator />
+          </>
+        )}
+        <MenuItem icon={<Trash />} danger closeOnClick={armed} onClick={() => (armed ? onDelete() : setArmed(true))}>
+          {armed ? "Click Again to Delete" : "Delete Playlist"}
+        </MenuItem>
+      </MenuPopup>
+    </MenuRoot>
+  );
+}
+
 const PlaylistEntry = memo(function PlaylistEntry({
   playlistId,
   item,
+  index,
+  total,
   selection,
+  canReorder,
+  isDragging,
+  isDragOver,
+  onMove,
+  onDragStart,
+  onDragOver,
+  onDrop,
+  onDragEnd,
 }: {
   playlistId: string;
   item: PlaylistItem;
+  index: number;
+  total: number;
   selection: Selection;
+  canReorder: boolean;
+  isDragging: boolean;
+  isDragOver: boolean;
+  onMove: (from: number, to: number, refocusId?: string) => void;
+  onDragStart: (index: number) => void;
+  onDragOver: (index: number) => void;
+  onDrop: (index: number) => void;
+  onDragEnd: () => void;
 }) {
   const shown = usePlaylistItem(item);
   const fallbackItem = useMemo<MetaPreview>(() => ({ id: item.id, type: item.type, name: "" }), [item.id, item.type]);
+  const title = shown?.name || item.name || "title";
+
+  const onKeyDown = useCallback(
+    (e: KeyboardEvent<HTMLDivElement>) => {
+      if (!canReorder || !e.altKey) return;
+      if (e.key === "ArrowUp" && index > 0) {
+        e.preventDefault();
+        e.stopPropagation();
+        onMove(index, index - 1, item.id);
+      } else if (e.key === "ArrowDown" && index < total - 1) {
+        e.preventDefault();
+        e.stopPropagation();
+        onMove(index, index + 1, item.id);
+      }
+    },
+    [canReorder, index, total, onMove, item.id],
+  );
+
+  const handleDragStart = useCallback(
+    (e: DragEvent<HTMLDivElement>) => {
+      if (!canReorder) return;
+      e.dataTransfer.effectAllowed = "move";
+      e.dataTransfer.setData("text/plain", item.id);
+      onDragStart(index);
+    },
+    [canReorder, item.id, index, onDragStart],
+  );
+
+  const handleDragOver = useCallback(
+    (e: DragEvent<HTMLDivElement>) => {
+      if (!canReorder) return;
+      e.preventDefault();
+      e.dataTransfer.dropEffect = "move";
+      onDragOver(index);
+    },
+    [canReorder, index, onDragOver],
+  );
+
+  const handleDrop = useCallback(
+    (e: DragEvent<HTMLDivElement>) => {
+      if (!canReorder) return;
+      e.preventDefault();
+      onDrop(index);
+    },
+    [canReorder, index, onDrop],
+  );
+
   return (
     <Selectable id={item.id} label={shown?.name ?? "Title"} selection={selection} className="playlist-entry">
-      <PosterCard item={shown ?? fallbackItem} />
-      {!selection.selecting && (
-        <button className="playlist-remove" aria-label={`Remove ${shown?.name ?? "title"} from playlist`} title="Remove from playlist" onClick={() => removeFromPlaylist(playlistId, item.id)}>
-          <Close size={14} strokeWidth={2.5} />
-        </button>
-      )}
+      <div
+        className="playlist-entry-inner"
+        draggable={canReorder || undefined}
+        data-dragging={isDragging || undefined}
+        data-drag-over={isDragOver || undefined}
+        onKeyDown={onKeyDown}
+        onDragStart={canReorder ? handleDragStart : undefined}
+        onDragOver={canReorder ? handleDragOver : undefined}
+        onDrop={canReorder ? handleDrop : undefined}
+        onDragEnd={canReorder ? onDragEnd : undefined}
+      >
+        <PosterCard item={shown ?? fallbackItem} />
+        {!selection.selecting && (
+          <div className="playlist-entry-tools" role="group" aria-label={`Edit ${title}`}>
+            {canReorder && (
+              <>
+                <button
+                  type="button"
+                  aria-label={`Move ${title} up`}
+                  title="Move earlier (Alt+Up)"
+                  disabled={index === 0}
+                  onClick={(e) => { e.stopPropagation(); onMove(index, index - 1); }}
+                >
+                  <ArrowUp size={14} />
+                </button>
+                <button
+                  type="button"
+                  aria-label={`Move ${title} down`}
+                  title="Move later (Alt+Down)"
+                  disabled={index === total - 1}
+                  onClick={(e) => { e.stopPropagation(); onMove(index, index + 1); }}
+                >
+                  <ArrowDown size={14} />
+                </button>
+              </>
+            )}
+            <button type="button" aria-label={`Remove ${title} from playlist`} title="Remove from playlist" onClick={(e) => { e.stopPropagation(); removeFromPlaylist(playlistId, item.id); }}>
+              <Close size={14} strokeWidth={2.25} />
+            </button>
+          </div>
+        )}
+      </div>
     </Selectable>
   );
 });

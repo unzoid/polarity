@@ -1,0 +1,479 @@
+/* Personal Watch Insights strip (DeskMy) and expanded modal sheet. */
+
+.dk-ws-strip {
+  display: flex;
+  align-items: center;
+  gap: calc(14 * var(--pt, 1px));
+  width: calc(100% - 2 * var(--dk-gutter, 26px));
+  margin: calc(10 * var(--pt, 1px)) var(--dk-gutter, 26px) 0;
+  padding: calc(12 * var(--pt, 1px)) calc(18 * var(--pt, 1px));
+  border: 1px solid rgb(var(--ink) / 0.11);
+  border-radius: calc(10 * var(--pt, 1px));
+  background: var(--surface-1, rgb(var(--ink) / 0.045));
+  color: var(--text);
+  text-align: left;
+  cursor: pointer;
+  transition: background-color 150ms ease, border-color 150ms ease, transform 130ms var(--ease-out);
+}
+
+.dk-ws-strip:active {
+  transform: scale(0.992);
+}
+
+.dk-ws-strip:focus-visible {
+  outline: 2px solid var(--dk-accent, var(--accent));
+  outline-offset: 2px;
+}
+
+.dk-ws-strip-icon {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: calc(36 * var(--pt, 1px));
+  color: var(--text-2);
+}
+
+.dk-ws-strip-icon svg {
+  width: calc(20 * var(--pt, 1px));
+  height: calc(20 * var(--pt, 1px));
+}
+
+.dk-ws-strip-body {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: calc(4 * var(--pt, 1px)) calc(8 * var(--pt, 1px));
+  font-size: calc(14.5 * var(--pt, 1px));
+  line-height: 1.35;
+  color: var(--text-2);
+  font-variant-numeric: tabular-nums;
+}
+
+.dk-ws-strip-lead {
+  color: var(--text);
+  font-weight: 600;
+  letter-spacing: -0.01em;
+}
+
+.dk-ws-strip-sep {
+  color: var(--text-3);
+  user-select: none;
+}
+
+.dk-ws-strip-cta {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: calc(5 * var(--pt, 1px));
+  font-size: calc(13.5 * var(--pt, 1px));
+  font-weight: 600;
+  color: var(--text-2);
+  white-space: nowrap;
+  transition: color 150ms ease;
+}
+
+.dk-ws-strip-cta svg {
+  width: calc(16 * var(--pt, 1px));
+  height: calc(16 * var(--pt, 1px));
+  opacity: 0.72;
+  transition: transform 160ms var(--ease-out), opacity 150ms ease;
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .dk-ws-strip:hover {
+    background: rgb(var(--ink) / 0.085);
+    border-color: rgb(var(--ink) / 0.18);
+  }
+  .dk-ws-strip:hover .dk-ws-strip-cta {
+    color: var(--text);
+  }
+  .dk-ws-strip:hover .dk-ws-strip-cta svg {
+    transform: translateX(2px);
+    opacity: 1;
+  }
+}
+
+/* --- Expanded Watch Insights Modal: a viewing log, three type sizes (56 / 15 / 12.5), no inner borders. --- */
+
+.dk-ws-layer {
+  position: fixed;
+  inset: 0;
+  z-index: var(--z-modal, 900);
+  display: grid;
+  place-items: center;
+  padding: 20px;
+  outline: none;
+}
+
+.dk-ws-scrim {
+  position: fixed;
+  inset: 0;
+  background: rgb(0 0 0 / 0.62);
+  -webkit-backdrop-filter: blur(12px) saturate(110%);
+  backdrop-filter: blur(12px) saturate(110%);
+  animation: dk-ws-fade-in 180ms var(--ease-out) both;
+}
+
+:root[data-scheme="light"] .dk-ws-scrim {
+  background: rgb(0 0 0 / 0.34);
+}
+
+.dk-ws-dialog {
+  --ws-bg: #111113;
+  position: relative;
+  z-index: 1;
+  display: flex;
+  flex-direction: column;
+  width: min(620px, calc(100vw - 32px));
+  max-height: min(90vh, 840px);
+  overflow: hidden;
+  border-radius: 20px;
+  background: var(--ws-bg);
+  color: var(--text);
+  box-shadow: 0 0 0 1px rgb(255 255 255 / 0.09), 0 32px 84px rgb(0 0 0 / 0.68);
+  animation: dk-ws-dialog-in 210ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+:root[data-scheme="light"] .dk-ws-dialog {
+  --ws-bg: #ffffff;
+  box-shadow: 0 0 0 1px rgb(0 0 0 / 0.08), 0 28px 72px rgb(0 0 0 / 0.2);
+}
+
+@keyframes dk-ws-fade-in {
+  from {
+    opacity: 0;
+  }
+}
+
+@keyframes dk-ws-dialog-in {
+  from {
+    opacity: 0;
+    transform: translateY(10px) scale(0.985);
+  }
+}
+
+.dk-ws-head {
+  flex: none;
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 22px 22px 0 28px;
+}
+
+.dk-ws-titles {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding-top: 4px;
+}
+
+.dk-ws-title {
+  margin: 0;
+  font-size: 15px;
+  font-weight: 600;
+  line-height: 1.3;
+  color: var(--text);
+}
+
+.dk-ws-sub {
+  margin: 0;
+  font-size: 12.5px;
+  color: var(--text-3);
+}
+
+.dk-ws-close {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 34px;
+  height: 34px;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: rgb(var(--ink) / 0.08);
+  color: var(--text-2);
+  cursor: pointer;
+  transition: background-color 140ms ease, color 140ms ease, transform 120ms var(--ease-out);
+}
+
+.dk-ws-close:active {
+  transform: scale(0.92);
+}
+
+.dk-ws-close:focus-visible {
+  outline: 2px solid var(--dk-accent, var(--accent));
+  outline-offset: 2px;
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .dk-ws-close:hover {
+    background: rgb(var(--ink) / 0.14);
+    color: var(--text);
+  }
+}
+
+.dk-ws-scroll {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: 28px 28px 28px;
+  display: flex;
+  flex-direction: column;
+  gap: 40px;
+  scrollbar-width: none;
+}
+
+.dk-ws-scroll > * {
+  flex: none;
+}
+
+.dk-ws-scroll::-webkit-scrollbar {
+  display: none;
+}
+
+/* The total, then the counts as one sentence. */
+.dk-ws-hero {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.dk-ws-total {
+  font-size: 56px;
+  font-weight: 700;
+  line-height: 1;
+  letter-spacing: -0.04em;
+  color: var(--text);
+  font-variant-numeric: tabular-nums;
+}
+
+.dk-ws-lead {
+  max-width: 44ch;
+  margin: 0;
+  font-size: 15px;
+  line-height: 1.5;
+  color: var(--text-2);
+  text-wrap: pretty;
+}
+
+.dk-ws-lead b {
+  font-weight: 600;
+  color: var(--text);
+}
+
+.dk-ws-section {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.dk-ws-section-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 16px;
+}
+
+.dk-ws-section-title {
+  margin: 0;
+  font-size: 15px;
+  font-weight: 600;
+  color: var(--text);
+}
+
+.dk-ws-readout {
+  min-width: 0;
+  font-size: 12.5px;
+  color: var(--text-2);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font-variant-numeric: tabular-nums;
+}
+
+/* One bar per day, height = time watched; empty days keep a 2px baseline so the run of time stays readable. */
+.dk-ws-bars {
+  display: flex;
+  align-items: stretch;
+  gap: 2px;
+  height: 72px;
+}
+
+.dk-ws-cell {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: flex-end;
+}
+
+.dk-ws-cell > i {
+  display: block;
+  width: 100%;
+  min-height: 2px;
+  border-radius: 1.5px 1.5px 0 0;
+  background: rgb(var(--ink) / 0.1);
+  transition: height 240ms var(--ease-out), background-color 120ms ease;
+}
+
+.dk-ws-cell[data-active] > i {
+  background: rgb(var(--ink) / 0.55);
+}
+
+.dk-ws-cell[data-active]:last-child > i,
+.dk-ws-cell[data-hover] > i {
+  background: var(--text);
+}
+
+.dk-ws-axis {
+  position: relative;
+  height: 16px;
+  margin-top: -4px;
+  font-size: 12.5px;
+  line-height: 16px;
+  color: var(--text-3);
+}
+
+.dk-ws-axis > span {
+  position: absolute;
+  top: 0;
+  padding-left: 6px;
+  border-left: 1px solid rgb(var(--ink) / 0.16);
+}
+
+.dk-ws-axis > .dk-ws-axis-today {
+  right: 0;
+  padding: 0;
+  border: 0;
+}
+
+/* Most watched: a ranked list, not a card grid. */
+.dk-ws-shows {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  margin: 0 -10px;
+  padding: 0;
+  list-style: none;
+}
+
+.dk-ws-show {
+  display: grid;
+  grid-template-columns: 16px 28px minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 14px;
+  width: 100%;
+  padding: 6px 10px;
+  border: 0;
+  border-radius: 10px;
+  background: transparent;
+  color: var(--text);
+  text-align: left;
+  cursor: pointer;
+  transition: background-color 140ms ease;
+}
+
+.dk-ws-show:focus-visible {
+  outline: 2px solid var(--dk-accent, var(--accent));
+  outline-offset: 0;
+}
+
+.dk-ws-show-rank {
+  font-size: 12.5px;
+  color: var(--text-3);
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+
+.dk-ws-show-poster {
+  display: grid;
+  place-items: center;
+  width: 28px;
+  aspect-ratio: 2 / 3;
+  border-radius: 4px;
+  overflow: hidden;
+  background: rgb(var(--ink) / 0.08);
+  color: var(--text-3);
+  font-size: 12.5px;
+  font-weight: 600;
+}
+
+.dk-ws-show-poster img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+.dk-ws-show-name {
+  font-size: 15px;
+  font-weight: 600;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.dk-ws-show-meta {
+  font-size: 12.5px;
+  color: var(--text-2);
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .dk-ws-show:hover {
+    background: rgb(var(--ink) / 0.06);
+  }
+}
+
+.dk-ws-offline {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: -12px 0 0;
+  font-size: 12.5px;
+  color: var(--text-3);
+  font-variant-numeric: tabular-nums;
+}
+
+.dk-ws-offline svg {
+  flex: none;
+}
+
+@media (max-width: 600px) {
+  .dk-ws-total {
+    font-size: 44px;
+  }
+  .dk-ws-section-head {
+    flex-direction: column;
+    gap: 2px;
+  }
+}
+
+:root[data-reduce-motion="on"] .dk-ws-scrim,
+:root[data-reduce-motion="on"] .dk-ws-dialog {
+  animation: none;
+}
+:root[data-reduce-motion="on"] .dk-ws-strip,
+:root[data-reduce-motion="on"] .dk-ws-show,
+:root[data-reduce-motion="on"] .dk-ws-close,
+:root[data-reduce-motion="on"] .dk-ws-cell > i {
+  transition: none;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  :root:not([data-reduce-motion="off"]) .dk-ws-scrim,
+  :root:not([data-reduce-motion="off"]) .dk-ws-dialog {
+    animation: none;
+  }
+  :root:not([data-reduce-motion="off"]) .dk-ws-strip,
+  :root:not([data-reduce-motion="off"]) .dk-ws-show,
+  :root:not([data-reduce-motion="off"]) .dk-ws-close,
+  :root:not([data-reduce-motion="off"]) .dk-ws-cell > i {
+    transition: none;
+  }
+}

@@ -1,7 +1,7 @@
-//! Token-gated loopback HTTP range server (`127.0.0.1`) for streaming the active torrent file.
+//! Token-gated loopback HTTP/1.1 range server (`127.0.0.1`) for streaming the active torrent file.
 //!
-//! Honors `Connection: keep-alive` when requested (e.g. FFmpeg/mpv container probes and bounded
-//! range reads) and closes immediately otherwise.
+//! Defaults to HTTP/1.1 persistent connections (honoring `Connection: close`) so container probes
+//! and bounded range reads reuse TCP sockets cleanly.
 
 use std::fmt::Write as _;
 use std::future::Future;
@@ -10,18 +10,61 @@ use std::net::Ipv4Addr;
 #[cfg(test)]
 use std::net::SocketAddr;
 use std::pin::Pin;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncSeek, AsyncSeekExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
+use tokio::sync::Notify;
+use tokio::task::JoinHandle;
 
 pub trait Body: AsyncRead + AsyncSeek + Send + Unpin {}
 impl<T: AsyncRead + AsyncSeek + Send + Unpin> Body for T {}
 
+/// Per-stream cancellation signal raced inside active HTTP transfers so closing or replacing a
+/// stream immediately drops parked readers and releases their permits/file handles.
+#[derive(Clone, Default)]
+pub struct CancelSignal {
+    done: Arc<AtomicBool>,
+    notify: Arc<Notify>,
+}
+
+impl CancelSignal {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn from_parts(done: Arc<AtomicBool>, notify: Arc<Notify>) -> Self {
+        Self { done, notify }
+    }
+
+    pub fn cancel(&self) {
+        self.done.store(true, Ordering::SeqCst);
+        self.notify.notify_waiters();
+    }
+
+    pub fn is_cancelled(&self) -> bool {
+        self.done.load(Ordering::SeqCst)
+    }
+
+    pub async fn cancelled(&self) {
+        loop {
+            let notified = self.notify.notified();
+            tokio::pin!(notified);
+            notified.as_mut().enable();
+            if self.done.load(Ordering::SeqCst) {
+                return;
+            }
+            notified.await;
+        }
+    }
+}
+
 pub struct Opened {
     pub body: Box<dyn Body>,
     pub len: u64,
+    pub cancel: Option<CancelSignal>,
 }
 
 pub type OpenFuture = Pin<Box<dyn Future<Output = Option<Opened>> + Send>>;
@@ -79,6 +122,7 @@ pub struct Server {
     #[cfg(test)]
     token: String,
     base_url: String,
+    accept_task: Mutex<Option<JoinHandle<()>>>,
 }
 
 impl Server {
@@ -90,7 +134,7 @@ impl Server {
         let prefix = Arc::<str>::from(format!("/{token}/"));
         let open = Arc::new(tokio::sync::Semaphore::new(MAX_CONNECTIONS));
         let pool = Arc::new(BufPool::default());
-        tokio::spawn(async move {
+        let accept_task = tokio::spawn(async move {
             loop {
                 let Ok((socket, _)) = listener.accept().await else {
                     tokio::time::sleep(Duration::from_millis(100)).await;
@@ -114,7 +158,14 @@ impl Server {
             #[cfg(test)]
             token,
             base_url,
+            accept_task: Mutex::new(Some(accept_task)),
         })
+    }
+
+    pub fn shutdown(&self) {
+        if let Some(task) = self.accept_task.lock().unwrap_or_else(PoisonError::into_inner).take() {
+            task.abort();
+        }
     }
 
     pub fn url(&self, id: u64, ext: Option<&str>) -> String {
@@ -127,6 +178,12 @@ impl Server {
 
     pub fn owns(&self, url: &str) -> bool {
         url.starts_with(&self.base_url)
+    }
+}
+
+impl Drop for Server {
+    fn drop(&mut self) {
+        self.shutdown();
     }
 }
 
@@ -204,6 +261,9 @@ async fn answer(mut socket: TcpStream, files: &dyn Files, prefix: &str, pool: &A
         let Some(mut file) = files.open(request.id).await else {
             return reply_error(&mut socket, &mut resp_buf, 404, None).await;
         };
+        if file.cancel.as_ref().is_some_and(CancelSignal::is_cancelled) {
+            return reply_error(&mut socket, &mut resp_buf, 404, None).await;
+        }
         let Some((start, end)) = span(request.range, file.len) else {
             return reply_error(&mut socket, &mut resp_buf, 416, Some(file.len)).await;
         };
@@ -217,7 +277,16 @@ async fn answer(mut socket: TcpStream, files: &dyn Files, prefix: &str, pool: &A
 
         if len > 0 {
             let mut transfer = pool.take();
-            let completed = copy_range(&mut *file.body, &mut socket, len, &mut transfer.buf).await?;
+            let completed = copy_range(
+                &mut *file.body,
+                &mut socket,
+                len,
+                &mut transfer.buf,
+                &mut head_buf,
+                &mut filled,
+                file.cancel.as_ref(),
+            )
+            .await?;
             // Drop `file` (and its `FileStream` / semaphore permit) immediately when transfer ends!
             drop(file);
             if !completed {
@@ -235,24 +304,36 @@ async fn answer(mut socket: TcpStream, files: &dyn Files, prefix: &str, pool: &A
 
 /// Streams `remaining` bytes from `body` to `socket` using a large caller-supplied buffer.
 ///
-/// While `body.read()` is pending (waiting on a BitTorrent piece), concurrently monitors
-/// `socket.peek()` so client disconnects (e.g. player seeking away and closing the old TCP
-/// connection) abort immediately instead of leaving zombie `FileStream`s alive.
+/// While `body.read()` is pending (waiting on a BitTorrent piece), concurrently monitors both the
+/// stream's cancellation signal and client disconnects (preserving any pipelined request bytes in
+/// `head_buf`) so closed streams or seeks abort immediately instead of leaving zombie `FileStream`s.
 ///
-/// Returns `Ok(true)` if the entire range was written, or `Ok(false)` if the client closed early.
+/// Returns `Ok(true)` if the entire range was written, or `Ok(false)` if cancelled or closed early.
 async fn copy_range(
     body: &mut dyn Body,
     socket: &mut TcpStream,
     mut remaining: u64,
     buf: &mut [u8],
+    head_buf: &mut [u8; MAX_HEAD],
+    filled: &mut usize,
+    cancel: Option<&CancelSignal>,
 ) -> io::Result<bool> {
-    let mut peek_byte = [0u8; 1];
     while remaining > 0 {
+        if cancel.is_some_and(CancelSignal::is_cancelled) {
+            return Ok(false);
+        }
         let want = remaining.min(buf.len() as u64) as usize;
+        let cancel_fut = async {
+            match cancel {
+                Some(c) => c.cancelled().await,
+                None => std::future::pending().await,
+            }
+        };
         let n = tokio::select! {
             biased;
+            _ = cancel_fut => return Ok(false),
             res = body.read(&mut buf[..want]) => res?,
-            closed = wait_peer_closed(socket, &mut peek_byte) => {
+            closed = wait_peer_closed(socket, head_buf, filled) => {
                 return match closed {
                     Ok(()) => Ok(false),
                     Err(e) => Err(e),
@@ -262,20 +343,35 @@ async fn copy_range(
         if n == 0 {
             return Err(io::Error::new(io::ErrorKind::UnexpectedEof, "file ended early"));
         }
-        socket.write_all(&buf[..n]).await?;
+        let write_cancel = async {
+            match cancel {
+                Some(c) => c.cancelled().await,
+                None => std::future::pending().await,
+            }
+        };
+        tokio::select! {
+            biased;
+            _ = write_cancel => return Ok(false),
+            res = socket.write_all(&buf[..n]) => res?,
+        }
         remaining -= n as u64;
     }
     Ok(true)
 }
 
 /// Resolves when the peer closes its TCP connection (`FIN` -> `Ok(())`, `RST` -> `Err`).
-/// If the peer pipelined a next keep-alive request (`n > 0`), leaves the bytes unconsumed
-/// and pends until the current response finishes.
-async fn wait_peer_closed(socket: &TcpStream, peek_byte: &mut [u8; 1]) -> io::Result<()> {
-    match socket.peek(peek_byte).await {
-        Ok(0) => Ok(()),
-        Ok(_) => std::future::pending().await,
-        Err(e) => Err(e),
+/// Any pipelined next-request bytes arriving while the current response is still streaming are
+/// buffered into `head_buf[..*filled]` rather than disabling disconnect detection.
+async fn wait_peer_closed(socket: &mut TcpStream, head_buf: &mut [u8; MAX_HEAD], filled: &mut usize) -> io::Result<()> {
+    loop {
+        if *filled >= head_buf.len() {
+            return std::future::pending().await;
+        }
+        match socket.read(&mut head_buf[*filled..]).await {
+            Ok(0) => return Ok(()),
+            Ok(n) => *filled += n,
+            Err(e) => return Err(e),
+        }
     }
 }
 
@@ -329,17 +425,22 @@ fn parse(head: &str, prefix: &str) -> Result<Request, u16> {
         _ => return Err(405),
     };
     let rest = strip_token(first.next().unwrap_or_default(), prefix).ok_or(404u16)?;
+    let version = first.next().unwrap_or("HTTP/1.1");
     let (id, name) = rest.split_once('/').ok_or(404u16)?;
     let id = id.parse().map_err(|_| 404u16)?;
     let ext = name.rsplit_once('.').map(|(_, e)| e.to_ascii_lowercase()).unwrap_or_default();
     let mut range = None;
-    let mut keep_alive = false;
+    let mut keep_alive = version.eq_ignore_ascii_case("HTTP/1.1");
     for (name, value) in lines.filter_map(|l| l.split_once(':')) {
         let name = name.trim();
         if name.eq_ignore_ascii_case("range") {
             range = Some(parse_range(value.trim()).ok_or(416u16)?);
         } else if name.eq_ignore_ascii_case("connection") {
-            keep_alive = value.split(',').any(|t| t.trim().eq_ignore_ascii_case("keep-alive"));
+            if value.split(',').any(|t| t.trim().eq_ignore_ascii_case("close")) {
+                keep_alive = false;
+            } else if value.split(',').any(|t| t.trim().eq_ignore_ascii_case("keep-alive")) {
+                keep_alive = true;
+            }
         }
     }
     Ok(Request { id, ext, head, keep_alive, range })
@@ -446,9 +547,9 @@ mod tests {
     impl Files for Memory {
         fn open(&self, id: u64) -> OpenFuture {
             let data = self.0.clone();
-            Box::pin(
-                async move { (id == 7).then(|| Opened { len: data.len() as u64, body: Box::new(Cursor::new(data)) }) },
-            )
+            Box::pin(async move {
+                (id == 7).then(|| Opened { len: data.len() as u64, body: Box::new(Cursor::new(data)), cancel: None })
+            })
         }
     }
 
@@ -457,16 +558,15 @@ mod tests {
         let p = "/tok/";
         assert_eq!(
             parse("GET /tok/7/video.MKV HTTP/1.1\r\nHost: x\r\nrange: bytes=10-", p),
-            Ok(Request {
-                id: 7,
-                ext: "mkv".into(),
-                head: false,
-                keep_alive: false,
-                range: Some(Range::From(10, None))
-            })
+            Ok(Request { id: 7, ext: "mkv".into(), head: false, keep_alive: true, range: Some(Range::From(10, None)) })
         );
         assert_eq!(
-            parse("GET /tok/7/video.mkv HTTP/1.1\r\nHost: x\r\nConnection: keep-alive", p).map(|r| r.keep_alive),
+            parse("GET /tok/7/video.mkv HTTP/1.1\r\nHost: x\r\nConnection: close", p).map(|r| r.keep_alive),
+            Ok(false)
+        );
+        assert_eq!(parse("GET /tok/7/video.mkv HTTP/1.0\r\nHost: x", p).map(|r| r.keep_alive), Ok(false));
+        assert_eq!(
+            parse("GET /tok/7/video.mkv HTTP/1.0\r\nHost: x\r\nConnection: keep-alive", p).map(|r| r.keep_alive),
             Ok(true)
         );
         assert_eq!(parse("HEAD /tok/7/video HTTP/1.1", p).map(|r| (r.head, r.ext)), Ok((true, String::new())));
@@ -493,6 +593,7 @@ mod tests {
             addr: "127.0.0.1:5000".parse().unwrap(),
             token: "abc".into(),
             base_url: "http://127.0.0.1:5000/abc/".into(),
+            accept_task: Mutex::new(None),
         };
         assert_eq!(server.url(3, Some("mkv")), "http://127.0.0.1:5000/abc/3/video.mkv");
         assert_eq!(server.url(3, Some("../x")), "http://127.0.0.1:5000/abc/3/video");
@@ -508,7 +609,10 @@ mod tests {
     async fn get(server: &Server, path: &str, range: Option<&str>) -> (String, Vec<u8>) {
         let mut socket = TcpStream::connect(server.addr).await.unwrap();
         let range = range.map(|r| format!("Range: {r}\r\n")).unwrap_or_default();
-        socket.write_all(format!("GET {path} HTTP/1.1\r\nHost: x\r\n{range}\r\n").as_bytes()).await.unwrap();
+        socket
+            .write_all(format!("GET {path} HTTP/1.1\r\nHost: x\r\nConnection: close\r\n{range}\r\n").as_bytes())
+            .await
+            .unwrap();
         let mut all = Vec::new();
         socket.read_to_end(&mut all).await.unwrap();
         let split = all.windows(4).position(|w| w == b"\r\n\r\n").unwrap();
@@ -554,7 +658,11 @@ mod tests {
                 self.opens.fetch_add(1, Ordering::SeqCst);
                 let data = self.data.clone();
                 Box::pin(async move {
-                    (id == 7).then(|| Opened { len: data.len() as u64, body: Box::new(Cursor::new(data)) })
+                    (id == 7).then(|| Opened {
+                        len: data.len() as u64,
+                        body: Box::new(Cursor::new(data)),
+                        cancel: None,
+                    })
                 })
             }
             fn len(&self, id: u64) -> Option<u64> {
@@ -621,7 +729,9 @@ mod tests {
         impl Files for Stalled {
             fn open(&self, id: u64) -> OpenFuture {
                 let dropped = self.0.clone();
-                Box::pin(async move { (id == 1).then(|| Opened { len: 1024, body: Box::new(PendingBody(dropped)) }) })
+                Box::pin(async move {
+                    (id == 1).then(|| Opened { len: 1024, body: Box::new(PendingBody(dropped)), cancel: None })
+                })
             }
         }
 
@@ -667,5 +777,223 @@ mod tests {
         let path = &link[link.find(&format!("/{}", server.token)).unwrap()..];
         let (head, body) = get(&server, path, None).await;
         assert!(head.starts_with("HTTP/1.1 200") && body == vec![1; 10]);
+    }
+
+    #[tokio::test]
+    async fn cancel_signal_aborts_parked_transfer_and_drops_body_immediately() {
+        struct PendingBody(Arc<AtomicBool>);
+        impl Drop for PendingBody {
+            fn drop(&mut self) {
+                self.0.store(true, Ordering::SeqCst);
+            }
+        }
+        impl AsyncRead for PendingBody {
+            fn poll_read(
+                self: Pin<&mut Self>,
+                _cx: &mut Context<'_>,
+                _buf: &mut tokio::io::ReadBuf<'_>,
+            ) -> Poll<io::Result<()>> {
+                Poll::Pending
+            }
+        }
+        impl AsyncSeek for PendingBody {
+            fn start_seek(self: Pin<&mut Self>, _pos: io::SeekFrom) -> io::Result<()> {
+                Ok(())
+            }
+            fn poll_complete(self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<io::Result<u64>> {
+                Poll::Ready(Ok(0))
+            }
+        }
+        struct Cancellable {
+            dropped: Arc<AtomicBool>,
+            cancel: CancelSignal,
+        }
+        impl Files for Cancellable {
+            fn open(&self, id: u64) -> OpenFuture {
+                let dropped = self.dropped.clone();
+                let cancel = self.cancel.clone();
+                Box::pin(async move {
+                    (id == 1).then(|| Opened { len: 4096, body: Box::new(PendingBody(dropped)), cancel: Some(cancel) })
+                })
+            }
+        }
+
+        let dropped = Arc::new(AtomicBool::new(false));
+        let cancel = CancelSignal::new();
+        let server =
+            Server::start(Arc::new(Cancellable { dropped: dropped.clone(), cancel: cancel.clone() })).await.unwrap();
+        let link = server.url(1, Some("mkv"));
+        let path = &link[link.find(&format!("/{}", server.token)).unwrap()..];
+
+        let mut sock = TcpStream::connect(server.addr).await.unwrap();
+        sock.write_all(format!("GET {path} HTTP/1.1\r\nHost: x\r\n\r\n").as_bytes()).await.unwrap();
+        let mut hdr = [0u8; 256];
+        let n = sock.read(&mut hdr).await.unwrap();
+        assert!(std::str::from_utf8(&hdr[..n]).unwrap().starts_with("HTTP/1.1 200"));
+        assert!(!dropped.load(Ordering::SeqCst));
+
+        // Signal cancellation WITHOUT closing client socket: reader must drop & client must see EOF.
+        let t0 = std::time::Instant::now();
+        cancel.cancel();
+        let mut eof_buf = [0u8; 64];
+        let read = tokio::time::timeout(Duration::from_millis(500), sock.read(&mut eof_buf)).await;
+        assert!(matches!(read, Ok(Ok(0))), "expected prompt EOF on cancel, got {read:?}");
+        assert!(dropped.load(Ordering::SeqCst), "parked body must drop on cancel");
+        assert!(t0.elapsed() < Duration::from_millis(300));
+    }
+
+    #[tokio::test]
+    async fn cancel_signal_aborts_blocked_socket_write_and_drops_body_immediately() {
+        struct ZeroStream(Arc<AtomicBool>);
+        impl Drop for ZeroStream {
+            fn drop(&mut self) {
+                self.0.store(true, Ordering::SeqCst);
+            }
+        }
+        impl AsyncRead for ZeroStream {
+            fn poll_read(
+                self: Pin<&mut Self>,
+                _cx: &mut Context<'_>,
+                buf: &mut tokio::io::ReadBuf<'_>,
+            ) -> Poll<io::Result<()>> {
+                let unfilled = buf.initialize_unfilled();
+                unfilled.fill(0);
+                let n = unfilled.len();
+                buf.advance(n);
+                Poll::Ready(Ok(()))
+            }
+        }
+        impl AsyncSeek for ZeroStream {
+            fn start_seek(self: Pin<&mut Self>, _pos: io::SeekFrom) -> io::Result<()> {
+                Ok(())
+            }
+            fn poll_complete(self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<io::Result<u64>> {
+                Poll::Ready(Ok(0))
+            }
+        }
+        struct CancellableStream {
+            dropped: Arc<AtomicBool>,
+            cancel: CancelSignal,
+        }
+        impl Files for CancellableStream {
+            fn open(&self, id: u64) -> OpenFuture {
+                let dropped = self.dropped.clone();
+                let cancel = self.cancel.clone();
+                Box::pin(async move {
+                    (id == 1).then(|| Opened {
+                        len: 64 * 1024 * 1024,
+                        body: Box::new(ZeroStream(dropped)),
+                        cancel: Some(cancel),
+                    })
+                })
+            }
+        }
+
+        let dropped = Arc::new(AtomicBool::new(false));
+        let cancel = CancelSignal::new();
+        let server = Server::start(Arc::new(CancellableStream { dropped: dropped.clone(), cancel: cancel.clone() }))
+            .await
+            .unwrap();
+        let link = server.url(1, Some("mkv"));
+        let path = &link[link.find(&format!("/{}", server.token)).unwrap()..];
+
+        // Open a client socket and stop reading so the loopback TCP send buffer fills and
+        // `socket.write_all` blocks inside `copy_range`.
+        let mut sock = TcpStream::connect(server.addr).await.unwrap();
+        sock.write_all(format!("GET {path} HTTP/1.1\r\nHost: x\r\n\r\n").as_bytes()).await.unwrap();
+        let mut hdr = [0u8; 16];
+        let _ = sock.read(&mut hdr).await.unwrap();
+        tokio::time::sleep(Duration::from_millis(80)).await;
+        assert!(!dropped.load(Ordering::SeqCst));
+
+        let t0 = std::time::Instant::now();
+        cancel.cancel();
+        for _ in 0..50 {
+            if dropped.load(Ordering::SeqCst) {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        assert!(dropped.load(Ordering::SeqCst), "write-blocked body must drop promptly on cancel");
+        assert!(t0.elapsed() < Duration::from_millis(400));
+        drop(sock);
+    }
+
+    #[tokio::test]
+    async fn http11_defaults_to_keep_alive_and_shutdown_closes_listener() {
+        let data: Vec<u8> = (0..256u32).map(|i| (i % 251) as u8).collect();
+        let server = Server::start(Arc::new(Memory(data.clone()))).await.unwrap();
+        let addr = server.addr;
+        let link = server.url(7, Some("mp4"));
+        let path = &link[link.find(&format!("/{}", server.token)).unwrap()..];
+
+        // Two sequential HTTP/1.1 requests with NO `Connection` header reuse one TCP socket.
+        let mut sock = TcpStream::connect(addr).await.unwrap();
+        sock.write_all(format!("GET {path} HTTP/1.1\r\nHost: x\r\nRange: bytes=0-15\r\n\r\n").as_bytes())
+            .await
+            .unwrap();
+        let mut resp1 = Vec::new();
+        let mut tmp = [0u8; 512];
+        loop {
+            let n = sock.read(&mut tmp).await.unwrap();
+            resp1.extend_from_slice(&tmp[..n]);
+            if let Some(pos) = resp1.windows(4).position(|w| w == b"\r\n\r\n") {
+                if resp1.len() >= pos + 4 + 16 {
+                    break;
+                }
+            }
+        }
+        let split1 = resp1.windows(4).position(|w| w == b"\r\n\r\n").unwrap();
+        let head1 = std::str::from_utf8(&resp1[..split1]).unwrap();
+        assert!(head1.starts_with("HTTP/1.1 206") && head1.contains("Connection: keep-alive"), "{head1}");
+        assert_eq!(&resp1[split1 + 4..], &data[..16]);
+
+        sock.write_all(
+            format!("GET {path} HTTP/1.1\r\nHost: x\r\nRange: bytes=16-31\r\nConnection: close\r\n\r\n").as_bytes(),
+        )
+        .await
+        .unwrap();
+        let mut resp2 = Vec::new();
+        sock.read_to_end(&mut resp2).await.unwrap();
+        let split2 = resp2.windows(4).position(|w| w == b"\r\n\r\n").unwrap();
+        assert_eq!(&resp2[split2 + 4..], &data[16..32]);
+        drop(sock);
+
+        // Dropping Server aborts the accept loop and closes the listening socket.
+        drop(server);
+        let mut refused = false;
+        for _ in 0..20 {
+            if TcpStream::connect(addr).await.is_err() {
+                refused = true;
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        assert!(refused, "dropping Server must release the TCP listener");
+    }
+
+    #[tokio::test]
+    async fn pipelined_bytes_do_not_break_disconnect_detection_or_next_request() {
+        let data: Vec<u8> = (0..128u32).map(|i| (i % 251) as u8).collect();
+        let server = Server::start(Arc::new(Memory(data.clone()))).await.unwrap();
+        let link = server.url(7, Some("mkv"));
+        let path = &link[link.find(&format!("/{}", server.token)).unwrap()..];
+
+        // Send two pipelined HTTP/1.1 requests back-to-back in a single write.
+        let mut sock = TcpStream::connect(server.addr).await.unwrap();
+        let reqs = format!(
+            "GET {path} HTTP/1.1\r\nHost: x\r\nRange: bytes=0-15\r\n\r\n\
+             GET {path} HTTP/1.1\r\nHost: x\r\nRange: bytes=16-31\r\nConnection: close\r\n\r\n"
+        );
+        sock.write_all(reqs.as_bytes()).await.unwrap();
+        let mut all = Vec::new();
+        sock.read_to_end(&mut all).await.unwrap();
+        let split1 = all.windows(4).position(|w| w == b"\r\n\r\n").unwrap();
+        let body1 = &all[split1 + 4..split1 + 4 + 16];
+        assert_eq!(body1, &data[0..16]);
+        let rest = &all[split1 + 4 + 16..];
+        let split2 = rest.windows(4).position(|w| w == b"\r\n\r\n").unwrap();
+        let body2 = &rest[split2 + 4..];
+        assert_eq!(body2, &data[16..32]);
     }
 }

@@ -1,4 +1,4 @@
-import { memo, startTransition, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ComponentType, type CSSProperties, type ReactNode, type UIEvent } from "react";
+import { Component, memo, startTransition, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ComponentType, type CSSProperties, type ErrorInfo, type ReactNode, type UIEvent } from "react";
 import "../styles/phone.css";
 import "../styles/family-settings-phone.css";
 import { Avatar } from "../components/Avatar";
@@ -16,13 +16,14 @@ import {
   useShellKeydown,
   useShellSystemBack,
 } from "../components/shared/shell";
+import { EmptyState } from "../components/ui/EmptyState";
 import { ErrorBoundary } from "../components/ui/ErrorBoundary";
 import { useAccount } from "../lib/account";
 import { ALL_GENRES, BROWSE_GENRES } from "../lib/catalog";
 import { useSettings } from "../lib/net";
 import { useRouter, type Entry, type Route, type TabRoute } from "../lib/router";
 import { usePrefs, useSettingsOverlay } from "../lib/settings";
-import { canPreloadChunks, lazyNamed, watchInputModality, whenIdle } from "../lib/ui";
+import { canPreloadChunks, lazyNamed, useDismiss, watchInputModality, whenIdle } from "../lib/ui";
 import { createCollapseWriter, TabHeader, type CollapseWriter } from "./Header";
 import { IconAnime, IconBack, IconHome, IconSearch } from "./icons";
 import { OPEN_MS, reduced } from "./motion";
@@ -72,8 +73,11 @@ export function PhoneApp({ Screen }: { Screen: ComponentType<{ route: Route }> }
   const { data: settings } = useSettings();
   const pages = useMemo(() => stack.filter((e) => e.route.name !== "player"), [stack]);
   const root = pages[0];
-  const { shown, origins, finish } = useOverlayRuns(pages, root, "sheet");
+  const { runs, shown, origins, finish } = useOverlayRuns(pages, root, "sheet");
   const [homeView, setHomeView] = useState<HomeView>({ kind: "all" });
+  const notificationsOpen = notifications.use();
+  const categoriesOpen = categories.use() !== null;
+  const kbOpen = useKeyboardOpen();
 
   useLayoutEffect(() => ((document.documentElement.dataset.phoneUi = ""), () => void delete document.documentElement.dataset.phoneUi), []);
   useEffect(() => watchOrigins(), []);
@@ -96,6 +100,8 @@ export function PhoneApp({ Screen }: { Screen: ComponentType<{ route: Route }> }
 
   const stackRef = useRef(stack);
   stackRef.current = stack;
+  const runsRef = useRef(runs);
+  runsRef.current = runs;
   const finishRef = useRef(finish);
   finishRef.current = finish;
   const runHandlers = useRef(new Map<number, { onGone: () => void; onClose: () => void }>());
@@ -108,7 +114,9 @@ export function PhoneApp({ Screen }: { Screen: ComponentType<{ route: Route }> }
           finishRef.current(key);
         },
         onClose: () => {
-          const at = stackRef.current.findIndex((e) => e.key === key);
+          const run = runsRef.current.find((r) => r.key === key);
+          const firstKey = run?.entries[0]?.key ?? key;
+          const at = stackRef.current.findIndex((e) => e.key === firstKey);
           if (at > 0) backTo(stackRef.current[at - 1].key);
         },
       };
@@ -117,11 +125,20 @@ export function PhoneApp({ Screen }: { Screen: ComponentType<{ route: Route }> }
     return h;
   };
 
-  const firstSheet = shown.findIndex((r) => r.kind === "sheet" && !r.leaving);
+  useEffect(() => {
+    const live = new Set(shown.map((r) => r.key));
+    for (const k of origins.current.keys()) if (!live.has(k)) origins.current.delete(k);
+    for (const k of runHandlers.current.keys()) if (!live.has(k)) runHandlers.current.delete(k);
+  }, [root.key, shown, origins]);
+
+  const firstSheet = shown.findIndex((r) => r.kind === "sheet");
   const topPage = shown.reduce((at, r, i) => (r.kind !== "sheet" && !r.leaving ? i : at), -1);
+  const topRun = shown.reduce((at, r, i) => (!r.leaving ? i : at), -1);
   const covered = useCovered(shown.length > 0);
+  const overlayOpen = shown.length > 0 || !!playing || standaloneSettings || notificationsOpen || categoriesOpen;
   const barZ = firstSheet >= 0 ? 19 + firstSheet * 2 : 500;
 
+  useDismiss(root.route.name === "home" && pages.length === 1 && homeView.kind !== "all", () => setHomeView({ kind: "all" }));
   useShellKeydown({ playing: !!playing, back });
   useShellSystemBack({ playing: !!playing, stack, tab });
 
@@ -146,7 +163,7 @@ export function PhoneApp({ Screen }: { Screen: ComponentType<{ route: Route }> }
   }, [root]);
 
   return (
-    <div className="ph app" {...shellCardAttrs(settings)} data-playing={playing ? "" : undefined} data-player-leaving={playerLeaving}>
+    <div className="ph app" {...shellCardAttrs(settings)} data-playing={playing ? "" : undefined} data-player-leaving={playerLeaving} data-kb-open={kbOpen ? "" : undefined}>
       <div
         className="ph-main"
         data-settings-open={standaloneSettings || undefined}
@@ -159,25 +176,33 @@ export function PhoneApp({ Screen }: { Screen: ComponentType<{ route: Route }> }
           {tabs.map((e) => (
             <section key={e.key} className="ph-tab" data-tab-key={e.key} data-active={e === root} inert={e !== root || covered || undefined}>
               <ErrorBoundary where={`tab ${e.route.name}`}>
-                <TabPage route={e.route} active={e === root && !covered && !playing} homeView={homeView} onHomeView={setHomeView} Screen={Screen} />
+                <TabPage
+                  route={e.route}
+                  active={e === root && !covered && !playing}
+                  selected={e === root}
+                  overlayOpen={overlayOpen}
+                  homeView={homeView}
+                  onHomeView={setHomeView}
+                  Screen={Screen}
+                />
               </ErrorBoundary>
             </section>
           ))}
         </div>
-        <TabBar rootKey={root.key} at={root.route.name} z={barZ} hasOverlays={stack.length > 1} tab={tab} onTop={backTo} />
+        <TabBar rootKey={root.key} at={root.route.name} z={barZ} hidden={kbOpen} hasOverlays={stack.length > 1} tab={tab} onTop={backTo} />
         {shown.map((r, i) => {
           const z = 20 + i * 2;
           const h = handlersFor(r.key);
           if (r.kind === "sheet") {
             return (
-              <ErrorBoundary key={r.key} where="title sheet">
+              <SheetErrorBoundary key={r.key} leaving={!!r.leaving} z={z} onClose={h.onClose} onGone={h.onGone}>
                 <Suspense fallback={null}>
                   <TitleSheet entries={r.entries} leaving={!!r.leaving} playing={!!playing} origin={origins.current.get(r.key)} z={z} onGone={h.onGone} onClose={h.onClose} onBack={back} />
                 </Suspense>
-              </ErrorBoundary>
+              </SheetErrorBoundary>
             );
           }
-          return <PushedPage key={r.key} entry={r.entries[0]} leaving={!!r.leaving} z={z} top={i === topPage} onGone={h.onGone} onBack={back} Screen={Screen} />;
+          return <PushedPage key={r.key} entry={r.entries[0]} leaving={!!r.leaving} z={z} top={i === topRun} visible={i === topPage} onGone={h.onGone} onBack={back} Screen={Screen} />;
         })}
       </div>
       <Categories
@@ -201,6 +226,112 @@ export function PhoneApp({ Screen }: { Screen: ComponentType<{ route: Route }> }
   );
 }
 
+const NON_TEXT_INPUT_TYPES = new Set(["button", "checkbox", "color", "file", "hidden", "image", "radio", "range", "reset", "submit"]);
+
+function isKeyboardInput(el: Element | null): boolean {
+  if (!el) return false;
+  if (el instanceof HTMLInputElement) return !NON_TEXT_INPUT_TYPES.has(el.type.toLowerCase());
+  if (el instanceof HTMLTextAreaElement) return true;
+  return el instanceof HTMLElement && el.isContentEditable;
+}
+
+/** Tracks whether an on-screen keyboard is open on phone so the bottom TabBar hides instead of floating above it. */
+function useKeyboardOpen() {
+  const [open, setOpen] = useState(false);
+  useEffect(() => {
+    let baseWidth = window.innerWidth;
+    let baseHeight = window.innerHeight;
+    let blurTimer = 0;
+
+    const currentHeight = () => window.visualViewport?.height ?? window.innerHeight;
+
+    const sync = () => {
+      const w = window.innerWidth;
+      const h = window.innerHeight;
+      const vh = currentHeight();
+      if (Math.abs(w - baseWidth) > 40) {
+        baseWidth = w;
+        baseHeight = h;
+      } else if (h > baseHeight) {
+        baseHeight = h;
+      }
+
+      const focused = isKeyboardInput(document.activeElement);
+      const shrunk = baseHeight - h > 120 || h - vh > 120;
+      setOpen(focused && shrunk);
+    };
+
+    const onFocusIn = () => {
+      if (blurTimer) {
+        window.clearTimeout(blurTimer);
+        blurTimer = 0;
+      }
+      sync();
+    };
+    const onFocusOut = () => {
+      if (blurTimer) window.clearTimeout(blurTimer);
+      blurTimer = window.setTimeout(() => {
+        blurTimer = 0;
+        sync();
+      }, 0);
+    };
+
+    document.addEventListener("focusin", onFocusIn, true);
+    document.addEventListener("focusout", onFocusOut, true);
+    window.addEventListener("resize", sync);
+    window.visualViewport?.addEventListener("resize", sync);
+    sync();
+    return () => {
+      if (blurTimer) window.clearTimeout(blurTimer);
+      document.removeEventListener("focusin", onFocusIn, true);
+      document.removeEventListener("focusout", onFocusOut, true);
+      window.removeEventListener("resize", sync);
+      window.visualViewport?.removeEventListener("resize", sync);
+    };
+  }, []);
+  return open;
+}
+
+class SheetErrorBoundary extends Component<
+  { leaving: boolean; z: number; onClose: () => void; onGone: () => void; children: ReactNode },
+  { failed: boolean }
+> {
+  state = { failed: false };
+  private notifiedGone = false;
+
+  static getDerivedStateFromError() {
+    return { failed: true };
+  }
+
+  componentDidCatch(error: Error, info: ErrorInfo) {
+    console.error("[title sheet] render failed", error, info.componentStack);
+    if (this.props.leaving && !this.notifiedGone) {
+      this.notifiedGone = true;
+      this.props.onGone();
+    }
+  }
+
+  componentDidUpdate() {
+    if (this.state.failed && this.props.leaving && !this.notifiedGone) {
+      this.notifiedGone = true;
+      this.props.onGone();
+    }
+  }
+
+  render() {
+    if (!this.state.failed) return this.props.children;
+    if (this.props.leaving) return null;
+    return (
+      <div className="ps-layer" style={{ zIndex: this.props.z }}>
+        <div className="ps-scrim" onClick={this.props.onClose} aria-hidden />
+        <div className="ps-sheet" role="dialog" aria-modal aria-label="Title">
+          <EmptyState action={{ label: "Close", onClick: this.props.onClose }}>Something went wrong here.</EmptyState>
+        </div>
+      </div>
+    );
+  }
+}
+
 function useCovered(over: boolean) {
   const [covered, setCovered] = useState(over);
   useEffect(() => {
@@ -215,19 +346,23 @@ function useCovered(over: boolean) {
 const TabPage = memo(function TabPage({
   route,
   active,
+  selected,
+  overlayOpen,
   homeView,
   onHomeView,
   Screen,
 }: {
   route: Route;
   active: boolean;
+  selected: boolean;
+  overlayOpen: boolean;
   homeView: HomeView;
   onHomeView: (v: HomeView) => void;
   Screen: ComponentType<{ route: Route }>;
 }) {
   if (route.name === "home") return <PhoneHome view={homeView} onView={onHomeView} active={active} />;
   if (route.name === "search" || route.name === "library") {
-    return <Suspense fallback={null}>{route.name === "search" ? <PhoneSearch active={active} /> : <PhoneMy />}</Suspense>;
+    return <Suspense fallback={null}>{route.name === "search" ? <PhoneSearch active={selected} overlayOpen={overlayOpen} /> : <PhoneMy />}</Suspense>;
   }
   if (route.name === "anime") return <AnimeTab Screen={Screen} route={route} />;
   return (
@@ -245,6 +380,7 @@ const TabBar = memo(function TabBar({
   rootKey,
   at,
   z,
+  hidden = false,
   hasOverlays,
   tab,
   onTop,
@@ -252,6 +388,7 @@ const TabBar = memo(function TabBar({
   rootKey: number;
   at: Route["name"];
   z: number;
+  hidden?: boolean;
   hasOverlays: boolean;
   tab: (route: TabRoute) => void;
   onTop: (key: number) => void;
@@ -267,7 +404,7 @@ const TabBar = memo(function TabBar({
   ];
   const index = items.findIndex((i) => i.id === at);
   return (
-    <nav className="ph-bar" style={{ zIndex: z, "--n": items.length, "--at": Math.max(0, index) } as CSSProperties} aria-label="Sections">
+    <nav className="ph-bar" style={{ zIndex: z, "--n": items.length, "--at": Math.max(0, index) } as CSSProperties} aria-label="Sections" aria-hidden={hidden || undefined} inert={hidden || undefined}>
       <span className="ph-bar-lens" data-hidden={index < 0 || undefined} aria-hidden />
       {items.map((it) => (
         <button
@@ -283,7 +420,7 @@ const TabBar = memo(function TabBar({
             if (it.id !== at) return tab({ name: it.id });
             // The tab you're on: back to its page, or to the page's top.
             if (hasOverlays) return onTop(rootKey);
-            document.querySelector<HTMLElement>(`.ph-tab[data-tab-key="${rootKey}"] .ph-scroll`)?.scrollTo({ top: 0, behavior: "smooth" });
+            document.querySelector<HTMLElement>(`.ph-tab[data-tab-key="${rootKey}"] :is(.ph-scroll, .scroll)`)?.scrollTo({ top: 0, behavior: "smooth" });
           }}
         >
           <span className="ph-bar-glyph">{it.glyph}</span>
@@ -310,6 +447,7 @@ const PushedPage = memo(function PushedPage({
   leaving,
   z,
   top,
+  visible,
   onGone,
   onBack,
   Screen,
@@ -318,6 +456,7 @@ const PushedPage = memo(function PushedPage({
   leaving: boolean;
   z: number;
   top: boolean;
+  visible: boolean;
   onGone: () => void;
   onBack: () => void;
   Screen: ComponentType<{ route: Route }>;
@@ -350,7 +489,7 @@ const PushedPage = memo(function PushedPage({
       ref={el}
       className="page ph-pushed"
       style={{ zIndex: z }}
-      data-active={top || leaving}
+      data-active={visible || leaving}
       data-page-key={entry.key}
       inert={!top || leaving || undefined}
       // The page's own large title scrolled away: the bar takes its name (iOS's large titles).

@@ -29,7 +29,7 @@ export function usePlayerChrome(hideAfter: number, paused = false) {
   }, [arm]);
 
   const controlHover = useMemo(() => ({
-    onPointerEnter: (e: { pointerType?: string }) => { if (e.pointerType !== "touch") overControls.current = true; },
+    onPointerEnter: (e: { pointerType?: string }) => { if (e.pointerType !== "touch" && visibleRef.current) overControls.current = true; },
     onPointerLeave: () => { if (!overControls.current) return; overControls.current = false; if (visibleRef.current) arm(); },
   }), [arm]);
 
@@ -44,11 +44,12 @@ export function usePlayerChrome(hideAfter: number, paused = false) {
   const hide = useCallback((reason = "hidden") => {
     why.current = reason;
     window.clearTimeout(hideTimer.current);
-    setChrome({ visible: false, instant: false });
+    overControls.current = false;
+    setChrome((c) => (!c.visible && !c.instant ? c : { visible: false, instant: false }));
   }, []);
 
   useEffect(() => {
-    const away = () => { overControls.current = false; hide("left the window"); };
+    const away = () => hide("left the window");
     const onVis = () => document.hidden && away();
     const root = document.documentElement;
     window.addEventListener("blur", away);

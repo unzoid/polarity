@@ -1,1 +1,18 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" fill="none"><rect width="64" height="64" rx="16" fill="#0d0e24"/><path d="M32 10 26 26 10 32l16 6 6 16 6-16 16-6-16-6-6-16Z" fill="#A7ABFF"/></svg>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" fill="none">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="64" x2="64" y2="0" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#6DD5FA"/>
+      <stop offset="34%" stop-color="#B06BFF"/>
+      <stop offset="70%" stop-color="#F66B8B"/>
+      <stop offset="100%" stop-color="#FFD048"/>
+    </linearGradient>
+    <radialGradient id="glow" cx="92%" cy="10%" r="65%">
+      <stop offset="0%" stop-color="#FFE15A" stop-opacity="0.9"/>
+      <stop offset="50%" stop-color="#FF9A3C" stop-opacity="0.45"/>
+      <stop offset="100%" stop-color="#FF6D86" stop-opacity="0"/>
+    </radialGradient>
+  </defs>
+  <rect width="64" height="64" rx="16" fill="url(#bg)"/>
+  <rect width="64" height="64" rx="16" fill="url(#glow)"/>
+  <path d="M17.31 9H45.74V16.35H29L41.87 27.37A15.33 15.65 0 1 1 27.21 24.49L17.31 16.03ZM24.97 39.35a7.03 7.99 0 1 0 14.06 0a7.03 7.99 0 1 0 -14.06 0Z" fill-rule="evenodd" fill="#FFFFFF"/>
+</svg>

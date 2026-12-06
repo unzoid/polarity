@@ -1,11 +1,14 @@
 import { useLayoutEffect, useState, type RefObject } from "react";
 import { useTitleActions } from "../../lib/library";
+import { togglePinContinue, useContinuePrefs } from "../../lib/library/continuePrefs";
+import { addToQueue, playNext, queueItemFromCard, queueKeyOf, removeFromQueue, usePlayQueue } from "../../lib/playback/playQueue";
 import { useNavigation } from "../../lib/router";
 import type { MetaPreview, Progress } from "../../lib/types";
 
 export type CardActionIcon =
   | "play" | "info" | "trailer" | "watched" | "reset" | "close"
-  | "plus" | "minus" | "check" | "playlist" | "hidden" | "shown" | "external" | "similar";
+  | "plus" | "minus" | "check" | "playlist" | "hidden" | "shown" | "external" | "similar"
+  | "playNext" | "queueAdd" | "queueRemove" | "pin" | "unpin";
 
 export interface CardMenuChoice {
   id: string;
@@ -19,7 +22,7 @@ export interface CardMenuChoice {
 }
 
 export function useCardMenuActions({
-  item, entry, episode = false, tv = false, open, onRemoveContinue, onOpenPlaylists, onNavigate, wrapAction, extraPlay, extraGroup,
+  item, entry, episode = false, tv = false, open, onRemoveContinue, onMarkUpToHere, markUpToLabel, onOpenPlaylists, onNavigate, wrapAction, extraPlay, extraGroup,
 }: {
   item: MetaPreview;
   entry?: Progress;
@@ -27,6 +30,8 @@ export function useCardMenuActions({
   tv?: boolean;
   open?: () => void;
   onRemoveContinue?: () => void;
+  onMarkUpToHere?: () => void;
+  markUpToLabel?: string;
   onOpenPlaylists?: () => void;
   onNavigate?: () => void;
   wrapAction?: (fn: () => void) => () => void;
@@ -35,7 +40,11 @@ export function useCardMenuActions({
 }) {
   const { navigate } = useNavigation();
   const a = useTitleActions(item, entry);
+  const queue = usePlayQueue();
+  const continuePrefs = useContinuePrefs();
   const wrap = wrapAction ?? ((fn: () => void) => fn);
+  const queueCandidate = queueItemFromCard(item, entry);
+  const queued = !tv ? queue.find((q) => queueKeyOf(q) === queueKeyOf(queueCandidate)) : undefined;
 
   const play: CardMenuChoice[] = [
     ...(!tv && entry ? [{
@@ -49,14 +58,63 @@ export function useCardMenuActions({
     ...(extraPlay ? extraPlay(a) : []),
   ];
 
+  const queueActions: CardMenuChoice[] = !tv
+    ? [
+        {
+          id: "play-next",
+          label: "Play Next",
+          icon: "playNext",
+          symbol: "text.insert",
+          run: wrap(() => void playNext(queueCandidate)),
+        },
+        queued
+          ? {
+              id: "queue-remove",
+              label: "Remove from Queue",
+              icon: "queueRemove",
+              symbol: "minus.circle",
+              destructive: true,
+              run: wrap(() => void removeFromQueue(queued.uid)),
+            }
+          : {
+              id: "queue-add",
+              label: "Add to Queue",
+              icon: "queueAdd",
+              symbol: "text.append",
+              run: wrap(() => void addToQueue(queueCandidate)),
+            },
+      ]
+    : [];
+
   const watched: CardMenuChoice[] = [];
   if (a.episodeUnwatched) watched.push({ id: "episode-watched", label: `Mark ${a.episodeLabel} as Watched`, icon: "watched", symbol: "checkmark.circle", run: wrap(a.markEpisodeWatched) });
   if (!tv && a.episodeWatched) watched.push({ id: "episode-unwatched", label: `Mark ${a.episodeLabel} as Unwatched`, icon: "reset", symbol: "arrow.uturn.backward.circle", run: wrap(a.markEpisodeUnwatched) });
+  if (!tv && episode && onMarkUpToHere) {
+    watched.push({
+      id: "episode-watched-up-to",
+      label: markUpToLabel ?? "Mark Up to Here as Watched",
+      icon: "watched",
+      symbol: "checkmark.circle",
+      run: wrap(onMarkUpToHere),
+    });
+  }
   watched.push({
     id: "watched", label: `Mark ${a.isSeries ? "Show " : ""}as ${a.allWatched ? "Unwatched" : "Watched"}`,
     icon: a.allWatched ? "reset" : "watched", symbol: a.allWatched ? "arrow.uturn.backward.circle" : "checkmark.circle",
     disabled: !a.canToggleWatched, run: wrap(a.toggleWatched),
   });
+  const continueMetaId = entry?.metaId ?? item.id;
+  const isContinueItem = !tv && !episode && (a.entryInProgress || !!onRemoveContinue);
+  const pinned = isContinueItem && continuePrefs.pinnedIds.includes(continueMetaId);
+  if (isContinueItem) {
+    watched.push({
+      id: "continue-pin",
+      label: pinned ? "Unpin" : "Pin to Front",
+      icon: pinned ? "unpin" : "pin",
+      symbol: pinned ? "pin.slash" : "pin",
+      run: wrap(() => { togglePinContinue(continueMetaId); }),
+    });
+  }
   if (a.entryInProgress || (!tv && onRemoveContinue)) {
     watched.push({
       id: "reset-entry", label: episode ? `Reset ${a.episodeLabel} Progress` : "Remove from Continue Watching",
@@ -77,7 +135,7 @@ export function useCardMenuActions({
   const out = extraGroup?.() ?? [];
   return {
     detail: a.episodeLabel && entry ? `${a.episodeLabel}${entry.episodeTitle ? ` · ${entry.episodeTitle}` : ""}` : undefined,
-    groups: [play, watched, keep, out].filter((g) => g.length),
+    groups: [play, queueActions, watched, keep, out].filter((g) => g.length),
     settled: a.settled,
   };
 }

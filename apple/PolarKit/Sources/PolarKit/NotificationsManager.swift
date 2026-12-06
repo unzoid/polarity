@@ -261,6 +261,7 @@ public final class NotificationsManager {
 
         var added = 0
         for item in filtered {
+            guard generation == scheduleGeneration else { return }
             let delay = Double(item.fireAtMs - nowMs) / 1000.0
             guard delay >= 5 else { continue }
             let content = UNMutableNotificationContent()
@@ -302,6 +303,7 @@ public final class NotificationsManager {
     }
 
     public func clearPending() {
+        scheduleGeneration &+= 1
         #if os(iOS)
         UNUserNotificationCenter.current().removeAllPendingNotificationRequests()
         #endif

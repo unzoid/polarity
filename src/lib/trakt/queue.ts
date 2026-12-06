@@ -4,7 +4,7 @@ import { createListSyncQueue, readMediaOp, type FlushResult, type ListQueueDeps 
 import { IMDB_RE, sameMediaRef, type MediaList } from "../syncCore/sync";
 import { trakt, TraktError, traktOffline, TraktSignedOut, type TraktCaller } from "./api";
 import { syncBody, type TraktRef } from "./items";
-import { liveTraktLink, saveTraktLink, type TraktLink } from "./linking";
+import { getTraktLink, liveTraktLink, saveTraktLink, traktLinkChanged, type TraktLink } from "./linking";
 
 export type TraktList = MediaList;
 export type TraktFlushResult = FlushResult;
@@ -37,6 +37,6 @@ export const { key: traktQueueKey, pending: pendingTraktOps, enqueue: enqueueTra
     bodyOf: (batch, remove) => syncBody(batch.map((o) => ({ ref: o.ref, extra: remove ? undefined : o.extra }))),
     isSignedOut: (e) => e instanceof TraktSignedOut, isOffline: traktOffline,
     onRefused: (e, batch, deps) => (e instanceof TraktError && e.status === 420 ? deps.full(batch[0].list) : console.warn("Trakt: a change was refused and dropped")),
-    liveLink: liveTraktLink, saveLink: saveTraktLink, send: (path, body, caller) => trakt("POST", path, body, caller),
+    liveLink: liveTraktLink, saveLink: saveTraktLink, getLink: getTraktLink, onLinkRefused: traktLinkChanged, send: (path, body, caller) => trakt("POST", path, body, caller),
     extraDeps: () => ({ full: fullListeners.emit }),
   });

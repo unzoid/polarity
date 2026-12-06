@@ -17,6 +17,7 @@ fn main() {
             "src/macos/mpv_view.m",
             "src/macos/keychain_trust.m",
             "src/macos/power.m",
+            "src/macos/cursor.m",
             "src/macos/controller_battery.m",
             "src/apple/notes.m",
             "src/apple/now_playing.m",

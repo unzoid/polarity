@@ -28,9 +28,10 @@ import { AnimatePresence, motion } from "motion/react";
 import { ease, lazyNamed, useDismiss, useFormFactor, useLayer } from "../lib/ui";
 import { useDeskUi } from "../desk/mode";
 import { DeskPlayerChrome, type DeskPlayerChromeProps } from "../desk/DeskPlayerChrome";
-import { DeskPlayerSheets, type DeskPlayerSheetsProps } from "../desk/DeskPlayerSheets";
+import { IconLoop } from "../desk/DeskPlayerIcons";
+import { DeskPlayerSheets, type DeskPlayerSheetsProps, type DeskSheetKind } from "../desk/DeskPlayerSheets";
 import { DeskPartyPanel } from "../desk/DeskParty";
-import { appWindow, canEmbedOtherSites, isDesktop, isMac, isTvDevice, keepScreenOn, os, setImmersive } from "../lib/platform";
+import { appWindow, canEmbedOtherSites, isDesktop, isMac, isTvDevice, keepScreenOn, os, setImmersive, setPlayerCursorHidden } from "../lib/platform";
 import { memo, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { BackButton } from "../components/BackButton";
 import { Img } from "../components/Img";
@@ -111,7 +112,15 @@ import {
   subtitleCueVars,
 } from "../components/player/SubtitleSettings";
 import { AudioSettings } from "../components/player/AudioSettings";
-import { isMpv, MpvMedia, type MediaLike, type StepDetail } from "../components/player/mpvMedia";
+import { BookmarksPopover } from "../components/player/BookmarksPopover";
+import { ChapterList } from "../components/player/ChapterList";
+import { isMpv, MpvMedia, type MediaLike, type MpvChapter, type StepDetail } from "../components/player/mpvMedia";
+import { PlayerOsdPill, type PlayerOsdMessage } from "../components/player/PlayerOsdPill";
+import { ShortcutsHud } from "../components/player/ShortcutsHud";
+import { StatsOverlay, type StatsSourceInfo } from "../components/player/StatsOverlay";
+import { useAbLoop } from "../components/player/useAbLoop";
+import { useSubtitleSyncKeys } from "../components/player/useSubtitleSyncKeys";
+import { VideoAdjustSettings } from "../components/player/VideoAdjustSettings";
 import { createFrameStepper, DEFAULT_FPS, measureFps, stepFrame } from "../components/player/frameStep";
 import { useStepping } from "../components/player/useStepping";
 import { createWindowPin } from "../components/player/windowPin";
@@ -131,6 +140,7 @@ import { useChromecast } from "../components/player/useChromecast";
 import { useYouTubeEmbedBridge, youtubeEmbed, youtubeUrl } from "../components/Trailer";
 import { listenProbe, nextProbeId, probeStep, type LogStep } from "../components/player/useStartLog";
 import {
+  actionFor,
   cropModeLabel,
   getPrefs,
   nextCropMode,
@@ -146,7 +156,7 @@ import { Segmented } from "../components/Segmented";
 import { api } from "../lib/api";
 import { useAccount } from "../lib/account";
 import { airLabel, episodeCode, formatRemaining, formatTime, runtimeSeconds } from "../lib/format";
-import { cachedStreams, keys, loadCoordinator, prefetchStreams, useMeta, useProgress, useStreams, useUpdateSettings } from "../lib/net";
+import { applyAnimeStreamsTransform, cachedStreams, keys, loadCoordinator, prefetchStreams, useMeta, usePartialStreams, useProgress, useStreams, useUpdateSettings } from "../lib/net";
 import { useNavigation } from "../lib/router";
 import type { ContentType, Meta, Progress, RankedStream, Settings, Stream, SubtitleStyle, Video, VideoFile } from "../lib/types";
 import { playContext, stillFor } from "../lib/anime";
@@ -179,8 +189,37 @@ import { LinkForm, PartyBadge, PartyHold, partyHoldText, PartyNotes, PartyStart 
 import { PartyRoomPane, PartySettingsPane } from "../components/party/PartyMenu";
 import { Moon, More, Pin, Pinned, WatchParty } from "../components/icons";
 import { Button, IconButton, iconButtonClass } from "../components/ui/Button";
-import { MenuCheckItem, MenuItem } from "../components/ui/Menu";
+import { MenuCheckItem, MenuItem, MenuSeparator } from "../components/ui/Menu";
 import { bindMediaEvents, CastMenuItems, PlayerMenuButton } from "../components/shared/player/playerUi";
+import {
+  abLoopStatusLabel,
+  addBookmark,
+  isAbLoopActive,
+  useVideoBookmarks,
+  type AbLoopState,
+  type VideoBookmark,
+} from "../lib/playback/bookmarks";
+import {
+  consumeNextQueuedItem,
+  queueEpisodeBadge,
+  queueItemToPreview,
+  queueKeyOf,
+  removeFromQueueByKey,
+  usePlayQueue,
+} from "../lib/playback/playQueue";
+import {
+  activeChapterIndex,
+  adjacentChapterTime,
+  applyVideoAdjustToMpv,
+  buildChapterList,
+  DEFAULT_VIDEO_ADJUST,
+  isNeutralVideoAdjust,
+  loadStoredVideoAdjust,
+  resetMpvVideoAdjustCache,
+  saveStoredVideoAdjust,
+  videoCssFilter,
+  type VideoAdjust,
+} from "../lib/playback/videoFilters";
 import { watch, watchLog } from "../lib/playback/watchLog";
 import { useWatchLog, watchLogText } from "../components/player/useWatchLog";
 import { useBarFit } from "../components/player/useBarFit";
@@ -237,7 +276,7 @@ const NEXT_UP_AT_END = 12;
 const PREVIOUS_RESTARTS_S = 5;
 /** The subtitle list's "Add from a File…" entry. */
 const PICK_SUBTITLE = "pick-file";
-type OptionsKind = "speed" | "sleep" | "tracks" | "episodes" | "sources" | "party";
+type OptionsKind = DeskSheetKind;
 
 const EMPTY_PLAYERS: { id: string; name: string }[] = [];
 const EMPTY_VIDEOS: Video[] = [];
@@ -505,12 +544,35 @@ export function Player({
   // Settings → Playback → "Remember playback speed" (settings may arrive after the player opens).
   const [picked, setPicked] = useState<number>();
   const rate = picked ?? (settings?.rememberSpeed && settings.playbackSpeed > 0 ? settings.playbackSpeed : 1);
+  const pendingSpeedRef = useRef<number | null>(null);
+  const speedPersistTimerRef = useRef<number | undefined>(undefined);
+  const flushSpeedPersist = useCallback(() => {
+    if (speedPersistTimerRef.current !== undefined) {
+      window.clearTimeout(speedPersistTimerRef.current);
+      speedPersistTimerRef.current = undefined;
+    }
+    if (pendingSpeedRef.current !== null) {
+      const next = pendingSpeedRef.current;
+      pendingSpeedRef.current = null;
+      updateSettingsMutate({ playbackSpeed: next });
+    }
+  }, [updateSettingsMutate]);
+  useEffect(() => {
+    window.addEventListener("pagehide", flushSpeedPersist);
+    return () => {
+      window.removeEventListener("pagehide", flushSpeedPersist);
+      flushSpeedPersist();
+    };
+  }, [flushSpeedPersist]);
   const setRate = useCallback(
     (r: number) => {
       setPicked(r);
-      if (rememberSpeed) updateSettingsMutate({ playbackSpeed: r });
+      if (!rememberSpeed) return;
+      pendingSpeedRef.current = r;
+      if (speedPersistTimerRef.current !== undefined) window.clearTimeout(speedPersistTimerRef.current);
+      speedPersistTimerRef.current = window.setTimeout(flushSpeedPersist, VOLUME_PERSIST_DEBOUNCE_MS);
     },
-    [rememberSpeed, updateSettingsMutate],
+    [rememberSpeed, flushSpeedPersist],
   );
   const seekStep = settings?.seekStep ?? 10;
   // Each seek from the centre buttons, a double-tap, or the seek keys (and so the controller): SkipTransport shows the jump.
@@ -525,14 +587,126 @@ export function Player({
   const playingStream = source.state.status === "ready" ? source.state.stream : undefined;
   const memoryKey = trackMemoryKey(videoId, playingStream);
   const [subDelay, setSubDelay] = useState(0);
-  useEffect(() => setSubDelay(recallTracks(memoryKey)?.delay ?? 0), [memoryKey]);
+  const pendingSubDelayRef = useRef<{ key: string | undefined; videoId: string; delay: number } | null>(null);
+  const subDelayPersistTimerRef = useRef<number | undefined>(undefined);
+  const flushSubDelayPersist = useCallback(() => {
+    if (subDelayPersistTimerRef.current !== undefined) {
+      window.clearTimeout(subDelayPersistTimerRef.current);
+      subDelayPersistTimerRef.current = undefined;
+    }
+    if (pendingSubDelayRef.current !== null) {
+      const { key, videoId: vid, delay } = pendingSubDelayRef.current;
+      pendingSubDelayRef.current = null;
+      rememberTracks(key, vid, { delay });
+    }
+  }, []);
+  useEffect(() => {
+    flushSubDelayPersist();
+    setSubDelay(recallTracks(memoryKey)?.delay ?? 0);
+  }, [memoryKey, flushSubDelayPersist]);
+  useEffect(() => {
+    window.addEventListener("pagehide", flushSubDelayPersist);
+    return () => {
+      window.removeEventListener("pagehide", flushSubDelayPersist);
+      flushSubDelayPersist();
+    };
+  }, [flushSubDelayPersist]);
   const changeSubDelay = useCallback(
     (delay: number) => {
       setSubDelay(delay);
-      rememberTracks(memoryKey, videoId, { delay });
+      pendingSubDelayRef.current = { key: memoryKey, videoId, delay };
+      if (subDelayPersistTimerRef.current !== undefined) window.clearTimeout(subDelayPersistTimerRef.current);
+      subDelayPersistTimerRef.current = window.setTimeout(flushSubDelayPersist, VOLUME_PERSIST_DEBOUNCE_MS);
     },
-    [memoryKey, videoId],
+    [memoryKey, videoId, flushSubDelayPersist],
   );
+  // --- Picture adjustments (per-video by default, persisted only if "Remember for all videos" is enabled) ---
+  const [storedVideoAdjust] = useState(() => loadStoredVideoAdjust());
+  const [videoAdjust, setVideoAdjust] = useState<VideoAdjust>(() =>
+    storedVideoAdjust.remember ? storedVideoAdjust.adjust : { ...DEFAULT_VIDEO_ADJUST },
+  );
+  const [videoAdjustRemember, setVideoAdjustRemember] = useState<boolean>(() => storedVideoAdjust.remember);
+  const videoAdjustRef = useRef(videoAdjust);
+  videoAdjustRef.current = videoAdjust;
+  const prevVideoIdForAdjust = useRef(videoId);
+  useEffect(() => {
+    if (prevVideoIdForAdjust.current === videoId) return;
+    prevVideoIdForAdjust.current = videoId;
+    if (!videoAdjustRemember) setVideoAdjust({ ...DEFAULT_VIDEO_ADJUST });
+  }, [videoId, videoAdjustRemember]);
+  const onVideoAdjustChange = useCallback(
+    (next: VideoAdjust) => {
+      setVideoAdjust(next);
+      if (videoAdjustRemember) saveStoredVideoAdjust(next, true);
+    },
+    [videoAdjustRemember],
+  );
+  const onVideoAdjustRememberChange = useCallback((remember: boolean) => {
+    setVideoAdjustRemember(remember);
+    saveStoredVideoAdjust(videoAdjustRef.current, remember);
+  }, []);
+  const pictureModified = !isNeutralVideoAdjust(videoAdjust);
+  const videoFilter = useMemo(() => (engine === "html" ? videoCssFilter(videoAdjust) : ""), [engine, videoAdjust]);
+  const htmlVideoStyle = useMemo<React.CSSProperties | undefined>(() => {
+    if (!subtitleCueStyle && !videoFilter) return undefined;
+    return {
+      ...subtitleCueStyle,
+      ...(videoFilter ? { filter: videoFilter } : {}),
+    };
+  }, [subtitleCueStyle, videoFilter]);
+  useEffect(() => {
+    if (!media || !isMpv(media)) return;
+    const apply = () => applyVideoAdjustToMpv(media, videoAdjust);
+    apply();
+    const onLoaded = () => {
+      resetMpvVideoAdjustCache(media);
+      applyVideoAdjustToMpv(media, videoAdjust);
+    };
+    return bindMediaEvents(media, ["loadedmetadata"], onLoaded);
+  }, [media, videoAdjust]);
+  useEffect(() => {
+    return () => {
+      if (baseRef.current && isMpv(baseRef.current)) {
+        applyVideoAdjustToMpv(baseRef.current, DEFAULT_VIDEO_ADJUST);
+        resetMpvVideoAdjustCache(baseRef.current);
+      }
+    };
+  }, []);
+  // --- Playback diagnostics HUD & Keyboard Shortcuts cheat sheet ---
+  const [statsOpen, setStatsOpen] = useState(false);
+  const toggleStats = useCallback(() => setStatsOpen((open) => !open), []);
+  const closeStats = useCallback(() => setStatsOpen(false), []);
+  const [shortcutsOpen, setShortcutsOpen] = useState(false);
+  const toggleShortcuts = useCallback(() => setShortcutsOpen((open) => !open), []);
+  const closeShortcuts = useCallback(() => setShortcutsOpen(false), []);
+  // --- Chapters (mpv MKV chapters) ---
+  const [chapters, setChapters] = useState<MpvChapter[]>([]);
+  useEffect(() => {
+    if (!media || !isMpv(media)) {
+      setChapters([]);
+      return;
+    }
+    const sync = () => setChapters(media.chapters.length ? media.chapters.slice() : []);
+    sync();
+    return bindMediaEvents(media, ["chapters", "loadedmetadata", "durationchange"], sync);
+  }, [media]);
+  // --- A-B Loop & Scene Bookmarks ---
+  const showOsdRef = useRef<(payload: Omit<PlayerOsdMessage, "id">) => void>(NOOP);
+  const onAbLoopHint = useCallback((hint: string) => {
+    showOsdRef.current({ label: hint, kind: "loop" });
+  }, []);
+  const abLoop = useAbLoop(media, videoId, { onHint: onAbLoopHint });
+  const abLoopRef = useRef(abLoop);
+  abLoopRef.current = abLoop;
+  const bookmarks = useVideoBookmarks(videoId);
+  const onBookmarkAdded = useCallback((bm: VideoBookmark) => {
+    showOsdRef.current({ label: "Bookmarked", detail: formatTime(bm.time), kind: "info" });
+  }, []);
+  const dropInstantBookmark = useCallback(() => {
+    const t = videoRef.current?.currentTime ?? 0;
+    const created = addBookmark(videoId, t);
+    if (created) onBookmarkAdded(created);
+  }, [videoId, onBookmarkAdded]);
   const [subSettingsOpen, setSubSettingsOpen] = useState(false);
   // The system's file dialog hands mpv the file: desktop, not while another screen plays.
   const canPickSubtitle = isDesktop && engine === "mpv" && !castingAway;
@@ -631,16 +805,32 @@ export function Player({
   // The top bar's "More" menu (#396) keeps the controls up while it's open.
   const [moreOpen, setMoreOpen] = useState(false);
   const [moreEverOpened, setMoreEverOpened] = useState(false);
+  const [sourceMenu, setSourceMenu] = useState<{ r: RankedStream; anchor: HTMLElement } | null>(null);
   // Playing on a TV, nobody watches this screen: the controls that drive the TV stay up.
   // Phones and tablets: locked against touches (TouchLock.tsx), the controls stay hidden.
   const touchLock = useTouchLock(touch && !tv);
   const touchLockFnRef = useRef(touchLock.lock);
   touchLockFnRef.current = touchLock.lock;
   const onTouchLock = useCallback(() => touchLockFnRef.current(), []);
+  const interactiveOverlayOpen = shortcutsOpen || !!sourceMenu || sleep.warning || sleep.asleep;
   const chromeVisible =
     !touchLock.locked &&
     !hold.held &&
-    (chrome.visible || scrubbing || !!options || moreOpen || !ready || !started || airplay.casting || !!chromecast.casting);
+    (chrome.visible ||
+      scrubbing ||
+      !!options ||
+      moreOpen ||
+      interactiveOverlayOpen ||
+      !ready ||
+      !started ||
+      airplay.casting ||
+      !!chromecast.casting);
+  const cursorHidden = !ytFramed && !chromeVisible && !interactiveOverlayOpen;
+  useEffect(() => {
+    if (!cursorHidden) return;
+    setPlayerCursorHidden(true);
+    return () => setPlayerCursorHidden(false);
+  }, [cursorHidden]);
   // YouTube's bar (#384) collapses once the video has played, and says what the party's hold says once it lasts.
   const [ytPlayed, setYtPlayed] = useState(false);
   useEffect(() => {
@@ -715,6 +905,7 @@ export function Player({
   // --- mpv lifecycle ----------------------------------------------------------
   useEffect(() => {
     if (engine !== "mpv") return;
+    void api.mpvWarm(getPrefs().mpvUserConfig);
     let alive = true;
     let dispose: (() => void) | undefined;
     void mpv.attach().then((d) => {
@@ -727,6 +918,25 @@ export function Player({
       mpv.stop();
     };
   }, [engine, mpv]);
+
+  // Leaving the player: silence playback right away instead of playing audio through the 260 ms fade-out.
+  useEffect(() => {
+    if (!leaving) return;
+    const v = baseRef.current;
+    if (!v) return;
+    if (v instanceof MpvMedia) v.stop();
+    else v.pause();
+  }, [leaving]);
+
+  // Release any active network socket immediately when the built-in <video> unmounts.
+  useEffect(() => {
+    if (!videoEl) return;
+    return () => {
+      videoEl.pause();
+      videoEl.removeAttribute("src");
+      videoEl.load();
+    };
+  }, [videoEl]);
 
   // mpv draws in the native window *under* the page, so the page must be
   // see-through — but only once mpv has a picture. Until then the player is
@@ -775,8 +985,16 @@ export function Player({
         v.src = src;
         v.play().catch(() => setPaused(true));
       };
+      const release = () => {
+        v.pause();
+        v.removeAttribute("src");
+        v.load();
+      };
       linkError.current = null;
-      if (isLocalFile(url)) return play(url);
+      if (isLocalFile(url)) {
+        play(url);
+        return release;
+      }
       // The same link check mpv_load runs, so this player gets the warmed link and the same steps.
       let cancelled = false;
       const id = nextProbeId();
@@ -795,6 +1013,7 @@ export function Player({
         .finally(() => void unlisten.then((f) => f()));
       return () => {
         cancelled = true;
+        release();
       };
     }
     // Volume is applied by its own effect; only a new source reloads.
@@ -851,7 +1070,9 @@ export function Player({
         "warn",
         "player",
       );
+      recordFail(source.kind);
       if (sourceNext()) flashNotice("That source was slow to start. Trying the next best one.", 3500);
+      else setError("This source timed out before video started.");
     }, limit);
     return () => window.clearTimeout(t);
     // eslint-disable-next-line react-hooks/exhaustive-deps -- a new attempt is a new source.state
@@ -1009,9 +1230,9 @@ export function Player({
     },
     canplay: () => {
       setBuffering(false);
-      // YouTube's player stopped with the video loaded (held by the party, or its autoplay refused) has its
-      // picture up: the loading screen goes and the party can count it in. Its first frame may never "play" (#383).
-      if (videoRef.current instanceof YouTubeMedia && videoRef.current.paused) {
+      // When playback starts intentionally paused (Watch Party hold, early pause, or autoplay blocked),
+      // its first frame is ready on screen: dismiss the loading overlay and cancel startup failover.
+      if (videoRef.current?.paused) {
         if (!startedRef.current) logStep("Ready, paused", "ok", "player");
         setStarted(true);
       }
@@ -1163,6 +1384,26 @@ export function Player({
     onAutoSkipped,
     online: !link && !local,
   });
+  const navigableChapters = useMemo(() => buildChapterList(chapters, durationS, skip.segments), [chapters, durationS, skip.segments]);
+  const jumpChapter = useCallback(
+    (dir: -1 | 1) => {
+      const v = videoRef.current;
+      if (!v || !navigableChapters.length) return;
+      const target = adjacentChapterTime(navigableChapters, v.currentTime, dir);
+      if (target === null) return;
+      seekTo(target, dir > 0 ? "next chapter" : "previous chapter");
+      const idx = activeChapterIndex(navigableChapters, target);
+      const ch = idx >= 0 ? navigableChapters[idx] : undefined;
+      showOsdRef.current({
+        label: ch?.title ?? (dir > 0 ? "Next chapter" : "Previous chapter"),
+        detail: formatTime(target),
+        kind: "seek",
+      });
+    },
+    [navigableChapters, seekTo],
+  );
+  const onNextChapter = useCallback(() => jumpChapter(1), [jumpChapter]);
+  const onPrevChapter = useCallback(() => jumpChapter(-1), [jumpChapter]);
 
   // Crop mode (#148, #149, #183, #330): Fit, Crop black bars or Fill window, one setting (lib/settings/cropMode.ts)
   // the button, its shortcut, TV's binding and Settings → Advanced share. A phone or tablet has no window to make
@@ -1251,13 +1492,14 @@ export function Player({
    * Settings so remote/controller users are never booted into pointer-only desktop UI.
    */
   const openSettingsPage = useCallback(
-    (page: "sources" | "addons") => {
+    (page: "sources" | "addons" | "controls") => {
       if (tv) return tab({ name: "settings", page });
       void exit();
       openSettings(page);
     },
     [tv, tab, exit],
   );
+  const onCustomizeShortcuts = useCallback(() => openSettingsPage("controls"), [openSettingsPage]);
 
   const playVideo = useCallback(
     (id: string, s?: Stream, keepShuffle = true) => {
@@ -1267,6 +1509,46 @@ export function Player({
     },
     [save, replace, type, metaId, shuffling],
   );
+  // Up Next Play Queue handoff: consume queued items cleanly without regressing empty-queue nextVideo autoplay.
+  const playQueue = usePlayQueue();
+  const currentQueueKey = videoId || metaId;
+  const isCurrentQueueItem = useCallback(
+    (it: { metaId: string; videoId?: string }) => queueKeyOf(it) === currentQueueKey || (!it.videoId && it.metaId === metaId),
+    [currentQueueKey, metaId],
+  );
+  useEffect(() => {
+    if (!started || local || link) return;
+    removeFromQueueByKey(metaId, videoId);
+  }, [started, local, link, metaId, videoId]);
+  const queuedNext = useMemo(
+    () => (!inParty && !ytFramed ? playQueue.find((it) => !isCurrentQueueItem(it)) : undefined),
+    [inParty, ytFramed, playQueue, isCurrentQueueItem],
+  );
+  const playQueuedNext = useCallback(() => {
+    let item = consumeNextQueuedItem();
+    while (item && isCurrentQueueItem(item)) {
+      item = consumeNextQueuedItem();
+    }
+    if (!item) return false;
+    save();
+    if (item.videoId || item.type === "movie") {
+      replace({ name: "player", type: item.type, metaId: item.metaId, videoId: item.videoId ?? item.metaId });
+    } else {
+      replace({ name: "detail", type: item.type, id: item.metaId, preview: queueItemToPreview(item) });
+    }
+    return true;
+  }, [isCurrentQueueItem, save, replace]);
+  const onPlayNext = useCallback(() => {
+    if (queuedNext && playQueuedNext()) return;
+    if (next) playVideo(next.id);
+  }, [queuedNext, playQueuedNext, next, playVideo]);
+  const previous = useMemo(
+    () => (meta && type === "series" && !local ? (order ? previousInOrder(order, videoId) : previousVideo(meta, videoId)) : undefined),
+    [meta, type, local, order, videoId],
+  );
+  const onPlayPrevious = useCallback(() => {
+    if (previous) playVideo(previous.id);
+  }, [previous, playVideo]);
   /** An episode the viewer picked from the list: in the show's order again. */
   const pickEpisode = useCallback((id: string) => playVideo(id, undefined, false), [playVideo]);
   /** Shuffle on (a run starting from this episode) or off; this episode plays on either way. */
@@ -1285,7 +1567,6 @@ export function Player({
   const currentKey = source.state.status === "ready" ? streamKey(source.state) : undefined;
   // A source's "i" panel (#229); on TV, the row's menu that leads to it. The playing source adds what the player reports.
   const sourceInfo = useSourceInfo(tv);
-  const [sourceMenu, setSourceMenu] = useState<{ r: RankedStream; anchor: HTMLElement } | null>(null);
   const showSourceInfoRef = useRef<(r: RankedStream, anchor: HTMLElement) => void>(() => {});
 
   // --- Keyboard: instant, never animated -------------------------------------
@@ -1301,8 +1582,73 @@ export function Player({
   const openOptions = useCallback((o: OptionsKind) => setOptions(o), []);
   // The page underneath has the keyboard already while the player fades out; the torrent notice has it while it's up.
   const torrentNotice = source.state.status === "notice";
+  const powerKeysActive = !leaving && !torrentNotice && !ytFramed && !shortcutsOpen;
+  // Track shiftKey in capture phase so Shift+I / Shift+P / Shift+N never collide with bare i/p/n player bindings,
+  // and handle b (A-B loop), Shift+B (instant bookmark), and Shift+I (Playback Info stats HUD) cleanly.
+  const lastKeyShiftRef = useRef(false);
+  useEffect(() => {
+    if (!powerKeysActive) {
+      lastKeyShiftRef.current = false;
+      return;
+    }
+    const onCaptureKeyDown = (e: KeyboardEvent) => {
+      lastKeyShiftRef.current = e.shiftKey && e.key.length === 1 && !e.ctrlKey && !e.altKey && !e.metaKey;
+      if (e.defaultPrevented || e.repeat || e.isComposing) return;
+      if (e.ctrlKey || e.altKey || e.metaKey) return;
+      if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement || e.target instanceof HTMLSelectElement) return;
+      const target = e.target instanceof Element ? e.target : null;
+      if (target instanceof HTMLElement && target.isContentEditable) return;
+      if (
+        target?.closest?.(
+          "[contenteditable='true'], [contenteditable=''], [aria-haspopup=listbox], [role=listbox], .srcf-popover, [role=menu], .party-link-confirm, .source-info, .tv-source-menu",
+        )
+      ) {
+        return;
+      }
+      const lower = e.key.toLowerCase();
+      if (!e.shiftKey && lower === "b") {
+        if (actionFor(e, "player")) return;
+        e.preventDefault();
+        e.stopPropagation();
+        abLoopRef.current.cycle();
+        return;
+      }
+      if (e.shiftKey && lower === "b") {
+        e.preventDefault();
+        e.stopPropagation();
+        dropInstantBookmark();
+        return;
+      }
+      if (e.shiftKey && lower === "i") {
+        e.preventDefault();
+        e.stopPropagation();
+        toggleStats();
+      }
+    };
+    window.addEventListener("keydown", onCaptureKeyDown, true);
+    return () => window.removeEventListener("keydown", onCaptureKeyDown, true);
+  }, [powerKeysActive, dropInstantBookmark, toggleStats]);
+
+  const onSeekPercent = useCallback((seconds: number) => seekTo(seconds, "percentage jump"), [seekTo]);
+  const quickKeys = useSubtitleSyncKeys({
+    enabled: powerKeysActive,
+    speed: rate,
+    onSpeedChange: !inParty ? setRate : undefined,
+    subDelay,
+    onSubDelayChange: changeSubDelay,
+    duration: durationS,
+    onSeek: onSeekPercent,
+    onToggleShortcuts: toggleShortcuts,
+    onNextEpisode: queuedNext || next ? onPlayNext : undefined,
+    onPrevEpisode: previous ? onPlayPrevious : undefined,
+    onNextChapter: navigableChapters.length > 0 ? onNextChapter : undefined,
+    onPrevChapter: navigableChapters.length > 0 ? onPrevChapter : undefined,
+    tvMode: tv,
+  });
+  showOsdRef.current = quickKeys.showOsd;
+
   usePlayerKeyboard(
-    !leaving && !torrentNotice,
+    !leaving && !torrentNotice && !shortcutsOpen,
     (action) => {
       switch (action) {
         case "playPause":
@@ -1338,11 +1684,11 @@ export function Player({
           void toggleFullscreen();
           return true;
         case "pinWindow":
-          if (!canPin || mini) return false;
+          if (lastKeyShiftRef.current || !canPin || mini) return false;
           togglePin();
           return true;
         case "miniPlayer":
-          if (!canMini) return false;
+          if (lastKeyShiftRef.current || !canMini) return false;
           toggleMini();
           return true;
         case "fill":
@@ -1353,7 +1699,8 @@ export function Player({
           skip.skipActive();
           return true;
         case "nextEpisode":
-          if (next) playVideo(next.id);
+          if (lastKeyShiftRef.current) return false;
+          if (queuedNext || next) onPlayNext();
           return true;
         case "sources":
           if (link || local) return false;
@@ -1415,10 +1762,6 @@ export function Player({
   // Media keys, headset buttons and the system's now-playing controls (Windows' media overlay, macOS's
   // Now Playing, the iPhone's Lock Screen). Previous goes back to the start, or within its first seconds
   // to the episode before, as music players do. Not for YouTube's player, which has its own.
-  const previous = useMemo(
-    () => (meta && type === "series" && !local ? (order ? previousInOrder(order, videoId) : previousVideo(meta, videoId)) : undefined),
-    [meta, type, local, order, videoId],
-  );
   const mediaSessionMeta = useMemo(
     () =>
       meta || title
@@ -1426,11 +1769,11 @@ export function Player({
             title: heading || title,
             subtitle: current ? title : undefined,
             artwork: meta?.poster ?? meta?.background,
-            canNext: !!next,
+            canNext: !!(queuedNext || next),
             canPrevious: true,
           }
         : null,
-    [meta, title, heading, current, next],
+    [meta, title, heading, current, queuedNext, next],
   );
   useMediaSession(
     started && !ytId && !castingAway ? media : null,
@@ -1441,7 +1784,7 @@ export function Player({
       if (key === "play") void v.play().catch(() => {});
       else if (key === "pause") v.pause();
       else if (key === "toggle") togglePlay();
-      else if (key === "next" && next) playVideo(next.id);
+      else if (key === "next" && (queuedNext || next)) onPlayNext();
       else if (key === "seek" && position != null) seekTo(position, "the system's controls");
       else if (key === "previous") {
         if (v.currentTime < PREVIOUS_RESTARTS_S && previous) playVideo(previous.id);
@@ -1450,15 +1793,20 @@ export function Player({
     },
   );
 
-  // Warm the next episode's sources well before the credits.
-  const prefetchedNext = useRef(false);
-  const pastThreeQuarters = useMediaTime(media, (t) => t.duration > 0 && t.current / t.duration > 0.75);
+  // Warm the next episode's sources within the final 8 minutes (or past 75% for short episodes) so they stay fresh at EOF.
+  const prefetchedNext = useRef<string | null>(null);
+  const [nextPrefetchTick, setNextPrefetchTick] = useState(0);
+  const readyToPrefetchNext = useMediaTime(media, (t) => t.duration > 0 && t.current / t.duration > 0.75 && t.duration - t.current <= 8 * 60);
   useEffect(() => {
-    if (next && !prefetchedNext.current && pastThreeQuarters) {
-      prefetchedNext.current = true;
-      prefetchStreams(type, next.id);
-    }
-  }, [next, pastThreeQuarters, type]);
+    if (!next || !readyToPrefetchNext || prefetchedNext.current === next.id) return;
+    const id = next.id;
+    prefetchedNext.current = id;
+    let alive = true;
+    void prefetchStreams(type, id)
+      .then(() => { if (alive) setNextPrefetchTick((n) => n + 1); })
+      .catch(() => { if (prefetchedNext.current === id) prefetchedNext.current = null; });
+    return () => { alive = false; };
+  }, [next, readyToPrefetchNext, type]);
 
   // With IntroDB / chapter credit timings, "Up next" arrives as soon as credits
   // roll (Netflix-style) and counts down immediately unless there's a post-credits
@@ -1472,7 +1820,8 @@ export function Player({
     const inCredits = creditsStart != null && t.current >= creditsStart && !postCredits;
     return (atEnd ? remaining <= NEXT_UP_AT_END : inCredits || (creditsStart == null && remaining <= Math.max(40, t.duration * 0.04))) ? "yes" : "no";
   });
-  const showNextUp = !!next && !nextDismissed && nearEnd !== "unknown" && (ended || nearEnd === "yes");
+  const hasUpNext = !!(queuedNext || next);
+  const showNextUp = hasUpNext && !nextDismissed && nearEnd !== "unknown" && (ended || nearEnd === "yes");
   const creditsRoll = creditsStart != null && !postCredits && !atEnd && nearEnd === "yes";
 
   // Autoplay countdown once credits start (when known) or once the episode ends,
@@ -1483,44 +1832,54 @@ export function Player({
   // A sleep timer set to the end of this episode (or run out) stops here: no next one (#270).
   const willAutoplay = !!settings?.autoplayNext && !stillWatching && sleep.choice !== "episode" && !sleep.asleep;
   const autoAdvancing = showNextUp && willAutoplay && (ended || creditsRoll);
-  const countdownPaused = (paused && !ended) || !!options || moreOpen || !!sourceMenu;
+  const countdownPaused = (paused && !ended) || !!options || moreOpen || !!sourceMenu || shortcutsOpen;
   const autoplayLeft = useRef(countdown * 1000);
   useEffect(() => {
     autoplayLeft.current = countdown * 1000;
   }, [autoAdvancing, videoId, countdown]);
   useEffect(() => {
-    if (!autoAdvancing || !next || countdownPaused) return;
+    if (!autoAdvancing || !hasUpNext || countdownPaused) return;
     const startedAt = performance.now();
     const wait = autoplayLeft.current;
     const t = window.setTimeout(() => {
       autoplayLeft.current = 0;
       countAutoplay();
-      playVideo(next.id);
+      if (queuedNext) {
+        if (!playQueuedNext() && next) playVideo(next.id);
+      } else if (next) {
+        playVideo(next.id);
+      }
     }, wait);
     return () => {
       window.clearTimeout(t);
       autoplayLeft.current = Math.max(0, wait - (performance.now() - startedAt));
     };
-  }, [autoAdvancing, next, countdownPaused, playVideo]);
+  }, [autoAdvancing, hasUpNext, queuedNext, next, countdownPaused, playQueuedNext, playVideo]);
 
   const sleepEndedRef = useRef<HTMLDivElement>(null);
-  useDismiss(showNextUp && !!next && !options, () => setNextDismissed(true));
+  useDismiss(showNextUp && hasUpNext && !options, () => setNextDismissed(true));
   useDismiss(sleep.warning && !sleep.asleep && !options, () => sleep.cancel());
   useLayer(sleepEndedRef, sleep.asleep && !options, () => sleep.wake());
   // As Up Next comes: the next episode's first two picks get the request pressing Play makes, so their
   // servers have the file open by the time it starts (its sources were fetched at three quarters).
   const nextId = next?.id;
   useEffect(() => {
-    if (!nextId || local || link || nearEnd !== "yes") return;
-    const streams = cachedStreams(type, nextId);
-    if (!streams?.length) return;
-    return warmLinks(autoPickOrder(streams, settings, metaId, source.match.current).slice(0, 2));
+    if (!nextId || local || link || nearEnd !== "yes" || buffering) return;
+    const raw = cachedStreams(type, nextId);
+    if (!raw?.length) return;
+    const transformed = applyAnimeStreamsTransform({ streams: raw, failed: [] }, anime, getPrefs().animeNo4k).streams;
+    const nextCtx = {
+      ...source.match.current,
+      aired: airedAt(meta, nextId),
+      wantedTitle: wantedTitleOf(meta, nextId),
+    };
+    return warmLinks(autoPickOrder(transformed, settings, metaId, nextCtx).slice(0, 2));
     // The settings at that moment: a change later doesn't need another look.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [nextId, nearEnd, local, link, type, metaId]);
+  }, [nextId, nearEnd, local, link, type, metaId, meta, anime, buffering, nextPrefetchTick]);
   // What Best Match learns from this try (#230): how long it took to start, whether it played through, and
   // what the connection carried (links only: not a file here or the torrent engine's own link on this machine).
-  useSourceRecord(source.kind, source.state.status === "resolving", started, ended || nearEnd === "yes");
+  useSourceRecord(source.kind, source.state.status === "resolving", started, ended || nearEnd === "yes", source.attempt);
   const remoteLink = !!playingUrl && /^https?:\/\//i.test(playingUrl.url) && !/^https?:\/\/(127\.|localhost[:/]|\[::1\])/i.test(playingUrl.url);
   useThroughput(media, started && !paused, remoteLink);
 
@@ -1635,9 +1994,6 @@ export function Player({
     kick("forward");
   }, [seekBy, seekStep, kick]);
   const onToggleFullscreen = useCallback(() => void toggleFullscreen(), [toggleFullscreen]);
-  const onPlayNext = useCallback(() => {
-    if (next) playVideo(next.id);
-  }, [next, playVideo]);
   const onOpenSheet = useCallback((s: OptionsKind) => setOptions((curr) => (curr === s ? null : s)), []);
   const openPartySheet = useCallback(() => setOptions("party"), []);
   const openSourcesSheet = useCallback(() => setOptions("sources"), []);
@@ -1682,7 +2038,20 @@ export function Player({
   const partyMounted = useKeepMounted((ytFramed || !deskPlayer) && canParty && options === "party", 180);
   const episodesMounted = useKeepMounted(!deskPlayer && !ytFramed && options === "episodes", 180);
   const sourcesMounted = useKeepMounted(!deskPlayer && !ytFramed && options === "sources", 180);
+  const classicToolMounted = useKeepMounted(
+    !deskPlayer && !ytFramed && (options === "bookmarks" || options === "chapters" || options === "picture"),
+    180,
+  );
   const ytMenuMounted = useKeepMounted(ytFramed && tv && !!ytMenu, 180);
+  const statsSourceInfo = useMemo<StatsSourceInfo>(
+    () => ({
+      kind: local ? "local" : playingStream?.infoHash ? "torrent" : playingUrl ? "http" : undefined,
+      audioDelay,
+      subDelay,
+      cropMode: cropModeLabel(crop),
+    }),
+    [local, playingStream?.infoHash, playingUrl, audioDelay, subDelay, crop],
+  );
 
   // A YouTube video in the app (#384): YouTube's player with its own controls, a bar above it and the party panel
   // beside it. Nothing of ours is drawn over the frame; the loading screen only until YouTube's player is up.
@@ -1785,7 +2154,7 @@ export function Player({
       />
 
       {engine === "html" && (
-        <video ref={setVideoEl} className="player-video" playsInline style={subtitleCueStyle} />
+        <video ref={setVideoEl} className="player-video" playsInline style={htmlVideoStyle} />
       )}
       {/* Click target over either engine: tap to play/pause, double-click for
           fullscreen (on touch, a side's double-tap seeks), wheel for volume. */}
@@ -2031,6 +2400,15 @@ export function Player({
           seekTrack={seekTrack}
           livePreview={livePreview}
           segments={skip.segments}
+          abLoop={abLoop.loop}
+          onClearAbLoop={abLoop.clear}
+          bookmarks={bookmarks}
+          chaptersCount={chapters.length}
+          pictureModified={pictureModified}
+          statsOpen={statsOpen}
+          onToggleStats={toggleStats}
+          onOpenShortcuts={toggleShortcuts}
+          queuedNextTitle={queuedNext?.name}
           onSeekTo={seekTo}
           onScrubChange={onScrubChange}
           timeDisplay={timeDisplay}
@@ -2124,6 +2502,15 @@ export function Player({
           seekTrack={seekTrack}
           livePreview={livePreview}
           segments={skip.segments}
+          abLoop={abLoop.loop}
+          onClearAbLoop={abLoop.clear}
+          bookmarks={bookmarks}
+          chaptersCount={chapters.length}
+          pictureModified={pictureModified}
+          statsOpen={statsOpen}
+          onToggleStats={toggleStats}
+          onOpenShortcuts={toggleShortcuts}
+          queuedNextTitle={queuedNext?.name}
           onSeekTo={seekTo}
           onScrubChange={onScrubChange}
           timeDisplay={timeDisplay}
@@ -2237,6 +2624,18 @@ export function Player({
           canParty={canParty}
           profile={profile}
           startHere={startHere}
+          abLoop={abLoop.loop}
+          onSetAbA={abLoop.setA}
+          onSetAbB={abLoop.setB}
+          onClearAbLoop={abLoop.clear}
+          onSeekTo={seekTo}
+          onBookmarkAdded={onBookmarkAdded}
+          chapters={chapters}
+          segments={skip.segments}
+          videoAdjust={videoAdjust}
+          onVideoAdjustChange={onVideoAdjustChange}
+          videoAdjustRemember={videoAdjustRemember}
+          onVideoAdjustRememberChange={onVideoAdjustRememberChange}
         />
       )}
 
@@ -2310,7 +2709,7 @@ export function Player({
       />
 
       <AnimatePresence>
-        {showNextUp && next && (
+        {showNextUp && (queuedNext || next) && (
           <motion.div
             className="next-up"
             initial={{ opacity: 0, transform: "translateX(24px)" }}
@@ -2319,44 +2718,86 @@ export function Player({
             exit={{ opacity: 0, transform: "translateX(24px)", transition: { duration: 0.18, ease: ease.out } }}
             transition={{ duration: 0.3, ease: ease.drawer }}
           >
-            <div className="next-up-still" data-unwatched={nextUnwatched || undefined}>
-              <Img src={stillFor(next.id) ?? next.thumbnail ?? meta?.background} alt="" />
-            </div>
-            <div className="next-up-text">
-              <span className="next-up-kicker">
-                {(ended || creditsRoll) && stillWatching
-                  ? "Are you still watching?"
-                  : local
-                    ? "Up Next"
-                    : `Up Next · ${episodeCode(next.season, next.episode)}`}
-              </span>
-              {skipped.length > 0 && !((ended || creditsRoll) && stillWatching) && (
-                <span className="next-up-skipping">
-                  Skipping filler: {skipped.length === 1 ? `episode ${skipped[0].episode}` : `episodes ${skipped[0].episode}–${skipped[skipped.length - 1].episode}`}
-                </span>
-              )}
-              <span className="next-up-title">{next.title}</span>
-              <div className="next-up-actions">
-                <Button
-                  variant="primary"
-                  className="next-up-play"
-                  title={withShortcut("Play next episode", "nextEpisode")}
-                  onClick={() => {
-                    resetAutoplay();
-                    playVideo(next.id);
-                  }}
-                >
-                  {autoAdvancing && (
-                    <span className="next-up-countdown" data-paused={countdownPaused} style={{ animationDuration: `${countdown}s` }} />
-                  )}
-                  {pad("skipOrNext", "nextEpisode") ?? <Play size={16} fill="currentColor" />}{" "}
-                  {(ended || creditsRoll) && stillWatching ? "Keep Watching" : "Play Now"}
-                </Button>
-                <IconButton variant="glass" className="next-up-dismiss" onClick={() => setNextDismissed(true)} label="Dismiss">
-                  <Close size={16} />
-                </IconButton>
-              </div>
-            </div>
+            {queuedNext ? (
+              <>
+                <div className="next-up-still">
+                  <Img src={queuedNext.background ?? queuedNext.poster} alt="" />
+                </div>
+                <div className="next-up-text">
+                  <span className="next-up-kicker">
+                    {(ended || creditsRoll) && stillWatching
+                      ? "Are you still watching?"
+                      : queueEpisodeBadge(queuedNext)
+                        ? `Up Next in Queue · ${queueEpisodeBadge(queuedNext)}`
+                        : "Up Next in Queue"}
+                  </span>
+                  <span className="next-up-title">{queuedNext.name}</span>
+                  <div className="next-up-actions">
+                    <Button
+                      variant="primary"
+                      className="next-up-play"
+                      title={withShortcut("Play next in queue", "nextEpisode")}
+                      onClick={() => {
+                        resetAutoplay();
+                        if (!playQueuedNext() && next) playVideo(next.id);
+                      }}
+                    >
+                      {autoAdvancing && (
+                        <span className="next-up-countdown" data-paused={countdownPaused} style={{ animationDuration: `${countdown}s` }} />
+                      )}
+                      {pad("skipOrNext", "nextEpisode") ?? <Play size={16} fill="currentColor" />}{" "}
+                      {(ended || creditsRoll) && stillWatching ? "Keep Watching" : "Play Now"}
+                    </Button>
+                    <IconButton variant="glass" className="next-up-dismiss" onClick={() => setNextDismissed(true)} label="Dismiss">
+                      <Close size={16} />
+                    </IconButton>
+                  </div>
+                </div>
+              </>
+            ) : (
+              next && (
+                <>
+                  <div className="next-up-still" data-unwatched={nextUnwatched || undefined}>
+                    <Img src={stillFor(next.id) ?? next.thumbnail ?? meta?.background} alt="" />
+                  </div>
+                  <div className="next-up-text">
+                    <span className="next-up-kicker">
+                      {(ended || creditsRoll) && stillWatching
+                        ? "Are you still watching?"
+                        : local
+                          ? "Up Next"
+                          : `Up Next · ${episodeCode(next.season, next.episode)}`}
+                    </span>
+                    {skipped.length > 0 && !((ended || creditsRoll) && stillWatching) && (
+                      <span className="next-up-skipping">
+                        Skipping filler: {skipped.length === 1 ? `episode ${skipped[0].episode}` : `episodes ${skipped[0].episode}–${skipped[skipped.length - 1].episode}`}
+                      </span>
+                    )}
+                    <span className="next-up-title">{next.title}</span>
+                    <div className="next-up-actions">
+                      <Button
+                        variant="primary"
+                        className="next-up-play"
+                        title={withShortcut("Play next episode", "nextEpisode")}
+                        onClick={() => {
+                          resetAutoplay();
+                          playVideo(next.id);
+                        }}
+                      >
+                        {autoAdvancing && (
+                          <span className="next-up-countdown" data-paused={countdownPaused} style={{ animationDuration: `${countdown}s` }} />
+                        )}
+                        {pad("skipOrNext", "nextEpisode") ?? <Play size={16} fill="currentColor" />}{" "}
+                        {(ended || creditsRoll) && stillWatching ? "Keep Watching" : "Play Now"}
+                      </Button>
+                      <IconButton variant="glass" className="next-up-dismiss" onClick={() => setNextDismissed(true)} label="Dismiss">
+                        <Close size={16} />
+                      </IconButton>
+                    </div>
+                  </div>
+                </>
+              )
+            )}
           </motion.div>
         )}
       </AnimatePresence>
@@ -2398,7 +2839,7 @@ export function Player({
         ended={ended}
         buffering={buffering}
         controls={chromeVisible}
-        layer={!!options || moreOpen || !!sourceMenu || torrentNotice || sleep.warning || sleep.asleep}
+        layer={!!options || moreOpen || !!sourceMenu || torrentNotice || sleep.warning || sleep.asleep || shortcutsOpen}
         nextUp={showNextUp}
         hasNotice={!!notice}
         casting={castingAway}
@@ -2473,6 +2914,33 @@ export function Player({
           onClose={closeOptions}
         />
       )}
+
+      {classicToolMounted && (
+        <ClassicPowerToolOverlay
+          open={options === "bookmarks" || options === "chapters" || options === "picture"}
+          kind={options === "bookmarks" || options === "chapters" || options === "picture" ? options : null}
+          dock={dock}
+          media={media}
+          videoId={videoId}
+          abLoop={abLoop.loop}
+          onSetAbA={abLoop.setA}
+          onSetAbB={abLoop.setB}
+          onClearAbLoop={abLoop.clear}
+          onSeekTo={seekTo}
+          onBookmarkAdded={onBookmarkAdded}
+          chapters={chapters}
+          segments={skip.segments}
+          videoAdjust={videoAdjust}
+          onVideoAdjustChange={onVideoAdjustChange}
+          videoAdjustRemember={videoAdjustRemember}
+          onVideoAdjustRememberChange={onVideoAdjustRememberChange}
+          onClose={closeOptions}
+        />
+      )}
+
+      <StatsOverlay open={statsOpen} media={media} sourceInfo={statsSourceInfo} onClose={closeStats} />
+      <PlayerOsdPill message={quickKeys.osd} onDismiss={quickKeys.clearOsd} />
+      <ShortcutsHud open={shortcutsOpen} onClose={closeShortcuts} onCustomize={onCustomizeShortcuts} surface="dark" inPlayer />
 
       {sourceMenu && (
         <TvSourceMenu
@@ -3510,12 +3978,16 @@ function usePlayerSources({
   setSourceMenu: React.Dispatch<React.SetStateAction<{ r: RankedStream; anchor: HTMLElement } | null>>;
 }) {
   const streams = useStreams(type, active ? videoId : undefined);
-  const rankedStreams = useMemo(() => streams.data?.streams ?? EMPTY_RANKED, [streams.data]);
+  const partial = usePartialStreams(type, active ? videoId : undefined);
+  const staleRefetch = streams.isFetching && (streams.isStale || !streams.data?.streams.length);
+  const freshWhole = staleRefetch ? undefined : streams.data;
+  const effectiveStreams = freshWhole ?? (streams.isFetching && partial?.streams.length ? partial : undefined);
+  const rankedStreams = useMemo(() => effectiveStreams?.streams ?? EMPTY_RANKED, [effectiveStreams]);
   const { data: downloads } = useDownloads();
   const downloaded = useMemo(() => downloadedStream(downloads, videoId), [downloads, videoId]);
   const wantedTitle = useMemo(() => wantedTitleOf(meta, videoId), [meta, videoId]);
   const sourceFilters = useSourceFilters(
-    active ? streams.data?.streams : undefined,
+    active ? effectiveStreams?.streams : undefined,
     settings,
     metaId,
     runtimeSeconds(meta?.runtime),
@@ -3523,7 +3995,7 @@ function usePlayerSources({
     meta?.details?.originalLanguage,
     wantedTitle,
   );
-  const hiddenSources = streams.data?.hidden ?? 0;
+  const hiddenSources = effectiveStreams?.hidden ?? 0;
   const readinessTargets = useMemo(
     () => (active ? sourceFilters.view.slice(0, Math.min(sourceFilters.matched, READY_CHECKS)).map(({ r }) => r) : EMPTY_RANKED),
     [active, sourceFilters.view, sourceFilters.matched],
@@ -3588,7 +4060,8 @@ function usePlayerSources({
   );
   const currentSourceIndex = useMemo(() => rankedStreams.findIndex((r) => streamKey(r) === currentKey), [rankedStreams, currentKey]);
   const currentSource = downloaded && currentKey === downloaded.url ? DOWNLOADED : currentSourceIndex >= 0 ? String(currentSourceIndex) : undefined;
-  const sourcesEmpty = streams.isLoading
+  const sourcesLoading = (streams.isLoading || staleRefetch) && !effectiveStreams;
+  const sourcesEmpty = sourcesLoading
     ? "Finding sources…"
     : streams.isError
       ? "Couldn't load sources."
@@ -3661,6 +4134,18 @@ const DeskPlayerSheetsHost = memo(function DeskPlayerSheetsHost({
   canParty,
   profile,
   startHere,
+  abLoop,
+  onSetAbA,
+  onSetAbB,
+  onClearAbLoop,
+  onSeekTo,
+  onBookmarkAdded,
+  chapters,
+  segments,
+  videoAdjust,
+  onVideoAdjustChange,
+  videoAdjustRemember,
+  onVideoAdjustRememberChange,
 }: {
   media: MediaLike | null;
   options: OptionsKind | null;
@@ -3710,6 +4195,18 @@ const DeskPlayerSheetsHost = memo(function DeskPlayerSheetsHost({
   canParty: boolean;
   profile: ReturnType<typeof useAccount>["profile"];
   startHere: () => void;
+  abLoop: AbLoopState;
+  onSetAbA: (time?: number) => void;
+  onSetAbB: (time?: number) => void;
+  onClearAbLoop: () => void;
+  onSeekTo: (t: number) => void;
+  onBookmarkAdded: (bookmark: VideoBookmark) => void;
+  chapters: readonly MpvChapter[];
+  segments?: DeskPlayerSheetsProps["segments"];
+  videoAdjust: VideoAdjust;
+  onVideoAdjustChange: (next: VideoAdjust) => void;
+  videoAdjustRemember: boolean;
+  onVideoAdjustRememberChange: (remember: boolean) => void;
 }) {
   const tracks = useSyncExternalStore(tracksStore.subscribe, tracksStore.getSnapshot);
   const { seasonGroups, shownSeason, shownEpisodes } = useEpisodePickerData(meta, order, current, pickSeason);
@@ -3823,6 +4320,19 @@ const DeskPlayerSheetsHost = memo(function DeskPlayerSheetsHost({
     onSelectSource: sources.onSelectSource,
     canParty,
     partyPanel,
+    videoId,
+    abLoop,
+    onSetAbA,
+    onSetAbB,
+    onClearAbLoop,
+    onSeekTo,
+    onBookmarkAdded,
+    chapters,
+    segments,
+    videoAdjust,
+    onVideoAdjustChange,
+    videoAdjustRemember,
+    onVideoAdjustRememberChange,
   };
 
   return <DeskPlayerSheets {...sheetProps} />;
@@ -3877,6 +4387,15 @@ const ClassicPlayerChrome = memo(function ClassicPlayerChrome({
   seekTrack,
   livePreview,
   segments,
+  abLoop,
+  onClearAbLoop,
+  bookmarks,
+  chaptersCount,
+  pictureModified,
+  statsOpen,
+  onToggleStats,
+  onOpenShortcuts,
+  queuedNextTitle,
   onSeekTo,
   onScrubChange,
   timeDisplay,
@@ -3960,6 +4479,15 @@ const ClassicPlayerChrome = memo(function ClassicPlayerChrome({
   seekTrack: DeskPlayerChromeProps["seekTrack"];
   livePreview: DeskPlayerChromeProps["livePreview"];
   segments: DeskPlayerChromeProps["segments"];
+  abLoop?: AbLoopState | null;
+  onClearAbLoop?: () => void;
+  bookmarks?: readonly VideoBookmark[] | null;
+  chaptersCount?: number;
+  pictureModified?: boolean;
+  statsOpen?: boolean;
+  onToggleStats?: () => void;
+  onOpenShortcuts?: () => void;
+  queuedNextTitle?: string;
   onSeekTo: (t: number) => void;
   onScrubChange: (active: boolean) => void;
   timeDisplay: DeskPlayerChromeProps["timeDisplay"];
@@ -4069,17 +4597,41 @@ const ClassicPlayerChrome = memo(function ClassicPlayerChrome({
     </>
   );
 
-  const moreMenu = (more || dock || watchLog || moreItems) && (
+  const abLoopActive = isAbLoopActive(abLoop);
+  const abLabel = abLoopStatusLabel(abLoop);
+  const hasAbLoop = Boolean(abLabel);
+  const bookmarksMeta = abLoopActive ? "A-B" : (bookmarks?.length ?? 0) > 0 ? `${bookmarks!.length}` : "B";
+  const moreActiveDot = Boolean(pictureModified || statsOpen);
+  const showPowerMore = !ytId || !!onToggleStats || !!onOpenShortcuts;
+
+  const moreMenu = (more || dock || watchLog || moreItems || showPowerMore) && (
     <PlayerMenuButton
       label="More"
       tipSide={tipSide}
       triggerClass={iconButtonClass("player", "player-more")}
       triggerDataPanel="more"
+      activeDot={moreActiveDot}
       icon={<More size={22} />}
       onOpenChange={onMoreOpenChange}
       sideOffset={dock ? 12 : 6}
       popupProps={dockMenu}
     >
+      {!ytId && (
+        <MenuItem onClick={() => setOptions("bookmarks")} meta={bookmarksMeta}>
+          Bookmarks &amp; A-B Loop
+        </MenuItem>
+      )}
+      {(chaptersCount ?? 0) > 0 && (
+        <MenuItem onClick={() => setOptions("chapters")} meta={`${chaptersCount}`}>
+          Chapters
+        </MenuItem>
+      )}
+      {!ytId && (
+        <MenuItem onClick={() => setOptions("picture")} meta={pictureModified ? "Adjusted" : undefined}>
+          Picture Adjustments
+        </MenuItem>
+      )}
+      {!ytId && <MenuSeparator />}
       {(more || dock) && showPin && (
         <MenuCheckItem checked={pinned} onCheckedChange={onTogglePin} meta={shortcutText("pinWindow")}>
           Pin window on top
@@ -4113,6 +4665,17 @@ const ClassicPlayerChrome = memo(function ClassicPlayerChrome({
             {`Play in ${p.name}`}
           </MenuItem>
         ))}
+      {(onToggleStats || onOpenShortcuts || watchLog) && <MenuSeparator />}
+      {onToggleStats && (
+        <MenuCheckItem checked={!!statsOpen} onCheckedChange={onToggleStats} meta="Shift+I">
+          Playback Info
+        </MenuCheckItem>
+      )}
+      {onOpenShortcuts && (
+        <MenuItem onClick={onOpenShortcuts} meta="?">
+          Keyboard Shortcuts
+        </MenuItem>
+      )}
       {watchLog && <MenuItem onClick={onCopyWatchLog}>Copy Watch Log</MenuItem>}
     </PlayerMenuButton>
   );
@@ -4267,10 +4830,28 @@ const ClassicPlayerChrome = memo(function ClassicPlayerChrome({
             livePreview={livePreview}
             span={segments?.intro}
             segments={segments}
+            abLoop={abLoop}
+            bookmarks={bookmarks}
             active={chromeVisible && (!options || dock)}
             onSeek={onSeekTo}
             onScrubChange={onScrubChange}
           />
+          {hasAbLoop && (
+            <div className="dk-pl-loop-pill tabular" role="status" data-active={abLoopActive || undefined} aria-label={`Loop ${abLabel}`}>
+              <button type="button" className="dk-pl-loop-pill-main" onClick={() => setOptions("bookmarks")} aria-label={`Loop ${abLabel}, open loop and bookmarks`}>
+                <IconLoop size={13} />
+                <span>{`Loop ${abLabel}`}</span>
+              </button>
+              {onClearAbLoop && (
+                <>
+                  <span className="dk-pl-loop-pill-sep" aria-hidden>·</span>
+                  <button type="button" className="dk-pl-loop-pill-clear" onClick={onClearAbLoop} aria-label="Clear A-B loop">
+                    Clear
+                  </button>
+                </>
+              )}
+            </div>
+          )}
           <SleepTimelineBadge store={sleepStore} />
           <PlayerClock
             media={media}
@@ -4294,9 +4875,9 @@ const ClassicPlayerChrome = memo(function ClassicPlayerChrome({
               {volumeControl}
             </div>
             <div className="player-dock-group">
-              {next && (
-                <Tip content={local ? "Next video" : "Next episode"} shortcut={shortcutText("nextEpisode")} side="top">
-                  <IconButton variant="player" onClick={onPlayNext} label={local ? "Next video" : "Next Episode"}>
+              {(next || queuedNextTitle) && (
+                <Tip content={queuedNextTitle ? `Up Next: ${queuedNextTitle}` : local ? "Next video" : "Next episode"} shortcut={shortcutText("nextEpisode")} side="top">
+                  <IconButton variant="player" onClick={onPlayNext} label={queuedNextTitle ? "Play Next" : local ? "Next video" : "Next Episode"}>
                     <SkipForward size={22} fill="currentColor" />
                   </IconButton>
                 </Tip>
@@ -4393,10 +4974,10 @@ const ClassicPlayerChrome = memo(function ClassicPlayerChrome({
                 onClick={() => setOptions("party")}
               />
             )}
-            {next && (
+            {(next || queuedNextTitle) && (
               <ActionButton
                 icon={<SkipForward size={22} fill="currentColor" />}
-                label={local ? "Next video" : "Next Episode"}
+                label={queuedNextTitle ? "Play Next" : local ? "Next video" : "Next Episode"}
                 glyph={skipActive ? null : pad("skipOrNext", "nextEpisode")}
                 onClick={onPlayNext}
               />
@@ -4984,6 +5565,103 @@ function ClassicSourcesOverlay({
       ]}
     />
   );
+}
+
+function ClassicPowerToolOverlay({
+  open,
+  kind,
+  dock,
+  media,
+  videoId,
+  abLoop,
+  onSetAbA,
+  onSetAbB,
+  onClearAbLoop,
+  onSeekTo,
+  onBookmarkAdded,
+  chapters,
+  segments,
+  videoAdjust,
+  onVideoAdjustChange,
+  videoAdjustRemember,
+  onVideoAdjustRememberChange,
+  onClose,
+}: {
+  open: boolean;
+  kind: "bookmarks" | "chapters" | "picture" | null;
+  dock: boolean;
+  media: MediaLike | null;
+  videoId: string;
+  abLoop: AbLoopState;
+  onSetAbA: (time?: number) => void;
+  onSetAbB: (time?: number) => void;
+  onClearAbLoop: () => void;
+  onSeekTo: (t: number) => void;
+  onBookmarkAdded: (bm: VideoBookmark) => void;
+  chapters: readonly MpvChapter[];
+  segments?: DeskPlayerSheetsProps["segments"];
+  videoAdjust: VideoAdjust;
+  onVideoAdjustChange: (next: VideoAdjust) => void;
+  videoAdjustRemember: boolean;
+  onVideoAdjustRememberChange: (remember: boolean) => void;
+  onClose: () => void;
+}) {
+  const [kept, setKept] = useState<"bookmarks" | "chapters" | "picture" | null>(kind);
+  if (kind && kept !== kind) setKept(kind);
+  const shown = kind ?? kept;
+  const currentTime = useMediaTime(media, (t) => Math.floor(t.current));
+  const duration = useMediaTime(media, (t) => (Number.isFinite(t.duration) && t.duration > 0 ? Math.floor(t.duration) : 0));
+  const getCurrentTime = useCallback(() => media?.currentTime ?? 0, [media]);
+  if (!shown) return null;
+
+  const column: OptionColumn =
+    shown === "bookmarks"
+      ? {
+          title: "Loop & Bookmarks",
+          titleHidden: true,
+          size: "medium",
+          options: EMPTY_OPTIONS,
+          onSelect: NOOP,
+          content: (
+            <BookmarksPopover
+              className="dk-pl-bm-popover"
+              videoId={videoId}
+              currentTime={currentTime}
+              getCurrentTime={getCurrentTime}
+              duration={duration}
+              abLoop={abLoop}
+              onSetA={onSetAbA}
+              onSetB={onSetAbB}
+              onClearLoop={onClearAbLoop}
+              onSeek={onSeekTo}
+              onBookmarkAdded={onBookmarkAdded}
+            />
+          ),
+        }
+      : shown === "chapters"
+        ? {
+            title: "Chapters",
+            size: "medium",
+            options: EMPTY_OPTIONS,
+            onSelect: NOOP,
+            content: <ChapterList chapters={chapters} currentTime={currentTime} duration={duration} segments={segments} open={open} onSeek={onSeekTo} />,
+          }
+        : {
+            title: "Picture Adjustments",
+            size: "medium",
+            options: EMPTY_OPTIONS,
+            onSelect: NOOP,
+            content: (
+              <VideoAdjustSettings
+                value={videoAdjust}
+                onChange={onVideoAdjustChange}
+                remember={videoAdjustRemember}
+                onRememberChange={onVideoAdjustRememberChange}
+              />
+            ),
+          };
+
+  return <OptionsOverlay open={open} dockedTo={dock ? "more" : undefined} live={shown === "picture"} onClose={onClose} media={media} columns={[column]} />;
 }
 
 // --- Party-isolated hosts for PauseScreen, RatingPrompt, and YouTube framed view ---

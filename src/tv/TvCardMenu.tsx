@@ -1,4 +1,4 @@
-import { useRef, useState, type ReactNode } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { Check, Close, Hidden, Info, Minus, PlaylistIcon, Plus, Reset, Watched } from "../components/icons";
 import { useBesideAnchor, useCardMenuActions, type CardActionIcon } from "../components/shared/cardMenu";
 import { episodeCode } from "../lib/format";
@@ -52,6 +52,7 @@ export { isMenuKey };
 
 export function TvCardMenuHost() {
   const { shown: target, leaving } = usePresence(targetStore.use(), 160);
+  useEffect(() => () => closeCardMenu({ restore: false }), []);
   if (!target) return null;
   return (
     <PanelLeaving.Provider value={leaving}>

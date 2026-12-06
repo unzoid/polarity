@@ -24,14 +24,14 @@ export const sendScrobble = (path: string, body: unknown, caller: TraktCaller) =
 
 const coord = createMediaSyncCoordinator<TraktLink, TraktRef, TraktOp, PullResult, TraktFlushResult>({
   name: "Trakt", lookEvery: 5 * 60_000, getLink: getTraktLink, liveLink: (space) => liveTraktLink(space),
-  flush: (space) => flushTrakt(space), pull: (space, link) => pullTrakt(space, link, realPullDeps(importLibraryChanges)),
+  flush: (space) => flushTrakt(space), pull: (space, link, isActive) => pullTrakt(space, link, realPullDeps(importLibraryChanges, isActive)),
   refOf: traktRefOf, ratingId: (_item, ref) => ref.imdb, keepRating: keepTraktRating,
   pendingCount: (space, storage) => pendingTraktOps(space, storage).length,
   enqueue: enqueueTrakt, saveLink: saveTraktLink, notifyLinkChanged: traktLinkChanged, onLinked: onTraktLinked,
   onUnlink: (of, storage) => (clearTraktQueue(of, storage), forgetTraktSeen(of, storage), forgetTraktRatings(of, storage)),
   onLibrary: (item, inLibrary) => noteTraktLibrary(item, inLibrary),
 });
-export const { setDeps: setTraktSyncDeps, setSpace: setTraktSpace, space: traktSpace, sync: syncTrakt, noteWatched: noteTraktWatched, rate: rateTrakt, setWatchlist: setTraktWatchlist } = coord;
+export const { setDeps: setTraktSyncDeps, setSpace: setTraktSpace, pause: pauseTrakt, space: traktSpace, sync: syncTrakt, noteWatched: noteTraktWatched, rate: rateTrakt, setWatchlist: setTraktWatchlist } = coord;
 
 export async function noteTraktLibrary(item: { id: string; type: ContentType }, inLibrary: boolean): Promise<void> {
   const ref = traktRefOf(item.id, item.type);

@@ -400,7 +400,7 @@ struct TitleEpisodesSection: View {
     private var basePool: [Episode] {
         if let activeOrderResult, !activeOrderResult.groups.isEmpty {
             let safeIdx = min(max(0, selectedOrderGroupIdx), activeOrderResult.groups.count - 1)
-            let byId = Dictionary(uniqueKeysWithValues: allSourceEpisodes.map { ($0.id, $0) })
+            let byId = Dictionary(allSourceEpisodes.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
             let mapped = activeOrderResult.groups[safeIdx].episodes.compactMap { byId[$0] }
             return mapped.isEmpty ? episodes : mapped
         }
@@ -417,7 +417,7 @@ struct TitleEpisodesSection: View {
     }
 
     private var statesById: [String: EpisodeState] {
-        Dictionary(uniqueKeysWithValues: basePool.map { ($0.id, EpisodeState($0, progress: progress[$0.id])) })
+        Dictionary(basePool.map { ($0.id, EpisodeState($0, progress: progress[$0.id])) }, uniquingKeysWith: { first, _ in first })
     }
 
     private var watchedInPool: Int {
@@ -1759,7 +1759,7 @@ struct EpisodeNumberGrid: View {
     private var palette: EpisodePalette { EpisodePalette(scheme: colorScheme) }
 
     var body: some View {
-        let states = Dictionary(uniqueKeysWithValues: episodes.map { ($0.id, EpisodeState($0, progress: progress[$0.id])) })
+        let states = Dictionary(episodes.map { ($0.id, EpisodeState($0, progress: progress[$0.id])) }, uniquingKeysWith: { first, _ in first })
         let watched = watchedTotal ?? episodes.filter { states[$0.id]?.watched == true }.count
         let fillerCount = episodes.filter { $0.season > 0 && flags.filler.contains(flagNumbers?[$0.id] ?? $0.episode) }.count
         let recapCount = episodes.filter { $0.season > 0 && flags.recap.contains(flagNumbers?[$0.id] ?? $0.episode) }.count

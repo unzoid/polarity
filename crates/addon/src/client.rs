@@ -1,13 +1,16 @@
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fmt::Write as _;
-use std::sync::{Arc, LazyLock};
+use std::path::PathBuf;
+use std::sync::{Arc, LazyLock, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
+use bytes::{Bytes, BytesMut};
 use reqwest::{header, StatusCode};
 use serde::Deserialize;
 
 use crate::cache::{
-    parse_cache_control, parse_stremio_cache_hints, resolve_ttls, CacheDirectives, CacheKey, CacheLookup,
-    ResponseCache, Singleflight,
+    parse_cache_control, parse_stremio_cache_hints, resolve_ttls, BytesCacheLookup, BytesCacheLookupTtl,
+    CacheDirectives, CacheKey, ResponseCache, Singleflight,
 };
 use crate::fanout::{execute_hedged, is_transient_error, AddonHealth, HealthConfig};
 use crate::types::*;
@@ -24,7 +27,7 @@ static SHARED_HTTP: LazyLock<reqwest::Client> = LazyLock::new(|| {
         .http2_keep_alive_interval(Duration::from_secs(25))
         .http2_keep_alive_timeout(Duration::from_secs(10))
         .http2_keep_alive_while_idle(true)
-        .pool_idle_timeout(Duration::from_secs(90))
+        .pool_idle_timeout(Duration::from_secs(300))
         .pool_max_idle_per_host(8)
         .user_agent(concat!("polarity/", env!("CARGO_PKG_VERSION")))
         .build()
@@ -35,6 +38,8 @@ static SHARED_HTTP: LazyLock<reqwest::Client> = LazyLock::new(|| {
 pub fn shared_http_client() -> reqwest::Client {
     SHARED_HTTP.clone()
 }
+
+type BodyValidator = fn(&[u8]) -> Result<(), String>;
 
 #[derive(Debug, thiserror::Error)]
 pub enum AddonError {
@@ -60,7 +65,11 @@ pub const FILE_MAX: usize = 10 << 20;
 
 const DEFAULT_CACHE_BYTES: usize = 24 << 20;
 const DEFAULT_CACHE_ENTRIES: usize = 512;
+const DEFAULT_PARSED_STREAM_ENTRIES: usize = 256;
 const DEFAULT_REQUEST_BUDGET: Duration = Duration::from_secs(20);
+const EMPTY_STREAM_MAX_FRESH: Duration = Duration::from_secs(5);
+const PRECONNECT_COOLDOWN: Duration = Duration::from_secs(60);
+const PRECONNECT_TIMEOUT: Duration = Duration::from_secs(3);
 
 #[derive(Clone, Copy)]
 struct CachePolicy {
@@ -97,8 +106,8 @@ const POLICY_META: CachePolicy = CachePolicy {
     bypass_fresh: false,
 };
 const POLICY_STREAMS: CachePolicy = CachePolicy {
-    default_fresh: Duration::from_secs(75),
-    default_stale: Duration::from_secs(5 * 60),
+    default_fresh: Duration::from_secs(3 * 60),
+    default_stale: Duration::from_secs(20 * 60),
     max_fresh: Duration::from_secs(15 * 60),
     max_stale: Duration::from_secs(30 * 60),
     is_json: true,
@@ -123,7 +132,163 @@ const POLICY_FILE: CachePolicy = CachePolicy {
 
 enum RawFetch {
     NotModified { etag: Option<String>, cc: CacheDirectives },
-    Body { bytes: Arc<[u8]>, etag: Option<String>, cc: CacheDirectives },
+    Body { bytes: Bytes, etag: Option<String>, cc: CacheDirectives },
+}
+
+// --- L1 parsed Arc<[Stream]> cache -----------------------------------------
+
+enum ParsedLookup {
+    Fresh(Arc<[Stream]>),
+    Stale { streams: Arc<[Stream]>, etag: Option<String> },
+    Expired { etag: Option<String> },
+    Miss,
+}
+
+struct ParsedEntry {
+    streams: Arc<[Stream]>,
+    etag: Option<String>,
+    fresh_until: Instant,
+    stale_until: Instant,
+    last_access: u64,
+}
+
+struct ParsedCacheState {
+    entries: HashMap<CacheKey, ParsedEntry>,
+    lru: BTreeMap<u64, CacheKey>,
+    tick: u64,
+}
+
+struct ParsedStreamCache {
+    max_entries: usize,
+    state: Mutex<ParsedCacheState>,
+}
+
+impl ParsedStreamCache {
+    fn new(max_entries: usize) -> Self {
+        Self {
+            max_entries,
+            state: Mutex::new(ParsedCacheState { entries: HashMap::new(), lru: BTreeMap::new(), tick: 0 }),
+        }
+    }
+
+    fn lookup(&self, key: CacheKey) -> ParsedLookup {
+        if self.max_entries == 0 {
+            return ParsedLookup::Miss;
+        }
+        let now = Instant::now();
+        let mut st = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        let expired_drop = match st.entries.get(&key) {
+            None => return ParsedLookup::Miss,
+            Some(e) if now >= e.stale_until => e.etag.is_none(),
+            Some(_) => false,
+        };
+        if expired_drop {
+            if let Some(old) = st.entries.remove(&key) {
+                st.lru.remove(&old.last_access);
+            }
+            return ParsedLookup::Miss;
+        }
+        st.tick = st.tick.wrapping_add(1);
+        let tick = st.tick;
+        let old_access = {
+            let e = st.entries.get_mut(&key).unwrap();
+            let prev = e.last_access;
+            e.last_access = tick;
+            prev
+        };
+        st.lru.remove(&old_access);
+        st.lru.insert(tick, key);
+        let e = &st.entries[&key];
+        if now < e.fresh_until {
+            ParsedLookup::Fresh(Arc::clone(&e.streams))
+        } else if now < e.stale_until {
+            ParsedLookup::Stale { streams: Arc::clone(&e.streams), etag: e.etag.clone() }
+        } else {
+            ParsedLookup::Expired { etag: e.etag.clone() }
+        }
+    }
+
+    fn put(&self, key: CacheKey, streams: Arc<[Stream]>, etag: Option<String>, fresh: Duration, stale: Duration) {
+        if self.max_entries == 0 {
+            return;
+        }
+        let now = Instant::now();
+        let Some(fresh_until) = now.checked_add(fresh) else { return };
+        let Some(stale_until) = fresh_until.checked_add(stale) else { return };
+        let mut st = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        st.tick = st.tick.wrapping_add(1);
+        let tick = st.tick;
+        if let Some(old) = st.entries.remove(&key) {
+            st.lru.remove(&old.last_access);
+        }
+        while st.entries.len() >= self.max_entries {
+            let Some((_, victim)) = st.lru.pop_first() else { break };
+            st.entries.remove(&victim);
+        }
+        st.lru.insert(tick, key);
+        st.entries.insert(key, ParsedEntry { streams, etag, fresh_until, stale_until, last_access: tick });
+    }
+
+    fn peek_is_empty(&self, key: CacheKey) -> Option<bool> {
+        let st = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        st.entries.get(&key).map(|e| e.streams.is_empty())
+    }
+
+    fn take_and_remove(&self, key: CacheKey) -> Option<Arc<[Stream]>> {
+        let mut st = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        st.entries.remove(&key).map(|old| {
+            st.lru.remove(&old.last_access);
+            old.streams
+        })
+    }
+
+    fn revalidate_not_modified(
+        &self,
+        key: CacheKey,
+        new_etag: Option<String>,
+        fresh: Duration,
+        stale: Duration,
+    ) -> Option<Arc<[Stream]>> {
+        if self.max_entries == 0 {
+            return None;
+        }
+        let now = Instant::now();
+        let fresh_until = now.checked_add(fresh)?;
+        let stale_until = fresh_until.checked_add(stale)?;
+        let mut st = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        if !st.entries.contains_key(&key) {
+            return None;
+        }
+        st.tick = st.tick.wrapping_add(1);
+        let tick = st.tick;
+        let old_access = {
+            let e = st.entries.get_mut(&key)?;
+            let prev = e.last_access;
+            e.fresh_until = fresh_until;
+            e.stale_until = stale_until;
+            e.last_access = tick;
+            if let Some(et) = new_etag {
+                e.etag = Some(et);
+            }
+            prev
+        };
+        st.lru.remove(&old_access);
+        st.lru.insert(tick, key);
+        Some(Arc::clone(&st.entries[&key].streams))
+    }
+
+    fn remove(&self, key: CacheKey) {
+        let mut st = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(old) = st.entries.remove(&key) {
+            st.lru.remove(&old.last_access);
+        }
+    }
+
+    fn clear(&self) {
+        let mut st = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        st.entries.clear();
+        st.lru.clear();
+    }
 }
 
 struct HalfOpenGuard {
@@ -150,14 +315,18 @@ impl Drop for HalfOpenGuard {
     }
 }
 
-/// Talks to any Stremio-protocol addon over HTTP with SWR/ETag caching, singleflight coalescing,
-/// per-origin circuit breaking, adaptive timeouts, and rate-limited hedging.
+/// Talks to any Stremio-protocol addon over HTTP with L1 parsed-stream + L2 RAM/disk SWR/ETag
+/// caching, singleflight coalescing, resource-partitioned per-origin circuit breaking, adaptive
+/// timeouts, stale-connection retry, and rate-limited hedging.
 #[derive(Clone)]
 pub struct AddonClient {
     http: reqwest::Client,
     cache: Arc<ResponseCache>,
-    singleflight: Arc<Singleflight<Arc<[u8]>>>,
+    parsed_streams: Arc<ParsedStreamCache>,
+    singleflight: Arc<Singleflight<Bytes>>,
+    stream_singleflight: Arc<Singleflight<Arc<[Stream]>>>,
     health: Arc<AddonHealth>,
+    last_contacted: Arc<Mutex<HashMap<String, Instant>>>,
 }
 
 impl Default for AddonClient {
@@ -179,8 +348,11 @@ impl AddonClient {
         Self {
             http,
             cache: Arc::new(ResponseCache::new(DEFAULT_CACHE_BYTES, DEFAULT_CACHE_ENTRIES)),
+            parsed_streams: Arc::new(ParsedStreamCache::new(DEFAULT_PARSED_STREAM_ENTRIES)),
             singleflight: Arc::new(Singleflight::new()),
+            stream_singleflight: Arc::new(Singleflight::new()),
             health: Arc::new(AddonHealth::new(health_cfg)),
+            last_contacted: Arc::new(Mutex::new(HashMap::new())),
         }
     }
 
@@ -188,22 +360,92 @@ impl AddonClient {
         Self {
             http,
             cache: Arc::new(ResponseCache::new(0, 1)),
+            parsed_streams: Arc::new(ParsedStreamCache::new(0)),
             singleflight: Arc::new(Singleflight::new()),
+            stream_singleflight: Arc::new(Singleflight::new()),
             health: Arc::new(AddonHealth::default()),
+            last_contacted: Arc::new(Mutex::new(HashMap::new())),
         }
     }
 
+    /// Enables salted-hash disk SWR caching under `dir` (usable both as a `&self` setter and
+    /// builder-style chain).
+    pub fn with_disk_cache(&self, dir: PathBuf) -> Self {
+        self.cache.set_disk_cache(dir);
+        self.clone()
+    }
+
+    /// Enables salted-hash disk SWR caching under `dir`.
+    pub fn set_disk_cache(&self, dir: PathBuf) {
+        self.cache.set_disk_cache(dir);
+    }
+
+    /// Clears L1 parsed cache, L2 RAM + disk response cache, connection pre-warm timestamps, and
+    /// resets all addon health circuits.
     pub fn clear_cache(&self) {
+        self.parsed_streams.clear();
         self.cache.clear();
+        self.health.clear();
+        self.last_contacted.lock().unwrap_or_else(PoisonError::into_inner).clear();
     }
 
     pub fn health(&self) -> &AddonHealth {
         &self.health
     }
 
-    /// `https://x/manifest.json` → `https://x`
+    /// Returns `(circuit_allows_now, ewma_ms)` for the stream resource class of `manifest_url`.
+    pub fn stream_health_priority(&self, manifest_url: &str) -> (bool, f64) {
+        self.health.stream_priority(manifest_url)
+    }
+
+    /// Whether the stream circuit for `manifest_url` is currently open (failing fast).
+    pub fn is_stream_circuit_open(&self, manifest_url: &str) -> bool {
+        self.health.is_stream_circuit_open(manifest_url)
+    }
+
+    /// Pre-warms DNS + TCP + TLS 1.3 + HTTP/2 sockets for enabled addon origins via lightweight
+    /// concurrent `HEAD` requests (3 s timeout, skipped if contacted within 60 s or circuit open;
+    /// never penalizes health on 404/405/network failure).
+    pub async fn preconnect_addons(&self, manifest_urls: &[String]) {
+        let now = Instant::now();
+        let mut seen = HashSet::new();
+        let mut origins: Vec<String> = Vec::new();
+        {
+            let mut contacted = self.last_contacted.lock().unwrap_or_else(PoisonError::into_inner);
+            for url in manifest_urls {
+                if self.is_stream_circuit_open(url) {
+                    continue;
+                }
+                let Some(origin) = bare_origin(url) else { continue };
+                if !seen.insert(origin.clone()) {
+                    continue;
+                }
+                if contacted.get(&origin).is_some_and(|t| now.saturating_duration_since(*t) < PRECONNECT_COOLDOWN) {
+                    continue;
+                }
+                // Stamp cooldown before firing HEAD so concurrent callers and dead/unreachable
+                // origins cannot bypass the 60 s throttle.
+                contacted.insert(origin.clone(), now);
+                origins.push(origin);
+            }
+        }
+        if origins.is_empty() {
+            return;
+        }
+        let futs = origins.into_iter().map(|origin| {
+            let http = self.http.clone();
+            async move {
+                let target = format!("{origin}/");
+                let _ = http.head(&target).timeout(PRECONNECT_TIMEOUT).send().await;
+            }
+        });
+        futures::future::join_all(futs).await;
+    }
+
+    /// `https://x/manifest.json` → `https://x`; `https://x/manifest.json?cfg=1` → `https://x`.
     pub fn base_url(manifest_url: &str) -> &str {
-        manifest_url.trim_end_matches('/').trim_end_matches("/manifest.json")
+        let without_q = manifest_url.split(['?', '#']).next().unwrap_or(manifest_url);
+        without_q.trim_end_matches('/').trim_end_matches("/manifest.json")
     }
 
     pub async fn manifest(&self, manifest_url: &str) -> Result<Manifest, AddonError> {
@@ -251,9 +493,50 @@ impl AddonClient {
         id: &str,
         budget: Duration,
     ) -> Result<Vec<Stream>, AddonError> {
-        let url = resource_url(base, "stream", ty, id, &[]);
-        let raw: StreamsResponse = self.get_json(&url, POLICY_STREAMS, budget).await?;
-        Ok(raw.streams)
+        let arc = self.streams_with_options(base, ty, id, budget, false).await?;
+        Ok(arc.to_vec())
+    }
+
+    /// Instant synchronous L1 (parsed RAM) + L2 (RAM/disk) fresh or SWR stream lookup.
+    /// Spawns background SWR revalidation when serving a stale entry.
+    pub fn try_cached_streams(&self, manifest_url: &str, ty: &str, id: &str) -> Option<Arc<[Stream]>> {
+        let url = resource_url(manifest_url, "stream", ty, id, &[]);
+        let key = CacheKey::for_url(&url);
+        match self.lookup_cached_streams(key) {
+            CachedStreamHit::Fresh(streams) => Some(streams),
+            CachedStreamHit::Stale { streams, etag } => {
+                self.spawn_stream_revalidate(url, key, DEFAULT_REQUEST_BUDGET, Arc::clone(&streams), etag);
+                Some(streams)
+            }
+            CachedStreamHit::Expired { .. } | CachedStreamHit::Miss => None,
+        }
+    }
+
+    /// Fetches streams as a shared `Arc<[Stream]>` with optional cache bypass (for manual refresh).
+    pub async fn streams_with_options(
+        &self,
+        manifest_url: &str,
+        ty: &str,
+        id: &str,
+        budget: Duration,
+        bypass_cache: bool,
+    ) -> Result<Arc<[Stream]>, AddonError> {
+        let url = resource_url(manifest_url, "stream", ty, id, &[]);
+        let key = CacheKey::for_url(&url);
+        let (stale_streams, cached_etag) = if bypass_cache {
+            (None, None)
+        } else {
+            match self.lookup_cached_streams(key) {
+                CachedStreamHit::Fresh(streams) => return Ok(streams),
+                CachedStreamHit::Stale { streams, etag } => {
+                    self.spawn_stream_revalidate(url, key, budget, Arc::clone(&streams), etag);
+                    return Ok(streams);
+                }
+                CachedStreamHit::Expired { etag } => (None, etag),
+                CachedStreamHit::Miss => (None, None),
+            }
+        };
+        self.revalidate_streams(&url, key, budget, bypass_cache, stale_streams, cached_etag).await
     }
 
     /// `file` is what's known of the video playing (`videoSize`, `filename` from the stream's
@@ -292,13 +575,259 @@ impl AddonClient {
         Ok(bytes.to_vec())
     }
 
+    fn lookup_cached_streams(&self, key: CacheKey) -> CachedStreamHit {
+        match self.parsed_streams.lookup(key) {
+            ParsedLookup::Fresh(streams) => return CachedStreamHit::Fresh(streams),
+            ParsedLookup::Stale { streams, etag } => return CachedStreamHit::Stale { streams, etag },
+            ParsedLookup::Expired { etag } => return CachedStreamHit::Expired { etag },
+            ParsedLookup::Miss => {}
+        }
+        match self.cache.lookup_bytes_with_ttls(key) {
+            BytesCacheLookupTtl::Fresh { bytes, etag, fresh_rem, stale_rem } => {
+                if let Ok(raw) = serde_json::from_slice::<StreamsResponse>(&bytes) {
+                    let arc: Arc<[Stream]> = Arc::from(raw.streams);
+                    self.parsed_streams.put(key, Arc::clone(&arc), etag, fresh_rem, stale_rem);
+                    CachedStreamHit::Fresh(arc)
+                } else {
+                    self.cache.remove(key);
+                    CachedStreamHit::Miss
+                }
+            }
+            BytesCacheLookupTtl::Stale { bytes, etag, stale_rem } => {
+                if let Ok(raw) = serde_json::from_slice::<StreamsResponse>(&bytes) {
+                    let arc: Arc<[Stream]> = Arc::from(raw.streams);
+                    self.parsed_streams.put(key, Arc::clone(&arc), etag.clone(), Duration::ZERO, stale_rem);
+                    CachedStreamHit::Stale { streams: arc, etag }
+                } else {
+                    self.cache.remove(key);
+                    CachedStreamHit::Miss
+                }
+            }
+            BytesCacheLookupTtl::Expired { etag } => CachedStreamHit::Expired { etag },
+            BytesCacheLookupTtl::Miss => CachedStreamHit::Miss,
+        }
+    }
+
+    fn spawn_stream_revalidate(
+        &self,
+        url: String,
+        key: CacheKey,
+        budget: Duration,
+        stale_streams: Arc<[Stream]>,
+        etag: Option<String>,
+    ) {
+        if let Ok(handle) = tokio::runtime::Handle::try_current() {
+            let client = self.clone();
+            handle.spawn(async move {
+                let _ = client.revalidate_streams(&url, key, budget, false, Some(stale_streams), etag).await;
+            });
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn revalidate_streams(
+        &self,
+        url: &str,
+        key: CacheKey,
+        budget: Duration,
+        bypass_cache: bool,
+        stale_streams: Option<Arc<[Stream]>>,
+        cached_etag: Option<String>,
+    ) -> Result<Arc<[Stream]>, AddonError> {
+        let res = self
+            .stream_singleflight
+            .run(
+                key,
+                || {
+                    let cached_etag = cached_etag.clone();
+                    async move {
+                        if !bypass_cache {
+                            if let ParsedLookup::Fresh(streams) = self.parsed_streams.lookup(key) {
+                                return Ok(streams);
+                            }
+                        }
+                        let health_key = AddonHealth::stream_key(url);
+                        let req_budget = if bypass_cache {
+                            self.health.before_request_forced(&health_key, budget)
+                        } else {
+                            let Some(b) = self.health.before_request(&health_key, budget) else {
+                                return Err(AddonError::Decode("addon temporarily unavailable (circuit open)".into()));
+                            };
+                            b
+                        };
+                        let mut probe_guard = HalfOpenGuard::new(
+                            Arc::clone(&self.health),
+                            health_key.clone(),
+                            req_budget.half_open_probe,
+                        );
+
+                        let started = Instant::now();
+                        let res = execute_hedged(
+                            req_budget.timeout,
+                            req_budget.hedge_after,
+                            || self.health.try_acquire_hedge_token(&health_key),
+                            || self.raw_get(url, JSON_MAX, cached_etag.as_deref(), req_budget.timeout),
+                            || AddonError::Decode("addon request timed out".into()),
+                        )
+                        .await;
+                        probe_guard.disarm();
+
+                        match res {
+                            Ok(RawFetch::NotModified { etag, cc }) => {
+                                self.health.record_success(&health_key, started.elapsed());
+                                let Some((fresh, stale)) = resolve_ttls(
+                                    POLICY_STREAMS.default_fresh,
+                                    POLICY_STREAMS.default_stale,
+                                    POLICY_STREAMS.max_fresh,
+                                    POLICY_STREAMS.max_stale,
+                                    cc,
+                                    CacheDirectives::default(),
+                                ) else {
+                                    // `Cache-Control: no-store` (or max-age=0, swr=0): serve cached once and evict.
+                                    let parsed = self.parsed_streams.take_and_remove(key);
+                                    let raw_bytes = self.cache.take_and_remove_bytes(key);
+                                    if let Some(streams) = parsed {
+                                        return Ok(streams);
+                                    }
+                                    if let Some(bytes) = raw_bytes {
+                                        if let Ok(raw) = serde_json::from_slice::<StreamsResponse>(&bytes) {
+                                            return Ok(Arc::from(raw.streams));
+                                        }
+                                    }
+                                    return Err(AddonError::Decode("304 Not Modified without cached body".into()));
+                                };
+
+                                if let Some(is_empty) = self.parsed_streams.peek_is_empty(key) {
+                                    let (f, s) = effective_stream_ttls(is_empty, fresh, stale);
+                                    if f.is_zero() && s.is_zero() {
+                                        let streams = self.parsed_streams.take_and_remove(key);
+                                        self.cache.remove(key);
+                                        if let Some(streams) = streams {
+                                            return Ok(streams);
+                                        }
+                                    } else {
+                                        let _ = self.cache.revalidate_not_modified_bytes_with_persist(
+                                            key,
+                                            etag.clone(),
+                                            f,
+                                            s,
+                                            false,
+                                        );
+                                        if let Some(streams) =
+                                            self.parsed_streams.revalidate_not_modified(key, etag.clone(), f, s)
+                                        {
+                                            return Ok(streams);
+                                        }
+                                    }
+                                }
+                                if let Some(bytes) = self.cache.take_and_remove_bytes(key) {
+                                    if let Ok(raw) = serde_json::from_slice::<StreamsResponse>(&bytes) {
+                                        let arc: Arc<[Stream]> = Arc::from(raw.streams);
+                                        let (f, s) = effective_stream_ttls(arc.is_empty(), fresh, stale);
+                                        if !f.is_zero() || !s.is_zero() {
+                                            self.parsed_streams.put(key, Arc::clone(&arc), etag.clone(), f, s);
+                                            self.cache.put_bytes_with_persist(key, bytes, etag, f, s, false);
+                                        }
+                                        return Ok(arc);
+                                    }
+                                }
+                                // Cached body was evicted while conditional request was in flight:
+                                // retry once unconditionally without If-None-Match.
+                                match self.raw_get(url, JSON_MAX, None, req_budget.timeout).await {
+                                    Ok(RawFetch::Body { bytes, etag, cc }) => {
+                                        self.decode_and_store_streams(key, bytes, etag, cc)
+                                    }
+                                    Ok(RawFetch::NotModified { .. }) => {
+                                        Err(AddonError::Decode("304 Not Modified without cached body".into()))
+                                    }
+                                    Err(e) => Err(e),
+                                }
+                            }
+                            Ok(RawFetch::Body { bytes, etag, cc }) => {
+                                match self.decode_and_store_streams(key, bytes, etag, cc) {
+                                    Ok(streams) => {
+                                        self.health.record_success(&health_key, started.elapsed());
+                                        Ok(streams)
+                                    }
+                                    Err(e) => {
+                                        self.health.record_failure(&health_key, false);
+                                        Err(e)
+                                    }
+                                }
+                            }
+                            Err(e) => {
+                                self.health.record_failure(&health_key, is_transient_error(&e));
+                                Err(e)
+                            }
+                        }
+                    }
+                },
+                AddonError::Decode,
+            )
+            .await;
+        match res {
+            Ok(streams) => Ok(streams),
+            Err(e) => {
+                if let Some(stale) = stale_streams {
+                    Ok(stale)
+                } else {
+                    Err(e)
+                }
+            }
+        }
+    }
+
+    fn decode_and_store_streams(
+        &self,
+        key: CacheKey,
+        bytes: Bytes,
+        etag: Option<String>,
+        cc: CacheDirectives,
+    ) -> Result<Arc<[Stream]>, AddonError> {
+        let raw: StreamsResponse = serde_json::from_slice(&bytes).map_err(|e| AddonError::Decode(e.to_string()))?;
+        let json_hints = CacheDirectives {
+            no_store: false,
+            private: false,
+            max_age: raw.cache_max_age.map(Duration::from_secs),
+            stale_while_revalidate: raw.stale_revalidate.map(Duration::from_secs),
+        };
+        let streams: Arc<[Stream]> = Arc::from(raw.streams);
+        let is_empty = streams.is_empty();
+        if let Some((fresh, stale)) = resolve_ttls(
+            POLICY_STREAMS.default_fresh,
+            POLICY_STREAMS.default_stale,
+            POLICY_STREAMS.max_fresh,
+            POLICY_STREAMS.max_stale,
+            cc,
+            json_hints,
+        ) {
+            let (fresh, stale) = effective_stream_ttls(is_empty, fresh, stale);
+            if fresh.is_zero() && stale.is_zero() {
+                self.parsed_streams.remove(key);
+                self.cache.remove(key);
+            } else {
+                self.parsed_streams.put(key, Arc::clone(&streams), etag.clone(), fresh, stale);
+                // Keep stream payloads strictly in RAM (never persist raw playback URLs,
+                // tokens, LAN addresses, or proxyHeaders in plaintext on disk).
+                self.cache.put_bytes_with_persist(key, bytes, etag, fresh, stale, false);
+            }
+        } else {
+            self.parsed_streams.remove(key);
+            self.cache.remove(key);
+        }
+        Ok(streams)
+    }
+
     async fn get_json<T: serde::de::DeserializeOwned>(
         &self,
         url: &str,
         policy: CachePolicy,
         budget: Duration,
     ) -> Result<T, AddonError> {
-        let bytes = self.fetch_cached_bytes(url, JSON_MAX, policy, budget).await?;
+        fn validate_json<T: serde::de::DeserializeOwned>(bytes: &[u8]) -> Result<(), String> {
+            serde_json::from_slice::<T>(bytes).map(|_| ()).map_err(|e| e.to_string())
+        }
+        let bytes = self.fetch_cached_bytes_validated(url, JSON_MAX, policy, budget, Some(validate_json::<T>)).await?;
         serde_json::from_slice(&bytes).map_err(|e| AddonError::Decode(e.to_string()))
     }
 
@@ -308,16 +837,68 @@ impl AddonClient {
         max_bytes: usize,
         policy: CachePolicy,
         budget: Duration,
-    ) -> Result<Arc<[u8]>, AddonError> {
+    ) -> Result<Bytes, AddonError> {
+        self.fetch_cached_bytes_validated(url, max_bytes, policy, budget, None).await
+    }
+
+    async fn fetch_cached_bytes_validated(
+        &self,
+        url: &str,
+        max_bytes: usize,
+        policy: CachePolicy,
+        budget: Duration,
+        validate: Option<BodyValidator>,
+    ) -> Result<Bytes, AddonError> {
         let key = CacheKey::for_url(url);
-        let (stale_bytes, cached_etag) = match self.cache.lookup(key) {
-            CacheLookup::Fresh(bytes) if !policy.bypass_fresh => return Ok(bytes),
-            CacheLookup::Fresh(bytes) => (Some(bytes), None),
-            CacheLookup::Stale { bytes, etag } => (Some(bytes), etag),
-            CacheLookup::Expired { etag } => (None, etag),
-            CacheLookup::Miss => (None, None),
+        let (stale_bytes, cached_etag) = if policy.bypass_fresh {
+            (None, None)
+        } else {
+            match self.cache.lookup_bytes(key) {
+                BytesCacheLookup::Fresh(bytes) => return Ok(bytes),
+                BytesCacheLookup::Stale { bytes, etag } => {
+                    // True Stale-While-Revalidate: serve immediately (< 1 ms) and refresh asynchronously,
+                    // deduplicated via `singleflight`.
+                    if let Ok(handle) = tokio::runtime::Handle::try_current() {
+                        let client = self.clone();
+                        let url_owned = url.to_owned();
+                        let stale_for_bg = bytes.clone();
+                        handle.spawn(async move {
+                            let _ = client
+                                .revalidate_cached(
+                                    &url_owned,
+                                    key,
+                                    max_bytes,
+                                    policy,
+                                    budget,
+                                    Some(stale_for_bg),
+                                    etag,
+                                    validate,
+                                )
+                                .await;
+                        });
+                    }
+                    return Ok(bytes);
+                }
+                BytesCacheLookup::Expired { etag } => (None, etag),
+                BytesCacheLookup::Miss => (None, None),
+            }
         };
 
+        self.revalidate_cached(url, key, max_bytes, policy, budget, stale_bytes, cached_etag, validate).await
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn revalidate_cached(
+        &self,
+        url: &str,
+        key: CacheKey,
+        max_bytes: usize,
+        policy: CachePolicy,
+        budget: Duration,
+        stale_bytes: Option<Bytes>,
+        cached_etag: Option<String>,
+        validate: Option<BodyValidator>,
+    ) -> Result<Bytes, AddonError> {
         self.singleflight
             .run(
                 key,
@@ -326,25 +907,33 @@ impl AddonClient {
                     let cached_etag = cached_etag.clone();
                     async move {
                         if !policy.bypass_fresh {
-                            if let CacheLookup::Fresh(bytes) = self.cache.lookup(key) {
+                            if let BytesCacheLookup::Fresh(bytes) = self.cache.lookup_bytes(key) {
                                 return Ok(bytes);
                             }
                         }
-                        let origin = AddonHealth::origin_key(url);
-                        let Some(req_budget) = self.health.before_request(&origin, budget) else {
-                            if let Some(stale) = stale_bytes {
-                                return Ok(stale);
-                            }
-                            return Err(AddonError::Decode("addon temporarily unavailable (circuit open)".into()));
+                        let health_key = AddonHealth::other_key(url);
+                        let req_budget = if policy.bypass_fresh {
+                            self.health.before_request_forced(&health_key, budget)
+                        } else {
+                            let Some(b) = self.health.before_request(&health_key, budget) else {
+                                if let Some(stale) = stale_bytes {
+                                    return Ok(stale);
+                                }
+                                return Err(AddonError::Decode("addon temporarily unavailable (circuit open)".into()));
+                            };
+                            b
                         };
-                        let mut probe_guard =
-                            HalfOpenGuard::new(Arc::clone(&self.health), origin.clone(), req_budget.half_open_probe);
+                        let mut probe_guard = HalfOpenGuard::new(
+                            Arc::clone(&self.health),
+                            health_key.clone(),
+                            req_budget.half_open_probe,
+                        );
 
                         let started = Instant::now();
                         let res = execute_hedged(
                             req_budget.timeout,
                             req_budget.hedge_after,
-                            || self.health.try_acquire_hedge_token(&origin),
+                            || self.health.try_acquire_hedge_token(&health_key),
                             || self.raw_get(url, max_bytes, cached_etag.as_deref(), req_budget.timeout),
                             || AddonError::Decode("addon request timed out".into()),
                         )
@@ -353,47 +942,71 @@ impl AddonClient {
 
                         match res {
                             Ok(RawFetch::NotModified { etag, cc }) => {
-                                self.health.record_success(&origin, started.elapsed());
-                                let (fresh, stale) = resolve_ttls(
+                                self.health.record_success(&health_key, started.elapsed());
+                                let Some((fresh, stale)) = resolve_ttls(
                                     policy.default_fresh,
                                     policy.default_stale,
                                     policy.max_fresh,
                                     policy.max_stale,
                                     cc,
                                     CacheDirectives::default(),
-                                )
-                                .unwrap_or((policy.default_fresh, policy.default_stale));
-                                if let Some(bytes) = self.cache.revalidate_not_modified(key, etag, fresh, stale) {
+                                ) else {
+                                    if let Some(bytes) = self.cache.take_and_remove_bytes(key) {
+                                        return Ok(bytes);
+                                    }
+                                    if let Some(stale) = stale_bytes {
+                                        return Ok(stale);
+                                    }
+                                    return Err(AddonError::Decode("304 Not Modified without cached body".into()));
+                                };
+                                let persist_disk = !cc.private;
+                                if let Some(bytes) = self.cache.revalidate_not_modified_bytes_with_persist(
+                                    key,
+                                    etag,
+                                    fresh,
+                                    stale,
+                                    persist_disk,
+                                ) {
                                     return Ok(bytes);
                                 }
                                 if let Some(stale) = stale_bytes {
                                     return Ok(stale);
                                 }
-                                Err(AddonError::Decode("304 Not Modified without cached body".into()))
+                                // Cached body was evicted while conditional request was in flight:
+                                // retry once unconditionally without If-None-Match.
+                                match self.raw_get(url, max_bytes, None, req_budget.timeout).await {
+                                    Ok(RawFetch::Body { bytes, etag, cc }) => {
+                                        if let Some(validate_fn) = validate {
+                                            if let Err(err) = validate_fn(&bytes) {
+                                                self.health.record_failure(&health_key, false);
+                                                return Err(AddonError::Decode(err));
+                                            }
+                                        }
+                                        self.store_body(key, &bytes, etag, cc, policy);
+                                        Ok(bytes)
+                                    }
+                                    Ok(RawFetch::NotModified { .. }) => {
+                                        Err(AddonError::Decode("304 Not Modified without cached body".into()))
+                                    }
+                                    Err(e) => Err(e),
+                                }
                             }
                             Ok(RawFetch::Body { bytes, etag, cc }) => {
-                                self.health.record_success(&origin, started.elapsed());
-                                let json_hints = if policy.is_json {
-                                    parse_stremio_cache_hints(&bytes)
-                                } else {
-                                    CacheDirectives::default()
-                                };
-                                if let Some((fresh, stale)) = resolve_ttls(
-                                    policy.default_fresh,
-                                    policy.default_stale,
-                                    policy.max_fresh,
-                                    policy.max_stale,
-                                    cc,
-                                    json_hints,
-                                ) {
-                                    self.cache.put(key, Arc::clone(&bytes), etag, fresh, stale);
-                                } else {
-                                    self.cache.remove(key);
+                                if let Some(validate_fn) = validate {
+                                    if let Err(err) = validate_fn(&bytes) {
+                                        self.health.record_failure(&health_key, false);
+                                        if let Some(stale) = stale_bytes {
+                                            return Ok(stale);
+                                        }
+                                        return Err(AddonError::Decode(err));
+                                    }
                                 }
+                                self.health.record_success(&health_key, started.elapsed());
+                                self.store_body(key, &bytes, etag, cc, policy);
                                 Ok(bytes)
                             }
                             Err(e) => {
-                                self.health.record_failure(&origin, is_transient_error(&e));
+                                self.health.record_failure(&health_key, is_transient_error(&e));
                                 if let Some(stale) = stale_bytes {
                                     return Ok(stale);
                                 }
@@ -407,6 +1020,23 @@ impl AddonClient {
             .await
     }
 
+    fn store_body(&self, key: CacheKey, bytes: &Bytes, etag: Option<String>, cc: CacheDirectives, policy: CachePolicy) {
+        let json_hints = if policy.is_json { parse_stremio_cache_hints(bytes) } else { CacheDirectives::default() };
+        if let Some((fresh, stale)) =
+            resolve_ttls(policy.default_fresh, policy.default_stale, policy.max_fresh, policy.max_stale, cc, json_hints)
+        {
+            self.cache.put_bytes_with_persist(key, bytes.clone(), etag, fresh, stale, !cc.private);
+        } else {
+            self.cache.remove(key);
+        }
+    }
+
+    fn note_origin_contacted(&self, url: &str) {
+        if let Some(origin) = bare_origin(url) {
+            self.last_contacted.lock().unwrap_or_else(PoisonError::into_inner).insert(origin, Instant::now());
+        }
+    }
+
     async fn raw_get(
         &self,
         url: &str,
@@ -414,11 +1044,27 @@ impl AddonClient {
         if_none_match: Option<&str>,
         timeout: Duration,
     ) -> Result<RawFetch, AddonError> {
-        let mut req = self.http.get(url).timeout(timeout);
-        if let Some(etag) = if_none_match {
-            req = req.header(header::IF_NONE_MATCH, etag);
-        }
-        let res = req.send().await?;
+        let started = Instant::now();
+        let mut attempt = 0u8;
+        let res = loop {
+            let remaining = timeout.saturating_sub(started.elapsed());
+            if remaining.is_zero() {
+                return Err(AddonError::Decode("addon request timed out".into()));
+            }
+            let mut req = self.http.get(url).timeout(remaining);
+            if let Some(etag) = if_none_match {
+                req = req.header(header::IF_NONE_MATCH, etag);
+            }
+            match req.send().await {
+                Ok(res) => break res,
+                Err(e) if attempt == 0 && is_stale_connection_error(&e) => {
+                    attempt += 1;
+                    continue;
+                }
+                Err(e) => return Err(AddonError::from(e)),
+            }
+        };
+        self.note_origin_contacted(url);
         let status = res.status();
         let cc = parse_cache_control(res.headers().get(header::CACHE_CONTROL).and_then(|v| v.to_str().ok()));
         let etag = res.headers().get(header::ETAG).and_then(|v| v.to_str().ok()).map(str::to_owned);
@@ -426,16 +1072,78 @@ impl AddonClient {
             return Ok(RawFetch::NotModified { etag, cc });
         }
         let res = res.error_for_status()?;
-        let body = read_capped(res, max_bytes).await?;
-        Ok(RawFetch::Body { bytes: Arc::from(body), etag, cc })
+        let body = read_capped_bytes(res, max_bytes).await?;
+        Ok(RawFetch::Body { bytes: body, etag, cc })
     }
 }
 
-/// The body, refused once it passes `max` bytes (whatever `Content-Length` says).
-pub async fn read_capped(mut res: reqwest::Response, max: usize) -> Result<Vec<u8>, AddonError> {
+enum CachedStreamHit {
+    Fresh(Arc<[Stream]>),
+    Stale { streams: Arc<[Stream]>, etag: Option<String> },
+    Expired { etag: Option<String> },
+    Miss,
+}
+
+fn effective_stream_ttls(is_empty: bool, fresh: Duration, stale: Duration) -> (Duration, Duration) {
+    if is_empty {
+        (fresh.min(EMPTY_STREAM_MAX_FRESH), Duration::ZERO)
+    } else {
+        (fresh, stale)
+    }
+}
+
+fn bare_origin(url: &str) -> Option<String> {
+    let parsed = reqwest::Url::parse(url).ok()?;
+    let scheme = parsed.scheme();
+    if scheme != "http" && scheme != "https" {
+        return None;
+    }
+    let host = parsed.host_str()?;
+    Some(match parsed.port() {
+        Some(p) => format!("{scheme}://{host}:{p}"),
+        None => format!("{scheme}://{host}"),
+    })
+}
+
+/// Detects stale pooled keep-alive / HTTP/2 GOAWAY / reset errors before response headers arrive
+/// on idempotent GETs so we can perform one immediate clean retry without tripping health.
+fn is_stale_connection_error(err: &reqwest::Error) -> bool {
+    if err.is_timeout() || err.is_connect() || err.is_redirect() || err.status().is_some() {
+        return false;
+    }
+    let mut cur: Option<&(dyn std::error::Error + 'static)> = Some(err);
+    while let Some(e) = cur {
+        if let Some(io) = e.downcast_ref::<std::io::Error>() {
+            if matches!(
+                io.kind(),
+                std::io::ErrorKind::ConnectionReset
+                    | std::io::ErrorKind::ConnectionAborted
+                    | std::io::ErrorKind::BrokenPipe
+                    | std::io::ErrorKind::UnexpectedEof
+            ) {
+                return true;
+            }
+        }
+        let msg = e.to_string().to_ascii_lowercase();
+        if msg.contains("incomplete message")
+            || msg.contains("connection closed before message completed")
+            || msg.contains("connection reset")
+            || msg.contains("broken pipe")
+            || msg.contains("goaway")
+            || msg.contains("channel closed")
+            || msg.contains("http2 error")
+            || msg.contains("unexpected eof")
+        {
+            return true;
+        }
+        cur = e.source();
+    }
+    false
+}
+
+/// Zero-double-copy body reader returning [`Bytes`], refused once it passes `max` bytes.
+pub async fn read_capped_bytes(mut res: reqwest::Response, max: usize) -> Result<Bytes, AddonError> {
     let too_big = || AddonError::Decode(format!("answer larger than {} MB", max >> 20));
-    // Compressed (gzip/br) responses strip Content-Length, so start with 16 KB instead of 0 to
-    // avoid repeated reallocations while capping upfront pre-allocation at 256 KB.
     const INITIAL_DEFAULT: usize = 16 << 10;
     const PREALLOC_CAP: usize = 256 << 10;
     let cap = match res.content_length() {
@@ -443,24 +1151,81 @@ pub async fn read_capped(mut res: reqwest::Response, max: usize) -> Result<Vec<u
         Some(n) => (n as usize).min(PREALLOC_CAP).min(max),
         None => INITIAL_DEFAULT.min(max),
     };
-    let mut body = Vec::with_capacity(cap);
+    let Some(first) = res.chunk().await? else {
+        return Ok(Bytes::new());
+    };
+    if first.len() > max {
+        return Err(too_big());
+    }
+    let Some(second) = res.chunk().await? else {
+        // Single-chunk response: zero copies!
+        return Ok(first);
+    };
+    if first.len() + second.len() > max {
+        return Err(too_big());
+    }
+    let mut body = BytesMut::with_capacity(cap.max(first.len() + second.len()));
+    body.extend_from_slice(&first);
+    body.extend_from_slice(&second);
     while let Some(chunk) = res.chunk().await? {
         if body.len() + chunk.len() > max {
             return Err(too_big());
         }
         body.extend_from_slice(&chunk);
     }
-    Ok(body)
+    Ok(body.freeze())
+}
+
+/// The body, refused once it passes `max` bytes (whatever `Content-Length` says).
+pub async fn read_capped(res: reqwest::Response, max: usize) -> Result<Vec<u8>, AddonError> {
+    Ok(read_capped_bytes(res, max).await?.to_vec())
+}
+
+/// Normalizes a user-entered addon URL, inserting `/manifest.json` before any `?query`/`#fragment`
+/// when missing (e.g. `https://addon.example.invalid?cfg=1` → `https://addon.example.invalid/manifest.json?cfg=1`).
+pub fn normalize_manifest_url(raw: &str) -> String {
+    let trimmed = raw.trim();
+    let (before_frag, frag) = match trimmed.split_once('#') {
+        Some((b, f)) => (b, Some(f)),
+        None => (trimmed, None),
+    };
+    let (path_part, query) = match before_frag.split_once('?') {
+        Some((p, q)) => (p, Some(q)),
+        None => (before_frag, None),
+    };
+    let path = path_part.trim_end_matches('/');
+    let mut out = String::with_capacity(trimmed.len() + 14);
+    out.push_str(path);
+    if !path.ends_with("/manifest.json") {
+        out.push_str("/manifest.json");
+    }
+    if let Some(q) = query {
+        out.push('?');
+        out.push_str(q);
+    }
+    if let Some(f) = frag {
+        out.push('#');
+        out.push_str(f);
+    }
+    out
 }
 
 pub fn resource_url(base: &str, resource: &str, ty: &str, id: &str, extra: &[(&str, &str)]) -> String {
-    let base = AddonClient::base_url(base);
+    let no_frag = base.split('#').next().unwrap_or(base);
+    let (path_part, query) = match no_frag.split_once('?') {
+        Some((p, q)) => (p, (!q.is_empty()).then_some(q)),
+        None => (no_frag, None),
+    };
+    let clean_base = path_part.trim_end_matches('/').trim_end_matches("/manifest.json");
     // Both come from add-ons and the UI: encoded, so neither can add path segments or a query (L13).
     // So are extras' names, which a manifest declares (#206).
     let ty = urlencoding::encode(ty);
     let id = urlencoding::encode(id);
-    let mut out = String::with_capacity(base.len() + resource.len() + ty.len() + id.len() + 12 + extra.len() * 16);
-    let _ = write!(out, "{base}/{resource}/{ty}/{id}");
+    let q_extra = query.map_or(0, |q| q.len() + 1);
+    let mut out = String::with_capacity(
+        clean_base.len() + resource.len() + ty.len() + id.len() + 12 + extra.len() * 16 + q_extra,
+    );
+    let _ = write!(out, "{clean_base}/{resource}/{ty}/{id}");
     if !extra.is_empty() {
         out.push('/');
         for (idx, (k, v)) in extra.iter().enumerate() {
@@ -473,6 +1238,10 @@ pub fn resource_url(base: &str, resource: &str, ty: &str, id: &str, extra: &[(&s
         }
     }
     out.push_str(".json");
+    if let Some(q) = query {
+        out.push('?');
+        out.push_str(q);
+    }
     out
 }
 
@@ -550,9 +1319,55 @@ enum StringOrVec {
     Other(serde::de::IgnoredAny),
 }
 
+fn de_null_string<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<String, D::Error> {
+    Ok(Option::<String>::deserialize(deserializer)?.unwrap_or_default())
+}
+
+fn de_lenient_vec<'de, D, T>(deserializer: D) -> Result<Vec<T>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: serde::de::DeserializeOwned,
+{
+    struct V<T>(std::marker::PhantomData<T>);
+    impl<'de, T: serde::de::DeserializeOwned> serde::de::Visitor<'de> for V<T> {
+        type Value = Vec<T>;
+        fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+            f.write_str("an array or null")
+        }
+        fn visit_seq<A: serde::de::SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
+            let mut out = Vec::with_capacity(seq.size_hint().unwrap_or(0).min(1024));
+            while let Some(raw) = seq.next_element::<serde_json::Value>()? {
+                if let Ok(item) = serde_json::from_value::<T>(raw) {
+                    out.push(item);
+                }
+            }
+            Ok(out)
+        }
+        fn visit_unit<E: serde::de::Error>(self) -> Result<Self::Value, E> {
+            Ok(Vec::new())
+        }
+        fn visit_none<E: serde::de::Error>(self) -> Result<Self::Value, E> {
+            Ok(Vec::new())
+        }
+        fn visit_some<D: serde::Deserializer<'de>>(self, d: D) -> Result<Self::Value, D::Error> {
+            de_lenient_vec(d)
+        }
+    }
+    deserializer.deserialize_any(V(std::marker::PhantomData))
+}
+
+fn de_opt_lenient_vec<'de, D, T>(deserializer: D) -> Result<Option<Vec<T>>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: serde::de::DeserializeOwned,
+{
+    Ok(Some(de_lenient_vec(deserializer)?))
+}
+
 #[derive(Deserialize, Default)]
 #[serde(default)]
 struct RawAppExtras {
+    #[serde(default, deserialize_with = "de_lenient_vec")]
     cast: Vec<RawCastPerson>,
 }
 
@@ -569,8 +1384,9 @@ struct RawCastPerson {
 #[derive(Deserialize, Default)]
 #[serde(rename_all = "camelCase", default)]
 struct CatalogRawMeta {
+    #[serde(default, deserialize_with = "de_null_string")]
     id: String,
-    #[serde(rename = "type")]
+    #[serde(rename = "type", default, deserialize_with = "de_null_string")]
     ty: String,
     name: Option<String>,
     poster: Option<String>,
@@ -598,15 +1414,16 @@ impl CatalogRawMeta {
             description: self.description,
             release_info: self.release_info.into_string().or_else(|| self.year.into_string()),
             imdb_rating: self.imdb_rating.into_string(),
-            genres: strings(self.genres.or(self.genre)),
+            genres: first_non_empty_strings(self.genres, self.genre),
             certification: None,
         })
     }
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, Default)]
+#[serde(default)]
 struct RawCatalog {
-    #[serde(default)]
+    #[serde(default, deserialize_with = "de_lenient_vec")]
     metas: Vec<CatalogRawMeta>,
 }
 
@@ -618,8 +1435,9 @@ struct RawMetaResponse {
 #[derive(Deserialize, Default)]
 #[serde(rename_all = "camelCase", default)]
 pub struct RawMeta {
+    #[serde(default, deserialize_with = "de_null_string")]
     pub id: String,
-    #[serde(rename = "type")]
+    #[serde(rename = "type", default, deserialize_with = "de_null_string")]
     pub ty: String,
     pub name: Option<String>,
     pub poster: Option<String>,
@@ -634,7 +1452,9 @@ pub struct RawMeta {
     pub runtime: Option<String>,
     pub cast: Option<Vec<Option<String>>>,
     pub director: Option<Vec<Option<String>>>,
+    #[serde(default, deserialize_with = "de_opt_lenient_vec")]
     pub trailers: Option<Vec<RawTrailer>>,
+    #[serde(default, deserialize_with = "de_opt_lenient_vec")]
     pub videos: Option<Vec<RawVideo>>,
     pub writer: Option<Vec<Option<String>>>,
     /// A string ("United States, Canada") or a list, depending on the addon.
@@ -679,6 +1499,15 @@ fn strings(v: Option<Vec<Option<String>>>) -> Vec<String> {
     out
 }
 
+fn first_non_empty_strings(a: Option<Vec<Option<String>>>, b: Option<Vec<Option<String>>>) -> Vec<String> {
+    let primary = strings(a);
+    if !primary.is_empty() {
+        primary
+    } else {
+        strings(b)
+    }
+}
+
 fn trimmed_non_empty(s: Option<String>) -> Option<String> {
     let s = s?;
     let trimmed = s.trim();
@@ -704,7 +1533,7 @@ impl RawMeta {
             description: self.description,
             release_info: self.release_info.into_string().or_else(|| self.year.into_string()),
             imdb_rating: self.imdb_rating.into_string(),
-            genres: strings(self.genres.or(self.genre)),
+            genres: first_non_empty_strings(self.genres, self.genre),
             ..Default::default()
         })
     }
@@ -713,7 +1542,7 @@ impl RawMeta {
         let runtime = self.runtime.take();
         let cast = strings(self.cast.take());
         let director = strings(self.director.take());
-        let trailer_yt_id = self.trailers.take().and_then(|t| t.into_iter().find_map(|t| t.source));
+        let trailer_yt_id = self.trailers.take().and_then(|t| t.into_iter().find_map(|t| trimmed_non_empty(t.source)));
         let raw_videos = self.videos.take().unwrap_or_default();
         let people = self
             .app_extras
@@ -770,21 +1599,23 @@ impl RawMeta {
 
 impl RawVideo {
     fn normalise(self, meta_id: &str) -> Option<Video> {
-        let season = self.season?;
         let episode = self.episode.or(self.number)?;
+        let season = self.season.unwrap_or(1);
+        let valid_title = |opt: Option<String>| opt.filter(|t| !t.trim().is_empty() && !is_placeholder_name(t));
         Some(Video {
-            id: self.id.unwrap_or_else(|| format!("{meta_id}:{season}:{episode}")),
+            id: trimmed_non_empty(self.id).unwrap_or_else(|| format!("{meta_id}:{season}:{episode}")),
             // IMDb names an episode it knows nothing about yet "Episode #1.9": that says no more than "Episode 9" (#360).
-            title: self
-                .name
-                .or(self.title)
-                .filter(|t| !t.is_empty() && !is_placeholder_name(t))
+            title: valid_title(self.name)
+                .or_else(|| valid_title(self.title))
                 .unwrap_or_else(|| format!("Episode {episode}")),
             season,
             episode,
-            released: self.released.or(self.first_aired),
-            thumbnail: self.thumbnail,
-            overview: self.overview.or(self.description).filter(|o| !o.is_empty()),
+            released: trimmed_non_empty(self.released).or_else(|| trimmed_non_empty(self.first_aired)),
+            thumbnail: trimmed_non_empty(self.thumbnail),
+            overview: self
+                .overview
+                .filter(|o| !o.trim().is_empty())
+                .or_else(|| self.description.filter(|o| !o.trim().is_empty())),
             // Cinemeta sends "0" for unrated episodes; that's absence, not a score.
             rating: self.rating.into_string().filter(|r| {
                 if r == "0" || r == "0.0" {
@@ -822,6 +1653,11 @@ mod tests {
         for kept in ["Episode #1", "Episode #1.9: The Return", "The Episode #1.9", "Episode 9", "Pilot"] {
             assert_eq!(norm(kept), kept);
         }
+        // Missing season defaults to 1 when episode/number is present (e.g. Kitsu-style meta payloads).
+        let seasonless = RawVideo { season: None, number: Some(4), name: Some("Fourth".into()), ..Default::default() }
+            .normalise("kitsu:12")
+            .unwrap();
+        assert_eq!((seasonless.season, seasonless.episode, seasonless.id.as_str()), (1, 4, "kitsu:12:1:4"));
     }
 
     fn serve_once(body: Vec<u8>) -> String {
@@ -892,5 +1728,146 @@ mod tests {
              "firstAired":"2008","released":"2008","overview":"o","description":"o"}]}}"#;
         let meta = serde_json::from_str::<RawMetaResponse>(json).unwrap().meta.into_meta().unwrap();
         assert_eq!((meta.videos[0].id.as_str(), meta.videos[0].title.as_str()), ("tt1:1:1", "Pilot"));
+    }
+
+    #[test]
+    fn query_string_manifest_urls_and_empty_stream_ttl_guard() {
+        assert_eq!(
+            AddonClient::base_url("https://addon.example.invalid/manifest.json?cfg=1"),
+            "https://addon.example.invalid"
+        );
+        assert_eq!(
+            resource_url("https://addon.example.invalid/manifest.json?cfg=1", "stream", "series", "tt123", &[]),
+            "https://addon.example.invalid/stream/series/tt123.json?cfg=1"
+        );
+        assert_eq!(
+            resource_url("https://addon.example.invalid/sub/manifest.json?a=1&b=2#frag", "stream", "movie", "tt1", &[]),
+            "https://addon.example.invalid/sub/stream/movie/tt1.json?a=1&b=2"
+        );
+        assert_eq!(
+            normalize_manifest_url("https://addon.example.invalid?cfg=1"),
+            "https://addon.example.invalid/manifest.json?cfg=1"
+        );
+        assert_eq!(
+            normalize_manifest_url("https://addon.example.invalid/manifest.json?cfg=1"),
+            "https://addon.example.invalid/manifest.json?cfg=1"
+        );
+        assert_eq!(
+            normalize_manifest_url("https://addon.example.invalid/cfg/?tok=1#sec"),
+            "https://addon.example.invalid/cfg/manifest.json?tok=1#sec"
+        );
+        assert_eq!(
+            normalize_manifest_url("https://addon.example.invalid/"),
+            "https://addon.example.invalid/manifest.json"
+        );
+
+        // Empty streams cap fresh TTL to 5s with zero SWR; non-empty keeps full TTLs.
+        assert_eq!(
+            effective_stream_ttls(true, Duration::from_secs(600), Duration::from_secs(1800)),
+            (Duration::from_secs(5), Duration::ZERO)
+        );
+        assert_eq!(
+            effective_stream_ttls(true, Duration::from_secs(2), Duration::from_secs(60)),
+            (Duration::from_secs(2), Duration::ZERO)
+        );
+        assert_eq!(
+            effective_stream_ttls(false, Duration::from_secs(180), Duration::from_secs(1200)),
+            (Duration::from_secs(180), Duration::from_secs(1200))
+        );
+    }
+
+    #[test]
+    fn null_tolerant_raw_catalog_app_extras_and_fallback_filtering() {
+        let null_cat: RawCatalog = serde_json::from_str(r#"{"metas":null}"#).unwrap();
+        assert!(null_cat.metas.is_empty());
+
+        let mixed_cat: RawCatalog = serde_json::from_str(
+            r#"{"metas":[null,"bad",{"id":"tt1","type":"movie","name":"Film","genres":[],"genre":["Drama"]}]}"#,
+        )
+        .unwrap();
+        assert_eq!(mixed_cat.metas.len(), 1);
+        let preview = mixed_cat.metas.into_iter().next().unwrap().into_preview().unwrap();
+        assert_eq!(preview.genres, vec!["Drama".to_string()]);
+
+        let meta_json = r#"{
+            "meta": {
+                "id": "tt1",
+                "type": "series",
+                "name": "Show",
+                "genres": [],
+                "genre": ["Sci-Fi"],
+                "appExtras": {"cast": [null, "bad", {"name": "Alice", "character": "Lead"}]},
+                "videos": [
+                    null,
+                    {
+                        "id": "   ",
+                        "season": 1,
+                        "episode": 9,
+                        "name": "Episode #1.9",
+                        "title": "Real Title",
+                        "released": "",
+                        "firstAired": "2024-01-01",
+                        "overview": "  ",
+                        "description": "Real overview"
+                    }
+                ]
+            }
+        }"#;
+        let meta = serde_json::from_str::<RawMetaResponse>(meta_json).unwrap().meta.into_meta().unwrap();
+        assert_eq!(meta.preview.genres, vec!["Sci-Fi".to_string()]);
+        assert_eq!(meta.people.len(), 1);
+        assert_eq!(meta.people[0].name, "Alice");
+        assert_eq!(meta.videos.len(), 1);
+        assert_eq!(meta.videos[0].id, "tt1:1:9");
+        assert_eq!(meta.videos[0].title, "Real Title");
+        assert_eq!(meta.videos[0].released.as_deref(), Some("2024-01-01"));
+        assert_eq!(meta.videos[0].overview.as_deref(), Some("Real overview"));
+    }
+
+    #[test]
+    fn get_json_never_caches_unparseable_200_and_manifest_fresh_surfaces_errors() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let step = Arc::new(AtomicUsize::new(0));
+        let step_srv = Arc::clone(&step);
+        std::thread::spawn(move || {
+            use std::io::{Read, Write};
+            while let Ok((mut sock, _)) = listener.accept() {
+                let _ = sock.read(&mut [0u8; 4096]);
+                let n = step_srv.fetch_add(1, Ordering::SeqCst);
+                let reply = match n {
+                    0 => {
+                        let body = "<html>maintenance</html>";
+                        format!(
+                            "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                            body.len()
+                        )
+                    }
+                    1 => {
+                        let body = r#"{"id":"a","version":"1","name":"Addon"}"#;
+                        format!(
+                            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                            body.len()
+                        )
+                    }
+                    _ => "HTTP/1.1 500 Internal Server Error\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                        .to_owned(),
+                };
+                let _ = sock.write_all(reply.as_bytes());
+            }
+        });
+
+        let client = AddonClient::new();
+        let url = format!("{base}/manifest.json");
+        // First request returns HTML with 200 OK -> decode error, must NOT be cached.
+        assert!(block(client.manifest(&url)).is_err());
+        // Second request hits the server again and succeeds with valid manifest JSON.
+        let m = block(client.manifest(&url)).unwrap();
+        assert_eq!(m.name, "Addon");
+        assert_eq!(step.load(Ordering::SeqCst), 2);
+        // manifest_fresh must NOT fall back to the cached manifest when upstream returns 500.
+        assert!(block(client.manifest_fresh(&url)).is_err());
+        assert_eq!(step.load(Ordering::SeqCst), 3);
     }
 }

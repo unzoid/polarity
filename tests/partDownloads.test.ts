@@ -34,8 +34,8 @@ describe("an anime season tab's Download Season (#352)", () => {
     expect(shelf.map((v) => v.id)).toEqual(["tt0000000:2:2", "tt0000000:2:1", `${PENDING_EPISODE}3`, `${PENDING_EPISODE}4`, "tt0000000:2:5", `${PENDING_EPISODE}6`]);
     const picked = partDownloads(shelf);
     expect(picked.map((v) => v.id)).toEqual(["tt0000000:2:1", "tt0000000:2:2"]);
-    // The same video a single episode's Download gets: the entry's number, the episode's own name.
-    expect(picked[0]).toMatchObject({ season: 1, episode: 1, title: "Episode 1" });
+    // The same video a single episode's Download gets: preserves its real season, entry number, and episode name.
+    expect(picked[0]).toMatchObject({ season: 2, episode: 1, title: "Episode 1" });
   });
 
   test("leaves out recaps the list hides, keeps filler", () => {

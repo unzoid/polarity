@@ -74,49 +74,42 @@ function createCachedResource<T>(
   parse: (json: unknown) => T,
 ) {
   let entry: CacheEntry<T> | null = null;
-  let inflight: Promise<CacheEntry<T> | null> | null = null;
 
-  function refresh(env?: ApiEnv): Promise<CacheEntry<T> | null> {
-    if (inflight) return inflight;
-    inflight = (async () => {
-      try {
-        const headers: Record<string, string> = {
-          accept: "application/vnd.github+json",
-          "user-agent": "polarity-web",
-        };
-        if (entry?.ghEtag) headers["if-none-match"] = entry.ghEtag;
-        if (env?.GITHUB_TOKEN) headers.authorization = `Bearer ${env.GITHUB_TOKEN}`;
+  async function refresh(env?: ApiEnv): Promise<CacheEntry<T> | null> {
+    try {
+      const headers: Record<string, string> = {
+        accept: "application/vnd.github+json",
+        "user-agent": "polarity-web",
+      };
+      if (entry?.ghEtag) headers["if-none-match"] = entry.ghEtag;
+      if (env?.GITHUB_TOKEN) headers.authorization = `Bearer ${env.GITHUB_TOKEN}`;
 
-        const res = await fetch(ghUrl, {
-          headers,
-          signal: AbortSignal.timeout(entry ? STALE_TIMEOUT_MS : COLD_TIMEOUT_MS),
-        });
+      const res = await fetch(ghUrl, {
+        headers,
+        signal: AbortSignal.timeout(entry ? STALE_TIMEOUT_MS : COLD_TIMEOUT_MS),
+      });
 
-        if (res.status === 304 && entry) {
-          entry = { ...entry, at: Date.now() };
-          return entry;
-        }
-        if (!res.ok) throw new Error(`GitHub responded ${res.status}`);
-
-        const data = parse(await res.json());
-        const body = JSON.stringify(data);
-        entry = {
-          at: Date.now(),
-          data,
-          body,
-          etag: weakEtag(body),
-          ghEtag: res.headers.get("etag"),
-        };
+      if (res.status === 304 && entry) {
+        entry = { ...entry, at: Date.now() };
         return entry;
-      } catch (error) {
-        console.warn(`[${name}] lookup failed:`, error);
-        // Serve a stale answer rather than nothing; GitHub rate limits are common.
-        return entry;
-      } finally {
-        inflight = null;
       }
-    })();
-    return inflight;
+      if (!res.ok) throw new Error(`GitHub responded ${res.status}`);
+
+      const data = parse(await res.json());
+      const body = JSON.stringify(data);
+      entry = {
+        at: Date.now(),
+        data,
+        body,
+        etag: weakEtag(body),
+        ghEtag: res.headers.get("etag"),
+      };
+      return entry;
+    } catch (error) {
+      console.warn(`[${name}] lookup failed:`, error);
+      // Serve a stale answer rather than nothing; GitHub rate limits are common.
+      return entry;
+    }
   }
 
   async function get(env?: ApiEnv): Promise<LookupResult<T>> {

@@ -84,20 +84,31 @@ export function FilteredCollection<T>({ collection, title, entries, children }: 
     <>
       <div className="library-filters" role="search" aria-label={`Search and filter ${title}`}>
         <SearchField look="pill" className="library-search" label={`Search ${title}`} placeholder="Search" value={query} onChange={setQuery} />
-        <Dropdown<KindFilter> label="Show" value={view.kind} onChange={onKindChange} options={KIND_OPTIONS} />
-        <Dropdown<StatusFilter> label="Status" value={view.status} onChange={onStatusChange} options={statusOptions} />
+        {/* Filters stay quiet text until one is set, so a changed filter is the only filled control in the row. */}
+        <span className="library-filter" data-set={view.kind !== "all" || undefined}>
+          <Dropdown<KindFilter> label="Show" value={view.kind} onChange={onKindChange} options={KIND_OPTIONS} />
+        </span>
+        <span className="library-filter" data-set={view.status !== "any" || undefined}>
+          <Dropdown<StatusFilter> label="Status" value={view.status} onChange={onStatusChange} options={statusOptions} />
+        </span>
         {genreDropdownOptions && (
-          <Dropdown label="Genre" value={view.genre || ANY} onChange={onGenreChange} options={genreDropdownOptions} />
+          <span className="library-filter" data-set={!!view.genre || undefined}>
+            <Dropdown label="Genre" value={view.genre || ANY} onChange={onGenreChange} options={genreDropdownOptions} />
+          </span>
         )}
         {decadeDropdownOptions && (
-          <Dropdown
-            label="Year"
-            value={view.decade ? String(view.decade) : ANY}
-            onChange={onDecadeChange}
-            options={decadeDropdownOptions}
-          />
+          <span className="library-filter" data-set={!!view.decade || undefined}>
+            <Dropdown
+              label="Year"
+              value={view.decade ? String(view.decade) : ANY}
+              onChange={onDecadeChange}
+              options={decadeDropdownOptions}
+            />
+          </span>
         )}
-        <Dropdown<LibrarySort> label="Sort by" value={view.sort} onChange={onSortChange} options={sortOptions} />
+        <span className="library-filter library-sort">
+          <Dropdown<LibrarySort> label="Sort by" value={view.sort} onChange={onSortChange} options={sortOptions} />
+        </span>
       </div>
       {entries && arranged && entries.length > 0 && (
         <p className="library-filter-summary t-caption muted" aria-live="polite">

@@ -7,7 +7,7 @@
 //! names that the list doesn't have are left out; the app adds the ones an order leaves out
 //! (src/lib/library/episodeOrder.ts), so none becomes unreachable.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -51,11 +51,12 @@ pub struct EpisodeOrderGroup {
 }
 
 /// One episode of an order, by TMDB's aired numbers.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 pub struct OrderEntry {
     pub season: u32,
     pub episode: u32,
     pub released: Option<String>,
+    pub title: Option<String>,
 }
 
 /// An order as TMDB has it: groups (name, entries) in order.
@@ -159,22 +160,37 @@ impl Indexer {
 /// `raw`'s episodes found in `aired` (the show's episode list), by the rules the list itself
 /// was renumbered by. An entry nothing matches is left out, and so is a group left empty.
 pub fn map_order(raw: RawOrder, aired: &[Video]) -> EpisodeOrder {
-    // Each distinct episode once, in aired order, so episodes sharing a day pair up in order.
+    // Each distinct episode once, preferring dated/titled duplicates over bare ones, and
+    // ordering regular episodes before specials so specials never steal regular IDs on same-day clashes.
     let total_entries: usize = raw.groups.iter().map(|(_, e)| e.len()).sum();
-    let mut seen: HashSet<(u32, u32)> = HashSet::with_capacity(total_entries);
+    let mut seen: HashMap<(u32, u32), usize> = HashMap::with_capacity(total_entries);
     let mut distinct: Vec<&OrderEntry> = Vec::with_capacity(total_entries);
     for (_, entries) in &raw.groups {
         for e in entries {
-            if seen.insert((e.season, e.episode)) {
-                distinct.push(e);
+            let key = (e.season, e.episode);
+            match seen.get(&key).copied() {
+                None => {
+                    seen.insert(key, distinct.len());
+                    distinct.push(e);
+                }
+                Some(idx) => {
+                    let prev = distinct[idx];
+                    let better_date = prev.released.is_none() && e.released.is_some();
+                    let better_title =
+                        prev.released.is_some() == e.released.is_some() && prev.title.is_none() && e.title.is_some();
+                    if better_date || better_title {
+                        distinct[idx] = e;
+                    }
+                }
             }
         }
     }
-    distinct.sort_unstable_by_key(|e| (e.season, e.episode));
+    distinct.sort_unstable_by_key(|e| (e.season == 0, e.season, e.episode));
     let probes: Vec<Video> = distinct
         .iter()
         .map(|e| Video {
             id: format!("order:{}:{}", e.season, e.episode),
+            title: e.title.clone().unwrap_or_default(),
             season: e.season,
             episode: e.episode,
             released: e.released.clone(),
@@ -217,7 +233,10 @@ mod tests {
         }
     }
     fn entry(season: u32, episode: u32, released: Option<&str>) -> OrderEntry {
-        OrderEntry { season, episode, released: released.map(Into::into) }
+        OrderEntry { season, episode, released: released.map(Into::into), title: None }
+    }
+    fn titled_entry(season: u32, episode: u32, released: Option<&str>, title: &str) -> OrderEntry {
+        OrderEntry { season, episode, released: released.map(Into::into), title: Some(title.into()) }
     }
     fn raw(groups: Vec<(&str, Vec<OrderEntry>)>) -> RawOrder {
         RawOrder {
@@ -258,6 +277,34 @@ mod tests {
             &list,
         );
         assert_eq!(ids(&order), [("Story", vec!["tt0000001:1:2", "tt0000001:1:1"])]);
+    }
+
+    #[test]
+    fn maps_title_drifted_entries_prefers_dated_duplicates_and_orders_regulars_before_specials() {
+        let mut reg = aired(3, 5, "2021-04-10");
+        reg.title = "Harbor Dawn".into();
+        let mut drifted = aired(7, 9, "2021-05-10");
+        drifted.title = "Sands of Promise".into();
+        let mut sp = aired(0, 1, "2021-04-10");
+        sp.title = "Bonus Special".into();
+        let list = [sp, reg, drifted];
+
+        let order = map_order(
+            raw(vec![
+                // Undated duplicate before dated duplicate, plus same-day special and 10-day drifted episode with matching title.
+                (
+                    "Arc 1",
+                    vec![
+                        entry(0, 1, Some("2021-04-10")),
+                        entry(1, 50, None),
+                        entry(1, 50, Some("2021-04-10")),
+                        titled_entry(4, 100, Some("2021-04-30"), "Sands of Promise!"),
+                    ],
+                ),
+            ]),
+            &list,
+        );
+        assert_eq!(ids(&order), [("Arc 1", vec!["tt0000001:0:1", "tt0000001:3:5", "tt0000001:3:5", "tt0000001:7:9"])]);
     }
 
     #[tokio::test]

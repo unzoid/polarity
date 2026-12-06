@@ -17,8 +17,8 @@ import {
   type UnifiedSearchEntry,
 } from "../lib/catalog";
 import { useNavigation } from "../lib/router";
-import { openSettings, usePrefs } from "../lib/settings";
-import { prefersReducedMotion } from "../lib/ui";
+import { isSettingsOpen, openSettings, usePrefs } from "../lib/settings";
+import { dismissDepth, onDismissDepth, prefersReducedMotion } from "../lib/ui";
 import { initialsOf } from "../screens/Person";
 import { SearchStart } from "../screens/Search";
 import { IconBell, IconDownload, IconSearch, IconSettings } from "./icons";
@@ -32,7 +32,7 @@ import { notifications } from "./store";
  *   with removable Rust `signals` pills, 1-tap refiners, actionable `relaxations`, People row,
  *   semantic "why it matched" captions, and preserved "More Like <Title>" shelf.
  */
-export const PhoneSearch = memo(function PhoneSearch({ active }: { active: boolean }) {
+export const PhoneSearch = memo(function PhoneSearch({ active, overlayOpen = false }: { active: boolean; overlayOpen?: boolean }) {
   const text = useSearchText();
   const pivot = useSearchPivot();
   const [focused, setFocused] = useState(false);
@@ -43,19 +43,61 @@ export const PhoneSearch = memo(function PhoneSearch({ active }: { active: boole
 
   const search = useUnifiedSearch({ text, pivot });
 
+  const wasActiveRef = useRef(false);
+  const pendingFocusTimer = useRef(0);
+  const latestRef = useRef({ active, overlayOpen, text, pivot });
+  latestRef.current = { active, overlayOpen, text, pivot };
+
+  const cancelPendingFocus = useCallback(() => {
+    if (pendingFocusTimer.current) {
+      window.clearTimeout(pendingFocusTimer.current);
+      pendingFocusTimer.current = 0;
+    }
+  }, []);
+
   useEffect(() => {
-    if (!active) {
-      input.current?.blur();
+    const off = onDismissDepth(() => {
+      if (dismissDepth() > 0) cancelPendingFocus();
+    });
+    return () => {
+      off();
+      cancelPendingFocus();
+    };
+  }, [cancelPendingFocus]);
+
+  useEffect(() => {
+    const justSwitchedToSearch = active && !wasActiveRef.current;
+    wasActiveRef.current = active;
+
+    if (!active || overlayOpen) {
+      cancelPendingFocus();
+      if (document.activeElement === input.current) input.current?.blur();
       return;
     }
-    if (prefersReducedMotion()) {
+
+    if (!justSwitchedToSearch) return;
+    if (latestRef.current.text.trim() || latestRef.current.pivot) return;
+
+    const tryFocus = () => {
+      pendingFocusTimer.current = 0;
+      const cur = latestRef.current;
+      if (!cur.active || cur.overlayOpen || cur.text.trim() || cur.pivot) return;
+      if (dismissDepth() > 0 || isSettingsOpen()) return;
       input.current?.focus({ preventScroll: true });
-      return;
+    };
+
+    if (prefersReducedMotion()) {
+      if (dismissDepth() === 0 && !isSettingsOpen()) {
+        input.current?.focus({ preventScroll: true });
+      } else {
+        pendingFocusTimer.current = window.setTimeout(tryFocus, 0);
+      }
+      return cancelPendingFocus;
     }
     // Wait for PhoneApp's 240ms tab slide to land so the soft keyboard doesn't resize the viewport mid-slide.
-    const t = window.setTimeout(() => input.current?.focus({ preventScroll: true }), 250);
-    return () => window.clearTimeout(t);
-  }, [active]);
+    pendingFocusTimer.current = window.setTimeout(tryFocus, 250);
+    return cancelPendingFocus;
+  }, [active, overlayOpen, cancelPendingFocus]);
 
   // Dismiss keyboard on touch-scroll only while focused (zero touchmove work while browsing results).
   useEffect(() => {
@@ -320,7 +362,8 @@ const ResultsList = memo(function ResultsList({
     );
   }
 
-  const nothing = !unifiedTop.length && !people.length && !animeLoading;
+  const showingAnimeLoading = allowAnime && animeLoading && !isSemanticMode;
+  const nothing = !unifiedTop.length && !people.length && !showingAnimeLoading;
   if (nothing) {
     return (
       <>

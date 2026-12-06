@@ -10,7 +10,7 @@ pub mod relay;
 pub mod serve;
 mod storage;
 
-pub use engine::{Engine, Limits, OnStep, Opened, Options, Request, Step};
+pub use engine::{Engine, EpisodeHint, Limits, OnStep, Opened, Options, Request, Step};
 pub use hls::{
     ByteRange, HlsDescriptor, InitMap, MasterPlaylist, MediaPlaylist, MediaSegment, PlaylistType, VariantStream,
     VideoRange,

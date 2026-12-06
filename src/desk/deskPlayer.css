@@ -32,6 +32,7 @@
   opacity: 0;
   pointer-events: none;
 }
+.player[data-desk-player][data-chrome="false"] :is(.dk-pl-top, .dk-pl-bottom, .dk-pl-bright) * { pointer-events: none; }
 .player[data-desk-player][data-buffering="true"][data-chrome="false"] .dk-pl-center > .dk-pl-play,
 .player[data-desk-player][data-chrome="false"] .dk-pl-center > .skip-transport[data-out="true"] {
   opacity: 1;
@@ -48,7 +49,7 @@
   opacity: 0.72;
   pointer-events: none;
 }
-.player[data-desk-player]:is([data-desk-sheet="sources"], [data-desk-sheet="sleep"], [data-desk-sheet="party"]) :is(.dk-pl-top, .dk-pl-center, .dk-pl-bottom, .dk-pl-bright),
+.player[data-desk-player]:is([data-desk-sheet="sources"], [data-desk-sheet="sleep"], [data-desk-sheet="party"], [data-desk-sheet="bookmarks"], [data-desk-sheet="chapters"], [data-desk-sheet="picture"]) :is(.dk-pl-top, .dk-pl-center, .dk-pl-bottom, .dk-pl-bright),
 .player[data-desk-player][data-desk-sheet="speed"] .dk-pl-bottom {
   opacity: 0; visibility: hidden;
   pointer-events: none;
@@ -85,6 +86,7 @@
   justify-self: end; display: flex; align-items: center; gap: calc(6 * var(--pl-pt));
 }
 .dk-pl-icon {
+  position: relative;
   display: grid; place-items: center; flex: none;
   width: calc(40 * var(--pl-pt)); height: calc(40 * var(--pl-pt));
   padding: 0;
@@ -92,6 +94,19 @@
   background: transparent; color: rgb(255 255 255 / 0.92);
   filter: drop-shadow(0 1px 6px rgb(0 0 0 / 0.5));
   transition: background-color 140ms ease, color 140ms ease, transform 120ms var(--ease-out);
+}
+.dk-pl-icon[data-dot="true"]::after,
+.player-more[data-dot="true"]::after {
+  content: "";
+  position: absolute;
+  top: calc(7 * var(--pl-pt, 1px));
+  right: calc(7 * var(--pl-pt, 1px));
+  width: calc(6 * var(--pl-pt, 1px));
+  height: calc(6 * var(--pl-pt, 1px));
+  border-radius: 50%;
+  background: #fff;
+  box-shadow: 0 0 0 1.5px rgb(0 0 0 / 0.65);
+  pointer-events: none;
 }
 @media (hover: hover) and (pointer: fine) {
   .dk-pl-icon:hover { background: rgb(255 255 255 / 0.14); color: #fff; }
@@ -269,6 +284,57 @@ html[data-os="mac"]:not([data-fullscreen]) .dk-pl-sheet[data-side="top"] {
   background: rgb(255 255 255 / 0.14); color: #fff;
   font-size: calc(12.5 * var(--pl-pt)); font-weight: 600;
 }
+.dk-pl-loop-pill {
+  --pill-h: calc(26 * var(--pl-pt, 1px));
+  --pill: calc(var(--pill-h) / 2);
+  display: inline-flex; align-items: center; flex: none;
+  height: var(--pill-h);
+  padding: 0 calc(4 * var(--pl-pt, 1px)) 0 calc(8 * var(--pl-pt, 1px));
+  border-radius: var(--pill);
+  background: rgb(255 255 255 / 0.14);
+  box-shadow: inset 0 0 0 1px rgb(255 255 255 / 0.14);
+  color: #fff;
+  font-size: calc(12.5 * var(--pl-pt, 1px));
+  font-weight: 600;
+  white-space: nowrap;
+}
+.dk-pl-loop-pill[data-active="true"] {
+  background: rgb(255 255 255 / 0.2);
+  box-shadow: inset 0 0 0 1px rgb(255 255 255 / 0.26);
+}
+.dk-pl-loop-pill-main,
+.dk-pl-loop-pill-clear {
+  display: inline-flex; align-items: center; gap: calc(5 * var(--pl-pt, 1px));
+  height: 100%;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+  transition: color 120ms ease, background-color 120ms ease;
+}
+.dk-pl-loop-pill-main {
+  padding: 0 calc(6 * var(--pl-pt, 1px)) 0 0;
+}
+.dk-pl-loop-pill-sep {
+  opacity: 0.45;
+  margin-right: calc(4 * var(--pl-pt, 1px));
+  user-select: none;
+}
+.dk-pl-loop-pill-clear {
+  height: calc(20 * var(--pl-pt, 1px));
+  padding: 0 calc(7 * var(--pl-pt, 1px));
+  border-radius: var(--pill);
+  color: rgb(255 255 255 / 0.8);
+  font-size: calc(11.5 * var(--pl-pt, 1px));
+  font-weight: 600;
+}
+@media (hover: hover) and (pointer: fine) {
+  .dk-pl-loop-pill-clear:hover {
+    background: rgb(255 255 255 / 0.18);
+    color: #fff;
+  }
+}
 .dk-pl-actions {
   display: flex; align-items: center; justify-content: center; flex-wrap: nowrap;
   gap: clamp(14px, 2.6vw, calc(34 * var(--pl-pt)));
@@ -309,6 +375,7 @@ html[data-os="mac"]:not([data-fullscreen]) .dk-pl-sheet[data-side="top"] {
   &[data-side="bottom"] { place-items: end stretch; background: transparent; }
   &[data-side="top"] { place-items: start stretch; background: transparent; }
   &[data-side="right"] { place-items: stretch end; background: rgb(0 0 0 / 0.26); }
+  &[data-kind="picture"] { background: transparent; }
   &[data-open="false"] { opacity: 0; pointer-events: none; transition-duration: 160ms; }
   &[data-instant] { transition-duration: 0ms; }
 }
@@ -647,6 +714,44 @@ html[data-os="mac"]:not([data-fullscreen]) .dk-pl-sheet[data-side="top"] {
   &[data-kind="episodes"] .dk-pl-sheet-close { top: calc(26 * var(--pl-pt)); }
   &[data-kind="sleep"] { width: min(34vw, calc(360 * var(--pl-pt))); min-width: calc(300 * var(--pl-pt)); }
   &[data-kind="sources"] { width: min(44vw, calc(560 * var(--pl-pt))); min-width: calc(400 * var(--pl-pt)); }
+  &[data-kind="bookmarks"] { width: min(36vw, calc(400 * var(--pl-pt))); min-width: calc(330 * var(--pl-pt)); }
+  &[data-kind="chapters"] { width: min(38vw, calc(440 * var(--pl-pt))); min-width: calc(340 * var(--pl-pt)); }
+  &[data-kind="picture"] { width: min(34vw, calc(380 * var(--pl-pt))); min-width: calc(320 * var(--pl-pt)); }
+}
+.dk-pl-sheet-bm-wrap {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  padding: calc(18 * var(--pl-pt)) calc(20 * var(--pl-pt)) calc(24 * var(--pl-pt));
+}
+.dk-pl-sheet-bm-wrap .dk-pl-bm-popover {
+  width: 100%;
+  max-height: 100%;
+  flex: 1;
+  min-height: 0;
+  padding: 0;
+  border-radius: 0;
+  background: transparent;
+  box-shadow: none;
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+  animation: none;
+}
+.dk-pl-sheet-bm-wrap .dk-pl-bm-popover .bm-head {
+  padding-right: calc(40 * var(--pl-pt));
+}
+.dk-pl-sheet-bm-wrap .dk-pl-bm-popover .bm-list {
+  max-height: none;
+  flex: 1;
+  min-height: 0;
+}
+.dk-pl-chapters-scroll {
+  display: flex;
+  flex-direction: column;
+}
+.dk-pl-picture-scroll {
+  padding-top: calc(4 * var(--pl-pt));
 }
 .dk-pl-sheet-layer[data-side="right"][data-open="false"] .dk-pl-sheet { transform: translateX(100%); transition-duration: 170ms; }
 .dk-pl-drawer-head {

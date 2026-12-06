@@ -8,12 +8,14 @@ import { isRecord, strings } from "../parse";
 import type { ContentType } from "../types";
 import { uniqueBy } from "./_shared";
 import { factsOf, type TitleFacts } from "./libraryView";
+import { parseRuntimeMinutes } from "./picker";
 
 export interface TitleRefLike { id: string; type: ContentType; }
+export type StoredTitleFacts = TitleFacts & { runtimeMinutes?: number };
 
 const lookup = concurrency(4);
 const [FRESH, CACHE_KEY, CACHE_AGE] = [7 * 86_400_000, "library-facts", 90 * 86_400_000];
-type Kept = TitleFacts & { at: number };
+type Kept = StoredTitleFacts & { at: number };
 let kept: Map<string, Kept> | undefined;
 let saveTimer: ReturnType<typeof setTimeout> | undefined;
 
@@ -29,6 +31,7 @@ function keptFacts(): Map<string, Kept> {
       ...(typeof c.year === "number" && { year: c.year }),
       ...(typeof c.rating === "number" && { rating: c.rating }),
       ...(typeof c.lastEpisode === "string" && { lastEpisode: c.lastEpisode }),
+      ...(typeof c.runtimeMinutes === "number" && Number.isFinite(c.runtimeMinutes) && c.runtimeMinutes > 0 && { runtimeMinutes: c.runtimeMinutes }),
     });
   }
   return kept;
@@ -39,13 +42,20 @@ function scheduleSave() {
   saveTimer = setTimeout(() => writeCached(CACHE_KEY, Object.fromEntries(keptFacts())), 1500);
 }
 
-const factsByMeta = new WeakMap<object, TitleFacts>();
+const factsByMeta = new WeakMap<object, StoredTitleFacts>();
 // Track which Meta objects have already been persisted so settling query #k never re-writes queries #1..#(k-1).
 const persistedMetas = new WeakSet<object>();
-const memoFactsOf = (meta: Parameters<typeof factsOf>[0]): TitleFacts =>
-  factsByMeta.get(meta) ?? factsByMeta.set(meta, factsOf(meta)).get(meta)!;
+const memoFactsOf = (meta: Parameters<typeof factsOf>[0] & { runtime?: string }): StoredTitleFacts => {
+  const hit = factsByMeta.get(meta);
+  if (hit) return hit;
+  const base = factsOf(meta);
+  const mins = parseRuntimeMinutes(meta.runtime);
+  const full: StoredTitleFacts = mins !== undefined ? { ...base, runtimeMinutes: mins } : base;
+  factsByMeta.set(meta, full);
+  return full;
+};
 
-export function useTitleFacts(titles: TitleRefLike[], enabled = true): ReadonlyMap<string, TitleFacts> {
+export function useTitleFacts(titles: TitleRefLike[], enabled = true): ReadonlyMap<string, StoredTitleFacts> {
   const ids = titles.map((t) => `${t.type}:${t.id}`).join(",");
   const store = keptFacts();
   const missing = useMemo(() => {
@@ -72,7 +82,7 @@ export function useTitleFacts(titles: TitleRefLike[], enabled = true): ReadonlyM
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [stamp]);
   return useMemo(() => {
-    const out = new Map<string, TitleFacts>(titles.flatMap((t) => { const k = store.get(t.id); return k ? [[t.id, k]] : []; }));
+    const out = new Map<string, StoredTitleFacts>(titles.flatMap((t) => { const k = store.get(t.id); return k ? [[t.id, k]] : []; }));
     results.forEach((r, i) => {
       if (r.data) out.set(missing[i].id, memoFactsOf(r.data));
       else if (r.isError && !out.has(missing[i].id)) out.set(missing[i].id, { genres: [] });

@@ -24,11 +24,11 @@ export function BatchDownload(props: BatchProps) {
   return (
     <Tip content={d.title} multiline side="top" disabled={d.disabled}>
       {phone ? (
-        <IconButton variant="glass" className="batch-download-start" disabled={d.disabled} onClick={d.start} label={d.label}>
+        <IconButton variant="glass" className="batch-download-start" disabled={d.disabled} onClick={d.toggle} label={d.label}>
           <DownloadAll size={20} />
         </IconButton>
       ) : (
-        <Button variant="glass" size={d.what === "Show" ? undefined : "sm"} className="batch-download-start" disabled={d.disabled} onClick={d.start}>
+        <Button variant="glass" size={d.what === "Show" ? undefined : "sm"} className="batch-download-start" disabled={d.disabled} onClick={d.toggle}>
           <Download size={16} />
           {d.label}
         </Button>
@@ -76,7 +76,7 @@ export function useBatchDownload({ item, videos, season, part }: BatchProps) {
   };
   const start = () => void downloadBatch(key, item, videos);
 
-  return { key, batch, what, label, title, running, active, all, have, total: videos.length, failed, lastError, fraction, percent, disabled: all || !videos.length, start, stop, toggle: () => (active ? stop() : start()) };
+  return { key, batch, what, label, title, running, active, all, have, total: videos.length, failed, lastError, fraction, percent, disabled: !active && (all || !videos.length), start, stop, toggle: () => (active ? stop() : start()) };
 }
 
 /** A batch under way: its progress, with Pause / Resume and Cancel. Nothing when none is. */

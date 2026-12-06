@@ -11,10 +11,11 @@ serde_json.workspace = true
 reqwest.workspace = true
 thiserror.workspace = true
 urlencoding.workspace = true
+bytes.workspace = true
 futures.workspace = true
 regex = "1"
-# Timer + sync primitives (retry waits, singleflight, bounded fan-out). Not the workspace's full tokio.
-tokio = { version = "1", features = ["time", "sync"] }
+# Timer + sync + runtime handle + DNS lookup primitives (retry waits, singleflight, bounded fan-out, background disk SWR, SSRF redirect guard).
+tokio = { version = "1", features = ["rt", "time", "sync", "net"] }
 
 [dev-dependencies]
 tokio = { version = "1", features = ["rt", "net", "io-util"] }

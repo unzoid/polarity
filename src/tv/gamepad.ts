@@ -158,11 +158,11 @@ function press(button: Button) {
   const bindings = getPadBindings();
   const direction = DIRECTIONS.has(button) ? (button as keyof typeof ARROW) : null;
   const pad = direction ? null : (button as PadButton);
-  if (!isTvMode()) return void (pad && bindings.nav[pad] === "menu" && setTvMode(true));
+  if (!isTvMode()) return void (pad && bindings.nav[pad] === "menu" && (dismissNotice(), setTvMode(true)));
 
   if (playerActive()) {
     const el = focused();
-    const inPicker = !!el.closest(".options-overlay, .next-up, .skip-button, .player-status, .dk-pl-sheet-layer, [role=menu], [role=listbox]");
+    const inPicker = !!el.closest(".options-overlay, .next-up, .skip-button, .player-status, .dk-pl-sheet-layer, .tv-source-info, [role=dialog], [role=menu], [role=listbox]");
     const onControl = !inPicker && !!el.closest('.player:not([data-chrome="false"]) :is(.dk-pl-top, .dk-pl-bottom, .dk-pl-center)') && el.matches("button, a[href], [role=button]");
     if (direction) return inPicker || !(direction in PLAYER_DIRECTIONS) ? void key(ARROW[direction]) : act(PLAYER_DIRECTIONS[direction as keyof typeof PLAYER_DIRECTIONS]);
     if ((inPicker || onControl) && bindings.nav[pad!] === "select") return activate();
@@ -174,7 +174,7 @@ function press(button: Button) {
   }
 
   if (direction) return void key(ARROW[direction]);
-  if ((pad === "x" || pad === "y") && focused().closest(".tv-osk")) return void window.dispatchEvent(new CustomEvent<TvOskKey>(TV_OSK_EVENT, { detail: pad }));
+  if ((pad === "x" || pad === "y") && focused().closest(".tv-osk, .tv-osk-keyboard")) return void window.dispatchEvent(new CustomEvent<TvOskKey>(TV_OSK_EVENT, { detail: pad }));
   const nav = bindings.nav[pad!];
   if (nav === "select") return activate();
   if (nav === "back") return void key("Escape");

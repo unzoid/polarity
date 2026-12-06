@@ -111,9 +111,9 @@ function DesktopBar({ f, note }: { f: SourceFilters; note?: string }) {
         : null,
     [facets.addons],
   );
-  const setRes = useCallback((v: string) => f.set({ res: v === "all" ? null : (v as typeof filter.res) }), [f]);
-  const setAddon = useCallback((v: string) => f.set({ addon: v || null }), [f]);
-  const clearActive = useCallback(() => f.set({ lang: null, size: null, source: null, tags: [] }), [f]);
+  const setRes = useCallback((v: string) => f.set({ res: v === "all" ? null : (v as typeof filter.res) }), [f.set]);
+  const setAddon = useCallback((v: string) => f.set({ addon: v || null }), [f.set]);
+  const clearActive = useCallback(() => f.set({ lang: null, size: null, source: null, tags: [] }), [f.set]);
 
   return (
     <div className="srcf">

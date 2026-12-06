@@ -385,6 +385,11 @@ fn anime_item_to_fallback_meta(
     }
 }
 
+pub(crate) fn mapping_episode_offset(mapping: &polar_anime::AnimeMapping, season: u32) -> u32 {
+    let prefer_tvdb = mapping.season.and_then(|s| s.tvdb) == Some(season);
+    mapping.episode_offset.and_then(|o| if prefer_tvdb { o.tvdb.or(o.tmdb) } else { o.tmdb.or(o.tvdb) }).unwrap_or(0)
+}
+
 impl AppCore {
     pub async fn anime_home(&self, include_evergreen: bool) -> Result<AnimeHome, AppError> {
         let tmdb_catalogs = self.store.locked().data.settings.tmdb_anime_catalogs;
@@ -430,14 +435,60 @@ impl AppCore {
             let mal = self.anime_lists.find(&AnimeKey::Kitsu(kitsu)).await?.mal_id?;
             return Some((mal, ep));
         }
+        if let Some(rest) = video_id.strip_prefix("anilist:") {
+            let (id_s, ep_s) = rest.split_once(':')?;
+            let anilist: u32 = id_s.parse().ok()?;
+            let ep: u32 = ep_s.parse().ok()?;
+            let mal = self.anime_lists.find(&AnimeKey::Anilist(anilist)).await?.mal_id?;
+            return Some((mal, ep));
+        }
         if video_id.starts_with("tt") {
             let mut parts = video_id.split(':');
             let imdb = parts.next()?;
             let season: u32 = parts.next()?.parse().ok()?;
             let ep: u32 = parts.next()?.parse().ok()?;
-            let mal = self.anime_lists.find_for_season(imdb, season).await?.mal_id?;
-            return Some((mal, ep));
+            let mapping = self.anime_lists.find_for_episode(imdb, season, ep).await?;
+            let mal = mapping.mal_id?;
+            let offset = mapping_episode_offset(&mapping, season);
+            let mal_ep = if ep > offset { ep - offset } else { ep };
+            return Some((mal, mal_ep));
         }
         None
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use crate::platform::{ArcSecretStore, NoopEventSink, PlatformPaths};
+
+    use super::*;
+
+    #[tokio::test]
+    async fn resolve_mal_episode_handles_anilist_prefix_and_split_cour_offsets() {
+        let dir = tempfile::tempdir().unwrap();
+        let cache = dir.path().join("cache");
+        std::fs::create_dir_all(&cache).unwrap();
+        std::fs::write(
+            cache.join("anime-list-mini.json"),
+            r#"[
+                {"type":"TV","anilist_id":2001,"mal_id":201,"kitsu_id":501,"imdb_id":["tt0000901"],"season":{"tvdb":3,"tmdb":3},"episode_offset":{"tvdb":0}},
+                {"type":"TV","anilist_id":2002,"mal_id":202,"kitsu_id":502,"imdb_id":["tt0000901"],"season":{"tvdb":3,"tmdb":3},"episode_offset":{"tvdb":12}}
+            ]"#,
+        )
+        .unwrap();
+        let core = AppCore::open(
+            PlatformPaths::under(dir.path().to_path_buf()),
+            ArcSecretStore::unavailable(),
+            Arc::new(NoopEventSink),
+        )
+        .unwrap();
+
+        assert_eq!(core.resolve_mal_episode("mal:201:4").await, Some((201, 4)));
+        assert_eq!(core.resolve_mal_episode("kitsu:501:6").await, Some((201, 6)));
+        assert_eq!(core.resolve_mal_episode("anilist:2002:5").await, Some((202, 5)));
+        assert_eq!(core.resolve_mal_episode("tt0000901:3:5").await, Some((201, 5)));
+        assert_eq!(core.resolve_mal_episode("tt0000901:3:17").await, Some((202, 5)));
     }
 }

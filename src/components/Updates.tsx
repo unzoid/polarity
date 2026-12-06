@@ -33,7 +33,7 @@ export function UpdateToast({ hidden }: { hidden: boolean }) {
               {shown.phase === "available" && <Button variant="primary" className="toast-action" onClick={() => void downloadUpdate()}>Update</Button>}
               {shown.phase === "ready" && <Button variant="primary" className="toast-action" onClick={() => void installUpdate()}>Restart now</Button>}
               {shown.phase !== "installing" && (
-                <Tip content={shown.phase === "ready" ? "Later: it waits in the top bar" : "Dismiss"} side="top">
+                <Tip content={shown.phase === "ready" ? "Later: install anytime in Settings → About" : "Dismiss"} side="top">
                   <IconButton label={shown.phase === "ready" ? "Later" : "Dismiss"} onClick={dismissUpdate}><Close size={18} /></IconButton>
                 </Tip>
               )}

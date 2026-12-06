@@ -115,6 +115,8 @@ public struct PolarSettingsDocument: Equatable, Sendable {
         p.resume = resumePlayback
         p.resumeRewind = Double(max(0, resumeRewind))
         p.startSpeed = playbackSpeed > 0 ? playbackSpeed : 1
+        p.seekStep = seekStep
+        p.seekPreviews = seekPreviews
         let audio = isAnime && animeAudioLanguage != "same" ? animeAudioLanguage : audioLanguage
         let subs = isAnime && animeSubtitleLanguage != "same" ? animeSubtitleLanguage : subtitleLanguage
         p.audioLanguage = audio == "original" ? "" : PlayerPreferences.base(audio)

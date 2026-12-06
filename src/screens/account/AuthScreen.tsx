@@ -141,6 +141,10 @@ export function AuthScreen() {
     </div>
   ) : null;
 
+  const resumeAction = error?.signedIn ? (
+    <button type="button" className="auth-link" onClick={() => void attempt(account.resume, { signedIn: true })}>Try again</button>
+  ) : null;
+
   return (
     <AccountShell plain>
       <SignInFrame step={active} badge={BADGE[active]} lead={lead} secondary={secondary} footer={footer}>
@@ -149,8 +153,9 @@ export function AuthScreen() {
           <PasskeySetupStep
             busy={busy}
             error={error}
-            onAdd={() => void attempt(() => account.addPasskey(), { ignoreCancel: true })}
-            onSkip={() => { if (inShell) void api.passkeyHandoffCancel().catch(() => {}); void attempt(() => account.skipPasskeySetup()); }}
+            action={resumeAction}
+            onAdd={() => void attempt(() => account.addPasskey(), { signedIn: true, ignoreCancel: true })}
+            onSkip={() => { if (inShell) void api.passkeyHandoffCancel().catch(() => {}); void attempt(() => account.skipPasskeySetup(), { signedIn: true }); }}
           />
         )}
         {active === "start" && (
@@ -198,7 +203,7 @@ export function AuthScreen() {
             </div>
             {!emailOk && <button type="submit" hidden />}
             {captcha > 0 && <Captcha key={captcha} onToken={(t) => void (captchaFor === "passkey" ? signInPasskey(t) : send(t))} />}
-            <ErrorLine error={error} />
+            <ErrorLine error={error} action={resumeAction} />
           </form>
         )}
         {active === "code" && (
@@ -211,7 +216,7 @@ export function AuthScreen() {
             <ResendCountdown sentAt={sentAt} busy={busy} onResend={() => void send()} />
             <WrongCode show={wrong} />
             {captcha > 0 && <Captcha key={captcha} onToken={(t) => void send(t)} />}
-            <ErrorLine error={error} action={error?.signedIn ? <button type="button" className="auth-link" onClick={() => void attempt(account.resume)}>Try again</button> : null} />
+            <ErrorLine error={error} action={resumeAction} />
             <button type="submit" hidden />
           </form>
         )}
@@ -231,7 +236,7 @@ const PASSKEY_PERKS: { title: string; body: string; icon: ReactNode }[] = [
   { title: "Multi-Device Support", body: "Passkeys can be accessed across different devices seamlessly.", icon: glyph24(<><rect x="6.5" y="3.5" width="11" height="17" rx="3.25" /><path d="M10.25 6.75h3.5" /></>) },
 ];
 
-function PasskeySetupStep({ busy, error, onAdd, onSkip }: { busy: boolean; error: Failure | null; onAdd: () => void; onSkip: () => void }) {
+function PasskeySetupStep({ busy, error, action, onAdd, onSkip }: { busy: boolean; error: Failure | null; action?: ReactNode; onAdd: () => void; onSkip: () => void }) {
   return (
     <div className="si-step-body si-passkey">
       <h1 className="si-title">Setup Passkey</h1>
@@ -246,7 +251,7 @@ function PasskeySetupStep({ busy, error, onAdd, onSkip }: { busy: boolean; error
       </div>
       <div className="si-passkey-actions"><ActionButton label="Add Passkey" busy={busy} onPress={onAdd} /></div>
       <p className="si-resend si-passkey-skip">Don&apos;t want to use a passkey? <button type="button" onClick={onSkip}>Skip for now</button></p>
-      <ErrorLine error={error} />
+      <ErrorLine error={error} action={action} />
     </div>
   );
 }

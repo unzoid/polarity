@@ -73,9 +73,16 @@ final class Library: ObservableObject {
         let addonCatalogs = client.addonCatalogs()
 
         let indexRows = await Self.fetchIndexRows(client: client, shelves: shelves)
+        guard !Task.isCancelled, load == homeLoads else {
+            if load == homeLoads { loading = false }
+            return
+        }
         let addonRows = await Self.fetchAddonRows(client: client, catalogs: addonCatalogs)
 
-        guard load == homeLoads else { return }
+        guard !Task.isCancelled, load == homeLoads else {
+            if load == homeLoads { loading = false }
+            return
+        }
         rows = (indexRows + addonRows).filter { !$0.cards.isEmpty }
         loading = false
     }

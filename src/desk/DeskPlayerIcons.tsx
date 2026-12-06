@@ -29,6 +29,8 @@ export const IconSpeed = makeIcon(21, 1.65, (s) => (
   </>
 ));
 export const IconEpisodes = makeIcon(21, 1.65, <><rect x="3" y="9" width="13.5" height="10" rx="1.6" /><path d="M6.2 6.2h11.5A1.6 1.6 0 0 1 19.3 7.8V16" /><path d="M9.4 3.5h10A1.6 1.6 0 0 1 21 5.1v7.8" /></>);
+export const IconChapters = makeIcon(21, 1.65, <><circle cx="4.5" cy="7" r="1.15" fill="currentColor" stroke="none" /><circle cx="4.5" cy="12" r="1.15" fill="currentColor" stroke="none" /><circle cx="4.5" cy="17" r="1.15" fill="currentColor" stroke="none" /><path d="M8.5 7h11M8.5 12h11M8.5 17h7.5" /></>);
+export const IconLoop = makeIcon(16, 1.85, <><path d="M17 2.5 20.5 6 17 9.5" /><path d="M3.5 11v-1a4 4 0 0 1 4-4h13" /><path d="M7 21.5 3.5 18 7 14.5" /><path d="M20.5 13v1a4 4 0 0 1-4 4h-13" /></>);
 export const IconAudioSubs = makeIcon(21, 1.65, <><path d="M4 5.5h16a1.5 1.5 0 0 1 1.5 1.5v9.5A1.5 1.5 0 0 1 20 18h-4.5L12 21l-3.5-3H4a1.5 1.5 0 0 1-1.5-1.5V7A1.5 1.5 0 0 1 4 5.5Z" /><path d="M6.8 10.5h3.4M12.6 10.5h4.6M6.8 14h6.2M15.2 14h2" /></>);
 export const IconSources = makeIcon(21, 1.65, <><path d="M3.5 6.5h13M3.5 12h11M3.5 17.5h8" /><path d="M16.5 13.5v7l5-3.5-5-3.5Z" /></>);
 export const IconNextEpisode = makeIcon(21, 1.65, <><path d="M5 5.6v12.8L15 12 5 5.6Z" /><path d="M19 5.5v13" /></>);

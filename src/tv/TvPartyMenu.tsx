@@ -14,7 +14,7 @@ export function TvPartyMenu() {
   }, [party]);
   if (!party) return null;
   return (
-    <div className="tv-panel tv-sources tv-party" ref={ref} data-nav-scope role="dialog" aria-label="Watch party">
+    <div className="tv-panel tv-sources tv-party" ref={ref} tabIndex={-1} data-nav-scope role="dialog" aria-label="Watch party">
       <header className="tv-sources-head">
         <h2 className="tv-heading">Watch Party</h2>
       </header>

@@ -394,11 +394,21 @@ impl AppCore {
         }
     }
 
-    async fn restore_saved_settings(&self, space: &str) {
+    async fn restore_saved_settings(&self, space: &str) -> bool {
         let priv_state = self.account.read_private(space);
         if let Some(saved) = self.load_saved_doc_with_private(space, &priv_state) {
             let _ = self.apply_settings_doc(&saved.doc).await;
+            return true;
         }
+        false
+    }
+
+    fn reset_to_default_setup(&self) {
+        let _ = self.update_settings(Settings::default());
+        let _ = self.persist_now(|data| {
+            data.addons.retain(|a| crate::store::BUNDLED_ADDONS.contains(&a.manifest_url.as_str()));
+        });
+        self.addons.clear_cache();
     }
 
     /// Looks up a cached profile's PIN hash without touching Keychain.
@@ -476,15 +486,15 @@ impl AppCore {
         let (client, token) = self.account.authed().await?;
         client.delete_profile(&token, profile_id).await.map_err(map_account_error)?;
 
-        let next_active = {
+        let (was_active, next_active) = {
             let mut cache = self.account.cache.locked();
             cache.profiles.retain(|p| p.id != profile_id);
             cache.saved_settings.remove(profile_id);
             if cache.active_profile_id.as_deref() == Some(profile_id) {
                 cache.active_profile_id = None;
-                cache.profiles.first().map(|p| p.id.clone())
+                (true, cache.profiles.first().map(|p| p.id.clone()))
             } else {
-                None
+                (false, None)
             }
         };
         self.account.delete_private(profile_id);
@@ -501,6 +511,16 @@ impl AppCore {
 
         if let Some(next_id) = next_active {
             self.account_select_profile(&next_id, false).await?;
+        } else if was_active {
+            if !self.restore_saved_settings(LOCAL_SPACE).await {
+                self.reset_to_default_setup();
+            }
+            {
+                let mut cache = self.account.cache.locked();
+                cache.settings_owner = Some(LOCAL_SPACE.into());
+            }
+            self.account.save_cache()?;
+            self.emit_space_events();
         } else {
             self.events.emit(AppEvent::AccountChanged);
             self.events.emit(AppEvent::LibraryChanged);
@@ -508,8 +528,8 @@ impl AppCore {
         Ok(self.account_status())
     }
 
-    /// Switches the active profile (`active_space`), preserving guest (`"local"`) settings on
-    /// entry and restoring this profile's previously synced settings if present on this device.
+    /// Switches the active profile (`active_space`), preserving previous owner's settings on
+    /// entry and restoring this profile's previously synced settings (or clean defaults) on this device.
     pub async fn account_select_profile(
         &self,
         profile_id: &str,
@@ -519,13 +539,16 @@ impl AppCore {
             return Err(AppError::Invalid("Invalid profile id.".into()));
         }
 
-        // Snapshot guest ("local") settings + secrets before leaving the guest space.
-        let prev_owner = {
+        // Snapshot previous owner's settings + secrets before switching away (unless it was just deleted).
+        let (prev_owner, should_snapshot) = {
             let cache = self.account.cache.locked();
-            cache.settings_owner.clone().unwrap_or_else(|| LOCAL_SPACE.into())
+            let owner = cache.settings_owner.clone().unwrap_or_else(|| LOCAL_SPACE.into());
+            let alive = owner == LOCAL_SPACE || cache.profiles.iter().any(|p| p.id == owner);
+            let should_snapshot = alive && owner != profile_id;
+            (owner, should_snapshot)
         };
-        if prev_owner == LOCAL_SPACE {
-            self.snapshot_space_doc(LOCAL_SPACE)?;
+        if should_snapshot {
+            self.snapshot_space_doc(&prev_owner)?;
         }
 
         {
@@ -551,9 +574,10 @@ impl AppCore {
             let _ = self.playlists.import_local_into(profile_id);
         }
 
-        // Restore cached settings/secrets for this profile when switching from another owner.
-        if prev_owner != profile_id {
-            self.restore_saved_settings(profile_id).await;
+        // Restore cached settings/secrets for this profile when switching from another owner,
+        // or reset to clean defaults + bundled add-ons so the previous owner's setup never leaks.
+        if prev_owner != profile_id && !self.restore_saved_settings(profile_id).await && !import_local {
+            self.reset_to_default_setup();
         }
 
         self.emit_space_events();
@@ -582,7 +606,9 @@ impl AppCore {
         self.account.set_session(None)?;
 
         // Restore guest ("local") settings & add-ons kept aside before signing in.
-        self.restore_saved_settings(LOCAL_SPACE).await;
+        if !self.restore_saved_settings(LOCAL_SPACE).await {
+            self.reset_to_default_setup();
+        }
 
         // Clear all non-local spaces and reset active_space to "local".
         self.persist_now(|d| {
@@ -1138,8 +1164,10 @@ impl AppCore {
 
     fn snapshot_space_doc(&self, space: &str) -> Result<(), AppError> {
         let priv_state = self.account.read_private(space);
-        let doc = self.current_local_doc_with_missing(None, &priv_state.missing_addons);
-        self.save_synced_doc(space, &doc, 0, priv_state.lock, priv_state.missing_addons)
+        let prev_saved = self.load_saved_doc_with_private(space, &priv_state);
+        let doc = self.current_local_doc_with_missing(prev_saved.as_ref(), &priv_state.missing_addons);
+        let updated_at = prev_saved.as_ref().map_or(0, |s| s.updated_at);
+        self.save_synced_doc(space, &doc, updated_at, priv_state.lock, priv_state.missing_addons)
     }
 
     fn current_local_doc_with_missing(&self, saved: Option<&SavedSettingsState>, missing: &[String]) -> Doc {
@@ -1417,5 +1445,127 @@ mod tests {
         assert!(!core.in_library("tt0000001"));
         assert_eq!(core.settings().seek_step, 15);
         assert_eq!(core.settings().tmdb_key, None);
+    }
+
+    #[tokio::test]
+    async fn profile_switching_isolates_settings_and_deleting_last_profile_restores_guest() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = PlatformPaths::under(dir.path().to_path_buf());
+        let secrets = Arc::new(MemSecrets::default());
+
+        let base = spawn_mock_supabase(Arc::new(move |method, path, _body| {
+            if method == "POST" && path == "/auth/v1/verify" {
+                return (
+                    200,
+                    json!({
+                        "access_token": "SECRET_JWT",
+                        "refresh_token": "SECRET_REFRESH",
+                        "expires_in": 3600,
+                        "user": { "id": "u-1", "email": "alice@example.com" }
+                    })
+                    .to_string(),
+                );
+            }
+            if method == "GET" && path.starts_with("/rest/v1/profiles") {
+                return (
+                    200,
+                    json!([
+                        { "id": "prof-1", "name": "Alice", "avatar": "aurora", "position": 0, "pin_hash": null, "viewing_limit": null, "viewing_hide_unrated": false },
+                        { "id": "prof-2", "name": "Bob", "avatar": "amber", "position": 1, "pin_hash": null, "viewing_limit": null, "viewing_hide_unrated": false }
+                    ])
+                    .to_string(),
+                );
+            }
+            if method == "DELETE" && path.starts_with("/rest/v1/profiles") {
+                return (204, String::new());
+            }
+            if method == "GET" && path == "/guest-addon/manifest.json" {
+                return (
+                    200,
+                    json!({
+                        "id": "org.test.guest",
+                        "version": "1.0.0",
+                        "name": "GuestAddon",
+                        "resources": ["stream"],
+                        "types": ["movie"]
+                    })
+                    .to_string(),
+                );
+            }
+            if method == "GET" && path == "/prof1-addon/manifest.json" {
+                return (
+                    200,
+                    json!({
+                        "id": "org.test.prof1",
+                        "version": "1.0.0",
+                        "name": "Prof1Addon",
+                        "resources": ["stream"],
+                        "types": ["movie"]
+                    })
+                    .to_string(),
+                );
+            }
+            (404, "{}".into())
+        }))
+        .await;
+
+        let core = AppCore::open(paths, ArcSecretStore::new(secrets), Arc::new(NoopEventSink)).unwrap();
+        let default_seek = Settings::default().seek_step;
+
+        // Guest sets custom settings, API key, and non-bundled addon.
+        let mut guest_s = core.settings();
+        guest_s.seek_step = 15;
+        guest_s.tmdb_key = Some("GUEST_TMDB".into());
+        core.update_settings(guest_s).unwrap();
+        let guest_addon_url = format!("{base}/guest-addon/manifest.json");
+        core.addon_install(&guest_addon_url).await.unwrap();
+        assert_eq!(core.addons().len(), 1);
+
+        // Sign in -> selects prof-1 (no cached settings, !import_local): must NOT inherit guest setup.
+        assert!(core.configure_account(&base, "PUB_KEY"));
+        core.account_verify_code("alice@example.com", "123456").await.unwrap();
+        assert_eq!(core.settings().seek_step, default_seek);
+        assert_eq!(core.settings().tmdb_key, None);
+        assert!(core.addons().is_empty());
+
+        // Customize prof-1 with its own key, seek_step, and addon.
+        let mut p1_s = core.settings();
+        p1_s.seek_step = 30;
+        p1_s.tmdb_key = Some("PROF1_TMDB".into());
+        core.update_settings(p1_s).unwrap();
+        let p1_addon_url = format!("{base}/prof1-addon/manifest.json");
+        core.addon_install(&p1_addon_url).await.unwrap();
+
+        // Switch to prof-2 (no cached settings): must NOT inherit prof-1's setup.
+        core.account_select_profile("prof-2", false).await.unwrap();
+        assert_eq!(core.settings().seek_step, default_seek);
+        assert_eq!(core.settings().tmdb_key, None);
+        assert!(core.addons().is_empty());
+
+        // Switch back to prof-1: prof-1's snapshotted settings, key, and addon must be restored.
+        core.account_select_profile("prof-1", false).await.unwrap();
+        assert_eq!(core.settings().seek_step, 30);
+        assert_eq!(core.settings().tmdb_key.as_deref(), Some("PROF1_TMDB"));
+        assert_eq!(core.addons().len(), 1);
+        assert_eq!(core.addons()[0].manifest_url, p1_addon_url);
+
+        // Delete active prof-1 -> switches to prof-2 without leaking prof-1's setup into prof-2.
+        core.account_delete_profile("prof-1").await.unwrap();
+        assert_eq!(core.settings().seek_step, default_seek);
+        assert_eq!(core.settings().tmdb_key, None);
+        assert!(core.addons().is_empty());
+
+        // Give prof-2 a distinct setting, then delete the last profile -> must restore guest space!
+        let mut p2_s = core.settings();
+        p2_s.seek_step = 45;
+        p2_s.tmdb_key = Some("PROF2_TMDB".into());
+        core.update_settings(p2_s).unwrap();
+
+        core.account_delete_profile("prof-2").await.unwrap();
+        assert_eq!(core.settings().seek_step, 15);
+        assert_eq!(core.settings().tmdb_key.as_deref(), Some("GUEST_TMDB"));
+        assert_eq!(core.addons().len(), 1);
+        assert_eq!(core.addons()[0].manifest_url, guest_addon_url);
+        assert_eq!(core.account.cache.locked().settings_owner.as_deref(), Some(LOCAL_SPACE));
     }
 }

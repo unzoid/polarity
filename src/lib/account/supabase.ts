@@ -210,11 +210,10 @@ export function createSupabaseBackend(url: string, key: string): AccountBackend 
           const next = payload.presence == null ? null : (parseFriendPresence(payload.presence, payload.from) ?? null);
           onPresence(payload.from, next);
         });
-        const pushPresence = (p: FriendPresence | null) => {
-          void db.rpc("friend_set_presence", { p: profileId, state: p }).then(({ error }) => {
+        const pushPresence = (p: FriendPresence | null) =>
+          Promise.resolve(db.rpc("friend_set_presence", { p: profileId, state: p })).then(({ error }) => {
             if (error && !isMissingFunction(error)) warnFailed("friends presence")(error);
-          });
-        };
+          }).catch(() => {});
         const pullPresence = (ids: readonly string[]) => {
           if (closed || !ids.length) return;
           void db.rpc("friend_list_presence", { p: profileId }).then(({ data, error }) => {
@@ -258,9 +257,10 @@ export function createSupabaseBackend(url: string, key: string): AccountBackend 
           close() {
             closed = true;
             clearInterval(keepalive);
-            if (wish) pushPresence(null);
+            const clear = wish ? pushPresence(null) : Promise.resolve();
+            wish = null;
             followedIds.clear();
-            void dropCh(inbox);
+            return Promise.allSettled([clear, dropCh(inbox)]);
           },
         };
       },
@@ -452,7 +452,7 @@ export function createSupabaseBackend(url: string, key: string): AccountBackend 
       },
       async push(profileId, playlists) {
         const rows = playlists.map((p) => ({ id: p.id, profile_id: profileId, name: p.name, items: toHex(p.items), deleted: p.deleted, updated_at: p.updatedAt }));
-        for (let i = 0; i < rows.length; i += 200) await okDb(db.from("playlists").upsert(rows.slice(i, i + 200), { onConflict: "id" }));
+        for (let i = 0; i < rows.length; i += 200) await okDb(db.from("playlists").upsert(rows.slice(i, i + 200), { onConflict: "profile_id,id" }));
       },
     },
   };

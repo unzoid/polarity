@@ -166,8 +166,19 @@ fn take_msg(v: &Value, primary: &str, secondary: &str, fallback: &str) -> String
     v.get(primary).or_else(|| v.get(secondary)).and_then(Value::as_str).unwrap_or(fallback).chars().take(120).collect()
 }
 
+fn is_join_reply(obj: &Map<String, Value>, expected_join_ref: Option<u64>) -> bool {
+    let Some(r) = obj.get("ref") else {
+        return false;
+    };
+    if let Some(jr) = obj.get("join_ref").filter(|v| !v.is_null()) {
+        return r == jr;
+    }
+    expected_join_ref
+        .is_some_and(|ejr| r.as_str().is_some_and(|s| s.parse::<u64>().ok() == Some(ejr)) || r.as_u64() == Some(ejr))
+}
+
 /// Decodes a single Phoenix v1 JSON text frame for `expected_topic`.
-pub fn decode_frame(raw: &str, expected_topic: &str) -> Option<InboundFrame> {
+pub fn decode_frame(raw: &str, expected_topic: &str, expected_join_ref: Option<u64>) -> Option<InboundFrame> {
     let Value::Object(mut obj) = serde_json::from_str(raw).ok()? else {
         return None;
     };
@@ -183,7 +194,7 @@ pub fn decode_frame(raw: &str, expected_topic: &str) -> Option<InboundFrame> {
     let event = event.to_owned();
     let payload = obj.remove("payload").unwrap_or(Value::Null);
     match event.as_str() {
-        "phx_reply" if obj.get("ref").is_some() && obj.get("ref") == obj.get("join_ref") => {
+        "phx_reply" if is_join_reply(&obj, expected_join_ref) => {
             if payload.get("status").and_then(Value::as_str) == Some("ok") {
                 Some(InboundFrame::Joined)
             } else {
@@ -349,7 +360,28 @@ mod tests {
             "ref": "1", "join_ref": "1"
         })
         .to_string();
-        assert_eq!(decode_frame(&reply, &topic), Some(InboundFrame::Joined));
+        assert_eq!(decode_frame(&reply, &topic, Some(1)), Some(InboundFrame::Joined));
+
+        // Phoenix v1 JSON replies omit `join_ref` and match against the tracked `expected_join_ref`.
+        let v1_reply = json!({
+            "topic": topic, "event": "phx_reply", "payload": { "status": "ok", "response": {} },
+            "ref": "1"
+        })
+        .to_string();
+        assert_eq!(decode_frame(&v1_reply, &topic, Some(1)), Some(InboundFrame::Joined));
+        assert_eq!(decode_frame(&v1_reply, &topic, Some(2)), Some(InboundFrame::Ignored));
+        assert_eq!(decode_frame(&v1_reply, &topic, None), Some(InboundFrame::Ignored));
+
+        let v1_err = json!({
+            "topic": topic, "event": "phx_reply",
+            "payload": { "status": "error", "response": { "reason": "Unauthorized policy" } },
+            "ref": "3"
+        })
+        .to_string();
+        assert_eq!(
+            decode_frame(&v1_err, &topic, Some(3)),
+            Some(InboundFrame::JoinError { setup: true, message: "Unauthorized policy".into() })
+        );
 
         let mut tracker = PresenceTracker::default();
         let joins = json!({ "m1": { "metas": [{ "id": "m1", "name": "Ash", "avatar": "amber", "joinedAt": 10, "waiting": false, "seq": 1, "phx_ref": "r1" }] } });

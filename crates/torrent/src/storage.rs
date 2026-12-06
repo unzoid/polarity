@@ -18,27 +18,55 @@ use std::fs::{File, OpenOptions};
 use std::io::{self, IoSlice};
 use std::ops::Range;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, PoisonError, RwLock};
+use std::time::Duration;
 
 use anyhow::{bail, Context};
 use librqbit::storage::{BoxStorageFactory, StorageFactory, StorageFactoryExt, TorrentStorage};
 use librqbit::{FileInfos, ManagedTorrentShared, TorrentMetadata};
 use librqbit_core::lengths::{Lengths, ValidPieceIndex};
 
-/// Maximum RAM used to stage in-flight (unverified) pieces before spilling to disk.
-const MAX_STAGING_BYTES: usize = if cfg!(target_os = "android") { 12 * 1024 * 1024 } else { 32 * 1024 * 1024 };
+/// Computes dynamic staging RAM budget from the torrent's piece length so 4–16 MiB pieces do not
+/// thrash staging while keeping memory bounded on both desktop and Android.
+pub(crate) fn staging_budget_for_piece(piece_len: usize) -> usize {
+    let pl = piece_len.max(16 * 1024);
+    if cfg!(target_os = "android") {
+        (2usize.saturating_mul(pl)).clamp(24 * 1024 * 1024, 48 * 1024 * 1024)
+    } else {
+        (8usize.saturating_mul(pl)).clamp(64 * 1024 * 1024, 128 * 1024 * 1024)
+    }
+}
 
-/// Maximum RAM used to keep recently verified pieces hot for immediate `FileStream` reads.
-const MAX_HOT_CACHE_BYTES: usize = if cfg!(target_os = "android") { 8 * 1024 * 1024 } else { 24 * 1024 * 1024 };
+/// Computes dynamic hot-read LRU cache budget from the torrent's piece length.
+pub(crate) fn hot_budget_for_piece(piece_len: usize) -> usize {
+    let pl = piece_len.max(16 * 1024);
+    if cfg!(target_os = "android") {
+        (2usize.saturating_mul(pl)).clamp(16 * 1024 * 1024, 32 * 1024 * 1024)
+    } else {
+        (4usize.saturating_mul(pl)).clamp(48 * 1024 * 1024, 96 * 1024 * 1024)
+    }
+}
 
 #[derive(Clone)]
 pub struct StreamStorageFactory {
     root_dir: PathBuf,
+    explicit_folder: Option<PathBuf>,
+    max_file_bytes: Option<(usize, u64)>,
 }
 
 impl StreamStorageFactory {
     pub fn new(root_dir: PathBuf) -> Self {
-        Self { root_dir }
+        Self { root_dir, explicit_folder: None, max_file_bytes: None }
+    }
+
+    pub fn for_folder(folder: PathBuf) -> Self {
+        Self { root_dir: folder.clone(), explicit_folder: Some(folder), max_file_bytes: None }
+    }
+
+    pub fn with_cache_limit(mut self, file_idx: usize, cache_bytes: u64) -> Self {
+        self.max_file_bytes = (cache_bytes > 0).then_some((file_idx, cache_bytes));
+        self
     }
 }
 
@@ -46,13 +74,18 @@ impl StorageFactory for StreamStorageFactory {
     type Storage = StreamStorage;
 
     fn create(&self, shared: &ManagedTorrentShared, metadata: &TorrentMetadata) -> anyhow::Result<Self::Storage> {
-        let hash = hex_id20(&shared.info_hash);
+        let output_folder = match &self.explicit_folder {
+            Some(folder) => folder.clone(),
+            None => self.root_dir.join(hex_id20(&shared.info_hash)),
+        };
+        let dpl = metadata.lengths().default_piece_length() as usize;
         Ok(StreamStorage {
-            output_folder: self.root_dir.join(hash),
+            output_folder,
+            max_file_bytes: self.max_file_bytes,
             lengths: *metadata.lengths(),
             file_infos: metadata.file_infos.clone(),
             files: Vec::new(),
-            cache: Mutex::new(PieceCache::default()),
+            cache: Mutex::new(PieceCache::with_budgets(staging_budget_for_piece(dpl), hot_budget_for_piece(dpl))),
         })
     }
 
@@ -167,6 +200,8 @@ struct StagingPiece {
     data: Vec<u8>,
     /// Sorted, non-overlapping byte ranges written into `data`.
     dirty: Vec<Range<usize>>,
+    /// Total dirty bytes written so far (kept mirrored in `StagingEntry::written`).
+    dirty_bytes: usize,
     /// Set once this piece has been flushed to disk due to eviction; any late writer
     /// holding a cloned `Arc` sees `spilled == true` and falls back to disk directly.
     spilled: bool,
@@ -174,24 +209,34 @@ struct StagingPiece {
 
 impl StagingPiece {
     fn new(len: usize) -> Self {
-        Self { data: vec![0u8; len], dirty: Vec::with_capacity(4), spilled: false }
+        Self { data: vec![0u8; len], dirty: Vec::with_capacity(4), dirty_bytes: 0, spilled: false }
     }
 
-    /// Returns `true` if written into staging RAM, or `false` if this piece was already
-    /// spilled to disk and the caller must write directly to disk instead.
-    fn write(&mut self, offset: usize, src: &[u8]) -> bool {
+    /// Returns `Some(total_dirty_bytes)` if written into staging RAM, or `None` if this piece was
+    /// already spilled to disk and the caller must write directly to disk instead.
+    fn write(&mut self, offset: usize, src: &[u8]) -> Option<usize> {
         if self.spilled {
-            return false;
+            return None;
         }
         let end = offset + src.len();
         self.data[offset..end].copy_from_slice(src);
         record_dirty(&mut self.dirty, offset, end);
-        true
+        self.dirty_bytes = self.dirty.iter().map(|r| r.end - r.start).sum();
+        Some(self.dirty_bytes)
     }
 
     fn covers(&self, start: usize, end: usize) -> bool {
         !self.spilled && self.dirty.iter().any(|r| r.start <= start && end <= r.end)
     }
+}
+
+struct StagingEntry {
+    piece: Arc<Mutex<StagingPiece>>,
+    len: usize,
+    /// Approximate dirty bytes written to `piece`, readable under `self.cache` without locking `piece`.
+    written: Arc<AtomicUsize>,
+    /// Last write sequence touching this piece (lets abandoned pre-seek pieces age out cleanly).
+    last_touch: Arc<AtomicU64>,
 }
 
 fn record_dirty(dirty: &mut Vec<Range<usize>>, mut start: usize, mut end: usize) {
@@ -219,10 +264,11 @@ fn record_dirty(dirty: &mut Vec<Range<usize>>, mut start: usize, mut end: usize)
     dirty.splice(pos..merge_end, std::iter::once(start..end));
 }
 
-#[derive(Default)]
 struct PieceCache {
-    staging: HashMap<u32, Arc<Mutex<StagingPiece>>>,
-    staging_order: VecDeque<u32>,
+    staging_budget: usize,
+    hot_budget: usize,
+    write_seq: u64,
+    staging: HashMap<u32, StagingEntry>,
     staging_bytes: usize,
     /// Pieces currently being flushed to disk during eviction; still visible to `pread_exact`
     /// until their disk flush completes so there is never a RAM->disk visibility gap.
@@ -235,16 +281,60 @@ struct PieceCache {
 }
 
 impl PieceCache {
+    fn with_budgets(staging_budget: usize, hot_budget: usize) -> Self {
+        Self {
+            staging_budget,
+            hot_budget,
+            write_seq: 0,
+            staging: HashMap::new(),
+            staging_bytes: 0,
+            spilling: HashMap::new(),
+            spilled: HashSet::new(),
+            hot: HashMap::new(),
+            hot_order: VecDeque::new(),
+            hot_bytes: 0,
+        }
+    }
+
+    fn next_seq(&mut self) -> u64 {
+        self.write_seq = self.write_seq.wrapping_add(1);
+        self.write_seq
+    }
+
+    /// Selects the best staged piece to evict: least-complete first, breaking ties by highest
+    /// piece index (furthest from playback head). Returns `(victim_idx, protect_against_higher)`
+    /// where `protect_against_higher` is true when even the weakest staged piece is well-progressed
+    /// (>= 50%) and recently active, so a newly started far-ahead piece should spill directly instead.
+    fn pick_eviction_victim(&self, incoming_idx: u32) -> Option<(u32, bool)> {
+        let stale_window = (self.staging.len().max(1) as u64).saturating_mul(8);
+        let best = self
+            .staging
+            .iter()
+            .map(|(&idx, entry)| {
+                let written = entry.written.load(Ordering::Relaxed);
+                let len = entry.len.max(1);
+                let pct = ((written as u128 * 1000) / len as u128) as u16;
+                let age = self.write_seq.wrapping_sub(entry.last_touch.load(Ordering::Relaxed));
+                let recent_half = pct >= 500 && age <= stale_window;
+                (idx, recent_half, pct)
+            })
+            // Lowest `recent_half`, then lowest `pct`, then highest `idx` (smallest `Reverse(idx)`).
+            .min_by_key(|&(idx, recent_half, pct)| (recent_half, pct, std::cmp::Reverse(idx)))?;
+        let (victim_idx, recent_half, _pct) = best;
+        let protect = recent_half && victim_idx < incoming_idx;
+        Some((victim_idx, protect))
+    }
+
     fn insert_hot(&mut self, piece_idx: u32, data: Arc<[u8]>) {
         let len = data.len();
-        if len > MAX_HOT_CACHE_BYTES {
+        if len > self.hot_budget {
             return;
         }
         if let Some(prev) = self.hot.remove(&piece_idx) {
             self.hot_bytes = self.hot_bytes.saturating_sub(prev.len());
             self.hot_order.retain(|&p| p != piece_idx);
         }
-        while self.hot_bytes + len > MAX_HOT_CACHE_BYTES {
+        while self.hot_bytes + len > self.hot_budget {
             let Some(old) = self.hot_order.pop_front() else { break };
             if let Some(evicted) = self.hot.remove(&old) {
                 self.hot_bytes = self.hot_bytes.saturating_sub(evicted.len());
@@ -258,6 +348,7 @@ impl PieceCache {
 
 pub struct StreamStorage {
     output_folder: PathBuf,
+    max_file_bytes: Option<(usize, u64)>,
     lengths: Lengths,
     file_infos: FileInfos,
     files: Vec<LazyFile>,
@@ -297,6 +388,21 @@ impl StreamStorage {
         Ok(())
     }
 
+    fn flush_piece_range_with_retry(&self, piece_idx: u32, range_start: usize, bytes: &[u8]) -> anyhow::Result<()> {
+        const BACKOFFS_MS: [u64; 3] = [5, 15, 30];
+        let mut attempt = 0;
+        loop {
+            match self.flush_piece_range(piece_idx, range_start, bytes) {
+                Ok(()) => return Ok(()),
+                Err(e) if attempt < BACKOFFS_MS.len() && is_transient_flush_error(&e) => {
+                    std::thread::sleep(Duration::from_millis(BACKOFFS_MS[attempt]));
+                    attempt += 1;
+                }
+                Err(e) => return Err(e),
+            }
+        }
+    }
+
     /// Flushes any dirty ranges of an evicted staging piece to disk while holding only its
     /// per-piece mutex (never `self.cache`), marks it `spilled = true`, and clears `spilling`.
     fn spill_staging_piece(&self, piece_idx: u32, piece: &Arc<Mutex<StagingPiece>>) -> anyhow::Result<()> {
@@ -304,10 +410,11 @@ impl StreamStorage {
             let mut guard = piece.lock().unwrap_or_else(PoisonError::into_inner);
             if !guard.spilled {
                 for r in &guard.dirty {
-                    self.flush_piece_range(piece_idx, r.start, &guard.data[r.start..r.end])?;
+                    self.flush_piece_range_with_retry(piece_idx, r.start, &guard.data[r.start..r.end])?;
                 }
                 guard.spilled = true;
                 guard.dirty.clear();
+                guard.dirty_bytes = 0;
             }
         }
         let mut cache = self.cache.lock().unwrap_or_else(PoisonError::into_inner);
@@ -339,35 +446,92 @@ impl StreamStorage {
             let take = src.len().min(room);
             let chunk = &src[..take];
 
-            let mut victims: Vec<(u32, Arc<Mutex<StagingPiece>>)> = Vec::new();
-            let target = {
+            enum Lookup {
+                Hit(Arc<Mutex<StagingPiece>>, Arc<AtomicUsize>),
+                Disk,
+                NeedAlloc,
+            }
+
+            let lookup = {
                 let mut cache = self.cache.lock().unwrap_or_else(PoisonError::into_inner);
                 // If this piece was somehow cached as hot and is being rewritten, invalidate it.
                 if let Some(prev) = cache.hot.remove(&piece_idx) {
                     cache.hot_bytes = cache.hot_bytes.saturating_sub(prev.len());
                     cache.hot_order.retain(|&p| p != piece_idx);
                 }
-                if cache.spilled.contains(&piece_idx) || piece_len > MAX_STAGING_BYTES {
-                    None
+                if cache.spilled.contains(&piece_idx) || piece_len > cache.staging_budget {
+                    Lookup::Disk
                 } else if let Some(existing) = cache.staging.get(&piece_idx) {
-                    Some(existing.clone())
+                    let piece = existing.piece.clone();
+                    let written = existing.written.clone();
+                    let last_touch = existing.last_touch.clone();
+                    let seq = cache.next_seq();
+                    last_touch.store(seq, Ordering::Relaxed);
+                    Lookup::Hit(piece, written)
+                } else if cache.staging_bytes + piece_len > cache.staging_budget
+                    && cache.pick_eviction_victim(piece_idx).is_some_and(|(_, protect)| protect)
+                {
+                    // All staged pieces are closer to playback head and well-progressed: spill
+                    // this far-ahead incoming piece directly instead of evicting them.
+                    cache.spilled.insert(piece_idx);
+                    Lookup::Disk
                 } else {
-                    while cache.staging_bytes + piece_len > MAX_STAGING_BYTES {
-                        let Some(old_idx) = cache.staging_order.pop_front() else { break };
-                        if let Some(old_piece) = cache.staging.remove(&old_idx) {
-                            let old_len = self.piece_len(old_idx).unwrap_or(0);
-                            cache.staging_bytes = cache.staging_bytes.saturating_sub(old_len);
-                            cache.spilled.insert(old_idx);
-                            // Keep visible in `spilling` until disk flush completes.
-                            cache.spilling.insert(old_idx, old_piece.clone());
-                            victims.push((old_idx, old_piece));
+                    Lookup::NeedAlloc
+                }
+            };
+
+            let mut victims: Vec<(u32, Arc<Mutex<StagingPiece>>)> = Vec::new();
+            let target = match lookup {
+                Lookup::Hit(piece, written) => Some((piece, written)),
+                Lookup::Disk => None,
+                Lookup::NeedAlloc => {
+                    // Allocate outside `self.cache` lock so multi-MB zero-fill never blocks peers/readers.
+                    let fresh_piece = Arc::new(Mutex::new(StagingPiece::new(piece_len)));
+                    let fresh_written = Arc::new(AtomicUsize::new(0));
+                    let mut cache = self.cache.lock().unwrap_or_else(PoisonError::into_inner);
+                    if cache.spilled.contains(&piece_idx) || piece_len > cache.staging_budget {
+                        None
+                    } else if let Some(existing) = cache.staging.get(&piece_idx) {
+                        let piece = existing.piece.clone();
+                        let written = existing.written.clone();
+                        let last_touch = existing.last_touch.clone();
+                        let seq = cache.next_seq();
+                        last_touch.store(seq, Ordering::Relaxed);
+                        Some((piece, written))
+                    } else {
+                        let mut spill_incoming = false;
+                        while cache.staging_bytes + piece_len > cache.staging_budget {
+                            let Some((old_idx, protect)) = cache.pick_eviction_victim(piece_idx) else { break };
+                            if protect {
+                                spill_incoming = true;
+                                break;
+                            }
+                            if let Some(old_entry) = cache.staging.remove(&old_idx) {
+                                cache.staging_bytes = cache.staging_bytes.saturating_sub(old_entry.len);
+                                cache.spilled.insert(old_idx);
+                                // Keep visible in `spilling` until disk flush completes.
+                                cache.spilling.insert(old_idx, old_entry.piece.clone());
+                                victims.push((old_idx, old_entry.piece));
+                            }
+                        }
+                        if spill_incoming || cache.staging_bytes + piece_len > cache.staging_budget {
+                            cache.spilled.insert(piece_idx);
+                            None
+                        } else {
+                            let seq = cache.next_seq();
+                            cache.staging_bytes += piece_len;
+                            cache.staging.insert(
+                                piece_idx,
+                                StagingEntry {
+                                    piece: fresh_piece.clone(),
+                                    len: piece_len,
+                                    written: fresh_written.clone(),
+                                    last_touch: Arc::new(AtomicU64::new(seq)),
+                                },
+                            );
+                            Some((fresh_piece, fresh_written))
                         }
                     }
-                    let piece = Arc::new(Mutex::new(StagingPiece::new(piece_len)));
-                    cache.staging_bytes += piece_len;
-                    cache.staging.insert(piece_idx, piece.clone());
-                    cache.staging_order.push_back(piece_idx);
-                    Some(piece)
                 }
             };
 
@@ -377,7 +541,15 @@ impl StreamStorage {
             }
 
             let wrote_to_ram = match target {
-                Some(piece) => piece.lock().unwrap_or_else(PoisonError::into_inner).write(piece_off, chunk),
+                Some((piece, written)) => {
+                    match piece.lock().unwrap_or_else(PoisonError::into_inner).write(piece_off, chunk) {
+                        Some(total_dirty) => {
+                            written.store(total_dirty, Ordering::Relaxed);
+                            true
+                        }
+                        None => false,
+                    }
+                }
                 None => false,
             };
             if !wrote_to_ram {
@@ -395,6 +567,26 @@ impl StreamStorage {
 
 impl TorrentStorage for StreamStorage {
     fn init(&mut self, _shared: &ManagedTorrentShared, metadata: &TorrentMetadata) -> anyhow::Result<()> {
+        if !metadata.file_infos.iter().all(|fi| crate::engine::stays_inside(&fi.relative_filename)) {
+            bail!("{}", crate::engine::UNSAFE_NAMES);
+        }
+        if let Some((file_idx, cap)) = self.max_file_bytes {
+            if let Some(fi) = metadata.file_infos.get(file_idx) {
+                if fi.len > cap {
+                    bail!(
+                        "This file ({:.1} GB) is larger than the torrent cache limit ({:.1} GB) in Settings → Sources.",
+                        fi.len as f64 / 1e9,
+                        cap as f64 / 1e9
+                    );
+                }
+            }
+        }
+        let dpl = metadata.lengths().default_piece_length() as usize;
+        {
+            let mut cache = self.cache.lock().unwrap_or_else(PoisonError::into_inner);
+            cache.staging_budget = staging_budget_for_piece(dpl);
+            cache.hot_budget = hot_budget_for_piece(dpl);
+        }
         // Ensure the torrent's own subfolder exists immediately (expected by callers/tests),
         // while keeping every individual file handle lazy until first write.
         std::fs::create_dir_all(&self.output_folder)
@@ -433,7 +625,8 @@ impl TorrentStorage for StreamStorage {
 
             let (hot_hit, staging_hit) = {
                 let cache = self.cache.lock().unwrap_or_else(PoisonError::into_inner);
-                let staged = cache.staging.get(&piece_idx).or_else(|| cache.spilling.get(&piece_idx)).cloned();
+                let staged =
+                    cache.staging.get(&piece_idx).map(|e| &e.piece).or_else(|| cache.spilling.get(&piece_idx)).cloned();
                 (cache.hot.get(&piece_idx).cloned(), staged)
             };
 
@@ -481,36 +674,56 @@ impl TorrentStorage for StreamStorage {
         let idx = piece_index.get();
         // Keep `idx` visible in `staging` while flushing to disk so concurrent readers never
         // observe a gap between staging and hot/disk.
-        let staged = self.cache.lock().unwrap_or_else(PoisonError::into_inner).staging.get(&idx).cloned();
+        let staged =
+            self.cache.lock().unwrap_or_else(PoisonError::into_inner).staging.get(&idx).map(|e| e.piece.clone());
 
         if let Some(piece_arc) = staged {
+            let mut fallback_hot: Option<Arc<[u8]>> = None;
             {
                 let guard = piece_arc.lock().unwrap_or_else(PoisonError::into_inner);
                 if !guard.spilled && !guard.data.is_empty() {
-                    // Single contiguous disk flush for the entire verified piece.
-                    self.flush_piece_range(idx, 0, &guard.data)?;
+                    // Single contiguous disk flush for the entire verified piece (with brief retry
+                    // on transient Windows sharing/AV locks). Never leak `staging_bytes` on error.
+                    if let Err(e) = self.flush_piece_range_with_retry(idx, 0, &guard.data) {
+                        tracing::warn!("disk flush failed for verified piece {idx}, keeping hot in RAM: {e:#}");
+                        fallback_hot = Some(Arc::from(guard.data.as_slice()));
+                    }
                 }
             }
-            // Atomically move from `staging` -> `hot` under `self.cache` lock.
-            let mut cache = self.cache.lock().unwrap_or_else(PoisonError::into_inner);
-            cache.spilled.remove(&idx);
-            cache.spilling.remove(&idx);
-            if let Some(removed) = cache.staging.remove(&idx) {
-                let len = self.lengths.piece_length(piece_index) as usize;
-                cache.staging_bytes = cache.staging_bytes.saturating_sub(len);
-                cache.staging_order.retain(|&p| p != idx);
-                // Drop our extra local clone so `Arc::try_unwrap` succeeds when uncontended (zero copy).
-                drop(piece_arc);
-                let arc: Arc<[u8]> = match Arc::try_unwrap(removed) {
-                    Ok(m) => Arc::from(m.into_inner().unwrap_or_else(PoisonError::into_inner).data),
-                    Err(shared) => {
-                        // Another thread still holds a clone; copy without emptying `shared.data`.
-                        let guard = shared.lock().unwrap_or_else(PoisonError::into_inner);
-                        Arc::from(guard.data.as_slice())
+            // Remove from `staging` under `self.cache` lock ONLY (never lock `StagingPiece` or
+            // allocate/copy multi-MB buffers while holding `self.cache`).
+            let mut already_hot = false;
+            let removed = {
+                let mut cache = self.cache.lock().unwrap_or_else(PoisonError::into_inner);
+                cache.spilled.remove(&idx);
+                cache.spilling.remove(&idx);
+                if let Some(arc) = fallback_hot.take() {
+                    if !arc.is_empty() {
+                        cache.insert_hot(idx, arc);
+                        already_hot = true;
                     }
-                };
-                if !arc.is_empty() {
-                    cache.insert_hot(idx, arc);
+                }
+                cache.staging.remove(&idx).map(|entry| {
+                    cache.staging_bytes = cache.staging_bytes.saturating_sub(entry.len);
+                    entry.piece
+                })
+            };
+            // Drop our extra local clone so `Arc::try_unwrap` succeeds zero-copy when uncontended.
+            drop(piece_arc);
+            if !already_hot {
+                if let Some(removed_arc) = removed {
+                    // Extract/copy verified bytes OUTSIDE `self.cache` lock to preserve lock ordering.
+                    let hot_data: Arc<[u8]> = match Arc::try_unwrap(removed_arc) {
+                        Ok(m) => Arc::from(m.into_inner().unwrap_or_else(PoisonError::into_inner).data),
+                        Err(shared) => {
+                            let guard = shared.lock().unwrap_or_else(PoisonError::into_inner);
+                            Arc::from(guard.data.as_slice())
+                        }
+                    };
+                    if !hot_data.is_empty() {
+                        let mut cache = self.cache.lock().unwrap_or_else(PoisonError::into_inner);
+                        cache.insert_hot(idx, hot_data);
+                    }
                 }
             }
         } else {
@@ -559,30 +772,44 @@ impl TorrentStorage for StreamStorage {
 
     fn take(&self) -> anyhow::Result<Box<dyn TorrentStorage>> {
         // Flush any dirty staged/spilling pieces before handing off ownership.
-        let (pending, hot, hot_order, hot_bytes) = {
+        let (pending, staging_budget, hot_budget, hot, hot_order, hot_bytes) = {
             let mut cache = self.cache.lock().unwrap_or_else(PoisonError::into_inner);
-            let mut pending: Vec<(u32, Arc<Mutex<StagingPiece>>)> = cache.staging.drain().collect();
+            let mut pending: Vec<(u32, Arc<Mutex<StagingPiece>>)> =
+                cache.staging.drain().map(|(k, e)| (k, e.piece)).collect();
             pending.extend(cache.spilling.drain());
-            cache.staging_order.clear();
             cache.staging_bytes = 0;
             cache.spilled.clear();
+            let staging_budget = cache.staging_budget;
+            let hot_budget = cache.hot_budget;
             let hot = std::mem::take(&mut cache.hot);
             let hot_order = std::mem::take(&mut cache.hot_order);
             let hot_bytes = std::mem::take(&mut cache.hot_bytes);
-            (pending, hot, hot_order, hot_bytes)
+            (pending, staging_budget, hot_budget, hot, hot_order, hot_bytes)
         };
         for (idx, piece) in pending {
             self.spill_staging_piece(idx, &piece)?;
         }
         let files = self.files.iter().map(LazyFile::take_clone).collect();
+        let mut new_cache = PieceCache::with_budgets(staging_budget, hot_budget);
+        new_cache.hot = hot;
+        new_cache.hot_order = hot_order;
+        new_cache.hot_bytes = hot_bytes;
         Ok(Box::new(StreamStorage {
             output_folder: self.output_folder.clone(),
+            max_file_bytes: self.max_file_bytes,
             lengths: self.lengths,
             file_infos: self.file_infos.clone(),
             files,
-            cache: Mutex::new(PieceCache { hot, hot_order, hot_bytes, ..PieceCache::default() }),
+            cache: Mutex::new(new_cache),
         }))
     }
+}
+
+fn is_transient_flush_error(err: &anyhow::Error) -> bool {
+    err.chain().filter_map(|e| e.downcast_ref::<io::Error>()).any(|io_err| {
+        matches!(io_err.kind(), io::ErrorKind::PermissionDenied | io::ErrorKind::WouldBlock)
+            || matches!(io_err.raw_os_error(), Some(32 | 33))
+    })
 }
 
 #[cfg(unix)]
@@ -688,5 +915,134 @@ mod tests {
         assert_eq!(ranges, vec![0..32, 48..64]);
         record_dirty(&mut ranges, 32, 48);
         assert_eq!(ranges, vec![0..64]);
+    }
+
+    #[test]
+    fn dynamic_budgets_scale_with_piece_length() {
+        if cfg!(target_os = "android") {
+            assert_eq!(staging_budget_for_piece(256 * 1024), 24 * 1024 * 1024);
+            assert_eq!(staging_budget_for_piece(16 * 1024 * 1024), 32 * 1024 * 1024);
+            assert_eq!(staging_budget_for_piece(32 * 1024 * 1024), 48 * 1024 * 1024);
+            assert_eq!(hot_budget_for_piece(16 * 1024 * 1024), 32 * 1024 * 1024);
+        } else {
+            assert_eq!(staging_budget_for_piece(256 * 1024), 64 * 1024 * 1024);
+            assert_eq!(staging_budget_for_piece(8 * 1024 * 1024), 64 * 1024 * 1024);
+            assert_eq!(staging_budget_for_piece(16 * 1024 * 1024), 128 * 1024 * 1024);
+            assert_eq!(staging_budget_for_piece(32 * 1024 * 1024), 128 * 1024 * 1024);
+            assert_eq!(hot_budget_for_piece(4 * 1024 * 1024), 48 * 1024 * 1024);
+            assert_eq!(hot_budget_for_piece(16 * 1024 * 1024), 64 * 1024 * 1024);
+            assert_eq!(hot_budget_for_piece(32 * 1024 * 1024), 96 * 1024 * 1024);
+        }
+    }
+
+    fn make_test_storage(dir: &Path, total_pieces: u32, piece_len: u32, staging_budget: usize) -> StreamStorage {
+        let total_len = u64::from(total_pieces) * u64::from(piece_len);
+        let lengths = Lengths::new(total_len, piece_len).unwrap();
+        let file_info = librqbit::file_info::FileInfo {
+            relative_filename: PathBuf::from("video.mkv"),
+            offset_in_torrent: 0,
+            piece_range: 0..total_pieces,
+            len: total_len,
+            attrs: Default::default(),
+        };
+        let path = dir.join("video.mkv");
+        StreamStorage {
+            output_folder: dir.to_path_buf(),
+            max_file_bytes: None,
+            lengths,
+            file_infos: vec![file_info],
+            files: vec![LazyFile::new(path, false)],
+            cache: Mutex::new(PieceCache::with_budgets(staging_budget, staging_budget)),
+        }
+    }
+
+    #[test]
+    fn staging_eviction_protects_nearly_complete_head_pieces_and_evicts_highest_index() {
+        let dir = std::env::temp_dir().join(format!("polar-storage-evict-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        const PL: u32 = 16 * 1024;
+        // Staging budget holds exactly 2 pieces.
+        let storage = make_test_storage(&dir, 16, PL, (2 * PL) as usize);
+
+        // Write 75% of piece 0 and 75% of piece 1 (both head pieces actively filling).
+        let chunk = vec![0xAA; 12 * 1024];
+        storage.pwrite_all(0, 0, &chunk).unwrap();
+        storage.pwrite_all(0, u64::from(PL), &chunk).unwrap();
+
+        // A stray peer writes 1 chunk of far-ahead piece 10 -> piece 10 must spill directly,
+        // keeping pieces 0 and 1 safely in RAM staging!
+        storage.pwrite_all(0, 10 * u64::from(PL), &[0xBB; 4 * 1024]).unwrap();
+        {
+            let cache = storage.cache.lock().unwrap();
+            assert!(cache.staging.contains_key(&0), "piece 0 must stay staged");
+            assert!(cache.staging.contains_key(&1), "piece 1 must stay staged");
+            assert!(!cache.staging.contains_key(&10), "far-ahead piece 10 should spill instead of evicting head");
+            assert!(cache.spilled.contains(&10));
+        }
+
+        // Now test backward seek: stage pieces 12 (25%) and 14 (25%), then piece 2 arrives ->
+        // highest piece index (14) must be evicted rather than FIFO oldest.
+        let storage2 = make_test_storage(&dir.join("s2"), 16, PL, (2 * PL) as usize);
+        std::fs::create_dir_all(dir.join("s2")).unwrap();
+        let small = vec![0xCC; 4 * 1024];
+        storage2.pwrite_all(0, 14 * u64::from(PL), &small).unwrap();
+        storage2.pwrite_all(0, 12 * u64::from(PL), &small).unwrap();
+        storage2.pwrite_all(0, 2 * u64::from(PL), &small).unwrap();
+        {
+            let cache = storage2.cache.lock().unwrap();
+            assert!(cache.staging.contains_key(&2));
+            assert!(cache.staging.contains_key(&12));
+            assert!(!cache.staging.contains_key(&14), "highest-index piece 14 must be evicted first");
+        }
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn on_piece_completed_handles_concurrent_reader_and_flush_failure_without_leaking_staging() {
+        let dir = std::env::temp_dir().join(format!("polar-storage-c7-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        const PL: u32 = 16 * 1024;
+        let storage = make_test_storage(&dir, 4, PL, (4 * PL) as usize);
+
+        // 1. Concurrent reader holds a clone of StagingPiece Arc when on_piece_completed runs.
+        let piece0: Vec<u8> = (0..PL).map(|i| (i % 251) as u8).collect();
+        storage.pwrite_all(0, 0, &piece0).unwrap();
+        let held_clone = storage.cache.lock().unwrap().staging.get(&0).unwrap().piece.clone();
+        let valid0 = storage.lengths.validate_piece_index(0).unwrap();
+        storage.on_piece_completed(valid0).unwrap();
+        drop(held_clone);
+
+        {
+            let cache = storage.cache.lock().unwrap();
+            assert_eq!(cache.staging_bytes, 0);
+            assert!(cache.staging.is_empty());
+            assert!(cache.hot.contains_key(&0));
+        }
+        let mut out = vec![0u8; PL as usize];
+        storage.pread_exact(0, 0, &mut out).unwrap();
+        assert_eq!(out, piece0);
+
+        // 2. Simulated disk flush failure (directory blocking file creation): staging_bytes must
+        // still drop to 0 and verified bytes remain readable from hot RAM cache.
+        let dir_fail = dir.join("fail");
+        std::fs::create_dir_all(dir_fail.join("video.mkv")).unwrap(); // directory at file path -> open fails!
+        let storage_fail = make_test_storage(&dir_fail, 2, PL, (2 * PL) as usize);
+        let piece1: Vec<u8> = (0..PL).map(|i| ((i * 7) % 251) as u8).collect();
+        storage_fail.pwrite_all(0, 0, &piece1).unwrap();
+        let valid_f0 = storage_fail.lengths.validate_piece_index(0).unwrap();
+        storage_fail.on_piece_completed(valid_f0).unwrap();
+        {
+            let cache = storage_fail.cache.lock().unwrap();
+            assert_eq!(cache.staging_bytes, 0, "staging_bytes must not leak on flush failure");
+            assert!(cache.hot.contains_key(&0), "piece must stay hot in RAM when disk flush fails");
+        }
+        let mut out2 = vec![0u8; PL as usize];
+        storage_fail.pread_exact(0, 0, &mut out2).unwrap();
+        assert_eq!(out2, piece1);
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

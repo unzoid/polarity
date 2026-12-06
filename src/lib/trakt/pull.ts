@@ -9,7 +9,7 @@ import { pendingTraktOps } from "./queue";
 
 export type { PullResult };
 export interface TraktSeen { watched: string; watchlist: string; rated: string }
-export interface PullDeps { storage: StorageSlice; get: (path: string, caller: TraktCaller) => Promise<unknown>; importLibrary: (library: LibraryItem[], progress: Progress[]) => Promise<unknown> }
+export interface PullDeps { storage: StorageSlice; get: (path: string, caller: TraktCaller) => Promise<unknown>; importLibrary: (library: LibraryItem[], progress: Progress[], space?: string | null) => Promise<unknown>; isActive?: () => boolean }
 export type TraktRatings = ServiceRatings;
 export const validRating = validRating10;
 export interface TraktImportPreview { library: LibraryItem[]; progress: Progress[]; listedFilms: number; listedShows: number; watchedFilms: number; watchedEpisodes: number; unlinked: number }
@@ -18,7 +18,7 @@ export interface TraktImportDeps { get: (path: string, caller: TraktCaller) => P
 
 export const traktSeenKey = spaceKey("polar.trakt.seen");
 const traktGet = (path: string, caller: TraktCaller) => trakt("GET", path, undefined, caller);
-export const realPullDeps = (importLibrary: PullDeps["importLibrary"]): PullDeps => ({ storage: localStorage, get: traktGet, importLibrary });
+export const realPullDeps = (importLibrary: PullDeps["importLibrary"], isActive?: () => boolean): PullDeps => ({ storage: localStorage, get: traktGet, importLibrary, isActive });
 export const realTraktImportDeps = (): TraktImportDeps => ({ get: traktGet });
 
 const ratingStore = createRatingsStore("trakt", IMDB_RE);
@@ -67,15 +67,19 @@ export function watchlistItem(v: unknown): LibraryItem | undefined {
 }
 
 export async function pullTrakt(space: string | null, link: TraktLink, deps: PullDeps): Promise<PullResult | null> {
+  const active = () => !deps.isActive || deps.isActive();
   const caller = { token: link.token }, now = readActivities(await deps.get("/sync/last_activities", caller));
+  if (!active()) return null;
   if (!now) return { watched: 0, listed: 0 };
   const seen = readSeen(storedJson(deps.storage, traktSeenKey(space)));
   const keep = (s: TraktSeen) => storeLocal(traktSeenKey(space), JSON.stringify(s), deps.storage);
   if (!seen || !traktRatings(space, deps.storage) || timeMoved(now.rated, seen.rated)) await pullRatings(space, caller, deps.get, deps.storage);
+  if (!active()) return null;
   if (!seen) return (keep(now), null);
-  const progress = timeMoved(now.watched, seen.watched) && seen.watched
+  const startAt = seen.watched ? `start_at=${encodeURIComponent(seen.watched)}&` : "";
+  const progress = timeMoved(now.watched, seen.watched)
     ? await paginate(5, async (page) => {
-        const items = await deps.get(`/sync/history?start_at=${encodeURIComponent(seen.watched)}&page=${page}&limit=100`, caller);
+        const items = await deps.get(`/sync/history?${startAt}page=${page}&limit=100`, caller);
         return { items: listOf(items, historyRow), more: Array.isArray(items) && items.length >= 100 };
       })
     : [];
@@ -84,7 +88,9 @@ export async function pullTrakt(space: string | null, link: TraktLink, deps: Pul
     const since = Date.parse(seen.watchlist) || 0, items = await deps.get("/sync/watchlist?sort_by=added&sort_how=desc&limit=100&page=1", caller);
     for (const item of listOf(items, watchlistItem)) if (item.addedAt > since && !library.some((l) => l.id === item.id)) library.push(item);
   }
-  if (progress.length || library.length) await deps.importLibrary(library, progress);
+  if (!active()) return null;
+  if (progress.length || library.length) await deps.importLibrary(library, progress, space);
+  if (!active()) return null;
   keep({ watched: now.watched || seen.watched, watchlist: now.watchlist || seen.watchlist, rated: now.rated || seen.rated });
   return { watched: progress.length, listed: library.length };
 }

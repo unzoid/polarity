@@ -92,8 +92,7 @@ public final class WatchPartySession {
         guard let client else { return }
         detachPlayer()
         let out = client.partyLeave()
-        applyOutbound(out)
-        tearDownSocket()
+        detachAndCloseSocket(flushing: out.frames)
         refreshState()
     }
 
@@ -101,8 +100,7 @@ public final class WatchPartySession {
         guard let client else { return }
         detachPlayer()
         let out = client.partyEnd()
-        applyOutbound(out)
-        tearDownSocket()
+        detachAndCloseSocket(flushing: out.frames)
         refreshState()
     }
 
@@ -400,12 +398,14 @@ public final class WatchPartySession {
     }
 
     private func applyOutbound(_ outbound: PartyOutboundFrames) {
+        if outbound.close {
+            detachAndCloseSocket(flushing: outbound.frames)
+            return
+        }
         for frame in outbound.frames {
             sendRawText(frame)
         }
-        if outbound.close {
-            tearDownSocket()
-        } else if outbound.reconnect && !reconnecting {
+        if outbound.reconnect && !reconnecting {
             reconnecting = true
             reconnectTask?.cancel()
             reconnectTask = Task { [weak self] in
@@ -430,7 +430,38 @@ public final class WatchPartySession {
         socket.send(.string(text)) { _ in }
     }
 
-    private func tearDownSocket() {
+    /// Flushes final outbound frames on a detached socket before closing it, bounded by a short timeout
+    /// so a stalled network never keeps the socket open indefinitely.
+    private nonisolated static func flushAndCloseWebSocket(
+        _ socket: URLSessionWebSocketTask,
+        frames: [String]
+    ) async {
+        await withTaskGroup(of: Void.self) { group in
+            group.addTask {
+                for frame in frames {
+                    if Task.isCancelled { break }
+                    do {
+                        try await socket.send(.string(frame))
+                    } catch {
+                        break
+                    }
+                }
+            }
+            group.addTask {
+                do {
+                    try await Task.sleep(for: .milliseconds(1500))
+                    socket.cancel(with: .normalClosure, reason: nil)
+                } catch {
+                    // Cancelled because flushing finished first.
+                }
+            }
+            _ = await group.next()
+            group.cancelAll()
+        }
+        socket.cancel(with: .normalClosure, reason: nil)
+    }
+
+    private func detachAndCloseSocket(flushing frames: [String]) {
         socketGeneration &+= 1
         reconnecting = false
         reconnectTask?.cancel()
@@ -439,7 +470,19 @@ public final class WatchPartySession {
         receiveTask = nil
         tickTask?.cancel()
         tickTask = nil
-        socket?.cancel(with: .normalClosure, reason: nil)
+        guard let detached = socket else { return }
         socket = nil
+
+        if frames.isEmpty {
+            detached.cancel(with: .normalClosure, reason: nil)
+        } else {
+            Task.detached {
+                await Self.flushAndCloseWebSocket(detached, frames: frames)
+            }
+        }
+    }
+
+    private func tearDownSocket() {
+        detachAndCloseSocket(flushing: [])
     }
 }

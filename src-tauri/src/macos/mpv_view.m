@@ -107,18 +107,25 @@ static void *gl_proc_address(void *ctx, const char *name) {
 }
 
 /// Free the render context (with its GL context current, as mpv requires).
+/// Lock `_ctx` before `@synchronized(self)` to match `drawInCGLContext:` (where
+/// Core Animation holds `_ctx` on entry) and avoid an AB-BA deadlock.
 - (void)invalidate {
     self.asynchronous = NO;
+    CGLContextObj ctx = _ctx;
+    if (ctx) CGLLockContext(ctx);
     @synchronized(self) {
-        if (!_rctx) return;
-        CGLLockContext(_ctx);
-        CGLContextObj previous = CGLGetCurrentContext();
-        CGLSetCurrentContext(_ctx);
-        mpv.render_free(_rctx);
-        _rctx = NULL;
-        CGLSetCurrentContext(previous);
-        CGLUnlockContext(_ctx);
+        if (_rctx) {
+            CGLContextObj previous = NULL;
+            if (ctx) {
+                previous = CGLGetCurrentContext();
+                CGLSetCurrentContext(ctx);
+            }
+            mpv.render_free(_rctx);
+            _rctx = NULL;
+            if (ctx) CGLSetCurrentContext(previous);
+        }
     }
+    if (ctx) CGLUnlockContext(ctx);
 }
 @end
 

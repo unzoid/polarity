@@ -3,7 +3,14 @@ import { beforeEach, describe, expect, test } from "bun:test";
 import { b64urlEncode, clearJwksCache, type JwkEntry } from "../src/auth";
 import { createSyncWorker, SCHEMA_SQL, type Env } from "../src/index";
 import {
+  DEFAULT_PULL_LIMIT,
   MAX_DELTA_BYTES,
+  MAX_PULL_LIMIT,
+  MAX_PULL_RESPONSE_BYTES,
+  R2_MAX_DELETE_KEYS,
+  R2_READ_CONCURRENCY,
+  SyncStore,
+  SyncStoreError,
   decodeBase64,
   encodeBase64,
   type D1DatabaseLike,
@@ -455,5 +462,365 @@ describe("Polarity Zero-Knowledge R2/D1 E2EE Sync Edge Worker", () => {
     );
     expect(bigRes.status).toBe(413);
     expect(blobs.objects.size).toBe(0);
+
+    // Oversized Content-Length rejected before buffering
+    const bigHeaderRes = await worker.fetch(
+      new Request("https://sync.example.test/sync/main/deltas", {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${jwt}`,
+          "Content-Type": "application/octet-stream",
+          "Content-Length": String(MAX_DELTA_BYTES + 1024),
+        },
+        body: new Uint8Array(16),
+      }),
+      env,
+    );
+    expect(bigHeaderRes.status).toBe(413);
+
+    // Oversized streamed JSON body without Content-Length rejected with 413
+    const oversizedJsonStream = new ReadableStream<Uint8Array>({
+      start(controller) {
+        const chunk = new Uint8Array(256 * 1024).fill(0x41);
+        for (let i = 0; i < 12; i++) controller.enqueue(chunk);
+        controller.close();
+      },
+    });
+    const bigJsonRes = await worker.fetch(
+      new Request("https://sync.example.test/sync/main/deltas", {
+        method: "POST",
+        headers: { Authorization: `Bearer ${jwt}`, "Content-Type": "application/json" },
+        body: oversizedJsonStream,
+      }),
+      env,
+    );
+    expect(bigJsonRes.status).toBe(413);
+  });
+
+  test("concurrent compactions at baseSeq=5 and baseSeq=10 preserve deltas 6..10 (S16 #1)", async () => {
+    const store = new SyncStore(db, blobs, () => now);
+    const originalDeltas: Uint8Array[] = [];
+    for (let i = 1; i <= 10; i++) {
+      const b = fakeCiphertext(`delta-${i}`, 48);
+      originalDeltas.push(b);
+      const res = await store.appendDelta("acct-race", "main", b);
+      expect(res.seq).toBe(i);
+    }
+
+    // Intercept blobs.put so both compactions read cursor at epoch=0 before either commits D1 batch.
+    let putCount = 0;
+    let releaseSecondPut!: () => void;
+    const bothUploaded = new Promise<void>((resolve) => {
+      releaseSecondPut = resolve;
+    });
+    let releaseCompactionB!: () => void;
+    const compactionACommitted = new Promise<void>((resolve) => {
+      releaseCompactionB = resolve;
+    });
+
+    const origPut = blobs.put.bind(blobs);
+    blobs.put = async (key: string, value: ArrayBuffer | Uint8Array) => {
+      await origPut(key, value);
+      putCount++;
+      if (putCount === 1) {
+        // Compaction A (baseSeq=5) waits until B has also read cursor & uploaded its snapshot.
+        await bothUploaded;
+      } else if (putCount === 2) {
+        // Compaction B (baseSeq=10) unblocks A, then waits until A commits its D1 batch first.
+        releaseSecondPut();
+        await compactionACommitted;
+      }
+    };
+
+    const snap5 = fakeCiphertext("snap-5", 120);
+    const snap10 = fakeCiphertext("snap-10", 120);
+
+    const pA = store.compact("acct-race", "main", 5, snap5, 0).finally(() => {
+      releaseCompactionB();
+    });
+    const pB = store.compact("acct-race", "main", 10, snap10, 0);
+
+    const [resA, resB] = await Promise.allSettled([pA, pB]);
+    expect(resA.status).toBe("fulfilled");
+    if (resA.status === "fulfilled") {
+      expect(resA.value.snapshotEpoch).toBe(1);
+      expect(resA.value.snapshotSeq).toBe(5);
+      expect(resA.value.prunedDeltas).toBe(5);
+    }
+    expect(resB.status).toBe("rejected");
+    if (resB.status === "rejected") {
+      expect(resB.reason).toBeInstanceOf(SyncStoreError);
+      expect((resB.reason as SyncStoreError).status).toBe(409);
+    }
+
+    // Deltas 6..10 MUST survive in both D1 and R2; R2 holds snap5 + deltas 6..10 (6 objects total).
+    expect(blobs.objects.size).toBe(6);
+    const state = await store.getState("acct-race", "main", 0);
+    expect(state.snapshotEpoch).toBe(1);
+    expect(state.snapshotSeq).toBe(5);
+    expect(decodeBase64(state.snapshot!.blobBase64)).toEqual(snap5);
+    expect(state.deltas.map((d) => d.seq)).toEqual([6, 7, 8, 9, 10]);
+    for (let i = 0; i < 5; i++) {
+      expect(decodeBase64(state.deltas[i].blobBase64)).toEqual(originalDeltas[5 + i]);
+    }
+  });
+
+  test("getState reads cursor and deltas atomically and retries cleanly when concurrent compaction deletes R2 blobs (S16 #2)", async () => {
+    const store = new SyncStore(db, blobs, () => now);
+    const d1 = fakeCiphertext("atomic-d1", 40);
+    const d2 = fakeCiphertext("atomic-d2", 40);
+    const d3 = fakeCiphertext("atomic-d3", 40);
+    await store.appendDelta("acct-atomic", "main", d1);
+    await store.appendDelta("acct-atomic", "main", d2);
+    await store.appendDelta("acct-atomic", "main", d3);
+
+    // Simulate concurrent compaction running right after getState's D1 batch finishes and BEFORE
+    // its first blobs.get() executes, deleting deltas 1..2 from R2.
+    const snap2 = fakeCiphertext("atomic-snap2", 100);
+    let triggeredCompaction = false;
+    const origGet = blobs.get.bind(blobs);
+    blobs.get = async (key: string) => {
+      if (!triggeredCompaction) {
+        triggeredCompaction = true;
+        await store.compact("acct-atomic", "main", 2, snap2, 0);
+      }
+      return origGet(key);
+    };
+
+    const state = await store.getState("acct-atomic", "main", 0);
+    expect(state.snapshotEpoch).toBe(1);
+    expect(state.snapshotSeq).toBe(2);
+    expect(state.snapshot).not.toBeNull();
+    expect(decodeBase64(state.snapshot!.blobBase64)).toEqual(snap2);
+    expect(state.deltas.map((d) => d.seq)).toEqual([3]);
+    expect(decodeBase64(state.deltas[0].blobBase64)).toEqual(d3);
+
+    // Genuine missing R2 blob without concurrent compaction still fails with 500.
+    blobs.get = origGet;
+    const delta3Key = [...blobs.objects.keys()].find((k) => k.includes("/deltas/"))!;
+    blobs.objects.delete(delta3Key);
+    await expect(store.getState("acct-atomic", "main", 2)).rejects.toMatchObject({
+      status: 500,
+      code: "missing_delta_blob",
+    });
+  });
+
+  test("getState bounds R2 read concurrency and enforces cumulative 6 MiB byte budget with hasMore (S16 #5)", async () => {
+    expect(DEFAULT_PULL_LIMIT).toBe(40);
+    expect(MAX_PULL_LIMIT).toBe(100);
+    expect(MAX_PULL_RESPONSE_BYTES).toBe(6 * 1024 * 1024);
+
+    const store = new SyncStore(db, blobs, () => now);
+    // 1. Concurrency cap test with 15 small deltas
+    for (let i = 1; i <= 15; i++) {
+      await store.appendDelta("acct-conc", "main", fakeCiphertext(`c-${i}`, 32));
+    }
+
+    let inFlight = 0;
+    let maxInFlight = 0;
+    const origGet = blobs.get.bind(blobs);
+    blobs.get = async (key: string) => {
+      inFlight++;
+      maxInFlight = Math.max(maxInFlight, inFlight);
+      await new Promise((r) => setTimeout(r, 2));
+      try {
+        return await origGet(key);
+      } finally {
+        inFlight--;
+      }
+    };
+
+    const concState = await store.getState("acct-conc", "main", 0, 50);
+    expect(concState.deltas.length).toBe(15);
+    expect(maxInFlight).toBeLessThanOrEqual(R2_READ_CONCURRENCY);
+    expect(maxInFlight).toBe(R2_READ_CONCURRENCY);
+    blobs.get = origGet;
+
+    // 2. Cumulative 6 MiB byte budget test: four 2 MiB deltas -> first pull returns 3 (6 MiB) + hasMore=true
+    const twoMiB = new Uint8Array(MAX_DELTA_BYTES);
+    twoMiB.fill(0xab);
+    for (let i = 1; i <= 4; i++) {
+      await store.appendDelta("acct-budget", "main", twoMiB);
+    }
+
+    const page1 = await store.getState("acct-budget", "main", 0, 100);
+    expect(page1.deltas.map((d) => d.seq)).toEqual([1, 2, 3]);
+    expect(page1.hasMore).toBe(true);
+
+    const page2 = await store.getState("acct-budget", "main", 3, 100);
+    expect(page2.deltas.map((d) => d.seq)).toEqual([4]);
+    expect(page2.hasMore).toBe(false);
+  });
+
+  test("compact deletes R2 snapshot on D1 batch failure and chunks >1,000 pruned R2 deletions (S16 #15)", async () => {
+    const store = new SyncStore(db, blobs, () => now);
+    await store.appendDelta("acct-fail", "main", fakeCiphertext("f1", 32));
+    expect(blobs.objects.size).toBe(1);
+
+    // 1. D1 batch failure must clean up newly uploaded snapshot blob
+    const origBatch = db.batch.bind(db);
+    db.batch = async () => {
+      throw new Error("simulated D1 transient failure");
+    };
+    await expect(store.compact("acct-fail", "main", 1, fakeCiphertext("fail-snap", 64), 0)).rejects.toThrow(
+      "simulated D1 transient failure",
+    );
+    expect(blobs.objects.size).toBe(1); // Only original delta remains; snapshot was cleaned up!
+    db.batch = origBatch;
+
+    // 2. Pruning >1,000 deltas chunks blobs.delete() into slices of <= 1,000 keys
+    const totalDeltas = 1005;
+    db.sqlite
+      .query(
+        "INSERT INTO profile_cursors (account_id, profile_id, head_seq, snapshot_epoch, snapshot_seq, snapshot_r2_key, updated_at_ms) VALUES (?, ?, ?, 0, 0, NULL, ?)",
+      )
+      .run("acct-bulk", "main", totalDeltas, now);
+    const insertDelta = db.sqlite.query(
+      "INSERT INTO profile_deltas (account_id, profile_id, seq, r2_key, byte_len, created_at_ms) VALUES (?, ?, ?, ?, ?, ?)",
+    );
+    const bulkTx = db.sqlite.transaction(() => {
+      for (let seq = 1; seq <= totalDeltas; seq++) {
+        const key = `sync/acct-bulk/main/deltas/${seq}.bin`;
+        blobs.objects.set(key, new Uint8Array([seq & 0xff]));
+        insertDelta.run("acct-bulk", "main", seq, key, 1, now);
+      }
+    });
+    bulkTx();
+
+    const deleteBatchSizes: number[] = [];
+    const origDelete = blobs.delete.bind(blobs);
+    blobs.delete = async (keys: string | string[]) => {
+      const list = Array.isArray(keys) ? keys : [keys];
+      deleteBatchSizes.push(list.length);
+      expect(list.length).toBeLessThanOrEqual(R2_MAX_DELETE_KEYS);
+      await origDelete(list);
+    };
+
+    const compactRes = await store.compact("acct-bulk", "main", totalDeltas, fakeCiphertext("bulk-snap", 64), 0);
+    expect(compactRes.prunedDeltas).toBe(totalDeltas);
+    expect(deleteBatchSizes).toEqual([1000, 5]);
+    // Only the new snapshot blob + acct-fail's 1 delta remain in R2
+    expect([...blobs.objects.keys()].filter((k) => k.startsWith("sync/acct-bulk/"))).toHaveLength(1);
+  });
+
+  test("cached JWKS refreshes once on kid miss during key rotation with 30s cooldown (S16 #14)", async () => {
+    const mkKey = async (kid: string) => {
+      const pair = await crypto.subtle.generateKey({ name: "ECDSA", namedCurve: "P-256" }, true, ["sign", "verify"]);
+      const jwk = { ...(await crypto.subtle.exportKey("jwk", pair.publicKey)), kid, alg: "ES256" } as JwkEntry;
+      const sign = async (claims: Record<string, unknown>) => {
+        const h = b64urlEncode(textEnc.encode(JSON.stringify({ alg: "ES256", typ: "JWT", kid })));
+        const p = b64urlEncode(textEnc.encode(JSON.stringify(claims)));
+        const sig = new Uint8Array(
+          await crypto.subtle.sign({ name: "ECDSA", hash: "SHA-256" }, pair.privateKey, textEnc.encode(`${h}.${p}`)),
+        );
+        return `${h}.${p}.${b64urlEncode(sig)}`;
+      };
+      return { jwk, sign };
+    };
+
+    const k1 = await mkKey("rot-1");
+    const k2 = await mkKey("rot-2");
+    const k3 = await mkKey("rot-3");
+    let activeKeys: JwkEntry[] = [k1.jwk];
+    let fetchCount = 0;
+    const rotUrl = "https://auth.example.test/rotated-jwks.json";
+    const rotWorker = createSyncWorker({
+      fetchFn: (async () => {
+        fetchCount++;
+        return Response.json({ keys: activeKeys });
+      }) as typeof fetch,
+      nowMs: () => now,
+    });
+    const rotEnv: Env = { ...env, SUPABASE_JWKS_URL: rotUrl };
+
+    // 1. Cold cache load with rot-1
+    const jwt1 = await k1.sign({ sub: "acct-rot", exp: Math.floor(now / 1000) + 3600 });
+    expect(
+      (await rotWorker.fetch(new Request("https://sync.example.test/sync/main/state?since=0", { headers: { Authorization: `Bearer ${jwt1}` } }), rotEnv)).status,
+    ).toBe(200);
+    expect(fetchCount).toBe(1);
+
+    // 2. Rotate key to rot-2; first kid miss bypasses cache and succeeds immediately
+    activeKeys = [k1.jwk, k2.jwk];
+    const jwt2 = await k2.sign({ sub: "acct-rot", exp: Math.floor(now / 1000) + 3600 });
+    expect(
+      (await rotWorker.fetch(new Request("https://sync.example.test/sync/main/state?since=0", { headers: { Authorization: `Bearer ${jwt2}` } }), rotEnv)).status,
+    ).toBe(200);
+    expect(fetchCount).toBe(2);
+
+    // 3. Unknown kid within 30s cooldown does NOT hammer JWKS endpoint
+    now += 5_000;
+    const jwt3 = await k3.sign({ sub: "acct-rot", exp: Math.floor(now / 1000) + 3600 });
+    activeKeys = [k2.jwk, k3.jwk];
+    expect(
+      (await rotWorker.fetch(new Request("https://sync.example.test/sync/main/state?since=0", { headers: { Authorization: `Bearer ${jwt3}` } }), rotEnv)).status,
+    ).toBe(401);
+    expect(fetchCount).toBe(2);
+
+    // 4. After 30s cooldown expires, kid miss refreshes JWKS and verifies rot-3
+    now += 26_000;
+    expect(
+      (await rotWorker.fetch(new Request("https://sync.example.test/sync/main/state?since=0", { headers: { Authorization: `Bearer ${jwt3}` } }), rotEnv)).status,
+    ).toBe(200);
+    expect(fetchCount).toBe(3);
+  });
+
+  test("rejects empty or non-digit X-Polar-Expected-Epoch, X-Polar-Base-Seq, since, and limit with 400 (S16 #21)", async () => {
+    const jwt = await issuer.signEs256({ sub: "acct-params", exp: Math.floor(now / 1000) + 3600 });
+
+    const emptySince = await worker.fetch(
+      new Request("https://sync.example.test/sync/main/state?since=", {
+        headers: { Authorization: `Bearer ${jwt}` },
+      }),
+      env,
+    );
+    expect(emptySince.status).toBe(400);
+
+    const spaceSince = await worker.fetch(
+      new Request("https://sync.example.test/sync/main/state?since=%20", {
+        headers: { Authorization: `Bearer ${jwt}` },
+      }),
+      env,
+    );
+    expect(spaceSince.status).toBe(400);
+
+    const emptyLimit = await worker.fetch(
+      new Request("https://sync.example.test/sync/main/state?since=0&limit=", {
+        headers: { Authorization: `Bearer ${jwt}` },
+      }),
+      env,
+    );
+    expect(emptyLimit.status).toBe(400);
+
+    const emptyEpoch = await worker.fetch(
+      new Request("https://sync.example.test/sync/main/compact", {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${jwt}`,
+          "Content-Type": "application/octet-stream",
+          "X-Polar-Base-Seq": "1",
+          "X-Polar-Expected-Epoch": "",
+        },
+        body: fakeCiphertext("empty-epoch", 32),
+      }),
+      env,
+    );
+    expect(emptyEpoch.status).toBe(400);
+    expect((await emptyEpoch.json()).error).toBe("invalid_epoch");
+
+    const emptyBaseSeq = await worker.fetch(
+      new Request("https://sync.example.test/sync/main/compact", {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${jwt}`,
+          "Content-Type": "application/octet-stream",
+          "X-Polar-Base-Seq": "",
+        },
+        body: fakeCiphertext("empty-base", 32),
+      }),
+      env,
+    );
+    expect(emptyBaseSeq.status).toBe(400);
+    expect((await emptyBaseSeq.json()).error).toBe("invalid_base_seq");
   });
 });

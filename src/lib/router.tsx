@@ -3,6 +3,9 @@ import type { AnimeCard, BrowseFilters } from "./anime/anilist";
 import type { ContentType, MetaPreview, Stream } from "./types";
 import { isLinkId } from "./party/links";
 import { isFileId } from "./localFiles/ids";
+import { isSettingsOpen } from "./settings/overlay";
+import { dismissDepth, dismissTop } from "./ui/dismiss";
+import { pressEscape } from "./ui/systemBack";
 
 export type TabRoute =
   | { name: "home" }
@@ -101,14 +104,34 @@ export function RouterProvider({ children, initial, keepSections = false }: { ch
     });
   }, []);
 
+  const current = stack[stack.length - 1].route;
+  const currentRef = useRef(current);
+  currentRef.current = current;
+
   useEffect(() => {
-    const onMouse = (e: MouseEvent) => { if (e.button === 3) { e.preventDefault(); back(); } };
+    const onMouse = (e: MouseEvent) => {
+      if (e.button !== 3) return;
+      e.preventDefault();
+      if (dismissDepth() > 0) {
+        dismissTop();
+        return;
+      }
+      if (
+        isSettingsOpen() ||
+        currentRef.current.name === "player" ||
+        document.querySelector('[role="menu"]:not([hidden]), [data-slot="popover-content"]:not([hidden])')
+      ) {
+        pressEscape();
+        return;
+      }
+      back();
+    };
     window.addEventListener("mouseup", onMouse);
     return () => window.removeEventListener("mouseup", onMouse);
   }, [back]);
 
   const actions = useMemo(() => ({ navigate, tab, replace, back, backTo }), [navigate, tab, replace, back, backTo]);
-  const value = useMemo(() => ({ stack, kept, current: stack[stack.length - 1].route, ...actions }), [stack, kept, actions]);
+  const value = useMemo(() => ({ stack, kept, current, ...actions }), [stack, kept, current, actions]);
   return (
     <ActionsContext.Provider value={actions}>
       <RouterContext.Provider value={value}>{children}</RouterContext.Provider>

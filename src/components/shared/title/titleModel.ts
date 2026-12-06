@@ -13,7 +13,7 @@ import { useTitleVerdict } from "../../../lib/catalog";
 import { episodeCode, formatRemaining, isOpenable, isReleased } from "../../../lib/format";
 import { progressMap, seasonsOf, shelfGroupOf, shelfGroups, upNext, useEpisodeOrders, watchedFraction } from "../../../lib/library";
 import { useMeta, useProgress, useProgressOf } from "../../../lib/net";
-import type { PlayRequest } from "../../../lib/playback";
+import { isResumable, type PlayRequest } from "../../../lib/playback";
 import { usePref } from "../../../lib/settings";
 import type { AnimeRichDetails, Meta, Progress, Video } from "../../../lib/types";
 import { detailBackdropUrl } from "../../../lib/ui";
@@ -99,7 +99,7 @@ export const animeEpisodeRequest = (metaId: string | undefined, v: Video, resuma
 export function animeHeroPlayRequest(pb: ReturnType<typeof useAnimePlayback>, displayName: string): PlayRequest | null {
   const target = pb.isMovie ? pb.metaId : pb.next.ep?.video?.id;
   if (!target || !pb.metaId) return null;
-  return { type: pb.isMovie ? "movie" : "series", metaId: pb.metaId, videoId: target, resumable: !!pb.next.resumeAt, subtitle: pb.next.ep ? `Episode ${pb.next.ep.number}${pb.next.ep.title ? ` · ${pb.next.ep.title}` : ""}` : displayName };
+  return { type: pb.isMovie ? "movie" : "series", metaId: pb.metaId, videoId: target, resumable: isResumable(pb.byVideo.get(target), watchedFraction()), subtitle: pb.next.ep ? `Episode ${pb.next.ep.number}${pb.next.ep.title ? ` · ${pb.next.ep.title}` : ""}` : displayName };
 }
 
 export const animeUnavailableText = (pb: Pick<ReturnType<typeof useAnimePlayback>, "loading" | "metaLoading" | "metaId" | "isMovie">, target?: string) =>
@@ -217,8 +217,8 @@ export function useAnimeFranchise(id: number, preview: AnimeCard | undefined, ph
 
   const { data: firstZip, isPending: firstZipPending } = useAniZip(first?.id ?? 0, !!first);
   const kept = useRef<{ first: number; imdb: string | null }>(undefined);
-  if (first && source.imdb !== undefined && kept.current?.first !== first.id) kept.current = { first: first.id, imdb: source.imdb };
-  const franchiseImdb = first && kept.current?.first === first.id ? kept.current.imdb : source.imdb;
+  if (first && source.imdb !== undefined) kept.current = { first: first.id, imdb: source.imdb };
+  const franchiseImdb = source.imdb !== undefined ? source.imdb : (first && kept.current?.first === first.id ? kept.current.imdb : undefined);
   const { data: meta, isLoading: metaLoading } = useMeta(first?.format === "MOVIE" ? "movie" : "series", franchiseImdb ?? "", !!franchiseImdb?.startsWith("tt"));
 
   const limitSubject = useMemo(() => meta ?? (shown && {
@@ -254,7 +254,7 @@ export function useAnimeEpisodesCore(anime: Anime, pb: ReturnType<typeof useAnim
   const upNextId = pb.next.kind !== "start" ? pb.next.ep?.video?.id : undefined;
   const upTo = Math.max(0, list.findIndex((v) => v.id === (pb.next.ep?.video?.id ?? "")));
   const currentPage = Math.min(Math.max(0, pages - 1), page ?? Math.floor(upTo / ANIME_EPISODE_PAGE));
-  const request = (v: Video): PlayRequest | undefined => animeEpisodeRequest(pb.metaId, v, pb.byVideo.has(v.id));
+  const request = (v: Video): PlayRequest | undefined => animeEpisodeRequest(pb.metaId, v, isResumable(pb.byVideo.get(v.id), watchedFraction()));
   useOfferedEpisode(episode, list, !!pb.metaId, request, onChoose);
   const rangeOptions = Array.from({ length: pages }, (_, i) => ({ id: i, label: `Episodes ${list[i * ANIME_EPISODE_PAGE]?.episode}–${list[Math.min(list.length, (i + 1) * ANIME_EPISODE_PAGE) - 1]?.episode}` }));
   return { prefs, flags, hasFiller, list, pages, page, setPage, upNextId, upTo, currentPage, request, rangeOptions };

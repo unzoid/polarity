@@ -37,6 +37,12 @@ export function SourcesOverlay({
   const [view, setView] = useState<OverlayView>("list");
   const panel = useRef<HTMLDivElement>(null);
 
+  if (open && !shown) {
+    setShown(true);
+    if (leaving) setLeaving(false);
+    if (view !== "list") setView("list");
+  }
+
   useEffect(() => {
     if (open) {
       setShown(true);
@@ -57,10 +63,10 @@ export function SourcesOverlay({
     }
   }, [open]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  // Escape / Android back / iOS edge swipe steps out of Add-on or Filters first, then closes the overlay.
-  useLayer(panel, open, () => (view !== "list" ? setView("list") : onClose()), { modal: true });
-
   const portalRoot = useMemo(() => (shown ? document.querySelector(".ph") ?? document.body : null), [shown]);
+
+  // Escape / Android back / iOS edge swipe steps out of Add-on or Filters first, then closes the overlay.
+  useLayer(panel, open && shown && !!request && !!portalRoot, () => (view !== "list" ? setView("list") : onClose()), { modal: true });
 
   if (!shown || !request || !portalRoot) return null;
 
@@ -76,6 +82,7 @@ export function SourcesOverlay({
       tabIndex={-1}
     >
       <SourcesOverlayBody
+        key={request.videoId}
         type={request.type}
         videoId={request.videoId}
         title={title}

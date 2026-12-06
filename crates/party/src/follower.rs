@@ -187,7 +187,8 @@ impl PartyFollower {
     ) -> Option<FollowerCommand> {
         let p = self.on_room(room).filter(|_| !self.stopped && self.synced && !engine.ended)?;
         let is_echo = self.cmd_paused == Some(engine.paused) && now_ms - self.cmd_paused_at < ECHO_MS;
-        let near_end = engine.duration.is_finite() && engine.current_time >= engine.duration - 1.0;
+        let near_end =
+            engine.duration.is_finite() && engine.duration > 0.0 && engine.current_time >= engine.duration - 1.0;
         (!is_echo && engine.paused != p.timeline.paused && !near_end)
             .then_some(FollowerCommand::Act { paused: Some(engine.paused), position: Some(engine.current_time) })
     }
@@ -216,5 +217,61 @@ impl PartyFollower {
             self.cmd_seek_to = target;
             cmds.push(FollowerCommand::Seek(target));
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::messages::{PartyMedia, Timeline};
+
+    fn sample_playback(paused: bool) -> Playback {
+        Playback {
+            timeline: Timeline {
+                v: 1,
+                by: "host".into(),
+                media: PartyMedia {
+                    kind: "movie".into(),
+                    meta_id: "tt0000001".into(),
+                    video_id: "tt0000001".into(),
+                    label: None,
+                    hint: None,
+                    url: None,
+                },
+                paused,
+                held: false,
+                position: 0.0,
+                lag: 0.0,
+            },
+            at_ms: 0.0,
+        }
+    }
+
+    #[test]
+    fn play_pause_works_when_duration_is_zero_and_suppresses_near_end() {
+        let mut follower = PartyFollower::new("tt0000001");
+        let pb = sample_playback(false);
+        let initial = EngineSnapshot {
+            current_time: 0.0,
+            duration: 0.0,
+            paused: false,
+            ended: false,
+            playback_rate: 1.0,
+            started: true,
+            buffering: false,
+        };
+        // First tick marks follower synced when paused state matches room.
+        let _ = follower.tick(Some(&pb), &initial, 1000.0);
+
+        // Viewer pauses while duration is still 0.0 (unknown/live): must NOT be treated as near_end.
+        let paused_zero_dur = EngineSnapshot { paused: true, ..initial };
+        assert_eq!(
+            follower.on_play_pause(Some(&pb), &paused_zero_dur, 5000.0),
+            Some(FollowerCommand::Act { paused: Some(true), position: Some(0.0) })
+        );
+
+        // Viewer pauses within 1s of a real positive duration: suppressed as near_end.
+        let paused_near_end = EngineSnapshot { current_time: 119.5, duration: 120.0, paused: true, ..initial };
+        assert_eq!(follower.on_play_pause(Some(&pb), &paused_near_end, 6000.0), None);
     }
 }

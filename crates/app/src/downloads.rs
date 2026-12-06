@@ -367,6 +367,11 @@ impl DownloadsManager {
         }
 
         let chosen = folder_read(state_dir);
+        if let Some(ref dir) = chosen {
+            if !dir.is_dir() {
+                tracing::warn!("configured downloads folder is currently unavailable; keeping saved path");
+            }
+        }
 
         Arc::new(Self {
             dir: Mutex::new(chosen.unwrap_or_else(|| default_dir.clone())),

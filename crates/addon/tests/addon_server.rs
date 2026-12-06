@@ -173,8 +173,8 @@ fn caches_responses_revalidates_etag_304_and_coalesces_singleflight() {
                     let has_etag = req.to_ascii_lowercase().contains("if-none-match: \"v1\"");
                     hits_srv.fetch_add(1, Ordering::SeqCst);
 
-                    if path.contains("slow-sf") {
-                        tokio::time::sleep(Duration::from_millis(40)).await;
+                    if path.contains("slow-sf") || (path.contains("etag") && has_etag) {
+                        tokio::time::sleep(Duration::from_millis(80)).await;
                     }
                     let reply = if path.contains("etag") && has_etag {
                         etag_srv.fetch_add(1, Ordering::SeqCst);
@@ -216,11 +216,17 @@ fn caches_responses_revalidates_etag_304_and_coalesces_singleflight() {
         let _ = client.streams(&base, "movie", "slow-sf").await.unwrap();
         assert_eq!(hits.load(Ordering::SeqCst), 1);
 
-        // 3. ETag 304 revalidation: max-age=0 -> first call caches with ETag, second sends If-None-Match -> 304.
+        // 3. True SWR + ETag 304 revalidation: max-age=0, stale-while-revalidate=60 ->
+        // first call caches with ETag; second call serves stale immediately (< 30 ms despite
+        // 80 ms server delay) and triggers background If-None-Match -> 304 revalidation.
         let s1 = client.streams(&base, "movie", "etag").await.unwrap();
         assert_eq!(s1[0].url.as_deref(), Some("https://media.example.com/cached.mkv"));
+        let t_swr = Instant::now();
         let s2 = client.streams(&base, "movie", "etag").await.unwrap();
         assert_eq!(s2[0].url.as_deref(), Some("https://media.example.com/cached.mkv"));
+        assert!(t_swr.elapsed() < Duration::from_millis(40), "SWR must return immediately, took {:?}", t_swr.elapsed());
+        // Wait for background revalidation to finish and confirm 304 upgraded entry back to Fresh.
+        tokio::time::sleep(Duration::from_millis(160)).await;
         assert_eq!(etag_304s.load(Ordering::SeqCst), 1);
     });
 }
@@ -274,17 +280,21 @@ fn fan_out_streams_and_subtitles_emit_progressively_and_circuit_break_dead_addon
         assert!(first_progress_ms.unwrap() < Duration::from_millis(90), "progressive arrival must precede timeout");
 
         // 2nd call trips Hanging's circuit breaker (failure_threshold = 2).
-        client.clear_cache();
         let _ = fan_out_streams(&client, &jobs, StreamFilter::default(), None, &cfg, |_| {}).await;
         assert_eq!(client.health().circuit_state(&hang_base), CircuitStateKind::Open);
+        assert!(client.is_stream_circuit_open(&format!("{hang_base}/manifest.json")));
 
         // 3rd call: Hanging fails fast in 0 ms via open circuit instead of waiting 120ms timeout!
-        client.clear_cache();
         let t3 = Instant::now();
         let res3 = fan_out_streams(&client, &jobs, StreamFilter::default(), None, &cfg, |_| {}).await;
         assert!(!res3.streams.is_empty());
         assert_eq!(res3.failed_addons, vec!["Hanging".to_string()]);
         assert!(t3.elapsed() < Duration::from_millis(80), "open circuit must fail fast, took {:?}", t3.elapsed());
+
+        // `clear_cache()` clears caches AND resets open circuits.
+        client.clear_cache();
+        assert!(!client.is_stream_circuit_open(&format!("{hang_base}/manifest.json")));
+        assert_eq!(client.health().circuit_state(&hang_base), CircuitStateKind::Closed);
 
         // Subtitles progressive fan-out also delivers Fast immediately while Hanging is open-circuited.
         let sub_jobs = vec![
@@ -367,5 +377,176 @@ fn cancelling_half_open_probe_releases_slot_for_recovery() {
         let recovered = client.streams(&base, "movie", "tt0001").await.unwrap();
         assert_eq!(recovered.len(), 1);
         assert_eq!(client.health().circuit_state(&base), CircuitStateKind::Closed);
+    });
+}
+
+#[test]
+fn shared_host_broken_addon_does_not_trip_healthy_sibling_addon() {
+    block(async {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        tokio::spawn(async move {
+            loop {
+                let Ok((mut sock, _)) = listener.accept().await else { return };
+                tokio::spawn(async move {
+                    let mut buf = vec![0u8; 4096];
+                    let n = sock.read(&mut buf).await.unwrap_or(0);
+                    let req = String::from_utf8_lossy(&buf[..n]);
+                    let path = req.split_whitespace().nth(1).unwrap_or("/");
+                    let reply = if path.starts_with("/broken/") {
+                        "HTTP/1.1 503 Service Unavailable\r\nConnection: close\r\nContent-Length: 0\r\n\r\n".to_string()
+                    } else {
+                        let body = r#"{"streams":[{"url":"https://media.example.invalid/ok.mkv","title":"1080p"}]}"#;
+                        format!(
+                            "HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{}",
+                            body.len(),
+                            body
+                        )
+                    };
+                    let _ = sock.write_all(reply.as_bytes()).await;
+                    let _ = sock.shutdown().await;
+                });
+            }
+        });
+
+        let client = AddonClient::with_health_config(
+            polar_addon::shared_http_client(),
+            HealthConfig { failure_threshold: 2, base_cooldown: Duration::from_secs(30), ..HealthConfig::default() },
+        );
+        let broken_manifest = format!("{base}/broken/manifest.json");
+        let healthy_manifest = format!("{base}/healthy/manifest.json");
+
+        assert!(client.streams(&broken_manifest, "movie", "tt0001").await.is_err());
+        assert!(client.streams(&broken_manifest, "movie", "tt0001").await.is_err());
+        assert_eq!(client.health().circuit_state(&broken_manifest), CircuitStateKind::Open);
+        assert_eq!(client.health().circuit_state(&healthy_manifest), CircuitStateKind::Closed);
+
+        let ok = client.streams(&healthy_manifest, "movie", "tt0001").await.unwrap();
+        assert_eq!(ok.len(), 1);
+    });
+}
+
+#[test]
+fn l1_parsed_cache_query_string_empty_ttl_disk_swr_and_preconnect() {
+    block(async {
+        let stream_hits = Arc::new(AtomicUsize::new(0));
+        let empty_hits = Arc::new(AtomicUsize::new(0));
+        let manifest_hits = Arc::new(AtomicUsize::new(0));
+        let head_hits = Arc::new(AtomicUsize::new(0));
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let sh = Arc::clone(&stream_hits);
+        let eh = Arc::clone(&empty_hits);
+        let mh = Arc::clone(&manifest_hits);
+        let hh = Arc::clone(&head_hits);
+        tokio::spawn(async move {
+            loop {
+                let Ok((mut sock, _)) = listener.accept().await else { return };
+                let sh = Arc::clone(&sh);
+                let eh = Arc::clone(&eh);
+                let mh = Arc::clone(&mh);
+                let hh = Arc::clone(&hh);
+                tokio::spawn(async move {
+                    let mut buf = vec![0u8; 8192];
+                    let n = sock.read(&mut buf).await.unwrap_or(0);
+                    let req = String::from_utf8_lossy(&buf[..n]);
+                    let mut parts = req.split_whitespace();
+                    let method = parts.next().unwrap_or("GET");
+                    let path = parts.next().unwrap_or("/");
+                    let reply = if method == "HEAD" {
+                        hh.fetch_add(1, Ordering::SeqCst);
+                        "HTTP/1.1 405 Method Not Allowed\r\nConnection: close\r\nContent-Length: 0\r\n\r\n".to_string()
+                    } else if path == "/manifest.json?cfg=1" {
+                        mh.fetch_add(1, Ordering::SeqCst);
+                        let body = r#"{"id":"test.addon","version":"1.0.0","name":"Test Addon","resources":["stream"],"types":["series"]}"#;
+                        format!(
+                            "HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Type: application/json\r\nCache-Control: public, max-age=300\r\nContent-Length: {}\r\n\r\n{}",
+                            body.len(),
+                            body
+                        )
+                    } else if path == "/stream/series/tt0009.json?cfg=1" {
+                        sh.fetch_add(1, Ordering::SeqCst);
+                        let body = r#"{"streams":[{"url":"https://cdn.example.invalid/s.mkv","title":"Silver.Harbor.1080p","fileIdx":"0"}],"cacheMaxAge":300,"staleRevalidate":1200}"#;
+                        format!(
+                            "HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{}",
+                            body.len(),
+                            body
+                        )
+                    } else if path.contains("empty") {
+                        eh.fetch_add(1, Ordering::SeqCst);
+                        let body = r#"{"streams":[]}"#;
+                        format!(
+                            "HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Type: application/json\r\nCache-Control: max-age=600, stale-while-revalidate=1800\r\nContent-Length: {}\r\n\r\n{}",
+                            body.len(),
+                            body
+                        )
+                    } else {
+                        "HTTP/1.1 404 Not Found\r\nConnection: close\r\nContent-Length: 0\r\n\r\n".to_string()
+                    };
+                    let _ = sock.write_all(reply.as_bytes()).await;
+                    let _ = sock.shutdown().await;
+                });
+            }
+        });
+
+        let dir = std::env::temp_dir().join(format!("polar-addon-srv-disk-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+
+        let manifest_q = format!("{base}/manifest.json?cfg=1");
+        let client = AddonClient::new().with_disk_cache(dir.clone());
+
+        // 1. Preconnect issues one HEAD per unique origin, ignores 405 without tripping health, skips within 60s.
+        client.preconnect_addons(&[manifest_q.clone(), format!("{base}/other/manifest.json")]).await;
+        assert_eq!(head_hits.load(Ordering::SeqCst), 1);
+        assert!(!client.is_stream_circuit_open(&manifest_q));
+        client.preconnect_addons(std::slice::from_ref(&manifest_q)).await;
+        assert_eq!(head_hits.load(Ordering::SeqCst), 1, "preconnect must skip origins contacted within 60s");
+
+        // 2. Query-string manifest URL hits `/stream/series/tt0009.json?cfg=1` and populates L1 parsed cache.
+        let first =
+            client.streams_with_options(&manifest_q, "series", "tt0009", Duration::from_secs(5), false).await.unwrap();
+        assert_eq!(first.len(), 1);
+        assert_eq!(first[0].file_idx, Some(0));
+        assert_eq!(stream_hits.load(Ordering::SeqCst), 1);
+
+        // L1 parsed cache hit returns the exact same Arc<[Stream]> with 0 network calls.
+        let cached = client.try_cached_streams(&manifest_q, "series", "tt0009").expect("L1 cache hit");
+        assert!(Arc::ptr_eq(&first, &cached));
+        let second =
+            client.streams_with_options(&manifest_q, "series", "tt0009", Duration::from_secs(5), false).await.unwrap();
+        assert!(Arc::ptr_eq(&first, &second));
+        assert_eq!(stream_hits.load(Ordering::SeqCst), 1);
+
+        // `bypass_cache = true` forces a fresh network fetch.
+        let refreshed =
+            client.streams_with_options(&manifest_q, "series", "tt0009", Duration::from_secs(5), true).await.unwrap();
+        assert_eq!(refreshed.len(), 1);
+        assert_eq!(stream_hits.load(Ordering::SeqCst), 2);
+
+        // 3. Stream payloads stay strictly in RAM (never persisted in plaintext on disk).
+        let empty = client.streams_with_options(&base, "movie", "empty", Duration::from_secs(5), false).await.unwrap();
+        assert!(empty.is_empty());
+        assert_eq!(empty_hits.load(Ordering::SeqCst), 1);
+
+        tokio::time::sleep(Duration::from_millis(80)).await;
+        let stream_disk_files: Vec<_> = std::fs::read_dir(&dir).unwrap().flatten().collect();
+        assert!(stream_disk_files.is_empty(), "stream payloads must never be persisted in plaintext on disk");
+
+        // 4. Public non-private manifest IS persisted to salted-hash disk SWR and serves cold restarts with 0 HTTP hits.
+        let m = client.manifest(&manifest_q).await.unwrap();
+        assert_eq!(m.id, "test.addon");
+        assert_eq!(manifest_hits.load(Ordering::SeqCst), 1);
+
+        tokio::time::sleep(Duration::from_millis(80)).await;
+        let disk_files: Vec<_> = std::fs::read_dir(&dir).unwrap().flatten().collect();
+        assert_eq!(disk_files.len(), 1, "public manifest should be persisted on disk");
+
+        let cold_client = AddonClient::new().with_disk_cache(dir.clone());
+        let from_disk = cold_client.manifest(&manifest_q).await.unwrap();
+        assert_eq!(from_disk.id, "test.addon");
+        assert_eq!(manifest_hits.load(Ordering::SeqCst), 1);
+
+        cold_client.clear_cache();
+        let _ = std::fs::remove_dir_all(&dir);
     });
 }

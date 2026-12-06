@@ -23,6 +23,44 @@ const CORS = {
   "access-control-allow-headers": "authorization, content-type",
 };
 
+const MAX_GUEST_TOKEN_BODY_BYTES = 4096;
+const textDec = new TextDecoder();
+
+async function readBoundedText(request: Request, maxBytes: number): Promise<string | null> {
+  const clRaw = request.headers.get("content-length");
+  if (clRaw !== null && /^\d+$/.test(clRaw.trim()) && Number(clRaw.trim()) > maxBytes) {
+    return null;
+  }
+  if (!request.body) return "";
+  const reader = request.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (!value || value.byteLength === 0) continue;
+      total += value.byteLength;
+      if (total > maxBytes) {
+        await reader.cancel().catch(() => {});
+        return null;
+      }
+      chunks.push(value);
+    }
+  } finally {
+    reader.releaseLock();
+  }
+  if (chunks.length === 0) return "";
+  if (chunks.length === 1) return textDec.decode(chunks[0]);
+  const out = new Uint8Array(total);
+  let offset = 0;
+  for (const chunk of chunks) {
+    out.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  return textDec.decode(out);
+}
+
 export default {
   async fetch(request: Request, env: Env): Promise<Response> {
     if (request.method === "OPTIONS") return new Response(null, { status: 204, headers: CORS });
@@ -35,8 +73,30 @@ export default {
     // Account-optional Guest token issuance (zero Supabase account required to join a Watch Party).
     if (url.pathname === "/guest-token" && request.method === "POST") {
       if (!env.GUEST_TOKEN_SECRET) return Response.json({ error: "guest_disabled" }, { status: 503, headers: CORS });
-      const body = (await request.json().catch(() => ({}))) as { name?: string };
-      const minted = await mintGuestToken(body.name ?? "Guest", env.GUEST_TOKEN_SECRET);
+      const rawBody = await readBoundedText(request, MAX_GUEST_TOKEN_BODY_BYTES);
+      if (rawBody === null) {
+        return Response.json({ error: "payload_too_large" }, { status: 413, headers: CORS });
+      }
+      let guestName = "Guest";
+      if (rawBody.trim().length > 0) {
+        let parsed: unknown;
+        try {
+          parsed = JSON.parse(rawBody);
+        } catch {
+          return Response.json({ error: "invalid_json" }, { status: 400, headers: CORS });
+        }
+        if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+          return Response.json({ error: "invalid_body" }, { status: 400, headers: CORS });
+        }
+        const rec = parsed as Record<string, unknown>;
+        if (rec.name !== undefined) {
+          if (typeof rec.name !== "string") {
+            return Response.json({ error: "invalid_name" }, { status: 400, headers: CORS });
+          }
+          guestName = rec.name;
+        }
+      }
+      const minted = await mintGuestToken(guestName, env.GUEST_TOKEN_SECRET);
       return Response.json(minted, { headers: CORS });
     }
 
@@ -56,7 +116,7 @@ export default {
 
       const headers = new Headers(request.headers);
       headers.set("X-Polar-Peer-Id", identity.id);
-      headers.set("X-Polar-Peer-Name", identity.name);
+      headers.set("X-Polar-Peer-Name", encodeURIComponent(identity.name));
       headers.set("X-Polar-Peer-Guest", identity.isGuest ? "1" : "0");
       const stub = env.PARTY_ROOMS.get(env.PARTY_ROOMS.idFromName(code));
       return stub.fetch(new Request(request.url, { headers, method: request.method }));

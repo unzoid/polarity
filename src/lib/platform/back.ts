@@ -75,5 +75,12 @@ export function keepScreenOn(on: boolean, scope: ImmersiveBridge = globalThis as
   postOrFallback(scope.polarActions, on ? "awake:on" : "awake:off", () => scope.polarDevice?.keepAwake?.(on));
 }
 
+type CursorCall = (command: string, args: { hidden: boolean }) => Promise<unknown>;
+
+/** A Mac hides the pointer over the video natively too, so it hides again after a full screen Space switch. */
+export function setPlayerCursorHidden(hidden: boolean, send: CursorCall | null = os === "macos" && inShell ? call : null): void {
+  void send?.("player_set_cursor_hidden", { hidden }).catch(() => {});
+}
+
 export const setImmersive = (on: boolean, scope: ImmersiveBridge = globalThis as ImmersiveBridge): void =>
   postOrFallback(scope.polarActions, on ? "immersive:on" : "immersive:off", () => scope.polarDevice?.immersive?.(on));

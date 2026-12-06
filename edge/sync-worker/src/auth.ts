@@ -19,10 +19,10 @@ export interface JwkEntry extends JsonWebKey {
 const textEnc = new TextEncoder();
 const textDec = new TextDecoder();
 
-export function b64urlDecode(s: string): Uint8Array {
+export function b64urlDecode(s: string): Uint8Array<ArrayBuffer> {
   const pad = s.length % 4 === 0 ? "" : "=".repeat(4 - (s.length % 4));
   const bin = atob(s.replace(/-/g, "+").replace(/_/g, "/") + pad);
-  const out = new Uint8Array(bin.length);
+  const out = new Uint8Array(new ArrayBuffer(bin.length));
   for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
   return out;
 }
@@ -33,22 +33,43 @@ export function b64urlEncode(bytes: Uint8Array): string {
   return btoa(s).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
 }
 
+const JWKS_CACHE_TTL_MS = 10 * 60_000;
+const JWKS_REFRESH_COOLDOWN_MS = 30_000;
+
 let jwksCache: { url: string; expiresAt: number; keys: JwkEntry[] } | null = null;
+let lastJwksForceRefresh: { url: string; at: number } | null = null;
 
 export function clearJwksCache(): void {
   jwksCache = null;
+  lastJwksForceRefresh = null;
 }
 
-async function fetchJwks(url: string, fetchFn: typeof fetch): Promise<JwkEntry[]> {
-  if (jwksCache && jwksCache.url === url && Date.now() < jwksCache.expiresAt) {
-    return jwksCache.keys;
+async function fetchJwks(
+  url: string,
+  fetchFn: typeof fetch,
+  nowMs: number,
+  forceRefresh = false,
+): Promise<{ keys: JwkEntry[]; fromCache: boolean }> {
+  const cacheHit = jwksCache !== null && jwksCache.url === url && nowMs < jwksCache.expiresAt;
+  if (cacheHit && !forceRefresh) {
+    return { keys: jwksCache!.keys, fromCache: true };
+  }
+  if (forceRefresh) {
+    if (
+      lastJwksForceRefresh !== null &&
+      lastJwksForceRefresh.url === url &&
+      nowMs - lastJwksForceRefresh.at < JWKS_REFRESH_COOLDOWN_MS
+    ) {
+      return { keys: jwksCache?.url === url ? jwksCache.keys : [], fromCache: true };
+    }
+    lastJwksForceRefresh = { url, at: nowMs };
   }
   const res = await fetchFn(url);
   if (!res.ok) throw new Error(`JWKS HTTP ${res.status}`);
   const body = (await res.json()) as { keys?: JwkEntry[] };
   const keys = Array.isArray(body.keys) ? body.keys : [];
-  jwksCache = { url, expiresAt: Date.now() + 10 * 60_000, keys };
-  return keys;
+  jwksCache = { url, expiresAt: nowMs + JWKS_CACHE_TTL_MS, keys };
+  return { keys, fromCache: false };
 }
 
 export interface VerifyJwtOptions {
@@ -64,7 +85,8 @@ export async function verifySupabaseJwt(
   const parts = token.split(".");
   if (parts.length !== 3 || !jwksUrl) return null;
   const fetchFn = options.fetchFn ?? fetch;
-  const nowSec = options.nowSec ?? Math.floor(Date.now() / 1000);
+  const nowMs = options.nowSec !== undefined ? options.nowSec * 1000 : Date.now();
+  const nowSec = options.nowSec ?? Math.floor(nowMs / 1000);
 
   try {
     const header = JSON.parse(textDec.decode(b64urlDecode(parts[0]))) as {
@@ -86,10 +108,15 @@ export async function verifySupabaseJwt(
       return null;
     }
 
-    const keys = await fetchJwks(jwksUrl, fetchFn);
-    const jwk = keys.find(
-      (k) => (!header.kid || k.kid === header.kid) && (!k.alg || k.alg === header.alg),
-    );
+    const findMatchingKey = (keys: JwkEntry[]) =>
+      keys.find((k) => (!header.kid || k.kid === header.kid) && (!k.alg || k.alg === header.alg));
+
+    const initial = await fetchJwks(jwksUrl, fetchFn, nowMs, false);
+    let jwk = findMatchingKey(initial.keys);
+    if (!jwk && initial.fromCache && header.kid) {
+      const refreshed = await fetchJwks(jwksUrl, fetchFn, nowMs, true);
+      jwk = findMatchingKey(refreshed.keys);
+    }
     if (!jwk) return null;
 
     const importAlg =

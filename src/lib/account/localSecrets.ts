@@ -5,7 +5,7 @@ import { keychainStorage, type KeyStorage } from "../platform/keychain";
 import { readKeyMap, type Secrets } from "./secrets";
 import type { Lock } from "./settingsDoc";
 
-export interface Private { secrets?: Secrets; missing: string[]; lock: Lock; }
+export interface Private { secrets?: Secrets; draftSecrets?: Secrets; missing: string[]; lock: Lock; }
 
 const name = (space: string) => `polar.sync.${space}`;
 const syncKey = (space: string) => `polar.settingsSync.${space}`;
@@ -24,7 +24,15 @@ export function privateOf(space: string): Private {
 }
 
 export function setPrivate(space: string, p: Private) {
-  void store().setItem(name(space), JSON.stringify({ missing: p.missing, lock: p.lock, ...(p.secrets && { secrets: p.secrets }) }));
+  void store().setItem(
+    name(space),
+    JSON.stringify({
+      missing: p.missing,
+      lock: p.lock,
+      ...(p.secrets && { secrets: p.secrets }),
+      ...(p.draftSecrets && { draftSecrets: p.draftSecrets }),
+    }),
+  );
   dropLegacy(space);
 }
 
@@ -42,7 +50,14 @@ const readSecrets = (v: Record<string, unknown>): Secrets => ({ keys: readKeyMap
 function parse(raw: string): Private | undefined {
   try {
     const v: unknown = JSON.parse(raw);
-    if (isRecord(v)) return { missing: strings(v.missing), lock: readLock(v.lock), ...(isRecord(v.secrets) && { secrets: readSecrets(v.secrets) }) };
+    if (isRecord(v)) {
+      return {
+        missing: strings(v.missing),
+        lock: readLock(v.lock),
+        ...(isRecord(v.secrets) && { secrets: readSecrets(v.secrets) }),
+        ...(isRecord(v.draftSecrets) && { draftSecrets: readSecrets(v.draftSecrets) }),
+      };
+    }
   } catch {}
 }
 
@@ -50,7 +65,7 @@ function readLock(v: unknown): Lock {
   if (!isRecord(v)) return {};
   const text = (x: unknown) => (typeof x === "string" && x ? x : undefined);
   const [passphrase, previous] = [text(v.passphrase), text(v.previous)];
-  return { ...(passphrase && { passphrase }), ...(previous && { previous }), ...(v.pending === "set" || v.pending === "remove" ? { pending: v.pending } : {}) };
+  return { ...(passphrase && { passphrase }), ...(previous && { previous }), ...(v.pending === "set" || v.pending === "remove" || v.pending === "reset" ? { pending: v.pending } : {}) };
 }
 
 function legacy(space: string): Private | undefined {

@@ -1,0 +1,489 @@
+/* Precision A-B Loop, Scene Bookmarks popover, and Scrubber timeline markers.
+   Monochrome Polarity player aesthetic using design tokens from tokens.css. */
+
+/* --- Scrubber A-B loop range & markers --- */
+
+.scrubber-ab-range {
+  position: absolute;
+  inset-block: 0;
+  background: rgb(255 255 255 / 0.34);
+  box-shadow: inset 0 0 0 1px rgb(255 255 255 / 0.45);
+  pointer-events: none;
+  z-index: 1;
+}
+
+.scrubber-pins {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  z-index: 2;
+}
+
+.scrubber-ab-tick {
+  position: absolute;
+  top: 50%;
+  width: 2px;
+  height: 12px;
+  margin-left: -1px;
+  margin-top: -6px;
+  border-radius: 1px;
+  background: #fff;
+  box-shadow: 0 0 0 1px rgb(0 0 0 / 0.6), 0 1px 3px rgb(0 0 0 / 0.5);
+  pointer-events: none;
+  transition: transform var(--dur-fast) var(--ease-out);
+}
+
+.scrubber-ab-tick::before {
+  content: "";
+  position: absolute;
+  top: -1px;
+  width: 4px;
+  height: 2px;
+  background: #fff;
+  box-shadow: 0 0 0 0.5px rgb(0 0 0 / 0.5);
+}
+
+.scrubber-ab-tick[data-point="a"]::before {
+  left: 0;
+  border-radius: 0 1px 1px 0;
+}
+
+.scrubber-ab-tick[data-point="b"]::before {
+  right: 0;
+  border-radius: 1px 0 0 1px;
+}
+
+.scrubber-bookmark {
+  position: absolute;
+  top: 50%;
+  width: 6px;
+  height: 6px;
+  margin-left: -3px;
+  margin-top: -3px;
+  border-radius: 1px;
+  background: #fff;
+  box-shadow: 0 0 0 1px rgb(0 0 0 / 0.65), 0 1px 3px rgb(0 0 0 / 0.45);
+  transform: rotate(45deg);
+  pointer-events: none;
+  transition: transform var(--dur-fast) var(--ease-out), opacity var(--dur-fast) var(--ease-out);
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .scrubber:hover .scrubber-ab-tick {
+    transform: scaleY(1.18);
+  }
+  .scrubber:hover .scrubber-bookmark {
+    transform: rotate(45deg) scale(1.2);
+  }
+}
+
+.scrubber[data-scrubbing="true"] .scrubber-ab-tick {
+  transform: scaleY(1.18);
+}
+
+.scrubber[data-scrubbing="true"] .scrubber-bookmark {
+  transform: rotate(45deg) scale(1.2);
+}
+
+/* --- Bookmarks & A-B Loop Popover --- */
+
+.bm-popover {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  width: min(21.5rem, calc(100vw - 2rem));
+  max-height: min(28rem, calc(100vh - 7rem));
+  padding: 0.875rem;
+  gap: 0.75rem;
+  border-radius: var(--r-panel);
+  background: rgb(18 18 20 / 0.92);
+  color: var(--text);
+  box-shadow:
+    inset 0 0 0 1px rgb(255 255 255 / 0.12),
+    0 0 0 1px rgb(0 0 0 / 0.75),
+    0 18px 42px -8px rgb(0 0 0 / 0.72);
+  backdrop-filter: var(--blur-popover);
+  -webkit-backdrop-filter: var(--blur-popover);
+  animation: bm-pop-in var(--dur-fast) var(--ease-out);
+}
+
+@keyframes bm-pop-in {
+  from {
+    opacity: 0;
+    transform: translateY(4px) scale(0.985);
+  }
+}
+
+.bm-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+  padding-inline: 0.125rem;
+}
+
+.bm-head-title-wrap {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  min-width: 0;
+}
+
+.bm-title {
+  margin: 0;
+  font-size: var(--fs-base);
+  font-weight: 650;
+  letter-spacing: -0.012em;
+  line-height: 1.25;
+  color: var(--text);
+}
+
+.bm-count {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 1.375rem;
+  height: 1.25rem;
+  padding: 0 0.375rem;
+  border-radius: var(--r-pill);
+  background: rgb(255 255 255 / 0.1);
+  color: var(--text-2);
+  font-size: var(--fs-micro);
+  font-weight: 600;
+}
+
+.bm-close {
+  display: grid;
+  place-items: center;
+  width: 1.75rem;
+  height: 1.75rem;
+  border-radius: var(--r-pill);
+  color: var(--text-2);
+  transition: background-color var(--dur-fast) var(--ease-out), color var(--dur-fast) var(--ease-out), transform var(--dur-press) var(--ease-out);
+}
+
+.bm-close:active {
+  transform: scale(0.97);
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .bm-close:hover {
+    background: rgb(255 255 255 / 0.1);
+    color: var(--text);
+  }
+}
+
+/* --- Sections --- */
+
+.bm-section {
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+}
+
+.bm-divider {
+  height: 1px;
+  background: rgb(255 255 255 / 0.08);
+  margin-inline: -0.125rem;
+}
+
+.bm-section-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+  padding-inline: 0.125rem;
+}
+
+.bm-section-label {
+  font-size: var(--fs-micro);
+  font-weight: 650;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--text-3);
+}
+
+.bm-loop-status {
+  padding: 0.125rem 0.5rem;
+  border-radius: var(--r-pill);
+  background: rgb(255 255 255 / 0.07);
+  color: var(--text-2);
+  font-size: var(--fs-xs);
+  font-weight: 600;
+  line-height: 1.35;
+  transition: background-color var(--dur-fast) var(--ease-out), color var(--dur-fast) var(--ease-out);
+}
+
+.bm-loop-status[data-active="true"] {
+  background: var(--pill-light);
+  color: var(--text-on-light);
+}
+
+.bm-loop-controls {
+  display: grid;
+  grid-template-columns: 1fr 1fr auto;
+  gap: 0.375rem;
+}
+
+.bm-loop-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.375rem;
+  height: 2.125rem;
+  padding: 0 0.625rem;
+  border-radius: var(--r-sm);
+  background: rgb(255 255 255 / 0.08);
+  box-shadow: inset 0 0 0 1px rgb(255 255 255 / 0.08);
+  color: var(--text);
+  font-size: var(--fs-sm);
+  font-weight: 550;
+  white-space: nowrap;
+  transition:
+    background-color var(--dur-fast) var(--ease-out),
+    color var(--dur-fast) var(--ease-out),
+    box-shadow var(--dur-fast) var(--ease-out),
+    transform var(--dur-press) var(--ease-out);
+}
+
+.bm-loop-btn[aria-pressed="true"] {
+  background: rgb(255 255 255 / 0.18);
+  box-shadow: inset 0 0 0 1px rgb(255 255 255 / 0.28);
+}
+
+.bm-loop-btn:active:not(:disabled) {
+  transform: scale(0.97);
+}
+
+.bm-loop-btn:disabled {
+  opacity: 0.38;
+  cursor: default;
+}
+
+.bm-loop-btn-clear {
+  padding-inline: 0.625rem;
+  background: transparent;
+  box-shadow: inset 0 0 0 1px rgb(255 255 255 / 0.1);
+  color: var(--text-2);
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .bm-loop-btn:hover:not(:disabled) {
+    background: rgb(255 255 255 / 0.15);
+    color: #fff;
+  }
+  .bm-loop-btn[aria-pressed="true"]:hover:not(:disabled) {
+    background: rgb(255 255 255 / 0.24);
+  }
+}
+
+/* --- Add bookmark button --- */
+
+.bm-add-btn {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+  width: 100%;
+  height: 2.375rem;
+  padding: 0 0.75rem;
+  border-radius: var(--r-sm);
+  background: var(--pill-light);
+  color: var(--text-on-light);
+  font-size: var(--fs-sm);
+  font-weight: 600;
+  transition:
+    background-color var(--dur-fast) var(--ease-out),
+    transform var(--dur-press) var(--ease-out);
+}
+
+.bm-add-btn-lead {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4375rem;
+  min-width: 0;
+}
+
+.bm-add-btn-time {
+  font-size: var(--fs-xs);
+  font-weight: 650;
+  opacity: 0.72;
+}
+
+.bm-add-btn:active {
+  transform: scale(0.97);
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .bm-add-btn:hover {
+    background: var(--pill-light-hover);
+  }
+}
+
+/* --- Bookmark list --- */
+
+.bm-list {
+  display: flex;
+  flex-direction: column;
+  gap: 0.125rem;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  max-height: 13.5rem;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+}
+
+.bm-empty {
+  margin: 0;
+  padding: 0.625rem 0.25rem;
+  font-size: var(--fs-sm);
+  color: var(--text-3);
+  text-align: center;
+}
+
+.bm-row {
+  display: flex;
+  align-items: center;
+  gap: 0.25rem;
+  min-height: 2.25rem;
+  border-radius: var(--r-sm);
+  transition: background-color var(--dur-fast) var(--ease-out);
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .bm-row:hover {
+    background: rgb(255 255 255 / 0.07);
+  }
+}
+
+.bm-row-jump {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  height: 2.25rem;
+  padding: 0 0.5rem;
+  border-radius: var(--r-sm);
+  text-align: left;
+  transition: transform var(--dur-press) var(--ease-out);
+}
+
+.bm-row-jump:active {
+  transform: scale(0.97);
+}
+
+.bm-row-pin {
+  flex: none;
+  width: 5px;
+  height: 5px;
+  border-radius: 1px;
+  background: rgb(255 255 255 / 0.85);
+  transform: rotate(45deg);
+}
+
+.bm-row-time {
+  flex: none;
+  min-width: 3.125rem;
+  font-size: var(--fs-xs);
+  font-weight: 600;
+  color: var(--text);
+}
+
+.bm-row-label {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: var(--fs-sm);
+  color: var(--text-2);
+}
+
+.bm-row-label[data-placeholder="true"] {
+  color: var(--text-3);
+}
+
+.bm-row-actions {
+  display: flex;
+  align-items: center;
+  gap: 0.125rem;
+  padding-right: 0.25rem;
+  flex: none;
+}
+
+.bm-icon-btn {
+  display: grid;
+  place-items: center;
+  width: 1.75rem;
+  height: 1.75rem;
+  border-radius: var(--r-xs);
+  color: var(--text-3);
+  transition:
+    background-color var(--dur-fast) var(--ease-out),
+    color var(--dur-fast) var(--ease-out),
+    transform var(--dur-press) var(--ease-out);
+}
+
+.bm-icon-btn:active {
+  transform: scale(0.97);
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .bm-icon-btn:hover {
+    background: rgb(255 255 255 / 0.12);
+    color: var(--text);
+  }
+  .bm-icon-btn[data-danger="true"]:hover {
+    background: rgb(255 107 94 / 0.16);
+    color: var(--danger);
+  }
+}
+
+/* --- Inline rename form --- */
+
+.bm-rename-form {
+  display: flex;
+  align-items: center;
+  gap: 0.375rem;
+  width: 100%;
+  padding: 0.1875rem 0.25rem 0.1875rem 0.5rem;
+}
+
+.bm-rename-input {
+  flex: 1;
+  min-width: 0;
+  height: 1.875rem;
+  padding: 0 0.5rem;
+  border: 0;
+  border-radius: var(--r-xs);
+  background: rgb(255 255 255 / 0.1);
+  box-shadow: inset 0 0 0 1px rgb(255 255 255 / 0.22);
+  color: var(--text);
+  font-size: var(--fs-sm);
+  outline: none;
+  transition: box-shadow var(--dur-fast) var(--ease-out), background-color var(--dur-fast) var(--ease-out);
+}
+
+.bm-rename-input:focus {
+  background: rgb(255 255 255 / 0.13);
+  box-shadow: inset 0 0 0 1.5px rgb(255 255 255 / 0.55);
+}
+
+@media (prefers-reduced-transparency: reduce) {
+  .bm-popover {
+    background: #161618;
+    backdrop-filter: none;
+    -webkit-backdrop-filter: none;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  :root:not([data-reduce-motion="off"]) {
+    & .bm-popover {
+      animation: none;
+    }
+  }
+}

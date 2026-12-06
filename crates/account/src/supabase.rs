@@ -37,6 +37,9 @@ const PREFER_REPRESENTATION: &str = "return=representation";
 const ERR_EXPIRED: &str = "Your sign-in expired. Sign in again.";
 const ERR_RATE_LIMIT: &str = "Too many attempts. Try again in a few minutes.";
 const ERR_GENERIC: &str = "Something went wrong.";
+const ERR_NETWORK: &str = "Can't reach the server. Check your connection.";
+const ERR_EMPTY_RESPONSE: &str = "Server returned an empty response.";
+const ERR_FRIEND_CODE_UNKNOWN: &str = "No one has that friend code. Check it with your friend.";
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SupabaseConfig {
@@ -233,7 +236,7 @@ impl SupabaseClient {
         if let Some(b) = body {
             req = req.json(b);
         }
-        req.send().await.map_err(|_| AccountError::Network("Can't reach the server. Check your connection.".into()))
+        req.send().await.map_err(|_| AccountError::Network(ERR_NETWORK.into()))
     }
 
     async fn send_json(
@@ -245,7 +248,21 @@ impl SupabaseClient {
     ) -> Result<(u16, Value), AccountError> {
         let url = format!("{}{path}", self.config.url);
         let resp = self.send_http(method, &url, self.base_headers(token)?, body).await?;
-        Ok((resp.status().as_u16(), resp.json().await.unwrap_or(Value::Null)))
+        let status = resp.status().as_u16();
+        let bytes = resp.bytes().await.map_err(|_| AccountError::Network(ERR_NETWORK.into()))?;
+        if is_ok(status) {
+            if bytes.iter().all(u8::is_ascii_whitespace) {
+                return if status == 204 {
+                    Ok((status, Value::Null))
+                } else {
+                    Err(AccountError::Unknown(ERR_EMPTY_RESPONSE.into()))
+                };
+            }
+            let payload = serde_json::from_slice(&bytes).map_err(|e| AccountError::Unknown(e.to_string()))?;
+            return Ok((status, payload));
+        }
+        let payload = serde_json::from_slice(&bytes).unwrap_or(Value::Null);
+        Ok((status, payload))
     }
 
     // --- Auth (/auth/v1) -----------------------------------------------------
@@ -368,7 +385,7 @@ impl SupabaseClient {
     ) -> Result<Value, AccountError> {
         for cols in [PROFILE_LOCK_COLUMNS, PROFILE_COLUMNS] {
             let url = self.rest_url(&format!("profiles?select={}{query_extra}", urlencoding::encode(cols)));
-            match self.pg_request(method.clone(), access_token, &url, body, prefer, None).await {
+            match self.pg_request(method.clone(), access_token, &url, body, prefer).await {
                 Err(AccountError::NotSetUp(_)) if cols == PROFILE_LOCK_COLUMNS => continue,
                 res => return res,
             }
@@ -454,14 +471,14 @@ impl SupabaseClient {
             urlencoding::encode(PROFILE_LOCK_COLUMNS)
         ));
         let res = self
-            .pg_request(Method::PATCH, access_token, &url, Some(&Value::Object(body)), PREFER_REPRESENTATION, None)
+            .pg_request(Method::PATCH, access_token, &url, Some(&Value::Object(body)), PREFER_REPRESENTATION)
             .await?;
         first_profile(&res, "Profile not found.")
     }
 
     pub async fn delete_profile(&self, access_token: &str, profile_id: &str) -> Result<(), AccountError> {
         let url = self.rest_url(&format!("profiles?id=eq.{}", urlencoding::encode(profile_id)));
-        self.pg_request(Method::DELETE, access_token, &url, None, "", None).await?;
+        self.pg_request(Method::DELETE, access_token, &url, None, "").await?;
         Ok(())
     }
 
@@ -641,7 +658,7 @@ impl SupabaseClient {
             "profile_settings?profile_id=eq.{}&select=data,updated_at&limit=1",
             urlencoding::encode(profile_id)
         ));
-        let value = self.pg_request(Method::GET, access_token, &url, None, "", None).await?;
+        let value = self.pg_request(Method::GET, access_token, &url, None, "").await?;
         let Some(row) = value.as_array().and_then(|arr| arr.first()) else { return Ok(None) };
         let Some(data) = row.get("data").and_then(Value::as_object).cloned() else { return Ok(None) };
         Ok(Some(RemoteSettings { data, updated_at: row.get("updated_at").and_then(Value::as_u64).unwrap_or(0) }))
@@ -665,7 +682,6 @@ impl SupabaseClient {
                 &url,
                 Some(&body),
                 "resolution=merge-duplicates,return=representation",
-                None,
             )
             .await?;
         Ok(value
@@ -719,7 +735,7 @@ impl SupabaseClient {
             })
             .collect();
         for chunk in rows.chunks(200) {
-            self.pg_upsert_minimal(access_token, "playlists", "id", chunk).await?;
+            self.pg_upsert_minimal(access_token, "playlists", "profile_id,id", chunk).await?;
         }
         Ok(())
     }
@@ -728,7 +744,7 @@ impl SupabaseClient {
 
     pub async fn rpc(&self, access_token: &str, name: &str, args: &Value) -> Result<Value, AccountError> {
         let url = self.rest_url(&format!("rpc/{}", urlencoding::encode(name)));
-        self.pg_request(Method::POST, access_token, &url, Some(args), "", None).await
+        self.pg_request(Method::POST, access_token, &url, Some(args), "").await
     }
 
     async fn rpc_unit(&self, token: &str, name: &str, args: Value) -> Result<(), AccountError> {
@@ -804,7 +820,7 @@ impl SupabaseClient {
     ) -> Result<FriendRequestResult, AccountError> {
         let val = self.rpc(access_token, "friend_request", &json!({ "p": profile_id, "friend_code": code })).await?;
         match val.as_str().unwrap_or("") {
-            "unknown" => Err(AccountError::Unknown("No profile has that friend code.".into())),
+            "unknown" => Err(AccountError::Unknown(ERR_FRIEND_CODE_UNKNOWN.into())),
             "accepted" => Ok(FriendRequestResult::Accepted),
             "already" => Ok(FriendRequestResult::Already),
             "blocked" => Ok(FriendRequestResult::Blocked),
@@ -879,8 +895,8 @@ impl SupabaseClient {
         }
         let (mut out, mut from) = (Vec::new(), 0usize);
         loop {
-            let range = format!("{from}-{}", from + PAGE_SIZE - 1);
-            let page: Vec<T> = self.pg_get_typed(access_token, &url, Some(&range)).await?;
+            let page_url = format!("{url}&offset={from}&limit={PAGE_SIZE}");
+            let page: Vec<T> = self.pg_get_typed(access_token, &page_url, from > 0).await?;
             let count = page.len();
             out.extend(page);
             if count < PAGE_SIZE {
@@ -894,15 +910,20 @@ impl SupabaseClient {
         &self,
         access_token: &str,
         url: &str,
-        range: Option<&str>,
+        allow_range_eof: bool,
     ) -> Result<T, AccountError> {
-        let mut headers = self.base_headers(Some(access_token))?;
-        if let Some(r) = range {
-            headers.insert("Range-Unit", HeaderValue::from_static("items"));
-            headers.insert("Range", HeaderValue::from_str(r).map_err(|e| AccountError::Unknown(e.to_string()))?);
-        }
+        let headers = self.base_headers(Some(access_token))?;
         let resp = self.send_http(Method::GET, url, headers, None::<&Value>).await?;
-        parse_pg_response_typed(resp).await
+        let status = resp.status().as_u16();
+        let bytes = resp.bytes().await.map_err(|_| AccountError::Network(ERR_NETWORK.into()))?;
+        if is_ok(status) {
+            return parse_pg_ok_bytes(status, &bytes);
+        }
+        let payload: Value = serde_json::from_slice(&bytes).unwrap_or(Value::Null);
+        if allow_range_eof && (status == 416 || payload.get("code").and_then(Value::as_str) == Some("PGRST103")) {
+            return Ok(T::default());
+        }
+        Err(map_pg_error(status, &payload))
     }
 
     async fn pg_request(
@@ -912,15 +933,10 @@ impl SupabaseClient {
         url: &str,
         body: Option<&Value>,
         prefer: &str,
-        range: Option<&str>,
     ) -> Result<Value, AccountError> {
         let mut headers = self.base_headers(Some(access_token))?;
         if !prefer.is_empty() {
             headers.insert("Prefer", HeaderValue::from_str(prefer).map_err(|e| AccountError::Unknown(e.to_string()))?);
-        }
-        if let Some(r) = range {
-            headers.insert("Range-Unit", HeaderValue::from_static("items"));
-            headers.insert("Range", HeaderValue::from_str(r).map_err(|e| AccountError::Unknown(e.to_string()))?);
         }
         let resp = self.send_http(method, url, headers, body).await?;
         parse_pg_response_typed(resp).await
@@ -1032,16 +1048,24 @@ fn parse_session(status: u16, payload: &Value) -> Result<AuthSession, AccountErr
     })
 }
 
+fn parse_pg_ok_bytes<T: serde::de::DeserializeOwned + Default>(status: u16, bytes: &[u8]) -> Result<T, AccountError> {
+    if bytes.iter().all(u8::is_ascii_whitespace) {
+        return if matches!(status, 201 | 204) {
+            Ok(T::default())
+        } else {
+            Err(AccountError::Unknown(ERR_EMPTY_RESPONSE.into()))
+        };
+    }
+    serde_json::from_slice(bytes).map_err(|e| AccountError::Unknown(e.to_string()))
+}
+
 async fn parse_pg_response_typed<T: serde::de::DeserializeOwned + Default>(
     resp: reqwest::Response,
 ) -> Result<T, AccountError> {
     let status = resp.status().as_u16();
-    let bytes = resp.bytes().await.unwrap_or_default();
+    let bytes = resp.bytes().await.map_err(|_| AccountError::Network(ERR_NETWORK.into()))?;
     if is_ok(status) {
-        if bytes.iter().all(u8::is_ascii_whitespace) {
-            return Ok(T::default());
-        }
-        return serde_json::from_slice(&bytes).map_err(|e| AccountError::Unknown(e.to_string()));
+        return parse_pg_ok_bytes(status, &bytes);
     }
     let payload: Value = serde_json::from_slice(&bytes).unwrap_or(Value::Null);
     Err(map_pg_error(status, &payload))
@@ -1070,6 +1094,7 @@ fn parse_profile(v: &Value) -> Option<Profile> {
 
 fn map_auth_error(status: u16, payload: &Value) -> AccountError {
     let code = payload.get("error_code").or_else(|| payload.get("code")).and_then(Value::as_str).unwrap_or("");
+    let error = payload.get("error").and_then(Value::as_str).unwrap_or("");
     let msg = payload
         .get("msg")
         .or_else(|| payload.get("error_description"))
@@ -1087,7 +1112,12 @@ fn map_auth_error(status: u16, payload: &Value) -> AccountError {
         "otp_disabled" | "signup_disabled" => AccountError::Unknown(
             "This server isn't taking sign-ins from this email. Ask whoever runs it to invite you.".into(),
         ),
-        _ if status == 401 => AccountError::Unauthorized(ERR_EXPIRED.into()),
+        "refresh_token_not_found"
+        | "refresh_token_already_used"
+        | "session_not_found"
+        | "session_expired"
+        | "bad_jwt" => AccountError::Unauthorized(ERR_EXPIRED.into()),
+        _ if error == "invalid_grant" || status == 401 => AccountError::Unauthorized(ERR_EXPIRED.into()),
         _ if status == 429 => AccountError::RateLimited(ERR_RATE_LIMIT.into()),
         _ => AccountError::Unknown(msg.to_owned()),
     }
@@ -1130,6 +1160,23 @@ fn map_pg_error(status: u16, payload: &Value) -> AccountError {
             "playlist_limit" => AccountError::PlaylistLimit(
                 "A profile can have up to 100 playlists, and keeps up to 1,000 with the ones removed lately.".into(),
             ),
+            "friend_self" => AccountError::Unknown("That's your own friend code.".into()),
+            "friend_limit" => AccountError::Unknown(
+                "Friend lists are full at 50 friends (100 with requests and blocks), yours or theirs.".into(),
+            ),
+            "friend_requests_limit" => AccountError::Unknown(
+                "You have 20 requests waiting for an answer. Withdraw one to send another.".into(),
+            ),
+            "friend_tries_limit" => {
+                AccountError::RateLimited("Too many friend codes nobody has were tried. Try again in an hour.".into())
+            }
+            "friend_invite_limit" => {
+                AccountError::RateLimited("That's a lot of invites at once. Try again in a few minutes.".into())
+            }
+            "friends_off" => AccountError::Unknown("Friends is off for this profile.".into()),
+            "friend_code_unknown" => AccountError::Unknown(ERR_FRIEND_CODE_UNKNOWN.into()),
+            "not_friends" => AccountError::Unknown("You aren't friends with that profile.".into()),
+            "bad_party_code" => AccountError::Unknown("That watch party code isn't valid.".into()),
             _ => AccountError::Unknown(msg.to_owned()),
         };
     }
@@ -1300,5 +1347,221 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(cleared.lock, Some(ProfileLock { pin_hash: None, viewing_limit: None, hide_unrated: false }));
+    }
+
+    type RawHandler = Arc<dyn Fn(&str, &str, &str) -> Vec<u8> + Send + Sync>;
+
+    async fn spawn_raw_server(handler: RawHandler) -> String {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            while let Ok((mut stream, _)) = listener.accept().await {
+                let handler = handler.clone();
+                tokio::spawn(async move {
+                    let (mut buf, mut tmp, mut header_end, mut content_len) = (Vec::new(), [0u8; 4096], None, 0usize);
+                    while let Ok(n) = stream.read(&mut tmp).await {
+                        if n == 0 {
+                            break;
+                        }
+                        buf.extend_from_slice(&tmp[..n]);
+                        if header_end.is_none() {
+                            if let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+                                header_end = Some(pos + 4);
+                                content_len = String::from_utf8_lossy(&buf[..pos])
+                                    .lines()
+                                    .find_map(|l| {
+                                        let (k, v) = l.split_once(':')?;
+                                        k.eq_ignore_ascii_case("content-length").then(|| v.trim().parse().ok())?
+                                    })
+                                    .unwrap_or(0);
+                            }
+                        }
+                        if header_end.is_some_and(|end| buf.len() >= end + content_len) {
+                            break;
+                        }
+                    }
+                    let Some(end) = header_end else { return };
+                    let head = String::from_utf8_lossy(&buf[..end]);
+                    let mut parts = head.lines().next().unwrap_or("").split_whitespace();
+                    let raw = handler(parts.next().unwrap_or("GET"), parts.next().unwrap_or("/"), &head);
+                    let _ = stream.write_all(&raw).await;
+                });
+            }
+        });
+        format!("http://{addr}")
+    }
+
+    #[tokio::test]
+    async fn mid_stream_body_read_errors_and_empty_200_are_not_swallowed() {
+        let truncated_base = spawn_raw_server(Arc::new(|_, _, _| {
+            b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 500\r\nConnection: close\r\n\r\n[{\"meta_id\":"
+                .to_vec()
+        }))
+        .await;
+        let truncated_client = test_client(&truncated_base);
+        assert!(matches!(truncated_client.list_profiles("TOKEN").await, Err(AccountError::Network(_))));
+        assert!(matches!(
+            truncated_client.pull_playlists("TOKEN", "prof-1", None).await,
+            Err(AccountError::Network(_))
+        ));
+        assert!(matches!(truncated_client.send_otp("viewer@example.com", None).await, Err(AccountError::Network(_))));
+
+        let base = spawn_mock_server(Arc::new(|method, path, _| match (method, path) {
+            ("GET", p) if p.starts_with("/rest/v1/profiles") => (200, String::new()),
+            ("POST", "/auth/v1/otp") => (200, String::new()),
+            ("GET", "/auth/v1/user") => (200, "{truncated".into()),
+            ("POST", p) if p.starts_with("/auth/v1/logout") => (204, String::new()),
+            ("POST", p) if p.starts_with("/rest/v1/playlists") => (201, String::new()),
+            ("POST", "/auth/v1/verify") => (502, "<html>Bad Gateway</html>".into()),
+            _ => (404, "{}".into()),
+        }))
+        .await;
+        let client = test_client(&base);
+        assert!(matches!(client.list_profiles("TOKEN").await, Err(AccountError::Unknown(_))));
+        assert!(matches!(client.send_otp("viewer@example.com", None).await, Err(AccountError::Unknown(_))));
+        assert!(matches!(client.get_user("TOKEN").await, Err(AccountError::Unknown(_))));
+        client.sign_out("TOKEN").await.unwrap();
+        let playlist = RemotePlaylist {
+            id: "pl-1".into(),
+            name: "Favorites".into(),
+            items: vec![1, 0],
+            updated_at: 1000,
+            deleted: false,
+        };
+        client.push_playlists("TOKEN", "prof-1", &[playlist]).await.unwrap();
+        assert_eq!(
+            client.verify_otp("viewer@example.com", "123456").await,
+            Err(AccountError::Unknown(ERR_GENERIC.into()))
+        );
+    }
+
+    #[tokio::test]
+    async fn pull_all_typed_uses_offset_limit_query_params_and_handles_exact_page_multiples() {
+        let make_page = |count: usize| -> String {
+            let rows: Vec<Value> = (0..count)
+                .map(|i| {
+                    json!({
+                        "id": format!("pl-{i}"),
+                        "name": "P",
+                        "items": "\\x0100",
+                        "deleted": false,
+                        "updated_at": 1000_u64,
+                        "synced_at": "2026-12-01T12:00:00.000Z"
+                    })
+                })
+                .collect();
+            Value::Array(rows).to_string()
+        };
+
+        let seen: Arc<Mutex<Vec<(String, bool)>>> = Arc::new(Mutex::new(Vec::new()));
+        let seen_ref = seen.clone();
+        let first_page_body = Arc::new(make_page(PAGE_SIZE));
+        let first_page_ref = first_page_body.clone();
+        let base = spawn_raw_server(Arc::new(move |_, path, head| {
+            let lower = head.to_ascii_lowercase();
+            let has_range = lower.contains("\nrange:") || lower.contains("\nrange-unit:");
+            seen_ref.lock().unwrap().push((path.to_owned(), has_range));
+            let (status, body) = if path.contains("offset=0&limit=1000") {
+                (200, first_page_ref.as_str())
+            } else {
+                (200, "[]")
+            };
+            format!(
+                "HTTP/1.1 {status} OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            )
+            .into_bytes()
+        }))
+        .await;
+
+        let pulled = test_client(&base).pull_playlists("TOKEN", "prof-1", None).await.unwrap();
+        assert_eq!(pulled.playlists.len(), PAGE_SIZE);
+        {
+            let reqs = seen.lock().unwrap();
+            assert_eq!(reqs.len(), 2);
+            assert!(reqs[0].0.contains("offset=0&limit=1000") && !reqs[0].1);
+            assert!(reqs[1].0.contains("offset=1000&limit=1000") && !reqs[1].1);
+        }
+
+        // Defensively treat HTTP 416 / PGRST103 on continuation pages (from > 0) as empty terminal page.
+        let first_page_ref = first_page_body.clone();
+        let base_416 = spawn_mock_server(Arc::new(move |_, path, _| {
+            if path.contains("offset=0&limit=1000") {
+                (200, (*first_page_ref).clone())
+            } else {
+                (416, json!({ "code": "PGRST103", "message": "Requested range not satisfiable" }).to_string())
+            }
+        }))
+        .await;
+        let pulled_416 = test_client(&base_416).pull_playlists("TOKEN", "prof-1", None).await.unwrap();
+        assert_eq!(pulled_416.playlists.len(), PAGE_SIZE);
+
+        // HTTP 416 on the first page (from == 0) is still returned as an error.
+        let base_first_416 = spawn_mock_server(Arc::new(|_, _, _| {
+            (416, json!({ "code": "PGRST103", "message": "Requested range not satisfiable" }).to_string())
+        }))
+        .await;
+        assert!(matches!(
+            test_client(&base_first_416).pull_playlists("TOKEN", "prof-1", None).await,
+            Err(AccountError::Unknown(_))
+        ));
+    }
+
+    #[test]
+    fn map_auth_error_classifies_refresh_and_session_expiry_as_unauthorized() {
+        for code in
+            ["refresh_token_not_found", "refresh_token_already_used", "session_not_found", "session_expired", "bad_jwt"]
+        {
+            assert_eq!(
+                map_auth_error(400, &json!({ "code": 400, "error_code": code, "msg": "expired" })),
+                AccountError::Unauthorized(ERR_EXPIRED.into()),
+                "expected Unauthorized for {code}"
+            );
+        }
+        assert_eq!(
+            map_auth_error(400, &json!({ "error": "invalid_grant", "error_description": "Invalid Refresh Token" })),
+            AccountError::Unauthorized(ERR_EXPIRED.into())
+        );
+        assert!(matches!(
+            map_auth_error(400, &json!({ "error": "invalid_grant", "error_code": "invalid_credentials" })),
+            AccountError::InvalidCode(_)
+        ));
+    }
+
+    #[test]
+    fn map_pg_error_maps_all_friends_p0001_codes() {
+        let cases = [
+            ("friend_self", AccountError::Unknown("That's your own friend code.".into())),
+            (
+                "friend_limit",
+                AccountError::Unknown(
+                    "Friend lists are full at 50 friends (100 with requests and blocks), yours or theirs.".into(),
+                ),
+            ),
+            (
+                "friend_requests_limit",
+                AccountError::Unknown(
+                    "You have 20 requests waiting for an answer. Withdraw one to send another.".into(),
+                ),
+            ),
+            (
+                "friend_tries_limit",
+                AccountError::RateLimited("Too many friend codes nobody has were tried. Try again in an hour.".into()),
+            ),
+            (
+                "friend_invite_limit",
+                AccountError::RateLimited("That's a lot of invites at once. Try again in a few minutes.".into()),
+            ),
+            ("friends_off", AccountError::Unknown("Friends is off for this profile.".into())),
+            (
+                "friend_code_unknown",
+                AccountError::Unknown("No one has that friend code. Check it with your friend.".into()),
+            ),
+            ("not_friends", AccountError::Unknown("You aren't friends with that profile.".into())),
+            ("bad_party_code", AccountError::Unknown("That watch party code isn't valid.".into())),
+        ];
+        for (code, expected) in cases {
+            assert_eq!(map_pg_error(400, &json!({ "code": "P0001", "message": code })), expected);
+        }
     }
 }

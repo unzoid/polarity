@@ -1,14 +1,11 @@
+import Foundation
 import PolarKit
 import SwiftUI
 
 private struct ChosenSource: Identifiable {
-    let id: String
+    let id = UUID()
+    let playing: Playing
     let source: Source
-
-    init(source: Source) {
-        self.id = source.url
-        self.source = source
-    }
 }
 
 /// The sources the account's add-ons have for one video, best first, ranked by `PolarClient`
@@ -37,7 +34,7 @@ struct SourcesView: View {
         .navigationTitle(heading)
         .task { await load() }
         .fullScreenCover(item: $chosen) { picked in
-            PlayerScreen(playing: playing, source: picked.source)
+            PlayerScreen(playing: picked.playing, source: picked.source)
         }
     }
 
@@ -83,7 +80,7 @@ struct SourcesView: View {
     private func sourceRow(_ item: ScoredSourceItem) -> some View {
         let source = item.source
         return Button {
-            chosen = ChosenSource(source: source)
+            chosen = ChosenSource(playing: resolvedPlaying(), source: source)
         } label: {
             VStack(alignment: .leading, spacing: 6) {
                 Text(source.label.isEmpty ? source.addon : "\(source.label) · \(source.addon)")
@@ -96,6 +93,21 @@ struct SourcesView: View {
                 }
             }
         }
+    }
+
+    /// Resolves the latest saved progress for this video so switching sources or re-opening
+    /// playback never restarts from a stale `resumeAt`.
+    private func resolvedPlaying() -> Playing {
+        guard let client = library.client else { return playing }
+        let latest = client.progressFor(metaId: playing.card.id)
+            .first(where: { $0.videoId == playing.videoId })
+        guard let latest else { return playing }
+        return Playing(
+            card: playing.card,
+            videoId: playing.videoId,
+            episode: playing.episode,
+            resumeAt: resumeAt(latest)
+        )
     }
 
     private func emptyReason(_ response: ScoredSourcesResponse) -> String {

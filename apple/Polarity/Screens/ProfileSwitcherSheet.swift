@@ -13,11 +13,17 @@ struct ProfileSwitcherSheet: View {
     @State private var editingProfile: AccountProfile?
     @State private var creatingProfile = false
     @State private var pinGate: PinGateRequest?
+    @State private var deferredPinGate: VerifiedPinGate?
     @State private var profileToDelete: AccountProfile?
     @State private var importLocalOnSwitch = false
     @State private var busy = false
     @State private var errorMessage: String?
     @State private var feedbackCount = 0
+
+    private struct VerifiedPinGate {
+        let request: PinGateRequest
+        let pin: String
+    }
 
     private struct PinGateRequest: Identifiable {
         enum Purpose: Hashable {
@@ -229,22 +235,26 @@ struct ProfileSwitcherSheet: View {
                     .preferredColorScheme(model.settings.resolvedColorScheme)
                     .tint(PolarColors.ink)
             }
-            .sheet(item: $pinGate) { request in
+            .sheet(item: $pinGate, onDismiss: {
+                guard let verified = deferredPinGate else { return }
+                deferredPinGate = nil
+                switch verified.request.purpose {
+                case .switchTo:
+                    Task { await choose(verified.request.targetProfile, verifiedPin: verified.pin) }
+                case .edit:
+                    editingProfile = verified.request.targetProfile
+                case .delete:
+                    profileToDelete = verified.request.targetProfile
+                }
+            }) { request in
                 ProfilePinEntrySheet(
                     profile: request.guardProfile,
                     model: model,
                     title: request.title,
                     subtitle: request.subtitle,
                     onVerified: { pin in
+                        deferredPinGate = VerifiedPinGate(request: request, pin: pin)
                         pinGate = nil
-                        switch request.purpose {
-                        case .switchTo:
-                            Task { await choose(request.targetProfile, verifiedPin: pin) }
-                        case .edit:
-                            editingProfile = request.targetProfile
-                        case .delete:
-                            profileToDelete = request.targetProfile
-                        }
                     }
                 )
                 .polarPreferences(model.settings)
@@ -788,7 +798,13 @@ private struct ProfileEditorSheet: View {
     @State private var confirmingRemovePin = false
     @State private var showingPinSetup = false
     @State private var pendingPinAction: PendingPinAction?
+    @State private var deferredVerifiedPinAction: VerifiedPinAction?
     @State private var feedbackCount = 0
+
+    private struct VerifiedPinAction {
+        let action: PendingPinAction
+        let profile: AccountProfile
+    }
 
     private struct PendingLockChange {
         let viewingLimit: UInt8?
@@ -1205,7 +1221,26 @@ private struct ProfileEditorSheet: View {
             } message: {
                 Text("Anyone on this account will be able to open \"\(liveProfile?.name ?? "this profile")\" without entering a PIN.")
             }
-            .sheet(item: $pendingPinAction) { action in
+            .sheet(item: $pendingPinAction, onDismiss: {
+                guard let verified = deferredVerifiedPinAction else { return }
+                deferredVerifiedPinAction = nil
+                switch verified.action {
+                case .changePin:
+                    showingPinSetup = true
+                case .removePin:
+                    confirmingRemovePin = true
+                case let .updateRestrictions(change):
+                    Task {
+                        await applyLockUpdate(
+                            profile: verified.profile,
+                            pin: .keep,
+                            viewingLimit: change.viewingLimit,
+                            hideUnrated: change.hideUnrated,
+                            notice: change.notice
+                        )
+                    }
+                }
+            }) { action in
                 if let current = liveProfile, let guardProf = pinGuardProfile(for: current) {
                     let isGuardian = guardProf.id != current.id
                     let subtitle: String = {
@@ -1226,23 +1261,8 @@ private struct ProfileEditorSheet: View {
                         title: "Verify PIN",
                         subtitle: subtitle,
                         onVerified: { _ in
+                            deferredVerifiedPinAction = VerifiedPinAction(action: action, profile: current)
                             pendingPinAction = nil
-                            switch action {
-                            case .changePin:
-                                showingPinSetup = true
-                            case .removePin:
-                                confirmingRemovePin = true
-                            case let .updateRestrictions(change):
-                                Task {
-                                    await applyLockUpdate(
-                                        profile: current,
-                                        pin: .keep,
-                                        viewingLimit: change.viewingLimit,
-                                        hideUnrated: change.hideUnrated,
-                                        notice: change.notice
-                                    )
-                                }
-                            }
                         }
                     )
                     .polarPreferences(model.settings)

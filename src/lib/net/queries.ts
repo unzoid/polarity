@@ -1,11 +1,10 @@
 import { keepPreviousData, type QueryClient, useQueries, useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { libraryToggled } from "../library/libraryEvents";
-import { useCallback, useMemo } from "react";
+import { startTransition, useCallback, useMemo } from "react";
 import { api } from "../api";
 import { errorCode } from "../errors";
 import { LruSet } from "../lru";
 import { sync } from "../account/sync";
-import { aniZipLookup } from "../anime/anizip";
 import { isKitsuId } from "../anime/kitsu";
 import { usePref } from "../settings/prefs";
 import { keys } from "./queryKeys";
@@ -22,6 +21,7 @@ import type {
   MetaPreview,
   PersonPage,
   Progress,
+  RankedStream,
   SearchResults,
   Settings,
   SmartSearchRequest,
@@ -34,6 +34,8 @@ export { keys, queryClient };
 /** Local SQLite-backed queries: fresh across immediate tab/page switches; every mutation explicitly invalidates them. */
 const LOCAL_STALE = 30_000;
 const HOUR = 60 * 60_000;
+const STREAMS_STALE = 20 * 60_000;
+const STREAMS_PARTIAL_FAIL_STALE = 30_000;
 
 function useWithinLimit<T>(pick: (data: T, keep: <M extends MetaPreview>(list: M[]) => M[]) => T) {
   const viewing = useViewingLimit();
@@ -67,44 +69,138 @@ export const cachedLookup = (qc: QueryClient) => ({
   meta: (type: ContentType, id: string) => qc.fetchQuery(metaQuery(type, id)),
 });
 
+const animeLangStreamCache = new WeakMap<RankedStream, RankedStream>();
+const animeResultCacheAll = new WeakMap<StreamsResult, StreamsResult>();
+const animeResultCacheNo4k = new WeakMap<StreamsResult, StreamsResult>();
+
+function withAnimeDefaultLang(r: RankedStream): RankedStream {
+  if (r.quality.languages?.length) return r;
+  let cached = animeLangStreamCache.get(r);
+  if (!cached) {
+    cached = { ...r, quality: { ...r.quality, languages: ["ja"] } };
+    animeLangStreamCache.set(r, cached);
+  }
+  return cached;
+}
+
+export function applyAnimeStreamsTransform(d: StreamsResult, anime: boolean, animeNo4k: boolean): StreamsResult {
+  if (!anime) return d;
+  const cache = animeNo4k ? animeResultCacheNo4k : animeResultCacheAll;
+  const hit = cache.get(d);
+  if (hit) return hit;
+
+  let changed = false;
+  const out: RankedStream[] = [];
+  for (let i = 0; i < d.streams.length; i++) {
+    const r = d.streams[i];
+    if (animeNo4k && (r.quality.resolution ?? 0) >= 2160) {
+      changed = true;
+      continue;
+    }
+    const mapped = withAnimeDefaultLang(r);
+    if (mapped !== r) changed = true;
+    out.push(mapped);
+  }
+  const result = changed
+    ? { ...d, hidden: (d.hidden ?? 0) + (d.streams.length - out.length), streams: out }
+    : d;
+  cache.set(d, result);
+  return result;
+}
+
 function useStreamsSelect(videoId: string | undefined) {
   const anime = useIsAnime(videoId);
-  const no4k = anime && usePref("animeNo4k");
-  const select = useCallback((d: StreamsResult): StreamsResult => {
-    const kept = no4k ? d.streams.filter((r) => (r.quality.resolution ?? 0) < 2160) : d.streams;
-    return {
-      ...d, hidden: (d.hidden ?? 0) + d.streams.length - kept.length,
-      streams: kept.map((r) => (r.quality.languages?.length ? r : { ...r, quality: { ...r.quality, languages: ["ja"] } })),
-    };
-  }, [no4k]);
+  const animeNo4k = usePref("animeNo4k");
+  const select = useCallback((d: StreamsResult): StreamsResult => applyAnimeStreamsTransform(d, true, animeNo4k), [animeNo4k]);
   return anime ? select : undefined;
 }
 
-export const streamsQuery = (type: ContentType, videoId: string) => ({
+const partialTokens = new Map<string, number>();
+let partialSeq = 0;
+const bypassNextStreams = new Set<string>();
+
+export const streamsQuery = (type: ContentType, videoId: string, opts?: { bypassCache?: boolean }) => ({
   queryKey: keys.streams(type, videoId),
-  queryFn: async () => {
+  queryFn: async (ctx?: { client?: QueryClient }) => {
+    const targetClient = ctx?.client ?? queryClient;
     const partial = keys.streamsPartial(type, videoId);
+    const tokenKey = `${type}\0${videoId}`;
+    const hadActiveToken = partialTokens.has(tokenKey);
+    const token = ++partialSeq;
+    partialTokens.set(tokenKey, token);
+    const bypassCache = bypassNextStreams.delete(tokenKey) || !!opts?.bypassCache;
+    if (bypassCache || hadActiveToken) targetClient.removeQueries({ queryKey: partial });
     let done = false;
-    try { return await api.streams(type, videoId, (so) => void (!done && queryClient.setQueryData(partial, so))); }
-    finally { done = true; queryClient.removeQueries({ queryKey: partial }); }
+    let sawFirstNonEmpty = false;
+    try {
+      return await api.streams(
+        type,
+        videoId,
+        (so) => {
+          if (done || partialTokens.get(tokenKey) !== token) return;
+          if (!sawFirstNonEmpty && so.streams.length > 0) {
+            sawFirstNonEmpty = true;
+            targetClient.setQueryData(partial, so);
+          } else {
+            startTransition(() => {
+              if (!done && partialTokens.get(tokenKey) === token) {
+                targetClient.setQueryData(partial, so);
+              }
+            });
+          }
+        },
+        bypassCache ? { bypassCache: true } : undefined,
+      );
+    } finally {
+      done = true;
+      if (partialTokens.get(tokenKey) === token) {
+        partialTokens.delete(tokenKey);
+        targetClient.removeQueries({ queryKey: partial });
+      }
+    }
   },
-  staleTime: ({ state }: { state: { data?: StreamsResult } }) => (state.data && state.data.streams.length + (state.data.hidden ?? 0) > 0 ? 10 * 60_000 : 0),
+  retry: false,
+  staleTime: ({ state }: { state: { data?: StreamsResult } }) => {
+    const d = state.data;
+    if (!d || d.streams.length + (d.hidden ?? 0) === 0) return 0;
+    if ((d.failed?.length ?? 0) > 0) return STREAMS_PARTIAL_FAIL_STALE;
+    return STREAMS_STALE;
+  },
 });
+
+export function refreshStreams(qc: QueryClient, type: ContentType, videoId: string) {
+  bypassNextStreams.add(`${type}\0${videoId}`);
+  return qc.invalidateQueries({ queryKey: keys.streams(type, videoId), refetchType: "all" });
+}
 
 export const useStreams = (type: ContentType, videoId: string | undefined) =>
   useQuery({ ...streamsQuery(type, videoId ?? ""), enabled: !!videoId, select: useStreamsSelect(videoId) });
 
 export function usePartialStreams(type: ContentType, videoId: string | undefined) {
   const select = useStreamsSelect(videoId);
+  const selectPartial = useCallback(
+    (d: StreamsResult | null): StreamsResult | undefined => (d ? (select ? select(d) : d) : undefined),
+    [select],
+  );
   return useQuery({
-    queryKey: keys.streamsPartial(type, videoId ?? ""), queryFn: () => null as StreamsResult | null, enabled: false,
-    select: (d) => (d && select ? select(d) : d ?? undefined),
-  }).data ?? undefined;
+    queryKey: keys.streamsPartial(type, videoId ?? ""),
+    queryFn: () => null as StreamsResult | null,
+    enabled: false,
+    select: selectPartial,
+  }).data;
 }
+
+export const isAnimeQuery = (imdbId: string) => ({
+  queryKey: ["anime", "is-anime", imdbId] as const,
+  queryFn: () => api.isAnime(imdbId),
+  staleTime: 24 * HOUR,
+  gcTime: 24 * HOUR,
+  retry: false,
+});
 
 export function useIsAnime(videoId: string | undefined) {
   const imdb = videoId?.startsWith("tt") ? videoId.split(":")[0] : undefined;
-  const { data: anime } = useQuery({ ...aniZipLookup({ imdb_id: imdb ?? "" }), select: (zip) => !!zip, enabled: !!imdb, staleTime: 24 * 60 * 60_000, retry: false });
+  const { data: anime } = useQuery({ ...isAnimeQuery(imdb ?? ""), enabled: !!imdb });
   return !!videoId && (isKitsuId(videoId) || !!anime);
 }
 

@@ -72,6 +72,8 @@ impl Ratings {
 pub struct RatingsClient {
     http: reqwest::Client,
     cache: Mutex<HashMap<String, (Instant, Ratings)>>,
+    #[cfg(test)]
+    base_override: Mutex<Option<String>>,
 }
 
 impl Default for RatingsClient {
@@ -80,16 +82,40 @@ impl Default for RatingsClient {
     }
 }
 
+fn hash_key(key: Option<&str>) -> String {
+    let Some(k) = key else {
+        return "-".into();
+    };
+    let digest = ring::digest::digest(&ring::digest::SHA256, k.as_bytes());
+    let mut hex = String::with_capacity(16);
+    for b in &digest.as_ref()[..8] {
+        use std::fmt::Write;
+        let _ = write!(&mut hex, "{b:02x}");
+    }
+    hex
+}
+
+fn ratings_cache_key(imdb_id: &str, ty: &str, mdblist: Option<&str>, omdb: Option<&str>) -> String {
+    format!("{imdb_id}/{ty}/{}/{}", hash_key(mdblist), hash_key(omdb))
+}
+
 impl RatingsClient {
     pub fn with_client(http: reqwest::Client) -> Self {
-        Self { http, cache: Mutex::new(HashMap::new()) }
+        Self {
+            http,
+            cache: Mutex::new(HashMap::new()),
+            #[cfg(test)]
+            base_override: Mutex::new(None),
+        }
     }
 
     pub async fn get(&self, imdb_id: &str, ty: &str, mdblist: Option<&str>, omdb: Option<&str>) -> Ratings {
+        let mdblist = mdblist.map(str::trim).filter(|s| !s.is_empty());
+        let omdb = omdb.map(str::trim).filter(|s| !s.is_empty());
         if !imdb_id.starts_with("tt") || (mdblist.is_none() && omdb.is_none()) {
             return Ratings::default();
         }
-        let key = format!("{imdb_id}/{}/{}", mdblist.is_some(), omdb.is_some());
+        let key = ratings_cache_key(imdb_id, ty, mdblist, omdb);
         if let Some((at, hit)) = self.cache.locked().get(&key) {
             if at.elapsed() < TTL {
                 return hit.clone();
@@ -109,6 +135,10 @@ impl RatingsClient {
                 }
             }
         );
+        // Do not negatively cache when all configured providers failed (transient outage or invalid key).
+        if a.is_none() && b.is_none() {
+            return Ratings::default();
+        }
         let mut out = a.unwrap_or_default();
         if let Some(b) = b {
             out.fill_from(b);
@@ -131,6 +161,22 @@ impl RatingsClient {
         out
     }
 
+    fn mdblist_urls(&self, kind: &str, imdb_id: &str) -> (String, String) {
+        #[cfg(test)]
+        if let Some(b) = self.base_override.locked().clone() {
+            return (format!("{b}/mdblist/imdb/{kind}/{imdb_id}"), format!("{b}/mdblist/api/"));
+        }
+        (format!("https://api.mdblist.com/imdb/{kind}/{imdb_id}"), "https://mdblist.com/api/".to_owned())
+    }
+
+    fn omdb_url(&self) -> String {
+        #[cfg(test)]
+        if let Some(b) = self.base_override.locked().clone() {
+            return format!("{b}/omdb/");
+        }
+        "https://www.omdbapi.com/".to_owned()
+    }
+
     /// The answer as JSON, or `None` (logged by host: the query holds the key).
     async fn json(&self, url: &str, query: &[(&str, &str)]) -> Option<Value> {
         let req = self.http.get(url).timeout(Duration::from_secs(10)).query(query);
@@ -146,9 +192,10 @@ impl RatingsClient {
         let series = ty == "series";
         let kind = if series { "show" } else { "movie" };
         // The current API, then the older single endpoint (older keys).
-        let v = match self.json(&format!("https://api.mdblist.com/imdb/{kind}/{imdb_id}"), &[("apikey", key)]).await {
+        let (primary_url, legacy_url) = self.mdblist_urls(kind, imdb_id);
+        let v = match self.json(&primary_url, &[("apikey", key)]).await {
             Some(v) if v["ratings"].is_array() => v,
-            _ => self.json("https://mdblist.com/api/", &[("apikey", key), ("i", imdb_id)]).await?,
+            _ => self.json(&legacy_url, &[("apikey", key), ("i", imdb_id)]).await?,
         };
         let mut r = Ratings::default();
         for item in v["ratings"].as_array()? {
@@ -210,7 +257,8 @@ impl RatingsClient {
     }
 
     async fn omdb(&self, imdb_id: &str, key: &str) -> Option<Ratings> {
-        let v = self.json("https://www.omdbapi.com/", &[("apikey", key), ("i", imdb_id)]).await?;
+        let url = self.omdb_url();
+        let v = self.json(&url, &[("apikey", key), ("i", imdb_id)]).await?;
         if v["Response"] == "False" {
             return None;
         }
@@ -232,5 +280,71 @@ impl RatingsClient {
             }
         }
         Some(r)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::Arc;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpListener;
+
+    use super::*;
+
+    #[test]
+    fn cache_key_hashes_api_keys_and_distinguishes_changes() {
+        let k1 = ratings_cache_key("tt0000001", "movie", Some("key_a"), None);
+        let k2 = ratings_cache_key("tt0000001", "movie", Some("key_b"), None);
+        assert_ne!(k1, k2);
+        assert!(!k1.contains("key_a"));
+        assert!(!k2.contains("key_b"));
+    }
+
+    #[tokio::test]
+    async fn does_not_cache_when_all_configured_providers_fail() {
+        let hits = Arc::new(AtomicUsize::new(0));
+        let hits_srv = hits.clone();
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        tokio::spawn(async move {
+            while let Ok((mut stream, _)) = listener.accept().await {
+                let hits_srv = hits_srv.clone();
+                tokio::spawn(async move {
+                    let mut buf = [0u8; 2048];
+                    let _ = stream.read(&mut buf).await;
+                    let n = hits_srv.fetch_add(1, Ordering::SeqCst);
+                    let (status, body) = if n == 0 {
+                        (500, r#"{"Response":"False"}"#)
+                    } else {
+                        (200, r#"{"Response":"True","imdbRating":"8.4","Metascore":"81"}"#)
+                    };
+                    let resp = format!(
+                        "HTTP/1.1 {status} OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                        body.len()
+                    );
+                    let _ = stream.write_all(resp.as_bytes()).await;
+                });
+            }
+        });
+
+        let client = RatingsClient::with_client(reqwest::Client::new());
+        *client.base_override.locked() = Some(base);
+
+        // First call fails transiently (500): returns default and MUST NOT cache.
+        let r1 = client.get("tt0000001", "movie", None, Some("omdb_key")).await;
+        assert_eq!(r1.imdb, None);
+        assert!(client.cache.locked().is_empty());
+
+        // Second call succeeds and caches the ratings.
+        let r2 = client.get("tt0000001", "movie", None, Some("omdb_key")).await;
+        assert_eq!(r2.imdb, Some(8.4));
+        assert_eq!(r2.metacritic, Some(81));
+        assert_eq!(hits.load(Ordering::SeqCst), 2);
+
+        // Third call with same key hits cache (no extra HTTP request).
+        let r3 = client.get("tt0000001", "movie", None, Some("omdb_key")).await;
+        assert_eq!(r3.imdb, Some(8.4));
+        assert_eq!(hits.load(Ordering::SeqCst), 2);
     }
 }

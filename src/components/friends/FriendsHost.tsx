@@ -1,5 +1,6 @@
 import { Suspense, useEffect, useState } from "react";
 import { useAccount } from "../../lib/account";
+import { errorMessage } from "../../lib/errors";
 import { friends, setFriendsOpen, useFriends, useFriendsOpen, useWatching } from "../../lib/friends";
 import { joinParty, useParty, usePartySurface } from "../../lib/party";
 import { lazyNamed, usePresence } from "../../lib/ui";
@@ -44,14 +45,19 @@ function InviteToast({ tv }: { tv: boolean }) {
   const surface = usePartySurface();
   const invite = invites.at(-1) ?? null;
   const { shown, leaving } = usePresence(surface ? null : invite, TOAST_OUT_MS);
+  const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  useEffect(() => setError(null), [invite?.id]);
+  useEffect(() => { setError(null); setBusy(false); }, [invite?.id]);
   if (!shown) return null;
   const watchingTitle = presence[shown.from]?.watching?.title;
   const join = () => {
-    if (!profile) return;
-    joinParty(shown.party, profile).then(() => friends.dismissInvite(shown.id), (e: Error) => setError(e.message));
-    setFriendsOpen(true);
+    if (!profile || busy) return;
+    setBusy(true);
+    setError(null);
+    joinParty(shown.party, profile).then(
+      () => { friends.dismissInvite(shown.id); setFriendsOpen(false); },
+      (e: unknown) => { setBusy(false); setError(errorMessage(e)); },
+    );
   };
   return (
     <Toast
@@ -60,7 +66,7 @@ function InviteToast({ tv }: { tv: boolean }) {
       actions={
         !tv && (
           <>
-            <Button size="sm" variant="primary" className="toast-action" onClick={join}>Join</Button>
+            <Button size="sm" variant="primary" className="toast-action" busy={busy} disabled={busy} onClick={join}>Join</Button>
             <IconButton label="Dismiss" onClick={() => friends.dismissInvite(shown.id)}>
               <Close size={18} />
             </IconButton>

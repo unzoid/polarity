@@ -128,13 +128,33 @@ pub fn renumber(videos: Vec<Video>, imdb: &[Video]) -> Vec<Video> {
         }
     }
     // Pass 2: pair leftover TMDB episodes against unused IMDb episodes by normalized title.
-    let mut still_unmatched: Vec<Video> = Vec::new();
+    let mut after_title: Vec<(Video, Option<i64>)> = Vec::new();
     if !unmatched.is_empty() {
         let by_title = build_title_index(imdb, &used);
         for (v, v_day) in unmatched {
             match pick_by_title(&v, v_day, imdb, &idx.days, &by_title, &used) {
                 Some(i) => accept(v, v_day, i, &mut used),
-                None => still_unmatched.push(v),
+                None => after_title.push((v, v_day)),
+            }
+        }
+    }
+    // Pass 1b: pair remaining dated episodes with 2–3 day broadcast/timezone drift when the
+    // unused same-parity IMDb candidate is unique (and uncontested by another unmatched episode).
+    let mut still_unmatched: Vec<Video> = Vec::new();
+    if !after_title.is_empty() {
+        let mut drift_picks: Vec<Option<usize>> = Vec::with_capacity(after_title.len());
+        let mut target_counts: HashMap<usize, usize> = HashMap::new();
+        for (v, v_day) in &after_title {
+            let cand = v_day.and_then(|d| pick_unique_drift(v, d, imdb, &idx, &used));
+            if let Some(i) = cand {
+                *target_counts.entry(i).or_default() += 1;
+            }
+            drift_picks.push(cand);
+        }
+        for ((v, v_day), cand) in after_title.into_iter().zip(drift_picks) {
+            match cand {
+                Some(i) if !used[i] && target_counts.get(&i).copied() == Some(1) => accept(v, v_day, i, &mut used),
+                _ => still_unmatched.push(v),
             }
         }
     }
@@ -192,6 +212,7 @@ pub fn matches(videos: &[Video], imdb: &[Video]) -> Vec<Option<usize>> {
     }
     if any_unmatched {
         let by_title = build_title_index(imdb, &used);
+        let mut remaining_unmatched = false;
         for (slot, (v, &v_day)) in result.iter_mut().zip(videos.iter().zip(&days)) {
             if slot.is_some() {
                 continue;
@@ -199,6 +220,30 @@ pub fn matches(videos: &[Video], imdb: &[Video]) -> Vec<Option<usize>> {
             if let Some(i) = pick_by_title(v, v_day, imdb, &idx.days, &by_title, &used) {
                 used[i] = true;
                 *slot = Some(i);
+            } else {
+                remaining_unmatched = true;
+            }
+        }
+        if remaining_unmatched {
+            let mut drift_picks: Vec<Option<usize>> = Vec::with_capacity(videos.len());
+            let mut target_counts: HashMap<usize, usize> = HashMap::new();
+            for (slot, (v, &v_day)) in result.iter().zip(videos.iter().zip(&days)) {
+                let cand =
+                    if slot.is_none() { v_day.and_then(|d| pick_unique_drift(v, d, imdb, &idx, &used)) } else { None };
+                if let Some(i) = cand {
+                    *target_counts.entry(i).or_default() += 1;
+                }
+                drift_picks.push(cand);
+            }
+            for (slot, cand) in result.iter_mut().zip(drift_picks) {
+                if slot.is_none() {
+                    if let Some(i) = cand {
+                        if !used[i] && target_counts.get(&i).copied() == Some(1) {
+                            used[i] = true;
+                            *slot = Some(i);
+                        }
+                    }
+                }
             }
         }
     }
@@ -244,14 +289,33 @@ fn pick_by_title(
         .as_slice()
         .iter()
         .copied()
-        .filter(|&i| !used[i] && gap(i).is_none_or(|g| g <= TITLE_MATCH_MAX_DAYS))
+        .filter(|&i| {
+            !used[i] && (imdb[i].season == 0) == (v.season == 0) && gap(i).is_none_or(|g| g <= TITLE_MATCH_MAX_DAYS)
+        })
         .min_by_key(|&i| (gap(i).unwrap_or(i64::MAX), imdb[i].season, imdb[i].episode))
+}
+
+fn pick_unique_drift(v: &Video, day: i64, imdb: &[Video], idx: &ImdbIndex, used: &[bool]) -> Option<usize> {
+    let mut found: Option<usize> = None;
+    for d in [day - EARLY_DAYS, day - 2, day + 2, day + EARLY_DAYS] {
+        let Some(bucket) = idx.by_day.get(&d) else { continue };
+        for &i in bucket.as_slice() {
+            if used[i] || (imdb[i].season == 0) != (v.season == 0) {
+                continue;
+            }
+            if found.is_some() {
+                return None;
+            }
+            found = Some(i);
+        }
+    }
+    found
 }
 
 fn pick(v: &Video, v_day: Option<i64>, imdb: &[Video], idx: &ImdbIndex, used: &[bool]) -> Option<usize> {
     if let Some(day) = v_day {
         // Track best exact (season, episode) match (smallest IMDb index) and best nearby episode
-        // by `(gap, season, episode, i)` directly on the stack — zero heap allocation per episode.
+        // requiring matching regular-vs-special parity so season 0 specials never steal regular IDs.
         let mut exact_num: Option<usize> = None;
         let mut best_near: Option<(i64, u32, u32, usize)> = None;
         for d in [day - 1, day, day + 1] {
@@ -262,6 +326,9 @@ fn pick(v: &Video, v_day: Option<i64>, imdb: &[Video], idx: &ImdbIndex, used: &[
                         continue;
                     }
                     let r = &imdb[i];
+                    if (r.season == 0) != (v.season == 0) {
+                        continue;
+                    }
                     if r.season == v.season && r.episode == v.episode {
                         exact_num = Some(exact_num.map_or(i, |prev| prev.min(i)));
                     }
@@ -275,8 +342,8 @@ fn pick(v: &Video, v_day: Option<i64>, imdb: &[Video], idx: &ImdbIndex, used: &[
         if let Some(i) = exact_num {
             return Some(i);
         }
-        // Several on one day (double episodes): the closest date, then the
-        // first in IMDb's order, so a day's episodes pair up in order.
+        // Several on one day (double episodes): closest date, then first in IMDb's order,
+        // so a day's episodes pair up in order.
         if let Some((_, _, _, i)) = best_near {
             return Some(i);
         }
@@ -488,5 +555,38 @@ mod tests {
             (out[3].released.as_deref(), out[4].released.as_deref(), out[5].released.as_deref()),
             (Some("2002-02-10"), Some("2002-02-17"), Some("2002-09-15"))
         );
+    }
+
+    #[test]
+    fn specials_never_steal_regular_ids_and_unique_two_day_drift_matches() {
+        // Same-day OVA (season 0) must not steal a regular episode's ID when seasons differ.
+        let tmdb =
+            eps(&[(1, 50, Some("2021-04-10"), "Regular Episode Fifty"), (0, 3, Some("2021-04-10"), "Bonus OVA")]);
+        let imdb = eps(&[(0, 1, Some("2021-04-10"), "IMDb OVA"), (3, 5, Some("2021-04-10"), "IMDb Ep 5")]);
+        let out = renumber(tmdb, &imdb);
+        assert_eq!(ids(&out), [("tt1:0:1", "Bonus OVA"), ("tt1:3:5", "Regular Episode Fifty")]);
+
+        // 2-day broadcast drift across misaligned seasons with slightly differing titles pairs uniquely via Pass 1b.
+        let tmdb_drift = eps(&[(1, 13, Some("2020-04-05"), "The Hero"), (1, 14, Some("2020-04-12"), "Next Day")]);
+        let imdb_drift = eps(&[(2, 1, Some("2020-04-07"), "Hero"), (2, 2, Some("2020-04-12"), "Next Day")]);
+        let out_drift = renumber(tmdb_drift, &imdb_drift);
+        assert_eq!(ids(&out_drift), [("tt1:2:1", "The Hero"), ("tt1:2:2", "Next Day")]);
+
+        // TMDB Season 0 special listed BEFORE regular episode on same day (or matching title)
+        // when IMDb only lists the regular episode must NEVER steal the regular episode's ID.
+        let tmdb_special_first =
+            eps(&[(0, 1, Some("2022-05-01"), "Recap Special"), (1, 5, Some("2022-05-01"), "The Real Fifth Episode")]);
+        let imdb_only_regular = eps(&[(2, 5, Some("2022-05-01"), "IMDb Ep 5")]);
+        let out_sp = renumber(tmdb_special_first, &imdb_only_regular);
+        assert_eq!(ids(&out_sp), [("tt1:0:1", "Recap Special"), ("tt1:2:5", "The Real Fifth Episode")]);
+
+        // Title-fallback pass must also enforce regular-vs-special parity.
+        let tmdb_title_sp = eps(&[
+            (0, 2, Some("2022-06-01"), "Grand Finale Preview"),
+            (1, 12, Some("2022-06-05"), "Grand Finale Preview"),
+        ]);
+        let imdb_title_reg = eps(&[(1, 12, Some("2022-06-20"), "Grand Finale Preview")]);
+        let out_title = renumber(tmdb_title_sp, &imdb_title_reg);
+        assert_eq!(ids(&out_title), [("tt1:0:2", "Grand Finale Preview"), ("tt1:1:12", "Grand Finale Preview")]);
     }
 }
