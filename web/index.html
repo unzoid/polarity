@@ -3,13 +3,16 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
-    <title>Polarity</title>
-    <meta name="description" content="Polarity is a desktop player and library for shows, movies and anime, with a TV mode." />
-    <meta name="theme-color" content="#fbfbff" media="(prefers-color-scheme: light)" />
-    <meta name="theme-color" content="#07070d" media="(prefers-color-scheme: dark)" />
+    <script>try{var t=localStorage.getItem("polarity:theme");if(t==="light"||t==="dark")document.documentElement.dataset.theme=t}catch(e){}</script>
+    <title>Polarity: a player and library for shows, movies and anime</title>
+    <meta name="description" content="Polarity is a free, open-source player and library for shows, movies and anime on Windows, macOS and Linux, with watch parties and a TV mode." />
+    <meta name="theme-color" content="#F8F8F7" media="(prefers-color-scheme: light)" />
+    <meta name="theme-color" content="#0C0C0F" media="(prefers-color-scheme: dark)" />
     <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
     <link rel="apple-touch-icon" href="/icon.png" />
-    <link rel="preload" as="image" href="/profiles.webp" fetchpriority="high" />
+    <link rel="preload" as="image" href="/fields/bg-spectrum.webp" type="image/webp" fetchpriority="high" />
+    <link rel="preload" as="image" href="/shots/show-light-1200.webp" imagesrcset="/shots/show-light-1200.webp 1x, /shots/show-light-2400.webp 2x" media="(prefers-color-scheme: light)" fetchpriority="high" />
+    <link rel="preload" as="image" href="/shots/show-dark-1200.webp" imagesrcset="/shots/show-dark-1200.webp 1x, /shots/show-dark-2400.webp 2x" media="(prefers-color-scheme: dark)" fetchpriority="high" />
   </head>
   <body>
     <div id="root"></div>

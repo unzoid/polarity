@@ -1,18 +1,12 @@
 import { createResource, createRoot } from "solid-js";
-import type { Platform, Release } from "../../server/app";
+import { parseRelease, RELEASE_GITHUB_URL, type Platform, type Release } from "../../server/app";
+import { detectPlatform, isMobilePlatform, PLATFORM_NAMES, platformCtaName } from "./platform";
 
 export type { Platform, Installer } from "../../server/app";
+export { detectPlatform, isMobilePlatform, PLATFORM_NAMES, platformCtaName };
 
 export const RELEASES_PAGE = "https://github.com/unzoid/polarity/releases/latest";
 export const DOWNLOAD_PAGE = "/download/";
-
-export const PLATFORM_NAMES: Record<Platform, string> = {
-  windows: "Windows",
-  macos: "macOS",
-  linux: "Linux",
-  android: "Android",
-  ios: "iOS",
-};
 
 const CACHE_KEY = "polarity:release:v1";
 const CACHE_TTL_MS = 5 * 60 * 1000;
@@ -37,18 +31,48 @@ function writeSessionCache(data: Release) {
   }
 }
 
+function fetchWithTimeout(url: string, timeoutMs: number, init?: RequestInit): Promise<Response> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  return fetch(url, { ...init, signal: controller.signal }).finally(() => clearTimeout(timer));
+}
+
 async function fetchRelease(): Promise<Release | null> {
   const cached = readSessionCache();
   if (cached) return cached;
+
   try {
-    const res = await fetch("/api/release", { signal: AbortSignal.timeout(5000) });
-    if (!res.ok) return null;
-    const data = (await res.json()) as Release;
-    writeSessionCache(data);
-    return data;
+    const res = await fetchWithTimeout("/api/release", 5000);
+    if (res.ok) {
+      const data = (await res.json()) as Release;
+      if (data?.version) {
+        writeSessionCache(data);
+        return data;
+      }
+    }
   } catch {
-    return null;
+    // Fall through to direct GitHub fallback.
   }
+
+  // Fallback directly to GitHub from the visitor's browser if the edge worker is rate-limited.
+  try {
+    const res = await fetchWithTimeout(RELEASE_GITHUB_URL, 6000, {
+      headers: {
+        accept: "application/vnd.github+json",
+        "x-github-api-version": "2022-11-28",
+      },
+    });
+    if (!res.ok) return null;
+    const data = parseRelease(await res.json());
+    if (data.version) {
+      writeSessionCache(data);
+      return data;
+    }
+  } catch {
+    // Both API and direct GitHub unavailable.
+  }
+
+  return null;
 }
 
 type ReleaseReader = (() => Release | null | undefined) & { readonly loading: boolean };
@@ -67,19 +91,7 @@ const readRelease = (() => ensureRelease()()) as ReleaseReader;
 Object.defineProperty(readRelease, "loading", { get: () => ensureRelease().loading });
 export const release = readRelease;
 
-export function detectPlatform(): Platform | null {
-  if (typeof navigator === "undefined") return null;
-  const ua = navigator.userAgent;
-  if (/Windows/i.test(ua)) return "windows";
-  if (/Macintosh|Mac OS X/i.test(ua)) {
-    if (/iPhone|iPad|iPod/i.test(ua) || navigator.maxTouchPoints > 1) return null;
-    return "macos";
-  }
-  if (/Linux/i.test(ua) && !/Android/i.test(ua)) return "linux";
-  return null;
-}
-
-/** The visitor's desktop platform, or null on phones and unknown systems. */
+/** The visitor's detected platform (desktop or mobile), or null on unknown systems. */
 export const platform = detectPlatform();
 
 /** Best installer for the visitor's platform, if one has shipped. */
