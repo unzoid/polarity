@@ -21,8 +21,10 @@ export function silentWav(seconds = 90, rate = 8000): Buffer {
   return wav;
 }
 
+let cachedSilentWav: Buffer | undefined;
+
 export async function serveMedia(page: Page): Promise<void> {
-  const wav = silentWav();
+  const wav = (cachedSilentWav ??= silentWav());
   await page.route("https://media.example/**", (route) => {
     const range = route.request().headers().range;
     const headers = { "Content-Type": "audio/wav", "Accept-Ranges": "bytes", "Access-Control-Allow-Origin": "*" };

@@ -1,6 +1,6 @@
 import type { Locator, Page } from "@playwright/test";
 import {
-  boxOf, closeWith, deepLink, expect, expectPlayer, initStorage, labelShowsWhole,
+  boxOf, closeWith, deepLink, expect, expectPlayer, labelShowsWhole,
   mockAnimeGenreBrowse, partySurfaces, pressKeys, serveYouTube, TALL_LABELS, test, torrentOpens,
 } from "./fixtures";
 import { png } from "./media";
@@ -41,16 +41,18 @@ test("arrows move between cards and Back returns to the same card", async ({ app
   await expect(app.getByRole("heading", { level: 2, name: "Trending Now" })).toBeVisible();
 });
 
-test("an add-on's catalogs switched on are rails under Trending Now; one that fails leaves itself out (#206)", async ({ app }) => {
-  await initStorage(app, { "polar.prefs": { addonCatalogsHome: '{"on":["example.lists"],"order":[]}' } });
-  await expectFocus(app, "The Understudies");
-  await pressKeys(app, "ArrowDown", "ArrowDown");
-  await expect(app.getByRole("heading", { level: 2, name: "Staff Picks · Example Lists" })).toBeVisible();
-  await pressKeys(app, "ArrowDown");
-  await expect(app.getByRole("heading", { level: 2, name: "Weekend Series · Example Lists" })).toBeVisible();
-  await expect(app.getByRole("heading", { level: 2, name: "Late Night · Example Lists" })).toHaveCount(0);
-  await pressKeys(app, "Enter");
-  await expect(app.getByRole("heading", { level: 1 })).toBeVisible();
+test.describe(() => {
+  test.use({ appStorage: { "polar.prefs": { addonCatalogsHome: '{"on":["example.lists"],"order":[]}' } } });
+  test("an add-on's catalogs switched on are rails under Trending Now; one that fails leaves itself out (#206)", async ({ app }) => {
+    await expectFocus(app, "The Understudies");
+    await pressKeys(app, "ArrowDown", "ArrowDown");
+    await expect(app.getByRole("heading", { level: 2, name: "Staff Picks · Example Lists" })).toBeVisible();
+    await pressKeys(app, "ArrowDown");
+    await expect(app.getByRole("heading", { level: 2, name: "Weekend Series · Example Lists" })).toBeVisible();
+    await expect(app.getByRole("heading", { level: 2, name: "Late Night · Example Lists" })).toHaveCount(0);
+    await pressKeys(app, "Enter");
+    await expect(app.getByRole("heading", { level: 1 })).toBeVisible();
+  });
 });
 
 test("the section tabs are reached from the top row", async ({ app }) => {
@@ -212,21 +214,23 @@ test("in the player's Sources, holding OK on a row opens its menu, Info opens th
   await expect(app.locator(".player")).toHaveCount(1);
 });
 
-test("in the player's Sources, OK on a torrent row tries it, after one failed and for the failed one again (#393)", async ({ app }) => {
-  await initStorage(app, { "polar.fakeTorrents": "1", "polar.prefs": { torrentNotice: false } });
-  await openQuietMachines(app);
-  await pressKeys(app, "Enter");
-  const choose = app.getByRole("button", { name: "Choose Another Source" });
-  await expect(choose).toBeFocused();
-  const rows = app.getByRole("radiogroup", { name: "Sources" }).locator(".dk-pl-src-row");
-  for (const n of [1, 0]) {
-    const before = await torrentOpens(app);
+test.describe(() => {
+  test.use({ appStorage: { "polar.fakeTorrents": "1", "polar.prefs": { torrentNotice: false } } });
+  test("in the player's Sources, OK on a torrent row tries it, after one failed and for the failed one again (#393)", async ({ app }) => {
+    await openQuietMachines(app);
     await pressKeys(app, "Enter");
-    await expect(rows.first()).toBeVisible();
-    await focusEnter(rows.nth(n));
-    await expect.poll(() => torrentOpens(app)).toBe(before + 1);
+    const choose = app.getByRole("button", { name: "Choose Another Source" });
     await expect(choose).toBeFocused();
-  }
+    const rows = app.getByRole("radiogroup", { name: "Sources" }).locator(".dk-pl-src-row");
+    for (const n of [1, 0]) {
+      const before = await torrentOpens(app);
+      await pressKeys(app, "Enter");
+      await expect(rows.first()).toBeVisible();
+      await focusEnter(rows.nth(n));
+      await expect.poll(() => torrentOpens(app)).toBe(before + 1);
+      await expect(choose).toBeFocused();
+    }
+  });
 });
 
 test.describe("signed in, on a fresh profile", () => {
@@ -242,85 +246,101 @@ test.describe("signed in, on a fresh profile", () => {
     await expectFocus(app, /^Copy invite$/i);
   });
 
-  test("Friends from the side menu: friends in a party first; OK joins the party (#135)", async ({ app }) => {
-    await app.goto("/fake.html?account=1&friends=1");
-    await expect(app.locator(".tv-rail-title", { hasText: "Friends" })).toHaveCount(0);
-    await app.getByRole("button", { name: "Menu" }).click();
-    await app.getByRole("dialog", { name: "Menu" }).getByRole("button", { name: /^Friends/ }).click();
-    const panel = app.getByRole("dialog", { name: "Friends" }), first = panel.locator(".tv-friend").first();
-    await expect(first).toContainText("Sam");
-    await expect(first).toContainText("In a watch party · Big Buck Bunny");
-    await expect(panel).toContainText("1 friend request");
-    await focusEnter(first);
-    await expect(panel).toContainText("Joining the watch party…");
+  test.describe(() => {
+    test.use({ appQuery: "friends=1" });
+    test("Friends from the side menu: friends in a party first; OK joins the party (#135)", async ({ app }) => {
+      await expect(app.locator(".tv-rail-title", { hasText: "Friends" })).toHaveCount(0);
+      await app.getByRole("button", { name: "Menu" }).click();
+      await app.getByRole("dialog", { name: "Menu" }).getByRole("button", { name: /^Friends/ }).click();
+      const panel = app.getByRole("dialog", { name: "Friends" }), first = panel.locator(".tv-friend").first();
+      await expect(first).toContainText("Sam");
+      await expect(first).toContainText("In a watch party · Big Buck Bunny");
+      await expect(panel).toContainText("1 friend request");
+      await focusEnter(first);
+      await expect(panel).toContainText("Joining the watch party…");
+    });
   });
 });
 
-test("Downloads opens from the Library's rail and its shows open and close with the remote (#15)", async ({ app }) => {
-  await app.goto("/fake.html?downloads=many");
-  await pressKeys(app, "ArrowUp");
-  await app.getByRole("button", { name: "Library", exact: true }).click();
-  await app.getByRole("button", { name: "All Downloads" }).click();
-  await expect(app.getByRole("heading", { level: 1, name: "Downloads" })).toBeVisible();
-  await focusEnter(app.getByRole("button", { name: /^Low Water Station,/ }));
-  await expectFocus(app, /^Play S\d+, E\d+/);
-  await expect(app.locator(".tv-dl-ep").first()).toBeVisible();
-  await pressKeys(app, "Backspace");
-  await expectFocus(app, /^Low Water Station,/);
-  await pressKeys(app, "ContextMenu");
-  const menu = app.getByRole("menu");
-  await expect(menu).toBeVisible();
-  await focusEnter(menu.getByRole("menuitem", { name: "Delete All" }));
-  await expect(menu.getByRole("menuitem", { name: /^Press Again to Delete/ })).toBeVisible();
-  await closeWith(app, "Backspace", menu);
-  await expectFocus(app, /^Low Water Station,/);
-  await pressKeys(app, "Backspace");
-  await expectFocus(app, "All Downloads");
+test.describe(() => {
+  test.use({ appQuery: "downloads=many" });
+  test("Downloads opens from the Library's rail and its shows open and close with the remote (#15)", async ({ app }) => {
+    await pressKeys(app, "ArrowUp");
+    await app.getByRole("button", { name: "Library", exact: true }).click();
+    await app.getByRole("button", { name: "All Downloads" }).click();
+    await expect(app.getByRole("heading", { level: 1, name: "Downloads" })).toBeVisible();
+    await focusEnter(app.getByRole("button", { name: /^Low Water Station,/ }));
+    await expectFocus(app, /^Play S\d+, E\d+/);
+    await expect(app.locator(".tv-dl-ep").first()).toBeVisible();
+    await pressKeys(app, "Backspace");
+    await expectFocus(app, /^Low Water Station,/);
+    await pressKeys(app, "ContextMenu");
+    const menu = app.getByRole("menu");
+    await expect(menu).toBeVisible();
+    await focusEnter(menu.getByRole("menuitem", { name: "Delete All" }));
+    await expect(menu.getByRole("menuitem", { name: /^Press Again to Delete/ })).toBeVisible();
+    await closeWith(app, "Backspace", menu);
+    await expectFocus(app, /^Low Water Station,/);
+    await pressKeys(app, "Backspace");
+    await expectFocus(app, "All Downloads");
+  });
 });
 
-test("signed out, the TV offers the phone first; denied, it says so and gets a new code (#133)", async ({ app }) => {
-  await app.goto("/fake.html?account=signed-out");
-  await expect(app.locator(".si-start-actions button").first()).toHaveAccessibleName("Sign In with Your Phone");
-  await focusEnter(app.getByRole("button", { name: "Sign in with your phone" }));
-  const code = app.locator(".auth-device-code");
-  await expect(code).toHaveText(/^[A-HJKMNP-Z2-9]{4}-[A-HJKMNP-Z2-9]{4}$/);
-  const first = await code.textContent();
-  await app.evaluate(() => (globalThis as unknown as { __polarFakeTv: { answer(a: boolean): void } }).__polarFakeTv.answer(false));
-  await expect(app.getByText("The sign-in was denied on the other device.")).toBeVisible({ timeout: 10_000 });
-  await focusEnter(app.getByRole("button", { name: "Get a new code" }));
-  await expect(code).toHaveText(/^[A-HJKMNP-Z2-9]{4}-[A-HJKMNP-Z2-9]{4}$/);
-  expect(await code.textContent()).not.toBe(first);
+test.describe(() => {
+  test.use({ appQuery: "account=signed-out" });
+  test("signed out, the TV offers the phone first; denied, it says so and gets a new code (#133)", async ({ app }) => {
+    await expect(app.locator(".si-start-actions button").first()).toHaveAccessibleName("Sign In with Your Phone");
+    await focusEnter(app.getByRole("button", { name: "Sign in with your phone" }));
+    const code = app.locator(".auth-device-code");
+    await expect(code).toHaveText(/^[A-HJKMNP-Z2-9]{4}-[A-HJKMNP-Z2-9]{4}$/);
+    const first = await code.textContent();
+    await app.evaluate(() => (globalThis as unknown as { __polarFakeTv: { answer(a: boolean): void } }).__polarFakeTv.answer(false));
+    await expect(app.getByText("The sign-in was denied on the other device.")).toBeVisible({ timeout: 10_000 });
+    await focusEnter(app.getByRole("button", { name: "Get a new code" }));
+    await expect(code).toHaveText(/^[A-HJKMNP-Z2-9]{4}-[A-HJKMNP-Z2-9]{4}$/);
+    expect(await code.textContent()).not.toBe(first);
+  });
 });
 
-test("when Settings' source filters leave out every source, the error screen opens TV's Sources settings (#435)", async ({ app }) => {
-  await app.goto("/fake.html?sources=filtered");
-  await openQuietMachines(app);
-  await pressKeys(app, "Enter");
-  const status = app.locator(".player-status");
-  await expect(status).toContainText("Your source filters left out every source.");
-  await focusEnter(status.getByRole("button", { name: "Open Settings" }));
-  await expect(app.locator(".player")).toHaveCount(0);
-  await expect(app.locator(".tv-settings")).toContainText("Filters Hide Other Sources");
+test.describe(() => {
+  test.use({ appQuery: "sources=filtered" });
+  test("when Settings' source filters leave out every source, the error screen opens TV's Sources settings (#435)", async ({ app }) => {
+    await openQuietMachines(app);
+    await pressKeys(app, "Enter");
+    const status = app.locator(".player-status");
+    await expect(status).toContainText("Your source filters left out every source.");
+    await focusEnter(status.getByRole("button", { name: "Open Settings" }));
+    await expect(app.locator(".player")).toHaveCount(0);
+    await expect(app.locator(".tv-settings")).toContainText("Filters Hide Other Sources");
+  });
 });
 
-test("when no add-on was asked, the error screen opens TV mode's own Add-ons page, staying in TV mode (#435)", async ({ app }) => {
-  await app.goto("/fake.html?sources=none");
-  await openQuietMachines(app);
-  await pressKeys(app, "Enter");
-  await focusEnter(app.locator(".player-status").getByRole("button", { name: "Open Add-ons" }));
-  await expect(app.locator(".tv-main")).toHaveCount(1);
-  await expect(app.getByRole("heading", { level: 1, name: "Add-ons" })).toBeVisible();
-  await expect(app.getByText("Install Add-on by URL")).toBeVisible();
+test.describe(() => {
+  test.use({ appQuery: "sources=none" });
+  test("when no add-on was asked, the error screen opens TV mode's own Add-ons page, staying in TV mode (#435)", async ({ app }) => {
+    await openQuietMachines(app);
+    await pressKeys(app, "Enter");
+    await focusEnter(app.locator(".player-status").getByRole("button", { name: "Open Add-ons" }));
+    await expect(app.locator(".tv-main")).toHaveCount(1);
+    await expect(app.getByRole("heading", { level: 1, name: "Add-ons" })).toBeVisible();
+    await expect(app.getByText("Install Add-on by URL")).toBeVisible();
+  });
 });
 
-test("Continue Watching cards show the title's logo where it has one, as desktop's do (#437)", async ({ app }) => {
+test.describe(() => {
   const letters = `<svg xmlns="http://www.w3.org/2000/svg" width="400" height="100">${Array.from({ length: 10 }, (_, i) => `<rect x="${i * 40}" y="25" width="28" height="50" fill="#fff"/>`).join("")}</svg>`;
-  await app.route("https://art.example/logo/**", (route) => route.fulfill({ body: letters, contentType: "image/svg+xml", headers: { "access-control-allow-origin": "*" } }));
-  await app.goto("/fake.html?logos=1");
-  const first = app.locator(".tv-rail").filter({ has: app.locator(".tv-rail-title", { hasText: "Continue Watching" }) }).locator(".tv-card").first();
-  await expect(first.locator("img.tv-card-logo")).toBeVisible();
-  await expect(first.locator("img.tv-card-logo")).toHaveAttribute("src", /^https:\/\/art\.example\/logo\/.+\.svg$/);
-  await expect(first.locator(".tv-card-name")).toHaveCount(0);
+  test.use({
+    appQuery: "logos=1",
+    appRoutes: {
+      "https://art.example/logo/**": { body: letters, contentType: "image/svg+xml", headers: { "access-control-allow-origin": "*" } },
+    },
+  });
+  test("Continue Watching cards show the title's logo where it has one, as desktop's do (#437)", async ({ app }) => {
+    const first = app.locator(".tv-rail").filter({ has: app.locator(".tv-rail-title", { hasText: "Continue Watching" }) }).locator(".tv-card").first();
+    await expect(first.locator("img.tv-card-logo")).toBeVisible();
+    await expect(first.locator("img.tv-card-logo")).toHaveAttribute("src", /^https:\/\/art\.example\/logo\/.+\.svg$/);
+    await expect(first.locator(".tv-card-name")).toHaveCount(0);
+  });
 });
 
 test("Continue Watching cards show the name where a title has no logo (#437)", async ({ app }) => {

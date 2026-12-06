@@ -130,6 +130,7 @@ test("desk player uses Netflix chrome and edge sheets (Episodes, Audio & Subtitl
   ]) await expect(el).toBeVisible();
 
   const withSheet = async (trigger: Locator, name: string, check: (sheet: Locator) => Promise<void>) => {
+    await wakeControls(app);
     await trigger.click();
     const sheet = player.getByRole("dialog", { name });
     await expect(sheet).toBeVisible();
@@ -157,12 +158,14 @@ test("desk player uses Netflix chrome and edge sheets (Episodes, Audio & Subtitl
     await expect(s.locator(".dk-pl-src-row").first()).toBeVisible();
   });
 
+  await wakeControls(app);
   await player.locator(".dk-pl-top").getByRole("button", { name: "Sleep Timer" }).click();
   const sleepSheet = player.getByRole("dialog", { name: "Sleep Timer" });
   await expect(sleepSheet).toBeVisible();
   await sleepSheet.getByRole("radio", { name: "15 minutes" }).click();
   await expect(sleepSheet).toBeHidden();
   await expect(player.getByRole("timer")).toBeVisible();
+  await wakeControls(app);
   await player.locator(".dk-pl-top .dk-pl-close").click();
   await expect(player).toHaveCount(0);
 });
