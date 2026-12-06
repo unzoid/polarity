@@ -6,7 +6,9 @@ import { useDeskUi } from "./desk/mode";
 import { ProfileSwitchHost } from "./desk/ProfileSwitch";
 import { useAccount } from "./lib/account";
 import { askPin, setPinAsker, type PinAnswer, type PinRequest } from "./lib/account/unlock";
+import { clearEpisodeBatchUndo } from "./lib/anime/bingePlan";
 import { api } from "./lib/api";
+import { clearDismissedContinue } from "./lib/library/continuePrefs";
 import { keys, queryClient, useSettings } from "./lib/net";
 import { useNotifications } from "./lib/notifications";
 import { appWindow, formFactor, guardTaps, isDesktop, longPressMenus, onLongPress, openContextMenu, os } from "./lib/platform";
@@ -221,11 +223,11 @@ export function App() {
   useLayoutEffect(() => {
     if (!settings) return;
     const root = document.documentElement;
-    applyAccent(resolveAccent(settings), scheme, root);
-    root.dataset.cardSize = settings.cardSize ?? "medium";
     root.dataset.reduceMotion = settings.reduceMotion ?? "system";
+    root.dataset.cardSize = settings.cardSize ?? "medium";
     root.dataset.hideThumbs = String(!!settings.hideEpisodeThumbs);
     root.dataset.hideOverviews = String(!!settings.hideEpisodeDescriptions);
+    applyAccent(resolveAccent(settings), scheme, root);
   }, [settings, scheme]);
 
   const reduce = settings?.reduceMotion;
@@ -259,6 +261,11 @@ function GateScreen() {
   const { status, profile } = useAccount();
   const { data: settings, isFetched } = useSettings();
   const tv = useTvMode();
+  const profileKey = profile?.id ?? (status === "guest" ? "guest" : "");
+  useEffect(() => {
+    clearEpisodeBatchUndo();
+    clearDismissedContinue();
+  }, [profileKey]);
   const shell = <div className="account-shell" />;
   switch (status) {
     case "loading":

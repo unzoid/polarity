@@ -110,12 +110,12 @@ describe("playQueue store & pure operations", () => {
     try {
       const a = addToQueue({ metaId: "tt101", type: "movie", name: "Dune" }, { silent: true })!;
       const b = addToQueue({ metaId: "tt102", type: "movie", name: "Blade Runner" }, { silent: true })!;
-      const c = playNext({ metaId: "tt103", type: "movie", name: "Interstellar" });
+      const c = playNext({ metaId: "tt103", type: "movie", name: "Interstellar" })!;
       expect(getPlayQueue().map((q) => q.metaId)).toEqual(["tt103", "tt101", "tt102"]);
       expect(c.uid).toBeTruthy();
 
       // Calling playNext on existing item 'b' moves it to index 0, keeping its uid.
-      const bumped = playNext({ metaId: "tt102", type: "movie", name: "Blade Runner" });
+      const bumped = playNext({ metaId: "tt102", type: "movie", name: "Blade Runner" })!;
       expect(bumped.uid).toBe(b.uid);
       expect(getPlayQueue().map((q) => q.uid)).toEqual([b.uid, c.uid, a.uid]);
       expect(toasts.map((t) => t.message)).toEqual(["Added to Play Next", "Added to Play Next"]);
@@ -186,10 +186,17 @@ describe("playQueue store & pure operations", () => {
     expect(addToQueue({ metaId: "tt999", type: "movie", name: "Overflow" }, { silent: true })).toBeNull();
     expect(getPlayQueue()).toHaveLength(MAX_QUEUE_ITEMS);
 
-    // playNext inserts at index 0 and drops tail item to stay at 100.
-    playNext({ metaId: "tt-top", type: "movie", name: "Urgent Pick" }, { silent: true });
+    // playNext refuses a new item when full (without dropping the 100th item),
+    // while still moving an already-queued item to index 0.
+    expect(playNext({ metaId: "tt-top", type: "movie", name: "Urgent Pick" }, { silent: true })).toBeNull();
     expect(getPlayQueue()).toHaveLength(MAX_QUEUE_ITEMS);
-    expect(getPlayQueue()[0].metaId).toBe("tt-top");
+    expect(getPlayQueue()[0].metaId).toBe("tt0");
+    expect(getPlayQueue()[MAX_QUEUE_ITEMS - 1].metaId).toBe("tt99");
+
+    const moved = playNext({ metaId: "tt99", type: "movie", name: "Movie 99" }, { silent: true });
+    expect(moved?.metaId).toBe("tt99");
+    expect(getPlayQueue()).toHaveLength(MAX_QUEUE_ITEMS);
+    expect(getPlayQueue()[0].metaId).toBe("tt99");
     expect(getPlayQueue()[MAX_QUEUE_ITEMS - 1].metaId).toBe("tt98");
 
     // readQueue caps raw payloads at 100 too.

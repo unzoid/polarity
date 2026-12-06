@@ -1,33 +1,12 @@
 /* Desk Downloads insights: segmented storage breakdown, sort bar, and bulk queue controls */
 
+/* Storage: a slim bar and a text legend inside the page summary, no card. Greys by rank; the accent stays for actions. */
 .dk-dl-storage {
-  margin-top: 16px;
-  padding: 14px 16px;
-  border-radius: 12px;
-  background: rgb(var(--ink) / 0.035);
-  border: 1px solid rgb(var(--ink) / 0.09);
-}
-
-.dk-dl-storage-head {
+  flex: 1 1 100%;
   display: flex;
-  align-items: baseline;
-  justify-content: space-between;
-  gap: 12px;
-  margin-bottom: 10px;
-}
-
-.dk-dl-storage-title {
-  margin: 0;
-  font-size: 12px;
-  font-weight: 650;
-  letter-spacing: 0.01em;
-  color: var(--text-3);
-}
-
-.dk-dl-storage-total {
-  font-size: 12.5px;
-  font-weight: 600;
-  color: var(--text-2);
+  flex-direction: column;
+  gap: 10px;
+  margin-top: 6px;
 }
 
 .dk-dl-storage-bar {
@@ -35,10 +14,9 @@
   align-items: stretch;
   gap: 2px;
   width: 100%;
-  height: 8px;
-  border-radius: 999px;
+  height: 6px;
+  border-radius: 3px;
   overflow: hidden;
-  background: rgb(var(--ink) / 0.08);
 }
 
 .dk-dl-storage-seg,
@@ -48,32 +26,32 @@
 
 .dk-dl-storage-seg[data-rank="0"],
 .dk-dl-legend-pill[data-rank="0"] {
-  --seg-color: var(--dk-accent, var(--accent));
+  --seg-color: rgb(var(--ink) / 0.82);
 }
 
 .dk-dl-storage-seg[data-rank="1"],
 .dk-dl-legend-pill[data-rank="1"] {
-  --seg-color: rgb(var(--ink) / 0.72);
+  --seg-color: rgb(var(--ink) / 0.56);
 }
 
 .dk-dl-storage-seg[data-rank="2"],
 .dk-dl-legend-pill[data-rank="2"] {
-  --seg-color: rgb(var(--ink) / 0.5);
+  --seg-color: rgb(var(--ink) / 0.38);
 }
 
 .dk-dl-storage-seg[data-rank="3"],
 .dk-dl-legend-pill[data-rank="3"] {
-  --seg-color: rgb(var(--ink) / 0.34);
+  --seg-color: rgb(var(--ink) / 0.26);
 }
 
 .dk-dl-storage-seg[data-rank="4"],
 .dk-dl-legend-pill[data-rank="4"] {
-  --seg-color: rgb(var(--ink) / 0.25);
+  --seg-color: rgb(var(--ink) / 0.19);
 }
 
 .dk-dl-storage-seg[data-other],
 .dk-dl-legend-pill[data-other] {
-  --seg-color: rgb(var(--ink) / 0.15);
+  --seg-color: rgb(var(--ink) / 0.12);
 }
 
 .dk-dl-storage-seg {
@@ -82,7 +60,7 @@
   height: 100%;
   padding: 0;
   border: 0;
-  border-radius: 1.5px;
+  border-radius: 1px;
   background: var(--seg-color);
   transition: opacity 150ms var(--ease-out);
 }
@@ -92,55 +70,35 @@ button.dk-dl-storage-seg {
 }
 
 .dk-dl-storage-seg[data-dim="true"] {
-  opacity: 0.28;
+  opacity: 0.3;
 }
 
 .dk-dl-storage-legend {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 6px;
-  margin-top: 11px;
+  gap: 4px 18px;
 }
 
 .dk-dl-legend-pill {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
+  gap: 7px;
   max-width: 100%;
-  height: 28px;
-  padding: 0 10px 0 8px;
-  border: 1px solid rgb(var(--ink) / 0.09);
-  border-radius: 999px;
-  background: rgb(var(--ink) / 0.04);
-  color: var(--text-2);
-  font-size: 12px;
-  font-weight: 550;
-  line-height: 1;
-  transition:
-    background-color 140ms ease,
-    border-color 140ms ease,
-    color 140ms ease,
-    opacity 150ms var(--ease-out),
-    transform var(--dur-press, 140ms) var(--ease-out);
+  padding: 2px 0;
+  border: 0;
+  background: none;
+  font-size: 12.5px;
+  line-height: 1.3;
+  transition: opacity 150ms var(--ease-out);
 }
 
 button.dk-dl-legend-pill {
   cursor: pointer;
 }
 
-button.dk-dl-legend-pill:active {
-  transform: scale(0.97);
-}
-
-.dk-dl-legend-pill[data-active] {
-  background: rgb(var(--ink) / 0.12);
-  border-color: rgb(var(--ink) / 0.26);
-  color: var(--text);
-}
-
 .dk-dl-legend-pill[data-dim="true"] {
-  opacity: 0.48;
+  opacity: 0.45;
 }
 
 .dk-dl-legend-other {
@@ -149,30 +107,29 @@ button.dk-dl-legend-pill:active {
 
 .dk-dl-legend-dot {
   flex: none;
-  width: 7px;
-  height: 7px;
-  border-radius: 50%;
+  width: 8px;
+  height: 8px;
+  border-radius: 2px;
   background: var(--seg-color);
 }
 
 .dk-dl-legend-name {
-  max-width: 170px;
+  max-width: 200px;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  color: var(--text);
-  font-weight: 600;
+  color: var(--text-2);
+  font-weight: 500;
+  transition: color 140ms ease;
 }
 
-.dk-dl-legend-other .dk-dl-legend-name {
-  color: var(--text-2);
-  font-weight: 550;
+.dk-dl-legend-pill[data-active] .dk-dl-legend-name {
+  color: var(--text);
 }
 
 .dk-dl-legend-size {
   flex: none;
   color: var(--text-3);
-  font-weight: 550;
 }
 
 .dk-dl-toolbar {
@@ -316,9 +273,7 @@ button.dk-dl-legend-pill:active {
 }
 
 @media (hover: hover) and (pointer: fine) {
-  button.dk-dl-legend-pill:hover {
-    background: rgb(var(--ink) / 0.1);
-    border-color: rgb(var(--ink) / 0.22);
+  button.dk-dl-legend-pill:hover .dk-dl-legend-name {
     color: var(--text);
   }
 
@@ -342,50 +297,6 @@ button.dk-dl-legend-pill:active {
   }
 }
 
-:root[data-scheme="light"] .dk-dl-storage {
-  background: rgb(var(--ink) / 0.025);
-  border-color: rgb(var(--ink) / 0.1);
-}
-
-:root[data-scheme="light"] .dk-dl-storage-bar {
-  background: rgb(var(--ink) / 0.09);
-}
-
-:root[data-scheme="light"] .dk-dl-storage-seg[data-rank="1"],
-:root[data-scheme="light"] .dk-dl-legend-pill[data-rank="1"] {
-  --seg-color: rgb(var(--ink) / 0.68);
-}
-
-:root[data-scheme="light"] .dk-dl-storage-seg[data-rank="2"],
-:root[data-scheme="light"] .dk-dl-legend-pill[data-rank="2"] {
-  --seg-color: rgb(var(--ink) / 0.48);
-}
-
-:root[data-scheme="light"] .dk-dl-storage-seg[data-rank="3"],
-:root[data-scheme="light"] .dk-dl-legend-pill[data-rank="3"] {
-  --seg-color: rgb(var(--ink) / 0.33);
-}
-
-:root[data-scheme="light"] .dk-dl-storage-seg[data-rank="4"],
-:root[data-scheme="light"] .dk-dl-legend-pill[data-rank="4"] {
-  --seg-color: rgb(var(--ink) / 0.24);
-}
-
-:root[data-scheme="light"] .dk-dl-storage-seg[data-other],
-:root[data-scheme="light"] .dk-dl-legend-pill[data-other] {
-  --seg-color: rgb(var(--ink) / 0.14);
-}
-
-:root[data-scheme="light"] .dk-dl-legend-pill {
-  background: #fff;
-  border-color: rgb(var(--ink) / 0.12);
-}
-
-:root[data-scheme="light"] .dk-dl-legend-pill[data-active] {
-  background: rgb(var(--ink) / 0.08);
-  border-color: rgb(var(--ink) / 0.28);
-}
-
 :root[data-scheme="light"] .dk-dl-sort {
   background: rgb(var(--ink) / 0.055);
   border-color: rgb(var(--ink) / 0.11);
@@ -405,11 +316,6 @@ button.dk-dl-legend-pill:active {
 }
 
 @media (hover: hover) and (pointer: fine) {
-  :root[data-scheme="light"] button.dk-dl-legend-pill:hover {
-    background: rgb(var(--ink) / 0.06);
-    border-color: rgb(var(--ink) / 0.24);
-  }
-
   :root[data-scheme="light"] .dk-dl-queue-btn:hover:not(:disabled) {
     background: rgb(var(--ink) / 0.06);
     border-color: rgb(var(--ink) / 0.26);

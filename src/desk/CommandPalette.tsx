@@ -59,6 +59,7 @@ import { comboLabel, openSettings, setPrefs, useBindings, usePrefs } from "../li
 import { useLayer } from "../lib/ui";
 import { setTvMode, tvModeAvailable } from "../tv/tvMode";
 import type { HomeView } from "./DeskHome";
+import { closeWatchStats } from "./WatchStatsSheet";
 
 const ICONS: Record<CommandIcon, LucideIcon> = {
   play: Play,
@@ -104,7 +105,7 @@ function CommandLeading({ item }: { item: CommandItem }) {
   const Icon = ICONS[item.icon];
   if (item.poster && !imgFailed) {
     return (
-      <span className="dk-cmd-leading" aria-hidden>
+      <span className="dk-cmd-leading" data-poster aria-hidden>
         <img
           className="dk-cmd-poster"
           src={item.poster}
@@ -245,6 +246,7 @@ function CommandPaletteContent({
       setRecentIds(recordRecentCommand(item.id));
       const p = item.payload;
       onClose();
+      closeWatchStats();
       switch (p.kind) {
         case "resume":
           navigate({ name: "player", type: p.type, metaId: p.metaId, videoId: p.videoId });
@@ -271,6 +273,7 @@ function CommandPaletteContent({
           break;
         case "navTab":
           if (p.tab === "search") {
+            if (stack.length > 1) backTo(root.key);
             onSearch();
           } else if (root.route.name === p.tab) {
             if (stack.length > 1) backTo(root.key);
@@ -285,7 +288,7 @@ function CommandPaletteContent({
           setTvMode(true);
           break;
         case "openSettings":
-          openSettings(p.page);
+          openSettings(p.page, p.settingId ? { settingId: p.settingId } : undefined);
           break;
         case "cycleColorScheme":
           updateSettings.mutate({ colorScheme: nextColorScheme(settings?.colorScheme) });
@@ -468,10 +471,6 @@ function CommandPaletteContent({
               </button>
             ))}
           </div>
-          <span className="dk-cmd-scope-hint" aria-hidden>
-            <kbd className="dk-cmd-kbd">Tab</kbd>
-            <span>Scope</span>
-          </span>
         </div>
 
         <div
@@ -509,16 +508,23 @@ function CommandPaletteContent({
                           <HighlightedTitle title={item.title} matches={matches} />
                         </span>
                         {item.subtitle && <span className="dk-cmd-subtitle">{item.subtitle}</span>}
+                        {item.progress != null && (
+                          <span className="dk-cmd-progress" aria-hidden>
+                            <i style={{ width: `${Math.round(item.progress * 100)}%` }} />
+                          </span>
+                        )}
                       </span>
                       <span className="dk-cmd-trailing">
                         {item.meta && <span className="dk-cmd-meta tabular">{item.meta}</span>}
                         {item.badge && <span className="dk-cmd-badge">{item.badge}</span>}
-                        {item.shortcut && item.shortcut.length > 0 && (
+                        {item.shortcut && item.shortcut.length > 0 ? (
                           <span className="dk-cmd-keys" aria-hidden>
                             {item.shortcut.map((k, ki) => (
                               <kbd key={ki} className="dk-cmd-kbd">{k}</kbd>
                             ))}
                           </span>
+                        ) : (
+                          selected && !item.badge && <kbd className="dk-cmd-kbd dk-cmd-enter" aria-hidden>↵</kbd>
                         )}
                       </span>
                     </button>
@@ -544,10 +550,6 @@ function CommandPaletteContent({
               <kbd className="dk-cmd-kbd">↑</kbd>
               <kbd className="dk-cmd-kbd">↓</kbd>
               <span>Navigate</span>
-            </span>
-            <span className="dk-cmd-hint">
-              <kbd className="dk-cmd-kbd">↵</kbd>
-              <span>Open</span>
             </span>
             <span className="dk-cmd-hint">
               <kbd className="dk-cmd-kbd">Tab</kbd>

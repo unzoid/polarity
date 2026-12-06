@@ -1,7 +1,7 @@
 /*
  * Global Command Palette & Quick Switcher (Ctrl/Cmd+P, Ctrl/Cmd+Shift+K).
- * Zero open/close animation (0ms) for instant keyboard response.
- * Strict Polarity monochrome design with full dark & light scheme support.
+ * Zero open/close animation for instant keyboard response.
+ * A media player's palette: titles lead with their poster and show how far in you are; no dividers, one surface.
  */
 
 .dk-cmd-backdrop {
@@ -12,7 +12,9 @@
   justify-content: center;
   align-items: flex-start;
   padding: min(14vh, 128px) 16px 24px;
-  background: rgb(0 0 0 / 0.56);
+  background: rgb(0 0 0 / 0.5);
+  -webkit-backdrop-filter: blur(10px) saturate(110%);
+  backdrop-filter: blur(10px) saturate(110%);
 }
 
 :root[data-scheme="light"] .dk-cmd-backdrop {
@@ -32,13 +34,14 @@
   --cmd-badge-bg: rgb(var(--ink) / 0.075);
   --cmd-thumb-bg: rgb(var(--ink) / 0.06);
 
-  width: min(620px, calc(100vw - 32px));
-  max-height: min(540px, calc(100dvh - min(14vh, 128px) - 32px));
+  width: min(640px, calc(100vw - 32px));
+  max-height: min(560px, calc(100dvh - min(14vh, 128px) - 32px));
   display: flex;
   flex-direction: column;
   overflow: hidden;
   border: 0;
-  border-radius: var(--r-lg, 18px);
+  border-radius: 20px;
+  corner-shape: superellipse(1.45);
   background: var(--cmd-bg);
   color: var(--text);
   font-family: var(--font);
@@ -57,7 +60,7 @@
   --cmd-active-ring: rgb(0 0 0 / 0.08);
   --cmd-pill-bg: rgb(0 0 0 / 0.045);
   --cmd-pill-active: rgb(0 0 0 / 0.1);
-  --cmd-kbd-bg: #ffffff;
+  --cmd-kbd-bg: rgb(0 0 0 / 0.06);
   --cmd-kbd-ring: rgb(0 0 0 / 0.16);
   --cmd-badge-bg: rgb(0 0 0 / 0.065);
   --cmd-thumb-bg: rgb(0 0 0 / 0.06);
@@ -68,15 +71,14 @@
   flex: none;
   display: flex;
   align-items: center;
-  gap: 10px;
-  height: 54px;
-  padding: 0 16px;
-  border-bottom: 1px solid var(--cmd-line);
+  gap: 12px;
+  height: 64px;
+  padding: 0 18px 0 20px;
 }
 
 .dk-cmd-search-icon {
   flex: none;
-  color: var(--text-3);
+  color: var(--text-2);
 }
 
 .dk-cmd-input {
@@ -88,9 +90,9 @@
   background: transparent;
   color: var(--text);
   font-family: var(--font);
-  font-size: 15px;
-  font-weight: 450;
-  letter-spacing: -0.01em;
+  font-size: 18px;
+  font-weight: 500;
+  letter-spacing: -0.015em;
   outline: none;
   -webkit-user-select: text;
   user-select: text;
@@ -119,15 +121,13 @@
   color: var(--text);
 }
 
-/* Scope filter pills */
+/* Scope tabs: quiet text, the current one takes a soft fill. */
 .dk-cmd-scopes {
   flex: none;
   display: flex;
   align-items: center;
-  justify-content: space-between;
   gap: 8px;
-  padding: 8px 14px;
-  border-bottom: 1px solid var(--cmd-line);
+  padding: 0 14px 8px;
 }
 
 .dk-cmd-scope-list {
@@ -145,37 +145,27 @@
 
 .dk-cmd-scope {
   flex: none;
-  height: 26px;
-  padding: 0 10px;
+  height: 28px;
+  padding: 0 11px;
   border: 0;
-  border-radius: var(--r-pill, 999px);
+  border-radius: 9px;
+  corner-shape: superellipse(1.45);
   background: transparent;
   color: var(--text-3);
   font-family: var(--font);
-  font-size: 12px;
+  font-size: 12.5px;
   font-weight: 500;
   letter-spacing: -0.005em;
   cursor: pointer;
 }
 
 .dk-cmd-scope:hover {
-  background: var(--cmd-pill-bg);
-  color: var(--text-2);
+  color: var(--text);
 }
 
 .dk-cmd-scope[aria-selected="true"] {
   background: var(--cmd-pill-active);
   color: var(--text);
-  box-shadow: inset 0 0 0 1px var(--cmd-active-ring);
-}
-
-.dk-cmd-scope-hint {
-  flex: none;
-  display: flex;
-  align-items: center;
-  gap: 5px;
-  color: var(--text-3);
-  font-size: 11px;
 }
 
 /* Results list */
@@ -184,34 +174,33 @@
   min-height: 120px;
   overflow-y: auto;
   overflow-x: hidden;
-  padding: 8px;
+  padding: 4px 8px 8px;
   scrollbar-width: thin;
   scrollbar-color: rgb(var(--ink) / 0.16) transparent;
 }
 
 .dk-cmd-section + .dk-cmd-section {
-  margin-top: 8px;
+  margin-top: 10px;
 }
 
 .dk-cmd-section-title {
   margin: 0;
-  padding: 6px 10px 4px;
+  padding: 8px 12px 6px;
   color: var(--text-3);
-  font-size: 11px;
-  font-weight: 600;
-  letter-spacing: 0.03em;
-  text-transform: uppercase;
+  font-size: 12.5px;
+  font-weight: 500;
 }
 
 .dk-cmd-item {
   width: 100%;
   display: flex;
   align-items: center;
-  gap: 11px;
+  gap: 12px;
   min-height: 44px;
-  padding: 7px 10px;
+  padding: 6px 12px;
   border: 0;
-  border-radius: 10px;
+  border-radius: 12px;
+  corner-shape: superellipse(1.45);
   background: transparent;
   color: var(--text);
   text-align: left;
@@ -221,19 +210,23 @@
 
 .dk-cmd-item[aria-selected="true"] {
   background: var(--cmd-active);
-  box-shadow: inset 0 0 0 1px var(--cmd-active-ring);
 }
 
+/* Icons sit bare in a 20px column; posters are real 2:3 thumbnails, so title rows read as titles. */
 .dk-cmd-leading {
   flex: none;
   display: grid;
   place-items: center;
   width: 28px;
   height: 28px;
-  border-radius: 7px;
-  background: var(--cmd-thumb-bg);
-  color: var(--text-2);
+  color: var(--text-3);
   overflow: hidden;
+}
+
+.dk-cmd-leading[data-poster] {
+  height: 42px;
+  border-radius: 5px;
+  background: var(--cmd-thumb-bg);
 }
 
 .dk-cmd-item[aria-selected="true"] .dk-cmd-leading {
@@ -252,34 +245,56 @@
   min-width: 0;
   display: flex;
   flex-direction: column;
-  gap: 1px;
+  gap: 2px;
 }
 
 .dk-cmd-title {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  font-size: 13.5px;
+  font-size: 14px;
   font-weight: 500;
   letter-spacing: -0.01em;
   color: var(--text);
 }
 
+/* While matching, the rest of the title steps back so the typed letters carry the weight. */
+.dk-cmd-title:has(.dk-cmd-mark) {
+  color: var(--text-2);
+}
+
 .dk-cmd-mark {
   background: transparent;
   color: var(--text);
-  font-weight: 700;
-  text-decoration: underline;
-  text-decoration-color: rgb(var(--ink) / 0.35);
-  text-underline-offset: 2px;
+  font-weight: 650;
 }
 
 .dk-cmd-subtitle {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  font-size: 12px;
+  font-size: 12.5px;
   color: var(--text-3);
+}
+
+.dk-cmd-progress {
+  display: block;
+  width: min(160px, 100%);
+  height: 3px;
+  margin-top: 4px;
+  border-radius: 2px;
+  background: rgb(var(--ink) / 0.12);
+  overflow: hidden;
+  & > i {
+    display: block;
+    height: 100%;
+    border-radius: inherit;
+    background: var(--text-2);
+  }
+}
+
+.dk-cmd-item[aria-selected="true"] .dk-cmd-progress > i {
+  background: var(--text);
 }
 
 .dk-cmd-item[aria-selected="true"] .dk-cmd-subtitle {
@@ -295,23 +310,26 @@
 }
 
 .dk-cmd-meta {
-  font-size: 12px;
+  font-size: 12.5px;
   font-weight: 500;
-  color: var(--text-2);
+  color: var(--text-3);
   white-space: nowrap;
+}
+
+.dk-cmd-item[aria-selected="true"] .dk-cmd-meta {
+  color: var(--text-2);
 }
 
 .dk-cmd-badge {
   display: inline-flex;
   align-items: center;
-  height: 20px;
-  padding: 0 7px;
-  border-radius: var(--r-pill, 999px);
+  height: 22px;
+  padding: 0 8px;
+  border-radius: 7px;
   background: var(--cmd-badge-bg);
   color: var(--text-2);
-  font-size: 11px;
-  font-weight: 600;
-  letter-spacing: -0.005em;
+  font-size: 12px;
+  font-weight: 500;
   white-space: nowrap;
 }
 
@@ -333,14 +351,18 @@
   height: 20px;
   padding: 0 5px;
   border: 0;
-  border-radius: 5.5px;
+  border-radius: 6px;
   background: var(--cmd-kbd-bg);
-  box-shadow: inset 0 0 0 1px var(--cmd-kbd-ring), 0 0.5px 0 rgb(0 0 0 / 0.12);
   color: var(--text-2);
   font-family: var(--font);
-  font-size: 11px;
+  font-size: 11.5px;
   font-weight: 500;
   line-height: 1;
+}
+
+.dk-cmd-enter {
+  background: rgb(var(--ink) / 0.1);
+  color: var(--text);
 }
 
 /* Empty search state */
@@ -374,11 +396,11 @@
   align-items: center;
   justify-content: space-between;
   gap: 12px;
-  height: 36px;
-  padding: 0 14px;
-  border-top: 1px solid var(--cmd-line);
+  height: 40px;
+  padding: 0 20px;
+  background: rgb(var(--ink) / 0.03);
   color: var(--text-3);
-  font-size: 11.5px;
+  font-size: 12px;
 }
 
 .dk-cmd-hints {
@@ -396,7 +418,7 @@
 
 .dk-cmd-count {
   color: var(--text-3);
-  font-size: 11.5px;
+  font-size: 12px;
 }
 
 @media (max-width: 600px) {
@@ -407,7 +429,7 @@
     width: calc(100vw - 20px);
     max-height: calc(100dvh - 32px);
   }
-  .dk-cmd-scope-hint {
+  .dk-cmd-hints {
     display: none;
   }
 }

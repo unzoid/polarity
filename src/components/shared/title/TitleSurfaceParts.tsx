@@ -253,11 +253,10 @@ export function SurfaceTrailerMute({ mode: m, state, muted, onReplay, onToggleMu
 
 export function SurfaceSeasonDownload({ mode: m, item, videos, season, part, label }: { mode?: SurfaceMode; item: MetaPreview; videos: Video[]; season?: number; part?: number; label: string }) {
   const mode = useMode(m), d = useBatchDownload({ item, videos, season, part });
-  if (mode === "phone") return <SurfaceAction mode="phone" label={d.running ? "Downloading" : <>Download<br />{label}</>} disabled={d.disabled && !d.running} onClick={d.start}><SeasonDownloadGlyph /></SurfaceAction>;
   const c = 2 * Math.PI * 9;
   const text = d.active ? <>Stop<br /><span className="tabular">{d.have}/{d.total}</span></> : d.all ? "Downloaded" : d.failed > 0 ? <>Retry<br /><span className="tabular">{d.failed} failed</span></> : <>Download<br />{label}</>;
   return (
-    <SurfaceAction mode="desk" label={text} pressed={d.active || d.all} disabled={d.disabled && !d.active} title={d.title} onClick={d.toggle}>
+    <SurfaceAction mode={mode} label={text} pressed={d.active || d.all} disabled={d.disabled && !d.active} title={d.title} onClick={d.toggle}>
       {d.active ? (
         <svg className="download-ring" data-state="downloading" width="24" height="24" viewBox="0 0 24 24" aria-hidden>
           <circle cx="12" cy="12" r="9" fill="none" stroke="currentColor" strokeOpacity="0.25" strokeWidth="2" />

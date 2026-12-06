@@ -31,7 +31,7 @@ import { DeskPlayerChrome, type DeskPlayerChromeProps } from "../desk/DeskPlayer
 import { IconLoop } from "../desk/DeskPlayerIcons";
 import { DeskPlayerSheets, type DeskPlayerSheetsProps, type DeskSheetKind } from "../desk/DeskPlayerSheets";
 import { DeskPartyPanel } from "../desk/DeskParty";
-import { appWindow, canEmbedOtherSites, isDesktop, isMac, isTvDevice, keepScreenOn, os, setImmersive } from "../lib/platform";
+import { appWindow, canEmbedOtherSites, isDesktop, isMac, isTvDevice, keepScreenOn, os, setImmersive, setPlayerCursorHidden } from "../lib/platform";
 import { memo, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { BackButton } from "../components/BackButton";
 import { Img } from "../components/Img";
@@ -805,16 +805,32 @@ export function Player({
   // The top bar's "More" menu (#396) keeps the controls up while it's open.
   const [moreOpen, setMoreOpen] = useState(false);
   const [moreEverOpened, setMoreEverOpened] = useState(false);
+  const [sourceMenu, setSourceMenu] = useState<{ r: RankedStream; anchor: HTMLElement } | null>(null);
   // Playing on a TV, nobody watches this screen: the controls that drive the TV stay up.
   // Phones and tablets: locked against touches (TouchLock.tsx), the controls stay hidden.
   const touchLock = useTouchLock(touch && !tv);
   const touchLockFnRef = useRef(touchLock.lock);
   touchLockFnRef.current = touchLock.lock;
   const onTouchLock = useCallback(() => touchLockFnRef.current(), []);
+  const interactiveOverlayOpen = shortcutsOpen || !!sourceMenu || sleep.warning || sleep.asleep;
   const chromeVisible =
     !touchLock.locked &&
     !hold.held &&
-    (chrome.visible || scrubbing || !!options || moreOpen || !ready || !started || airplay.casting || !!chromecast.casting);
+    (chrome.visible ||
+      scrubbing ||
+      !!options ||
+      moreOpen ||
+      interactiveOverlayOpen ||
+      !ready ||
+      !started ||
+      airplay.casting ||
+      !!chromecast.casting);
+  const cursorHidden = !ytFramed && !chromeVisible && !interactiveOverlayOpen;
+  useEffect(() => {
+    if (!cursorHidden) return;
+    setPlayerCursorHidden(true);
+    return () => setPlayerCursorHidden(false);
+  }, [cursorHidden]);
   // YouTube's bar (#384) collapses once the video has played, and says what the party's hold says once it lasts.
   const [ytPlayed, setYtPlayed] = useState(false);
   useEffect(() => {
@@ -1496,17 +1512,21 @@ export function Player({
   // Up Next Play Queue handoff: consume queued items cleanly without regressing empty-queue nextVideo autoplay.
   const playQueue = usePlayQueue();
   const currentQueueKey = videoId || metaId;
+  const isCurrentQueueItem = useCallback(
+    (it: { metaId: string; videoId?: string }) => queueKeyOf(it) === currentQueueKey || (!it.videoId && it.metaId === metaId),
+    [currentQueueKey, metaId],
+  );
   useEffect(() => {
     if (!started || local || link) return;
     removeFromQueueByKey(metaId, videoId);
   }, [started, local, link, metaId, videoId]);
   const queuedNext = useMemo(
-    () => (!inParty && !ytFramed ? playQueue.find((it) => queueKeyOf(it) !== currentQueueKey) : undefined),
-    [inParty, ytFramed, playQueue, currentQueueKey],
+    () => (!inParty && !ytFramed ? playQueue.find((it) => !isCurrentQueueItem(it)) : undefined),
+    [inParty, ytFramed, playQueue, isCurrentQueueItem],
   );
   const playQueuedNext = useCallback(() => {
     let item = consumeNextQueuedItem();
-    while (item && queueKeyOf(item) === currentQueueKey) {
+    while (item && isCurrentQueueItem(item)) {
       item = consumeNextQueuedItem();
     }
     if (!item) return false;
@@ -1517,7 +1537,7 @@ export function Player({
       replace({ name: "detail", type: item.type, id: item.metaId, preview: queueItemToPreview(item) });
     }
     return true;
-  }, [currentQueueKey, save, replace]);
+  }, [isCurrentQueueItem, save, replace]);
   const onPlayNext = useCallback(() => {
     if (queuedNext && playQueuedNext()) return;
     if (next) playVideo(next.id);
@@ -1547,7 +1567,6 @@ export function Player({
   const currentKey = source.state.status === "ready" ? streamKey(source.state) : undefined;
   // A source's "i" panel (#229); on TV, the row's menu that leads to it. The playing source adds what the player reports.
   const sourceInfo = useSourceInfo(tv);
-  const [sourceMenu, setSourceMenu] = useState<{ r: RankedStream; anchor: HTMLElement } | null>(null);
   const showSourceInfoRef = useRef<(r: RankedStream, anchor: HTMLElement) => void>(() => {});
 
   // --- Keyboard: instant, never animated -------------------------------------

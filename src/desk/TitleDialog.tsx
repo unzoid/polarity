@@ -10,6 +10,7 @@ import { upNext } from "../lib/library";
 import { isAnimeQuery, keys, loadCoordinator, prefetchStreams, queryClient, TIER } from "../lib/net";
 import type { Entry } from "../lib/router";
 import type { Meta, Progress } from "../lib/types";
+import { dismissDepth } from "../lib/ui";
 import { IconBack, IconClose } from "../phone/icons";
 import { liveOrigin, type Origin } from "../phone/origin";
 import { contentScale, easeOutSamples, ghostFrame, lerpRect, play, ramp, samples } from "./motion";
@@ -198,12 +199,31 @@ export const TitleDialog = memo(function TitleDialog({
   });
 
   const name = (top.route.name === "detail" && top.route.preview?.name) || "Title", stacked = entries.length > 1;
-  const close = <Tip content="Close" shortcut="Esc" side="bottom"><DialogClose className="dk-round" aria-label="Close"><IconClose size={20} stroke={2.2} /></DialogClose></Tip>;
+  const close = <Tip content="Close" shortcut={stacked ? undefined : "Esc"} side="bottom"><DialogClose className="dk-round" aria-label="Close"><IconClose size={20} stroke={2.2} /></DialogClose></Tip>;
   return (
     <div className="dk-layer" ref={layer} style={{ zIndex: z }} data-leaving={leaving || undefined}>
       {leaving && <div className="dk-catch" aria-hidden />}
       <div className="dk-scrim" ref={scrim} onClick={onClose} aria-hidden />
-      <Dialog open={!suspended} modal={false} closeOnOutsidePress={false} onOpenChange={(open) => !open && !leaving && !suspended && onClose()}>
+      <Dialog
+        open={!suspended}
+        modal={false}
+        closeOnOutsidePress={false}
+        onOpenChange={(open, details) => {
+          if (open || leaving || suspended) return;
+          if (details.reason === "escape-key") {
+            if (dismissDepth() > 0) {
+              details.cancel();
+              return;
+            }
+            if (stacked) {
+              details.cancel();
+              onBack();
+              return;
+            }
+          }
+          onClose();
+        }}
+      >
         <DialogContent inline keepMounted className="dk-dlg-frame" initialFocus="content">
           <DialogTitle className="dk-sr">{name}</DialogTitle>
           <div className="dk-dlg" ref={box} inert={leaving || undefined} data-anime={top.route.name === "anime-detail" || undefined} data-stack={stacked || undefined}>

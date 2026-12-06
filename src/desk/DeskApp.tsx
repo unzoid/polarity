@@ -15,10 +15,12 @@ import { preloadSourcesOverlay } from "../components/title/SourcePicker";
 import { ErrorBoundary } from "../components/ui/ErrorBoundary";
 import { Tip } from "../components/ui/Tooltip";
 import { animeLinks } from "../lib/anime";
+import { clearEpisodeBatchUndo } from "../lib/anime/bingePlan";
+import { clearDismissedContinue } from "../lib/library/continuePrefs";
 import { keys, queryClient, useSettings } from "../lib/net";
 import { rootTab, useRouter, type Entry, type Route } from "../lib/router";
 import { actionFor, getPrefs, isSettingsOpen } from "../lib/settings";
-import { canPreloadChunks, lazyNamed, watchInputModality, whenIdle } from "../lib/ui";
+import { canPreloadChunks, dismissDepth, lazyNamed, watchInputModality, whenIdle } from "../lib/ui";
 import { IconBack } from "../phone/icons";
 import { reduced } from "../phone/motion";
 import { watchOrigins } from "../phone/origin";
@@ -28,10 +30,13 @@ import { ShortcutsHud } from "../components/player/ShortcutsHud";
 import { PickForMeDialog } from "./PickForMeDialog";
 import { BarActions, TabBar, TopBar } from "./Bar";
 import { CommandPalette } from "./CommandPalette";
+import { ContinueUndoToast } from "./ContinueUndoToast";
 import "./desk.css";
 import { DeskHome, type HomeView } from "./DeskHome";
+import { EpisodeBatchUndoToast } from "./EpisodeBatchUndoToast";
 import { focusNavSearch, NavBar, useChrome, type Chrome } from "./Nav";
 import { Profiles } from "./Profiles";
+import { closeWatchStats, isWatchStatsOpen } from "./WatchStatsSheet";
 
 const DeskAnime = lazyNamed(() => import("./DeskAnime"), "DeskAnime");
 const DeskAnimeBrowse = lazyNamed(() => import("./DeskAnimeSection"), "DeskAnimeBrowse");
@@ -65,16 +70,24 @@ export function DeskApp({ Screen, Settings }: { Screen: ComponentType<{ route: R
   shortcutsOpenRef.current = shortcutsOpen;
   const openShortcuts = useCallback(() => {
     if (playing || isSettingsOpen()) return;
+    closeWatchStats();
+    closePickForMe();
     setShortcutsOpen(true);
   }, [playing]);
   const closeShortcuts = useCallback(() => setShortcutsOpen(false), []);
   const chrome = useChrome();
+
+  useEffect(() => () => {
+    clearEpisodeBatchUndo();
+    clearDismissedContinue();
+  }, []);
 
   useEffect(() => {
     if (playing) {
       setPaletteOpen(false);
       setShortcutsOpen(false);
       closePickForMe();
+      closeWatchStats();
     }
   }, [playing]);
 
@@ -90,7 +103,7 @@ export function DeskApp({ Screen, Settings }: { Screen: ComponentType<{ route: R
         return;
       }
       if (e.key === "?" && !e.ctrlKey && !e.metaKey && !e.altKey && !e.repeat && !e.isComposing) {
-        if (paletteOpenRef.current || shortcutsOpenRef.current) return;
+        if (paletteOpenRef.current || shortcutsOpenRef.current || isPickForMeOpen() || isWatchStatsOpen() || dismissDepth() > 0) return;
         const target = e.target as HTMLElement | null;
         const tag = target?.tagName;
         if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || target?.isContentEditable) return;
@@ -106,6 +119,8 @@ export function DeskApp({ Screen, Settings }: { Screen: ComponentType<{ route: R
     const onOpenShortcuts = () => {
       if (playing || isSettingsOpen()) return;
       setPaletteOpen(false);
+      closeWatchStats();
+      closePickForMe();
       setShortcutsOpen(true);
     };
     window.addEventListener(APP_SHORTCUTS_EVENT, onOpenShortcuts);
@@ -141,6 +156,10 @@ export function DeskApp({ Screen, Settings }: { Screen: ComponentType<{ route: R
     [backTo],
   );
 
+  const firstDialog = shown.findIndex((r) => (r.kind === "dialog" || r.entries[0]?.route.name === "person") && !r.leaving);
+  const hasOverlayRef = useRef(false);
+  hasOverlayRef.current = firstDialog >= 0;
+
   const keyedTab = useRef(false);
   const openSearch = useCallback(() => {
     if (chrome === "nav") focusNavSearch();
@@ -152,7 +171,16 @@ export function DeskApp({ Screen, Settings }: { Screen: ComponentType<{ route: R
     back,
     escapeSkip: (t) => !!t?.closest(".dk-dlg-frame, .dk-cmd-panel, .shud-dialog, [data-slot='dialog-content'], [data-slot='popover-content']"),
     onSearch: () => {
-      if (!paletteOpenRef.current && !shortcutsOpenRef.current && !isPickForMeOpen()) openSearch();
+      if (
+        !paletteOpenRef.current &&
+        !shortcutsOpenRef.current &&
+        !isPickForMeOpen() &&
+        !isWatchStatsOpen() &&
+        dismissDepth() === 0 &&
+        !hasOverlayRef.current
+      ) {
+        openSearch();
+      }
     },
   });
   useShellSystemBack({ playing: !!playing, stack, tab });
@@ -212,7 +240,6 @@ export function DeskApp({ Screen, Settings }: { Screen: ComponentType<{ route: R
     void el.animate([{ opacity: 0 }, { opacity: 1 }], { duration: 150, easing: "cubic-bezier(0.23, 1, 0.32, 1)" }).finished.finally(() => old?.removeAttribute("data-fading"));
   }, [root, chrome, hasPushed]);
 
-  const firstDialog = shown.findIndex((r) => (r.kind === "dialog" || r.entries[0]?.route.name === "person") && !r.leaving);
   const barZ = firstDialog >= 0 ? 19 + firstDialog * 2 : 500;
 
   return (
@@ -258,7 +285,7 @@ export function DeskApp({ Screen, Settings }: { Screen: ComponentType<{ route: R
                 <ErrorBoundary where={`tab ${e.route.name}`}>
                   <TabPage
                     route={e.route}
-                    active={isSearch ? isActive : false}
+                    active={isSearch || e.route.name === "library" ? isActive : false}
                     homeView={isHome ? homeView : UNUSED_HOME_VIEW}
                     onHomeView={isHome ? setHomeView : NOOP_HOME_VIEW}
                     Screen={Screen}
@@ -270,9 +297,9 @@ export function DeskApp({ Screen, Settings }: { Screen: ComponentType<{ route: R
           })}
         </div>
         {chrome === "nav" ? (
-          <NavBar root={root} pages={pages} homeView={homeView} onHomeView={setHomeView} z={barZ} />
+          <NavBar root={root} pages={pages} homeView={homeView} onHomeView={setHomeView} z={barZ} suspended={!!playing} inert={firstDialog >= 0} />
         ) : (
-          <div className="dk-tabs-layer" style={{ zIndex: barZ }}><TabBar root={root} hidden={!!playing} onTop={backTo} /></div>
+          <div className="dk-tabs-layer" style={{ zIndex: barZ }} inert={firstDialog >= 0 || undefined}><TabBar root={root} hidden={!!playing} onTop={backTo} /></div>
         )}
         {shown.map((r, i) => {
           const z = 20 + i * 2;
@@ -304,6 +331,8 @@ export function DeskApp({ Screen, Settings }: { Screen: ComponentType<{ route: R
       <PickForMeDialog />
       <ShortcutsHud open={shortcutsOpen && !playing} onClose={closeShortcuts} />
       <CommandPalette open={paletteOpen && !playing} onClose={closePalette} onHomeView={setHomeView} onSearch={openSearch} onShortcuts={openShortcuts} />
+      <ContinueUndoToast primary />
+      <EpisodeBatchUndoToast primary />
       <ShellToasts playing={!!playing} controllerHud />
       <ShellOverlays playing={!!playing} player={player} playerLeaving={playerLeaving} settings={<Settings />} />
     </div>
@@ -313,7 +342,7 @@ export function DeskApp({ Screen, Settings }: { Screen: ComponentType<{ route: R
 const TabPage = memo(function TabPage({ route, active, homeView, onHomeView, Screen, chrome }: { route: Route; active: boolean; homeView: HomeView; onHomeView: (v: HomeView) => void; Screen: ComponentType<{ route: Route }>; chrome: Chrome }) {
   if (route.name === "home") return <DeskHome view={homeView} onView={onHomeView} chrome={chrome} />;
   if (route.name === "anime" || route.name === "search" || route.name === "library") {
-    return <Suspense fallback={null}>{route.name === "anime" ? <DeskAnime chrome={chrome} /> : route.name === "search" ? <DeskSearch active={active} chrome={chrome} /> : <DeskMy chrome={chrome} />}</Suspense>;
+    return <Suspense fallback={null}>{route.name === "anime" ? <DeskAnime chrome={chrome} /> : route.name === "search" ? <DeskSearch active={active} chrome={chrome} /> : <DeskMy active={active} chrome={chrome} />}</Suspense>;
   }
   return <ScreenTab route={route} Screen={Screen} chrome={chrome} />;
 });

@@ -193,11 +193,14 @@ describe("command building & formatting", () => {
     const commands = buildPaletteCommands(sampleInput);
 
     const cwSeries = commands.find((c) => c.id === "cw:tt9200001:tt9200001:2:4")!;
-    expect(cwSeries.meta).toBe("S2:E4 · 63%");
+    expect(cwSeries.meta).toBe("S2:E4");
+    expect(cwSeries.progress).toBeCloseTo(0.625, 3);
     expect(cwSeries.subtitle).toContain("High Tide");
 
     const cwMovie = commands.find((c) => c.id === "cw:tt9100002:tt9100002")!;
-    expect(cwMovie.meta).toBe("50%");
+    expect(cwMovie.meta).toBeUndefined();
+    expect(cwMovie.progress).toBe(0.5);
+    expect(cwMovie.subtitle).toBe("Resume watching");
 
     // Library & Playlists
     expect(commands.find((c) => c.id === "lib:tt9100001")?.title).toBe("The Glass Orchard");

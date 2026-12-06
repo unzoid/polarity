@@ -26,6 +26,11 @@ export function OptionListLayer<T extends string | number>({ variant, open, labe
   const [shown, setShown] = useState(open);
   const [leaving, setLeaving] = useState(false);
 
+  if (!isDialog && open && !shown) {
+    setShown(true);
+    if (leaving) setLeaving(false);
+  }
+
   useLayoutEffect(() => {
     if (!isDialog || !open) return;
     const at = list.current?.querySelector<HTMLElement>("[aria-current]");
@@ -42,11 +47,11 @@ export function OptionListLayer<T extends string | number>({ variant, open, labe
     }
   }, [isDialog, open]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  useLayer(panel, !isDialog && open, onClose, { modal: true });
+  useLayer(panel, !isDialog && open && shown, onClose, { modal: true });
 
   useEffect(() => {
-    if (!isDialog && open) panel.current?.querySelector<HTMLElement>("[aria-current='true']")?.scrollIntoView({ block: "center" });
-  }, [isDialog, open]);
+    if (!isDialog && open && shown) panel.current?.querySelector<HTMLElement>("[aria-current='true']")?.scrollIntoView({ block: "center" });
+  }, [isDialog, open, shown]);
 
   const items = options.map((o) => (
     <li key={o.id}>

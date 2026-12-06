@@ -3,7 +3,7 @@ import ChevronUpIcon from "@heroicons/react/24/outline/ChevronUpIcon";
 import QueueListIcon from "@heroicons/react/24/outline/QueueListIcon";
 import XMarkIcon from "@heroicons/react/24/outline/XMarkIcon";
 import { Popover, PopoverContent, PopoverTitle, PopoverTrigger } from "@ui-sdk/react/popover";
-import { memo, useEffect, useState, type DragEvent } from "react";
+import { memo, useEffect, useRef, useState, type DragEvent } from "react";
 import { createPortal } from "react-dom";
 import { NoticeToast } from "../components/shared/notice";
 import { Tip } from "../components/ui/Tooltip";
@@ -66,11 +66,20 @@ function usePrimaryQueueToastHost(): boolean {
   return hosts[0] === id;
 }
 
-/** Subtle floating feedback pill for queue additions and saved playlists. */
+/** Floating feedback for queue additions and saved playlists: the title's poster, what happened, and Undo. */
 export const QueueToast = memo(function QueueToast() {
   const isPrimary = usePrimaryQueueToastHost();
   const [toast, setToast] = useState<PlayQueueToast | null>(null);
-  useEffect(() => onPlayQueueToast(setToast), []);
+  // Kept past dismissal so the poster doesn't swap to the glyph while the toast fades out.
+  const [poster, setPoster] = useState<string | null>(null);
+  useEffect(
+    () =>
+      onPlayQueueToast((next) => {
+        setToast(next);
+        setPoster(next.poster ? (sizedArt(next.poster, "w185") ?? null) : null);
+      }),
+    [],
+  );
   if (!isPrimary || typeof document === "undefined") return null;
   return createPortal(
     <div className="toast-stack dk-queue-toast-stack">
@@ -81,7 +90,27 @@ export const QueueToast = memo(function QueueToast() {
         resetKey={toast?.id}
         pauseOnHover
         dataKind="play-queue"
-        icon={<QueueListIcon className="toast-icon" width={20} height={20} strokeWidth={1.7} aria-hidden />}
+        className={poster ? "dk-queue-toast dk-queue-toast-art" : "dk-queue-toast"}
+        icon={
+          poster ? (
+            <img className="dk-queue-toast-poster" src={poster} alt="" decoding="async" />
+          ) : (
+            <QueueListIcon className="toast-icon" width={20} height={20} strokeWidth={1.7} aria-hidden />
+          )
+        }
+        action={(shown) =>
+          shown.undoUid
+            ? {
+                label: "Undo",
+                variant: "glass",
+                className: "toast-action",
+                onClick: () => {
+                  removeFromQueue(shown.undoUid!);
+                  setToast(null);
+                },
+              }
+            : null
+        }
         itemKey={(t) => t.id}
       >
         {(shown) => (
@@ -103,6 +132,9 @@ export const QueueDrawer = memo(function QueueDrawer() {
   const [open, setOpen] = useState(false);
   const [dragIdx, setDragIdx] = useState<number | null>(null);
   const [overIdx, setOverIdx] = useState<number | null>(null);
+  // Keyboard opens land on the forward action (not Clear); pointer opens focus the panel so no ring flashes.
+  const playAllRef = useRef<HTMLButtonElement>(null);
+  const openedByPointer = useRef(false);
 
   useEffect(() => {
     if (items.length === 0 && open) setOpen(false);
@@ -167,7 +199,7 @@ export const QueueDrawer = memo(function QueueDrawer() {
     setOverIdx(null);
   };
 
-  const countText = items.length === 1 ? "1 item" : `${items.length} items`;
+  const countText = items.length === 1 ? "1 title" : `${items.length} titles`;
 
   return (
     <>
@@ -178,6 +210,12 @@ export const QueueDrawer = memo(function QueueDrawer() {
             className="dk-queue-trigger"
             aria-label={`Up Next queue (${countText})`}
             data-open={open || undefined}
+            onPointerDown={() => {
+              openedByPointer.current = true;
+            }}
+            onKeyDown={() => {
+              openedByPointer.current = false;
+            }}
           >
             <QueueListIcon aria-hidden strokeWidth={1.75} />
             <span className="dk-queue-badge tabular" aria-hidden>{items.length}</span>
@@ -190,27 +228,27 @@ export const QueueDrawer = memo(function QueueDrawer() {
           sideOffset={10}
           collisionPadding={12}
           aria-label="Up Next queue"
+          initialFocus={() =>
+            openedByPointer.current ? playAllRef.current?.closest<HTMLElement>(".dk-queue-panel") : playAllRef.current
+          }
         >
           <div className="dk-queue-head">
-            <div className="dk-queue-head-top">
-              <div className="dk-queue-heading">
-                <PopoverTitle className="dk-queue-title-main">Up Next</PopoverTitle>
-                <span className="dk-queue-count tabular" aria-label={countText}>{items.length}</span>
-              </div>
-              <button type="button" className="dk-queue-clear" onClick={handleClear}>
-                Clear
-              </button>
+            <div className="dk-queue-heading">
+              <PopoverTitle className="dk-queue-title-main">Up Next</PopoverTitle>
+              <span className="dk-queue-count tabular">{countText}</span>
             </div>
-            <div className="dk-queue-head-actions">
-              <button type="button" className="dk-queue-play-all" onClick={handlePlayQueue}>
-                <IconPlay size={13} />
-                <span>Play Queue</span>
-              </button>
-              <button type="button" className="dk-queue-save" onClick={handleSavePlaylist}>
-                <QueueListIcon width={15} height={15} strokeWidth={1.75} aria-hidden />
-                <span>Save as Playlist</span>
-              </button>
-            </div>
+            <button type="button" className="dk-queue-clear" onClick={handleClear}>
+              Clear
+            </button>
+          </div>
+          <div className="dk-queue-head-actions">
+            <button type="button" ref={playAllRef} className="dk-queue-play-all" onClick={handlePlayQueue}>
+              <IconPlay size={13} />
+              <span>Play Queue</span>
+            </button>
+            <button type="button" className="dk-queue-save" onClick={handleSavePlaylist}>
+              <span>Save as Playlist</span>
+            </button>
           </div>
           <ol className="dk-queue-list" aria-label="Queued titles">
             {items.map((item, index) => {
@@ -236,16 +274,14 @@ export const QueueDrawer = memo(function QueueDrawer() {
                   onDragEnd={handleDragEnd}
                 >
                   <span className="dk-queue-drag" title="Drag to reorder" aria-hidden>
+                    <span className="dk-queue-ord tabular">{index + 1}</span>
                     <GripDots />
                   </span>
                   <span className="dk-queue-poster" aria-hidden>
                     {poster ? <img src={poster} alt="" decoding="async" draggable={false} /> : item.name.slice(0, 1).toUpperCase()}
                   </span>
                   <div className="dk-queue-info">
-                    <div className="dk-queue-title-line">
-                      <strong className="dk-queue-item-title">{item.name}</strong>
-                      {index === 0 && <span className="dk-queue-next-tag">Next</span>}
-                    </div>
+                    <strong className="dk-queue-item-title">{item.name}</strong>
                     <span className="dk-queue-sub">{sub}</span>
                   </div>
                   <div className="dk-queue-controls">

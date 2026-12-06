@@ -1,6 +1,6 @@
 import { createContext, useContext, useEffect, type RefObject } from "react";
 import { useDismiss } from "../lib/ui";
-import { focusWhenReady } from "./spatial";
+import { focusWhenReady, landingIn } from "./spatial";
 
 /** Whether this screen is the one on top (not under a pushed page, the player, or the menu). */
 export const PageActive = createContext(true);
@@ -26,7 +26,9 @@ export function useFocusTrap(ref: RefObject<HTMLElement | null>, active = true) 
   useEffect(() => {
     if (!trapped) return;
     const opener = document.activeElement;
-    const cancel = focusWhenReady(ref.current);
+    const el = ref.current;
+    if (el && !landingIn(el)) el.focus({ preventScroll: true });
+    const cancel = focusWhenReady(el);
     return () => {
       cancel();
       if (opener instanceof HTMLElement && opener.isConnected && !opener.closest("[inert]")) {

@@ -6,6 +6,7 @@ import { usePrefs } from "../lib/settings";
 import { useAppliedScheme } from "../lib/theme";
 import { glassUsable, usePresence } from "../lib/ui";
 import { dismissNotice, useControllerNotice, type ControllerNotice, type PadBattery } from "../tv/gamepad";
+import { buttonFor, usePadBindings } from "../tv/padBindings";
 import { noticeMs, PadGlyph } from "../tv/TvChrome";
 import { setTvMode } from "../tv/tvMode";
 import { GamepadTwoTone } from "./icons";
@@ -48,16 +49,23 @@ function Pill({ notice, leaving, offerTv, onHold }: { notice: ControllerNotice; 
     return () => cancelAnimationFrame(frame);
   }, [ready]);
 
+  const menuButton = buttonFor(usePadBindings(), "nav", "menu");
   const connected = notice.kind === "connected";
   const battery = connected ? notice.battery : null;
-  const status = !connected ? "Disconnected" : notice.awaitingPress ? "Press any button to use it" : offerTv ? <>Press <PadGlyph button="menu" /> for TV Mode</> : "Connected";
+  const status = !connected
+    ? "Disconnected"
+    : notice.awaitingPress
+      ? "Press any button to use it"
+      : offerTv && menuButton
+        ? <>Press <PadGlyph button={menuButton} /> for TV Mode</>
+        : "Connected";
 
   return (
     <button
       ref={pill} type="button" className="pad-hud" data-kind={notice.kind}
       data-open={(open && !leaving) || undefined} data-leaving={leaving || undefined}
       title={offerTv ? "Open TV Mode" : "Dismiss"} tabIndex={-1}
-      onClick={() => (offerTv ? setTvMode(true) : dismissNotice())}
+      onClick={() => { dismissNotice(); if (offerTv) setTvMode(true); }}
       onPointerEnter={() => onHold(true)} onPointerLeave={() => onHold(false)}
     >
       <GamepadTwoTone className="pad-hud-art" data-off={!connected || undefined} size="30px" />

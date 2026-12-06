@@ -38,6 +38,8 @@ const stateStore = createStore<UpdateState>({ phase: "idle" });
 const dismissedStore = createStore<string | null>(null);
 const pausedStore = createStore<boolean>(readPaused());
 let update: FoundUpdate | null = null;
+let checking = false;
+let opSeq = 0;
 
 export const useUpdate = stateStore.use;
 export const useUpdateDismissed = dismissedStore.use;
@@ -59,10 +61,14 @@ const offer = (found: FoundUpdate) => {
 export async function checkForUpdates({ quiet = false } = {}) {
   if (!inShell || !appUpdates.canUpdate || (quiet && devUpdatesPaused())) return;
   const phase = stateStore.get().phase;
-  if (phase === "checking" || phase === "downloading" || phase === "ready" || phase === "installing") return;
+  if (checking || phase === "checking" || phase === "downloading" || phase === "ready" || phase === "installing") return;
+  checking = true;
+  const seq = ++opSeq;
   if (!quiet) stateStore.set({ phase: "checking" });
   try {
     const found = await appUpdates.check();
+    const nowPhase = stateStore.get().phase;
+    if (seq !== opSeq || nowPhase === "downloading" || nowPhase === "ready" || nowPhase === "installing") return;
     if (!found) {
       update = null;
       stateStore.set({ phase: "current", checkedAt: Date.now() });
@@ -70,12 +76,18 @@ export async function checkForUpdates({ quiet = false } = {}) {
     }
     offer(found);
     if (getPrefs().autoDownloadUpdates) void downloadUpdate();
-  } catch (e) { if (!quiet) fail(e); }
+  } catch (e) {
+    const nowPhase = stateStore.get().phase;
+    if (!quiet && seq === opSeq && nowPhase !== "downloading" && nowPhase !== "ready" && nowPhase !== "installing") fail(e);
+  } finally {
+    checking = false;
+  }
 }
 
 export async function downloadUpdate() {
   const cur = stateStore.get();
   if (!update || cur.phase !== "available") return;
+  ++opSeq;
   const { version, name, notes } = cur;
   stateStore.set({ phase: "downloading", version, name, notes, progress: null });
   try {
@@ -87,6 +99,7 @@ export async function downloadUpdate() {
 export async function installUpdate() {
   const cur = stateStore.get();
   if (!update || cur.phase !== "ready") return;
+  ++opSeq;
   const { version, name, notes } = cur;
   try { localStorage.setItem(PENDING_NOTES, JSON.stringify({ version, notes })); } catch {}
   stateStore.set({ phase: "installing", version, name });
@@ -109,11 +122,17 @@ export async function devBuilds(): Promise<DevBuild[]> {
 
 export async function installDevBuild(build: number) {
   const phase = stateStore.get().phase;
-  if (buildChannel !== "dev" || phase === "downloading" || phase === "installing") return;
+  if (buildChannel !== "dev" || !inShell || !appUpdates.canUpdate || phase === "checking" || phase === "downloading" || phase === "installing") return;
+  const seq = ++opSeq;
+  stateStore.set({ phase: "checking" });
   try {
-    offer((await appUpdates.devFeed(build)).update);
+    const found = (await appUpdates.devFeed(build)).update;
+    if (seq !== opSeq || stateStore.get().phase !== "checking") return;
+    offer(found);
     await downloadUpdate();
-  } catch (e) { fail(e); }
+  } catch (e) {
+    if (seq === opSeq && stateStore.get().phase === "checking") fail(e);
+  }
 }
 
 let started = false;

@@ -563,7 +563,7 @@
 @keyframes tv-caret {
   50% { opacity: 0; }
 }
-.tv-osk-row { display: grid; grid-template-columns: repeat(3, 1fr); gap: 0.35rem; }
+.tv-osk-row { display: grid; grid-template-columns: repeat(4, 1fr); gap: 0.35rem; }
 .tv-osk-keys {
   display: grid; grid-template-columns: repeat(6, 1fr); gap: 0.35rem;
   &[data-layout="qwerty"] {
@@ -632,7 +632,7 @@
   aspect-ratio: 16 / 7;
   display: grid; place-items: center start;
   padding: 0.8rem 1.1rem;
-  border-radius: var(--radius-card);
+  border-radius: var(--tv-radius);
   background: var(--fill-2); box-shadow: inset 0 0 0 1px var(--fill-1);
   color: var(--text); text-align: left;
   &:focus { background: var(--pill-light); color: var(--text-on-light); }
@@ -816,6 +816,7 @@
   background: color-mix(in srgb, var(--tone-sunk) 92%, transparent);
   -webkit-backdrop-filter: blur(16px) saturate(120%); backdrop-filter: blur(16px) saturate(120%);
   animation: tv-panel-in 280ms var(--ease-out);
+  &:focus { outline: none; }
 }
 .tv-panel-slot[data-leaving] .tv-panel { pointer-events: none; animation: tv-panel-out 160ms var(--ease-out) forwards; }
 @keyframes tv-panel-in {
@@ -1087,7 +1088,7 @@
   }
 }
 .tv-name .tv-name-osk { width: min(30rem, 100%); padding: 1rem 0 0; }
-.tv-osk-row[data-caps] { grid-template-columns: 0.7fr 1.3fr 1fr 1fr; }
+.tv-osk-row[data-caps] { grid-template-columns: 0.7fr 1.3fr 1fr 1fr 1fr; }
 .tv-key[aria-pressed="true"] {
   color: var(--text); background: rgb(255 255 255 / 0.16);
   &:focus { color: var(--text-on-light); background: var(--pill-light); }
@@ -1505,6 +1506,10 @@
   font-size: var(--fs-lg);
   color: var(--danger);
   transition: opacity var(--dur-fast) var(--ease-std);
+}
+.tv-join .party-join-note {
+  margin: 0.75rem 0 0;
+  font-size: var(--fs-lg);
 }
 .tv-join .tv-search-field > span:not(.tv-caret, .tv-search-placeholder) { letter-spacing: 0.2em; text-transform: uppercase; }
 .tv-rail-note { font-weight: 500; color: var(--text-3); }
@@ -1943,6 +1948,7 @@
   color: var(--text-2);
 }
 .tv-extras .tv-rail { margin: 1rem calc(var(--tv-gutter) * -1) 0; }
+.tv-extras .tv-rail-track { padding-bottom: 4.2rem; }
 .tv-extra-fallback { align-content: center; gap: 0.25rem; }
 .tv-extra-caption {
   position: absolute; top: calc(100% + 0.75rem); inset-inline: 0;

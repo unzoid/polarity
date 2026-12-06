@@ -10,7 +10,7 @@ export function AccountCheck({ reauth, onDone }: { reauth: Reauth; onDone: () =>
   const [sent, setSent] = useState(false);
   const [code, setCode] = useState("");
   const [busy, setBusy] = useState(false);
-  const [captcha, setCaptcha] = useState(false);
+  const [captcha, setCaptcha] = useState(0);
   const [error, setError] = useState<string | null>(null);
 
   const run = async (fn: () => Promise<void>, after: () => void) => {
@@ -20,13 +20,13 @@ export function AccountCheck({ reauth, onDone }: { reauth: Reauth; onDone: () =>
       await fn();
       after();
     } catch (e) {
-      if (e instanceof AccountError && e.code === "captcha_needed") setCaptcha(true);
+      if (e instanceof AccountError && e.code === "captcha_needed") setCaptcha((n) => n + 1);
       else setError(errorMessage(e));
     } finally {
       setBusy(false);
     }
   };
-  const send = (token?: string) => run(() => reauth.start(token), () => (setSent(true), setCaptcha(false)));
+  const send = (token?: string) => run(() => reauth.start(token), () => (setSent(true), setCaptcha(0)));
   const confirm = (e: FormEvent) => {
     e.preventDefault();
     if (code.trim()) void run(() => reauth.verify(code.trim()), onDone);
@@ -37,7 +37,7 @@ export function AccountCheck({ reauth, onDone }: { reauth: Reauth; onDone: () =>
       {!sent ? (
         <>
           <p className="pin-text">A code goes to <strong>{reauth.email}</strong>, as when signing in.</p>
-          {captcha && <Captcha onToken={(t) => void send(t)} />}
+          {captcha > 0 && <Captcha key={captcha} onToken={(t) => void send(t)} />}
           <Button variant="accent" size="block" busy={busy} disabled={busy} onClick={() => void send()}>Send Code</Button>
         </>
       ) : (

@@ -208,7 +208,6 @@ export function ShowTitleSurface({ mode, type, id, preview, episode, season, top
   const videoLine = video ? `${shortCode(video)}${desk ? " · " : " "}${video.title?.trim() || `Episode ${video.episode}`}` : undefined;
   const seasonShelf = shelf ?? (meta && series ? defaultShelf(meta, video) : undefined);
   const waiting = !meta || progress === undefined, hasTrailer = !!(meta?.trailerYtId || fileTrailer);
-  const phoneSeason = !desk && meta && series ? seasonsOf(meta).find((s) => s > 0) : undefined;
 
   const actionsNode = (
     <div className={desk ? "dk-t-actions" : "ps-actions"}>
@@ -219,11 +218,10 @@ export function ShowTitleSurface({ mode, type, id, preview, episode, season, top
         </SurfaceAction>
       )}
       <SurfaceAction mode={mode} label="Sources" disabled={!request} wait={!request && waiting} intent={sourcesIntent} onClick={() => request && picker.choose(request)}><IconSources size={27} /></SurfaceAction>
-      {desk ? (
-        seasonShelf ? <SurfaceSeasonDownload mode="desk" item={item} videos={downloadableEpisodes(seasonShelf.videos)} season={seasonShelf.id} label={seasonShelf.label} />
-          : series && waiting && <WaitSeasonDownload />
+      {seasonShelf ? (
+        <SurfaceSeasonDownload mode={mode} item={item} videos={downloadableEpisodes(seasonShelf.videos)} season={seasonShelf.id} label={seasonShelf.label} />
       ) : (
-        meta && phoneSeason !== undefined && <SurfaceSeasonDownload mode="phone" item={item} videos={downloadableEpisodes(meta.videos.filter((v) => v.season === phoneSeason))} season={phoneSeason} label={`Season ${phoneSeason}`} />
+        desk && series && waiting && <WaitSeasonDownload />
       )}
     </div>
   );
@@ -246,7 +244,7 @@ export function ShowTitleSurface({ mode, type, id, preview, episode, season, top
       tabBody={
         <>
           {shownTab === "episodes" && meta && (
-            <ShowEpisodesPanel mode={mode} meta={meta} progress={progress} episode={episode} initialSeason={season} isAnime={!!animeInfo?.isAnime} animeSeasons={animeInfo?.isAnime ? animeInfo.seasons : undefined} animeMalId={animeInfo?.isAnime ? animeInfo.malId : undefined} onSheet={onSheet} onShelf={desk ? setShelf : undefined} />
+            <ShowEpisodesPanel mode={mode} meta={meta} progress={progress} episode={episode} initialSeason={season} isAnime={!!animeInfo?.isAnime} animeSeasons={animeInfo?.isAnime ? animeInfo.seasons : undefined} animeMalId={animeInfo?.isAnime ? animeInfo.malId : undefined} onSheet={onSheet} onShelf={setShelf} />
           )}
           {shownTab === "collection" && meta?.details?.collection && <SurfaceCollectionGrid mode={mode} id={meta.details.collection.id} current={meta.id} />}
           {shownTab === "more" && <SurfaceMoreLikeThis mode={mode} type={type} id={id} />}
@@ -290,6 +288,15 @@ function ShowEpisodesPanel({
   const [season, setSeason] = useState<number | undefined>(() => (linked ? groupIdOf(linked) : initialSeason !== undefined && !continuous ? initialSeason : undefined));
   const [query, setQuery] = useState(""), [epDir, setEpDir] = useState(1);
   const picker = useSourcePicker(onSheet);
+  const groupingMode = continuous ? "chunks" : (view?.id ?? "seasons");
+  const prevGroupingMode = useRef(groupingMode);
+
+  useEffect(() => {
+    if (prevGroupingMode.current !== groupingMode) {
+      prevGroupingMode.current = groupingMode;
+      setSeason(linked ? groupIdOf(linked) : undefined);
+    }
+  }, [groupingMode, linked, groupIdOf]);
 
   useEffect(() => {
     if (season === undefined && (initialSeason === undefined || continuous) && progress !== undefined && next.video) setSeason(groupIdOf(next.video));

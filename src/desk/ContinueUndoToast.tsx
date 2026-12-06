@@ -5,6 +5,7 @@ import { createPortal } from "react-dom";
 import { NoticeToast } from "../components/shared/notice";
 import {
   clearDismissedContinue,
+  touchDismissedContinue,
   undoLastContinueDismiss,
   useDismissedContinue,
 } from "../lib/library/continuePrefs";
@@ -13,32 +14,34 @@ import "./continueControls.css";
 
 export const CONTINUE_UNDO_TOAST_MS = 6_000;
 
-// Ensure only one toast portal mounts even when ContinueRow lives in multiple kept tabs (Home + Library).
-const hostsStore = createStore<readonly number[]>([]);
+// Ensure only one toast portal mounts; a shell-level primary host always wins over view-level fallbacks.
+type HostEntry = { id: number; primary: boolean };
+const hostsStore = createStore<readonly HostEntry[]>([]);
 let hostSeq = 0;
 
-function usePrimaryToastHost(): boolean {
+function usePrimaryToastHost(primary: boolean): boolean {
   const [id] = useState(() => ++hostSeq);
   useEffect(() => {
-    hostsStore.set((prev) => [...prev, id]);
+    hostsStore.set((prev) => [...prev, { id, primary }]);
     return () => {
-      hostsStore.set((prev) => prev.filter((h) => h !== id));
+      hostsStore.set((prev) => prev.filter((h) => h.id !== id));
     };
-  }, [id]);
+  }, [id, primary]);
   const hosts = hostsStore.use();
-  return hosts[0] === id;
+  const winner = hosts.find((h) => h.primary) ?? hosts[0];
+  return winner?.id === id;
 }
 
 /** Crisp bottom Undo toast shown when a user removes a title from Continue Watching. */
-export const ContinueUndoToast = memo(function ContinueUndoToast() {
-  const isPrimary = usePrimaryToastHost();
+export const ContinueUndoToast = memo(function ContinueUndoToast({ primary = false }: { primary?: boolean } = {}) {
+  const isPrimary = usePrimaryToastHost(primary);
   const dismissed = useDismissedContinue();
   const qc = useContext(QueryClientContext) ?? undefined;
 
   if (!isPrimary || typeof document === "undefined") return null;
 
   return createPortal(
-    <div className="toast-stack dk-cw-toast-stack">
+    <div className="toast-stack dk-cw-toast-stack" onPointerEnter={touchDismissedContinue} onPointerLeave={touchDismissedContinue}>
       <NoticeToast
         value={dismissed}
         onDismiss={clearDismissedContinue}

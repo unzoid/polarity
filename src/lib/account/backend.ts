@@ -70,7 +70,7 @@ export interface FriendsHandlers {
   onInvite(invite: { from: string; party: string }): void;
   onChanged(): void;
 }
-export interface FriendsLink { track(presence: FriendPresence | null): void; follow(friendIds: string[]): void; close(): void; }
+export interface FriendsLink { track(presence: FriendPresence | null): void; follow(friendIds: string[]): void; close(): void | Promise<unknown>; }
 
 export interface AccountBackend {
   readonly name: string;

@@ -571,7 +571,17 @@ export function createPartyRoom(deps: PartyDeps) {
   };
 }
 
-export const normalizeCode = (input: string) => input.toUpperCase().replace(/[^A-Z0-9]/g, "").slice(0, CODE_LENGTH);
+const INVITE_URL_CODE = new RegExp(`://(?:[^\\s/]+/)*party/([A-Za-z0-9]{${CODE_LENGTH}})(?![A-Za-z0-9])`, "i");
+const INVITE_PATH_CODE = new RegExp(`(?:^|\\s)party/([A-Za-z0-9]{${CODE_LENGTH}})(?![A-Za-z0-9])`, "i");
+const INVITE_LABEL_CODE = new RegExp(`\\bparty\\s+code\\s*[:#-]?\\s*([A-Za-z0-9](?:[\\s-]?[A-Za-z0-9]){${CODE_LENGTH - 1}})(?![A-Za-z0-9])`, "i");
+
+export function normalizeCode(input: string): string {
+  const extracted =
+    INVITE_URL_CODE.exec(input)?.[1] ??
+    INVITE_LABEL_CODE.exec(input)?.[1] ??
+    INVITE_PATH_CODE.exec(input)?.[1];
+  return (extracted ?? input).toUpperCase().replace(/[^A-Z0-9]/g, "").slice(0, CODE_LENGTH);
+}
 export type MemberStatus = "Disconnected" | "Reconnecting" | "Away" | "Loading" | "Buffering" | "Paused" | "Watching";
 export const memberStatus = (m: Member, playback: Playback | null): MemberStatus =>
   m.lost ? "Disconnected" : m.reconnecting ? "Reconnecting" : m.away ? "Away" : m.waiting ? "Loading" : m.buffering ? "Buffering" : playback?.paused ? "Paused" : "Watching";

@@ -71,6 +71,10 @@
   background: var(--selection-bg); color: var(--accent-fg);
 }
 .menu-item[data-disabled] { color: rgb(var(--ink-text) / 0.3); }
+.menu-item[data-danger] { color: var(--danger); & > svg { color: inherit; } }
+.menu-item[data-danger][data-highlighted], :root[data-input="keyboard"] .menu-item[data-danger][data-highlighted] {
+  background: color-mix(in srgb, var(--danger) 16%, transparent); color: var(--danger);
+}
 .menu-item > .menu-chevron {
   width: 11px; height: 11px;
   margin-left: auto;

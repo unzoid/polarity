@@ -178,7 +178,7 @@ export function TvDownloads() {
                   <h2 className="tv-dl-section-title">{activeHeading(dl.shownActive)}</h2>
                   <OverallProgressBar list={dl.shownActive} className="tv-dl-bar" />
                 </div>
-                <div className="tv-dl-grid" data-nav-row>
+                <div className="tv-dl-grid">
                   {dl.shownActive.map((d, i) => (
                     <Card
                       key={d.id}
@@ -203,7 +203,7 @@ export function TvDownloads() {
             {dl.shownTitles.length > 0 && (
               <section className="tv-dl-section" aria-label="Downloaded">
                 {dl.shownActive.length > 0 && <h2 className="tv-dl-section-title">Downloaded</h2>}
-                <div className="tv-dl-grid" data-nav-row>
+                <div className="tv-dl-grid">
                   {dl.shownTitles.map((t, i) => {
                     const series = t.type === "series";
                     return (

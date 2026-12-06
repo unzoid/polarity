@@ -217,8 +217,8 @@ export function useAnimeFranchise(id: number, preview: AnimeCard | undefined, ph
 
   const { data: firstZip, isPending: firstZipPending } = useAniZip(first?.id ?? 0, !!first);
   const kept = useRef<{ first: number; imdb: string | null }>(undefined);
-  if (first && source.imdb !== undefined && kept.current?.first !== first.id) kept.current = { first: first.id, imdb: source.imdb };
-  const franchiseImdb = first && kept.current?.first === first.id ? kept.current.imdb : source.imdb;
+  if (first && source.imdb !== undefined) kept.current = { first: first.id, imdb: source.imdb };
+  const franchiseImdb = source.imdb !== undefined ? source.imdb : (first && kept.current?.first === first.id ? kept.current.imdb : undefined);
   const { data: meta, isLoading: metaLoading } = useMeta(first?.format === "MOVIE" ? "movie" : "series", franchiseImdb ?? "", !!franchiseImdb?.startsWith("tt"));
 
   const limitSubject = useMemo(() => meta ?? (shown && {

@@ -35,14 +35,17 @@ function scalePlain(text: string): string {
 
 /** Declarations whose value stays as written: point scales themselves, macOS traffic-light clearances
  *  (fixed AppKit screen coordinates), and filter/backdrop-filter blur radii (keeping static px avoids GPU
- *  blur shader recompilation on resize and WebKit's calc()-in-backdrop-filter rendering bug). */
+ *  blur shader recompilation on resize and WebKit's calc()-in-backdrop-filter rendering bug), and
+ *  overflow-clip-margin (Chromium computes the scaled calc() to 0px there, so content-visibility cells clip
+ *  their hover-scaled cards square). */
 export const keepsPx = (prop: string) =>
   /^--(?:ui-|pl-)?pt$/.test(prop) ||
   prop === "--traffic-lights" ||
   prop === "--mac-row" ||
   prop === "backdrop-filter" ||
   prop === "-webkit-backdrop-filter" ||
-  prop === "filter";
+  prop === "filter" ||
+  prop === "overflow-clip-margin";
 
 /** Stylesheets never loaded by the desktop shell. */
 const SKIPPED_FILES = /[\\/]src[\\/]styles[\\/](phone|tv)\.css$/;

@@ -1,5 +1,5 @@
 import { useContext, useState, type ReactNode } from "react";
-import { AccountContext, secretsState, setSecretsPassphrase, sync } from "../../lib/account";
+import { AccountContext, setSecretsPassphrase, sync, useSecretsState } from "../../lib/account";
 import { useFormFactor } from "../../lib/ui";
 import { Button } from "../ui/Button";
 import { TextField } from "../ui/TextField";
@@ -19,7 +19,9 @@ const PASSPHRASE_NOTE = "Each of your devices asks for it once. Nobody can get i
 
 export function useSecretsPlain(): boolean {
   const account = useContext(AccountContext);
-  return account?.status === "ready" && !!account.profile && secretsState(account.profile.id) === "plain";
+  const profileId = account?.status === "ready" ? account.profile?.id : null;
+  const state = useSecretsState(profileId);
+  return !!profileId && state === "plain";
 }
 
 export function useKeyGate(): { guard: (kind: KeyKind | null, save: () => void) => void; warning: ReactNode } {

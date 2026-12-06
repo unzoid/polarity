@@ -1,17 +1,26 @@
 import "./watchStats.css";
 import { useQueries } from "@tanstack/react-query";
-import { Fragment, memo, useMemo, useRef } from "react";
+import { Fragment, memo, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { Img } from "../components/Img";
 import { Tip } from "../components/ui/Tooltip";
 import { api } from "../lib/api";
 import { formatBytes } from "../lib/format";
 import type { Download } from "../lib/library/downloads";
-import { computeWatchStats, formatWatchDuration, HEATMAP_WEEKS, type HeatmapDay, type TopShow, type WatchStats } from "../lib/library/watchStats";
+import { computeWatchStats, formatWatchDuration, type HeatmapDay, type TopShow, type WatchStats } from "../lib/library/watchStats";
 import { keys } from "../lib/net/queryKeys";
+import { createStore } from "../lib/store";
 import type { LibraryItem, Progress } from "../lib/types";
 import { cardArtUrl, useLayer } from "../lib/ui";
 import { IconChevronRight, IconClose, IconDownload } from "../phone/icons";
+
+const watchStatsOpenStore = createStore(false);
+export const isWatchStatsOpen = () => watchStatsOpenStore.get();
+export const openWatchStats = () => watchStatsOpenStore.set(true);
+export const closeWatchStats = () => {
+  if (watchStatsOpenStore.get()) watchStatsOpenStore.set(false);
+};
+export const useWatchStatsOpen = watchStatsOpenStore.use;
 
 function plural(n: number, singular: string, pluralWord = `${singular}s`): string {
   return `${n.toLocaleString()} ${n === 1 ? singular : pluralWord}`;
@@ -86,38 +95,103 @@ export const WatchStatsStrip = memo(function WatchStatsStrip({
   );
 });
 
-function cellTooltip(day: HeatmapDay): string {
-  if (day.count === 0) return `${day.label} · No activity`;
+function dayReadout(day: HeatmapDay): string {
+  if (day.count === 0) return `${day.label} · Nothing watched`;
   const items = plural(day.count, "item");
   return day.seconds >= 60 ? `${day.label} · ${items} · ${formatWatchDuration(day.seconds)}` : `${day.label} · ${items}`;
 }
 
-function weekColumns(heatmap: readonly HeatmapDay[]): HeatmapDay[][] {
-  const cols: HeatmapDay[][] = [];
-  for (let w = 0; w < HEATMAP_WEEKS; w++) {
-    cols.push(heatmap.slice(w * 7, w * 7 + 7));
+function streakReadout(stats: WatchStats): string {
+  const parts = [`${stats.activeDaysLast30} of the last 30 days`];
+  if (stats.activeWeeksStreak > 1) parts.push(`${stats.activeWeeksStreak} weeks in a row`);
+  if (stats.currentDayStreak > 0) {
+    const best = stats.longestDayStreak > stats.currentDayStreak ? `, best ${stats.longestDayStreak}` : "";
+    parts.push(`${plural(stats.currentDayStreak, "day")} streak${best}`);
   }
-  return cols;
+  return parts.join(" · ");
 }
 
-function monthHeaders(cols: readonly HeatmapDay[][]): string[] {
-  const labels: string[] = [];
-  let lastMonth = "";
-  let lastShownCol = -3;
-  for (let w = 0; w < cols.length; w++) {
-    const col = cols[w];
-    const month = col[0]?.monthShort ?? "";
-    const changed = month !== "" && month !== lastMonth;
-    if (changed && w - lastShownCol >= 2) {
-      labels.push(month);
-      lastMonth = month;
-      lastShownCol = w;
-    } else {
-      if (changed) lastMonth = month;
-      labels.push("");
-    }
+/** Bar height as a share of the strip: square-root scaled so one long night doesn't flatten every other day. */
+function barHeight(day: HeatmapDay, maxSeconds: number): string {
+  if (day.count === 0) return "0%";
+  const share = maxSeconds > 0 && day.seconds > 0 ? Math.sqrt(day.seconds / maxSeconds) : day.level / 4;
+  return `${Math.max(12, Math.round(share * 100))}%`;
+}
+
+/** Month names placed where each month starts, kept clear of the strip's ends so they never collide with "Today". */
+function monthMarks(days: readonly HeatmapDay[]): { index: number; label: string }[] {
+  const marks: { index: number; label: string }[] = [];
+  for (let i = 0; i < days.length; i++) {
+    if (days[i].dayOfMonth === 1 && i > 3 && i < days.length - 8) marks.push({ index: i, label: days[i].monthShort });
   }
-  return labels;
+  return marks;
+}
+
+function Lead({ stats }: { stats: WatchStats }) {
+  const done = [
+    stats.moviesCompleted > 0 && <b key="m">{plural(stats.moviesCompleted, "movie")}</b>,
+    stats.episodesCompleted > 0 && <b key="e">{plural(stats.episodesCompleted, "episode")}</b>,
+  ].filter(Boolean);
+  const { moviePct, seriesPct, movieSeconds, seriesSeconds } = stats.movieVsSeriesSplit;
+  return (
+    <p className="dk-ws-lead">
+      {done.length > 0 ? (
+        <>
+          {stats.totalSeconds > 0 ? "spent on" : "including"} {done.length === 2 ? <>{done[0]} and {done[1]}</> : done[0]}
+          {stats.episodesCompleted > 0 && stats.showsStarted > 0 && <> across <b>{plural(stats.showsStarted, "show")}</b></>}.
+        </>
+      ) : (
+        <>in progress, nothing finished yet.</>
+      )}
+      {movieSeconds + seriesSeconds > 0 && moviePct > 0 && seriesPct > 0 && (
+        <> That&rsquo;s <b>{moviePct}%</b> movies and <b>{seriesPct}%</b> series.</>
+      )}
+      {stats.savedCount > 0 && (
+        <>
+          {" "}<b>{stats.savedCount.toLocaleString()}</b> on My List,{" "}
+          {stats.backlogCount > 0 ? <><b>{stats.backlogCount.toLocaleString()}</b> not started.</> : <>all watched.</>}
+        </>
+      )}
+    </p>
+  );
+}
+
+function ActivityStrip({ stats }: { stats: WatchStats }) {
+  const [hover, setHover] = useState<number | null>(null);
+  const days = stats.heatmap;
+  const maxSeconds = useMemo(() => days.reduce((m, d) => Math.max(m, d.seconds), 0), [days]);
+  const marks = useMemo(() => monthMarks(days), [days]);
+  const hovered = hover == null ? undefined : days[hover];
+  return (
+    <section className="dk-ws-section" aria-label="Last 12 weeks">
+      <div className="dk-ws-section-head">
+        <h3 className="dk-ws-section-title">Last 12 weeks</h3>
+        <span className="dk-ws-readout tabular">{hovered ? dayReadout(hovered) : streakReadout(stats)}</span>
+      </div>
+      <div
+        className="dk-ws-bars"
+        role="img"
+        aria-label={`Daily watch time for the last 12 weeks. ${streakReadout(stats)}.`}
+        onPointerOver={(e) => {
+          const i = Number((e.target as HTMLElement).closest<HTMLElement>("[data-index]")?.dataset.index);
+          if (Number.isInteger(i)) setHover(i);
+        }}
+        onPointerLeave={() => setHover(null)}
+      >
+        {days.map((day, i) => (
+          <span key={day.dateKey} className="dk-ws-cell" data-index={i} data-active={day.count > 0 || undefined} data-hover={hover === i || undefined}>
+            <i style={{ height: barHeight(day, maxSeconds) }} />
+          </span>
+        ))}
+      </div>
+      <div className="dk-ws-axis" aria-hidden>
+        {marks.map((m) => (
+          <span key={m.index} style={{ left: `${(m.index / days.length) * 100}%` }}>{m.label}</span>
+        ))}
+        <span className="dk-ws-axis-today">Today</span>
+      </div>
+    </section>
+  );
 }
 
 function showSubtitle(show: TopShow): string {
@@ -198,23 +272,7 @@ export const WatchStatsSheet = memo(function WatchStatsSheet({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [statsProp, history, watching, saved, downloads, watchedThreshold, episodeStamp]);
 
-  const cols = useMemo(() => weekColumns(stats.heatmap), [stats.heatmap]);
-  const months = useMemo(() => monthHeaders(cols), [cols]);
-
   if (!open || typeof document === "undefined") return null;
-
-  const { movieSeconds, seriesSeconds, moviePct, seriesPct } = stats.movieVsSeriesSplit;
-  const hasSplit = movieSeconds + seriesSeconds > 0;
-
-  const savedNote =
-    stats.savedCount === 0
-      ? "My List"
-      : stats.backlogCount > 0
-        ? `${stats.backlogCount.toLocaleString()} in backlog`
-        : "All watched";
-
-  const episodesNote =
-    stats.showsStarted > 0 ? `across ${plural(stats.showsStarted, "show")}` : "Completed";
 
   return createPortal(
     <div
@@ -230,9 +288,7 @@ export const WatchStatsSheet = memo(function WatchStatsSheet({
         <header className="dk-ws-head">
           <div className="dk-ws-titles">
             <h2 id="dk-ws-heading" className="dk-ws-title">Watch Insights</h2>
-            <p className="dk-ws-sub">
-              {profileName ? `${profileName} · Local viewing summary` : "Local viewing summary"}
-            </p>
+            <p className="dk-ws-sub">{profileName ? `${profileName} · On this device` : "On this device"}</p>
           </div>
           <Tip content="Close" shortcut="Esc" side="bottom">
             <button type="button" className="dk-ws-close" aria-label="Close" onClick={onClose}>
@@ -242,180 +298,49 @@ export const WatchStatsSheet = memo(function WatchStatsSheet({
         </header>
 
         <div className="dk-ws-scroll">
-          {/* Hero metric strip */}
-          <section className="dk-ws-metrics" aria-label="Summary metrics">
-            <div className="dk-ws-metric">
-              <span className="dk-ws-metric-label">Watch Time</span>
-              <strong className="dk-ws-metric-value tabular">
-                {stats.totalSeconds > 0 ? formatWatchDuration(stats.totalSeconds) : "—"}
-              </strong>
-              <span className="dk-ws-metric-note tabular">
-                {plural(stats.trackedEntries, "entry", "entries")}
-              </span>
-            </div>
-            <div className="dk-ws-metric">
-              <span className="dk-ws-metric-label">Movies</span>
-              <strong className="dk-ws-metric-value tabular">{stats.moviesCompleted.toLocaleString()}</strong>
-              <span className="dk-ws-metric-note">Completed</span>
-            </div>
-            <div className="dk-ws-metric">
-              <span className="dk-ws-metric-label">Episodes</span>
-              <strong className="dk-ws-metric-value tabular">{stats.episodesCompleted.toLocaleString()}</strong>
-              <span className="dk-ws-metric-note tabular">{episodesNote}</span>
-            </div>
-            <div className="dk-ws-metric">
-              <span className="dk-ws-metric-label">Saved</span>
-              <strong className="dk-ws-metric-value tabular">{stats.savedCount.toLocaleString()}</strong>
-              <span className="dk-ws-metric-note tabular">{savedNote}</span>
-            </div>
+          <section className="dk-ws-hero" aria-label="Summary">
+            <strong className="dk-ws-total tabular">
+              {stats.totalSeconds > 0 ? formatWatchDuration(stats.totalSeconds) : plural(stats.trackedEntries, "title")}
+            </strong>
+            <Lead stats={stats} />
           </section>
 
-          {/* 12-week activity heatmap */}
-          <section className="dk-ws-section" aria-label="12-week activity">
-            <div className="dk-ws-section-head">
-              <h3 className="dk-ws-section-title">Activity</h3>
-              <span className="dk-ws-section-meta">Last 12 weeks</span>
-            </div>
-            <div className="dk-ws-heat-card">
-              <div className="dk-ws-heat-main">
-                <div className="dk-ws-months" aria-hidden>
-                  {months.map((label, idx) => (
-                    <span key={idx} className="dk-ws-month">{label}</span>
-                  ))}
-                </div>
-                <div className="dk-ws-grid" role="grid" aria-label="12-week daily watch activity">
-                  {cols.map((week, wIdx) => (
-                    <div key={week[0]?.dateKey ?? wIdx} className="dk-ws-week" role="row">
-                      {week.map((day) => {
-                        const tip = cellTooltip(day);
-                        return (
-                          <span
-                            key={day.dateKey}
-                            className="dk-ws-cell"
-                            role="gridcell"
-                            data-level={day.level}
-                            data-date={day.dateKey}
-                            title={tip}
-                            aria-label={tip}
-                          />
-                        );
-                      })}
-                    </div>
-                  ))}
-                </div>
-                <div className="dk-ws-heat-foot">
-                  <span className="dk-ws-legend" aria-hidden>
-                    <span>Less</span>
-                    {([0, 1, 2, 3, 4] as const).map((lvl) => (
-                      <i key={lvl} className="dk-ws-legend-dot" data-level={lvl} />
-                    ))}
-                    <span>More</span>
-                  </span>
-                </div>
-              </div>
-              <div className="dk-ws-heat-aside">
-                <div className="dk-ws-aside-stat">
-                  <span className="dk-ws-aside-label">Last 30 Days</span>
-                  <strong className="dk-ws-aside-value tabular">{plural(stats.activeDaysLast30, "active day")}</strong>
-                </div>
-                <div className="dk-ws-aside-stat">
-                  <span className="dk-ws-aside-label">Weekly Streak</span>
-                  <strong className="dk-ws-aside-value tabular">
-                    {stats.activeWeeksStreak > 0 ? plural(stats.activeWeeksStreak, "week") : "—"}
-                  </strong>
-                  {stats.longestWeeksStreak > stats.activeWeeksStreak && (
-                    <span className="dk-ws-aside-note tabular">Best: {plural(stats.longestWeeksStreak, "week")}</span>
-                  )}
-                </div>
-                <div className="dk-ws-aside-stat">
-                  <span className="dk-ws-aside-label">Day Streak</span>
-                  <strong className="dk-ws-aside-value tabular">
-                    {stats.currentDayStreak > 0 ? plural(stats.currentDayStreak, "day") : "—"}
-                  </strong>
-                  {stats.longestDayStreak > stats.currentDayStreak && (
-                    <span className="dk-ws-aside-note tabular">Best: {plural(stats.longestDayStreak, "day")}</span>
-                  )}
-                </div>
-              </div>
-            </div>
-          </section>
+          <ActivityStrip stats={stats} />
 
-          {/* Movie vs Series clean hairline proportion bar */}
-          {hasSplit && (
-            <section className="dk-ws-section" aria-label="Movies versus series watch time">
-              <div className="dk-ws-split">
-                <div className="dk-ws-split-labels tabular">
-                  <span className="dk-ws-split-side">
-                    <i className="dk-ws-split-swatch" data-kind="movies" aria-hidden />
-                    <strong>Movies</strong>
-                    <span>{moviePct}%</span>
-                    {movieSeconds > 0 && <span>({formatWatchDuration(movieSeconds)})</span>}
-                  </span>
-                  <span className="dk-ws-split-side">
-                    {seriesSeconds > 0 && <span>({formatWatchDuration(seriesSeconds)})</span>}
-                    <span>{seriesPct}%</span>
-                    <strong>Series</strong>
-                    <i className="dk-ws-split-swatch" data-kind="series" aria-hidden />
-                  </span>
-                </div>
-                <div className="dk-ws-split-track" aria-hidden>
-                  {moviePct > 0 && (
-                    <span className="dk-ws-split-bar" data-kind="movies" style={{ width: `${moviePct}%` }} />
-                  )}
-                  {seriesPct > 0 && (
-                    <span className="dk-ws-split-bar" data-kind="series" style={{ width: `${seriesPct}%` }} />
-                  )}
-                </div>
-              </div>
-            </section>
-          )}
-
-          {/* Top Watched Shows */}
           {stats.topShows.length > 0 && (
             <section className="dk-ws-section" aria-label="Most watched shows">
               <div className="dk-ws-section-head">
-                <h3 className="dk-ws-section-title">Most Watched Shows</h3>
-                <span className="dk-ws-section-meta tabular">{plural(stats.showsStarted, "show")}</span>
+                <h3 className="dk-ws-section-title">Most watched</h3>
+                <span className="dk-ws-readout tabular">{plural(stats.showsStarted, "show")} started</span>
               </div>
-              <ul className="dk-ws-shows">
-                {stats.topShows.map((show) => {
+              <ol className="dk-ws-shows">
+                {stats.topShows.map((show, rank) => {
                   const poster = show.poster ? cardArtUrl(show.poster, "poster") : undefined;
                   return (
                     <li key={show.metaId}>
-                      <button
-                        type="button"
-                        className="dk-ws-show"
-                        onClick={() => onOpenShow(show)}
-                      >
+                      <button type="button" className="dk-ws-show" onClick={() => onOpenShow(show)}>
+                        <span className="dk-ws-show-rank tabular" aria-hidden>{rank + 1}</span>
                         <span className="dk-ws-show-poster" aria-hidden>
-                          {poster ? (
-                            <Img src={poster} alt="" loading="lazy" decoding="async" />
-                          ) : (
-                            show.name.trim().charAt(0).toUpperCase() || "?"
-                          )}
+                          {poster ? <Img src={poster} alt="" loading="lazy" decoding="async" /> : show.name.trim().charAt(0).toUpperCase() || "?"}
                         </span>
-                        <span className="dk-ws-show-info">
-                          <span className="dk-ws-show-name">{show.name}</span>
-                          <span className="dk-ws-show-meta tabular">{showSubtitle(show)}</span>
-                        </span>
-                        <IconChevronRight size={15} className="dk-ws-show-chev" />
+                        <span className="dk-ws-show-name">{show.name}</span>
+                        <span className="dk-ws-show-meta tabular">{showSubtitle(show)}</span>
                       </button>
                     </li>
                   );
                 })}
-              </ul>
+              </ol>
             </section>
           )}
 
-          {/* Offline storage footprint */}
           {stats.downloadedCount > 0 && (
-            <div className="dk-ws-offline tabular">
+            <p className="dk-ws-offline tabular">
               <IconDownload size={15} />
               <span>
-                <strong>Offline library</strong> · {plural(stats.downloadedCount, "title")} ready
+                Offline library · {plural(stats.downloadedCount, "title")} ready
                 {stats.downloadedBytes > 0 ? ` · ${formatBytes(stats.downloadedBytes)}` : ""}
               </span>
-            </div>
+            </p>
           )}
         </div>
       </div>

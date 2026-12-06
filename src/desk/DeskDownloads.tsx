@@ -52,7 +52,8 @@ export const DeskDownloads = memo(function DeskDownloads({ onBack, chrome }: { o
   }, []);
 
   const breakdown = useMemo(() => computeStorageBreakdown(dl.done), [dl.done]);
-  const showBreakdown = breakdown.totalBytes > 0 && dl.finished.length > 0;
+  // One title fills the whole bar and says nothing the summary line doesn't, so the breakdown waits for a second.
+  const showBreakdown = breakdown.totalBytes > 0 && dl.finished.length > 0 && breakdown.segments.length > 1;
   const reclaim = useMemo(() => reclaimableWatched(dl.done, dl.watched), [dl.done, dl.watched]);
   const sortedTitles = useMemo(() => sortDownloadTitles(dl.shownTitles, sort), [dl.shownTitles, sort]);
   const showSort = sortedTitles.length >= 2;
@@ -145,15 +146,15 @@ export const DeskDownloads = memo(function DeskDownloads({ onBack, chrome }: { o
                 </button>
               </div>
             )}
-          </div>
 
-          {showBreakdown && (
-            <StorageBreakdownCard
-              breakdown={breakdown}
-              focusedKey={focusedKey}
-              onSelect={handleFocusTitle}
-            />
-          )}
+            {showBreakdown && (
+              <StorageBreakdownCard
+                breakdown={breakdown}
+                focusedKey={focusedKey}
+                onSelect={handleFocusTitle}
+              />
+            )}
+          </div>
 
           {showToolbar && (
             <div className="dk-dl-toolbar">
@@ -251,13 +252,6 @@ const StorageBreakdownCard = memo(function StorageBreakdownCard({
 
   return (
     <section className="dk-dl-storage" aria-label="Storage breakdown">
-      <div className="dk-dl-storage-head">
-        <p className="dk-dl-storage-title">Storage breakdown</p>
-        <span className="dk-dl-storage-total tabular">
-          {formatBytes(breakdown.totalBytes)} · {plural(breakdown.titleCount, "title")}
-        </span>
-      </div>
-
       <div className="dk-dl-storage-bar" role="group" aria-label="Storage by title">
         {breakdown.segments.map((seg, rank) => {
           const tip = segmentTooltip(seg);

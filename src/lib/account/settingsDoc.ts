@@ -13,7 +13,7 @@ const uniqueSorted = (xs: string[]) => [...new Set(xs)].sort();
 export const synced = (key: string) => !DEVICE_ONLY.has(key) && !SECRET.has(key);
 
 export interface Doc { settings: Rec; keybinds: Record<string, string[]>; prefs: Rec; secrets?: Secrets; unopened?: string; }
-export interface Lock { passphrase?: string; previous?: string; pending?: "set" | "remove"; }
+export interface Lock { passphrase?: string; previous?: string; pending?: "set" | "remove" | "reset"; }
 
 export const changedFrom = (values: Rec, defaults: Rec, keep: (key: string) => boolean = () => true) =>
   Object.fromEntries(Object.entries(values).filter(([k, v]) => keep(k) && stable(v) !== stable(defaults[k])));
@@ -30,7 +30,7 @@ export async function toWire(doc: Doc, passphrase: string | null): Promise<Rec> 
 }
 
 export const sealing = (lock: Lock, remote: Rec | null): { seal: string | null; forget: boolean } =>
-  !lock.passphrase || lock.pending === "remove" ? { seal: null, forget: false }
+  !lock.passphrase || lock.pending === "remove" || lock.pending === "reset" ? { seal: null, forget: false }
   : lock.pending === "set" || typeof remote?.sealed === "string" ? { seal: lock.passphrase, forget: false }
   : { seal: null, forget: true };
 

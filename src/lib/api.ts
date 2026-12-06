@@ -189,7 +189,8 @@ export const api = {
   progressFor: (metaId: string) => dedupe(`progress_for\0${metaId}`, () => call<Progress[]>("progress_for", { metaId })),
   saveProgress: (progress: Progress) => call<void>("progress_save", { progress }),
   saveProgressMany: (progress: Progress[]) => call<void>("progress_save_many", { progress }),
-  importLibrary: (library: LibraryItem[], progress: Progress[]) => call<Imported>("library_import", { library, progress }),
+  importLibrary: (library: LibraryItem[], progress: Progress[], space?: string) =>
+    call<Imported>("library_import", space === undefined ? { library, progress } : { library, progress, space }),
   exportLibrary: (format: "json" | "csv", playlists: ExportPlaylist[]) => call<string | null>("library_export", { format, playlists }),
   importAnimeLinks: (links: AnimeLink[]) => call<number>("anime_links_import", { links }),
   continueWatching: () => dedupe("continue_watching", () => call<Progress[]>("continue_watching")),

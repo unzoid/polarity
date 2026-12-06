@@ -74,7 +74,7 @@ export function SettingsOverlay(props: { embedded?: boolean; onExit?: () => void
 }
 
 function DesktopSettingsOverlay({ embedded = false, onExit, onHead }: { embedded?: boolean; onExit?: () => void; onHead?: (head: SettingsHead) => void } = {}) {
-  const { open, page: requested } = useSettingsOverlay();
+  const { open, page: requested, settingId } = useSettingsOverlay();
   const [mounted, setMounted] = useState(false);
   useEffect(() => setMounted(true), []);
   const lastPageRef = useRef<PageId>("playback");
@@ -90,6 +90,7 @@ function DesktopSettingsOverlay({ embedded = false, onExit, onHead }: { embedded
         embedded
         open={open}
         requested={requested}
+        requestedSettingId={settingId}
         lastPageRef={lastPageRef}
         onExit={onExit}
         onHead={onHead}
@@ -122,6 +123,7 @@ function DesktopSettingsOverlay({ embedded = false, onExit, onHead }: { embedded
               embedded={false}
               open={open}
               requested={requested}
+              requestedSettingId={settingId}
               lastPageRef={lastPageRef}
               onExit={onExit}
               onHead={onHead}
@@ -151,9 +153,9 @@ function DesktopSettingsOverlay({ embedded = false, onExit, onHead }: { embedded
 }
 
 function DesktopSettingsContent({
-  embedded, open, requested, lastPageRef, onExit, onHead, onOpenReset, rootKeyRef,
+  embedded, open, requested, requestedSettingId, lastPageRef, onExit, onHead, onOpenReset, rootKeyRef,
 }: {
-  embedded: boolean; open: boolean; requested: PageId | null | undefined; lastPageRef: RefObject<PageId>;
+  embedded: boolean; open: boolean; requested: PageId | null | undefined; requestedSettingId?: string | null; lastPageRef: RefObject<PageId>;
   onExit?: () => void; onHead?: (head: SettingsHead) => void; onOpenReset: () => void;
   rootKeyRef: RefObject<((e: ReactKeyboardEvent<HTMLElement>) => void) | null>;
 }) {
@@ -166,7 +168,7 @@ function DesktopSettingsContent({
   const resultsList = useRef<HTMLDivElement>(null);
 
   const transform = useCallback((list: SettingEntry[]) => (touch ? list : list.filter((e) => e.id !== "swipeGestures")), [touch]);
-  const s = useSettingsShell({ visible: open, requested, initialPage: lastPageRef.current, transform, onReset: () => setMove(null) });
+  const s = useSettingsShell({ visible: open, requested, requestedSettingId, initialPage: lastPageRef.current, transform, onReset: () => setMove(null) });
   lastPageRef.current = s.page;
 
   const openSection = useCallback((id: string) => { setMove("in"); s.setSectionId(id); }, [s.setSectionId]);

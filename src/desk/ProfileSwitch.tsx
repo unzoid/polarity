@@ -9,6 +9,7 @@ type SwitchState = { profile: Profile; phase: "in" | "out" } | null;
 
 let current: SwitchState = null;
 let pendingPinProfile: Profile | null = null;
+let pendingPinClearTimer = 0;
 const listeners = new Set<() => void>();
 const setSwitch = (next: SwitchState) => { current = next; listeners.forEach((l) => l()); };
 
@@ -29,8 +30,17 @@ export async function switchProfileWithAnimation(profile: Profile, choose: (p: P
 
 export function runAnimatedProfileSwitch(profile: Profile, choose: (p: Profile) => Promise<void>) {
   if (hasPin(profile) && !prefersReducedMotion()) {
+    window.clearTimeout(pendingPinClearTimer);
     pendingPinProfile = profile;
-    void choose(profile).finally(() => { if (pendingPinProfile?.id === profile.id) pendingPinProfile = null; });
+    void choose(profile)
+      .then(() => {
+        pendingPinClearTimer = window.setTimeout(() => {
+          if (pendingPinProfile?.id === profile.id) pendingPinProfile = null;
+        }, 100);
+      })
+      .catch(() => {
+        if (pendingPinProfile?.id === profile.id) pendingPinProfile = null;
+      });
     return;
   }
   void switchProfileWithAnimation(profile, choose);
@@ -46,6 +56,7 @@ export function ProfileSwitchHost() {
 
   useEffect(() => {
     if (!activeId || pendingPinProfile?.id !== activeId) return;
+    window.clearTimeout(pendingPinClearTimer);
     const target = pendingPinProfile;
     pendingPinProfile = null;
     setSwitch({ profile: target, phase: "in" });

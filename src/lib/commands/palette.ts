@@ -81,8 +81,10 @@ export interface CommandItem {
   id: string;
   title: string;
   subtitle?: string;
-  /** Right-aligned tabular metric (e.g. "S2:E4 · 64%", "12 titles", "1080p"). */
+  /** Right-aligned tabular metric (e.g. "S2:E4", "12 titles", "1080p"). */
   meta?: string;
+  /** Watch progress 0–1, drawn as a bar under the subtitle for resume rows. */
+  progress?: number;
   /** Compact state badge for toggles (e.g. "On", "Off", "Dark"). */
   badge?: string;
   /** Native shortcut keycap tokens (from comboLabel). */
@@ -439,9 +441,9 @@ export function buildPaletteCommands(input: PaletteDataInput): CommandItem[] {
     seenCw.add(key);
 
     const epTag = p.type === "series" ? formatEpisodeTag(p.season, p.episode) : null;
-    const pct = formatProgressPercent(p.position, p.duration);
-    const meta = [epTag, pct].filter(Boolean).join(" · ") || undefined;
-    const subtitle = p.episodeTitle?.trim() ? `Resume · ${p.episodeTitle.trim()}` : "Resume watching";
+    const progress = p.duration && p.duration > 0 && p.position != null ? Math.min(1, Math.max(0, p.position / p.duration)) : undefined;
+    const meta = epTag ?? undefined;
+    const subtitle = p.episodeTitle?.trim() || "Resume watching";
     const compactEp =
       p.season != null && p.episode != null
         ? `s${p.season}e${p.episode} s${String(p.season).padStart(2, "0")}e${String(p.episode).padStart(2, "0")} season ${p.season} episode ${p.episode}`
@@ -452,6 +454,7 @@ export function buildPaletteCommands(input: PaletteDataInput): CommandItem[] {
       title: p.name,
       subtitle,
       meta,
+      ...(progress != null ? { progress } : {}),
       poster: p.poster ?? p.background,
       icon: "play",
       scope: "library",

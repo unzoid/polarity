@@ -260,11 +260,33 @@ export interface EpisodeBatchUndoRecord {
 
 const batchUndoStore = createStore<EpisodeBatchUndoRecord | null>(null);
 let batchUndoSeq = 0;
+let batchUndoRecordedAt = 0;
 
-export const getEpisodeBatchUndo = (): EpisodeBatchUndoRecord | null => batchUndoStore.get();
-export const useEpisodeBatchUndo = (): EpisodeBatchUndoRecord | null => batchUndoStore.use();
+function isBatchUndoFresh(rec: EpisodeBatchUndoRecord | null): rec is EpisodeBatchUndoRecord {
+  return !!rec && Date.now() - batchUndoRecordedAt <= EPISODE_BATCH_UNDO_TTL_MS;
+}
+
+export function touchEpisodeBatchUndo(): void {
+  if (batchUndoStore.get()) batchUndoRecordedAt = Date.now();
+}
+
+export function getEpisodeBatchUndo(): EpisodeBatchUndoRecord | null {
+  const rec = batchUndoStore.get();
+  if (!rec) return null;
+  if (!isBatchUndoFresh(rec)) {
+    batchUndoStore.set(null);
+    return null;
+  }
+  return rec;
+}
+
+export function useEpisodeBatchUndo(): EpisodeBatchUndoRecord | null {
+  const rec = batchUndoStore.use();
+  return isBatchUndoFresh(rec) ? rec : null;
+}
 
 export function clearEpisodeBatchUndo(): void {
+  batchUndoRecordedAt = 0;
   batchUndoStore.set(null);
 }
 
@@ -278,6 +300,7 @@ export function rememberEpisodeBatchUndo(
     createdAt: now,
     key: ++batchUndoSeq,
   };
+  batchUndoRecordedAt = Date.now();
   batchUndoStore.set(record);
   return record;
 }
@@ -285,9 +308,9 @@ export function rememberEpisodeBatchUndo(
 export async function undoLastEpisodeBatch(
   qc?: QueryClient,
 ): Promise<EpisodeBatchUndoRecord | null> {
-  const current = batchUndoStore.get();
+  const current = getEpisodeBatchUndo();
   if (!current) return null;
-  batchUndoStore.set(null);
+  clearEpisodeBatchUndo();
 
   await api.saveProgressMany(current.restoreRows);
   const targets = qc && qc !== queryClient ? [qc, queryClient] : [queryClient];

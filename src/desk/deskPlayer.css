@@ -32,6 +32,7 @@
   opacity: 0;
   pointer-events: none;
 }
+.player[data-desk-player][data-chrome="false"] :is(.dk-pl-top, .dk-pl-bottom, .dk-pl-bright) * { pointer-events: none; }
 .player[data-desk-player][data-buffering="true"][data-chrome="false"] .dk-pl-center > .dk-pl-play,
 .player[data-desk-player][data-chrome="false"] .dk-pl-center > .skip-transport[data-out="true"] {
   opacity: 1;

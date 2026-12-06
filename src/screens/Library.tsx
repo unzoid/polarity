@@ -1,11 +1,10 @@
 import "../styles/screens.css";
 import { memo, useCallback, useEffect, useMemo, useRef, useState, type DragEvent, type FormEvent, type KeyboardEvent, type ReactNode, type SyntheticEvent } from "react";
 import { useQueryClient } from "@tanstack/react-query";
-import { ConfirmDeleteButton } from "../components/ConfirmDeleteButton";
 import { DownloadGlyph } from "../components/DownloadButton";
 import { DownloadsPage, downloadLine } from "../components/downloads/DownloadsPage";
 import { Dropdown } from "../components/Dropdown";
-import { ArrowDown, ArrowUp, Check, ChevronLeft, ChevronRight, Close, Copy, Download, Play, Plus, Shuffle, Trailer } from "../components/icons";
+import { ArrowDown, ArrowUp, Check, ChevronLeft, ChevronRight, Close, Copy, Download, More, Play, Plus, Shuffle, Trailer, Trash } from "../components/icons";
 import { FilteredCollection } from "../components/library/CollectionFilters";
 import { NewPlaylistTray } from "../components/library/NewPlaylistTray";
 import { Selectable, SelectButton, TrashFlow, useSelection, type Selection } from "../components/library/Trash";
@@ -19,6 +18,7 @@ import { PosterGrid } from "../components/title/PosterGrid";
 import { buttonClass } from "../components/ui/Button";
 import { EmptyScene } from "../components/ui/EmptyScene";
 import { EmptyState } from "../components/ui/EmptyState";
+import { MenuItem, MenuPopup, MenuRoot, MenuSeparator, MenuTrigger } from "../components/ui/Menu";
 import { progressFraction, progressItem } from "../lib/catalog";
 import { errorMessage } from "../lib/errors";
 import { formatBytes, formatRemaining, runtimeSeconds } from "../lib/format";
@@ -71,33 +71,44 @@ function memoProgressItem(p: Progress): MetaPreview {
   return hit;
 }
 
+function serializeLibraryView(collection: LibraryCollectionName, query: string): string {
+  const v = readLibraryView(collection);
+  return `${collection}\0${v.kind}\0${v.status}\0${v.genre}\0${v.decade}\0${v.sort}\0${query.trim()}`;
+}
+
 /** Progressively reveals a large grid so opening Saved/Watched with 200+ titles doesn't mount every card on frame 0. */
-function useProgressiveLimit(items: readonly unknown[] | undefined) {
-  const [limit, setLimit] = useState(GRID_INITIAL);
+function useProgressiveLimit(items: readonly unknown[] | undefined, viewKey: string) {
+  const [state, setState] = useState({ viewKey, limit: GRID_INITIAL });
   const sentinelRef = useRef<HTMLDivElement>(null);
   const total = items?.length ?? 0;
+  const limit = state.viewKey === viewKey ? state.limit : GRID_INITIAL;
 
   useEffect(() => {
-    setLimit(GRID_INITIAL);
-  }, [items]);
+    setState((prev) => (prev.viewKey === viewKey ? prev : { viewKey, limit: GRID_INITIAL }));
+  }, [viewKey]);
 
   const hasMore = total > limit;
   useEffect(() => {
     if (!hasMore) return;
     const el = sentinelRef.current;
     if (!el || typeof IntersectionObserver === "undefined") {
-      setLimit(total);
+      setState({ viewKey, limit: total });
       return;
     }
     const io = new IntersectionObserver(
       (entries) => {
-        if (entries.some((e) => e.isIntersecting)) setLimit((n) => Math.min(total, n + GRID_STEP));
+        if (entries.some((e) => e.isIntersecting)) {
+          setState((prev) => ({
+            viewKey,
+            limit: Math.min(total, (prev.viewKey === viewKey ? prev.limit : GRID_INITIAL) + GRID_STEP),
+          }));
+        }
       },
       { rootMargin: "400px 0px" },
     );
     io.observe(el);
     return () => io.disconnect();
-  }, [hasMore, total]);
+  }, [hasMore, total, viewKey]);
 
   return { limit, hasMore, sentinelRef };
 }
@@ -109,6 +120,8 @@ function useProgressiveLimit(items: readonly unknown[] | undefined) {
  */
 function useCollectionFacts(collection: LibraryCollectionName) {
   const [facts, setFacts] = useState(() => needsFacts(readLibraryView(collection)));
+  const [query, setQuery] = useState("");
+  const rootRef = useRef<HTMLDivElement>(null);
   const timerRef = useRef<number | undefined>(undefined);
 
   useEffect(() => () => window.clearTimeout(timerRef.current), []);
@@ -124,22 +137,25 @@ function useCollectionFacts(collection: LibraryCollectionName) {
 
   const onInputCapture = useCallback(
     (e: FormEvent<HTMLDivElement>) => {
-      if (facts) return;
       const target = e.target;
-      if (target instanceof HTMLInputElement && target.value.trim()) setFacts(true);
+      if (target instanceof HTMLInputElement) {
+        if (target.closest(".library-search")) setQuery(target.value);
+        if (!facts && target.value.trim()) setFacts(true);
+      }
     },
     [facts],
   );
 
   const onInteractCapture = useCallback(() => {
-    if (facts) return;
     window.clearTimeout(timerRef.current);
     timerRef.current = window.setTimeout(() => {
-      if (needsFacts(readLibraryView(collection))) setFacts(true);
+      const input = rootRef.current?.querySelector<HTMLInputElement>(".library-search input");
+      if (input) setQuery(input.value);
+      if (!facts && needsFacts(readLibraryView(collection))) setFacts(true);
     }, 0);
   }, [facts, collection]);
 
-  return { facts, onFilterIntentCapture, onInputCapture, onInteractCapture };
+  return { facts, query, rootRef, onFilterIntentCapture, onInputCapture, onInteractCapture };
 }
 function useOpen() {
   const { navigate } = useNavigation();
@@ -321,11 +337,13 @@ function useWatching(): ReadonlyMap<string, string> {
 const SavedPosterGrid = memo(function SavedPosterGrid({
   items,
   watching,
+  viewKey,
 }: {
   items: LibraryItem[] | undefined;
   watching: ReadonlyMap<string, string>;
+  viewKey: string;
 }) {
-  const { limit, hasMore, sentinelRef } = useProgressiveLimit(items);
+  const { limit, hasMore, sentinelRef } = useProgressiveLimit(items, viewKey);
   const shown = items && items.length > limit ? items.slice(0, limit) : items;
   return (
     <>
@@ -339,8 +357,14 @@ const SavedPosterGrid = memo(function SavedPosterGrid({
   );
 });
 
-const WatchedPosterGrid = memo(function WatchedPosterGrid({ items }: { items: Progress[] | undefined }) {
-  const { limit, hasMore, sentinelRef } = useProgressiveLimit(items);
+const WatchedPosterGrid = memo(function WatchedPosterGrid({
+  items,
+  viewKey,
+}: {
+  items: Progress[] | undefined;
+  viewKey: string;
+}) {
+  const { limit, hasMore, sentinelRef } = useProgressiveLimit(items, viewKey);
   const shown = items && items.length > limit ? items.slice(0, limit) : items;
   return (
     <>
@@ -355,16 +379,19 @@ const WatchedPosterGrid = memo(function WatchedPosterGrid({ items }: { items: Pr
 });
 
 function Saved() {
-  const { facts, onFilterIntentCapture, onInputCapture, onInteractCapture } = useCollectionFacts("saved");
+  const { facts, query, rootRef, onFilterIntentCapture, onInputCapture, onInteractCapture } = useCollectionFacts("saved");
   const entries = useSavedEntries(facts);
   const watching = useWatching();
   const renderGrid = useCallback(
-    (items: LibraryItem[] | undefined) => <SavedPosterGrid items={items} watching={watching} />,
-    [watching],
+    (items: LibraryItem[] | undefined) => (
+      <SavedPosterGrid items={items} watching={watching} viewKey={serializeLibraryView("saved", query)} />
+    ),
+    [watching, query],
   );
   if (entries?.length === 0) return <EmptyScene art="shelf" title="Nothing saved yet">Titles you save with + on their page appear here.</EmptyScene>;
   return (
     <div
+      ref={rootRef}
       style={{ display: "contents" }}
       onPointerOverCapture={onFilterIntentCapture}
       onFocusCapture={onFilterIntentCapture}
@@ -378,12 +405,18 @@ function Saved() {
 }
 
 function WatchedGrid() {
-  const { facts, onFilterIntentCapture, onInputCapture, onInteractCapture } = useCollectionFacts("watched");
+  const { facts, query, rootRef, onFilterIntentCapture, onInputCapture, onInteractCapture } = useCollectionFacts("watched");
   const entries = useWatchedEntries(facts);
-  const renderGrid = useCallback((items: Progress[] | undefined) => <WatchedPosterGrid items={items} />, []);
+  const renderGrid = useCallback(
+    (items: Progress[] | undefined) => (
+      <WatchedPosterGrid items={items} viewKey={serializeLibraryView("watched", query)} />
+    ),
+    [query],
+  );
   if (entries?.length === 0) return <EmptyScene art="tv" title="Nothing watched yet">Movies and shows you watch appear here.</EmptyScene>;
   return (
     <div
+      ref={rootRef}
       style={{ display: "contents" }}
       onPointerOverCapture={onFilterIntentCapture}
       onFocusCapture={onFilterIntentCapture}
@@ -424,14 +457,17 @@ function PlaylistView({ id, fresh, onClose, backLabel }: { id: string; fresh: bo
   const queryClient = useQueryClient();
 
   const [sortMode, setSortMode] = useState<PlaylistSortMode>("custom");
-  const [copyStatus, setCopyStatus] = useState<"idle" | "copied" | "saved">("idle");
-  const [exportStatus, setExportStatus] = useState<"idle" | "exported">("idle");
+  const [toolStatus, setToolStatus] = useState<"Copied" | "Saved .md" | "Exported" | null>(null);
   const [dragIndex, setDragIndex] = useState<number | null>(null);
   const [dropIndex, setDropIndex] = useState<number | null>(null);
 
-  const copyTimer = useRef<number | undefined>(undefined);
-  const exportTimer = useRef<number | undefined>(undefined);
+  const statusTimer = useRef<number | undefined>(undefined);
   const scope = useRef<HTMLDivElement>(null);
+  const flashStatus = useCallback((status: "Copied" | "Saved .md" | "Exported") => {
+    setToolStatus(status);
+    window.clearTimeout(statusTimer.current);
+    statusTimer.current = window.setTimeout(() => setToolStatus(null), 2000);
+  }, []);
 
   useEffect(() => {
     setSortMode("custom");
@@ -439,13 +475,7 @@ function PlaylistView({ id, fresh, onClose, backLabel }: { id: string; fresh: bo
     setDropIndex(null);
   }, [id]);
 
-  useEffect(
-    () => () => {
-      window.clearTimeout(copyTimer.current);
-      window.clearTimeout(exportTimer.current);
-    },
-    [],
-  );
+  useEffect(() => () => window.clearTimeout(statusTimer.current), []);
 
   const needsYearFacts = sortMode === "year-desc" || sortMode === "year-asc";
   const hasSeries = useMemo(() => items.some((i) => i.type === "series"), [items]);
@@ -545,35 +575,26 @@ function PlaylistView({ id, fresh, onClose, backLabel }: { id: string; fresh: bo
   const onCopyMarkdown = useCallback(() => {
     if (!playlist) return;
     const markdown = formatPlaylistMarkdown({ name: playlist.name, items: displayedItems }, mergedFacts, watchedIds);
-    const finish = (status: "copied" | "saved") => {
-      setCopyStatus(status);
-      window.clearTimeout(copyTimer.current);
-      copyTimer.current = window.setTimeout(() => setCopyStatus("idle"), 2000);
-    };
     const fallbackDownload = () => {
-      if (downloadTextFile(`${playlistFileSlug(playlist.name)}.md`, markdown, "text/markdown;charset=utf-8")) finish("saved");
+      if (downloadTextFile(`${playlistFileSlug(playlist.name)}.md`, markdown, "text/markdown;charset=utf-8")) flashStatus("Saved .md");
     };
     if (typeof navigator !== "undefined" && typeof navigator.clipboard?.writeText === "function") {
-      void navigator.clipboard.writeText(markdown).then(() => finish("copied"), fallbackDownload);
+      void navigator.clipboard.writeText(markdown).then(() => flashStatus("Copied"), fallbackDownload);
     } else {
       fallbackDownload();
     }
-  }, [playlist, displayedItems, mergedFacts, watchedIds]);
+  }, [playlist, displayedItems, mergedFacts, watchedIds, flashStatus]);
 
   const onExportJson = useCallback(() => {
     if (!playlist) return;
     const json = formatPlaylistJson({ name: playlist.name, items: displayedItems });
-    const finish = () => {
-      setExportStatus("exported");
-      window.clearTimeout(exportTimer.current);
-      exportTimer.current = window.setTimeout(() => setExportStatus("idle"), 2000);
-    };
+    const finish = () => flashStatus("Exported");
     if (downloadTextFile(`${playlistFileSlug(playlist.name)}.json`, json, "application/json;charset=utf-8")) {
       finish();
     } else if (typeof navigator !== "undefined" && typeof navigator.clipboard?.writeText === "function") {
       void navigator.clipboard.writeText(json).then(finish, () => {});
     }
-  }, [playlist, displayedItems]);
+  }, [playlist, displayedItems, flashStatus]);
 
   const onDragStartItem = useCallback((index: number) => {
     setDragIndex(index);
@@ -605,69 +626,59 @@ function PlaylistView({ id, fresh, onClose, backLabel }: { id: string; fresh: bo
     <div className="playlist-view">
       <div className="playlist-view-head">
         <BackLink label={backLabel} onClick={onClose} />
-        <div className="playlist-view-title">
-          <input
-            key={playlist.name} className="playlist-name-input t-title2" defaultValue={playlist.name} maxLength={60} aria-label="Playlist name" autoFocus={fresh}
-            onFocus={(e) => fresh && e.currentTarget.select()}
-            onBlur={(e) => { if (e.target.value.trim()) renamePlaylist(id, e.target.value); else e.target.value = playlist.name; }}
-            onKeyDown={(e) => {
-              if (e.key === "Enter") e.currentTarget.blur();
-              if (e.key === "Escape") { e.stopPropagation(); e.currentTarget.value = playlist.name; e.currentTarget.blur(); }
-            }}
-          />
-          <span className="t-callout faint tabular">{n} {n === 1 ? "title" : "titles"}</span>
-          <span className="playlist-view-spacer" />
-          {hasItems && <SelectButton selection={selection} className={buttonClass("glass", false, undefined, "sm")} />}
-          <ConfirmDeleteButton label="playlist" onConfirm={() => (deletePlaylist(id), onClose())} />
+        <input
+          key={playlist.name} className="playlist-name-input t-title1" defaultValue={playlist.name} maxLength={60} aria-label="Playlist name" autoFocus={fresh}
+          onFocus={(e) => fresh && e.currentTarget.select()}
+          onBlur={(e) => { if (e.target.value.trim()) renamePlaylist(id, e.target.value); else e.target.value = playlist.name; }}
+          onKeyDown={(e) => {
+            if (e.key === "Enter") e.currentTarget.blur();
+            if (e.key === "Escape") { e.stopPropagation(); e.currentTarget.value = playlist.name; e.currentTarget.blur(); }
+          }}
+        />
+        <div className="playlist-meta t-callout tabular">
+          <span>{n} {n === 1 ? "title" : "titles"}</span>
+          {hasItems && progress.watched > 0 && <span>{progress.watched} watched</span>}
+          {hasItems && remainingLabel && <span>{remainingLabel}</span>}
         </div>
-        {hasItems && (
-          <>
-            <div className="playlist-progress">
-              <div className="playlist-progress-meta t-caption muted tabular">
-                <span>{progress.watched} of {progress.total} watched · {progress.percent}%</span>
-                {remainingLabel && <span> · {remainingLabel}</span>}
-              </div>
-              <div
-                className="playlist-progress-track"
-                role="progressbar"
-                aria-label="Playlist completion"
-                aria-valuemin={0}
-                aria-valuemax={100}
-                aria-valuenow={progress.percent}
-              >
-                <span className="playlist-progress-fill" style={{ width: `${progress.percent}%` }} />
-              </div>
-            </div>
-            <div className="playlist-toolbar" role="toolbar" aria-label="Playlist tools">
-              <button type="button" className="playlist-tool-btn playlist-tool-primary" onClick={onPlayAll}>
-                <Play size={14} />
-                <span>Play All</span>
+        {hasItems && progress.watched > 0 && (
+          <div className="playlist-progress" role="progressbar" aria-label="Playlist completion" aria-valuemin={0} aria-valuemax={100} aria-valuenow={progress.percent}>
+            <span style={{ width: `${progress.percent}%` }} />
+          </div>
+        )}
+        <div className="playlist-actions" role="toolbar" aria-label="Playlist tools">
+          {hasItems && (
+            <>
+              <button type="button" className="playlist-act playlist-act-primary" onClick={onPlayAll}>
+                <Play size={16} />
+                <span>Play</span>
               </button>
-              <button type="button" className="playlist-tool-btn" onClick={onShuffle}>
-                <Shuffle size={14} />
+              <button type="button" className="playlist-act" onClick={onShuffle}>
+                <Shuffle size={16} />
                 <span>Shuffle</span>
               </button>
-              <div className="playlist-sort-group">
-                <Dropdown<PlaylistSortMode> label="Sort playlist" value={sortMode} onChange={setSortMode} options={PLAYLIST_SORT_OPTIONS} />
-                {orderDiffers && (
-                  <button type="button" className="playlist-tool-btn playlist-apply-order" onClick={onApplyOrder}>
-                    <Check size={14} />
-                    <span>Apply order</span>
-                  </button>
-                )}
-              </div>
-              <span className="playlist-toolbar-spacer" />
-              <button type="button" className="playlist-tool-btn" onClick={onCopyMarkdown} data-done={copyStatus !== "idle" || undefined}>
-                {copyStatus !== "idle" ? <Check size={14} /> : <Copy size={14} />}
-                <span>{copyStatus === "copied" ? "Copied" : copyStatus === "saved" ? "Saved .md" : "Copy Markdown"}</span>
-              </button>
-              <button type="button" className="playlist-tool-btn" onClick={onExportJson} data-done={exportStatus !== "idle" || undefined}>
-                {exportStatus !== "idle" ? <Check size={14} /> : <Download size={14} />}
-                <span>{exportStatus === "exported" ? "Exported" : "Export JSON"}</span>
-              </button>
-            </div>
-          </>
-        )}
+            </>
+          )}
+          <span className="playlist-actions-gap" />
+          {hasItems && (
+            <>
+              {orderDiffers && (
+                <button type="button" className="playlist-act playlist-act-quiet" onClick={onApplyOrder}>
+                  <Check size={16} />
+                  <span>Save Order</span>
+                </button>
+              )}
+              <Dropdown<PlaylistSortMode> label="Sort playlist" value={sortMode} onChange={setSortMode} options={PLAYLIST_SORT_OPTIONS} />
+              <SelectButton selection={selection} className="playlist-act" />
+            </>
+          )}
+          <PlaylistMoreMenu
+            hasItems={hasItems}
+            status={toolStatus}
+            onCopyMarkdown={onCopyMarkdown}
+            onExportJson={onExportJson}
+            onDelete={() => (deletePlaylist(id), onClose())}
+          />
+        </div>
       </div>
       {playlist.packed ? (
         <EmptyState>Made with a newer version of Polarity. Update Polarity to see its titles.</EmptyState>
@@ -704,6 +715,33 @@ function PlaylistView({ id, fresh, onClose, backLabel }: { id: string; fresh: bo
         onDelete={(ids) => removeManyFromPlaylist(id, ids)}
       />
     </div>
+  );
+}
+
+function PlaylistMoreMenu({ hasItems, status, onCopyMarkdown, onExportJson, onDelete }: {
+  hasItems: boolean; status: string | null; onCopyMarkdown: () => void; onExportJson: () => void; onDelete: () => void;
+}) {
+  const [open, setOpen] = useState(false);
+  const [armed, setArmed] = useState(false);
+  return (
+    <MenuRoot modal={false} open={open} onOpenChange={(next) => { setOpen(next); if (!next) setArmed(false); }}>
+      <MenuTrigger className="playlist-act playlist-act-icon" aria-label="More playlist actions">
+        <span className="btn-glyph" key={status ? "done" : "more"}>{status ? <Check size={16} /> : <More size={18} />}</span>
+        <span className="playlist-status" role="status">{status}</span>
+      </MenuTrigger>
+      <MenuPopup side="bottom" align="end" sideOffset={8} collisionPadding={12} aria-label="Playlist actions">
+        {hasItems && (
+          <>
+            <MenuItem icon={<Copy />} onClick={onCopyMarkdown}>Copy as Markdown</MenuItem>
+            <MenuItem icon={<Download />} onClick={onExportJson}>Export as JSON</MenuItem>
+            <MenuSeparator />
+          </>
+        )}
+        <MenuItem icon={<Trash />} danger closeOnClick={armed} onClick={() => (armed ? onDelete() : setArmed(true))}>
+          {armed ? "Click Again to Delete" : "Delete Playlist"}
+        </MenuItem>
+      </MenuPopup>
+    </MenuRoot>
   );
 }
 
@@ -799,34 +837,34 @@ const PlaylistEntry = memo(function PlaylistEntry({
         onDragEnd={canReorder ? onDragEnd : undefined}
       >
         <PosterCard item={shown ?? fallbackItem} />
-        {canReorder && (
-          <div className="playlist-reorder" role="group" aria-label={`Reorder ${title}`}>
-            <button
-              type="button"
-              className="playlist-reorder-btn"
-              aria-label={`Move ${title} up`}
-              title="Move earlier (Alt+Up)"
-              disabled={index === 0}
-              onClick={(e) => { e.stopPropagation(); onMove(index, index - 1); }}
-            >
-              <ArrowUp size={13} />
-            </button>
-            <button
-              type="button"
-              className="playlist-reorder-btn"
-              aria-label={`Move ${title} down`}
-              title="Move later (Alt+Down)"
-              disabled={index === total - 1}
-              onClick={(e) => { e.stopPropagation(); onMove(index, index + 1); }}
-            >
-              <ArrowDown size={13} />
+        {!selection.selecting && (
+          <div className="playlist-entry-tools" role="group" aria-label={`Edit ${title}`}>
+            {canReorder && (
+              <>
+                <button
+                  type="button"
+                  aria-label={`Move ${title} up`}
+                  title="Move earlier (Alt+Up)"
+                  disabled={index === 0}
+                  onClick={(e) => { e.stopPropagation(); onMove(index, index - 1); }}
+                >
+                  <ArrowUp size={14} />
+                </button>
+                <button
+                  type="button"
+                  aria-label={`Move ${title} down`}
+                  title="Move later (Alt+Down)"
+                  disabled={index === total - 1}
+                  onClick={(e) => { e.stopPropagation(); onMove(index, index + 1); }}
+                >
+                  <ArrowDown size={14} />
+                </button>
+              </>
+            )}
+            <button type="button" aria-label={`Remove ${title} from playlist`} title="Remove from playlist" onClick={(e) => { e.stopPropagation(); removeFromPlaylist(playlistId, item.id); }}>
+              <Close size={14} strokeWidth={2.25} />
             </button>
           </div>
-        )}
-        {!selection.selecting && (
-          <button className="playlist-remove" aria-label={`Remove ${title} from playlist`} title="Remove from playlist" onClick={() => removeFromPlaylist(playlistId, item.id)}>
-            <Close size={14} strokeWidth={2.5} />
-          </button>
         )}
       </div>
     </Selectable>

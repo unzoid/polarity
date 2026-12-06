@@ -1,4 +1,4 @@
-import { memo, Suspense, useCallback, useMemo, useRef, useState, type ReactNode } from "react";
+import { memo, Suspense, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { Selectable, SelectButton, useSelection } from "../components/library/Trash";
 import { PlaylistTile } from "../components/Playlists";
 import { DownloadsSummaryCard, MyProfileButton, PlaylistTrashFlow, useMyLibrary } from "../components/shared/browseLibrary";
@@ -14,7 +14,7 @@ import { TopBar } from "./Bar";
 import type { Chrome } from "./Nav";
 import { openProfiles } from "./Profiles";
 import { ContinueRow, Poster, Row } from "./Rows";
-import { WatchStatsSheet, WatchStatsStrip } from "./WatchStatsSheet";
+import { closeWatchStats, openWatchStats, useWatchStatsOpen, WatchStatsSheet, WatchStatsStrip } from "./WatchStatsSheet";
 
 const ImportPlaylistDialog = lazyNamed(() => import("../components/library/ImportPlaylist"), "ImportPlaylistDialog");
 
@@ -23,23 +23,27 @@ const ImportPlaylistDialog = lazyNamed(() => import("../components/library/Impor
  * Profiles), Downloads as a card across the page, then My List, Continue Watching, what you've watched and your
  * playlists, each with Netflix's quiet box and one button while it's empty.
  */
-export const DeskMy = memo(function DeskMy({ chrome }: { chrome: Chrome }) {
+export const DeskMy = memo(function DeskMy({ chrome, active = true }: { chrome: Chrome; active?: boolean }) {
   const scroller = useRef<HTMLDivElement>(null);
   const { me, saved, history, playlists, watching, importing, setImporting, navigate, tab } = useMyLibrary();
   const { data: downloads } = useDownloads();
-  const [insightsOpen, setInsightsOpen] = useState(false);
+  const insightsOpen = useWatchStatsOpen();
   const [everImported, setEverImported] = useState(false);
   if (importing && !everImported) setEverImported(true);
+  useEffect(() => {
+    if (!active) closeWatchStats();
+  }, [active]);
+  useEffect(() => () => closeWatchStats(), []);
   const inProgress = useMemo(() => watching.filter((e) => !e.upNext).map((e) => e.progress), [watching]);
   const stats = useMemo(
     () => computeWatchStats({ history, saved, watching: inProgress, downloads, watchedThreshold: watchedFraction() }),
     [history, saved, inProgress, downloads],
   );
-  const openInsights = useCallback(() => setInsightsOpen(true), []);
-  const closeInsights = useCallback(() => setInsightsOpen(false), []);
+  const openInsights = useCallback(() => openWatchStats(), []);
+  const closeInsights = useCallback(() => closeWatchStats(), []);
   const openShowFromInsights = useCallback(
     (show: TopShow) => {
-      setInsightsOpen(false);
+      closeWatchStats();
       navigate({
         name: "detail",
         type: "series",

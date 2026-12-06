@@ -64,8 +64,9 @@ import {
   type SelectableEpisode,
 } from "../lib/library/episodeSelection";
 import { loadCoordinator, prefetchStreams, TIER } from "../lib/net";
+import { isSettingsOpen } from "../lib/settings";
 import type { EpisodeLayout, Meta, Progress, Video } from "../lib/types";
-import { cardArtUrl, sizedArt } from "../lib/ui";
+import { cardArtUrl, dismissDepth, sizedArt } from "../lib/ui";
 import { SCROLLER_SELECTOR } from "../lib/ui/viewport";
 import { useVerticalWindow } from "../lib/ui/windowing";
 import { IconCheck, IconClose, IconDownload, IconPlay } from "../phone/icons";
@@ -77,9 +78,9 @@ const JUMP_MISS_MS = 420;
 const JUMP_HINT_MS = 2_400;
 const EMPTY_DOWNLOADS: readonly Download[] = [];
 const ESCAPE_OVERLAY_TARGET =
-  '[role="menu"], [role="listbox"], [data-slot="menu-popup"], [data-slot="popover-content"], .shud-dialog, .cmdp-dialog, .dk-cmd-panel, .dk-pick-dialog';
+  '[role="menu"], [role="listbox"], [role="dialog"]:not(.dk-dlg-frame), [data-slot="menu-popup"], [data-slot="popover-content"], .shud-dialog, .cmdp-dialog, .dk-cmd-panel, .dk-pick-dlg, .t3s, .dk-ws-layer, .dk-ratings-overlay, .dk-list';
 const ESCAPE_OPEN_OVERLAY =
-  '[role="menu"]:not([hidden]), [data-slot="menu-popup"]:not([hidden]), [data-slot="popover-content"]:not([hidden]), .shud-dialog:not([hidden]), .cmdp-dialog:not([hidden]), .dk-cmd-panel:not([hidden]), .dk-pick-dialog:not([hidden])';
+  '[role="menu"]:not([hidden]), [role="dialog"]:not(.dk-dlg-frame):not([hidden]):not([data-closed]), [data-slot="menu-popup"]:not([hidden]), [data-slot="popover-content"]:not([hidden]), .shud-dialog:not([hidden]), .cmdp-dialog:not([hidden]), .dk-cmd-panel:not([hidden]), .dk-pick-dlg:not([hidden]), .t3s:not([hidden]):not([data-closed]), .dk-ws-layer:not([hidden]), .dk-ratings-overlay:not([hidden]), .dk-list:not([hidden])';
 
 function findTileButton(root: HTMLElement | null, id: string): HTMLButtonElement | null {
   if (!root) return null;
@@ -385,11 +386,13 @@ function EpisodeGridInner({
   }, []);
 
   // Escape exits selection mode in capture phase before the parent TitleDialog can close,
-  // unless another higher overlay (menu, popover, palette, HUD, picker) is open above it.
+  // unless another higher overlay (menu, popover, palette, HUD, picker, settings) or stacked title covers it.
   useEffect(() => {
     if (!selecting) return;
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key !== "Escape" || e.defaultPrevented) return;
+      if (e.key !== "Escape" || e.defaultPrevented || e.isComposing) return;
+      if (gridRootRef.current?.closest("[inert]")) return;
+      if (dismissDepth() > 0 || isSettingsOpen()) return;
       const target = e.target as HTMLElement | null;
       if (target && (target.tagName === "INPUT" || target.tagName === "TEXTAREA" || target.isContentEditable)) return;
       if (target?.closest?.(ESCAPE_OVERLAY_TARGET)) return;
@@ -412,6 +415,10 @@ function EpisodeGridInner({
   numbersRef.current = numbers;
   const isPlayableRef = useRef(isPlayable);
   isPlayableRef.current = isPlayable;
+  const hideFillerRef = useRef(hideFiller);
+  hideFillerRef.current = hideFiller;
+  const flagForRef = useRef(flagFor);
+  flagForRef.current = flagFor;
   const visibleRef = useRef(visible);
   visibleRef.current = visible;
   const selectableVisibleRef = useRef(selectableVisible);
@@ -604,6 +611,8 @@ function EpisodeGridInner({
       const plan = episodesUpTo(episodesRef.current, tile.video.id, progressRef.current, {
         isPlayable: isPlayableRef.current,
         numbers: numbersRef.current,
+        hideFiller: hideFillerRef.current,
+        flagFor: flagForRef.current,
       });
       if (plan.episodes.length === 0) return;
       const entries = plan.episodes.map((v) => episodeEntry(meta, v, progressRef.current.get(v.id)));
@@ -640,6 +649,8 @@ function EpisodeGridInner({
       const plan = episodesUpTo(episodesRef.current, tile.video.id, progressRef.current, {
         isPlayable: isPlayableRef.current,
         numbers: numbersRef.current,
+        hideFiller: hideFillerRef.current,
+        flagFor: flagForRef.current,
       });
       const markUpToOpts =
         plan.hasEarlierUnwatched && plan.episodes.length > 0

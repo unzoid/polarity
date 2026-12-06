@@ -23,7 +23,7 @@ import { TV_ACTION_EVENT, type TvAction } from "./gamepad";
 import { markHeldMove } from "./held";
 import { PageActive } from "./shell";
 import { playSound } from "./sounds";
-import { activeScope, focusEl, focusWhenReady, installFocusMemory, installPointerFocus, KEY_DIRS, landingIn, move, ownsArrows } from "./spatial";
+import { activeScope, focusEl, focusWhenReady, installFocusMemory, installPointerFocus, isTextInput, KEY_DIRS, landingIn, move, ownsArrows } from "./spatial";
 import { TvAnime, TvAnimeDetail } from "./TvAnime";
 import { TvCalendar } from "./TvCalendar";
 import { TvCardMenuHost, useCardMenuOpen } from "./TvCardMenu";
@@ -48,7 +48,7 @@ const TvScreen = memo(function TvScreen({ route }: { route: Route }) {
     case "calendar": return <TvCalendar />;
     case "search": return <TvSearch />;
     case "settings": return <TvSettings page={route.page} />;
-    case "detail": return <TvDetail type={route.type} id={route.id} preview={route.preview} entry={route.entry} />;
+    case "detail": return <TvDetail type={route.type} id={route.id} preview={route.preview} entry={route.entry} season={route.season} episode={route.episode} />;
     case "player": return null;
     case "anime":
     case "anime-schedule":
@@ -76,6 +76,7 @@ export function TvApp() {
   const joinPartyOpen = useJoinPartyOpen();
   const partyMenuOpen = usePartyMenuOpen();
   const friendsOpen = useFriendsOpen();
+  const overlayOpen = menuOpen || cardMenuOpen || joinPartyOpen || partyMenuOpen || friendsOpen;
 
   useEffect(installFocusMemory, []);
   useEffect(installPointerFocus, []);
@@ -98,23 +99,25 @@ export function TvApp() {
       if (e.defaultPrevented) return;
       const dir = KEY_DIRS[e.key];
       if (dir) {
-        if (ownsArrows(e.target)) return;
+        const hasMod = e.shiftKey || e.ctrlKey || e.metaKey || e.altKey;
+        if (ownsArrows(e.target, hasMod ? undefined : dir)) return;
         e.preventDefault();
         if (e.repeat) markHeldMove();
         return playSound(move(dir) ? "move" : "edge");
       }
-      const typing = e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement;
+      const typing = e.target instanceof Element && isTextInput(e.target);
+      const keepBackspace = typing && ((e.target as HTMLInputElement | HTMLTextAreaElement).value.length > 0 || e.repeat);
       if (e.key === "Enter" && !typing && e.target !== document.body) return playSound("select");
-      if (e.key === "Escape" || e.key === "GoBack" || e.key === "BrowserBack" || (e.key === "Backspace" && !typing)) {
+      if (e.key === "Escape" || e.key === "GoBack" || e.key === "BrowserBack" || (e.key === "Backspace" && !keepBackspace)) {
         e.preventDefault();
         if (!dismissTop()) (playSound("back"), goBack());
         return;
       }
-      if (!typing && actionFor(e, "app") === "search") (e.preventDefault(), tab({ name: "search" }));
+      if (!typing && !menuOpen && !cardMenuOpen && dismissDepth() === 0 && actionFor(e, "app") === "search") (e.preventDefault(), tab({ name: "search" }));
     };
     window.addEventListener("keydown", onKey);
     return () => (offDismissed(), window.removeEventListener("keydown", onKey));
-  }, [playing, goBack, tab]);
+  }, [playing, menuOpen, cardMenuOpen, goBack, tab]);
 
   useEffect(() => {
     if (playing || cardMenuOpen) return;
@@ -128,6 +131,7 @@ export function TvApp() {
       if (menuOpen || !atRoot || dismissDepth() > 0) return;
       if (action === "search") return activeTab.name !== "search" ? (playSound("move"), tab({ name: "search" })) : undefined;
       const i = tabs.findIndex((t) => sameTab(t.route, activeTab));
+      if (i < 0) return;
       const j = Math.min(tabs.length - 1, Math.max(0, i + (action === "nextTab" ? 1 : -1)));
       playSound(j !== i ? "move" : "edge");
       if (j !== i) tab(tabs[j].route);
@@ -136,7 +140,7 @@ export function TvApp() {
     return () => window.removeEventListener(TV_ACTION_EVENT, onAction);
   }, [playing, menuOpen, cardMenuOpen, atRoot, tab, activeTab, tabs]);
 
-  useEffect(() => (!playing && !menuOpen ? focusWhenReady(pageEls.current.get(topPage.key) ?? null, { respectKeep: true }) : undefined), [topPage.key, playing, menuOpen]);
+  useEffect(() => (!playing && !overlayOpen ? focusWhenReady(pageEls.current.get(topPage.key) ?? null, { respectKeep: true }) : undefined), [topPage.key, playing, overlayOpen]);
 
   const playingRef = useRef(!!playing);
   playingRef.current = !!playing;
@@ -190,8 +194,7 @@ export function TvApp() {
             isTop={entry === topPage}
             playing={!!playing}
             hasPlayer={!!player}
-            menuOpen={menuOpen}
-            cardMenuOpen={cardMenuOpen}
+            overlayOpen={overlayOpen}
             pageEls={pageEls}
           />
         ))}
@@ -234,8 +237,7 @@ const TvPageSection = memo(function TvPageSection({
   isTop,
   playing,
   hasPlayer,
-  menuOpen,
-  cardMenuOpen,
+  overlayOpen,
   pageEls,
 }: {
   entryKey: number;
@@ -243,8 +245,7 @@ const TvPageSection = memo(function TvPageSection({
   isTop: boolean;
   playing: boolean;
   hasPlayer: boolean;
-  menuOpen: boolean;
-  cardMenuOpen: boolean;
+  overlayOpen: boolean;
   pageEls: MutableRefObject<Map<number, HTMLElement>>;
 }) {
   const ref = useRef<HTMLElement>(null);
@@ -267,7 +268,7 @@ const TvPageSection = memo(function TvPageSection({
       data-under-player={(isTop && hasPlayer) || undefined}
       inert={!isTop || playing}
     >
-      <PageActive.Provider value={isTop && !playing && !menuOpen && !cardMenuOpen}>
+      <PageActive.Provider value={isTop && !playing && !overlayOpen}>
         <ErrorBoundary where={`tv page ${route.name}`} variant="tv">
           <TvScreen route={route} />
         </ErrorBoundary>

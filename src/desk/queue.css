@@ -75,6 +75,7 @@
   color: var(--text);
   font-family: var(--font);
   transform-origin: var(--transform-origin);
+  outline: none;
   transition: opacity 180ms var(--ease-out), transform 180ms var(--ease-out);
   &:is([data-starting-style], [data-ending-style]) {
     opacity: 0;
@@ -87,25 +88,19 @@
   --q-danger: #d92d20;
 }
 
+/* Head: title and count on one baseline, Clear as plain text; no divider, the action row does the separating. */
 .dk-queue-head {
   flex: none;
   display: flex;
-  flex-direction: column;
-  gap: 10px;
-  padding: 14px 14px 12px;
-  border-bottom: 1px solid var(--q-line);
-}
-
-.dk-queue-head-top {
-  display: flex;
-  align-items: center;
+  align-items: baseline;
   justify-content: space-between;
-  gap: 10px;
+  gap: 12px;
+  padding: 16px 16px 0 18px;
 }
 
 .dk-queue-heading {
   display: inline-flex;
-  align-items: center;
+  align-items: baseline;
   gap: 8px;
   min-width: 0;
 }
@@ -113,59 +108,48 @@
 .dk-queue-title-main {
   margin: 0;
   font-size: 15px;
-  font-weight: 700;
-  letter-spacing: -0.015em;
-  line-height: 1.2;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+  line-height: 1.3;
   color: var(--text);
 }
 
 .dk-queue-count {
-  display: inline-grid;
-  place-items: center;
-  min-width: 22px;
-  height: 20px;
-  padding: 0 7px;
-  border-radius: var(--r-pill);
-  background: var(--fill-3);
-  color: var(--text-2);
-  font-size: 11.5px;
-  font-weight: 650;
-  font-variant-numeric: tabular-nums;
-  line-height: 1;
+  font-size: 12.5px;
+  color: var(--text-3);
+  white-space: nowrap;
 }
 
 .dk-queue-clear {
   flex: none;
-  height: 26px;
-  padding: 0 9px;
+  padding: 2px 2px;
   border: 0;
-  border-radius: 8px;
   background: transparent;
-  color: var(--text-2);
+  color: var(--text-3);
+  font: inherit;
   font-size: 12.5px;
-  font-weight: 600;
+  font-weight: 500;
   cursor: pointer;
-  transition: background-color 140ms ease, color 140ms ease, scale 140ms var(--ease-out);
-  &:active {
-    scale: 0.95;
-  }
+  transition: color 140ms ease;
   &:focus-visible {
     outline: 2px solid var(--dk-accent, var(--accent));
-    outline-offset: 1px;
+    outline-offset: 2px;
+    border-radius: 4px;
   }
 }
 
 @media (hover: hover) and (pointer: fine) {
   .dk-queue-clear:hover {
-    background: color-mix(in srgb, var(--q-danger) 14%, transparent);
     color: var(--q-danger);
   }
 }
 
+/* Same family as the playlist toolbar: soft fills, 12px corners, one light primary. */
 .dk-queue-head-actions {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  flex: none;
+  display: flex;
   gap: 8px;
+  padding: 14px 16px 10px;
 }
 
 .dk-queue-play-all,
@@ -173,19 +157,21 @@
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  gap: 7px;
-  height: 34px;
-  padding: 0 12px;
+  gap: 8px;
+  height: 36px;
+  padding: 0 14px;
   border: 0;
-  border-radius: 10px;
-  font-size: 13px;
-  font-weight: 650;
-  letter-spacing: -0.008em;
+  border-radius: 12px;
+  corner-shape: superellipse(1.45);
+  font: inherit;
+  font-size: 13.5px;
+  font-weight: 500;
+  letter-spacing: -0.006em;
   white-space: nowrap;
   cursor: pointer;
-  transition: background-color 140ms ease, color 140ms ease, scale 140ms var(--ease-out);
+  transition: background-color 140ms var(--ease-out), color 140ms var(--ease-out), scale 140ms var(--ease-out);
   &:active {
-    scale: 0.97;
+    scale: 0.96;
   }
   &:focus-visible {
     outline: 2px solid var(--dk-accent, var(--accent));
@@ -197,13 +183,14 @@
 }
 
 .dk-queue-play-all {
+  flex: 1;
   background: var(--pill-light);
   color: var(--text-on-light);
+  font-weight: 600;
 }
 
 .dk-queue-save {
-  background: var(--fill-2);
-  box-shadow: inset 0 0 0 1px var(--q-line);
+  background: rgb(var(--ink) / 0.06);
   color: var(--text);
 }
 
@@ -212,7 +199,7 @@
     background: var(--pill-light-hover);
   }
   .dk-queue-save:hover {
-    background: var(--fill-3);
+    background: rgb(var(--ink) / 0.1);
   }
 }
 
@@ -220,7 +207,7 @@
   flex: 1;
   min-height: 0;
   margin: 0;
-  padding: 6px;
+  padding: 0 8px 8px;
   list-style: none;
   overflow-y: auto;
   overscroll-behavior: contain;
@@ -228,12 +215,14 @@
 }
 
 .dk-queue-row {
+  --q-row-bg: var(--surface-menu);
   position: relative;
   display: flex;
   align-items: center;
-  gap: 9px;
-  padding: 7px 8px 7px 5px;
+  gap: 12px;
+  padding: 6px 10px 6px 4px;
   border-radius: 12px;
+  corner-shape: superellipse(1.45);
   transition: background-color 140ms ease, opacity 140ms ease;
   &[data-dragging="true"] {
     opacity: 0.4;
@@ -256,30 +245,41 @@
   }
 }
 
-@media (hover: hover) and (pointer: fine) {
-  .dk-queue-row:hover {
-    background: var(--fill-2);
-  }
-}
-
-.dk-queue-row:focus-within {
-  background: var(--fill-2);
-}
-
+/* Position number at rest, grip on hover: the order is the information, the handle is the affordance. */
 .dk-queue-drag {
   flex: none;
   display: grid;
   place-items: center;
-  width: 16px;
+  width: 20px;
   height: 28px;
   color: var(--text-3);
   cursor: grab;
-  transition: color 130ms ease;
+  & > * {
+    grid-area: 1 / 1;
+    transition: opacity 130ms ease;
+  }
+  & svg {
+    opacity: 0;
+  }
 }
 
-.dk-queue-row:hover .dk-queue-drag,
+.dk-queue-ord {
+  font-size: 12.5px;
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+}
+
+.dk-queue-row:first-child .dk-queue-ord {
+  color: var(--text);
+}
+
 .dk-queue-row:focus-within .dk-queue-drag {
-  color: var(--text-2);
+  & .dk-queue-ord {
+    opacity: 0;
+  }
+  & svg {
+    opacity: 1;
+  }
 }
 
 .dk-queue-drag:active {
@@ -288,12 +288,11 @@
 
 .dk-queue-poster {
   flex: none;
-  width: 34px;
-  height: 51px;
+  width: 32px;
+  aspect-ratio: 2 / 3;
   overflow: hidden;
-  border-radius: 6px;
+  border-radius: 5px;
   background: var(--fill-2);
-  box-shadow: inset 0 0 0 1px var(--q-line);
   display: grid;
   place-items: center;
   color: var(--text-3);
@@ -312,14 +311,7 @@
   min-width: 0;
   display: flex;
   flex-direction: column;
-  gap: 3px;
-}
-
-.dk-queue-title-line {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  min-width: 0;
+  gap: 2px;
 }
 
 .dk-queue-item-title {
@@ -329,46 +321,70 @@
   white-space: nowrap;
   font-size: 13.5px;
   font-weight: 600;
-  line-height: 1.25;
-  letter-spacing: -0.01em;
+  line-height: 1.3;
+  letter-spacing: -0.006em;
   color: var(--text);
-}
-
-.dk-queue-next-tag {
-  flex: none;
-  padding: 1.5px 6px;
-  border-radius: var(--r-pill);
-  background: var(--fill-3);
-  color: var(--text-2);
-  font-size: 10px;
-  font-weight: 700;
-  letter-spacing: 0.04em;
-  text-transform: uppercase;
-  line-height: 1.2;
 }
 
 .dk-queue-sub {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  font-size: 12px;
-  font-weight: 500;
+  font-size: 12.5px;
   line-height: 1.3;
-  color: var(--text-2);
+  color: var(--text-3);
 }
 
+/* Controls float over the end of the row on hover/focus, fading in from the row's own fill so titles get the full width at rest. */
 .dk-queue-controls {
-  flex: none;
+  position: absolute;
+  inset-block: 0;
+  right: 6px;
   display: inline-flex;
   align-items: center;
   gap: 2px;
-  opacity: 0.78;
+  padding-left: 28px;
+  background: linear-gradient(to right, transparent, var(--q-row-bg) 24px);
+  opacity: 0;
+  pointer-events: none;
   transition: opacity 140ms ease;
 }
 
-.dk-queue-row:hover .dk-queue-controls,
-.dk-queue-row:focus-within .dk-queue-controls {
-  opacity: 1;
+.dk-queue-row:focus-within {
+  --q-row-bg: color-mix(in srgb, rgb(var(--ink)) 6%, var(--surface-menu));
+  background: var(--q-row-bg);
+  & .dk-queue-controls {
+    opacity: 1;
+    pointer-events: auto;
+  }
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .dk-queue-row:hover {
+    --q-row-bg: color-mix(in srgb, rgb(var(--ink)) 6%, var(--surface-menu));
+    background: var(--q-row-bg);
+    & .dk-queue-controls {
+      opacity: 1;
+      pointer-events: auto;
+    }
+    & .dk-queue-ord {
+      opacity: 0;
+    }
+    & .dk-queue-drag svg {
+      opacity: 1;
+    }
+  }
+}
+
+/* Touch has no hover: keep the controls visible and in flow. */
+@media not ((hover: hover) and (pointer: fine)) {
+  .dk-queue-controls {
+    position: static;
+    padding: 0;
+    background: none;
+    opacity: 1;
+    pointer-events: auto;
+  }
 }
 
 .dk-queue-act {
@@ -413,6 +429,32 @@
 
 .toast-stack.dk-queue-toast-stack {
   z-index: calc(var(--z-toast, 35) + 1);
+}
+
+/* With a poster, the toast becomes a small card: art on the left, rounded corners nested inside the toast's. */
+.toast.dk-queue-toast-art {
+  gap: 12px;
+  padding-left: 6px;
+  border-radius: 16px;
+  corner-shape: superellipse(1.45);
+}
+
+.dk-queue-toast-poster {
+  flex: none;
+  display: block;
+  width: 30px;
+  aspect-ratio: 2 / 3;
+  border-radius: 10px;
+  corner-shape: superellipse(1.45);
+  object-fit: cover;
+  background: rgb(var(--ink) / 0.08);
+}
+
+.dk-queue-toast .toast-text span {
+  max-width: 42ch;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 @media (prefers-reduced-motion: reduce) {

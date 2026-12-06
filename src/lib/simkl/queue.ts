@@ -3,7 +3,7 @@ import { createListSyncQueue, readMediaOp, type FlushResult, type ListQueueDeps 
 import { IMDB_RE, positiveInt, validRating10, type MediaList } from "../syncCore/sync";
 import { simkl, SimklError, simklOffline, SimklSignedOut, type SimklCaller } from "./api";
 import { sameSimklRef, SIMKL_STATUSES as STATUSES, simklSyncBody, type SimklIds, type SimklRef, type SimklStatus } from "./items";
-import { liveSimklLink, saveSimklLink, type SimklLink } from "./linking";
+import { getSimklLink, liveSimklLink, saveSimklLink, simklLinkChanged, type SimklLink } from "./linking";
 
 export type SimklListName = MediaList;
 export type SimklFlushResult = FlushResult;
@@ -39,5 +39,5 @@ export const { key: simklQueueKey, pending: pendingSimklOps, enqueue: enqueueSim
     bodyOf: (batch, remove) => simklSyncBody(batch.map((o) => ({ ref: o.ref, extra: remove ? undefined : o.extra }))),
     isSignedOut: (e) => e instanceof SimklSignedOut, isOffline: simklOffline,
     onRefused: (e) => console.warn("Simkl: a change was refused and dropped", e instanceof SimklError ? e.status : ""),
-    liveLink: liveSimklLink, saveLink: saveSimklLink, send: (path, body, caller) => simkl("POST", path, body, caller),
+    liveLink: liveSimklLink, saveLink: saveSimklLink, getLink: getSimklLink, onLinkRefused: simklLinkChanged, send: (path, body, caller) => simkl("POST", path, body, caller),
   });

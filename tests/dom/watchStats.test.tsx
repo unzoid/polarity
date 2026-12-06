@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { act } from "react";
 import { DeskMy } from "../../src/desk/DeskMy";
 import { WatchStatsSheet } from "../../src/desk/WatchStatsSheet";
 import type { Download } from "../../src/lib/library/downloads";
@@ -160,22 +161,22 @@ describe("DeskMy Watch Insights", () => {
     expect(dialog!.getAttribute("aria-modal")).toBe("true");
     expect(dialog!.textContent).toContain("Watch Insights");
     expect(dialog!.textContent).toContain("4h 20m");
-    expect(dialog!.textContent).toContain("2 in backlog");
+    expect(dialog!.textContent).toContain("3 on My List, 2 not started.");
     expect(dialog!.textContent).toContain("Offline library");
     expect(dialog!.textContent).toContain("2.4 GB");
 
-    // 84 heatmap cells with tooltips and active levels
+    // 84 daily bars; hovering an active day swaps the streak readout for that day's detail
     const cells = [...dialog!.querySelectorAll<HTMLElement>(".dk-ws-cell")];
     expect(cells).toHaveLength(84);
-    const activeCells = cells.filter((c) => Number(c.dataset.level) > 0);
+    const activeCells = cells.filter((c) => c.dataset.active !== undefined);
     expect(activeCells.length).toBeGreaterThanOrEqual(3);
-    expect(activeCells[0].getAttribute("title")).toContain("item");
+    const readout = dialog!.querySelector<HTMLElement>(".dk-ws-readout")!;
+    expect(readout.textContent).toContain("of the last 30 days");
+    await act(async () => void activeCells[0].firstElementChild!.dispatchEvent(new MouseEvent("pointerover", { bubbles: true })));
+    expect(readout.textContent).toContain("item");
 
-    // Movie vs series proportion bar (7200 vs 8400 => 46% vs 54%)
-    expect(dialog!.textContent).toContain("Movies");
-    expect(dialog!.textContent).toContain("46%");
-    expect(dialog!.textContent).toContain("Series");
-    expect(dialog!.textContent).toContain("54%");
+    // Movie vs series split in the lead sentence (7200 vs 8400 => 46% vs 54%)
+    expect(dialog!.textContent).toContain("46% movies and 54% series");
 
     // Top Watched Shows: Low Water Station (1 ep + 5400s) beats Blue Hour (1 ep + 3000s)
     const showButtons = [...dialog!.querySelectorAll<HTMLButtonElement>(".dk-ws-show")];
@@ -240,7 +241,7 @@ describe("DeskMy Watch Insights", () => {
 
     const dialog = document.querySelector<HTMLElement>(".dk-ws-layer");
     expect(dialog).not.toBeNull();
-    expect(dialog!.textContent).toContain("Alex · Local viewing summary");
+    expect(dialog!.textContent).toContain("Alex · On this device");
     expect(dialog!.textContent).toContain("Kingsbridge");
     expect(dialog!.textContent).toContain("4 episodes");
 

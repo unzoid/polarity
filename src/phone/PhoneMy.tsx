@@ -70,6 +70,16 @@ export const PhoneMy = memo(function PhoneMy() {
             <button type="button" className="ph-btn ph-btn-white" onClick={goHome}>
               Find Something to Watch
             </button>
+            <div className="ph-my-empty-actions">
+              <button type="button" className="ph-btn" onClick={openNaming}>
+                <IconPlus size={20} stroke={2} />
+                New Playlist
+              </button>
+              <button type="button" className="ph-btn" onClick={openImport}>
+                <IconDownload size={19} />
+                Import Playlist
+              </button>
+            </div>
           </div>
         ) : (
           <div className="ph-rows">

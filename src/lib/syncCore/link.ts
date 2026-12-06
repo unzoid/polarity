@@ -74,10 +74,19 @@ export async function resolveRefreshableLink<L extends { expiresAt: number; refu
   if (!link || (opts.canUse ? !opts.canUse(link, opts.now) : link.refused)) return undefined;
   if (opts.canRefresh && !opts.canRefresh(link)) return opts.renew || link.expiresAt <= opts.now ? undefined : link;
   if (!opts.renew && link.expiresAt - opts.now > opts.refreshAhead) return link;
-  try { const fresh = await opts.refresh(link, opts.now); await opts.saveLink(fresh); return fresh; } catch (e) {
+  try {
+    const fresh = await opts.refresh(link, opts.now);
+    const cur = await opts.getLink();
+    if (!cur || ("token" in cur && "token" in link && cur.token !== link.token)) return undefined;
+    await opts.saveLink(fresh);
+    return fresh;
+  } catch (e) {
     if (!opts.isSignedOut(e)) { if (link.expiresAt > opts.now && !opts.renew) return link; throw e; }
-    await opts.saveLink({ ...link, refused: true });
-    opts.onRefused?.();
+    const cur = await opts.getLink();
+    if (cur && (!("token" in cur && "token" in link) || cur.token === link.token)) {
+      await opts.saveLink({ ...cur, refused: true });
+      opts.onRefused?.();
+    }
     return undefined;
   }
 }

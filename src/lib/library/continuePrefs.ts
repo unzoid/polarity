@@ -166,11 +166,33 @@ export function orderContinueItems<T extends { progress: Progress; upNext?: bool
 
 const dismissedStore = createStore<DismissedContinue | null>(null);
 let dismissSeq = 0;
+let dismissedRecordedAt = 0;
 
-export const getDismissedContinue = (): DismissedContinue | null => dismissedStore.get();
-export const useDismissedContinue = (): DismissedContinue | null => dismissedStore.use();
+function isDismissedFresh(rec: DismissedContinue | null): rec is DismissedContinue {
+  return !!rec && Date.now() - dismissedRecordedAt <= CONTINUE_UNDO_TTL_MS;
+}
+
+export function touchDismissedContinue(): void {
+  if (dismissedStore.get()) dismissedRecordedAt = Date.now();
+}
+
+export function getDismissedContinue(): DismissedContinue | null {
+  const rec = dismissedStore.get();
+  if (!rec) return null;
+  if (!isDismissedFresh(rec)) {
+    dismissedStore.set(null);
+    return null;
+  }
+  return rec;
+}
+
+export function useDismissedContinue(): DismissedContinue | null {
+  const rec = dismissedStore.use();
+  return isDismissedFresh(rec) ? rec : null;
+}
 
 export function clearDismissedContinue(): void {
+  dismissedRecordedAt = 0;
   dismissedStore.set(null);
 }
 
@@ -180,14 +202,15 @@ export function rememberDismissedContinue(entry: Progress, now = Date.now()): Di
     dismissedAt: now,
     key: ++dismissSeq,
   };
+  dismissedRecordedAt = Date.now();
   dismissedStore.set(record);
   return record;
 }
 
 export async function undoLastContinueDismiss(qc?: QueryClient): Promise<Progress | null> {
-  const current = dismissedStore.get();
+  const current = getDismissedContinue();
   if (!current) return null;
-  dismissedStore.set(null);
+  clearDismissedContinue();
 
   await api.saveProgress(current.entry);
   const targets = qc && qc !== queryClient ? [qc, queryClient] : [queryClient];

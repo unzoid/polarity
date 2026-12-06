@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { keepScreenOn, leaveApp, setImmersive } from "../src/lib/platform/back";
+import { keepScreenOn, leaveApp, setImmersive, setPlayerCursorHidden } from "../src/lib/platform/back";
 
 describe("leaving the app at the root (Android Back)", () => {
   test("the activity goes to the background through the bridge; the process isn't ended", async () => {
@@ -39,6 +39,18 @@ test("a playing video keeps an Android screen on, and lets it go after", () => {
   // No bridge, or an older shell without the call: nothing happens.
   expect(() => keepScreenOn(true, {})).not.toThrow();
   expect(() => keepScreenOn(true, { polarDevice: {} })).not.toThrow();
+});
+
+test("a Mac hides the pointer over the playing video natively, and shows it again", async () => {
+  const sent: [string, { hidden: boolean }][] = [];
+  const send = async (command: string, args: { hidden: boolean }) => void sent.push([command, args]);
+  setPlayerCursorHidden(true, send);
+  setPlayerCursorHidden(false, send);
+  expect(sent).toEqual([["player_set_cursor_hidden", { hidden: true }], ["player_set_cursor_hidden", { hidden: false }]]);
+  // A shell that refuses the call, or no Mac shell at all (this test's): nothing throws.
+  expect(() => setPlayerCursorHidden(true, () => Promise.reject(new Error("no window")))).not.toThrow();
+  expect(() => setPlayerCursorHidden(true)).not.toThrow();
+  await Promise.resolve();
 });
 
 describe("window changes go to the app's own message channel when the shell has one", () => {

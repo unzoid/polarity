@@ -31,23 +31,36 @@ const STORAGE = "polar.keybinds";
 const COMBO_MOD_ORDER = ["Ctrl", "Alt", "Shift", "Meta"] as const;
 const PORTABLE_MOD_ORDER = ["Mod", "Ctrl", "Alt", "Shift", "Meta"] as const;
 
+function splitCombo(combo: string): string[] {
+  if (!combo) return [];
+  if (combo === "+") return ["+"];
+  if (combo.endsWith("++")) return [...combo.slice(0, -2).split("+").filter(Boolean), "+"];
+  return combo.split("+");
+}
+
+const normalizeKey = (key: string) => (key === "+" ? "Plus" : key);
+
 function normalizeMods(combo: string, order: readonly string[]): string {
-  const parts = combo.split("+");
-  if (parts.length <= 2) return combo;
-  const key = parts.pop()!;
-  parts.sort((a, b) => {
-    const ia = order.indexOf(a);
-    const ib = order.indexOf(b);
-    if (ia === -1 && ib === -1) return 0;
-    if (ia === -1) return 1;
-    if (ib === -1) return -1;
-    return ia - ib;
-  });
+  const parts = splitCombo(combo);
+  if (parts.length === 0) return combo;
+  const key = normalizeKey(parts.pop()!);
+  if (parts.length > 1) {
+    parts.sort((a, b) => {
+      const ia = order.indexOf(a);
+      const ib = order.indexOf(b);
+      if (ia === -1 && ib === -1) return 0;
+      if (ia === -1) return 1;
+      if (ib === -1) return -1;
+      return ia - ib;
+    });
+  }
   return [...parts, key].join("+");
 }
 
-const swapMod = (combo: string, from: string, to: string) =>
-  combo.split("+").map((k, i, all) => (i < all.length - 1 && k === from ? to : k)).join("+");
+const swapMod = (combo: string, from: string, to: string) => {
+  const parts = splitCombo(combo);
+  return parts.map((k, i) => (i < parts.length - 1 && k === from ? to : k)).join("+");
+};
 
 export const toPortable = (combo: string, mod = MOD) => normalizeMods(swapMod(combo, mod, "Mod"), PORTABLE_MOD_ORDER);
 export const fromPortable = (combo: string, mod = MOD) => normalizeMods(swapMod(combo, "Mod", mod), COMBO_MOD_ORDER);
@@ -106,7 +119,8 @@ function commit(next: Record<Action, string[]>, { quiet = false } = {}) {
 export const applyBindingOverrides = (overrides: unknown) => commit({ ...DEFAULT_BINDINGS, ...readBindings(overrides) }, { quiet: true });
 export const useBindings = store.use;
 
-export function bind(action: Action, index: number, combo: string): Action | null {
+export function bind(action: Action, index: number, rawCombo: string): Action | null {
+  const combo = normalizeMods(rawCombo, COMBO_MOD_ORDER);
   let stolenFrom: Action | null = null;
   const next = { ...store.get() };
   for (const a of Object.keys(next) as Action[]) {
@@ -131,9 +145,10 @@ const MODIFIER_KEYS = new Set(["Control", "Shift", "Alt", "Meta", "AltGraph", "C
 
 export function comboOf(e: Pick<KeyboardEvent, "key" | "ctrlKey" | "altKey" | "shiftKey" | "metaKey">): string | null {
   if (MODIFIER_KEYS.has(e.key)) return null;
-  const key = e.key === " " ? "Space" : e.key.length === 1 ? e.key.toLowerCase() : e.key;
+  const key = e.key === " " ? "Space" : e.key === "+" ? "Plus" : e.key.length === 1 ? e.key.toLowerCase() : e.key;
   const chord = e.ctrlKey || e.altKey || e.metaKey;
-  const mods = [e.ctrlKey && "Ctrl", e.altKey && "Alt", e.shiftKey && (key.length > 1 || chord) && "Shift", e.metaKey && "Meta"];
+  const named = e.key.length > 1 || e.key === " ";
+  const mods = [e.ctrlKey && "Ctrl", e.altKey && "Alt", e.shiftKey && (named || chord) && "Shift", e.metaKey && "Meta"];
   return [...mods.filter(Boolean), key].join("+");
 }
 
@@ -150,20 +165,20 @@ export function actionFor(e: KeyboardEvent, group?: ActionGroup): Action | null 
 export function keyEventFor(action: Action): KeyboardEventInit | null {
   const combo = store.get()[action][0];
   if (!combo) return null;
-  const parts = combo.split("+"), key = parts.pop()!;
+  const parts = splitCombo(combo), key = parts.pop()!;
   return {
-    key: key === "Space" ? " " : key,
+    key: key === "Space" ? " " : key === "Plus" ? "+" : key,
     ctrlKey: parts.includes("Ctrl"), altKey: parts.includes("Alt"), shiftKey: parts.includes("Shift"), metaKey: parts.includes("Meta"),
   };
 }
 
 const KEY_LABELS: Record<string, string> = {
-  ArrowLeft: "←", ArrowRight: "→", ArrowUp: "↑", ArrowDown: "↓", Space: "Space", " ": "Space",
+  ArrowLeft: "←", ArrowRight: "→", ArrowUp: "↑", ArrowDown: "↓", Space: "Space", " ": "Space", Plus: "+",
   ...(isMac ? { Meta: "⌘", Alt: "⌥", Shift: "⇧", Ctrl: "⌃" } : { Meta: "Win" }),
 };
 
 export const comboLabel = (combo: string): string[] =>
-  combo.split("+").map((k) => KEY_LABELS[k] ?? (k.length === 1 ? k.toUpperCase() : k));
+  splitCombo(combo).map((k) => KEY_LABELS[k] ?? (k.length === 1 ? k.toUpperCase() : k));
 export const shortcutText = (action: Action) => {
   const combo = store.get()[action][0];
   return combo ? comboLabel(combo).join("+") : null;

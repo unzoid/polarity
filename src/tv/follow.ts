@@ -70,6 +70,19 @@ export function glideTarget(el: HTMLElement, axis: "x" | "y"): number | undefine
   return glides.get(el)?.[axis]?.target;
 }
 
+/** Cancels any running glide on `el` along `axis` so an instant scroll jump isn't overwritten on the next frame. */
+export function stopGlide(el: HTMLElement, axis: "x" | "y") {
+  const state = glides.get(el);
+  const running = state?.[axis];
+  if (!running) return;
+  activeGlides.delete(running);
+  state[axis] = undefined;
+  if (activeGlides.size === 0 && sharedFrame) {
+    if (typeof cancelAnimationFrame === "function") cancelAnimationFrame(sharedFrame);
+    sharedFrame = 0;
+  }
+}
+
 /**
  * Glides `el`'s scroll position on one axis to `target` (instant with reduced motion).
  * Passing `knownFrom` (read before `el.focus()`) avoids a forced synchronous layout after focus dirties styles.
@@ -78,24 +91,17 @@ export function glideScroll(el: HTMLElement, axis: "x" | "y", target: number, kn
   const prop = axis === "x" ? "scrollLeft" : "scrollTop";
   const max = knownMax ?? (axis === "x" ? el.scrollWidth - el.clientWidth : el.scrollHeight - el.clientHeight);
   const to = Math.max(0, Math.min(target, max));
+  if (isReducedMotion()) {
+    stopGlide(el, axis);
+    el[prop] = to;
+    return;
+  }
   let state = glides.get(el);
   if (!state) {
     state = {};
     glides.set(el, state);
   }
   const running = state[axis];
-  if (isReducedMotion()) {
-    if (running) {
-      activeGlides.delete(running);
-      state[axis] = undefined;
-      if (activeGlides.size === 0 && sharedFrame) {
-        if (typeof cancelAnimationFrame === "function") cancelAnimationFrame(sharedFrame);
-        sharedFrame = 0;
-      }
-    }
-    el[prop] = to;
-    return;
-  }
   if (running) {
     running.target = to;
     return;

@@ -15,7 +15,7 @@ import { TintLayers } from "./TintLayers";
 export type { HomeView };
 
 const WORDMARK = <img className="ph-wordmark" src={logo} alt="Polarity" draggable={false} />;
-const BLOCKER = ".ps-layer, .sheet, .ph-pushed, .ph-list-overlay, .ph-sources-overlay, .player-layer";
+const BLOCKER = ".ps-layer, .sheet, .ph-pushed, .ph-list-overlay, .ph-sources-overlay, .player-layer, .ph-play-pending";
 const ADVANCE_MS = 8000;
 
 /**
@@ -149,6 +149,20 @@ export const Carousel = memo(function Carousel({
     let dragArts: NodeListOf<HTMLElement> | null = null;
     let raf = 0;
     let pendingShift: number | null = null;
+    let windowEndBound = false;
+
+    const bindWindowEnd = () => {
+      if (windowEndBound) return;
+      windowEndBound = true;
+      window.addEventListener("pointerup", onEnd, { passive: true });
+      window.addEventListener("pointercancel", onEnd, { passive: true });
+    };
+    const unbindWindowEnd = () => {
+      if (!windowEndBound) return;
+      windowEndBound = false;
+      window.removeEventListener("pointerup", onEnd);
+      window.removeEventListener("pointercancel", onEnd);
+    };
 
     const flushShift = () => {
       raf = 0;
@@ -169,6 +183,11 @@ export const Carousel = memo(function Carousel({
       if (!raf) raf = requestAnimationFrame(flushShift);
     };
     const resetDrag = () => {
+      unbindWindowEnd();
+      if (raf) {
+        cancelAnimationFrame(raf);
+        raf = 0;
+      }
       if (state === "drag") {
         delete el.dataset.dragging;
         scheduleShift(null);
@@ -201,6 +220,7 @@ export const Carousel = memo(function Carousel({
       dx = 0;
       vx = 0;
       state = "maybe";
+      bindWindowEnd();
     };
     const onMove = (e: PointerEvent) => {
       if (state === "idle" || e.pointerId !== pointerId) return;
@@ -255,14 +275,10 @@ export const Carousel = memo(function Carousel({
 
     el.addEventListener("pointerdown", onDown, { passive: true });
     el.addEventListener("pointermove", onMove, { passive: true });
-    el.addEventListener("pointerup", onEnd, { passive: true });
-    el.addEventListener("pointercancel", onEnd, { passive: true });
     return () => {
-      if (raf) cancelAnimationFrame(raf);
+      resetDrag();
       el.removeEventListener("pointerdown", onDown);
       el.removeEventListener("pointermove", onMove);
-      el.removeEventListener("pointerup", onEnd);
-      el.removeEventListener("pointercancel", onEnd);
     };
   }, [items.length, go]);
 
@@ -291,6 +307,7 @@ export const Carousel = memo(function Carousel({
           if (e.currentTarget.contains(e.target as Node)) open();
         }}
         onKeyDown={(e) => {
+          if (e.target !== e.currentTarget) return;
           if (e.key === "Enter") open();
           if (e.key === "ArrowRight") go(1);
           if (e.key === "ArrowLeft") go(-1);

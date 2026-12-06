@@ -1,6 +1,7 @@
 import "../styles/detail.css";
 import { memo, startTransition, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { sheetTransform, unpose, useAnimationTracker, useStackedEntryTransition } from "../components/shared/title/cardMotion";
+import { ErrorBoundary } from "../components/ui/ErrorBoundary";
 import { api } from "../lib/api";
 import { keys, prefetchMeta, prefetchStreams, preloadImage, queryClient } from "../lib/net";
 import type { Entry } from "../lib/router";
@@ -63,6 +64,10 @@ export const TitleSheet = memo(function TitleSheet({
   const isAnimating = opening || leaving;
   const leavingRef = useRef(leaving);
   leavingRef.current = leaving;
+  const openingRef = useRef(opening);
+  openingRef.current = opening;
+  /** Set when a pull-down drag cancels an in-flight open animation so fade/settle never deadlock. */
+  const openInterrupted = useRef(false);
   /** When the open started (performance.now()), for timing the reveal against it. */
   const openedAt = useRef(0);
   // The latest callbacks behind stable ones, so the pages (memo) don't render again when the stack around them does.
@@ -72,6 +77,12 @@ export const TitleSheet = memo(function TitleSheet({
   });
   const close = useCallback(() => latest.current.onClose(), []);
   const back = useCallback(() => latest.current.onBack(), []);
+  const settleOpen = useCallback(() => {
+    if (leavingRef.current) return;
+    setOpening(false);
+    setBuilt(true);
+    startTransition(() => setSettled(true));
+  }, []);
 
   const setMotionHint = useCallback((on: boolean) => {
     if (layer.current) layer.current.toggleAttribute("data-animating", on);
@@ -159,7 +170,7 @@ export const TitleSheet = memo(function TitleSheet({
     const moves = list.filter((a) => a.id !== "hold");
     void Promise.all(moves.map((a) => a.finished))
       .then(() => {
-        if (disposed || leavingRef.current) return;
+        if (disposed || leavingRef.current || openInterrupted.current) return;
         moves.forEach((a) => a.cancel());
         running.current = running.current.filter((a) => !moves.includes(a));
         setOpening(false);
@@ -177,7 +188,7 @@ export const TitleSheet = memo(function TitleSheet({
 
   // The title, once built, fades up over the sheet's grey and the poster fades off it on the open's schedule.
   useLayoutEffect(() => {
-    if (!built || reduced() || leaving || !openedAt.current) return;
+    if (!built || reduced() || leaving || !openedAt.current || openInterrupted.current) return;
     const t = performance.now() - openedAt.current;
     const held = running.current.filter((a) => a.id === "hold");
     const fade = (el: Element | null, from: number, to: number, at: number, ms: number) =>
@@ -287,11 +298,23 @@ export const TitleSheet = memo(function TitleSheet({
     }
     const list = startAll(plans);
     track(...list);
-    void Promise.allSettled(list.map((a) => a.finished)).then(() => {
+    let active = true;
+    let restored = false;
+    const restore = () => {
+      if (restored) return;
+      restored = true;
       if (to?.el) to.el.style.visibility = "";
       thaw();
-      onGone();
+    };
+    void Promise.allSettled(list.map((a) => a.finished)).then(() => {
+      restore();
+      if (active) onGone();
     });
+    return () => {
+      active = false;
+      stop();
+      restore();
+    };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [leaving]);
 
@@ -392,7 +415,13 @@ export const TitleSheet = memo(function TitleSheet({
         state = "drag";
         dragWidth = el.offsetWidth || window.innerWidth || 390;
         setMotionHint(true);
-        stop();
+        if (openingRef.current) {
+          openInterrupted.current = true;
+          stop();
+          settleOpen();
+        } else {
+          stop();
+        }
         // Pause any active backdrop trailer while dragging to keep GPU load minimal.
         el.querySelectorAll("video").forEach((v) => !v.paused && v.pause());
         y0 = lastY = t.clientY;
@@ -448,6 +477,7 @@ export const TitleSheet = memo(function TitleSheet({
         .then(() => {
           running.current = running.current.filter((a) => a !== aSheet && a !== aScrim);
           if (running.current.length === 0) setMotionHint(false);
+          if (!leavingRef.current) settleOpen();
         })
         .catch(() => {});
       dy = 0;
@@ -463,7 +493,7 @@ export const TitleSheet = memo(function TitleSheet({
       el.removeEventListener("touchcancel", onEnd);
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [leaving, close, setMotionHint]);
+  }, [leaving, close, setMotionHint, settleOpen]);
 
   return (
     <div className="ps-layer" ref={layer} style={{ zIndex: z }} data-leaving={leaving || undefined} data-animating={isAnimating || undefined}>
@@ -484,7 +514,12 @@ export const TitleSheet = memo(function TitleSheet({
         <div className="ps-surface" ref={surface} style={{ willChange: isAnimating ? "opacity" : "auto" }} aria-hidden />
         <div className="ps-content" ref={content} style={{ willChange: isAnimating ? "transform" : "auto" }}>
           <SheetSettled.Provider value={settled}>
-            {built && entries.map((e, i) => <SheetPage key={e.key} entry={e} isTop={e === top} active={e === top && !playing} onClose={close} onBack={i > 0 ? back : undefined} />)}
+            {built &&
+              entries.map((e, i) => (
+                <ErrorBoundary key={e.key} where="title sheet" action={{ label: "Close", onClick: close }}>
+                  <SheetPage entry={e} isTop={e === top} active={e === top && !playing} onClose={close} onBack={i > 0 ? back : undefined} />
+                </ErrorBoundary>
+              ))}
           </SheetSettled.Provider>
         </div>
         {/* Mounted only while opening/closing so no dormant full-viewport GPU texture stays promoted at rest. */}

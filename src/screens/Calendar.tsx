@@ -5,7 +5,7 @@ import { Img } from "../components/Img";
 import { EmptyScene } from "../components/ui/EmptyScene";
 import { EmptyState } from "../components/ui/EmptyState";
 import { Skeleton } from "../components/ui/Skeleton";
-import { byDay, dayLabel, useCalendar, type CalendarEntry } from "../lib/catalog";
+import { byDay, dayLabel, isEntryAired, useCalendar, type CalendarEntry } from "../lib/catalog";
 import { ownEpisodeName } from "../lib/format";
 import { episodeEntry } from "../lib/library";
 import { useNavigation } from "../lib/router";
@@ -15,7 +15,7 @@ export function Calendar() {
   const { entries, loading, showCount } = useCalendar();
   const days = useMemo(() => byDay(entries), [entries]);
   const labels = useMemo(() => days.map((d) => dayLabel(d.day)), [days]);
-  const todayMs = useMemo(() => todayMidnight(), [days]);
+  const nowMs = useMemo(() => Date.now(), [days]);
   const todayIndex = labels.findIndex((l) => l.today);
   const firstUpcoming = labels.findIndex((l) => !l.past);
   const targetIndex = todayIndex >= 0 ? todayIndex : firstUpcoming > 0 ? firstUpcoming : -1;
@@ -61,7 +61,7 @@ export function Calendar() {
             <section key={d.day} ref={i === targetIndex ? targetRef : undefined} className="calendar-day" data-past={label.past} data-today={label.today}>
               {i === firstUpcoming && i > 0 && !label.today && <div className="calendar-now t-micro">Coming up</div>}
               <h2 className="calendar-date"><span className="calendar-date-name">{label.name}</span><span className="calendar-date-day">{label.date}</span></h2>
-              <div className="calendar-items">{d.entries.map((e) => <CalendarItem key={e.video.id} entry={e} isAired={d.day <= todayMs} />)}</div>
+              <div className="calendar-items">{d.entries.map((e) => <CalendarItem key={e.video.id} entry={e} isAired={isEntryAired(e, nowMs)} />)}</div>
             </section>
           );
         })}
@@ -69,12 +69,6 @@ export function Calendar() {
     </div>
   );
 }
-
-const todayMidnight = () => {
-  const d = new Date();
-  d.setHours(0, 0, 0, 0);
-  return d.getTime();
-};
 
 const CalendarItem = memo(function CalendarItem({ entry: { show, video }, isAired }: { entry: CalendarEntry; isAired: boolean }) {
   const { navigate } = useNavigation();

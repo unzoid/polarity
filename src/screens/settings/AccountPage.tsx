@@ -15,8 +15,8 @@ import { StremioImport } from "../../components/settings/StremioImport";
 import { Button } from "../../components/ui/Button";
 import { TextField } from "../../components/ui/TextField";
 import {
-  dismissNotice, exposedNames, formatTvCode, isTvCode, noticeDue, removeSecretsPassphrase, SECRET_KEYS, secretsState,
-  setSecretsPassphrase, sync, unlockSecrets, useAccount, useLinkedTvCode, useSettingsSyncProblem,
+  dismissNotice, exposedNames, formatTvCode, isTvCode, noticeDue, removeSecretsPassphrase, resetSecrets, SECRET_KEYS,
+  setSecretsPassphrase, settingsSyncError, sync, unlockSecrets, useAccount, useLinkedTvCode, useSecretsState, useSettingsSyncProblem,
 } from "../../lib/account";
 import { api } from "../../lib/api";
 import { errorMessage } from "../../lib/errors";
@@ -26,7 +26,7 @@ import { os } from "../../lib/platform";
 export function AccountPage() {
   const account = useAccount();
   const expand = useExpanded(() => (takeWhereStored() ? "secrets" : null));
-  const settingsProblem = useSettingsSyncProblem();
+  const settingsProblem = useSettingsSyncProblem(account.profile?.id);
 
   if (account.status === "guest") {
     return (
@@ -115,13 +115,23 @@ function SecretsRow({ profileId, ...props }: Expandable & { profileId: string })
   const [phrase, setPhrase] = useState("");
   const [confirming, setConfirming] = useState(false);
   const [tried, setTried] = useState(false);
+  const [syncError, setSyncError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
-  const state = secretsState(profileId);
+  const state = useSecretsState(profileId);
+  useEffect(() => { setPhrase(""); setConfirming(false); setTried(false); setSyncError(null); }, [profileId]);
+  useEffect(() => { if (state !== "locked") setTried(false); }, [state]);
   useEffect(() => { if (props.open) document.querySelector('[data-setting="secrets"]')?.scrollIntoView({ block: "nearest" }); }, [props.open]);
   const change = async (fn: () => void) => {
-    fn(); setPhrase(""); setConfirming(false); setBusy(true);
-    await sync.flush().catch(() => {});
-    setBusy(false);
+    fn(); setPhrase(""); setConfirming(false); setSyncError(null); setBusy(true);
+    try {
+      await sync.flush();
+      const err = settingsSyncError(profileId);
+      if (err) setSyncError(errorMessage(err));
+    } catch (e) {
+      setSyncError(errorMessage(e));
+    } finally {
+      setBusy(false);
+    }
   };
   return (
     <ExpandRow setting="secrets" icon={Lock} title="API keys and addons" caption={state === "locked" ? "Encrypted with a passphrase this device doesn't have" : "Synced to your account"} value={state === "plain" ? "Not encrypted" : state === "sealed" ? "Encrypted" : "Locked"} {...props}>
@@ -133,7 +143,22 @@ function SecretsRow({ profileId, ...props }: Expandable & { profileId: string })
         <dd>{place && deviceStoreText(place, os)}</dd>
       </dl>
       {state === "locked" ? (
-        <FormRow look="expand" type="password" placeholder="Passphrase" autoComplete="current-password" value={phrase} onChange={(v) => (setPhrase(v), setTried(false))} tidy={(v) => v} submit="Unlock" pending={busy} pendingLabel="Unlocking…" error={tried && !busy && "That passphrase doesn't open them."} onSubmit={(v) => void change(() => (unlockSecrets(profileId, v), setTried(true)))} />
+        <>
+          <FormRow look="expand" type="password" placeholder="Passphrase" autoComplete="current-password" value={phrase} onChange={(v) => (setPhrase(v), setTried(false), setSyncError(null))} tidy={(v) => v} submit="Unlock" pending={busy} pendingLabel="Unlocking…" error={!busy && (syncError || (tried && "That passphrase doesn't open them."))} onSubmit={(v) => void change(() => (unlockSecrets(profileId, v), setTried(true)))} />
+          {!confirming ? (
+            <div className="settings-expand-form">
+              <Button variant="danger" onClick={() => setConfirming(true)} disabled={busy}>Reset Encrypted Keys &amp; Add-ons</Button>
+            </div>
+          ) : (
+            <>
+              <p className="settings-expand-text">Forgot your passphrase? This replaces the locked keys and add-ons on your account with what&apos;s on this device. Any keys or add-ons that were only stored encrypted will need to be entered again.</p>
+              <div className="settings-expand-form">
+                <Button variant="danger" onClick={() => void change(() => (resetSecrets(profileId), setTried(false)))} disabled={busy}>Reset</Button>
+                <Button onClick={() => setConfirming(false)} disabled={busy}>Cancel</Button>
+              </div>
+            </>
+          )}
+        </>
       ) : (
         <>
           <p className="settings-expand-text">
@@ -141,7 +166,7 @@ function SecretsRow({ profileId, ...props }: Expandable & { profileId: string })
               ? "With a passphrase, the server holds them encrypted. Each of your devices asks for it once; nobody can get it back if it's forgotten, and then you'd enter your keys and addons again."
               : "Type a new passphrase to change it; your other devices then ask for the new one."}
           </p>
-          <FormRow look="expand" type="password" placeholder={state === "plain" ? "Passphrase" : "New passphrase"} autoComplete="new-password" value={phrase} onChange={setPhrase} tidy={(v) => v} submit={state === "plain" ? "Set" : "Change"} pending={busy} pendingLabel="Encrypting…" onSubmit={(v) => void change(() => setSecretsPassphrase(profileId, v))} />
+          <FormRow look="expand" type="password" placeholder={state === "plain" ? "Passphrase" : "New passphrase"} autoComplete="new-password" value={phrase} onChange={(v) => (setPhrase(v), setSyncError(null))} tidy={(v) => v} submit={state === "plain" ? "Set" : "Change"} pending={busy} pendingLabel="Encrypting…" error={!busy && syncError} onSubmit={(v) => void change(() => setSecretsPassphrase(profileId, v))} />
         </>
       )}
       {state === "sealed" && !confirming && <div className="settings-expand-form"><Button variant="danger" onClick={() => setConfirming(true)} disabled={busy}>Remove Passphrase</Button></div>}
@@ -149,8 +174,8 @@ function SecretsRow({ profileId, ...props }: Expandable & { profileId: string })
         <>
           <p className="settings-expand-text">Your API keys and addons will be stored readable on the server again, for every device on this account.</p>
           <div className="settings-expand-form">
-            <Button variant="danger" onClick={() => void change(() => removeSecretsPassphrase(profileId))}>Remove</Button>
-            <Button onClick={() => setConfirming(false)}>Cancel</Button>
+            <Button variant="danger" onClick={() => void change(() => removeSecretsPassphrase(profileId))} disabled={busy}>Remove</Button>
+            <Button onClick={() => setConfirming(false)} disabled={busy}>Cancel</Button>
           </div>
         </>
       )}

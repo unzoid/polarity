@@ -1133,6 +1133,9 @@
 }
 @media (hover: hover) and (pointer: fine) {
   .dk-season-opt:hover { background: rgb(255 255 255 / 0.1); outline: none; }
+  :root[data-scheme="light"] .dk-season-pop:not(.dk-season-pop-player) .dk-season-opt:hover {
+    background: rgb(var(--ink) / 0.08);
+  }
 }
 :root[data-scheme="light"] .dk-season-pop:not(.dk-season-pop-player) .dk-season-opt:focus-visible {
   background: rgb(var(--ink) / 0.08);
@@ -1926,10 +1929,16 @@ html[data-player="mpv"][data-desk-ui] body, html[data-player="mpv"] .dk {
   & .dk-screen-tab { --nav-h: var(--dk-nav-h); }
 }
 .dk-nav {
+  --search-w: clamp(230px, 24vw, 340px);
+  --search-closed-w: calc(40 * var(--pt));
   position: absolute; top: 0; inset-inline: 0;
   display: flex; align-items: center; gap: calc(22 * var(--pt));
   height: var(--dk-nav-h);
   padding: 0 0 0 max(calc(49 * var(--pt)), var(--traffic-lights, 0px));
+}
+.dk-nav > .dk-flex { min-width: 0; }
+.dk-nav:has(.dk-nav-search[data-open]) > .dk-flex {
+  min-width: max(0px, calc(var(--search-w) - var(--search-closed-w) - 22 * var(--pt)));
 }
 .dk-strip .playlist-tile, .dk-strip > .dk-list-pick { flex: none; width: var(--dk-poster-w); }
 .dk-strip .playlist-tile .card-frame { border-radius: var(--dk-poster-r); }
@@ -2025,38 +2034,87 @@ html[data-os="mac"]:not([data-fullscreen]) .dk-dlg { width: min(calc(820 * var(-
     & button { width: 40px; height: 34px; border-radius: 8px; }
   }
 }
+/*
+ * One fixed box, open or closed, so Liquid Glass sizes its canvas once: closed, only the button at its right end
+ * shows (the rest is clipped and lets clicks through) and the negative margin keeps it a button's width in the row.
+ * The glass (or the CSS fill when it can't draw) grows leftwards out of the button.
+ */
 .dk-nav-search {
+  --search-w: clamp(230px, 24vw, 340px);
+  --search-h: calc(38 * var(--pt));
+  --search-closed-w: calc(40 * var(--pt));
   position: relative;
-  display: flex; align-items: center;
-  width: calc(40 * var(--pt)); height: calc(38 * var(--pt));
+  isolation: isolate;
+  flex: none;
+  width: var(--search-w); height: var(--search-h);
+  margin-left: calc(var(--search-closed-w) - var(--search-w));
   padding: 0;
   border: 0; border-radius: 999px;
-  background: transparent;
-  box-shadow: inset 0 0 0 1px transparent;
   color: var(--text);
+  overflow: visible;
+  pointer-events: none;
+  &[data-open] { pointer-events: auto; }
+  & > .dk-search-beam { z-index: 0; }
+  & > :not(.dk-search-beam):not(.dk-search-done-ring):not([data-lg-canvas]) { position: relative; z-index: 1; }
+}
+.dk-nav-search-inner {
+  display: flex; align-items: center;
+  width: 100%; height: 100%;
+  padding: 0 calc(8 * var(--pt)) 0 0;
+  border-radius: inherit;
   overflow: hidden;
-  transition: width 240ms cubic-bezier(0.23, 1, 0.32, 1), padding 240ms cubic-bezier(0.23, 1, 0.32, 1), background-color 180ms ease, box-shadow 180ms ease;
-  &[data-open] {
-    width: clamp(230px, 24vw, 340px);
-    padding: 0 calc(8 * var(--pt)) 0 calc(4 * var(--pt));
+  clip-path: inset(0 0 0 calc(100% - var(--search-closed-w)) round 999px);
+  transition: clip-path 240ms cubic-bezier(0.23, 1, 0.32, 1), background-color 180ms ease, box-shadow 180ms ease;
+  .dk-nav-search[data-open] > & {
+    clip-path: inset(0 round 999px);
     background: color-mix(in srgb, var(--tone-3) 84%, #242428);
     box-shadow: inset 0 0.5px 1px rgb(0 0 0 / 0.35), inset 0 0 0 1px rgb(255 255 255 / 0.12);
-    &:focus-within { box-shadow: inset 0 0.5px 1px rgb(0 0 0 / 0.35), inset 0 0 0 1px rgb(255 255 255 / 0.24); }
   }
-  & > :not(.dk-search-beam):not(.dk-search-done-ring) { position: relative; z-index: 1; }
+  .dk-nav-search[data-open]:focus-within > & { box-shadow: inset 0 0.5px 1px rgb(0 0 0 / 0.35), inset 0 0 0 1px rgb(255 255 255 / 0.24); }
 }
-:root[data-scheme="light"] .dk-nav-search[data-open] {
+:root[data-scheme="light"] .dk-nav-search[data-open] > .dk-nav-search-inner {
   background: #efeff2;
   box-shadow: inset 0 0.5px 1.5px rgb(0 0 0 / 0.08), inset 0 0 0 1px rgb(0 0 0 / 0.09);
 }
+/*
+ * Liquid Glass draws the frost, rim and shadow, from the moment it starts booting (data-glass-pending) so the fill
+ * never flashes; the fill stays for when it can't (no data-glass, or data-lg-fallback). Its spring drives the clip,
+ * the button and the input inline, so their transitions are off.
+ */
+.dk-nav-search:is([data-glass], [data-glass-pending]):not([data-lg-fallback]) {
+  & > .dk-nav-search-inner, &[data-open] > .dk-nav-search-inner, :root[data-scheme="light"] &[data-open] > .dk-nav-search-inner {
+    background: transparent;
+    box-shadow: none;
+    transition: none;
+  }
+  & .dk-nav-search-btn { transition: background-color 150ms ease, scale 140ms cubic-bezier(0.23, 1, 0.32, 1); }
+  & input { transition: none; }
+}
+.dk-nav-search[data-open][data-glass]:not([data-lg-fallback]) {
+  --lg-label-light: #1d1d1f;
+  --lg-label-dark: #f5f5f7;
+  &[data-lg-tone="light"] { --dk-glass-label: var(--lg-label-light); --dk-glass-label-2: rgb(0 0 0 / 0.55); }
+  &[data-lg-tone="dark"] { --dk-glass-label: var(--lg-label-dark); --dk-glass-label-2: rgb(255 255 255 / 0.6); }
+  &[data-lg-tone] {
+    & .dk-nav-search-btn, & input { color: var(--dk-glass-label); }
+    & input::placeholder { color: var(--dk-glass-label-2); }
+    & .dk-nav-search-clear { color: var(--dk-glass-label-2) !important; }
+    & .dk-nav-search-clear:hover { color: var(--dk-glass-label) !important; }
+  }
+  &[data-lg-tone="light"] .dk-search-beam { &::before { opacity: 0.44; } &::after { opacity: 0.82; } }
+  &[data-lg-tone="dark"] .dk-search-beam { &::before { opacity: 0.78; } &::after { opacity: 0.95; } }
+}
 .dk-nav-search-btn {
   flex: none; display: grid; place-items: center;
-  width: calc(40 * var(--pt)); height: calc(38 * var(--pt));
+  width: var(--search-closed-w); height: var(--search-h);
   padding: 0;
   border: 0; border-radius: 50%;
   background: none; color: var(--text);
   cursor: pointer;
-  transition: background-color 150ms ease, scale 140ms cubic-bezier(0.23, 1, 0.32, 1);
+  pointer-events: auto;
+  transform: translateX(calc(var(--search-w) - var(--search-closed-w)));
+  transition: background-color 150ms ease, scale 140ms cubic-bezier(0.23, 1, 0.32, 1), transform 240ms cubic-bezier(0.23, 1, 0.32, 1);
+  .dk-nav-search[data-open] & { transform: none; }
   & svg { width: calc(22 * var(--pt)); height: calc(22 * var(--pt)); transition: scale 200ms cubic-bezier(0.23, 1, 0.32, 1); }
 }
 .dk-nav-search input {
@@ -3125,9 +3183,10 @@ html[data-player="mpv"] .app[data-player-leaving="true"] .dk-main { visibility: 
   .dk-t-pin-bar { translate: none; transition: opacity 150ms var(--ease-out); }
   .dk-bb-art[data-entering][data-loaded="true"], .dk-bb-body { animation: none; opacity: 1; }
   .dk-tabs-lens, .dk-tabs, .dk-t-tab-mark, .dk-eps-seg-ind, .dk-sched-ind, .dk-epg-tile, .dk-epg-tip, .dk-nav-search,
-  .dk-sec-search, .dk-dl-show-body {
+  .dk-nav-search-inner, .dk-sec-search, .dk-dl-show-body {
     transition: opacity 140ms var(--ease-out);
   }
+  .dk-nav-search-btn { transition: background-color 150ms ease; }
   .dk-search-view, .dk-search-beam::before, .dk-search-beam::after, .dk-search-done-ring, .dk-search-aurora::before,
   .dk-search-aurora::after, .dk-sched-list, .dk-sec-tag {
     animation: none;

@@ -64,10 +64,16 @@ export const DownloadButton = memo(function DownloadButton({
       </Tip>
     );
   } else if (d.state === "done") {
-    control = <DownloadedActions d={d} className={className} size={size} what={what} />;
+    // A labelled pill (title pages) holds one slot, so its folder/delete actions go in a menu instead of two more pills.
+    control = text != null
+      ? <DownloadedMenu d={d} className={className} what={what} glyph={glyph(<DownloadGlyph d={d} size={size} />)} />
+      : <DownloadedActions d={d} className={className} size={size} what={what} />;
   } else {
     control = (
-      <DownloadMenu d={d} className={className} what={labelled ? what : undefined} onRetry={openChooser} glyph={glyph(<DownloadGlyph d={d} size={size} />)} />
+      <DownloadMenu
+        d={d} className={className} what={labelled ? what : undefined} onRetry={openChooser}
+        glyph={glyph(<DownloadGlyph d={d} size={size} />)} text={text != null ? progressText(d) : undefined}
+      />
     );
   }
 
@@ -143,7 +149,39 @@ function DownloadedActions({ d, className, size, what }: { d: DownloadRecord; cl
   );
 }
 
-function DownloadMenu({ d, className, glyph, onRetry, what }: { d: DownloadRecord; className: string; glyph: ReactNode; onRetry: () => void; what?: string }) {
+/** Short pill text for a download in flight; the menu header carries the full sentence. */
+function progressText(d: DownloadRecord): string {
+  if (d.state === "failed") return "Download Failed";
+  const fraction = downloadFraction(d);
+  const pct = fraction != null ? ` ${Math.round(fraction * 100)}%` : "";
+  return d.state === "paused" ? `Paused${pct}` : `Downloading${pct}`;
+}
+
+function DownloadedMenu({ d, className, glyph, what }: { d: DownloadRecord; className: string; glyph: ReactNode; what: string }) {
+  const [open, setOpen] = useState(false);
+  const [armed, setArmed] = useState(false);
+  return (
+    <MenuRoot modal={false} open={open} onOpenChange={(next) => { setOpen(next); if (!next) setArmed(false); }}>
+      <MenuTrigger className={className} data-download="done" aria-label={`Downloaded ${what}. Download options`}>
+        {glyph}
+        Downloaded
+      </MenuTrigger>
+      <MenuPopup side="bottom" align="center" sideOffset={8} collisionPadding={12} aria-label="Download">
+        <MenuHeader title={`Downloaded ${what}`} detail={d.quality} />
+        {canRevealDownloads && <MenuItem icon={<Folder />} onClick={() => void revealDownload(d.id)}>Show in Folder</MenuItem>}
+        {canRevealDownloads && <MenuSeparator />}
+        <MenuItem
+          icon={<Trash />} danger closeOnClick={armed}
+          onClick={() => (armed ? void removeDownload(d.id) : setArmed(true))}
+        >
+          {armed ? "Click Again to Delete" : "Delete Download"}
+        </MenuItem>
+      </MenuPopup>
+    </MenuRoot>
+  );
+}
+
+function DownloadMenu({ d, className, glyph, onRetry, what, text }: { d: DownloadRecord; className: string; glyph: ReactNode; onRetry: () => void; what?: string; text?: string }) {
   const [open, setOpen] = useState(false);
   const fraction = downloadFraction(d);
   const of = what ? ` ${what}` : "";
@@ -158,6 +196,7 @@ function DownloadMenu({ d, className, glyph, onRetry, what }: { d: DownloadRecor
           onKeyDown={(e) => { if (isTvMode() && (e.key === "ArrowDown" || e.key === "ArrowUp")) e.preventBaseUIHandler(); }}
         >
           {glyph}
+          {text}
         </MenuTrigger>
       </Tip>
       <MenuPopup side="bottom" align="center" sideOffset={8} collisionPadding={12} aria-label="Download">

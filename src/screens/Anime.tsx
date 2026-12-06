@@ -158,7 +158,7 @@ export const AnimeSchedule = () => <SubPage title="Schedule"><ScheduleView /></S
 export function AnimeBrowse() {
   const { current } = useRouter(), from = current.name === "anime-browse" ? current : undefined;
   const { name: _, title, ...filters } = from ?? { name: "anime-browse" };
-  return <SubPage title={title ?? from?.genre ?? from?.tag ?? "Browse Anime"}><BrowseView from={filters} /></SubPage>;
+  return <BrowseView from={filters} title={title} />;
 }
 
 function ScheduleView() {
@@ -254,7 +254,7 @@ const BrowseGrid = memo(function BrowseGrid({
   return <PosterGrid pager={pager}>{items.map((a) => <ShowAnimeCard key={a.id} item={a} shape="poster" />)}</PosterGrid>;
 });
 
-function BrowseView({ from }: { from: Partial<BrowseFilters> }) {
+function BrowseView({ from, title }: { from: Partial<BrowseFilters>; title?: string }) {
   const [f, setF] = useState<BrowseFilters>(() => ({ ...ANIME_NO_FILTERS, search: "", sort: "POPULARITY_DESC", ...from }));
   const onSearch = useCallback((search: string) => setF((prev) => (prev.search === search ? prev : { ...prev, search })), []);
   const set = useCallback((patch: Partial<BrowseFilters>) => setF((prev) => ({ ...prev, ...patch })), []);
@@ -295,35 +295,40 @@ function BrowseView({ from }: { from: Partial<BrowseFilters> }) {
     [f.genre, f.tag, f.year, f.season, f.format, f.status],
   );
 
+  const routeTitle = title && title !== from.genre && title !== from.tag ? title : undefined;
+  const headerTitle = f.genre || f.tag || routeTitle || "Browse Anime";
+
   return (
-    <div className="anime-browse">
-      <div className="anime-filters">
-        <BrowseSearchInput onDebounced={onSearch} />
-        <button className="anime-filter-button pressable" aria-label="Filters" title="Filters" aria-expanded={panel} onClick={openPanel}>
-          <Filters size={18} />{activeFilters.length > 0 && <span className="anime-filter-count tabular">{activeFilters.length}</span>}
-        </button>
-        <span className="anime-sort"><Dropdown label="Sort" value={f.sort} onChange={(v) => set({ sort: v })} options={ANIME_SORTS} /></span>
+    <SubPage title={headerTitle}>
+      <div className="anime-browse">
+        <div className="anime-filters">
+          <BrowseSearchInput onDebounced={onSearch} />
+          <button className="anime-filter-button pressable" aria-label="Filters" title="Filters" aria-expanded={panel} onClick={openPanel}>
+            <Filters size={18} />{activeFilters.length > 0 && <span className="anime-filter-count tabular">{activeFilters.length}</span>}
+          </button>
+          <span className="anime-sort"><Dropdown label="Sort" value={f.sort} onChange={(v) => set({ sort: v })} options={ANIME_SORTS} /></span>
+        </div>
+        <Sheet open={panel} onClose={closePanel} title="Filters" subtitle={activeFilters.length ? `${activeFilters.length} on` : "Narrow the list down"}>
+          <div className="anime-filter-panel">
+            <FilterField label="Genre"><Dropdown label="Genre" value={f.genre || "any"} onChange={(v) => set({ genre: v === "any" ? "" : v })} options={GENRE_OPTIONS} /></FilterField>
+            <FilterField label="Kind"><Dropdown label="Kind" value={f.tag || "any"} onChange={(v) => set({ tag: v === "any" ? "" : v })} options={TAG_OPTIONS} /></FilterField>
+            <FilterField label="Year"><Dropdown label="Year" value={String(f.year || "any")} onChange={(v) => set({ year: v === "any" ? 0 : Number(v) })} options={YEAR_OPTIONS} /></FilterField>
+            <FilterField label="Season"><Dropdown label="Season" value={f.season || "any"} onChange={(v) => set({ season: v === "any" ? "" : (v as MediaSeason) })} options={SEASON_OPTIONS} /></FilterField>
+            <FilterField label="Format"><Dropdown label="Format" value={f.format || "any"} onChange={(v) => set({ format: v === "any" ? "" : (v as MediaFormat) })} options={FORMAT_OPTIONS} /></FilterField>
+            <FilterField label="Status"><Dropdown label="Status" value={f.status || "any"} onChange={(v) => set({ status: v === "any" ? "" : (v as MediaStatus) })} options={STATUS_OPTIONS} /></FilterField>
+            {activeFilters.length > 0 && <button className="anime-row-link anime-clear" onClick={clearAll}>Clear all</button>}
+          </div>
+        </Sheet>
+        {activeFilters.length > 0 && (
+          <div className="anime-active-filters">
+            {activeFilters.map((a) => <Chip key={a.label} variant="tag" pressed onClick={() => set(a.clear)} aria-label={`Remove ${a.label}`}>{a.label}<Close size={11} strokeWidth={2.5} /></Chip>)}
+            {activeFilters.length > 1 && <button className="anime-row-link anime-clear" onClick={clearAll}>Clear all</button>}
+          </div>
+        )}
+        <BrowseGrid items={items} pager={q} />
+        {q.data && !items.length && <EmptyState>Nothing matches. Try fewer filters.</EmptyState>}
+        {q.isError && <EmptyState>Couldn't load anime right now. Try again in a moment.</EmptyState>}
       </div>
-      <Sheet open={panel} onClose={closePanel} title="Filters" subtitle={activeFilters.length ? `${activeFilters.length} on` : "Narrow the list down"}>
-        <div className="anime-filter-panel">
-          <FilterField label="Genre"><Dropdown label="Genre" value={f.genre || "any"} onChange={(v) => set({ genre: v === "any" ? "" : v })} options={GENRE_OPTIONS} /></FilterField>
-          <FilterField label="Kind"><Dropdown label="Kind" value={f.tag || "any"} onChange={(v) => set({ tag: v === "any" ? "" : v })} options={TAG_OPTIONS} /></FilterField>
-          <FilterField label="Year"><Dropdown label="Year" value={String(f.year || "any")} onChange={(v) => set({ year: v === "any" ? 0 : Number(v) })} options={YEAR_OPTIONS} /></FilterField>
-          <FilterField label="Season"><Dropdown label="Season" value={f.season || "any"} onChange={(v) => set({ season: v === "any" ? "" : (v as MediaSeason) })} options={SEASON_OPTIONS} /></FilterField>
-          <FilterField label="Format"><Dropdown label="Format" value={f.format || "any"} onChange={(v) => set({ format: v === "any" ? "" : (v as MediaFormat) })} options={FORMAT_OPTIONS} /></FilterField>
-          <FilterField label="Status"><Dropdown label="Status" value={f.status || "any"} onChange={(v) => set({ status: v === "any" ? "" : (v as MediaStatus) })} options={STATUS_OPTIONS} /></FilterField>
-          {activeFilters.length > 0 && <button className="anime-row-link anime-clear" onClick={clearAll}>Clear all</button>}
-        </div>
-      </Sheet>
-      {activeFilters.length > 0 && (
-        <div className="anime-active-filters">
-          {activeFilters.map((a) => <Chip key={a.label} variant="tag" pressed onClick={() => set(a.clear)} aria-label={`Remove ${a.label}`}>{a.label}<Close size={11} strokeWidth={2.5} /></Chip>)}
-          {activeFilters.length > 1 && <button className="anime-row-link anime-clear" onClick={clearAll}>Clear all</button>}
-        </div>
-      )}
-      <BrowseGrid items={items} pager={q} />
-      {q.data && !items.length && <EmptyState>Nothing matches. Try fewer filters.</EmptyState>}
-      {q.isError && <EmptyState>Couldn't load anime right now. Try again in a moment.</EmptyState>}
-    </div>
+    </SubPage>
   );
 }

@@ -50,6 +50,28 @@ test("downloaded episode shows reveal/delete buttons (2-click delete, Escape can
   expect(dl.container.querySelector(".confirm-delete")).toBeNull();
 });
 
+test("a labelled title-page pill stays one control when downloaded: Downloaded opens Show in Folder and a two-step Delete", async () => {
+  const d = record("done");
+  const { container } = await renderWithQuery(
+    <DownloadButton item={{ id: d.metaId, type: d.type, name: d.name }} video={{ id: d.id, title: d.episodeTitle!, season: d.season!, episode: d.episode! }} text="Download S1:E5" />,
+    { qc: queryClient, seed: [[["downloads"], [d]]] },
+  );
+  const buttons = [...container.querySelectorAll("button")];
+  expect(buttons).toHaveLength(1);
+  expect(buttons[0].textContent).toBe("Downloaded");
+
+  await click(buttons[0]);
+  await tick(30);
+  const items = () => [...document.querySelectorAll<HTMLElement>("[role=menuitem]")];
+  expect(items().map((i) => i.textContent)).toEqual(["Show in Folder", "Delete Download"]);
+  await click(items()[1]);
+  expect(items()[1]?.textContent).toBe("Click Again to Delete");
+  expect(calls).not.toContain("download_remove");
+  await click(items()[1]);
+  await tick(300);
+  expect(calls).toContain("download_remove");
+});
+
 test("a title's Play takes the finished download of that video; otherwise the add-ons as before", () => {
   const list = [record("done"), { ...record("downloading"), id: "tt0000001:1:6" }];
   expect(downloadedStream(list, "tt0000001:1:5")).toEqual({ url: "/downloads/episode.mkv", title: "1080p" });

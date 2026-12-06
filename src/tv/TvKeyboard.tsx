@@ -2,6 +2,7 @@ import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ArrowUp, Backspace } from "../components/icons";
 import { TV_OSK_EVENT, useGamepadConnected, type TvOskKey } from "./gamepad";
 import { playSound } from "./sounds";
+import { activeScope } from "./spatial";
 import { PadGlyph } from "./TvChrome";
 
 const ABC_KEYS = [..."abcdefghijklmnopqrstuvwxyz1234567890'-"];
@@ -60,6 +61,8 @@ export function TvKeyboard({
   useEffect(() => {
     if (!active) return;
     const onOsk = (e: Event) => {
+      const scope = activeScope();
+      if (scope && field.current && !scope.contains(field.current)) return;
       const button = (e as CustomEvent<TvOskKey>).detail;
       if (button === "y") {
         if (refs.current.text.length >= max) return playSound("edge");
@@ -78,11 +81,14 @@ export function TvKeyboard({
   useEffect(() => {
     if (!active) return;
     const toField = () => {
-      if (keys.current?.contains(document.activeElement)) field.current?.focus({ preventScroll: true });
+      if (document.activeElement !== field.current) field.current?.focus({ preventScroll: true });
     };
     const allowed = url ? URL_KEY_RE : KEY_RE;
     const onKey = (e: KeyboardEvent) => {
       if (e.ctrlKey || e.metaKey || e.altKey) return;
+      if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement || (e.target instanceof HTMLElement && e.target.isContentEditable)) return;
+      const scope = activeScope();
+      if (scope && field.current && !scope.contains(field.current)) return;
       if (e.key.length === 1 && allowed.test(e.key)) {
         e.preventDefault();
         type(caps || url ? e.key : e.key.toLowerCase());

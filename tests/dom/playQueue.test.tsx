@@ -5,10 +5,13 @@ import { NavBar } from "../../src/desk/Nav";
 import { QueueDrawer, QueueToast } from "../../src/desk/QueueDrawer";
 import { forgetPlaylists, setPlaylistSpace, usePlaylists } from "../../src/lib/library/playlists";
 import {
+  MAX_QUEUE_ITEMS,
   addToQueue,
   clearQueue,
   forgetPlayQueue,
   getPlayQueue,
+  playNext,
+  removeFromQueueByKey,
   setPlayQueueSpace,
 } from "../../src/lib/playback/playQueue";
 import { useRouter, type Entry, type Route } from "../../src/lib/router";
@@ -249,5 +252,68 @@ describe("Play Queue UI & CardMenu integration", () => {
     await click(byText(menu, "[role=menuitem]", "Remove from Queue"));
     await tick(30);
     expect(getPlayQueue().map((q) => q.metaId)).toEqual(["tt302"]);
+  });
+
+  test("queue toast shows the title's poster and Undo removes only a newly added item", async () => {
+    await renderWithQuery(<QueueToast />);
+    await act(async () => void addToQueue({ metaId: "tt401", type: "movie", name: "Heat", poster: "https://art.example/heat.jpg" }));
+    await tick(30);
+    const toast = document.querySelector(".toast[data-kind='play-queue']")!;
+    expect(toast.querySelector("img.dk-queue-toast-poster")).not.toBeNull();
+    await click(byText(toast, "button", "Undo"));
+    await tick(30);
+    expect(getPlayQueue()).toHaveLength(0);
+
+    // Play Next on an item already queued only moves it, so there is nothing to undo.
+    await act(async () => {
+      addToQueue({ metaId: "tt402", type: "movie", name: "Ronin" }, { silent: true });
+      addToQueue({ metaId: "tt403", type: "movie", name: "Collateral" }, { silent: true });
+      playNext({ metaId: "tt403", type: "movie", name: "Collateral" });
+    });
+    await tick(30);
+    const moved = document.querySelector(".toast[data-kind='play-queue']")!;
+    expect(moved.querySelector("strong")?.textContent).toBe("Added to Play Next");
+    expect([...moved.querySelectorAll("button")].some((b) => b.textContent === "Undo")).toBe(false);
+  });
+
+  test("playNext refuses new items when queue is full instead of dropping the 100th title", async () => {
+    await renderWithQuery(<QueueToast />);
+    for (let i = 0; i < MAX_QUEUE_ITEMS; i++) {
+      addToQueue({ metaId: `ttfull-${i}`, type: "movie", name: `Film ${i}` }, { silent: true });
+    }
+    expect(getPlayQueue()).toHaveLength(MAX_QUEUE_ITEMS);
+
+    let rejected: ReturnType<typeof playNext> = null;
+    await act(async () => {
+      rejected = playNext({ metaId: "ttfull-overflow", type: "movie", name: "Overflow Film" });
+    });
+    await tick(30);
+
+    expect(rejected).toBeNull();
+    expect(getPlayQueue()).toHaveLength(MAX_QUEUE_ITEMS);
+    expect(getPlayQueue()[0].metaId).toBe("ttfull-0");
+    expect(getPlayQueue()[MAX_QUEUE_ITEMS - 1].metaId).toBe(`ttfull-${MAX_QUEUE_ITEMS - 1}`);
+    const fullToast = document.querySelector(".toast[data-kind='play-queue']")!;
+    expect(fullToast.querySelector("strong")?.textContent).toBe("Queue is full");
+    expect([...fullToast.querySelectorAll("button")].some((b) => b.textContent === "Undo")).toBe(false);
+
+    // Reordering an item already in a full queue still moves it to index 0 without dropping anything.
+    await act(async () => {
+      const moved = playNext({ metaId: `ttfull-${MAX_QUEUE_ITEMS - 1}`, type: "movie", name: `Film ${MAX_QUEUE_ITEMS - 1}` }, { silent: true });
+      expect(moved?.metaId).toBe(`ttfull-${MAX_QUEUE_ITEMS - 1}`);
+    });
+    expect(getPlayQueue()).toHaveLength(MAX_QUEUE_ITEMS);
+    expect(getPlayQueue()[0].metaId).toBe(`ttfull-${MAX_QUEUE_ITEMS - 1}`);
+    expect(getPlayQueue()[MAX_QUEUE_ITEMS - 1].metaId).toBe(`ttfull-${MAX_QUEUE_ITEMS - 2}`);
+  });
+
+  test("removeFromQueueByKey clears a show-level entry when an episode of that show starts playing", () => {
+    addToQueue({ metaId: "ttshow-1", type: "series", name: "Dark" }, { silent: true });
+    addToQueue({ metaId: "ttshow-1", type: "series", name: "Dark", videoId: "ttshow-1:1:1", season: 1, episode: 1 }, { silent: true });
+    addToQueue({ metaId: "ttshow-1", type: "series", name: "Dark", videoId: "ttshow-1:1:2", season: 1, episode: 2 }, { silent: true });
+    addToQueue({ metaId: "ttshow-2", type: "series", name: "Andor" }, { silent: true });
+
+    expect(removeFromQueueByKey("ttshow-1", "ttshow-1:1:1")).toBe(true);
+    expect(getPlayQueue().map((q) => q.videoId ?? q.metaId)).toEqual(["ttshow-1:1:2", "ttshow-2"]);
   });
 });

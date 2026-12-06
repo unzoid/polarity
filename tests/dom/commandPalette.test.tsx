@@ -151,10 +151,11 @@ describe("CommandPalette DOM behavior", () => {
     const input = dialog!.querySelector<HTMLInputElement>("input[role='combobox']")!;
     expect(document.activeElement).toBe(input);
 
-    // Shows Continue Watching with episode code and tabular %
+    // Shows Continue Watching with the episode code and a progress bar
     const cwRow = dialog!.querySelector("[data-cmd-id='cw:tt9200001:tt9200001:2:4']")!;
     expect(cwRow).not.toBeNull();
-    expect(cwRow.querySelector(".dk-cmd-meta.tabular")?.textContent).toBe("S2:E4 · 63%");
+    expect(cwRow.querySelector(".dk-cmd-meta.tabular")?.textContent).toBe("S2:E4");
+    expect(cwRow.querySelector<HTMLElement>(".dk-cmd-progress > i")?.style.width).toBe("63%");
 
     // Escape closes and restores focus to opener
     await press("Escape", input);

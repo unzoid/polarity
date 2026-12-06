@@ -63,6 +63,9 @@ export function useShellKeydown({
 }
 
 export function useOverlayRuns<K extends "dialog" | "sheet">(pages: Entry[], root: Entry, titleKind: K) {
+  const prevRuns = useRef<OverlayRun<K>[]>([]);
+  const prevRoot = useRef(root.key);
+
   const runs = useMemo(() => {
     const out: OverlayRun<K>[] = [];
     for (const e of pages.slice(1)) {
@@ -70,15 +73,32 @@ export function useOverlayRuns<K extends "dialog" | "sheet">(pages: Entry[], roo
       if (isTitle(e) && last?.kind === titleKind) last.entries.push(e);
       else out.push(isTitle(e) ? { key: e.key, kind: titleKind, entries: [e] } : { key: e.key, kind: "page", entries: [e] });
     }
+    if (prevRoot.current === root.key && prevRuns.current.length > 0) {
+      const prevTitleRuns = prevRuns.current.filter((r) => r.kind === titleKind);
+      const usedPrevKeys = new Set<number>();
+      for (const r of out) {
+        if (r.kind !== titleKind) continue;
+        const exact = prevTitleRuns.find((p) => p.key === r.key && !usedPrevKeys.has(p.key));
+        if (exact) {
+          usedPrevKeys.add(exact.key);
+          continue;
+        }
+        // Preserve stable run key when clampStack evicts the oldest entry of a contiguous title run.
+        const entryKeys = new Set(r.entries.map((e) => e.key));
+        const overlap = prevTitleRuns.find((p) => !usedPrevKeys.has(p.key) && p.entries.some((pe) => entryKeys.has(pe.key)));
+        if (overlap) {
+          r.key = overlap.key;
+          usedPrevKeys.add(overlap.key);
+        }
+      }
+    }
     return out;
-  }, [pages, titleKind]);
+  }, [pages, root.key, titleKind]);
 
   const origins = useRef(new Map<number, Origin | undefined>());
   for (const r of runs) if (r.kind === titleKind && !origins.current.has(r.key)) origins.current.set(r.key, takeOrigin());
 
   const [gone, setGone] = useState<{ root: number; runs: ShownRun<K>[] }>({ root: root.key, runs: [] });
-  const prevRuns = useRef<OverlayRun<K>[]>(runs);
-  const prevRoot = useRef(root.key);
   let nextGone = gone;
   if (prevRuns.current !== runs || prevRoot.current !== root.key) {
     const now = new Set(runs.map((r) => r.key));
@@ -86,11 +106,43 @@ export function useOverlayRuns<K extends "dialog" | "sheet">(pages: Entry[], roo
     const left = sameRoot ? prevRuns.current.filter((r) => !now.has(r.key)).map((r) => ({ ...r, leaving: true })) : [];
     prevRuns.current = runs;
     prevRoot.current = root.key;
+    if (!sameRoot) {
+      for (const k of origins.current.keys()) if (!now.has(k)) origins.current.delete(k);
+    }
     if (left.length || !sameRoot) {
       nextGone = { root: root.key, runs: [...(sameRoot ? gone.runs : []), ...left] };
       setGone(nextGone);
     }
   }
+
+  // Failsafe: ensure leaving runs always settle even if a child throws or its lazy chunk fails before calling onGone.
+  const leavingTimers = useRef(new Map<number, number>());
+  useEffect(() => {
+    const activeLeaving = new Set(gone.runs.map((r) => r.key));
+    for (const [key, timer] of leavingTimers.current) {
+      if (!activeLeaving.has(key)) {
+        window.clearTimeout(timer);
+        leavingTimers.current.delete(key);
+      }
+    }
+    for (const key of activeLeaving) {
+      if (leavingTimers.current.has(key)) continue;
+      const timer = window.setTimeout(() => {
+        leavingTimers.current.delete(key);
+        origins.current.delete(key);
+        setGone((g) => ({ ...g, runs: g.runs.filter((r) => r.key !== key) }));
+      }, 1000);
+      leavingTimers.current.set(key, timer);
+    }
+  }, [gone.runs]);
+
+  useEffect(
+    () => () => {
+      for (const timer of leavingTimers.current.values()) window.clearTimeout(timer);
+      leavingTimers.current.clear();
+    },
+    [],
+  );
 
   const leavingRuns = nextGone.root === root.key ? nextGone.runs.filter((g) => !runs.some((r) => r.key === g.key)) : [];
   const shown: ShownRun<K>[] = [...runs, ...leavingRuns].sort((a, b) => a.key - b.key);

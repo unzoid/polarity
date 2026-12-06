@@ -24,6 +24,10 @@ export interface PlayQueueToast {
   id: number;
   message: string;
   detail?: string;
+  /** Poster of the title the toast is about, shown in place of the queue glyph. */
+  poster?: string;
+  /** Set only when the item was newly added, so Undo removes exactly what this action put in. */
+  undoUid?: string;
 }
 
 export const MAX_QUEUE_ITEMS = 100;
@@ -155,13 +159,19 @@ function normalizeInput(input: QueueItemInput, existing?: QueueItem): QueueItem 
 
 // --- Pure queue transforms --------------------------------------------------
 
-export function playNextInList(items: readonly QueueItem[], input: QueueItemInput): { items: QueueItem[]; item: QueueItem } {
+export function playNextInList(
+  items: readonly QueueItem[],
+  input: QueueItemInput,
+): { items: QueueItem[]; item: QueueItem | null; added: boolean } {
   const key = queueKeyOf(input);
   const existingIdx = items.findIndex((it) => queueKeyOf(it) === key);
+  if (existingIdx < 0 && items.length >= MAX_QUEUE_ITEMS) {
+    return { items: items.slice(0, MAX_QUEUE_ITEMS), item: null, added: false };
+  }
   const existing = existingIdx >= 0 ? items[existingIdx] : undefined;
   const item = normalizeInput(input, existing);
   const rest = existingIdx >= 0 ? items.filter((_, i) => i !== existingIdx) : items;
-  return { items: [item, ...rest].slice(0, MAX_QUEUE_ITEMS), item };
+  return { items: [item, ...rest].slice(0, MAX_QUEUE_ITEMS), item, added: existingIdx < 0 };
 }
 
 export function addToQueueList(items: readonly QueueItem[], input: QueueItemInput): { items: QueueItem[]; item: QueueItem | null; added: boolean } {
@@ -241,8 +251,15 @@ function persist(next: QueueItem[]) {
   listeners.emit();
 }
 
-export function emitPlayQueueToast(message: string, detail?: string): void {
-  toastListeners.emit({ id: ++toastSeq, message, ...(detail ? { detail } : {}) });
+export function emitPlayQueueToast(message: string, detail?: string, extra?: Pick<PlayQueueToast, "poster" | "undoUid">): void {
+  toastListeners.emit({ id: ++toastSeq, message, ...(detail ? { detail } : {}), ...extra });
+}
+
+function emitItemToast(message: string, item: QueueItem, fresh: boolean) {
+  emitPlayQueueToast(message, toastDetailFor(item), {
+    ...(item.poster ? { poster: item.poster } : {}),
+    ...(fresh ? { undoUid: item.uid } : {}),
+  });
 }
 
 export const onPlayQueueToast = (cb: (event: PlayQueueToast) => void) => toastListeners.subscribe(cb);
@@ -290,18 +307,25 @@ function toastDetailFor(item: QueueItem): string {
   return ep ? `${item.name} · ${ep}` : item.name;
 }
 
-export function playNext(input: QueueItemInput, opts?: { silent?: boolean }): QueueItem {
-  const { items, item } = playNextInList(queue, input);
+export function playNext(input: QueueItemInput, opts?: { silent?: boolean }): QueueItem | null {
+  const { items, item, added } = playNextInList(queue, input);
+  if (!item) {
+    if (!opts?.silent) emitPlayQueueToast("Queue is full", `Limit of ${MAX_QUEUE_ITEMS} items reached`);
+    return null;
+  }
   persist(items);
-  if (!opts?.silent) emitPlayQueueToast("Added to Play Next", toastDetailFor(item));
+  if (!opts?.silent) emitItemToast("Added to Play Next", item, added);
   return item;
 }
 
 export function addToQueue(input: QueueItemInput, opts?: { silent?: boolean }): QueueItem | null {
   const { items, item, added } = addToQueueList(queue, input);
-  if (!item) return null;
+  if (!item) {
+    if (!opts?.silent) emitPlayQueueToast("Queue is full", `Limit of ${MAX_QUEUE_ITEMS} items reached`);
+    return null;
+  }
   persist(items);
-  if (!opts?.silent && added) emitPlayQueueToast("Added to Queue", toastDetailFor(item));
+  if (!opts?.silent && added) emitItemToast("Added to Queue", item, true);
   return item;
 }
 
@@ -323,8 +347,11 @@ export function removeFromQueue(uid: string): boolean {
 }
 
 export function removeFromQueueByKey(metaId: string, videoId?: string): boolean {
-  const found = findInQueue(metaId, videoId);
-  return found ? removeFromQueue(found.uid) : false;
+  const key = videoId ?? metaId;
+  const next = queue.filter((it) => queueKeyOf(it) !== key && !(videoId && !it.videoId && it.metaId === metaId));
+  if (next.length === queue.length) return false;
+  persist(next);
+  return true;
 }
 
 export function moveQueueItem(fromIndex: number, toIndex: number): boolean {

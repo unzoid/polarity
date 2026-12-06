@@ -229,6 +229,7 @@ export const ControllerToast = memo(function ControllerToast({ tv }: { tv: boole
   const { shown: notice, leaving } = usePresence(show ? live : null, TOAST_OUT_MS);
   const offerTv = !tv && notice?.kind === "connected" && suggestTvMode;
   const awaiting = !!notice?.awaitingPress;
+  const menuButton = buttonFor(usePadBindings(), "nav", "menu");
 
   useEffect(() => {
     if (!show || !live) return;
@@ -255,14 +256,14 @@ export const ControllerToast = memo(function ControllerToast({ tv }: { tv: boole
       }
       actions={
         <>
-          {offerTv && <Button variant="primary" className="toast-action" onClick={() => setTvMode(true)}>Open TV Mode</Button>}
+          {offerTv && <Button variant="primary" className="toast-action" onClick={() => { dismissNotice(); setTvMode(true); }}>Open TV Mode</Button>}
           {!tv && <IconButton label="Dismiss" onClick={dismissNotice}><Close size={18} /></IconButton>}
         </>
       }
     >
       <strong>{notice.name} {connected ? "connected" : "disconnected"}</strong>
       {connected && awaiting && <span>Press any button to start using it.</span>}
-      {offerTv && !awaiting && <span>Press <PadGlyph button="menu" /> for TV mode.</span>}
+      {offerTv && !awaiting && menuButton && <span>Press <PadGlyph button={menuButton} /> for TV mode.</span>}
     </Toast>
   );
 });

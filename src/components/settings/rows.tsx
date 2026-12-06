@@ -1,5 +1,5 @@
 import { AnimatePresence, motion } from "motion/react";
-import { useState, type ReactNode } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { PAGE_SECTIONS, type PageId } from "../../lib/settings/pages";
 import { prefersReducedMotion, springs, useFormFactor } from "../../lib/ui";
 import { ChevronRight, type Icon as IconT } from "../icons";
@@ -67,23 +67,74 @@ export function FormRow({
   tidy = (v) => v.trim(), submit = "Save", glyph, pending, pendingLabel, error, look = "row", spellCheck = false, ...field
 }: Omit<TextFieldProps, "onSubmit" | "look"> & {
   setting?: string; title?: string; trayTitle?: string; trayHint?: string; emptyValue?: string; icon?: IconT;
-  onSubmit: (value: string) => void; saved?: string; tidy?: (value: string) => string; submit?: ReactNode;
+  onSubmit: (value: string) => void | boolean | Promise<boolean | void>; saved?: string; tidy?: (value: string) => string; submit?: ReactNode;
   glyph?: ReactNode; pending?: boolean; pendingLabel?: ReactNode; error?: ReactNode; look?: "row" | "expand";
 }) {
   const phone = useFormFactor().form === "phone";
   const [trayOpen, setTrayOpen] = useState(false);
+  const submitSeq = useRef(0);
+  const waitingPending = useRef(false);
+  const sawPending = useRef(false);
   const next = tidy(value);
   const ready = saved === undefined ? next !== "" : next !== saved;
   const btnText = <>{glyph}{pending ? (pendingLabel ?? submit) : submit}</>;
 
+  useEffect(() => () => { submitSeq.current++; }, []);
+
+  useEffect(() => {
+    if (!trayOpen) {
+      waitingPending.current = false;
+      sawPending.current = false;
+      return;
+    }
+    if (!waitingPending.current) return;
+    if (pending) {
+      sawPending.current = true;
+    } else if (sawPending.current) {
+      waitingPending.current = false;
+      sawPending.current = false;
+      if (!error) setTrayOpen(false);
+    }
+  }, [trayOpen, pending, error]);
+
   if (phone && look === "row") {
     const rowTitle = title ?? (typeof field["aria-label"] === "string" ? field["aria-label"] : typeof submit === "string" ? submit : "Edit");
+    const closeTray = () => {
+      submitSeq.current++;
+      waitingPending.current = false;
+      sawPending.current = false;
+      setTrayOpen(false);
+    };
     return (
       <>
         <PhoneChoiceButton setting={setting} lead={Icon && <Icon className="settings-row-icon" size={20} strokeWidth={1.9} />} title={rowTitle} value={saved?.trim() || emptyValue} open={trayOpen} onClick={() => setTrayOpen(true)} />
-        <FamilyTray open={trayOpen} onClose={() => setTrayOpen(false)} title={trayTitle ?? rowTitle} stepKey={rowTitle}>
+        <FamilyTray open={trayOpen} onClose={closeTray} title={trayTitle ?? rowTitle} stepKey={rowTitle}>
           {trayHint && <p className="ft-desc">{trayHint}</p>}
-          <form className="ft-input-form" onSubmit={(e) => { e.preventDefault(); if (ready && !pending) { onSubmit(next); if (!error) setTrayOpen(false); } }}>
+          <form
+            className="ft-input-form"
+            onSubmit={(e) => {
+              e.preventDefault();
+              if (!ready || pending) return;
+              const seq = ++submitSeq.current;
+              const res = onSubmit(next);
+              if (res && typeof (res as Promise<unknown>).then === "function") {
+                void (res as Promise<boolean | void>).then(
+                  (ok) => {
+                    if (submitSeq.current === seq && ok !== false) setTrayOpen(false);
+                  },
+                  () => {},
+                );
+                return;
+              }
+              if (res === false) return;
+              if (pending === undefined) {
+                if (!error) setTrayOpen(false);
+              } else {
+                waitingPending.current = true;
+                sawPending.current = false;
+              }
+            }}
+          >
             <TextField value={value} onChange={onChange} spellCheck={spellCheck} autoFocus {...field} />
             {error && <p className="ft-desc ft-desc-error" role="alert">{error}</p>}
             <div className="ft-actions"><button type="submit" className="ft-pill ft-pill-cta" disabled={!ready || pending}>{btnText}</button></div>
@@ -95,7 +146,7 @@ export function FormRow({
 
   return (
     <>
-      <form className={look === "row" ? "settings-row" : "settings-expand-form"} data-setting={setting} onSubmit={(e) => { e.preventDefault(); if (ready && !pending) onSubmit(next); }}>
+      <form className={look === "row" ? "settings-row" : "settings-expand-form"} data-setting={setting} onSubmit={(e) => { e.preventDefault(); if (ready && !pending) void onSubmit(next); }}>
         <TextField value={value} onChange={onChange} spellCheck={spellCheck} {...field} />
         <Button variant="primary" disabled={!ready || pending}>{btnText}</Button>
       </form>

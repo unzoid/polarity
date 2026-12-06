@@ -2,7 +2,9 @@ import { useEffect, useRef } from "react";
 import { createListeners } from "../store";
 
 type Entry = { dismiss: () => void };
-type EscapeEvent = Pick<KeyboardEvent, "key" | "defaultPrevented" | "isComposing" | "preventDefault" | "stopPropagation">;
+type EscapeEvent = Pick<KeyboardEvent, "key" | "defaultPrevented" | "isComposing" | "preventDefault" | "stopPropagation"> & {
+  stopImmediatePropagation?: () => void;
+};
 
 const stack: Entry[] = [];
 const depth = createListeners();
@@ -37,6 +39,7 @@ export function handleDismissKey(e: EscapeEvent): boolean {
   if (e.key !== "Escape" || e.defaultPrevented || e.isComposing || !stack.length) return false;
   e.preventDefault();
   e.stopPropagation();
+  e.stopImmediatePropagation?.();
   return dismissTop();
 }
 
@@ -46,6 +49,9 @@ function install() {
   installed = true;
   document.addEventListener("keydown", handleDismissKey);
 }
+
+// Install eagerly at module load so dismiss layers always run ahead of lazy @ui-sdk/core document listeners.
+install();
 
 export function useDismiss(active: boolean, onDismiss: () => void) {
   const latest = useRef(onDismiss);

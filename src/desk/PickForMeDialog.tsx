@@ -161,7 +161,7 @@ function PickForMeContent({
     for (let i = 0; i < rawPool.length; i++) {
       const item = rawPool[i];
       const cached = qc.getQueryData<Meta>(keys.meta(item.type, item.id));
-      const mins = parseRuntimeMinutes(cached?.runtime);
+      const mins = parseRuntimeMinutes(cached?.runtime) ?? loadedFacts.get(item.id)?.runtimeMinutes;
       if (mins !== undefined) out.set(item.id, mins);
     }
     for (let i = 0; i < history.length; i++) {
@@ -172,7 +172,7 @@ function PickForMeContent({
       }
     }
     return out;
-  }, [rawPool, history, qc]);
+  }, [rawPool, history, qc, loadedFacts]);
 
   const candidates = useMemo(
     () => filterPickCandidates(rawPool, effectiveFilters, watchedIds, runtimesById),

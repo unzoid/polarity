@@ -43,18 +43,26 @@ export function createFriends(deps: FriendsDeps) {
     return { f, p };
   };
 
-  function stop() {
-    link?.close(); link = null;
+  function stop(): Promise<void> {
+    const closing = link?.close(); link = null;
     cancelTrack?.(); cancelTrack = null;
     cancelChanged?.(); cancelChanged = null;
     inviteTimers.forEach((c) => c());
     inviteTimers.clear();
     sent = null;
+    return closing ? Promise.resolve(closing).then(() => undefined, () => undefined) : Promise.resolve();
+  }
+
+  async function disconnect(): Promise<void> {
+    const done = stop();
+    ++epoch;
+    store.set({ ...EMPTY, profileId: null });
+    await done;
   }
 
   function start(profileId: string | null) {
     if (profileId === store.get().profileId) return;
-    stop();
+    void stop();
     const mine = ++epoch;
     store.set({ ...EMPTY, profileId });
     const f = deps.friends();
@@ -174,8 +182,19 @@ export function createFriends(deps: FriendsDeps) {
   }
 
   return {
-    subscribe: store.subscribe, get: store.get, start, refresh, dismissInvite, setOn, setPrivacy,
-    setShown(next: OwnShown) { shown = next; track(); },
+    subscribe: store.subscribe, get: store.get, start, disconnect, refresh, dismissInvite, setOn, setPrivacy,
+    setShown(next: OwnShown) {
+      shown = next;
+      if (next.party) {
+        const cur = store.get().invites;
+        const matching = cur.filter((i) => i.party === next.party);
+        if (matching.length) {
+          matching.forEach((i) => forgetTimer(i.id));
+          set({ invites: cur.filter((i) => i.party !== next.party) });
+        }
+      }
+      track();
+    },
     add(input: string): Promise<FriendRequestResult> {
       const code = normalizeFriendCode(input);
       if (code.length !== FRIEND_CODE_LENGTH) return Promise.reject(new Error("Friend codes are 8 letters and numbers."));

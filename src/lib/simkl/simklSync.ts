@@ -27,20 +27,21 @@ export const sendSimklScrobble = (path: string, body: unknown, caller: SimklCall
 
 const coord = createMediaSyncCoordinator<SimklLink, SimklRef, SimklOp, SimklPullResult, SimklFlushResult>({
   name: "Simkl", lookEvery: 15 * 60_000, getLink: getSimklLink, liveLink: (space) => liveSimklLink(space),
-  flush: (space) => flushSimkl(space), pull: (space, link) => pullSimkl(space, link, realSimklPullDeps(importLibraryChanges)),
+  flush: (space) => flushSimkl(space), pull: (space, link, isActive) => pullSimkl(space, link, realSimklPullDeps(importLibraryChanges, isActive)),
   refOf: simklRefOf, ratingId: (item) => item.id, keepRating: keepSimklRating,
   pendingCount: (space, storage) => pendingSimklOps(space, storage).length,
   enqueue: enqueueSimkl, saveLink: saveSimklLink, notifyLinkChanged: simklLinkChanged, onLinked: onSimklLinked,
   onUnlink: (of, storage) => (clearSimklQueue(of, storage), forgetSimklSeen(of, storage)),
   onLibrary: (item, inLibrary) => noteSimklLibrary(item, inLibrary),
 });
-export const { setDeps: setSimklSyncDeps, setSpace: setSimklSpace, space: simklSpace, sync: syncSimkl, noteWatched: noteSimklWatched, rate: rateSimkl, setWatchlist: setSimklWatchlist } = coord;
+export const { setDeps: setSimklSyncDeps, setSpace: setSimklSpace, pause: pauseSimkl, space: simklSpace, sync: syncSimkl, noteWatched: noteSimklWatched, rate: rateSimkl, setWatchlist: setSimklWatchlist } = coord;
 
 const titleRef = (item: { id: string; type: ContentType }) => { const r = simklRefOf(item.id, item.type); return r && r.kind !== "episode" ? r : undefined; };
 
 export async function noteSimklLibrary(item: { id: string; type: ContentType }, inLibrary: boolean): Promise<void> {
   const ref = titleRef(item), d = coord.use(), of = coord.space();
-  if (!ref || !(await d.getLink(of))?.watchlist) return;
+  const link = await d.getLink(of);
+  if (!ref || !coord.usable(link) || !link.watchlist) return;
   const listed = simklItems(of, d.storage)[item.id];
   if (inLibrary && !listed) {
     noteSimklItem(of, item.id, { kind: simklKindOf(ref), status: "plantowatch" }, d.storage);

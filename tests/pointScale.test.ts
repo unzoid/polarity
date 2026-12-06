@@ -27,6 +27,7 @@ test("the point variables and macOS traffic-light clearances keep their px", () 
   expect(keepsPx("--ui-pt")).toBe(true);
   expect(keepsPx("--traffic-lights")).toBe(true);
   expect(keepsPx("--mac-row")).toBe(true);
+  expect(keepsPx("overflow-clip-margin")).toBe(true);
   expect(keepsPx("--hit")).toBe(false);
   expect(keepsPx("width")).toBe(false);
 });

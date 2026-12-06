@@ -262,10 +262,10 @@ function FriendRow({ entry, presence }: { entry: FriendEntry; presence: FriendPr
   );
 }
 
-function JoinButton({ party, onError }: { party: string; onError: ErrorSink }) {
+function JoinButton({ party, onError, onJoined }: { party: string; onError: ErrorSink; onJoined?: () => void }) {
   const { profile } = useAccount();
   if (!profile) return null;
-  return <Act label="Join" variant="primary" run={() => joinParty(party, profile).then(() => setFriendsOpen(false))} onError={onError} />;
+  return <Act label="Join" variant="primary" run={() => joinParty(party, profile).then(() => { onJoined?.(); setFriendsOpen(false); })} onError={onError} />;
 }
 
 function InviteButton({ id, onError }: { id: string; onError: ErrorSink }) {
@@ -301,7 +301,7 @@ export function InviteRow({ name, avatar, party, onDismiss }: { name: string; av
       online
       actions={(onError) => (
         <>
-          <JoinButton party={party} onError={onError} />
+          <JoinButton party={party} onError={onError} onJoined={onDismiss} />
           <Button variant="glass" size="sm" onClick={onDismiss}>Not Now</Button>
         </>
       )}
