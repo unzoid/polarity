@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
 import { SimklPanel } from "../../src/components/title/SimklPanel";
 import { TraktNotSent, TraktRating } from "../../src/components/title/TraktRating";
 import { api } from "../../src/lib/api";
+import { setLimiterClockForTests } from "../../src/lib/net/limiter";
 import { simklReads, simklWrites } from "../../src/lib/simkl/api";
 import { setSimklLinkStorage, simklLinkName, type SimklLink } from "../../src/lib/simkl/link";
 import { simklItems, simklItemsKey } from "../../src/lib/simkl/pull";
@@ -30,7 +31,7 @@ const mount = async (node: React.ReactNode) => {
 const menuTexts = () => [...document.querySelectorAll("[role=menuitem]")].map((i) => i.textContent);
 
 beforeEach(() => {
-  restoreLimiters = [simklReads, simklWrites, traktReads, traktWrites].map((l) => l.setClockForTests(instantClock()));
+  restoreLimiters = [simklReads, simklWrites, traktReads, traktWrites].map((l) => setLimiterClockForTests(l, instantClock()));
   kc = memoryKeychain([
     [simklLinkName(null), JSON.stringify(simklLink)],
     [traktLinkName(null), JSON.stringify(traktLink)],

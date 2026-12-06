@@ -24,30 +24,17 @@ fail() {
 shot() { run adb exec-out screencap -p > "$out/$1.png"; }
 crashed() { adb logcat -d -b crash | grep -q "$pkg"; }
 pid() { adb shell pidof "$pkg" | tr -d '\r'; }
-read_polar_log() {
-  adb shell "run-as $pkg sh -c 'f=\$(find . -name polar.log | head -n 1); [ -n \"\$f\" ] && cat \"\$f\"'" 2>/dev/null
-}
 
 run adb wait-for-device || fail "No emulator or device on adb."
 run adb install -r "$apk" || fail "Installing the APK failed."
 run adb logcat -c
 run adb shell am start -W -n "$pkg/.MainActivity" || fail "Starting the app failed."
 waited=0
-ready=0
 while [ "$waited" -lt 30 ]; do
   crashed && break
-  running="$(pid)"
-  if [ -n "$running" ]; then
-    read_polar_log > "$out/polar.log"
-    if grep -qE 'libmpv loaded|no libmpv' "$out/polar.log"; then
-      ready=1
-      break
-    fi
-  fi
   sleep 1
   waited=$((waited + 1))
 done
-[ "$ready" -eq 1 ] && sleep 2
 
 shot started
 run adb logcat -d > "$out/logcat-started.txt"
@@ -88,4 +75,4 @@ shot after-back
 run adb logcat -d > "$out/logcat-after-back.txt"
 crashed && fail "The app crashed on Back (logcat in $out)."
 run adb shell am force-stop "$pkg"
-echo "Started (ready in ${waited}s), took Back without a crash."
+echo "Started (soaked ${waited}s), took Back without a crash."

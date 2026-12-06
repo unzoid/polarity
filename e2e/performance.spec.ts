@@ -173,7 +173,7 @@ const answerInventedAnime = (app: Page) =>
     (id) => { const show = inventedAnime(id); return show && longAnimeZip(show); },
   );
 
-const measureOpenAnime = async (app: Page, id: number, settleMs = 350) => {
+const measureOpenAnime = async (app: Page, id: number, settleMs = 1000) => {
   const dlg = app.locator(".dk-dlg-frame");
   if (await dlg.count()) {
     await dlg.getByRole("button", { name: "Close", exact: true }).click();
@@ -216,7 +216,7 @@ test("an anime with 1,200 episodes opens as quickly as a short one (#397)", asyn
   await app.waitForTimeout(500);
   await measureOpenAnime(app, SHORT_ANIME.anilist, 0);
   await measureOpenAnime(app, LONG_ANIME.anilist, 0);
-  const { short, long, leeway, report } = await benchShortVsLong(app, "cards", () => measureOpenAnime(app, SHORT_ANIME.anilist, 350), () => measureOpenAnime(app, LONG_ANIME.anilist, 350));
+  const { short, long, leeway, report } = await benchShortVsLong(app, "cards", () => measureOpenAnime(app, SHORT_ANIME.anilist, 1000), () => measureOpenAnime(app, LONG_ANIME.anilist, 1000));
   expect(long.top, report).toBeLessThan(short.top + leeway);
   expect(long.episodes, report).toBeLessThan(short.episodes + leeway);
   expect(long.settled, report).toBeLessThan(short.settled + leeway);

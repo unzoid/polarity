@@ -96,7 +96,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with: { persist-credentials: false }
       - uses: ./.github/actions/setup-apple
-        with: { targets: aarch64-apple-ios, cache-key: ios-swift-release, save-cache: 'true', bun: 'false', libmpv: device }
+        with: { targets: aarch64-apple-ios, cache-key: ios-swift-release, save-cache: 'false', bun: 'false', libmpv: device }
       - name: Build the iOS core (UniFFI)
         run: scripts/ios-core.sh device
       - name: Build native SwiftUI app and package unsigned IPA

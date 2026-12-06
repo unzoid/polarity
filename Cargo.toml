@@ -1,6 +1,7 @@
 [workspace]
 resolver = "2"
-members = ["crates/account", "crates/addon", "crates/anime", "crates/app", "crates/cast", "crates/ffi", "crates/index", "crates/library", "crates/party", "crates/player", "crates/torrent", "crates/uniffi-bindgen", "src-tauri"]
+members = ["crates/account", "crates/addon", "crates/anime", "crates/app", "crates/cast", "crates/ffi", "crates/index", "crates/library", "crates/party", "crates/player", "crates/torrent", "src-tauri"]
+exclude = ["crates/uniffi-bindgen"]
 
 [workspace.package]
 version = "0.23.0"

@@ -96,14 +96,6 @@ jobs:
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
           sudo udevadm control --reload-rules
           sudo udevadm trigger --name-match=kvm
-      - name: Android system image path
-        id: emu-path
-        run: echo "sysimg=$ANDROID_HOME/system-images/android-35/google_apis/x86_64" >> "$GITHUB_OUTPUT"
-      - name: Cache Android 35 system image
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ${{ steps.emu-path.outputs.sysimg }}
-          key: android-sysimg-35-google_apis-x86_64
       - name: Start, run and press Back in the emulator; the torrent tests there
         uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d # v2.38.0
         with:

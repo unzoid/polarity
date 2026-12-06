@@ -5,12 +5,17 @@ on:
     branches: ['**']
   pull_request:
   workflow_dispatch:
+    inputs:
+      test_master_android:
+        description: Run the master universal Android split build pipeline on this ref
+        type: boolean
+        default: false
 
 permissions:
   contents: read
 
 concurrency:
-  group: ci-${{ github.event.pull_request.head.repo.full_name || github.repository }}-${{ github.head_ref || github.ref_name }}
+  group: ci-${{ github.event_name }}-${{ github.ref }}
   cancel-in-progress: ${{ github.ref != 'refs/heads/master' && github.ref != 'refs/heads/dev' }}
 
 jobs:
@@ -104,12 +109,15 @@ jobs:
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
         with: { bun-version: 1.4.4 }
       - run: bun install --frozen-lockfile
+      - name: Playwright version
+        id: pw
+        run: echo "ver=$(bun -e 'console.log(require("./node_modules/@playwright/test/package.json").version)')" >> "$GITHUB_OUTPUT"
       - name: Cache Playwright Chromium
         id: pw-cache
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.cache/ms-playwright
-          key: ${{ runner.os }}-pw-chromium-${{ hashFiles('package.json') }}
+          key: ${{ runner.os }}-pw-chromium-${{ steps.pw.outputs.ver }}
       - name: Install Chromium
         if: steps.pw-cache.outputs.cache-hit != 'true'
         run: |
@@ -145,6 +153,13 @@ jobs:
           npm install --no-save --prefix "$RUNNER_TEMP/bun" bun@1.4.4
           echo "$RUNNER_TEMP/bun/node_modules/.bin" >> "$GITHUB_PATH"
       - run: bun install --frozen-lockfile
+      - name: Ensure WebKit browser
+        run: |
+          for attempt in 1 2 3; do
+            timeout 300 bunx playwright install webkit && exit 0
+            echo "::warning::Installing WebKit failed or stalled (attempt $attempt of 3)"
+          done
+          exit 1
       - run: bun run e2e --project=desktop-webkit
       - name: Keep the report, traces and screenshots
         if: failure() || cancelled()
@@ -179,14 +194,7 @@ jobs:
       - uses: taiki-e/install-action@ba5e746c23a7afe3397118297613968c6e2d46e6 # v2.90.16
         with: { tool: nextest }
       - run: cargo nextest run --workspace --features polar-index/server --locked
-      - name: Run doc-tests (when present)
-        shell: bash
-        run: |
-          if grep -rnE '^[[:space:]]*//[/!][[:space:]]*```' crates src-tauri --include='*.rs' >/dev/null 2>&1; then
-            cargo test --workspace --features polar-index/server --doc --locked
-          else
-            echo "No Rust doc-test blocks found; skipping empty rustdoc runs."
-          fi
+      - run: cargo test --workspace --features polar-index/server --doc --locked
       - run: cargo build --workspace --features polar-index/server --bin polar-index --locked
 
   rust-clippy:
@@ -215,7 +223,7 @@ jobs:
 
   android:
     name: Android build (debug)
-    if: github.ref != 'refs/heads/ui/mobile-polish' && github.ref != 'refs/heads/master'
+    if: github.ref != 'refs/heads/ui/mobile-polish' && github.ref != 'refs/heads/master' && inputs.test_master_android != true
     runs-on: ubuntu-latest
     timeout-minutes: 60
     steps:
@@ -245,16 +253,16 @@ jobs:
 
   android-master-debug-rust:
     name: Android Rust debug (${{ matrix.abi }})
-    if: github.ref == 'refs/heads/master'
+    if: github.ref == 'refs/heads/master' || inputs.test_master_android == true
     runs-on: ubuntu-latest
     timeout-minutes: 60
     strategy:
       fail-fast: false
       matrix:
         include:
-          - { abi: x86_64, triple: x86_64-linux-android, jni: x86_64 }
-          - { abi: aarch64, triple: aarch64-linux-android, jni: arm64-v8a }
-          - { abi: armv7, triple: armv7-linux-androideabi, jni: armeabi-v7a }
+          - { abi: x86_64, triple: x86_64-linux-android, jni: x86_64, clang: x86_64-linux-android24-clang, cargo_env: X86_64_LINUX_ANDROID, cc_env: x86_64_linux_android, sysroot_lib: x86_64-linux-android }
+          - { abi: aarch64, triple: aarch64-linux-android, jni: arm64-v8a, clang: aarch64-linux-android24-clang, cargo_env: AARCH64_LINUX_ANDROID, cc_env: aarch64_linux_android, sysroot_lib: aarch64-linux-android }
+          - { abi: armv7, triple: armv7-linux-androideabi, jni: armeabi-v7a, clang: armv7a-linux-androideabi24-clang, cargo_env: ARMV7_LINUX_ANDROIDEABI, cc_env: armv7_linux_androideabi, sysroot_lib: arm-linux-androideabi }
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with: { persist-credentials: false }
@@ -262,7 +270,7 @@ jobs:
         with:
           targets: ${{ matrix.triple }}
           cache-key: android-debug-${{ matrix.abi }}
-          save-cache: ${{ matrix.abi != 'armv7' }}
+          save-cache: ${{ github.ref == 'refs/heads/master' && matrix.abi != 'armv7' }}
           gradle: 'false'
           build-libmpv: 'false'
           restore-libmpv: 'false'
@@ -272,15 +280,33 @@ jobs:
           VITE_SUPABASE_PUBLISHABLE_KEY: ${{ secrets.VITE_SUPABASE_PUBLISHABLE_KEY }}
         run: bun run build
       - name: Build Rust library (${{ matrix.abi }}, debug)
-        env:
-          VITE_SUPABASE_URL: ${{ secrets.VITE_SUPABASE_URL }}
-          VITE_SUPABASE_PUBLISHABLE_KEY: ${{ secrets.VITE_SUPABASE_PUBLISHABLE_KEY }}
         run: |
           set -euo pipefail
-          bun run tauri android android-studio-script --target "${{ matrix.abi }}"
+          toolchain="$NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin"
+          export WRY_ANDROID_PACKAGE=app.getpolar.desktop
+          export TAURI_ANDROID_PACKAGE_UNESCAPED=app.getpolar.desktop
+          export WRY_ANDROID_LIBRARY=polar_lib
+          export TAURI_ANDROID_PROJECT_PATH="$PWD/src-tauri/gen/android"
+          export WRY_ANDROID_KOTLIN_FILES_OUT_DIR="$PWD/src-tauri/gen/android/app/src/main/java/app/getpolar/desktop/generated"
+          mkdir -p "$WRY_ANDROID_KOTLIN_FILES_OUT_DIR"
+          export ANDROID_NATIVE_API_LEVEL=24
+          export TARGET_AR="$toolchain/llvm-ar"
+          export TARGET_CC="$toolchain/${{ matrix.clang }}"
+          export TARGET_CXX="$toolchain/${{ matrix.clang }}++"
+          export AR_${{ matrix.cc_env }}="$toolchain/llvm-ar"
+          export CC_${{ matrix.cc_env }}="$toolchain/${{ matrix.clang }}"
+          export CXX_${{ matrix.cc_env }}="$toolchain/${{ matrix.clang }}++"
+          export CARGO_TARGET_${{ matrix.cargo_env }}_LINKER="$toolchain/${{ matrix.clang }}"
+          export CARGO_TARGET_${{ matrix.cargo_env }}_RUSTFLAGS="-Clink-arg=-landroid -Clink-arg=-llog -Clink-arg=-lOpenSLES"
+          cargo build --manifest-path src-tauri/Cargo.toml --target "${{ matrix.triple }}" --lib --features tauri/custom-protocol --locked
+          so="target/${{ matrix.triple }}/debug/libpolar_lib.so"
+          test -s "$so"
+          "$toolchain/llvm-nm" -D "$so" | grep -q 'Java_app_tauri_plugin_PluginManager_handlePluginResponse'
           mkdir -p "stage/jniLibs/${{ matrix.jni }}"
-          cp -L "src-tauri/gen/android/app/src/main/jniLibs/${{ matrix.jni }}/libpolar_lib.so" "stage/jniLibs/${{ matrix.jni }}/libpolar_lib.so"
-          test -s "stage/jniLibs/${{ matrix.jni }}/libpolar_lib.so"
+          cp "$so" "stage/jniLibs/${{ matrix.jni }}/libpolar_lib.so"
+          if "$toolchain/llvm-readelf" -d "$so" | grep -q 'NEEDED.*libc++_shared\.so'; then
+            cp "$NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/sysroot/usr/lib/${{ matrix.sysroot_lib }}/libc++_shared.so" "stage/jniLibs/${{ matrix.jni }}/libc++_shared.so"
+          fi
       - name: Stage generated Android project files
         if: matrix.abi == 'aarch64'
         run: |
@@ -311,9 +337,9 @@ jobs:
             (_, name, rawPath) => {
               const srcPath = rawPath.replace(/\\\\/g, "/");
               if (!existsSync(srcPath)) throw new Error(`Missing Android plugin dir for ${name}: ${srcPath}`);
-              cpSync(srcPath, join(stageGen, ".tauri-plugins", name), { recursive: true });
+              cpSync(srcPath, join(stageGen, "tauri-plugins", name), { recursive: true });
               count++;
-              return `project(':${name}').projectDir = new File(settingsDir, ".tauri-plugins/${name}")`;
+              return `project(':${name}').projectDir = new File(settingsDir, "tauri-plugins/${name}")`;
             },
           );
           if (count === 0) throw new Error("No Android plugins found in tauri.settings.gradle:\n" + settings);
@@ -350,7 +376,7 @@ jobs:
   android-master-debug-pack:
     name: Android build (debug, universal)
     needs: [android-master-debug-rust]
-    if: github.ref == 'refs/heads/master'
+    if: github.ref == 'refs/heads/master' || inputs.test_master_android == true
     runs-on: ubuntu-latest
     timeout-minutes: 60
     steps:
@@ -408,7 +434,7 @@ jobs:
 
   android-master-release-rust:
     name: Android Rust release (${{ matrix.abi }})
-    if: github.ref == 'refs/heads/master'
+    if: github.ref == 'refs/heads/master' || inputs.test_master_android == true
     runs-on: ubuntu-latest
     timeout-minutes: 90
     env:
@@ -417,9 +443,9 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { abi: x86_64, triple: x86_64-linux-android, jni: x86_64 }
-          - { abi: aarch64, triple: aarch64-linux-android, jni: arm64-v8a }
-          - { abi: armv7, triple: armv7-linux-androideabi, jni: armeabi-v7a }
+          - { abi: x86_64, triple: x86_64-linux-android, jni: x86_64, clang: x86_64-linux-android24-clang, cargo_env: X86_64_LINUX_ANDROID, cc_env: x86_64_linux_android, sysroot_lib: x86_64-linux-android }
+          - { abi: aarch64, triple: aarch64-linux-android, jni: arm64-v8a, clang: aarch64-linux-android24-clang, cargo_env: AARCH64_LINUX_ANDROID, cc_env: aarch64_linux_android, sysroot_lib: aarch64-linux-android }
+          - { abi: armv7, triple: armv7-linux-androideabi, jni: armeabi-v7a, clang: armv7a-linux-androideabi24-clang, cargo_env: ARMV7_LINUX_ANDROIDEABI, cc_env: armv7_linux_androideabi, sysroot_lib: arm-linux-androideabi }
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with: { persist-credentials: false }
@@ -427,7 +453,7 @@ jobs:
         with:
           targets: ${{ matrix.triple }}
           cache-key: android-release-${{ matrix.abi }}
-          save-cache: 'true'
+          save-cache: ${{ github.ref == 'refs/heads/master' }}
           gradle: 'false'
           build-libmpv: 'false'
           restore-libmpv: 'false'
@@ -437,15 +463,33 @@ jobs:
           VITE_SUPABASE_PUBLISHABLE_KEY: ${{ secrets.VITE_SUPABASE_PUBLISHABLE_KEY }}
         run: bun run build
       - name: Build Rust library (${{ matrix.abi }}, release)
-        env:
-          VITE_SUPABASE_URL: ${{ secrets.VITE_SUPABASE_URL }}
-          VITE_SUPABASE_PUBLISHABLE_KEY: ${{ secrets.VITE_SUPABASE_PUBLISHABLE_KEY }}
         run: |
           set -euo pipefail
-          bun run tauri android android-studio-script --release --target "${{ matrix.abi }}"
+          toolchain="$NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin"
+          export WRY_ANDROID_PACKAGE=app.getpolar.desktop
+          export TAURI_ANDROID_PACKAGE_UNESCAPED=app.getpolar.desktop
+          export WRY_ANDROID_LIBRARY=polar_lib
+          export TAURI_ANDROID_PROJECT_PATH="$PWD/src-tauri/gen/android"
+          export WRY_ANDROID_KOTLIN_FILES_OUT_DIR="$PWD/src-tauri/gen/android/app/src/main/java/app/getpolar/desktop/generated"
+          mkdir -p "$WRY_ANDROID_KOTLIN_FILES_OUT_DIR"
+          export ANDROID_NATIVE_API_LEVEL=24
+          export TARGET_AR="$toolchain/llvm-ar"
+          export TARGET_CC="$toolchain/${{ matrix.clang }}"
+          export TARGET_CXX="$toolchain/${{ matrix.clang }}++"
+          export AR_${{ matrix.cc_env }}="$toolchain/llvm-ar"
+          export CC_${{ matrix.cc_env }}="$toolchain/${{ matrix.clang }}"
+          export CXX_${{ matrix.cc_env }}="$toolchain/${{ matrix.clang }}++"
+          export CARGO_TARGET_${{ matrix.cargo_env }}_LINKER="$toolchain/${{ matrix.clang }}"
+          export CARGO_TARGET_${{ matrix.cargo_env }}_RUSTFLAGS="-Clink-arg=-landroid -Clink-arg=-llog -Clink-arg=-lOpenSLES"
+          cargo build --manifest-path src-tauri/Cargo.toml --target "${{ matrix.triple }}" --release --lib --features tauri/custom-protocol --locked
+          so="target/${{ matrix.triple }}/release/libpolar_lib.so"
+          test -s "$so"
+          "$toolchain/llvm-nm" -D "$so" | grep -q 'Java_app_tauri_plugin_PluginManager_handlePluginResponse'
           mkdir -p "stage/jniLibs/${{ matrix.jni }}"
-          cp -L "src-tauri/gen/android/app/src/main/jniLibs/${{ matrix.jni }}/libpolar_lib.so" "stage/jniLibs/${{ matrix.jni }}/libpolar_lib.so"
-          test -s "stage/jniLibs/${{ matrix.jni }}/libpolar_lib.so"
+          cp "$so" "stage/jniLibs/${{ matrix.jni }}/libpolar_lib.so"
+          if "$toolchain/llvm-readelf" -d "$so" | grep -q 'NEEDED.*libc++_shared\.so'; then
+            cp "$NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/sysroot/usr/lib/${{ matrix.sysroot_lib }}/libc++_shared.so" "stage/jniLibs/${{ matrix.jni }}/libc++_shared.so"
+          fi
       - name: Stage generated Android project files
         if: matrix.abi == 'aarch64'
         run: |
@@ -476,9 +520,9 @@ jobs:
             (_, name, rawPath) => {
               const srcPath = rawPath.replace(/\\\\/g, "/");
               if (!existsSync(srcPath)) throw new Error(`Missing Android plugin dir for ${name}: ${srcPath}`);
-              cpSync(srcPath, join(stageGen, ".tauri-plugins", name), { recursive: true });
+              cpSync(srcPath, join(stageGen, "tauri-plugins", name), { recursive: true });
               count++;
-              return `project(':${name}').projectDir = new File(settingsDir, ".tauri-plugins/${name}")`;
+              return `project(':${name}').projectDir = new File(settingsDir, "tauri-plugins/${name}")`;
             },
           );
           if (count === 0) throw new Error("No Android plugins found in tauri.settings.gradle:\n" + settings);
@@ -515,7 +559,7 @@ jobs:
   android-master-release-pack:
     name: Android build (unsigned release, universal)
     needs: [android-master-release-rust]
-    if: github.ref == 'refs/heads/master'
+    if: github.ref == 'refs/heads/master' || inputs.test_master_android == true
     runs-on: ubuntu-latest
     timeout-minutes: 60
     steps:
@@ -525,8 +569,8 @@ jobs:
         with:
           rust: 'false'
           bun: 'false'
-          save-cache: 'false'
-          build-libmpv: 'true'
+          save-cache: ${{ github.ref == 'refs/heads/master' }}
+          build-libmpv: 'false'
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           pattern: android-master-release-so-*
@@ -589,38 +633,33 @@ jobs:
       - id: apple
         uses: ./.github/actions/setup-apple
         with:
-          targets: aarch64-apple-tvos-sim
+          targets: ${{ github.ref == 'refs/heads/master' && 'aarch64-apple-tvos,aarch64-apple-tvos-sim' || 'aarch64-apple-tvos-sim' }}
           cache-key: apple-tv
           save-cache: ${{ github.ref == 'refs/heads/master' }}
           bun: 'false'
           sdk: appletvsimulator
           libmpv: tv-simulator
-      - name: Cache DerivedData and FFI bindings (master)
+      - name: Cache Xcode module cache (master)
         if: github.ref == 'refs/heads/master'
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          path: |
-            apple-tv/build/DerivedData/ModuleCache.noindex
-            apple-tv/build/DerivedData/Build/Intermediates.noindex
-            apple/PolarKit/Sources/PolarFFI/PolarCore.swift
-            apple/PolarKit/Core/PolarCoreFFI.xcframework
-          key: ${{ runner.os }}-apple-tv-derived-${{ steps.apple.outputs.xcode-version }}-${{ hashFiles('apple-tv/project.yml', 'apple/PolarKit/Package.swift', 'apple-tv/Sources/**/*.swift', 'apple/PolarKit/**/*.swift', 'crates/ffi/src/**') }}
-          restore-keys: ${{ runner.os }}-apple-tv-derived-${{ steps.apple.outputs.xcode-version }}-
-      - name: Restore DerivedData and FFI bindings (PR)
+          path: apple-tv/build/DerivedData/ModuleCache.noindex
+          key: ${{ runner.os }}-apple-tv-modcache-${{ steps.apple.outputs.xcode-version }}
+      - name: Restore Xcode module cache (PR)
         if: github.ref != 'refs/heads/master'
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          path: |
-            apple-tv/build/DerivedData/ModuleCache.noindex
-            apple-tv/build/DerivedData/Build/Intermediates.noindex
-            apple/PolarKit/Sources/PolarFFI/PolarCore.swift
-            apple/PolarKit/Core/PolarCoreFFI.xcframework
-          key: ${{ runner.os }}-apple-tv-derived-${{ steps.apple.outputs.xcode-version }}-${{ hashFiles('apple-tv/project.yml', 'apple/PolarKit/Package.swift', 'apple-tv/Sources/**/*.swift', 'apple/PolarKit/**/*.swift', 'crates/ffi/src/**') }}
-          restore-keys: ${{ runner.os }}-apple-tv-derived-${{ steps.apple.outputs.xcode-version }}-
+          path: apple-tv/build/DerivedData/ModuleCache.noindex
+          key: ${{ runner.os }}-apple-tv-modcache-${{ steps.apple.outputs.xcode-version }}
       - name: Build the core
         env:
           POLAR_RUST_PROFILE: apple-sim
         run: scripts/apple-tv-core.sh sim
+      - name: Check tvOS device Rust target (master)
+        if: github.ref == 'refs/heads/master'
+        env:
+          TVOS_DEPLOYMENT_TARGET: '17.0'
+        run: cargo check -p polar-ffi --lib --target aarch64-apple-tvos --locked
       - name: Generate and build tvOS simulator app
         working-directory: apple-tv
         run: |
@@ -688,28 +727,18 @@ jobs:
           ) || { echo "::error::Could not find an available iPhone simulator"; xcrun simctl list devices available; exit 1; }
           echo "SIM_ID=$SIM_ID" >> "$GITHUB_ENV"
           nohup nice -n 10 xcrun simctl boot "$SIM_ID" </dev/null >/dev/null 2>&1 &
-      - name: Cache DerivedData and FFI bindings (master)
+      - name: Cache Xcode module cache (master)
         if: github.ref == 'refs/heads/master'
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          path: |
-            apple/build/DerivedData/ModuleCache.noindex
-            apple/build/DerivedData/Build/Intermediates.noindex
-            apple/PolarKit/Sources/PolarFFI/PolarCore.swift
-            apple/PolarKit/Core/PolarCoreFFI.xcframework
-          key: ${{ runner.os }}-ios-derived-${{ steps.apple.outputs.xcode-version }}-${{ hashFiles('apple/project.yml', 'apple/PolarKit/Package.swift', 'apple/**/*.swift', 'crates/ffi/src/**') }}
-          restore-keys: ${{ runner.os }}-ios-derived-${{ steps.apple.outputs.xcode-version }}-
-      - name: Restore DerivedData and FFI bindings (PR)
+          path: apple/build/DerivedData/ModuleCache.noindex
+          key: ${{ runner.os }}-ios-modcache-${{ steps.apple.outputs.xcode-version }}
+      - name: Restore Xcode module cache (PR)
         if: github.ref != 'refs/heads/master'
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          path: |
-            apple/build/DerivedData/ModuleCache.noindex
-            apple/build/DerivedData/Build/Intermediates.noindex
-            apple/PolarKit/Sources/PolarFFI/PolarCore.swift
-            apple/PolarKit/Core/PolarCoreFFI.xcframework
-          key: ${{ runner.os }}-ios-derived-${{ steps.apple.outputs.xcode-version }}-${{ hashFiles('apple/project.yml', 'apple/PolarKit/Package.swift', 'apple/**/*.swift', 'crates/ffi/src/**') }}
-          restore-keys: ${{ runner.os }}-ios-derived-${{ steps.apple.outputs.xcode-version }}-
+          path: apple/build/DerivedData/ModuleCache.noindex
+          key: ${{ runner.os }}-ios-modcache-${{ steps.apple.outputs.xcode-version }}
       - name: Build the iOS core (UniFFI)
         env:
           POLAR_RUST_PROFILE: apple-sim

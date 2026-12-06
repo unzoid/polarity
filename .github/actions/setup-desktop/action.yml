@@ -69,9 +69,16 @@ runs:
     - if: inputs.bun == 'true'
       uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
       with: { bun-version: 1.4.4 }
-    - name: Cache Bun packages (Windows)
-      if: inputs.bun == 'true' && runner.os == 'Windows'
+    - name: Cache Bun packages (Windows, write)
+      if: inputs.bun == 'true' && runner.os == 'Windows' && inputs.save-cache == 'true'
       uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ~/.bun/install/cache
+        key: Windows-bun-${{ hashFiles('bun.lock') }}
+        restore-keys: Windows-bun-
+    - name: Restore Bun packages (Windows, read-only)
+      if: inputs.bun == 'true' && runner.os == 'Windows' && inputs.save-cache != 'true'
+      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
         path: ~/.bun/install/cache
         key: Windows-bun-${{ hashFiles('bun.lock') }}

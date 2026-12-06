@@ -3,6 +3,7 @@ import { useRef } from "react";
 import type { MediaLike } from "../../src/components/player/mpvMedia";
 import { useSimklScrobble } from "../../src/components/player/useSimklScrobble";
 import { useTraktScrobble } from "../../src/components/player/useTraktScrobble";
+import { setLimiterClockForTests } from "../../src/lib/net/limiter";
 import { simklReads, simklWrites } from "../../src/lib/simkl/api";
 import { setSimklLinkStorage, simklLinkName, type SimklLink } from "../../src/lib/simkl/link";
 import { pendingSimklOps } from "../../src/lib/simkl/queue";
@@ -58,7 +59,7 @@ describe.each(SERVICES)("$name scrobble", (svc) => {
   const sent = (n: number) => waitFor(() => asked.length >= n, 400);
 
   beforeEach(() => {
-    restoreLimiters = [simklReads, simklWrites, traktReads, traktWrites].map((l) => l.setClockForTests(instantClock()));
+    restoreLimiters = [simklReads, simklWrites, traktReads, traktWrites].map((l) => setLimiterClockForTests(l, instantClock()));
     const kc = memoryKeychain([[svc.linkKey, JSON.stringify(svc.link)]]);
     svc.setStorage(kc.storage);
     asked = [];

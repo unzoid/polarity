@@ -86,21 +86,25 @@ function parseSummary(text: string): ParsedSummary {
   };
 }
 
-function extractPositionals(args: string[]): string[] {
-  const pos: string[] = [];
+function splitArgs(args: string[]): { flags: string[]; positionals: string[] } {
+  const flags: string[] = [];
+  const positionals: string[] = [];
   for (let i = 0; i < args.length; i++) {
     const arg = args[i]!;
     if (arg === "--") {
-      pos.push(...args.slice(i + 1));
+      positionals.push(...args.slice(i + 1));
       break;
     }
     if (arg.startsWith("-")) {
-      if (!arg.includes("=") && FLAGS_WITH_VALUE.has(arg)) i++;
+      flags.push(arg);
+      if (!arg.includes("=") && FLAGS_WITH_VALUE.has(arg) && i + 1 < args.length) {
+        flags.push(args[++i]!);
+      }
       continue;
     }
-    pos.push(arg);
+    positionals.push(arg);
   }
-  return pos;
+  return { flags, positionals };
 }
 
 function isDomPath(p: string): boolean {
@@ -235,38 +239,48 @@ async function main() {
   const userArgs = process.argv.slice(2);
 
   if (userArgs.length > 0) {
-    const positionals = extractPositionals(userArgs);
+    const { flags, positionals } = splitArgs(userArgs);
     if (positionals.length > 0) {
       const allExisting = positionals.every((p) => existsSync(p));
       if (allExisting) {
-        const allDom = positionals.every((p) => isDomPath(p) || (statSync(p).isDirectory() && isDomPath(p)));
-        const anyDom = positionals.some((p) => isDomPath(p));
-        if (allDom) {
-          process.exit(await runDirect(["--preload", "./tests/dom/setup.ts", ...userArgs]));
+        const domArgs = positionals.filter((p) => isDomPath(p));
+        const nonDomArgs = positionals.filter((p) => !isDomPath(p));
+        if (domArgs.length > 0 && nonDomArgs.length === 0) {
+          process.exit(await runDirect(["--preload", "./tests/dom/setup.ts", ...flags, ...domArgs]));
         }
-        if (!anyDom) {
-          process.exit(await runDirect(userArgs));
+        if (nonDomArgs.length > 0 && domArgs.length === 0) {
+          process.exit(await runDirect([...flags, ...nonDomArgs]));
         }
+        const specs: WorkerSpec[] = [
+          { label: "unit", args: [...flags, ...nonDomArgs] },
+          { label: "dom", args: ["--preload", "./tests/dom/setup.ts", ...flags, ...domArgs] },
+        ];
+        process.exit(await runWorkers(specs, true));
       } else {
         const allTests = listTestFiles(join(process.cwd(), "tests"));
         const domMatches = allTests.filter((f) => isDomPath(f) && positionals.some((p) => f.includes(p.replace(/\\/g, "/"))));
         const nonDomMatches = allTests.filter((f) => !isDomPath(f) && positionals.some((p) => f.includes(p.replace(/\\/g, "/"))));
         if (domMatches.length > 0 && nonDomMatches.length === 0) {
-          process.exit(await runDirect(["--preload", "./tests/dom/setup.ts", ...userArgs]));
+          process.exit(await runDirect(["--preload", "./tests/dom/setup.ts", ...flags, ...domMatches]));
         }
         if (nonDomMatches.length > 0 && domMatches.length === 0) {
-          process.exit(await runDirect(["--path-ignore-patterns=**/dom/**", ...userArgs]));
+          process.exit(await runDirect([...flags, ...nonDomMatches]));
         }
-        if (nonDomMatches.length === 0 && domMatches.length === 0) {
-          process.exit(await runDirect(userArgs));
+        if (nonDomMatches.length > 0 && domMatches.length > 0) {
+          const specs: WorkerSpec[] = [
+            { label: "unit", args: [...flags, ...nonDomMatches] },
+            { label: "dom", args: ["--preload", "./tests/dom/setup.ts", ...flags, ...domMatches] },
+          ];
+          process.exit(await runWorkers(specs, true));
         }
+        process.exit(await runDirect(userArgs));
       }
     }
 
-    // Flags or filters matching both DOM and non-DOM: run both buckets in parallel.
+    // Flags only (no positional path/filter): run both buckets in parallel.
     const specs: WorkerSpec[] = [
-      { label: "unit", args: ["--path-ignore-patterns=**/dom/**", "./tests", ...userArgs] },
-      { label: "dom", args: ["--preload", "./tests/dom/setup.ts", "./tests/dom", ...userArgs] },
+      { label: "unit", args: ["--path-ignore-patterns=**/dom/**", "./tests", ...flags] },
+      { label: "dom", args: ["--preload", "./tests/dom/setup.ts", "./tests/dom", ...flags] },
     ];
     process.exit(await runWorkers(specs, true));
   }

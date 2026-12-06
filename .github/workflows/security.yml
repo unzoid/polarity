@@ -28,7 +28,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: security-${{ github.event.pull_request.head.repo.full_name || github.repository }}-${{ github.head_ref || github.ref_name }}
+  group: security-${{ github.event_name }}-${{ github.ref }}
   cancel-in-progress: ${{ github.ref != 'refs/heads/master' && github.ref != 'refs/heads/dev' }}
 
 jobs:
@@ -75,6 +75,7 @@ jobs:
             --output-file=osv.json
             --config=osv-scanner.toml
             --lockfile=Cargo.lock
+            --lockfile=crates/uniffi-bindgen/Cargo.lock
             --lockfile=bun.lock
             --lockfile=web/bun.lock
             --lockfile=fuzz/Cargo.lock
@@ -93,8 +94,6 @@ jobs:
     permissions:
       contents: read
       security-events: write # upload results to the Security tab
-    env:
-      CODEQL_EXTRACTOR_RUST_OPTION_CARGO_TARGET_DIR: ${{ github.workspace }}/target/codeql-rust
     strategy:
       fail-fast: false
       matrix:
@@ -103,7 +102,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: Cache Rust build artifacts for CodeQL
+      - name: Cache Cargo registry for CodeQL Rust
         if: matrix.language == 'rust'
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
@@ -111,9 +110,8 @@ jobs:
             ~/.cargo/registry/index
             ~/.cargo/registry/cache
             ~/.cargo/git/db
-            target/codeql-rust
-          key: codeql-rust-${{ runner.os }}-${{ hashFiles('Cargo.lock') }}
-          restore-keys: codeql-rust-${{ runner.os }}-
+          key: codeql-cargo-reg-${{ runner.os }}-${{ hashFiles('Cargo.lock') }}
+          restore-keys: codeql-cargo-reg-${{ runner.os }}-
       - uses: github/codeql-action/init@1bd86f2fdb4b86187fa4059f16f31a3202acc9ea # v4.39.4
         with:
           languages: ${{ matrix.language }}

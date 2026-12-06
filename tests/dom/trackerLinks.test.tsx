@@ -9,6 +9,7 @@ import type { RelayRequest } from "../../src/lib/lists/entry";
 import { linkName, setLinkStorage, type Link } from "../../src/lib/lists/linkStore";
 import { pendingOps, queueKey } from "../../src/lib/lists/queue";
 import { keys } from "../../src/lib/net";
+import { setLimiterClockForTests } from "../../src/lib/net/limiter";
 import { simklReads, simklWrites } from "../../src/lib/simkl/api";
 import { setSimklLinkStorage, simklLinkName, type SimklLink } from "../../src/lib/simkl/link";
 import { traktReads, traktWrites } from "../../src/lib/trakt/api";
@@ -46,7 +47,7 @@ describe("Simkl link", () => {
   let restoreLimiters: (() => void)[] = [];
 
   beforeEach(() => {
-    restoreLimiters = [simklReads, simklWrites].map((l) => l.setClockForTests(instantClock()));
+    restoreLimiters = [simklReads, simklWrites].map((l) => setLimiterClockForTests(l, instantClock()));
     kc = memoryKeychain();
     setSimklLinkStorage(kc.storage);
     asked = [];
@@ -157,7 +158,7 @@ describe("Trakt link", () => {
   let restoreLimiters: (() => void)[] = [];
 
   beforeEach(() => {
-    restoreLimiters = [traktReads, traktWrites].map((l) => l.setClockForTests(instantClock()));
+    restoreLimiters = [traktReads, traktWrites].map((l) => setLimiterClockForTests(l, instantClock()));
     kc = memoryKeychain();
     setTraktLinkStorage(kc.storage);
     asked = [];

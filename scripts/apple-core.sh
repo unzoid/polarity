@@ -62,7 +62,7 @@ sync_tree() {
 gen=$(mktemp -d)
 trap 'rm -rf "$gen"' EXIT
 
-cargo build -p uniffi-bindgen --locked
+cargo build --manifest-path "$root/crates/uniffi-bindgen/Cargo.toml" --target-dir "$target_dir" --locked
 
 if [ "$(uname -s)" != Darwin ]; then
 	cargo rustc -p polar-ffi --lib --locked --crate-type=cdylib

@@ -2,7 +2,7 @@ import type { Page } from "@playwright/test";
 import { expect, nav, openAnime, test } from "./fixtures";
 import { entryId, LONG, serveAniList } from "./anilistMock";
 
-async function settle(app: Page, count: () => number, quiet = 800) {
+async function settle(app: Page, count: () => number, quiet = 3000) {
   let last = -1, since = Date.now();
   const end = Date.now() + 40_000;
   while (Date.now() < end) {

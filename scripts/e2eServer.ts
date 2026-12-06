@@ -44,9 +44,9 @@ const entry = resolve(distDir, "fake.html");
 const port = resolvePort();
 
 if (!(process.env.POLAR_E2E_SKIP_BUILD === "1" && existsSync(entry))) {
-  const build = Bun.spawnSync([process.execPath, "x", "vite", "build", "--logLevel", "warn"], {
+  const build = Bun.spawnSync([process.execPath, "x", "vite", "build", "--mode", "development", "--logLevel", "warn"], {
     cwd: root,
-    env: { ...process.env, VITE_POLAR_FAKE_SHELL: "1" },
+    env: { ...process.env, NODE_ENV: "development", VITE_POLAR_FAKE_SHELL: "1" },
     stdout: "inherit",
     stderr: "inherit",
   });

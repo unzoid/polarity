@@ -151,27 +151,32 @@ export class Limiter {
     this.hostLimit = perMinute;
     this.perMs = Math.max(1, perMinute - this.limits.burst) / 60_000;
   }
+}
 
-  /** Test-only hook: swaps the clock and resets bucket state, returning a restore callback. */
-  setClockForTests(clock: Clock): () => void {
-    const prev = this.clock;
-    this.clock = clock;
-    this.tokens = this.limits.burst;
-    this.at = clock.now();
-    this.pausedUntil = 0;
-    this.hostLimit = undefined;
-    this.perMs = this.limits.perMinute / 60_000;
-    this.wake();
-    return () => {
-      this.clock = prev;
-      this.tokens = this.limits.burst;
-      this.at = prev.now();
-      this.pausedUntil = 0;
-      this.hostLimit = undefined;
-      this.perMs = this.limits.perMinute / 60_000;
-      this.wake();
-    };
-  }
+interface LimiterInternals {
+  clock: Clock;
+  tokens: number;
+  at: number;
+  pausedUntil: number;
+  hostLimit?: number;
+  perMs: number;
+}
+
+/** Test-only standalone hook (tree-shaken out of production bundles) to swap a Limiter's clock and reset bucket state. */
+export function setLimiterClockForTests(limiter: Limiter, clock: Clock): () => void {
+  const state = limiter as unknown as LimiterInternals;
+  const prev = state.clock;
+  const reset = (nextClock: Clock) => {
+    state.clock = nextClock;
+    state.tokens = limiter.limits.burst;
+    state.at = nextClock.now();
+    state.pausedUntil = 0;
+    state.hostLimit = undefined;
+    state.perMs = limiter.limits.perMinute / 60_000;
+    limiter.wake();
+  };
+  reset(clock);
+  return () => reset(prev);
 }
 
 export function retryAfter(header: string | null, now: number): number | null {
