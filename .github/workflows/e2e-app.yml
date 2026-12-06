@@ -28,17 +28,33 @@ jobs:
         with: { persist-credentials: false }
       - uses: ./.github/actions/setup-desktop
         with:
-          save-cache: ${{ github.ref == 'refs/heads/master' }}
+          shared-key: desktop-dev
+          save-cache: 'false'
+          dev-debug: line-tables-only
           bun: 'true'
           linux-deps: 'true'
           linux-extra: webkit2gtk-driver xvfb
           windows-mpv: 'true'
-      - run: cargo install tauri-driver --version 2.1.0 --locked
-      - name: Install msedgedriver
+          windows-mpv-mode: bin
+      - name: Cache driver binaries
+        id: driver-cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/bin/tauri-driver*
+            ~/.cargo/bin/msedgedriver-tool*
+          key: ${{ runner.os }}-e2e-drivers-td2.1.0-me8c4b34f5
+      - name: Install tauri-driver
+        if: steps.driver-cache.outputs.cache-hit != 'true'
+        run: cargo install tauri-driver --version 2.1.0 --locked
+      - name: Install msedgedriver-tool
+        if: runner.os == 'Windows' && steps.driver-cache.outputs.cache-hit != 'true'
+        shell: pwsh
+        run: cargo install --git https://github.com/chippers/msedgedriver-tool --rev 8c4b34f51b45f5cf08013366d703de464ab871d1 --locked
+      - name: Download matching msedgedriver
         if: runner.os == 'Windows'
         shell: pwsh
         run: |
-          cargo install --git https://github.com/chippers/msedgedriver-tool --rev 8c4b34f51b45f5cf08013366d703de464ab871d1 --locked
           & "$HOME/.cargo/bin/msedgedriver-tool.exe"
           $PWD.Path >> $env:GITHUB_PATH
       - run: bun run tauri build --debug --no-bundle -- --locked
@@ -59,10 +75,12 @@ jobs:
       - uses: ./.github/actions/setup-android
         with:
           targets: x86_64-linux-android
-          cache-key: android-emulator
-          save-cache: ${{ github.ref == 'refs/heads/master' }}
+          cache-key: android-debug-x86_64
+          save-cache: 'false'
           build-libmpv: 'false'
       - name: Build
+        env:
+          ORG_GRADLE_PROJECT_skipRustBuild: 'true'
         run: bun run tauri android build --ci --debug --apk --target x86_64
       - name: Build the torrent engine's tests for Android
         run: |
@@ -78,12 +96,44 @@ jobs:
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
           sudo udevadm control --reload-rules
           sudo udevadm trigger --name-match=kvm
+      - name: Emulator cache key
+        id: emu-key
+        run: |
+          ver=$("$ANDROID_HOME/emulator/emulator" -version | head -n 1 | tr -cs 'A-Za-z0-9._-' '-' | sed 's/-$//')
+          echo "ver=$ver" >> "$GITHUB_OUTPUT"
+          echo "sysimg=$ANDROID_HOME/system-images/android-35/google_apis/x86_64" >> "$GITHUB_OUTPUT"
+      - name: Cache Android 35 system image
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ steps.emu-key.outputs.sysimg }}
+          key: android-sysimg-35-google_apis-x86_64
+      - name: Cache AVD snapshot
+        id: avd-cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.android/avd/*
+            ~/.android/adb*
+          key: avd-35-google_apis-x86_64-${{ steps.emu-key.outputs.ver }}
+      - name: Create AVD and generate snapshot for caching
+        if: steps.avd-cache.outputs.cache-hit != 'true'
+        uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d # v2.38.0
+        with:
+          api-level: 35
+          arch: x86_64
+          target: google_apis
+          force-avd-creation: false
+          emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none
+          disable-animations: false
+          script: echo "Generated AVD snapshot for caching."
       - name: Start, run and press Back in the emulator; the torrent tests there
         uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d # v2.38.0
         with:
           api-level: 35
           arch: x86_64
           target: google_apis
+          force-avd-creation: false
+          emulator-options: -no-snapshot-save -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none
           disable-animations: true
           script: |
             e2e/android/smoke.sh "$(find src-tauri/gen/android/app/build/outputs/apk -name '*x86_64*debug*.apk' -o -name '*universal*debug*.apk' | head -n 1)"
