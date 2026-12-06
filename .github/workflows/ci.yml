@@ -252,9 +252,9 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { abi: x86_64, triple: x86_64-linux-android, jni: x86_64, clang: x86_64-linux-android24-clang, cargo_env: X86_64_LINUX_ANDROID }
-          - { abi: aarch64, triple: aarch64-linux-android, jni: arm64-v8a, clang: aarch64-linux-android24-clang, cargo_env: AARCH64_LINUX_ANDROID }
-          - { abi: armv7, triple: armv7-linux-androideabi, jni: armeabi-v7a, clang: armv7a-linux-androideabi24-clang, cargo_env: ARMV7_LINUX_ANDROIDEABI }
+          - { abi: x86_64, triple: x86_64-linux-android, jni: x86_64 }
+          - { abi: aarch64, triple: aarch64-linux-android, jni: arm64-v8a }
+          - { abi: armv7, triple: armv7-linux-androideabi, jni: armeabi-v7a }
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with: { persist-credentials: false }
@@ -262,7 +262,7 @@ jobs:
         with:
           targets: ${{ matrix.triple }}
           cache-key: android-debug-${{ matrix.abi }}
-          save-cache: 'true'
+          save-cache: ${{ matrix.abi != 'armv7' }}
           gradle: 'false'
           build-libmpv: 'false'
           restore-libmpv: 'false'
@@ -272,24 +272,14 @@ jobs:
           VITE_SUPABASE_PUBLISHABLE_KEY: ${{ secrets.VITE_SUPABASE_PUBLISHABLE_KEY }}
         run: bun run build
       - name: Build Rust library (${{ matrix.abi }}, debug)
+        env:
+          VITE_SUPABASE_URL: ${{ secrets.VITE_SUPABASE_URL }}
+          VITE_SUPABASE_PUBLISHABLE_KEY: ${{ secrets.VITE_SUPABASE_PUBLISHABLE_KEY }}
         run: |
           set -euo pipefail
-          toolchain="$NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin"
-          export WRY_ANDROID_PACKAGE=app.getpolar.desktop
-          export TAURI_ANDROID_PACKAGE_UNESCAPED=app.getpolar.desktop
-          export WRY_ANDROID_LIBRARY=polar_lib
-          export TAURI_ANDROID_PROJECT_PATH="$PWD/src-tauri/gen/android"
-          export WRY_ANDROID_KOTLIN_FILES_OUT_DIR="$PWD/src-tauri/gen/android/app/src/main/java/app/getpolar/desktop/generated"
-          mkdir -p "$WRY_ANDROID_KOTLIN_FILES_OUT_DIR"
-          export ANDROID_NATIVE_API_LEVEL=24
-          export TARGET_AR="$toolchain/llvm-ar"
-          export TARGET_CC="$toolchain/${{ matrix.clang }}"
-          export TARGET_CXX="$toolchain/${{ matrix.clang }}++"
-          export CARGO_TARGET_${{ matrix.cargo_env }}_LINKER="$toolchain/${{ matrix.clang }}"
-          export CARGO_TARGET_${{ matrix.cargo_env }}_RUSTFLAGS="-Clink-arg=-landroid -Clink-arg=-llog -Clink-arg=-lOpenSLES"
-          cargo build --manifest-path src-tauri/Cargo.toml --target "${{ matrix.triple }}" --lib --features tauri/custom-protocol --locked
+          bun run tauri android android-studio-script --target "${{ matrix.abi }}"
           mkdir -p "stage/jniLibs/${{ matrix.jni }}"
-          cp "target/${{ matrix.triple }}/debug/libpolar_lib.so" "stage/jniLibs/${{ matrix.jni }}/libpolar_lib.so"
+          cp -L "src-tauri/gen/android/app/src/main/jniLibs/${{ matrix.jni }}/libpolar_lib.so" "stage/jniLibs/${{ matrix.jni }}/libpolar_lib.so"
           test -s "stage/jniLibs/${{ matrix.jni }}/libpolar_lib.so"
       - name: Stage generated Android project files
         if: matrix.abi == 'aarch64'
@@ -370,7 +360,7 @@ jobs:
         with:
           rust: 'false'
           bun: 'false'
-          save-cache: 'true'
+          save-cache: 'false'
           build-libmpv: 'true'
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
@@ -427,9 +417,9 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { abi: x86_64, triple: x86_64-linux-android, jni: x86_64, clang: x86_64-linux-android24-clang, cargo_env: X86_64_LINUX_ANDROID }
-          - { abi: aarch64, triple: aarch64-linux-android, jni: arm64-v8a, clang: aarch64-linux-android24-clang, cargo_env: AARCH64_LINUX_ANDROID }
-          - { abi: armv7, triple: armv7-linux-androideabi, jni: armeabi-v7a, clang: armv7a-linux-androideabi24-clang, cargo_env: ARMV7_LINUX_ANDROIDEABI }
+          - { abi: x86_64, triple: x86_64-linux-android, jni: x86_64 }
+          - { abi: aarch64, triple: aarch64-linux-android, jni: arm64-v8a }
+          - { abi: armv7, triple: armv7-linux-androideabi, jni: armeabi-v7a }
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with: { persist-credentials: false }
@@ -447,24 +437,14 @@ jobs:
           VITE_SUPABASE_PUBLISHABLE_KEY: ${{ secrets.VITE_SUPABASE_PUBLISHABLE_KEY }}
         run: bun run build
       - name: Build Rust library (${{ matrix.abi }}, release)
+        env:
+          VITE_SUPABASE_URL: ${{ secrets.VITE_SUPABASE_URL }}
+          VITE_SUPABASE_PUBLISHABLE_KEY: ${{ secrets.VITE_SUPABASE_PUBLISHABLE_KEY }}
         run: |
           set -euo pipefail
-          toolchain="$NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin"
-          export WRY_ANDROID_PACKAGE=app.getpolar.desktop
-          export TAURI_ANDROID_PACKAGE_UNESCAPED=app.getpolar.desktop
-          export WRY_ANDROID_LIBRARY=polar_lib
-          export TAURI_ANDROID_PROJECT_PATH="$PWD/src-tauri/gen/android"
-          export WRY_ANDROID_KOTLIN_FILES_OUT_DIR="$PWD/src-tauri/gen/android/app/src/main/java/app/getpolar/desktop/generated"
-          mkdir -p "$WRY_ANDROID_KOTLIN_FILES_OUT_DIR"
-          export ANDROID_NATIVE_API_LEVEL=24
-          export TARGET_AR="$toolchain/llvm-ar"
-          export TARGET_CC="$toolchain/${{ matrix.clang }}"
-          export TARGET_CXX="$toolchain/${{ matrix.clang }}++"
-          export CARGO_TARGET_${{ matrix.cargo_env }}_LINKER="$toolchain/${{ matrix.clang }}"
-          export CARGO_TARGET_${{ matrix.cargo_env }}_RUSTFLAGS="-Clink-arg=-landroid -Clink-arg=-llog -Clink-arg=-lOpenSLES"
-          cargo build --manifest-path src-tauri/Cargo.toml --target "${{ matrix.triple }}" --release --lib --features tauri/custom-protocol --locked
+          bun run tauri android android-studio-script --release --target "${{ matrix.abi }}"
           mkdir -p "stage/jniLibs/${{ matrix.jni }}"
-          cp "target/${{ matrix.triple }}/release/libpolar_lib.so" "stage/jniLibs/${{ matrix.jni }}/libpolar_lib.so"
+          cp -L "src-tauri/gen/android/app/src/main/jniLibs/${{ matrix.jni }}/libpolar_lib.so" "stage/jniLibs/${{ matrix.jni }}/libpolar_lib.so"
           test -s "stage/jniLibs/${{ matrix.jni }}/libpolar_lib.so"
       - name: Stage generated Android project files
         if: matrix.abi == 'aarch64'
@@ -545,7 +525,7 @@ jobs:
         with:
           rust: 'false'
           bun: 'false'
-          save-cache: 'true'
+          save-cache: 'false'
           build-libmpv: 'true'
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
@@ -615,28 +595,32 @@ jobs:
           bun: 'false'
           sdk: appletvsimulator
           libmpv: tv-simulator
-      - name: Build the core
-        env:
-          POLAR_RUST_PROFILE: apple-sim
-        run: scripts/apple-tv-core.sh sim
-      - name: Cache DerivedData (master)
+      - name: Cache DerivedData and FFI bindings (master)
         if: github.ref == 'refs/heads/master'
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
             apple-tv/build/DerivedData/ModuleCache.noindex
             apple-tv/build/DerivedData/Build/Intermediates.noindex
-          key: ${{ runner.os }}-apple-tv-derived-${{ steps.apple.outputs.xcode-version }}-${{ hashFiles('apple-tv/project.yml', 'apple/PolarKit/Package.swift', 'apple-tv/Sources/**/*.swift', 'apple/PolarKit/**/*.swift') }}
+            apple/PolarKit/Sources/PolarFFI/PolarCore.swift
+            apple/PolarKit/Core/PolarCoreFFI.xcframework
+          key: ${{ runner.os }}-apple-tv-derived-${{ steps.apple.outputs.xcode-version }}-${{ hashFiles('apple-tv/project.yml', 'apple/PolarKit/Package.swift', 'apple-tv/Sources/**/*.swift', 'apple/PolarKit/**/*.swift', 'crates/ffi/src/**') }}
           restore-keys: ${{ runner.os }}-apple-tv-derived-${{ steps.apple.outputs.xcode-version }}-
-      - name: Restore DerivedData (PR)
+      - name: Restore DerivedData and FFI bindings (PR)
         if: github.ref != 'refs/heads/master'
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
             apple-tv/build/DerivedData/ModuleCache.noindex
             apple-tv/build/DerivedData/Build/Intermediates.noindex
-          key: ${{ runner.os }}-apple-tv-derived-${{ steps.apple.outputs.xcode-version }}-${{ hashFiles('apple-tv/project.yml', 'apple/PolarKit/Package.swift', 'apple-tv/Sources/**/*.swift', 'apple/PolarKit/**/*.swift') }}
+            apple/PolarKit/Sources/PolarFFI/PolarCore.swift
+            apple/PolarKit/Core/PolarCoreFFI.xcframework
+          key: ${{ runner.os }}-apple-tv-derived-${{ steps.apple.outputs.xcode-version }}-${{ hashFiles('apple-tv/project.yml', 'apple/PolarKit/Package.swift', 'apple-tv/Sources/**/*.swift', 'apple/PolarKit/**/*.swift', 'crates/ffi/src/**') }}
           restore-keys: ${{ runner.os }}-apple-tv-derived-${{ steps.apple.outputs.xcode-version }}-
+      - name: Build the core
+        env:
+          POLAR_RUST_PROFILE: apple-sim
+        run: scripts/apple-tv-core.sh sim
       - name: Generate and build tvOS simulator app
         working-directory: apple-tv
         run: |
@@ -704,28 +688,32 @@ jobs:
           ) || { echo "::error::Could not find an available iPhone simulator"; xcrun simctl list devices available; exit 1; }
           echo "SIM_ID=$SIM_ID" >> "$GITHUB_ENV"
           nohup nice -n 10 xcrun simctl boot "$SIM_ID" </dev/null >/dev/null 2>&1 &
-      - name: Build the iOS core (UniFFI)
-        env:
-          POLAR_RUST_PROFILE: apple-sim
-        run: scripts/ios-core.sh sim
-      - name: Cache DerivedData (master)
+      - name: Cache DerivedData and FFI bindings (master)
         if: github.ref == 'refs/heads/master'
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
             apple/build/DerivedData/ModuleCache.noindex
             apple/build/DerivedData/Build/Intermediates.noindex
-          key: ${{ runner.os }}-ios-derived-${{ steps.apple.outputs.xcode-version }}-${{ hashFiles('apple/project.yml', 'apple/PolarKit/Package.swift', 'apple/**/*.swift') }}
+            apple/PolarKit/Sources/PolarFFI/PolarCore.swift
+            apple/PolarKit/Core/PolarCoreFFI.xcframework
+          key: ${{ runner.os }}-ios-derived-${{ steps.apple.outputs.xcode-version }}-${{ hashFiles('apple/project.yml', 'apple/PolarKit/Package.swift', 'apple/**/*.swift', 'crates/ffi/src/**') }}
           restore-keys: ${{ runner.os }}-ios-derived-${{ steps.apple.outputs.xcode-version }}-
-      - name: Restore DerivedData (PR)
+      - name: Restore DerivedData and FFI bindings (PR)
         if: github.ref != 'refs/heads/master'
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
             apple/build/DerivedData/ModuleCache.noindex
             apple/build/DerivedData/Build/Intermediates.noindex
-          key: ${{ runner.os }}-ios-derived-${{ steps.apple.outputs.xcode-version }}-${{ hashFiles('apple/project.yml', 'apple/PolarKit/Package.swift', 'apple/**/*.swift') }}
+            apple/PolarKit/Sources/PolarFFI/PolarCore.swift
+            apple/PolarKit/Core/PolarCoreFFI.xcframework
+          key: ${{ runner.os }}-ios-derived-${{ steps.apple.outputs.xcode-version }}-${{ hashFiles('apple/project.yml', 'apple/PolarKit/Package.swift', 'apple/**/*.swift', 'crates/ffi/src/**') }}
           restore-keys: ${{ runner.os }}-ios-derived-${{ steps.apple.outputs.xcode-version }}-
+      - name: Build the iOS core (UniFFI)
+        env:
+          POLAR_RUST_PROFILE: apple-sim
+        run: scripts/ios-core.sh sim
       - name: Generate and build for testing (iOS Simulator)
         working-directory: apple
         run: |

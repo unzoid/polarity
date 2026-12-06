@@ -96,44 +96,20 @@ jobs:
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
           sudo udevadm control --reload-rules
           sudo udevadm trigger --name-match=kvm
-      - name: Emulator cache key
-        id: emu-key
-        run: |
-          ver=$("$ANDROID_HOME/emulator/emulator" -version | head -n 1 | tr -cs 'A-Za-z0-9._-' '-' | sed 's/-$//')
-          echo "ver=$ver" >> "$GITHUB_OUTPUT"
-          echo "sysimg=$ANDROID_HOME/system-images/android-35/google_apis/x86_64" >> "$GITHUB_OUTPUT"
+      - name: Android system image path
+        id: emu-path
+        run: echo "sysimg=$ANDROID_HOME/system-images/android-35/google_apis/x86_64" >> "$GITHUB_OUTPUT"
       - name: Cache Android 35 system image
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          path: ${{ steps.emu-key.outputs.sysimg }}
+          path: ${{ steps.emu-path.outputs.sysimg }}
           key: android-sysimg-35-google_apis-x86_64
-      - name: Cache AVD snapshot
-        id: avd-cache
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: |
-            ~/.android/avd/*
-            ~/.android/adb*
-          key: avd-35-google_apis-x86_64-${{ steps.emu-key.outputs.ver }}
-      - name: Create AVD and generate snapshot for caching
-        if: steps.avd-cache.outputs.cache-hit != 'true'
-        uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d # v2.38.0
-        with:
-          api-level: 35
-          arch: x86_64
-          target: google_apis
-          force-avd-creation: false
-          emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none
-          disable-animations: false
-          script: echo "Generated AVD snapshot for caching."
       - name: Start, run and press Back in the emulator; the torrent tests there
         uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d # v2.38.0
         with:
           api-level: 35
           arch: x86_64
           target: google_apis
-          force-avd-creation: false
-          emulator-options: -no-snapshot-save -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none
           disable-animations: true
           script: |
             e2e/android/smoke.sh "$(find src-tauri/gen/android/app/build/outputs/apk -name '*x86_64*debug*.apk' -o -name '*universal*debug*.apk' | head -n 1)"
