@@ -1,5 +1,13 @@
 import { describe, expect, test } from "bun:test";
-import { mintGuestToken, verifyGuestToken } from "../src/auth";
+import {
+  b64urlEncode,
+  clearJwksCache,
+  mintGuestToken,
+  verifyGuestToken,
+  verifySupabaseJwt,
+  type JwkEntry,
+} from "../src/auth";
+import partyWorker, { type Env } from "../src/index";
 import {
   ANCHOR_WIRE_LEN,
   NTP_WIRE_LEN,
@@ -10,20 +18,27 @@ import {
   mediaIdHash,
   type TimelineAnchor,
 } from "../src/protocol";
-import { PartyRoomCore, type PeerAttachment, type RoomContext, type RoomSocket } from "../src/room";
+import { PartyRoomCore, PartyRoomDO, type PeerAttachment, type RoomContext, type RoomSocket } from "../src/room";
 
 class MockSocket implements RoomSocket {
   sent: Array<string | Uint8Array> = [];
   closed: { code?: number; reason?: string } | null = null;
+  accepted = false;
+  serializeCount = 0;
+  throwOnUnacceptedClose = false;
   private att: PeerAttachment | null = null;
 
   send(data: string | ArrayBuffer | Uint8Array): void {
     this.sent.push(typeof data === "string" ? data : data instanceof Uint8Array ? new Uint8Array(data) : new Uint8Array(data));
   }
   close(code?: number, reason?: string): void {
+    if (this.throwOnUnacceptedClose && !this.accepted) {
+      throw new Error("Cannot call close() on an unaccepted WebSocket");
+    }
     this.closed = { code, reason };
   }
   serializeAttachment(att: PeerAttachment): void {
+    this.serializeCount++;
     this.att = structuredClone(att);
   }
   deserializeAttachment(): PeerAttachment | null {
@@ -31,19 +46,37 @@ class MockSocket implements RoomSocket {
   }
 }
 
-function mockRoomContext(): { ctx: RoomContext; sockets: Set<MockSocket> } {
+function mockRoomContext(): {
+  ctx: RoomContext;
+  sockets: Set<MockSocket>;
+  kv: Map<string, unknown>;
+  putCalls: Array<{ key: string; value: unknown }>;
+} {
   const kv = new Map<string, unknown>();
   const sockets = new Set<MockSocket>();
+  const socketTags = new Map<MockSocket, Set<string>>();
+  const putCalls: Array<{ key: string; value: unknown }> = [];
   const ctx: RoomContext = {
     storage: {
       async get<T>(k: string) { return kv.get(k) as T | undefined; },
-      async put<T>(k: string, v: T) { kv.set(k, v); },
+      async put<T>(k: string, v: T) {
+        putCalls.push({ key: k, value: v });
+        kv.set(k, v);
+      },
       async delete(k: string) { return kv.delete(k); },
     },
-    acceptWebSocket(ws: RoomSocket) { sockets.add(ws as MockSocket); },
-    getWebSockets() { return [...sockets]; },
+    acceptWebSocket(ws: RoomSocket, tags: string[] = []) {
+      const m = ws as MockSocket;
+      m.accepted = true;
+      sockets.add(m);
+      socketTags.set(m, new Set(tags));
+    },
+    getWebSockets(tag?: string) {
+      if (!tag) return [...sockets];
+      return [...sockets].filter((ws) => socketTags.get(ws)?.has(tag));
+    },
   };
-  return { ctx, sockets };
+  return { ctx, sockets, kv, putCalls };
 }
 
 describe("Polarity Edge Watch-Party Worker (DO Hibernation + 48B Timeline-Anchor)", () => {
@@ -125,5 +158,391 @@ describe("Polarity Edge Watch-Party Worker (DO Hibernation + 48B Timeline-Anchor
     sockets.delete(host);
     await room.onClose(host);
     expect(guest.deserializeAttachment()?.isHost).toBe(true);
+  });
+
+  test("non-Latin-1 CJK/emoji display names and CR/LF control chars survive WS join without 500 (S16 #3)", async () => {
+    const secret = "test-unicode-guest-secret";
+    let capturedRequest: Request | null = null;
+    const { ctx } = mockRoomContext();
+    const roomDo = new PartyRoomDO(ctx);
+
+    const env: Env = {
+      GUEST_TOKEN_SECRET: secret,
+      PARTY_ROOMS: {
+        idFromName: (name: string) => name,
+        get: () => ({
+          fetch: async (req: Request) => {
+            capturedRequest = req;
+            return new Response("forwarded", { status: 200 });
+          },
+        }),
+      },
+    };
+
+    // 1. Guest token with CJK + emoji + CR/LF control characters
+    const tokenRes = await partyWorker.fetch(
+      new Request("https://party.example.test/guest-token", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ name: "太郎 🍿\r\nInjected" }),
+      }),
+      env,
+    );
+    expect(tokenRes.status).toBe(200);
+    const { token, identity } = (await tokenRes.json()) as { token: string; identity: { id: string; name: string } };
+    expect(identity.name).toBe("太郎 🍿 Injected");
+
+    // 2. Worker forwards percent-encoded header without ByteString TypeError
+    const joinRes = await partyWorker.fetch(
+      new Request("https://party.example.test/room/ABC123/ws", {
+        headers: {
+          Upgrade: "WebSocket",
+          Authorization: `Bearer ${token}`,
+        },
+      }),
+      env,
+    );
+    expect(joinRes.status).toBe(200);
+    expect(capturedRequest).not.toBeNull();
+    const encodedHeader = capturedRequest!.headers.get("X-Polar-Peer-Name")!;
+    expect(encodedHeader).toBe(encodeURIComponent("太郎 🍿 Injected"));
+
+    // 3. PartyRoomDO.fetch decodes percent-encoded CJK/emoji name cleanly and accepts case-insensitive Upgrade
+    const serverSockets: MockSocket[] = [];
+    const origPair = (globalThis as Record<string, unknown>).WebSocketPair;
+    const origResponse = globalThis.Response;
+    (globalThis as Record<string, unknown>).WebSocketPair = class {
+      0 = {} as WebSocket;
+      1: MockSocket;
+      constructor() {
+        const s = new MockSocket();
+        s.throwOnUnacceptedClose = true;
+        serverSockets.push(s);
+        this[1] = s;
+      }
+    };
+    // Bun's standard Response rejects status 101; shim 101 in test just like Cloudflare Workers runtime.
+    const PatchedResponse = class extends origResponse {
+      readonly statusCodeOverride?: number;
+      constructor(body?: BodyInit | null, init?: ResponseInit & { webSocket?: unknown }) {
+        if (init?.status === 101) {
+          super(null, { ...init, status: 200 });
+          Object.defineProperty(this, "status", { value: 101 });
+        } else {
+          super(body, init);
+        }
+      }
+    };
+    (globalThis as Record<string, unknown>).Response = PatchedResponse;
+    try {
+      const doRes = await roomDo.fetch(capturedRequest!);
+      expect(doRes.status).toBe(101);
+      expect(serverSockets[0].deserializeAttachment()?.name).toBe("太郎 🍿 Injected");
+
+      // Malformed percent-encoding falls back gracefully instead of throwing
+      const badEncodedReq = new Request("https://party.example.test/room/ABC123/ws", {
+        headers: {
+          Upgrade: "WebSocket",
+          "X-Polar-Peer-Id": "u-malformed",
+          "X-Polar-Peer-Name": "%E0%A4%A",
+        },
+      });
+      const fallbackRes = await roomDo.fetch(badEncodedReq);
+      expect(fallbackRes.status).toBe(101);
+      expect(serverSockets[1].deserializeAttachment()?.name).toBe("%E0%A4%A");
+    } finally {
+      (globalThis as Record<string, unknown>).WebSocketPair = origPair;
+      (globalThis as Record<string, unknown>).Response = origResponse;
+    }
+
+    // 4. verifySupabaseJwt also strips CR/LF/control chars and supports CJK/emoji
+    clearJwksCache();
+    const pair = await crypto.subtle.generateKey({ name: "ECDSA", namedCurve: "P-256" }, true, ["sign", "verify"]);
+    const jwk = { ...(await crypto.subtle.exportKey("jwk", pair.publicKey)), kid: "u-1", alg: "ES256" } as JwkEntry;
+    const te = new TextEncoder();
+    const h = b64urlEncode(te.encode(JSON.stringify({ alg: "ES256", kid: "u-1" })));
+    const p = b64urlEncode(te.encode(JSON.stringify({ sub: "supa-1", user_name: "花子 🎬\r\nBad", exp: 2_000_000_000 })));
+    const sig = new Uint8Array(await crypto.subtle.sign({ name: "ECDSA", hash: "SHA-256" }, pair.privateKey, te.encode(`${h}.${p}`)));
+    const supaJwt = `${h}.${p}.${b64urlEncode(sig)}`;
+    const verified = await verifySupabaseJwt(supaJwt, "https://auth.example.test/jwks", {
+      fetchFn: (async () => Response.json({ keys: [jwk] })) as typeof fetch,
+      nowSec: 1_900_000_000,
+    });
+    expect(verified).toEqual({ id: "supa-1", name: "花子 🎬 Bad", isGuest: false });
+  });
+
+  test("ensureLoaded serializes concurrent hibernation wakeups and recovers after transient storage error (S16 #4)", async () => {
+    const { ctx, kv, sockets } = mockRoomContext();
+    const savedAnchor: TimelineAnchor = {
+      playing: true,
+      bufferingHold: false,
+      rate: 1.0,
+      anchorPosS: 30,
+      anchorWallMs: 1_765_000_000_000,
+      epoch: 1n,
+      mediaHash: 99n,
+      seq: 1n,
+    };
+    kv.set("anchor", encodeTimelineAnchor(savedAnchor));
+    kv.set("control", "everyone");
+
+    // Pre-attach host & guest as if restored from DO hibernation.
+    const host = new MockSocket();
+    host.serializeAttachment({ id: "u-host", name: "Host", isGuest: false, isHost: true, buffering: false });
+    const guest = new MockSocket();
+    guest.serializeAttachment({ id: "g-1", name: "Guest", isGuest: true, isHost: false, buffering: false });
+    ctx.acceptWebSocket(host, ["u-host"]);
+    ctx.acceptWebSocket(guest, ["g-1"]);
+
+    // Delay first storage.get() to expose concurrent wakeup race; also fail the very first attempt.
+    let failFirst = true;
+    let releaseLoad!: () => void;
+    const loadGate = new Promise<void>((r) => {
+      releaseLoad = r;
+    });
+    const origGet = ctx.storage.get.bind(ctx.storage);
+    ctx.storage.get = async <T>(key: string): Promise<T | undefined> => {
+      if (failFirst) {
+        failFirst = false;
+        throw new Error("transient storage failure");
+      }
+      await loadGate;
+      return origGet<T>(key);
+    };
+
+    const room = new PartyRoomCore(ctx, () => 1_765_000_010_000);
+
+    // First call hits transient error -> loadPromise must reset to null so later calls retry.
+    await expect(room.onMessage(guest, encodeNtpPacket(1, 0, 0))).rejects.toThrow("transient storage failure");
+
+    // Now launch two concurrent calls after wakeup: guest sends anchor update (only allowed if control==="everyone"),
+    // and newcomer joins (should receive the persisted anchor).
+    const newcomer = new MockSocket();
+    const guestNextAnchor = encodeTimelineAnchor({
+      ...savedAnchor,
+      anchorPosS: 55,
+      seq: 2n,
+    });
+    const p1 = room.onMessage(guest, guestNextAnchor);
+    const p2 = room.attachPeer(newcomer, { id: "g-2", name: "Newcomer", isGuest: true });
+    releaseLoad();
+    await Promise.all([p1, p2]);
+
+    // Because both calls awaited loadPromise, guest's anchor update was permitted under control="everyone"!
+    const hostAnchors = host.sent.filter((m): m is Uint8Array => m instanceof Uint8Array && m.byteLength === ANCHOR_WIRE_LEN);
+    expect(hostAnchors.length).toBe(1);
+    expect(decodeTimelineAnchor(hostAnchors[0])?.anchorPosS).toBe(55);
+    expect(sockets.size).toBe(3);
+  });
+
+  test("onClose resets control mode on empty room, omits departed ghost from roster, and webSocketClose reciprocates close (S16 #10)", async () => {
+    const { ctx, kv, sockets } = mockRoomContext();
+    const roomDo = new PartyRoomDO(ctx);
+    const room = (roomDo as unknown as { core: PartyRoomCore }).core;
+
+    const host = new MockSocket();
+    const guest = new MockSocket();
+    await room.attachPeer(host, { id: "u-host", name: "Host", isGuest: false });
+    await room.attachPeer(guest, { id: "g-1", name: "Guest", isGuest: true });
+
+    // Host switches control to "everyone"
+    await room.onMessage(host, JSON.stringify({ type: "rules", control: "everyone" }));
+    expect(kv.get("control")).toBe("everyone");
+
+    // Simulate Cloudflare DO webSocketClose where `guest` is STILL in ctx.getWebSockets() when callback fires!
+    const guestSentBefore = guest.sent.length;
+    await roomDo.webSocketClose(guest, 1000, "client_left");
+    expect(guest.closed).toEqual({ code: 1000, reason: "client_left" });
+    // Departing socket must NOT receive the departure roster, and host's roster must NOT list ghost peer!
+    expect(guest.sent.length).toBe(guestSentBefore);
+    const lastRoster = JSON.parse(host.sent.at(-1) as string) as { control: string; members: Array<{ id: string }> };
+    expect(lastRoster.members.map((m) => m.id)).toEqual(["u-host"]);
+
+    // Now remove guest and close host -> room becomes empty -> both anchor and control are deleted and reset to "host"
+    sockets.delete(guest);
+    await roomDo.webSocketClose(host, 1000, "host_left");
+    sockets.delete(host);
+    expect(kv.has("control")).toBe(false);
+    expect(kv.has("anchor")).toBe(false);
+
+    // Next peer joining sees default control="host"
+    const nextPeer = new MockSocket();
+    await room.attachPeer(nextPeer, { id: "u-next", name: "Next", isGuest: false });
+    const nextRoster = JSON.parse(nextPeer.sent.at(-1) as string) as { control: string; members: Array<{ id: string }> };
+    expect(nextRoster.control).toBe("host");
+  });
+
+  test("PartyRoomDO handles case-insensitive Upgrade and returns 429 on full room without allocating/closing WebSocketPair (S16 #11)", async () => {
+    const { ctx } = mockRoomContext();
+    const roomDo = new PartyRoomDO(ctx);
+    const core = (roomDo as unknown as { core: PartyRoomCore }).core;
+
+    for (let i = 0; i < 24; i++) {
+      expect(await core.attachPeer(new MockSocket(), { id: `p-${i}`, name: `Peer ${i}`, isGuest: true })).toBe(true);
+    }
+
+    let pairAllocated = false;
+    const origPair = (globalThis as Record<string, unknown>).WebSocketPair;
+    (globalThis as Record<string, unknown>).WebSocketPair = class {
+      constructor() {
+        pairAllocated = true;
+      }
+    };
+    try {
+      const fullRes = await roomDo.fetch(
+        new Request("https://party.example.test/room/FULL99/ws", {
+          headers: {
+            Upgrade: "WebSocket",
+            "X-Polar-Peer-Id": "p-25",
+            "X-Polar-Peer-Name": "Overflow",
+          },
+        }),
+      );
+      expect(fullRes.status).toBe(429);
+      expect(pairAllocated).toBe(false);
+    } finally {
+      (globalThis as Record<string, unknown>).WebSocketPair = origPair;
+    }
+
+    // Direct attachPeer when full also returns false without calling ws.close() on unaccepted socket
+    const unaccepted = new MockSocket();
+    unaccepted.throwOnUnacceptedClose = true;
+    expect(await core.attachPeer(unaccepted, { id: "p-26", name: "Overflow2", isGuest: true })).toBe(false);
+    expect(unaccepted.closed).toBeNull();
+  });
+
+  test("host brief reconnect preserves host privileges and deduplicates roster (S16 #12)", async () => {
+    const { ctx, sockets } = mockRoomContext();
+    const room = new PartyRoomCore(ctx, () => 1_765_000_000_000);
+
+    const host1 = new MockSocket();
+    const guest = new MockSocket();
+    await room.attachPeer(host1, { id: "u-host", name: "Host", isGuest: false });
+    await room.attachPeer(guest, { id: "g-1", name: "Guest", isGuest: true });
+
+    // Host reconnects on host2 BEFORE host1's close event fires!
+    const host2 = new MockSocket();
+    expect(await room.attachPeer(host2, { id: "u-host", name: "Host", isGuest: false })).toBe(true);
+
+    expect(host2.deserializeAttachment()?.isHost).toBe(true);
+    expect(host1.closed).toEqual({ code: 4000, reason: "replaced" });
+
+    // Roster broadcast must contain u-host exactly once (as host) and g-1 as non-host
+    const roster = JSON.parse(guest.sent.at(-1) as string) as { members: Array<{ id: string; isHost: boolean }> };
+    expect(roster.members).toEqual([
+      { id: "g-1", name: "Guest", isGuest: true, isHost: false, buffering: false },
+      { id: "u-host", name: "Host", isGuest: false, isHost: true, buffering: false },
+    ]);
+
+    // When stale host1 finally fires onClose, host2 retains host and guest is NOT promoted
+    sockets.delete(host1);
+    await room.onClose(host1);
+    expect(host2.deserializeAttachment()?.isHost).toBe(true);
+    expect(guest.deserializeAttachment()?.isHost).toBe(false);
+  });
+
+  test("no-op rules/buffering skip writes, >2 KiB frames drop, per-socket rate limit throttles, and /guest-token validates JSON (S16 #13)", async () => {
+    let clock = 1_765_000_000_000;
+    const { ctx, putCalls } = mockRoomContext();
+    const room = new PartyRoomCore(ctx, () => clock);
+
+    const host = new MockSocket();
+    await room.attachPeer(host, { id: "u-host", name: "Host", isGuest: false });
+
+    // 1. No-op rules ("host" -> "host") skips storage.put and roster broadcast
+    const sentAfterJoin = host.sent.length;
+    const putsBefore = putCalls.length;
+    await room.onMessage(host, JSON.stringify({ type: "rules", control: "host" }));
+    expect(putCalls.length).toBe(putsBefore);
+    expect(host.sent.length).toBe(sentAfterJoin);
+
+    // 2. No-op buffering (false -> false) skips serializeAttachment and roster broadcast
+    const serBefore = host.serializeCount;
+    await room.onMessage(host, JSON.stringify({ type: "buffering", buffering: false }));
+    expect(host.serializeCount).toBe(serBefore);
+    expect(host.sent.length).toBe(sentAfterJoin);
+
+    // 3. Oversized text frame (> 2048 bytes) is ignored before JSON.parse
+    const hugeMsg = JSON.stringify({ type: "chat", text: "x".repeat(2500) });
+    await room.onMessage(host, hugeMsg);
+    expect(host.sent.length).toBe(sentAfterJoin);
+
+    // 4. Per-socket rate limit caps burst at 20 messages and refills over time
+    clock += 10_000; // ensure full burst bucket
+    const beforeBurst = host.sent.length;
+    for (let i = 0; i < 25; i++) {
+      await room.onMessage(host, JSON.stringify({ type: "chat", text: `msg-${i}` }));
+    }
+    expect(host.sent.length - beforeBurst).toBe(20);
+
+    // Advance clock 1 second -> tokens refill -> new message goes through
+    clock += 1000;
+    await room.onMessage(host, JSON.stringify({ type: "chat", text: "after-refill" }));
+    expect(host.sent.length - beforeBurst).toBe(21);
+
+    // 5. /guest-token returns 400 (never 500) on null, non-object, invalid JSON, or non-string name
+    const env: Env = {
+      GUEST_TOKEN_SECRET: "secret",
+      PARTY_ROOMS: { idFromName: (n) => n, get: () => ({ fetch: async () => new Response() }) },
+    };
+    for (const badBody of ["null", "123", "[]", JSON.stringify({ name: 42 }), JSON.stringify({ name: null }), "{broken"]) {
+      const res = await partyWorker.fetch(
+        new Request("https://party.example.test/guest-token", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: badBody,
+        }),
+        env,
+      );
+      expect(res.status).toBe(400);
+    }
+  });
+
+  test("party verifySupabaseJwt refreshes cached JWKS once on kid miss with 30s cooldown (S16 #14)", async () => {
+    clearJwksCache();
+    const te = new TextEncoder();
+    const mkKey = async (kid: string) => {
+      const pair = await crypto.subtle.generateKey({ name: "ECDSA", namedCurve: "P-256" }, true, ["sign", "verify"]);
+      const jwk = { ...(await crypto.subtle.exportKey("jwk", pair.publicKey)), kid, alg: "ES256" } as JwkEntry;
+      const sign = async (exp: number) => {
+        const h = b64urlEncode(te.encode(JSON.stringify({ alg: "ES256", kid })));
+        const p = b64urlEncode(te.encode(JSON.stringify({ sub: "user-rot", user_name: "RotUser", exp })));
+        const sig = new Uint8Array(await crypto.subtle.sign({ name: "ECDSA", hash: "SHA-256" }, pair.privateKey, te.encode(`${h}.${p}`)));
+        return `${h}.${p}.${b64urlEncode(sig)}`;
+      };
+      return { jwk, sign };
+    };
+
+    const k1 = await mkKey("party-k1");
+    const k2 = await mkKey("party-k2");
+    const k3 = await mkKey("party-k3");
+    let keys: JwkEntry[] = [k1.jwk];
+    let fetches = 0;
+    const fetchFn = (async () => {
+      fetches++;
+      return Response.json({ keys });
+    }) as typeof fetch;
+
+    let nowSec = 1_765_000_000;
+    const url = "https://auth.example.test/party-jwks.json";
+
+    expect(await verifySupabaseJwt(await k1.sign(nowSec + 600), url, { fetchFn, nowSec })).not.toBeNull();
+    expect(fetches).toBe(1);
+
+    // Key rotates to k2 -> single cache bypass succeeds
+    keys = [k1.jwk, k2.jwk];
+    expect(await verifySupabaseJwt(await k2.sign(nowSec + 600), url, { fetchFn, nowSec })).not.toBeNull();
+    expect(fetches).toBe(2);
+
+    // Key rotates to k3 within 30s -> rate-limited, no extra fetch
+    nowSec += 10;
+    keys = [k2.jwk, k3.jwk];
+    expect(await verifySupabaseJwt(await k3.sign(nowSec + 600), url, { fetchFn, nowSec })).toBeNull();
+    expect(fetches).toBe(2);
+
+    // After 30s -> refresh allowed, k3 verifies
+    nowSec += 25;
+    expect(await verifySupabaseJwt(await k3.sign(nowSec + 600), url, { fetchFn, nowSec })).not.toBeNull();
+    expect(fetches).toBe(3);
   });
 });

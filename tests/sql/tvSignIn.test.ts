@@ -1,5 +1,6 @@
 // TV sign-in migration (20261109000000_tv_sign_in.sql, #133) in PGlite. Shared DB, tests run in order.
 import { beforeAll, describe, expect, test } from "bun:test";
+import { callerAddress, handleTvSignIn, hasRequiredAal, jwtAal, type TvSignInDeps } from "../../supabase/functions/tv-sign-in/handler";
 import { as, countOf, execAs, migratedDb, one, refusal, SERVICE, TEST_IDS, type Db } from "./supabaseStub";
 
 const { A, B } = TEST_IDS;
@@ -140,5 +141,143 @@ describe("limits", () => {
     await asOwnerThenService(`delete from auth.users where id = '${B}'`);
     expect(await countOf(db, `tv_sign_in_tries where user_id = '${B}'`)).toBe(0);
     expect(await claim(140)).toEqual({ state: "expired", user_id: null });
+  });
+});
+
+describe("hardening: advisory lock, claim lease, client IP, and MFA AAL2", () => {
+  const claimBegin = async (pollHash: string) =>
+    (await db.query<{ state: string; user_id: string | null }>(`select * from tv_sign_in_claim_begin('${pollHash}')`)).rows[0];
+  const claimFinish = (pollHash: string) => db.exec(`select tv_sign_in_claim_finish('${pollHash}')`);
+  const claimRelease = (pollHash: string) => db.exec(`select tv_sign_in_claim_release('${pollHash}')`);
+
+  test("tv_sign_in_try holds a transaction-scoped advisory lock per user", async () => {
+    await as(db, SERVICE);
+    await asOwnerThenService(`delete from tv_sign_in_tries`);
+    await db.exec(`begin; select tv_sign_in_try('${A}');`);
+    expect(await countOf(db, `pg_locks where locktype = 'advisory' and pid = pg_backend_pid()`)).toBeGreaterThan(0);
+    await db.exec(`rollback;`);
+    expect(await countOf(db, `pg_locks where locktype = 'advisory' and pid = pg_backend_pid()`)).toBe(0);
+  });
+
+  test("two-phase claim RPCs are service_role only and lease blocks concurrent claims", async () => {
+    await as(db, A);
+    for (const sql of [
+      `select * from tv_sign_in_claim_begin('${h(700)}')`,
+      `select tv_sign_in_claim_finish('${h(700)}')`,
+      `select tv_sign_in_claim_release('${h(700)}')`,
+    ]) {
+      expect(await ref(sql)).toMatch(/permission denied/);
+    }
+    await as(db, SERVICE);
+
+    await expireAll();
+    await start(700, 701, 70);
+    expect(await answer(A, 700, true)).toBe(true);
+    // First begin leases the approval; a concurrent begin sees 'pending' instead of double-minting or expiring.
+    expect(await claimBegin(h(701))).toEqual({ state: "approved", user_id: A });
+    expect(await claimBegin(h(701))).toEqual({ state: "pending", user_id: null });
+    // Releasing the lease allows an immediate retry; finishing deletes the row.
+    await claimRelease(h(701));
+    expect(await claimBegin(h(701))).toEqual({ state: "approved", user_id: A });
+    await claimFinish(h(701));
+    expect(await claimBegin(h(701))).toEqual({ state: "expired", user_id: null });
+  });
+
+  test("handler claim survives transient signInToken failure and succeeds on retry against PGlite", async () => {
+    await as(db, SERVICE);
+    await expireAll();
+    await asOwnerThenService(`delete from tv_sign_in_tries`);
+
+    let failOnce = true;
+    let seed = 42;
+    const deps: TvSignInDeps = {
+      start: (codeHash, pollHash, device, ipHash) =>
+        one<string>(db, `tv_sign_in_start('${codeHash}', '${pollHash}', '${device.replace(/'/g, "''")}', '${ipHash}')::text`),
+      look: (userId, codeHash) => one<string | null>(db, `tv_sign_in_look('${userId}', '${codeHash}')`),
+      answer: (userId, codeHash, approve) => one<boolean>(db, `tv_sign_in_answer('${userId}', '${codeHash}', ${approve})`),
+      async claim(pollHash) {
+        const row = await claimBegin(pollHash);
+        return { state: row?.state ?? "expired", userId: row?.user_id ?? null };
+      },
+      finishClaim: async (pollHash) => { await claimFinish(pollHash); },
+      releaseClaim: async (pollHash) => { await claimRelease(pollHash); },
+      userOf: async (t) => (t === "valid-a" ? A : null),
+      async signInToken(userId) {
+        if (failOnce) {
+          failOnce = false;
+          throw new Error("auth 503 transient failure");
+        }
+        return `token-for-${userId}`;
+      },
+      secret: "TEST_SECRET",
+      random: (n) => Uint8Array.from({ length: n }, () => (seed = (seed * 1103515245 + 12345) % 2 ** 31) & 0xff),
+      now: Date.now,
+    };
+
+    const call = async (body: unknown, headers: Record<string, string> = {}) => {
+      const res = await handleTvSignIn(
+        new Request("https://project.example.com/functions/v1/tv-sign-in", {
+          method: "POST",
+          headers: { "x-forwarded-for": "198.51.100.77", ...headers },
+          body: JSON.stringify(body),
+        }),
+        deps,
+      );
+      return { status: res.status, body: (await res.json()) as Record<string, unknown> };
+    };
+
+    const started = await call({ action: "start", device: "Bedroom TV" });
+    expect(started.status).toBe(200);
+    const { code, poll } = started.body as { code: string; poll: string };
+    expect((await call({ action: "answer", code, approve: true }, { authorization: "Bearer valid-a" })).status).toBe(200);
+
+    // Transient error returns 500 and preserves the approval instead of turning it into "expired".
+    expect(await call({ action: "claim", poll })).toEqual({ status: 500, body: { error: "unknown" } });
+    // Retry succeeds and hands out the token once.
+    expect(await call({ action: "claim", poll })).toEqual({ status: 200, body: { state: "approved", tokenHash: `token-for-${A}` } });
+    // Subsequent claim sees expired.
+    expect(await call({ action: "claim", poll })).toEqual({ status: 200, body: { state: "expired" } });
+
+    // Spoofing leftmost x-forwarded-for cannot bypass the per-IP rate limit (5 live requests).
+    await expireAll();
+    for (let i = 0; i < 5; i++) {
+      const r = await call({ action: "start", device: "TV" }, { "x-forwarded-for": `203.0.113.${i + 1}, 198.51.100.88` });
+      expect(r.status).toBe(200);
+    }
+    const blocked = await call({ action: "start", device: "TV" }, { "x-forwarded-for": "203.0.113.99, 198.51.100.88" });
+    expect(blocked).toEqual({ status: 429, body: { error: "rate_limited" } });
+  });
+
+  test("callerAddress prefers platform headers and falls back to rightmost x-forwarded-for", () => {
+    const req = (headers: Record<string, string>) => new Request("https://example.com", { headers });
+    expect(callerAddress(req({ "cf-connecting-ip": "1.1.1.1", "fly-client-ip": "2.2.2.2", "x-real-ip": "3.3.3.3", "x-forwarded-for": "4.4.4.4, 5.5.5.5" }))).toBe("1.1.1.1");
+    expect(callerAddress(req({ "fly-client-ip": "2.2.2.2", "x-real-ip": "3.3.3.3", "x-forwarded-for": "4.4.4.4, 5.5.5.5" }))).toBe("2.2.2.2");
+    expect(callerAddress(req({ "x-real-ip": "3.3.3.3", "x-forwarded-for": "4.4.4.4, 5.5.5.5" }))).toBe("3.3.3.3");
+    expect(callerAddress(req({ "x-forwarded-for": "spoofed.1, spoofed.2, 198.51.100.42" }))).toBe("198.51.100.42");
+    expect(callerAddress(req({ "x-forwarded-for": "198.51.100.42, " }))).toBe("198.51.100.42");
+    expect(callerAddress(req({}))).toBe("unknown");
+  });
+
+  test("hasRequiredAal requires aal2 for accounts with verified MFA factors", () => {
+    const makeJwt = (payload: Record<string, unknown>) => {
+      const enc = (obj: unknown) => Buffer.from(JSON.stringify(obj)).toString("base64url");
+      return `${enc({ alg: "HS256", typ: "JWT" })}.${enc(payload)}.sig`;
+    };
+    const aal1 = makeJwt({ sub: A, aal: "aal1" });
+    const aal2 = makeJwt({ sub: A, aal: "aal2" });
+    const noAal = makeJwt({ sub: A });
+
+    expect(jwtAal(aal1)).toBe("aal1");
+    expect(jwtAal(aal2)).toBe("aal2");
+    expect(jwtAal(noAal)).toBeNull();
+    expect(jwtAal("not-a-jwt")).toBeNull();
+
+    expect(hasRequiredAal(aal1, [{ status: "verified" }])).toBe(false);
+    expect(hasRequiredAal(noAal, [{ status: "verified" }])).toBe(false);
+    expect(hasRequiredAal("malformed", [{ status: "verified" }])).toBe(false);
+    expect(hasRequiredAal(aal2, [{ status: "verified" }])).toBe(true);
+    expect(hasRequiredAal(aal1, [{ status: "unverified" }])).toBe(true);
+    expect(hasRequiredAal(aal1, [])).toBe(true);
+    expect(hasRequiredAal(aal1, undefined)).toBe(true);
   });
 });

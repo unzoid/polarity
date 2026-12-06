@@ -112,7 +112,7 @@ describe("statement-level playlist cap replaces the per-row N+1 trigger", () => 
       [batch(101, 1), true],
       [batch(100, 1), false],
       [batch(1, 101), true],
-      [`insert into public.playlists (id, profile_id, name, items, deleted, updated_at) values ('00000009-0000-4000-8000-000000000001', '${P2}', 'Renamed', '\\x01'::bytea, false, ${T + 500}) on conflict (id) do update set name = excluded.name, updated_at = excluded.updated_at`, false],
+      [`insert into public.playlists (id, profile_id, name, items, deleted, updated_at) values ('00000009-0000-4000-8000-000000000001', '${P2}', 'Renamed', '\\x01'::bytea, false, ${T + 500}) on conflict (profile_id, id) do update set name = excluded.name, updated_at = excluded.updated_at`, false],
       [batch(1, 101, true), false],
     ] as const)
       expect(await fails(db, sql)).toBe(bad);

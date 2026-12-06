@@ -25,6 +25,10 @@ export interface TvSignInDeps {
   /** False when there's no such request; then it counts towards the user's limit like `look`, and throws `rate_limited` past it. */
   answer(userId: string, codeHash: string, approve: boolean): Promise<boolean>;
   claim(pollHash: string): Promise<{ state: string; userId: string | null }>;
+  /** Deletes a leased approval after token minting finishes (or when the user no longer exists). */
+  finishClaim?(pollHash: string): Promise<void>;
+  /** Releases a leased approval if token minting fails transiently, so the TV can retry. */
+  releaseClaim?(pollHash: string): Promise<void>;
   /** The user a session's access token belongs to, or null. */
   userOf(accessToken: string): Promise<string | null>;
   /** A one-time sign-in token's hash for the user, or null if there's no such user. */
@@ -97,8 +101,51 @@ class Refusal extends Error {
 
 const isRateLimit = (e: unknown) => e instanceof Error && /rate_limited/.test(e.message);
 
-/** The caller's address as the platform's proxy saw it: the first `x-forwarded-for` entry. */
-const callerAddress = (req: Request) => (req.headers.get("x-forwarded-for") ?? "").split(",")[0].trim() || "unknown";
+/**
+ * The caller's address as the edge proxy saw it: prefer platform-verified single-IP headers
+ * (`cf-connecting-ip`, `fly-client-ip`, `x-real-ip`), falling back to the rightmost non-empty
+ * `x-forwarded-for` entry rather than the client-spoofable first entry.
+ */
+export function callerAddress(req: Request): string {
+  for (const header of ["cf-connecting-ip", "fly-client-ip", "x-real-ip"]) {
+    const value = req.headers.get(header)?.trim();
+    if (value) return value;
+  }
+  const entries = (req.headers.get("x-forwarded-for") ?? "")
+    .split(",")
+    .map((part) => part.trim())
+    .filter(Boolean);
+  return entries[entries.length - 1] || "unknown";
+}
+
+/** Extracts the `aal` claim from an already-validated JWT's payload, or null if malformed. */
+export function jwtAal(accessToken: string): string | null {
+  const parts = accessToken.split(".");
+  if (parts.length !== 3 || !parts[1]) return null;
+  try {
+    const b64 = parts[1].replace(/-/g, "+").replace(/_/g, "/");
+    const padded = b64 + "=".repeat((4 - (b64.length % 4)) % 4);
+    const bytes = Uint8Array.from(atob(padded), (c) => c.charCodeAt(0));
+    const payload: unknown = JSON.parse(new TextDecoder().decode(bytes));
+    if (!payload || typeof payload !== "object" || Array.isArray(payload)) return null;
+    const aal = (payload as Record<string, unknown>).aal;
+    return typeof aal === "string" ? aal : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Accounts with a verified MFA factor must present an `aal2` access token so `aal1` tokens
+ * cannot bypass Two-Step verification when inspecting or approving a TV sign-in.
+ */
+export function hasRequiredAal(
+  accessToken: string,
+  factors: readonly { status?: string | null }[] | null | undefined,
+): boolean {
+  if (!factors?.some((f) => f.status === "verified")) return true;
+  return jwtAal(accessToken) === "aal2";
+}
 
 export async function handleTvSignIn(req: Request, deps: TvSignInDeps): Promise<Response> {
   if (req.method === "OPTIONS") return new Response(null, { status: 204, headers: CORS });
@@ -160,9 +207,17 @@ export async function handleTvSignIn(req: Request, deps: TvSignInDeps): Promise<
       case "claim": {
         const poll = typeof body.poll === "string" && /^[A-Za-z0-9_-]{43}$/.test(body.poll) ? body.poll : "";
         if (!poll) throw new Refusal("bad_request", 400);
-        const { state, userId } = await deps.claim(await sha256(poll));
+        const pollHash = await sha256(poll);
+        const { state, userId } = await deps.claim(pollHash);
         if (state !== "approved" || !userId) return json({ state: state === "pending" || state === "denied" ? state : "expired" });
-        const tokenHash = await deps.signInToken(userId);
+        let tokenHash: string | null;
+        try {
+          tokenHash = await deps.signInToken(userId);
+        } catch (e) {
+          await deps.releaseClaim?.(pollHash).catch(() => {});
+          throw e;
+        }
+        await deps.finishClaim?.(pollHash);
         return json(tokenHash ? { state: "approved", tokenHash } : { state: "expired" });
       }
       default:

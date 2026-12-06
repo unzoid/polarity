@@ -11,8 +11,12 @@
 
 export const MAX_DELTA_BYTES = 2 * 1024 * 1024; // 2 MiB per delta batch
 export const MAX_SNAPSHOT_BYTES = 16 * 1024 * 1024; // 16 MiB per compacted snapshot
-export const DEFAULT_PULL_LIMIT = 100;
-export const MAX_PULL_LIMIT = 500;
+export const DEFAULT_PULL_LIMIT = 40;
+export const MAX_PULL_LIMIT = 100;
+export const MAX_PULL_RESPONSE_BYTES = 6 * 1024 * 1024; // 6 MiB cumulative ciphertext budget per pull
+export const R2_READ_CONCURRENCY = 6;
+export const R2_MAX_DELETE_KEYS = 1000;
+const MAX_READ_RETRIES = 2;
 
 export const SCHEMA_SQL = `
 CREATE TABLE IF NOT EXISTS profile_cursors (
@@ -149,12 +153,60 @@ export function decodeBase64(b64: string): Uint8Array {
   return out;
 }
 
+async function mapWithConcurrency<T, R>(
+  items: readonly T[],
+  concurrency: number,
+  fn: (item: T, index: number) => Promise<R>,
+): Promise<R[]> {
+  if (items.length === 0) return [];
+  const results = new Array<R>(items.length);
+  const workerCount = Math.min(Math.max(1, concurrency), items.length);
+  let nextIndex = 0;
+  let failed = false;
+  let firstError: unknown = null;
+
+  const worker = async (): Promise<void> => {
+    while (!failed) {
+      const idx = nextIndex++;
+      if (idx >= items.length) break;
+      try {
+        results[idx] = await fn(items[idx], idx);
+      } catch (err) {
+        if (!failed) {
+          failed = true;
+          firstError = err;
+        }
+        break;
+      }
+    }
+  };
+
+  await Promise.all(Array.from({ length: workerCount }, () => worker()));
+  if (failed) throw firstError;
+  return results;
+}
+
 export class SyncStore {
   constructor(
     private readonly db: D1DatabaseLike,
     private readonly blobs: R2BucketLike,
     private readonly nowMs: () => number = () => Date.now(),
   ) {}
+
+  private async cursorAdvanced(accountId: string, profileId: string, prev: CursorRow): Promise<boolean> {
+    const latest = await this.db
+      .prepare(
+        "SELECT snapshot_epoch, snapshot_seq, snapshot_r2_key FROM profile_cursors WHERE account_id = ?1 AND profile_id = ?2",
+      )
+      .bind(accountId, profileId)
+      .first<Pick<CursorRow, "snapshot_epoch" | "snapshot_seq" | "snapshot_r2_key">>();
+    if (!latest) return false;
+    return (
+      latest.snapshot_epoch !== prev.snapshot_epoch ||
+      latest.snapshot_seq !== prev.snapshot_seq ||
+      latest.snapshot_r2_key !== prev.snapshot_r2_key
+    );
+  }
 
   async getState(
     accountId: string,
@@ -165,76 +217,108 @@ export class SyncStore {
     const safeSince = Number.isInteger(since) && since >= 0 ? since : 0;
     const safeLimit = Math.min(Math.max(1, Math.floor(limit || DEFAULT_PULL_LIMIT)), MAX_PULL_LIMIT);
 
-    const cursor = await this.db
-      .prepare(
-        "SELECT account_id, profile_id, head_seq, snapshot_epoch, snapshot_seq, snapshot_r2_key, updated_at_ms FROM profile_cursors WHERE account_id = ?1 AND profile_id = ?2",
-      )
-      .bind(accountId, profileId)
-      .first<CursorRow>();
+    for (let attempt = 0; attempt <= MAX_READ_RETRIES; attempt++) {
+      // Read cursor and post-snapshot deltas in one atomic D1 batch transaction so concurrent
+      // compaction cannot slip between the cursor read and the delta range query.
+      const batch = await this.db.batch<Record<string, unknown>>([
+        this.db
+          .prepare(
+            "SELECT account_id, profile_id, head_seq, snapshot_epoch, snapshot_seq, snapshot_r2_key, updated_at_ms FROM profile_cursors WHERE account_id = ?1 AND profile_id = ?2",
+          )
+          .bind(accountId, profileId),
+        this.db
+          .prepare(
+            "SELECT seq, r2_key, byte_len, created_at_ms FROM profile_deltas WHERE account_id = ?1 AND profile_id = ?2 AND seq > MAX(?3, COALESCE((SELECT snapshot_seq FROM profile_cursors WHERE account_id = ?1 AND profile_id = ?2), 0)) ORDER BY seq ASC LIMIT ?4",
+          )
+          .bind(accountId, profileId, safeSince, safeLimit + 1),
+      ]);
 
-    if (!cursor) {
-      return {
-        headSeq: 0,
-        snapshotEpoch: 0,
-        snapshotSeq: 0,
-        snapshot: null,
-        deltas: [],
-        hasMore: false,
-      };
-    }
-
-    let snapshot: SnapshotWire | null = null;
-    let deltaAfter = safeSince;
-
-    if (cursor.snapshot_seq > 0 && safeSince < cursor.snapshot_seq && cursor.snapshot_r2_key) {
-      const obj = await this.blobs.get(cursor.snapshot_r2_key);
-      if (!obj) {
-        throw new SyncStoreError(500, "missing_snapshot_blob", "Compacted snapshot blob not found in R2.");
+      const cursor = batch[0]?.results?.[0] as unknown as CursorRow | undefined;
+      if (!cursor) {
+        return {
+          headSeq: 0,
+          snapshotEpoch: 0,
+          snapshotSeq: 0,
+          snapshot: null,
+          deltas: [],
+          hasMore: false,
+        };
       }
-      const bytes = new Uint8Array(await obj.arrayBuffer());
-      snapshot = {
-        epoch: cursor.snapshot_epoch,
-        baseSeq: cursor.snapshot_seq,
-        byteLen: bytes.byteLength,
-        blobBase64: encodeBase64(bytes),
-      };
-      deltaAfter = cursor.snapshot_seq;
-    }
 
-    const res = await this.db
-      .prepare(
-        "SELECT seq, r2_key, byte_len, created_at_ms FROM profile_deltas WHERE account_id = ?1 AND profile_id = ?2 AND seq > ?3 ORDER BY seq ASC LIMIT ?4",
-      )
-      .bind(accountId, profileId, deltaAfter, safeLimit + 1)
-      .all<DeltaRow>();
+      const deltaRows = (batch[1]?.results ?? []) as unknown as DeltaRow[];
+      const hasMoreByLimit = deltaRows.length > safeLimit;
+      const page = hasMoreByLimit ? deltaRows.slice(0, safeLimit) : deltaRows;
 
-    const hasMore = res.results.length > safeLimit;
-    const page = hasMore ? res.results.slice(0, safeLimit) : res.results;
-
-    const deltas = await Promise.all(
-      page.map(async (row): Promise<DeltaWire> => {
-        const obj = await this.blobs.get(row.r2_key);
+      let snapshot: SnapshotWire | null = null;
+      if (cursor.snapshot_seq > 0 && safeSince < cursor.snapshot_seq && cursor.snapshot_r2_key) {
+        const obj = await this.blobs.get(cursor.snapshot_r2_key);
         if (!obj) {
-          throw new SyncStoreError(500, "missing_delta_blob", `Delta blob seq=${row.seq} not found in R2.`);
+          if (attempt < MAX_READ_RETRIES && (await this.cursorAdvanced(accountId, profileId, cursor))) {
+            continue;
+          }
+          throw new SyncStoreError(500, "missing_snapshot_blob", "Compacted snapshot blob not found in R2.");
         }
         const bytes = new Uint8Array(await obj.arrayBuffer());
-        return {
-          seq: row.seq,
+        snapshot = {
+          epoch: cursor.snapshot_epoch,
+          baseSeq: cursor.snapshot_seq,
           byteLen: bytes.byteLength,
-          createdAtMs: row.created_at_ms,
           blobBase64: encodeBase64(bytes),
         };
-      }),
-    );
+      }
 
-    return {
-      headSeq: cursor.head_seq,
-      snapshotEpoch: cursor.snapshot_epoch,
-      snapshotSeq: cursor.snapshot_seq,
-      snapshot,
-      deltas,
-      hasMore,
-    };
+      let usedBytes = snapshot ? snapshot.byteLen : 0;
+      const selected: DeltaRow[] = [];
+      let budgetExceeded = false;
+      for (const row of page) {
+        const rowBytes = Math.max(0, row.byte_len);
+        if ((selected.length > 0 || snapshot !== null) && usedBytes + rowBytes > MAX_PULL_RESPONSE_BYTES) {
+          budgetExceeded = true;
+          break;
+        }
+        selected.push(row);
+        usedBytes += rowBytes;
+      }
+      const hasMore = hasMoreByLimit || budgetExceeded;
+
+      let missingDeltaSeq: number | null = null;
+      const maybeDeltas = await mapWithConcurrency(
+        selected,
+        R2_READ_CONCURRENCY,
+        async (row): Promise<DeltaWire | null> => {
+          const obj = await this.blobs.get(row.r2_key);
+          if (!obj) {
+            if (missingDeltaSeq === null) missingDeltaSeq = row.seq;
+            return null;
+          }
+          const bytes = new Uint8Array(await obj.arrayBuffer());
+          return {
+            seq: row.seq,
+            byteLen: bytes.byteLength,
+            createdAtMs: row.created_at_ms,
+            blobBase64: encodeBase64(bytes),
+          };
+        },
+      );
+
+      if (missingDeltaSeq !== null) {
+        if (attempt < MAX_READ_RETRIES && (await this.cursorAdvanced(accountId, profileId, cursor))) {
+          continue;
+        }
+        throw new SyncStoreError(500, "missing_delta_blob", `Delta blob seq=${missingDeltaSeq} not found in R2.`);
+      }
+
+      return {
+        headSeq: cursor.head_seq,
+        snapshotEpoch: cursor.snapshot_epoch,
+        snapshotSeq: cursor.snapshot_seq,
+        snapshot,
+        deltas: maybeDeltas as DeltaWire[],
+        hasMore,
+      };
+    }
+
+    throw new SyncStoreError(500, "concurrent_compaction_retry_exhausted", "Unable to read consistent sync state.");
   }
 
   async appendDelta(
@@ -335,21 +419,27 @@ export class SyncStore {
     await this.blobs.put(newSnapshotKey, ciphertext);
 
     // 2. Atomically advance snapshot epoch/seq (optimistically guarded on snapshot_epoch) and
-    //    prune superseded delta rows (leaving any concurrent seq > baseSeq untouched).
-    const batch = await this.db.batch<Record<string, unknown>>([
-      this.db
-        .prepare(
-          "UPDATE profile_cursors SET snapshot_epoch = ?3, snapshot_seq = ?4, snapshot_r2_key = ?5, updated_at_ms = ?6 WHERE account_id = ?1 AND profile_id = ?2 AND snapshot_epoch = ?7 AND head_seq >= ?4 AND snapshot_seq < ?4 RETURNING head_seq, snapshot_epoch, snapshot_seq",
-        )
-        .bind(accountId, profileId, nextEpoch, baseSeq, newSnapshotKey, now, cursor.snapshot_epoch),
-      this.db
-        .prepare(
-          "DELETE FROM profile_deltas WHERE account_id = ?1 AND profile_id = ?2 AND seq <= ?3 AND EXISTS (SELECT 1 FROM profile_cursors WHERE account_id = ?1 AND profile_id = ?2 AND snapshot_epoch = ?4) RETURNING r2_key",
-        )
-        .bind(accountId, profileId, baseSeq, nextEpoch),
-    ]);
+    //    prune superseded delta rows only if THIS compaction's unique snapshot_r2_key won.
+    let batch: D1ResultLike<Record<string, unknown>>[];
+    try {
+      batch = await this.db.batch<Record<string, unknown>>([
+        this.db
+          .prepare(
+            "UPDATE profile_cursors SET snapshot_epoch = ?3, snapshot_seq = ?4, snapshot_r2_key = ?5, updated_at_ms = ?6 WHERE account_id = ?1 AND profile_id = ?2 AND snapshot_epoch = ?7 AND head_seq >= ?4 AND snapshot_seq < ?4 RETURNING head_seq, snapshot_epoch, snapshot_seq",
+          )
+          .bind(accountId, profileId, nextEpoch, baseSeq, newSnapshotKey, now, cursor.snapshot_epoch),
+        this.db
+          .prepare(
+            "DELETE FROM profile_deltas WHERE account_id = ?1 AND profile_id = ?2 AND seq <= ?3 AND EXISTS (SELECT 1 FROM profile_cursors WHERE account_id = ?1 AND profile_id = ?2 AND snapshot_epoch = ?4 AND snapshot_r2_key = ?5) RETURNING r2_key",
+          )
+          .bind(accountId, profileId, baseSeq, nextEpoch, newSnapshotKey),
+      ]);
+    } catch (err) {
+      await this.blobs.delete(newSnapshotKey).catch(() => {});
+      throw err;
+    }
 
-    const updatedCursor = batch[0]?.results?.[0] as CursorRow | undefined;
+    const updatedCursor = batch[0]?.results?.[0] as unknown as CursorRow | undefined;
     if (!updatedCursor) {
       await this.blobs.delete(newSnapshotKey).catch(() => {});
       throw new SyncStoreError(409, "epoch_conflict", "Concurrent compaction advanced snapshot epoch.");
@@ -359,11 +449,14 @@ export class SyncStore {
       .map((r) => (typeof r.r2_key === "string" ? r.r2_key : null))
       .filter((k): k is string => k !== null);
 
-    // 3. Best-effort cleanup of superseded delta blobs and previous snapshot blob from R2.
+    // 3. Best-effort cleanup of superseded delta blobs and previous snapshot blob from R2
+    //    in chunks of <= 1,000 keys (R2 batch delete limit).
     const toDelete = [...prunedKeys];
-    if (cursor.snapshot_r2_key) toDelete.push(cursor.snapshot_r2_key);
-    if (toDelete.length > 0) {
-      await this.blobs.delete(toDelete).catch(() => {});
+    if (cursor.snapshot_r2_key && cursor.snapshot_r2_key !== newSnapshotKey) {
+      toDelete.push(cursor.snapshot_r2_key);
+    }
+    for (let i = 0; i < toDelete.length; i += R2_MAX_DELETE_KEYS) {
+      await this.blobs.delete(toDelete.slice(i, i + R2_MAX_DELETE_KEYS)).catch(() => {});
     }
 
     return {

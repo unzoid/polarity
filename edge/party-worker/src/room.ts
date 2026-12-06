@@ -5,6 +5,7 @@
  * During steady-state playback, zero messages flow and the DO hibernates at $0 compute.
  */
 
+import { sanitizeDisplayName } from "./auth";
 import {
   ANCHOR_WIRE_LEN,
   NTP_WIRE_LEN,
@@ -45,30 +46,61 @@ export interface RoomContext {
 
 const MAX_ROOM_PEERS = 24;
 const MAX_CHAT_LEN = 400;
+const MAX_TEXT_FRAME_BYTES = 2048;
+const RATE_LIMIT_BURST = 20;
+const RATE_LIMIT_PER_SEC = 10;
+const textEnc = new TextEncoder();
 
 export class PartyRoomCore {
   private anchor: TimelineAnchor | null = null;
   private control: "host" | "everyone" = "host";
-  private loaded = false;
+  private loadPromise: Promise<void> | null = null;
+  private readonly replacedSockets = new WeakSet<RoomSocket>();
+  private readonly rateLimits = new WeakMap<RoomSocket, { tokens: number; lastMs: number }>();
 
   constructor(private readonly ctx: RoomContext, private readonly nowMs: () => number = Date.now) {}
 
-  private async ensureLoaded(): Promise<void> {
-    if (this.loaded) return;
-    this.loaded = true;
-    const saved = await this.ctx.storage.get<Uint8Array>("anchor");
+  private ensureLoaded(): Promise<void> {
+    this.loadPromise ??= this.loadFromStorage().catch((err) => {
+      this.loadPromise = null;
+      throw err;
+    });
+    return this.loadPromise;
+  }
+
+  private async loadFromStorage(): Promise<void> {
+    const [saved, ctrl] = await Promise.all([
+      this.ctx.storage.get<Uint8Array>("anchor"),
+      this.ctx.storage.get<"host" | "everyone">("control"),
+    ]);
     if (saved) this.anchor = decodeTimelineAnchor(saved);
-    const ctrl = await this.ctx.storage.get<"host" | "everyone">("control");
     if (ctrl === "host" || ctrl === "everyone") this.control = ctrl;
   }
 
   private peers(): Array<{ ws: RoomSocket; att: PeerAttachment }> {
     const out: Array<{ ws: RoomSocket; att: PeerAttachment }> = [];
     for (const ws of this.ctx.getWebSockets()) {
+      if (this.replacedSockets.has(ws)) continue;
       const att = ws.deserializeAttachment();
       if (att) out.push({ ws, att });
     }
     return out;
+  }
+
+  private consumeRateToken(ws: RoomSocket): boolean {
+    const now = this.nowMs();
+    let bucket = this.rateLimits.get(ws);
+    if (!bucket) {
+      bucket = { tokens: RATE_LIMIT_BURST, lastMs: now };
+      this.rateLimits.set(ws, bucket);
+    } else {
+      const elapsedMs = Math.max(0, now - bucket.lastMs);
+      bucket.tokens = Math.min(RATE_LIMIT_BURST, bucket.tokens + (elapsedMs / 1000) * RATE_LIMIT_PER_SEC);
+      bucket.lastMs = now;
+    }
+    if (bucket.tokens < 1) return false;
+    bucket.tokens -= 1;
+    return true;
   }
 
   private broadcast(data: string | Uint8Array, exclude?: RoomSocket): void {
@@ -82,28 +114,54 @@ export class PartyRoomCore {
     }
   }
 
-  private broadcastRoster(): void {
-    const members = this.peers().map(({ att }) => ({
-      id: att.id,
-      name: att.name,
-      isGuest: att.isGuest,
-      isHost: att.isHost,
-      buffering: att.buffering,
-    }));
-    this.broadcast(JSON.stringify({ type: "roster", control: this.control, members }));
+  private broadcastRoster(exclude?: RoomSocket): void {
+    const members = this.peers()
+      .filter(({ ws }) => ws !== exclude)
+      .map(({ att }) => ({
+        id: att.id,
+        name: att.name,
+        isGuest: att.isGuest,
+        isHost: att.isHost,
+        buffering: att.buffering,
+      }));
+    this.broadcast(JSON.stringify({ type: "roster", control: this.control, members }), exclude);
+  }
+
+  async canAcceptPeer(peerId: string): Promise<boolean> {
+    await this.ensureLoaded();
+    const otherPeers = this.peers().filter((p) => p.att.id !== peerId);
+    return otherPeers.length < MAX_ROOM_PEERS;
   }
 
   async attachPeer(ws: RoomSocket, peer: Omit<PeerAttachment, "isHost" | "buffering">): Promise<boolean> {
     await this.ensureLoaded();
-    const existing = this.peers();
-    if (existing.length >= MAX_ROOM_PEERS) {
-      ws.close(1008, "room_full");
+    const staleSockets: RoomSocket[] = [];
+    let inheritedHost = false;
+    for (const prevWs of this.ctx.getWebSockets(peer.id)) {
+      if (prevWs === ws || this.replacedSockets.has(prevWs)) continue;
+      const prevAtt = prevWs.deserializeAttachment();
+      if (!prevAtt || prevAtt.id !== peer.id) continue;
+      if (prevAtt.isHost) inheritedHost = true;
+      staleSockets.push(prevWs);
+    }
+    const staleSet = new Set(staleSockets);
+    const otherPeers = this.peers().filter((p) => !staleSet.has(p.ws) && p.att.id !== peer.id);
+    if (otherPeers.length >= MAX_ROOM_PEERS) {
       return false;
     }
-    const isHost = existing.length === 0 || !existing.some((p) => p.att.isHost);
+    const isHost = inheritedHost || otherPeers.length === 0 || !otherPeers.some((p) => p.att.isHost);
     const att: PeerAttachment = { ...peer, isHost, buffering: false };
     this.ctx.acceptWebSocket(ws, [peer.id]);
     ws.serializeAttachment(att);
+    for (const stale of staleSockets) {
+      this.replacedSockets.add(stale);
+      this.rateLimits.delete(stale);
+      try {
+        stale.close(4000, "replaced");
+      } catch {
+        // Stale socket may already be closed.
+      }
+    }
     if (this.anchor) {
       ws.send(encodeTimelineAnchor(this.anchor));
     }
@@ -113,8 +171,10 @@ export class PartyRoomCore {
 
   async onMessage(ws: RoomSocket, msg: string | ArrayBuffer | Uint8Array): Promise<void> {
     await this.ensureLoaded();
+    if (this.replacedSockets.has(ws)) return;
     const att = ws.deserializeAttachment();
     if (!att) return;
+    if (!this.consumeRateToken(ws)) return;
 
     if (typeof msg !== "string") {
       const bytes = msg instanceof Uint8Array ? msg : new Uint8Array(msg);
@@ -141,6 +201,11 @@ export class PartyRoomCore {
       return;
     }
 
+    // Reject oversized text frames before JSON.parse to prevent CPU/memory spikes.
+    if (msg.length > MAX_TEXT_FRAME_BYTES || textEnc.encode(msg).byteLength > MAX_TEXT_FRAME_BYTES) {
+      return;
+    }
+
     // Compact JSON control messages (chat, reaction, buffering hold, control rule toggle).
     let parsed: Record<string, unknown>;
     try {
@@ -152,10 +217,12 @@ export class PartyRoomCore {
     }
 
     if (parsed.type === "rules" && att.isHost && (parsed.control === "host" || parsed.control === "everyone")) {
+      if (this.control === parsed.control) return;
       this.control = parsed.control;
       await this.ctx.storage.put("control", this.control);
       this.broadcastRoster();
     } else if (parsed.type === "buffering" && typeof parsed.buffering === "boolean") {
+      if (att.buffering === parsed.buffering) return;
       att.buffering = parsed.buffering;
       ws.serializeAttachment(att);
       this.broadcastRoster();
@@ -170,18 +237,26 @@ export class PartyRoomCore {
 
   async onClose(ws: RoomSocket): Promise<void> {
     await this.ensureLoaded();
+    this.rateLimits.delete(ws);
+    if (this.replacedSockets.has(ws)) {
+      return;
+    }
     const departing = ws.deserializeAttachment();
     const remaining = this.peers().filter((p) => p.ws !== ws);
     if (remaining.length === 0) {
       this.anchor = null;
-      await this.ctx.storage.delete("anchor");
+      this.control = "host";
+      await Promise.all([
+        this.ctx.storage.delete("anchor"),
+        this.ctx.storage.delete("control"),
+      ]);
       return;
     }
     if (departing?.isHost && !remaining.some((p) => p.att.isHost)) {
       remaining[0].att.isHost = true;
       remaining[0].ws.serializeAttachment(remaining[0].att);
     }
-    this.broadcastRoster();
+    this.broadcastRoster(ws);
   }
 }
 
@@ -193,13 +268,24 @@ export class PartyRoomDO {
   }
 
   async fetch(request: Request): Promise<Response> {
-    if (request.headers.get("Upgrade") !== "websocket") {
+    if (request.headers.get("Upgrade")?.toLowerCase() !== "websocket") {
       return new Response("Expected WebSocket upgrade", { status: 426 });
     }
     const id = request.headers.get("X-Polar-Peer-Id") ?? "";
-    const name = request.headers.get("X-Polar-Peer-Name") ?? "Guest";
+    const rawName = request.headers.get("X-Polar-Peer-Name") ?? "Guest";
+    let decodedName = rawName;
+    try {
+      decodedName = decodeURIComponent(rawName);
+    } catch {
+      decodedName = rawName;
+    }
+    const name = sanitizeDisplayName(decodedName) || "Guest";
     const isGuest = request.headers.get("X-Polar-Peer-Guest") === "1";
     if (!id) return new Response("Missing identity", { status: 401 });
+
+    if (!(await this.core.canAcceptPeer(id))) {
+      return new Response("Room full", { status: 429 });
+    }
 
     // Standard Cloudflare Workers WebSocketPair API.
     const PairCtor = (globalThis as unknown as { WebSocketPair: new () => { 0: WebSocket; 1: RoomSocket } }).WebSocketPair;
@@ -213,8 +299,13 @@ export class PartyRoomDO {
     await this.core.onMessage(ws, message);
   }
 
-  async webSocketClose(ws: RoomSocket): Promise<void> {
+  async webSocketClose(ws: RoomSocket, code?: number, reason?: string): Promise<void> {
     await this.core.onClose(ws);
+    try {
+      ws.close(code, reason);
+    } catch {
+      // Socket may already be closed or code may not be re-sendable.
+    }
   }
 
   async webSocketError(ws: RoomSocket): Promise<void> {

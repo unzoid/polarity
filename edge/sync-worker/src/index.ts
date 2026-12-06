@@ -11,6 +11,8 @@
 import { verifySupabaseJwt } from "./auth";
 import {
   DEFAULT_PULL_LIMIT,
+  MAX_DELTA_BYTES,
+  MAX_SNAPSHOT_BYTES,
   SyncStore,
   SyncStoreError,
   decodeBase64,
@@ -33,6 +35,74 @@ export interface SyncWorkerDeps {
 }
 
 const PROFILE_ID_RE = /^[a-zA-Z0-9_-]{1,64}$/;
+const UNSIGNED_INT_RE = /^\d+$/;
+const MAX_DELTA_JSON_BYTES = Math.ceil(MAX_DELTA_BYTES / 3) * 4 + 4096;
+const MAX_SNAPSHOT_JSON_BYTES = Math.ceil(MAX_SNAPSHOT_BYTES / 3) * 4 + 4096;
+const textDec = new TextDecoder();
+
+function parseUnsignedInt(raw: string): number | null {
+  if (!UNSIGNED_INT_RE.test(raw)) return null;
+  const n = Number(raw);
+  return Number.isSafeInteger(n) ? n : null;
+}
+
+async function readBoundedBytes(request: Request, maxBytes: number, errorMessage: string): Promise<Uint8Array> {
+  const clRaw = request.headers.get("content-length");
+  if (clRaw !== null) {
+    const trimmed = clRaw.trim();
+    if (UNSIGNED_INT_RE.test(trimmed) && Number(trimmed) > maxBytes) {
+      throw new SyncStoreError(413, "payload_too_large", errorMessage);
+    }
+  }
+  if (!request.body) {
+    return new Uint8Array(0);
+  }
+  const reader = request.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (!value || value.byteLength === 0) continue;
+      total += value.byteLength;
+      if (total > maxBytes) {
+        await reader.cancel().catch(() => {});
+        throw new SyncStoreError(413, "payload_too_large", errorMessage);
+      }
+      chunks.push(value);
+    }
+  } finally {
+    reader.releaseLock();
+  }
+  if (chunks.length === 0) return new Uint8Array(0);
+  if (chunks.length === 1) return chunks[0];
+  const out = new Uint8Array(total);
+  let offset = 0;
+  for (const chunk of chunks) {
+    out.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  return out;
+}
+
+async function readBoundedJsonObject(
+  request: Request,
+  maxBytes: number,
+  sizeErrorMessage: string,
+): Promise<Record<string, unknown>> {
+  const raw = await readBoundedBytes(request, maxBytes, sizeErrorMessage);
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(textDec.decode(raw));
+  } catch {
+    throw new SyncStoreError(400, "invalid_json", "Request body must be valid JSON.");
+  }
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+    throw new SyncStoreError(400, "invalid_json", "Request body must be a JSON object.");
+  }
+  return parsed as Record<string, unknown>;
+}
 
 const CORS_HEADERS: Record<string, string> = {
   "access-control-allow-origin": "*",
@@ -52,12 +122,11 @@ function errorResponse(status: number, code: string, message: string): Response 
 async function parseCiphertextBody(request: Request): Promise<Uint8Array> {
   const ct = (request.headers.get("content-type") ?? "").toLowerCase();
   if (ct.includes("application/json")) {
-    let parsed: { blobBase64?: unknown };
-    try {
-      parsed = (await request.json()) as { blobBase64?: unknown };
-    } catch {
-      throw new SyncStoreError(400, "invalid_json", "Request body must be valid JSON.");
-    }
+    const parsed = await readBoundedJsonObject(
+      request,
+      MAX_DELTA_JSON_BYTES,
+      `Delta JSON payload exceeds maximum allowed size for ${MAX_DELTA_BYTES} byte blobs.`,
+    );
     if (typeof parsed.blobBase64 !== "string" || !parsed.blobBase64) {
       throw new SyncStoreError(400, "missing_blob", "JSON body requires non-empty blobBase64.");
     }
@@ -67,7 +136,7 @@ async function parseCiphertextBody(request: Request): Promise<Uint8Array> {
       throw new SyncStoreError(400, "invalid_base64", "blobBase64 is not valid base64.");
     }
   }
-  return new Uint8Array(await request.arrayBuffer());
+  return readBoundedBytes(request, MAX_DELTA_BYTES, `Delta blob exceeds ${MAX_DELTA_BYTES} bytes.`);
 }
 
 async function parseCompactPayload(
@@ -75,22 +144,17 @@ async function parseCompactPayload(
 ): Promise<{ baseSeq: number; expectedEpoch?: number; ciphertext: Uint8Array }> {
   const ct = (request.headers.get("content-type") ?? "").toLowerCase();
   if (ct.includes("application/json")) {
-    let parsed: { baseSeq?: unknown; expectedEpoch?: unknown; blobBase64?: unknown };
-    try {
-      parsed = (await request.json()) as {
-        baseSeq?: unknown;
-        expectedEpoch?: unknown;
-        blobBase64?: unknown;
-      };
-    } catch {
-      throw new SyncStoreError(400, "invalid_json", "Request body must be valid JSON.");
-    }
-    if (typeof parsed.baseSeq !== "number" || !Number.isInteger(parsed.baseSeq) || parsed.baseSeq < 1) {
+    const parsed = await readBoundedJsonObject(
+      request,
+      MAX_SNAPSHOT_JSON_BYTES,
+      `Snapshot JSON payload exceeds maximum allowed size for ${MAX_SNAPSHOT_BYTES} byte blobs.`,
+    );
+    if (typeof parsed.baseSeq !== "number" || !Number.isSafeInteger(parsed.baseSeq) || parsed.baseSeq < 1) {
       throw new SyncStoreError(400, "invalid_base_seq", "baseSeq must be a positive integer.");
     }
     if (
       parsed.expectedEpoch !== undefined &&
-      (typeof parsed.expectedEpoch !== "number" || !Number.isInteger(parsed.expectedEpoch) || parsed.expectedEpoch < 0)
+      (typeof parsed.expectedEpoch !== "number" || !Number.isSafeInteger(parsed.expectedEpoch) || parsed.expectedEpoch < 0)
     ) {
       throw new SyncStoreError(400, "invalid_epoch", "expectedEpoch must be a non-negative integer.");
     }
@@ -111,19 +175,24 @@ async function parseCompactPayload(
   }
 
   const baseSeqRaw = request.headers.get("x-polar-base-seq");
-  const baseSeq = baseSeqRaw ? Number(baseSeqRaw) : NaN;
-  if (!Number.isInteger(baseSeq) || baseSeq < 1) {
+  const baseSeq = baseSeqRaw !== null ? parseUnsignedInt(baseSeqRaw) : null;
+  if (baseSeq === null || baseSeq < 1) {
     throw new SyncStoreError(400, "invalid_base_seq", "Missing or invalid X-Polar-Base-Seq header.");
   }
   const epochRaw = request.headers.get("x-polar-expected-epoch");
   let expectedEpoch: number | undefined;
   if (epochRaw !== null) {
-    expectedEpoch = Number(epochRaw);
-    if (!Number.isInteger(expectedEpoch) || expectedEpoch < 0) {
+    const parsedEpoch = parseUnsignedInt(epochRaw);
+    if (parsedEpoch === null) {
       throw new SyncStoreError(400, "invalid_epoch", "Invalid X-Polar-Expected-Epoch header.");
     }
+    expectedEpoch = parsedEpoch;
   }
-  const ciphertext = new Uint8Array(await request.arrayBuffer());
+  const ciphertext = await readBoundedBytes(
+    request,
+    MAX_SNAPSHOT_BYTES,
+    `Snapshot blob exceeds ${MAX_SNAPSHOT_BYTES} bytes.`,
+  );
   return { baseSeq, expectedEpoch, ciphertext };
 }
 
@@ -179,13 +248,13 @@ export function createSyncWorker(deps: SyncWorkerDeps = {}) {
       try {
         if (action === "state" && request.method === "GET") {
           const sinceParam = url.searchParams.get("since");
-          const since = sinceParam === null ? 0 : Number(sinceParam);
-          if (!Number.isInteger(since) || since < 0) {
+          const since = sinceParam === null ? 0 : parseUnsignedInt(sinceParam);
+          if (since === null) {
             return errorResponse(400, "invalid_since", "since query parameter must be a non-negative integer.");
           }
           const limitParam = url.searchParams.get("limit");
-          const limit = limitParam === null ? DEFAULT_PULL_LIMIT : Number(limitParam);
-          if (!Number.isInteger(limit) || limit < 1) {
+          const limit = limitParam === null ? DEFAULT_PULL_LIMIT : parseUnsignedInt(limitParam);
+          if (limit === null || limit < 1) {
             return errorResponse(400, "invalid_limit", "limit query parameter must be a positive integer.");
           }
           const state = await store.getState(identity.accountId, profileId, since, limit);
