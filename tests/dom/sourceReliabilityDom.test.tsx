@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, spyOn, test } from "bun:test";
+import { afterEach, describe, expect, jest, spyOn, test } from "bun:test";
 import { act, StrictMode } from "react";
 import { clearMocks, mockIPC } from "@tauri-apps/api/mocks";
 import { PARTIAL_GRACE_MS, useSource } from "../../src/components/player/useSource";
@@ -10,7 +10,7 @@ import { forgetPlayerSourceChoices, useSourceFilters, type SourceFilters } from 
 import { getPrefs, setPrefs } from "../../src/lib/settings";
 import type { RankedStream, Readiness, Settings, StreamsResult } from "../../src/lib/types";
 import { makeQueryClient, renderWithQuery } from "./helpers";
-import { stubTauriInvoke, tick } from "./render";
+import { advanceTimers, flushMicrotasks, stubTauriInvoke, tick, waitFor } from "./render";
 
 const NOOP = () => {};
 
@@ -52,6 +52,7 @@ const makeStream = (
 });
 
 afterEach(() => {
+  jest.useRealTimers();
   forgetPlayerSourceChoices();
   clearInFlightStreams();
   loadCoordinator.reset();
@@ -85,6 +86,7 @@ describe("frontend source reliability & speed regression suite", () => {
       return null;
     }, { shouldMockEvents: true });
 
+    jest.useFakeTimers();
     try {
       let state: ReturnType<typeof useSource>["state"] | undefined;
       let readyRef: ReturnType<typeof useSource>["state"] | undefined;
@@ -93,7 +95,8 @@ describe("frontend source reliability & speed regression suite", () => {
         return null;
       };
       const { unmount } = await renderWithQuery(<Probe />, { qc });
-      await tick(PARTIAL_GRACE_MS + 80);
+      await advanceTimers(5);
+      await advanceTimers(PARTIAL_GRACE_MS + 80);
       expect(state).toMatchObject({ status: "ready", url: "http://127.0.0.1:9001/live-torrent.mkv" });
       expect(openCount).toBe(1);
       expect(closeCount).toBe(0);
@@ -102,8 +105,8 @@ describe("frontend source reliability & speed regression suite", () => {
       // Full answer arrives with additional failover candidate: active torrent MUST NOT close or restart!
       await act(async () => {
         resolveFull({ streams: [t1, t2], failed: [] });
-        await tick(40);
       });
+      await flushMicrotasks();
       expect(openCount).toBe(1);
       expect(closeCount).toBe(0);
       expect(state).toBe(readyRef);
@@ -133,6 +136,7 @@ describe("frontend source reliability & speed regression suite", () => {
       return null;
     });
 
+    jest.useFakeTimers();
     try {
       let state: ReturnType<typeof useSource>["state"] | undefined;
       const Probe = () => {
@@ -145,7 +149,8 @@ describe("frontend source reliability & speed regression suite", () => {
         </StrictMode>,
         { qc },
       );
-      await tick(PARTIAL_GRACE_MS + 100);
+      await flushMicrotasks();
+      await advanceTimers(PARTIAL_GRACE_MS + 100);
       expect(state).toMatchObject({ status: "ready", url: "https://media.example.invalid/strict.mkv" });
       await unmount();
       resolveFull({ streams: [], failed: [] });
@@ -181,7 +186,7 @@ describe("frontend source reliability & speed regression suite", () => {
         return null;
       };
       const { unmount } = await renderWithQuery(<Probe />, { qc });
-      await tick(30);
+      await waitFor(() => !ctrl.isLoading);
       expect(ctrl.isLoading).toBe(false);
       expect(ctrl.data?.streams).toHaveLength(0);
       expect(bypassCalls).toEqual([false]);
@@ -189,8 +194,8 @@ describe("frontend source reliability & speed regression suite", () => {
       // Trigger retry: stale empty data is cleared immediately -> isLoading becomes true and bypassCache is passed.
       await act(async () => {
         ctrl.retry();
-        await tick(15);
       });
+      await waitFor(() => bypassCalls.length === 2 && ctrl.isLoading);
       expect(bypassCalls).toEqual([false, true]);
       expect(ctrl.isLoading).toBe(true);
       expect(ctrl.data).toBeUndefined();
@@ -199,15 +204,15 @@ describe("frontend source reliability & speed regression suite", () => {
       const fast = makeStream("fast-retry", { url: "https://media.example.invalid/fast-retry.mkv" });
       await act(async () => {
         emitPartial({ streams: [fast], failed: [], waiting: ["SlowAddon"] });
-        await tick(15);
       });
+      await waitFor(() => ctrl.data?.streams.length === 1);
       expect(ctrl.isLoading).toBe(false);
       expect(ctrl.data?.streams).toHaveLength(1);
 
       await act(async () => {
         resolveSecond({ streams: [fast], failed: [] });
-        await tick(15);
       });
+      await tick(0);
       expect(ctrl.data?.streams).toHaveLength(1);
       await unmount();
     } finally {
@@ -232,7 +237,7 @@ describe("frontend source reliability & speed regression suite", () => {
       return null;
     };
     const { unmount } = await renderWithQuery(<Probe />);
-    await tick(15);
+    await tick(0);
     expect(f.filter.tags).toEqual([]);
     expect(f.matched).toBe(1);
     expect(f.view[0]?.r).toBe(valid);
@@ -255,6 +260,7 @@ describe("frontend source reliability & speed regression suite", () => {
       return null;
     });
 
+    jest.useFakeTimers();
     try {
       let state: ReturnType<typeof useSource>["state"] | undefined;
       const Probe = () => {
@@ -263,7 +269,7 @@ describe("frontend source reliability & speed regression suite", () => {
       };
       const { unmount } = await renderWithQuery(<Probe />, { qc });
       // Must be ready well before PARTIAL_GRACE_MS (700ms)!
-      await tick(120);
+      await advanceTimers(120);
       expect(readySpy).toHaveBeenCalled();
       expect(state).toMatchObject({ status: "ready", url: fastUrl });
       await unmount();
@@ -301,11 +307,11 @@ describe("frontend source reliability & speed regression suite", () => {
         return null;
       };
       const { unmount } = await renderWithQuery(<Probe />, { qc });
-      await tick(40);
+      await waitFor(() => src.state.status === "failed");
       expect(src.state.status).toBe("failed");
 
       await act(async () => src.retry());
-      await tick(60);
+      await waitFor(() => src.state.status === "ready");
       expect(bypassCalls).toEqual([true]);
       expect(src.state).toMatchObject({ status: "ready", url: healthyFallback.stream.url });
       await unmount();
@@ -371,7 +377,7 @@ describe("frontend source reliability & speed regression suite", () => {
       }
 
       const { container, unmount } = await renderWithQuery(<Wrapper />, { qc });
-      await tick(40);
+      await tick(0);
       const before = fRef2 ?? fRef1;
       await act(async () => tickBump());
       expect(fRef2).toBe(before); // Stable SourceFilters identity across unrelated parent re-render!

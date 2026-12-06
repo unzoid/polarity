@@ -31,9 +31,11 @@ export class Limiter {
   private running = false;
   private nap?: AbortController;
   private listeners = createListeners();
+  private clock: Clock;
   busy = false;
 
-  constructor(readonly limits: HostLimits, private readonly clock: Clock = realClock) {
+  constructor(readonly limits: HostLimits, clock: Clock = realClock) {
+    this.clock = clock;
     this.tokens = limits.burst;
     this.at = clock.now();
     this.perMs = limits.perMinute / 60_000;
@@ -148,6 +150,27 @@ export class Limiter {
     if (!Number.isFinite(perMinute) || perMinute <= 0) return;
     this.hostLimit = perMinute;
     this.perMs = Math.max(1, perMinute - this.limits.burst) / 60_000;
+  }
+
+  /** Test-only hook: swaps the clock and resets bucket state, returning a restore callback. */
+  setClockForTests(clock: Clock): () => void {
+    const prev = this.clock;
+    this.clock = clock;
+    this.tokens = this.limits.burst;
+    this.at = clock.now();
+    this.pausedUntil = 0;
+    this.hostLimit = undefined;
+    this.perMs = this.limits.perMinute / 60_000;
+    this.wake();
+    return () => {
+      this.clock = prev;
+      this.tokens = this.limits.burst;
+      this.at = prev.now();
+      this.pausedUntil = 0;
+      this.hostLimit = undefined;
+      this.perMs = this.limits.perMinute / 60_000;
+      this.wake();
+    };
   }
 }
 

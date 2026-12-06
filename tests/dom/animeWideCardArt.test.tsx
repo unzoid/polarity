@@ -55,7 +55,7 @@ async function pageArt(card: Media, enabled = true) {
     return null;
   }
   const { unmount } = await renderWithQuery(<Probe />, { qc: client() });
-  await tick(20);
+  await tick(0);
   await unmount();
   return out;
 }

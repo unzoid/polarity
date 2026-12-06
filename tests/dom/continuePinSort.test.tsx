@@ -50,7 +50,7 @@ async function openContextMenuOn(el: Element) {
   await act(async () => {
     el.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: 80, clientY: 80 }));
   });
-  await tick(25);
+  await tick(0);
   return document.querySelector("[role=menu]")!;
 }
 
@@ -84,7 +84,7 @@ describe("Continue Watching pin, sort, and undo dismiss UI", () => {
       view.qc.setQueryData(keys.continue, FOUR_ITEMS);
       view.qc.setQueryData(keys.history, FOUR_ITEMS);
     });
-    await tick(20);
+    await tick(0);
 
     const sortGroup = view.container.querySelector(".dk-cw-sort");
     expect(sortGroup).not.toBeNull();
@@ -107,18 +107,18 @@ describe("Continue Watching pin, sort, and undo dismiss UI", () => {
 
     // Switch to Almost done: Arrival (85%), Dune (50%), Zephyr (25%), Andor (0 duration)
     await click(byText(container, ".dk-cw-sort-btn", "Almost done"));
-    await tick(20);
+    await tick(0);
     expect(byText(container, ".dk-cw-sort-btn", "Almost done")?.getAttribute("aria-pressed")).toBe("true");
     expect(cardTitles(container)).toEqual(["Arrival", "Dune", "Zephyr", "Andor"]);
 
     // Switch to A-Z
     await click(byText(container, ".dk-cw-sort-btn", "A-Z"));
-    await tick(20);
+    await tick(0);
     expect(cardTitles(container)).toEqual(["Andor", "Arrival", "Dune", "Zephyr"]);
 
     // Switch back to Recent
     await click(byText(container, ".dk-cw-sort-btn", "Recent"));
-    await tick(20);
+    await tick(0);
     expect(cardTitles(container)).toEqual(["Zephyr", "Arrival", "Dune", "Andor"]);
   });
 
@@ -159,7 +159,7 @@ describe("Continue Watching pin, sort, and undo dismiss UI", () => {
 
     // Click Pin to Front -> Dune jumps to index 0 and shows the pin badge
     await click(byText(menu, "[role=menuitem]", "Pin to Front"));
-    await tick(25);
+    await tick(0);
     expect(cardTitles(container)).toEqual(["Dune", "Zephyr", "Arrival", "Andor"]);
     const firstCard = container.querySelectorAll(".dk-cw")[0]!;
     expect(firstCard.getAttribute("data-pinned")).toBe("true");
@@ -168,7 +168,7 @@ describe("Continue Watching pin, sort, and undo dismiss UI", () => {
 
     // Even under A-Z sort, pinned Dune stays at index 0
     await click(byText(container, ".dk-cw-sort-btn", "A-Z"));
-    await tick(20);
+    await tick(0);
     expect(cardTitles(container)).toEqual(["Dune", "Andor", "Arrival", "Zephyr"]);
 
     // Right-clicking Dune again offers Unpin; clicking it unpins and removes badge
@@ -178,7 +178,7 @@ describe("Continue Watching pin, sort, and undo dismiss UI", () => {
     expect(labels).not.toContain("Pin to Front");
 
     await click(byText(menu, "[role=menuitem]", "Unpin"));
-    await tick(25);
+    await tick(0);
     expect(container.querySelectorAll(".dk-cw-pin-badge")).toHaveLength(0);
     expect(cardTitles(container)).toEqual(["Andor", "Arrival", "Dune", "Zephyr"]);
   });
@@ -216,9 +216,9 @@ describe("Continue Watching pin, sort, and undo dismiss UI", () => {
       // Right-click Zephyr -> Remove from Continue Watching
       const menu = await openContextMenuOn(container.querySelector(".dk-cw")!);
       await click(byText(menu, "[role=menuitem]", "Remove from Continue Watching"));
-      await tick(40);
+      await tick(0);
       await qc.invalidateQueries({ queryKey: keys.continue });
-      await tick(40);
+      await tick(0);
 
       // Row is now hidden, yet Undo toast remains mounted and visible!
       expect(container.querySelector(".dk-row-cw")).toBeNull();
@@ -228,7 +228,7 @@ describe("Continue Watching pin, sort, and undo dismiss UI", () => {
 
       // Click Undo -> restores exact Progress via api.saveProgress and brings card back
       await click(byText(toast!, "button", "Undo"));
-      await tick(50);
+      await tick(0);
 
       expect(saveSpy).toHaveBeenCalledTimes(1);
       expect(saveSpy).toHaveBeenCalledWith(FOUR_ITEMS[0]);

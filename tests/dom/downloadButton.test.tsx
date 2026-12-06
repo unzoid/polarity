@@ -1,9 +1,9 @@
 import { afterAll, afterEach, expect, test } from "bun:test";
 import { DownloadButton } from "../../src/components/DownloadButton";
-import { downloadedStream, type Download } from "../../src/lib/library";
+import { downloadedStream, setRemoveDelayForTests, type Download } from "../../src/lib/library/downloads";
 import { queryClient } from "../../src/lib/net";
 import { renderWithQuery } from "./helpers";
-import { click, press, stubTauriInvoke, tick } from "./render";
+import { click, press, stubTauriInvoke, tick, waitFor } from "./render";
 
 const record = (state: Download["state"]): Download => ({
   id: "tt0000001:1:5", metaId: "tt0000001", type: "series", name: "The Lighthouse Keepers",
@@ -13,7 +13,11 @@ const record = (state: Download["state"]): Download => ({
 
 const calls: string[] = [];
 const restoreInvoke = stubTauriInvoke(async (cmd) => (calls.push(cmd), cmd === "downloads_list" ? [] : null));
-afterAll(() => restoreInvoke());
+const restoreRemoveDelay = setRemoveDelayForTests(0);
+afterAll(() => {
+  restoreRemoveDelay();
+  restoreInvoke();
+});
 afterEach(() => void (calls.length = 0));
 
 const mount = (d: Download) =>
@@ -41,7 +45,7 @@ test("downloaded episode shows reveal/delete buttons (2-click delete, Escape can
 
   await click(del);
   await click(del);
-  await tick(300);
+  await waitFor(() => calls.includes("download_remove"));
   expect(calls).toContain("download_remove");
   await unmount();
 
@@ -61,14 +65,14 @@ test("a labelled title-page pill stays one control when downloaded: Downloaded o
   expect(buttons[0].textContent).toBe("Downloaded");
 
   await click(buttons[0]);
-  await tick(30);
+  await tick(0);
   const items = () => [...document.querySelectorAll<HTMLElement>("[role=menuitem]")];
   expect(items().map((i) => i.textContent)).toEqual(["Show in Folder", "Delete Download"]);
   await click(items()[1]);
   expect(items()[1]?.textContent).toBe("Click Again to Delete");
   expect(calls).not.toContain("download_remove");
   await click(items()[1]);
-  await tick(300);
+  await waitFor(() => calls.includes("download_remove"));
   expect(calls).toContain("download_remove");
 });
 

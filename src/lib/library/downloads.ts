@@ -160,6 +160,16 @@ export function useAllLeaving(ids: string[]) {
 }
 export const removeDownload = (id: string) => removeDownloads([id]);
 
+const DEFAULT_REMOVE_DELAY_MS = 220;
+let removeDelayMs = DEFAULT_REMOVE_DELAY_MS;
+
+/** Test-only hook: overrides the exit animation delay before `download_remove`, returning a restore callback. */
+export function setRemoveDelayForTests(ms: number): () => void {
+  const prev = removeDelayMs;
+  removeDelayMs = ms;
+  return () => { removeDelayMs = prev; };
+}
+
 export async function removeDownloads(ids: string[]) {
   if (!ids.length) return;
   for (const id of ids) {
@@ -167,7 +177,7 @@ export async function removeDownloads(ids: string[]) {
     leaving.add(id);
   }
   emitLeavingMany(ids);
-  await sleep(220);
+  if (removeDelayMs > 0) await sleep(removeDelayMs);
   try {
     for (const id of ids) await call("download_remove", { id });
   } finally {

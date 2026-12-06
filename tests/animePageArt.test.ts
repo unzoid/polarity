@@ -20,10 +20,29 @@ const metaOf = (imdb: string) => ({ background: `https://art.example/${imdb}/bac
 
 type Event = "walk" | "listed tv" | "listed film" | "links" | "hero" | "zip" | "meta";
 const EVENTS: Event[] = ["walk", "listed tv", "listed film", "links", "hero", "zip", "meta"];
-function* orders<T>(items: T[]): Generator<T[]> {
-  if (items.length <= 1) return yield items;
-  for (let i = 0; i < items.length; i++) for (const rest of orders([...items.slice(0, i), ...items.slice(i + 1)])) yield [items[i], ...rest];
+function allOrders<T>(items: readonly T[]): T[][] {
+  const a = [...items];
+  const n = a.length;
+  const c = new Int32Array(n);
+  const out: T[][] = [[...a]];
+  let i = 0;
+  while (i < n) {
+    if (c[i] < i) {
+      const swap = i % 2 === 0 ? 0 : c[i];
+      const tmp = a[swap];
+      a[swap] = a[i];
+      a[i] = tmp;
+      out.push([...a]);
+      c[i]++;
+      i = 0;
+    } else {
+      c[i] = 0;
+      i++;
+    }
+  }
+  return out;
 }
+const ALL_ORDERS = allOrders(EVENTS);
 interface Visit { listed: Record<number, string | null>; stored: Record<number, string>; plays: Record<number, string | null>; }
 
 function drawn(opened: AnimeCard, order: Event[], visit: Visit) {
@@ -50,13 +69,19 @@ function drawn(opened: AnimeCard, order: Event[], visit: Visit) {
 
 function artOfEveryOrder(visit: Visit) {
   const seen = new Set<string>();
+  let checked = 0;
   for (const opened of chain) {
-    for (const order of orders(EVENTS)) {
+    for (const order of ALL_ORDERS) {
       const frames = drawn(opened, order, visit);
-      expect(new Set(frames).size).toBe(1);
-      seen.add(frames[0]);
+      const first = frames[0];
+      if (!first || frames.some((f) => f !== first)) {
+        throw new Error(`inconsistent art frames for entry ${opened.id} in order [${order.join(", ")}]: ${JSON.stringify(frames)}`);
+      }
+      seen.add(first);
+      checked++;
     }
   }
+  expect(checked).toBe(chain.length * ALL_ORDERS.length);
   return [...seen];
 }
 

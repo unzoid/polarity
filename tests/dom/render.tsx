@@ -1,5 +1,7 @@
+import { jest } from "bun:test";
 import { act, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
+import type { Clock } from "../../src/lib/net/limiter";
 
 const mounted = new Set<() => Promise<void>>();
 
@@ -58,21 +60,58 @@ export function byText(root: ParentNode, selector: string, text: string): HTMLEl
 /** One timer tick inside `act`. */
 export const tick = (ms = 0) => act(async () => new Promise((r) => setTimeout(r, ms)));
 
-/** Flushes `rounds` timer ticks inside `act`, or polls until `until()` is truthy (after at least 4 ticks). */
-export async function settle(roundsOrUntil: number | (() => unknown) = 5, ms = 10) {
+/** Flushes microtasks inside `act` (safe under fake timers). */
+export async function flushMicrotasks(rounds = 4) {
+  for (let i = 0; i < rounds; i++) await act(async () => void (await Promise.resolve()));
+}
+
+/** Flushes microtasks and zero-delay fake timers (e.g. React Query notifyManager) inside `act`. */
+export async function flushFake(rounds = 4) {
+  for (let i = 0; i < rounds; i++) {
+    await act(async () => {
+      await Promise.resolve();
+      jest.advanceTimersByTime(0);
+    });
+  }
+}
+
+/** Advances fake timers inside `act` and flushes microtasks + zero-delay timers. */
+export async function advanceTimers(ms: number, microtasks = 4) {
+  await act(async () => void jest.advanceTimersByTime(ms));
+  if (microtasks > 0) await flushFake(microtasks);
+}
+
+/** Virtual clock whose `sleep` advances instantly on the next microtask. */
+export function instantClock(start = Date.now()): Clock {
+  let t = start;
+  return {
+    now: () => t,
+    sleep: (ms, signal) => (signal?.aborted ? Promise.reject(signal.reason) : ((t += ms), Promise.resolve())),
+  };
+}
+
+/** Flushes `rounds` timer ticks inside `act`, or polls until `until()` is truthy. */
+export async function settle(roundsOrUntil: number | (() => unknown) = 3, ms = 0) {
   if (typeof roundsOrUntil === "function") {
+    await flushMicrotasks(2);
+    if (roundsOrUntil()) return;
+    const backoff = ms || 5;
     for (let i = 0; i < 300; i++) {
-      await tick(ms);
-      if (i >= 4 && roundsOrUntil()) return;
+      await tick(i < 10 ? 0 : backoff);
+      if (roundsOrUntil()) return;
     }
     return;
   }
+  await flushMicrotasks(2);
   for (let i = 0; i < roundsOrUntil; i++) await tick(ms);
 }
 
-/** Polls inside `act` until `cond()` is truthy (up to `max` rounds of `ms` ms). */
-export async function waitFor(cond: () => unknown, max = 300, ms = 10) {
-  for (let i = 0; i < max && !cond(); i++) await tick(ms);
+/** Polls inside `act` until `cond()` is truthy (checks immediately, polls with `tick(0)`, then backs off to `ms`). */
+export async function waitFor(cond: () => unknown, max = 300, ms = 5) {
+  if (cond()) return;
+  await flushMicrotasks(2);
+  if (cond()) return;
+  for (let i = 0; i < max && !cond(); i++) await tick(i < 10 ? 0 : ms);
 }
 
 export const jsonRes = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status });

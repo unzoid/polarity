@@ -13,7 +13,7 @@ import { keys } from "../../src/lib/net";
 import { useRouter, type Route } from "../../src/lib/router";
 import { Player } from "../../src/screens/Player";
 import { makeQueryClient, renderWithQuery } from "./helpers";
-import { byText, click, render, tick, unmountRendered } from "./render";
+import { byText, click, render, tick, unmountRendered, waitFor } from "./render";
 
 const QUEUE_SPACE = "dom-player-power-wiring";
 
@@ -498,7 +498,7 @@ describe("Player end-to-end power wiring", () => {
         },
       );
 
-      await tick(40);
+      await waitFor(() => container.querySelector("video.player-video"));
       const video = container.querySelector<HTMLVideoElement>("video.player-video")!;
       expect(video).not.toBeNull();
       // Neutral picture adjustments apply zero CSS filter cost
@@ -510,7 +510,7 @@ describe("Player end-to-end power wiring", () => {
         video.dispatchEvent(new Event("loadedmetadata"));
         video.dispatchEvent(new Event("playing"));
       });
-      await tick(20);
+      await tick(0);
       // Playback start removed the currently playing item from the Play Queue so it won't replay
       expect(getPlayQueue().map((it) => it.metaId)).toEqual(["tt555222"]);
 
@@ -575,26 +575,26 @@ describe("Player end-to-end power wiring", () => {
 
       // Open Picture Adjustments from More menu and select Cinema -> HTML5 <video> style.filter updates
       await click(container.querySelector('button[aria-label="More"]'));
-      await tick(20);
+      await waitFor(() => document.querySelector('[role="menu"]'));
       const moreMenu = document.querySelector<HTMLElement>('[role="menu"]')!;
       const picItem = [...moreMenu.querySelectorAll<HTMLElement>('[role="menuitem"]')].find((el) =>
         el.textContent?.includes("Picture Adjustments"),
       )!;
       await click(picItem);
-      await tick(20);
+      await waitFor(() => container.querySelector(".dk-pl-sheet-close"));
       await click(byText(container, "button", "Cinema"));
-      await tick(20);
+      await tick(0);
       expect(video.style.filter).toContain("contrast(1.08)");
       // Close picture sheet so shortcuts / next episode proceed cleanly
       await click(container.querySelector(".dk-pl-sheet-close"));
-      await tick(20);
+      await tick(0);
 
       // Play Queue Next handoff via `Shift+N` consumes the queued item and replaces the route
       expect(getPlayQueue()).toHaveLength(1);
       await act(async () => {
         window.dispatchEvent(new KeyboardEvent("keydown", { key: "N", shiftKey: true, cancelable: true }));
       });
-      await tick(20);
+      await tick(0);
       expect(getPlayQueue()).toHaveLength(0);
       expect(latestRoute).toMatchObject({ name: "player", type: "movie", metaId: "tt555222", videoId: "tt555222" });
     } finally {

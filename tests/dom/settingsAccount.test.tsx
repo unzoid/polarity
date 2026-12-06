@@ -18,9 +18,9 @@ const pageName = () => dialog().querySelector(".t3s-crumb-page")!.textContent;
 const profileButton = () => byText(dialog().querySelector(".t3s-sidebar-foot")!, "button", "Wizard");
 const reopen = async (page?: string) => {
   await act(async () => closeSettings());
-  await tick(20);
+  await tick(0);
   await act(async () => openSettings(page));
-  await tick(20);
+  await tick(0);
 };
 
 test("Settings sidebar omits Account; profile button opens Account, reopen remembers last non-Account page, and search finds Account (#340)", async () => {

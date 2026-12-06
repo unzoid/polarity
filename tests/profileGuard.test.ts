@@ -30,7 +30,7 @@ test("guardManage caches unlock, rehashes weak PINs, falls back to account, and 
   expect(manageGranted("kid")).toBe(true);
   expect(await guardManage(ctx(kid))).toBe(true);
   expect(asked).toHaveLength(1);
-  for (let i = 0; i < 500 && !locks.length; i++) await Bun.sleep(20);
+  for (let i = 0; i < 2000 && !locks.length; i++) await Bun.sleep(1);
   expect(locks[0]?.[0]).toBe("parent");
 
   endUnlocks(); asked = []; answers = [];

@@ -1,5 +1,6 @@
 import { afterAll, beforeAll, describe, expect, mock, test } from "bun:test";
 import type { AccountBackend } from "../src/lib/account/backend";
+import { setDefaultRoundsForTests } from "../src/lib/account/secrets";
 
 interface Device { storage: Map<string, string>; keychain: Map<string, string>; settings: Record<string, unknown>; addons: string[] }
 const device = (keys: Record<string, string> = {}, addons: string[] = []): Device => ({
@@ -21,7 +22,9 @@ const native: Record<string, (args: Record<string, unknown>) => unknown> = {
   addon_remove: ({ id }) => void (dev.addons = dev.addons.filter((u) => u !== id)),
   addons_bundled: () => ["https://subtitles.example.org/manifest.json"],
 };
+let restoreRounds: (() => void) | undefined;
 afterAll(() => {
+  restoreRounds?.();
   for (const k of ["window", "localStorage"] as const) if (before[k] === undefined) delete g[k]; else g[k] = before[k];
 });
 
@@ -36,6 +39,7 @@ const server = {
 
 let s: typeof import("../src/lib/account/settingsSync");
 beforeAll(async () => {
+  restoreRounds = setDefaultRoundsForTests(1_000);
   s = await import("../src/lib/account/settingsSync");
   g.window = { __TAURI_INTERNALS__: { invoke: async (cmd: string, args: Record<string, unknown> = {}) => { if (!native[cmd]) throw { code: "unknown", message: cmd }; return native[cmd](args); } } };
   const { setPrivateStorage } = await import("../src/lib/account/localSecrets");

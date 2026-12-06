@@ -1,10 +1,10 @@
-import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { afterEach, beforeEach, describe, expect, jest, test } from "bun:test";
 import { emit } from "@tauri-apps/api/event";
 import { clearMocks, mockIPC } from "@tauri-apps/api/mocks";
 import { MpvMedia, type MediaLike } from "../../src/components/player/mpvMedia";
 import { StatsOverlay } from "../../src/components/player/StatsOverlay";
 import type { PlaybackStatsSnapshot } from "../../src/lib/playback/statsHud";
-import { click, render, tick, waitFor } from "./render";
+import { advanceTimers, click, flushMicrotasks, render, waitFor } from "./render";
 
 const property = (name: string, data: unknown) => emit("mpv://property", { name, data });
 const mpvEvent = (event: string) => emit("mpv://event", { event });
@@ -52,6 +52,7 @@ describe("StatsOverlay", () => {
   const originalClipboard = navigator.clipboard;
 
   afterEach(() => {
+    jest.useRealTimers();
     clearMocks();
     Object.defineProperty(navigator, "clipboard", {
       value: originalClipboard,
@@ -61,6 +62,7 @@ describe("StatsOverlay", () => {
   });
 
   test("renders nothing and performs zero polling when closed", async () => {
+    jest.useFakeTimers();
     let polls = 0;
     const fakeMedia = Object.assign(new EventTarget(), {
       currentTime: 0,
@@ -85,7 +87,7 @@ describe("StatsOverlay", () => {
     );
 
     expect(container.innerHTML).toBe("");
-    await tick(140);
+    await advanceTimers(140);
     expect(polls).toBe(0);
   });
 
@@ -164,10 +166,11 @@ describe("StatsOverlay", () => {
     });
 
     test("polls live mpv properties while open and stops immediately when closed", async () => {
+      jest.useFakeTimers();
       const mpv = new MpvMedia();
       await mpv.attach();
       mpv.load("http://127.0.0.1:1/test.mkv");
-      await tick(10);
+      await flushMicrotasks();
       await mpvEvent("file-loaded");
       await mpvEvent("playback-restart");
       await property("duration", 7200);
@@ -189,7 +192,8 @@ describe("StatsOverlay", () => {
         />,
       );
 
-      await waitFor(() => container.textContent?.includes("3840 × 2160 (4K)"));
+      await flushMicrotasks();
+      expect(container.textContent).toContain("3840 × 2160 (4K)");
 
       expect(container.querySelector(".stats-overlay-badge")?.textContent).toBe("mpv");
       expect(container.textContent).toContain("Torrent · 4K HDR");
@@ -211,7 +215,7 @@ describe("StatsOverlay", () => {
       await rerender(<StatsOverlay open={false} media={mpv} onClose={() => {}} pollMs={100} />);
       expect(container.innerHTML).toBe("");
       const afterClose = propertyQueries;
-      await tick(150);
+      await advanceTimers(150);
       expect(propertyQueries).toBe(afterClose);
     });
   });
@@ -282,6 +286,7 @@ describe("StatsOverlay", () => {
   });
 
   test("resets rolling dropped-frame baseline when next episode loads on reused mpv media", async () => {
+    jest.useFakeTimers();
     let currentSnap: PlaybackStatsSnapshot = {
       engine: "mpv",
       width: 1920,
@@ -313,22 +318,29 @@ describe("StatsOverlay", () => {
       <StatsOverlay open media={reusedMpvLike} onClose={() => {}} pollMs={100} />,
     );
 
-    await waitFor(() => container.textContent?.includes("1920 × 1080 (1080p)"));
+    await flushMicrotasks();
+    expect(container.textContent).toContain("1920 × 1080 (1080p)");
 
-    // Episode 1 drops many frames -> rolling drop rate > 1% sets data-warn="true"
+    // Episode 1 drops many frames -> rolling drop rate > 1% sets data-warn="true" (needs >=10 observed frames at 60fps = 2 polls of 100ms)
     currentSnap = { ...currentSnap, droppedFrames: 25 };
-    await waitFor(() => container.querySelector('.stats-overlay-val[data-warn="true"]') !== null);
+    await advanceTimers(100);
+    await advanceTimers(100);
+    expect(container.querySelector('.stats-overlay-val[data-warn="true"]')).not.toBeNull();
 
     // Episode 2 loads on the SAME media instance with a new duration and steady drops -> baseline resets, warning clears
     currentSnap = { ...currentSnap, droppedFrames: 25, duration: 2700 };
-    await waitFor(() => container.querySelector('.stats-overlay-val[data-warn="true"]') === null);
+    await advanceTimers(100);
+    expect(container.querySelector('.stats-overlay-val[data-warn="true"]')).toBeNull();
 
     // Episode 2 drops frames again -> warning returns
     currentSnap = { ...currentSnap, droppedFrames: 45, duration: 2700 };
-    await waitFor(() => container.querySelector('.stats-overlay-val[data-warn="true"]') !== null);
+    await advanceTimers(100);
+    await advanceTimers(100);
+    expect(container.querySelector('.stats-overlay-val[data-warn="true"]')).not.toBeNull();
 
     // Episode 3 loads with the same duration (2700s) but mpv resets frame-drop-count below baseline -> baseline resets, warning clears
     currentSnap = { ...currentSnap, droppedFrames: 1, duration: 2700 };
-    await waitFor(() => container.querySelector('.stats-overlay-val[data-warn="true"]') === null);
+    await advanceTimers(100);
+    expect(container.querySelector('.stats-overlay-val[data-warn="true"]')).toBeNull();
   });
 });

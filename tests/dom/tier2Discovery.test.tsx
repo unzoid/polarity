@@ -1,4 +1,4 @@
-import { afterEach, expect, spyOn, test } from "bun:test";
+import { afterEach, expect, jest, spyOn, test } from "bun:test";
 import { TitleDetails } from "../../src/components/title/TitleDetails";
 import { api } from "../../src/lib/api";
 import { setSearchText } from "../../src/lib/catalog";
@@ -7,9 +7,12 @@ import type { Meta, MetaPreview, SearchResults } from "../../src/lib/types";
 import { Discover } from "../../src/screens/Discover";
 import { Search } from "../../src/screens/Search";
 import { renderWithQuery } from "./helpers";
-import { click, tick } from "./render";
+import { advanceTimers, click, tick } from "./render";
 
-afterEach(() => setSearchText(""));
+afterEach(() => {
+  jest.useRealTimers();
+  setSearchText("");
+});
 
 test("Search renders People hits, opens Person page on click, and handles errors with Retry", async () => {
   const results: SearchResults = {
@@ -24,16 +27,17 @@ test("Search renders People hits, opens Person page on click, and handles errors
   ];
   let current: Route = { name: "search" };
   const SpyRoute = () => ((current = useRouter().current), null);
+  jest.useFakeTimers();
   try {
     setSearchText("Ines");
     const view = await renderWithQuery(<RouterProvider initial={[{ name: "search" }]}><SpyRoute /><Search /></RouterProvider>);
-    await tick(260);
+    await advanceTimers(260);
     const retryBtn = [...view.container.querySelectorAll("button")].find((b) => b.textContent?.includes("Try Again"));
     expect(retryBtn).toBeDefined();
 
     shouldFail = false;
     await click(retryBtn!);
-    await tick(80);
+    await advanceTimers(80);
     const personBtn = view.container.querySelector<HTMLButtonElement>(".search-person-card");
     expect(personBtn?.textContent).toContain("Ines Marchetti");
     await click(personBtn);
@@ -76,7 +80,7 @@ test("Discover shows a helpful empty state with Reset Filters when zero titles m
   ];
   try {
     const view = await renderWithQuery(<RouterProvider initial={[{ name: "discover", type: "movie", genre: "Western" }]}><Discover type="movie" genre="Western" /></RouterProvider>);
-    await tick(80);
+    await tick(0);
     expect(view.container.textContent).toContain("No titles match these filters.");
     expect([...view.container.querySelectorAll("button")].find((b) => b.textContent?.includes("Reset Filters"))).toBeDefined();
   } finally {

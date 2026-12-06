@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, spyOn, test } from "bun:test";
+import { afterEach, describe, expect, jest, spyOn, test } from "bun:test";
 import { act } from "react";
 import { emit } from "@tauri-apps/api/event";
 import { clearMocks, mockIPC } from "@tauri-apps/api/mocks";
@@ -16,7 +16,7 @@ import { forgetPlayerSourceChoices, useSourceFilters, type SourceFilters } from 
 import { getPrefs, setPrefs } from "../../src/lib/settings";
 import type { RankedStream, Readiness, Settings, StreamsResult } from "../../src/lib/types";
 import { makeQueryClient, renderWithQuery } from "./helpers";
-import { stubTauriInvoke, tick } from "./render";
+import { advanceTimers, flushMicrotasks, stubTauriInvoke, tick, waitFor } from "./render";
 
 const NOOP = () => {};
 
@@ -51,6 +51,7 @@ const makeStream = (
 });
 
 afterEach(() => {
+  jest.useRealTimers();
   forgetPlayerSourceChoices();
   loadCoordinator.reset();
   localStorage.removeItem("polar.sourceHistory");
@@ -85,7 +86,7 @@ describe("C1 / CRITICAL-2 / HIGH-2: torrentOpen/torrentClose stepId, episodeHint
     try {
       const Probe = () => (useSource("series", "tt0055001", "tt0055001:3:17", torrentStream, undefined, NOOP), null);
       const { unmount } = await renderWithQuery(<Probe />);
-      await tick(30);
+      await waitFor(() => openCalls.length === 1);
       expect(openCalls).toHaveLength(1);
       expect(openCalls[0]!.episodeHint).toEqual({ season: 3, episode: 17, absolute: [54] });
       const stepId = openCalls[0]!.stepId;
@@ -97,7 +98,7 @@ describe("C1 / CRITICAL-2 / HIGH-2: torrentOpen/torrentClose stepId, episodeHint
       // When the in-flight torrentOpen eventually resolves after unmount, it also calls torrentClose with stepId so nothing leaks.
       const countBefore = closeCalls.length;
       resolveOpen({ url: "http://127.0.0.1:9000/ep.mkv" });
-      await tick(20);
+      await waitFor(() => closeCalls.length > countBefore);
       expect(closeCalls.length).toBeGreaterThan(countBefore);
       expect(closeCalls.at(-1)?.stepId).toBe(stepId);
     } finally {
@@ -123,7 +124,7 @@ describe("C4, C6, C7, P1: useSourcesController Kitsu meta, useSource meta wait, 
     try {
       const Probe = () => (useSourcesController({ type: "series", videoId: "kitsu:12345:6", onPick: NOOP }), null);
       const { unmount } = await renderWithQuery(<Probe />);
-      await tick(40);
+      await waitFor(() => askedMeta.length > 0);
       expect(askedMeta).toContainEqual(["series", "kitsu:12345"]);
       expect(askedMeta.some(([, id]) => id === "kitsu")).toBe(false);
       await unmount();
@@ -147,11 +148,12 @@ describe("C4, C6, C7, P1: useSourcesController Kitsu meta, useSource meta wait, 
       }
       return null;
     });
+    jest.useFakeTimers();
     try {
       let state: ReturnType<typeof useSource>["state"] | undefined;
       const Probe = () => ((state = useSource("series", "tt0066001", "tt0066001:1:1", undefined, undefined, NOOP).state), null);
       const { unmount } = await renderWithQuery(<Probe />, { qc });
-      await tick(60);
+      await advanceTimers(20);
       expect(state).toMatchObject({ status: "ready", url: right.stream.url });
       await unmount();
     } finally {
@@ -173,11 +175,13 @@ describe("C4, C6, C7, P1: useSourcesController Kitsu meta, useSource meta wait, 
       if (cmd === "meta") return { id: "tt0077002", type: "series", name: "Silver Harbor", videos: [] };
       return null;
     });
+    jest.useFakeTimers();
     try {
       let state: ReturnType<typeof useSource>["state"] | undefined;
       const Probe = () => ((state = useSource("series", "tt0077002", "tt0077002:1:1", undefined, undefined, NOOP).state), null);
       const { unmount } = await renderWithQuery(<Probe />, { qc: queryClient });
-      await tick(PARTIAL_GRACE_MS + 120);
+      await advanceTimers(10);
+      await advanceTimers(PARTIAL_GRACE_MS + 120);
       expect(state).toMatchObject({ status: "ready", url: fast.stream.url });
       await unmount();
       resolveFull({ streams: [fast], failed: ["SlowAddon"] });
@@ -229,7 +233,7 @@ describe("C4, C6, C7, P1: useSourcesController Kitsu meta, useSource meta wait, 
       const Probe = () => ((state = useSource("series", "tt0077009", "tt0077009:1:1", undefined, undefined, NOOP).state), null);
       const rendered = await renderWithQuery(<Probe />, { qc });
       unmountFn = rendered.unmount;
-      await tick(40);
+      await waitFor(() => torrentTimeouts.length === 1);
       expect(openedSteps).toHaveLength(1);
       expect(torrentTimeouts).toHaveLength(1);
       expect(state?.status).toBe("resolving");
@@ -237,7 +241,7 @@ describe("C4, C6, C7, P1: useSourcesController Kitsu meta, useSource meta wait, 
       await act(async () => {
         torrentTimeouts[0]!();
       });
-      await tick(40);
+      await waitFor(() => state?.status === "ready");
       expect(closedSteps).toContain(openedSteps[0]);
       expect(state).toMatchObject({ status: "ready", url: goodHttp.stream.url });
     } finally {
@@ -268,7 +272,7 @@ describe("M4, M5, M6, P4/PERF-4: filter re-seeding, tag facets, useSourceRecord 
 
     // 2nd partial addon delivers HDR stream while untouched -> re-seeds with ["hdr"]!
     await rerender(<Probe list={[sdr, hdr, otherHdr]} />);
-    await tick(10);
+    await tick(0);
     expect(f.filter.tags).toEqual(["hdr"]);
 
     // Clear filter (marks touched) -> M5: hdr facet counts ONLY exact-episode HDR (1), not otherEpisode HDR (2)!
@@ -277,12 +281,13 @@ describe("M4, M5, M6, P4/PERF-4: filter re-seeding, tag facets, useSourceRecord 
 
     // Further updates while touched do NOT overwrite user's manual clear.
     await rerender(<Probe list={[sdr, hdr, otherHdr, makeStream("hdr2", { hdr: true })]} />);
-    await tick(10);
+    await tick(0);
     expect(f.filter.tags).toEqual([]);
     await unmount();
   });
 
   test("M6: useSourceRecord resets start timer when attemptKey changes during resolving failover", async () => {
+    jest.useFakeTimers();
     const cand1 = { addon: "CandOne" };
     const cand2 = { addon: "CandTwo" };
     function Probe({ kind, resolving, started, attempt }: { kind: { addon: string }; resolving: boolean; started: boolean; attempt: number }) {
@@ -290,12 +295,12 @@ describe("M4, M5, M6, P4/PERF-4: filter re-seeding, tag facets, useSourceRecord 
       return null;
     }
     const { rerender, unmount } = await renderWithQuery(<Probe kind={cand1} resolving={true} started={false} attempt={0} />);
-    await new Promise((r) => setTimeout(r, 80));
+    await advanceTimers(80, 0);
     // Failover to candidate #2 while resolving stays true -> attempt increments 0 -> 1.
     await rerender(<Probe kind={cand2} resolving={true} started={false} attempt={1} />);
-    await new Promise((r) => setTimeout(r, 10));
+    await advanceTimers(10, 0);
     await rerender(<Probe kind={cand2} resolving={false} started={true} attempt={1} />);
-    await tick(10);
+    await flushMicrotasks();
     const rec = sourceRecord("addon", "CandTwo");
     expect(rec).toBeDefined();
     expect(rec!.startMs).toBeLessThan(60);
@@ -312,7 +317,7 @@ describe("M4, M5, M6, P4/PERF-4: filter re-seeding, tag facets, useSourceRecord 
       const mpv = new MpvMedia();
       await mpv.attach();
       mpv.load("http://127.0.0.1:1/video.mkv");
-      await tick(10);
+      await tick(0);
 
       const Probe = () => (useMpvTune(mpv, false), null);
       const { unmount } = await renderWithQuery(<Probe />);
@@ -321,12 +326,12 @@ describe("M4, M5, M6, P4/PERF-4: filter re-seeding, tag facets, useSourceRecord 
       // Duplicate loadedmetadata & tracks with same audioChannels (0) fire 0 extra mpv_tune IPCs.
       await emit("mpv://event", { event: "file-loaded" });
       await emit("mpv://property", { name: "track-list", data: [{ id: 1, type: "audio", selected: true, "demux-channel-count": 0 }] });
-      await tick(10);
+      await tick(0);
       expect(tuneCalls).toHaveLength(1);
 
       // Changing channel count to 6 DOES send a new mpv_tune IPC.
       await emit("mpv://property", { name: "track-list", data: [{ id: 1, type: "audio", selected: true, "demux-channel-count": 6 }] });
-      await tick(10);
+      await tick(0);
       expect(tuneCalls).toHaveLength(2);
       await unmount();
     } finally {
@@ -342,7 +347,7 @@ describe("M4, M5, M6, P4/PERF-4: filter re-seeding, tag facets, useSourceRecord 
       let found: ReadonlyMap<string, Readiness> = new Map();
       const Probe = () => ((found = useReadiness([s], true)), null);
       const { unmount } = await renderWithQuery(<Probe />);
-      await tick(40);
+      await waitFor(() => found.get(s.stream.url!)?.state === "ready");
       expect(found.get(s.stream.url!)?.state).toBe("ready");
       await unmount();
     } finally {

@@ -1,5 +1,4 @@
 import { expect, test } from "bun:test";
-import { settle as tick } from "./helpers/stubs";
 import {
   ASK_MS, askToJoin, createJoinDesk, isJoinToken, JOIN_TOKEN_MS, joinTopic,
   parseJoinMessage, PENDING_MAX, REFUSALS, SEEN_MS, type DeskRoom, type JoinDeps, type JoinMode,
@@ -11,18 +10,45 @@ function world() {
   const opened: string[] = [];
   let now = 0, ids = 0;
   let timers: { at: number; fn: () => void }[] = [];
+  let pending = 0;
+  let waiters: (() => void)[] = [];
+  const finish = () => {
+    if (--pending === 0 && waiters.length) {
+      const list = waiters;
+      waiters = [];
+      for (const w of list) w();
+    }
+  };
+  const track = <T>(p: Promise<T>): Promise<T> => {
+    pending++;
+    const done = () => queueMicrotask(finish);
+    p.then(done, done);
+    return p;
+  };
+  const schedule = (fn: () => void) => {
+    pending++;
+    queueMicrotask(() => {
+      try { fn(); } finally { queueMicrotask(finish); }
+    });
+  };
+  const subtle = new Proxy(crypto.subtle, {
+    get(target, prop, receiver) {
+      const value = Reflect.get(target, prop, receiver);
+      return typeof value === "function" ? (...args: unknown[]) => track(value.apply(target, args)) : value;
+    },
+  });
   const deps: JoinDeps = {
     connect(topic, onMessage, onReady) {
       opened.push(topic);
       const set = topics.get(topic) ?? new Set();
       topics.set(topic, set);
       set.add(onMessage);
-      queueMicrotask(onReady);
+      schedule(onReady);
       return {
         send: (m) => {
           sent.push({ topic, m });
           const copy = JSON.parse(JSON.stringify(m));
-          queueMicrotask(() => [...(topics.get(topic) ?? [])].forEach((h) => h(copy)));
+          schedule(() => [...(topics.get(topic) ?? [])].forEach((h) => h(copy)));
         },
         close: () => void set.delete(onMessage),
       };
@@ -30,9 +56,15 @@ function world() {
     randomBytes: (n) => crypto.getRandomValues(new Uint8Array(n)),
     newId: () => `joiner-${String(++ids).padStart(4, "0")}`,
     after: (fn, ms) => { const t = { at: now + ms, fn }; timers.push(t); return () => void (timers = timers.filter((x) => x !== t)); },
-    subtle: crypto.subtle,
+    subtle,
   };
-  const settle = async () => { for (let i = 0; i < 20; i++) await tick(); };
+  const settle = async () => {
+    for (;;) {
+      while (pending > 0) await new Promise<void>((r) => waiters.push(r));
+      for (let i = 0; i < 6 && pending === 0; i++) await Promise.resolve();
+      if (pending === 0) return;
+    }
+  };
   const advance = async (ms: number) => {
     const end = now + ms;
     for (;;) {

@@ -30,7 +30,7 @@ async function openContextMenuOn(el: Element) {
   await act(async () => {
     el.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: 120, clientY: 120 }));
   });
-  await tick(25);
+  await tick(0);
   return document.querySelector("[role=menu]");
 }
 
@@ -38,7 +38,7 @@ async function submitForm(form: HTMLFormElement) {
   await act(async () => {
     form.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
   });
-  await tick(25);
+  await tick(0);
 }
 
 beforeEach(() => {
@@ -152,7 +152,7 @@ describe("EpisodeGrid anime binge power features", () => {
         input.focus();
         input.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
       });
-      await tick(15);
+      await tick(0);
       expect(input.value).toBe("");
       expect(document.activeElement).not.toBe(input);
       expect(parentEscapes).toBe(0);
@@ -228,7 +228,7 @@ describe("EpisodeGrid anime binge power features", () => {
 
       // Click "Mark Ep 1–5 as Watched" -> saves Ep 2, 3, 4, 5 as watched in one batch
       await click(markUpToItem!);
-      await tick(40);
+      await tick(0);
 
       expect(savedBatches).toHaveLength(1);
       expect(savedBatches[0]!.map((r) => r.videoId)).toEqual([
@@ -248,7 +248,7 @@ describe("EpisodeGrid anime binge power features", () => {
       const undoBtn = byText(toast!, "button", "Undo");
       expect(undoBtn).not.toBeNull();
       await click(undoBtn!);
-      await tick(40);
+      await tick(0);
 
       expect(savedBatches).toHaveLength(2);
       expect(savedBatches[1]!).toHaveLength(4);

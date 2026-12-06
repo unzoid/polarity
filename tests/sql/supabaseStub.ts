@@ -10,6 +10,80 @@ export const migrations = () => readdirSync(join(SUPABASE, "migrations")).filter
 export type Db = PGlite;
 export const SERVICE = "service_role";
 
+const SNAPSHOT_BEFORE = ["compact_storage", "anime_link_removals", "friends_on_by_default", "profile_pin_and_limit"];
+
+interface SharedPool {
+  db: PGlite;
+  proxy: PGlite;
+  all: string[];
+  snapshots: Map<number, Blob | File>;
+  grantedAll: boolean;
+}
+
+let sharedPool: Promise<SharedPool> | null = null;
+
+function borrowedProxy(db: PGlite): PGlite {
+  return new Proxy(db, {
+    get(target, prop) {
+      if (prop === "close") return async () => {};
+      const val = Reflect.get(target, prop, target);
+      return typeof val === "function" ? val.bind(target) : val;
+    },
+  });
+}
+
+async function initSharedPool(): Promise<SharedPool> {
+  const db = await supabaseDb();
+  const all = migrations();
+  const cuts = new Set<number>([0]);
+  for (const name of SNAPSHOT_BEFORE) {
+    const idx = all.findIndex((f) => f.includes(name));
+    if (idx >= 0) cuts.add(idx);
+  }
+  const snapshots = new Map<number, Blob | File>();
+  for (let i = 0; i < all.length; i++) {
+    if (cuts.has(i)) snapshots.set(i, await db.dumpDataDir("none"));
+    await db.exec(sqlFile(`migrations/${all[i]}`));
+  }
+  return { db, proxy: borrowedProxy(db), all, snapshots, grantedAll: false };
+}
+
+function getSharedPool(): Promise<SharedPool> {
+  return (sharedPool ??= initSharedPool().catch((e) => {
+    sharedPool = null;
+    throw e;
+  }));
+}
+
+async function resetSharedDb(pool: SharedPool, wantGrantAll: boolean) {
+  const { db } = pool;
+  await db.exec(`
+    reset role;
+    set session_replication_role = default;
+    select set_config('request.jwt.claim.sub', '', false), set_config('realtime.topic', '', false);
+    do $$ begin
+      if to_regprocedure('public.polar_every_episode()') is not null then
+        drop function public.polar_every_episode();
+        drop trigger if exists progress_sync on public.progress;
+        create trigger progress_sync before insert or update on public.progress
+          for each row execute function public.progress_newest();
+      end if;
+    end $$;
+    truncate auth.users, realtime.sent, realtime.messages,
+      public.tv_sign_in, public.tv_sign_in_tries, public.friend_tries, public.friend_presence,
+      public.friend_chosen, public.friend_settings, public.friendships, public.profiles,
+      public.playlists, public.profile_settings, public.anime_links, public.library, public.progress
+      restart identity cascade;
+  `);
+  if (pool.grantedAll && !wantGrantAll) {
+    await db.exec(`revoke all on public.tv_sign_in, public.tv_sign_in_tries, public.friend_tries, public.friend_presence from authenticated;`);
+    pool.grantedAll = false;
+  } else if (!pool.grantedAll && wantGrantAll) {
+    await db.exec(`grant all on all tables in schema public to authenticated;`);
+    pool.grantedAll = true;
+  }
+}
+
 export const TEST_IDS = {
   A: "00000000-0000-0000-0000-00000000000a",
   B: "00000000-0000-0000-0000-00000000000b",
@@ -79,18 +153,34 @@ export const hex = (b: Uint8Array) => "\\x" + Buffer.from(b).toString("hex");
 export async function migratedDb(
   opts: { users?: readonly string[]; profiles?: readonly SeedProfile[]; stopBefore?: string; grantAll?: boolean; asUser?: string | null } = {},
 ) {
-  const db = await supabaseDb();
-  const all = migrations();
-  const cut = opts.stopBefore ? all.findIndex((f) => f.includes(opts.stopBefore!)) : all.length;
-  if (opts.stopBefore && cut < 0) throw new Error(`missing migration matching ${opts.stopBefore}`);
-  for (const f of all.slice(0, cut)) await db.exec(sqlFile(`migrations/${f}`));
+  const pool = await getSharedPool();
+  const { all } = pool;
+  let db: PGlite;
+  let cut: number;
+
+  if (opts.stopBefore) {
+    cut = all.findIndex((f) => f.includes(opts.stopBefore!));
+    if (cut < 0) throw new Error(`missing migration matching ${opts.stopBefore}`);
+    let baseCut = 0;
+    for (const snapCut of pool.snapshots.keys()) {
+      if (snapCut <= cut && snapCut > baseCut) baseCut = snapCut;
+    }
+    db = new PGlite({ loadDataDir: pool.snapshots.get(baseCut) });
+    await db.waitReady;
+    for (const f of all.slice(baseCut, cut)) await db.exec(sqlFile(`migrations/${f}`));
+    if (opts.grantAll) await db.exec(`grant all on all tables in schema public to authenticated;`);
+  } else {
+    cut = all.length;
+    await resetSharedDb(pool, !!opts.grantAll);
+    db = pool.proxy;
+  }
+
   if (opts.users?.length) await db.exec(`insert into auth.users(id) values ${opts.users.map((u) => `('${u}')`).join(",")}`);
   if (opts.profiles?.length) {
     const av = opts.profiles.some((p) => p[3]);
     const vals = opts.profiles.map(([id, u, n, a]) => `('${id}','${u}','${n}'${av ? `,'${a ?? "blue"}'` : ""})`).join(",");
     await db.exec(`insert into profiles(id, user_id, name${av ? ", avatar" : ""}) values ${vals}`);
   }
-  if (opts.grantAll) await db.exec(`grant all on all tables in schema public to authenticated;`);
   if (opts.asUser !== undefined) await as(db, opts.asUser);
   return {
     db,

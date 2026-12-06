@@ -5,13 +5,14 @@
  * `buildChannel === "dev"` and `WATCH_LOG`, which the bundler folds to constants, so in a release
  * bundle they are dropped, not just hidden.
  *
- *   bun scripts/releaseBundle.ts [folder]
+ *   bun scripts/releaseBundle.ts [folder] [--release-dir <path>] [--dev-dir <path>]
  *
- * builds the web app twice, as a dev build and as a release (`VITE_POLAR_CHANNEL`), into `folder`
- * (default: a temporary one), and fails if any marker below is in the release bundle, or if one is
- * missing from the dev bundle (a marker that no longer matches the code would check nothing).
+ * builds the web app as a release (`VITE_POLAR_CHANNEL=release`) and as a dev build in parallel
+ * into `folder` (default: a temporary one), or reuses existing build output via `--release-dir` /
+ * `--dev-dir`, and fails if any marker below is in the release bundle, or if one is missing from
+ * the dev bundle (a marker that no longer matches the code would check nothing).
  */
-import { mkdtempSync, readdirSync, readFileSync, rmSync, statSync } from "node:fs";
+import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, relative, sep } from "node:path";
 
@@ -56,28 +57,69 @@ export function bundleProblems(releaseDir: string, devDir: string, markers = DEV
   return [...inRelease, ...stale];
 }
 
-function build(channel: "release" | "dev", outDir: string) {
-  const run = Bun.spawnSync(["bunx", "vite", "build", "--outDir", outDir, "--emptyOutDir", "--logLevel", "warn"], {
+function viteCommand(outDir: string): string[] {
+  const localVite = join(process.cwd(), "node_modules", "vite", "bin", "vite.js");
+  const args = ["build", "--outDir", outDir, "--emptyOutDir", "--logLevel", "warn"];
+  return existsSync(localVite) ? [process.execPath, localVite, ...args] : ["bunx", "vite", ...args];
+}
+
+async function build(channel: "release" | "dev", outDir: string) {
+  const proc = Bun.spawn(viteCommand(outDir), {
     env: { ...process.env, VITE_POLAR_CHANNEL: channel },
-    stdout: "inherit",
-    stderr: "inherit",
+    stdout: "pipe",
+    stderr: "pipe",
   });
-  if (run.exitCode !== 0) throw new Error(`The ${channel} build failed`);
+  const [stdout, stderr, exitCode] = await Promise.all([
+    new Response(proc.stdout).text(),
+    new Response(proc.stderr).text(),
+    proc.exited,
+  ]);
+  if (stdout) process.stdout.write(stdout);
+  if (stderr) process.stderr.write(stderr);
+  if (exitCode !== 0) throw new Error(`The ${channel} build failed`);
+}
+
+function parseCli(argv: string[]): { givenRoot?: string; givenReleaseDir?: string; givenDevDir?: string } {
+  let givenRoot: string | undefined;
+  let givenReleaseDir: string | undefined;
+  let givenDevDir: string | undefined;
+  for (let i = 0; i < argv.length; i++) {
+    const arg = argv[i]!;
+    if (arg === "--release-dir") {
+      givenReleaseDir = argv[++i];
+      if (!givenReleaseDir) throw new Error("--release-dir requires a path");
+    } else if (arg.startsWith("--release-dir=")) {
+      givenReleaseDir = arg.slice("--release-dir=".length);
+      if (!givenReleaseDir) throw new Error("--release-dir requires a path");
+    } else if (arg === "--dev-dir") {
+      givenDevDir = argv[++i];
+      if (!givenDevDir) throw new Error("--dev-dir requires a path");
+    } else if (arg.startsWith("--dev-dir=")) {
+      givenDevDir = arg.slice("--dev-dir=".length);
+      if (!givenDevDir) throw new Error("--dev-dir requires a path");
+    } else if (!givenRoot) {
+      givenRoot = arg;
+    }
+  }
+  return { givenRoot, givenReleaseDir, givenDevDir };
 }
 
 if (import.meta.main) {
-  const given = process.argv[2];
-  const root = given ?? mkdtempSync(join(tmpdir(), "polar-bundles-"));
-  const releaseDir = join(root, "release");
-  const devDir = join(root, "dev");
+  const { givenRoot, givenReleaseDir, givenDevDir } = parseCli(process.argv.slice(2));
+  const needsTemp = !givenRoot && (!givenReleaseDir || !givenDevDir);
+  const root = givenRoot ?? (needsTemp ? mkdtempSync(join(tmpdir(), "polar-bundles-")) : "");
+  const releaseDir = givenReleaseDir ?? join(root, "release");
+  const devDir = givenDevDir ?? join(root, "dev");
   try {
-    build("release", releaseDir);
-    build("dev", devDir);
+    const tasks: Promise<void>[] = [];
+    if (!givenReleaseDir) tasks.push(build("release", releaseDir));
+    if (!givenDevDir) tasks.push(build("dev", devDir));
+    await Promise.all(tasks);
     const problems = bundleProblems(releaseDir, devDir);
     for (const p of problems) console.error(p);
     if (problems.length) process.exitCode = 1;
     else console.log(`The release bundle has none of the ${DEV_ONLY_MARKERS.length} dev-only markers; the dev bundle has them all.`);
   } finally {
-    if (!given) rmSync(root, { recursive: true, force: true });
+    if (needsTemp) rmSync(root, { recursive: true, force: true });
   }
 }

@@ -52,7 +52,7 @@ async function submit(label: string, value: string, button: string) {
   const input = field(label);
   await typeInput(input, value);
   await click(byText(input.closest("form")!, "button", button));
-  await tick(20);
+  await tick(0);
 }
 const text = () => document.body.textContent ?? "";
 const row = (title: string) => [...document.querySelectorAll<HTMLElement>(".settings-row-button")].find((b) => b.textContent?.includes(title))!;
@@ -65,11 +65,11 @@ const addAuth = async () => {
 
 async function turnOn() {
   await click(row("Two-step sign-in"));
-  await tick(20);
+  await tick(0);
   expect(row("Two-step sign-in").textContent).toContain("Off");
   expect(text()).toContain("There are no recovery codes.");
   await click(byText(document.body, "button", "Turn On"));
-  await tick(20);
+  await tick(0);
 }
 
 beforeEach(() => resetFakeSecurity());
@@ -98,7 +98,7 @@ test("A backup authenticator asks for a code from the first one before its QR co
   await turnOn();
   await submit("Code from the authenticator app", FAKE_TWO_STEP_CODE, "Confirm");
   await click(byText(document.body, "button", "Add a Backup Authenticator"));
-  await tick(20);
+  await tick(0);
   expect(document.querySelector("img.settings-qr")).toBeNull();
   await submit("Code from the authenticator app", "111111", "Continue");
   expect(alerts()).toContain("That code is wrong");
@@ -113,9 +113,9 @@ test("Turning it off asks for a code first; a wrong one leaves it on", async () 
   await addAuth();
   await mount({ ...(await signedIn()) });
   await click(row("Two-step sign-in"));
-  await tick(20);
+  await tick(0);
   await click(byText(document.body, ".settings-expand-form button", "Turn Off"));
-  await tick(20);
+  await tick(0);
   await submit("Code from the authenticator app", "999999", "Turn Off");
   expect(alerts()).toContain("That code is wrong");
   expect((await fakeAccount.twoStep.list()).length).toBe(1);
@@ -131,14 +131,14 @@ test("Signing in with two-step on: no user until authenticator code, wrong code,
   await fakeAccount.auth.signOut();
   const a = await mount(null);
   await act(() => account.verifyCode("robin@example.com", "123456"));
-  await tick(20);
+  await tick(0);
   expect(byText(document.body, "h1", "Two-Step Sign-In")).toBeTruthy();
   expect(account.user).toBeNull();
   expect(document.querySelector("[data-testid=who]")).toBeNull();
   expect(text()).toContain("Authenticator 1");
 
   await typeInput(field("Authenticator code"), "000000");
-  await tick(20);
+  await tick(0);
   expect(document.querySelector(".si-wrong")?.textContent).toContain("incorrect");
   expect(account.user).toBeNull();
 
@@ -146,16 +146,16 @@ test("Signing in with two-step on: no user until authenticator code, wrong code,
   await click(byText(document.body, "button", "Authenticator 2"));
   expect(text()).toContain("Authenticator 2");
   await typeInput(field("Authenticator code"), FAKE_TWO_STEP_CODE);
-  await tick(20);
+  await tick(0);
   expect(document.querySelector("[data-testid=who]")!.textContent).toBe("Signed in as robin@example.com");
   await a.unmount();
 
   await fakeAccount.auth.signOut();
   await mount(null);
   await act(() => account.verifyCode("robin@example.com", "123456"));
-  await tick(20);
+  await tick(0);
   await click(document.querySelector<HTMLElement>('button[aria-label="Back to sign in"]')!);
-  await tick(20);
+  await tick(0);
   expect(text()).toContain("Signed out");
   expect(await fakeAccount.auth.current()).toBeNull();
 });
@@ -172,7 +172,7 @@ test("A device signed in by another device's approval asks for no authenticator 
 test("Changing the email: validation, waiting for both codes, and persisting pending state across mounts", async () => {
   const a = await mount({ ...(await signedIn()) });
   await click(row("Email address"));
-  await tick(20);
+  await tick(0);
   expect(row("Email address").textContent).toContain("robin@example.com");
 
   for (const [addr, err] of [
@@ -207,7 +207,7 @@ test("Changing the email: validation, waiting for both codes, and persisting pen
   await mount({ ...(await signedIn()) });
   expect(row("Email address").textContent).toContain("Waiting for confirmation of later@example.com");
   await click(row("Email address"));
-  await tick(20);
+  await tick(0);
   expect(field("Code sent to later@example.com")).toBeTruthy();
   await click(byText(document.body, "button", "Use Another Address"));
   expect(field("New email address")).toBeTruthy();

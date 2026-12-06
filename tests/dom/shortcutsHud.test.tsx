@@ -1,12 +1,13 @@
-import { afterEach, describe, expect, mock, test } from "bun:test";
+import { afterEach, describe, expect, jest, mock, test } from "bun:test";
 import { act, useState } from "react";
 import { PlayerOsdPill, type PlayerOsdMessage } from "../../src/components/player/PlayerOsdPill";
 import { ShortcutsHud } from "../../src/components/player/ShortcutsHud";
 import { useSubtitleSyncKeys, type UseSubtitleSyncKeysOptions } from "../../src/components/player/useSubtitleSyncKeys";
 import { bind, closeSettings, resetBindings, useSettingsOverlay } from "../../src/lib/settings";
-import { byText, click, press, render, tick, unmountRendered } from "./render";
+import { advanceTimers, byText, click, press, render, unmountRendered } from "./render";
 
 afterEach(async () => {
+  jest.useRealTimers();
   await unmountRendered();
   resetBindings();
   closeSettings();
@@ -114,6 +115,7 @@ describe("ShortcutsHud", () => {
 
 describe("PlayerOsdPill", () => {
   test("displays message, auto-hides after durationMs, and resets timer on rapid updates", async () => {
+    jest.useFakeTimers();
     const onDismiss = mock(() => {});
     const msg1: PlayerOsdMessage = { id: 1, label: "Speed", detail: "1.25x", kind: "speed" };
     const msg2: PlayerOsdMessage = { id: 2, label: "Speed", detail: "1.5x", kind: "speed" };
@@ -127,23 +129,23 @@ describe("PlayerOsdPill", () => {
     expect(pill()?.textContent).toContain("Speed 1.25x");
 
     // Rapid update before 80ms expires should reset the timer
-    await tick(45);
+    await advanceTimers(45, 0);
     await rerender(<PlayerOsdPill message={msg2} durationMs={80} onDismiss={onDismiss} />);
     expect(pill()?.getAttribute("data-visible")).toBe("true");
     expect(pill()?.textContent).toContain("Speed 1.5x");
 
     // At 45ms after second update, still visible
-    await tick(45);
+    await advanceTimers(45, 0);
     expect(pill()?.getAttribute("data-visible")).toBe("true");
     expect(onDismiss).toHaveBeenCalledTimes(0);
 
     // After full duration expires, hides and calls onDismiss
-    await tick(60);
+    await advanceTimers(60, 0);
     expect(onDismiss).toHaveBeenCalledTimes(1);
     expect(pill()?.getAttribute("data-visible")).toBe("false");
 
     // After exit transition window, unmounts cleanly
-    await tick(200);
+    await advanceTimers(200, 0);
     expect(pill()).toBeNull();
   });
 

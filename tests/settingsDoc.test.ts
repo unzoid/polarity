@@ -1,5 +1,10 @@
-import { describe, expect, test } from "bun:test";
+import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import { setDefaultRoundsForTests } from "../src/lib/account/secrets";
 import { changedFrom, firstDoc, fromWire, mergeDocs, sameDoc, sealing, synced, toWire, withDefaults, withUnknown, type Doc } from "../src/lib/account/settingsDoc";
+
+let restoreRounds: (() => void) | undefined;
+beforeAll(() => { restoreRounds = setDefaultRoundsForTests(1_000); });
+afterAll(() => { restoreRounds?.(); });
 
 const defaults = { autoplayNext: true, seekStep: 10, subtitleStyle: { size: 1, color: "#FFFFFF" }, tmdbKey: null, metadataSource: "cinemeta" };
 const read = (v: Record<string, unknown>) => ({
