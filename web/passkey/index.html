@@ -158,6 +158,8 @@
           return;
         }
 
+        cancelBtn.addEventListener("click", () => sendBack(req, { error: "cancelled" }));
+
         const isReg = req.mode === "register";
         const cta = isReg ? "Add Passkey" : "Sign In with Passkey";
         titleEl.textContent = isReg ? "Add a passkey" : "Sign in with a passkey";
@@ -200,7 +202,6 @@
             errorEl.textContent = (err && err.message) || "Passkey verification didn't finish. Try again.";
           }
         });
-        cancelBtn.addEventListener("click", () => sendBack(req, { error: "cancelled" }));
         goBtn.focus();
       })();
     </script>

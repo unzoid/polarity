@@ -3,7 +3,8 @@ import { Layout } from "../components/Layout";
 
 type EarlyHandoverState = {
   link: string;
-  left: boolean;
+  hidden: boolean;
+  blurred: boolean;
   startedAt: number;
   cleanup: () => void;
 };
@@ -32,32 +33,44 @@ export function Handover(props: { title: string; lede: string; link: string | nu
     if (!props.link) return setMissed(true);
 
     const early = window.__polarityHandover;
-    let left = early?.left ?? false;
+    const sameEarly = early && early.link === props.link ? early : null;
+    early?.cleanup();
+    let hidden = sameEarly?.hidden ?? false;
+    let blurred = sameEarly?.blurred ?? false;
+    let timedOut = false;
+
     const away = () => {
-      if (document.visibilityState === "hidden") left = true;
+      if (document.visibilityState === "hidden") hidden = true;
     };
     const blur = () => {
-      left = true;
+      blurred = true;
+    };
+    const focus = () => {
+      blurred = false;
+      if (timedOut && !hidden) setMissed(true);
     };
     document.addEventListener("visibilitychange", away);
     window.addEventListener("blur", blur);
+    window.addEventListener("focus", focus);
 
     // Only trigger open() here if the synchronous inline script did not already launch it.
     let remaining = WAIT_MS;
-    if (early && early.link === props.link) {
-      remaining = Math.max(0, WAIT_MS - (Date.now() - early.startedAt));
+    if (sameEarly) {
+      remaining = Math.max(0, WAIT_MS - (Date.now() - sameEarly.startedAt));
     } else {
       open();
     }
 
     const t = window.setTimeout(() => {
-      if (!left && !early?.left) setMissed(true);
+      timedOut = true;
+      if (!hidden && !blurred) setMissed(true);
     }, remaining);
 
     onCleanup(() => {
       window.clearTimeout(t);
       document.removeEventListener("visibilitychange", away);
       window.removeEventListener("blur", blur);
+      window.removeEventListener("focus", focus);
       early?.cleanup();
     });
   });

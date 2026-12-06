@@ -15,9 +15,11 @@ export const SITES = [
   "https://www.imdb.com/title/*",
   "https://m.imdb.com/title/*",
   "https://www.imdb.com/*/title/*",
+  "https://m.imdb.com/*/title/*",
   "https://www.themoviedb.org/movie/*",
   "https://www.themoviedb.org/tv/*",
-  "https://anilist.co/anime/*",
+  // AniList is a single-page app: an anime page can be reached from any of its pages without a load.
+  "https://anilist.co/*",
   "https://myanimelist.net/anime/*",
   "https://trakt.tv/movies/*",
   "https://trakt.tv/shows/*",

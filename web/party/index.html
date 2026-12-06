@@ -29,12 +29,14 @@
           if (/^[A-Za-z0-9_-]{43}$/.test(tok)) link = "polarity://party/" + tok;
         }
         if (!link) return;
-        var st = { link: link, left: false, startedAt: Date.now() };
-        var away = function () { st.left = st.left || document.visibilityState === "hidden"; };
-        var blur = function () { st.left = true; };
+        var st = { link: link, hidden: false, blurred: false, startedAt: Date.now() };
+        var away = function () { if (document.visibilityState === "hidden") st.hidden = true; };
+        var blur = function () { st.blurred = true; };
+        var focus = function () { st.blurred = false; };
         document.addEventListener("visibilitychange", away);
         window.addEventListener("blur", blur);
-        st.cleanup = function () { document.removeEventListener("visibilitychange", away); window.removeEventListener("blur", blur); };
+        window.addEventListener("focus", focus);
+        st.cleanup = function () { document.removeEventListener("visibilitychange", away); window.removeEventListener("blur", blur); window.removeEventListener("focus", focus); };
         window.__polarityHandover = st;
         location.href = link;
       })();

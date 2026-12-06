@@ -67,11 +67,14 @@ const readRelease = (() => ensureRelease()()) as ReleaseReader;
 Object.defineProperty(readRelease, "loading", { get: () => ensureRelease().loading });
 export const release = readRelease;
 
-function detectPlatform(): Platform | null {
+export function detectPlatform(): Platform | null {
   if (typeof navigator === "undefined") return null;
   const ua = navigator.userAgent;
   if (/Windows/i.test(ua)) return "windows";
-  if (/Macintosh|Mac OS X/i.test(ua) && !/iPhone|iPad/i.test(ua)) return "macos";
+  if (/Macintosh|Mac OS X/i.test(ua)) {
+    if (/iPhone|iPad|iPod/i.test(ua) || navigator.maxTouchPoints > 1) return null;
+    return "macos";
+  }
   if (/Linux/i.test(ua) && !/Android/i.test(ua)) return "linux";
   return null;
 }

@@ -11,17 +11,38 @@ const PAGE = "together-page";
 
 // Menus last across restarts of the background script; made again when the extension is installed,
 // updated, or the browser starts, so there's never a stale or a doubled one.
+let buildingMenus = false;
+let rebuildMenus = false;
+
+function ignoreLastError() {
+  void chrome.runtime.lastError;
+}
+
 function makeMenus() {
+  if (buildingMenus) {
+    rebuildMenus = true;
+    return;
+  }
+  buildingMenus = true;
+  rebuildMenus = false;
   chrome.contextMenus.removeAll(() => {
-    chrome.contextMenus.create({ id: LINK, title: "Watch together in Polarity", contexts: ["link"], targetUrlPatterns: VIDEO_PATTERNS });
-    chrome.contextMenus.create({ id: PAGE, title: "Watch together in Polarity", contexts: ["page", "video"], documentUrlPatterns: VIDEO_PATTERNS });
+    ignoreLastError();
+    let pending = 2;
+    const done = () => {
+      ignoreLastError();
+      if (--pending > 0) return;
+      buildingMenus = false;
+      if (rebuildMenus) makeMenus();
+    };
+    chrome.contextMenus.create({ id: LINK, title: "Watch together in Polarity", contexts: ["link"], targetUrlPatterns: VIDEO_PATTERNS }, done);
+    chrome.contextMenus.create({ id: PAGE, title: "Watch together in Polarity", contexts: ["page", "video"], documentUrlPatterns: VIDEO_PATTERNS }, done);
   });
 }
 chrome.runtime.onInstalled.addListener(makeMenus);
 chrome.runtime.onStartup.addListener(makeMenus);
 
 chrome.contextMenus.onClicked.addListener((info, tab) => {
-  const url = info.menuItemId === LINK ? info.linkUrl : info.menuItemId === PAGE ? info.pageUrl : undefined;
+  const url = info.menuItemId === LINK ? info.linkUrl : info.menuItemId === PAGE ? (info.frameUrl ?? info.pageUrl) : undefined;
   // The patterns only narrow where the menu shows; the link is checked again here.
   if (!isVideoAddress(url)) return;
   const name = info.menuItemId === LINK ? info.linkText : tab?.title;

@@ -1,4 +1,5 @@
 import { expect, test } from "bun:test";
+import { SITES } from "../build";
 import { isVideoAddress, openPage, pageName, titleFromAddress, titleFromLinks, togetherPage, VIDEO_PATTERNS, youtubeVideo } from "../src/ids";
 
 test("a database's title page gives the title; IMDb says through og:type whether it's a film or a show", () => {
@@ -17,7 +18,7 @@ test("a database's title page gives the title; IMDb says through og:type whether
 test("lists, searches, people, sub-pages, episodes and lookalike hosts get no button", () => {
   for (const [href, og] of [
     ["https://www.imdb.com/title/tt0000001/", "video.episode"], ["https://www.imdb.com/title/tt0000001/", null],
-    ["https://www.imdb.com/title/tt0000001/fullcredits", "video.movie"], ["https://www.imdb.com/chart/top/", "video.movie"],
+    ["https://www.imdb.com/title/tt0000001/fullcredits", "video.movie"], ["https://www.imdb.com/title/tt0000001/maindetails", "video.movie"], ["https://www.imdb.com/chart/top/", "video.movie"],
     ["https://www.imdb.com/list/ls000000001/", null], ["https://www.imdb.com/fr/chart/top/", "video.movie"],
     ["https://www.imdb.com/name/nm0000001/", null], ["https://www.themoviedb.org/movie", null],
     ["https://www.themoviedb.org/movie/603-an-open-film/cast", null], ["https://www.themoviedb.org/person/1-someone", null],
@@ -34,6 +35,8 @@ test("Trakt and Letterboxd title pages give the title through their links to IMD
   expect(titleFromLinks("https://trakt.tv/movies/an-open-film-2008", links)).toEqual({ db: "imdb", type: "movie", id: "tt0000003" });
   expect(titleFromLinks("https://app.trakt.tv/shows/a-made-up-show", ["https://www.themoviedb.org/tv/77"])).toEqual({ db: "tmdb", type: "series", id: 77 });
   expect(titleFromLinks("https://letterboxd.com/film/an-open-film/", links)).toEqual({ db: "imdb", type: "movie", id: "tt0000003" });
+  expect(titleFromLinks("https://letterboxd.com/film/an-open-film/", ["https://www.imdb.com/title/tt0000003/maindetails"])).toEqual({ db: "imdb", type: "movie", id: "tt0000003" });
+  expect(titleFromLinks("https://letterboxd.com/film/an-open-film/", ["https://www.imdb.com/title/tt0000003/maindetails/"])).toEqual({ db: "imdb", type: "movie", id: "tt0000003" });
   expect(titleFromLinks("https://letterboxd.com/film/a-mini-series/", ["https://www.themoviedb.org/tv/88/"])).toEqual({ db: "tmdb", type: "series", id: 88 });
   expect(titleFromLinks("https://letterboxd.com/film/an-open-film/", ["https://example.com/"])).toBeNull();
   for (const href of [
@@ -85,5 +88,15 @@ test("Watch together goes to the website's /party page with the video in the fra
   expect(u.search).toBe("");
   expect(Object.fromEntries(new URLSearchParams(u.hash.slice(1)))).toEqual({ u: "https://www.youtube.com/watch?v=abc-DEF_123", t: "75", n: "An open film" });
   expect(new URLSearchParams(new URL(togetherPage("https://media.example.com/film.mp4", Number.NaN)).hash.slice(1)).get("t")).toBe("0");
+  expect(new URLSearchParams(new URL(togetherPage("https://media.example.com/film.mp4", Number.POSITIVE_INFINITY)).hash.slice(1)).get("t")).toBe("0");
+  expect(new URLSearchParams(new URL(togetherPage("https://media.example.com/film.mp4", Number.NEGATIVE_INFINITY)).hash.slice(1)).get("t")).toBe("0");
+  expect(new URLSearchParams(new URL(togetherPage("https://media.example.com/film.mp4", -42)).hash.slice(1)).get("t")).toBe("0");
+  expect(new URLSearchParams(new URL(togetherPage("https://media.example.com/film.mp4", 1_000_000)).hash.slice(1)).get("t")).toBe("86400");
   expect(pageName(`  Two\nlines‮${"x".repeat(300)}`)).toBe(`Two lines${"x".repeat(191)}`);
+});
+
+test("manifest match patterns include AniList SPA routes and localized mobile IMDb", () => {
+  expect(SITES).toContain("https://anilist.co/*");
+  expect(SITES).not.toContain("https://anilist.co/anime/*");
+  expect(SITES).toContain("https://m.imdb.com/*/title/*");
 });

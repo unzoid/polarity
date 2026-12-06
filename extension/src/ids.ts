@@ -6,6 +6,7 @@ export const SITE = "https://getpolar.app";
 export const LINK_MAX = 2048;
 
 const IMDB_PATH = /^(?:\/[a-z]{2}(?:-[a-z]{2})?)?\/title\/(tt\d{1,10})\/?$/;
+const IMDB_LINK_PATH = /^(?:\/[a-z]{2}(?:-[a-z]{2})?)?\/title\/(tt\d{1,10})(?:\/maindetails)?\/?$/;
 const TMDB_PATH = /^\/(movie|tv)\/([1-9]\d{0,9})(?:-[^/]*)?\/?$/;
 const ANIME_PATH = /^\/anime\/([1-9]\d{0,9})(?:\/[^/]+)?\/?$/;
 const TRAKT_LISTS = new Set(["trending", "popular", "favorited", "recommended", "watched", "collected", "anticipated", "boxoffice", "streaming", "calendar", "new", "premieres"]);
@@ -65,7 +66,7 @@ export function titleFromLinks(href: string, hrefs: readonly string[]): Title | 
     const link = parse(raw);
     if (!link) continue;
     const h = host(link);
-    if (!imdb && h === "imdb.com") imdb = IMDB_PATH.exec(link.pathname)?.[1] ?? null;
+    if (!imdb && h === "imdb.com") imdb = IMDB_LINK_PATH.exec(link.pathname)?.[1] ?? null;
     if (!tmdb && h === "themoviedb.org") {
       const t = TMDB_PATH.exec(link.pathname);
       if (t) tmdb = { type: t[1] === "tv" ? "series" : "movie", id: Number(t[2]) };
@@ -116,7 +117,8 @@ export const pageName = (text: string | null | undefined): string =>
   (text ?? "").replace(/\s+/g, " ").replace(/[\p{Cc}\p{Cf}]/gu, "").replace(/ - YouTube$/, "").trim().slice(0, 200);
 
 export function togetherPage(url: string, at = 0, name = ""): string {
-  const q = new URLSearchParams({ u: url, t: String(Math.max(0, Math.floor(at) || 0)) });
+  const t = Number.isFinite(at) ? Math.min(86400, Math.max(0, Math.floor(at))) : 0;
+  const q = new URLSearchParams({ u: url, t: String(t) });
   const n = pageName(name);
   if (n) q.set("n", n);
   return `${SITE}/party/#${q}`;

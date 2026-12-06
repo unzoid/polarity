@@ -3,6 +3,7 @@
 
 declare namespace chrome {
   namespace runtime {
+    const lastError: { message?: string } | undefined;
     const onInstalled: { addListener(fn: () => void): void };
     const onStartup: { addListener(fn: () => void): void };
   }
@@ -11,13 +12,17 @@ declare namespace chrome {
     interface OnClickData {
       menuItemId: string | number;
       linkUrl?: string;
+      frameUrl?: string;
       pageUrl?: string;
       srcUrl?: string;
       /** Firefox only: the link's text. */
       linkText?: string;
     }
     function removeAll(done?: () => void): void;
-    function create(props: { id: string; title: string; contexts: ContextType[]; targetUrlPatterns?: string[]; documentUrlPatterns?: string[] }): void;
+    function create(
+      props: { id: string; title: string; contexts: ContextType[]; targetUrlPatterns?: string[]; documentUrlPatterns?: string[] },
+      callback?: () => void,
+    ): void;
     const onClicked: { addListener(fn: (info: OnClickData, tab?: { index: number; title?: string }) => void): void };
   }
   namespace tabs {

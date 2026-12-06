@@ -46,8 +46,10 @@ test("Letterboxd's film page: the title comes from its links to IMDb and TMDB, o
   expect(page.link()).toBeNull();
   page.win.document.body.innerHTML = '<a href="https://www.imdb.com/title/tt0000003/maindetails">IMDb</a><a href="https://www.themoviedb.org/movie/42/">TMDB</a>';
   page.tick();
-  // IMDb's link has a sub-page here: TMDB's is used.
-  expect(page.link()!.getAttribute("href")).toBe("https://getpolar.app/watch/?type=movie&id=tmdb%3A42");
+  expect(page.link()!.getAttribute("href")).toBe("https://getpolar.app/watch/?type=movie&id=tt0000003");
+
+  const imdbOnly = visit("https://letterboxd.com/film/an-open-film/", "", '<a href="https://www.imdb.com/title/tt0000004/maindetails">IMDb</a>');
+  expect(imdbOnly.link()!.getAttribute("href")).toBe("https://getpolar.app/watch/?type=movie&id=tt0000004");
 });
 
 test("a YouTube video offers Watch together, from where it's playing, and follows the page without a reload", () => {
@@ -67,6 +69,20 @@ test("a YouTube video offers Watch together, from where it's playing, and follow
   page.win.history.pushState({}, "", "/shorts/zyx-WVU_987");
   page.tick();
   expect(new URLSearchParams(new URL(page.link()!.getAttribute("href")!).hash.slice(1)).get("u")).toBe("https://www.youtube.com/watch?v=zyx-WVU_987");
+});
+
+test("YouTube Shorts reads currentTime from the active Short rather than an earlier video", () => {
+  const page = visit(
+    "https://www.youtube.com/shorts/zyx-WVU_987",
+    "<title>Short clip - YouTube</title>",
+    '<ytd-reel-video-renderer><video class="html5-main-video"></video></ytd-reel-video-renderer><ytd-reel-video-renderer is-active><video class="html5-main-video"></video></ytd-reel-video-renderer>',
+  );
+  const videos = page.win.document.querySelectorAll("video");
+  Object.defineProperty(videos[0], "currentTime", { value: 99, configurable: true });
+  Object.defineProperty(videos[1], "currentTime", { value: 14.9, configurable: true });
+  const link = page.link()!;
+  link.dispatchEvent(new page.win.Event("pointerdown"));
+  expect(new URLSearchParams(new URL(link.getAttribute("href")!).hash.slice(1)).get("t")).toBe("14");
 });
 
 test("Hide takes the button away on this page only", () => {

@@ -30,7 +30,11 @@ function buttonHere(): Button | null {
   const href = location.href;
   const video = youtubeVideo(href);
   if (video) {
-    const playing = () => document.querySelector<HTMLVideoElement>("video.html5-main-video, video");
+    const playing = () =>
+      document.querySelector<HTMLVideoElement>("ytd-reel-video-renderer[is-active] video") ??
+      document.querySelector<HTMLVideoElement>("#movie_player video.html5-main-video") ??
+      document.querySelector<HTMLVideoElement>("video.html5-main-video") ??
+      document.querySelector<HTMLVideoElement>("video");
     return { label: "Watch together in Polarity", href: () => togetherPage(youtubeLink(video), playing()?.currentTime ?? 0, document.title) };
   }
   const og = document.querySelector('meta[property="og:type"]')?.getAttribute("content");
