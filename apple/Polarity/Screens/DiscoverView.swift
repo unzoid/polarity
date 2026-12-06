@@ -765,6 +765,7 @@ struct CatalogGridContent: View {
     @State private var hasMore = true
     @State private var errorMessage: String?
     @State private var loadMoreError: String?
+    @State private var requestToken = 0
 
     @Environment(\.polarCardStyle) private var cardStyle
     @Environment(\.motionReduced) private var reduceMotion
@@ -847,6 +848,7 @@ struct CatalogGridContent: View {
                                 .onAppear {
                                     if index >= max(0, filteredItems.count - 6),
                                        hasMore,
+                                       !loading,
                                        !loadingMore,
                                        seedId == nil {
                                         Task { await loadMore() }
@@ -904,10 +906,18 @@ struct CatalogGridContent: View {
 
     private func loadInitial() async {
         guard let client = model.client else { return }
+        requestToken += 1
+        let token = requestToken
         loading = true
+        loadingMore = false
         errorMessage = nil
         loadMoreError = nil
         hasMore = seedId == nil && (addonCatalog?.supportsSkip ?? true)
+        defer {
+            if token == requestToken {
+                loading = false
+            }
+        }
         do {
             let fetched: [Card]
             if let seedId {
@@ -923,24 +933,29 @@ struct CatalogGridContent: View {
             } else {
                 fetched = try await client.catalog(kind: contentType, id: catalogId, skip: 0, genre: genre)
             }
+            guard token == requestToken, !Task.isCancelled else { return }
             rawFetchedCount = fetched.count
             rawItems = deduplicated(fetched)
             let canPage = seedId == nil && (addonCatalog?.supportsSkip ?? true)
             hasMore = canPage && fetched.count >= 15
         } catch {
-            if !Task.isCancelled {
-                errorMessage = error.localizedDescription
-                rawItems = []
-                rawFetchedCount = 0
-            }
+            guard token == requestToken, !Task.isCancelled else { return }
+            errorMessage = error.localizedDescription
+            rawItems = []
+            rawFetchedCount = 0
         }
-        loading = false
     }
 
     private func loadMore() async {
-        guard let client = model.client, !loadingMore, hasMore else { return }
+        guard let client = model.client, !loading, !loadingMore, hasMore else { return }
+        let token = requestToken
         loadingMore = true
         loadMoreError = nil
+        defer {
+            if token == requestToken {
+                loadingMore = false
+            }
+        }
         let skip = UInt32(max(rawFetchedCount, rawItems.count))
         do {
             let page: [Card]
@@ -955,6 +970,7 @@ struct CatalogGridContent: View {
             } else {
                 page = try await client.catalog(kind: contentType, id: catalogId, skip: skip, genre: genre)
             }
+            guard token == requestToken, !Task.isCancelled else { return }
             rawFetchedCount += page.count
             let existing = Set(rawItems.map(\.id))
             let fresh = page.filter { !existing.contains($0.id) }
@@ -964,11 +980,9 @@ struct CatalogGridContent: View {
                 rawItems.append(contentsOf: fresh)
             }
         } catch {
-            if !Task.isCancelled {
-                loadMoreError = error.localizedDescription
-            }
+            guard token == requestToken, !Task.isCancelled else { return }
+            loadMoreError = error.localizedDescription
         }
-        loadingMore = false
     }
 
     private func cardAccessibilityLabel(_ card: Card) -> String {

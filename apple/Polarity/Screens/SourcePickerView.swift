@@ -1048,6 +1048,7 @@ struct SourcesOverlayView: View {
             connectionMbps: nil,
             isAnime: request.isAnime
         )
+        guard !Task.isCancelled else { return }
         response = result
         loading = false
 

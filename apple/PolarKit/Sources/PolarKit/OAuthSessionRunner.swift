@@ -10,8 +10,10 @@ public final class OAuthSessionRunner: NSObject, ASWebAuthenticationPresentation
 
     private var activeSession: ASWebAuthenticationSession?
     private var activeContinuation: CheckedContinuation<URL, Error>?
+    private var activeSessionID: UInt64 = 0
 
     public func cancelActiveSession() {
+        activeSessionID &+= 1
         activeSession?.cancel()
         activeSession = nil
         if let pending = activeContinuation {
@@ -20,7 +22,13 @@ public final class OAuthSessionRunner: NSObject, ASWebAuthenticationPresentation
         }
     }
 
-    private func finishActiveSession(url: URL?, error: (any Error)?) {
+    private func cancelSession(sessionID: UInt64) {
+        guard sessionID == activeSessionID else { return }
+        cancelActiveSession()
+    }
+
+    private func finishActiveSession(sessionID: UInt64, url: URL?, error: (any Error)?) {
+        guard sessionID == activeSessionID else { return }
         activeSession = nil
         guard let continuation = activeContinuation else { return }
         activeContinuation = nil
@@ -35,27 +43,33 @@ public final class OAuthSessionRunner: NSObject, ASWebAuthenticationPresentation
 
     public func authenticate(url: URL, callbackScheme: String) async throws -> URL {
         cancelActiveSession()
+        activeSessionID &+= 1
+        let sessionID = activeSessionID
         return try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { continuation in
+                guard self.activeSessionID == sessionID, !Task.isCancelled else {
+                    continuation.resume(throwing: URLError(.cancelled))
+                    return
+                }
                 self.activeContinuation = continuation
                 let session = Self.makeSession(
                     url: url,
                     callbackScheme: callbackScheme
                 ) { [weak self] callbackURL, error in
                     Task { @MainActor in
-                        self?.finishActiveSession(url: callbackURL, error: error)
+                        self?.finishActiveSession(sessionID: sessionID, url: callbackURL, error: error)
                     }
                 }
                 session.presentationContextProvider = self
                 session.prefersEphemeralWebBrowserSession = false
                 self.activeSession = session
                 if !session.start() {
-                    self.finishActiveSession(url: nil, error: URLError(.cannotOpenFile))
+                    self.finishActiveSession(sessionID: sessionID, url: nil, error: URLError(.cannotOpenFile))
                 }
             }
         } onCancel: {
             Task { @MainActor in
-                OAuthSessionRunner.shared.cancelActiveSession()
+                OAuthSessionRunner.shared.cancelSession(sessionID: sessionID)
             }
         }
     }

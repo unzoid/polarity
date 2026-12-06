@@ -87,8 +87,13 @@ struct NotificationsSettingsView: View {
                     get: { seasonsEnabled },
                     set: { enabled in
                         seasonsEnabled = enabled
-                        if enabled && model.notifications.permission == .notDetermined {
-                            Task { await requestAndRefresh() }
+                        Task {
+                            if enabled && model.notifications.permission == .notDetermined {
+                                _ = await model.notifications.requestPermission()
+                            }
+                            if model.notifications.permission == .granted, let client = model.client {
+                                await model.notifications.refreshUpcomingSchedule(using: client)
+                            }
                         }
                     }
                 ))
@@ -150,7 +155,7 @@ struct NotificationsSettingsView: View {
                         if refreshing { ProgressView() }
                     }
                 }
-                .disabled(refreshing || model.notifications.permission != .granted || !model.notifications.episodesEnabled)
+                .disabled(refreshing || model.notifications.permission != .granted || !showsNotificationsOn)
 
                 if model.notifications.scheduledCount > 0 {
                     Button(role: .destructive) {
@@ -180,13 +185,19 @@ struct NotificationsSettingsView: View {
         .task {
             await model.notifications.refreshStatus()
         }
+        .onChange(of: notifyScope) { _, _ in
+            rescheduleIfPermitted()
+        }
+        .onChange(of: notifyPacing) { _, _ in
+            rescheduleIfPermitted()
+        }
         .onChange(of: scenePhase) { _, phase in
             guard phase == .active else { return }
             Task {
                 let before = model.notifications.permission
                 await model.notifications.refreshStatus()
                 if before != .granted && model.notifications.permission == .granted,
-                   model.notifications.episodesEnabled,
+                   showsNotificationsOn,
                    let client = model.client {
                     await model.notifications.refreshUpcomingSchedule(using: client)
                 }
@@ -199,6 +210,13 @@ struct NotificationsSettingsView: View {
         case .granted: .green
         case .denied: .orange
         case .notDetermined: .secondary
+        }
+    }
+
+    private func rescheduleIfPermitted() {
+        guard model.notifications.permission == .granted, let client = model.client else { return }
+        Task {
+            await model.notifications.refreshUpcomingSchedule(using: client)
         }
     }
 

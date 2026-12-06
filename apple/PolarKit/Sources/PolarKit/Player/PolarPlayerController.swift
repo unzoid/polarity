@@ -87,7 +87,7 @@ private final class MpvDelegateProxy: NSObject, PolarMpvEngineDelegate, @uncheck
     }
 
     func mpvEngine(_ engine: PolarMpvEngine, didFailWithMessage message: String) {
-        withOwner { $0.handleFailure(message) }
+        withOwner { $0.handleEngineFailure(message) }
     }
 }
 
@@ -219,6 +219,7 @@ public final class PolarPlayerController {
     private var saveTask: Task<Void, Never>?
     private var upNextTask: Task<Void, Never>?
     private var loadTask: Task<Void, Never>?
+    private var hydrationTask: Task<Void, Never>?
     private var startupWatchdogTask: Task<Void, Never>?
     private var previewTask: Task<Void, Never>?
     private var previewFetchedVideoId: String?
@@ -231,6 +232,7 @@ public final class PolarPlayerController {
 
     // Candidate failover & startup safeguard state
     private var loadGeneration: UInt64 = 0
+    private var activeEngineGeneration: UInt64 = 0
     private var remainingCandidates: [Source] = []
     private var failedAddonsInSession: Set<String> = []
     private var attemptedCount = 0
@@ -324,6 +326,8 @@ public final class PolarPlayerController {
         self.expectedRuntimeSeconds = request.runtimeSec
         self.failedAddonsInSession = []
         self.attemptedCount = 0
+        self.hydrationTask?.cancel()
+        self.hydrationTask = nil
         self.hydrationStartedForVideoId = nil
 
         // Seed failover queue (deduped against primary source).
@@ -345,6 +349,7 @@ public final class PolarPlayerController {
 
     private func beginCandidateAttempt(source: Source, baseRequest: PlaybackSessionRequest, startAt: Double) {
         loadGeneration &+= 1
+        activeEngineGeneration = 0
         let gen = loadGeneration
         loadTask?.cancel()
         startupWatchdogTask?.cancel()
@@ -397,23 +402,31 @@ public final class PolarPlayerController {
 
             self.startupStage = "Connecting"
             self.armStartupWatchdog(generation: gen, isLocalFile: isLocalFile)
-            self.openStream(url: finalURL, headers: source.headers, startSeconds: startAt)
+            self.openStream(url: finalURL, headers: source.headers, startSeconds: startAt, generation: gen)
             self.applySubtitlePreferences()
             if abs(self.speed - 1) > 0.001 { self.setSpeed(self.speed) }
 
-            // Hydrate skip segments & external subtitles once per video without blocking playback.
-            if !isLocalFile, let clientRef, self.hydrationStartedForVideoId != currentReq.videoId {
-                self.hydrationStartedForVideoId = currentReq.videoId
-                async let segsTask = try? clientRef.skipSegments(videoId: currentReq.videoId)
-                async let subsTask = clientRef.subtitles(kind: currentReq.card.kind, videoId: currentReq.videoId)
-                let (segs, subs) = await (segsTask, subsTask)
-                if !Task.isCancelled, !self.closed, self.activeRequest?.videoId == currentReq.videoId {
-                    self.skipSegments = segs
-                    self.rebuildMergedSkipSegments()
-                    self.externalSubtitles = subs
-                    self.chooseExternalSubtitleIfNeeded()
-                }
-            }
+            // Hydrate skip segments & external subtitles once per video in a dedicated task
+            // that survives candidate failover.
+            self.hydrateMetadataIfNeeded(for: currentReq, isLocalFile: isLocalFile, client: clientRef)
+        }
+    }
+
+    private func hydrateMetadataIfNeeded(for request: PlaybackSessionRequest, isLocalFile: Bool, client: PolarClient?) {
+        guard !isLocalFile, let client, hydrationStartedForVideoId != request.videoId else { return }
+        hydrationStartedForVideoId = request.videoId
+        hydrationTask?.cancel()
+        let videoId = request.videoId
+        let kind = request.card.kind
+        hydrationTask = Task { [weak self] in
+            async let segsTask = try? client.skipSegments(videoId: videoId)
+            async let subsTask = client.subtitles(kind: kind, videoId: videoId)
+            let (segs, subs) = await (segsTask, subsTask)
+            guard let self, !Task.isCancelled, !self.closed, self.activeRequest?.videoId == videoId else { return }
+            self.skipSegments = segs
+            self.rebuildMergedSkipSegments()
+            self.externalSubtitles = subs
+            self.chooseExternalSubtitleIfNeeded()
         }
     }
 
@@ -449,8 +462,10 @@ public final class PolarPlayerController {
             return false
         }
 
-        // Stop any active playback from the rejected candidate immediately so no error audio/video leaks.
-        mpvEngine?.setPaused(true)
+        // Stop any active playback from the rejected candidate immediately so no error audio/video
+        // or stale engine callbacks leak into the next candidate.
+        activeEngineGeneration = 0
+        mpvEngine?.stop()
         teardownAVPlayer()
 
         let nextIdx = SourceAutoPickPlanner.nextCrossAddonIndex(
@@ -1034,9 +1049,11 @@ public final class PolarPlayerController {
     public func close() {
         guard !closed else { return }
         loadGeneration &+= 1
+        activeEngineGeneration = 0
         closed = true
         saveProgressNow()
         loadTask?.cancel()
+        hydrationTask?.cancel()
         startupWatchdogTask?.cancel()
         saveTask?.cancel()
         upNextTask?.cancel()
@@ -1045,6 +1062,8 @@ public final class PolarPlayerController {
         autoSkipNoticeTask?.cancel()
         sleepTask?.cancel()
         loadTask = nil
+        hydrationTask = nil
+        hydrationStartedForVideoId = nil
         startupWatchdogTask = nil
         saveTask = nil
         upNextTask = nil
@@ -1083,21 +1102,23 @@ public final class PolarPlayerController {
         }
     }
 
-    private func openStream(url: String, headers: [Header], startSeconds: Double) {
+    private func openStream(url: String, headers: [Header], startSeconds: Double, generation: UInt64) {
+        guard !closed, loadGeneration == generation else { return }
+        activeEngineGeneration = generation
         if let mpvEngine {
             let fields = headerFields(headers: headers)
             mpvEngine.loadURL(url, headers: fields, startSeconds: startSeconds)
             applyTune(tune)
             applySubtitleAppearance(subtitleAppearance)
         } else {
-            openAVPlayer(url: url, headers: headers, startSeconds: startSeconds)
+            openAVPlayer(url: url, headers: headers, startSeconds: startSeconds, generation: generation)
         }
     }
 
-    private func openAVPlayer(url: String, headers: [Header], startSeconds: Double) {
+    private func openAVPlayer(url: String, headers: [Header], startSeconds: Double, generation: UInt64) {
         teardownAVPlayer()
         guard let parsed = URL(string: url) else {
-            handleFailure("Invalid stream URL")
+            handleEngineFailure("Invalid stream URL")
             return
         }
         var headerMap: [String: String] = [:]
@@ -1128,11 +1149,15 @@ public final class PolarPlayerController {
 
         avStatusObservation = Self.observeItemStatus(item) { [weak self] status, errText in
             Task { @MainActor in
-                guard let self, !self.closed else { return }
+                guard let self,
+                      !self.closed,
+                      self.activeEngineGeneration == generation,
+                      self.loadGeneration == generation
+                else { return }
                 if status == .failed {
-                    self.handleFailure(errText ?? "AVPlayer failed to open stream")
+                    self.handleEngineFailure(errText ?? "AVPlayer failed to open stream")
                 } else if status == .readyToPlay, let currentItem = self.avPlayer?.currentItem {
-                    self.scheduleAVTrackLoad(for: currentItem)
+                    self.scheduleAVTrackLoad(for: currentItem, generation: generation)
                 }
             }
         }
@@ -1140,9 +1165,14 @@ public final class PolarPlayerController {
         let interval = CMTime(seconds: 0.5, preferredTimescale: 600)
         avTimeObserver = player.addPeriodicTimeObserver(forInterval: interval, queue: .main) { [weak self] time in
             Task { @MainActor in
-                guard let self, let currentItem = self.avPlayer?.currentItem else { return }
+                guard let self,
+                      !self.closed,
+                      self.activeEngineGeneration == generation,
+                      self.loadGeneration == generation,
+                      let currentItem = self.avPlayer?.currentItem
+                else { return }
                 if currentItem.status == .failed {
-                    self.handleFailure(currentItem.error?.localizedDescription ?? "AVPlayer failed to open stream")
+                    self.handleEngineFailure(currentItem.error?.localizedDescription ?? "AVPlayer failed to open stream")
                     return
                 }
                 let secs = time.seconds
@@ -1173,7 +1203,11 @@ public final class PolarPlayerController {
             queue: .main
         ) { [weak self] _ in
             Task { @MainActor in
-                self?.handleEOF()
+                guard let self,
+                      self.activeEngineGeneration == generation,
+                      self.loadGeneration == generation
+                else { return }
+                self.handleEOF()
             }
         }
         avFailObserver = NotificationCenter.default.addObserver(
@@ -1183,16 +1217,29 @@ public final class PolarPlayerController {
         ) { [weak self] note in
             let err = (note.userInfo?[AVPlayerItemFailedToPlayToEndTimeErrorKey] as? NSError)?.localizedDescription
             Task { @MainActor in
-                self?.handleFailure(err ?? "Playback stopped due to a network or decoding error")
+                guard let self,
+                      self.activeEngineGeneration == generation,
+                      self.loadGeneration == generation
+                else { return }
+                self.handleEngineFailure(err ?? "Playback stopped due to a network or decoding error")
             }
         }
     }
 
-    private func scheduleAVTrackLoad(for item: AVPlayerItem) {
+    private func scheduleAVTrackLoad(for item: AVPlayerItem, generation: UInt64) {
         avTrackLoadTask?.cancel()
         avTrackLoadTask = Task { @MainActor [weak self] in
-            guard let self, !self.closed else { return }
+            guard let self,
+                  !self.closed,
+                  self.activeEngineGeneration == generation,
+                  self.loadGeneration == generation
+            else { return }
             await self.refreshAVPlayerTracks(for: item)
+            guard !Task.isCancelled,
+                  !self.closed,
+                  self.activeEngineGeneration == generation,
+                  self.loadGeneration == generation
+            else { return }
             self.chooseAVTracksIfNeeded(for: item)
         }
     }
@@ -1412,13 +1459,17 @@ public final class PolarPlayerController {
                 return
             }
         }
-        if canOfferUpNext, preferences.nextUpAtCredits, upNextRemaining == nil {
-            let hasPostCredits = segments?.postCredits != nil
-            let nearOutro = !hasPostCredits && (segments?.outro.map { position >= $0.start } ?? false)
-            let nearEnd = duration > 120 && (duration - position) <= 15
-            if nearOutro || nearEnd {
+        let hasPostCredits = segments?.postCredits != nil
+        let nearOutro = !hasPostCredits && (segments?.outro.map { position >= $0.start } ?? false)
+        let nearEnd = duration > 120 && (duration - position) <= 15
+        if nearOutro || nearEnd {
+            if canOfferUpNext, preferences.nextUpAtCredits, upNextRemaining == nil {
                 startUpNextCountdown()
             }
+        } else if !ended, upNextTask != nil || upNextRemaining != nil {
+            upNextTask?.cancel()
+            upNextTask = nil
+            upNextRemaining = nil
         }
     }
 
@@ -1450,10 +1501,18 @@ public final class PolarPlayerController {
                 remaining -= 1
                 self.upNextRemaining = remaining
             }
+            if let self, !Task.isCancelled, !self.closed {
+                self.upNextTask = nil
+            }
         }
     }
 
+    private var isAcceptingEngineEvents: Bool {
+        !closed && activeEngineGeneration != 0 && activeEngineGeneration == loadGeneration
+    }
+
     fileprivate func handlePosition(_ value: Double) {
+        guard isAcceptingEngineEvents else { return }
         if let target = seekTarget, let issued = seekIssuedAt {
             if abs(value - target) > seekLandingTolerance && (ContinuousClock.now - issued) < seekStaleWindow {
                 return
@@ -1466,7 +1525,7 @@ public final class PolarPlayerController {
     }
 
     fileprivate func handleDuration(_ value: Double) {
-        guard !closed else { return }
+        guard isAcceptingEngineEvents else { return }
         if isSuspectedPlaceholderClip(duration: value) {
             if failoverFromCurrentSource(reason: "This source returned a placeholder error clip.") {
                 return
@@ -1485,24 +1544,29 @@ public final class PolarPlayerController {
     }
 
     fileprivate func handleBufferedPosition(_ value: Double) {
+        guard isAcceptingEngineEvents else { return }
         guard value.isFinite, value >= 0 else { return }
         bufferedPosition = value
     }
 
     fileprivate func handleSeeking(_ value: Bool) {
+        guard isAcceptingEngineEvents else { return }
         isSeeking = value
     }
 
     fileprivate func handlePaused(_ value: Bool) {
+        guard isAcceptingEngineEvents else { return }
         paused = value
         updateNowPlaying()
     }
 
     fileprivate func handleBuffering(_ value: Bool) {
+        guard isAcceptingEngineEvents else { return }
         buffering = value
     }
 
     fileprivate func handleTrackListJSON(_ json: String) {
+        guard isAcceptingEngineEvents else { return }
         tracks = PlaybackTrack.parseMpvTrackList(json: json)
         if let selectedExt = tracks.first(where: { $0.kind == "sub" && $0.selected && $0.isExternal })?.externalFilename {
             selectedExternalSubtitleURL = selectedExt
@@ -1511,6 +1575,7 @@ public final class PolarPlayerController {
     }
 
     fileprivate func handleChapterListJSON(_ json: String) {
+        guard isAcceptingEngineEvents else { return }
         chapters = PlaybackChapter.parseMpvChapterList(json: json)
         rebuildMergedSkipSegments()
     }
@@ -1566,13 +1631,21 @@ public final class PolarPlayerController {
         }
     }
 
-    /// A changed subtitle style, applied at once (Subtitle Style in the player); the delay set for this video
-    /// stays.
+    /// A changed subtitle style, applied at once (Subtitle Style in the player); playback settings and
+    /// the delay set for this video stay.
     public func applySubtitleStyle(from next: PlayerPreferences) {
         let delay = subtitleAppearance.delaySeconds
-        preferences = next
+        preferences.subtitleSize = next.subtitleSize
+        preferences.subtitleRaise = next.subtitleRaise
+        preferences.subtitleColor = next.subtitleColor
+        preferences.subtitleOpacity = next.subtitleOpacity
+        preferences.subtitleOutline = next.subtitleOutline
+        preferences.subtitleOutlineColor = next.subtitleOutlineColor
+        preferences.subtitleBackground = next.subtitleBackground
+        preferences.subtitleFont = next.subtitleFont
+        preferences.subtitleFontFromSubtitles = next.subtitleFontFromSubtitles
         applySubtitlePreferences()
-        if delay != 0 {
+        if abs(delay - subtitleAppearance.delaySeconds) > 0.0001 {
             var kept = subtitleAppearance
             kept.delaySeconds = delay
             applySubtitleAppearance(kept)
@@ -1610,7 +1683,7 @@ public final class PolarPlayerController {
     }
 
     fileprivate func handleLoaded() {
-        guard !closed else { return }
+        guard isAcceptingEngineEvents else { return }
         startupWatchdogTask?.cancel()
         startupWatchdogTask = nil
         if duration > 0, isSuspectedPlaceholderClip(duration: duration) {
@@ -1629,7 +1702,7 @@ public final class PolarPlayerController {
     }
 
     fileprivate func handleEOF() {
-        guard !closed else { return }
+        guard isAcceptingEngineEvents else { return }
         if isSuspectedPlaceholderClip(duration: duration) {
             if failoverFromCurrentSource(reason: "This source returned a placeholder error clip.") {
                 return
@@ -1645,6 +1718,11 @@ public final class PolarPlayerController {
         if activeRequest?.nextEpisode != nil, preferences.autoplayNext, !upNextDismissed {
             startUpNextCountdown()
         }
+    }
+
+    fileprivate func handleEngineFailure(_ message: String) {
+        guard isAcceptingEngineEvents else { return }
+        handleFailure(message)
     }
 
     fileprivate func handleFailure(_ message: String) {

@@ -11,6 +11,7 @@ struct SearchPage: Hashable {}
 ///   when `shouldFetchLiveText` is true).
 struct SearchView: View {
     @EnvironmentObject private var library: Library
+    @EnvironmentObject private var account: Account
 
     @State private var query = ""
     @State private var smartOutput: SmartSearchOutputFfi?
@@ -19,6 +20,8 @@ struct SearchView: View {
     @State private var excludedSignalIDs: [String] = []
     @State private var activePivot: SmartPivotInput?
     @State private var loadingPhaseA = false
+    @State private var loadingLive = false
+    @State private var searchGeneration = 0
 
     private static let vibePrompts: [String] = [
         "comforting christmas movie",
@@ -72,6 +75,22 @@ struct SearchView: View {
         return hit.card
     }
 
+    private var activeProfile: AccountProfile? {
+        if case let .watching(profile?) = account.state {
+            return profile
+        }
+        guard let status = library.client?.accountStatus(),
+              let activeId = status.activeProfileId else { return nil }
+        return status.profiles.first(where: { $0.id == activeId })
+    }
+
+    private var searchTaskId: String {
+        let profile = activeProfile
+        let limitPart = profile?.viewingLimit.map(String.init) ?? ""
+        let unratedPart = profile?.hideUnrated == true ? "1" : "0"
+        return "\(trimmedQuery)|\(excludedSignalIDs.joined(separator: ","))|\(activePivot?.anchorId ?? "")|\(profile?.id ?? ""):\(limitPart):\(unratedPart)"
+    }
+
     var body: some View {
         ScrollView(.vertical) {
             LazyVStack(alignment: .leading, spacing: 40) {
@@ -93,62 +112,85 @@ struct SearchView: View {
         .onChange(of: trimmedQuery) { oldVal, newVal in
             if oldVal != newVal { excludedSignalIDs = [] }
         }
-        .task(id: "\(trimmedQuery)|\(excludedSignalIDs.joined(separator: ","))|\(activePivot?.anchorId ?? "")") {
+        .task(id: searchTaskId) {
+            searchGeneration += 1
+            let generation = searchGeneration
             let trimmed = trimmedQuery
             guard hasQuery, let client = library.client else {
                 smartOutput = nil
                 liveResults = nil
                 hydratedById = [:]
                 loadingPhaseA = false
+                loadingLive = false
                 return
             }
 
+            liveResults = nil
             loadingPhaseA = true
+            loadingLive = false
+            defer {
+                if generation == searchGeneration {
+                    loadingPhaseA = false
+                    loadingLive = false
+                }
+            }
             if excludedSignalIDs.isEmpty && activePivot == nil {
                 try? await Task.sleep(for: .milliseconds(75))
             }
-            guard !Task.isCancelled else { return }
+            guard !Task.isCancelled, generation == searchGeneration else { return }
 
             let pivotReq = activePivot.map {
                 SmartPivotInput(anchorId: $0.anchorId, anchorTitle: $0.anchorTitle, modifier: trimmed)
             }
+            let profile = activeProfile
             let req = SmartSearchRequestFfi(
                 query: trimmed,
                 limit: 30,
                 excludeSignals: excludedSignalIDs,
                 allowAnime: true,
-                certMax: nil,
-                hideUnrated: false,
+                certMax: profile?.viewingLimit,
+                hideUnrated: profile?.hideUnrated ?? false,
                 pivot: pivotReq
             )
             let out = await client.smartSearchV2(req: req)
-            guard !Task.isCancelled else { return }
+            guard !Task.isCancelled, generation == searchGeneration else { return }
 
             smartOutput = out
+            let needsLive = out.shouldFetchLiveText && activePivot == nil
+            if needsLive {
+                loadingLive = true
+            }
             loadingPhaseA = false
 
-            if !out.shouldFetchLiveText || activePivot != nil {
+            if !needsLive {
                 liveResults = nil
                 let hydrateReq = Array((out.hits + out.neighbors.prefix(6)).prefix(24)).map { hit in
                     HydrateItemFfi(
                         id: hit.card.id,
-                        mediaType: hit.mediaType,
+                        mediaType: hit.card.kind,
                         tmdbId: nil,
                         anilistId: nil
                     )
                 }
                 if !hydrateReq.isEmpty {
                     let upgraded = await client.hydrateSmartHits(ids: hydrateReq)
-                    if !Task.isCancelled {
+                    if !Task.isCancelled, generation == searchGeneration {
                         var map = hydratedById
                         for c in upgraded { map[c.id] = c }
                         hydratedById = map
                     }
                 }
             } else {
+                defer {
+                    if generation == searchGeneration {
+                        loadingLive = false
+                    }
+                }
                 try? await Task.sleep(for: .milliseconds(160))
-                guard !Task.isCancelled else { return }
-                liveResults = try? await client.search(query: trimmed)
+                guard !Task.isCancelled, generation == searchGeneration else { return }
+                let fetched = try? await client.search(query: trimmed)
+                guard !Task.isCancelled, generation == searchGeneration else { return }
+                liveResults = fetched
             }
         }
     }
@@ -227,7 +269,7 @@ struct SearchView: View {
             .focusSection()
         }
 
-        if loadingPhaseA && displayHits.isEmpty {
+        if (loadingPhaseA || loadingLive) && displayHits.isEmpty && liveExtraCards.isEmpty {
             ProgressView().frame(maxWidth: .infinity)
         } else if displayHits.isEmpty && liveExtraCards.isEmpty {
             VStack(spacing: 24) {

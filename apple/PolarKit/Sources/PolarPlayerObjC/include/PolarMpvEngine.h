@@ -42,6 +42,7 @@ NS_ASSUME_NONNULL_BEGIN
 - (instancetype)init NS_UNAVAILABLE;
 
 - (void)loadURL:(NSString *)url headers:(NSArray<NSString *> *)headers startSeconds:(double)startSeconds;
+- (void)stop;
 - (void)setPaused:(BOOL)paused;
 - (void)togglePause;
 - (void)seekRelative:(double)seconds;

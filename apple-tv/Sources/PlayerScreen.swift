@@ -71,6 +71,7 @@ private struct PlayerStage: View {
         .onAppear {
             focused = true
             showBar()
+            updateIdleTimer()
         }
         .onPlayPauseCommand { togglePause() }
         .onTapGesture { togglePause() }
@@ -80,24 +81,34 @@ private struct PlayerStage: View {
             TrackPicker(tracks: player.tracks) { track, kind in player.choose(track, kind: kind) }
         }
         .onChange(of: player.paused) { _, paused in
+            updateIdleTimer()
             if paused { save() }
         }
+        .onChange(of: player.problem) { _, _ in
+            updateIdleTimer()
+        }
         .onChange(of: player.ended) { _, ended in
+            updateIdleTimer()
             if ended { close() }
         }
         .onChange(of: player.frameRate) { _, fps in
             applyDisplayFrameRate(fps)
         }
         .onChange(of: scenePhase) { _, phase in
-            guard phase != .active else { return }
-            player.pause()
-            save()
+            if phase != .active {
+                UIApplication.shared.isIdleTimerDisabled = false
+                player.pause()
+                save(flush: true)
+            } else {
+                updateIdleTimer()
+            }
         }
         .task { await saveEveryTenSeconds() }
         .onDisappear {
+            UIApplication.shared.isIdleTimerDisabled = false
             applyDisplayFrameRate(0)
             hideBar?.cancel()
-            save()
+            save(flush: true)
             player.close()
             library.refreshProgress()
             Task { await library.syncIfSignedIn() }
@@ -136,9 +147,15 @@ private struct PlayerStage: View {
         }
     }
 
+    private func updateIdleTimer() {
+        UIApplication.shared.isIdleTimerDisabled =
+            scenePhase == .active && !player.paused && player.problem == nil && !player.ended
+    }
+
     private func close() {
+        UIApplication.shared.isIdleTimerDisabled = false
         applyDisplayFrameRate(0)
-        save()
+        save(flush: true)
         dismiss()
     }
 
@@ -174,18 +191,33 @@ private struct PlayerStage: View {
     private func saveEveryTenSeconds() async {
         while !Task.isCancelled {
             try? await Task.sleep(for: .seconds(10))
+            guard !Task.isCancelled else { return }
             if !player.paused { save() }
         }
     }
 
     /// Saves where it got to, once it's known how long the video is.
-    private func save() {
-        guard let client = library.client, player.duration > 0, player.position > 0 else { return }
-        let resume = playing.resume(position: player.position, duration: player.duration, streamJson: source.streamJson)
-        do {
-            try client.saveProgress(resume: resume)
-        } catch {
-            NSLog("polar: progress not saved: %@", error.localizedDescription)
+    private func save(flush: Bool = false) {
+        guard let client = library.client else { return }
+        let duration = player.duration
+        if player.ended, duration.isFinite, duration > 0 {
+            let resume = playing.resume(position: duration, duration: duration, streamJson: source.streamJson)
+            do {
+                try client.markWatched(resume: resume)
+            } catch {
+                NSLog("polar: watched state not saved: %@", error.localizedDescription)
+            }
+        } else if duration.isFinite, duration > 0, player.position.isFinite, player.position > 0 {
+            let clampedPosition = min(player.position, duration)
+            let resume = playing.resume(position: clampedPosition, duration: duration, streamJson: source.streamJson)
+            do {
+                try client.saveProgress(resume: resume)
+            } catch {
+                NSLog("polar: progress not saved: %@", error.localizedDescription)
+            }
+        }
+        if flush {
+            try? client.flush()
         }
     }
 }
@@ -198,20 +230,28 @@ private struct PlayerBar: View {
     let paused: Bool
     let hasTracks: Bool
 
+    private var safePosition: Double {
+        position.isFinite && position > 0 ? position : 0
+    }
+
+    private var hasDuration: Bool {
+        duration.isFinite && duration > 0
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 18) {
             Spacer()
             Text(heading).font(.title3).bold().lineLimit(1)
-            if duration > 0 {
-                ProgressView(value: min(max(position / duration, 0), 1))
+            if hasDuration {
+                ProgressView(value: min(max(safePosition / duration, 0), 1))
             }
             HStack {
                 Image(systemName: paused ? "pause.fill" : "play.fill")
-                Text(timeText(position))
+                Text(timeText(safePosition))
                 Spacer()
                 Text(hasTracks ? "◀ ▶ 10 s  ·  ▼ Audio and subtitles" : "◀ ▶ 10 s").foregroundStyle(.secondary)
                 Spacer()
-                Text(duration > 0 ? "-\(timeText(max(duration - position, 0)))" : "")
+                Text(hasDuration ? "-\(timeText(max(duration - safePosition, 0)))" : "")
             }
             .font(.callout)
             .monospacedDigit()
@@ -228,7 +268,9 @@ private struct PlayerBar: View {
 
 /// `h:mm:ss`, or `m:ss` under an hour.
 func timeText(_ seconds: Double) -> String {
-    let total = Int(seconds.rounded(.down))
+    guard seconds.isFinite && seconds > 0 else { return "0:00" }
+    let clamped = min(seconds, 3_600_000_000)
+    let total = Int(clamped.rounded(.down))
     let (h, m, s) = (total / 3600, total / 60 % 60, total % 60)
     return h > 0 ? String(format: "%d:%02d:%02d", h, m, s) : String(format: "%d:%02d", m, s)
 }

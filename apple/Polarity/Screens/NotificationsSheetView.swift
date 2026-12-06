@@ -6,6 +6,7 @@ import SwiftUI
 /// swipe actions, deep-link tap handling, and light/dark theme fidelity.
 struct NotificationsSheetView: View {
     @Bindable var model: AppModel
+    var onOpenSettings: (() -> Void)? = nil
     @Environment(\.dismiss) private var dismiss
     @Environment(\.titleDrawer) private var drawer
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
@@ -98,8 +99,13 @@ struct NotificationsSheetView: View {
                         actionTitle: "Notification Settings",
                         actionIcon: "gearshape"
                     ) {
-                        dismiss()
-                        model.showingSettings = true
+                        if let onOpenSettings {
+                            onOpenSettings()
+                            dismiss()
+                        } else {
+                            dismiss()
+                            model.showingSettings = true
+                        }
                     }
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                 } else if groupedSections.isEmpty && filterUnreadOnly {
