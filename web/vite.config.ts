@@ -30,23 +30,30 @@ function apiDev(): Plugin {
   };
 }
 
-/** Preload the emitted Latin Inter Variable woff2 on pages that load the shared stylesheet. */
+/** Preload the emitted Polarity Sans SemiBold and Regular woff2 on pages with the shared stylesheet. */
 function preloadLatinFont(): Plugin {
   return {
     name: "preload-latin-font",
     enforce: "post",
     transformIndexHtml(html, ctx) {
-      if (!ctx.bundle) return html;
-      const font = Object.keys(ctx.bundle).find((k) => /inter-latin-wght-normal.*\.woff2$/i.test(k));
-      if (!font || !html.includes('rel="stylesheet"')) return html;
-      const href = `/${font.replace(/^\/+/, "")}`;
-      return [
-        {
-          tag: "link",
-          attrs: { rel: "preload", as: "font", type: "font/woff2", href, crossorigin: "" },
-          injectTo: "head",
+      if (!ctx.bundle || !html.includes('rel="stylesheet"')) return html;
+      const keys = Object.keys(ctx.bundle);
+      const fonts = [
+        keys.find((k) => /PolaritySans-SemiBold.*\.woff2$/i.test(k)),
+        keys.find((k) => /PolaritySans-Regular.*\.woff2$/i.test(k)),
+      ].filter((k): k is string => Boolean(k));
+      if (!fonts.length) return html;
+      return fonts.map((font) => ({
+        tag: "link",
+        attrs: {
+          rel: "preload",
+          as: "font",
+          type: "font/woff2",
+          href: `/${font.replace(/^\/+/, "")}`,
+          crossorigin: "",
         },
-      ];
+        injectTo: "head" as const,
+      }));
     },
   };
 }
