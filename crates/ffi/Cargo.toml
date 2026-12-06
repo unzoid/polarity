@@ -8,13 +8,9 @@ publish = false
 
 [lib]
 name = "polar_ffi"
-# staticlib: linked into the tvOS app (one per target, packed as an XCFramework).
-# cdylib: what `uniffi-bindgen` reads the interface from when it writes the Swift side.
-crate-type = ["lib", "staticlib", "cdylib"]
-
-[features]
-# The `uniffi-bindgen` tool below; the app's library doesn't need it.
-bindgen = ["uniffi/cli", "uniffi/cargo-metadata"]
+# Default to `rlib` so desktop workspace builds and tests skip linking multi-hundred-MB
+# staticlib/cdylib archives; `scripts/apple-core.sh` requests `cdylib`/`staticlib` explicitly.
+crate-type = ["rlib"]
 
 [dependencies]
 polar-account.workspace = true
@@ -30,8 +26,3 @@ tokio.workspace = true
 futures.workspace = true
 thiserror.workspace = true
 uniffi = { version = "0.32", default-features = false, features = ["tokio"] }
-
-[[bin]]
-name = "uniffi-bindgen"
-path = "src/bin/uniffi-bindgen.rs"
-required-features = ["bindgen"]
