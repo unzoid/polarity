@@ -29,24 +29,37 @@ runs:
     - name: Build (macOS)
       if: runner.os == 'macOS'
       shell: bash
-      env: { CI: 'true' }
+      env:
+        CI: 'true'
+        HOMEBREW_NO_AUTO_UPDATE: '1'
+        HOMEBREW_NO_INSTALL_CLEANUP: '1'
       run: |
         brew install mpv
         bun scripts/bundle-libmpv.ts
+        bun scripts/macSources.ts src-tauri/vendor/libmpv/formulae.json "$RUNNER_TEMP/mpv-sources.tar" >"$RUNNER_TEMP/mac-sources.log" 2>&1 &
+        mac_src_pid=$!
         extra=()
         [ -n "${{ inputs.extra-conf }}" ] && extra=(-c "${{ inputs.extra-conf }}")
+        tauri_rc=0
         bunx tauri build --bundles app,dmg \
           -c src-tauri/vendor/libmpv/tauri.conf.json \
           -c '{"bundle":{"macOS":{"signingIdentity":"-","hardenedRuntime":false}}}' \
-          "${extra[@]}" -- --locked
-        bun scripts/macSources.ts src-tauri/vendor/libmpv/formulae.json "target/release/bundle/Polarity_${{ inputs.version }}_aarch64_mpv-sources.tar"
+          "${extra[@]}" -- --locked || tauri_rc=$?
+        src_rc=0
+        wait "$mac_src_pid" || src_rc=$?
+        echo "::group::macSources.ts output"
+        cat "$RUNNER_TEMP/mac-sources.log" || true
+        echo "::endgroup::"
+        [ "$tauri_rc" -eq 0 ] || exit "$tauri_rc"
+        [ "$src_rc" -eq 0 ] || exit "$src_rc"
+        mv "$RUNNER_TEMP/mpv-sources.tar" "target/release/bundle/Polarity_${{ inputs.version }}_aarch64_mpv-sources.tar"
     - name: Build (Linux)
       if: runner.os == 'Linux'
       shell: bash
       run: |
         pkgs="libwebkit2gtk-4.1-dev libsoup-3.0-dev libayatana-appindicator3-dev librsvg2-dev libxdo-dev libssl-dev libudev-dev file"
         [ "${{ inputs.channel }}" = "release" ] && pkgs="$pkgs rpm"
-        sudo apt-get update && sudo apt-get install -y --no-install-recommends $pkgs
+        scripts/ci-apt.sh --no-install-recommends $pkgs
         if [ "${{ inputs.channel }}" = "dev" ]; then
           bunx tauri build --bundles deb,appimage -c "${{ inputs.extra-conf }}" -- --locked
         else
