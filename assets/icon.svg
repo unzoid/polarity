@@ -1,4 +1,61 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
-  <rect width="64" height="64" rx="14" fill="#16a34a"/>
-  <text x="32" y="32" dy="0.35em" text-anchor="middle" font-family="ui-sans-serif, system-ui, -apple-system, sans-serif" font-size="32" font-weight="600" fill="#ffffff">R</text>
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
+  <defs>
+    <clipPath id="squircle">
+      <path d="M 512 10 C 768 10, 886 10, 950 74 C 1014 138, 1014 256, 1014 512 C 1014 768, 1014 886, 950 950 C 886 1014, 768 1014, 512 1014 C 256 1014, 138 1014, 74 950 C 10 886, 10 768, 10 512 C 10 256, 10 138, 74 74 C 138 10, 256 10, 512 10 Z" />
+    </clipPath>
+    <linearGradient id="bg-base" x1="0%" y1="100%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#6DD5FA" />
+      <stop offset="32%" stop-color="#B06BFF" />
+      <stop offset="68%" stop-color="#F66B8B" />
+      <stop offset="100%" stop-color="#FFD048" />
+    </linearGradient>
+    <radialGradient id="bg-violet" cx="12%" cy="32%" r="65%">
+      <stop offset="0%" stop-color="#C05CFF" stop-opacity="0.88" />
+      <stop offset="60%" stop-color="#B55CFF" stop-opacity="0.2" />
+      <stop offset="100%" stop-color="#B55CFF" stop-opacity="0" />
+    </radialGradient>
+    <radialGradient id="bg-cyan" cx="10%" cy="94%" r="62%">
+      <stop offset="0%" stop-color="#64E8FF" stop-opacity="0.95" />
+      <stop offset="55%" stop-color="#7EA6FF" stop-opacity="0.35" />
+      <stop offset="100%" stop-color="#7EA6FF" stop-opacity="0" />
+    </radialGradient>
+    <radialGradient id="bg-coral" cx="84%" cy="66%" r="55%">
+      <stop offset="0%" stop-color="#FF6D7A" stop-opacity="0.68" />
+      <stop offset="100%" stop-color="#B25BFF" stop-opacity="0" />
+    </radialGradient>
+    <radialGradient id="bg-gold" cx="92%" cy="10%" r="62%">
+      <stop offset="0%" stop-color="#FFE15A" stop-opacity="0.95" />
+      <stop offset="48%" stop-color="#FF9A3C" stop-opacity="0.65" />
+      <stop offset="100%" stop-color="#FF6D86" stop-opacity="0" />
+    </radialGradient>
+    <linearGradient id="delta-fill" x1="82%" y1="14%" x2="18%" y2="90%">
+      <stop offset="0%" stop-color="#FFFCF6" />
+      <stop offset="65%" stop-color="#F6EFFB" stop-opacity="0.92" />
+      <stop offset="100%" stop-color="#E7DDFC" stop-opacity="0.72" />
+    </linearGradient>
+    <linearGradient id="delta-rim" x1="85%" y1="10%" x2="15%" y2="90%">
+      <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.95" />
+      <stop offset="100%" stop-color="#C8B6FA" stop-opacity="0.5" />
+    </linearGradient>
+    <linearGradient id="edge-sheen" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.6" />
+      <stop offset="18%" stop-color="#FFFFFF" stop-opacity="0.14" />
+      <stop offset="82%" stop-color="#FFFFFF" stop-opacity="0.06" />
+      <stop offset="100%" stop-color="#FFFFFF" stop-opacity="0.36" />
+    </linearGradient>
+    <filter id="drop" x="-18%" y="-18%" width="136%" height="136%">
+      <feDropShadow dx="-8" dy="24" stdDeviation="26" flood-color="#531F87" flood-opacity="0.34" />
+    </filter>
+  </defs>
+  <g clip-path="url(#squircle)">
+    <rect width="1024" height="1024" fill="url(#bg-base)" />
+    <rect width="1024" height="1024" fill="url(#bg-violet)" />
+    <rect width="1024" height="1024" fill="url(#bg-cyan)" />
+    <rect width="1024" height="1024" fill="url(#bg-coral)" />
+    <rect width="1024" height="1024" fill="url(#bg-gold)" />
+  </g>
+  <path d="M 512 10 C 768 10, 886 10, 950 74 C 1014 138, 1014 256, 1014 512 C 1014 768, 1014 886, 950 950 C 886 1014, 768 1014, 512 1014 C 256 1014, 138 1014, 74 950 C 10 886, 10 768, 10 512 C 10 256, 10 138, 74 74 C 138 10, 256 10, 512 10 Z" fill="none" stroke="url(#edge-sheen)" stroke-width="10" />
+  <g filter="url(#drop)">
+    <path fill="url(#delta-fill)" stroke="url(#delta-rim)" stroke-width="6" fill-rule="evenodd" d="M279.04,143.36 L734.72,143.36 L734.72,261.12 L466.43,261.12 L672.77,437.76 A245.76 250.88 0 1 1 437.76,391.68 L279.04,256.00 Z M401.92,629.76 a112.64,128.00 0 1 0 225.28,0 a112.64,128.00 0 1 0 -225.28,0 Z" />
+  </g>
 </svg>

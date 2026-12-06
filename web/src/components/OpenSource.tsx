@@ -81,7 +81,11 @@ export function OpenSource() {
                     aria-hidden="true"
                     class="absolute top-1/2 left-1/2 size-14 -translate-1/2 text-icon drop-shadow-[0_0_24px_var(--flute-glow)] sm:size-16"
                   >
-                    <path d="M22 0l6 16 16 6-16 6-6 16-6-16L0 22l16-6z" fill="currentColor" />
+                    <path
+                      d="M9.86 3H33.35V9.07H19.52L30.15 18.17A12.67 12.93 0 1 1 18.04 15.8L9.86 8.81ZM16.19 28.07a5.81 6.6 0 1 0 11.62 0a5.81 6.6 0 1 0 -11.62 0Z"
+                      fill-rule="evenodd"
+                      fill="currentColor"
+                    />
                   </svg>
                 }
               >
