@@ -182,7 +182,7 @@ impl SmartSearchRequest {
 
 /// Classified query intent (`SPEC_V2.md §4.1`).
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(tag = "kind", rename_all = "camelCase")]
+#[serde(tag = "kind", rename_all = "camelCase", rename_all_fields = "camelCase")]
 pub enum SmartIntent {
     ExactTitle { anchor_id: String, anchor_title: String },
     FuzzyTitle { anchor_id: String, corrected_title: String },
@@ -1407,5 +1407,53 @@ pub(crate) mod tests {
         let knn = idx.knn_previews("movie", "tt0000001", 10);
         assert_eq!(knn.len(), 1);
         assert_eq!(knn[0].id, "tt0000002");
+    }
+
+    #[test]
+    fn smart_intent_serializes_camel_case_fields() {
+        let exact = SmartIntent::ExactTitle {
+            anchor_id: "tt0000001".into(),
+            anchor_title: "Dream Vault".into(),
+        };
+        let exact_json = serde_json::to_value(&exact).unwrap();
+        assert_eq!(
+            exact_json,
+            serde_json::json!({
+                "kind": "exactTitle",
+                "anchorId": "tt0000001",
+                "anchorTitle": "Dream Vault",
+            })
+        );
+        assert_eq!(serde_json::from_value::<SmartIntent>(exact_json).unwrap(), exact);
+
+        let fuzzy = SmartIntent::FuzzyTitle {
+            anchor_id: "tt0000002".into(),
+            corrected_title: "Looping Laughs".into(),
+        };
+        let fuzzy_json = serde_json::to_value(&fuzzy).unwrap();
+        assert_eq!(
+            fuzzy_json,
+            serde_json::json!({
+                "kind": "fuzzyTitle",
+                "anchorId": "tt0000002",
+                "correctedTitle": "Looping Laughs",
+            })
+        );
+        assert_eq!(serde_json::from_value::<SmartIntent>(fuzzy_json).unwrap(), fuzzy);
+
+        let pivot = SmartIntent::PivotLike {
+            anchor_id: "tt0000003".into(),
+            anchor_title: "Holiday Hearth".into(),
+        };
+        let pivot_json = serde_json::to_value(&pivot).unwrap();
+        assert_eq!(
+            pivot_json,
+            serde_json::json!({
+                "kind": "pivotLike",
+                "anchorId": "tt0000003",
+                "anchorTitle": "Holiday Hearth",
+            })
+        );
+        assert_eq!(serde_json::from_value::<SmartIntent>(pivot_json).unwrap(), pivot);
     }
 }

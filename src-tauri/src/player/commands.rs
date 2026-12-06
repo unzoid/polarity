@@ -13,7 +13,7 @@ use polar_player::tune::{FrameRateMatch, Tune};
 use serde_json::{json, Value};
 use tauri::{AppHandle, Manager, State, WebviewWindow};
 
-use super::autocrop::autocrop;
+use super::autocrop::{auto_deband, autocrop};
 #[cfg(windows)]
 use super::mpv_binary;
 #[cfg(mpv_apple)]
@@ -89,6 +89,27 @@ pub fn player_keep_awake(on: bool) {
     }
     #[cfg(not(target_os = "macos"))]
     let _ = on;
+}
+
+/// Hide the pointer over the playing video while the controls are hidden, and show it again. On a
+/// Mac it's hidden natively too (macos/cursor.m), so it hides again after a full screen Space
+/// switch; elsewhere the page's `cursor: none` is enough.
+#[tauri::command]
+pub fn player_set_cursor_hidden(window: WebviewWindow, hidden: bool) {
+    #[cfg(target_os = "macos")]
+    {
+        extern "C" {
+            fn polar_macos_set_cursor_hidden(nswindow: *mut std::ffi::c_void, hidden: std::ffi::c_int);
+        }
+        let w = window.clone();
+        let _ = window.run_on_main_thread(move || {
+            if let Ok(ns) = w.ns_window() {
+                unsafe { polar_macos_set_cursor_hidden(ns, hidden.into()) }
+            }
+        });
+    }
+    #[cfg(not(target_os = "macos"))]
+    let _ = (window, hidden);
 }
 
 /// The screen's brightness from 0 to 1, for the player's swipe on the left half. Android's comes
@@ -251,6 +272,7 @@ pub async fn mpv_load(
         }
         // A new file is measured afresh (autocrop): drop the last one's crop.
         let load = state.mpv.loads.fetch_add(1, Ordering::SeqCst) + 1;
+        state.mpv.ahead_notify.notify_one();
         state.mpv.held.store(false, Ordering::SeqCst);
         state.mpv.playhead.store(f64::NAN.to_bits(), Ordering::SeqCst);
         *state.mpv.source.locked() = Some(SourceInfo {
@@ -387,6 +409,14 @@ pub async fn mpv_load(
     Ok(())
 }
 
+fn loadfile_cmd(url: &str, options: &str, modern: bool) -> Value {
+    if modern {
+        json!(["loadfile", url, "replace", -1, options])
+    } else {
+        json!(["loadfile", url, "replace", options])
+    }
+}
+
 /// Builds the single pipelined IPC batch for `load_paused`: returns `(command, required)` pairs.
 #[allow(clippy::too_many_arguments)]
 fn build_load_batch(
@@ -398,14 +428,15 @@ fn build_load_batch(
     initial_props: &[(String, Value)],
     probing_opening: bool,
     start_paused: bool,
+    modern_loadfile: bool,
 ) -> Vec<(Value, bool)> {
-    let mut batch = Vec::with_capacity(8 + initial_props.len());
+    let mut batch = Vec::with_capacity(14 + initial_props.len());
     if zoom_nonzero {
         batch.push((json!(["set_property", "video-zoom", 0]), false));
     }
     let has_prop = |name: &str| initial_props.iter().any(|(k, _)| k == name);
-    // Reset persistent per-file track/deband state so Episode N's track selection or Auto deband
-    // never leaks onto Episode N+1 (HIGH-5).
+    // Reset persistent per-file track, picture, A-B loop, and deband state so Episode N's
+    // adjustments never leak onto Episode N+1 (HIGH-5).
     if !has_prop("aid") {
         batch.push((json!(["set_property", "aid", "auto"]), false));
     }
@@ -414,6 +445,16 @@ fn build_load_batch(
     }
     if !has_prop("secondary-sid") {
         batch.push((json!(["set_property", "secondary-sid", "no"]), false));
+    }
+    for prop in ["brightness", "contrast", "saturation", "gamma"] {
+        if !has_prop(prop) {
+            batch.push((json!(["set_property", prop, 0]), false));
+        }
+    }
+    for prop in ["ab-loop-a", "ab-loop-b"] {
+        if !has_prop(prop) {
+            batch.push((json!(["set_property", prop, "no"]), false));
+        }
     }
     batch.push((json!(["set_property", "deband", deband]), false));
     for (name, value) in initial_props {
@@ -424,15 +465,16 @@ fn build_load_batch(
     if load_paused_before {
         batch.push((json!(["set_property", "pause", true]), true));
     }
-    batch.push((json!(["loadfile", url, "replace", -1, options]), true));
+    batch.push((loadfile_cmd(url, options, modern_loadfile), true));
     if !load_paused_before {
         batch.push((json!(["set_property", "pause", false]), true));
     }
     batch
 }
 
-/// Send headers, reset per-file track/zoom/deband state, apply initial props, and load `url`
-/// in a single pipelined IPC batch.
+/// Send headers, reset per-file track/zoom/picture/A-B/deband state, apply initial props, and load
+/// `url` in a single pipelined IPC batch. Automatically retries the alternate `loadfile` arity
+/// (mpv 0.38+ 5-arg vs pre-0.38 4-arg) if mpv rejects the parameter count.
 #[allow(clippy::too_many_arguments)]
 async fn load_paused(
     state: &AppState,
@@ -445,11 +487,40 @@ async fn load_paused(
     start_paused: bool,
 ) -> Result<(), CmdError> {
     let zoom_nonzero = state.mpv.zoom_nonzero.swap(false, Ordering::Relaxed);
-    let batch = build_load_batch(zoom_nonzero, url, fields, options, deband, initial_props, probing_opening, start_paused);
+    let modern_loadfile = state.mpv.loadfile_modern.load(Ordering::Acquire);
+    let batch = build_load_batch(
+        zoom_nonzero,
+        url,
+        fields,
+        options,
+        deband,
+        initial_props,
+        probing_opening,
+        start_paused,
+        modern_loadfile,
+    );
+    let load_idx = batch.iter().position(|(c, _)| c.get(0).and_then(Value::as_str) == Some("loadfile"));
     let cmds: Vec<Value> = batch.iter().map(|(c, _)| c.clone()).collect();
     let results = state.mpv.request_batch(&cmds).await.map_err(CmdError::Player)?;
-    for (res, (_, required)) in results.into_iter().zip(batch.iter()) {
-        if *required {
+    for (i, (res, (_, required))) in results.into_iter().zip(batch.iter()).enumerate() {
+        if Some(i) == load_idx {
+            if let Err(err) = res {
+                if err.contains("invalid parameter") {
+                    let retry_modern = !modern_loadfile;
+                    let mut retry_cmds = vec![loadfile_cmd(url, options, retry_modern)];
+                    if !(probing_opening || start_paused) {
+                        retry_cmds.push(json!(["set_property", "pause", false]));
+                    }
+                    let retry_results = state.mpv.request_batch(&retry_cmds).await.map_err(CmdError::Player)?;
+                    for retry_res in retry_results {
+                        retry_res.map_err(CmdError::Player)?;
+                    }
+                    state.mpv.loadfile_modern.store(retry_modern, Ordering::Release);
+                    return Ok(());
+                }
+                return Err(CmdError::Player(err));
+            }
+        } else if *required {
             res.map_err(CmdError::Player)?;
         }
     }
@@ -599,7 +670,7 @@ async fn apply_tune(app: &AppHandle, mpv: &Mpv, tune: Tune) -> Result<(), String
 
     #[cfg(target_os = "android")]
     if was.frame_rate_match != tune.frame_rate_match || was.fullscreen != tune.fullscreen {
-        if tune.fullscreen && tune.frame_rate_match != polar_player::tune::FrameRateMatch::Off {
+        if tune.fullscreen && tune.frame_rate_match != FrameRateMatch::Off {
             let fps = mpv
                 .get_prop("container-fps")
                 .await
@@ -607,10 +678,10 @@ async fn apply_tune(app: &AppHandle, mpv: &Mpv, tune: Tune) -> Result<(), String
                 .and_then(|v| v.as_f64())
                 .filter(|f| f.is_finite() && (12.0..=120.0).contains(f))
                 .unwrap_or(0.0) as f32;
-            let seamless = tune.frame_rate_match == polar_player::tune::FrameRateMatch::Seamless;
-            super::android::set_surface_frame_rate(fps, seamless);
+            let seamless = tune.frame_rate_match == FrameRateMatch::Seamless;
+            let _ = tokio::task::spawn_blocking(move || super::android::set_surface_frame_rate(fps, seamless)).await;
         } else {
-            super::android::set_surface_frame_rate(0.0, true);
+            let _ = tokio::task::spawn_blocking(|| super::android::set_surface_frame_rate(0.0, true)).await;
         }
     }
     *mpv.hwdec_active.locked() = mode;
@@ -619,7 +690,40 @@ async fn apply_tune(app: &AppHandle, mpv: &Mpv, tune: Tune) -> Result<(), String
         let run = mpv.autocrop_run.fetch_add(1, Ordering::SeqCst) + 1;
         tauri::async_runtime::spawn(autocrop(app.clone(), run));
     }
+    let need_deband = tune.deband.is_auto() && !tune.autocrop;
+    let was_deband = was.deband.is_auto() && !was.autocrop;
+    if need_deband && !was_deband {
+        let run = mpv.deband_run.fetch_add(1, Ordering::SeqCst) + 1;
+        tauri::async_runtime::spawn(auto_deband(app.clone(), run));
+    }
     Ok(())
+}
+
+/// Apply the loaded video's `container-fps` to Android's surface frame rate once `file-loaded` or
+/// `video-reconfig` fires (when `apply_tune` ran before the stream's FPS was known).
+#[cfg(target_os = "android")]
+pub(super) async fn sync_android_frame_rate(mpv: &Mpv) {
+    let tune = *mpv.tuned.locked();
+    if !tune.fullscreen || tune.frame_rate_match == FrameRateMatch::Off {
+        return;
+    }
+    let fps = mpv
+        .get_prop("container-fps")
+        .await
+        .ok()
+        .and_then(|v| v.as_f64())
+        .filter(|f| f.is_finite() && (12.0..=120.0).contains(f))
+        .unwrap_or(0.0) as f32;
+    if fps <= 0.0 {
+        return;
+    }
+    // Re-check after await in case playback stopped or tune changed while querying mpv.
+    let tune = *mpv.tuned.locked();
+    if !mpv.is_connected() || !tune.fullscreen || tune.frame_rate_match == FrameRateMatch::Off {
+        return;
+    }
+    let seamless = tune.frame_rate_match == FrameRateMatch::Seamless;
+    let _ = tokio::task::spawn_blocking(move || super::android::set_surface_frame_rate(fps, seamless)).await;
 }
 
 /// Resets `tuned.frame_rate_match` to `Off` when cadence is active and returns whether
@@ -645,11 +749,18 @@ pub async fn mpv_stop(app: AppHandle, state: State<'_, AppState>, owner: Option<
     state.mpv.turns.stopped_by(owner);
     state.mpv.clear_active_owner(owner);
     state.mpv.thumbs.stop();
+    super::preroll::stop_ahead(&state.mpv);
+    *state.mpv.source.locked() = None;
+    *state.mpv.ahead.locked() = None;
+    *state.mpv.opening.locked() = None;
+    state.mpv.held.store(false, Ordering::SeqCst);
+    state.mpv.playhead.store(f64::NAN.to_bits(), Ordering::SeqCst);
+    state.mpv.ahead_notify.notify_one();
     if !state.mpv.is_connected() {
         return Ok(());
     }
     #[cfg(target_os = "android")]
-    super::android::set_surface_frame_rate(0.0, true);
+    let _ = tokio::task::spawn_blocking(|| super::android::set_surface_frame_rate(0.0, true)).await;
     state.mpv.schedule_idle_shutdown(&app);
     state.mpv.set_visible(false).await;
     let _tune_guard = state.mpv.tune_lock.lock().await;
@@ -778,40 +889,65 @@ mod tests {
             &initial,
             false,
             false,
+            true,
         );
         let cmds: Vec<Value> = batch.iter().map(|(c, _)| c.clone()).collect();
         assert_eq!(cmds[0], json!(["set_property", "video-zoom", 0]));
         assert!(cmds.contains(&json!(["set_property", "aid", "auto"])));
         assert!(cmds.contains(&json!(["set_property", "sid", "auto"])));
         assert!(cmds.contains(&json!(["set_property", "secondary-sid", "no"])));
+        for prop in ["brightness", "contrast", "saturation", "gamma"] {
+            assert!(cmds.contains(&json!(["set_property", prop, 0])), "{prop}");
+        }
+        assert!(cmds.contains(&json!(["set_property", "ab-loop-a", "no"])));
+        assert!(cmds.contains(&json!(["set_property", "ab-loop-b", "no"])));
         assert!(cmds.contains(&json!(["set_property", "deband", "no"])));
         assert!(cmds.contains(&json!(["set_property", "volume", 85])));
         assert!(cmds.contains(&json!(["set_property", "sub-scale", 1.15])));
         // When !probing_opening && !start_paused, `pause=false` is pipelined right after `loadfile`.
         let load_pos = cmds.iter().position(|c| c[0] == "loadfile").unwrap();
+        assert_eq!(
+            cmds[load_pos],
+            json!(["loadfile", "https://media.example.invalid/ep2.mkv", "replace", -1, "start=12.50"])
+        );
         assert_eq!(cmds[load_pos + 1], json!(["set_property", "pause", false]));
     }
 
     #[test]
     fn load_batch_starts_paused_before_loadfile_when_probing_or_start_paused() {
-        let initial = vec![("aid".into(), json!(2))];
+        let initial = vec![
+            ("aid".into(), json!(2)),
+            ("brightness".into(), json!(10)),
+            ("ab-loop-a".into(), json!(30.0)),
+        ];
         let batch = build_load_batch(
             false,
             "https://media.example.invalid/ep2.mkv",
             vec![],
-            "",
+            "start=5.00",
             "yes",
             &initial,
             false,
             true,
+            false,
         );
         let cmds: Vec<Value> = batch.iter().map(|(c, _)| c.clone()).collect();
-        // Explicit `aid` in initial_props suppresses the default `aid=auto`.
+        // Explicit props in initial_props suppress their default resets.
         assert!(!cmds.contains(&json!(["set_property", "aid", "auto"])));
         assert!(cmds.contains(&json!(["set_property", "aid", 2])));
+        assert!(!cmds.contains(&json!(["set_property", "brightness", 0])));
+        assert!(cmds.contains(&json!(["set_property", "brightness", 10])));
+        assert!(cmds.contains(&json!(["set_property", "contrast", 0])));
+        assert!(!cmds.contains(&json!(["set_property", "ab-loop-a", "no"])));
+        assert!(cmds.contains(&json!(["set_property", "ab-loop-a", 30.0])));
+        assert!(cmds.contains(&json!(["set_property", "ab-loop-b", "no"])));
         assert!(cmds.contains(&json!(["set_property", "deband", "yes"])));
         let pause_pos = cmds.iter().position(|c| *c == json!(["set_property", "pause", true])).unwrap();
         let load_pos = cmds.iter().position(|c| c[0] == "loadfile").unwrap();
+        assert_eq!(
+            cmds[load_pos],
+            json!(["loadfile", "https://media.example.invalid/ep2.mkv", "replace", "start=5.00"])
+        );
         assert!(pause_pos < load_pos);
         assert!(!cmds.contains(&json!(["set_property", "pause", false])));
     }

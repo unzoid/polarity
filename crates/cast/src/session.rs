@@ -69,6 +69,7 @@ pub enum Command {
 
 pub struct Session {
     commands: mpsc::UnboundedSender<Command>,
+    task: Option<tokio::task::JoinHandle<()>>,
 }
 
 impl Session {
@@ -82,18 +83,29 @@ impl Session {
         events: mpsc::UnboundedSender<Event>,
     ) -> Session {
         let (commands, rx) = mpsc::unbounded_channel();
-        tokio::spawn(run(stream, load, rx, events));
-        Session { commands }
+        let task = tokio::spawn(run(stream, load, rx, events));
+        Session { commands, task: Some(task) }
     }
 
     pub fn send(&self, c: Command) -> bool {
         self.commands.send(c).is_ok()
     }
+
+    /// Sends `Command::Stop` and waits (briefly bounded) for the session task to flush
+    /// `STOP` + `CLOSE` to the TV before returning.
+    pub async fn stop(mut self) {
+        let _ = self.commands.send(Command::Stop);
+        if let Some(task) = self.task.take() {
+            let _ = tokio::time::timeout(Duration::from_secs(2), task).await;
+        }
+    }
 }
 
 impl Drop for Session {
     fn drop(&mut self) {
-        let _ = self.commands.send(Command::Stop);
+        if self.task.is_some() {
+            let _ = self.commands.send(Command::Stop);
+        }
     }
 }
 
@@ -226,6 +238,9 @@ impl<S: AsyncWrite> Writer<S> {
         }
         self.w.write_all(&self.buf).await.map_err(|e| e.to_string())
     }
+    async fn flush(&mut self) -> Result<(), String> {
+        self.w.flush().await.map_err(|e| e.to_string())
+    }
 }
 
 async fn run<S: AsyncRead + AsyncWrite + Send + 'static>(
@@ -263,7 +278,7 @@ async fn drive<S: AsyncWrite>(
     let mut status =
         Status { state: PlayState::Loading, position: load.start, duration: None, volume: None, muted: None };
     let _ = events.send(Event::Status(status.clone()));
-    let (mut app, mut media): (Option<App>, Option<i64>) = (None, None);
+    let (mut app, mut media, mut load_request): (Option<App>, Option<i64>, Option<u64>) = (None, None, None);
     let now = tokio::time::Instant::now();
     let mut heartbeat = tokio::time::interval_at(now + HEARTBEAT, HEARTBEAT);
     heartbeat.set_missed_tick_behavior(MissedTickBehavior::Delay);
@@ -303,6 +318,7 @@ async fn drive<S: AsyncWrite>(
                                 {
                                     return lost(e);
                                 }
+                                load_request = Some(r);
                                 app = Some(a);
                             }
                             (Some(_), None) => return Some(Event::Ended("stopped")),
@@ -313,13 +329,35 @@ async fn drive<S: AsyncWrite>(
                         }
                     }
                     Incoming::Media(Some(ms)) => {
-                        media = Some(ms.session);
-                        status.state = match ms.player.as_str() {
+                        let next_state = match ms.player.as_str() {
                             "PLAYING" => PlayState::Playing,
                             "PAUSED" => PlayState::Paused,
                             "BUFFERING" => PlayState::Buffering,
                             _ => PlayState::Idle,
                         };
+                        let matches_load = load_request.is_some() && ms.request_id == load_request;
+                        match media {
+                            None => {
+                                if !matches_load && next_state == PlayState::Idle {
+                                    // Ignore stale IDLE frames from a previous video on an already-active receiver.
+                                    continue;
+                                }
+                                media = Some(ms.session);
+                            }
+                            Some(active) if ms.session != active => {
+                                if matches_load {
+                                    media = Some(ms.session);
+                                } else {
+                                    // Ignore stale MEDIA_STATUS frames belonging to a different mediaSessionId.
+                                    continue;
+                                }
+                            }
+                            Some(_) => {}
+                        }
+                        if matches_load {
+                            load_request = None;
+                        }
+                        status.state = next_state;
                         status.position = ms.position;
                         status.duration = ms.duration.or(status.duration);
                         // Receiver just reported fresh state: delay the next poll by a full interval.
@@ -395,6 +433,7 @@ async fn apply_command<S: AsyncWrite>(
                 let _ = out.send(m::RECEIVER_ID, m::NS_RECEIVER, m::stop_app(r, &a.session)).await;
             }
             let _ = out.send(m::RECEIVER_ID, m::NS_CONNECTION, m::close()).await;
+            let _ = out.flush().await;
             return Some(None);
         }
         (Command::Volume(level), _, _) => out.send(m::RECEIVER_ID, m::NS_RECEIVER, m::set_volume(r, level)).await,
@@ -531,8 +570,72 @@ mod tests {
 
         let (_s, mut tv, mut events) = cast();
         tv.boot(None).await;
+        tv.media("PLAYING", 30.0, None).await;
         tv.media("IDLE", 600.0, Some("FINISHED")).await;
         assert_eq!(terminal(&mut events).await, Event::Ended("finished"));
+    }
+
+    #[tokio::test]
+    async fn ignores_stale_idle_and_mismatched_media_session_on_reuse() {
+        let (_session, mut tv, mut events) = cast();
+        let load = tv.boot(None).await;
+        let load_req = load["requestId"].as_u64().unwrap();
+        assert_eq!(status(&mut events).await.state, PlayState::Loading);
+
+        // Stale IDLE from a previously playing video before our LOAD starts must be ignored.
+        tv.say(
+            "T",
+            m::NS_MEDIA,
+            json!({
+                "type": "MEDIA_STATUS",
+                "requestId": 0,
+                "status": [{ "mediaSessionId": 5, "playerState": "IDLE", "idleReason": "INTERRUPTED", "currentTime": 120.0 }]
+            }),
+        )
+        .await;
+
+        // Our own LOAD enters BUFFERING with mediaSessionId 7.
+        tv.say(
+            "T",
+            m::NS_MEDIA,
+            json!({
+                "type": "MEDIA_STATUS",
+                "requestId": load_req,
+                "status": [{ "mediaSessionId": 7, "playerState": "BUFFERING", "currentTime": 30.0, "media": { "duration": 600.0 } }]
+            }),
+        )
+        .await;
+        assert_eq!(status(&mut events).await.state, PlayState::Buffering);
+
+        // A late IDLE for old mediaSessionId 5 must also be ignored.
+        tv.say(
+            "T",
+            m::NS_MEDIA,
+            json!({
+                "type": "MEDIA_STATUS",
+                "requestId": 0,
+                "status": [{ "mediaSessionId": 5, "playerState": "IDLE", "idleReason": "CANCELLED", "currentTime": 0.0 }]
+            }),
+        )
+        .await;
+
+        tv.media("PLAYING", 31.0, None).await;
+        assert_eq!(status(&mut events).await.state, PlayState::Playing);
+        tv.media("IDLE", 600.0, Some("FINISHED")).await;
+        assert_eq!(terminal(&mut events).await, Event::Ended("finished"));
+    }
+
+    #[tokio::test]
+    async fn async_stop_flushes_stop_and_close_before_returning() {
+        let (session, mut tv, mut events) = cast();
+        tv.boot(None).await;
+        assert_eq!(status(&mut events).await.state, PlayState::Loading);
+        tv.media("PLAYING", 30.0, None).await;
+        assert_eq!(status(&mut events).await.state, PlayState::Playing);
+
+        session.stop().await;
+        assert_eq!(tv.expect("STOP").await.1["sessionId"], "S");
+        tv.expect("CLOSE").await;
     }
 
     #[tokio::test]

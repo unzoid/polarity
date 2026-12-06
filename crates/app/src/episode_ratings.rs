@@ -39,9 +39,20 @@ pub struct EpisodeRating {
     pub votes: Option<u64>,
 }
 
+fn is_valid_imdb_id(imdb_id: &str) -> bool {
+    imdb_id.len() > 2 && imdb_id.starts_with("tt") && imdb_id[2..].bytes().all(|b| b.is_ascii_digit())
+}
+
+fn should_cache(complete: bool, out: &[EpisodeRating]) -> bool {
+    complete && !out.is_empty()
+}
+
 /// Every rated episode of the show `imdb_id`, specials (season 0) left out. Cached for [`TTL`]; a failed
-/// lookup isn't cached, so the next visit asks again.
+/// or empty lookup isn't cached, so the next visit asks again.
 pub async fn get(imdb_id: &str) -> Vec<EpisodeRating> {
+    if !is_valid_imdb_id(imdb_id) {
+        return Vec::new();
+    }
     type Cache = Mutex<HashMap<String, (Instant, Vec<EpisodeRating>)>>;
     static CACHE: OnceLock<Cache> = OnceLock::new();
     let cache = CACHE.get_or_init(Default::default);
@@ -52,17 +63,19 @@ pub async fn get(imdb_id: &str) -> Vec<EpisodeRating> {
     }
     let mut out = Vec::new();
     let mut after: Option<String> = None;
+    let mut complete = true;
     for _ in 0..MAX_PAGES {
         let mut vars = serde_json::Map::new();
         vars.insert("first".into(), json!(PAGE));
         vars.insert("after".into(), json!(after));
         let Some(title) = crate::imdb::title_with::<Value>(QUERY, imdb_id, vars).await else {
-            if out.is_empty() {
-                return out;
-            }
+            complete = false;
             break;
         };
-        let Some(page) = title.pointer("/episodes/episodes") else { break };
+        let Some(page) = title.pointer("/episodes/episodes") else {
+            complete = false;
+            break;
+        };
         if let Some(edges) = page.get("edges").and_then(Value::as_array) {
             out.extend(edges.iter().filter_map(|e| rated(e.get("node")?)));
         }
@@ -72,7 +85,7 @@ pub async fn get(imdb_id: &str) -> Vec<EpisodeRating> {
             None => break,
         }
     }
-    {
+    if should_cache(complete, &out) {
         let mut guard = cache.locked();
         if guard.len() >= 256 && !guard.contains_key(imdb_id) {
             guard.retain(|_, (at, _)| at.elapsed() < TTL);
@@ -113,5 +126,19 @@ mod tests {
         assert_eq!(rated(&ep(1, 3, json!(null))), None, "unrated");
         assert_eq!(rated(&ep(0, 1, json!(7.0))), None, "a special");
         assert_eq!(rated(&json!({ "series": null, "ratingsSummary": { "aggregateRating": 7.0 } })), None);
+    }
+
+    #[test]
+    fn validates_imdb_id_and_skips_caching_empty_or_incomplete_results() {
+        assert!(is_valid_imdb_id("tt0944947"));
+        assert!(!is_valid_imdb_id("tt"));
+        assert!(!is_valid_imdb_id("tt123abc"));
+        assert!(!is_valid_imdb_id("anilist:123"));
+
+        let sample = vec![EpisodeRating { season: 1, episode: 1, rating: 8.5, votes: Some(10) }];
+        assert!(should_cache(true, &sample));
+        assert!(!should_cache(false, &sample));
+        assert!(!should_cache(true, &[]));
+        assert!(!should_cache(false, &[]));
     }
 }

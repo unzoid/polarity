@@ -24,6 +24,7 @@ const TRACKER_KEY_PREFIX: &str = "polar.tracker.";
 const MAL_VERIFIER_CHARS: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-._~";
 const ANILIST_TOKEN_LIFE_MS: u64 = 365 * 24 * 60 * 60 * 1000;
 const MAL_REFRESH_LIFE_MS: u64 = 30 * 24 * 60 * 60 * 1000;
+const TOKEN_REFRESH_SKEW_MS: u64 = 5 * 60 * 1000;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -153,6 +154,8 @@ pub struct TrackerManager {
     anilist_base: String,
     mal_api_base: String,
     mal_token_url: String,
+    #[cfg(test)]
+    base_override: Mutex<Option<String>>,
 }
 
 impl TrackerManager {
@@ -168,7 +171,49 @@ impl TrackerManager {
             anilist_base: "https://graphql.anilist.co".into(),
             mal_api_base: "https://api.myanimelist.net/v2".into(),
             mal_token_url: "https://myanimelist.net/v1/oauth2/token".into(),
+            #[cfg(test)]
+            base_override: Mutex::new(None),
         }
+    }
+
+    fn trakt_base(&self) -> String {
+        #[cfg(test)]
+        if let Some(b) = self.base_override.locked().clone() {
+            return b;
+        }
+        self.trakt_base.clone()
+    }
+
+    fn simkl_base(&self) -> String {
+        #[cfg(test)]
+        if let Some(b) = self.base_override.locked().clone() {
+            return b;
+        }
+        self.simkl_base.clone()
+    }
+
+    fn anilist_base(&self) -> String {
+        #[cfg(test)]
+        if let Some(b) = self.base_override.locked().clone() {
+            return format!("{b}/anilist");
+        }
+        self.anilist_base.clone()
+    }
+
+    fn mal_api_base(&self) -> String {
+        #[cfg(test)]
+        if let Some(b) = self.base_override.locked().clone() {
+            return format!("{b}/mal/v2");
+        }
+        self.mal_api_base.clone()
+    }
+
+    fn mal_token_url(&self) -> String {
+        #[cfg(test)]
+        if let Some(b) = self.base_override.locked().clone() {
+            return format!("{b}/mal/oauth2/token");
+        }
+        self.mal_token_url.clone()
     }
 
     pub fn configure(&self, ids: TrackerClientIds) {
@@ -254,7 +299,7 @@ impl TrackerManager {
     fn simkl_url(&self, path: &str, cid: &str) -> String {
         format!(
             "{}{path}?client_id={}&app-name=polarity&app-version={}",
-            self.simkl_base,
+            self.simkl_base(),
             urlencoding::encode(cid),
             env!("CARGO_PKG_VERSION")
         )
@@ -269,7 +314,7 @@ impl TrackerManager {
     ) -> reqwest::RequestBuilder {
         let req = self
             .http
-            .request(method, format!("{}{path}", self.trakt_base))
+            .request(method, format!("{}{path}", self.trakt_base()))
             .header("trakt-api-version", "2")
             .header("trakt-api-key", cid);
         match token {
@@ -539,7 +584,7 @@ impl AppCore {
                         let _ = self
                             .trackers
                             .http
-                            .post(format!("{}/oauth2/revoke", self.trackers.simkl_base))
+                            .post(format!("{}/oauth2/revoke", self.trackers.simkl_base()))
                             .form(&[("client_id", cid.as_str()), ("token", rt.as_str())])
                             .send()
                             .await;
@@ -754,7 +799,7 @@ impl AppCore {
                 }
                 let body = self
                     .trackers
-                    .send_json(service, self.trackers.http.post(&self.trackers.mal_token_url).form(&form))
+                    .send_json(service, self.trackers.http.post(self.trackers.mal_token_url()).form(&form))
                     .await?;
                 let (token, refresh, life) = parse_token_body(&body, 3600);
                 if token.is_empty() {
@@ -776,7 +821,7 @@ impl AppCore {
                 let req = if service == TrackerService::Trakt {
                     self.trackers.trakt_req(reqwest::Method::POST, "/oauth/token", &cid, None).json(&payload)
                 } else {
-                    self.trackers.http.post(format!("{}/oauth/token", self.trackers.simkl_base)).json(&payload)
+                    self.trackers.http.post(format!("{}/oauth/token", self.trackers.simkl_base())).json(&payload)
                 };
                 let body = self.trackers.send_json(service, req).await?;
                 let (token, refresh, life) = parse_token_body(&body, 7 * 86_400);
@@ -788,17 +833,138 @@ impl AppCore {
         Ok(TrackerStatus { service, configured, linked: true, account_name: Some(name), refused: false })
     }
 
+    fn mark_tracker_refused(&self, space: &str, link: &StoredTrackerLink) {
+        if link.refused {
+            return;
+        }
+        let mut updated = link.clone();
+        updated.refused = true;
+        let _ = self.trackers.save_link(space, &updated);
+        self.events.emit(AppEvent::TrackersChanged);
+    }
+
+    async fn refresh_tracker_link(
+        &self,
+        space: &str,
+        link: &StoredTrackerLink,
+        refresh_token: &str,
+    ) -> Result<StoredTrackerLink, AppError> {
+        let service = link.service;
+        let cid = self.trackers.client_id(service)?;
+        let now = now_ms();
+        let (req, default_life) = match service {
+            TrackerService::Trakt => (
+                self.trackers.trakt_req(reqwest::Method::POST, "/oauth/token", &cid, None).json(&json!({
+                    "refresh_token": refresh_token,
+                    "client_id": cid,
+                    "grant_type": "refresh_token"
+                })),
+                7 * 86_400,
+            ),
+            TrackerService::Simkl => (
+                self.trackers.http.post(self.trackers.simkl_url("/oauth2/token", &cid)).form(&[
+                    ("grant_type", "refresh_token"),
+                    ("client_id", cid.as_str()),
+                    ("refresh_token", refresh_token),
+                ]),
+                7 * 86_400,
+            ),
+            TrackerService::Mal => {
+                let form = vec![
+                    ("client_id".into(), cid),
+                    ("grant_type".into(), "refresh_token".into()),
+                    ("refresh_token".into(), refresh_token.to_owned()),
+                ];
+                if let Some(why) = mal_token_refusal(&form) {
+                    return Err(AppError::Invalid(why.into()));
+                }
+                (self.trackers.http.post(self.trackers.mal_token_url()).form(&form), 3600)
+            }
+            TrackerService::Anilist => {
+                self.mark_tracker_refused(space, link);
+                return Err(AppError::Network("AniList sign-in expired. Please sign in again.".into()));
+            }
+        };
+        let (status, body) = self.trackers.send_raw(req).await?;
+        if (200..300).contains(&status) {
+            let (token, next_refresh, life) = parse_token_body(&body, default_life);
+            if token.is_empty() {
+                self.mark_tracker_refused(space, link);
+                return Err(AppError::Network(format!("{} did not return an access token.", service.display_name())));
+            }
+            let expires_at_ms = if service == TrackerService::Mal {
+                now.saturating_add(life.max(60) * 1000).min(now.saturating_add(MAL_REFRESH_LIFE_MS))
+            } else {
+                now.saturating_add(life.clamp(60, 365 * 86_400) * 1000)
+            };
+            let refreshed = StoredTrackerLink {
+                access_token: token,
+                refresh_token: next_refresh.or_else(|| link.refresh_token.clone()),
+                expires_at_ms,
+                refused: false,
+                ..link.clone()
+            };
+            self.trackers.save_link(space, &refreshed)?;
+            self.events.emit(AppEvent::TrackersChanged);
+            return Ok(refreshed);
+        }
+        if matches!(status, 400 | 401 | 403) {
+            self.mark_tracker_refused(space, link);
+            return Err(AppError::Network(format!("{} sign-in expired. Please sign in again.", service.display_name())));
+        }
+        Err(AppError::Network(format!("{} answered {status}", service.display_name())))
+    }
+
+    async fn ensure_fresh_tracker_link(
+        &self,
+        service: TrackerService,
+        space: &str,
+        skip_refused: bool,
+    ) -> Result<Option<StoredTrackerLink>, AppError> {
+        let Some(link) = self.trackers.load_link(service, space) else {
+            return Ok(None);
+        };
+        if skip_refused && link.refused {
+            return Ok(None);
+        }
+        let now = now_ms();
+        let near_expiry = link.expires_at_ms > 0 && now.saturating_add(TOKEN_REFRESH_SKEW_MS) >= link.expires_at_ms;
+        if !near_expiry {
+            return Ok(Some(link));
+        }
+        let expired = now >= link.expires_at_ms;
+        match link.refresh_token.as_deref().filter(|s| !s.is_empty()) {
+            Some(rt) => match self.refresh_tracker_link(space, &link, rt).await {
+                Ok(fresh) => Ok(Some(fresh)),
+                Err(_) if !expired && !self.trackers.load_link(service, space).is_some_and(|l| l.refused) => {
+                    Ok(Some(link))
+                }
+                Err(e) => Err(e),
+            },
+            None if expired => {
+                self.mark_tracker_refused(space, &link);
+                Err(AppError::Network(format!("{} sign-in expired. Please sign in again.", service.display_name())))
+            }
+            None => Ok(Some(link)),
+        }
+    }
+
     async fn post_trakt_and_simkl(&self, space: &str, path: &str, body: Option<&Value>, check_refused: bool) -> u32 {
         let send_one = |service: TrackerService| async move {
             let body = body?;
-            let link = self.trackers.load_link(service, space).filter(|l| !check_refused || !l.refused)?;
+            let link = self.ensure_fresh_tracker_link(service, space, check_refused).await.ok()??;
             let cid = self.trackers.client_id(service).ok()?;
             let req = if service == TrackerService::Trakt {
                 self.trackers.trakt_req(reqwest::Method::POST, path, &cid, Some(&link.access_token))
             } else {
                 self.trackers.http.post(self.trackers.simkl_url(path, &cid)).bearer_auth(&link.access_token)
             };
-            req.json(body).send().await.is_ok_and(|r| r.status().is_success()).then_some(1u32)
+            let resp = req.json(body).send().await.ok()?;
+            if resp.status() == reqwest::StatusCode::UNAUTHORIZED {
+                self.mark_tracker_refused(space, &link);
+                return None;
+            }
+            resp.status().is_success().then_some(1u32)
         };
         let (t, s) = tokio::join!(send_one(TrackerService::Trakt), send_one(TrackerService::Simkl));
         t.unwrap_or(0) + s.unwrap_or(0)
@@ -815,6 +981,7 @@ impl AppCore {
             ScrobbleAction::Stop => "/scrobble/stop",
         };
         let ep_num = payload.episode.unwrap_or(1);
+        let adjusted_ep = |offset: u32| if ep_num > offset { ep_num - offset } else { ep_num };
         let (ts, anime) = tokio::join!(self.post_trakt_and_simkl(&space, path, shared_body.as_ref(), true), async {
             if pct < 80.0 {
                 return 0u32;
@@ -822,10 +989,12 @@ impl AppCore {
             self.update_anime_trackers(
                     &space,
                     &payload.meta_id,
+                    payload.season,
+                    payload.episode,
                     true,
                     "mutation($mediaId:Int,$progress:Int,$status:MediaListStatus){SaveMediaListEntry(mediaId:$mediaId,progress:$progress,status:$status){id progress}}",
-                    |aid| json!({ "mediaId": aid, "progress": ep_num, "status": "CURRENT" }),
-                    vec![("status".into(), "watching".into()), ("num_watched_episodes".into(), ep_num.to_string())],
+                    |aid, offset| json!({ "mediaId": aid, "progress": adjusted_ep(offset), "status": "CURRENT" }),
+                    |offset| vec![("status".into(), "watching".into()), ("num_watched_episodes".into(), adjusted_ep(offset).to_string())],
                 )
                 .await
         });
@@ -845,10 +1014,12 @@ impl AppCore {
             self.update_anime_trackers(
                 &space,
                 meta_id,
+                None,
+                None,
                 false,
                 "mutation($mediaId:Int,$score:Float){SaveMediaListEntry(mediaId:$mediaId,score:$score){id}}",
-                |aid| json!({ "mediaId": aid, "score": score as f64 }),
-                vec![("score".into(), score.to_string())],
+                |aid, _| json!({ "mediaId": aid, "score": score as f64 }),
+                |_| vec![("score".into(), score.to_string())],
             )
         );
         ts + anime
@@ -859,32 +1030,44 @@ impl AppCore {
         &self,
         space: &str,
         meta_id: &str,
+        season: Option<u32>,
+        episode: Option<u32>,
         check_refused: bool,
         mutation: &str,
-        vars: impl FnOnce(u32) -> Value,
-        mal_form: Vec<(String, String)>,
+        vars: impl FnOnce(u32, u32) -> Value,
+        mal_form: impl FnOnce(u32) -> Vec<(String, String)>,
     ) -> u32 {
-        let active = |svc| self.trackers.load_link(svc, space).filter(|l| !check_refused || !l.refused);
-        let ani_link = active(TrackerService::Anilist);
-        let mal_link = active(TrackerService::Mal);
+        let (ani_res, mal_res) = tokio::join!(
+            self.ensure_fresh_tracker_link(TrackerService::Anilist, space, check_refused),
+            self.ensure_fresh_tracker_link(TrackerService::Mal, space, check_refused),
+        );
+        let ani_link = ani_res.ok().flatten();
+        let mal_link = mal_res.ok().flatten();
         if ani_link.is_none() && mal_link.is_none() {
             return 0;
         }
-        let Some((anilist_id, mal_id)) = self.resolve_anime_ids(meta_id).await else {
+        let Some((anilist_id, mal_id, offset)) = self.resolve_anime_ids(meta_id, season, episode).await else {
             return 0;
         };
+        let mal_form = mal_form(offset);
         let ani_req = async {
             let (Some(aid), Some(link)) = (anilist_id, ani_link) else { return 0u32 };
-            let ok = self
+            let Ok(resp) = self
                 .trackers
                 .http
-                .post(&self.trackers.anilist_base)
+                .post(self.trackers.anilist_base())
                 .bearer_auth(&link.access_token)
-                .json(&json!({ "query": mutation, "variables": vars(aid) }))
+                .json(&json!({ "query": mutation, "variables": vars(aid, offset) }))
                 .send()
                 .await
-                .is_ok_and(|r| r.status().is_success());
-            u32::from(ok)
+            else {
+                return 0u32;
+            };
+            if resp.status() == reqwest::StatusCode::UNAUTHORIZED {
+                self.mark_tracker_refused(space, &link);
+                return 0u32;
+            }
+            u32::from(resp.status().is_success())
         };
         let mal_req = async {
             let (Some(mid), Some(link)) = (mal_id, mal_link) else { return 0u32 };
@@ -892,16 +1075,22 @@ impl AppCore {
             if mal_refusal("PATCH", &path, &[], &mal_form).is_some() {
                 return 0u32;
             }
-            let ok = self
+            let Ok(resp) = self
                 .trackers
                 .http
-                .patch(format!("{}/{path}", self.trackers.mal_api_base))
+                .patch(format!("{}/{path}", self.trackers.mal_api_base()))
                 .bearer_auth(&link.access_token)
                 .form(&mal_form)
                 .send()
                 .await
-                .is_ok_and(|r| r.status().is_success());
-            u32::from(ok)
+            else {
+                return 0u32;
+            };
+            if resp.status() == reqwest::StatusCode::UNAUTHORIZED {
+                self.mark_tracker_refused(space, &link);
+                return 0u32;
+            }
+            u32::from(resp.status().is_success())
         };
         let (a, m) = tokio::join!(ani_req, mal_req);
         a + m
@@ -911,9 +1100,22 @@ impl AppCore {
     pub async fn tracker_import_library(&self, service: TrackerService) -> Result<TrackerImportSummary, AppError> {
         let space = self.account.active_space();
         let link = self
-            .trackers
-            .load_link(service, &space)
+            .ensure_fresh_tracker_link(service, &space, false)
+            .await?
             .ok_or_else(|| AppError::Invalid(format!("{} is not linked.", service.display_name())))?;
+        let check_status = |status: u16| -> Result<(), AppError> {
+            if status == 401 {
+                self.mark_tracker_refused(&space, &link);
+                return Err(AppError::Network(format!(
+                    "{} sign-in expired. Please sign in again.",
+                    service.display_name()
+                )));
+            }
+            if !(200..300).contains(&status) {
+                return Err(AppError::Network(format!("{} answered {status}", service.display_name())));
+            }
+            Ok(())
+        };
         let mut items: Vec<LibraryItem> = Vec::new();
         let now = now_ms();
         let push = |items: &mut Vec<LibraryItem>, id: String, ty: &str, name: String, poster: Option<String>| {
@@ -931,7 +1133,8 @@ impl AppCore {
                 let cid = self.trackers.client_id(service)?;
                 let req =
                     self.trackers.trakt_req(reqwest::Method::GET, "/sync/watchlist", &cid, Some(&link.access_token));
-                let (_, rows) = self.trackers.send_raw(req).await?;
+                let (status, rows) = self.trackers.send_raw(req).await?;
+                check_status(status)?;
                 for row in rows.as_array().into_iter().flatten() {
                     if let Some((kind, node)) =
                         row.get("movie").map(|m| ("movie", m)).or_else(|| row.get("show").map(|s| ("series", s)))
@@ -947,7 +1150,8 @@ impl AppCore {
                     .http
                     .get(self.trackers.simkl_url("/sync/all-items", &cid))
                     .bearer_auth(&link.access_token);
-                let (_, body) = self.trackers.send_raw(req).await?;
+                let (status, body) = self.trackers.send_raw(req).await?;
+                check_status(status)?;
                 for (field, kind) in [("movies", "movie"), ("shows", "series"), ("anime", "series")] {
                     for row in body.get(field).and_then(Value::as_array).into_iter().flatten() {
                         push_imdb(&mut items, row.get("movie").or_else(|| row.get("show")).unwrap_or(row), kind);
@@ -960,10 +1164,11 @@ impl AppCore {
                 let req = self
                     .trackers
                     .http
-                    .post(&self.trackers.anilist_base)
+                    .post(self.trackers.anilist_base())
                     .bearer_auth(&link.access_token)
                     .json(&json!({ "query": query, "variables": { "userId": uid } }));
-                let (_, body) = self.trackers.send_raw(req).await?;
+                let (status, body) = self.trackers.send_raw(req).await?;
+                check_status(status)?;
                 for m in body
                     .pointer("/data/MediaListCollection/lists")
                     .and_then(Value::as_array)
@@ -996,10 +1201,11 @@ impl AppCore {
                 let req = self
                     .trackers
                     .http
-                    .get(format!("{}/users/@me/animelist", self.trackers.mal_api_base))
+                    .get(format!("{}/users/@me/animelist", self.trackers.mal_api_base()))
                     .bearer_auth(&link.access_token)
                     .query(&query);
-                let (_, body) = self.trackers.send_raw(req).await?;
+                let (status, body) = self.trackers.send_raw(req).await?;
+                check_status(status)?;
                 for node in
                     body.get("data").and_then(Value::as_array).into_iter().flatten().filter_map(|r| r.get("node"))
                 {
@@ -1034,21 +1240,31 @@ impl AppCore {
         Ok(TrackerImportSummary { service: Some(service), imported })
     }
 
-    async fn resolve_anime_ids(&self, meta_id: &str) -> Option<(Option<u32>, Option<u32>)> {
+    async fn resolve_anime_ids(
+        &self,
+        meta_id: &str,
+        season: Option<u32>,
+        episode: Option<u32>,
+    ) -> Option<(Option<u32>, Option<u32>, u32)> {
         if let Some(v) = meta_id.strip_prefix("anilist:").and_then(|s| s.parse::<u32>().ok()) {
-            return Some((Some(v), self.anime_lists.find(&AnimeKey::Anilist(v)).await.and_then(|x| x.mal_id)));
+            return Some((Some(v), self.anime_lists.find(&AnimeKey::Anilist(v)).await.and_then(|x| x.mal_id), 0));
         }
         if let Some(v) = meta_id.strip_prefix("mal:").and_then(|s| s.parse::<u32>().ok()) {
-            return Some((self.anime_lists.find(&AnimeKey::Mal(v)).await.and_then(|x| x.anilist_id), Some(v)));
+            return Some((self.anime_lists.find(&AnimeKey::Mal(v)).await.and_then(|x| x.anilist_id), Some(v), 0));
         }
         if let Some(v) = meta_id.strip_prefix("kitsu:").and_then(|s| s.parse::<u32>().ok()) {
             let m = self.anime_lists.find(&AnimeKey::Kitsu(v)).await?;
-            return Some((m.anilist_id, m.mal_id));
+            return Some((m.anilist_id, m.mal_id, 0));
         }
         if meta_id.starts_with("tt") {
+            if let (Some(s), Some(ep)) = (season, episode) {
+                let mapped = self.anime_lists.find_for_episode(meta_id, s, ep).await?;
+                let offset = crate::anime::mapping_episode_offset(&mapped, s);
+                return Some((mapped.anilist_id, mapped.mal_id, offset));
+            }
             let list = self.anime_lists.find_all_for_imdb(meta_id).await;
             let first = list.first()?;
-            return Some((first.anilist_id, first.mal_id));
+            return Some((first.anilist_id, first.mal_id, 0));
         }
         None
     }
@@ -1092,7 +1308,7 @@ impl AppCore {
         let req = self
             .trackers
             .http
-            .post(&self.trackers.anilist_base)
+            .post(self.trackers.anilist_base())
             .bearer_auth(token)
             .json(&json!({ "query": "{ Viewer { id name } }" }));
         let (_, body) = self.trackers.send_raw(req).await?;
@@ -1105,7 +1321,7 @@ impl AppCore {
     }
 
     async fn fetch_mal_viewer(&self, token: &str) -> Result<(String, String), AppError> {
-        let req = self.trackers.http.get(format!("{}/users/@me", self.trackers.mal_api_base)).bearer_auth(token);
+        let req = self.trackers.http.get(format!("{}/users/@me", self.trackers.mal_api_base())).bearer_auth(token);
         let (_, body) = self.trackers.send_raw(req).await?;
         let id = body
             .get("id")
@@ -1164,5 +1380,247 @@ mod tests {
             None
         );
         assert!(mal_token_refusal(&[("grant_type".into(), "password".into())]).is_some());
+    }
+
+    #[tokio::test]
+    async fn refreshes_expired_tokens_marks_refused_on_401_checks_import_status_and_scrobbles_split_cour() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use std::sync::Arc;
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use tokio::net::TcpListener;
+
+        use crate::core::tests::MemSecrets;
+        use crate::platform::{EventSink, PlatformPaths};
+
+        struct CountTrackerEvents(AtomicUsize);
+        impl EventSink for CountTrackerEvents {
+            fn emit(&self, event: AppEvent) {
+                if matches!(event, AppEvent::TrackersChanged) {
+                    self.0.fetch_add(1, Ordering::SeqCst);
+                }
+            }
+        }
+
+        let captured: Arc<Mutex<Vec<(String, String, String, String)>>> = Arc::new(Mutex::new(Vec::new()));
+        let captured_srv = captured.clone();
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        tokio::spawn(async move {
+            while let Ok((mut stream, _)) = listener.accept().await {
+                let captured_srv = captured_srv.clone();
+                tokio::spawn(async move {
+                    let (mut buf, mut tmp, mut end, mut clen) = (Vec::new(), [0u8; 4096], None, 0usize);
+                    while let Ok(n) = stream.read(&mut tmp).await {
+                        if n == 0 {
+                            break;
+                        }
+                        buf.extend_from_slice(&tmp[..n]);
+                        if end.is_none() {
+                            if let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+                                end = Some(pos + 4);
+                                clen = String::from_utf8_lossy(&buf[..pos])
+                                    .lines()
+                                    .find_map(|l| {
+                                        l.to_ascii_lowercase()
+                                            .strip_prefix("content-length:")
+                                            .map(|v| v.trim().to_owned())
+                                    })
+                                    .and_then(|v| v.parse().ok())
+                                    .unwrap_or(0);
+                            }
+                        }
+                        if end.is_some_and(|e| buf.len() >= e + clen) {
+                            break;
+                        }
+                    }
+                    let Some(end) = end else { return };
+                    let head = String::from_utf8_lossy(&buf[..end]).into_owned();
+                    let auth = head
+                        .lines()
+                        .find_map(|l| {
+                            let lower = l.to_ascii_lowercase();
+                            lower.starts_with("authorization:").then(|| l[14..].trim().to_owned())
+                        })
+                        .unwrap_or_default();
+                    let mut parts = head.lines().next().unwrap_or("").split_whitespace();
+                    let (method, path) = (parts.next().unwrap_or("GET").to_owned(), parts.next().unwrap_or("/").to_owned());
+                    let body = String::from_utf8_lossy(&buf[end..]).into_owned();
+                    captured_srv.lock().unwrap().push((method.clone(), path.clone(), auth.clone(), body.clone()));
+
+                    let (status, resp_body) = match (method.as_str(), path.as_str()) {
+                        ("POST", "/oauth/token") => (
+                            200,
+                            json!({ "access_token": "NEW_TRAKT_TOK", "refresh_token": "NEW_TRAKT_RT", "expires_in": 3600 })
+                                .to_string(),
+                        ),
+                        ("POST", "/scrobble/stop") if auth == "Bearer NEW_TRAKT_TOK" => (201, "{}".into()),
+                        ("GET", "/sync/watchlist") => (500, "{}".into()),
+                        ("POST", "/anilist") => (200, json!({ "data": { "SaveMediaListEntry": { "id": 1 } } }).to_string()),
+                        ("PATCH", p) if p.starts_with("/mal/v2/anime/") && auth == "Bearer MAL_OK" => (200, "{}".into()),
+                        ("PATCH", p) if p.starts_with("/mal/v2/anime/") => (401, "{}".into()),
+                        ("POST", "/mal/oauth2/token") => (400, json!({ "error": "invalid_grant" }).to_string()),
+                        _ => (404, "{}".into()),
+                    };
+                    let resp = format!(
+                        "HTTP/1.1 {status} OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{resp_body}",
+                        resp_body.len()
+                    );
+                    let _ = stream.write_all(resp.as_bytes()).await;
+                });
+            }
+        });
+
+        let dir = tempfile::tempdir().unwrap();
+        let cache = dir.path().join("cache");
+        std::fs::create_dir_all(&cache).unwrap();
+        std::fs::write(
+            cache.join("anime-list-mini.json"),
+            r#"[
+                {"type":"TV","anilist_id":2001,"mal_id":201,"imdb_id":["tt0000901"],"season":{"tvdb":3,"tmdb":3},"episode_offset":{"tvdb":0}},
+                {"type":"TV","anilist_id":2002,"mal_id":202,"imdb_id":["tt0000901"],"season":{"tvdb":3,"tmdb":3},"episode_offset":{"tvdb":12}}
+            ]"#,
+        )
+        .unwrap();
+
+        let sink = Arc::new(CountTrackerEvents(AtomicUsize::new(0)));
+        let secrets = Arc::new(MemSecrets::default());
+        let core = AppCore::open(
+            PlatformPaths::under(dir.path().to_path_buf()),
+            ArcSecretStore::new(secrets),
+            sink.clone(),
+        )
+        .unwrap();
+        *core.trackers.base_override.locked() = Some(base);
+        core.configure_trackers(TrackerClientIds {
+            trakt: "a".repeat(64),
+            simkl: "simkl_client_id_123456".into(),
+            anilist: "12345".into(),
+            mal: "malclient123456".into(),
+        });
+
+        // 1. Seed expired Trakt link + valid AniList & MAL links.
+        let now = now_ms();
+        core.trackers
+            .save_link(
+                "local",
+                &StoredTrackerLink {
+                    service: TrackerService::Trakt,
+                    account_id: "u1".into(),
+                    account_name: "Ash".into(),
+                    access_token: "OLD_TRAKT_TOK".into(),
+                    refresh_token: Some("OLD_TRAKT_RT".into()),
+                    expires_at_ms: now.saturating_sub(10_000),
+                    refused: false,
+                },
+            )
+            .unwrap();
+        core.trackers
+            .save_link(
+                "local",
+                &StoredTrackerLink {
+                    service: TrackerService::Anilist,
+                    account_id: "42".into(),
+                    account_name: "AshAL".into(),
+                    access_token: "AL_OK".into(),
+                    refresh_token: None,
+                    expires_at_ms: now + 3_600_000,
+                    refused: false,
+                },
+            )
+            .unwrap();
+        core.trackers
+            .save_link(
+                "local",
+                &StoredTrackerLink {
+                    service: TrackerService::Mal,
+                    account_id: "99".into(),
+                    account_name: "AshMAL".into(),
+                    access_token: "MAL_OK".into(),
+                    refresh_token: Some("MAL_RT".into()),
+                    expires_at_ms: now + 3_600_000,
+                    refused: false,
+                },
+            )
+            .unwrap();
+
+        // Scrobble split-cour S03E17 -> Trakt refreshes & succeeds; AniList targets 2002 ep 5; MAL targets 202 ep 5.
+        let count = core
+            .trackers_scrobble(ScrobblePayload {
+                kind: "series".into(),
+                meta_id: "tt0000901".into(),
+                title: "Split Cour Show".into(),
+                season: Some(3),
+                episode: Some(17),
+                progress_pct: 90.0,
+                action: ScrobbleAction::Stop,
+            })
+            .await;
+        assert_eq!(count, 3);
+        assert_eq!(
+            core.trackers.load_link(TrackerService::Trakt, "local").unwrap().access_token,
+            "NEW_TRAKT_TOK"
+        );
+        {
+            let reqs = captured.lock().unwrap();
+            let al = reqs.iter().find(|(_, p, _, _)| p == "/anilist").expect("AniList request");
+            let al_json: Value = serde_json::from_str(&al.3).unwrap();
+            assert_eq!(al_json["variables"]["mediaId"], 2002);
+            assert_eq!(al_json["variables"]["progress"], 5);
+            let mal = reqs.iter().find(|(_, p, _, _)| p == "/mal/v2/anime/202/my_list_status").expect("MAL request");
+            assert!(mal.3.contains("num_watched_episodes=5"), "mal body: {}", mal.3);
+        }
+
+        // 2. tracker_import_library must return Err on HTTP 500 instead of silently reporting 0 imported.
+        assert!(core.tracker_import_library(TrackerService::Trakt).await.is_err());
+
+        // 3. HTTP 401 on MAL scrobble marks refused = true and emits TrackersChanged.
+        core.trackers
+            .save_link(
+                "local",
+                &StoredTrackerLink {
+                    service: TrackerService::Mal,
+                    account_id: "99".into(),
+                    account_name: "AshMAL".into(),
+                    access_token: "MAL_REVOKED".into(),
+                    refresh_token: Some("MAL_RT".into()),
+                    expires_at_ms: now + 3_600_000,
+                    refused: false,
+                },
+            )
+            .unwrap();
+        let events_before = sink.0.load(Ordering::SeqCst);
+        let _ = core
+            .trackers_scrobble(ScrobblePayload {
+                kind: "series".into(),
+                meta_id: "tt0000901".into(),
+                title: "Split Cour Show".into(),
+                season: Some(3),
+                episode: Some(17),
+                progress_pct: 90.0,
+                action: ScrobbleAction::Stop,
+            })
+            .await;
+        assert!(core.trackers.load_link(TrackerService::Mal, "local").unwrap().refused);
+        assert!(sink.0.load(Ordering::SeqCst) > events_before);
+
+        // 4. Unrecoverable 400 refresh failure marks refused = true and returns Err.
+        core.trackers
+            .save_link(
+                "local",
+                &StoredTrackerLink {
+                    service: TrackerService::Mal,
+                    account_id: "99".into(),
+                    account_name: "AshMAL".into(),
+                    access_token: "MAL_OLD".into(),
+                    refresh_token: Some("MAL_BAD_RT".into()),
+                    expires_at_ms: now.saturating_sub(1000),
+                    refused: false,
+                },
+            )
+            .unwrap();
+        let events_before_refresh = sink.0.load(Ordering::SeqCst);
+        assert!(core.tracker_import_library(TrackerService::Mal).await.is_err());
+        assert!(core.trackers.load_link(TrackerService::Mal, "local").unwrap().refused);
+        assert!(sink.0.load(Ordering::SeqCst) > events_before_refresh);
     }
 }

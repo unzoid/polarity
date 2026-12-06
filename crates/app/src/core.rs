@@ -622,8 +622,11 @@ impl AppCore {
         secrets: ArcSecretStore,
         events: Arc<dyn EventSink>,
     ) -> Result<Arc<Self>, AppError> {
-        for dir in [&paths.data_dir, &paths.cache_dir, &paths.downloads_dir] {
+        for dir in [&paths.data_dir, &paths.cache_dir] {
             std::fs::create_dir_all(dir).map_err(|e| AppError::Storage(e.to_string()))?;
+        }
+        if let Err(e) = std::fs::create_dir_all(&paths.downloads_dir) {
+            tracing::warn!("downloads directory unavailable at startup: {e}");
         }
         let downloads = DownloadsManager::open(&paths.data_dir, paths.downloads_dir.clone(), events.clone());
         Self::open_with_downloads(paths, secrets, events, downloads)
@@ -637,8 +640,11 @@ impl AppCore {
         events: Arc<dyn EventSink>,
         downloads: Arc<DownloadsManager>,
     ) -> Result<Arc<Self>, AppError> {
-        for dir in [&paths.data_dir, &paths.cache_dir, &paths.downloads_dir] {
+        for dir in [&paths.data_dir, &paths.cache_dir] {
             std::fs::create_dir_all(dir).map_err(|e| AppError::Storage(e.to_string()))?;
+        }
+        if let Err(e) = std::fs::create_dir_all(&paths.downloads_dir) {
+            tracing::warn!("downloads directory unavailable at startup: {e}");
         }
 
         let (data_path, _) =
@@ -718,6 +724,10 @@ impl AppCore {
 
     pub fn secrets_place(&self) -> Place {
         decode_place(self.vault_place.load(Ordering::Acquire))
+    }
+
+    pub fn emit_event(&self, event: AppEvent) {
+        self.events.emit(event);
     }
 
     /// Flushes pending writes to disk synchronously.
@@ -884,6 +894,17 @@ impl AppCore {
     pub async fn meta(&self, kind: &str, id: &str) -> Result<Meta, AppError> {
         if id.starts_with("tt") {
             return Ok(self.indexer().meta(kind, id).await?);
+        }
+        if let Some(res) =
+            crate::anime::resolve_anime_meta(&self.indexer(), &self.anime_lists, &self.anime_catalog, kind, id).await
+        {
+            if let Ok(meta) = res {
+                return Ok(meta);
+            }
+            if let Some(addon) = self.enabled_addons().into_iter().find(|a| a.manifest.serves("meta", kind, id)) {
+                return Ok(self.addons.meta(&addon.manifest_url, kind, id).await?);
+            }
+            return res;
         }
         let addon = self
             .enabled_addons()
@@ -1780,5 +1801,20 @@ pub(crate) mod tests {
         let r2 = collect_streams(&client, &[addon], "series", &ids, None, &filter, |_| {}).await;
         assert_eq!(r2.streams.len(), 1);
         assert!(t_hit.elapsed() < Duration::from_millis(20), "cache hit took {:?}", t_hit.elapsed());
+    }
+
+    #[test]
+    fn open_survives_unavailable_downloads_dir() {
+        let root = tempfile::tempdir().unwrap();
+        let blocker = root.path().join("disconnected-drive");
+        std::fs::write(&blocker, b"not a directory").unwrap();
+        let paths = PlatformPaths::new(
+            root.path().join("data"),
+            root.path().join("cache"),
+            blocker.join("Movies"),
+        );
+        let core = AppCore::open(paths.clone(), ArcSecretStore::unavailable(), Arc::new(crate::NoopEventSink))
+            .expect("startup should succeed even when downloads_dir cannot be created");
+        assert_eq!(core.downloads.dir(), blocker.join("Movies"));
     }
 }

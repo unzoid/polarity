@@ -32,11 +32,26 @@ pub struct Cast {
     daemon: Mutex<Option<discovery::ServiceDaemon>>,
     /// Bumped each time `cast_devices` is called; idle timer only stops browsing if unchanged.
     browse_gen: AtomicU64,
+    /// Bumped whenever the mDNS browser is torn down or restarted so stale event loops stop
+    /// mutating `devices` or emitting outdated lists.
+    daemon_gen: AtomicU64,
     /// The receivers found, by their service's full name.
     devices: StdMutex<HashMap<String, Device>>,
     /// The cast running, and its number.
     session: Mutex<Option<(u64, Session)>>,
     casts: AtomicU64,
+}
+
+impl Cast {
+    /// Clears cached receivers and invalidates any previous discovery loop, returning the new
+    /// discovery generation and whether any cached devices were removed.
+    fn reset_devices(&self) -> (u64, bool) {
+        let mut devices = self.devices.locked();
+        let epoch = self.daemon_gen.fetch_add(1, Ordering::SeqCst) + 1;
+        let had = !devices.is_empty();
+        devices.clear();
+        (epoch, had)
+    }
 }
 
 /// What the page hears about a cast.
@@ -76,6 +91,9 @@ pub async fn cast_devices(app: AppHandle, cast: State<'_, Cast>) -> Result<Vec<D
     let gen = cast.browse_gen.fetch_add(1, Ordering::SeqCst) + 1;
     let mut daemon = cast.daemon.lock().await;
     if daemon.is_none() {
+        // Starting a fresh mDNS browser: discard any stale cached receivers so TVs that left the
+        // network while browsing was stopped don't linger until restart.
+        let (disc_gen, _) = cast.reset_devices();
         match tokio::task::spawn_blocking(discovery::browse).await {
             Ok(Ok((d, events))) => {
                 *daemon = Some(d);
@@ -91,6 +109,9 @@ pub async fn cast_devices(app: AppHandle, cast: State<'_, Cast>) -> Result<Vec<D
                                 _ = tokio::time::sleep_until(flush) => {
                                     dirty = false;
                                     let cast = app_ev.state::<Cast>();
+                                    if cast.daemon_gen.load(Ordering::SeqCst) != disc_gen {
+                                        break;
+                                    }
                                     let _ = app_ev.emit("cast://devices", list(&cast));
                                     None
                                 }
@@ -101,13 +122,19 @@ pub async fn cast_devices(app: AppHandle, cast: State<'_, Cast>) -> Result<Vec<D
                         let Some(res) = maybe else { continue };
                         let Ok(event) = res else { break };
                         let cast = app_ev.state::<Cast>();
-                        let changed = match event {
-                            ServiceEvent::ServiceResolved(s) => match discovery::device(&s) {
-                                Some(d) => cast.devices.locked().insert(s.fullname.clone(), d.clone()) != Some(d),
-                                None => false,
-                            },
-                            ServiceEvent::ServiceRemoved(_, name) => cast.devices.locked().remove(&name).is_some(),
-                            _ => false,
+                        let changed = {
+                            let mut devices = cast.devices.locked();
+                            if cast.daemon_gen.load(Ordering::SeqCst) != disc_gen {
+                                break;
+                            }
+                            match event {
+                                ServiceEvent::ServiceResolved(s) => match discovery::device(&s) {
+                                    Some(d) => devices.insert(s.fullname.clone(), d.clone()) != Some(d),
+                                    None => false,
+                                },
+                                ServiceEvent::ServiceRemoved(_, name) => devices.remove(&name).is_some(),
+                                _ => false,
+                            }
                         };
                         if changed && !dirty {
                             dirty = true;
@@ -116,7 +143,9 @@ pub async fn cast_devices(app: AppHandle, cast: State<'_, Cast>) -> Result<Vec<D
                     }
                     if dirty {
                         let cast = app_ev.state::<Cast>();
-                        let _ = app_ev.emit("cast://devices", list(&cast));
+                        if cast.daemon_gen.load(Ordering::SeqCst) == disc_gen {
+                            let _ = app_ev.emit("cast://devices", list(&cast));
+                        }
                     }
                 });
             }
@@ -136,13 +165,24 @@ pub async fn cast_devices(app: AppHandle, cast: State<'_, Cast>) -> Result<Vec<D
         if cast.session.lock().await.is_some() {
             return;
         }
-        let stale = {
+        let (stale, cleared) = {
             let mut daemon = cast.daemon.lock().await;
             if cast.browse_gen.load(Ordering::SeqCst) != gen {
                 return;
             }
-            daemon.take()
+            let taken = daemon.take();
+            let cleared = if taken.is_some() {
+                // Clear cached receivers when mDNS stops so offline TVs never persist until restart.
+                let (cleared_gen, had) = cast.reset_devices();
+                had.then_some(cleared_gen)
+            } else {
+                None
+            };
+            (taken, cleared)
         };
+        if cleared.is_some_and(|g| cast.daemon_gen.load(Ordering::SeqCst) == g) {
+            let _ = idle_app.emit("cast://devices", Vec::<Device>::new());
+        }
         if let Some(d) = stale {
             let _ = tokio::task::spawn_blocking(move || {
                 let _ = d.shutdown();
@@ -204,9 +244,11 @@ pub async fn cast_play(
     let id = cast.casts.fetch_add(1, Ordering::SeqCst) + 1;
     // Stop any previous cast before connecting, then release `cast.session` so `cast_stop` /
     // `cast_control` never block or deadlock on network/TLS handshakes.
-    {
-        let mut slot = cast.session.lock().await;
-        slot.take();
+    let previous = cast.session.lock().await.take();
+    if previous.is_some() {
+        drop(previous);
+        // Give the previous session's task a turn to begin sending STOP before opening a new one.
+        tokio::task::yield_now().await;
     }
     let (tx, mut rx) = mpsc::unbounded_channel();
     let session = Session::start(to.addr, load, tx).await.map_err(CmdError::Player)?;
@@ -228,13 +270,13 @@ pub async fn cast_play(
             };
             let _ = app.emit("cast://status", update);
             if over {
-                let cast = app.state::<Cast>();
-                let mut slot = cast.session.lock().await;
-                if slot.as_ref().is_some_and(|(n, _)| *n == id) {
-                    slot.take();
-                }
                 break;
             }
+        }
+        let cast = app.state::<Cast>();
+        let mut slot = cast.session.lock().await;
+        if slot.as_ref().is_some_and(|(n, _)| *n == id) {
+            slot.take();
         }
     });
     Ok(id)
@@ -265,13 +307,17 @@ pub async fn cast_control(cast: State<'_, Cast>, action: String, value: Option<f
 pub async fn cast_stop(cast: State<'_, Cast>) -> Result<(), CmdError> {
     // Bump generation so any in-flight `cast_play` still connecting tears down on completion.
     cast.casts.fetch_add(1, Ordering::SeqCst);
-    cast.session.lock().await.take();
+    let previous = cast.session.lock().await.take();
+    drop(previous);
     Ok(())
 }
 
 #[cfg(test)]
 mod tests {
-    use super::reachable;
+    use std::net::SocketAddr;
+
+    use super::{list, reachable, Cast, Device};
+    use crate::locks::Locked;
 
     #[test]
     fn only_links_the_tv_can_fetch_itself() {
@@ -288,5 +334,23 @@ mod tests {
         ] {
             assert!(!reachable(local), "{local}");
         }
+    }
+
+    #[test]
+    fn reset_devices_clears_stale_entries_and_bumps_generation() {
+        let cast = Cast::default();
+        let addr: SocketAddr = "192.0.2.50:8009".parse().unwrap();
+        cast.devices.locked().insert(
+            "living-room._googlecast._tcp.local.".into(),
+            Device { id: "tv-1".into(), name: "Living Room".into(), model: "Chromecast".into(), addr },
+        );
+        assert_eq!(list(&cast).len(), 1);
+        let (gen1, had1) = cast.reset_devices();
+        assert_eq!(gen1, 1);
+        assert!(had1);
+        assert!(list(&cast).is_empty());
+        let (gen2, had2) = cast.reset_devices();
+        assert_eq!(gen2, 2);
+        assert!(!had2);
     }
 }

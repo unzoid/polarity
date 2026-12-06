@@ -1233,9 +1233,19 @@ pub fn library_import(
     state: State<'_, AppState>,
     library: Vec<LibraryItem>,
     progress: Vec<Progress>,
+    space: Option<String>,
 ) -> Result<Imported> {
     let mut added = (0, 0);
-    state.persist_now(|d| added = d.space_mut().import_exported(library, progress, now()))?;
+    state.persist_now_if(|d| {
+        let target = match space.as_deref() {
+            Some(crate::store::LOCAL_SPACE) => Some(d.spaces.entry(crate::store::LOCAL_SPACE.into()).or_default()),
+            Some(id) => d.spaces.get_mut(id),
+            None => Some(d.space_mut()),
+        };
+        let Some(s) = target else { return false };
+        added = s.import_exported(library, progress, now());
+        true
+    })?;
     Ok(Imported { library: added.0, progress: added.1 })
 }
 

@@ -237,6 +237,80 @@ fn contains_ci(haystack: &[u8], needle_lower: &[u8]) -> bool {
         && haystack.windows(needle_lower.len()).any(|w| w.eq_ignore_ascii_case(needle_lower))
 }
 
+#[inline]
+fn is_alnum_boundary_before(text: &str, start: usize) -> bool {
+    if start == 0 {
+        return true;
+    }
+    if start > text.len() || !text.is_char_boundary(start) {
+        return false;
+    }
+    let prev = text.as_bytes()[start - 1];
+    if prev < 0x80 {
+        !prev.is_ascii_alphanumeric()
+    } else {
+        !text[..start].chars().next_back().is_some_and(char::is_alphanumeric)
+    }
+}
+
+#[inline]
+fn is_alnum_boundary_after(text: &str, end: usize) -> bool {
+    if end >= text.len() {
+        return true;
+    }
+    if !text.is_char_boundary(end) {
+        return false;
+    }
+    let next = text.as_bytes()[end];
+    if next < 0x80 {
+        !next.is_ascii_alphanumeric()
+    } else {
+        !text[end..].chars().next().is_some_and(char::is_alphanumeric)
+    }
+}
+
+/// Case-insensitive ASCII substring search requiring non-alphanumeric boundaries on alphanumeric edges.
+fn contains_ci_bounded(haystack: &str, needle_lower: &str) -> bool {
+    let nb = needle_lower.as_bytes();
+    let hb = haystack.as_bytes();
+    if nb.is_empty() || hb.len() < nb.len() {
+        return false;
+    }
+    let need_before = nb[0].is_ascii_alphanumeric();
+    let need_after = nb[nb.len() - 1].is_ascii_alphanumeric();
+    for pos in 0..=(hb.len() - nb.len()) {
+        if hb[pos..pos + nb.len()].eq_ignore_ascii_case(nb)
+            && (!need_before || is_alnum_boundary_before(haystack, pos))
+            && (!need_after || is_alnum_boundary_after(haystack, pos + nb.len()))
+        {
+            return true;
+        }
+    }
+    false
+}
+
+/// Lowercased Unicode substring search requiring non-alphanumeric boundaries on alphanumeric edges.
+fn contains_bounded(haystack: &str, needle: &str) -> bool {
+    if needle.is_empty() || haystack.len() < needle.len() {
+        return false;
+    }
+    let need_before = needle.chars().next().is_some_and(char::is_alphanumeric);
+    let need_after = needle.chars().next_back().is_some_and(char::is_alphanumeric);
+    let mut offset = 0;
+    while let Some(rel) = haystack[offset..].find(needle) {
+        let start = offset + rel;
+        let end = start + needle.len();
+        if (!need_before || is_alnum_boundary_before(haystack, start))
+            && (!need_after || is_alnum_boundary_after(haystack, end))
+        {
+            return true;
+        }
+        let step = haystack[start..].chars().next().map_or(1, char::len_utf8);
+        offset = start + step;
+    }
+    false
+}
+
 /// Fast zero-allocation scanner for `(?i)(\d+(?:[.,]\d+)?)\s?(TiB|GiB|MiB|TB|GB|MB)\b`.
 fn scan_size_bytes(text: &str) -> Option<u64> {
     let bytes = text.as_bytes();
@@ -1084,7 +1158,7 @@ impl PreparedExclude {
                 all_ascii = false;
             }
             let lowered = ex.to_lowercase();
-            if lowered.contains(char::is_whitespace) {
+            if lowered.chars().any(|c| !c.is_alphanumeric()) {
                 phrases.push(lowered);
             } else {
                 words.push(lowered);
@@ -1131,8 +1205,7 @@ impl PreparedExclude {
                 let mut count = 0usize;
                 for f in fields.into_iter().flatten() {
                     count += 1;
-                    let fb = f.as_bytes();
-                    if self.phrases.iter().any(|p| contains_ci(fb, p.as_bytes())) {
+                    if self.phrases.iter().any(|p| contains_ci_bounded(f, p)) {
                         return true;
                     }
                 }
@@ -1144,8 +1217,7 @@ impl PreparedExclude {
                         }
                         buf.push_str(f);
                     }
-                    let bb = buf.as_bytes();
-                    if self.phrases.iter().any(|p| contains_ci(bb, p.as_bytes())) {
+                    if self.phrases.iter().any(|p| contains_ci_bounded(buf.as_str(), p)) {
                         return true;
                     }
                 }
@@ -1163,7 +1235,7 @@ impl PreparedExclude {
                 buf.extend(ch.to_lowercase());
             }
         }
-        self.phrases.iter().any(|p| buf.contains(p.as_str()))
+        self.phrases.iter().any(|p| contains_bounded(buf.as_str(), p.as_str()))
             || (!self.words.is_empty()
                 && buf
                     .split(|c: char| !c.is_alphanumeric())
@@ -1911,13 +1983,29 @@ mod tests {
         assert_eq!(parse_quality(&stream("Addon", "Film.1080p.DDP7.1.AV01")).codec, Some("AV1"));
         assert_eq!(parse_quality(&stream("Addon", "Traveller.Cavcreek.1080p")).codec, None);
 
-        // PreparedExclude checks behaviorHints.filename.
+        // PreparedExclude checks behaviorHints.filename and punctuated terms with boundary checks.
         let ex_stream = hinted("Generic Title", serde_json::json!({ "filename": "Show.S01E01.HARDCODED.mkv" }));
         let (kept, hidden) = rank_streams_filtered(
             [("a".into(), ex_stream)],
             &StreamFilter { exclude_words: vec!["hardcoded".into()], ..Default::default() },
         );
         assert_eq!((kept.len(), hidden), (0, 1));
+
+        for (term, should_hide, should_keep) in [
+            ("WEB-DL", "Show.S01E01.1080p.WEB-DL.x264.mkv", "Show.S01E01.1080p.MyWEB-DLer.mkv"),
+            ("HDR10+", "Movie.2160p.HDR10+.HEVC.mkv", "Movie.2160p.HDR10.HEVC.mkv"),
+            ("5.1", "Movie.1080p.DTS.5.1.mkv", "Movie.1080p.15.1.5.10.mkv"),
+            ("H.265", "Show.S01E01.1080p.H.265.mkv", "Show.S01E01.1080p.H.2650.mkv"),
+            ("10-bit", "Anime_10-bit_1080p.mkv", "Anime_10-bitter_1080p.mkv"),
+            ("DTS-HD", "Movie.2160p.DTS-HD.MA.mkv", "Movie.2160p.DTS.mkv"),
+            ("Blu-Ray", "Movie.1080p.Blu-Ray.mkv", "Movie.1080p.WEBRip.mkv"),
+        ] {
+            let filter = StreamFilter { exclude_words: vec![term.into()], ..Default::default() };
+            let (kept_hide, hidden_hide) = rank_streams_filtered([("a".into(), stream("A", should_hide))], &filter);
+            assert_eq!((kept_hide.len(), hidden_hide), (0, 1), "term={term} should hide {should_hide}");
+            let (kept_keep, hidden_keep) = rank_streams_filtered([("a".into(), stream("A", should_keep))], &filter);
+            assert_eq!((kept_keep.len(), hidden_keep), (1, 0), "term={term} should keep {should_keep}");
+        }
 
         // Wrong-season-only pack is flagged as other_episode = true while same-season pack stays false.
         let want = WantedEpisode::from_ids(["tt0000001:1:5"], &[]).unwrap();

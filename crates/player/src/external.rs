@@ -33,8 +33,21 @@ pub struct Handoff<'a> {
     pub headers: &'a [String],
 }
 
+const MAX_HEADER_BYTES: usize = 1024;
+
 fn plain(title: &str) -> String {
     title.chars().filter(|c| !c.is_control()).take(200).collect()
+}
+
+fn clean_header(field: &str) -> String {
+    let mut out = String::with_capacity(field.len().min(MAX_HEADER_BYTES));
+    for c in field.chars().filter(|c| !c.is_control()) {
+        if out.len() + c.len_utf8() > MAX_HEADER_BYTES {
+            break;
+        }
+        out.push(c);
+    }
+    out
 }
 
 pub fn args(kind: Kind, h: &Handoff) -> Vec<String> {
@@ -60,19 +73,35 @@ pub fn args(kind: Kind, h: &Handoff) -> Vec<String> {
             }
             out.extend(["--".into(), h.url.into()]);
         }
-        Kind::Mpv | Kind::Iina => {
-            let opt = if kind == Kind::Iina { "--mpv-" } else { "--" };
+        Kind::Mpv => {
             if start > 0 {
-                out.push(format!("{opt}start={start}"));
+                out.push(format!("--start={start}"));
             }
             if !title.is_empty() {
-                out.push(format!("{opt}force-media-title={title}"));
+                out.push(format!("--force-media-title={title}"));
             }
-            if !h.headers.is_empty() {
-                let fields: Vec<String> = h.headers.iter().map(|f| plain(f).replace(',', "\\,")).collect();
-                out.push(format!("{opt}http-header-fields={}", fields.join(",")));
+            for field in h.headers {
+                let clean = clean_header(field);
+                if !clean.is_empty() {
+                    out.push(format!("--http-header-fields-append={clean}"));
+                }
             }
             out.extend(["--".into(), h.url.into()]);
+        }
+        Kind::Iina => {
+            if start > 0 {
+                out.push(format!("--mpv-start={start}"));
+            }
+            if !title.is_empty() {
+                out.push(format!("--mpv-force-media-title={title}"));
+            }
+            for field in h.headers {
+                let clean = clean_header(field);
+                if !clean.is_empty() {
+                    out.push(format!("--mpv-http-header-fields-append={clean}"));
+                }
+            }
+            out.push(h.url.into());
         }
         Kind::MpcHc | Kind::MpcBe => {
             out.push(h.url.into());
@@ -102,7 +131,7 @@ mod tests {
         for (kind, want) in [
             (Kind::Vlc, vec!["--start-time=754", "--meta-title=A Film", "--", URL]),
             (Kind::Mpv, vec!["--start=754", "--force-media-title=A Film", "--", URL]),
-            (Kind::Iina, vec!["--mpv-start=754", "--mpv-force-media-title=A Film", "--", URL]),
+            (Kind::Iina, vec!["--mpv-start=754", "--mpv-force-media-title=A Film", URL]),
             (Kind::MpcHc, vec![URL, "/start", "754000"]),
             (Kind::PotPlayer, vec![URL, "/seek=00:12:34"]),
         ] {
@@ -121,8 +150,35 @@ mod tests {
         );
         assert_eq!(
             args(Kind::Mpv, &h),
-            ["--http-header-fields=User-Agent: Agent/1,Referer: https://example.com/,Cookie: a=b\\, c=d", "--", URL]
+            [
+                "--http-header-fields-append=User-Agent: Agent/1",
+                "--http-header-fields-append=Referer: https://example.com/",
+                "--http-header-fields-append=Cookie: a=b, c=d",
+                "--",
+                URL,
+            ]
         );
+        assert_eq!(
+            args(Kind::Iina, &h),
+            [
+                "--mpv-http-header-fields-append=User-Agent: Agent/1",
+                "--mpv-http-header-fields-append=Referer: https://example.com/",
+                "--mpv-http-header-fields-append=Cookie: a=b, c=d",
+                URL,
+            ]
+        );
+        // Headers longer than the 200-char title limit are preserved up to 1024 bytes without control chars.
+        let long_val = "x".repeat(350);
+        let long_hdr = [format!("Referer: https://example.com/{long_val}\r\nEvil: 1")];
+        let mpv_long = args(Kind::Mpv, &Handoff { url: URL, title: "", start: 0.0, headers: &long_hdr });
+        assert_eq!(
+            mpv_long,
+            [format!("--http-header-fields-append=Referer: https://example.com/{long_val}Evil: 1"), "--".into(), URL.into()]
+        );
+        let huge_hdr = [format!("Referer: {}", "é".repeat(600))];
+        let mpv_huge = args(Kind::Mpv, &Handoff { url: URL, title: "", start: 0.0, headers: &huge_hdr });
+        let emitted = mpv_huge[0].strip_prefix("--http-header-fields-append=").unwrap();
+        assert!(emitted.len() <= MAX_HEADER_BYTES && emitted.len() > 200);
         let a = args(Kind::Mpv, &Handoff { url: URL, title: "x\n--script=evil.lua", start: 0.0, headers: &[] });
         assert_eq!(a, ["--force-media-title=x--script=evil.lua", "--", URL]);
         assert_eq!(serde_json::to_string(&Kind::PotPlayer).unwrap(), "\"pot-player\"");

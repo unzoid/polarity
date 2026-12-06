@@ -626,20 +626,25 @@ pub struct CacheDirectives {
     pub stale_while_revalidate: Option<Duration>,
 }
 
-/// Parses `Cache-Control` directives (`no-store`, `private`, `max-age`, `stale-while-revalidate`).
+/// Parses `Cache-Control` directives (`no-store`, `no-cache`, `private`, `max-age`, `stale-while-revalidate`).
 pub fn parse_cache_control(header: Option<&str>) -> CacheDirectives {
     let Some(header) = header else { return CacheDirectives::default() };
     let mut out = CacheDirectives::default();
+    let mut no_cache = false;
     for raw in header.split(',') {
         let part = raw.trim();
         if part.eq_ignore_ascii_case("no-store") {
             out.no_store = true;
+        } else if part.eq_ignore_ascii_case("no-cache") {
+            no_cache = true;
         } else if part.eq_ignore_ascii_case("private") {
             out.private = true;
         } else if let Some((k, v)) = part.split_once('=') {
             let k = k.trim();
             let v = v.trim().trim_matches('"');
-            if let Ok(secs) = v.parse::<u64>() {
+            if k.eq_ignore_ascii_case("no-cache") {
+                no_cache = true;
+            } else if let Ok(secs) = v.parse::<u64>() {
                 if k.eq_ignore_ascii_case("max-age") || k.eq_ignore_ascii_case("s-maxage") {
                     out.max_age = Some(Duration::from_secs(secs));
                 } else if k.eq_ignore_ascii_case("stale-while-revalidate") {
@@ -647,6 +652,10 @@ pub fn parse_cache_control(header: Option<&str>) -> CacheDirectives {
                 }
             }
         }
+    }
+    if no_cache {
+        out.max_age = Some(Duration::ZERO);
+        out.stale_while_revalidate = Some(Duration::ZERO);
     }
     out
 }
@@ -1283,5 +1292,28 @@ mod tests {
         cold2.clear();
         assert_eq!(std::fs::read_dir(&dir).unwrap().flatten().count(), 0);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn parse_cache_control_honors_no_cache() {
+        let cc = parse_cache_control(Some("no-cache"));
+        assert_eq!(cc.max_age, Some(Duration::ZERO));
+        assert_eq!(cc.stale_while_revalidate, Some(Duration::ZERO));
+        assert!(!cc.no_store);
+        assert_eq!(
+            resolve_ttls(
+                Duration::from_secs(60),
+                Duration::from_secs(300),
+                Duration::from_secs(600),
+                Duration::from_secs(600),
+                cc,
+                CacheDirectives::default(),
+            ),
+            None
+        );
+
+        let cc_combo = parse_cache_control(Some("no-cache, max-age=600, stale-while-revalidate=120"));
+        assert_eq!(cc_combo.max_age, Some(Duration::ZERO));
+        assert_eq!(cc_combo.stale_while_revalidate, Some(Duration::ZERO));
     }
 }

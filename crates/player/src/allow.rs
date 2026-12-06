@@ -28,6 +28,12 @@ pub const ALLOWED_PROPERTIES: &[&str] = &[
     "sub-delay",
     "audio-delay",
     "panscan",
+    "brightness",
+    "contrast",
+    "saturation",
+    "gamma",
+    "ab-loop-a",
+    "ab-loop-b",
 ];
 
 pub const READ_ONLY_PROPERTIES: &[&str] = &[
@@ -45,10 +51,18 @@ pub const READ_ONLY_PROPERTIES: &[&str] = &[
     "file-format",
     "video-codec",
     "video-params",
+    "video-params/w",
+    "video-params/h",
     "video-bitrate",
+    "audio-codec-name",
+    "audio-params",
     "audio-bitrate",
     "cache-speed",
+    "cache-duration",
+    "demuxer-cache-duration",
     "demuxer-cache-idle",
+    "frame-drop-count",
+    "decoder-frame-drop-count",
     "hwdec-current",
 ];
 
@@ -152,14 +166,27 @@ mod tests {
         ] {
             assert!(check_command(&bad).is_err(), "{bad:?}");
         }
+        for prop in ["brightness", "contrast", "saturation", "gamma", "ab-loop-a", "ab-loop-b"] {
+            assert!(check_property(prop).is_ok(), "{prop}");
+            assert!(check_command(&[json!("set"), json!(prop), json!(0)]).is_ok(), "{prop}");
+            assert!(check_command(&[json!("get_property"), json!(prop)]).is_ok(), "{prop}");
+        }
         assert!(check_property("screenshot-directory").is_err());
         for prop in [
             "file-format",
             "video-codec",
             "video-params",
+            "video-params/w",
+            "video-params/h",
             "video-bitrate",
+            "audio-codec-name",
+            "audio-params",
             "audio-bitrate",
+            "cache-duration",
+            "demuxer-cache-duration",
             "demuxer-cache-idle",
+            "frame-drop-count",
+            "decoder-frame-drop-count",
             "hwdec-current",
         ] {
             assert!(check_command(&[json!("get_property"), json!(prop)]).is_ok(), "{prop}");

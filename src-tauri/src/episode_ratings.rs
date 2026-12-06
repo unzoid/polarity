@@ -16,8 +16,12 @@ fn cache() -> &'static SingleflightCache<String, Arc<Vec<EpisodeRating>>> {
     CACHE.get_or_init(|| SingleflightCache::new(MAX_ENTRIES))
 }
 
+fn is_valid_imdb_id(imdb_id: &str) -> bool {
+    imdb_id.strip_prefix("tt").is_some_and(|rest| !rest.is_empty() && rest.bytes().all(|b| b.is_ascii_digit()))
+}
+
 pub async fn get(imdb_id: &str) -> Vec<EpisodeRating> {
-    if !imdb_id.starts_with("tt") {
+    if !is_valid_imdb_id(imdb_id) {
         return Vec::new();
     }
     let hit = cache()
@@ -28,4 +32,20 @@ pub async fn get(imdb_id: &str) -> Vec<EpisodeRating> {
         })
         .await;
     (*hit).clone()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn validates_imdb_id_digits_only() {
+        assert!(is_valid_imdb_id("tt0903747"));
+        assert!(is_valid_imdb_id("tt1"));
+        assert!(!is_valid_imdb_id("tt"));
+        assert!(!is_valid_imdb_id("tt0903747:1:1"));
+        assert!(!is_valid_imdb_id("tt0903747/../../x"));
+        assert!(!is_valid_imdb_id("tmdb:1396"));
+        assert!(!is_valid_imdb_id(""));
+    }
 }

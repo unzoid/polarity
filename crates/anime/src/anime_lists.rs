@@ -1132,8 +1132,10 @@ impl Index {
         let chosen = candidates
             .iter()
             .copied()
-            .filter(|e| offset_of(e) < episode)
-            .max_by_key(|e| offset_of(e))
+            .enumerate()
+            .filter(|&(_, e)| offset_of(e) < episode)
+            .max_by_key(|&(i, e)| (offset_of(e), std::cmp::Reverse(i)))
+            .map(|(_, e)| e)
             .or_else(|| candidates.iter().copied().min_by_key(|e| offset_of(e)))?;
         Some(chosen.to_mapping())
     }
@@ -1671,6 +1673,8 @@ mod tests {
         assert_eq!(idx.find_for_episode("tt0000901", 3, 17).unwrap().anilist_id, Some(2002));
         // ONA main series is not demoted behind OVA.
         assert_eq!(idx.find(&AnimeKey::Imdb("tt0000902".into())).unwrap().anilist_id, Some(3001));
+        // Equal episode_offset ties in find_for_episode must pick the highest-ranked (earliest) entry, not OVA/Special.
+        assert_eq!(idx.find_for_episode("tt0000902", 1, 5).unwrap().anilist_id, Some(3001));
     }
 
     const LIVE: &str = r#"[

@@ -1317,15 +1317,23 @@ impl PolarClient {
                 moved = true;
             }
         })?;
+        if moved {
+            self.core.emit_event(AppEvent::AddonsChanged);
+        }
         Ok(moved)
     }
 
     pub async fn addon_refresh(&self, manifest_url: String) -> Result<InstalledAddonInfo, CoreError> {
-        let was_disabled =
-            self.core.addons().into_iter().find(|a| a.manifest_url == manifest_url).is_some_and(|a| a.disabled);
+        let normalized = polar_addon::normalize_manifest_url(&manifest_url);
+        let was_disabled = self
+            .core
+            .addons()
+            .into_iter()
+            .find(|a| a.manifest_url == manifest_url || a.manifest_url == normalized)
+            .is_some_and(|a| a.disabled);
         let mut refreshed = self.core.addon_install(&manifest_url).await?;
         if was_disabled {
-            let _ = self.core.addon_set_disabled(&manifest_url, true);
+            let _ = self.core.addon_set_disabled(&refreshed.manifest_url, true);
             refreshed.disabled = true;
         }
         Ok(map_addon(refreshed))
@@ -1551,6 +1559,12 @@ impl PolarClient {
             .map(|pl| (pl.name, map_vec(pl.items, |i| map_struct!(i => PlaylistItem { id, ty, name, poster }))))
             .collect();
         let imported_playlists = self.core.playlists_import_batch(incoming_playlists).unwrap_or(0);
+        if counts.0 > 0 || counts.2 > 0 {
+            self.core.emit_event(AppEvent::LibraryChanged);
+        }
+        if counts.1 > 0 {
+            self.core.emit_event(AppEvent::ProgressChanged { meta_id: String::new() });
+        }
         Ok(LibraryImportSummary {
             library: counts.0 as u32,
             progress: counts.1 as u32,

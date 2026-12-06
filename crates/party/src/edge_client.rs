@@ -186,6 +186,7 @@ pub struct EdgePartyClient {
     clock: NtpClock,
     pll: PllController,
     anchor: Option<TimelineAnchor>,
+    last_minted: Option<(u64, u64)>,
     control: EdgeControlMode,
     members: Vec<EdgePeer>,
 }
@@ -197,6 +198,7 @@ impl EdgePartyClient {
             clock: NtpClock::default(),
             pll: PllController::default(),
             anchor: None,
+            last_minted: None,
             control: EdgeControlMode::Host,
             members: Vec::new(),
         }
@@ -312,10 +314,10 @@ impl EdgePartyClient {
     }
 
     /// Constructs and encodes a 48-byte LWW [`TimelineAnchor`] update that strictly supersedes
-    /// the client's currently known `(epoch, seq)` tuple.
+    /// both the client's currently known anchor and any locally minted `(epoch, seq)` still in flight.
     #[allow(clippy::too_many_arguments)]
     pub fn encode_anchor_update(
-        &self,
+        &mut self,
         playing: bool,
         buffering_hold: bool,
         rate: f32,
@@ -324,11 +326,18 @@ impl EdgePartyClient {
         media_hash: u64,
         bump_epoch: bool,
     ) -> [u8; ANCHOR_WIRE_LEN] {
-        let (epoch, seq) = match self.anchor {
-            Some(cur) if bump_epoch => (cur.epoch.saturating_add(1), 0),
-            Some(cur) => (cur.epoch, cur.seq.saturating_add(1)),
+        let highest = match (self.anchor.map(|a| (a.epoch, a.seq)), self.last_minted) {
+            (Some(a), Some(m)) => Some(a.max(m)),
+            (Some(a), None) => Some(a),
+            (None, Some(m)) => Some(m),
+            (None, None) => None,
+        };
+        let (epoch, seq) = match highest {
+            Some((cur_epoch, _)) if bump_epoch => (cur_epoch.saturating_add(1), 0),
+            Some((cur_epoch, cur_seq)) => (cur_epoch, cur_seq.saturating_add(1)),
             None => (1, 1),
         };
+        self.last_minted = Some((epoch, seq));
         let next = TimelineAnchor {
             playing,
             buffering_hold,
@@ -526,5 +535,26 @@ mod tests {
         assert!(is_valid_edge_room_code("AB12CD"));
         assert!(!is_valid_edge_room_code("ab12cd"));
         assert!(!is_valid_edge_room_code("ABC12"));
+    }
+
+    #[test]
+    fn consecutive_encode_anchor_updates_strictly_advance_within_one_rtt() {
+        let mut client = EdgePartyClient::new("peer-1");
+        let hash = media_id_hash("tt0944947:1:1");
+        let a1 = TimelineAnchor::decode(&client.encode_anchor_update(true, false, 1.0, 10.0, 1000.0, hash, false))
+            .unwrap();
+        let a2 = TimelineAnchor::decode(&client.encode_anchor_update(false, false, 1.0, 10.5, 1020.0, hash, false))
+            .unwrap();
+        let a3 = TimelineAnchor::decode(&client.encode_anchor_update(true, false, 1.0, 50.0, 1040.0, hash, true))
+            .unwrap();
+        let a4 = TimelineAnchor::decode(&client.encode_anchor_update(true, false, 1.0, 50.2, 1060.0, hash, false))
+            .unwrap();
+        assert_eq!((a1.epoch, a1.seq), (1, 1));
+        assert_eq!((a2.epoch, a2.seq), (1, 2));
+        assert_eq!((a3.epoch, a3.seq), (2, 0));
+        assert_eq!((a4.epoch, a4.seq), (2, 1));
+        assert!(a1.is_superseded_by(&a2));
+        assert!(a2.is_superseded_by(&a3));
+        assert!(a3.is_superseded_by(&a4));
     }
 }

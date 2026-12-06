@@ -1617,7 +1617,7 @@ impl PartyRoom {
             if locked {
                 self.rt.answered.insert(id.clone(), AnsweredEntry { at: now_ms, refuse: Some(Refusal::Locked) });
                 effects.push(RoomEffect::Send(json!({ "t": "refuse", "from": me_id, "to": id, "why": "locked" })));
-            } else if prev.is_some() || !approve {
+            } else if prev.as_ref().is_some_and(|a| a.refuse.is_none()) || !approve {
                 effects.extend(self.admit(&id, now_ms));
             }
         }
@@ -1812,4 +1812,44 @@ fn describe_timeline(tl: &Timeline) -> String {
         if tl.held { ", held" } else { "" },
         tl.position
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn unlocking_with_approve_does_not_auto_admit_previously_locked_knocker() {
+        let mut room = PartyRoom::new();
+        let media = PartyMedia {
+            kind: "movie".into(),
+            meta_id: "tt0000001".into(),
+            video_id: "tt0000001".into(),
+            label: None,
+            hint: None,
+            url: None,
+        };
+        let _ = room.start_party(Some("LOCK22".into()), "host-1".into(), "Host".into(), "amber".into(), media, 0.0, false, 1000.0);
+        let _ = room.handle_connection(ConnectionEvent::Joined, None, 1100.0);
+        let _ = room.set_rules(RulesPatch { locked: Some(true), approve: Some(true), ..Default::default() }, 1200.0, 1200.0);
+
+        let host_p = new_presence("host-1".into(), "Host".into(), "amber".into(), 1000.0, false);
+        let knocker_p = new_presence("guest-1".into(), "Guest".into(), "jade".into(), 1300.0, true);
+        let fx_locked = room.handle_presence(vec![host_p.clone(), knocker_p.clone()], 1300.0, 1300.0);
+        assert!(fx_locked.iter().any(|fx| matches!(
+            fx,
+            RoomEffect::Send(v) if v.get("t").and_then(Value::as_str) == Some("refuse")
+                && v.get("to").and_then(Value::as_str) == Some("guest-1")
+                && v.get("why").and_then(Value::as_str) == Some("locked")
+        )));
+
+        // Unlock while keeping approve = true: knocker must NOT be auto-admitted after DUTY_MS.
+        let _ = room.set_rules(RulesPatch { locked: Some(false), ..Default::default() }, 1400.0, 1400.0);
+        let fx_unlocked = room.tick(1400.0 + DUTY_MS + 500.0, 1400.0 + DUTY_MS + 500.0);
+        assert!(!fx_unlocked.iter().any(|fx| matches!(
+            fx,
+            RoomEffect::Send(v) if v.get("t").and_then(Value::as_str) == Some("admit")
+                && v.get("to").and_then(Value::as_str) == Some("guest-1")
+        )));
+    }
 }

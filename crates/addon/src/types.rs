@@ -758,15 +758,50 @@ pub struct StreamsResponse {
     pub stale_revalidate: Option<u64>,
 }
 
+fn de_null_string<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<String, D::Error> {
+    Ok(Option::<String>::deserialize(deserializer)?.unwrap_or_default())
+}
+
+fn de_lenient_subtitles<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Vec<Subtitle>, D::Error> {
+    struct V;
+    impl<'de> serde::de::Visitor<'de> for V {
+        type Value = Vec<Subtitle>;
+        fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+            f.write_str("an array of subtitles or null")
+        }
+        fn visit_seq<A: serde::de::SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
+            let mut out = Vec::with_capacity(seq.size_hint().unwrap_or(0).min(1024));
+            while let Some(raw) = seq.next_element::<serde_json::Value>()? {
+                if let Ok(sub) = serde_json::from_value::<Subtitle>(raw) {
+                    if !sub.url.trim().is_empty() {
+                        out.push(sub);
+                    }
+                }
+            }
+            Ok(out)
+        }
+        fn visit_unit<E: serde::de::Error>(self) -> Result<Self::Value, E> {
+            Ok(Vec::new())
+        }
+        fn visit_none<E: serde::de::Error>(self) -> Result<Self::Value, E> {
+            Ok(Vec::new())
+        }
+        fn visit_some<D: serde::Deserializer<'de>>(self, d: D) -> Result<Self::Value, D::Error> {
+            de_lenient_subtitles(d)
+        }
+    }
+    deserializer.deserialize_any(V)
+}
+
 /// An external subtitle file offered by a `subtitles` addon (e.g. OpenSubtitles).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Subtitle {
-    #[serde(default)]
+    #[serde(default, deserialize_with = "de_null_string")]
     pub id: String,
     pub url: String,
     /// ISO 639-2 (`eng`) or 639-1 (`en`), as the addon provides it; empty when it gives none
     /// (one such entry used to fail the whole list).
-    #[serde(default)]
+    #[serde(default, deserialize_with = "de_null_string")]
     pub lang: String,
 }
 
@@ -778,9 +813,9 @@ pub struct VideoFile {
     pub name: Option<String>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct SubtitlesResponse {
-    #[serde(default)]
+    #[serde(default, deserialize_with = "de_lenient_subtitles")]
     pub subtitles: Vec<Subtitle>,
 }
 
@@ -933,5 +968,28 @@ mod tests {
         assert_eq!(parsed.streams[1].title.as_deref(), Some("2160"));
 
         assert_eq!(parsed.streams[2].file_idx, Some(2));
+    }
+
+    #[test]
+    fn subtitles_response_tolerates_nulls_and_malformed_entries() {
+        let null_list: SubtitlesResponse = serde_json::from_str(r#"{"subtitles":null}"#).unwrap();
+        assert!(null_list.subtitles.is_empty());
+
+        let mixed = r#"{
+            "subtitles": [
+                null,
+                "bad",
+                {"id": null, "url": "https://subs.example.invalid/a.vtt", "lang": null},
+                {"id": "missing-url"},
+                {"id": "null-url", "url": null, "lang": "eng"},
+                {"id": "empty-url", "url": "   ", "lang": "eng"},
+                {"id": "2", "url": "https://subs.example.invalid/b.srt", "lang": "eng"}
+            ]
+        }"#;
+        let parsed: SubtitlesResponse = serde_json::from_str(mixed).unwrap();
+        assert_eq!(parsed.subtitles.len(), 2);
+        assert_eq!((parsed.subtitles[0].id.as_str(), parsed.subtitles[0].lang.as_str()), ("", ""));
+        assert_eq!(parsed.subtitles[0].url, "https://subs.example.invalid/a.vtt");
+        assert_eq!((parsed.subtitles[1].id.as_str(), parsed.subtitles[1].lang.as_str()), ("2", "eng"));
     }
 }

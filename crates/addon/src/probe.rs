@@ -13,7 +13,7 @@
 use std::collections::hash_map::DefaultHasher;
 use std::collections::HashMap;
 use std::hash::{Hash, Hasher};
-use std::net::IpAddr;
+use std::net::{IpAddr, Ipv4Addr};
 use std::sync::{LazyLock, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
@@ -281,16 +281,17 @@ fn judge(result: Result<String, String>, events: &[ProbeEvent], ms: u64) -> Read
             Some((_, Some(t), c)) if is_page(t) && !matches!(c, Some("hls" | "dash")) => {
                 not_ready("Answered with a page, not a video")
             }
-            Some((_, _, Some(c))) if is_sniffed_page(c) => not_ready("Answered with a page, not a video"),
+            Some((_, t, Some(c))) if is_sniffed_page(c) && !t.is_some_and(is_manifest_content_type) => {
+                not_ready("Answered with a page, not a video")
+            }
             Some(_) => Readiness::Ready { ms },
             None => Readiness::Unchecked,
         },
     }
 }
 
-/// A web page or an API's answer rather than something to play. HLS and DASH manifests are text and
-/// XML too, and play.
-fn is_page(content_type: &str) -> bool {
+/// Explicit HLS or DASH manifest MIME types that must never be treated as web/XML error pages.
+fn is_manifest_content_type(content_type: &str) -> bool {
     let lower;
     let t = if content_type.bytes().any(|b| b.is_ascii_uppercase()) {
         lower = content_type.to_ascii_lowercase();
@@ -298,8 +299,23 @@ fn is_page(content_type: &str) -> bool {
     } else {
         content_type
     };
-    let manifest = t.contains("mpegurl") || t.contains("dash+xml");
-    !manifest && (t.starts_with("text/") || t.contains("json") || t.contains("xml"))
+    t.contains("mpegurl") || t.contains("dash+xml")
+}
+
+/// A web page or an API's answer rather than something to play. HLS and DASH manifests are text and
+/// XML too, and play.
+fn is_page(content_type: &str) -> bool {
+    if is_manifest_content_type(content_type) {
+        return false;
+    }
+    let lower;
+    let t = if content_type.bytes().any(|b| b.is_ascii_uppercase()) {
+        lower = content_type.to_ascii_lowercase();
+        lower.as_str()
+    } else {
+        content_type
+    };
+    t.starts_with("text/") || t.contains("json") || t.contains("xml")
 }
 
 /// What [`ProbeEvent::Unreachable`] says when the check's deadline passed before an answer.
@@ -365,6 +381,7 @@ impl Probe {
         };
         let mut last = None;
         let mut next_retry_override: Option<Duration> = None;
+        let mut start_non_public: Option<bool> = None;
         for attempt in 0..=self.retry_after.len() {
             if attempt > 0 {
                 let wait = next_retry_override.take().unwrap_or(self.retry_after[attempt - 1]);
@@ -426,6 +443,15 @@ impl Probe {
                 if !matches!(next.scheme(), "http" | "https") {
                     return Err("The source sent the player to a link it doesn't open. Choose another source.".into());
                 }
+                let lookup_timeout = until
+                    .checked_duration_since(Instant::now())
+                    .unwrap_or(Duration::ZERO)
+                    .min(self.connect_timeout);
+                if is_redirect_blocked(&start, &mut start_non_public, &next, lookup_timeout).await {
+                    return Err(
+                        "The source redirected to a private or local network address. Choose another source.".into(),
+                    );
+                }
                 hops += 1;
                 if hops > MAX_REDIRECTS {
                     return Err(
@@ -460,7 +486,9 @@ impl Probe {
             let is_video = ctype.as_deref().is_some_and(|t| t.starts_with("video/"))
                 || sniffed.as_ref().is_some_and(SniffedContainer::is_video);
             let placeholder = self.placeholders && is_video && size.is_some_and(|n| n < PLACEHOLDER_MAX_BYTES);
-            let is_page_response = !sniffed.as_ref().is_some_and(SniffedContainer::is_manifest)
+            let is_manifest_mime = ctype.as_deref().is_some_and(is_manifest_content_type);
+            let is_page_response = !is_manifest_mime
+                && !sniffed.as_ref().is_some_and(SniffedContainer::is_manifest)
                 && (sniffed.as_ref().is_some_and(SniffedContainer::is_error_page)
                     || ctype.as_deref().is_some_and(is_page));
             let container = sniffed.as_ref().map(|s| s.label());
@@ -533,6 +561,100 @@ fn is_sensitive_auth_header(name: &str) -> bool {
 
 fn is_this_machine(url: &Url) -> bool {
     url.host_str().is_some_and(|h| h == "127.0.0.1" || h == "localhost" || h == "[::1]")
+}
+
+fn is_non_public_ip(ip: IpAddr) -> bool {
+    match ip {
+        IpAddr::V4(v4) => {
+            v4.is_loopback()
+                || v4.is_private()
+                || v4.is_link_local()
+                || v4.is_unspecified()
+                || v4.is_broadcast()
+                || v4.is_multicast()
+                || (v4.octets()[0] == 100 && (v4.octets()[1] & 0xc0) == 64)
+        }
+        IpAddr::V6(v6) => {
+            let segs = v6.segments();
+            if segs[..5] == [0, 0, 0, 0, 0] && segs[5] == 0xffff {
+                let v4 = Ipv4Addr::new(
+                    (segs[6] >> 8) as u8,
+                    segs[6] as u8,
+                    (segs[7] >> 8) as u8,
+                    segs[7] as u8,
+                );
+                return is_non_public_ip(IpAddr::V4(v4));
+            }
+            v6.is_loopback()
+                || v6.is_unspecified()
+                || v6.is_multicast()
+                || (segs[0] & 0xfe00) == 0xfc00
+                || (segs[0] & 0xffc0) == 0xfe80
+        }
+    }
+}
+
+fn ends_with_ascii_ci(s: &str, suffix: &str) -> bool {
+    let sb = s.as_bytes();
+    let suf = suffix.as_bytes();
+    sb.len() >= suf.len() && sb[sb.len() - suf.len()..].eq_ignore_ascii_case(suf)
+}
+
+fn is_non_public_host_literal(url: &Url) -> bool {
+    let Some(host) = url.host_str() else { return true };
+    let trimmed = host.trim_end_matches('.').trim_matches(['[', ']']);
+    if trimmed.eq_ignore_ascii_case("localhost")
+        || ends_with_ascii_ci(trimmed, ".localhost")
+        || ends_with_ascii_ci(trimmed, ".local")
+    {
+        return true;
+    }
+    trimmed.parse::<IpAddr>().is_ok_and(is_non_public_ip)
+}
+
+async fn url_resolves_non_public(url: &Url, timeout: Duration) -> bool {
+    if is_non_public_host_literal(url) {
+        return true;
+    }
+    let Some(host) = url.host_str() else { return true };
+    let trimmed = host.trim_end_matches('.').trim_matches(['[', ']']);
+    if let Ok(ip) = trimmed.parse::<IpAddr>() {
+        return is_non_public_ip(ip);
+    }
+    if timeout.is_zero() {
+        return false;
+    }
+    let port = url.port_or_known_default().unwrap_or(80);
+    match tokio::time::timeout(timeout, tokio::net::lookup_host((trimmed, port))).await {
+        Ok(Ok(addrs)) => addrs.into_iter().any(|sa| is_non_public_ip(sa.ip())),
+        _ => false,
+    }
+}
+
+/// Blocks SSRF redirects from public remote streams onto loopback, link-local, or private/LAN addresses
+/// while still allowing direct user-configured localhost/LAN URLs to redirect locally.
+async fn is_redirect_blocked(
+    start: &Url,
+    start_non_public: &mut Option<bool>,
+    next: &Url,
+    timeout: Duration,
+) -> bool {
+    if is_non_public_host_literal(start) {
+        *start_non_public = Some(true);
+        return false;
+    }
+    if !url_resolves_non_public(next, timeout).await {
+        return false;
+    }
+    let origin_non_public = match *start_non_public {
+        Some(v) => v,
+        None => {
+            let v = url_resolves_non_public(start, timeout).await;
+            *start_non_public = Some(v);
+            v
+        }
+    };
+    !origin_non_public
 }
 
 /// What the loading screen may show of a link: its host, and never anything
@@ -637,12 +759,38 @@ fn is_sniffed_page(label: &str) -> bool {
     matches!(label, "html" | "json" | "xml")
 }
 
+fn needs_more_sniff_bytes(buf: &[u8]) -> bool {
+    if buf.len() >= 1024 {
+        return false;
+    }
+    // MPEG-TS (188-byte packets) / BDAV M2TS (192-byte packets) require >= 197 bytes for sync verification.
+    if buf.first() == Some(&0x47) || buf.get(4) == Some(&0x47) {
+        return buf.len() < 197;
+    }
+    // XML / DASH manifests (`<?xml ...><!-- ... --><MPD ...>`) may have `<MPD` past byte 32.
+    let no_bom = buf.strip_prefix(&[0xEF, 0xBB, 0xBF]).unwrap_or(buf);
+    let trimmed = no_bom.iter().position(|b| !b.is_ascii_whitespace()).map(|i| &no_bom[i..]).unwrap_or(&[]);
+    if trimmed.is_empty() || trimmed.starts_with(b"<") {
+        let head = String::from_utf8_lossy(trimmed);
+        let low = head.to_ascii_lowercase();
+        if low.contains("<mpd")
+            || low.starts_with("<!doctype html")
+            || low.starts_with("<html")
+            || low.starts_with("<head")
+        {
+            return false;
+        }
+        return true;
+    }
+    false
+}
+
 /// Read at most 1024 bytes from an already-opened probe response (zero extra RTT).
 ///
 /// For `206 Partial Content` responses of `<= 1024` bytes (`drain_small_206 = true`), drains the
 /// full small range so HTTP/1.1 keep-alive connections return cleanly to the pool and BDAV M2TS
 /// sync checks (`>= 197` bytes) always have enough bytes. For `200 OK` (potentially gigabytes),
-/// stops early once enough magic bytes are read.
+/// stops early once enough magic bytes are read (keeping up to 1024 bytes for XML/DASH/MPEG-TS).
 async fn sniff_head(
     mut res: reqwest::Response,
     budget: Option<Duration>,
@@ -657,7 +805,7 @@ async fn sniff_head(
         while buf.len() < 1024 {
             let Ok(Some(chunk)) = res.chunk().await else { break };
             buf.extend_from_slice(&chunk[..(1024 - buf.len()).min(chunk.len())]);
-            if !drain_small_206 && (chunk.len() >= 1024 || buf.len() >= 32) {
+            if !drain_small_206 && buf.len() >= 32 && !needs_more_sniff_bytes(&buf) {
                 break;
             }
         }
@@ -702,8 +850,9 @@ pub fn sniff_container(bytes: &[u8]) -> Option<SniffedContainer> {
     {
         return Some(SniffedContainer::MpegTs);
     }
-    let trimmed = bytes.iter().position(|b| !b.is_ascii_whitespace()).map(|i| &bytes[i..]).unwrap_or(&[]);
-    let head = String::from_utf8_lossy(&trimmed[..trimmed.len().min(256)]);
+    let bytes_no_bom = bytes.strip_prefix(&[0xEF, 0xBB, 0xBF]).unwrap_or(bytes);
+    let trimmed = bytes_no_bom.iter().position(|b| !b.is_ascii_whitespace()).map(|i| &bytes_no_bom[i..]).unwrap_or(&[]);
+    let head = String::from_utf8_lossy(&trimmed[..trimmed.len().min(1024)]);
     let low = head.to_ascii_lowercase();
     if low.starts_with("#extm3u") {
         Some(SniffedContainer::Hls)
@@ -1287,6 +1436,135 @@ mod tests {
             };
             let resolved = p.check(Url::parse(&format!("{origin}/go")).unwrap(), &mut |_| {}).await.unwrap();
             assert_eq!(resolved, format!("{target}/signed.mkv"));
+        });
+    }
+
+    #[test]
+    fn dash_chunked_200_and_manifest_mime_never_rejected_as_web_page() {
+        // Long XML comment pushing `<MPD` past byte 256 (within 1024-byte sniff window).
+        let long_comment = "a".repeat(320);
+        let dash_xml = format!("<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<!-- {long_comment} -->\n<MPD xmlns=\"urn:mpeg:dash:schema:mpd:2011\"></MPD>");
+        assert_eq!(sniff_container(dash_xml.as_bytes()), Some(SniffedContainer::Dash));
+
+        block(async {
+            // Chunked 200 OK where chunk 1 is only the 39-byte XML declaration and chunk 2 has <MPD>.
+            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let base = format!("http://{}", listener.local_addr().unwrap());
+            tokio::spawn(async move {
+                loop {
+                    let Ok((mut sock, _)) = listener.accept().await else { return };
+                    tokio::spawn(async move {
+                        let mut buf = vec![0u8; 4096];
+                        let n = sock.read(&mut buf).await.unwrap_or(0);
+                        let req = String::from_utf8_lossy(&buf[..n]);
+                        let is_huge_comment = req.contains("/huge.mpd");
+                        let _ = sock
+                            .write_all(
+                                b"HTTP/1.1 200 OK\r\nContent-Type: application/dash+xml\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n",
+                            )
+                            .await;
+                        let c1 = b"<?xml version=\"1.0\" encoding=\"utf-8\"?>\n";
+                        let _ = sock.write_all(format!("{:x}\r\n", c1.len()).as_bytes()).await;
+                        let _ = sock.write_all(c1).await;
+                        let _ = sock.write_all(b"\r\n").await;
+                        tokio::time::sleep(Duration::from_millis(10)).await;
+                        let c2 = if is_huge_comment {
+                            format!("<!-- {} --><MPD></MPD>", "x".repeat(1200))
+                        } else {
+                            format!("<!-- {} -->\n<MPD></MPD>", "y".repeat(300))
+                        };
+                        let _ = sock.write_all(format!("{:x}\r\n", c2.len()).as_bytes()).await;
+                        let _ = sock.write_all(c2.as_bytes()).await;
+                        let _ = sock.write_all(b"\r\n0\r\n\r\n").await;
+                        let _ = sock.shutdown().await;
+                    });
+                }
+            });
+
+            let url = format!("{base}/manifest.mpd");
+            assert_eq!(no_retry().check(Url::parse(&url).unwrap(), &mut |_| {}).await.unwrap(), url);
+            assert!(matches!(no_retry().readiness(&url).await, Readiness::Ready { .. }));
+
+            // Even if `<MPD` is past 1024 bytes, explicit `application/dash+xml` MIME is never an error page.
+            let huge = format!("{base}/huge.mpd");
+            assert_eq!(no_retry().check(Url::parse(&huge).unwrap(), &mut |_| {}).await.unwrap(), huge);
+            assert!(matches!(no_retry().readiness(&huge).await, Readiness::Ready { .. }));
+        });
+    }
+
+    #[test]
+    fn ssrf_redirect_guard_blocks_public_to_private_and_allows_local_to_local() {
+        for addr in [
+            "127.0.0.1",
+            "127.255.255.254",
+            "0.0.0.0",
+            "10.0.0.1",
+            "172.16.0.1",
+            "172.31.255.254",
+            "192.168.1.1",
+            "169.254.169.254",
+            "::1",
+            "::",
+            "fe80::1",
+            "fc00::1",
+            "fd12:3456::1",
+            "::ffff:127.0.0.1",
+            "::ffff:192.168.1.10",
+        ] {
+            assert!(is_non_public_ip(addr.parse().unwrap()), "must classify {addr} as non-public");
+        }
+        for addr in ["1.1.1.1", "8.8.8.8", "172.15.0.1", "172.32.0.1", "2606:4700:4700::1111"] {
+            assert!(!is_non_public_ip(addr.parse().unwrap()), "must classify {addr} as public");
+        }
+
+        block(async {
+            let public_origin = Url::parse("https://203.0.113.10/stream").unwrap();
+            let timeout = Duration::from_secs(2);
+            for target in [
+                "http://127.0.0.1:8080/secret",
+                "http://localhost:8080/secret",
+                "http://[::1]:8080/secret",
+                "http://0.0.0.0:8080/secret",
+                "http://169.254.169.254/latest/meta-data/",
+                "http://10.0.0.5/internal",
+                "http://172.16.0.5/internal",
+                "http://192.168.1.1/admin",
+                "http://[fc00::1]/internal",
+                "http://[fe80::1]/internal",
+            ] {
+                let mut cache = None;
+                assert!(
+                    is_redirect_blocked(&public_origin, &mut cache, &Url::parse(target).unwrap(), timeout).await,
+                    "public origin redirecting to {target} must be blocked"
+                );
+            }
+            let mut cache = None;
+            assert!(
+                !is_redirect_blocked(
+                    &public_origin,
+                    &mut cache,
+                    &Url::parse("https://198.51.100.20/video.mkv").unwrap(),
+                    timeout,
+                )
+                .await
+            );
+
+            // Direct user-configured LAN / localhost origins may still redirect to local targets.
+            for (local_origin, local_target) in [
+                ("http://127.0.0.1:8080/start", "http://127.0.0.1:9090/video.mkv"),
+                ("http://192.168.1.10:8096/start", "http://192.168.1.20:8096/video.mkv"),
+            ] {
+                let mut local_cache = None;
+                assert!(
+                    !is_redirect_blocked(
+                        &Url::parse(local_origin).unwrap(),
+                        &mut local_cache,
+                        &Url::parse(local_target).unwrap(),
+                        timeout,
+                    )
+                    .await
+                );
+            }
         });
     }
 }

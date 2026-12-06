@@ -21,6 +21,26 @@ pub fn endpoint(role: &str) -> String {
     }
 }
 
+/// Removes a Unix IPC socket path when dropped (no-op on Windows named pipes).
+pub struct EndpointGuard(String);
+
+impl EndpointGuard {
+    pub fn new(endpoint: String) -> Self {
+        Self(endpoint)
+    }
+
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl Drop for EndpointGuard {
+    fn drop(&mut self) {
+        #[cfg(unix)]
+        let _ = std::fs::remove_file(&self.0);
+    }
+}
+
 pub async fn connect(endpoint: &str) -> std::io::Result<Stream> {
     #[cfg(windows)]
     {
@@ -38,6 +58,7 @@ pub async fn connect(endpoint: &str) -> std::io::Result<Stream> {
 pub(super) struct HeadlessMpv {
     n: u64,
     child: super::Process,
+    _ipc: EndpointGuard,
     dir: std::path::PathBuf,
     reader: tokio::io::BufReader<tokio::io::ReadHalf<Stream>>,
     writer: tokio::io::WriteHalf<Stream>,
@@ -80,7 +101,7 @@ impl HeadlessMpv {
         static NEXT: AtomicU64 = AtomicU64::new(0);
         let n = NEXT.fetch_add(1, Ordering::Relaxed);
         let bin = super::mpv_binary()?;
-        let pipe = endpoint(&format!("{tag}-{n}"));
+        let pipe = EndpointGuard::new(endpoint(&format!("{tag}-{n}")));
         let dir = super::shots_dir().join(format!("{tag}-{n}"));
         std::fs::create_dir_all(&dir).ok()?;
 
@@ -107,7 +128,7 @@ impl HeadlessMpv {
                 "--screenshot-high-bit-depth=no",
                 "--screenshot-tag-colorspace=no",
             ];
-            std::iter::once(format!("--input-ipc-server={pipe}"))
+            std::iter::once(format!("--input-ipc-server={}", pipe.as_str()))
                 .chain(base.into_iter().chain(tail.iter().copied()).map(str::to_owned))
                 .collect()
         };
@@ -116,14 +137,15 @@ impl HeadlessMpv {
         let fallback = fallback_extra.map(make_args);
         let try_modern = super::try_modern_args();
         let (child, client) = if try_modern {
-            match super::launch(&bin, &primary, true, &pipe).await.ok()? {
+            match super::launch(&bin, &primary, true, pipe.as_str()).await.ok()? {
                 Some(ok) => {
                     super::note_modern_args(true);
                     ok
                 }
                 None => {
-                    let ok =
-                        super::launch(&bin, fallback.as_deref().unwrap_or(&primary), false, &pipe).await.ok()??;
+                    let ok = super::launch(&bin, fallback.as_deref().unwrap_or(&primary), false, pipe.as_str())
+                        .await
+                        .ok()??;
                     if fallback.is_none() {
                         super::note_modern_args(false);
                     }
@@ -131,9 +153,9 @@ impl HeadlessMpv {
                 }
             }
         } else {
-            match super::launch(&bin, &primary, false, &pipe).await.ok()? {
+            match super::launch(&bin, &primary, false, pipe.as_str()).await.ok()? {
                 Some(ok) => ok,
-                None => super::launch(&bin, fallback.as_deref()?, false, &pipe).await.ok()??,
+                None => super::launch(&bin, fallback.as_deref()?, false, pipe.as_str()).await.ok()??,
             }
         };
         let (reader, writer) = tokio::io::split(client);
@@ -142,6 +164,7 @@ impl HeadlessMpv {
         Some(Self {
             n,
             child,
+            _ipc: pipe,
             dir,
             reader: tokio::io::BufReader::new(reader),
             writer,

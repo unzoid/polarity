@@ -11,7 +11,7 @@
 //!   slowest addon or pay `O(K² · N)` deep clones on partial updates.
 
 use std::collections::hash_map::DefaultHasher;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::future::Future;
 use std::hash::{Hash, Hasher};
 use std::pin::pin;
@@ -592,6 +592,7 @@ pub async fn fan_out_streams(
     let mut acc = StreamAccumulator::new(total, filter, wanted);
     let mut completed = 0usize;
     let mut failed_addons = Vec::new();
+    let mut succeeded_addons: HashSet<String> = HashSet::new();
     let mut net_slots: Vec<usize> = Vec::with_capacity(total);
     let mut had_cache_hit = false;
 
@@ -606,10 +607,12 @@ pub async fn fan_out_streams(
                     stream,
                 }),
             );
+            succeeded_addons.insert(job.addon_name.clone());
+            failed_addons.retain(|name| name != &job.addon_name);
             completed += 1;
             had_cache_hit = true;
         } else if client.is_stream_circuit_open(&job.manifest_url) {
-            if !failed_addons.contains(&job.addon_name) {
+            if !succeeded_addons.contains(&job.addon_name) && !failed_addons.contains(&job.addon_name) {
                 failed_addons.push(job.addon_name.clone());
             }
             completed += 1;
@@ -664,11 +667,14 @@ pub async fn fan_out_streams(
                             res: Result<Arc<[crate::types::Stream]>, AddonError>,
                             acc: &mut StreamAccumulator,
                             completed: &mut usize,
-                            failed_addons: &mut Vec<String>| {
+                            failed_addons: &mut Vec<String>,
+                            succeeded_addons: &mut HashSet<String>| {
             *completed += 1;
             let job = &jobs[slot];
             match res {
                 Ok(streams) => {
+                    succeeded_addons.insert(job.addon_name.clone());
+                    failed_addons.retain(|name| name != &job.addon_name);
                     acc.set_slot_asked(
                         slot,
                         streams.iter().cloned().map(|stream| Asked {
@@ -679,7 +685,7 @@ pub async fn fan_out_streams(
                     );
                 }
                 Err(_) => {
-                    if !failed_addons.contains(&job.addon_name) {
+                    if !succeeded_addons.contains(&job.addon_name) && !failed_addons.contains(&job.addon_name) {
                         failed_addons.push(job.addon_name.clone());
                     }
                 }
@@ -687,10 +693,10 @@ pub async fn fan_out_streams(
         };
 
         while let Some((slot, res)) = pending.next().await {
-            apply_result(slot, res, &mut acc, &mut completed, &mut failed_addons);
+            apply_result(slot, res, &mut acc, &mut completed, &mut failed_addons, &mut succeeded_addons);
             // Drain all other immediately-ready completions before computing & emitting a snapshot.
             while let Some(Some((slot2, res2))) = pending.next().now_or_never() {
-                apply_result(slot2, res2, &mut acc, &mut completed, &mut failed_addons);
+                apply_result(slot2, res2, &mut acc, &mut completed, &mut failed_addons, &mut succeeded_addons);
             }
             if completed < total {
                 let (streams, hidden) = acc.snapshot_arcs();
@@ -929,5 +935,71 @@ mod tests {
         health.clear();
         assert!(!health.is_stream_circuit_open(manifest_url));
         assert!(health.stream_priority(manifest_url).0);
+    }
+
+    #[test]
+    fn fan_out_streams_excludes_addon_from_failed_when_another_id_succeeds() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use tokio::net::TcpListener;
+
+        let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        rt.block_on(async {
+            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let base = format!("http://{}", listener.local_addr().unwrap());
+            tokio::spawn(async move {
+                while let Ok((mut sock, _)) = listener.accept().await {
+                    tokio::spawn(async move {
+                        let mut buf = vec![0u8; 4096];
+                        let n = sock.read(&mut buf).await.unwrap_or(0);
+                        let req = String::from_utf8_lossy(&buf[..n]);
+                        let res = if req.contains("tt0000001") {
+                            let body = r#"{"streams":[{"name":"AddonA","title":"1080p","url":"https://cdn.example.invalid/a.mkv"}]}"#;
+                            format!(
+                                "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+                                body.len()
+                            )
+                        } else {
+                            "HTTP/1.1 500 Internal Server Error\r\ncontent-length: 0\r\nconnection: close\r\n\r\n"
+                                .to_owned()
+                        };
+                        let _ = sock.write_all(res.as_bytes()).await;
+                    });
+                }
+            });
+
+            let client = AddonClient::new();
+            let manifest_url = format!("{base}/manifest.json");
+            let jobs = vec![
+                StreamJob {
+                    addon_name: "AddonA".into(),
+                    manifest_url: manifest_url.clone(),
+                    kind: "series".into(),
+                    video_id: "kitsu:99:1".into(),
+                },
+                StreamJob {
+                    addon_name: "AddonA".into(),
+                    manifest_url: manifest_url.clone(),
+                    kind: "series".into(),
+                    video_id: "tt0000001:1:1".into(),
+                },
+                StreamJob {
+                    addon_name: "AddonFail".into(),
+                    manifest_url,
+                    kind: "series".into(),
+                    video_id: "kitsu:88:1".into(),
+                },
+            ];
+            let res = fan_out_streams(
+                &client,
+                &jobs,
+                StreamFilter::default(),
+                None,
+                &FanOutConfig::default(),
+                |_| {},
+            )
+            .await;
+            assert_eq!(res.streams.len(), 1);
+            assert_eq!(res.failed_addons, vec!["AddonFail".to_string()]);
+        });
     }
 }

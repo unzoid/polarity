@@ -331,10 +331,12 @@ fn scan_season_ep(text: &str) -> Option<FileEpisode> {
                         let after_from = skip_version_suffix(text, e_end);
                         let mut valid_from = at_ep_boundary(text, after_from);
                         let mut r = after_from;
+                        let mut cross_season_end: Option<usize> = None;
                         if r < len && (bytes[r] == b'-' || bytes[r] == b'~') {
                             r += 1;
-                            // Handle `S01E01-S01E22` (same-season range).
+                            // Handle `S01E01-S01E22` (same-season range) and skip cross-season `S01E01-S02E24`.
                             let mut range_season_ok = true;
+                            let mut cross_season = false;
                             if r + 2 < len && (bytes[r] == b's' || bytes[r] == b'S') && bytes[r + 1].is_ascii_digit() {
                                 if let Some((s2, mut p2)) = parse_ascii_digits(bytes, r + 1, 2) {
                                     if p2 < len && matches!(bytes[p2], b' ' | b'.' | b'_' | b'-') {
@@ -342,7 +344,12 @@ fn scan_season_ep(text: &str) -> Option<FileEpisode> {
                                     }
                                     if p2 < len && (bytes[p2] == b'e' || bytes[p2] == b'E') {
                                         r = p2 + 1;
-                                        range_season_ok = s2 == season;
+                                        if s2 == season {
+                                            range_season_ok = true;
+                                        } else {
+                                            range_season_ok = false;
+                                            cross_season = true;
+                                        }
                                     } else {
                                         range_season_ok = false;
                                     }
@@ -350,10 +357,21 @@ fn scan_season_ep(text: &str) -> Option<FileEpisode> {
                             } else if r < len && (bytes[r] == b'e' || bytes[r] == b'E') {
                                 r += 1;
                             }
-                            if range_season_ok {
+                            if cross_season {
                                 if let Some((end_ep, r_end)) = parse_ascii_digits(bytes, r, 4) {
                                     let after_end = skip_version_suffix(text, r_end);
-                                    if at_ep_boundary(text, after_end) && end_ep > from {
+                                    if at_ep_boundary(text, after_end) && !is_year(end_ep) && !is_res_or_codec(end_ep) {
+                                        cross_season_end = Some(after_end);
+                                    }
+                                }
+                            } else if range_season_ok {
+                                if let Some((end_ep, r_end)) = parse_ascii_digits(bytes, r, 4) {
+                                    let after_end = skip_version_suffix(text, r_end);
+                                    if at_ep_boundary(text, after_end)
+                                        && end_ep > from
+                                        && !is_year(end_ep)
+                                        && !is_res_or_codec(end_ep)
+                                    {
                                         to = end_ep;
                                         valid_from = true;
                                     }
@@ -363,11 +381,19 @@ fn scan_season_ep(text: &str) -> Option<FileEpisode> {
                             r += 1;
                             if let Some((end_ep, r_end)) = parse_ascii_digits(bytes, r, 4) {
                                 let after_end = skip_version_suffix(text, r_end);
-                                if at_ep_boundary(text, after_end) && end_ep > from {
+                                if at_ep_boundary(text, after_end)
+                                    && end_ep > from
+                                    && !is_year(end_ep)
+                                    && !is_res_or_codec(end_ep)
+                                {
                                     to = end_ep;
                                     valid_from = true;
                                 }
                             }
+                        }
+                        if let Some(skip_to) = cross_season_end {
+                            i = skip_to;
+                            continue;
                         }
                         if valid_from {
                             return Some(FileEpisode {
@@ -500,8 +526,19 @@ fn scan_season_range(text: &str) -> Option<(u32, u32)> {
     while i + 3 < len {
         let b = bytes[i];
         if (b == b's' || b == b'S') && (i == 0 || !bytes[i - 1].is_ascii_alphanumeric()) {
-            // `s(\d{1,2})\s?[-~]\s?s?(\d{1,2})`
+            // `s(\d{1,2})\s?[-~]\s?s?(\d{1,2})` and cross-season `s(\d{1,2})e(\d{1,4})[-~]s(\d{1,2})e(\d{1,4})`
             if let Some((s1, mut p)) = parse_ascii_digits(bytes, i + 1, 2) {
+                let mut had_ep1 = false;
+                let mut ep_p = p;
+                if ep_p < len && matches!(bytes[ep_p], b' ' | b'.' | b'_' | b'-') {
+                    ep_p += 1;
+                }
+                if ep_p < len && (bytes[ep_p] == b'e' || bytes[ep_p] == b'E') {
+                    if let Some((_, e1_end)) = parse_ascii_digits(bytes, ep_p + 1, 4) {
+                        p = skip_version_suffix(text, e1_end);
+                        had_ep1 = true;
+                    }
+                }
                 if let Some(after_ws) = consume_one_ws(text, p) {
                     p = after_ws;
                 }
@@ -510,12 +547,27 @@ fn scan_season_range(text: &str) -> Option<(u32, u32)> {
                     if let Some(after_ws) = consume_one_ws(text, p) {
                         p = after_ws;
                     }
-                    if p < len && (bytes[p] == b's' || bytes[p] == b'S') {
+                    let has_s2 = p < len && (bytes[p] == b's' || bytes[p] == b'S');
+                    if has_s2 {
                         p += 1;
                     }
-                    if let Some((s2, end)) = parse_ascii_digits(bytes, p, 2) {
-                        if end == len || !bytes[end].is_ascii_alphanumeric() {
-                            return Some((s1, s2));
+                    if !had_ep1 || has_s2 {
+                        if let Some((s2, mut end)) = parse_ascii_digits(bytes, p, 2) {
+                            if had_ep1 {
+                                if end < len && matches!(bytes[end], b' ' | b'.' | b'_' | b'-') {
+                                    end += 1;
+                                }
+                                if end < len && (bytes[end] == b'e' || bytes[end] == b'E') {
+                                    if let Some((_, e2_end)) = parse_ascii_digits(bytes, end + 1, 4) {
+                                        let after_end = skip_version_suffix(text, e2_end);
+                                        if at_ep_boundary(text, after_end) && s2 != s1 {
+                                            return Some((s1, s2));
+                                        }
+                                    }
+                                }
+                            } else if end == len || !bytes[end].is_ascii_alphanumeric() {
+                                return Some((s1, s2));
+                            }
                         }
                     }
                 }
@@ -552,8 +604,8 @@ fn scan_season_range(text: &str) -> Option<(u32, u32)> {
     None
 }
 
-/// Zero-regex scanner for `(?i)(?:^|[^a-z0-9])(?:episode|ep|e)[ ._-]?(\d{1,4})(?:v\d)?(?:[^a-z0-9]|$)`.
-fn scan_ep_only(text: &str) -> Option<u32> {
+/// Zero-regex scanner for `(?i)(?:^|[^a-z0-9])(?:episode|ep|e)[ ._-]?(\d{1,4})(?:v\d)?(?:[-~](?:episode|ep|e)?[ ._-]?(\d{1,4})(?:v\d)?)?(?:[^a-z0-9]|$)`.
+fn scan_ep_only(text: &str) -> Option<(u32, u32)> {
     let bytes = text.as_bytes();
     let len = bytes.len();
     let mut i = 0;
@@ -571,12 +623,48 @@ fn scan_ep_only(text: &str) -> Option<u32> {
             if p < len && is_ascii_sep(bytes[p]) {
                 p += 1;
             }
-            if let Some((e, mut end)) = parse_ascii_digits(bytes, p, 4) {
+            if let Some((from, mut end)) = parse_ascii_digits(bytes, p, 4) {
                 if end + 2 <= len && (bytes[end] == b'v' || bytes[end] == b'V') && bytes[end + 1].is_ascii_digit() {
                     end += 2;
                 }
-                if (end == len || !bytes[end].is_ascii_alphanumeric()) && !is_year(e) {
-                    return Some(e);
+                if (end == len || !bytes[end].is_ascii_alphanumeric()) && !is_year(from) {
+                    let mut to = from;
+                    let mut r = end;
+                    if r < len && (bytes[r] == b'-' || bytes[r] == b'~') {
+                        r += 1;
+                        if r + 7 <= len && bytes[r..r + 7].eq_ignore_ascii_case(b"episode") {
+                            r += 7;
+                            if r < len && is_ascii_sep(bytes[r]) {
+                                r += 1;
+                            }
+                        } else if r + 2 <= len && bytes[r..r + 2].eq_ignore_ascii_case(b"ep") {
+                            r += 2;
+                            if r < len && is_ascii_sep(bytes[r]) {
+                                r += 1;
+                            }
+                        } else if r < len && (bytes[r] == b'e' || bytes[r] == b'E') {
+                            r += 1;
+                            if r < len && is_ascii_sep(bytes[r]) {
+                                r += 1;
+                            }
+                        }
+                        if let Some((end_ep, mut r_end)) = parse_ascii_digits(bytes, r, 4) {
+                            if r_end + 2 <= len
+                                && (bytes[r_end] == b'v' || bytes[r_end] == b'V')
+                                && bytes[r_end + 1].is_ascii_digit()
+                            {
+                                r_end += 2;
+                            }
+                            if at_ep_boundary(text, r_end)
+                                && end_ep > from
+                                && !is_year(end_ep)
+                                && !is_res_or_codec(end_ep)
+                            {
+                                to = end_ep;
+                            }
+                        }
+                    }
+                    return Some((from, to));
                 }
             }
         }
@@ -782,9 +870,7 @@ fn read_number(text: &str) -> Option<FileEpisode> {
     }
 
     if found.is_none() && bytes.iter().any(|&b| b == b'e' || b == b'E') {
-        if let Some(e) = scan_ep_only(text) {
-            found = Some((e, e));
-        }
+        found = scan_ep_only(text);
     }
 
     if found.is_none() && bytes.contains(&b'.') {
@@ -1299,10 +1385,27 @@ mod tests {
         assert_eq!(read("Silver Harbor 1920x1080"), None);
         assert_eq!(read("Silver Harbor 1280x720"), None);
 
-        // scan_season_ep trailing boundary & S01E01-S01E22 ranges.
+        // scan_season_ep trailing boundary, S01E01-S01E22 ranges, year/res guard, and cross-season ranges.
         assert_eq!(read("s1e2a3b4"), None);
         assert_eq!(read("Silver.Harbor.S01E01-S01E22.1080p"), Some((Some(1), 1, 22)));
         assert_eq!(read("Silver.Harbor.S01E05v2.1080p"), Some((Some(1), 5, 5)));
+        assert_eq!(read("Silver.Harbor.S01E05-2024.1080p"), Some((Some(1), 5, 5)));
+        assert_eq!(read("Silver.Harbor.S01E05-1080.mkv"), Some((Some(1), 5, 5)));
+        assert_eq!(read("Silver.Harbor.S01E05-265.mkv"), Some((Some(1), 5, 5)));
+        assert_eq!(read("Silver.Harbor.S01E01-S02E24.1080p"), None);
+        assert_eq!(read("Silver.Harbor.S01E10-S02E05.1080p"), None);
+        assert_eq!(
+            file_episode(&named("Silver.Harbor.S01E01-S02E24.1080p\nSilver.Harbor.S02E14.1080p.mkv"))
+                .map(|f| (f.season, f.from, f.to)),
+            Some((Some(2), 14, 14))
+        );
+
+        // Ep-only ranges (E01-E12, E01-12, Ep01~Ep12) and year/res rejection on range end.
+        assert_eq!(read("Silver.Harbor.E01-E12.1080p"), Some((None, 1, 12)));
+        assert_eq!(read("Silver.Harbor.E01-12.1080p"), Some((None, 1, 12)));
+        assert_eq!(read("Silver.Harbor.Ep01~Ep12.1080p"), Some((None, 1, 12)));
+        assert_eq!(read("Silver.Harbor.E05-2024.1080p"), Some((None, 5, 5)));
+        assert_eq!(read("Silver.Harbor.E05-720.mkv"), Some((None, 5, 5)));
 
         // DASH skipping years, resolution/codec numbers, and spaced season-episode.
         assert_eq!(read("Silver Harbor - 2024 - 06 (1080p)"), Some((None, 6, 6)));
@@ -1331,6 +1434,11 @@ mod tests {
         assert_eq!(
             wrong_season_pack(&named("Silver.Harbor.S02-S04.Complete.1080p"), &s1e5).as_deref(),
             Some("Seasons 2–4")
+        );
+        assert_eq!(wrong_season_pack(&named("Silver.Harbor.S01E01-S02E24.1080p"), &s1e5), None);
+        assert_eq!(
+            wrong_season_pack(&named("Silver.Harbor.S02E01-S03E24.1080p"), &s1e5).as_deref(),
+            Some("Seasons 2–3")
         );
     }
 

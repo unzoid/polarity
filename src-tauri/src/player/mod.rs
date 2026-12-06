@@ -251,6 +251,7 @@ struct Conn {
     /// Started with the user's own mpv folder ([`user_config_dir`]).
     user_config: bool,
     engine: Engine,
+    _ipc: ipc::EndpointGuard,
     writer: WriteHalf<IpcStream>,
     pending: Pending,
     /// Set before an intentional kill so the reader doesn't report a crash.
@@ -320,6 +321,8 @@ pub struct Mpv {
     pub(super) tune_lock: Mutex<()>,
     /// Whether `video-zoom` may currently be non-zero (avoids redundant `set_property video-zoom 0` on load).
     pub(super) zoom_nonzero: AtomicBool,
+    /// Whether the running mpv accepts the 0.38+ 5-arg `loadfile <url> replace -1 <options>` form.
+    pub(super) loadfile_modern: AtomicBool,
     /// Bumped on every `mpv_load`, so autocrop measures each load afresh
     /// (the same URL played again included) and `read_loop` tags events with the active load.
     pub(super) loads: Arc<AtomicU64>,
@@ -329,6 +332,8 @@ pub struct Mpv {
     /// Bumped each time an autocrop loop starts; an older loop sees it and
     /// stops, so switching autocrop off and on quickly can't leave two running.
     autocrop_run: AtomicU64,
+    /// Bumped each time a standalone `auto_deband` loop starts (when `DebandMode::Auto` is on without autocrop).
+    pub(super) deband_run: AtomicU64,
     /// Shared with `read_loop`: non-zero holds the active autocrop run id so `read_loop` forwards
     /// `time-pos`/`pause`/`seeking` to `crop_events` before UI throttling, and an exiting older
     /// run never clears a newer run's active flag.
@@ -587,7 +592,9 @@ impl Mpv {
         #[cfg(not(target_os = "android"))]
         let hwdec = desired.hwdec_mode();
 
-        let pipe = ipc::endpoint("mpv");
+        // Unique per-connection endpoint avoids racing an asynchronously-exiting old libmpv on macOS.
+        let my_gen = self.conn_seq.fetch_add(1, Ordering::Relaxed) + 1;
+        let pipe = ipc::EndpointGuard::new(ipc::endpoint(&format!("mpv-{my_gen}")));
         let shots = shots_dir();
         let _ = std::fs::create_dir_all(&shots);
         // Compiled shaders persist here, so the first frame after an app
@@ -601,7 +608,11 @@ impl Mpv {
             Some(dir) => vec!["--config=yes".to_string(), format!("--config-dir={}", dir.display())],
             None => vec!["--config=no".to_string()],
         };
-        let mut base = vec![format!("--input-ipc-server={pipe}"), "--profile=libmpv".into(), config[0].clone()];
+        let mut base = vec![
+            format!("--input-ipc-server={}", pipe.as_str()),
+            "--profile=libmpv".into(),
+            config[0].clone(),
+        ];
         base.extend(BASE_MPV_ARGS.iter().map(|&s| s.to_owned()));
         base.extend(desired.launch_args(cfg!(target_os = "android")));
         base.extend([
@@ -618,7 +629,7 @@ impl Mpv {
         #[cfg(target_os = "android")]
         base.extend(["--demuxer-max-back-bytes=16MiB".into()]);
         let modern_extra = desired.modern_launch_args();
-        let (engine, client, used_modern) = start_engine(window, base, &modern_extra, &pipe).await?;
+        let (engine, client, used_modern) = start_engine(window, base, &modern_extra, pipe.as_str()).await?;
         *self.process.locked() = match &engine {
             Engine::Process(child) => Some(child.clone()),
             #[cfg(mpv_in_app)]
@@ -629,12 +640,12 @@ impl Mpv {
         let quiet = Arc::new(AtomicBool::new(false));
         let closed = Arc::new(AtomicBool::new(false));
         let applied_tune = desired.applied_at_launch(used_modern);
-        let my_gen = self.conn_seq.fetch_add(1, Ordering::Relaxed) + 1;
         // Publish `conn` and baseline tune state BEFORE publishing `conn_gen` and starting
         // `read_loop`, so a concurrent `mpv_tune` can never observe connected state with stale tune.
         *guard = Some(Conn {
             user_config: config[0] == "--config=yes",
             engine,
+            _ipc: pipe,
             writer,
             pending: pending.clone(),
             quiet: quiet.clone(),
@@ -643,6 +654,7 @@ impl Mpv {
         *self.tuned.locked() = applied_tune;
         *self.hwdec_active.locked() = hwdec;
         self.zoom_nonzero.store(false, Ordering::Relaxed);
+        self.loadfile_modern.store(used_modern, Ordering::Release);
         self.conn_gen.store(my_gen, Ordering::Release);
         tokio::spawn(read_loop(
             app.clone(),
@@ -671,6 +683,9 @@ impl Mpv {
         if applied_tune.autocrop {
             let run = self.autocrop_run.fetch_add(1, Ordering::SeqCst) + 1;
             tauri::async_runtime::spawn(autocrop::autocrop(app.clone(), run));
+        } else if applied_tune.deband.is_auto() {
+            let run = self.deband_run.fetch_add(1, Ordering::SeqCst) + 1;
+            tauri::async_runtime::spawn(autocrop::auto_deband(app.clone(), run));
         }
         Ok(())
     }
@@ -937,8 +952,7 @@ async fn connect_in_app(pipe: &str) -> Result<IpcStream, String> {
 }
 
 /// Spawn mpv and connect to its IPC pipe. `Ok(None)` means mpv exited before
-/// the pipe appeared (only reported when `modern` is set, so the caller can
-/// retry without the newer options).
+/// the pipe appeared, so the caller can retry with fallback options immediately.
 #[cfg(desktop)]
 async fn launch(
     bin: &PathBuf,
@@ -980,13 +994,14 @@ async fn launch_with_extra(
     loop {
         match ipc::connect(pipe).await {
             Ok(c) => return Ok(Some((child, c))),
-            Err(_) if modern && matches!(child.try_wait(), Ok(Some(_))) => return Ok(None),
+            Err(_) if matches!(child.try_wait(), Ok(Some(_))) => return Ok(None),
             Err(_) if started.elapsed() < Duration::from_secs(8) => {
                 tokio::time::sleep(Duration::from_millis(backoff_ms)).await;
                 backoff_ms = (backoff_ms * 2).min(15);
             }
             Err(e) => {
                 let _ = child.kill();
+                let _ = child.wait();
                 tracing::error!("mpv didn't open its control pipe: {e}");
                 return Err(format!("mpv didn't open its control pipe: {e}"));
             }
@@ -1276,6 +1291,13 @@ async fn read_loop(
             Some(event) => {
                 if event == "video-reconfig" && !VIDEO_PATH_PENDING.swap(true, Ordering::AcqRel) {
                     tokio::spawn(log_video_path(app.clone()));
+                }
+                #[cfg(target_os = "android")]
+                if matches!(event, "file-loaded" | "video-reconfig") {
+                    let app_clone = app.clone();
+                    tokio::spawn(async move {
+                        commands::sync_android_frame_rate(&app_clone.state::<AppState>().mpv).await;
+                    });
                 }
                 if event == "end-file" && msg.get("reason").and_then(Value::as_str) == Some("error") {
                     if let Some(src) = app.state::<AppState>().mpv.source.locked().clone() {

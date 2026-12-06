@@ -815,7 +815,12 @@ impl AddonClient {
         policy: CachePolicy,
         budget: Duration,
     ) -> Result<T, AddonError> {
-        let bytes = self.fetch_cached_bytes(url, JSON_MAX, policy, budget).await?;
+        fn validate_json<T: serde::de::DeserializeOwned>(bytes: &[u8]) -> Result<(), String> {
+            serde_json::from_slice::<T>(bytes).map(|_| ()).map_err(|e| e.to_string())
+        }
+        let bytes = self
+            .fetch_cached_bytes_validated(url, JSON_MAX, policy, budget, Some(validate_json::<T>))
+            .await?;
         serde_json::from_slice(&bytes).map_err(|e| AddonError::Decode(e.to_string()))
     }
 
@@ -826,31 +831,53 @@ impl AddonClient {
         policy: CachePolicy,
         budget: Duration,
     ) -> Result<Bytes, AddonError> {
+        self.fetch_cached_bytes_validated(url, max_bytes, policy, budget, None).await
+    }
+
+    async fn fetch_cached_bytes_validated(
+        &self,
+        url: &str,
+        max_bytes: usize,
+        policy: CachePolicy,
+        budget: Duration,
+        validate: Option<fn(&[u8]) -> Result<(), String>>,
+    ) -> Result<Bytes, AddonError> {
         let key = CacheKey::for_url(url);
-        let (stale_bytes, cached_etag) = match self.cache.lookup_bytes(key) {
-            BytesCacheLookup::Fresh(bytes) if !policy.bypass_fresh => return Ok(bytes),
-            BytesCacheLookup::Fresh(bytes) => (Some(bytes), None),
-            BytesCacheLookup::Stale { bytes, etag } if !policy.bypass_fresh => {
-                // True Stale-While-Revalidate: serve immediately (< 1 ms) and refresh asynchronously,
-                // deduplicated via `singleflight`.
-                if let Ok(handle) = tokio::runtime::Handle::try_current() {
-                    let client = self.clone();
-                    let url_owned = url.to_owned();
-                    let stale_for_bg = bytes.clone();
-                    handle.spawn(async move {
-                        let _ = client
-                            .revalidate_cached(&url_owned, key, max_bytes, policy, budget, Some(stale_for_bg), etag)
-                            .await;
-                    });
+        let (stale_bytes, cached_etag) = if policy.bypass_fresh {
+            (None, None)
+        } else {
+            match self.cache.lookup_bytes(key) {
+                BytesCacheLookup::Fresh(bytes) => return Ok(bytes),
+                BytesCacheLookup::Stale { bytes, etag } => {
+                    // True Stale-While-Revalidate: serve immediately (< 1 ms) and refresh asynchronously,
+                    // deduplicated via `singleflight`.
+                    if let Ok(handle) = tokio::runtime::Handle::try_current() {
+                        let client = self.clone();
+                        let url_owned = url.to_owned();
+                        let stale_for_bg = bytes.clone();
+                        handle.spawn(async move {
+                            let _ = client
+                                .revalidate_cached(
+                                    &url_owned,
+                                    key,
+                                    max_bytes,
+                                    policy,
+                                    budget,
+                                    Some(stale_for_bg),
+                                    etag,
+                                    validate,
+                                )
+                                .await;
+                        });
+                    }
+                    return Ok(bytes);
                 }
-                return Ok(bytes);
+                BytesCacheLookup::Expired { etag } => (None, etag),
+                BytesCacheLookup::Miss => (None, None),
             }
-            BytesCacheLookup::Stale { bytes, etag } => (Some(bytes), etag),
-            BytesCacheLookup::Expired { etag } => (None, etag),
-            BytesCacheLookup::Miss => (None, None),
         };
 
-        self.revalidate_cached(url, key, max_bytes, policy, budget, stale_bytes, cached_etag).await
+        self.revalidate_cached(url, key, max_bytes, policy, budget, stale_bytes, cached_etag, validate).await
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -863,6 +890,7 @@ impl AddonClient {
         budget: Duration,
         stale_bytes: Option<Bytes>,
         cached_etag: Option<String>,
+        validate: Option<fn(&[u8]) -> Result<(), String>>,
     ) -> Result<Bytes, AddonError> {
         self.singleflight
             .run(
@@ -877,11 +905,16 @@ impl AddonClient {
                             }
                         }
                         let health_key = AddonHealth::other_key(url);
-                        let Some(req_budget) = self.health.before_request(&health_key, budget) else {
-                            if let Some(stale) = stale_bytes {
-                                return Ok(stale);
-                            }
-                            return Err(AddonError::Decode("addon temporarily unavailable (circuit open)".into()));
+                        let req_budget = if policy.bypass_fresh {
+                            self.health.before_request_forced(&health_key, budget)
+                        } else {
+                            let Some(b) = self.health.before_request(&health_key, budget) else {
+                                if let Some(stale) = stale_bytes {
+                                    return Ok(stale);
+                                }
+                                return Err(AddonError::Decode("addon temporarily unavailable (circuit open)".into()));
+                            };
+                            b
                         };
                         let mut probe_guard =
                             HalfOpenGuard::new(Arc::clone(&self.health), health_key.clone(), req_budget.half_open_probe);
@@ -930,6 +963,12 @@ impl AddonClient {
                                 // retry once unconditionally without If-None-Match.
                                 match self.raw_get(url, max_bytes, None, req_budget.timeout).await {
                                     Ok(RawFetch::Body { bytes, etag, cc }) => {
+                                        if let Some(validate_fn) = validate {
+                                            if let Err(err) = validate_fn(&bytes) {
+                                                self.health.record_failure(&health_key, false);
+                                                return Err(AddonError::Decode(err));
+                                            }
+                                        }
                                         self.store_body(key, &bytes, etag, cc, policy);
                                         Ok(bytes)
                                     }
@@ -940,6 +979,15 @@ impl AddonClient {
                                 }
                             }
                             Ok(RawFetch::Body { bytes, etag, cc }) => {
+                                if let Some(validate_fn) = validate {
+                                    if let Err(err) = validate_fn(&bytes) {
+                                        self.health.record_failure(&health_key, false);
+                                        if let Some(stale) = stale_bytes {
+                                            return Ok(stale);
+                                        }
+                                        return Err(AddonError::Decode(err));
+                                    }
+                                }
                                 self.health.record_success(&health_key, started.elapsed());
                                 self.store_body(key, &bytes, etag, cc, policy);
                                 Ok(bytes)
@@ -1264,9 +1312,55 @@ enum StringOrVec {
     Other(serde::de::IgnoredAny),
 }
 
+fn de_null_string<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<String, D::Error> {
+    Ok(Option::<String>::deserialize(deserializer)?.unwrap_or_default())
+}
+
+fn de_lenient_vec<'de, D, T>(deserializer: D) -> Result<Vec<T>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: serde::de::DeserializeOwned,
+{
+    struct V<T>(std::marker::PhantomData<T>);
+    impl<'de, T: serde::de::DeserializeOwned> serde::de::Visitor<'de> for V<T> {
+        type Value = Vec<T>;
+        fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+            f.write_str("an array or null")
+        }
+        fn visit_seq<A: serde::de::SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
+            let mut out = Vec::with_capacity(seq.size_hint().unwrap_or(0).min(1024));
+            while let Some(raw) = seq.next_element::<serde_json::Value>()? {
+                if let Ok(item) = serde_json::from_value::<T>(raw) {
+                    out.push(item);
+                }
+            }
+            Ok(out)
+        }
+        fn visit_unit<E: serde::de::Error>(self) -> Result<Self::Value, E> {
+            Ok(Vec::new())
+        }
+        fn visit_none<E: serde::de::Error>(self) -> Result<Self::Value, E> {
+            Ok(Vec::new())
+        }
+        fn visit_some<D: serde::Deserializer<'de>>(self, d: D) -> Result<Self::Value, D::Error> {
+            de_lenient_vec(d)
+        }
+    }
+    deserializer.deserialize_any(V(std::marker::PhantomData))
+}
+
+fn de_opt_lenient_vec<'de, D, T>(deserializer: D) -> Result<Option<Vec<T>>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: serde::de::DeserializeOwned,
+{
+    Ok(Some(de_lenient_vec(deserializer)?))
+}
+
 #[derive(Deserialize, Default)]
 #[serde(default)]
 struct RawAppExtras {
+    #[serde(default, deserialize_with = "de_lenient_vec")]
     cast: Vec<RawCastPerson>,
 }
 
@@ -1283,8 +1377,9 @@ struct RawCastPerson {
 #[derive(Deserialize, Default)]
 #[serde(rename_all = "camelCase", default)]
 struct CatalogRawMeta {
+    #[serde(default, deserialize_with = "de_null_string")]
     id: String,
-    #[serde(rename = "type")]
+    #[serde(rename = "type", default, deserialize_with = "de_null_string")]
     ty: String,
     name: Option<String>,
     poster: Option<String>,
@@ -1312,15 +1407,16 @@ impl CatalogRawMeta {
             description: self.description,
             release_info: self.release_info.into_string().or_else(|| self.year.into_string()),
             imdb_rating: self.imdb_rating.into_string(),
-            genres: strings(self.genres.or(self.genre)),
+            genres: first_non_empty_strings(self.genres, self.genre),
             certification: None,
         })
     }
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, Default)]
+#[serde(default)]
 struct RawCatalog {
-    #[serde(default)]
+    #[serde(default, deserialize_with = "de_lenient_vec")]
     metas: Vec<CatalogRawMeta>,
 }
 
@@ -1332,8 +1428,9 @@ struct RawMetaResponse {
 #[derive(Deserialize, Default)]
 #[serde(rename_all = "camelCase", default)]
 pub struct RawMeta {
+    #[serde(default, deserialize_with = "de_null_string")]
     pub id: String,
-    #[serde(rename = "type")]
+    #[serde(rename = "type", default, deserialize_with = "de_null_string")]
     pub ty: String,
     pub name: Option<String>,
     pub poster: Option<String>,
@@ -1348,7 +1445,9 @@ pub struct RawMeta {
     pub runtime: Option<String>,
     pub cast: Option<Vec<Option<String>>>,
     pub director: Option<Vec<Option<String>>>,
+    #[serde(default, deserialize_with = "de_opt_lenient_vec")]
     pub trailers: Option<Vec<RawTrailer>>,
+    #[serde(default, deserialize_with = "de_opt_lenient_vec")]
     pub videos: Option<Vec<RawVideo>>,
     pub writer: Option<Vec<Option<String>>>,
     /// A string ("United States, Canada") or a list, depending on the addon.
@@ -1393,6 +1492,11 @@ fn strings(v: Option<Vec<Option<String>>>) -> Vec<String> {
     out
 }
 
+fn first_non_empty_strings(a: Option<Vec<Option<String>>>, b: Option<Vec<Option<String>>>) -> Vec<String> {
+    let primary = strings(a);
+    if !primary.is_empty() { primary } else { strings(b) }
+}
+
 fn trimmed_non_empty(s: Option<String>) -> Option<String> {
     let s = s?;
     let trimmed = s.trim();
@@ -1418,7 +1522,7 @@ impl RawMeta {
             description: self.description,
             release_info: self.release_info.into_string().or_else(|| self.year.into_string()),
             imdb_rating: self.imdb_rating.into_string(),
-            genres: strings(self.genres.or(self.genre)),
+            genres: first_non_empty_strings(self.genres, self.genre),
             ..Default::default()
         })
     }
@@ -1427,7 +1531,7 @@ impl RawMeta {
         let runtime = self.runtime.take();
         let cast = strings(self.cast.take());
         let director = strings(self.director.take());
-        let trailer_yt_id = self.trailers.take().and_then(|t| t.into_iter().find_map(|t| t.source));
+        let trailer_yt_id = self.trailers.take().and_then(|t| t.into_iter().find_map(|t| trimmed_non_empty(t.source)));
         let raw_videos = self.videos.take().unwrap_or_default();
         let people = self
             .app_extras
@@ -1486,19 +1590,21 @@ impl RawVideo {
     fn normalise(self, meta_id: &str) -> Option<Video> {
         let episode = self.episode.or(self.number)?;
         let season = self.season.unwrap_or(1);
+        let valid_title = |opt: Option<String>| opt.filter(|t| !t.trim().is_empty() && !is_placeholder_name(t));
         Some(Video {
-            id: self.id.unwrap_or_else(|| format!("{meta_id}:{season}:{episode}")),
+            id: trimmed_non_empty(self.id).unwrap_or_else(|| format!("{meta_id}:{season}:{episode}")),
             // IMDb names an episode it knows nothing about yet "Episode #1.9": that says no more than "Episode 9" (#360).
-            title: self
-                .name
-                .or(self.title)
-                .filter(|t| !t.is_empty() && !is_placeholder_name(t))
+            title: valid_title(self.name)
+                .or_else(|| valid_title(self.title))
                 .unwrap_or_else(|| format!("Episode {episode}")),
             season,
             episode,
-            released: self.released.or(self.first_aired),
-            thumbnail: self.thumbnail,
-            overview: self.overview.or(self.description).filter(|o| !o.is_empty()),
+            released: trimmed_non_empty(self.released).or_else(|| trimmed_non_empty(self.first_aired)),
+            thumbnail: trimmed_non_empty(self.thumbnail),
+            overview: self
+                .overview
+                .filter(|o| !o.trim().is_empty())
+                .or_else(|| self.description.filter(|o| !o.trim().is_empty())),
             // Cinemeta sends "0" for unrated episodes; that's absence, not a score.
             rating: self.rating.into_string().filter(|r| {
                 if r == "0" || r == "0.0" {
@@ -1663,5 +1769,100 @@ mod tests {
             effective_stream_ttls(false, Duration::from_secs(180), Duration::from_secs(1200)),
             (Duration::from_secs(180), Duration::from_secs(1200))
         );
+    }
+
+    #[test]
+    fn null_tolerant_raw_catalog_app_extras_and_fallback_filtering() {
+        let null_cat: RawCatalog = serde_json::from_str(r#"{"metas":null}"#).unwrap();
+        assert!(null_cat.metas.is_empty());
+
+        let mixed_cat: RawCatalog = serde_json::from_str(
+            r#"{"metas":[null,"bad",{"id":"tt1","type":"movie","name":"Film","genres":[],"genre":["Drama"]}]}"#,
+        )
+        .unwrap();
+        assert_eq!(mixed_cat.metas.len(), 1);
+        let preview = mixed_cat.metas.into_iter().next().unwrap().into_preview().unwrap();
+        assert_eq!(preview.genres, vec!["Drama".to_string()]);
+
+        let meta_json = r#"{
+            "meta": {
+                "id": "tt1",
+                "type": "series",
+                "name": "Show",
+                "genres": [],
+                "genre": ["Sci-Fi"],
+                "appExtras": {"cast": [null, "bad", {"name": "Alice", "character": "Lead"}]},
+                "videos": [
+                    null,
+                    {
+                        "id": "   ",
+                        "season": 1,
+                        "episode": 9,
+                        "name": "Episode #1.9",
+                        "title": "Real Title",
+                        "released": "",
+                        "firstAired": "2024-01-01",
+                        "overview": "  ",
+                        "description": "Real overview"
+                    }
+                ]
+            }
+        }"#;
+        let meta = serde_json::from_str::<RawMetaResponse>(meta_json).unwrap().meta.into_meta().unwrap();
+        assert_eq!(meta.preview.genres, vec!["Sci-Fi".to_string()]);
+        assert_eq!(meta.people.len(), 1);
+        assert_eq!(meta.people[0].name, "Alice");
+        assert_eq!(meta.videos.len(), 1);
+        assert_eq!(meta.videos[0].id, "tt1:1:9");
+        assert_eq!(meta.videos[0].title, "Real Title");
+        assert_eq!(meta.videos[0].released.as_deref(), Some("2024-01-01"));
+        assert_eq!(meta.videos[0].overview.as_deref(), Some("Real overview"));
+    }
+
+    #[test]
+    fn get_json_never_caches_unparseable_200_and_manifest_fresh_surfaces_errors() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let step = Arc::new(AtomicUsize::new(0));
+        let step_srv = Arc::clone(&step);
+        std::thread::spawn(move || {
+            use std::io::{Read, Write};
+            while let Ok((mut sock, _)) = listener.accept() {
+                let _ = sock.read(&mut [0u8; 4096]);
+                let n = step_srv.fetch_add(1, Ordering::SeqCst);
+                let reply = match n {
+                    0 => {
+                        let body = "<html>maintenance</html>";
+                        format!(
+                            "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                            body.len()
+                        )
+                    }
+                    1 => {
+                        let body = r#"{"id":"a","version":"1","name":"Addon"}"#;
+                        format!(
+                            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                            body.len()
+                        )
+                    }
+                    _ => "HTTP/1.1 500 Internal Server Error\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                        .to_owned(),
+                };
+                let _ = sock.write_all(reply.as_bytes());
+            }
+        });
+
+        let client = AddonClient::new();
+        let url = format!("{base}/manifest.json");
+        // First request returns HTML with 200 OK -> decode error, must NOT be cached.
+        assert!(block(client.manifest(&url)).is_err());
+        // Second request hits the server again and succeeds with valid manifest JSON.
+        let m = block(client.manifest(&url)).unwrap();
+        assert_eq!(m.name, "Addon");
+        assert_eq!(step.load(Ordering::SeqCst), 2);
+        // manifest_fresh must NOT fall back to the cached manifest when upstream returns 500.
+        assert!(block(client.manifest_fresh(&url)).is_err());
+        assert_eq!(step.load(Ordering::SeqCst), 3);
     }
 }

@@ -425,6 +425,7 @@ pub fn run() {
             cast::cast_stop,
             player::player_system_bars,
             player::player_keep_awake,
+            player::player_set_cursor_hidden,
             player::background::now_playing,
             player::player_brightness,
             player::player_set_brightness,

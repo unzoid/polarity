@@ -53,6 +53,8 @@ struct Validation {
 pub struct Seekr {
     http: reqwest::Client,
     cache: Mutex<HashMap<String, (Instant, Option<PreviewTrack>)>>,
+    #[cfg(test)]
+    base_override: Mutex<Option<String>>,
 }
 
 impl Default for Seekr {
@@ -63,7 +65,20 @@ impl Default for Seekr {
 
 impl Seekr {
     pub fn with_client(http: reqwest::Client) -> Self {
-        Self { http, cache: Mutex::new(HashMap::new()) }
+        Self {
+            http,
+            cache: Mutex::new(HashMap::new()),
+            #[cfg(test)]
+            base_override: Mutex::new(None),
+        }
+    }
+
+    fn api_base(&self) -> String {
+        #[cfg(test)]
+        if let Some(b) = self.base_override.locked().clone() {
+            return b;
+        }
+        API.to_owned()
     }
 
     /// `video_id` is a movie `tt…` or an episode `tt…:season:episode`.
@@ -89,7 +104,7 @@ impl Seekr {
 
         let res = self
             .http
-            .get(format!("{API}/sprites"))
+            .get(format!("{}/sprites", self.api_base()))
             .timeout(Duration::from_secs(12))
             .header("X-API-Key", key)
             .query(&query)
@@ -104,6 +119,7 @@ impl Seekr {
                 let res = self
                     .http
                     .get(vtt)
+                    .timeout(Duration::from_secs(12))
                     .send()
                     .await
                     .and_then(|r| r.error_for_status())
@@ -115,7 +131,8 @@ impl Seekr {
             reqwest::StatusCode::UNAUTHORIZED | reqwest::StatusCode::FORBIDDEN => {
                 return Err("Seekr rejected the API key".into())
             }
-            _ => None,
+            reqwest::StatusCode::NOT_FOUND => None,
+            status => return Err(format!("Seekr answered {}", status.as_u16())),
         };
         {
             let mut cache = self.cache.locked();
@@ -199,5 +216,58 @@ mod tests {
         assert_eq!(cues[1].start_ms, 70_500);
         assert_eq!(cues[1].sheet, "https://media.example.com/sheet_001.jpg?sig=a");
         assert_eq!((cues[1].x, cues[1].y, cues[1].w, cues[1].h), (320, 180, 320, 180));
+    }
+
+    #[tokio::test]
+    async fn caches_404_only_and_errors_without_caching_on_429_and_5xx() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use std::sync::Arc;
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use tokio::net::TcpListener;
+
+        let sprite_hits = Arc::new(AtomicUsize::new(0));
+        let hits_srv = sprite_hits.clone();
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        tokio::spawn(async move {
+            while let Ok((mut stream, _)) = listener.accept().await {
+                let hits_srv = hits_srv.clone();
+                tokio::spawn(async move {
+                    let mut buf = [0u8; 2048];
+                    let n = stream.read(&mut buf).await.unwrap_or(0);
+                    let head = String::from_utf8_lossy(&buf[..n]);
+                    let path = head.lines().next().and_then(|l| l.split_whitespace().nth(1)).unwrap_or("/");
+                    let (status, body) = if path.contains("tt0000404") {
+                        hits_srv.fetch_add(1, Ordering::SeqCst);
+                        (404, "{}")
+                    } else if path.contains("tt0000429") {
+                        hits_srv.fetch_add(1, Ordering::SeqCst);
+                        (429, "{}")
+                    } else {
+                        hits_srv.fetch_add(1, Ordering::SeqCst);
+                        (503, "{}")
+                    };
+                    let resp = format!(
+                        "HTTP/1.1 {status} ERR\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                        body.len()
+                    );
+                    let _ = stream.write_all(resp.as_bytes()).await;
+                });
+            }
+        });
+
+        let seekr = Seekr::with_client(reqwest::Client::new());
+        *seekr.base_override.locked() = Some(base);
+
+        // 429 and 503 return Err and must NOT populate the cache.
+        assert!(seekr.track("k", "tt0000429", 600_000).await.is_err());
+        assert!(seekr.track("k", "tt0000503", 600_000).await.is_err());
+        assert!(seekr.cache.locked().is_empty());
+
+        // 404 returns Ok(None) and IS cached (second call does not hit server).
+        let before = sprite_hits.load(Ordering::SeqCst);
+        assert!(seekr.track("k", "tt0000404", 600_000).await.unwrap().is_none());
+        assert!(seekr.track("k", "tt0000404", 600_000).await.unwrap().is_none());
+        assert_eq!(sprite_hits.load(Ordering::SeqCst), before + 1);
     }
 }

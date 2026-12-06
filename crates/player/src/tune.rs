@@ -327,7 +327,7 @@ impl Tune {
             args.push(format!("--af={af}"));
         }
         let drc = self.drc_scale();
-        if !drc.is_empty() && drc != Tune::default().drc_scale() {
+        if !drc.is_empty() {
             args.push(format!("--ad-lavc-o={drc}"));
         }
         if self.cropdetect_on(if android { false } else { FRAMES_IN_MEMORY }) {
@@ -355,12 +355,9 @@ impl Tune {
     /// Newer/best-effort mpv CLI flags (HDR target hints, tone mapping, subtitle HDR peak).
     /// Passed alongside `MODERN_ARGS` and omitted if an older mpv binary on PATH rejects them.
     pub fn modern_launch_args(&self) -> Vec<String> {
-        let mut args = Vec::new();
-        if self.hdr != HdrOutput::Auto {
-            args.push(format!("--target-colorspace-hint={}", self.hdr.colorspace_hint()));
-            for &(prop, val) in self.hdr.tone_mapping_props() {
-                args.push(format!("--{prop}={val}"));
-            }
+        let mut args = vec![format!("--target-colorspace-hint={}", self.hdr.colorspace_hint())];
+        for &(prop, val) in self.hdr.tone_mapping_props() {
+            args.push(format!("--{prop}={val}"));
         }
         if self.sub_hdr != SubtitleHdr::Auto {
             let peak = match self.sub_hdr {
@@ -566,5 +563,19 @@ mod tests {
         assert_eq!(fallback.sub_hdr, SubtitleHdr::Auto);
         assert_eq!(fallback.deband, DebandMode::On);
         assert_eq!(fallback.frame_rate_match, FrameRateMatch::Seamless);
+
+        // Default Living Room and Pure always emit `--ad-lavc-o=drc_scale=0`; passthrough omits it.
+        let def = Tune::default();
+        assert!(def.launch_args(false).iter().any(|a| a == "--ad-lavc-o=drc_scale=0"));
+        let pure = Tune { drc_profile: DrcProfile::Pure, ..def };
+        assert!(pure.launch_args(false).iter().any(|a| a == "--ad-lavc-o=drc_scale=0"));
+        let pt = Tune { passthrough: true, ..def };
+        assert!(!pt.launch_args(false).iter().any(|a| a.starts_with("--ad-lavc-o=")));
+
+        // Default HDR ("Auto") emits `--target-colorspace-hint=auto` and tone-mapping props at launch.
+        let def_modern = def.modern_launch_args();
+        assert!(def_modern.iter().any(|a| a == "--target-colorspace-hint=auto"));
+        assert!(def_modern.iter().any(|a| a == "--hdr-compute-peak=no"));
+        assert!(def_modern.iter().any(|a| a == "--tone-mapping=auto"));
     }
 }

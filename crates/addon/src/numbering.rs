@@ -292,7 +292,11 @@ fn pick_by_title(
         .as_slice()
         .iter()
         .copied()
-        .filter(|&i| !used[i] && gap(i).is_none_or(|g| g <= TITLE_MATCH_MAX_DAYS))
+        .filter(|&i| {
+            !used[i]
+                && (imdb[i].season == 0) == (v.season == 0)
+                && gap(i).is_none_or(|g| g <= TITLE_MATCH_MAX_DAYS)
+        })
         .min_by_key(|&i| (gap(i).unwrap_or(i64::MAX), imdb[i].season, imdb[i].episode))
 }
 
@@ -316,9 +320,9 @@ fn pick_unique_drift(v: &Video, day: i64, imdb: &[Video], idx: &ImdbIndex, used:
 fn pick(v: &Video, v_day: Option<i64>, imdb: &[Video], idx: &ImdbIndex, used: &[bool]) -> Option<usize> {
     if let Some(day) = v_day {
         // Track best exact (season, episode) match (smallest IMDb index) and best nearby episode
-        // preferring matching regular-vs-special parity so season 0 specials never steal regular IDs.
+        // requiring matching regular-vs-special parity so season 0 specials never steal regular IDs.
         let mut exact_num: Option<usize> = None;
-        let mut best_near: Option<(bool, i64, bool, u32, u32, usize)> = None;
+        let mut best_near: Option<(i64, u32, u32, usize)> = None;
         for d in [day - 1, day, day + 1] {
             if let Some(bucket) = idx.by_day.get(&d) {
                 let gap = (d - day).abs();
@@ -327,11 +331,13 @@ fn pick(v: &Video, v_day: Option<i64>, imdb: &[Video], idx: &ImdbIndex, used: &[
                         continue;
                     }
                     let r = &imdb[i];
+                    if (r.season == 0) != (v.season == 0) {
+                        continue;
+                    }
                     if r.season == v.season && r.episode == v.episode {
                         exact_num = Some(exact_num.map_or(i, |prev| prev.min(i)));
                     }
-                    let parity_mismatch = (r.season == 0) != (v.season == 0);
-                    let key = (parity_mismatch, gap, r.season == 0, r.season, r.episode, i);
+                    let key = (gap, r.season, r.episode, i);
                     if best_near.is_none_or(|prev| key < prev) {
                         best_near = Some(key);
                     }
@@ -341,9 +347,9 @@ fn pick(v: &Video, v_day: Option<i64>, imdb: &[Video], idx: &ImdbIndex, used: &[
         if let Some(i) = exact_num {
             return Some(i);
         }
-        // Several on one day (double episodes): same regular/special parity, then closest date,
-        // then first in IMDb's order, so a day's episodes pair up in order.
-        if let Some((_, _, _, _, _, i)) = best_near {
+        // Several on one day (double episodes): closest date, then first in IMDb's order,
+        // so a day's episodes pair up in order.
+        if let Some((_, _, _, i)) = best_near {
             return Some(i);
         }
         // Dated here; only the same numbers a few days off, or undated, can still be it.
@@ -575,5 +581,24 @@ mod tests {
         let imdb_drift = eps(&[(2, 1, Some("2020-04-07"), "Hero"), (2, 2, Some("2020-04-12"), "Next Day")]);
         let out_drift = renumber(tmdb_drift, &imdb_drift);
         assert_eq!(ids(&out_drift), [("tt1:2:1", "The Hero"), ("tt1:2:2", "Next Day")]);
+
+        // TMDB Season 0 special listed BEFORE regular episode on same day (or matching title)
+        // when IMDb only lists the regular episode must NEVER steal the regular episode's ID.
+        let tmdb_special_first = eps(&[
+            (0, 1, Some("2022-05-01"), "Recap Special"),
+            (1, 5, Some("2022-05-01"), "The Real Fifth Episode"),
+        ]);
+        let imdb_only_regular = eps(&[(2, 5, Some("2022-05-01"), "IMDb Ep 5")]);
+        let out_sp = renumber(tmdb_special_first, &imdb_only_regular);
+        assert_eq!(ids(&out_sp), [("tt1:0:1", "Recap Special"), ("tt1:2:5", "The Real Fifth Episode")]);
+
+        // Title-fallback pass must also enforce regular-vs-special parity.
+        let tmdb_title_sp = eps(&[
+            (0, 2, Some("2022-06-01"), "Grand Finale Preview"),
+            (1, 12, Some("2022-06-05"), "Grand Finale Preview"),
+        ]);
+        let imdb_title_reg = eps(&[(1, 12, Some("2022-06-20"), "Grand Finale Preview")]);
+        let out_title = renumber(tmdb_title_sp, &imdb_title_reg);
+        assert_eq!(ids(&out_title), [("tt1:0:2", "Grand Finale Preview"), ("tt1:1:12", "Grand Finale Preview")]);
     }
 }

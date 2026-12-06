@@ -343,7 +343,17 @@ async fn copy_range(
         if n == 0 {
             return Err(io::Error::new(io::ErrorKind::UnexpectedEof, "file ended early"));
         }
-        socket.write_all(&buf[..n]).await?;
+        let write_cancel = async {
+            match cancel {
+                Some(c) => c.cancelled().await,
+                None => std::future::pending().await,
+            }
+        };
+        tokio::select! {
+            biased;
+            _ = write_cancel => return Ok(false),
+            res = socket.write_all(&buf[..n]) => res?,
+        }
         remaining -= n as u64;
     }
     Ok(true)
@@ -830,6 +840,86 @@ mod tests {
         assert!(matches!(read, Ok(Ok(0))), "expected prompt EOF on cancel, got {read:?}");
         assert!(dropped.load(Ordering::SeqCst), "parked body must drop on cancel");
         assert!(t0.elapsed() < Duration::from_millis(300));
+    }
+
+    #[tokio::test]
+    async fn cancel_signal_aborts_blocked_socket_write_and_drops_body_immediately() {
+        struct ZeroStream(Arc<AtomicBool>);
+        impl Drop for ZeroStream {
+            fn drop(&mut self) {
+                self.0.store(true, Ordering::SeqCst);
+            }
+        }
+        impl AsyncRead for ZeroStream {
+            fn poll_read(
+                self: Pin<&mut Self>,
+                _cx: &mut Context<'_>,
+                buf: &mut tokio::io::ReadBuf<'_>,
+            ) -> Poll<io::Result<()>> {
+                let unfilled = buf.initialize_unfilled();
+                unfilled.fill(0);
+                let n = unfilled.len();
+                buf.advance(n);
+                Poll::Ready(Ok(()))
+            }
+        }
+        impl AsyncSeek for ZeroStream {
+            fn start_seek(self: Pin<&mut Self>, _pos: io::SeekFrom) -> io::Result<()> {
+                Ok(())
+            }
+            fn poll_complete(self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<io::Result<u64>> {
+                Poll::Ready(Ok(0))
+            }
+        }
+        struct CancellableStream {
+            dropped: Arc<AtomicBool>,
+            cancel: CancelSignal,
+        }
+        impl Files for CancellableStream {
+            fn open(&self, id: u64) -> OpenFuture {
+                let dropped = self.dropped.clone();
+                let cancel = self.cancel.clone();
+                Box::pin(async move {
+                    (id == 1).then(|| Opened {
+                        len: 64 * 1024 * 1024,
+                        body: Box::new(ZeroStream(dropped)),
+                        cancel: Some(cancel),
+                    })
+                })
+            }
+        }
+
+        let dropped = Arc::new(AtomicBool::new(false));
+        let cancel = CancelSignal::new();
+        let server = Server::start(Arc::new(CancellableStream {
+            dropped: dropped.clone(),
+            cancel: cancel.clone(),
+        }))
+        .await
+        .unwrap();
+        let link = server.url(1, Some("mkv"));
+        let path = &link[link.find(&format!("/{}", server.token)).unwrap()..];
+
+        // Open a client socket and stop reading so the loopback TCP send buffer fills and
+        // `socket.write_all` blocks inside `copy_range`.
+        let mut sock = TcpStream::connect(server.addr).await.unwrap();
+        sock.write_all(format!("GET {path} HTTP/1.1\r\nHost: x\r\n\r\n").as_bytes()).await.unwrap();
+        let mut hdr = [0u8; 16];
+        let _ = sock.read(&mut hdr).await.unwrap();
+        tokio::time::sleep(Duration::from_millis(80)).await;
+        assert!(!dropped.load(Ordering::SeqCst));
+
+        let t0 = std::time::Instant::now();
+        cancel.cancel();
+        for _ in 0..50 {
+            if dropped.load(Ordering::SeqCst) {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        assert!(dropped.load(Ordering::SeqCst), "write-blocked body must drop promptly on cancel");
+        assert!(t0.elapsed() < Duration::from_millis(400));
+        drop(sock);
     }
 
     #[tokio::test]

@@ -134,10 +134,13 @@ query ($page: Int, $sort: [MediaSort]) {
 "#
 );
 
+const MAX_SCHEDULE_PAGES: u32 = 5;
+
 const QUERY_SCHEDULE: &str = card_query!(
     r#"
-query ($from: Int, $to: Int) {
-  Page(page: 1, perPage: 50) {
+query ($page: Int, $from: Int, $to: Int) {
+  Page(page: $page, perPage: 50) {
+    pageInfo { hasNextPage }
     airingSchedules(airingAt_greater: $from, airingAt_lesser: $to, sort: TIME) {
       airingAt
       episode
@@ -282,6 +285,23 @@ query ($id: Int) {
 "#
 );
 
+fn de_null_default<'de, D, T>(deserializer: D) -> Result<T, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: Default + Deserialize<'de>,
+{
+    Ok(Option::<T>::deserialize(deserializer)?.unwrap_or_default())
+}
+
+fn de_null_vec<'de, D, T>(deserializer: D) -> Result<Vec<T>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: Deserialize<'de>,
+{
+    let opt = Option::<Vec<Option<T>>>::deserialize(deserializer)?;
+    Ok(opt.map(|v| v.into_iter().flatten().collect()).unwrap_or_default())
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AnimeTitle {
@@ -297,6 +317,7 @@ pub struct AnimeTitle {
 #[serde(rename_all = "camelCase")]
 pub struct AnimeAiring {
     /// Unix timestamp (seconds) of the next scheduled broadcast.
+    #[serde(default, deserialize_with = "de_null_default")]
     pub airing_at: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub label: Option<String>,
@@ -428,8 +449,11 @@ pub struct AnimeCharacter {
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct AnimeRanking {
+    #[serde(default, deserialize_with = "de_null_default")]
     pub rank: u32,
+    #[serde(default, deserialize_with = "de_null_default")]
     pub context: String,
+    #[serde(default, deserialize_with = "de_null_default")]
     pub all_time: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub year: Option<u16>,
@@ -448,10 +472,12 @@ pub struct AnimeTag {
     pub spoiler: bool,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AnimeExternalLink {
+    #[serde(default, deserialize_with = "de_null_default")]
     pub site: String,
+    #[serde(default, deserialize_with = "de_null_default")]
     pub url: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub icon: Option<String>,
@@ -745,23 +771,44 @@ impl AnimeCatalog {
     /// Airing schedule for one weekday (`"monday"`..`"sunday"`) or the next 7 days when `None`.
     pub async fn schedule(&self, day: Option<&str>, lists: &AnimeLists) -> Result<Vec<AnimeItem>, String> {
         let now = now_unix();
-        let (key, from, to) = match day.and_then(parse_weekday) {
+        let (base_key, from, to, max_pages) = match day.and_then(parse_weekday) {
             Some(wd) => {
                 let (start, end) = weekday_utc_window(now, wd);
-                (format!("schedule_{wd}_{}", start / 86_400), start, end)
+                (format!("schedule_{wd}_{}", start / 86_400), start, end, 2u32)
             }
-            None => (format!("schedule_week_{}", now / 3600), now.saturating_sub(1800), now + 7 * 86_400),
+            None => (
+                format!("schedule_week_{}", now / 3600),
+                now.saturating_sub(1800),
+                now + 7 * 86_400,
+                MAX_SCHEDULE_PAGES,
+            ),
         };
 
-        let resp: RawPageWrap<RawSchedulePage> = self
-            .query_decoded(&key, QUERY_SCHEDULE, TTL_SCHEDULE, "schedule", || json!({ "from": from, "to": to }))
-            .await?;
+        let mut all_slots = Vec::new();
+        for page in 1..=max_pages {
+            let key = if page == 1 { base_key.clone() } else { format!("{base_key}_p{page}") };
+            let resp: RawPageWrap<RawSchedulePage> = match self
+                .query_decoded(&key, QUERY_SCHEDULE, TTL_SCHEDULE, "schedule", || {
+                    json!({ "page": page, "from": from, "to": to })
+                })
+                .await
+            {
+                Ok(r) => r,
+                Err(_) if page > 1 => break,
+                Err(e) => return Err(e),
+            };
+            let has_next = resp.page.page_info.has_next_page && !resp.page.airing_schedules.is_empty();
+            all_slots.extend(resp.page.airing_schedules);
+            if !has_next {
+                break;
+            }
+        }
 
         let mut items = lists
             .with_lookup(|idx| {
-                let mut out = Vec::with_capacity(resp.page.airing_schedules.len());
-                let mut seen = HashSet::with_capacity(resp.page.airing_schedules.len());
-                for slot in resp.page.airing_schedules {
+                let mut out = Vec::with_capacity(all_slots.len());
+                let mut seen = HashSet::with_capacity(all_slots.len());
+                for slot in all_slots {
                     let Some(media) = slot.media.filter(|m| !m.is_adult) else { continue };
                     let mapped = idx.and_then(|i| i.card_mapping(media.id, media.id_mal));
                     let ids = resolve_canonical_ids(&media, mapped);
@@ -976,7 +1023,10 @@ impl AnimeCatalog {
         label: &str,
         build_vars: impl FnOnce() -> serde_json::Value,
     ) -> Result<T, String> {
-        let raw = self.cached_query(key, query, ttl, build_vars).await?;
+        fn validate_json<T: serde::de::DeserializeOwned>(bytes: &[u8]) -> Result<(), String> {
+            serde_json::from_slice::<T>(bytes).map(|_| ()).map_err(|e| e.to_string())
+        }
+        let raw = self.cached_query(key, query, ttl, label, build_vars, validate_json::<T>).await?;
         serde_json::from_slice(&raw).map_err(|e| format!("decode {label}: {e}"))
     }
 
@@ -1001,7 +1051,9 @@ impl AnimeCatalog {
         key: &str,
         query: &str,
         ttl: Duration,
+        label: &str,
         build_vars: impl FnOnce() -> serde_json::Value,
+        validate: fn(&[u8]) -> Result<(), String>,
     ) -> Result<RawJson, String> {
         let now = now_unix();
         // 1. Hot in-memory hit: O(1) `Arc::clone()` under a brief `std::sync::Mutex`.
@@ -1032,7 +1084,8 @@ impl AnimeCatalog {
             }
 
             // Cold disk read inside singleflight so N concurrent callers only read the file once.
-            let disk = self.read_disk(key).await;
+            // Ignore any previously persisted un-decodable payload so corrupted disk entries recover.
+            let disk = self.read_disk(key).await.filter(|(_, data)| validate(data).is_ok());
             if let Some((fetched_at, ref data)) = disk {
                 if now_inner.saturating_sub(fetched_at) < ttl.as_secs() {
                     self.mem.lock().unwrap_or_else(|e| e.into_inner()).insert(
@@ -1045,7 +1098,14 @@ impl AnimeCatalog {
             }
 
             let variables = build_vars();
-            match self.post_anilist(query, &variables).await {
+            let fetched = match self.post_anilist(query, &variables).await {
+                Ok(val) => match validate(&val) {
+                    Ok(()) => Ok(val),
+                    Err(e) => Err(format!("decode {label}: {e}")),
+                },
+                Err(e) => Err(e),
+            };
+            match fetched {
                 Ok(val) => {
                     let ts = now_unix();
                     self.mem.lock().unwrap_or_else(|e| e.into_inner()).insert(key.to_owned(), ts, Arc::clone(&val));
@@ -1397,7 +1457,7 @@ fn scan_value_end(bytes: &[u8], start: usize) -> Option<usize> {
 
 #[derive(Default, Deserialize)]
 struct GraphQlErrorEnvelope {
-    #[serde(default)]
+    #[serde(default, deserialize_with = "de_null_vec")]
     errors: Vec<GraphQlErrorItem>,
 }
 
@@ -1426,34 +1486,43 @@ struct RawHomeData {
 }
 
 #[derive(Deserialize)]
+#[serde(bound(deserialize = "T: Default + Deserialize<'de>"))]
 struct RawPageWrap<T> {
-    #[serde(rename = "Page")]
+    #[serde(rename = "Page", default, deserialize_with = "de_null_default")]
     page: T,
 }
 
 #[derive(Default, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 struct RawMediaPage {
+    #[serde(default, deserialize_with = "de_null_default")]
     page_info: RawPageInfo,
+    #[serde(default, deserialize_with = "de_null_vec")]
     media: Vec<RawMedia>,
 }
 
 #[derive(Default, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 struct RawPageInfo {
+    #[serde(default, deserialize_with = "de_null_default")]
     has_next_page: bool,
 }
 
 #[derive(Default, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 struct RawSchedulePage {
+    #[serde(default, deserialize_with = "de_null_default")]
+    page_info: RawPageInfo,
+    #[serde(default, deserialize_with = "de_null_vec")]
     airing_schedules: Vec<RawAiringSlot>,
 }
 
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[derive(Default, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
 struct RawAiringSlot {
+    #[serde(default, deserialize_with = "de_null_default")]
     airing_at: u64,
+    #[serde(default, deserialize_with = "de_null_default")]
     episode: u32,
     #[serde(default)]
     media: Option<RawMedia>,
@@ -1462,8 +1531,10 @@ struct RawAiringSlot {
 #[derive(Default, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 struct RawMedia {
+    #[serde(default, deserialize_with = "de_null_default")]
     id: u32,
     id_mal: Option<u32>,
+    #[serde(default, deserialize_with = "de_null_default")]
     title: AnimeTitle,
     format: Option<String>,
     status: Option<String>,
@@ -1472,9 +1543,12 @@ struct RawMedia {
     season_year: Option<u16>,
     average_score: Option<u32>,
     description: Option<String>,
+    #[serde(default, deserialize_with = "de_null_vec")]
     genres: Vec<String>,
+    #[serde(default, deserialize_with = "de_null_default")]
     is_adult: bool,
     start_date: Option<RawFuzzyDate>,
+    #[serde(default, deserialize_with = "de_null_default")]
     cover_image: RawCoverImage,
     banner_image: Option<String>,
     next_airing_episode: Option<AnimeAiring>,
@@ -1497,18 +1571,27 @@ struct RawCoverImage {
 
 #[derive(Deserialize)]
 struct RawMediaResp<T> {
-    #[serde(rename = "Media")]
+    #[serde(rename = "Media", default)]
     media: Option<T>,
 }
 
-#[derive(Default, Deserialize)]
-#[serde(default)]
+#[derive(Deserialize)]
+#[serde(default, bound(deserialize = "T: Deserialize<'de>"))]
 struct RawEdges<T> {
+    #[serde(default, deserialize_with = "de_null_vec")]
     edges: Vec<T>,
 }
 
+impl<T> Default for RawEdges<T> {
+    fn default() -> Self {
+        Self { edges: Vec::new() }
+    }
+}
+
 #[derive(Default, Deserialize)]
+#[serde(default, bound(deserialize = "T: Default + Deserialize<'de>"))]
 struct RawNode<T> {
+    #[serde(default, deserialize_with = "de_null_default")]
     node: T,
 }
 
@@ -1517,37 +1600,49 @@ struct RawNode<T> {
 struct RawRichDetailsMedia {
     #[serde(flatten)]
     media: RawMedia,
+    #[serde(default, deserialize_with = "de_null_vec")]
     synonyms: Vec<String>,
     season: Option<String>,
     end_date: Option<RawFuzzyDate>,
     source: Option<String>,
     favourites: Option<u32>,
+    #[serde(default, deserialize_with = "de_null_default")]
     studios: RawEdges<RawNode<RawStudioNode>>,
+    #[serde(default, deserialize_with = "de_null_vec")]
     rankings: Vec<AnimeRanking>,
+    #[serde(default, deserialize_with = "de_null_vec")]
     tags: Vec<RawTag>,
+    #[serde(default, deserialize_with = "de_null_vec")]
     external_links: Vec<RawExternalLink>,
+    #[serde(default, deserialize_with = "de_null_default")]
     characters: RawEdges<RawCharacterEdge>,
 }
 
 #[derive(Default, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", default)]
 struct RawStudioNode {
+    #[serde(default, deserialize_with = "de_null_default")]
     name: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "de_null_default")]
     is_animation_studio: bool,
 }
 
 #[derive(Default, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 struct RawTag {
+    #[serde(default, deserialize_with = "de_null_default")]
     name: String,
+    #[serde(default, deserialize_with = "de_null_default")]
     rank: u32,
     description: Option<String>,
+    #[serde(default, deserialize_with = "de_null_default")]
     is_media_spoiler: bool,
+    #[serde(default, deserialize_with = "de_null_default")]
     is_general_spoiler: bool,
 }
 
-#[derive(Deserialize)]
+#[derive(Default, Deserialize)]
+#[serde(default)]
 struct RawExternalLink {
     #[serde(flatten)]
     link: AnimeExternalLink,
@@ -1572,15 +1667,20 @@ fn format_fuzzy_date(d: Option<&RawFuzzyDate>, pad: bool) -> Option<String> {
 struct RawCharacterEdge {
     role: Option<String>,
     node: Option<RawPersonEntity>,
+    #[serde(default, deserialize_with = "de_null_vec")]
     voice_actors: Vec<RawPersonEntity>,
+    #[serde(default, deserialize_with = "de_null_vec")]
     voice_actors_en: Vec<RawPersonEntity>,
 }
 
 #[derive(Default, Deserialize)]
 #[serde(default)]
 struct RawPersonEntity {
+    #[serde(default, deserialize_with = "de_null_default")]
     id: u32,
+    #[serde(default, deserialize_with = "de_null_default")]
     name: RawPersonName,
+    #[serde(default, deserialize_with = "de_null_default")]
     image: RawPersonImage,
 }
 
@@ -1597,12 +1697,12 @@ struct RawPersonImage {
     medium: Option<String>,
 }
 
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[derive(Default, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
 struct RawSingleMedia {
     #[serde(flatten)]
     card: RawMedia,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "de_null_vec")]
     streaming_episodes: Vec<RawStreamingEpisode>,
 }
 
@@ -1701,7 +1801,7 @@ fn raw_to_item(a: RawMedia, mapped: Option<CardMapping<'_>>, ids: CanonicalIds<'
 
     let season_num = mapped
         .and_then(|m| m.season)
-        .and_then(|s| s.tmdb.or(s.tvdb))
+        .and_then(|s| s.tvdb.or(s.tmdb))
         .or_else(|| parse_season_number(english.as_deref()))
         .or_else(|| parse_season_number(romaji.as_deref()));
 
@@ -1839,11 +1939,20 @@ pub fn next_anime_season(season: &str, year: i32) -> (&'static str, i32) {
 }
 
 /// Returns `[start_utc, end_utc)` for the current or upcoming occurrence of `target_wd` (`0 = Sun .. 6 = Sat`).
+///
+/// During UTC morning (`00:00..12:00 UTC`), west-of-UTC users are still in the previous UTC weekday,
+/// so requesting `cur_wd - 1` resolves to yesterday's UTC day instead of jumping 6 days ahead.
 fn weekday_utc_window(now_utc: u64, target_wd: u32) -> (u64, u64) {
     const DAY: u64 = 86_400;
     let today_days = now_utc / DAY;
     let cur_wd = ((today_days + 4) % 7) as u32;
-    let start = (today_days + u64::from((target_wd + 7 - cur_wd) % 7)) * DAY;
+    let delta = (target_wd + 7 - cur_wd) % 7;
+    let start_day = if delta == 6 && (now_utc % DAY) < 12 * 3600 {
+        today_days.saturating_sub(1)
+    } else {
+        today_days + u64::from(delta)
+    };
+    let start = start_day * DAY;
     (start, start + DAY)
 }
 
@@ -2103,6 +2212,116 @@ mod tests {
             }
             assert_eq!(mem.entries.len(), MAX_MEM_ENTRIES);
         }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn weekday_window_handles_west_of_utc_evening_and_null_tolerant_deserialization() {
+        // 2026-11-10 is Tuesday (cur_wd = 2). At 03:00 UTC (Monday evening in Americas), requesting Monday (1)
+        // must map to Monday 2026-11-09 (yesterday UTC), NOT next Monday (+6 days).
+        const DAY: u64 = 86_400;
+        let tue_0300 = 20_767 * DAY + 3 * 3600;
+        assert_eq!(((tue_0300 / DAY + 4) % 7) as u32, 2);
+        assert_eq!(weekday_utc_window(tue_0300, 1), (20_766 * DAY, 20_767 * DAY));
+        assert_eq!(weekday_utc_window(tue_0300, 2), (20_767 * DAY, 20_768 * DAY));
+        // At 15:00 UTC, Monday is over everywhere, so Monday wraps to next week (+6 days).
+        let tue_1500 = 20_767 * DAY + 15 * 3600;
+        assert_eq!(weekday_utc_window(tue_1500, 1), (20_773 * DAY, 20_774 * DAY));
+
+        // Explicit nulls across nullable AniList GraphQL fields must deserialize cleanly.
+        let details_with_nulls = r#"{
+            "Media": {
+                "id": 100,
+                "idMal": 200,
+                "title": null,
+                "genres": null,
+                "isAdult": null,
+                "coverImage": null,
+                "synonyms": [null, "Alt"],
+                "studios": {"edges": [null, {"node": {"name": null, "isAnimationStudio": null}}]},
+                "rankings": [{"rank": null, "context": null, "allTime": null}],
+                "tags": [{"name": "Action", "rank": null, "description": null, "isMediaSpoiler": null, "isGeneralSpoiler": null}],
+                "externalLinks": [{"site": null, "url": null, "type": "STREAMING"}],
+                "characters": {"edges": [{"role": null, "node": {"id": null, "name": null, "image": null}, "voiceActors": null, "voiceActorsEn": [null]}]}
+            }
+        }"#;
+        let parsed: RawMediaResp<RawRichDetailsMedia> = serde_json::from_str(details_with_nulls).unwrap();
+        let media = parsed.media.unwrap();
+        assert_eq!(media.media.id, 100);
+        assert_eq!(media.synonyms, vec!["Alt".to_string()]);
+        assert_eq!(media.tags.len(), 1);
+        assert_eq!(media.tags[0].rank, 0);
+
+        let null_page: RawPageWrap<RawMediaPage> =
+            serde_json::from_str(r#"{"Page":{"pageInfo":{"hasNextPage":null},"media":null}}"#).unwrap();
+        assert!(!null_page.page.page_info.has_next_page);
+        assert!(null_page.page.media.is_empty());
+
+        // raw_to_item prefers TVDB season over TMDB season.
+        let raw_media = RawMedia { id: 100, ..Default::default() };
+        let mapped = CardMapping {
+            imdb_id: Some("tt0000100"),
+            kitsu_id: None,
+            mal_id: Some(200),
+            themoviedb_id: Some(300),
+            season: Some(crate::anime_lists::SeasonNumbers { tvdb: Some(4), tmdb: Some(1) }),
+        };
+        let ids = resolve_canonical_ids(&raw_media, Some(mapped));
+        let item = raw_to_item(raw_media, Some(mapped), ids, true);
+        assert_eq!(item.season_hint, Some(4));
+        assert_eq!(item.season_label.as_deref(), Some("Season 4"));
+    }
+
+    #[tokio::test]
+    async fn undecodable_payload_is_not_cached_and_schedule_paginates() {
+        let dir = temp_dir("catalog-validate-paginate");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("anime-list-mini.json"), "[]").unwrap();
+        let http = reqwest::Client::new();
+        let lists = AnimeLists::with_client(dir.clone(), http.clone());
+
+        // 1. Un-decodable HTTP 200 payload (e.g. wrong type for `Media`) must NOT be cached.
+        let step1 = Arc::new(AtomicUsize::new(0));
+        let step1_srv = Arc::clone(&step1);
+        let (bad_then_good_ep, hits) = serve(move |_| {
+            if step1_srv.fetch_add(1, Ordering::SeqCst) == 0 {
+                (200, r#"{"data":{"Media":"not-an-object"}}"#.to_owned())
+            } else {
+                (200, r#"{"data":{"Media":{"id":42,"title":{"english":"Recovered"}}}}"#.to_owned())
+            }
+        })
+        .await;
+        let catalog = AnimeCatalog::with_endpoint(dir.clone(), http.clone(), &bad_then_good_ep, Duration::ZERO);
+        assert!(catalog.details(Some(42), None).await.is_err());
+        catalog.flush_writes().await;
+        assert!(!catalog.cache_path("details_al_42").exists(), "corrupt payload must not persist to disk");
+        let recovered = catalog.details(Some(42), None).await.unwrap();
+        assert_eq!(recovered.anilist_id, 42);
+        assert_eq!(hits.load(Ordering::SeqCst), 2);
+
+        // 2. 7-day schedule paginates across `pageInfo.hasNextPage`.
+        let step2 = Arc::new(AtomicUsize::new(0));
+        let step2_srv = Arc::clone(&step2);
+        let (sched_ep, sched_hits) = serve(move |_| {
+            if step2_srv.fetch_add(1, Ordering::SeqCst) == 0 {
+                (
+                    200,
+                    r#"{"data":{"Page":{"pageInfo":{"hasNextPage":true},"airingSchedules":[{"airingAt":1800000100,"episode":1,"media":{"id":101,"title":{"english":"Show One"}}}]}}}"#
+                        .to_owned(),
+                )
+            } else {
+                (
+                    200,
+                    r#"{"data":{"Page":{"pageInfo":{"hasNextPage":false},"airingSchedules":[{"airingAt":1800000200,"episode":2,"media":{"id":102,"title":{"english":"Show Two"}}}]}}}"#
+                        .to_owned(),
+                )
+            }
+        })
+        .await;
+        let sched_catalog = AnimeCatalog::with_endpoint(dir.clone(), http, &sched_ep, Duration::ZERO);
+        let items = sched_catalog.schedule(None, &lists).await.unwrap();
+        assert_eq!(items.len(), 2);
+        assert_eq!(sched_hits.load(Ordering::SeqCst), 2);
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

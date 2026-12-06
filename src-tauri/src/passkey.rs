@@ -9,7 +9,7 @@
 //! to return on an ephemeral `127.0.0.1` loopback callback.
 
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Mutex, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
 use base64::engine::general_purpose::{URL_SAFE, URL_SAFE_NO_PAD};
@@ -17,7 +17,8 @@ use base64::Engine;
 use serde_json::json;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
-use tokio::sync::oneshot;
+use tokio::sync::{mpsc, oneshot, Semaphore};
+use tokio::task::JoinSet;
 
 use crate::commands::{CmdError, Result};
 
@@ -27,6 +28,8 @@ const HANDOFF_TIMEOUT: Duration = Duration::from_secs(180);
 const READ_TIMEOUT: Duration = Duration::from_secs(5);
 /// Maximum HTTP request bytes read from the loopback callback.
 const MAX_REQUEST_BYTES: usize = 64 * 1024;
+/// Maximum concurrent loopback sockets handled by the callback server.
+const MAX_CONCURRENT_CONNS: usize = 32;
 
 type ActiveHandoff = (u64, oneshot::Sender<()>);
 
@@ -73,7 +76,7 @@ pub async fn passkey_handoff(
         .map_err(|e| CmdError::Other(format!("failed to start passkey callback listener: {e}")))?;
     let port = listener.local_addr().map_err(|e| CmdError::Other(format!("failed to read callback port: {e}")))?.port();
 
-    let state = random_state();
+    let state = random_state()?;
     let callback = format!("http://127.0.0.1:{port}/callback");
     let payload = json!({
         "mode": mode,
@@ -152,33 +155,53 @@ fn validate_base_url(url: &str) -> Result<()> {
     Err(CmdError::Unsupported("passkey handoff URL must use https:// or http://localhost".into()))
 }
 
-fn random_state() -> String {
-    let mut bytes = [0u8; 16];
-    let filled = {
-        #[cfg(unix)]
-        {
-            use std::io::Read;
-            std::fs::File::open("/dev/urandom").and_then(|mut f| f.read_exact(&mut bytes)).is_ok()
-        }
-        #[cfg(not(unix))]
-        {
-            false
-        }
-    };
-    if !filled {
-        use std::collections::hash_map::RandomState;
-        use std::hash::{BuildHasher, Hasher};
-        let a = RandomState::new().build_hasher().finish().to_le_bytes();
-        let b = RandomState::new().build_hasher().finish().to_le_bytes();
-        bytes[..8].copy_from_slice(&a);
-        bytes[8..].copy_from_slice(&b);
+#[cfg(unix)]
+fn fill_os_random(buf: &mut [u8]) -> std::result::Result<(), String> {
+    use std::io::Read;
+    std::fs::File::open("/dev/urandom")
+        .and_then(|mut f| f.read_exact(buf))
+        .map_err(|e| format!("failed to read /dev/urandom: {e}"))
+}
+
+#[cfg(windows)]
+fn fill_os_random(buf: &mut [u8]) -> std::result::Result<(), String> {
+    const BCRYPT_USE_SYSTEM_PREFERRED_RNG: u32 = 0x0000_0002;
+    #[link(name = "bcrypt")]
+    extern "system" {
+        fn BCryptGenRandom(
+            h_algorithm: *mut std::ffi::c_void,
+            pb_buffer: *mut u8,
+            cb_buffer: u32,
+            dw_flags: u32,
+        ) -> i32;
     }
+    let len = u32::try_from(buf.len()).map_err(|_| "random buffer too large".to_owned())?;
+    // SAFETY: `h_algorithm` must be null when `BCRYPT_USE_SYSTEM_PREFERRED_RNG` is set, and
+    // `pb_buffer` points to `len` writable bytes of `buf`.
+    let status = unsafe {
+        BCryptGenRandom(std::ptr::null_mut(), buf.as_mut_ptr(), len, BCRYPT_USE_SYSTEM_PREFERRED_RNG)
+    };
+    if status >= 0 {
+        Ok(())
+    } else {
+        Err(format!("BCryptGenRandom failed (0x{:08x})", status as u32))
+    }
+}
+
+#[cfg(not(any(unix, windows)))]
+fn fill_os_random(_buf: &mut [u8]) -> std::result::Result<(), String> {
+    Err("no OS CSPRNG available for this target".to_owned())
+}
+
+fn random_state() -> Result<String> {
+    let mut bytes = [0u8; 16];
+    fill_os_random(&mut bytes).map_err(|e| CmdError::Other(format!("failed to generate passkey state: {e}")))?;
     let mut hex = String::with_capacity(32);
     for b in bytes {
         use std::fmt::Write;
         let _ = write!(&mut hex, "{b:02x}");
     }
-    hex
+    Ok(hex)
 }
 
 fn constant_time_eq(a: &str, b: &str) -> bool {
@@ -266,41 +289,69 @@ async fn run_callback_server(
     timeout: Duration,
 ) -> Result<String> {
     let deadline = tokio::time::Instant::now() + timeout;
+    let sleep = tokio::time::sleep_until(deadline);
+    tokio::pin!(sleep);
+
+    let expected_state = Arc::<str>::from(expected_state);
+    let (result_tx, mut result_rx) = mpsc::channel::<Result<String>>(1);
+    let permits = Arc::new(Semaphore::new(MAX_CONCURRENT_CONNS));
+    let mut tasks = JoinSet::new();
+
     loop {
-        let sleep = tokio::time::sleep_until(deadline);
-        tokio::pin!(sleep);
-        let accepted = tokio::select! {
-            res = listener.accept() => res,
+        tokio::select! {
+            biased;
+            res = result_rx.recv() => {
+                if let Some(outcome) = res {
+                    return outcome;
+                }
+            }
             _ = &mut cancel_rx => return Err(CmdError::Other("passkey:cancelled".into())),
             _ = &mut sleep => return Err(CmdError::Other("passkey:timeout".into())),
-        };
-        let Ok((mut stream, _)) = accepted else { continue };
-        let Some(target) = read_request_target(&mut stream).await else {
-            let _ = write_http(&mut stream, "400 Bad Request", "text/plain; charset=utf-8", "", "Bad request").await;
-            continue;
-        };
-        match decode_callback(&target, expected_state) {
-            Err((status, body)) => {
-                let _ = write_http(&mut stream, status, "text/plain; charset=utf-8", "", body).await;
+            accepted = listener.accept() => {
+                while tasks.try_join_next().is_some() {}
+                let Ok((stream, _)) = accepted else { continue };
+                let Ok(permit) = permits.clone().try_acquire_owned() else { continue };
+                let state = expected_state.clone();
+                let tx = result_tx.clone();
+                tasks.spawn(async move {
+                    let _permit = permit;
+                    handle_callback_connection(stream, &state, &tx).await;
+                });
             }
-            Ok(Err(clean)) => {
-                let (title, note) = if clean == "cancelled" {
-                    ("Passkey cancelled", "You can close this tab and return to Polarity.")
-                } else {
-                    ("Couldn't finish passkey", "Return to Polarity to see details or try again.")
-                };
-                let _ = write_html(&mut stream, &completion_html(title, note)).await;
-                let code = if clean.is_empty() { "cancelled".into() } else { clean };
-                return Err(CmdError::Other(format!("passkey:{code}")));
-            }
-            Ok(Ok(json_str)) => {
-                let _ = write_html(
-                    &mut stream,
-                    &completion_html("All set", "You can close this tab and return to Polarity."),
-                )
-                .await;
-                return Ok(json_str);
-            }
+        }
+    }
+}
+
+async fn handle_callback_connection(
+    mut stream: TcpStream,
+    expected_state: &str,
+    result_tx: &mpsc::Sender<Result<String>>,
+) {
+    let Some(target) = read_request_target(&mut stream).await else {
+        let _ = write_http(&mut stream, "400 Bad Request", "text/plain; charset=utf-8", "", "Bad request").await;
+        return;
+    };
+    match decode_callback(&target, expected_state) {
+        Err((status, body)) => {
+            let _ = write_http(&mut stream, status, "text/plain; charset=utf-8", "", body).await;
+        }
+        Ok(Err(clean)) => {
+            let (title, note) = if clean == "cancelled" {
+                ("Passkey cancelled", "You can close this tab and return to Polarity.")
+            } else {
+                ("Couldn't finish passkey", "Return to Polarity to see details or try again.")
+            };
+            let _ = write_html(&mut stream, &completion_html(title, note)).await;
+            let code = if clean.is_empty() { "cancelled".into() } else { clean };
+            let _ = result_tx.try_send(Err(CmdError::Other(format!("passkey:{code}"))));
+        }
+        Ok(Ok(json_str)) => {
+            let _ = write_html(
+                &mut stream,
+                &completion_html("All set", "You can close this tab and return to Polarity."),
+            )
+            .await;
+            let _ = result_tx.try_send(Ok(json_str));
         }
     }
 }
@@ -324,8 +375,13 @@ async fn read_request_target(stream: &mut TcpStream) -> Option<String> {
     .await
     .ok()??;
 
-    let text = std::str::from_utf8(&buf).ok()?;
-    let first_line = text.lines().next()?;
+    let line_end = match buf.iter().position(|&b| b == b'\n') {
+        Some(pos) => pos,
+        None if buf.len() >= MAX_REQUEST_BYTES => return None,
+        None => buf.len(),
+    };
+    let line_bytes = buf[..line_end].strip_suffix(b"\r").unwrap_or(&buf[..line_end]);
+    let first_line = std::str::from_utf8(line_bytes).ok()?;
     let mut parts = first_line.split_whitespace();
     let method = parts.next()?;
     if method != "GET" {
@@ -435,5 +491,65 @@ mod tests {
         let (_addr, tx, server) = spawn_callback("0123456789abcdef0123456789abcdef").await;
         let _ = tx.send(());
         assert_eq!(server.await.unwrap().unwrap_err().to_string(), "passkey:cancelled");
+    }
+
+    #[test]
+    fn random_state_produces_distinct_32_hex_chars() {
+        let a = random_state().unwrap();
+        let b = random_state().unwrap();
+        assert_eq!(a.len(), 32);
+        assert_eq!(b.len(), 32);
+        assert!(a.bytes().all(|c| matches!(c, b'0'..=b'9' | b'a'..=b'f')));
+        assert!(b.bytes().all(|c| matches!(c, b'0'..=b'9' | b'a'..=b'f')));
+        assert_ne!(a, b);
+    }
+
+    #[tokio::test]
+    async fn accepts_callback_with_non_utf8_cookie_header() {
+        let state = "deadbeef01234567deadbeef01234567";
+        let (addr, _tx, server) = spawn_callback(state).await;
+        let cred = r#"{"id":"cred-cookie","rawId":"cred-cookie","type":"public-key"}"#;
+        let mut req = format!(
+            "GET /callback?state={state}&payload={} HTTP/1.1\r\nHost: 127.0.0.1\r\nCookie: dev=",
+            URL_SAFE_NO_PAD.encode(cred.as_bytes())
+        )
+        .into_bytes();
+        req.extend_from_slice(b"\xff\xfe\r\n\r\n");
+
+        let mut s = TcpStream::connect(addr).await.unwrap();
+        s.write_all(&req).await.unwrap();
+        let mut resp = String::new();
+        s.read_to_string(&mut resp).await.unwrap();
+        assert!(resp.starts_with("HTTP/1.1 200") && resp.contains("All set"));
+        assert_eq!(server.await.unwrap().unwrap(), cred);
+    }
+
+    #[tokio::test]
+    async fn idle_preconnect_socket_does_not_block_callback_or_cancel() {
+        let state = "fedcba9876543210fedcba9876543210";
+        let (addr, _tx, server) = spawn_callback(state).await;
+        let _idle = TcpStream::connect(addr).await.unwrap();
+        let cred = r#"{"id":"cred-2","rawId":"cred-2","type":"public-key"}"#;
+        let resp = tokio::time::timeout(
+            Duration::from_secs(1),
+            http_get(addr, &format!("/callback?state={state}&payload={}", URL_SAFE_NO_PAD.encode(cred.as_bytes()))),
+        )
+        .await
+        .expect("real callback should not stall behind idle preconnect socket");
+        assert!(resp.starts_with("HTTP/1.1 200") && resp.contains("All set"));
+        assert_eq!(
+            tokio::time::timeout(Duration::from_secs(1), server).await.unwrap().unwrap().unwrap(),
+            cred
+        );
+
+        let (addr2, tx2, server2) = spawn_callback(state).await;
+        let _idle2 = TcpStream::connect(addr2).await.unwrap();
+        let _ = tx2.send(());
+        let err = tokio::time::timeout(Duration::from_secs(1), server2)
+            .await
+            .expect("cancel should not stall behind idle preconnect socket")
+            .unwrap()
+            .unwrap_err();
+        assert_eq!(err.to_string(), "passkey:cancelled");
     }
 }

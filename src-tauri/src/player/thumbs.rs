@@ -246,8 +246,12 @@ mod imp {
                 if cur_gen != opened_gen {
                     opened = None;
                     opened_gen = cur_gen;
-                    if let Some(w) = worker.as_mut() {
-                        let _ = w.0.command(json!(["stop"])).await;
+                    let timed_out = match worker.as_mut() {
+                        Some(w) => tokio::time::timeout(SHOT_TIMEOUT, w.0.command(json!(["stop"]))).await.is_err(),
+                        None => false,
+                    };
+                    if timed_out {
+                        drop(worker.take());
                     }
                 }
                 if tokio::time::timeout(IDLE_TIMEOUT, inner.notify.notified()).await.is_err()
@@ -321,22 +325,21 @@ mod imp {
 
             // Seek unless already sitting on this keyframe.
             let already_here = v.last_pts.is_some_and(|p| (p - job.target_s).abs() < 0.4);
-            let seek_ok = if already_here {
-                Ok(true)
+            let seek_res = if already_here {
+                Ok(Ok(true))
             } else {
-                tokio::time::timeout(SEEK_TIMEOUT, w.0.seek(job.target_s, "absolute+keyframes"))
-                    .await
-                    .unwrap_or(Ok(false))
+                tokio::time::timeout(SEEK_TIMEOUT, w.0.seek(job.target_s, "absolute+keyframes")).await
             };
 
-            match seek_ok {
-                Ok(true) => {}
-                Ok(false) => {
+            match seek_res {
+                Ok(Ok(true)) => {}
+                Ok(Ok(false)) => {
                     let reason = inner.breaker.locked().note_refusal(job.source.load);
                     finish_failure(reason, job.reply, &mut opened, &mut worker);
                     continue;
                 }
-                Err(()) => {
+                Ok(Err(())) | Err(_) => {
+                    // Timeout leaves `HeadlessMpv`'s IPC stream/event queue desynced: drop it immediately.
                     opened = None;
                     drop(worker.take());
                     let reason = inner.breaker.locked().note_reopen(job.source.load);
@@ -352,17 +355,30 @@ mod imp {
             }
 
             // Capture the scaled JPEG frame.
-            let pts =
-                w.0.command(json!(["get_property", "time-pos"]))
-                    .await
-                    .and_then(|t| t.as_f64())
-                    .filter(|t| t.is_finite())
-                    .unwrap_or(job.target_s);
-            let shot = tokio::time::timeout(SHOT_TIMEOUT, w.0.screenshot("jpg")).await.ok().flatten();
-            let Some(bytes) = shot else {
-                let reason = inner.breaker.locked().note_refusal(job.source.load);
-                finish_failure(reason, job.reply, &mut opened, &mut worker);
-                continue;
+            let pts = match tokio::time::timeout(SHOT_TIMEOUT, w.0.command(json!(["get_property", "time-pos"]))).await {
+                Ok(val) => val.and_then(|t| t.as_f64()).filter(|t| t.is_finite()).unwrap_or(job.target_s),
+                Err(_) => {
+                    opened = None;
+                    drop(worker.take());
+                    let reason = inner.breaker.locked().note_reopen(job.source.load);
+                    finish_failure(reason, job.reply, &mut opened, &mut worker);
+                    continue;
+                }
+            };
+            let bytes = match tokio::time::timeout(SHOT_TIMEOUT, w.0.screenshot("jpg")).await {
+                Ok(Some(bytes)) => bytes,
+                Ok(None) => {
+                    let reason = inner.breaker.locked().note_refusal(job.source.load);
+                    finish_failure(reason, job.reply, &mut opened, &mut worker);
+                    continue;
+                }
+                Err(_) => {
+                    opened = None;
+                    drop(worker.take());
+                    let reason = inner.breaker.locked().note_reopen(job.source.load);
+                    finish_failure(reason, job.reply, &mut opened, &mut worker);
+                    continue;
+                }
             };
 
             let data_url =

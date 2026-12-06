@@ -11,6 +11,7 @@
 
 use std::collections::HashMap;
 use std::future::Future;
+use std::net::IpAddr;
 use std::sync::{Arc, Mutex, OnceLock, Weak};
 
 use polar_addon::probe::{self, ProbeEvent, Readiness};
@@ -111,16 +112,54 @@ pub async fn prepare(
     .await
 }
 
+fn is_blocked_ip(ip: IpAddr) -> bool {
+    match ip {
+        IpAddr::V4(v4) => v4.is_link_local() || v4.is_unspecified() || v4.is_multicast() || v4.is_broadcast(),
+        IpAddr::V6(v6) => {
+            if let Some(v4) = v6.to_ipv4_mapped() {
+                return is_blocked_ip(IpAddr::V4(v4));
+            }
+            v6.is_unspecified() || v6.is_multicast() || (v6.segments()[0] & 0xffc0) == 0xfe80
+        }
+    }
+}
+
+/// Validates that `url` is a well-formed `http(s)` URL and does not target link-local/metadata
+/// or unspecified addresses (defense-in-depth alongside `polar_addon::probe`'s redirect guard).
+fn validate_probe_url(url: &str) -> Result<(), String> {
+    if !polar_player::allow::is_web_url(url) {
+        return Err("Only http(s) links can be probed.".into());
+    }
+    let parsed = reqwest::Url::parse(url).map_err(|_| "Invalid stream URL.".to_owned())?;
+    if !matches!(parsed.scheme(), "http" | "https") {
+        return Err("Only http(s) links can be probed.".into());
+    }
+    let Some(host) = parsed.host_str() else {
+        return Err("Invalid stream URL.".into());
+    };
+    let bare = host.trim_matches(['[', ']']).trim_end_matches('.');
+    if bare.eq_ignore_ascii_case("metadata.google.internal")
+        || bare.eq_ignore_ascii_case("metadata.goog")
+        || bare.parse::<IpAddr>().is_ok_and(is_blocked_ip)
+    {
+        return Err("The source pointed to a blocked address. Choose another source.".into());
+    }
+    Ok(())
+}
+
 async fn prepare_with(
     url: &str,
     headers: Vec<(String, String)>,
     placeholders: bool,
     on: impl FnMut(ProbeEvent),
 ) -> Result<String, CmdError> {
+    validate_probe_url(url).map_err(CmdError::Source)?;
     // Coalesce with an in-flight `stream_ready()` for the same `(url, headers)` (C9) so pressing
     // Play while readiness is still running reuses its cached resolution instead of firing a 2nd RTT.
     let _ = await_inflight_ready(url, &headers, placeholders).await;
-    probe::prepare(url, headers, placeholders, on).await.map_err(CmdError::Source)
+    let final_url = probe::prepare(url, headers, placeholders, on).await.map_err(CmdError::Source)?;
+    validate_probe_url(&final_url).map_err(CmdError::Source)?;
+    Ok(final_url)
 }
 
 /// The same check for the built-in (WebView) player; `mpv_load` runs it itself.
@@ -148,7 +187,7 @@ pub async fn stream_probe(
 /// 45 s cache so pressing Play reuses the resolved CDN URL in 0 ms.
 #[tauri::command]
 pub async fn stream_ready(url: String, headers: Option<HashMap<String, String>>) -> Readiness {
-    if !polar_player::allow::is_web_url(&url) {
+    if validate_probe_url(&url).is_err() {
         return Readiness::Unchecked;
     }
     let headers = polar_player::headers::playback_headers(&headers.unwrap_or_default());
@@ -250,5 +289,25 @@ mod tests {
         assert_eq!(prepared, url);
         assert_eq!(requests.load(Ordering::SeqCst), 1);
         server.abort();
+    }
+
+    #[tokio::test]
+    async fn blocks_metadata_unspecified_and_non_web_urls() {
+        for bad in [
+            "file:///etc/passwd",
+            "http://169.254.169.254/latest/meta-data/",
+            "http://[::ffff:169.254.169.254]/latest/meta-data/",
+            "http://[fe80::1]/video.mkv",
+            "http://0.0.0.0:8080/video.mkv",
+            "http://[::]:8080/video.mkv",
+            "http://metadata.google.internal/computeMetadata/v1/",
+            "http://",
+        ] {
+            assert!(validate_probe_url(bad).is_err(), "expected {bad} to be rejected");
+            assert_eq!(stream_ready(bad.to_owned(), None).await, Readiness::Unchecked, "{bad}");
+            assert!(prepare_with(bad, Vec::new(), true, |_| {}).await.is_err(), "{bad}");
+        }
+        assert!(validate_probe_url("https://media.example.invalid/video.mkv").is_ok());
+        assert!(validate_probe_url("http://127.0.0.1:8080/video.mkv").is_ok());
     }
 }

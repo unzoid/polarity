@@ -14,7 +14,7 @@ use std::ffi::{c_char, c_int, c_void, CStr, CString};
 use std::path::Path;
 use std::sync::{Mutex, OnceLock};
 
-use jni::objects::{GlobalRef, JObject, JValue};
+use jni::objects::{GlobalRef, JClass, JObject, JValue};
 use jni::sys::jint;
 use jni::{JNIEnv, JavaVM};
 
@@ -346,6 +346,10 @@ pub extern "system" fn Java_app_getpolar_desktop_MpvSurface_changed<'a>(
     }
 }
 
+/// Cached global reference to `app.getpolar.desktop.MpvSurface` so native threads can invoke
+/// static methods without `FindClass` failing under the system classloader.
+static MPV_SURFACE_CLASS: OnceLock<GlobalRef> = OnceLock::new();
+
 /// Ask Android's `MpvSurface.setFrameRate(fps, seamlessOnly)` to match the display refresh rate
 /// during full-screen playback (#515), or reset to `0.0` on stop/exit.
 pub fn set_surface_frame_rate(fps: f32, seamless_only: bool) {
@@ -357,14 +361,38 @@ pub fn set_surface_frame_rate(fps: f32, seamless_only: bool) {
     let Ok(mut env) = vm.attach_current_thread() else {
         return;
     };
-    let res = env.call_static_method(
-        "app/getpolar/desktop/MpvSurface",
-        "setFrameRate",
-        "(FZ)V",
-        &[JValue::Float(fps), JValue::Bool(u8::from(seamless_only))],
-    );
-    if let Err(e) = res {
+    let res = env.with_local_frame(16, |env| -> jni::errors::Result<()> {
+        let class_ref = if let Some(cached) = MPV_SURFACE_CLASS.get() {
+            cached
+        } else {
+            // SAFETY: the application/activity context recorded in `ndk_context` lives as long as the app.
+            let context = unsafe { JObject::from_raw(ctx.context().cast()) };
+            let loader = env.call_method(&context, "getClassLoader", "()Ljava/lang/ClassLoader;", &[])?.l()?;
+            let name = env.new_string("app.getpolar.desktop.MpvSurface")?;
+            let loaded = env
+                .call_method(
+                    &loader,
+                    "loadClass",
+                    "(Ljava/lang/String;)Ljava/lang/Class;",
+                    &[JValue::Object(&name)],
+                )?
+                .l()?;
+            let global = env.new_global_ref(loaded)?;
+            MPV_SURFACE_CLASS.get_or_init(|| global)
+        };
+        let class = <&JClass>::from(class_ref.as_obj());
+        env.call_static_method(
+            class,
+            "setFrameRate",
+            "(FZ)V",
+            &[JValue::Float(fps), JValue::Bool(u8::from(seamless_only))],
+        )
+        .map(drop)
+    });
+    if env.exception_check().unwrap_or(false) {
         let _ = env.exception_clear();
+    }
+    if let Err(e) = res {
         tracing::debug!("mpv setFrameRate({fps}, {seamless_only}): {e}");
     }
 }
