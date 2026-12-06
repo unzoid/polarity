@@ -194,7 +194,14 @@ impl DiskCache {
         }
     }
 
-    fn write_async(self: &Arc<Self>, key: CacheKey, bytes: Bytes, etag: Option<String>, fresh_unix_s: u64, stale_unix_s: u64) {
+    fn write_async(
+        self: &Arc<Self>,
+        key: CacheKey,
+        bytes: Bytes,
+        etag: Option<String>,
+        fresh_unix_s: u64,
+        stale_unix_s: u64,
+    ) {
         if bytes.is_empty() || self.max_bytes == 0 || bytes.len() > self.max_bytes / 2 {
             return;
         }
@@ -426,7 +433,14 @@ impl ResponseCache {
         }
     }
 
-    fn put_ram_bytes(&self, key: CacheKey, bytes: Bytes, etag: Option<String>, fresh_ttl: Duration, stale_ttl: Duration) {
+    fn put_ram_bytes(
+        &self,
+        key: CacheKey,
+        bytes: Bytes,
+        etag: Option<String>,
+        fresh_ttl: Duration,
+        stale_ttl: Duration,
+    ) {
         if self.max_bytes == 0 || bytes.len() > self.max_bytes / 2 {
             return;
         }
@@ -464,7 +478,14 @@ impl ResponseCache {
     }
 
     /// Inserts or updates a zero-copy [`Bytes`] entry (in RAM and asynchronously on disk if enabled).
-    pub fn put_bytes(&self, key: CacheKey, bytes: Bytes, etag: Option<String>, fresh_ttl: Duration, stale_ttl: Duration) {
+    pub fn put_bytes(
+        &self,
+        key: CacheKey,
+        bytes: Bytes,
+        etag: Option<String>,
+        fresh_ttl: Duration,
+        stale_ttl: Duration,
+    ) {
         self.put_bytes_with_persist(key, bytes, etag, fresh_ttl, stale_ttl, true);
     }
 
@@ -579,8 +600,7 @@ impl ResponseCache {
         fresh_ttl: Duration,
         stale_ttl: Duration,
     ) -> Option<Arc<[u8]>> {
-        self.revalidate_not_modified_bytes(key, new_etag, fresh_ttl, stale_ttl)
-            .map(|b| Arc::from(b.as_ref()))
+        self.revalidate_not_modified_bytes(key, new_etag, fresh_ttl, stale_ttl).map(|b| Arc::from(b.as_ref()))
     }
 
     pub fn remove(&self, key: CacheKey) {
@@ -1219,7 +1239,8 @@ mod tests {
                 // Yield once so leader registers in `flights`, then launch waiter and abort leader concurrently.
                 tokio::task::yield_now().await;
                 let sf_w = Arc::clone(&sf);
-                let waiter = tokio::spawn(async move { sf_w.run(key, || async { Ok::<u32, String>(iter) }, |e| e).await });
+                let waiter =
+                    tokio::spawn(async move { sf_w.run(key, || async { Ok::<u32, String>(iter) }, |e| e).await });
                 leader.abort();
                 let _ = leader.await;
                 let got = tokio::time::timeout(Duration::from_secs(1), waiter)

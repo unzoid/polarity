@@ -124,7 +124,7 @@ fn canonical_number(n: &serde_json::Number) -> CanonicalNumber {
             if f > 0.0 && f < U64_UPPER_BOUND {
                 return CanonicalNumber::Unsigned(f as u64);
             }
-            if f < 0.0 && f >= I64_MIN_F64 {
+            if (I64_MIN_F64..0.0).contains(&f) {
                 return CanonicalNumber::Signed(f as i64);
             }
         }

@@ -569,7 +569,12 @@ impl Mpv {
 
     /// Start mpv embedded in `window` if it isn't running yet, or again if it runs with the user's own
     /// mpv folder and `user_config` asks for none, or the other way round.
-    pub(super) async fn ensure(&self, app: &AppHandle, window: &WebviewWindow, user_config: bool) -> Result<(), String> {
+    pub(super) async fn ensure(
+        &self,
+        app: &AppHandle,
+        window: &WebviewWindow,
+        user_config: bool,
+    ) -> Result<(), String> {
         // Phones and TV boxes: there's no folder there a user could put things in.
         let user_config = user_config && cfg!(not(target_os = "android"));
         let mut guard = self.conn.lock().await;
@@ -608,11 +613,8 @@ impl Mpv {
             Some(dir) => vec!["--config=yes".to_string(), format!("--config-dir={}", dir.display())],
             None => vec!["--config=no".to_string()],
         };
-        let mut base = vec![
-            format!("--input-ipc-server={}", pipe.as_str()),
-            "--profile=libmpv".into(),
-            config[0].clone(),
-        ];
+        let mut base =
+            vec![format!("--input-ipc-server={}", pipe.as_str()), "--profile=libmpv".into(), config[0].clone()];
         base.extend(BASE_MPV_ARGS.iter().map(|&s| s.to_owned()));
         base.extend(desired.launch_args(cfg!(target_os = "android")));
         base.extend([
@@ -1076,7 +1078,10 @@ impl IpcFilter {
                 continue;
             }
             if line.contains(prop)
-                && self.last_emit.get(prop).is_some_and(|t| now.saturating_duration_since(*t) < Duration::from_millis(every))
+                && self
+                    .last_emit
+                    .get(prop)
+                    .is_some_and(|t| now.saturating_duration_since(*t) < Duration::from_millis(every))
             {
                 if let Some(i) = line.find("\"name\":") {
                     let tail = line[i + 7..].trim_start();
@@ -1120,14 +1125,22 @@ impl IpcFilter {
                 }
                 return true;
             }
-            if self.last_emit.get("duration").is_some_and(|t| now.saturating_duration_since(*t) < Duration::from_millis(1000)) {
+            if self
+                .last_emit
+                .get("duration")
+                .is_some_and(|t| now.saturating_duration_since(*t) < Duration::from_millis(1000))
+            {
                 return false;
             }
             self.last_emit.insert("duration", now);
             return true;
         }
         if let Some(&(prop, every)) = THROTTLED.iter().find(|(n, _)| *n == name) {
-            if self.last_emit.get(prop).is_some_and(|t| now.saturating_duration_since(*t) < Duration::from_millis(every)) {
+            if self
+                .last_emit
+                .get(prop)
+                .is_some_and(|t| now.saturating_duration_since(*t) < Duration::from_millis(every))
+            {
                 return false;
             }
             self.last_emit.insert(prop, now);

@@ -503,7 +503,8 @@ fn l1_parsed_cache_query_string_empty_ttl_disk_swr_and_preconnect() {
         assert_eq!(head_hits.load(Ordering::SeqCst), 1, "preconnect must skip origins contacted within 60s");
 
         // 2. Query-string manifest URL hits `/stream/series/tt0009.json?cfg=1` and populates L1 parsed cache.
-        let first = client.streams_with_options(&manifest_q, "series", "tt0009", Duration::from_secs(5), false).await.unwrap();
+        let first =
+            client.streams_with_options(&manifest_q, "series", "tt0009", Duration::from_secs(5), false).await.unwrap();
         assert_eq!(first.len(), 1);
         assert_eq!(first[0].file_idx, Some(0));
         assert_eq!(stream_hits.load(Ordering::SeqCst), 1);
@@ -511,12 +512,14 @@ fn l1_parsed_cache_query_string_empty_ttl_disk_swr_and_preconnect() {
         // L1 parsed cache hit returns the exact same Arc<[Stream]> with 0 network calls.
         let cached = client.try_cached_streams(&manifest_q, "series", "tt0009").expect("L1 cache hit");
         assert!(Arc::ptr_eq(&first, &cached));
-        let second = client.streams_with_options(&manifest_q, "series", "tt0009", Duration::from_secs(5), false).await.unwrap();
+        let second =
+            client.streams_with_options(&manifest_q, "series", "tt0009", Duration::from_secs(5), false).await.unwrap();
         assert!(Arc::ptr_eq(&first, &second));
         assert_eq!(stream_hits.load(Ordering::SeqCst), 1);
 
         // `bypass_cache = true` forces a fresh network fetch.
-        let refreshed = client.streams_with_options(&manifest_q, "series", "tt0009", Duration::from_secs(5), true).await.unwrap();
+        let refreshed =
+            client.streams_with_options(&manifest_q, "series", "tt0009", Duration::from_secs(5), true).await.unwrap();
         assert_eq!(refreshed.len(), 1);
         assert_eq!(stream_hits.load(Ordering::SeqCst), 2);
 

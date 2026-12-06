@@ -173,7 +173,11 @@ mod tests {
         let mpv_long = args(Kind::Mpv, &Handoff { url: URL, title: "", start: 0.0, headers: &long_hdr });
         assert_eq!(
             mpv_long,
-            [format!("--http-header-fields-append=Referer: https://example.com/{long_val}Evil: 1"), "--".into(), URL.into()]
+            [
+                format!("--http-header-fields-append=Referer: https://example.com/{long_val}Evil: 1"),
+                "--".into(),
+                URL.into()
+            ]
         );
         let huge_hdr = [format!("Referer: {}", "é".repeat(600))];
         let mpv_huge = args(Kind::Mpv, &Handoff { url: URL, title: "", start: 0.0, headers: &huge_hdr });

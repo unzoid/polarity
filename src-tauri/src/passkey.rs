@@ -178,9 +178,8 @@ fn fill_os_random(buf: &mut [u8]) -> std::result::Result<(), String> {
     let len = u32::try_from(buf.len()).map_err(|_| "random buffer too large".to_owned())?;
     // SAFETY: `h_algorithm` must be null when `BCRYPT_USE_SYSTEM_PREFERRED_RNG` is set, and
     // `pb_buffer` points to `len` writable bytes of `buf`.
-    let status = unsafe {
-        BCryptGenRandom(std::ptr::null_mut(), buf.as_mut_ptr(), len, BCRYPT_USE_SYSTEM_PREFERRED_RNG)
-    };
+    let status =
+        unsafe { BCryptGenRandom(std::ptr::null_mut(), buf.as_mut_ptr(), len, BCRYPT_USE_SYSTEM_PREFERRED_RNG) };
     if status >= 0 {
         Ok(())
     } else {
@@ -346,11 +345,9 @@ async fn handle_callback_connection(
             let _ = result_tx.try_send(Err(CmdError::Other(format!("passkey:{code}"))));
         }
         Ok(Ok(json_str)) => {
-            let _ = write_html(
-                &mut stream,
-                &completion_html("All set", "You can close this tab and return to Polarity."),
-            )
-            .await;
+            let _ =
+                write_html(&mut stream, &completion_html("All set", "You can close this tab and return to Polarity."))
+                    .await;
             let _ = result_tx.try_send(Ok(json_str));
         }
     }
@@ -537,10 +534,7 @@ mod tests {
         .await
         .expect("real callback should not stall behind idle preconnect socket");
         assert!(resp.starts_with("HTTP/1.1 200") && resp.contains("All set"));
-        assert_eq!(
-            tokio::time::timeout(Duration::from_secs(1), server).await.unwrap().unwrap().unwrap(),
-            cred
-        );
+        assert_eq!(tokio::time::timeout(Duration::from_secs(1), server).await.unwrap().unwrap().unwrap(), cred);
 
         let (addr2, tx2, server2) = spawn_callback(state).await;
         let _idle2 = TcpStream::connect(addr2).await.unwrap();

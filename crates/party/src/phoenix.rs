@@ -173,9 +173,8 @@ fn is_join_reply(obj: &Map<String, Value>, expected_join_ref: Option<u64>) -> bo
     if let Some(jr) = obj.get("join_ref").filter(|v| !v.is_null()) {
         return r == jr;
     }
-    expected_join_ref.is_some_and(|ejr| {
-        r.as_str().is_some_and(|s| s.parse::<u64>().ok() == Some(ejr)) || r.as_u64() == Some(ejr)
-    })
+    expected_join_ref
+        .is_some_and(|ejr| r.as_str().is_some_and(|s| s.parse::<u64>().ok() == Some(ejr)) || r.as_u64() == Some(ejr))
 }
 
 /// Decodes a single Phoenix v1 JSON text frame for `expected_topic`.

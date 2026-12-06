@@ -221,12 +221,7 @@ pub fn bitrate_mbps(r: &RankedStream, runtime_sec: Option<f64>) -> Option<f64> {
 }
 
 fn has_exact_video_size(r: &RankedStream) -> bool {
-    r.stream
-        .behavior_hints
-        .as_ref()
-        .and_then(|h| h.get("videoSize"))
-        .and_then(|v| v.as_u64())
-        .is_some_and(|n| n > 0)
+    r.stream.behavior_hints.as_ref().and_then(|h| h.get("videoSize")).and_then(|v| v.as_u64()).is_some_and(|n| n > 0)
 }
 
 /// Bitrate for a single file, filtering out absurd season-pack total sizes when `behaviorHints.videoSize`
@@ -351,11 +346,8 @@ pub fn score_sources(streams: Vec<RankedStream>, ctx: &MatchContext) -> Vec<Scor
     for (k, v) in &ctx.group_history {
         group_hist.entry(group_key(k)).or_insert(v);
     }
-    let pref_raw = if !ctx.audio_language.is_empty() {
-        Some(ctx.audio_language.as_str())
-    } else {
-        ctx.own_language.as_deref()
-    };
+    let pref_raw =
+        if !ctx.audio_language.is_empty() { Some(ctx.audio_language.as_str()) } else { ctx.own_language.as_deref() };
     let pref_norm = pref_raw.map(|p| {
         let norm = normalize_language_cow(p).into_owned();
         let base = norm.split('-').next().unwrap_or(norm.as_str()).to_owned();
@@ -817,11 +809,7 @@ mod tests {
         );
         ctx_hist.group_history.insert(
             "grpa".into(),
-            SourceRecord {
-                last_fail: Some(now_ms - 10 * 86_400_000),
-                recent_fails: Some(5),
-                ..Default::default()
-            },
+            SourceRecord { last_fail: Some(now_ms - 10 * 86_400_000), recent_fails: Some(5), ..Default::default() },
         );
         let scored_h = score_sources(vec![s], &ctx_hist);
         let recent_pen = scored_h[0].reasons.iter().find(|r| r.reason == "Failed recently").unwrap().points;
@@ -833,11 +821,8 @@ mod tests {
         let ep1 = stream(Some(1080), Some(1.4), true);
         let ep2 = stream(Some(1080), Some(1.5), true);
         let ep3 = stream(Some(1080), Some(1.6), true);
-        let ctx_conn = MatchContext {
-            runtime_sec: Some(1440.0),
-            connection_mbps: Some(25.0),
-            ..MatchContext::default()
-        };
+        let ctx_conn =
+            MatchContext { runtime_sec: Some(1440.0), connection_mbps: Some(25.0), ..MatchContext::default() };
         let scored_pack = score_sources(vec![pack, ep1, ep2, ep3], &ctx_conn);
         assert!(
             scored_pack.iter().all(|x| !x.reasons.iter().any(|r| r.reason.contains("connection"))),

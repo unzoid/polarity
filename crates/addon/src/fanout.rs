@@ -304,11 +304,7 @@ impl AddonHealth {
             CircuitState::Open { cooldown, .. } => {
                 let cd = *cooldown;
                 h.circuit = CircuitState::HalfOpen { probe_in_flight: true, cooldown: cd };
-                RequestBudget {
-                    timeout: pol.default_timeout.min(max_budget),
-                    hedge_after: None,
-                    half_open_probe: true,
-                }
+                RequestBudget { timeout: pol.default_timeout.min(max_budget), hedge_after: None, half_open_probe: true }
             }
             CircuitState::HalfOpen { probe_in_flight, .. } => {
                 let took_slot = !*probe_in_flight;
@@ -623,13 +619,7 @@ pub async fn fan_out_streams(
 
     if had_cache_hit && !net_slots.is_empty() {
         let (streams, hidden) = acc.snapshot_arcs();
-        on_progress(StreamFanOutSnapshot {
-            streams,
-            hidden,
-            completed,
-            total,
-            failed_addons: failed_addons.clone(),
-        });
+        on_progress(StreamFanOutSnapshot { streams, hidden, completed, total, failed_addons: failed_addons.clone() });
     }
 
     if !net_slots.is_empty() {
@@ -655,9 +645,8 @@ pub async fn fan_out_streams(
                 let sem = Arc::clone(&sem);
                 async move {
                     let _permit = sem.acquire_owned().await.ok();
-                    let res = client
-                        .streams_with_options(&job.manifest_url, &job.kind, &job.video_id, timeout, false)
-                        .await;
+                    let res =
+                        client.streams_with_options(&job.manifest_url, &job.kind, &job.video_id, timeout, false).await;
                     (slot, res)
                 }
             })

@@ -309,10 +309,7 @@ async fn take_shot(app: AppHandle, load: u64, g: CropGeometry, still: Option<u64
 #[cfg(mpv_apple)]
 async fn take_banding_shot(app: &AppHandle) -> Option<f32> {
     let frames = apple_frames(app).await?;
-    let score = tokio::task::spawn_blocking(move || frames.read(|frame| banding_score(&frame)))
-        .await
-        .ok()
-        .flatten();
+    let score = tokio::task::spawn_blocking(move || frames.read(|frame| banding_score(&frame))).await.ok().flatten();
     if score.is_none() {
         *APPLE_FRAMES.locked() = None;
     }
@@ -347,9 +344,8 @@ pub(super) async fn auto_deband(app: AppHandle, run: u64) {
             auto_deband_active = false;
             last_load = load;
         }
-        let Ok(vals) = mpv
-            .request_batch(&[json!(["get_property", "pause"]), json!(["get_property", "idle-active"])])
-            .await
+        let Ok(vals) =
+            mpv.request_batch(&[json!(["get_property", "pause"]), json!(["get_property", "idle-active"])]).await
         else {
             continue;
         };

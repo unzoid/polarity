@@ -519,8 +519,7 @@ mod tests {
 
     #[test]
     fn episode_hint_deserializes_camel_case_and_partial_fields() {
-        let full: TorrentEpisodeHint =
-            serde_json::from_str(r#"{"season":3,"episode":17,"absolute":[54]}"#).unwrap();
+        let full: TorrentEpisodeHint = serde_json::from_str(r#"{"season":3,"episode":17,"absolute":[54]}"#).unwrap();
         assert_eq!(full, TorrentEpisodeHint { season: Some(3), episode: Some(17), absolute: Some(vec![54]) });
         let partial: TorrentEpisodeHint = serde_json::from_str(r#"{"season":2}"#).unwrap();
         assert_eq!(partial, TorrentEpisodeHint { season: Some(2), episode: None, absolute: None });

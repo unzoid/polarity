@@ -1167,12 +1167,12 @@ fn map_pg_error(status: u16, payload: &Value) -> AccountError {
             "friend_requests_limit" => AccountError::Unknown(
                 "You have 20 requests waiting for an answer. Withdraw one to send another.".into(),
             ),
-            "friend_tries_limit" => AccountError::RateLimited(
-                "Too many friend codes nobody has were tried. Try again in an hour.".into(),
-            ),
-            "friend_invite_limit" => AccountError::RateLimited(
-                "That's a lot of invites at once. Try again in a few minutes.".into(),
-            ),
+            "friend_tries_limit" => {
+                AccountError::RateLimited("Too many friend codes nobody has were tried. Try again in an hour.".into())
+            }
+            "friend_invite_limit" => {
+                AccountError::RateLimited("That's a lot of invites at once. Try again in a few minutes.".into())
+            }
             "friends_off" => AccountError::Unknown("Friends is off for this profile.".into()),
             "friend_code_unknown" => AccountError::Unknown(ERR_FRIEND_CODE_UNKNOWN.into()),
             "not_friends" => AccountError::Unknown("You aren't friends with that profile.".into()),
@@ -1349,9 +1349,9 @@ mod tests {
         assert_eq!(cleared.lock, Some(ProfileLock { pin_hash: None, viewing_limit: None, hide_unrated: false }));
     }
 
-    async fn spawn_raw_server(
-        handler: Arc<dyn Fn(&str, &str, &str) -> Vec<u8> + Send + Sync>,
-    ) -> String {
+    type RawHandler = Arc<dyn Fn(&str, &str, &str) -> Vec<u8> + Send + Sync>;
+
+    async fn spawn_raw_server(handler: RawHandler) -> String {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
         tokio::spawn(async move {
@@ -1400,7 +1400,10 @@ mod tests {
         .await;
         let truncated_client = test_client(&truncated_base);
         assert!(matches!(truncated_client.list_profiles("TOKEN").await, Err(AccountError::Network(_))));
-        assert!(matches!(truncated_client.pull_playlists("TOKEN", "prof-1", None).await, Err(AccountError::Network(_))));
+        assert!(matches!(
+            truncated_client.pull_playlists("TOKEN", "prof-1", None).await,
+            Err(AccountError::Network(_))
+        ));
         assert!(matches!(truncated_client.send_otp("viewer@example.com", None).await, Err(AccountError::Network(_))));
 
         let base = spawn_mock_server(Arc::new(|method, path, _| match (method, path) {
@@ -1506,13 +1509,9 @@ mod tests {
 
     #[test]
     fn map_auth_error_classifies_refresh_and_session_expiry_as_unauthorized() {
-        for code in [
-            "refresh_token_not_found",
-            "refresh_token_already_used",
-            "session_not_found",
-            "session_expired",
-            "bad_jwt",
-        ] {
+        for code in
+            ["refresh_token_not_found", "refresh_token_already_used", "session_not_found", "session_expired", "bad_jwt"]
+        {
             assert_eq!(
                 map_auth_error(400, &json!({ "code": 400, "error_code": code, "msg": "expired" })),
                 AccountError::Unauthorized(ERR_EXPIRED.into()),

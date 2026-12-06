@@ -531,11 +531,7 @@ async fn load_paused(
 /// When `owner` is provided and no longer owns playback, silently returns `Ok(Null)` so stale
 /// unmounted `MpvMedia` calls never mutate the new episode (CRITICAL-4).
 #[tauri::command]
-pub async fn mpv_command(
-    state: State<'_, AppState>,
-    args: Vec<Value>,
-    owner: Option<u64>,
-) -> Result<Value, String> {
+pub async fn mpv_command(state: State<'_, AppState>, args: Vec<Value>, owner: Option<u64>) -> Result<Value, String> {
     check_command(&args)?;
     if !state.mpv.owns(owner) {
         return Ok(Value::Null);
@@ -546,12 +542,7 @@ pub async fn mpv_command(
 }
 
 #[tauri::command]
-pub async fn mpv_set(
-    state: State<'_, AppState>,
-    name: String,
-    value: Value,
-    owner: Option<u64>,
-) -> Result<(), String> {
+pub async fn mpv_set(state: State<'_, AppState>, name: String, value: Value, owner: Option<u64>) -> Result<(), String> {
     check_property(&name)?;
     if !state.mpv.owns(owner) {
         return Ok(());
@@ -915,11 +906,8 @@ mod tests {
 
     #[test]
     fn load_batch_starts_paused_before_loadfile_when_probing_or_start_paused() {
-        let initial = vec![
-            ("aid".into(), json!(2)),
-            ("brightness".into(), json!(10)),
-            ("ab-loop-a".into(), json!(30.0)),
-        ];
+        let initial =
+            vec![("aid".into(), json!(2)), ("brightness".into(), json!(10)), ("ab-loop-a".into(), json!(30.0))];
         let batch = build_load_batch(
             false,
             "https://media.example.invalid/ep2.mkv",

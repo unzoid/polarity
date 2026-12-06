@@ -228,11 +228,8 @@ pub fn matches(videos: &[Video], imdb: &[Video]) -> Vec<Option<usize>> {
             let mut drift_picks: Vec<Option<usize>> = Vec::with_capacity(videos.len());
             let mut target_counts: HashMap<usize, usize> = HashMap::new();
             for (slot, (v, &v_day)) in result.iter().zip(videos.iter().zip(&days)) {
-                let cand = if slot.is_none() {
-                    v_day.and_then(|d| pick_unique_drift(v, d, imdb, &idx, &used))
-                } else {
-                    None
-                };
+                let cand =
+                    if slot.is_none() { v_day.and_then(|d| pick_unique_drift(v, d, imdb, &idx, &used)) } else { None };
                 if let Some(i) = cand {
                     *target_counts.entry(i).or_default() += 1;
                 }
@@ -293,9 +290,7 @@ fn pick_by_title(
         .iter()
         .copied()
         .filter(|&i| {
-            !used[i]
-                && (imdb[i].season == 0) == (v.season == 0)
-                && gap(i).is_none_or(|g| g <= TITLE_MATCH_MAX_DAYS)
+            !used[i] && (imdb[i].season == 0) == (v.season == 0) && gap(i).is_none_or(|g| g <= TITLE_MATCH_MAX_DAYS)
         })
         .min_by_key(|&i| (gap(i).unwrap_or(i64::MAX), imdb[i].season, imdb[i].episode))
 }
@@ -565,14 +560,9 @@ mod tests {
     #[test]
     fn specials_never_steal_regular_ids_and_unique_two_day_drift_matches() {
         // Same-day OVA (season 0) must not steal a regular episode's ID when seasons differ.
-        let tmdb = eps(&[
-            (1, 50, Some("2021-04-10"), "Regular Episode Fifty"),
-            (0, 3, Some("2021-04-10"), "Bonus OVA"),
-        ]);
-        let imdb = eps(&[
-            (0, 1, Some("2021-04-10"), "IMDb OVA"),
-            (3, 5, Some("2021-04-10"), "IMDb Ep 5"),
-        ]);
+        let tmdb =
+            eps(&[(1, 50, Some("2021-04-10"), "Regular Episode Fifty"), (0, 3, Some("2021-04-10"), "Bonus OVA")]);
+        let imdb = eps(&[(0, 1, Some("2021-04-10"), "IMDb OVA"), (3, 5, Some("2021-04-10"), "IMDb Ep 5")]);
         let out = renumber(tmdb, &imdb);
         assert_eq!(ids(&out), [("tt1:0:1", "Bonus OVA"), ("tt1:3:5", "Regular Episode Fifty")]);
 
@@ -584,10 +574,8 @@ mod tests {
 
         // TMDB Season 0 special listed BEFORE regular episode on same day (or matching title)
         // when IMDb only lists the regular episode must NEVER steal the regular episode's ID.
-        let tmdb_special_first = eps(&[
-            (0, 1, Some("2022-05-01"), "Recap Special"),
-            (1, 5, Some("2022-05-01"), "The Real Fifth Episode"),
-        ]);
+        let tmdb_special_first =
+            eps(&[(0, 1, Some("2022-05-01"), "Recap Special"), (1, 5, Some("2022-05-01"), "The Real Fifth Episode")]);
         let imdb_only_regular = eps(&[(2, 5, Some("2022-05-01"), "IMDb Ep 5")]);
         let out_sp = renumber(tmdb_special_first, &imdb_only_regular);
         assert_eq!(ids(&out_sp), [("tt1:0:1", "Recap Special"), ("tt1:2:5", "The Real Fifth Episode")]);

@@ -235,52 +235,30 @@ function isKeyboardInput(el: Element | null): boolean {
   return el instanceof HTMLElement && el.isContentEditable;
 }
 
-/** Tracks whether an on-screen keyboard is likely open on phone so the bottom TabBar hides instead of floating above it. */
+/** Tracks whether an on-screen keyboard is open on phone so the bottom TabBar hides instead of floating above it. */
 function useKeyboardOpen() {
   const [open, setOpen] = useState(false);
   useEffect(() => {
     let baseWidth = window.innerWidth;
     let baseHeight = window.innerHeight;
-    let shrunkWhileFocused = false;
-    let dismissedAfterShrink = false;
     let blurTimer = 0;
 
     const currentHeight = () => window.visualViewport?.height ?? window.innerHeight;
 
-    const sync = (fromFocusEvent = false) => {
+    const sync = () => {
       const w = window.innerWidth;
       const h = window.innerHeight;
       const vh = currentHeight();
       if (Math.abs(w - baseWidth) > 40) {
         baseWidth = w;
         baseHeight = h;
-        shrunkWhileFocused = false;
-        dismissedAfterShrink = false;
       } else if (h > baseHeight) {
         baseHeight = h;
       }
 
       const focused = isKeyboardInput(document.activeElement);
-      if (!focused) {
-        shrunkWhileFocused = false;
-        dismissedAfterShrink = false;
-        setOpen(false);
-        return;
-      }
-      if (fromFocusEvent) dismissedAfterShrink = false;
-
       const shrunk = baseHeight - h > 120 || h - vh > 120;
-      if (shrunk) {
-        shrunkWhileFocused = true;
-        dismissedAfterShrink = false;
-        setOpen(true);
-      } else if (shrunkWhileFocused) {
-        shrunkWhileFocused = false;
-        dismissedAfterShrink = true;
-        setOpen(false);
-      } else {
-        setOpen(!dismissedAfterShrink);
-      }
+      setOpen(focused && shrunk);
     };
 
     const onFocusIn = () => {
@@ -288,28 +266,27 @@ function useKeyboardOpen() {
         window.clearTimeout(blurTimer);
         blurTimer = 0;
       }
-      sync(true);
+      sync();
     };
     const onFocusOut = () => {
       if (blurTimer) window.clearTimeout(blurTimer);
       blurTimer = window.setTimeout(() => {
         blurTimer = 0;
-        sync(false);
+        sync();
       }, 0);
     };
-    const onResize = () => sync(false);
 
     document.addEventListener("focusin", onFocusIn, true);
     document.addEventListener("focusout", onFocusOut, true);
-    window.addEventListener("resize", onResize);
-    window.visualViewport?.addEventListener("resize", onResize);
-    sync(false);
+    window.addEventListener("resize", sync);
+    window.visualViewport?.addEventListener("resize", sync);
+    sync();
     return () => {
       if (blurTimer) window.clearTimeout(blurTimer);
       document.removeEventListener("focusin", onFocusIn, true);
       document.removeEventListener("focusout", onFocusOut, true);
-      window.removeEventListener("resize", onResize);
-      window.visualViewport?.removeEventListener("resize", onResize);
+      window.removeEventListener("resize", sync);
+      window.visualViewport?.removeEventListener("resize", sync);
     };
   }, []);
   return open;

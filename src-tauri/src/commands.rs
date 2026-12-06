@@ -587,9 +587,7 @@ fn local_anime_alt_ids(lists: &polar_anime::AnimeLists, ty: &str, video_id: &str
 pub struct OptionalChannel<TSend>(pub Option<tauri::ipc::Channel<TSend>>);
 
 impl<'de, R: tauri::Runtime, TSend> tauri::ipc::CommandArg<'de, R> for OptionalChannel<TSend> {
-    fn from_command(
-        command: tauri::ipc::CommandItem<'de, R>,
-    ) -> std::result::Result<Self, tauri::ipc::InvokeError> {
+    fn from_command(command: tauri::ipc::CommandItem<'de, R>) -> std::result::Result<Self, tauri::ipc::InvokeError> {
         let name = command.name;
         let arg = command.key;
         let webview = command.message.webview();
@@ -770,14 +768,7 @@ where
 {
     let asked = unique_addon_names(jobs);
     if jobs.is_empty() {
-        return StreamsResult {
-            streams: Vec::new(),
-            failed: Vec::new(),
-            hidden: 0,
-            asked,
-            ids,
-            waiting: Vec::new(),
-        };
+        return StreamsResult { streams: Vec::new(), failed: Vec::new(), hidden: 0, asked, ids, waiting: Vec::new() };
     }
 
     let started = tokio::time::Instant::now();
@@ -1528,8 +1519,6 @@ pub async fn is_anime(state: State<'_, AppState>, id: String) -> Result<bool> {
 }
 
 async fn check_is_anime_local(lists: &polar_anime::AnimeLists, id: &str) -> bool {
-    const DISK_LOAD_CAP: Duration = Duration::from_millis(250);
-
     let raw = id.trim();
     if raw.is_empty() {
         return false;
@@ -1545,13 +1534,7 @@ async fn check_is_anime_local(lists: &polar_anime::AnimeLists, id: &str) -> bool
         if base.len() <= 2 || !base[2..].bytes().all(|b| b.is_ascii_digit()) {
             return false;
         }
-        if let Some(hit) = lists.is_anime_imdb(base).now_or_never() {
-            return hit;
-        }
-        if lists.path().exists() {
-            return tokio::time::timeout(DISK_LOAD_CAP, lists.is_anime_imdb(base)).await.unwrap_or(false);
-        }
-        return false;
+        return lists.with_local_lookup(|idx| idx.is_some_and(|i| i.is_anime_imdb(base))).await;
     }
     if let Some(rest) = raw.strip_prefix("tmdb:") {
         let (ty_hint, num_str) = if let Some(r) = rest.strip_prefix("movie:") {
@@ -1564,22 +1547,14 @@ async fn check_is_anime_local(lists: &polar_anime::AnimeLists, id: &str) -> bool
         let Ok(tmdb_id) = num_str.parse::<u32>() else {
             return false;
         };
-        let lookup = |ty_hint: Option<&'static str>| async move {
-            match ty_hint {
-                Some(ty) => !lists.find_all_for_tmdb(ty, tmdb_id).await.is_empty(),
-                None => {
-                    !lists.find_all_for_tmdb("series", tmdb_id).await.is_empty()
-                        || !lists.find_all_for_tmdb("movie", tmdb_id).await.is_empty()
-                }
-            }
-        };
-        if let Some(hit) = lookup(ty_hint).now_or_never() {
-            return hit;
-        }
-        if lists.path().exists() {
-            return tokio::time::timeout(DISK_LOAD_CAP, lookup(ty_hint)).await.unwrap_or(false);
-        }
-        return false;
+        return lists
+            .with_local_lookup(|idx| {
+                idx.is_some_and(|i| match ty_hint {
+                    Some(ty) => i.is_anime_tmdb(ty, tmdb_id),
+                    None => i.is_anime_tmdb("series", tmdb_id) || i.is_anime_tmdb("movie", tmdb_id),
+                })
+            })
+            .await;
     }
     false
 }
@@ -1973,10 +1948,7 @@ mod tests {
                 partial_debounce: Duration::from_millis(40),
                 bypass_cache: false,
             },
-            |job| {
-                (job.addon_name == "CachedAddon")
-                    .then(|| Arc::from([source("Northwind Chronicle Cached 1080p")]))
-            },
+            |job| (job.addon_name == "CachedAddon").then(|| Arc::from([source("Northwind Chronicle Cached 1080p")])),
             no_open_circuit,
             equal_priority,
             |job| {
@@ -2262,8 +2234,8 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let fixture = r#"[
-            {"type":"TV","anilist_id":21,"mal_id":21,"kitsu_id":12,"imdb_id":"tt0388629","themoviedb_id":37854},
-            {"type":"MOVIE","anilist_id":199,"mal_id":199,"kitsu_id":176,"imdb_id":"tt0245429","themoviedb_id":129}
+            {"type":"TV","anilist_id":21,"mal_id":21,"kitsu_id":12,"imdb_id":"tt0388629","themoviedb_id":{"tv":37854}},
+            {"type":"MOVIE","anilist_id":199,"mal_id":199,"kitsu_id":176,"imdb_id":"tt0245429","themoviedb_id":{"movie":129}}
         ]"#;
         std::fs::write(dir.join("anime-list-mini.json"), fixture).unwrap();
 

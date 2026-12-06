@@ -443,13 +443,11 @@ impl Probe {
                 if !matches!(next.scheme(), "http" | "https") {
                     return Err("The source sent the player to a link it doesn't open. Choose another source.".into());
                 }
-                let lookup_timeout = until
-                    .checked_duration_since(Instant::now())
-                    .unwrap_or(Duration::ZERO)
-                    .min(self.connect_timeout);
+                let lookup_timeout =
+                    until.checked_duration_since(Instant::now()).unwrap_or(Duration::ZERO).min(self.connect_timeout);
                 if is_redirect_blocked(&start, &mut start_non_public, &next, lookup_timeout).await {
                     return Err(
-                        "The source redirected to a private or local network address. Choose another source.".into(),
+                        "The source redirected to a private or local network address. Choose another source.".into()
                     );
                 }
                 hops += 1;
@@ -548,9 +546,7 @@ fn ms(since: Instant) -> u64 {
 }
 
 fn same_origin(a: &Url, b: &Url) -> bool {
-    a.scheme() == b.scheme()
-        && a.host_str() == b.host_str()
-        && a.port_or_known_default() == b.port_or_known_default()
+    a.scheme() == b.scheme() && a.host_str() == b.host_str() && a.port_or_known_default() == b.port_or_known_default()
 }
 
 fn is_sensitive_auth_header(name: &str) -> bool {
@@ -577,12 +573,7 @@ fn is_non_public_ip(ip: IpAddr) -> bool {
         IpAddr::V6(v6) => {
             let segs = v6.segments();
             if segs[..5] == [0, 0, 0, 0, 0] && segs[5] == 0xffff {
-                let v4 = Ipv4Addr::new(
-                    (segs[6] >> 8) as u8,
-                    segs[6] as u8,
-                    (segs[7] >> 8) as u8,
-                    segs[7] as u8,
-                );
+                let v4 = Ipv4Addr::new((segs[6] >> 8) as u8, segs[6] as u8, (segs[7] >> 8) as u8, segs[7] as u8);
                 return is_non_public_ip(IpAddr::V4(v4));
             }
             v6.is_loopback()
@@ -633,12 +624,7 @@ async fn url_resolves_non_public(url: &Url, timeout: Duration) -> bool {
 
 /// Blocks SSRF redirects from public remote streams onto loopback, link-local, or private/LAN addresses
 /// while still allowing direct user-configured localhost/LAN URLs to redirect locally.
-async fn is_redirect_blocked(
-    start: &Url,
-    start_non_public: &mut Option<bool>,
-    next: &Url,
-    timeout: Duration,
-) -> bool {
+async fn is_redirect_blocked(start: &Url, start_non_public: &mut Option<bool>, next: &Url, timeout: Duration) -> bool {
     if is_non_public_host_literal(start) {
         *start_non_public = Some(true);
         return false;
@@ -1415,11 +1401,8 @@ mod tests {
                 let leaked = head.contains("\r\nauthorization:")
                     || head.contains("\r\ncookie:")
                     || head.contains("\r\nproxy-authorization:");
-                let reply = if leaked {
-                    answer("400 Bad Request", &[])
-                } else {
-                    video_206("video/x-matroska", "4000000000")
-                };
+                let reply =
+                    if leaked { answer("400 Bad Request", &[]) } else { video_206("video/x-matroska", "4000000000") };
                 (Duration::ZERO, reply.into_bytes())
             })
             .await;

@@ -891,12 +891,9 @@ mod tests {
 
         let dropped = Arc::new(AtomicBool::new(false));
         let cancel = CancelSignal::new();
-        let server = Server::start(Arc::new(CancellableStream {
-            dropped: dropped.clone(),
-            cancel: cancel.clone(),
-        }))
-        .await
-        .unwrap();
+        let server = Server::start(Arc::new(CancellableStream { dropped: dropped.clone(), cancel: cancel.clone() }))
+            .await
+            .unwrap();
         let link = server.url(1, Some("mkv"));
         let path = &link[link.find(&format!("/{}", server.token)).unwrap()..];
 

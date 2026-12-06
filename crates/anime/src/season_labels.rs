@@ -276,14 +276,11 @@ mod tests {
 
     #[test]
     fn distinct_labels_strips_arc_prefix_followed_by_colon_separator() {
-        let titles: Vec<_> = [
-            "Tower of Glass",
-            "Tower of Glass: Endless Keep",
-            "Tower of Glass: Endless Keep: Parting",
-        ]
-        .into_iter()
-        .map(|s| vec![Some(s.into())])
-        .collect();
+        let titles: Vec<_> =
+            ["Tower of Glass", "Tower of Glass: Endless Keep", "Tower of Glass: Endless Keep: Parting"]
+                .into_iter()
+                .map(|s| vec![Some(s.into())])
+                .collect();
         let fallbacks: Vec<String> = (1..=3).map(|i| format!("Season {i}")).collect();
         assert_eq!(distinct_labels(&titles, &fallbacks), vec!["Season 1", "Endless Keep", "Parting"]);
     }

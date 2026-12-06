@@ -370,12 +370,7 @@ pub fn set_surface_frame_rate(fps: f32, seamless_only: bool) {
             let loader = env.call_method(&context, "getClassLoader", "()Ljava/lang/ClassLoader;", &[])?.l()?;
             let name = env.new_string("app.getpolar.desktop.MpvSurface")?;
             let loaded = env
-                .call_method(
-                    &loader,
-                    "loadClass",
-                    "(Ljava/lang/String;)Ljava/lang/Class;",
-                    &[JValue::Object(&name)],
-                )?
+                .call_method(&loader, "loadClass", "(Ljava/lang/String;)Ljava/lang/Class;", &[JValue::Object(&name)])?
                 .l()?;
             let global = env.new_global_ref(loaded)?;
             MPV_SURFACE_CLASS.get_or_init(|| global)

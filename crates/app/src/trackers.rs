@@ -910,7 +910,10 @@ impl AppCore {
         }
         if matches!(status, 400 | 401 | 403) {
             self.mark_tracker_refused(space, link);
-            return Err(AppError::Network(format!("{} sign-in expired. Please sign in again.", service.display_name())));
+            return Err(AppError::Network(format!(
+                "{} sign-in expired. Please sign in again.",
+                service.display_name()
+            )));
         }
         Err(AppError::Network(format!("{} answered {status}", service.display_name())))
     }
@@ -1401,7 +1404,8 @@ mod tests {
             }
         }
 
-        let captured: Arc<Mutex<Vec<(String, String, String, String)>>> = Arc::new(Mutex::new(Vec::new()));
+        type CapturedReq = (String, String, String, String);
+        let captured: Arc<Mutex<Vec<CapturedReq>>> = Arc::new(Mutex::new(Vec::new()));
         let captured_srv = captured.clone();
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let base = format!("http://{}", listener.local_addr().unwrap());
@@ -1443,7 +1447,8 @@ mod tests {
                         })
                         .unwrap_or_default();
                     let mut parts = head.lines().next().unwrap_or("").split_whitespace();
-                    let (method, path) = (parts.next().unwrap_or("GET").to_owned(), parts.next().unwrap_or("/").to_owned());
+                    let (method, path) =
+                        (parts.next().unwrap_or("GET").to_owned(), parts.next().unwrap_or("/").to_owned());
                     let body = String::from_utf8_lossy(&buf[end..]).into_owned();
                     captured_srv.lock().unwrap().push((method.clone(), path.clone(), auth.clone(), body.clone()));
 
@@ -1484,12 +1489,9 @@ mod tests {
 
         let sink = Arc::new(CountTrackerEvents(AtomicUsize::new(0)));
         let secrets = Arc::new(MemSecrets::default());
-        let core = AppCore::open(
-            PlatformPaths::under(dir.path().to_path_buf()),
-            ArcSecretStore::new(secrets),
-            sink.clone(),
-        )
-        .unwrap();
+        let core =
+            AppCore::open(PlatformPaths::under(dir.path().to_path_buf()), ArcSecretStore::new(secrets), sink.clone())
+                .unwrap();
         *core.trackers.base_override.locked() = Some(base);
         core.configure_trackers(TrackerClientIds {
             trakt: "a".repeat(64),
@@ -1556,10 +1558,7 @@ mod tests {
             })
             .await;
         assert_eq!(count, 3);
-        assert_eq!(
-            core.trackers.load_link(TrackerService::Trakt, "local").unwrap().access_token,
-            "NEW_TRAKT_TOK"
-        );
+        assert_eq!(core.trackers.load_link(TrackerService::Trakt, "local").unwrap().access_token, "NEW_TRAKT_TOK");
         {
             let reqs = captured.lock().unwrap();
             let al = reqs.iter().find(|(_, p, _, _)| p == "/anilist").expect("AniList request");

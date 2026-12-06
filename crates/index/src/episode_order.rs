@@ -304,10 +304,7 @@ mod tests {
             ]),
             &list,
         );
-        assert_eq!(
-            ids(&order),
-            [("Arc 1", vec!["tt0000001:0:1", "tt0000001:3:5", "tt0000001:3:5", "tt0000001:7:9"])]
-        );
+        assert_eq!(ids(&order), [("Arc 1", vec!["tt0000001:0:1", "tt0000001:3:5", "tt0000001:3:5", "tt0000001:7:9"])]);
     }
 
     #[tokio::test]

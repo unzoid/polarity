@@ -387,10 +387,7 @@ fn anime_item_to_fallback_meta(
 
 pub(crate) fn mapping_episode_offset(mapping: &polar_anime::AnimeMapping, season: u32) -> u32 {
     let prefer_tvdb = mapping.season.and_then(|s| s.tvdb) == Some(season);
-    mapping
-        .episode_offset
-        .and_then(|o| if prefer_tvdb { o.tvdb.or(o.tmdb) } else { o.tmdb.or(o.tvdb) })
-        .unwrap_or(0)
+    mapping.episode_offset.and_then(|o| if prefer_tvdb { o.tvdb.or(o.tmdb) } else { o.tmdb.or(o.tvdb) }).unwrap_or(0)
 }
 
 impl AppCore {
@@ -481,9 +478,12 @@ mod tests {
             ]"#,
         )
         .unwrap();
-        let core =
-            AppCore::open(PlatformPaths::under(dir.path().to_path_buf()), ArcSecretStore::unavailable(), Arc::new(NoopEventSink))
-                .unwrap();
+        let core = AppCore::open(
+            PlatformPaths::under(dir.path().to_path_buf()),
+            ArcSecretStore::unavailable(),
+            Arc::new(NoopEventSink),
+        )
+        .unwrap();
 
         assert_eq!(core.resolve_mal_episode("mal:201:4").await, Some((201, 4)));
         assert_eq!(core.resolve_mal_episode("kitsu:501:6").await, Some((201, 6)));

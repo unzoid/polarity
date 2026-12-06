@@ -39,6 +39,8 @@ pub fn shared_http_client() -> reqwest::Client {
     SHARED_HTTP.clone()
 }
 
+type BodyValidator = fn(&[u8]) -> Result<(), String>;
+
 #[derive(Debug, thiserror::Error)]
 pub enum AddonError {
     /// Without the URL: an addon's URL can carry the user's token (critique M1).
@@ -653,8 +655,11 @@ impl AddonClient {
                             };
                             b
                         };
-                        let mut probe_guard =
-                            HalfOpenGuard::new(Arc::clone(&self.health), health_key.clone(), req_budget.half_open_probe);
+                        let mut probe_guard = HalfOpenGuard::new(
+                            Arc::clone(&self.health),
+                            health_key.clone(),
+                            req_budget.half_open_probe,
+                        );
 
                         let started = Instant::now();
                         let res = execute_hedged(
@@ -701,9 +706,13 @@ impl AddonClient {
                                             return Ok(streams);
                                         }
                                     } else {
-                                        let _ = self
-                                            .cache
-                                            .revalidate_not_modified_bytes_with_persist(key, etag.clone(), f, s, false);
+                                        let _ = self.cache.revalidate_not_modified_bytes_with_persist(
+                                            key,
+                                            etag.clone(),
+                                            f,
+                                            s,
+                                            false,
+                                        );
                                         if let Some(streams) =
                                             self.parsed_streams.revalidate_not_modified(key, etag.clone(), f, s)
                                         {
@@ -818,9 +827,7 @@ impl AddonClient {
         fn validate_json<T: serde::de::DeserializeOwned>(bytes: &[u8]) -> Result<(), String> {
             serde_json::from_slice::<T>(bytes).map(|_| ()).map_err(|e| e.to_string())
         }
-        let bytes = self
-            .fetch_cached_bytes_validated(url, JSON_MAX, policy, budget, Some(validate_json::<T>))
-            .await?;
+        let bytes = self.fetch_cached_bytes_validated(url, JSON_MAX, policy, budget, Some(validate_json::<T>)).await?;
         serde_json::from_slice(&bytes).map_err(|e| AddonError::Decode(e.to_string()))
     }
 
@@ -840,7 +847,7 @@ impl AddonClient {
         max_bytes: usize,
         policy: CachePolicy,
         budget: Duration,
-        validate: Option<fn(&[u8]) -> Result<(), String>>,
+        validate: Option<BodyValidator>,
     ) -> Result<Bytes, AddonError> {
         let key = CacheKey::for_url(url);
         let (stale_bytes, cached_etag) = if policy.bypass_fresh {
@@ -890,7 +897,7 @@ impl AddonClient {
         budget: Duration,
         stale_bytes: Option<Bytes>,
         cached_etag: Option<String>,
-        validate: Option<fn(&[u8]) -> Result<(), String>>,
+        validate: Option<BodyValidator>,
     ) -> Result<Bytes, AddonError> {
         self.singleflight
             .run(
@@ -916,8 +923,11 @@ impl AddonClient {
                             };
                             b
                         };
-                        let mut probe_guard =
-                            HalfOpenGuard::new(Arc::clone(&self.health), health_key.clone(), req_budget.half_open_probe);
+                        let mut probe_guard = HalfOpenGuard::new(
+                            Arc::clone(&self.health),
+                            health_key.clone(),
+                            req_budget.half_open_probe,
+                        );
 
                         let started = Instant::now();
                         let res = execute_hedged(
@@ -950,10 +960,13 @@ impl AddonClient {
                                     return Err(AddonError::Decode("304 Not Modified without cached body".into()));
                                 };
                                 let persist_disk = !cc.private;
-                                if let Some(bytes) = self
-                                    .cache
-                                    .revalidate_not_modified_bytes_with_persist(key, etag, fresh, stale, persist_disk)
-                                {
+                                if let Some(bytes) = self.cache.revalidate_not_modified_bytes_with_persist(
+                                    key,
+                                    etag,
+                                    fresh,
+                                    stale,
+                                    persist_disk,
+                                ) {
                                     return Ok(bytes);
                                 }
                                 if let Some(stale) = stale_bytes {
@@ -1007,14 +1020,7 @@ impl AddonClient {
             .await
     }
 
-    fn store_body(
-        &self,
-        key: CacheKey,
-        bytes: &Bytes,
-        etag: Option<String>,
-        cc: CacheDirectives,
-        policy: CachePolicy,
-    ) {
+    fn store_body(&self, key: CacheKey, bytes: &Bytes, etag: Option<String>, cc: CacheDirectives, policy: CachePolicy) {
         let json_hints = if policy.is_json { parse_stremio_cache_hints(bytes) } else { CacheDirectives::default() };
         if let Some((fresh, stale)) =
             resolve_ttls(policy.default_fresh, policy.default_stale, policy.max_fresh, policy.max_stale, cc, json_hints)
@@ -1216,8 +1222,9 @@ pub fn resource_url(base: &str, resource: &str, ty: &str, id: &str, extra: &[(&s
     let ty = urlencoding::encode(ty);
     let id = urlencoding::encode(id);
     let q_extra = query.map_or(0, |q| q.len() + 1);
-    let mut out =
-        String::with_capacity(clean_base.len() + resource.len() + ty.len() + id.len() + 12 + extra.len() * 16 + q_extra);
+    let mut out = String::with_capacity(
+        clean_base.len() + resource.len() + ty.len() + id.len() + 12 + extra.len() * 16 + q_extra,
+    );
     let _ = write!(out, "{clean_base}/{resource}/{ty}/{id}");
     if !extra.is_empty() {
         out.push('/');
@@ -1494,7 +1501,11 @@ fn strings(v: Option<Vec<Option<String>>>) -> Vec<String> {
 
 fn first_non_empty_strings(a: Option<Vec<Option<String>>>, b: Option<Vec<Option<String>>>) -> Vec<String> {
     let primary = strings(a);
-    if !primary.is_empty() { primary } else { strings(b) }
+    if !primary.is_empty() {
+        primary
+    } else {
+        strings(b)
+    }
 }
 
 fn trimmed_non_empty(s: Option<String>) -> Option<String> {
@@ -1730,13 +1741,7 @@ mod tests {
             "https://addon.example.invalid/stream/series/tt123.json?cfg=1"
         );
         assert_eq!(
-            resource_url(
-                "https://addon.example.invalid/sub/manifest.json?a=1&b=2#frag",
-                "stream",
-                "movie",
-                "tt1",
-                &[]
-            ),
+            resource_url("https://addon.example.invalid/sub/manifest.json?a=1&b=2#frag", "stream", "movie", "tt1", &[]),
             "https://addon.example.invalid/sub/stream/movie/tt1.json?a=1&b=2"
         );
         assert_eq!(

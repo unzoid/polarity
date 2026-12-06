@@ -1411,10 +1411,7 @@ pub(crate) mod tests {
 
     #[test]
     fn smart_intent_serializes_camel_case_fields() {
-        let exact = SmartIntent::ExactTitle {
-            anchor_id: "tt0000001".into(),
-            anchor_title: "Dream Vault".into(),
-        };
+        let exact = SmartIntent::ExactTitle { anchor_id: "tt0000001".into(), anchor_title: "Dream Vault".into() };
         let exact_json = serde_json::to_value(&exact).unwrap();
         assert_eq!(
             exact_json,
@@ -1426,10 +1423,7 @@ pub(crate) mod tests {
         );
         assert_eq!(serde_json::from_value::<SmartIntent>(exact_json).unwrap(), exact);
 
-        let fuzzy = SmartIntent::FuzzyTitle {
-            anchor_id: "tt0000002".into(),
-            corrected_title: "Looping Laughs".into(),
-        };
+        let fuzzy = SmartIntent::FuzzyTitle { anchor_id: "tt0000002".into(), corrected_title: "Looping Laughs".into() };
         let fuzzy_json = serde_json::to_value(&fuzzy).unwrap();
         assert_eq!(
             fuzzy_json,
@@ -1441,10 +1435,7 @@ pub(crate) mod tests {
         );
         assert_eq!(serde_json::from_value::<SmartIntent>(fuzzy_json).unwrap(), fuzzy);
 
-        let pivot = SmartIntent::PivotLike {
-            anchor_id: "tt0000003".into(),
-            anchor_title: "Holiday Hearth".into(),
-        };
+        let pivot = SmartIntent::PivotLike { anchor_id: "tt0000003".into(), anchor_title: "Holiday Hearth".into() };
         let pivot_json = serde_json::to_value(&pivot).unwrap();
         assert_eq!(
             pivot_json,

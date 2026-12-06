@@ -541,14 +541,14 @@ mod tests {
     fn consecutive_encode_anchor_updates_strictly_advance_within_one_rtt() {
         let mut client = EdgePartyClient::new("peer-1");
         let hash = media_id_hash("tt0944947:1:1");
-        let a1 = TimelineAnchor::decode(&client.encode_anchor_update(true, false, 1.0, 10.0, 1000.0, hash, false))
-            .unwrap();
-        let a2 = TimelineAnchor::decode(&client.encode_anchor_update(false, false, 1.0, 10.5, 1020.0, hash, false))
-            .unwrap();
-        let a3 = TimelineAnchor::decode(&client.encode_anchor_update(true, false, 1.0, 50.0, 1040.0, hash, true))
-            .unwrap();
-        let a4 = TimelineAnchor::decode(&client.encode_anchor_update(true, false, 1.0, 50.2, 1060.0, hash, false))
-            .unwrap();
+        let a1 =
+            TimelineAnchor::decode(&client.encode_anchor_update(true, false, 1.0, 10.0, 1000.0, hash, false)).unwrap();
+        let a2 =
+            TimelineAnchor::decode(&client.encode_anchor_update(false, false, 1.0, 10.5, 1020.0, hash, false)).unwrap();
+        let a3 =
+            TimelineAnchor::decode(&client.encode_anchor_update(true, false, 1.0, 50.0, 1040.0, hash, true)).unwrap();
+        let a4 =
+            TimelineAnchor::decode(&client.encode_anchor_update(true, false, 1.0, 50.2, 1060.0, hash, false)).unwrap();
         assert_eq!((a1.epoch, a1.seq), (1, 1));
         assert_eq!((a2.epoch, a2.seq), (1, 2));
         assert_eq!((a3.epoch, a3.seq), (2, 0));

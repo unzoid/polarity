@@ -267,11 +267,7 @@ pub fn run() {
             let warm_handle = app.handle().clone();
             tauri::async_runtime::spawn(async move {
                 let st = warm_handle.state::<AppState>();
-                tokio::join!(
-                    st.anime_lists.warm(),
-                    st.smart_search.warm(),
-                    st.core.preconnect_stream_addons(),
-                );
+                tokio::join!(st.anime_lists.warm(), st.smart_search.warm(), st.core.preconnect_stream_addons(),);
             });
             torrent::manage(app.handle(), cache);
             // The system's Now Playing controls reach mpv through it (player/background.rs).

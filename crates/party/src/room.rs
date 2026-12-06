@@ -1829,9 +1829,22 @@ mod tests {
             hint: None,
             url: None,
         };
-        let _ = room.start_party(Some("LOCK22".into()), "host-1".into(), "Host".into(), "amber".into(), media, 0.0, false, 1000.0);
+        let _ = room.start_party(
+            Some("LOCK22".into()),
+            "host-1".into(),
+            "Host".into(),
+            "amber".into(),
+            media,
+            0.0,
+            false,
+            1000.0,
+        );
         let _ = room.handle_connection(ConnectionEvent::Joined, None, 1100.0);
-        let _ = room.set_rules(RulesPatch { locked: Some(true), approve: Some(true), ..Default::default() }, 1200.0, 1200.0);
+        let _ = room.set_rules(
+            RulesPatch { locked: Some(true), approve: Some(true), ..Default::default() },
+            1200.0,
+            1200.0,
+        );
 
         let host_p = new_presence("host-1".into(), "Host".into(), "amber".into(), 1000.0, false);
         let knocker_p = new_presence("guest-1".into(), "Guest".into(), "jade".into(), 1300.0, true);

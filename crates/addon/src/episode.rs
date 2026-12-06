@@ -142,9 +142,7 @@ impl FileEpisode {
         let later = want.earlier().is_some();
         // Absolute numbers only apply to season-less files or Season 1 absolute-numbered packs of a later season.
         // Never match explicit `self.season == Some(s)` for `s >= 2` against an absolute number.
-        if (self.season.is_none() || (self.season == Some(1) && later))
-            && want.absolute.iter().any(|&n| self.has(n))
-        {
+        if (self.season.is_none() || (self.season == Some(1) && later)) && want.absolute.iter().any(|&n| self.has(n)) {
             return true;
         }
 
@@ -155,7 +153,8 @@ impl FileEpisode {
                 }
                 // Split-cour seasons share one IMDb season number while entry restarts at 1 (e.g. S3 Part 2 - 05).
                 want.entry.is_some_and(|e| {
-                    self.has(e) && (want.episode.is_none() || (want.episode != Some(e) && (self.has_part || self.titled)))
+                    self.has(e)
+                        && (want.episode.is_none() || (want.episode != Some(e) && (self.has_part || self.titled)))
                 })
             }
             Some(s) if want.season.is_none() => want.entry.is_some_and(|e| self.has(e)) && !(later && s == 1),
@@ -210,8 +209,9 @@ static DOT_ABS: LazyLock<Regex> = LazyLock::new(|| {
     .unwrap()
 });
 // Specials / OVAs: "OVA 01", "SP01", "Special 01", "OAD-02".
-static SPECIAL_EP: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"(?i)(?:^|[^a-z0-9])(?:ova|oad|special|sp)[ ._-]?(\d{1,3})(?:v\d)?(?:[^a-z0-9]|$)").unwrap());
+static SPECIAL_EP: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?i)(?:^|[^a-z0-9])(?:ova|oad|special|sp)[ ._-]?(\d{1,3})(?:v\d)?(?:[^a-z0-9]|$)").unwrap()
+});
 
 #[inline]
 fn is_ascii_sep(b: u8) -> bool {
@@ -834,10 +834,7 @@ fn read_special(text: &str) -> Option<FileEpisode> {
     if !bytes.iter().any(u8::is_ascii_digit) {
         return None;
     }
-    if !(contains_ascii_ci(bytes, b"ova")
-        || contains_ascii_ci(bytes, b"oad")
-        || contains_ascii_ci(bytes, b"sp"))
-    {
+    if !(contains_ascii_ci(bytes, b"ova") || contains_ascii_ci(bytes, b"oad") || contains_ascii_ci(bytes, b"sp")) {
         return None;
     }
     let c = SPECIAL_EP.captures(text)?;
@@ -884,19 +881,18 @@ fn read_number(text: &str) -> Option<FileEpisode> {
 
     let (from, to) = found?;
     let season = extract_season_mark(text).or(dash_season);
-    Some(FileEpisode {
-        season,
-        from,
-        to,
-        titled: false,
-        has_part: has_part_marker(text),
-        special: season == Some(0),
-    })
+    Some(FileEpisode { season, from, to, titled: false, has_part: has_part_marker(text), special: season == Some(0) })
 }
 
 /// The text a stream's episode is read from: `behaviorHints.filename` when it says, else the rows the add-on wrote.
 fn file_name(stream: &Stream) -> Option<&str> {
-    stream.behavior_hints.as_ref().and_then(|h| h.get("filename")).and_then(|f| f.as_str()).map(str::trim).filter(|s| !s.is_empty())
+    stream
+        .behavior_hints
+        .as_ref()
+        .and_then(|h| h.get("filename"))
+        .and_then(|f| f.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
 }
 
 fn looks_like_video_file(line: &str) -> bool {

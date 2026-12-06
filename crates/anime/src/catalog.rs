@@ -788,9 +788,13 @@ impl AnimeCatalog {
         for page in 1..=max_pages {
             let key = if page == 1 { base_key.clone() } else { format!("{base_key}_p{page}") };
             let resp: RawPageWrap<RawSchedulePage> = match self
-                .query_decoded(&key, QUERY_SCHEDULE, TTL_SCHEDULE, "schedule", || {
-                    json!({ "page": page, "from": from, "to": to })
-                })
+                .query_decoded(
+                    &key,
+                    QUERY_SCHEDULE,
+                    TTL_SCHEDULE,
+                    "schedule",
+                    || json!({ "page": page, "from": from, "to": to }),
+                )
                 .await
             {
                 Ok(r) => r,

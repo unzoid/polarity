@@ -230,7 +230,7 @@ export function useRatings(type: ContentType, id: string, enabled = true) {
 
 export const useImdbEpisodeRatings = (imdbId: string | undefined) =>
   useQuery({ queryKey: keys.episodeRatings(imdbId ?? ""), queryFn: () => api.episodeRatings(imdbId!), enabled: !!imdbId, staleTime: 12 * HOUR, gcTime: 12 * HOUR });
-export const useProgress = (metaId: string) => useQuery({ queryKey: keys.progress(metaId), queryFn: () => api.progressFor(metaId), staleTime: LOCAL_STALE });
+export const useProgress = (metaId: string) => useQuery({ queryKey: keys.progress(metaId), queryFn: () => api.progressFor(metaId), staleTime: 0 });
 
 const flatProgress = (results: { data?: Progress[] }[]) => results.flatMap((r) => r.data ?? []);
 export const useProgressOf = (metaIds: string[]) => {

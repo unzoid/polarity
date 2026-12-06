@@ -1076,9 +1076,7 @@ impl Index {
             .filter_map(|&i| self.get_entry(i))
             .find(|e| e.season.and_then(|s| s.tvdb) == Some(season))
             .or_else(|| {
-                idxs.iter()
-                    .filter_map(|&i| self.get_entry(i))
-                    .find(|e| e.season.and_then(|s| s.tmdb) == Some(season))
+                idxs.iter().filter_map(|&i| self.get_entry(i)).find(|e| e.season.and_then(|s| s.tmdb) == Some(season))
             })
             .or_else(|| {
                 if season == 1 {
@@ -1111,11 +1109,8 @@ impl Index {
             if !tmdb_matches.is_empty() {
                 (tmdb_matches, false)
             } else if season == 1 {
-                let fallback: Vec<&CompactEntry> = idxs
-                    .iter()
-                    .filter_map(|&i| self.get_entry(i))
-                    .filter(|e| e.season.is_none())
-                    .collect();
+                let fallback: Vec<&CompactEntry> =
+                    idxs.iter().filter_map(|&i| self.get_entry(i)).filter(|e| e.season.is_none()).collect();
                 if !fallback.is_empty() {
                     (fallback, true)
                 } else {
@@ -1153,6 +1148,12 @@ impl Index {
     fn is_anime_imdb(&self, imdb_id: &str) -> bool {
         self.imdb_all.contains_key(imdb_id)
     }
+
+    #[inline]
+    fn is_anime_tmdb(&self, ty: &str, tmdb_id: u32) -> bool {
+        let map = if ty == "movie" { &self.tmdb_movie_all } else { &self.tmdb_tv_all };
+        map.contains_key(&tmdb_id)
+    }
 }
 
 /// Scoped read-only handle into the loaded Fribb index for batched zero-lock-churn lookups.
@@ -1184,6 +1185,11 @@ impl<'a> AnimeIndexRef<'a> {
     #[inline]
     pub fn is_anime_imdb(&self, imdb_id: &str) -> bool {
         self.0.is_anime_imdb(imdb_id)
+    }
+
+    #[inline]
+    pub fn is_anime_tmdb(&self, ty: &str, tmdb_id: u32) -> bool {
+        self.0.is_anime_tmdb(ty, tmdb_id)
     }
 
     #[inline]
@@ -1311,6 +1317,27 @@ impl AnimeLists {
         f(idx.as_deref().map(AnimeIndexRef))
     }
 
+    /// Runs `f` against the locally cached index (in RAM or loaded from disk) without ever
+    /// triggering a blocking network download. Returns `f(None)` immediately when no cached
+    /// file exists on disk yet.
+    pub async fn with_local_lookup<T>(&self, f: impl FnOnce(Option<AnimeIndexRef<'_>>) -> T) -> T {
+        let now = SystemTime::now();
+        {
+            let state = self.inner.state.read().unwrap_or_else(|e| e.into_inner());
+            if let Some(idx) = state.index.as_deref() {
+                if Inner::is_stale_and_retryable(&state, now) {
+                    self.inner.spawn_background_refresh(now);
+                }
+                return f(Some(AnimeIndexRef(idx)));
+            }
+        }
+        if !self.inner.path.exists() {
+            return f(None);
+        }
+        let idx = self.cold_load_disk_only(now).await;
+        f(idx.as_deref().map(AnimeIndexRef))
+    }
+
     /// Ensures the local index is loaded/downloaded so subsequent lookups are instant.
     pub async fn warm(&self) {
         self.with_lookup(|_| ()).await;
@@ -1399,6 +1426,32 @@ impl AnimeLists {
         // Nothing on disk: must download synchronously for the first time (outside `state.write()`).
         self.inner.run_download_under_lock(now).await;
         self.inner.state.read().unwrap_or_else(|e| e.into_inner()).index.clone()
+    }
+
+    /// Cold-start disk-only load path: never performs a blocking network download.
+    async fn cold_load_disk_only(&self, now: SystemTime) -> Option<Arc<Index>> {
+        let _guard = self.inner.refresh_lock.lock().await;
+        {
+            let state = self.inner.state.read().unwrap_or_else(|e| e.into_inner());
+            if let Some(idx) = state.index.clone() {
+                if Inner::is_stale_and_retryable(&state, now) {
+                    self.inner.spawn_background_refresh(now);
+                }
+                return Some(idx);
+            }
+        }
+        let (index, fetched, meta) = self.inner.load_from_disk().await?;
+        let stale = fetched.is_none_or(|t| age(now, t) >= TTL);
+        {
+            let mut state = self.inner.state.write().unwrap_or_else(|e| e.into_inner());
+            state.index = Some(index.clone());
+            state.fetched = fetched;
+            state.meta = meta;
+        }
+        if stale {
+            self.inner.spawn_background_refresh(now);
+        }
+        Some(index)
     }
 
     /// Test helper for SWR verification at arbitrary `now`.

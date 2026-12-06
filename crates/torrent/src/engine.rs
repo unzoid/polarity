@@ -1911,10 +1911,8 @@ mod tests {
         assert_eq!(pick_file(&e_prefixed, None, Some(&abs324)), Some(1));
 
         // 4b. Season-1 absolute-numbered anime packs (`S01E26` for S02E01 abs=26).
-        let s1_abs_pack = [
-            (Path::new("Titan.Vanguard.S01E25.1080p.mkv"), 900),
-            (Path::new("Titan.Vanguard.S01E26.1080p.mkv"), 400),
-        ];
+        let s1_abs_pack =
+            [(Path::new("Titan.Vanguard.S01E25.1080p.mkv"), 900), (Path::new("Titan.Vanguard.S01E26.1080p.mkv"), 400)];
         let s2e1_abs26 = EpisodeHint { season: Some(2), episode: Some(1), absolute: vec![26] };
         assert_eq!(pick_file(&s1_abs_pack, None, Some(&s2e1_abs26)), Some(1));
 

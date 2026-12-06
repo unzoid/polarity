@@ -265,7 +265,10 @@ enum SlotState {
     Failed,
 }
 
-fn slot_addon_lists(jobs: &[(InstalledAddon, String)], states: &[SlotState]) -> (Vec<String>, Vec<String>, Vec<String>) {
+fn slot_addon_lists(
+    jobs: &[(InstalledAddon, String)],
+    states: &[SlotState],
+) -> (Vec<String>, Vec<String>, Vec<String>) {
     let mut answered = HashSet::new();
     let mut pending = HashSet::new();
     for ((a, _), st) in jobs.iter().zip(states) {
@@ -401,7 +404,8 @@ pub async fn collect_streams(
                 let ty_owned = ty.to_owned();
                 tokio::spawn(async move {
                     let _permit = sem.acquire_owned().await.ok();
-                    let res = client.streams_with_options(&manifest_url, &ty_owned, &req_id, ADDON_TIMEOUT, false).await;
+                    let res =
+                        client.streams_with_options(&manifest_url, &ty_owned, &req_id, ADDON_TIMEOUT, false).await;
                     if let Err(ref e) = res {
                         tracing::warn!(addon = %addon_name, "stream fetch failed: {e}");
                     }
@@ -1808,11 +1812,7 @@ pub(crate) mod tests {
         let root = tempfile::tempdir().unwrap();
         let blocker = root.path().join("disconnected-drive");
         std::fs::write(&blocker, b"not a directory").unwrap();
-        let paths = PlatformPaths::new(
-            root.path().join("data"),
-            root.path().join("cache"),
-            blocker.join("Movies"),
-        );
+        let paths = PlatformPaths::new(root.path().join("data"), root.path().join("cache"), blocker.join("Movies"));
         let core = AppCore::open(paths.clone(), ArcSecretStore::unavailable(), Arc::new(crate::NoopEventSink))
             .expect("startup should succeed even when downloads_dir cannot be created");
         assert_eq!(core.downloads.dir(), blocker.join("Movies"));

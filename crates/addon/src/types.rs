@@ -42,17 +42,13 @@ impl Manifest {
     pub fn serves(&self, resource: &str, ty: &str, id: &str) -> bool {
         self.resources.iter().any(|r| match r {
             ManifestResource::Name(name) => {
-                name == resource
-                    && self.types.iter().any(|t| t == ty)
-                    && prefix_match(self.id_prefixes.as_deref(), id)
+                name == resource && self.types.iter().any(|t| t == ty) && prefix_match(self.id_prefixes.as_deref(), id)
             }
             ManifestResource::Full { name, types, id_prefixes } => {
                 let effective_types = types.as_deref().filter(|t| !t.is_empty()).unwrap_or(&self.types);
                 let effective_prefixes =
                     id_prefixes.as_deref().filter(|p| !p.is_empty()).or(self.id_prefixes.as_deref());
-                name == resource
-                    && effective_types.iter().any(|t| t == ty)
-                    && prefix_match(effective_prefixes, id)
+                name == resource && effective_types.iter().any(|t| t == ty) && prefix_match(effective_prefixes, id)
             }
         })
     }

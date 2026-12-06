@@ -542,9 +542,7 @@ fn parse_quality_from_text(stream: &Stream, text: &str) -> StreamQuality {
                 }
                 if has_two
                     && codec_bits & CODEC_H264 == 0
-                    && (contains_ci(tok, b"x264")
-                        || contains_ci(tok, b"h264")
-                        || tok.eq_ignore_ascii_case(b"h264avc"))
+                    && (contains_ci(tok, b"x264") || contains_ci(tok, b"h264") || tok.eq_ignore_ascii_case(b"h264avc"))
                 {
                     codec_bits |= CODEC_H264;
                 }
@@ -1168,7 +1166,8 @@ impl PreparedExclude {
     }
 
     fn matches(&self, stream: &Stream, buf: &mut String) -> bool {
-        let fields = [stream.name.as_deref(), stream.title.as_deref(), stream.description.as_deref(), file_name(stream)];
+        let fields =
+            [stream.name.as_deref(), stream.title.as_deref(), stream.description.as_deref(), file_name(stream)];
         if self.all_ascii {
             // Zero-allocation ASCII fast path: scan each field directly.
             if !self.words.is_empty() {
@@ -1935,7 +1934,10 @@ mod tests {
         assert!(real_tc.low_quality_source);
 
         // WxH, 1080i, 4320p, 8k and preferring filename/title over stream.name.
-        assert_eq!(parse_quality(&stream("Addon", "[GrpA] Silver Harbor - 05 (1920x1080 HEVC FLAC).mkv")).resolution, Some(1080));
+        assert_eq!(
+            parse_quality(&stream("Addon", "[GrpA] Silver Harbor - 05 (1920x1080 HEVC FLAC).mkv")).resolution,
+            Some(1080)
+        );
         assert_eq!(parse_quality(&stream("Addon", "[GrpA] Silver Harbor - 05 (1280x720).mkv")).resolution, Some(720));
         assert_eq!(parse_quality(&stream("Addon", "Film.3840x2160.HEVC.mkv")).resolution, Some(2160));
         assert_eq!(parse_quality(&stream("Addon", "Broadcast.1080i.H 264.mkv")).resolution, Some(1080));
@@ -1945,7 +1947,10 @@ mod tests {
         assert_eq!(parse_quality(&stream("Addon 4K", "Silver.Harbor.S01E05.720p.WEB.mkv")).resolution, Some(720));
 
         // IEC sizes (GiB/MiB/TiB) and rejecting 0 MB.
-        assert_eq!(parse_quality(&stream("Addon", "Show.1080p 💾 1.42 GiB")).size_bytes, Some((1.42 * 1_073_741_824.0) as u64));
+        assert_eq!(
+            parse_quality(&stream("Addon", "Show.1080p 💾 1.42 GiB")).size_bytes,
+            Some((1.42 * 1_073_741_824.0) as u64)
+        );
         assert_eq!(parse_quality(&stream("Addon", "Show.720p 💾 450 MiB")).size_bytes, Some(450 * 1_048_576));
         assert_eq!(parse_quality(&stream("Addon", "Show.720p 💾 0 MB")).size_bytes, None);
 
@@ -2011,8 +2016,16 @@ mod tests {
         let want = WantedEpisode::from_ids(["tt0000001:1:5"], &[]).unwrap();
         let (ranked, _) = rank_asked(
             [
-                Asked { addon: "a".into(), request: Some("tt0000001:1:5".into()), stream: stream("A", "Silver.Harbor.S04.1080p.WEB-DL") },
-                Asked { addon: "a".into(), request: Some("tt0000001:1:5".into()), stream: stream("A", "Silver.Harbor.S01.1080p.WEB-DL") },
+                Asked {
+                    addon: "a".into(),
+                    request: Some("tt0000001:1:5".into()),
+                    stream: stream("A", "Silver.Harbor.S04.1080p.WEB-DL"),
+                },
+                Asked {
+                    addon: "a".into(),
+                    request: Some("tt0000001:1:5".into()),
+                    stream: stream("A", "Silver.Harbor.S01.1080p.WEB-DL"),
+                },
             ],
             &StreamFilter::default(),
             Some(&want),
