@@ -207,6 +207,8 @@ function serveDevPasskey(): Plugin {
   };
 }
 
+const fakeShellBuild = process.env.VITE_POLAR_FAKE_SHELL === "1";
+
 // Tauri expects a fixed dev port and must see Rust compile errors in the terminal.
 export default defineConfig({
   plugins: [react(), preloadPrimaryFont(), stripTestSansFont(), compactHeroicons(), serveDevPasskey()],
@@ -221,7 +223,9 @@ export default defineConfig({
   },
   build: {
     target: "es2022",
+    ...(fakeShellBuild ? { outDir: "e2e/.dist", emptyOutDir: true } : {}),
     rolldownOptions: {
+      ...(fakeShellBuild ? { input: resolve(import.meta.dirname, "fake.html") } : {}),
       output: {
         codeSplitting: {
           groups: [

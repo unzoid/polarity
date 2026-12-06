@@ -1,14 +1,37 @@
 import { test as base, expect, type Locator, type Page } from "@playwright/test";
 import { serveMedia } from "./media";
 
-export const test = base.extend<{ tv: boolean; account: boolean; app: Page }>({
+const applyStorage = (entries: Record<string, unknown>) => {
+  for (const [k, v] of Object.entries(entries)) {
+    if (k === "polar.prefs" && v && typeof v === "object")
+      localStorage.setItem(k, JSON.stringify({ ...JSON.parse(localStorage.getItem(k) ?? "{}"), ...(v as Record<string, unknown>) }));
+    else localStorage.setItem(k, typeof v === "string" ? v : JSON.stringify(v));
+  }
+};
+
+type AppRouteResponse = { body: string | Buffer; contentType?: string; headers?: Record<string, string>; status?: number };
+
+export const test = base.extend<{
+  tv: boolean;
+  account: boolean;
+  appQuery: string;
+  appStorage: Record<string, unknown> | null;
+  appInitScript: string | null;
+  appRoutes: Record<string, AppRouteResponse> | null;
+  app: Page;
+}>({
   tv: [false, { option: true }],
   account: [false, { option: true }],
-  app: async ({ page, baseURL, tv, account, browserName }, use) => {
+  appQuery: ["", { option: true }],
+  appStorage: [null, { option: true }],
+  appInitScript: [null, { option: true }],
+  appRoutes: [null, { option: true }],
+  app: async ({ page, baseURL, tv, account, appQuery, appStorage, appInitScript, appRoutes, browserName }, use) => {
     const errors: string[] = [];
     const refused = new Set<string>();
+    const appOrigin = new URL(baseURL!).origin;
     const isBlockedExternal = (url: URL) =>
-      url.origin !== new URL(baseURL!).origin && url.protocol.startsWith("http") && url.host !== "media.example";
+      url.origin !== appOrigin && url.protocol.startsWith("http") && url.host !== "media.example";
     page.on("pageerror", (e) => {
       if (browserName === "webkit" && refusedLoad(e, refused, isBlockedExternal)) return;
       errors.push(String(e));
@@ -30,7 +53,17 @@ export const test = base.extend<{ tv: boolean; account: boolean; app: Page }>({
       );
     }
     if (tv) await page.addInitScript(() => localStorage.setItem("polar.tvMode", "1"));
-    await page.goto(account ? "/fake.html?account=1" : "/fake.html");
+    if (appStorage) await page.addInitScript(applyStorage, appStorage);
+    if (appInitScript) await page.addInitScript(appInitScript);
+    if (appRoutes) {
+      for (const [pattern, res] of Object.entries(appRoutes)) {
+        await page.route(pattern, (route) => route.fulfill(res));
+      }
+    }
+    const params = new URLSearchParams(appQuery);
+    if (account && !params.has("account")) params.set("account", "1");
+    const qs = params.toString();
+    await page.goto(qs ? `/fake.html?${qs}` : "/fake.html");
     await expect(page.locator("#root > *").first()).toBeAttached();
     await use(page);
     expect(errors, "uncaught errors in the page").toEqual([]);
@@ -84,13 +117,6 @@ export const openSettings = async (page: Page, ...sections: string[]) => {
 export const closeSettings = async (settings: Locator) => {
   await settings.getByRole("button", { name: "Close settings" }).click();
   await expect(settings).toHaveCount(0);
-};
-const applyStorage = (entries: Record<string, unknown>) => {
-  for (const [k, v] of Object.entries(entries)) {
-    if (k === "polar.prefs" && v && typeof v === "object")
-      localStorage.setItem(k, JSON.stringify({ ...JSON.parse(localStorage.getItem(k) ?? "{}"), ...(v as Record<string, unknown>) }));
-    else localStorage.setItem(k, typeof v === "string" ? v : JSON.stringify(v));
-  }
 };
 export const seedStorage = async (page: Page, entries: Record<string, unknown>, reload = true) => { await page.evaluate(applyStorage, entries); if (reload) await page.reload(); };
 export const initStorage = async (page: Page, entries: Record<string, unknown>, reload = true) => { await page.addInitScript(applyStorage, entries); if (reload) await page.reload(); };
