@@ -1,7 +1,14 @@
 import com.android.build.api.dsl.ApplicationExtension
+import java.io.File
 import org.gradle.api.DefaultTask
+import org.gradle.api.GradleException
 import org.gradle.api.Plugin
 import org.gradle.api.Project
+import org.gradle.api.file.DirectoryProperty
+import org.gradle.api.provider.ListProperty
+import org.gradle.api.tasks.Input
+import org.gradle.api.tasks.Internal
+import org.gradle.api.tasks.TaskAction
 import org.gradle.kotlin.dsl.configure
 import org.gradle.kotlin.dsl.get
 
@@ -11,19 +18,51 @@ open class Config {
     lateinit var rootDirRel: String
 }
 
+abstract class VerifyPrebuiltRustLibsTask : DefaultTask() {
+    @get:Internal
+    abstract val jniLibsDir: DirectoryProperty
+
+    @get:Input
+    abstract val expectedAbis: ListProperty<String>
+
+    @TaskAction
+    fun verify() {
+        val abis = expectedAbis.get()
+        if (abis.isEmpty()) {
+            throw GradleException(
+                "skipRustBuild=true requires at least one target ABI, but the configured ABI list is empty."
+            )
+        }
+        val root = jniLibsDir.get().asFile
+        val missing = abis.mapNotNull { abi ->
+            val lib = File(root, "$abi/libpolar_lib.so")
+            if (!lib.isFile || lib.length() == 0L) "$abi (${lib.path})" else null
+        }
+        if (missing.isNotEmpty()) {
+            throw GradleException(
+                "skipRustBuild=true requires prebuilt libpolar_lib.so for every target ABI, " +
+                    "but missing or empty: ${missing.joinToString(", ")}"
+            )
+        }
+    }
+}
+
 open class RustPlugin : Plugin<Project> {
     private lateinit var config: Config
 
     override fun apply(project: Project) = with(project) {
         config = extensions.create("rust", Config::class.java)
 
-        val defaultAbiList = listOf("arm64-v8a", "armeabi-v7a", "x86", "x86_64");
+        val defaultAbiList = listOf("arm64-v8a", "armeabi-v7a", "x86", "x86_64")
         val abiList = (findProperty("abiList") as? String)?.split(',') ?: defaultAbiList
 
-        val defaultArchList = listOf("arm64", "arm", "x86", "x86_64");
+        val defaultArchList = listOf("arm64", "arm", "x86", "x86_64")
         val archList = (findProperty("archList") as? String)?.split(',') ?: defaultArchList
 
-        val targetsList = (findProperty("targetList") as? String)?.split(',') ?: listOf("aarch64", "armv7", "i686", "x86_64")
+        val defaultTargetsList = listOf("aarch64", "armv7", "i686", "x86_64")
+        val targetsList = (findProperty("targetList") as? String)?.split(',') ?: defaultTargetsList
+
+        val skipRustBuild = findProperty("skipRustBuild")?.toString()?.trim()?.toBoolean() == true
 
         extensions.configure<ApplicationExtension> {
             @Suppress("UnstableApiUsage")
@@ -47,6 +86,55 @@ open class RustPlugin : Plugin<Project> {
         }
 
         afterEvaluate {
+            if (skipRustBuild) {
+                val abiByArch = defaultArchList.zip(defaultAbiList).toMap()
+                val abiByTarget = defaultTargetsList.zip(defaultAbiList).toMap()
+                val configuredUniversalAbis = when {
+                    findProperty("abiList") != null ->
+                        abiList.map { it.trim() }.filter { it.isNotEmpty() }
+                    findProperty("archList") != null ->
+                        archList.map { it.trim() }.filter { it.isNotEmpty() }.map { abiByArch[it] ?: it }
+                    findProperty("targetList") != null ->
+                        targetsList.map { it.trim() }.filter { it.isNotEmpty() }.map { abiByTarget[it] ?: it }
+                    else -> defaultAbiList
+                }
+                val jniLibsDirProvider = layout.projectDirectory.dir("src/main/jniLibs")
+
+                for (profile in listOf("debug", "release")) {
+                    val profileCapitalized = profile.replaceFirstChar { it.uppercase() }
+                    val universalVerifyTask = tasks.register(
+                        "rustBuildUniversal$profileCapitalized",
+                        VerifyPrebuiltRustLibsTask::class.java
+                    ) {
+                        group = TASK_GROUP
+                        description = "Verify prebuilt dynamic libraries in $profile mode for all configured targets"
+                        jniLibsDir.set(jniLibsDirProvider)
+                        expectedAbis.set(configuredUniversalAbis)
+                    }
+
+                    tasks["mergeUniversal${profileCapitalized}JniLibFolders"].dependsOn(universalVerifyTask)
+
+                    defaultArchList.forEachIndexed { index, arch ->
+                        val archCapitalized = arch.replaceFirstChar { it.uppercase() }
+                        val expectedAbi = defaultAbiList[index]
+                        val archVerifyTask = tasks.register(
+                            "rustBuild$archCapitalized$profileCapitalized",
+                            VerifyPrebuiltRustLibsTask::class.java
+                        ) {
+                            group = TASK_GROUP
+                            description = "Verify prebuilt dynamic library in $profile mode for $arch"
+                            jniLibsDir.set(jniLibsDirProvider)
+                            expectedAbis.set(listOf(expectedAbi))
+                        }
+
+                        tasks["merge$archCapitalized${profileCapitalized}JniLibFolders"].dependsOn(
+                            archVerifyTask
+                        )
+                    }
+                }
+                return@afterEvaluate
+            }
+
             for (profile in listOf("debug", "release")) {
                 val profileCapitalized = profile.replaceFirstChar { it.uppercase() }
                 val buildTask = tasks.maybeCreate(
