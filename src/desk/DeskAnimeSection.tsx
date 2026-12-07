@@ -61,7 +61,7 @@ export const DeskAnimeBrowse = memo(function DeskAnimeBrowse({ title, from, onBa
 
   return (
     <DeskSubPage
-      className="dk-page dk-section dk-anime-section" chrome={chrome} title={title ?? f.genre ?? f.tag ?? "Browse Anime"} tintStyle={tintStyle} onBack={onBack} barActions={<BarActions />} controls={controls} controlsAriaLabel="Filter anime"
+      className="dk-page dk-section dk-anime-section" chrome={chrome} title={title || f.genre || f.tag || "Browse Anime"} tintStyle={tintStyle} onBack={onBack} barActions={<BarActions />} controls={controls} controlsAriaLabel="Filter anime"
       overlays={everPicked && <Suspense fallback={null}><ListDialog open={picker !== null} label={picker?.label ?? ""} options={picker?.options ?? []} value={picker?.value} onPick={(v) => { picker?.onPick(v); setPicking(null); }} onClose={() => setPicking(null)} /></Suspense>}
     >
       {activeFilters.length > 0 && (

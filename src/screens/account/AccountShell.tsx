@@ -14,7 +14,9 @@ export function AccountShell({ children, header, plain = false, leaving = false,
     if (!tv || leaving) return;
     const onKey = (e: KeyboardEvent) => {
       const dir = KEY_DIRS[e.key];
-      if (!dir || e.defaultPrevented || ownsArrows(e.target)) return;
+      if (!dir || e.defaultPrevented) return;
+      const hasMod = e.shiftKey || e.ctrlKey || e.metaKey || e.altKey;
+      if (ownsArrows(e.target, hasMod ? undefined : dir)) return;
       e.preventDefault();
       playSound(move(dir) ? "move" : "edge");
     };

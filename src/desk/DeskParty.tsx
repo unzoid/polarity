@@ -58,7 +58,7 @@ function Start({ me, onStart, link, onClose }: { me: Me; onStart?: () => void; l
 
 function Room({ party, me, link, onClose }: { party: PartyState; me: Me; link: boolean; onClose: () => void }) {
   const host = party.hostId === party.me;
-  const { media, onRoomVideo, go } = usePartyStreamNav(party, onClose);
+  const { media, onRoomVideo, go, confirm } = usePartyStreamNav(party, onClose);
   const { copied, copy } = useCopyPartyLog();
   const end = useConfirmEndParty();
 
@@ -99,6 +99,7 @@ function Room({ party, me, link, onClose }: { party: PartyState; me: Me; link: b
           </span>
         )}
       </section>
+      {confirm}
     </div>
   );
 }

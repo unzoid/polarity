@@ -25,8 +25,9 @@ test("while loading: concise default vs Detailed loading information (#469)", as
   await a.unmount();
 
   setPrefs({ loadingDetails: true });
+  const detailed = await render(<PlayerStatus state={{ status: "searching" }} error={null} name="Sintel" steps={steps} backend="mpv" onSources={noop} />);
   try {
-    const { container } = await render(<PlayerStatus state={{ status: "searching" }} error={null} name="Sintel" steps={steps} backend="mpv" onSources={noop} />);
+    const { container } = detailed;
     expect(container.querySelector("[role=status]")!.textContent).toBe("Finding the best source");
     const lines = container.querySelectorAll(".player-steps li");
     expect(lines.length).toBe(5);
@@ -35,6 +36,7 @@ test("while loading: concise default vs Detailed loading information (#469)", as
     expect(lines[4].getAttribute("data-current")).toBe("true");
     expect(container.querySelectorAll("button").length).toBe(0);
   } finally {
+    await detailed.unmount();
     setPrefs({ loadingDetails: false });
   }
 });

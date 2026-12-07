@@ -96,10 +96,13 @@ export function DeskApp({ Screen, Settings }: { Screen: ComponentType<{ route: R
       if (playing || isSettingsOpen() || e.defaultPrevented) return;
       if (actionFor(e, "app") === "commandPalette") {
         e.preventDefault();
-        setPaletteOpen((open) => {
-          if (!open) setShortcutsOpen(false);
-          return !open;
-        });
+        const nextOpen = !paletteOpenRef.current;
+        if (nextOpen) {
+          setShortcutsOpen(false);
+          closePickForMe();
+          closeWatchStats();
+        }
+        setPaletteOpen(nextOpen);
         return;
       }
       if (e.key === "?" && !e.ctrlKey && !e.metaKey && !e.altKey && !e.repeat && !e.isComposing) {
@@ -147,10 +150,14 @@ export function DeskApp({ Screen, Settings }: { Screen: ComponentType<{ route: R
 
   const stackRef = useRef(stack);
   stackRef.current = stack;
+  const runsRef = useRef(runs);
+  runsRef.current = runs;
   const closeRun = useCallback(
     (key: number) => {
+      const run = runsRef.current.find((r) => r.key === key);
+      const firstKey = run?.entries[0]?.key ?? key;
       const s = stackRef.current;
-      const at = s.findIndex((e) => e.key === key);
+      const at = s.findIndex((e) => e.key === firstKey);
       if (at > 0) backTo(s[at - 1].key);
     },
     [backTo],
@@ -455,7 +462,22 @@ const PushedPage = memo(function PushedPage({
         {r.name === "discover"
           ? lazy("section", <DeskSection type={r.type} catalog={r.catalog} genre={r.genre} addon={r.addon} onBack={onBack} chrome={chrome} />)
           : r.name === "anime-browse"
-            ? lazy("anime section", <DeskAnimeBrowse title={r.title} from={{ genre: r.genre, tag: r.tag, year: r.year, season: r.season, format: r.format, sort: r.sort }} onBack={onBack} chrome={chrome} />)
+            ? lazy(
+                "anime section",
+                <DeskAnimeBrowse
+                  title={r.title}
+                  from={{
+                    ...(r.genre !== undefined && { genre: r.genre }),
+                    ...(r.tag !== undefined && { tag: r.tag }),
+                    ...(r.year !== undefined && { year: r.year }),
+                    ...(r.season !== undefined && { season: r.season }),
+                    ...(r.format !== undefined && { format: r.format }),
+                    ...(r.sort !== undefined && { sort: r.sort }),
+                  }}
+                  onBack={onBack}
+                  chrome={chrome}
+                />,
+              )
             : r.name === "anime-schedule"
               ? lazy("anime schedule", <DeskAnimeSchedule onBack={onBack} chrome={chrome} />)
               : r.name === "library-collection" && r.view === "downloads"

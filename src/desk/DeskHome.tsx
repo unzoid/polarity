@@ -9,7 +9,7 @@ import { ALL_GENRES, BROWSE_GENRES, catalogKey, shelfKey, type AddonCatalog, typ
 import { useRatings, useSettings } from "../lib/net";
 import { useNavigation } from "../lib/router";
 import type { ContentType, MetaPreview } from "../lib/types";
-import { heroBackdropUrl, lazyNamed, prefersReducedMotion } from "../lib/ui";
+import { dismissDepth, heroBackdropUrl, lazyNamed, prefersReducedMotion } from "../lib/ui";
 import { IconClose } from "../phone/icons";
 import { TopBar } from "./Bar";
 import type { Chrome } from "./Nav";
@@ -19,6 +19,7 @@ export type { HomeView };
 
 const ListDialog = lazyNamed(() => import("./ListDialog"), "ListDialog");
 const ADVANCE_MS = 9000;
+const BILLBOARD_BLOCKERS = ".dk-layer, .dk-pushed, .player-layer, .t3s, .ph-sources-overlay, .ph-play-pending, .dk-cmd-panel, .dk-pick-dlg, .dk-list";
 const EAGER = 2;
 const INITIAL_SHELVES = 4;
 
@@ -122,7 +123,7 @@ export const Billboard = memo(function Billboard({ items, onShown, kicker }: { i
       }),
     [items.length, firstId],
   );
-  useEffect(() => onShown(activeIndex), [activeIndex, onShown]);
+  useEffect(() => { onShown(activeIndex); }, [activeIndex, onShown]);
   useEffect(() => {
     const next = items[(activeIndex + 1) % items.length];
     const url = next && heroBackdropUrl(next.background ?? next.poster);
@@ -145,8 +146,13 @@ export const Billboard = memo(function Billboard({ items, onShown, kicker }: { i
       if (timer || document.hidden || !visible) return;
       timer = window.setInterval(() => {
         const page = card.current?.closest<HTMLElement>(".dk-tab-page");
-        // Held while a title, page, settings or player is over it: turning under a dialog's blur or player wastes work.
-        const free = !hovered.current && !document.hidden && page?.dataset.active === "true" && !document.querySelector(".dk-layer, .dk-pushed, .player-layer, .t3s");
+        // Held while a title, page, settings, overlay, or player is over it: turning under a dialog's blur or player wastes work.
+        const free =
+          !hovered.current &&
+          !document.hidden &&
+          page?.dataset.active === "true" &&
+          dismissDepth() === 0 &&
+          !document.querySelector(BILLBOARD_BLOCKERS);
         if (free) go(1);
       }, ADVANCE_MS);
     };

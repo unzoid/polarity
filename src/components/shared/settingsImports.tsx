@@ -1,5 +1,5 @@
 import { useQueryClient, type QueryClient } from "@tanstack/react-query";
-import { useState, type RefObject } from "react";
+import { useEffect, useRef, useState, type RefObject } from "react";
 import { sync } from "../../lib/account";
 import { concurrency, keys } from "../../lib/net";
 import { Button } from "../ui/Button";
@@ -22,12 +22,29 @@ export function invalidateLibrary(qc: QueryClient, extra: readonly (readonly unk
   sync.schedule();
 }
 
-export async function runConcurrent<T>(items: T[], limit: number, prefix: string, setStep: (s: string) => void, fn: (item: T) => Promise<void>) {
+export async function runConcurrent<T>(
+  items: T[],
+  limit: number,
+  prefix: string,
+  setStep: (s: string) => void,
+  fn: (item: T) => Promise<void>,
+  shouldStop?: () => boolean,
+): Promise<boolean> {
   const work = concurrency(limit);
   let done = 0;
   const total = items.length.toLocaleString();
+  if (shouldStop?.()) return false;
   setStep(`${prefix} 0 of ${total}`);
-  await Promise.all(items.map((item) => work(async () => { await fn(item); setStep(`${prefix} ${(++done).toLocaleString()} of ${total}`); })));
+  await Promise.all(
+    items.map((item) =>
+      work(async () => {
+        if (shouldStop?.()) return;
+        await fn(item);
+        if (!shouldStop?.()) setStep(`${prefix} ${(++done).toLocaleString()} of ${total}`);
+      }),
+    ),
+  );
+  return !shouldStop?.();
 }
 
 export function HiddenFileInput({ inputRef, accept, multiple, ariaLabel, onFiles }: {
@@ -39,9 +56,10 @@ export function HiddenFileInput({ inputRef, accept, multiple, ariaLabel, onFiles
 export interface ServiceImportChoice { library: boolean; watched: boolean; }
 
 export interface ServiceImportProps<P> {
+  space?: string | null;
   intro: string; readLabel: string; readStep: string; libraryLabel: string; watchedLabel: string; failImport: string;
   previewText: (preview: P) => string; read: () => Promise<P>; readError: (error: unknown) => string;
-  run: (preview: P, choice: ServiceImportChoice, setStep: (s: string) => void) => Promise<string>;
+  run: (preview: P, choice: ServiceImportChoice, setStep: (s: string) => void, targetSpace: string, isActive: () => boolean) => Promise<string>;
   counts: (preview: P) => { library: number; watched: number; empty: boolean; nothing: (choice: ServiceImportChoice) => boolean };
 }
 
@@ -52,17 +70,60 @@ export function ServiceImport<P>(p: ServiceImportProps<P>) {
   const [step, setStep] = useState<string | null>(null);
   const [summary, setSummary] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const targetSpaceNow = p.space ?? "local";
+  const aliveRef = useRef(true);
+  const genRef = useRef(0);
+  const spaceRef = useRef(targetSpaceNow);
+  spaceRef.current = targetSpaceNow;
+  const prevSpaceRef = useRef(targetSpaceNow);
+  useEffect(() => {
+    aliveRef.current = true;
+    return () => {
+      aliveRef.current = false;
+      genRef.current++;
+    };
+  }, []);
+  useEffect(() => {
+    if (prevSpaceRef.current === targetSpaceNow) return;
+    prevSpaceRef.current = targetSpaceNow;
+    genRef.current++;
+    setPreview(null);
+    setSummary(null);
+    setError(null);
+    setStep(null);
+  }, [targetSpaceNow]);
   const busy = step !== null;
 
   const read = async () => {
+    const gen = genRef.current;
+    const isActive = () => aliveRef.current && genRef.current === gen;
     setError(null); setSummary(null); setStep(p.readStep);
-    try { setPreview(await p.read()); } catch (e) { setError(p.readError(e)); } finally { setStep(null); }
+    try {
+      const next = await p.read();
+      if (isActive()) setPreview(next);
+    } catch (e) {
+      if (isActive()) setError(p.readError(e));
+    } finally {
+      if (isActive()) setStep(null);
+    }
   };
   const run = async () => {
     if (!preview) return;
+    const gen = genRef.current;
+    const targetSpace = spaceRef.current;
+    const isActive = () => aliveRef.current && genRef.current === gen && spaceRef.current === targetSpace;
     setError(null); setStep("Importing…");
-    try { const done = await p.run(preview, choice, setStep); invalidateLibrary(qc); setSummary(done); setPreview(null); }
-    catch { setError(p.failImport); } finally { setStep(null); }
+    try {
+      const done = await p.run(preview, choice, (s) => { if (isActive()) setStep(s); }, targetSpace, isActive);
+      if (!isActive()) return;
+      invalidateLibrary(qc);
+      setSummary(done);
+      setPreview(null);
+    } catch {
+      if (isActive()) setError(p.failImport);
+    } finally {
+      if (isActive()) setStep(null);
+    }
   };
 
   const info = preview ? p.counts(preview) : null;

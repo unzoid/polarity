@@ -148,7 +148,10 @@ export function useAnimeHub(layout: "desk" | "classic" | "tv") {
 
 export function useAnimeBrowseState(from: Partial<BrowseFilters>, debounceMs = 260) {
   const [text, setText] = useState("");
-  const [f, setF] = useState<BrowseFilters>(() => ({ ...ANIME_NO_FILTERS, search: "", sort: "POPULARITY_DESC", ...from }));
+  const [f, setF] = useState<BrowseFilters>(() => {
+    const definedFrom = Object.fromEntries(Object.entries(from).filter(([, v]) => v !== undefined)) as Partial<BrowseFilters>;
+    return { ...ANIME_NO_FILTERS, search: "", sort: "POPULARITY_DESC", ...definedFrom };
+  });
   useEffect(() => {
     const t = window.setTimeout(() => setF((cur) => (cur.search === text.trim() ? cur : { ...cur, search: text.trim() })), debounceMs);
     return () => window.clearTimeout(t);

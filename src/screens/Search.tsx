@@ -360,7 +360,7 @@ const ResultsBody = memo(function ResultsBody({ text, addonQuery }: { text: stri
             <AnimeRow
               key="anime"
               title={animeTitle}
-              items={animeItems}
+              items={animeLoading && !animeItems.length ? undefined : animeItems}
               loading={animeLoading}
               failed={animeFailed}
               retry={refetch}
@@ -557,9 +557,10 @@ const AnimeRow = memo(function AnimeRow({
   const animeTitles = usePref("animeTitles");
   const [kept, setKept] = useState<AnimeItem[] | undefined>(items);
   useEffect(() => {
-    if (items) setKept(items);
-  }, [items]);
-  const shown = items ?? (loading ? kept : undefined);
+    if (items?.length) setKept(items);
+    else if (!loading) setKept(undefined);
+  }, [items, loading]);
+  const shown = items ?? (loading && kept?.length ? kept : undefined);
   const previews = useMemo(() => shown?.map((a) => animeItemToPreview(a, animeTitles)), [shown, animeTitles]);
   // A failed search isn't "no anime": it says so, with a way to try again (test report 1, item 28).
   if (failed && !previews?.length)

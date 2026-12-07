@@ -50,7 +50,7 @@ import {
   type PaletteScope,
 } from "../lib/commands/palette";
 import { localStream, useDownloads, usePlaylists } from "../lib/library";
-import { openPickForMe } from "../lib/library/picker";
+import { closePickForMe, openPickForMe } from "../lib/library/picker";
 import { canOpenFiles, setOpenFilesOpen } from "../lib/localFiles";
 import { useContinueWatching, useLibrary, useSettings, useUpdateSettings } from "../lib/net";
 import { consumeNextQueuedItem, queueItemToPreview, usePlayQueue } from "../lib/playback/playQueue";
@@ -247,6 +247,7 @@ function CommandPaletteContent({
       const p = item.payload;
       onClose();
       closeWatchStats();
+      closePickForMe();
       switch (p.kind) {
         case "resume":
           navigate({ name: "player", type: p.type, metaId: p.metaId, videoId: p.videoId });

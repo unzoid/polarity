@@ -31,6 +31,7 @@ export function ListImport({ service, space }: { service: ListService; space: st
   const { name } = listClient(service);
   return (
     <ServiceImport<ListPreview>
+      space={space}
       intro={`Add the anime on your ${name} list to your library, and mark the episodes you've watched. Nothing is removed, and importing again adds only what's new.`}
       readLabel="Import List…"
       readStep="Reading your list…"
@@ -48,11 +49,12 @@ export function ListImport({ service, space }: { service: ListService; space: st
           ? `${name} no longer accepts this sign-in. Unlink, then sign in again.`
           : `Couldn't read your ${name} list. Check your connection.`
       }
-      run={async (preview, choice, setStep) => {
+      run={async (preview, choice, setStep, targetSpace, isActive) => {
         setStep(`Matching… 0 of ${preview.entries.length}`);
         const plan = await planListImport(preview.entries, choice, listImportDeps(service, (n, of) => setStep(`Matching… ${n} of ${of}`)));
+        if (!isActive()) return "";
         setStep("Importing…");
-        const added = await api.importLibrary(plan.library, plan.progress);
+        const added = await api.importLibrary(plan.library, plan.progress, targetSpace);
         return summaryText({ ...added, unlinked: plan.unlinked, unmatched: plan.unmatched });
       }}
       counts={(p) => ({

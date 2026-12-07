@@ -90,7 +90,7 @@ const Screen = memo(function Screen({ route }: { route: Route }) {
     route.name === "search" ? <LazySearch /> :
     route.name === "anime" ? <LazyAnime /> :
     route.name === "anime-schedule" ? <LazyAnimeSchedule /> :
-    route.name === "anime-browse" ? <LazyAnimeBrowse /> :
+    route.name === "anime-browse" ? <LazyAnimeBrowse title={route.title} genre={route.genre} tag={route.tag} year={route.year} season={route.season} format={route.format} sort={route.sort} /> :
     <LazyPerson id={route.id} name={route.title} />;
   return <Suspense fallback={null}>{view}</Suspense>;
 });
@@ -242,8 +242,18 @@ export function App() {
   );
 }
 
-function Gate() {
-  const { status, profilesView } = useAccount();
+export function Gate() {
+  const { status, profile, profilesView } = useAccount();
+  const activeProfileKey = status === "ready" ? (profile?.id ?? "") : status === "guest" ? "guest" : "";
+  const prevProfileKey = useRef(activeProfileKey);
+  useEffect(() => {
+    clearEpisodeBatchUndo();
+    clearDismissedContinue();
+    if (prevProfileKey.current && prevProfileKey.current !== activeProfileKey) {
+      void import("./lib/party").then((m) => m.leaveParty()).catch(() => {});
+    }
+    prevProfileKey.current = activeProfileKey;
+  }, [activeProfileKey]);
   const picker = usePresence(status === "profiles" ? profilesView : null, PROFILES_EXIT_MS);
   const handingOver = picker.leaving && (status === "ready" || status === "guest");
   return (
@@ -262,16 +272,6 @@ function GateScreen() {
   const { status, profile } = useAccount();
   const { data: settings, isFetched } = useSettings();
   const tv = useTvMode();
-  const profileKey = profile?.id ?? (status === "guest" ? "guest" : "");
-  const prevProfileKey = useRef(profileKey);
-  useEffect(() => {
-    clearEpisodeBatchUndo();
-    clearDismissedContinue();
-    if (prevProfileKey.current && prevProfileKey.current !== profileKey) {
-      void import("./lib/party").then((m) => m.leaveParty()).catch(() => {});
-    }
-    prevProfileKey.current = profileKey;
-  }, [profileKey]);
   const shell = <div className="account-shell" />;
   switch (status) {
     case "loading":

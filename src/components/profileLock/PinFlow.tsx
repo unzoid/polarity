@@ -1,5 +1,5 @@
 import "../../styles/account.css";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import type { Profile } from "../../lib/account/backend";
 import { triesOf, waitLeft, waitText } from "../../lib/account/pinTries";
 import { checkPin, type PinAnswer, type PinRequest } from "../../lib/account/unlock";
@@ -29,6 +29,15 @@ function CheckPin({ request, onDone }: { request: Extract<PinRequest, { kind: "c
   const [forgot, setForgot] = useState(false);
   const [failures, setFailures] = useState(0);
   const [checking, setChecking] = useState(false);
+  const aliveRef = useRef(true);
+  const attemptRef = useRef(0);
+  useEffect(() => {
+    aliveRef.current = true;
+    return () => {
+      aliveRef.current = false;
+      attemptRef.current++;
+    };
+  }, []);
   const wait = useWait(whose);
 
   if (forgot && request.forgot) {
@@ -56,24 +65,32 @@ function CheckPin({ request, onDone }: { request: Extract<PinRequest, { kind: "c
   }
 
   const enter = async (pin: string) => {
+    if (checking) return;
+    const attempt = ++attemptRef.current;
     setChecking(true);
-    const result = await checkPin(whose, pin);
-    setChecking(false);
-    if (result.ok) return onDone({ profile: whose.id, pin });
-    setFailures((n) => n + 1);
-    wait.refresh();
+    try {
+      const result = await checkPin(whose, pin);
+      if (!aliveRef.current || attempt !== attemptRef.current) return;
+      if (result.ok) return onDone({ profile: whose.id, pin });
+      setFailures((n) => n + 1);
+      wait.refresh();
+    } catch {
+      if (aliveRef.current && attempt === attemptRef.current) setFailures((n) => n + 1);
+    } finally {
+      if (aliveRef.current && attempt === attemptRef.current) setChecking(false);
+    }
   };
 
   return (
     <>
       {request.profiles.length > 1 && (
-        <button type="button" className="pin-whose-current pressable" onClick={() => { setWhose(null); setFailures(0); }}>
+        <button type="button" className="pin-whose-current pressable" onClick={() => { attemptRef.current++; setChecking(false); setWhose(null); setFailures(0); }}>
           <Avatar id={whose.avatar} /><span>{whose.name}</span>
         </button>
       )}
       <PinPad label="PIN" failures={failures} onComplete={(pin) => void enter(pin)} disabled={checking || wait.left > 0} />
       <p className="pin-error" role="alert">{wait.left > 0 ? `Too many wrong PINs. ${waitText(wait.left)}` : failures > 0 ? "That PIN isn't right." : ""}</p>
-      {request.forgot && <button type="button" className="auth-link" onClick={() => setForgot(true)}>Forgot PIN?</button>}
+      {request.forgot && <button type="button" className="auth-link" onClick={() => { attemptRef.current++; setChecking(false); setForgot(true); }}>Forgot PIN?</button>}
     </>
   );
 }

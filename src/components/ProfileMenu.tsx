@@ -71,7 +71,7 @@ export function ProfileMenu({ trigger = true }: { trigger?: boolean } = {}) {
     : account.enabled
       ? [{ id: "sign-in", label: "Sign In", icon: <Profile />, run: account.showSignIn }]
       : buildChannel === "dev"
-        ? [{ id: "connect-database", label: "Connect a Database…", icon: <Profile />, run: () => openSettings("advanced"), stay: true }]
+        ? [{ id: "connect-database", label: "Connect a Database…", icon: <Profile />, run: () => openSettings("advanced", phone ? { embedded: true } : undefined), stay: true }]
         : [];
 
   const status = me ? undefined : !account.enabled && buildChannel === "dev" ? "No database connected" : "Not signed in";

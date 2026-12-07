@@ -120,6 +120,9 @@ export function useDownloadsModel({ forceFilter, query = "", allowActiveFilter =
     [active, watched, lastWatched, view.filter, query, allowActiveFilter, filter],
   );
 
+  const allWatched = useMemo(() => watchedIds(done, watched), [done, watched]);
+  const shownIds = useMemo(() => [...shownActive, ...shownTitles.flatMap((t) => t.items)].map((d) => d.id), [shownActive, shownTitles]);
+
   const live = data !== undefined;
   useEffect(() => {
     if (!live || !withSelection) return;
@@ -127,24 +130,22 @@ export function useDownloadsModel({ forceFilter, query = "", allowActiveFilter =
     if (open.length !== view.open.length) update({ open });
     setSelected((s) => {
       if (!s || s.size === 0) return s;
-      const allIds = new Set(all.map((d) => d.id));
+      const visibleIds = new Set(shownIds);
       let dropped = false;
       for (const id of s) {
-        if (!allIds.has(id)) {
+        if (!visibleIds.has(id)) {
           dropped = true;
           break;
         }
       }
       if (!dropped) return s;
       const next = new Set<string>();
-      for (const id of s) if (allIds.has(id)) next.add(id);
+      for (const id of s) if (visibleIds.has(id)) next.add(id);
       return next;
     });
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [all, finished, live, withSelection]);
+  }, [all, finished, shownIds, live, withSelection]);
 
-  const allWatched = useMemo(() => watchedIds(done, watched), [done, watched]);
-  const shownIds = useMemo(() => [...shownActive, ...shownTitles.flatMap((t) => t.items)].map((d) => d.id), [shownActive, shownTitles]);
   const summaryLine = useMemo(() => downloadsSummaryLine(all, storage?.free), [all, storage?.free]);
   const play = usePlayDownload();
 
@@ -271,12 +272,14 @@ export function DownloadsSelectionBar({
   navRow?: boolean;
 }) {
   if (!selectBar.shown) return null;
-  const allPicked = selectBar.shown.size === shownIds.length && shownIds.length > 0;
+  const shownSet = new Set(shownIds);
+  const pickedIds = [...selectBar.shown].filter((id) => shownSet.has(id));
+  const allPicked = pickedIds.length === shownIds.length && shownIds.length > 0;
   return (
     <div className={className} role="region" aria-label="Selection" data-leaving={selectBar.leaving || undefined} data-nav-row={navRow && !selectBar.leaving ? true : undefined}>
-      {renderSelectAll(allPicked ? selectAllLabels[1] : selectAllLabels[0], () => setSelected(selectBar.shown!.size === shownIds.length ? new Set() : new Set(shownIds)), selectBar.leaving)}
-      <span className={countClass} aria-live="polite">{selectBar.shown.size ? `${selectBar.shown.size} selected` : "Select downloads"}</span>
-      {renderDelete([...selectBar.shown], selectBar.leaving || !selectBar.shown.size, () => setSelected(new Set()))}
+      {renderSelectAll(allPicked ? selectAllLabels[1] : selectAllLabels[0], () => setSelected(allPicked ? new Set() : new Set(shownIds)), selectBar.leaving)}
+      <span className={countClass} aria-live="polite">{pickedIds.length ? `${pickedIds.length} selected` : "Select downloads"}</span>
+      {renderDelete(pickedIds, selectBar.leaving || !pickedIds.length, () => setSelected(new Set()))}
     </div>
   );
 }

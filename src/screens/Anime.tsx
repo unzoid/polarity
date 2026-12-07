@@ -155,9 +155,21 @@ const GenreShelf = memo(function GenreShelf({ genre, shape }: { genre: string; s
 const SubPage = ({ title, children }: { title: string; children: ReactNode }) => <div className="scroll anime"><header className="screen-header"><h1 className="t-title1">{title}</h1></header>{children}</div>;
 export const AnimeSchedule = () => <SubPage title="Schedule"><ScheduleView /></SubPage>;
 
-export function AnimeBrowse() {
-  const { current } = useRouter(), from = current.name === "anime-browse" ? current : undefined;
-  const { name: _, title, ...filters } = from ?? { name: "anime-browse" };
+export type AnimeBrowseProps = Partial<Omit<Extract<Route, { name: "anime-browse" }>, "name">>;
+
+export function AnimeBrowse(props: AnimeBrowseProps = {}) {
+  const { current } = useRouter();
+  const hasProps = Object.keys(props).length > 0;
+  const from = hasProps ? props : current.name === "anime-browse" ? current : undefined;
+  const { title, genre, tag, year, season, format, sort } = from ?? {};
+  const filters: Partial<BrowseFilters> = {
+    ...(genre !== undefined && { genre }),
+    ...(tag !== undefined && { tag }),
+    ...(year !== undefined && { year }),
+    ...(season !== undefined && { season }),
+    ...(format !== undefined && { format }),
+    ...(sort !== undefined && { sort }),
+  };
   return <BrowseView from={filters} title={title} />;
 }
 
@@ -255,7 +267,10 @@ const BrowseGrid = memo(function BrowseGrid({
 });
 
 function BrowseView({ from, title }: { from: Partial<BrowseFilters>; title?: string }) {
-  const [f, setF] = useState<BrowseFilters>(() => ({ ...ANIME_NO_FILTERS, search: "", sort: "POPULARITY_DESC", ...from }));
+  const [f, setF] = useState<BrowseFilters>(() => {
+    const definedFrom = Object.fromEntries(Object.entries(from).filter(([, v]) => v !== undefined)) as Partial<BrowseFilters>;
+    return { ...ANIME_NO_FILTERS, search: "", sort: "POPULARITY_DESC", ...definedFrom };
+  });
   const onSearch = useCallback((search: string) => setF((prev) => (prev.search === search ? prev : { ...prev, search })), []);
   const set = useCallback((patch: Partial<BrowseFilters>) => setF((prev) => ({ ...prev, ...patch })), []);
   const clearAll = useCallback(() => setF((prev) => ({ ...prev, ...ANIME_NO_FILTERS })), []);
