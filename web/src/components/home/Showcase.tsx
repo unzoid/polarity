@@ -1,6 +1,6 @@
 import { Show, type JSX } from "solid-js";
 import { HorizonField, type HorizonPoles } from "../HorizonField";
-import { OpticalStage, type Shot, type StagePresetName } from "../OpticalStage";
+import { OpticalStage, type Shot } from "../OpticalStage";
 import { Smooth } from "../Smooth";
 import { reveal } from "../../lib/reveal";
 
@@ -11,9 +11,7 @@ export type ShowcaseProps = {
   body: JSX.Element;
   note?: JSX.Element;
   shot: Shot;
-  preset: StagePresetName;
-  focus: [number, number];
-  poles: HorizonPoles;
+  poles?: HorizonPoles;
   layout: "wide" | "text-left" | "text-right";
 };
 
@@ -58,8 +56,14 @@ export function Showcase(props: ShowcaseProps) {
             radius={28}
             class="mx-auto aspect-[4/3] max-w-[1600px] bg-[var(--canvas-2)] sm:aspect-[16/10] lg:aspect-[16/9] lg:max-h-[820px]"
           >
-            <HorizonField variant="stage" poles={props.poles} class="absolute inset-0" />
-            <OpticalStage shot={props.shot} preset={props.preset} focus={props.focus} class="relative size-full" />
+            <Show when={props.shot.surface === "transparent" && props.poles}>
+              {(poles) => <HorizonField variant="stage" poles={poles()} class="absolute inset-0" />}
+            </Show>
+            <OpticalStage
+              shot={props.shot}
+              sizes="(min-width: 1024px) min(1458px, 98vw), 98vw"
+              class="relative size-full"
+            />
           </Smooth>
         </div>
 
@@ -103,10 +107,16 @@ export function Showcase(props: ShowcaseProps) {
         >
           <Smooth
             radius={28}
-            class="aspect-square bg-[var(--canvas-2)] sm:aspect-[4/3] lg:aspect-auto lg:h-[clamp(520px,42vw,680px)]"
+            class="aspect-[4/3] bg-[var(--canvas-2)] lg:aspect-auto lg:h-[clamp(520px,42vw,680px)]"
           >
-            <HorizonField variant="stage" poles={props.poles} class="absolute inset-0" />
-            <OpticalStage shot={props.shot} preset={props.preset} focus={props.focus} class="relative size-full" />
+            <Show when={props.shot.surface === "transparent" && props.poles}>
+              {(poles) => <HorizonField variant="stage" poles={poles()} class="absolute inset-0" />}
+            </Show>
+            <OpticalStage
+              shot={props.shot}
+              sizes="(min-width: 1024px) min(1030px, 56vw), 98vw"
+              class="relative size-full"
+            />
           </Smooth>
         </div>
 

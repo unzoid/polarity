@@ -1,196 +1,214 @@
-import { createMemo, createSignal, onCleanup, onMount } from "solid-js";
-import type { OpticalStageController, Shot } from "../gl/opticalStage";
-import { presetToCss, type StagePresetName } from "../gl/presets";
-import { getResolvedTheme, onThemeChange, type ResolvedTheme } from "../gl/tokens";
+import { createEffect, createSignal, For, onCleanup, Show, untrack, type JSX } from "solid-js";
+import type { StageShot } from "../data/shots";
+import { resolvedTheme, type ResolvedTheme } from "../lib/theme";
 
-export type { Shot, StagePresetName };
+export type { StageShot as Shot };
 
 export type OpticalStageProps = {
-  shot: Shot;
-  preset: StagePresetName;
-  focus: [number, number];
-  focusBand?: number;
+  shot: StageShot;
+  /** Eagerly load with high fetch priority (Hero LCP). */
+  priority?: boolean;
+  /** Responsive `sizes` attribute paired with the 1200w / 2400w `srcset`. */
+  sizes?: string;
   class?: string;
 };
 
+const CROSSFADE_MS = 240;
+
+function urlsFor(shot: StageShot, theme: ResolvedTheme) {
+  return {
+    sm: theme === "dark" ? shot.darkSm : shot.lightSm,
+    lg: theme === "dark" ? shot.dark : shot.light,
+  };
+}
+
+function prefersReducedMotion(): boolean {
+  return typeof window !== "undefined" && typeof window.matchMedia === "function"
+    ? window.matchMedia("(prefers-reduced-motion: reduce)").matches
+    : false;
+}
+
 /**
- * Superlogical Rex-inspired WebGL2 3D Optical Macro Stage (§4.4).
+ * Responsive pre-rendered optical stage (`1200w` / `2400w` WebP).
  *
- * - Always renders the genuine Polarity screenshot `<img>` immediately in DOM
- *   (zero CLS, instant Hero LCP, full alt text & SEO) transformed with `presetToCss`
- *   to match the WebGL camera geometry identically.
- * - Cross-fades smoothly into the WebGL2 depth-of-field / micro-optics canvas
- *   over 400 ms once the first frame is ready; falls back seamlessly if WebGL2
- *   is unavailable, Save-Data is active, deviceMemory < 4, or context is lost.
+ * - Single-fetch initial mount: renders only the active theme's `<picture>` so
+ *   Hero LCP is immediate with zero runtime WebGL or double-download overhead.
+ * - Theme toggle crossfade: keeps the outgoing frame beneath while the incoming
+ *   theme decodes, then crossfades smoothly over 240 ms (`motion-reduce:duration-0`).
+ * - Supports both `"transparent"` cutouts over `HorizonField` (with theme-aware
+ *   `drop-shadow`) and `"opaque"` studio cyclorama showcases (`object-cover`).
  */
 export function OpticalStage(props: OpticalStageProps) {
-  let box!: HTMLDivElement;
-  let canvas!: HTMLCanvasElement;
+  const [currentTheme, setCurrentTheme] = createSignal<ResolvedTheme>(resolvedTheme());
+  const [outgoingTheme, setOutgoingTheme] = createSignal<ResolvedTheme | null>(null);
+  const [fadingIn, setFadingIn] = createSignal(false);
 
-  const [theme, setTheme] = createSignal<ResolvedTheme>(getResolvedTheme());
-  const [glReady, setGlReady] = createSignal(false);
-  const [boxSize, setBoxSize] = createSignal<[number, number]>([1200, 750]);
-  const [vw, setVw] = createSignal<number>(typeof window !== "undefined" ? window.innerWidth : 1440);
+  let fadeSeq = 0;
+  let raf1 = 0;
+  let raf2 = 0;
+  let clearTimer: ReturnType<typeof setTimeout> | undefined;
+  let fallbackTimer: ReturnType<typeof setTimeout> | undefined;
 
-  const isHero = () => props.preset === "hero";
+  const clearTimers = () => {
+    if (raf1) cancelAnimationFrame(raf1);
+    if (raf2) cancelAnimationFrame(raf2);
+    raf1 = 0;
+    raf2 = 0;
+    if (clearTimer !== undefined) clearTimeout(clearTimer);
+    if (fallbackTimer !== undefined) clearTimeout(fallbackTimer);
+    clearTimer = undefined;
+    fallbackTimer = undefined;
+  };
 
-  const activeSmSrc = () => (theme() === "dark" ? props.shot.darkSm : props.shot.lightSm);
-  const activeLgSrc = () => (theme() === "dark" ? props.shot.dark : props.shot.light);
-
-  const fallbackGeom = createMemo(() => {
-    const [w, h] = boxSize();
-    return presetToCss(props.preset, {
-      focus: props.focus,
-      viewportWidth: vw(),
-      stageWidth: w,
-      stageHeight: h,
-      shotWidth: props.shot.width,
-      shotHeight: props.shot.height,
+  const revealIncoming = (seq: number) => {
+    if (seq !== fadeSeq || !fadingIn()) return;
+    if (fallbackTimer !== undefined) {
+      clearTimeout(fallbackTimer);
+      fallbackTimer = undefined;
+    }
+    raf1 = requestAnimationFrame(() => {
+      raf1 = 0;
+      if (seq !== fadeSeq) return;
+      raf2 = requestAnimationFrame(() => {
+        raf2 = 0;
+        if (seq !== fadeSeq) return;
+        setFadingIn(false);
+        clearTimer = setTimeout(() => {
+          clearTimer = undefined;
+          if (seq === fadeSeq) setOutgoingTheme(null);
+        }, CROSSFADE_MS + 40);
+      });
     });
-  });
+  };
 
-  onMount(() => {
-    setTheme(getResolvedTheme());
-    setVw(window.innerWidth || 1440);
-    if (box.clientWidth > 0 && box.clientHeight > 0) {
-      setBoxSize([box.clientWidth, box.clientHeight]);
+  createEffect(() => {
+    const next = resolvedTheme();
+    const prev = untrack(currentTheme);
+    if (next === prev) return;
+    clearTimers();
+    fadeSeq++;
+
+    const prevUrls = urlsFor(props.shot, prev);
+    const nextUrls = urlsFor(props.shot, next);
+    if ((prevUrls.lg === nextUrls.lg && prevUrls.sm === nextUrls.sm) || prefersReducedMotion()) {
+      setCurrentTheme(next);
+      setOutgoingTheme(null);
+      setFadingIn(false);
+      return;
     }
 
-    const stopTheme = onThemeChange((next) => setTheme(next));
+    const seq = fadeSeq;
+    setOutgoingTheme(prev);
+    setFadingIn(true);
+    setCurrentTheme(next);
 
-    let disposed = false;
-    let isVis = false;
-    let isNear = false;
-    let pulled = false;
-    let booting = false;
-    let controller: OpticalStageController | null = null;
-
-    const ro = new ResizeObserver(() => {
-      const w = Math.round(box.clientWidth);
-      const h = Math.round(box.clientHeight);
-      if (w > 0 && h > 0) setBoxSize([w, h]);
-    });
-    ro.observe(box);
-
-    const onResize = () => setVw(window.innerWidth || 1440);
-    window.addEventListener("resize", onResize, { passive: true });
-
-    const boot = () => {
-      if (booting || controller || disposed) return;
-      booting = true;
-      void import("../gl/opticalStage").then(({ mountOpticalStage }) => {
-        if (disposed) return;
-        controller = mountOpticalStage({
-          box,
-          canvas,
-          shot: props.shot,
-          preset: props.preset,
-          focus: props.focus,
-          focusBand: props.focusBand,
-          onFirstFrame: () => {
-            canvas.dataset.ready = "";
-            setGlReady(true);
-          },
-          onContextLost: () => {
-            delete canvas.dataset.ready;
-            setGlReady(false);
-          },
-        });
-        if (controller) {
-          controller.setActive(isNear || isVis);
-          controller.setVisible(isVis);
-          if (pulled) controller.triggerFocusPull();
-        }
-      });
-    };
-
-    const activeIo = new IntersectionObserver(
-      ([entry]) => {
-        isVis = entry.isIntersecting;
-        if (isVis && !controller) boot();
-        controller?.setVisible(isVis);
-      },
-      { rootMargin: "200px 0px" },
-    );
-
-    const retainIo = new IntersectionObserver(
-      ([entry]) => {
-        isNear = entry.isIntersecting;
-        controller?.setActive(isNear || isVis);
-        if (!isNear) setGlReady(false);
-      },
-      { rootMargin: "100% 0px" },
-    );
-
-    // Focus pull triggers once when >= 35% of the stage enters the viewport (§4.4)
-    const pullIo = new IntersectionObserver(
-      ([entry]) => {
-        if (!entry.isIntersecting || pulled) return;
-        pulled = true;
-        controller?.triggerFocusPull();
-        pullIo.disconnect();
-      },
-      { threshold: 0.35 },
-    );
-
-    activeIo.observe(box);
-    retainIo.observe(box);
-    pullIo.observe(box);
-
-    onCleanup(() => {
-      disposed = true;
-      stopTheme();
-      ro.disconnect();
-      window.removeEventListener("resize", onResize);
-      activeIo.disconnect();
-      retainIo.disconnect();
-      pullIo.disconnect();
-      controller?.dispose();
-    });
+    // Never leave the incoming frame hidden if network stalls or lazy image is offscreen.
+    fallbackTimer = setTimeout(() => revealIncoming(seq), 800);
   });
 
+  onCleanup(() => {
+    fadeSeq++;
+    clearTimers();
+  });
+
+  const isTransparent = () => props.shot.surface === "transparent";
   const posClass = () => (/(?:^|\s)(?:absolute|fixed|sticky)\b/.test(props.class ?? "") ? "" : "relative");
+
+  const containerStyle = (): JSX.CSSProperties | undefined => {
+    if (isTransparent()) return undefined;
+    const ground =
+      currentTheme() === "dark"
+        ? (props.shot.groundDark ?? "var(--canvas-2)")
+        : (props.shot.groundLight ?? "var(--canvas-2)");
+    return { "background-color": ground };
+  };
+
+  const imgStyle = (): JSX.CSSProperties => {
+    if (isTransparent()) {
+      return {
+        filter: "var(--stage-drop-shadow)",
+        ...(props.shot.objectPosition ? { "object-position": props.shot.objectPosition } : {}),
+      };
+    }
+    return {
+      "object-position": props.shot.objectPosition ?? "50% 50%",
+    };
+  };
+
+  const imgClass = () =>
+    `block size-full select-none ${isTransparent() ? "object-contain" : "object-cover"}`;
+
+  const renderPicture = (theme: ResolvedTheme, opts: { decorative?: boolean; onReady?: () => void }) => {
+    const { sm, lg } = urlsFor(props.shot, theme);
+    const srcset = `${sm} 1200w, ${lg} 2400w`;
+    return (
+      <picture class="contents">
+        <source type="image/webp" srcset={srcset} sizes={props.sizes} />
+        <img
+          ref={(el) => {
+            if (opts.onReady) {
+              queueMicrotask(() => {
+                if (el.complete && el.naturalWidth > 0) opts.onReady?.();
+              });
+            }
+          }}
+          src={sm}
+          srcset={srcset}
+          sizes={props.sizes}
+          width={props.shot.width}
+          height={props.shot.height}
+          alt={opts.decorative ? "" : props.shot.alt}
+          aria-hidden={opts.decorative ? "true" : undefined}
+          loading={props.priority ? "eager" : "lazy"}
+          decoding={props.priority ? "sync" : "async"}
+          fetchpriority={props.priority ? "high" : undefined}
+          draggable={false}
+          onLoad={opts.onReady}
+          onError={opts.onReady}
+          class={imgClass()}
+          style={imgStyle()}
+        />
+      </picture>
+    );
+  };
 
   return (
     <div
-      ref={box}
-      class={`${posClass()} overflow-hidden ${props.class ?? ""}`}
-      style={fallbackGeom().containerStyle}
+      class={`${posClass()} ${isTransparent() ? "overflow-visible" : "overflow-hidden"} ${props.class ?? ""}`}
+      style={containerStyle()}
     >
-      {/* Real Polarity screenshot <img>: instant LCP, zero CLS, exact matched CSS 3D fallback. */}
-      <div
-        class="pointer-events-none absolute inset-0 flex items-center justify-center transition-opacity duration-400 ease-out"
-        style={{ opacity: glReady() ? 0 : 1 }}
-      >
-        <picture class="contents">
-          <source
-            type="image/webp"
-            srcset={`${activeSmSrc()} 1x, ${activeLgSrc()} 2x`}
-          />
-          <img
-            src={activeSmSrc()}
-            srcset={`${activeSmSrc()} 1x, ${activeLgSrc()} 2x`}
-            width={props.shot.width}
-            height={props.shot.height}
-            alt={props.shot.alt}
-            loading={isHero() ? "eager" : "lazy"}
-            decoding={isHero() ? "sync" : "async"}
-            fetchpriority={isHero() ? "high" : undefined}
-            class="block max-w-none rounded-[12px] select-none"
-            style={{
-              ...fallbackGeom().planeStyle,
-              "box-shadow": "var(--shadow-shot, 0 0 0 1px rgb(23 17 31 / 0.12), 0 24px 48px -20px rgb(42 22 64 / 0.28))",
-            }}
-          />
-        </picture>
-      </div>
+      <Show when={outgoingTheme()}>
+        {(prev) => (
+          <div
+            aria-hidden="true"
+            class="pointer-events-none absolute inset-0 z-0 transition-opacity duration-[240ms] ease-[var(--ease-out)] motion-reduce:duration-0"
+            style={{ opacity: isTransparent() && !fadingIn() ? 0 : 1 }}
+          >
+            {renderPicture(prev(), { decorative: true })}
+          </div>
+        )}
+      </Show>
 
-      {/* WebGL2 transparent optical lens overlay (premultiplied alpha over DitherField). */}
-      <canvas
-        ref={canvas}
-        aria-hidden="true"
-        class="pointer-events-none absolute inset-0 block size-full opacity-0 transition-opacity duration-400 ease-out data-[ready]:opacity-100"
-      />
+      <For each={[currentTheme()]}>
+        {(theme) => {
+          const seq = fadeSeq;
+          const isTransitioning = () => outgoingTheme() !== null;
+          return (
+            <div
+              class={`relative z-[1] size-full ${
+                isTransitioning()
+                  ? "transition-opacity duration-[240ms] ease-[var(--ease-out)] motion-reduce:duration-0"
+                  : ""
+              }`}
+              style={{ opacity: isTransitioning() && fadingIn() ? 0 : 1 }}
+            >
+              {renderPicture(theme, {
+                onReady: isTransitioning() ? () => revealIncoming(seq) : undefined,
+              })}
+            </div>
+          );
+        }}
+      </For>
     </div>
   );
 }

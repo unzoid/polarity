@@ -29,7 +29,7 @@ export function Hero() {
       >
         <HorizonField variant="hero" calm={() => (textBlock ? [textBlock] : [])} class="absolute inset-0" />
 
-        <div class="relative z-10 mx-auto max-w-[1200px] px-6 pt-[128px] sm:px-8 lg:grid lg:grid-cols-12 lg:gap-8 lg:pt-[148px]">
+        <div class="relative z-10 mx-auto max-w-[1200px] px-6 pt-[128px] sm:px-8 lg:grid lg:grid-cols-12 lg:gap-8 lg:pt-[108px] xl:pt-[124px] 2xl:pt-[148px]">
           <div ref={textBlock} data-calm="" class="lg:col-span-7">
             <p class="text-mono min-h-4 text-[var(--ink-2)] tabular-nums">
               <Switch>
@@ -52,7 +52,10 @@ export function Hero() {
               One player for shows, movies and anime
             </h1>
 
-            <p class="enter text-lede mt-5 max-w-[38rem] text-[var(--ink-2)]" style={beat(80)}>
+            <p
+              class="enter text-lede mt-5 max-w-[38rem] text-[var(--ink-2)] lg:max-w-[29rem] xl:max-w-[33rem] 2xl:max-w-[38rem]"
+              style={beat(80)}
+            >
               Polarity plays the files on your computer and streams from the{" "}
               <span class="whitespace-nowrap">add-ons</span> you install. You can search by describing a plot or a mood.
             </p>
@@ -68,12 +71,17 @@ export function Hero() {
           </div>
         </div>
 
-        <div class="relative mx-auto mt-10 -mb-[10%] max-w-[1200px] px-6 sm:mt-14 sm:-mb-[14%] sm:px-8 lg:absolute lg:top-[42%] lg:right-[-6%] lg:left-[30%] lg:m-0 lg:max-w-none lg:px-0">
+        <div class="relative mx-auto mt-10 -mb-[7%] max-w-[1200px] pr-0 pl-6 sm:mt-14 sm:-mb-[7%] sm:pl-8 lg:absolute lg:top-[54%] lg:right-[-10%] lg:left-[49%] lg:m-0 lg:max-w-none lg:px-0 xl:top-[48%] xl:right-[-6%] xl:left-[48%] 2xl:top-[46%] 2xl:right-[-6%] 2xl:left-[46%]">
           <div
-            class="w-full sm:w-[112%] lg:w-full"
+            class="w-[106%] sm:w-[105%] lg:w-full"
             style={{ "aspect-ratio": `${STAGE_SHOTS.show.width} / ${STAGE_SHOTS.show.height}` }}
           >
-            <OpticalStage shot={STAGE_SHOTS.show} preset="hero" focus={[0.38, 0.52]} class="size-full" />
+            <OpticalStage
+              shot={STAGE_SHOTS.show}
+              priority
+              sizes="(min-width: 1024px) min(992px, 62vw), (min-width: 640px) 100vw, 350px"
+              class="size-full"
+            />
           </div>
         </div>
       </Smooth>

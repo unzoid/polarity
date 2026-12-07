@@ -28,9 +28,6 @@ function Home() {
           </>
         }
         shot={STAGE_SHOTS.search}
-        preset="flat"
-        focus={[0.42, 0.24]}
-        poles="spectrum"
       />
 
       <Showcase
@@ -40,9 +37,6 @@ function Home() {
         body="Start a party from the player and friends join with a six-character code. Everyone’s player stays in sync, and the host decides who controls playback."
         note="Watch parties need a free account."
         shot={STAGE_SHOTS.party}
-        preset="oblique"
-        focus={[0.8, 0.44]}
-        poles="violet"
       />
 
       <Showcase
@@ -68,9 +62,6 @@ function Home() {
           </>
         }
         shot={STAGE_SHOTS.tv}
-        preset="macro"
-        focus={[0.16, 0.7]}
-        poles="cool"
       />
 
       <Showcase
@@ -85,9 +76,6 @@ function Home() {
           </>
         }
         shot={STAGE_SHOTS.anime}
-        preset="oblique-left"
-        focus={[0.56, 0.7]}
-        poles="warm"
       />
 
       <FeatureGrid />

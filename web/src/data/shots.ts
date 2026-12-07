@@ -1,6 +1,24 @@
-import type { Shot } from "../components/OpticalStage";
+export type StageSurface = "transparent" | "opaque";
 
-export type { Shot };
+export type StageShot = {
+  id: string;
+  light: string;
+  dark: string;
+  lightSm: string;
+  darkSm: string;
+  width: number;
+  height: number;
+  alt: string;
+  /** "transparent" for alpha cutouts over HorizonField; "opaque" for full-bleed studio cycloramas. */
+  surface: StageSurface;
+  /** CSS object-position when a container's aspect ratio differs slightly from the render aspect. */
+  objectPosition?: string;
+  /** Subtle fallback surface tone matching the studio cyclorama while lazy-loading. */
+  groundLight?: string;
+  groundDark?: string;
+};
+
+export type Shot = StageShot;
 
 export type CardShot = {
   id: string;
@@ -20,6 +38,7 @@ export const STAGE_SHOTS = {
     darkSm: "/shots/show-dark-1200.webp",
     width: 2400,
     height: 1500,
+    surface: "transparent",
     alt: "Polarity’s desktop interface showing Big Buck Bunny in the hero banner above a row of classic public-domain film posters",
   },
   search: {
@@ -29,7 +48,11 @@ export const STAGE_SHOTS = {
     lightSm: "/shots/search-light-1200.webp",
     darkSm: "/shots/search-dark-1200.webp",
     width: 2400,
-    height: 1500,
+    height: 1350,
+    surface: "opaque",
+    objectPosition: "50% 48%",
+    groundLight: "#E8E7E4",
+    groundDark: "#0E0F14",
     alt: "Polarity’s search for “slow burn mystery, not scary”, with Slow burn, Mystery and Not scary as removable filters and a grid of classic public-domain films",
   },
   party: {
@@ -39,7 +62,11 @@ export const STAGE_SHOTS = {
     lightSm: "/shots/party-dark-1200.webp",
     darkSm: "/shots/party-dark-1200.webp",
     width: 2400,
-    height: 1500,
+    height: 1800,
+    surface: "opaque",
+    objectPosition: "54% 48%",
+    groundLight: "#0D0C14",
+    groundDark: "#0D0C14",
     alt: "A watch party’s room settings in Polarity over Big Buck Bunny: approve joins, host-only playback controls, wait for everyone, and a Watch a link field",
   },
   tv: {
@@ -49,7 +76,11 @@ export const STAGE_SHOTS = {
     lightSm: "/shots/tv-dark-1200.webp",
     darkSm: "/shots/tv-dark-1200.webp",
     width: 2400,
-    height: 1350,
+    height: 1800,
+    surface: "opaque",
+    objectPosition: "42% 54%",
+    groundLight: "#0C0E14",
+    groundDark: "#0C0E14",
     alt: "Polarity’s TV mode: Big Buck Bunny in Continue Watching with large cards and a focus ring, classic film posters below, and a clock",
   },
   anime: {
@@ -59,10 +90,14 @@ export const STAGE_SHOTS = {
     lightSm: "/shots/anime-light-1200.webp",
     darkSm: "/shots/anime-dark-1200.webp",
     width: 2400,
-    height: 1500,
+    height: 1800,
+    surface: "opaque",
+    objectPosition: "50% 54%",
+    groundLight: "#EAE8E5",
+    groundDark: "#100E13",
     alt: "An anime’s episode list in Polarity, with filler and recap episodes marked and classic Japanese woodblock art thumbnails",
   },
-} satisfies Record<string, Shot>;
+} satisfies Record<string, StageShot>;
 
 export const CARD_SHOTS = {
   profiles: {
