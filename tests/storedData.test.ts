@@ -142,7 +142,7 @@ describe("pulled rows (critique M9)", () => {
     expect(toLibraryRows("p1", [item, { ...item, id: "tt\t2" }]).map((r) => r.meta_id)).toEqual(["tt1"]);
     const long = { ...watched("tt2:1:3", 1, 3, 99), videoId: "x".repeat(600) };
     const bad = { ...watched("tt2:1:3", 1, 3, 99), metaId: "tt\n2" };
-    expect(toProgressRows("p1", [long, bad], false)).toEqual({ rows: [], unsent: [] });
+    expect(toProgressRows("p1", [long, bad], false)).toEqual({ rows: [], unsent: ["tt2"] });
     expect(toProgressRows("p1", [long, bad], true).rows.map((r) => r.meta_id)).toEqual(["tt2"]);
   });
 

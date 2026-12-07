@@ -123,8 +123,17 @@ export function createSyncRunner(
   }
   return {
     space: () => space,
+    paused: () => paused,
     setSpace: (next: Space) => { if (next !== space || paused) gen++; paused = false; space = next; opts.onSpaceChange?.(next); void sync(true); },
-    pause: () => { gen++; paused = true; again = false; space = null; opts.onSpaceChange?.(null); },
+    pause: (resetSpace = false) => {
+      gen++;
+      paused = true;
+      again = false;
+      if (resetSpace) {
+        space = null;
+        opts.onSpaceChange?.(null);
+      }
+    },
     sync,
     reset: () => { gen++; paused = false; space = null; sending = null; again = false; lookedAt = -Infinity; },
     markLooked: (at: number) => { lookedAt = at; },
@@ -163,22 +172,25 @@ export function createMediaSyncCoordinator<
     } catch (e) { console.warn(`${cfg.name}: could not be brought up to date`, e instanceof Error ? e.name : ""); }
   }, { onFocusLook: (at) => use().now() - at > cfg.lookEvery });
   const queue = async (ops: Op[]) => {
+    if (runner.paused() || !ops.length) return;
     const d = use(), of = runner.space();
-    if (!ops.length || !usable(await d.getLink(of))) return;
+    if (!usable(await d.getLink(of)) || runner.paused() || runner.space() !== of) return;
     cfg.enqueue(of, ops, d.storage);
     await runner.sync();
   };
   cfg.onLinked((of, linked) => (linked ? void runner.sync(true) : cfg.onUnlink(of, use().storage)));
   onLibraryToggle((item, inLibrary) => void cfg.onLibrary(item, inLibrary));
   return {
-    use, usable, space: runner.space, setSpace: runner.setSpace, pause: runner.pause, sync: runner.sync, queue, setDeps: (d: D | undefined) => ((deps = d), runner.reset()),
+    use, usable, space: runner.space, paused: runner.paused, setSpace: runner.setSpace, pause: runner.pause, sync: runner.sync, queue, setDeps: (d: D | undefined) => ((deps = d), runner.reset()),
     noteWatched: async (videos: { videoId: string; type: ContentType }[], watched: boolean) => {
+      if (runner.paused()) return;
       const at = new Date(use().now()).toISOString();
       await queue(videos.flatMap(({ videoId, type }) => { const ref = cfg.refOf(videoId, type); return ref ? [(watched ? { list: "history", ref, extra: { watched_at: at } } : { list: "history", remove: true, ref }) as Op] : []; }));
     },
     rate: async (item: { id: string; type: ContentType }, rating: number | null) => {
+      if (runner.paused()) return;
       const ref = cfg.refOf(item.id, item.type), d = use(), of = runner.space();
-      if (!ref || ref.kind === "episode" || (rating !== null && !validRating10(rating)) || !usable(await d.getLink(of))) return;
+      if (!ref || ref.kind === "episode" || (rating !== null && !validRating10(rating)) || !usable(await d.getLink(of)) || runner.paused() || runner.space() !== of) return;
       cfg.keepRating(of, cfg.ratingId(item, ref), rating, d.storage);
       await queue([(rating === null ? { list: "ratings", remove: true, ref } : { list: "ratings", ref, extra: { rating, rated_at: new Date(d.now()).toISOString() } }) as Op]);
     },

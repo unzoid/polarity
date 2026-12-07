@@ -3,7 +3,11 @@ import { useEffect, useRef, useState, type RefObject } from "react";
 export const SCROLLER_SELECTOR = ".ps-scroll, .dk-dlg-content, .scroll, .dk-scroll, .ph-scroll, .ps-content";
 export const scrollRoot = (el: Element) => el.closest(SCROLLER_SELECTOR);
 type EntryCallback = (entry: IntersectionObserverEntry) => void;
-interface PoolEntry { io: IntersectionObserver; targets: Map<Element, Set<EntryCallback>> }
+interface PoolEntry {
+  io: IntersectionObserver;
+  targets: Map<Element, Set<EntryCallback>>;
+  last: Map<Element, IntersectionObserverEntry>;
+}
 
 const nullRootPools = new Map<string, PoolEntry>();
 const elementRootPools = new WeakMap<Element, Map<string, PoolEntry>>();
@@ -15,20 +19,36 @@ export function observeIntersection(el: Element, root: Element | null, rootMargi
   let pool = byMargin!.get(rootMargin);
   if (!pool) {
     const targets = new Map<Element, Set<EntryCallback>>();
+    const last = new Map<Element, IntersectionObserverEntry>();
     const io = new IntersectionObserver((entries) => {
-      for (const e of entries) targets.get(e.target)?.forEach((fn) => fn(e));
+      for (const e of entries) {
+        last.set(e.target, e);
+        targets.get(e.target)?.forEach((fn) => fn(e));
+      }
     }, { root, rootMargin });
-    byMargin!.set(rootMargin, (pool = { io, targets }));
+    byMargin!.set(rootMargin, (pool = { io, targets, last }));
   }
   let set = pool.targets.get(el);
+  const existing = !!set;
   if (!set) { pool.targets.set(el, (set = new Set())); pool.io.observe(el); }
   set.add(cb);
+  let active = true;
+  if (existing) {
+    const cached = pool.last.get(el);
+    if (cached) {
+      queueMicrotask(() => {
+        if (active && pool!.last.get(el) === cached && pool!.targets.get(el)?.has(cb)) cb(cached);
+      });
+    }
+  }
   return () => {
+    active = false;
     const cur = pool!.targets.get(el);
     if (!cur) return;
     cur.delete(cb);
     if (cur.size === 0) {
       pool!.targets.delete(el);
+      pool!.last.delete(el);
       pool!.io.unobserve(el);
       if (pool!.targets.size === 0) { pool!.io.disconnect(); byMargin!.delete(rootMargin); }
     }
@@ -37,6 +57,7 @@ export function observeIntersection(el: Element, root: Element | null, rootMargi
 
 type ResizeCallback = (entry: ResizeObserverEntry) => void;
 const resizeTargets = new Map<Element, Set<ResizeCallback>>();
+const resizeLast = new Map<Element, ResizeObserverEntry>();
 let sharedResizeObserver: ResizeObserver | null | undefined;
 
 export function observeResize(el: Element, cb: ResizeCallback): () => void {
@@ -46,6 +67,7 @@ export function observeResize(el: Element, cb: ResizeCallback): () => void {
         ? null
         : new ResizeObserver((entries) => {
             for (const entry of entries) {
+              resizeLast.set(entry.target, entry);
               const set = resizeTargets.get(entry.target);
               if (set) for (const fn of set) fn(entry);
             }
@@ -53,19 +75,35 @@ export function observeResize(el: Element, cb: ResizeCallback): () => void {
   }
   if (!sharedResizeObserver) return () => {};
   let set = resizeTargets.get(el);
+  const existing = !!set;
   if (!set) {
     set = new Set();
     resizeTargets.set(el, set);
     sharedResizeObserver.observe(el);
   }
   set.add(cb);
+  let active = true;
+  if (existing) {
+    const cached = resizeLast.get(el);
+    if (cached) {
+      queueMicrotask(() => {
+        if (active && resizeLast.get(el) === cached && resizeTargets.get(el)?.has(cb)) cb(cached);
+      });
+    }
+  }
   return () => {
+    active = false;
     const cur = resizeTargets.get(el);
     if (!cur) return;
     cur.delete(cb);
     if (cur.size === 0) {
       resizeTargets.delete(el);
+      resizeLast.delete(el);
       sharedResizeObserver?.unobserve(el);
+      if (resizeTargets.size === 0) {
+        sharedResizeObserver?.disconnect();
+        sharedResizeObserver = undefined;
+      }
     }
   };
 }

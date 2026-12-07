@@ -6,7 +6,7 @@ export interface EpisodeFlags { filler: boolean; recap: boolean }
 interface FlagLists { filler: number[]; recap: number[]; source?: "jikan" | "animefillerlist" }
 
 export const slug = (t: string) =>
-  t.replace(/\p{M}/gu, "").replace(/[\u0300-\u036f]/g, "").toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "");
+  t.normalize("NFD").replace(/\p{M}/gu, "").replace(/[\u0300-\u036f]/g, "").toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "");
 
 const flagSources = new WeakMap<Map<number, EpisodeFlags>, "jikan" | "animefillerlist">();
 export const episodeFlagsSource = (flags: Map<number, EpisodeFlags> | undefined) => (flags ? flagSources.get(flags) : undefined);
@@ -21,11 +21,13 @@ export function flagMap({ filler, recap, source }: FlagLists): Map<number, Episo
 }
 
 export function useEpisodeFlags(malId: number | null | undefined, titles: (string | null | undefined)[] = [], enabled = true) {
+  const hasTitles = titles.some((t) => typeof t === "string" && t.trim().length > 0);
   const slugs = [...new Set(titles.filter((t): t is string => !!t).map(slug).filter(Boolean))];
+  const slugsKey = [...slugs].sort().join("\0");
   return useQuery({
-    queryKey: keys.anime.episodeFlags(malId),
-    queryFn: async () => flagMap(await call<FlagLists>("anime_episode_flags", { malId: malId!, slugs }).catch(() => ({ filler: [], recap: [] }))),
-    enabled: !!malId && enabled,
+    queryKey: keys.anime.episodeFlags(malId, slugsKey),
+    queryFn: async () => flagMap(await call<FlagLists>("anime_episode_flags", { malId: malId!, slugs })),
+    enabled: !!malId && hasTitles && enabled,
     staleTime: 60 * 60_000,
     retry: false,
   });

@@ -30,6 +30,7 @@ export class Limiter {
   private seq = 0;
   private running = false;
   private nap?: AbortController;
+  private pauseNap?: AbortController;
   private listeners = createListeners();
   private clock: Clock;
   busy = false;
@@ -76,6 +77,8 @@ export class Limiter {
   private async run() {
     if (this.running) return;
     this.running = true;
+    this.pauseNap?.abort();
+    this.pauseNap = undefined;
     try {
       while (this.waiting.length) {
         const now = this.clock.now();
@@ -140,10 +143,23 @@ export class Limiter {
   }
 
   pause(ms: number) {
+    if (!Number.isFinite(ms) || ms <= 0) return;
     this.pausedUntil = Math.max(this.pausedUntil, this.clock.now() + ms);
     this.tokens = 0;
     this.at = this.pausedUntil;
     this.setBusy(true);
+    this.pauseNap?.abort();
+    const ac = new AbortController();
+    this.pauseNap = ac;
+    void Promise.resolve().then(async () => {
+      if (ac.signal.aborted || this.running || this.waiting.length > 0) return;
+      const remain = this.pausedUntil - this.clock.now();
+      if (remain > 0) await this.clock.sleep(remain, ac.signal).catch(() => {});
+      if (ac.signal.aborted || this.running || this.waiting.length > 0) return;
+      if (this.clock.now() >= this.pausedUntil) this.setBusy(false);
+    }).finally(() => {
+      if (this.pauseNap === ac) this.pauseNap = undefined;
+    });
   }
 
   setLimit(perMinute: number) {
@@ -160,6 +176,8 @@ interface LimiterInternals {
   pausedUntil: number;
   hostLimit?: number;
   perMs: number;
+  pauseNap?: AbortController;
+  setBusy: (busy: boolean) => void;
 }
 
 /** Test-only standalone hook (tree-shaken out of production bundles) to swap a Limiter's clock and reset bucket state. */
@@ -167,12 +185,15 @@ export function setLimiterClockForTests(limiter: Limiter, clock: Clock): () => v
   const state = limiter as unknown as LimiterInternals;
   const prev = state.clock;
   const reset = (nextClock: Clock) => {
+    state.pauseNap?.abort();
+    state.pauseNap = undefined;
     state.clock = nextClock;
     state.tokens = limiter.limits.burst;
     state.at = nextClock.now();
     state.pausedUntil = 0;
     state.hostLimit = undefined;
     state.perMs = limiter.limits.perMinute / 60_000;
+    state.setBusy(false);
     limiter.wake();
   };
   reset(clock);

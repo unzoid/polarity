@@ -5,13 +5,20 @@ import { getParty, joinParty } from "./party";
 import type { Member } from "./room";
 
 const deps: JoinDeps = {
-  connect(topic, onMessage, onReady) {
+  connect(topic, onMessage, onReady, onClose) {
     const party = backend?.party;
     if (!party) return { send: () => {}, close: () => {} };
     const { send, close } = party.connect(
       topic,
       { id: crypto.randomUUID(), name: "", avatar: "", joinedAt: Date.now(), waiting: false },
-      { onMessage, onPresence: () => {}, onStatus: (s) => s === "joined" && onReady() },
+      {
+        onMessage,
+        onPresence: () => {},
+        onStatus: (s) => {
+          if (s === "joined") onReady();
+          else if (s === "closed" || s === "error") onClose?.();
+        },
+      },
     );
     return { send, close };
   },

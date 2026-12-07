@@ -20,7 +20,7 @@ const str = (v: unknown) => rawStr(v) || undefined;
 const num = (v: unknown) => finiteNum(v) ?? 0;
 const time = (v: unknown) => {
   const t = typeof v === "string" ? Date.parse(v) : typeof v === "number" ? v : NaN;
-  return Number.isFinite(t) && t > 0 ? t : 0;
+  return Number.isFinite(t) && t > 0 ? Math.floor(t) : 0;
 };
 
 function readItem(raw: Json): StremioItem | keyof Skipped {
@@ -94,6 +94,8 @@ export function parseStremioExport(text: string, installed: Iterable<string> = [
   return { items: [...byId.values()], addons, skipped };
 }
 
+export const MAX_WATCHED_BITS_BYTES = 64 * 1024;
+
 async function readWatchedBits(field: string) {
   const parts = field.split(":");
   if (parts.length < 3) return null;
@@ -101,7 +103,29 @@ async function readWatchedBits(field: string) {
   if (!Number.isInteger(length) || length < 0) return null;
   try {
     const compressed = Uint8Array.from(atob(bits), (c) => c.charCodeAt(0));
-    const bytes = new Uint8Array(await new Response(new Blob([compressed]).stream().pipeThrough(new DecompressionStream("deflate"))).arrayBuffer());
+    const reader = new Blob([compressed]).stream().pipeThrough(new DecompressionStream("deflate")).getReader();
+    const chunks: Uint8Array[] = [];
+    let total = 0;
+    try {
+      for (;;) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        total += value.length;
+        if (total > MAX_WATCHED_BITS_BYTES) {
+          await reader.cancel().catch(() => {});
+          return null;
+        }
+        chunks.push(value);
+      }
+    } finally {
+      reader.releaseLock();
+    }
+    const bytes = new Uint8Array(total);
+    let at = 0;
+    for (const c of chunks) {
+      bytes.set(c, at);
+      at += c.length;
+    }
     return { anchor: parts.join(":"), length, bytes };
   } catch {
     return null;
@@ -153,7 +177,7 @@ export async function planImport(exp: StremioExport, metas: Map<string, Meta | n
       const length = runtimeSeconds(meta?.runtime) || 1;
       ids.forEach((id, i) => {
         const v = videos.get(id)!;
-        rows.set(id, { ...base, videoId: id, season: v.season, episode: v.episode, episodeTitle: v.title, position: length, duration: length, updatedAt: item.lastWatched - (ids.length - i) });
+        rows.set(id, { ...base, videoId: id, season: v.season, episode: v.episode, episodeTitle: v.title, position: length, duration: length, updatedAt: Math.max(0, item.lastWatched - (ids.length - i)) });
       });
     }
     if (choice.resume && item.resume && item.resume.duration > 0) {

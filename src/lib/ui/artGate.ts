@@ -5,14 +5,16 @@ const loaded = new LruSet<string>(2000);
 const broken = new LruSet<string>(500);
 const listeners = new Map<string, Set<() => void>>();
 
-function settle(set: LruSet<string>, url: string) {
-  if (set.has(url)) return;
-  set.add(url);
+function settle(set: LruSet<string>, other: LruSet<string>, url: string) {
+  const cleared = other.delete(url);
+  const added = !set.has(url);
+  if (!added && !cleared) return;
+  if (added) set.add(url);
   listeners.get(url)?.forEach((fn) => fn());
 }
 
-export const markImageLoaded = (url: string) => settle(loaded, url);
-export const markImageBroken = (url: string) => settle(broken, url);
+export const markImageLoaded = (url: string) => settle(loaded, broken, url);
+export const markImageBroken = (url: string) => settle(broken, loaded, url);
 export const imageLoaded = (url: string) => loaded.has(url);
 export const imageBroken = (url: string) => broken.has(url);
 
@@ -79,15 +81,36 @@ export function useArtGate(src?: string | null, fallbacks?: (string | null | und
     alwaysTrue,
   );
   const el = useRef<Element | null>(null);
-  useEffect(() => {
-    const node = el.current;
-    const io = seenWatcher();
-    if (!node || ready) return;
+  const observed = useRef<Element | null>(null);
+  const readyRef = useRef(ready);
+  readyRef.current = ready;
+
+  const unobserveCurrent = useCallback(() => {
+    const prev = observed.current;
+    if (!prev) return;
+    observed.current = null;
+    seenWatcher()?.unobserve(prev);
+  }, []);
+
+  const attach = useCallback((node: Element | null) => {
+    unobserveCurrent();
+    if (!node || readyRef.current) return;
     node.removeAttribute("data-art-seen");
+    const io = seenWatcher();
     if (!io) return void node.setAttribute("data-art-seen", "");
+    observed.current = node;
     io.observe(node);
-    return () => io.unobserve(node);
-  }, [key, ready]);
-  const ref = useCallback((node: Element | null) => { el.current = node; }, []);
+  }, [unobserveCurrent]);
+
+  useEffect(() => {
+    attach(el.current);
+    return unobserveCurrent;
+  }, [key, ready, attach, unobserveCurrent]);
+
+  const ref = useCallback((node: Element | null) => {
+    if (el.current === node) return;
+    el.current = node;
+    attach(node);
+  }, [attach]);
   return { ref, "data-art": ready ? ("ready" as const) : ("pending" as const) };
 }

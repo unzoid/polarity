@@ -3,7 +3,7 @@ import { isRecord, num, str, storedJson } from "../parse";
 import { collectSeasonEpisodes, createLocalStore, createRatingsStore, latestIso, mergeLibraryItem, readTs, selectImportPlan, spaceKey, timeMoved, validRating10, watchedProgress, type ImportChoice, type PullResult, type ServiceRatings, type StorageSlice } from "../syncCore/sync";
 import type { ContentType, LibraryItem, Progress } from "../types";
 import { simkl, simklQuotaLow, type SimklCaller } from "./api";
-import { polarityIdOf, polarityIdsOf, positiveId as positive, SIMKL_KINDS, SIMKL_STATUSES as STATUSES, simklTitleOf, type SimklKind, type SimklStatus } from "./items";
+import { polarityIdOf, polarityIdsOf, positiveId as positive, SIMKL_KINDS, simklKindOf, SIMKL_STATUSES as STATUSES, simklTitleOf, type SimklKind, type SimklStatus } from "./items";
 import type { SimklLink } from "./linking";
 import { pendingSimklOps } from "./queue";
 
@@ -41,11 +41,13 @@ export async function pullSimklRatings(
   space: string | null, caller: SimklCaller, get: (path: string, query: Record<string, string>, caller: SimklCaller) => Promise<unknown>,
   storage: StorageSlice, since?: { all: string; kinds: readonly SimklKind[] },
 ) {
-  const ratings: SimklRatings = since ? { ...simklRatings(space, storage) } : {};
+  const delta: [string, number | null][] = [];
   for (const kind of since ? since.kinds : SIMKL_KINDS) {
     const answer = since ? await get(`/sync/ratings/${kind}`, { date_from: since.all }, caller) : await get(`/sync/ratings/${kind}/1,2,3,4,5,6,7,8,9,10`, {}, caller);
-    for (const [id, rating] of simklRatingRows(answer)) if (rating === null) delete ratings[id]; else ratings[id] = rating;
+    delta.push(...simklRatingRows(answer));
   }
+  const ratings: SimklRatings = since ? { ...simklRatings(space, storage) } : {};
+  for (const [id, rating] of delta) if (rating === null) delete ratings[id]; else ratings[id] = rating;
   return ratingStore.commit(space, storage, ratings, pendingSimklOps(space, storage), (op) =>
     op.ref.kind === "episode" ? undefined : "imdb" in op.ref.ids ? op.ref.ids.imdb : `kitsu:${op.ref.ids.kitsu}`,
   );
@@ -110,6 +112,17 @@ const simklGet = (path: string, query: Record<string, string>, caller: SimklCall
 export const realSimklPullDeps = (importLibrary: SimklPullDeps["importLibrary"], isActive?: () => boolean): SimklPullDeps => ({ storage: localStorage, get: simklGet, importLibrary, quotaLow: () => simklQuotaLow(), isActive });
 export const realSimklImportDeps = (): SimklImportDeps => ({ get: simklGet });
 
+function overlayPendingSimklItems(items: SimklItems, ops: ReturnType<typeof pendingSimklOps>) {
+  for (const op of ops) {
+    if (op.list !== "watchlist" || op.ref.kind === "episode") continue;
+    const id = "imdb" in op.ref.ids ? op.ref.ids.imdb : `kitsu:${op.ref.ids.kitsu}`;
+    if (op.remove) delete items[id];
+    else if (typeof op.extra?.to === "string" && STATUSES.includes(op.extra.to as SimklStatus)) {
+      items[id] = { ...items[id], kind: items[id]?.kind ?? simklKindOf(op.ref), status: op.extra.to as SimklStatus };
+    }
+  }
+}
+
 export async function pullSimkl(space: string | null, link: SimklLink, deps: SimklPullDeps): Promise<SimklPullResult | null> {
   const LOW = Symbol(), caller = { token: link.token };
   const active = () => !deps.isActive || deps.isActive();
@@ -126,6 +139,7 @@ export async function pullSimkl(space: string | null, link: SimklLink, deps: Sim
       const items: SimklItems = {};
       for (const kind of SIMKL_KINDS) for (const e of entriesOf(kind, await getItems(kind, { extended: "ids_only" }))) items[e.id] = e.item;
       if (!active()) return null;
+      overlayPendingSimklItems(items, pendingSimklOps(space, deps.storage));
       itemStore.write(deps.storage, items, space);
       check();
       await pullSimklRatings(space, caller, deps.get, deps.storage);
@@ -134,17 +148,19 @@ export async function pullSimkl(space: string | null, link: SimklLink, deps: Sim
     }
     const ratingsRead = simklRatings(space, deps.storage) !== undefined;
     if (now.all === seen.all && ratingsRead) return { watched: 0, listed: 0 };
-    const items = { ...simklItems(space, deps.storage) }, since = Date.parse(seen.all) || 0, progress: Progress[] = [], library: LibraryItem[] = [];
+    const snapshot = simklItems(space, deps.storage), since = Date.parse(seen.all) || 0, progress: Progress[] = [], library: LibraryItem[] = [];
+    const removedKinds = new Map<SimklKind, Set<number>>();
+    const updatedItems: [string, SimklItem][] = [];
     for (const kind of SIMKL_KINDS) {
       const [was, is] = [seen.kinds[kind], now.kinds[kind]];
       if (timeMoved(is?.removed, was?.removed)) {
         const still = new Set(listOfKind(kind, await getItems(kind, { extended: "simkl_ids_only" })).map((v) => { const t = simklTitleOf(v); return t && isRecord(t.ids) ? positive(t.ids.simkl) : undefined; }).filter((n): n is number => !!n));
-        for (const [id, item] of Object.entries(items)) if (item.kind === kind && item.simkl && !still.has(item.simkl)) delete items[id];
+        removedKinds.set(kind, still);
       }
       if (!timeMoved(is?.lists, was?.lists)) continue;
       for (const e of entriesOf(kind, await getItems(kind, { date_from: seen.all, extended: "full", episode_watched_at: "yes" }))) {
-        const before = items[e.id];
-        items[e.id] = e.item;
+        const before = snapshot[e.id];
+        updatedItems.push([e.id, e.item]);
         progress.push(...watchedSince(e, since));
         if (link.watchlist && e.item.status === "plantowatch" && before?.status !== "plantowatch" && !library.some((l) => l.id === e.id)) library.push(watchlistRow(e));
       }
@@ -154,7 +170,13 @@ export async function pullSimkl(space: string | null, link: SimklLink, deps: Sim
     if (!active()) return null;
     if (progress.length || library.length) await deps.importLibrary(library, progress, space);
     if (!active()) return null;
-    itemStore.write(deps.storage, items, space);
+    const merged: SimklItems = { ...simklItems(space, deps.storage) };
+    for (const [kind, still] of removedKinds) {
+      for (const [id, item] of Object.entries(merged)) if (item.kind === kind && item.simkl && !still.has(item.simkl)) delete merged[id];
+    }
+    for (const [id, item] of updatedItems) merged[id] = item;
+    overlayPendingSimklItems(merged, pendingSimklOps(space, deps.storage));
+    itemStore.write(deps.storage, merged, space);
     keep();
     return { watched: progress.length, listed: library.length };
   } catch (e) { if (e === LOW) return null; throw e; }
