@@ -342,6 +342,21 @@ def fetch_wdqs_supplement(catalog: Dict[str, dict], apply_fribb, target: int = 4
     slices: List[Tuple[str, str, str, Optional[int]]] = []
 
     # Keep queries lean (no 2-hop P495/P297 or FILTER NOT EXISTS) so every WDQS slice returns in 5-15s!
+    # 0. Flagship animated TV series first (Q581714 + Q117467246, ordered by sitelinks desc) so iconic
+    #    shows like South Park, The Simpsons, Family Guy, Rick and Morty, Futurama, BoJack Horseman,
+    #    Adventure Time, Gravity Falls, and SpongeBob are NEVER dropped by the target cap!
+    for cls_q, tag in [("Q117467246", "anim_tv_series_top"), ("Q581714", "anim_series_top")]:
+        slices.append((
+            "series", tag,
+            f"""
+SELECT ?item ?imdb ?sitelinks ?label ?tmdb WHERE {{
+  ?item wdt:P31 wd:{cls_q} ; wdt:P345 ?imdb ; wikibase:sitelinks ?sitelinks .
+  FILTER(?sitelinks >= 10)
+  ?item rdfs:label ?label . FILTER(LANG(?label) = "en")
+  OPTIONAL {{ ?item wdt:P4983 ?tmdb . }}
+}} ORDER BY DESC(?sitelinks) LIMIT 2500""", None,
+        ))
+
     # 1. Recent 2019-2026 Movies
     for y in range(2026, 2018, -1):
         slices.append((
@@ -386,7 +401,8 @@ SELECT ?item ?imdb ?sitelinks ?label ?tmdb WHERE {{
     # 4. Mid-tier all-time TV series, miniseries, animated series, documentaries & films to hit 40k
     for cls_q, kind, tag, sl_min, sl_max, lim in [
         ("Q1259759", "series", "miniseries", 2, 999, 2500),
-        ("Q581714", "series", "anim_series", 2, 999, 2500),
+        ("Q117467246", "series", "anim_tv_series_mid", 2, 9, 2500),
+        ("Q581714", "series", "anim_series", 2, 9, 2500),
         ("Q93204", "movie", "doc_films", 2, 999, 3000),
         ("Q202866", "movie", "anim_films", 2, 999, 3000),
         ("Q5398426", "series", "series_sl3_7", 3, 7, 5000),
@@ -1351,8 +1367,8 @@ def main():
                 catalog[it["id"]] = it
 
         for bucket in (
-            fetch_base_bucket("series", ["Q5398426", "Q1259759", "Q581714", "Q526877"], q_series_all, min_sitelinks=3, exclude_non_fiction_tv=True),
-            fetch_base_bucket("series", ["Q5398426", "Q1259759", "Q581714", "Q526877"], q_series_rec, min_sitelinks=1, year_min=2018, exclude_non_fiction_tv=True),
+            fetch_base_bucket("series", ["Q5398426", "Q1259759", "Q581714", "Q117467246", "Q526877"], q_series_all, min_sitelinks=3, exclude_non_fiction_tv=True),
+            fetch_base_bucket("series", ["Q5398426", "Q1259759", "Q581714", "Q117467246", "Q526877"], q_series_rec, min_sitelinks=1, year_min=2018, exclude_non_fiction_tv=True),
         ):
             for it in bucket:
                 if it["id"] not in catalog:

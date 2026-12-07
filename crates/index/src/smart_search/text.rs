@@ -1,6 +1,7 @@
 //! Text normalization, diacritic folding, shared BM25F v2 tokenizer/stemmer,
 //! WordPiece tokenizer, and stack-allocated Damerau-Levenshtein.
 
+use serde::Deserialize;
 use std::collections::HashMap;
 
 /// Exact `STOPWORDS_V2` from `SPEC_V2.md §2.6`.
@@ -180,6 +181,141 @@ pub fn norm_title_v2(s: &str) -> String {
     out
 }
 
+/// Python-parity title/entity normalizer matching `scripts/smart-search/common_v2.py::norm_title_v2`:
+/// strips possessive `'s`/`’s` and treats remaining apostrophes/punctuation as word separators
+/// (`"Schindler's List" -> "schindler list"`, `"Palme d'Or" -> "palme d or"`).
+pub fn norm_title_py(s: &str) -> String {
+    let stripped = preprocess_possessives(&fold_latin_to_ascii(s));
+    let mut out = String::with_capacity(stripped.len());
+    let mut prev_space = true;
+    for ch in stripped.chars() {
+        if ch.is_ascii_alphanumeric() {
+            out.push(ch);
+            prev_space = false;
+        } else if !prev_space {
+            out.push(' ');
+            prev_space = true;
+        }
+    }
+    if out.ends_with(' ') {
+        out.pop();
+    }
+    out
+}
+
+/// Strips a leading English article (`"the "`, `"a "`, `"an "`) from an already-normalized title
+/// when the remaining body has at least 2 characters.
+pub fn strip_leading_article(norm: &str) -> Option<&str> {
+    for prefix in ["the ", "an ", "a "] {
+        if let Some(rest) = norm.strip_prefix(prefix) {
+            if rest.len() >= 2 {
+                return Some(rest);
+            }
+        }
+    }
+    None
+}
+
+/// Canonicalizes common title punctuation/abbreviation/numeral variants (`&` -> `and`, `pt` -> `part`,
+/// `vol` -> `volume`, trailing number words & Roman numerals `two`/`ii` -> `2`, `three`/`iii` -> `3`, etc.)
+/// so queries like `"dune part 2"`, `"dune pt ii"`, `"fast and furious"`, or `"kill bill vol 1"` match
+/// `"Dune: Part Two"`, `"Fast & Furious"`, and `"Kill Bill: Volume 1"`.
+pub fn canonical_title_variant(raw: &str) -> String {
+    let amp_expanded = if raw.contains('&') { raw.replace('&', " and ") } else { raw.to_string() };
+    let norm = norm_title_v2(&amp_expanded);
+    let toks: Vec<&str> = norm.split_whitespace().collect();
+    if toks.len() < 2 {
+        return norm;
+    }
+    let mut out = String::with_capacity(norm.len() + 4);
+    for (idx, &tok) in toks.iter().enumerate() {
+        if idx > 0 {
+            out.push(' ');
+        }
+        let prev = if idx > 0 { toks[idx - 1] } else { "" };
+        let mapped = match tok {
+            "pt" => "part",
+            "vol" => "volume",
+            "one" | "i"
+                if matches!(prev, "part" | "pt" | "volume" | "vol" | "chapter" | "episode" | "book" | "season") =>
+            {
+                "1"
+            }
+            "two" | "ii" if idx > 0 => "2",
+            "three" | "iii" if idx > 0 => "3",
+            "four" | "iv" if idx > 0 => "4",
+            "five" | "v" if idx > 0 && !matches!(prev, "the" | "a" | "an" | "of") => "5",
+            "six" | "vi" if idx > 0 => "6",
+            "seven" | "vii" if idx > 0 => "7",
+            "eight" | "viii" if idx > 0 => "8",
+            "nine" | "ix" if idx > 0 => "9",
+            "ten" if matches!(prev, "part" | "pt" | "volume" | "vol" | "chapter" | "episode" | "book" | "season") => {
+                "10"
+            }
+            other => other,
+        };
+        out.push_str(mapped);
+    }
+    out
+}
+
+/// Drops `" part "` immediately preceding a trailing digit (`"dune part 2" -> "dune 2"`) so users
+/// typing `"dune 2"` resolve directly to `"Dune: Part Two"` when no literal `"Dune 2"` exists.
+pub fn elide_part_before_number(canon: &str) -> Option<String> {
+    let toks: Vec<&str> = canon.split_whitespace().collect();
+    if toks.len() < 3 {
+        return None;
+    }
+    let n = toks.len();
+    if toks[n - 2] == "part" && toks[n - 1].bytes().all(|b| b.is_ascii_digit()) {
+        let mut out = String::with_capacity(canon.len());
+        for (i, &t) in toks.iter().enumerate() {
+            if i == n - 2 {
+                continue;
+            }
+            if !out.is_empty() {
+                out.push(' ');
+            }
+            out.push_str(t);
+        }
+        return Some(out);
+    }
+    None
+}
+
+/// Checks whether `title` starts with `prefix` at a clean word boundary (`title == prefix` or
+/// followed by `' '`).
+#[inline]
+pub fn starts_with_word_boundary(title: &str, prefix: &str) -> bool {
+    if !title.starts_with(prefix) {
+        return false;
+    }
+    title.len() == prefix.len() || title.as_bytes()[prefix.len()] == b' '
+}
+
+/// Checks whether `title` contains `phrase` bounded by start/end-of-string or spaces on both sides
+/// (e.g. `"frank herberts dune"` contains `"dune"`, whereas `"the woman in the dunes"` does NOT).
+pub fn contains_whole_phrase(title: &str, phrase: &str) -> bool {
+    if phrase.is_empty() || phrase.len() > title.len() {
+        return false;
+    }
+    let bytes = title.as_bytes();
+    let plen = phrase.len();
+    let mut start = 0usize;
+    while let Some(rel) = title[start..].find(phrase) {
+        let pos = start + rel;
+        let left_ok = pos == 0 || bytes[pos - 1] == b' ';
+        let right_ok = pos + plen == bytes.len() || bytes[pos + plen] == b' ';
+        if left_ok && right_ok {
+            return true;
+        }
+        // Advance by a full UTF-8 char width so multi-byte inputs never slice mid-codepoint.
+        let step = title[pos..].chars().next().map_or(1, char::len_utf8);
+        start = pos + step;
+    }
+    false
+}
+
 /// Strips spaces from a normalized title (`"spider man" -> "spiderman"`) for alias lookup.
 pub fn compact_title(norm: &str) -> String {
     norm.bytes().filter(|&b| b != b' ').map(|b| b as char).collect()
@@ -228,6 +364,96 @@ pub fn stem_v2(t: &str) -> String {
         s.truncate(s.len() - 1);
     }
     s
+}
+
+/// Exact v1 stopword set matching `polar-search-v1.bin` postings construction.
+const STOPWORDS_V1: &[&str] = &[
+    "a",
+    "an",
+    "the",
+    "and",
+    "or",
+    "but",
+    "of",
+    "in",
+    "on",
+    "at",
+    "to",
+    "for",
+    "with",
+    "about",
+    "by",
+    "from",
+    "as",
+    "is",
+    "are",
+    "was",
+    "were",
+    "be",
+    "been",
+    "it",
+    "its",
+    "this",
+    "that",
+    "these",
+    "those",
+    "i",
+    "me",
+    "my",
+    "you",
+    "your",
+    "we",
+    "they",
+    "them",
+    "something",
+    "some",
+    "any",
+    "really",
+    "very",
+    "just",
+    "want",
+    "watch",
+    "looking",
+    "find",
+    "give",
+];
+
+/// Stemmer matching `polar-search-v1.bin` BM25 postings keys verbatim.
+pub fn bm25_stem_v1(tok: &str) -> String {
+    let mut t = tok.to_ascii_lowercase();
+    if t.len() > 5 && t.ends_with("ies") {
+        t.truncate(t.len() - 3);
+        t.push('y');
+    } else if t.len() > 5 && t.ends_with("ing") {
+        t.truncate(t.len() - 3);
+    } else if t.len() > 4 && t.ends_with('s') && !t.ends_with("ss") {
+        t.truncate(t.len() - 1);
+    }
+    t
+}
+
+/// Tokenizes text for `polar-search-v1.bin` BM25 postings lookup.
+pub fn bm25_tokenize_v1(text: &str) -> Vec<String> {
+    let folded = fold_latin_to_ascii(text);
+    let mut out = Vec::new();
+    let mut cur = String::new();
+    let push = |out: &mut Vec<String>, t: String| {
+        if t.len() <= 1 || STOPWORDS_V1.contains(&t.as_str()) {
+            return;
+        }
+        out.push(bm25_stem_v1(&t));
+    };
+    for ch in folded.chars() {
+        if ch.is_ascii_alphanumeric() {
+            cur.push(ch);
+        } else if !cur.is_empty() {
+            push(&mut out, std::mem::take(&mut cur));
+        }
+    }
+    if !cur.is_empty() {
+        push(&mut out, cur);
+    }
+    out
 }
 
 /// Tokenizes text for BM25F v2 (`SPEC_V2.md §2.6`), joining canonical bigrams/trigrams
@@ -345,7 +571,52 @@ pub struct WordPiece {
     fold_diacritics: bool,
 }
 
+#[derive(Deserialize)]
+struct RawTokenizerJson {
+    model: RawWordPieceModelJson,
+}
+
+#[derive(Deserialize)]
+struct RawWordPieceModelJson {
+    vocab: HashMap<String, u32>,
+    #[serde(default)]
+    unk_token: Option<String>,
+    #[serde(default)]
+    continuing_subword_prefix: Option<String>,
+}
+
 impl WordPiece {
+    /// Parses a HuggingFace `tokenizer.json` WordPiece vocabulary (used by `PSRC v1`)
+    /// into the same compact zero-String pool layout used by `PSRC v2`.
+    pub fn from_json_str(s: &str) -> Result<Self, String> {
+        let raw: RawTokenizerJson = serde_json::from_str(s).map_err(|e| format!("tokenizer json: {e}"))?;
+        let unk_id = raw.model.unk_token.as_deref().and_then(|u| raw.model.vocab.get(u).copied()).unwrap_or(u32::MAX);
+        let cls_id = raw.model.vocab.get("[CLS]").copied().unwrap_or(u32::MAX);
+        let sep_id = raw.model.vocab.get("[SEP]").copied().unwrap_or(u32::MAX);
+        let prefix = raw.model.continuing_subword_prefix.unwrap_or_else(|| "##".to_string());
+
+        let max_id = raw.model.vocab.values().copied().max().map_or(0, |m| m as usize + 1);
+        let mut ordered: Vec<Option<String>> = vec![None; max_id];
+        for (tok, id) in raw.model.vocab {
+            if let Some(slot) = ordered.get_mut(id as usize) {
+                *slot = Some(tok);
+            }
+        }
+        let mut vocab_pool = Vec::with_capacity(max_id * 8);
+        let mut vocab_offsets = Vec::with_capacity(max_id + 1);
+        let mut vocab_hash = HashMap::with_capacity(max_id);
+        vocab_offsets.push(0u32);
+        for (id, entry) in ordered.into_iter().enumerate() {
+            if let Some(tok) = entry {
+                let bytes = tok.as_bytes();
+                vocab_hash.insert(fnv1a_64(bytes), id as u32);
+                vocab_pool.extend_from_slice(bytes);
+            }
+            vocab_offsets.push(vocab_pool.len() as u32);
+        }
+        Ok(Self { vocab_pool, vocab_offsets, vocab_hash, unk_id, cls_id, sep_id, prefix, fold_diacritics: true })
+    }
+
     pub fn from_binary_pool(
         pool: &[u8],
         offsets: &[u32],
@@ -404,7 +675,9 @@ impl WordPiece {
 
     pub fn encode_word(&self, word: &str, out: &mut Vec<u32>) {
         if word.len() > 200 {
-            out.push(self.unk_id);
+            if self.unk_id != u32::MAX {
+                out.push(self.unk_id);
+            }
             return;
         }
         if let Some(id) = self.lookup(word) {
@@ -441,7 +714,9 @@ impl WordPiece {
                 sub_ids.push(id);
                 start_idx = next_idx;
             } else {
-                out.push(self.unk_id);
+                if self.unk_id != u32::MAX {
+                    out.push(self.unk_id);
+                }
                 return;
             }
         }

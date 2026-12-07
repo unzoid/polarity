@@ -4,7 +4,7 @@ import type { MediaLike } from "./mpvMedia";
 export interface MediaTime { current: number; duration: number; }
 
 const ZERO: MediaTime = { current: 0, duration: 0 };
-const EVENTS = ["timeupdate", "loadedmetadata", "durationchange"] as const;
+const EVENTS = ["timeupdate", "seeking", "seeked", "loadedmetadata", "durationchange"] as const;
 const read = (m: MediaLike): MediaTime => ({ current: m.currentTime, duration: m.duration || 0 });
 
 export function useMediaTime<T>(media: MediaLike | null, select: (t: MediaTime) => T): T {

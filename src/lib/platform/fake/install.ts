@@ -71,18 +71,26 @@ const commands: Record<string, (a: Args) => unknown> = {
   },
   smart_search: () => ({ hits: [], mode: "semantic", correctedTitle: null, signals: [], elapsedMs: 0.4 }),
   smart_search_v2: (a) => {
-    const req = (a.req ?? {}) as { query?: string; pivot?: { anchorId?: string; anchorTitle?: string } | null };
-    const q = String(req.query ?? "").trim();
+    const req = (a.req ?? {}) as {
+      query?: string;
+      forceLiteral?: boolean;
+      pivot?: { anchorId?: string; anchorTitle?: string } | null;
+    };
+    const rawQ = String(req.query ?? "").trim();
+    const quoted = rawQ.length >= 3 && ((rawQ.startsWith('"') && rawQ.endsWith('"')) || (rawQ.startsWith("'") && rawQ.endsWith("'")));
+    const forceLiteral = !!req.forceLiteral || quoted;
+    const q = quoted ? rawQ.slice(1, -1).trim() : rawQ;
     const low = q.toLowerCase();
     const all = [...fx.movies, ...fx.series];
     const matched = q
-      ? all.filter((m) => m.name.toLowerCase().includes(low) || (m.genres ?? []).some((g) => low.includes(g.toLowerCase())))
+      ? all.filter((m) => m.name.toLowerCase().includes(low) || (!forceLiteral && (m.genres ?? []).some((g) => low.includes(g.toLowerCase()))))
       : req.pivot
         ? all.slice(0, 12)
         : [];
     const exact = matched.find((m) => m.name.toLowerCase() === low);
     const words = low.split(/\s+/).filter(Boolean);
     const looksSemantic =
+      !forceLiteral &&
       !exact &&
       (words.length >= 3 || /\b(90s|80s|2000s|funny|scary|cozy|short|under|like|moody|slow|dark|feel-good|uplifting)\b/.test(low));
     const hits = matched.slice(0, 24).map((m, idx) => ({
@@ -103,12 +111,12 @@ const commands: Record<string, (a: Args) => unknown> = {
         certBucket: 3,
         score: Math.max(0.2, 1 - idx * 0.04),
         exactTitle: exact?.id === m.id,
-        matchReasons: m.genres?.slice(0, 2) ?? [],
+        matchReasons: exact?.id === m.id ? ["Exact title"] : m.genres?.slice(0, 2) ?? [],
         whyTags: [],
       },
     }));
     return {
-      query: q,
+      query: rawQ,
       intent: req.pivot
         ? { kind: "pivotLike", anchorId: req.pivot.anchorId ?? "", anchorTitle: req.pivot.anchorTitle ?? "" }
         : exact
@@ -117,7 +125,7 @@ const commands: Record<string, (a: Args) => unknown> = {
             ? { kind: "semanticVibe" }
             : { kind: "lowConfidence" },
       confidence: exact ? 0.96 : looksSemantic ? 0.78 : 0.4,
-      shouldFetchLiveText: !req.pivot && (!looksSemantic || hits.length < 4),
+      shouldFetchLiveText: !req.pivot && (forceLiteral || !looksSemantic || hits.length < 4),
       mode: exact ? "exact" : looksSemantic ? "semantic" : "text",
       correctedTitle: null,
       signals: req.pivot

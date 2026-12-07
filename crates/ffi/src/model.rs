@@ -264,6 +264,7 @@ impl From<SmartSearchRequestFfi> for polar_index::SmartSearchRequest {
                 anchor_title: p.anchor_title,
                 modifier: p.modifier,
             }),
+            force_literal: false,
         }
     }
 }

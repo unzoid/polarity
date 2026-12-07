@@ -14,7 +14,7 @@ const TARGET = ".dk-profile-btn .avatar, .navbar-profile .avatar, .tv-nav-me .av
 function findTargetElement(): HTMLElement | null {
   for (const el of document.querySelectorAll<HTMLElement>(TARGET)) {
     // Note: <Avatar> carries aria-hidden itself (decorative), so only skip hidden/inert *ancestors*.
-    if (el.closest("[inert], .dk-profile-legacy") || el.parentElement?.closest("[aria-hidden='true']")) continue;
+    if (el.closest("[inert]") || el.parentElement?.closest("[aria-hidden='true']")) continue;
     return el;
   }
   return null;
@@ -22,7 +22,7 @@ function findTargetElement(): HTMLElement | null {
 
 function findTarget(): HTMLElement | null {
   for (const el of document.querySelectorAll<HTMLElement>(TARGET)) {
-    if (el.closest("[inert], .dk-profile-legacy") || el.parentElement?.closest("[aria-hidden='true']")) continue;
+    if (el.closest("[inert]") || el.parentElement?.closest("[aria-hidden='true']")) continue;
     const r = el.getBoundingClientRect();
     if (r.width > 0 && r.height > 0) return el;
   }

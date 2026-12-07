@@ -27,8 +27,8 @@ import { IconChevronRight, IconPlay } from "../phone/icons";
 import { ContinueUndoToast } from "./ContinueUndoToast";
 import "./continueControls.css";
 
-export const Poster = memo(function Poster({ item, entry, progress }: { item: MetaPreview; entry?: Progress; progress?: number }) {
-  return <SurfacePoster prefix="dk" item={item} entry={entry} progress={progress} />;
+export const Poster = memo(function Poster({ item, entry, progress, eager }: { item: MetaPreview; entry?: Progress; progress?: number; eager?: boolean }) {
+  return <SurfacePoster prefix="dk" item={item} entry={entry} progress={progress} eager={eager} />;
 });
 
 export function ProgressLine({ fraction }: { fraction: number }) {

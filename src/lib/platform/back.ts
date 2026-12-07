@@ -1,4 +1,5 @@
 import { exit, onBackButtonPress } from "@tauri-apps/api/app";
+import { warnFailed } from "../errors";
 import { call, inShell, type Unlisten } from "./bridge";
 import { os } from "./device";
 
@@ -70,8 +71,69 @@ export function leaveApp(scope: LeaveBridge = globalThis as LeaveBridge, quit: (
   return quit();
 }
 
-export function keepScreenOn(on: boolean, scope: ImmersiveBridge = globalThis as ImmersiveBridge): void {
-  if (os === "macos" && inShell) { void call<void>("player_keep_awake", { on }).catch(() => {}); return; }
+export const KEEP_AWAKE_RELEASE_GRACE_MS = 300;
+
+type AwakeCall = (command: string, args: { on: boolean }) => Promise<unknown>;
+
+let awakeRefs = 0;
+let awakeHeld = false;
+let awakeReleaseTimer: ReturnType<typeof setTimeout> | null = null;
+
+function clearAwakeReleaseTimer(): void {
+  if (awakeReleaseTimer !== null) {
+    clearTimeout(awakeReleaseTimer);
+    awakeReleaseTimer = null;
+  }
+}
+
+function inNativeDesktopShell(scope: ImmersiveBridge): boolean {
+  return (
+    os !== "android"
+    && (inShell || (typeof window !== "undefined" && "__TAURI_INTERNALS__" in window))
+    && typeof scope.polarActions?.postMessage !== "function"
+    && typeof scope.polarDevice?.keepAwake !== "function"
+  );
+}
+
+function sendKeepAwake(on: boolean, send: AwakeCall): void {
+  void send("player_keep_awake", { on }).catch(warnFailed("player_keep_awake"));
+}
+
+/** Resets refcount & pending desktop release grace timer (for unit/DOM tests). */
+export function resetKeepScreenOn(): void {
+  clearAwakeReleaseTimer();
+  awakeRefs = 0;
+  awakeHeld = false;
+}
+
+export function keepScreenOn(
+  on: boolean,
+  scope: ImmersiveBridge = globalThis as ImmersiveBridge,
+  send?: AwakeCall,
+): void {
+  const nativeSend = send ?? (inNativeDesktopShell(scope) ? call : null);
+  if (nativeSend) {
+    if (on) {
+      awakeRefs++;
+      clearAwakeReleaseTimer();
+      if (!awakeHeld) {
+        awakeHeld = true;
+        sendKeepAwake(true, nativeSend);
+      }
+    } else {
+      if (awakeRefs > 0) awakeRefs--;
+      if (awakeRefs === 0 && awakeHeld && awakeReleaseTimer === null) {
+        awakeReleaseTimer = setTimeout(() => {
+          awakeReleaseTimer = null;
+          if (awakeRefs === 0 && awakeHeld) {
+            awakeHeld = false;
+            sendKeepAwake(false, nativeSend);
+          }
+        }, KEEP_AWAKE_RELEASE_GRACE_MS);
+      }
+    }
+    return;
+  }
   postOrFallback(scope.polarActions, on ? "awake:on" : "awake:off", () => scope.polarDevice?.keepAwake?.(on));
 }
 

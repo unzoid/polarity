@@ -421,10 +421,20 @@ mod imp {
         fields: &[String],
         bars: (i64, i64),
     ) -> Result<(), Lookahead> {
+        let mpv = &app.state::<AppState>().mpv;
+        let is_remote = polar_player::allow::is_web_url(url);
+        while is_remote && mpv.is_buffering() {
+            if !wanted(app, run, reader, load) {
+                return Ok(());
+            }
+            tokio::select! {
+                _ = tokio::time::sleep(Duration::from_millis(500)) => {}
+                _ = mpv.ahead_notify.notified() => {}
+            }
+        }
         let mut p = self::start("ahead", false).await.ok_or(Lookahead::NoReader)?;
         let video = p.open(url, fields).await.ok_or(Lookahead::NotOpened)?;
         let duration = video.duration.ok_or(Lookahead::Live)?;
-        let mpv = &app.state::<AppState>().mpv;
         // Opening took a while: it may have been stopped meanwhile.
         if !wanted(app, run, reader, load) {
             return Ok(());
@@ -439,6 +449,14 @@ mod imp {
         let mut at_end = false;
         let mut exact = Exact { probe: None };
         while wanted(app, run, reader, load) {
+            // Pause remote lookahead & exact seeks while main playback is buffering for cache.
+            if is_remote && mpv.is_buffering() {
+                tokio::select! {
+                    _ = tokio::time::sleep(Duration::from_millis(500)) => {}
+                    _ = mpv.ahead_notify.notified() => {}
+                }
+                continue;
+            }
             // Frames a step would show first (the viewer waits on them), then cuts between keyframes.
             let job = mpv
                 .ahead

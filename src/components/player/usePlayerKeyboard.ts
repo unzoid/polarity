@@ -1,5 +1,5 @@
 import { useEffect, useRef } from "react";
-import { actionFor, type Action } from "../../lib/settings";
+import { actionFor, isSettingsOpen, type Action } from "../../lib/settings";
 import { dismissTop } from "../../lib/ui";
 import { focusEl, KEY_DIRS, move, navigables } from "../../tv/spatial";
 import { isTvMode } from "../../tv/tvMode";
@@ -7,8 +7,19 @@ import { isTvMode } from "../../tv/tvMode";
 const REPEATABLE_ACTIONS: ReadonlySet<Action | "escape"> = new Set(["seekBack", "seekForward", "volumeUp", "volumeDown", "frameBack", "frameForward"]);
 const PROMPT_ZONES = ".next-up, .skip-button, .rating-prompt, .player-status, .sleep-prompt, .sleep-ended";
 const CHROME_ZONES = ".player-bottom, .player-top, .player-center, .player-yt-bar, .dk-pl-top, .dk-pl-bottom, .dk-pl-center";
+const OPEN_DIALOG =
+  '[role="dialog"]:not([hidden]):not([aria-hidden="true"]):not([data-closed]):not([data-open="false"]):not(.dk-dlg-frame):not(.ps-sheet), ' +
+  '[role="alertdialog"]:not([hidden]):not([aria-hidden="true"]):not([data-closed]):not([data-open="false"])';
 
 const isBack = (e: KeyboardEvent) => e.key === "Escape" || (isTvMode() && (e.key === "Backspace" || e.key === "GoBack" || e.key === "BrowserBack"));
+
+function hasOpenDialog(): boolean {
+  for (const el of document.querySelectorAll(OPEN_DIALOG)) {
+    if (el.closest("[inert], [hidden], [aria-hidden='true']")) continue;
+    return true;
+  }
+  return false;
+}
 
 export function usePlayerKeyboard(
   enabled: boolean,
@@ -22,15 +33,19 @@ export function usePlayerKeyboard(
   useEffect(() => {
     if (!enabled) return;
     const onKey = (e: KeyboardEvent) => {
+      if (e.defaultPrevented || isSettingsOpen()) return;
       if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement || e.target instanceof HTMLSelectElement) return;
       const target = e.target as HTMLElement | null;
-      if (target?.closest?.("[aria-haspopup=listbox], [role=listbox], .srcf-popover, [role=menu], .party-link-confirm")) return;
+      if (target?.closest?.("[aria-haspopup=listbox], [role=listbox], .srcf-popover, [role=menu], .party-link-confirm, [role=dialog]:not(.sleep-ended):not(.dk-pl-sheet-layer), [role=alertdialog]:not(.sleep-prompt)")) return;
       if ((e.key === " " || e.key === "Enter") && target?.closest?.(".dk-pl-sheet-layer")) return;
       if (target?.closest?.(".source-info, .tv-source-menu")) {
-        if (isBack(e) && e.key !== "Escape" && dismissTop()) e.preventDefault();
+        if (isBack(e) && dismissTop()) e.preventDefault();
         return;
       }
-      if (isBack(e) && e.key !== "Escape" && dismissTop()) { e.preventDefault(); return; }
+      if (isBack(e)) {
+        if (dismissTop()) { e.preventDefault(); return; }
+        if (target?.closest?.("[role=dialog], [role=alertdialog]") || hasOpenDialog()) return;
+      }
 
       const dir = KEY_DIRS[e.key];
       const tv = isTvMode();

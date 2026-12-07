@@ -8,6 +8,7 @@
 //! hover sweeps ("latest wins"), and shuts the worker down automatically after
 //! 45 seconds of idle time, on stop, or on app exit.
 
+use std::sync::atomic::AtomicBool;
 use std::sync::Arc;
 
 use polar_player::thumbs::ThumbResponse;
@@ -39,13 +40,23 @@ impl ThumbEngine {
     }
 
     /// Grab (or return from LRU cache) a thumbnail near `time_s` for `source`.
-    pub(super) async fn grab(&self, source: SourceInfo, time_s: f64, duration_s: f64) -> ThumbResponse {
-        imp::grab(&self.inner, source, time_s, duration_s).await
+    /// Yields without opening a remote connection while main playback is `buffering`.
+    pub(super) async fn grab(
+        &self,
+        source: SourceInfo,
+        time_s: f64,
+        duration_s: f64,
+        buffering: &Arc<AtomicBool>,
+    ) -> ThumbResponse {
+        imp::grab(&self.inner, source, time_s, duration_s, buffering).await
     }
 }
 
 #[cfg(not(desktop))]
 mod imp {
+    use std::sync::atomic::AtomicBool;
+    use std::sync::Arc;
+
     use polar_player::thumbs::{ThumbResponse, ThumbUnavailable};
 
     use crate::player::SourceInfo;
@@ -61,7 +72,13 @@ mod imp {
 
     pub(super) fn stop(_inner: &Inner) {}
 
-    pub(super) async fn grab(_inner: &Inner, _source: SourceInfo, _time_s: f64, _duration_s: f64) -> ThumbResponse {
+    pub(super) async fn grab(
+        _inner: &Inner,
+        _source: SourceInfo,
+        _time_s: f64,
+        _duration_s: f64,
+        _buffering: &Arc<AtomicBool>,
+    ) -> ThumbResponse {
         ThumbResponse::Unavailable { reason: ThumbUnavailable::ThisDevice }
     }
 }
@@ -102,6 +119,7 @@ mod imp {
         source: SourceInfo,
         bucket: u32,
         target_s: f64,
+        buffering: Arc<AtomicBool>,
         reply: oneshot::Sender<ThumbResponse>,
     }
 
@@ -131,7 +149,13 @@ mod imp {
         reset(inner, 0);
     }
 
-    pub(super) async fn grab(inner: &Arc<Inner>, source: SourceInfo, time_s: f64, duration_s: f64) -> ThumbResponse {
+    pub(super) async fn grab(
+        inner: &Arc<Inner>,
+        source: SourceInfo,
+        time_s: f64,
+        duration_s: f64,
+        buffering: &Arc<AtomicBool>,
+    ) -> ThumbResponse {
         if source.torrent {
             return ThumbResponse::Unavailable { reason: ThumbUnavailable::Torrent };
         }
@@ -147,11 +171,16 @@ mod imp {
         if let Some(cached) = inner.cache.locked().get(source.load, bucket) {
             return ThumbResponse::ready(cached, bucket);
         }
+        // Yield remote thumbnail grabs while main playback is buffering so a second HTTP
+        // connection never steals bandwidth or triggers CDN rate-limits.
+        if polar_player::allow::is_web_url(&source.url) && buffering.load(Ordering::Acquire) {
+            return ThumbResponse::Superseded;
+        }
 
         inner.stop_requested.store(false, Ordering::SeqCst);
         let gen = inner.gen.load(Ordering::SeqCst);
         let (tx, rx) = oneshot::channel();
-        let job = PendingJob { gen, source, bucket, target_s, reply: tx };
+        let job = PendingJob { gen, source, bucket, target_s, buffering: Arc::clone(buffering), reply: tx };
         if let Some(old) = inner.pending.locked().replace(job) {
             let _ = old.reply.send(ThumbResponse::Superseded);
         }
@@ -274,6 +303,10 @@ mod imp {
                 let _ = job.reply.send(ThumbResponse::ready(cached, job.bucket));
                 continue;
             }
+            if polar_player::allow::is_web_url(&job.source.url) && job.buffering.load(Ordering::Acquire) {
+                let _ = job.reply.send(ThumbResponse::Superseded);
+                continue;
+            }
 
             // Start the headless mpv process lazily.
             if worker.is_none() {
@@ -314,8 +347,11 @@ mod imp {
                 }
             }
 
-            // Bail early if a newer load or hover replaced this job while we were opening.
-            if job.gen != inner.gen.load(Ordering::SeqCst) || inner.pending.locked().is_some() {
+            // Bail early if a newer load or hover replaced this job, or main playback started buffering.
+            if job.gen != inner.gen.load(Ordering::SeqCst)
+                || inner.pending.locked().is_some()
+                || (polar_player::allow::is_web_url(&job.source.url) && job.buffering.load(Ordering::Acquire))
+            {
                 let _ = job.reply.send(ThumbResponse::Superseded);
                 continue;
             }

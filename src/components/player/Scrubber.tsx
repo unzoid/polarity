@@ -13,7 +13,7 @@ const BOOKMARK_HIT_PX = 10;
 const SEGMENT_KINDS = ["recap", "intro", "outro", "postCredits"] as const;
 type SegmentKind = (typeof SEGMENT_KINDS)[number];
 const SEGMENT_LABEL: Record<SegmentKind, string> = { recap: "Recap", intro: "Intro", outro: "Credits", postCredits: "Post-Credits" };
-const PLAYHEAD_EVENTS = ["play", "playing", "pause", "timeupdate"] as const;
+const PLAYHEAD_EVENTS = ["play", "playing", "pause", "timeupdate", "seeking", "seeked"] as const;
 const BUFFER_EVENTS = ["progress", "seeked", "loadedmetadata", "durationchange", "emptied"] as const;
 const CHAPTER_EVENTS = ["chapters", "loadedmetadata", "durationchange"] as const;
 

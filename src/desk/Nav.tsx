@@ -6,8 +6,8 @@ import { addRecentSearch, clearSearchPivot, setSearchText, useSearchActivity, us
 import { useSettings } from "../lib/net";
 import { useRouter, type Entry } from "../lib/router";
 import { shortcutText, usePrefs } from "../lib/settings";
-import { accentSpectrum, resolveAccent, useAppliedScheme } from "../lib/theme";
-import { preloadGlass, useExpandingGlass, useFormFactor, whenIdle } from "../lib/ui";
+import { accentSpectrum, resolveAccent } from "../lib/theme";
+import { useFormFactor } from "../lib/ui";
 import { IconSearch } from "../phone/icons";
 import { DownloadsButton, Notifications, TvModeButton } from "./Bar";
 import type { HomeView } from "./DeskHome";
@@ -23,13 +23,14 @@ export const focusNavSearch = () => window.dispatchEvent(new Event("dk-search"))
  * you're on in a soft pill), then search, Downloads, the bell and your profile. Clear over the page's top; once
  * the page scrolls under it, it takes the page's colour (`--c`, set by DeskApp).
  */
-export const NavBar = memo(function NavBar({ root, pages, homeView, onHomeView, z, suspended = false, inert = false }: { root: Entry; pages: Entry[]; homeView: HomeView; onHomeView: (v: HomeView) => void; z: number; suspended?: boolean; inert?: boolean }) {
+export const NavBar = memo(function NavBar({ root, pages, homeView, onHomeView, z, inert = false }: { root: Entry; pages: Entry[]; homeView: HomeView; onHomeView: (v: HomeView) => void; z: number; inert?: boolean }) {
   const { tab, backTo } = useRouter();
   const { animeEnabled } = usePrefs();
   const { data: settings } = useSettings();
   const at = root.route.name;
   const toRoot = () => pages.length > 1 && backTo(root.key);
   const home = (view: HomeView) => {
+    clearSearchPivot();
     const sameView =
       at === "home" &&
       pages.length === 1 &&
@@ -43,7 +44,10 @@ export const NavBar = memo(function NavBar({ root, pages, homeView, onHomeView, 
     if (at !== "home") tab({ name: "home" });
     else toRoot();
   };
-  const section = (name: "anime" | "library" | "calendar") => (at === name ? toRoot() : tab({ name }));
+  const section = (name: "anime" | "library" | "calendar") => {
+    clearSearchPivot();
+    return at === name ? toRoot() : tab({ name });
+  };
   const topPage = pages[pages.length - 1];
   const pushedRoute = pages.length > 1 && topPage.route.name !== "detail" && topPage.route.name !== "anime-detail" ? topPage.route : null;
   const activeTab = pushedRoute
@@ -74,7 +78,7 @@ export const NavBar = memo(function NavBar({ root, pages, homeView, onHomeView, 
       </nav>
       <span className="dk-flex" data-tauri-drag-region />
       <div className="dk-nav-actions">
-        <NavSearch onSearch={at === "search"} suspended={suspended} />
+        <NavSearch onSearch={at === "search"} />
         <QueueDrawer />
         <DownloadsButton />
         <Notifications />
@@ -86,7 +90,7 @@ export const NavBar = memo(function NavBar({ root, pages, homeView, onHomeView, 
   );
 });
 
-export function NavSearch({ onSearch, suspended = false }: { onSearch: boolean; suspended?: boolean }) {
+export function NavSearch({ onSearch }: { onSearch: boolean }) {
   const text = useSearchText();
   const pivot = useSearchPivot();
   const activity = useSearchActivity();
@@ -99,38 +103,22 @@ export function NavSearch({ onSearch, suspended = false }: { onSearch: boolean; 
   const { tab } = useRouter();
   const input = useRef<HTMLInputElement>(null);
   const wrap = useRef<HTMLDivElement>(null);
-  const innerRef = useRef<HTMLDivElement>(null);
-  const btnRef = useRef<HTMLButtonElement>(null);
   const [open, setOpen] = useState(onSearch || !!text || !!pivot);
   const shown = open || onSearch || !!text || !!pivot;
   const hasQuery = shown && (!!text.trim() || !!pivot);
   const phase = hasQuery ? activity.phase : "idle";
-  const showDoneRing = phase === "settled" && activity.doneSeq > 0;
+  const [ringSeq, setRingSeq] = useState(0);
+  const seenDoneSeq = useRef(activity.doneSeq);
+  useEffect(() => {
+    if (phase === "settled" && activity.doneSeq > seenDoneSeq.current) {
+      seenDoneSeq.current = activity.doneSeq;
+      setRingSeq(activity.doneSeq);
+    } else if (phase !== "settled") {
+      seenDoneSeq.current = activity.doneSeq;
+      setRingSeq(0);
+    }
+  }, [phase, activity.doneSeq]);
   const canClear = shown && (!!text || !!pivot || onSearch);
-  const appearance = useAppliedScheme();
-  useExpandingGlass(wrap, {
-    open: shown,
-    suspended,
-    appearance,
-    material: "regular",
-    tintAmount: "clear",
-    specular: true,
-    adaptive: true,
-    radius: "capsule",
-    root: () => wrap.current?.closest<HTMLElement>(".dk-main") ?? document.body,
-    closedWidth: () => btnRef.current?.offsetWidth || wrap.current?.offsetHeight || 40,
-    onFrame: ({ progress, x }) => {
-      if (innerRef.current) innerRef.current.style.clipPath = `inset(0 0 0 ${x}px round 999px)`;
-      if (btnRef.current) btnRef.current.style.transform = `translateX(${x}px)`;
-      if (input.current) input.current.style.opacity = String(Math.min(1, Math.max(0, (progress - 0.35) / 0.65)));
-    },
-    onReset: () => {
-      if (innerRef.current) innerRef.current.style.clipPath = "";
-      if (btnRef.current) btnRef.current.style.transform = "";
-      if (input.current) input.current.style.opacity = "";
-    },
-  });
-  useEffect(() => whenIdle(preloadGlass, 800), []);
   useEffect(() => {
     const focus = () => { setOpen(true); requestAnimationFrame(() => input.current?.focus()); };
     window.addEventListener("dk-search", focus);
@@ -162,75 +150,70 @@ export function NavSearch({ onSearch, suspended = false }: { onSearch: boolean; 
       data-phase={phase !== "idle" ? phase : undefined}
       style={spectrumStyle}
     >
-      {phase === "searching" && <span className="dk-search-beam" data-lg-ignore="" aria-hidden />}
-      {showDoneRing && (
-        <span key={activity.doneSeq} className="dk-search-done-ring" data-lg-ignore="" aria-hidden />
+      {shown && <span className="dk-search-beam" aria-hidden />}
+      {ringSeq > 0 && (
+        <span key={ringSeq} className="dk-search-done-ring" onAnimationEnd={() => setRingSeq(0)} aria-hidden />
       )}
-      <div ref={innerRef} className="dk-nav-search-inner" data-lg-ignore="">
-        <Tip content="Search" shortcut={shortcutText("search")} side="bottom" disabled={shown}>
-          <button
-            ref={btnRef}
-            type="button" className="dk-nav-search-btn" aria-label={shown ? "Focus search" : "Search"} aria-expanded={shown}
-            onPointerEnter={preloadGlass}
-            onFocus={preloadGlass}
-            onClick={() => {
-              if (!shown) { setOpen(true); tab({ name: "search" }); requestAnimationFrame(() => input.current?.focus()); }
-              else input.current?.focus();
-            }}
-          >
-            <IconSearch size={22} stroke={2} />
-          </button>
-        </Tip>
-        <input
-          ref={input}
-          type="search"
-          aria-label="Search"
-          autoComplete="off"
-          spellCheck={false}
-          placeholder={placeholder}
-          tabIndex={shown ? 0 : -1}
-          value={text}
-          onChange={(e) => {
-            setSearchText(e.target.value);
-            if (e.target.value.trim() && !onSearch) tab({ name: "search" });
+      <Tip content="Search" shortcut={shortcutText("search")} side="bottom" disabled={shown}>
+        <button
+          type="button" className="dk-nav-search-btn" aria-label={shown ? "Focus search" : "Search"} aria-expanded={shown}
+          onClick={() => {
+            if (!shown) { setOpen(true); tab({ name: "search" }); requestAnimationFrame(() => input.current?.focus()); }
+            else input.current?.focus();
           }}
-          onBlur={(e) => {
-            if (!text && !pivot && !onSearch && !wrap.current?.contains(e.relatedTarget as Node | null)) setOpen(false);
-          }}
-          onKeyDown={(e) => {
-            if (e.key === "Enter") {
-              const q = text.trim();
-              if (q) addRecentSearch(q);
-              const firstHit = document.querySelector<HTMLElement>(".dk-search .dk-poster, .dk-search .dk-search-person");
-              if (firstHit) {
-                e.preventDefault();
-                firstHit.focus();
-              }
-              return;
+        >
+          <IconSearch size={22} stroke={2} />
+        </button>
+      </Tip>
+      <input
+        ref={input}
+        type="search"
+        aria-label="Search"
+        autoComplete="off"
+        spellCheck={false}
+        placeholder={placeholder}
+        tabIndex={shown ? 0 : -1}
+        value={text}
+        onChange={(e) => {
+          setSearchText(e.target.value);
+          if (e.target.value.trim() && !onSearch) tab({ name: "search" });
+        }}
+        onBlur={(e) => {
+          if (!text && !pivot && !onSearch && !wrap.current?.contains(e.relatedTarget as Node | null)) setOpen(false);
+        }}
+        onKeyDown={(e) => {
+          if (e.key === "Enter") {
+            const q = text.trim();
+            if (q) addRecentSearch(q);
+            const firstHit = document.querySelector<HTMLElement>(".dk-search .dk-poster, .dk-search .dk-search-person");
+            if (firstHit) {
+              e.preventDefault();
+              firstHit.focus();
             }
-            if (e.key !== "Escape") return;
-            e.preventDefault();
-            if (text) setSearchText("");
-            else if (pivot) clearSearchPivot();
-            else leave();
-          }}
-        />
-        <Tip content="Close search" shortcut="Esc" side="bottom" disabled={!canClear}>
-          <button
-            type="button"
-            className="dk-nav-search-clear"
-            aria-label="Close search"
-            tabIndex={canClear ? 0 : -1}
-            data-visible={canClear ? "" : undefined}
-            onPointerDown={(e) => e.preventDefault()}
-            onClick={leave}
-          >
-            <svg width="14" height="14" viewBox="0 0 14 14" aria-hidden>
-              <path d="M2 2l10 10M12 2L2 12" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" />
-            </svg>
-          </button>
-        </Tip>
-      </div>
+            return;
+          }
+          if (e.key !== "Escape") return;
+          e.preventDefault();
+          if (text) setSearchText("");
+          else if (pivot) clearSearchPivot();
+          else leave();
+        }}
+      />
+      <Tip content="Close search" shortcut="Esc" side="bottom" disabled={!canClear}>
+        <button
+          type="button"
+          className="dk-nav-search-clear"
+          aria-label="Close search"
+          tabIndex={canClear ? 0 : -1}
+          data-visible={canClear ? "" : undefined}
+          onPointerDown={(e) => e.preventDefault()}
+          onClick={leave}
+        >
+          <svg width="14" height="14" viewBox="0 0 14 14" aria-hidden>
+            <path d="M2 2l10 10M12 2L2 12" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" />
+          </svg>
+        </button>
+      </Tip>
     </div>
   );
 }

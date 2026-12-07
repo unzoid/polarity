@@ -93,6 +93,12 @@ where
     result
 }
 
+/// Drops any memoized probe entry matching `url` (either the original input URL or a resolved
+/// redirected `final_url`) so mid-watch retries re-resolve fresh signed CDN URLs.
+pub fn invalidate(url: &str) {
+    probe::invalidate_url(url);
+}
+
 /// The URL the player should open, or why this source won't play.
 /// With `id`, every step is reported to the webview. `headers` are the ones
 /// the player sends (`polar_player::headers::playback_headers`). `link`: a link the user chose
@@ -309,5 +315,70 @@ mod tests {
         }
         assert!(validate_probe_url("https://media.example.invalid/video.mkv").is_ok());
         assert!(validate_probe_url("http://127.0.0.1:8080/video.mkv").is_ok());
+    }
+
+    #[tokio::test]
+    async fn invalidate_evicts_cached_redirect_by_input_or_final_url() {
+        let target_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let target_addr = target_listener.local_addr().unwrap();
+        let target_hits = Arc::new(AtomicUsize::new(0));
+        let target_hits_srv = Arc::clone(&target_hits);
+        let target_srv = tokio::spawn(async move {
+            loop {
+                let Ok((mut sock, _)) = target_listener.accept().await else { break };
+                let target_hits_srv = Arc::clone(&target_hits_srv);
+                tokio::spawn(async move {
+                    let mut buf = [0u8; 1024];
+                    let _ = sock.read(&mut buf).await;
+                    target_hits_srv.fetch_add(1, Ordering::SeqCst);
+                    let body = b"\x1a\x45\xdf\xa3";
+                    let resp = format!(
+                        "HTTP/1.1 206 Partial Content\r\nContent-Type: video/x-matroska\r\nContent-Range: bytes 0-3/50000000\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                        body.len()
+                    );
+                    let _ = sock.write_all(resp.as_bytes()).await;
+                    let _ = sock.write_all(body).await;
+                });
+            }
+        });
+
+        let final_url = format!("http://{target_addr}/signed.mkv");
+        let redir_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let redir_addr = redir_listener.local_addr().unwrap();
+        let final_url_srv = final_url.clone();
+        let redir_srv = tokio::spawn(async move {
+            loop {
+                let Ok((mut sock, _)) = redir_listener.accept().await else { break };
+                let loc = final_url_srv.clone();
+                tokio::spawn(async move {
+                    let mut buf = [0u8; 1024];
+                    let _ = sock.read(&mut buf).await;
+                    let resp = format!(
+                        "HTTP/1.1 302 Found\r\nLocation: {loc}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                    );
+                    let _ = sock.write_all(resp.as_bytes()).await;
+                });
+            }
+        });
+
+        let input_url = format!("http://{redir_addr}/resolve");
+        // Populate probe cache via stream_ready (which always probes localhost too).
+        assert!(matches!(stream_ready(input_url.clone(), None).await, Readiness::Ready { .. }));
+        assert_eq!(target_hits.load(Ordering::SeqCst), 1);
+        assert_eq!(stream_ready(input_url.clone(), None).await, Readiness::Ready { ms: 0 });
+        assert_eq!(target_hits.load(Ordering::SeqCst), 1);
+
+        // Invalidate using the resolved final URL: next check must hit the server again.
+        invalidate(&final_url);
+        assert!(matches!(stream_ready(input_url.clone(), None).await, Readiness::Ready { .. }));
+        assert_eq!(target_hits.load(Ordering::SeqCst), 2);
+
+        // Invalidate using the original input URL as well.
+        invalidate(&input_url);
+        assert!(matches!(stream_ready(input_url, None).await, Readiness::Ready { .. }));
+        assert_eq!(target_hits.load(Ordering::SeqCst), 3);
+
+        target_srv.abort();
+        redir_srv.abort();
     }
 }

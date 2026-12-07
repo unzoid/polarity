@@ -18,6 +18,12 @@ describe("search helpers", () => {
     expect(rowsFor("horror", true)).toEqual(["movieGenre", "anime", "movies", "series"]);
     expect(rowsFor("Western", false)).toEqual(["movieGenre", "seriesGenre", "movies", "series", "anime"]);
     expect(rowsFor("glass orchard", false)).toEqual(["movies", "series", "anime"]);
+    // Short & tricky titles (2-char "Up", vibe/genre/country-adjacent titles) stay title rows, never genre rows.
+    for (const q of ["Up", "Her", "Dune", "South Park", "Dark", "Oldboy", "True Detective", "The French Dispatch"]) {
+      expect(q.length >= searchMinLength(q)).toBe(true);
+      expect(genreOf(q)).toBeUndefined();
+      expect(rowsFor(q, false)).toEqual(["movies", "series", "anime"]);
+    }
   });
 
   test("filterEpisodes matches blank, numbers, prefixes, text, and custom display numbers", () => {

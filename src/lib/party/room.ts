@@ -40,8 +40,10 @@ const REFUSED: Record<Refusal, string> = { locked: "This watch party is locked. 
 
 export type PartyRoom = ReturnType<typeof createPartyRoom>;
 type MsgHandlers = { [K in PartyMessage["t"]]: (msg: Extract<PartyMessage, { t: K }>, raw: Record<string, unknown>) => void };
+const RECONNECT_BASE_MS = 500, RECONNECT_MAX_MS = 15_000, RECONNECT_STABLE_MS = 10_000;
 const freshRt = () => ({
   rtts: [] as number[], listed: [] as Member[], cancelJoinTimeout: null as (() => void) | null, cancelEntry: null as (() => void) | null,
+  cancelReconnect: null as (() => void) | null, reconnectAttempts: 0, joinedAt: 0,
   earlyRelay: null as Record<string, unknown> | null, staleSince: null as number | null, placeInLine: false, presenceSeen: false,
   roomSeen: false, rulesBy: "", unanswered: 0, joinStarted: 0, unconfirmed: 0, sentSeq: 0, refusedV: 0, lastRenew: -Infinity,
 });
@@ -115,11 +117,20 @@ export function createPartyRoom(deps: PartyDeps) {
     }, Math.max(now + wait, free) - now);
   }
   const reopen = (why: string) => {
-    if (!link) return;
-    say(why);
+    if (!link || rt.cancelReconnect) return;
+    if (rt.joinedAt > 0 && clock.now() - rt.joinedAt >= RECONNECT_STABLE_MS) rt.reconnectAttempts = 0;
+    const base = Math.min(RECONNECT_BASE_MS * 2 ** rt.reconnectAttempts, RECONNECT_MAX_MS);
+    const jitter = deps.randomBytes(1)[0] / 255;
+    const wait = Math.round(base * (1 + 0.25 * jitter));
+    rt.reconnectAttempts = Math.min(rt.reconnectAttempts + 1, 10);
+    rt.joinedAt = 0;
+    say(`${why} (in ${wait} ms)`);
     rt.unanswered = 0;
     update({ status: "error" });
-    link.reconnect();
+    rt.cancelReconnect = later(() => {
+      rt.cancelReconnect = null;
+      link?.reconnect();
+    }, wait);
   };
 
   function openSession(code: string, me: Pick<Member, "name" | "avatar">, memberPatch: Partial<Member>, statePatch: (id: string) => Partial<PartyState>, setup: (id: string, s: PartyState) => void) {
@@ -248,6 +259,9 @@ export function createPartyRoom(deps: PartyDeps) {
           if (detail?.setup) { if (pendingJoin) return failJoin(NOT_SET_UP); link?.close(); link = null; }
           return update({ status: "error", error: detail?.setup ? NOT_SET_UP : undefined });
         }
+        rt.cancelReconnect?.();
+        rt.cancelReconnect = null;
+        rt.joinedAt = clock.now();
         rt.unanswered = rt.unconfirmed = 0;
         sendEntry(0);
         for (const m of rt.listed) heard.set(m.id, Math.max(heard.get(m.id) ?? 0, clock.now()));

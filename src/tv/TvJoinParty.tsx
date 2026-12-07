@@ -1,4 +1,4 @@
-import { useRef } from "react";
+import { useEffect, useRef } from "react";
 import { KnockNote, useJoinParty } from "../components/party/PartyUI";
 import { BusyLabel } from "../components/BusyLabel";
 import { WatchParty } from "../components/icons";
@@ -10,14 +10,18 @@ import { TvKeyboard } from "./TvKeyboard";
 export function TvJoinParty() {
   const { profile } = useAccount();
   const ref = useRef<HTMLDivElement>(null);
-  useFocusTrap(ref);
+  useFocusTrap(ref, !!profile);
   const close = () => setJoinPartyOpen(false);
   const cancel = () => {
     if (getParty()?.knocking) leaveParty();
     setJoinPartyOpen(false);
   };
-  useBack(true, cancel);
-  const { code, change, submit, busy, error } = useJoinParty(profile!, close);
+  useBack(!!profile, cancel);
+  useEffect(() => {
+    if (!profile) setJoinPartyOpen(false);
+  }, [profile]);
+  const { code, change, submit, busy, error } = useJoinParty(profile ?? { name: "Guest", avatar: "guest" }, close);
+  if (!profile) return null;
 
   return (
     <div className="tv-panel tv-sources tv-name tv-join" ref={ref} tabIndex={-1} data-nav-scope role="dialog" aria-label="Join a watch party">

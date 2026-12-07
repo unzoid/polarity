@@ -4,9 +4,11 @@ Polarity Smart Search Objective Evaluation Harness (`eval_search.py`).
 
 Drives the compiled Rust `polar-search-eval` binary (auto-detecting PSRC v1 & v2)
 against `eval_queries.jsonl` (350 queries, 10 archetypes) and computes:
-  - Overall & per-archetype NDCG@10, MRR@10, Recall@20
+  - Overall & per-archetype NDCG@10, MRR@10, Recall@20, Franchise Recall@5
   - Negation Violation Rate (query-level & top-10 hit-level)
   - Title Hijack Rate (non-title queries hijacked by Exact/Fuzzy title gates)
+  - Semantic Hijack Rate (exact-title queries hijacked into semantic/filter/pivot mode)
+  - Intent Routing Accuracy & False Live-Suppression Rate (`should_fetch_live_text=false` on titles)
   - Hard Constraint Satisfaction Rate (multi-constraint queries)
   - p50 / p95 / p99 Query Latency (ms), Cold Load (ms), Steady RAM (MB), Index Size (MB)
 
@@ -585,6 +587,60 @@ def check_hard_constraint_ok(hc: Dict[str, Any], hit: Dict[str, Any]) -> Optiona
     return True if checked else None
 
 
+def check_intent_routing(
+    expected_intent: str,
+    res: Dict[str, Any],
+) -> Tuple[Optional[bool], Optional[bool], Optional[bool]]:
+    """Evaluate intent routing against `expected_intent`.
+
+    Returns `(intent_ok, semantic_hijacked, false_live_suppressed)`:
+      - `intent_ok`: True/False if `expected_intent` is recognized, else None.
+      - `semantic_hijacked`: True/False on `expected_intent == "exact_title"`, else None.
+      - `false_live_suppressed`: True/False on title intents when `should_fetch_live_text` is reported, else None.
+    """
+    exp = (expected_intent or "").strip().lower()
+    if not exp:
+        return None, None, None
+
+    intent_str = str(res.get("intent") or "").strip().lower()
+    mode_str = str(res.get("mode") or "").strip().lower()
+    signals = [str(s) for s in (res.get("signals") or [])]
+
+    is_exact = intent_str in ("exacttitle", "exact_title") or (not intent_str and mode_str == "exact")
+    is_fuzzy = intent_str in ("fuzzytitle", "fuzzy_title") or (not intent_str and mode_str == "fuzzy")
+    is_person = intent_str == "person"
+    is_pivot = intent_str in ("pivotlike", "pivot_like")
+    is_filter = intent_str in ("filterbrowse", "filter_browse")
+    is_semantic = intent_str in ("semanticvibe", "semantic_vibe") or (not intent_str and mode_str == "semantic")
+    has_entity_sig = any(s.startswith("entity:") for s in signals)
+
+    semantic_hijacked: Optional[bool] = None
+    false_live_suppressed: Optional[bool] = None
+
+    if exp == "exact_title":
+        semantic_hijacked = bool(is_semantic or is_filter or is_pivot or mode_str == "semantic")
+        intent_ok = is_exact
+        if "should_fetch_live_text" in res and res["should_fetch_live_text"] is not None:
+            false_live_suppressed = not bool(res["should_fetch_live_text"])
+    elif exp == "fuzzy_title":
+        intent_ok = is_fuzzy or is_exact
+        if "should_fetch_live_text" in res and res["should_fetch_live_text"] is not None:
+            false_live_suppressed = not bool(res["should_fetch_live_text"])
+    elif exp == "pivot":
+        # Studio/creator pivots (e.g. "like studio ghibli but darker") intentionally resolve via Entity CSR.
+        intent_ok = is_pivot or (is_semantic and has_entity_sig)
+    elif exp == "entity":
+        intent_ok = is_person or ((is_semantic or is_filter) and (has_entity_sig or not intent_str))
+    elif exp == "filter":
+        intent_ok = is_filter or (is_semantic and len(signals) > 0)
+    elif exp == "semantic":
+        intent_ok = (is_semantic or is_filter) and not is_exact and not is_fuzzy
+    else:
+        return None, None, None
+
+    return intent_ok, semantic_hijacked, false_live_suppressed
+
+
 def evaluate_run(
     queries: List[Dict[str, Any]],
     meta: Dict[str, Any],
@@ -603,14 +659,19 @@ def evaluate_run(
     overall_mrr10_any: List[float] = []
     overall_recall20: List[float] = []
     overall_judged_cov10: List[float] = []
+    overall_franchise_recall5: List[float] = []
 
     neg_query_viols: List[float] = []
     neg_hit_viols: List[float] = []
     hijack_all_non_title: List[float] = []
     hijack_nearmiss: List[float] = []
+    semantic_hijacks: List[float] = []
+    intent_routing_hits: List[float] = []
+    false_live_suppressions: List[float] = []
     constraint_sat_hits: List[float] = []
 
     worst_failures: List[Dict[str, Any]] = []
+    intent_failures: List[Dict[str, Any]] = []
 
     for q in queries:
         qid = q["qid"]
@@ -734,6 +795,38 @@ def evaluate_run(
             pa["neg_q_viol"].append(q_viol)
             pa["neg_h_viol"].append(h_viol)
 
+        # Franchise Recall@5 on exact-title queries with >= 2 strong positive qrels (e.g. Dune, South Park)
+        exp_intent = str(q.get("expected_intent") or "").strip().lower()
+        if exp_intent == "exact_title" and strong_total >= 2:
+            fr_denom = min(5, strong_total)
+            fr_found = sum(1 for g in hit_grades[:5] if g >= 2)
+            fr_rec5 = fr_found / fr_denom
+            overall_franchise_recall5.append(fr_rec5)
+            pa["franchise_recall5"].append(fr_rec5)
+
+        # Intent Routing Accuracy, Semantic Hijack Rate, and False Live-Suppression Rate
+        intent_ok, sem_hijack, live_suppressed = check_intent_routing(exp_intent, res)
+        if intent_ok is not None:
+            intent_routing_hits.append(1.0 if intent_ok else 0.0)
+            pa["intent_routing_acc"].append(1.0 if intent_ok else 0.0)
+        if sem_hijack is not None:
+            semantic_hijacks.append(1.0 if sem_hijack else 0.0)
+            pa["semantic_hijack"].append(1.0 if sem_hijack else 0.0)
+        if live_suppressed is not None:
+            false_live_suppressions.append(1.0 if live_suppressed else 0.0)
+            pa["false_live_suppression"].append(1.0 if live_suppressed else 0.0)
+        if (intent_ok is False) or (sem_hijack is True) or (live_suppressed is True):
+            intent_failures.append({
+                "qid": qid,
+                "archetype": arch,
+                "query": q["query"],
+                "expected_intent": exp_intent,
+                "actual_intent": res.get("intent") or res.get("mode"),
+                "should_fetch_live_text": res.get("should_fetch_live_text"),
+                "signals": res.get("signals") or [],
+                "top3": [f"{h.get('title')} ({h.get('year')})" for h in hits[:3]],
+            })
+
         # Title Hijack Rate (only evaluated on expect_non_title=True queries)
         if q.get("expect_non_title"):
             intent_str = str(res.get("intent") or "").lower()
@@ -790,6 +883,14 @@ def evaluate_run(
             entry["neg_hit_viol_rate"] = round(mean(pa["neg_h_viol"]), 4)
         if pa["title_hijack"]:
             entry["title_hijack_rate"] = round(mean(pa["title_hijack"]), 4)
+        if pa["semantic_hijack"]:
+            entry["semantic_hijack_rate"] = round(mean(pa["semantic_hijack"]), 4)
+        if pa["intent_routing_acc"]:
+            entry["intent_routing_acc"] = round(mean(pa["intent_routing_acc"]), 4)
+        if pa["false_live_suppression"]:
+            entry["false_live_suppression_rate"] = round(mean(pa["false_live_suppression"]), 4)
+        if pa["franchise_recall5"]:
+            entry["franchise_recall5"] = round(mean(pa["franchise_recall5"]), 4)
         arch_summary[a] = entry
 
     return {
@@ -808,11 +909,15 @@ def evaluate_run(
             "mrr10": round(mean(overall_mrr10), 4),
             "mrr10_rel1": round(mean(overall_mrr10_any), 4),
             "recall20": round(mean(overall_recall20), 4),
+            "franchise_recall5": round(mean(overall_franchise_recall5), 4) if overall_franchise_recall5 else None,
             "judged_cov10": round(mean(overall_judged_cov10), 4),
             "neg_query_viol_rate": round(mean(neg_query_viols), 4),
             "neg_hit_viol_rate": round(mean(neg_hit_viols), 4),
             "title_hijack_rate": round(mean(hijack_all_non_title), 4),
             "nearmiss_hijack_rate": round(mean(hijack_nearmiss), 4),
+            "semantic_hijack_rate": round(mean(semantic_hijacks), 4) if semantic_hijacks else None,
+            "intent_routing_acc": round(mean(intent_routing_hits), 4) if intent_routing_hits else None,
+            "false_live_suppression_rate": round(mean(false_live_suppressions), 4) if false_live_suppressions else None,
             "constraint_sat_rate": round(mean(constraint_sat_hits), 4) if constraint_sat_hits else None,
             "latency_p50_ms": round(percentile(latencies, 50), 3),
             "latency_p95_ms": round(percentile(latencies, 95), 3),
@@ -821,6 +926,7 @@ def evaluate_run(
         },
         "by_archetype": arch_summary,
         "sample_failures": worst_failures[:25],
+        "intent_failures": intent_failures[:25],
     }
 
 
@@ -832,16 +938,26 @@ def print_report(rep: Dict[str, Any]) -> None:
         f"Index: v{im['version']} (enc={im['encoder_kind']}) | Docs: {im['n_docs']} | "
         f"Size: {im['index_mb']:.2f} MB | Load: {im['load_ms']:.1f} ms | Steady RAM: {im['rss_mb']:.2f} MB"
     )
+    fr_str = f" | FranchiseRec@5={ov['franchise_recall5']:.4f}" if ov.get("franchise_recall5") is not None else ""
     print(
         f"OVERALL ({ov['n_queries']}q): "
-        f"NDCG@10={ov['ndcg10']:.4f} | MRR@10={ov['mrr10']:.4f} | Recall@20={ov['recall20']:.4f} | "
-        f"JudgedCov@10={ov['judged_cov10']:.1%}"
+        f"NDCG@10={ov['ndcg10']:.4f} | MRR@10={ov['mrr10']:.4f} | Recall@20={ov['recall20']:.4f}"
+        f"{fr_str} | JudgedCov@10={ov['judged_cov10']:.1%}"
     )
     print(
         f"SAFETY / GATES: "
         f"NegViol(Q)={ov['neg_query_viol_rate']:.1%} | NegViol(Hit@10)={ov['neg_hit_viol_rate']:.1%} | "
         f"TitleHijack(All)={ov['title_hijack_rate']:.1%} | TitleHijack(NearMiss)={ov['nearmiss_hijack_rate']:.1%}"
     )
+    intent_parts = []
+    if ov.get("semantic_hijack_rate") is not None:
+        intent_parts.append(f"SemanticHijack={ov['semantic_hijack_rate']:.1%}")
+    if ov.get("intent_routing_acc") is not None:
+        intent_parts.append(f"IntentAcc={ov['intent_routing_acc']:.1%}")
+    if ov.get("false_live_suppression_rate") is not None:
+        intent_parts.append(f"FalseLiveSuppress={ov['false_live_suppression_rate']:.1%}")
+    if intent_parts:
+        print(f"INTENT ROUTING: {' | '.join(intent_parts)}")
     if ov.get("constraint_sat_rate") is not None:
         print(f"CONSTRAINTS:    HardConstraintSat@10={ov['constraint_sat_rate']:.1%}")
     print(
@@ -858,6 +974,14 @@ def print_report(rep: Dict[str, Any]) -> None:
             extra.append(f"NegQ={d['neg_query_viol_rate']:.0%},NegH={d['neg_hit_viol_rate']:.0%}")
         if "title_hijack_rate" in d and d["title_hijack_rate"] > 0:
             extra.append(f"Hijack={d['title_hijack_rate']:.0%}")
+        if "semantic_hijack_rate" in d and d["semantic_hijack_rate"] > 0:
+            extra.append(f"SemHijack={d['semantic_hijack_rate']:.0%}")
+        if "false_live_suppression_rate" in d and d["false_live_suppression_rate"] > 0:
+            extra.append(f"LiveSup={d['false_live_suppression_rate']:.0%}")
+        if "franchise_recall5" in d:
+            extra.append(f"FrRec5={d['franchise_recall5']:.2f}")
+        if "intent_routing_acc" in d:
+            extra.append(f"IntAcc={d['intent_routing_acc']:.0%}")
         print(
             f"{a:<24} {d['n']:>3} {d['ndcg10']:>8.4f} {d['mrr10']:>8.4f} {d['recall20']:>8.4f} "
             f"{d['judged_cov10']:>6.1%} {d['p50_ms']:>7.2f} {d['p95_ms']:>7.2f} {' '.join(extra)}"
@@ -874,6 +998,10 @@ def print_comparison(base: Dict[str, Any], cand: Dict[str, Any]) -> None:
         ("NDCG@10", bo["ndcg10"], co["ndcg10"], False, "{:.4f}"),
         ("MRR@10", bo["mrr10"], co["mrr10"], False, "{:.4f}"),
         ("Recall@20", bo["recall20"], co["recall20"], False, "{:.4f}"),
+        ("Franchise Recall@5", bo.get("franchise_recall5"), co.get("franchise_recall5"), False, "{:.4f}"),
+        ("Intent Routing Acc", bo.get("intent_routing_acc"), co.get("intent_routing_acc"), False, "{:.1%}"),
+        ("Semantic Hijack (Titles)", bo.get("semantic_hijack_rate"), co.get("semantic_hijack_rate"), True, "{:.1%}"),
+        ("False Live Suppression", bo.get("false_live_suppression_rate"), co.get("false_live_suppression_rate"), True, "{:.1%}"),
         ("Negation Viol (Query)", bo["neg_query_viol_rate"], co["neg_query_viol_rate"], True, "{:.1%}"),
         ("Negation Viol (Hit@10)", bo["neg_hit_viol_rate"], co["neg_hit_viol_rate"], True, "{:.1%}"),
         ("Title Hijack (Non-Title)", bo["title_hijack_rate"], co["title_hijack_rate"], True, "{:.1%}"),
@@ -885,6 +1013,8 @@ def print_comparison(base: Dict[str, Any], cand: Dict[str, Any]) -> None:
         ("Index Size (MB)", bi["index_mb"], ci["index_mb"], True, "{:.2f}"),
     ]
     for name, bval, cval, _lower_better, fmt in rows:
+        if bval is None or cval is None:
+            continue
         delta = cval - bval
         sign = "+" if delta >= 0 else ""
         print(f"| {name} | {fmt.format(bval)} | {fmt.format(cval)} | {sign}{fmt.format(delta)} |")

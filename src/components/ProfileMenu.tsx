@@ -4,9 +4,6 @@ import { Suspense, useCallback, useEffect, useLayoutEffect, useRef, useState, ty
 import { createPortal } from "react-dom";
 import { useAccount } from "../lib/account";
 import { hasPin } from "../lib/account/profileRules";
-import { api } from "../lib/api";
-import { warnFailed } from "../lib/errors";
-import { feedbackContext, feedbackUrl } from "../lib/feedback";
 import { friendsAvailable, setFriendsOpen } from "../lib/friends";
 import { canOpenFiles, setOpenFilesOpen } from "../lib/localFiles";
 import { useSettings } from "../lib/net";
@@ -16,22 +13,19 @@ import { useNavigation, useRouter } from "../lib/router";
 import { closeSettings, openSettings, useSettingsOverlay } from "../lib/settings";
 import { canPreloadChunks, lazyNamed, prefersReducedMotion, useDismiss, useFormFactor, whenIdle } from "../lib/ui";
 import { maskStyle, useAppleCorners } from "../lib/ui/cornerSmoothing";
-import { appVersion } from "../lib/updater";
 import { Avatar } from "./Avatar";
 import { Calendar, ChevronLeft, ChevronRight, Edit, Feedback, Lock, More, OpenFile, Profile, Settings, SignOut, Users, WatchParty } from "./icons";
-import { JoinForm, LinkForm } from "./party/PartyUI";
+import { JoinPartyBody } from "./party/PartyUI";
 import { useGuard } from "./profileLock/useGuard";
 import { FamilyHeaderGlyph, SmoothStroke } from "./settings/FamilyTray";
 import type { SettingsHead } from "./SettingsOverlay";
-import { useAppVersion, usePendingFriendCount } from "./shared/settingsProfiles";
+import { reportProblem, useAppVersion, usePendingFriendCount } from "./shared/settingsProfiles";
 import { Spinner } from "./Spinner";
 import { PopoverPopup, PopoverRoot, PopoverTrigger } from "./ui/Popover";
 import { Tip } from "./ui/Tooltip";
 import { FitHeight, backOnEscape, useViewSlide } from "./ViewStack";
 
-export function reportProblem() {
-  void appVersion().catch(() => undefined).then((v) => api.openExternal(feedbackUrl("bug", feedbackContext(v)))).catch(warnFailed("Opening the bug report form"));
-}
+export { reportProblem };
 
 const SettingsOverlay = lazyNamed(() => import("./SettingsOverlay"), "SettingsOverlay");
 const ProfileEditSheet = lazyNamed(() => import("./ProfileEditSheet"), "ProfileEditSheet");
@@ -103,14 +97,7 @@ function useProfileViews(signedIn: boolean, over?: "settings" | "edit") {
 }
 
 function JoinView({ me, done }: { me: Me; done: () => void }) {
-  return (
-    <div className="profile-sheet-join">
-      <p className="party-dialog-text">Enter the code a friend shared with you.</p>
-      <JoinForm me={me} onJoined={done} />
-      <div className="party-or" aria-hidden><span>or watch a link together</span></div>
-      <LinkForm me={me} onDone={done} />
-    </div>
-  );
+  return <JoinPartyBody me={me} done={done} />;
 }
 
 function arrowKeys(e: KeyboardEvent<HTMLElement>) {

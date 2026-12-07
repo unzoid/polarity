@@ -297,7 +297,7 @@ export function DeskApp({ Screen, Settings }: { Screen: ComponentType<{ route: R
           })}
         </div>
         {chrome === "nav" ? (
-          <NavBar root={root} pages={pages} homeView={homeView} onHomeView={setHomeView} z={barZ} suspended={!!playing} inert={firstDialog >= 0} />
+          <NavBar root={root} pages={pages} homeView={homeView} onHomeView={setHomeView} z={barZ} inert={firstDialog >= 0} />
         ) : (
           <div className="dk-tabs-layer" style={{ zIndex: barZ }} inert={firstDialog >= 0 || undefined}><TabBar root={root} hidden={!!playing} onTop={backTo} /></div>
         )}

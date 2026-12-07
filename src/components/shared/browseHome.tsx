@@ -232,20 +232,47 @@ export function HomeChips({ view, onView, prefix, onCategories }: { view: HomeVi
   );
 }
 
-export const SurfacePoster = memo(function SurfacePoster({ prefix, item: stored, entry, progress }: { prefix: "dk" | "ph"; item: MetaPreview; entry?: Progress; progress?: number }) {
+export const SurfacePoster = memo(function SurfacePoster({
+  prefix,
+  item: stored,
+  entry,
+  progress,
+  eager = false,
+}: {
+  prefix: "dk" | "ph";
+  item: MetaPreview;
+  entry?: Progress;
+  progress?: number;
+  eager?: boolean;
+}) {
   const { item, opens } = useEntryShown(stored, entry?.videoId);
   const { navigate } = useNavigation();
   const intent = useIntent(opens === item.id ? item : { ...item, id: opens });
-  const [failed, setFailed] = useState(false);
   const art = cardArtUrl(item.poster, "poster");
+  const bg = cardArtUrl(item.background, "landscape");
+  const primarySrc = art ?? bg;
+  const [failedSrc, setFailedSrc] = useState<string>();
+  const failed = !!primarySrc && failedSrc === primarySrc;
+  const fallbacks = useMemo(() => (art && bg ? [bg] : undefined), [art, bg]);
   return (
     <button
       type="button" className={`${prefix}-poster scheme-dark`} data-origin="4" aria-label={item.name}
       onClick={() => navigate({ name: "detail", type: item.type, id: opens, preview: opens === item.id ? item : undefined })}
       {...intent} {...cardMenu(stored, entry)}
     >
-      {!failed && (art || item.background)
-        ? <Img src={art ?? cardArtUrl(item.background, "landscape")} fallbacks={art && item.background ? [cardArtUrl(item.background, "landscape")] : undefined} alt="" loading="lazy" decoding="async" draggable={false} onFail={() => setFailed(true)} />
+      {!failed && primarySrc
+        ? (
+          <Img
+            src={primarySrc}
+            fallbacks={fallbacks}
+            keepPreviousKey={item.id}
+            alt=""
+            loading={eager ? "eager" : "lazy"}
+            decoding="async"
+            draggable={false}
+            onFail={() => setFailedSrc(primarySrc)}
+          />
+        )
         : <span className={`${prefix}-poster-name`}>{item.name}</span>}
       {progress != null && <span className={`${prefix}-progress`} aria-hidden><i style={{ width: `${Math.round(Math.min(1, Math.max(0, progress)) * 100)}%` }} /></span>}
     </button>

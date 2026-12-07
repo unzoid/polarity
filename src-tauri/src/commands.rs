@@ -440,18 +440,19 @@ pub async fn search(state: State<'_, AppState>, query: String) -> Result<SearchR
     let ix: Arc<Indexer> = state.indexer();
     let (movies, series, people) =
         tokio::join!(ix.search("movie", &query), ix.search("series", &query), ix.search_people(&query),);
-    // Partial results beat a dead search: only fail when both movie & series live searches fail.
+    // Partial results beat a dead search, but if one bucket failed while the other came back
+    // empty, propagate the error so React Query retries instead of caching an empty result.
     let (movies, series) = match (movies, series) {
         (Ok(m), Ok(s)) => (m, s),
-        (Ok(m), Err(e)) => {
+        (Ok(m), Err(e)) if !m.is_empty() => {
             tracing::warn!("series search failed, returning movies only: {e}");
             (m, Vec::new())
         }
-        (Err(e), Ok(s)) => {
+        (Err(e), Ok(s)) if !s.is_empty() => {
             tracing::warn!("movie search failed, returning series only: {e}");
             (Vec::new(), s)
         }
-        (Err(e), Err(_)) => return Err(e.into()),
+        (Ok(_), Err(e)) | (Err(e), Ok(_)) | (Err(e), Err(_)) => return Err(e.into()),
     };
     let people = people.unwrap_or_else(|e| {
         tracing::warn!("people search failed: {e}");

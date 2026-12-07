@@ -53,15 +53,29 @@ struct EvalHitOut {
 }
 
 #[derive(Serialize)]
+struct EvalNeighborOut {
+    id: String,
+    title: String,
+    media_type: String,
+    year: u16,
+    score: f32,
+    match_reasons: Vec<String>,
+}
+
+#[derive(Serialize)]
 struct EvalQueryOut {
     qid: String,
     query: String,
     intent: String,
+    confidence: f32,
+    should_fetch_live_text: bool,
     mode: String,
     corrected_title: Option<String>,
+    disambiguation_query: Option<String>,
     signals: Vec<String>,
     elapsed_ms: f32,
     hits: Vec<EvalHitOut>,
+    neighbors: Vec<EvalNeighborOut>,
 }
 
 fn current_rss_mb() -> f64 {
@@ -266,15 +280,31 @@ fn main() {
                 }
             })
             .collect();
+        let neighbors = out
+            .neighbors
+            .into_iter()
+            .map(|n| EvalNeighborOut {
+                id: n.id,
+                title: n.title,
+                media_type: n.media_type,
+                year: n.year,
+                score: (n.score * 10000.0).round() / 10000.0,
+                match_reasons: n.match_reasons,
+            })
+            .collect();
         let rec = EvalQueryOut {
             qid: row.qid,
             query: row.query,
             intent: out.intent.kind_str().to_string(),
+            confidence: (out.confidence * 10000.0).round() / 10000.0,
+            should_fetch_live_text: out.should_fetch_live_text,
             mode: out.mode,
             corrected_title: out.corrected_title,
+            disambiguation_query: out.disambiguation_query,
             signals: out.signals.into_iter().map(|s| s.id).collect(),
             elapsed_ms: (out.elapsed_ms * 100.0).round() / 100.0,
             hits,
+            neighbors,
         };
         writeln!(writer, "{}", serde_json::to_string(&rec).unwrap()).unwrap();
     }

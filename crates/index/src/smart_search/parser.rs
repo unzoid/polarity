@@ -24,6 +24,9 @@ pub enum MediaConstraint {
 #[derive(Debug, Clone, Default)]
 pub struct ParsedQuery {
     pub positive_text: String,
+    /// Non-filter content tokens remaining after stripping consumed year/media/runtime/country/genre/era cues
+    /// (e.g. `"dune 1984"` -> `"dune"`, `"south park movie"` -> `"south park"`).
+    pub unconsumed_text: String,
     /// Open-vocabulary negated text for semantic vector subtraction & BM25 negative penalty.
     pub negative_text: String,
     /// Detected `"like <anchor> [but <modifier>]"` raw anchor phrase (resolved against titles in v2).
@@ -141,6 +144,15 @@ fn multiword_tone_cues() -> &'static [MultiwordToneCue] {
         ("jump scares", "scary", "Scary", &["scary"], &["comforting", "cozy"]),
         ("martial arts", "intense_action", "Action", &["intense_action", "violent"], &["cozy"]),
     ]
+}
+
+/// Returns true if `norm` matches one of the multi-word semantic tone/idiom phrases
+/// (excluding iconic movie titles like `"groundhog day"` so exact-title lookup still wins).
+pub fn is_multiword_tone_phrase(norm: &str) -> bool {
+    if norm == "groundhog day" {
+        return false;
+    }
+    multiword_tone_cues().iter().any(|&(phrase, _, _, _, _)| phrase == norm)
 }
 
 /// Single-word tone cues covering every remaining axis in `TONE_AXES` (0..63).
@@ -600,6 +612,9 @@ pub fn parse_query(raw: &str, exclude_signals: &[String]) -> ParsedQuery {
     let tokens: Vec<&str> = work_text.split_whitespace().collect();
     let mut skip_pos = vec![false; tokens.len()];
     let mut filter_consumed = vec![false; tokens.len()];
+    // Explicit release-year/range tokens (NOT decades like "90s", which help dense vibe matching)
+    // are stripped from `positive_text` so `"dune 1984"` never polls George Orwell's *1984*!
+    let mut strip_from_positive = vec![false; tokens.len()];
 
     let push_sig = |signals: &mut Vec<SmartSignal>, id: String, kind: &str, label: String, hard_filter: bool| {
         if !signals.iter().any(|s| s.id == id) {
@@ -622,6 +637,7 @@ pub fn parse_query(raw: &str, exclude_signals: &[String]) -> ParsedQuery {
                         pq.year_label = Some(format!("{y1}–{y2}"));
                         push_sig(&mut pq.signals, sig_id, "era", format!("{y1}–{y2}"), true);
                         filter_consumed[i] = true;
+                        strip_from_positive[i] = true;
                         break;
                     }
                 }
@@ -638,6 +654,8 @@ pub fn parse_query(raw: &str, exclude_signals: &[String]) -> ParsedQuery {
                     push_sig(&mut pq.signals, sig_id, "era", format!("{y}+"), true);
                     filter_consumed[i] = true;
                     filter_consumed[i + 1] = true;
+                    strip_from_positive[i] = true;
+                    strip_from_positive[i + 1] = true;
                     break;
                 }
             }
@@ -653,6 +671,8 @@ pub fn parse_query(raw: &str, exclude_signals: &[String]) -> ParsedQuery {
                     push_sig(&mut pq.signals, sig_id, "era", format!("Before {y}"), true);
                     filter_consumed[i] = true;
                     filter_consumed[i + 1] = true;
+                    strip_from_positive[i] = true;
+                    strip_from_positive[i + 1] = true;
                     break;
                 }
             }
@@ -671,6 +691,9 @@ pub fn parse_query(raw: &str, exclude_signals: &[String]) -> ParsedQuery {
                             filter_consumed[i] = true;
                             filter_consumed[i + 1] = true;
                             filter_consumed[i + 2] = true;
+                            strip_from_positive[i] = true;
+                            strip_from_positive[i + 1] = true;
+                            strip_from_positive[i + 2] = true;
                             break;
                         }
                     }
@@ -701,6 +724,7 @@ pub fn parse_query(raw: &str, exclude_signals: &[String]) -> ParsedQuery {
                     pq.year_label = Some(y.to_string());
                     push_sig(&mut pq.signals, sig_id, "era", y.to_string(), true);
                     filter_consumed[i] = true;
+                    strip_from_positive[i] = true;
                     break;
                 }
             }
@@ -907,9 +931,14 @@ pub fn parse_query(raw: &str, exclude_signals: &[String]) -> ParsedQuery {
         idx += 1;
     }
 
-    // Build positive text (excluding negated spans) & open-vocab negative text
-    pq.positive_text =
-        tokens.iter().enumerate().filter(|(k, _)| !skip_pos[*k]).map(|(_, t)| *t).collect::<Vec<_>>().join(" ");
+    // Build positive text (excluding negated spans and consumed release years) & open-vocab negative text
+    let pos_tokens: Vec<&str> =
+        tokens.iter().enumerate().filter(|(k, _)| !skip_pos[*k] && !strip_from_positive[*k]).map(|(_, t)| *t).collect();
+    pq.positive_text = if pos_tokens.is_empty() {
+        tokens.iter().enumerate().filter(|(k, _)| !skip_pos[*k]).map(|(_, t)| *t).collect::<Vec<_>>().join(" ")
+    } else {
+        pos_tokens.join(" ")
+    };
     pq.negative_text = neg_terms.join(" ");
 
     // 5. Multi-word tone & idiom phrases on positive_text
@@ -1071,6 +1100,14 @@ pub fn parse_query(raw: &str, exclude_signals: &[String]) -> ParsedQuery {
         || pq.want_gmask != 0
         || pq.want_old
         || pq.want_recent;
+
+    pq.unconsumed_text = tokens
+        .iter()
+        .enumerate()
+        .filter(|(k, _)| !filter_consumed[*k] && !skip_pos[*k])
+        .map(|(_, t)| *t)
+        .collect::<Vec<_>>()
+        .join(" ");
 
     // Check if every non-stopword token was consumed by structured filters (e.g. "90s scifi movies 8+")
     let remaining_content = tokens.iter().enumerate().any(|(k, &t)| {

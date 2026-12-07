@@ -95,8 +95,10 @@ test("YouTube fallback (#201) and no-addons Try Again / Open Add-ons vs playback
   expect([retried, pages]).toEqual([1, ["addons"]]);
   await a.unmount();
 
+  let errRetried = 0;
   const b = await render(
-    <PlayerStatus state={{ status: "ready", url: "https://media.example.com/film.mkv", stream: { url: "https://media.example.com/film.mkv" } }} error="The file couldn't be decoded." steps={steps} backend="mpv" onRetry={noop} />,
+    <PlayerStatus state={{ status: "ready", url: "https://media.example.com/film.mkv", stream: { url: "https://media.example.com/film.mkv" } }} error="The file couldn't be decoded." steps={steps} backend="mpv" onRetry={() => errRetried++} />,
   );
-  expect([...b.container.querySelectorAll("button")].map((x) => x.textContent)).not.toContain("Try Again");
+  await click(byText(b.container, "button", "Try Again"));
+  expect(errRetried).toBe(1);
 });

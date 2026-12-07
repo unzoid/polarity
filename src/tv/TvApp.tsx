@@ -140,7 +140,8 @@ export function TvApp() {
     return () => window.removeEventListener(TV_ACTION_EVENT, onAction);
   }, [playing, menuOpen, cardMenuOpen, atRoot, tab, activeTab, tabs]);
 
-  useEffect(() => (!playing && !overlayOpen ? focusWhenReady(pageEls.current.get(topPage.key) ?? null, { respectKeep: true }) : undefined), [topPage.key, playing, overlayOpen]);
+  const topKey = topPage?.key;
+  useEffect(() => (!playing && !overlayOpen && topKey != null ? focusWhenReady(pageEls.current.get(topKey) ?? null, { respectKeep: true }) : undefined), [topKey, playing, overlayOpen]);
 
   const playingRef = useRef(!!playing);
   playingRef.current = !!playing;

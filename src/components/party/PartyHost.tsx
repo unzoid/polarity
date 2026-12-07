@@ -28,7 +28,7 @@ import { TogetherOffer } from "./TogetherOffer";
 
 export function PartyHost() {
   const party = useParty();
-  const { current, navigate, replace, back } = useRouter();
+  const { current, navigate, replace } = useRouter();
   const videoId = party?.playback?.media.videoId;
   const [asking, setAsking] = useState<{ media: PartyMedia; from?: Member } | null>(null);
   const inPlayer = current.name === "player";
@@ -54,8 +54,6 @@ export function PartyHost() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [videoId, party?.knocking]);
 
-  useEffect(() => () => leaveParty(), []);
-
   const open = useJoinPartyOpen();
   const exit = usePartyExit();
   const tv = useTvMode();
@@ -78,7 +76,7 @@ export function PartyHost() {
           url={asking.media.url!}
           from={asking.from?.name}
           onPlay={() => (setAsking(null), go(asking.media))}
-          onLater={() => (setAsking(null), inPlayer && back())}
+          onLater={() => setAsking(null)}
         />
       )}
       <DiscordJoin />

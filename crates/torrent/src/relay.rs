@@ -36,6 +36,11 @@ const HEAD_TIMEOUT: Duration = Duration::from_secs(10);
 const KEEP_ALIVE_TIMEOUT: Duration = Duration::from_secs(15);
 const UPSTREAM_CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 const UPSTREAM_HEAD_TIMEOUT: Duration = Duration::from_secs(15);
+const UPSTREAM_READ_TIMEOUT: Duration = Duration::from_secs(15);
+const UPSTREAM_RETRY_BACKOFFS: [Duration; 2] = [Duration::from_millis(200), Duration::from_millis(600)];
+const UPSTREAM_RESUME_BACKOFFS: [Duration; 3] =
+    [Duration::from_millis(150), Duration::from_millis(400), Duration::from_millis(900)];
+const UPSTREAM_RESUME_TOTAL_MAX: usize = 8;
 const MAX_CONNECTIONS: usize = 32;
 const COPY_BUF_SIZE: usize = 256 * 1024;
 const MAX_POOLED_BUFS: usize = 4;
@@ -657,7 +662,7 @@ async fn serve_file(
     reply_ok(socket, resp_buf, &ct, req.keep_alive, req.range.is_some(), file_len, start, end, cors).await?;
     if len > 0 {
         let mut transfer = pool.take();
-        let completed = copy_exact_stream(&mut file, socket, len, &mut transfer.buf, None).await?;
+        let completed = copy_exact_stream(&mut file, socket, len, &mut transfer.buf, None, None).await?;
         if !completed {
             return Ok(false);
         }
@@ -744,6 +749,79 @@ async fn serve_seekable(
     Ok(req.keep_alive)
 }
 
+fn is_retryable_status(status: u16) -> bool {
+    matches!(status, 429 | 500 | 502 | 503 | 504)
+}
+
+/// Parses `Content-Range: bytes <start>-<end>/<total_or_star>` into `(start, end)`.
+fn parse_content_range_bounds(cr: &str) -> Option<(u64, u64)> {
+    let trimmed = cr.trim();
+    if trimmed.len() < 6 || !trimmed[..6].eq_ignore_ascii_case("bytes ") {
+        return None;
+    }
+    let span_part = trimmed[6..].trim().split('/').next()?.trim();
+    let (s, e) = span_part.split_once('-')?;
+    let start: u64 = s.trim().parse().ok()?;
+    let end: u64 = e.trim().parse().ok()?;
+    (end >= start).then_some((start, end))
+}
+
+/// Returns `(base_offset, end_inclusive)` if mid-stream HTTP Range resume is safe for this response.
+fn compute_resume_bounds(
+    status: u16,
+    content_length: Option<u64>,
+    content_range: Option<&str>,
+    accept_ranges: Option<&str>,
+) -> Option<(u64, u64)> {
+    let total = content_length.filter(|&n| n > 0)?;
+    match status {
+        206 => {
+            let (start, end) = parse_content_range_bounds(content_range?)?;
+            (end.checked_sub(start).and_then(|d| d.checked_add(1)) == Some(total)).then_some((start, end))
+        }
+        200 => accept_ranges.is_some_and(|v| v.trim().eq_ignore_ascii_case("bytes")).then_some((0, total - 1)),
+        _ => None,
+    }
+}
+
+/// Sleeps for `dur` unless the downstream peer closes first. Returns `true` to continue, `false` if client closed.
+async fn sleep_or_peer_closed(socket: &TcpStream, dur: Duration) -> bool {
+    let mut peek = [0u8; 1];
+    tokio::select! {
+        biased;
+        _ = wait_peer_closed(socket, &mut peek) => false,
+        _ = tokio::time::sleep(dur) => true,
+    }
+}
+
+async fn send_upstream_client_with_retries(
+    socket: &TcpStream,
+    client: &dyn UpstreamClient,
+    url: &str,
+    head: bool,
+    range: Option<String>,
+    headers: &[(String, String)],
+) -> io::Result<Option<UpstreamResponse>> {
+    for backoff in UPSTREAM_RETRY_BACKOFFS.iter().copied().map(Some).chain(std::iter::once(None)) {
+        let up_req = UpstreamRequest { url: url.to_owned(), head, range: range.clone(), headers: headers.to_vec() };
+        let res = tokio::time::timeout(UPSTREAM_HEAD_TIMEOUT, client.send(up_req)).await;
+        match res {
+            Ok(Ok(resp)) if !is_retryable_status(resp.status) || backoff.is_none() => {
+                return Ok(Some(resp));
+            }
+            Ok(Ok(_)) | Ok(Err(_)) | Err(_) => {
+                let Some(wait) = backoff else {
+                    return Err(io::Error::other("upstream request failed"));
+                };
+                if !sleep_or_peer_closed(socket, wait).await {
+                    return Ok(None);
+                }
+            }
+        }
+    }
+    Err(io::Error::other("upstream request failed"))
+}
+
 #[allow(clippy::too_many_arguments)]
 async fn serve_via_upstream_client(
     socket: &mut TcpStream,
@@ -760,19 +838,32 @@ async fn serve_via_upstream_client(
         reply_error(socket, resp_buf, 502, None, cors).await?;
         return Ok(false);
     };
-    let up_req = UpstreamRequest {
-        url: url.to_owned(),
-        head: req.method == Method::Head,
-        range: req.raw_range.clone(),
-        headers,
-    };
-    let Ok(mut resp) = client.send(up_req).await else {
-        reply_error(socket, resp_buf, 502, None, cors).await?;
-        return Ok(false);
+    let mut resp = match send_upstream_client_with_retries(
+        socket,
+        client,
+        url,
+        req.method == Method::Head,
+        req.raw_range.clone(),
+        &headers,
+    )
+    .await
+    {
+        Ok(Some(r)) => r,
+        Ok(None) => return Ok(false),
+        Err(_) => {
+            reply_error(socket, resp_buf, 502, None, cors).await?;
+            return Ok(false);
+        }
     };
     let ct =
         content_type_override.map(str::to_owned).or(resp.content_type).unwrap_or_else(|| mime_for_url(url).to_owned());
     let can_keep_alive = req.keep_alive && (req.method == Method::Head || resp.content_length.is_some());
+    let resume_bounds = compute_resume_bounds(
+        resp.status,
+        resp.content_length,
+        resp.content_range.as_deref(),
+        resp.accept_ranges.as_deref(),
+    );
     write_proxied_head(
         socket,
         resp_buf,
@@ -789,18 +880,209 @@ async fn serve_via_upstream_client(
     if req.method != Method::Head {
         let mut transfer = pool.take();
         match resp.content_length {
-            Some(len) => {
-                if !copy_exact_stream(&mut resp.body, socket, len, &mut transfer.buf, None).await? {
-                    return Ok(false);
+            Some(total) => {
+                let mut sent = 0u64;
+                let mut consecutive_resumes = 0usize;
+                let mut total_resumes = 0usize;
+                let mut current_body = resp.body;
+                loop {
+                    let remaining = total.saturating_sub(sent);
+                    if remaining == 0 {
+                        return Ok(can_keep_alive);
+                    }
+                    match copy_exact_with_progress(
+                        &mut current_body,
+                        socket,
+                        remaining,
+                        &mut transfer.buf,
+                        None,
+                        Some(UPSTREAM_READ_TIMEOUT),
+                    )
+                    .await
+                    {
+                        CopyOutcome::Completed => return Ok(can_keep_alive),
+                        CopyOutcome::ClientClosed => return Ok(false),
+                        CopyOutcome::DownstreamError(e) => return Err(e),
+                        CopyOutcome::UpstreamError { written, err } => {
+                            sent += written;
+                            if sent >= total {
+                                return Ok(can_keep_alive);
+                            }
+                            if written > 0 {
+                                consecutive_resumes = 0;
+                            }
+                            let Some((base_offset, end_inclusive)) = resume_bounds else {
+                                return Err(err);
+                            };
+                            if consecutive_resumes >= UPSTREAM_RESUME_BACKOFFS.len()
+                                || total_resumes >= UPSTREAM_RESUME_TOTAL_MAX
+                            {
+                                return Err(err);
+                            }
+                            let wait = UPSTREAM_RESUME_BACKOFFS[consecutive_resumes];
+                            consecutive_resumes += 1;
+                            total_resumes += 1;
+                            if !sleep_or_peer_closed(socket, wait).await {
+                                return Ok(false);
+                            }
+                            let next_start = base_offset + sent;
+                            let range_hdr = format!("bytes={next_start}-{end_inclusive}");
+                            let resumed = match send_upstream_client_with_retries(
+                                socket,
+                                client,
+                                url,
+                                false,
+                                Some(range_hdr),
+                                &headers,
+                            )
+                            .await
+                            {
+                                Ok(Some(r)) => r,
+                                Ok(None) => return Ok(false),
+                                Err(_) => return Err(err),
+                            };
+                            if resumed.status != 206
+                                || resumed
+                                    .content_range
+                                    .as_deref()
+                                    .and_then(parse_content_range_bounds)
+                                    .is_none_or(|(s, _)| s != next_start)
+                            {
+                                return Err(err);
+                            }
+                            current_body = resumed.body;
+                        }
+                    }
                 }
             }
             None => {
-                copy_to_eof(&mut resp.body, socket, &mut transfer.buf).await?;
+                copy_to_eof(&mut resp.body, socket, &mut transfer.buf, Some(UPSTREAM_READ_TIMEOUT)).await?;
                 return Ok(false);
             }
         }
     }
     Ok(can_keep_alive)
+}
+
+struct HttpConnected {
+    stream: TcpStream,
+    head: UpstreamResponseHead,
+    leftover: Vec<u8>,
+    resolved_url: ParsedHttpUrl,
+    resolved_headers: Vec<(String, String)>,
+}
+
+enum HttpOpenOutcome {
+    Connected(Box<HttpConnected>),
+    RedirectHttps { url: String, headers: Vec<(String, String)> },
+    ClientClosed,
+}
+
+async fn dial_http_once(
+    target: &ParsedHttpUrl,
+    headers: &[(String, String)],
+    method_str: &str,
+    raw_range: Option<&str>,
+) -> io::Result<(TcpStream, UpstreamResponseHead, Vec<u8>)> {
+    let mut upstream =
+        tokio::time::timeout(UPSTREAM_CONNECT_TIMEOUT, TcpStream::connect((target.host.as_str(), target.port)))
+            .await
+            .map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "upstream connect timed out"))??;
+    let _ = upstream.set_nodelay(true);
+
+    let mut out = String::with_capacity(512);
+    let _ = write!(
+        out,
+        "{method_str} {} HTTP/1.1\r\nHost: {}\r\nConnection: close\r\n",
+        target.path_and_query,
+        target.host_header(),
+    );
+    if let Some(range) = raw_range {
+        if !range.chars().any(char::is_control) {
+            let _ = write!(out, "Range: {range}\r\n");
+        }
+    }
+    for (k, v) in headers {
+        let _ = write!(out, "{k}: {v}\r\n");
+    }
+    out.push_str("\r\n");
+
+    upstream.write_all(out.as_bytes()).await?;
+
+    let mut up_buf = [0u8; MAX_HEAD];
+    let mut up_filled = 0usize;
+    let up_head_len =
+        tokio::time::timeout(UPSTREAM_HEAD_TIMEOUT, read_head(&mut upstream, &mut up_buf, &mut up_filled))
+            .await
+            .map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "upstream head timed out"))??
+            .ok_or_else(|| io::Error::new(io::ErrorKind::UnexpectedEof, "upstream closed before headers"))?;
+
+    let up_head = parse_upstream_response_head(&up_buf[..up_head_len])
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "invalid upstream HTTP response"))?;
+    let leftover = up_buf[up_head_len + 4..up_filled].to_vec();
+    Ok((upstream, up_head, leftover))
+}
+
+async fn open_http_with_retries(
+    socket: &TcpStream,
+    start_url: ParsedHttpUrl,
+    start_headers: Vec<(String, String)>,
+    method_str: &str,
+    raw_range: Option<&str>,
+) -> io::Result<HttpOpenOutcome> {
+    let mut current_url = start_url;
+    let mut current_headers = start_headers;
+
+    for _hop in 0..=MAX_REDIRECTS {
+        let mut connected = None;
+        for backoff in UPSTREAM_RETRY_BACKOFFS.iter().copied().map(Some).chain(std::iter::once(None)) {
+            match dial_http_once(&current_url, &current_headers, method_str, raw_range).await {
+                Ok((stream, head, leftover)) if !is_retryable_status(head.status) || backoff.is_none() => {
+                    connected = Some((stream, head, leftover));
+                    break;
+                }
+                Ok(_) | Err(_) => {
+                    let Some(wait) = backoff else {
+                        return Err(io::Error::other("upstream connect/head failed"));
+                    };
+                    if !sleep_or_peer_closed(socket, wait).await {
+                        return Ok(HttpOpenOutcome::ClientClosed);
+                    }
+                }
+            }
+        }
+        let Some((upstream, up_head, leftover)) = connected else {
+            return Err(io::Error::other("upstream connect/head failed"));
+        };
+
+        if matches!(up_head.status, 301 | 302 | 303 | 307 | 308) {
+            if let Some(loc) = up_head.location.as_deref() {
+                if let Some(next_url) = resolve_redirect(&current_url, loc) {
+                    if !current_url.same_origin(&next_url) {
+                        strip_sensitive_headers(&mut current_headers);
+                    }
+                    if next_url.is_https {
+                        return Ok(HttpOpenOutcome::RedirectHttps {
+                            url: next_url.to_url_string(),
+                            headers: current_headers,
+                        });
+                    }
+                    current_url = next_url;
+                    continue;
+                }
+            }
+        }
+
+        return Ok(HttpOpenOutcome::Connected(Box::new(HttpConnected {
+            stream: upstream,
+            head: up_head,
+            leftover,
+            resolved_url: current_url,
+            resolved_headers: current_headers,
+        })));
+    }
+
+    Err(io::Error::other("too many upstream redirects"))
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -838,142 +1120,187 @@ async fn serve_remote(
         .await;
     }
 
-    // Native HTTP/1.1 upstream proxy over `tokio::net::TcpStream` with redirect & origin-scoped auth handling.
-    let mut current_url = parsed;
-    let mut current_headers = sanitize_upstream_headers(headers);
-
-    for _hop in 0..=MAX_REDIRECTS {
-        let Ok(Ok(mut upstream)) = tokio::time::timeout(
-            UPSTREAM_CONNECT_TIMEOUT,
-            TcpStream::connect((current_url.host.as_str(), current_url.port)),
-        )
-        .await
-        else {
-            reply_error(socket, resp_buf, 502, None, cors).await?;
-            return Ok(false);
-        };
-        let _ = upstream.set_nodelay(true);
-
-        let method_str = if req.method == Method::Head { "HEAD" } else { "GET" };
-        let mut out = String::with_capacity(512);
-        let _ = write!(
-            out,
-            "{method_str} {} HTTP/1.1\r\nHost: {}\r\nConnection: close\r\n",
-            current_url.path_and_query,
-            current_url.host_header(),
-        );
-        if let Some(range) = &req.raw_range {
-            if !range.chars().any(char::is_control) {
-                let _ = write!(out, "Range: {range}\r\n");
-            }
-        }
-        for (k, v) in &current_headers {
-            let _ = write!(out, "{k}: {v}\r\n");
-        }
-        out.push_str("\r\n");
-
-        if upstream.write_all(out.as_bytes()).await.is_err() {
+    let method_str = if req.method == Method::Head { "HEAD" } else { "GET" };
+    let outcome = match open_http_with_retries(
+        socket,
+        parsed,
+        sanitize_upstream_headers(headers),
+        method_str,
+        req.raw_range.as_deref(),
+    )
+    .await
+    {
+        Ok(o) => o,
+        Err(_) => {
             reply_error(socket, resp_buf, 502, None, cors).await?;
             return Ok(false);
         }
+    };
 
-        let mut up_buf = [0u8; MAX_HEAD];
-        let mut up_filled = 0usize;
-        let up_head_len =
-            match tokio::time::timeout(UPSTREAM_HEAD_TIMEOUT, read_head(&mut upstream, &mut up_buf, &mut up_filled))
-                .await
-            {
-                Ok(Ok(Some(n))) => n,
-                _ => {
-                    reply_error(socket, resp_buf, 502, None, cors).await?;
-                    return Ok(false);
-                }
-            };
-
-        let Some(up_head) = parse_upstream_response_head(&up_buf[..up_head_len]) else {
-            reply_error(socket, resp_buf, 502, None, cors).await?;
-            return Ok(false);
-        };
-
-        if matches!(up_head.status, 301 | 302 | 303 | 307 | 308) {
-            if let Some(loc) = up_head.location.as_deref() {
-                if let Some(next_url) = resolve_redirect(&current_url, loc) {
-                    if !current_url.same_origin(&next_url) {
-                        strip_sensitive_headers(&mut current_headers);
-                    }
-                    if next_url.is_https {
-                        let next_url_str = next_url.to_url_string();
-                        return serve_via_upstream_client(
-                            socket,
-                            resp_buf,
-                            req,
-                            &next_url_str,
-                            current_headers,
-                            content_type_override,
-                            upstream_client,
-                            pool,
-                            cors,
-                        )
-                        .await;
-                    }
-                    current_url = next_url;
-                    continue;
-                }
-            }
+    let (mut upstream, up_head, mut leftover, resolved_url, resolved_headers) = match outcome {
+        HttpOpenOutcome::ClientClosed => return Ok(false),
+        HttpOpenOutcome::RedirectHttps { url: next_url, headers: next_headers } => {
+            return serve_via_upstream_client(
+                socket,
+                resp_buf,
+                req,
+                &next_url,
+                next_headers,
+                content_type_override,
+                upstream_client,
+                pool,
+                cors,
+            )
+            .await;
         }
+        HttpOpenOutcome::Connected(conn) => {
+            (conn.stream, conn.head, conn.leftover, conn.resolved_url, conn.resolved_headers)
+        }
+    };
 
-        let leftover = &up_buf[up_head_len + 4..up_filled];
-        let ct = content_type_override
-            .map(str::to_owned)
-            .or(up_head.content_type)
-            .unwrap_or_else(|| mime_for_url(url).to_owned());
+    let ct = content_type_override
+        .map(str::to_owned)
+        .or(up_head.content_type)
+        .unwrap_or_else(|| mime_for_url(url).to_owned());
 
-        let has_known_len = up_head.content_length.is_some() && !up_head.chunked;
-        let can_keep_alive = req.keep_alive && (req.method == Method::Head || has_known_len);
-
-        write_proxied_head(
-            socket,
-            resp_buf,
+    let has_known_len = up_head.content_length.is_some() && !up_head.chunked;
+    let can_keep_alive = req.keep_alive && (req.method == Method::Head || has_known_len);
+    let resume_bounds = if up_head.chunked {
+        None
+    } else {
+        compute_resume_bounds(
             up_head.status,
-            &up_head.reason,
-            &ct,
-            if up_head.chunked { None } else { up_head.content_length },
+            up_head.content_length,
             up_head.content_range.as_deref(),
             up_head.accept_ranges.as_deref(),
-            can_keep_alive,
-            cors,
         )
-        .await?;
+    };
 
-        if req.method == Method::Head || up_head.status == 204 || up_head.status == 304 {
-            return Ok(can_keep_alive);
-        }
+    write_proxied_head(
+        socket,
+        resp_buf,
+        up_head.status,
+        &up_head.reason,
+        &ct,
+        if up_head.chunked { None } else { up_head.content_length },
+        up_head.content_range.as_deref(),
+        up_head.accept_ranges.as_deref(),
+        can_keep_alive,
+        cors,
+    )
+    .await?;
 
-        let mut transfer = pool.take();
-        if up_head.chunked {
-            stream_chunked_upstream(leftover, &mut upstream, socket, &mut transfer.buf).await?;
-            return Ok(false);
-        } else if let Some(total) = up_head.content_length {
-            let init_n = (leftover.len() as u64).min(total) as usize;
-            if init_n > 0 {
-                socket.write_all(&leftover[..init_n]).await?;
-            }
-            let remaining = total - init_n as u64;
-            if remaining > 0 && !copy_exact_stream(&mut upstream, socket, remaining, &mut transfer.buf, None).await? {
-                return Ok(false);
-            }
-            return Ok(can_keep_alive);
-        } else {
-            if !leftover.is_empty() {
-                socket.write_all(leftover).await?;
-            }
-            copy_to_eof(&mut upstream, socket, &mut transfer.buf).await?;
-            return Ok(false);
-        }
+    if req.method == Method::Head || up_head.status == 204 || up_head.status == 304 {
+        return Ok(can_keep_alive);
     }
 
-    reply_error(socket, resp_buf, 502, None, cors).await?;
-    Ok(false)
+    let mut transfer = pool.take();
+    if up_head.chunked {
+        stream_chunked_upstream(&leftover, &mut upstream, socket, &mut transfer.buf, Some(UPSTREAM_READ_TIMEOUT))
+            .await?;
+        Ok(false)
+    } else if let Some(total) = up_head.content_length {
+        let mut sent = 0u64;
+        let mut consecutive_resumes = 0usize;
+        let mut total_resumes = 0usize;
+        loop {
+            let remaining = total.saturating_sub(sent);
+            if remaining == 0 {
+                return Ok(can_keep_alive);
+            }
+            let init_n = (leftover.len() as u64).min(remaining) as usize;
+            if init_n > 0 {
+                socket.write_all(&leftover[..init_n]).await?;
+                sent += init_n as u64;
+                consecutive_resumes = 0;
+            }
+            leftover.clear();
+            let remaining = total.saturating_sub(sent);
+            if remaining == 0 {
+                return Ok(can_keep_alive);
+            }
+            match copy_exact_with_progress(
+                &mut upstream,
+                socket,
+                remaining,
+                &mut transfer.buf,
+                None,
+                Some(UPSTREAM_READ_TIMEOUT),
+            )
+            .await
+            {
+                CopyOutcome::Completed => return Ok(can_keep_alive),
+                CopyOutcome::ClientClosed => return Ok(false),
+                CopyOutcome::DownstreamError(e) => return Err(e),
+                CopyOutcome::UpstreamError { written, err } => {
+                    sent += written;
+                    if sent >= total {
+                        return Ok(can_keep_alive);
+                    }
+                    if written > 0 {
+                        consecutive_resumes = 0;
+                    }
+                    let Some((base_offset, end_inclusive)) = resume_bounds else {
+                        return Err(err);
+                    };
+                    if consecutive_resumes >= UPSTREAM_RESUME_BACKOFFS.len()
+                        || total_resumes >= UPSTREAM_RESUME_TOTAL_MAX
+                    {
+                        return Err(err);
+                    }
+                    let wait = UPSTREAM_RESUME_BACKOFFS[consecutive_resumes];
+                    consecutive_resumes += 1;
+                    total_resumes += 1;
+                    if !sleep_or_peer_closed(socket, wait).await {
+                        return Ok(false);
+                    }
+                    let next_start = base_offset + sent;
+                    let range_hdr = format!("bytes={next_start}-{end_inclusive}");
+                    let resumed = match open_http_with_retries(
+                        socket,
+                        resolved_url.clone(),
+                        resolved_headers.clone(),
+                        "GET",
+                        Some(&range_hdr),
+                    )
+                    .await
+                    {
+                        Ok(HttpOpenOutcome::Connected(conn)) => {
+                            if conn.head.status != 206
+                                || conn.head.chunked
+                                || conn
+                                    .head
+                                    .content_range
+                                    .as_deref()
+                                    .and_then(parse_content_range_bounds)
+                                    .is_none_or(|(s, _)| s != next_start)
+                            {
+                                return Err(err);
+                            }
+                            (conn.stream, conn.leftover)
+                        }
+                        Ok(HttpOpenOutcome::ClientClosed) => return Ok(false),
+                        Ok(HttpOpenOutcome::RedirectHttps { .. }) | Err(_) => return Err(err),
+                    };
+                    upstream = resumed.0;
+                    leftover = resumed.1;
+                }
+            }
+        }
+    } else {
+        if !leftover.is_empty() {
+            socket.write_all(&leftover).await?;
+        }
+        copy_to_eof(&mut upstream, socket, &mut transfer.buf, Some(UPSTREAM_READ_TIMEOUT)).await?;
+        Ok(false)
+    }
+}
+
+enum CopyOutcome {
+    Completed,
+    ClientClosed,
+    UpstreamError { written: u64, err: io::Error },
+    DownstreamError(io::Error),
 }
 
 async fn copy_body(
@@ -983,20 +1310,50 @@ async fn copy_body(
     buf: &mut [u8],
     cancel: Option<&CancelSignal>,
 ) -> io::Result<bool> {
-    copy_exact_stream(body, socket, remaining, buf, cancel).await
+    copy_exact_stream(body, socket, remaining, buf, cancel, None).await
 }
 
 async fn copy_exact_stream<R: AsyncRead + Unpin + ?Sized>(
     src: &mut R,
     socket: &mut TcpStream,
+    remaining: u64,
+    buf: &mut [u8],
+    cancel: Option<&CancelSignal>,
+    read_timeout: Option<Duration>,
+) -> io::Result<bool> {
+    match copy_exact_with_progress(src, socket, remaining, buf, cancel, read_timeout).await {
+        CopyOutcome::Completed => Ok(true),
+        CopyOutcome::ClientClosed => Ok(false),
+        CopyOutcome::UpstreamError { err, .. } | CopyOutcome::DownstreamError(err) => Err(err),
+    }
+}
+
+async fn read_with_timeout<R: AsyncRead + Unpin + ?Sized>(
+    src: &mut R,
+    buf: &mut [u8],
+    read_timeout: Option<Duration>,
+) -> io::Result<usize> {
+    match read_timeout {
+        Some(dur) => tokio::time::timeout(dur, src.read(buf))
+            .await
+            .map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "upstream read timed out"))?,
+        None => src.read(buf).await,
+    }
+}
+
+async fn copy_exact_with_progress<R: AsyncRead + Unpin + ?Sized>(
+    src: &mut R,
+    socket: &mut TcpStream,
     mut remaining: u64,
     buf: &mut [u8],
     cancel: Option<&CancelSignal>,
-) -> io::Result<bool> {
+    read_timeout: Option<Duration>,
+) -> CopyOutcome {
     let mut peek_byte = [0u8; 1];
+    let mut written = 0u64;
     while remaining > 0 {
         if cancel.is_some_and(CancelSignal::is_cancelled) {
-            return Ok(false);
+            return CopyOutcome::ClientClosed;
         }
         let want = remaining.min(buf.len() as u64) as usize;
         let cancel_fut = async {
@@ -1007,34 +1364,44 @@ async fn copy_exact_stream<R: AsyncRead + Unpin + ?Sized>(
         };
         let n = tokio::select! {
             biased;
-            _ = cancel_fut => return Ok(false),
-            res = src.read(&mut buf[..want]) => res?,
+            _ = cancel_fut => return CopyOutcome::ClientClosed,
+            res = read_with_timeout(src, &mut buf[..want], read_timeout) => match res {
+                Ok(n) => n,
+                Err(err) => return CopyOutcome::UpstreamError { written, err },
+            },
             closed = wait_peer_closed(socket, &mut peek_byte) => {
                 return match closed {
-                    Ok(()) => Ok(false),
-                    Err(e) => Err(e),
+                    Ok(()) => CopyOutcome::ClientClosed,
+                    Err(e) => CopyOutcome::DownstreamError(e),
                 };
             }
         };
         if n == 0 {
-            return Err(io::Error::new(io::ErrorKind::UnexpectedEof, "stream ended early"));
+            return CopyOutcome::UpstreamError {
+                written,
+                err: io::Error::new(io::ErrorKind::UnexpectedEof, "stream ended early"),
+            };
         }
-        socket.write_all(&buf[..n]).await?;
+        if let Err(e) = socket.write_all(&buf[..n]).await {
+            return CopyOutcome::DownstreamError(e);
+        }
+        written += n as u64;
         remaining -= n as u64;
     }
-    Ok(true)
+    CopyOutcome::Completed
 }
 
 async fn copy_to_eof<R: AsyncRead + Unpin + ?Sized>(
     src: &mut R,
     socket: &mut TcpStream,
     buf: &mut [u8],
+    read_timeout: Option<Duration>,
 ) -> io::Result<()> {
     let mut peek_byte = [0u8; 1];
     loop {
         let n = tokio::select! {
             biased;
-            res = src.read(buf) => res?,
+            res = read_with_timeout(src, buf, read_timeout) => res?,
             closed = wait_peer_closed(socket, &mut peek_byte) => {
                 return match closed {
                     Ok(()) => Ok(()),
@@ -1054,12 +1421,18 @@ async fn stream_chunked_upstream(
     upstream: &mut TcpStream,
     downstream: &mut TcpStream,
     buf: &mut [u8],
+    read_timeout: Option<Duration>,
 ) -> io::Result<()> {
     let mut reader = BufReader::with_capacity(8 * 1024, io::Cursor::new(leftover.to_vec()).chain(upstream));
     let mut line = Vec::with_capacity(64);
     loop {
         line.clear();
-        read_crlf_line(&mut reader, &mut line).await?;
+        match read_timeout {
+            Some(dur) => tokio::time::timeout(dur, read_crlf_line(&mut reader, &mut line))
+                .await
+                .map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "upstream chunk header timed out"))??,
+            None => read_crlf_line(&mut reader, &mut line).await?,
+        }
         let line_str =
             std::str::from_utf8(&line).map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "bad chunk"))?;
         let size_hex = line_str.split(';').next().unwrap_or("").trim();
@@ -1068,11 +1441,20 @@ async fn stream_chunked_upstream(
         if chunk_len == 0 {
             return Ok(());
         }
-        if !copy_exact_stream(&mut reader, downstream, chunk_len, buf, None).await? {
+        if !copy_exact_stream(&mut reader, downstream, chunk_len, buf, None, read_timeout).await? {
             return Ok(());
         }
         let mut crlf = [0u8; 2];
-        reader.read_exact(&mut crlf).await?;
+        match read_timeout {
+            Some(dur) => {
+                tokio::time::timeout(dur, reader.read_exact(&mut crlf))
+                    .await
+                    .map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "upstream chunk trailer timed out"))??;
+            }
+            None => {
+                reader.read_exact(&mut crlf).await?;
+            }
+        }
         if &crlf != b"\r\n" {
             return Err(io::Error::new(io::ErrorKind::InvalidData, "missing chunk CRLF"));
         }
@@ -1291,8 +1673,9 @@ async fn write_proxied_head(
     if let Some(cr) = content_range {
         let _ = write!(buf, "Content-Range: {cr}\r\n");
     }
-    let ar = accept_ranges.unwrap_or("bytes");
-    let _ = write!(buf, "Accept-Ranges: {ar}\r\n");
+    if let Some(ar) = accept_ranges {
+        let _ = write!(buf, "Accept-Ranges: {ar}\r\n");
+    }
     if cors {
         buf.push_str(
             "Access-Control-Allow-Origin: *\r\nAccess-Control-Expose-Headers: Content-Length, Content-Range, Accept-Ranges\r\n",
@@ -2379,5 +2762,115 @@ mod tests {
         let res = tokio::time::timeout(Duration::from_millis(500), sock.read(&mut eof)).await;
         assert!(matches!(res, Ok(Ok(0))), "expected EOF on relay cancel, got {res:?}");
         assert!(dropped.load(Ordering::SeqCst));
+    }
+
+    #[tokio::test]
+    async fn remote_retries_transient_503_resumes_mid_stream_drop_and_preserves_accept_ranges() {
+        let payload: Vec<u8> = (0..(128 * 1024)).map(|i| (i % 251) as u8).collect();
+
+        // 1. Upstream drops after 32 KiB on first GET, then serves Range resume cleanly; first attempt returns 503.
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let hits = Arc::new(AtomicUsize::new(0));
+        let hits_srv = hits.clone();
+        let data_srv = payload.clone();
+        let srv = tokio::spawn(async move {
+            loop {
+                let Ok((mut s, _)) = listener.accept().await else { return };
+                let hits_srv = hits_srv.clone();
+                let data_srv = data_srv.clone();
+                tokio::spawn(async move {
+                    let mut req_buf = [0u8; 2048];
+                    let n = s.read(&mut req_buf).await.unwrap_or(0);
+                    let req = String::from_utf8_lossy(&req_buf[..n]);
+                    let call = hits_srv.fetch_add(1, Ordering::SeqCst);
+                    if call == 0 {
+                        let _ = s
+                            .write_all(
+                                b"HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                            )
+                            .await;
+                        return;
+                    }
+                    if let Some(range_line) = req.lines().find(|l| l.to_ascii_lowercase().starts_with("range:")) {
+                        let spec = range_line.split_once(':').unwrap().1.trim();
+                        let (s_str, e_str) = spec.strip_prefix("bytes=").unwrap().split_once('-').unwrap();
+                        let start: usize = s_str.parse().unwrap();
+                        let end: usize = e_str.parse().unwrap();
+                        let slice = &data_srv[start..=end];
+                        let head = format!(
+                            "HTTP/1.1 206 Partial Content\r\nContent-Type: video/mp4\r\nContent-Length: {}\r\nContent-Range: bytes {start}-{end}/{}\r\nAccept-Ranges: bytes\r\nConnection: close\r\n\r\n",
+                            slice.len(),
+                            data_srv.len()
+                        );
+                        let _ = s.write_all(head.as_bytes()).await;
+                        let _ = s.write_all(slice).await;
+                    } else {
+                        let head = format!(
+                            "HTTP/1.1 200 OK\r\nContent-Type: video/mp4\r\nContent-Length: {}\r\nAccept-Ranges: bytes\r\nConnection: close\r\n\r\n",
+                            data_srv.len()
+                        );
+                        let _ = s.write_all(head.as_bytes()).await;
+                        // Drop TCP mid-body after 32 KiB!
+                        let _ = s.write_all(&data_srv[..32 * 1024]).await;
+                    }
+                });
+            }
+        });
+
+        let relay = MediaRelay::start().await.unwrap();
+        let id = relay.register(RelaySource::Remote {
+            url: format!("http://{addr}/movie.mp4"),
+            headers: vec![],
+            content_type: None,
+        });
+        let (head, body) = http_exchange(
+            relay.loopback_addr(),
+            &format!(
+                "GET {} HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n",
+                path_from_url(&relay.loopback_url(id).unwrap())
+            ),
+        )
+        .await;
+        assert!(head.starts_with("HTTP/1.1 200 OK"), "{head}");
+        assert_eq!(body.len(), payload.len(), "relay must seamlessly range-resume dropped upstream");
+        assert_eq!(body, payload);
+        assert_eq!(hits.load(Ordering::SeqCst), 3, "expected 503 retry + dropped 200 + 206 resume");
+
+        // 2. Upstream without Accept-Ranges header must NOT have Accept-Ranges: bytes fabricated.
+        let no_range_listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+        let no_range_addr = no_range_listener.local_addr().unwrap();
+        let no_range_srv = tokio::spawn(async move {
+            let Ok((mut s, _)) = no_range_listener.accept().await else { return };
+            let mut req_buf = [0u8; 1024];
+            let _ = s.read(&mut req_buf).await;
+            let _ = s
+                .write_all(
+                    b"HTTP/1.1 200 OK\r\nContent-Type: video/mp4\r\nContent-Length: 4\r\nConnection: close\r\n\r\ntest",
+                )
+                .await;
+        });
+        let nr_id = relay.register(RelaySource::Remote {
+            url: format!("http://{no_range_addr}/noranges.mp4"),
+            headers: vec![],
+            content_type: None,
+        });
+        let (nr_head, nr_body) = http_exchange(
+            relay.loopback_addr(),
+            &format!(
+                "GET {} HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n",
+                path_from_url(&relay.loopback_url(nr_id).unwrap())
+            ),
+        )
+        .await;
+        assert!(nr_head.starts_with("HTTP/1.1 200 OK"), "{nr_head}");
+        assert!(
+            !nr_head.to_ascii_lowercase().contains("accept-ranges"),
+            "must not fabricate Accept-Ranges:\n{nr_head}"
+        );
+        assert_eq!(nr_body, b"test");
+
+        srv.abort();
+        no_range_srv.abort();
     }
 }

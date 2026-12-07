@@ -110,3 +110,50 @@ test("TitleActions: while what Play would play is unknown, Play is busy, not jus
   await rerender(<TitleActions request={undefined} picker={picker} label="Play" playTitle="No episodes to play yet" />);
   expect(container.querySelector(".detail-play")!.hasAttribute("aria-busy")).toBe(false);
 });
+
+test("Img with keepPreviousKey retains loaded artwork while upgrading src offscreen (zero black flash)", async () => {
+  const OriginalImage = globalThis.Image;
+  const preloads: { src: string; onload?: () => void; onerror?: () => void }[] = [];
+  class MockPreloadImage {
+    decoding = "async";
+    complete = false;
+    naturalWidth = 0;
+    onload?: () => void;
+    onerror?: () => void;
+    private _src = "";
+    get src() { return this._src; }
+    set src(v: string) {
+      this._src = v;
+      preloads.push(this);
+    }
+    decode() { return Promise.resolve(); }
+  }
+  globalThis.Image = MockPreloadImage as unknown as typeof Image;
+  try {
+    const view = await render(<Img src="https://metahub.test/tt1.jpg" keepPreviousKey="tt1" alt="" />);
+    const img1 = view.container.querySelector("img")!;
+    expect(img1.getAttribute("src")).toBe("https://metahub.test/tt1.jpg");
+    expect(img1.getAttribute("data-loaded")).toBe("false");
+
+    act(() => { img1.dispatchEvent(new Event("load")); });
+    expect(img1.getAttribute("data-loaded")).toBe("true");
+
+    // Upgrade src for the SAME entity (`tt1`): keeps showing metahub at data-loaded="true" while preloading tmdb!
+    await view.rerender(<Img src="https://tmdb.test/tt1.jpg" keepPreviousKey="tt1" alt="" />);
+    const imgDuring = view.container.querySelector("img")!;
+    expect(imgDuring.getAttribute("src")).toBe("https://metahub.test/tt1.jpg");
+    expect(imgDuring.getAttribute("data-loaded")).toBe("true");
+    expect(preloads.map((p) => p.src)).toEqual(["https://tmdb.test/tt1.jpg"]);
+
+    // Once preloaded & decoded, swaps atomically to tmdb at data-loaded="true"!
+    await act(async () => {
+      preloads[0].onload?.();
+      await Promise.resolve();
+    });
+    const imgAfter = view.container.querySelector("img")!;
+    expect(imgAfter.getAttribute("src")).toBe("https://tmdb.test/tt1.jpg");
+    expect(imgAfter.getAttribute("data-loaded")).toBe("true");
+  } finally {
+    globalThis.Image = OriginalImage;
+  }
+});

@@ -264,6 +264,8 @@ const ResultsBody = memo(function ResultsBody({ text, addonQuery }: { text: stri
     applyRelaxation,
     quickRefiners,
     correctedTitle,
+    disambiguation,
+    applyDisambiguation,
     pivot,
     unifiedTop,
     movies: movieEntries,
@@ -278,6 +280,8 @@ const ResultsBody = memo(function ResultsBody({ text, addonQuery }: { text: stri
     animeTitle,
     animeGenre,
     animeBrowse,
+    liveFetching,
+    hasViewingLimit,
   } = search;
 
   const [localFilter, setLocalFilter] = useState<{ query: string; value: SearchFilter }>({ query: deferred, value: "all" });
@@ -374,6 +378,7 @@ const ResultsBody = memo(function ResultsBody({ text, addonQuery }: { text: stri
   );
   const nothing =
     ready &&
+    !liveFetching &&
     !isError &&
     !genre &&
     !animeGenre &&
@@ -392,6 +397,13 @@ const ResultsBody = memo(function ResultsBody({ text, addonQuery }: { text: stri
           <span>Showing results for </span>
           <button type="button" className="search-recent-item" onClick={() => pickSearch(correctedTitle)}>
             {correctedTitle}
+          </button>
+        </div>
+      )}
+      {disambiguation && (
+        <div className="search-filters" role="status">
+          <button type="button" className="search-recent-item" onClick={applyDisambiguation}>
+            {disambiguation.label}
           </button>
         </div>
       )}
@@ -463,7 +475,10 @@ const ResultsBody = memo(function ResultsBody({ text, addonQuery }: { text: stri
       </div>
       {nothing && (
         <>
-          <EmptyState>Nothing found for “{deferred || pivot?.anchorTitle}”.</EmptyState>
+          <EmptyState>
+            Nothing found for “{deferred || pivot?.anchorTitle}”.
+            {hasViewingLimit ? " Some titles may be hidden by this profile's viewing limit." : ""}
+          </EmptyState>
           {relaxations.length > 0 && (
             <div className="search-filters">
               {relaxations.map((rel) => (

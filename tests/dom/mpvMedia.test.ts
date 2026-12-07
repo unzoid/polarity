@@ -29,11 +29,25 @@ describe("mpv's ended state", () => {
 
   test("reaching the end is reported once", async () => {
     const m = await mountMpv();
+    await property("time-pos", 595);
     let count = 0;
     m.addEventListener("ended", () => count++);
     await property("eof-reached", true);
     expect(m.ended).toBe(true);
     expect(count).toBe(1);
+  });
+
+  test("premature eof-reached mid-video emits recoverable prematureEof error instead of ended", async () => {
+    const m = await mountMpv();
+    let ended = 0;
+    let errors = 0;
+    m.addEventListener("ended", () => ended++);
+    m.addEventListener("error", () => errors++);
+    await property("eof-reached", true); // time-pos is 100 / 600
+    expect(m.ended).toBe(false);
+    expect(ended).toBe(0);
+    expect(errors).toBe(1);
+    expect(m.error?.prematureEof).toBe(true);
   });
 
   test("seeking back or mpv clearing clears ended; seeking to the end keeps it", async () => {
@@ -43,6 +57,7 @@ describe("mpv's ended state", () => {
       [(m: MpvMedia) => void (m.currentTime = 600), true],
     ] as const) {
       const m = await mountMpv();
+      await property("time-pos", 595);
       await property("eof-reached", true);
       await act(m);
       expect(m.ended).toBe(want);
@@ -85,6 +100,31 @@ describe("seeking in mpv", () => {
     await property("time-pos", 150.04);
     await property("time-pos", 151);
     expect(m2.currentTime).toBe(151);
+  });
+
+  test("seekFast uses keyframe seeking, holds playhead while seeking, and emits seeked on landing", async () => {
+    const m = await mountMpv(false);
+    const events: string[] = [];
+    for (const ev of ["seeking", "seeked", "waiting", "playing"]) m.addEventListener(ev, () => events.push(ev));
+
+    commands.length = 0;
+    m.seekFast(420);
+    expect(commands.at(-1)).toEqual(["seek", 420, "absolute+keyframes"]);
+    expect(events).toEqual(["seeking"]);
+    expect(m.currentTime).toBe(420);
+    await tick(); // seek IPC acked
+
+    // Stale pre-seek time-pos is ignored while seeking.
+    await property("seeking", true);
+    await property("time-pos", 101);
+    expect(m.currentTime).toBe(420);
+
+    // Keyframe seek finishes slightly before 420s -> emits seeked and accepts real landed keyframe time.
+    await property("seeking", false);
+    expect(events).toContain("seeked");
+    await property("time-pos", 418.2);
+    expect(m.currentTime).toBeGreaterThanOrEqual(418.2);
+    expect(m.currentTime).toBeLessThan(420);
   });
 });
 

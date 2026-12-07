@@ -129,6 +129,13 @@ const IDLE_SHUTDOWN: Duration = Duration::from_secs(5 * 60);
 #[cfg_attr(mpv_in_app, allow(dead_code))]
 static MODERN_SUPPORT: AtomicU8 = AtomicU8::new(0);
 
+/// Cached `--curl-enabled=no` compatibility for the desktop `mpv` binary (0 = unknown, 1 = yes, 2 = no).
+/// mpv 0.42+ defaults to `stream_curl`, which ignores `--stream-lavf-o` and exhausts retries with
+/// zero backoff; disabling it routes HTTP/HLS through FFmpeg's `stream_lavf` with exponential backoff.
+#[cfg(desktop)]
+#[cfg_attr(mpv_in_app, allow(dead_code))]
+static CURL_DISABLE_SUPPORT: AtomicU8 = AtomicU8::new(0);
+
 #[cfg(desktop)]
 #[cfg_attr(mpv_in_app, allow(dead_code))]
 pub(super) fn try_modern_args() -> bool {
@@ -140,6 +147,24 @@ pub(super) fn try_modern_args() -> bool {
 pub(super) fn note_modern_args(supported: bool) {
     MODERN_SUPPORT.store(if supported { 1 } else { 2 }, Ordering::Relaxed);
 }
+
+#[cfg(desktop)]
+#[cfg_attr(mpv_in_app, allow(dead_code))]
+pub(super) fn try_disable_curl() -> bool {
+    CURL_DISABLE_SUPPORT.load(Ordering::Relaxed) != 2
+}
+
+#[cfg(desktop)]
+#[cfg_attr(mpv_in_app, allow(dead_code))]
+pub(super) fn note_disable_curl(supported: bool) {
+    CURL_DISABLE_SUPPORT.store(if supported { 1 } else { 2 }, Ordering::Relaxed);
+}
+
+/// FFmpeg/libavformat HTTP reconnect options (`%19%` length-quoted so commas inside
+/// `reconnect_on_http_error` stay a single AVOption value in both CLI and `mpv_set_option_string`).
+#[cfg_attr(not(desktop), allow(dead_code))]
+pub(super) const LAVF_RECONNECT_OPTS: &str = "reconnect=1,reconnect_streamed=1,reconnect_on_network_error=1,\
+    reconnect_on_http_error=%19%429,500,502,503,504,reconnect_delay_max=15,reconnect_delay_total_max=60";
 
 /// Static mpv options for embedded playback (no OSC/OSD, bounded cache, clean subtitles, uncompressed PNG shots).
 const BASE_MPV_ARGS: &[&str] = &[
@@ -156,9 +181,11 @@ const BASE_MPV_ARGS: &[&str] = &[
     "--demuxer-seekable-cache=yes",
     "--demuxer-lavf-analyzeduration=1.5",
     "--demuxer-lavf-probesize=2097152",
-    // Transparently resume HTTP/1.1 CDN drops mid-stream via Range requests.
-    "--stream-lavf-o=reconnect=1,reconnect_streamed=1,reconnect_on_network_error=1,reconnect_delay_max=2",
-    "--network-timeout=15",
+    // Transparently resume HTTP/1.1 CDN drops, transient 429/5xx, and HLS segment failures via
+    // FFmpeg's exponential backoff (for both direct streams and HLS child demuxer fetches).
+    "--stream-lavf-o=reconnect=1,reconnect_streamed=1,reconnect_on_network_error=1,reconnect_on_http_error=%19%429,500,502,503,504,reconnect_delay_max=15,reconnect_delay_total_max=60",
+    "--demuxer-lavf-o=reconnect=1,reconnect_streamed=1,reconnect_on_network_error=1,reconnect_on_http_error=%19%429,500,502,503,504,reconnect_delay_max=15,reconnect_delay_total_max=60",
+    "--network-timeout=30",
     // Check https certificates: older mpv builds (one found on PATH, say) don't by default.
     "--tls-verify=yes",
     "--ytdl=no",
@@ -280,14 +307,28 @@ pub(super) struct SourceInfo {
 
 /// Drops any memoized `polar_addon::probe` cache entries for a failed HTTP stream.
 pub(super) fn invalidate_probe(url: &str, final_url: Option<&str>, headers: &[(String, String)]) {
+    crate::streamcheck::invalidate(url);
     polar_addon::probe::invalidate(url, headers);
     if let Ok(parsed) = reqwest::Url::parse(url) {
         if parsed.as_str() != url {
+            crate::streamcheck::invalidate(parsed.as_str());
             polar_addon::probe::invalidate(parsed.as_str(), headers);
         }
     }
     if let Some(f) = final_url.filter(|f| *f != url) {
+        crate::streamcheck::invalidate(f);
         polar_addon::probe::invalidate(f, headers);
+    }
+}
+
+/// Invalidates any memoized probe entry for the currently loaded HTTP stream.
+fn invalidate_active_source(app: &AppHandle) {
+    if let Some(src) = app.state::<AppState>().mpv.source.locked().clone() {
+        if let Some(orig) = src.probe_url.as_deref() {
+            invalidate_probe(orig, Some(&src.url), &src.probe_headers);
+        } else if !src.torrent && polar_player::allow::is_web_url(&src.url) {
+            crate::streamcheck::invalidate(&src.url);
+        }
     }
 }
 
@@ -366,6 +407,9 @@ pub struct Mpv {
     /// reader marks `pause` changes as held until mpv plays on, so the
     /// player doesn't take them for the viewer's pause.
     held: AtomicBool,
+    /// Shared with `read_loop`: true while mpv reports `paused-for-cache=true`, so sidecar
+    /// readers (`thumbs`, `preroll::ahead`) yield bandwidth instead of competing with main playback.
+    pub(super) buffering: Arc<AtomicBool>,
     /// The viewer's last saved screenshot, for "Show in folder" ([`mpv_screenshot_reveal`]).
     last_shot: StdMutex<Option<PathBuf>>,
     /// Serialises JPEG screenshots ([`mpv_screenshot`]) and overlay snapshots ([`mpv_snapshot`]) so
@@ -542,6 +586,11 @@ impl Mpv {
         self.conn_gen.load(Ordering::Acquire) != 0
     }
 
+    #[cfg_attr(any(not(desktop), mpv_in_app), allow(dead_code))]
+    pub(super) fn is_buffering(&self) -> bool {
+        self.buffering.load(Ordering::Acquire)
+    }
+
     pub(super) fn set_active_owner(&self, owner: Option<u64>) {
         self.active_owner.store(owner.unwrap_or(0), Ordering::Release);
     }
@@ -579,13 +628,15 @@ impl Mpv {
         let user_config = user_config && cfg!(not(target_os = "android"));
         let mut guard = self.conn.lock().await;
         if let Some(conn) = guard.as_mut() {
-            if !conn.closed.load(Ordering::Relaxed) && conn.engine.alive() && conn.user_config == user_config {
+            if !conn.closed.load(Ordering::Acquire) && conn.engine.alive() && conn.user_config == user_config {
                 return Ok(());
             }
         }
         if let Some(stale) = guard.take() {
             self.conn_gen.store(0, Ordering::Release);
-            stale.quiet.store(true, Ordering::Relaxed);
+            self.buffering.store(false, Ordering::Release);
+            crate::keep_awake::set_native_mpv(false);
+            stale.quiet.store(true, Ordering::Release);
             stale.engine.kill();
         }
 
@@ -642,9 +693,7 @@ impl Mpv {
         let quiet = Arc::new(AtomicBool::new(false));
         let closed = Arc::new(AtomicBool::new(false));
         let applied_tune = desired.applied_at_launch(used_modern);
-        // Publish `conn` and baseline tune state BEFORE publishing `conn_gen` and starting
-        // `read_loop`, so a concurrent `mpv_tune` can never observe connected state with stale tune.
-        *guard = Some(Conn {
+        let mut conn = Conn {
             user_config: config[0] == "--config=yes",
             engine,
             _ipc: pipe,
@@ -652,11 +701,15 @@ impl Mpv {
             pending: pending.clone(),
             quiet: quiet.clone(),
             closed: closed.clone(),
-        });
+        };
+        // Publish baseline tune state and `conn_gen` BEFORE starting `read_loop`, then register
+        // `observe_property` while still holding `self.conn` so no concurrent `mpv_load` can run
+        // before properties are observed and a failed observe batch never caches a broken `Conn`.
         *self.tuned.locked() = applied_tune;
         *self.hwdec_active.locked() = hwdec;
         self.zoom_nonzero.store(false, Ordering::Relaxed);
         self.loadfile_modern.store(used_modern, Ordering::Release);
+        self.buffering.store(false, Ordering::Release);
         self.conn_gen.store(my_gen, Ordering::Release);
         tokio::spawn(read_loop(
             app.clone(),
@@ -669,8 +722,8 @@ impl Mpv {
             self.crop_active.clone(),
             self.active_owner.clone(),
             self.loads.clone(),
+            self.buffering.clone(),
         ));
-        drop(guard);
 
         let watched = if WATCH_LOG { WATCHED } else { &[] };
         let observe_cmds: Vec<Value> = OBSERVED
@@ -679,9 +732,25 @@ impl Mpv {
             .enumerate()
             .map(|(i, name)| json!(["observe_property", i + 1, name]))
             .collect();
-        for res in self.request_batch(&observe_cmds).await? {
-            res?;
+        let observe_res = self.send_batch_on(&mut conn, &observe_cmds, REQUEST_TIMEOUT).await.and_then(|results| {
+            for res in results {
+                res?;
+            }
+            Ok(())
+        });
+        if let Err(err) = observe_res {
+            clear_conn_gen(&self.conn_gen, my_gen);
+            self.buffering.store(false, Ordering::Release);
+            crate::keep_awake::set_native_mpv(false);
+            *self.process.locked() = None;
+            conn.quiet.store(true, Ordering::Release);
+            conn.engine.kill();
+            return Err(err);
         }
+
+        *guard = Some(conn);
+        drop(guard);
+
         if applied_tune.autocrop {
             let run = self.autocrop_run.fetch_add(1, Ordering::SeqCst) + 1;
             tauri::async_runtime::spawn(autocrop::autocrop(app.clone(), run));
@@ -711,18 +780,29 @@ impl Mpv {
         let mut line = serde_json::to_vec(&json!({ "command": command, "request_id": id })).unwrap();
         line.push(b'\n');
         let (tx, rx) = oneshot::channel();
+        let deadline = tokio::time::Instant::now() + timeout;
         let pending = {
-            let mut guard = self.conn.lock().await;
+            let mut guard =
+                tokio::time::timeout_at(deadline, self.conn.lock()).await.map_err(|_| "mpv didn't respond")?;
             let conn = guard.as_mut().ok_or("mpv isn't running")?;
             conn.pending.locked().insert(id, tx);
-            if let Err(e) = conn.writer.write_all(&line).await {
-                conn.pending.locked().remove(&id);
-                return Err(e.to_string());
+            match tokio::time::timeout_at(deadline, conn.writer.write_all(&line)).await {
+                Ok(Ok(())) => {}
+                Ok(Err(e)) => {
+                    conn.pending.locked().remove(&id);
+                    return Err(e.to_string());
+                }
+                Err(_) => {
+                    conn.pending.locked().remove(&id);
+                    // Cancelling a wedged pipe write may leave partial JSON framing; force reconnect.
+                    conn.closed.store(true, Ordering::Release);
+                    return Err("mpv didn't respond".into());
+                }
             }
             conn.pending.clone()
         };
         // The reader answers, or drops every waiting request when mpv goes away (no 5 s wait then).
-        match tokio::time::timeout(timeout, rx).await {
+        match tokio::time::timeout_at(deadline, rx).await {
             Ok(Ok(result)) => result,
             Ok(Err(_)) => Err("mpv stopped".into()),
             Err(_) => {
@@ -730,6 +810,68 @@ impl Mpv {
                 Err("mpv didn't respond".into())
             }
         }
+    }
+
+    /// Writes `commands` onto an already-locked `conn` and awaits all replies within `timeout`.
+    async fn send_batch_on(
+        &self,
+        conn: &mut Conn,
+        commands: &[Value],
+        timeout: Duration,
+    ) -> Result<Vec<Result<Value, String>>, String> {
+        if commands.is_empty() {
+            return Ok(Vec::new());
+        }
+        let mut buf = Vec::with_capacity(commands.len() * 64);
+        let mut ids = Vec::with_capacity(commands.len());
+        let mut receivers = Vec::with_capacity(commands.len());
+        {
+            let mut map = conn.pending.locked();
+            for cmd in commands {
+                let id = self.next_id.fetch_add(1, Ordering::Relaxed) + 1;
+                serde_json::to_writer(&mut buf, &json!({ "command": cmd, "request_id": id })).unwrap();
+                buf.push(b'\n');
+                let (tx, rx) = oneshot::channel();
+                ids.push(id);
+                map.insert(id, tx);
+                receivers.push(rx);
+            }
+        }
+        let deadline = tokio::time::Instant::now() + timeout;
+        match tokio::time::timeout_at(deadline, conn.writer.write_all(&buf)).await {
+            Ok(Ok(())) => {}
+            Ok(Err(e)) => {
+                let mut map = conn.pending.locked();
+                for id in &ids {
+                    map.remove(id);
+                }
+                return Err(e.to_string());
+            }
+            Err(_) => {
+                let mut map = conn.pending.locked();
+                for id in &ids {
+                    map.remove(id);
+                }
+                conn.closed.store(true, Ordering::Release);
+                return Err("mpv didn't respond".into());
+            }
+        }
+        let pending = conn.pending.clone();
+        let results = futures::future::join_all(ids.into_iter().zip(receivers).map(|(id, rx)| {
+            let pending = pending.clone();
+            async move {
+                match tokio::time::timeout_at(deadline, rx).await {
+                    Ok(Ok(result)) => result,
+                    Ok(Err(_)) => Err("mpv stopped".into()),
+                    Err(_) => {
+                        pending.locked().remove(&id);
+                        Err("mpv didn't respond".into())
+                    }
+                }
+            }
+        }))
+        .await;
+        Ok(results)
     }
 
     /// Pipeline multiple IPC commands in a single `write_all` syscall and a single `conn` lock
@@ -751,8 +893,10 @@ impl Mpv {
             senders.push((id, tx));
             receivers.push(rx);
         }
+        let deadline = tokio::time::Instant::now() + REQUEST_TIMEOUT;
         let pending = {
-            let mut guard = self.conn.lock().await;
+            let mut guard =
+                tokio::time::timeout_at(deadline, self.conn.lock()).await.map_err(|_| "mpv didn't respond")?;
             let conn = guard.as_mut().ok_or("mpv isn't running")?;
             {
                 let mut map = conn.pending.locked();
@@ -760,16 +904,26 @@ impl Mpv {
                     map.insert(id, tx);
                 }
             }
-            if let Err(e) = conn.writer.write_all(&buf).await {
-                let mut map = conn.pending.locked();
-                for id in &ids {
-                    map.remove(id);
+            match tokio::time::timeout_at(deadline, conn.writer.write_all(&buf)).await {
+                Ok(Ok(())) => {}
+                Ok(Err(e)) => {
+                    let mut map = conn.pending.locked();
+                    for id in &ids {
+                        map.remove(id);
+                    }
+                    return Err(e.to_string());
                 }
-                return Err(e.to_string());
+                Err(_) => {
+                    let mut map = conn.pending.locked();
+                    for id in &ids {
+                        map.remove(id);
+                    }
+                    conn.closed.store(true, Ordering::Release);
+                    return Err("mpv didn't respond".into());
+                }
             }
             conn.pending.clone()
         };
-        let deadline = tokio::time::Instant::now() + REQUEST_TIMEOUT;
         let results = futures::future::join_all(ids.into_iter().zip(receivers).map(|(id, rx)| {
             let pending = pending.clone();
             async move {
@@ -792,10 +946,12 @@ impl Mpv {
     pub fn kill(&self) {
         self.conn_gen.store(0, Ordering::Release);
         self.active_owner.store(0, Ordering::Release);
+        self.buffering.store(false, Ordering::Release);
+        crate::keep_awake::set_native_mpv(false);
         match self.conn.try_lock() {
             Ok(mut guard) => {
                 if let Some(conn) = guard.take() {
-                    conn.quiet.store(true, Ordering::Relaxed);
+                    conn.quiet.store(true, Ordering::Release);
                     conn.engine.kill();
                 }
             }
@@ -823,29 +979,48 @@ impl Mpv {
 
     /// Cancel any pending idle shutdown (a new title is starting).
     fn touch(&self) {
-        self.idle_gen.fetch_add(1, Ordering::Relaxed);
+        self.idle_gen.fetch_add(1, Ordering::AcqRel);
     }
 
     /// Shut mpv down if nothing plays for `IDLE_SHUTDOWN`: an idle mpv still
     /// holds its swapchain, decoder pools and ~40+ MiB of RAM.
     fn schedule_idle_shutdown(&self, app: &AppHandle) {
-        let generation = self.idle_gen.fetch_add(1, Ordering::Relaxed) + 1;
+        let generation = self.idle_gen.fetch_add(1, Ordering::AcqRel) + 1;
         let app = app.clone();
         tokio::spawn(async move {
             tokio::time::sleep(IDLE_SHUTDOWN).await;
             let mpv = &app.state::<AppState>().mpv;
+            // Serialize with `mpv_load`/`mpv_stop` and never kill an owned active session.
+            let _life = mpv.lifecycle_lock.lock().await;
+            if !should_idle_shutdown(
+                mpv.active_owner.load(Ordering::Acquire),
+                mpv.idle_gen.load(Ordering::Acquire),
+                generation,
+            ) {
+                return;
+            }
             let mut guard = mpv.conn.lock().await;
-            if mpv.idle_gen.load(Ordering::Relaxed) != generation {
+            if !should_idle_shutdown(
+                mpv.active_owner.load(Ordering::Acquire),
+                mpv.idle_gen.load(Ordering::Acquire),
+                generation,
+            ) {
                 return;
             }
             if let Some(conn) = guard.take() {
                 mpv.conn_gen.store(0, Ordering::Release);
                 mpv.active_owner.store(0, Ordering::Release);
-                conn.quiet.store(true, Ordering::Relaxed);
+                mpv.buffering.store(false, Ordering::Release);
+                crate::keep_awake::set_native_mpv(false);
+                conn.quiet.store(true, Ordering::Release);
                 conn.engine.kill();
             }
         });
     }
+}
+
+fn should_idle_shutdown(active_owner: u64, current_gen: u64, expected_gen: u64) -> bool {
+    active_owner == 0 && current_gen == expected_gen
 }
 
 /// Start mpv for `window` with `base` options and connect to its IPC.
@@ -862,10 +1037,37 @@ async fn start_engine(
     base.push("--vo=gpu-next".into());
     base.extend(gpu_args());
     let (child, client, used_modern) = if try_modern_args() {
-        match launch_with_extra(&bin, &base, true, modern_extra, pipe).await? {
+        let mut with_no_curl = Vec::with_capacity(modern_extra.len() + 1);
+        with_no_curl.extend_from_slice(modern_extra);
+        let tried_no_curl = try_disable_curl();
+        if tried_no_curl {
+            with_no_curl.push("--curl-enabled=no".into());
+        }
+        match launch_with_extra(&bin, &base, true, &with_no_curl, pipe).await? {
             Some((child, client)) => {
                 note_modern_args(true);
+                if tried_no_curl {
+                    note_disable_curl(true);
+                }
                 (child, client, true)
+            }
+            None if tried_no_curl => {
+                // Retry with modern args but without `--curl-enabled=no` so mpv 0.38–0.40 on PATH
+                // keeps `MODERN_ARGS` + HDR flags instead of dropping all modern features.
+                note_disable_curl(false);
+                match launch_with_extra(&bin, &base, true, modern_extra, pipe).await? {
+                    Some((child, client)) => {
+                        note_modern_args(true);
+                        (child, client, true)
+                    }
+                    None => {
+                        note_modern_args(false);
+                        let (child, client) = launch_with_extra(&bin, &base, false, &[], pipe)
+                            .await?
+                            .ok_or("mpv exited during startup")?;
+                        (child, client, false)
+                    }
+                }
             }
             // Exited during startup: most likely an older mpv that rejects a newer option.
             None => {
@@ -912,7 +1114,7 @@ async fn start_engine(
 ) -> Result<(Engine, IpcStream, bool), String> {
     let lib = mpv_library().ok_or("mpv isn't installed")?;
     let nswindow = window.ns_window().map_err(|e| e.to_string())? as usize;
-    let options = parse_mpv_options(&base, modern_extra, false, &["--vo=libmpv"]);
+    let options = parse_mpv_options(&base, modern_extra, false, &["--vo=libmpv", "--curl-enabled=no"]);
     let player = tokio::task::spawn_blocking(move || apple::Player::start(&lib, nswindow, &options))
         .await
         .map_err(|e| e.to_string())??;
@@ -928,7 +1130,7 @@ async fn start_engine(
     pipe: &str,
 ) -> Result<(Engine, IpcStream, bool), String> {
     let config = window.app_handle().path().app_data_dir().map_err(|e| e.to_string())?.join("mpv");
-    let options = parse_mpv_options(&base, modern_extra, false, &[]);
+    let options = parse_mpv_options(&base, modern_extra, false, &["--curl-enabled=no"]);
     let player = tokio::task::spawn_blocking(move || android::Player::start(&config, &options))
         .await
         .map_err(|e| e.to_string())??;
@@ -1055,7 +1257,7 @@ fn project_track_list(data: &Value) -> Value {
     )
 }
 
-/// Stateful throttle, dedup, and duration-transition guard for `read_loop`.
+/// Stateful throttle, dedup, position tracking, and duration-transition guard for `read_loop`.
 #[derive(Default)]
 struct IpcFilter {
     last_emit: HashMap<&'static str, Instant>,
@@ -1063,6 +1265,8 @@ struct IpcFilter {
     last_tracks: Option<Value>,
     buffering: bool,
     last_cache_pct: Option<i64>,
+    last_time_pos: Option<f64>,
+    last_duration: Option<f64>,
 }
 
 impl IpcFilter {
@@ -1106,6 +1310,11 @@ impl IpcFilter {
         {
             self.last_emit.remove("time-pos");
         }
+        if name == "time-pos" {
+            if let Some(t) = data.and_then(Value::as_f64).filter(|t| t.is_finite() && *t >= 0.0) {
+                self.last_time_pos = Some(t);
+            }
+        }
         if name == "paused-for-cache" {
             self.buffering = data.and_then(Value::as_bool).unwrap_or(false);
         }
@@ -1117,9 +1326,12 @@ impl IpcFilter {
             self.last_cache_pct = pct;
         }
         if name == "duration" {
-            let is_positive = data.and_then(Value::as_f64).is_some_and(|d| d.is_finite() && d > 0.0);
+            let pos = data.and_then(Value::as_f64).filter(|d| d.is_finite() && *d > 0.0);
+            if let Some(d) = pos {
+                self.last_duration = Some(d);
+            }
             if !self.positive_duration_emitted {
-                if is_positive {
+                if pos.is_some() {
                     self.positive_duration_emitted = true;
                     self.last_emit.insert("duration", now);
                 }
@@ -1169,6 +1381,8 @@ impl IpcFilter {
                 self.last_emit.remove("time-pos");
                 self.last_tracks = None;
                 self.last_cache_pct = None;
+                self.last_time_pos = None;
+                self.last_duration = None;
             }
             "file-loaded" => {
                 self.last_emit.remove("duration");
@@ -1181,10 +1395,81 @@ impl IpcFilter {
     }
 }
 
+/// True when `eof-reached=true` arrives well before the file's end (network drop / truncated read).
+fn is_premature_eof(time_pos: Option<f64>, duration: Option<f64>) -> bool {
+    match (time_pos, duration) {
+        (Some(t), Some(d)) if t.is_finite() && d.is_finite() && d > 60.0 => {
+            let margin = (d * 0.05).max(25.0);
+            t < d - margin
+        }
+        _ => false,
+    }
+}
+
+/// Tracks active in-process/native mpv playback state to drive `crate::keep_awake::set_native_mpv`.
+#[derive(Default)]
+struct NativeAwakeTracker {
+    active_file: bool,
+    paused: bool,
+    eof: bool,
+    on: bool,
+}
+
+impl NativeAwakeTracker {
+    fn sync(&mut self, owned: bool) -> Option<bool> {
+        let want = owned && self.active_file && !self.paused && !self.eof;
+        if want != self.on {
+            self.on = want;
+            Some(want)
+        } else {
+            None
+        }
+    }
+
+    fn on_event(&mut self, event: &str, owned: bool) -> Option<bool> {
+        match event {
+            "start-file" => {
+                self.eof = false;
+            }
+            "file-loaded" | "playback-restart" => {
+                self.active_file = true;
+                self.eof = false;
+            }
+            "end-file" | "shutdown" | "idle" => {
+                self.active_file = false;
+                self.eof = false;
+            }
+            _ => return None,
+        }
+        self.sync(owned)
+    }
+
+    fn on_property(&mut self, name: &str, data: Option<&Value>, held: bool, owned: bool) -> Option<bool> {
+        match name {
+            "pause" if !held => {
+                self.paused = data.and_then(Value::as_bool).unwrap_or(false);
+            }
+            "eof-reached" => {
+                self.eof = data.and_then(Value::as_bool).unwrap_or(false);
+            }
+            _ => return None,
+        }
+        self.sync(owned)
+    }
+}
+
+fn decode_ipc_line(raw: &[u8]) -> std::borrow::Cow<'_, str> {
+    String::from_utf8_lossy(raw)
+}
+
+fn is_unexpected_end_file(msg: &Value) -> bool {
+    matches!(msg.get("reason").and_then(Value::as_str), Some("error" | "eof" | "unknown"))
+}
+
 fn should_forward_event(event: &str, msg: &Value, watch_log: bool) -> bool {
     watch_log
         || matches!(event, "file-loaded" | "playback-restart" | "shutdown")
-        || (event == "end-file" && msg.get("reason").and_then(Value::as_str) == Some("error"))
+        || (event == "end-file" && is_unexpected_end_file(msg))
 }
 
 fn tag_event(mut msg: Value, owner: u64, load: u64) -> Value {
@@ -1211,15 +1496,25 @@ async fn read_loop(
     crop_active: Arc<AtomicU64>,
     active_owner: Arc<AtomicU64>,
     loads: Arc<AtomicU64>,
+    buffering: Arc<AtomicBool>,
 ) {
     let mut filter = IpcFilter::default();
-    let mut line = String::new();
+    let mut awake = NativeAwakeTracker::default();
+    let mut paused_for_cache = false;
+    let mut seeking_now = false;
+    let mut raw = Vec::with_capacity(512);
+    let mut exit_err: Option<std::io::Error> = None;
     loop {
-        line.clear();
-        match reader.read_line(&mut line).await {
-            Ok(0) | Err(_) => break,
+        raw.clear();
+        match reader.read_until(b'\n', &mut raw).await {
+            Ok(0) => break,
+            Err(e) => {
+                exit_err = Some(e);
+                break;
+            }
             Ok(_) => {}
         }
+        let line = decode_ipc_line(&raw);
         let crop_on = crop_active.load(Ordering::Relaxed) != 0;
         let now = Instant::now();
         if filter.fast_skip(&line, crop_on, now) {
@@ -1240,6 +1535,13 @@ async fn read_loop(
             continue;
         }
 
+        // A replaced or intentionally stopped connection must never emit stale events/properties
+        // (e.g. macOS's async `polar_mpv_destroy` writing `{"event":"shutdown"}` after a new
+        // `mpv_load` has already updated `active_owner` and `loads`).
+        if quiet.load(Ordering::Acquire) || conn_gen.load(Ordering::Acquire) != my_gen {
+            break;
+        }
+
         let owner = active_owner.load(Ordering::Acquire);
         let load = loads.load(Ordering::Acquire);
 
@@ -1253,6 +1555,18 @@ async fn read_loop(
                 }
                 let name = msg.get("name").and_then(Value::as_str).unwrap_or_default();
                 let data = msg.get("data");
+                if name == "paused-for-cache" || name == "seeking" {
+                    if name == "paused-for-cache" {
+                        paused_for_cache = data.and_then(Value::as_bool).unwrap_or(false);
+                    } else {
+                        seeking_now = data.and_then(Value::as_bool).unwrap_or(false);
+                    }
+                    let is_busy = paused_for_cache || seeking_now;
+                    let was_busy = buffering.swap(is_busy, Ordering::AcqRel);
+                    if was_busy && !is_busy {
+                        app.state::<AppState>().mpv.ahead_notify.notify_one();
+                    }
+                }
                 // Share the primary `pause` and `seeking` observations with autocrop (`time-pos` has
                 // its own observation registered immediately after `vf-metadata/autocrop` so each
                 // frame's cropdetect reading arrives strictly before its tick).
@@ -1271,6 +1585,17 @@ async fn read_loop(
                 if !filter.accept_property(name, data, now) {
                     continue;
                 }
+                if name == "eof-reached"
+                    && data.and_then(Value::as_bool) == Some(true)
+                    && is_premature_eof(filter.last_time_pos, filter.last_duration)
+                {
+                    tracing::warn!(
+                        "mpv: premature eof-reached at {:?}s / {:?}s; invalidating probe cache",
+                        filter.last_time_pos,
+                        filter.last_duration,
+                    );
+                    invalidate_active_source(&app);
+                }
                 if name == "pause" && app.state::<AppState>().mpv.held.load(Ordering::SeqCst) {
                     // Playing on ends the hold; the user's pause would come as a change to true, after it.
                     if data.and_then(Value::as_bool) != Some(true) {
@@ -1281,6 +1606,9 @@ async fn read_loop(
                         json!({ "name": name, "data": data, "held": true, "owner": owner, "load": load }),
                     );
                     continue;
+                }
+                if let Some(on) = awake.on_property(name, data, false, owner != 0) {
+                    crate::keep_awake::set_native_mpv(on);
                 }
                 #[cfg(target_os = "android")]
                 if let Some(data) = data {
@@ -1312,11 +1640,16 @@ async fn read_loop(
                         commands::sync_android_frame_rate(&app_clone.state::<AppState>().mpv).await;
                     });
                 }
-                if event == "end-file" && msg.get("reason").and_then(Value::as_str) == Some("error") {
-                    if let Some(src) = app.state::<AppState>().mpv.source.locked().clone() {
-                        if let Some(orig) = src.probe_url.as_deref() {
-                            invalidate_probe(orig, Some(&src.url), &src.probe_headers);
-                        }
+                if event == "end-file" && is_unexpected_end_file(&msg) && owner != 0 {
+                    invalidate_active_source(&app);
+                }
+                if let Some(on) = awake.on_event(event, owner != 0) {
+                    crate::keep_awake::set_native_mpv(on);
+                }
+                if matches!(event, "playback-restart" | "start-file" | "end-file") && seeking_now {
+                    seeking_now = false;
+                    if !paused_for_cache && buffering.swap(false, Ordering::AcqRel) {
+                        app.state::<AppState>().mpv.ahead_notify.notify_one();
                     }
                 }
                 filter.on_event(event);
@@ -1328,14 +1661,28 @@ async fn read_loop(
             None => {}
         }
     }
-    closed.store(true, Ordering::Relaxed);
-    // Only clear `conn_gen` if this reader still owns the active connection generation (CRITICAL-5).
-    clear_conn_gen(&conn_gen, my_gen);
+    closed.store(true, Ordering::Release);
+    // Only clear `conn_gen` and emit shutdown if this reader still owns the active connection generation.
+    let was_active = clear_conn_gen(&conn_gen, my_gen);
+    if was_active {
+        buffering.store(false, Ordering::Release);
+        crate::keep_awake::set_native_mpv(false);
+    }
     #[cfg(target_os = "android")]
-    background::stopped();
+    if was_active {
+        background::stopped();
+    }
     // Nothing will answer now: dropping the senders fails every waiting request at once.
     pending.locked().clear();
-    if !quiet.load(Ordering::Relaxed) {
+    if was_active && !quiet.load(Ordering::Acquire) {
+        let proc_status =
+            app.state::<AppState>().mpv.process.locked().as_ref().and_then(|p| p.locked().try_wait().ok().flatten());
+        match (&exit_err, proc_status) {
+            (Some(e), Some(st)) => tracing::warn!("mpv IPC ended unexpectedly ({e}; process {st})"),
+            (Some(e), None) => tracing::warn!("mpv IPC read error: {e}"),
+            (None, Some(st)) => tracing::warn!("mpv exited unexpectedly ({st})"),
+            (None, None) => tracing::warn!("mpv IPC closed unexpectedly"),
+        }
         let owner = active_owner.load(Ordering::Acquire);
         let load = loads.load(Ordering::Acquire);
         let _ = app.emit("mpv://event", json!({ "event": "shutdown", "owner": owner, "load": load }));
@@ -1439,12 +1786,62 @@ mod tests {
         assert!(should_forward_event("file-loaded", &json!({"event":"file-loaded"}), false));
         assert!(should_forward_event("shutdown", &json!({"event":"shutdown"}), false));
         assert!(should_forward_event("end-file", &json!({"event":"end-file","reason":"error"}), false));
+        assert!(should_forward_event("end-file", &json!({"event":"end-file","reason":"eof"}), false));
+        assert!(should_forward_event("end-file", &json!({"event":"end-file","reason":"unknown"}), false));
         assert!(!should_forward_event("end-file", &json!({"event":"end-file","reason":"stop"}), false));
+        assert!(!should_forward_event("end-file", &json!({"event":"end-file","reason":"redirect"}), false));
+        assert!(!should_forward_event("end-file", &json!({"event":"end-file","reason":"quit"}), false));
 
         let tagged = tag_event(json!({"event": "playback-restart"}), 42, 7);
         assert_eq!(tagged.get("owner"), Some(&json!(42)));
         assert_eq!(tagged.get("load"), Some(&json!(7)));
         assert_eq!(tagged.get("event"), Some(&json!("playback-restart")));
+    }
+
+    #[test]
+    fn premature_eof_detection_distinguishes_drops_from_real_end() {
+        assert!(is_premature_eof(Some(300.0), Some(2400.0)));
+        assert!(is_premature_eof(Some(2200.0), Some(2400.0))); // 200s short (> 5% = 120s)
+        assert!(!is_premature_eof(Some(2350.0), Some(2400.0))); // 50s short (< 5% = 120s)
+        assert!(is_premature_eof(Some(10.0), Some(100.0))); // 90s short (> 25s floor)
+        assert!(!is_premature_eof(Some(80.0), Some(100.0))); // 20s short (< 25s floor)
+        assert!(!is_premature_eof(Some(10.0), Some(45.0))); // short clip <= 60s
+        assert!(!is_premature_eof(None, Some(2400.0)));
+        assert!(!is_premature_eof(Some(100.0), None));
+    }
+
+    #[test]
+    fn idle_shutdown_never_kills_owned_session() {
+        assert!(should_idle_shutdown(0, 7, 7));
+        assert!(!should_idle_shutdown(12345, 7, 7));
+        assert!(!should_idle_shutdown(0, 8, 7));
+    }
+
+    #[test]
+    fn native_awake_tracker_follows_playback_and_ownership() {
+        let mut t = NativeAwakeTracker::default();
+        assert_eq!(t.on_event("file-loaded", false), None); // unowned
+        assert_eq!(t.on_event("file-loaded", true), Some(true));
+        // Autocrop held pause does not drop keep-awake.
+        assert_eq!(t.on_property("pause", Some(&json!(true)), true, true), None);
+        // User pause releases keep-awake; resume re-acquires.
+        assert_eq!(t.on_property("pause", Some(&json!(true)), false, true), Some(false));
+        assert_eq!(t.on_property("pause", Some(&json!(false)), false, true), Some(true));
+        // EOF releases keep-awake; seeking back re-acquires.
+        assert_eq!(t.on_property("eof-reached", Some(&json!(true)), false, true), Some(false));
+        assert_eq!(t.on_property("eof-reached", Some(&json!(false)), false, true), Some(true));
+        // End-file releases keep-awake.
+        assert_eq!(t.on_event("end-file", true), Some(false));
+    }
+
+    #[test]
+    fn decode_ipc_line_survives_invalid_utf8_bytes() {
+        let mut raw = br#"{"event":"property-change","name":"track-list","data":[{"title":""#.to_vec();
+        raw.extend_from_slice(&[0xff, 0xfe, b'A']);
+        raw.extend_from_slice(br#""}]}"#);
+        let decoded = decode_ipc_line(&raw);
+        let parsed: Value = serde_json::from_str(&decoded).expect("valid JSON after lossy UTF-8");
+        assert_eq!(parsed["name"], json!("track-list"));
     }
 
     #[test]
@@ -1473,9 +1870,17 @@ mod tests {
     }
 
     #[test]
-    fn base_mpv_args_include_fast_startup_flags() {
+    fn base_mpv_args_include_fast_startup_and_resilient_network_flags() {
         assert!(BASE_MPV_ARGS.contains(&"--demuxer-lavf-analyzeduration=1.5"));
         assert!(BASE_MPV_ARGS.contains(&"--demuxer-lavf-probesize=2097152"));
         assert!(BASE_MPV_ARGS.contains(&"--cache-pause-initial=no"));
+        assert!(BASE_MPV_ARGS.contains(&"--network-timeout=30"));
+        let stream_opt = format!("--stream-lavf-o={LAVF_RECONNECT_OPTS}");
+        let demux_opt = format!("--demuxer-lavf-o={LAVF_RECONNECT_OPTS}");
+        assert!(BASE_MPV_ARGS.contains(&stream_opt.as_str()));
+        assert!(BASE_MPV_ARGS.contains(&demux_opt.as_str()));
+        assert!(LAVF_RECONNECT_OPTS.contains("reconnect_on_http_error=%19%429,500,502,503,504"));
+        assert!(LAVF_RECONNECT_OPTS.contains("reconnect_delay_max=15"));
+        assert!(LAVF_RECONNECT_OPTS.contains("reconnect_delay_total_max=60"));
     }
 }

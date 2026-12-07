@@ -6,6 +6,7 @@ import { readProfile, type Authenticator } from "./backend";
 import { backend, type AccountUser, type Profile, type ProfileInput } from ".";
 import { forgetPlaylists, importLocalPlaylists } from "../library/playlists";
 import { forgetPlayQueue } from "../playback/playQueue";
+import { isPlaybackActive, onPlaybackIdle } from "../playback/activePlayback";
 import { forgetRecentSearches } from "../catalog/recentSearches";
 import { friends } from "../friends";
 import { forgetListEntries } from "../lists/listSync";
@@ -89,12 +90,14 @@ export function AccountProvider({ children }: { children: ReactNode }) {
   const [twoStep, setTwoStep] = useState<Authenticator[] | null>(null);
   const [passkeyPromptUser, setPasskeyPromptUser] = useState<AccountUser | null>(null);
   const [twoStepOnLaunch, statusRef, profileRef, leavingRef, siblings, listedAt] = [useRef(false), useRef(status), useRef(profile), useRef(false), useRef<string[]>([]), useRef(0)];
+  const pendingGateRef = useRef<{ kind: "signed-out" } | { kind: "profile-lost"; userId: string; list: Profile[] } | null>(null);
   statusRef.current = status;
   profileRef.current = profile;
   const lastProfilesJson = useRef<{ key: string; json: string } | null>(null);
 
   const mergeUser = useCallback((u: AccountUser) => setUser((cur) => (cur && cur.id === u.id && !sameUser(cur, u) ? u : cur)), []);
   const resetSyncAndState = useCallback(() => {
+    pendingGateRef.current = null;
     forgetSignedInByDevice();
     sync.stop();
     sync.setProfiles([]);
@@ -105,7 +108,21 @@ export function AccountProvider({ children }: { children: ReactNode }) {
     endUnlocks();
   }, []);
 
-  const setProfiles = useCallback((userId: string, list: Profile[]) => {
+  const setProfiles = useCallback((userId: string, list: Profile[], opts?: { background?: boolean }) => {
+    // A background refresh returning `[]` while `"ready"` is a classic transient auth/RLS
+    // failure (never an account's only profile disappearing): never wipe local profile cache
+    // or kick the user out to onboarding.
+    if (opts?.background && list.length === 0 && statusRef.current === "ready") return;
+
+    const cur = profileRef.current;
+    const next = cur ? list.find((p) => p.id === cur.id) : undefined;
+    if (opts?.background && cur && !next && isPlaybackActive()) {
+      // Defer profile-loss gate transitions while watching so `<RouterProvider><Player>` stays mounted.
+      sync.stop();
+      pendingGateRef.current = { kind: "profile-lost", userId, list };
+      return;
+    }
+
     setProfilesState(list);
     const ids = list.map((p) => p.id);
     siblings.current = ids;
@@ -116,10 +133,9 @@ export function AccountProvider({ children }: { children: ReactNode }) {
       lastProfilesJson.current = { key, json };
       localStorage.setItem(key, json);
     }
-    const cur = profileRef.current;
     if (cur) {
-      const next = list.find((p) => p.id === cur.id);
       if (next) {
+        if (pendingGateRef.current?.kind === "profile-lost") pendingGateRef.current = null;
         profileRef.current = next;
         setProfile(next);
       } else {
@@ -139,6 +155,7 @@ export function AccountProvider({ children }: { children: ReactNode }) {
   }, []);
 
   const enter = useCallback(async (p: Profile) => {
+    pendingGateRef.current = null;
     await Promise.race([sync.flush(), delay(3000)]);
     sync.stop();
     await api.activateSpace(p.id);
@@ -210,22 +227,63 @@ export function AccountProvider({ children }: { children: ReactNode }) {
   useOnVisible(!!backend && status === "ready" && !!user, () => {
     if (!user || Date.now() - listedAt.current < 60_000) return;
     listedAt.current = Date.now();
-    backend?.profiles.list().then((l) => setProfiles(user.id, l), () => {});
+    void (async () => {
+      try {
+        const current = await backend?.auth.current();
+        if (!current || current.id !== user.id) return;
+        const list = await backend!.profiles.list();
+        setProfiles(user.id, list, { background: true });
+      } catch {
+        /* ignore transient visibility-refresh failures */
+      }
+    })();
   });
 
   useEffect(() => {
     if (!backend) return;
     return backend.auth.onChange((u) => {
-      if (u) return mergeUser(u);
+      if (u) {
+        mergeUser(u);
+        if (pendingGateRef.current?.kind === "signed-out") {
+          pendingGateRef.current = null;
+          if (statusRef.current === "ready" && profileRef.current) {
+            void sync.start(profileRef.current.id);
+          }
+        }
+        return;
+      }
       if (leavingRef.current) return;
       setTwoStep(null);
       setPasskeyPromptUser(null);
       if (!["ready", "profiles", "onboarding"].includes(statusRef.current)) return;
+      if (statusRef.current === "ready" && isPlaybackActive()) {
+        // Never unmount `<RouterProvider><Player>` mid-movie on a background session drop;
+        // pause cloud sync and defer sign-out until playback exits (unless session recovers).
+        sync.stop();
+        pendingGateRef.current = { kind: "signed-out" };
+        return;
+      }
       resetSyncAndState();
       void restoreLocalSpace();
       setStatus("signed-out");
     });
   }, [mergeUser, resetSyncAndState]);
+
+  useEffect(() => {
+    return onPlaybackIdle(() => {
+      const pending = pendingGateRef.current;
+      if (!pending || leavingRef.current) return;
+      pendingGateRef.current = null;
+      if (pending.kind === "signed-out") {
+        if (!["ready", "profiles", "onboarding"].includes(statusRef.current)) return;
+        resetSyncAndState();
+        void restoreLocalSpace();
+        setStatus("signed-out");
+      } else if (pending.kind === "profile-lost" && statusRef.current === "ready") {
+        setProfiles(pending.userId, pending.list, { background: true });
+      }
+    });
+  }, [resetSyncAndState, setProfiles]);
 
   const security = useMemo(() => backend && accountSecurity(backend, mergeUser), [mergeUser]);
   useOnVisible(!!user?.newEmail && !!security, () => void security?.refreshUser().catch(() => {}));

@@ -18,10 +18,11 @@ export const listArt = (item: MetaPreview) => [item.poster, item.background].fil
 
 /**
  * Whether a list shows the title (#337): left out only when it can't be played and has nothing to show, no
- * description and no picture that loads (none, or every one failed). A picture still loading counts as there.
+ * metadata (description, genres, rating) and no picture that loads (none, or every one failed). A picture
+ * still loading counts as there.
  */
 export function listable(item: MetaPreview, meta?: Pick<Meta, "videos">, broken: (url: string) => boolean = imageBroken) {
-  if (item.description?.trim() || playableFromList(item, meta)) return true;
+  if (item.description?.trim() || playableFromList(item, meta) || item.genres?.length || item.imdbRating?.trim()) return true;
   return listArt(item).some((u) => !broken(u));
 }
 
@@ -41,7 +42,7 @@ export function useListable<T extends MetaPreview>(items: T[] | undefined): T[] 
     const out: T[] = [];
     for (let i = 0; i < items.length; i++) {
       const item = items[i];
-      if (!item.description?.trim() && !playableFromList(item, metaOf(item))) out.push(item);
+      if (!item.description?.trim() && !playableFromList(item, metaOf(item)) && !item.genres?.length && !item.imdbRating?.trim()) out.push(item);
     }
     return out;
   }, [items, metaOf]);

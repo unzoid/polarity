@@ -600,7 +600,7 @@ html[data-os="mac"]:not([data-fullscreen]) .dk-pl-sheet[data-side="top"] {
 }
 .dk-pl-track-text, .dk-pl-style-col, .dk-pl-style-text { display: flex; flex-direction: column; min-width: 0; }
 .dk-pl-track-label { font-size: calc(15.5 * var(--pl-pt)); font-weight: 400; line-height: 1.3; }
-.dk-pl-track-detail { margin-top: calc(2 * var(--pl-pt)); font-size: calc(12 * var(--pl-pt)); color: rgb(255 255 255 / 0.42); }
+.dk-pl-track-detail { margin-top: calc(2 * var(--pl-pt)); font-size: calc(12 * var(--pl-pt)); font-variant-numeric: tabular-nums; color: rgb(255 255 255 / 0.42); }
 .dk-pl-group-heading {
   margin: calc(14 * var(--pl-pt)) 0 calc(6 * var(--pl-pt)) calc(32 * var(--pl-pt));
   font-size: calc(11 * var(--pl-pt)); font-weight: 700; letter-spacing: 0.06em; text-transform: uppercase;
@@ -745,10 +745,6 @@ html[data-os="mac"]:not([data-fullscreen]) .dk-pl-sheet[data-side="top"] {
   max-height: none;
   flex: 1;
   min-height: 0;
-}
-.dk-pl-chapters-scroll {
-  display: flex;
-  flex-direction: column;
 }
 .dk-pl-picture-scroll {
   padding-top: calc(4 * var(--pl-pt));

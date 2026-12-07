@@ -105,7 +105,7 @@ impl HeadlessMpv {
         let dir = super::shots_dir().join(format!("{tag}-{n}"));
         std::fs::create_dir_all(&dir).ok()?;
 
-        let make_args = |tail: &[&str]| -> Vec<String> {
+        let make_args = |tail: &[&str], no_curl: bool| -> Vec<String> {
             let base = [
                 "--config=no",
                 "--idle=yes",
@@ -119,7 +119,7 @@ impl HeadlessMpv {
                 "--cache=no",
                 "--demuxer-max-bytes=8MiB",
                 "--demuxer-readahead-secs=1",
-                "--network-timeout=10",
+                "--network-timeout=20",
                 "--tls-verify=yes",
                 "--ytdl=no",
                 "--sub-auto=no",
@@ -128,20 +128,48 @@ impl HeadlessMpv {
                 "--screenshot-high-bit-depth=no",
                 "--screenshot-tag-colorspace=no",
             ];
-            std::iter::once(format!("--input-ipc-server={}", pipe.as_str()))
-                .chain(base.into_iter().chain(tail.iter().copied()).map(str::to_owned))
-                .collect()
+            let mut args: Vec<String> = Vec::with_capacity(base.len() + tail.len() + 4);
+            args.push(format!("--input-ipc-server={}", pipe.as_str()));
+            args.extend(base.into_iter().map(str::to_owned));
+            args.push(format!("--stream-lavf-o={}", super::LAVF_RECONNECT_OPTS));
+            args.push(format!("--demuxer-lavf-o={}", super::LAVF_RECONNECT_OPTS));
+            if no_curl {
+                args.push("--curl-enabled=no".into());
+            }
+            args.extend(tail.iter().copied().map(str::to_owned));
+            args
         };
 
-        let primary = make_args(extra);
-        let fallback = fallback_extra.map(make_args);
         let try_modern = super::try_modern_args();
+        let try_no_curl = super::try_disable_curl();
+        let primary_nc = make_args(extra, try_no_curl);
+        let primary = if try_no_curl { make_args(extra, false) } else { primary_nc.clone() };
+        let fallback = fallback_extra.map(|f| make_args(f, false));
         let (child, client) = if try_modern {
-            match super::launch(&bin, &primary, true, pipe.as_str()).await.ok()? {
+            match super::launch(&bin, &primary_nc, true, pipe.as_str()).await.ok()? {
                 Some(ok) => {
                     super::note_modern_args(true);
+                    if try_no_curl {
+                        super::note_disable_curl(true);
+                    }
                     ok
                 }
+                None if try_no_curl => match super::launch(&bin, &primary, true, pipe.as_str()).await.ok()? {
+                    Some(ok) => {
+                        super::note_disable_curl(false);
+                        super::note_modern_args(true);
+                        ok
+                    }
+                    None => {
+                        let ok = super::launch(&bin, fallback.as_deref().unwrap_or(&primary), false, pipe.as_str())
+                            .await
+                            .ok()??;
+                        if fallback.is_none() {
+                            super::note_modern_args(false);
+                        }
+                        ok
+                    }
+                },
                 None => {
                     let ok = super::launch(&bin, fallback.as_deref().unwrap_or(&primary), false, pipe.as_str())
                         .await

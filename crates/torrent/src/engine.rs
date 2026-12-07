@@ -48,8 +48,8 @@ const PEER_LIMIT: usize = if cfg!(target_os = "android") { 48 } else { 96 };
 /// BlockingSpawner semaphore permits: well above `serve::MAX_CONNECTIONS` (16) so active HTTP
 /// `FileStream`s can never starve or deadlock peer disk writes.
 const BLOCKING_PERMITS: usize = if cfg!(target_os = "android") { 20 } else { 32 };
-const PEER_CONNECT_TIMEOUT: Duration = Duration::from_secs(4);
-const PEER_RW_TIMEOUT: Duration = Duration::from_secs(10);
+const PEER_CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
+const PEER_RW_TIMEOUT: Duration = Duration::from_secs(25);
 const LIST_CONNECT_TIMEOUT: Duration = Duration::from_secs(3);
 const LIST_RW_TIMEOUT: Duration = Duration::from_secs(5);
 const DHT_DUMP_INTERVAL: Duration = Duration::from_secs(15);

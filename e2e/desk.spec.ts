@@ -215,3 +215,89 @@ test("desk profile handoff target resolves to visible .dk-profile-btn avatar", a
   expect(target!.cls).toContain("dk-profile-btn");
   expect(target!.w).toBeGreaterThan(20);
 });
+
+test.describe("signed in desk profile menu", () => {
+  test.use({ account: true });
+
+  test("Join Watch Party and Friends open inside the top-right Desk profile menu, never the legacy left popover", async ({ app }) => {
+    const btn = app.locator(".dk-profile-btn");
+    await expect(btn).toBeVisible();
+    await expect(app.locator(".dk-profile-legacy")).toHaveCount(0);
+
+    const btnBox = await boxOf(btn);
+    await btn.click();
+
+    const menu = app.locator(".dk-profiles");
+    await expect(menu).toBeVisible();
+    const listBox = await boxOf(menu);
+    expect(Math.abs(listBox.x + listBox.width - (btnBox.x + btnBox.width))).toBeLessThan(24);
+
+    // Join Watch Party stays inside .dk-profiles on the right side of the page.
+    await menu.getByRole("button", { name: "Join Watch Party" }).click();
+    await expect(app.locator(".profile-pop")).toHaveCount(0);
+    await expect(menu.locator(".dk-profiles-view[data-view='join']")).toBeVisible();
+    await expect(menu.getByRole("textbox", { name: "Party code" })).toBeVisible();
+    const joinBox = await boxOf(menu);
+    expect(Math.abs(joinBox.x + joinBox.width - (btnBox.x + btnBox.width))).toBeLessThan(24);
+
+    // Back returns to the Desk profile menu list, still on the right side.
+    await menu.getByRole("button", { name: "Back" }).click();
+    await expect(app.locator(".profile-pop")).toHaveCount(0);
+    await expect(menu.locator(".dk-profiles-view[data-view='list']")).toBeVisible();
+    await expect(menu.getByRole("button", { name: "App Settings" })).toBeVisible();
+
+    // Friends stays inside .dk-profiles on the right side of the page.
+    await menu.getByRole("button", { name: /^Friends/ }).click();
+    await expect(app.locator(".profile-pop")).toHaveCount(0);
+    await expect(menu.locator(".dk-profiles-view[data-view='friends']")).toBeVisible();
+    const friendsBox = await boxOf(menu);
+    expect(Math.abs(friendsBox.x + friendsBox.width - (btnBox.x + btnBox.width))).toBeLessThan(24);
+
+    // Escape goes back to the list, second Escape closes the menu.
+    await app.keyboard.press("Escape");
+    await expect(menu.locator(".dk-profiles-view[data-view='list']")).toBeVisible();
+    await closeWith(app, "Escape", menu);
+  });
+});
+
+test("switching between Desktop and TV mode (via nav button, Exit button, F10, and Settings) never crashes or leaves stale overlays", async ({ app }) => {
+  const tvBtn = app.getByRole("button", { name: "TV Mode", exact: true });
+  await expect(tvBtn).toBeVisible();
+
+  // Desktop -> TV via top nav button.
+  await tvBtn.click();
+  await expect(app.locator(".app.tv")).toBeVisible();
+  await expect(app.locator("html")).toHaveAttribute("data-tv", "true");
+  await expect(app.locator("html")).toHaveAttribute("data-scheme", "dark");
+  await expect(app.getByText("Something went wrong here.")).toHaveCount(0);
+
+  // TV -> Desktop via pointer-revealed Exit TV Mode button.
+  await app.mouse.move(300, 300);
+  await expect(app.locator(".app.tv")).toHaveAttribute("data-cursor", "shown");
+  await app.getByRole("button", { name: /Exit TV Mode/ }).click();
+  await expect(app.locator(".dk.app")).toBeVisible();
+  await expect(app.locator("html")).not.toHaveAttribute("data-tv", "true");
+  await expect(app.getByText("Something went wrong here.")).toHaveCount(0);
+
+  // Desktop -> TV via F10 shortcut, then TV -> Desktop via TV side menu.
+  await app.keyboard.press("F10");
+  await expect(app.locator(".app.tv")).toBeVisible();
+  await app.getByRole("button", { name: "Menu", exact: true }).click();
+  await app.getByRole("dialog", { name: "Menu" }).getByRole("button", { name: /Desktop Mode/ }).click();
+  await expect(app.locator(".dk.app")).toBeVisible();
+
+  // Desktop -> TV from Settings → Controls closes Settings cleanly and doesn't reopen it on return.
+  await app.locator(".dk-profile-btn").click();
+  await app.locator(".dk-profiles").getByRole("button", { name: "App Settings" }).click();
+  const settings = app.getByRole("dialog", { name: /^Settings/ });
+  await expect(settings).toBeVisible();
+  await settings.getByRole("button", { name: "Controls & TV", exact: true }).click();
+  await settings.getByRole("button", { name: "Open TV Mode", exact: true }).click();
+  await expect(app.locator(".app.tv")).toBeVisible();
+  await expect(settings).toHaveCount(0);
+
+  await app.keyboard.press("F10");
+  await expect(app.locator(".dk.app")).toBeVisible();
+  await expect(settings).toHaveCount(0);
+  await expect(app.getByText("Something went wrong here.")).toHaveCount(0);
+});

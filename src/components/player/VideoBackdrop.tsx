@@ -69,27 +69,49 @@ export const VideoBackdrop = memo(function VideoBackdrop({
 
     if (isMpv(media)) {
       let stopped = false;
+      let inFlight = false;
+      let seeking = false;
+      let seekTimer = 0;
       const snap = async (force = false) => {
+        if (stopped || inFlight || (seeking && painted > 0)) return;
         if (!force && media.paused && painted > 0) return;
+        inFlight = true;
         try {
           const url = await call<string>("mpv_snapshot");
           if (stopped) return;
           const img = new Image();
           img.onload = () => !stopped && paint(img, img.naturalWidth, img.naturalHeight);
           img.src = url;
-        } catch {}
+        } catch {
+        } finally {
+          inFlight = false;
+        }
       };
-      const onRefresh = () => void snap(true);
-      media.addEventListener("seeked", onRefresh);
-      media.addEventListener("play", onRefresh);
+      const scheduleAfterSeek = () => {
+        seeking = false;
+        window.clearTimeout(seekTimer);
+        seekTimer = window.setTimeout(() => void snap(true), 180);
+      };
+      const onSeeking = () => {
+        seeking = true;
+        window.clearTimeout(seekTimer);
+      };
+      const onPlay = () => void snap(true);
+      media.addEventListener("seeking", onSeeking);
+      media.addEventListener("seeked", scheduleAfterSeek);
+      media.addEventListener("playing", scheduleAfterSeek);
+      media.addEventListener("play", onPlay);
       void snap(true);
       const t = window.setInterval(() => void snap(false), SNAPSHOT_EVERY);
       return () => {
         stopped = true;
+        window.clearTimeout(seekTimer);
         if (fadeRaf) cancelAnimationFrame(fadeRaf);
         ro?.disconnect();
-        media.removeEventListener("seeked", onRefresh);
-        media.removeEventListener("play", onRefresh);
+        media.removeEventListener("seeking", onSeeking);
+        media.removeEventListener("seeked", scheduleAfterSeek);
+        media.removeEventListener("playing", scheduleAfterSeek);
+        media.removeEventListener("play", onPlay);
         window.clearInterval(t);
         delete mark.dataset.ready;
       };

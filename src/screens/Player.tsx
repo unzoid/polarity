@@ -113,8 +113,8 @@ import {
 } from "../components/player/SubtitleSettings";
 import { AudioSettings } from "../components/player/AudioSettings";
 import { BookmarksPopover } from "../components/player/BookmarksPopover";
-import { ChapterList } from "../components/player/ChapterList";
-import { isMpv, MpvMedia, type MediaLike, type MpvChapter, type StepDetail } from "../components/player/mpvMedia";
+import { formatChapterDetail, resolveActiveChapterId } from "../components/player/ChapterList";
+import { isMpv, isPrematureEof, MpvMedia, type MediaLike, type MpvChapter, type StepDetail } from "../components/player/mpvMedia";
 import { PlayerOsdPill, type PlayerOsdMessage } from "../components/player/PlayerOsdPill";
 import { ShortcutsHud } from "../components/player/ShortcutsHud";
 import { StatsOverlay, type StatsSourceInfo } from "../components/player/StatsOverlay";
@@ -220,6 +220,7 @@ import {
   videoCssFilter,
   type VideoAdjust,
 } from "../lib/playback/videoFilters";
+import { setPlaybackActive } from "../lib/playback/activePlayback";
 import { watch, watchLog } from "../lib/playback/watchLog";
 import { useWatchLog, watchLogText } from "../components/player/useWatchLog";
 import { useBarFit } from "../components/player/useBarFit";
@@ -262,6 +263,10 @@ const SOLO_START_MS = 15_000;
 const TORRENT_START_MS = 45_000;
 /** Continuous mid-playback buffering before offering a one-click switch to the next source. */
 const STALL_PROMPT_MS = 12_000;
+/** Bounded exponential backoff delays for same-source mid-watch reconnect before failing over. */
+const RECONNECT_BACKOFF_MS = [1500, 4000, 8000] as const;
+/** Guard window after starting a fullscreen exit so a rapid second Esc doesn't immediately back out of Player. */
+const FS_EXIT_GUARD_MS = 650;
 /** Short delay on desktop mouse click so double-click to fullscreen never pauses and unpauses the video. */
 const CLICK_PAUSE_DELAY_MS = 200;
 const SPEEDS = [0.25, 0.5, 0.75, 1, 1.25, 1.5, 1.75, 2, 2.5, 3];
@@ -328,6 +333,12 @@ export function Player({
     setImmersive(true);
     return () => setImmersive(false);
   }, []);
+  // Signal active playback so background auth/account refreshes defer destructive gate unmounts until exit.
+  useEffect(() => {
+    if (leaving) return;
+    setPlaybackActive(true);
+    return () => setPlaybackActive(false);
+  }, [leaving]);
   // A link pasted into a watch party (#136): no title behind it, so no title page, episodes, sources,
   // progress or lookups by id; it plays the URL it came with.
   const link = isLinkId(metaId) ? stream?.url : undefined;
@@ -392,6 +403,8 @@ export function Player({
   const sourceStartedCheck = useCallback(() => startedRef.current, []);
   const playStream = stream ?? (local ? fileStream(videoId) : undefined);
   const source = useSource(type, metaId, videoId, playStream, roomHint, logStep, sourceStartedCheck);
+  const sourceStateRef = useRef(source.state);
+  sourceStateRef.current = source.state;
 
   const [videoEl, setVideoEl] = useState<HTMLVideoElement | null>(null);
   /** What plays in the app; `media` is what the controls drive, an AirPlay receiver's element while casting with mpv. */
@@ -417,7 +430,7 @@ export function Player({
 
   // --- Progress -------------------------------------------------------------
   // Before AirPlay: leaving the player saves the receiver's position before the cast ends.
-  const current = useMemo(() => meta?.videos.find((v) => v.id === videoId), [meta, videoId]);
+  const current = useMemo(() => meta?.videos?.find((v) => v.id === videoId), [meta, videoId]);
   // An episode shuffle picked leaves progress, Continue Watching and the scrobbles as they were: a random
   // episode isn't where you are in the show. The one shuffle was turned on in keeps its own.
   const shuffled = shuffle && type === "series";
@@ -426,13 +439,6 @@ export function Player({
   const { save, saveIfDue } = useProgressSaver({ media: videoRef, meta, type, metaId, videoId, current, state: source.state, keep: !shuffled });
   useTraktScrobble({ media: videoRef, videoId, type, playing: started && !paused, enabled: !local && !shuffled });
   useSimklScrobble({ media: videoRef, videoId, type, playing: started && !paused, enabled: !local && !shuffled });
-  // The screen doesn't dim and lock while the video plays (phones, tablets and Macs); paused, it does in its own time.
-  const playingNow = started && !paused;
-  useEffect(() => {
-    if (!playingNow) return;
-    keepScreenOn(true);
-    return () => keepScreenOn(false);
-  }, [playingNow]);
 
   const [notice, flashNotice] = useNotice();
   const onChromecastProblem = useCallback((text: string) => flashNotice(text, 5000), [flashNotice]);
@@ -959,6 +965,35 @@ export function Player({
   const resumed = useRef(false);
   /** Where a source that failed had got to: the next one carries on from there (not from where the episode was opened). */
   const reached = useRef<number | undefined>(undefined);
+  const [reloadSeq, setReloadSeq] = useState(0);
+  const [reconnecting, setReconnecting] = useState(false);
+  const reconnectAttemptRef = useRef(0);
+  const reconnectTimerRef = useRef<number | undefined>(undefined);
+  const reconnectOnlineCleanupRef = useRef<(() => void) | undefined>(undefined);
+  const cancelReconnectTimer = useCallback(() => {
+    if (reconnectTimerRef.current !== undefined) {
+      window.clearTimeout(reconnectTimerRef.current);
+      reconnectTimerRef.current = undefined;
+    }
+    reconnectOnlineCleanupRef.current?.();
+    reconnectOnlineCleanupRef.current = undefined;
+  }, []);
+  const clearReconnect = useCallback(() => {
+    cancelReconnectTimer();
+    setReconnecting(false);
+  }, [cancelReconnectTimer]);
+  useEffect(() => clearReconnect, [clearReconnect]);
+  useEffect(() => {
+    if (leaving) clearReconnect();
+  }, [leaving, clearReconnect]);
+  useEffect(() => {
+    clearReconnect();
+    reconnectAttemptRef.current = 0;
+    if (source.state.status === "searching" || source.state.status === "resolving") {
+      setError(null);
+    }
+  }, [source.state, clearReconnect]);
+
   useEffect(() => {
     // Always the app's own player: handing over to AirPlay and back isn't a new source.
     const v = baseRef.current;
@@ -1016,8 +1051,8 @@ export function Player({
         release();
       };
     }
-    // Volume is applied by its own effect; only a new source reloads.
-  }, [source.state, baseMedia]);
+    // Volume is applied by its own effect; only a new source or explicit reload reloads.
+  }, [source.state, baseMedia, reloadSeq]);
 
   // Handing over to AirPlay or back: the controls show the new element's state at once.
   useEffect(() => {
@@ -1059,24 +1094,52 @@ export function Player({
   }, [playRate, source.state, media, inParty]);
 
   // A source that hangs before showing frame 1 shouldn't trap the viewer (party OR solo): move on to the next candidate.
+  // Waits for baseMedia, preserves TORRENT_START_MS even inside a Watch Party, extends while file-loaded/buffer progress
+  // advances (up to 3× limit), and stops the underlying player if no fallback remains.
   const sourceNext = source.next;
   useEffect(() => {
-    if (started || source.state.status !== "ready" || local || link) return;
+    if (!baseMedia || started || error || leaving || source.state.status !== "ready" || local || link) return;
     const isTorrent = !!source.state.stream.infoHash;
-    const limit = inParty ? PARTY_START_MS : isTorrent ? TORRENT_START_MS : SOLO_START_MS;
-    const t = window.setTimeout(() => {
+    const limit = isTorrent ? TORRENT_START_MS : inParty ? PARTY_START_MS : SOLO_START_MS;
+    const maxLimit = limit * 3;
+    const armedAt = Date.now();
+    let timer: number | undefined;
+    const onTimeout = () => {
+      timer = undefined;
+      const elapsedS = Math.max(1, Math.round((Date.now() - armedAt) / 1000));
       logStep(
-        inParty ? `Not playing after ${limit / 1000} s; the watch party is waiting` : `No picture after ${limit / 1000} s; trying another source`,
+        inParty ? `Not playing after ${elapsedS} s; the watch party is waiting` : `No picture after ${elapsedS} s; trying another source`,
         "warn",
         "player",
       );
       recordFail(source.kind);
-      if (sourceNext()) flashNotice("That source was slow to start. Trying the next best one.", 3500);
-      else setError("This source timed out before video started.");
-    }, limit);
-    return () => window.clearTimeout(t);
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- a new attempt is a new source.state
-  }, [inParty, started, source.state, local, link]);
+      if (sourceNext()) {
+        setStarted(false);
+        flashNotice("That source was slow to start. Trying the next best one.", 3500);
+      } else {
+        const v = baseRef.current;
+        if (v instanceof MpvMedia) v.stop();
+        else if (v) v.pause();
+        setError("This source timed out before video started.");
+      }
+    };
+    const arm = (ms: number) => {
+      if (timer !== undefined) window.clearTimeout(timer);
+      timer = window.setTimeout(onTimeout, ms);
+    };
+    arm(limit);
+    const onProgress = () => {
+      if (startedRef.current) return;
+      const remainingCap = armedAt + maxLimit - Date.now();
+      if (remainingCap > 0) arm(Math.min(limit, remainingCap));
+    };
+    const unbind = bindMediaEvents(baseMedia, ["loadedmetadata", "progress"], onProgress);
+    return () => {
+      if (timer !== undefined) window.clearTimeout(timer);
+      unbind();
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- a new attempt is a new source.state / reloadSeq
+  }, [baseMedia, inParty, started, error, leaving, source.state, reloadSeq, local, link]);
 
   // Mid-playback stall recovery: if buffering runs continuously for 12s, offer a non-blocking source switch.
   const [stallPrompt, setStallPrompt] = useState(false);
@@ -1100,12 +1163,15 @@ export function Player({
     if (at != null && Number.isFinite(at) && at > 0) reached.current = at;
     recordFail(source.kind);
     if (sourceNext()) {
+      clearReconnect();
+      reconnectAttemptRef.current = 0;
+      setStarted(false);
       logStep("Switched source after stall", "warn", "player");
       flashNotice("Switching to the next best source…", 3000);
     } else {
       setOptions("sources");
     }
-  }, [source.kind, sourceNext, logStep, flashNotice]);
+  }, [source.kind, sourceNext, clearReconnect, logStep, flashNotice]);
 
   // 4-tier load shedding: while playback is starting or buffering, mark critical traffic active
   // so background readiness probes / next-episode warming yield bandwidth automatically.
@@ -1128,17 +1194,35 @@ export function Player({
   }, [started, lastFixLabel, flashNotice]);
 
   const sourceRetry = source.retry;
+  const retryPlayback = useCallback(() => {
+    clearReconnect();
+    reconnectAttemptRef.current = 0;
+    setError(null);
+    if (sourceStateRef.current.status === "ready") {
+      setStarted(false);
+      setBuffering(true);
+      logStep("Retrying stream", "info", "player");
+      setReloadSeq((n) => n + 1);
+      return;
+    }
+    setStarted(false);
+    sourceRetry();
+  }, [clearReconnect, logStep, sourceRetry]);
   const runPlaybackFix = useCallback(
     (fix: FixAction) => {
       setAppliedFixes((prev) => [...prev, fix.id]);
       logStep(`Fix Playback: ${fix.label}`, "info", "player");
+      clearReconnect();
+      reconnectAttemptRef.current = 0;
       if (fix.id === "nextSource") {
         setError(null);
-        if (!sourceNext()) setOptions("sources");
+        if (sourceNext()) setStarted(false);
+        else setOptions("sources");
         return;
       }
       if (fix.id === "htmlFallback") {
         setError(null);
+        setStarted(false);
         setForceHtml(true);
         setLastFixLabel(fix.label);
         return;
@@ -1146,9 +1230,10 @@ export function Player({
       setPrefs(fix.prefsPatch);
       setLastFixLabel(fix.label);
       setError(null);
+      setStarted(false);
       sourceRetry();
     },
-    [logStep, sourceNext, sourceRetry],
+    [logStep, clearReconnect, sourceNext, sourceRetry],
   );
 
   // Debounce single-click play/pause on desktop mouse so double-click fullscreen never stutters.
@@ -1208,6 +1293,46 @@ export function Player({
   useResetAutoplayOnInput();
 
   // --- Media events (identical for <video> and mpv) ---------------------------
+  const scheduleMidWatchReconnect = (reason: string, atOverride?: number): boolean => {
+    if (source.halted() || source.state.status !== "ready" || leaving) return false;
+    if (reconnectTimerRef.current !== undefined) return true;
+    const v = videoRef.current;
+    const at = atOverride ?? v?.currentTime;
+    const hadProgress = startedRef.current || (reached.current != null && reached.current > 0);
+    if (!hadProgress) return false;
+    if (at != null && Number.isFinite(at) && at > 0) reached.current = at;
+    // Don't waste retries on permanent HTML5 codec/format incompatibility (codes 3/4 unless premature EOF).
+    if (v instanceof HTMLVideoElement && v.error && (v.error.code === 3 || v.error.code === 4) && atOverride === undefined) {
+      return false;
+    }
+    const attemptIdx = reconnectAttemptRef.current;
+    if (attemptIdx >= RECONNECT_BACKOFF_MS.length) {
+      clearReconnect();
+      return false;
+    }
+    reconnectAttemptRef.current = attemptIdx + 1;
+    const delayMs = RECONNECT_BACKOFF_MS[attemptIdx];
+    cancelReconnectTimer();
+    setReconnecting(true);
+    setBuffering(true);
+    setEnded(false);
+    logStep(`${reason} — reconnecting (${attemptIdx + 1}/${RECONNECT_BACKOFF_MS.length}) in ${(delayMs / 1000).toFixed(1)}s`, "warn", "player");
+    flashNotice(`Connection interrupted. Reconnecting (${attemptIdx + 1}/${RECONNECT_BACKOFF_MS.length})…`, Math.max(delayMs + 1500, 3500));
+
+    const triggerReload = () => {
+      cancelReconnectTimer();
+      setReloadSeq((n) => n + 1);
+    };
+    reconnectTimerRef.current = window.setTimeout(triggerReload, delayMs);
+    const onOnline = () => {
+      logStep("Network back online — reconnecting now", "info", "player");
+      triggerReload();
+    };
+    window.addEventListener("online", onOnline, { once: true });
+    reconnectOnlineCleanupRef.current = () => window.removeEventListener("online", onOnline);
+    return true;
+  };
+
   const handlers = {
     play: () => {
       setPaused(false);
@@ -1224,6 +1349,9 @@ export function Player({
       if (!startedRef.current) logStep("Buffering", "info", "player", "buffer");
     },
     playing: () => {
+      clearReconnect();
+      reconnectAttemptRef.current = 0;
+      setError(null);
       setBuffering(false);
       if (!startedRef.current) logStep("Playing", "ok", "player");
       setStarted(true);
@@ -1233,12 +1361,16 @@ export function Player({
       // When playback starts intentionally paused (Watch Party hold, early pause, or autoplay blocked),
       // its first frame is ready on screen: dismiss the loading overlay and cancel startup failover.
       if (videoRef.current?.paused) {
+        clearReconnect();
+        reconnectAttemptRef.current = 0;
+        setError(null);
         if (!startedRef.current) logStep("Ready, paused", "ok", "player");
         setStarted(true);
       }
     },
     loadedmetadata: () => {
-      const v = videoRef.current!;
+      const v = videoRef.current;
+      if (!v) return;
       const start = startPosition(partyPosition(videoId), reached.current, resumePoint(source.resume ?? (local ? recentPosition(videoId) : undefined)));
       if (!resumed.current && start != null) v.currentTime = start;
       resumed.current = true;
@@ -1249,10 +1381,30 @@ export function Player({
     },
     // The time itself is read where it's shown (useMediaTime), not stored here.
     timeupdate: () => {
-      if (!startedRef.current && !videoRef.current!.paused) setStarted(true);
+      const v = videoRef.current;
+      if (!startedRef.current && v && !v.paused) setStarted(true);
       saveIfDue();
     },
     ended: () => {
+      const v = videoRef.current;
+      if (v && !isMpv(v) && !(v instanceof YouTubeMedia) && isPrematureEof(v.currentTime, v.duration)) {
+        const at = v.currentTime;
+        if (scheduleMidWatchReconnect("Stream ended unexpectedly", at)) return;
+        if (at > 0 && Number.isFinite(at)) reached.current = at;
+        recordFail(source.kind);
+        if (source.next()) {
+          clearReconnect();
+          reconnectAttemptRef.current = 0;
+          setStarted(false);
+          logStep("Stream ended unexpectedly; trying the next source", "warn", "player");
+          flashNotice("The stream cut off early. Trying the next best source.", 3500);
+        } else {
+          setError("Stream ended unexpectedly.");
+        }
+        return;
+      }
+      clearReconnect();
+      setBuffering(false);
       setEnded(true);
       save();
     },
@@ -1268,7 +1420,6 @@ export function Player({
       // would just start mpv again (and if it keeps exiting, loop through
       // every source).
       const exited = videoRef.current instanceof MpvMedia && videoRef.current.error?.playerExited;
-      if (!exited) recordFail(source.kind);
       const el = videoRef.current;
       if (el instanceof HTMLVideoElement && el.error) {
         const kinds = ["", "loading was stopped", "network error", "couldn't decode it", "format not supported"];
@@ -1277,7 +1428,17 @@ export function Player({
       // Only once a picture was up, and never 0: a source that fails before it starts leaves the last place alone.
       const at = videoRef.current?.currentTime;
       if (startedRef.current && at != null && Number.isFinite(at) && at > 0) reached.current = at;
+      if (
+        !exited &&
+        scheduleMidWatchReconnect(el instanceof MpvMedia && el.error?.prematureEof ? "Stream ended unexpectedly" : "Stream interrupted")
+      ) {
+        return;
+      }
+      clearReconnect();
+      if (!exited) recordFail(source.kind);
       if (!exited && source.next()) {
+        reconnectAttemptRef.current = 0;
+        setStarted(false);
         logStep("Trying the next source", "warn");
         flashNotice("That source didn't load. Trying the next best one.", 3500);
       } else {
@@ -1328,6 +1489,20 @@ export function Player({
     (t: number, by = "the viewer") => {
       watch(`seek by ${by}: to ${formatTime(t)}`);
       if (videoRef.current) videoRef.current.currentTime = t;
+      leaveStep();
+    },
+    [leaveStep],
+  );
+
+  // Chapters jump straight to the nearest keyframe on mpv so high-bitrate remote streams don't stall on multi-second exact GOP decode.
+  const seekChapter = useCallback(
+    (t: number, by = "chapter") => {
+      watch(`seek by ${by}: to ${formatTime(t)}`);
+      const v = videoRef.current;
+      if (v) {
+        if (isMpv(v)) v.seekFast(t);
+        else v.currentTime = t;
+      }
       leaveStep();
     },
     [leaveStep],
@@ -1391,7 +1566,7 @@ export function Player({
       if (!v || !navigableChapters.length) return;
       const target = adjacentChapterTime(navigableChapters, v.currentTime, dir);
       if (target === null) return;
-      seekTo(target, dir > 0 ? "next chapter" : "previous chapter");
+      seekChapter(target, dir > 0 ? "next chapter" : "previous chapter");
       const idx = activeChapterIndex(navigableChapters, target);
       const ch = idx >= 0 ? navigableChapters[idx] : undefined;
       showOsdRef.current({
@@ -1400,7 +1575,7 @@ export function Player({
         kind: "seek",
       });
     },
-    [navigableChapters, seekTo],
+    [navigableChapters, seekChapter],
   );
   const onNextChapter = useCallback(() => jumpChapter(1), [jumpChapter]);
   const onPrevChapter = useCallback(() => jumpChapter(-1), [jumpChapter]);
@@ -1466,11 +1641,16 @@ export function Player({
   // Pin locks the window's size and place: never both at once.
   const toggleMini = useCallback(() => void pinner.unpin().then(() => miniPlayer.toggle()), [pinner, miniPlayer]);
 
+  const fsExitingUntilRef = useRef(0);
+  const escapePendingRef = useRef(false);
+  const exitingRef = useRef(false);
+
   const toggleFullscreen = useCallback(async () => {
     if (tv) return;
     // From Picture in Picture, its own size first (fullscreen again if it was), then fullscreen.
     if (miniPlayer.mini) await miniPlayer.leave();
     const next = !(await win.isFullscreen());
+    if (!next) fsExitingUntilRef.current = Date.now() + FS_EXIT_GUARD_MS;
     // Going fullscreen unpins first.
     await pinner.setFullscreen(next);
     setFullscreen(next);
@@ -1480,11 +1660,17 @@ export function Player({
   // while mpv's native picture is up is what flickers, so do it once the page
   // is opaque on top.
   const exit = useCallback(async () => {
-    // Picture in Picture: the window's own size and place again (and fullscreen if it was, left below).
-    if (miniPlayer.mini) await miniPlayer.leave();
-    const fs = !tv && (await win.isFullscreen());
-    back();
-    if (fs) window.setTimeout(() => void win.setFullscreen(false), PLAYER_EXIT_MS);
+    if (exitingRef.current) return;
+    exitingRef.current = true;
+    try {
+      // Picture in Picture: the window's own size and place again (and fullscreen if it was, left below).
+      if (miniPlayer.mini) await miniPlayer.leave();
+      const fs = !tv && (await win.isFullscreen());
+      back();
+      if (fs) window.setTimeout(() => void win.setFullscreen(false), PLAYER_EXIT_MS);
+    } catch {
+      exitingRef.current = false;
+    }
   }, [back, tv, miniPlayer]);
 
   /**
@@ -1734,15 +1920,26 @@ export function Player({
             void miniPlayer.leave();
             return true;
           }
-          // Leave fullscreen first; a second Esc backs out of the player.
-          void win.isFullscreen().then((fs) => {
-            if (fs) {
-              void win.setFullscreen(false);
-              setFullscreen(false);
-            } else {
-              void exit();
-            }
-          });
+          // Ignore rapid repeat Esc while the window is still animating out of fullscreen.
+          if (Date.now() < fsExitingUntilRef.current || escapePendingRef.current) {
+            return true;
+          }
+          // Leave fullscreen first; a deliberate Esc after leaving fullscreen backs out of the player.
+          escapePendingRef.current = true;
+          void win
+            .isFullscreen()
+            .then((fs) => {
+              if (fs) {
+                fsExitingUntilRef.current = Date.now() + FS_EXIT_GUARD_MS;
+                void win.setFullscreen(false);
+                setFullscreen(false);
+              } else {
+                void exit();
+              }
+            })
+            .finally(() => {
+              escapePendingRef.current = false;
+            });
           return true;
       }
       return false;
@@ -1811,28 +2008,35 @@ export function Player({
   // With IntroDB / chapter credit timings, "Up next" arrives as soon as credits
   // roll (Netflix-style) and counts down immediately unless there's a post-credits
   // scene or the user prefers waiting until the very end.
-  const creditsStart = skip.segments?.outro?.start;
+  const rawCreditsStart = skip.segments?.outro?.start;
   const postCredits = !!skip.segments?.postCredits;
   const atEnd = settings?.nextUpTiming === "end";
   const nearEnd = useMediaTime(media, (t) => {
-    if (!(t.duration > 0)) return "unknown";
+    if (!(Number.isFinite(t.duration) && t.duration >= 60)) return "unknown";
     const remaining = t.duration - t.current;
-    const inCredits = creditsStart != null && t.current >= creditsStart && !postCredits;
-    return (atEnd ? remaining <= NEXT_UP_AT_END : inCredits || (creditsStart == null && remaining <= Math.max(40, t.duration * 0.04))) ? "yes" : "no";
+    const validCredits = rawCreditsStart != null && rawCreditsStart >= t.duration * 0.7 && rawCreditsStart < t.duration;
+    const inCredits = validCredits && t.current >= rawCreditsStart && !postCredits;
+    return (atEnd ? remaining <= NEXT_UP_AT_END : inCredits || (!validCredits && remaining <= Math.max(40, t.duration * 0.04))) ? "yes" : "no";
   });
+  const creditsStart = useMediaTime(media, (t) =>
+    rawCreditsStart != null && Number.isFinite(t.duration) && t.duration >= 60 && rawCreditsStart >= t.duration * 0.7 && rawCreditsStart < t.duration
+      ? rawCreditsStart
+      : undefined,
+  );
   const hasUpNext = !!(queuedNext || next);
-  const showNextUp = hasUpNext && !nextDismissed && nearEnd !== "unknown" && (ended || nearEnd === "yes");
+  const showNextUp = hasUpNext && !nextDismissed && ((ended && durationS > 0) || nearEnd === "yes");
   const creditsRoll = creditsStart != null && !postCredits && !atEnd && nearEnd === "yes";
 
   // Autoplay countdown once credits start (when known) or once the episode ends,
   // unless it's time to ask whether anyone's still watching (Settings → Playback).
-  // Pauses while playback is paused before EOF or while a picker/menu is open.
+  // Pauses while playback is paused/buffering before EOF or while a picker/menu is open.
   const askAfter = settings?.stillWatchingAfter ?? 0;
   const stillWatching = askAfter > 0 && autoplayStreak() >= askAfter;
   // A sleep timer set to the end of this episode (or run out) stops here: no next one (#270).
-  const willAutoplay = !!settings?.autoplayNext && !stillWatching && sleep.choice !== "episode" && !sleep.asleep;
+  // In a Watch Party, the room coordinates transitions rather than solo autoplay advancing mid-watch.
+  const willAutoplay = !!settings?.autoplayNext && !inParty && !stillWatching && sleep.choice !== "episode" && !sleep.asleep;
   const autoAdvancing = showNextUp && willAutoplay && (ended || creditsRoll);
-  const countdownPaused = (paused && !ended) || !!options || moreOpen || !!sourceMenu || shortcutsOpen;
+  const countdownPaused = (paused && !ended) || buffering || reconnecting || !!options || moreOpen || !!sourceMenu || shortcutsOpen;
   const autoplayLeft = useRef(countdown * 1000);
   useEffect(() => {
     autoplayLeft.current = countdown * 1000;
@@ -1855,6 +2059,23 @@ export function Player({
       autoplayLeft.current = Math.max(0, wait - (performance.now() - startedAt));
     };
   }, [autoAdvancing, hasUpNext, queuedNext, next, countdownPaused, playQueuedNext, playVideo]);
+
+  // Hold the screen awake across active playback, buffering, initial load/failover, reconnect, and Up Next autoplay countdown;
+  // release immediately on user pause, sleep timer expiry, error, ended without autoplay, casting away, or exit.
+  const keepAwake =
+    !leaving &&
+    !error &&
+    !sleep.asleep &&
+    !castingAway &&
+    ((started && !paused && !ended) ||
+      reconnecting ||
+      (!started && source.state.status !== "notice" && source.state.status !== "failed") ||
+      (autoAdvancing && !countdownPaused));
+  useEffect(() => {
+    if (!keepAwake) return;
+    keepScreenOn(true);
+    return () => keepScreenOn(false);
+  }, [keepAwake]);
 
   const sleepEndedRef = useRef<HTMLDivElement>(null);
   useDismiss(showNextUp && hasUpNext && !options, () => setNextDismissed(true));
@@ -1917,8 +2138,6 @@ export function Player({
   const otherPlayers = externalPlayersQuery.data ?? EMPTY_PLAYERS;
   const canHandOff =
     isDesktop && !tv && !ytId && source.state.status === "ready" && (!externalPlayersQuery.isFetched || otherPlayers.length > 0);
-  const sourceStateRef = useRef(source.state);
-  sourceStateRef.current = source.state;
   const handOff = useCallback(
     (player: { id: string; name: string }) => {
       const st = sourceStateRef.current;
@@ -2084,7 +2303,7 @@ export function Player({
           started={started}
           error={error}
           sourceState={source.state}
-          sourceRetry={sourceRetry}
+          sourceRetry={retryPlayback}
           startLog={startLog}
           title={title}
           videoId={videoId}
@@ -2117,7 +2336,7 @@ export function Player({
       data-fill={fill || undefined}
       data-fullscreen={fullscreen || tv || undefined}
       data-mini={mini || undefined}
-      data-buffering={frameSteps.spinner && ready}
+      data-buffering={(frameSteps.spinner || reconnecting) && ready}
       data-chrome={chromeVisible}
       data-instant={chrome.instant}
       data-key-focus={keyFocus || undefined}
@@ -2282,7 +2501,7 @@ export function Player({
             backend={engine === "html" ? "built-in" : engine === "youtube" ? "YouTube's embedded player" : (engine ?? "not chosen yet")}
             onSources={link || local ? undefined : openSourcesSheet}
             onSettings={openSettingsPage}
-            onRetry={sourceRetry}
+            onRetry={ytOutside ? undefined : retryPlayback}
             onYouTube={ytOutside ? () => void api.openExternal(youtubeUrl(ytOutside)) : undefined}
           />
         )}
@@ -2387,7 +2606,7 @@ export function Player({
           ready={ready}
           started={started}
           paused={paused}
-          spinner={frameSteps.spinner}
+          spinner={frameSteps.spinner || reconnecting}
           chromeVisible={chromeVisible}
           options={options}
           onExit={onExit}
@@ -2485,7 +2704,7 @@ export function Player({
           ready={ready}
           started={started}
           paused={paused}
-          spinner={frameSteps.spinner}
+          spinner={frameSteps.spinner || reconnecting}
           stepping={frameSteps.stepping}
           fps={fps ?? DEFAULT_FPS}
           chromeVisible={chromeVisible}
@@ -2629,6 +2848,7 @@ export function Player({
           onSetAbB={abLoop.setB}
           onClearAbLoop={abLoop.clear}
           onSeekTo={seekTo}
+          onSeekChapter={seekChapter}
           onBookmarkAdded={onBookmarkAdded}
           chapters={chapters}
           segments={skip.segments}
@@ -2860,13 +3080,13 @@ export function Player({
 
       {inParty && <PlayerPartyReactions />}
 
-      {partyMounted && (
+      {partyMounted && profile && (
         <ClassicPartyOverlay
           open={options === "party"}
           dockedTo={dock ? "party" : undefined}
           media={media}
           tv={tv}
-          profile={profile!}
+          profile={profile}
           local={local}
           startHere={startHere}
           onClose={closeOptions}
@@ -2927,6 +3147,7 @@ export function Player({
           onSetAbB={abLoop.setB}
           onClearAbLoop={abLoop.clear}
           onSeekTo={seekTo}
+          onSeekChapter={seekChapter}
           onBookmarkAdded={onBookmarkAdded}
           chapters={chapters}
           segments={skip.segments}
@@ -3923,8 +4144,8 @@ function useEpisodePickerData(
   current: Video | undefined,
   pickSeason: number | undefined,
 ) {
-  const seasons = useMemo(() => (meta ? seasonsOf(meta) : []), [meta]);
-  const seasonGroups = useMemo(() => (meta ? shelfGroups(meta.videos, seasons, order) : []), [meta, seasons, order]);
+  const seasons = useMemo(() => (meta?.videos ? seasonsOf(meta) : []), [meta]);
+  const seasonGroups = useMemo(() => (meta ? shelfGroups(meta.videos ?? EMPTY_VIDEOS, seasons, order) : []), [meta, seasons, order]);
   const shownSeason =
     (seasonGroups.some((g) => g.id === pickSeason) ? pickSeason : undefined) ?? (current && shelfGroupOf(current, order)) ?? seasonGroups[0]?.id;
   const shownEpisodes = useMemo(() => seasonGroups.find((g) => g.id === shownSeason)?.videos ?? EMPTY_VIDEOS, [seasonGroups, shownSeason]);
@@ -4139,6 +4360,7 @@ const DeskPlayerSheetsHost = memo(function DeskPlayerSheetsHost({
   onSetAbB,
   onClearAbLoop,
   onSeekTo,
+  onSeekChapter,
   onBookmarkAdded,
   chapters,
   segments,
@@ -4200,6 +4422,7 @@ const DeskPlayerSheetsHost = memo(function DeskPlayerSheetsHost({
   onSetAbB: (time?: number) => void;
   onClearAbLoop: () => void;
   onSeekTo: (t: number) => void;
+  onSeekChapter?: (t: number) => void;
   onBookmarkAdded: (bookmark: VideoBookmark) => void;
   chapters: readonly MpvChapter[];
   segments?: DeskPlayerSheetsProps["segments"];
@@ -4326,6 +4549,7 @@ const DeskPlayerSheetsHost = memo(function DeskPlayerSheetsHost({
     onSetAbB,
     onClearAbLoop,
     onSeekTo,
+    onSeekChapter,
     onBookmarkAdded,
     chapters,
     segments,
@@ -5578,6 +5802,7 @@ function ClassicPowerToolOverlay({
   onSetAbB,
   onClearAbLoop,
   onSeekTo,
+  onSeekChapter,
   onBookmarkAdded,
   chapters,
   segments,
@@ -5597,6 +5822,7 @@ function ClassicPowerToolOverlay({
   onSetAbB: (time?: number) => void;
   onClearAbLoop: () => void;
   onSeekTo: (t: number) => void;
+  onSeekChapter?: (t: number) => void;
   onBookmarkAdded: (bm: VideoBookmark) => void;
   chapters: readonly MpvChapter[];
   segments?: DeskPlayerSheetsProps["segments"];
@@ -5609,9 +5835,46 @@ function ClassicPowerToolOverlay({
   const [kept, setKept] = useState<"bookmarks" | "chapters" | "picture" | null>(kind);
   if (kind && kept !== kind) setKept(kind);
   const shown = kind ?? kept;
-  const currentTime = useMediaTime(media, (t) => Math.floor(t.current));
+  const [pickedChapter, setPickedChapter] = useState<{ id: string; time: number } | null>(null);
+  const seekingOwnChapterRef = useRef(false);
   const duration = useMediaTime(media, (t) => (Number.isFinite(t.duration) && t.duration > 0 ? Math.floor(t.duration) : 0));
+  const chapterItems = useMemo(() => buildChapterList(chapters, duration, segments), [chapters, duration, segments]);
+  const chapterOptions = useMemo<OptionItem[]>(
+    () => chapterItems.map((ch) => ({ id: ch.id, label: ch.title, detail: formatChapterDetail(ch) })),
+    [chapterItems],
+  );
+  const currentTime = useMediaTime(media, (t) => (shown === "bookmarks" ? Math.floor(t.current) : 0));
+  const activeChapterId = useMediaTime(media, (t) => (shown === "chapters" ? resolveActiveChapterId(chapterItems, t.current, pickedChapter) : undefined));
   const getCurrentTime = useCallback(() => media?.currentTime ?? 0, [media]);
+
+  useEffect(() => {
+    if (!open || shown !== "chapters") setPickedChapter(null);
+  }, [open, shown]);
+
+  useEffect(() => {
+    if (!media || shown !== "chapters") return;
+    const onSeeking = () => {
+      if (!seekingOwnChapterRef.current) setPickedChapter(null);
+    };
+    media.addEventListener("seeking", onSeeking);
+    return () => media.removeEventListener("seeking", onSeeking);
+  }, [media, shown]);
+
+  const onSelectChapter = useCallback(
+    (id: string) => {
+      const ch = chapterItems.find((item) => item.id === id);
+      if (!ch) return;
+      setPickedChapter({ id: ch.id, time: ch.time });
+      seekingOwnChapterRef.current = true;
+      try {
+        (onSeekChapter ?? onSeekTo)(ch.time);
+      } finally {
+        seekingOwnChapterRef.current = false;
+      }
+    },
+    [chapterItems, onSeekChapter, onSeekTo],
+  );
+
   if (!shown) return null;
 
   const column: OptionColumn =
@@ -5642,9 +5905,10 @@ function ClassicPowerToolOverlay({
         ? {
             title: "Chapters",
             size: "medium",
-            options: EMPTY_OPTIONS,
-            onSelect: NOOP,
-            content: <ChapterList chapters={chapters} currentTime={currentTime} duration={duration} segments={segments} open={open} onSeek={onSeekTo} />,
+            options: chapterOptions,
+            value: activeChapterId,
+            empty: "No chapters available.",
+            onSelect: onSelectChapter,
           }
         : {
             title: "Picture Adjustments",

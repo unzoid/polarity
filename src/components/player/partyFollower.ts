@@ -5,6 +5,11 @@ import { watch } from "../../lib/playback/watchLog";
 const IN_SYNC = 0.12;
 const NUDGE = 0.3;
 export const JUMP = 2;
+const STALL_JUMP_THRESHOLD = 6;
+const JUMP_WINDOW_MS = 20_000;
+const JUMP_BURST_LIMIT = 2;
+const JUMP_COOLDOWN_MS = 8_000;
+const JUMP_BACKOFF_MAX_MS = 30_000;
 const ECHO_MS = 1500;
 const PAUSED_MOVE = 0.25;
 const EXACT = 0.005;
@@ -38,6 +43,19 @@ export function createPartyFollower(d: FollowerDeps) {
   let viewerSeek: number | null = null;
   let heldAt: number | null = null;
   let stopped = false;
+  let jumpTimes: number[] = [];
+  let jumpCooldownUntil = 0;
+  let lastJumpVersion = -1;
+  let consecutiveJumps = 0;
+  let sawBuffering = false;
+
+  const resetJumpHysteresis = () => {
+    jumpTimes = [];
+    jumpCooldownUntil = 0;
+    lastJumpVersion = -1;
+    consecutiveJumps = 0;
+    sawBuffering = false;
+  };
 
   const onRoom = () => {
     const p = d.room();
@@ -81,7 +99,10 @@ export function createPartyFollower(d: FollowerDeps) {
       seekLag = Math.min(8, Math.max(0.2, seekLag * 0.5 + ((now - seekSent) / 1000) * 0.5));
       seekSent = null;
     }
-    if (d.buffering()) return;
+    if (d.buffering()) {
+      sawBuffering = true;
+      return;
+    }
     if (hold) {
       setRate(1);
       const moved = heldAt != null && p.position !== heldAt;
@@ -90,12 +111,35 @@ export function createPartyFollower(d: FollowerDeps) {
       return;
     }
     heldAt = null;
+    if (lastJumpVersion !== -1 && p.v !== lastJumpVersion) resetJumpHysteresis();
     const target = d.expected(p);
     if (Number.isFinite(m.duration) && m.duration > 0 && target >= m.duration - 1) return;
     const drift = m.currentTime - target;
-    if (Math.abs(drift) > JUMP) { setRate(1); seek(target + seekLag); }
-    else if (Math.abs(drift) > NUDGE) setRate(drift > 0 ? 0.95 : 1.05);
-    else if (Math.abs(drift) < IN_SYNC) setRate(1);
+    jumpTimes = jumpTimes.filter((t) => now - t < JUMP_WINDOW_MS);
+    const jumpThreshold = (sawBuffering && jumpTimes.length > 0) || now < jumpCooldownUntil ? STALL_JUMP_THRESHOLD : JUMP;
+    if (Math.abs(drift) > jumpThreshold) {
+      if (now < jumpCooldownUntil) {
+        setRate(drift > 0 ? 0.95 : 1.05);
+      } else {
+        setRate(1);
+        jumpTimes.push(now);
+        lastJumpVersion = p.v;
+        sawBuffering = false;
+        if (jumpTimes.length >= JUMP_BURST_LIMIT) {
+          consecutiveJumps += 1;
+          jumpCooldownUntil = now + Math.min(JUMP_BACKOFF_MAX_MS, JUMP_COOLDOWN_MS * 2 ** (consecutiveJumps - 1));
+        } else {
+          consecutiveJumps = 0;
+        }
+        seek(target + seekLag);
+      }
+    } else if (Math.abs(drift) > NUDGE) {
+      setRate(drift > 0 ? 0.95 : 1.05);
+    } else if (Math.abs(drift) < IN_SYNC) {
+      setRate(1);
+      consecutiveJumps = 0;
+      sawBuffering = false;
+    }
   }
 
   function onPlayPause() {
@@ -121,11 +165,12 @@ export function createPartyFollower(d: FollowerDeps) {
     onPlayPause,
     onSeeking,
     onStep: () => { if (viewer()) viewerSeek = d.now(); },
-    restart: () => { synced = false; viewerSeek = null; },
+    restart: () => { synced = false; viewerSeek = null; resetJumpHysteresis(); },
     jump() {
       const p = onRoom();
       if (stopped || !p || !d.started()) return;
       seekSent = viewerSeek = heldAt = null;
+      resetJumpHysteresis();
       setRate(1);
       seek(p.paused || p.held ? p.position : d.expected(p) + seekLag);
     },
