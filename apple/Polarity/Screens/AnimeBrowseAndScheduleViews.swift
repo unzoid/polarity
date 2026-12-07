@@ -29,9 +29,22 @@ enum AnimeSeasonOption: String, CaseIterable, Identifiable, Hashable {
         }
     }
 
-    /// Matches `crates/anime/src/catalog.rs::current_anime_season`.
-    static func current(date: Date = .now) -> (season: AnimeSeasonOption, year: Int) {
-        let cal = Calendar.current
+    static var gregorianCalendar: Calendar {
+        var cal = Calendar(identifier: .gregorian)
+        cal.timeZone = .current
+        return cal
+    }
+
+    /// Matches `crates/anime/src/catalog.rs::current_anime_season` using Gregorian years/months for AniList.
+    static func current(date: Date = .now, calendar: Calendar = gregorianCalendar) -> (season: AnimeSeasonOption, year: Int) {
+        let cal: Calendar
+        if calendar.identifier == .gregorian {
+            cal = calendar
+        } else {
+            var g = Calendar(identifier: .gregorian)
+            g.timeZone = calendar.timeZone
+            cal = g
+        }
         let year = cal.component(.year, from: date)
         let month = cal.component(.month, from: date)
         let season: AnimeSeasonOption = switch month {
@@ -134,8 +147,21 @@ enum AnimeCatalogHelpers {
     ]
 
     static var archiveYears: [Int] {
-        let maxYear = Calendar.current.component(.year, from: .now) + 1
-        return Array((1970...maxYear).reversed())
+        archiveYears(for: .now)
+    }
+
+    /// Always computes Gregorian years for AniList and clamps the upper bound to `>= 1970`
+    /// so non-Gregorian device calendars (Japanese/ROC/Islamic) never trap on `1970...maxYear`.
+    nonisolated static func archiveYears(for date: Date, calendar: Calendar = AnimeSeasonOption.gregorianCalendar) -> [Int] {
+        var gregorian = Calendar(identifier: .gregorian)
+        gregorian.timeZone = calendar.timeZone
+        let maxYear = gregorian.component(.year, from: date) + 1
+        return clampedArchiveYears(maxYear: maxYear)
+    }
+
+    nonisolated static func clampedArchiveYears(maxYear: Int) -> [Int] {
+        let upper = max(1970, maxYear)
+        return Array((1970...upper).reversed())
     }
 
     /// Cached local time formatter (`8:30 PM` / `20:30` according to user locale & timezone).
@@ -419,7 +445,9 @@ struct AnimeBrowseView: View {
     }
 
     private var filterKey: String {
-        "\(searchText.trimmingCharacters(in: .whitespacesAndNewlines))|\(genre)|\(tag)|\(format)|\(status)|\(season)|\(year)|\(sort)"
+        let viewing = ViewingLimit.active(for: model)
+        let profileId = model.accountStatus.activeProfileId ?? ""
+        return "\(searchText.trimmingCharacters(in: .whitespacesAndNewlines))|\(genre)|\(tag)|\(format)|\(status)|\(season)|\(year)|\(sort)|\(profileId)|\(viewing.cacheKey)"
     }
 
     private var navigationHeading: String {
@@ -825,11 +853,19 @@ struct AnimeBrowseView: View {
                 : try await client.animeBrowseTagged(filter: browseFilter, tag: tag)
             guard token == requestToken, !Task.isCancelled else { return }
 
+            let viewing = ViewingLimit.active(for: model)
+            let allowedItems = await ViewingLimitCertificationResolver.shared.filterAnime(
+                result.items,
+                limit: viewing,
+                client: client
+            )
+            guard token == requestToken, !Task.isCancelled else { return }
+
             if reset {
-                items = AnimeCatalogHelpers.deduplicated(result.items)
+                items = AnimeCatalogHelpers.deduplicated(allowedItems)
             } else {
-                let seen = Set(items.map(\.id))
-                items.append(contentsOf: result.items.filter { !seen.contains($0.id) })
+                var seen = Set(items.map(\.id))
+                items.append(contentsOf: allowedItems.filter { seen.insert($0.id).inserted })
             }
             page = nextPage
             hasNextPage = result.hasNextPage
@@ -1010,7 +1046,7 @@ struct AnimeScheduleView: View {
         }
         .sensoryFeedback(.selection, trigger: selectedSlotID)
         .sensoryFeedback(.selection, trigger: myListOnly)
-        .task(id: selectedSlotID) {
+        .task(id: "\(selectedSlotID)|\(model.accountStatus.activeProfileId ?? "")|\(ViewingLimit.active(for: model).cacheKey)") {
             await loadSchedule()
         }
     }
@@ -1280,7 +1316,14 @@ struct AnimeScheduleView: View {
         do {
             let fetched = try await client.animeSchedule(day: targetDay)
             guard token == requestToken, !Task.isCancelled else { return }
-            items = AnimeCatalogHelpers.deduplicated(fetched)
+            let viewing = ViewingLimit.active(for: model)
+            let allowed = await ViewingLimitCertificationResolver.shared.filterAnime(
+                fetched,
+                limit: viewing,
+                client: client
+            )
+            guard token == requestToken, !Task.isCancelled else { return }
+            items = AnimeCatalogHelpers.deduplicated(allowed)
             errorMessage = nil
         } catch is CancellationError {
             return

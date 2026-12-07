@@ -89,6 +89,7 @@ struct DiscoverView: View {
     @State private var activeTint: ArtTint?
     @State private var refreshNonce = 0
     @State private var quickPlayRequest: SourceSheetRequest?
+    @State private var openSettingsAfterSourcesDismiss = false
     @State private var quickPlayingId: String?
     @State private var pageWidth: CGFloat = 393
     @State private var pageHeight: CGFloat = 852
@@ -279,8 +280,17 @@ struct DiscoverView: View {
             )
             .presentationBackground(.clear)
         }
-        .fullScreenCover(item: $quickPlayRequest) { request in
-            SourcesOverlayView(request: request, model: model)
+        .fullScreenCover(item: $quickPlayRequest, onDismiss: {
+            if openSettingsAfterSourcesDismiss {
+                openSettingsAfterSourcesDismiss = false
+                model.showingSettings = true
+            }
+        }) { request in
+            SourcesOverlayView(
+                request: request,
+                model: model,
+                onRequestSettings: { openSettingsAfterSourcesDismiss = true }
+            )
         }
     }
 
@@ -300,6 +310,7 @@ struct DiscoverView: View {
                             Task { await quickPlay(card) }
                         }
                     )
+                    .id(card.id)
                     .frame(height: heroHeight)
                     .padding(.horizontal, 24)
                 } else if loadingHero {
@@ -347,15 +358,16 @@ struct DiscoverView: View {
             refreshNonce += 1
             await loadEditorialHero()
         }
-        .task(id: "\(contentType)|\(selectedGenre ?? "")|\(model.indexSource)") {
+        .task(id: "\(contentType)|\(selectedGenre ?? "")|\(model.indexSource)|\(model.accountStatus.activeProfileId ?? "")|\(ViewingLimit.active(for: model).cacheKey)") {
             await loadEditorialHero()
         }
         .task(id: heroCard?.id) {
-            guard let url = heroCard?.background ?? heroCard?.poster else {
+            guard let cardId = heroCard?.id, let url = heroCard?.background ?? heroCard?.poster else {
                 activeTint = nil
                 return
             }
             if let extracted = await ArtTintExtractor.shared.tint(for: url) {
+                guard !Task.isCancelled, heroCard?.id == cardId else { return }
                 withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.7)) {
                     activeTint = extracted
                 }
@@ -454,12 +466,16 @@ struct DiscoverView: View {
 
     private func loadEditorialHero() async {
         guard let client = model.client else { return }
+        let viewing = ViewingLimit.active(for: model)
         loadingHero = heroCard == nil
         heroError = nil
         do {
             let cat = selectedGenre != nil ? "popular" : "trending"
             let fetched = try await client.catalog(kind: contentType, id: cat, skip: 0, genre: selectedGenre)
-            heroCard = fetched.first(where: { $0.background != nil || $0.poster != nil })
+            let withArt = fetched.filter { $0.background != nil || $0.poster != nil }
+            let allowed = await ViewingLimitCertificationResolver.shared.filterCards(withArt, limit: viewing, client: client)
+            guard !Task.isCancelled else { return }
+            heroCard = allowed.first
         } catch {
             if !Task.isCancelled {
                 heroCard = nil
@@ -558,6 +574,7 @@ private struct NetflixGenreSectionView: View {
     @State private var activeTint: ArtTint?
     @State private var refreshNonce = 0
     @State private var quickPlayRequest: SourceSheetRequest?
+    @State private var openSettingsAfterSourcesDismiss = false
     @State private var quickPlayingId: String?
     @State private var pageWidth: CGFloat = 393
     @State private var pageHeight: CGFloat = 852
@@ -634,6 +651,7 @@ private struct NetflixGenreSectionView: View {
                             Task { await quickPlay(card) }
                         }
                     )
+                    .id(card.id)
                     .frame(height: heroHeight)
                     .padding(.horizontal, 24)
                 } else if loadingHero {
@@ -685,15 +703,16 @@ private struct NetflixGenreSectionView: View {
             refreshNonce += 1
             await loadHero()
         }
-        .task(id: "\(selectedGenre)|\(contentType)|\(model.indexSource)") {
+        .task(id: "\(selectedGenre)|\(contentType)|\(model.indexSource)|\(model.accountStatus.activeProfileId ?? "")|\(ViewingLimit.active(for: model).cacheKey)") {
             await loadHero()
         }
         .task(id: heroCard?.id) {
-            guard let url = heroCard?.background ?? heroCard?.poster else {
+            guard let cardId = heroCard?.id, let url = heroCard?.background ?? heroCard?.poster else {
                 activeTint = nil
                 return
             }
             if let extracted = await ArtTintExtractor.shared.tint(for: url) {
+                guard !Task.isCancelled, heroCard?.id == cardId else { return }
                 withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.7)) {
                     activeTint = extracted
                 }
@@ -716,8 +735,17 @@ private struct NetflixGenreSectionView: View {
             )
             .presentationBackground(.clear)
         }
-        .fullScreenCover(item: $quickPlayRequest) { request in
-            SourcesOverlayView(request: request, model: model)
+        .fullScreenCover(item: $quickPlayRequest, onDismiss: {
+            if openSettingsAfterSourcesDismiss {
+                openSettingsAfterSourcesDismiss = false
+                model.showingSettings = true
+            }
+        }) { request in
+            SourcesOverlayView(
+                request: request,
+                model: model,
+                onRequestSettings: { openSettingsAfterSourcesDismiss = true }
+            )
         }
     }
 
@@ -730,11 +758,15 @@ private struct NetflixGenreSectionView: View {
 
     private func loadHero() async {
         guard let client = model.client else { return }
+        let viewing = ViewingLimit.active(for: model)
         loadingHero = heroCard == nil
         heroError = nil
         do {
             let fetched = try await client.catalog(kind: contentType, id: "popular", skip: 0, genre: selectedGenre)
-            heroCard = fetched.first(where: { $0.background != nil || $0.poster != nil })
+            let withArt = fetched.filter { $0.background != nil || $0.poster != nil }
+            let allowed = await ViewingLimitCertificationResolver.shared.filterCards(withArt, limit: viewing, client: client)
+            guard !Task.isCancelled else { return }
+            heroCard = allowed.first
         } catch {
             if !Task.isCancelled {
                 heroCard = nil
@@ -777,7 +809,9 @@ struct CatalogGridContent: View {
 
     private var queryKey: String {
         let addonKey = addonCatalog.map { "\($0.manifestUrl):\($0.catalogId)" } ?? ""
-        return "\(contentType)|\(catalogId)|\(addonKey)|\(genre ?? "")|\(seedId ?? "")|\(model.indexSource)"
+        let profileId = model.accountStatus.activeProfileId ?? ""
+        let viewingKey = ViewingLimit.active(for: model).cacheKey
+        return "\(contentType)|\(catalogId)|\(addonKey)|\(genre ?? "")|\(seedId ?? "")|\(model.indexSource)|\(profileId)|\(viewingKey)"
     }
 
     private var hasClientRefinements: Bool {
@@ -934,8 +968,12 @@ struct CatalogGridContent: View {
                 fetched = try await client.catalog(kind: contentType, id: catalogId, skip: 0, genre: genre)
             }
             guard token == requestToken, !Task.isCancelled else { return }
+            let viewing = ViewingLimit.active(for: model)
+            let deduped = deduplicated(fetched)
+            let allowed = await ViewingLimitCertificationResolver.shared.filterCards(deduped, limit: viewing, client: client)
+            guard token == requestToken, !Task.isCancelled else { return }
             rawFetchedCount = fetched.count
-            rawItems = deduplicated(fetched)
+            rawItems = allowed
             let canPage = seedId == nil && (addonCatalog?.supportsSkip ?? true)
             hasMore = canPage && fetched.count >= 15
         } catch {
@@ -971,13 +1009,16 @@ struct CatalogGridContent: View {
                 page = try await client.catalog(kind: contentType, id: catalogId, skip: skip, genre: genre)
             }
             guard token == requestToken, !Task.isCancelled else { return }
+            let viewing = ViewingLimit.active(for: model)
             rawFetchedCount += page.count
-            let existing = Set(rawItems.map(\.id))
-            let fresh = page.filter { !existing.contains($0.id) }
-            if fresh.isEmpty {
+            let merged = Self.appendUniqueWithArtwork(existing: rawItems, incoming: page)
+            let added = Array(merged.dropFirst(rawItems.count))
+            let allowed = await ViewingLimitCertificationResolver.shared.filterCards(added, limit: viewing, client: client)
+            guard token == requestToken, !Task.isCancelled else { return }
+            if page.isEmpty || (added.isEmpty && !viewing.isRestricted) {
                 hasMore = false
-            } else {
-                rawItems.append(contentsOf: fresh)
+            } else if !allowed.isEmpty {
+                rawItems.append(contentsOf: allowed)
             }
         } catch {
             guard token == requestToken, !Task.isCancelled else { return }
@@ -993,8 +1034,16 @@ struct CatalogGridContent: View {
     }
 
     private func deduplicated(_ list: [Card]) -> [Card] {
-        var seen = Set<String>()
-        return list.filter { ($0.poster != nil || $0.background != nil) && seen.insert($0.id).inserted }
+        Self.appendUniqueWithArtwork(existing: [], incoming: list)
+    }
+
+    static func appendUniqueWithArtwork(existing: [Card], incoming: [Card]) -> [Card] {
+        var seen = Set(existing.map(\.id))
+        var out = existing
+        for card in incoming where (card.poster != nil || card.background != nil) && seen.insert(card.id).inserted {
+            out.append(card)
+        }
+        return out
     }
 }
 

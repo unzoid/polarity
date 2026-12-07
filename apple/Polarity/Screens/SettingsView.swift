@@ -1,6 +1,178 @@
+import Darwin
 import PolarKit
 import SwiftUI
 import UIKit
+
+/// Strict deep-link URL validator for `stremio://` and `polarity://addon` (`APPLE-4`),
+/// matching `src/lib/deepLink/stremio.ts`: HTTPS-only, public host, `/manifest.json`, no credentials or fragments.
+enum AddonDeepLinkValidator {
+    enum ValidationError: LocalizedError, Equatable {
+        case invalidURL
+        case requiresHTTPS
+        case credentialsNotAllowed
+        case fragmentNotAllowed
+        case invalidManifestPath
+        case localOrPrivateHost
+
+        var errorDescription: String? {
+            switch self {
+            case .invalidURL:
+                return "This add-on link isn't a valid URL."
+            case .requiresHTTPS:
+                return "External add-on links must use HTTPS."
+            case .credentialsNotAllowed:
+                return "External add-on links cannot contain embedded credentials."
+            case .fragmentNotAllowed:
+                return "External add-on links cannot contain URL fragments."
+            case .invalidManifestPath:
+                return "External add-on links must point directly to a /manifest.json file."
+            case .localOrPrivateHost:
+                return "This add-on link points at a local or private network address. To install a local add-on, paste its address manually."
+            }
+        }
+    }
+
+    static func validateDeepLinkURL(_ raw: String) -> Result<String, ValidationError> {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return .failure(.invalidURL) }
+
+        let candidate: String
+        if trimmed.lowercased().hasPrefix("stremio://") {
+            let rest = String(trimmed.dropFirst("stremio://".count))
+            guard !rest.isEmpty, !rest.hasPrefix("/") else { return .failure(.invalidURL) }
+            candidate = "https://\(rest)"
+        } else {
+            candidate = trimmed
+        }
+
+        guard let comps = URLComponents(string: candidate),
+              let url = comps.url,
+              let scheme = comps.scheme?.lowercased() else {
+            return .failure(.invalidURL)
+        }
+        guard scheme == "https" else {
+            return .failure(.requiresHTTPS)
+        }
+        guard comps.user == nil && comps.password == nil else {
+            return .failure(.credentialsNotAllowed)
+        }
+        guard comps.fragment == nil else {
+            return .failure(.fragmentNotAllowed)
+        }
+        guard let host = comps.host, !host.isEmpty else {
+            return .failure(.invalidURL)
+        }
+        guard comps.path.lowercased().hasSuffix("/manifest.json") else {
+            return .failure(.invalidManifestPath)
+        }
+        if isLocalOrPrivateHost(host) {
+            return .failure(.localOrPrivateHost)
+        }
+        return .success(url.absoluteString)
+    }
+
+    static func isLocalOrPrivateHost(_ rawHost: String) -> Bool {
+        var host = rawHost.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        if host.hasPrefix("[") && host.hasSuffix("]") {
+            host = String(host.dropFirst().dropLast())
+        }
+        while host.hasSuffix(".") {
+            host.removeLast()
+        }
+        guard !host.isEmpty else { return true }
+
+        if host == "localhost"
+            || host == "metadata.google.internal"
+            || host == "metadata.goog"
+            || host.hasSuffix(".localhost")
+            || host.hasSuffix(".local")
+            || host.hasSuffix(".lan")
+            || host.hasSuffix(".home")
+            || host.hasSuffix(".internal")
+            || host.hasSuffix(".home.arpa") {
+            return true
+        }
+
+        // Reject IPv6 literals or IPv4-mapped IPv6 addresses targeting non-public ranges.
+        if host.contains(":") {
+            var addr6 = in6_addr()
+            guard host.withCString({ inet_pton(AF_INET6, $0, &addr6) }) == 1 else {
+                return true
+            }
+            let bytes = withUnsafeBytes(of: &addr6) { Array($0) }
+            return isNonPublicIPv6(bytes)
+        }
+
+        // Single-label hostnames (no dot) cannot be public DNS names; also catch decimal/hex integer IPs.
+        if !host.contains(".") {
+            return true
+        }
+
+        // Parse standard and legacy IPv4 forms (`127.0.0.1`, `127.1`, `0x7f000001`, `0177.0.0.1`).
+        var addr4 = in_addr()
+        if host.withCString({ inet_aton($0, &addr4) }) != 0 {
+            let ip = UInt32(bigEndian: addr4.s_addr)
+            return isNonPublicIPv4(ip)
+        }
+
+        return false
+    }
+
+    private static func isNonPublicIPv4(_ ip: UInt32) -> Bool {
+        let a = (ip >> 24) & 0xFF
+        let b = (ip >> 16) & 0xFF
+        let c = (ip >> 8) & 0xFF
+        if a == 0 { return true }                          // 0.0.0.0/8
+        if a == 10 { return true }                         // 10.0.0.0/8
+        if a == 100 && (64...127).contains(b) { return true } // 100.64.0.0/10 (CGNAT)
+        if a == 127 { return true }                        // 127.0.0.0/8
+        if a == 169 && b == 254 { return true }            // 169.254.0.0/16 (link-local / IMDS)
+        if a == 172 && (16...31).contains(b) { return true } // 172.16.0.0/12
+        if a == 192 && b == 0 && c == 0 { return true }    // 192.0.0.0/24
+        if a == 192 && b == 0 && c == 2 { return true }    // 192.0.2.0/24 (TEST-NET-1)
+        if a == 192 && b == 168 { return true }            // 192.168.0.0/16
+        if a == 198 && (b == 18 || b == 19) { return true } // 198.18.0.0/15
+        if a == 198 && b == 51 && c == 100 { return true } // 198.51.100.0/24
+        if a == 203 && b == 0 && c == 113 { return true }  // 203.0.113.0/24
+        if a >= 224 { return true }                        // multicast & reserved
+        return false
+    }
+
+    private static func isNonPublicIPv6(_ b: [UInt8]) -> Bool {
+        guard b.count == 16 else { return true }
+        let allZero = b.allSatisfy { $0 == 0 }
+        let isLoopback = b[0..<15].allSatisfy { $0 == 0 } && b[15] == 1
+        if allZero || isLoopback { return true }
+        // IPv4-mapped `::ffff:0:0/96`
+        if b[0..<10].allSatisfy({ $0 == 0 }) && b[10] == 0xFF && b[11] == 0xFF {
+            let v4 = (UInt32(b[12]) << 24) | (UInt32(b[13]) << 16) | (UInt32(b[14]) << 8) | UInt32(b[15])
+            return isNonPublicIPv4(v4)
+        }
+        // IPv4-compatible `::/96`
+        if b[0..<12].allSatisfy({ $0 == 0 }) {
+            let v4 = (UInt32(b[12]) << 24) | (UInt32(b[13]) << 16) | (UInt32(b[14]) << 8) | UInt32(b[15])
+            return isNonPublicIPv4(v4)
+        }
+        // ULA `fc00::/7`
+        if (b[0] & 0xFE) == 0xFC { return true }
+        // Link-local `fe80::/10`
+        if b[0] == 0xFE && (b[1] & 0xC0) == 0x80 { return true }
+        // Multicast `ff00::/8`
+        if b[0] == 0xFF { return true }
+        // NAT64 `64:ff9b::/96` & `64:ff9b:1::/48`
+        if b[0] == 0x00 && b[1] == 0x64 && b[2] == 0xFF && b[3] == 0x9B { return true }
+        // 6to4 `2002::/16`
+        if b[0] == 0x20 && b[1] == 0x02 {
+            let v4 = (UInt32(b[2]) << 24) | (UInt32(b[3]) << 16) | (UInt32(b[4]) << 8) | UInt32(b[5])
+            return isNonPublicIPv4(v4)
+        }
+        // Teredo `2001:0000::/32` & Documentation `2001:0db8::/32`
+        if b[0] == 0x20 && b[1] == 0x01 && ((b[2] == 0x00 && b[3] == 0x00) || (b[2] == 0x0D && b[3] == 0xB8)) {
+            return true
+        }
+        return false
+    }
+}
 
 struct SettingsView: View {
     @Bindable var model: AppModel
@@ -365,6 +537,16 @@ struct SettingsView: View {
                     navigateToAccount = true
                 }
             }
+            .onChange(of: model.pendingAddonURL) { _, url in
+                if url != nil {
+                    navigateToAddons = true
+                }
+            }
+            .onChange(of: model.pendingTvCode) { _, code in
+                if code != nil {
+                    navigateToAccount = true
+                }
+            }
         }
         .preferredColorScheme(model.settings.resolvedColorScheme)
         .tint(PolarColors.ink)
@@ -455,6 +637,7 @@ struct AddonsSettingsView: View {
     @Environment(\.openURL) private var openURL
 
     @State private var manifestURL = ""
+    @State private var pendingDeepLinkURL: String?
     @State private var preview: InstalledAddonInfo?
     @State private var busy = false
     @State private var refreshingURL: String?
@@ -479,6 +662,45 @@ struct AddonsSettingsView: View {
                             AccountSettingsView(model: model)
                         }
                         .font(.polar(.subheadline, weight: .semibold))
+                    }
+                    .padding(.vertical, 4)
+                }
+            }
+
+            if let pendingLink = pendingDeepLinkURL, preview == nil {
+                Section {
+                    VStack(alignment: .leading, spacing: 8) {
+                        Label("Confirm External Add-on Link", systemImage: "link.badge.plus")
+                            .font(.polar(.subheadline, weight: .semibold))
+                            .foregroundStyle(.orange)
+                        Text("An external link asked to preview an add-on from \(URL(string: pendingLink)?.host ?? pendingLink). Review the address before connecting.")
+                            .font(.polar(.caption))
+                            .foregroundStyle(.secondary)
+                        Text(pendingLink)
+                            .font(.polar(.caption2).monospaced())
+                            .foregroundStyle(.secondary)
+                            .lineLimit(3)
+                        HStack(spacing: 10) {
+                            Button {
+                                pendingDeepLinkURL = nil
+                                manifestURL = pendingLink
+                                Task { await runPreview() }
+                            } label: {
+                                Label("Preview Add-on", systemImage: "magnifyingglass")
+                                    .font(.polar(.caption, weight: .semibold))
+                            }
+                            .buttonStyle(PolarPrimaryPillButtonStyle())
+                            .disabled(busy)
+
+                            Button("Dismiss", role: .cancel) {
+                                pendingDeepLinkURL = nil
+                                manifestURL = ""
+                            }
+                            .buttonStyle(.bordered)
+                            .controlSize(.small)
+                            .disabled(busy)
+                        }
+                        .padding(.top, 2)
                     }
                     .padding(.vertical, 4)
                 }
@@ -659,11 +881,26 @@ struct AddonsSettingsView: View {
             Text("This add-on will be removed from this profile. You can reinstall it later from its manifest URL.")
         }
         .onAppear {
-            if let pending = model.pendingAddonURL {
-                manifestURL = pending
-                model.pendingAddonURL = nil
-                Task { await runPreview() }
-            }
+            consumePendingAddonDeepLink()
+        }
+        .onChange(of: model.pendingAddonURL) { _, _ in
+            consumePendingAddonDeepLink()
+        }
+    }
+
+    private func consumePendingAddonDeepLink() {
+        guard let pending = model.pendingAddonURL else { return }
+        model.pendingAddonURL = nil
+        preview = nil
+        statusMessage = nil
+        switch AddonDeepLinkValidator.validateDeepLinkURL(pending) {
+        case let .success(validated):
+            manifestURL = validated
+            pendingDeepLinkURL = validated
+            errorMessage = nil
+        case let .failure(validationError):
+            pendingDeepLinkURL = nil
+            errorMessage = validationError.localizedDescription
         }
     }
 
@@ -829,15 +1066,20 @@ struct AddonsSettingsView: View {
         var trimmed = manifestURL.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return nil }
         if trimmed.lowercased().hasPrefix("stremio://") {
-            trimmed = "https://" + trimmed.dropFirst("stremio://".count)
+            let rest = String(trimmed.dropFirst("stremio://".count))
+            guard !rest.isEmpty, !rest.hasPrefix("/") else { return nil }
+            trimmed = "https://" + rest
         }
-        guard let url = URL(string: trimmed),
-              let scheme = url.scheme?.lowercased(),
+        guard let comps = URLComponents(string: trimmed),
+              let url = comps.url,
+              let scheme = comps.scheme?.lowercased(),
               scheme == "https" || scheme == "http",
-              url.host != nil else {
+              comps.user == nil,
+              comps.password == nil,
+              let host = comps.host, !host.isEmpty else {
             return nil
         }
-        return trimmed
+        return url.absoluteString
     }
 
     private func runPreview() async {
@@ -846,6 +1088,7 @@ struct AddonsSettingsView: View {
             errorMessage = "Enter a valid https:// (or stremio://) manifest URL."
             return
         }
+        pendingDeepLinkURL = nil
         busy = true
         errorMessage = nil
         statusMessage = nil

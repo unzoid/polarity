@@ -14,6 +14,7 @@ struct TrackersSettingsView: View {
     @State private var activeDeviceCode: TrackerDeviceCodeInfo?
     @State private var deviceSecondsLeft = 0
     @State private var copiedDeviceCode = false
+    @State private var deviceStartTask: Task<Void, Never>?
     @State private var devicePollTask: Task<Void, Never>?
     @State private var deviceTimerTask: Task<Void, Never>?
     @State private var manualPasteService: TrackerKind?
@@ -156,7 +157,7 @@ struct TrackersSettingsView: View {
 
                             if tracker.service == .trakt || tracker.service == .simkl {
                                 Button {
-                                    Task { await startDeviceFlow(tracker.service) }
+                                    launchDeviceFlow(tracker.service)
                                 } label: {
                                     Label("Reconnect with Device Code", systemImage: "qrcode")
                                 }
@@ -186,7 +187,7 @@ struct TrackersSettingsView: View {
 
                         if tracker.service == .trakt || tracker.service == .simkl {
                             Button {
-                                Task { await startDeviceFlow(tracker.service) }
+                                launchDeviceFlow(tracker.service)
                             } label: {
                                 Label("Sign In with Device Code", systemImage: "qrcode")
                             }
@@ -306,24 +307,53 @@ struct TrackersSettingsView: View {
         busyService = nil
     }
 
+    private func launchDeviceFlow(_ service: TrackerKind) {
+        cancelDeviceFlow()
+        deviceStartTask = Task {
+            await startDeviceFlow(service)
+        }
+    }
+
     private func startDeviceFlow(_ service: TrackerKind) async {
         guard let client = model.client else { return }
-        cancelDeviceFlow()
+        devicePollTask?.cancel()
+        devicePollTask = nil
+        deviceTimerTask?.cancel()
+        deviceTimerTask = nil
+        activeDeviceCode = nil
+        deviceSecondsLeft = 0
         busyService = service
         errorMessage = nil
         statusBanner = nil
         do {
             let dc = try await client.trackerStartDeviceSignIn(service: service)
+            guard !Task.isCancelled else {
+                busyService = nil
+                return
+            }
             activeDeviceCode = dc
             startDeviceTimer(expiresAtMs: dc.expiresAtMs)
             busyService = nil
             devicePollTask = Task {
                 var intervalMs = max(dc.intervalMs, 2000)
                 while !Task.isCancelled {
+                    let beforeSleepMs = UInt64(max(0, Date().timeIntervalSince1970 * 1000))
+                    if beforeSleepMs >= dc.expiresAtMs {
+                        cancelDeviceFlow()
+                        errorMessage = "Device code expired. Try again."
+                        return
+                    }
                     try? await Task.sleep(for: .milliseconds(Int(intervalMs)))
                     guard !Task.isCancelled else { break }
+                    let nowMs = UInt64(max(0, Date().timeIntervalSince1970 * 1000))
+                    if nowMs >= dc.expiresAtMs {
+                        cancelDeviceFlow()
+                        errorMessage = "Device code expired. Try again."
+                        return
+                    }
                     do {
                         let poll = try await client.trackerPollDeviceSignIn(service: service, deviceCode: dc.deviceCode)
+                        guard !Task.isCancelled else { return }
                         switch poll {
                         case let .waiting(slower):
                             if slower { intervalMs = min(intervalMs + 5000, 60_000) }
@@ -346,13 +376,22 @@ struct TrackersSettingsView: View {
                             return
                         }
                     } catch {
-                        // Transient network error: retry next interval.
+                        guard !Task.isCancelled else { return }
+                        let errNowMs = UInt64(max(0, Date().timeIntervalSince1970 * 1000))
+                        if errNowMs >= dc.expiresAtMs {
+                            cancelDeviceFlow()
+                            errorMessage = "Device code expired. Try again."
+                            return
+                        }
+                        // Transient network error prior to expiry: retry next interval.
                     }
                 }
             }
         } catch {
-            errorMessage = error.localizedDescription
             busyService = nil
+            if !Task.isCancelled {
+                errorMessage = error.localizedDescription
+            }
         }
     }
 
@@ -376,12 +415,15 @@ struct TrackersSettingsView: View {
     }
 
     private func cancelDeviceFlow() {
+        deviceStartTask?.cancel()
+        deviceStartTask = nil
         devicePollTask?.cancel()
         devicePollTask = nil
         deviceTimerTask?.cancel()
         deviceTimerTask = nil
         activeDeviceCode = nil
         deviceSecondsLeft = 0
+        busyService = nil
     }
 
     private func importFrom(_ service: TrackerKind) async {

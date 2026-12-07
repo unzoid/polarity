@@ -14,15 +14,18 @@ struct PlayerView: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(\.motionReduced) private var reduceMotion
     @Environment(\.polarAccent) private var accentColor
+    @Environment(\.scenePhase) private var scenePhase
     @AppStorage("polarity.prefs.animeNo4k") private var animeNo4kPref = false
 
     @State private var controller = PolarPlayerController()
     @State private var gameController = GameControllerMonitor()
     @State private var currentRequest: PlaybackSessionRequest
+    @State private var pendingResolveRequest: SourceSheetRequest?
     @State private var isResolvingSources: Bool
     @State private var resolveStatus: String = "Finding source…"
     @State private var resolveError: String?
     @State private var resolveTask: Task<Void, Never>?
+    @State private var playbackLimitTask: Task<Void, Never>?
     @State private var showControls = true
     @State private var mutedBeforeToggle: Double?
     @State private var touchLocked = false
@@ -57,6 +60,8 @@ struct PlayerView: View {
     @State private var lastSwipePreviewAt: ContinuousClock.Instant = .now
     @State private var swipeSeekFadeTask: Task<Void, Never>?
     @State private var holdingFastSpeed = false
+    @GestureState private var isPanGestureActive = false
+    @GestureState private var isHoldFastGestureActive = false
     @State private var toastMessage: String?
     @State private var toastTask: Task<Void, Never>?
 
@@ -77,7 +82,10 @@ struct PlayerView: View {
     @State private var hapticCount = 0
 
     @State private var activeSheet: PlayerSheet?
+    @State private var deferredPartyPlayback: PartyPlaybackInfo?
     @State private var switchSourceRequest: SourceSheetRequest?
+    @State private var switchSourceIsPartyFollow = false
+    @State private var openSettingsAfterSourceDismiss = false
 
     /// What's open over the video (`OptionsOverlay.tsx`): every picker frosts the picture the same way.
     enum PlayerPanel: Equatable {
@@ -329,6 +337,9 @@ struct PlayerView: View {
                         closePanel()
                         openEpisodeSources(ep)
                     },
+                    onDownloadStatus: { message in
+                        showToast(message)
+                    },
                     onClose: closePanel
                 )
                 .transition(.opacity.animation(reduceMotion ? nil : .easeOut(duration: 0.2)))
@@ -393,12 +404,40 @@ struct PlayerView: View {
             if let autoReq = autoResolveRequest {
                 resolveAndStart(autoReq, preferredBingeGroup: nil, fresh: true)
             } else {
-                controller.start(request: currentRequest, client: model.client)
-                if model.watchParty.isInParty {
-                    model.watchParty.attachPlayer(controller, videoId: currentRequest.videoId)
-                    lastSeenPartyChatId = model.watchParty.state?.chat.last?.id
+                let viewing = ViewingLimit.active(for: model)
+                if viewing.isRestricted && !currentRequest.card.id.hasPrefix("local:") {
+                    isResolvingSources = true
+                    resolveStatus = "Checking viewing limit…"
+                    let cardToCheck = currentRequest.card
+                    playbackLimitTask?.cancel()
+                    playbackLimitTask = Task { @MainActor in
+                        let allowed = await ViewingLimitCertificationResolver.shared.isCardAllowed(
+                            cardToCheck,
+                            limit: viewing,
+                            client: model.client,
+                            allowNetworkRatings: true
+                        )
+                        guard !Task.isCancelled else { return }
+                        isResolvingSources = false
+                        guard allowed else {
+                            resolveError = ViewingLimit.notice
+                            return
+                        }
+                        controller.start(request: currentRequest, client: model.client)
+                        if model.watchParty.isInParty {
+                            model.watchParty.attachPlayer(controller, videoId: currentRequest.videoId)
+                            lastSeenPartyChatId = model.watchParty.state?.chat.last?.id
+                        }
+                        scrobble(action: .start)
+                    }
+                } else {
+                    controller.start(request: currentRequest, client: model.client)
+                    if model.watchParty.isInParty {
+                        model.watchParty.attachPlayer(controller, videoId: currentRequest.videoId)
+                        lastSeenPartyChatId = model.watchParty.state?.chat.last?.id
+                    }
+                    scrobble(action: .start)
                 }
-                scrobble(action: .start)
             }
             gameController.onAction = { action in
                 handleExternalAction(action)
@@ -407,6 +446,8 @@ struct PlayerView: View {
             scheduleAutoHide()
         }
         .onDisappear {
+            cancelTransientGestures()
+            playbackLimitTask?.cancel()
             resolveTask?.cancel()
             hideTask?.cancel()
             dragHudTask?.cancel()
@@ -419,6 +460,22 @@ struct PlayerView: View {
             scrobble(action: .stop)
             model.watchParty.detachPlayer()
             controller.close()
+        }
+        .onChange(of: scenePhase) { _, phase in
+            if phase != .active {
+                cancelTransientGestures()
+            }
+        }
+        .onChange(of: isPanGestureActive) { _, isActive in
+            if !isActive && (panAxis != nil || isHorizontalSeeking) {
+                cancelTransientGestures()
+            }
+        }
+        .onChange(of: isHoldFastGestureActive) { _, isActive in
+            if !isActive && holdingFastSpeed {
+                holdingFastSpeed = false
+                controller.setTemporarySpeed(nil)
+            }
         }
         .onReceive(NotificationCenter.default.publisher(for: UIScreen.brightnessDidChangeNotification)) { _ in
             if !isDraggingBrightnessRail && panAxis != .brightness {
@@ -573,7 +630,10 @@ struct PlayerView: View {
         }
         .onChange(of: controller.speed) { _, speed in
             // Settings → Playback → Remember Playback Speed: the speed picked becomes the default.
-            guard model.settings.rememberSpeed, abs(model.settings.playbackSpeed - speed) > 0.001 else { return }
+            // Never overwrite saved default speed with transient Watch Party PLL drift nudges (`APPLE-20`).
+            guard !model.watchParty.isInParty,
+                  model.settings.rememberSpeed,
+                  abs(model.settings.playbackSpeed - speed) > 0.001 else { return }
             var next = model.settings
             next.playbackSpeed = speed
             model.saveSettings(next)
@@ -596,7 +656,12 @@ struct PlayerView: View {
                     .zIndex(60)
             }
         }
-        .sheet(item: $activeSheet) { sheet in
+        .sheet(item: $activeSheet, onDismiss: {
+            if let pendingParty = deferredPartyPlayback {
+                deferredPartyPlayback = nil
+                Task { await switchToPartyPlayback(pendingParty) }
+            }
+        }) { sheet in
             Group {
                 switch sheet {
                 case .party:
@@ -604,7 +669,10 @@ struct PlayerView: View {
                         model: model,
                         currentMedia: currentPartyMedia,
                         currentPosition: controller.position,
-                        currentPaused: controller.paused
+                        currentPaused: controller.paused,
+                        onSwitchToPartyMedia: { pb in
+                            deferredPartyPlayback = pb
+                        }
                     )
                 }
             }
@@ -612,49 +680,68 @@ struct PlayerView: View {
             .presentationDragIndicator(.visible)
             .preferredColorScheme(model.settings.resolvedColorScheme)
         }
-        .fullScreenCover(item: $switchSourceRequest) { req in
+        .fullScreenCover(item: $switchSourceRequest, onDismiss: {
+            if openSettingsAfterSourceDismiss {
+                openSettingsAfterSourceDismiss = false
+                resolveTask?.cancel()
+                controller.close()
+                dismiss()
+                Task { @MainActor in
+                    try? await Task.sleep(for: .milliseconds(350))
+                    model.showingSettings = true
+                }
+            }
+        }) { req in
             SourcesOverlayView(
                 request: req,
                 model: model,
-                currentSourceURL: currentRequest.source.url
-            ) { chosen in
-                switchSourceRequest = nil
-                resolveTask?.cancel()
-                resolveTask = nil
-                isResolvingSources = false
-                resolveError = nil
-                let sameVideo = req.videoId == currentRequest.videoId
-                let hadNoSource = currentRequest.source.url.isEmpty
-                if !sameVideo && !hadNoSource {
-                    controller.saveProgressNow()
-                    scrobble(action: .stop)
-                }
-                let nextReq = PlaybackSessionRequest(
-                    card: req.card,
-                    videoId: req.videoId,
-                    subtitle: req.subtitle,
-                    season: req.season,
-                    episode: req.episode,
-                    episodeTitle: req.episodeTitle,
-                    source: chosen,
-                    resumeAt: (sameVideo && !hadNoSource) ? max(0, controller.position) : req.resumeAt,
-                    episodes: currentRequest.episodes,
-                    isAnime: currentRequest.isAnime,
-                    runtimeSec: req.runtimeSec ?? currentRequest.runtimeSec
-                )
-                currentRequest = nextReq
-                controller.start(request: nextReq, client: model.client, fresh: !sameVideo || hadNoSource)
-                if !sameVideo || hadNoSource {
-                    scrobble(action: .start)
-                    if model.watchParty.isInParty {
-                        if !sameVideo {
-                            model.watchParty.notifyMediaChanged(media: currentPartyMedia, position: 0, paused: false)
-                        }
-                        model.watchParty.attachPlayer(controller, videoId: nextReq.videoId)
-                        lastSeenPartyChatId = model.watchParty.state?.chat.last?.id
+                currentSourceURL: currentRequest.source.url,
+                onSelectSource: { chosen in
+                    switchSourceRequest = nil
+                    let followingParty = switchSourceIsPartyFollow
+                    switchSourceIsPartyFollow = false
+                    pendingResolveRequest = nil
+                    cancelTransientGestures()
+                    resolveTask?.cancel()
+                    resolveTask = nil
+                    isResolvingSources = false
+                    resolveError = nil
+                    let sameVideo = req.videoId == currentRequest.videoId
+                    let hadNoSource = currentRequest.source.url.isEmpty
+                    if !sameVideo && !hadNoSource {
+                        controller.saveProgressNow()
+                        scrobble(action: .stop)
                     }
+                    let nextReq = PlaybackSessionRequest(
+                        card: req.card,
+                        videoId: req.videoId,
+                        subtitle: req.subtitle,
+                        season: req.season,
+                        episode: req.episode,
+                        episodeTitle: req.episodeTitle,
+                        source: chosen,
+                        resumeAt: (sameVideo && !hadNoSource) ? max(0, controller.position) : req.resumeAt,
+                        episodes: req.episodes.isEmpty ? currentRequest.episodes : req.episodes,
+                        isAnime: req.isAnime,
+                        runtimeSec: req.runtimeSec ?? currentRequest.runtimeSec
+                    )
+                    currentRequest = nextReq
+                    controller.start(request: nextReq, client: model.client, fresh: !sameVideo || hadNoSource)
+                    if !sameVideo || hadNoSource {
+                        scrobble(action: .start)
+                        if model.watchParty.isInParty {
+                            if !sameVideo && !followingParty {
+                                model.watchParty.notifyMediaChanged(media: currentPartyMedia, position: 0, paused: false)
+                            }
+                            model.watchParty.attachPlayer(controller, videoId: nextReq.videoId)
+                            lastSeenPartyChatId = model.watchParty.state?.chat.last?.id
+                        }
+                    }
+                },
+                onRequestSettings: {
+                    openSettingsAfterSourceDismiss = true
                 }
-            }
+            )
         }
     }
 
@@ -720,6 +807,9 @@ struct PlayerView: View {
             }
             .gesture(
                 DragGesture(minimumDistance: 14)
+                    .updating($isPanGestureActive) { _, state, _ in
+                        state = true
+                    }
                     .onChanged { value in
                         guard !touchLocked, !holdingFastSpeed, panel == nil else { return }
                         if panAxis == nil {
@@ -862,6 +952,11 @@ struct PlayerView: View {
             .simultaneousGesture(
                 LongPressGesture(minimumDuration: 0.45, maximumDistance: 14)
                     .sequenced(before: DragGesture(minimumDistance: 0))
+                    .updating($isHoldFastGestureActive) { value, state, _ in
+                        if case .second(true, _) = value {
+                            state = true
+                        }
+                    }
                     .onChanged { value in
                         guard !touchLocked,
                               panel == nil,
@@ -1224,6 +1319,10 @@ struct PlayerView: View {
             onEnd: { target in
                 scrubPosition = target
                 controller.seek(to: target)
+                isScrubbing = false
+                scheduleAutoHide()
+            },
+            onCancel: {
                 isScrubbing = false
                 scheduleAutoHide()
             }
@@ -1680,7 +1779,7 @@ struct PlayerView: View {
     private func errorActionButtons(isResolveError: Bool) -> some View {
         Button(isResolveError ? "Try Again" : "Retry") {
             if isResolveError {
-                let req = makeSourceSwitchRequest(autoStart: true)
+                let req = pendingResolveRequest ?? makeSourceSwitchRequest(autoStart: true)
                 resolveAndStart(req, preferredBingeGroup: nil, fresh: true)
             } else {
                 controller.retryCurrentSource()
@@ -1688,7 +1787,23 @@ struct PlayerView: View {
         }
         .buttonStyle(PolarPrimaryPillButtonStyle())
         Button(isResolveError ? "Choose Source" : "Switch Source") {
-            switchSourceRequest = makeSourceSwitchRequest()
+            if isResolveError, let pending = pendingResolveRequest {
+                switchSourceRequest = SourceSheetRequest(
+                    card: pending.card,
+                    videoId: pending.videoId,
+                    subtitle: pending.subtitle,
+                    season: pending.season,
+                    episode: pending.episode,
+                    episodeTitle: pending.episodeTitle,
+                    resumeAt: max(pending.resumeAt, model.progressForVideo(metaId: pending.card.id, videoId: pending.videoId)),
+                    runtimeSec: pending.runtimeSec,
+                    episodes: pending.episodes.isEmpty ? currentRequest.episodes : pending.episodes,
+                    isAnime: pending.isAnime,
+                    autoStart: false
+                )
+            } else {
+                switchSourceRequest = makeSourceSwitchRequest()
+            }
         }
         .buttonStyle(PolarGlassButtonStyle())
         Button("Close") {
@@ -1976,8 +2091,41 @@ struct PlayerView: View {
         )
     }
 
+    private func cancelTransientGestures() {
+        if holdingFastSpeed {
+            holdingFastSpeed = false
+            controller.setTemporarySpeed(nil)
+        }
+        let endedAxis = panAxis
+        panAxis = nil
+        dragStartValue = nil
+        if endedAxis == .seek || isHorizontalSeeking {
+            let resumeAfter = swipeSeekWasPlaying
+            swipeSeekWasPlaying = false
+            isHorizontalSeeking = false
+            swipeSeekAtEdge = false
+            swipeSeekFadeTask?.cancel()
+            showSwipeSeekHud = false
+            if resumeAfter && scenePhase == .active {
+                controller.setPaused(false)
+            }
+        } else if endedAxis != nil {
+            releaseLevelHud()
+        }
+        if isScrubbing {
+            isScrubbing = false
+            scheduleAutoHide()
+        }
+        if isDraggingBrightnessRail {
+            isDraggingBrightnessRail = false
+            releaseLevelHud()
+        }
+    }
+
     private func openEpisodeSources(_ ep: Episode) {
         hideTask?.cancel()
+        switchSourceIsPartyFollow = false
+        let savedResume = model.progressForVideo(metaId: currentRequest.card.id, videoId: ep.id)
         switchSourceRequest = SourceSheetRequest(
             card: currentRequest.card,
             videoId: ep.id,
@@ -1985,12 +2133,115 @@ struct PlayerView: View {
             season: ep.season,
             episode: ep.episode,
             episodeTitle: ep.title,
-            resumeAt: 0,
+            resumeAt: savedResume,
             runtimeSec: controller.duration > 0 ? controller.duration : currentRequest.runtimeSec,
             episodes: currentRequest.episodes,
             isAnime: currentRequest.isAnime,
             autoStart: false
         )
+    }
+
+    /// Transitions the existing `PlayerView` in-place to the Watch Party room's active stream (`APPLE-8`)
+    /// so tapping "Watch Current Stream" inside the player never stacks a second live player.
+    private func switchToPartyPlayback(_ pb: PartyPlaybackInfo) async {
+        cancelTransientGestures()
+        resolveTask?.cancel()
+        resolveTask = nil
+        controller.cancelUpNext()
+        if !currentRequest.source.url.isEmpty {
+            controller.saveProgressNow()
+            scrobble(action: .stop)
+        }
+        controller.setPaused(true)
+
+        let media = pb.media
+        if let directURL = media.url?.trimmingCharacters(in: .whitespacesAndNewlines), !directURL.isEmpty {
+            let checked = checkPartyLink(input: directURL)
+            guard checked.ok else {
+                resolveError = checked.urlOrReason
+                return
+            }
+            let name = media.label ?? media.videoId
+            let card = Card(
+                id: media.metaId,
+                kind: media.kind,
+                name: name,
+                poster: nil,
+                background: nil,
+                logo: nil,
+                releaseInfo: nil,
+                rating: nil
+            )
+            let source = Source(
+                addon: "Watch Party",
+                label: "Shared Link",
+                text: name,
+                url: checked.urlOrReason,
+                headers: [],
+                otherEpisode: false,
+                streamJson: "{}"
+            )
+            let nextReq = PlaybackSessionRequest(
+                card: card,
+                videoId: media.videoId,
+                subtitle: media.label,
+                source: source,
+                resumeAt: pb.expectedPosition
+            )
+            pendingResolveRequest = nil
+            resolveError = nil
+            isResolvingSources = false
+            currentRequest = nextReq
+            controller.start(request: nextReq, client: model.client, fresh: true)
+            attachWatchPartyIfNeeded(videoId: nextReq.videoId, notifyChanged: false)
+            scrobble(action: .start)
+            return
+        }
+
+        let parts = media.videoId.split(separator: ":")
+        var season: UInt32? = parts.count >= 3 ? UInt32(parts[parts.count - 2]) : nil
+        var episode: UInt32? = parts.count >= 3 ? UInt32(parts[parts.count - 1]) : nil
+        var card = Card(
+            id: media.metaId,
+            kind: media.kind,
+            name: media.label ?? media.metaId,
+            poster: nil,
+            background: nil,
+            logo: nil,
+            releaseInfo: nil,
+            rating: nil
+        )
+        var episodes: [Episode] = []
+        var episodeTitle: String?
+        if let client = model.client,
+           let detail = try? await client.meta(kind: media.kind, id: media.metaId) {
+            card = detail.card
+            episodes = detail.episodes
+            if let matchedEp = episodes.first(where: { $0.id == media.videoId }) {
+                episodeTitle = matchedEp.title
+                season = season ?? matchedEp.season
+                episode = episode ?? matchedEp.episode
+            }
+        }
+        guard !Task.isCancelled else { return }
+
+        let targetReq = SourceSheetRequest(
+            card: card,
+            videoId: media.videoId,
+            subtitle: media.label,
+            season: season,
+            episode: episode,
+            episodeTitle: episodeTitle,
+            resumeAt: pb.expectedPosition,
+            episodes: episodes,
+            autoStart: model.settings.autoPickSource
+        )
+        if model.settings.autoPickSource {
+            resolveAndStart(targetReq, preferredBingeGroup: nil, fresh: true, notifyPartyMediaChange: false)
+        } else {
+            switchSourceIsPartyFollow = true
+            switchSourceRequest = targetReq
+        }
     }
 
     /// Resolves sources directly inside `PlayerView` (no flashing `SourcesOverlayView`), prioritizing:
@@ -2001,17 +2252,24 @@ struct PlayerView: View {
     private func resolveAndStart(
         _ req: SourceSheetRequest,
         preferredBingeGroup: String?,
-        fresh: Bool
+        fresh: Bool,
+        notifyPartyMediaChange: Bool = true
     ) {
+        cancelTransientGestures()
         resolveTask?.cancel()
+        controller.cancelUpNext()
+        controller.setPaused(true)
+        pendingResolveRequest = req
         resolveError = nil
         isResolvingSources = true
         resolveStatus = "Finding source…"
         showControls = true
         hideTask?.cancel()
 
-        // 1. Completed offline download plays directly with zero network wait.
-        if let offline = model.downloadForVideo(req.videoId), offline.state == .done {
+        let viewing = ViewingLimit.active(for: model)
+
+        // 1. Completed offline download plays directly with zero network wait (unless blocked by viewing limit).
+        if !viewing.isRestricted, let offline = model.downloadForVideo(req.videoId), offline.state == .done {
             let localReq = offline.asPlaybackRequest(resumeAt: req.resumeAt)
             let playback = PlaybackSessionRequest(
                 card: req.card,
@@ -2026,10 +2284,14 @@ struct PlayerView: View {
                 isAnime: req.isAnime,
                 runtimeSec: req.runtimeSec
             )
+            pendingResolveRequest = nil
             currentRequest = playback
             isResolvingSources = false
             controller.start(request: playback, client: model.client, fresh: fresh)
-            attachWatchPartyIfNeeded(videoId: playback.videoId, notifyChanged: !fresh || playback.videoId != initialRequest.videoId)
+            attachWatchPartyIfNeeded(
+                videoId: playback.videoId,
+                notifyChanged: notifyPartyMediaChange && (!fresh || playback.videoId != initialRequest.videoId)
+            )
             scrobble(action: .start)
             return
         }
@@ -2048,6 +2310,47 @@ struct PlayerView: View {
         )
 
         resolveTask = Task { @MainActor in
+            if viewing.isRestricted {
+                let allowed = await ViewingLimitCertificationResolver.shared.isCardAllowed(
+                    req.card,
+                    limit: viewing,
+                    client: client,
+                    allowNetworkRatings: true
+                )
+                guard !Task.isCancelled else { return }
+                guard allowed else {
+                    isResolvingSources = false
+                    resolveError = ViewingLimit.notice
+                    return
+                }
+                if let offline = model.downloadForVideo(req.videoId), offline.state == .done {
+                    let localReq = offline.asPlaybackRequest(resumeAt: req.resumeAt)
+                    let playback = PlaybackSessionRequest(
+                        card: req.card,
+                        videoId: req.videoId,
+                        subtitle: req.subtitle ?? localReq.subtitle,
+                        season: req.season ?? localReq.season,
+                        episode: req.episode ?? localReq.episode,
+                        episodeTitle: req.episodeTitle ?? localReq.episodeTitle,
+                        source: localReq.source,
+                        resumeAt: req.resumeAt,
+                        episodes: episodesList,
+                        isAnime: req.isAnime,
+                        runtimeSec: req.runtimeSec
+                    )
+                    pendingResolveRequest = nil
+                    currentRequest = playback
+                    isResolvingSources = false
+                    controller.start(request: playback, client: client, fresh: fresh)
+                    attachWatchPartyIfNeeded(
+                        videoId: playback.videoId,
+                        notifyChanged: notifyPartyMediaChange && (!fresh || playback.videoId != initialRequest.videoId)
+                    )
+                    scrobble(action: .start)
+                    return
+                }
+            }
+
             let result = await client.sourcesFor(
                 kind: req.card.kind,
                 videoId: req.videoId,
@@ -2095,10 +2398,11 @@ struct PlayerView: View {
                 runtimeSec: req.runtimeSec
             )
             let switchingEpisode = currentRequest.videoId != next.videoId
+            pendingResolveRequest = nil
             currentRequest = next
             isResolvingSources = false
             controller.start(request: next, client: client, fresh: fresh)
-            attachWatchPartyIfNeeded(videoId: next.videoId, notifyChanged: switchingEpisode)
+            attachWatchPartyIfNeeded(videoId: next.videoId, notifyChanged: notifyPartyMediaChange && switchingEpisode)
             scrobble(action: .start)
         }
     }
@@ -2139,6 +2443,7 @@ struct PlayerView: View {
         controller.saveProgressNow()
         scrobble(action: .stop)
 
+        let savedResume = model.progressForVideo(metaId: currentRequest.card.id, videoId: ep.id)
         let nextReq = SourceSheetRequest(
             card: currentRequest.card,
             videoId: ep.id,
@@ -2146,7 +2451,7 @@ struct PlayerView: View {
             season: ep.season,
             episode: ep.episode,
             episodeTitle: ep.title,
-            resumeAt: 0,
+            resumeAt: savedResume,
             runtimeSec: expectedRuntime,
             episodes: currentRequest.episodes,
             isAnime: currentRequest.isAnime,
@@ -2390,11 +2695,13 @@ private struct PlayerEpisodeRailOverlay: View {
     let isAnime: Bool
     @Bindable var model: AppModel
     let onSelect: (Episode) -> Void
+    var onDownloadStatus: ((String) -> Void)? = nil
     let onClose: () -> Void
 
     @State private var selectedSeason: UInt32 = 1
     @State private var progress: [String: Resume] = [:]
     @State private var resolvingDownloadIds: Set<String> = []
+    @State private var downloadResolveTasks: [String: Task<Void, Never>] = [:]
     @Environment(\.polarSpoilers) private var spoilers
     @Environment(\.polarAccent) private var accentColor
 
@@ -2500,6 +2807,13 @@ private struct PlayerEpisodeRailOverlay: View {
 
                 Spacer(minLength: 0)
             }
+        }
+        .onDisappear {
+            for task in downloadResolveTasks.values {
+                task.cancel()
+            }
+            downloadResolveTasks.removeAll()
+            resolvingDownloadIds.removeAll()
         }
     }
 
@@ -2635,10 +2949,14 @@ private struct PlayerEpisodeRailOverlay: View {
             onSelect(ep)
             return
         }
-        guard let client = model.client else { return }
+        guard let client = model.client, !resolvingDownloadIds.contains(ep.id) else { return }
         resolvingDownloadIds.insert(ep.id)
-        Task { @MainActor in
-            defer { resolvingDownloadIds.remove(ep.id) }
+        downloadResolveTasks[ep.id]?.cancel()
+        downloadResolveTasks[ep.id] = Task { @MainActor in
+            defer {
+                resolvingDownloadIds.remove(ep.id)
+                downloadResolveTasks.removeValue(forKey: ep.id)
+            }
             let result = await client.sourcesFor(
                 kind: card.kind,
                 videoId: ep.id,
@@ -2647,6 +2965,7 @@ private struct PlayerEpisodeRailOverlay: View {
                 connectionMbps: nil,
                 isAnime: isAnime
             )
+            guard !Task.isCancelled else { return }
             if let best = result.sources.first(where: { !$0.source.otherEpisode })?.source {
                 let req = SourceSheetRequest(
                     card: card,
@@ -2659,9 +2978,14 @@ private struct PlayerEpisodeRailOverlay: View {
                     episodes: episodes,
                     isAnime: isAnime
                 )
-                _ = try? model.startDownload(source: best, request: req)
+                do {
+                    _ = try model.startDownload(source: best, request: req)
+                    onDownloadStatus?("Download started for S\(ep.season):E\(ep.episode)")
+                } catch {
+                    onDownloadStatus?(error.localizedDescription)
+                }
             } else {
-                onSelect(ep)
+                onDownloadStatus?("No downloadable source found for S\(ep.season):E\(ep.episode)")
             }
         }
     }

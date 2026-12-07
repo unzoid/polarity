@@ -61,6 +61,7 @@ struct TitleDetailView: View {
     @State private var expandCast = false
     @State private var sourceSheet: SourceSheetRequest?
     @State private var sourceSheetDownloadOnly = false
+    @State private var openSettingsAfterSourcesDismiss = false
     @State private var offlinePlayback: PlaybackSessionRequest?
     @State private var showingPlaylistPicker = false
     @State private var showingFullTrailer = false
@@ -88,6 +89,18 @@ struct TitleDetailView: View {
     @State private var backdropTrailerEnded = false
     @State private var trailerEndObserver: NSObjectProtocol?
     @State private var isDisappeared = false
+
+    private enum ViewingLimitVerdict: Equatable {
+        case show
+        case wait
+        case hide
+    }
+
+    @State private var viewingLimitVerdict: ViewingLimitVerdict = .show
+
+    private var activeViewingLimit: ViewingLimit {
+        ViewingLimit.active(for: model)
+    }
 
     private var activeCard: Card {
         title?.card ?? card
@@ -242,22 +255,43 @@ struct TitleDetailView: View {
     var body: some View {
         GeometryReader { geo in
             let headerHeight = min(max(144, geo.size.width * 9.0 / 16.0), max(164, geo.size.height * 0.40))
-            VStack(spacing: 0) {
-                pinnedMediaHeader(height: headerHeight)
+            if activeViewingLimit.isRestricted && viewingLimitVerdict == .hide {
+                restrictedTitleView
+            } else if activeViewingLimit.isRestricted && viewingLimitVerdict == .wait {
+                VStack(spacing: 0) {
+                    if inDrawer {
+                        restrictedTopBar
+                    }
+                    Spacer()
+                    ProgressView()
+                        .tint(PolarColors.ink)
+                    Spacer()
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .background(sheetBackground.ignoresSafeArea())
+            } else {
+                VStack(spacing: 0) {
+                    pinnedMediaHeader(height: headerHeight)
 
-                detailScrollView
+                    detailScrollView
+                }
+                .background(sheetBackground.ignoresSafeArea())
             }
-            .background(sheetBackground.ignoresSafeArea())
         }
         .navigationBarTitleDisplayMode(.inline)
         .fullScreenCover(item: $sourceSheet, onDismiss: {
             sourceSheetDownloadOnly = false
+            if openSettingsAfterSourcesDismiss {
+                openSettingsAfterSourcesDismiss = false
+                model.showingSettings = true
+            }
             Task { await refreshProgressAndPlayTarget() }
         }) { request in
             SourcesOverlayView(
                 request: request,
                 model: model,
-                downloadOnly: sourceSheetDownloadOnly
+                downloadOnly: sourceSheetDownloadOnly,
+                onRequestSettings: { openSettingsAfterSourcesDismiss = true }
             )
             .preferredColorScheme(model.settings.resolvedColorScheme)
         }
@@ -330,9 +364,12 @@ struct TitleDetailView: View {
             }
             Button("Cancel", role: .cancel) {}
         }
-        .task(id: card.id) {
+        .task(id: "\(card.id)|\(model.accountStatus.activeProfileId ?? "")|\(activeViewingLimit.cacheKey)") {
             selectedTab = isSeries ? .episodes : .moreLikeThis
             await loadDetails()
+        }
+        .task(id: "\(activeCard.id)|\(ratings?.rated ?? "")|\(model.accountStatus.activeProfileId ?? "")|\(activeViewingLimit.cacheKey)") {
+            await evaluateViewingLimit()
         }
         .task(id: "\(card.id)|\(selectedSeason)|\(isContinuousAnime)|\(animeIdentity?.malId ?? 0)") {
             await loadFlags(for: selectedSeason)
@@ -352,6 +389,7 @@ struct TitleDetailView: View {
             } else if !isDisappeared,
                       !anyModalPresented,
                       !backdropTrailerEnded,
+                      viewingLimitVerdict == .show,
                       model.settings.trailerAutoplay,
                       !motionReduced {
                 if let backdropPlayer {
@@ -364,7 +402,7 @@ struct TitleDetailView: View {
         .onChange(of: anyModalPresented) { _, modalOpen in
             if modalOpen {
                 backdropPlayer?.pause()
-            } else if isTop && !isDisappeared && !backdropTrailerEnded && model.settings.trailerAutoplay && !motionReduced {
+            } else if isTop && !isDisappeared && !backdropTrailerEnded && viewingLimitVerdict == .show && model.settings.trailerAutoplay && !motionReduced {
                 backdropPlayer?.play()
             }
         }
@@ -1345,6 +1383,14 @@ struct TitleDetailView: View {
                         episodes: seasonEpisodes,
                         progress: progressByVideo,
                         flags: isContinuousAnime ? (continuousFlags ?? EpisodeFlagSet()) : (flagsBySeason[selectedSeason] ?? EpisodeFlagSet()),
+                        flagsBySeason: flagsBySeason,
+                        onEnsureSeasonFlags: { neededSeasons in
+                            Task {
+                                for season in neededSeasons where flagsBySeason[season] == nil {
+                                    await loadFlags(for: season)
+                                }
+                            }
+                        },
                         ratings: episodeRatings.mapValues(\.rating),
                         runtime: runtimeLabel,
                         upNextId: playTarget?.videoId,
@@ -1551,6 +1597,7 @@ struct TitleDetailView: View {
     }
 
     private func openEpisode(_ ep: Episode) {
+        guard !activeViewingLimit.isRestricted || viewingLimitVerdict == .show else { return }
         if let offline = model.downloadForVideo(ep.id), offline.state == .done {
             offlinePlayback = offline.asPlaybackRequest(resumeAt: progressByVideo[ep.id]?.position ?? 0)
         } else {
@@ -1561,11 +1608,13 @@ struct TitleDetailView: View {
     }
 
     private func chooseSourceForEpisode(_ ep: Episode) {
+        guard !activeViewingLimit.isRestricted || viewingLimitVerdict == .show else { return }
         sourceSheetDownloadOnly = false
         sourceSheet = makeEpisodeSourceRequest(ep, autoStart: false)
     }
 
     private func downloadEpisode(_ ep: Episode) {
+        guard !activeViewingLimit.isRestricted || viewingLimitVerdict == .show else { return }
         sourceSheetDownloadOnly = true
         sourceSheet = makeEpisodeSourceRequest(ep, autoStart: false)
     }
@@ -1779,24 +1828,95 @@ struct TitleDetailView: View {
         async let collectionTask = Self.fetchCollection(client, collectionId: richInfo?.collection?.id)
         async let episodeOrdersTask = Self.fetchEpisodeOrders(client, imdbId: kind == "series" ? imdbId : nil)
 
-        ratings = await ratingsTask
-        related = await relatedTask ?? []
+        let loadedRatings = await ratingsTask
+        ratings = loadedRatings
+        if let rated = loadedRatings?.rated {
+            ViewingLimitCertificationResolver.shared.seed(id: activeCard.id, rated: rated)
+        }
+        let viewing = activeViewingLimit
+        let rawRelated = await relatedTask ?? []
+        related = await ViewingLimitCertificationResolver.shared.filterCards(rawRelated, limit: viewing, client: client)
         let perEpisode = await episodeRatingsTask
         episodeRatings = Dictionary(perEpisode.map { ("\($0.season):\($0.episode)", $0) }, uniquingKeysWith: { a, _ in a })
         animeDetails = await detailsTask
         let loadedTrailer = await trailerTask
         trailer = loadedTrailer
-        collectionCards = await collectionTask
+        let rawCollection = await collectionTask
+        collectionCards = await ViewingLimitCertificationResolver.shared.filterCards(rawCollection, limit: viewing, client: client)
         episodeOrderOptions = await episodeOrdersTask
+
+        await evaluateViewingLimit()
 
         if let loadedTrailer,
            !Task.isCancelled,
            !isDisappeared,
            isTop,
+           viewingLimitVerdict == .show,
            model.settings.trailerAutoplay,
            !motionReduced,
            !anyModalPresented {
             startBackdropTrailer(loadedTrailer)
+        }
+    }
+
+    private var restrictedTopBar: some View {
+        HStack {
+            if let onBack {
+                mediaButton("chevron.left", label: "Back", id: "detail.back", action: onBack)
+            }
+            Spacer()
+            if let onClose {
+                mediaButton("xmark", label: "Close", id: "detail.close", action: onClose)
+            }
+        }
+        .padding(.horizontal, 8)
+        .padding(.top, 8)
+    }
+
+    private var restrictedTitleView: some View {
+        VStack(spacing: 0) {
+            if inDrawer {
+                restrictedTopBar
+            }
+            Spacer()
+            PolarEmptyState(
+                icon: "hand.raised.fill",
+                title: ViewingLimit.notice,
+                message: "This title exceeds the active profile's viewing restrictions.",
+                actionTitle: onBack != nil ? "Back" : (onClose != nil ? "Close" : nil),
+                actionIcon: onBack != nil ? "chevron.left" : "xmark",
+                action: onBack ?? onClose
+            )
+            .padding(.horizontal, 24)
+            Spacer()
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(sheetBackground.ignoresSafeArea())
+    }
+
+    private func evaluateViewingLimit() async {
+        let viewing = activeViewingLimit
+        guard viewing.isRestricted else {
+            viewingLimitVerdict = .show
+            return
+        }
+        if viewingLimitVerdict != .hide {
+            viewingLimitVerdict = .wait
+        }
+        let allowed = await ViewingLimitCertificationResolver.shared.isCardAllowed(
+            activeCard,
+            anime: anime,
+            ratedHint: ratings?.rated,
+            limit: viewing,
+            client: model.client,
+            allowNetworkRatings: true
+        )
+        guard !Task.isCancelled else { return }
+        viewingLimitVerdict = allowed ? .show : .hide
+        if !allowed {
+            teardownBackdropTrailer()
+            sourceSheet = nil
+            offlinePlayback = nil
         }
     }
 
@@ -1909,6 +2029,7 @@ struct TitleDetailView: View {
     }
 
     private func downloadSeason() async {
+        guard !activeViewingLimit.isRestricted || viewingLimitVerdict == .show else { return }
         guard let client = model.client else { return }
         let batch = activeDownloadBatch
         batchDownloading = true
@@ -2406,12 +2527,38 @@ private struct PersonDetailSheet: View {
 
     private func load() async {
         guard let client = model.client else { return }
+        let viewing = ViewingLimit.active(for: model)
         loading = true
         errorMessage = nil
         do {
-            info = try await client.person(tmdbId: tmdbId)
+            let fetched = try await client.person(tmdbId: tmdbId)
+            guard !Task.isCancelled else { return }
+            if viewing.isRestricted {
+                let acting = await ViewingLimitCertificationResolver.shared.filterCards(fetched.acting, limit: viewing, client: client)
+                let directing = await ViewingLimitCertificationResolver.shared.filterCards(fetched.directing, limit: viewing, client: client)
+                let writing = await ViewingLimitCertificationResolver.shared.filterCards(fetched.writing, limit: viewing, client: client)
+                guard !Task.isCancelled else { return }
+                info = PersonPageInfo(
+                    id: fetched.id,
+                    name: fetched.name,
+                    photo: fetched.photo,
+                    biography: fetched.biography,
+                    born: fetched.born,
+                    died: fetched.died,
+                    birthplace: fetched.birthplace,
+                    knownFor: fetched.knownFor,
+                    acting: acting,
+                    directing: directing,
+                    writing: writing,
+                    roles: fetched.roles
+                )
+            } else {
+                info = fetched
+            }
         } catch {
-            errorMessage = error.localizedDescription
+            if !Task.isCancelled {
+                errorMessage = error.localizedDescription
+            }
         }
         loading = false
     }

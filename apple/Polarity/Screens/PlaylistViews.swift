@@ -420,7 +420,7 @@ struct PlaylistDetailView: View {
         .sheet(isPresented: $showingAddTitles) {
             if let playlist {
                 AddFromWatchlistSheet(playlistId: playlist.id, playlistName: playlist.name, model: model)
-                    .polarPreferences(model.settings)
+                    .polarityPreferences(model.settings)
                     .preferredColorScheme(model.settings.resolvedColorScheme)
                     .tint(PolarColors.ink)
             }

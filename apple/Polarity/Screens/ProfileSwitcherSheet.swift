@@ -30,46 +30,62 @@ struct ProfileSwitcherSheet: View {
             case switchTo
             case edit
             case delete
+            case create
         }
-        /// The profile whose PIN must be verified (the target itself, or a PIN-locked guardian for restricted profiles).
+        /// The profile whose PIN must be verified (the target itself, or a PIN-locked guardian for restricted/new profiles).
         let guardProfile: AccountProfile
-        let targetProfile: AccountProfile
+        let targetProfile: AccountProfile?
         let purpose: Purpose
 
-        var id: String { "\(guardProfile.id):\(targetProfile.id):\(purpose)" }
+        var id: String { "\(guardProfile.id):\(targetProfile?.id ?? "new"):\(purpose)" }
 
         var title: String {
             switch purpose {
             case .switchTo: "Profile Lock"
             case .edit: "Verify PIN to Edit"
             case .delete: "Verify PIN to Delete"
+            case .create: "Verify PIN to Add Profile"
             }
         }
 
         var subtitle: String {
-            let isGuardian = guardProfile.id != targetProfile.id
+            let targetName = targetProfile?.name ?? "this profile"
+            let isGuardian = targetProfile == nil || guardProfile.id != targetProfile?.id
             switch purpose {
             case .switchTo:
                 return "This profile is locked with a 4-digit PIN."
             case .edit:
                 return isGuardian
-                    ? "Enter \(guardProfile.name)'s PIN to edit restricted profile \"\(targetProfile.name)\"."
-                    : "Enter \(targetProfile.name)'s PIN before editing this profile."
+                    ? "Enter \(guardProfile.name)'s PIN to edit \"\(targetName)\"."
+                    : "Enter \(targetName)'s PIN before editing this profile."
             case .delete:
                 return isGuardian
-                    ? "Enter \(guardProfile.name)'s PIN to delete restricted profile \"\(targetProfile.name)\"."
-                    : "Enter \(targetProfile.name)'s PIN before deleting this profile."
+                    ? "Enter \(guardProfile.name)'s PIN to delete \"\(targetName)\"."
+                    : "Enter \(targetName)'s PIN before deleting this profile."
+            case .create:
+                return "Enter \(guardProfile.name)'s PIN before adding a new profile."
             }
         }
     }
 
     private func guardProfileForManagement(of profile: AccountProfile) -> AccountProfile? {
-        if profile.hasPin { return profile }
-        // If managing a restricted/Kids profile, require an unrestricted guardian profile's PIN when one exists.
-        if profile.viewingLimit != nil {
-            return model.accountStatus.profiles.first(where: { $0.hasPin && $0.viewingLimit == nil })
+        ProfileGuardPolicy.guardProfileForManagement(
+            of: profile,
+            profiles: model.accountStatus.profiles,
+            activeProfile: model.activeProfile
+        )
+    }
+
+    private func requestCreateProfile() {
+        errorMessage = nil
+        if let guardProf = ProfileGuardPolicy.guardProfileForCreation(
+            profiles: model.accountStatus.profiles,
+            activeProfile: model.activeProfile
+        ) {
+            pinGate = PinGateRequest(guardProfile: guardProf, targetProfile: nil, purpose: .create)
+        } else {
+            creatingProfile = true
         }
-        return nil
     }
 
     private let columns = [
@@ -126,7 +142,7 @@ struct ProfileSwitcherSheet: View {
 
                             if model.accountStatus.profiles.count < 5 {
                                 Button {
-                                    creatingProfile = true
+                                    requestCreateProfile()
                                 } label: {
                                     VStack(spacing: 10) {
                                         ZStack {
@@ -225,13 +241,13 @@ struct ProfileSwitcherSheet: View {
             }
             .sheet(isPresented: $creatingProfile) {
                 ProfileEditorSheet(model: model, existing: nil)
-                    .polarPreferences(model.settings)
+                    .polarityPreferences(model.settings)
                     .preferredColorScheme(model.settings.resolvedColorScheme)
                     .tint(PolarColors.ink)
             }
             .sheet(item: $editingProfile) { profile in
                 ProfileEditorSheet(model: model, existing: profile)
-                    .polarPreferences(model.settings)
+                    .polarityPreferences(model.settings)
                     .preferredColorScheme(model.settings.resolvedColorScheme)
                     .tint(PolarColors.ink)
             }
@@ -240,11 +256,15 @@ struct ProfileSwitcherSheet: View {
                 deferredPinGate = nil
                 switch verified.request.purpose {
                 case .switchTo:
-                    Task { await choose(verified.request.targetProfile, verifiedPin: verified.pin) }
+                    if let target = verified.request.targetProfile {
+                        Task { await choose(target, verifiedPin: verified.pin) }
+                    }
                 case .edit:
                     editingProfile = verified.request.targetProfile
                 case .delete:
                     profileToDelete = verified.request.targetProfile
+                case .create:
+                    creatingProfile = true
                 }
             }) { request in
                 ProfilePinEntrySheet(
@@ -257,7 +277,7 @@ struct ProfileSwitcherSheet: View {
                         pinGate = nil
                     }
                 )
-                .polarPreferences(model.settings)
+                .polarityPreferences(model.settings)
                 .preferredColorScheme(model.settings.resolvedColorScheme)
                 .tint(PolarColors.ink)
             }
@@ -448,6 +468,8 @@ private struct ProfilePinEntrySheet: View {
     @State private var errorMessage: String?
     @State private var attemptCount = 0
     @State private var hapticCount = 0
+    @State private var verifying = false
+    @State private var verifyTask: Task<Void, Never>?
 
     private let rows: [[String]] = [
         ["1", "2", "3"],
@@ -491,7 +513,14 @@ private struct ProfilePinEntrySheet: View {
                 .accessibilityLabel("\(digits.count) of 4 digits entered")
                 .padding(.vertical, 4)
 
-                if let errorMessage {
+                if verifying {
+                    HStack(spacing: 6) {
+                        ProgressView().controlSize(.small)
+                        Text("Verifying PIN…")
+                            .font(.polar(.caption, weight: .medium))
+                            .foregroundStyle(PolarColors.inkSecondary)
+                    }
+                } else if let errorMessage {
                     Text(errorMessage)
                         .font(.polar(.caption, weight: .medium))
                         .foregroundStyle(.red)
@@ -527,6 +556,10 @@ private struct ProfilePinEntrySheet: View {
         }
         .tint(PolarColors.ink)
         .presentationDetents([.medium, .large])
+        .onDisappear {
+            verifyTask?.cancel()
+            verifyTask = nil
+        }
     }
 
     @ViewBuilder
@@ -536,6 +569,7 @@ private struct ProfilePinEntrySheet: View {
                 .frame(width: 72, height: 72)
         } else if key == "delete" {
             Button {
+                guard !verifying else { return }
                 if !digits.isEmpty {
                     digits.removeLast()
                     errorMessage = nil
@@ -549,7 +583,7 @@ private struct ProfilePinEntrySheet: View {
                     .background(PolarColors.surfaceElevated.opacity(0.6), in: Circle())
             }
             .buttonStyle(.plain)
-            .disabled(digits.isEmpty)
+            .disabled(digits.isEmpty || verifying)
             .accessibilityLabel("Delete Digit")
         } else {
             Button {
@@ -563,24 +597,38 @@ private struct ProfilePinEntrySheet: View {
                     .overlay(Circle().strokeBorder(PolarColors.hairline, lineWidth: 0.5))
             }
             .buttonStyle(.plain)
+            .disabled(verifying)
             .accessibilityLabel(key)
         }
     }
 
     private func appendDigit(_ digit: String) {
-        guard digits.count < 4 else { return }
+        guard !verifying, digits.count < 4 else { return }
         errorMessage = nil
         digits.append(digit)
         hapticCount += 1
 
         if digits.count == 4 {
             let candidate = digits
-            if model.verifyProfilePin(profileId: profile.id, pin: candidate) {
-                onVerified(candidate)
-            } else {
-                attemptCount += 1
-                errorMessage = "Incorrect PIN. Try again."
-                digits = ""
+            let profileId = profile.id
+            verifying = true
+            verifyTask?.cancel()
+            verifyTask = Task {
+                let valid: Bool
+                if let client = model.client {
+                    valid = await client.accountVerifyProfilePinAsync(profileId: profileId, pin: candidate)
+                } else {
+                    valid = false
+                }
+                guard !Task.isCancelled else { return }
+                verifying = false
+                if valid {
+                    onVerified(candidate)
+                } else {
+                    attemptCount += 1
+                    errorMessage = "Incorrect PIN. Try again."
+                    digits = ""
+                }
             }
         }
     }
@@ -827,11 +875,11 @@ private struct ProfileEditorSheet: View {
     }
 
     private func pinGuardProfile(for current: AccountProfile) -> AccountProfile? {
-        if current.hasPin { return current }
-        if current.viewingLimit != nil {
-            return model.accountStatus.profiles.first(where: { $0.hasPin && $0.viewingLimit == nil })
-        }
-        return nil
+        ProfileGuardPolicy.guardProfileForManagement(
+            of: current,
+            profiles: model.accountStatus.profiles,
+            activeProfile: model.activeProfile
+        )
     }
 
     private func isLooseningRestrictions(
@@ -1265,7 +1313,7 @@ private struct ProfileEditorSheet: View {
                             pendingPinAction = nil
                         }
                     )
-                    .polarPreferences(model.settings)
+                    .polarityPreferences(model.settings)
                     .preferredColorScheme(model.settings.resolvedColorScheme)
                     .tint(PolarColors.ink)
                 }
@@ -1285,7 +1333,7 @@ private struct ProfileEditorSheet: View {
                             )
                         }
                     )
-                    .polarPreferences(model.settings)
+                    .polarityPreferences(model.settings)
                     .preferredColorScheme(model.settings.resolvedColorScheme)
                     .tint(PolarColors.ink)
                 }
