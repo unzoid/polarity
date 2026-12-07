@@ -145,8 +145,13 @@ mod engine {
             self.generation.load(Ordering::Acquire) != gen || self.is_step_closed(step_id)
         }
 
-        /// True when `step_id` was cancelled by a close and no newer `torrent_open` started,
-        /// meaning this task should close any torrent it just opened without affecting a successor.
+        /// Advances the generation to cancel any in-flight `torrent_open` (e.g. app backgrounding or exit).
+        pub fn cancel_all(&self) {
+            self.generation.fetch_add(1, Ordering::AcqRel);
+        }
+
+        /// True when `step_id` was cancelled by a close and no newer `torrent_open` started.
+        #[cfg(test)]
         pub fn closed_without_successor(&self, gen: u64, step_id: u32) -> bool {
             self.generation.load(Ordering::Acquire) == gen && self.is_step_closed(step_id)
         }
@@ -205,12 +210,20 @@ mod engine {
         app.try_state::<Torrents>().map(|t| t.tracker.current_gen())
     }
 
+    pub fn cancel_all(app: &AppHandle) {
+        if let Some(torrents) = app.try_state::<Torrents>() {
+            torrents.tracker.cancel_all();
+        }
+    }
+
     pub fn is_open_cancelled(app: &AppHandle, gen: u64, step_id: u32) -> bool {
         app.try_state::<Torrents>().is_none_or(|t| t.tracker.is_open_cancelled(gen, step_id))
     }
 
-    pub fn closed_without_successor(app: &AppHandle, gen: u64, step_id: u32) -> bool {
-        app.try_state::<Torrents>().is_some_and(|t| t.tracker.closed_without_successor(gen, step_id))
+    /// True if an engine is already stored OR an in-flight `Engine::start_with` currently holds `turn`.
+    pub fn is_running_or_starting(app: &AppHandle) -> bool {
+        let Some(torrents) = app.try_state::<Torrents>() else { return false };
+        torrents.engine.locked().is_some() || torrents.turn.try_lock().is_err()
     }
 
     pub fn record_close(app: &AppHandle, step_id: Option<u32>) -> bool {
@@ -273,7 +286,9 @@ mod engine {
 
     async fn stop_inner(app: &AppHandle, expected_gen: Option<u64>) -> bool {
         let Some(torrents) = app.try_state::<Torrents>() else { return false };
-        if expected_gen.is_some_and(|g| torrents.tracker.current_gen() != g) {
+        if expected_gen.is_none() {
+            torrents.tracker.cancel_all();
+        } else if expected_gen.is_some_and(|g| torrents.tracker.current_gen() != g) {
             return false;
         }
         let _turn = torrents.turn.lock().await;
@@ -323,7 +338,9 @@ mod android {
         _this: JObject<'a>,
     ) {
         let Some(app) = APP.get().cloned() else { return };
-        if super::engine::started(&app).is_none() {
+        // Advance StepTracker immediately so any in-flight `torrent_open` aborts before committing.
+        super::engine::cancel_all(&app);
+        if !super::engine::is_running_or_starting(&app) {
             return;
         }
         tauri::async_runtime::spawn(async move {
@@ -364,23 +381,40 @@ pub async fn torrent_open(
         return Err(CmdError::Source("Cancelled by a newer source.".into()));
     };
     let engine = engine::engine(&app, parsed_limits.disable_upload).await.map_err(CmdError::Source)?;
-    if engine::is_open_cancelled(&app, gen, step_id) {
+    // Reserve our exact engine generation under `op_lock` only if this open is still live and
+    // targets the active engine instance, so a stale open can never bump `engine.generation` or
+    // evict a newer torrent.
+    let eng_gen = engine::with_op_lock(&app, || async {
+        if engine::is_open_cancelled(&app, gen, step_id) {
+            return None;
+        }
+        if !engine::started(&app).is_some_and(|cur| Arc::ptr_eq(&cur, &engine)) {
+            return None;
+        }
+        Some(engine.reserve_generation())
+    })
+    .await
+    .flatten();
+    let Some(eng_gen) = eng_gen else {
         return Err(CmdError::Source("Cancelled by a newer source.".into()));
-    }
+    };
     let emitter = app.clone();
     let on_step: polar_torrent::OnStep = Arc::new(move |step| {
         let _ = emitter.emit("player://torrent", engine::StepEvent { id: step_id, step });
     });
-    let opened = engine.open(&request, parsed_limits, on_step).await.map_err(CmdError::Source)?;
-    let eng_gen = engine.current_generation();
-    // Serialize commit check with `torrent_close`: if `step_id` was closed while `open()` was in flight
-    // (HIGH-2) and no newer open started, close only this engine generation so a concurrent successor is safe.
+    let opened =
+        engine.open_for_generation(eng_gen, &request, parsed_limits, on_step).await.map_err(CmdError::Source)?;
+    // Serialize commit check with `torrent_close` / superseding opens: whenever cancelled (or the
+    // engine was replaced), close our exact `eng_gen` (which is a safe no-op if a newer generation
+    // already superseded `eng_gen`, and tears down our torrent if no successor replaced it).
     let cancelled = engine::with_op_lock(&app, || async {
-        if engine::closed_without_successor(&app, gen, step_id) {
-            engine.close_if_generation(eng_gen, parsed_limits).await;
+        let superseded_engine = !engine::started(&app).is_some_and(|cur| Arc::ptr_eq(&cur, &engine));
+        if engine::is_open_cancelled(&app, gen, step_id) || superseded_engine {
+            let cancel_limits = polar_torrent::Limits { keep_sharing: false, ..parsed_limits };
+            engine.close_if_generation(eng_gen, cancel_limits).await;
             true
         } else {
-            engine::is_open_cancelled(&app, gen, step_id)
+            false
         }
     })
     .await
@@ -403,6 +437,7 @@ pub async fn torrent_close(app: AppHandle, limits: TorrentLimits, step_id: Optio
     if step_id.is_none() && snap_gen == 0 {
         return;
     }
+    let parsed_limits = engine::limits(limits);
     let closed_gen = engine::with_op_lock(&app, || async {
         let eng_and_gen = engine::started(&app).map(|eng| (eng.current_generation(), eng));
         if !engine::should_close(&app, step_id, snap_gen) {
@@ -410,7 +445,7 @@ pub async fn torrent_close(app: AppHandle, limits: TorrentLimits, step_id: Optio
         }
         let close_gen = engine::current_gen(&app)?;
         if let Some((eng_gen, eng)) = eng_and_gen {
-            eng.close_if_generation(eng_gen, engine::limits(limits)).await;
+            eng.close_if_generation(eng_gen, parsed_limits).await;
         }
         Some(close_gen)
     })
@@ -418,7 +453,7 @@ pub async fn torrent_close(app: AppHandle, limits: TorrentLimits, step_id: Optio
     .flatten();
     let Some(_close_gen) = closed_gen else { return };
     #[cfg(target_os = "android")]
-    if !limits.keep_sharing {
+    if !parsed_limits.keep_sharing {
         // Defer full engine shutdown briefly so rapid source switching reuses the warm
         // engine & DHT without hitting `Session::stop()`'s 1 s sleep; if the player truly
         // closed, the engine shuts down cleanly so it never runs unseen.
@@ -438,7 +473,8 @@ pub fn owns(app: &AppHandle, url: &str) -> bool {
 
 /// App exit: stop the engine and empty its cache, waiting a few seconds at most.
 pub fn shutdown(app: &AppHandle) {
-    if engine::started(app).is_some() {
+    engine::cancel_all(app);
+    if engine::is_running_or_starting(app) {
         tauri::async_runtime::block_on(async {
             let _ = tokio::time::timeout(std::time::Duration::from_secs(3), engine::stop(app)).await;
         });
@@ -526,6 +562,19 @@ mod tests {
         let nulls: TorrentEpisodeHint =
             serde_json::from_str(r#"{"season":null,"episode":null,"absolute":null}"#).unwrap();
         assert_eq!(nulls, TorrentEpisodeHint::default());
+    }
+
+    #[test]
+    fn cancel_all_cancels_inflight_open_without_blocking_future_opens() {
+        let tracker = engine::StepTracker::default();
+        let g1 = tracker.begin_open(1).expect("ep1");
+        assert!(!tracker.is_open_cancelled(g1, 1));
+        tracker.cancel_all();
+        assert!(tracker.is_open_cancelled(g1, 1));
+        // Future opens after returning to foreground still succeed.
+        let g2 = tracker.begin_open(2).expect("ep2");
+        assert!(g2 > g1);
+        assert!(!tracker.is_open_cancelled(g2, 2));
     }
 
     #[test]

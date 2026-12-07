@@ -11,9 +11,9 @@
 
 use std::collections::HashMap;
 use std::future::Future;
-use std::net::IpAddr;
 use std::sync::{Arc, Mutex, OnceLock, Weak};
 
+use polar_addon::net_guard::{is_always_blocked_url, is_redirect_blocked, DEFAULT_DNS_TIMEOUT};
 use polar_addon::probe::{self, ProbeEvent, Readiness};
 use serde::Serialize;
 use tauri::{AppHandle, Emitter};
@@ -118,21 +118,10 @@ pub async fn prepare(
     .await
 }
 
-fn is_blocked_ip(ip: IpAddr) -> bool {
-    match ip {
-        IpAddr::V4(v4) => v4.is_link_local() || v4.is_unspecified() || v4.is_multicast() || v4.is_broadcast(),
-        IpAddr::V6(v6) => {
-            if let Some(v4) = v6.to_ipv4_mapped() {
-                return is_blocked_ip(IpAddr::V4(v4));
-            }
-            v6.is_unspecified() || v6.is_multicast() || (v6.segments()[0] & 0xffc0) == 0xfe80
-        }
-    }
-}
-
-/// Validates that `url` is a well-formed `http(s)` URL and does not target link-local/metadata
-/// or unspecified addresses (defense-in-depth alongside `polar_addon::probe`'s redirect guard).
-fn validate_probe_url(url: &str) -> Result<(), String> {
+/// Validates that `url` is a well-formed `http(s)` URL and does not target cloud metadata,
+/// link-local, `0.0.0.0/8`, unspecified, multicast, or broadcast addresses (defense-in-depth
+/// alongside `polar_addon::probe`'s pinned DNS resolvers and redirect guard).
+fn validate_probe_url(url: &str) -> Result<reqwest::Url, String> {
     if !polar_player::allow::is_web_url(url) {
         return Err("Only http(s) links can be probed.".into());
     }
@@ -140,17 +129,10 @@ fn validate_probe_url(url: &str) -> Result<(), String> {
     if !matches!(parsed.scheme(), "http" | "https") {
         return Err("Only http(s) links can be probed.".into());
     }
-    let Some(host) = parsed.host_str() else {
-        return Err("Invalid stream URL.".into());
-    };
-    let bare = host.trim_matches(['[', ']']).trim_end_matches('.');
-    if bare.eq_ignore_ascii_case("metadata.google.internal")
-        || bare.eq_ignore_ascii_case("metadata.goog")
-        || bare.parse::<IpAddr>().is_ok_and(is_blocked_ip)
-    {
+    if is_always_blocked_url(&parsed) {
         return Err("The source pointed to a blocked address. Choose another source.".into());
     }
-    Ok(())
+    Ok(parsed)
 }
 
 async fn prepare_with(
@@ -159,12 +141,20 @@ async fn prepare_with(
     placeholders: bool,
     on: impl FnMut(ProbeEvent),
 ) -> Result<String, CmdError> {
-    validate_probe_url(url).map_err(CmdError::Source)?;
+    let start = validate_probe_url(url).map_err(CmdError::Source)?;
     // Coalesce with an in-flight `stream_ready()` for the same `(url, headers)` (C9) so pressing
     // Play while readiness is still running reuses its cached resolution instead of firing a 2nd RTT.
     let _ = await_inflight_ready(url, &headers, placeholders).await;
     let final_url = probe::prepare(url, headers, placeholders, on).await.map_err(CmdError::Source)?;
-    validate_probe_url(&final_url).map_err(CmdError::Source)?;
+    let final_parsed = validate_probe_url(&final_url).map_err(CmdError::Source)?;
+    if final_parsed != start {
+        let mut cache = None;
+        if is_redirect_blocked(&start, &mut cache, &final_parsed, DEFAULT_DNS_TIMEOUT).await {
+            return Err(CmdError::Source(
+                "The source redirected to a private or blocked address. Choose another source.".into(),
+            ));
+        }
+    }
     Ok(final_url)
 }
 
@@ -303,10 +293,17 @@ mod tests {
             "file:///etc/passwd",
             "http://169.254.169.254/latest/meta-data/",
             "http://[::ffff:169.254.169.254]/latest/meta-data/",
+            "http://100.100.100.200/latest/meta-data/",
+            "http://[::ffff:100.100.100.200]/latest/meta-data/",
+            "http://192.0.0.192/opc/v2/instance/",
+            "http://[fd00:ec2::254]/latest/meta-data/",
             "http://[fe80::1]/video.mkv",
             "http://0.0.0.0:8080/video.mkv",
+            "http://0.1.2.3:8080/video.mkv",
             "http://[::]:8080/video.mkv",
             "http://metadata.google.internal/computeMetadata/v1/",
+            "http://metadata.goog/computeMetadata/v1/",
+            "http://sub.metadata.goog/computeMetadata/v1/",
             "http://",
         ] {
             assert!(validate_probe_url(bad).is_err(), "expected {bad} to be rejected");
@@ -315,6 +312,40 @@ mod tests {
         }
         assert!(validate_probe_url("https://media.example.invalid/video.mkv").is_ok());
         assert!(validate_probe_url("http://127.0.0.1:8080/video.mkv").is_ok());
+        assert!(validate_probe_url("http://192.168.1.50:8096/video.mkv").is_ok());
+        assert!(validate_probe_url("http://[fd12:3456:789a::1]:8096/video.mkv").is_ok());
+    }
+
+    #[tokio::test]
+    async fn stream_ready_blocks_local_redirects_to_metadata_and_unspecified() {
+        for target in [
+            "http://169.254.169.254/latest/meta-data/",
+            "http://100.100.100.200/latest/meta-data/",
+            "http://[fd00:ec2::254]/latest/meta-data/",
+            "http://0.1.2.3:8080/secret",
+            "http://metadata.goog/computeMetadata/v1/",
+        ] {
+            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let addr = listener.local_addr().unwrap();
+            let loc = target.to_owned();
+            let srv = tokio::spawn(async move {
+                if let Ok((mut sock, _)) = listener.accept().await {
+                    let mut buf = [0u8; 1024];
+                    let _ = sock.read(&mut buf).await;
+                    let resp = format!(
+                        "HTTP/1.1 302 Found\r\nLocation: {loc}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                    );
+                    let _ = sock.write_all(resp.as_bytes()).await;
+                }
+            });
+            let url = format!("http://{addr}/redir-imds");
+            let readiness = stream_ready(url, None).await;
+            assert!(
+                matches!(readiness, Readiness::NotReady { .. }),
+                "expected local->metadata redirect to {target} to be blocked, got {readiness:?}"
+            );
+            srv.abort();
+        }
     }
 
     #[tokio::test]
