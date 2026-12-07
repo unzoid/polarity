@@ -166,15 +166,18 @@ fn take_msg(v: &Value, primary: &str, secondary: &str, fallback: &str) -> String
     v.get(primary).or_else(|| v.get(secondary)).and_then(Value::as_str).unwrap_or(fallback).chars().take(120).collect()
 }
 
+fn ref_matches_u64(v: &Value, expected: u64) -> bool {
+    v.as_str().is_some_and(|s| s.parse::<u64>().ok() == Some(expected)) || v.as_u64() == Some(expected)
+}
+
 fn is_join_reply(obj: &Map<String, Value>, expected_join_ref: Option<u64>) -> bool {
-    let Some(r) = obj.get("ref") else {
+    let (Some(r), Some(ejr)) = (obj.get("ref"), expected_join_ref) else {
         return false;
     };
-    if let Some(jr) = obj.get("join_ref").filter(|v| !v.is_null()) {
-        return r == jr;
+    if !ref_matches_u64(r, ejr) {
+        return false;
     }
-    expected_join_ref
-        .is_some_and(|ejr| r.as_str().is_some_and(|s| s.parse::<u64>().ok() == Some(ejr)) || r.as_u64() == Some(ejr))
+    obj.get("join_ref").filter(|v| !v.is_null()).is_none_or(|jr| r == jr && ref_matches_u64(jr, ejr))
 }
 
 /// Decodes a single Phoenix v1 JSON text frame for `expected_topic`.
@@ -391,5 +394,44 @@ mod tests {
 
         let leaves = json!({ "m1": { "metas": [{ "phx_ref": "r1" }] } });
         assert!(tracker.apply_diff(&Map::new(), leaves.as_object().unwrap()).is_empty());
+    }
+
+    #[test]
+    fn ignores_stale_join_replies_even_when_join_ref_matches_ref() {
+        let topic = party_topic("ABCDEF");
+        let stale_err = json!({
+            "topic": topic,
+            "event": "phx_reply",
+            "ref": "1",
+            "join_ref": "1",
+            "payload": { "status": "error", "response": { "reason": "Unauthorized" } }
+        })
+        .to_string();
+        assert_eq!(decode_frame(&stale_err, &topic, Some(5)), Some(InboundFrame::Ignored));
+        assert_eq!(decode_frame(&stale_err, &topic, None), Some(InboundFrame::Ignored));
+        assert_eq!(
+            decode_frame(&stale_err, &topic, Some(1)),
+            Some(InboundFrame::JoinError { setup: true, message: "Unauthorized".into() })
+        );
+
+        let mismatched_jr = json!({
+            "topic": topic,
+            "event": "phx_reply",
+            "ref": "5",
+            "join_ref": "1",
+            "payload": { "status": "ok", "response": {} }
+        })
+        .to_string();
+        assert_eq!(decode_frame(&mismatched_jr, &topic, Some(5)), Some(InboundFrame::Ignored));
+
+        let matching = json!({
+            "topic": topic,
+            "event": "phx_reply",
+            "ref": "5",
+            "join_ref": "5",
+            "payload": { "status": "ok", "response": {} }
+        })
+        .to_string();
+        assert_eq!(decode_frame(&matching, &topic, Some(5)), Some(InboundFrame::Joined));
     }
 }
