@@ -95,6 +95,53 @@ pub(super) async fn opening(url: String, fields: Vec<String>, start: f64) -> Opt
     imp::opening(url, fields, start).await
 }
 
+/// Per-reader cancellation handle signalled and dropped by [`stop_ahead`].
+#[derive(Clone)]
+pub(super) struct Cancel(tokio::sync::watch::Receiver<bool>);
+
+#[cfg_attr(mpv_in_app, allow(dead_code))]
+impl Cancel {
+    pub(super) fn is_cancelled(&self) -> bool {
+        *self.0.borrow() || self.0.has_changed().is_err()
+    }
+
+    pub(super) async fn cancelled(&mut self) {
+        if self.is_cancelled() {
+            return;
+        }
+        loop {
+            match self.0.changed().await {
+                Ok(()) => {
+                    if *self.0.borrow() {
+                        return;
+                    }
+                }
+                Err(_) => return,
+            }
+        }
+    }
+}
+
+#[cfg_attr(mpv_in_app, allow(dead_code))]
+#[derive(Debug, PartialEq, Eq)]
+enum Step<T> {
+    Done(T),
+    TimedOut,
+    Cancelled,
+}
+
+#[cfg_attr(mpv_in_app, allow(dead_code))]
+async fn timed<F: std::future::Future>(cancel: &mut Cancel, limit: std::time::Duration, fut: F) -> Step<F::Output> {
+    tokio::select! {
+        biased;
+        () = cancel.cancelled() => Step::Cancelled,
+        res = tokio::time::timeout(limit, fut) => match res {
+            Ok(v) => Step::Done(v),
+            Err(_) => Step::TimedOut,
+        },
+    }
+}
+
 /// Read keyframes of `load` (`url` with header `fields`, opened with
 /// `bars` removed) ahead of the playhead into `Mpv::ahead`, while autocrop
 /// run `run` lasts on this load and [`stop_ahead`] isn't called (the
@@ -107,9 +154,9 @@ pub(super) fn ahead(
     fields: Vec<String>,
     bars: (i64, i64),
 ) -> impl std::future::Future<Output = ()> + Send + 'static {
-    let reader = stop_ahead(&app.state::<AppState>().mpv);
+    let (reader, cancel) = start_ahead(&app.state::<AppState>().mpv);
     async move {
-        let ended = imp::ahead(&app, run, reader, load, url, fields, bars).await;
+        let ended = imp::ahead(&app, run, reader, load, url, fields, bars, cancel).await;
         report(&app, reader, load, ended.err());
     }
 }
@@ -120,16 +167,32 @@ pub(super) fn stop_ahead(mpv: &Mpv) -> u64 {
     let mut slot = mpv.lookahead.locked();
     *slot = None;
     let next = mpv.ahead_reader.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
+    if let Some(tx) = mpv.ahead_cancel.locked().take() {
+        let _ = tx.send(true);
+    }
     mpv.ahead_notify.notify_one();
     next
+}
+
+fn start_ahead(mpv: &Mpv) -> (u64, Cancel) {
+    let mut slot = mpv.lookahead.locked();
+    *slot = None;
+    let next = mpv.ahead_reader.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
+    let (tx, rx) = tokio::sync::watch::channel(false);
+    if let Some(old) = mpv.ahead_cancel.locked().replace(tx) {
+        let _ = old.send(true);
+    }
+    mpv.ahead_notify.notify_one();
+    (next, Cancel(rx))
 }
 
 #[cfg(mpv_in_app)]
 mod imp {
     use tauri::AppHandle;
 
-    use super::{Found, Lookahead};
+    use super::{Cancel, Found, Lookahead};
 
+    #[allow(clippy::too_many_arguments)]
     pub(super) async fn ahead(
         _app: &AppHandle,
         _run: u64,
@@ -138,6 +201,7 @@ mod imp {
         _url: String,
         _fields: Vec<String>,
         _bars: (i64, i64),
+        _cancel: Cancel,
     ) -> Result<(), Lookahead> {
         Err(Lookahead::ThisDevice)
     }
@@ -161,7 +225,7 @@ mod imp {
     use tauri::{AppHandle, Manager};
     use tokio::sync::mpsc;
 
-    use super::{report, Found, Lookahead};
+    use super::{report, timed, Cancel, Found, Lookahead, Step};
     use crate::locks::Locked;
     use crate::player::ipc::HeadlessMpv;
     use crate::AppState;
@@ -172,6 +236,28 @@ mod imp {
 
     /// How long a load waits for the probe, at most; it uses what came by then.
     const BUDGET: Duration = Duration::from_millis(700);
+    /// Maximum wait for starting or opening a lookahead/exact headless mpv stream.
+    const OPEN_TIMEOUT: Duration = Duration::from_secs(12);
+    /// Maximum wait for a single seek in a lookahead/exact headless mpv.
+    const SEEK_TIMEOUT: Duration = Duration::from_secs(6);
+    /// Maximum wait for a property query or screenshot capture in a lookahead/exact headless mpv.
+    const SHOT_TIMEOUT: Duration = Duration::from_secs(4);
+
+    struct AheadCtx<'a> {
+        app: &'a AppHandle,
+        run: u64,
+        reader: u64,
+        load: u64,
+        url: &'a str,
+        fields: &'a [String],
+        is_remote: bool,
+    }
+
+    impl AheadCtx<'_> {
+        fn wanted(&self) -> bool {
+            wanted(self.app, self.run, self.reader, self.load)
+        }
+    }
 
     /// One keyframe's reading, with the sizes it belongs to.
     type Reading = ((i64, i64), (i64, i64), Option<Measured>);
@@ -291,14 +377,83 @@ mod imp {
         probe: Option<Option<(Probe, Video)>>,
     }
 
+    enum RunOutcome {
+        Continue,
+        TimedOut,
+        Cancelled,
+    }
+
+    async fn run_search(
+        p: &mut Probe,
+        video: &Video,
+        ctx: &AheadCtx<'_>,
+        cancel: &mut Cancel,
+        mut search: CutSearch,
+    ) -> RunOutcome {
+        let mpv = &ctx.app.state::<AppState>().mpv;
+        let frame = video.frame;
+        if search.to < f64::from_bits(mpv.playhead.load(Ordering::SeqCst)) {
+            return RunOutcome::Continue; // shown already
+        }
+        while let Some(at) = search.next(frame) {
+            if cancel.is_cancelled() || !ctx.wanted() {
+                return RunOutcome::Cancelled;
+            }
+            if ctx.is_remote && mpv.is_buffering() {
+                if let Some(s) = mpv.ahead.locked().as_mut() {
+                    s.push_search(ctx.load, search);
+                }
+                return RunOutcome::Continue;
+            }
+            if search.to < f64::from_bits(mpv.playhead.load(Ordering::SeqCst)) {
+                return RunOutcome::Continue; // shown already
+            }
+            let (pts, measured) = match timed(cancel, SEEK_TIMEOUT + SHOT_TIMEOUT, p.frame_at(video, at)).await {
+                Step::Done(Some(v)) => v,
+                Step::Done(None) => return RunOutcome::Continue,
+                Step::TimedOut => return RunOutcome::TimedOut,
+                Step::Cancelled => return RunOutcome::Cancelled,
+            };
+            let mut slot = mpv.ahead.locked();
+            let Some(s) = slot.as_mut() else { return RunOutcome::Cancelled };
+            if let Some(rest) = search.read(at, pts, s.frame_bars(measured)) {
+                s.push_search(ctx.load, rest);
+            }
+        }
+        if let Some(s) = mpv.ahead.locked().as_mut() {
+            s.searched(ctx.load, &search, frame);
+        }
+        RunOutcome::Continue
+    }
+
     impl Exact {
-        /// Do `job` for `load`, reading frames of `url`; the result goes to the schedule.
-        async fn run(&mut self, app: &AppHandle, load: u64, url: &str, fields: &[String], job: Job) {
+        /// Do `job` for `ctx`, reading frames of `ctx.url`; the result goes to the schedule.
+        /// Returns `false` when cancelled so the caller exits and drops both headless probes at once.
+        async fn run(&mut self, ctx: &AheadCtx<'_>, cancel: &mut Cancel, job: Job) -> bool {
+            let mpv = &ctx.app.state::<AppState>().mpv;
+            if cancel.is_cancelled() || !ctx.wanted() {
+                return false;
+            }
+            if ctx.is_remote && mpv.is_buffering() {
+                if let Job::Search(search) = job {
+                    if let Some(s) = mpv.ahead.locked().as_mut() {
+                        s.push_search(ctx.load, search);
+                    }
+                }
+                return true;
+            }
             if self.probe.is_none() {
                 let mut opened = None;
-                if let Some(mut p) = self::start("exact", true).await {
-                    if let Some(video) = p.open(url, fields).await {
-                        opened = Some((p, video));
+                let started = match timed(cancel, OPEN_TIMEOUT, self::start("exact", true)).await {
+                    Step::Done(p) => p,
+                    Step::TimedOut => None,
+                    Step::Cancelled => return false,
+                };
+                if let Some(mut p) = started {
+                    match timed(cancel, OPEN_TIMEOUT, p.open(ctx.url, ctx.fields)).await {
+                        Step::Done(Some(video)) => opened = Some((p, video)),
+                        Step::Done(None) | Step::TimedOut => {}
+                        Step::Cancelled => return false,
                     }
                 }
                 if opened.is_none() {
@@ -306,45 +461,47 @@ mod imp {
                 }
                 self.probe = Some(opened);
             }
-            let Some(Some((p, video))) = self.probe.as_mut() else { return };
-            let mpv = &app.state::<AppState>().mpv;
-            match job {
-                Job::Frame(at) => {
-                    let Some((pts, measured)) = p.frame_at(video, at).await else { return };
-                    if let Some(s) = mpv.ahead.locked().as_mut() {
-                        s.frame(load, pts, measured);
-                    }
-                }
-                Job::Search(mut search) => {
-                    let frame = video.frame;
-                    if search.to < f64::from_bits(mpv.playhead.load(Ordering::SeqCst)) {
-                        return; // shown already
-                    }
-                    while let Some(at) = search.next(frame) {
-                        let Some((pts, measured)) = p.frame_at(video, at).await else { return };
-                        let mut slot = mpv.ahead.locked();
-                        let Some(s) = slot.as_mut() else { return };
-                        if let Some(rest) = search.read(at, pts, s.frame_bars(measured)) {
-                            s.push_search(load, rest);
+            let outcome = match self.probe.as_mut() {
+                Some(Some((p, video))) => match job {
+                    Job::Frame(at) => match timed(cancel, SEEK_TIMEOUT + SHOT_TIMEOUT, p.frame_at(video, at)).await {
+                        Step::Done(Some((pts, measured))) => {
+                            if let Some(s) = mpv.ahead.locked().as_mut() {
+                                s.frame(ctx.load, pts, measured);
+                            }
+                            RunOutcome::Continue
                         }
-                    }
-                    if let Some(s) = mpv.ahead.locked().as_mut() {
-                        s.searched(load, &search, frame);
-                    }
+                        Step::Done(None) => RunOutcome::Continue,
+                        Step::TimedOut => RunOutcome::TimedOut,
+                        Step::Cancelled => RunOutcome::Cancelled,
+                    },
+                    Job::Search(search) => run_search(p, video, ctx, cancel, search).await,
+                },
+                _ => RunOutcome::Continue,
+            };
+            match outcome {
+                RunOutcome::Continue => true,
+                RunOutcome::TimedOut => {
+                    // Timeout leaves `HeadlessMpv` IPC desynced: drop it immediately.
+                    self.probe = Some(None);
+                    true
                 }
+                RunOutcome::Cancelled => false,
             }
         }
     }
 
     /// Open `url` in a probe and send a reading of each keyframe at
-    /// [`opening_points`], until done or `tx`'s receiver is gone. Starting
-    /// mpv isn't cut short (a process mid-start would be left running), so
-    /// the probe may outlast the load's wait by that much.
+    /// [`opening_points`], until done or `tx`'s receiver is gone.
     async fn probe(url: String, fields: Vec<String>, start: f64, tx: mpsc::UnboundedSender<Reading>) -> Option<()> {
-        let mut p = self::start("probe", false).await?;
+        let mut p = tokio::select! {
+            biased;
+            () = tx.closed() => return None,
+            res = tokio::time::timeout(BUDGET, self::start("probe", false)) => res.ok()??,
+        };
         tokio::select! {
-            done = measure(&mut p, url, fields, start, &tx) => done,
+            biased;
             () = tx.closed() => None,
+            done = measure(&mut p, url, fields, start, &tx) => done,
         }
     }
 
@@ -384,6 +541,7 @@ mod imp {
 
     /// `Ok` once no longer wanted (the next load, autocrop or the setting
     /// off), else why it stopped.
+    #[allow(clippy::too_many_arguments)]
     pub(super) async fn ahead(
         app: &AppHandle,
         run: u64,
@@ -392,8 +550,18 @@ mod imp {
         url: String,
         fields: Vec<String>,
         bars: (i64, i64),
+        cancel: Cancel,
     ) -> Result<(), Lookahead> {
-        let ended = read_ahead(app, run, reader, load, &url, &fields, bars).await;
+        let ctx = AheadCtx {
+            app,
+            run,
+            reader,
+            load,
+            url: &url,
+            fields: &fields,
+            is_remote: polar_player::allow::is_web_url(&url),
+        };
+        let ended = read_ahead(&ctx, bars, cancel).await;
         let mpv = &app.state::<AppState>().mpv;
         let mut slot = mpv.ahead.locked();
         if mpv.loads.load(Ordering::SeqCst) == load && mpv.ahead_reader.load(Ordering::SeqCst) == reader {
@@ -408,39 +576,66 @@ mod imp {
     const REOPENS: u32 = 3;
     const REFUSALS: u32 = 5;
 
+    async fn reopen_probe(
+        ctx: &AheadCtx<'_>,
+        cancel: &mut Cancel,
+        p: &mut Probe,
+        desynced: bool,
+    ) -> Result<bool, Lookahead> {
+        if !desynced {
+            match timed(cancel, OPEN_TIMEOUT, p.open(ctx.url, ctx.fields)).await {
+                Step::Done(Some(_)) => return Ok(true),
+                Step::Done(None) | Step::TimedOut => {}
+                Step::Cancelled => return Ok(false),
+            }
+        }
+        // Replace a broken or timed-out headless mpv with a fresh process.
+        *p = match timed(cancel, OPEN_TIMEOUT, self::start("ahead", false)).await {
+            Step::Done(Some(fresh)) => fresh,
+            Step::Done(None) | Step::TimedOut => return Err(Lookahead::NoReader),
+            Step::Cancelled => return Ok(false),
+        };
+        match timed(cancel, OPEN_TIMEOUT, p.open(ctx.url, ctx.fields)).await {
+            Step::Done(Some(_)) => Ok(true),
+            Step::Done(None) | Step::TimedOut => Err(Lookahead::Stopped),
+            Step::Cancelled => Ok(false),
+        }
+    }
+
     /// The probe follows the playhead: from the keyframe at or before it,
     /// keyframe by keyframe up to [`AHEAD_SECS`](polar_player::lookahead::AHEAD_SECS)
     /// ahead, and from the new place after a seek (back, or past what it
     /// read). Live streams (no duration) have nothing ahead to read.
-    async fn read_ahead(
-        app: &AppHandle,
-        run: u64,
-        reader: u64,
-        load: u64,
-        url: &str,
-        fields: &[String],
-        bars: (i64, i64),
-    ) -> Result<(), Lookahead> {
-        let mpv = &app.state::<AppState>().mpv;
-        let is_remote = polar_player::allow::is_web_url(url);
-        while is_remote && mpv.is_buffering() {
-            if !wanted(app, run, reader, load) {
+    async fn read_ahead(ctx: &AheadCtx<'_>, bars: (i64, i64), mut cancel: Cancel) -> Result<(), Lookahead> {
+        let mpv = &ctx.app.state::<AppState>().mpv;
+        while ctx.is_remote && mpv.is_buffering() {
+            if cancel.is_cancelled() || !ctx.wanted() {
                 return Ok(());
             }
             tokio::select! {
+                biased;
+                () = cancel.cancelled() => return Ok(()),
                 _ = tokio::time::sleep(Duration::from_millis(500)) => {}
                 _ = mpv.ahead_notify.notified() => {}
             }
         }
-        let mut p = self::start("ahead", false).await.ok_or(Lookahead::NoReader)?;
-        let video = p.open(url, fields).await.ok_or(Lookahead::NotOpened)?;
+        let mut p = match timed(&mut cancel, OPEN_TIMEOUT, self::start("ahead", false)).await {
+            Step::Done(Some(p)) => p,
+            Step::Done(None) | Step::TimedOut => return Err(Lookahead::NoReader),
+            Step::Cancelled => return Ok(()),
+        };
+        let video = match timed(&mut cancel, OPEN_TIMEOUT, p.open(ctx.url, ctx.fields)).await {
+            Step::Done(Some(v)) => v,
+            Step::Done(None) | Step::TimedOut => return Err(Lookahead::NotOpened),
+            Step::Cancelled => return Ok(()),
+        };
         let duration = video.duration.ok_or(Lookahead::Live)?;
         // Opening took a while: it may have been stopped meanwhile.
-        if !wanted(app, run, reader, load) {
+        if cancel.is_cancelled() || !ctx.wanted() {
             return Ok(());
         }
-        *mpv.ahead.locked() = Some(Schedule::new(load, video.full, bars));
-        report(app, reader, load, Some(Lookahead::Reading));
+        *mpv.ahead.locked() = Some(Schedule::new(ctx.load, video.full, bars));
+        report(ctx.app, ctx.reader, ctx.load, Some(Lookahead::Reading));
         let mut last_head = f64::NAN;
         let mut step = STEP;
         let mut led = false;
@@ -448,28 +643,32 @@ mod imp {
         // Read to the file's end: nothing more until a seek.
         let mut at_end = false;
         let mut exact = Exact { probe: None };
-        while wanted(app, run, reader, load) {
+        while !cancel.is_cancelled() && ctx.wanted() {
             // Pause remote lookahead & exact seeks while main playback is buffering for cache.
-            if is_remote && mpv.is_buffering() {
+            if ctx.is_remote && mpv.is_buffering() {
                 tokio::select! {
+                    biased;
+                    () = cancel.cancelled() => return Ok(()),
                     _ = tokio::time::sleep(Duration::from_millis(500)) => {}
                     _ = mpv.ahead_notify.notified() => {}
                 }
                 continue;
             }
             // Frames a step would show first (the viewer waits on them), then cuts between keyframes.
-            let job = mpv
-                .ahead
-                .locked()
-                .as_mut()
-                .and_then(|s| s.take_wanted(load).map(Job::Frame).or_else(|| s.take_search(load).map(Job::Search)));
+            let job = mpv.ahead.locked().as_mut().and_then(|s| {
+                s.take_wanted(ctx.load).map(Job::Frame).or_else(|| s.take_search(ctx.load).map(Job::Search))
+            });
             if let Some(job) = job {
-                exact.run(app, load, url, fields, job).await;
+                if !exact.run(ctx, &mut cancel, job).await {
+                    return Ok(());
+                }
                 continue;
             }
             let head = f64::from_bits(mpv.playhead.load(Ordering::SeqCst));
             if !head.is_finite() {
                 tokio::select! {
+                    biased;
+                    () = cancel.cancelled() => return Ok(()),
                     _ = tokio::time::sleep(Duration::from_millis(250)) => {}
                     _ = mpv.ahead_notify.notified() => {}
                 }
@@ -488,15 +687,32 @@ mod imp {
             if fresh {
                 (led, at_end) = (false, false);
             }
+            let mut desynced = false;
             let sought = if fresh {
                 if seeked {
                     mpv.ahead.locked().as_mut().ok_or(Lookahead::Stopped)?.restart();
                 }
-                p.seek(head, "absolute+keyframes").await
+                match timed(&mut cancel, SEEK_TIMEOUT, p.seek(head, "absolute+keyframes")).await {
+                    Step::Done(r) => r,
+                    Step::TimedOut => {
+                        desynced = true;
+                        Err(())
+                    }
+                    Step::Cancelled => return Ok(()),
+                }
             } else if more && !at_end {
-                p.seek(step, "relative+keyframes").await
+                match timed(&mut cancel, SEEK_TIMEOUT, p.seek(step, "relative+keyframes")).await {
+                    Step::Done(r) => r,
+                    Step::TimedOut => {
+                        desynced = true;
+                        Err(())
+                    }
+                    Step::Cancelled => return Ok(()),
+                }
             } else {
                 tokio::select! {
+                    biased;
+                    () = cancel.cancelled() => return Ok(()),
                     _ = tokio::time::sleep(Duration::from_millis(500)) => {}
                     _ = mpv.ahead_notify.notified() => {}
                 }
@@ -506,7 +722,7 @@ mod imp {
                 Ok(landed) => landed,
                 Err(()) => {
                     // Past the last keyframe the file ends: open it again and wait there.
-                    let end = !fresh && read.is_some_and(|r| r + 2.0 * MAX_STEP >= duration);
+                    let end = !desynced && !fresh && read.is_some_and(|r| r + 2.0 * MAX_STEP >= duration);
                     if !end {
                         reopens += 1;
                         if reopens > REOPENS {
@@ -514,17 +730,17 @@ mod imp {
                         }
                         tracing::info!("autocrop lookahead: the source stopped answering, opening it again ({reopens} of {REOPENS})");
                         tokio::select! {
+                            biased;
+                            () = cancel.cancelled() => return Ok(()),
                             _ = tokio::time::sleep(Duration::from_secs(2 * u64::from(reopens))) => {}
                             _ = mpv.ahead_notify.notified() => {}
                         }
-                        if !wanted(app, run, reader, load) {
+                        if cancel.is_cancelled() || !ctx.wanted() {
                             return Ok(());
                         }
                     }
-                    if p.open(url, fields).await.is_none() {
-                        // mpv itself is gone: another one.
-                        p = self::start("ahead", false).await.ok_or(Lookahead::NoReader)?;
-                        p.open(url, fields).await.ok_or(Lookahead::Stopped)?;
+                    if !reopen_probe(ctx, &mut cancel, &mut p, desynced).await? {
+                        return Ok(());
                     }
                     at_end = end;
                     if !end {
@@ -539,17 +755,35 @@ mod imp {
                     return Err(Lookahead::NoSeeking);
                 }
                 tokio::select! {
+                    biased;
+                    () = cancel.cancelled() => return Ok(()),
                     _ = tokio::time::sleep(Duration::from_millis(500)) => {}
                     _ = mpv.ahead_notify.notified() => {}
                 }
                 continue;
             }
             refused = 0;
-            let Some(pts) = p.prop_f64("time-pos").await else { continue };
+            let pts = match timed(&mut cancel, SHOT_TIMEOUT, p.prop_f64("time-pos")).await {
+                Step::Done(Some(pts)) => pts,
+                Step::Done(None) => continue,
+                Step::TimedOut => {
+                    reopens += 1;
+                    if reopens > REOPENS {
+                        return Err(Lookahead::Stopped);
+                    }
+                    if !reopen_probe(ctx, &mut cancel, &mut p, true).await? {
+                        return Ok(());
+                    }
+                    continue;
+                }
+                Step::Cancelled => return Ok(()),
+            };
             if !fresh && read.is_some_and(|r| pts <= r + PTS_SLACK) {
                 // The same keyframe again: step further, or wait at the end of the index.
                 if step >= MAX_STEP {
                     tokio::select! {
+                        biased;
+                        () = cancel.cancelled() => return Ok(()),
                         _ = tokio::time::sleep(Duration::from_millis(500)) => {}
                         _ = mpv.ahead_notify.notified() => {}
                     }
@@ -559,15 +793,81 @@ mod imp {
             }
             step = STEP;
             led |= pts >= head;
-            let Some(measured) = p.reading(&video).await else { continue };
+            let measured = match timed(&mut cancel, SHOT_TIMEOUT, p.reading(&video)).await {
+                Step::Done(Some(m)) => m,
+                Step::Done(None) => continue,
+                Step::TimedOut => {
+                    reopens += 1;
+                    if reopens > REOPENS {
+                        return Err(Lookahead::Stopped);
+                    }
+                    if !reopen_probe(ctx, &mut cancel, &mut p, true).await? {
+                        return Ok(());
+                    }
+                    continue;
+                }
+                Step::Cancelled => return Ok(()),
+            };
             let mut slot = mpv.ahead.locked();
             let Some(s) = slot.as_mut() else { return Ok(()) };
-            s.keyframe(load, pts, measured);
+            s.keyframe(ctx.load, pts, measured);
             if fresh && pts < head {
                 // Shown before the playhead got here: what it changed is the live tracker's.
-                s.take(load, head);
+                s.take(ctx.load, head);
             }
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn stop_ahead_cancels_active_reader_immediately() {
+        let mpv = Mpv::default();
+        let (r1, mut c1) = start_ahead(&mpv);
+        assert_eq!(r1, 1);
+        assert!(!c1.is_cancelled());
+
+        // Starting a newer reader cancels the previous one immediately.
+        let (r2, mut c2) = start_ahead(&mpv);
+        assert_eq!(r2, 2);
+        assert!(c1.is_cancelled());
+        tokio::time::timeout(std::time::Duration::from_millis(50), c1.cancelled())
+            .await
+            .expect("first reader cancels immediately");
+        assert!(!c2.is_cancelled());
+
+        // Explicit `stop_ahead` cancels the active reader immediately.
+        let r3 = stop_ahead(&mpv);
+        assert_eq!(r3, 3);
+        assert!(c2.is_cancelled());
+        tokio::time::timeout(std::time::Duration::from_millis(50), c2.cancelled())
+            .await
+            .expect("second reader cancels immediately");
+    }
+
+    #[tokio::test]
+    async fn timed_cancels_immediately_and_times_out_stalled_future() {
+        let mpv = Mpv::default();
+        let (_, mut cancel) = start_ahead(&mpv);
+
+        // Stalled future times out promptly.
+        let step = timed(&mut cancel, std::time::Duration::from_millis(20), std::future::pending::<()>()).await;
+        assert_eq!(step, Step::TimedOut);
+
+        // Dropping cancel sender via `stop_ahead` aborts a long future immediately.
+        let cancel_task = tokio::spawn(async move {
+            timed(&mut cancel, std::time::Duration::from_secs(60), std::future::pending::<()>()).await
+        });
+        tokio::task::yield_now().await;
+        stop_ahead(&mpv);
+        let res = tokio::time::timeout(std::time::Duration::from_millis(100), cancel_task)
+            .await
+            .expect("timed future must abort promptly on stop_ahead")
+            .unwrap();
+        assert_eq!(res, Step::Cancelled);
     }
 }

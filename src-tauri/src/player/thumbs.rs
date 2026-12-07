@@ -213,6 +213,18 @@ mod imp {
         last_pts: Option<f64>,
     }
 
+    impl OpenedVideo {
+        /// Returns `true` when already positioned within 0.4 s of `target_s`; otherwise clears
+        /// `last_pts` BEFORE seeking so a post-seek supersession bailout never leaves stale PTS.
+        fn prepare_seek(&mut self, target_s: f64) -> bool {
+            let already_here = self.last_pts.is_some_and(|p| (p - target_s).abs() < 0.4);
+            if !already_here {
+                self.last_pts = None;
+            }
+            already_here
+        }
+    }
+
     enum OpenOutcome {
         Ok(OpenedVideo),
         Live,
@@ -268,13 +280,13 @@ mod imp {
                 continue;
             }
 
-            let job = inner.pending.locked().take();
-            let Some(job) = job else {
-                // If a reset happened while idle, unload the previous stream so we don't hold its socket.
-                let cur_gen = inner.gen.load(Ordering::SeqCst);
-                if cur_gen != opened_gen {
-                    opened = None;
-                    opened_gen = cur_gen;
+            // Check generation resets BEFORE popping `pending` so a reset immediately invalidates
+            // `opened` (and releases the previous stream's socket) even when a new hover arrived.
+            let cur_gen = inner.gen.load(Ordering::SeqCst);
+            if cur_gen != opened_gen {
+                let had_open = opened.take().is_some();
+                opened_gen = cur_gen;
+                if had_open {
                     let timed_out = match worker.as_mut() {
                         Some(w) => tokio::time::timeout(SHOT_TIMEOUT, w.0.command(json!(["stop"]))).await.is_err(),
                         None => false,
@@ -282,6 +294,13 @@ mod imp {
                     if timed_out {
                         drop(worker.take());
                     }
+                }
+            }
+
+            let job = inner.pending.locked().take();
+            let Some(job) = job else {
+                if inner.gen.load(Ordering::SeqCst) != opened_gen {
+                    continue;
                 }
                 if tokio::time::timeout(IDLE_TIMEOUT, inner.notify.notified()).await.is_err()
                     && try_exit_worker(&inner, &mut guard, &mut opened, &mut worker)
@@ -359,9 +378,9 @@ mod imp {
             let w = worker.as_mut().unwrap();
             let v = opened.as_mut().unwrap();
 
-            // Seek unless already sitting on this keyframe.
-            let already_here = v.last_pts.is_some_and(|p| (p - job.target_s).abs() < 0.4);
-            let seek_res = if already_here {
+            // Seek unless already sitting on this keyframe. Clear `last_pts` BEFORE invoking `seek`
+            // so a supersession bailout after `seek` returns never leaves a stale timestamp behind.
+            let seek_res = if v.prepare_seek(job.target_s) {
                 Ok(Ok(true))
             } else {
                 tokio::time::timeout(SEEK_TIMEOUT, w.0.seek(job.target_s, "absolute+keyframes")).await
@@ -460,6 +479,51 @@ mod imp {
             let int = |k: &str| params.as_ref().and_then(|p| p.get(k)).and_then(Value::as_i64).unwrap_or(0);
             let size = display_size(int("w"), int("h"), int("dw"), int("dh"));
             OpenOutcome::Ok(OpenedVideo { load, size, last_pts: None })
+        }
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        #[test]
+        fn prepare_seek_clears_last_pts_before_seek_so_supersession_never_leaves_stale_pts() {
+            let mut v = OpenedVideo { load: 1, size: (320, 180), last_pts: Some(10.0) };
+            // Within 0.4s: reuses current frame and keeps `last_pts`.
+            assert!(v.prepare_seek(10.2));
+            assert_eq!(v.last_pts, Some(10.0));
+
+            // Seeking elsewhere clears `last_pts` immediately (before the seek + supersession check).
+            assert!(!v.prepare_seek(500.0));
+            assert_eq!(v.last_pts, None);
+
+            // If that seek was superseded before capture, a later hover back near 10.0 MUST seek again.
+            assert!(!v.prepare_seek(10.1));
+        }
+
+        #[test]
+        fn reset_bumps_gen_and_supersedes_queued_job() {
+            let inner = Inner::default();
+            let (tx, mut rx) = oneshot::channel();
+            *inner.pending.locked() = Some(PendingJob {
+                gen: 0,
+                source: SourceInfo {
+                    load: 1,
+                    url: "https://media.example.invalid/ep1.mkv".into(),
+                    fields: Vec::new(),
+                    probe_url: None,
+                    probe_headers: Vec::new(),
+                    torrent: false,
+                },
+                bucket: 1,
+                target_s: 10.0,
+                buffering: Arc::new(AtomicBool::new(false)),
+                reply: tx,
+            });
+            reset(&inner, 2);
+            assert_eq!(inner.gen.load(Ordering::SeqCst), 1);
+            assert!(inner.pending.locked().is_none());
+            assert!(matches!(rx.try_recv(), Ok(ThumbResponse::Superseded)));
         }
     }
 }

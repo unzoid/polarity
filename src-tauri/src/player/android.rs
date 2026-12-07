@@ -180,6 +180,12 @@ fn attach(api: &Api, mpv: MpvHandle, surface: &Surface) {
     set_property(api, mpv, "vo", VO);
 }
 
+fn detach(api: &Api, mpv: MpvHandle) {
+    set_property(api, mpv, "vo", "null");
+    set_property(api, mpv, "force-window", "no");
+    set_wid(api, mpv, None);
+}
+
 /// The running libmpv.
 pub struct Player(MpvHandle);
 
@@ -317,12 +323,27 @@ pub extern "system" fn Java_app_getpolar_desktop_MpvSurface_created<'a>(
     width: jint,
     height: jint,
 ) {
-    let view = match env.new_global_ref(surface) {
+    let view = match env.new_global_ref(&surface) {
         Ok(view) => view,
         Err(e) => return tracing::warn!("mpv surface: {e}"),
     };
     let mut guard = SHARED.locked();
     let shared = &mut *guard;
+    if let Some(s) = shared.surface.as_mut() {
+        if env.is_same_object(s.view.as_obj(), &surface).unwrap_or(false) {
+            s.width = width;
+            s.height = height;
+            if let (Some(mpv), Ok(api)) = (shared.mpv, api()) {
+                attach(api, mpv, s);
+            }
+            return;
+        }
+        // Detach mpv before dropping the active GlobalRef so vo=gpu never holds a freed jobject.
+        if let (Some(mpv), Ok(api)) = (shared.mpv, api()) {
+            detach(api, mpv);
+        }
+        shared.surface = None;
+    }
     let surface = shared.surface.insert(Surface { view, width, height });
     if let (Some(mpv), Ok(api)) = (shared.mpv, api()) {
         attach(api, mpv, surface);
@@ -393,14 +414,23 @@ pub fn set_surface_frame_rate(fps: f32, seamless_only: bool) {
 }
 
 /// The surface is going away (app in the background): mpv must stop drawing into it before
-/// this returns.
+/// this returns. Ignore stale callbacks from a surface that has already been superseded.
 #[no_mangle]
-pub extern "system" fn Java_app_getpolar_desktop_MpvSurface_destroyed<'a>(_env: JNIEnv<'a>, _this: JObject<'a>) {
+pub extern "system" fn Java_app_getpolar_desktop_MpvSurface_destroyed<'a>(
+    env: JNIEnv<'a>,
+    _this: JObject<'a>,
+    surface: JObject<'a>,
+) {
     let mut shared = SHARED.locked();
+    let is_active = shared
+        .surface
+        .as_ref()
+        .is_some_and(|current| env.is_same_object(current.view.as_obj(), &surface).unwrap_or(false));
+    if !is_active {
+        return;
+    }
     if let (Some(mpv), Ok(api)) = (shared.mpv, api()) {
-        set_property(api, mpv, "vo", "null");
-        set_property(api, mpv, "force-window", "no");
-        set_wid(api, mpv, None);
+        detach(api, mpv);
     }
     shared.surface = None;
 }
