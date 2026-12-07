@@ -289,6 +289,9 @@ public final class AppModel {
     public var pendingTvCode: String?
     public var pendingPartyCode: String?
     public var pendingNotificationRoute: NotificationRouteInfo?
+    /// Set when a programmatic `.detail` route switches `selectedTab` to `.home` so shell
+    /// tab-change observers do not immediately close the newly opened Title Drawer.
+    public var suppressNextTabDrawerClose: Bool = false
     public var lastDeepLink: URL?
 
     public private(set) var indexSource: String = "Cinemeta"
@@ -344,6 +347,10 @@ public final class AppModel {
     private let defaults: UserDefaults
     private let recentKey = "polarity.recentSearches.v1"
     private var scheduledSyncTask: Task<Void, Never>?
+    private var activeSyncTask: Task<Void, Never>?
+    private var syncGeneration: UInt64 = 0
+    private var needsResync = false
+    private var isSigningOut = false
     private var lastSyncFinishedAt: Date = .distantPast
     private var lastDownloadStates: [String: OfflineDownloadState] = [:]
 
@@ -402,19 +409,33 @@ public final class AppModel {
     }
 
     public func applyNotificationRoute(_ route: NotificationRouteInfo) {
-        pendingNotificationRoute = route
         switch route {
         case .library:
+            suppressNextTabDrawerClose = false
             selectedTab = .library
         case .downloads:
+            suppressNextTabDrawerClose = false
             pendingLibrarySection = "Downloads"
             selectedTab = .library
         case let .party(code):
+            suppressNextTabDrawerClose = false
             pendingPartyCode = normalizePartyCode(input: code)
             showingWatchParty = true
         case .detail:
-            selectedTab = .home
+            if selectedTab != .home {
+                suppressNextTabDrawerClose = true
+                selectedTab = .home
+            }
         }
+        pendingNotificationRoute = route
+    }
+
+    /// Consumes and returns `suppressNextTabDrawerClose` for shell tab-change coordination.
+    @discardableResult
+    public func consumeSuppressTabDrawerClose() -> Bool {
+        let wasSuppressed = suppressNextTabDrawerClose
+        suppressNextTabDrawerClose = false
+        return wasSuppressed
     }
 
     public func clearPendingNotificationRoute() {
@@ -651,6 +672,7 @@ public final class AppModel {
         guard let client else { throw CoreError.Unsupported(message: "Core is unavailable.") }
         accountError = nil
         let status = try await client.accountVerifyCode(email: email, code: code)
+        syncGeneration &+= 1
         accountStatus = status
         reloadLocalState()
         if status.activeProfileId != nil {
@@ -673,6 +695,7 @@ public final class AppModel {
         guard let client else { throw CoreError.Unsupported(message: "Core is unavailable.") }
         let claim = try await client.accountTvClaim(poll: poll)
         if case let .approved(status) = claim {
+            syncGeneration &+= 1
             accountStatus = status
             reloadLocalState()
             if status.activeProfileId != nil {
@@ -738,7 +761,11 @@ public final class AppModel {
 
     public func deleteProfile(id: String) async throws {
         guard let client else { throw CoreError.Unsupported(message: "Core is unavailable.") }
+        let previousActive = accountStatus.activeProfileId
         accountStatus = try await client.accountDeleteProfile(profileId: id)
+        if previousActive == id || accountStatus.activeProfileId != previousActive {
+            syncGeneration &+= 1
+        }
         reloadLocalState()
     }
 
@@ -749,13 +776,23 @@ public final class AppModel {
         return client.accountVerifyProfilePin(profileId: profileId, pin: pin)
     }
 
+    /// Verifies a 4-digit PIN for `profileId` off `@MainActor` via Tokio's blocking pool.
+    /// Returns `true` when the profile has no PIN lock or the PIN matches.
+    public func verifyProfilePinAsync(profileId: String, pin: String) async -> Bool {
+        guard let client else { return false }
+        return await client.accountVerifyProfilePinAsync(profileId: profileId, pin: pin)
+    }
+
     public func selectProfile(id: String, importLocal: Bool = false, pin: String? = nil) async throws {
         guard let client else { throw CoreError.Unsupported(message: "Core is unavailable.") }
         if let profile = accountStatus.profiles.first(where: { $0.id == id }), profile.hasPin {
-            guard let pin, client.accountVerifyProfilePin(profileId: id, pin: pin) else {
+            guard let pin, await client.accountVerifyProfilePinAsync(profileId: id, pin: pin) else {
                 throw CoreError.Unsupported(message: "Incorrect profile PIN.")
             }
         }
+        scheduledSyncTask?.cancel()
+        scheduledSyncTask = nil
+        syncGeneration &+= 1
         accountStatus = try await client.accountSelectProfile(profileId: id, importLocal: importLocal)
         reloadLocalState()
         if accountStatus.configured {
@@ -764,21 +801,58 @@ public final class AppModel {
     }
 
     public func syncNow() async {
-        guard let client, accountStatus.signedIn, accountStatus.configured, accountStatus.activeProfileId != nil else {
+        guard !isSigningOut,
+              client != nil,
+              accountStatus.signedIn,
+              accountStatus.configured,
+              accountStatus.activeProfileId != nil
+        else {
             return
         }
-        if isSyncing { return }
-        isSyncing = true
-        accountError = nil
-        do {
-            let result = try await client.accountSyncNow()
-            lastSyncSummary = result
-            reloadLocalState()
-        } catch {
-            accountError = error.localizedDescription
+        if let existing = activeSyncTask {
+            needsResync = true
+            await existing.value
+            return
         }
-        lastSyncFinishedAt = Date()
-        isSyncing = false
+
+        let task = Task { @MainActor [weak self] in
+            guard let self else { return }
+            self.isSyncing = true
+            defer {
+                self.isSyncing = false
+                self.activeSyncTask = nil
+            }
+            repeat {
+                self.needsResync = false
+                guard !self.isSigningOut,
+                      let client = self.client,
+                      self.accountStatus.signedIn,
+                      self.accountStatus.configured,
+                      self.accountStatus.activeProfileId != nil
+                else {
+                    break
+                }
+                let gen = self.syncGeneration
+                self.accountError = nil
+                do {
+                    let result = try await client.accountSyncNow()
+                    guard self.syncGeneration == gen, self.accountStatus.signedIn, !self.isSigningOut else {
+                        continue
+                    }
+                    self.lastSyncSummary = result
+                    self.reloadLocalState()
+                    self.lastSyncFinishedAt = Date()
+                } catch {
+                    guard self.syncGeneration == gen, self.accountStatus.signedIn, !self.isSigningOut else {
+                        continue
+                    }
+                    self.accountError = error.localizedDescription
+                    self.lastSyncFinishedAt = Date()
+                }
+            } while self.needsResync
+        }
+        activeSyncTask = task
+        await task.value
     }
 
     public func setPassphrase(_ passphrase: String) async throws {
@@ -820,9 +894,15 @@ public final class AppModel {
     public func signOut(flushFirst: Bool = true) async {
         scheduledSyncTask?.cancel()
         scheduledSyncTask = nil
+        syncGeneration &+= 1
+        needsResync = false
         guard let client else { return }
+        isSigningOut = true
+        defer { isSigningOut = false }
         do {
             accountStatus = try await client.accountSignOut(flushFirst: flushFirst)
+            syncGeneration &+= 1
+            needsResync = false
             lastSyncSummary = nil
             accountError = nil
             reloadLocalState()
@@ -833,7 +913,7 @@ public final class AppModel {
 
     /// Debounced background sync after local library/progress/settings/add-on edits.
     public func scheduleBackgroundSync() {
-        guard accountStatus.signedIn, accountStatus.configured, accountStatus.activeProfileId != nil else { return }
+        guard !isSigningOut, accountStatus.signedIn, accountStatus.configured, accountStatus.activeProfileId != nil else { return }
         scheduledSyncTask?.cancel()
         scheduledSyncTask = Task { [weak self] in
             try? await Task.sleep(for: .seconds(5))
@@ -1027,25 +1107,71 @@ public final class AppModel {
 
     // MARK: - Deep Links
 
-    /// Handles `stremio://` and `polarity://` deep links safely (add-on links always require explicit confirmation).
+    /// Validates a deep-linked add-on manifest URL: strictly `https://`, public routable host
+    /// (rejects localhost, local/internal/metadata names, and private/loopback/link-local/ULA IPs),
+    /// no embedded credentials or fragment, and path ending with `/manifest.json`.
+    public static func validatedDeepLinkAddonURL(_ raw: String) -> String? {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty,
+              trimmed.rangeOfCharacter(from: .controlCharacters) == nil,
+              let comps = URLComponents(string: trimmed),
+              comps.scheme?.lowercased() == "https",
+              comps.user == nil,
+              comps.password == nil,
+              comps.fragment == nil,
+              let host = comps.host,
+              !host.isEmpty
+        else {
+            return nil
+        }
+        // Reject raw `@` in authority even if URLComponents accepted an unusual encoding.
+        if let schemeEnd = trimmed.range(of: "://") {
+            let afterScheme = trimmed[schemeEnd.upperBound...]
+            let authority = afterScheme.split(separator: "/", maxSplits: 1).first ?? ""
+            if authority.contains("@") {
+                return nil
+            }
+        }
+        if let port = comps.port, !(1...65535).contains(port) {
+            return nil
+        }
+        let path = comps.path
+        let encodedPath = comps.percentEncodedPath
+        guard path.hasSuffix("/manifest.json"),
+              !path.split(separator: "/").contains(".."),
+              !encodedPath.lowercased().contains("%2e%2e")
+        else {
+            return nil
+        }
+        guard !CoreDiagnostics.isNonPublicHost(host) else {
+            return nil
+        }
+        return comps.url?.absoluteString
+    }
+
+    /// Handles `stremio://` and `polarity://` deep links safely (add-on links are strictly validated
+    /// and always require explicit confirmation).
     public func handleDeepLink(_ url: URL) {
         lastDeepLink = url
         guard let scheme = url.scheme?.lowercased() else { return }
         if scheme == "stremio" {
-            let converted = url.absoluteString.replacingOccurrences(
-                of: "stremio://",
-                with: "https://",
-                options: [.anchored, .caseInsensitive]
-            )
-            pendingAddonURL = converted
+            let raw = url.absoluteString
+            guard let prefixRange = raw.range(of: "stremio://", options: [.anchored, .caseInsensitive]) else {
+                return
+            }
+            let rest = String(raw[prefixRange.upperBound...])
+            guard !rest.isEmpty, !rest.hasPrefix("/") else { return }
+            let converted = "https://\(rest)"
+            guard let validated = Self.validatedDeepLinkAddonURL(converted) else { return }
+            pendingAddonURL = validated
             showingSettings = true
         } else if scheme == "polarity" {
             let comps = URLComponents(url: url, resolvingAgainstBaseURL: false)
             let host = url.host?.lowercased()
             if host == "addon",
                let manifestURL = comps?.queryItems?.first(where: { $0.name == "url" })?.value,
-               !manifestURL.isEmpty {
-                pendingAddonURL = manifestURL
+               let validated = Self.validatedDeepLinkAddonURL(manifestURL) {
+                pendingAddonURL = validated
                 showingSettings = true
             } else if host == "tv" || host == "tv-sign-in" || host == "sign-in" {
                 let rawCode = comps?.queryItems?.first(where: { $0.name == "code" })?.value
@@ -1076,14 +1202,19 @@ public final class AppModel {
             } else if host == "settings" {
                 showingSettings = true
             } else if host == "home" {
+                suppressNextTabDrawerClose = false
                 selectedTab = .home
             } else if host == "discover" {
+                suppressNextTabDrawerClose = false
                 selectedTab = .discover
             } else if host == "anime" {
+                suppressNextTabDrawerClose = false
                 selectedTab = .anime
             } else if host == "library" {
+                suppressNextTabDrawerClose = false
                 selectedTab = .library
             } else if host == "search" {
+                suppressNextTabDrawerClose = false
                 selectedTab = .search
             }
         } else if scheme == "https" || scheme == "http" {

@@ -22,11 +22,17 @@ public final class GameControllerMonitor {
     /// Fires with `(controllerName, connected)` on connect/disconnect when `controllerAlertsEnabled` is true.
     public var onConnectionChange: ((String, Bool) -> Void)?
 
+    private enum RepeatSource: Equatable {
+        case button(Action)
+        case stick
+    }
+
     private let defaults: UserDefaults
     private var connectObserver: NSObjectProtocol?
     private var disconnectObserver: NSObjectProtocol?
     private var repeatTask: Task<Void, Never>?
     private var heldRepeatAction: Action?
+    private var heldRepeatSource: RepeatSource?
 
     // Keys shared with `ControllerSettingsView` (`SettingsPagesView.swift`).
     private static let alertsKey = "polarity.prefs.controllerAlerts"
@@ -128,28 +134,30 @@ public final class GameControllerMonitor {
         }
     }
 
-    private func beginRepeating(_ action: Action) {
-        if heldRepeatAction == action, repeatTask != nil { return }
+    private func beginRepeating(_ action: Action, source: RepeatSource) {
+        if heldRepeatAction == action, heldRepeatSource == source, repeatTask != nil { return }
         stopRepeating()
         heldRepeatAction = action
+        heldRepeatSource = source
         onAction?(action)
         let interval = repeatIntervalSeconds
         repeatTask = Task { [weak self] in
             // Initial hold delay slightly longer than subsequent repeats, scaled by `padRepeat`.
             try? await Task.sleep(for: .seconds(interval * 1.45))
             while !Task.isCancelled {
-                guard let self, self.heldRepeatAction == action else { break }
+                guard let self, self.heldRepeatAction == action, self.heldRepeatSource == source else { break }
                 self.onAction?(action)
                 try? await Task.sleep(for: .seconds(self.repeatIntervalSeconds))
             }
         }
     }
 
-    private func stopRepeating(ifMatching action: Action? = nil) {
-        if let action, heldRepeatAction != action { return }
+    private func stopRepeating(ifMatching source: RepeatSource? = nil) {
+        if let source, heldRepeatSource != source { return }
         repeatTask?.cancel()
         repeatTask = nil
         heldRepeatAction = nil
+        heldRepeatSource = nil
     }
 
     private func attachHandlers(to controller: GCController) {
@@ -163,9 +171,9 @@ public final class GameControllerMonitor {
                 Task { @MainActor in
                     guard let self else { return }
                     if pressed {
-                        self.beginRepeating(action)
+                        self.beginRepeating(action, source: .button(action))
                     } else {
-                        self.stopRepeating(ifMatching: action)
+                        self.stopRepeating(ifMatching: .button(action))
                     }
                 }
             },
@@ -173,25 +181,25 @@ public final class GameControllerMonitor {
                 Task { @MainActor in
                     guard let self else { return }
                     guard self.leftStickEnabled else {
-                        self.stopRepeating()
+                        self.stopRepeating(ifMatching: .stick)
                         return
                     }
                     let threshold = self.stickDeadzone
                     if abs(xValue) >= abs(yValue) {
                         if xValue <= -threshold {
-                            self.beginRepeating(.seekBackward)
+                            self.beginRepeating(.seekBackward, source: .stick)
                         } else if xValue >= threshold {
-                            self.beginRepeating(.seekForward)
+                            self.beginRepeating(.seekForward, source: .stick)
                         } else {
-                            self.stopRepeating()
+                            self.stopRepeating(ifMatching: .stick)
                         }
                     } else {
                         if yValue >= threshold {
-                            self.beginRepeating(.volumeUp)
+                            self.beginRepeating(.volumeUp, source: .stick)
                         } else if yValue <= -threshold {
-                            self.beginRepeating(.volumeDown)
+                            self.beginRepeating(.volumeDown, source: .stick)
                         } else {
-                            self.stopRepeating()
+                            self.stopRepeating(ifMatching: .stick)
                         }
                     }
                 }

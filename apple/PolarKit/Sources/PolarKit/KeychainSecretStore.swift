@@ -7,6 +7,7 @@ import Security
 /// credentials survive migration cleanly.
 public final class KeychainSecretStore: KeychainStore, Sendable {
     public let service: String
+    private let writeLock = NSLock()
 
     public init(service: String = "app.getpolar.desktop") {
         self.service = service
@@ -33,6 +34,9 @@ public final class KeychainSecretStore: KeychainStore, Sendable {
     }
 
     public func set(name: String, value: Data) throws {
+        writeLock.lock()
+        defer { writeLock.unlock() }
+
         let query: [CFString: Any] = [
             kSecClass: kSecClassGenericPassword,
             kSecAttrService: service,
@@ -40,6 +44,7 @@ public final class KeychainSecretStore: KeychainStore, Sendable {
         ]
         let attributes: [CFString: Any] = [
             kSecValueData: value,
+            kSecAttrAccessible: kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly,
         ]
         let updateStatus = SecItemUpdate(query as CFDictionary, attributes as CFDictionary)
         if updateStatus == errSecSuccess {
@@ -53,12 +58,23 @@ public final class KeychainSecretStore: KeychainStore, Sendable {
         addQuery[kSecValueData] = value
         addQuery[kSecAttrAccessible] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
         let addStatus = SecItemAdd(addQuery as CFDictionary, nil)
-        if addStatus != errSecSuccess {
-            throw mapStatus(addStatus)
+        if addStatus == errSecSuccess {
+            return
         }
+        if addStatus == errSecDuplicateItem {
+            let retryStatus = SecItemUpdate(query as CFDictionary, attributes as CFDictionary)
+            if retryStatus == errSecSuccess {
+                return
+            }
+            throw mapStatus(retryStatus)
+        }
+        throw mapStatus(addStatus)
     }
 
     public func delete(name: String) throws {
+        writeLock.lock()
+        defer { writeLock.unlock() }
+
         let query: [CFString: Any] = [
             kSecClass: kSecClassGenericPassword,
             kSecAttrService: service,

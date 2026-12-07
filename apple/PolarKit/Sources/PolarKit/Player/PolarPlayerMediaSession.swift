@@ -3,6 +3,111 @@ import Foundation
 import MediaPlayer
 import UIKit
 
+/// Bridges non-Sendable MediaPlayer command tokens to the main thread for `deinit` cleanup.
+private struct MediaSessionMainCleanupBox: @unchecked Sendable {
+    let commands: [(MPRemoteCommand, Any)]
+    let clearNowPlaying: Bool
+    let resetIdleTimer: Bool
+}
+
+/// Thread-safe teardown holder so `PolarPlayerMediaSession.deinit` can clean up observers,
+/// remote commands, Now Playing metadata, idle-timer lock, and audio session under Swift 6.
+private final class MediaSessionCleanupState: @unchecked Sendable {
+    private let lock = NSLock()
+    private var active = false
+    private var disabledIdleTimer = false
+    private var observers: [NSObjectProtocol] = []
+    private var commandTokens: [(MPRemoteCommand, Any)] = []
+    private var artworkTask: Task<Void, Never>?
+
+    func markActive() {
+        lock.lock()
+        active = true
+        lock.unlock()
+    }
+
+    func noteIdleTimerDisabled(_ disabled: Bool) {
+        lock.lock()
+        if disabled {
+            disabledIdleTimer = true
+        }
+        lock.unlock()
+    }
+
+    func setObservers(_ observers: [NSObjectProtocol]) {
+        lock.lock()
+        self.observers = observers
+        lock.unlock()
+    }
+
+    func appendCommandToken(_ command: MPRemoteCommand, token: Any) {
+        lock.lock()
+        commandTokens.append((command, token))
+        lock.unlock()
+    }
+
+    func setArtworkTask(_ task: Task<Void, Never>?) {
+        lock.lock()
+        let previous = artworkTask
+        artworkTask = task
+        lock.unlock()
+        previous?.cancel()
+    }
+
+    func teardown(deactivateAudioSession: @escaping @Sendable () -> Void) {
+        lock.lock()
+        let wasActive = active
+        let resetIdle = wasActive || disabledIdleTimer
+        let obs = observers
+        let cmds = commandTokens
+        let art = artworkTask
+        active = false
+        disabledIdleTimer = false
+        observers.removeAll()
+        commandTokens.removeAll()
+        artworkTask = nil
+        lock.unlock()
+
+        art?.cancel()
+        for o in obs {
+            NotificationCenter.default.removeObserver(o)
+        }
+
+        guard wasActive || resetIdle || !cmds.isEmpty else { return }
+        let box = MediaSessionMainCleanupBox(
+            commands: cmds,
+            clearNowPlaying: wasActive,
+            resetIdleTimer: resetIdle
+        )
+        let finishOnMain: @MainActor @Sendable () -> Void = {
+            if box.resetIdleTimer {
+                UIApplication.shared.isIdleTimerDisabled = false
+            }
+            for (cmd, token) in box.commands {
+                cmd.removeTarget(token)
+                cmd.isEnabled = false
+            }
+            if box.clearNowPlaying {
+                MPNowPlayingInfoCenter.default().nowPlayingInfo = nil
+            }
+        }
+        if Thread.isMainThread {
+            MainActor.assumeIsolated {
+                finishOnMain()
+            }
+        } else {
+            DispatchQueue.main.async {
+                MainActor.assumeIsolated {
+                    finishOnMain()
+                }
+            }
+        }
+        if wasActive {
+            deactivateAudioSession()
+        }
+    }
+}
+
 /// Manages `AVAudioSession`, headphone unplug & call interruptions, `MPNowPlayingInfoCenter`,
 /// `MPRemoteCommandCenter` (Lock Screen, Control Center, AirPods), and screen wake lock.
 @MainActor
@@ -19,15 +124,17 @@ public final class PolarPlayerMediaSession {
     private var isPlaying = false
     private var wasPlayingBeforeInterruption = false
     private var skipIntervalSeconds: Double = 10
-    private var commandTokens: [(MPRemoteCommand, Any)] = []
-    private var observers: [NSObjectProtocol] = []
+    private let cleanup = MediaSessionCleanupState()
 
     private var cachedArtworkURL: String?
     private var cachedArtwork: MPMediaItemArtwork?
-    private var artworkTask: Task<Void, Never>?
     private nonisolated static let audioSessionQueue = DispatchQueue(label: "polarity.audio-session", qos: .userInitiated)
 
     public init() {}
+
+    deinit {
+        cleanup.teardown(deactivateAudioSession: Self.deactivateAudioSessionAsync)
+    }
 
     public func configureSkipInterval(_ seconds: Int) {
         let clamped = Double(max(5, seconds))
@@ -42,6 +149,7 @@ public final class PolarPlayerMediaSession {
     public func activate() {
         guard !active else { return }
         active = true
+        cleanup.markActive()
         wasPlayingBeforeInterruption = false
 
         configureAudioSession()
@@ -98,7 +206,7 @@ public final class PolarPlayerMediaSession {
                 self?.configureAudioSession()
             }
         }
-        observers = [routeObs, interruptObs, resetObs]
+        cleanup.setObservers([routeObs, interruptObs, resetObs])
 
         let center = MPRemoteCommandCenter.shared()
         register(center.playCommand) { [weak self] _ in
@@ -151,17 +259,19 @@ public final class PolarPlayerMediaSession {
         hasNextTrack: Bool = false
     ) {
         isPlaying = !paused
+        let safePosition = position.isFinite ? max(0, position) : 0
+        let safeRate = rate.isFinite ? rate : 1.0
         var info: [String: Any] = [
             MPMediaItemPropertyTitle: title,
-            MPNowPlayingInfoPropertyElapsedPlaybackTime: max(0, position),
-            MPNowPlayingInfoPropertyPlaybackRate: paused ? 0.0 : rate,
+            MPNowPlayingInfoPropertyElapsedPlaybackTime: safePosition,
+            MPNowPlayingInfoPropertyPlaybackRate: paused ? 0.0 : safeRate,
             MPNowPlayingInfoPropertyDefaultPlaybackRate: 1.0,
             MPNowPlayingInfoPropertyMediaType: MPNowPlayingInfoMediaType.video.rawValue,
         ]
         if let subtitle, !subtitle.isEmpty {
             info[MPMediaItemPropertyAlbumTitle] = subtitle
         }
-        if duration > 0 {
+        if duration.isFinite, duration > 0 {
             info[MPMediaItemPropertyPlaybackDuration] = duration
         }
         if let artworkURL, !artworkURL.isEmpty {
@@ -175,33 +285,25 @@ public final class PolarPlayerMediaSession {
         if active {
             MPRemoteCommandCenter.shared().nextTrackCommand.isEnabled = hasNextTrack
         }
-        UIApplication.shared.isIdleTimerDisabled = !paused
+        let disableIdle = !paused
+        UIApplication.shared.isIdleTimerDisabled = disableIdle
+        cleanup.noteIdleTimerDisabled(disableIdle)
     }
 
     public func deactivate() {
-        guard active else { return }
+        let wasActive = active
         active = false
         isPlaying = false
         wasPlayingBeforeInterruption = false
 
-        artworkTask?.cancel()
-        artworkTask = nil
         cachedArtworkURL = nil
         cachedArtwork = nil
-
-        UIApplication.shared.isIdleTimerDisabled = false
-        for obs in observers {
-            NotificationCenter.default.removeObserver(obs)
+        if wasActive {
+            cleanup.teardown(deactivateAudioSession: Self.deactivateAudioSessionAsync)
+        } else {
+            cleanup.setArtworkTask(nil)
+            UIApplication.shared.isIdleTimerDisabled = false
         }
-        observers.removeAll()
-
-        for (cmd, token) in commandTokens {
-            cmd.removeTarget(token)
-            cmd.isEnabled = false
-        }
-        commandTokens.removeAll()
-        MPNowPlayingInfoCenter.default().nowPlayingInfo = nil
-        Self.deactivateAudioSessionAsync()
     }
 
     public func clearHandlers() {
@@ -235,8 +337,7 @@ public final class PolarPlayerMediaSession {
     private func loadArtwork(urlString: String) {
         cachedArtworkURL = urlString
         cachedArtwork = nil
-        artworkTask?.cancel()
-        artworkTask = Task { [weak self] in
+        let task = Task { [weak self] in
             guard let image = await ImagePipeline.shared.load(urlString: urlString, maxPixelSize: 512),
                   !Task.isCancelled,
                   let self,
@@ -249,6 +350,7 @@ public final class PolarPlayerMediaSession {
             info[MPMediaItemPropertyArtwork] = artwork
             MPNowPlayingInfoCenter.default().nowPlayingInfo = info
         }
+        cleanup.setArtworkTask(task)
     }
 
     /// Creates `MPMediaItemArtwork` outside `@MainActor` isolation so `MPNowPlayingInfoCenter`'s
@@ -273,6 +375,6 @@ public final class PolarPlayerMediaSession {
     ) {
         command.isEnabled = enabled
         let token = Self.addCommandTarget(command, handler: handler)
-        commandTokens.append((command, token))
+        cleanup.appendCommandToken(command, token: token)
     }
 }

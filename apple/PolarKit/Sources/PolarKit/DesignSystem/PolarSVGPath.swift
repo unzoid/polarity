@@ -15,9 +15,10 @@ public enum PolarSVGPath {
         var lastQuadControl: CGPoint?
         var activeCommand: Character?
 
-        while true {
+        parseLoop: while true {
             scanner.skipWhitespaceAndCommas()
-            if scanner.isAtEnd { break }
+            if scanner.isAtEnd { break parseLoop }
+            let iterStart = scanner.idx
 
             let cmd: Character
             if let nextCmd = scanner.peekCommand() {
@@ -28,12 +29,12 @@ public enum PolarSVGPath {
                 // Implicit repeated command (`M` repeats as `L`, `m` repeats as `l`).
                 cmd = prev == "M" ? "L" : (prev == "m" ? "l" : prev)
             } else {
-                break
+                break parseLoop
             }
 
             switch cmd {
             case "M", "m":
-                guard let x = scanner.nextDouble(), let y = scanner.nextDouble() else { break }
+                guard let x = scanner.nextDouble(), let y = scanner.nextDouble() else { break parseLoop }
                 let pt = cmd == "m" ? CGPoint(x: current.x + x, y: current.y + y) : CGPoint(x: x, y: y)
                 path.move(to: pt)
                 current = pt
@@ -42,7 +43,7 @@ public enum PolarSVGPath {
                 lastQuadControl = nil
 
             case "L", "l":
-                guard let x = scanner.nextDouble(), let y = scanner.nextDouble() else { break }
+                guard let x = scanner.nextDouble(), let y = scanner.nextDouble() else { break parseLoop }
                 let pt = cmd == "l" ? CGPoint(x: current.x + x, y: current.y + y) : CGPoint(x: x, y: y)
                 path.addLine(to: pt)
                 current = pt
@@ -50,7 +51,7 @@ public enum PolarSVGPath {
                 lastQuadControl = nil
 
             case "H", "h":
-                guard let x = scanner.nextDouble() else { break }
+                guard let x = scanner.nextDouble() else { break parseLoop }
                 let pt = CGPoint(x: cmd == "h" ? current.x + x : x, y: current.y)
                 path.addLine(to: pt)
                 current = pt
@@ -58,7 +59,7 @@ public enum PolarSVGPath {
                 lastQuadControl = nil
 
             case "V", "v":
-                guard let y = scanner.nextDouble() else { break }
+                guard let y = scanner.nextDouble() else { break parseLoop }
                 let pt = CGPoint(x: current.x, y: cmd == "v" ? current.y + y : y)
                 path.addLine(to: pt)
                 current = pt
@@ -68,7 +69,7 @@ public enum PolarSVGPath {
             case "C", "c":
                 guard let x1 = scanner.nextDouble(), let y1 = scanner.nextDouble(),
                       let x2 = scanner.nextDouble(), let y2 = scanner.nextDouble(),
-                      let x = scanner.nextDouble(), let y = scanner.nextDouble() else { break }
+                      let x = scanner.nextDouble(), let y = scanner.nextDouble() else { break parseLoop }
                 let rel = (cmd == "c")
                 let c1 = rel ? CGPoint(x: current.x + x1, y: current.y + y1) : CGPoint(x: x1, y: y1)
                 let c2 = rel ? CGPoint(x: current.x + x2, y: current.y + y2) : CGPoint(x: x2, y: y2)
@@ -80,7 +81,7 @@ public enum PolarSVGPath {
 
             case "S", "s":
                 guard let x2 = scanner.nextDouble(), let y2 = scanner.nextDouble(),
-                      let x = scanner.nextDouble(), let y = scanner.nextDouble() else { break }
+                      let x = scanner.nextDouble(), let y = scanner.nextDouble() else { break parseLoop }
                 let rel = (cmd == "s")
                 let c1: CGPoint = if let prev = lastCubicControl {
                     CGPoint(x: 2 * current.x - prev.x, y: 2 * current.y - prev.y)
@@ -96,7 +97,7 @@ public enum PolarSVGPath {
 
             case "Q", "q":
                 guard let x1 = scanner.nextDouble(), let y1 = scanner.nextDouble(),
-                      let x = scanner.nextDouble(), let y = scanner.nextDouble() else { break }
+                      let x = scanner.nextDouble(), let y = scanner.nextDouble() else { break parseLoop }
                 let rel = (cmd == "q")
                 let c = rel ? CGPoint(x: current.x + x1, y: current.y + y1) : CGPoint(x: x1, y: y1)
                 let end = rel ? CGPoint(x: current.x + x, y: current.y + y) : CGPoint(x: x, y: y)
@@ -106,7 +107,7 @@ public enum PolarSVGPath {
                 lastCubicControl = nil
 
             case "T", "t":
-                guard let x = scanner.nextDouble(), let y = scanner.nextDouble() else { break }
+                guard let x = scanner.nextDouble(), let y = scanner.nextDouble() else { break parseLoop }
                 let rel = (cmd == "t")
                 let c: CGPoint = if let prev = lastQuadControl {
                     CGPoint(x: 2 * current.x - prev.x, y: 2 * current.y - prev.y)
@@ -123,7 +124,7 @@ public enum PolarSVGPath {
                 guard let rx = scanner.nextDouble(), let ry = scanner.nextDouble(),
                       let rotation = scanner.nextDouble(),
                       let largeArc = scanner.nextFlag(), let sweep = scanner.nextFlag(),
-                      let x = scanner.nextDouble(), let y = scanner.nextDouble() else { break }
+                      let x = scanner.nextDouble(), let y = scanner.nextDouble() else { break parseLoop }
                 let rel = (cmd == "a")
                 let end = rel ? CGPoint(x: current.x + x, y: current.y + y) : CGPoint(x: x, y: y)
                 addSVGArc(
@@ -148,7 +149,12 @@ public enum PolarSVGPath {
                 activeCommand = nil
 
             default:
-                break
+                break parseLoop
+            }
+
+            // Guarantee strict monotonic progress on every iteration so malformed tokens can never loop forever.
+            if scanner.idx <= iterStart {
+                break parseLoop
             }
         }
         return path
@@ -240,7 +246,11 @@ public enum PolarSVGPath {
             dTheta += 2.0 * .pi
         }
 
-        let segments = max(1, Int(ceil(abs(dTheta) / (.pi * 0.5))))
+        guard theta1.isFinite, dTheta.isFinite, cx.isFinite, cy.isFinite, rx.isFinite, ry.isFinite else {
+            path.addLine(to: p2)
+            return
+        }
+        let segments = max(1, min(64, Int(ceil(abs(dTheta) / (.pi * 0.5)))))
         let delta = dTheta / Double(segments)
         let alpha = (4.0 / 3.0) * tan(delta * 0.25)
 
@@ -330,7 +340,7 @@ public enum PolarSVGPath {
             }
             while idx < chars.count {
                 let c = chars[idx]
-                if c.isNumber {
+                if c.isASCII && c.isNumber {
                     idx += 1
                 } else if c == "." && !sawDot && !sawExp {
                     sawDot = true
@@ -345,8 +355,8 @@ public enum PolarSVGPath {
                     break
                 }
             }
-            guard idx > start else { return nil }
-            return Double(String(chars[start..<idx]))
+            guard idx > start, let value = Double(String(chars[start..<idx])), value.isFinite else { return nil }
+            return value
         }
     }
 }
