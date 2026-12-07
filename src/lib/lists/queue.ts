@@ -2,13 +2,14 @@ import { isRecord, num } from "../parse";
 import { isHttpOffline, type StorageSlice } from "../syncCore/http";
 import { flushSyncQueue, readQueue, writeQueue, type FlushResult } from "../syncCore/queue";
 import { ListError, SignedOut, type Caller, type EntryChange, type ListEntry, type ListStatus } from "./entry";
-import { listClient, liveLink, saveLink, type Link, type ListClient, type ListService } from "./services";
+import { getLink, listClient, listLinkChanged, liveLink, saveLink, type Link, type ListClient, type ListService } from "./services";
 
 export type { FlushResult };
 export type ListOp = { kind: "watched"; mediaId: number; episode: number; total: number | null } | { kind: "set"; mediaId: number; change: EntryChange } | { kind: "remove"; mediaId: number };
 export interface QueueDeps {
   storage: StorageSlice; liveLink: (space: string | null, renew: boolean) => Promise<Link | undefined>;
   saveLink: (space: string | null, link: Link) => Promise<void>; client: Pick<ListClient, "entryFor" | "saveEntry" | "deleteEntry" | "name">;
+  getLink?: (space: string | null) => Promise<Link | undefined>; onLinkRefused?: () => void;
 }
 
 export function afterWatching(entry: ListEntry | null, episode: number, total: number | null | undefined): EntryChange | null {
@@ -23,7 +24,11 @@ export function afterWatching(entry: ListEntry | null, episode: number, total: n
 }
 
 export const queueKey = (service: ListService, space: string | null) => `polar.lists.queue.${service}.${space ?? "local"}`;
-const realDeps = (service: ListService): QueueDeps => ({ storage: localStorage, liveLink: (space, renew) => liveLink(service, space, renew), saveLink: (space, link) => saveLink(service, space, link), client: listClient(service) });
+const realDeps = (service: ListService): QueueDeps => ({
+  storage: localStorage, liveLink: (space, renew) => liveLink(service, space, renew),
+  saveLink: (space, link) => saveLink(service, space, link), getLink: (space) => getLink(service, space),
+  onLinkRefused: listLinkChanged, client: listClient(service),
+});
 
 export function readOp(v: unknown): ListOp | undefined {
   if (!isRecord(v)) return undefined;
@@ -64,6 +69,7 @@ export const flush = (service: ListService, space: string | null, deps: QueueDep
   flushSyncQueue<ListOp, Link>({
     storage: deps.storage, key: queueKey(service, space), maxOps: 200, readOp,
     liveLink: (renew) => deps.liveLink(space, renew), saveLink: (link) => deps.saveLink(space, link),
+    getLink: deps.getLink ? () => deps.getLink!(space) : undefined, onLinkRefused: deps.onLinkRefused,
     nextBatch: (ops) => [ops[0]], sendBatch: ([op], link) => send(op, link.userId, { token: link.token }, deps.client),
     isSignedOut: (e) => e instanceof SignedOut, isOffline: (e) => isHttpOffline(e, ListError),
     onRefused: () => console.warn(`${deps.client.name}: a list change was refused and dropped`),

@@ -29,6 +29,7 @@ export function isDirectDownloadUrl(url?: string): boolean {
 
 const claimed = new Set<string>();
 const batches = new Map<string, Batch>();
+const activeRuns = new Map<string, symbol>();
 const wakers = new Map<string, Set<() => void>>();
 const listeners = createListeners();
 
@@ -60,9 +61,22 @@ const isDiskFullError = (err?: string) => !!err && /low disk space|no space left
 export async function runBatch(key: string, item: MetaPreview, videos: Video[], deps: BatchDeps): Promise<Batch> {
   const running = batches.get(key);
   if (running && (running.state === "running" || running.state === "paused")) return running;
-  put({ key, state: "running", total: videos.length, done: 0, failed: 0 });
-  const now = () => batches.get(key)!;
-  const update = (patch: Partial<Batch>) => put({ ...now(), ...patch });
+  const prevWakers = wakers.get(key);
+  const runToken = Symbol(key);
+  activeRuns.set(key, runToken);
+  const myWakers = new Set<() => void>();
+  wakers.set(key, myWakers);
+  prevWakers?.forEach((fn) => fn());
+  let lastBatch: Batch = { key, state: "running", total: videos.length, done: 0, failed: 0 };
+  put(lastBatch);
+  const isCurrent = () => activeRuns.get(key) === runToken;
+  const now = (): Batch => (isCurrent() ? (batches.get(key) ?? lastBatch) : { ...lastBatch, state: "cancelled" });
+  const isCancelled = () => !isCurrent() || now().state === "cancelled";
+  const update = (patch: Partial<Batch>) => {
+    if (!isCurrent()) return;
+    lastBatch = { ...now(), ...patch };
+    put(lastBatch);
+  };
   const done = () => {
     update({ done: now().done + 1, ...CLEAR });
     return true;
@@ -78,21 +92,22 @@ export async function runBatch(key: string, item: MetaPreview, videos: Video[], 
 
   const wait = (ms: number) =>
     new Promise<void>((resolve) => {
-      const set = wakers.get(key) ?? wakers.set(key, new Set()).get(key)!;
-      const wake = () => { if (set.delete(wake)) resolve(); };
-      set.add(wake);
+      if (isCancelled()) return resolve();
+      const wake = () => { if (myWakers.delete(wake)) resolve(); };
+      myWakers.add(wake);
       void deps.sleep(ms).then(wake);
     });
 
   const go = async () => {
-    while (now().state === "paused") await wait(POLL_MS);
-    return now().state !== "cancelled";
+    while (isCurrent() && now().state === "paused") await wait(POLL_MS);
+    return !isCancelled();
   };
 
   const holdOff = async () => {
     for (;;) {
       if (!(await go())) return true;
       const held = (await deps.hold?.()) ?? null;
+      if (isCancelled()) return true;
       if (!held) {
         if (now().held) update({ held: undefined });
         return false;
@@ -106,6 +121,7 @@ export async function runBatch(key: string, item: MetaPreview, videos: Video[], 
   const follow = async (videoId: string): Promise<"done" | "cancelled" | { failed: string | undefined }> => {
     for (;;) {
       const s = await deps.status(videoId);
+      if (isCancelled()) break;
       if (!s || s.state === "failed" || s.state === "done") return s?.state === "done" ? "done" : { failed: s?.error };
       update({ fraction: s.fraction });
       if (now().state === "paused") {
@@ -113,23 +129,24 @@ export async function runBatch(key: string, item: MetaPreview, videos: Video[], 
         if (!(await go())) break;
         await deps.resume(videoId);
       }
-      if (now().state === "cancelled") break;
+      if (isCancelled()) break;
       await wait(POLL_MS);
-      if (now().state === "cancelled") break;
+      if (isCancelled()) break;
     }
-    await deps.remove(videoId);
+    if (isCurrent()) await deps.remove(videoId);
     return "cancelled";
   };
 
   const resumeAndFollow = async (videoId: string, paused?: boolean, fraction?: number) => {
     if (paused) await deps.resume(videoId);
+    if (isCancelled()) return "cancelled" as const;
     update({ current: videoId, fraction });
     return follow(videoId);
   };
 
   const tryStart = async (video: Video, list: RankedStream[]) => {
     let error: string | undefined;
-    while (list.length > 0 && now().state !== "cancelled") {
+    while (list.length > 0 && !isCancelled()) {
       const why = await deps.start(item, video, list.shift()!);
       if (!why) return { started: true, error };
       error = why;
@@ -140,6 +157,7 @@ export async function runBatch(key: string, item: MetaPreview, videos: Video[], 
   const processVideo = async (video: Video): Promise<boolean> => {
     if (!(await go())) return false;
     const before = await deps.status(video.id);
+    if (isCancelled()) return false;
     if (before?.state === "done") return done();
     if (before && (before.state === "downloading" || before.state === "paused")) {
       const res = await resumeAndFollow(video.id, before.state === "paused", before.fraction);
@@ -147,8 +165,8 @@ export async function runBatch(key: string, item: MetaPreview, videos: Video[], 
       if (res === "cancelled") return stop();
     }
     if (await holdOff()) return false;
-    while (claimed.has(video.id) && now().state !== "cancelled") await wait(POLL_MS);
-    if (now().state === "cancelled") return false;
+    while (claimed.has(video.id) && !isCancelled()) await wait(POLL_MS);
+    if (isCancelled()) return false;
 
     claimed.add(video.id);
     let candidates: RankedStream[] = [];
@@ -157,11 +175,11 @@ export async function runBatch(key: string, item: MetaPreview, videos: Video[], 
     let startErr: string | undefined;
     try {
       existing = await deps.status(video.id);
-      if (!existing || existing.state === "failed") {
+      if (!isCancelled() && (!existing || existing.state === "failed")) {
         const all = await deps.sources(video).catch(() => []);
         const wrong = findWrongTitles(all, item.name ? { names: [item.name], episodeTitle: video.title || null, isSeries: item.type === "series" } : undefined);
         candidates = all.filter((s) => isDirectDownloadUrl(s.stream.url) && !s.otherEpisode && !wrong.has(s)).slice(0, MAX_CANDIDATES);
-        if (now().state !== "cancelled" && candidates.length > 0) {
+        if (!isCancelled() && candidates.length > 0) {
           ({ started: startedHere, error: startErr } = await tryStart(video, candidates));
           if (startedHere) existing = undefined;
         }
@@ -170,8 +188,8 @@ export async function runBatch(key: string, item: MetaPreview, videos: Video[], 
       claimed.delete(video.id);
     }
 
-    if (now().state === "cancelled") {
-      if (startedHere) await deps.remove(video.id);
+    if (isCancelled()) {
+      if (startedHere && isCurrent()) await deps.remove(video.id);
       return stop();
     }
     if (existing?.state === "done") return done();
@@ -179,7 +197,7 @@ export async function runBatch(key: string, item: MetaPreview, videos: Video[], 
 
     let outcome = await resumeAndFollow(video.id, existing?.state === "paused");
     let lastError = typeof outcome === "object" ? outcome.failed : undefined;
-    while (typeof outcome === "object" && candidates.length > 0 && now().state !== "cancelled" && !isDiskFullError(lastError)) {
+    while (typeof outcome === "object" && candidates.length > 0 && !isCancelled() && !isDiskFullError(lastError)) {
       const next = await tryStart(video, candidates);
       if (!next.started) {
         lastError = next.error ?? lastError;
@@ -191,8 +209,13 @@ export async function runBatch(key: string, item: MetaPreview, videos: Video[], 
     return outcome === "done" ? done() : outcome === "cancelled" ? stop() : fail(lastError ?? "Download failed.");
   };
 
-  for (const video of videos) if (!(await processVideo(video))) break;
-  wakers.delete(key);
-  if (now().state !== "cancelled") update({ state: "finished", ...CLEAR });
-  return now();
+  for (const video of videos) if (isCancelled() || !(await processVideo(video))) break;
+  if (wakers.get(key) === myWakers) wakers.delete(key);
+  if (isCurrent()) {
+    if (now().state !== "cancelled") update({ state: "finished", ...CLEAR });
+    const result = now();
+    activeRuns.delete(key);
+    return result;
+  }
+  return { ...lastBatch, state: "cancelled" };
 }

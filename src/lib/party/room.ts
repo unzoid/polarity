@@ -222,10 +222,15 @@ export function createPartyRoom(deps: PartyDeps) {
     if (ok) note(self!, "synced everyone");
     return ok;
   }
+  function clearLockedRefusals() {
+    for (const [id, entry] of answered) if (entry.refuse === "locked") answered.delete(id);
+  }
   function setRules(patch: Partial<Omit<RoomRules, "v">>) {
     if (!isHost()) return;
+    const wasLocked = state!.rules.locked;
     const rules = { ...state!.rules, ...patch, v: state!.rules.v + 1 };
     rt.rulesBy = self!.id;
+    if (wasLocked && !rules.locked) clearLockedRefusals();
     update({ rules });
     sayRules(rules, self!.id);
     sendRules();
@@ -339,10 +344,11 @@ export function createPartyRoom(deps: PartyDeps) {
     rules(msg) {
       const st = state!, cur = st.rules, { rules, from } = msg;
       if (!(from === st.hostId && from !== rt.rulesBy && rt.presenceSeen) && (rules.v < cur.v || (rules.v === cur.v && from <= rt.rulesBy))) return;
-      if ((from !== st.hostId && from !== rules.host && cur.v !== 0) || (rt.presenceSeen && !inRoom(from) && from !== self!.id)) return;
+      if ((from !== st.hostId && from !== cur.host && cur.v !== 0) || (rt.presenceSeen && !inRoom(from) && from !== self!.id)) return;
       if (rules.out.includes(self!.id)) return exitWith(KICKED);
       if (rules.v !== cur.v || from !== rt.rulesBy) sayRules(rules, from);
       rt.rulesBy = from;
+      if (cur.locked && !rules.locked) clearLockedRefusals();
       update({ rules });
       if (state!.knocking && rules.approve) clearJoinTimeout();
       st.members.filter((m) => rules.out.includes(m.id) && !cur.out.includes(m.id)).forEach((m) => note(m, "was removed by the host"));
@@ -351,7 +357,7 @@ export function createPartyRoom(deps: PartyDeps) {
     },
     admit(msg) {
       if (msg.from === state!.hostId && msg.to !== self!.id && !admitted.has(msg.to)) { admitted.add(msg.to); refreshMembers(); }
-      if (msg.to !== self!.id || !inRoom(msg.from)) return;
+      if (msg.to !== self!.id || (state!.hostId ? msg.from !== state!.hostId : !inRoom(msg.from))) return;
       if (!state!.knocking) renew("the host still has me knocking");
       letIn();
     },
@@ -383,7 +389,6 @@ export function createPartyRoom(deps: PartyDeps) {
         if (cur) describe(cur, next);
       }
       update({ playback: next });
-      if (state!.knocking && state!.rules.v === 0) letIn();
       joined();
       hostDuty();
     },
@@ -513,7 +518,7 @@ export function createPartyRoom(deps: PartyDeps) {
       const a = answered.get(k.id);
       if (a && clockNow - a.at < LIMIT.duty) continue;
       if (state!.rules.locked) answerKnock(k.id, "locked");
-      else if (a || !state!.rules.approve) answerKnock(k.id);
+      else if (admitted.has(k.id) || !state!.rules.approve) answerKnock(k.id);
     }
     for (const m of state!.members) state!.rules.wait && m.waiting && !m.away && !m.lost ? waitingSince.set(m.id, waitingSince.get(m.id) ?? now) : waitingSince.delete(m.id);
     for (const id of waitingSince.keys()) if (!inRoom(id)) waitingSince.delete(id);

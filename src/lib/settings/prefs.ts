@@ -190,8 +190,10 @@ function snapshotForKey<K extends keyof Prefs>(key: K): () => Prefs[K] {
 export function usePref<K extends keyof Prefs>(key: K): Prefs[K];
 export function usePref<K extends keyof Prefs>(key: K | undefined): Prefs[K] | undefined;
 export function usePref<K extends keyof Prefs>(key: K | undefined): Prefs[K] | undefined {
+  const snap = key !== undefined ? snapshotForKey(key) : getUndefined;
   return useSyncExternalStore(
     key !== undefined ? subscribeForKey(key) : noopSubscribe,
-    key !== undefined ? snapshotForKey(key) : getUndefined,
+    snap,
+    snap,
   );
 }

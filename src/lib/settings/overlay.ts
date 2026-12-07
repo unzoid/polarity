@@ -11,7 +11,12 @@ const store = createStore<{ open: boolean; page: PageId | null; embedded: boolea
 });
 
 export function openSettings(page?: string, opts?: { embedded?: boolean; settingId?: string }) {
-  store.set({ open: true, page: (page as PageId) ?? null, embedded: !!opts?.embedded, settingId: opts?.settingId ?? null });
+  store.set((cur) => ({
+    open: true,
+    page: (page as PageId) ?? null,
+    embedded: opts?.embedded ?? (cur.open ? cur.embedded : false),
+    settingId: opts?.settingId ?? null,
+  }));
 }
 
 export function closeSettings() {

@@ -107,6 +107,7 @@ export async function readLetterboxdFiles(files: { name: string; size: number; b
   for (const f of files) {
     if (f.size > MAX_PICKED_BYTES) throw new Error(`${f.name} is too large for a Letterboxd export.`);
     const bytes = await f.bytes();
+    if (bytes.length > MAX_PICKED_BYTES) throw new Error(`${f.name} is too large for a Letterboxd export.`);
     if (/\.zip$/i.test(f.name) || (bytes[0] === 0x50 && bytes[1] === 0x4b)) {
       for (const [path, text] of await zipText(bytes, (p) => !!exportFile(p))) texts.push({ path, text });
     } else texts.push({ path: f.name, text: new TextDecoder().decode(bytes) });

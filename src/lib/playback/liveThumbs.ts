@@ -100,7 +100,8 @@ export function createLiveThumbController({
           const frame: LiveThumbFrame = { dataUrl: res.dataUrl, width: res.width, height: res.height, pts: res.pts, bucket: res.bucket };
           putCached(frame);
           if (res.bucket !== job.bucket) putCached({ ...frame, bucket: job.bucket });
-          if (wantedBucket === job.bucket || pending === null) setState({ frame, loading: pending !== null });
+          if (wantedBucket === job.bucket) setState({ frame, loading: pending !== null });
+          else if (pending === null) setState({ loading: false });
         } else if (res.status === "unavailable") {
           clearQueue();
           setState({ frame: null, loading: false, unavailable: true });
@@ -133,7 +134,7 @@ export function createLiveThumbController({
         }, delay);
       }
     },
-    cancel() { clearQueue(); if (inFlightBucket === null) setState({ loading: false }); },
+    cancel() { clearQueue(); setState({ loading: false }); },
     getState: () => state,
     subscribe: listeners.subscribe,
     dispose() { disposed = true; clearQueue(); inFlightBucket = null; cache.clear(); },

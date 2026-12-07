@@ -10,7 +10,7 @@ export interface JoinRequest { id: string; name: string; }
 export interface JoinChannel { send(message: Record<string, unknown>): void; close(): void; }
 export interface DeskRoom { code: string | null; locked: boolean; }
 export interface JoinDeps {
-  connect(topic: string, onMessage: (message: Record<string, unknown>) => void, onReady: () => void): JoinChannel;
+  connect(topic: string, onMessage: (message: Record<string, unknown>) => void, onReady: () => void, onClose?: () => void): JoinChannel;
   randomBytes(n: number): Uint8Array; newId(): string; after(fn: () => void, ms: number): () => void; subtle: SubtleCrypto;
 }
 export const REFUSALS: Record<JoinRefusal, string> = {
@@ -65,52 +65,102 @@ export function parseJoinMessage(raw: Record<string, unknown>): JoinMessage | nu
 }
 
 export function createJoinDesk(deps: JoinDeps, room: () => DeskRoom, mode: () => JoinMode) {
-  interface Live { token: string; pair: CryptoKeyPair; pub: PublicKey; channel: JoinChannel; ready: boolean; }
+  interface Live { token: string; pair: CryptoKeyPair; pub: PublicKey; channel: JoinChannel; ready: boolean; retired: boolean; closed: boolean; sending: number; }
   interface Pending extends JoinRequest { key: CryptoKey; live: Live; expire: () => void; }
+  const RECONNECT_BASE_MS = 1000, RECONNECT_MAX_MS = 30_000;
   let live: Live[] = [], pending: Pending[] = [], current: string | null = null, stopRotation: (() => void) | null = null;
-  let stopped = false, heardInTurn = Promise.resolve();
-  const listeners = createListeners(), heard = new Set<string>();
+  let stopped = false, heardInTurn = Promise.resolve(), rotateGen = 0, reconnectAttempt = 0;
+  const listeners = createListeners(), heard = new Set<string>(), retiring = new Set<Live>();
 
+  function maybeCloseRetired(l: Live) {
+    if (!l.retired || l.closed || l.sending > 0 || pending.some((p) => p.live === l)) return;
+    l.closed = true;
+    retiring.delete(l);
+    l.channel.close();
+  }
+  function dropClosed(l: Live) {
+    if (stopped || l.closed) return;
+    l.closed = true;
+    l.retired = true;
+    l.ready = false;
+    live = live.filter((x) => x !== l);
+    retiring.delete(l);
+    l.channel.close();
+    const dropped = pending.filter((p) => p.live === l);
+    if (dropped.length) {
+      dropped.forEach((p) => p.expire());
+      pending = pending.filter((p) => p.live !== l);
+    }
+    if (current === l.token) {
+      current = null;
+      stopRotation?.();
+      const wait = Math.min(RECONNECT_BASE_MS * 2 ** reconnectAttempt, RECONNECT_MAX_MS);
+      reconnectAttempt = Math.min(reconnectAttempt + 1, 10);
+      stopRotation = deps.after(rotate, wait);
+    }
+    listeners.emit();
+  }
   function rotate() {
     if (stopped) return;
-    live.slice(0, -1).forEach((l) => l.channel.close());
+    stopRotation?.();
+    stopRotation = null;
+    for (const l of live.slice(0, -1)) {
+      l.retired = true;
+      if (l.sending > 0 || pending.some((p) => p.live === l)) retiring.add(l);
+      else maybeCloseRetired(l);
+    }
     live = live.slice(-1);
+    const myGen = ++rotateGen;
     void (async () => {
       const { pair, pub } = await keyPair(deps.subtle), bytes = new Uint8Array(32);
       bytes.set(deps.randomBytes(16));
       bytes.set(await fingerprint(deps.subtle, pub), 16);
       const token = b64url(bytes), topic = await joinTopic(deps.subtle, token);
-      if (stopped) return;
+      if (stopped || myGen !== rotateGen) return;
       current = token;
-      const l: Live = { token, pair, pub, channel: null as unknown as JoinChannel, ready: false };
+      const l: Live = { token, pair, pub, channel: null as unknown as JoinChannel, ready: false, retired: false, closed: false, sending: 0 };
       l.channel = deps.connect(
         `join-${topic}`,
         (m) => void (heardInTurn = heardInTurn.then(() => hear(l, m)).catch(() => {})),
-        () => { if (!l.ready) { l.ready = true; listeners.emit(); } },
+        () => {
+          if (stopped || l.closed || l.retired) return;
+          reconnectAttempt = 0;
+          if (!l.ready) { l.ready = true; listeners.emit(); }
+        },
+        () => dropClosed(l),
       );
       live.push(l);
     })();
     stopRotation = deps.after(rotate, JOIN_TOKEN_MS);
   }
   async function reply(l: Live, to: string, key: CryptoKey, text: string) {
-    const iv = deps.randomBytes(12);
-    const box = new Uint8Array(await deps.subtle.encrypt({ name: "AES-GCM", iv: iv as BufferSource }, key, enc.encode(text)));
-    l.channel.send({ t: text.split(":")[0], to, key: l.pub, iv: b64url(iv), box: b64url(box) });
+    if (l.closed) return;
+    l.sending++;
+    try {
+      const iv = deps.randomBytes(12);
+      const box = new Uint8Array(await deps.subtle.encrypt({ name: "AES-GCM", iv: iv as BufferSource }, key, enc.encode(text)));
+      if (!l.closed) l.channel.send({ t: text.split(":")[0], to, key: l.pub, iv: b64url(iv), box: b64url(box) });
+    } finally {
+      l.sending--;
+      maybeCloseRetired(l);
+    }
   }
   const letIn = async (l: Live, to: string, key: CryptoKey) => { if (!stopped) await reply(l, to, key, room().code ? `ok:${room().code}` : "no:closed"); };
   async function hear(l: Live, raw: Record<string, unknown>) {
     const msg = parseJoinMessage(raw);
-    if (stopped || msg?.t !== "ask" || heard.has(msg.id)) return;
+    if (stopped || l.retired || l.closed || msg?.t !== "ask" || heard.has(msg.id)) return;
     if (heard.size >= HEARD_MAX) heard.clear();
     heard.add(msg.id);
     let key: CryptoKey;
     try { key = await sharedKey(deps.subtle, l.pair.privateKey, msg.key); } catch { return; }
-    if (stopped) return;
+    if (stopped || l.retired || l.closed) return;
     const [r, m] = [room(), mode()];
     const denial = !r.code || m === "nobody" ? "closed" : r.locked ? "locked" : pending.length >= PENDING_MAX ? "busy" : null;
     if (denial) return reply(l, msg.id, key, `no:${denial}`);
     await reply(l, msg.id, key, "seen");
+    if (stopped || l.closed) return;
     if (m === "anyone") return letIn(l, msg.id, key);
+    if (l.retired) retiring.add(l);
     pending = [...pending, { id: msg.id, name: msg.name, key, live: l, expire: deps.after(() => answer(msg.id, false), ASK_MS) }];
     listeners.emit();
   }
@@ -134,9 +184,13 @@ export function createJoinDesk(deps: JoinDeps, room: () => DeskRoom, mode: () =>
     stop() {
       stopped = true;
       stopRotation?.();
-      const closing = pending.map((p) => (p.expire(), reply(p.live, p.id, p.key, "no:closed"))), channels = live.map((l) => l.channel);
-      pending = []; live = []; current = null;
-      void Promise.allSettled(closing).then(() => channels.forEach((c) => c.close()));
+      stopRotation = null;
+      const closing = pending.map((p) => (p.expire(), reply(p.live, p.id, p.key, "no:closed")));
+      const channels = [...live, ...retiring];
+      pending = []; live = []; retiring.clear(); current = null;
+      void Promise.allSettled(closing).then(() => channels.forEach((l) => {
+        if (!l.closed) { l.closed = true; l.channel.close(); }
+      }));
       listeners.emit();
     },
   };

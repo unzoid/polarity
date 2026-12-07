@@ -23,20 +23,71 @@ const asPermission = (v: unknown): NotePermission => (v === "granted" || v === "
 export const notePermission = async (): Promise<NotePermission> =>
   asPermission(android ? android.permission() : await call<string>("notifications_permission").catch(() => "denied"));
 
+const NO_DIALOG_MS = 1500;
+const MAX_PERMISSION_WAIT_MS = 60_000;
+
+export function askAndroidNotePermission(
+  permission: () => unknown,
+  request: () => void,
+  opts: {
+    noDialogMs?: number;
+    maxWaitMs?: number;
+    doc?: Pick<Document, "visibilityState" | "addEventListener" | "removeEventListener">;
+    win?: Pick<Window, "addEventListener" | "removeEventListener">;
+  } = {},
+): Promise<NotePermission> {
+  const initial = asPermission(permission());
+  if (initial !== "prompt") return Promise.resolve(initial);
+  const doc = opts.doc ?? document;
+  const win = opts.win ?? window;
+  return new Promise((done) => {
+    let settled = false;
+    let sawHideOrBlur = false;
+    let noDialogTimer: ReturnType<typeof setTimeout> | undefined;
+    let maxTimer: ReturnType<typeof setTimeout> | undefined;
+    const finish = (p: NotePermission) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(noDialogTimer);
+      clearTimeout(maxTimer);
+      doc.removeEventListener("visibilitychange", onVisibility);
+      win.removeEventListener("focus", onFocus);
+      win.removeEventListener("blur", onBlur);
+      done(p);
+    };
+    const onBlur = () => {
+      sawHideOrBlur = true;
+      clearTimeout(noDialogTimer);
+    };
+    const onVisibility = () => {
+      if (doc.visibilityState !== "visible") {
+        sawHideOrBlur = true;
+        clearTimeout(noDialogTimer);
+        return;
+      }
+      const p = asPermission(permission());
+      if (p !== "prompt" || sawHideOrBlur) finish(p);
+    };
+    const onFocus = () => {
+      const p = asPermission(permission());
+      if (p !== "prompt" || sawHideOrBlur) finish(p);
+    };
+    doc.addEventListener("visibilitychange", onVisibility);
+    win.addEventListener("focus", onFocus);
+    win.addEventListener("blur", onBlur);
+    noDialogTimer = setTimeout(() => {
+      if (!sawHideOrBlur) finish(asPermission(permission()));
+    }, opts.noDialogMs ?? NO_DIALOG_MS);
+    maxTimer = setTimeout(() => finish(asPermission(permission())), opts.maxWaitMs ?? MAX_PERMISSION_WAIT_MS);
+    request();
+    const after = asPermission(permission());
+    if (after !== "prompt") finish(after);
+  });
+}
+
 export async function askNotePermission(): Promise<NotePermission> {
   if (android) {
-    androidAsk("request");
-    return new Promise((done) => {
-      const look = () => {
-        const p = asPermission(android.permission());
-        if (p !== "prompt" || document.visibilityState === "visible") {
-          document.removeEventListener("visibilitychange", look);
-          window.removeEventListener("focus", look);
-          done(p);
-        }
-      };
-      setTimeout(() => { document.addEventListener("visibilitychange", look); window.addEventListener("focus", look); }, 300);
-    });
+    return askAndroidNotePermission(() => android.permission(), () => androidAsk("request"));
   }
   return asPermission(await call<string>("notifications_request").catch(() => "denied"));
 }

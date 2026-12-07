@@ -1,13 +1,12 @@
 import { useSyncExternalStore } from "react";
 import { isRecord, num } from "../parse";
-import { createListeners } from "../store";
 import type { StorageSlice } from "../syncCore/http";
 import { useServiceLink } from "../syncCore/link";
 import type { Caller, EntryChange, ListEntry, Viewer } from "./entry";
-import { forgetListEntries, keepEntry, listSpace, onListEntries, seenEntry, syncList } from "./listSync";
+import { flushListForSpace, forgetListEntries, isListPaused, keepEntry, listSpace, onListEntries, seenEntry, syncList } from "./listSync";
 import { finishMalSignIn, type TokenRelay } from "./malSignIn";
 import { clearQueue, enqueue, type ListOp } from "./queue";
-import { getLink, listClient, removeLink, renewable, saveLink, type Link, type ListService } from "./services";
+import { getLink, listClient, listLinkChanged, onLinkChange, removeLink, renewable, saveLink, type Link, type ListService } from "./services";
 
 export const ANILIST_CLIENT_ID = "";
 export const ANILIST_TOKEN_LIFE = 365 * 24 * 60 * 60_000;
@@ -47,11 +46,10 @@ export interface LinkingDeps {
   removeLink: (space: string | null) => Promise<void>; storage: StorageSlice; changed: (space: string | null) => void; tokenRelay?: TokenRelay;
 }
 
-const listeners = createListeners();
-export const onLinkChange = listeners.subscribe;
+export { onLinkChange };
 const realDeps = (service: ListService): LinkingDeps => ({
   now: Date.now, viewer: listClient(service).viewer, saveLink: (space, link) => saveLink(service, space, link),
-  removeLink: (space) => removeLink(service, space), storage: localStorage, changed: () => (listeners.emit(), void syncList(true)),
+  removeLink: (space) => removeLink(service, space), storage: localStorage, changed: () => (listLinkChanged(), void syncList(true)),
 });
 
 async function saveViewerLink<T extends { token: string; expiresAt: number }>(space: string | null, auth: T | null, service: string, deps: LinkingDeps): Promise<Link> {
@@ -74,7 +72,11 @@ export async function unlinkList(service: ListService, space: string | null, dep
   deps.changed(space);
 }
 
-const commit = (service: ListService, space: string | null, op: ListOp, entry: ListEntry | null, mediaId: number) => (enqueue(service, space, op), keepEntry(service, space, entry, mediaId), void syncList());
+const commit = (service: ListService, space: string | null, op: ListOp, entry: ListEntry | null, mediaId: number) => (
+  enqueue(service, space, op),
+  keepEntry(service, space, entry, mediaId),
+  void (isListPaused() && space === null && listSpace() === null ? flushListForSpace(service, space) : syncList())
+);
 export function changeEntry(service: ListService, space: string | null, mediaId: number, before: ListEntry | null, change: EntryChange, now = Date.now()): ListEntry {
   const after: ListEntry = {
     id: before?.id ?? (service === "mal" ? mediaId : 0), mediaId,
