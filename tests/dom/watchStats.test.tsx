@@ -44,7 +44,7 @@ const sampleHistory: Progress[] = [
     name: "The Glass Orchard",
     position: 7200,
     duration: 7200,
-    updatedAt: now - 2 * 3_600_000,
+    updatedAt: now - 2 * day,
   },
   {
     metaId: "tt9200001",
