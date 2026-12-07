@@ -3,6 +3,7 @@ import { act } from "react";
 import { AccountContext, type Account } from "../../src/lib/account/AccountProvider";
 import type { Profile, ProfileLock } from "../../src/lib/account/backend";
 import { hashPin } from "../../src/lib/account/pin";
+import { triesOf } from "../../src/lib/account/pinTries";
 import { endUnlocks, setActiveLock, setPinAsker, type PinAnswer, type PinRequest } from "../../src/lib/account/unlock";
 import { useViewingLimit } from "../../src/lib/catalog/viewingLimit";
 import { setPrefs } from "../../src/lib/settings/prefs";
@@ -11,7 +12,7 @@ import { ProfileLockRows } from "../../src/components/profileLock/ProfileLockRow
 import { ManageGate } from "../../src/components/profileLock/ManageGate";
 import { LimitFromProfile } from "../../src/components/profileLock/LimitFromProfile";
 import { ProfilesScreen } from "../../src/screens/account/ProfilesScreen";
-import { byText, click, press, render, tick, waitFor } from "./render";
+import { byText, click, press, render, waitFor } from "./render";
 
 const HASH = await hashPin("2468", { iterations: 1000 });
 const p = (id: string, name: string, lock: Partial<ProfileLock> | null = {}): Profile =>
@@ -45,11 +46,11 @@ test("PIN prompt: wrong PIN clears, keyboard types right PIN, lockout stops keys
   const answers: PinAnswer[] = [];
   const a = await render(<PinFlow request={{ kind: "check", title: "Enter Dana's PIN", profiles: [parent] }} onDone={(x) => answers.push(x)} />);
   await digits(a.container, "1111");
-  await tick(30);
+  await waitFor(() => a.container.querySelector("[role=alert]")?.textContent === "That PIN isn't right.");
   expect(a.container.querySelector("[role=alert]")!.textContent).toBe("That PIN isn't right.");
   expect(a.container.querySelectorAll(".pin-dot[data-filled]")).toHaveLength(0);
   for (const d of "2468") await press(d, window);
-  await tick(30);
+  await waitFor(() => answers.length > 0);
   expect(answers).toEqual([{ profile: "parent", pin: "2468" }]);
   await a.unmount();
 
@@ -59,14 +60,18 @@ test("PIN prompt: wrong PIN clears, keyboard types right PIN, lockout stops keys
   expect(b.container.textContent).toContain("Whose PIN?");
   await click(byText(b.container, "button", "Sam"));
   await digits(b.container, "2468");
-  await tick(30);
+  await waitFor(() => answers.length > 0);
   expect(answers).toEqual([{ profile: "other", pin: "2468" }]);
   await b.unmount();
 
   const c = await render(<PinFlow request={{ kind: "check", title: "PIN", profiles: [parent] }} onDone={() => {}} />);
   for (let i = 0; i < 3; i++) {
     await digits(c.container, "0000");
-    await tick(30);
+    if (i < 2) {
+      await waitFor(() => triesOf("parent").fails === i + 1 && !byText(c.container, "button", "5").hasAttribute("disabled"));
+    } else {
+      await waitFor(() => /Too many wrong PINs/.test(c.container.querySelector("[role=alert]")?.textContent ?? ""));
+    }
   }
   expect(c.container.querySelector("[role=alert]")!.textContent).toMatch(/^Too many wrong PINs\. Try again in 30 seconds\.$/);
   expect(byText(c.container, "button", "5").hasAttribute("disabled")).toBe(true);
@@ -99,7 +104,7 @@ test("edit sheet: warns without parent PIN, hashes new PIN, and handles server w
   try {
     const b = await withAccount(parent, [parent, kid], <ProfileLockRows profile={kid} />, calls);
     await click(byText(b.container, "button", "Set PIN"));
-    await waitFor(() => calls.length > 0, 100, 30);
+    await waitFor(() => calls.length > 0);
     expect(asked.map((r) => r.kind)).toEqual(["new"]);
     expect(calls[0]).toStartWith("lock kid ");
     expect(calls[0]).toContain("pbkdf2-sha256$600000$");
@@ -122,16 +127,16 @@ test("restricted profile requires parent PIN for Manage Profiles, locked profile
   try {
     const a = await withAccount(kid, [parent, kid], <ProfilesScreen />, calls);
     await click(byText(a.container, "button", "Manage Profiles"));
-    await tick(30);
+    await waitFor(() => asked.length > 0);
     expect(asked[0]).toMatchObject({ kind: "check", title: "Enter Dana's PIN", profiles: [parent] });
     expect(a.container.querySelector("h1")!.textContent).toBe("Who's watching?");
 
     await click(a.container.querySelector('[aria-label="Dana"]'));
-    await tick(30);
+    await waitFor(() => asked.length > 1);
     expect(calls).toEqual([]);
     answer = { profile: "parent", pin: "2468" };
     await click(a.container.querySelector('[aria-label="Dana"]'));
-    await tick(30);
+    await waitFor(() => calls.length > 0);
     expect(calls).toEqual(["enter parent"]);
     await a.unmount();
 
@@ -139,7 +144,7 @@ test("restricted profile requires parent PIN for Manage Profiles, locked profile
     expect(b.container.textContent).not.toContain("Account rows");
     expect(b.container.textContent).toContain("This profile has a viewing limit");
     await click(byText(b.container, "button", "Unlock"));
-    await tick(30);
+    await waitFor(() => b.container.textContent?.includes("Account rows"));
     expect(b.container.textContent).toContain("Account rows");
   } finally {
     undo();

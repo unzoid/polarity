@@ -1,11 +1,12 @@
 import { afterAll, afterEach, describe, expect, test } from "bun:test";
 import { DeskDownloads } from "../../src/desk/DeskDownloads";
 import type { Download } from "../../src/lib/library";
+import { setRemoveDelayForTests } from "../../src/lib/library/downloads";
 import { DOWNLOAD_SORT_STORAGE_KEY } from "../../src/lib/library/downloadInsights";
 import { keys, queryClient } from "../../src/lib/net";
 import type { Progress } from "../../src/lib/types";
 import { renderWithQuery } from "./helpers";
-import { byText, click, stubTauriInvoke, tick } from "./render";
+import { byText, click, stubTauriInvoke, waitFor } from "./render";
 
 const GB = 1_000_000_000;
 
@@ -32,7 +33,11 @@ const restoreInvoke = stubTauriInvoke(async (cmd: string, args?: Record<string, 
   return null;
 });
 
-afterAll(() => restoreInvoke());
+const restoreRemoveDelay = setRemoveDelayForTests(0);
+afterAll(() => {
+  restoreRemoveDelay();
+  restoreInvoke();
+});
 afterEach(() => {
   invokes.length = 0;
   mockDownloads = [];
@@ -179,7 +184,7 @@ describe("DeskDownloads insights & bulk queue controls", () => {
 
     // Second click removes only the 2 watched episodes
     await click(getReclaimBtn());
-    await tick(260);
+    await waitFor(() => invokes.filter((i) => i.cmd === "download_remove").length === 2);
     const removedIds = invokes.filter((i) => i.cmd === "download_remove").map((i) => i.args?.id);
     expect(removedIds).toEqual(["s1:1:1", "s1:1:2"]);
   });
@@ -203,17 +208,17 @@ describe("DeskDownloads insights & bulk queue controls", () => {
     const retryFailedBtn = byText(container, ".dk-dl-queue-btn", "Retry failed (2)");
 
     await click(pauseAllBtn);
-    await tick(20);
+    await waitFor(() => invokes.filter((i) => i.cmd === "download_pause").length === 2);
     expect(invokes.filter((i) => i.cmd === "download_pause").map((i) => i.args?.id)).toEqual(["dl-1", "dl-2"]);
 
     invokes.length = 0;
     await click(resumeAllBtn);
-    await tick(20);
+    await waitFor(() => invokes.filter((i) => i.cmd === "download_resume").length === 1);
     expect(invokes.filter((i) => i.cmd === "download_resume").map((i) => i.args?.id)).toEqual(["ps-1"]);
 
     invokes.length = 0;
     await click(retryFailedBtn);
-    await tick(20);
+    await waitFor(() => invokes.filter((i) => i.cmd === "download_resume").length === 2);
     expect(invokes.filter((i) => i.cmd === "download_resume").map((i) => i.args?.id)).toEqual(["fl-1", "fl-2"]);
   });
 });

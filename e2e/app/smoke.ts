@@ -57,10 +57,12 @@ class Session {
   find(selector: string, text?: string) {
     return this.run<Ref | null>(
       `const [sel, text] = arguments;
+       const want = text?.toLowerCase();
        return [...document.querySelectorAll(sel)].find((el) => {
-         if (text == null) return true;
-         const own = (el.getAttribute("aria-label") || el.textContent || "").trim();
-         return own.startsWith(text) || (el.closest("label")?.textContent || "").trim().startsWith(text);
+         if (el.closest("[inert]")) return false;
+         if (want == null) return true;
+         const own = (el.getAttribute("aria-label") || el.textContent || "").trim().toLowerCase();
+         return own.startsWith(want) || (el.closest("label")?.textContent || "").trim().toLowerCase().startsWith(want);
        }) ?? null;`,
       selector, text ?? null,
     );
@@ -122,20 +124,25 @@ function running(): boolean | null {
   return false;
 }
 
+const NAV = "nav[aria-label=Sections], nav[aria-label=Primary]";
+
 async function enter(s: Session) {
-  await until("the first screen", () => s.find("nav[aria-label=Primary], button", "Continue without an account").then((el) => el ?? s.find("nav[aria-label=Primary]")));
+  await until("the first screen", () => s.find(`${NAV}, button`, "Continue without an account").then((el) => el ?? s.find(NAV)));
   if (await s.find("button", "Continue without an account")) await s.click("Continue without an account", "button", "Continue without an account");
-  await until("the navigation bar", () => s.find("nav[aria-label=Primary]"));
+  await until("the navigation bar", () => s.find(NAV));
 }
 
 async function skipIntros(s: Session) {
-  await s.click("the profile menu", "[aria-label^='Profile:']");
-  await s.click("Settings in the menu", "[role=menuitem]", "Settings");
+  await s.click("the profile menu", ".dk-nav .dk-profile-btn, [aria-label^='Profile:']");
+  await s.press(
+    "Settings in the menu",
+    await until("Settings in the menu", () => s.find(".dk-profiles button", "App Settings").then((el) => el ?? s.find("[role=menuitem]", "Settings"))),
+  );
   const sw = await until("the Skip intros switch", () => s.find("[role=switch]", "Skip intros"));
   const close = async () => {
     await s.click("Close settings", "[aria-label='Close settings']");
     if (!(await until("Settings to close", () => s.run<boolean>("return !document.querySelector('.t3s-backdrop')"), 5_000).catch(() => false))) {
-      const nav = await s.find("nav[aria-label=Primary]");
+      const nav = await s.find(NAV);
       console.log(`::warning::Settings was still on the page 5 s after closing it${nav ? ` (over the navigation bar: ${await s.covering(nav)})` : ""}`);
     }
   };
@@ -173,7 +180,7 @@ try {
   step("Skip intros still on");
   const library = await s.invoke<{ id: string }[]>("library_list");
   if (!library.some((i) => i.id === TITLE.id)) throw new Error(`the Library lost the title: ${JSON.stringify(library.map((i) => i.id))}`);
-  await s.click("Library in the navigation bar", "nav[aria-label=Primary] button", "Library");
+  await s.click("Library in the navigation bar", "nav[aria-label=Sections] button, nav[aria-label=Primary] button", "Library");
   await until("the title on the Library page", () => s.run<boolean>("return document.body.innerText.includes(arguments[0])", TITLE.name));
   step("the title still in the Library");
   await s.quit();

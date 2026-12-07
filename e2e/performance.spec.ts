@@ -8,12 +8,14 @@ test.skip(({ browserName }) => browserName !== "chromium", "reads Chromium's tra
 
 type TraceEvent = { name: string; ph: string; pid: number; tid: number; dur?: number; args?: { name?: string; data?: { url?: string } } };
 const RUNS = 3;
+const TRACE_IDLE = "devtools.timeline,disabled-by-default-devtools.timeline";
+const TRACE_FRAMES = "cc,__metadata";
 
-async function mainThread(cdp: CDPSession, run: () => Promise<void>) {
+async function mainThread(cdp: CDPSession, run: () => Promise<void>, categories: string) {
   const events: TraceEvent[] = [];
   const collect = (e: { value: unknown[] }) => void events.push(...(e.value as TraceEvent[]));
   cdp.on("Tracing.dataCollected", collect);
-  await cdp.send("Tracing.start", { categories: "devtools.timeline,disabled-by-default-devtools.timeline,cc", transferMode: "ReportEvents" });
+  await cdp.send("Tracing.start", { categories, transferMode: "ReportEvents" });
   const started = Date.now();
   await run();
   const ms = Date.now() - started;
@@ -27,7 +29,7 @@ async function mainThread(cdp: CDPSession, run: () => Promise<void>) {
   const busy = own.filter((e) => e.name === "RunTask").reduce((a, e) => a + (e.dur ?? 0), 0) - harness;
   const frames = own.filter((e) => e.name === "ProxyMain::BeginMainFrame").map((e) => (e.dur ?? 0) / 1000).sort((a, b) => a - b);
   const pct = (p: number) => (frames.length ? frames[Math.min(frames.length - 1, Math.floor(frames.length * p))] : 0);
-  return { busy: busy / 1000 / ms, medianFrame: pct(0.5), p75Frame: pct(0.75), p95Frame: pct(0.95) };
+  return { busy: busy / 1000 / ms, medianFrame: pct(0.5), p75Frame: pct(0.75), p95Frame: pct(0.95), frameCount: frames.length };
 }
 
 async function peakMetrics(cdp: CDPSession) {
@@ -105,14 +107,14 @@ async function benchShortVsLong<T extends Record<string, number>>(
   runLong: () => Promise<T>,
   beforeNext?: () => Promise<void>,
 ) {
-  const shorts: T[] = [], longs: T[] = [], units: number[] = [];
+  const unit = await layoutUnit(app);
+  const shorts: T[] = [], longs: T[] = [];
   for (let run = 0; run < RUNS; run++) {
     if (run && beforeNext) await beforeNext();
     shorts.push(await runShort());
     longs.push(await runLong());
-    units.push(await layoutUnit(app));
   }
-  const short = quickest(shorts), long = quickest(longs), unit = Math.min(...units), report = JSON.stringify({ shorts, longs, units });
+  const short = quickest(shorts), long = quickest(longs), report = JSON.stringify({ shorts, longs, unit });
   expect(shorts.every((s) => s[countKey] === SHORT_ANIME.episodes), report).toBe(true);
   expect(Math.min(...longs.map((l) => l[countKey])), report).toBeGreaterThan(0);
   expect(Math.max(...longs.map((l) => l[countKey])), report).toBeLessThanOrEqual(40);
@@ -124,17 +126,17 @@ test("Home stays light while it sits still and while it scrolls (#134)", async (
   await app.setViewportSize({ width: 1440, height: 900 });
   const cdp = await app.context().newCDPSession(app);
   await expect(app.locator(".dk-row").first()).toBeVisible();
-  await app.waitForTimeout(1500);
+  await app.waitForTimeout(500);
   const offscreen = await app.evaluate(() => {
     const skeletons = [...document.querySelectorAll(".dk-row[data-offscreen] .skeleton, .row[data-offscreen] .skeleton")];
     return { count: skeletons.length, running: skeletons.flatMap((s) => s.getAnimations()).filter((a) => a.playState === "running").length };
   });
   expect.soft(offscreen.running).toBe(0);
-  expect.soft((await mainThread(cdp, () => app.waitForTimeout(2500))).busy).toBeLessThan(0.15);
+  expect.soft((await mainThread(cdp, () => app.waitForTimeout(1500), TRACE_IDLE)).busy).toBeLessThan(0.15);
 
   await app.mouse.move(720, 500);
   await wheelSteps(app, 40, 400, 40);
-  await app.waitForTimeout(1500);
+  await app.waitForTimeout(500);
   expect.soft(await layerCount(app, cdp)).toBeLessThan(150);
 
   const peak = await peakMetrics(cdp);
@@ -142,13 +144,22 @@ test("Home stays light while it sits still and while it scrolls (#134)", async (
   expect.soft(peak.nodes, `peak metrics ${JSON.stringify(peak)}`).toBeLessThan(25_000);
 
   await app.mouse.move(720, 500);
-  const runs: { medianFrame: number; p75Frame: number; p95Frame: number; unit: number }[] = [];
+  const unit = await layoutUnit(app), budget = Math.max(5 * unit, 15);
+  const runs: { medianFrame: number; p75Frame: number; p95Frame: number }[] = [];
   for (let run = 0; run < RUNS; run++) {
-    if (run) { await wheelSteps(app, 40, 200, 30); await app.waitForTimeout(500); }
-    const { medianFrame, p75Frame, p95Frame } = await mainThread(cdp, () => wheelSteps(app, 40, -200, 30));
-    runs.push({ medianFrame, p75Frame, p95Frame, unit: await layoutUnit(app) });
+    if (run) {
+      await app.evaluate(() => {
+        const scroller = document.querySelector<HTMLElement>(".dk-tab-page[data-active='true'] .dk-scroll") ?? document.scrollingElement;
+        scroller?.scrollTo({ top: scroller.scrollHeight, behavior: "instant" });
+      });
+      await app.waitForTimeout(200);
+    }
+    const { medianFrame, p75Frame, p95Frame, frameCount } = await mainThread(cdp, () => wheelSteps(app, 40, -200, 30), TRACE_FRAMES);
+    expect.soft(frameCount, `scroll trace captured frames on run ${run}`).toBeGreaterThan(0);
+    runs.push({ medianFrame, p75Frame, p95Frame });
+    if (medianFrame < budget && p75Frame < budget * 1.8) break;
   }
-  const { medianFrame, p75Frame, p95Frame, unit } = quickest(runs), budget = Math.max(5 * unit, 15);
+  const { medianFrame, p75Frame, p95Frame } = quickest(runs);
   expect.soft(medianFrame, `median ${medianFrame} ms, p75 ${p75Frame} ms, p95 ${p95Frame} ms, layout unit ${unit} ms, budget ${budget} ms, runs ${JSON.stringify(runs)}`).toBeLessThan(budget);
   expect.soft(p75Frame, `p75 frame ${p75Frame} ms`).toBeLessThan(budget * 1.8);
   const boxes = await emptyBoxRate(app);
@@ -162,14 +173,14 @@ const answerInventedAnime = (app: Page) =>
     (id) => { const show = inventedAnime(id); return show && longAnimeZip(show); },
   );
 
-const measureOpenAnime = async (app: Page, id: number) => {
+const measureOpenAnime = async (app: Page, id: number, settleMs = 1000) => {
   const dlg = app.locator(".dk-dlg-frame");
   if (await dlg.count()) {
     await dlg.getByRole("button", { name: "Close", exact: true }).click();
     await expect(dlg).toHaveCount(0);
   }
   return app.evaluate(
-    (id) =>
+    ([id, settleMs]) =>
       new Promise<{ top: number; episodes: number; settled: number; longest: number; cards: number }>((resolve) => {
         const tasks: { start: number; end: number }[] = [];
         const watch = new PerformanceObserver((l) => { for (const e of l.getEntries()) tasks.push({ start: e.startTime, end: e.startTime + e.duration }); });
@@ -177,21 +188,23 @@ const measureOpenAnime = async (app: Page, id: number) => {
         const start = performance.now(), pages = () => document.querySelectorAll(".dk-dlg-page"), before = pages().length;
         const page = () => (pages().length > before ? [...pages()].at(-1) : undefined);
         let top = 0, episodes = 0;
+        const finish = () => {
+          watch.disconnect();
+          const own = tasks.filter((t) => t.end > start).map((t) => ({ start: t.start - start, end: t.end - start }));
+          resolve({ top, episodes, settled: Math.max(episodes, ...own.map((t) => t.end)), longest: Math.max(0, ...own.map((t) => t.end - t.start)), cards: page()?.querySelectorAll(".dk-ep-card").length ?? 0 });
+        };
         const look = () => {
           const now = performance.now() - start;
           if (!top && page()?.querySelector("h1")) top = now;
           if (!episodes && page()?.querySelector(".dk-ep-card")) episodes = now;
           if (!top || !episodes) return void requestAnimationFrame(look);
-          setTimeout(() => {
-            watch.disconnect();
-            const own = tasks.filter((t) => t.end > start).map((t) => ({ start: t.start - start, end: t.end - start }));
-            resolve({ top, episodes, settled: Math.max(episodes, ...own.map((t) => t.end)), longest: Math.max(0, ...own.map((t) => t.end - t.start)), cards: page()?.querySelectorAll(".dk-ep-card").length ?? 0 });
-          }, 1000);
+          if (settleMs > 0) setTimeout(finish, settleMs);
+          else finish();
         };
         requestAnimationFrame(look);
         (window as unknown as { __polarFakeDeepLink: (u: string) => void }).__polarFakeDeepLink(`polarity://anime/anilist/${id}`);
       }),
-    id,
+    [id, settleMs] as const,
   );
 };
 
@@ -200,10 +213,10 @@ test("an anime with 1,200 episodes opens as quickly as a short one (#397)", asyn
   await app.setViewportSize({ width: 1440, height: 900 });
   await answerInventedAnime(app);
   await expect(app.locator(".dk-row").first()).toBeVisible();
-  await app.waitForTimeout(1000);
-  await measureOpenAnime(app, SHORT_ANIME.anilist);
-  await measureOpenAnime(app, LONG_ANIME.anilist);
-  const { short, long, leeway, report } = await benchShortVsLong(app, "cards", () => measureOpenAnime(app, SHORT_ANIME.anilist), () => measureOpenAnime(app, LONG_ANIME.anilist));
+  await app.waitForTimeout(500);
+  await measureOpenAnime(app, SHORT_ANIME.anilist, 0);
+  await measureOpenAnime(app, LONG_ANIME.anilist, 0);
+  const { short, long, leeway, report } = await benchShortVsLong(app, "cards", () => measureOpenAnime(app, SHORT_ANIME.anilist, 1000), () => measureOpenAnime(app, LONG_ANIME.anilist, 1000));
   expect(long.top, report).toBeLessThan(short.top + leeway);
   expect(long.episodes, report).toBeLessThan(short.episodes + leeway);
   expect(long.settled, report).toBeLessThan(short.settled + leeway);

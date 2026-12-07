@@ -1,7 +1,7 @@
 import type { Locator, Page } from "@playwright/test";
 import { serveAniList } from "./anilistMock";
 import {
-  barOverlaps, boxOf, card, expect, expectPlayer, failAnimeHome, initStorage,
+  barOverlaps, boxOf, card, expect, expectPlayer, failAnimeHome,
   labelShowsWhole, partySurfaces, rectsOf, TALL_LABELS, test, torrentOpens,
 } from "./fixtures";
 
@@ -64,7 +64,6 @@ async function controlsClearOf(page: Page, i: Insets) {
     expect.soft(b.right, `${b.name} left of the right inset`).toBeLessThanOrEqual(width - i.right);
   }
 }
-async function playTorrentFilm(app: Page) { await initStorage(app, { "polar.fakeTorrents": "1" }); await playFilm(app); }
 
 test("the phone layout: the floating bar at the bottom, no window buttons", async ({ app }) => {
   await expect(app.locator("html")).toHaveAttribute("data-form", "phone");
@@ -77,13 +76,15 @@ test("the phone layout: the floating bar at the bottom, no window buttons", asyn
   expect(await fitsWidth(app)).toBe(true);
 });
 
-test("with the Calendar on, it's in the Profiles sheet, not a place in the bar (#449)", async ({ app }) => {
-  await app.goto("/fake.html?showCalendar=true");
-  await expect(bar(app).getByRole("button", { name: "Calendar", exact: true })).toHaveCount(0);
-  await tapBar(app, "My Polarity");
-  await tapBtn(app, "Profiles");
-  await tapBtn(app.locator(".sheet"), "Calendar", false);
-  await expect(app.getByRole("heading", { level: 1, name: "Calendar" }).first()).toBeVisible();
+test.describe(() => {
+  test.use({ appQuery: "showCalendar=true" });
+  test("with the Calendar on, it's in the Profiles sheet, not a place in the bar (#449)", async ({ app }) => {
+    await expect(bar(app).getByRole("button", { name: "Calendar", exact: true })).toHaveCount(0);
+    await tapBar(app, "My Polarity");
+    await tapBtn(app, "Profiles");
+    await tapBtn(app.locator(".sheet"), "Calendar", false);
+    await expect(app.getByRole("heading", { level: 1, name: "Calendar" }).first()).toBeVisible();
+  });
 });
 
 test("search, a title's sheet and the player by touch", async ({ app }) => {
@@ -119,16 +120,17 @@ test("search on a phone is a tab of its own: genres to start from, results as yo
   await expect(app.getByRole("heading", { level: 1, name: "Search" })).toHaveCount(0);
 });
 
-test("an add-on's catalogs switched on show as Home rows and fit a phone (#206)", async ({ app }) => {
-  await initStorage(app, { "polar.prefs": { addonCatalogsHome: '{"on":["example.lists"],"order":[]}' } });
-  const picks = app.locator('[data-addon-row="picks"]');
-  await expect(picks.getByRole("button", { name: /^Staff Picks · Example Lists/ })).toBeVisible();
-  await expect(picks.locator(".ph-poster")).toHaveCount(4);
-  await picks.locator(".ph-poster").first().scrollIntoViewIfNeeded();
-  await app.waitForTimeout(500);
-  await picks.locator(".ph-poster").first().tap();
-  await expect(app.getByRole("dialog")).toBeVisible();
-  expect(await fitsWidth(app)).toBe(true);
+test.describe(() => {
+  test.use({ appStorage: { "polar.prefs": { addonCatalogsHome: '{"on":["example.lists"],"order":[]}' } } });
+  test("an add-on's catalogs switched on show as Home rows and fit a phone (#206)", async ({ app }) => {
+    const picks = app.locator('[data-addon-row="picks"]');
+    await expect(picks.getByRole("button", { name: /^Staff Picks · Example Lists/ })).toBeVisible();
+    await expect(picks.locator(".ph-poster")).toHaveCount(4);
+    await picks.locator(".ph-poster").first().scrollIntoViewIfNeeded();
+    await picks.locator(".ph-poster").first().tap();
+    await expect(app.getByRole("dialog")).toBeVisible();
+    expect(await fitsWidth(app)).toBe(true);
+  });
 });
 
 test("a sideways swipe on the featured card turns to the next title and back", async ({ app }) => {
@@ -244,16 +246,18 @@ test("a settings page on a phone: no stray arrow in its header, and Back goes to
   await expect(app.locator(".sheet").getByRole("button", { name: "App Settings" })).toBeVisible();
 });
 
-test("an add-on's long name and description, unbroken words and a link among them, wrap inside Settings (#456)", async ({ app }) => {
-  await app.goto("/fake.html?worst=1");
-  const settings = await openSettingsPage(app, "Add-ons");
-  await tapBtn(settings, /^Community Archive of Restored Public-Domain Cinema/);
-  const description = app.locator(".ft-tray").getByText(/ExampleProvider1\/ExampleProvider2/);
-  await expect(description).toBeVisible();
-  expect(await fitsWidth(app)).toBe(true);
-  const box = await boxOf(description);
-  expect(box.x + box.width).toBeLessThanOrEqual(app.viewportSize()!.width);
-  expect(await description.evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true);
+test.describe(() => {
+  test.use({ appQuery: "worst=1" });
+  test("an add-on's long name and description, unbroken words and a link among them, wrap inside Settings (#456)", async ({ app }) => {
+    const settings = await openSettingsPage(app, "Add-ons");
+    await tapBtn(settings, /^Community Archive of Restored Public-Domain Cinema/);
+    const description = app.locator(".ft-tray").getByText(/ExampleProvider1\/ExampleProvider2/);
+    await expect(description).toBeVisible();
+    expect(await fitsWidth(app)).toBe(true);
+    const box = await boxOf(description);
+    expect(box.x + box.width).toBeLessThanOrEqual(app.viewportSize()!.width);
+    expect(await description.evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true);
+  });
 });
 
 test("the player's controls keep clear of the notch and the home indicator, upright and sideways (#172)", async ({ app }) => {
@@ -423,16 +427,19 @@ test.describe("signed in, on a fresh profile", () => {
   });
 });
 
-test("the torrent notice fits a phone: the upload limit and both buttons inside the screen (#458)", async ({ app }) => {
-  await playTorrentFilm(app);
-  const notice = app.getByRole("dialog", { name: "Torrent playback" }), width = app.viewportSize()!.width;
-  await expect(notice).toBeVisible();
-  for (const part of [notice.locator(".torrent-notice-card"), notice.getByRole("textbox", { name: "Upload limit" }), notice.getByRole("button", { name: "Cancel" }), notice.getByRole("button", { name: "Play", exact: true })]) {
-    const box = await boxOf(part);
-    expect(box.x).toBeGreaterThanOrEqual(0);
-    expect(box.x + box.width).toBeLessThanOrEqual(width);
-  }
-  expect(await fitsWidth(app)).toBe(true);
+test.describe(() => {
+  test.use({ appStorage: { "polar.fakeTorrents": "1" } });
+  test("the torrent notice fits a phone: the upload limit and both buttons inside the screen (#458)", async ({ app }) => {
+    await playFilm(app);
+    const notice = app.getByRole("dialog", { name: "Torrent playback" }), width = app.viewportSize()!.width;
+    await expect(notice).toBeVisible();
+    for (const part of [notice.locator(".torrent-notice-card"), notice.getByRole("textbox", { name: "Upload limit" }), notice.getByRole("button", { name: "Cancel" }), notice.getByRole("button", { name: "Play", exact: true })]) {
+      const box = await boxOf(part);
+      expect(box.x).toBeGreaterThanOrEqual(0);
+      expect(box.x + box.width).toBeLessThanOrEqual(width);
+    }
+    expect(await fitsWidth(app)).toBe(true);
+  });
 });
 
 test("a section: its list and genre side by side, picked from the chooser (#457)", async ({ app }) => {
@@ -455,11 +462,14 @@ test("a section: its list and genre side by side, picked from the chooser (#457)
 test.describe("on an iPhone", () => {
   test.use({ userAgent: IPHONE_UA });
 
-  test("a torrent source can't play here: no notice, the player says so, nothing is opened (#458)", async ({ app }) => {
-    await playTorrentFilm(app);
-    await expect(app.getByText("Torrent sources can't play on this device.").first()).toBeVisible({ timeout: 15_000 });
-    await expect(app.getByRole("dialog", { name: "Torrent playback" })).toHaveCount(0);
-    expect(await torrentOpens(app)).toBe(0);
+  test.describe(() => {
+    test.use({ appStorage: { "polar.fakeTorrents": "1" } });
+    test("a torrent source can't play here: no notice, the player says so, nothing is opened (#458)", async ({ app }) => {
+      await playFilm(app);
+      await expect(app.getByText("Torrent sources can't play on this device.").first()).toBeVisible({ timeout: 15_000 });
+      await expect(app.getByRole("dialog", { name: "Torrent playback" })).toHaveCount(0);
+      expect(await torrentOpens(app)).toBe(0);
+    });
   });
 
   test("Subtitles & Audio opens the app's own panel, fitted to the phone, not an iOS menu (#465)", async ({ app }) => {
@@ -518,28 +528,29 @@ test.describe("on an iPhone", () => {
   });
 });
 
-test("on mobile data a torrent source doesn't start and says why, until the setting allows it (#207)", async ({ app }) => {
-  await app.addInitScript(() => {
-    localStorage.setItem("polar.fakeTorrents", "1");
-    (window as { polarDevice?: object }).polarDevice = { onMobileData: () => true, batterySaver: () => false };
+test.describe(() => {
+  test.use({
+    appStorage: { "polar.fakeTorrents": "1" },
+    appInitScript: "window.polarDevice = { onMobileData: () => true, batterySaver: () => false };",
   });
-  await app.reload();
-  await playFilm(app);
-  const status = app.locator(".player-status");
-  await expect(status.getByRole("status")).toHaveText(/^Torrent sources don't play on mobile data\./);
-  await expect(app.getByRole("dialog", { name: "Torrent playback" })).toHaveCount(0);
-  expect(await torrentOpens(app)).toBe(0);
-  await tapBtn(status, "Open Settings", false);
-  await expect(app.locator(".player")).toHaveCount(0);
-  const settings = app.locator(".t3s.fms-root"), allow = settings.getByRole("switch", { name: /^Play torrent streams on mobile data/ });
-  await expect(allow).not.toBeChecked();
-  await allow.tap();
-  await expect(allow).toBeChecked();
-  await tapBtn(settings, "Back");
-  await tapBtn(settings, "Close settings");
-  await expect(settings).toHaveCount(0);
-  await tapBtn(app.getByRole("dialog", { name: "The Glass Orchard" }), "Play");
-  await expect(app.getByRole("dialog", { name: "Torrent playback" })).toBeVisible();
+  test("on mobile data a torrent source doesn't start and says why, until the setting allows it (#207)", async ({ app }) => {
+    await playFilm(app);
+    const status = app.locator(".player-status");
+    await expect(status.getByRole("status")).toHaveText(/^Torrent sources don't play on mobile data\./);
+    await expect(app.getByRole("dialog", { name: "Torrent playback" })).toHaveCount(0);
+    expect(await torrentOpens(app)).toBe(0);
+    await tapBtn(status, "Open Settings", false);
+    await expect(app.locator(".player")).toHaveCount(0);
+    const settings = app.locator(".t3s.fms-root"), allow = settings.getByRole("switch", { name: /^Play torrent streams on mobile data/ });
+    await expect(allow).not.toBeChecked();
+    await allow.tap();
+    await expect(allow).toBeChecked();
+    await tapBtn(settings, "Back");
+    await tapBtn(settings, "Close settings");
+    await expect(settings).toHaveCount(0);
+    await tapBtn(app.getByRole("dialog", { name: "The Glass Orchard" }), "Play");
+    await expect(app.getByRole("dialog", { name: "Torrent playback" })).toBeVisible();
+  });
 });
 
 test("each tab's bar sits right under the status bar, its page right under it, with or without a notch (#450)", async ({ app }) => {
@@ -564,25 +575,27 @@ test("each tab's bar sits right under the status bar, its page right under it, w
   await expect.poll(() => note.evaluate((e) => e.getBoundingClientRect().top + parseFloat(getComputedStyle(e).paddingTop))).toBeGreaterThanOrEqual(barBottom);
 });
 
-test("the error screen on a phone keeps clear of the controls, and a panel opened over it covers it (#467)", async ({ app }) => {
-  await app.goto("/fake.html?sources=filtered");
-  await playFilm(app);
-  const player = app.locator(".player"), status = player.locator('.player-status[data-failed="true"]');
-  await expect(status).toBeVisible();
-  await app.setViewportSize({ width: 915, height: 412 });
-  await insets(app, { top: 0, right: 59, bottom: 21, left: 59 });
-  await expect(player).toHaveAttribute("data-chrome", "true");
-  const overlaps = await app.evaluate(() => {
-    const boxes = (sel: string) => [...document.querySelectorAll<HTMLElement>(sel)].filter((e) => e.offsetParent).map((e) => ({ name: e.getAttribute("aria-label") ?? e.textContent?.trim(), r: e.getBoundingClientRect() }));
-    const controls = boxes(".player :is(.player-top, .player-bottom) :is(button, input)"), mine = boxes(".player-status button");
-    const meet = (a: DOMRect, b: DOMRect) => a.left < b.right && b.left < a.right && a.top < b.bottom && b.top < a.bottom;
-    return mine.flatMap((m) => controls.filter((c) => meet(m.r, c.r)).map((c) => `${m.name} under ${c.name}`));
+test.describe(() => {
+  test.use({ appQuery: "sources=filtered" });
+  test("the error screen on a phone keeps clear of the controls, and a panel opened over it covers it (#467)", async ({ app }) => {
+    await playFilm(app);
+    const player = app.locator(".player"), status = player.locator('.player-status[data-failed="true"]');
+    await expect(status).toBeVisible();
+    await app.setViewportSize({ width: 915, height: 412 });
+    await insets(app, { top: 0, right: 59, bottom: 21, left: 59 });
+    await expect(player).toHaveAttribute("data-chrome", "true");
+    const overlaps = await app.evaluate(() => {
+      const boxes = (sel: string) => [...document.querySelectorAll<HTMLElement>(sel)].filter((e) => e.offsetParent).map((e) => ({ name: e.getAttribute("aria-label") ?? e.textContent?.trim(), r: e.getBoundingClientRect() }));
+      const controls = boxes(".player :is(.player-top, .player-bottom) :is(button, input)"), mine = boxes(".player-status button");
+      const meet = (a: DOMRect, b: DOMRect) => a.left < b.right && b.left < a.right && a.top < b.bottom && b.top < a.bottom;
+      return mine.flatMap((m) => controls.filter((c) => meet(m.r, c.r)).map((c) => `${m.name} under ${c.name}`));
+    });
+    expect(overlaps).toEqual([]);
+    await tapBtn(status, "Choose Another Source", false);
+    const shade = player.locator('.options-overlay[data-open="true"] .options-shade');
+    await expect(shade).toBeVisible();
+    expect(await shade.evaluate((e) => getComputedStyle(e).backdropFilter || getComputedStyle(e).getPropertyValue("-webkit-backdrop-filter"))).toContain("blur");
   });
-  expect(overlaps).toEqual([]);
-  await tapBtn(status, "Choose Another Source", false);
-  const shade = player.locator('.options-overlay[data-open="true"] .options-shade');
-  await expect(shade).toBeVisible();
-  expect(await shade.evaluate((e) => getComputedStyle(e).backdropFilter || getComputedStyle(e).getPropertyValue("-webkit-backdrop-filter"))).toContain("blur");
 });
 
 test("playing a title hides the phone shell and clears page backgrounds for native mpv playback", async ({ app }) => {
@@ -608,7 +621,13 @@ test("floating settings trays sit near the bottom of the screen even with a home
   await tapBtn(settings, /^Crop/);
   const tray = app.locator(".ft-tray");
   await expect(tray).toBeVisible();
-  await app.waitForTimeout(350);
+  await expect.poll(() =>
+    tray.evaluate((el) => {
+      const wrap = el.closest(".ft-tray-wrap")!;
+      const t = getComputedStyle(wrap).transform;
+      return (t === "none" || t === "matrix(1, 0, 0, 1, 0, 0)") && wrap.getAnimations({ subtree: true }).every((a) => a.playState !== "running");
+    }),
+  ).toBe(true);
   const box = await boxOf(tray), gap = app.viewportSize()!.height - (box.y + box.height);
   expect(gap).toBeLessThanOrEqual(28);
   expect(gap).toBeGreaterThanOrEqual(12);

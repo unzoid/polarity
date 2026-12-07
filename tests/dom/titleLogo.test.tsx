@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, expect, spyOn, test } from "bun:test";
 import { TitleLogo } from "../../src/components/TitleLogo";
 import { LOGO_SPOTS } from "../../src/lib/ui";
-import { render, stubTauriInvoke, tick } from "./render";
+import { render, stubTauriInvoke, waitFor } from "./render";
 
 const BLACK = "https://media.example.com/black.png";
 const WHITE = "https://media.example.com/white.png";
@@ -79,13 +79,13 @@ test("TitleLogo: picks readable logo over backdrop, and lone black logo becomes 
   const a = await render(<TitleLogo src={BLACK} logos={[BLACK, WHITE]} backdrop={BACKDROP} spot={LOGO_SPOTS.hero} alt="A Show" />);
   expect(a.container.querySelector("img")?.getAttribute("src")).toBe(BLACK);
   expect(a.container.querySelector("img")?.hasAttribute("data-logo-pending")).toBe(true);
-  await tick(20);
+  await waitFor(() => !a.container.querySelector("img")?.hasAttribute("data-logo-pending"));
   expect(a.container.querySelector("img")?.getAttribute("src")).toBe(WHITE);
   expect(a.container.querySelector("img")?.dataset.logoLook).toBeUndefined();
   await a.unmount();
 
   const b = await render(<TitleLogo src={BLACK} alt="A Show" />);
-  await tick(20);
+  await waitFor(() => !b.container.querySelector("img")?.hasAttribute("data-logo-pending"));
   expect(b.container.querySelector("img")?.dataset.logoLook).toBe("silhouette");
 });
 
@@ -94,7 +94,7 @@ test("TitleLogo: square cover is skipped for next logo; unmeasurable or bad-shap
   sizes = { [COVER]: [460, 460] };
   opaque = new Set([BACKDROP, COVER]);
   const a = await render(<TitleLogo src={COVER} logos={[COVER, BLACK]} backdrop={BACKDROP} spot={LOGO_SPOTS.detail} alt="A Show" />);
-  await tick(20);
+  await waitFor(() => !a.container.querySelector("img")?.hasAttribute("data-logo-pending"));
   expect(a.container.querySelector("img")?.getAttribute("src")).toBe(BLACK);
   expect(a.container.querySelector("img")?.hasAttribute("data-logo-pending")).toBe(false);
   await a.unmount();
@@ -109,7 +109,7 @@ test("TitleLogo: square cover is skipped for next logo; unmeasurable or bad-shap
     let failed = 0;
     const v = await render(<TitleLogo src={src} backdrop={backdrop} spot={LOGO_SPOTS.detail} alt="A Show" onFail={() => failed++} />);
     if (!sz) expect(v.container.querySelector("img")).not.toBeNull();
-    await tick(20);
+    await waitFor(() => failed > 0);
     expect(failed).toBe(1);
     expect(v.container.querySelector("img")).toBeNull();
     await v.unmount();
@@ -124,7 +124,7 @@ test("TitleLogo: dark no-CORS logo is measured through app; unreadable one logs 
   let restore = appReads(0, asked);
   try {
     const a = await render(<TitleLogo src={DARK} alt="A Show" />);
-    await tick(20);
+    await waitFor(() => !a.container.querySelector("img")?.hasAttribute("data-logo-pending"));
     expect(asked).toEqual([`${DARK}?tone=1`]);
     expect(a.container.querySelector("img")?.getAttribute("src")).toBe(DARK);
     expect(a.container.querySelector("img")?.dataset.logoLook).toBe("silhouette");
@@ -137,7 +137,7 @@ test("TitleLogo: dark no-CORS logo is measured through app; unreadable one logs 
     plainOnly = new Set([logo]);
     restore = appReads(null, []);
     const b = await render(<TitleLogo src={logo} alt="A Show" />);
-    await tick(20);
+    await waitFor(() => !b.container.querySelector("img")?.hasAttribute("data-logo-pending"));
     expect(b.container.querySelector("img")?.getAttribute("src")).toBe(logo);
     const said = warn.mock.calls.map((c) => String(c[0]));
     expect(said).toEqual(["TitleLogo: couldn't measure the logo from pictures.example.org; it's drawn without the contrast check"]);
@@ -165,7 +165,7 @@ test("TitleLogo: non-image app answer or createObjectURL failure counts as unmea
       };
       const src = `${logo}?${answer ? "bytes" : "null"}`;
       const { container, unmount } = await render(<TitleLogo src={src} alt="A Show" />);
-      await tick(20);
+      await waitFor(() => !container.querySelector("img")?.hasAttribute("data-logo-pending"));
       expect(container.querySelector("img")?.getAttribute("src")).toBe(src);
       await unmount();
     }

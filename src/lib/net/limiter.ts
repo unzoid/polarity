@@ -31,9 +31,11 @@ export class Limiter {
   private running = false;
   private nap?: AbortController;
   private listeners = createListeners();
+  private clock: Clock;
   busy = false;
 
-  constructor(readonly limits: HostLimits, private readonly clock: Clock = realClock) {
+  constructor(readonly limits: HostLimits, clock: Clock = realClock) {
+    this.clock = clock;
     this.tokens = limits.burst;
     this.at = clock.now();
     this.perMs = limits.perMinute / 60_000;
@@ -149,6 +151,32 @@ export class Limiter {
     this.hostLimit = perMinute;
     this.perMs = Math.max(1, perMinute - this.limits.burst) / 60_000;
   }
+}
+
+interface LimiterInternals {
+  clock: Clock;
+  tokens: number;
+  at: number;
+  pausedUntil: number;
+  hostLimit?: number;
+  perMs: number;
+}
+
+/** Test-only standalone hook (tree-shaken out of production bundles) to swap a Limiter's clock and reset bucket state. */
+export function setLimiterClockForTests(limiter: Limiter, clock: Clock): () => void {
+  const state = limiter as unknown as LimiterInternals;
+  const prev = state.clock;
+  const reset = (nextClock: Clock) => {
+    state.clock = nextClock;
+    state.tokens = limiter.limits.burst;
+    state.at = nextClock.now();
+    state.pausedUntil = 0;
+    state.hostLimit = undefined;
+    state.perMs = limiter.limits.perMinute / 60_000;
+    limiter.wake();
+  };
+  reset(clock);
+  return () => reset(prev);
 }
 
 export function retryAfter(header: string | null, now: number): number | null {

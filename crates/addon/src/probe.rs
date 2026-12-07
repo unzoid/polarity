@@ -943,8 +943,9 @@ mod tests {
     }
 
     fn dead_port_url(path: &str) -> String {
-        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        format!("http://{}{path}", listener.local_addr().unwrap())
+        // Port 0 on loopback fails immediately at TCP connect across Windows, macOS, and Linux
+        // without triggering Windows' ~2 s Winsock SYN retry on closed ephemeral ports.
+        format!("http://127.0.0.1:0{path}")
     }
 
     #[test]
@@ -1203,21 +1204,23 @@ mod tests {
         assert!(p.timeout >= Duration::from_secs(15) && p.deadline > p.timeout, "{p:?}");
         block(async {
             // Slow 503 hits deadline and hands link to player.
+            // Keep `delay + retry_after < deadline < 2 * delay` (80 + 5 < 130 < 160) so attempt 2
+            // always starts and always hits the mid-request deadline even under OS timer quantization.
             let busy =
-                serve_raw(|_, _, _| (Duration::from_millis(150), answer("503 Service Unavailable", &[]).into_bytes()))
+                serve_raw(|_, _, _| (Duration::from_millis(80), answer("503 Service Unavailable", &[]).into_bytes()))
                     .await;
             let busy_url = format!("{busy}/busy");
             let started = Instant::now();
             let mut events = vec![];
-            let r = Probe { deadline: Duration::from_millis(400), timeout: Duration::from_secs(5), ..quick() }
+            let r = Probe { deadline: Duration::from_millis(130), timeout: Duration::from_secs(5), ..quick() }
                 .check(Url::parse(&busy_url).unwrap(), &mut |e| events.push(e))
                 .await;
-            assert!(started.elapsed() < Duration::from_millis(1000) && r.unwrap() == busy_url);
+            assert!(started.elapsed() < Duration::from_millis(500) && r.unwrap() == busy_url);
             assert!(events.iter().any(|e| matches!(e, ProbeEvent::Unreachable { .. })));
 
             // Slow first byte within timeout still plays.
             let slow_ok =
-                serve_raw(|_, _, _| (Duration::from_millis(600), video_206("video/mp4", "3000000000").into_bytes()))
+                serve_raw(|_, _, _| (Duration::from_millis(100), video_206("video/mp4", "3000000000").into_bytes()))
                     .await;
             let ok_url = format!("{slow_ok}/film.mp4");
             let mut events = vec![];
@@ -1226,7 +1229,7 @@ mod tests {
                 .await;
             assert_eq!(r.unwrap(), ok_url);
             assert_eq!(events.iter().filter(|e| matches!(e, ProbeEvent::Request { .. })).count(), 1);
-            assert!(matches!(events.last(), Some(ProbeEvent::Response { status: 206, ms, .. }) if *ms >= 600));
+            assert!(matches!(events.last(), Some(ProbeEvent::Response { status: 206, ms, .. }) if *ms >= 100));
 
             // Silent server reports Readiness::Slow.
             let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -1237,7 +1240,7 @@ mod tests {
                     held.push(listener.accept().await.unwrap().0);
                 }
             });
-            let short = Duration::from_millis(200);
+            let short = Duration::from_millis(40);
             let probe = Probe {
                 retry_after: vec![],
                 connect_timeout: short,
@@ -1346,7 +1349,7 @@ mod tests {
                 }
             });
             let url = format!("{base}/slow-503");
-            let probe = Probe { deadline: Duration::from_millis(250), timeout: Duration::from_secs(5), ..quick() };
+            let probe = Probe { deadline: Duration::from_millis(80), timeout: Duration::from_secs(5), ..quick() };
             let mut last_event = None;
             let res = probe
                 .check(Url::parse(&url).unwrap(), &mut |e| {

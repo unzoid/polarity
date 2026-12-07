@@ -98,7 +98,7 @@ describe("Play Queue UI & CardMenu integration", () => {
     );
 
     await click(container.querySelector(".dk-queue-trigger"));
-    await tick(30);
+    await tick(0);
 
     const panel = document.querySelector(".dk-queue-panel")!;
     expect(panel).not.toBeNull();
@@ -115,7 +115,7 @@ describe("Play Queue UI & CardMenu integration", () => {
     // Move second item up to top.
     const rows = [...panel.querySelectorAll<HTMLLIElement>(".dk-queue-row")];
     await click(rows[1].querySelector("button[aria-label='Move Severance up']"));
-    await tick(20);
+    await tick(0);
     expect(rowTitles()).toEqual(["Severance", "Dune", "Severance"]);
     expect(rowSubs()[0]).toBe("S1:E4 · The You You Are");
 
@@ -131,23 +131,23 @@ describe("Play Queue UI & CardMenu integration", () => {
       currentRows[0].dispatchEvent(new Event("drop", { bubbles: true, cancelable: true }));
       currentRows[2].dispatchEvent(new Event("dragend", { bubbles: true }));
     });
-    await tick(20);
+    await tick(0);
     expect(rowSubs()).toEqual(["S1:E5 · The Grim Barbarity", "S1:E4 · The You You Are", "Movie"]);
 
     // Save as Playlist deduplicates by title (tt102 appears twice in queue -> 2 unique titles).
     await click(byText(panel, "button", "Save as Playlist"));
-    await tick(30);
+    await tick(0);
     expect(container.querySelector("[data-testid='playlist-spy']")?.textContent).toContain("(2)");
     expect(document.querySelector(".toast[data-kind='play-queue'] strong")?.textContent).toBe("Saved as Playlist");
 
     // Remove Dune from queue.
     await click(panel.querySelector("button[aria-label='Remove Dune from queue']"));
-    await tick(20);
+    await tick(0);
     expect(rowTitles()).toEqual(["Severance", "Severance"]);
 
     // Clear queue closes drawer and hides trigger.
     await click(byText(panel, "button", "Clear"));
-    await tick(30);
+    await tick(0);
     expect(getPlayQueue()).toEqual([]);
     expect(document.querySelector(".dk-queue-panel")).toBeNull();
     expect(container.querySelector(".dk-queue-trigger")).toBeNull();
@@ -168,17 +168,17 @@ describe("Play Queue UI & CardMenu integration", () => {
 
     // Play Queue starts index 0 (movie -> player route) and pops it.
     await click(container.querySelector(".dk-queue-trigger"));
-    await tick(30);
+    await tick(0);
     await click(byText(document.body, ".dk-queue-panel button", "Play Queue"));
-    await tick(30);
+    await tick(0);
     expect(routes.at(-1)).toEqual({ name: "player", type: "movie", metaId: "tt201", videoId: "tt201" });
     expect(getPlayQueue().map((q) => q.metaId)).toEqual(["tt202"]);
 
     // Open again and click row Play on bare series (no videoId -> detail route).
     await click(container.querySelector(".dk-queue-trigger"));
-    await tick(30);
+    await tick(0);
     await click(document.querySelector(".dk-queue-panel button[aria-label='Play The Wire']"));
-    await tick(30);
+    await tick(0);
     expect(routes.at(-1)).toMatchObject({ name: "detail", type: "series", id: "tt202" });
     expect(getPlayQueue()).toEqual([]);
   });
@@ -212,7 +212,7 @@ describe("Play Queue UI & CardMenu integration", () => {
     const openMenu = async (testId: string) => {
       const btn = container.querySelector(`[data-testid='${testId}']`)!;
       await act(async () => void btn.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: 60, clientY: 60 })));
-      await tick(25);
+      await tick(0);
       return document.querySelector("[role=menu]")!;
     };
 
@@ -225,14 +225,14 @@ describe("Play Queue UI & CardMenu integration", () => {
 
     // Click "Add to Queue" -> adds movie and shows toast.
     await click(byText(menu, "[role=menuitem]", "Add to Queue"));
-    await tick(30);
+    await tick(0);
     expect(getPlayQueue().map((q) => q.metaId)).toEqual(["tt301"]);
     expect(document.querySelector(".toast[data-kind='play-queue'] strong")?.textContent).toBe("Added to Queue");
 
     // Right-click episode card -> click "Play Next" -> inserts at index 0 preserving episode fields.
     menu = await openMenu("ep-card");
     await click(byText(menu, "[role=menuitem]", "Play Next"));
-    await tick(30);
+    await tick(0);
     expect(getPlayQueue()).toHaveLength(2);
     expect(getPlayQueue()[0]).toMatchObject({
       metaId: "tt302",
@@ -250,18 +250,18 @@ describe("Play Queue UI & CardMenu integration", () => {
     expect(labels).not.toContain("Add to Queue");
 
     await click(byText(menu, "[role=menuitem]", "Remove from Queue"));
-    await tick(30);
+    await tick(0);
     expect(getPlayQueue().map((q) => q.metaId)).toEqual(["tt302"]);
   });
 
   test("queue toast shows the title's poster and Undo removes only a newly added item", async () => {
     await renderWithQuery(<QueueToast />);
     await act(async () => void addToQueue({ metaId: "tt401", type: "movie", name: "Heat", poster: "https://art.example/heat.jpg" }));
-    await tick(30);
+    await tick(0);
     const toast = document.querySelector(".toast[data-kind='play-queue']")!;
     expect(toast.querySelector("img.dk-queue-toast-poster")).not.toBeNull();
     await click(byText(toast, "button", "Undo"));
-    await tick(30);
+    await tick(0);
     expect(getPlayQueue()).toHaveLength(0);
 
     // Play Next on an item already queued only moves it, so there is nothing to undo.
@@ -270,7 +270,7 @@ describe("Play Queue UI & CardMenu integration", () => {
       addToQueue({ metaId: "tt403", type: "movie", name: "Collateral" }, { silent: true });
       playNext({ metaId: "tt403", type: "movie", name: "Collateral" });
     });
-    await tick(30);
+    await tick(0);
     const moved = document.querySelector(".toast[data-kind='play-queue']")!;
     expect(moved.querySelector("strong")?.textContent).toBe("Added to Play Next");
     expect([...moved.querySelectorAll("button")].some((b) => b.textContent === "Undo")).toBe(false);
@@ -287,7 +287,7 @@ describe("Play Queue UI & CardMenu integration", () => {
     await act(async () => {
       rejected = playNext({ metaId: "ttfull-overflow", type: "movie", name: "Overflow Film" });
     });
-    await tick(30);
+    await tick(0);
 
     expect(rejected).toBeNull();
     expect(getPlayQueue()).toHaveLength(MAX_QUEUE_ITEMS);

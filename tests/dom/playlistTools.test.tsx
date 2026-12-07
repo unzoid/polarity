@@ -77,7 +77,7 @@ async function mountPlaylist(opts: {
       </RouterProvider>
     </QueryClientProvider>,
   );
-  await tick(20);
+  await tick(0);
   return {
     ...view,
     playlistId: created.id,
@@ -137,15 +137,15 @@ test("switches sort order and persists via Save Order", async () => {
   // Open sort dropdown and pick Title A-Z
   const trigger = container.querySelector<HTMLButtonElement>("[aria-label='Sort playlist']")!;
   await click(trigger);
-  await tick(20);
+  await tick(0);
   await click(byText(document.body, ".select-item", "Title A-Z"));
-  await tick(20);
+  await tick(0);
 
   expect(cardTitles()).toEqual(["Alpha Drift", "Harbour Nocturne", "Zephyr Run"]);
   // Reorder buttons hide while sorted; Save Order appears
   expect(moveUpButtons().length).toBe(0);
   await click(byText(container, "button", "Save Order"));
-  await tick(20);
+  await tick(0);
 
   // Persisted to playlist store and returned to Custom mode
   expect(storedOrder()).toBe("tt9907102,tt9907103,tt9907101");
@@ -154,16 +154,16 @@ test("switches sort order and persists via Save Order", async () => {
 
   // Sort by Year (Newest): 2024 (Alpha Drift), 2018 (Zephyr Run), 2010 (Harbour Nocturne)
   await click(container.querySelector<HTMLButtonElement>("[aria-label='Sort playlist']")!);
-  await tick(20);
+  await tick(0);
   await click(byText(document.body, ".select-item", "Year (Newest)"));
-  await tick(20);
+  await tick(0);
   expect(cardTitles()).toEqual(["Alpha Drift", "Zephyr Run", "Harbour Nocturne"]);
 
   // Sort by Unwatched first: Alpha Drift & Harbour Nocturne before watched Zephyr Run
   await click(container.querySelector<HTMLButtonElement>("[aria-label='Sort playlist']")!);
-  await tick(20);
+  await tick(0);
   await click(byText(document.body, ".select-item", "Unwatched first"));
-  await tick(20);
+  await tick(0);
   expect(cardTitles()).toEqual(["Alpha Drift", "Harbour Nocturne", "Zephyr Run"]);
 });
 
@@ -179,13 +179,13 @@ test("reorders items via Up/Down buttons and Alt+ArrowUp / Alt+ArrowDown keyboar
 
   // Move Alpha Drift up via button
   await click(container.querySelector<HTMLButtonElement>("[aria-label='Move Alpha Drift up']")!);
-  await tick(20);
+  await tick(0);
   expect(cardTitles()).toEqual(["Alpha Drift", "Zephyr Run", "Harbour Nocturne"]);
   expect(storedOrder()).toBe("tt9907102,tt9907101,tt9907103");
 
   // Move Alpha Drift down via button
   await click(container.querySelector<HTMLButtonElement>("[aria-label='Move Alpha Drift down']")!);
-  await tick(20);
+  await tick(0);
   expect(cardTitles()).toEqual(["Zephyr Run", "Alpha Drift", "Harbour Nocturne"]);
   expect(storedOrder()).toBe("tt9907101,tt9907102,tt9907103");
 
@@ -194,7 +194,7 @@ test("reorders items via Up/Down buttons and Alt+ArrowUp / Alt+ArrowDown keyboar
   await act(async () => {
     thirdCard.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowUp", altKey: true, bubbles: true, cancelable: true }));
   });
-  await tick(20);
+  await tick(0);
   expect(cardTitles()).toEqual(["Zephyr Run", "Harbour Nocturne", "Alpha Drift"]);
   expect(storedOrder()).toBe("tt9907101,tt9907103,tt9907102");
 
@@ -203,7 +203,7 @@ test("reorders items via Up/Down buttons and Alt+ArrowUp / Alt+ArrowDown keyboar
   await act(async () => {
     movedCard.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", altKey: true, bubbles: true, cancelable: true }));
   });
-  await tick(20);
+  await tick(0);
   expect(cardTitles()).toEqual(["Zephyr Run", "Alpha Drift", "Harbour Nocturne"]);
 });
 
@@ -216,13 +216,13 @@ test("Shuffle prefers unwatched titles and Play navigates cleanly to title detai
   const { container, getRoute } = await mountPlaylist({ history });
 
   await click(byText(container, "button", "Shuffle"));
-  await tick(20);
+  await tick(0);
   expect(getRoute()).toMatchObject({ name: "detail", type: "movie", id: "tt9907103" });
 
   // Play also picks the first unwatched item
   const view2 = await mountPlaylist({ history });
   await click(byText(view2.container, "button", "Play"));
-  await tick(20);
+  await tick(0);
   expect(view2.getRoute()).toMatchObject({ name: "detail", type: "movie", id: "tt9907103" });
 });
 
@@ -255,9 +255,9 @@ test("Copy Markdown copies checklist to clipboard with confirmation and Export J
     const status = () => container.querySelector("[role=status]")?.textContent ?? "";
     const pick = async (label: string) => {
       await click(container.querySelector("[aria-label='More playlist actions']"));
-      await tick(20);
+      await tick(0);
       await click(byText(document.body, "[role=menuitem]", label));
-      await tick(20);
+      await tick(0);
     };
     await pick("Copy as Markdown");
 
@@ -333,7 +333,7 @@ test("series in playlist only count as watched when lastEpisode is completed", a
       </RouterProvider>
     </QueryClientProvider>,
   );
-  await tick(20);
+  await tick(0);
 
   expect(view.container.querySelector(".playlist-meta")?.textContent).toContain("1 watched");
   expect(view.container.querySelector("[role=progressbar]")?.getAttribute("aria-valuenow")).toBe("50");

@@ -52,15 +52,27 @@ async fn sharer(root: &Path, film: &[u8]) -> (Arc<Session>, SocketAddr, String) 
         ..Default::default()
     };
     let handle = session.add_torrent(AddTorrent::from_bytes(bytes), Some(opts)).await.unwrap().into_handle().unwrap();
-    for _ in 0..100 {
+    for _ in 0..500 {
         if handle.stats().finished {
             break;
         }
-        tokio::time::sleep(Duration::from_millis(100)).await;
+        tokio::time::sleep(Duration::from_millis(10)).await;
     }
     assert!(handle.stats().finished);
     let addr = session.listen_addr().unwrap();
     (session, addr, hash)
+}
+
+/// Wait until the loopback sharer has no live peer connections left (meaning `librqbit`'s
+/// `on_piece_completed` has already finished disconnecting the idle single peer as `NotNeeded`,
+/// preventing a same-pack `update_only_files()` switch from racing a live peer into `librqbit`'s
+/// 5 s `new_pieces_notify` wait or 100 ms disconnect window).
+async fn wait_sharer_idle(handle: &librqbit::ManagedTorrent) {
+    let deadline = std::time::Instant::now() + Duration::from_secs(2);
+    while handle.live().is_some_and(|l| l.stats_snapshot().peer_stats.live > 0) && std::time::Instant::now() < deadline
+    {
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
 }
 
 async fn get(url: &str, range: Option<&str>) -> (String, Vec<u8>) {
@@ -118,7 +130,11 @@ async fn plays_a_file_from_a_peer() {
     let (head, body) = get(&opened.url, None).await;
     assert!(head.starts_with("HTTP/1.1 200") && body == film);
 
-    tokio::time::sleep(Duration::from_millis(1500)).await;
+    let deadline = std::time::Instant::now() + Duration::from_secs(2);
+    while !steps.lock().unwrap().iter().any(|s| matches!(s, Step::Peers { .. })) && std::time::Instant::now() < deadline
+    {
+        tokio::time::sleep(Duration::from_millis(15)).await;
+    }
     assert!(steps.lock().unwrap().iter().any(|s| matches!(s, Step::Peers { .. })));
 
     engine.close(Limits::default()).await;
@@ -150,13 +166,22 @@ async fn plays_a_file_from_a_peer() {
 
 #[tokio::test]
 async fn bad_hash_and_no_peers() {
+    // Use an ephemeral local listener that accepts and closes immediately instead of a dead
+    // port like `127.0.0.1:9`, avoiding Windows' ~2 s Winsock SYN retry.
+    let silent = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let silent_addr = silent.local_addr().unwrap();
+    let silent_task = tokio::spawn(async move {
+        while let Ok((sock, _)) = silent.accept().await {
+            drop(sock);
+        }
+    });
     let dir = scratch("lonely");
     let engine = Engine::start_with(
         dir.clone(),
         Options {
             dht: false,
-            initial_peers: vec!["127.0.0.1:9".parse().unwrap()],
-            metadata_timeout: Duration::from_secs(1),
+            initial_peers: vec![silent_addr],
+            metadata_timeout: Duration::from_millis(150),
             ..Default::default()
         },
     )
@@ -168,6 +193,7 @@ async fn bad_hash_and_no_peers() {
     let err = engine.open(&lonely, Limits::default(), Arc::new(|_| {})).await.unwrap_err();
     assert!(err.contains("No peers sent") || err.contains("couldn't be opened"), "{err}");
     engine.shutdown().await;
+    silent_task.abort();
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -218,11 +244,11 @@ async fn lazy_storage_kept_episode_switch_and_rapid_scrub() {
         .unwrap()
         .into_handle()
         .unwrap();
-    for _ in 0..100 {
+    for _ in 0..500 {
         if handle.stats().finished {
             break;
         }
-        tokio::time::sleep(Duration::from_millis(50)).await;
+        tokio::time::sleep(Duration::from_millis(10)).await;
     }
     assert!(handle.stats().finished);
     let peer = sharer_session.listen_addr().unwrap();
@@ -261,6 +287,7 @@ async fn lazy_storage_kept_episode_switch_and_rapid_scrub() {
     assert!(!cache.join(&hash).join("c_unused.mkv").exists(), "unselected file must stay lazy");
 
     // 2. Close (kept), then switch to ep2 on the same kept torrent (0 ms metadata + update_only_files).
+    wait_sharer_idle(&handle).await;
     engine.close(sharing).await;
     let steps = Arc::new(Mutex::new(Vec::new()));
     let log = steps.clone();
@@ -324,7 +351,7 @@ async fn close_cancels_in_flight_metadata_lookup_immediately() {
     let lonely = Request { info_hash: "0123456789abcdef0123456789abcdef01234567".into(), ..Default::default() };
     let e2 = engine.clone();
     let closer = tokio::spawn(async move {
-        tokio::time::sleep(Duration::from_millis(120)).await;
+        tokio::time::sleep(Duration::from_millis(40)).await;
         e2.close(Limits::default()).await;
     });
     let t0 = std::time::Instant::now();
@@ -386,11 +413,11 @@ async fn season_pack_sharer(
         .unwrap()
         .into_handle()
         .unwrap();
-    for _ in 0..100 {
+    for _ in 0..500 {
         if handle.stats().finished {
             break;
         }
-        tokio::time::sleep(Duration::from_millis(50)).await;
+        tokio::time::sleep(Duration::from_millis(10)).await;
     }
     assert!(handle.stats().finished);
     let addr = session.listen_addr().unwrap();
@@ -438,6 +465,7 @@ async fn close_if_generation_and_same_pack_switch_without_keep_sharing() {
     assert_eq!(body1, &ep1[..16_384]);
 
     // 2. Switch immediately to ep2 WITHOUT keep_sharing: reuses live torrent (0 ms metadata!).
+    wait_sharer_idle(&handle).await;
     let steps = Arc::new(Mutex::new(Vec::new()));
     let log = steps.clone();
     let req2 = Request { info_hash: hash.clone(), file_idx: Some(ep2_idx), ..Default::default() };
@@ -475,7 +503,10 @@ async fn close_if_generation_and_same_pack_switch_without_keep_sharing() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn concurrent_same_pack_opens_never_delete_winning_episode() {
     const PIECE: u32 = 16 * 1024;
-    let ep1: Vec<u8> = (0..(8 * PIECE)).map(|i| (i.wrapping_mul(1103515245) >> 9) as u8).collect();
+    // Keep `ep1` larger than `MAX_REQUEST_WINDOW` (48 chunks) so a mid-download `update_only_files()`
+    // switch from `t2` wakes `librqbit`'s `wait_for_request_slot()` immediately instead of hitting
+    // its 5 s `new_pieces_notify` wait when all pieces of a tiny file are already in flight.
+    let ep1: Vec<u8> = (0..(128 * PIECE)).map(|i| (i.wrapping_mul(1103515245) >> 9) as u8).collect();
     let ep2: Vec<u8> = (0..(8 * PIECE)).map(|i| (i.wrapping_mul(214013) >> 7) as u8).collect();
     let root = scratch("concurrent-open");
     let cache = scratch("concurrent-open-cache");
@@ -515,8 +546,14 @@ async fn concurrent_same_pack_opens_never_delete_winning_episode() {
         let e1 = engine.clone();
         let e2 = engine.clone();
         let t1 = tokio::spawn(async move { e1.open(&req1, limits, Arc::new(|_| {})).await });
-        // Slight stagger so t2 overtakes t1 mid-open (or right after t1 adds).
-        tokio::time::sleep(Duration::from_millis(10)).await;
+        // On the cold pass (`keep_sharing = false`), give `t1` a brief head start so both tasks
+        // don't collide in cold magnet resolution against a single loopback sharer; on the warm
+        // pass (`meta_cache` hit), yield so `t2` genuinely races `t1` mid-open.
+        if keep_sharing {
+            tokio::task::yield_now().await;
+        } else {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
         let t2 = tokio::spawn(async move { e2.open(&req2, limits, Arc::new(|_| {})).await });
 
         let (r1, r2) = tokio::join!(t1, t2);
@@ -532,6 +569,7 @@ async fn concurrent_same_pack_opens_never_delete_winning_episode() {
         assert!(head.starts_with("HTTP/1.1 200"), "keep_sharing={keep_sharing}: {head}");
         assert_eq!(&body, expected);
         engine.close(Limits::default()).await;
+        wait_sharer_idle(&handle).await;
     }
 
     engine.shutdown().await;
@@ -566,9 +604,9 @@ async fn close_aborts_parked_http_reader_on_undownloaded_piece() {
     let _ = get(&first.url, Some("bytes=0-15")).await;
     engine.close(Limits::default()).await;
 
-    // Stop the sharer so pieces are unavailable and HTTP GET parks in `FileStream::poll_read`.
-    sharer_session.pause(&sharer_handle).await.unwrap();
-    sharer_session.stop().await;
+    // Remove the torrent from the sharer so pieces are unavailable and HTTP GET parks in
+    // `FileStream::poll_read` (avoids `Session::stop()`'s hardcoded 1 s shutdown sleep).
+    sharer_session.delete(librqbit::api::TorrentIdOrHash::Id(sharer_handle.id()), false).await.unwrap();
 
     let stalled = engine.open(&req, Limits::default(), Arc::new(|_| {})).await.unwrap();
     let rest = stalled.url.strip_prefix("http://").unwrap();
@@ -602,7 +640,7 @@ async fn filename_and_episode_hint_select_exact_episode_without_file_idx() {
     let sample: Vec<u8> = (0..(8 * PIECE)).map(|i| (i % 239) as u8).collect();
     let root = scratch("ep-hint");
     let cache = scratch("ep-hint-cache");
-    let (_sharer, _handle, peer, hash) = season_pack_sharer(
+    let (_sharer, handle, peer, hash) = season_pack_sharer(
         &root,
         &[
             ("Season 2/Silver.Harbor.S02E01.mkv", &ep1),
@@ -637,6 +675,7 @@ async fn filename_and_episode_hint_select_exact_episode_without_file_idx() {
     assert_eq!(get(&opened1.url, None).await.1, ep1);
 
     // 2. Filename hint picks ep2 cleanly when file_idx is None.
+    wait_sharer_idle(&handle).await;
     let req_name = Request {
         info_hash: hash.clone(),
         file_idx: None,

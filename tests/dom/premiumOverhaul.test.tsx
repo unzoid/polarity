@@ -7,7 +7,7 @@ import { PinPad } from "../../src/components/profileLock/PinPad";
 import { PAUSE_SCREEN_AFTER_MS, PAUSE_SCREEN_EXIT_MS, type PauseDetails } from "../../src/lib/playback/pauseScreen";
 import type { Entry } from "../../src/lib/router";
 import { cardOrigin, skipNextPageMotion, usePageMotion, watchCardTaps, type PageMotion } from "../../src/lib/ui/pageMotion";
-import { byText, click, press, render, tick } from "./render";
+import { advanceTimers, byText, click, press, render } from "./render";
 
 afterEach(() => {
   jest.useRealTimers();
@@ -155,6 +155,12 @@ describe("usePageMotion desktop tab transitions and reduced-motion invariants", 
       return <div data-phase={latest ? (latest.go ? "run" : "prepare") : "idle"} data-dir={latest?.dir} data-tab={latest?.tab || undefined} />;
     }
 
+    // Consume any skipNextPageMotion() flag left by earlier tests in the same process.
+    const clear = await render(<Harness pages={[{ key: -1, route: { name: "home" } }]} enabled={false} phone={false} />);
+    await clear.rerender(<Harness pages={[{ key: -2, route: { name: "library" } }]} enabled={false} phone={false} />);
+    await clear.unmount();
+
+    jest.useFakeTimers();
     const [home, library, discoverSeries]: Entry[] = [{ key: 1, route: { name: "home" } }, { key: 2, route: { name: "library" } }, { key: 3, route: { name: "discover", type: "series" } }];
     const view = await render(<Harness pages={[home]} phone={false} />);
     expect(latest).toBeUndefined();
@@ -167,7 +173,7 @@ describe("usePageMotion desktop tab transitions and reduced-motion invariants", 
     expect(latest).toMatchObject({ enter: 2, leave: 1, dir: 1, tab: true, go: true });
     expect(view.container.firstElementChild?.getAttribute("data-phase")).toBe("run");
 
-    await tick(320);
+    await advanceTimers(320, 0);
     expect(latest).toBeUndefined();
 
     await view.rerender(<Harness pages={[discoverSeries]} phone={false} />);

@@ -1688,7 +1688,8 @@ mod tests {
             .contains("larger than 10 MB"));
         let small = serve_once(b"1\n00:00:01,000 --> 00:00:02,000\nhi\n".to_vec());
         assert_eq!(block(client.fetch_bytes(&format!("{small}/sub.srt"))).unwrap().len(), 35);
-        let err = block(client.fetch_bytes("http://127.0.0.1:9/secret-token/sub.srt")).unwrap_err();
+        // Port 0 fails TCP connect immediately across OSes without Windows' ~2 s Winsock SYN retry.
+        let err = block(client.fetch_bytes("http://127.0.0.1:0/secret-token/sub.srt")).unwrap_err();
         assert!(!err.to_string().contains("secret-token"), "{err}");
     }
 

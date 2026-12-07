@@ -1,11 +1,14 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { expect, test } from "bun:test";
+import { afterAll, expect, test } from "bun:test";
 import { act } from "react";
 import { EpisodeGrid } from "../../src/desk/EpisodeGrid";
 import { cancelAllBatches } from "../../src/lib/library";
-import type { Download } from "../../src/lib/library";
+import { setRemoveDelayForTests, type Download } from "../../src/lib/library/downloads";
 import type { Meta, Progress, Video } from "../../src/lib/types";
 import { click, press, render, stubTauriInvoke, waitFor } from "./render";
+
+const restoreRemoveDelay = setRemoveDelayForTests(0);
+afterAll(() => restoreRemoveDelay());
 
 const sampleMeta = (count = 8): Meta => ({
   id: "tt9990001",

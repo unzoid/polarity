@@ -5,13 +5,18 @@ on:
     branches: ['**']
   pull_request:
   workflow_dispatch:
+    inputs:
+      test_master_android:
+        description: Run the master universal Android split build pipeline on this ref
+        type: boolean
+        default: false
 
 permissions:
   contents: read
 
 concurrency:
   group: ci-${{ github.event_name }}-${{ github.ref }}
-  cancel-in-progress: ${{ github.ref != 'refs/heads/master' }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/master' && github.ref != 'refs/heads/dev' }}
 
 jobs:
   frontend:
@@ -25,10 +30,31 @@ jobs:
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
         with: { bun-version: 1.4.4 }
       - run: bun install --frozen-lockfile
-      - run: bun run test
-      - run: bun run build
-      - name: Release bundle leaves out dev-only parts
-        run: bun scripts/releaseBundle.ts
+      - name: Run unit tests, typecheck, build, and release-bundle check concurrently
+        run: |
+          set -euo pipefail
+          bun run test >"$RUNNER_TEMP/test.log" 2>&1 &
+          p_test=$!
+          bun run typecheck >"$RUNNER_TEMP/typecheck.log" 2>&1 &
+          p_tc=$!
+          (bunx vite build && bun scripts/releaseBundle.ts) >"$RUNNER_TEMP/build.log" 2>&1 &
+          p_build=$!
+
+          rc=0
+          wait "$p_test" || { echo "::error::bun run test failed"; rc=1; }
+          wait "$p_tc" || { echo "::error::bun run typecheck failed"; rc=1; }
+          wait "$p_build" || { echo "::error::vite build / releaseBundle check failed"; rc=1; }
+
+          echo "::group::bun run test"
+          cat "$RUNNER_TEMP/test.log"
+          echo "::endgroup::"
+          echo "::group::bun run typecheck"
+          cat "$RUNNER_TEMP/typecheck.log"
+          echo "::endgroup::"
+          echo "::group::vite build & releaseBundle"
+          cat "$RUNNER_TEMP/build.log"
+          echo "::endgroup::"
+          exit "$rc"
 
   extension:
     name: Browser extension (tests, typecheck, build)
@@ -54,23 +80,68 @@ jobs:
     name: ${{ matrix.name }}
     if: github.ref != 'refs/heads/ui/mobile-polish'
     runs-on: ubuntu-latest
-    timeout-minutes: 40
+    timeout-minutes: 25
     strategy:
       fail-fast: false
       matrix:
         include:
-          - name: End to end (web build, 1/2)
-            args: --project=desktop --project=phone --project=tv --project=desktop-webkit --shard=1/2
-            browsers: chromium webkit
-            report: e2e-report-1
-          - name: End to end (web build, 2/2)
-            args: --project=desktop --project=phone --project=tv --project=desktop-webkit --shard=2/2
-            browsers: chromium webkit
-            report: e2e-report-2
+          - name: End to end (desktop)
+            args: --project=desktop
+            report: e2e-report-desktop
+          - name: End to end (phone, 1/2)
+            args: --project=phone --shard=1/2
+            report: e2e-report-phone-1
+          - name: End to end (phone, 2/2)
+            args: --project=phone --shard=2/2
+            report: e2e-report-phone-2
+          - name: End to end (tv, 1/2)
+            args: --project=tv --shard=1/2
+            report: e2e-report-tv-1
+          - name: End to end (tv, 2/2)
+            args: --project=tv --shard=2/2
+            report: e2e-report-tv-2
           - name: Timing (web build)
             args: --project=timing --workers=1
-            browsers: chromium
             report: e2e-report-timing
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { persist-credentials: false }
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with: { bun-version: 1.4.4 }
+      - run: bun install --frozen-lockfile
+      - name: Playwright version
+        id: pw
+        run: echo "ver=$(bun -e 'console.log(require("./node_modules/@playwright/test/package.json").version)')" >> "$GITHUB_OUTPUT"
+      - name: Cache Playwright Chromium
+        id: pw-cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/ms-playwright
+          key: ${{ runner.os }}-pw-chromium-${{ steps.pw.outputs.ver }}
+      - name: Install Chromium
+        if: steps.pw-cache.outputs.cache-hit != 'true'
+        run: |
+          for attempt in 1 2 3; do
+            timeout 300 bunx playwright install chromium && exit 0
+            echo "::warning::Installing Chromium failed or stalled (attempt $attempt of 3)"
+          done
+          exit 1
+      - run: bun run e2e ${{ matrix.args }}
+      - name: Keep the report, traces and screenshots
+        if: failure() || cancelled()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ${{ matrix.report }}
+          path: |
+            e2e/.report
+            e2e/.results
+          retention-days: 14
+
+  e2e-webkit:
+    name: End to end (desktop-webkit)
+    if: github.ref != 'refs/heads/ui/mobile-polish'
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
     container:
       image: mcr.microsoft.com/playwright:v1.64.1-noble@sha256:2f05f8a734509a7b3f26a912639488ee08f58a7b292d14d62271bcff9038768f
       options: --user 1001
@@ -82,20 +153,19 @@ jobs:
           npm install --no-save --prefix "$RUNNER_TEMP/bun" bun@1.4.4
           echo "$RUNNER_TEMP/bun/node_modules/.bin" >> "$GITHUB_PATH"
       - run: bun install --frozen-lockfile
-      - run: bunx tsc --noEmit -p e2e
-      - name: Install the browsers
+      - name: Ensure WebKit browser
         run: |
           for attempt in 1 2 3; do
-            timeout 300 bunx playwright install ${{ matrix.browsers }} && exit 0
-            echo "::warning::Installing the browsers failed or stalled (attempt $attempt of 3)"
+            timeout 300 bunx playwright install webkit && exit 0
+            echo "::warning::Installing WebKit failed or stalled (attempt $attempt of 3)"
           done
           exit 1
-      - run: bun run e2e ${{ matrix.args }}
+      - run: bun run e2e --project=desktop-webkit
       - name: Keep the report, traces and screenshots
         if: failure() || cancelled()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: ${{ matrix.report }}
+          name: e2e-report-webkit
           path: |
             e2e/.report
             e2e/.results
@@ -115,53 +185,442 @@ jobs:
         with: { persist-credentials: false }
       - uses: ./.github/actions/setup-desktop
         with:
-          components: clippy
+          shared-key: desktop-dev
           save-cache: ${{ github.ref == 'refs/heads/master' }}
+          dev-debug: line-tables-only
           linux-deps: 'true'
           windows-mpv: 'true'
-      - run: cargo test --workspace --locked
-      - run: cargo build -p polar-index --features server --locked
+          windows-mpv-mode: standin
+      - uses: taiki-e/install-action@ba5e746c23a7afe3397118297613968c6e2d46e6 # v2.90.16
+        with: { tool: nextest }
+      - run: cargo nextest run --workspace --features polar-index/server --locked
+      - run: cargo test --workspace --features polar-index/server --doc --locked
+      - run: cargo build --workspace --features polar-index/server --bin polar-index --locked
+
+  rust-clippy:
+    name: Rust clippy (${{ matrix.os }})
+    if: github.ref != 'refs/heads/ui/mobile-polish'
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { persist-credentials: false }
+      - uses: ./.github/actions/setup-desktop
+        with:
+          components: clippy
+          shared-key: desktop-clippy
+          save-cache: ${{ github.ref == 'refs/heads/master' }}
+          dev-debug: '0'
+          linux-deps: 'true'
+          windows-mpv: 'true'
+          windows-mpv-mode: standin
       - name: Clippy
-        run: cargo clippy --workspace --all-targets --locked -- -D warnings
+        run: cargo clippy --workspace --all-targets --features polar-index/server --locked -- -D warnings
 
   android:
-    name: Android build (debug and unsigned release)
-    if: github.ref != 'refs/heads/ui/mobile-polish'
+    name: Android build (debug)
+    if: github.ref != 'refs/heads/ui/mobile-polish' && github.ref != 'refs/heads/master' && inputs.test_master_android != true
     runs-on: ubuntu-latest
-    timeout-minutes: 150
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with: { persist-credentials: false }
       - uses: ./.github/actions/setup-android
         with:
-          targets: aarch64-linux-android,armv7-linux-androideabi,x86_64-linux-android
-          save-cache: ${{ github.ref == 'refs/heads/master' }}
+          targets: aarch64-linux-android
+          cache-key: android-debug-aarch64
+          save-cache: 'false'
       - name: Build
         env:
-          VITE_SUPABASE_URL: ${{ (github.ref == 'refs/heads/master' || startsWith(github.ref, 'refs/tags/')) && secrets.VITE_SUPABASE_URL || '' }}
-          VITE_SUPABASE_PUBLISHABLE_KEY: ${{ (github.ref == 'refs/heads/master' || startsWith(github.ref, 'refs/tags/')) && secrets.VITE_SUPABASE_PUBLISHABLE_KEY || '' }}
-        run: bun run tauri android build --ci --debug --apk ${{ github.ref == 'refs/heads/master' && '--target x86_64 --target aarch64 --target armv7' || '--target aarch64' }}
+          ORG_GRADLE_PROJECT_skipRustBuild: 'true'
+          VITE_SUPABASE_URL: ${{ startsWith(github.ref, 'refs/tags/') && secrets.VITE_SUPABASE_URL || '' }}
+          VITE_SUPABASE_PUBLISHABLE_KEY: ${{ startsWith(github.ref, 'refs/tags/') && secrets.VITE_SUPABASE_PUBLISHABLE_KEY || '' }}
+        run: bun run tauri android build --ci --debug --apk --target aarch64
       - name: Keep the APK
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with: { name: android-debug-apk, path: 'src-tauri/gen/android/app/build/outputs/apk/**/debug/*.apk', retention-days: 14 }
-      - name: Build the release (unsigned)
-        if: github.ref == 'refs/heads/master'
+        with:
+          name: android-debug-apk
+          path: 'src-tauri/gen/android/app/build/outputs/apk/**/debug/*.apk'
+          compression-level: 0
+          retention-days: 14
+      - name: Keep libmpv's sources
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with: { name: android-mpv-sources, path: '${{ runner.temp }}/libmpv/out/polarity-android-mpv-sources.tar.xz', compression-level: 0, retention-days: 14 }
+
+  android-master-debug-rust:
+    name: Android Rust debug (${{ matrix.abi }})
+    if: github.ref == 'refs/heads/master' || inputs.test_master_android == true
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { abi: x86_64, triple: x86_64-linux-android, jni: x86_64, clang: x86_64-linux-android24-clang, cargo_env: X86_64_LINUX_ANDROID, cc_env: x86_64_linux_android, sysroot_lib: x86_64-linux-android }
+          - { abi: aarch64, triple: aarch64-linux-android, jni: arm64-v8a, clang: aarch64-linux-android24-clang, cargo_env: AARCH64_LINUX_ANDROID, cc_env: aarch64_linux_android, sysroot_lib: aarch64-linux-android }
+          - { abi: armv7, triple: armv7-linux-androideabi, jni: armeabi-v7a, clang: armv7a-linux-androideabi24-clang, cargo_env: ARMV7_LINUX_ANDROIDEABI, cc_env: armv7_linux_androideabi, sysroot_lib: arm-linux-androideabi }
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { persist-credentials: false }
+      - uses: ./.github/actions/setup-android
+        with:
+          targets: ${{ matrix.triple }}
+          cache-key: android-debug-${{ matrix.abi }}
+          save-cache: ${{ github.ref == 'refs/heads/master' && matrix.abi != 'armv7' }}
+          gradle: 'false'
+          build-libmpv: 'false'
+          restore-libmpv: 'false'
+      - name: Build frontend
         env:
           VITE_SUPABASE_URL: ${{ secrets.VITE_SUPABASE_URL }}
           VITE_SUPABASE_PUBLISHABLE_KEY: ${{ secrets.VITE_SUPABASE_PUBLISHABLE_KEY }}
-        run: bun run tauri android build --ci --apk --aab --target x86_64 --target aarch64 --target armv7
+        run: bun run build
+      - name: Build Rust library (${{ matrix.abi }}, debug)
+        run: |
+          set -euo pipefail
+          toolchain="$NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin"
+          export WRY_ANDROID_PACKAGE=app.getpolar.desktop
+          export TAURI_ANDROID_PACKAGE_UNESCAPED=app.getpolar.desktop
+          export WRY_ANDROID_LIBRARY=polar_lib
+          export TAURI_ANDROID_PROJECT_PATH="$PWD/src-tauri/gen/android"
+          export WRY_ANDROID_KOTLIN_FILES_OUT_DIR="$PWD/src-tauri/gen/android/app/src/main/java/app/getpolar/desktop/generated"
+          mkdir -p "$WRY_ANDROID_KOTLIN_FILES_OUT_DIR"
+          export ANDROID_NATIVE_API_LEVEL=24
+          export TARGET_AR="$toolchain/llvm-ar"
+          export TARGET_CC="$toolchain/${{ matrix.clang }}"
+          export TARGET_CXX="$toolchain/${{ matrix.clang }}++"
+          export AR_${{ matrix.cc_env }}="$toolchain/llvm-ar"
+          export CC_${{ matrix.cc_env }}="$toolchain/${{ matrix.clang }}"
+          export CXX_${{ matrix.cc_env }}="$toolchain/${{ matrix.clang }}++"
+          export CARGO_TARGET_${{ matrix.cargo_env }}_LINKER="$toolchain/${{ matrix.clang }}"
+          export CARGO_TARGET_${{ matrix.cargo_env }}_RUSTFLAGS="-Clink-arg=-landroid -Clink-arg=-llog -Clink-arg=-lOpenSLES"
+          cargo build --manifest-path src-tauri/Cargo.toml --target "${{ matrix.triple }}" --lib --features tauri/custom-protocol --locked
+          so="target/${{ matrix.triple }}/debug/libpolar_lib.so"
+          test -s "$so"
+          "$toolchain/llvm-nm" -D "$so" | grep -q 'Java_app_tauri_plugin_PluginManager_handlePluginResponse'
+          mkdir -p "stage/jniLibs/${{ matrix.jni }}"
+          cp "$so" "stage/jniLibs/${{ matrix.jni }}/libpolar_lib.so"
+          if "$toolchain/llvm-readelf" -d "$so" | grep -q 'NEEDED.*libc++_shared\.so'; then
+            cp "$NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/sysroot/usr/lib/${{ matrix.sysroot_lib }}/libc++_shared.so" "stage/jniLibs/${{ matrix.jni }}/libc++_shared.so"
+          fi
+      - name: Stage generated Android project files
+        if: matrix.abi == 'aarch64'
+        run: |
+          set -euo pipefail
+          test -s src-tauri/gen/android/tauri.settings.gradle
+          test -s src-tauri/gen/android/app/tauri.build.gradle.kts
+          test -s src-tauri/gen/android/app/proguard-tauri.pro
+          test -n "$(find src-tauri/gen/android/app/src/main/java/app/getpolar/desktop/generated -name '*.kt' -print -quit)"
+          cat <<'EOF' > "$RUNNER_TEMP/stage-android.mjs"
+          import { cpSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+          import { dirname, join } from "node:path";
+
+          const genDir = "src-tauri/gen/android";
+          const stageGen = "stage/gen";
+
+          cpSync(
+            join(genDir, "app/src/main/java/app/getpolar/desktop/generated"),
+            join(stageGen, "app/src/main/java/app/getpolar/desktop/generated"),
+            { recursive: true },
+          );
+          cpSync(join(genDir, "app/tauri.build.gradle.kts"), join(stageGen, "app/tauri.build.gradle.kts"));
+          cpSync(join(genDir, "app/proguard-tauri.pro"), join(stageGen, "app/proguard-tauri.pro"));
+
+          const settings = readFileSync(join(genDir, "tauri.settings.gradle"), "utf8");
+          let count = 0;
+          const rewritten = settings.replace(
+            /project\(':([^']+)'\)\.projectDir\s*=\s*new File\(["']([^"']+)["']\)/g,
+            (_, name, rawPath) => {
+              const srcPath = rawPath.replace(/\\\\/g, "/");
+              if (!existsSync(srcPath)) throw new Error(`Missing Android plugin dir for ${name}: ${srcPath}`);
+              cpSync(srcPath, join(stageGen, "tauri-plugins", name), { recursive: true });
+              count++;
+              return `project(':${name}').projectDir = new File(settingsDir, "tauri-plugins/${name}")`;
+            },
+          );
+          if (count === 0) throw new Error("No Android plugins found in tauri.settings.gradle:\n" + settings);
+          writeFileSync(join(stageGen, "tauri.settings.gradle"), rewritten);
+
+          const conf = JSON.parse(readFileSync("src-tauri/tauri.conf.json", "utf8"));
+          const [maj, min, pat] = conf.version.split("-")[0].split(".").map(Number);
+          const code = conf.bundle?.android?.versionCode ?? (maj * 1000000 + min * 1000 + pat);
+          writeFileSync(
+            join(stageGen, "app/tauri.properties"),
+            `tauri.android.versionName=${conf.version}\ntauri.android.versionCode=${code}\n`,
+          );
+
+          const assetsDir = join(stageGen, "app/src/main/assets");
+          mkdirSync(assetsDir, { recursive: true });
+          writeFileSync(join(assetsDir, "tauri.conf.json"), JSON.stringify(conf));
+          for (const [srcRel, targetRel] of Object.entries(conf.bundle?.resources ?? {})) {
+            const dest = join(assetsDir, targetRel);
+            mkdirSync(dirname(dest), { recursive: true });
+            cpSync(join("src-tauri", srcRel), dest, { recursive: true });
+          }
+
+          cpSync("dist", "stage/dist", { recursive: true });
+          console.log(`Staged ${count} Android plugin(s), generated Kotlin/Gradle files, assets, and dist/.`);
+          EOF
+          bun "$RUNNER_TEMP/stage-android.mjs"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: android-master-debug-so-${{ matrix.abi }}
+          path: stage/
+          compression-level: 0
+          retention-days: 1
+
+  android-master-debug-pack:
+    name: Android build (debug, universal)
+    needs: [android-master-debug-rust]
+    if: github.ref == 'refs/heads/master' || inputs.test_master_android == true
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { persist-credentials: false }
+      - uses: ./.github/actions/setup-android
+        with:
+          rust: 'false'
+          bun: 'false'
+          save-cache: 'false'
+          build-libmpv: 'true'
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: android-master-debug-so-*
+          path: stage
+          merge-multiple: true
+      - name: Assemble universal debug APK
+        env:
+          ORG_GRADLE_PROJECT_skipRustBuild: 'true'
+        run: |
+          set -euo pipefail
+          mkdir -p src-tauri/gen/android/app/src/main/jniLibs
+          cp -R stage/jniLibs/. src-tauri/gen/android/app/src/main/jniLibs/
+          cp -R stage/gen/. src-tauri/gen/android/
+          [ -d stage/dist ] && cp -R stage/dist dist
+          cd src-tauri/gen/android
+          chmod +x gradlew
+          ./gradlew assembleUniversalDebug \
+            -PabiList=x86_64,arm64-v8a,armeabi-v7a \
+            -ParchList=x86_64,arm64,arm \
+            -PtargetList=x86_64,aarch64,armv7 \
+            --warn
+          apk=$(find app/build/outputs/apk/universal/debug -name '*.apk' -print -quit)
+          test -s "$apk"
+          listing=$(unzip -l "$apk")
+          for entry in \
+            lib/arm64-v8a/libpolar_lib.so \
+            lib/armeabi-v7a/libpolar_lib.so \
+            lib/x86_64/libpolar_lib.so \
+            lib/arm64-v8a/libmpv.so \
+            assets/tauri.conf.json \
+            assets/fonts/OpenDyslexic-Regular.otf; do
+            echo "$listing" | grep -q "$entry" || { echo "::error::Missing $entry in $apk"; exit 1; }
+          done
+      - name: Keep the APK
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: android-debug-apk
+          path: 'src-tauri/gen/android/app/build/outputs/apk/**/debug/*.apk'
+          compression-level: 0
+          retention-days: 14
+      - name: Keep libmpv's sources
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with: { name: android-mpv-sources, path: '${{ runner.temp }}/libmpv/out/polarity-android-mpv-sources.tar.xz', compression-level: 0, retention-days: 14 }
+
+  android-master-release-rust:
+    name: Android Rust release (${{ matrix.abi }})
+    if: github.ref == 'refs/heads/master' || inputs.test_master_android == true
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    env:
+      CARGO_PROFILE_RELEASE_CODEGEN_UNITS: '16'
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { abi: x86_64, triple: x86_64-linux-android, jni: x86_64, clang: x86_64-linux-android24-clang, cargo_env: X86_64_LINUX_ANDROID, cc_env: x86_64_linux_android, sysroot_lib: x86_64-linux-android }
+          - { abi: aarch64, triple: aarch64-linux-android, jni: arm64-v8a, clang: aarch64-linux-android24-clang, cargo_env: AARCH64_LINUX_ANDROID, cc_env: aarch64_linux_android, sysroot_lib: aarch64-linux-android }
+          - { abi: armv7, triple: armv7-linux-androideabi, jni: armeabi-v7a, clang: armv7a-linux-androideabi24-clang, cargo_env: ARMV7_LINUX_ANDROIDEABI, cc_env: armv7_linux_androideabi, sysroot_lib: arm-linux-androideabi }
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { persist-credentials: false }
+      - uses: ./.github/actions/setup-android
+        with:
+          targets: ${{ matrix.triple }}
+          cache-key: android-release-${{ matrix.abi }}
+          save-cache: ${{ github.ref == 'refs/heads/master' }}
+          gradle: 'false'
+          build-libmpv: 'false'
+          restore-libmpv: 'false'
+      - name: Build frontend
+        env:
+          VITE_SUPABASE_URL: ${{ secrets.VITE_SUPABASE_URL }}
+          VITE_SUPABASE_PUBLISHABLE_KEY: ${{ secrets.VITE_SUPABASE_PUBLISHABLE_KEY }}
+        run: bun run build
+      - name: Build Rust library (${{ matrix.abi }}, release)
+        run: |
+          set -euo pipefail
+          toolchain="$NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin"
+          export WRY_ANDROID_PACKAGE=app.getpolar.desktop
+          export TAURI_ANDROID_PACKAGE_UNESCAPED=app.getpolar.desktop
+          export WRY_ANDROID_LIBRARY=polar_lib
+          export TAURI_ANDROID_PROJECT_PATH="$PWD/src-tauri/gen/android"
+          export WRY_ANDROID_KOTLIN_FILES_OUT_DIR="$PWD/src-tauri/gen/android/app/src/main/java/app/getpolar/desktop/generated"
+          mkdir -p "$WRY_ANDROID_KOTLIN_FILES_OUT_DIR"
+          export ANDROID_NATIVE_API_LEVEL=24
+          export TARGET_AR="$toolchain/llvm-ar"
+          export TARGET_CC="$toolchain/${{ matrix.clang }}"
+          export TARGET_CXX="$toolchain/${{ matrix.clang }}++"
+          export AR_${{ matrix.cc_env }}="$toolchain/llvm-ar"
+          export CC_${{ matrix.cc_env }}="$toolchain/${{ matrix.clang }}"
+          export CXX_${{ matrix.cc_env }}="$toolchain/${{ matrix.clang }}++"
+          export CARGO_TARGET_${{ matrix.cargo_env }}_LINKER="$toolchain/${{ matrix.clang }}"
+          export CARGO_TARGET_${{ matrix.cargo_env }}_RUSTFLAGS="-Clink-arg=-landroid -Clink-arg=-llog -Clink-arg=-lOpenSLES"
+          cargo build --manifest-path src-tauri/Cargo.toml --target "${{ matrix.triple }}" --release --lib --features tauri/custom-protocol --locked
+          so="target/${{ matrix.triple }}/release/libpolar_lib.so"
+          test -s "$so"
+          "$toolchain/llvm-nm" -D "$so" | grep -q 'Java_app_tauri_plugin_PluginManager_handlePluginResponse'
+          mkdir -p "stage/jniLibs/${{ matrix.jni }}"
+          cp "$so" "stage/jniLibs/${{ matrix.jni }}/libpolar_lib.so"
+          if "$toolchain/llvm-readelf" -d "$so" | grep -q 'NEEDED.*libc++_shared\.so'; then
+            cp "$NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/sysroot/usr/lib/${{ matrix.sysroot_lib }}/libc++_shared.so" "stage/jniLibs/${{ matrix.jni }}/libc++_shared.so"
+          fi
+      - name: Stage generated Android project files
+        if: matrix.abi == 'aarch64'
+        run: |
+          set -euo pipefail
+          test -s src-tauri/gen/android/tauri.settings.gradle
+          test -s src-tauri/gen/android/app/tauri.build.gradle.kts
+          test -s src-tauri/gen/android/app/proguard-tauri.pro
+          test -n "$(find src-tauri/gen/android/app/src/main/java/app/getpolar/desktop/generated -name '*.kt' -print -quit)"
+          cat <<'EOF' > "$RUNNER_TEMP/stage-android.mjs"
+          import { cpSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+          import { dirname, join } from "node:path";
+
+          const genDir = "src-tauri/gen/android";
+          const stageGen = "stage/gen";
+
+          cpSync(
+            join(genDir, "app/src/main/java/app/getpolar/desktop/generated"),
+            join(stageGen, "app/src/main/java/app/getpolar/desktop/generated"),
+            { recursive: true },
+          );
+          cpSync(join(genDir, "app/tauri.build.gradle.kts"), join(stageGen, "app/tauri.build.gradle.kts"));
+          cpSync(join(genDir, "app/proguard-tauri.pro"), join(stageGen, "app/proguard-tauri.pro"));
+
+          const settings = readFileSync(join(genDir, "tauri.settings.gradle"), "utf8");
+          let count = 0;
+          const rewritten = settings.replace(
+            /project\(':([^']+)'\)\.projectDir\s*=\s*new File\(["']([^"']+)["']\)/g,
+            (_, name, rawPath) => {
+              const srcPath = rawPath.replace(/\\\\/g, "/");
+              if (!existsSync(srcPath)) throw new Error(`Missing Android plugin dir for ${name}: ${srcPath}`);
+              cpSync(srcPath, join(stageGen, "tauri-plugins", name), { recursive: true });
+              count++;
+              return `project(':${name}').projectDir = new File(settingsDir, "tauri-plugins/${name}")`;
+            },
+          );
+          if (count === 0) throw new Error("No Android plugins found in tauri.settings.gradle:\n" + settings);
+          writeFileSync(join(stageGen, "tauri.settings.gradle"), rewritten);
+
+          const conf = JSON.parse(readFileSync("src-tauri/tauri.conf.json", "utf8"));
+          const [maj, min, pat] = conf.version.split("-")[0].split(".").map(Number);
+          const code = conf.bundle?.android?.versionCode ?? (maj * 1000000 + min * 1000 + pat);
+          writeFileSync(
+            join(stageGen, "app/tauri.properties"),
+            `tauri.android.versionName=${conf.version}\ntauri.android.versionCode=${code}\n`,
+          );
+
+          const assetsDir = join(stageGen, "app/src/main/assets");
+          mkdirSync(assetsDir, { recursive: true });
+          writeFileSync(join(assetsDir, "tauri.conf.json"), JSON.stringify(conf));
+          for (const [srcRel, targetRel] of Object.entries(conf.bundle?.resources ?? {})) {
+            const dest = join(assetsDir, targetRel);
+            mkdirSync(dirname(dest), { recursive: true });
+            cpSync(join("src-tauri", srcRel), dest, { recursive: true });
+          }
+
+          cpSync("dist", "stage/dist", { recursive: true });
+          console.log(`Staged ${count} Android plugin(s), generated Kotlin/Gradle files, assets, and dist/.`);
+          EOF
+          bun "$RUNNER_TEMP/stage-android.mjs"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: android-master-release-so-${{ matrix.abi }}
+          path: stage/
+          compression-level: 0
+          retention-days: 1
+
+  android-master-release-pack:
+    name: Android build (unsigned release, universal)
+    needs: [android-master-release-rust]
+    if: github.ref == 'refs/heads/master' || inputs.test_master_android == true
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { persist-credentials: false }
+      - uses: ./.github/actions/setup-android
+        with:
+          rust: 'false'
+          bun: 'false'
+          save-cache: ${{ github.ref == 'refs/heads/master' }}
+          build-libmpv: 'true'
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: android-master-release-so-*
+          path: stage
+          merge-multiple: true
+      - name: Assemble universal release APK and AAB
+        env:
+          ORG_GRADLE_PROJECT_skipRustBuild: 'true'
+        run: |
+          set -euo pipefail
+          mkdir -p src-tauri/gen/android/app/src/main/jniLibs
+          cp -R stage/jniLibs/. src-tauri/gen/android/app/src/main/jniLibs/
+          cp -R stage/gen/. src-tauri/gen/android/
+          [ -d stage/dist ] && cp -R stage/dist dist
+          cd src-tauri/gen/android
+          chmod +x gradlew
+          ./gradlew assembleUniversalRelease bundleUniversalRelease \
+            -PabiList=x86_64,arm64-v8a,armeabi-v7a \
+            -ParchList=x86_64,arm64,arm \
+            -PtargetList=x86_64,aarch64,armv7 \
+            --warn
+          apk=$(find app/build/outputs/apk/universal/release -name '*.apk' -print -quit)
+          aab=$(find app/build/outputs/bundle/universalRelease -name '*.aab' -print -quit)
+          test -s "$apk" && test -s "$aab"
+          apk_list=$(unzip -l "$apk")
+          for entry in \
+            lib/arm64-v8a/libpolar_lib.so \
+            lib/armeabi-v7a/libpolar_lib.so \
+            lib/x86_64/libpolar_lib.so \
+            lib/arm64-v8a/libmpv.so \
+            assets/tauri.conf.json \
+            assets/fonts/OpenDyslexic-Regular.otf; do
+            echo "$apk_list" | grep -q "$entry" || { echo "::error::Missing $entry in $apk"; exit 1; }
+          done
+          aab_list=$(unzip -l "$aab")
+          for entry in \
+            base/lib/arm64-v8a/libpolar_lib.so \
+            base/lib/armeabi-v7a/libpolar_lib.so \
+            base/lib/x86_64/libpolar_lib.so; do
+            echo "$aab_list" | grep -q "$entry" || { echo "::error::Missing $entry in $aab"; exit 1; }
+          done
       - name: Keep the release
-        if: github.ref == 'refs/heads/master'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: android-release-unsigned
           path: |
             src-tauri/gen/android/app/build/outputs/apk/**/release/*.apk
             src-tauri/gen/android/app/build/outputs/bundle/**/*.aab
+          compression-level: 0
           retention-days: 14
-      - name: Keep libmpv's sources
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with: { name: android-mpv-sources, path: '${{ runner.temp }}/libmpv/out/polarity-android-mpv-sources.tar.xz', compression-level: 0, retention-days: 14 }
 
   apple-tv:
     name: Apple TV build (simulator, unsigned)
@@ -171,31 +630,55 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with: { persist-credentials: false }
-      - uses: ./.github/actions/setup-apple
+      - id: apple
+        uses: ./.github/actions/setup-apple
         with:
-          targets: aarch64-apple-tvos,aarch64-apple-tvos-sim
+          targets: ${{ github.ref == 'refs/heads/master' && 'aarch64-apple-tvos,aarch64-apple-tvos-sim' || 'aarch64-apple-tvos-sim' }}
           cache-key: apple-tv
           save-cache: ${{ github.ref == 'refs/heads/master' }}
           bun: 'false'
           sdk: appletvsimulator
           libmpv: tv-simulator
+      - name: Cache Xcode module cache (master)
+        if: github.ref == 'refs/heads/master'
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: apple-tv/build/DerivedData/ModuleCache.noindex
+          key: ${{ runner.os }}-apple-tv-modcache-${{ steps.apple.outputs.xcode-version }}
+      - name: Restore Xcode module cache (PR)
+        if: github.ref != 'refs/heads/master'
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: apple-tv/build/DerivedData/ModuleCache.noindex
+          key: ${{ runner.os }}-apple-tv-modcache-${{ steps.apple.outputs.xcode-version }}
       - name: Build the core
-        run: scripts/apple-tv-core.sh
+        env:
+          POLAR_RUST_PROFILE: apple-sim
+        run: scripts/apple-tv-core.sh sim
+      - name: Check tvOS device Rust target (master)
+        if: github.ref == 'refs/heads/master'
+        env:
+          TVOS_DEPLOYMENT_TARGET: '17.0'
+        run: cargo check -p polar-ffi --lib --target aarch64-apple-tvos --locked
       - name: Generate and build tvOS simulator app
         working-directory: apple-tv
         run: |
           set -euo pipefail
-          xcodegen generate
+          xcodegen generate --use-cache
           xcodebuild -project PolarityTV.xcodeproj -scheme PolarityTV -configuration Debug \
             -destination 'generic/platform=tvOS Simulator' -derivedDataPath build/DerivedData \
-            ARCHS=arm64 ONLY_ACTIVE_ARCH=NO CODE_SIGNING_ALLOWED=NO build
+            ARCHS=arm64 ONLY_ACTIVE_ARCH=NO CODE_SIGNING_ALLOWED=NO \
+            COMPILER_INDEX_STORE_ENABLE=NO ENABLE_PREVIEWS=NO ENABLE_DEBUG_DYLIB=NO \
+            SWIFT_EMIT_LOC_STRINGS=NO ENABLE_APP_INTENTS_METADATA_GENERATION=NO \
+            build
+          rm -rf build/DerivedData/Logs
           app=build/DerivedData/Build/Products/Debug-appletvsimulator/Polarity.app
           test -f "$app/Polarity" && test -f "$app/Frameworks/Libmpv.framework/Libmpv" && test -f "$app/licenses/BUNDLED.txt"
           xcrun vtool -show-build "$app/Polarity" | grep -q 'platform TVOSSIMULATOR'
           ditto -c -k --keepParent "$app" "$RUNNER_TEMP/Polarity-tvOS-simulator-arm64.app.zip"
       - name: Keep the simulator app
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with: { name: apple-tv-simulator-app, path: '${{ runner.temp }}/Polarity-tvOS-simulator-arm64.app.zip', retention-days: 14 }
+        with: { name: apple-tv-simulator-app, path: '${{ runner.temp }}/Polarity-tvOS-simulator-arm64.app.zip', compression-level: 0, retention-days: 14 }
       - name: Keep libmpv's tvOS sources
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with: { name: apple-tv-mpv-sources, path: '${{ runner.temp }}/tv-libmpv/out/polarity-ios-mpv-sources.tar.xz', compression-level: 0, retention-days: 14 }
@@ -208,7 +691,8 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with: { persist-credentials: false }
-      - uses: ./.github/actions/setup-apple
+      - id: apple
+        uses: ./.github/actions/setup-apple
         with:
           targets: aarch64-apple-ios-sim
           cache-key: ios-swift
@@ -216,22 +700,38 @@ jobs:
           bun: 'false'
           brew: xcodegen
           sdk: iphonesimulator
+      - name: Cache Xcode module cache (master)
+        if: github.ref == 'refs/heads/master'
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: apple/build/DerivedData/ModuleCache.noindex
+          key: ${{ runner.os }}-ios-modcache-${{ steps.apple.outputs.xcode-version }}
+      - name: Restore Xcode module cache (PR)
+        if: github.ref != 'refs/heads/master'
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: apple/build/DerivedData/ModuleCache.noindex
+          key: ${{ runner.os }}-ios-modcache-${{ steps.apple.outputs.xcode-version }}
       - name: Build the iOS core (UniFFI)
+        env:
+          POLAR_RUST_PROFILE: apple-sim
         run: scripts/ios-core.sh sim
       - name: Generate and build for testing (iOS Simulator)
         working-directory: apple
         run: |
           set -euo pipefail
-          xcodegen generate
+          xcodegen generate --use-cache
           xcodebuild -project Polarity.xcodeproj -scheme Polarity -configuration Debug \
             -destination 'generic/platform=iOS Simulator' -derivedDataPath build/DerivedData \
-            ARCHS=arm64 ONLY_ACTIVE_ARCH=NO CODE_SIGNING_ALLOWED=NO build-for-testing
+            ARCHS=arm64 ONLY_ACTIVE_ARCH=NO CODE_SIGNING_ALLOWED=NO \
+            COMPILER_INDEX_STORE_ENABLE=NO ENABLE_PREVIEWS=NO ENABLE_DEBUG_DYLIB=NO \
+            SWIFT_EMIT_LOC_STRINGS=NO ENABLE_APP_INTENTS_METADATA_GENERATION=NO \
+            build-for-testing
+          rm -rf build/DerivedData/Logs
           app=build/DerivedData/Build/Products/Debug-iphonesimulator/Polarity.app
           test -f "$app/Polarity"
           xcrun vtool -show-build "$app/Polarity" | grep -q 'platform IOSSIMULATOR'
-      - name: Run unit tests (PolarityTests)
-        working-directory: apple
-        timeout-minutes: 15
+      - name: Select and boot iPhone simulator
         run: |
           set -euo pipefail
           SIM_ID=$(python3 - <<'PY'
@@ -256,12 +756,24 @@ jobs:
           print(chosen[5])
           PY
           ) || { echo "::error::Could not find an available iPhone simulator"; xcrun simctl list devices available; exit 1; }
+          echo "SIM_ID=$SIM_ID" >> "$GITHUB_ENV"
           xcrun simctl boot "$SIM_ID" || true
           xcrun simctl bootstatus "$SIM_ID" -b
-          xcodebuild test-without-building -project Polarity.xcodeproj -scheme Polarity -configuration Debug \
-            -destination "id=$SIM_ID" -destination-timeout 120 -derivedDataPath build/DerivedData \
+      - name: Run unit tests (PolarityTests)
+        working-directory: apple
+        timeout-minutes: 15
+        run: |
+          set -euo pipefail
+          XCTESTRUN=$(find build/DerivedData/Build/Products -maxdepth 1 -name '*.xctestrun' -print -quit)
+          test -n "$XCTESTRUN" || { echo "::error::No .xctestrun file found in build/DerivedData/Build/Products"; ls -la build/DerivedData/Build/Products; exit 1; }
+          xcodebuild test-without-building -xctestrun "$XCTESTRUN" \
+            -destination "platform=iOS Simulator,arch=arm64,id=$SIM_ID" -destination-timeout 120 \
             -only-testing:PolarityTests -test-timeouts-enabled YES \
-            -default-test-execution-time-allowance 30 -maximum-test-execution-time-allowance 60 CODE_SIGNING_ALLOWED=NO
+            -default-test-execution-time-allowance 30 -maximum-test-execution-time-allowance 60 \
+            CODE_SIGNING_ALLOWED=NO
+      - name: Shut down simulator
+        if: always() && env.SIM_ID != ''
+        run: xcrun simctl shutdown "$SIM_ID" || true
 
   fmt:
     name: Rust formatting

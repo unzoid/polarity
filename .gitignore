@@ -8,6 +8,7 @@ src-tauri/gen/*
 .DS_Store
 .env
 src-tauri/vendor/
+e2e/.dist/
 e2e/.results/
 e2e/android/out/
 e2e/.report/

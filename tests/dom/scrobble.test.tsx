@@ -3,11 +3,14 @@ import { useRef } from "react";
 import type { MediaLike } from "../../src/components/player/mpvMedia";
 import { useSimklScrobble } from "../../src/components/player/useSimklScrobble";
 import { useTraktScrobble } from "../../src/components/player/useTraktScrobble";
+import { setLimiterClockForTests } from "../../src/lib/net/limiter";
+import { simklReads, simklWrites } from "../../src/lib/simkl/api";
 import { setSimklLinkStorage, simklLinkName, type SimklLink } from "../../src/lib/simkl/link";
 import { pendingSimklOps } from "../../src/lib/simkl/queue";
+import { traktReads, traktWrites } from "../../src/lib/trakt/api";
 import { setTraktLinkStorage, traktLinkName, type TraktLink } from "../../src/lib/trakt/link";
 import { pendingTraktOps } from "../../src/lib/trakt/queue";
-import { jsonRes, memoryKeychain, render, settle, stubFetch, waitFor } from "./render";
+import { instantClock, jsonRes, memoryKeychain, render, settle, stubFetch, waitFor } from "./render";
 
 // #85 & #86: the player tells a linked Trakt or Simkl account what plays.
 type Asked = { path: string; body: { progress?: number } };
@@ -42,6 +45,7 @@ const SERVICES = [
 
 describe.each(SERVICES)("$name scrobble", (svc) => {
   let restoreFetch: (() => void) | undefined;
+  let restoreLimiters: (() => void)[] = [];
   let asked: Asked[] = [];
   let failStops = false;
   const media = { currentTime: 0, duration: 1000, ended: false } as unknown as MediaLike & { currentTime: number };
@@ -55,6 +59,7 @@ describe.each(SERVICES)("$name scrobble", (svc) => {
   const sent = (n: number) => waitFor(() => asked.length >= n, 400);
 
   beforeEach(() => {
+    restoreLimiters = [simklReads, simklWrites, traktReads, traktWrites].map((l) => setLimiterClockForTests(l, instantClock()));
     const kc = memoryKeychain([[svc.linkKey, JSON.stringify(svc.link)]]);
     svc.setStorage(kc.storage);
     asked = [];
@@ -65,13 +70,14 @@ describe.each(SERVICES)("$name scrobble", (svc) => {
       const path = u.pathname;
       const body = JSON.parse(String(init.body ?? "{}"));
       asked.push({ path, body });
-      if (failStops && path === "/scrobble/stop") throw new TypeError("network");
+      if (failStops && (path === "/scrobble/stop" || path === "/sync/history")) throw new TypeError("network");
       return svc.respond(path, body);
     });
   });
 
   afterEach(() => {
     restoreFetch?.();
+    while (restoreLimiters.length) restoreLimiters.pop()!();
     svc.setStorage(undefined);
     localStorage.clear();
   });
@@ -131,7 +137,7 @@ describe.each(SERVICES)("$name scrobble", (svc) => {
     media.currentTime = 990;
     await view.unmount();
     await sent(2);
-    await waitFor(() => svc.pending().length > 0, 300, 50);
+    await waitFor(() => svc.pending().length > 0, 300, 5);
     expect(svc.pending()).toMatchObject([{ list: "history", ref: svc.queuedRef }]);
   });
 });

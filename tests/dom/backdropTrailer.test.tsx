@@ -1,9 +1,9 @@
-import { expect, test } from "bun:test";
+import { expect, jest, test } from "bun:test";
 import { act } from "react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { useBackdropTrailer } from "../../src/components/BackdropTrailer";
 import { keys } from "../../src/lib/net";
-import { render } from "./render";
+import { advanceTimers, render } from "./render";
 
 const FILE = "https://media.example.com/film.mp4";
 
@@ -25,6 +25,7 @@ test("Backdrop trailer: plays the file itself with cover and the fixed zoom, nev
     drawn.push(args);
     return null;
   } as typeof canvas;
+  jest.useFakeTimers();
   try {
     const { container, unmount } = await render(
       <QueryClientProvider client={qc}>
@@ -32,7 +33,7 @@ test("Backdrop trailer: plays the file itself with cover and the fixed zoom, nev
       </QueryClientProvider>,
     );
     // The page shows its art for a few seconds first.
-    await act(async () => new Promise((r) => setTimeout(r, 4100)));
+    await advanceTimers(4100, 2);
     const video = container.querySelector<HTMLVideoElement>(".backdrop-trailer video");
     expect(video).not.toBeNull();
     expect(video!.getAttribute("src")).toBe(FILE);
@@ -40,12 +41,13 @@ test("Backdrop trailer: plays the file itself with cover and the fixed zoom, nev
     Object.defineProperty(video, "videoWidth", { value: 1920 });
     Object.defineProperty(video, "videoHeight", { value: 1080 });
     await act(async () => void video!.dispatchEvent(new Event("playing")));
-    await act(async () => new Promise((r) => setTimeout(r, 50)));
+    await advanceTimers(50, 2);
     expect(drawn).toEqual([]);
     expect(video!.style.transform).toBe("");
     expect(container.querySelector(".backdrop-trailer")!.getAttribute("data-visible")).toBe("true");
     await unmount();
   } finally {
+    jest.useRealTimers();
     HTMLCanvasElement.prototype.getContext = canvas;
     delete w.__TAURI_INTERNALS__;
     delete document.documentElement.dataset.reduceMotion;

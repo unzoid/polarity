@@ -1,10 +1,12 @@
-import { expect, test } from "bun:test";
+import { afterEach, expect, jest, test } from "bun:test";
 import { act } from "react";
 import { AnimeSeriesPick } from "../../src/components/anime/AnimeSeriesPick";
 import { SeriesPickToast } from "../../src/components/anime/SeriesPickToast";
 import { keys } from "../../src/lib/net";
 import { animeEntry, renderWithQuery } from "./helpers";
-import { click, tick } from "./render";
+import { advanceTimers, click, flushMicrotasks } from "./render";
+
+afterEach(() => jest.useRealTimers());
 
 const show = animeEntry(900101, "", { title: { english: null, romaji: "Hoshikuzu Ryokou-dan", native: null }, coverImage: { extraLarge: null, large: null, color: null } });
 const found = {
@@ -25,7 +27,7 @@ async function open(current?: string, stored = false) {
   });
   const trigger = view.container.querySelector("button")!;
   await click(trigger);
-  await tick(20);
+  await flushMicrotasks();
   return { ...view, trigger };
 }
 
@@ -37,12 +39,13 @@ test("unlinked anime offers IMDb series only, stores pick, and invalidates looku
   const items = [...panel.querySelectorAll(".anime-pick-item")];
   expect(items.map((i) => i.querySelector(".anime-pick-name")!.textContent)).toEqual(["Stardust Wanderers"]);
   await click(items[0]);
-  await tick(20);
+  await flushMicrotasks();
   expect(qc.getQueryState(keys.anime.imdb(show.id))?.isInvalidated).toBe(true);
   expect(document.querySelector(".anime-pick")).toBeNull();
 });
 
 test("linked show marks current choice; pick toast Undo restores previous link (#335)", async () => {
+  jest.useFakeTimers();
   const linked = await open("tt0000901");
   expect(linked.trigger.textContent).toBe("Wrong series?");
   expect(document.querySelector(".anime-pick-item")!.getAttribute("aria-current")).toBe("true");
@@ -51,14 +54,14 @@ test("linked show marks current choice; pick toast Undo restores previous link (
   const { qc } = await open();
   expect(document.querySelector(".anime-pick-automatic")).toBeNull();
   await click(document.querySelector(".anime-pick-item")!);
-  await tick(20);
+  await flushMicrotasks();
   const notice = document.querySelector('[data-kind="series-pick"]')!;
   expect(notice.textContent).toContain("Plays from Stardust Wanderers now");
   await act(async () => qc.setQueryData(keys.anime.imdb(show.id), { id: "tt0000901", by: "stored" }));
   await click([...notice.querySelectorAll("button")].find((b) => b.textContent === "Undo")!);
-  await tick(20);
+  await flushMicrotasks();
   expect(qc.getQueryState(keys.anime.imdb(show.id))?.isInvalidated).toBe(true);
-  await tick(300);
+  await advanceTimers(300);
   expect(document.querySelector('[data-kind="series-pick"]')).toBeNull();
 });
 
@@ -69,7 +72,7 @@ test('with a stored link, "Use Polarity\'s match" comes first and takes it back 
   expect(automatic.textContent).toBe("Use Polarity's match");
   expect(automatic.compareDocumentPosition(list.querySelector("input")!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
   await click(automatic);
-  await tick(20);
+  await flushMicrotasks();
   expect(document.querySelector(".anime-pick")).toBeNull();
   expect(qc.getQueryState(keys.anime.imdb(show.id))?.isInvalidated).toBe(true);
   expect(document.querySelector('[data-kind="series-pick"]')!.textContent).toContain("Back to Polarity's match");

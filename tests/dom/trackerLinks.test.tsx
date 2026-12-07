@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { afterEach, beforeEach, describe, expect, jest, test } from "bun:test";
 import { clearMocks, mockIPC } from "@tauri-apps/api/mocks";
 import { AnimeListPanels } from "../../src/components/anime/AnimeListPanel";
 import { SimklSignIn } from "../../src/components/settings/SimklSignIn";
@@ -9,10 +9,15 @@ import type { RelayRequest } from "../../src/lib/lists/entry";
 import { linkName, setLinkStorage, type Link } from "../../src/lib/lists/linkStore";
 import { pendingOps, queueKey } from "../../src/lib/lists/queue";
 import { keys } from "../../src/lib/net";
+import { setLimiterClockForTests } from "../../src/lib/net/limiter";
+import { simklReads, simklWrites } from "../../src/lib/simkl/api";
 import { setSimklLinkStorage, simklLinkName, type SimklLink } from "../../src/lib/simkl/link";
+import { traktReads, traktWrites } from "../../src/lib/trakt/api";
 import { setTraktLinkStorage, traktLinkName, type TraktLink } from "../../src/lib/trakt/link";
 import { renderWithQuery } from "./helpers";
-import { byText, click, jsonRes, memoryKeychain, settle, stubFetch, stubTauriInvoke, waitFor } from "./render";
+import { advanceTimers, byText, click, flushMicrotasks, instantClock, jsonRes, memoryKeychain, settle, stubFetch, stubTauriInvoke, waitFor } from "./render";
+
+const advanceFake = (ms: number) => advanceTimers(ms, 8);
 
 const DAY = 86_400_000;
 const wrap = (node: React.ReactNode) => renderWithQuery(node, { seed: [[keys.settings, {}]], account: "signed-out" });
@@ -39,8 +44,10 @@ describe("Simkl link", () => {
   let asked: { path: string; body: Record<string, string> | undefined; auth?: string }[] = [];
   let tokenAnswer: () => Response;
   let restoreFetch: () => void;
+  let restoreLimiters: (() => void)[] = [];
 
   beforeEach(() => {
+    restoreLimiters = [simklReads, simklWrites].map((l) => setLimiterClockForTests(l, instantClock()));
     kc = memoryKeychain();
     setSimklLinkStorage(kc.storage);
     asked = [];
@@ -68,7 +75,9 @@ describe("Simkl link", () => {
     });
   });
   afterEach(() => {
+    jest.useRealTimers();
     restoreFetch();
+    while (restoreLimiters.length) restoreLimiters.pop()!();
     setSimklLinkStorage(undefined);
   });
 
@@ -89,23 +98,28 @@ describe("Simkl link", () => {
   });
 
   test("the sign-in shows the code, waits for Simkl and links the profile", async () => {
+    jest.useFakeTimers();
     const view = await wrap(<SimklSignIn space={null} />);
     await click(byText(view.container, "button", "Get a code"));
-    await settle();
+    await flushMicrotasks();
     expect(view.container.querySelector(".device-code")?.textContent).toBe("BDWP-HQPK");
     expect(view.container.textContent).toContain("simkl.com/pin");
     expect(view.container.textContent).toContain("Waiting for you to allow Polarity on Simkl");
     expect(asked[0].body).toMatchObject({ scope: "media:read media:write" });
-    await waitFor(() => kc.map.has(simklLinkName(null)), 100, 100);
+    await advanceFake(5_000);
+    expect(kc.map.has(simklLinkName(null))).toBe(true);
     expect(JSON.parse(kc.map.get(simklLinkName(null))!)).toMatchObject({ token: "NEW", refreshToken: "NEWR", account: 42, name: "Someone" });
     expect(asked.find((a) => a.path === "/users/settings")?.auth).toBe("Bearer NEW");
   }, 20_000);
 
   test("a sign-in allowed read-only isn't kept: it says why and offers a new code", async () => {
+    jest.useFakeTimers();
     tokenAnswer = () => jsonRes({ access_token: "NEW", refresh_token: "NEWR", expires_in: 604800, scope: "media:read" });
     const view = await wrap(<SimklSignIn space={null} />);
     await click(byText(view.container, "button", "Get a code"));
-    await waitFor(() => view.container.querySelector('[role="alert"]'), 100, 100);
+    await flushMicrotasks();
+    await advanceFake(5_000);
+    expect(view.container.querySelector('[role="alert"]')).not.toBeNull();
     expect(view.container.textContent).toContain("Simkl only allowed reading your lists");
     expect(kc.map.has(simklLinkName(null))).toBe(false);
     expect(asked.at(-1)).toMatchObject({ path: "/oauth2/revoke", body: { token: "NEWR" } });
@@ -141,8 +155,10 @@ describe("Trakt link", () => {
   let asked: { path: string; body: unknown; auth?: string }[] = [];
   let tokenAnswers: number[] = [];
   let restoreFetch: () => void;
+  let restoreLimiters: (() => void)[] = [];
 
   beforeEach(() => {
+    restoreLimiters = [traktReads, traktWrites].map((l) => setLimiterClockForTests(l, instantClock()));
     kc = memoryKeychain();
     setTraktLinkStorage(kc.storage);
     asked = [];
@@ -170,7 +186,9 @@ describe("Trakt link", () => {
     });
   });
   afterEach(() => {
+    jest.useRealTimers();
     restoreFetch();
+    while (restoreLimiters.length) restoreLimiters.pop()!();
     setTraktLinkStorage(undefined);
   });
 
@@ -198,32 +216,39 @@ describe("Trakt link", () => {
   });
 
   test("the sign-in shows the code, waits for Trakt and links the profile", async () => {
+    jest.useFakeTimers();
     const view = await wrap(<TraktSignIn space={null} />);
     await click(byText(view.container, "button", "Get a code"));
-    await settle();
+    await flushMicrotasks();
     expect(view.container.querySelector(".device-code")?.textContent).toBe("5055CC52");
     expect(view.container.textContent).toContain("trakt.tv/activate");
     expect(view.container.textContent).toContain("Waiting for you to allow Polarity on Trakt");
-    await waitFor(() => kc.map.has(traktLinkName(null)), 30, 100);
+    await advanceFake(1_000);
+    await advanceFake(1_000);
+    expect(kc.map.has(traktLinkName(null))).toBe(true);
     expect(JSON.parse(kc.map.get(traktLinkName(null))!)).toMatchObject({ token: "NEW", refreshToken: "NEWR", slug: "someone", name: "Someone" });
     expect(asked.filter((a) => a.path === "/oauth/device/token")).toHaveLength(2);
     expect(asked.find((a) => a.path === "/users/settings")?.auth).toBe("Bearer NEW");
   });
 
   test("a declined code says so and offers a new one; closing stops the polls", async () => {
+    jest.useFakeTimers();
     tokenAnswers = [418];
     const view = await wrap(<TraktSignIn space={null} />);
     await click(byText(view.container, "button", "Get a code"));
-    await waitFor(() => view.container.querySelector('[role="alert"]'), 30, 100);
+    await flushMicrotasks();
+    await advanceFake(1_000);
+    expect(view.container.querySelector('[role="alert"]')).not.toBeNull();
     expect(view.container.textContent).toContain("The code was declined on Trakt");
     expect(byText(view.container, "button", "Get a new code")).toBeTruthy();
 
     tokenAnswers = [];
     await click(byText(view.container, "button", "Get a new code"));
-    await settle();
+    await flushMicrotasks();
     await click(byText(view.container, "button", "Cancel"));
+    await flushMicrotasks();
     const polls = asked.filter((a) => a.path === "/oauth/device/token").length;
-    await settle(150);
+    await advanceFake(1_500);
     expect(asked.filter((a) => a.path === "/oauth/device/token").length).toBe(polls);
     expect(byText(view.container, "button", "Get a code")).toBeTruthy();
   });

@@ -88,6 +88,14 @@ jobs:
           path: windows-mpv/out
           key: windows-mpv-${{ steps.version.outputs.key }}
           enableCrossOsArchive: true
+      - name: Check slim binary cache
+        id: built-bin
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: windows-mpv/out/mpv
+          key: windows-mpv-bin-${{ steps.version.outputs.key }}
+          enableCrossOsArchive: true
+          lookup-only: true
       # The build image, made once per version of its Dockerfile.
       - name: Restore the build image
         id: image
@@ -137,6 +145,13 @@ jobs:
         with:
           path: windows-mpv/out
           key: windows-mpv-${{ steps.version.outputs.key }}
+          enableCrossOsArchive: true
+      - name: Keep slim binary cache
+        if: steps.built-bin.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: windows-mpv/out/mpv
+          key: windows-mpv-bin-${{ steps.version.outputs.key }}
           enableCrossOsArchive: true
       # When a repository isn't pinned (or not as the lock says): what the run
       # cloned, to review and copy into scripts/windows-mpv.lock.

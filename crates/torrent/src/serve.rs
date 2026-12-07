@@ -961,15 +961,17 @@ mod tests {
 
         // Dropping Server aborts the accept loop and closes the listening socket.
         drop(server);
-        let mut refused = false;
+        let mut released = false;
         for _ in 0..20 {
-            if TcpStream::connect(addr).await.is_err() {
-                refused = true;
+            // Re-binding the exact address succeeds immediately once the listener socket closes,
+            // avoiding Windows' ~2 s Winsock SYN retry when calling `TcpStream::connect()` on a dead port.
+            if TcpListener::bind(addr).await.is_ok() {
+                released = true;
                 break;
             }
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
-        assert!(refused, "dropping Server must release the TCP listener");
+        assert!(released, "dropping Server must release the TCP listener");
     }
 
     #[tokio::test]

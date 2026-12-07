@@ -4,7 +4,7 @@ import { accountDatabase, devDatabase, loadDevDatabase } from "./devDatabase";
 import { buildChannel } from "../platform/build";
 
 const fakeAccount = (): AccountBackend | null | undefined =>
-  import.meta.env.DEV && "__polarFakeAccount" in globalThis
+  (import.meta.env.DEV || import.meta.env.VITE_POLAR_FAKE_SHELL === "1") && "__polarFakeAccount" in globalThis
     ? ((globalThis as { __polarFakeAccount?: AccountBackend | null }).__polarFakeAccount ?? null)
     : undefined;
 

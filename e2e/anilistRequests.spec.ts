@@ -9,7 +9,7 @@ async function settle(app: Page, count: () => number, quiet = 3000) {
     const n = count();
     if (n !== last) [last, since] = [n, Date.now()];
     else if (Date.now() - since >= quiet) break;
-    await app.waitForTimeout(250);
+    await app.waitForTimeout(100);
   }
   return count();
 }
@@ -25,7 +25,7 @@ test("the Anime tab and a long franchise's page ask AniList little, and nothing 
       await settle(app, anilist.count);
       for (let i = 0; i < 12; i++) {
         await app.mouse.wheel(0, 700);
-        await app.waitForTimeout(300);
+        await app.waitForTimeout(80);
       }
     }
     const tab = await settle(app, anilist.count);

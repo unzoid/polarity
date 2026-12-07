@@ -29,7 +29,7 @@ permissions:
 
 concurrency:
   group: security-${{ github.event_name }}-${{ github.ref }}
-  cancel-in-progress: ${{ github.ref != 'refs/heads/master' }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/master' && github.ref != 'refs/heads/dev' }}
 
 jobs:
   deps:
@@ -41,10 +41,27 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: Licences, sources and bans (cargo-deny)
-        uses: EmbarkStudios/cargo-deny-action@3c6349835b2b7b196a839186cb8b78e02f7b5f25 # v2.1.1
+      - name: Cache cargo-deny binary
+        id: cargo-deny-cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          command: check licenses sources bans
+          path: ~/.local/bin/cargo-deny
+          key: cargo-deny-0.20.2-linux-x86_64
+      - name: Install cargo-deny
+        if: steps.cargo-deny-cache.outputs.cache-hit != 'true'
+        run: |
+          set -euo pipefail
+          ver=0.20.2
+          sha=9f12ed4c49936e09b48bf862b595cde2fe64fcbd9d74dfacac6131ca824c8d5f
+          tmp=$(mktemp -d)
+          trap 'rm -rf "$tmp"' EXIT
+          curl -fsSL "https://github.com/EmbarkStudios/cargo-deny/releases/download/${ver}/cargo-deny-${ver}-x86_64-unknown-linux-musl.tar.gz" -o "$tmp/cargo-deny.tar.gz"
+          echo "${sha}  $tmp/cargo-deny.tar.gz" | sha256sum -c -
+          mkdir -p "$HOME/.local/bin"
+          tar -xzf "$tmp/cargo-deny.tar.gz" -C "$HOME/.local/bin" --strip-components=1 "cargo-deny-${ver}-x86_64-unknown-linux-musl/cargo-deny"
+          chmod +x "$HOME/.local/bin/cargo-deny"
+      - name: Licences, sources and bans (cargo-deny)
+        run: '"$HOME/.local/bin/cargo-deny" --log-level warn --manifest-path ./Cargo.toml --all-features check licenses sources bans'
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
         with:
           bun-version: 1.4.4
@@ -58,6 +75,7 @@ jobs:
             --output-file=osv.json
             --config=osv-scanner.toml
             --lockfile=Cargo.lock
+            --lockfile=crates/uniffi-bindgen/Cargo.lock
             --lockfile=bun.lock
             --lockfile=web/bun.lock
             --lockfile=fuzz/Cargo.lock
@@ -84,6 +102,16 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - name: Cache Cargo registry for CodeQL Rust
+        if: matrix.language == 'rust'
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+          key: codeql-cargo-reg-${{ runner.os }}-${{ hashFiles('Cargo.lock') }}
+          restore-keys: codeql-cargo-reg-${{ runner.os }}-
       - uses: github/codeql-action/init@1bd86f2fdb4b86187fa4059f16f31a3202acc9ea # v4.39.4
         with:
           languages: ${{ matrix.language }}
@@ -92,8 +120,38 @@ jobs:
         with:
           category: /language:${{ matrix.language }}
 
+  fuzz-prepare:
+    name: Fuzz (prepare shared cache)
+    if: ${{ github.event.schedule == '17 3 * * *' || github.event_name == 'workflow_dispatch' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # nightly branch
+        with:
+          toolchain: nightly
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: fuzz
+          shared-key: fuzz-nightly
+          save-if: 'true'
+      - name: Cache cargo-fuzz binary
+        id: cargo-fuzz-cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cargo/bin/cargo-fuzz
+          key: cargo-fuzz-0.13.2-linux-x86_64
+      - name: Install cargo-fuzz
+        if: steps.cargo-fuzz-cache.outputs.cache-hit != 'true'
+        run: cargo install cargo-fuzz --locked --version 0.13.2
+      - name: Build fuzz targets once to populate shared cache
+        run: cargo +nightly fuzz build
+
   fuzz:
     name: Fuzz (${{ matrix.target }})
+    needs: [fuzz-prepare]
     if: ${{ github.event.schedule == '17 3 * * *' || github.event_name == 'workflow_dispatch' }}
     runs-on: ubuntu-latest
     timeout-minutes: 30
@@ -111,8 +169,16 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           workspaces: fuzz
-          save-if: ${{ github.ref == 'refs/heads/master' }}
+          shared-key: fuzz-nightly
+          save-if: 'false'
+      - name: Restore cargo-fuzz binary
+        id: cargo-fuzz-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cargo/bin/cargo-fuzz
+          key: cargo-fuzz-0.13.2-linux-x86_64
       - name: Install cargo-fuzz
+        if: steps.cargo-fuzz-cache.outputs.cache-hit != 'true'
         run: cargo install cargo-fuzz --locked --version 0.13.2
       - name: Fuzz
         env:

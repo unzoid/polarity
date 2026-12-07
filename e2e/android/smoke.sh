@@ -29,7 +29,12 @@ run adb wait-for-device || fail "No emulator or device on adb."
 run adb install -r "$apk" || fail "Installing the APK failed."
 run adb logcat -c
 run adb shell am start -W -n "$pkg/.MainActivity" || fail "Starting the app failed."
-sleep 30
+waited=0
+while [ "$waited" -lt 30 ]; do
+  crashed && break
+  sleep 1
+  waited=$((waited + 1))
+done
 
 shot started
 run adb logcat -d > "$out/logcat-started.txt"
@@ -69,4 +74,5 @@ sleep 5
 shot after-back
 run adb logcat -d > "$out/logcat-after-back.txt"
 crashed && fail "The app crashed on Back (logcat in $out)."
-echo "Started, ran 30 s, took Back without a crash."
+run adb shell am force-stop "$pkg"
+echo "Started (soaked ${waited}s), took Back without a crash."

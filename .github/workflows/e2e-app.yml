@@ -28,17 +28,33 @@ jobs:
         with: { persist-credentials: false }
       - uses: ./.github/actions/setup-desktop
         with:
-          save-cache: ${{ github.ref == 'refs/heads/master' }}
+          shared-key: desktop-dev
+          save-cache: 'false'
+          dev-debug: line-tables-only
           bun: 'true'
           linux-deps: 'true'
           linux-extra: webkit2gtk-driver xvfb
           windows-mpv: 'true'
-      - run: cargo install tauri-driver --version 2.1.0 --locked
-      - name: Install msedgedriver
+          windows-mpv-mode: bin
+      - name: Cache driver binaries
+        id: driver-cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/bin/tauri-driver*
+            ~/.cargo/bin/msedgedriver-tool*
+          key: ${{ runner.os }}-e2e-drivers-td2.1.0-me8c4b34f5
+      - name: Install tauri-driver
+        if: steps.driver-cache.outputs.cache-hit != 'true'
+        run: cargo install tauri-driver --version 2.1.0 --locked
+      - name: Install msedgedriver-tool
+        if: runner.os == 'Windows' && steps.driver-cache.outputs.cache-hit != 'true'
+        shell: pwsh
+        run: cargo install --git https://github.com/chippers/msedgedriver-tool --rev 8c4b34f51b45f5cf08013366d703de464ab871d1 --locked
+      - name: Download matching msedgedriver
         if: runner.os == 'Windows'
         shell: pwsh
         run: |
-          cargo install --git https://github.com/chippers/msedgedriver-tool --rev 8c4b34f51b45f5cf08013366d703de464ab871d1 --locked
           & "$HOME/.cargo/bin/msedgedriver-tool.exe"
           $PWD.Path >> $env:GITHUB_PATH
       - run: bun run tauri build --debug --no-bundle -- --locked
@@ -59,10 +75,12 @@ jobs:
       - uses: ./.github/actions/setup-android
         with:
           targets: x86_64-linux-android
-          cache-key: android-emulator
-          save-cache: ${{ github.ref == 'refs/heads/master' }}
+          cache-key: android-debug-x86_64
+          save-cache: 'false'
           build-libmpv: 'false'
       - name: Build
+        env:
+          ORG_GRADLE_PROJECT_skipRustBuild: 'true'
         run: bun run tauri android build --ci --debug --apk --target x86_64
       - name: Build the torrent engine's tests for Android
         run: |

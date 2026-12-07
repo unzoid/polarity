@@ -2,13 +2,16 @@ import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
 import { SimklPanel } from "../../src/components/title/SimklPanel";
 import { TraktNotSent, TraktRating } from "../../src/components/title/TraktRating";
 import { api } from "../../src/lib/api";
+import { setLimiterClockForTests } from "../../src/lib/net/limiter";
+import { simklReads, simklWrites } from "../../src/lib/simkl/api";
 import { setSimklLinkStorage, simklLinkName, type SimklLink } from "../../src/lib/simkl/link";
 import { simklItems, simklItemsKey } from "../../src/lib/simkl/pull";
 import { simklRatings } from "../../src/lib/simkl/ratings";
+import { traktReads, traktWrites } from "../../src/lib/trakt/api";
 import { setTraktLinkStorage, traktLinkName, type TraktLink } from "../../src/lib/trakt/link";
 import { traktRatings } from "../../src/lib/trakt/ratings";
 import type { MetaPreview } from "../../src/lib/types";
-import { byText, click, jsonRes, memoryKeychain, render, settle, stubFetch } from "./render";
+import { byText, click, instantClock, jsonRes, memoryKeychain, render, settle, stubFetch } from "./render";
 
 const DAY = 86_400_000;
 const simklLink: SimklLink = { token: "TOKEN", refreshToken: "REFRESH", expiresAt: Date.now() + 6 * DAY, account: 42, name: "Someone" };
@@ -18,6 +21,7 @@ const film = { id: "tt0000001", type: "movie", name: "Night Train" } as MetaPrev
 let kc: ReturnType<typeof memoryKeychain>;
 let asked: { path: string; body: unknown }[] = [];
 let restoreFetch: () => void;
+let restoreLimiters: (() => void)[] = [];
 
 const mount = async (node: React.ReactNode) => {
   const view = await render(node);
@@ -27,6 +31,7 @@ const mount = async (node: React.ReactNode) => {
 const menuTexts = () => [...document.querySelectorAll("[role=menuitem]")].map((i) => i.textContent);
 
 beforeEach(() => {
+  restoreLimiters = [simklReads, simklWrites, traktReads, traktWrites].map((l) => setLimiterClockForTests(l, instantClock()));
   kc = memoryKeychain([
     [simklLinkName(null), JSON.stringify(simklLink)],
     [traktLinkName(null), JSON.stringify(traktLink)],
@@ -42,6 +47,7 @@ beforeEach(() => {
 
 afterEach(() => {
   restoreFetch();
+  while (restoreLimiters.length) restoreLimiters.pop()!();
   setSimklLinkStorage(undefined);
   setTraktLinkStorage(undefined);
 });

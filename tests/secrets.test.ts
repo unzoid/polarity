@@ -34,4 +34,10 @@ describe("sealed keys and add-on links", () => {
     const text = await seal("café", secrets, R);
     expect(await open("café", text, R)).toEqual(secrets);
   });
+
+  test("default rounds round-trip with production PBKDF2 iterations", async () => {
+    const text = await seal("default rounds phrase", secrets);
+    expect(await open("default rounds phrase", text)).toEqual(secrets);
+    expect(await open("default rounds phrase", text, R)).toBeNull();
+  });
 });
