@@ -295,26 +295,38 @@ private struct MpvTeardownBox: @unchecked Sendable {
     let renderTeardown: (@Sendable (@escaping @Sendable () -> Void) -> Void)?
     let releaseAudio: Bool
 
+    private static func sendAsync(_ handle: OpaquePointer, _ args: [String]) {
+        let strings = args.map { strdup($0) }
+        defer { strings.forEach { free($0) } }
+        var pointers: [UnsafePointer<CChar>?] = strings.map { $0.map { UnsafePointer($0) } }
+        pointers.append(nil)
+        _ = mpv_command_async(handle, 0, &pointers)
+    }
+
     func teardown() {
         mpv_set_wakeup_callback(handle, nil, nil)
-        // Stop playback & audio immediately (pure CPU, no GL) so even if GL teardown is deferred
-        // while backgrounded, decoding and audio halt right away.
-        let stopStr = strdup("stop")
-        defer { if let stopStr { free(stopStr) } }
-        var stopArgs: [UnsafePointer<CChar>?] = [stopStr.map { UnsafePointer($0) }, nil]
-        _ = mpv_command_async(handle, 0, &stopArgs)
-        _ = mpv_set_property_string(handle, "pause", "yes")
-        _ = mpv_set_property_string(handle, "vid", "no")
-        _ = mpv_set_property_string(handle, "aid", "no")
+        // Stop playback & audio asynchronously (pure CPU, no GL, never stalls teardown on I/O)
+        // so even if GL teardown is deferred while backgrounded, playback halts right away.
+        Self.sendAsync(handle, ["stop"])
+        Self.sendAsync(handle, ["set", "pause", "yes"])
+        Self.sendAsync(handle, ["set", "vid", "no"])
+        Self.sendAsync(handle, ["set", "aid", "no"])
 
         pump?.takeUnretainedValue().stop()
 
         let box = self
         let finishCore: @Sendable () -> Void = {
-            mpv_terminate_destroy(box.handle)
-            box.pump?.release()
-            if box.releaseAudio {
-                AudioSessionLease.shared.release()
+            let runDestroy: @Sendable () -> Void = {
+                mpv_terminate_destroy(box.handle)
+                box.pump?.release()
+                if box.releaseAudio {
+                    AudioSessionLease.shared.release()
+                }
+            }
+            if Thread.isMainThread {
+                DispatchQueue.global(qos: .utility).async(execute: runDestroy)
+            } else {
+                runDestroy()
             }
         }
         if let renderTeardown {

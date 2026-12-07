@@ -238,6 +238,7 @@ static void *polar_gl_proc_address(void *ctx, const char *name) {
                           queue:(dispatch_queue_t)queue
                          glLock:(NSLock *)glLock
                      completion:(nullable dispatch_block_t)completion;
+- (void)addCompletion:(nullable dispatch_block_t)completion;
 - (void)schedule;
 @end
 
@@ -248,10 +249,11 @@ static void *polar_gl_proc_address(void *ctx, const char *name) {
     GLuint _color;
     dispatch_queue_t _queue;
     NSLock *_glLock;
-    dispatch_block_t _completion;
+    NSMutableArray<dispatch_block_t> *_completions;
+    BOOL _glFreed;
     PolarMpvDeferredGLCleanup *_keepAlive;
     NSArray<id<NSObject>> *_observers;
-    atomic_bool _finished;
+    atomic_bool _attempting;
 }
 
 - (instancetype)initWithContext:(EAGLContext *)ctx
@@ -268,37 +270,72 @@ static void *polar_gl_proc_address(void *ctx, const char *name) {
         _color = color;
         _queue = queue;
         _glLock = glLock;
-        _completion = [completion copy];
-        atomic_store(&_finished, false);
+        _completions = [NSMutableArray new];
+        if (completion) {
+            [_completions addObject:[completion copy]];
+        }
+        _glFreed = NO;
+        atomic_store(&_attempting, false);
     }
     return self;
 }
 
+- (void)addCompletion:(nullable dispatch_block_t)completion {
+    if (!completion) return;
+    BOOL alreadyFreed = NO;
+    [_glLock lock];
+    if (_glFreed) {
+        alreadyFreed = YES;
+    } else {
+        [_completions addObject:[completion copy]];
+    }
+    [_glLock unlock];
+    if (alreadyFreed) {
+        completion();
+    }
+}
+
 - (void)schedule {
+    [self scheduleWithImmediateCheck:YES];
+}
+
+- (void)scheduleWithImmediateCheck:(BOOL)checkNow {
     _keepAlive = self;
     dispatch_block_t registerBlock = ^{
-        if (atomic_load(&self->_finished)) return;
-        if (UIApplication.sharedApplication.applicationState != UIApplicationStateBackground) {
+        if (atomic_load(&self->_attempting)) return;
+        if (checkNow && UIApplication.sharedApplication.applicationState != UIApplicationStateBackground) {
             [self completeNow];
             return;
         }
-        NSNotificationCenter *nc = NSNotificationCenter.defaultCenter;
-        __weak PolarMpvDeferredGLCleanup *weakSelf = self;
-        id<NSObject> obs1 = [nc addObserverForName:UIApplicationWillEnterForegroundNotification
-                                            object:nil
-                                             queue:NSOperationQueue.mainQueue
-                                        usingBlock:^(__unused NSNotification *note) {
-                                            [weakSelf completeNow];
-                                        }];
-        id<NSObject> obs2 = [nc addObserverForName:UIApplicationDidBecomeActiveNotification
-                                            object:nil
-                                             queue:NSOperationQueue.mainQueue
-                                        usingBlock:^(__unused NSNotification *note) {
-                                            [weakSelf completeNow];
-                                        }];
-        self->_observers = @[obs1, obs2];
-        if (UIApplication.sharedApplication.applicationState != UIApplicationStateBackground) {
+        if (self->_observers.count == 0) {
+            NSNotificationCenter *nc = NSNotificationCenter.defaultCenter;
+            __weak PolarMpvDeferredGLCleanup *weakSelf = self;
+            id<NSObject> obs1 = [nc addObserverForName:UIApplicationWillEnterForegroundNotification
+                                                object:nil
+                                                 queue:NSOperationQueue.mainQueue
+                                            usingBlock:^(__unused NSNotification *note) {
+                                                [weakSelf completeNow];
+                                            }];
+            id<NSObject> obs2 = [nc addObserverForName:UIApplicationDidBecomeActiveNotification
+                                                object:nil
+                                                 queue:NSOperationQueue.mainQueue
+                                            usingBlock:^(__unused NSNotification *note) {
+                                                [weakSelf completeNow];
+                                            }];
+            self->_observers = @[obs1, obs2];
+        }
+        if (checkNow && UIApplication.sharedApplication.applicationState != UIApplicationStateBackground) {
             [self completeNow];
+        } else if (!checkNow && UIApplication.sharedApplication.applicationState != UIApplicationStateBackground) {
+            // Transient foreground `setCurrentContext:` failure: retry gently after a short delay
+            // without tight-looping.
+            __weak PolarMpvDeferredGLCleanup *weakSelf = self;
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(200 * NSEC_PER_MSEC)),
+                           dispatch_get_main_queue(), ^{
+                               if (UIApplication.sharedApplication.applicationState != UIApplicationStateBackground) {
+                                   [weakSelf completeNow];
+                               }
+                           });
         }
     };
     if (NSThread.isMainThread) {
@@ -309,7 +346,7 @@ static void *polar_gl_proc_address(void *ctx, const char *name) {
 }
 
 - (void)completeNow {
-    if (atomic_exchange(&_finished, true)) return;
+    if (atomic_exchange(&_attempting, true)) return;
     NSArray<id<NSObject>> *obs = _observers;
     _observers = nil;
     if (obs.count > 0) {
@@ -321,28 +358,47 @@ static void *polar_gl_proc_address(void *ctx, const char *name) {
     dispatch_async(_queue, ^{
         [self->_glLock lock];
         BOOL hasCtx = [EAGLContext setCurrentContext:self->_ctx];
-        if (self->_rctx) {
-            g_mpv.render_set_update_callback(self->_rctx, NULL, NULL);
-            g_mpv.render_free(self->_rctx);
-            self->_rctx = NULL;
-        }
-        if (hasCtx && self->_fbo) {
-            glDeleteFramebuffers(1, &self->_fbo);
-            glDeleteRenderbuffers(1, &self->_color);
-            self->_fbo = 0;
-            self->_color = 0;
-        }
         if (hasCtx) {
+            if (self->_rctx) {
+                g_mpv.render_set_update_callback(self->_rctx, NULL, NULL);
+                g_mpv.render_free(self->_rctx);
+                self->_rctx = NULL;
+            }
+            if (self->_fbo) {
+                glDeleteFramebuffers(1, &self->_fbo);
+                glDeleteRenderbuffers(1, &self->_color);
+                self->_fbo = 0;
+                self->_color = 0;
+            }
             glFinish();
             [EAGLContext setCurrentContext:nil];
+            self->_glFreed = YES;
+            NSArray<dispatch_block_t> *pending = [self->_completions copy];
+            [self->_completions removeAllObjects];
+            [self->_glLock unlock];
+            for (dispatch_block_t done in pending) {
+                done();
+            }
+            self->_keepAlive = nil;
+            return;
         }
+        BOOL stillNeedsGL = (self->_rctx != NULL || self->_fbo != 0);
+        if (!stillNeedsGL) {
+            self->_glFreed = YES;
+            NSArray<dispatch_block_t> *pending = [self->_completions copy];
+            [self->_completions removeAllObjects];
+            [self->_glLock unlock];
+            for (dispatch_block_t done in pending) {
+                done();
+            }
+            self->_keepAlive = nil;
+            return;
+        }
+        // `EAGLContext.setCurrentContext:` failed: never call `render_free` with a nil context.
+        // Re-arm foreground observers while holding `_keepAlive`.
         [self->_glLock unlock];
-        dispatch_block_t done = self->_completion;
-        self->_completion = nil;
-        if (done) {
-            done();
-        }
-        self->_keepAlive = nil;
+        atomic_store(&self->_attempting, false);
+        [self scheduleWithImmediateCheck:NO];
     });
 }
 
@@ -375,6 +431,8 @@ static void *polar_gl_proc_address(void *ctx, const char *name) {
     GLuint _color;
     GLint _w;
     GLint _h;
+    BOOL _renderFreed;
+    PolarMpvDeferredGLCleanup *_pendingDeferred;
     atomic_bool _frame;
     atomic_bool _redraw;
     atomic_bool _resize;
@@ -585,7 +643,7 @@ static void *polar_gl_proc_address(void *ctx, const char *name) {
 }
 
 - (void)invalidateAndThen:(nullable dispatch_block_t)onRenderFreed {
-    BOOL alreadyInvalidated = atomic_exchange(&_invalidated, true);
+    atomic_store(&_invalidated, true);
     BOOL wasActive = atomic_exchange(&_active, false);
     CADisplayLink *link = _link;
     _link = nil;
@@ -598,71 +656,71 @@ static void *polar_gl_proc_address(void *ctx, const char *name) {
             });
         }
     }
-    if (alreadyInvalidated) {
-        dispatch_sync(_queue, ^{});
-        if (onRenderFreed) {
-            onRenderFreed();
-        }
-        return;
-    }
     BOOL canUseGL = NSThread.isMainThread
         ? (UIApplication.sharedApplication.applicationState != UIApplicationStateBackground)
         : wasActive;
-    __block PolarMpvDeferredGLCleanup *deferred = nil;
+    __block PolarMpvDeferredGLCleanup *newDeferred = nil;
+    __block PolarMpvDeferredGLCleanup *existingDeferred = nil;
+    __block BOOL runCompletionNow = NO;
     dispatch_sync(_queue, ^{
         [self->_glLock lock];
+        if (self->_renderFreed) {
+            runCompletionNow = YES;
+            [self->_glLock unlock];
+            return;
+        }
+        if (self->_pendingDeferred) {
+            existingDeferred = self->_pendingDeferred;
+            [self->_glLock unlock];
+            return;
+        }
         if (self->_rctx) {
             // Safe without a GL context per `render.h`: stops frame-ready callbacks immediately.
             g_mpv.render_set_update_callback(self->_rctx, NULL, NULL);
         }
-        if (canUseGL) {
-            BOOL hasCtx = [EAGLContext setCurrentContext:self->_ctx];
-            if (hasCtx) {
-                if (self->_rctx) {
-                    g_mpv.render_free(self->_rctx);
-                    self->_rctx = NULL;
-                }
-                if (self->_fbo) {
-                    glDeleteFramebuffers(1, &self->_fbo);
-                    glDeleteRenderbuffers(1, &self->_color);
-                    self->_fbo = 0;
-                    self->_color = 0;
-                }
-                glFinish();
-                [EAGLContext setCurrentContext:nil];
-            } else if (self->_rctx || self->_fbo) {
-                deferred = [[PolarMpvDeferredGLCleanup alloc] initWithContext:self->_ctx
-                                                                       render:self->_rctx
-                                                                          fbo:self->_fbo
-                                                                        color:self->_color
-                                                                        queue:self->_queue
-                                                                       glLock:self->_glLock
-                                                                   completion:onRenderFreed];
+        if (canUseGL && [EAGLContext setCurrentContext:self->_ctx]) {
+            if (self->_rctx) {
+                g_mpv.render_free(self->_rctx);
                 self->_rctx = NULL;
+            }
+            if (self->_fbo) {
+                glDeleteFramebuffers(1, &self->_fbo);
+                glDeleteRenderbuffers(1, &self->_color);
                 self->_fbo = 0;
                 self->_color = 0;
             }
+            glFinish();
+            [EAGLContext setCurrentContext:nil];
+            self->_renderFreed = YES;
+            runCompletionNow = YES;
         } else if (self->_rctx || self->_fbo) {
-            // App is backgrounded: defer GL deletion & `mpv_render_context_free` until foreground
-            // so iOS never triggers a background GPU kill and `render_free` always has a valid context.
-            deferred = [[PolarMpvDeferredGLCleanup alloc] initWithContext:self->_ctx
-                                                                   render:self->_rctx
-                                                                      fbo:self->_fbo
-                                                                    color:self->_color
-                                                                    queue:self->_queue
-                                                                   glLock:self->_glLock
-                                                               completion:onRenderFreed];
+            // App is backgrounded (or GL context unavailable): defer GL deletion &
+            // `mpv_render_context_free` until foreground so iOS never triggers a background GPU
+            // kill and `render_free` always runs with a valid `EAGLContext`.
+            newDeferred = [[PolarMpvDeferredGLCleanup alloc] initWithContext:self->_ctx
+                                                                      render:self->_rctx
+                                                                         fbo:self->_fbo
+                                                                       color:self->_color
+                                                                       queue:self->_queue
+                                                                      glLock:self->_glLock
+                                                                  completion:onRenderFreed];
+            self->_pendingDeferred = newDeferred;
             self->_rctx = NULL;
             self->_fbo = 0;
             self->_color = 0;
+        } else {
+            self->_renderFreed = YES;
+            runCompletionNow = YES;
         }
         self->_w = 0;
         self->_h = 0;
         [self->_glLock unlock];
     });
-    if (deferred) {
-        [deferred schedule];
-    } else if (onRenderFreed) {
+    if (existingDeferred) {
+        [existingDeferred addCompletion:onRenderFreed];
+    } else if (newDeferred) {
+        [newDeferred schedule];
+    } else if (runCompletionNow && onRenderFreed) {
         onRenderFreed();
     }
 }
@@ -1210,13 +1268,16 @@ static void polar_mpv_teardown_resources(mpv_handle *h,
                                          void *retainedWakeupCtx) {
     if (h) {
         g_mpv.set_wakeup_callback(h, NULL, NULL);
-        // Stop playback & audio immediately (pure CPU, no GL) so even if GL teardown is deferred
-        // while backgrounded, decoding and audio halt right away.
+        // Stop playback & audio asynchronously (pure CPU, no GL, never blocks main thread on
+        // network I/O) so even if GL teardown is deferred while backgrounded, playback halts right away.
         const char *stopCmd[] = {"stop", NULL};
+        const char *pauseCmd[] = {"set", "pause", "yes", NULL};
+        const char *vidCmd[] = {"set", "vid", "no", NULL};
+        const char *aidCmd[] = {"set", "aid", "no", NULL};
         g_mpv.command_async(h, 0, stopCmd);
-        g_mpv.set_property_string(h, "pause", "yes");
-        g_mpv.set_property_string(h, "vid", "no");
-        g_mpv.set_property_string(h, "aid", "no");
+        g_mpv.command_async(h, 0, pauseCmd);
+        g_mpv.command_async(h, 0, vidCmd);
+        g_mpv.command_async(h, 0, aidCmd);
     }
 
     dispatch_block_t destroyCore = ^{

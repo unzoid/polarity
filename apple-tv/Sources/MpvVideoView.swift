@@ -282,7 +282,7 @@ private final class MpvRenderer: @unchecked Sendable {
     /// skips GL calls and defers `mpv_render_context_free` + `onRenderFreed` until the app returns
     /// to the foreground so tvOS never kills the app for background GPU usage and `render_free`
     /// never runs with a nil `EAGLContext`.
-    func free(allowGL: Bool?, then onRenderFreed: (@Sendable () -> Void)?) {
+    func free(allowGL: Bool?, then onRenderFreed: (@Sendable () -> Void)?, fromDeferred: Bool = false) {
         let (_, wasActive) = flags.invalidate()
         let canUseGL = allowGL ?? wasActive
         var callbacksToRun: [@Sendable () -> Void] = []
@@ -292,6 +292,9 @@ private final class MpvRenderer: @unchecked Sendable {
             glLock.lock()
             defer { glLock.unlock() }
 
+            if fromDeferred {
+                self.deferredScheduled = false
+            }
             if let onRenderFreed {
                 self.onRenderFreedCallbacks.append(onRenderFreed)
             }
@@ -345,43 +348,53 @@ private final class MpvRenderer: @unchecked Sendable {
         }
 
         if shouldScheduleDeferred {
-            scheduleDeferredForegroundCleanup()
+            scheduleDeferredForegroundCleanup(checkNow: !fromDeferred)
         }
         for callback in callbacksToRun {
             callback()
         }
     }
 
-    private func scheduleDeferredForegroundCleanup() {
+    private func scheduleDeferredForegroundCleanup(checkNow: Bool) {
         DispatchQueue.main.async { [weak self] in
             MainActor.assumeIsolated {
                 guard let self else { return }
-                if UIApplication.shared.applicationState != .background {
+                if checkNow && UIApplication.shared.applicationState != .background {
                     self.triggerDeferredForegroundCleanup()
                     return
                 }
-                let center = NotificationCenter.default
-                let obs1 = center.addObserver(
-                    forName: UIApplication.willEnterForegroundNotification,
-                    object: nil,
-                    queue: .main
-                ) { [weak self] _ in
-                    MainActor.assumeIsolated {
-                        self?.triggerDeferredForegroundCleanup()
+                if self.deferredObservers.isEmpty {
+                    let center = NotificationCenter.default
+                    let obs1 = center.addObserver(
+                        forName: UIApplication.willEnterForegroundNotification,
+                        object: nil,
+                        queue: .main
+                    ) { [weak self] _ in
+                        MainActor.assumeIsolated {
+                            self?.triggerDeferredForegroundCleanup()
+                        }
                     }
-                }
-                let obs2 = center.addObserver(
-                    forName: UIApplication.didBecomeActiveNotification,
-                    object: nil,
-                    queue: .main
-                ) { [weak self] _ in
-                    MainActor.assumeIsolated {
-                        self?.triggerDeferredForegroundCleanup()
+                    let obs2 = center.addObserver(
+                        forName: UIApplication.didBecomeActiveNotification,
+                        object: nil,
+                        queue: .main
+                    ) { [weak self] _ in
+                        MainActor.assumeIsolated {
+                            self?.triggerDeferredForegroundCleanup()
+                        }
                     }
+                    self.deferredObservers = [obs1, obs2]
                 }
-                self.deferredObservers = [obs1, obs2]
-                if UIApplication.shared.applicationState != .background {
+                if checkNow && UIApplication.shared.applicationState != .background {
                     self.triggerDeferredForegroundCleanup()
+                } else if !checkNow && UIApplication.shared.applicationState != .background {
+                    // Transient foreground `setCurrent` failure: retry gently after 200ms without spinning.
+                    DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(200)) { [weak self] in
+                        MainActor.assumeIsolated {
+                            guard let self, UIApplication.shared.applicationState != .background else { return }
+                            self.triggerDeferredForegroundCleanup()
+                        }
+                    }
                 }
             }
         }
@@ -395,7 +408,7 @@ private final class MpvRenderer: @unchecked Sendable {
         }
         deferredObservers.removeAll()
         DispatchQueue.global(qos: .utility).async {
-            self.free(allowGL: true, then: nil)
+            self.free(allowGL: true, then: nil, fromDeferred: true)
         }
     }
 }
