@@ -700,33 +700,6 @@ jobs:
           bun: 'false'
           brew: xcodegen
           sdk: iphonesimulator
-      - name: Select and pre-boot iPhone simulator
-        run: |
-          set -euo pipefail
-          SIM_ID=$(python3 - <<'PY'
-          import json, re, subprocess, sys
-          sdk = subprocess.check_output(["xcrun", "--sdk", "iphonesimulator", "--show-sdk-version"], text=True).strip()
-          sdk_major = next((int(p) for p in sdk.split(".") if p.isdigit()), None)
-          data = json.loads(subprocess.check_output(["xcrun", "simctl", "list", "devices", "available", "-j"]))
-          candidates = []
-          for rt, devices in data.get("devices", {}).items():
-              m = re.search(r"SimRuntime\.iOS-(\d+)-(\d+)(.*)", rt)
-              if not m: continue
-              ver, std_rt = (int(m.group(1)), int(m.group(2))), (m.group(3) == "")
-              matches_sdk = sdk_major is not None and ver[0] == sdk_major
-              for d in devices:
-                  name = d.get("name", "")
-                  if d.get("isAvailable") and name.startswith("iPhone"):
-                      std_model = all(t not in name.lower() for t in ("se", "air", "duo", "mini"))
-                      candidates.append((std_rt, matches_sdk, ver, std_model, name, d["udid"], rt))
-          if not candidates: sys.exit("No available iPhone simulator found.")
-          chosen = max(candidates)
-          sys.stderr.write(f"Selected simulator: {chosen[4]} ({chosen[5]}) [{chosen[6]}]\n")
-          print(chosen[5])
-          PY
-          ) || { echo "::error::Could not find an available iPhone simulator"; xcrun simctl list devices available; exit 1; }
-          echo "SIM_ID=$SIM_ID" >> "$GITHUB_ENV"
-          nohup nice -n 10 xcrun simctl boot "$SIM_ID" </dev/null >/dev/null 2>&1 &
       - name: Cache Xcode module cache (master)
         if: github.ref == 'refs/heads/master'
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -758,13 +731,39 @@ jobs:
           app=build/DerivedData/Build/Products/Debug-iphonesimulator/Polarity.app
           test -f "$app/Polarity"
           xcrun vtool -show-build "$app/Polarity" | grep -q 'platform IOSSIMULATOR'
+      - name: Select and boot iPhone simulator
+        run: |
+          set -euo pipefail
+          SIM_ID=$(python3 - <<'PY'
+          import json, re, subprocess, sys
+          sdk = subprocess.check_output(["xcrun", "--sdk", "iphonesimulator", "--show-sdk-version"], text=True).strip()
+          sdk_major = next((int(p) for p in sdk.split(".") if p.isdigit()), None)
+          data = json.loads(subprocess.check_output(["xcrun", "simctl", "list", "devices", "available", "-j"]))
+          candidates = []
+          for rt, devices in data.get("devices", {}).items():
+              m = re.search(r"SimRuntime\.iOS-(\d+)-(\d+)(.*)", rt)
+              if not m: continue
+              ver, std_rt = (int(m.group(1)), int(m.group(2))), (m.group(3) == "")
+              matches_sdk = sdk_major is not None and ver[0] == sdk_major
+              for d in devices:
+                  name = d.get("name", "")
+                  if d.get("isAvailable") and name.startswith("iPhone"):
+                      std_model = all(t not in name.lower() for t in ("se", "air", "duo", "mini"))
+                      candidates.append((std_rt, matches_sdk, ver, std_model, name, d["udid"], rt))
+          if not candidates: sys.exit("No available iPhone simulator found.")
+          chosen = max(candidates)
+          sys.stderr.write(f"Selected simulator: {chosen[4]} ({chosen[5]}) [{chosen[6]}]\n")
+          print(chosen[5])
+          PY
+          ) || { echo "::error::Could not find an available iPhone simulator"; xcrun simctl list devices available; exit 1; }
+          echo "SIM_ID=$SIM_ID" >> "$GITHUB_ENV"
+          xcrun simctl boot "$SIM_ID" || true
+          xcrun simctl bootstatus "$SIM_ID" -b
       - name: Run unit tests (PolarityTests)
         working-directory: apple
         timeout-minutes: 15
         run: |
           set -euo pipefail
-          xcrun simctl boot "$SIM_ID" || true
-          xcrun simctl bootstatus "$SIM_ID" -b
           XCTESTRUN=$(find build/DerivedData/Build/Products -maxdepth 1 -name '*.xctestrun' -print -quit)
           test -n "$XCTESTRUN" || { echo "::error::No .xctestrun file found in build/DerivedData/Build/Products"; ls -la build/DerivedData/Build/Products; exit 1; }
           xcodebuild test-without-building -xctestrun "$XCTESTRUN" \

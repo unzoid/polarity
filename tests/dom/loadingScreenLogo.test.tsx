@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, expect, test } from "bun:test";
 import { act } from "react";
 import { PlayerStatus } from "../../src/components/player/PlayerStatus";
-import { render } from "./render";
+import { render, waitFor } from "./render";
 
 const LOGO = "https://media.example.com/logo.png";
 const COVER = "https://media.example.com/cover.jpg";
@@ -46,7 +46,6 @@ afterEach(() => {
   HTMLCanvasElement.prototype.getContext = realGetContext;
 });
 
-const settle = () => act(() => new Promise((r) => setTimeout(r, 20)));
 const status = { status: "searching" } as const;
 
 test("the loading screen shows the page's logo once it's known to be shaped like one (#391)", async () => {
@@ -54,7 +53,7 @@ test("the loading screen shows the page's logo once it's known to be shaped like
   // While it's measured nothing shows in its place.
   expect(container.querySelector(".load-mark img")).toBeNull();
   expect(container.querySelector(".load-mark")?.hasAttribute("data-name-wait")).toBe(true);
-  await settle();
+  await waitFor(() => !container.querySelector(".load-mark")?.hasAttribute("data-name-wait"));
   const imgs = container.querySelectorAll(".load-mark img");
   expect(imgs.length).toBe(2);
   expect(imgs[0].getAttribute("src")).toBe(LOGO);
@@ -64,7 +63,7 @@ test("the loading screen shows the page's logo once it's known to be shaped like
 
 test("a square cover handed over as the logo is never shown: the name is (#391)", async () => {
   const { container, unmount } = await render(<PlayerStatus state={status} error={null} logo={COVER} name="A Show" steps={[]} backend="mpv" />);
-  await settle();
+  await waitFor(() => !container.querySelector(".load-mark")?.hasAttribute("data-name-wait"));
   expect(container.querySelector(".load-mark img")).toBeNull();
   expect(container.querySelector(".load-mark-base")?.textContent).toBe("A Show");
   expect(container.querySelector(".load-mark")?.hasAttribute("data-name-wait")).toBe(false);
@@ -83,7 +82,7 @@ test("while the page's art isn't known the name waits unseen; without a logo it 
 
 test("a logo that doesn't load leaves the name, never a broken image (#360)", async () => {
   const { container, unmount } = await render(<PlayerStatus state={status} error={null} logo={BROKEN} name="Sintel" steps={[]} backend="mpv" />);
-  await settle();
+  await waitFor(() => !!container.querySelector(".load-mark img"));
   // It couldn't be measured, so it's drawn as it is (as TitleLogo draws it); the shown picture failing leaves the name.
   const img = container.querySelector<HTMLImageElement>(".load-mark img");
   expect(img).toBeTruthy();
