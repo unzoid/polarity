@@ -58,13 +58,19 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-#[derive(Debug, Clone, Copy, Default, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Limits {
     pub cache_bytes: u64,
     pub download_bps: Option<NonZeroU32>,
     pub upload_bps: Option<NonZeroU32>,
     pub disable_upload: bool,
     pub keep_sharing: bool,
+}
+
+impl Default for Limits {
+    fn default() -> Self {
+        Self { cache_bytes: 0, download_bps: None, upload_bps: None, disable_upload: true, keep_sharing: false }
+    }
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -119,7 +125,7 @@ impl Default for Options {
             listen: None,
             initial_peers: Vec::new(),
             metadata_timeout: METADATA_TIMEOUT,
-            disable_upload: false,
+            disable_upload: true,
             dht_state: None,
         }
     }
@@ -320,6 +326,17 @@ impl Engine {
         self.generation.load(Ordering::SeqCst)
     }
 
+    /// Reserves and returns a fresh monotonic open generation, immediately cancelling any
+    /// in-flight operation for earlier generations.
+    ///
+    /// Callers coordinating serialized open/close guards (such as `src-tauri`) can reserve a
+    /// generation under their own lock and pass it to [`Engine::open_for_generation`] so a stale
+    /// task cannot bump `generation` over a newer open and always knows its exact `eng_gen` for
+    /// [`Engine::close_if_generation`].
+    pub fn reserve_generation(&self) -> u64 {
+        self.bump_generation()
+    }
+
     #[doc(hidden)]
     pub fn listen_addr(&self) -> Option<SocketAddr> {
         self.session.listen_addr()
@@ -327,11 +344,35 @@ impl Engine {
 
     pub async fn open(&self, request: &Request, limits: Limits, on_step: OnStep) -> Result<Opened, String> {
         let hash = magnet::info_hash(&request.info_hash).ok_or("This source's torrent id isn't valid.")?;
-        let id20 = parse_id20(&hash).ok_or("This source's torrent id isn't valid.")?;
+        let _ = parse_id20(&hash).ok_or("This source's torrent id isn't valid.")?;
+        if limits.disable_upload && !self.options.disable_upload {
+            return Err("Upload is enabled on this engine; restart with uploading disabled.".into());
+        }
         let generation = self.bump_generation();
+        self.open_for_generation(generation, request, limits, on_step).await
+    }
+
+    /// Opens `request` under a generation previously minted by [`Engine::reserve_generation`].
+    /// If a newer generation has already superseded `generation`, returns `Err` without modifying
+    /// engine state or evicting the newer torrent.
+    pub async fn open_for_generation(
+        &self,
+        generation: u64,
+        request: &Request,
+        limits: Limits,
+        on_step: OnStep,
+    ) -> Result<Opened, String> {
+        let hash = magnet::info_hash(&request.info_hash).ok_or("This source's torrent id isn't valid.")?;
+        let id20 = parse_id20(&hash).ok_or("This source's torrent id isn't valid.")?;
         let stale = || self.generation.load(Ordering::SeqCst) != generation;
-        self.session.ratelimits.set_download_bps(limits.download_bps);
-        self.session.ratelimits.set_upload_bps(limits.upload_bps);
+        if stale() {
+            return Err(CLOSED.into());
+        }
+        if limits.disable_upload && !self.options.disable_upload {
+            return Err("Upload is enabled on this engine; restart with uploading disabled.".into());
+        }
+        let keep_sharing = limits.keep_sharing && !limits.disable_upload && !self.options.disable_upload;
+        let effective_limits = Limits { keep_sharing, ..limits };
 
         let trackers = magnet::trackers(&request.sources);
         let started = Instant::now();
@@ -341,6 +382,12 @@ impl Engine {
         if stale() {
             return Err(CLOSED.into());
         }
+        self.session.ratelimits.set_download_bps(effective_limits.download_bps);
+        self.session.ratelimits.set_upload_bps(if self.options.disable_upload {
+            None
+        } else {
+            effective_limits.upload_bps
+        });
 
         // Reuse an already-playing torrent for the same info_hash (even when keep_sharing == false)
         // so season-pack episode switches keep all connected swarm peers alive.
@@ -351,10 +398,10 @@ impl Engine {
             self.files.clear_if(old_id);
             self.refresh_meta_peers(&active.torrent);
             let same_hash = active.torrent.info_hash() == id20;
-            let folder_ok = !limits.keep_sharing || active.folder == self.dir.join(&hash);
+            let folder_ok = !keep_sharing || active.folder == self.dir.join(&hash);
             if same_hash && folder_ok {
                 candidate = Some(active);
-            } else if limits.keep_sharing {
+            } else if keep_sharing {
                 lock(&self.state).kept.push_back(active);
             } else {
                 self.remove_with_folder(active.torrent, active.folder, false).await;
@@ -362,6 +409,9 @@ impl Engine {
         }
         if candidate.is_none() {
             candidate = self.take_kept(id20);
+        }
+        if !keep_sharing {
+            self.drain_kept().await;
         }
 
         // Attempt to reuse a live or kept torrent after verifying health and initialization.
@@ -383,7 +433,7 @@ impl Engine {
                         let chosen = match resolve_file_idx(request, &files) {
                             Ok(idx) => idx,
                             Err(err) => {
-                                self.dispose_unused_reused(reused, limits.keep_sharing).await;
+                                self.dispose_unused_reused(reused, keep_sharing).await;
                                 return Err(err);
                             }
                         };
@@ -395,19 +445,19 @@ impl Engine {
                             size: chosen_size,
                             ms: 0,
                         });
-                        if limits.cache_bytes > 0 && chosen_size > limits.cache_bytes {
-                            self.dispose_unused_reused(reused, limits.keep_sharing).await;
-                            return Err(cache_limit_error(chosen_size, limits.cache_bytes));
+                        if effective_limits.cache_bytes > 0 && chosen_size > effective_limits.cache_bytes {
+                            self.dispose_unused_reused(reused, keep_sharing).await;
+                            return Err(cache_limit_error(chosen_size, effective_limits.cache_bytes));
                         }
                         let additional = if reused.selected_files.contains(&chosen) { 0 } else { chosen_size };
                         let new_total = reused.total_bytes.saturating_add(additional);
-                        if limits.cache_bytes > 0 && new_total > limits.cache_bytes {
+                        if effective_limits.cache_bytes > 0 && new_total > effective_limits.cache_bytes {
                             // Cumulative pack bytes would exceed cache_bytes: drop old pack files
                             // and re-add cleanly from meta_cache with only the new episode.
                             self.remove_with_folder(reused.torrent, reused.folder, true).await;
                         } else {
                             if additional > 0 {
-                                self.make_room(new_total, limits.cache_bytes).await;
+                                self.make_room(new_total, effective_limits.cache_bytes).await;
                             }
                             if chosen != reused.file {
                                 let selected = HashSet::from([chosen]);
@@ -453,7 +503,7 @@ impl Engine {
                     self.remove_with_folder(reused.torrent, reused.folder, true).await;
                 }
                 Err(closed_err) => {
-                    self.dispose_unused_reused(reused, limits.keep_sharing).await;
+                    self.dispose_unused_reused(reused, keep_sharing).await;
                     return Err(closed_err);
                 }
             }
@@ -472,10 +522,10 @@ impl Engine {
                         let file = resolve_file_idx(request, &cached.files)?;
                         let (size, ext) = (cached.files[file].1, extension(&cached.files[file].0));
                         on_step(Step::Metadata { files: files_count, chosen: file + 1, ext: ext.clone(), size, ms: 0 });
-                        if limits.cache_bytes > 0 && size > limits.cache_bytes {
-                            return Err(cache_limit_error(size, limits.cache_bytes));
+                        if effective_limits.cache_bytes > 0 && size > effective_limits.cache_bytes {
+                            return Err(cache_limit_error(size, effective_limits.cache_bytes));
                         }
-                        self.make_room(size, limits.cache_bytes).await;
+                        self.make_room(size, effective_limits.cache_bytes).await;
                         let (torrent, folder) = self
                             .add_from_bytes(
                                 &hash,
@@ -483,7 +533,7 @@ impl Engine {
                                 file,
                                 cached.seen_peers,
                                 &trackers,
-                                limits.keep_sharing,
+                                keep_sharing,
                                 generation,
                             )
                             .await?;
@@ -507,7 +557,8 @@ impl Engine {
                         // `resolved_magnet.peer_rx` (in-flight DHT + tracker stream) alive without
                         // dropping connected peers.
                         if let Some(known_idx) = request.file_idx {
-                            match self.add_single_pass(&hash, known_idx, &trackers, limits, generation).await {
+                            match self.add_single_pass(&hash, known_idx, &trackers, effective_limits, generation).await
+                            {
                                 Ok((torrent, folder, was_added)) => {
                                     let ms = started.elapsed().as_millis() as u64;
                                     let files_and_bytes = {
@@ -556,13 +607,13 @@ impl Engine {
                                         size,
                                         ms,
                                     });
-                                    if limits.cache_bytes > 0 && size > limits.cache_bytes {
+                                    if effective_limits.cache_bytes > 0 && size > effective_limits.cache_bytes {
                                         if was_added && !self.is_managed_by_state(&torrent) {
                                             self.remove_with_folder(torrent, folder, true).await;
                                         }
-                                        return Err(cache_limit_error(size, limits.cache_bytes));
+                                        return Err(cache_limit_error(size, effective_limits.cache_bytes));
                                     }
-                                    self.make_room(size, limits.cache_bytes).await;
+                                    self.make_room(size, effective_limits.cache_bytes).await;
 
                                     // Verify the torrent is still live in the session (an overtaken
                                     // peer call may have deleted it if we got `AlreadyManaged`).
@@ -586,7 +637,7 @@ impl Engine {
                                                             file,
                                                             cached.seen_peers,
                                                             &trackers,
-                                                            limits.keep_sharing,
+                                                            keep_sharing,
                                                             generation,
                                                         )
                                                         .await?
@@ -603,7 +654,7 @@ impl Engine {
                                                         file,
                                                         cached.seen_peers,
                                                         &trackers,
-                                                        limits.keep_sharing,
+                                                        keep_sharing,
                                                         generation,
                                                     )
                                                     .await?
@@ -621,7 +672,7 @@ impl Engine {
                                             file,
                                             cached.seen_peers,
                                             &trackers,
-                                            limits.keep_sharing,
+                                            keep_sharing,
                                             generation,
                                         )
                                         .await?
@@ -691,10 +742,10 @@ impl Engine {
                                 size,
                                 ms,
                             });
-                            if limits.cache_bytes > 0 && size > limits.cache_bytes {
-                                return Err(cache_limit_error(size, limits.cache_bytes));
+                            if effective_limits.cache_bytes > 0 && size > effective_limits.cache_bytes {
+                                return Err(cache_limit_error(size, effective_limits.cache_bytes));
                             }
-                            self.make_room(size, limits.cache_bytes).await;
+                            self.make_room(size, effective_limits.cache_bytes).await;
                             let (torrent, folder) = self
                                 .add_from_bytes(
                                     &hash,
@@ -702,7 +753,7 @@ impl Engine {
                                     file,
                                     listed.seen_peers,
                                     &trackers,
-                                    limits.keep_sharing,
+                                    keep_sharing,
                                     generation,
                                 )
                                 .await?;
@@ -778,13 +829,27 @@ impl Engine {
     }
 
     async fn close_locked(&self, limits: Limits) {
-        let Some((id, active)) = lock(&self.state).playing.take() else { return };
-        active.signal_done();
-        self.files.clear_if(id);
-        self.refresh_meta_peers(&active.torrent);
-        if limits.keep_sharing {
-            lock(&self.state).kept.push_back(active);
-        } else {
+        let keep_sharing = limits.keep_sharing && !limits.disable_upload && !self.options.disable_upload;
+        let playing = lock(&self.state).playing.take();
+        if let Some((id, active)) = playing {
+            active.signal_done();
+            self.files.clear_if(id);
+            self.refresh_meta_peers(&active.torrent);
+            if keep_sharing {
+                lock(&self.state).kept.push_back(active);
+            } else {
+                self.remove_with_folder(active.torrent, active.folder, false).await;
+            }
+        }
+        if !keep_sharing {
+            self.drain_kept().await;
+        }
+    }
+
+    async fn drain_kept(&self) {
+        let kept: VecDeque<Active> = std::mem::take(&mut lock(&self.state).kept);
+        for active in kept {
+            active.signal_done();
             self.remove_with_folder(active.torrent, active.folder, false).await;
         }
     }
@@ -2005,5 +2070,13 @@ mod tests {
         ] {
             assert_eq!(windows_device(name), want, "{name}");
         }
+    }
+
+    #[test]
+    fn options_and_limits_default_to_upload_disabled() {
+        assert!(Options::default().disable_upload);
+        let d = Limits::default();
+        assert!(d.disable_upload);
+        assert!(!d.keep_sharing);
     }
 }

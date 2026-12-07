@@ -102,16 +102,17 @@ async fn plays_a_file_from_a_peer() {
             dht: false,
             initial_peers: vec![peer],
             metadata_timeout: Duration::from_secs(20),
+            disable_upload: false,
             ..Default::default()
         },
     )
     .await
     .unwrap();
+    let no_share = Limits { disable_upload: false, keep_sharing: false, ..Default::default() };
     let steps = Arc::new(Mutex::new(Vec::new()));
     let log = steps.clone();
     let request = Request { info_hash: hash.clone(), file_idx: None, sources: vec![], ..Default::default() };
-    let opened =
-        engine.open(&request, Limits::default(), Arc::new(move |s| log.lock().unwrap().push(s))).await.unwrap();
+    let opened = engine.open(&request, no_share, Arc::new(move |s| log.lock().unwrap().push(s))).await.unwrap();
 
     assert_eq!(opened.size, film.len() as u64);
     assert!(
@@ -137,20 +138,17 @@ async fn plays_a_file_from_a_peer() {
     }
     assert!(steps.lock().unwrap().iter().any(|s| matches!(s, Step::Peers { .. })));
 
-    engine.close(Limits::default()).await;
+    engine.close(no_share).await;
     assert!(get(&opened.url, None).await.0.starts_with("HTTP/1.1 404") && !cache.join(&hash).exists());
 
-    let err =
-        engine.open(&request, Limits { cache_bytes: 1000, ..Default::default() }, Arc::new(|_| {})).await.unwrap_err();
+    let err = engine.open(&request, Limits { cache_bytes: 1000, ..no_share }, Arc::new(|_| {})).await.unwrap_err();
     assert!(err.contains("larger than the torrent cache limit"), "{err}");
 
-    let err = engine
-        .open(&Request { file_idx: Some(5), ..request.clone() }, Limits::default(), Arc::new(|_| {}))
-        .await
-        .unwrap_err();
+    let err =
+        engine.open(&Request { file_idx: Some(5), ..request.clone() }, no_share, Arc::new(|_| {})).await.unwrap_err();
     assert!(err.contains("file 6 but this torrent has 2"), "{err}");
 
-    let sharing = Limits { keep_sharing: true, ..Default::default() };
+    let sharing = Limits { keep_sharing: true, ..no_share };
     let first = engine.open(&request, sharing, Arc::new(|_| {})).await.unwrap();
     engine.close(sharing).await;
     assert!(cache.join(&hash).exists());
@@ -260,6 +258,7 @@ async fn lazy_storage_kept_episode_switch_and_rapid_scrub() {
             dht: false,
             initial_peers: vec![peer],
             metadata_timeout: Duration::from_secs(20),
+            disable_upload: false,
             ..Default::default()
         },
     )
@@ -279,7 +278,7 @@ async fn lazy_storage_kept_episode_switch_and_rapid_scrub() {
     let ep2_idx = file_idx_of("b_ep2.mkv");
 
     // 1. Open ep1 with keep_sharing: lazy storage must NOT create the unselected c_unused.mkv.
-    let sharing = Limits { keep_sharing: true, ..Default::default() };
+    let sharing = Limits { disable_upload: false, keep_sharing: true, ..Default::default() };
     let req1 = Request { info_hash: hash.clone(), file_idx: Some(ep1_idx), sources: vec![], ..Default::default() };
     let opened1 = engine.open(&req1, sharing, Arc::new(|_| {})).await.unwrap();
     let (_, body1) = get(&opened1.url, None).await;
@@ -531,6 +530,7 @@ async fn concurrent_same_pack_opens_never_delete_winning_episode() {
                 dht: false,
                 initial_peers: vec![peer],
                 metadata_timeout: Duration::from_secs(20),
+                disable_upload: false,
                 ..Default::default()
             },
         )
@@ -539,7 +539,7 @@ async fn concurrent_same_pack_opens_never_delete_winning_episode() {
     );
 
     for keep_sharing in [false, true] {
-        let limits = Limits { keep_sharing, ..Default::default() };
+        let limits = Limits { disable_upload: false, keep_sharing, ..Default::default() };
         let req1 = Request { info_hash: hash.clone(), file_idx: Some(ep1_idx), ..Default::default() };
         let req2 = Request { info_hash: hash.clone(), file_idx: Some(ep2_idx), ..Default::default() };
 
@@ -568,7 +568,7 @@ async fn concurrent_same_pack_opens_never_delete_winning_episode() {
         let (head, body) = get(&winning_url, None).await;
         assert!(head.starts_with("HTTP/1.1 200"), "keep_sharing={keep_sharing}: {head}");
         assert_eq!(&body, expected);
-        engine.close(Limits::default()).await;
+        engine.close(Limits { disable_upload: false, keep_sharing: false, ..Default::default() }).await;
         wait_sharer_idle(&handle).await;
     }
 
@@ -690,4 +690,95 @@ async fn filename_and_episode_hint_select_exact_episode_without_file_idx() {
     engine.shutdown().await;
     let _ = std::fs::remove_dir_all(&cache);
     let _ = std::fs::remove_dir_all(&root);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn disabling_keep_sharing_drains_kept_torrents_and_enforces_upload_and_generation() {
+    const PIECE: u32 = 16 * 1024;
+    let film_a: Vec<u8> = (0..(6 * PIECE)).map(|i| (i % 251) as u8).collect();
+    let film_b: Vec<u8> = (0..(6 * PIECE)).map(|i| ((i * 7 + 3) % 251) as u8).collect();
+    let root_a = scratch("media6-a");
+    let root_b = scratch("media6-b");
+    let cache = scratch("media6-cache");
+    let (_sa, _ha, peer_a, hash_a) = season_pack_sharer(&root_a, &[("a.mkv", &film_a)]).await;
+    let (_sb, _hb, peer_b, hash_b) = season_pack_sharer(&root_b, &[("b.mkv", &film_b)]).await;
+
+    // 1. Default Options disables upload.
+    let default_cache = scratch("media6-default");
+    let default_engine = Engine::start_with(
+        default_cache.clone(),
+        Options { dht: false, metadata_timeout: Duration::from_secs(5), ..Default::default() },
+    )
+    .await
+    .unwrap();
+    assert!(default_engine.upload_disabled());
+    default_engine.shutdown().await;
+    let _ = std::fs::remove_dir_all(&default_cache);
+
+    // 2. Upload-enabled engine keeps Torrent A on switch when keep_sharing=true, then drains
+    //    state.kept when keep_sharing is turned off via close() AND via open().
+    let engine = Engine::start_with(
+        cache.clone(),
+        Options {
+            dht: false,
+            initial_peers: vec![peer_a, peer_b],
+            metadata_timeout: Duration::from_secs(20),
+            disable_upload: false,
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
+    assert!(!engine.upload_disabled());
+
+    let req_a = Request { info_hash: hash_a.clone(), file_idx: Some(0), ..Default::default() };
+    let req_b = Request { info_hash: hash_b.clone(), file_idx: Some(0), ..Default::default() };
+
+    // Calling open() with disable_upload=true on an upload-enabled engine must fail closed.
+    let err = engine
+        .open(&req_a, Limits { disable_upload: true, keep_sharing: false, ..Default::default() }, Arc::new(|_| {}))
+        .await
+        .unwrap_err();
+    assert!(err.contains("Upload is enabled"), "{err}");
+
+    let sharing = Limits { disable_upload: false, keep_sharing: true, ..Default::default() };
+    let no_share = Limits { disable_upload: false, keep_sharing: false, ..Default::default() };
+
+    // Play A -> switch to B (moves A into state.kept).
+    let opened_a = engine.open(&req_a, sharing, Arc::new(|_| {})).await.unwrap();
+    assert_eq!(get(&opened_a.url, None).await.1, film_a);
+    let opened_b = engine.open(&req_b, sharing, Arc::new(|_| {})).await.unwrap();
+    assert_eq!(get(&opened_b.url, None).await.1, film_b);
+    assert!(cache.join(&hash_a).exists(), "Torrent A should be kept while keep_sharing=true");
+    assert!(cache.join(&hash_b).exists(), "Torrent B should be playing");
+
+    // Disable keep_sharing and call close(): BOTH playing B and previously kept A must be removed!
+    engine.close(no_share).await;
+    assert!(!cache.join(&hash_a).exists(), "previously kept Torrent A must be drained on close(!keep_sharing)");
+    assert!(!cache.join(&hash_b).exists(), "playing Torrent B must be removed on close(!keep_sharing)");
+
+    // Repeat: keep A via close(sharing), then open B with keep_sharing=false -> A must be drained by open().
+    let opened_a2 = engine.open(&req_a, sharing, Arc::new(|_| {})).await.unwrap();
+    assert_eq!(get(&opened_a2.url, None).await.1, film_a);
+    engine.close(sharing).await;
+    assert!(cache.join(&hash_a).exists(), "Torrent A should stay kept after close(sharing)");
+
+    let opened_b2 = engine.open(&req_b, no_share, Arc::new(|_| {})).await.unwrap();
+    assert!(!cache.join(&hash_a).exists(), "previously kept Torrent A must be drained on open(!keep_sharing)");
+    assert_eq!(get(&opened_b2.url, None).await.1, film_b);
+
+    // 3. Stale `open_for_generation` (TAURI-11 helper) must NOT bump generation or evict active B.
+    let gen_stale = engine.reserve_generation();
+    let gen_live = engine.reserve_generation();
+    let live_b = engine.open_for_generation(gen_live, &req_b, no_share, Arc::new(|_| {})).await.unwrap();
+    assert_eq!(engine.current_generation(), gen_live);
+    let stale_err = engine.open_for_generation(gen_stale, &req_a, no_share, Arc::new(|_| {})).await.unwrap_err();
+    assert!(stale_err.contains("Playback closed"), "{stale_err}");
+    assert_eq!(engine.current_generation(), gen_live, "stale open_for_generation must not bump generation");
+    assert_eq!(get(&live_b.url, Some("bytes=0-1023")).await.1, &film_b[..1024]);
+
+    engine.shutdown().await;
+    let _ = std::fs::remove_dir_all(&cache);
+    let _ = std::fs::remove_dir_all(&root_a);
+    let _ = std::fs::remove_dir_all(&root_b);
 }

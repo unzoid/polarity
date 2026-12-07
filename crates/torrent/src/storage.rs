@@ -436,6 +436,49 @@ impl StreamStorage {
         Ok(())
     }
 
+    fn read_piece_range(&self, piece_idx: u32, range_start: usize, mut buf: &mut [u8]) -> anyhow::Result<()> {
+        if buf.is_empty() {
+            return Ok(());
+        }
+        let valid = self.lengths.validate_piece_index(piece_idx).context("piece index out of range")?;
+        let mut abs = self.lengths.piece_offset(valid) + range_start as u64;
+        let mut fi_idx = self.file_infos.partition_point(|fi| fi.offset_in_torrent + fi.len <= abs);
+        while !buf.is_empty() {
+            let fi = self.file_infos.get(fi_idx).context("piece read offset past torrent end")?;
+            if fi.len == 0 {
+                fi_idx += 1;
+                continue;
+            }
+            let file_off = abs - fi.offset_in_torrent;
+            let take = (buf.len() as u64).min(fi.len - file_off) as usize;
+            if fi.attrs.padding {
+                buf[..take].fill(0);
+            } else {
+                let lf = self.files.get(fi_idx).context("no such file")?;
+                lf.pread_exact(file_off, &mut buf[..take])?;
+            }
+            buf = &mut buf[take..];
+            abs += take as u64;
+            fi_idx += 1;
+        }
+        Ok(())
+    }
+
+    fn assemble_verified_piece(&self, piece_idx: u32, guard: &StagingPiece) -> anyhow::Result<Vec<u8>> {
+        let mut full = guard.data.clone();
+        let mut cursor = 0usize;
+        for r in &guard.dirty {
+            if cursor < r.start {
+                self.read_piece_range(piece_idx, cursor, &mut full[cursor..r.start])?;
+            }
+            cursor = r.end;
+        }
+        if cursor < full.len() {
+            self.read_piece_range(piece_idx, cursor, &mut full[cursor..])?;
+        }
+        Ok(full)
+    }
+
     fn flush_piece_range_with_retry(&self, piece_idx: u32, range_start: usize, bytes: &[u8]) -> anyhow::Result<()> {
         // Generous retry budget (~785 ms total) for transient Windows Defender / AV sharing locks.
         // Non-transient errors (e.g. ENOSPC, IsADirectory) fail immediately on attempt 0.
@@ -525,7 +568,7 @@ impl StreamStorage {
 
             enum Lookup {
                 Hit(Arc<Mutex<StagingPiece>>, Arc<AtomicUsize>),
-                Disk,
+                Disk(Option<Arc<Mutex<StagingPiece>>>),
                 NeedAlloc,
             }
 
@@ -538,7 +581,7 @@ impl StreamStorage {
                     cache.dirty_hot.remove(&piece_idx);
                 }
                 if cache.spilled.contains(&piece_idx) || piece_len > cache.staging_budget {
-                    Lookup::Disk
+                    Lookup::Disk(cache.spilling.get(&piece_idx).cloned())
                 } else if let Some(existing) = cache.staging.get(&piece_idx) {
                     let piece = existing.piece.clone();
                     let written = existing.written.clone();
@@ -552,22 +595,27 @@ impl StreamStorage {
                     // All staged pieces are closer to playback head and well-progressed: spill
                     // this far-ahead incoming piece directly instead of evicting them.
                     cache.spilled.insert(piece_idx);
-                    Lookup::Disk
+                    Lookup::Disk(cache.spilling.get(&piece_idx).cloned())
                 } else {
                     Lookup::NeedAlloc
                 }
             };
 
             let mut victims: Vec<(u32, Arc<Mutex<StagingPiece>>)> = Vec::new();
+            let mut spilling_to_finish: Option<Arc<Mutex<StagingPiece>>> = None;
             let target = match lookup {
                 Lookup::Hit(piece, written) => Some((piece, written)),
-                Lookup::Disk => None,
+                Lookup::Disk(sp) => {
+                    spilling_to_finish = sp;
+                    None
+                }
                 Lookup::NeedAlloc => {
                     // Allocate outside `self.cache` lock so multi-MB zero-fill never blocks peers/readers.
                     let fresh_piece = Arc::new(Mutex::new(StagingPiece::new(piece_len)));
                     let fresh_written = Arc::new(AtomicUsize::new(0));
                     let mut cache = self.cache.lock().unwrap_or_else(PoisonError::into_inner);
                     if cache.spilled.contains(&piece_idx) || piece_len > cache.staging_budget {
+                        spilling_to_finish = cache.spilling.get(&piece_idx).cloned();
                         None
                     } else if let Some(existing) = cache.staging.get(&piece_idx) {
                         let piece = existing.piece.clone();
@@ -594,6 +642,7 @@ impl StreamStorage {
                         }
                         if spill_incoming || cache.staging_bytes + piece_len > cache.staging_budget {
                             cache.spilled.insert(piece_idx);
+                            spilling_to_finish = cache.spilling.get(&piece_idx).cloned();
                             None
                         } else {
                             let seq = cache.next_seq();
@@ -613,9 +662,21 @@ impl StreamStorage {
                 }
             };
 
-            // Spill evicted incomplete pieces outside the cache lock.
+            // Spill ALL evicted incomplete pieces outside the cache lock without short-circuiting.
+            let mut spill_err: Option<anyhow::Error> = None;
             for (v_idx, v_piece) in victims {
-                self.spill_staging_piece(v_idx, &v_piece)?;
+                if let Err(e) = self.spill_staging_piece(v_idx, &v_piece) {
+                    if spill_err.is_none() {
+                        spill_err = Some(e);
+                    }
+                }
+            }
+            if let Some(e) = spill_err {
+                return Err(e);
+            }
+
+            if let Some(sp) = spilling_to_finish {
+                self.spill_staging_piece(piece_idx, &sp)?;
             }
 
             let wrote_to_ram = match target {
@@ -750,59 +811,129 @@ impl TorrentStorage for StreamStorage {
 
     fn on_piece_completed(&self, piece_index: ValidPieceIndex) -> anyhow::Result<()> {
         let idx = piece_index.get();
-        // Keep `idx` visible in `staging` while flushing to disk so concurrent readers never
-        // observe a gap between staging and hot/disk.
-        let staged =
-            self.cache.lock().unwrap_or_else(PoisonError::into_inner).staging.get(&idx).map(|e| e.piece.clone());
+        enum CompletedSource {
+            Staging(Arc<Mutex<StagingPiece>>),
+            Spilling(Arc<Mutex<StagingPiece>>),
+            None,
+        }
+        // Keep `idx` visible in `staging` / `spilling` while flushing to disk so concurrent
+        // readers never observe a gap between staging/spilling and hot/disk.
+        let source = {
+            let cache = self.cache.lock().unwrap_or_else(PoisonError::into_inner);
+            if let Some(e) = cache.staging.get(&idx) {
+                CompletedSource::Staging(e.piece.clone())
+            } else if let Some(p) = cache.spilling.get(&idx) {
+                CompletedSource::Spilling(p.clone())
+            } else {
+                CompletedSource::None
+            }
+        };
 
-        if let Some(piece_arc) = staged {
-            let mut flush_err: Option<anyhow::Error> = None;
-            let mut fallback_hot: Option<Arc<[u8]>> = None;
-            {
-                let guard = piece_arc.lock().unwrap_or_else(PoisonError::into_inner);
-                if !guard.spilled && !guard.data.is_empty() {
-                    // Single contiguous disk flush for the entire verified piece (with retry
-                    // on transient Windows sharing/AV locks). Never leak `staging_bytes` on error,
-                    // and never silently return Ok(()) when disk persistence fails.
-                    if let Err(e) = self.flush_piece_range_with_retry(idx, 0, &guard.data) {
-                        tracing::warn!("disk flush failed for verified piece {idx}, pinning dirty in RAM: {e:#}");
-                        fallback_hot = Some(Arc::from(guard.data.as_slice()));
-                        flush_err = Some(e);
+        match source {
+            CompletedSource::Staging(piece_arc) => {
+                let mut flush_err: Option<anyhow::Error> = None;
+                let mut fallback_hot: Option<Arc<[u8]>> = None;
+                {
+                    let mut guard = piece_arc.lock().unwrap_or_else(PoisonError::into_inner);
+                    if !guard.spilled && !guard.data.is_empty() {
+                        // Single contiguous disk flush for the entire verified piece (with retry
+                        // on transient Windows sharing/AV locks). Never leak `staging_bytes` on error,
+                        // and never silently return Ok(()) when disk persistence fails.
+                        match self.flush_piece_range_with_retry(idx, 0, &guard.data) {
+                            Ok(()) => {
+                                guard.spilled = true;
+                                guard.dirty.clear();
+                                guard.dirty_bytes = 0;
+                            }
+                            Err(e) => {
+                                tracing::warn!(
+                                    "disk flush failed for verified piece {idx}, pinning dirty in RAM: {e:#}"
+                                );
+                                fallback_hot = Some(Arc::from(guard.data.as_slice()));
+                                flush_err = Some(e);
+                            }
+                        }
                     }
                 }
+                // Remove from `staging` under `self.cache` lock ONLY (never lock `StagingPiece` or
+                // allocate/copy multi-MB buffers while holding `self.cache`).
+                let removed = {
+                    let mut cache = self.cache.lock().unwrap_or_else(PoisonError::into_inner);
+                    cache.spilled.remove(&idx);
+                    if cache.spilling.get(&idx).is_some_and(|p| Arc::ptr_eq(p, &piece_arc)) {
+                        cache.spilling.remove(&idx);
+                    }
+                    cache.staging.remove(&idx).map(|entry| {
+                        cache.staging_bytes = cache.staging_bytes.saturating_sub(entry.len);
+                        entry.piece
+                    })
+                };
+                // Drop our extra local clone so `Arc::try_unwrap` succeeds zero-copy when uncontended.
+                drop(piece_arc);
+                if let Some(arc) = fallback_hot.take() {
+                    self.insert_hot_safe(idx, arc, true);
+                    if let Some(e) = flush_err {
+                        return Err(e);
+                    }
+                } else if let Some(removed_arc) = removed {
+                    // Extract/copy verified bytes OUTSIDE `self.cache` lock to preserve lock ordering.
+                    let hot_data: Arc<[u8]> = match Arc::try_unwrap(removed_arc) {
+                        Ok(m) => Arc::from(m.into_inner().unwrap_or_else(PoisonError::into_inner).data),
+                        Err(shared) => {
+                            let guard = shared.lock().unwrap_or_else(PoisonError::into_inner);
+                            Arc::from(guard.data.as_slice())
+                        }
+                    };
+                    self.insert_hot_safe(idx, hot_data, false);
+                }
             }
-            // Remove from `staging` under `self.cache` lock ONLY (never lock `StagingPiece` or
-            // allocate/copy multi-MB buffers while holding `self.cache`).
-            let removed = {
-                let mut cache = self.cache.lock().unwrap_or_else(PoisonError::into_inner);
-                cache.spilled.remove(&idx);
-                cache.spilling.remove(&idx);
-                cache.staging.remove(&idx).map(|entry| {
-                    cache.staging_bytes = cache.staging_bytes.saturating_sub(entry.len);
-                    entry.piece
-                })
-            };
-            // Drop our extra local clone so `Arc::try_unwrap` succeeds zero-copy when uncontended.
-            drop(piece_arc);
-            if let Some(arc) = fallback_hot.take() {
-                self.insert_hot_safe(idx, arc, true);
+            CompletedSource::Spilling(piece_arc) => {
+                let mut flush_err: Option<anyhow::Error> = None;
+                let mut fallback_hot: Option<Arc<[u8]>> = None;
+                let mut keep_in_spilling = false;
+                {
+                    let mut guard = piece_arc.lock().unwrap_or_else(PoisonError::into_inner);
+                    if !guard.spilled && !guard.dirty.is_empty() {
+                        for r in &guard.dirty {
+                            if let Err(e) = self.flush_piece_range_with_retry(idx, r.start, &guard.data[r.start..r.end])
+                            {
+                                tracing::warn!(
+                                    "disk flush failed for spilling verified piece {idx}, pinning dirty in RAM: {e:#}"
+                                );
+                                match self.assemble_verified_piece(idx, &guard) {
+                                    Ok(full) => fallback_hot = Some(Arc::from(full)),
+                                    Err(_) => keep_in_spilling = true,
+                                }
+                                flush_err = Some(e);
+                                break;
+                            }
+                        }
+                        if flush_err.is_none() {
+                            guard.spilled = true;
+                            guard.dirty.clear();
+                            guard.dirty_bytes = 0;
+                        }
+                    }
+                }
+                if !keep_in_spilling {
+                    let mut cache = self.cache.lock().unwrap_or_else(PoisonError::into_inner);
+                    cache.spilled.remove(&idx);
+                    if cache.spilling.get(&idx).is_some_and(|p| Arc::ptr_eq(p, &piece_arc)) {
+                        cache.spilling.remove(&idx);
+                    }
+                }
+                drop(piece_arc);
+                if let Some(arc) = fallback_hot.take() {
+                    self.insert_hot_safe(idx, arc, true);
+                }
                 if let Some(e) = flush_err {
                     return Err(e);
                 }
-            } else if let Some(removed_arc) = removed {
-                // Extract/copy verified bytes OUTSIDE `self.cache` lock to preserve lock ordering.
-                let hot_data: Arc<[u8]> = match Arc::try_unwrap(removed_arc) {
-                    Ok(m) => Arc::from(m.into_inner().unwrap_or_else(PoisonError::into_inner).data),
-                    Err(shared) => {
-                        let guard = shared.lock().unwrap_or_else(PoisonError::into_inner);
-                        Arc::from(guard.data.as_slice())
-                    }
-                };
-                self.insert_hot_safe(idx, hot_data, false);
             }
-        } else {
-            let mut cache = self.cache.lock().unwrap_or_else(PoisonError::into_inner);
-            cache.spilled.remove(&idx);
+            CompletedSource::None => {
+                let mut cache = self.cache.lock().unwrap_or_else(PoisonError::into_inner);
+                cache.spilled.remove(&idx);
+            }
         }
         Ok(())
     }
@@ -861,8 +992,16 @@ impl TorrentStorage for StreamStorage {
             let dirty_hot = std::mem::take(&mut cache.dirty_hot);
             (pending, staging_budget, hot_budget, hot, hot_order, hot_bytes, dirty_hot)
         };
+        let mut spill_err: Option<anyhow::Error> = None;
         for (idx, piece) in pending {
-            self.spill_staging_piece(idx, &piece)?;
+            if let Err(e) = self.spill_staging_piece(idx, &piece) {
+                if spill_err.is_none() {
+                    spill_err = Some(e);
+                }
+            }
+        }
+        if let Some(e) = spill_err {
+            return Err(e);
         }
         // Best-effort persist any dirty hot pieces during handoff; keep still-dirty ones pinned.
         let dirty_ids: Vec<u32> = dirty_hot.iter().copied().collect();
@@ -1155,6 +1294,119 @@ mod tests {
         let mut out3 = vec![0u8; PL as usize];
         storage_fail.pread_exact(0, 0, &mut out3).unwrap();
         assert_eq!(out3, piece1);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn write_slice_flushes_all_victims_without_short_circuiting_and_on_piece_completed_flushes_spilling() {
+        let dir = std::env::temp_dir().join(format!("polar-storage-media5-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        const PL: u32 = 16 * 1024;
+
+        // 1. Multi-file storage where file 0 is blocked by a directory while file 1 is writable.
+        //    Evicting both a piece in file 0 and a piece in file 1 in one `write_slice` call must
+        //    still flush the writable victim instead of short-circuiting on the first error.
+        let mf_dir = dir.join("multifile");
+        std::fs::create_dir_all(mf_dir.join("a.bin")).unwrap(); // blocks file 0 flush
+        let total_len = 4 * u64::from(PL);
+        let lengths = Lengths::new(total_len, PL).unwrap();
+        let file_infos = vec![
+            librqbit::file_info::FileInfo {
+                relative_filename: PathBuf::from("a.bin"),
+                offset_in_torrent: 0,
+                piece_range: 0..1,
+                len: u64::from(PL),
+                attrs: Default::default(),
+            },
+            librqbit::file_info::FileInfo {
+                relative_filename: PathBuf::from("b.bin"),
+                offset_in_torrent: u64::from(PL),
+                piece_range: 1..4,
+                len: 3 * u64::from(PL),
+                attrs: Default::default(),
+            },
+        ];
+        // Start with staging_budget = 2 * PL; stage piece 0 (in blocked a.bin) and piece 1 (in writable b.bin),
+        // then shrink staging_budget to PL so piece 2 evicts BOTH victims in one `write_slice` call!
+        let mf = StreamStorage {
+            output_folder: mf_dir.clone(),
+            max_file_bytes: None,
+            lengths,
+            file_infos,
+            files: vec![LazyFile::new(mf_dir.join("a.bin"), false), LazyFile::new(mf_dir.join("b.bin"), false)],
+            cache: Mutex::new(PieceCache::with_budgets((2 * PL) as usize, (2 * PL) as usize)),
+        };
+        let p0_part = vec![0x11u8; 4 * 1024];
+        let p1_part = vec![0x22u8; 4 * 1024];
+        mf.pwrite_all(0, 0, &p0_part).unwrap();
+        mf.pwrite_all(1, 0, &p1_part).unwrap();
+        mf.cache.lock().unwrap().staging_budget = PL as usize;
+        // Piece 2 forces eviction of both piece 0 and piece 1; write_slice returns Err because a.bin failed,
+        // yet b.bin's victim (piece 1) MUST have been flushed and removed from `cache.spilling`!
+        assert!(mf.pwrite_all(1, u64::from(PL), &[0x33u8; 4 * 1024]).is_err());
+        {
+            let cache = mf.cache.lock().unwrap();
+            assert!(cache.spilling.contains_key(&0), "blocked piece 0 stays in spilling");
+            assert!(!cache.spilling.contains_key(&1), "writable piece 1 must be flushed despite piece 0 error");
+        }
+        let disk_b = std::fs::read(mf_dir.join("b.bin")).unwrap();
+        assert_eq!(&disk_b[..4 * 1024], p1_part.as_slice());
+
+        // 2. Piece left in `cache.spilling` with `!guard.spilled` (first half in spilling RAM,
+        //    second half on disk): `on_piece_completed` must flush the spilling half to disk without
+        //    clobbering the second half and must remove the piece from `cache.spilling`.
+        let sp_dir = dir.join("spilling_ok");
+        std::fs::create_dir_all(&sp_dir).unwrap();
+        let sp = make_test_storage(&sp_dir, 4, PL, (2 * PL) as usize);
+        let half = (PL / 2) as usize;
+        let first_half: Vec<u8> = (0..half).map(|i| ((i * 3 + 1) % 251) as u8).collect();
+        let second_half: Vec<u8> = (0..half).map(|i| ((i * 5 + 7) % 251) as u8).collect();
+        let mut piece = StagingPiece::new(PL as usize);
+        piece.write(0, &first_half).unwrap();
+        {
+            let mut cache = sp.cache.lock().unwrap();
+            cache.spilled.insert(0);
+            cache.spilling.insert(0, Arc::new(Mutex::new(piece)));
+        }
+        // Write second half directly to disk (as happens when a piece is already marked spilled).
+        sp.files[0].pwrite_all(half as u64, &second_half).unwrap();
+        let valid0 = sp.lengths.validate_piece_index(0).unwrap();
+        sp.on_piece_completed(valid0).unwrap();
+        {
+            let cache = sp.cache.lock().unwrap();
+            assert!(!cache.spilling.contains_key(&0), "spilling entry must be removed on completion");
+            assert!(!cache.spilled.contains(&0));
+        }
+        let on_disk = std::fs::read(sp_dir.join("video.mkv")).unwrap();
+        assert_eq!(&on_disk[..half], first_half.as_slice());
+        assert_eq!(&on_disk[half..PL as usize], second_half.as_slice());
+
+        // 3. Spilling piece whose flush fails in `on_piece_completed`: must return Err, remove from
+        //    `cache.spilling`, and pin the full verified piece in `dirty_hot` so bytes are never lost.
+        let sf_dir = dir.join("spilling_fail");
+        std::fs::create_dir_all(sf_dir.join("video.mkv")).unwrap(); // blocks disk flush
+        let sf = make_test_storage(&sf_dir, 2, PL, (2 * PL) as usize);
+        let full_bytes: Vec<u8> = (0..PL as usize).map(|i| ((i * 11 + 3) % 251) as u8).collect();
+        let mut full_piece = StagingPiece::new(PL as usize);
+        full_piece.write(0, &full_bytes).unwrap();
+        {
+            let mut cache = sf.cache.lock().unwrap();
+            cache.spilled.insert(0);
+            cache.spilling.insert(0, Arc::new(Mutex::new(full_piece)));
+        }
+        let valid_sf0 = sf.lengths.validate_piece_index(0).unwrap();
+        assert!(sf.on_piece_completed(valid_sf0).is_err());
+        {
+            let cache = sf.cache.lock().unwrap();
+            assert!(!cache.spilling.contains_key(&0), "spilling entry must be moved to dirty_hot");
+            assert!(cache.hot.contains_key(&0));
+            assert!(cache.dirty_hot.contains(&0));
+        }
+        let mut read_back = vec![0u8; PL as usize];
+        sf.pread_exact(0, 0, &mut read_back).unwrap();
+        assert_eq!(read_back, full_bytes);
 
         let _ = std::fs::remove_dir_all(&dir);
     }

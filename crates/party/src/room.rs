@@ -975,7 +975,7 @@ impl PartyRoom {
     ) {
         let Some(st) = &self.state else { return };
         let cur = st.rules.clone();
-        let from_host = self.is_host_id(&from) || rules.host.as_deref() == Some(from.as_str()) || cur.v == 0;
+        let from_host = self.is_host_id(&from) || cur.host.as_deref() == Some(from.as_str()) || cur.v == 0;
         let handed_over = self.is_host_id(&from) && from != self.rt.rules_by && self.rt.presence_seen;
         if (!handed_over && (rules.v < cur.v || (rules.v == cur.v && from <= self.rt.rules_by)))
             || !from_host
@@ -1864,5 +1864,81 @@ mod tests {
             RoomEffect::Send(v) if v.get("t").and_then(Value::as_str) == Some("admit")
                 && v.get("to").and_then(Value::as_str) == Some("guest-1")
         )));
+    }
+
+    #[test]
+    fn non_host_cannot_hijack_host_or_kick_host_via_forged_rules_host() {
+        let mut room = PartyRoom::new();
+        let media = PartyMedia {
+            kind: "movie".into(),
+            meta_id: "tt0000001".into(),
+            video_id: "tt0000001".into(),
+            label: None,
+            hint: None,
+            url: None,
+        };
+        let _ = room.start_party(
+            Some("HOST11".into()),
+            "host-1".into(),
+            "Host".into(),
+            "amber".into(),
+            media,
+            0.0,
+            false,
+            1000.0,
+        );
+        let _ = room.handle_connection(ConnectionEvent::Joined, None, 1100.0);
+        let _ = room.set_rules(RulesPatch::default(), 1200.0, 1200.0);
+        let base_v = room.state().unwrap().rules.v;
+
+        let host_p = new_presence("host-1".into(), "Host".into(), "amber".into(), 1000.0, false);
+        let guest_p = new_presence("guest-1".into(), "Guest".into(), "jade".into(), 1300.0, false);
+        let _ = room.handle_presence(vec![host_p, guest_p], 1300.0, 1300.0);
+
+        // Non-host guest broadcasts forged rules with strictly higher version claiming rules.host = "guest-1" and kicking "host-1".
+        let forged = json!({
+            "t": "rules",
+            "from": "guest-1",
+            "rules": {
+                "v": base_v + 1,
+                "host": "guest-1",
+                "locked": true,
+                "control": "host",
+                "wait": true,
+                "stall": false,
+                "approve": false,
+                "out": ["host-1"]
+            }
+        });
+        let fx = room.handle_message(&forged, 1400.0, 1400.0);
+        assert!(fx.is_empty(), "forged rules must not trigger exit or outbound effects: {fx:?}");
+        let st = room.state().expect("host must remain in party");
+        assert_eq!(st.host_id.as_deref(), Some("host-1"));
+        assert_eq!(st.rules.v, base_v);
+        assert!(!st.rules.locked);
+        assert!(st.rules.out.is_empty());
+
+        // Legitimate host transfer via make_host still allows the new host to update rules.
+        let _ = room.make_host("guest-1", 1500.0, 1500.0);
+        let after_transfer_v = room.state().unwrap().rules.v;
+        assert_eq!(room.state().unwrap().host_id.as_deref(), Some("guest-1"));
+        let legit_next = json!({
+            "t": "rules",
+            "from": "guest-1",
+            "rules": {
+                "v": after_transfer_v + 1,
+                "host": "guest-1",
+                "locked": true,
+                "control": "host",
+                "wait": true,
+                "stall": false,
+                "approve": false,
+                "out": []
+            }
+        });
+        let _ = room.handle_message(&legit_next, 1600.0, 1600.0);
+        let st = room.state().unwrap();
+        assert_eq!(st.rules.v, after_transfer_v + 1);
+        assert!(st.rules.locked);
     }
 }

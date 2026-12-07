@@ -27,13 +27,16 @@ impl Frame<'_> {
             PixelFormat::Bgr0 => 4,
             PixelFormat::Rgb8 => 3,
         };
+        let Some(row_bytes) = self.w.checked_mul(bytes) else {
+            return false;
+        };
         self.w > 0
             && self.h > 0
-            && self.stride >= self.w * bytes
+            && self.stride >= row_bytes
             && self
                 .stride
                 .checked_mul(self.h - 1)
-                .and_then(|s| s.checked_add(self.w * bytes))
+                .and_then(|s| s.checked_add(row_bytes))
                 .is_some_and(|n| n <= self.data.len())
     }
 
@@ -216,7 +219,7 @@ pub const DEBAND_OFF_SCORE: f32 = 3.5;
 
 /// CAMBI-inspired two-scale banding severity score (worst 10% tile pooling).
 pub fn banding_score(frame: &Frame<'_>) -> f32 {
-    if frame.w < 32 || frame.h < 32 || frame.data.len() < frame.stride.saturating_mul(frame.h) {
+    if !frame.fits() || frame.w < 32 || frame.h < 32 {
         return 0.0;
     }
     let (step_x, step_y) = ((frame.w / 320).max(1) * 2, (frame.h / 180).max(1) * 2);
@@ -461,5 +464,21 @@ pub(crate) mod tests {
         let from_rgb = detect(&Frame { w, h, stride: w * 3, format: PixelFormat::Rgb8, data: &rgb }, SDR).unwrap();
         assert_eq!(from_y, from_rgb);
         assert_eq!(from_y.rect, Rect { w: 600, h: 270, x: 20, y: 45 });
+    }
+
+    #[test]
+    fn rejects_undersized_stride_and_overflowing_width_without_panicking() {
+        let buf = vec![0u8; 64 * 64];
+        // stride == 64 < 64 * 4 (Bgr0) and < 64 * 3 (Rgb8): must return 0.0 / None instead of panicking.
+        let bad_bgr0 = Frame { w: 64, h: 64, stride: 64, format: PixelFormat::Bgr0, data: &buf };
+        let bad_rgb8 = Frame { w: 64, h: 64, stride: 64, format: PixelFormat::Rgb8, data: &buf };
+        let zero_stride = Frame { w: 64, h: 64, stride: 0, format: PixelFormat::Luma8, data: &buf };
+        let overflow_w = Frame { w: usize::MAX, h: 64, stride: usize::MAX, format: PixelFormat::Bgr0, data: &buf };
+
+        for f in [bad_bgr0, bad_rgb8, zero_stride, overflow_w] {
+            assert_eq!(banding_score(&f), 0.0);
+            assert!(!needs_deband(&f));
+            assert_eq!(detect(&f, SDR), None);
+        }
     }
 }
