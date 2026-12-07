@@ -1175,14 +1175,14 @@ describe("UI shell bug-hunt regressions", () => {
     }
 
     // Filler-only flags -> hasFiller = true, hasRecaps = false.
-    const qc1 = makeQueryClient([[keys.anime.episodeFlags(7770), new Map([[1, { filler: true, recap: false }]])]]);
+    const qc1 = makeQueryClient([[keys.anime.episodeFlags(7770, "starlight-harbour"), new Map([[1, { filler: true, recap: false }]])]]);
     const v1 = await renderWithQuery(<Probe />, { qc: qc1 });
     expect(core!.hasFiller).toBe(true);
     expect(core!.hasRecaps).toBe(false);
     await v1.unmount();
 
     // Recap flag -> hasRecaps = true.
-    const qc2 = makeQueryClient([[keys.anime.episodeFlags(7770), new Map([[1, { filler: false, recap: true }]])]]);
+    const qc2 = makeQueryClient([[keys.anime.episodeFlags(7770, "starlight-harbour"), new Map([[1, { filler: false, recap: true }]])]]);
     const v2 = await renderWithQuery(<Probe />, { qc: qc2 });
     expect(core!.hasFiller).toBe(false);
     expect(core!.hasRecaps).toBe(true);
