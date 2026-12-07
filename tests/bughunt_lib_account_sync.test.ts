@@ -577,5 +577,10 @@ describe("LIB-3 & LIB-20: AccountProvider MFA fail-closed and showProfiles sign-
     const showSlice = src.slice(showIdx, showIdx + 500);
     expect(showSlice).toContain("userIdRef.current !== capturedUserId");
     expect(showSlice).toContain("leavingRef.current");
+    // LIB-20: leaveAccount only clears userIdRef after await action(b) succeeds so failed deleteAccount preserves userIdRef.
+    const leaveIdx = src.indexOf("const leaveAccount =");
+    const leaveSlice = src.slice(leaveIdx, leaveIdx + 500);
+    expect(leaveSlice.indexOf("await action(b)")).toBeGreaterThan(-1);
+    expect(leaveSlice.indexOf("userIdRef.current = null")).toBeGreaterThan(leaveSlice.indexOf("await action(b)"));
   });
 });

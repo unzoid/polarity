@@ -151,18 +151,24 @@ export function createJoinDesk(deps: JoinDeps, room: () => DeskRoom, mode: () =>
     if (stopped || l.retired || l.closed || msg?.t !== "ask" || heard.has(msg.id)) return;
     if (heard.size >= HEARD_MAX) heard.clear();
     heard.add(msg.id);
-    let key: CryptoKey;
-    try { key = await sharedKey(deps.subtle, l.pair.privateKey, msg.key); } catch { return; }
-    if (stopped || l.retired || l.closed) return;
-    const [r, m] = [room(), mode()];
-    const denial = !r.code || m === "nobody" ? "closed" : r.locked ? "locked" : pending.length >= PENDING_MAX ? "busy" : null;
-    if (denial) return reply(l, msg.id, key, `no:${denial}`);
-    await reply(l, msg.id, key, "seen");
-    if (stopped || l.closed) return;
-    if (m === "anyone") return letIn(l, msg.id, key);
-    if (l.retired) retiring.add(l);
-    pending = [...pending, { id: msg.id, name: msg.name, key, live: l, expire: deps.after(() => answer(msg.id, false), ASK_MS) }];
-    listeners.emit();
+    l.sending++;
+    try {
+      let key: CryptoKey;
+      try { key = await sharedKey(deps.subtle, l.pair.privateKey, msg.key); } catch { return; }
+      if (stopped || l.retired || l.closed) return;
+      const [r, m] = [room(), mode()];
+      const denial = !r.code || m === "nobody" ? "closed" : r.locked ? "locked" : pending.length >= PENDING_MAX ? "busy" : null;
+      if (denial) return await reply(l, msg.id, key, `no:${denial}`);
+      await reply(l, msg.id, key, "seen");
+      if (stopped || l.closed) return;
+      if (m === "anyone") return await letIn(l, msg.id, key);
+      if (l.retired) retiring.add(l);
+      pending = [...pending, { id: msg.id, name: msg.name, key, live: l, expire: deps.after(() => answer(msg.id, false), ASK_MS) }];
+      listeners.emit();
+    } finally {
+      l.sending--;
+      maybeCloseRetired(l);
+    }
   }
   function answer(id: string, allow: boolean) {
     const p = pending.find((x) => x.id === id);

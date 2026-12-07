@@ -316,6 +316,67 @@ describe("LIB-24: Discord join desk rotation retains pending channels and reconn
     expect(desk.token()).not.toBe(firstToken);
     desk.stop();
   });
+
+  test.each(["ask", "anyone"] as const)(
+    "rotating while reply('seen') is awaiting subtle.encrypt does not prematurely close the retiring channel (%s mode)",
+    async (joinMode) => {
+      const w = joinWorld();
+      let holdSeenEncrypt = false;
+      let releaseSeenEncrypt!: () => void;
+      const seenPaused = new Promise<void>((r) => (releaseSeenEncrypt = r));
+      let sawSeenEncrypt = false;
+      const baseSubtle = w.deps.subtle;
+      const hookedDeps: JoinDeps = {
+        ...w.deps,
+        subtle: new Proxy(baseSubtle, {
+          get(target, prop, receiver) {
+            if (prop === "encrypt") {
+              return async (...args: unknown[]) => {
+                const plain = new TextDecoder().decode(args[2] as Uint8Array);
+                if (holdSeenEncrypt && plain === "seen") {
+                  holdSeenEncrypt = false;
+                  sawSeenEncrypt = true;
+                  await seenPaused;
+                }
+                return Reflect.apply(target.encrypt, target, args);
+              };
+            }
+            const value = Reflect.get(target, prop, receiver);
+            return typeof value === "function" ? (...args: unknown[]) => value.apply(target, args) : value;
+          },
+        }),
+      };
+
+      const desk = createJoinDesk(hookedDeps, () => ({ code: "K7Q2ZP", locked: false }), () => joinMode);
+      await w.settle();
+      const firstToken = desk.token()!;
+
+      // First rotation keeps channel 0 in previous slot; advance to 2s before second rotation retires channel 0 (well under SEEN_MS=10s).
+      await w.advance(JOIN_TOKEN_MS);
+      await w.advance(JOIN_TOKEN_MS - 2_000);
+
+      // Pause inside reply("seen")'s subtle.encrypt, then trigger rotation before "seen" finishes!
+      holdSeenEncrypt = true;
+      const ask = askToJoin(hookedDeps, firstToken, "Charlie");
+      for (let i = 0; i < 40 && !sawSeenEncrypt; i++) await Bun.sleep(1);
+      expect(sawSeenEncrypt).toBe(true);
+
+      // Fire second rotation (3s < SEEN_MS=10s) while reply("seen") is in flight (before pending.push / letIn).
+      const advanceP = w.advance(3_000);
+      await Bun.sleep(5);
+      releaseSeenEncrypt();
+      await advanceP;
+      await w.settle();
+
+      if (joinMode === "ask") {
+        expect(desk.requests()).toHaveLength(1);
+        desk.answer(desk.requests()[0]!.id, true);
+        await w.settle();
+      }
+      expect(await ask.done).toBe("K7Q2ZP");
+      desk.stop();
+    },
+  );
 });
 
 describe("LIB-25: watchLink surfaces host-control error when partyAct returns false", () => {

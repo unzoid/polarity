@@ -396,10 +396,10 @@ export function AccountProvider({ children }: { children: ReactNode }) {
       const b = need();
       leavingRef.current = true;
       enterGen.current++;
-      userIdRef.current = null;
       try {
         await beforeAction?.();
         await action(b);
+        userIdRef.current = null;
         sync.stop();
         sync.setProfiles([]);
         clearAccountQueries();
