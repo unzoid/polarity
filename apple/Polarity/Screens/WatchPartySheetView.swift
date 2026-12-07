@@ -9,6 +9,9 @@ struct WatchPartySheetView: View {
     var currentMedia: PartyMediaInfo?
     var currentPosition: Double = 0
     var currentPaused: Bool = false
+    /// When presented from inside `PlayerView`, transitions the existing player in-place
+    /// instead of stacking a second `.fullScreenCover` `PlayerView` (`APPLE-8`).
+    var onSwitchToPartyMedia: ((PartyPlaybackInfo) -> Void)? = nil
 
     @Environment(\.dismiss) private var dismiss
     @Environment(\.titleDrawer) private var drawer
@@ -24,6 +27,7 @@ struct WatchPartySheetView: View {
 
     // Stream launching from outside the player
     @State private var sourceSheetRequest: SourceSheetRequest?
+    @State private var openSettingsAfterSourceDismiss = false
     @State private var directPlaybackRequest: PlaybackSessionRequest?
     @State private var streamError: String?
 
@@ -128,13 +132,10 @@ struct WatchPartySheetView: View {
                 }
             }
             .onAppear {
-                if let pending = model.pendingPartyCode {
-                    codeInput = pending
-                    model.pendingPartyCode = nil
-                    if party == nil {
-                        Task { await join() }
-                    }
-                }
+                consumePendingPartyCode()
+            }
+            .onChange(of: model.pendingPartyCode) { _, _ in
+                consumePendingPartyCode()
             }
             .task(id: party?.code) {
                 guard party != nil, model.accountStatus.signedIn, !loadedFriends else { return }
@@ -208,11 +209,21 @@ struct WatchPartySheetView: View {
             } message: {
                 Text("They will be able to manage room rules, admit joiners, and end the party.")
             }
-            .fullScreenCover(item: $sourceSheetRequest) { req in
-                SourcesOverlayView(request: req, model: model)
-                    .polarPreferences(model.settings)
-                    .preferredColorScheme(model.settings.resolvedColorScheme)
-                    .tint(PolarColors.ink)
+            .fullScreenCover(item: $sourceSheetRequest, onDismiss: {
+                if openSettingsAfterSourceDismiss {
+                    openSettingsAfterSourceDismiss = false
+                    dismiss()
+                    model.showingSettings = true
+                }
+            }) { req in
+                SourcesOverlayView(
+                    request: req,
+                    model: model,
+                    onRequestSettings: { openSettingsAfterSourceDismiss = true }
+                )
+                .polarityPreferences(model.settings)
+                .preferredColorScheme(model.settings.resolvedColorScheme)
+                .tint(PolarColors.ink)
             }
             .fullScreenCover(item: $directPlaybackRequest) { playback in
                 PlayerView(request: playback, model: model)
@@ -840,8 +851,18 @@ struct WatchPartySheetView: View {
         feedbackCount += 1
     }
 
+    private func consumePendingPartyCode() {
+        guard let pending = model.pendingPartyCode else { return }
+        let extracted = Self.extractPartyCode(from: pending)
+        codeInput = extracted.isEmpty ? pending : extracted
+        model.pendingPartyCode = nil
+        if party == nil && normalizedCodeInput.count == 6 {
+            Task { await join() }
+        }
+    }
+
     private func copyInvite(_ party: PartySnapshot) {
-        UIPasteboard.general.string = inviteMessage(for: party)
+        UIPasteboard.general.string = party.code
         copiedNotice = true
         feedbackCount += 1
         Task {
@@ -860,6 +881,14 @@ struct WatchPartySheetView: View {
 
     private func openPartyStream(_ pb: PartyPlaybackInfo) async {
         streamError = nil
+
+        // Inside `PlayerView`, hand off directly to transition the existing player in-place (`APPLE-8`).
+        if let onSwitchToPartyMedia {
+            dismiss()
+            onSwitchToPartyMedia(pb)
+            return
+        }
+
         let media = pb.media
 
         // Direct link Watch Party ("Watch a Link")
@@ -990,26 +1019,74 @@ struct WatchPartySheetView: View {
 
     // MARK: - Helpers
 
-    private static func extractPartyCode(from raw: String) -> String {
+    private static let embeddedURLRegex: NSRegularExpression? = try? NSRegularExpression(
+        pattern: #"(?:polarity://|https?://)[^\s)\]>\"']+"#,
+        options: .caseInsensitive
+    )
+
+    private static let partyCodeTokenRegex: NSRegularExpression? = try? NSRegularExpression(
+        pattern: #"(?:party\s+code|code)\s*[:=#]\s*([A-Za-z0-9-]{6,12})"#,
+        options: .caseInsensitive
+    )
+
+    private static func extractCodeFromURLString(_ rawURL: String) -> String? {
+        let stripped = rawURL.trimmingCharacters(in: CharacterSet(charactersIn: ".,;:!?)>]\"'"))
+        guard let url = URL(string: stripped),
+              url.scheme != nil,
+              let comps = URLComponents(url: url, resolvingAgainstBaseURL: false) else {
+            return nil
+        }
+        if let queryCode = comps.queryItems?.first(where: {
+            let name = $0.name.lowercased()
+            return name == "t" || name == "code"
+        })?.value {
+            let norm = normalizePartyCode(input: queryCode)
+            if norm.count == 6 { return norm }
+        }
+        let segments = url.pathComponents.filter { $0 != "/" }
+        if let partyIdx = segments.firstIndex(where: { $0.lowercased() == "party" }),
+           partyIdx + 1 < segments.count {
+            let norm = normalizePartyCode(input: segments[partyIdx + 1])
+            if norm.count == 6 { return norm }
+        }
+        if let last = segments.last(where: { $0.lowercased() != "party" }) {
+            let norm = normalizePartyCode(input: last)
+            if norm.count == 6 { return norm }
+        }
+        return nil
+    }
+
+    static func extractPartyCode(from raw: String) -> String {
         let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-        let candidateURLString = trimmed.contains("://")
-            ? trimmed
-            : (trimmed.contains("/") || trimmed.contains("?") ? "https://\(trimmed)" : trimmed)
-        if let url = URL(string: candidateURLString),
-           url.scheme != nil,
-           let comps = URLComponents(url: url, resolvingAgainstBaseURL: false) {
-            if let queryCode = comps.queryItems?.first(where: {
-                let name = $0.name.lowercased()
-                return name == "t" || name == "code"
-            })?.value {
-                let norm = normalizePartyCode(input: queryCode)
-                if !norm.isEmpty { return norm }
-            }
-            if let last = url.pathComponents.last(where: { $0 != "/" && $0.lowercased() != "party" }) {
-                let norm = normalizePartyCode(input: last)
-                if !norm.isEmpty { return norm }
+        guard !trimmed.isEmpty else { return "" }
+
+        // 1. Extract embedded `polarity://party/<CODE>` or `https?://.../party...` URLs from invite prose (`APPLE-7`).
+        if let regex = embeddedURLRegex {
+            let range = NSRange(trimmed.startIndex..., in: trimmed)
+            for match in regex.matches(in: trimmed, range: range) {
+                if let urlRange = Range(match.range, in: trimmed),
+                   let code = extractCodeFromURLString(String(trimmed[urlRange])) {
+                    return code
+                }
             }
         }
+
+        // 2. Extract explicit `(Party code: XXXXXX)` / `Party code: XXXXXX` token from prose (`APPLE-7`).
+        if let regex = partyCodeTokenRegex,
+           let match = regex.firstMatch(in: trimmed, range: NSRange(trimmed.startIndex..., in: trimmed)),
+           let tokenRange = Range(match.range(at: 1), in: trimmed) {
+            let norm = normalizePartyCode(input: String(trimmed[tokenRange]))
+            if norm.count == 6 { return norm }
+        }
+
+        // 3. Handle scheme-less URLs without whitespace (e.g. `getpolar.app/party/AB23CD`).
+        if !trimmed.contains(where: \.isWhitespace) && (trimmed.contains("/") || trimmed.contains("?")) {
+            if let code = extractCodeFromURLString("https://\(trimmed)") {
+                return code
+            }
+        }
+
+        // 4. Direct raw code fallback (e.g. `AB23CD`, `ab-23-cd`).
         return normalizePartyCode(input: trimmed)
     }
 

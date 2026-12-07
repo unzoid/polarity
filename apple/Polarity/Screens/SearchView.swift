@@ -83,6 +83,7 @@ struct SearchView: View {
     @State private var selectedPerson: SelectedPersonItem?
     @State private var pendingDrawerCard: Card?
     @State private var quickPlayRequest: SourceSheetRequest?
+    @State private var openSettingsAfterSourcesDismiss = false
     @State private var quickPlayingId: String?
 
     private static let quickGenres = ["Action", "Comedy", "Drama", "Sci-Fi", "Horror", "Thriller", "Romance", "Documentary"]
@@ -100,12 +101,22 @@ struct SearchView: View {
         activePivot != nil || trimmedQuery.count >= SmartSearchHelpers.minLength(for: trimmedQuery)
     }
 
+    private var activeViewingLimit: ViewingLimit {
+        ViewingLimit.active(for: model)
+    }
+
     private var smartHits: [SmartHitFfi] {
-        smartOutput?.hits ?? []
+        let raw = smartOutput?.hits ?? []
+        let viewing = activeViewingLimit
+        guard viewing.isRestricted else { return raw }
+        return raw.filter { viewing.isAllowed(certBucket: $0.certBucket) }
     }
 
     private var smartNeighbors: [SmartHitFfi] {
-        smartOutput?.neighbors ?? []
+        let raw = smartOutput?.neighbors ?? []
+        let viewing = activeViewingLimit
+        guard viewing.isRestricted else { return raw }
+        return raw.filter { viewing.isAllowed(certBucket: $0.certBucket) }
     }
 
     private var activeSignals: [SmartSignalFfi] {
@@ -206,8 +217,12 @@ struct SearchView: View {
         return opts
     }
 
+    static func resolveEffectiveScope(selected: ResultScope, available: [ResultScope]) -> ResultScope {
+        available.contains(selected) ? selected : .all
+    }
+
     private var effectiveScope: ResultScope {
-        scope
+        Self.resolveEffectiveScope(selected: scope, available: availableScopes)
     }
 
     private var searching: Bool {
@@ -260,8 +275,17 @@ struct SearchView: View {
             .presentationDragIndicator(.visible)
             .preferredColorScheme(model.settings.resolvedColorScheme)
         }
-        .fullScreenCover(item: $quickPlayRequest) { request in
-            SourcesOverlayView(request: request, model: model)
+        .fullScreenCover(item: $quickPlayRequest, onDismiss: {
+            if openSettingsAfterSourcesDismiss {
+                openSettingsAfterSourcesDismiss = false
+                model.showingSettings = true
+            }
+        }) { request in
+            SourcesOverlayView(
+                request: request,
+                model: model,
+                onRequestSettings: { openSettingsAfterSourcesDismiss = true }
+            )
         }
         .onSubmit(of: .search) {
             if trimmedQuery.count >= SmartSearchHelpers.minLength(for: trimmedQuery) {
@@ -275,8 +299,9 @@ struct SearchView: View {
             }
         }
         // Phase A: Instant local Rust `smartSearchV2` (65ms debounce) — paints results immediately without waiting for network!
-        .task(id: "\(trimmedQuery)|\(excludedSignalIDs.joined(separator: ","))|\(activePivot?.anchorId ?? "")|\(retryNonce)") {
+        .task(id: "\(trimmedQuery)|\(excludedSignalIDs.joined(separator: ","))|\(activePivot?.anchorId ?? "")|\(retryNonce)|\(model.accountStatus.activeProfileId ?? "")|\(activeViewingLimit.cacheKey)") {
             let trimmed = trimmedQuery
+            let viewing = activeViewingLimit
             guard hasActiveSearch else {
                 committedQuery = ""
                 results = nil
@@ -307,13 +332,14 @@ struct SearchView: View {
                 limit: 36,
                 excludeSignals: excludedSignalIDs,
                 allowAnime: true,
-                certMax: nil,
-                hideUnrated: false,
+                certMax: viewing.certMaxBucket,
+                hideUnrated: viewing.hideUnrated,
                 pivot: pivotReq
             )
             let out = await client.smartSearchV2(req: req)
             guard !Task.isCancelled else { return }
 
+            ViewingLimitCertificationResolver.shared.seed(from: out.hits + out.neighbors)
             smartOutput = out
             searchingPhaseA = false
 
@@ -323,7 +349,13 @@ struct SearchView: View {
                 // High-confidence local semantic/filter/pivot/fuzzy mode: hydrate visible IDs strictly in-place.
                 results = nil
                 animeResults = []
-                let hydrateReq = Array((out.hits + out.neighbors.prefix(6)).prefix(24)).map { hit in
+                let allowedHits = viewing.isRestricted
+                    ? out.hits.filter { viewing.isAllowed(certBucket: $0.certBucket) }
+                    : out.hits
+                let allowedNeighbors = viewing.isRestricted
+                    ? out.neighbors.filter { viewing.isAllowed(certBucket: $0.certBucket) }
+                    : out.neighbors
+                let hydrateReq = Array((allowedHits + allowedNeighbors.prefix(6)).prefix(24)).map { hit in
                     HydrateItemFfi(
                         id: hit.card.id,
                         mediaType: hit.mediaType,
@@ -366,15 +398,41 @@ struct SearchView: View {
                 }()
 
                 let mainOutcome = await mainSearch
-                let fetchedAnime = await animeSearch
+                let rawAnime = await animeSearch
+                guard !Task.isCancelled else { return }
+
+                let fetchedAnime = await ViewingLimitCertificationResolver.shared.filterAnime(
+                    rawAnime,
+                    limit: viewing,
+                    client: client
+                )
                 guard !Task.isCancelled else { return }
 
                 switch mainOutcome {
                 case .success(let response):
-                    results = response
+                    if viewing.isRestricted {
+                        let allowedMovies = await ViewingLimitCertificationResolver.shared.filterCards(
+                            response.movies,
+                            limit: viewing,
+                            client: client
+                        )
+                        let allowedSeries = await ViewingLimitCertificationResolver.shared.filterCards(
+                            response.series,
+                            limit: viewing,
+                            client: client
+                        )
+                        guard !Task.isCancelled else { return }
+                        results = SearchResponse(
+                            movies: allowedMovies,
+                            series: allowedSeries,
+                            people: response.people
+                        )
+                    } else {
+                        results = response
+                    }
                     searchError = nil
                 case .failure(let error):
-                    if fetchedAnime.isEmpty && out.hits.isEmpty {
+                    if fetchedAnime.isEmpty && smartHits.isEmpty {
                         searchError = error.localizedDescription
                     } else {
                         results = SearchResponse(movies: [], series: [], people: [])
@@ -385,7 +443,7 @@ struct SearchView: View {
                 searchingPhaseB = false
             }
         }
-        .task(id: model.indexSource) {
+        .task(id: "\(model.indexSource)|\(model.accountStatus.activeProfileId ?? "")|\(activeViewingLimit.cacheKey)") {
             await loadTrendingPicks()
         }
     }
@@ -1186,11 +1244,16 @@ struct SearchView: View {
 
     private func loadTrendingPicks() async {
         guard let client = model.client else { return }
+        let viewing = activeViewingLimit
         loadingTrending = trendingPicks.isEmpty
         async let s = try? client.catalog(kind: "series", id: "trending", skip: 0, genre: nil)
         async let m = try? client.catalog(kind: "movie", id: "trending", skip: 0, genre: nil)
-        let sArr = Array((await s ?? []).filter { $0.background != nil || $0.poster != nil }.prefix(6))
-        let mArr = Array((await m ?? []).filter { $0.background != nil || $0.poster != nil }.prefix(6))
+        let sRaw = (await s ?? []).filter { $0.background != nil || $0.poster != nil }
+        let mRaw = (await m ?? []).filter { $0.background != nil || $0.poster != nil }
+        let sFiltered = await ViewingLimitCertificationResolver.shared.filterCards(sRaw, limit: viewing, client: client)
+        let mFiltered = await ViewingLimitCertificationResolver.shared.filterCards(mRaw, limit: viewing, client: client)
+        let sArr = Array(sFiltered.prefix(6))
+        let mArr = Array(mFiltered.prefix(6))
         var out: [Card] = []
         var seen = Set<String>()
         for i in 0..<max(sArr.count, mArr.count) {
@@ -1635,14 +1698,39 @@ private struct PersonDetailSheet: View {
 
     private func loadPerson() async {
         guard let client = model.client else { return }
+        let viewing = ViewingLimit.active(for: model)
         loading = true
         errorMessage = nil
         do {
             let fetched = try await client.person(tmdbId: person.id)
-            details = fetched
-            if fetched.acting.isEmpty {
-                if !fetched.directing.isEmpty { department = .directing }
-                else if !fetched.writing.isEmpty { department = .writing }
+            guard !Task.isCancelled else { return }
+            let resolved: PersonPageInfo
+            if viewing.isRestricted {
+                let acting = await ViewingLimitCertificationResolver.shared.filterCards(fetched.acting, limit: viewing, client: client)
+                let directing = await ViewingLimitCertificationResolver.shared.filterCards(fetched.directing, limit: viewing, client: client)
+                let writing = await ViewingLimitCertificationResolver.shared.filterCards(fetched.writing, limit: viewing, client: client)
+                guard !Task.isCancelled else { return }
+                resolved = PersonPageInfo(
+                    id: fetched.id,
+                    name: fetched.name,
+                    photo: fetched.photo,
+                    biography: fetched.biography,
+                    born: fetched.born,
+                    died: fetched.died,
+                    birthplace: fetched.birthplace,
+                    knownFor: fetched.knownFor,
+                    acting: acting,
+                    directing: directing,
+                    writing: writing,
+                    roles: fetched.roles
+                )
+            } else {
+                resolved = fetched
+            }
+            details = resolved
+            if resolved.acting.isEmpty {
+                if !resolved.directing.isEmpty { department = .directing }
+                else if !resolved.writing.isEmpty { department = .writing }
             }
         } catch {
             if !Task.isCancelled {

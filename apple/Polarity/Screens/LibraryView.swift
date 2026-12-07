@@ -395,7 +395,7 @@ struct LibraryView: View {
         }
         .sheet(item: $playlistPickerTarget) { target in
             PlaylistPickerSheet(card: target.card, model: model)
-                .polarPreferences(model.settings)
+                .polarityPreferences(model.settings)
                 .preferredColorScheme(model.settings.resolvedColorScheme)
                 .tint(PolarColors.ink)
         }
