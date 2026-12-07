@@ -744,6 +744,8 @@ mod imp {
                     }
                     at_end = end;
                     if !end {
+                        led = false;
+                        step = STEP;
                         mpv.ahead.locked().as_mut().ok_or(Lookahead::Stopped)?.restart();
                     }
                     continue;
@@ -774,6 +776,10 @@ mod imp {
                     if !reopen_probe(ctx, &mut cancel, &mut p, true).await? {
                         return Ok(());
                     }
+                    at_end = false;
+                    led = false;
+                    step = STEP;
+                    mpv.ahead.locked().as_mut().ok_or(Lookahead::Stopped)?.restart();
                     continue;
                 }
                 Step::Cancelled => return Ok(()),
@@ -804,6 +810,10 @@ mod imp {
                     if !reopen_probe(ctx, &mut cancel, &mut p, true).await? {
                         return Ok(());
                     }
+                    at_end = false;
+                    led = false;
+                    step = STEP;
+                    mpv.ahead.locked().as_mut().ok_or(Lookahead::Stopped)?.restart();
                     continue;
                 }
                 Step::Cancelled => return Ok(()),

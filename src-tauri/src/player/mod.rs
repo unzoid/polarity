@@ -255,20 +255,27 @@ fn random_u64() -> u64 {
     h.finish()
 }
 
+/// Max byte length of a Unix temp dir base before falling back to `/tmp`, keeping worst-case
+/// `<base>/p-<16hex>/ahead-99999.sock` (`+36` bytes) safely below macOS's 103-byte `sun_path` cap.
+#[cfg(unix)]
+const MAX_UNIX_TMP_BASE_LEN: usize = 60;
+
+fn choose_runtime_base(tmp: PathBuf) -> PathBuf {
+    #[cfg(unix)]
+    {
+        if tmp.as_os_str().len() > MAX_UNIX_TMP_BASE_LEN && std::path::Path::new("/tmp").is_dir() {
+            return PathBuf::from("/tmp");
+        }
+    }
+    tmp
+}
+
 fn runtime_dir_base() -> PathBuf {
     if let Some(dir) = SCRATCH.get() {
         let _ = std::fs::create_dir_all(dir);
         return dir.clone();
     }
-    let tmp = std::env::temp_dir();
-    #[cfg(unix)]
-    {
-        // Keep Unix socket `sun_path` safely below macOS's 104-byte limit.
-        if tmp.as_os_str().len() > 75 && std::path::Path::new("/tmp").is_dir() {
-            return PathBuf::from("/tmp");
-        }
-    }
-    tmp
+    choose_runtime_base(std::env::temp_dir())
 }
 
 fn is_valid_private_dir(dir: &std::path::Path) -> bool {
@@ -2070,6 +2077,22 @@ mod tests {
             assert!(ep.len() < 103, "unix socket path too long for sun_path: {} ({})", ep.len(), ep);
             let rd = runtime_dir().unwrap();
             assert!(std::path::Path::new(&ep).starts_with(&rd));
+
+            // Length budget: 60-byte base stays <= 97 bytes; > 60-byte $TMPDIR falls back to /tmp.
+            let at_limit = PathBuf::from(format!("/{}", "a".repeat(MAX_UNIX_TMP_BASE_LEN - 1)));
+            assert_eq!(at_limit.as_os_str().len(), MAX_UNIX_TMP_BASE_LEN);
+            let chosen_ok = choose_runtime_base(at_limit.clone());
+            assert_eq!(chosen_ok, at_limit);
+            let worst_sock = chosen_ok.join("p-0123456789abcdef").join("ahead-99999.sock");
+            assert!(worst_sock.as_os_str().len() <= 97, "worst-case socket path exceeds budget: {:?}", worst_sock);
+
+            for over in [MAX_UNIX_TMP_BASE_LEN + 1, 75, 90] {
+                let long_tmp = PathBuf::from(format!("/{}", "a".repeat(over - 1)));
+                let fallback = choose_runtime_base(long_tmp);
+                assert_eq!(fallback, PathBuf::from("/tmp"));
+                let sock = fallback.join("p-0123456789abcdef").join("ahead-99999.sock");
+                assert!(sock.as_os_str().len() <= 97);
+            }
         }
 
         let _ = std::fs::remove_dir_all(&base);
