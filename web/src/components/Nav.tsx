@@ -1,15 +1,16 @@
 import { createEffect, createSignal, onCleanup, onMount } from "solid-js";
 import { ArrowDownToLine, MenuIcon, XIcon } from "./Icons";
 import { GitHubMark, REPO_URL } from "./GitHub";
+import { Smooth } from "./Smooth";
 
 const links = [
-  { href: "/#highlights", label: "Highlights" },
   { href: "/#features", label: "Features" },
+  { href: "/#open-source", label: "Open source" },
   { href: "/roadmap/", label: "Roadmap" },
   { href: "/#faq", label: "FAQ" },
 ];
 
-/** Inline Polarity wordmark: eliminates above-the-fold SVG fetches and adapts to light/dark via CSS tokens. */
+/** Inline Polarity delta wordmark: adapts to light/dark via currentColor (`--ink`). */
 export function Logo(props: { class?: string; width?: number }) {
   const w = props.width ?? 88;
   return (
@@ -36,14 +37,12 @@ export function Logo(props: { class?: string; width?: number }) {
 }
 
 /**
- * Transparent over the top of the page; once you scroll it becomes a floating,
- * frosted bar. Uses an IntersectionObserver sentinel (0 JS work while scrolling)
- * and fades a static frosted underlay via composite-only `opacity`.
+ * Transparent over the top of the page; once the top sentinel leaves, a frosted layer
+ * fades in via composite-only `opacity` (zero JS work while scrolling).
  */
 export function Nav() {
   let header!: HTMLElement;
   const [scrolled, setScrolled] = createSignal(false);
-  // Phones: the section links live in a menu that drops down inside the bar.
   const [open, setOpen] = createSignal(false);
   const solid = () => scrolled() || open();
 
@@ -54,7 +53,6 @@ export function Nav() {
       io = new IntersectionObserver(([entry]) => setScrolled(!entry.isIntersecting));
       io.observe(sentinel);
     }
-    // Widening past the phone breakpoint shows the inline links, so the menu has no reason to stay open.
     const wide = matchMedia("(min-width: 40rem)");
     const onWide = () => wide.matches && setOpen(false);
     wide.addEventListener("change", onWide);
@@ -64,7 +62,6 @@ export function Nav() {
     });
   });
 
-  // Attach global dismiss listeners only while the mobile menu is actually open.
   createEffect(() => {
     if (!open()) return;
     const onKey = (e: KeyboardEvent) => e.key === "Escape" && setOpen(false);
@@ -78,24 +75,27 @@ export function Nav() {
   });
 
   return (
-    <header ref={header} class="fixed inset-x-0 top-0 z-50 px-3 pt-4 sm:px-4 sm:pt-6">
-      <div class="relative mx-auto max-w-[1168px] overflow-hidden rounded-2xl">
-        {/* Static frosted layer animated solely via GPU-composited opacity (no backdrop-filter transition). */}
+    <header ref={header} class="fixed inset-x-0 top-3 z-50 px-2 sm:top-4 sm:px-3">
+      <Smooth radius={16} class="mx-auto max-w-[1168px]">
+        {/* Static frosted layer animated solely via GPU-composited opacity. */}
         <div
           aria-hidden="true"
-          class="material pointer-events-none absolute inset-0 rounded-2xl border border-hair backdrop-blur-xl backdrop-saturate-180 transition-opacity duration-300 ease-[var(--ease-out-strong)]"
+          class="material pointer-events-none absolute inset-0 transition-opacity duration-300 ease-[var(--ease-out-strong)]"
           style={{
-            "background-color": "color-mix(in srgb, var(--tile) 82%, transparent)",
+            "background-color": "var(--glass)",
+            "backdrop-filter": "blur(24px) saturate(140%)",
+            "-webkit-backdrop-filter": "blur(24px) saturate(140%)",
+            "box-shadow": "inset 0 0 0 1px var(--hair)",
             opacity: solid() ? 1 : 0,
           }}
         />
-        <div class="relative flex h-13 items-center pr-2.5 pl-4">
+        <div class="relative flex h-[52px] items-center pr-2.5 pl-4">
           <a href="/" aria-label="Polarity home" class="-ml-1.5">
             <Logo />
           </a>
-          <nav class="ml-auto hidden items-center gap-7 text-sm font-medium text-ink/70 sm:flex" aria-label="Main">
+          <nav class="ml-auto hidden items-center gap-7 text-sm font-medium text-ink/88 sm:flex" aria-label="Main">
             {links.map((l) => (
-              <a href={l.href} class="transition-colors duration-150 hover:text-ink">
+              <a href={l.href} class="transition-colors duration-160 hover:text-ink">
                 {l.label}
               </a>
             ))}
@@ -104,15 +104,15 @@ export function Nav() {
             <a
               href={REPO_URL}
               aria-label="Polarity on GitHub"
-              class="press grid size-8 place-items-center rounded-full text-ink/70 hover:text-ink"
+              class="press grid size-8 place-items-center rounded-full text-ink/88 hover:text-ink"
             >
               <GitHubMark class="size-[18px]" />
             </a>
             <a
               href="/download/"
-              class="press inline-flex h-8 items-center justify-center gap-2 rounded-full bg-accent px-3.5 text-sm font-medium whitespace-nowrap text-accent-ink select-none hover:bg-accent-hover"
+              class="press inline-flex h-8 items-center justify-center gap-1.5 rounded-full bg-ink px-3.5 text-sm font-medium whitespace-nowrap text-on-ink select-none hover:opacity-90"
             >
-              <ArrowDownToLine class="size-3.5" stroke-width={2.2} />
+              <ArrowDownToLine class="size-3.5" stroke-width={2.1} />
               Download
             </a>
             <button
@@ -121,7 +121,7 @@ export function Nav() {
               aria-expanded={open()}
               aria-controls="nav-menu"
               onClick={() => setOpen(!open())}
-              class="press -mr-0.5 grid size-8 place-items-center rounded-full text-ink/80 hover:text-ink sm:hidden"
+              class="press -mr-0.5 grid size-8 place-items-center rounded-full text-ink/88 hover:text-ink sm:hidden"
             >
               <span class="grid">
                 <MenuIcon class="nav-icon size-5" stroke-width={2} data-hidden={open() ? "" : undefined} />
@@ -130,7 +130,7 @@ export function Nav() {
             </button>
           </div>
         </div>
-        {/* Always mounted so it can animate shut; inert while closed keeps its links out of tab order. */}
+        {/* Always mounted so it can animate shut; inert while closed keeps links out of tab order. */}
         <div class="nav-menu relative sm:hidden" data-open={open() ? "" : undefined} inert={!open()}>
           <nav id="nav-menu" aria-label="Main">
             <div class="flex flex-col px-2 pb-2">
@@ -138,7 +138,7 @@ export function Nav() {
                 <a
                   href={l.href}
                   onClick={() => setOpen(false)}
-                  class="rounded-[10px] px-3 py-3 text-[1.0625rem] font-medium text-ink/80 hover:bg-ink/5 hover:text-ink"
+                  class="rounded-[10px] px-3 py-3 text-[1.0625rem] font-medium text-ink/88 transition-colors duration-160 hover:bg-ink/5 hover:text-ink"
                 >
                   {l.label}
                 </a>
@@ -146,7 +146,7 @@ export function Nav() {
             </div>
           </nav>
         </div>
-      </div>
+      </Smooth>
     </header>
   );
 }

@@ -7,8 +7,8 @@
     <meta name="description" content="Joins a watch party in Polarity, or gets you the app." />
     <meta name="robots" content="noindex" />
     <meta name="referrer" content="no-referrer" />
-    <meta name="theme-color" content="#fbfbff" media="(prefers-color-scheme: light)" />
-    <meta name="theme-color" content="#07070d" media="(prefers-color-scheme: dark)" />
+    <meta name="theme-color" content="#F8F8F7" media="(prefers-color-scheme: light)" />
+    <meta name="theme-color" content="#0C0C0F" media="(prefers-color-scheme: dark)" />
     <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
     <link rel="apple-touch-icon" href="/icon.png" />
     <script>
@@ -41,6 +41,7 @@
         location.href = link;
       })();
     </script>
+    <script>try{var t=localStorage.getItem("polarity:theme");if(t==="light"||t==="dark")document.documentElement.dataset.theme=t}catch(e){}</script>
   </head>
   <body>
     <div id="root"></div>
