@@ -395,23 +395,29 @@ object MpvSurface : SurfaceHolder.Callback {
 
   private external fun created(surface: Surface, width: Int, height: Int)
   private external fun changed(width: Int, height: Int)
-  private external fun destroyed()
+  private external fun destroyed(surface: Surface)
 
   override fun surfaceCreated(holder: SurfaceHolder) {
-    activeSurface = holder.surface
+    val surface = holder.surface
+    activeSurface = surface
     val frame = holder.surfaceFrame
-    created(holder.surface, frame.width(), frame.height())
+    created(surface, frame.width(), frame.height())
   }
 
   override fun surfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) {
-    activeSurface = holder.surface
+    val surface = holder.surface
+    if (activeSurface != null && activeSurface !== surface) return
+    activeSurface = surface
     changed(width, height)
   }
 
   override fun surfaceDestroyed(holder: SurfaceHolder) {
-    setFrameRate(0f, true)
-    activeSurface = null
-    destroyed()
+    val surface = holder.surface
+    if (activeSurface === surface) {
+      setFrameRate(0f, true)
+      activeSurface = null
+    }
+    destroyed(surface)
   }
 
   /**
