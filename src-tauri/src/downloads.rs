@@ -103,19 +103,33 @@ fn parse_download_url(url: &str) -> Result<Url> {
     Ok(parsed)
 }
 
+#[derive(Debug)]
+struct ResolvedDownload {
+    url: String,
+    cross_origin: bool,
+}
+
+fn filter_download_headers(mut headers: HashMap<String, String>, cross_origin: bool) -> HashMap<String, String> {
+    if cross_origin {
+        headers.retain(|k, _| !is_sensitive_auth_header(k));
+    }
+    headers
+}
+
 /// Validates the download URL and resolves its redirect chain with DNS pinning and
 /// public-to-private / metadata SSRF protection before handing the resolved URL to `DownloadsManager`.
-async fn validate_and_resolve_download_url(url: &str, headers: &[(String, String)]) -> Result<String> {
+async fn validate_and_resolve_download_url(url: &str, headers: &[(String, String)]) -> Result<ResolvedDownload> {
     let start = parse_download_url(url)?;
     let origin_is_local = is_non_public_host_literal(&start);
     let client = preflight_client(!origin_is_local);
     let mut start_non_public: Option<bool> = origin_is_local.then_some(true);
     let mut current = start.clone();
     let mut hops = 0usize;
+    let mut crossed_origin = false;
 
     loop {
         let mut req = client.get(current.clone()).header(header::RANGE, "bytes=0-0");
-        let cross_origin = !same_origin(&start, &current);
+        let cross_origin = crossed_origin || !same_origin(&start, &current);
         for (k, v) in headers {
             if cross_origin && is_sensitive_auth_header(k) {
                 continue;
@@ -139,7 +153,7 @@ async fn validate_and_resolve_download_url(url: &str, headers: &[(String, String
             .then(|| res.headers().get(header::LOCATION)?.to_str().ok().and_then(|l| current.join(l).ok()))
             .flatten();
         let Some(next) = next else {
-            return Ok(current.into());
+            return Ok(ResolvedDownload { url: current.into(), cross_origin });
         };
         if !matches!(next.scheme(), "http" | "https") {
             return Err(CmdError::Unsupported(
@@ -154,6 +168,9 @@ async fn validate_and_resolve_download_url(url: &str, headers: &[(String, String
         hops += 1;
         if hops > MAX_DOWNLOAD_REDIRECTS {
             return Err(CmdError::Unsupported("The source redirected too many times. Choose another source.".into()));
+        }
+        if !same_origin(&start, &next) {
+            crossed_origin = true;
         }
         current = next;
     }
@@ -193,7 +210,8 @@ pub async fn download_start(
     };
     let raw_headers = proxy_headers(&req.stream);
     let playback_headers = polar_player::headers::playback_headers(&raw_headers);
-    let url = validate_and_resolve_download_url(&url, &playback_headers).await?;
+    let resolved = validate_and_resolve_download_url(&url, &playback_headers).await?;
+    let headers = filter_download_headers(raw_headers, resolved.cross_origin);
     let start_req = StartDownloadRequest {
         meta_id: req.meta_id,
         ty: req.ty,
@@ -207,8 +225,8 @@ pub async fn download_start(
         episode_title: req.episode_title,
         thumbnail: req.thumbnail,
         quality: req.quality,
-        url,
-        headers: raw_headers,
+        url: resolved.url,
+        headers,
     };
     Ok(downloads.inner().start(start_req)?)
 }
@@ -426,13 +444,16 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn download_preflight_follows_allowed_local_redirect() {
+    async fn download_preflight_strips_auth_headers_on_cross_origin_redirect_and_preserves_same_origin() {
+        // Cross-origin redirect (different port): strips sensitive auth headers in both preflight and StartDownloadRequest.
         let final_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let final_addr = final_listener.local_addr().unwrap();
+        let (hdr_tx, hdr_rx) = tokio::sync::oneshot::channel::<String>();
         let final_srv = tokio::spawn(async move {
             if let Ok((mut sock, _)) = final_listener.accept().await {
-                let mut buf = [0u8; 1024];
-                let _ = sock.read(&mut buf).await;
+                let mut buf = [0u8; 2048];
+                let n = sock.read(&mut buf).await.unwrap_or(0);
+                let _ = hdr_tx.send(String::from_utf8_lossy(&buf[..n]).into_owned());
                 let resp = "HTTP/1.1 206 Partial Content\r\nContent-Length: 1\r\nConnection: close\r\n\r\nx";
                 let _ = sock.write_all(resp.as_bytes()).await;
             }
@@ -444,7 +465,7 @@ mod tests {
         let target_clone = target.clone();
         let redir_srv = tokio::spawn(async move {
             if let Ok((mut sock, _)) = redir_listener.accept().await {
-                let mut buf = [0u8; 1024];
+                let mut buf = [0u8; 2048];
                 let _ = sock.read(&mut buf).await;
                 let resp = format!(
                     "HTTP/1.1 302 Found\r\nLocation: {target_clone}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
@@ -453,10 +474,73 @@ mod tests {
             }
         });
 
+        let raw_headers = HashMap::from([
+            ("Authorization".to_owned(), "Bearer secret-token".to_owned()),
+            ("Cookie".to_owned(), "sid=abc".to_owned()),
+            ("Proxy-Authorization".to_owned(), "Basic xyz".to_owned()),
+            ("Referer".to_owned(), "https://addon.example.com/".to_owned()),
+        ]);
+        let preflight_headers: Vec<(String, String)> =
+            raw_headers.iter().map(|(k, v)| (k.clone(), v.clone())).collect();
         let start = format!("http://{redir_addr}/resolve");
-        let resolved = validate_and_resolve_download_url(&start, &[]).await.expect("local redirect allowed");
-        assert_eq!(resolved, target);
+        let resolved = validate_and_resolve_download_url(&start, &preflight_headers)
+            .await
+            .expect("local cross-origin redirect allowed");
+        assert_eq!(resolved.url, target);
+        assert!(resolved.cross_origin);
+
+        let received = hdr_rx.await.unwrap().to_ascii_lowercase();
+        assert!(!received.contains("authorization:"), "preflight leaked auth header: {received}");
+        assert!(!received.contains("cookie:"), "preflight leaked cookie header: {received}");
+        assert!(!received.contains("proxy-authorization:"), "preflight leaked proxy-auth header: {received}");
+        assert!(received.contains("referer:"), "preflight dropped non-auth header: {received}");
+
+        let filtered = filter_download_headers(raw_headers.clone(), resolved.cross_origin);
+        assert!(!filtered.contains_key("Authorization"));
+        assert!(!filtered.contains_key("Cookie"));
+        assert!(!filtered.contains_key("Proxy-Authorization"));
+        assert_eq!(filtered.get("Referer").map(String::as_str), Some("https://addon.example.com/"));
         final_srv.abort();
         redir_srv.abort();
+
+        // Same-origin redirect (same host + port): preserves sensitive auth headers.
+        let same_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let same_addr = same_listener.local_addr().unwrap();
+        let (same_tx, same_rx) = tokio::sync::oneshot::channel::<String>();
+        let same_srv = tokio::spawn(async move {
+            let mut same_tx = Some(same_tx);
+            for _ in 0..2 {
+                let Ok((mut sock, _)) = same_listener.accept().await else { break };
+                let mut buf = [0u8; 2048];
+                let n = sock.read(&mut buf).await.unwrap_or(0);
+                let req = String::from_utf8_lossy(&buf[..n]).into_owned();
+                if req.starts_with("GET /start ") {
+                    let resp =
+                        "HTTP/1.1 302 Found\r\nLocation: /final.mkv\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+                    let _ = sock.write_all(resp.as_bytes()).await;
+                } else {
+                    if let Some(tx) = same_tx.take() {
+                        let _ = tx.send(req);
+                    }
+                    let resp = "HTTP/1.1 206 Partial Content\r\nContent-Length: 1\r\nConnection: close\r\n\r\nx";
+                    let _ = sock.write_all(resp.as_bytes()).await;
+                }
+            }
+        });
+        let same_start = format!("http://{same_addr}/start");
+        let same_resolved = validate_and_resolve_download_url(&same_start, &preflight_headers)
+            .await
+            .expect("same-origin redirect allowed");
+        assert_eq!(same_resolved.url, format!("http://{same_addr}/final.mkv"));
+        assert!(!same_resolved.cross_origin);
+
+        let same_received = same_rx.await.unwrap().to_ascii_lowercase();
+        assert!(same_received.contains("authorization: bearer secret-token"), "same-origin must keep auth header");
+        assert!(same_received.contains("cookie: sid=abc"), "same-origin must keep cookie header");
+        let preserved = filter_download_headers(raw_headers, same_resolved.cross_origin);
+        assert_eq!(preserved.get("Authorization").map(String::as_str), Some("Bearer secret-token"));
+        assert_eq!(preserved.get("Cookie").map(String::as_str), Some("sid=abc"));
+        assert_eq!(preserved.get("Proxy-Authorization").map(String::as_str), Some("Basic xyz"));
+        same_srv.abort();
     }
 }

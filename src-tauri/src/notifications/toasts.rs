@@ -129,7 +129,9 @@ fn show_toast(note: Note) -> windows::core::Result<()> {
         let mut toasts = TOASTS.lock().unwrap_or_else(|e| e.into_inner());
         toasts.get_or_insert_with(Toasts::default).insert(note.id.clone(), seq, toast.clone());
     }
-    if let Err(err) = ToastNotificationManager::CreateToastNotifierWithId(&HSTRING::from(APP_ID))?.Show(&toast) {
+    if let Err(err) = ToastNotificationManager::CreateToastNotifierWithId(&HSTRING::from(APP_ID))
+        .and_then(|notifier| notifier.Show(&toast))
+    {
         remove_toast(&note.id, seq);
         return Err(err);
     }
