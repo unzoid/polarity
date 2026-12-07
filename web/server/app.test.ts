@@ -179,4 +179,94 @@ describe("WEB-10: createCachedResource refresh coalescing and edge cache body ca
       g.caches = origCaches;
     }
   });
+
+  test("coalesced stale callers never write stale entry to edgeCache and call waitUntil only once", async () => {
+    const g = globalThis as unknown as { caches?: { default?: Cache } };
+    const origCaches = g.caches;
+    const origFetch = globalThis.fetch;
+    const origNow = Date.now;
+    const api = createApiHandler();
+    let now = 1_765_000_000_000;
+    Date.now = () => now;
+
+    const putPayloads: string[] = [];
+    let fetchCount = 0;
+    let releaseGate!: () => void;
+    let gate = new Promise<void>((r) => {
+      releaseGate = r;
+    });
+
+    try {
+      g.caches = {
+        default: {
+          async match() {
+            // Simulate edge cache miss (e.g. cold PoP / expired s-maxage) while isolate memory holds stale entry.
+            return undefined;
+          },
+          async put(_key: RequestInfo | URL, response: Response) {
+            putPayloads.push(await response.text());
+          },
+          async delete() {
+            return false;
+          },
+        } as unknown as Cache,
+      };
+
+      globalThis.fetch = (async () => {
+        fetchCount++;
+        const n = fetchCount;
+        await gate;
+        return new Response(
+          JSON.stringify({
+            tag_name: `v0.23.${n}`,
+            published_at: "2026-05-01T00:00:00Z",
+            html_url: `https://github.com/unzoid/polarity/releases/tag/v0.23.${n}`,
+            assets: [],
+          }),
+          { status: 200, headers: { etag: `W/"gh-${n}"` } },
+        );
+      }) as unknown as typeof fetch;
+
+      // 1. Prime isolate cache with v0.23.1.
+      const primeBg: Promise<unknown>[] = [];
+      const primeCtx = { waitUntil: (p: Promise<unknown>) => { primeBg.push(p); } };
+      releaseGate();
+      const firstRes = await api(new Request("https://getpolar.app/api/release"), primeCtx);
+      expect(firstRes.status).toBe(200);
+      await Promise.all(primeBg);
+      expect(putPayloads).toHaveLength(1);
+      expect(JSON.parse(putPayloads[0]).version).toBe("0.23.1");
+      putPayloads.length = 0;
+
+      // 2. Expire isolate TTL (> 10 min) and fire 5 concurrent requests while refresh is pending.
+      now += 11 * 60 * 1000;
+      gate = new Promise<void>((r) => {
+        releaseGate = r;
+      });
+      const staleBg: Promise<unknown>[] = [];
+      const staleCtx = { waitUntil: (p: Promise<unknown>) => { staleBg.push(p); } };
+
+      const staleResponses = await Promise.all(
+        Array.from({ length: 5 }, () => api(new Request("https://getpolar.app/api/release"), staleCtx)),
+      );
+      expect(fetchCount).toBe(2);
+      // Only caller #1 starts the background refresh and schedules waitUntil; callers #2..#5 must NOT put stale data!
+      expect(staleBg).toHaveLength(1);
+      expect(putPayloads).toEqual([]);
+      for (const res of staleResponses) {
+        expect(res.status).toBe(200);
+        expect(((await res.json()) as { version: string }).version).toBe("0.23.1");
+      }
+
+      // 3. Once the coalesced refresh finishes, edgeCache receives ONLY the fresh v0.23.2 payload once.
+      releaseGate();
+      await Promise.all(staleBg);
+      expect(putPayloads).toHaveLength(1);
+      expect(JSON.parse(putPayloads[0]).version).toBe("0.23.2");
+    } finally {
+      g.caches = origCaches;
+      globalThis.fetch = origFetch;
+      Date.now = origNow;
+    }
+  });
 });

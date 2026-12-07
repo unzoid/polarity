@@ -246,7 +246,7 @@ export class SyncStore {
   private async checkAccountQuotas(accountId: string, profileId: string, incomingBytes: number): Promise<void> {
     const row = await this.db
       .prepare(
-        "SELECT (SELECT COUNT(*) FROM profile_cursors WHERE account_id = ?1) AS profile_count, EXISTS(SELECT 1 FROM profile_cursors WHERE account_id = ?1 AND profile_id = ?2) AS has_profile, (SELECT COUNT(*) FROM profile_deltas WHERE account_id = ?1) AS delta_count, (SELECT COALESCE(SUM(byte_len), 0) FROM profile_deltas WHERE account_id = ?1) AS total_bytes",
+        "SELECT (SELECT COUNT(*) FROM profile_cursors WHERE account_id = ?1) AS profile_count, EXISTS(SELECT 1 FROM profile_cursors WHERE account_id = ?1 AND profile_id = ?2) AS has_profile, (SELECT COUNT(*) FROM profile_deltas d JOIN profile_cursors c ON c.account_id = d.account_id AND c.profile_id = d.profile_id WHERE d.account_id = ?1 AND d.seq > c.snapshot_seq) AS delta_count, (SELECT COALESCE(SUM(d.byte_len), 0) FROM profile_deltas d JOIN profile_cursors c ON c.account_id = d.account_id AND c.profile_id = d.profile_id WHERE d.account_id = ?1 AND d.seq > c.snapshot_seq) AS total_bytes",
       )
       .bind(accountId, profileId)
       .first<AccountQuotaRow>();
@@ -489,7 +489,7 @@ export class SyncStore {
       const results = await this.db.batch<CursorRow>([
         this.db
           .prepare(
-            "INSERT OR IGNORE INTO profile_cursors (account_id, profile_id, head_seq, snapshot_epoch, snapshot_seq, snapshot_r2_key, updated_at_ms) SELECT ?1, ?2, 0, 0, 0, NULL, ?3 WHERE (SELECT COUNT(*) FROM profile_cursors WHERE account_id = ?1) < ?4 AND (SELECT COUNT(*) FROM profile_deltas WHERE account_id = ?1) < ?5 AND (SELECT COALESCE(SUM(byte_len), 0) FROM profile_deltas WHERE account_id = ?1) + ?6 <= ?7",
+            "INSERT OR IGNORE INTO profile_cursors (account_id, profile_id, head_seq, snapshot_epoch, snapshot_seq, snapshot_r2_key, updated_at_ms) SELECT ?1, ?2, 0, 0, 0, NULL, ?3 WHERE (SELECT COUNT(*) FROM profile_cursors WHERE account_id = ?1) < ?4 AND (SELECT COUNT(*) FROM profile_deltas d JOIN profile_cursors c ON c.account_id = d.account_id AND c.profile_id = d.profile_id WHERE d.account_id = ?1 AND d.seq > c.snapshot_seq) < ?5 AND (SELECT COALESCE(SUM(d.byte_len), 0) FROM profile_deltas d JOIN profile_cursors c ON c.account_id = d.account_id AND c.profile_id = d.profile_id WHERE d.account_id = ?1 AND d.seq > c.snapshot_seq) + ?6 <= ?7",
           )
           .bind(
             accountId,
@@ -502,7 +502,7 @@ export class SyncStore {
           ),
         this.db
           .prepare(
-            "UPDATE profile_cursors SET head_seq = head_seq + 1, updated_at_ms = ?3 WHERE account_id = ?1 AND profile_id = ?2 AND (SELECT COUNT(*) FROM profile_deltas WHERE account_id = ?1) < ?4 AND (SELECT COALESCE(SUM(byte_len), 0) FROM profile_deltas WHERE account_id = ?1) + ?5 <= ?6 RETURNING head_seq, snapshot_epoch, snapshot_seq",
+            "UPDATE profile_cursors SET head_seq = head_seq + 1, updated_at_ms = ?3 WHERE account_id = ?1 AND profile_id = ?2 AND (SELECT COUNT(*) FROM profile_deltas d JOIN profile_cursors c ON c.account_id = d.account_id AND c.profile_id = d.profile_id WHERE d.account_id = ?1 AND d.seq > c.snapshot_seq) < ?4 AND (SELECT COALESCE(SUM(d.byte_len), 0) FROM profile_deltas d JOIN profile_cursors c ON c.account_id = d.account_id AND c.profile_id = d.profile_id WHERE d.account_id = ?1 AND d.seq > c.snapshot_seq) + ?5 <= ?6 RETURNING head_seq, snapshot_epoch, snapshot_seq",
           )
           .bind(
             accountId,
@@ -514,7 +514,7 @@ export class SyncStore {
           ),
         this.db
           .prepare(
-            "INSERT INTO profile_deltas (account_id, profile_id, seq, r2_key, byte_len, created_at_ms) SELECT account_id, profile_id, head_seq, ?3, ?4, ?5 FROM profile_cursors WHERE account_id = ?1 AND profile_id = ?2 AND head_seq > snapshot_seq AND NOT EXISTS (SELECT 1 FROM profile_deltas d WHERE d.account_id = profile_cursors.account_id AND d.profile_id = profile_cursors.profile_id AND d.seq = profile_cursors.head_seq) AND (SELECT COUNT(*) FROM profile_deltas WHERE account_id = ?1) < ?6 AND (SELECT COALESCE(SUM(byte_len), 0) FROM profile_deltas WHERE account_id = ?1) + ?4 <= ?7",
+            "INSERT INTO profile_deltas (account_id, profile_id, seq, r2_key, byte_len, created_at_ms) SELECT account_id, profile_id, head_seq, ?3, ?4, ?5 FROM profile_cursors WHERE account_id = ?1 AND profile_id = ?2 AND head_seq > snapshot_seq AND NOT EXISTS (SELECT 1 FROM profile_deltas d WHERE d.account_id = profile_cursors.account_id AND d.profile_id = profile_cursors.profile_id AND d.seq = profile_cursors.head_seq) AND (SELECT COUNT(*) FROM profile_deltas d JOIN profile_cursors c ON c.account_id = d.account_id AND c.profile_id = d.profile_id WHERE d.account_id = ?1 AND d.seq > c.snapshot_seq) < ?6 AND (SELECT COALESCE(SUM(d.byte_len), 0) FROM profile_deltas d JOIN profile_cursors c ON c.account_id = d.account_id AND c.profile_id = d.profile_id WHERE d.account_id = ?1 AND d.seq > c.snapshot_seq) + ?4 <= ?7",
           )
           .bind(
             accountId,
@@ -613,13 +613,18 @@ export class SyncStore {
     //    orphaned and are retried automatically on a subsequent compaction.
     let prunedDeltas = 0;
     for (let batchIdx = 0; batchIdx < this.maxR2DeleteBatchesPerCompact; batchIdx++) {
-      const page = await this.db
-        .prepare(
-          "SELECT seq, r2_key FROM profile_deltas WHERE account_id = ?1 AND profile_id = ?2 AND seq <= ?3 ORDER BY seq ASC LIMIT ?4",
-        )
-        .bind(accountId, profileId, baseSeq, this.r2DeleteBatchSize)
-        .all<{ seq: number; r2_key: string }>();
-      const rows = page.results ?? [];
+      let rows: Array<{ seq: number; r2_key: string }>;
+      try {
+        const page = await this.db
+          .prepare(
+            "SELECT seq, r2_key FROM profile_deltas WHERE account_id = ?1 AND profile_id = ?2 AND seq <= ?3 ORDER BY seq ASC LIMIT ?4",
+          )
+          .bind(accountId, profileId, baseSeq, this.r2DeleteBatchSize)
+          .all<{ seq: number; r2_key: string }>();
+        rows = page.results ?? [];
+      } catch {
+        break;
+      }
       if (rows.length === 0) break;
 
       const keys = rows.map((r) => r.r2_key).filter((k): k is string => typeof k === "string" && k.length > 0);
@@ -634,12 +639,16 @@ export class SyncStore {
         break;
       }
 
-      await this.db
-        .prepare(
-          "DELETE FROM profile_deltas WHERE account_id = ?1 AND profile_id = ?2 AND seq >= ?3 AND seq <= ?4",
-        )
-        .bind(accountId, profileId, minSeq, maxSeq)
-        .run();
+      try {
+        await this.db
+          .prepare(
+            "DELETE FROM profile_deltas WHERE account_id = ?1 AND profile_id = ?2 AND seq >= ?3 AND seq <= ?4",
+          )
+          .bind(accountId, profileId, minSeq, maxSeq)
+          .run();
+      } catch {
+        break;
+      }
       prunedDeltas += rows.length;
 
       if (rows.length < this.r2DeleteBatchSize) break;

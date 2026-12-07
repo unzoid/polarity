@@ -110,7 +110,8 @@ describe("Polarity Edge Watch-Party Worker (DO Hibernation + 48B Timeline-Anchor
     const ok = await verifyGuestToken(token, secret);
     expect(ok).toEqual(identity);
 
-    const tampered = token.slice(0, -1) + (token.endsWith("A") ? "B" : "A");
+    // Flip a non-padding character of the base64url HMAC-SHA256 signature (last char has 2 ignored trailing padding bits).
+    const tampered = token.slice(0, -2) + (token.at(-2) === "A" ? "B" : "A") + token.slice(-1);
     expect(await verifyGuestToken(tampered, secret)).toBeNull();
     expect(await verifyGuestToken(token, "wrong-secret")).toBeNull();
   });

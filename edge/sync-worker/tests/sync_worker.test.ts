@@ -959,6 +959,37 @@ describe("Polarity Zero-Knowledge R2/D1 E2EE Sync Edge Worker", () => {
       .query("SELECT seq FROM profile_deltas WHERE account_id = ? AND profile_id = ?")
       .all("acct-page", "main");
     expect(leftRows).toHaveLength(0);
+
+    // 4. Transient R2 delete failure while at full delta & byte quota must NOT permanently lock out appendDelta.
+    const tightStore = new SyncStore(db, blobs, () => now, {
+      maxUncompactedDeltasPerAccount: 2,
+      maxAccountDeltaBytes: 120,
+    });
+    await tightStore.appendDelta("acct-tight", "main", new Uint8Array(60).fill(1));
+    await tightStore.appendDelta("acct-tight", "main", new Uint8Array(60).fill(2));
+    await expect(tightStore.appendDelta("acct-tight", "main", new Uint8Array(10).fill(3))).rejects.toMatchObject({
+      status: 429,
+      code: "delta_quota_exceeded",
+    });
+
+    blobs.delete = async () => {
+      throw new Error("transient R2 outage during compact");
+    };
+    const compacted = await tightStore.compact("acct-tight", "main", 2, fakeCiphertext("tight-snap-2", 48), 0);
+    expect(compacted.snapshotSeq).toBe(2);
+    expect(compacted.prunedDeltas).toBe(0);
+
+    // Superseded rows (seq <= snapshot_seq) are excluded from uncompacted quotas, so new appends succeed immediately.
+    const nextDelta = await tightStore.appendDelta("acct-tight", "main", new Uint8Array(60).fill(4));
+    expect(nextDelta.seq).toBe(3);
+
+    // Once R2 recovers, the next compaction drains both old superseded rows and the new delta.
+    blobs.delete = origDelete;
+    const recovered = await tightStore.compact("acct-tight", "main", 3, fakeCiphertext("tight-snap-3", 48), 1);
+    expect(recovered.prunedDeltas).toBe(3);
+    expect(
+      db.sqlite.query("SELECT seq FROM profile_deltas WHERE account_id = ?").all("acct-tight"),
+    ).toHaveLength(0);
   });
 
   test("aligns MAX_SNAPSHOT_BYTES with MAX_PULL_RESPONSE_BYTES and streams raw binary snapshots via GET /snapshot (WEB-5)", async () => {

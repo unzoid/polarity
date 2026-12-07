@@ -295,7 +295,7 @@ async function serveCached<T>(
     });
     if (ctx) ctx.waitUntil(bg);
     else void bg;
-  } else if (edgeCache && cacheKey) {
+  } else if (!stale && edgeCache && cacheKey) {
     const toStore = jsonResponse(entry.body, 200, { "cache-control": EDGE_CACHE_CONTROL, etag: entry.etag }, false);
     const put = edgeCache.put(cacheKey, toStore);
     if (ctx) ctx.waitUntil(put);
