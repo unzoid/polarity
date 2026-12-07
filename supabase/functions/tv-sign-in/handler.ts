@@ -22,7 +22,7 @@ export interface TvSignInDeps {
   start(codeHash: string, pollHash: string, device: string, ipHash: string): Promise<string>;
   /** The device name of a live request, or null. Throws `rate_limited` past the user's limit. */
   look(userId: string, codeHash: string): Promise<string | null>;
-  /** False when there's no such request; then it counts towards the user's limit like `look`, and throws `rate_limited` past it. */
+  /** False when there's no such request; misses count towards the user's limit and throws `rate_limited` once capped. */
   answer(userId: string, codeHash: string, approve: boolean): Promise<boolean>;
   claim(pollHash: string): Promise<{ state: string; userId: string | null }>;
   /** Deletes a leased approval after token minting finishes (or when the user no longer exists). */
@@ -35,8 +35,19 @@ export interface TvSignInDeps {
   signInToken(userId: string): Promise<string | null>;
   /** Keys the hash of the caller's address, so the stored hash can't be reversed by trying every address. */
   secret: string;
+  /** Single deployment-configured IP header to trust (e.g. `cf-connecting-ip`, `x-real-ip`, or `x-forwarded-for`). */
+  trustedIpHeader?: string;
+  /** Transport peer address (e.g. `Deno.ServeHandlerInfo.remoteAddr.hostname`), used when no trusted header is configured or present. */
+  remoteAddr?: string;
   random(bytes: number): Uint8Array;
   now(): number;
+}
+
+export interface CallerAddressOptions {
+  /** Single deployment-configured IP header to trust (e.g. `cf-connecting-ip`, `x-real-ip`, or `x-forwarded-for`). */
+  trustedIpHeader?: string;
+  /** Transport peer address fallback when `trustedIpHeader` is unset or absent. */
+  remoteAddr?: string;
 }
 
 /** No 0/O, 1/I/L: read off a TV across the room and typed on a phone. 31 characters, 8 of them: about 40 bits. */
@@ -101,21 +112,76 @@ class Refusal extends Error {
 
 const isRateLimit = (e: unknown) => e instanceof Error && /rate_limited/.test(e.message);
 
+const textDec = new TextDecoder("utf-8", { fatal: true });
+
 /**
- * The caller's address as the edge proxy saw it: prefer platform-verified single-IP headers
- * (`cf-connecting-ip`, `fly-client-ip`, `x-real-ip`), falling back to the rightmost non-empty
- * `x-forwarded-for` entry rather than the client-spoofable first entry.
+ * The caller's address: reads only the single deployment-configured proxy header when set
+ * (using the rightmost entry for `x-forwarded-for`), and otherwise falls back to the transport
+ * `remoteAddr` (or `"unknown"`). Unconfigured client-supplied headers are never trusted.
  */
-export function callerAddress(req: Request): string {
-  for (const header of ["cf-connecting-ip", "fly-client-ip", "x-real-ip"]) {
-    const value = req.headers.get(header)?.trim();
-    if (value) return value;
+export function callerAddress(req: Request, opts: CallerAddressOptions = {}): string {
+  const header = opts.trustedIpHeader?.trim().toLowerCase();
+  if (header) {
+    const raw = req.headers.get(header)?.trim();
+    if (raw) {
+      if (header === "x-forwarded-for") {
+        const entries = raw
+          .split(",")
+          .map((part) => part.trim())
+          .filter(Boolean);
+        const last = entries[entries.length - 1];
+        if (last) return last;
+      } else {
+        return raw;
+      }
+    }
   }
-  const entries = (req.headers.get("x-forwarded-for") ?? "")
-    .split(",")
-    .map((part) => part.trim())
-    .filter(Boolean);
-  return entries[entries.length - 1] || "unknown";
+  const remote = opts.remoteAddr?.trim();
+  return remote || "unknown";
+}
+
+async function readBoundedBodyText(req: Request, maxBytes: number): Promise<string> {
+  const clRaw = req.headers.get("content-length")?.trim();
+  if (clRaw !== undefined && /^\d+$/.test(clRaw) && Number(clRaw) > maxBytes) {
+    await req.body?.cancel().catch(() => {});
+    throw new Refusal("bad_request", 400);
+  }
+  if (!req.body) return "";
+  const reader = req.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (!value || value.byteLength === 0) continue;
+      total += value.byteLength;
+      if (total > maxBytes) {
+        await reader.cancel().catch(() => {});
+        throw new Refusal("bad_request", 400);
+      }
+      chunks.push(value);
+    }
+  } finally {
+    reader.releaseLock();
+  }
+  if (chunks.length === 0) return "";
+  let buf: Uint8Array;
+  if (chunks.length === 1) {
+    buf = chunks[0];
+  } else {
+    buf = new Uint8Array(total);
+    let offset = 0;
+    for (const chunk of chunks) {
+      buf.set(chunk, offset);
+      offset += chunk.byteLength;
+    }
+  }
+  try {
+    return textDec.decode(buf);
+  } catch {
+    throw new Refusal("bad_request", 400);
+  }
 }
 
 /** Extracts the `aal` claim from an already-validated JWT's payload, or null if malformed. */
@@ -151,8 +217,7 @@ export async function handleTvSignIn(req: Request, deps: TvSignInDeps): Promise<
   if (req.method === "OPTIONS") return new Response(null, { status: 204, headers: CORS });
   if (req.method !== "POST") return json({ error: "bad_request" }, 405);
   try {
-    const text = await req.text();
-    if (text.length > BODY_MAX) throw new Refusal("bad_request", 400);
+    const text = await readBoundedBodyText(req, BODY_MAX);
     let body: Record<string, unknown>;
     try {
       const parsed: unknown = JSON.parse(text);
@@ -178,7 +243,10 @@ export async function handleTvSignIn(req: Request, deps: TvSignInDeps): Promise<
       case "start": {
         const device = cleanDevice(body.device);
         if (!device) throw new Refusal("bad_request", 400);
-        const ipHash = await hmac(deps.secret, callerAddress(req));
+        const ipHash = await hmac(
+          deps.secret,
+          callerAddress(req, { trustedIpHeader: deps.trustedIpHeader, remoteAddr: deps.remoteAddr }),
+        );
         const poll = base64url(deps.random(32));
         const pollHash = await sha256(poll);
         for (let i = 0; ; i++) {

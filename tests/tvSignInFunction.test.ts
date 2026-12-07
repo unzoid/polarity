@@ -34,14 +34,22 @@ function setup(over: Partial<TvSignInDeps> = {}) {
     userOf: async (t) => tokens[t] ?? null,
     signInToken: async (userId) => `hashed-for-${userId}`,
     secret: "SECRET",
+    trustedIpHeader: "x-forwarded-for",
     now: () => Date.parse("2026-11-07T12:00:00Z"),
     random: (n) => Uint8Array.from({ length: n }, () => (seed = (seed * 1103515245 + 12345) % 2 ** 31) & 0xff),
     ...over,
   };
-  const call = async (body: unknown, opts: { token?: string; ip?: string; method?: string; raw?: string } = {}) => {
+  const call = async (
+    body: unknown,
+    opts: { token?: string; ip?: string; headers?: Record<string, string>; method?: string; raw?: string | ReadableStream<Uint8Array> } = {},
+  ) => {
     const res = await handleTvSignIn(new Request("https://project.example.com/functions/v1/tv-sign-in", {
       method: opts.method ?? "POST",
-      headers: { ...(opts.token && { authorization: `Bearer ${opts.token}` }), "x-forwarded-for": opts.ip ?? "203.0.113.5, 10.0.0.1" },
+      headers: {
+        ...(opts.token && { authorization: `Bearer ${opts.token}` }),
+        "x-forwarded-for": opts.ip ?? "10.0.0.1, 203.0.113.5",
+        ...opts.headers,
+      },
       body: opts.method === "OPTIONS" ? undefined : (opts.raw ?? JSON.stringify(body)),
     }), deps);
     return { status: res.status, body: res.status === 204 ? null : ((await res.json()) as Record<string, unknown>), headers: res.headers };
@@ -132,5 +140,52 @@ describe("tv-sign-in", () => {
     expect(cleanDevice("x".repeat(60))).toHaveLength(40);
     expect([cleanDevice(42), cleanDevice("\u0000")]).toEqual([null, null]);
     for (const typed of ["abcd-efgh", " ABCD EFGH ", "ab.cd/ef gh", "ÄBCD-EFGH"]) expect(normalizeTvCode(typed)).toBe(normalizeCode(typed));
+  });
+
+  test("ignores forged IP headers when unconfigured and stream-caps request bodies at 2048 bytes", async () => {
+    // 1. Without trustedIpHeader, forged cf-connecting-ip cannot bypass per-IP cap (uses remoteAddr).
+    const direct = setup({ trustedIpHeader: undefined, remoteAddr: "198.51.100.55" });
+    for (let i = 0; i < 5; i++) {
+      const r = await direct.call({ action: "start", device: "TV" }, { headers: { "cf-connecting-ip": `203.0.113.${i + 1}` } });
+      expect(r.status).toBe(200);
+    }
+    expect(
+      await direct.call({ action: "start", device: "TV" }, { headers: { "cf-connecting-ip": "203.0.113.99" } }),
+    ).toMatchObject({ status: 429, body: { error: "rate_limited" } });
+
+    // 2. Oversized streamed body without Content-Length aborts immediately past 2048 bytes.
+    let pulledChunks = 0;
+    const hugeStream = new ReadableStream<Uint8Array>({
+      pull(controller) {
+        pulledChunks++;
+        if (pulledChunks > 100) {
+          controller.close();
+          return;
+        }
+        controller.enqueue(new Uint8Array(512).fill(0x61));
+      },
+    });
+    const streamRes = await direct.call(null, { raw: hugeStream });
+    expect(streamRes).toMatchObject({ status: 400, body: { error: "bad_request" } });
+    expect(pulledChunks).toBeLessThanOrEqual(6);
+
+    // 3. Multi-byte UTF-8 body > 2048 bytes (even with < 2048 UTF-16 code units) is rejected with 400.
+    const multiByte = JSON.stringify({ action: "start", device: "あ".repeat(900) });
+    expect(multiByte.length).toBeLessThan(2048);
+    expect(new TextEncoder().encode(multiByte).byteLength).toBeGreaterThan(2048);
+    expect((await direct.call(null, { raw: multiByte })).status).toBe(400);
+
+    // 4. Oversized Content-Length header is rejected before reading.
+    let clPulled = 0;
+    const clStream = new ReadableStream<Uint8Array>({
+      pull(controller) {
+        clPulled++;
+        controller.enqueue(new Uint8Array(16).fill(0x7b));
+        controller.close();
+      },
+    });
+    const clRes = await direct.call(null, { raw: clStream, headers: { "content-length": "999999" } });
+    expect(clRes).toMatchObject({ status: 400, body: { error: "bad_request" } });
+    expect(clPulled).toBe(0);
   });
 });
