@@ -791,6 +791,7 @@ struct CatalogGridContent: View {
     var onResetFilters: (() -> Void)? = nil
 
     @State private var rawItems: [Card] = []
+    @State private var seenFetchedIds: Set<String> = []
     @State private var rawFetchedCount = 0
     @State private var loading = true
     @State private var loadingMore = false
@@ -969,17 +970,20 @@ struct CatalogGridContent: View {
             }
             guard token == requestToken, !Task.isCancelled else { return }
             let viewing = ViewingLimit.active(for: model)
-            let deduped = deduplicated(fetched)
+            var nextSeen = Set<String>()
+            let deduped = Self.filterUnseenWithArtwork(incoming: fetched, seenIds: &nextSeen)
             let allowed = await ViewingLimitCertificationResolver.shared.filterCards(deduped, limit: viewing, client: client)
             guard token == requestToken, !Task.isCancelled else { return }
+            seenFetchedIds = nextSeen
             rawFetchedCount = fetched.count
             rawItems = allowed
             let canPage = seedId == nil && (addonCatalog?.supportsSkip ?? true)
-            hasMore = canPage && fetched.count >= 15
+            hasMore = canPage && fetched.count >= 15 && !deduped.isEmpty
         } catch {
             guard token == requestToken, !Task.isCancelled else { return }
             errorMessage = error.localizedDescription
             rawItems = []
+            seenFetchedIds = []
             rawFetchedCount = 0
         }
     }
@@ -1011,11 +1015,10 @@ struct CatalogGridContent: View {
             guard token == requestToken, !Task.isCancelled else { return }
             let viewing = ViewingLimit.active(for: model)
             rawFetchedCount += page.count
-            let merged = Self.appendUniqueWithArtwork(existing: rawItems, incoming: page)
-            let added = Array(merged.dropFirst(rawItems.count))
+            let added = Self.filterUnseenWithArtwork(incoming: page, seenIds: &seenFetchedIds)
             let allowed = await ViewingLimitCertificationResolver.shared.filterCards(added, limit: viewing, client: client)
             guard token == requestToken, !Task.isCancelled else { return }
-            if page.isEmpty || (added.isEmpty && !viewing.isRestricted) {
+            if page.isEmpty || added.isEmpty {
                 hasMore = false
             } else if !allowed.isEmpty {
                 rawItems.append(contentsOf: allowed)
@@ -1037,13 +1040,17 @@ struct CatalogGridContent: View {
         Self.appendUniqueWithArtwork(existing: [], incoming: list)
     }
 
+    static func filterUnseenWithArtwork(incoming: [Card], seenIds: inout Set<String>) -> [Card] {
+        var added: [Card] = []
+        for card in incoming where (card.poster != nil || card.background != nil) && seenIds.insert(card.id).inserted {
+            added.append(card)
+        }
+        return added
+    }
+
     static func appendUniqueWithArtwork(existing: [Card], incoming: [Card]) -> [Card] {
         var seen = Set(existing.map(\.id))
-        var out = existing
-        for card in incoming where (card.poster != nil || card.background != nil) && seen.insert(card.id).inserted {
-            out.append(card)
-        }
-        return out
+        return existing + filterUnseenWithArtwork(incoming: incoming, seenIds: &seen)
     }
 }
 

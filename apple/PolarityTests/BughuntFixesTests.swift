@@ -339,6 +339,14 @@ struct BughuntFixesTests {
         ]
         let merged = CatalogGridContent.appendUniqueWithArtwork(existing: existing, incoming: incoming)
         #expect(merged.map(\.id) == ["tt1", "tt3", "tt4"])
+
+        // Repeated duplicate page terminates pagination (`added.isEmpty == true`) even when prior cards were filtered out.
+        var seenIds = Set<String>()
+        let page1 = [Self.makeCard(id: "tt10"), Self.makeCard(id: "tt11")]
+        let added1 = CatalogGridContent.filterUnseenWithArtwork(incoming: page1, seenIds: &seenIds)
+        #expect(added1.map(\.id) == ["tt10", "tt11"])
+        let addedRepeat = CatalogGridContent.filterUnseenWithArtwork(incoming: page1, seenIds: &seenIds)
+        #expect(addedRepeat.isEmpty)
     }
 
     // MARK: - APPLE-30: Per-Season Episode Flag Lookup

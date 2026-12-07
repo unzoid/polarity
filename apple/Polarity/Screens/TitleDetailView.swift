@@ -96,10 +96,14 @@ struct TitleDetailView: View {
         case hide
     }
 
-    @State private var viewingLimitVerdict: ViewingLimitVerdict = .show
+    @State private var viewingLimitVerdict: ViewingLimitVerdict = .wait
 
     private var activeViewingLimit: ViewingLimit {
         ViewingLimit.active(for: model)
+    }
+
+    private var isViewingAllowed: Bool {
+        !activeViewingLimit.isRestricted || viewingLimitVerdict == .show
     }
 
     private var activeCard: Card {
@@ -389,7 +393,7 @@ struct TitleDetailView: View {
             } else if !isDisappeared,
                       !anyModalPresented,
                       !backdropTrailerEnded,
-                      viewingLimitVerdict == .show,
+                      isViewingAllowed,
                       model.settings.trailerAutoplay,
                       !motionReduced {
                 if let backdropPlayer {
@@ -402,7 +406,7 @@ struct TitleDetailView: View {
         .onChange(of: anyModalPresented) { _, modalOpen in
             if modalOpen {
                 backdropPlayer?.pause()
-            } else if isTop && !isDisappeared && !backdropTrailerEnded && viewingLimitVerdict == .show && model.settings.trailerAutoplay && !motionReduced {
+            } else if isTop && !isDisappeared && !backdropTrailerEnded && isViewingAllowed && model.settings.trailerAutoplay && !motionReduced {
                 backdropPlayer?.play()
             }
         }
@@ -1597,7 +1601,7 @@ struct TitleDetailView: View {
     }
 
     private func openEpisode(_ ep: Episode) {
-        guard !activeViewingLimit.isRestricted || viewingLimitVerdict == .show else { return }
+        guard isViewingAllowed else { return }
         if let offline = model.downloadForVideo(ep.id), offline.state == .done {
             offlinePlayback = offline.asPlaybackRequest(resumeAt: progressByVideo[ep.id]?.position ?? 0)
         } else {
@@ -1608,13 +1612,13 @@ struct TitleDetailView: View {
     }
 
     private func chooseSourceForEpisode(_ ep: Episode) {
-        guard !activeViewingLimit.isRestricted || viewingLimitVerdict == .show else { return }
+        guard isViewingAllowed else { return }
         sourceSheetDownloadOnly = false
         sourceSheet = makeEpisodeSourceRequest(ep, autoStart: false)
     }
 
     private func downloadEpisode(_ ep: Episode) {
-        guard !activeViewingLimit.isRestricted || viewingLimitVerdict == .show else { return }
+        guard isViewingAllowed else { return }
         sourceSheetDownloadOnly = true
         sourceSheet = makeEpisodeSourceRequest(ep, autoStart: false)
     }
@@ -1851,7 +1855,7 @@ struct TitleDetailView: View {
            !Task.isCancelled,
            !isDisappeared,
            isTop,
-           viewingLimitVerdict == .show,
+           isViewingAllowed,
            model.settings.trailerAutoplay,
            !motionReduced,
            !anyModalPresented {
@@ -2029,7 +2033,7 @@ struct TitleDetailView: View {
     }
 
     private func downloadSeason() async {
-        guard !activeViewingLimit.isRestricted || viewingLimitVerdict == .show else { return }
+        guard isViewingAllowed else { return }
         guard let client = model.client else { return }
         let batch = activeDownloadBatch
         batchDownloading = true

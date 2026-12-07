@@ -26,6 +26,7 @@ struct PlayerView: View {
     @State private var resolveError: String?
     @State private var resolveTask: Task<Void, Never>?
     @State private var playbackLimitTask: Task<Void, Never>?
+    @State private var partySwitchTask: Task<Void, Never>?
     @State private var showControls = true
     @State private var mutedBeforeToggle: Double?
     @State private var touchLocked = false
@@ -405,10 +406,23 @@ struct PlayerView: View {
                 resolveAndStart(autoReq, preferredBingeGroup: nil, fresh: true)
             } else {
                 let viewing = ViewingLimit.active(for: model)
-                if viewing.isRestricted && !currentRequest.card.id.hasPrefix("local:") {
+                let isLocalFile = currentRequest.card.id.hasPrefix("local:") && currentRequest.source.url.hasPrefix("file://")
+                if viewing.isRestricted && !isLocalFile {
                     isResolvingSources = true
                     resolveStatus = "Checking viewing limit…"
-                    let cardToCheck = currentRequest.card
+                    let rawCard = currentRequest.card
+                    let cardToCheck = rawCard.id.hasPrefix("local:")
+                        ? Card(
+                            id: "",
+                            kind: rawCard.kind,
+                            name: rawCard.name,
+                            poster: rawCard.poster,
+                            background: rawCard.background,
+                            logo: rawCard.logo,
+                            releaseInfo: rawCard.releaseInfo,
+                            rating: rawCard.rating
+                        )
+                        : rawCard
                     playbackLimitTask?.cancel()
                     playbackLimitTask = Task { @MainActor in
                         let allowed = await ViewingLimitCertificationResolver.shared.isCardAllowed(
@@ -447,6 +461,8 @@ struct PlayerView: View {
         }
         .onDisappear {
             cancelTransientGestures()
+            partySwitchTask?.cancel()
+            partySwitchTask = nil
             playbackLimitTask?.cancel()
             resolveTask?.cancel()
             hideTask?.cancel()
@@ -659,7 +675,10 @@ struct PlayerView: View {
         .sheet(item: $activeSheet, onDismiss: {
             if let pendingParty = deferredPartyPlayback {
                 deferredPartyPlayback = nil
-                Task { await switchToPartyPlayback(pendingParty) }
+                partySwitchTask?.cancel()
+                partySwitchTask = Task { @MainActor in
+                    await switchToPartyPlayback(pendingParty)
+                }
             }
         }) { sheet in
             Group {
@@ -683,6 +702,8 @@ struct PlayerView: View {
         .fullScreenCover(item: $switchSourceRequest, onDismiss: {
             if openSettingsAfterSourceDismiss {
                 openSettingsAfterSourceDismiss = false
+                partySwitchTask?.cancel()
+                partySwitchTask = nil
                 resolveTask?.cancel()
                 controller.close()
                 dismiss()
@@ -702,6 +723,8 @@ struct PlayerView: View {
                     switchSourceIsPartyFollow = false
                     pendingResolveRequest = nil
                     cancelTransientGestures()
+                    partySwitchTask?.cancel()
+                    partySwitchTask = nil
                     resolveTask?.cancel()
                     resolveTask = nil
                     isResolvingSources = false
@@ -2144,6 +2167,7 @@ struct PlayerView: View {
     /// Transitions the existing `PlayerView` in-place to the Watch Party room's active stream (`APPLE-8`)
     /// so tapping "Watch Current Stream" inside the player never stacks a second live player.
     private func switchToPartyPlayback(_ pb: PartyPlaybackInfo) async {
+        guard !Task.isCancelled else { return }
         cancelTransientGestures()
         resolveTask?.cancel()
         resolveTask = nil
@@ -2159,9 +2183,40 @@ struct PlayerView: View {
             let checked = checkPartyLink(input: directURL)
             guard checked.ok else {
                 resolveError = checked.urlOrReason
+                partySwitchTask = nil
                 return
             }
             let name = media.label ?? media.videoId
+            let viewing = ViewingLimit.active(for: model)
+            if viewing.isRestricted {
+                isResolvingSources = true
+                resolveStatus = "Checking viewing limit…"
+                let probeCard = Card(
+                    id: media.metaId.hasPrefix("local:") ? "" : media.metaId,
+                    kind: media.kind,
+                    name: name,
+                    poster: nil,
+                    background: nil,
+                    logo: nil,
+                    releaseInfo: nil,
+                    rating: nil
+                )
+                let allowed = await ViewingLimitCertificationResolver.shared.isCardAllowed(
+                    probeCard,
+                    limit: viewing,
+                    client: model.client,
+                    allowNetworkRatings: true
+                )
+                guard !Task.isCancelled else { return }
+                guard allowed else {
+                    isResolvingSources = false
+                    pendingResolveRequest = nil
+                    resolveError = ViewingLimit.notice
+                    partySwitchTask = nil
+                    return
+                }
+            }
+            guard !Task.isCancelled else { return }
             let card = Card(
                 id: media.metaId,
                 kind: media.kind,
@@ -2191,6 +2246,7 @@ struct PlayerView: View {
             pendingResolveRequest = nil
             resolveError = nil
             isResolvingSources = false
+            partySwitchTask = nil
             currentRequest = nextReq
             controller.start(request: nextReq, client: model.client, fresh: true)
             attachWatchPartyIfNeeded(videoId: nextReq.videoId, notifyChanged: false)
@@ -2236,8 +2292,15 @@ struct PlayerView: View {
             episodes: episodes,
             autoStart: model.settings.autoPickSource
         )
+        partySwitchTask = nil
         if model.settings.autoPickSource {
-            resolveAndStart(targetReq, preferredBingeGroup: nil, fresh: true, notifyPartyMediaChange: false)
+            resolveAndStart(
+                targetReq,
+                preferredBingeGroup: nil,
+                fresh: true,
+                notifyPartyMediaChange: false,
+                cancelPartySwitch: false
+            )
         } else {
             switchSourceIsPartyFollow = true
             switchSourceRequest = targetReq
@@ -2253,9 +2316,14 @@ struct PlayerView: View {
         _ req: SourceSheetRequest,
         preferredBingeGroup: String?,
         fresh: Bool,
-        notifyPartyMediaChange: Bool = true
+        notifyPartyMediaChange: Bool = true,
+        cancelPartySwitch: Bool = true
     ) {
         cancelTransientGestures()
+        if cancelPartySwitch {
+            partySwitchTask?.cancel()
+            partySwitchTask = nil
+        }
         resolveTask?.cancel()
         controller.cancelUpNext()
         controller.setPaused(true)
