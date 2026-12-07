@@ -8,8 +8,8 @@ const REPEATABLE_ACTIONS: ReadonlySet<Action | "escape"> = new Set(["seekBack", 
 const PROMPT_ZONES = ".next-up, .skip-button, .rating-prompt, .player-status, .sleep-prompt, .sleep-ended";
 const CHROME_ZONES = ".player-bottom, .player-top, .player-center, .player-yt-bar, .dk-pl-top, .dk-pl-bottom, .dk-pl-center";
 const OPEN_DIALOG =
-  '[role="dialog"]:not([hidden]):not([aria-hidden="true"]):not([data-closed]):not([data-open="false"]):not(.dk-dlg-frame):not(.ps-sheet), ' +
-  '[role="alertdialog"]:not([hidden]):not([aria-hidden="true"]):not([data-closed]):not([data-open="false"])';
+  '[role="dialog"]:not([hidden]):not([aria-hidden="true"]):not([data-closed]):not([data-open="false"]):not(.dk-dlg-frame):not(.ps-sheet):not(.options-overlay):not(.source-info):not(.sleep-ended):not(.dk-pl-sheet-layer), ' +
+  '[role="alertdialog"]:not([hidden]):not([aria-hidden="true"]):not([data-closed]):not([data-open="false"]):not(.sleep-prompt)';
 
 const isBack = (e: KeyboardEvent) => e.key === "Escape" || (isTvMode() && (e.key === "Backspace" || e.key === "GoBack" || e.key === "BrowserBack"));
 
@@ -36,15 +36,16 @@ export function usePlayerKeyboard(
       if (e.defaultPrevented || isSettingsOpen()) return;
       if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement || e.target instanceof HTMLSelectElement) return;
       const target = e.target as HTMLElement | null;
-      if (target?.closest?.("[aria-haspopup=listbox], [role=listbox], .srcf-popover, [role=menu], .party-link-confirm, [role=dialog]:not(.sleep-ended):not(.dk-pl-sheet-layer), [role=alertdialog]:not(.sleep-prompt)")) return;
-      if ((e.key === " " || e.key === "Enter") && target?.closest?.(".dk-pl-sheet-layer")) return;
       if (target?.closest?.(".source-info, .tv-source-menu")) {
         if (isBack(e) && dismissTop()) e.preventDefault();
         return;
       }
+      if (target?.closest?.("[aria-haspopup=listbox], [role=listbox], .srcf-popover, [role=menu], .party-link-confirm")) return;
+      if (target?.closest?.("[role=dialog]:not(.sleep-ended):not(.dk-pl-sheet-layer):not(.options-overlay), [role=alertdialog]:not(.sleep-prompt)")) return;
+      if ((e.key === " " || e.key === "Enter") && target?.closest?.(".dk-pl-sheet-layer")) return;
       if (isBack(e)) {
         if (dismissTop()) { e.preventDefault(); return; }
-        if (target?.closest?.("[role=dialog], [role=alertdialog]") || hasOpenDialog()) return;
+        if (hasOpenDialog()) return;
       }
 
       const dir = KEY_DIRS[e.key];
