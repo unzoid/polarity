@@ -48,13 +48,14 @@ final class MpvVideoView: UIView {
     required init?(coder: NSCoder) { fatalError("not from a storyboard") }
 
     deinit {
-        renderer.free(allowGL: nil)
+        renderer.free(allowGL: nil, then: nil)
     }
 
     /// Safe off-main-actor handle used by `MpvPlayer.deinit` if `invalidate()` was never called.
-    nonisolated var rendererTeardown: @Sendable () -> Void {
+    /// Invokes `onRenderFreed` only after `mpv_render_context_free` has completed on the draw queue.
+    nonisolated var rendererTeardown: @Sendable (@escaping @Sendable () -> Void) -> Void {
         let renderer = self.renderer
-        return { renderer.free(allowGL: nil) }
+        return { onRenderFreed in renderer.free(allowGL: nil, then: onRenderFreed) }
     }
 
     override func didMoveToWindow() {
@@ -104,7 +105,7 @@ final class MpvVideoView: UIView {
         link?.invalidate()
         link = nil
         NotificationCenter.default.removeObserver(self)
-        renderer.free(allowGL: UIApplication.shared.applicationState != .background)
+        renderer.free(allowGL: UIApplication.shared.applicationState != .background, then: nil)
     }
 }
 
@@ -124,9 +125,15 @@ private final class MpvRenderer: @unchecked Sendable {
 
     private let context: EAGLContext
     private let queue = DispatchQueue(label: "polarity.mpv-draw")
+    private let glLock = NSLock()
     private let flags = DrawFlags()
     private var flagsRef: Unmanaged<DrawFlags>?
     private var render: OpaquePointer? // `queue` only, after init
+    private var renderFreed = false // `queue` only
+    private var deferredScheduled = false // `queue` only
+    private var deferredKeepAlive: MpvRenderer? // `queue` only
+    private var onRenderFreedCallbacks: [@Sendable () -> Void] = [] // `queue` only
+    @MainActor private var deferredObservers: [NSObjectProtocol] = []
     private var framebuffer: GLuint = 0, colour: GLuint = 0
     private var width: GLint = 0, height: GLint = 0
 
@@ -171,21 +178,25 @@ private final class MpvRenderer: @unchecked Sendable {
         }
         guard flags.deactivate() else { return }
         queue.sync {
-            guard self.render != nil, EAGLContext.setCurrent(self.context) else { return }
+            glLock.lock()
+            defer { glLock.unlock() }
+            guard !self.renderFreed, self.render != nil, EAGLContext.setCurrent(self.context) else { return }
             glFinish()
             EAGLContext.setCurrent(nil)
         }
     }
 
     /// Allocates/resizes `CAEAGLLayer` renderbuffer storage synchronously on the main thread while
-    /// `flags.drawing` holds `queue` idle, then dispatches drawing to `queue`.
+    /// `glLock` serializes `EAGLContext` against any off-main teardown, then dispatches drawing to `queue`.
     @MainActor
     func drawIfNeeded(on layer: CAEAGLLayer) {
         guard let needsResize = flags.beginDraw() else { return }
-        if needsResize {
+        if needsResize || width <= 0 || height <= 0 {
             makeBuffersOnMain(on: layer)
         }
         guard width > 0, height > 0 else {
+            // Re-arm resize/redraw so transient drawable allocation failures recover on the next tick.
+            flags.markResized()
             flags.finishDrawing()
             return
         }
@@ -202,6 +213,13 @@ private final class MpvRenderer: @unchecked Sendable {
     /// (Re)makes the framebuffer at the layer's current size strictly on the main thread.
     @MainActor
     private func makeBuffersOnMain(on layer: CAEAGLLayer) {
+        glLock.lock()
+        defer { glLock.unlock() }
+        guard flags.isDrawable else {
+            width = 0
+            height = 0
+            return
+        }
         guard EAGLContext.setCurrent(context) else {
             width = 0
             height = 0
@@ -230,6 +248,8 @@ private final class MpvRenderer: @unchecked Sendable {
     }
 
     private func draw(fbo: GLuint, colour: GLuint, width: GLint, height: GLint) {
+        glLock.lock()
+        defer { glLock.unlock() }
         guard flags.isDrawable, let render else { return }
         guard EAGLContext.setCurrent(context) else { return }
         defer { EAGLContext.setCurrent(nil) }
@@ -257,37 +277,139 @@ private final class MpvRenderer: @unchecked Sendable {
         mpv_render_context_report_swap(render)
     }
 
-    /// Frees the render context with its GL context current in the foreground, skipping GL commands
-    /// while backgrounded so tvOS never terminates the app for background GPU usage.
-    func free(allowGL: Bool?) {
-        let (alreadyInvalidated, wasActive) = flags.invalidate()
-        guard !alreadyInvalidated else { return }
+    /// Frees the render context with its GL context current in the foreground, always synchronizing
+    /// on `queue.sync` before invoking `onRenderFreed`. While backgrounded (`canUseGL == false`),
+    /// skips GL calls and defers `mpv_render_context_free` + `onRenderFreed` until the app returns
+    /// to the foreground so tvOS never kills the app for background GPU usage and `render_free`
+    /// never runs with a nil `EAGLContext`.
+    func free(allowGL: Bool?, then onRenderFreed: (@Sendable () -> Void)?, fromDeferred: Bool = false) {
+        let (_, wasActive) = flags.invalidate()
         let canUseGL = allowGL ?? wasActive
+        var callbacksToRun: [@Sendable () -> Void] = []
+        var shouldScheduleDeferred = false
+
         queue.sync {
-            let hasContext = canUseGL && EAGLContext.setCurrent(self.context)
-            if !hasContext {
-                EAGLContext.setCurrent(nil)
+            glLock.lock()
+            defer { glLock.unlock() }
+
+            if fromDeferred {
+                self.deferredScheduled = false
             }
+            if let onRenderFreed {
+                self.onRenderFreedCallbacks.append(onRenderFreed)
+            }
+            if self.renderFreed {
+                callbacksToRun = self.onRenderFreedCallbacks
+                self.onRenderFreedCallbacks.removeAll()
+                return
+            }
+
             if let render = self.render {
+                // Safe without a GL context per `render.h`: stops frame-ready callbacks immediately.
                 mpv_render_context_set_update_callback(render, nil, nil)
-                mpv_render_context_free(render)
-                self.render = nil
             }
-            if hasContext, self.framebuffer != 0 {
-                glDeleteFramebuffers(1, &self.framebuffer)
-                glDeleteRenderbuffers(1, &self.colour)
+            if let ref = self.flagsRef {
+                ref.release()
+                self.flagsRef = nil
             }
-            self.framebuffer = 0
-            self.colour = 0
-            self.width = 0
-            self.height = 0
-            if hasContext {
+
+            if self.render == nil && self.framebuffer == 0 {
+                self.renderFreed = true
+                self.deferredKeepAlive = nil
+                callbacksToRun = self.onRenderFreedCallbacks
+                self.onRenderFreedCallbacks.removeAll()
+                return
+            }
+
+            if canUseGL && EAGLContext.setCurrent(self.context) {
+                if let render = self.render {
+                    mpv_render_context_free(render)
+                    self.render = nil
+                }
+                if self.framebuffer != 0 {
+                    glDeleteFramebuffers(1, &self.framebuffer)
+                    glDeleteRenderbuffers(1, &self.colour)
+                }
+                self.framebuffer = 0
+                self.colour = 0
+                self.width = 0
+                self.height = 0
                 glFinish()
                 EAGLContext.setCurrent(nil)
+                self.renderFreed = true
+                self.deferredKeepAlive = nil
+                callbacksToRun = self.onRenderFreedCallbacks
+                self.onRenderFreedCallbacks.removeAll()
+            } else if !self.deferredScheduled {
+                self.deferredScheduled = true
+                self.deferredKeepAlive = self
+                shouldScheduleDeferred = true
             }
         }
-        flagsRef?.release()
-        flagsRef = nil
+
+        if shouldScheduleDeferred {
+            scheduleDeferredForegroundCleanup(checkNow: !fromDeferred)
+        }
+        for callback in callbacksToRun {
+            callback()
+        }
+    }
+
+    private func scheduleDeferredForegroundCleanup(checkNow: Bool) {
+        DispatchQueue.main.async { [weak self] in
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                if checkNow && UIApplication.shared.applicationState != .background {
+                    self.triggerDeferredForegroundCleanup()
+                    return
+                }
+                if self.deferredObservers.isEmpty {
+                    let center = NotificationCenter.default
+                    let obs1 = center.addObserver(
+                        forName: UIApplication.willEnterForegroundNotification,
+                        object: nil,
+                        queue: .main
+                    ) { [weak self] _ in
+                        MainActor.assumeIsolated {
+                            self?.triggerDeferredForegroundCleanup()
+                        }
+                    }
+                    let obs2 = center.addObserver(
+                        forName: UIApplication.didBecomeActiveNotification,
+                        object: nil,
+                        queue: .main
+                    ) { [weak self] _ in
+                        MainActor.assumeIsolated {
+                            self?.triggerDeferredForegroundCleanup()
+                        }
+                    }
+                    self.deferredObservers = [obs1, obs2]
+                }
+                if checkNow && UIApplication.shared.applicationState != .background {
+                    self.triggerDeferredForegroundCleanup()
+                } else if !checkNow && UIApplication.shared.applicationState != .background {
+                    // Transient foreground `setCurrent` failure: retry gently after 200ms without spinning.
+                    DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(200)) { [weak self] in
+                        MainActor.assumeIsolated {
+                            guard let self, UIApplication.shared.applicationState != .background else { return }
+                            self.triggerDeferredForegroundCleanup()
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    @MainActor
+    private func triggerDeferredForegroundCleanup() {
+        let center = NotificationCenter.default
+        for obs in deferredObservers {
+            center.removeObserver(obs)
+        }
+        deferredObservers.removeAll()
+        DispatchQueue.global(qos: .utility).async {
+            self.free(allowGL: true, then: nil, fromDeferred: true)
+        }
     }
 }
 

@@ -74,26 +74,44 @@ final class Account: ObservableObject {
         !Task.isCancelled && generation == operationGeneration
     }
 
+    /// Refreshes `secretsLocked` from the core's latest cached account status.
+    func refreshSecretsStatus() {
+        guard let client else {
+            secretsLocked = false
+            return
+        }
+        refreshSecretsLocked(from: client.accountStatus())
+    }
+
+    private func refreshSecretsLocked(from status: AccountStatusInfo) {
+        secretsLocked = status.signedIn && (status.secretsMode == .locked || status.hasUnopenedSecrets)
+    }
+
     /// At launch: the kept session and profile, else the sign-in screen (unless skipped before).
     func start() async {
         guard state == .starting else { return }
         guard let client else {
+            secretsLocked = false
             state = .unavailable
             return
         }
         let status = client.accountStatus()
         guard status.configured else {
+            secretsLocked = false
             state = .unavailable
             return
         }
         let generation = beginOperation()
         if status.signedIn {
+            refreshSecretsLocked(from: status)
             busy = true
             defer { if generation == operationGeneration { busy = false } }
             await loadProfiles(pickSaved: true, generation: generation)
         } else if UserDefaults.standard.bool(forKey: Account.skippedKey) {
+            secretsLocked = false
             state = .watching(nil)
         } else {
+            secretsLocked = false
             state = .signedOut(problem: nil)
         }
     }
@@ -105,6 +123,7 @@ final class Account: ObservableObject {
         busy = false
         syncing = false
         signingOut = false
+        secretsLocked = false
         setPreviousProfile(nil)
         notice = nil
         state = .requesting
@@ -117,6 +136,7 @@ final class Account: ObservableObject {
         busy = false
         syncing = false
         signingOut = false
+        secretsLocked = false
         setPreviousProfile(nil)
         UserDefaults.standard.set(true, forKey: Account.skippedKey)
         state = .watching(nil)
@@ -128,6 +148,7 @@ final class Account: ObservableObject {
         busy = false
         syncing = false
         signingOut = false
+        secretsLocked = false
         setPreviousProfile(nil)
         state = .signedOut(problem: nil)
     }
@@ -153,6 +174,7 @@ final class Account: ObservableObject {
         guard !busy, let previous = previousProfile else { return }
         setPreviousProfile(nil)
         notice = nil
+        refreshSecretsStatus()
         state = .watching(previous)
     }
 
@@ -313,10 +335,12 @@ final class Account: ObservableObject {
             guard isCurrent(generation) else { return }
             let status = client.accountStatus()
             if !status.signedIn {
+                secretsLocked = false
                 setPreviousProfile(nil)
                 state = .signedOut(problem: "Your sign-in on this Apple TV has ended. Sign in again.")
             } else {
                 // Offline at launch or switch: Home works with cached data, synced again next time.
+                refreshSecretsLocked(from: status)
                 let cached = previousProfile ?? status.activeProfileId.flatMap { id in status.profiles.first { $0.id == id } }
                 setPreviousProfile(nil)
                 state = .watching(cached)
@@ -333,10 +357,12 @@ final class Account: ObservableObject {
         } else if profiles.count == 1, !profiles[0].hasPin {
             await selectProfile(profiles[0], generation: generation)
         } else if profiles.isEmpty {
+            secretsLocked = false
             setPreviousProfile(nil)
             state = .watching(nil)
             notice = "This account has no profiles yet. Make one on another device, then pick it here from Account."
         } else {
+            secretsLocked = false
             notice = nil
             state = .choosing(profiles)
         }
@@ -344,16 +370,19 @@ final class Account: ObservableObject {
 
     private func selectProfile(_ profile: AccountProfile, generation: UInt64) async {
         guard let client else { return }
+        let selectedStatus: AccountStatusInfo
         do {
-            _ = try await client.accountSelectProfile(profileId: profile.id, importLocal: false)
+            selectedStatus = try await client.accountSelectProfile(profileId: profile.id, importLocal: false)
         } catch {
             guard isCurrent(generation) else { return }
             notice = "This profile couldn't be selected right now. \(Account.describe(error))"
+            let status = client.accountStatus()
+            refreshSecretsLocked(from: status)
             if case .choosing = state {
                 return
             }
-            let status = client.accountStatus()
             if !status.signedIn {
+                secretsLocked = false
                 setPreviousProfile(nil)
                 state = .signedOut(problem: "Your sign-in on this Apple TV has ended. Sign in again.")
             } else if let activeId = status.activeProfileId,
@@ -361,14 +390,17 @@ final class Account: ObservableObject {
                 setPreviousProfile(nil)
                 state = .watching(actual)
             } else if !status.profiles.isEmpty {
+                secretsLocked = false
                 state = .choosing(status.profiles)
             } else {
+                secretsLocked = false
                 setPreviousProfile(nil)
                 state = .watching(nil)
             }
             return
         }
         guard isCurrent(generation) else { return }
+        refreshSecretsLocked(from: selectedStatus)
         setPreviousProfile(nil)
         notice = nil
         state = .watching(profile)
@@ -385,6 +417,7 @@ final class Account: ObservableObject {
             updateNotice(from: client.accountStatus())
         } catch {
             guard isCurrent(generation) else { return }
+            refreshSecretsLocked(from: client.accountStatus())
             notice = "This profile's settings couldn't be synced right now. \(Account.describe(error))"
         }
         guard isCurrent(generation) else { return }
@@ -392,7 +425,7 @@ final class Account: ObservableObject {
     }
 
     private func updateNotice(from status: AccountStatusInfo) {
-        let locked = status.secretsMode == .locked || status.hasUnopenedSecrets
+        let locked = status.signedIn && (status.secretsMode == .locked || status.hasUnopenedSecrets)
         secretsLocked = locked
         if locked {
             notice = "This profile's add-ons and keys are sealed with a passphrase. Unlock it in Account to sync them here."

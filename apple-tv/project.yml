@@ -56,6 +56,8 @@ targets:
       path: Generated/Info.plist
       properties:
         CFBundleDisplayName: Polarity
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
         UILaunchScreen: {}
         UIRequiredDeviceCapabilities: [arm64]
         # The account server, from the build settings below; empty: no sign-in, Home with the index's rows.

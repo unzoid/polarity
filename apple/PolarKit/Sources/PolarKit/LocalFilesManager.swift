@@ -71,9 +71,14 @@ public final class LocalFilesManager {
             let size = (try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize).map(Int64.init)
             let name = url.deletingPathExtension().lastPathComponent
             let canonicalPath = url.standardizedFileURL.path
+            let existing = files.first {
+                URL(fileURLWithPath: $0.fallbackPath).standardizedFileURL.path == canonicalPath
+            }
             let entry = LocalMediaFile(
+                id: existing?.id ?? UUID().uuidString,
                 name: name.isEmpty ? url.lastPathComponent : name,
                 fileSize: size,
+                addedAt: existing?.addedAt ?? Date(),
                 bookmarkData: bookmark,
                 fallbackPath: canonicalPath
             )
@@ -113,6 +118,7 @@ public final class LocalFilesManager {
     /// Resolves a persisted bookmark into a readable file URL and starts security-scoped access.
     /// Call the returned `stopAccess` closure once playback finishes.
     public func resolvePlayableURL(for file: LocalMediaFile) -> (url: URL, stopAccess: () -> Void)? {
+        let fm = FileManager.default
         if !file.bookmarkData.isEmpty {
             var stale = false
             if let resolved = try? URL(
@@ -122,24 +128,36 @@ public final class LocalFilesManager {
                 bookmarkDataIsStale: &stale
             ) {
                 let accessed = resolved.startAccessingSecurityScopedResource()
-                if stale, let refreshed = try? resolved.bookmarkData(options: .minimalBookmark, includingResourceValuesForKeys: nil, relativeTo: nil) {
-                    if let idx = files.firstIndex(where: { $0.id == file.id }) {
-                        files[idx] = LocalMediaFile(
-                            id: file.id,
-                            name: file.name,
-                            fileSize: file.fileSize,
-                            addedAt: file.addedAt,
-                            bookmarkData: refreshed,
-                            fallbackPath: resolved.path
-                        )
-                        persist()
+                var isDir: ObjCBool = false
+                let exists = fm.fileExists(atPath: resolved.path, isDirectory: &isDir)
+                let readable = exists && !isDir.boolValue && fm.isReadableFile(atPath: resolved.path)
+                if readable {
+                    if stale, let refreshed = try? resolved.bookmarkData(options: .minimalBookmark, includingResourceValuesForKeys: nil, relativeTo: nil) {
+                        if let idx = files.firstIndex(where: { $0.id == file.id }) {
+                            files[idx] = LocalMediaFile(
+                                id: file.id,
+                                name: file.name,
+                                fileSize: file.fileSize,
+                                addedAt: file.addedAt,
+                                bookmarkData: refreshed,
+                                fallbackPath: resolved.path
+                            )
+                            persist()
+                        }
                     }
+                    return (resolved, { if accessed { resolved.stopAccessingSecurityScopedResource() } })
                 }
-                return (resolved, { if accessed { resolved.stopAccessingSecurityScopedResource() } })
+                if accessed {
+                    resolved.stopAccessingSecurityScopedResource()
+                }
             }
         }
         let fallback = URL(fileURLWithPath: file.fallbackPath)
-        guard FileManager.default.fileExists(atPath: fallback.path) else { return nil }
+        var isDir: ObjCBool = false
+        guard fm.fileExists(atPath: fallback.path, isDirectory: &isDir),
+              !isDir.boolValue,
+              fm.isReadableFile(atPath: fallback.path)
+        else { return nil }
         return (fallback, {})
     }
 
