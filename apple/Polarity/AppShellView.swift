@@ -32,8 +32,12 @@ struct AppShellView: View {
     @State private var presentedModal: RootModal?
     @State private var lastPresentedModal: RootModal?
     @State private var queuedModal: RootModal?
+    @State private var pendingHandoffModal: RootModal?
     @State private var isDismissingModal = false
     @State private var handoffTask: Task<Void, Never>?
+    @State private var dismissSafetyTask: Task<Void, Never>?
+    @State private var lastObservedTab: AppTab?
+    @State private var suppressDrawerCloseOnNextTabChange = false
 
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @Environment(\.motionReduced) private var reduceMotion
@@ -65,6 +69,7 @@ struct AppShellView: View {
                     lastPresentedModal = current
                     isDismissingModal = true
                     presentedModal = nil
+                    scheduleDismissSafetyGuard(for: current)
                 }
             }
         )
@@ -81,6 +86,7 @@ struct AppShellView: View {
                     lastPresentedModal = current
                     isDismissingModal = true
                     presentedModal = nil
+                    scheduleDismissSafetyGuard(for: current)
                 }
             }
         )
@@ -132,6 +138,7 @@ struct AppShellView: View {
         .environment(\.titleDrawer, drawer)
         .environment(\.polarToast, toastCenter)
         .onAppear {
+            lastObservedTab = model.selectedTab
             syncInitialModalState()
             if let route = model.pendingNotificationRoute {
                 handleNotificationRoute(route)
@@ -153,7 +160,15 @@ struct AppShellView: View {
         .onChange(of: model.pendingNotificationRoute) { _, route in
             handleNotificationRoute(route)
         }
-        .onChange(of: model.selectedTab) { _, _ in
+        .onChange(of: model.selectedTab) { _, nextTab in
+            lastObservedTab = nextTab
+            if suppressDrawerCloseOnNextTabChange {
+                suppressDrawerCloseOnNextTabChange = false
+                return
+            }
+            if case .detail = model.pendingNotificationRoute {
+                return
+            }
             if drawer.isPresented {
                 drawer.finishClose()
             }
@@ -291,21 +306,50 @@ struct AppShellView: View {
         }
     }
 
+    private func isModelFlagTrue(_ modal: RootModal) -> Bool {
+        switch modal {
+        case .settings: model.showingSettings
+        case .profileSwitcher: model.showingProfileSwitcher
+        case .watchParty: model.showingWatchParty
+        case .signIn: model.showingSignIn
+        }
+    }
+
+    private func scheduleDismissSafetyGuard(for modal: RootModal) {
+        dismissSafetyTask?.cancel()
+        dismissSafetyTask = Task { @MainActor in
+            // If UIKit dropped a colliding presentation, `onDismiss` never fires; recover cleanly so
+            // `isDismissingModal` can never wedge root modals permanently (`APPLE-9`).
+            try? await Task.sleep(for: .milliseconds(600))
+            guard !Task.isCancelled, isDismissingModal, presentedModal == nil else { return }
+            handleModalDismissed(modal)
+        }
+    }
+
     private func handleModelFlagChange(_ modal: RootModal, isPresented: Bool) {
         if isPresented {
             requestModal(modal)
         } else if presentedModal == modal {
+            handoffTask?.cancel()
+            handoffTask = nil
+            pendingHandoffModal = nil
             lastPresentedModal = modal
             isDismissingModal = true
             presentedModal = nil
+            scheduleDismissSafetyGuard(for: modal)
         } else if queuedModal == modal {
             queuedModal = nil
+        } else if pendingHandoffModal == modal {
+            handoffTask?.cancel()
+            handoffTask = nil
+            pendingHandoffModal = nil
         }
     }
 
     private func requestModal(_ target: RootModal) {
         handoffTask?.cancel()
         handoffTask = nil
+        pendingHandoffModal = nil
 
         if presentedModal == target {
             return
@@ -318,10 +362,13 @@ struct AppShellView: View {
             isDismissingModal = true
             setModelFlag(current, false)
             presentedModal = nil
+            scheduleDismissSafetyGuard(for: current)
         } else if isDismissingModal {
             // A previous modal is mid-dismissal in the same runloop tick; wait for `onDismiss`.
             queuedModal = target
         } else {
+            dismissSafetyTask?.cancel()
+            dismissSafetyTask = nil
             for other in RootModal.allCases where other != target {
                 setModelFlag(other, false)
             }
@@ -331,9 +378,11 @@ struct AppShellView: View {
     }
 
     private func handleModalDismissed(_ dismissed: RootModal?) {
+        dismissSafetyTask?.cancel()
+        dismissSafetyTask = nil
         isDismissingModal = false
         if let dismissed {
-            if queuedModal != dismissed {
+            if queuedModal != dismissed && pendingHandoffModal != dismissed {
                 setModelFlag(dismissed, false)
             }
             if presentedModal == dismissed {
@@ -344,10 +393,13 @@ struct AppShellView: View {
         queuedModal = nil
         setModelFlag(next, true)
         handoffTask?.cancel()
+        pendingHandoffModal = next
         handoffTask = Task { @MainActor in
             // Give UIKit one beat to complete modal presentation-controller teardown.
             try? await Task.sleep(for: .milliseconds(80))
-            guard !Task.isCancelled else { return }
+            guard !Task.isCancelled, pendingHandoffModal == next else { return }
+            pendingHandoffModal = nil
+            guard isModelFlagTrue(next) else { return }
             if presentedModal == nil && !isDismissingModal {
                 lastPresentedModal = next
                 presentedModal = next
@@ -445,6 +497,9 @@ struct AppShellView: View {
         model.pendingNotificationRoute = nil
         switch route {
         case let .detail(kind, id):
+            if let lastObservedTab, lastObservedTab != model.selectedTab {
+                suppressDrawerCloseOnNextTabChange = true
+            }
             let existing = model.library.first(where: { $0.id == id })?.asCard
                 ?? model.continueWatching.first(where: { $0.metaId == id })?.asCard
             let card = existing ?? Card(
@@ -492,7 +547,7 @@ private struct ShellModalStyle: ViewModifier {
         let _ = PolarFont.applyFontPreference(settings.uiFont)
         content
             .font(.polar(.body))
-            .polarPreferences(settings)
+            .polarityPreferences(settings)
             .preferredColorScheme(settings.resolvedColorScheme)
             .tint(PolarColors.ink)
             .environment(\.polarToast, toastCenter)

@@ -307,6 +307,9 @@ struct AccountView: View {
             }
         }
         .navigationTitle("Account")
+        .onAppear {
+            account.refreshSecretsStatus()
+        }
         .sheet(isPresented: $showingUnlock) {
             VStack(spacing: 32) {
                 Text("Unlock Sync Passphrase").font(.title2).bold()

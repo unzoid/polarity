@@ -1,4 +1,5 @@
 import { type ReactNode, useLayoutEffect, useRef } from "react";
+import { useTvMode } from "../tv/tvMode";
 import { Tip } from "./ui/Tooltip";
 
 interface Option<T extends string | number> {
@@ -7,7 +8,9 @@ interface Option<T extends string | number> {
   icon?: ReactNode;
 }
 
-export function Segmented<T extends string | number>({ options, value, onChange, label, variant = "default" }: { options: Option<T>[]; value: T; onChange: (v: T) => void; label: string; variant?: "default" | "large" }) {
+export function Segmented<T extends string | number>({ options, value, onChange, label, variant = "default", tv }: { options: Option<T>[]; value: T; onChange: (v: T) => void; label: string; variant?: "default" | "large"; tv?: boolean }) {
+  const tvMode = useTvMode();
+  const isTv = tv ?? tvMode;
   const list = useRef<HTMLDivElement>(null);
   const active = useRef<HTMLDivElement>(null);
   const instant = useRef(true);
@@ -37,7 +40,17 @@ export function Segmented<T extends string | number>({ options, value, onChange,
 
   const onKeyDown = (e: React.KeyboardEvent) => {
     const step = e.key === "ArrowRight" ? 1 : e.key === "ArrowLeft" ? -1 : 0;
-    if (!step) return;
+    if (!step || !options.length) return;
+    if (isTv) {
+      const items = [...(list.current?.querySelectorAll<HTMLElement>("[role=radio]") ?? [])];
+      const focused = items.indexOf(document.activeElement as HTMLElement);
+      const cur = focused >= 0 ? focused : options.findIndex((x) => x.id === value);
+      const nextIdx = cur + step;
+      if (nextIdx < 0 || nextIdx >= options.length) return;
+      e.preventDefault();
+      items[nextIdx]?.focus();
+      return;
+    }
     e.preventDefault();
     const o = options[(options.findIndex((x) => x.id === value) + step + options.length) % options.length];
     select(o.id, true);
@@ -53,7 +66,7 @@ export function Segmented<T extends string | number>({ options, value, onChange,
             role="radio"
             data-id={o.id}
             aria-checked={o.id === value}
-            tabIndex={o.id === value ? 0 : -1}
+            tabIndex={isTv || o.id === value ? 0 : -1}
             className="segmented-item t-callout"
             onPointerDown={() => select(o.id)}
             onClick={(e) => select(o.id, e.detail === 0)}

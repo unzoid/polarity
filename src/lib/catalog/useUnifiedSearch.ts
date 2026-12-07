@@ -31,7 +31,7 @@ import {
   viewingLimitToCertMax,
   type QuickRefiner,
 } from "./smartSearch";
-import { useViewingLimit } from "./viewingLimit";
+import { useViewingLimit, withinLimit, type ViewingLimit } from "./viewingLimit";
 
 export type UnifiedSearchEntry =
   | { kind: "meta"; id: string; item: MetaPreview; hit?: SmartHit; hydrated?: HydratedMeta }
@@ -175,6 +175,12 @@ function sortTierNonAnime(list: RankedCandidate[]): RankedCandidate[] {
   return interleaveEntries(series, movies);
 }
 
+export function isUnifiedEntryWithinLimit(entry: UnifiedSearchEntry, viewing: ViewingLimit): boolean {
+  if (viewing.limit === null) return true;
+  if (entry.kind === "anime") return !entry.anime.mature && withinLimit(entry.anime, viewing);
+  return withinLimit(entry.item, viewing);
+}
+
 function entryFromSmart(item: SmartSearchItemV2, hydrated?: HydratedMeta): UnifiedSearchEntry {
   if (item.hit.mediaType === "anime") {
     const anime = smartHitToAnimeItem(item, hydrated);
@@ -210,6 +216,8 @@ export function useUnifiedSearch({
 
   const { animeEnabled, animeTitles } = usePrefs();
   const viewing = useViewingLimit();
+  const viewingKey = `${viewing.limit ?? "none"}:${viewing.hideUnrated ? 1 : 0}`;
+  const lastSettledViewingRef = useRef(viewingKey);
   const certMax = viewingLimitToCertMax(viewing.limit);
 
   // Dismissed Rust signal IDs & literal disambiguation state, synchronously keyed to the active query/pivot.
@@ -334,19 +342,21 @@ export function useUnifiedSearch({
     const d = smartQuery.data;
     if (!d || !hasQuery || smartQuery.isPlaceholderData) return undefined;
     if (d.query.trim() !== activeFastQuery.trim()) return undefined;
+    lastSettledViewingRef.current = viewingKey;
     return d;
-  }, [smartQuery.data, smartQuery.isPlaceholderData, hasQuery, activeFastQuery]);
+  }, [smartQuery.data, smartQuery.isPlaceholderData, hasQuery, activeFastQuery, viewingKey]);
 
   // Display-stable payload: while a new keystroke's <5ms Rust query is in flight, retain the
   // prior query's results/mode so cards, pills, and semantic glimmer never drop out or flash
-  // skeletons mid-typing. Disambiguation (`forceLiteral`) opts out so literal switch is crisp.
+  // skeletons mid-typing. Disambiguation (`forceLiteral`) and viewing-limit changes opt out.
   const displaySmartData = useMemo(() => {
     if (smartData) return smartData;
     if (!hasQuery || forceLiteral) return undefined;
+    if (lastSettledViewingRef.current !== viewingKey) return undefined;
     const d = smartQuery.data;
     if (!d || !smartQuery.isPlaceholderData) return undefined;
     return d;
-  }, [smartData, hasQuery, forceLiteral, smartQuery.data, smartQuery.isPlaceholderData]);
+  }, [smartData, hasQuery, forceLiteral, viewingKey, smartQuery.data, smartQuery.isPlaceholderData]);
 
   const smartHits = displaySmartData?.hits ?? EMPTY_HITS;
   const smartNeighbors = displaySmartData?.neighbors ?? EMPTY_HITS;
@@ -428,7 +438,11 @@ export function useUnifiedSearch({
     cleanNetQuery.length >= searchMinLength(cleanNetQuery) &&
     (isPureGenreQuery || (wantLiveText && strictIntent?.kind !== "person"));
   const animeLive = useAnimeSearchCatalog(wantLiveAnime ? cleanNetQuery : "");
-  const liveAnimeItems = wantLiveAnime && netAligned ? animeLive.items : undefined;
+  const liveAnimeItems = useMemo(() => {
+    const raw = wantLiveAnime && netAligned ? animeLive.items : undefined;
+    if (!raw || viewing.limit === null) return raw;
+    return raw.filter((a) => !a.mature && withinLimit(a, viewing));
+  }, [wantLiveAnime, netAligned, animeLive.items, viewing]);
 
   // Cumulative per-QueryClient hydration cache so cards staying on screen across keystrokes
   // NEVER revert their hydrated TMDB poster back to Metahub or trigger redundant hydration calls.
@@ -557,6 +571,7 @@ export function useUnifiedSearch({
     const animeList: UnifiedSearchEntry[] = [];
 
     const pushEntry = (entry: UnifiedSearchEntry, bucket: "movie" | "series" | "anime") => {
+      if (!isUnifiedEntryWithinLimit(entry, viewing)) return;
       const rawId = entry.kind === "anime" ? entry.anime.id : entry.item.id;
       if (seen.has(rawId)) return;
       seen.add(rawId);
@@ -646,7 +661,7 @@ export function useUnifiedSearch({
       title: string,
       hit?: SmartHit,
     ) => {
-      if (byId.has(rawId)) return;
+      if (byId.has(rawId) || !isUnifiedEntryWithinLimit(entry, viewing)) return;
       const lexicalTier = titleMatchTier(title, cleanFastQuery);
       let tier = lexicalTier;
       if (hit?.exactTitle) tier = 0;
@@ -749,6 +764,7 @@ export function useUnifiedSearch({
     liveAnimeItems,
     animeTitles,
     isPureGenreQuery,
+    viewing,
   ]);
 
   // Dedicated "More Like <Title>" neighbors shelf preserved on ExactTitle / FuzzyTitle queries
@@ -772,12 +788,14 @@ export function useUnifiedSearch({
     for (const n of smartNeighbors) {
       if (seen.has(n.hit.id) || topIds.has(n.hit.id)) continue;
       if (n.hit.mediaType === "anime" && !allowAnime) continue;
-      seen.add(n.hit.id);
       const hydrated = hydratedById.get(n.hit.id);
-      out.push(entryFromSmart(n, hydrated));
+      const entry = entryFromSmart(n, hydrated);
+      if (!isUnifiedEntryWithinLimit(entry, viewing)) continue;
+      seen.add(n.hit.id);
+      out.push(entry);
     }
     return { neighbors: out, neighborsTitle: out.length ? `More Like ${anchorTitle}` : null };
-  }, [smartNeighbors, intent, allowAnime, hydratedById, topIds]);
+  }, [smartNeighbors, intent, allowAnime, hydratedById, topIds, viewing]);
 
   const correctedTitle =
     intent?.kind === "fuzzyTitle"

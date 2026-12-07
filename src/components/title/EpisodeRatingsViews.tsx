@@ -36,7 +36,7 @@ export function EpisodeRatingsViews({ grid, onOpen, tv = false }: { grid: Rating
   return (
     <div className="ratings-views" data-view={view}>
       <div className="ratings-views-bar" onKeyDownCapture={() => (byKey.current = true)} onPointerDownCapture={() => (byKey.current = false)}>
-        <Segmented label="Chart" value={view} onChange={pick} options={VIEWS} />
+        <Segmented label="Chart" value={view} onChange={pick} options={VIEWS} tv={tv} />
         {view === "grid" && (
           <div className="ratings-axis" role="radiogroup" aria-label="Grid orientation">
             {([
@@ -208,7 +208,7 @@ function Timeline({ grid, onOpen, tv }: { grid: RatingGrid; onOpen: (v: Video) =
   return (
     <div className="ratings-timeline">
       <div className="ratings-timeline-bar">
-        <Segmented label="Points" value={by} onChange={(v) => { setBy(v); setHover(null); }} options={[{ id: "episodes", label: "Episodes" }, { id: "seasons", label: "Seasons" }]} />
+        <Segmented label="Points" value={by} onChange={(v) => { setBy(v); setHover(null); }} options={[{ id: "episodes", label: "Episodes" }, { id: "seasons", label: "Seasons" }]} tv={tv} />
         {by === "episodes" && <label className="ratings-timeline-trend t-callout">Trendline<Switch checked={showTrend} onChange={setShowTrend} /></label>}
       </div>
       <div

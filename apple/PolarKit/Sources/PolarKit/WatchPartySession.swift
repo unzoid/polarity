@@ -26,6 +26,7 @@ public final class WatchPartySession {
     private var lastRemoteActionAt: Date = .distantPast
     private var lastResyncCount: UInt64 = 0
     private var reconnecting = false
+    private var reconnectAttempts = 0
 
     public init(client: PolarClient? = nil) {
         self.client = client
@@ -65,6 +66,7 @@ public final class WatchPartySession {
             return nil
         }
         errorMessage = nil
+        reconnectAttempts = 0
         let started = client.partyStart(media: media, position: position, paused: paused)
         applyOutbound(started.outbound)
         refreshState()
@@ -78,6 +80,7 @@ public final class WatchPartySession {
             return
         }
         errorMessage = nil
+        reconnectAttempts = 0
         do {
             let joined = try client.partyJoin(code: code)
             applyOutbound(joined.outbound)
@@ -231,6 +234,7 @@ public final class WatchPartySession {
         if let client, let controller = attachedController {
             let actions = client.partyFollowerDetach()
             applyFollowerActions(actions, to: controller)
+            controller.setTemporarySpeed(nil)
             applyOutbound(client.partySetAway(away: true))
         }
         attachedController = nil
@@ -301,7 +305,7 @@ public final class WatchPartySession {
             duration: controller.duration,
             paused: controller.paused,
             ended: controller.duration > 0 && controller.position >= controller.duration - 0.5,
-            playbackRate: controller.speed,
+            playbackRate: controller.effectiveSpeed,
             started: started,
             buffering: controller.buffering
         )
@@ -326,8 +330,8 @@ public final class WatchPartySession {
                 controller.seek(to: position)
                 lastObservedPosition = position
             case let .setRate(rate):
-                if abs(controller.speed - rate) > 0.005 {
-                    controller.setSpeed(rate)
+                if abs(controller.effectiveSpeed - rate) > 0.005 {
+                    controller.setTemporarySpeed(abs(rate - controller.speed) <= 0.005 ? nil : rate)
                 }
             }
         }
@@ -344,9 +348,14 @@ public final class WatchPartySession {
             let plan = try await client.partySocketPlan()
             guard generation == socketGeneration, state != nil else { return }
             guard let url = URL(string: plan.wsUrl) else {
-                errorMessage = "Invalid Realtime WebSocket URL."
+                handleSocketPlanFailure(
+                    client: client,
+                    generation: generation,
+                    reason: "Invalid Realtime WebSocket URL."
+                )
                 return
             }
+            errorMessage = nil
             let task = URLSession.shared.webSocketTask(with: url)
             self.socket = task
             task.resume()
@@ -358,6 +367,8 @@ public final class WatchPartySession {
                     do {
                         let message = try await task.receive()
                         guard let self, !Task.isCancelled, self.socketGeneration == generation else { break }
+                        self.reconnectAttempts = 0
+                        self.errorMessage = nil
                         switch message {
                         case let .string(text):
                             let out = client.partyReceiveFrame(rawJson: text)
@@ -382,18 +393,59 @@ public final class WatchPartySession {
                 }
             }
 
-            tickTask = Task { [weak self] in
-                while !Task.isCancelled {
-                    try? await Task.sleep(for: .milliseconds(500))
-                    guard let self, !Task.isCancelled, self.socketGeneration == generation else { break }
-                    let out = client.partyTick()
-                    self.applyOutbound(out)
-                    self.refreshState()
-                }
-            }
+            ensureTickLoop(client: client, generation: generation)
         } catch {
             guard generation == socketGeneration else { return }
-            errorMessage = error.localizedDescription
+            handleSocketPlanFailure(
+                client: client,
+                generation: generation,
+                reason: error.localizedDescription
+            )
+        }
+    }
+
+    private func handleSocketPlanFailure(client: PolarClient, generation: UInt64, reason: String) {
+        errorMessage = reason
+        refreshState()
+        guard state != nil else { return }
+        let out = client.partyTransportClosed(reason: reason)
+        applyOutbound(out)
+        refreshState()
+        if state != nil {
+            ensureTickLoop(client: client, generation: generation)
+            if !out.close && !reconnecting {
+                scheduleReconnect()
+            }
+        }
+    }
+
+    private func ensureTickLoop(client: PolarClient, generation: UInt64) {
+        tickTask?.cancel()
+        tickTask = Task { [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .milliseconds(500))
+                guard let self, !Task.isCancelled, self.socketGeneration == generation else { break }
+                let out = client.partyTick()
+                self.applyOutbound(out)
+                self.refreshState()
+            }
+        }
+    }
+
+    private func scheduleReconnect() {
+        guard !reconnecting, state != nil else { return }
+        reconnecting = true
+        reconnectAttempts += 1
+        let exponent = min(reconnectAttempts - 1, 4)
+        let delaySeconds = min(15.0, Double(1 << exponent))
+        reconnectTask?.cancel()
+        reconnectTask = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(delaySeconds))
+            guard let self, !Task.isCancelled else { return }
+            self.reconnecting = false
+            if self.state != nil {
+                await self.connectSocket()
+            }
         }
     }
 
@@ -406,16 +458,7 @@ public final class WatchPartySession {
             sendRawText(frame)
         }
         if outbound.reconnect && !reconnecting {
-            reconnecting = true
-            reconnectTask?.cancel()
-            reconnectTask = Task { [weak self] in
-                try? await Task.sleep(for: .seconds(1))
-                guard let self, !Task.isCancelled else { return }
-                self.reconnecting = false
-                if self.state != nil {
-                    await self.connectSocket()
-                }
-            }
+            scheduleReconnect()
         }
     }
 
@@ -461,9 +504,12 @@ public final class WatchPartySession {
         socket.cancel(with: .normalClosure, reason: nil)
     }
 
-    private func detachAndCloseSocket(flushing frames: [String]) {
+    private func detachAndCloseSocket(flushing frames: [String], resetBackoff: Bool = true) {
         socketGeneration &+= 1
         reconnecting = false
+        if resetBackoff {
+            reconnectAttempts = 0
+        }
         reconnectTask?.cancel()
         reconnectTask = nil
         receiveTask?.cancel()
@@ -483,6 +529,6 @@ public final class WatchPartySession {
     }
 
     private func tearDownSocket() {
-        detachAndCloseSocket(flushing: [])
+        detachAndCloseSocket(flushing: [], resetBackoff: false)
     }
 }

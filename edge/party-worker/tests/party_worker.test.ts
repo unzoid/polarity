@@ -10,7 +10,11 @@ import {
 import partyWorker, { type Env } from "../src/index";
 import {
   ANCHOR_WIRE_LEN,
+  MAX_ANCHOR_POS_S,
+  MAX_PLAYBACK_RATE,
+  MIN_PLAYBACK_RATE,
   NTP_WIRE_LEN,
+  U64_MAX,
   decodeNtpPacket,
   decodeTimelineAnchor,
   encodeNtpPacket,
@@ -106,7 +110,8 @@ describe("Polarity Edge Watch-Party Worker (DO Hibernation + 48B Timeline-Anchor
     const ok = await verifyGuestToken(token, secret);
     expect(ok).toEqual(identity);
 
-    const tampered = token.slice(0, -1) + (token.endsWith("A") ? "B" : "A");
+    // Flip a non-padding character of the base64url HMAC-SHA256 signature (last char has 2 ignored trailing padding bits).
+    const tampered = token.slice(0, -2) + (token.at(-2) === "A" ? "B" : "A") + token.slice(-1);
     expect(await verifyGuestToken(tampered, secret)).toBeNull();
     expect(await verifyGuestToken(token, "wrong-secret")).toBeNull();
   });
@@ -544,5 +549,226 @@ describe("Polarity Edge Watch-Party Worker (DO Hibernation + 48B Timeline-Anchor
     nowSec += 25;
     expect(await verifySupabaseJwt(await k3.sign(nowSec + 600), url, { fetchFn, nowSec })).not.toBeNull();
     expect(fetches).toBe(3);
+  });
+
+  test("authoritative (epoch, seq) minting blocks u64::MAX bricking and enforces rate/position bounds (WEB-2)", async () => {
+    let clock = 1_765_000_000_000;
+    const { ctx } = mockRoomContext();
+    const room = new PartyRoomCore(ctx, () => clock);
+
+    const host = new MockSocket();
+    const guest = new MockSocket();
+    await room.attachPeer(host, { id: "u-host", name: "Host", isGuest: false });
+    await room.attachPeer(guest, { id: "g-1", name: "Guest", isGuest: true });
+    await room.onMessage(host, JSON.stringify({ type: "rules", control: "everyone" }));
+
+    // 1. Out-of-bounds rate (<0.25 or >4.0) and anchorPosS (> 7 days) are rejected at decode and in room.
+    for (const bad of [
+      { rate: MIN_PLAYBACK_RATE - 0.05, anchorPosS: 10 },
+      { rate: MAX_PLAYBACK_RATE + 0.5, anchorPosS: 10 },
+      { rate: 1.0, anchorPosS: MAX_ANCHOR_POS_S + 1 },
+      { rate: 1.0, anchorPosS: Number.MAX_VALUE },
+    ]) {
+      const wire = encodeTimelineAnchor({
+        playing: true,
+        bufferingHold: false,
+        rate: bad.rate,
+        anchorPosS: bad.anchorPosS,
+        anchorWallMs: clock,
+        epoch: 1n,
+        mediaHash: 1n,
+        seq: 1n,
+      });
+      expect(decodeTimelineAnchor(wire)).toBeNull();
+      const before = host.sent.length;
+      await room.onMessage(guest, wire);
+      expect(host.sent.length).toBe(before);
+    }
+
+    // 2. Malicious guest sending (u64::MAX, u64::MAX) on first anchor cannot brick the room:
+    //    server clamps initial revision to (1, 1).
+    await room.onMessage(
+      guest,
+      encodeTimelineAnchor({
+        playing: true,
+        bufferingHold: false,
+        rate: 1.0,
+        anchorPosS: 12,
+        anchorWallMs: 0,
+        epoch: U64_MAX,
+        mediaHash: 7n,
+        seq: U64_MAX,
+      }),
+    );
+    const first = decodeTimelineAnchor(host.sent.at(-1) as Uint8Array)!;
+    expect(first.epoch).toBe(1n);
+    expect(first.seq).toBe(1n);
+
+    // 3. Subsequent legitimate update (1, 2) from host succeeds cleanly.
+    clock += 100;
+    await room.onMessage(
+      host,
+      encodeTimelineAnchor({
+        playing: true,
+        bufferingHold: false,
+        rate: 1.5,
+        anchorPosS: 25,
+        anchorWallMs: 0,
+        epoch: 1n,
+        mediaHash: 7n,
+        seq: 2n,
+      }),
+    );
+    const second = decodeTimelineAnchor(guest.sent.at(-1) as Uint8Array)!;
+    expect(second.epoch).toBe(1n);
+    expect(second.seq).toBe(2n);
+    expect(second.rate).toBe(1.5);
+
+    // 4. Another (u64::MAX, u64::MAX) jump only advances epoch by +1 -> (2, 0), and (2, 1) still works.
+    clock += 100;
+    await room.onMessage(
+      guest,
+      encodeTimelineAnchor({
+        playing: false,
+        bufferingHold: false,
+        rate: 1.0,
+        anchorPosS: 30,
+        anchorWallMs: 0,
+        epoch: U64_MAX,
+        mediaHash: 7n,
+        seq: U64_MAX,
+      }),
+    );
+    const third = decodeTimelineAnchor(host.sent.at(-1) as Uint8Array)!;
+    expect(third.epoch).toBe(2n);
+    expect(third.seq).toBe(0n);
+
+    clock += 100;
+    await room.onMessage(
+      host,
+      encodeTimelineAnchor({
+        playing: true,
+        bufferingHold: false,
+        rate: 1.0,
+        anchorPosS: 31,
+        anchorWallMs: 0,
+        epoch: 2n,
+        mediaHash: 7n,
+        seq: 1n,
+      }),
+    );
+    const fourth = decodeTimelineAnchor(guest.sent.at(-1) as Uint8Array)!;
+    expect(fourth.epoch).toBe(2n);
+    expect(fourth.seq).toBe(1n);
+  });
+
+  test("replaced and errored sockets persist replaced=true/isHost=false across DO hibernation (WEB-3)", async () => {
+    const { ctx, sockets } = mockRoomContext();
+    const room1 = new PartyRoomCore(ctx, () => 1_765_000_000_000);
+
+    const hostOld = new MockSocket();
+    const guest = new MockSocket();
+    await room1.attachPeer(hostOld, { id: "u-host", name: "Host", isGuest: false });
+    await room1.attachPeer(guest, { id: "g-1", name: "Guest", isGuest: true });
+
+    // Host reconnects on hostNew; simulate hostOld staying half-open in ctx.getWebSockets() across hibernation!
+    const hostNew = new MockSocket();
+    await room1.attachPeer(hostNew, { id: "u-host", name: "Host", isGuest: false });
+    expect(hostOld.deserializeAttachment()?.replaced).toBe(true);
+    expect(hostOld.deserializeAttachment()?.isHost).toBe(false);
+    expect(hostNew.deserializeAttachment()?.isHost).toBe(true);
+
+    // Simulate DO hibernation wakeup with a brand-new PartyRoomCore instance (in-memory WeakSet lost).
+    const room2 = new PartyRoomCore(ctx, () => 1_765_000_005_000);
+
+    // Stale half-open hostOld cannot send messages or duplicate roster entries after hibernation.
+    const sentBeforeStale = guest.sent.length;
+    await room2.onMessage(hostOld, JSON.stringify({ type: "chat", text: "ghost" }));
+    expect(guest.sent.length).toBe(sentBeforeStale);
+
+    // When active hostNew closes, guest MUST be promoted to host (not blocked by ghost hostOld).
+    sockets.delete(hostNew);
+    await room2.onClose(hostNew);
+    expect(guest.deserializeAttachment()?.isHost).toBe(true);
+    const rosterAfter = JSON.parse(guest.sent.at(-1) as string) as { members: Array<{ id: string; isHost: boolean }> };
+    expect(rosterAfter.members).toEqual([
+      { id: "g-1", name: "Guest", isGuest: true, isHost: true, buffering: false },
+    ]);
+
+    // When webSocketError fires on current host (guest), attachment is marked replaced+!isHost, socket closed, and next peer promoted.
+    const roomDo = new PartyRoomDO(ctx);
+    const core = (roomDo as unknown as { core: PartyRoomCore }).core;
+    const peer2 = new MockSocket();
+    await core.attachPeer(peer2, { id: "g-2", name: "Peer2", isGuest: true });
+    expect(peer2.deserializeAttachment()?.isHost).toBe(false);
+
+    await roomDo.webSocketError(guest);
+    expect(guest.closed).toEqual({ code: 1011, reason: "websocket_error" });
+    expect(guest.deserializeAttachment()?.replaced).toBe(true);
+    expect(guest.deserializeAttachment()?.isHost).toBe(false);
+    expect(peer2.deserializeAttachment()?.isHost).toBe(true);
+
+    // Subsequent webSocketClose on already-errored guest is an idempotent no-op.
+    const beforeDupClose = peer2.sent.length;
+    await roomDo.webSocketClose(guest, 1006, "abnormal");
+    expect(peer2.sent.length).toBe(beforeDupClose);
+  });
+
+  test("chat/reaction truncate by Unicode code points without lone surrogates and JWT reads user_metadata display names (WEB-9)", async () => {
+    const { ctx } = mockRoomContext();
+    const room = new PartyRoomCore(ctx, () => 1_765_000_000_000);
+    const host = new MockSocket();
+    await room.attachPeer(host, { id: "u-host", name: "Host", isGuest: false });
+
+    // 1. 399 ASCII + emoji (400 code points, 401 UTF-16 code units) must NOT split surrogate pair!
+    const chatInput = "a".repeat(399) + "🎉" + "extra";
+    await room.onMessage(host, JSON.stringify({ type: "chat", text: chatInput }));
+    const chatWire = host.sent.at(-1) as string;
+    const chatPayload = JSON.parse(chatWire) as { text: string };
+    expect(Array.from(chatPayload.text)).toHaveLength(400);
+    expect(chatPayload.text.endsWith("🎉")).toBe(true);
+    expect(/[\uD800-\uDFFF]/.test(chatPayload.text.replace(/[\uD800-\uDBFF][\uDC00-\uDFFF]/g, ""))).toBe(false);
+
+    // 2. Reaction strips control chars and truncates by code points without lone surrogates.
+    const reactInput = "\r\n\u0007" + "🔥".repeat(20);
+    await room.onMessage(host, JSON.stringify({ type: "reaction", emoji: reactInput }));
+    const reactPayload = JSON.parse(host.sent.at(-1) as string) as { emoji: string };
+    expect(Array.from(reactPayload.emoji)).toHaveLength(16);
+    expect(reactPayload.emoji).toBe("🔥".repeat(16));
+
+    // Control-only reaction is dropped.
+    const beforeCtrlReact = host.sent.length;
+    await room.onMessage(host, JSON.stringify({ type: "reaction", emoji: "\u0000\r\n\t\u001b" }));
+    expect(host.sent.length).toBe(beforeCtrlReact);
+
+    // 3. Supabase JWT display name extraction reads user_metadata (full_name / name / user_name) before falling back to "Member".
+    clearJwksCache();
+    const pair = await crypto.subtle.generateKey({ name: "ECDSA", namedCurve: "P-256" }, true, ["sign", "verify"]);
+    const jwk = { ...(await crypto.subtle.exportKey("jwk", pair.publicKey)), kid: "meta-1", alg: "ES256" } as JwkEntry;
+    const te = new TextEncoder();
+    const signClaims = async (claims: Record<string, unknown>) => {
+      const h = b64urlEncode(te.encode(JSON.stringify({ alg: "ES256", kid: "meta-1" })));
+      const p = b64urlEncode(te.encode(JSON.stringify({ exp: 2_000_000_000, ...claims })));
+      const sig = new Uint8Array(await crypto.subtle.sign({ name: "ECDSA", hash: "SHA-256" }, pair.privateKey, te.encode(`${h}.${p}`)));
+      return `${h}.${p}.${b64urlEncode(sig)}`;
+    };
+    const fetchFn = (async () => Response.json({ keys: [jwk] })) as typeof fetch;
+    const url = "https://auth.example.test/meta-jwks";
+
+    expect(
+      await verifySupabaseJwt(await signClaims({ sub: "u1", user_metadata: { full_name: "Ada Lovelace" } }), url, { fetchFn, nowSec: 1_900_000_000 }),
+    ).toEqual({ id: "u1", name: "Ada Lovelace", isGuest: false });
+
+    expect(
+      await verifySupabaseJwt(await signClaims({ sub: "u2", user_metadata: { name: "Grace" } }), url, { fetchFn, nowSec: 1_900_000_000 }),
+    ).toEqual({ id: "u2", name: "Grace", isGuest: false });
+
+    expect(
+      await verifySupabaseJwt(await signClaims({ sub: "u3", user_metadata: { user_name: "linus" } }), url, { fetchFn, nowSec: 1_900_000_000 }),
+    ).toEqual({ id: "u3", name: "linus", isGuest: false });
+
+    expect(
+      await verifySupabaseJwt(await signClaims({ sub: "u4", email: "private@example.com" }), url, { fetchFn, nowSec: 1_900_000_000 }),
+    ).toEqual({ id: "u4", name: "Member", isGuest: false });
   });
 });

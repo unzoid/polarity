@@ -29,6 +29,7 @@ export function SettingRow({ id, caption, status, disabled, onChanged, omit }: {
           step={control.step}
           unit={control.unit}
           zero={control.zero}
+          disabled={disabled}
           onChange={(n) => change(storedNumber(control, n))}
         />
       );
@@ -48,6 +49,7 @@ export function SettingRow({ id, caption, status, disabled, onChanged, omit }: {
           <Dropdown
             label={def.controlLabel ?? def.title}
             value={String(choices.findIndex((c) => c.value === value))}
+            disabled={disabled}
             onChange={(i) => change(choices[Number(i)].value)}
             options={choices.map((c, i) => ({ value: String(i), label: c.label }))}
           />

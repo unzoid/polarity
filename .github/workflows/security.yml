@@ -84,7 +84,9 @@ jobs:
           test -s osv.json || { echo "::error::OSV-Scanner wrote no report"; exit 1; }
           bun scripts/advisoryGate.ts osv.json >> "$GITHUB_STEP_SUMMARY"
       - name: Advisories (bun audit, high and critical)
-        run: bun audit --audit-level=high
+        run: |
+          bun audit --audit-level=high
+          (cd web && bun audit --audit-level=high)
 
   codeql:
     name: CodeQL (${{ matrix.language }})

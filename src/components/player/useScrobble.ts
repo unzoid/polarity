@@ -28,7 +28,7 @@ export function useScrobble<R>(
 
   const progress = () => {
     const v = media.current;
-    if (!v || !v.duration || !Number.isFinite(v.duration)) return null;
+    if (!v || !v.duration || !Number.isFinite(v.duration) || v.duration <= 0) return null;
     const position = v.ended ? v.duration : v.currentTime;
     return { position, duration: v.duration, percent: (position / v.duration) * 100 };
   };
@@ -50,13 +50,38 @@ export function useScrobble<R>(
   }, [key]);
 
   useEffect(() => {
-    const p = progress();
-    if (!ref || !p) return;
-    if (playing) {
+    if (!ref) return;
+    const sendStart = (p: NonNullable<ReturnType<typeof progress>>) => {
       started.current = true;
       played.current = true;
       void scrobbler.send(ref, "start", p.percent);
-    } else if (started.current) {
+    };
+    const p = progress();
+    if (playing) {
+      if (p) {
+        sendStart(p);
+        return;
+      }
+      const v = media.current;
+      if (!v || typeof v.addEventListener !== "function") return;
+      let active = true;
+      const onReady = () => {
+        if (!active || started.current) return;
+        const ready = progress();
+        if (!ready) return;
+        cleanup();
+        sendStart(ready);
+      };
+      const cleanup = () => {
+        active = false;
+        v.removeEventListener("loadedmetadata", onReady);
+        v.removeEventListener("durationchange", onReady);
+      };
+      v.addEventListener("loadedmetadata", onReady);
+      v.addEventListener("durationchange", onReady);
+      return cleanup;
+    }
+    if (p && started.current) {
       started.current = false;
       void scrobbler.send(ref, "pause", p.percent);
     }

@@ -595,14 +595,24 @@ impl WordPiece {
         let sep_id = raw.model.vocab.get("[SEP]").copied().unwrap_or(u32::MAX);
         let prefix = raw.model.continuing_subword_prefix.unwrap_or_else(|| "##".to_string());
 
-        let max_id = raw.model.vocab.values().copied().max().map_or(0, |m| m as usize + 1);
+        const MAX_WORDPIECE_VOCAB_LEN: usize = 500_000;
+        let max_id = if raw.model.vocab.is_empty() {
+            0
+        } else {
+            let max_raw = raw.model.vocab.values().copied().max().unwrap_or(0) as usize;
+            let len = max_raw.checked_add(1).ok_or("tokenizer vocab id overflow")?;
+            if len > MAX_WORDPIECE_VOCAB_LEN {
+                return Err(format!("tokenizer vocab id out of bounds ({len} > {MAX_WORDPIECE_VOCAB_LEN})"));
+            }
+            len
+        };
         let mut ordered: Vec<Option<String>> = vec![None; max_id];
         for (tok, id) in raw.model.vocab {
             if let Some(slot) = ordered.get_mut(id as usize) {
                 *slot = Some(tok);
             }
         }
-        let mut vocab_pool = Vec::with_capacity(max_id * 8);
+        let mut vocab_pool = Vec::with_capacity(max_id.saturating_mul(8).min(8 << 20));
         let mut vocab_offsets = Vec::with_capacity(max_id + 1);
         let mut vocab_hash = HashMap::with_capacity(max_id);
         vocab_offsets.push(0u32);
@@ -624,7 +634,14 @@ impl WordPiece {
         cls_id: u32,
         sep_id: u32,
     ) -> Result<Self, String> {
-        let v = offsets.len().saturating_sub(1);
+        const MAX_WORDPIECE_VOCAB_LEN: usize = 1_000_000;
+        if offsets.is_empty() {
+            return Err("corrupt vocab_offsets: empty".into());
+        }
+        let v = offsets.len() - 1;
+        if v > MAX_WORDPIECE_VOCAB_LEN {
+            return Err(format!("corrupt vocab_offsets: {v} exceeds limit"));
+        }
         let mut vocab_hash = HashMap::with_capacity(v);
         for id in 0..v {
             let s = offsets[id] as usize;

@@ -31,6 +31,29 @@ use super::{
 };
 
 const FLAG_FWHT_VECS: u32 = 1 << 3;
+const MAX_SECTION_BYTES: usize = 64 << 20;
+const MAX_DOCS: usize = 500_000;
+const MAX_SECTIONS: usize = 64;
+const MAX_BM25_PHRASES: usize = 1_000_000;
+const MAX_BM25_TERMS: usize = 2_000_000;
+const MAX_ENTITIES: usize = 2_000_000;
+
+fn validate_csr_offsets(offsets: &[u32], limit: usize, label: &str) -> Result<(), String> {
+    let Some(&first) = offsets.first() else {
+        return Err(format!("corrupt {label}: empty offsets"));
+    };
+    if first as usize > limit {
+        return Err(format!("corrupt {label}: start offset out of bounds"));
+    }
+    for w in offsets.windows(2) {
+        let s = w[0] as usize;
+        let e = w[1] as usize;
+        if s > e || e > limit {
+            return Err(format!("corrupt {label}: non-monotonic or out-of-bounds offsets"));
+        }
+    }
+    Ok(())
+}
 
 #[derive(Clone, Copy)]
 struct MetaRecord {
@@ -116,9 +139,13 @@ impl Bm25Csr {
     fn parse(raw: &[u8], n_docs: usize) -> Result<Self, String> {
         let mut r = BinReader::new(raw);
         let avgdl = [r.read_f32()?, r.read_f32()?, r.read_f32()?];
-        let doc_lens = r.read_u16_vec(n_docs * 3)?;
+        let n_doc_lens = n_docs.checked_mul(3).ok_or("BM25 n_docs overflow")?;
+        let doc_lens = r.read_u16_vec(n_doc_lens)?;
 
         let n_phrases = r.read_u32()? as usize;
+        if n_phrases > MAX_BM25_PHRASES || n_phrases.checked_mul(2).is_none_or(|need| need > r.remaining()) {
+            return Err(format!("BM25 invalid n_phrases={n_phrases}"));
+        }
         let mut phrase_lexicon = HashMap::with_capacity(n_phrases);
         for _ in 0..n_phrases {
             let plen = r.read_u8()? as usize;
@@ -131,23 +158,27 @@ impl Bm25Csr {
         }
 
         let n_terms = r.read_u32()? as usize;
+        if n_terms > MAX_BM25_TERMS {
+            return Err(format!("BM25 invalid n_terms={n_terms}"));
+        }
+        let n_terms_plus1 = n_terms.checked_add(1).ok_or("BM25 n_terms overflow")?;
         let term_pool_len = r.read_u32()? as usize;
         let term_pool = r.read_bytes(term_pool_len)?.to_vec();
-        let term_offsets = r.read_u32_vec(n_terms + 1)?;
+        let term_offsets = r.read_u32_vec(n_terms_plus1)?;
         let idf = r.read_f32_vec(n_terms)?;
-        let posting_offsets = r.read_u32_vec(n_terms + 1)?;
+        let posting_offsets = r.read_u32_vec(n_terms_plus1)?;
         let stream_len = posting_offsets.last().copied().unwrap_or(0) as usize;
         let postings_stream = r.read_bytes(stream_len)?.to_vec();
 
-        // Verify offsets and check sortedness in a single pass (zero String allocations!)
+        validate_csr_offsets(&term_offsets, term_pool.len(), "BM25 term_offsets")?;
+        validate_csr_offsets(&posting_offsets, postings_stream.len(), "BM25 posting_offsets")?;
+
+        // Check sortedness in a single pass (zero String allocations!)
         let mut sorted = true;
         let mut prev: &[u8] = &[];
         for tid in 0..n_terms {
             let s = term_offsets[tid] as usize;
             let e = term_offsets[tid + 1] as usize;
-            if e > term_pool.len() || s > e {
-                return Err("corrupt BM25 term_offsets".into());
-            }
             let cur = &term_pool[s..e];
             if tid > 0 && cur < prev {
                 sorted = false;
@@ -704,22 +735,26 @@ impl EntityCsr {
     fn parse(raw: &[u8]) -> Result<Self, String> {
         let mut r = BinReader::new(raw);
         let n_entities = r.read_u32()? as usize;
+        if n_entities > MAX_ENTITIES {
+            return Err(format!("ENTS invalid n_entities={n_entities}"));
+        }
+        let n_entities_plus1 = n_entities.checked_add(1).ok_or("ENTS n_entities overflow")?;
         let pool_len = r.read_u32()? as usize;
         let name_pool = r.read_bytes(pool_len)?.to_vec();
-        let name_offsets = r.read_u32_vec(n_entities + 1)?;
+        let name_offsets = r.read_u32_vec(n_entities_plus1)?;
         let kinds = r.read_bytes(n_entities)?.to_vec();
-        let doc_offsets = r.read_u32_vec(n_entities + 1)?;
+        let doc_offsets = r.read_u32_vec(n_entities_plus1)?;
         let stream_len = doc_offsets.last().copied().unwrap_or(0) as usize;
         let doc_stream = r.read_bytes(stream_len)?.to_vec();
+
+        validate_csr_offsets(&name_offsets, name_pool.len(), "ENTS name_offsets")?;
+        validate_csr_offsets(&doc_offsets, doc_stream.len(), "ENTS doc_offsets")?;
 
         let mut name_hash = HashMap::with_capacity(n_entities);
         let mut max_words = 0usize;
         for eid in 0..n_entities {
             let s = name_offsets[eid] as usize;
             let e = name_offsets[eid + 1] as usize;
-            if e > name_pool.len() || s > e {
-                return Err("corrupt ENTS name_offsets".into());
-            }
             let raw_name = std::str::from_utf8(&name_pool[s..e]).map_err(|err| format!("ent utf8: {err}"))?;
             let norm = norm_title_v2(raw_name);
             let wc = norm.split_whitespace().count();
@@ -969,9 +1004,12 @@ impl NeighborGraph {
         if id_width != 2 && id_width != 4 {
             return Err(format!("GRPH invalid id_width={id_width}"));
         }
-        let row_offsets = r.read_u32_vec(n_docs + 1)?;
+        let n_offsets = n_docs.checked_add(1).ok_or("GRPH n_docs overflow")?;
+        let row_offsets = r.read_u32_vec(n_offsets)?;
         let total_edges = row_offsets.last().copied().unwrap_or(0) as usize;
-        let neighbor_ids = r.read_bytes(total_edges * id_width as usize)?.to_vec();
+        validate_csr_offsets(&row_offsets, total_edges, "GRPH row_offsets")?;
+        let id_bytes = total_edges.checked_mul(id_width as usize).ok_or("GRPH edge overflow")?;
+        let neighbor_ids = r.read_bytes(id_bytes)?.to_vec();
         let edge_meta = r.read_bytes(total_edges)?.to_vec();
         Ok(Self { id_width, row_offsets, neighbor_ids, edge_meta })
     }
@@ -1185,6 +1223,12 @@ impl IndexV2 {
         let _build_unix_secs = hdr.read_u64()?;
         let _reserved = hdr.read_bytes(8)?;
 
+        if n_docs > MAX_DOCS {
+            return Err(format!("PSRC v2 invalid n_docs={n_docs}"));
+        }
+        if n_sections > MAX_SECTIONS {
+            return Err(format!("PSRC v2 invalid n_sections={n_sections}"));
+        }
         if view_dim != 128 {
             return Err(format!("PSRC v2 unsupported view_dim={view_dim} (expected 128)"));
         }
@@ -1195,7 +1239,8 @@ impl IndexV2 {
             return Err(format!("PSRC v2 unsupported n_tones={n_tones} (expected 64)"));
         }
 
-        let dir_end = dir_offset + n_sections * 32;
+        let dir_bytes = n_sections.checked_mul(32).ok_or("PSRC v2 section directory overflow")?;
+        let dir_end = dir_offset.checked_add(dir_bytes).ok_or("PSRC v2 section directory overflow")?;
         if dir_end > raw.len() {
             return Err("PSRC v2 truncated section directory".into());
         }
@@ -1204,10 +1249,11 @@ impl IndexV2 {
         for _ in 0..n_sections {
             let tag: [u8; 4] = dir_reader.read_bytes(4)?.try_into().unwrap();
             let codec = dir_reader.read_u32()?;
-            let offset = dir_reader.read_u64()? as usize;
-            let stored_len = dir_reader.read_u64()? as usize;
+            let offset = usize::try_from(dir_reader.read_u64()?).map_err(|_| "PSRC v2 section offset overflow")?;
+            let stored_len = usize::try_from(dir_reader.read_u64()?).map_err(|_| "PSRC v2 section len overflow")?;
             let _raw_len = dir_reader.read_u64()?;
-            if offset + stored_len > raw.len() {
+            let sec_end = offset.checked_add(stored_len).ok_or("PSRC v2 section bounds overflow")?;
+            if sec_end > raw.len() {
                 return Err(format!("PSRC v2 section {:?} out of bounds", std::str::from_utf8(&tag)));
             }
             sections.insert(tag, (codec, offset, stored_len));
@@ -1220,7 +1266,12 @@ impl IndexV2 {
         let decompress_sec = |spec: Option<(u32, &[u8])>| -> Result<Option<Vec<u8>>, String> {
             let Some((codec, slice)) = spec else { return Ok(None) };
             match codec {
-                0 => Ok(Some(slice.to_vec())),
+                0 => {
+                    if slice.len() > MAX_SECTION_BYTES {
+                        return Err(format!("PSRC v2 raw section exceeds {MAX_SECTION_BYTES} bytes"));
+                    }
+                    Ok(Some(slice.to_vec()))
+                }
                 1 => Ok(Some(zlib_decompress(slice)?)),
                 other => Err(format!("unsupported section codec {other}")),
             }
@@ -1272,6 +1323,9 @@ impl IndexV2 {
         let meta_bytes = meta_res??.ok_or("PSRC v2 missing META section")?;
         let mut mr = BinReader::new(&meta_bytes);
         let n_why_tags = mr.read_u16()? as usize;
+        if n_why_tags > mr.remaining() {
+            return Err("PSRC v2 truncated META why_tags".into());
+        }
         let mut why_tags_dict = Vec::with_capacity(n_why_tags);
         for _ in 0..n_why_tags {
             let slen = mr.read_u8()? as usize;
@@ -1280,6 +1334,10 @@ impl IndexV2 {
         }
         let pool_len = mr.read_u32()? as usize;
         let string_pool = mr.read_bytes(pool_len)?.to_vec();
+        let meta_need = n_docs.checked_mul(48).ok_or("PSRC v2 META length overflow")?;
+        if meta_need > mr.remaining() {
+            return Err("PSRC v2 truncated META records".into());
+        }
         let mut meta = Vec::with_capacity(n_docs);
         for _ in 0..n_docs {
             let id_off = mr.read_u32()?;
@@ -1334,10 +1392,11 @@ impl IndexV2 {
         };
         let mut vr = BinReader::new(vec_bytes);
         let half = view_dim / 2; // 64
+        let packed_len = n_docs.checked_mul(half).ok_or("PSRC v2 VECS overflow")?;
         let mut view_packed = Vec::with_capacity(n_views);
         let mut view_scales = Vec::with_capacity(n_views);
         for _ in 0..n_views {
-            let packed = vr.read_bytes(n_docs * half)?.to_vec();
+            let packed = vr.read_bytes(packed_len)?.to_vec();
             let scales = vr.read_f32_vec(n_docs)?;
             view_packed.push(packed);
             view_scales.push(scales);
@@ -1345,7 +1404,8 @@ impl IndexV2 {
 
         // 3. TONE, 4. BM25, 5. ENTS, 6. GRPH, 7. QENC
         let tone_bytes = tone_res??.ok_or("PSRC v2 missing TONE section")?;
-        if tone_bytes.len() < n_docs * (n_tones / 2) {
+        let tone_need = n_docs.checked_mul(n_tones / 2).ok_or("PSRC v2 TONE overflow")?;
+        if tone_bytes.len() < tone_need {
             return Err("PSRC v2 truncated TONE section".into());
         }
         let bm25 = Bm25Index::V2(bm25_res??);
@@ -1401,8 +1461,8 @@ impl IndexV2 {
         let n_docs = u32_at(8) as usize;
         let dim = u16_at(12) as usize;
         let raw_n_tones = u16_at(14) as usize;
-        if dim == 0 || !dim.is_multiple_of(2) {
-            return Err(format!("PSRC v1 invalid dim={dim}"));
+        if n_docs > MAX_DOCS || dim == 0 || dim > 4096 || !dim.is_multiple_of(2) || raw_n_tones > 256 {
+            return Err(format!("PSRC v1 invalid dims n_docs={n_docs} dim={dim} tones={raw_n_tones}"));
         }
         let lens = [16, 20, 24, 28, 32].map(|o| u32_at(o) as usize);
         let total_len = lens.iter().try_fold(V1_HEADER_LEN, |acc, &l| acc.checked_add(l)).ok_or("PSRC v1 overflow")?;
@@ -1419,7 +1479,9 @@ impl IndexV2 {
             (take(lens[0]), take(lens[1]), take(lens[2]), take(lens[3]), take(lens[4]));
 
         let half = dim / 2;
-        if vec_blob.len() < n_docs * (half + 4) || tone_blob.len() < n_docs * raw_n_tones {
+        let vec_need = n_docs.checked_mul(half + 4).ok_or("PSRC v1 vec overflow")?;
+        let tone_need = n_docs.checked_mul(raw_n_tones).ok_or("PSRC v1 tone overflow")?;
+        if vec_blob.len() < vec_need || tone_blob.len() < tone_need {
             return Err("truncated PSRC v1 vec or tone section".into());
         }
 
@@ -1858,13 +1920,9 @@ impl IndexV2 {
         out
     }
 
-    fn passes_constraints(
-        &self,
-        doc_id: usize,
-        req: &SmartSearchRequest,
-        pq: &ParsedQuery,
-        ignore_sig: Option<&str>,
-    ) -> bool {
+    /// Immutable profile safety constraints (`allow_anime`, `cert_max`, `hide_unrated`).
+    /// Never relaxed by query fallbacks or pivots.
+    fn passes_profile_constraints(&self, doc_id: usize, req: &SmartSearchRequest) -> bool {
         let m = self.meta[doc_id];
         if !req.allow_anime && m.media_type == 2 {
             return false;
@@ -1879,6 +1937,20 @@ impl IndexV2 {
                 return false;
             }
         }
+        true
+    }
+
+    fn passes_constraints(
+        &self,
+        doc_id: usize,
+        req: &SmartSearchRequest,
+        pq: &ParsedQuery,
+        ignore_sig: Option<&str>,
+    ) -> bool {
+        if !self.passes_profile_constraints(doc_id, req) {
+            return false;
+        }
+        let m = self.meta[doc_id];
         if pq.media_signal_id.as_deref() != ignore_sig {
             if let Some(mf) = pq.media_filter {
                 let ok = match mf {
@@ -2746,7 +2818,15 @@ impl IndexV2 {
 
         // Use the top passing match as effective anchor so filtered-out titles (`cert_max`/`!allow_anime`)
         // never leak into `intent.anchor_id`/`anchor_title` or drive `neighbors`, and `hits[0]` matches `intent`.
-        let eff_anchor = tier1.first().copied().or(first_tier2_idx).unwrap_or(anchor_idx);
+        // Never fall back to a blocked `anchor_idx`.
+        let Some(eff_anchor) = tier1
+            .first()
+            .copied()
+            .or(first_tier2_idx)
+            .or_else(|| self.passes_profile_constraints(anchor_idx, req).then_some(anchor_idx))
+        else {
+            return empty_output(req.query.clone(), t0.elapsed().as_secs_f32() * 1000.0);
+        };
 
         // Tier 3: "Similar vibe" recommendations sorted by score desc (fixes dead unsorted `+0.45` bug!),
         // placed in `out.neighbors` for the "More Like <Title>" shelf and only trailing in `out.hits`.
@@ -2888,7 +2968,8 @@ impl IndexV2 {
             (0..self.n_docs).filter(|&i| i != anchor_idx && self.passes_constraints(i, req, &pq, None)).collect();
         let relaxations = if cand.len() < 5 { self.compute_relaxations(req, &pq) } else { Vec::new() };
         if cand.is_empty() {
-            cand = (0..self.n_docs).filter(|&i| i != anchor_idx).collect();
+            // Relax query filters only; never drop immutable profile safety constraints (`allow_anime`, `cert_max`, `hide_unrated`).
+            cand = (0..self.n_docs).filter(|&i| i != anchor_idx && self.passes_profile_constraints(i, req)).collect();
         }
 
         // Compute direct anchor similarity across candidates so "like X but Y" stays anchored to X's DNA!
@@ -3383,7 +3464,7 @@ fn empty_output(query: String, elapsed_ms: f32) -> SmartSearchOutput {
 
 fn pool_str(pool: &[u8], off: u32, len: u16) -> &str {
     let s = off as usize;
-    let e = s + len as usize;
+    let Some(e) = s.checked_add(len as usize) else { return "" };
     if e <= pool.len() {
         std::str::from_utf8(&pool[s..e]).unwrap_or("")
     } else {
@@ -3463,8 +3544,11 @@ fn read_uvarint(buf: &[u8], mut pos: usize, end: usize) -> Option<(u32, usize)> 
 }
 
 fn zlib_decompress(bytes: &[u8]) -> Result<Vec<u8>, String> {
-    let mut dec = ZlibDecoder::new(bytes);
+    let mut dec = ZlibDecoder::new(bytes).take((MAX_SECTION_BYTES as u64) + 1);
     let mut out = Vec::new();
     dec.read_to_end(&mut out).map_err(|e| format!("zlib: {e}"))?;
+    if out.len() > MAX_SECTION_BYTES {
+        return Err(format!("zlib: decompressed section exceeds {MAX_SECTION_BYTES} bytes"));
+    }
     Ok(out)
 }

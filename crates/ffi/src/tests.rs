@@ -365,17 +365,25 @@ fn tune_options_maps_crates_player_presets() {
 #[test]
 fn diagnostics_redaction_strips_paths_emails_tokens_and_lan_ips() {
     let raw = "Storage: /Users/alice/Library/Application Support/Polarity/polarity.json couldn't be read (err)\n\
+               OtherPath: /Users/bob/Library/Application Support/Custom Dir/cache.db failed\n\
                Email: alice@example.com\n\
-               Addon: https://addon.example.com/secret-token/manifest.json\n\
+               Addon: https://addon.example.com/secret-token/manifest.json and https://addon.example.com/eyJhbGciOiJIUzI1NiJ9/stream/movie/tt1.json\n\
                Stream: https://user:pass@media.example.com/film.mkv?api_key=TOKEN\n\
-               Host: 192.168.1.42:8080 and 10.0.0.5";
+               LanUrls: http://192.168.1.42:8080/x and http://169.254.169.254/latest/meta-data and http://[fd12::1]:8080/x\n\
+               Host: 192.168.1.42:8080 and 10.0.0.5 and 169.254.169.254 and fd00:ec2::254 and [fd12::1]:8080";
     let clean = client::redact_diagnostics_text(raw, &["/Users/alice/Library/Application Support/Polarity".to_owned()]);
     assert!(!clean.contains("/Users/alice"), "leaked path: {clean}");
+    assert!(!clean.contains("/Users/bob"), "leaked space path: {clean}");
+    assert!(!clean.contains("Custom Dir"), "leaked space path tail: {clean}");
     assert!(!clean.contains("alice@example.com"), "leaked email: {clean}");
     assert!(!clean.contains("secret-token"), "leaked addon url: {clean}");
+    assert!(!clean.contains("eyJhbGciOiJIUzI1NiJ9"), "leaked path-embedded token: {clean}");
     assert!(!clean.contains("TOKEN"), "leaked token: {clean}");
     assert!(!clean.contains("192.168.1.42"), "leaked LAN IP: {clean}");
     assert!(!clean.contains("10.0.0.5"), "leaked 10.x IP: {clean}");
+    assert!(!clean.contains("169.254.169.254"), "leaked link-local IP: {clean}");
+    assert!(!clean.contains("fd00:ec2::254"), "leaked IPv6 IMDS: {clean}");
+    assert!(!clean.contains("fd12::1"), "leaked IPv6 ULA: {clean}");
 }
 
 #[test]

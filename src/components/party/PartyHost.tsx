@@ -19,7 +19,7 @@ import { useRouter } from "../../lib/router";
 import { useTvMode } from "../../tv/tvMode";
 import { Close, WatchParty } from "../icons";
 import { useProfileMenuHosts } from "../profileSheetHost";
-import { usePartySurface } from "../shared/party";
+import { setPartyLinkConfirmer, usePartySurface } from "../shared/party";
 import { Button, iconButtonClass } from "../ui/Button";
 import { DiscordJoin } from "./DiscordJoin";
 import { LinkConfirm } from "./LinkConfirm";
@@ -66,6 +66,7 @@ export function PartyHost() {
     setPartyMenuOpen(false);
     closePartySurface("friends");
   }, [inPlayer]);
+  useEffect(() => setPartyLinkConfirmer((req) => setAsking(req)), []);
   usePartySurface("link", !!asking);
   usePartySurface("over", !!exit);
 

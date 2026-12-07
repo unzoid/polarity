@@ -233,7 +233,7 @@ private final class MpvLifetime: @unchecked Sendable {
     private let lock = NSLock()
     private var handle: OpaquePointer?
     private var pump: Unmanaged<EventPump>?
-    private var renderTeardown: (@Sendable () -> Void)?
+    private var renderTeardown: (@Sendable (@escaping @Sendable () -> Void) -> Void)?
     private var audioRegistered = false
 
     func markAudioRegistered() {
@@ -254,7 +254,7 @@ private final class MpvLifetime: @unchecked Sendable {
         lock.unlock()
     }
 
-    func setRenderTeardown(_ teardown: @escaping @Sendable () -> Void) {
+    func setRenderTeardown(_ teardown: @escaping @Sendable (@escaping @Sendable () -> Void) -> Void) {
         lock.lock()
         self.renderTeardown = teardown
         lock.unlock()
@@ -273,13 +273,12 @@ private final class MpvLifetime: @unchecked Sendable {
         lock.unlock()
 
         if let h {
-            mpv_set_wakeup_callback(h, nil, nil)
             let box = MpvTeardownBox(handle: h, pump: p, renderTeardown: render, releaseAudio: releaseAudio)
             DispatchQueue.global(qos: .utility).async {
                 box.teardown()
             }
         } else {
-            render?()
+            render?({})
             p?.takeUnretainedValue().stop()
             p?.release()
             if releaseAudio {
@@ -293,16 +292,47 @@ private final class MpvLifetime: @unchecked Sendable {
 private struct MpvTeardownBox: @unchecked Sendable {
     let handle: OpaquePointer
     let pump: Unmanaged<EventPump>?
-    let renderTeardown: (@Sendable () -> Void)?
+    let renderTeardown: (@Sendable (@escaping @Sendable () -> Void) -> Void)?
     let releaseAudio: Bool
 
+    private static func sendAsync(_ handle: OpaquePointer, _ args: [String]) {
+        let strings = args.map { strdup($0) }
+        defer { strings.forEach { free($0) } }
+        var pointers: [UnsafePointer<CChar>?] = strings.map { $0.map { UnsafePointer($0) } }
+        pointers.append(nil)
+        _ = mpv_command_async(handle, 0, &pointers)
+    }
+
     func teardown() {
-        renderTeardown?()
+        mpv_set_wakeup_callback(handle, nil, nil)
+        // Stop playback & audio asynchronously (pure CPU, no GL, never stalls teardown on I/O)
+        // so even if GL teardown is deferred while backgrounded, playback halts right away.
+        Self.sendAsync(handle, ["stop"])
+        Self.sendAsync(handle, ["set", "pause", "yes"])
+        Self.sendAsync(handle, ["set", "vid", "no"])
+        Self.sendAsync(handle, ["set", "aid", "no"])
+
         pump?.takeUnretainedValue().stop()
-        mpv_terminate_destroy(handle)
-        pump?.release()
-        if releaseAudio {
-            AudioSessionLease.shared.release()
+
+        let box = self
+        let finishCore: @Sendable () -> Void = {
+            let runDestroy: @Sendable () -> Void = {
+                mpv_terminate_destroy(box.handle)
+                box.pump?.release()
+                if box.releaseAudio {
+                    AudioSessionLease.shared.release()
+                }
+            }
+            if Thread.isMainThread {
+                DispatchQueue.global(qos: .utility).async(execute: runDestroy)
+            } else {
+                runDestroy()
+            }
+        }
+        if let renderTeardown {
+            renderTeardown(finishCore)
+        } else {
+            finishCore()
         }
     }
 }

@@ -29,7 +29,7 @@ struct PolarityApp: App {
                 let _ = PolarFont.applyFontPreference(model.settings.uiFont)
                 AppShellView(model: model)
                     .font(.polar(.body))
-                    .polarPreferences(model.settings)
+                    .polarityPreferences(model.settings)
                     .preferredColorScheme(model.settings.resolvedColorScheme)
                     .onOpenURL { url in
                         model.handleDeepLink(url)

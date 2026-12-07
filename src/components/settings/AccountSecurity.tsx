@@ -4,20 +4,22 @@ import { deviceLabel, groupSecret, isTwoStepCode, tidyCode, tidyEmail, TWO_STEP_
 import { errorMessage } from "../../lib/errors";
 import { formFactor, isTvDevice, os } from "../../lib/platform";
 import { Edit, Key, Lock } from "../icons";
+import { guardAccountManage } from "../profileLock/ManageGate";
 import { Button } from "../ui/Button";
 import { Card, ExpandRow, FormRow, type Expandable } from "./rows";
 
-const AUTHENTICATORS_KEY = ["account", "authenticators"] as const;
-const PASSKEYS_KEY = ["account", "passkeys"] as const;
+const authenticatorsKey = (userId: string) => ["account", "authenticators", userId] as const;
+const passkeysKey = (userId: string) => ["account", "passkeys", userId] as const;
 
 export function AccountSecurityCard({ expand }: { expand: (id: string) => Expandable }) {
   const account = useAccount();
   if (!account.security || !account.user) return null;
+  const userId = account.user.id;
   return (
-    <Card title="Sign-in">
+    <Card key={userId} title="Sign-in">
       <EmailRow security={account.security} email={account.user.email} waiting={account.user.newEmail} {...expand("email")} />
-      {account.security.passkeys && <PasskeysRow security={account.security} {...expand("passkeys")} />}
-      <TwoStepRow security={account.security} {...expand("two-step")} />
+      {account.security.passkeys && <PasskeysRow security={account.security} userId={userId} {...expand("passkeys")} />}
+      <TwoStepRow security={account.security} userId={userId} {...expand("two-step")} />
     </Card>
   );
 }
@@ -36,6 +38,7 @@ function CredentialList({ label, items, disabled, onRemove }: { label: string; i
 type EmailStage = { to: string; ask: "new" | "current" };
 
 function EmailRow({ security, email, waiting, ...props }: Expandable & { security: AccountSecurity; email: string; waiting?: string }) {
+  const account = useAccount();
   const [typed, setTyped] = useState("");
   const [code, setCode] = useState("");
   const [stage, setStage] = useState<EmailStage | null>(null);
@@ -46,10 +49,28 @@ function EmailRow({ security, email, waiting, ...props }: Expandable & { securit
 
   useEffect(() => { if (props.open) void security.refreshUser().catch(() => {}); }, [props.open, security]);
 
-  const change = useMutation({ mutationFn: async (to: string) => (await security.changeEmail(to), to), onSuccess: (to) => (setStage({ to, ask: "new" }), setAnother(false), setCode(""), setDone(null)) });
+  const change = useMutation({
+    mutationFn: async (to: string) => {
+      if (!(await guardAccountManage(account))) return null;
+      await security.changeEmail(to);
+      return to;
+    },
+    onSuccess: (to) => {
+      if (!to) return;
+      setStage({ to, ask: "new" });
+      setAnother(false);
+      setCode("");
+      setDone(null);
+    },
+  });
   const confirm = useMutation({
-    mutationFn: async ({ at, to, value }: { at: EmailStage; to: string; value: string }) => ({ at, changed: await security.confirmEmailChange(at.ask === "new" ? to : email, to, value) }),
-    onSuccess: ({ at, changed }) => {
+    mutationFn: async ({ at, to, value }: { at: EmailStage; to: string; value: string }) => {
+      if (!(await guardAccountManage(account))) return null;
+      return { at, changed: await security.confirmEmailChange(at.ask === "new" ? to : email, to, value) };
+    },
+    onSuccess: (res) => {
+      if (!res) return;
+      const { at, changed } = res;
       setCode("");
       if (changed) { setStage(null); setTyped(""); setDone(`Your email address is now ${at.to}.`); }
       else setStage({ to: at.to, ask: "current" });
@@ -94,13 +115,29 @@ function EmailRow({ security, email, waiting, ...props }: Expandable & { securit
   );
 }
 
-function PasskeysRow({ security, ...props }: Expandable & { security: AccountSecurity }) {
+function PasskeysRow({ security, userId, ...props }: Expandable & { security: AccountSecurity; userId: string }) {
+  const account = useAccount();
   const qc = useQueryClient();
-  const list = useQuery({ queryKey: PASSKEYS_KEY, queryFn: () => security.passkeys!() });
+  const queryKey = passkeysKey(userId);
+  const list = useQuery({ queryKey, queryFn: () => security.passkeys!() });
   const passkeys = list.data ?? [];
   const [done, setDone] = useState<string | null>(null);
-  const add = useMutation({ mutationFn: () => security.addPasskey!(deviceLabel(os, formFactor().form, isTvDevice)), onSuccess: () => { setDone("Passkey added."); void qc.invalidateQueries({ queryKey: PASSKEYS_KEY }); } });
-  const remove = useMutation({ mutationFn: (id: string) => security.removePasskey!(id), onSuccess: () => { setDone("Passkey removed."); void qc.invalidateQueries({ queryKey: PASSKEYS_KEY }); } });
+  const add = useMutation({
+    mutationFn: async () => {
+      if (!(await guardAccountManage(account))) return false;
+      await security.addPasskey!(deviceLabel(os, formFactor().form, isTvDevice));
+      return true;
+    },
+    onSuccess: (ok) => { if (!ok) return; setDone("Passkey added."); void qc.invalidateQueries({ queryKey }); },
+  });
+  const remove = useMutation({
+    mutationFn: async (id: string) => {
+      if (!(await guardAccountManage(account))) return false;
+      await security.removePasskey!(id);
+      return true;
+    },
+    onSuccess: (ok) => { if (!ok) return; setDone("Passkey removed."); void qc.invalidateQueries({ queryKey }); },
+  });
   const addError = add.isError && (!(add.error instanceof Error) || !("code" in add.error) || add.error.code !== "cancelled");
 
   return (
@@ -126,19 +163,41 @@ function PasskeysRow({ security, ...props }: Expandable & { security: AccountSec
 
 type TwoStepAction = { kind: "add" } | { kind: "remove"; ids: string[]; all: boolean };
 
-function TwoStepRow({ security, ...props }: Expandable & { security: AccountSecurity }) {
+function TwoStepRow({ security, userId, ...props }: Expandable & { security: AccountSecurity; userId: string }) {
+  const account = useAccount();
   const qc = useQueryClient();
-  const list = useQuery({ queryKey: AUTHENTICATORS_KEY, queryFn: () => security.authenticators() });
+  const queryKey = authenticatorsKey(userId);
+  const list = useQuery({ queryKey, queryFn: () => security.authenticators() });
   const authenticators = list.data ?? [];
   const on = authenticators.length > 0;
   const [action, setAction] = useState<TwoStepAction | null>(null);
   const [setup, setSetup] = useState<AuthenticatorSetup | null>(null);
   const [done, setDone] = useState<string | null>(null);
-  const refresh = () => qc.invalidateQueries({ queryKey: AUTHENTICATORS_KEY });
+  const refresh = () => qc.invalidateQueries({ queryKey });
 
-  const start = useMutation({ mutationFn: (proof?: { id: string; code: string }) => security.addAuthenticator(proof), onSuccess: (s) => (setSetup(s), setAction(null), setDone(null)) });
-  const confirm = useMutation({ mutationFn: async ({ id, code }: { id: string; code: string }) => security.confirmAuthenticator(id, code), onSuccess: () => { setSetup(null); setDone(on ? "Backup authenticator added." : "Two-step sign-in is on."); void refresh(); } });
-  const remove = useMutation({ mutationFn: async ({ ids, proof }: { ids: string[]; proof: { id: string; code: string }; all: boolean }) => security.removeAuthenticators(ids, proof), onSuccess: (_v, { all }) => { setAction(null); setDone(all ? "Two-step sign-in is off." : "Authenticator removed."); void refresh(); } });
+  const start = useMutation({
+    mutationFn: async (proof?: { id: string; code: string }) => {
+      if (!(await guardAccountManage(account))) return null;
+      return security.addAuthenticator(proof);
+    },
+    onSuccess: (s) => { if (!s) return; setSetup(s); setAction(null); setDone(null); },
+  });
+  const confirm = useMutation({
+    mutationFn: async ({ id, code }: { id: string; code: string }) => {
+      if (!(await guardAccountManage(account))) return false;
+      await security.confirmAuthenticator(id, code);
+      return true;
+    },
+    onSuccess: (ok) => { if (!ok) return; setSetup(null); setDone(on ? "Backup authenticator added." : "Two-step sign-in is on."); void refresh(); },
+  });
+  const remove = useMutation({
+    mutationFn: async ({ ids, proof }: { ids: string[]; proof: { id: string; code: string }; all: boolean }) => {
+      if (!(await guardAccountManage(account))) return false;
+      await security.removeAuthenticators(ids, proof);
+      return true;
+    },
+    onSuccess: (ok, { all }) => { if (!ok) return; setAction(null); setDone(all ? "Two-step sign-in is off." : "Authenticator removed."); void refresh(); },
+  });
 
   return (
     <ExpandRow setting="two-step" icon={Lock} title="Two-step sign-in" caption="A code from an authenticator app after the email code" value={list.isSuccess ? (on ? "On" : "Off") : undefined} {...props}>

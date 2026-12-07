@@ -1115,7 +1115,16 @@ struct AppearanceSettingsView: View {
                     Text("List").tag("list")
                     Text("Grid (Long Seasons)").tag("grid")
                 }
-                Toggle("Show Card Titles", isOn: binding(\.showCardTitles))
+                Toggle("Show Card Titles", isOn: Binding(
+                    get: { draft.showCardTitles },
+                    set: { value in
+                        draft.showCardTitles = value
+                        if !value {
+                            draft.showCardDetails = false
+                        }
+                        model.saveSettings(draft)
+                    }
+                ))
                     .tint(model.settings.resolvedAccentColor)
                 Toggle("Show Card Years & Details", isOn: Binding(
                     get: { draft.showCardTitles && draft.showCardDetails },

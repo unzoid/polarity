@@ -64,10 +64,13 @@ pub fn args(kind: Kind, h: &Handoff) -> Vec<String> {
             }
             for field in h.headers {
                 if let Some((name, value)) = field.split_once(": ") {
-                    match name.to_ascii_lowercase().as_str() {
-                        "user-agent" => out.push(format!("--http-user-agent={value}")),
-                        "referer" => out.push(format!("--http-referrer={value}")),
-                        _ => {}
+                    let clean = clean_header(value);
+                    if !clean.is_empty() {
+                        match name.to_ascii_lowercase().as_str() {
+                            "user-agent" => out.push(format!("--http-user-agent={clean}")),
+                            "referer" => out.push(format!("--http-referrer={clean}")),
+                            _ => {}
+                        }
                     }
                 }
             }
@@ -101,12 +104,12 @@ pub fn args(kind: Kind, h: &Handoff) -> Vec<String> {
                     out.push(format!("--mpv-http-header-fields-append={clean}"));
                 }
             }
-            out.push(h.url.into());
+            out.extend(["--".into(), h.url.into()]);
         }
         Kind::MpcHc | Kind::MpcBe => {
             out.push(h.url.into());
             if start > 0 {
-                out.extend(["/start".into(), (start * 1000).to_string()]);
+                out.extend(["/start".into(), start.saturating_mul(1000).to_string()]);
             }
         }
         Kind::PotPlayer => {
@@ -131,7 +134,7 @@ mod tests {
         for (kind, want) in [
             (Kind::Vlc, vec!["--start-time=754", "--meta-title=A Film", "--", URL]),
             (Kind::Mpv, vec!["--start=754", "--force-media-title=A Film", "--", URL]),
-            (Kind::Iina, vec!["--mpv-start=754", "--mpv-force-media-title=A Film", URL]),
+            (Kind::Iina, vec!["--mpv-start=754", "--mpv-force-media-title=A Film", "--", URL]),
             (Kind::MpcHc, vec![URL, "/start", "754000"]),
             (Kind::PotPlayer, vec![URL, "/seek=00:12:34"]),
         ] {
@@ -164,6 +167,7 @@ mod tests {
                 "--mpv-http-header-fields-append=User-Agent: Agent/1",
                 "--mpv-http-header-fields-append=Referer: https://example.com/",
                 "--mpv-http-header-fields-append=Cookie: a=b, c=d",
+                "--",
                 URL,
             ]
         );
@@ -188,5 +192,27 @@ mod tests {
         assert_eq!(serde_json::to_string(&Kind::PotPlayer).unwrap(), "\"pot-player\"");
         assert_eq!(serde_json::from_str::<Kind>("\"mpc-hc\"").unwrap(), Kind::MpcHc);
         assert!(serde_json::from_str::<Kind>("\"C:/Windows/cmd.exe\"").is_err());
+    }
+
+    #[test]
+    fn saturates_large_mpc_start_terminates_iina_options_and_cleans_vlc_headers() {
+        let huge = Handoff { url: URL, title: "", start: 1e17, headers: &[] };
+        assert_eq!(args(Kind::MpcHc, &huge), [URL, "/start", &u64::MAX.to_string()]);
+        assert_eq!(args(Kind::MpcBe, &Handoff { start: f64::MAX, ..huge }), [URL, "/start", &u64::MAX.to_string()]);
+
+        let flag_url = "--mpv-script=evil.lua";
+        assert_eq!(args(Kind::Iina, &Handoff { url: flag_url, title: "", start: 0.0, headers: &[] }), ["--", flag_url]);
+
+        let dirty_headers = [
+            format!("User-Agent: Agent/1\r\n--evil={}", "a".repeat(2000)),
+            "Referer: https://example.com/\x00\nfoo".into(),
+            "User-Agent: \r\n\t".into(),
+        ];
+        let vlc = args(Kind::Vlc, &Handoff { url: URL, title: "", start: 0.0, headers: &dirty_headers });
+        assert_eq!(vlc.len(), 4);
+        let ua = vlc[0].strip_prefix("--http-user-agent=").unwrap();
+        assert!(ua.len() <= MAX_HEADER_BYTES && !ua.chars().any(char::is_control));
+        assert_eq!(vlc[1], "--http-referrer=https://example.com/foo");
+        assert_eq!(&vlc[2..], ["--", URL]);
     }
 }

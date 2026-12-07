@@ -108,7 +108,7 @@ pub enum Incoming {
     Ping,
     Receiver { app: Option<App>, volume: Option<f64>, muted: Option<bool> },
     Media(Option<MediaState>),
-    LoadFailed,
+    LoadFailed { request_id: Option<u64>, cancelled: bool },
     Refused(String),
     Closed,
     Other,
@@ -152,7 +152,12 @@ pub fn parse(namespace: &str, payload: &str) -> Incoming {
                 })
             }))
         }
-        (NS_MEDIA, "LOAD_FAILED" | "LOAD_CANCELLED") => Incoming::LoadFailed,
+        (NS_MEDIA, "LOAD_FAILED") => {
+            Incoming::LoadFailed { request_id: v["requestId"].as_u64().filter(|&id| id > 0), cancelled: false }
+        }
+        (NS_MEDIA, "LOAD_CANCELLED") => {
+            Incoming::LoadFailed { request_id: v["requestId"].as_u64().filter(|&id| id > 0), cancelled: true }
+        }
         _ => Incoming::Other,
     }
 }
@@ -207,7 +212,22 @@ mod tests {
                 })),
             ),
             (NS_MEDIA, r#"{"type":"MEDIA_STATUS","status":[]}"#, Incoming::Media(None)),
-            (NS_MEDIA, r#"{"type":"LOAD_FAILED"}"#, Incoming::LoadFailed),
+            (NS_MEDIA, r#"{"type":"LOAD_FAILED"}"#, Incoming::LoadFailed { request_id: None, cancelled: false }),
+            (
+                NS_MEDIA,
+                r#"{"type":"LOAD_FAILED","requestId":9}"#,
+                Incoming::LoadFailed { request_id: Some(9), cancelled: false },
+            ),
+            (
+                NS_MEDIA,
+                r#"{"type":"LOAD_CANCELLED","requestId":4}"#,
+                Incoming::LoadFailed { request_id: Some(4), cancelled: true },
+            ),
+            (
+                NS_MEDIA,
+                r#"{"type":"LOAD_CANCELLED","requestId":0}"#,
+                Incoming::LoadFailed { request_id: None, cancelled: true },
+            ),
             (NS_HEARTBEAT, r#"{"type":"PING"}"#, Incoming::Ping),
             (NS_MEDIA, "not json", Incoming::Other),
         ] {

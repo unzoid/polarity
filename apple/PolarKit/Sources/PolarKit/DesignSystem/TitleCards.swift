@@ -146,7 +146,8 @@ public struct PosterCard: View {
             )
             .drawerArt(cornerRadius: PolarRadii.poster)
 
-            if showCaption && (style.showTitles || style.showDetails || (style.ratingsShown && !style.ratingOnPoster && !(card.rating ?? "").isEmpty)) {
+            let showDetails = style.showTitles && style.showDetails
+            if showCaption && (style.showTitles || showDetails || (style.ratingsShown && !style.ratingOnPoster && !(card.rating ?? "").isEmpty)) {
                 VStack(alignment: .leading, spacing: 2) {
                     if style.showTitles {
                         Text(card.name)
@@ -155,7 +156,7 @@ public struct PosterCard: View {
                             .lineLimit(1)
                     }
                     HStack(spacing: 6) {
-                        if style.showDetails, let year = card.releaseInfo, !year.isEmpty {
+                        if showDetails, let year = card.releaseInfo, !year.isEmpty {
                             Text(year)
                                 .font(.polar(.caption2))
                                 .foregroundStyle(PolarColors.inkSecondary)
@@ -263,7 +264,7 @@ public struct LandscapeCard: View {
                                 .shadow(color: .black.opacity(0.65), radius: 3, y: 1)
                                 .lineLimit(1)
                         }
-                        if (progress != nil || (logoURL == nil && style.showDetails)), let subtitle, !subtitle.isEmpty {
+                        if (progress != nil || (logoURL == nil && style.showTitles && style.showDetails)), let subtitle, !subtitle.isEmpty {
                             Text(subtitle)
                                 .font(.polar(.caption2))
                                 .foregroundStyle(PolarColors.onArtworkSecondary)

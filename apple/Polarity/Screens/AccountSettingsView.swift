@@ -113,6 +113,11 @@ struct AccountSettingsView: View {
                 showingApproveTv = true
             }
         }
+        .onChange(of: model.pendingTvCode) { _, code in
+            if code != nil, model.accountStatus.signedIn {
+                showingApproveTv = true
+            }
+        }
         .fileImporter(
             isPresented: $showingImportPicker,
             allowedContentTypes: [.json],
@@ -446,6 +451,12 @@ struct AccountSettingsView: View {
                     .font(.polar(.caption))
                     .foregroundStyle(.green)
             }
+
+            if !model.accountStatus.signedIn, let actionError {
+                Label(actionError, systemImage: "exclamationmark.triangle.fill")
+                    .font(.polar(.caption))
+                    .foregroundStyle(.orange)
+            }
         } header: {
             Text("Data & Backup")
         } footer: {
@@ -501,6 +512,8 @@ struct AccountSettingsView: View {
     }
 
     private func handleLibraryImport(_ result: Result<[URL], Error>) {
+        actionError = nil
+        importFeedback = nil
         switch result {
         case let .success(urls):
             guard let url = urls.first else { return }

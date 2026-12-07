@@ -1,4 +1,4 @@
-import { secretsState, useAccount, useSecretsLocked } from "../../lib/account";
+import { useAccount, useSecretsState } from "../../lib/account";
 import type { Os } from "../../lib/platform";
 import { openSettings } from "../../lib/settings";
 import type { SecretsPlace } from "../../lib/types";
@@ -24,10 +24,10 @@ const NOTES = {
 
 export function useSecretsNote(): string | undefined {
   const account = useAccount();
-  useSecretsLocked(account.profile?.id);
-  return account.status === "ready" && account.profile ? NOTES[secretsState(account.profile.id)] : undefined;
+  const state = useSecretsState(account.profile?.id);
+  return account.status === "ready" && account.profile ? NOTES[state] : undefined;
 }
 
 let whereAsked = false;
-export function showWhereStored() { whereAsked = true; openSettings("account"); }
+export function showWhereStored() { whereAsked = true; openSettings("account", { settingId: "secrets" }); }
 export function takeWhereStored(): boolean { const asked = whereAsked; whereAsked = false; return asked; }

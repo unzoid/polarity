@@ -34,8 +34,9 @@ const coord = createMediaSyncCoordinator<TraktLink, TraktRef, TraktOp, PullResul
 export const { setDeps: setTraktSyncDeps, setSpace: setTraktSpace, pause: pauseTrakt, space: traktSpace, sync: syncTrakt, noteWatched: noteTraktWatched, rate: rateTrakt, setWatchlist: setTraktWatchlist } = coord;
 
 export async function noteTraktLibrary(item: { id: string; type: ContentType }, inLibrary: boolean): Promise<void> {
-  const ref = traktRefOf(item.id, item.type);
-  if (!ref || !(await coord.use().getLink(coord.space()))?.watchlist) return;
+  if (coord.paused()) return;
+  const ref = traktRefOf(item.id, item.type), of = coord.space();
+  if (!ref || !(await coord.use().getLink(of))?.watchlist || coord.paused() || coord.space() !== of) return;
   await coord.queue([inLibrary ? { list: "watchlist", ref } : { list: "watchlist", remove: true, ref }]);
 }
 

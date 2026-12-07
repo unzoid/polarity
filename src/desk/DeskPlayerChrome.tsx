@@ -247,16 +247,16 @@ const DeskRatingPills = memo(function DeskRatingPills({ type, metaId }: { type: 
   const trakt = useTraktRating(item), simkl = useSimklTitle(item);
   if (!trakt && !simkl) return null;
   const current = trakt?.rating ?? simkl?.rating ?? null;
-  const pick = (score: number) => {
-    const next = current === score ? null : score;
+  const pick = (pill: (typeof RATING_PILLS)[number]) => {
+    const next = current !== null && pill.match(current) ? null : pill.score;
     trakt?.rate(next);
-    if (next !== null) simkl?.rate(next);
+    simkl?.rate(next);
   };
   return (
     <div className="dk-pl-ratings" role="group" aria-label="Rate this title">
       {RATING_PILLS.map((r) => (
         <Tip key={r.score} content={r.label} side="bottom">
-          <button type="button" className="dk-pl-rate" aria-label={r.label} aria-pressed={current !== null && r.match(current)} onClick={() => pick(r.score)}>{r.icon}</button>
+          <button type="button" className="dk-pl-rate" aria-label={r.label} aria-pressed={current !== null && r.match(current)} onClick={() => pick(r)}>{r.icon}</button>
         </Tip>
       ))}
     </div>

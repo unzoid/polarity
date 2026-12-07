@@ -98,7 +98,7 @@ pub fn quantize_i8_slice(x: &[f32], out: &mut [i8]) -> f32 {
 
 /// Dequantizes a packed `int4 (+8)` 128-dim vector (64 bytes) with effective scale into `f32`.
 pub fn dequant_packed_i4_128(packed: &[u8], eff_scale: f32) -> [f32; 128] {
-    debug_assert_eq!(packed.len(), 64);
+    assert_eq!(packed.len(), 64, "dequant_packed_i4_128: packed must be 64 bytes");
     let mut out = [0.0f32; 128];
     for j in 0..64 {
         let b = packed[j];
@@ -112,11 +112,11 @@ pub fn dequant_packed_i4_128(packed: &[u8], eff_scale: f32) -> [f32; 128] {
 /// document vector `packed` (64 bytes, hi nibble = even dim, lo nibble = odd dim).
 #[inline]
 pub fn dot_i8_packed_i4_128(q: &[i8; 128], packed: &[u8]) -> i32 {
-    debug_assert!(packed.len() >= 64);
+    assert!(packed.len() >= 64, "dot_i8_packed_i4_128: packed must have at least 64 bytes");
     #[cfg(target_arch = "x86_64")]
     {
         if std::arch::is_x86_feature_detected!("avx2") {
-            // SAFETY: AVX2 availability verified above and lengths are exact (128 / 64).
+            // SAFETY: AVX2 availability verified above and lengths are exact (128 / >= 64).
             return unsafe { dot_i8_packed_i4_128_avx2(q, packed) };
         }
     }
@@ -133,6 +133,11 @@ pub fn score_views_packed_i4_128(
     view_scales: &[Vec<f32>],
     out: &mut Vec<f32>,
 ) -> (f64, f64, f32) {
+    assert_eq!(view_packed.len(), view_scales.len(), "score_views_packed_i4_128: view count mismatch");
+    for (vp, vs) in view_packed.iter().zip(view_scales.iter()) {
+        let need = vs.len().checked_mul(64).expect("score_views_packed_i4_128: view_packed overflow");
+        assert!(vp.len() >= need, "score_views_packed_i4_128: view_packed shorter than scales * 64");
+    }
     out.clear();
     out.reserve(cand.len());
     if q_scale == 0.0 || view_packed.is_empty() {
@@ -219,7 +224,6 @@ unsafe fn score_views_packed_i4_128_avx2(
     let q3 = _mm256_loadu_si256(q.as_ptr().add(96) as *const __m256i);
     let mask_lo128 = _mm_set1_epi8(0x0F);
     let bias8 = _mm256_set1_epi8(8);
-    let ones16 = _mm256_set1_epi16(1);
 
     #[target_feature(enable = "avx2")]
     #[inline]
@@ -232,7 +236,6 @@ unsafe fn score_views_packed_i4_128_avx2(
         q3: __m256i,
         mask_lo128: __m128i,
         bias8: __m256i,
-        ones16: __m256i,
     ) -> i32 {
         let mut acc = _mm256_setzero_si256();
         let qs = [q0, q1, q2, q3];
@@ -243,8 +246,12 @@ unsafe fn score_views_packed_i4_128_avx2(
             let d_lo = _mm_unpacklo_epi8(hi128, lo128);
             let d_hi = _mm_unpackhi_epi8(hi128, lo128);
             let d256 = _mm256_sub_epi8(_mm256_inserti128_si256(_mm256_castsi128_si256(d_lo), d_hi, 1), bias8);
-            let prod16 = _mm256_maddubs_epi16(_mm256_abs_epi8(d256), _mm256_sign_epi8(qv, d256));
-            acc = _mm256_add_epi32(acc, _mm256_madd_epi16(prod16, ones16));
+            let d_lo16 = _mm256_cvtepi8_epi16(_mm256_castsi256_si128(d256));
+            let d_hi16 = _mm256_cvtepi8_epi16(_mm256_extracti128_si256(d256, 1));
+            let q_lo16 = _mm256_cvtepi8_epi16(_mm256_castsi256_si128(qv));
+            let q_hi16 = _mm256_cvtepi8_epi16(_mm256_extracti128_si256(qv, 1));
+            let sum32 = _mm256_add_epi32(_mm256_madd_epi16(d_lo16, q_lo16), _mm256_madd_epi16(d_hi16, q_hi16));
+            acc = _mm256_add_epi32(acc, sum32);
         }
         hsum256_epi32(acc)
     }
@@ -268,7 +275,7 @@ unsafe fn score_views_packed_i4_128_avx2(
                 if s == 0.0 {
                     0.0
                 } else {
-                    (dot_reg(p0.add(off), q0, q1, q2, q3, mask_lo128, bias8, ones16) as f32) * (q_scale * s)
+                    (dot_reg(p0.add(off), q0, q1, q2, q3, mask_lo128, bias8) as f32) * (q_scale * s)
                 }
             };
             let s1 = {
@@ -276,7 +283,7 @@ unsafe fn score_views_packed_i4_128_avx2(
                 if s == 0.0 {
                     0.0
                 } else {
-                    (dot_reg(p1.add(off), q0, q1, q2, q3, mask_lo128, bias8, ones16) as f32) * (q_scale * s)
+                    (dot_reg(p1.add(off), q0, q1, q2, q3, mask_lo128, bias8) as f32) * (q_scale * s)
                 }
             };
             let s2 = {
@@ -284,7 +291,7 @@ unsafe fn score_views_packed_i4_128_avx2(
                 if s == 0.0 {
                     0.0
                 } else {
-                    (dot_reg(p2.add(off), q0, q1, q2, q3, mask_lo128, bias8, ones16) as f32) * (q_scale * s)
+                    (dot_reg(p2.add(off), q0, q1, q2, q3, mask_lo128, bias8) as f32) * (q_scale * s)
                 }
             };
             let score = 0.50 * s0.max(s1).max(s2) + 0.20 * s0 + 0.15 * s1 + 0.15 * s2;
@@ -305,7 +312,7 @@ unsafe fn score_views_packed_i4_128_avx2(
                 if s == 0.0 {
                     0.0
                 } else {
-                    (dot_reg(p0.add(off), q0, q1, q2, q3, mask_lo128, bias8, ones16) as f32) * (q_scale * s)
+                    (dot_reg(p0.add(off), q0, q1, q2, q3, mask_lo128, bias8) as f32) * (q_scale * s)
                 }
             };
             let s1 = {
@@ -313,7 +320,7 @@ unsafe fn score_views_packed_i4_128_avx2(
                 if s == 0.0 {
                     0.0
                 } else {
-                    (dot_reg(p1.add(off), q0, q1, q2, q3, mask_lo128, bias8, ones16) as f32) * (q_scale * s)
+                    (dot_reg(p1.add(off), q0, q1, q2, q3, mask_lo128, bias8) as f32) * (q_scale * s)
                 }
             };
             let score = 0.55 * s0.max(s1) + 0.25 * s0 + 0.20 * s1;
@@ -330,7 +337,7 @@ unsafe fn score_views_packed_i4_128_avx2(
             let score = if s == 0.0 {
                 0.0
             } else {
-                (dot_reg(p0.add(idx * 64), q0, q1, q2, q3, mask_lo128, bias8, ones16) as f32) * (q_scale * s)
+                (dot_reg(p0.add(idx * 64), q0, q1, q2, q3, mask_lo128, bias8) as f32) * (q_scale * s)
             };
             sum += f64::from(score);
             sq += f64::from(score) * f64::from(score);
@@ -370,7 +377,6 @@ unsafe fn dot_i8_packed_i4_128_avx2(q: &[i8; 128], packed: &[u8]) -> i32 {
     // Pre-split q into even and odd 64-byte lanes? Actually unpack 16 packed bytes -> 32 i8s in order!
     let mask_lo = _mm256_set1_epi8(0x0F);
     let bias8 = _mm256_set1_epi8(8);
-    let ones16 = _mm256_set1_epi16(1);
     let mut acc32 = _mm256_setzero_si256();
 
     // Process 16 packed bytes (= 32 dims) per iteration × 4 iterations = 128 dims.
@@ -383,16 +389,16 @@ unsafe fn dot_i8_packed_i4_128_avx2(q: &[i8; 128], packed: &[u8]) -> i32 {
         let d_lo = _mm_unpacklo_epi8(hi128, lo128); // dims 0..16
         let d_hi = _mm_unpackhi_epi8(hi128, lo128); // dims 16..32
         let d256_u = _mm256_inserti128_si256(_mm256_castsi128_si256(d_lo), d_hi, 1);
-        let d256 = _mm256_sub_epi8(_mm256_and_si256(d256_u, mask_lo), bias8); // signed in [-7, +7]
+        let d256 = _mm256_sub_epi8(_mm256_and_si256(d256_u, mask_lo), bias8); // signed in [-8, +7]
 
         let q256 = _mm256_loadu_si256(q.as_ptr().add(blk * 32) as *const __m256i);
 
-        // Compute signed i8 × i8 -> i16 via sign-flip trick with maddubs (takes u8 * i8):
-        // |d| is unsigned [0..7], sign(q, d) flips sign of q where d < 0.
-        let abs_d = _mm256_abs_epi8(d256);
-        let signed_q = _mm256_sign_epi8(q256, d256);
-        let prod16 = _mm256_maddubs_epi16(abs_d, signed_q); // max 7*127*2 = 1778, never overflows i16!
-        let sum32 = _mm256_madd_epi16(prod16, ones16);
+        // Exact i16 widen + madd_epi16 avoids `_mm256_sign_epi8` wrapping on `-128`.
+        let d_lo16 = _mm256_cvtepi8_epi16(_mm256_castsi256_si128(d256));
+        let d_hi16 = _mm256_cvtepi8_epi16(_mm256_extracti128_si256(d256, 1));
+        let q_lo16 = _mm256_cvtepi8_epi16(_mm256_castsi256_si128(q256));
+        let q_hi16 = _mm256_cvtepi8_epi16(_mm256_extracti128_si256(q256, 1));
+        let sum32 = _mm256_add_epi32(_mm256_madd_epi16(d_lo16, q_lo16), _mm256_madd_epi16(d_hi16, q_hi16));
         acc32 = _mm256_add_epi32(acc32, sum32);
     }
 
@@ -409,7 +415,7 @@ unsafe fn dot_i8_packed_i4_128_avx2(q: &[i8; 128], packed: &[u8]) -> i32 {
 #[allow(dead_code)]
 #[inline]
 pub fn dot_i8_i8(a: &[i8], b: &[i8]) -> i32 {
-    debug_assert_eq!(a.len(), b.len());
+    assert_eq!(a.len(), b.len(), "dot_i8_i8: slice lengths must match");
     #[cfg(target_arch = "x86_64")]
     {
         if a.len() >= 32 && std::arch::is_x86_feature_detected!("avx2") {
@@ -489,7 +495,7 @@ pub fn dot_f32(a: &[f32], b: &[f32]) -> f32 {
 #[allow(dead_code)]
 #[inline]
 pub fn dot_f32_i8(x: &[f32], w: &[i8]) -> f32 {
-    debug_assert_eq!(x.len(), w.len());
+    assert_eq!(x.len(), w.len(), "dot_f32_i8: slice lengths must match");
     #[cfg(target_arch = "x86_64")]
     {
         if x.len() >= 16 && std::arch::is_x86_feature_detected!("avx2") && std::arch::is_x86_feature_detected!("fma") {
@@ -577,8 +583,8 @@ unsafe fn hsum256_epi32(v: std::arch::x86_64::__m256i) -> i32 {
     _mm_cvtsi128_si32(_mm_add_epi32(sum64, shuf2))
 }
 
-/// 4-row-tiled quantized `i8 × i8 -> f32` matrix-vector product (hoists CPU feature check once
-/// and shares `x_i8` register loads across 4 output rows!). Both `x_i8` and `w_i8` are in `[-127, 127]`.
+/// 4-row-tiled exact quantized `i8 × i8 -> f32` matrix-vector product (hoists CPU feature check
+/// once and shares `x_i8` register loads across 4 output rows!). Exact for all `i8` inputs (`[-128, 127]`).
 #[allow(clippy::too_many_arguments)]
 pub fn matvec_i8_i8(
     x_i8: &[i8],
@@ -590,19 +596,27 @@ pub fn matvec_i8_i8(
     in_dim: usize,
     out: &mut [f32],
 ) {
+    let w_need = out_dim.checked_mul(in_dim).expect("matvec_i8_i8: out_dim * in_dim overflow");
+    assert!(x_i8.len() >= in_dim, "matvec_i8_i8: x_i8 shorter than in_dim");
+    assert!(w_i8.len() >= w_need, "matvec_i8_i8: w_i8 shorter than out_dim * in_dim");
+    assert!(w_scale.len() >= out_dim, "matvec_i8_i8: w_scale shorter than out_dim");
+    assert!(bias.len() >= out_dim, "matvec_i8_i8: bias shorter than out_dim");
+    assert!(out.len() >= out_dim, "matvec_i8_i8: out shorter than out_dim");
+
     #[cfg(target_arch = "x86_64")]
     {
         if in_dim >= 32 && in_dim.is_multiple_of(32) && std::arch::is_x86_feature_detected!("avx2") {
-            // SAFETY: AVX2 detected, in_dim is a multiple of 32, and slices match out_dim * in_dim.
+            // SAFETY: AVX2 detected, in_dim is a multiple of 32, and all slice bounds verified above.
             unsafe {
                 matvec_i8_i8_avx2(x_i8, x_scale, w_i8, w_scale, bias, out_dim, in_dim, out);
             }
             return;
         }
     }
+    let x = &x_i8[..in_dim];
     for r in 0..out_dim {
         let row = &w_i8[r * in_dim..(r + 1) * in_dim];
-        let acc = dot_i8_i8_scalar(x_i8, row);
+        let acc = dot_i8_i8_scalar(x, row);
         out[r] = (acc as f32) * (x_scale * w_scale[r]) + bias[r];
     }
 }
@@ -622,7 +636,6 @@ unsafe fn matvec_i8_i8_avx2(
 ) {
     use std::arch::x86_64::*;
 
-    let ones16 = _mm256_set1_epi16(1);
     let mut r = 0usize;
     while r + 4 <= out_dim {
         let w0 = w_i8.as_ptr().add(r * in_dim);
@@ -634,25 +647,39 @@ unsafe fn matvec_i8_i8_avx2(
         let mut a2 = _mm256_setzero_si256();
         let mut a3 = _mm256_setzero_si256();
         let mut c = 0usize;
+        // Exact i16 widen + madd_epi16 avoids `_mm256_sign_epi8` wrapping `-(-128) -> -128`.
         while c < in_dim {
             let vx = _mm256_loadu_si256(x_i8.as_ptr().add(c) as *const __m256i);
-            let ax = _mm256_abs_epi8(vx); // u8 in [0..127]
+            let x_lo = _mm256_cvtepi8_epi16(_mm256_castsi256_si128(vx));
+            let x_hi = _mm256_cvtepi8_epi16(_mm256_extracti128_si256(vx, 1));
 
             let vw0 = _mm256_loadu_si256(w0.add(c) as *const __m256i);
-            let p0 = _mm256_maddubs_epi16(ax, _mm256_sign_epi8(vw0, vx));
-            a0 = _mm256_add_epi32(a0, _mm256_madd_epi16(p0, ones16));
+            let p0 = _mm256_add_epi32(
+                _mm256_madd_epi16(x_lo, _mm256_cvtepi8_epi16(_mm256_castsi256_si128(vw0))),
+                _mm256_madd_epi16(x_hi, _mm256_cvtepi8_epi16(_mm256_extracti128_si256(vw0, 1))),
+            );
+            a0 = _mm256_add_epi32(a0, p0);
 
             let vw1 = _mm256_loadu_si256(w1.add(c) as *const __m256i);
-            let p1 = _mm256_maddubs_epi16(ax, _mm256_sign_epi8(vw1, vx));
-            a1 = _mm256_add_epi32(a1, _mm256_madd_epi16(p1, ones16));
+            let p1 = _mm256_add_epi32(
+                _mm256_madd_epi16(x_lo, _mm256_cvtepi8_epi16(_mm256_castsi256_si128(vw1))),
+                _mm256_madd_epi16(x_hi, _mm256_cvtepi8_epi16(_mm256_extracti128_si256(vw1, 1))),
+            );
+            a1 = _mm256_add_epi32(a1, p1);
 
             let vw2 = _mm256_loadu_si256(w2.add(c) as *const __m256i);
-            let p2 = _mm256_maddubs_epi16(ax, _mm256_sign_epi8(vw2, vx));
-            a2 = _mm256_add_epi32(a2, _mm256_madd_epi16(p2, ones16));
+            let p2 = _mm256_add_epi32(
+                _mm256_madd_epi16(x_lo, _mm256_cvtepi8_epi16(_mm256_castsi256_si128(vw2))),
+                _mm256_madd_epi16(x_hi, _mm256_cvtepi8_epi16(_mm256_extracti128_si256(vw2, 1))),
+            );
+            a2 = _mm256_add_epi32(a2, p2);
 
             let vw3 = _mm256_loadu_si256(w3.add(c) as *const __m256i);
-            let p3 = _mm256_maddubs_epi16(ax, _mm256_sign_epi8(vw3, vx));
-            a3 = _mm256_add_epi32(a3, _mm256_madd_epi16(p3, ones16));
+            let p3 = _mm256_add_epi32(
+                _mm256_madd_epi16(x_lo, _mm256_cvtepi8_epi16(_mm256_castsi256_si128(vw3))),
+                _mm256_madd_epi16(x_hi, _mm256_cvtepi8_epi16(_mm256_extracti128_si256(vw3, 1))),
+            );
+            a3 = _mm256_add_epi32(a3, p3);
 
             c += 32;
         }
@@ -662,9 +689,10 @@ unsafe fn matvec_i8_i8_avx2(
         out[r + 3] = (hsum256_epi32(a3) as f32) * (x_scale * w_scale[r + 3]) + bias[r + 3];
         r += 4;
     }
+    let x = &x_i8[..in_dim];
     while r < out_dim {
         let row = &w_i8[r * in_dim..(r + 1) * in_dim];
-        let acc = dot_i8_i8_avx2(x_i8, row);
+        let acc = dot_i8_i8_avx2(x, row);
         out[r] = (acc as f32) * (x_scale * w_scale[r]) + bias[r];
         r += 1;
     }
@@ -681,6 +709,13 @@ pub fn matvec_f32_i8(
     in_dim: usize,
     out: &mut [f32],
 ) {
+    let w_need = out_dim.checked_mul(in_dim).expect("matvec_f32_i8: out_dim * in_dim overflow");
+    assert!(x.len() >= in_dim, "matvec_f32_i8: x shorter than in_dim");
+    assert!(w_i8.len() >= w_need, "matvec_f32_i8: w_i8 shorter than out_dim * in_dim");
+    assert!(w_scale.len() >= out_dim, "matvec_f32_i8: w_scale shorter than out_dim");
+    assert!(bias.len() >= out_dim, "matvec_f32_i8: bias shorter than out_dim");
+    assert!(out.len() >= out_dim, "matvec_f32_i8: out shorter than out_dim");
+
     #[cfg(target_arch = "x86_64")]
     {
         if in_dim >= 16
@@ -688,16 +723,17 @@ pub fn matvec_f32_i8(
             && std::arch::is_x86_feature_detected!("avx2")
             && std::arch::is_x86_feature_detected!("fma")
         {
-            // SAFETY: AVX2+FMA detected and in_dim is a multiple of 8.
+            // SAFETY: AVX2+FMA detected, in_dim is a multiple of 8, and all slice bounds verified above.
             unsafe {
                 matvec_f32_i8_avx2(x, w_i8, w_scale, bias, out_dim, in_dim, out);
             }
             return;
         }
     }
+    let xs = &x[..in_dim];
     for r in 0..out_dim {
         let row = &w_i8[r * in_dim..(r + 1) * in_dim];
-        out[r] = dot_f32_i8_scalar(x, row) * w_scale[r] + bias[r];
+        out[r] = dot_f32_i8_scalar(xs, row) * w_scale[r] + bias[r];
     }
 }
 
@@ -748,9 +784,10 @@ unsafe fn matvec_f32_i8_avx2(
         out[r + 3] = hsum256_ps(a3) * w_scale[r + 3] + bias[r + 3];
         r += 4;
     }
+    let xs = &x[..in_dim];
     while r < out_dim {
         let row = &w_i8[r * in_dim..(r + 1) * in_dim];
-        out[r] = dot_f32_i8_avx2(x, row) * w_scale[r] + bias[r];
+        out[r] = dot_f32_i8_avx2(xs, row) * w_scale[r] + bias[r];
         r += 1;
     }
 }

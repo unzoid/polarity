@@ -6,7 +6,6 @@
 //! Only public `https` addresses, also after redirects; only pictures, at most
 //! [`PICTURE_MAX`] bytes; no cookies or credentials are sent.
 
-use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 use std::sync::{Arc, LazyLock};
 use std::time::Duration;
 
@@ -14,6 +13,9 @@ use reqwest::{redirect, Url};
 
 use crate::cache::{CacheKey, CacheLookup, ResponseCache, Singleflight};
 use crate::client::read_capped;
+use crate::net_guard::{
+    is_blocked_error, is_non_public_host_str, public_redirect_policy, NoMetadataIpResolver, PublicIpResolver,
+};
 
 /// Largest picture read: a logo or backdrop at full size is a few MB at most.
 pub const PICTURE_MAX: usize = 8 << 20;
@@ -25,16 +27,7 @@ const PICTURE_FRESH_TTL: Duration = Duration::from_secs(30 * 60);
 const PICTURE_STALE_TTL: Duration = Duration::from_secs(2 * 60 * 60);
 
 fn build_http(local: bool) -> reqwest::Client {
-    let policy = redirect::Policy::custom(move |attempt| {
-        if attempt.previous().len() >= MAX_REDIRECTS {
-            attempt.error("too many redirects")
-        } else if allowed(attempt.url(), local) {
-            attempt.follow()
-        } else {
-            attempt.error("redirected to an address that isn't public")
-        }
-    });
-    reqwest::Client::builder()
+    let builder = reqwest::Client::builder()
         .connect_timeout(Duration::from_secs(5))
         .timeout(Duration::from_secs(15))
         .tcp_nodelay(true)
@@ -45,10 +38,24 @@ fn build_http(local: bool) -> reqwest::Client {
         .http2_keep_alive_while_idle(true)
         .pool_idle_timeout(Duration::from_secs(60))
         .pool_max_idle_per_host(6)
-        .redirect(policy)
-        .user_agent(concat!("polarity/", env!("CARGO_PKG_VERSION")))
-        .build()
-        .expect("http client")
+        .user_agent(concat!("polarity/", env!("CARGO_PKG_VERSION")));
+    let builder = if local {
+        let policy = redirect::Policy::custom(move |attempt| {
+            if attempt.previous().len() >= MAX_REDIRECTS {
+                attempt.error("too many redirects")
+            } else if allowed(attempt.url(), true) {
+                attempt.follow()
+            } else {
+                attempt.error("redirected to an address that isn't public")
+            }
+        });
+        builder.dns_resolver(Arc::new(NoMetadataIpResolver::default())).redirect(policy)
+    } else {
+        builder
+            .dns_resolver(Arc::new(PublicIpResolver::default()))
+            .redirect(public_redirect_policy(MAX_REDIRECTS, true))
+    };
+    builder.build().expect("http client")
 }
 
 /// Shared picture HTTP/2 + rustls pool reused across all `Pictures::default()` instances.
@@ -160,6 +167,8 @@ fn reason(e: &reqwest::Error) -> String {
         "timed out".into()
     } else if e.is_redirect() {
         "refused redirect".into()
+    } else if is_blocked_error(e) {
+        "not a public https address".into()
     } else if e.is_connect() {
         "couldn't connect".into()
     } else {
@@ -176,43 +185,7 @@ pub fn allowed(url: &Url, local: bool) -> bool {
     if url.scheme() != "https" || !url.username().is_empty() || url.password().is_some() {
         return false;
     }
-    url.host_str().is_some_and(|host| public_name(host.trim_start_matches('[').trim_end_matches(']')))
-}
-
-fn public_name(name: &str) -> bool {
-    let name = name.trim_end_matches('.').to_ascii_lowercase();
-    if let Ok(ip) = name.parse::<IpAddr>() {
-        return match ip {
-            IpAddr::V4(ip) => public_v4(ip),
-            IpAddr::V6(ip) => public_v6(ip),
-        };
-    }
-    const LOCAL: [&str; 6] = ["localhost", "local", "lan", "home", "internal", "home.arpa"];
-    name.contains('.') && !LOCAL.iter().any(|l| name == *l || name.strip_suffix(l).is_some_and(|p| p.ends_with('.')))
-}
-
-fn public_v4(ip: Ipv4Addr) -> bool {
-    let [a, b, ..] = ip.octets();
-    !(ip.is_private()
-        || ip.is_loopback()
-        || ip.is_link_local()
-        || ip.is_unspecified()
-        || ip.is_broadcast()
-        || ip.is_multicast()
-        || a == 0
-        || (a == 100 && (64..128).contains(&b)))
-}
-
-fn public_v6(ip: Ipv6Addr) -> bool {
-    if let Some(v4) = ip.to_ipv4_mapped() {
-        return public_v4(v4);
-    }
-    let first = ip.segments()[0];
-    !(ip.is_loopback()
-        || ip.is_unspecified()
-        || ip.is_multicast()
-        || (first & 0xfe00) == 0xfc00
-        || (first & 0xffc0) == 0xfe80)
+    url.host_str().is_some_and(|host| !is_non_public_host_str(host))
 }
 
 /// PNG, JPEG, GIF, WebP, AVIF or SVG, by their first bytes, for hosts that don't say.
@@ -255,6 +228,17 @@ mod tests {
             "https://[fd00::1]/logo.png",
             "https://[fe80::1]/logo.png",
             "https://[::ffff:192.168.1.1]/logo.png",
+            "https://metadata.goog/logo.png",
+            "https://metadata.google.internal/logo.png",
+            "https://100.100.100.200/logo.png",
+            "https://[fd00:ec2::254]/logo.png",
+            "https://[64:ff9b::127.0.0.1]/logo.png",
+            "https://[64:ff9b:1::1]/logo.png",
+            "https://[::127.0.0.1]/logo.png",
+            "https://[fec0::1]/logo.png",
+            "https://[2002:7f00:1::1]/logo.png",
+            "https://[2001:0000:4136:e378:8000:63bf:3fff:fdd2]/logo.png",
+            "https://[100::1]/logo.png",
         ] {
             assert!(!ok(refused), "{refused}");
         }

@@ -269,7 +269,7 @@ pub async fn mpv_load(
         }
         // A new file is measured afresh (autocrop): drop the last one's crop.
         let load = state.mpv.loads.fetch_add(1, Ordering::SeqCst) + 1;
-        state.mpv.ahead_notify.notify_one();
+        super::preroll::stop_ahead(&state.mpv);
         state.mpv.held.store(false, Ordering::SeqCst);
         state.mpv.buffering.store(false, Ordering::Release);
         state.mpv.playhead.store(f64::NAN.to_bits(), Ordering::SeqCst);
@@ -311,16 +311,7 @@ pub async fn mpv_load(
             if !local {
                 invalidate_probe(&orig_url, Some(&url), &headers);
             }
-            if probe.is_some() {
-                let mut slot = state.mpv.opening.locked();
-                if matches!(*slot, Some(Opening::Probing(l)) if l == load) {
-                    *slot = None;
-                }
-            }
-            if state.mpv.turns.may_stop(owner) {
-                state.mpv.turns.stopped_by(owner);
-                state.mpv.clear_active_owner(owner);
-            }
+            cleanup_failed_load_owner(&state.mpv, owner, load);
             maybe_schedule_idle_locked(&app, &state.mpv);
             return Err(err);
         }
@@ -403,10 +394,27 @@ pub async fn mpv_load(
         if !local {
             invalidate_probe(&orig_url, Some(&url), &headers);
         }
+        cleanup_failed_load_owner(&state.mpv, owner, load);
+        maybe_schedule_idle_locked(&app, &state.mpv);
         return Err(err);
     }
     state.mpv.set_visible(true).await;
     Ok(())
+}
+
+/// Clears `opening`, `turns`, and `active_owner` when either Phase 1 or Phase 2 of `mpv_load`
+/// fails after `opened(owner)` / `set_active_owner(owner)` ran, so idle shutdown is never blocked.
+fn cleanup_failed_load_owner(mpv: &Mpv, owner: Option<u64>, load: u64) {
+    {
+        let mut slot = mpv.opening.locked();
+        if matches!(*slot, Some(Opening::Probing(l) | Opening::Ready { load: l, .. }) if l == load) {
+            *slot = None;
+        }
+    }
+    if mpv.turns.may_stop(owner) {
+        mpv.turns.stopped_by(owner);
+        mpv.clear_active_owner(owner);
+    }
 }
 
 fn loadfile_cmd(url: &str, options: &str, modern: bool) -> Value {
@@ -527,17 +535,61 @@ async fn load_paused(
     Ok(())
 }
 
+fn check_sub_add_url(offered: &polar_addon::offered::Offered, url: &str) -> Result<reqwest::Url, String> {
+    if url.trim() != url {
+        return Err("subtitles must be an http(s) URL".into());
+    }
+    if !offered.was_offered(url) {
+        return Err("not a subtitle an addon offered".into());
+    }
+    let parsed = reqwest::Url::parse(url).map_err(|_| "subtitles must be an http(s) URL".to_owned())?;
+    if !matches!(parsed.scheme(), "http" | "https") {
+        return Err("subtitles must be an http(s) URL".into());
+    }
+    if !parsed.username().is_empty() || parsed.password().is_some() {
+        return Err("subtitle URL must not include credentials".into());
+    }
+    if polar_addon::net_guard::is_always_blocked_url(&parsed) {
+        return Err("subtitle URL points to a blocked network address".into());
+    }
+    Ok(parsed)
+}
+
+async fn verify_sub_add_dns(parsed: &reqwest::Url) -> Result<(), String> {
+    let blocked = if polar_addon::net_guard::is_non_public_host_literal(parsed) {
+        polar_addon::net_guard::url_resolves_always_blocked(parsed, polar_addon::net_guard::DEFAULT_DNS_TIMEOUT).await
+    } else {
+        polar_addon::net_guard::url_resolves_non_public_fail_closed(parsed, polar_addon::net_guard::DEFAULT_DNS_TIMEOUT)
+            .await
+    };
+    if blocked {
+        return Err("subtitle URL resolves to a blocked network address".into());
+    }
+    Ok(())
+}
+
 /// An allow-listed mpv command, e.g. `["seek", 10, "relative"]`.
 /// When `owner` is provided and no longer owns playback, silently returns `Ok(Null)` so stale
 /// unmounted `MpvMedia` calls never mutate the new episode (CRITICAL-4).
 #[tauri::command]
 pub async fn mpv_command(state: State<'_, AppState>, args: Vec<Value>, owner: Option<u64>) -> Result<Value, String> {
     check_command(&args)?;
+    let sub_add_url = if args.first().and_then(Value::as_str) == Some("sub-add") {
+        let url = args.get(1).and_then(Value::as_str).ok_or("subtitles must be an http(s) URL")?;
+        Some(check_sub_add_url(&state.subtitle_urls, url)?)
+    } else {
+        None
+    };
     if !state.mpv.owns(owner) {
         return Ok(Value::Null);
     }
-    let timeout =
-        if args.first().and_then(Value::as_str) == Some("sub-add") { SLOW_REQUEST_TIMEOUT } else { REQUEST_TIMEOUT };
+    if let Some(parsed) = sub_add_url.as_ref() {
+        verify_sub_add_dns(parsed).await?;
+        if !state.mpv.owns(owner) {
+            return Ok(Value::Null);
+        }
+    }
+    let timeout = if sub_add_url.is_some() { SLOW_REQUEST_TIMEOUT } else { REQUEST_TIMEOUT };
     state.mpv.request_with_timeout(Value::Array(args), timeout).await
 }
 
@@ -848,7 +900,9 @@ pub fn mpv_screenshot_reveal(state: State<'_, AppState>) -> Result<(), CmdError>
 pub async fn mpv_snapshot(state: State<'_, AppState>) -> Result<String, String> {
     // A file of its own per call: two snapshots at once never read each other's half-written frame.
     static NEXT: AtomicU64 = AtomicU64::new(0);
-    let path = super::shots_dir().join(format!("frame-{}.jpg", NEXT.fetch_add(1, Ordering::Relaxed)));
+    let path = super::shots_dir()
+        .map_err(|e| e.to_string())?
+        .join(format!("frame-{}.jpg", NEXT.fetch_add(1, Ordering::Relaxed)));
     let path_str = path.to_string_lossy().to_string();
     let taken = {
         let _guard = state.mpv.shot_lock.lock().await;
@@ -1006,5 +1060,69 @@ mod tests {
         assert!(!events[load_idx + 1..].contains(&"stop"), "stop ran after loadfile: {events:?}");
         assert!(!events[load_idx + 1..].contains(&"visible:false"), "visible:false ran after loadfile: {events:?}");
         assert_eq!(mpv.active_owner.load(Ordering::Acquire), 2);
+    }
+
+    #[tokio::test]
+    async fn sub_add_requires_offered_url_and_blocks_credentials_and_metadata() {
+        let offered = polar_addon::offered::Offered::default();
+
+        // Unoffered URL must be rejected even if public.
+        assert!(check_sub_add_url(&offered, "https://203.0.113.10/en.srt").is_err());
+
+        // Offered public IP URL passes both lexical and DNS validation.
+        offered.offer(["https://203.0.113.10/en.srt"]);
+        let parsed_pub = check_sub_add_url(&offered, "https://203.0.113.10/en.srt").unwrap();
+        assert!(verify_sub_add_dns(&parsed_pub).await.is_ok());
+
+        // Offered LAN IP URL (e.g. from a local/LAN addon) is permitted if not metadata/link-local.
+        offered.offer(["http://192.168.1.50:8096/subs/en.srt"]);
+        let parsed_lan = check_sub_add_url(&offered, "http://192.168.1.50:8096/subs/en.srt").unwrap();
+        assert!(verify_sub_add_dns(&parsed_lan).await.is_ok());
+
+        // Even if somehow present in `offered`, credentials and metadata/link-local/0.0.0.0 are blocked.
+        for bad in [
+            "https://user:pass@203.0.113.10/en.srt",
+            "http://169.254.169.254/latest/meta-data/",
+            "http://100.100.100.200/latest/meta-data/",
+            "http://[fd00:ec2::254]/latest/meta-data/",
+            "http://[fe80::1]/subs.srt",
+            "http://metadata.google.internal/computeMetadata/v1/",
+            "http://0.0.0.0:8080/subs.srt",
+        ] {
+            offered.offer([bad]);
+            assert!(check_sub_add_url(&offered, bad).is_err(), "must reject {bad}");
+        }
+
+        // Public hostname failing DNS fails closed.
+        let unresolvable = "https://definitely-does-not-exist.invalid/en.srt";
+        offered.offer([unresolvable]);
+        let parsed_bad = check_sub_add_url(&offered, unresolvable).unwrap();
+        assert!(verify_sub_add_dns(&parsed_bad).await.is_err());
+    }
+
+    #[test]
+    fn failed_load_phase2_cleanup_clears_owner_turns_and_opening() {
+        let mpv = Mpv::default();
+        mpv.turns.ask(Some(7));
+        mpv.turns.opened(Some(7));
+        mpv.set_active_owner(Some(7));
+        *mpv.opening.locked() = Some(Opening::Ready { load: 3, full: (1920, 1080), bars: (0, 140) });
+
+        cleanup_failed_load_owner(&mpv, Some(7), 3);
+
+        assert_eq!(mpv.active_owner.load(Ordering::Acquire), 0);
+        assert!(!mpv.turns.wanted(Some(7)));
+        assert!(!mpv.owns(Some(7)));
+        assert!(mpv.turns.may_stop(Some(99)), "loaded owner must be cleared back to 0");
+        assert!(mpv.opening.locked().is_none());
+
+        // Cleaning up a superseded load must not clobber a newer load's opening state or owner.
+        mpv.turns.ask(Some(8));
+        mpv.turns.opened(Some(8));
+        mpv.set_active_owner(Some(8));
+        *mpv.opening.locked() = Some(Opening::Probing(4));
+        cleanup_failed_load_owner(&mpv, Some(7), 3);
+        assert_eq!(mpv.active_owner.load(Ordering::Acquire), 8);
+        assert_eq!(*mpv.opening.locked(), Some(Opening::Probing(4)));
     }
 }

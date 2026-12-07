@@ -1,6 +1,6 @@
 import { useQueryClient } from "@tanstack/react-query";
-import { useRef, useState } from "react";
-import { linkHasKey } from "../../lib/account";
+import { useEffect, useRef, useState } from "react";
+import { linkHasKey, useOptionalAccount } from "../../lib/account";
 import { api } from "../../lib/api";
 import { errorMessage } from "../../lib/errors";
 import { needsMeta, parseStremioExport, planImport, watchedCount, type ImportChoice, type Skipped, type StremioExport } from "../../lib/library";
@@ -39,6 +39,8 @@ export function planText(p: Omit<Preview, "exp">, choice: ImportChoice, addons: 
 
 export function StremioImport() {
   const qc = useQueryClient();
+  const account = useOptionalAccount();
+  const currentSpace = account?.status === "ready" && account.profile ? account.profile.id : "local";
   const { data: addons } = useAddons();
   const file = useRef<HTMLInputElement>(null);
   const [loaded, setLoaded] = useState<Preview | null>(null);
@@ -48,13 +50,40 @@ export function StremioImport() {
   const [step, setStep] = useState<string | null>(null);
   const [summary, setSummary] = useState<Summary | null>(null);
   const gate = useKeyGate();
+  const aliveRef = useRef(true);
+  const genRef = useRef(0);
+  const spaceRef = useRef(currentSpace);
+  spaceRef.current = currentSpace;
+  const prevSpaceRef = useRef(currentSpace);
+
+  useEffect(() => {
+    aliveRef.current = true;
+    return () => {
+      aliveRef.current = false;
+      genRef.current++;
+    };
+  }, []);
+
+  useEffect(() => {
+    if (prevSpaceRef.current === currentSpace) return;
+    prevSpaceRef.current = currentSpace;
+    genRef.current++;
+    setLoaded(null);
+    setPicked(new Set());
+    setSummary(null);
+    setError(null);
+    setStep(null);
+  }, [currentSpace]);
 
   const read = async (f: File | undefined) => {
     if (!f) return;
+    const gen = genRef.current;
+    const isActive = () => aliveRef.current && genRef.current === gen;
     setError(null); setSummary(null); setPicked(new Set());
     try {
       const exp = parseStremioExport(await f.text(), (addons ?? []).flatMap((a) => [a.manifest.id, a.manifestUrl]));
       const episodes = await Promise.all(exp.items.map((i) => (i.watched ? watchedCount(i.watched) : 0)));
+      if (!isActive()) return;
       setLoaded({
         exp,
         library: exp.items.filter((i) => i.inLibrary).length,
@@ -63,29 +92,38 @@ export function StremioImport() {
         movies: exp.items.filter((i) => i.watchedMovie).length,
         episodes: episodes.reduce((a, b) => a + b, 0),
       });
-    } catch (e) { setLoaded(null); setError(errorMessage(e)); }
+    } catch (e) { if (isActive()) { setLoaded(null); setError(errorMessage(e)); } }
   };
 
   const run = async () => {
     if (!loaded) return;
+    const gen = genRef.current;
+    const targetSpace = spaceRef.current;
+    const isActive = () => aliveRef.current && genRef.current === gen && spaceRef.current === targetSpace;
+    const updateStep = (s: string) => { if (isActive()) setStep(s); };
     setError(null);
     try {
       const metas = new Map<string, Meta | null>();
-      await runConcurrent(needsMeta(loaded.exp.items, choice), 4, "Reading shows…", setStep, async (s) => {
+      const finished = await runConcurrent(needsMeta(loaded.exp.items, choice), 4, "Reading shows…", updateStep, async (s) => {
         metas.set(s.id, await api.meta(s.type, s.id).catch(() => null));
-      });
-      setStep("Importing…");
+      }, () => !isActive());
+      if (!finished || !isActive()) return;
+      updateStep("Importing…");
       const plan = await planImport(loaded.exp, metas, choice);
-      const added = await api.importLibrary(plan.library, plan.progress);
+      if (!isActive()) return;
+      const added = await api.importLibrary(plan.library, plan.progress, targetSpace);
+      if (!isActive()) return;
       let installed = 0, failed = 0;
       for (const addon of loaded.exp.addons.filter((a) => picked.has(a.id))) {
-        setStep(`Installing ${addon.name}…`);
+        if (!isActive()) return;
+        updateStep(`Installing ${addon.name}…`);
         await api.installAddon(addon.url).then(() => installed++, () => failed++);
       }
+      if (!isActive()) return;
       invalidateLibrary(qc, [keys.addons, keys.streamsAll]);
       setSummary({ ...added, addons: installed, addonsFailed: failed, unmatched: plan.unmatched, skipped: loaded.exp.skipped });
       setLoaded(null);
-    } catch (e) { setError(errorMessage(e)); } finally { setStep(null); }
+    } catch (e) { if (isActive()) setError(errorMessage(e)); } finally { if (isActive()) setStep(null); }
   };
 
   const toggle = (id: string, on: boolean) => setPicked((p) => { const next = new Set(p); if (on) next.add(id); else next.delete(id); return next; });

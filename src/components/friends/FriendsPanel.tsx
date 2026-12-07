@@ -44,6 +44,7 @@ export function FriendsBody({ inDialog = true }: { inDialog?: boolean }) {
   const Description: ElementType = inDialog ? Dialog.Description : "p";
   const state = useFriends();
   const [busy, setBusy] = useState(false);
+  const busyRef = useRef(false);
   const [error, setError] = useState<string | null>(null);
   const joinNote = joiningText(useParty());
 
@@ -51,9 +52,14 @@ export function FriendsBody({ inDialog = true }: { inDialog?: boolean }) {
 
   if (!state.settings) {
     const turnOn = () => {
+      if (busyRef.current || busy) return;
+      busyRef.current = true;
       setBusy(true);
       setError(null);
-      friends.setOn(true).then(() => setBusy(false), (e) => (setBusy(false), setError(errorMessage(e))));
+      friends.setOn(true).then(
+        () => { busyRef.current = false; setBusy(false); },
+        (e) => { busyRef.current = false; setBusy(false); setError(errorMessage(e)); },
+      );
     };
     return (
       <>
@@ -61,7 +67,7 @@ export function FriendsBody({ inDialog = true }: { inDialog?: boolean }) {
           Add friends with a friend code, see when they're online and what they're watching, and join their watch parties in one press. Off until you turn it on, for this profile only.
         </Description>
         <p className="friends-fine">Friends will see that you're online, what you watch, and can join your watch party. You can change each in Settings → Account.</p>
-        <Button variant="primary" className="party-dialog-ok" busy={busy} onClick={turnOn}>Turn On Friends</Button>
+        <Button variant="primary" className="party-dialog-ok" busy={busy} disabled={busy} onClick={turnOn}>Turn On Friends</Button>
         <p className="party-join-error" role="alert" data-shown={!!(error ?? state.error)}>{error ?? state.error}</p>
       </>
     );
@@ -213,8 +219,21 @@ function Row({ name, avatar, line, onLineClick, online, actions }: { name: strin
 
 function Act({ label, run, variant = "glass", onError }: { label: string; run: () => Promise<unknown>; variant?: "glass" | "primary"; onError: ErrorSink }) {
   const [busy, setBusy] = useState(false);
+  const busyRef = useRef(false);
   return (
-    <Button variant={variant} size="sm" busy={busy} onClick={() => { setBusy(true); onError(null); run().catch((e) => onError(errorMessage(e))).finally(() => setBusy(false)); }}>
+    <Button
+      variant={variant}
+      size="sm"
+      busy={busy}
+      disabled={busy}
+      onClick={() => {
+        if (busyRef.current || busy) return;
+        busyRef.current = true;
+        setBusy(true);
+        onError(null);
+        run().catch((e) => onError(errorMessage(e))).finally(() => { busyRef.current = false; setBusy(false); });
+      }}
+    >
       {label}
     </Button>
   );
@@ -278,9 +297,10 @@ function JoinButton({ party, onError, onJoined }: { party: string; onError: Erro
 
 function InviteButton({ id, onError }: { id: string; onError: ErrorSink }) {
   const [state, setState] = useState<"idle" | "busy" | "sent">("idle");
+  const stateRef = useRef<"idle" | "busy" | "sent">("idle");
   useEffect(() => {
     if (state !== "sent") return;
-    const t = window.setTimeout(() => setState("idle"), 4000);
+    const t = window.setTimeout(() => { stateRef.current = "idle"; setState("idle"); }, 4000);
     return () => window.clearTimeout(t);
   }, [state]);
   return (
@@ -288,11 +308,16 @@ function InviteButton({ id, onError }: { id: string; onError: ErrorSink }) {
       variant="glass"
       size="sm"
       busy={state === "busy"}
-      disabled={state === "sent"}
+      disabled={state !== "idle"}
       onClick={() => {
+        if (stateRef.current !== "idle" || state !== "idle") return;
+        stateRef.current = "busy";
         setState("busy");
         onError(null);
-        friends.invite(id).then(() => setState("sent"), (e) => (onError(errorMessage(e)), setState("idle")));
+        friends.invite(id).then(
+          () => { stateRef.current = "sent"; setState("sent"); },
+          (e) => { onError(errorMessage(e)); stateRef.current = "idle"; setState("idle"); },
+        );
       }}
     >
       {state === "sent" ? "Invited" : "Invite"}

@@ -226,6 +226,7 @@ type Pending = Arc<StdMutex<HashMap<u64, oneshot::Sender<Result<Value, String>>>
 type Process = Arc<StdMutex<Child>>;
 
 static SCRATCH: OnceLock<PathBuf> = OnceLock::new();
+static RUNTIME_DIR: StdMutex<Option<PathBuf>> = StdMutex::new(None);
 
 /// Use `dir` for mpv's control socket and snapshots instead of the system's temporary folder,
 /// which apps can't write to on Android.
@@ -235,15 +236,116 @@ pub fn set_scratch_dir(dir: PathBuf) {
     let _ = SCRATCH.set(dir);
 }
 
-/// Where mpv's control socket and snapshots go.
-fn scratch_dir() -> PathBuf {
-    SCRATCH.get().cloned().unwrap_or_else(std::env::temp_dir)
+fn random_u64() -> u64 {
+    #[cfg(unix)]
+    {
+        use std::io::Read;
+        let mut bytes = [0u8; 8];
+        if let Ok(mut f) = std::fs::File::open("/dev/urandom") {
+            if f.read_exact(&mut bytes).is_ok() {
+                return u64::from_ne_bytes(bytes);
+            }
+        }
+    }
+    use std::collections::hash_map::RandomState;
+    use std::hash::{BuildHasher, Hasher};
+    let mut h = RandomState::new().build_hasher();
+    h.write_u32(std::process::id());
+    h.write_u128(std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0));
+    h.finish()
 }
 
-/// This app's own folder for mpv's screenshots and snapshots: one per running app, so two
-/// copies (or another user's, in a shared `/tmp`) never write over each other's files.
-pub(super) fn shots_dir() -> PathBuf {
-    scratch_dir().join(format!("polar-mpv-{}", std::process::id()))
+/// Max byte length of a Unix temp dir base before falling back to `/tmp`, keeping worst-case
+/// `<base>/p-<16hex>/ahead-99999.sock` (`+36` bytes) safely below macOS's 103-byte `sun_path` cap.
+#[cfg(unix)]
+const MAX_UNIX_TMP_BASE_LEN: usize = 60;
+
+fn choose_runtime_base(tmp: PathBuf) -> PathBuf {
+    #[cfg(unix)]
+    {
+        if tmp.as_os_str().len() > MAX_UNIX_TMP_BASE_LEN && std::path::Path::new("/tmp").is_dir() {
+            return PathBuf::from("/tmp");
+        }
+    }
+    tmp
+}
+
+fn runtime_dir_base() -> PathBuf {
+    if let Some(dir) = SCRATCH.get() {
+        let _ = std::fs::create_dir_all(dir);
+        return dir.clone();
+    }
+    choose_runtime_base(std::env::temp_dir())
+}
+
+fn is_valid_private_dir(dir: &std::path::Path) -> bool {
+    let Ok(meta) = std::fs::symlink_metadata(dir) else { return false };
+    if !meta.is_dir() {
+        return false;
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        // SAFETY: `geteuid` is always safe and cannot fail.
+        let euid = unsafe { libc::geteuid() };
+        if meta.uid() != euid || (meta.mode() & 0o077) != 0 {
+            return false;
+        }
+    }
+    true
+}
+
+pub(super) fn private_dir_builder() -> std::fs::DirBuilder {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        let mut b = std::fs::DirBuilder::new();
+        b.mode(0o700);
+        b
+    }
+    #[cfg(not(unix))]
+    {
+        std::fs::DirBuilder::new()
+    }
+}
+
+fn create_private_dir(base: &std::path::Path) -> std::io::Result<PathBuf> {
+    let builder = private_dir_builder();
+    for _ in 0..64 {
+        let candidate = base.join(format!("p-{:016x}", random_u64()));
+        match builder.create(&candidate) {
+            Ok(()) => return Ok(candidate),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(e),
+        }
+    }
+    Err(std::io::Error::new(std::io::ErrorKind::AlreadyExists, "couldn't create a private mpv runtime directory"))
+}
+
+/// This app's private per-process folder (`0700`, random suffix) for mpv's IPC sockets,
+/// screenshots, and snapshots. Created lazily on first use and removed in [`Mpv::kill`].
+pub(super) fn runtime_dir() -> std::io::Result<PathBuf> {
+    let mut slot = RUNTIME_DIR.locked();
+    if let Some(dir) = slot.as_ref() {
+        if is_valid_private_dir(dir) {
+            return Ok(dir.clone());
+        }
+    }
+    let base = runtime_dir_base();
+    let dir = create_private_dir(&base)?;
+    *slot = Some(dir.clone());
+    Ok(dir)
+}
+
+/// Private per-process folder for mpv's screenshots and snapshots.
+pub(super) fn shots_dir() -> std::io::Result<PathBuf> {
+    runtime_dir()
+}
+
+fn cleanup_runtime_dir() {
+    if let Some(dir) = RUNTIME_DIR.locked().take() {
+        let _ = std::fs::remove_dir_all(dir);
+    }
 }
 
 /// What runs mpv: its own process, or (macOS, iOS, Android) libmpv inside the app.
@@ -393,6 +495,8 @@ pub struct Mpv {
     ahead: StdMutex<Option<Schedule>>,
     /// Wakes `preroll::read_ahead` immediately on seeks or wanted frames instead of waiting for sleep.
     pub(super) ahead_notify: Notify,
+    /// Cancelled and dropped by `preroll::stop_ahead` so active lookahead readers exit immediately.
+    pub(super) ahead_cancel: StdMutex<Option<tokio::sync::watch::Sender<bool>>>,
     /// Whether the lookahead reads ahead in this load, or why not, by load.
     lookahead: StdMutex<Option<(u64, preroll::Lookahead)>>,
     /// Bumped each time a lookahead reader starts; an older reader sees it
@@ -650,9 +754,8 @@ impl Mpv {
 
         // Unique per-connection endpoint avoids racing an asynchronously-exiting old libmpv on macOS.
         let my_gen = self.conn_seq.fetch_add(1, Ordering::Relaxed) + 1;
-        let pipe = ipc::EndpointGuard::new(ipc::endpoint(&format!("mpv-{my_gen}")));
-        let shots = shots_dir();
-        let _ = std::fs::create_dir_all(&shots);
+        let pipe = ipc::EndpointGuard::new(ipc::endpoint(&format!("mpv-{my_gen}")).map_err(|e| e.to_string())?);
+        let shots = shots_dir().map_err(|e| e.to_string())?;
         // Compiled shaders persist here, so the first frame after an app
         // restart doesn't wait on shader compilation.
         let shader_cache = app.path().app_cache_dir().unwrap_or_else(|_| shots.clone()).join("mpv-shaders");
@@ -774,6 +877,21 @@ impl Mpv {
         self.request_with_timeout(command, REQUEST_TIMEOUT).await
     }
 
+    /// Tears down a connection whose pipe write timed out (possibly leaving partial JSON framing)
+    /// so no subsequent request writes onto a desynced stream and `is_connected()` immediately clears.
+    fn teardown_poisoned(&self, guard: &mut Option<Conn>) {
+        if let Some(conn) = guard.take() {
+            conn.closed.store(true, Ordering::Release);
+            self.conn_gen.store(0, Ordering::Release);
+            self.buffering.store(false, Ordering::Release);
+            crate::keep_awake::set_native_mpv(false);
+            *self.process.locked() = None;
+            conn.quiet.store(true, Ordering::Release);
+            conn.pending.locked().clear();
+            conn.engine.kill();
+        }
+    }
+
     pub(super) async fn request_with_timeout(&self, command: Value, timeout: Duration) -> Result<Value, String> {
         let id = self.next_id.fetch_add(1, Ordering::Relaxed) + 1;
         // Serialize JSON before acquiring the connection lock so other tasks aren't stalled on CPU work.
@@ -785,17 +903,21 @@ impl Mpv {
             let mut guard =
                 tokio::time::timeout_at(deadline, self.conn.lock()).await.map_err(|_| "mpv didn't respond")?;
             let conn = guard.as_mut().ok_or("mpv isn't running")?;
+            if conn.closed.load(Ordering::Acquire) {
+                return Err("mpv stopped".into());
+            }
             conn.pending.locked().insert(id, tx);
             match tokio::time::timeout_at(deadline, conn.writer.write_all(&line)).await {
                 Ok(Ok(())) => {}
                 Ok(Err(e)) => {
                     conn.pending.locked().remove(&id);
+                    conn.closed.store(true, Ordering::Release);
                     return Err(e.to_string());
                 }
                 Err(_) => {
                     conn.pending.locked().remove(&id);
-                    // Cancelling a wedged pipe write may leave partial JSON framing; force reconnect.
-                    conn.closed.store(true, Ordering::Release);
+                    // Cancelling a wedged pipe write may leave partial JSON framing; tear down now.
+                    self.teardown_poisoned(&mut guard);
                     return Err("mpv didn't respond".into());
                 }
             }
@@ -822,6 +944,9 @@ impl Mpv {
         if commands.is_empty() {
             return Ok(Vec::new());
         }
+        if conn.closed.load(Ordering::Acquire) {
+            return Err("mpv stopped".into());
+        }
         let mut buf = Vec::with_capacity(commands.len() * 64);
         let mut ids = Vec::with_capacity(commands.len());
         let mut receivers = Vec::with_capacity(commands.len());
@@ -845,6 +970,7 @@ impl Mpv {
                 for id in &ids {
                     map.remove(id);
                 }
+                conn.closed.store(true, Ordering::Release);
                 return Err(e.to_string());
             }
             Err(_) => {
@@ -898,6 +1024,9 @@ impl Mpv {
             let mut guard =
                 tokio::time::timeout_at(deadline, self.conn.lock()).await.map_err(|_| "mpv didn't respond")?;
             let conn = guard.as_mut().ok_or("mpv isn't running")?;
+            if conn.closed.load(Ordering::Acquire) {
+                return Err("mpv stopped".into());
+            }
             {
                 let mut map = conn.pending.locked();
                 for (id, tx) in senders {
@@ -911,14 +1040,17 @@ impl Mpv {
                     for id in &ids {
                         map.remove(id);
                     }
+                    conn.closed.store(true, Ordering::Release);
                     return Err(e.to_string());
                 }
                 Err(_) => {
-                    let mut map = conn.pending.locked();
-                    for id in &ids {
-                        map.remove(id);
+                    {
+                        let mut map = conn.pending.locked();
+                        for id in &ids {
+                            map.remove(id);
+                        }
                     }
-                    conn.closed.store(true, Ordering::Release);
+                    self.teardown_poisoned(&mut guard);
                     return Err("mpv didn't respond".into());
                 }
             }
@@ -948,6 +1080,7 @@ impl Mpv {
         self.active_owner.store(0, Ordering::Release);
         self.buffering.store(false, Ordering::Release);
         crate::keep_awake::set_native_mpv(false);
+        preroll::stop_ahead(self);
         match self.conn.try_lock() {
             Ok(mut guard) => {
                 if let Some(conn) = guard.take() {
@@ -963,7 +1096,7 @@ impl Mpv {
         }
         #[cfg(desktop)]
         ipc::kill_all_headless();
-        let _ = std::fs::remove_dir_all(shots_dir());
+        cleanup_runtime_dir();
     }
 
     /// Show or hide the video layer (macOS and iOS, where it's ours to manage; on
@@ -1146,11 +1279,35 @@ async fn connect_in_app(pipe: &str) -> Result<IpcStream, String> {
     loop {
         match ipc::connect(pipe).await {
             Ok(client) => return Ok(client),
+            Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => {
+                return Err(format!("mpv control socket rejected: {e}"));
+            }
             Err(_) if started.elapsed() < Duration::from_secs(5) => {
                 tokio::time::sleep(Duration::from_millis(backoff_ms)).await;
                 backoff_ms = (backoff_ms * 2).min(15);
             }
             Err(e) => return Err(format!("mpv didn't open its control socket: {e}")),
+        }
+    }
+}
+
+/// Kills and reaps a newly spawned mpv child if `launch_with_extra` is cancelled before connect completes.
+#[cfg(desktop)]
+struct ChildGuard(Option<Child>);
+
+#[cfg(desktop)]
+impl ChildGuard {
+    fn take(mut self) -> Child {
+        self.0.take().expect("child guard already taken")
+    }
+}
+
+#[cfg(desktop)]
+impl Drop for ChildGuard {
+    fn drop(&mut self) {
+        if let Some(mut child) = self.0.take() {
+            let _ = child.kill();
+            let _ = child.wait();
         }
     }
 }
@@ -1187,25 +1344,32 @@ async fn launch_with_extra(
         use std::os::windows::process::CommandExt;
         cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW: no console flash
     }
-    let mut child = cmd.spawn().map_err(|e| {
+    let mut child = ChildGuard(Some(cmd.spawn().map_err(|e| {
         tracing::error!("couldn't start mpv: {e}");
         format!("couldn't start mpv: {e}")
-    })?;
+    })?));
 
     // The pipe appears once mpv has initialised. Exponential backoff avoids wasting 15 ms per spawn.
     let started = Instant::now();
     let mut backoff_ms = 2u64;
     loop {
         match ipc::connect(pipe).await {
-            Ok(c) => return Ok(Some((child, c))),
-            Err(_) if matches!(child.try_wait(), Ok(Some(_))) => return Ok(None),
+            Ok(c) => return Ok(Some((child.take(), c))),
+            Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => {
+                drop(child);
+                tracing::error!("mpv control pipe rejected: {e}");
+                return Err(format!("mpv control pipe rejected: {e}"));
+            }
+            Err(_) if child.0.as_mut().is_some_and(|c| matches!(c.try_wait(), Ok(Some(_)))) => {
+                child.0 = None;
+                return Ok(None);
+            }
             Err(_) if started.elapsed() < Duration::from_secs(8) => {
                 tokio::time::sleep(Duration::from_millis(backoff_ms)).await;
                 backoff_ms = (backoff_ms * 2).min(15);
             }
             Err(e) => {
-                let _ = child.kill();
-                let _ = child.wait();
+                drop(child);
                 tracing::error!("mpv didn't open its control pipe: {e}");
                 return Err(format!("mpv didn't open its control pipe: {e}"));
             }
@@ -1882,5 +2046,112 @@ mod tests {
         assert!(LAVF_RECONNECT_OPTS.contains("reconnect_on_http_error=%19%429,500,502,503,504"));
         assert!(LAVF_RECONNECT_OPTS.contains("reconnect_delay_max=15"));
         assert!(LAVF_RECONNECT_OPTS.contains("reconnect_delay_total_max=60"));
+    }
+
+    #[test]
+    fn private_runtime_dir_is_0700_short_and_rejects_tampered_paths() {
+        let base = std::env::temp_dir().join(format!("polar-test-base-{:016x}", random_u64()));
+        std::fs::create_dir_all(&base).unwrap();
+        let d1 = create_private_dir(&base).unwrap();
+        let d2 = create_private_dir(&base).unwrap();
+        assert_ne!(d1, d2);
+        assert!(is_valid_private_dir(&d1));
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::{MetadataExt, PermissionsExt};
+            let mode = std::fs::symlink_metadata(&d1).unwrap().mode() & 0o777;
+            assert_eq!(mode, 0o700, "private runtime dir must be 0700");
+
+            // Symlink pointing to a valid 0700 dir must be rejected.
+            let link = base.join("symlink-dir");
+            std::os::unix::fs::symlink(&d1, &link).unwrap();
+            assert!(!is_valid_private_dir(&link));
+
+            // Loosened permissions must be rejected.
+            std::fs::set_permissions(&d1, std::fs::Permissions::from_mode(0o755)).unwrap();
+            assert!(!is_valid_private_dir(&d1));
+
+            // Real IPC endpoint path must fit comfortably under macOS's 104-byte sun_path limit.
+            let ep = ipc::endpoint("probe-999").unwrap();
+            assert!(ep.len() < 103, "unix socket path too long for sun_path: {} ({})", ep.len(), ep);
+            let rd = runtime_dir().unwrap();
+            assert!(std::path::Path::new(&ep).starts_with(&rd));
+
+            // Length budget: 60-byte base stays <= 97 bytes; > 60-byte $TMPDIR falls back to /tmp.
+            let at_limit = PathBuf::from(format!("/{}", "a".repeat(MAX_UNIX_TMP_BASE_LEN - 1)));
+            assert_eq!(at_limit.as_os_str().len(), MAX_UNIX_TMP_BASE_LEN);
+            let chosen_ok = choose_runtime_base(at_limit.clone());
+            assert_eq!(chosen_ok, at_limit);
+            let worst_sock = chosen_ok.join("p-0123456789abcdef").join("ahead-99999.sock");
+            assert!(worst_sock.as_os_str().len() <= 97, "worst-case socket path exceeds budget: {:?}", worst_sock);
+
+            for over in [MAX_UNIX_TMP_BASE_LEN + 1, 75, 90] {
+                let long_tmp = PathBuf::from(format!("/{}", "a".repeat(over - 1)));
+                let fallback = choose_runtime_base(long_tmp);
+                assert_eq!(fallback, PathBuf::from("/tmp"));
+                let sock = fallback.join("p-0123456789abcdef").join("ahead-99999.sock");
+                assert!(sock.as_os_str().len() <= 97);
+            }
+        }
+
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn closed_conn_rejects_requests_and_write_timeout_tears_down_poisoned_conn() {
+        fn make_conn(closed_init: bool) -> (Conn, tokio::net::UnixStream, Pending) {
+            let (client, peer) = tokio::net::UnixStream::pair().unwrap();
+            let (_reader, writer) = tokio::io::split(client);
+            let child = std::process::Command::new("sleep")
+                .arg("60")
+                .stdin(std::process::Stdio::null())
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .spawn()
+                .unwrap();
+            let pending: Pending = Arc::default();
+            let conn = Conn {
+                user_config: false,
+                engine: Engine::Process(Arc::new(StdMutex::new(child))),
+                _ipc: ipc::EndpointGuard::new(String::new()),
+                writer,
+                pending: pending.clone(),
+                quiet: Arc::new(AtomicBool::new(false)),
+                closed: Arc::new(AtomicBool::new(closed_init)),
+            };
+            (conn, peer, pending)
+        }
+
+        // 1. A conn already marked `closed` must reject writes immediately.
+        let mpv = Mpv::default();
+        {
+            let (conn, _peer, _) = make_conn(true);
+            *mpv.conn.lock().await = Some(conn);
+            mpv.conn_gen.store(1, Ordering::Release);
+            let err1 = mpv.request_with_timeout(json!(["get_property", "pause"]), Duration::from_secs(1)).await;
+            assert_eq!(err1.unwrap_err(), "mpv stopped");
+            let err2 = mpv.request_batch(&[json!(["get_property", "pause"])]).await;
+            assert_eq!(err2.unwrap_err(), "mpv stopped");
+            mpv.kill();
+        }
+
+        // 2. A write_all timeout on a wedged peer must tear down the poisoned Conn immediately.
+        {
+            let (conn, _unreadable_peer, pending) = make_conn(false);
+            let (waiter_tx, waiter_rx) = oneshot::channel();
+            pending.locked().insert(999, waiter_tx);
+            *mpv.conn.lock().await = Some(conn);
+            mpv.conn_gen.store(2, Ordering::Release);
+
+            // Exceed the Unix socket send buffer so write_all blocks until timeout.
+            let huge = "x".repeat(8 * 1024 * 1024);
+            let err = mpv.request_with_timeout(json!(["set_property", "title", huge]), Duration::from_millis(25)).await;
+            assert_eq!(err.unwrap_err(), "mpv didn't respond");
+            assert!(!mpv.is_connected(), "conn_gen must be cleared on write timeout");
+            assert!(mpv.conn.lock().await.is_none(), "poisoned Conn must be removed immediately");
+            assert!(waiter_rx.await.is_err(), "in-flight waiters must be failed immediately");
+        }
     }
 }

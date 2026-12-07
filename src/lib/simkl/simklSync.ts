@@ -39,9 +39,10 @@ export const { setDeps: setSimklSyncDeps, setSpace: setSimklSpace, pause: pauseS
 const titleRef = (item: { id: string; type: ContentType }) => { const r = simklRefOf(item.id, item.type); return r && r.kind !== "episode" ? r : undefined; };
 
 export async function noteSimklLibrary(item: { id: string; type: ContentType }, inLibrary: boolean): Promise<void> {
+  if (coord.paused()) return;
   const ref = titleRef(item), d = coord.use(), of = coord.space();
   const link = await d.getLink(of);
-  if (!ref || !coord.usable(link) || !link.watchlist) return;
+  if (!ref || !coord.usable(link) || !link.watchlist || coord.paused() || coord.space() !== of) return;
   const listed = simklItems(of, d.storage)[item.id];
   if (inLibrary && !listed) {
     noteSimklItem(of, item.id, { kind: simklKindOf(ref), status: "plantowatch" }, d.storage);
@@ -53,8 +54,9 @@ export async function noteSimklLibrary(item: { id: string; type: ContentType }, 
 }
 
 export async function setSimklStatus(item: { id: string; type: ContentType }, status: SimklStatus | null): Promise<void> {
+  if (coord.paused()) return;
   const ref = titleRef(item), d = coord.use(), of = coord.space();
-  if (!ref || !coord.usable(await d.getLink(of))) return;
+  if (!ref || !coord.usable(await d.getLink(of)) || coord.paused() || coord.space() !== of) return;
   if (status) {
     noteSimklItem(of, item.id, { kind: simklKindOf(ref), status }, d.storage);
     return coord.queue([{ list: "watchlist", ref, extra: { to: status } }]);

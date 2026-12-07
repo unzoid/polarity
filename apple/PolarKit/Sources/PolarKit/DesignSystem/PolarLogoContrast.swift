@@ -314,6 +314,7 @@ public struct PolarTitleLogo: View {
 
     @Environment(\.colorScheme) private var colorScheme
     @State private var logoImage: UIImage?
+    @State private var loadedLogoURL: String?
     @State private var look: PolarLogoLook = .asIs
     @State private var useFallbackText = false
 
@@ -340,7 +341,7 @@ public struct PolarTitleLogo: View {
     public var body: some View {
         let taskKey = "\(logoURL ?? "")|\(backdropURL ?? "")|\(colorScheme == .light)"
         Group {
-            if let logoImage, !useFallbackText {
+            if let logoImage, loadedLogoURL == logoURL, !useFallbackText {
                 styledLogo(logoImage)
                     .frame(maxHeight: maxHeight, alignment: alignment)
                     .accessibilityLabel(title)
@@ -361,14 +362,21 @@ public struct PolarTitleLogo: View {
         .task(id: taskKey) {
             guard let logoURL, !logoURL.isEmpty else {
                 logoImage = nil
+                loadedLogoURL = nil
                 useFallbackText = true
                 return
+            }
+            if loadedLogoURL != logoURL {
+                logoImage = nil
+                loadedLogoURL = nil
+                look = .asIs
             }
             useFallbackText = false
             let loaded = await ImagePipeline.shared.load(urlString: logoURL, maxPixelSize: 640)
             guard !Task.isCancelled else { return }
             guard let loaded else {
                 logoImage = nil
+                loadedLogoURL = nil
                 useFallbackText = true
                 return
             }
@@ -382,10 +390,12 @@ public struct PolarTitleLogo: View {
             guard !Task.isCancelled else { return }
             if let analysis, !analysis.isLogoShaped {
                 logoImage = nil
+                loadedLogoURL = nil
                 useFallbackText = true
             } else {
                 look = analysis?.look ?? .asIs
                 logoImage = loaded
+                loadedLogoURL = logoURL
                 useFallbackText = false
             }
         }

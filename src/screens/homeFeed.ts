@@ -64,8 +64,8 @@ export function useHomeFeed() {
     const s = fit(topUpSeries.data);
     const m = fit(topUpMovies.data);
     const extra: MetaPreview[] = [];
-    for (let i = 0; i < s.length; i++) {
-      extra.push(s[i]);
+    for (let i = 0; i < Math.max(s.length, m.length); i++) {
+      if (s[i]) extra.push(s[i]);
       if (m[i]) extra.push(m[i]);
     }
     return [...visibleFeatured, ...extra].slice(0, FEATURED_MAX);

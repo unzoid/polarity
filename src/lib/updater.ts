@@ -143,28 +143,61 @@ export function startUpdateChecks() {
   window.setInterval(() => void checkForUpdates({ quiet: true }), 6 * 60 * 60 * 1000);
 }
 
-export async function takeWhatsNew(): Promise<WhatsNew | null> {
-  if (!inShell) return null;
-  const version = await appUpdates.version();
-  const previous = localStorage.getItem(LAST_VERSION);
-  localStorage.setItem(LAST_VERSION, version);
-  if (!previous || compareVersions(version, previous) <= 0) return null;
-
-  const saved = storedJson(localStorage, PENDING_NOTES);
-  let notes = isRecord(saved) && saved.version === version ? (str(saved.notes) ?? "") : "";
-  localStorage.removeItem(PENDING_NOTES);
-  if (!notes && buildChannel === "release") {
-    try {
-      const res = await fetch(`https://api.github.com/repos/unzoid/polarity/releases/tags/v${version}`);
-      if (res.ok) {
-        const release: unknown = await res.json();
-        const body = (isRecord(release) && str(release.body)) || "";
-        const m = body.match(/#+\s*What's new\s*\n([\s\S]*?)(?=\n#+\s|\n\s*mpv is still bundled|$)/i);
-        notes = (m ? m[1] : body).trim();
-      }
-    } catch {}
-  }
-  return { version, previous, notes };
+export interface WhatsNewDeps {
+  inShell: boolean;
+  channel: string;
+  version: () => Promise<string>;
+  storage: Pick<Storage, "getItem" | "setItem" | "removeItem">;
+  fetchNotes?: (url: string) => Promise<Response>;
 }
+
+export function createWhatsNewTaker(deps: WhatsNewDeps): () => Promise<WhatsNew | null> {
+  let session: Promise<WhatsNew | null> | null = null;
+  return () => {
+    if (!deps.inShell) return Promise.resolve(null);
+    if (session) return session;
+    session = (async () => {
+      const version = await deps.version();
+      const previous = deps.storage.getItem(LAST_VERSION);
+      if (!previous || compareVersions(version, previous) <= 0) {
+        deps.storage.setItem(LAST_VERSION, version);
+        return null;
+      }
+
+      const saved = storedJson(deps.storage, PENDING_NOTES);
+      let notes = isRecord(saved) && saved.version === version ? (str(saved.notes) ?? "") : "";
+      if (!notes && deps.channel === "release") {
+        try {
+          const doFetch = deps.fetchNotes ?? fetch;
+          const res = await doFetch(`https://api.github.com/repos/unzoid/polarity/releases/tags/v${version}`);
+          if (res.ok) {
+            const release: unknown = await res.json();
+            const body = (isRecord(release) && str(release.body)) || "";
+            const m = body.match(/#+\s*What's new\s*\n([\s\S]*?)(?=\n#+\s|\n\s*mpv is still bundled|$)/i);
+            notes = (m ? m[1] : body).trim();
+          }
+        } catch {}
+      }
+      deps.storage.setItem(LAST_VERSION, version);
+      deps.storage.removeItem(PENDING_NOTES);
+      return { version, previous, notes };
+    })().catch((e) => {
+      session = null;
+      throw e;
+    });
+    return session;
+  };
+}
+
+export const takeWhatsNew: () => Promise<WhatsNew | null> = createWhatsNewTaker({
+  inShell,
+  channel: buildChannel,
+  version: () => appUpdates.version(),
+  storage: {
+    getItem: (k) => localStorage.getItem(k),
+    setItem: (k, v) => localStorage.setItem(k, v),
+    removeItem: (k) => localStorage.removeItem(k),
+  },
+});
 
 export const appVersion = () => (inShell ? appUpdates.version() : Promise.resolve("dev"));

@@ -16,6 +16,7 @@ pub mod client;
 mod contract;
 pub mod episode;
 pub mod fanout;
+pub mod net_guard;
 pub mod numbering;
 pub mod offered;
 pub mod pictures;
@@ -24,7 +25,7 @@ pub mod rank;
 pub mod subs;
 pub mod types;
 
-pub use client::{normalize_manifest_url, shared_http_client, AddonClient, AddonError};
+pub use client::{normalize_manifest_url, public_http_client, shared_http_client, AddonClient, AddonError};
 pub use episode::WantedEpisode;
 pub use fanout::{
     fan_out_streams, fan_out_subtitles, AddonHealth, CircuitStateKind, FanOutConfig, HealthConfig, StreamFanOutResult,

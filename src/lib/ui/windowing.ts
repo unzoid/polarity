@@ -84,39 +84,59 @@ export function useHorizontalWindow(
 
 export function useVerticalWindow(
   listRef: RefObject<HTMLElement | null>, count: number,
-  { estimateRowHeight = 132, overscan = 8, threshold = 24 }: { estimateRowHeight?: number; overscan?: number; threshold?: number } = {},
+  { estimateRowHeight = 132, estimateGap = 0, overscan = 8, threshold = 24 }: {
+    estimateRowHeight?: number; estimateGap?: number; overscan?: number; threshold?: number;
+  } = {},
 ) {
   const active = count > threshold;
-  const rowHRef = useRef(estimateRowHeight);
+  const [metrics, setMetrics] = useState({ rowH: estimateRowHeight, gap: estimateGap });
+  const metricsRef = useRef(metrics);
+  metricsRef.current = metrics;
   const [range, setRange] = useSyncedRange(active, count, 0, overscan);
 
   useEffect(() => {
     const list = active ? listRef.current : null, scroller = list?.closest<HTMLElement>(SCROLLER_SELECTOR);
     if (!list || !scroller) return;
-    const rows = list.querySelectorAll<HTMLElement>(":scope > :not([data-spacer])");
-    if (rows.length >= 4) {
-      const n = Math.min(rows.length, 10);
-      let sum = 0;
-      for (let i = 0; i < n; i++) sum += rows[i].offsetHeight;
-      if (sum / n > 40) rowHRef.current = sum / n;
-    }
+    const measure = () => {
+      const rows = list.querySelectorAll<HTMLElement>(":scope > :not([data-spacer])");
+      const cs = getComputedStyle(list);
+      const parsedGap = parseFloat(cs.rowGap || cs.gap);
+      const gap = Number.isFinite(parsedGap) ? parsedGap : estimateGap;
+      let rowH = metricsRef.current.rowH;
+      if (rows.length >= 4) {
+        const n = Math.min(rows.length, 10);
+        let sum = 0;
+        for (let i = 0; i < n; i++) sum += rows[i].offsetHeight;
+        if (sum / n > 40) rowH = sum / n;
+      }
+      if (Math.abs(rowH - metricsRef.current.rowH) > 0.5 || Math.abs(gap - metricsRef.current.gap) > 0.5) {
+        metricsRef.current = { rowH, gap };
+        setMetrics({ rowH, gap });
+      }
+    };
+    measure();
 
     let raf = 0;
     const compute = () => {
       raf = 0;
       const relTop = Math.max(0, scroller.scrollTop - (list.getBoundingClientRect().top - scroller.getBoundingClientRect().top + scroller.scrollTop));
-      const rowH = Math.max(40, rowHRef.current);
-      const visStart = Math.floor(relTop / rowH), visCount = Math.ceil((scroller.clientHeight || 800) / rowH);
+      const stride = Math.max(40, metricsRef.current.rowH + metricsRef.current.gap);
+      const visStart = Math.floor(relTop / stride), visCount = Math.ceil((scroller.clientHeight || 800) / stride);
       setRange((prev) => nextRange(prev, Math.max(0, visStart - overscan), Math.min(count, visStart + visCount + overscan), count));
     };
     compute();
     const onScroll = () => { if (!raf) raf = requestAnimationFrame(compute); };
+    const onResize = () => { measure(); onScroll(); };
     scroller.addEventListener("scroll", onScroll, { passive: true });
-    const unobserve = observeResize(scroller, onScroll);
+    const unobserve = observeResize(scroller, onResize);
     return () => { cancelAnimationFrame(raf); scroller.removeEventListener("scroll", onScroll); unobserve(); };
-  }, [active, count, listRef, overscan, setRange]);
+  }, [active, count, estimateGap, listRef, overscan, setRange]);
 
   if (!active) return { active: false, start: 0, end: count, topPx: 0, bottomPx: 0 };
-  const rowH = rowHRef.current, start = Math.min(range.start, count), end = Math.min(range.end, count);
-  return { active: true, start, end, topPx: Math.round(start * rowH), bottomPx: Math.round((count - end) * rowH) };
+  const stride = metrics.rowH + metrics.gap, start = Math.min(range.start, count), end = Math.min(range.end, count);
+  return {
+    active: true, start, end,
+    topPx: start > 0 ? Math.max(0, Math.round(start * stride - metrics.gap)) : 0,
+    bottomPx: end < count ? Math.max(0, Math.round((count - end) * stride - metrics.gap)) : 0,
+  };
 }

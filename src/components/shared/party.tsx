@@ -12,6 +12,7 @@ import {
   sendReaction,
   setRules,
   type Member,
+  type PartyMedia,
   type PartyState,
   type PartySurface,
   type RoomRules,
@@ -48,6 +49,34 @@ export function PartyConfirmModal({ titleId, title, onEscape, children }: { titl
   );
 }
 
+export function LinkConfirm({ url, from, onPlay, onLater }: { url: string; from?: string; onPlay: () => void; onLater: () => void }) {
+  return (
+    <PartyConfirmModal titleId="party-link-title" title={from ? `${from} put on a link` : "The party put on a link"} onEscape={onLater}>
+      <p className="t-callout">Your app opens it itself, from this address:</p>
+      <p className="party-link-url" data-testid="party-link-url">
+        {url}
+      </p>
+      <p className="t-callout">Play it only if you trust where it goes.</p>
+      <div className="player-status-actions">
+        <Button variant="glass" onClick={onLater}>
+          Not Now
+        </Button>
+        <Button variant="primary" onClick={onPlay} autoFocus>
+          Play
+        </Button>
+      </div>
+    </PartyConfirmModal>
+  );
+}
+
+export type PartyLinkConfirmRequest = { media: PartyMedia; from?: Member };
+type LinkConfirmer = (req: PartyLinkConfirmRequest) => void;
+let linkConfirmer: LinkConfirmer | null = null;
+export function setPartyLinkConfirmer(fn: LinkConfirmer) {
+  linkConfirmer = fn;
+  return () => { if (linkConfirmer === fn) linkConfirmer = null; };
+}
+
 export function useCopyPartyLog() {
   const [copied, setCopied] = useState<"yes" | "no" | null>(null);
   useEffect(() => {
@@ -76,12 +105,42 @@ export function usePartyStreamNav(party: PartyState, onGo?: () => void) {
   const { current, navigate, replace } = useRouter();
   const media = party.playback?.media;
   const onRoomVideo = !!media && current.name === "player" && current.videoId === media.videoId;
-  const go = () => {
-    if (!media) return;
-    (current.name === "player" ? replace : navigate)(partyRoute(media));
+  const [asking, setAsking] = useState<PartyLinkConfirmRequest | null>(null);
+  usePartySurface("link", !!asking);
+  useEffect(() => {
+    setAsking((prev) => (prev && (!media || party.knocking || prev.media.videoId !== media.videoId) ? null : prev));
+  }, [media, party.knocking]);
+  const goDirect = (target: PartyMedia) => {
+    (current.name === "player" ? replace : navigate)(partyRoute(target));
     onGo?.();
   };
-  return { media, onRoomVideo, go };
+  const go = () => {
+    if (!media) return;
+    if (media.url && party.playback?.by !== party.me) {
+      const req: PartyLinkConfirmRequest = { media, from: party.members.find((x) => x.id === party.playback?.by) };
+      if (linkConfirmer) {
+        onGo?.();
+        linkConfirmer(req);
+      } else {
+        setAsking(req);
+      }
+      return;
+    }
+    goDirect(media);
+  };
+  const confirm = asking ? (
+    <LinkConfirm
+      url={asking.media.url!}
+      from={asking.from?.name}
+      onPlay={() => {
+        const target = asking.media;
+        setAsking(null);
+        goDirect(target);
+      }}
+      onLater={() => setAsking(null)}
+    />
+  ) : null;
+  return { media, onRoomVideo, go, confirm };
 }
 
 export function PartyChatPanel({ party, variant }: { party: PartyState; variant: "desk" | "menu" }) {

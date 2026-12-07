@@ -168,7 +168,8 @@ async fn take_shot(app: AppHandle, load: u64, g: CropGeometry, still: Option<u64
         written: 0,
         ours: Duration::ZERO,
     };
-    let path = super::shots_dir().join(format!("autocrop-{}.png", NEXT.fetch_add(1, Ordering::Relaxed)));
+    let Ok(dir) = super::shots_dir() else { return shot };
+    let path = dir.join(format!("autocrop-{}.png", NEXT.fetch_add(1, Ordering::Relaxed)));
     let mpv = &app.state::<AppState>().mpv;
     let taken = mpv.request(json!(["screenshot-to-file", path.to_string_lossy(), "video"])).await;
     let started = Instant::now();
@@ -207,7 +208,7 @@ async fn take_banding_shot(app: &AppHandle) -> Option<f32> {
     use polar_player::png::decode_stored;
 
     static NEXT: AtomicU64 = AtomicU64::new(0);
-    let path = super::shots_dir().join(format!("deband-{}.png", NEXT.fetch_add(1, Ordering::Relaxed)));
+    let path = super::shots_dir().ok()?.join(format!("deband-{}.png", NEXT.fetch_add(1, Ordering::Relaxed)));
     let mpv = &app.state::<AppState>().mpv;
     let taken = mpv.request(json!(["screenshot-to-file", path.to_string_lossy(), "video"])).await;
     let bytes = tokio::fs::read(&path).await.ok();
@@ -222,30 +223,56 @@ async fn take_banding_shot(app: &AppHandle) -> Option<f32> {
     .flatten()
 }
 
-/// Shared cached reader of the running in-app Apple player's frames, keyed by player address.
+/// Shared cached reader of the running in-app Apple player's frames, keyed by `Mpv::conn_gen`.
 #[cfg(mpv_apple)]
-static APPLE_FRAMES: std::sync::Mutex<Option<(usize, std::sync::Arc<super::apple::Frames>)>> =
+static APPLE_FRAMES: std::sync::Mutex<Option<(u64, std::sync::Arc<super::apple::Frames>)>> =
     std::sync::Mutex::new(None);
 
 #[cfg(mpv_apple)]
-async fn apple_frames(app: &AppHandle) -> Option<std::sync::Arc<super::apple::Frames>> {
+fn cached_for_gen<T: Clone>(
+    slot: &mut Option<(u64, T)>,
+    key: u64,
+    open: impl FnOnce() -> Option<T>,
+) -> Option<(u64, T)> {
+    if key == 0 {
+        return None;
+    }
+    match slot.as_ref() {
+        Some((k, f)) if *k == key => Some((key, f.clone())),
+        _ => {
+            let f = open()?;
+            *slot = Some((key, f.clone()));
+            Some((key, f))
+        }
+    }
+}
+
+#[cfg(mpv_apple)]
+fn clear_for_gen<T>(slot: &mut Option<(u64, T)>, key: u64) {
+    if slot.as_ref().is_some_and(|(k, _)| *k == key) {
+        *slot = None;
+    }
+}
+
+#[cfg(mpv_apple)]
+fn clear_apple_frames_if(key: u64) {
+    clear_for_gen(&mut APPLE_FRAMES.locked(), key);
+}
+
+#[cfg(mpv_apple)]
+async fn apple_frames(app: &AppHandle) -> Option<(u64, std::sync::Arc<super::apple::Frames>)> {
     use std::sync::Arc;
 
     use super::{Conn, Engine};
 
     let state = app.state::<AppState>();
     let guard = state.mpv.conn.lock().await;
-    let Conn { engine: Engine::InApp(player), .. } = guard.as_ref()? else { return None };
-    let key = player as *const _ as usize;
-    let mut cached = APPLE_FRAMES.locked();
-    match cached.as_ref() {
-        Some((k, f)) if *k == key => Some(f.clone()),
-        _ => {
-            let f = Arc::new(player.frames()?);
-            *cached = Some((key, f.clone()));
-            Some(f)
-        }
+    let Conn { engine: Engine::InApp(player), closed, .. } = guard.as_ref()? else { return None };
+    if closed.load(Ordering::Acquire) {
+        return None;
     }
+    let key = state.mpv.conn_gen.load(Ordering::Acquire);
+    cached_for_gen(&mut APPLE_FRAMES.locked(), key, || player.frames().map(Arc::new))
 }
 
 /// Read the frame shown now with our detector, in memory: libmpv runs in
@@ -271,7 +298,7 @@ async fn take_shot(app: AppHandle, load: u64, g: CropGeometry, still: Option<u64
         mpv.request(json!(["get_property", "time-pos"])).await.ok().and_then(|t| t.as_f64())
     };
     let check_banding = deband_only || app.state::<AppState>().mpv.tuned.locked().deband.is_auto();
-    let Some(frames) = apple_frames(&app).await else { return shot };
+    let Some((key, frames)) = apple_frames(&app).await else { return shot };
     let started = Instant::now();
     let before = if deband_only { None } else { time_pos().await };
     let read = tokio::task::spawn_blocking(move || {
@@ -289,8 +316,8 @@ async fn take_shot(app: AppHandle, load: u64, g: CropGeometry, still: Option<u64
     .ok()
     .flatten();
     if read.is_none() {
-        // The player may have gone: open a reader of the next one.
-        *APPLE_FRAMES.locked() = None;
+        // The player may have gone: drop only this generation's reader so a newer player isn't evicted.
+        clear_apple_frames_if(key);
     }
     // A new frame shown meanwhile: which of the two was read isn't sure.
     if !deband_only {
@@ -308,10 +335,10 @@ async fn take_shot(app: AppHandle, load: u64, g: CropGeometry, still: Option<u64
 /// Lightweight in-memory banding-only frame sample for standalone `DebandMode::Auto` on Apple.
 #[cfg(mpv_apple)]
 async fn take_banding_shot(app: &AppHandle) -> Option<f32> {
-    let frames = apple_frames(app).await?;
+    let (key, frames) = apple_frames(app).await?;
     let score = tokio::task::spawn_blocking(move || frames.read(|frame| banding_score(&frame))).await.ok().flatten();
     if score.is_none() {
-        *APPLE_FRAMES.locked() = None;
+        clear_apple_frames_if(key);
     }
     score
 }
@@ -604,8 +631,12 @@ pub(super) async fn autocrop(app: AppHandle, run: u64) {
             continue; // between files: nothing to measure
         };
         // HDR and SDR need different thresholds: swap the filter when the video's changes.
+        // Serialize against `apply_tune` via `tune_lock` so disabling autocrop can't be raced
+        // by a stale `@autocrop` `vf add`.
         if tune.cropdetect() && g.filter != filter {
-            if !mpv.tuned.locked().cropdetect() {
+            let _tune = mpv.tune_lock.lock().await;
+            if !mpv.is_connected() || mpv.autocrop_run.load(Ordering::SeqCst) != run || !mpv.tuned.locked().cropdetect()
+            {
                 continue;
             }
             let results =
@@ -773,5 +804,79 @@ mod tests {
         assert!(next_deband_state(true, DEBAND_OFF_SCORE));
         assert!(next_deband_state(true, (DEBAND_OFF_SCORE + DEBAND_ON_SCORE) * 0.5));
         assert!(!next_deband_state(true, DEBAND_OFF_SCORE - 0.1));
+    }
+
+    #[cfg(mpv_apple)]
+    #[test]
+    fn apple_frames_cache_rotates_on_conn_gen_change_and_ignores_stale_clear() {
+        let mut slot: Option<(u64, u32)> = None;
+        let mut opens = 0u32;
+        assert_eq!(
+            cached_for_gen(&mut slot, 0, || {
+                opens += 1;
+                Some(opens)
+            }),
+            None
+        );
+        assert_eq!(opens, 0);
+
+        // Generation 1 opens once and reuses cached handle.
+        assert_eq!(
+            cached_for_gen(&mut slot, 1, || {
+                opens += 1;
+                Some(opens)
+            }),
+            Some((1, 1))
+        );
+        assert_eq!(
+            cached_for_gen(&mut slot, 1, || {
+                opens += 1;
+                Some(opens)
+            }),
+            Some((1, 1))
+        );
+        assert_eq!(opens, 1);
+
+        // Restarting mpv bumps conn_gen to 2 -> opens a fresh reader instead of reusing stale gen 1.
+        assert_eq!(
+            cached_for_gen(&mut slot, 2, || {
+                opens += 1;
+                Some(opens)
+            }),
+            Some((2, 2))
+        );
+        assert_eq!(opens, 2);
+
+        // Stale gen-1 read failure must not evict gen-2's live reader.
+        clear_for_gen(&mut slot, 1);
+        assert_eq!(slot, Some((2, 2)));
+
+        // Gen-2 failure evicts gen-2.
+        clear_for_gen(&mut slot, 2);
+        assert_eq!(slot, None);
+    }
+
+    #[tokio::test]
+    async fn tune_lock_serializes_cropdetect_disable_against_filter_swap() {
+        use std::sync::Arc;
+        let mpv = Arc::new(Mpv::default());
+        mpv.conn_gen.store(1, Ordering::Release);
+        mpv.autocrop_run.store(1, Ordering::SeqCst);
+        mpv.tuned.locked().autocrop = true;
+
+        // Hold `tune_lock` as `apply_tune` does while disabling autocrop.
+        let tune_guard = mpv.tune_lock.lock().await;
+        let mpv_swap = Arc::clone(&mpv);
+        let swap_task = tokio::spawn(async move {
+            let _tune = mpv_swap.tune_lock.lock().await;
+            mpv_swap.is_connected()
+                && mpv_swap.autocrop_run.load(Ordering::SeqCst) == 1
+                && mpv_swap.tuned.locked().cropdetect()
+        });
+        tokio::task::yield_now().await;
+        mpv.tuned.locked().autocrop = false;
+        drop(tune_guard);
+
+        assert!(!swap_task.await.unwrap(), "filter swap must see disabled cropdetect after tune_lock");
     }
 }

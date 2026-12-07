@@ -1,5 +1,5 @@
 import { useQueryClient } from "@tanstack/react-query";
-import { memo, useCallback, useMemo } from "react";
+import { memo, useCallback, useEffect, useMemo, useRef } from "react";
 import {
   type AnimeCard as Media,
   aniZipQuery,
@@ -23,7 +23,7 @@ import {
 import { usePref } from "../../lib/settings";
 import { useMatureContent } from "../../lib/catalog";
 import { useNavigation } from "../../lib/router";
-import { menuPoint, openCardMenu } from "../CardMenu";
+import { claimCardMenuToken, isCardMenuTokenCurrent, menuPoint, openCardMenu } from "../CardMenu";
 import { api } from "../../lib/api";
 import { useCardIntent, useViewportPlace } from "../../lib/ui";
 import { ArtTitle, Card } from "../title/Card";
@@ -51,6 +51,11 @@ const INTENT_DELAY = 150;
 export function useAnimeHandlers() {
   const { navigate } = useNavigation();
   const qc = useQueryClient();
+  const aliveRef = useRef(true);
+  useEffect(() => {
+    aliveRef.current = true;
+    return () => { aliveRef.current = false; };
+  }, []);
   return (item: Media) => ({
     onClick: () => navigate({ name: "anime-detail", id: item.id, preview: item }),
     // The menu works on the id the show plays from (what the library, playlists and watch history key on):
@@ -58,12 +63,14 @@ export function useAnimeHandlers() {
     // upcoming show, often), or no answer from ani.zip, it still opens, with only "Go to Show".
     onContextMenu: (e: React.MouseEvent<HTMLElement>) => {
       e.preventDefault();
+      const token = claimCardMenuToken();
       const at = menuPoint(e);
       const page = () => navigate({ name: "anime-detail", id: item.id, preview: item });
       void qc
         .fetchQuery({ ...aniZipQuery(item.id), staleTime: 30 * 60_000 })
         .catch(() => null)
         .then((zip) => {
+          if (!aliveRef.current || !isCardMenuTokenCurrent(token)) return;
           const kitsu = zip?.mappings?.kitsu_id;
           const id = zip?.mappings?.imdb_id ?? (kitsu ? `kitsu:${kitsu}` : undefined);
           const name = item.title.english ?? item.title.romaji ?? item.title.native ?? "";

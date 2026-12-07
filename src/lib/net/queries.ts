@@ -10,7 +10,7 @@ import { usePref } from "../settings/prefs";
 import { keys } from "./queryKeys";
 import { searchMinLength } from "../catalog/searchQuery";
 import { queryClient } from "./queryClient";
-import { catalogBound, keepWithinLimit, useViewingLimit } from "../catalog/viewingLimit";
+import { catalogBound, keepWithinLimit, useViewingLimit, withinLimit } from "../catalog/viewingLimit";
 import { loadCoordinator, TIER } from "./limiter";
 import type { TabRoute } from "../router";
 import type {
@@ -26,6 +26,7 @@ import type {
   Settings,
   SmartSearchRequest,
   SmartSearchResponse,
+  SmartSearchResponseV2,
   StreamsResult,
 } from "../types";
 
@@ -316,17 +317,36 @@ export function smartSearchV2Key(req: SmartSearchRequest): string {
 /** Smart Search v2: Rust-authoritative intent, removable signals, relaxations, match reasons, and neighbors. */
 export const useSmartSearchV2 = (req: SmartSearchRequest, enabled: boolean) => {
   const reqKey = smartSearchV2Key(req);
+  const viewing = useViewingLimit();
+  const select = useCallback(
+    (r: SmartSearchResponseV2): SmartSearchResponseV2 => ({
+      ...r,
+      hits: r.hits.filter((h) => withinLimit(h.preview, viewing)),
+      neighbors: r.neighbors.filter((h) => withinLimit(h.preview, viewing)),
+    }),
+    [viewing],
+  );
   return useQuery({
     queryKey: keys.smartSearchV2(reqKey),
     queryFn: () => api.smartSearchV2(req),
     enabled,
-    placeholderData: keepPreviousData,
+    placeholderData: (prev, prevQuery) => {
+      if (!prev || !prevQuery) return undefined;
+      const prevKey = Array.isArray(prevQuery.queryKey) ? prevQuery.queryKey[1] : undefined;
+      if (typeof prevKey === "string") {
+        const prevParts = prevKey.split("\0");
+        const curParts = reqKey.split("\0");
+        if (prevParts[3] !== curParts[3] || prevParts[4] !== curParts[4]) return undefined;
+      }
+      return prev;
+    },
     staleTime: ({ state }) => {
       const d = state.data;
       if (!d || (d.confidence === 0 && d.hits.length === 0)) return 0;
       return 10 * 60_000;
     },
     retry: false,
+    select: viewing.limit === null ? undefined : select,
   });
 };
 
@@ -442,11 +462,75 @@ export function preloadImage(src?: string) {
   img.src = src;
 }
 
+interface SettingsMutationState {
+  seq: number;
+  inFlight: number;
+  lastConfirmed: Settings | undefined;
+  pending: { seq: number; patch: Partial<Settings> }[];
+  chain: Promise<unknown>;
+}
+const settingsMutStates = new WeakMap<QueryClient, SettingsMutationState>();
+function getSettingsMutState(qc: QueryClient): SettingsMutationState {
+  let st = settingsMutStates.get(qc);
+  if (!st) {
+    st = { seq: 0, inFlight: 0, lastConfirmed: undefined, pending: [], chain: Promise.resolve() };
+    settingsMutStates.set(qc, st);
+  }
+  return st;
+}
+function applyPendingPatches(base: Settings, pending: readonly { patch: Partial<Settings> }[]): Settings {
+  return pending.reduce<Settings>((acc, p) => ({ ...acc, ...p.patch }), base);
+}
+
 export function settingsMutation(qc: QueryClient) {
   return {
-    mutationFn: async (patch: Partial<Settings>) => api.saveSettings({ ...(qc.getQueryData<Settings>(keys.settings) ?? (await api.settings())), ...patch }),
-    ...optimisticCache<Settings, Partial<Settings>>(qc, keys.settings, (prev, patch) => ({ ...prev, ...patch })),
-    onSuccess: (saved: Settings) => qc.setQueryData(keys.settings, saved),
+    scope: { id: "settings" },
+    mutationFn: (patch: Partial<Settings>) => {
+      const st = getSettingsMutState(qc);
+      st.inFlight++;
+      const run = async () => {
+        try {
+          const base = st.lastConfirmed ?? qc.getQueryData<Settings>(keys.settings) ?? (await api.settings());
+          const saved = await api.saveSettings({ ...base, ...patch });
+          st.lastConfirmed = saved;
+          return saved;
+        } finally {
+          st.inFlight--;
+          if (st.inFlight === 0 && st.pending.length === 0) st.lastConfirmed = undefined;
+        }
+      };
+      const next = st.chain.then(run, run);
+      st.chain = next.catch(() => {});
+      return next;
+    },
+    onMutate: async (patch: Partial<Settings>) => {
+      await qc.cancelQueries({ queryKey: keys.settings });
+      const st = getSettingsMutState(qc);
+      const previous = qc.getQueryData<Settings>(keys.settings);
+      if (st.pending.length === 0 && st.inFlight === 0) st.lastConfirmed = previous;
+      const seq = ++st.seq;
+      st.pending.push({ seq, patch });
+      if (previous) qc.setQueryData(keys.settings, { ...previous, ...patch });
+      return { seq, previous };
+    },
+    onSuccess: (saved: Settings, _patch: Partial<Settings>, ctx: { seq: number; previous?: Settings } | undefined) => {
+      const st = getSettingsMutState(qc);
+      if (ctx) st.pending = st.pending.filter((p) => p.seq !== ctx.seq);
+      st.lastConfirmed = st.pending.length > 0 || st.inFlight > 0 ? saved : undefined;
+      qc.setQueryData(keys.settings, st.pending.length ? applyPendingPatches(saved, st.pending) : saved);
+    },
+    onError: (e: unknown, patch: Partial<Settings>, ctx: { seq: number; previous?: Settings } | undefined) => {
+      const st = getSettingsMutState(qc);
+      if (ctx) st.pending = st.pending.filter((p) => p.seq !== ctx.seq);
+      if (errorCode(e) === "save_failed") {
+        if (st.lastConfirmed) st.lastConfirmed = { ...st.lastConfirmed, ...patch };
+        if (st.pending.length === 0 && st.inFlight === 0) st.lastConfirmed = undefined;
+        return;
+      }
+      const base = st.lastConfirmed ?? ctx?.previous;
+      if (base) qc.setQueryData(keys.settings, st.pending.length ? applyPendingPatches(base, st.pending) : base);
+      if (st.pending.length === 0 && st.inFlight === 0) st.lastConfirmed = undefined;
+    },
   };
 }
 

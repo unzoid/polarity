@@ -321,7 +321,7 @@ impl Tmdb {
                     .logos_typed(tmdb_kind(ty), tmdb_id, &d.images, d.original_language.as_deref(), requested_orig)
                     .await;
                 let lookup = Lookup {
-                    imdb_id: d.external_ids.imdb_id.clone().filter(|i| i.starts_with("tt")),
+                    imdb_id: d.external_ids.imdb_id.clone().filter(|i| crate::is_valid_imdb_id(i)),
                     logos,
                     certification: pick_certification_typed(ty, &d.content_ratings, &d.release_dates, &self.region),
                     poster: d

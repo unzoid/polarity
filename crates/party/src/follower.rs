@@ -189,7 +189,7 @@ impl PartyFollower {
         let is_echo = self.cmd_paused == Some(engine.paused) && now_ms - self.cmd_paused_at < ECHO_MS;
         let near_end =
             engine.duration.is_finite() && engine.duration > 0.0 && engine.current_time >= engine.duration - 1.0;
-        (!is_echo && engine.paused != p.timeline.paused && !near_end)
+        (!is_echo && engine.paused != p.timeline.paused && engine.paused != is_held(p) && !near_end)
             .then_some(FollowerCommand::Act { paused: Some(engine.paused), position: Some(engine.current_time) })
     }
 
@@ -273,5 +273,45 @@ mod tests {
         // Viewer pauses within 1s of a real positive duration: suppressed as near_end.
         let paused_near_end = EngineSnapshot { current_time: 119.5, duration: 120.0, paused: true, ..initial };
         assert_eq!(follower.on_play_pause(Some(&pb), &paused_near_end, 6000.0), None);
+    }
+
+    #[test]
+    fn play_pause_during_buffering_hold_does_not_broadcast_permanent_pause() {
+        let mut follower = PartyFollower::new("tt0000001");
+        let mut pb = sample_playback(false);
+        let playing = EngineSnapshot {
+            current_time: 1.0,
+            duration: 120.0,
+            paused: false,
+            ended: false,
+            playback_rate: 1.0,
+            started: true,
+            buffering: false,
+        };
+        assert!(follower.tick(Some(&pb), &playing, 1000.0).is_empty());
+
+        // Host activates a temporary buffering/loading hold (`held: true, paused: false`).
+        pb.timeline.held = true;
+        pb.timeline.position = 1.0;
+        let cmds = follower.tick(Some(&pb), &playing, 1500.0);
+        assert_eq!(cmds, vec![FollowerCommand::Pause]);
+
+        // Delayed pause callback arriving after ECHO_MS (1500ms) must NOT turn the hold into a permanent pause.
+        let paused = EngineSnapshot { paused: true, ..playing };
+        assert_eq!(follower.on_play_pause(Some(&pb), &paused, 1500.0 + ECHO_MS + 500.0), None);
+
+        // Even if the player was already paused before tick observed `held: true` (no echo recorded),
+        // on_play_pause must still not emit a manual pause while held.
+        let mut follower2 = PartyFollower::new("tt0000001");
+        let _ = follower2.tick(Some(&pb), &paused, 2000.0);
+        assert_eq!(follower2.on_play_pause(Some(&pb), &paused, 2100.0), None);
+
+        // Once the hold clears (`held: false, paused: false`), a manual local pause broadcasts normally.
+        pb.timeline.held = false;
+        let _ = follower.tick(Some(&pb), &playing, 4000.0);
+        assert_eq!(
+            follower.on_play_pause(Some(&pb), &paused, 6000.0),
+            Some(FollowerCommand::Act { paused: Some(true), position: Some(1.0) })
+        );
     }
 }

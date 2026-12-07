@@ -64,7 +64,8 @@ const spaceState = (space: string) => (space === spaceId ? state : load(space));
 const saveSpace = (space: string, next: Space) => (space === spaceId ? publish(next) : storeLocal(storageKey(space), JSON.stringify(next)));
 const withDirty = (dirty: string[], ids: string[]) => [...new Set([...dirty, ...ids])];
 const toItem = ({ id, type, name, poster }: MetaPreview): PlaylistItem => ({ id, type, name, poster });
-const cleanName = (name: string) => name.trim().slice(0, 60) || "Untitled Playlist";
+const stripControl = (name: string) => name.replace(/[\u0000-\u001f\u007f-\u009f]+/g, " ").trim().slice(0, 60);
+const cleanName = (name: string) => stripControl(name) || "Untitled Playlist";
 
 export const onPlaylistChange = (cb: () => void) => void (onChange = cb);
 export const usePlaylists = () => useSyncExternalStore(listeners.subscribe, () => visible);
@@ -94,7 +95,7 @@ function change(id: string, update: (p: Playlist) => Playlist | null) {
   if (!next) return;
   mutate({
     ...state,
-    playlists: state.playlists.map((p) => (p.id === id ? { ...next, updatedAt: Date.now() } : p)),
+    playlists: state.playlists.map((p) => (p.id === id ? { ...next, updatedAt: Math.max(Date.now(), p.updatedAt + 1) } : p)),
     dirty: withDirty(state.dirty, [id]),
   });
 }
@@ -110,7 +111,10 @@ export function createPlaylistOf(name: string, titles: MetaPreview[]): Playlist 
 }
 
 export const renamePlaylist = (id: string, name: string) =>
-  change(id, (p) => (name.trim() && name.trim() !== p.name ? { ...p, name: name.trim().slice(0, 60) } : null));
+  change(id, (p) => {
+    const next = stripControl(name);
+    return next && next !== p.name ? { ...p, name: next } : null;
+  });
 
 export const addToPlaylist = (id: string, item: MetaPreview) =>
   change(id, (p) =>
@@ -156,7 +160,7 @@ export function deletePlaylists(ids: readonly string[]) {
     if (!gone.has(p.id)) return p;
     touched.push(p.id);
     const { packed: _, ...rest } = p;
-    return { ...rest, items: [], deleted: true, updatedAt: now };
+    return { ...rest, items: [], deleted: true, updatedAt: Math.max(now, p.updatedAt + 1) };
   });
   if (touched.length) mutate({ ...state, playlists, dirty: withDirty(state.dirty, touched) });
 }
@@ -198,9 +202,11 @@ export const playlistsPulledAt = (space: string) => (space === spaceId ? state.p
 export function applyRemotePlaylists(space: string, remote: RemotePlaylist[], cursor: string | null) {
   if (space !== spaceId) return;
   const byId = new Map(state.playlists.map((p) => [p.id, p]));
+  const overwritten = new Set<string>();
   for (const r of remote) {
     const local = byId.get(r.id);
     if (local && local.updatedAt >= r.updatedAt) continue;
+    overwritten.add(r.id);
     const known = new Map(local?.items.map((i) => [i.id, i]));
     const refs = r.deleted ? [] : decodeItems(r.items);
     byId.set(r.id, {
@@ -210,5 +216,6 @@ export function applyRemotePlaylists(space: string, remote: RemotePlaylist[], cu
       ...(!refs && { packed: toHex(r.items) }),
     });
   }
-  publish({ ...state, playlists: [...byId.values()], pulledAt: cursor });
+  const dirty = overwritten.size ? state.dirty.filter((id) => !overwritten.has(id)) : state.dirty;
+  publish({ ...state, playlists: [...byId.values()], dirty, pulledAt: cursor });
 }

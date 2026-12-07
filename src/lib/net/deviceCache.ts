@@ -45,8 +45,21 @@ export function writeCached(key: string, data: unknown, now = Date.now()) {
   const s = storage();
   if (!s) return;
   const value = JSON.stringify({ at: now, data });
-  if (value.length > BUDGET / 4) return;
   const index = readIndex(s);
+  if (value.length > BUDGET / 4) {
+    s.removeItem(PREFIX + key);
+    if (key in index) {
+      delete index[key];
+      try {
+        const serialized = JSON.stringify(index);
+        s.setItem(INDEX, serialized);
+        cachedStorage = s; cachedRaw = serialized; cachedIndex = { ...index };
+      } catch {
+        cachedRaw = undefined;
+      }
+    }
+    return;
+  }
   delete index[key];
   if (!reconciled) {
     for (const k of Object.keys(index)) if (s.getItem(PREFIX + k) === null) delete index[k];
@@ -70,21 +83,42 @@ export function writeCached(key: string, data: unknown, now = Date.now()) {
     return true;
   };
   while (total > BUDGET && drop()) {}
+  let wrote = false;
   for (;;) {
     try {
       s.setItem(PREFIX + key, value);
       index[key] = { at: now, size: value.length };
+      wrote = true;
       break;
     } catch {
       // The origin's quota is shared with everything else the app keeps.
       if (!drop()) break;
     }
   }
-  try {
-    const serialized = JSON.stringify(index);
-    s.setItem(INDEX, serialized);
-    cachedStorage = s; cachedRaw = serialized; cachedIndex = { ...index };
-  } catch {
+  if (!wrote) s.removeItem(PREFIX + key);
+  let savedIndex = false;
+  for (;;) {
+    try {
+      const serialized = JSON.stringify(index);
+      s.setItem(INDEX, serialized);
+      cachedStorage = s; cachedRaw = serialized; cachedIndex = { ...index };
+      savedIndex = true;
+      break;
+    } catch {
+      if (!drop()) break;
+    }
+  }
+  if (!savedIndex) {
+    if (wrote) {
+      s.removeItem(PREFIX + key);
+      delete index[key];
+      try {
+        const serialized = JSON.stringify(index);
+        s.setItem(INDEX, serialized);
+        cachedStorage = s; cachedRaw = serialized; cachedIndex = { ...index };
+        return;
+      } catch { /* fall through */ }
+    }
     cachedRaw = undefined;
   }
 }
@@ -92,9 +126,14 @@ export function writeCached(key: string, data: unknown, now = Date.now()) {
 export function clearCached() {
   const s = storage();
   if (!s) return;
-  for (const k of Object.keys(readIndex(s))) s.removeItem(PREFIX + k);
+  const toRemove = new Set(Object.keys(readIndex(s)).map((k) => PREFIX + k));
+  for (let i = 0; i < s.length; i++) {
+    const k = s.key(i);
+    if (k && k.startsWith(PREFIX)) toRemove.add(k);
+  }
+  for (const k of toRemove) s.removeItem(k);
   s.removeItem(INDEX);
-  cachedRaw = null; cachedIndex = {}; reconciled = true;
+  cachedStorage = s; cachedRaw = null; cachedIndex = {}; reconciled = true;
 }
 
 export const cachedBytes = (): number => {

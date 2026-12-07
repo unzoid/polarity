@@ -142,11 +142,78 @@ struct RegisteredEntry {
     filename: String,
     /// Relative sibling filenames routed under this entry's ID/LAN token (e.g. HLS `media.m3u8`).
     siblings: HashMap<String, u64>,
+    cancel: CancelSignal,
 }
 
 struct StoredGrant {
     media_id: u64,
     expires_at: Instant,
+    cancel: CancelSignal,
+}
+
+/// Composite cancellation handle raced across active transfers (relay shutdown, entry unregister,
+/// sibling unregister, LAN grant revoke/expiry, and seekable stream cancellation).
+#[derive(Clone, Default)]
+struct TransferCancel {
+    signals: [Option<CancelSignal>; 5],
+    deadline: Option<Instant>,
+}
+
+impl TransferCancel {
+    fn new() -> Self {
+        Self::default()
+    }
+
+    fn with_signal(mut self, signal: CancelSignal) -> Self {
+        for slot in &mut self.signals {
+            if slot.is_none() {
+                *slot = Some(signal);
+                return self;
+            }
+        }
+        self
+    }
+
+    fn with_deadline(mut self, deadline: Instant) -> Self {
+        self.deadline = Some(match self.deadline {
+            Some(cur) => cur.min(deadline),
+            None => deadline,
+        });
+        self
+    }
+
+    fn is_cancelled(&self) -> bool {
+        self.signals.iter().flatten().any(CancelSignal::is_cancelled)
+            || self.deadline.is_some_and(|d| Instant::now() >= d)
+    }
+
+    async fn cancelled(&self) {
+        if self.is_cancelled() {
+            return;
+        }
+        let deadline_fut = async {
+            match self.deadline {
+                Some(d) => tokio::time::sleep_until(tokio::time::Instant::from_std(d)).await,
+                None => std::future::pending().await,
+            }
+        };
+        tokio::select! {
+            biased;
+            _ = deadline_fut => {}
+            _ = wait_signal_slot(self.signals[0].as_ref()) => {}
+            _ = wait_signal_slot(self.signals[1].as_ref()) => {}
+            _ = wait_signal_slot(self.signals[2].as_ref()) => {}
+            _ = wait_signal_slot(self.signals[3].as_ref()) => {}
+            _ = wait_signal_slot(self.signals[4].as_ref()) => {}
+        }
+    }
+}
+
+async fn wait_signal_slot(slot: Option<&CancelSignal>) {
+    match slot {
+        Some(s) => s.cancelled().await,
+        None => std::future::pending().await,
+    }
 }
 
 #[derive(Default)]
@@ -190,26 +257,27 @@ struct RelayInner {
     lan_addr_cache: Mutex<Option<SocketAddr>>,
     lan_bind_ip: IpAddr,
     shutdown: AtomicBool,
+    cancel: CancelSignal,
     next_id: AtomicU64,
     pool: Arc<BufPool>,
     upstream: Option<Arc<dyn UpstreamClient>>,
 }
 
 impl RelayInner {
-    fn get_entry(&self, id: u64, filename: &str) -> Option<RelaySource> {
+    fn get_entry(&self, id: u64, filename: &str) -> Option<(RelaySource, CancelSignal, Option<CancelSignal>)> {
         let entries = self.entries.lock().unwrap_or_else(PoisonError::into_inner);
         let entry = entries.get(&id)?;
         if let Some(&sibling_id) = entry.siblings.get(filename) {
-            return entries.get(&sibling_id).map(|e| e.source.clone());
+            return entries.get(&sibling_id).map(|e| (e.source.clone(), entry.cancel.clone(), Some(e.cancel.clone())));
         }
-        Some(entry.source.clone())
+        Some((entry.source.clone(), entry.cancel.clone(), None))
     }
 
-    fn resolve_lan_token(&self, presented: &str) -> Option<u64> {
+    fn resolve_lan_token(&self, presented: &str) -> Option<(u64, CancelSignal, Instant)> {
         let now = Instant::now();
         let mut grants = self.lan_grants.lock().unwrap_or_else(PoisonError::into_inner);
         let mut matched_key: Option<String> = None;
-        let mut matched_media: Option<u64> = None;
+        let mut matched_media: Option<(u64, CancelSignal, Instant)> = None;
         let mut expired = false;
 
         // Constant-time scan over active grants to avoid timing side channels.
@@ -217,7 +285,7 @@ impl RelayInner {
             if eq_const_time(k.as_bytes(), presented.as_bytes()) {
                 matched_key = Some(k.clone());
                 if now < v.expires_at {
-                    matched_media = Some(v.media_id);
+                    matched_media = Some((v.media_id, v.cancel.clone(), v.expires_at));
                 } else {
                     expired = true;
                 }
@@ -225,7 +293,9 @@ impl RelayInner {
         }
         if expired {
             if let Some(k) = matched_key {
-                grants.remove(&k);
+                if let Some(old) = grants.remove(&k) {
+                    old.cancel.cancel();
+                }
             }
             return None;
         }
@@ -274,6 +344,7 @@ impl MediaRelay {
             lan_addr_cache: Mutex::new(None),
             lan_bind_ip,
             shutdown: AtomicBool::new(false),
+            cancel: CancelSignal::new(),
             next_id: AtomicU64::new(1),
             pool: Arc::new(BufPool::default()),
             upstream,
@@ -304,7 +375,10 @@ impl MediaRelay {
         let resolved_name = filename.and_then(sanitize_filename).unwrap_or_else(|| default_filename(&source));
         let id = self.inner.next_id.fetch_add(1, Ordering::Relaxed);
         let mut entries = self.inner.entries.lock().unwrap_or_else(PoisonError::into_inner);
-        entries.insert(id, RegisteredEntry { source, filename: resolved_name, siblings: HashMap::new() });
+        entries.insert(
+            id,
+            RegisteredEntry { source, filename: resolved_name, siblings: HashMap::new(), cancel: CancelSignal::new() },
+        );
         id
     }
 
@@ -334,16 +408,21 @@ impl MediaRelay {
                 },
                 filename: "master.m3u8".to_owned(),
                 siblings,
+                cancel: CancelSignal::new(),
             },
         );
         (master_id, media_id)
     }
 
-    /// Removes a registered media source and revokes all active LAN grants pointing at it.
+    /// Removes a registered media source, cancels active transfers for it, and revokes all active
+    /// LAN grants pointing at it.
     pub fn unregister(&self, id: u64) -> bool {
-        let removed = self.inner.entries.lock().unwrap_or_else(PoisonError::into_inner).remove(&id).is_some();
+        let removed = self.inner.entries.lock().unwrap_or_else(PoisonError::into_inner).remove(&id);
+        if let Some(entry) = &removed {
+            entry.cancel.cancel();
+        }
         self.revoke_all_for(id);
-        removed
+        removed.is_some()
     }
 
     /// Returns the token-gated loopback URL for `id`, or `None` if `id` is not registered.
@@ -380,14 +459,19 @@ impl MediaRelay {
         let lan_addr = {
             let mut guard = self.inner.lan_listener.lock().await;
             if self.inner.shutdown.load(Ordering::SeqCst) {
+                if let Some(lan) = guard.take() {
+                    lan.task.abort();
+                }
+                *self.inner.lan_addr_cache.lock().unwrap_or_else(PoisonError::into_inner) = None;
                 return Err(io::Error::new(io::ErrorKind::BrokenPipe, "relay shut down"));
             }
-            if let Some(existing) = guard.as_ref() {
+            let addr = if let Some(existing) = guard.as_ref() {
                 existing.addr
             } else {
                 let listener = TcpListener::bind((self.inner.lan_bind_ip, 0)).await?;
                 if self.inner.shutdown.load(Ordering::SeqCst) {
                     drop(listener);
+                    *self.inner.lan_addr_cache.lock().unwrap_or_else(PoisonError::into_inner) = None;
                     return Err(io::Error::new(io::ErrorKind::BrokenPipe, "relay shut down"));
                 }
                 let addr = listener.local_addr()?;
@@ -395,10 +479,19 @@ impl MediaRelay {
                 *self.inner.lan_addr_cache.lock().unwrap_or_else(PoisonError::into_inner) = Some(addr);
                 *guard = Some(LanListener { addr, task });
                 addr
+            };
+            if self.inner.shutdown.load(Ordering::SeqCst) {
+                if let Some(lan) = guard.take() {
+                    lan.task.abort();
+                }
+                *self.inner.lan_addr_cache.lock().unwrap_or_else(PoisonError::into_inner) = None;
+                return Err(io::Error::new(io::ErrorKind::BrokenPipe, "relay shut down"));
             }
+            addr
         };
 
         if self.inner.shutdown.load(Ordering::SeqCst) {
+            self.abort_lan_listener_async().await;
             self.shutdown();
             return Err(io::Error::new(io::ErrorKind::BrokenPipe, "relay shut down"));
         }
@@ -406,29 +499,61 @@ impl MediaRelay {
         let token = generate_token()?;
         let now = Instant::now();
         let expires_at = now + ttl;
+        let grant_cancel = CancelSignal::new();
         {
             let mut grants = self.inner.lan_grants.lock().unwrap_or_else(PoisonError::into_inner);
             if self.inner.shutdown.load(Ordering::SeqCst) {
+                drop(grants);
+                self.abort_lan_listener_async().await;
+                self.shutdown();
                 return Err(io::Error::new(io::ErrorKind::BrokenPipe, "relay shut down"));
             }
-            grants.retain(|_, g| g.expires_at > now);
-            grants.insert(token.clone(), StoredGrant { media_id: id, expires_at });
+            grants.retain(|_, g| {
+                if g.expires_at <= now {
+                    g.cancel.cancel();
+                    false
+                } else {
+                    true
+                }
+            });
+            grants.insert(token.clone(), StoredGrant { media_id: id, expires_at, cancel: grant_cancel });
         }
 
         let path = format!("/lan/{token}/{filename}");
         Ok(LanGrant { token, media_id: id, port: lan_addr.port(), path, expires_at })
     }
 
-    /// Immediately revokes a single LAN grant token. Returns `true` if the token existed.
-    pub fn revoke(&self, token: &str) -> bool {
-        self.inner.lan_grants.lock().unwrap_or_else(PoisonError::into_inner).remove(token).is_some()
+    async fn abort_lan_listener_async(&self) {
+        let mut guard = self.inner.lan_listener.lock().await;
+        if let Some(lan) = guard.take() {
+            lan.task.abort();
+        }
+        *self.inner.lan_addr_cache.lock().unwrap_or_else(PoisonError::into_inner) = None;
     }
 
-    /// Revokes all active LAN grants associated with `id`. Returns how many were removed.
+    /// Immediately revokes a single LAN grant token and cancels any active transfers using it.
+    /// Returns `true` if the token existed.
+    pub fn revoke(&self, token: &str) -> bool {
+        let removed = self.inner.lan_grants.lock().unwrap_or_else(PoisonError::into_inner).remove(token);
+        if let Some(grant) = &removed {
+            grant.cancel.cancel();
+        }
+        removed.is_some()
+    }
+
+    /// Revokes all active LAN grants associated with `id` and cancels their active transfers.
+    /// Returns how many were removed.
     pub fn revoke_all_for(&self, id: u64) -> usize {
         let mut grants = self.inner.lan_grants.lock().unwrap_or_else(PoisonError::into_inner);
         let before = grants.len();
-        grants.retain(|_, g| g.media_id != id);
+        grants.retain(|_, g| {
+            if g.media_id == id {
+                g.cancel.cancel();
+                false
+            } else {
+                true
+            }
+        });
         before - grants.len()
     }
 
@@ -436,13 +561,22 @@ impl MediaRelay {
     pub fn active_lan_grants(&self) -> usize {
         let now = Instant::now();
         let mut grants = self.inner.lan_grants.lock().unwrap_or_else(PoisonError::into_inner);
-        grants.retain(|_, g| g.expires_at > now);
+        grants.retain(|_, g| {
+            if g.expires_at <= now {
+                g.cancel.cancel();
+                false
+            } else {
+                true
+            }
+        });
         grants.len()
     }
 
-    /// Shuts down all listeners, revokes all LAN grants, and clears registered media entries.
+    /// Shuts down all listeners, cancels active transfers, revokes all LAN grants, and clears
+    /// registered media entries.
     pub fn shutdown(&self) {
         self.inner.shutdown.store(true, Ordering::SeqCst);
+        self.inner.cancel.cancel();
         if let Some(task) = self.loopback_task.lock().unwrap_or_else(PoisonError::into_inner).take() {
             task.abort();
         }
@@ -452,8 +586,12 @@ impl MediaRelay {
             }
         }
         *self.inner.lan_addr_cache.lock().unwrap_or_else(PoisonError::into_inner) = None;
-        self.inner.lan_grants.lock().unwrap_or_else(PoisonError::into_inner).clear();
-        self.inner.entries.lock().unwrap_or_else(PoisonError::into_inner).clear();
+        for (_, grant) in self.inner.lan_grants.lock().unwrap_or_else(PoisonError::into_inner).drain() {
+            grant.cancel.cancel();
+        }
+        for (_, entry) in self.inner.entries.lock().unwrap_or_else(PoisonError::into_inner).drain() {
+            entry.cancel.cancel();
+        }
     }
 }
 
@@ -531,14 +669,21 @@ async fn serve_connection(mut socket: TcpStream, inner: &RelayInner, mode: Liste
     let mut first = true;
 
     loop {
+        if inner.cancel.is_cancelled() {
+            return Ok(());
+        }
         let timeout = if first { HEAD_TIMEOUT } else { KEEP_ALIVE_TIMEOUT };
-        let head_len = match tokio::time::timeout(timeout, read_head(&mut socket, &mut head_buf, &mut filled)).await {
-            Ok(Ok(Some(n))) => n,
-            Ok(Ok(None)) if !first => return Ok(()),
-            Ok(Ok(None)) => return Err(io::Error::new(io::ErrorKind::UnexpectedEof, "closed before request")),
-            Ok(Err(e)) => return Err(e),
-            Err(_) if !first => return Ok(()),
-            Err(_) => return Err(io::Error::new(io::ErrorKind::TimedOut, "request timeout")),
+        let head_len = tokio::select! {
+            biased;
+            _ = inner.cancel.cancelled() => return Ok(()),
+            res = tokio::time::timeout(timeout, read_head(&mut socket, &mut head_buf, &mut filled)) => match res {
+                Ok(Ok(Some(n))) => n,
+                Ok(Ok(None)) if !first => return Ok(()),
+                Ok(Ok(None)) => return Err(io::Error::new(io::ErrorKind::UnexpectedEof, "closed before request")),
+                Ok(Err(e)) => return Err(e),
+                Err(_) if !first => return Ok(()),
+                Err(_) => return Err(io::Error::new(io::ErrorKind::TimedOut, "request timeout")),
+            },
         };
         first = false;
 
@@ -571,21 +716,43 @@ async fn serve_connection(mut socket: TcpStream, inner: &RelayInner, mode: Liste
             continue;
         }
 
-        let Some(source) = inner.get_entry(req.media_id, &req.filename) else {
+        let Some((source, entry_cancel, sibling_cancel)) = inner.get_entry(req.media_id, &req.filename) else {
             return reply_error(&mut socket, &mut resp_buf, 404, None, mode == ListenerMode::Lan).await;
         };
+
+        let mut cancel = TransferCancel::new().with_signal(inner.cancel.clone()).with_signal(entry_cancel);
+        if let Some(sc) = sibling_cancel {
+            cancel = cancel.with_signal(sc);
+        }
+        if let Some((gc, exp)) = req.grant_cancel.clone() {
+            cancel = cancel.with_signal(gc).with_deadline(exp);
+        }
+        if cancel.is_cancelled() {
+            return Ok(());
+        }
 
         let cors = mode == ListenerMode::Lan;
         let keep_alive = match source {
             RelaySource::File { path, content_type } => {
-                serve_file(&mut socket, &mut resp_buf, &req, &path, content_type.as_deref(), &inner.pool, cors).await?
+                serve_file(&mut socket, &mut resp_buf, &req, &path, content_type.as_deref(), &inner.pool, cors, &cancel)
+                    .await?
             }
             RelaySource::Memory { data, content_type } => {
-                serve_memory(&mut socket, &mut resp_buf, &req, &data, &content_type, cors).await?
+                serve_memory(&mut socket, &mut resp_buf, &req, &data, &content_type, cors, &cancel).await?
             }
             RelaySource::Seekable { files, file_id, content_type } => {
-                serve_seekable(&mut socket, &mut resp_buf, &req, &*files, file_id, &content_type, &inner.pool, cors)
-                    .await?
+                serve_seekable(
+                    &mut socket,
+                    &mut resp_buf,
+                    &req,
+                    &*files,
+                    file_id,
+                    &content_type,
+                    &inner.pool,
+                    cors,
+                    &cancel,
+                )
+                .await?
             }
             RelaySource::Remote { url, headers, content_type } => {
                 serve_remote(
@@ -598,17 +765,19 @@ async fn serve_connection(mut socket: TcpStream, inner: &RelayInner, mode: Liste
                     inner.upstream.as_deref(),
                     &inner.pool,
                     cors,
+                    &cancel,
                 )
                 .await?
             }
         };
 
-        if !keep_alive {
+        if !keep_alive || cancel.is_cancelled() {
             return Ok(());
         }
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn serve_file(
     socket: &mut TcpStream,
     resp_buf: &mut String,
@@ -617,6 +786,7 @@ async fn serve_file(
     content_type_override: Option<&str>,
     pool: &Arc<BufPool>,
     cors: bool,
+    cancel: &TransferCancel,
 ) -> io::Result<bool> {
     let ct = content_type_override.map(str::to_owned).unwrap_or_else(|| mime_for_path(path).to_owned());
 
@@ -659,10 +829,13 @@ async fn serve_file(
     if len > 0 && start > 0 {
         file.seek(io::SeekFrom::Start(start)).await?;
     }
+    if cancel.is_cancelled() {
+        return Ok(false);
+    }
     reply_ok(socket, resp_buf, &ct, req.keep_alive, req.range.is_some(), file_len, start, end, cors).await?;
     if len > 0 {
         let mut transfer = pool.take();
-        let completed = copy_exact_stream(&mut file, socket, len, &mut transfer.buf, None, None).await?;
+        let completed = copy_exact_stream(&mut file, socket, len, &mut transfer.buf, Some(cancel), None).await?;
         if !completed {
             return Ok(false);
         }
@@ -677,15 +850,23 @@ async fn serve_memory(
     data: &Bytes,
     content_type: &str,
     cors: bool,
+    cancel: &TransferCancel,
 ) -> io::Result<bool> {
     let total = data.len() as u64;
     let Some((start, end)) = span(req.range, total) else {
         reply_error(socket, resp_buf, 416, Some(total), cors).await?;
         return Ok(false);
     };
+    if cancel.is_cancelled() {
+        return Ok(false);
+    }
     reply_ok(socket, resp_buf, content_type, req.keep_alive, req.range.is_some(), total, start, end, cors).await?;
     if req.method != Method::Head && end > start {
-        socket.write_all(&data[start as usize..end as usize]).await?;
+        tokio::select! {
+            biased;
+            _ = cancel.cancelled() => return Ok(false),
+            res = socket.write_all(&data[start as usize..end as usize]) => res?,
+        }
     }
     Ok(req.keep_alive)
 }
@@ -700,11 +881,16 @@ async fn serve_seekable(
     content_type: &str,
     pool: &Arc<BufPool>,
     cors: bool,
+    cancel: &TransferCancel,
 ) -> io::Result<bool> {
     if req.method == Method::Head {
         let file_len = match files.len(file_id) {
             Some(len) => len,
-            None => match files.open(file_id).await {
+            None => match tokio::select! {
+                biased;
+                _ = cancel.cancelled() => return Ok(false),
+                res = files.open(file_id) => res,
+            } {
                 Some(f) => f.len,
                 None => {
                     reply_error(socket, resp_buf, 404, None, cors).await?;
@@ -721,11 +907,19 @@ async fn serve_seekable(
         return Ok(req.keep_alive);
     }
 
-    let Some(mut opened) = files.open(file_id).await else {
+    let Some(mut opened) = (tokio::select! {
+        biased;
+        _ = cancel.cancelled() => return Ok(false),
+        res = files.open(file_id) => res,
+    }) else {
         reply_error(socket, resp_buf, 404, None, cors).await?;
         return Ok(false);
     };
-    if opened.cancel.as_ref().is_some_and(CancelSignal::is_cancelled) {
+    let seek_cancel = match opened.cancel.clone() {
+        Some(c) => cancel.clone().with_signal(c),
+        None => cancel.clone(),
+    };
+    if seek_cancel.is_cancelled() {
         reply_error(socket, resp_buf, 404, None, cors).await?;
         return Ok(false);
     }
@@ -735,12 +929,18 @@ async fn serve_seekable(
     };
     let len = end - start;
     if len > 0 && start > 0 {
-        opened.body.seek(io::SeekFrom::Start(start)).await?;
+        tokio::select! {
+            biased;
+            _ = seek_cancel.cancelled() => return Ok(false),
+            res = opened.body.seek(io::SeekFrom::Start(start)) => {
+                let _ = res?;
+            }
+        }
     }
     reply_ok(socket, resp_buf, content_type, req.keep_alive, req.range.is_some(), opened.len, start, end, cors).await?;
     if len > 0 {
         let mut transfer = pool.take();
-        let completed = copy_body(&mut *opened.body, socket, len, &mut transfer.buf, opened.cancel.as_ref()).await?;
+        let completed = copy_body(&mut *opened.body, socket, len, &mut transfer.buf, Some(&seek_cancel)).await?;
         drop(opened);
         if !completed {
             return Ok(false);
@@ -756,7 +956,7 @@ fn is_retryable_status(status: u16) -> bool {
 /// Parses `Content-Range: bytes <start>-<end>/<total_or_star>` into `(start, end)`.
 fn parse_content_range_bounds(cr: &str) -> Option<(u64, u64)> {
     let trimmed = cr.trim();
-    if trimmed.len() < 6 || !trimmed[..6].eq_ignore_ascii_case("bytes ") {
+    if !trimmed.as_bytes().get(..6)?.eq_ignore_ascii_case(b"bytes ") {
         return None;
     }
     let span_part = trimmed[6..].trim().split('/').next()?.trim();
@@ -776,19 +976,28 @@ fn compute_resume_bounds(
     let total = content_length.filter(|&n| n > 0)?;
     match status {
         206 => {
-            let (start, end) = parse_content_range_bounds(content_range?)?;
+            let cr = content_range.filter(|s| !s.chars().any(char::is_control))?;
+            let (start, end) = parse_content_range_bounds(cr)?;
             (end.checked_sub(start).and_then(|d| d.checked_add(1)) == Some(total)).then_some((start, end))
         }
-        200 => accept_ranges.is_some_and(|v| v.trim().eq_ignore_ascii_case("bytes")).then_some((0, total - 1)),
+        200 => accept_ranges
+            .filter(|s| !s.chars().any(char::is_control))
+            .is_some_and(|v| v.trim().eq_ignore_ascii_case("bytes"))
+            .then_some((0, total - 1)),
         _ => None,
     }
 }
 
-/// Sleeps for `dur` unless the downstream peer closes first. Returns `true` to continue, `false` if client closed.
-async fn sleep_or_peer_closed(socket: &TcpStream, dur: Duration) -> bool {
+/// Sleeps for `dur` unless cancelled or the downstream peer closes first. Returns `true` to
+/// continue, `false` if cancelled or client closed.
+async fn sleep_or_peer_closed(socket: &TcpStream, dur: Duration, cancel: &TransferCancel) -> bool {
+    if cancel.is_cancelled() {
+        return false;
+    }
     let mut peek = [0u8; 1];
     tokio::select! {
         biased;
+        _ = cancel.cancelled() => false,
         _ = wait_peer_closed(socket, &mut peek) => false,
         _ = tokio::time::sleep(dur) => true,
     }
@@ -801,10 +1010,18 @@ async fn send_upstream_client_with_retries(
     head: bool,
     range: Option<String>,
     headers: &[(String, String)],
+    cancel: &TransferCancel,
 ) -> io::Result<Option<UpstreamResponse>> {
     for backoff in UPSTREAM_RETRY_BACKOFFS.iter().copied().map(Some).chain(std::iter::once(None)) {
+        if cancel.is_cancelled() {
+            return Ok(None);
+        }
         let up_req = UpstreamRequest { url: url.to_owned(), head, range: range.clone(), headers: headers.to_vec() };
-        let res = tokio::time::timeout(UPSTREAM_HEAD_TIMEOUT, client.send(up_req)).await;
+        let res = tokio::select! {
+            biased;
+            _ = cancel.cancelled() => return Ok(None),
+            res = tokio::time::timeout(UPSTREAM_HEAD_TIMEOUT, client.send(up_req)) => res,
+        };
         match res {
             Ok(Ok(resp)) if !is_retryable_status(resp.status) || backoff.is_none() => {
                 return Ok(Some(resp));
@@ -813,7 +1030,7 @@ async fn send_upstream_client_with_retries(
                 let Some(wait) = backoff else {
                     return Err(io::Error::other("upstream request failed"));
                 };
-                if !sleep_or_peer_closed(socket, wait).await {
+                if !sleep_or_peer_closed(socket, wait, cancel).await {
                     return Ok(None);
                 }
             }
@@ -833,6 +1050,7 @@ async fn serve_via_upstream_client(
     upstream_client: Option<&dyn UpstreamClient>,
     pool: &Arc<BufPool>,
     cors: bool,
+    cancel: &TransferCancel,
 ) -> io::Result<bool> {
     let Some(client) = upstream_client else {
         reply_error(socket, resp_buf, 502, None, cors).await?;
@@ -845,6 +1063,7 @@ async fn serve_via_upstream_client(
         req.method == Method::Head,
         req.raw_range.clone(),
         &headers,
+        cancel,
     )
     .await
     {
@@ -855,6 +1074,10 @@ async fn serve_via_upstream_client(
             return Ok(false);
         }
     };
+    if !(100..=599).contains(&resp.status) {
+        reply_error(socket, resp_buf, 502, None, cors).await?;
+        return Ok(false);
+    }
     let ct =
         content_type_override.map(str::to_owned).or(resp.content_type).unwrap_or_else(|| mime_for_url(url).to_owned());
     let can_keep_alive = req.keep_alive && (req.method == Method::Head || resp.content_length.is_some());
@@ -895,7 +1118,7 @@ async fn serve_via_upstream_client(
                         socket,
                         remaining,
                         &mut transfer.buf,
-                        None,
+                        Some(cancel),
                         Some(UPSTREAM_READ_TIMEOUT),
                     )
                     .await
@@ -922,7 +1145,7 @@ async fn serve_via_upstream_client(
                             let wait = UPSTREAM_RESUME_BACKOFFS[consecutive_resumes];
                             consecutive_resumes += 1;
                             total_resumes += 1;
-                            if !sleep_or_peer_closed(socket, wait).await {
+                            if !sleep_or_peer_closed(socket, wait, cancel).await {
                                 return Ok(false);
                             }
                             let next_start = base_offset + sent;
@@ -934,6 +1157,7 @@ async fn serve_via_upstream_client(
                                 false,
                                 Some(range_hdr),
                                 &headers,
+                                cancel,
                             )
                             .await
                             {
@@ -956,7 +1180,8 @@ async fn serve_via_upstream_client(
                 }
             }
             None => {
-                copy_to_eof(&mut resp.body, socket, &mut transfer.buf, Some(UPSTREAM_READ_TIMEOUT)).await?;
+                copy_to_eof(&mut resp.body, socket, &mut transfer.buf, Some(cancel), Some(UPSTREAM_READ_TIMEOUT))
+                    .await?;
                 return Ok(false);
             }
         }
@@ -970,6 +1195,7 @@ struct HttpConnected {
     leftover: Vec<u8>,
     resolved_url: ParsedHttpUrl,
     resolved_headers: Vec<(String, String)>,
+    allow_loopback: bool,
 }
 
 enum HttpOpenOutcome {
@@ -983,11 +1209,40 @@ async fn dial_http_once(
     headers: &[(String, String)],
     method_str: &str,
     raw_range: Option<&str>,
-) -> io::Result<(TcpStream, UpstreamResponseHead, Vec<u8>)> {
-    let mut upstream =
-        tokio::time::timeout(UPSTREAM_CONNECT_TIMEOUT, TcpStream::connect((target.host.as_str(), target.port)))
-            .await
-            .map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "upstream connect timed out"))??;
+    allow_loopback: bool,
+    cancel: &TransferCancel,
+) -> io::Result<(TcpStream, SocketAddr, UpstreamResponseHead, Vec<u8>)> {
+    if cancel.is_cancelled() {
+        return Err(io::Error::new(io::ErrorKind::Interrupted, "transfer cancelled"));
+    }
+    let addrs = tokio::select! {
+        biased;
+        _ = cancel.cancelled() => return Err(io::Error::new(io::ErrorKind::Interrupted, "transfer cancelled")),
+        res = resolve_and_validate_http_target(target, allow_loopback) => res?,
+    };
+
+    let mut last_err = None;
+    let mut connected: Option<(TcpStream, SocketAddr)> = None;
+    for addr in addrs {
+        if cancel.is_cancelled() {
+            return Err(io::Error::new(io::ErrorKind::Interrupted, "transfer cancelled"));
+        }
+        let attempt = tokio::select! {
+            biased;
+            _ = cancel.cancelled() => return Err(io::Error::new(io::ErrorKind::Interrupted, "transfer cancelled")),
+            res = tokio::time::timeout(UPSTREAM_CONNECT_TIMEOUT, TcpStream::connect(addr)) => res,
+        };
+        match attempt {
+            Ok(Ok(stream)) => {
+                connected = Some((stream, addr));
+                break;
+            }
+            Ok(Err(e)) => last_err = Some(e),
+            Err(_) => last_err = Some(io::Error::new(io::ErrorKind::TimedOut, "upstream connect timed out")),
+        }
+    }
+    let (mut upstream, connected_addr) =
+        connected.ok_or_else(|| last_err.unwrap_or_else(|| io::Error::other("upstream connect failed")))?;
     let _ = upstream.set_nodelay(true);
 
     let mut out = String::with_capacity(512);
@@ -1007,20 +1262,26 @@ async fn dial_http_once(
     }
     out.push_str("\r\n");
 
-    upstream.write_all(out.as_bytes()).await?;
+    tokio::select! {
+        biased;
+        _ = cancel.cancelled() => return Err(io::Error::new(io::ErrorKind::Interrupted, "transfer cancelled")),
+        res = upstream.write_all(out.as_bytes()) => res?,
+    }
 
     let mut up_buf = [0u8; MAX_HEAD];
     let mut up_filled = 0usize;
-    let up_head_len =
-        tokio::time::timeout(UPSTREAM_HEAD_TIMEOUT, read_head(&mut upstream, &mut up_buf, &mut up_filled))
-            .await
+    let up_head_len = tokio::select! {
+        biased;
+        _ = cancel.cancelled() => return Err(io::Error::new(io::ErrorKind::Interrupted, "transfer cancelled")),
+        res = tokio::time::timeout(UPSTREAM_HEAD_TIMEOUT, read_head(&mut upstream, &mut up_buf, &mut up_filled)) => res
             .map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "upstream head timed out"))??
-            .ok_or_else(|| io::Error::new(io::ErrorKind::UnexpectedEof, "upstream closed before headers"))?;
+            .ok_or_else(|| io::Error::new(io::ErrorKind::UnexpectedEof, "upstream closed before headers"))?,
+    };
 
     let up_head = parse_upstream_response_head(&up_buf[..up_head_len])
         .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "invalid upstream HTTP response"))?;
     let leftover = up_buf[up_head_len + 4..up_filled].to_vec();
-    Ok((upstream, up_head, leftover))
+    Ok((upstream, connected_addr, up_head, leftover))
 }
 
 async fn open_http_with_retries(
@@ -1029,31 +1290,45 @@ async fn open_http_with_retries(
     start_headers: Vec<(String, String)>,
     method_str: &str,
     raw_range: Option<&str>,
+    mut allow_loopback: bool,
+    cancel: &TransferCancel,
 ) -> io::Result<HttpOpenOutcome> {
     let mut current_url = start_url;
     let mut current_headers = start_headers;
 
     for _hop in 0..=MAX_REDIRECTS {
+        if cancel.is_cancelled() {
+            return Ok(HttpOpenOutcome::ClientClosed);
+        }
         let mut connected = None;
         for backoff in UPSTREAM_RETRY_BACKOFFS.iter().copied().map(Some).chain(std::iter::once(None)) {
-            match dial_http_once(&current_url, &current_headers, method_str, raw_range).await {
-                Ok((stream, head, leftover)) if !is_retryable_status(head.status) || backoff.is_none() => {
-                    connected = Some((stream, head, leftover));
+            match dial_http_once(&current_url, &current_headers, method_str, raw_range, allow_loopback, cancel).await {
+                Ok((stream, addr, head, leftover)) if !is_retryable_status(head.status) || backoff.is_none() => {
+                    connected = Some((stream, addr, head, leftover));
                     break;
+                }
+                Err(e) if e.kind() == io::ErrorKind::Interrupted && cancel.is_cancelled() => {
+                    return Ok(HttpOpenOutcome::ClientClosed);
+                }
+                Err(e) if e.kind() == io::ErrorKind::PermissionDenied => {
+                    return Err(e);
                 }
                 Ok(_) | Err(_) => {
                     let Some(wait) = backoff else {
                         return Err(io::Error::other("upstream connect/head failed"));
                     };
-                    if !sleep_or_peer_closed(socket, wait).await {
+                    if !sleep_or_peer_closed(socket, wait, cancel).await {
                         return Ok(HttpOpenOutcome::ClientClosed);
                     }
                 }
             }
         }
-        let Some((upstream, up_head, leftover)) = connected else {
+        let Some((upstream, connected_addr, up_head, leftover)) = connected else {
             return Err(io::Error::other("upstream connect/head failed"));
         };
+        if !connected_addr.ip().is_loopback() {
+            allow_loopback = false;
+        }
 
         if matches!(up_head.status, 301 | 302 | 303 | 307 | 308) {
             if let Some(loc) = up_head.location.as_deref() {
@@ -1062,10 +1337,14 @@ async fn open_http_with_retries(
                         strip_sensitive_headers(&mut current_headers);
                     }
                     if next_url.is_https {
+                        validate_https_redirect_target(&next_url).await?;
                         return Ok(HttpOpenOutcome::RedirectHttps {
                             url: next_url.to_url_string(),
                             headers: current_headers,
                         });
+                    }
+                    if allow_loopback && !is_explicit_loopback_host(&next_url.host) {
+                        allow_loopback = false;
                     }
                     current_url = next_url;
                     continue;
@@ -1079,6 +1358,7 @@ async fn open_http_with_retries(
             leftover,
             resolved_url: current_url,
             resolved_headers: current_headers,
+            allow_loopback,
         })));
     }
 
@@ -1096,6 +1376,7 @@ async fn serve_remote(
     upstream_client: Option<&dyn UpstreamClient>,
     pool: &Arc<BufPool>,
     cors: bool,
+    cancel: &TransferCancel,
 ) -> io::Result<bool> {
     let parsed = match parse_http_url(url) {
         Some(p) => p,
@@ -1106,20 +1387,26 @@ async fn serve_remote(
     };
 
     if parsed.is_https {
+        if validate_https_redirect_target(&parsed).await.is_err() {
+            reply_error(socket, resp_buf, 502, None, cors).await?;
+            return Ok(false);
+        }
         return serve_via_upstream_client(
             socket,
             resp_buf,
             req,
-            url,
+            &parsed.to_url_string(),
             sanitize_upstream_headers(headers),
             content_type_override,
             upstream_client,
             pool,
             cors,
+            cancel,
         )
         .await;
     }
 
+    let allow_loopback = is_explicit_loopback_host(&parsed.host);
     let method_str = if req.method == Method::Head { "HEAD" } else { "GET" };
     let outcome = match open_http_with_retries(
         socket,
@@ -1127,6 +1414,8 @@ async fn serve_remote(
         sanitize_upstream_headers(headers),
         method_str,
         req.raw_range.as_deref(),
+        allow_loopback,
+        cancel,
     )
     .await
     {
@@ -1137,7 +1426,7 @@ async fn serve_remote(
         }
     };
 
-    let (mut upstream, up_head, mut leftover, resolved_url, resolved_headers) = match outcome {
+    let (mut upstream, up_head, mut leftover, resolved_url, resolved_headers, resume_allow_loopback) = match outcome {
         HttpOpenOutcome::ClientClosed => return Ok(false),
         HttpOpenOutcome::RedirectHttps { url: next_url, headers: next_headers } => {
             return serve_via_upstream_client(
@@ -1150,11 +1439,12 @@ async fn serve_remote(
                 upstream_client,
                 pool,
                 cors,
+                cancel,
             )
             .await;
         }
         HttpOpenOutcome::Connected(conn) => {
-            (conn.stream, conn.head, conn.leftover, conn.resolved_url, conn.resolved_headers)
+            (conn.stream, conn.head, conn.leftover, conn.resolved_url, conn.resolved_headers, conn.allow_loopback)
         }
     };
 
@@ -1196,21 +1486,35 @@ async fn serve_remote(
 
     let mut transfer = pool.take();
     if up_head.chunked {
-        stream_chunked_upstream(&leftover, &mut upstream, socket, &mut transfer.buf, Some(UPSTREAM_READ_TIMEOUT))
-            .await?;
+        stream_chunked_upstream(
+            &leftover,
+            &mut upstream,
+            socket,
+            &mut transfer.buf,
+            Some(cancel),
+            Some(UPSTREAM_READ_TIMEOUT),
+        )
+        .await?;
         Ok(false)
     } else if let Some(total) = up_head.content_length {
         let mut sent = 0u64;
         let mut consecutive_resumes = 0usize;
         let mut total_resumes = 0usize;
         loop {
+            if cancel.is_cancelled() {
+                return Ok(false);
+            }
             let remaining = total.saturating_sub(sent);
             if remaining == 0 {
                 return Ok(can_keep_alive);
             }
             let init_n = (leftover.len() as u64).min(remaining) as usize;
             if init_n > 0 {
-                socket.write_all(&leftover[..init_n]).await?;
+                tokio::select! {
+                    biased;
+                    _ = cancel.cancelled() => return Ok(false),
+                    res = socket.write_all(&leftover[..init_n]) => res?,
+                }
                 sent += init_n as u64;
                 consecutive_resumes = 0;
             }
@@ -1224,7 +1528,7 @@ async fn serve_remote(
                 socket,
                 remaining,
                 &mut transfer.buf,
-                None,
+                Some(cancel),
                 Some(UPSTREAM_READ_TIMEOUT),
             )
             .await
@@ -1251,7 +1555,7 @@ async fn serve_remote(
                     let wait = UPSTREAM_RESUME_BACKOFFS[consecutive_resumes];
                     consecutive_resumes += 1;
                     total_resumes += 1;
-                    if !sleep_or_peer_closed(socket, wait).await {
+                    if !sleep_or_peer_closed(socket, wait, cancel).await {
                         return Ok(false);
                     }
                     let next_start = base_offset + sent;
@@ -1262,6 +1566,8 @@ async fn serve_remote(
                         resolved_headers.clone(),
                         "GET",
                         Some(&range_hdr),
+                        resume_allow_loopback,
+                        cancel,
                     )
                     .await
                     {
@@ -1289,9 +1595,13 @@ async fn serve_remote(
         }
     } else {
         if !leftover.is_empty() {
-            socket.write_all(&leftover).await?;
+            tokio::select! {
+                biased;
+                _ = cancel.cancelled() => return Ok(false),
+                res = socket.write_all(&leftover) => res?,
+            }
         }
-        copy_to_eof(&mut upstream, socket, &mut transfer.buf, Some(UPSTREAM_READ_TIMEOUT)).await?;
+        copy_to_eof(&mut upstream, socket, &mut transfer.buf, Some(cancel), Some(UPSTREAM_READ_TIMEOUT)).await?;
         Ok(false)
     }
 }
@@ -1308,7 +1618,7 @@ async fn copy_body(
     socket: &mut TcpStream,
     remaining: u64,
     buf: &mut [u8],
-    cancel: Option<&CancelSignal>,
+    cancel: Option<&TransferCancel>,
 ) -> io::Result<bool> {
     copy_exact_stream(body, socket, remaining, buf, cancel, None).await
 }
@@ -1318,7 +1628,7 @@ async fn copy_exact_stream<R: AsyncRead + Unpin + ?Sized>(
     socket: &mut TcpStream,
     remaining: u64,
     buf: &mut [u8],
-    cancel: Option<&CancelSignal>,
+    cancel: Option<&TransferCancel>,
     read_timeout: Option<Duration>,
 ) -> io::Result<bool> {
     match copy_exact_with_progress(src, socket, remaining, buf, cancel, read_timeout).await {
@@ -1341,30 +1651,31 @@ async fn read_with_timeout<R: AsyncRead + Unpin + ?Sized>(
     }
 }
 
+async fn wait_transfer_cancel(cancel: Option<&TransferCancel>) {
+    match cancel {
+        Some(c) => c.cancelled().await,
+        None => std::future::pending().await,
+    }
+}
+
 async fn copy_exact_with_progress<R: AsyncRead + Unpin + ?Sized>(
     src: &mut R,
     socket: &mut TcpStream,
     mut remaining: u64,
     buf: &mut [u8],
-    cancel: Option<&CancelSignal>,
+    cancel: Option<&TransferCancel>,
     read_timeout: Option<Duration>,
 ) -> CopyOutcome {
     let mut peek_byte = [0u8; 1];
     let mut written = 0u64;
     while remaining > 0 {
-        if cancel.is_some_and(CancelSignal::is_cancelled) {
+        if cancel.is_some_and(TransferCancel::is_cancelled) {
             return CopyOutcome::ClientClosed;
         }
         let want = remaining.min(buf.len() as u64) as usize;
-        let cancel_fut = async {
-            match cancel {
-                Some(c) => c.cancelled().await,
-                None => std::future::pending().await,
-            }
-        };
         let n = tokio::select! {
             biased;
-            _ = cancel_fut => return CopyOutcome::ClientClosed,
+            _ = wait_transfer_cancel(cancel) => return CopyOutcome::ClientClosed,
             res = read_with_timeout(src, &mut buf[..want], read_timeout) => match res {
                 Ok(n) => n,
                 Err(err) => return CopyOutcome::UpstreamError { written, err },
@@ -1382,8 +1693,14 @@ async fn copy_exact_with_progress<R: AsyncRead + Unpin + ?Sized>(
                 err: io::Error::new(io::ErrorKind::UnexpectedEof, "stream ended early"),
             };
         }
-        if let Err(e) = socket.write_all(&buf[..n]).await {
-            return CopyOutcome::DownstreamError(e);
+        tokio::select! {
+            biased;
+            _ = wait_transfer_cancel(cancel) => return CopyOutcome::ClientClosed,
+            res = socket.write_all(&buf[..n]) => {
+                if let Err(e) = res {
+                    return CopyOutcome::DownstreamError(e);
+                }
+            }
         }
         written += n as u64;
         remaining -= n as u64;
@@ -1395,12 +1712,17 @@ async fn copy_to_eof<R: AsyncRead + Unpin + ?Sized>(
     src: &mut R,
     socket: &mut TcpStream,
     buf: &mut [u8],
+    cancel: Option<&TransferCancel>,
     read_timeout: Option<Duration>,
 ) -> io::Result<()> {
     let mut peek_byte = [0u8; 1];
     loop {
+        if cancel.is_some_and(TransferCancel::is_cancelled) {
+            return Ok(());
+        }
         let n = tokio::select! {
             biased;
+            _ = wait_transfer_cancel(cancel) => return Ok(()),
             res = read_with_timeout(src, buf, read_timeout) => res?,
             closed = wait_peer_closed(socket, &mut peek_byte) => {
                 return match closed {
@@ -1412,7 +1734,11 @@ async fn copy_to_eof<R: AsyncRead + Unpin + ?Sized>(
         if n == 0 {
             return Ok(());
         }
-        socket.write_all(&buf[..n]).await?;
+        tokio::select! {
+            biased;
+            _ = wait_transfer_cancel(cancel) => return Ok(()),
+            res = socket.write_all(&buf[..n]) => res?,
+        }
     }
 }
 
@@ -1421,17 +1747,27 @@ async fn stream_chunked_upstream(
     upstream: &mut TcpStream,
     downstream: &mut TcpStream,
     buf: &mut [u8],
+    cancel: Option<&TransferCancel>,
     read_timeout: Option<Duration>,
 ) -> io::Result<()> {
     let mut reader = BufReader::with_capacity(8 * 1024, io::Cursor::new(leftover.to_vec()).chain(upstream));
     let mut line = Vec::with_capacity(64);
     loop {
+        if cancel.is_some_and(TransferCancel::is_cancelled) {
+            return Ok(());
+        }
         line.clear();
-        match read_timeout {
-            Some(dur) => tokio::time::timeout(dur, read_crlf_line(&mut reader, &mut line))
-                .await
-                .map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "upstream chunk header timed out"))??,
-            None => read_crlf_line(&mut reader, &mut line).await?,
+        tokio::select! {
+            biased;
+            _ = wait_transfer_cancel(cancel) => return Ok(()),
+            res = async {
+                match read_timeout {
+                    Some(dur) => tokio::time::timeout(dur, read_crlf_line(&mut reader, &mut line))
+                        .await
+                        .map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "upstream chunk header timed out"))?,
+                    None => read_crlf_line(&mut reader, &mut line).await,
+                }
+            } => res?,
         }
         let line_str =
             std::str::from_utf8(&line).map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "bad chunk"))?;
@@ -1441,18 +1777,22 @@ async fn stream_chunked_upstream(
         if chunk_len == 0 {
             return Ok(());
         }
-        if !copy_exact_stream(&mut reader, downstream, chunk_len, buf, None, read_timeout).await? {
+        if !copy_exact_stream(&mut reader, downstream, chunk_len, buf, cancel, read_timeout).await? {
             return Ok(());
         }
         let mut crlf = [0u8; 2];
-        match read_timeout {
-            Some(dur) => {
-                tokio::time::timeout(dur, reader.read_exact(&mut crlf))
-                    .await
-                    .map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "upstream chunk trailer timed out"))??;
-            }
-            None => {
-                reader.read_exact(&mut crlf).await?;
+        tokio::select! {
+            biased;
+            _ = wait_transfer_cancel(cancel) => return Ok(()),
+            res = async {
+                match read_timeout {
+                    Some(dur) => tokio::time::timeout(dur, reader.read_exact(&mut crlf))
+                        .await
+                        .map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "upstream chunk trailer timed out"))?,
+                    None => reader.read_exact(&mut crlf).await,
+                }
+            } => {
+                let _ = res?;
             }
         }
         if &crlf != b"\r\n" {
@@ -1534,7 +1874,6 @@ enum ByteRangeSpec {
     Last(u64),
 }
 
-#[derive(Debug)]
 struct HttpRequest {
     media_id: u64,
     filename: String,
@@ -1542,6 +1881,7 @@ struct HttpRequest {
     keep_alive: bool,
     range: Option<ByteRangeSpec>,
     raw_range: Option<String>,
+    grant_cancel: Option<(CancelSignal, Instant)>,
 }
 
 fn parse_request(head: &str, mode: ListenerMode, inner: &RelayInner) -> Result<HttpRequest, u16> {
@@ -1557,16 +1897,17 @@ fn parse_request(head: &str, mode: ListenerMode, inner: &RelayInner) -> Result<H
     let version = first.next().unwrap_or("HTTP/1.1");
     let target = raw_target.split('?').next().unwrap_or(raw_target);
 
-    let (media_id, filename) = match mode {
+    let (media_id, filename, grant_cancel) = match mode {
         ListenerMode::Loopback => {
             let rest = strip_const_time(target, &inner.loopback_prefix).ok_or(404u16)?;
             let (id_str, name) = rest.split_once('/').ok_or(404u16)?;
-            (id_str.parse::<u64>().map_err(|_| 404u16)?, name.to_owned())
+            (id_str.parse::<u64>().map_err(|_| 404u16)?, name.to_owned(), None)
         }
         ListenerMode::Lan => {
             let rest = target.strip_prefix("/lan/").ok_or(403u16)?;
             let (tok, name) = rest.split_once('/').ok_or(403u16)?;
-            (inner.resolve_lan_token(tok).ok_or(403u16)?, name.to_owned())
+            let (id, cancel, expires_at) = inner.resolve_lan_token(tok).ok_or(403u16)?;
+            (id, name.to_owned(), Some((cancel, expires_at)))
         }
     };
 
@@ -1588,7 +1929,7 @@ fn parse_request(head: &str, mode: ListenerMode, inner: &RelayInner) -> Result<H
         }
     }
 
-    Ok(HttpRequest { media_id, filename, method, keep_alive, range, raw_range })
+    Ok(HttpRequest { media_id, filename, method, keep_alive, range, raw_range, grant_cancel })
 }
 
 fn parse_range(value: &str) -> Option<ByteRangeSpec> {
@@ -1612,6 +1953,30 @@ fn span(range: Option<ByteRangeSpec>, len: u64) -> Option<(u64, u64)> {
     }
 }
 
+fn default_reason(status: u16) -> &'static str {
+    match status {
+        200 => "OK",
+        204 => "No Content",
+        206 => "Partial Content",
+        304 => "Not Modified",
+        400 => "Bad Request",
+        401 => "Unauthorized",
+        403 => "Forbidden",
+        404 => "Not Found",
+        405 => "Method Not Allowed",
+        416 => "Range Not Satisfiable",
+        500 => "Internal Server Error",
+        502 => "Bad Gateway",
+        503 => "Service Unavailable",
+        _ => "OK",
+    }
+}
+
+fn clean_header_value(raw: &str) -> Option<&str> {
+    let trimmed = raw.trim();
+    (!trimmed.is_empty() && !trimmed.chars().any(char::is_control)).then_some(trimmed)
+}
+
 #[allow(clippy::too_many_arguments)]
 async fn reply_ok(
     socket: &mut TcpStream,
@@ -1626,17 +1991,18 @@ async fn reply_ok(
 ) -> io::Result<()> {
     buf.clear();
     let conn = if keep_alive { "keep-alive" } else { "close" };
+    let ct = clean_header_value(content_type).unwrap_or("application/octet-stream");
     let len = end - start;
     if partial {
         let _ = write!(
             buf,
-            "HTTP/1.1 206 Partial Content\r\nConnection: {conn}\r\nContent-Type: {content_type}\r\nContent-Length: {len}\r\nAccept-Ranges: bytes\r\nContent-Range: bytes {start}-{}/{total_len}\r\nCache-Control: no-store\r\n",
+            "HTTP/1.1 206 Partial Content\r\nConnection: {conn}\r\nContent-Type: {ct}\r\nContent-Length: {len}\r\nAccept-Ranges: bytes\r\nContent-Range: bytes {start}-{}/{total_len}\r\nCache-Control: no-store\r\n",
             end.saturating_sub(1),
         );
     } else {
         let _ = write!(
             buf,
-            "HTTP/1.1 200 OK\r\nConnection: {conn}\r\nContent-Type: {content_type}\r\nContent-Length: {len}\r\nAccept-Ranges: bytes\r\nCache-Control: no-store\r\n",
+            "HTTP/1.1 200 OK\r\nConnection: {conn}\r\nContent-Type: {ct}\r\nContent-Length: {len}\r\nAccept-Ranges: bytes\r\nCache-Control: no-store\r\n",
         );
     }
     if cors {
@@ -1661,19 +2027,24 @@ async fn write_proxied_head(
     keep_alive: bool,
     cors: bool,
 ) -> io::Result<()> {
+    if !(100..=599).contains(&status) {
+        return Err(io::Error::new(io::ErrorKind::InvalidData, "invalid upstream HTTP status"));
+    }
     buf.clear();
     let conn = if keep_alive { "keep-alive" } else { "close" };
+    let clean_reason = clean_header_value(reason).unwrap_or_else(|| default_reason(status));
+    let clean_ct = clean_header_value(content_type).unwrap_or("application/octet-stream");
     let _ = write!(
         buf,
-        "HTTP/1.1 {status} {reason}\r\nConnection: {conn}\r\nContent-Type: {content_type}\r\nCache-Control: no-store\r\n"
+        "HTTP/1.1 {status} {clean_reason}\r\nConnection: {conn}\r\nContent-Type: {clean_ct}\r\nCache-Control: no-store\r\n"
     );
     if let Some(len) = content_length {
         let _ = write!(buf, "Content-Length: {len}\r\n");
     }
-    if let Some(cr) = content_range {
+    if let Some(cr) = content_range.and_then(clean_header_value) {
         let _ = write!(buf, "Content-Range: {cr}\r\n");
     }
-    if let Some(ar) = accept_ranges {
+    if let Some(ar) = accept_ranges.and_then(clean_header_value) {
         let _ = write!(buf, "Accept-Ranges: {ar}\r\n");
     }
     if cors {
@@ -1756,6 +2127,7 @@ fn parse_http_url(raw: &str) -> Option<ParsedHttpUrl> {
     if raw.is_empty() || raw.chars().any(|c| c.is_control() || c.is_whitespace()) {
         return None;
     }
+    let raw = raw.split('#').next().unwrap_or(raw);
     let (scheme, rest) = raw.split_once("://")?;
     let is_https = if scheme.eq_ignore_ascii_case("http") {
         false
@@ -1795,18 +2167,37 @@ fn parse_http_url(raw: &str) -> Option<ParsedHttpUrl> {
 
 fn resolve_redirect(base: &ParsedHttpUrl, location: &str) -> Option<ParsedHttpUrl> {
     let loc = location.trim();
-    if loc.starts_with("http://") || loc.starts_with("https://") {
+    if loc.is_empty() || loc.chars().any(|c| c.is_control() || c.is_whitespace()) {
+        return None;
+    }
+    let loc = loc.split('#').next().unwrap_or(loc);
+    if loc.is_empty() {
+        return None;
+    }
+    if loc.as_bytes().get(..7).is_some_and(|p| p.eq_ignore_ascii_case(b"http://"))
+        || loc.as_bytes().get(..8).is_some_and(|p| p.eq_ignore_ascii_case(b"https://"))
+    {
         return parse_http_url(loc);
     }
     if let Some(after_slashes) = loc.strip_prefix("//") {
         let scheme = if base.is_https { "https" } else { "http" };
         return parse_http_url(&format!("{scheme}://{after_slashes}"));
     }
-    if loc.is_empty() || loc.chars().any(|c| c.is_control() || c.is_whitespace()) {
-        return None;
+    if let Some(colon) = loc.find(':') {
+        let scheme = &loc[..colon];
+        if !scheme.is_empty()
+            && !scheme.contains(['/', '?'])
+            && scheme.as_bytes()[0].is_ascii_alphabetic()
+            && scheme.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'+' | b'-' | b'.'))
+        {
+            return None;
+        }
     }
     let path_and_query = if loc.starts_with('/') {
         loc.to_owned()
+    } else if loc.starts_with('?') {
+        let base_path = base.path_and_query.split('?').next().unwrap_or("/");
+        format!("{base_path}{loc}")
     } else {
         let base_path = base.path_and_query.split('?').next().unwrap_or("/");
         let dir = match base_path.rfind('/') {
@@ -1816,6 +2207,136 @@ fn resolve_redirect(base: &ParsedHttpUrl, location: &str) -> Option<ParsedHttpUr
         format!("{dir}{loc}")
     };
     Some(ParsedHttpUrl { is_https: base.is_https, host: base.host.clone(), port: base.port, path_and_query })
+}
+
+fn ends_with_ascii_ci(s: &str, suffix: &str) -> bool {
+    let sb = s.as_bytes();
+    let suf = suffix.as_bytes();
+    sb.len() >= suf.len() && sb[sb.len() - suf.len()..].eq_ignore_ascii_case(suf)
+}
+
+fn is_explicit_loopback_host(host: &str) -> bool {
+    host.parse::<IpAddr>().is_ok_and(|ip| ip.is_loopback())
+}
+
+fn is_non_public_hostname(host: &str) -> bool {
+    let h = host.trim_end_matches('.');
+    h.eq_ignore_ascii_case("localhost")
+        || ends_with_ascii_ci(h, ".localhost")
+        || ends_with_ascii_ci(h, ".local")
+        || ends_with_ascii_ci(h, ".lan")
+        || ends_with_ascii_ci(h, ".home")
+        || ends_with_ascii_ci(h, ".internal")
+        || h.eq_ignore_ascii_case("metadata.google.internal")
+        || h.eq_ignore_ascii_case("metadata.goog")
+        || h.eq_ignore_ascii_case("metadata")
+        || h.eq_ignore_ascii_case("instance-data")
+}
+
+fn is_non_public_v4(v4: Ipv4Addr) -> bool {
+    let o = v4.octets();
+    v4.is_loopback()
+        || v4.is_private()
+        || v4.is_link_local()
+        || v4.is_unspecified()
+        || o[0] == 0
+        || v4.is_broadcast()
+        || v4.is_multicast()
+        || (o[0] == 100 && (o[1] & 0xc0) == 64)
+        || (o[0] == 192 && o[1] == 0 && o[2] == 0)
+        || (o[0] == 192 && o[1] == 0 && o[2] == 2)
+        || (o[0] == 198 && (o[1] & 0xfe) == 18)
+        || (o[0] == 198 && o[1] == 51 && o[2] == 100)
+        || (o[0] == 203 && o[1] == 0 && o[2] == 113)
+        || o[0] >= 240
+}
+
+fn is_non_public_ip(ip: IpAddr) -> bool {
+    match ip {
+        IpAddr::V4(v4) => is_non_public_v4(v4),
+        IpAddr::V6(v6) => {
+            let segs = v6.segments();
+            if segs[..5] == [0, 0, 0, 0, 0] && (segs[5] == 0xffff || (segs[5] == 0 && (segs[6] != 0 || segs[7] > 1))) {
+                let v4 = Ipv4Addr::new((segs[6] >> 8) as u8, segs[6] as u8, (segs[7] >> 8) as u8, segs[7] as u8);
+                return is_non_public_v4(v4);
+            }
+            if segs[..4] == [0, 0, 0, 0] && segs[4] == 0xffff && segs[5] == 0 {
+                let v4 = Ipv4Addr::new((segs[6] >> 8) as u8, segs[6] as u8, (segs[7] >> 8) as u8, segs[7] as u8);
+                return is_non_public_v4(v4);
+            }
+            if segs[0] == 0x0064 && segs[1] == 0xff9b {
+                if segs[2..6] == [0, 0, 0, 0] {
+                    let v4 = Ipv4Addr::new((segs[6] >> 8) as u8, segs[6] as u8, (segs[7] >> 8) as u8, segs[7] as u8);
+                    return is_non_public_v4(v4);
+                }
+                if segs[2] == 1 {
+                    return true;
+                }
+            }
+            if segs[0] == 0x2002 {
+                let v4 = Ipv4Addr::new((segs[1] >> 8) as u8, segs[1] as u8, (segs[2] >> 8) as u8, segs[2] as u8);
+                return is_non_public_v4(v4);
+            }
+            if segs[0] == 0x2001 && segs[1] == 0x0000 {
+                return true;
+            }
+            v6.is_loopback()
+                || v6.is_unspecified()
+                || v6.is_multicast()
+                || (segs[0] & 0xfe00) == 0xfc00
+                || (segs[0] & 0xffc0) == 0xfe80
+                || (segs[0] & 0xffc0) == 0xfec0
+                || (segs[0] == 0x2001 && segs[1] == 0x0db8)
+        }
+    }
+}
+
+fn validate_resolved_addrs(addrs: &[SocketAddr], allow_loopback: bool) -> io::Result<()> {
+    if addrs.is_empty() {
+        return Err(io::Error::new(io::ErrorKind::AddrNotAvailable, "upstream host resolved to no addresses"));
+    }
+    for sa in addrs {
+        let ip = sa.ip();
+        if is_non_public_ip(ip) && !(allow_loopback && ip.is_loopback()) {
+            return Err(io::Error::new(io::ErrorKind::PermissionDenied, "blocked non-public upstream address"));
+        }
+    }
+    Ok(())
+}
+
+async fn resolve_and_validate_http_target(target: &ParsedHttpUrl, allow_loopback: bool) -> io::Result<Vec<SocketAddr>> {
+    if is_non_public_hostname(&target.host) {
+        return Err(io::Error::new(io::ErrorKind::PermissionDenied, "blocked non-public upstream hostname"));
+    }
+    let addrs: Vec<SocketAddr> =
+        tokio::time::timeout(UPSTREAM_CONNECT_TIMEOUT, tokio::net::lookup_host((target.host.as_str(), target.port)))
+            .await
+            .map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "upstream DNS lookup timed out"))??
+            .collect();
+    validate_resolved_addrs(&addrs, allow_loopback)?;
+    Ok(addrs)
+}
+
+async fn validate_https_redirect_target(target: &ParsedHttpUrl) -> io::Result<()> {
+    if is_non_public_hostname(&target.host) {
+        return Err(io::Error::new(io::ErrorKind::PermissionDenied, "blocked non-public upstream hostname"));
+    }
+    if let Ok(ip) = target.host.parse::<IpAddr>() {
+        if is_non_public_ip(ip) {
+            return Err(io::Error::new(io::ErrorKind::PermissionDenied, "blocked non-public upstream IP"));
+        }
+        return Ok(());
+    }
+    if let Ok(Ok(addrs)) =
+        tokio::time::timeout(Duration::from_secs(2), tokio::net::lookup_host((target.host.as_str(), target.port))).await
+    {
+        for sa in addrs {
+            if is_non_public_ip(sa.ip()) {
+                return Err(io::Error::new(io::ErrorKind::PermissionDenied, "blocked non-public upstream address"));
+            }
+        }
+    }
+    Ok(())
 }
 
 struct UpstreamResponseHead {
@@ -1833,13 +2354,20 @@ fn parse_upstream_response_head(raw: &[u8]) -> Option<UpstreamResponseHead> {
     let text = String::from_utf8_lossy(raw);
     let mut lines = text.split("\r\n");
     let status_line = lines.next()?;
+    if status_line.chars().any(char::is_control) {
+        return None;
+    }
     let mut parts = status_line.splitn(3, ' ');
     let proto = parts.next()?;
     if !proto.starts_with("HTTP/1.") {
         return None;
     }
     let status = parts.next()?.parse::<u16>().ok()?;
-    let reason = parts.next().unwrap_or("OK").trim().to_owned();
+    if !(100..=599).contains(&status) {
+        return None;
+    }
+    let raw_reason = parts.next().unwrap_or("").trim();
+    let reason = if raw_reason.is_empty() { default_reason(status).to_owned() } else { raw_reason.to_owned() };
 
     let mut content_type = None;
     let mut content_length = None;
@@ -1848,10 +2376,16 @@ fn parse_upstream_response_head(raw: &[u8]) -> Option<UpstreamResponseHead> {
     let mut location = None;
     let mut chunked = false;
 
-    for (name, val) in lines.filter_map(|l| l.split_once(':')) {
+    for line in lines {
+        if line.bytes().any(|b| matches!(b, b'\r' | b'\n' | 0)) {
+            return None;
+        }
+        let Some((name, val)) = line.split_once(':') else {
+            continue;
+        };
         let name = name.trim();
         let val = val.trim();
-        if val.chars().any(char::is_control) {
+        if name.chars().any(char::is_control) || val.chars().any(char::is_control) {
             continue;
         }
         if name.eq_ignore_ascii_case("content-type") {
@@ -2872,5 +3406,428 @@ mod tests {
 
         srv.abort();
         no_range_srv.abort();
+    }
+
+    #[test]
+    fn parses_fragments_case_insensitive_redirects_non_ascii_content_range_and_ssrf_ips() {
+        // MEDIA-2: `#fragment` stripped in parse_http_url and resolve_redirect; case-insensitive schemes.
+        let with_frag = parse_http_url("http://media.example.com:8080/video.mp4?k=1#t=42").unwrap();
+        assert_eq!(with_frag.path_and_query, "/video.mp4?k=1");
+        let port_frag = parse_http_url("http://media.example.com:8080#section").unwrap();
+        assert_eq!(
+            (port_frag.host.as_str(), port_frag.port, port_frag.path_and_query.as_str()),
+            ("media.example.com", 8080, "/")
+        );
+        let upper_redir = resolve_redirect(&with_frag, "HTTPS://CDN.EXAMPLE.COM/new.mp4?x=1#frag").unwrap();
+        assert!(upper_redir.is_https);
+        assert_eq!(upper_redir.host, "CDN.EXAMPLE.COM");
+        assert_eq!(upper_redir.path_and_query, "/new.mp4?x=1");
+        let rel_frag = resolve_redirect(&with_frag, "/next.mp4#frag").unwrap();
+        assert_eq!(rel_frag.path_and_query, "/next.mp4");
+        assert!(resolve_redirect(&with_frag, "file:///etc/passwd").is_none());
+        assert!(resolve_redirect(&with_frag, "ftp://example.com/a").is_none());
+
+        // MEDIA-2: IP & hostname SSRF classification.
+        for blocked in [
+            "127.0.0.1",
+            "0.0.0.0",
+            "0.1.2.3",
+            "10.0.0.1",
+            "172.16.0.1",
+            "192.168.1.1",
+            "169.254.169.254",
+            "100.64.0.1",
+            "100.100.100.200",
+            "::1",
+            "::",
+            "::ffff:127.0.0.1",
+            "::ffff:169.254.169.254",
+            "fe80::1",
+            "fc00::1",
+            "fd00:ec2::254",
+            "64:ff9b::127.0.0.1",
+            "2002:7f00:0001::1",
+            "2001::1",
+        ] {
+            let ip: IpAddr = blocked.parse().unwrap();
+            assert!(is_non_public_ip(ip), "{blocked} must be non-public");
+            assert!(
+                validate_resolved_addrs(&[SocketAddr::new(ip, 80)], false).is_err(),
+                "{blocked} must fail public validation"
+            );
+        }
+        for allowed in ["93.184.216.34", "2606:2800:220:1:248:1893:25c8:1946"] {
+            let ip: IpAddr = allowed.parse().unwrap();
+            assert!(!is_non_public_ip(ip), "{allowed} must be public");
+            assert!(validate_resolved_addrs(&[SocketAddr::new(ip, 80)], false).is_ok());
+        }
+        for bad_host in [
+            "localhost",
+            "LOCALHOST.",
+            "sub.localhost",
+            "nas.local",
+            "box.lan",
+            "metadata.google.internal",
+            "metadata.goog",
+        ] {
+            assert!(is_non_public_hostname(bad_host), "{bad_host} must be rejected");
+        }
+
+        // MEDIA-3: Non-ASCII / U+FFFD at byte index 6 must not panic.
+        assert_eq!(parse_content_range_bounds("aaaaa\u{FFFD}"), None);
+        assert_eq!(parse_content_range_bounds("aaaaaé"), None);
+        assert_eq!(parse_content_range_bounds("BYTES 10-20/100"), Some((10, 20)));
+
+        // MEDIA-4: Status bounds and CR/LF control-char rejection.
+        assert!(parse_upstream_response_head(b"HTTP/1.1 99 TooLow\r\nContent-Length: 0").is_none());
+        assert!(parse_upstream_response_head(b"HTTP/1.1 600 TooHigh\r\nContent-Length: 0").is_none());
+        assert!(parse_upstream_response_head(b"HTTP/1.1 200 OK\nX-Injected: evil\r\nContent-Length: 5").is_none());
+        assert!(parse_upstream_response_head(b"HTTP/1.1 200 OK\r\nContent-Type: video/mp4\nX-Evil: 1").is_none());
+        let ok = parse_upstream_response_head(b"HTTP/1.1 200 OK\r\nContent-Type: video/mp4").unwrap();
+        assert_eq!((ok.status, ok.reason.as_str()), (200, "OK"));
+    }
+
+    #[tokio::test]
+    async fn blocks_ssrf_redirects_handles_non_ascii_content_range_and_sanitizes_proxied_headers() {
+        // 1. Non-local source (allow_loopback = false) redirecting to 127.0.0.1 must fail with
+        //    PermissionDenied and never connect to the internal loopback target.
+        let secret_listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+        let secret_addr = secret_listener.local_addr().unwrap();
+        let secret_hits = Arc::new(AtomicUsize::new(0));
+        let secret_hits_srv = secret_hits.clone();
+        let secret_task = tokio::spawn(async move {
+            while let Ok((mut s, _)) = secret_listener.accept().await {
+                secret_hits_srv.fetch_add(1, Ordering::SeqCst);
+                let _ = s.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 6\r\n\r\nSECRET").await;
+            }
+        });
+        let dummy_client = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+        let dummy_addr = dummy_client.local_addr().unwrap();
+        let (peer_sock, _) = tokio::join!(TcpStream::connect(dummy_addr), dummy_client.accept());
+        let peer_sock = peer_sock.unwrap();
+        let err = open_http_with_retries(
+            &peer_sock,
+            parse_http_url(&format!("http://{secret_addr}/secret")).unwrap(),
+            vec![],
+            "GET",
+            None,
+            false,
+            &TransferCancel::new(),
+        )
+        .await
+        .err()
+        .expect("public source must not connect to loopback");
+        assert_eq!(err.kind(), io::ErrorKind::PermissionDenied);
+        assert_eq!(secret_hits.load(Ordering::SeqCst), 0);
+
+        // 2. Upstream redirecting to IMDS (169.254.169.254) or private LAN or HTTPS loopback returns 502.
+        let redir_listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+        let redir_addr = redir_listener.local_addr().unwrap();
+        let redir_task = tokio::spawn(async move {
+            let targets = [
+                "http://169.254.169.254/latest/meta-data/",
+                "HTTP://192.168.1.1/admin",
+                "HTTPS://127.0.0.1:443/secret",
+            ];
+            for loc in targets {
+                let Ok((mut s, _)) = redir_listener.accept().await else { break };
+                let mut b = [0u8; 1024];
+                let _ = s.read(&mut b).await;
+                let resp = format!("HTTP/1.1 302 Found\r\nLocation: {loc}\r\nContent-Length: 0\r\n\r\n");
+                let _ = s.write_all(resp.as_bytes()).await;
+            }
+        });
+
+        let relay = MediaRelay::start().await.unwrap();
+        let redir_id = relay.register(RelaySource::Remote {
+            url: format!("http://{redir_addr}/start.mp4"),
+            headers: vec![],
+            content_type: None,
+        });
+        let redir_path = path_from_url(&relay.loopback_url(redir_id).unwrap()).to_owned();
+        for _ in 0..3 {
+            let (head, _) = http_exchange(
+                relay.loopback_addr(),
+                &format!("GET {redir_path} HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n"),
+            )
+            .await;
+            assert!(head.starts_with("HTTP/1.1 502 Bad Gateway"), "{head}");
+        }
+
+        // 3. MEDIA-3 & MEDIA-4 over raw TCP upstream:
+        //    Hit 0: 206 with non-ASCII Content-Range `aaaaa\xFF` -> must NOT panic, proxies cleanly.
+        //    Hit 1: 200 with bare `\n` response splitting in status reason -> must return 502.
+        let weird_listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+        let weird_addr = weird_listener.local_addr().unwrap();
+        let weird_task = tokio::spawn(async move {
+            for hit in 0..2 {
+                let Ok((mut s, _)) = weird_listener.accept().await else { break };
+                let mut b = [0u8; 1024];
+                let _ = s.read(&mut b).await;
+                if hit == 0 {
+                    let _ = s
+                        .write_all(b"HTTP/1.1 206 Partial Content\r\nContent-Length: 4\r\nContent-Range: aaaaa\xFF\r\n\r\ntest")
+                        .await;
+                } else {
+                    let _ = s.write_all(b"HTTP/1.1 200 OK\nX-Injected: evil\r\nContent-Length: 5\r\n\r\nhello").await;
+                }
+            }
+        });
+        let weird_id = relay.register(RelaySource::Remote {
+            url: format!("http://{weird_addr}/weird.mp4"),
+            headers: vec![],
+            content_type: None,
+        });
+        let weird_path = path_from_url(&relay.loopback_url(weird_id).unwrap()).to_owned();
+        let (h0, b0) = http_exchange(
+            relay.loopback_addr(),
+            &format!("GET {weird_path} HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n"),
+        )
+        .await;
+        assert!(h0.starts_with("HTTP/1.1 206 Partial Content"), "{h0}");
+        assert_eq!(b0, b"test");
+
+        let (h1, _) = http_exchange(
+            relay.loopback_addr(),
+            &format!("GET {weird_path} HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n"),
+        )
+        .await;
+        assert!(h1.starts_with("HTTP/1.1 502 Bad Gateway"), "{h1}");
+
+        // 4. MEDIA-4 via pluggable UpstreamClient: out-of-range status returns 502; CRLF in fields is sanitized.
+        struct DirtyClient(AtomicUsize);
+        impl UpstreamClient for DirtyClient {
+            fn send(
+                &self,
+                _req: UpstreamRequest,
+            ) -> Pin<Box<dyn Future<Output = io::Result<UpstreamResponse>> + Send>> {
+                let n = self.0.fetch_add(1, Ordering::SeqCst);
+                Box::pin(async move {
+                    if n == 0 {
+                        Ok(UpstreamResponse {
+                            status: 999,
+                            reason: "Bogus".into(),
+                            content_type: Some("video/mp4".into()),
+                            content_length: Some(0),
+                            content_range: None,
+                            accept_ranges: None,
+                            body: Box::new(io::Cursor::new(Vec::new())),
+                        })
+                    } else {
+                        Ok(UpstreamResponse {
+                            status: 200,
+                            reason: "OK\r\nX-Injected: 1".into(),
+                            content_type: Some("video/mp4\r\nX-Injected: 2".into()),
+                            content_length: Some(2),
+                            content_range: Some("bytes 0-1/2\r\nX-Injected: 3".into()),
+                            accept_ranges: Some("bytes\r\nX-Injected: 4".into()),
+                            body: Box::new(io::Cursor::new(b"ok".to_vec())),
+                        })
+                    }
+                })
+            }
+        }
+        let dirty_relay = MediaRelay::start_with_upstream(Arc::new(DirtyClient(AtomicUsize::new(0)))).await.unwrap();
+        let did = dirty_relay.register(RelaySource::Remote {
+            url: "https://cdn.example.invalid/clean.mp4".into(),
+            headers: vec![],
+            content_type: None,
+        });
+        let dpath = path_from_url(&dirty_relay.loopback_url(did).unwrap()).to_owned();
+        let (dh0, _) = http_exchange(
+            dirty_relay.loopback_addr(),
+            &format!("GET {dpath} HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n"),
+        )
+        .await;
+        assert!(dh0.starts_with("HTTP/1.1 502 Bad Gateway"), "{dh0}");
+
+        let (dh1, db1) = http_exchange(
+            dirty_relay.loopback_addr(),
+            &format!("GET {dpath} HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n"),
+        )
+        .await;
+        assert!(dh1.starts_with("HTTP/1.1 200 OK\r\n"), "{dh1}");
+        assert!(!dh1.contains("X-Injected"), "injected headers must not appear:\n{dh1}");
+        assert!(dh1.contains("Content-Type: application/octet-stream"), "{dh1}");
+        assert_eq!(db1, b"ok");
+
+        secret_task.abort();
+        redir_task.abort();
+        weird_task.abort();
+    }
+
+    #[tokio::test]
+    async fn revoke_unregister_and_shutdown_cancel_active_transfers_and_lan_grant_shutdown_race_cleans_up() {
+        // 1. Stalled remote upstream (both fixed-length and chunked) cancels immediately on revoke() / unregister().
+        let stall_listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+        let stall_addr = stall_listener.local_addr().unwrap();
+        let stall_task = tokio::spawn(async move {
+            let mut hit = 0usize;
+            while let Ok((mut s, _)) = stall_listener.accept().await {
+                let cur = hit;
+                hit += 1;
+                tokio::spawn(async move {
+                    let mut b = [0u8; 1024];
+                    let _ = s.read(&mut b).await;
+                    if cur == 0 {
+                        let _ = s
+                            .write_all(
+                                b"HTTP/1.1 200 OK\r\nContent-Type: video/mp4\r\nContent-Length: 1048576\r\n\r\npart",
+                            )
+                            .await;
+                    } else {
+                        let _ = s
+                            .write_all(
+                                b"HTTP/1.1 200 OK\r\nContent-Type: video/mp2t\r\nTransfer-Encoding: chunked\r\n\r\n4\r\npart\r\n",
+                            )
+                            .await;
+                    }
+                    tokio::time::sleep(Duration::from_secs(30)).await;
+                });
+            }
+        });
+
+        let relay = MediaRelay::start_with_lan_bind(None, IpAddr::V4(Ipv4Addr::LOCALHOST)).await.unwrap();
+        let id = relay.register(RelaySource::Remote {
+            url: format!("http://{stall_addr}/stream.mp4"),
+            headers: vec![],
+            content_type: None,
+        });
+        let grant = relay.lan_grant(id, Duration::from_secs(30)).await.unwrap();
+        let lan_addr = relay.lan_addr().unwrap();
+
+        // Start active LAN transfer, read response headers + initial chunk, then revoke().
+        let mut sock = TcpStream::connect(lan_addr).await.unwrap();
+        sock.write_all(format!("GET {} HTTP/1.1\r\nHost: lan\r\n\r\n", grant.path).as_bytes()).await.unwrap();
+        let mut init = vec![0u8; 512];
+        let n = tokio::time::timeout(Duration::from_secs(2), sock.read(&mut init)).await.unwrap().unwrap();
+        assert!(String::from_utf8_lossy(&init[..n]).starts_with("HTTP/1.1 200 OK"));
+
+        assert!(relay.revoke(&grant.token));
+        let mut rest = Vec::new();
+        let res = tokio::time::timeout(Duration::from_millis(500), sock.read_to_end(&mut rest)).await;
+        assert!(res.is_ok(), "active remote transfer must abort promptly on revoke()");
+
+        // Start active chunked transfer over loopback, then unregister(id).
+        let lb_path = path_from_url(&relay.loopback_url(id).unwrap()).to_owned();
+        let mut sock2 = TcpStream::connect(relay.loopback_addr()).await.unwrap();
+        sock2.write_all(format!("GET {lb_path} HTTP/1.1\r\nHost: localhost\r\n\r\n").as_bytes()).await.unwrap();
+        let n2 = tokio::time::timeout(Duration::from_secs(2), sock2.read(&mut init)).await.unwrap().unwrap();
+        assert!(String::from_utf8_lossy(&init[..n2]).starts_with("HTTP/1.1 200 OK"));
+
+        assert!(relay.unregister(id));
+        rest.clear();
+        let res2 = tokio::time::timeout(Duration::from_millis(500), sock2.read_to_end(&mut rest)).await;
+        assert!(res2.is_ok(), "active chunked transfer must abort promptly on unregister()");
+
+        // 2. Pluggable UpstreamClient stalled body cancels promptly on shutdown().
+        struct PendingClient;
+        struct PendingRead;
+        impl AsyncRead for PendingRead {
+            fn poll_read(
+                self: Pin<&mut Self>,
+                _cx: &mut std::task::Context<'_>,
+                _buf: &mut tokio::io::ReadBuf<'_>,
+            ) -> std::task::Poll<io::Result<()>> {
+                std::task::Poll::Pending
+            }
+        }
+        impl UpstreamClient for PendingClient {
+            fn send(
+                &self,
+                _req: UpstreamRequest,
+            ) -> Pin<Box<dyn Future<Output = io::Result<UpstreamResponse>> + Send>> {
+                Box::pin(async {
+                    Ok(UpstreamResponse {
+                        status: 200,
+                        reason: "OK".into(),
+                        content_type: Some("video/mp4".into()),
+                        content_length: None,
+                        content_range: None,
+                        accept_ranges: None,
+                        body: Box::new(PendingRead),
+                    })
+                })
+            }
+        }
+        let up_relay = MediaRelay::start_with_upstream(Arc::new(PendingClient)).await.unwrap();
+        let up_id = up_relay.register(RelaySource::Remote {
+            url: "https://cdn.example.invalid/live.mp4".into(),
+            headers: vec![],
+            content_type: None,
+        });
+        let up_path = path_from_url(&up_relay.loopback_url(up_id).unwrap()).to_owned();
+        let mut sock3 = TcpStream::connect(up_relay.loopback_addr()).await.unwrap();
+        sock3.write_all(format!("GET {up_path} HTTP/1.1\r\nHost: localhost\r\n\r\n").as_bytes()).await.unwrap();
+        let n3 = tokio::time::timeout(Duration::from_secs(2), sock3.read(&mut init)).await.unwrap().unwrap();
+        assert!(String::from_utf8_lossy(&init[..n3]).starts_with("HTTP/1.1 200 OK"));
+
+        up_relay.shutdown();
+        rest.clear();
+        let res3 = tokio::time::timeout(Duration::from_millis(500), sock3.read_to_end(&mut rest)).await;
+        assert!(res3.is_ok(), "active UpstreamClient transfer must abort promptly on shutdown()");
+
+        // 3. MEDIA-7 lan_grant() + shutdown() race: if shutdown() runs while lan_listener mutex
+        //    is contended (causing try_lock() to fail), the subsequent/contending lan_grant() must
+        //    abort & take the existing LanListener and clear lan_addr_cache.
+        let race_relay =
+            Arc::new(MediaRelay::start_with_lan_bind(None, IpAddr::V4(Ipv4Addr::LOCALHOST)).await.unwrap());
+        let rid = race_relay
+            .register(RelaySource::Memory { data: Bytes::from_static(b"ok"), content_type: "video/mp4".into() });
+        let _first = race_relay.lan_grant(rid, Duration::from_secs(30)).await.unwrap();
+        assert!(race_relay.lan_addr().is_some());
+
+        // Hold `lan_listener` lock so `shutdown()`'s `try_lock()` misses aborting the listener.
+        let held = race_relay.inner.lan_listener.lock().await;
+        assert!(held.is_some());
+        let r2 = race_relay.clone();
+        let waiter = tokio::spawn(async move { r2.lan_grant(rid, Duration::from_secs(30)).await });
+        tokio::task::yield_now().await;
+        race_relay.shutdown();
+        drop(held);
+
+        let err = waiter.await.unwrap().unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::BrokenPipe);
+        assert!(race_relay.lan_addr().is_none(), "lan_addr_cache must be cleared");
+        assert!(
+            race_relay.inner.lan_listener.lock().await.is_none(),
+            "existing LanListener must be taken and aborted on shutdown race"
+        );
+
+        // 4. Active `serve_file` LAN transfer cancels mid-stream on `revoke()` before delivering full file.
+        let file_dir = std::env::temp_dir().join(format!("polar-relay-cancel-file-{}", generate_token().unwrap()));
+        std::fs::create_dir_all(&file_dir).unwrap();
+        let big_path = file_dir.join("big.mp4");
+        let big_len: u64 = 32 * 1024 * 1024;
+        {
+            let f = std::fs::File::create(&big_path).unwrap();
+            f.set_len(big_len).unwrap();
+        }
+        let file_relay = MediaRelay::start_with_lan_bind(None, IpAddr::V4(Ipv4Addr::LOCALHOST)).await.unwrap();
+        let fid = file_relay.register(RelaySource::File { path: big_path.clone(), content_type: None });
+        let fgrant = file_relay.lan_grant(fid, Duration::from_secs(30)).await.unwrap();
+        let flan = file_relay.lan_addr().unwrap();
+        let mut fsock = TcpStream::connect(flan).await.unwrap();
+        fsock.write_all(format!("GET {} HTTP/1.1\r\nHost: lan\r\n\r\n", fgrant.path).as_bytes()).await.unwrap();
+        let mut fhdr = [0u8; 256];
+        let fn0 = tokio::time::timeout(Duration::from_secs(2), fsock.read(&mut fhdr)).await.unwrap().unwrap();
+        assert!(String::from_utf8_lossy(&fhdr[..fn0]).starts_with("HTTP/1.1 200 OK"));
+        // Pause briefly so server blocks on socket backpressure, then revoke the LAN grant.
+        tokio::time::sleep(Duration::from_millis(30)).await;
+        assert!(file_relay.revoke(&fgrant.token));
+        let mut frest = Vec::new();
+        tokio::time::timeout(Duration::from_secs(2), fsock.read_to_end(&mut frest))
+            .await
+            .expect("revoked serve_file transfer must hit EOF promptly")
+            .unwrap();
+        assert!(
+            ((fn0 + frest.len()) as u64) < big_len,
+            "revoked serve_file transfer must terminate before sending full 32 MiB file (got {} bytes)",
+            fn0 + frest.len()
+        );
+        file_relay.shutdown();
+        let _ = std::fs::remove_dir_all(&file_dir);
+
+        stall_task.abort();
     }
 }

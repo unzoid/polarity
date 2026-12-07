@@ -30,20 +30,34 @@ struct TitleDrawerOverlay: View {
     @State private var settled = true
     @State private var generation = 0
 
+    nonisolated static func restFrame(
+        geoSize: CGSize,
+        safeAreaInsets: EdgeInsets,
+        isRegularWidth: Bool
+    ) -> (screen: CGSize, rest: CGRect) {
+        let screenWidth = max(0, geoSize.width + safeAreaInsets.leading + safeAreaInsets.trailing)
+        let screenHeight = max(0, geoSize.height + safeAreaInsets.top + safeAreaInsets.bottom)
+        let screen = CGSize(width: screenWidth, height: screenHeight)
+        let top = min(max(safeAreaInsets.top, 20) + 4, screenHeight)
+        let sheetWidth = isRegularWidth ? max(0, min(screenWidth - 80, 680)) : screenWidth
+        let rest = CGRect(
+            x: max(0, (screenWidth - sheetWidth) / 2),
+            y: top,
+            width: max(0, sheetWidth),
+            height: max(0, screenHeight - top)
+        )
+        return (screen, rest)
+    }
+
     var body: some View {
         GeometryReader { geo in
-            let screen = CGSize(
-                width: geo.size.width + geo.safeAreaInsets.leading + geo.safeAreaInsets.trailing,
-                height: geo.size.height + geo.safeAreaInsets.top + geo.safeAreaInsets.bottom
+            let layout = Self.restFrame(
+                geoSize: geo.size,
+                safeAreaInsets: geo.safeAreaInsets,
+                isRegularWidth: horizontalSizeClass == .regular
             )
-            let top = max(geo.safeAreaInsets.top, 20) + 4
-            let sheetWidth = horizontalSizeClass == .regular ? min(screen.width - 80, 680) : screen.width
-            let rest = CGRect(
-                x: (screen.width - sheetWidth) / 2,
-                y: top,
-                width: sheetWidth,
-                height: screen.height - top
-            )
+            let screen = layout.screen
+            let rest = layout.rest
             let liveOrigin = validOrigin(drawer.origin, in: screen)
 
             pages(rest: rest)
@@ -113,7 +127,7 @@ struct TitleDrawerOverlay: View {
                 }
             }
         }
-        .frame(width: rest.width, height: rest.height, alignment: .topLeading)
+        .frame(width: max(0, rest.width), height: max(0, rest.height), alignment: .topLeading)
         .environment(\.drawerSettled, settled)
         .allowsHitTesting(phase == .open || phase == .dragging)
     }
@@ -464,23 +478,56 @@ private struct DrawerMotion: ViewModifier, Animatable {
 }
 
 /// Marks the drawer's UIKit container `accessibilityViewIsModal = true` so VoiceOver cannot reach
-/// the underlying `UITabBarController` while the sheet is open.
+/// the underlying `UITabBarController` while the sheet is open, restoring prior values on teardown (`APPLE-31`).
 private struct ModalAccessibilityIsolator: UIViewRepresentable {
     final class IsolatorView: UIView {
+        private struct SavedModalState {
+            weak var view: UIView?
+            let previous: Bool
+        }
+
+        private var savedAncestors: [SavedModalState] = []
+
         override func didMoveToWindow() {
             super.didMoveToWindow()
-            applyModalIsolation()
+            if window != nil {
+                applyModalIsolation()
+            } else {
+                restoreModalIsolation()
+            }
+        }
+
+        override func willMove(toWindow newWindow: UIWindow?) {
+            if newWindow == nil {
+                restoreModalIsolation()
+            }
+            super.willMove(toWindow: newWindow)
         }
 
         override func layoutSubviews() {
             super.layoutSubviews()
-            applyModalIsolation()
+            if window != nil {
+                applyModalIsolation()
+            }
         }
 
-        private func applyModalIsolation() {
+        func applyModalIsolation() {
             accessibilityViewIsModal = true
-            superview?.accessibilityViewIsModal = true
-            superview?.superview?.accessibilityViewIsModal = true
+            let targets = [superview, superview?.superview].compactMap { $0 }
+            for target in targets {
+                if !savedAncestors.contains(where: { $0.view === target }) {
+                    savedAncestors.append(SavedModalState(view: target, previous: target.accessibilityViewIsModal))
+                }
+                target.accessibilityViewIsModal = true
+            }
+        }
+
+        func restoreModalIsolation() {
+            accessibilityViewIsModal = false
+            for entry in savedAncestors {
+                entry.view?.accessibilityViewIsModal = entry.previous
+            }
+            savedAncestors.removeAll()
         }
     }
 
@@ -493,8 +540,13 @@ private struct ModalAccessibilityIsolator: UIViewRepresentable {
     }
 
     func updateUIView(_ uiView: IsolatorView, context: Context) {
-        uiView.accessibilityViewIsModal = true
-        uiView.superview?.accessibilityViewIsModal = true
+        if uiView.window != nil {
+            uiView.applyModalIsolation()
+        }
+    }
+
+    static func dismantleUIView(_ uiView: IsolatorView, coordinator: ()) {
+        uiView.restoreModalIsolation()
     }
 }
 

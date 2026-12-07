@@ -16,19 +16,21 @@ function DropdownInner<T extends string>({
   onChange,
   label,
   size = "default",
+  disabled,
 }: {
   value: T;
   options: Option<T>[];
   onChange: (v: T) => void;
   label: string;
   size?: "default" | "large";
+  disabled?: boolean;
 }) {
   const t3 = useContext(DropdownLook) === "t3" && size === "default";
   const chevron = t3 ? <LucideChevronDown size={14} aria-hidden /> : <ChevronDown size={size === "large" ? 20 : 15} strokeWidth={2.25} />;
   const handleValueChange = useCallback((v: T | null) => v != null && onChange(v), [onChange]);
   return (
-    <Select.Root value={value} onValueChange={handleValueChange} items={options}>
-      <Select.Trigger className="select-trigger" data-size={size} data-look={t3 ? "t3" : undefined} aria-label={label}>
+    <Select.Root value={value} onValueChange={handleValueChange} items={options} disabled={disabled}>
+      <Select.Trigger className="select-trigger" data-size={size} data-look={t3 ? "t3" : undefined} aria-label={label} disabled={disabled}>
         <Select.Value className="select-value" />
         <Select.Icon className="select-icon">{chevron}</Select.Icon>
       </Select.Trigger>

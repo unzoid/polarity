@@ -68,6 +68,9 @@ struct PlaylistsFile {
 pub struct PlaylistsStore {
     path: PathBuf,
     file: Mutex<PlaylistsFile>,
+    /// Serializes snapshot + atomic disk writes so concurrent callers cannot overwrite newer state.
+    /// Lock order: always acquire `write_lock` before `file`.
+    write_lock: Mutex<()>,
 }
 
 impl PlaylistsStore {
@@ -77,7 +80,7 @@ impl PlaylistsStore {
             Opened::Data(f) => f,
             _ => PlaylistsFile::default(),
         };
-        Self { path, file: Mutex::new(file) }
+        Self { path, file: Mutex::new(file), write_lock: Mutex::new(()) }
     }
 
     fn save(&self, snapshot: &PlaylistsFile) -> Result<(), AppError> {
@@ -102,6 +105,7 @@ impl PlaylistsStore {
     pub fn create(&self, space: &str, name: &str, first: Option<PlaylistItem>) -> Result<Playlist, AppError> {
         let trimmed: String = name.trim().chars().take(60).collect();
         let final_name = if trimmed.is_empty() { "Untitled Playlist".into() } else { trimmed };
+        let _write = self.write_lock.locked();
         let mut file = self.file.locked();
         let s = file.spaces.entry(space.to_owned()).or_default();
         let live = s.playlists.iter().filter(|p| !p.deleted).count();
@@ -306,6 +310,7 @@ impl PlaylistsStore {
     }
 
     fn edit_and_save<R>(&self, f: impl FnOnce(&mut PlaylistsFile) -> (bool, R)) -> Result<R, AppError> {
+        let _write = self.write_lock.locked();
         let (out, snap) = {
             let mut file = self.file.locked();
             let (save, out) = f(&mut file);
@@ -327,6 +332,7 @@ impl PlaylistsStore {
         if incoming.is_empty() {
             return Ok((0, false));
         }
+        let _write = self.write_lock.locked();
         let mut created_count = 0u32;
         let mut any_changed = false;
         let snapshot = {

@@ -135,9 +135,35 @@
 
     <script>
       (function () {
-        const CALLBACK_RE = /^http:\/\/127\.0\.0\.1:\d{1,5}\/callback$/;
+        const CALLBACK_RE = /^http:\/\/127\.0\.0\.1:(\d{1,5})\/callback$/;
         const $ = (id) => document.getElementById(id);
         const [titleEl, subEl, actionsEl, goBtn, cancelBtn, errorEl] = ["title", "sub", "actions", "go", "cancel", "error"].map($);
+
+        function isFramed() {
+          try {
+            return window.top !== window.self;
+          } catch {
+            return true;
+          }
+        }
+
+        function isValidCallback(url) {
+          if (typeof url !== "string") return false;
+          const m = CALLBACK_RE.exec(url);
+          if (!m) return false;
+          const portStr = m[1];
+          if (portStr.length > 1 && portStr.startsWith("0")) return false;
+          const port = Number(portStr);
+          return Number.isInteger(port) && port >= 1024 && port <= 65535;
+        }
+
+        if (isFramed()) {
+          try { history.replaceState(null, "", location.pathname + location.search); } catch {}
+          titleEl.textContent = "Open in a browser window";
+          subEl.textContent = "Passkey verification can't run inside an embedded frame.";
+          actionsEl.hidden = true;
+          return;
+        }
 
         const b64uToBytes = (str) => {
           const b64 = str.replace(/-/g, "+").replace(/_/g, "/") + (str.length % 4 ? "=".repeat(4 - (str.length % 4)) : "");
@@ -160,7 +186,7 @@
             if (!d || typeof d !== "object") return null;
             if ((d.mode !== "register" && d.mode !== "authenticate") || !d.options || typeof d.options !== "object") return null;
             if (typeof d.state !== "string" || d.state.length < 16) return null;
-            if (typeof d.callback !== "string" || !CALLBACK_RE.test(d.callback)) return null;
+            if (!isValidCallback(d.callback)) return null;
             return d;
           } catch { return null; }
         }

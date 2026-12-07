@@ -274,7 +274,7 @@ export function useSource(
     const kept = prev.slice(0, attempt + 1);
     const merged = [...kept];
     for (const c of fresh) {
-      if (merged.length >= 5) break;
+      if (merged.length >= kept.length + 5) break;
       if (!merged.some((k) => sameCandidateStream(k.stream, c.stream))) merged.push(c);
     }
     const changed = merged.length !== prev.length || !merged.every((c, i) => c === prev[i]);
@@ -431,14 +431,19 @@ export function useSource(
       none.current = undefined;
       setPartialReady(false);
       if (partialTimer.current !== undefined) { window.clearTimeout(partialTimer.current); partialTimer.current = undefined; }
-      if (picked) {
+      if (picked && titled) {
         skippedPickedRef.current = picked;
         setSkipPicked(true);
       }
       setAttempt(0);
       setCandidates(null);
-      setState({ status: "searching" }); log("Asking your add-ons again", "info", "sources");
-      void refreshStreams(qc, type, videoId);
+      setState({ status: "searching" });
+      if (titled) {
+        log("Asking your add-ons again", "info", "sources");
+        void refreshStreams(qc, type, videoId);
+      } else {
+        log("Retrying source", "info", "sources");
+      }
     },
     next: () => {
       const list = candidatesRef.current;

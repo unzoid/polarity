@@ -23,6 +23,8 @@ struct SourcesOverlayView: View {
     /// When `true`, tapping a source starts an offline download instead of opening the player.
     var downloadOnly: Bool = false
     var onSelectSource: ((Source) -> Void)? = nil
+    /// Invoked instead of mutating `model.showingSettings` during cover dismissal (`APPLE-9`).
+    var onRequestSettings: (() -> Void)? = nil
 
     @Environment(\.dismiss) private var dismiss
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
@@ -45,6 +47,10 @@ struct SourcesOverlayView: View {
     @State private var savedSourceURL: String?
     @State private var inspectedItem: InspectedSource?
     @State private var readinessTask: Task<Void, Never>?
+    @State private var loadGeneration: UInt64 = 0
+    @State private var hasPlayedFromOverlay = false
+    @State private var deferredOpenSettings = false
+    @State private var blockedByViewingLimit = false
 
     private struct InspectedSource: Identifiable {
         let id: String
@@ -166,7 +172,9 @@ struct SourcesOverlayView: View {
             }
         }
         .presentationBackground(.clear)
-        .fullScreenCover(item: $activePlayback) { playback in
+        .fullScreenCover(item: $activePlayback, onDismiss: {
+            loadSavedSourceURL()
+        }) { playback in
             PlayerView(request: playback, model: model)
         }
         .sheet(item: $inspectedItem) { inspected in
@@ -179,7 +187,25 @@ struct SourcesOverlayView: View {
             )
             .preferredColorScheme(model.settings.resolvedColorScheme)
         }
-        .task(id: request.id) {
+        .task(id: "\(request.id)|\(model.accountStatus.activeProfileId ?? "")|\(ViewingLimit.active(for: model).cacheKey)") {
+            let viewing = ViewingLimit.active(for: model)
+            if viewing.isRestricted {
+                let allowed = await ViewingLimitCertificationResolver.shared.isCardAllowed(
+                    request.card,
+                    limit: viewing,
+                    client: model.client,
+                    allowNetworkRatings: true
+                )
+                guard !Task.isCancelled else { return }
+                blockedByViewingLimit = !allowed
+                if !allowed {
+                    loading = false
+                    response = nil
+                    return
+                }
+            } else {
+                blockedByViewingLimit = false
+            }
             hideAnime4k = request.isAnime && animeNo4kPref
             loadSavedSourceURL()
             await loadSources()
@@ -187,6 +213,23 @@ struct SourcesOverlayView: View {
         }
         .onDisappear {
             readinessTask?.cancel()
+            if deferredOpenSettings {
+                deferredOpenSettings = false
+                Task { @MainActor in
+                    try? await Task.sleep(for: .milliseconds(350))
+                    model.showingSettings = true
+                }
+            }
+        }
+    }
+
+    private func requestOpenSettings() {
+        if let onRequestSettings {
+            onRequestSettings()
+            dismiss()
+        } else {
+            deferredOpenSettings = true
+            dismiss()
         }
     }
 
@@ -238,7 +281,22 @@ struct SourcesOverlayView: View {
         .padding(.top, 14)
         .padding(.bottom, 6)
 
-        if loading && response == nil {
+        if blockedByViewingLimit {
+            VStack {
+                Spacer()
+                PolarEmptyState(
+                    icon: "hand.raised.fill",
+                    title: ViewingLimit.notice,
+                    message: "This title exceeds the active profile's viewing restrictions.",
+                    actionTitle: "Close",
+                    actionIcon: "xmark"
+                ) {
+                    dismiss()
+                }
+                Spacer()
+                Spacer()
+            }
+        } else if loading && response == nil {
             loadingSkeletons
         } else if let response, response.asked.isEmpty {
             noAddonsEmptyState
@@ -253,8 +311,7 @@ struct SourcesOverlayView: View {
                     secondaryTitle: "Try Again",
                     secondaryAction: { Task { await loadSources() } }
                 ) {
-                    dismiss()
-                    model.showingSettings = true
+                    requestOpenSettings()
                 }
             } else if !response.failed.isEmpty {
                 emptyStateView(
@@ -265,8 +322,7 @@ struct SourcesOverlayView: View {
                     primaryIcon: "arrow.clockwise",
                     secondaryTitle: "Manage Add-ons",
                     secondaryAction: {
-                        dismiss()
-                        model.showingSettings = true
+                        requestOpenSettings()
                     }
                 ) {
                     Task { await loadSources() }
@@ -280,8 +336,7 @@ struct SourcesOverlayView: View {
                     primaryIcon: "arrow.clockwise",
                     secondaryTitle: "Manage Add-ons",
                     secondaryAction: {
-                        dismiss()
-                        model.showingSettings = true
+                        requestOpenSettings()
                     }
                 ) {
                     Task { await loadSources() }
@@ -318,8 +373,7 @@ struct SourcesOverlayView: View {
                 actionTitle: "Manage Add-ons",
                 actionIcon: "puzzlepiece.extension"
             ) {
-                dismiss()
-                model.showingSettings = true
+                requestOpenSettings()
             }
             Spacer()
             Spacer()
@@ -992,10 +1046,21 @@ struct SourcesOverlayView: View {
     }
 
     private func select(_ source: Source) {
+        guard !blockedByViewingLimit else { return }
         if let onSelectSource {
             onSelectSource(source)
             dismiss()
         } else {
+            let savedResume = model.progressForVideo(metaId: request.card.id, videoId: request.videoId)
+            let effectiveResumeAt: Double
+            if savedResume > 0 {
+                effectiveResumeAt = savedResume
+            } else if hasPlayedFromOverlay {
+                effectiveResumeAt = 0
+            } else {
+                effectiveResumeAt = request.resumeAt
+            }
+            hasPlayedFromOverlay = true
             activePlayback = PlaybackSessionRequest(
                 card: request.card,
                 videoId: request.videoId,
@@ -1004,7 +1069,7 @@ struct SourcesOverlayView: View {
                 episode: request.episode,
                 episodeTitle: request.episodeTitle,
                 source: source,
-                resumeAt: request.resumeAt,
+                resumeAt: effectiveResumeAt,
                 episodes: request.episodes,
                 isAnime: request.isAnime
             )
@@ -1036,7 +1101,12 @@ struct SourcesOverlayView: View {
     }
 
     private func loadSources() async {
-        guard let client = model.client else { return }
+        loadGeneration &+= 1
+        let generation = loadGeneration
+        guard let client = model.client else {
+            loading = false
+            return
+        }
         loading = true
         readinessTask?.cancel()
         readinessByURL = [:]
@@ -1048,7 +1118,7 @@ struct SourcesOverlayView: View {
             connectionMbps: nil,
             isAnime: request.isAnime
         )
-        guard !Task.isCancelled else { return }
+        guard !Task.isCancelled, generation == loadGeneration else { return }
         response = result
         loading = false
 
@@ -1068,6 +1138,7 @@ struct SourcesOverlayView: View {
                 for await (url, status) in group {
                     if Task.isCancelled { break }
                     await MainActor.run {
+                        guard generation == loadGeneration else { return }
                         readinessByURL[url] = status
                     }
                 }

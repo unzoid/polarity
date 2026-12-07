@@ -101,7 +101,7 @@ public extension PolarSettingsDocument {
         default: style.posterWidth = 110
         }
         style.showTitles = showCardTitles
-        style.showDetails = showCardDetails
+        style.showDetails = showCardTitles && showCardDetails
         style.showRatings = showCardRatings
         style.ratingColors = ratingColors
         style.ratingsEnabled = ratingsEnabled

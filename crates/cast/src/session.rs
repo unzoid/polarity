@@ -336,17 +336,24 @@ async fn drive<S: AsyncWrite>(
                             _ => PlayState::Idle,
                         };
                         let matches_load = load_request.is_some() && ms.request_id == load_request;
+                        let mut session_switched = false;
                         match media {
                             None => {
-                                if !matches_load && next_state == PlayState::Idle {
-                                    // Ignore stale IDLE frames from a previous video on an already-active receiver.
+                                if app.is_none()
+                                    || (!matches_load && (load_request.is_some() || next_state == PlayState::Idle))
+                                {
+                                    // While awaiting our own LOAD reply, ignore non-matching unsolicited
+                                    // MEDIA_STATUS frames (including PLAYING/PAUSED/BUFFERING/IDLE from a
+                                    // previous video on a reused receiver) so we never latch an old session.
                                     continue;
                                 }
                                 media = Some(ms.session);
+                                session_switched = true;
                             }
                             Some(active) if ms.session != active => {
                                 if matches_load {
                                     media = Some(ms.session);
+                                    session_switched = true;
                                 } else {
                                     // Ignore stale MEDIA_STATUS frames belonging to a different mediaSessionId.
                                     continue;
@@ -359,7 +366,7 @@ async fn drive<S: AsyncWrite>(
                         }
                         status.state = next_state;
                         status.position = ms.position;
-                        status.duration = ms.duration.or(status.duration);
+                        status.duration = if session_switched { ms.duration } else { ms.duration.or(status.duration) };
                         // Receiver just reported fresh state: delay the next poll by a full interval.
                         poll.reset();
                         let _ = events.send(Event::Status(status.clone()));
@@ -372,7 +379,16 @@ async fn drive<S: AsyncWrite>(
                             }
                         }
                     }
-                    Incoming::LoadFailed => return failed("The TV couldn't play this file.".into()),
+                    Incoming::LoadFailed { request_id, cancelled } => {
+                        let matches_our_load = match (load_request, request_id) {
+                            (Some(expected), Some(got)) => expected == got,
+                            (Some(_), None) => !cancelled,
+                            (None, _) => false,
+                        };
+                        if matches_our_load {
+                            return failed("The TV couldn't play this file.".into());
+                        }
+                    }
                     Incoming::Refused(why) if media.is_none() => return failed(format!("The TV said no: {why}")),
                     Incoming::Refused(why) => tracing::debug!("cast: refused: {why}"),
                     Incoming::Closed if app.as_ref().is_some_and(|a| a.transport == msg.source) || msg.source == m::RECEIVER_ID => {
@@ -506,6 +522,14 @@ mod tests {
             }
             self.say("T", m::NS_MEDIA, json!({ "type": "MEDIA_STATUS", "status": [s] })).await;
         }
+        async fn media_reply(&mut self, request_id: u64, state: &str, at: f64, idle: Option<&str>) {
+            let mut s =
+                json!({ "mediaSessionId": 7, "playerState": state, "currentTime": at, "media": { "duration": 600.0 } });
+            if let Some(reason) = idle {
+                s["idleReason"] = json!(reason);
+            }
+            self.say("T", m::NS_MEDIA, json!({ "type": "MEDIA_STATUS", "requestId": request_id, "status": [s] })).await;
+        }
     }
 
     fn cast() -> (Session, FakeTv, mpsc::UnboundedReceiver<Event>) {
@@ -542,13 +566,14 @@ mod tests {
     async fn launches_loads_controls_and_stops() {
         let (session, mut tv, mut events) = cast();
         let load = tv.boot(Some(json!({ "level": 0.5, "muted": false }))).await;
+        let load_req = load["requestId"].as_u64().unwrap();
         assert_eq!(status(&mut events).await.state, PlayState::Loading);
         assert_eq!(
             (load["media"]["contentId"].as_str(), load["currentTime"].as_f64()),
             (Some("https://media.example.com/film.mp4"), Some(30.0))
         );
         assert_eq!(status(&mut events).await.volume, Some(0.5));
-        tv.media("PLAYING", 30.5, None).await;
+        tv.media_reply(load_req, "PLAYING", 30.5, None).await;
         let playing = status(&mut events).await;
         assert_eq!((playing.state, playing.position, playing.duration), (PlayState::Playing, 30.5, Some(600.0)));
         assert!(session.send(Command::Pause));
@@ -569,8 +594,9 @@ mod tests {
         assert!(matches!(terminal(&mut events).await, Event::Failed(why) if why.contains("couldn't play")));
 
         let (_s, mut tv, mut events) = cast();
-        tv.boot(None).await;
-        tv.media("PLAYING", 30.0, None).await;
+        let load = tv.boot(None).await;
+        let load_req = load["requestId"].as_u64().unwrap();
+        tv.media_reply(load_req, "PLAYING", 30.0, None).await;
         tv.media("IDLE", 600.0, Some("FINISHED")).await;
         assert_eq!(terminal(&mut events).await, Event::Ended("finished"));
     }
@@ -628,14 +654,79 @@ mod tests {
     #[tokio::test]
     async fn async_stop_flushes_stop_and_close_before_returning() {
         let (session, mut tv, mut events) = cast();
-        tv.boot(None).await;
+        let load = tv.boot(None).await;
+        let load_req = load["requestId"].as_u64().unwrap();
         assert_eq!(status(&mut events).await.state, PlayState::Loading);
-        tv.media("PLAYING", 30.0, None).await;
+        tv.media_reply(load_req, "PLAYING", 30.0, None).await;
         assert_eq!(status(&mut events).await.state, PlayState::Playing);
 
         session.stop().await;
         assert_eq!(tv.expect("STOP").await.1["sessionId"], "S");
         tv.expect("CLOSE").await;
+    }
+
+    #[tokio::test]
+    async fn ignores_unsolicited_playing_and_mismatched_load_failures_while_awaiting_load() {
+        let (_session, mut tv, mut events) = cast();
+        let load = tv.boot(None).await;
+        let load_req = load["requestId"].as_u64().unwrap();
+        assert_eq!(status(&mut events).await.state, PlayState::Loading);
+
+        // Unsolicited PLAYING / PAUSED / BUFFERING / IDLE from a previous video (mediaSessionId 5)
+        // must NOT latch media or leak duration while awaiting our LOAD reply.
+        tv.say(
+            "T",
+            m::NS_MEDIA,
+            json!({
+                "type": "MEDIA_STATUS",
+                "requestId": 0,
+                "status": [{ "mediaSessionId": 5, "playerState": "PLAYING", "currentTime": 120.0, "media": { "duration": 999.0 } }]
+            }),
+        )
+        .await;
+        tv.say(
+            "T",
+            m::NS_MEDIA,
+            json!({
+                "type": "MEDIA_STATUS",
+                "requestId": 0,
+                "status": [{ "mediaSessionId": 5, "playerState": "IDLE", "idleReason": "INTERRUPTED", "currentTime": 120.0 }]
+            }),
+        )
+        .await;
+        // Stale LOAD_CANCELLED / LOAD_FAILED from another requestId (or unsolicited LOAD_CANCELLED) must be ignored.
+        tv.say("T", m::NS_MEDIA, json!({ "type": "LOAD_CANCELLED", "requestId": load_req + 99 })).await;
+        tv.say("T", m::NS_MEDIA, json!({ "type": "LOAD_CANCELLED", "requestId": 0 })).await;
+        tv.say("T", m::NS_MEDIA, json!({ "type": "LOAD_FAILED", "requestId": load_req + 99 })).await;
+
+        // Our LOAD reply arrives with mediaSessionId 7 and no duration yet: duration must be None (not 999.0).
+        tv.say(
+            "T",
+            m::NS_MEDIA,
+            json!({
+                "type": "MEDIA_STATUS",
+                "requestId": load_req,
+                "status": [{ "mediaSessionId": 7, "playerState": "BUFFERING", "currentTime": 30.0 }]
+            }),
+        )
+        .await;
+        let st = status(&mut events).await;
+        assert_eq!((st.state, st.position, st.duration), (PlayState::Buffering, 30.0, None));
+
+        // A late LOAD_FAILED after our LOAD already succeeded must not kill playback.
+        tv.say("T", m::NS_MEDIA, json!({ "type": "LOAD_FAILED", "requestId": load_req + 99 })).await;
+        tv.media("PLAYING", 31.0, None).await;
+        let st2 = status(&mut events).await;
+        assert_eq!((st2.state, st2.duration), (PlayState::Playing, Some(600.0)));
+        tv.media("IDLE", 600.0, Some("FINISHED")).await;
+        assert_eq!(terminal(&mut events).await, Event::Ended("finished"));
+
+        // Matching LOAD_CANCELLED for our pending LOAD must still fail cleanly.
+        let (_s2, mut tv2, mut ev2) = cast();
+        let load2 = tv2.boot(None).await;
+        let load2_req = load2["requestId"].as_u64().unwrap();
+        tv2.say("T", m::NS_MEDIA, json!({ "type": "LOAD_CANCELLED", "requestId": load2_req })).await;
+        assert!(matches!(terminal(&mut ev2).await, Event::Failed(why) if why.contains("couldn't play")));
     }
 
     #[tokio::test]
@@ -646,8 +737,9 @@ mod tests {
         let app = json!({ "type": "RECEIVER_STATUS", "status": { "applications": [{ "appId": m::DEFAULT_RECEIVER, "sessionId": "S", "transportId": "T" }] } });
         tv.say(m::RECEIVER_ID, m::NS_RECEIVER, app).await;
         tv.expect("CONNECT").await;
-        tv.expect("LOAD").await;
-        tv.media("PLAYING", 30.0, None).await;
+        let load = tv.expect("LOAD").await.1;
+        let load_req = load["requestId"].as_u64().unwrap();
+        tv.media_reply(load_req, "PLAYING", 30.0, None).await;
         // Let the drive loop receive MEDIA_STATUS before sending controls.
         tokio::task::yield_now().await;
         tokio::time::sleep(Duration::from_millis(10)).await;

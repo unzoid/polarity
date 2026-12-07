@@ -156,7 +156,7 @@ export function FormRow({
 }
 
 export function NumberRow({ setting, title, caption, ...slider }: {
-  setting?: string; title: string; caption?: string; value: number; min: number; max: number; step?: number; unit?: string; zero?: string; onChange: (n: number) => void;
+  setting?: string; title: string; caption?: string; value: number; min: number; max: number; step?: number; unit?: string; zero?: string; disabled?: boolean; onChange: (n: number) => void;
 }) {
   return <PickRow setting={setting} title={title} caption={caption}><SliderField label={title} {...slider} /></PickRow>;
 }
