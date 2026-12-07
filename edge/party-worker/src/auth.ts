@@ -27,10 +27,38 @@ function b64urlDecode(s: string): Uint8Array<ArrayBuffer> {
 }
 
 export function sanitizeDisplayName(raw: string): string {
-  return Array.from(raw.replace(/[\u0000-\u001f\u007f]+/g, " ").trim())
+  const cleaned = raw.replace(/[\u0000-\u001f\u007f-\u009f]+/g, " ").trim();
+  return Array.from(cleaned)
+    .filter((c) => {
+      if (c.length !== 1) return true;
+      const code = c.charCodeAt(0);
+      return code < 0xd800 || code > 0xdfff;
+    })
     .slice(0, 32)
     .join("")
     .trim();
+}
+
+function extractSupabaseDisplayName(claims: Record<string, unknown>): string {
+  const meta =
+    claims.user_metadata && typeof claims.user_metadata === "object" && !Array.isArray(claims.user_metadata)
+      ? (claims.user_metadata as Record<string, unknown>)
+      : null;
+  const candidates = [
+    meta?.display_name,
+    meta?.full_name,
+    meta?.name,
+    meta?.user_name,
+    meta?.preferred_username,
+    claims.user_name,
+    claims.name,
+  ];
+  for (const candidate of candidates) {
+    if (typeof candidate !== "string") continue;
+    const clean = sanitizeDisplayName(candidate);
+    if (clean) return clean;
+  }
+  return "Member";
 }
 
 async function importHmacKey(secret: string): Promise<CryptoKey> {
@@ -155,7 +183,7 @@ export async function verifySupabaseJwt(
     const sig = b64urlDecode(parts[2]);
     const valid = await crypto.subtle.verify(verifyAlg, key, sig, signingInput);
     if (!valid) return null;
-    const name = (typeof claims.user_name === "string" ? sanitizeDisplayName(claims.user_name) : "") || "Member";
+    const name = extractSupabaseDisplayName(claims);
     return { id: claims.sub.trim(), name, isGuest: false };
   } catch {
     return null;

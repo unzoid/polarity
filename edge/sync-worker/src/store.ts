@@ -10,12 +10,16 @@
  */
 
 export const MAX_DELTA_BYTES = 2 * 1024 * 1024; // 2 MiB per delta batch
-export const MAX_SNAPSHOT_BYTES = 16 * 1024 * 1024; // 16 MiB per compacted snapshot
+export const MAX_PULL_RESPONSE_BYTES = 6 * 1024 * 1024; // 6 MiB cumulative ciphertext budget per pull
+export const MAX_SNAPSHOT_BYTES = MAX_PULL_RESPONSE_BYTES; // 6 MiB per compacted snapshot (aligned with pull budget & 128 MiB Worker RAM)
 export const DEFAULT_PULL_LIMIT = 40;
 export const MAX_PULL_LIMIT = 100;
-export const MAX_PULL_RESPONSE_BYTES = 6 * 1024 * 1024; // 6 MiB cumulative ciphertext budget per pull
 export const R2_READ_CONCURRENCY = 6;
 export const R2_MAX_DELETE_KEYS = 1000;
+export const MAX_PROFILES_PER_ACCOUNT = 10;
+export const MAX_UNCOMPACTED_DELTAS_PER_ACCOUNT = 2000;
+export const MAX_ACCOUNT_DELTA_BYTES = 64 * 1024 * 1024; // 64 MiB cumulative uncompacted delta bytes per account
+export const MAX_R2_DELETE_BATCHES_PER_COMPACT = 10; // Safely below Cloudflare Workers subrequest limits
 const MAX_READ_RETRIES = 2;
 
 export const SCHEMA_SQL = `
@@ -43,7 +47,17 @@ CREATE TABLE IF NOT EXISTS profile_deltas (
 
 // Minimal structural interfaces matching Cloudflare Workers R2Bucket and D1Database bindings.
 export interface R2ObjectBodyLike {
+  readonly body?: ReadableStream<Uint8Array> | null;
+  readonly size?: number;
   arrayBuffer(): Promise<ArrayBuffer>;
+}
+
+export interface SyncStoreOptions {
+  maxProfilesPerAccount?: number;
+  maxUncompactedDeltasPerAccount?: number;
+  maxAccountDeltaBytes?: number;
+  maxR2DeleteBatchesPerCompact?: number;
+  r2DeleteBatchSize?: number;
 }
 
 export interface R2BucketLike {
@@ -136,6 +150,13 @@ export interface CompactResponse {
   byteLen: number;
 }
 
+export interface SnapshotStreamResponse {
+  epoch: number;
+  baseSeq: number;
+  byteLen: number | null;
+  body: ReadableStream<Uint8Array> | Uint8Array;
+}
+
 export function encodeBase64(bytes: Uint8Array): string {
   let bin = "";
   const chunk = 0x8000;
@@ -186,12 +207,72 @@ async function mapWithConcurrency<T, R>(
   return results;
 }
 
+interface AccountQuotaRow {
+  profile_count: number;
+  has_profile: number;
+  delta_count: number;
+  total_bytes: number;
+}
+
 export class SyncStore {
+  private readonly maxProfilesPerAccount: number;
+  private readonly maxUncompactedDeltasPerAccount: number;
+  private readonly maxAccountDeltaBytes: number;
+  private readonly maxR2DeleteBatchesPerCompact: number;
+  private readonly r2DeleteBatchSize: number;
+
   constructor(
     private readonly db: D1DatabaseLike,
     private readonly blobs: R2BucketLike,
     private readonly nowMs: () => number = () => Date.now(),
-  ) {}
+    options: SyncStoreOptions = {},
+  ) {
+    this.maxProfilesPerAccount = Math.max(1, options.maxProfilesPerAccount ?? MAX_PROFILES_PER_ACCOUNT);
+    this.maxUncompactedDeltasPerAccount = Math.max(
+      1,
+      options.maxUncompactedDeltasPerAccount ?? MAX_UNCOMPACTED_DELTAS_PER_ACCOUNT,
+    );
+    this.maxAccountDeltaBytes = Math.max(1, options.maxAccountDeltaBytes ?? MAX_ACCOUNT_DELTA_BYTES);
+    this.maxR2DeleteBatchesPerCompact = Math.max(
+      1,
+      options.maxR2DeleteBatchesPerCompact ?? MAX_R2_DELETE_BATCHES_PER_COMPACT,
+    );
+    this.r2DeleteBatchSize = Math.min(
+      R2_MAX_DELETE_KEYS,
+      Math.max(1, options.r2DeleteBatchSize ?? R2_MAX_DELETE_KEYS),
+    );
+  }
+
+  private async checkAccountQuotas(accountId: string, profileId: string, incomingBytes: number): Promise<void> {
+    const row = await this.db
+      .prepare(
+        "SELECT (SELECT COUNT(*) FROM profile_cursors WHERE account_id = ?1) AS profile_count, EXISTS(SELECT 1 FROM profile_cursors WHERE account_id = ?1 AND profile_id = ?2) AS has_profile, (SELECT COUNT(*) FROM profile_deltas WHERE account_id = ?1) AS delta_count, (SELECT COALESCE(SUM(byte_len), 0) FROM profile_deltas WHERE account_id = ?1) AS total_bytes",
+      )
+      .bind(accountId, profileId)
+      .first<AccountQuotaRow>();
+    if (!row) return;
+    if (!Number(row.has_profile) && Number(row.profile_count) >= this.maxProfilesPerAccount) {
+      throw new SyncStoreError(
+        429,
+        "profile_quota_exceeded",
+        `Account cannot exceed ${this.maxProfilesPerAccount} synced profiles.`,
+      );
+    }
+    if (Number(row.delta_count) >= this.maxUncompactedDeltasPerAccount) {
+      throw new SyncStoreError(
+        429,
+        "delta_quota_exceeded",
+        `Account cannot exceed ${this.maxUncompactedDeltasPerAccount} uncompacted deltas; compact before appending.`,
+      );
+    }
+    if (Number(row.total_bytes) + incomingBytes > this.maxAccountDeltaBytes) {
+      throw new SyncStoreError(
+        429,
+        "storage_quota_exceeded",
+        `Account cannot exceed ${this.maxAccountDeltaBytes} bytes of uncompacted deltas; compact before appending.`,
+      );
+    }
+  }
 
   private async cursorAdvanced(accountId: string, profileId: string, prev: CursorRow): Promise<boolean> {
     const latest = await this.db
@@ -258,7 +339,22 @@ export class SyncStore {
           }
           throw new SyncStoreError(500, "missing_snapshot_blob", "Compacted snapshot blob not found in R2.");
         }
+        if (obj.size !== undefined && obj.size > MAX_SNAPSHOT_BYTES) {
+          await obj.body?.cancel().catch(() => {});
+          throw new SyncStoreError(
+            413,
+            "snapshot_too_large_for_json",
+            `Compacted snapshot exceeds ${MAX_SNAPSHOT_BYTES} bytes; use binary /snapshot endpoint.`,
+          );
+        }
         const bytes = new Uint8Array(await obj.arrayBuffer());
+        if (bytes.byteLength > MAX_SNAPSHOT_BYTES) {
+          throw new SyncStoreError(
+            413,
+            "snapshot_too_large_for_json",
+            `Compacted snapshot exceeds ${MAX_SNAPSHOT_BYTES} bytes; use binary /snapshot endpoint.`,
+          );
+        }
         snapshot = {
           epoch: cursor.snapshot_epoch,
           baseSeq: cursor.snapshot_seq,
@@ -321,6 +417,52 @@ export class SyncStore {
     throw new SyncStoreError(500, "concurrent_compaction_retry_exhausted", "Unable to read consistent sync state.");
   }
 
+  /**
+   * Streams the current compacted snapshot ciphertext directly from R2 as raw bytes
+   * without base64/JSON buffering overhead.
+   */
+  async getSnapshotStream(accountId: string, profileId: string): Promise<SnapshotStreamResponse | null> {
+    for (let attempt = 0; attempt <= MAX_READ_RETRIES; attempt++) {
+      const cursor = await this.db
+        .prepare(
+          "SELECT account_id, profile_id, head_seq, snapshot_epoch, snapshot_seq, snapshot_r2_key, updated_at_ms FROM profile_cursors WHERE account_id = ?1 AND profile_id = ?2",
+        )
+        .bind(accountId, profileId)
+        .first<CursorRow>();
+
+      if (!cursor || cursor.snapshot_seq <= 0 || !cursor.snapshot_r2_key) {
+        return null;
+      }
+
+      const obj = await this.blobs.get(cursor.snapshot_r2_key);
+      if (!obj) {
+        if (attempt < MAX_READ_RETRIES && (await this.cursorAdvanced(accountId, profileId, cursor))) {
+          continue;
+        }
+        throw new SyncStoreError(500, "missing_snapshot_blob", "Compacted snapshot blob not found in R2.");
+      }
+
+      if (obj.body) {
+        return {
+          epoch: cursor.snapshot_epoch,
+          baseSeq: cursor.snapshot_seq,
+          byteLen: obj.size ?? null,
+          body: obj.body,
+        };
+      }
+
+      const bytes = new Uint8Array(await obj.arrayBuffer());
+      return {
+        epoch: cursor.snapshot_epoch,
+        baseSeq: cursor.snapshot_seq,
+        byteLen: bytes.byteLength,
+        body: bytes,
+      };
+    }
+
+    throw new SyncStoreError(500, "concurrent_compaction_retry_exhausted", "Unable to read consistent snapshot.");
+  }
+
   async appendDelta(
     accountId: string,
     profileId: string,
@@ -333,34 +475,61 @@ export class SyncStore {
       throw new SyncStoreError(413, "payload_too_large", `Delta blob exceeds ${MAX_DELTA_BYTES} bytes.`);
     }
 
+    // Reject over-quota appends before writing an object to R2.
+    await this.checkAccountQuotas(accountId, profileId, ciphertext.byteLength);
+
     const now = this.nowMs();
     const r2Key = `sync/${accountId}/${profileId}/deltas/${now}-${crypto.randomUUID()}.bin`;
 
     // 1. Write opaque ciphertext to R2 first so readers never observe a cursor pointing at a missing blob.
     await this.blobs.put(r2Key, ciphertext);
 
-    // 2. Atomically increment head_seq and index the delta in a single D1 batch transaction.
+    // 2. Atomically enforce quotas, increment head_seq, and index the delta in a single D1 batch transaction.
     try {
       const results = await this.db.batch<CursorRow>([
         this.db
           .prepare(
-            "INSERT OR IGNORE INTO profile_cursors (account_id, profile_id, head_seq, snapshot_epoch, snapshot_seq, snapshot_r2_key, updated_at_ms) VALUES (?1, ?2, 0, 0, 0, NULL, ?3)",
+            "INSERT OR IGNORE INTO profile_cursors (account_id, profile_id, head_seq, snapshot_epoch, snapshot_seq, snapshot_r2_key, updated_at_ms) SELECT ?1, ?2, 0, 0, 0, NULL, ?3 WHERE (SELECT COUNT(*) FROM profile_cursors WHERE account_id = ?1) < ?4 AND (SELECT COUNT(*) FROM profile_deltas WHERE account_id = ?1) < ?5 AND (SELECT COALESCE(SUM(byte_len), 0) FROM profile_deltas WHERE account_id = ?1) + ?6 <= ?7",
           )
-          .bind(accountId, profileId, now),
+          .bind(
+            accountId,
+            profileId,
+            now,
+            this.maxProfilesPerAccount,
+            this.maxUncompactedDeltasPerAccount,
+            ciphertext.byteLength,
+            this.maxAccountDeltaBytes,
+          ),
         this.db
           .prepare(
-            "UPDATE profile_cursors SET head_seq = head_seq + 1, updated_at_ms = ?3 WHERE account_id = ?1 AND profile_id = ?2 RETURNING head_seq, snapshot_epoch, snapshot_seq",
+            "UPDATE profile_cursors SET head_seq = head_seq + 1, updated_at_ms = ?3 WHERE account_id = ?1 AND profile_id = ?2 AND (SELECT COUNT(*) FROM profile_deltas WHERE account_id = ?1) < ?4 AND (SELECT COALESCE(SUM(byte_len), 0) FROM profile_deltas WHERE account_id = ?1) + ?5 <= ?6 RETURNING head_seq, snapshot_epoch, snapshot_seq",
           )
-          .bind(accountId, profileId, now),
+          .bind(
+            accountId,
+            profileId,
+            now,
+            this.maxUncompactedDeltasPerAccount,
+            ciphertext.byteLength,
+            this.maxAccountDeltaBytes,
+          ),
         this.db
           .prepare(
-            "INSERT INTO profile_deltas (account_id, profile_id, seq, r2_key, byte_len, created_at_ms) SELECT account_id, profile_id, head_seq, ?3, ?4, ?5 FROM profile_cursors WHERE account_id = ?1 AND profile_id = ?2",
+            "INSERT INTO profile_deltas (account_id, profile_id, seq, r2_key, byte_len, created_at_ms) SELECT account_id, profile_id, head_seq, ?3, ?4, ?5 FROM profile_cursors WHERE account_id = ?1 AND profile_id = ?2 AND head_seq > snapshot_seq AND NOT EXISTS (SELECT 1 FROM profile_deltas d WHERE d.account_id = profile_cursors.account_id AND d.profile_id = profile_cursors.profile_id AND d.seq = profile_cursors.head_seq) AND (SELECT COUNT(*) FROM profile_deltas WHERE account_id = ?1) < ?6 AND (SELECT COALESCE(SUM(byte_len), 0) FROM profile_deltas WHERE account_id = ?1) + ?4 <= ?7",
           )
-          .bind(accountId, profileId, r2Key, ciphertext.byteLength, now),
+          .bind(
+            accountId,
+            profileId,
+            r2Key,
+            ciphertext.byteLength,
+            now,
+            this.maxUncompactedDeltasPerAccount,
+            this.maxAccountDeltaBytes,
+          ),
       ]);
 
       const updated = results[1]?.results?.[0];
       if (!updated) {
+        await this.checkAccountQuotas(accountId, profileId, ciphertext.byteLength);
         throw new SyncStoreError(500, "cursor_update_failed", "Failed to advance monotonic profile cursor.");
       }
 
@@ -418,8 +587,7 @@ export class SyncStore {
     // 1. Write new opaque snapshot ciphertext to R2 first.
     await this.blobs.put(newSnapshotKey, ciphertext);
 
-    // 2. Atomically advance snapshot epoch/seq (optimistically guarded on snapshot_epoch) and
-    //    prune superseded delta rows only if THIS compaction's unique snapshot_r2_key won.
+    // 2. Atomically advance snapshot epoch/seq (optimistically guarded on snapshot_epoch).
     let batch: D1ResultLike<Record<string, unknown>>[];
     try {
       batch = await this.db.batch<Record<string, unknown>>([
@@ -428,11 +596,6 @@ export class SyncStore {
             "UPDATE profile_cursors SET snapshot_epoch = ?3, snapshot_seq = ?4, snapshot_r2_key = ?5, updated_at_ms = ?6 WHERE account_id = ?1 AND profile_id = ?2 AND snapshot_epoch = ?7 AND head_seq >= ?4 AND snapshot_seq < ?4 RETURNING head_seq, snapshot_epoch, snapshot_seq",
           )
           .bind(accountId, profileId, nextEpoch, baseSeq, newSnapshotKey, now, cursor.snapshot_epoch),
-        this.db
-          .prepare(
-            "DELETE FROM profile_deltas WHERE account_id = ?1 AND profile_id = ?2 AND seq <= ?3 AND EXISTS (SELECT 1 FROM profile_cursors WHERE account_id = ?1 AND profile_id = ?2 AND snapshot_epoch = ?4 AND snapshot_r2_key = ?5) RETURNING r2_key",
-          )
-          .bind(accountId, profileId, baseSeq, nextEpoch, newSnapshotKey),
       ]);
     } catch (err) {
       await this.blobs.delete(newSnapshotKey).catch(() => {});
@@ -445,25 +608,52 @@ export class SyncStore {
       throw new SyncStoreError(409, "epoch_conflict", "Concurrent compaction advanced snapshot epoch.");
     }
 
-    const prunedKeys = (batch[1]?.results ?? [])
-      .map((r) => (typeof r.r2_key === "string" ? r.r2_key : null))
-      .filter((k): k is string => k !== null);
+    // 3. Prune superseded delta blobs and D1 rows in bounded pages below Worker subrequest limits.
+    //    Delete from R2 BEFORE removing D1 tracking rows so failed R2 deletes are never silently
+    //    orphaned and are retried automatically on a subsequent compaction.
+    let prunedDeltas = 0;
+    for (let batchIdx = 0; batchIdx < this.maxR2DeleteBatchesPerCompact; batchIdx++) {
+      const page = await this.db
+        .prepare(
+          "SELECT seq, r2_key FROM profile_deltas WHERE account_id = ?1 AND profile_id = ?2 AND seq <= ?3 ORDER BY seq ASC LIMIT ?4",
+        )
+        .bind(accountId, profileId, baseSeq, this.r2DeleteBatchSize)
+        .all<{ seq: number; r2_key: string }>();
+      const rows = page.results ?? [];
+      if (rows.length === 0) break;
 
-    // 3. Best-effort cleanup of superseded delta blobs and previous snapshot blob from R2
-    //    in chunks of <= 1,000 keys (R2 batch delete limit).
-    const toDelete = [...prunedKeys];
-    if (cursor.snapshot_r2_key && cursor.snapshot_r2_key !== newSnapshotKey) {
-      toDelete.push(cursor.snapshot_r2_key);
+      const keys = rows.map((r) => r.r2_key).filter((k): k is string => typeof k === "string" && k.length > 0);
+      const minSeq = rows[0].seq;
+      const maxSeq = rows[rows.length - 1].seq;
+
+      try {
+        if (keys.length > 0) {
+          await this.blobs.delete(keys);
+        }
+      } catch {
+        break;
+      }
+
+      await this.db
+        .prepare(
+          "DELETE FROM profile_deltas WHERE account_id = ?1 AND profile_id = ?2 AND seq >= ?3 AND seq <= ?4",
+        )
+        .bind(accountId, profileId, minSeq, maxSeq)
+        .run();
+      prunedDeltas += rows.length;
+
+      if (rows.length < this.r2DeleteBatchSize) break;
     }
-    for (let i = 0; i < toDelete.length; i += R2_MAX_DELETE_KEYS) {
-      await this.blobs.delete(toDelete.slice(i, i + R2_MAX_DELETE_KEYS)).catch(() => {});
+
+    if (cursor.snapshot_r2_key && cursor.snapshot_r2_key !== newSnapshotKey) {
+      await this.blobs.delete([cursor.snapshot_r2_key]).catch(() => {});
     }
 
     return {
       headSeq: updatedCursor.head_seq,
       snapshotEpoch: updatedCursor.snapshot_epoch,
       snapshotSeq: updatedCursor.snapshot_seq,
-      prunedDeltas: prunedKeys.length,
+      prunedDeltas,
       byteLen: ciphertext.byteLength,
     };
   }

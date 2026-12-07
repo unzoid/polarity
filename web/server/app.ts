@@ -135,8 +135,9 @@ function createCachedResource<T>(
   isCacheable: (data: T) => boolean = () => true,
 ) {
   let entry: CacheEntry<T> | null = null;
+  let inFlight: Promise<CacheEntry<T> | null> | null = null;
 
-  async function refresh(env?: ApiEnv): Promise<CacheEntry<T> | null> {
+  async function runRefresh(env?: ApiEnv): Promise<CacheEntry<T> | null> {
     try {
       const headers: Record<string, string> = {
         accept: "application/vnd.github+json",
@@ -156,10 +157,14 @@ function createCachedResource<T>(
       );
 
       if (res.status === 304 && entry) {
+        await res.body?.cancel().catch(() => {});
         entry = { ...entry, at: Date.now() };
         return entry;
       }
-      if (!res.ok) throw new Error(`GitHub responded ${res.status}`);
+      if (!res.ok) {
+        await res.body?.cancel().catch(() => {});
+        throw new Error(`GitHub responded ${res.status}`);
+      }
 
       const data = parse(await res.json());
       if (!isCacheable(data)) {
@@ -182,34 +187,30 @@ function createCachedResource<T>(
     }
   }
 
+  function refresh(env?: ApiEnv): { promise: Promise<CacheEntry<T> | null>; started: boolean } {
+    if (inFlight) return { promise: inFlight, started: false };
+    const promise = runRefresh(env).finally(() => {
+      if (inFlight === promise) inFlight = null;
+    });
+    inFlight = promise;
+    return { promise, started: true };
+  }
+
   async function get(env?: ApiEnv): Promise<LookupResult<T>> {
     if (entry) {
       if (Date.now() - entry.at >= TTL_MS) {
-        return { entry, stale: true, refreshPromise: refresh(env) };
+        const { promise, started } = refresh(env);
+        return { entry, stale: true, refreshPromise: started ? promise : undefined };
       }
       return { entry, stale: false };
     }
-    const fresh = await refresh(env);
+    const { promise } = refresh(env);
+    const fresh = await promise;
     return { entry: fresh, stale: false };
   }
 
   return { get };
 }
-
-const releaseResource = createCachedResource<Release>(
-  "release",
-  RELEASE_GITHUB_URL,
-  parseRelease,
-  (r) => Boolean(r.version),
-);
-
-const issuesResource = createCachedResource<ClosedIssue[]>(
-  "issues",
-  // The issues endpoint also returns pull requests, and can't sort by close time: over-fetch, then filter and sort.
-  ISSUES_GITHUB_URL,
-  parseClosedIssues,
-  (list) => list.length > 0,
-);
 
 function getEdgeCache(): Cache | null {
   const g = globalThis as unknown as { caches?: { default?: Cache } };
@@ -249,6 +250,7 @@ async function serveCached<T>(
     if (cached) {
       const cachedEtag = cached.headers.get("etag");
       if (cachedEtag && etagMatches(request, cachedEtag)) {
+        await cached.body?.cancel().catch(() => {});
         return new Response(null, {
           status: 304,
           headers: {
@@ -257,7 +259,11 @@ async function serveCached<T>(
           },
         });
       }
-      return isHead ? new Response(null, { status: cached.status, headers: cached.headers }) : cached;
+      if (isHead) {
+        await cached.body?.cancel().catch(() => {});
+        return new Response(null, { status: cached.status, headers: cached.headers });
+      }
+      return cached;
     }
   }
 
@@ -311,17 +317,35 @@ const ISSUES_UNAVAILABLE = JSON.stringify({
   error: "Issue info is unavailable right now.",
 });
 
-export async function handleApi(request: Request, ctx?: ApiContext, env?: ApiEnv): Promise<Response> {
-  if (request.method !== "GET" && request.method !== "HEAD") {
-    return new Response(null, { status: 405, headers: { allow: "GET, HEAD" } });
-  }
+export function createApiHandler() {
+  const release = createCachedResource<Release>(
+    "release",
+    RELEASE_GITHUB_URL,
+    parseRelease,
+    (r) => Boolean(r.version),
+  );
+  const issues = createCachedResource<ClosedIssue[]>(
+    "issues",
+    // The issues endpoint also returns pull requests, and can't sort by close time: over-fetch, then filter and sort.
+    ISSUES_GITHUB_URL,
+    parseClosedIssues,
+    (list) => list.length > 0,
+  );
 
-  const pathname = new URL(request.url).pathname;
-  if (pathname === "/api/release") {
-    return serveCached(request, releaseResource, RELEASE_UNAVAILABLE, ctx, env);
-  }
-  if (pathname === "/api/issues") {
-    return serveCached(request, issuesResource, ISSUES_UNAVAILABLE, ctx, env);
-  }
-  return jsonResponse('{"error":"Not found"}', 404, { "cache-control": "no-store" }, request.method === "HEAD");
+  return async function handle(request: Request, ctx?: ApiContext, env?: ApiEnv): Promise<Response> {
+    if (request.method !== "GET" && request.method !== "HEAD") {
+      return new Response(null, { status: 405, headers: { allow: "GET, HEAD" } });
+    }
+
+    const pathname = new URL(request.url).pathname;
+    if (pathname === "/api/release") {
+      return serveCached(request, release, RELEASE_UNAVAILABLE, ctx, env);
+    }
+    if (pathname === "/api/issues") {
+      return serveCached(request, issues, ISSUES_UNAVAILABLE, ctx, env);
+    }
+    return jsonResponse('{"error":"Not found"}', 404, { "cache-control": "no-store" }, request.method === "HEAD");
+  };
 }
+
+export const handleApi = createApiHandler();

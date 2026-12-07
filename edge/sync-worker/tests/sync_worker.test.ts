@@ -4,9 +4,14 @@ import { b64urlEncode, clearJwksCache, type JwkEntry } from "../src/auth";
 import { createSyncWorker, SCHEMA_SQL, type Env } from "../src/index";
 import {
   DEFAULT_PULL_LIMIT,
+  MAX_ACCOUNT_DELTA_BYTES,
   MAX_DELTA_BYTES,
+  MAX_PROFILES_PER_ACCOUNT,
   MAX_PULL_LIMIT,
   MAX_PULL_RESPONSE_BYTES,
+  MAX_R2_DELETE_BATCHES_PER_COMPACT,
+  MAX_SNAPSHOT_BYTES,
+  MAX_UNCOMPACTED_DELTAS_PER_ACCOUNT,
   R2_MAX_DELETE_KEYS,
   R2_READ_CONCURRENCY,
   SyncStore,
@@ -822,5 +827,263 @@ describe("Polarity Zero-Knowledge R2/D1 E2EE Sync Edge Worker", () => {
     );
     expect(emptyBaseSeq.status).toBe(400);
     expect((await emptyBaseSeq.json()).error).toBe("invalid_base_seq");
+  });
+
+  test("enforces per-account profile, delta count, and byte quotas and recovers after compaction (WEB-4)", async () => {
+    expect(MAX_PROFILES_PER_ACCOUNT).toBe(10);
+    expect(MAX_UNCOMPACTED_DELTAS_PER_ACCOUNT).toBe(2000);
+    expect(MAX_ACCOUNT_DELTA_BYTES).toBe(64 * 1024 * 1024);
+    expect(MAX_R2_DELETE_BATCHES_PER_COMPACT).toBe(10);
+
+    const quotaWorker = createSyncWorker({
+      fetchFn: issuer.fetchFn,
+      nowMs: () => now,
+      storeOptions: {
+        maxProfilesPerAccount: 2,
+        maxUncompactedDeltasPerAccount: 3,
+        maxAccountDeltaBytes: 300,
+      },
+    });
+    const jwt = await issuer.signEs256({ sub: "acct-quota", exp: Math.floor(now / 1000) + 3600 });
+    const jwtOther = await issuer.signEs256({ sub: "acct-other", exp: Math.floor(now / 1000) + 3600 });
+
+    const push = (token: string, profile: string, bytes: Uint8Array) =>
+      quotaWorker.fetch(
+        new Request(`https://sync.example.test/sync/${profile}/deltas`, {
+          method: "POST",
+          headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/octet-stream" },
+          body: bytes,
+        }),
+        env,
+      );
+
+    // 1. Two profiles succeed; 3rd distinct profile is rejected with 429 before writing to R2.
+    expect((await push(jwt, "p1", new Uint8Array(80).fill(1))).status).toBe(201);
+    expect((await push(jwt, "p2", new Uint8Array(80).fill(2))).status).toBe(201);
+    const objectsBeforeP3 = blobs.objects.size;
+    const p3Res = await push(jwt, "p3", new Uint8Array(80).fill(3));
+    expect(p3Res.status).toBe(429);
+    expect((await p3Res.json()).error).toBe("profile_quota_exceeded");
+    expect(blobs.objects.size).toBe(objectsBeforeP3);
+
+    // Separate account still has its own independent quota.
+    expect((await push(jwtOther, "p3", new Uint8Array(80).fill(4))).status).toBe(201);
+
+    // 2. Cumulative byte quota (80 + 80 + 200 = 360 > 300) rejected with 429 storage_quota_exceeded.
+    const overBytesRes = await push(jwt, "p1", new Uint8Array(200).fill(5));
+    expect(overBytesRes.status).toBe(429);
+    expect((await overBytesRes.json()).error).toBe("storage_quota_exceeded");
+
+    // 3. Delta count quota: 3rd delta (80 bytes -> total 240 <= 300) succeeds, 4th fails with delta_quota_exceeded.
+    expect((await push(jwt, "p1", new Uint8Array(80).fill(6))).status).toBe(201);
+    const overCountRes = await push(jwt, "p2", new Uint8Array(10).fill(7));
+    expect(overCountRes.status).toBe(429);
+    expect((await overCountRes.json()).error).toBe("delta_quota_exceeded");
+
+    // 4. Compacting p1 frees its uncompacted delta count & byte budget so appends succeed again.
+    const compactRes = await quotaWorker.fetch(
+      new Request("https://sync.example.test/sync/p1/compact", {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${jwt}`,
+          "Content-Type": "application/octet-stream",
+          "X-Polar-Base-Seq": "2",
+          "X-Polar-Expected-Epoch": "0",
+        },
+        body: fakeCiphertext("p1-snap", 64),
+      }),
+      env,
+    );
+    expect(compactRes.status).toBe(200);
+    expect((await push(jwt, "p2", new Uint8Array(80).fill(8))).status).toBe(201);
+
+    // 5. Concurrent appends past profile quota cannot leak R2 blobs or exceed cap.
+    const raceStore = new SyncStore(db, blobs, () => now, { maxProfilesPerAccount: 1 });
+    const [a, b] = await Promise.allSettled([
+      raceStore.appendDelta("acct-race-quota", "prof-a", new Uint8Array(32).fill(9)),
+      raceStore.appendDelta("acct-race-quota", "prof-b", new Uint8Array(32).fill(10)),
+    ]);
+    const okCount = [a, b].filter((r) => r.status === "fulfilled").length;
+    const errCount = [a, b].filter((r) => r.status === "rejected").length;
+    expect(okCount).toBe(1);
+    expect(errCount).toBe(1);
+    expect([...blobs.objects.keys()].filter((k) => k.startsWith("sync/acct-race-quota/"))).toHaveLength(1);
+  });
+
+  test("compaction paginates R2 deletion within subrequest budget and never orphans blobs on transient delete failure (WEB-4)", async () => {
+    const store = new SyncStore(db, blobs, () => now, {
+      maxUncompactedDeltasPerAccount: 50,
+      maxR2DeleteBatchesPerCompact: 2,
+      r2DeleteBatchSize: 3,
+    });
+    for (let i = 1; i <= 8; i++) {
+      await store.appendDelta("acct-page", "main", fakeCiphertext(`pg-${i}`, 24));
+    }
+
+    // 1. Compact through seq=7 with max 2 batches of 3 -> deletes 6 keys in 2 R2 delete calls; 1 superseded delta (seq=7) stays tracked in D1.
+    const batchSizes: number[] = [];
+    const origDelete = blobs.delete.bind(blobs);
+    blobs.delete = async (keys: string | string[]) => {
+      const list = Array.isArray(keys) ? keys : [keys];
+      batchSizes.push(list.length);
+      await origDelete(list);
+    };
+
+    const res1 = await store.compact("acct-page", "main", 7, fakeCiphertext("snap-7", 48), 0);
+    expect(res1.prunedDeltas).toBe(6);
+    expect(batchSizes).toEqual([3, 3]);
+
+    // Readers still only see seq=8 (> snapshot_seq=7), never unpruned seq=7!
+    const state1 = await store.getState("acct-page", "main", 0);
+    expect(state1.snapshotSeq).toBe(7);
+    expect(state1.deltas.map((d) => d.seq)).toEqual([8]);
+
+    // 2. Simulate transient R2 delete failure on next compact (seq=8): D1 rows must NOT be dropped when R2 delete throws.
+    blobs.delete = async () => {
+      throw new Error("transient R2 delete failure");
+    };
+    const res2 = await store.compact("acct-page", "main", 8, fakeCiphertext("snap-8", 48), 1);
+    expect(res2.prunedDeltas).toBe(0);
+    // Remaining superseded delta rows (seq=7 & seq=8) stay tracked in D1 and present in R2.
+    const remainingRows = db.sqlite
+      .query("SELECT seq FROM profile_deltas WHERE account_id = ? AND profile_id = ? ORDER BY seq ASC")
+      .all("acct-page", "main") as Array<{ seq: number }>;
+    expect(remainingRows.map((r) => r.seq)).toEqual([7, 8]);
+
+    // 3. Once R2 recovers, a subsequent compaction drains the leftover superseded rows cleanly.
+    blobs.delete = origDelete;
+    await store.appendDelta("acct-page", "main", fakeCiphertext("pg-9", 24));
+    const res3 = await store.compact("acct-page", "main", 9, fakeCiphertext("snap-9", 48), 2);
+    expect(res3.prunedDeltas).toBe(3); // seq 7, 8, and 9 all pruned!
+    const leftRows = db.sqlite
+      .query("SELECT seq FROM profile_deltas WHERE account_id = ? AND profile_id = ?")
+      .all("acct-page", "main");
+    expect(leftRows).toHaveLength(0);
+  });
+
+  test("aligns MAX_SNAPSHOT_BYTES with MAX_PULL_RESPONSE_BYTES and streams raw binary snapshots via GET /snapshot (WEB-5)", async () => {
+    expect(MAX_SNAPSHOT_BYTES).toBe(MAX_PULL_RESPONSE_BYTES);
+    const jwt = await issuer.signEs256({ sub: "acct-snap", exp: Math.floor(now / 1000) + 3600 });
+
+    // 1. GET /snapshot returns 404 before any compaction exists.
+    const missingRes = await worker.fetch(
+      new Request("https://sync.example.test/sync/main/snapshot", {
+        headers: { Authorization: `Bearer ${jwt}` },
+      }),
+      env,
+    );
+    expect(missingRes.status).toBe(404);
+    expect((await missingRes.json()).error).toBe("snapshot_not_found");
+
+    // 2. Append delta and reject > MAX_SNAPSHOT_BYTES (6 MiB + 1) on /compact before writing R2.
+    expect(
+      (
+        await worker.fetch(
+          new Request("https://sync.example.test/sync/main/deltas", {
+            method: "POST",
+            headers: { Authorization: `Bearer ${jwt}`, "Content-Type": "application/octet-stream" },
+            body: fakeCiphertext("d1", 64),
+          }),
+          env,
+        )
+      ).status,
+    ).toBe(201);
+
+    const tooLargeSnap = await worker.fetch(
+      new Request("https://sync.example.test/sync/main/compact", {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${jwt}`,
+          "Content-Type": "application/octet-stream",
+          "X-Polar-Base-Seq": "1",
+          "X-Polar-Expected-Epoch": "0",
+        },
+        body: new Uint8Array(MAX_SNAPSHOT_BYTES + 1),
+      }),
+      env,
+    );
+    expect(tooLargeSnap.status).toBe(413);
+
+    // 3. Compact with raw binary octet-stream, then stream back via GET /snapshot using R2 ReadableStream without arrayBuffer() buffering.
+    const snapBytes = fakeCiphertext("binary-stream-snap", 512);
+    const compactOk = await worker.fetch(
+      new Request("https://sync.example.test/sync/main/compact", {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${jwt}`,
+          "Content-Type": "application/octet-stream",
+          "X-Polar-Base-Seq": "1",
+          "X-Polar-Expected-Epoch": "0",
+        },
+        body: snapBytes,
+      }),
+      env,
+    );
+    expect(compactOk.status).toBe(200);
+
+    let arrayBufferCalled = false;
+    const origGet = blobs.get.bind(blobs);
+    blobs.get = async (key: string) => {
+      const raw = blobs.objects.get(key);
+      if (!raw) return null;
+      const copy = new Uint8Array(raw);
+      return {
+        size: copy.byteLength,
+        body: new ReadableStream<Uint8Array>({
+          start(controller) {
+            controller.enqueue(copy);
+            controller.close();
+          },
+        }),
+        async arrayBuffer() {
+          arrayBufferCalled = true;
+          return copy.buffer.slice(copy.byteOffset, copy.byteOffset + copy.byteLength);
+        },
+      };
+    };
+
+    const streamRes = await worker.fetch(
+      new Request("https://sync.example.test/sync/main/snapshot", {
+        headers: { Authorization: `Bearer ${jwt}` },
+      }),
+      env,
+    );
+    expect(streamRes.status).toBe(200);
+    expect(streamRes.headers.get("content-type")).toBe("application/octet-stream");
+    expect(streamRes.headers.get("x-polar-snapshot-epoch")).toBe("1");
+    expect(streamRes.headers.get("x-polar-snapshot-seq")).toBe("1");
+    expect(streamRes.headers.get("content-length")).toBe(String(snapBytes.byteLength));
+    expect(new Uint8Array(await streamRes.arrayBuffer())).toEqual(snapBytes);
+    expect(arrayBufferCalled).toBe(false);
+
+    // 4. Oversized legacy snapshot blob in R2 is refused on JSON /state with 413 instead of buffering into isolate RAM.
+    const snapKey = [...blobs.objects.keys()].find((k) => k.includes("/snapshots/"))!;
+    let bodyCancelled = false;
+    blobs.get = async (key: string) => {
+      if (key === snapKey) {
+        return {
+          size: MAX_SNAPSHOT_BYTES + 1024,
+          body: new ReadableStream<Uint8Array>({
+            cancel() {
+              bodyCancelled = true;
+            },
+          }),
+          async arrayBuffer() {
+            throw new Error("should not buffer oversized snapshot");
+          },
+        };
+      }
+      return origGet(key);
+    };
+    const jsonStateRes = await worker.fetch(
+      new Request("https://sync.example.test/sync/main/state?since=0", {
+        headers: { Authorization: `Bearer ${jwt}` },
+      }),
+      env,
+    );
+    expect(jsonStateRes.status).toBe(413);
+    expect((await jsonStateRes.json()).error).toBe("snapshot_too_large_for_json");
+    expect(bodyCancelled).toBe(true);
+    blobs.get = origGet;
   });
 });
