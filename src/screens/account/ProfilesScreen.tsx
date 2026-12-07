@@ -1,12 +1,12 @@
 import "../../styles/account.css";
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type FormEvent, type KeyboardEvent } from "react";
+import { flushSync } from "react-dom";
 import { Avatar } from "../../components/Avatar";
 import { BusyRing } from "../../components/BusyLabel";
-import { ArrowLeft, Check, Edit, Lock, Plus } from "../../components/icons";
-import { ProfileLockRows } from "../../components/profileLock/ProfileLockRows";
+import { ArrowLeft, Check, Close, Edit, Lock, Plus, Trash } from "../../components/icons";
+import { ProfileLockRows, ProfileRowContent } from "../../components/profileLock/ProfileLockRows";
 import { useGuard } from "../../components/profileLock/useGuard";
 import { Button } from "../../components/ui/Button";
-import { TextField } from "../../components/ui/TextField";
 import { AVATAR_GROUPS, AVATARS, nextAvatar, useAccount, type AvatarId, type Profile } from "../../lib/account";
 import { hasPin } from "../../lib/account/profileRules";
 import { errorMessage } from "../../lib/errors";
@@ -158,30 +158,46 @@ export function ProfileEditor({ profile, canDelete, done }: { profile: Profile |
 
   return (
     <form className="profile-editor" onSubmit={save}>
-      <h1 className="profiles-title">{profile ? "Edit Profile" : "Add Profile"}</h1>
-      <div className="profile-editor-body">
-        <button type="button" className="profile-editor-avatar" onClick={() => setPicking(true)} aria-label="Change profile icon">
-          <Avatar id={avatar} />
-          <span className="profile-editor-avatar-badge"><Edit size={14} strokeWidth={2.5} /></span>
+      <header className="profile-editor-head">
+        <button type="button" className="profile-editor-round" onClick={done} disabled={busy} aria-label="Cancel"><Close size={22} /></button>
+        <h1 className="profiles-title">{profile ? "Edit Profile" : "Add Profile"}</h1>
+        <button type="submit" className="profile-editor-round" data-tone="primary" disabled={busy} aria-label="Save" title="Save">
+          {busy ? <BusyRing size={20} /> : <Check size={22} strokeWidth={2.5} />}
         </button>
-        <div className="profile-editor-fields">
-          <TextField look="block" className="profile-editor-name" value={name} onChange={setName} placeholder="Name" maxLength={40} autoFocus spellCheck={false} aria-label="Profile name" />
-          <button type="button" className="auth-link" onClick={() => setPicking(true)}>Change Icon</button>
-          {error && <p className="auth-error" role="alert">{error}</p>}
-        </div>
+      </header>
+      <button type="button" className="profile-editor-avatar" onClick={() => setPicking(true)} aria-label="Change profile icon">
+        <Avatar id={avatar} />
+        <span className="profile-editor-avatar-badge"><Edit size={16} strokeWidth={2.5} /></span>
+      </button>
+      <div className="profile-editor-field">
+        <label className="profile-editor-name">
+          <span>Profile Name</span>
+          <input value={name} onChange={(e) => setName(e.target.value)} maxLength={40} autoFocus spellCheck={false} autoComplete="off" />
+        </label>
+        {error && <p className="auth-error" role="alert">{error}</p>}
       </div>
       {profile && <ProfileLockRows profile={account.profiles.find((p) => p.id === profile.id) ?? profile} />}
-      <div className="profile-editor-actions">
-        <Button variant="primary" size="sm" type="submit" disabled={busy} busy={busy}>Save</Button>
-        <Button variant="outline" size="sm" type="button" onClick={done} disabled={busy}>Cancel</Button>
-        {canDelete && profile && (
-          confirmDelete ? (
-            <Button variant="danger" size="sm" type="button" disabled={busy} onClick={() => void run(() => account.deleteProfile(profile.id))}>Delete Profile and History</Button>
+      {canDelete && profile && (
+        <div className="profile-editor-rows">
+          {confirmDelete ? (
+            <div className="profile-editor-row" role="group" aria-label="Delete Profile">
+              <p className="profile-editor-row-text">Delete {profile.name} and its watch history? This can't be undone.</p>
+              <span className="profile-editor-pills">
+                <button type="button" className="profile-editor-pill" disabled={busy} autoFocus onClick={(e) => {
+                  const group = e.currentTarget.closest(".profile-editor-rows");
+                  flushSync(() => setConfirmDelete(false));
+                  group?.querySelector("button")?.focus();
+                }}>Cancel</button>
+                <button type="button" className="profile-editor-pill" data-tone="danger" disabled={busy} onClick={() => void run(() => account.deleteProfile(profile.id))}>Delete</button>
+              </span>
+            </div>
           ) : (
-            <Button variant="outline" size="sm" type="button" disabled={busy} onClick={() => setConfirmDelete(true)}>Delete Profile</Button>
-          )
-        )}
-      </div>
+            <button type="button" className="profile-editor-row" data-tone="danger" disabled={busy} onClick={() => setConfirmDelete(true)}>
+              <ProfileRowContent icon={<Trash size={22} />} title="Delete Profile" sub="Removes this profile and its watch history" />
+            </button>
+          )}
+        </div>
+      )}
     </form>
   );
 }

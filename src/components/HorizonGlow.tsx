@@ -1,59 +1,81 @@
 import { memo, useEffect, useRef } from "react";
 import { prefersReducedMotion } from "../lib/ui";
 
-const ORIGIN = [0.92, -0.02];
-const GLOW = [0.86, 0];
-const GLOW_SIZE = 0.62;
-const STRENGTH = 0.32;
-const UNDER = 0.04;
-const REEDS = 6;
-const DRIFT = 0.02;
+type Ramp = readonly (readonly [at: number, hex: string])[];
+/**
+ * Light along the horizon, by how strong it is. Faint light goes plum and violet and only the hot core
+ * reaches rose, amber and gold, so the brand spectrum (web/src/styles.css --spec-*, --plum-shadow) never
+ * dims into brown or teal over the dark ground.
+ */
+const DARK: Ramp = [[0.2, "#24123F"], [0.4, "#531F87"], [0.58, "#9A55EC"], [0.74, "#F66B8B"], [0.88, "#FF9A3C"], [1, "#FFD48A"]];
+const LIGHT: Ramp = [[0.2, "#EEE7FB"], [0.4, "#E7DDFC"], [0.58, "#CDB4FB"], [0.74, "#F9A9BE"], [0.88, "#FFC08A"], [1, "#FFDF8E"]];
+const SKY = "#7EA6FF";
 /** Target ~25fps for the slow ambient drift; smooth up to 60fps while the pointer is settling. */
 const IDLE_FRAME_MS = 40;
+/** Every frame at 60Hz, every other one on 120–144Hz displays. */
+const POINTER_FRAME_MS = 12;
+/** Fraction of CSS pixels rendered. The field has no fine detail, so the browser's upscale is invisible. */
+const RES = 0.5;
+/** Most pixels drawn per frame (about 1280×720), so very large windows render at a lower fraction. */
+const MAX_PIXELS = 921_600;
+
+const glsl = (hex: string) => {
+  const n = parseInt(hex.slice(1), 16);
+  return `vec3(${[(n >> 16) & 255, (n >> 8) & 255, n & 255].map((c) => (c / 255).toFixed(4)).join(", ")})`;
+};
 
 const VERT = `attribute vec2 a; void main() { gl_Position = vec4(a, 0.0, 1.0); }`;
 const FRAG = `
 precision highp float;
-uniform vec2 uRes, uPointer, uGlow;
+uniform vec2 uRes, uPointer;
 uniform float uTime, uLight;
-uniform vec3 uBg, uAccent;
-const vec2 ORIGIN = vec2(${ORIGIN[0]}, ${ORIGIN[1]});
-const float REEDS = ${REEDS.toFixed(1)};
+uniform vec3 uBg;
 float hash(vec2 p) { return fract(sin(dot(p, vec2(12.9898, 78.233))) * 43758.5453); }
-// Behind the glass: --bg and the accent glow (drifting a little). .w is how lit the point is, so the
-// reeds' shading stays inside the light.
-vec4 scene(vec2 s) {
-  vec2 a = uGlow + vec2(0.03 * sin(uTime * 0.13), 0.035 * cos(uTime * 0.11)) + uPointer * 0.03;
-  vec2 b = vec2(uRes.x / min(uRes.x, uRes.y) - uGlow.x, 1.1);
-  float ga = exp(-dot(s - a, s - a) / ${(GLOW_SIZE * GLOW_SIZE).toFixed(4)});
-  float gb = exp(-dot(s - b, s - b) / 0.5);
-  return vec4(mix(uBg, uAccent, ga * ${STRENGTH.toFixed(3)} + gb * ${UNDER.toFixed(3)}), ga);
+float noise(vec2 p) {
+  vec2 i = floor(p), f = fract(p);
+  f = f * f * (3.0 - 2.0 * f);
+  return mix(mix(hash(i), hash(i + vec2(1.0, 0.0)), f.x), mix(hash(i + vec2(0.0, 1.0)), hash(i + vec2(1.0, 1.0)), f.x), f.y);
 }
+float fbm(vec2 p) {
+  float v = 0.0, a = 0.5;
+  for (int i = 0; i < 4; i++) { v += a * noise(p); p = p * 2.03 + 17.0; a *= 0.5; }
+  return v;
+}
+${(["DARK", "LIGHT"] as const).map((name) => {
+  const ramp = name === "DARK" ? DARK : LIGHT;
+  return `vec3 ramp${name}(float i) {
+  if (i < ${ramp[0][0].toFixed(2)}) return mix(uBg, ${glsl(ramp[0][1])}, i / ${ramp[0][0].toFixed(2)});
+${ramp.slice(1).map(([at, hex], k) => `  if (i < ${at.toFixed(2)}) return mix(${glsl(ramp[k][1])}, ${glsl(hex)}, (i - ${ramp[k][0].toFixed(2)}) / ${(at - ramp[k][0]).toFixed(2)});`).join("\n")}
+  return ${glsl(ramp[ramp.length - 1][1])};
+}`;
+}).join("\n")}
 void main() {
-  float m = min(uRes.x, uRes.y);
-  vec2 frag = vec2(gl_FragCoord.x, uRes.y - gl_FragCoord.y);
-  vec2 o = ORIGIN * uRes + uPointer * m * 0.025;
-  vec2 p = (frag - o) / m;
-  // Analytical superellipse field & gradient (3 pow() calls instead of 15 from finite differences).
-  vec2 a = abs(p) + 1e-4;
-  vec2 ap = pow(a, vec2(0.55));
-  float s = ap.x + ap.y;
-  float fieldVal = pow(s, 1.0 / 0.55);
-  vec2 g = (fieldVal / s) * (ap / a) * sign(p);
+  vec2 uv = vec2(gl_FragCoord.x, uRes.y - gl_FragCoord.y) / uRes;
+  float aspect = uRes.x / uRes.y;
+  vec2 p = vec2(uv.x * aspect, uv.y) + uPointer * vec2(0.02, 0.012);
+  float t = uTime;
 
-  float f = fieldVal * REEDS - uTime * ${DRIFT.toFixed(3)};
-  float id = floor(f), t = fract(f);
-  float slope = max(length(g), 1e-4);
-  float w = 1.0 / (REEDS * slope);
-  float lens = (0.5 - t) * w * 1.8 + (hash(vec2(id, 7.0)) - 0.5) * w * 0.5;
-  vec4 sc = scene(o / m + p + (g / slope) * lens);
-  vec3 col = sc.rgb;
-  float edge = abs(t - 0.5) * 2.0;
-  float lit = clamp(sc.w * 1.4, 0.0, 1.0);
-  col *= 1.0 - mix(0.16, 0.045, uLight) * edge * edge * edge * edge * lit;
-  vec3 lip = mix(uAccent * 1.4 + 0.15, vec3(1.0), uLight * 0.65);
-  col = mix(col, lip, (1.0 - smoothstep(0.0, 0.05, t)) * 0.07 * lit);
-  col += (hash(gl_FragCoord.xy) - 0.5) * mix(0.012, 0.006, uLight);
+  // A low horizon that breathes, bent by slow cloud-scale noise.
+  float warp = fbm(vec2(p.x * 0.8 + t * 0.012, t * 0.02)) - 0.5;
+  float horizon = 0.92 + 0.03 * sin(p.x * 1.4 + t * 0.05) + warp * 0.14;
+  float d = uv.y - horizon;
+
+  // Brightest on the horizon line, rising softly into the sky and settling below it.
+  float glow = d < 0.0 ? exp(d / 0.175) : mix(1.0, 0.8, smoothstep(0.0, 0.2, d));
+  // The heat varies along the horizon, so some stretches burn gold and others only reach rose.
+  glow *= 0.46 + 0.5 * fbm(vec2(p.x * 1.1 - t * 0.008, 3.0));
+  // Out-of-focus cloud banks drift through the light above the horizon.
+  float cloud = smoothstep(0.4, 0.8, fbm(vec2(p.x * 1.4 - t * 0.01, p.y * 3.4 + t * 0.006)));
+  glow *= 1.0 - 0.4 * cloud * smoothstep(-0.5, -0.04, d) * (1.0 - smoothstep(-0.04, 0.04, d));
+  glow = clamp(glow, 0.0, 1.0);
+
+  vec3 col = mix(rampDARK(glow), rampLIGHT(glow), uLight);
+
+  // A faint cool haze high on the right gives the sky some depth.
+  vec2 h = vec2(uv.x - 0.88, uv.y + 0.1) * vec2(aspect * 0.8, 1.0);
+  col = mix(col, mix(${glsl(SKY)}, vec3(1.0), uLight * 0.5), exp(-dot(h, h) / 0.2) * mix(0.09, 0.16, uLight));
+
+  col += (hash(gl_FragCoord.xy) - 0.5) * mix(0.016, 0.008, uLight);
   gl_FragColor = vec4(col, 1.0);
 }`;
 
@@ -65,7 +87,7 @@ function compile(gl: WebGLRenderingContext): WebGLProgram | null {
     if (!shader) return null;
     gl.shaderSource(shader, src);
     gl.compileShader(shader);
-    if (!gl.getShaderParameter(shader, gl.COMPILE_STATUS)) { console.warn("FlutedGlow shader:", gl.getShaderInfoLog(shader)); return null; }
+    if (!gl.getShaderParameter(shader, gl.COMPILE_STATUS)) { console.warn("HorizonGlow shader:", gl.getShaderInfoLog(shader)); return null; }
     gl.attachShader(program, shader);
   }
   gl.linkProgram(program);
@@ -75,7 +97,7 @@ function compile(gl: WebGLRenderingContext): WebGLProgram | null {
 let colorCtx: CanvasRenderingContext2D | null = null;
 
 /** Resolve a CSS colour token (including color-mix()) to [r, g, b] in 0–1 via a shared 1px canvas. */
-export function tokenRgb(el: Element, name: string): [number, number, number] {
+function tokenRgb(el: Element, name: string): [number, number, number] {
   let color = getComputedStyle(el).getPropertyValue(name).trim();
   if (!color || color.includes("var(") || color.includes("color-mix(")) {
     const probe = document.createElement("span");
@@ -98,7 +120,8 @@ export function tokenRgb(el: Element, name: string): [number, number, number] {
   return [r / 255, g / 255, b / 255];
 }
 
-export const FlutedGlow = memo(function FlutedGlow({ className, paused = false }: { className?: string; paused?: boolean }) {
+/** The account screens' backdrop: an out-of-focus horizon in the brand spectrum, over --bg. */
+export const HorizonGlow = memo(function HorizonGlow({ className, paused = false }: { className?: string; paused?: boolean }) {
   const box = useRef<HTMLDivElement>(null);
   const pausedRef = useRef(paused);
   const reschedule = useRef<(() => void) | null>(null);
@@ -120,26 +143,24 @@ export const FlutedGlow = memo(function FlutedGlow({ className, paused = false }
     const attr = gl.getAttribLocation(program, "a");
     gl.enableVertexAttribArray(attr);
     gl.vertexAttribPointer(attr, 2, gl.FLOAT, false, 0, 0);
-    const [uRes, uTime, uPointer, uGlow, uBg, uAccent, uLight] = ["uRes", "uTime", "uPointer", "uGlow", "uBg", "uAccent", "uLight"].map((n) => gl.getUniformLocation(program, n));
+    const [uRes, uTime, uPointer, uBg, uLight] = ["uRes", "uTime", "uPointer", "uBg", "uLight"].map((n) => gl.getUniformLocation(program, n));
 
     const readColors = () => {
       const bg = tokenRgb(el, "--bg");
       gl.uniform3fv(uBg, bg);
-      gl.uniform3fv(uAccent, tokenRgb(el, "--accent"));
       gl.uniform1f(uLight, 0.2126 * bg[0] + 0.7152 * bg[1] + 0.0722 * bg[2] > 0.5 ? 1 : 0);
     };
     readColors();
 
     const reduce = matchMedia("(prefers-reduced-motion: reduce)");
-    let time = 0, last = 0, lastDraw = 0, raf = 0, lost = false;
+    // Start mid-drift so the first frame (and the reduced-motion still) isn't the noise field's origin.
+    let time = 40, last = 0, lastDraw = 0, raf = 0, lost = false;
     const pointer = [0, 0], target = [0, 0];
 
     const draw = () => {
       if (lost) return;
-      const m = Math.min(canvas.width, canvas.height);
       gl.viewport(0, 0, canvas.width, canvas.height);
       gl.uniform2f(uRes, canvas.width, canvas.height);
-      gl.uniform2f(uGlow, (GLOW[0] * canvas.width) / m, (GLOW[1] * canvas.height) / m);
       gl.uniform1f(uTime, time);
       gl.uniform2f(uPointer, pointer[0], pointer[1]);
       gl.drawArrays(gl.TRIANGLES, 0, 3);
@@ -150,7 +171,7 @@ export const FlutedGlow = memo(function FlutedGlow({ className, paused = false }
       const dx = target[0] - pointer[0];
       const dy = target[1] - pointer[1];
       const pointerMoving = Math.abs(dx) > 0.002 || Math.abs(dy) > 0.002;
-      if (pointerMoving || now - lastDraw >= IDLE_FRAME_MS) {
+      if (now - lastDraw >= (pointerMoving ? POINTER_FRAME_MS : IDLE_FRAME_MS)) {
         // Clamp the step so time doesn't jump after the window was hidden.
         time += Math.min(now - (last || now), 100) / 1000;
         last = now;
@@ -169,22 +190,22 @@ export const FlutedGlow = memo(function FlutedGlow({ className, paused = false }
     reschedule.current = schedule;
 
     let rect = el.getBoundingClientRect();
-    let resizeRaf = 0;
+    // Resizing the canvas clears it, so draw in the same callback. ResizeObserver runs before paint,
+    // so no frame ever shows the cleared buffer.
     const applyResize = () => {
-      resizeRaf = 0;
-      // 1x CSS pixels is indistinguishable for soft fluted reeds and cuts fragment shader pixels >2x on HiDPI.
-      const w = Math.max(1, Math.round(el.clientWidth));
-      const h = Math.max(1, Math.round(el.clientHeight));
+      const cw = el.clientWidth;
+      const ch = el.clientHeight;
+      const res = Math.min(RES, Math.sqrt(MAX_PIXELS / Math.max(1, cw * ch)));
+      const w = Math.max(1, Math.round(cw * res));
+      const h = Math.max(1, Math.round(ch * res));
       rect = el.getBoundingClientRect();
       if (canvas.width === w && canvas.height === h) return;
       canvas.width = w;
       canvas.height = h;
-      if (!raf) draw();
+      draw();
     };
     applyResize();
-    const resize = new ResizeObserver(() => {
-      if (!resizeRaf) resizeRaf = requestAnimationFrame(applyResize);
-    });
+    const resize = new ResizeObserver(applyResize);
     resize.observe(el);
     schedule();
 
@@ -204,7 +225,6 @@ export const FlutedGlow = memo(function FlutedGlow({ className, paused = false }
     return () => {
       reschedule.current = null;
       cancelAnimationFrame(raf);
-      if (resizeRaf) cancelAnimationFrame(resizeRaf);
       resize.disconnect();
       themed.disconnect();
       removeEventListener("pointermove", onPointer);

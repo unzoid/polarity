@@ -1,8 +1,7 @@
 import "../../styles/account.css";
 import { useEffect, type ReactNode } from "react";
 import logo from "../../assets/polarity-white.png";
-import { FlutedGlow } from "../../components/FlutedGlow";
-import { SignInArtwork } from "../../components/SignInArtwork";
+import { HorizonGlow } from "../../components/HorizonGlow";
 import { WindowControls } from "../../components/WindowControls";
 import { KEY_DIRS, move, ownsArrows } from "../../tv/spatial";
 import { playSound } from "../../tv/sounds";
@@ -24,7 +23,7 @@ export function AccountShell({ children, header, plain = false, leaving = false,
 
   return (
     <div className="account-shell" data-plain={plain || undefined} data-leaving={leaving || undefined} data-handoff-go={handoffGo || undefined} data-nav-scope={tv || undefined}>
-      {plain ? <SignInArtwork className="si-artwork" /> : <FlutedGlow className="account-glow" paused={leaving} />}
+      <HorizonGlow className="account-glow" paused={leaving} />
       <header className="account-bar" data-tauri-drag-region>
         <span className="account-brand" data-tauri-drag-region>
           {!plain && <img className="brand-logo wordmark" src={logo} alt="Polarity" draggable={false} />}
