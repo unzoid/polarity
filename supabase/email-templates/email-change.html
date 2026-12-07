@@ -1,89 +1,88 @@
 <!DOCTYPE html>
-<html lang="en" style="color-scheme: dark; supported-color-schemes: dark;">
-  <head>
-    <meta charset="utf-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <meta name="color-scheme" content="dark" />
-    <meta name="supported-color-schemes" content="dark" />
-    <title>Confirm your new email address</title>
-  </head>
-  <body style="margin:0;padding:0;background:#0a0a0a;">
-    <!-- Preheader (inbox preview text) -->
-    <div style="display:none;max-height:0;overflow:hidden;opacity:0;color:#0a0a0a;">
-      Your code to change your Polarity email address is {{ .Token }}.
-    </div>
-
-    <!-- Page: dark with the app's soft blue glow at the top (solid fallback if gradients are stripped) -->
-    <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" bgcolor="#0a0a0a"
-      style="background:#0a0a0a;background-image:linear-gradient(180deg,#0a2540 0%,#0a1624 220px,#0a0a0a 480px);">
-      <tr>
-        <td align="center" style="padding:32px 20px 64px;">
-          <table role="presentation" width="440" cellpadding="0" cellspacing="0" border="0" style="width:100%;max-width:440px;">
-
-            <!-- Logo + name, top left like the app -->
-            <tr>
-              <td style="padding-bottom:72px;">
-                <table role="presentation" cellpadding="0" cellspacing="0" border="0">
-                  <tr>
-                    <td width="28" height="28" align="center" valign="middle" bgcolor="#1c1c1c"
-                      style="width:28px;height:28px;background:#1c1c1c;border:1px solid #2a2a2e;border-radius:8px;font-size:12px;line-height:28px;color:#ffffff;font-family:Arial,sans-serif;">
-                      &#9654;
-                    </td>
-                    <td style="padding-left:10px;font-family:'Inter',-apple-system,'Segoe UI','Helvetica Neue',Arial,sans-serif;font-size:19px;font-weight:700;letter-spacing:-0.02em;color:#f5f5f7;">
-                      Polarity
-                    </td>
-                  </tr>
-                </table>
-              </td>
-            </tr>
-
-            <!-- Heading -->
-            <tr>
-              <td style="font-family:'Inter',-apple-system,'Segoe UI','Helvetica Neue',Arial,sans-serif;font-size:30px;line-height:36px;font-weight:700;letter-spacing:-0.035em;color:#f5f5f7;padding-bottom:14px;">
-                Confirm your new email address
-              </td>
-            </tr>
-            <tr>
-              <td style="font-family:'Inter',-apple-system,'Segoe UI','Helvetica Neue',Arial,sans-serif;font-size:16px;line-height:24px;color:#b9b9bd;padding-bottom:28px;">
-                Your account's email address is changing from {{ .Email }} to {{ .NewEmail }}. Enter this code in Polarity, in Settings &rarr; Account &rarr; Email address, to confirm.
-              </td>
-            </tr>
-
-            <!-- Code, styled like the app's input field -->
-            <tr>
-              <td style="padding-bottom:18px;">
-                <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0">
-                  <tr>
-                    <td bgcolor="#141414" style="background:#141414;border:1px solid #2c2c30;border-radius:12px;padding:12px 18px 14px;">
-                      <div style="font-family:'Inter',-apple-system,'Segoe UI',Arial,sans-serif;font-size:12px;line-height:16px;color:#f5f5f7;opacity:0.85;">
-                        Verification code
-                      </div>
-                      <div style="font-family:'Inter',-apple-system,'Segoe UI',Arial,sans-serif;font-size:34px;line-height:44px;font-weight:700;letter-spacing:12px;color:#f5f5f7;">
-                        {{ .Token }}
-                      </div>
-                    </td>
-                  </tr>
-                </table>
-              </td>
-            </tr>
-
-            <!-- Muted helper text -->
-            <tr>
-              <td style="font-family:'Inter',-apple-system,'Segoe UI','Helvetica Neue',Arial,sans-serif;font-size:14px;line-height:21px;color:#8a8a90;padding-bottom:40px;">
-                If you didn&rsquo;t ask for this change, don&rsquo;t enter the code: your address stays as it is.
-              </td>
-            </tr>
-
-            <!-- Hairline + footer -->
-            <tr>
-              <td style="border-top:1px solid #1f1f23;padding-top:20px;font-family:'Inter',-apple-system,'Segoe UI','Helvetica Neue',Arial,sans-serif;font-size:12px;line-height:18px;color:#6a6a70;">
-                An account syncs your profiles, library and watch history across devices.<br />
-                getpolar.app
-              </td>
-            </tr>
-          </table>
-        </td>
-      </tr>
-    </table>
-  </body>
+<html lang="en" xmlns="http://www.w3.org/1999/xhtml" xmlns:v="urn:schemas-microsoft-com:vml" xmlns:o="urn:schemas-microsoft-com:office:office">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<meta http-equiv="X-UA-Compatible" content="IE=edge" />
+<meta name="x-apple-disable-message-reformatting" />
+<meta name="format-detection" content="telephone=no, date=no, address=no, email=no, url=no" />
+<meta name="color-scheme" content="light dark" />
+<meta name="supported-color-schemes" content="light dark" />
+<title>Confirm your new Polarity email</title>
+<!--[if mso]>
+<noscript><xml><o:OfficeDocumentSettings><o:AllowPNG/><o:PixelsPerInch>96</o:PixelsPerInch></o:OfficeDocumentSettings></xml></noscript>
+<![endif]-->
+<!--[if !mso]><!-->
+<style type="text/css">
+@font-face { font-family: 'Inter'; font-style: normal; font-weight: 400; font-display: swap; src: url(https://fonts.gstatic.com/s/inter/v20/UcC73FwrK3iLTeHuS_nVMrMxCp50SjIa1ZL7W0Q5nw.woff2) format('woff2'), url(https://fonts.gstatic.com/s/inter/v20/UcCO3FwrK3iLTeHuS_nVMrMxCp50SjIw2boKoduKmMEVuLyfMZs.woff) format('woff'); unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191-2193, U+2197, U+2212, U+2215, U+FEFF, U+FFFD; }
+@font-face { font-family: 'Inter'; font-style: normal; font-weight: 500; font-display: swap; src: url(https://fonts.gstatic.com/s/inter/v20/UcC73FwrK3iLTeHuS_nVMrMxCp50SjIa1ZL7W0Q5nw.woff2) format('woff2'), url(https://fonts.gstatic.com/s/inter/v20/UcCO3FwrK3iLTeHuS_nVMrMxCp50SjIw2boKoduKmMEVuI6fMZs.woff) format('woff'); unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191-2193, U+2197, U+2212, U+2215, U+FEFF, U+FFFD; }
+@font-face { font-family: 'Inter'; font-style: normal; font-weight: 600; font-display: swap; src: url(https://fonts.gstatic.com/s/inter/v20/UcC73FwrK3iLTeHuS_nVMrMxCp50SjIa1ZL7W0Q5nw.woff2) format('woff2'), url(https://fonts.gstatic.com/s/inter/v20/UcCO3FwrK3iLTeHuS_nVMrMxCp50SjIw2boKoduKmMEVuGKYMZs.woff) format('woff'); unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191-2193, U+2197, U+2212, U+2215, U+FEFF, U+FFFD; }
+@font-face { font-family: 'Inter'; font-style: normal; font-weight: 700; font-display: swap; src: url(https://fonts.gstatic.com/s/inter/v20/UcC73FwrK3iLTeHuS_nVMrMxCp50SjIa1ZL7W0Q5nw.woff2) format('woff2'), url(https://fonts.gstatic.com/s/inter/v20/UcCO3FwrK3iLTeHuS_nVMrMxCp50SjIw2boKoduKmMEVuFuYMZs.woff) format('woff'); unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191-2193, U+2197, U+2212, U+2215, U+FEFF, U+FFFD; }
+</style>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&amp;display=swap" rel="stylesheet" />
+<!--<![endif]-->
+<style type="text/css">
+:root { color-scheme: light dark; supported-color-schemes: light dark; }
+body { margin: 0 !important; padding: 0 !important; width: 100% !important; -webkit-text-size-adjust: 100%; -ms-text-size-adjust: 100%; }
+table, td { border-collapse: collapse; mso-table-lspace: 0pt; mso-table-rspace: 0pt; }
+img { border: 0; outline: none; text-decoration: none; -ms-interpolation-mode: bicubic; display: block; }
+#MessageViewBody a { color: inherit; text-decoration: none; font-size: inherit; font-family: inherit; font-weight: inherit; line-height: inherit; }
+u + .email-body a { color: inherit; text-decoration: none; font-size: inherit; font-family: inherit; font-weight: inherit; line-height: inherit; }
+.email-addr a { color: inherit !important; text-decoration: none !important; }
+@media only screen and (max-width: 520px) {
+  .email-outer { padding: 32px 20px 44px !important; }
+}
+@media (prefers-color-scheme: dark) {
+  .email-bg { background-color: #0C0C0F !important; }
+  .email-ink { color: #F5F4F7 !important; }
+  .email-sub { color: #9E9CA8 !important; }
+  .email-muted { color: #8E8C97 !important; }
+  .email-divider { border-top-color: #222128 !important; }
+  .email-accent { color: #C7A4FF !important; }
+  .email-footer-link { color: #8E8C97 !important; }
+  .email-btn { background-color: #7B3FE4 !important; }
+  .email-btn a { color: #FFFFFF !important; }
+}
+</style>
+<style type="text/css">
+a[x-apple-data-detectors] { color: inherit !important; text-decoration: none !important; font-size: inherit !important; font-family: inherit !important; font-weight: inherit !important; line-height: inherit !important; }
+</style>
+<style type="text/css">
+[data-ogsb] .email-bg { background-color: #0C0C0F !important; }
+[data-ogsc] .email-ink { color: #F5F4F7 !important; }
+[data-ogsc] .email-sub { color: #9E9CA8 !important; }
+[data-ogsc] .email-muted { color: #8E8C97 !important; }
+[data-ogsc] .email-divider { border-top-color: #222128 !important; }
+[data-ogsc] .email-accent { color: #C7A4FF !important; }
+[data-ogsc] .email-footer-link { color: #8E8C97 !important; }
+[data-ogsb] .email-btn { background-color: #7B3FE4 !important; }
+[data-ogsc] .email-btn a { color: #FFFFFF !important; }
+</style>
+<!--[if mso]>
+<style type="text/css">body, table, td, a, h1, p, span { font-family: 'Segoe UI', Helvetica, Arial, sans-serif !important; }</style>
+<![endif]-->
+</head>
+<body class="email-body email-bg" style="margin:0;padding:0;width:100%;background-color:#FFFFFF;-webkit-text-size-adjust:100%;-ms-text-size-adjust:100%;-webkit-font-smoothing:antialiased;-moz-osx-font-smoothing:grayscale;">
+<div style="display:none;font-size:1px;line-height:1px;max-height:0;max-width:0;opacity:0;overflow:hidden;mso-hide:all;">Your code to change your Polarity email address is {{ .Token }}.&#847;&zwnj;&nbsp;&#847;&zwnj;&nbsp;&#847;&zwnj;&nbsp;&#847;&zwnj;&nbsp;&#847;&zwnj;&nbsp;&#847;&zwnj;&nbsp;&#847;&zwnj;&nbsp;&#847;&zwnj;&nbsp;&#847;&zwnj;&nbsp;&#847;&zwnj;&nbsp;&#847;&zwnj;&nbsp;&#847;&zwnj;&nbsp;&#847;&zwnj;&nbsp;&#847;&zwnj;&nbsp;&#847;&zwnj;&nbsp;&#847;&zwnj;&nbsp;&#847;&zwnj;&nbsp;&#847;&zwnj;&nbsp;&#847;&zwnj;&nbsp;&#847;&zwnj;&nbsp;&#847;&zwnj;&nbsp;&#847;&zwnj;&nbsp;&#847;&zwnj;&nbsp;&#847;&zwnj;&nbsp;&#847;&zwnj;&nbsp;&#847;&zwnj;&nbsp;&#847;&zwnj;&nbsp;&#847;&zwnj;&nbsp;&#847;&zwnj;&nbsp;&#847;&zwnj;&nbsp;&#847;&zwnj;&nbsp;&#847;&zwnj;&nbsp;&#847;&zwnj;&nbsp;&#847;&zwnj;&nbsp;&#847;&zwnj;&nbsp;&#847;&zwnj;&nbsp;&#847;&zwnj;&nbsp;&#847;&zwnj;&nbsp;&#847;&zwnj;&nbsp;&#847;&zwnj;&nbsp;&#847;&zwnj;&nbsp;&#847;&zwnj;&nbsp;&#847;&zwnj;&nbsp;&#847;&zwnj;&nbsp;&#847;&zwnj;&nbsp;&#847;&zwnj;&nbsp;&#847;&zwnj;&nbsp;&#847;&zwnj;&nbsp;&#847;&zwnj;&nbsp;&#847;&zwnj;&nbsp;&#847;&zwnj;&nbsp;&#847;&zwnj;&nbsp;&#847;&zwnj;&nbsp;&#847;&zwnj;&nbsp;&#847;&zwnj;&nbsp;&#847;&zwnj;&nbsp;&#847;&zwnj;&nbsp;&#847;&zwnj;&nbsp;&#847;&zwnj;&nbsp;&#847;&zwnj;&nbsp;&#847;&zwnj;&nbsp;&#847;&zwnj;&nbsp;&#847;&zwnj;&nbsp;&#847;&zwnj;&nbsp;&#847;&zwnj;&nbsp;&#847;&zwnj;&nbsp;&#847;&zwnj;&nbsp;&#847;&zwnj;&nbsp;&#847;&zwnj;&nbsp;&#847;&zwnj;&nbsp;&#847;&zwnj;&nbsp;&#847;&zwnj;&nbsp;&#847;&zwnj;&nbsp;&#847;&zwnj;&nbsp;&#847;&zwnj;&nbsp;&#847;&zwnj;&nbsp;&#847;&zwnj;&nbsp;&#847;&zwnj;&nbsp;&#847;&zwnj;&nbsp;&#847;&zwnj;&nbsp;</div>
+<table role="presentation" class="email-bg" width="100%" cellpadding="0" cellspacing="0" border="0" bgcolor="#FFFFFF" style="width:100%;background-color:#FFFFFF;">
+<tr><td align="center" class="email-outer" style="padding:48px 24px 56px;">
+<!--[if mso]><table role="presentation" width="460" align="center" cellpadding="0" cellspacing="0" border="0"><tr><td><![endif]-->
+<table role="presentation" width="460" cellpadding="0" cellspacing="0" border="0" style="width:100%;max-width:460px;">
+<tr><td align="left" style="padding-bottom:40px;"><img src="https://getpolar.app/brand/email-icon.png" width="36" height="36" alt="Polarity" style="display:block;width:36px;height:36px;border:0;" /></td></tr>
+<tr><td align="left" style="padding-bottom:36px;">
+<h1 class="email-ink" style="margin:0;font-family:Inter,-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;font-size:20px;line-height:28px;font-weight:600;letter-spacing:-0.02em;color:#141318;">Confirm your new email</h1>
+<p class="email-sub" style="margin:2px 0 0;font-family:Inter,-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;font-size:20px;line-height:28px;font-weight:400;letter-spacing:-0.015em;color:#55535E;">Here is your verification code</p>
+</td></tr>
+<tr><td align="left" class="email-ink" style="padding-bottom:32px;font-family:Inter,-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;font-size:32px;line-height:38px;color:#141318;font-weight:600;letter-spacing:0.04em;font-variant-numeric:tabular-nums;">{{ .Token }}</td></tr>
+<tr><td align="left" class="email-ink" style="padding-bottom:22px;font-family:Inter,-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;font-size:14px;line-height:22px;color:#141318;">Your account email is changing from <span class="email-addr">{{ .Email }}</span> to <span class="email-addr">{{ .NewEmail }}</span>. Enter this code in Polarity under Settings &rarr; Account &rarr; Email address.</td></tr>
+<tr><td align="left" class="email-muted" style="padding-bottom:48px;font-family:Inter,-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;font-size:13px;line-height:20px;color:#6E6C77;">This code expires in 1 hour and can only be used once. If you didn&rsquo;t ask for this change, don&rsquo;t enter the code and your address will stay the same.</td></tr>
+<tr><td align="left" class="email-divider" style="border-top:1px solid #EAE9EE;padding-top:32px;padding-bottom:22px;"><a href="https://getpolar.app" target="_blank"><img src="https://getpolar.app/brand/email-wordmark.png" width="90" height="24" alt="Polarity" style="display:block;width:90px;height:24px;border:0;" /></a></td></tr>
+<tr><td align="left" class="email-muted" style="padding-bottom:10px;font-family:Inter,-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;font-size:13px;line-height:20px;color:#6E6C77;">Questions or feedback? Get in touch with us at <a href="mailto:support@getpolar.app" class="email-accent" style="color:#7B3FE4;text-decoration:underline;">support@getpolar.app</a></td></tr>
+<tr><td align="left" class="email-muted" style="padding-bottom:26px;font-family:Inter,-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;font-size:13px;line-height:20px;color:#6E6C77;"><a href="https://getpolar.app" target="_blank" class="email-footer-link" style="color:#6E6C77;text-decoration:underline;">Website</a>&nbsp;&nbsp;&nbsp; <a href="https://github.com/unzoid/polarity" target="_blank" class="email-footer-link" style="color:#6E6C77;text-decoration:underline;">GitHub</a>&nbsp;&nbsp;&nbsp; <a href="https://github.com/unzoid/polarity/blob/master/PRIVACY.md" target="_blank" class="email-footer-link" style="color:#6E6C77;text-decoration:underline;">Privacy Policy</a>&nbsp;&nbsp;&nbsp; <a href="https://github.com/unzoid/polarity/blob/master/TERMS.md" target="_blank" class="email-footer-link" style="color:#6E6C77;text-decoration:underline;">Terms</a></td></tr>
+<tr><td align="left" class="email-muted" style="font-family:Inter,-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;font-size:12px;line-height:18px;color:#6E6C77;">&copy; 2026 Polarity. An account syncs your profiles, library and watch history across devices.</td></tr>
+</table>
+<!--[if mso]></td></tr></table><![endif]-->
+</td></tr>
+</table>
+</body>
 </html>
